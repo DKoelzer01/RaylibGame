@@ -79,6 +79,15 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
                 const Cell n = Neighbour(c, FaceOf(axis, s));
                 if (!in.count({ n.x, n.y, n.z })) ports.push_back({ c, FaceOf(axis, s) });
             }
+        if (part.type == PartType::Millstone || part.type == PartType::SteamLab || part.type == PartType::SteamAssembler)
+            for (const Cell& c : cells) // (#3016) a side shaft port: also across the axis, on the four sides
+                for (int a = 0; a < 3; ++a) {
+                    if (a == axis) continue;
+                    for (int s : { -1, 1 }) {
+                        const Cell n = Neighbour(c, FaceOf(a, s));
+                        if (!in.count({ n.x, n.y, n.z })) ports.push_back({ c, FaceOf(a, s) });
+                    }
+                }
         if (part.type == PartType::SteamEngine) out.geom = MakeSource(cells, axis, ports, Rotation::kSteamEngine, 0); // (#1271 L3) its speed from its boiler's steam
         else if (part.type == PartType::Motor) out.geom = MakeSource(cells, axis, ports, Rotation::kMotor, 0); // its speed from the EU it gets
         else out.geom = MakeConsumer(cells, axis, ports, RotationPlot_Consumer(part.type), false);
@@ -230,7 +239,7 @@ TEST(RotationPlot, PartsLieOnTheirTurnedAxis) {
     const RotationPartMsg mill = Describe(PartType::Millstone, { 0, 0, 0 });
     EXPECT_EQ(mill.geom.axis, 1);
     EXPECT_EQ(mill.geom.cells.size(), 8u);
-    EXPECT_EQ(mill.geom.ports.size(), 8u) << "four cells on top (+y), four underneath (-y)";
+    EXPECT_EQ(mill.geom.ports.size(), 24u) << "four cells on top (+y), four underneath (-y), sixteen across the four sides (#3016)";
     EXPECT_EQ(Describe(PartType::Press, { 0, 0, 0 }).geom.axis, 0);
     RotationPartMsg none;
     EXPECT_FALSE(RotationPlot_Describe(Part{ PartType::Cube, { 0, 0, 0 }, 0 }, 0, none));
@@ -287,6 +296,27 @@ TEST(RotationPlot, FiveMillstonesOnOneCrankAreTooSlow) {
     rp.Step(1);
     EXPECT_EQ(rp.StatusOf(0), Status::Slowed);
     EXPECT_EQ(rp.ProgressPermille(0), 666);
+}
+
+TEST(RotationPlot, ASideShaftDrivesAYAxisMachine) {
+    // The millstone, steam lab and steam assembler turn about y, yet a shaft along x joins them through their side ports (#3016).
+    for (PartType t : { PartType::Millstone, PartType::SteamLab, PartType::SteamAssembler }) {
+        RotationPlot rp;
+        std::vector<RotationPartMsg> msgs = {
+            Describe(t, { 0, 0, 0 }, 0, 10),
+            Describe(PartType::Shaft, { 2, 0, 0 }, OrientFor({ 1, 0, 0 }), 11),
+            Describe(PartType::HandCrank, { 3, 0, 0 }, OrientFor({ 1, 0, 0 }), 12),
+        };
+        rp.Set(msgs);
+        rp.SetRunning(10, true);
+        rp.Hold(12);
+        rp.Step(1);
+        EXPECT_EQ(std::abs(rp.SpeedMilli(10)), 32000) << "(int)t";
+        EXPECT_EQ(rp.StatusOf(10), Status::Running) << "(int)t";
+        ASSERT_NE(rp.NetOf(11), nullptr) << "(int)t";
+        EXPECT_EQ(rp.NetOf(11)->capacity, 256) << "(int)t" << "8 SU/RPM x 32 RPM";
+        EXPECT_EQ(rp.NetOf(11)->demandMilli, 4 * 32000) << "(int)t" << "4 SU/RPM x 32000 milli-RPM";
+    }
 }
 
 TEST(RotationPlot, AWaterWheelAndAWindmillTurnAtTheirSampledSpeed) {

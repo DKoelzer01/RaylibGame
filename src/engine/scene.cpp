@@ -1258,6 +1258,10 @@ void Scene::drawScene(int gamestate) {
             static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
             const int thickOn = thicknessAllowed ? 1 : 0;
             static const int filmDrape = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE") ? 1 : 0; // (#3420) the edge fade widens to the thickness a pixel spans
+            // (#411) Animated Voronoi caustics on the bed through clear shallow water (water.fs). Default OFF
+            // until the capture gate passes (12-13 ruling); RAYLIBGAME_WATER_CAUSTICS=1 turns them on for the A/B capture.
+            static const bool causticsAllowed = getenv("RAYLIBGAME_WATER_CAUSTICS") && getenv("RAYLIBGAME_WATER_CAUSTICS")[0] == '1';
+            const int causticsOn = causticsAllowed ? 1 : 0;
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
@@ -1273,6 +1277,7 @@ void Scene::drawScene(int gamestate) {
                 SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "thickOn"), &thickOn, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "filmDrape"), &filmDrape, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, GetShaderLocation(ws, "causticsOn"), &causticsOn, SHADER_UNIFORM_INT);
                 if (!ssr) continue;
                 const int u13 = 16, u14 = 17;
                 const float size[2] = { (float)sw, (float)sh };

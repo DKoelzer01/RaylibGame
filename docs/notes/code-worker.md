@@ -11,6 +11,11 @@ Moved from CLAUDE.md (#3584). CLAUDE.md keeps the summary: every code edit goes 
     Pin every value, name, input and the test in the spec; for files over ~1,000 lines give the function, its line range
     and the insertion point; test+fix chunks set `must_fail_on_base=true`. Build and test in the sandbox
     (`tools/sandbox.sh`); `code_worker_batch(name)` gives one `apply` command.
+  - **apply_batch override (user 2026-12-15):** `apply_batch` refuses a chunk whose local review verdict is
+    "wrong" unless called with `override=<reason>`; the reason goes in the PR body. A `review.json` flag can
+    describe an earlier job diff rather than the merged diff, so a valid reason may read "flag is on an earlier job
+    diff; the merged diff is X" (audit of 17 flagged batches 2026-12-15: 4 real, 13 false alarms).
+  - **Workflow edits (Planner ruling 2026-12-15):** any batch touching `.github/workflows/` needs the Planner's review before its PR is labelled ready; workflow files stay inside code_worker scope.
   - **Delegates first (user, 2026-12-08, #3184):** prefer a Qwen4 delegate (`delegate_request`, `tools/delegate.sh`) for
     writes; call code_worker directly only for what a delegate can't take.
   - **Waiting (user 2026-12-08 #3184, #3221; reworked 2026-12-10 #3584):** after submitting code_worker jobs or a delegate,

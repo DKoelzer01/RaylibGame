@@ -735,9 +735,10 @@ void Planetoid::draw(const RenderContext& ctx) {
     if (!isActive) return;
     if (plots && field && profile && profile->foliage) SyncGrassBlockers(*this); // (#830) grass only grows on worlds with foliage (#1274)
     else if (plots) for (auto& pl : plots->plots) pl->changedCells.clear(); // (#3564) a body without foliage never syncs: drain the edits instead of piling them up
-    const double probeKids0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
+    const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+    const double probeKids0 = probeOn ? GetTime() : 0.0; // (#3564)
     for (const auto& objPtr : children) objPtr->draw(ctx);
-    if (probeKids0 > 0.0) Profiler_Sample("probe:parts children", (GetTime() - probeKids0) * 1000.0); // (#3564)
+    if (probeOn) Profiler_Sample("probe:parts children", (GetTime() - probeKids0) * 1000.0); // (#3564)
     if (farSphere && ctx.farShader) farSphere->ready(); // uploads the bake once it is done
     if (useFarSphere(ctx)) { farSphere->draw(*this, ctx, *ctx.farShader); return; }
     if (plots && ctx.partShader) {
@@ -3786,6 +3787,29 @@ TEST(JoinCache, ErosionCacheIsKeyedByWorldNotName) {
     for (const auto& e : fs::directory_iterator(dir, ec)) if (e.path().string().find(".copy") != std::string::npos) ++leftovers;
     EXPECT_EQ(leftovers, 0) << "no temp copies left behind";
     fs::remove_all(dir, ec);
+}
+
+// ---- Fuzz (#3526): a damaged region file is refused; it never crashes or asks for 64 MB at once ----
+#include "fuzz_util.h"
+// (#3532, fixed in #3573: a chunk header's byte count was trusted: one allocation of 2 GB at seed 35264 iter 8.)
+TEST(FuzzSaves, RegionFiles_3532) {
+    const std::string dir = UnitTest::ScratchDir();
+    DeltaChunk a, b;
+    a.set(5, 100); a.set(1000, -200); a.set(DeltaChunk::kN - 1, 7); a.setMat(7, 3);
+    for (int i = 0; i < 300; ++i) b.set(i * 97 % DeltaChunk::kN, (int16_t)(i - 150));
+    ASSERT_TRUE(WriteRegion(dir + "/seed.rgn", { { TerrainDeltas::KeyOf(1, 2, 3), &a }, { TerrainDeltas::KeyOf(-4, 5, 6), &b } }));
+    std::string seedBytes;
+    if (FILE* f = fopen((dir + "/seed.rgn").c_str(), "rb")) { char buf[4096]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) seedBytes.append(buf, n); fclose(f); }
+    ASSERT_GT(seedBytes.size(), 60u);
+    { TerrainDeltasBuilder ok(TerrainDeltas{}); ASSERT_TRUE(ReadRegion(dir + "/seed.rgn", ok)); EXPECT_EQ(ok.finish()->chunks.size(), 2u); }
+    Fuzz::RunFile("ReadRegion", dir, 3000, 35264, (size_t)64 << 20,
+        [&](std::mt19937& rng) {
+            std::vector<uint8_t> v(seedBytes.begin(), seedBytes.end());
+            v = Fuzz::MutateBytes(v, rng);
+            if (rng() % 4 == 0 && v.size() >= 28) { const uint32_t big[] = { 0x7FFFFFFFu, 0x40000000u, 0x10000000u }; const uint32_t x = big[rng() % 3]; memcpy(&v[(rng() & 1) ? 20 : 24], &x, 4); } // the first chunk's sizes
+            return std::string(v.begin(), v.end());
+        },
+        [&](const std::string& path) { TerrainDeltasBuilder bld(TerrainDeltas{}); ReadRegion(path, bld); bld.finish(); });
 }
 
 // (#3564) The incremental snapshot equals the from-scratch one after edits, and a snapshot a worker holds

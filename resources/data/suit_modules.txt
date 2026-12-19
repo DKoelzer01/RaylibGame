@@ -2,7 +2,7 @@
 # Effects: oxygen/power (+capacity), jetpack (+fuel and thrust), walk (+speed, softer landings), lamp (+range),
 # food (-hunger), underwater (oxygen drain multiplier in water), insulation (share of the cold felt),
 # thermal (no cold; heat rating = value with suit power, else 1), heat (heat rating = value; the best module wins), grip (steeper ground walkable), scanner (nearest ore within 64 m),
-# gas (cave gas warnings from 15 m with a direction, #1472).
+# gas (cave gas warnings from 15 m with a direction, #1472), vacuum (vacuum-rated: no vacuum damage outside air, #1275).
 oxygen_tank_module | oxygen     | 0.5  | +50% oxygen
 battery_pack       | power      | 0.5  | suit power: the headlamp, power cells, flight (the basic suit has none, #217)
 insulation_module  | insulation | 0.4  | feel only 40% of the cold's extra hunger
@@ -17,3 +17,4 @@ gas_sensor         | gas        | 1    | warns of cave gas from 15 m, with its d
 servo_legs         | walk       | 0.2  | +20% walk speed, safer landings
 grip_boots         | grip       | 1    | walk up ground to ~73 degrees
 food_pouch         | food       | 0.25 | hunger 25% slower
+pressure_seal_module | vacuum | 0 | Vacuum-rated: no vacuum damage in the open

@@ -158,6 +158,8 @@ struct Part {
 };
 static_assert(sizeof(Part) == 20, "Part stays 20 bytes");
 float PartTintFactor(uint8_t tint);
+inline bool IsFreePlaceable(PartType t) { return t >= PartType::Table && t <= PartType::Seat; } // (#3289) furniture: placed at a free sub-cell transform instead of a cell
+struct FreeXform { uint8_t ox = 0; uint8_t oz = 0; uint16_t yaw10 = 0; }; // (#3289) ox/oz: 1/16-cell steps inside the origin cell, 0..15; yaw10: 0.1 degrees, 0..3599
 bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: it shades what is under it (plots.cpp)
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
@@ -209,6 +211,7 @@ public:
     std::vector<Part> parts;            // index = part id (removed parts have type Count)
     float fuel = 0.0f;                  // rocket fuel loaded (kg), when the plot is a rocket
     std::unordered_map<int, float> damage; // rocket parts: part index -> 0 sound .. 1 out of action (saved)
+    std::unordered_map<int, FreeXform> freeX; // (#3289) furniture: part index -> its free sub-cell transform (saved)
     float air = 0.0f;                   // rocket life support: minutes of breathable air loaded (saved)
     struct CellRef { int part; CellShape shape; };
     std::unordered_map<Int3, CellRef> cells; // occupied cell -> part index and its shape there
@@ -263,6 +266,8 @@ public:
     static void SplitBeam(const Part& beam, std::vector<Part>& out);
     bool canPlace(const Part& p) const;
     int place(const Part& p);           // part index, or -1 if blocked
+    int placeFree(const Part& p, const FreeXform& x); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
+    bool freeXform(int partIndex, FreeXform& out) const; // (#3289) the part's free transform; false when it has none
     bool remove(int partIndex);
     // (#1272) The part turned into another type with the same footprint (old saves: a removed machine becomes a chest); same index.
     bool retype(int partIndex, PartType t);

@@ -48,7 +48,7 @@ on:
         type: choice
         options: ["0", "1"]
       extra_scenarios:
-        description: "Also run these scenarios after the headless parts (comma-separated names or tag:X, e.g. fluid/flow-meter; #1447)"
+        description: "Also run these scenarios in the GPU job, with pictures (comma-separated names or tag:X, e.g. fluid/flow-meter; #1447)"
         required: false
         default: ""
         type: string
@@ -69,6 +69,12 @@ on:
         default: "0"
         type: choice
         options: ["0", "1"]
+      planted:
+        description: "Also run the planted-failure check with tier=full (the weekly run does, #3715)"
+        required: false
+        default: "0"
+        type: choice
+        options: ["0", "1"]
       force:
         description: "Run even when this commit already has a finished run (a PR's run otherwise repeats that run's verdict at once, #2706)"
         required: false
@@ -81,17 +87,18 @@ permissions:
 # (#2117, user 2026-11-28) A newer run cancels the one it supersedes, queued or running. One group per branch the run
 # builds (the ref input, the integration branch for a schedule, else the branch it was started on), in three classes so
 # nothing cancels a run that covers more than it does:
-#   full   the nightly, a push to develop, tier=full: a newer full run supersedes it;
+#   full   a push to develop, tier=full: a newer full run supersedes it;
 #   timed  the 4-h batch and tier=scheduled: never cancelled; a duplicate queues and its plan step skips a commit that
 #          already has a passing batch or full run (the `passed` job's self-hosted/passed status, #2219);
 #   run    everything else (a PR's evidence, manual batches): the newest dispatch on the branch wins. The merge bot's
 #          runner-evidence check reads the run on the PR's head SHA, which is the newest one.
+#   sched  every schedule run, the nightly included: its group carries its cron, so it is never cancelled.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ inputs.ref || (github.event_name == 'schedule' && (vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging')) || github.ref_name }}-${{
     ((github.event_name == 'push' || inputs.tier == 'full' || github.event.schedule == '0 5 * * *') && 'full') ||
-    ((github.event_name == 'schedule' || inputs.tier == 'scheduled') && 'timed') || 'run' }}
-  cancel-in-progress: ${{ !((github.event_name == 'schedule' && github.event.schedule != '0 5 * * *') || inputs.tier == 'scheduled') }}
+    ((github.event_name == 'schedule' || inputs.tier == 'scheduled') && 'timed') || 'run' }}${{ github.event_name == 'schedule' && format('-{0}', github.event.schedule) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && inputs.tier != 'scheduled' }}
 
 # The nightly run builds this branch (a schedule always starts on the default branch, main, which lags); a manual run
 # builds its `ref` input, else the branch it was started on.
@@ -99,6 +106,7 @@ env:
   # (#1871, #1870) the integration branch in one place: the repository variable INTEGRATION_BRANCH, default staging
   INTEGRATION: ${{ vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging' }}
   REF: ${{ inputs.ref || (github.event_name == 'schedule' && (vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging') || github.ref) }}
+  WAIT_LOAD_S: '90' # (#2694) load-wait cap in seconds: the box runs at load 20-55 and the long wait burned every scenario step's timeout
   # (#2130) Scenarios that check no picture skip the drawing (src/engine/headless.h NoRender; the harness picks them).
   # The nightly and the weekly run still draw them all, so the draw path keeps a run under every scenario.
   RAYLIBGAME_SCENARIO_NO_RENDER: ${{ (github.event.schedule == '0 5 * * *' || github.event.schedule == '0 5 * * 4') && '0' || '1' }}
@@ -151,7 +159,8 @@ jobs:
     # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
-    timeout-minutes: 75
+    # (#4510 task 592) 90 = build 60 + unit tests 15 + checkout, env and upload (kb invariant-step-timeout-fits-job).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,9 +176,25 @@ jobs:
           bash tools/ci/compile_slot.sh -- cmake --build "$OUT/build" -j "$BUILD_JOBS" --target game_tests
           echo "build: $((SECONDS - start)) s ($RAYLIBGAME_VERSION)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Unit tests (game_tests)
-        timeout-minutes: 10
+        # (#4510 task 592) The same suite ran 1:47 (12-15) and 9:37 (12-16) and hit the old 10-min cap on 12-17: runner
+        # load, not suite growth. 15 min for the step; `timeout 840` ends the suite first so the log names the slow tests.
+        timeout-minutes: 15
         run: |
-          "$OUT/bin/game_tests" --gtest_brief=1
+          mkdir -p "$RUN"
+          log="$RUN/game_tests.log"
+          set +e
+          timeout 840 "$OUT/bin/game_tests" > "$log" 2>&1
+          rc=$?
+          set -e
+          grep -E '^\[  (PASSED|FAILED)  \]|tests? ran' "$log" | tail -5
+          echo "slowest tests:"
+          grep -E '^\[       OK \] .* \([0-9]+ ms\)$' "$log" | sed -E 's/.*\] (.*) \(([0-9]+) ms\)$/\2 ms  \1/' | sort -rn | head -10
+          if [ "$rc" -ne 0 ]; then
+            [ "$rc" -eq 124 ] && echo "game_tests hit the 840 s limit; last test started:" && grep -E '^\[ RUN      \]' "$log" | tail -1
+            grep -E '^\[  FAILED  \]' "$log" | head -20
+            tail -40 "$log"
+            exit "$rc"
+          fi
       - name: Upload the server package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -185,7 +210,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && (needs.package.result == 'success' || needs.package.result == 'skipped')
-      && (needs.plan.outputs.gpu != 'false' || needs.plan.outputs.scenarios != '') }}
+      && (needs.plan.outputs.gpu != 'false' || needs.plan.outputs.scenarios != '' || inputs.extra_scenarios != '') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: ${{ needs.plan.outputs.tier == 'affected' && 90 || 210 }} # (#3408) full: build + GPU checks + fluid + drawing scenarios
     outputs:
@@ -234,7 +259,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios-extra.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
@@ -279,7 +304,7 @@ jobs:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
           RAYLIBGAME_SCENARIO_PICTURES: only
-          RAYLIBGAME_BAKE_MUST_HIT: "0" # this job has no bake warm-up; a cold bake here is slow, not a failure
+          RAYLIBGAME_BAKE_MUST_HIT: "0" # a copied warm bake can be stale (bake-version change): a cold bake here is slow, not a failure (#3519)
         run: |
           # The cpu job's two tag lists (parts 1 and 2), kept in a variable: static check 5 reads only the literal
           # `--scenario` lists. Keep in step with the "Headless scenarios" step of linux-cpu.
@@ -294,13 +319,59 @@ jobs:
           if [ -z "$sel" ]; then echo "drawing scenarios: none in the selection" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           plan=$(echo "$sel" | tr ',' '\n' | wc -l)
           echo "scenarios-gpudraw.log started $plan" > rc-gpudraw.txt # (#2468, #2724) as the cpu job's parts
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+          # (#3519) warm the erosion bake from the newest sibling slot's cache (never deletes; a stale copy re-bakes),
+          # and gate the launch on a quiet box like the join step (#2720) and the shard step (#4058).
+          bash "$GITHUB_WORKSPACE/tools/ci/warm_bake_cache.sh" "$(dirname "$(dirname "$RUN")")" "$RUN/saves" || true
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/gpudraw" \
             > scenarios-gpudraw.log 2>&1 && rc=0 || rc=$?
           echo "scenarios-gpudraw.log $rc $plan" > rc-gpudraw.txt
           grep -E "^scenario: " scenarios-gpudraw.log | grep -vE "heartbeat|waiting" | tail -60 || true
           echo "drawing scenarios ($(echo "$sel" | tr ',' '\n' | wc -l)): exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      - name: Extra scenarios with pictures (#4368)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.extra_scenarios != '' }}
+        timeout-minutes: 20 # backstop only: the harness's per-scenario timeouts end hangs; the job cap is the budget (#3408)
+        continue-on-error: true
+        working-directory: ${{ env.RUN }}
+        env:
+          EXTRA: ${{ inputs.extra_scenarios }}
+          RAYLIBGAME_SCENARIO_PICTURES: "" # `only` would drop named entries that need no pictures
+          RAYLIBGAME_TIMING_GATES: "0"
+          RAYLIBGAME_BAKE_MUST_HIT: "0" # no bake warm-up in this job; a cold bake is slow, not a failure (as the drawing step)
+        run: |
+          echo "scenarios-extra.log started" > rc-extra.txt
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+            --scenario "$EXTRA" --scenario-keep --scenario-out "$RUN/scenarios/extra" \
+            > scenarios-extra.log 2>&1 && rc=0 || rc=$?
+          echo "scenarios-extra.log $rc" > rc-extra.txt
+          grep -E "^scenario: [a-z0-9_/-]+ -> " scenarios-extra.log | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # recording (no --scenario-no-record) forces real rendering and writes sheet.png; --scenario-keep keeps it on PASS
+          miss=0; any=0
+          IFS=',' read -ra entries <<< "$EXTRA"
+          for e in "${entries[@]}"; do
+            case "$e" in tag:*|all) any=1; continue ;; esac
+            grep -q "^scenario: $e -> " scenarios-extra.log || { echo "::error::extra scenario '$e' has no result line in scenarios-extra.log"; miss=1; }
+          done
+          if [ $any = 1 ] && ! grep -qE '^scenario: [^ ]+ -> ' scenarios-extra.log; then
+            echo "::error::extra scenarios (tag: or all) produced no result lines"; miss=1
+          fi
+          if ! grep -qE '^scenario: [^ ]+ -> ' scenarios-extra.log; then
+            echo "::error::extra_scenarios: no scenario matches '$EXTRA' on this branch"
+            echo "- extra_scenarios: no scenario matches '$EXTRA' on this branch" >> "$GITHUB_STEP_SUMMARY"
+            miss=1
+          fi
+          # --scenario-keep keeps a PASS run's capture; the runner is on deweyserver, so the share is local
+          media="/mnt/storage/files/claude-media/raylib-captures/$(date -u +%F)/extra"
+          if mkdir -p "$media" 2>/dev/null; then
+            find "$RUN/scenarios/extra" -name sheet.png | while read -r s; do
+              rel="${s#"$RUN/scenarios/extra/"}"
+              cp "$s" "$media/$(echo "$rel" | tr '/' '_')" || true
+            done
+          else
+            echo "::warning::claude-media share unreachable; sheets stay in $RUN/scenarios/extra"
+          fi
+          exit $miss
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -309,7 +380,7 @@ jobs:
         # when a scenario failure has no known line (or a scenario step broke without listing one); the build, GPU check,
         # server and join steps still fail it themselves.
         run: |
-          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios"
+          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios-extra.log" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
         if: ${{ always() }}
         run: |
@@ -338,6 +409,7 @@ jobs:
             ${{ env.RUN }}/terrain-gpu.log
             ${{ env.RUN }}/scenarios-gpufluid.log
             ${{ env.RUN }}/scenarios-gpudraw.log
+            ${{ env.RUN }}/scenarios-extra.log
             ${{ env.RUN }}/half.log
             ${{ env.RUN }}/parity*.log
             ${{ env.RUN }}/scenarios/
@@ -478,7 +550,7 @@ jobs:
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
           # The two tag lists (static check 5 reads them as parts 1 and 2): fluid, frames, factory; then the rest.
           p1=(--scenario tag:fluid,tag:frames,tag:factory)
-          p2=(--scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net)
+          p2=(--scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net,tag:trader-llm)
           # (#3432) The runner's RAYLIBGAME_CI_SCENARIO_PARTS (default 2, 1..8) sets how many processes run at once. 2: the
           # two lists above. More: both lists expanded to names (the skip list and RAYLIBGAME_SCENARIO_PICTURES applied by
           # the listing) and dealt round-robin, so fluid's long scenarios spread over every part.
@@ -499,9 +571,9 @@ jobs:
           fi
           pids=()
           # (#4058) Gate the launch on the box being quiet, like the join step (#2720): wait until fewer than 8 of the
-          # machine's cores are busy (at most 480 s), then launch anyway - a loaded box stalls the sim clocks (#2690),
+          # machine's cores are busy (at most WAIT_LOAD_S s), then launch anyway - a loaded box stalls the sim clocks (#2690),
           # but CI must never hang on the wait.
-          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 480 -- true
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- true
           for ((n = 1; n <= ${#sels[@]}; n++)); do
             sel=${sels[$((n - 1))]}
             [ -n "$sel" ] || continue
@@ -522,6 +594,10 @@ jobs:
           for ((n = 1; n <= ${#pids[@]}; n++)); do
             echo "--- part $n ---"
             grep -E "^scenario: " scenarios-$n.log | grep -vE "heartbeat|waiting" | tail -60 || true
+            # (#4058) The slowest 15 of this part by wall seconds: the game prints one result line per scenario,
+            # "scenario: NAME -> VERDICT (... s sim, N s wall)" (src/space/scenario.cpp Finish); its last number is the wall seconds.
+            echo "slowest scenarios of part $n (wall s):" >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E "^scenario: [^ ]+ -> .* s wall\)$" "scenarios-$n.log" | awk '{ print $(NF-2), $2 }' | sort -rn | head -15 | awk '{ printf("- %s %s s\n", $2, $1) }' >> "$GITHUB_STEP_SUMMARY" || true
           done
           echo "scenarios ($parts parts, run in parallel):$codes" | tee -a "$GITHUB_STEP_SUMMARY"
           [ $ok -eq 1 ]
@@ -576,25 +652,9 @@ jobs:
           grep -E "^scenario: " scenarios-worldgen.log | grep -vE "heartbeat|waiting" | tail -40 || true
           echo "scenarios worldgen: exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
-      - name: Extra scenarios (the dispatch input extra_scenarios, #1447)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.extra_scenarios != '' }}
-        timeout-minutes: 90 # (up to 45 min waiting for the GPU to itself: tools/ci/gpu_lock.sh)
-        working-directory: ${{ env.RUN }}
-        env:
-          RAYLIBGAME_TIMING_GATES: "0"
-          EXTRA: ${{ inputs.extra_scenarios }}
-        run: |
-          # Scenarios that are local-only (timing) can be measured here on request; their start and end times line up with
-          # the GPU samples (gpu-samples.csv). Labels only: a failure here doesn't fail the job.
-          echo "extra scenarios start: $(date -u +%H:%M:%S)" | tee -a "$GITHUB_STEP_SUMMARY"
-          set +e
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" exclusive 2700 -- "$OUT/bin/game" --scenario "$EXTRA" --scenario-no-record --scenario-out "$RUN/scenarios/extra" > scenarios-extra.log 2>&1
-          set -e
-          echo "extra scenarios end: $(date -u +%H:%M:%S)" | tee -a "$GITHUB_STEP_SUMMARY"
-          grep -E "^scenario: [a-z0-9_/-]+ -> " scenarios-extra.log | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Dedicated server and multiplayer (test_server.sh, test_join.sh)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.server == 'true' }}
-        timeout-minutes: 30 # (#2720) up to 8 min waiting for a quieter machine before test_join
+        timeout-minutes: 30 # (#2720) waiting for a quieter machine (the wait_load cap) before test_join
         continue-on-error: true # (#2468) reports; the "Failures, known or NEW" step decides the job (known #1421 lines no longer turn it red)
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
@@ -613,8 +673,8 @@ jobs:
           fi
           # (#2720) the host and three clients run at once: under a load1 of 17-49 on 12 CPUs the host stalled 15 s in its
           # handshake step and the clients gave up joining. Start when under 8 of the 12 cores are busy (the runner's 4-CPU
-          # quota free; GUESS), or after 8 min anyway.
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 480 -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          # quota free; GUESS), or after the WAIT_LOAD_S cap (90 s) anyway.
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
           rcj=${PIPESTATUS[0]}
           [ "$rc" = 0 ] && rc=$rcj
           echo "join-logs/join.log $rc" > "$RUN/rc-join.txt"
@@ -630,6 +690,14 @@ jobs:
         run: |
           set -o pipefail
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 900 -- bash tools/test_server_soak.sh 2>&1 | tee "$RUN/soak.log"
+      - name: Planted-failure check (the Thursday weekly run or planted=1, #3715)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' && (github.event.schedule == '0 5 * * 4' || inputs.planted == '1') }}
+        timeout-minutes: 20 # backstop only
+        run: |
+          set -o pipefail
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- \
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- \
+          bash "$GITHUB_WORKSPACE/tools/ci/planted_failures.sh" "$OUT/bin/game" "$RUN/planted" 2>&1 | tee "$RUN/planted.log"
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -668,8 +736,18 @@ jobs:
             ${{ env.RUN }}/scenarios-*.log
             ${{ env.RUN }}/gpu-samples.csv
             ${{ env.RUN }}/join-logs/**/*.log
+            ${{ env.RUN }}/planted.log
           retention-days: 7
           if-no-files-found: ignore
+      # (#3213) Nightly: compile and run game_tests with -DRAYLIBGAME_RELEASE_BUILD=ON so the
+      # kReleaseBuild gate paths in src/space/llm.cpp (WeightsInstallError, LlmEngineLoad,
+      # Llm_WeightsStatus) are exercised on the self-hosted runner. Last step of the job on
+      # purpose: it cannot hide the scenario, join-test or summary results above it.
+      - name: "Release test build (game_tests, #3213)"
+        # Full tier only (the nightly, pushes to develop, tier=full dispatches); !cancelled() so an earlier red step does not skip it.
+        if: ${{ !cancelled() && needs.plan.outputs.tier == 'full' }}
+        timeout-minutes: 60
+        run: bash tools/ci/compile_slot.sh -- bash tools/ci/release_build_check.sh
 
   perf:
     name: Perf budgets (report-only, server GPU)
