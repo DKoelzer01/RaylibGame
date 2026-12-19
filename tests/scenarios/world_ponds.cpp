@@ -17,6 +17,10 @@ struct State {
     bool wet = false;
     Vector3 at{}, up{}, side{};
 } S;
+
+// Diagnostics for the "lake shores" step: one dry-floor sample, kept so a failing run can show which lakes and
+// fractions put ground above a lake's level.
+struct DrySample { int id; float r, level, lv2, lo2, elev, frac; };
 }
 
 SCENARIO("world/ponds") {
@@ -74,6 +78,7 @@ SCENARIO("world/ponds") {
         const RiverNetwork* net = pf ? pf->rivers() : nullptr;
         if (!net) { c.fail("no river network"); return true; }
         std::vector<int> lakes; int dryFloor = 0, shoreLow = 0;
+        std::vector<DrySample> dry; float worst = 0.0f;
         for (int i = 0; i < 64; ++i) for (int j = 0; j < 32; ++j) {
             const float lat = (j + 0.5f) / 32.0f * PI - PI / 2.0f, lon = (i + 0.5f) / 64.0f * 2.0f * PI - PI;
             const Vector3 dir = { cosf(lat) * cosf(lon), sinf(lat), cosf(lat) * sinf(lon) };
@@ -90,7 +95,12 @@ SCENARIO("world/ponds") {
                     const Vector3 sdir = Vector3Normalize(Vector3Add(li.dir, Vector3Scale(off, li.r * q / pf->radius)));
                     float l2, o2;
                     if (!net->lakeAt(sdir, l2, o2) || o2 > 0.0f || net->riverNear(sdir, 40.0f)) continue;
-                    if (pf->elevation(sdir, 0.0f) > li.level + 0.05f) ++dryFloor;
+                    const float elev = pf->elevation(sdir, 0.0f);
+                    if (elev > li.level + 0.05f) {
+                        ++dryFloor;
+                        worst = std::max(worst, elev - li.level);
+                        if ((int)dry.size() < 8) dry.push_back(DrySample{ id, li.r, li.level, l2, o2, elev, q });
+                    }
                 }
                 const Vector3 sdir = Vector3Normalize(Vector3Add(li.dir, Vector3Scale(off, (li.r + 6.0f) / pf->radius)));
                 float l2, o2;
@@ -101,6 +111,13 @@ SCENARIO("world/ponds") {
         if (PlanetField::StillWater()) c.eq("lake dry floor", dryFloor, 0);
         else c.metric("lake dry floor", dryFloor, "samples");
         c.metric("lake shore below the level", shoreLow, "samples");
+        if (dryFloor > 0) {
+            for (size_t i = 0; i < dry.size(); ++i)
+                c.note(TextFormat("dry floor sample %d: lake %d r %.1f li.level %.2f lv2 %.2f lo2 %.1f elev %.2f elev-lv2 %+.2f frac %.2f",
+                                  (int)i, dry[i].id, dry[i].r, dry[i].level, dry[i].lv2, dry[i].lo2, dry[i].elev,
+                                  dry[i].elev - dry[i].lv2, dry[i].frac));
+            c.metric("dry floor worst excess", (double)worst, "m");
+        }
         return true;
     });
     s.step("look down on the nearest wet hollow", 90.0, [](ScenarioCtx& c) {
