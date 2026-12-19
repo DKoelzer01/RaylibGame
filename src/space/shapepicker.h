@@ -10,6 +10,7 @@ enum class Cat { All, Recent, Favourites, Structure, Walls, Trim, Windows, Posts
 
 const char* CatName(Cat c);
 Cat CategoryOf(int shapeIndex);
+const char* TileName(int shapeIndex);
 
 void Reset();
 void Frame(const PlayerInput& in, bool buildActive, float dt);

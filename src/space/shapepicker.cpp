@@ -53,6 +53,9 @@ const char* CatName(Cat c) {
     return "";
 }
 
+// (#3406) A tile's label: the name of the shape at this kShapes index, not of (PartType)index.
+const char* TileName(int shapeIndex) { return PartName(kShapes[shapeIndex]); }
+
 Cat CategoryOf(int shapeIndex) {
     switch (shapeIndex) {
         case 0: case 1: return Cat::Structure;
@@ -207,7 +210,7 @@ void Draw() {
     auto vis = Visible();
     for (int n = 0, i = 0; n < (int)vis.size(); ++n, ++i) {
         int idx = vis[n];
-        const char* label = PartName((PartType)idx);
+        const char* label = TileName(idx);
         if ((int)kShapes[idx] == buildTool.part) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.5f, 0.25f, 1.0f));
             if (ImGui::SmallButton(label)) buildTool.part = Pick(idx);
@@ -253,7 +256,15 @@ TEST(ShapePickerLogic, EveryShapeHasACategory) {
     EXPECT_EQ(CategoryOf(10), Cat::Posts);
 }
 
-TEST(ShapePickerLogic, SearchIsACaseInsensitiveSubstring) {
+TEST(ShapePickerLogic, TileNameIsTheKShapesEntryName) {
+    EXPECT_STREQ(TileName(7), "slab");                  // kShapes[7] is PartType::Slab
+    EXPECT_STREQ(TileName(7), PartName(PartType::Slab));
+    EXPECT_STRNE(TileName(7), PartName((PartType)7));   // the old bug: raw index cast
+    EXPECT_STREQ(TileName(0), "cube");
+    EXPECT_STREQ(TileName(10), "post");
+}
+
+TEST(ShapePickerLogic, SearchIsACaseInsensitiveWordPrefix) {
     Reset();
     SetSearch("BEAM");
     EXPECT_EQ(Visible(), (std::vector<int>{4, 5, 6}));
