@@ -209,7 +209,10 @@ void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests a
     else if (t == "Creative" || t == "Catalog") GameUI_ShowScreen(terrainTool.creative ? GameScreen::Catalog : GameScreen::Inventory);
     else GameUI_ShowScreen(GameScreen::Inventory); // "Suit": beside the inventory
 }
-void GameUI_Toast(const char* text) { toast = text; toastUntil = GetTime() + 2.5; ++toastCount; }
+void GameUI_Toast(const char* text) {
+    if (!settings.showToasts) return; // (#575) the Interface tab's toggle hides toasts; a suppressed toast does not count
+    toast = text; toastUntil = GetTime() + 2.5; ++toastCount;
+}
 int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
 
 static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
@@ -2837,6 +2840,16 @@ TEST(GameUIToastSeam, CountsEveryToast) {
     GameUI_Toast("one");
     GameUI_Toast("two");
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 2);
+}
+
+TEST(GameUIToastSeam, SuppressedToastsDoNotCount) {
+    const int t0 = GameUI_TestToastCount();
+    settings.showToasts = false;
+    GameUI_Toast("hidden");
+    EXPECT_EQ(GameUI_TestToastCount(), t0) << "a suppressed toast does not count";
+    settings.showToasts = true;
+    GameUI_Toast("shown");
+    EXPECT_EQ(GameUI_TestToastCount(), t0 + 1);
 }
 
 TEST(GameUiPalette, StatusColoursFollowTheColourVisionMode) {
