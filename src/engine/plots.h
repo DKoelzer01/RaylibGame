@@ -92,6 +92,7 @@ enum class PartType : uint8_t {
     Piston,                                                          // (#3839) piston: extends a body with rotation power (data only)
     Table, Shelf, Bench, Seat,               // (#3775) furniture (appended)
     ValleyRoof,          // (#3727) valley roof piece: one cell, a union of two roof wedges (cross gables)
+    LaunchPad,                                                         // (#4326) launch pad: one flat cell; Part::material unused (0)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
