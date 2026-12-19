@@ -68,6 +68,7 @@
 #include "telescope.h"
 #include "glcaps.h"
 #include "buildtool.h"
+#include "shapepicker.h" // (#3406) the build tool's shape picker panel
 #include "ruincache.h" // (#2072)
 #include "recorder.h"
 #include "scenario.h"
@@ -111,6 +112,7 @@
 #include "laddertasks.h"
 #include "researchlabs.h"
 #include "events.h"
+#include "caravan.h"
 #include "machinemodels.h"
 #include "artsubmit.h"
 #include "beltmodels.h" // (#2053)
@@ -454,6 +456,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Blueprint_ResetGhosts(); // (#1018)
         Claims_Reset(); // (#343)
         Events_Reset();
+        Caravan_Reset(); // #3781 caravan visits
         Particles_Clear();
         SpellFx_Clear(); // (#2703) its lights hold their body
         SpellHost_Reset(); // (#2596) decks and spells in flight belong to the old world
@@ -11632,7 +11635,7 @@ int main(int argc, char** argv)
             if (!loading) { PROFILE_SCOPE("gu: Fishing_Update"); Fishing_Update(world, frameDt, gameInput && alive && !ship.piloted && !Interact_RmbConsumed()); } // (#176)
             if (!loading) { PROFILE_SCOPE("gu: Trapping_Update"); Trapping_Update(world); } // snares (#176)
             // (#822) Q: the off hand's food (eaten, when not full) or consumable (an oxygen canister, a power cell), one at a time
-            if (!loading && gameInput && alive && !GameUI_InventoryOpen() && PlayerInput_BindingPressed(Act::OffHandUse)) {
+            if (!loading && gameInput && alive && !GameUI_InventoryOpen() && !buildTool.active && PlayerInput_BindingPressed(Act::OffHandUse)) {
                 const std::string id = inventory.offHand().id;
                 if (id.empty()) GameUI_Toast("Your off hand is empty: put food or an oxygen canister there (the inventory, beside you)");
                 else if (Survival_IsFood(id) || Survival_IsUsable(id)) { if (!Survival_UseItem(id) && Survival_IsFood(id)) GameUI_Toast("You're not hungry"); }
@@ -11640,10 +11643,13 @@ int main(int argc, char** argv)
                 else if (id == "telescope" && !ship.piloted) { Telescope_SetActive(world, !telescope.active); Audio_Play(Sfx::Build, 0.25f, telescope.active ? 1.6f : 1.3f); } // (#534)
                 else GameUI_Toast(TextFormat("%s uses food, a consumable, a bucket or the telescope from the off hand", PlayerInput_KeyName(PlayerInput_Binding(Act::OffHandUse))));
             }
+            // (#3781) RMB beside a visiting caravan opens the barter (part 3 draws the trade UI)
+            if (!loading && gameInput && alive && !ship.piloted && !Interact_RmbConsumed() && Caravan_BarterAvailable() && PlayerInput_BindingPressed(Act::Secondary)) Caravan_RequestBarter();
             if (!loading) { PROFILE_SCOPE("gu: DungeonTraps_Update"); DungeonTraps_Update(world); } // dungeon traps (#719)
             if (!loading) { PROFILE_SCOPE("gu: CaveGas_Update"); CaveGas_Update(world); } // cave gas pockets (#1472)
             if (!loading) ConjuredField_Update(SimTime()); // conjured mana fields expire (#2789; a client has none: the host's edits reach it)
             if (!loading) { PROFILE_SCOPE("gu: Events_Update"); Events_Update(world, frameDt); } // meteor showers (#177)
+            if (!loading) { PROFILE_SCOPE("gu: Caravan_Update"); Caravan_Update(world, frameDt); } // caravan visits (#3781)
             if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)
             // #348 soak window (a host with RAYLIBGAME_SOAK_PLAYERS=N): from when N players are online until one leaves (or
             // RAYLIBGAME_SOAK_SECONDS), the frame work time (mean, p99, max), the per-system CPU breakdown and the traffic per client.
@@ -12050,6 +12056,7 @@ int main(int argc, char** argv)
         GpuTimer_CpuMark("world+lights");
         if (gameState == 1) Hotbar_Update(world, Interact_FilterRmb(PlayerInput_If(gameInput && alive, PlayerInput_Frame())), ship.piloted); // (#1716: eating, the torch)
         if (gameState == 1) BuildTool_Update(world, PlayerInput_If(gameInput && alive, PlayerInput_Frame()), !ship.piloted && !Rocket_Boarded() && !player.flyMode && !telescope.active && alive);
+        if (gameState == 1) ShapePicker::Frame(PlayerInput_If(gameInput && alive, PlayerInput_Frame()), buildTool.active, GameFrameTime()); // (#3406) hold Q: the shape picker
         if (gameState == 1 && !loading) Animals_Aim(world, PlayerInput_If(gameInput && alive && !ship.piloted, PlayerInput_Frame())); // this frame's camera (#222)
         if (gameState == 1 && !loading) MagicSight_Update(world, std::min(GameFrameTime(), 0.1f), PlayerInput_If(gameInput && alive && !ship.piloted && !GameUI_InventoryOpen(), PlayerInput_Frame())); // (#1249) RAYLIBGAME_MAGIC
         if (gameState == 1 && !loading && alive) MagicDiscovery_Update(world, std::min(GameFrameTime(), 0.1f)); // (#1250) finds, node motes, the Arcane line
@@ -15283,6 +15290,7 @@ int main(int argc, char** argv)
                 rlImGuiBegin();
                 DebugUI_Draw(world);
                 GameUI_Draw(world);
+                if (gameState == 1) ShapePicker::Draw(); // (#3406)
                 if (gameState == 1) CommandLine_Draw(); // (#823)
                 BugReport_Draw();
                 BugReport_Update();

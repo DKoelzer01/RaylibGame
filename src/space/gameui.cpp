@@ -857,6 +857,10 @@ static void DrawCell(int i, float cw, float cell) {
     ImGui::PopID();
 }
 
+// (#3406) The Deposit key fires only with a chest nearby and the build tool inactive:
+// KEY_Q also toggles the shape picker (Act::ShapePicker); ungated, both fire at once.
+static bool DepositKeyAllowed(int nChests, bool buildActive) { return nChests > 0 && !buildActive; }
+
 // cell: a cell's size (px): 54 beside another screen; the Inventory screen sizes it to fill its area (#887).
 static void DrawGrid(float cell = 54.0f) {
     const float gap = 4.0f, bin = cell; // (#1148, #1161: the bin and the off hand at the one slot size, side by side)
@@ -895,7 +899,7 @@ static void DrawGrid(float cell = 54.0f) {
     // Deposit (button or Q): items a nearby chest already holds go into it.
     const int nChests = uiWorld ? (int)Storage_NearbyChests(*uiWorld).size() : 0;
     ImGui::BeginDisabled(nChests == 0);
-    if ((ImGui::Button("Deposit (Q)") || (nChests > 0 && PlayerInput_BindingPressed(Act::Deposit))) && uiWorld) {
+    if ((ImGui::Button("Deposit (Q)") || (DepositKeyAllowed(nChests, buildTool.active) && PlayerInput_BindingPressed(Act::Deposit))) && uiWorld) {
         const int kinds = Storage_Deposit(*uiWorld);
         GameUI_Toast(kinds > 0 ? TextFormat("Deposited %d kind%s of item into nearby chests", kinds, kinds > 1 ? "s" : "") : "Nothing here matches what the nearby chests hold");
         if (kinds > 0) Audio_Play(Sfx::Pickup, 0.5f, 0.8f);
@@ -2837,6 +2841,13 @@ TEST(GameUIToastSeam, CountsEveryToast) {
     GameUI_Toast("one");
     GameUI_Toast("two");
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 2);
+}
+
+TEST(GameUIDepositKey, FiresOnlyWithoutBuildToolAndChestsNearby) {
+    EXPECT_TRUE(DepositKeyAllowed(1, false));   // chest nearby, build mode off: Q deposits
+    EXPECT_FALSE(DepositKeyAllowed(0, false));  // no chest: Q never deposits
+    EXPECT_FALSE(DepositKeyAllowed(1, true));   // build tool active (#3406): Q is the shape picker
+    EXPECT_FALSE(DepositKeyAllowed(0, true));
 }
 
 TEST(GameUiPalette, StatusColoursFollowTheColourVisionMode) {
