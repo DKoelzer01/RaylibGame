@@ -120,6 +120,16 @@ bool WorldProfile_ParseLine(const std::string& line, WorldProfile& p, std::strin
         else { p.hasSky = true; p.skyHeight = f[0]; p.hazeHeight = f[1]; p.cloudHeight = f[2]; }
         return true;
     }
+
+    if (key == "aerial") {
+        float f;
+        if (v.size() != 1 || !ParsePositive(v[0], f) || f > 8.0f) {
+            error = "aerial is one scale > 0 and <= 8 (1 = today)";
+            return false;
+        }
+        p.hazeViewScale = f;
+        return true;
+    }
     if (key == "biomes") {
         if (v.empty()) { error = "biomes is all or a list of biome names"; return false; }
         if (v.size() == 1 && v[0] == "all") { p.allBiomes = true; p.biomes.clear(); return true; }
@@ -266,6 +276,24 @@ TEST(WorldProfile, ParseLineAcceptsAndRejects) {
     EXPECT_FALSE(WorldProfile_ParseLine("colour red", p, e));
 }
 
+// (#3713) the `aerial` key scales the haze view distance; a rejected line keeps the earlier value.
+TEST(WorldProfile, AerialKeyParsesAndDefaultsToOne) {
+    EXPECT_FLOAT_EQ(WorldProfile_Default(BodyKind::Planet, "terra").hazeViewScale, 1.0f);
+    WorldProfile p = WorldProfile_Default(BodyKind::Planet, "z");
+    std::string e;
+    EXPECT_TRUE(WorldProfile_ParseLine("aerial 3", p, e));
+    EXPECT_FLOAT_EQ(p.hazeViewScale, 3.0f);
+    EXPECT_FALSE(WorldProfile_ParseLine("aerial 9", p, e));
+    EXPECT_EQ(e, "aerial is one scale > 0 and <= 8 (1 = today)");
+    EXPECT_FLOAT_EQ(p.hazeViewScale, 3.0f);
+    EXPECT_FALSE(WorldProfile_ParseLine("aerial 0", p, e));
+    EXPECT_EQ(e, "aerial is one scale > 0 and <= 8 (1 = today)");
+    EXPECT_FLOAT_EQ(p.hazeViewScale, 3.0f);
+    EXPECT_FALSE(WorldProfile_ParseLine("aerial 1 2", p, e));
+    EXPECT_EQ(e, "aerial is one scale > 0 and <= 8 (1 = today)");
+    EXPECT_FLOAT_EQ(p.hazeViewScale, 3.0f);
+}
+
 // (#1298) radius and gravity moved from bodies.txt into the world files: the loaded system, and so the lines saves
 // and joining players get, must be exactly what bodies.txt said before the move.
 TEST(WorldProfile, BodiesFileResolvesToTheOldDefinitions) {
@@ -277,6 +305,17 @@ TEST(WorldProfile, BodiesFileResolvesToTheOldDefinitions) {
     EXPECT_EQ(FormatBodyDef(sys.bodies[1]), "moon luna radius=10000 orbit=terra,500000,30 day=86400 gravity=auto");
     EXPECT_EQ(sys.bodies[0].gravity, -1.0f); // auto, as before
     EXPECT_EQ(sys.bodies[1].gravity, -1.0f);
+}
+
+TEST(WorldProfile, SolYearIsNinetySixDays) {
+    WorldProfile_ClearCache();
+    SystemDef sys;
+    ASSERT_TRUE(LoadSystemDef("resources/data/bodies.txt", sys));
+    const BodyDef* sol = nullptr;
+    for (const BodyDef& b : sys.bodies) if (b.kind == BodyKind::Star) sol = &b;
+    ASSERT_TRUE(sol != nullptr) << "no star line in bodies.txt";
+    EXPECT_DOUBLE_EQ(sol->yearSeconds, 345600.0);          // 96 days of 3600 s (#3328)
+    EXPECT_DOUBLE_EQ(sol->yearSeconds / 4.0, 24.0 * 3600.0); // four seasons of 24 days
 }
 
 // round trip, #1857 M15

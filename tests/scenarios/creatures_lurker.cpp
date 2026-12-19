@@ -6,6 +6,7 @@
 #include "scenario.h"
 #include "animals.h"
 #include "creatures.h"
+#include "gameui.h"
 #include "player.h"
 #include "survival.h"
 #include "voxel.h"
@@ -14,7 +15,7 @@
 #include <string>
 
 namespace {
-struct St { uint64_t net = 0; float d0 = 0.0f; float health0 = 100.0f; Vector3 floor{}, up{}; int drops0 = 0; double hitAt = -1.0; } S;
+struct St { uint64_t net = 0; float d0 = 0.0f; float health0 = 100.0f; Vector3 floor{}, up{}; int drops0 = 0; int toasts0 = 0; double hitAt = -1.0; } S;
 
 Vector3 FeetLocal(ScenarioCtx& c) { return c.body->toLocal((player.position - c.world.renderOrigin).toFloat()); }
 float DistToIt(ScenarioCtx& c) { const int i = Animals_FindNet(S.net); return i < 0 ? -1.0f : Vector3Distance(Animals_Position(i), FeetLocal(c)); }
@@ -26,6 +27,7 @@ SCENARIO("creatures/arena-lurker") {
     s.tags = { "creatures" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 90.0;
+    s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #1938: pinned to the old start; the scored start (#1883) moves the ground the lurker is spawned on
 
     s.step("settle", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("1 s of play and an idle world");
@@ -140,6 +142,7 @@ SCENARIO("creatures/lurker-ceiling") {
             player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Add(under, Vector3Scale(S.up, 0.2f))));
             S.health0 = survival.health = 100.0f;
             S.drops0 = Animals_LurkerDrops();
+            S.toasts0 = GameUI_TestToastCount(); // (#4024)
             return false;
         }
         // (#1224) No noise: standing right under it sets it off (it feels the steps). It used to need running steps (a walk
@@ -148,6 +151,7 @@ SCENARIO("creatures/lurker-ceiling") {
         c.check("it dropped on the player", true);
         c.near("x1.5: 13.5", S.health0 - survival.health, 13.5, 0.8);
         c.check("off the ceiling", !Animals_Clinging(i));
+        c.check("no narration toast for the rattle or the drop", GameUI_TestToastCount() == S.toasts0); // (#4024)
         survival.health = 100.0f;
         return true;
     });

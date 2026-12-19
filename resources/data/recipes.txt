@@ -29,6 +29,8 @@ blast_furnace 1   = bronze_plate 8, any_stone 16, clay 8
 vacuum_tube 1     = glass 1, copper_wire 2, steel_plate 1
 basic_circuit 1   = vacuum_tube 2, copper_wire 4, steel_plate 1
 lv_hull 1         = steel_plate 6, steel_screw 4
+# (#3812) tube at LV: GUESS cost, per docs/notes/plans/tubes-build-steps.md step 2 open question 1.
+tube 2 = steel_plate 2, glass 1
 generator 1       = lv_hull 1, copper_wire 4, steel_plate 4
 electric_furnace 1 = lv_hull 1, lv_heating_coil 2, basic_circuit 1, cable 2
 macerator 1       = lv_hull 1, lv_motor 1, basic_circuit 2
@@ -124,11 +126,17 @@ fibre 2            = wool 1
 fence 2            = any_planks 3
 gate 1             = any_planks 3, fibre 1
 bed 1              = any_planks 6, fibre 4
+table 1 = any_planks 6, fibre 2
+shelf 1 = any_planks 4, fibre 2
+bench 1 = any_planks 6, fibre 4
+seat 1 = any_planks 2, fibre 2
 # (#2402) the shrine: GUESS cost; the Wards tome page will gate it (magic only)
 shrine 1           = stone 20, fibre 4
 # (#1275) the station hatch: GUESS cost; an airlock follows
 hatch 1            = iron_plate 4
 airlock 1          = hatch 1, iron_plate 2
+# (#3839) piston: GUESS cost; steel_plate/steel_gear/copper_wire are materials.txt-generated ids
+piston 1 = steel_plate 4, steel_gear 2, copper_wire 2
 # (#1105) ladders: 4 of them climb 2 m
 ladder 4           = any_planks 2
 # Claim banners (#343): one per quest tier band; placed in multiplayer, they claim 100 / 200 / 400 / 800 m across for the team.
@@ -143,13 +151,15 @@ retraining_manual 1  = cloth 2, charcoal 2, any_planks 1
 field_suit 1         = steel_plate 6, cloth 6, hide 2
 explorer_suit 1      = titanium_alloy_ingot 6, advanced_circuit 2, cloth 4
 oxygen_tank_module 1 = iron_plate 4, glass 2
+pressure_seal_module 1 = steel_plate 4, vacuum_tube 2   # GUESS (#1275)
 battery_pack 1       = power_cell 2, copper_wire 4, basic_circuit 1
 insulation_module 1  = wool 6, cloth 2
 rebreather 1         = glass 2, bronze_plate 2, cloth 1
 thruster_pack 1      = mv_hull 1, steel_plate 4, good_circuit 2
 flight_pack 1        = mv_hull 1, good_circuit 2, thruster_pack 1
 lamp_upgrade 1       = glass 2, copper_wire 2, basic_circuit 1
-thermal_regulator 1  = copper_wire 6, basic_circuit 2, cloth 2
+# (#3789) MV-era ingredients (user ruling 2026-12-11); the counts mv_hull 1, aluminium_plate 2, cloth 2 are GUESS.
+thermal_regulator 1  = mv_hull 1, aluminium_plate 2, cloth 2
 # (#2071 PR 3) The T3 heat gear (heat rating 1, the middle band): coolant lines of bronze plate stitched into cloth. GUESS: inputs.
 cooling_vest 1       = bronze_plate 4, cloth 4, glass 2
 ore_scanner 1        = basic_circuit 3, copper_wire 4, glass 1
@@ -212,9 +222,9 @@ peridot_block 1      = peridot 4
 obsidian_block 1     = obsidian 4
 diamond_block 1      = diamond 4
 # Moon and ring tiers (M24).
-ev_hull 1            = titanium_alloy_plate 4, superconductor 4, iridium_ingot 1
-fusion_reactor 1     = ev_hull 1, superconductor 8, advanced_circuit 2, platinum_ingot 2
-mass_driver 1        = ev_hull 1, superconductor 12, steel_plate 8, advanced_circuit 1
+iv_hull 1            = titanium_alloy_plate 4, superconductor 4, iridium_ingot 1
+fusion_reactor 1     = iv_hull 1, superconductor 8, advanced_circuit 2, platinum_ingot 2
+mass_driver 1        = iv_hull 1, superconductor 12, steel_plate 8, advanced_circuit 1
 cargo_capsule 1      = aluminium_plate 4, iron_plate 2
 fibre 2           = cactus 1
 # Research (#1193, #1030; the doc's pack recipes): packs by hand (slow: the assembler is the real route, later) and the labs.
@@ -337,3 +347,26 @@ mv_heating_coil 1    = nickel_wire 8, steel_screw 1
 hv_motor 1           = steel_rod 2, aluminium_wire 8, aluminium_plate 1
 hv_pump 1            = hv_motor 1, valve 1, cable 2, steel_screw 2
 hv_heating_coil 1    = nickel_wire 8, aluminium_plate 1, steel_screw 1
+
+# (#3790) Research-unlocked gear: the rifle (T4), the energy shield module (T5), the diving suit and the
+# survey scanner (T6). GUESS: every count and input; tier materials only (T4 steel/copper/basic circuits,
+# T5 aluminium and good circuits, T6 titanium and advanced circuits).
+rifle 1 = steel_plate 2, copper_wire 4, basic_circuit 1
+shield_module 1 = aluminium_plate 2, good_circuit 1, steel_plate 2
+diving_suit 1 = titanium_plate 2, aluminium_plate 2, glass 2
+survey_scanner 1 = advanced_circuit 2, titanium_plate 1, glass 3
+
+# GUESS (#3667): a chitin plate cut by hand from tunnel-lurker chitin: three chitin, like a leather plate takes three hide.
+chitin_plate 1 = chitin 3
+
+# GUESS (#4235): copper_cable, steel_shield, overclocker rows; sulfuric_acid is in machine_recipes.txt.
+copper_cable 4 = copper_wire 4
+steel_shield 1 = steel_plate 2, steel_fittings 1, fibre_lining 1
+overclocker 1 = basic_circuit 4, copper_wire 8, steel_plate 2
+
+# (#4235, #3797) Explosives hand recipes: the outputs the research nodes unlock. Counts GUESS.
+gunpowder 2 = sulfur 1, nitre 1, charcoal 1
+blasting_charge 1 = gunpowder 2, cloth 1
+dynamite 2 = blasting_charge 1, cloth 1
+tnt_charge 1 = blasting_charge 2, gunpowder 3
+detonator 1 = iron_ingot 1, gunpowder 1, any_stone 1

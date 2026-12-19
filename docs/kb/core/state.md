@@ -20,7 +20,8 @@ roundtrip, name palette) are open. architecture.md's "Saves and migrations" sect
 **Part order.** Saves no longer depend on `PartType` order (the palette); `NetPart` ids and the range predicates still
 do, so CLAUDE.md's "append at the end" stays the rule (`core.part-type-order`).
 
-**Frames (Plan 11).** #667 (Plan 11 body frames) is open and frames are off by default behind `RAYLIBGAME_FRAMES=1`.
+**Frames (Plan 11).** #667 (Plan 11 body frames) is open and frames are on by default since F8a (#2114);
+`RAYLIBGAME_FRAMES=0` turns them off.
 #1412 (F4 cameras, render-only origin) and #2113 (F8b delete the pre-frames paths) are open: until then two code paths
 exist, and `renderOrigin` uses outside drawing are counted by a warning-only ratchet (static check 4).
 

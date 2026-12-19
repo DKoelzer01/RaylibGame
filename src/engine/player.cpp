@@ -3,6 +3,8 @@
 #include <chrono>
 #include "world.h"
 #include "playerinput.h"
+#include "envflag.h"
+#include "worldtypes.h" // Planetoid (refreshCollideCache reads its edit log)
 
 #include <raymath.h>
 #include <algorithm>
@@ -86,7 +88,9 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     PROFILE_FUNCTION();
     // #768: the collision cache lives for one update only. Carried across updates it made the physics depend on history:
     // a client replaying from a corrected state skipped differently from the server, and predictions drifted.
-    for (bool& v : collideCache.valid) v = false;
+    static const bool collideLog = EnvFlag("RAYLIBGAME_COLLIDE_CACHE_LOG"); // read once (getenv each update is waste)
+    if (collideLog) refreshCollideCache();
+    else for (bool& v : collideCache.valid) v = false;
     // (F2b, #1146) Moved from outside since the last update (a spawn, placeAt, a respawn, a load): the velocity was set in
     // world terms then, so the frame path converts it again instead of restoring the last flight's stored frame velocity.
     movedOutside = (position - lastEndPosition).length() > 1e-6;
@@ -111,6 +115,7 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     }
     impactSpeed = landingSpeed = 0.0f; // per-frame; cleared before the fly-mode early return too
     jetpackFiring = false;
+    if (!grounded) sinceAirborne = 0.0f; else sinceAirborne += dt; // (#3433) the Dragoon window's clock
     if (flyMode) {
         // (#1555) The body under the player, flying too: this branch returns before the walking path sets it, so a player who
         // started flying (every scenario does) had none - the build tool, /locate and /tp found "no world" and /tp never landed.
@@ -1192,6 +1197,31 @@ void Player::poisonCollideCache() {
     collideCache.body = nearest; collideCache.edits = nearest ? nearest->edits.get() : nullptr;
 }
 
+void Player::refreshCollideCache() {
+    Planetoid* p = const_cast<Planetoid*>(static_cast<const Planetoid*>(collideCache.body));
+    if (!p) return;
+    if (editCursorBody != collideCache.body) { // cursor from another body (or none yet): its revisions mean nothing here
+        for (bool& v : collideCache.valid) v = false;
+        editCursor = p->editLog.head();
+        editCursorBody = collideCache.body;
+        collideCache.edits = p->edits.get();
+        return;
+    }
+    const float margin = radius + 0.05f; // m: #768 radius + kClearMargin
+    const float inv = 1.0f / p->scale;
+    const EditRead rd = p->editLog.read(editCursor, [&](const EditRecord& r) {
+        for (int si = 0; si < 8; ++si) if (collideCache.valid[si]) {
+            const Vector3& e = collideCache.centre[si];
+            const Vector3 q = { std::clamp(e.x, r.lo.x, r.hi.x), std::clamp(e.y, r.lo.y, r.hi.y), std::clamp(e.z, r.lo.z, r.hi.z) };
+            if (Vector3Distance(e, q) <= (collideCache.dist[si] + margin) * inv) collideCache.valid[si] = false;
+        }
+        return true;
+    });
+    if (rd.lost > 0 || (rd.delivered == 0 && p->edits.get() != collideCache.edits))
+        for (bool& v : collideCache.valid) v = false;
+    collideCache.edits = p->edits.get();
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the multiplayer state (netState / applyNetState) in the body's frame ----
 #include "unit_helpers.h"
@@ -1295,5 +1325,127 @@ TEST_F(PlayerNetTest, UnknownBodyIsRefused) {
     EXPECT_FALSE(p.applyNetState(world, s));
     Player::NetState out;
     EXPECT_FALSE(Player{}.netState(world, out)) << "no body yet";
+}
+
+namespace {
+struct PlayerCollideCacheTest : ::testing::Test {
+    std::unique_ptr<Planetoid> body;
+    Player player;
+    void SetUp() override {
+        body = std::make_unique<Planetoid>("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 100.0f);
+    }
+};
+}
+
+TEST_F(PlayerCollideCacheTest, BoxSelectsEntries) {
+    Player::CollideCache& cc = player.cacheForTest();
+    cc.body = body.get(); cc.edits = body->edits.get();
+    player.editCursorBody = body.get();
+    cc.valid[0] = true; cc.centre[0] = { 10, 0, 0 }; cc.dist[0] = 1.0f;
+    cc.valid[1] = true; cc.centre[1] = { 50, 0, 0 }; cc.dist[1] = 1.0f;
+    EditRecord r;
+    r.cause = EditCause::Test; r.lo = { 9, -1, -1 }; r.hi = { 11, 1, 1 };
+    body->editLog.append(r);
+    player.refreshCollideCache();
+    EXPECT_FALSE(cc.valid[0]);
+    EXPECT_TRUE(cc.valid[1]);
+}
+
+// (#3438) a cursor ahead of the log (the body restarted at revision 0) is treated as everything-changed once:
+// read() reports lost and resyncs; every entry is dropped.
+TEST_F(PlayerCollideCacheTest, LostCursorResyncsDroppingAll) {
+    auto& cc = player.cacheForTest();
+    cc.body = body.get();
+    player.editCursorBody = body.get();
+    cc.edits = body->edits.get();
+    cc.centre[0] = Vector3{ 10.0f, 0.0f, 0.0f }; cc.dist[0] = 1.0f; cc.valid[0] = true;
+    cc.centre[1] = Vector3{ 50.0f, 0.0f, 0.0f }; cc.dist[1] = 1.0f; cc.valid[1] = true;
+    player.editCursor.next = 99; // the log sits at revision 0: read() returns lost=1 and resyncs
+    player.refreshCollideCache();
+    EXPECT_FALSE(cc.valid[0]);
+    EXPECT_FALSE(cc.valid[1]);
+    EXPECT_EQ(player.editCursor.next, body->editLog.revision() + 1);
+}
+
+// (#3438) a path that replaces p.edits without recording (world load, promote/demote, NetClient_LoadCache,
+// the bench): no record is delivered and the pointer differs -> drop all, store the new pointer.
+TEST_F(PlayerCollideCacheTest, UnrecordedPointerChangeDropsAll) {
+    auto& cc = player.cacheForTest();
+    cc.body = body.get();
+    player.editCursorBody = body.get();
+    cc.edits = body->edits.get();
+    cc.centre[0] = Vector3{ 10.0f, 0.0f, 0.0f }; cc.dist[0] = 1.0f; cc.valid[0] = true;
+    body->edits = std::make_shared<TerrainDeltas>(); // unrecorded swap: no EditRecord is appended
+    player.refreshCollideCache();
+    EXPECT_FALSE(cc.valid[0]);
+    EXPECT_EQ(cc.edits, body->edits.get());
+}
+
+// (#3438) a recorded dig drops only entries inside its box; kept entries still equal a fresh
+// TerrainSurfaceDistance; a fill at the antipode reaches none; a lost cursor or an unrecorded
+// edits swap drops everything.
+TEST_F(PlayerCollideCacheTest, BothPathsAgreeOnEveryKeptEntry) {
+    auto& cc = player.cacheForTest();
+    cc.body = body.get();
+    player.editCursorBody = body.get();
+    cc.edits = body->edits.get();
+    const Vector3 dirs[4] = { { 0, 72, 0 }, { 72, 0, 0 }, { 0, 0, 72 }, { -72, 0, 0 } };
+    auto ok = [&](int i, float& d) { Vector3 n; return TerrainSurfaceDistance(*body, dirs[i], d, n); };
+    for (int i = 0; i < 4; ++i) { // mean surface 0.72 * radius = 72 m
+        float d; ASSERT_TRUE(ok(i, d));
+        cc.centre[i] = dirs[i]; cc.dist[i] = d; cc.valid[i] = true;
+    }
+    ApplyTerrainEdit(*body, TerrainEdit{ Vector3{ 0, 72, 0 }, 5.0f, -1.0f }, EditCause::Test); // dig, record 1
+    player.refreshCollideCache();
+    EXPECT_FALSE(cc.valid[0]);
+    for (int i = 1; i < 4; ++i) { // ~95 m from the dig box: kept, still correct
+        ASSERT_TRUE(cc.valid[i]);
+        float d; ASSERT_TRUE(ok(i, d)); EXPECT_FLOAT_EQ(cc.dist[i], d);
+    }
+    ApplyTerrainEdit(*body, TerrainEdit{ Vector3{ 0, -72, 0 }, 5.0f, 1.0f }, EditCause::Test); // fill, record 2
+    player.refreshCollideCache();
+    for (int i = 1; i < 4; ++i) {
+        ASSERT_TRUE(cc.valid[i]);
+        float d; ASSERT_TRUE(ok(i, d)); EXPECT_FLOAT_EQ(cc.dist[i], d);
+    }
+    player.editCursor.next = 1000; // ahead of the log: lost, resync, drop all
+    player.refreshCollideCache();
+    for (int i = 0; i < 4; ++i) EXPECT_FALSE(cc.valid[i]);
+    EXPECT_EQ(player.editCursor.next, body->editLog.revision() + 1);
+    body->edits = std::make_shared<TerrainDeltas>(); // unrecorded swap: drop all
+    player.refreshCollideCache();
+    for (int i = 0; i < 4; ++i) EXPECT_FALSE(cc.valid[i]);
+}
+
+// (#3438) a cursor that followed another body's log keeps only its revisions: the first refresh on this body
+// drops every entry, resyncs the cursor to the log head and records the body.
+TEST_F(PlayerCollideCacheTest, CursorFromAnotherBodyResyncsDroppingAll) {
+    auto& cc = player.cacheForTest();
+    auto other = std::make_unique<Planetoid>("other", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    EditRecord r;
+    r.cause = EditCause::Test; r.lo = { 0, 0, 0 }; r.hi = { 1, 1, 1 };
+    for (int i = 0; i < 3; ++i) body->editLog.append(r);
+    cc.body = body.get();
+    cc.edits = body->edits.get();
+    cc.valid[0] = true; cc.centre[0] = { 50, 0, 0 }; cc.dist[0] = 1.0f;
+    player.editCursorBody = other.get();
+    player.editCursor.next = 2;
+    player.refreshCollideCache();
+    EXPECT_FALSE(cc.valid[0]);
+    EXPECT_EQ(player.editCursor.next, body->editLog.revision() + 1);
+    EXPECT_EQ(player.editCursorBody, (const void*)body.get());
+}
+
+TEST(PlayerDragoonWindow, AirborneOrDodgedRule) { // (#3433) airborne, landed under 0.5 s ago, or dodging
+    Player p;
+    p.grounded = true;
+    EXPECT_FALSE(p.airborneOrDodged(false)) << "a fresh grounded player";
+    p.sinceAirborne = 0.49f;
+    EXPECT_TRUE(p.airborneOrDodged(false)) << "just landed";
+    p.sinceAirborne = 0.5f;
+    EXPECT_FALSE(p.airborneOrDodged(false)) << "0.5 s after landing is out";
+    EXPECT_TRUE(p.airborneOrDodged(true)) << "the dodge window counts";
+    p.grounded = false; p.sinceAirborne = 0.0f;
+    EXPECT_TRUE(p.airborneOrDodged(false)) << "airborne";
 }
 #endif

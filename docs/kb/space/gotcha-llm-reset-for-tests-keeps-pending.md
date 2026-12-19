@@ -1,0 +1,14 @@
+---
+id: space.gotcha-llm-reset-for-tests-keeps-pending
+title: LlmEngineResetForTests resets the engine model cache only; g_pending and g_lastEngineError survive
+kind: gotcha
+area: space
+topics: [llm, engine-backend, testing]
+sources: ["src/space/llm.cpp:LlmEngineResetForTests", "#3893"]
+paths: [src/space/llm.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-15 81c9f940 kb-space-cards-3893v
+status: draft
+---
+LlmEngineResetForTests in src/space/llm.cpp takes g_engineMu, assigns LlmEngineModel() = EngineModel() and sets g_lastEngineRunUsedPool = false. Those are the only two things it resets: the file-static request queue g_pending and the fallback-error string g_lastEngineError keep their contents across a reset. Llm_Pump erases an entry when it delivers it (Llm_Cancel erases non-dev entries at once), so an undelivered Llm_Submit entry is still queued after a reset and a later Llm_Pump delivers it. Llm_LastEngineError keeps returning the previous fallback error until a new submission clears it: Llm_Submit's engine branch calls g_lastEngineError.clear() before starting the worker thread.

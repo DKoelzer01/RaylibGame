@@ -2,7 +2,8 @@
 # metric name (it may hold spaces: the last field is the limit, the first the scene, the rest the metric); all in ms.
 #
 # RUNNER ONLY: the limits are for the self-hosted runner's machine (RTX 2080 SUPER) under `gpu_lock.sh exclusive`, from
-# the tag:budget scenarios (3 runs, the median judged). They mean nothing on another PC.
+# the tag:budget scenarios (3 runs, the median judged). They mean nothing on another PC. (#3568) NVIDIA runs only:
+# perf_budgets.sh picks this file by GPU vendor; another vendor has its own (perf_budgets_intel.txt), unknown judges nothing.
 #
 # How a limit is set: today's runner median, x1.25 for means (frame mean, scene costs) and x1.35 for p95. Generous at
 # first; tighten once a week of numbers is in. A PR may raise a limit in the same diff with a reason. 0 = not judged.

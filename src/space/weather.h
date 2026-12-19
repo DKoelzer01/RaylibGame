@@ -37,5 +37,10 @@ bool Weather_RainingAt(Scene& world, Vector3 dir);
 bool Weather_StormHere();
 // Tests: hold a weather (Clear..Fog) at the player instead of the forecast, or -1 to release it.
 void Weather_Force(int kind);
+// A ritual call (#1259) holds a weather at the local player for `seconds` of world time, expires in Weather_Update, Weather_Force wins, kind < 0 releases.
+void Weather_CallRitual(int kind, float seconds);
+// The ritual call's override applied to a state (Weather_Update's target, Magic_EnvAt): no-op when no call is
+// active or it expired (the expiry check lives here).
+void Weather_ApplyRitual(WeatherState& w);
 
 #endif

@@ -1,0 +1,39 @@
+#ifndef PIPETANKNET_H
+#define PIPETANKNET_H
+
+// (#3682, option A) One tank per pipe network: one fluid kind, an integer amount and a capacity in millilitres; pumps and
+// buckets exchange whole millilitres in the same tick; only generated sources are infinite; mixed fluids are refused at
+// build time. Deterministic; pure integer.
+//
+// Units: ml (1 L = 1000 ml; 1 bucket = 1 m^3 = 1000 L).
+
+#include <cstdint>
+#include <vector>
+
+#include "conduit.h"
+#include "pipetank.h"
+
+constexpr int64_t kPipeTankCellMl = 1000; // ml per 1x1 cell (1 L)
+
+struct PipeTankNetwork {
+    std::vector<int> runIds; // ascending
+    PipeTank tank;           // capacity = sum of its runs' capacities
+};
+
+// ceil(length_slots/8) * size * size * kPipeTankCellMl (#3682 formula)
+int64_t PipeTankNet_RunCapacityMl(const ConduitRun& run);
+
+// one network per connected component of `runs`; < 2 points ignored
+std::vector<PipeTankNetwork> PipeTankNet_Build(const std::vector<ConduitRun>& runs);
+
+// PipeTank_MixOk(net.fluid, fluid); false refuses the placement joining `fluid` into this network
+bool PipeTankNet_JoinOk(const PipeTank& net, int fluid);
+
+// Rebuild after a layout change: each old network's fluid and amount carry to the new networks holding its runs; one
+// spanning several splits by run-count weights (PipeTank_Split, destinations ascending), zero drift. Capacities
+// recompute from the runs; merged amounts sum (PipeTank_Join); an old network with all runs removed carries
+// nothing. The caller must have enforced PipeTankNet_JoinOk before merging: differing fluids never reach here.
+// refusedJoins (nullable) counts merges PipeTank_Join refused: a safety net, never expected non-zero.
+std::vector<PipeTankNetwork> PipeTankNet_Rebuild(const std::vector<PipeTankNetwork>& old, const std::vector<ConduitRun>& runs, int* refusedJoins = nullptr);
+
+#endif // PIPETANKNET_H

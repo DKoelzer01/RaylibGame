@@ -51,11 +51,11 @@ Graphics tracker (#128)
   (#134), reverse-Z (#135), far terrain shadows (#138), Forward+ (#139), bloom (#140), alpha-to-coverage (#141),
   atmospheric scattering (#142).
 - Open: octahedral impostors for far trees (#136), screen-space contact shadows (#137). TAA for low-end machines, with a
-  render-scale option, is planned under #1924 (user, 2026-12-09; it replaces "TAA is not planned"). Not built yet.
+  render-scale option, is built on staging (src/engine/taa.cpp; render scale #3383; ruled 2026-12-09, decisions.md "TAA and render scale"; the AA menu row is #3430, set by hand until then).
 - Plan 6 GPU terrain (#143) and PBR detail maps (#151) are also under #128.
 
 Quality settings
-- Anti-aliasing (#1617): Off, FXAA, MSAA 2x, MSAA 4x, applied live.
+- Anti-aliasing (#1617, #1924): Off, FXAA, MSAA 2x, MSAA 4x, TAA (the fifth value; the default stays MSAA 2x), applied live.
 - Render levels (#1618): level 2.75 is named Balanced.
 - Foliage draw distances: grass 100 m, trees 2 km, bushes 300 m. Tree shadow casters use their own sets; trees are
   culled on the GPU.
@@ -76,6 +76,7 @@ Quality settings
 - 2026-12-09 (miplands research #3331): build a sky-visibility and enclosure volume as the design for #1765; bounce
   light (#1013) and point-light shadows from the same volume (#1576) follow only if captures of it convince. Add TAA
   for low-end machines together with a render-scale option (#1924); this overrides the earlier "TAA is not planned".
+- 2026-12-09 (#1924, decisions.md "TAA and render scale"): TAA is the fifth AA value, default stays MSAA 2x, no preset; Terrain detail Low forbids only MSAA (amends #302); render scale defaults to 100 %, no automatic lowering; judge the first TAA capture (phase B2) before upscaling (B4); no per-object motion vectors now.
 
 ## Build status and steps
 
@@ -86,7 +87,7 @@ Quality settings
 | Point-light shadows (#1576) | Open; how much is merged is unknown |
 | AA setting (#1617), render level name (#1618) | Closed |
 | #128 sub-issues | All closed except #136 and #137 |
-| Low-end laptop at 20-30 fps (#1924) | Open; needs a profile from the hardware |
+| Low-end laptop at 20-30 fps (#1924) | Open; TAA and render scale built on staging (ruled 2026-12-09); AA menu row #3430 pending |
 | Bloom resolve filtering (#3041) | Open |
 | Default-on env switches ignore off/false (#3042) | Open |
 | GL hygiene: shader objects, sky LUT FBO, hizProg (#3043) | Open |

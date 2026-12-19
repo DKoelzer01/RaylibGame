@@ -38,3 +38,12 @@ pressure pass (`water.switch-fluid-pressure`) and the host's slower **levelling 
 
 Do not: use levelling to move water between kinds; lower a source-fed body; run it per tick (it walks every full cell).
 Not checked: how levelling and the pressure pass share the work when both are on (both are on by default).
+
+Cost and marks (#3511, PR #3542): the regular slow tick seen in `fluid/flow` was this pass, not a GPU read-back: every 15
+steps (30 or 60 with 300+ / 1500+ awake bricks) `LevelCollect` walks every full cell joined to an awake brick (about
+300,000 cells steady, 1.3-1.8 M while a lake is awake). It now marks cells in two bit sets on each `Brick` (stamped per
+pass and per body) and steps through `Brick::nbr` instead of hashing cell keys: 237 -> 24 ns a cell, same cells in the same
+order (the pass carries rounding cell to cell). The marks are per-pass state, not saved (+1 KB per brick). The
+`fluid/flow` check "fluid step, worst 1 s rolling mean" (limit 30 ms) still failed after this (staging too): what is left is
+brick classification of the ~1300 bricks a dig wakes (look at Classify, not at this pass). Source: the proposal's own
+timings (dev PC, -O3), not re-measured. (unverified)

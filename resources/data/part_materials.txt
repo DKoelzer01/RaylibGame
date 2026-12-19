@@ -13,6 +13,8 @@ bone       | Bone     | 225,215,190 | 1    | 0.8      | 5         | 1.9     | 0 
 wood       | Wood     | 150,110,70  | 0    | 0.4      | 4         | 0.7     | 0       | 1.0
 fibre      | Fibre    | 170,190,110 | 0    | 0.1      | 1         | 0.3     | 0       | 1.0
 leather    | Leather  | 140,95,60   | 0    | 0.2      | 3         | 0.9     | 0       | 1.0
+# GUESS (#3667): chitin, a tunnel lurker's shell plate: light and hard, no tool tier, no sockets.
+chitin | Chitin | 190,185,160 | 0 | 0.3 | 4 | 0.75 | 0 | 1.0
 bronze     | Bronze   | 205,150,75  | 2    | 2.0      | 16        | 8.8     | 1       | 1.1
 iron       | Iron     | 175,170,175 | 2    | 2.0      | 16        | 7.9     | 0       | 1.0
 steel      | Steel    | 125,128,140 | 3    | 3.0      | 36        | 7.8     | 2       | 1.0
@@ -26,3 +28,12 @@ nickel     | Nickel   | 200,200,150 | 2    | 2.2      | 18        | 8.9     | 0 
 silver     | Silver   | 215,220,225 | 2    | 1.6      | 12        | 10.5    | 2       | 1.0
 chromium   | Chromium | 205,210,220 | 3    | 3.5      | 28        | 7.2     | 1       | 1.0
 tungsten   | Tungsten | 95,95,105   | 4    | 4.5      | 60        | 19.3    | 1       | 1.0
+# Bridging metals (#1473): materials that exist but had no head row; tool tiers capped at 4
+# (#1614 machine tiers are not tool tiers). Densities are real g/cm3; hardness and toughness sit
+# between the neighbouring tool tiers (bronze 2.0/16, steel 3.0/36, titanium 4.0/80).
+copper | Copper | 185,110,70 | 1 | 1.4 | 12 | 8.9 | 0 | 1.0
+gold | Gold | 215,190,80 | 1 | 1.2 | 10 | 19.3 | 1 | 1.0
+aluminium | Aluminium | 200,205,210 | 3 | 2.4 | 20 | 2.7 | 0 | 1.0
+brass | Brass | 200,170,80 | 3 | 2.4 | 24 | 8.4 | 0 | 1.0
+invar | Invar | 190,192,188 | 4 | 3.2 | 32 | 8.1 | 0 | 1.0
+electrum | Electrum | 220,195,95 | 4 | 2.8 | 36 | 14.0 | 1 | 1.0

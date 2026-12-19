@@ -1,6 +1,8 @@
 #include "dungeontraps.h"
 #include "audio.h"
+#include "buildtool.h"
 #include "combat.h"
+#include "hostserver.h"
 #include "net.h"
 #include "particles.h"
 #include "player.h"
@@ -19,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -29,7 +32,10 @@ namespace {
     std::vector<Trap> traps;
     std::vector<Falling> falling;
     std::vector<Dart> darts;
-    std::map<std::pair<uint32_t, int>, double> rearmAt;  // dart plates: (plot, part) -> when they fire again
+    std::vector<DungeonTrapRemote> remotes;
+    std::vector<MsgTrapFx> fxQueue;
+    using RearmKey = std::tuple<Planetoid*, uint32_t, int>; // (#3945) body, plot and part: two plots can share plot ids
+    std::map<RearmKey, double> rearmAt;  // dart plates: (body, plot, part) -> when they fire again
     double nextScan = -1.0, nextHaze = 0.0;
     DungeonTrapStats stats;
 
@@ -68,17 +74,40 @@ namespace {
         e.source = world.renderOrigin + DVec3(b.toWorld(p.toBody(from)));
         Combat_Damage(LocalSession(), e);
     }
-    // The local player's feet against a plot point: horizontal (plot xz) and vertical (plot y) offsets, m.
-    bool FeetNear(const Scene& world, const Planetoid& b, const Plot& p, Vector3 at, float horiz, float below, float above) {
-        const Vector3 me = p.toPlot(b.toLocalOf(player.position, world.renderOrigin));
+    bool FeetInBox(Vector3 me, Vector3 at, float horiz, float below, float above) {
         const float dy = me.y - at.y;
         return fabsf(me.x - at.x) < horiz && fabsf(me.z - at.z) < horiz && dy > -below && dy < above;
     }
+    // The local player's feet against a plot point: horizontal (plot xz) and vertical (plot y) offsets, m.
+    bool FeetNear(const Scene& world, const Planetoid& b, const Plot& p, Vector3 at, float horiz, float below, float above) {
+        const Vector3 me = p.toPlot(b.toLocalOf(player.position, world.renderOrigin));
+        return FeetInBox(me, at, horiz, below, above);
+    }
+    // The sound a replicated trap effect plays on a joined client (mirrors the authority's trigger path).
+    bool TrapFxSound(uint8_t kind, Sfx& sfx, float& volume, float& pitch) {
+        if (kind == 0) { sfx = Sfx::Build; volume = 0.7f; pitch = 0.6f; return true; } // the plate's click
+        if (kind == 1) { sfx = Sfx::Jump; volume = 0.6f; pitch = 1.8f; return true; }  // the click and the dart's hiss
+        return false;
+    }
 }
 
-void DungeonTraps_Reset() { traps.clear(); falling.clear(); darts.clear(); rearmAt.clear(); nextScan = -1.0; stats = {}; }
+void DungeonTraps_Reset() { traps.clear(); falling.clear(); darts.clear(); remotes.clear(); fxQueue.clear(); rearmAt.clear(); nextScan = -1.0; stats = {}; }
 const DungeonTrapStats& DungeonTraps_Stats() { return stats; }
 void DungeonTraps_Rescan() { nextScan = -1.0; }
+void DungeonTraps_FeedRemotes(const std::vector<DungeonTrapRemote>& r) { remotes = r; }
+void DungeonTraps_TakeFx(std::vector<MsgTrapFx>& out) { fxQueue.swap(out); }
+void DungeonTraps_NetFx(const MsgTrapFx& m) {
+    Planetoid* b = Planetoid::findNet(m.body);
+    if (!b) return;
+    Sfx sfx; float volume = 0.0f, pitch = 0.0f;
+    if (TrapFxSound(m.kind, sfx, volume, pitch)) Audio_Play(sfx, volume, pitch);
+    if (m.kind == 0) {
+        falling.push_back({ b, m.plot, m.part, { (float)m.at.x, (float)m.at.y, (float)m.at.z }, m.top, SimTime() });
+    } else if (m.kind == 1) {
+        const Vector3 from = { (float)m.from.x, (float)m.from.y, (float)m.from.z }, to = { (float)m.to.x, (float)m.to.y, (float)m.to.z };
+        darts.push_back({ b, m.plot, from, to, SimTime(), Vector3Length(Vector3Subtract(to, from)) });
+    }
+}
 
 void DungeonTraps_Update(Scene& world) {
     const double now = SimTime();
@@ -87,19 +116,24 @@ void DungeonTraps_Update(Scene& world) {
         nextScan = now + 0.5;
         traps.clear();
         stats.plates = stats.vents = 0;
-        if (body && body->plots) {
-            const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
-            for (auto& plot : body->plots->plots) {
-                if (Vector3Distance(plot->toBody({ 0, 0, 0 }), me) > kScanRange) continue;
+        auto scanBody = [&](Planetoid* b, const Vector3& centre) {
+            if (!b || !b->plots) return;
+            for (auto& plot : b->plots->plots) {
+                if (Vector3Distance(plot->toBody({ 0, 0, 0 }), centre) > kScanRange) continue;
                 for (int i = 0; i < (int)plot->parts.size(); ++i) {
                     const Part& part = plot->parts[i];
                     if (part.type != PartType::PressurePlate && part.type != PartType::GasVent) continue;
+                    bool duplicate = false;
+                    for (const Trap& t : traps) duplicate = duplicate || (t.body == b && t.plot == plot->id && t.part == i);
+                    if (duplicate) continue;
                     const Vector3 at = { (part.origin.x + 0.5f) * kCellSize, part.origin.y * kCellSize + 0.05f, (part.origin.z + 0.5f) * kCellSize };
-                    traps.push_back({ body, plot->id, i, part.type, part.material, at });
+                    traps.push_back({ b, plot->id, i, part.type, part.material, at });
                     (part.type == PartType::GasVent ? stats.vents : stats.plates)++;
                 }
             }
-        }
+        };
+        if (body) scanBody(body, body->toLocalOf(player.position, world.renderOrigin));
+        for (const DungeonTrapRemote& r : remotes) scanBody(r.body, r.feet);
     }
     const bool authority = Net_IsAuthority() && !LocalSession().survival.dead;
     for (const Trap& t : traps) {
@@ -114,20 +148,28 @@ void DungeonTraps_Update(Scene& world) {
             }
             continue;
         }
-        if (!authority || !FeetNear(world, *t.body, *plot, t.at, 0.42f, 0.3f, 0.6f)) continue;
+        const bool localTrigger = authority && FeetNear(world, *t.body, *plot, t.at, 0.42f, 0.3f, 0.6f);
+        bool remoteTrigger = false;
+        if (Net_IsAuthority()) {
+            for (const DungeonTrapRemote& r : remotes) {
+                if (r.body == t.body && FeetInBox(plot->toPlot(r.feet), t.at, 0.42f, 0.3f, 0.6f)) { remoteTrigger = true; break; }
+            }
+        }
+        if (!localTrigger && !remoteTrigger) continue;
         if (t.kind == 0) { // a falling block: once (the plate is spent when it lands)
             bool already = false;
-            for (const Falling& f : falling) already = already || (f.plot == t.plot && f.part == t.part);
+            for (const Falling& f : falling) already = already || (f.body == t.body && f.plot == t.plot && f.part == t.part);
             if (already) continue;
             const float top = std::min(FreeAlong(*t.body, *plot, Vector3Add(t.at, { 0, 0.3f, 0 }), { 0, 1, 0 }, 4.0f) + 0.3f, 3.5f);
             falling.push_back({ t.body, t.plot, t.part, t.at, top, now });
+            if (Net_IsAuthority()) fxQueue.push_back(MsgTrapFx{ 0, t.body->netId, t.plot, t.part, { t.at.x, t.at.y, t.at.z }, top, {}, {} });
             ++stats.blocksDropped;
             Audio_Play(Sfx::Build, 0.7f, 0.6f); // the plate's click
             ParticleBurst d; d.kind = ParticleKind::Dust; d.color = { 140, 130, 115, 200 }; d.count = 10; d.size = 0.08f; d.life = 0.8f; d.speed = 0.6f; d.spread = 0.5f;
             d.dir = Vector3Negate(plot->up);
             Particles_Emit(*t.body, plot->toBody(Vector3Add(t.at, { 0, top - 0.1f, 0 })), d); // grit from the ceiling: look up
         } else { // darts: from the nearer wall across the plate, again after the re-arm
-            auto key = std::make_pair(t.plot, t.part);
+            RearmKey key = std::make_tuple(t.body, t.plot, t.part);
             auto it = rearmAt.find(key);
             if (it != rearmAt.end() && now < it->second) continue;
             rearmAt[key] = now + kDartRearm;
@@ -145,6 +187,7 @@ void DungeonTraps_Update(Scene& world) {
             if (far < near) { std::swap(near, far); across = Vector3Negate(across); }
             const Vector3 from = Vector3Add(mid, Vector3Scale(across, near - 0.05f)), to = Vector3Subtract(mid, Vector3Scale(across, far - 0.05f));
             darts.push_back({ t.body, t.plot, from, to, now, near + far });
+            if (Net_IsAuthority()) fxQueue.push_back(MsgTrapFx{ 1, t.body->netId, t.plot, t.part, { t.at.x, t.at.y, t.at.z }, 0.0f, { from.x, from.y, from.z }, { to.x, to.y, to.z } });
             ++stats.dartsShot;
             Audio_Play(Sfx::Jump, 0.6f, 1.8f); // the plate's click and the dart's hiss
         }
@@ -156,12 +199,40 @@ void DungeonTraps_Update(Scene& world) {
         f.landed = true;
         Plot* plot = PlotOf(f.body, f.plot);
         if (!plot) continue;
-        const bool under = FeetNear(world, *f.body, *plot, f.at, 0.6f, 0.5f, 1.9f);
-        if (authority && under) { Hit(world, *f.body, *plot, Vector3Add(f.at, { 0, f.top, 0 }), kBlockDamage, DamageKind::Other, 3.0f); ++stats.blockHits; }
-        if (f.part < (int)plot->parts.size() && plot->parts[f.part].type == PartType::PressurePlate) {
+        const bool localUnder = FeetNear(world, *f.body, *plot, f.at, 0.6f, 0.5f, 1.9f);
+        // A joined player under the block counts as under so no rubble lands round them,
+        // but only the local player takes the local hit.
+        bool under = localUnder;
+        if (Net_IsAuthority() && !under) {
+            for (const DungeonTrapRemote& r : remotes) {
+                if (r.body == f.body && FeetInBox(plot->toPlot(r.feet), f.at, 0.6f, 0.5f, 1.9f)) { under = true; break; }
+            }
+        }
+        if (authority && localUnder) { Hit(world, *f.body, *plot, Vector3Add(f.at, { 0, f.top, 0 }), kBlockDamage, DamageKind::Other, 3.0f); ++stats.blockHits; }
+        if (Net_IsAuthority()) {
+            for (const DungeonTrapRemote& r : remotes) {
+                if (r.body != f.body) continue;
+                const Vector3 me = plot->toPlot(r.feet);
+                if (!FeetInBox(me, f.at, 0.6f, 0.5f, 1.9f)) continue;
+                DamageEvent e;
+                e.amount = kBlockDamage; e.kind = DamageKind::Other; e.knockback = 3.0f; e.hasSource = true;
+                e.source = world.renderOrigin + DVec3(f.body->toWorld(plot->toBody(Vector3Add(f.at, { 0, f.top, 0 }))));
+                Combat_DamageFor(*r.survival, *r.player, e);
+                ++stats.blockHits;
+            }
+        }
+        // Clients never edit the plot: the host's PartEdits already spent the plate.
+        if (gNetRole != NetRole::Client && f.part < (int)plot->parts.size() && plot->parts[f.part].type == PartType::PressurePlate) {
             const Int3 cell = plot->parts[f.part].origin;
+            const Part rubble = Part{ PartType::Cube, cell, 0, (uint8_t)StoneMaterial() };
+            std::vector<PartEdit> edits;
+            edits.push_back({ true, f.part, {} });
             plot->remove(f.part); // spent
-            if (!under) plot->place(Part{ PartType::Cube, cell, 0, (uint8_t)StoneMaterial() });
+            if (!under) {
+                const int idx = plot->place(rubble);
+                if (idx >= 0) edits.push_back({ false, idx, rubble });
+            }
+            if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*f.body, *plot, edits);
         }
         ParticleBurst d; d.kind = ParticleKind::Dust; d.color = { 135, 128, 118, 230 }; d.count = 22; d.size = 0.16f; d.life = 1.4f; d.speed = 1.6f; d.spread = 0.9f;
         d.dir = plot->up;
@@ -189,6 +260,28 @@ void DungeonTraps_Update(Scene& world) {
                 Hit(world, *d.body, *plot, d.from, kDartDamage, DamageKind::Projectile, 1.5f);
                 ++stats.dartHits;
                 d.hit = true;
+            }
+        }
+        if (Net_IsAuthority() && !d.hit && flown > 0.0f) {
+            const Vector3 path = Vector3Subtract(d.to, d.from);
+            const float len = Vector3Length(path);
+            const Vector3 dir = Vector3Scale(path, 1.0f / std::max(len, 0.01f));
+            for (const DungeonTrapRemote& r : remotes) {
+                if (r.body != d.body) continue;
+                const Vector3 me = plot->toPlot(r.feet);
+                const Vector3 rel = Vector3Subtract({ me.x, d.from.y, me.z }, d.from);
+                const float s = Vector3DotProduct(rel, dir);
+                const float off = Vector3Length(Vector3Subtract(rel, Vector3Scale(dir, s)));
+                const float feetToDart = d.from.y - me.y;
+                if (s >= 0.0f && s <= len && flown >= s && off < 0.4f && feetToDart > 0.2f && feetToDart < 1.8f) {
+                    DamageEvent e;
+                    e.amount = kDartDamage; e.kind = DamageKind::Projectile; e.knockback = 1.5f; e.hasSource = true;
+                    e.source = world.renderOrigin + DVec3(d.body->toWorld(plot->toBody(d.from)));
+                    Combat_DamageFor(*r.survival, *r.player, e);
+                    ++stats.dartHits;
+                    d.hit = true;
+                    break;
+                }
             }
         }
         if (flown > d.length + 0.3f) d.hit = true; // stuck in the far wall
@@ -306,3 +399,38 @@ int DungeonTraps_Test(Scene& world, Planetoid& body, int frame) {
     }
     return 0;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#3945): remote trap feeds and client animation entries ----
+#include <gtest/gtest.h>
+
+TEST(DungeonTraps, FeetInBoxUsesPinnedTolerances) {
+    EXPECT_TRUE(FeetInBox({ 0.41f, 0.2f, 0.0f }, { 0, 0, 0 }, 0.42f, 0.3f, 0.6f));
+    EXPECT_FALSE(FeetInBox({ 0.43f, 0.2f, 0.0f }, { 0, 0, 0 }, 0.42f, 0.3f, 0.6f));
+    EXPECT_FALSE(FeetInBox({ 0.0f, -0.31f, 0.0f }, { 0, 0, 0 }, 0.42f, 0.3f, 0.6f));
+    EXPECT_TRUE(FeetInBox({ 0.0f, -0.29f, 0.0f }, { 0, 0, 0 }, 0.42f, 0.3f, 0.6f));
+    EXPECT_TRUE(FeetInBox({ 0.0f, 0.59f, 0.0f }, { 0, 0, 0 }, 0.42f, 0.3f, 0.6f));
+    EXPECT_FALSE(FeetInBox({ 0.0f, 0.61f, 0.0f }, { 0, 0, 0 }, 0.42f, 0.3f, 0.6f));
+}
+
+TEST(DungeonTraps, NetFxIgnoresUnknownBody) {
+    DungeonTraps_Reset();
+    DungeonTraps_NetFx(MsgTrapFx{ 0, 0xDEADBEAFull, 1, 0, { 0.5, 0.0, 0.5 }, 3.0f, {}, {} });
+    std::vector<MsgTrapFx> fx;
+    DungeonTraps_TakeFx(fx);
+    EXPECT_TRUE(fx.empty()); // client animation entries are not the host's fx queue
+}
+
+TEST(DungeonTraps, TrapFxSoundMapsKinds) {
+    Sfx s = Sfx::Dig; float v = 0.0f, p = 0.0f;
+    EXPECT_TRUE(TrapFxSound(0, s, v, p));
+    EXPECT_EQ((int)s, (int)Sfx::Build);
+    EXPECT_FLOAT_EQ(v, 0.7f);
+    EXPECT_FLOAT_EQ(p, 0.6f);
+    EXPECT_TRUE(TrapFxSound(1, s, v, p));
+    EXPECT_EQ((int)s, (int)Sfx::Jump);
+    EXPECT_FLOAT_EQ(v, 0.6f);
+    EXPECT_FLOAT_EQ(p, 1.8f);
+    EXPECT_FALSE(TrapFxSound(2, s, v, p));
+}
+#endif

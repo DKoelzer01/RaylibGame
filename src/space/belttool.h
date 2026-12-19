@@ -20,6 +20,7 @@ class Plot;
 struct PlayerInput;
 
 bool BeltTool_On();      // build mode, the conveyor selected, belts chosen
+bool BeltTool_Dragging(); // (#3997) true while a belt drag is in progress
 // Once a frame from BuildTool_Update. True while the crosshair is on a belt (or a run is being dragged): LMB is the belt
 // tool's then, so the part break is skipped.
 bool BeltTool_Update(Scene& world, const PlayerInput& in);
@@ -30,16 +31,17 @@ void BeltTool_Cancel();      // drop a drag in progress (the build tool is unusa
 
 // ---- the parts below are pure (unit tests, scenarios) ----
 // The run from a to b (one floor layer): straight when they line up on x or z, else one corner (xFirst: along x first).
-// {} when a == b.
-// firstAxis / lastAxis (0 x, 2 z): the axes of the first and last segment as routed before any snapping.
-std::vector<CInt3> BeltTool_Route(CInt3 a, CInt3 b, bool xFirst, int* firstAxis = nullptr, int* lastAxis = nullptr);
+// {} when a == b. With lift the run may climb in y.
+// firstAxis / lastAxis (0 x, 2 z, 1 y): the axes of the first and last segment as routed before any snapping.
+std::vector<CInt3> BeltTool_Route(CInt3 a, CInt3 b, bool xFirst, int* firstAxis = nullptr, int* lastAxis = nullptr, bool lift = false);
 // An end inside a machine (or chest) cell moves to the slot of the side face it crosses: `axis` (0 x, 2 z) and `sign`
 // (+1: the belt travels toward +axis at this end) give the face; the cell is the machine's outermost along the travel.
 // Any other point comes back as it is.
 CInt3 BeltTool_SnapEnd(const Plot& plot, CInt3 p, int axis, int sign, bool start);
 // The run planned from the drag's two points: route, snap both ends, route again (a straight run's free end follows the
-// snapped one across).
-std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst);
+// snapped one across). With lift and a.y != b.y only the start end snaps to the machine face it crosses; the lifted
+// end stays where the drag left it.
+std::vector<CInt3> BeltTool_Plan(const Plot& plot, CInt3 a, CInt3 b, bool xFirst, bool lift = false);
 // Every outer side-face centre of every machine cell, as the factory wires them (factory.cpp BuildBelts, GUESS in #2052).
 std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot);
 // (#2559) Where the plot's conduit ends meet machine ports (BeltTool_Ports), for drawing the mini-port models. Indices in
@@ -50,6 +52,9 @@ ConduitPlaceResult BeltTool_Check(const Plot& plot, const ConduitRun& run, const
 std::function<bool(CInt3 cell)> BeltTool_Ground(const Planetoid& body, const Plot& plot);
 int BeltTool_RunAt(const Plot& plot, CInt3 slot);   // the belt whose slots hold `slot` (or the slot above it), 0 none
 constexpr const char* kBeltMaterial = "basic";      // conduits.txt: the belt a run without a material is
+constexpr const char* kTubeMaterial = "tube"; // (#1695) the material a tube run is laid with (conduits.txt)
+constexpr int kTubeWidth = 2;   // (#1695) a tube run's size in slots
+constexpr int kTubeVariant = 1; // (#1695) buildTool.variant when the hotbar's tube item is selected (no PartType is a tube)
 int BeltTool_Cost(const ConduitRun& run);           // conveyor items (conduits.txt's basic belt)
 const char* BeltTool_Item(const ConduitRun& run);   // the item BeltTool_Cost counts
 // (#2054) Joined to a server: the tool asks it to lay `run` (removeId 0) or take up belt `removeId`; the server checks,

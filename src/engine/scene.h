@@ -62,6 +62,9 @@ class Scene {
         HotShader lighting{ "resources/lighting.vs", "resources/lighting.fs" };
         HotShader depth{ "resources/depth.vs", "resources/depth.fs" };
         HotShader water{ "resources/water.vs", "resources/water.fs" };
+        // The height surface of near simulated water (#3451, waterhf.h): its own vertex stage, water.fs unchanged. Loaded
+        // only with Fluid::SurfaceDrawOn() (off by default); it gets every uniform `water` gets.
+        HotShader waterSurface{ "resources/water_surface.vs", "resources/water.fs" };
         HotShader grass{ "resources/grass.vs", "resources/grass.fs" };
         HotShader trees{ "resources/trees.vs", "resources/trees.fs" };
         HotShader treeDepth{ "resources/trees.vs", "resources/tree_depth.fs" }; // trees and bushes in the shadow pass (fading with distance, #541)
@@ -79,6 +82,7 @@ class Scene {
             float radius = 0.0f;          // sea level
             float height = 25000.0f;      // fades out from sea level to this altitude
             float hazeHeight = 8000.0f;   // haze (fog) lies in this layer: looking up through it, distant bodies stay clear
+            float hazeViewScale = 1.0f;    // (#3713) aerial-perspective view-distance scale: >1 reads the haze thicker from altitude; 1 = today
             Vector3 toLocalX = { 1, 0, 0 }, toLocalY = { 0, 1, 0 }, toLocalZ = { 0, 0, 1 }; // planet-local images of the world axes (clouds)
             float cloudHeight = 1500.0f;  // the cloud layer, above sea level (m)
         } atmosphere;

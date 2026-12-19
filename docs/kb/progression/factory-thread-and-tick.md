@@ -4,11 +4,11 @@ title: The factory thread and what one tick does
 kind: subsystem
 area: progression
 topics: [factory, threads, determinism]
-sources: [src/engine/factory.cpp:SimLoop, src/engine/factory.cpp:TickPlot, src/engine/factory.cpp:ApplyLayout, src/engine/factory.h:Sync, "#997", "#1524"]
+sources: [src/engine/factory.cpp:SimLoop, src/engine/factory.cpp:TickPlot, src/engine/factory.cpp:ApplyLayout, src/engine/factory.h:Sync, "#997", "#1524", src/space/main.cpp]
 paths: [src/engine/factory.cpp, src/engine/factory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-13 b5066816 kb-layout-core-3893i-p1
 status: reviewed
 ---
 The factory runs on its own thread (`SimLoop` in `src/engine/factory.cpp`), one tick per granted credit, 20 ticks per
@@ -25,9 +25,16 @@ second of game time (`kTicksPerSecond = 20`).
 **`TickPlot`, in order:** `MbDemand` -> `RotationStep` -> power nets -> `MbTakePower` -> `MbStep` -> publish cache lock charges (they charge in the power step) ->
 machines -> status ticks -> wake nets and belts of changed machines -> conveyor item nets -> `StepBelts`.
 
-**Main thread side.** `Factory::Sync(Scene&)` sends a `LayoutMsg` when a plot's `version` or its formed-structure list
-changes, and hands finished results to the inventory. `ApplyLayout` keeps a machine's state when its part index and type
-match; a removed machine's contents are refunded to the player (fluid items are not).
+**Main thread side.** `Factory::Sync(Scene&)` runs every frame (main.cpp) and hands finished results to the inventory.
+It iterates every plot of every planetoid (`PlotKey` string, the plot's `version` and a hash of its formed list against
+`sentVersions`/`sentFormed`), and a changed plot rebuilds its entire `LayoutMsg`: a loop over ALL of its parts
+(`Plot::Footprint`, `RotationPlot_Describe`, `depositBelow` per drill) plus `Multiblock_Members` per formed structure —
+O(plot parts) per edit on the main thread, so one huge plot pays O(total parts) per edit (#3564). Measured by the zone
+'factory layout' (the PROFILE_SCOPE in the rebuild branch of Factory::Sync) and the counter Factory_LayoutStats().layoutPartsScanned
+(struct FactoryLayoutStats in src/engine/factory.h, incremented once per part the scan looks at, #3564). The message is
+consumed off-thread (`SimLoop` swaps `layoutQueue`, then `ApplyLayout`) — out of frame timing, but competing for CPU. `LayoutMsg` is host-internal: it lives in an anonymous namespace in src/engine/factory.cpp above `Factory::Sync`, so its only consumers are in that file; it appears in neither netproto.h nor the save format, so changes to it cannot affect kNetProtocol or saves. Clients receive `MsgMachineView` (`MachineView`) and belt-sync messages (`MsgBeltSnapshot`, `MsgBeltSteps`) instead (src/engine/netproto.h).
+
+**Layout edits are not periodic.** `ApplyLayout` runs only from the layout queue when the player edits a plot; layout-derived sim state is rebuilt only on those edits (belts by `BuildBelts`, `src/engine/factory.cpp`, which filters runs with `kind == ConduitKind::Belt`), and a machine's contents may be refunded or dropped across a rebuild.
 
 **Locks.** `simMutex` (sim state, held for a tick), `queueMutex` (main-to-sim queues), `viewMutex` (views and results).
 

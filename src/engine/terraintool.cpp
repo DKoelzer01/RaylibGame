@@ -13,6 +13,7 @@
 #include "plots.h"
 #include "fluid.h"
 #include "ores.h"
+#include "plantedfault.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -537,6 +538,7 @@ void TerrainTool_ScaleYield(DigYield& got, float oreMul, float stoneMul) {
     }
     for (const auto& kv : got.placed) got.items[kv.first] += kv.second; // (#1097) placed ground: what it cost, unscaled
     got.placed.clear();
+    if (PlantedFault("terrain-yield-half")) for (auto& kv : got.items) kv.second *= 0.5f; // (#3715) planted fault: every stroke pays half
 }
 
 // Where a dig's sphere sits: half its radius into the ground along the view (or straight down), so
@@ -1109,3 +1111,28 @@ void TerrainTool_ForgetWorld() {
     hit = TerrainHit{}; hasHit = false; digging = adding = false; gToolSphere = ToolSphereHint{}; // (#1089: never a freed body)
     hasPlant = false; plantHit = PlantHit{}; plantBody = nullptr; chopId = 0; chopWork = 0.0f;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(PlantedFault, TerrainYieldHalfHalvesScaleYield) {
+    DigYield g; g.items["gravel"] = 2.0f;
+    TerrainTool_ScaleYield(g, 1.0f, 1.0f);
+    EXPECT_FLOAT_EQ(g.items["gravel"], 2.0f);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "terrain-yield-half");
+#else
+    ASSERT_EQ(setenv("RAYLIBGAME_PLANT", "terrain-yield-half", 1), 0);
+#endif
+    DigYield h; h.items["gravel"] = 2.0f;
+    TerrainTool_ScaleYield(h, 1.0f, 1.0f);
+    EXPECT_FLOAT_EQ(h.items["gravel"], 1.0f);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "");
+#else
+    unsetenv("RAYLIBGAME_PLANT");
+#endif
+    TerrainTool_ScaleYield(g, 1.0f, 1.0f);
+    EXPECT_FLOAT_EQ(g.items["gravel"], 2.0f); // after the plant is removed the stroke pays in full again
+}
+#endif

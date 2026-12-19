@@ -16,8 +16,65 @@ uniform uint count;
 uniform float cellSize; // m
 uniform int columns;    // 1: the column-pair flow (records at run bottoms)
 uniform float unitFlow; // columns: m^3/s for one unit moved a substep (1 / (dt * units per m^3))
+// The water surface's column records (#3450, phase 1 of #3449; RAYLIBGAME_WATER_HF=1): with `records` set, each column's
+// record (FluidKernel::ColumnRecord's GPU twin, below) and its current go into the brick's tile, the tile's last pair
+// becoming its previous one. With `records` 0 nothing below is read or written and bindings 2, 4 and 5 stay unused.
+layout(std430, binding = 2) readonly buffer Nbr { int nbr[]; };         // slot * 6 + face (-x +x -y +y -z +z), -1 none
+layout(std430, binding = 4) readonly buffer TileOf { uint tileOf[]; };  // per list entry: its tile, NO_TILE for none
+layout(std430, binding = 5) buffer Tiles { uint tiles[]; };             // fluid.cpp kTileWords a tile: previous (256 x record, current), current (the same), tick, 6 neighbour tiles, pad
+uniform int records;
+uniform int filmMin;    // WaterField::FilmMinFill(), fill units
+uniform uint tick;      // stamped on every tile written
 
-const uint SOLID = 1u;
+const uint SOLID = 1u, STATIC = 4u, DUG = 8u;
+const uint NO_CELL = 0xFFFFFFFFu, NO_TILE = 0xFFFFFFFFu;
+const uint TILE_WORDS = 1032u, TILE_CUR = 512u, TILE_TICK = 1024u;
+const uint COL_NONE = 0u, COL_SIMPLE = 1u, COL_COMPLEX = 2u, COL_GENERATED = 3u;
+
+bool cellSolid(uint c) { return c != NO_CELL && (((c >> 8) & 255u) & SOLID) != 0u; }
+bool cellWet(uint c) { return c != NO_CELL && (c & 255u) != 0u && (((c >> 8) & 255u) & SOLID) == 0u; }
+
+// FluidKernel::ColumnRecord (fluidkernel.cpp), line for line: integers only, the two must return equal words.
+uint columnRecord(uint slot, uint col) {
+    int runs = 0, zb = -1, zt = -1;
+    bool inRun = false, mixed = false, held = true, dug = false;
+    uint kind0 = 8u;
+    uint base = slot * 4096u + col;
+    for (int z = 0; z < 16; ++z) {
+        uint c = cells[base + 256u * uint(z)], fl = (c >> 8) & 255u;
+        if ((fl & SOLID) == 0u && (fl & DUG) != 0u) dug = true;
+        if (!cellWet(c)) { inRun = false; continue; }
+        if (!inRun) { ++runs; zb = z; inRun = true; }
+        zt = z;
+        uint k = fl >> 5;
+        if (kind0 == 8u) kind0 = k; else if (k != kind0) mixed = true;
+        if ((fl & STATIC) == 0u || k != 0u) held = false;
+    }
+    if (runs == 0) return 0u;
+    int up = nbr[slot * 6u + 5u], down = nbr[slot * 6u + 4u];
+    uint above = up >= 0 ? cells[uint(up) * 4096u + col] : NO_CELL;
+    uint below = down >= 0 ? cells[uint(down) * 4096u + col + 256u * 15u] : NO_CELL;
+    uint top = cells[base + 256u * uint(zt)], bot = cells[base + 256u * uint(zb)];
+    uint kind = ((top >> 8) & 255u) >> 5;
+    uint surface = uint(zt) * 255u + min(255u, (top >> 24) + (top & 255u));
+    uint bed = uint(zb) * 255u + (bot >> 24);
+    bool joinsAbove = zt == 15 && cellWet(above);
+    bool joinsBelow = zb == 0 && (bot >> 24) == 0u && cellWet(below);
+    if (joinsAbove && (((above >> 8) & 255u) >> 5) != kind) mixed = true;
+    if (joinsBelow && (((below >> 8) & 255u) >> 5) != (((bot >> 8) & 255u) >> 5)) mixed = true;
+    uint cls;
+    if (held && !dug) cls = COL_GENERATED;
+    else if (runs > 1 || mixed) cls = COL_COMPLEX;
+    else if (joinsAbove) cls = COL_NONE;
+    else if (zt < 15 ? cellSolid(cells[base + 256u * uint(zt + 1)]) : cellSolid(above)) cls = COL_COMPLEX; // a roof on the run
+    else {
+        bool supported = (bot >> 24) != 0u || (zb > 0 ? cellSolid(cells[base + 256u * uint(zb - 1)]) : (below == NO_CELL || cellSolid(below) || cellWet(below)));
+        if (!supported) cls = COL_COMPLEX; // hanging: falling water
+        else if (!joinsBelow && int(surface - bed) < filmMin) cls = COL_NONE; // a film too thin to draw
+        else cls = COL_SIMPLE;
+    }
+    return surface | (bed << 12) | (kind << 24) | (cls << 27) | ((joinsBelow ? 1u : 0u) << 29) | ((joinsAbove ? 1u : 0u) << 30);
+}
 
 void main() {
     uint li = gl_WorkGroupID.y;
@@ -53,5 +110,13 @@ void main() {
         v = q / (cellSize * max(depth, 0.02)); // the highest surface in the column wins
     }
     ivec2 cm = clamp(ivec2(round(v * 100.0)), ivec2(-32000), ivec2(32000));
-    flowOut[li * 256u + col] = (uint(cm.x) & 0xFFFFu) | (uint(cm.y) << 16);
+    uint current = (uint(cm.x) & 0xFFFFu) | (uint(cm.y) << 16);
+    flowOut[li * 256u + col] = current;
+    if (records == 0) return;
+    uint t = tileOf[li];
+    if (t == NO_TILE) return;
+    uint prev = t * TILE_WORDS + 2u * col, cur = prev + TILE_CUR;
+    tiles[prev] = tiles[cur]; tiles[prev + 1u] = tiles[cur + 1u];
+    tiles[cur] = columnRecord(slot, col); tiles[cur + 1u] = current;
+    if (col == 0u) tiles[t * TILE_WORDS + TILE_TICK] = tick;
 }

@@ -1,0 +1,1076 @@
+// (#4176) S0 shallow-water kernel: see swe.h for the model, the units and why each choice was made.
+#include "swe.h"
+
+#include "jobsystem.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <functional>
+#include <thread>
+
+namespace swe {
+
+namespace {
+
+using i128 = __int128;
+
+inline int64_t NowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+constexpr int kScale = 64;                       // binary scale of the per-substep coefficients
+constexpr i128 kHalf = (i128)1 << (kScale - 1);
+
+// v * 2^-64 rounded half away from zero (mirror symmetric: the same magnitude for +v and -v).
+inline int64_t RoundShift(i128 v) {
+    return v >= 0 ? (int64_t)((v + kHalf) >> kScale) : -(int64_t)((-v + kHalf) >> kScale);
+}
+inline int64_t Abs64(int64_t v) { return v < 0 ? -v : v; }
+
+uint64_t ICbrt(uint64_t x) { // floor(cbrt(x)), integer Newton from above
+    if (x < 8) return x ? 1 : 0;
+    int bits = 64 - __builtin_clzll(x);
+    uint64_t r = (uint64_t)1 << ((bits + 2) / 3); // >= cbrt(x)
+    for (;;) {
+        uint64_t y = (2 * r + x / (r * r)) / 3;
+        if (y >= r) break;
+        r = y;
+    }
+    while (r * r * r > x) --r;
+    while ((r + 1) * (r + 1) * (r + 1) <= x) ++r;
+    return r;
+}
+
+// Cube-root table: cbrt(m * 2^k * 2^48) for a 10-bit mantissa m (512..1023) and k = 0..2, i.e. cbrt(m * 2^k) * 2^16.
+// Built with integers only, so every machine holds the same table.
+struct CbrtTable {
+    uint32_t t[3][512];
+    CbrtTable() {
+        for (int k = 0; k < 3; ++k)
+            for (int m = 0; m < 512; ++m) t[k][m] = (uint32_t)ICbrt(((uint64_t)(512 + m) << k) << 48);
+    }
+};
+const CbrtTable& Cbrts() { static const CbrtTable tab; return tab; }
+
+} // namespace
+
+uint64_t ISqrt(uint64_t x) {
+    if (x < 2) return x;
+    int bits = 64 - __builtin_clzll(x);
+    uint64_t r = (uint64_t)1 << ((bits + 1) / 2); // >= sqrt(x)
+    for (;;) {
+        uint64_t y = (r + x / r) / 2;
+        if (y >= r) break;
+        r = y;
+    }
+    return r;
+}
+
+uint32_t CbrtE4(int64_t depthUm) {
+    // (depthUm * 1e6) is the depth in units of 1e-12 m; its cube root is depth^(1/3) in units of 1e-4 m^(1/3).
+    uint64_t x = (uint64_t)depthUm * 1000000ull;
+    if (x < 1024) return (uint32_t)ICbrt(x);
+    int bits = 64 - __builtin_clzll(x);
+    int s = bits - 10;                             // x = m * 2^s, m in [512, 1023]
+    uint32_t m = (uint32_t)(x >> s);
+    uint64_t v = Cbrts().t[s % 3][m - 512];        // cbrt(m * 2^(s%3)) * 2^16
+    return (uint32_t)((v << (s / 3)) >> 16);
+}
+
+Grid::Grid(const Config& c) : cfg(c) {
+    if (cfg.nx < 1) cfg.nx = 1;
+    if (cfg.ny < 1) cfg.ny = 1;
+    if (cfg.tileSize < 1) cfg.tileSize = 1;
+    if (cfg.cellMm < 1) cfg.cellMm = 1;
+    tilesX = (cfg.nx + cfg.tileSize - 1) / cfg.tileSize;
+    tilesY = (cfg.ny + cfg.tileSize - 1) / cfg.tileSize;
+    size_t cols = (size_t)cfg.nx * cfg.ny;
+    size_t fx = (size_t)(cfg.nx + 1) * cfg.ny, fy = (size_t)cfg.nx * (cfg.ny + 1);
+    b.assign(cols, 0);
+    h.assign(cols, 0);
+    outSum.assign(cols, 0);
+    qx.assign(fx, 0); qnx.assign(fx, 0); ux.assign(fx, 0); unx.assign(fx, 0); tx.assign(fx, 0);
+    qy.assign(fy, 0); qny.assign(fy, 0); uy.assign(fy, 0); uny.assign(fy, 0); ty.assign(fy, 0);
+    int tiles = tilesX * tilesY;
+    active.assign(tiles, 1);                       // the first substep looks at everything
+    tileSpeed.assign(tiles, 0);
+    tileLeft.assign(tiles, 0);
+    (void)Cbrts();                                 // build the table before any worker thread can race to it
+}
+
+void Grid::wake(int i, int j) {
+    active[tileOf(i, j)] = 1;
+}
+
+void Grid::setBedUm(int i, int j, int32_t bedUm) {
+    b[idx(i, j)] = bedUm;
+    wake(i, j);
+}
+
+void Grid::setDepthUm(int i, int j, int32_t depthUm) {
+    if (depthUm < 0) depthUm = 0;
+    size_t k = idx(i, j);
+    led.edits += (int64_t)depthUm - h[k];
+    h[k] = depthUm;
+    wake(i, j);
+    // an edit can make a column deeper than anything the CFL cache has seen: raise the cache now (only ever up; the
+    // next substep's column pass recomputes it exactly)
+    int t = tileOf(i, j);
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (int64_t)ISqrt((uint64_t)(9810000ll * depthUm)));
+}
+
+void Grid::fillToLevelUm(int64_t surfaceUm) {
+    for (int j = 0; j < cfg.ny; ++j)
+        for (int i = 0; i < cfg.nx; ++i) {
+            int64_t d = surfaceUm - b[idx(i, j)];
+            setDepthUm(i, j, (int32_t)std::max<int64_t>(0, std::min<int64_t>(d, INT32_MAX)));
+        }
+}
+
+void Grid::clearFlow() {
+    for (auto* v : { &ux, &uy, &qx, &qy, &unx, &uny, &qnx, &qny }) std::fill(v->begin(), v->end(), 0);
+    std::fill(tx.begin(), tx.end(), 0); std::fill(ty.begin(), ty.end(), 0);
+    std::fill(active.begin(), active.end(), 1);
+}
+
+void Grid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
+    int64_t col = (int64_t)idx(i, j);
+    auto it = std::lower_bound(sources.begin(), sources.end(), col,
+                               [](const Source& s, int64_t c) { return s.col < c; });
+    if (it != sources.end() && it->col == col) {
+        if (rateMm3s == 0) sources.erase(it);
+        else it->rateMm3s = rateMm3s;
+    } else if (rateMm3s != 0) {
+        sources.insert(it, Source{ col, rateMm3s, 0 });
+    }
+    wake(i, j);
+}
+
+void Grid::exchangeSeamUm(int i, int j, int64_t deltaUm) {
+    if (deltaUm == 0) return;
+    size_t k = idx(i, j);
+    int64_t d = std::max<int64_t>(0, std::min<int64_t>(INT32_MAX, (int64_t)h[k] + deltaUm));
+    led.seam += d - h[k];
+    h[k] = (int32_t)d;
+    wake(i, j);
+    int t = tileOf(i, j);                          // as setDepthUm: keep the CFL cache at or above the truth
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+}
+
+void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
+    if (axis == 0) {
+        if (i < 0 || i > cfg.nx || j < 0 || j >= cfg.ny) return;
+        ux[(size_t)j * (cfg.nx + 1) + i] = vE9;
+        wake(std::min(i, cfg.nx - 1), j);
+    } else {
+        if (i < 0 || i >= cfg.nx || j < 0 || j > cfg.ny) return;
+        uy[(size_t)j * cfg.nx + i] = vE9;
+        wake(i, std::min(j, cfg.ny - 1));
+    }
+    int t = tileOf(std::min(i, cfg.nx - 1), std::min(j, cfg.ny - 1)); // the CFL cache sees the new speed at once
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (vE9 < 0 ? -vE9 : vE9) / 1000);
+}
+
+void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm) {
+    const size_t k = idx(i, j);
+    const int64_t d = h[k], surf = (int64_t)b[k] + d, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
+    if (d <= cfg.wetEpsUm) return;
+    // is the face toward neighbour (ni, nj) open: inside the grid (or an open edge) and below this column's surface
+    auto open = [&](int ni, int nj, Side side) {
+        if (ni < 0 || nj < 0 || ni >= cfg.nx || nj >= cfg.ny) return cfg.edge[side] != Edge::Wall;
+        return std::max(b[k], b[idx(ni, nj)]) < surf;
+    };
+    // A face's momentum control volume holds half of each column beside it, so M is shared between the open faces:
+    // both get M / (2 h), one open face takes all of it, M / h. (Raising the column's mean velocity by M / h, i.e.
+    // 2 M / h on a single open face, double-counted against the faces' upwind advection: at E's pool outflow the seam
+    // column sat 11 mm under its downstream neighbours, the pressure that held back the extra momentum, #4176.)
+    // (#4176 S0) Each face takes M - outUm * u: the water that arrived already sits in the column at the face's own
+    // velocity u, so only its velocity over u is new momentum. Adding all of M counted outUm * u twice: a face already
+    // running away from the box gained more, and scene E's pool turned into a jet down its middle and a return along
+    // its banks, fed through the box (q 1-2 m^2/s against the 0.25 through-flow; the seam 12.5 mm over its gate).
+    auto push = [&](int64_t mom, int64_t& lo, int64_t& hi, bool oLo, bool oHi) {
+        if ((mom == 0 && outUm == 0) || (!oLo && !oHi)) return;
+        const i128 dd = (i128)d * (oLo && oHi ? 2 : 1);
+        auto add = [&](int64_t& u) {                              // rounded half away from zero (mirror symmetric)
+            const i128 n = (i128)mom - (i128)outUm * u;
+            const int64_t du = (int64_t)(n >= 0 ? (n + dd / 2) / dd : -((-n + dd / 2) / dd));
+            u = std::max(-vmax, std::min(vmax, u + du));
+        };
+        if (oLo) add(lo);
+        if (oHi) add(hi);
+    };
+    const size_t sx = (size_t)cfg.nx + 1;
+    push(momX, ux[(size_t)j * sx + i], ux[(size_t)j * sx + i + 1], open(i - 1, j, West), open(i + 1, j, East));
+    push(momY, uy[(size_t)j * cfg.nx + i], uy[(size_t)(j + 1) * cfg.nx + i], open(i, j - 1, South), open(i, j + 1, North));
+    wake(i, j);
+}
+
+// ---- Reads ----
+
+int32_t Grid::velXMmS(int i, int j) const {
+    int32_t d = h[idx(i, j)];
+    if (d <= cfg.wetEpsUm) return 0;
+    // q (1e-9 m^2/s) / h (1e-6 m) = 1e-3 m/s: mm/s directly; mean of the two faces
+    return (int32_t)((qxE9(i, j) + qxE9(i + 1, j)) / (2 * (int64_t)d));
+}
+
+int32_t Grid::velYMmS(int i, int j) const {
+    int32_t d = h[idx(i, j)];
+    if (d <= cfg.wetEpsUm) return 0;
+    return (int32_t)((qyE9(i, j) + qyE9(i, j + 1)) / (2 * (int64_t)d));
+}
+
+int32_t Grid::speedMmS(int i, int j) const {
+    int64_t u = velXMmS(i, j), v = velYMmS(i, j);
+    return (int32_t)ISqrt((uint64_t)(u * u + v * v));
+}
+
+int64_t Grid::totalUm() const {
+    int64_t s = 0;
+    for (int32_t d : h) s += d;
+    return s;
+}
+
+uint64_t Grid::stateHash() const {
+    uint64_t x = 0xcbf29ce484222325ull; // FNV-1a over 64-bit words
+    auto mix = [&x](uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; };
+    for (int32_t d : h) mix((uint64_t)(uint32_t)d);
+    for (int64_t u : ux) mix((uint64_t)u);
+    for (int64_t u : uy) mix((uint64_t)u);
+    for (const SpongeCol& c : sponge) { mix((uint64_t)c.hRef); mix((uint64_t)c.uxRef); mix((uint64_t)c.uyRef); } // (m) none: as before
+    return x;
+}
+
+int Grid::awakeTiles() const {
+    int n = 0;
+    for (uint8_t a : active) n += a ? 1 : 0;
+    return n;
+}
+
+int64_t Grid::maxWaveSpeedUmS() const {
+    int64_t m = 0;
+    for (int64_t s : tileSpeed) m = std::max(m, s);
+    return m;
+}
+
+// ---- Stepping ----
+
+void StepProf::add(const StepProf& o) {
+    steps += o.steps; substeps += o.substeps; forkJoins += o.forkJoins; partsRun += o.partsRun;
+    tilesProc += o.tilesProc; threadsUsed += o.threadsUsed;
+    for (int k = 0; k < 5; ++k) {
+        wallNs[k] += o.wallNs[k]; busyNs[k] += o.busyNs[k]; maxPartNs[k] += o.maxPartNs[k];
+        startLagNs[k] += o.startLagNs[k]; joinNs[k] += o.joinNs[k];
+    }
+    buildNs += o.buildNs; ledgerNs += o.ledgerNs; cflNs += o.cflNs; stepNs += o.stepNs;
+}
+
+int Grid::step(int64_t dtUs) {
+    const int64_t tStep = prof ? NowNs() : 0;
+    int n = 0;
+    int64_t rem = dtUs;
+    while (rem > 0 && n < 100000) {
+        const int64_t tC = prof ? NowNs() : 0;
+        int64_t s = maxWaveSpeedUmS();
+        if (prof) prof->cflNs += NowNs() - tC;
+        int64_t lim = cfg.maxSubstepUs;
+        if (s > 0) lim = std::min<int64_t>(lim, (int64_t)cfg.cflPermille * cfg.cellMm * 1000000ll / s);
+        if (lim < 1) lim = 1;
+        int64_t parts = (rem + lim - 1) / lim;     // equal substeps over what is left
+        int64_t d = (rem + parts - 1) / parts;
+        substep(d);
+        rem -= d;
+        ++n;
+    }
+    if (prof) { prof->stepNs += NowNs() - tStep; ++prof->steps; }
+    return n;
+}
+
+void Grid::buildProcessedList() {
+    proc.clear();
+    if (!cfg.sleep) {
+        for (int t = 0; t < tilesX * tilesY; ++t) proc.push_back(t);
+        return;
+    }
+    for (int ty0 = 0; ty0 < tilesY; ++ty0)
+        for (int tx0 = 0; tx0 < tilesX; ++tx0) {
+            bool on = false;
+            for (int dy = -1; dy <= 1 && !on; ++dy)
+                for (int dx = -1; dx <= 1 && !on; ++dx) {
+                    int a = tx0 + dx, c = ty0 + dy;
+                    if (a >= 0 && a < tilesX && c >= 0 && c < tilesY && active[c * tilesX + a]) on = true;
+                }
+            if (on) proc.push_back(ty0 * tilesX + tx0);
+        }
+}
+
+// (#4176 e) One job per thread (the pool's workers and the caller), each pulling chunks of the tile list from a shared
+// counter until it is empty. Pass d made threads * 4 + 4 fixed parts, each a job submitted under the pool's mutex: 36
+// submits a pass on 8 threads, and the fixed split by tile count left the threads with the wet tiles behind (the longest
+// part was 2.4x the mean in the momentum pass). Which thread runs a tile changes nothing: each tile writes its own data.
+// A pass of fewer than kSerialTiles tiles runs on the calling thread: its fork-join cost more than it saved.
+template <class F> void Grid::forParts(int pass, F&& perTile) {
+    constexpr int kSerialTiles = 4;
+    const int n = (int)proc.size();
+    if (n == 0) return;
+    const int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+    const int64_t t0 = prof ? NowNs() : 0;
+    if (threads <= 1 || (n < kSerialTiles && !cfg.fixedParts)) {
+        for (int t : proc) perTile(t);
+        if (prof) {
+            const int64_t w = NowNs() - t0;
+            prof->wallNs[pass] += w; prof->busyNs[pass] += w; prof->maxPartNs[pass] += w;
+            prof->partsRun += 1; prof->threadsUsed += 1;
+        }
+        return;
+    }
+    // pass d (fixedParts): threads * 4 + 4 parts of n / parts tiles, one job each
+    const int jobsN = cfg.fixedParts ? std::min(n, (threads - 1) * 4 + 4) : std::min(threads, n);
+    const int chunk = cfg.fixedParts ? 0 : std::max(1, n / (threads * 4)); // about 4 grabs a thread: evens out the wet tiles
+    std::atomic<int> next{ 0 };
+    if (prof) partT.assign((size_t)jobsN * 3, 0);
+    ParallelParts(*jobs, jobsN, [&](int p) {
+        const int64_t s0 = prof ? NowNs() : 0;
+        if (chunk == 0) {
+            const int a = (int)((int64_t)n * p / jobsN), e = (int)((int64_t)n * (p + 1) / jobsN);
+            for (int k = a; k < e; ++k) perTile(proc[k]);
+        } else {
+            for (int a; (a = next.fetch_add(chunk, std::memory_order_relaxed)) < n;) {
+                const int e = std::min(n, a + chunk);
+                for (int k = a; k < e; ++k) perTile(proc[k]);
+            }
+        }
+        if (prof) {
+            partT[(size_t)p * 3] = s0 - t0;
+            partT[(size_t)p * 3 + 1] = NowNs() - t0;
+            partT[(size_t)p * 3 + 2] = (int64_t)std::hash<std::thread::id>{}(std::this_thread::get_id());
+        }
+    }, 0.0f, JobTag::Fluid);
+    if (!prof) return;
+    const int64_t w = NowNs() - t0;
+    int64_t busy = 0, mx = 0, first = INT64_MAX, last = 0;
+    std::vector<int64_t> tids;
+    for (int p = 0; p < jobsN; ++p) {
+        const int64_t s0 = partT[(size_t)p * 3], e0 = partT[(size_t)p * 3 + 1];
+        busy += e0 - s0; mx = std::max(mx, e0 - s0); first = std::min(first, s0); last = std::max(last, e0);
+        if (std::find(tids.begin(), tids.end(), partT[(size_t)p * 3 + 2]) == tids.end()) tids.push_back(partT[(size_t)p * 3 + 2]);
+    }
+    prof->wallNs[pass] += w; prof->busyNs[pass] += busy; prof->maxPartNs[pass] += mx;
+    prof->startLagNs[pass] += first; prof->joinNs[pass] += w - last;
+    prof->forkJoins += 1; prof->partsRun += jobsN; prof->threadsUsed += (int64_t)tids.size();
+}
+
+void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js) {
+    if (!js || n <= 1) {
+        for (int k = 0; k < n; ++k) g[k]->step(dtUs);
+        return;
+    }
+    ParallelParts(*js, n, [&](int k) { g[k]->step(dtUs); }, 0.0f, JobTag::Fluid);
+}
+
+void Grid::substep(int64_t dtUs) {
+    if (dtUs <= 0) return;
+    curDtUs = dtUs;
+    if (!spongeInit) initSponge();
+    const int64_t dx = cfg.cellMm;
+    // Pressure: du(1e-9 m/s) = -g (hE* - hW*) / dx dt = -(981/100) dH(um) 1e-6 / (dx_mm 1e-3) dt_us 1e-6 * 1e9
+    //         = -981 dH dt / (100 dx)
+    kPress = (((i128)981 * dtUs) << kScale) / ((i128)100 * dx);
+    // Transfer: T(um) = q(E9) 1e-9 dt 1e-6 / (dx 1e-3) * 1e6 = q dt / (1e6 dx)
+    kT = ((i128)dtUs << kScale) / ((i128)1000000 * dx);
+    kFric = 981ll * dtUs * cfg.manningE4 * cfg.manningE4;
+
+    const int64_t tB = prof ? NowNs() : 0;
+    buildProcessedList();
+    if (prof) { prof->buildNs += NowNs() - tB; prof->tilesProc += (int64_t)proc.size(); ++prof->substeps; }
+    forParts(0, [this](int t) { passVelocity(t); });
+    forParts(1, [this](int t) { passMomentum(t); });
+    forParts(2, [this](int t) { passOutflow(t); });
+    forParts(3, [this](int t) { passTransfer(t); });
+    forParts(4, [this](int t) { passColumns(t); });
+    const int64_t tL = prof ? NowNs() : 0;
+    for (int t : proc) { led.leftEdges += tileLeft[t]; tileLeft[t] = 0; }
+    applySources();
+    applySponge();
+    if (prof) prof->ledgerNs += NowNs() - tL;
+    ++nSub;
+    simUs += dtUs;
+}
+
+// Tile bounds helper: columns [x0, x1) x [y0, y1); a tile owns the west/south faces of its columns, and the grid's
+// east/north boundary faces when it touches them.
+#define SWE_TILE_BOUNDS(t)                                                   \
+    const int x0 = ((t) % tilesX) * cfg.tileSize, y0 = ((t) / tilesX) * cfg.tileSize; \
+    const int x1 = std::min(cfg.nx, x0 + cfg.tileSize), y1 = std::min(cfg.ny, y0 + cfg.tileSize); \
+    const int fx1 = (x1 == cfg.nx) ? x1 + 1 : x1; /* owned x-faces i in [x0, fx1) */ \
+    const int fy1 = (y1 == cfg.ny) ? y1 + 1 : y1  /* owned y-faces j in [y0, fy1) */
+
+// Pass 0: face discharge q = h_up * u from the state (velocity u and the upwind side's reconstructed depth). The
+// advection of the momentum pass reads it. Also resets the tile's activity.
+void Grid::passVelocity(int t) {
+    SWE_TILE_BOUNDS(t);
+    active[t] = 0;
+    const int nx = cfg.nx, ny = cfg.ny, eps = cfg.wetEpsUm;
+    auto upDepth = [&](size_t a, size_t c, int64_t u) -> int64_t { // the upwind side's depth over the face bed
+        int64_t bm = std::max(b[a], b[c]);
+        int64_t ea = (int64_t)b[a] + h[a], ec = (int64_t)b[c] + h[c];
+        int64_t ha = std::max<int64_t>(0, ea - bm), hc = std::max<int64_t>(0, ec - bm);
+        return u > 0 ? ha : u < 0 ? hc : std::max(ha, hc);
+    };
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < fx1; ++i) {
+            size_t f = (size_t)j * (nx + 1) + i;
+            int64_t hf;
+            bool open = true;
+            if (i == 0) { hf = h[idx(0, j)]; open = cfg.edge[West] != Edge::Wall; }
+            else if (i == nx) { hf = h[idx(nx - 1, j)]; open = cfg.edge[East] != Edge::Wall; }
+            else hf = upDepth(idx(i - 1, j), idx(i, j), ux[f]);
+            qx[f] = open && hf > eps ? (int64_t)(((i128)ux[f] * hf) / 1000000) : 0;
+        }
+    for (int j = y0; j < fy1; ++j)
+        for (int i = x0; i < x1; ++i) {
+            size_t f = (size_t)j * nx + i;
+            int64_t hf;
+            bool open = true;
+            if (j == 0) { hf = h[idx(i, 0)]; open = cfg.edge[South] != Edge::Wall; }
+            else if (j == ny) { hf = h[idx(i, ny - 1)]; open = cfg.edge[North] != Edge::Wall; }
+            else hf = upDepth(idx(i, j - 1), idx(i, j), uy[f]);
+            qy[f] = open && hf > eps ? (int64_t)(((i128)uy[f] * hf) / 1000000) : 0;
+        }
+}
+
+// Pass A: momentum on every owned face, from the old state; result qn and the raw transfer T (before the limiter).
+void Grid::passMomentum(int t) {
+    SWE_TILE_BOUNDS(t);
+    const int nx = cfg.nx, ny = cfg.ny;
+    const int64_t eps = cfg.wetEpsUm, vmax = cfg.maxSpeedMmS, n = cfg.manningE4;
+    const size_t sx = (size_t)nx + 1;
+    auto QX = [&](int i, int j) { return qx[(size_t)j * sx + i]; };
+    auto UX = [&](int i, int j) { return ux[(size_t)j * sx + i]; };
+    auto QY = [&](int i, int j) { return qy[(size_t)j * nx + i]; };
+    auto UY = [&](int i, int j) { return uy[(size_t)j * nx + i]; };
+    const int64_t umax = vmax * 1000000;    // mm/s -> 1e-9 m/s
+    int64_t uNew = 0;                       // the velocity of the face just updated (out-parameter of update/edgeQ)
+
+    // Interior face update shared by both directions (Stelling & Duinmeijer 2003, momentum-conservative upwind
+    // advection; hydrostatic reconstruction for the pressure). hA/hC: reconstructed depths behind/ahead (+ direction),
+    // u0 old velocity, adv: the upwind advection sum s * du (s = twice the mean discharge of the upwind cell or corner).
+    // Returns the discharge h_up * u for the transfer; the velocity goes to uNew.
+    auto update = [&](int64_t hA, int64_t hC, int64_t u0, i128 adv) -> int64_t {
+        uNew = 0;
+        if (std::max(hA, hC) <= eps) return 0;
+        int64_t u = u0 - RoundShift(kPress * (hC - hA));                        // -g d(h*)/dx dt
+        u -= (int64_t)((adv * curDtUs) / ((i128)1000000 * cfg.cellMm * (hA + hC))); // -(q/h) du/dx dt
+        int64_t hup = u > 0 ? hA : hC;
+        if (hup <= eps) return 0;           // nothing can leave a side with no water above the face bed
+        if (n > 0 && u0 != 0) {
+            i128 ds = (i128)kFric * Abs64(u0) / ((i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
+            u = (int64_t)(((i128)u * 1000000000) / (1000000000 + ds));
+        }
+        u = std::max(-umax, std::min(umax, u));
+        uNew = u;
+        return (int64_t)(((i128)u * hup) / 1000000);
+    };
+    // A boundary face: d is the inside column's depth, inner the velocity of the face next to it, outwardSign -1 on
+    // the west/south edges and +1 on the east/north ones. Outflow only.
+    auto edgeQ = [&](int side, int64_t d, int64_t inner, int64_t outwardSign) -> int64_t {
+        uNew = 0;
+        if (d <= eps) return 0;
+        Edge e = cfg.edge[side];
+        int64_t u = 0;
+        if (e == Edge::ManningOutflow && n > 0) {
+            uint64_t r = ISqrt((uint64_t)cfg.edgeSlopeE6[side] * 1000000ull); // sqrt(S) * 1e6
+            uint64_t c = CbrtE4(d);
+            // (1/n) h^(2/3) sqrt(S) = (1e4 / n) (c 1e-4)^2 (r 1e-6) m/s = c^2 r / (10 n) in 1e-9 m/s
+            u = (int64_t)(((i128)c * c * r) / ((i128)10 * n));
+        } else if (e == Edge::FreeOutflow || e == Edge::ManningOutflow) {
+            if (inner * outwardSign > 0) u = Abs64(inner);
+        }
+        u = std::min(u, umax);
+        uNew = outwardSign * u;
+        return outwardSign * (int64_t)(((i128)u * d) / 1000000);
+    };
+
+    // x-faces
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < fx1; ++i) {
+            size_t f = (size_t)j * sx + i;
+            int64_t q;
+            if (i == 0) q = edgeQ(West, h[idx(0, j)], nx > 1 ? UX(1, j) : 0, -1);
+            else if (i == nx) q = edgeQ(East, h[idx(nx - 1, j)], nx > 1 ? UX(nx - 1, j) : 0, +1);
+            else {
+                size_t w = idx(i - 1, j), e = idx(i, j);
+                int64_t bm = std::max(b[w], b[e]);
+                int64_t hW = std::max<int64_t>(0, (int64_t)b[w] + h[w] - bm);
+                int64_t hE = std::max<int64_t>(0, (int64_t)b[e] + h[e] - bm);
+                const int64_t u = UX(i, j);
+                // along x: the upwind column's mean discharge times the velocity difference from upwind
+                int64_t sW = QX(i - 1, j) + QX(i, j), sE = QX(i, j) + QX(i + 1, j);
+                i128 adv = (i128)std::max<int64_t>(sW, 0) * (u - UX(i - 1, j))
+                         + (i128)std::min<int64_t>(sE, 0) * (UX(i + 1, j) - u);
+                // across: the mean qy at the face's south and north corners, the velocity difference across rows
+                int64_t pS = QY(i - 1, j) + QY(i, j), pN = QY(i - 1, j + 1) + QY(i, j + 1);
+                if (j > 0) adv += (i128)std::max<int64_t>(pS, 0) * (u - UX(i, j - 1));
+                if (j + 1 < ny) adv += (i128)std::min<int64_t>(pN, 0) * (UX(i, j + 1) - u);
+                q = update(hW, hE, u, adv);
+            }
+            unx[f] = uNew;
+            qnx[f] = q;
+            tx[f] = (int32_t)RoundShift(kT * q);
+        }
+    // y-faces
+    for (int j = y0; j < fy1; ++j)
+        for (int i = x0; i < x1; ++i) {
+            size_t f = (size_t)j * nx + i;
+            int64_t q;
+            if (j == 0) q = edgeQ(South, h[idx(i, 0)], ny > 1 ? UY(i, 1) : 0, -1);
+            else if (j == ny) q = edgeQ(North, h[idx(i, ny - 1)], ny > 1 ? UY(i, ny - 1) : 0, +1);
+            else {
+                size_t s = idx(i, j - 1), c = idx(i, j);
+                int64_t bm = std::max(b[s], b[c]);
+                int64_t hS = std::max<int64_t>(0, (int64_t)b[s] + h[s] - bm);
+                int64_t hN = std::max<int64_t>(0, (int64_t)b[c] + h[c] - bm);
+                const int64_t v = UY(i, j);
+                int64_t sS = QY(i, j - 1) + QY(i, j), sN = QY(i, j) + QY(i, j + 1);
+                i128 adv = (i128)std::max<int64_t>(sS, 0) * (v - UY(i, j - 1))
+                         + (i128)std::min<int64_t>(sN, 0) * (UY(i, j + 1) - v);
+                int64_t pW = QX(i, j - 1) + QX(i, j), pE = QX(i + 1, j - 1) + QX(i + 1, j);
+                if (i > 0) adv += (i128)std::max<int64_t>(pW, 0) * (v - UY(i - 1, j));
+                if (i + 1 < nx) adv += (i128)std::min<int64_t>(pE, 0) * (UY(i + 1, j) - v);
+                q = update(hS, hN, v, adv);
+            }
+            uny[f] = uNew;
+            qny[f] = q;
+            ty[f] = (int32_t)RoundShift(kT * q);
+        }
+}
+
+// Pass B: per column, the sum of its raw outgoing transfers (all four faces, whoever owns them).
+void Grid::passOutflow(int t) {
+    SWE_TILE_BOUNDS(t);
+    (void)fx1; (void)fy1;
+    const size_t sx = (size_t)cfg.nx + 1;
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < x1; ++i) {
+            int64_t w = tx[(size_t)j * sx + i], e = tx[(size_t)j * sx + i + 1];
+            int64_t s = ty[(size_t)j * cfg.nx + i], nn = ty[(size_t)(j + 1) * cfg.nx + i];
+            outSum[idx(i, j)] = (w < 0 ? -w : 0) + (e > 0 ? e : 0) + (s < 0 ? -s : 0) + (nn > 0 ? nn : 0);
+        }
+}
+
+// Pass C: the limiter. A face's transfer is scaled by its giver's ratio (holds / wants to give) when the giver would
+// go negative; the discharge is scaled the same way so momentum stays consistent with what moved.
+void Grid::passTransfer(int t) {
+    SWE_TILE_BOUNDS(t);
+    const int nx = cfg.nx, ny = cfg.ny;
+    const size_t sx = (size_t)nx + 1;
+    bool any = false;
+    int64_t left = 0;
+    auto limit = [&](int64_t& q, int64_t& u, int32_t& T, size_t giver) {
+        int64_t want = outSum[giver], have = h[giver];
+        if (T != 0 && want > have) {
+            T = (int32_t)(((i128)T * have) / want);
+            q = (int64_t)(((i128)q * have) / want);
+            u = (int64_t)(((i128)u * have) / want);
+        }
+    };
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < fx1; ++i) {
+            size_t f = (size_t)j * sx + i;
+            int64_t q = qnx[f], u = unx[f];
+            int32_t T = tx[f];
+            if (i == 0) { if (T != 0) limit(q, u, T, idx(0, j)); left += T < 0 ? -(int64_t)T : 0; }
+            else if (i == nx) { if (T != 0) limit(q, u, T, idx(nx - 1, j)); left += T > 0 ? T : 0; }
+            else if (T != 0) limit(q, u, T, T > 0 ? idx(i - 1, j) : idx(i, j));
+            qx[f] = q;
+            ux[f] = u;
+            tx[f] = T;
+            any |= (q | u) != 0;
+        }
+    for (int j = y0; j < fy1; ++j)
+        for (int i = x0; i < x1; ++i) {
+            size_t f = (size_t)j * nx + i;
+            int64_t q = qny[f], u = uny[f];
+            int32_t T = ty[f];
+            if (j == 0) { if (T != 0) limit(q, u, T, idx(i, 0)); left += T < 0 ? -(int64_t)T : 0; }
+            else if (j == ny) { if (T != 0) limit(q, u, T, idx(i, ny - 1)); left += T > 0 ? T : 0; }
+            else if (T != 0) limit(q, u, T, T > 0 ? idx(i, j - 1) : idx(i, j));
+            qy[f] = q;
+            uy[f] = u;
+            ty[f] = T;
+            any |= (q | u) != 0;
+        }
+    tileLeft[t] = left;
+    if (any) active[t] = 1;
+}
+
+// Pass D: continuity per column (sum of its four faces' transfers), the tile's activity and its CFL speed.
+void Grid::passColumns(int t) {
+    SWE_TILE_BOUNDS(t);
+    (void)fx1; (void)fy1;
+    const int nx = cfg.nx;
+    const size_t sx = (size_t)nx + 1;
+    bool changed = false;
+    int64_t smax = 0;
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < x1; ++i) {
+            size_t k = idx(i, j);
+            int64_t dh = (int64_t)tx[(size_t)j * sx + i] - tx[(size_t)j * sx + i + 1]
+                       + ty[(size_t)j * nx + i] - ty[(size_t)(j + 1) * nx + i];
+            if (dh != 0) { h[k] = (int32_t)(h[k] + dh); changed = true; }
+            // CFL speed from the column's depth and the faces it owns (west, south): a function of what this tile
+            // writes only, so the cache is the same whichever tiles sleep.
+            int64_t d = h[k];
+            if (d > 0) {
+                int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));            // sqrt(g h), um/s
+                int64_t um = std::max(Abs64(ux[(size_t)j * sx + i]), Abs64(uy[(size_t)j * nx + i])) / 1000; // um/s
+                smax = std::max(smax, c + um);
+            }
+        }
+    tileSpeed[t] = smax;
+    if (changed) active[t] = 1;
+}
+
+#undef SWE_TILE_BOUNDS
+
+// (#4176 m) The sponge (Config::spongeCols). Its columns and their rates, and the running means from the state at the
+// first substep (after the caller's set-up).
+void Grid::initSponge() {
+    spongeInit = true;
+    sponge.clear();
+    const int nx = cfg.nx, ny = cfg.ny;
+    if (cfg.spongeCols[0] <= 0 && cfg.spongeCols[1] <= 0 && cfg.spongeCols[2] <= 0 && cfg.spongeCols[3] <= 0) return;
+    const size_t sx = (size_t)nx + 1;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            int64_t rate = 0;
+            auto side = [&](int s, int d) {
+                const int64_t n = cfg.spongeCols[s];
+                if (n <= 0 || d >= n) return;
+                rate = std::max<int64_t>(rate, (int64_t)cfg.spongeRateE3 * 1000 * (n - d) * (n - d) / (n * n));
+            };
+            side(West, i); side(East, nx - 1 - i); side(South, j); side(North, ny - 1 - j);
+            if (rate <= 0) continue;
+            const size_t k = idx(i, j);
+            sponge.push_back(SpongeCol{ (int64_t)k, rate, (int64_t)h[k] * 65536, ux[(size_t)j * sx + i] * 65536,
+                                        uy[(size_t)j * nx + i] * 65536 });
+        }
+}
+
+namespace {
+// a * f / 2^32, truncated toward zero (f >= 0): the sponge's steps never overshoot and are mirror symmetric
+inline int64_t MulQ32(int64_t a, int64_t f) {
+    const i128 p = (i128)(a < 0 ? -a : a) * f;
+    const int64_t m = (int64_t)(p >> 32);
+    return a < 0 ? -m : m;
+}
+} // namespace
+
+// (#4176 m) Serial in column order after the sources. Each sponge column relaxes its depth and its west and south face
+// velocities (not the grid's boundary faces, which the edges set) toward their running means by rate * dt, then the
+// means follow by dt / tau. The depth step is an integer counted in Ledger::spongeIn / spongeOut (never more than the
+// column holds), so the mass stays exact; integer only, independent of threads and of which tiles sleep (it visits every
+// sponge column every substep, and wakes the tile of any it changes).
+void Grid::applySponge() {
+    if (sponge.empty()) return;
+    const int nx = cfg.nx;
+    const size_t sx = (size_t)nx + 1;
+    const int64_t dt = curDtUs;
+    const int64_t gQ = (int64_t)std::min<i128>((i128)1 << 32, ((i128)dt << 32) / std::max<int64_t>(1, (int64_t)cfg.spongeTauMs * 1000));
+    const int64_t vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
+    for (SpongeCol& s : sponge) {
+        const int64_t fQ = (int64_t)std::min<i128>((i128)1 << 32, (((i128)s.rateE6 * dt) << 32) / (i128)1000000000000ll);
+        const size_t k = (size_t)s.col;
+        const int i = (int)(s.col % nx), j = (int)(s.col / nx);
+        bool changed = false;
+        int64_t d = h[k];
+        int64_t dh = MulQ32(s.hRef - d * 65536, fQ) / 65536;
+        if (dh < -d) dh = -d;
+        if (d + dh > INT32_MAX) dh = INT32_MAX - d;
+        if (dh != 0) {
+            d += dh;
+            h[k] = (int32_t)d;
+            if (dh > 0) led.spongeIn += dh; else led.spongeOut -= dh;
+            changed = true;
+        }
+        s.hRef += MulQ32(d * 65536 - s.hRef, gQ);
+        auto relax = [&](int64_t& u, int64_t& ref) {
+            const int64_t du = MulQ32(ref - u * 65536, fQ) / 65536;
+            if (du != 0) { u = std::max(-vmax, std::min(vmax, u + du)); changed = true; }
+            ref += MulQ32(u * 65536 - ref, gQ);
+        };
+        if (i > 0) relax(ux[(size_t)j * sx + i], s.uxRef);
+        if (j > 0) relax(uy[(size_t)j * nx + i], s.uyRef);
+        if (changed) {
+            const int t = tileOf(i, j);
+            active[t] = 1;
+            const int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
+            tileSpeed[t] = std::max(tileSpeed[t], c + std::max(Abs64(ux[(size_t)j * sx + i]), Abs64(uy[(size_t)j * nx + i])) / 1000);
+        }
+    }
+}
+
+// Sources and sinks, serial in column order after the flux passes. Integer depth per substep with the remainder
+// carried, so the long-run volume is exactly rate x time.
+void Grid::applySources() {
+    if (sources.empty()) return;
+    const int64_t unit = (int64_t)cfg.cellMm * cfg.cellMm * 1000; // mm^3 * us per column-micrometre
+    for (Source& s : sources) {
+        s.accMm3Us += s.rateMm3s * curDtUs;
+        int64_t dh = s.accMm3Us / unit;
+        s.accMm3Us -= dh * unit;
+        int32_t& d = h[(size_t)s.col];
+        if (dh >= 0) {
+            d = (int32_t)std::min<int64_t>(INT32_MAX, d + dh);
+            led.sourced += dh;
+        } else {
+            int64_t take = std::min<int64_t>(d, -dh);
+            d = (int32_t)(d - take);
+            led.sunk += take;
+            if (take < -dh) s.accMm3Us = 0; // a dry sink takes nothing more; it does not owe water
+        }
+        int i = (int)(s.col % cfg.nx), j = (int)(s.col / cfg.nx);
+        int t = tileOf(i, j);
+        active[t] = 1;
+        // keep the tile's CFL cache current (the source changed a depth after pass D)
+        int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
+        tileSpeed[t] = std::max(tileSpeed[t], c);
+    }
+}
+
+} // namespace swe
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#4176): the S0 gates of the design study 7.2 that the core alone can answer ----
+// Analytic references (Stoker, Ritter, Manning, sqrt(g h)) are evaluated in double here: only the kernel is integer.
+#include <gtest/gtest.h>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+
+namespace {
+using namespace swe;
+
+constexpr double kG = 9.81;
+
+struct Lcg { // deterministic test noise
+    uint64_t s;
+    explicit Lcg(uint64_t seed) : s(seed) {}
+    uint32_t next() { s = s * 6364136223846793005ull + 1442695040888963407ull; return (uint32_t)(s >> 33); }
+    int32_t range(int32_t lo, int32_t hi) { return lo + (int32_t)(next() % (uint32_t)(hi - lo + 1)); }
+};
+
+Config Cfg(int nx, int ny, int cellMm, int manningE4 = 300) {
+    Config c;
+    c.nx = nx; c.ny = ny; c.cellMm = cellMm; c.manningE4 = manningE4;
+    return c;
+}
+
+double XOf(const Grid& g, int i) { return (i + 0.5) * g.config().cellMm * 1e-3; } // column centre, m
+double HOf(const Grid& g, int i, int j = 0) { return g.depthUm(i, j) * 1e-6; }   // depth, m
+
+void RandomBed(Grid& g, uint64_t seed, int32_t loUm, int32_t hiUm) {
+    Lcg r(seed);
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i) g.setBedUm(i, j, r.range(loUm, hiUm));
+}
+
+bool AllFacesZero(const Grid& g) {
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i <= g.nx(); ++i) if (g.qxE9(i, j) != 0) return false;
+    for (int j = 0; j <= g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i) if (g.qyE9(i, j) != 0) return false;
+    return true;
+}
+
+TEST(SweMath, IntegerRoots) {
+    for (uint64_t x : { 0ull, 1ull, 2ull, 3ull, 4ull, 99ull, 100ull, 1ull << 40, (1ull << 62) + 12345ull }) {
+        uint64_t r = ISqrt(x);
+        EXPECT_LE(r * r, x);
+        EXPECT_GT((r + 1) * (r + 1), x);
+    }
+    // CbrtE4(d um) = (d m)^(1/3) * 1e4 within the table's 0.07% (plus one unit of truncation)
+    for (int64_t d : { 1000ll, 2000ll, 12345ll, 1000000ll, 2500000ll, 9999999ll, 100000000ll }) {
+        double want = std::cbrt(d * 1e-6) * 1e4;
+        EXPECT_NEAR(CbrtE4(d), want, want * 0.0008 + 1.0) << d;
+    }
+}
+
+// Gate: a lake at rest stays bit-identical over 10,000 substeps on a random bed with dry islands; it sleeps.
+TEST(SweLakeAtRest, RandomBedBitExact) {
+    Grid g(Cfg(64, 48, 1000));
+    RandomBed(g, 7, 0, 3000000);           // 0-3 m of random bed: about a third of it above the lake
+    g.fillToLevelUm(2000000);
+    uint64_t h0 = g.stateHash();
+    int64_t v0 = g.totalUm();
+    for (int k = 0; k < 10000; ++k) g.substep(10000);
+    EXPECT_EQ(g.stateHash(), h0);
+    EXPECT_EQ(g.totalUm(), v0);
+    EXPECT_TRUE(AllFacesZero(g));
+    EXPECT_EQ(g.awakeTiles(), 0);
+}
+
+// Stepped (terraced) beds, with the lake exactly at a terrace top and between terrace tops, at 1 m and 0.25 m columns.
+TEST(SweLakeAtRest, SteppedBedBitExact) {
+    for (int cell : { 1000, 250 })
+        for (int64_t level : { 2000000ll, 2250000ll }) {
+            Grid g(Cfg(40, 40, cell));
+            for (int j = 0; j < 40; ++j)
+                for (int i = 0; i < 40; ++i) g.setBedUm(i, j, (int32_t)((i / 5) * 500000 + (j / 10) * 250000));
+            g.fillToLevelUm(level);
+            uint64_t h0 = g.stateHash();
+            for (int k = 0; k < 10000; ++k) g.substep(5000);
+            EXPECT_EQ(g.stateHash(), h0) << "cell " << cell << " level " << level;
+            EXPECT_TRUE(AllFacesZero(g));
+        }
+}
+
+// The pop gate in its exact form: start at rest at the bed's level on a stepped bed, max surface change over 2 s of
+// game ticks (25 ms) under 1 cm. With a well-balanced kernel it is zero.
+TEST(SweLakeAtRest, NoPopFirstTwoSeconds) {
+    Grid g(Cfg(48, 48, 1000));
+    for (int j = 0; j < 48; ++j)
+        for (int i = 0; i < 48; ++i) g.setBedUm(i, j, (int32_t)(((i + j) / 6) * 300000));
+    g.fillToLevelUm(1500000);              // exactly the top of a terrace: those columns hold 0 depth
+    std::vector<int64_t> eta0;
+    for (int j = 0; j < 48; ++j)
+        for (int i = 0; i < 48; ++i) eta0.push_back(g.surfaceUm(i, j));
+    for (int k = 0; k < 80; ++k) g.step(25000);
+    int64_t worst = 0;
+    for (int j = 0; j < 48; ++j)
+        for (int i = 0; i < 48; ++i) worst = std::max<int64_t>(worst, std::llabs(g.surfaceUm(i, j) - eta0[j * 48 + i]));
+    EXPECT_LT(worst, 10000);               // 1 cm
+    EXPECT_EQ(worst, 0);
+}
+
+// Gate: exact mass. Water not at rest on a random bed, sources and sinks, outflow edges, every substep.
+TEST(SweMass, ExactWithSourcesSinksAndEdges) {
+    Config c = Cfg(50, 40, 500);
+    c.edge[East] = Edge::ManningOutflow; c.edgeSlopeE6[East] = 2000;
+    c.edge[North] = Edge::FreeOutflow;
+    Grid g(c);
+    RandomBed(g, 11, 0, 800000);
+    Lcg r(3);
+    for (int j = 0; j < 40; ++j)
+        for (int i = 0; i < 50; ++i) g.setDepthUm(i, j, i < 20 ? r.range(500000, 2500000) : r.range(0, 300000));
+    g.setSourceMm3s(3, 5, 400000000);      // 0.4 m^3/s
+    g.setSourceMm3s(10, 30, 123456789);
+    g.setSourceMm3s(25, 20, -200000000);   // a pump that runs dry at times
+    g.setSourceMm3s(45, 2, -7777777);
+    for (int k = 0; k < 2000; ++k) {
+        g.step(25000);
+        ASSERT_EQ(g.massErrorUm(), 0) << "tick " << k;
+    }
+    EXPECT_GT(g.ledger().sourced, 0);
+    EXPECT_GT(g.ledger().sunk, 0);
+    EXPECT_GT(g.ledger().leftEdges, 0);
+    for (int j = 0; j < 40; ++j)
+        for (int i = 0; i < 50; ++i) ASSERT_GE(g.depthUm(i, j), 0);
+}
+
+TEST(SweMass, ExactClosedLongRun) {
+    Grid g(Cfg(32, 32, 1000));
+    RandomBed(g, 5, 0, 2000000);
+    Lcg r(9);
+    for (int j = 0; j < 32; ++j)
+        for (int i = 0; i < 32; ++i) g.setDepthUm(i, j, r.range(0, 3000000));
+    int64_t v0 = g.totalUm();
+    for (int k = 0; k < 4000; ++k) g.step(25000);   // 100 s of sloshing
+    EXPECT_EQ(g.totalUm(), v0);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// The long-run source volume equals rate x time exactly (the sub-micrometre remainder is carried).
+TEST(SweMass, SourceVolumeMatchesRate) {
+    Grid g(Cfg(8, 8, 1000));
+    g.setSourceMm3s(4, 4, 333333333);      // 1/3 m^3/s
+    for (int k = 0; k < 400; ++k) g.step(25000);    // 10 s
+    // 10 s x 1/3 m^3/s = 3.33333333 m^3 = 3333333.33 column-um over 1 m^2 columns: floor
+    EXPECT_EQ(g.ledger().sourced, 3333333);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// Stoker's wet-bed dam break: the middle depth hm solves the rarefaction / shock match.
+struct Stoker {
+    double hl, hr, hm, um, cm, s;
+    Stoker(double l, double r) : hl(l), hr(r) {
+        double lo = hr, hi = hl;
+        auto f = [&](double m) {
+            return 2.0 * (std::sqrt(kG * hl) - std::sqrt(kG * m)) - (m - hr) * std::sqrt(kG * (m + hr) / (2.0 * m * hr));
+        };
+        for (int k = 0; k < 200; ++k) { double mid = 0.5 * (lo + hi); (f(mid) > 0 ? lo : hi) = mid; }
+        hm = 0.5 * (lo + hi);
+        um = 2.0 * (std::sqrt(kG * hl) - std::sqrt(kG * hm));
+        cm = std::sqrt(kG * hm);
+        s = um * hm / (hm - hr);           // mass across the bore: s (hm - hr) = um hm
+    }
+    double depth(double xi) const {        // xi = (x - x0) / t
+        double cl = std::sqrt(kG * hl);
+        if (xi <= -cl) return hl;
+        if (xi <= um - cm) { double c = (2.0 * cl - xi) / 3.0; return c * c / kG; }
+        if (xi <= s) return hm;
+        return hr;
+    }
+};
+
+// Gate: Stoker within 5% (front and level). 1D channel, 0.1 m columns, no friction, hl = 2 m, hr = 0.5 m.
+TEST(SweDamBreak, StokerWetBed) {
+    const int nx = 1000; const double x0 = 50.0, t = 5.0;
+    Grid g(Cfg(nx, 1, 100, 0));
+    for (int i = 0; i < nx; ++i) g.setDepthUm(i, 0, XOf(g, i) < x0 ? 2000000 : 500000);
+    for (int k = 0; k < 200; ++k) g.step(25000);
+    Stoker st(2.0, 0.5);
+    // bore position: the last column above the mid level between hm and hr
+    int front = 0;
+    for (int i = 0; i < nx; ++i) if (HOf(g, i) > 0.5 * (st.hm + st.hr)) front = i;
+    double xf = XOf(g, front) + 0.05, xfA = x0 + st.s * t;
+    double frontErr = std::fabs(xf - xfA) / (xfA - x0);
+    // plateau level: mean over the middle half of the analytic plateau
+    double a = x0 + (st.um - st.cm) * t, e = xfA, sum = 0; int cnt = 0;
+    for (int i = 0; i < nx; ++i) {
+        double x = XOf(g, i);
+        if (x > a + 0.25 * (e - a) && x < e - 0.25 * (e - a)) { sum += HOf(g, i); ++cnt; }
+    }
+    double hmNum = sum / cnt, levelErr = std::fabs(hmNum - st.hm) / st.hm;
+    double l1 = 0, l1ref = 0;
+    for (int i = 0; i < nx; ++i) {
+        double ref = st.depth((XOf(g, i) - x0) / t);
+        l1 += std::fabs(HOf(g, i) - ref); l1ref += std::fabs(ref - 0.5);
+    }
+    std::printf("[ swe ] Stoker: front %.2f m (analytic %.2f, err %.2f%%), plateau %.4f m (analytic %.4f, err %.2f%%), "
+                "L1 profile error %.2f%% of the disturbance\n", xf, xfA, 100 * frontErr, hmNum, st.hm, 100 * levelErr,
+                100 * l1 / l1ref);
+    EXPECT_LT(frontErr, 0.05);
+    EXPECT_LT(levelErr, 0.05);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// Gate: Ritter's dry-bed dam break; depth at the dam 4/9 h0 within 5%.
+// The front: Ritter's tip (2 sqrt(g h0)) is the limit of zero depth, which no depth threshold reaches; a first-order
+// scheme smears the last centimetres of the tip and converges slowly (measured at h0 = 1 m, 4 s: the 1 mm front ran
+// 5.03 / 5.11 / 5.19 / 5.32 m/s at 0.2 / 0.1 / 0.05 / 0.025 m columns, the 1 cm front 4.78 / 4.94 / 5.09 / 5.24 against
+// Ritter's 5.32 for 1 cm). So the test holds the speed of the 1 cm and 10 cm depth contours to Ritter's speed for the
+// same depth, 2 sqrt(g h0) - 3 sqrt(g h), within 10%, and prints the tip speed against 2 sqrt(g h0) for the report.
+TEST(SweDamBreak, RitterDryBed) {
+    const int nx = 1000; const double x0 = 50.0, t = 4.0;
+    Grid g(Cfg(nx, 1, 100, 0));
+    for (int i = 0; i < nx; ++i) g.setDepthUm(i, 0, XOf(g, i) < x0 ? 1000000 : 0);
+    for (int k = 0; k < 160; ++k) g.step(25000);
+    auto contourSpeed = [&](int32_t depthUm) {
+        int last = 0;
+        for (int i = 0; i < nx; ++i) if (g.depthUm(i, 0) > depthUm) last = i;
+        return (XOf(g, last) + 0.05 - x0) / t;
+    };
+    const double c0 = std::sqrt(kG * 1.0), tip = 2.0 * c0;
+    double tipSpeed = contourSpeed(g.config().wetEpsUm);
+    for (double hc : { 0.01, 0.1 }) {
+        double got = contourSpeed((int32_t)(hc * 1e6)), want = 2.0 * c0 - 3.0 * std::sqrt(kG * hc);
+        std::printf("[ swe ] Ritter: %.0f cm contour speed %.3f m/s (analytic %.3f, err %.2f%%)\n", hc * 100, got, want,
+                    100 * std::fabs(got - want) / want);
+        EXPECT_LT(std::fabs(got - want) / want, 0.10) << hc;
+    }
+    double hDam = 0.5 * (HOf(g, 499) + HOf(g, 500));
+    std::printf("[ swe ] Ritter: wet tip (> 1 mm) speed %.3f m/s against 2 sqrt(g h0) = %.3f (%.1f%% slower), depth at "
+                "the dam %.4f m (analytic %.4f, err %.2f%%)\n", tipSpeed, tip, 100 * (tip - tipSpeed) / tip, hDam,
+                4.0 / 9.0, 100 * std::fabs(hDam - 4.0 / 9.0) / (4.0 / 9.0));
+    EXPECT_LT(std::fabs(hDam - 4.0 / 9.0) / (4.0 / 9.0), 0.05);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// Gate: Manning normal depth within 2%. A 300 m channel of 1 m columns at slope 1e-3, n = 0.03, 1 m^3/s per metre
+// fed into the top column, a Manning rating at the outlet; started at 0.5 m, run 15 minutes of sim.
+TEST(SweManning, NormalDepth) {
+    const int nx = 300;
+    Config c = Cfg(nx, 1, 1000, 300);
+    c.edge[East] = Edge::ManningOutflow; c.edgeSlopeE6[East] = 1000;
+    Grid g(c);
+    for (int i = 0; i < nx; ++i) { g.setBedUm(i, 0, (nx - i) * 1000); g.setDepthUm(i, 0, 500000); }
+    g.setSourceMm3s(0, 0, 1000000000);
+    for (int k = 0; k < 36000; ++k) g.step(25000);
+    double hn = std::pow(1.0 * 0.03 / std::sqrt(1e-3), 0.6), sum = 0, worst = 0;
+    for (int i = 100; i < 200; ++i) { sum += HOf(g, i); worst = std::max(worst, std::fabs(HOf(g, i) - hn) / hn); }
+    double mean = sum / 100.0, q = g.qxE9(150, 0) * 1e-9;
+    std::printf("[ swe ] Manning: mean depth %.4f m over x 100-200 (analytic %.4f, err %.2f%%, worst column %.2f%%), "
+                "q %.4f m^2/s\n", mean, hn, 100 * std::fabs(mean - hn) / hn, 100 * worst, q);
+    EXPECT_LT(std::fabs(mean - hn) / hn, 0.02);
+    EXPECT_LT(worst, 0.02);
+    EXPECT_NEAR(q, 1.0, 0.02);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// Gate: a small gravity wave crosses a flat 1 m pool at sqrt(g h) within 5%.
+TEST(SweWave, SpeedSqrtGh) {
+    const int nx = 800; const double x0 = 50.0;
+    Grid g(Cfg(nx, 1, 250, 0));
+    for (int i = 0; i < nx; ++i) {
+        double d = XOf(g, i) - x0;
+        g.setDepthUm(i, 0, (int32_t)std::lround(1e6 * (1.0 + 0.01 * std::exp(-d * d / (2.0 * 2.0 * 2.0)))));
+    }
+    auto peak = [&](void) {                // right-going crest, sub-column by a parabola through the top 3
+        int best = -1;
+        for (int i = 0; i < nx; ++i)
+            if (XOf(g, i) > x0 + 1.0 && (best < 0 || g.depthUm(i, 0) > g.depthUm(best, 0))) best = i;
+        double ym = HOf(g, best - 1), y0 = HOf(g, best), yp = HOf(g, best + 1);
+        double den = ym - 2 * y0 + yp, off = den != 0 ? 0.5 * (ym - yp) / den : 0.0;
+        return XOf(g, best) + off * 0.25;
+    };
+    for (int k = 0; k < 80; ++k) g.step(25000);     // 2 s
+    double xa = peak();
+    for (int k = 0; k < 240; ++k) g.step(25000);    // 8 s
+    double xb = peak(), speed = (xb - xa) / 6.0, want = std::sqrt(kG * 1.0);
+    std::printf("[ swe ] wave: crest speed %.4f m/s (sqrt(g h) %.4f, err %.2f%%)\n", speed, want,
+                100 * std::fabs(speed - want) / want);
+    EXPECT_LT(std::fabs(speed - want) / want, 0.05);
+}
+
+// Gate: identical state hash on 1 and 8 threads, at other tile sizes, and with sleep off. A 2D dam break over a random
+// bed with sources, a sink and two outflow edges.
+uint64_t ThreadScene(JobSystem* js, int tile, bool sleep, int* awake) {
+    Config c = Cfg(96, 80, 1000);
+    c.tileSize = tile; c.sleep = sleep;
+    c.edge[East] = Edge::ManningOutflow; c.edgeSlopeE6[East] = 1000;
+    c.edge[South] = Edge::FreeOutflow;
+    Grid g(c);
+    g.setJobs(js);
+    RandomBed(g, 21, 0, 400000);
+    for (int j = 0; j < 80; ++j)
+        for (int i = 0; i < 96; ++i) if (i < 30 && j > 20) g.setDepthUm(i, j, 2500000 - g.bedUm(i, j));
+    g.setSourceMm3s(5, 70, 2000000000);
+    g.setSourceMm3s(60, 40, -300000000);
+    for (int k = 0; k < 160; ++k) g.step(25000);
+    EXPECT_EQ(g.massErrorUm(), 0);
+    if (awake) *awake = g.awakeTiles();
+    return g.stateHash();
+}
+
+TEST(SweThreads, HashIndependentOfThreadsTilesAndSleep) {
+    int awake = 0;
+    uint64_t ref = ThreadScene(nullptr, 16, true, &awake);
+    JobSystem js(8);
+    EXPECT_EQ(ThreadScene(&js, 16, true, nullptr), ref) << "8 threads";
+    EXPECT_EQ(ThreadScene(&js, 7, true, nullptr), ref) << "8 threads, 7x7 tiles";
+    EXPECT_EQ(ThreadScene(nullptr, 1000, true, nullptr), ref) << "one tile";
+    EXPECT_EQ(ThreadScene(&js, 16, false, nullptr), ref) << "sleep off";
+    std::printf("[ swe ] thread scene: hash %016llx, %d of %d tiles awake at the end\n", (unsigned long long)ref, awake,
+                ((96 + 15) / 16) * ((80 + 15) / 16));
+}
+
+// Sleep: a local disturbance in a big lake at rest wakes only the tiles the wave has reached.
+TEST(SweSleep, LocalDisturbanceWakesOnlyNearbyTiles) {
+    Grid g(Cfg(128, 128, 1000));
+    g.fillToLevelUm(1000000);
+    g.substep(10000);
+    EXPECT_EQ(g.awakeTiles(), 0);
+    g.setDepthUm(20, 20, 1010000);         // +1 cm in one column
+    // 0.2 s: the wave has gone < 1 m; an explicit stencil reaches at most one column per substep (20 columns), so at
+    // most the 3x3 tiles round column 20 can be awake out of 64
+    for (int k = 0; k < 20; ++k) g.substep(10000);
+    EXPECT_GT(g.awakeTiles(), 0);
+    EXPECT_LE(g.awakeTiles(), 9);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+} // namespace
+#endif

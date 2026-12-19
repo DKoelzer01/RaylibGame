@@ -1,5 +1,5 @@
 // skills/combat-xp (#3358): the melee and defence skills earn XP from fighting, through the game's own code.
-//   hit:     a bronze sword (9 damage, tier 3) light hit on a hornhide (health 40, tier 3) pays Blades 4 x 1.8^2; nothing else.
+//   hit:     a bronze sword (9 damage, tier 3) light hit on a hornhide (health 40) pays Blades 4 x 1.8 x 5 x 0.6 x (9/40) (a hit pays by the share of the creature's health it takes, #3477).
 //   perk:    Keen Edge 10 makes the same hit x1.2 (the stat hook in MeleeFrame).
 //   armour:  a hit taken bare pays nothing; in bronze it pays Armour by the worn set's load class (4 / 5 / 6) x 1.8 (a 10 damage hit is tier 2).
 //   shield:  a block pays Shields 3 x 1.8, a parry 6 x 1.8.
@@ -8,6 +8,7 @@
 #include "armour.h"
 #include "combat.h"
 #include "composed.h"
+#include "creaturetier.h"
 #include "damage.h"
 #include "gameui.h"
 #include "hotbar.h"
@@ -24,6 +25,7 @@
 #include "terraintool.h"
 #include "world.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -130,7 +132,7 @@ SCENARIO("skills/combat-xp") {
     s.step("a landed hit pays Blades", 8.0, [](ScenarioCtx& c) {
         if (!Swing(c)) return false;
         c.eq("one hit", Animals_MeleeHits() - S.hits0, 1);
-        c.near("Blades XP: 4 x 1.8^2 (hornhide health 40 and a 9 damage sword are both tier 3)", Xp("blades") - S.xp0, 4.0 * 3.24 * (double)worldXpRate, 0.05);
+        c.near("Blades XP: 4 x 1.8^(tier-1) x kFightHits x kHitShare x (damage dealt / max health 40)", Xp("blades") - S.xp0, 4.0 * Skills_CombatXpScale(Creature_Tier("hornhide", 40.0f), Skills_WeaponTier(9.0f)) * kFightHits * kHitShare * std::min(1.0, (double)(S.hp0 - S.hpAtHit) / 40.0) * (double)worldXpRate, 0.1);
         c.eq("no Blunt XP", Xp("blunt"), 0.0);
         c.near("light hit with the bronze sword", S.hp0 - S.hpAtHit, 9.0, 1e-3);
         S.pressFrame = -1;

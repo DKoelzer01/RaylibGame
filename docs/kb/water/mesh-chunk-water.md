@@ -1,10 +1,10 @@
 ---
 id: water.mesh-chunk-water
-title: Inside MeshChunkWater: density, marching, shore clip, culls, vertex data
+title: "Inside MeshChunkWater: density, marching, shore clip, culls, vertex data"
 kind: subsystem
 area: water
 topics: [rendering, mesher, lod]
-sources: [src/engine/voxel.cpp:MeshChunkWater, src/engine/voxel.cpp:GeneratedWaterOf, src/engine/voxel.cpp:BuildChunkWater, src/engine/voxel.cpp:kSkin, src/engine/voxel.cpp:kWaterCoarse, src/engine/voxel.cpp:kFlowSurface, src/engine/voxel.h:ChunkWaterCache, src/engine/voxel.h:ChunkMeshData, src/engine/waterfield.cpp:ChunkSampler::density, src/engine/waterfield.cpp:ChunkSampler::surface, src/engine/waterfield.cpp:ChunkSampler::generatedColumn, src/engine/waterfield.cpp:ChunkSampler::ChunkSampler, "#381", "#423", "#613", "#677", "#696", "#1091", "#1590", "#1773", "#2493"]
+sources: [src/engine/voxel.cpp:MeshChunkWater, src/engine/voxel.cpp:GeneratedWaterOf, src/engine/voxel.cpp:BuildChunkWater, src/engine/voxel.cpp:kSkin, src/engine/voxel.cpp:kWaterCoarse, src/engine/voxel.cpp:kFlowSurface, src/engine/voxel.h:ChunkWaterCache, src/engine/voxel.h:ChunkMeshData, src/engine/waterfield.cpp:ChunkSampler::density, src/engine/waterfield.cpp:ChunkSampler::surface, src/engine/waterfield.cpp:ChunkSampler::generatedColumn, src/engine/waterfield.cpp:ChunkSampler::ChunkSampler, src/engine/waterfield.cpp:ChunkSampler::simFlow, "#381", "#423", "#613", "#677", "#696", "#1091", "#1590", "#1773", "#2493", "#3417", "#3446"]
 paths: [src/engine/voxel.cpp, src/engine/voxel.h, src/engine/waterfield.cpp, src/engine/waterfield.h, resources/water.vs]
 confidence: code-verified
 supersedes: []
@@ -35,12 +35,17 @@ the current snapshot.
    - position: chunk-local metres;
    - normal: radial for generated water; for simulated water the density gradient, replaced by the column
      height-field slope on gentle surfaces (#2493) and blended to radial when near level (#696);
-   - `waterDepth` (texcoord): x = depth in m (simulated: column depth, at least 0.3, counted up to 8 m; generated:
-     signed, at least -2), y = kind, + 0.25 for an undisturbed generated vertex;
+   - `waterDepth` (texcoord): x = depth in m (simulated: column depth, counted up to 8 m; the 0.3 m floor applies
+     only with thickness shading off - `thicknessShading` static in voxel.cpp, on unless `RAYLIBGAME_WATER_THICKNESS=0`,
+     `depth = std::max(thicknessShading ? 0.0f : 0.3f, sim.depthBelow(bp, kind))`, #3446; generated: signed, at least
+     -2), y = kind, + 0.25 for an undisturbed generated vertex;
    - `waterFlow` (colour, 8 bits each): rgb = direction * 0.5 + 0.5, a = speed / 4 m/s. Simulated: the solver's
-     published column flow, else Manning down the slope (n = 0.03, at most 4 m/s), averaged over about 1 m and faded
-     where neighbours disagree (#2493), tilted downhill on steep surfaces (3 m/s at vertical, #677). Generated river
-     water, and simulated water slower than 0.05 m/s on a river, take the river's direction at up to 1 m/s (#361, #1121).
+     published column flow (`ChunkSampler::simFlow`), else Manning down the slope (n = 0.03, at most 4 m/s) - the
+     Manning estimate runs only while `sim.moving` holds (#3417), and `simFlow` returns true with speed 0 wherever a
+     brick publishes a flow map, even a zeroed one: published-but-zero flow means a still arrow, never the Manning
+     fallback. Averaged over about 1 m and faded where neighbours disagree (#2493), tilted downhill on steep surfaces
+     (3 m/s at vertical, #677). Generated river water, and simulated water slower than 0.05 m/s on a river, take the
+     river's direction at up to 1 m/s (#361, #1121).
 
 **Levels of detail.** `ChunkSampler` blends the four nearest columns only when the chunk's sample box diagonal is under
 70 m (levels 0-2); coarser nodes read one column per sample. `MeshChunkWater` adds no skirts and stitches
