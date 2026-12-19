@@ -178,6 +178,8 @@ farmland         | Farmland         | block | 86,60,38    | Old tilled-soil bloc
 grain_seeds      | Grain seeds      |   999 | 200,180,110 | Plant on farmland. From bushes and harvests.
 root_seeds       | Root seeds       |   999 | 160,110,70  | Plant on farmland. From bushes and harvests.
 flax_seeds       | Flax seeds       |   999 | 110,140,180 | Plant on farmland for fibre. From bushes and harvests.
+# Tree planting (#4325): one sapling per felled wild tree; the species is rolled at planting, not carried.
+sapling         | Sapling           |   999 |  90,150, 70 | Plant on soil to grow a tree. From felled wild trees.
 grain            | Grain            |   999 | 214,190,90  | Grind into flour (Tab).
 flour            | Flour            |   999 | 235,230,215 | Bake into bread in a campfire.
 bread            | Bread            |   999 | 200,150,80  | Food: 25.
