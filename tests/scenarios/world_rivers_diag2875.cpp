@@ -24,7 +24,8 @@ void PrintEnv() {
 }
 
 SCENARIO("world/rivers-diag2875") {
-    s.tags = { "world", "water", "terrain" };
+    // #4787: seed 2554 is the point of this run; it cold-bakes on purpose (tag bakes exempts it from the #2434 unexpected-cold-bake check).
+    s.tags = { "world", "water", "terrain", "bakes" };
     s.world = ScenarioWorld::Planet;
     s.seed = 2554;
     s.timeout = 1200.0;
