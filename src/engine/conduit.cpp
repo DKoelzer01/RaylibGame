@@ -159,14 +159,25 @@ const ConduitCatalog& Conduit_Materials() {
     return all;
 }
 
+// (#3587) Caps: a corrupt or hostile run must not make Conduit_Slots or the occupancy map allocate without bound.
+constexpr int kMaxRunCoord = 1 << 20;     // slots: every coordinate within +/- 1048576
+constexpr int64_t kMaxRunLength = 65536;  // slots: one run's total centreline length
+
 bool Conduit_ValidRun(const ConduitRun& run, std::string* why) {
     auto fail = [&](const std::string& m) { if (why) *why = m; return false; };
     if (run.points.size() < 2) return fail("a run needs at least 2 points");
     if (run.size < 1 || run.size > 4) return fail("size must be 1..4");
+    for (const CInt3& p : run.points) {
+        if (p.x > kMaxRunCoord || p.x < -kMaxRunCoord || p.y > kMaxRunCoord || p.y < -kMaxRunCoord
+            || p.z > kMaxRunCoord || p.z < -kMaxRunCoord) return fail("coordinate out of range");
+    }
     int prevAxis = -1, prevDir = 0;
+    int64_t len = 0;
     for (size_t i = 1; i < run.points.size(); ++i) {
         const int axis = AxisOf(run.points[i - 1], run.points[i]);
         if (axis < 0) return fail("segment " + std::to_string(i) + " is zero-length or diagonal");
+        len += (int64_t)std::abs(Get(run.points[i], axis) - Get(run.points[i - 1], axis));
+        if (len > kMaxRunLength) return fail("run length exceeds cap");
         const int dir = Get(run.points[i], axis) > Get(run.points[i - 1], axis) ? 1 : -1;
         if (axis == prevAxis && dir == -prevDir) return fail("segment " + std::to_string(i) + " reverses onto the previous one");
         prevAxis = axis;
@@ -529,6 +540,8 @@ bool Conduit_LoadRuns(const std::string& text, std::vector<ConduitRun>& out, std
         for (int i = 0; i < n; ++i) {
             CInt3 p;
             if (!ParseInt(w[6 + i * 3], p.x) || !ParseInt(w[7 + i * 3], p.y) || !ParseInt(w[8 + i * 3], p.z)) return fail("bad coordinate");
+            if (p.x > kMaxRunCoord || p.x < -kMaxRunCoord || p.y > kMaxRunCoord || p.y < -kMaxRunCoord
+                || p.z > kMaxRunCoord || p.z < -kMaxRunCoord) return fail("coordinate out of range");
             r.points.push_back(p);
         }
         tmp.push_back(r);
@@ -645,6 +658,22 @@ TEST(Conduit, ValidRun) {
     EXPECT_FALSE(Conduit_ValidRun(Cable(1, 5, { {0, 0, 0}, {3, 0, 0} }), &why));      // size 5
     EXPECT_FALSE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {5, 0, 0}, {2, 0, 0} }), &why)); // reversal
     EXPECT_TRUE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {5, 0, 0}, {9, 0, 0} }), &why));  // collinear is fine
+}
+
+TEST(Conduit, ValidRunCaps) { // (#3587) the length and coordinate caps
+    std::string why;
+    EXPECT_TRUE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {65536, 0, 0} }), &why)) << why;          // the length at the cap
+    EXPECT_FALSE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {65537, 0, 0} }), &why));               // one slot over
+    EXPECT_TRUE(Conduit_ValidRun(Cable(1, 1, { {-1048576, 0, 0}, {-1048575, 0, 0} }), &why)) << why; // the coordinate at -kMaxRunCoord
+    EXPECT_FALSE(Conduit_ValidRun(Cable(1, 1, { {-1048577, 0, 0}, {-1048576, 0, 0} }), &why));      // one slot past
+}
+
+TEST(Conduit, LoadRunCaps) { // (#3587) the load path rejects out-of-range coordinates before any slot is built
+    std::vector<ConduitRun> back;
+    std::string why;
+    EXPECT_TRUE(Conduit_LoadRuns("run 1 cable copper 1 2 1048576 0 0 1048575 0 0\n", back, &why)) << why;
+    EXPECT_FALSE(Conduit_LoadRuns("run 1 cable copper 1 2 -2000000000 0 0 -1999999999 0 0\n", back, &why));
+    EXPECT_NE(why.find("coordinate out of range"), std::string::npos);
 }
 
 TEST(Conduit, Slots) {
