@@ -89,4 +89,4 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 120 | mp-stall-cues-1355 | #1355 | MsgMachineStates carries each working part's work-rate percent (0..100), parallel to working (#4211 hum on clients)
 121 | mp-trade-cmd-4032 | #4032 | TradeRequest and TradeResult: a joined player's trade command to the host and its answer (NetMsg 71, 72)
 123 | fluid-stamp-wire-redo-139c | #333 | the fluid lockstep wire: FluidStamp, FluidMismatch, FluidResyncWant, FluidState, FluidAction (NetMsg 73-77; renumbered after #4233's trade messages took 71, 72) and MsgTerrainEdit.fluidTick (122 is #3340's)
-124 | pilot2-3244-buildgen | #3244 | building generator part types Slab2..Board in NetPart
+126 | pilot2-3244-buildgen | #3244 | building generator part types Slab2..Board in NetPart

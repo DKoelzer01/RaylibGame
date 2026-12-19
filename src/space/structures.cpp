@@ -578,7 +578,7 @@ std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int c
             for (const Site& o : out) if (GroundDistance(o.dir, d, pf.radius) < kPrecursorApart) { near = true; break; }
             if (near) continue;
             const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), "ruin", h);
-            if (set < 0 || !SpotOk(pf, d, sets[set], nullptr)) continue;
+            if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr)) continue;
             s.any = true; s.set = set; s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
             break;
         }
