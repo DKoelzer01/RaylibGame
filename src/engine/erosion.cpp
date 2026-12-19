@@ -1652,6 +1652,17 @@ bool PlanetErosion::PeekHash(const std::string& path, uint64_t& hash) { // (#998
     return ok;
 }
 
+bool PlanetErosion::PeekKey(const std::string& path, uint64_t& key, unsigned& seed) { // (#4787) the header's bake key and seed, as load reads them
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[4];
+    const bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, "ERO9", 4) == 0 &&
+                    fseek(f, 4, SEEK_SET) == 0 && fread(&key, sizeof(key), 1, f) == 1 &&
+                    fseek(f, 32, SEEK_SET) == 0 && fread(&seed, sizeof(seed), 1, f) == 1;
+    fclose(f);
+    return ok;
+}
+
 // (#2300) Which part of the last load on this thread failed ("" none): bakeErosion logs it when it bakes instead.
 static thread_local const char* tLoadWhy = "";
 const char* ErosionCacheRejectReason() { return tLoadWhy; }
@@ -2268,6 +2279,36 @@ TEST(ErosionBake, CacheLoadsAfterThePondTrim) {
     ASSERT_TRUE(loaded) << "the cache was refused: " << ErosionCacheRejectReason();
     EXPECT_EQ(c.hash(), b.hash());
     EXPECT_EQ(c.ponds().size(), b.ponds().size());
+}
+
+TEST(ErosionBake, PeekKeyReadsTheBakeKeyAndSeed) {
+    const std::string path = ::testing::TempDir() + "test-4787.erosion";
+    // Write a fake ERO9 file: magic, key (8), N+NF+FM+fineMetres+R (20 bytes), seed (4), hash (8)
+    FILE* f = fopen(path.c_str(), "wb");
+    ASSERT_NE(f, nullptr);
+    fwrite("ERO9", 1, 4, f);
+    uint64_t k = 0x0102030405060708ULL; fwrite(&k, sizeof(k), 1, f);
+    // 20 zero bytes (N, NF, FM, fineMetres, R)
+    char zeros[20] = {}; fwrite(zeros, 1, 20, f);
+    unsigned s = 2554u; fwrite(&s, sizeof(s), 1, f);
+    uint64_t h = 0xAABBULL; fwrite(&h, sizeof(h), 1, f);
+    fclose(f);
+    // PeekKey should read the key and seed
+    uint64_t key = 0; unsigned seed = 0;
+    EXPECT_TRUE(PlanetErosion::PeekKey(path, key, seed));
+    EXPECT_EQ(key, 0x0102030405060708ULL);
+    EXPECT_EQ(seed, 2554u);
+    // PeekHash should read the hash
+    uint64_t hash = 0;
+    EXPECT_TRUE(PlanetErosion::PeekHash(path, hash));
+    EXPECT_EQ(hash, 0xAABBULL);
+    // Rewrite with ERO8 magic - PeekKey should fail
+    f = fopen(path.c_str(), "wb");
+    ASSERT_NE(f, nullptr);
+    fwrite("ERO8", 1, 4, f);
+    fclose(f);
+    EXPECT_FALSE(PlanetErosion::PeekKey(path, key, seed));
+    std::remove(path.c_str());
 }
 
 // #2524: the detail a river's corridor keeps - none on the valley floor or in the water and its bank, all from the rim.
