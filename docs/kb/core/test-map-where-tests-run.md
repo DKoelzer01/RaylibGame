@@ -1,6 +1,6 @@
 ---
 id: core.test-map-where-tests-run
-title: Where each kind of check runs: hosted CI, the runner, the sandbox, this PC
+title: "Where each kind of check runs: hosted CI, the runner, the sandbox, this PC"
 kind: test-map
 area: core
 areas: [core, tools-and-ci]

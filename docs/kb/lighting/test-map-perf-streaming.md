@@ -1,6 +1,6 @@
 ---
 id: lighting.test-map-perf-streaming
-title: Test map: perf budgets and streaming scenarios
+title: "Test map: perf budgets and streaming scenarios"
 kind: test-map
 area: lighting
 topics: [scenarios, performance, streaming, budgets]
