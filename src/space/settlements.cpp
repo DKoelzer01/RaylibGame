@@ -5,6 +5,9 @@
 #include "worldtypes.h"
 #include <algorithm>
 #include <cmath>
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
 
 static std::map<uint64_t, Settlement> gSettlements; // body netId -> settlement; main thread only
 
@@ -39,6 +42,45 @@ std::vector<uint64_t> Settlements_TakeLeavers(uint64_t body) {
     return out;
 }
 void Settlements_Reset() { gSettlements.clear(); }
+
+void Settlements_Save(FILE* f) {
+    for (const auto& e : gSettlements) {
+        fprintf(f, "settlement %llu %d %zu", (unsigned long long)e.first, e.second.food, e.second.settlers.size());
+        for (const auto& r : e.second.settlers) fprintf(f, " %llu", (unsigned long long)r.first);
+        fputc('\n', f);
+    }
+}
+static bool NextULL(char*& p, unsigned long long& out) { // next decimal token; false if none or ERANGE overflow
+    while (*p == ' ' || *p == '\t') ++p;
+    char* end = nullptr;
+    errno = 0;
+    const unsigned long long v = strtoull(p, &end, 10);
+    if (end == p || errno == ERANGE) return false;
+    p = end; out = v; return true;
+}
+// A malformed line is rejected whole: nothing enters the registry until every field parsed.
+// fgets consumed the line, so the caller's token loop always advances to the next line.
+bool Settlements_LoadLine(FILE* f, const char* tok) {
+    if (strcmp(tok, "settlement") != 0) return false;
+    char rest[512];
+    if (!fgets(rest, sizeof rest, f)) return true; // no fields at all: malformed, nothing committed
+    char* p = rest;
+    unsigned long long netId = 0, foodU = 0, count = 0, v = 0;
+    if (!NextULL(p, netId) || !NextULL(p, foodU) || !NextULL(p, count) || foodU > 2147483647u) return true;
+    std::vector<uint64_t> ids;
+    for (unsigned long long i = 0; i < count; ++i) {
+        if (!NextULL(p, v)) return true; // malformed: rejected, the registry is untouched
+        ids.push_back(v);
+    }
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p != '\0' && *p != '\n' && *p != '\r') return true; // trailing junk: malformed
+    Settlement& s = gSettlements[netId];
+    s.food = (int)foodU; // the save writes food >= 0; the registry never holds food below zero
+    s.settlers.clear();
+    s.leavers.clear();
+    for (uint64_t id : ids) s.settlers[id]; // fresh record: mood 1.0; needs are derived, never saved
+    return true;
+}
 
 static constexpr float kSafeRadius = 20.0f; // GUESS (#3777)
 
@@ -178,5 +220,30 @@ TEST(Settlements, EatDecrementsStockAndResetsHunger) {
     for (int i = 0; i < 1201; ++i) Settlements_Tick(rig.world, 1.0); // hunger passes a day, no stock
     EXPECT_FALSE(Settlements_Env(550002, 1001).mealMet);
     EXPECT_EQ(Settlements_Food(550002), 0);
+}
+
+TEST(Settlements, SaveLoadRoundTrip) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    Settlements_Reset();
+    Settlements_Register(world, 550005, 1001);
+    Settlements_Register(world, 550005, 1002);
+    Settlements_Register(world, 550006, 2001);
+    Settlements_AddFood(world, 550005, 7);
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    Settlements_Save(f);
+    fflush(f);
+    rewind(f);
+    Settlements_Reset();
+    EXPECT_EQ(Settlements_Food(550005), 0);
+    char tok[64];
+    while (fscanf(f, " %63s", tok) == 1) EXPECT_TRUE(Settlements_LoadLine(f, tok)) << tok;
+    fclose(f);
+    EXPECT_EQ(Settlements_Food(550005), 7);
+    EXPECT_EQ(Settlements_Food(550006), 0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550005, 1001), 1.0); // fresh needs after load
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550005, 1002), 1.0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550006, 2001), 1.0);
+    Settlements_Reset();
 }
 #endif
