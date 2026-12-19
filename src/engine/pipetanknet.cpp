@@ -249,14 +249,18 @@ int64_t PipeTankNet_ApplyIntake(PipeTank& tank, int fluid, int64_t& residue, int
     if (units <= 0 || !PipeTank_MixOk(tank.fluid, fluid)) return 0;
     int64_t free = tank.capacity - tank.amount;
     if (free < 0) free = 0;
-    int64_t credit = std::min(PipeTankNet_IntakeCreditMl(units), free);
+    int64_t want = PipeTankNet_IntakeCreditMl(units);
+    int64_t credit = std::min(want, free);
     tank.amount += credit;
     if (tank.fluid == kPipeTankEmpty) tank.fluid = fluid;
-    residue += PipeTankNet_IntakeRemainder(units);
-    while (residue >= kPipeTankFillUnitsPerCell && tank.amount < tank.capacity) {
-        tank.amount++;
-        residue -= kPipeTankFillUnitsPerCell;
+    if (credit == want) {
+        residue += PipeTankNet_IntakeRemainder(units);
+        while (residue >= kPipeTankFillUnitsPerCell && tank.amount < tank.capacity) {
+            tank.amount++;
+            residue -= kPipeTankFillUnitsPerCell;
+        }
     }
+    // credit < want: clamped, drop the remainder (#3682): residue stays unchanged.
     return credit;
 }
 
@@ -618,7 +622,7 @@ TEST(PipeTankNet, IntakeClampsAndRefusesMixedKind) {
     int64_t residue = 0;
     EXPECT_EQ(PipeTankNet_ApplyIntake(tank, 0, residue, 1000), 100);
     EXPECT_EQ(tank.amount, 100);
-    EXPECT_EQ(residue, 130);
+    EXPECT_EQ(residue, 0);
 
     // Mixed kind credits 0
     PipeTank t2;
@@ -636,6 +640,49 @@ TEST(PipeTankNet, IntakeClampsAndRefusesMixedKind) {
     t3.amount = 0;
     int64_t residue3 = 0;
     EXPECT_EQ(PipeTankNet_ApplyPour(t3, residue3, 5), 0);
+}
+
+TEST(PipeTankNet, IntakeClampDropsRemainder) {
+    // Case 1: Full tank, intake repeatedly, residue stays 0 (remainder dropped on clamp)
+    {
+        PipeTank tank;
+        tank.capacity = 1000;
+        tank.fluid = 0;
+        tank.amount = 1000;
+        int64_t residue = 0;
+        for (int i = 0; i < 50; ++i) {
+            EXPECT_EQ(PipeTankNet_ApplyIntake(tank, 0, residue, 1000), 0);
+            EXPECT_EQ(tank.amount, 1000);
+            EXPECT_EQ(residue, 0);
+            EXPECT_LT(residue, 255);
+        }
+    }
+
+    // Case 2: Full tank with residue 130 before loop, residue stays 130 unchanged
+    {
+        PipeTank tank;
+        tank.capacity = 1000;
+        tank.fluid = 0;
+        tank.amount = 1000;
+        int64_t residue = 130;
+        for (int i = 0; i < 10; ++i) {
+            EXPECT_EQ(PipeTankNet_ApplyIntake(tank, 0, residue, 1000), 0);
+            EXPECT_EQ(tank.amount, 1000);
+            EXPECT_EQ(residue, 130);
+        }
+    }
+
+    // Case 3: Partially clamped (capacity 100, amount 50, intake 1000 units => 50 ml credited, remainder dropped)
+    {
+        PipeTank t2;
+        t2.capacity = 100;
+        t2.fluid = 0;
+        t2.amount = 50;
+        int64_t r2 = 0;
+        EXPECT_EQ(PipeTankNet_ApplyIntake(t2, 0, r2, 1000), 50);
+        EXPECT_EQ(t2.amount, 100);
+        EXPECT_EQ(r2, 0);
+    }
 }
 
 TEST(PipeTankNet, ExchangeTickFixedOrderAndLedger) {
