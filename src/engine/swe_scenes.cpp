@@ -1116,6 +1116,21 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     // max 393.9): the inside stays low, upstairs 4.964 m against 5.138 m outside (with the cell's velocity on every side
     // face 96.9 mm, but then the hand G's door and windows stood 25.9 mm, gate 10 mm). So the step here is the inside
     // not filling to the outside level, not a pump; still a study.
+    // G fill pass (staging 5ba0070b, sandbox -O1; the gate above passes: 3.8 mm, instantaneous max 12.6, 0 box changes):
+    // the inside does reach the outside level, late. The upstairs (18, 16) stands 5.050 m at 250 s against 5.201 outside,
+    // 5.181 at 330 s, 5.192 at 390 s (outside 5.194): a lag with a time constant of about 35 s, where an orifice estimate
+    // for the two windows and the stairwell gives a few seconds; hence the 240-400 s means 5.154 against 5.196. It is the
+    // full cells' sideways velocity mix (passLimit `mix`, a Laplacian of 1/16 per substep: a viscosity of metres^2/s)
+    // throttling the flow through the openings, not the tier switch or the seam. Measured A/Bs, each reverted:
+    // - full cells mixing sideways biharmonic as slabs do: upstairs 5.227 m against 5.195 (overshoot), the box never
+    //   shrinks (56 tiles 3D) and the deep water speckles +-5 cm; seam step 29.8 mm (gate fails).
+    // - half Laplacian + half biharmonic: upstairs 5.1941 against 5.1943 (filled by ~280 s) but a standing 0.2 m slope
+    //   off the building's north-east corner (an eddy the 2D side does not share) and the room 1.8 cm over the outside;
+    //   seam step 18.7 mm (gate fails).
+    // - only the face-normal component half biharmonic (shear kept): gate passes (7.3 mm), upstairs 5.157 (no gain).
+    // So the shear part of the mix both throttles the openings and keeps the box's eddies as weak as the 2D side's; the
+    // next step is a mix that tells the two apart (e.g. Manning-like drag on the 3D side's open water matching the 2D
+    // grid's, so the Laplacian can be lowered), not a change to the seam. SWE_SCENE_DEBUG prints the levels every 10 s.
 }
 
 TEST(SweScenesAuto, H_UBendBetweenPools) {
