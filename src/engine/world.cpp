@@ -1048,7 +1048,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 job.done = [field, edits, shared, wanted, version, priority, prepMs, token, grid, key, E = job.block.E, provAir, mAbove, mLevel](std::shared_ptr<const float> batch, size_t offset) {
                     TraceMark(shared->planetoidId, shared->key, &NodeTrace::gpuDone);
                     JobSystem::tagNext(JobTag::ChunkMesh);
-                    Jobs().submit(priority, [field, edits, shared, wanted, version, prepMs, batch, offset, token, grid, key, E, priority] {
+                    Jobs().submit(priority, [field, edits, shared, wanted, version, prepMs, batch, offset, token, grid, key, E, priority, provAir, mAbove, mLevel] {
                         if (wanted->load() != version) { ++gSkipped; return; }
                         if (priority < 0.0f) gBaseBlocks.put(field, key, batch.get() + offset, (size_t)E * E * E, grid); // an edit remesh (#4895)
                         BuildChunkMeshFromBase(*field, *edits, *shared, batch.get() + offset, prepMs, grid.get(), grid);
