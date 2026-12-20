@@ -4265,12 +4265,12 @@ int main(int argc, char** argv)
                             if (GetTime() - twoStart > 2.0 && player.grounded && other.grounded) {
                                 start0 = p->toLocalD(player.position); start1 = p->toLocalD(other.position);
                                 player.autoWalk = true;
-                                twoPhase = 2; twoStart = GetTime();
+                                twoPhase = 2; twoStart = SimTime();
                             }
                         } else if (twoPhase == 2) {
                             ++frames; grounded0 += player.grounded ? 1 : 0; grounded1 += other.grounded ? 1 : 0;
                             worst0 = std::max(worst0, inside(player)); worst1 = std::max(worst1, inside(other));
-                            if (GetTime() - twoStart > 5.0) {
+                            if (SimTime() - twoStart > 5.0) {
                                 player.autoWalk = false;
                                 const double w0 = (p->toLocalD(player.position) - start0).length() * p->scale;
                                 const double w1 = (p->toLocalD(other.position) - start1).length() * p->scale;
@@ -4432,8 +4432,8 @@ int main(int argc, char** argv)
                         survival.health = 100.0f; survival.dead = false;
                         player.spawnOn(world, *p, StartSpawnDir(*p));
                         player.position = player.position + DVec3(Vector3Scale(player.up, heights[fallIdx]));
-                        fallPhase = 2; fallStart = GetTime();
-                    } else if (fallPhase == 2 && (player.grounded || survival.dead) && GetTime() - fallStart > 0.3) {
+                        fallPhase = 2; fallStart = SimTime();
+                    } else if (fallPhase == 2 && (player.grounded || survival.dead) && SimTime() - fallStart > 0.3) {
                         const float lost = 100.0f - std::max(survival.health, 0.0f);
                         const bool dead = survival.dead || survival.health <= 0.0f;
                         const bool pass = lost >= lo[fallIdx] - 0.01f && lost <= hi[fallIdx] + 0.01f;
@@ -4443,7 +4443,7 @@ int main(int argc, char** argv)
                         if (dead) Survival_Respawn(world);
                         if (++fallIdx < 6) { fallPhase = 1; fallStart = GetTime() - 1.0; }
                         else { printf("bench: fall: %s\n", fallOk ? "PASS" : "FAIL"); survival.health = 100.0f; benchFall = false; }
-                    } else if (fallPhase == 2 && GetTime() - fallStart > 30.0) {
+                    } else if (fallPhase == 2 && SimTime() - fallStart > 30.0) {
                         printf("bench: fall: %.0f m: never landed -> FAIL\n", heights[fallIdx]); benchFall = false;
                     }
                 } else if (benchMachines && (machPhase > 0 || WorldIdle())) {
