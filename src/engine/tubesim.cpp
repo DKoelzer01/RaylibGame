@@ -1,5 +1,8 @@
 #include "tubesim.h"
+#include "beltsim.h" // kBeltSub (1/64-cell units per conduit slot)
+
 #include <algorithm>
+#include <cstdlib>
 
 namespace {
 const int64_t kInf = ((int64_t)1 << 60);
@@ -126,6 +129,125 @@ uint32_t Tube_PlotChecksum(const std::vector<TubeLine>& lines) {
     return h;
 }
 
+TubeLine Tube_MakeLine(const ConduitRun& run, int speed) {
+    TubeLine l;
+    l.id = run.id;
+    l.length = (int)(Conduit_Length(run) * kBeltSub); // the run's slots, in 1/64-cell units
+    l.speed = speed;
+    return l; // end defaults to None: a caller sets the end it wants
+}
+
+namespace {
+// Where a packet at pos would go (the index of the first packet behind it), or -1 when a packet is closer than kTubeGap.
+// *ahead: the position of the packet ahead of it (the line's length when it would be the front). Behind the tail (the
+// loader at 0, the usual case) it's O(1): the tail is the last and lowest position.
+int InsertIndex(const TubeLine& line, int64_t pos, int64_t* ahead) {
+    if (pos < 0 || pos > line.length) return -1;
+    *ahead = line.length;
+    if (line.packets.empty()) return 0;
+    if (pos <= line.tailPos) {
+        if (pos > line.tailPos - kTubeGap) return -1;
+        *ahead = line.tailPos;
+        return (int)line.packets.size();
+    }
+    int64_t at = line.length;
+    for (size_t k = 0; k < line.packets.size(); ++k) {
+        at -= line.packets[k].gap;
+        if (std::llabs(at - pos) < kTubeGap) return -1;
+        if (at < pos) return (int)k;
+        *ahead = at;
+    }
+    return (int)line.packets.size();
+}
+} // namespace
+
+bool Tube_TryInsert(TubeLine& line, const TubePacket& p, int64_t pos) {
+    int64_t ahead = 0;
+    const int k = InsertIndex(line, pos, &ahead);
+    if (k < 0) return false;
+    // The gap of the new packet (to the packet ahead, or to the end) and of the packet behind it (now to the new one).
+    TubePacket b = p;
+    b.gap = ahead - pos;
+    if (k < (int)line.packets.size()) line.packets[k].gap -= b.gap;
+    else line.tailPos = pos;
+    line.packets.insert(line.packets.begin() + k, b);
+    line.asleep = false;
+    return true;
+}
+
+bool Tube_HasRoom(const TubeLine& line, int64_t pos) { int64_t a; return InsertIndex(line, pos, &a) >= 0; }
+
+void Tube_Wake(TubeLine& line) { line.asleep = false; }
+
+namespace {
+// One tick of movement; true when any packet moved.
+bool MovePackets(TubeLine& L) {
+    const size_t n = L.packets.size();
+    const int64_t speed = std::max(0, L.speed);
+    int64_t d = std::min(speed, L.packets[0].gap);
+    L.packets[0].gap -= d;
+    bool moved = d > 0;
+    size_t i = 1;
+    for (; i < n && d < speed; ++i) {
+        const int64_t nd = std::min(speed, L.packets[i].gap - kTubeGap + d);
+        L.packets[i].gap += d - nd;
+        d = nd;
+        if (nd > 0) moved = true;
+    }
+    const int64_t lastMove = i < n ? speed : d; // the walk stopped at full speed: everything behind moved the full speed
+    if (lastMove > 0) moved = true;
+    L.tailPos += lastMove;
+    return moved;
+}
+} // namespace
+
+void Tube_Step(std::vector<TubeLine>& lines, const TubeSinkFn& sink) {
+    std::vector<char> changed(lines.size(), 0);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        TubeLine& L = lines[i];
+        if (L.asleep) continue;
+        if (L.packets.empty()) { L.asleep = true; continue; }
+        bool moved = false;
+
+        // The front packet leaves first when it is at the end, so the packets behind it can close up this same tick.
+        if (L.packets.front().gap <= 0) {
+            bool left = false;
+            if (L.end == TubeEnd::Sink && sink) {
+                left = sink(L.sink, L.packets.front().item);
+            } else if (L.end == TubeEnd::Out) {
+                const int c = Tube_ChooseOut(lines, (int)i, L.packets.front().item, L.packets.front().dest);
+                if (c >= 0 && c < (int)L.outs.size() && L.outs[c].line >= 0 && (size_t)L.outs[c].line < lines.size() &&
+                    (size_t)L.outs[c].line != i) {
+                    // The target's own packets have the right of way.
+                    left = Tube_TryInsert(lines[L.outs[c].line], L.packets.front(), L.outs[c].pos);
+                    if (left) changed[L.outs[c].line] = 1;
+                }
+            }
+            if (left) {
+                L.packets.pop_front(); // the next packet's gap to it becomes its gap to the end (the front was at the end)
+                L.packed = false;
+                moved = true;
+            }
+        }
+
+        if (!L.packets.empty() && MovePackets(L)) moved = true;
+        if (moved) changed[i] = 1;
+        else L.asleep = true;
+    }
+    // A line that changed may have made room for the lines merging into it.
+    for (size_t i = 0; i < lines.size(); ++i) {
+        TubeLine& L = lines[i];
+        if (L.asleep && L.end == TubeEnd::Out) {
+            for (const TubeOut& out : L.outs) {
+                if (out.line >= 0 && (size_t)out.line < lines.size() && changed[out.line]) {
+                    L.asleep = false;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include "beltsim.h" // kBeltGap, for the kTubeGap == kBeltGap assert
@@ -141,6 +263,173 @@ TEST(TubeSim, TypesDefault) {
     EXPECT_FALSE(l.asleep);
     EXPECT_EQ(l.rr, 0);
     EXPECT_EQ(kTubeGap, kBeltGap);
+}
+
+TEST(TubeSim, MakeLineLengthAndSpeed) {
+    ConduitRun run;
+    run.id = 5;
+    run.points = { CInt3{0, 0, 0}, CInt3{4, 0, 0} };
+    const TubeLine l = Tube_MakeLine(run, 3);
+    EXPECT_EQ(l.id, 5);
+    EXPECT_EQ(l.length, 32);
+    EXPECT_EQ(l.speed, 3);
+    EXPECT_TRUE(l.end == TubeEnd::None);
+}
+
+TEST(TubeSim, TryInsertSpacingAndBounds) {
+    TubeLine line;
+    line.length = 64;
+    // Insert first packet at 0
+    EXPECT_TRUE(Tube_TryInsert(line, { 1, 0, -1 }, 0));
+    EXPECT_EQ(line.packets.size(), 1u);
+    EXPECT_EQ(line.packets[0].gap, 64);
+    EXPECT_EQ(line.tailPos, 0);
+    // Insert second packet at 16
+    EXPECT_TRUE(Tube_TryInsert(line, { 2, 0, 5 }, 16));
+    EXPECT_EQ(line.packets.size(), 2u);
+    EXPECT_EQ(line.packets[0].item, 2);
+    EXPECT_EQ(line.packets[0].gap, 48);
+    EXPECT_EQ(line.packets[0].dest, 5);
+    EXPECT_EQ(line.packets[1].item, 1);
+    EXPECT_EQ(line.packets[1].gap, 16);
+    EXPECT_EQ(line.packets[1].dest, -1);
+    EXPECT_EQ(line.tailPos, 0);
+    // Insert at 8: too close to packet at 16
+    EXPECT_FALSE(Tube_TryInsert(line, { 3, 0, -1 }, 8));
+    // Insert beyond length
+    EXPECT_FALSE(Tube_TryInsert(line, { 3, 0, -1 }, 65));
+}
+
+TEST(TubeSim, StepMovesPacketsAndSinksAtEnd) {
+    // Single packet moves by speed
+    {
+        std::vector<TubeLine> lines(1);
+        lines[0].length = 32;
+        lines[0].speed = 8;
+        lines[0].end = TubeEnd::None;
+        lines[0].packets.push_back({ 4, 24, -1 });
+        lines[0].tailPos = 8; // length - gap = 32 - 24 = 8
+        Tube_Step(lines, nullptr);
+        EXPECT_EQ(lines[0].packets.size(), 1u);
+        EXPECT_EQ(lines[0].packets[0].gap, 16);
+    }
+    // Sink takes the front packet when it returns true
+    {
+        std::vector<TubeLine> lines(1);
+        lines[0].length = 32;
+        lines[0].end = TubeEnd::Sink;
+        lines[0].sink = 9;
+        lines[0].packets.push_back({ 4, 0, -1 });
+        lines[0].tailPos = 32;
+        bool called = false;
+        Tube_Step(lines, [&](int sink, int item) { called = true; EXPECT_EQ(sink, 9); EXPECT_EQ(item, 4); return true; });
+        EXPECT_TRUE(called);
+        EXPECT_EQ(lines[0].packets.size(), 0u);
+    }
+    // Sink refuses: packet stays
+    {
+        std::vector<TubeLine> lines(1);
+        lines[0].length = 32;
+        lines[0].end = TubeEnd::Sink;
+        lines[0].sink = 9;
+        lines[0].packets.push_back({ 4, 0, -1 });
+        lines[0].tailPos = 32;
+        Tube_Step(lines, [](int, int) { return false; });
+        EXPECT_EQ(lines[0].packets.size(), 1u);
+        EXPECT_EQ(lines[0].packets[0].item, 4);
+    }
+}
+
+TEST(TubeSim, StepRoutesThroughJunctionByShortestPath) {
+    std::vector<TubeLine> lines(4);
+    lines[0].length = 40;
+    lines[0].end = TubeEnd::Out;
+    lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 } };
+    lines[0].rr = 1; // route to index 1 (shortest path)
+    lines[0].packets.push_back({ 7, 0, 9 });
+    lines[0].tailPos = 40;
+
+    lines[1].length = 500;
+    lines[1].end = TubeEnd::Sink;
+    lines[1].sink = 9;
+
+    lines[2].length = 20;
+    lines[2].end = TubeEnd::Out;
+    lines[2].outs = { { 3, -1, 0 } };
+
+    lines[3].length = 20;
+    lines[3].end = TubeEnd::Sink;
+    lines[3].sink = 9;
+
+    Tube_Step(lines, [](int, int) { return true; });
+
+    EXPECT_EQ(lines[0].packets.size(), 0u);
+    EXPECT_EQ(lines[2].packets.size(), 1u);
+    EXPECT_EQ(lines[2].packets.front().item, 7);
+    EXPECT_EQ(lines[2].packets.front().dest, 9);
+    EXPECT_EQ(lines[2].packets.front().gap, 20);
+    EXPECT_EQ(lines[1].packets.size(), 0u);
+    EXPECT_EQ(lines[3].packets.size(), 0u);
+}
+
+TEST(TubeSim, StepWaitsWhenNextLineFull) {
+    std::vector<TubeLine> lines(2);
+    lines[0].length = 32;
+    lines[0].end = TubeEnd::Out;
+    lines[0].outs = { { 1, -1, 0 } };
+    lines[0].packets.push_back({ 7, 0, -1 });
+    lines[0].tailPos = 32;
+
+    // line1 is full: packet at tailPos 0 with gap 32, so inserting at pos 0 would be too close (0 > 0 - 16 is false... )
+    // Actually: line1 has tailPos=0, packet gap=32. Insert at pos=0: pos <= tailPos(0), pos > tailPos - kTubeGap (0 > -16: true) -> -1
+    lines[1].length = 32;
+    lines[1].end = TubeEnd::Sink;
+    lines[1].sink = 9;
+    lines[1].packets.push_back({ 2, 32, -1 });
+    lines[1].tailPos = 0;
+
+    Tube_Step(lines, [](int, int) { return true; });
+
+    // Both lines unchanged: line0's packet couldn't leave (blocked), line1's packet couldn't move (speed 0)
+    EXPECT_EQ(lines[0].packets.size(), 1u);
+    EXPECT_EQ(lines[0].packets[0].item, 7);
+    EXPECT_EQ(lines[0].packets[0].gap, 0);
+    EXPECT_EQ(lines[1].packets.size(), 1u);
+    EXPECT_EQ(lines[1].packets[0].item, 2);
+    EXPECT_EQ(lines[1].packets[0].gap, 32);
+}
+
+TEST(TubeSim, PlotChecksumDeterministic) {
+    auto makeLines = []() {
+        std::vector<TubeLine> lines(2);
+        lines[0].id = 1;
+        lines[0].length = 64;
+        lines[0].speed = 4;
+        lines[0].end = TubeEnd::Sink;
+        lines[0].sink = 7;
+        lines[0].rr = 2;
+        lines[0].packets.push_back({ 1, 16, -1 });
+        lines[1].id = 2;
+        lines[1].length = 32;
+        lines[1].speed = 2;
+        lines[1].rr = 3;
+        lines[1].packets.push_back({ 5, 32, 8 });
+        return lines;
+    };
+
+    const uint32_t h1 = Tube_PlotChecksum(makeLines());
+    const uint32_t h2 = Tube_PlotChecksum(makeLines());
+    EXPECT_EQ(h1, h2);
+
+    auto modified = makeLines();
+    modified[0].rr = 5;
+    EXPECT_NE(Tube_PlotChecksum(modified), h1);
+
+    modified = makeLines();
+    modified[1].packets[0].dest = -1;
+    EXPECT_NE(Tube_PlotChecksum(modified), h1);
+
+    EXPECT_EQ(Tube_PlotChecksum({}), 2166136261u);
 }
 
 TEST(TubeSim, FilterAcceptsEmptyAndListed) {
