@@ -2225,6 +2225,7 @@ long long cpuFarSkipped = 0; // bricks far-skipped since start (#3757): tests an
 long long cpuRingPacked = 0;  // ring bricks packed since start (#747): tests and a debug readout
 long long cpuRingTrimmed = 0; // ring bricks trimmed since start (#747): tests and a debug readout
 long long cpuScanVisits = 0; // bricks the CPU tick's list scan visited since start (#747 lane 202): tests and a debug readout
+long long cpuBrickWalks = 0; // brick-map entries the persistent CPU tick's scans touched (#4880): tests count the walk work
 long long cpuScanSleep = 0;  // of those visits, bricks that were not ready or asleep (#747 lane 202)
 // (#3757, #3924) Far when over kFarMetres from every focus on the brick's body. Guards as LodQuiet.
 bool FarSkip(const Site& s, const Brick& b) {
@@ -2351,22 +2352,25 @@ static void CpuTickPersistent(int n) {
             for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), true);
         }
     } else {
+    // (#4880) One walk of the brick maps: the awake bricks go on a list in map order (what the second walk visited), and the
+    // second pass reads that list. The flags set below never change `active`/`ready`, so the list is what the old second scan found.
+    static std::vector<std::pair<Brick*, Site*>> awakeList; // reused: no per-tick allocation
+    awakeList.clear();
+    long long scanned = 0;
     for (auto& s : sites) for (auto& kv : s->bricks) if (Brick* b = kv.second.get()) {
-        ++cpuScanVisits;
-        if (b->ready && b->active) { b->hashDirty = true; ++b->cpuFarAge; } // (#3757)
+        ++scanned;
+        if (b->ready && b->active) { b->hashDirty = true; ++b->cpuFarAge; awakeList.push_back({ b, s.get() }); } // (#3757)
         const bool lod = gCpuLod && b->ready && b->active && LodQuiet(*b);
         b->cpuFarSkip = !lod && b->ready && b->active && b->cpuFarAge % 4 != 0 && FarSkip(*s, *b);
         b->cpuLodSkip = lod || b->cpuFarSkip;
     }
-    for (auto& s : sites)
-        for (auto& kv : s->bricks) {
-            Brick* b = kv.second.get();
-            ++cpuScanVisits;
-            if (!b->ready || !b->active) { ++cpuScanSleep; continue; }
-            if (b->cpuLodSkip) { if (b->cpuFarSkip) ++cpuFarSkipped; else ++cpuLodSkipped; skipped.push_back(b); }
-            add(b, s.get(), !b->cpuLodSkip);
-            for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), !o->cpuLodSkip);
-        }
+    cpuScanVisits += 2 * scanned; cpuScanSleep += scanned - (long long)awakeList.size(); // counted as the two full walks were
+    cpuBrickWalks += scanned + (long long)awakeList.size();
+    for (auto& [b, sp] : awakeList) {
+        if (b->cpuLodSkip) { if (b->cpuFarSkip) ++cpuFarSkipped; else ++cpuLodSkipped; skipped.push_back(b); }
+        add(b, sp, !b->cpuLodSkip);
+        for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, sp, !o->cpuLodSkip);
+    }
     }
     const int processedCount = (int)list.size();
     // Pass 2: read-only ring (neighbours of processed bricks)
@@ -6629,6 +6633,25 @@ TEST(FluidCensus, ScanVisitsCountEveryBrickTheTickScans) {
     EXPECT_EQ(gCensus.scanVisits, 30) << "three bricks scanned a tick, ten ticks";
     EXPECT_EQ(gCensus.scanSleep, 30) << "every one passed over as asleep";
     gFluidCensus = false; gCensus.Reset();
+}
+
+// (#4880) The persistent CPU tick walks the brick maps once and visits only the awake bricks in its second pass: with all
+// asleep that is one touch per brick a tick (it was two); with one awake it is one per brick plus one. The scan counters keep
+// counting as the two full walks did.
+TEST(FluidCensus, PersistentTickWalksTheBrickMapOnce) {
+    gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0; CpuSlotTableClear();
+    LodRig rig;
+    for (int bi = 0; bi < 3; ++bi) rig.bs[bi]->active = false;
+    cpuScanVisits = 0; cpuScanSleep = 0; cpuBrickWalks = 0;
+    rig.Run(10);
+    EXPECT_EQ(cpuBrickWalks, 30) << "three asleep bricks, ten ticks: one touch each a tick";
+    EXPECT_EQ(cpuScanVisits, 60) << "the visit counter still counts two walks";
+    EXPECT_EQ(cpuScanSleep, 30);
+    rig.bs[0]->active = true; rig.bs[0]->idle = 0;
+    cpuBrickWalks = 0;
+    rig.Run(1);
+    EXPECT_EQ(cpuBrickWalks, 3 + 1) << "one awake brick: the map walk plus that brick";
+    gCpuSlots = false; CpuSlotTableClear();
 }
 
 // (#747) stable-fill measure: a pool at rest records its hash every tick, so its streak counts up to the tick count.
