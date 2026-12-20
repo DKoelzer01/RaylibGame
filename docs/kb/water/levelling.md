@@ -1,6 +1,6 @@
 ---
 id: water.levelling
-title: The levelling pass: how connected water finds one level (U-bends, flooded chambers)
+title: "The levelling pass: how connected water finds one level (U-bends, flooded chambers)"
 kind: subsystem
 area: water
 topics: [fluids, levelling, pressure]

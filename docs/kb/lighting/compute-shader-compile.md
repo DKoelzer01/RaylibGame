@@ -1,6 +1,6 @@
 ---
 id: lighting.compute-shader-compile
-title: Compute shader compiles: async, the program cache, cold starts
+title: "Compute shader compiles: async, the program cache, cold starts"
 kind: subsystem
 area: lighting
 topics: [shaders, compute, startup, cache]

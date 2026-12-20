@@ -1,6 +1,6 @@
 ---
 id: water.cpu-only-fluid-sim
-title: The fluid sim is CPU only: one kernel, no GPU twin to keep in step
+title: "The fluid sim is CPU only: one kernel, no GPU twin to keep in step"
 kind: invariant
 area: water
 topics: [fluids, cpu, determinism, multiplayer, headless]

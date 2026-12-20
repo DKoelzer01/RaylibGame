@@ -1,6 +1,6 @@
 ---
 id: water.contract-multiplayer
-title: Water and multiplayer: fluids are not replicated
+title: "Water and multiplayer: fluids are not replicated"
 kind: contract
 area: water
 areas: [water, ui-ux]

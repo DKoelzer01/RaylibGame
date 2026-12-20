@@ -1,6 +1,6 @@
 ---
 id: water.switch-fluid-pressure
-title: RAYLIBGAME_FLUID_PRESSURE: the U-bend pressure pass, default on
+title: "RAYLIBGAME_FLUID_PRESSURE: the U-bend pressure pass, default on"
 kind: switch
 area: water
 topics: [fluids, env, pressure]

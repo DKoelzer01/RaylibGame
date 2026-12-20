@@ -1,6 +1,6 @@
 ---
 id: water.recipe-kernel-change
-title: How to change a fluid kernel rule: the CPU kernel, unit test, scenarios
+title: "How to change a fluid kernel rule: the CPU kernel, unit test, scenarios"
 kind: recipe
 area: water
 topics: [fluids, cpu, tests, recipe]

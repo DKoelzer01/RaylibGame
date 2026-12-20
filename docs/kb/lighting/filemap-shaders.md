@@ -1,6 +1,6 @@
 ---
 id: lighting.filemap-shaders
-title: File map: shaders and what includes what
+title: "File map: shaders and what includes what"
 kind: filemap
 area: lighting
 topics: [shaders, glsl, files]

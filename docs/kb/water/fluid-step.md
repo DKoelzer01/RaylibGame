@@ -1,6 +1,6 @@
 ---
 id: water.fluid-step
-title: How a fluid tick runs: clock, job, kernel, publish, sleep
+title: "How a fluid tick runs: clock, job, kernel, publish, sleep"
 kind: subsystem
 area: water
 topics: [fluids, jobs, threads, cpu]

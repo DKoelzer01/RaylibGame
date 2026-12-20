@@ -1,6 +1,6 @@
 ---
 id: water.recipe-fluid-trace-ab
-title: Lockstep trace A/B: proving two fluid code paths bit-identical
+title: "Lockstep trace A/B: proving two fluid code paths bit-identical"
 kind: recipe
 area: water
 topics: [fluids, lockstep, determinism, tests]

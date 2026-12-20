@@ -1,6 +1,6 @@
 ---
 id: water.switch-fluid-columns
-title: FLUID_COLUMNS: column-pair flow (default on) or the old face flow
+title: "FLUID_COLUMNS: column-pair flow (default on) or the old face flow"
 kind: switch
 area: water
 topics: [fluids, env, column-flow]

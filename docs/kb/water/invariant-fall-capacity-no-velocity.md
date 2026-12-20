@@ -1,6 +1,6 @@
 ---
 id: water.invariant-fall-capacity-no-velocity
-title: The fall pass moves fill, not momentum: downFlux is capped by the taker's room and writes no velocity
+title: "The fall pass moves fill, not momentum: downFlux is capped by the taker's room and writes no velocity"
 kind: invariant
 area: water
 topics: [fluids, kernel, fall]
