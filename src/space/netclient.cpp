@@ -28,6 +28,7 @@
 #include "hostserver.h"
 #include "cavegas.h"
 #include "net.h"
+#include "inflate_safe.h"
 #include "world.h"
 #include "inventory.h"
 #include "voxel.h"
@@ -70,6 +71,13 @@ void ApplyInventoryDelta(Inventory& inv, const MsgInventoryDelta& d) {
 
 extern const char* kGameVersion; // "<branch> <commit>" (#501)
 #include "buildcommit.h"
+
+// #3550: inflate one SyncData entry, capped at the stored size; a rejected stream leaves plain empty.
+static void SyncInflate(const std::vector<uint8_t>& buf, uint32_t storedSize, std::vector<uint8_t>& plain) {
+    plain.clear();
+    if (buf.empty()) return;
+    InflateChecked(buf.data(), (int)buf.size(), (int)std::min<uint32_t>(storedSize, 0x3FFFFFFFu), plain);
+}
 
 namespace {
     // A player's state from the server - its own message, or decoded from a snapshot (#769): the same handling either way.
@@ -367,7 +375,7 @@ namespace {
                 // Complete: check it, install it.
                 c.syncWanted[d.entry] = 0; ++c.syncEntriesDone;
                 std::vector<uint8_t> plain; // (sent DEFLATE-compressed; hashed as stored)
-                if (!buf.empty()) { int n = 0; unsigned char* u = DecompressData(buf.data(), (int)buf.size(), &n); if (u) { plain.assign(u, u + n); MemFree(u); } }
+                SyncInflate(buf, e.size, plain); // #3550: capped; a damaged stream leaves plain empty, the hash check counts it bad
                 if (Region_Hash(plain) != e.hash) ++c.syncHashBad;
                 else if (!Host_Listening()) {
                     if (Planetoid* p = Planetoid::findNet(e.body)) {
@@ -1376,6 +1384,24 @@ TEST(NetClientHitFx, TurnedHitsReadByTheHostsCaptions) {
     EXPECT_EQ(HitTurnedCaption(2, "boar"), "You dodge the boar");
     EXPECT_EQ(HitTurnedCaption(4, "boar"), "You block the boar");
     EXPECT_EQ(HitTurnedCaption(0, "boar"), "") << "a landed hit is not one of the three";
+}
+
+// #3550: a SyncData entry inflates capped at its stored size; an over-cap result leaves plain empty.
+TEST(NetClientSync, SyncInflateCapsAtTheStoredSize) {
+    std::vector<unsigned char> raw(2048);
+    for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)(i * 3 + 11);
+    int z = 0;
+    unsigned char* comp = CompressData(raw.data(), (int)raw.size(), &z);
+    ASSERT_TRUE(comp != nullptr && z > 0);
+    const std::vector<uint8_t> buf(comp, comp + z);
+    std::vector<uint8_t> plain;
+    SyncInflate(buf, (uint32_t)raw.size(), plain);
+    EXPECT_EQ(plain, raw); // a valid stream round-trips
+    SyncInflate(buf, 16, plain);
+    EXPECT_TRUE(plain.empty()) << "over the stored-size cap";
+    SyncInflate(std::vector<uint8_t>(), 64, plain);
+    EXPECT_TRUE(plain.empty()) << "empty entry";
+    MemFree(comp);
 }
 #endif
 
