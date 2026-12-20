@@ -8,7 +8,7 @@ sources: [src/engine/fluidkernel.h, src/engine/fluidkernel.cpp:FluidKernel::Subs
 paths: [src/engine/fluidkernel.h, src/engine/fluidkernel.cpp, src/engine/fluid.cpp]
 confidence: doc-derived
 supersedes: [water.cpu-gpu-parity, water.gpu-step-invariants, water.gotcha-gpu-mirror-lag, water.test-map-gpu-fluid-scenarios, water.gotcha-host-rule-parity-break]
-verified: 2026-12-20 11ac6c44 coordinator-5 (code side: PR #4925, open)
+verified: 2026-12-20 11ac6c44 coordinator-5 (code side PR #4925 open)
 status: draft
 ---
 The water step has ONE kernel: `FluidKernel::Substep` in `src/engine/fluidkernel.cpp`, run by `CpuTick`. The GPU twin

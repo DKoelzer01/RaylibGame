@@ -7,6 +7,7 @@ topics: [ci, runner, fluid, scenarios]
 sources: [".github/workflows/selfhosted.yml", "tools/ci/mark_failures.sh", "src/space/scenario.cpp", "#3993", "#3987", "#3537"]
 paths: [".github/workflows/selfhosted.yml", "tools/ci/mark_failures.sh"]
 confidence: code-verified
+supersedes: []
 verified: 2026-12-13 8d1bcd14 Tools and CI
 status: draft
 ---
