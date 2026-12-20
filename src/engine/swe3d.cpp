@@ -63,6 +63,11 @@ Cells::Cells(const Config3& c) : cfg(c) {
     rowSpeed.assign(ny, 0);
     rowAwake.assign(ny, 1);
     rowIdleDtUs.assign(ny, 0);
+    rowPorts.assign(ny, {});
+    rowHash.assign(ny, 0);
+    rowDirty.assign(ny, 1);                          // (#4908) no row hashed yet
+    dirtyRows.resize(ny);
+    for (int j = 0; j < ny; ++j) dirtyRows[j] = j;
 }
 
 bool Cells::open(int i, int j, int k) const {
@@ -209,6 +214,7 @@ int Cells::addPort(int i, int j, int k, PortDir dir, int ext) {
     pt.i = i; pt.j = j; pt.k = k; pt.dir = dir; pt.ext = ext;
     ports.push_back(pt);
     *slot = (int32_t)ports.size() - 1;
+    rowPorts[j].push_back(*slot);
     std::vector<int>& rows = exts[ext].rows;
     if (std::find(rows.begin(), rows.end(), j) == rows.end()) rows.push_back(j);
     wakeRow(j);
@@ -234,23 +240,56 @@ int64_t Cells::totalMomentum(int axis) const {
     return s;
 }
 
+namespace {
+inline void HashMix(uint64_t& x, uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; } // as Grid's
+constexpr uint64_t kHashSeed = 0xcbf29ce484222325ull;
+constexpr int kParallelHashRows = 8;   // fewer dirty rows than this are hashed on the calling thread
+} // namespace
+
+uint64_t Cells::hashRow(int j) const {
+    const int nx = cfg.nx, nz = cfg.nz;
+    uint64_t x = kHashSeed;
+    for (int k = 0; k < nz; ++k)
+        for (int i = 0; i < nx; ++i) HashMix(x, (uint64_t)(uint32_t)f[idx(i, j, k)]);
+    for (const auto& a : p)
+        for (int k = 0; k < nz; ++k)
+            for (int i = 0; i < nx; ++i) HashMix(x, (uint64_t)a[idx(i, j, k)]);
+    for (int pi : rowPorts[j]) HashMix(x, (uint64_t)ports[pi].u);
+    return x;
+}
+
 // (#4908) The hashed state changes only in the rows a substep computes (port velocities included: a port is set in its
-// row's face pass), in the sources' cells and through the edits and addPort (each wakes a row, which drops the memo).
+// row's face pass), in the sources' cells and through the edits and addPort; each marks its row (and drops the memo).
+// Each dirty row is hashed on its own, so the pool's split changes nothing; the fold is in row order.
 uint64_t Cells::stateHash() const {
     if (hashOk) return hashMemo;
-    hashMemo = stateHashFull();
+    const int n = (int)dirtyRows.size();
+    const int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+    if (threads > 1 && n >= kParallelHashRows) {
+        const int parts = std::min(threads, n);
+        ParallelParts(*jobs, parts, [&](int q) {
+            const int a = (int)((int64_t)n * q / parts), e = (int)((int64_t)n * (q + 1) / parts);
+            for (int r = a; r < e; ++r) rowHash[dirtyRows[r]] = hashRow(dirtyRows[r]);
+        }, 0.0f, JobTag::Fluid);
+    } else {
+        for (int j : dirtyRows) rowHash[j] = hashRow(j);
+    }
+    for (int j : dirtyRows) {
+        rowDirty[j] = 0;
+        hashWordsN += 4 * (int64_t)cfg.nx * cfg.nz + (int64_t)rowPorts[j].size();
+    }
+    hashRowsN += n;
+    dirtyRows.clear();
+    uint64_t x = kHashSeed;
+    for (uint64_t v : rowHash) HashMix(x, v);
+    hashMemo = x;
     hashOk = true;
-    hashWordsN += (int64_t)(f.size() + p[0].size() + p[1].size() + p[2].size() + ports.size());
     return hashMemo;
 }
 
 uint64_t Cells::stateHashFull() const {
-    uint64_t x = 0xcbf29ce484222325ull; // FNV-1a over 64-bit words, as Grid::stateHash
-    auto mix = [&x](uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; };
-    for (int32_t v : f) mix((uint64_t)(uint32_t)v);
-    for (const auto& a : p)
-        for (int64_t v : a) mix((uint64_t)v);
-    for (const Port& pt : ports) mix((uint64_t)pt.u);
+    uint64_t x = kHashSeed;
+    for (int j = 0; j < cfg.ny; ++j) HashMix(x, hashRow(j));
     return x;
 }
 
@@ -315,7 +354,7 @@ void Cells::substep(int64_t dtUs) {
             on = rowAwake[q] != 0 || dtUs > rowIdleDtUs[q];
         if (on) proc.push_back(j);
     }
-    if (!proc.empty() || !sources.empty()) hashOk = false; // (#4908) see stateHash
+    for (int j : proc) dirtyRow(j);                  // (#4908) the rows this substep computes (see stateHash)
     forRows([this](int j) { passHeads(j); });
     forRows([this](int j) { passFaces(j); });
     serialExternalLimits();
@@ -1357,6 +1396,64 @@ TEST(Swe3Sleep, ExactAndSkipsQuietRows) {
                 "%d)\n", procBefore, minProc, a.processedRows(), a.awakeRows());
     EXPECT_EQ(procBefore, 0);
     EXPECT_LT(minProc, 48);
+}
+
+// (#4908) Cells keeps a hash per row and recomputes only the rows something changed. The cave lake of the sleep gate:
+// every row on the first call, none at rest, the edited rows after an edit, and while the disturbance spreads no more
+// than the rows the substeps since the last call computed. Every value is the full recompute's, the run is checked every
+// tick and every 40 ticks (lockstep), on 1, 4 and 8 threads (48 rows: 8 or more dirty ones are hashed on the pool), and
+// the final hash is the same for all of them.
+TEST(Swe3Sleep, StateHashRowCacheMatchesFullWalk) {
+    auto run = [](JobSystem* js, int every, bool counts) {
+        Cells c(C3(12, 48, 10));
+        c.setJobs(js);
+        CaveTerrain(c, 21, 1, 3, 9, 6);
+        c.fillToLevelUm(6000000);
+        int bad = 0, part = 0, idle = 0;
+        auto call = [&](int n) {
+            const int64_t r0 = c.hashRows();
+            const uint64_t v = c.stateHash();
+            if (v != c.stateHashFull() && bad++ < 5) ADD_FAILURE() << "row cache differs at tick " << n;
+            const int64_t rows = c.hashRows() - r0;
+            if (rows > 0 && rows < 48) ++part;
+            return rows;
+        };
+        if (counts) EXPECT_EQ(call(-1), 48) << "the first call hashes every row";
+        for (int n = 0; n < 400; ++n) {
+            if (n == 80) {
+                c.setSourceMm3s(5, 45, 9, 200000000);
+                for (int i = 2; i < 6; ++i)
+                    if (!c.solid(i, 42, 8)) c.setFillUm(i, 42, 8, c.capUm());
+                if (counts) {
+                    const int64_t rows = call(n);
+                    EXPECT_GE(rows, 1) << "the source's row and the block's";
+                    EXPECT_LE(rows, 2) << "the source's row and the block's";
+                }
+            }
+            const int64_t s0 = c.substeps();
+            c.step(25000);
+            const int64_t sub = c.substeps() - s0;
+            if (n % every) continue;
+            const int64_t rows = call(n);
+            if (!counts) continue;
+            if (n == 79) EXPECT_EQ(rows, 0) << "at rest before the disturbance";
+            if (n < 80 && rows == 0) ++idle;
+            // one substep since the last call: the rows it computed (and a source's row)
+            if (sub == 1) EXPECT_LE(rows, c.processedRows() + 1) << "tick " << n;
+        }
+        EXPECT_EQ(bad, 0);
+        EXPECT_EQ(c.massErrorUm(), 0);
+        if (counts) {
+            EXPECT_GT(part, 0) << "some calls hashed only some rows";
+            EXPECT_GT(idle, 0) << "calls at rest hashed nothing";
+        }
+        return c.stateHash();
+    };
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(nullptr, 1, true);
+    EXPECT_EQ(run(nullptr, 40, false), a) << "every 40 ticks";
+    EXPECT_EQ(run(&js4, 40, false), a) << "4 threads";
+    EXPECT_EQ(run(&js8, 1, true), a) << "8 threads, every tick";
 }
 
 // ---- The seam ----
