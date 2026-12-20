@@ -892,7 +892,7 @@ TEST(SweDiv, RoundDivByMatchesInt128RoundDiv) {
         for (__int128 b : { (__int128)0, lim, p63, D / 2, D, 2 * D, (p63 - 1) / D * D, (p63 - 1) / D * D + D / 2 })
             for (__int128 o : { -2, -1, 0, 1, 2 })
                 for (__int128 s : { 1, -1 }) check(s * (b + o));
-        for (uint64_t x : { 0ull, 1ull, d - 1, d, d + 1, (uint64_t)INT64_MAX, (uint64_t)INT64_MAX - (uint64_t)INT64_MAX % d,
+        for (uint64_t x : std::initializer_list<uint64_t>{ 0, 1, d - 1, d, d + 1, (uint64_t)INT64_MAX, (uint64_t)INT64_MAX - (uint64_t)INT64_MAX % d,
                             (uint64_t)INT64_MAX - (uint64_t)INT64_MAX % d - 1 })
             if (x <= (uint64_t)INT64_MAX) checkX(x);
         // the kernels' operands: kG * dH * dt with heads to INT32_MAX um apart and dt to 1 s
