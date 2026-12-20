@@ -723,6 +723,8 @@ void Scene::drawScene(int gamestate) {
         // Render space moved with the floating origin since it was drawn: shift the lookup back to that frame's space.
         const Vector3 shift = (renderOrigin - wideOrigin).toFloat();
         lightSpaceWide = MatrixMultiply(MatrixTranslate(shift.x, shift.y, shift.z), lightSpaceWideDrawn);
+    } else {
+        wideFrame = 0; // (#4881) off (Low) or unavailable: the first frame back redraws the wide map, not up to wideEvery-1 stale ones
     }
     GpuTimer_Mark("shadow");
     KickGpu();
