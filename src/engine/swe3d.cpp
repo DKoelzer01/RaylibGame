@@ -1595,8 +1595,9 @@ TEST(Swe3Deep, TenMetreLakeHoldsLevel) {
 }
 
 // PROBE (temporary): deep lakes under stress
-void DeepStress(const char* name, int nx, int ny, int nz, int64_t lvl, int64_t bump, int bed, bool caves, int64_t fixedUs,
-                int seconds, JobSystem* js = nullptr) {
+double DeepStress(const char* name, int nx, int ny, int nz, int64_t lvl, int64_t bump, int bed, bool caves, int64_t fixedUs,
+                int seconds, JobSystem* js = nullptr, bool quiet = false) {
+    double vEnd = 0;
     Cells c(C3(nx, ny, nz));
     c.setJobs(js);
     if (caves) CaveTerrain(c, 7, 0, 2, nz - 1, 9);
@@ -1619,7 +1620,7 @@ void DeepStress(const char* name, int nx, int ny, int nz, int64_t lvl, int64_t b
         }
     int64_t mass = 0, minLim = INT64_MAX;
     int64_t subs = 0;
-    std::printf("[ probe ] %s:", name);
+    if (!quiet) std::printf("[ probe ] %s:", name);
     for (int s = 1; s <= seconds * 40; ++s) {
         if (fixedUs) { for (int64_t t = 0; t < 25000; t += fixedUs) { c.substep(fixedUs); ++subs; } }
         else { minLim = std::min<int64_t>(minLim, c.cflLimitUs()); subs += c.step(25000); }
@@ -1635,21 +1636,32 @@ void DeepStress(const char* name, int nx, int ny, int nz, int64_t lvl, int64_t b
                     vmax = std::max(vmax, std::sqrt(v2));
                     ke += 0.5 * v2 * c.fillUm(i, j, k) * 1e-6;
                 }
-        std::printf(" %ds v%.3f ke%.3f |", s / 40, vmax, ke);
+        vEnd = std::max(vEnd, vmax);
+        if (!quiet) std::printf(" %ds v%.3f ke%.3f |", s / 40, vmax, ke);
     }
+    if (quiet) return vEnd;
     std::printf(" mass %lld minLim %lld subs/tick %.2f hash %016llx\n", (long long)mass, (long long)minLim,
                 subs / (seconds * 40.0), (unsigned long long)c.stateHash());
+    return vEnd;
 }
 
 TEST(SweProbe, DeepStress) {
-    for (int64_t us : { 15000ll, 17500ll, 20000ll, 22500ll }) {
-        char n[64];
-        std::snprintf(n, sizeof n, "10.2 m 50cm fixed %lld us", (long long)us);
-        DeepStress(n, 20, 12, 12, 10200000, 500000, 0, false, us, 30);
-        std::snprintf(n, sizeof n, "6.2 m 50cm fixed %lld us", (long long)us);
-        DeepStress(n, 20, 12, 8, 6200000, 500000, 0, false, us, 30);
-        std::snprintf(n, sizeof n, "1.2 m 50cm fixed %lld us", (long long)us);
-        DeepStress(n, 20, 12, 4, 1200000, 500000, 0, false, us, 30);
+    struct Case { int nx, ny; int64_t lvl; };
+    for (Case cs : { Case{20,12,1200000}, Case{20,12,2200000}, Case{20,12,3200000}, Case{20,12,4200000}, Case{20,12,5200000},
+                     Case{20,12,6200000}, Case{20,12,8200000}, Case{20,12,10200000}, Case{20,12,14200000}, Case{20,12,20200000},
+                     Case{4,4,10200000}, Case{1,1,10200000}, Case{8,1,10200000} }) {
+        const int nz = (int)(cs.lvl / 1000000) + 2;
+        int64_t lo = 10000, hi = 30000;                // lo stable, hi unstable (checked)
+        const bool hiBad = DeepStress("", cs.nx, cs.ny, nz, cs.lvl, 500000, 0, false, hi, 20, nullptr, true) > 0.5;
+        while (hiBad && hi - lo > 250) {
+            const int64_t m = (lo + hi) / 2;
+            if (DeepStress("", cs.nx, cs.ny, nz, cs.lvl, 500000, 0, false, m, 20, nullptr, true) > 0.5) hi = m; else lo = m;
+        }
+        Cells c(C3(cs.nx, cs.ny, nz));
+        c.fillToLevelUm(cs.lvl);
+        c.substep(1);
+        std::printf("[ probe ] %dx%d level %.1f m: stable fixed substep up to %lld us, unstable from %lld us%s; cflLimit at rest %lld us\n",
+                    cs.nx, cs.ny, cs.lvl * 1e-6, (long long)lo, (long long)hi, hiBad ? "" : " (30 ms stable)", (long long)c.cflLimitUs());
     }
 }
 
