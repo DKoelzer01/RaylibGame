@@ -43,7 +43,11 @@ namespace {
     float Unit(uint32_t h) { return (float)(h >> 8) * (1.0f / 16777216.0f); }
 
     // What one thread remembers: the nodes around where it last asked (a chunk's vertices are close together).
-    struct NodeCache { const State* st = nullptr; Vector3 centre{}; std::vector<ManaNode> nodes; };
+    // Keyed by the state's address AND the field's inputs: a freed state's address can be reused by one with another seed.
+    struct NodeCache {
+        const State* st = nullptr; unsigned int seed = 0; float radius = 0.0f; bool volcanoes = false, karst = false;
+        Vector3 centre{}; std::vector<ManaNode> nodes;
+    };
 
     int Hook(State& st, const PlanetField& pf, Vector3 p, float depth) {
         if (depth < kMinDepth || depth > kMaxDepth) return -1; // (nearly every vertex leaves here)
@@ -73,10 +77,12 @@ namespace {
         NodeCache& cache = *cacheP;
         const float r = std::max(Vector3Length(p), 1.0f);
         const Vector3 dir = Vector3Scale(p, 1.0f / r);
-        if (cache.st != &st || Vector3Distance(dir, cache.centre) * pf.radius > kCacheSlack) {
+        const unsigned int seed = pf.terrainSeed();
+        if (cache.st != &st || cache.seed != seed || cache.radius != pf.radius || cache.volcanoes != pf.gen.volcanoes || cache.karst != pf.gen.karst
+            || Vector3Distance(dir, cache.centre) * pf.radius > kCacheSlack) {
             cache.nodes.clear();
             field->nodesNear(dir, kCacheSlack + kPocketRadius + 10.0f, cache.nodes);
-            cache.st = &st; cache.centre = dir;
+            cache.st = &st; cache.seed = seed; cache.radius = pf.radius; cache.volcanoes = pf.gen.volcanoes; cache.karst = pf.gen.karst; cache.centre = dir;
         }
         for (const ManaNode& n : cache.nodes) {
             const float side = Vector3Distance(dir, n.dir) * pf.radius; // (the chord: close enough at these ranges)
@@ -168,5 +174,18 @@ TEST(ManaSteel, IsAPureFunctionOfTheSeedAndTheMagicLayerHasNoSay) {
     EXPECT_GT(hitsA, 0);
     EXPECT_EQ(hitsC, 0) << "another seed has its own nodes";
     EXPECT_GT(differ, 0);
+}
+
+TEST(ManaSteel, AFreshFieldAfterAFreedOneNeverReusesItsCachedNodes) {
+    // (the per-thread node cache must not outlive a field: a new state may land at the freed one's address)
+    ManaNode n; int hits42 = 0, hits7 = 0;
+    for (unsigned int seed : { 42u, 7u }) {
+        auto w = std::make_unique<World>(seed);
+        if (seed == 42u) ASSERT_TRUE(FindNode(w->pf, n));
+        int& hits = seed == 42u ? hits42 : hits7;
+        for (float d = 60.0f; d <= 120.0f; d += 10.0f) hits += Count(w->pf, n.dir, 0.0f, d, 20.0f);
+    }
+    EXPECT_GT(hits42, 0);
+    EXPECT_EQ(hits7, 0) << "seed 7 used seed 42's cached nodes";
 }
 #endif
