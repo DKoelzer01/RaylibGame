@@ -7,6 +7,7 @@
 #include "gameui.h"
 #include "magic.h"
 #include "playersession.h"
+#include "playerrecord.h"
 #include "survival.h"
 #include "weather.h"
 #include "world.h"
@@ -221,6 +222,11 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
     // 2. Ritual lookup
     const RitualDef* r = Ritual_Find(id);
     if (!r) { why = "unknown ritual"; return false; }
+    if (!Ritual_Unlocked(id)) {
+        GameUI_Toast("The circle does not know this rite yet");
+        why = "not learned yet";
+        return false;
+    }
 
     // 3. Check start
     std::map<std::string, int> have;
@@ -266,6 +272,12 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
     return true;
 }
 
+bool Ritual_Unlocked(const std::string& id) {
+    const int team = Teams_Of(PlayerId_Local());
+    if (team <= 0) return false;
+    return Tome_Unlocked(Tome_Team(team), "ritual:" + id);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
@@ -277,6 +289,9 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
 // ritual or an earlier test held (a force and a ritual call both released). RAYLIBGAME_MAGIC is cleared by the same
 // standard-library env calls magic.cpp's own test block uses.
 static void Ritual_TestReset() {
+    Teams_Reset(); // clears teams and the tome (Teams_Reset calls Tome_Reset)
+    const int team = Teams_CreateSolo(PlayerId_Local(), "ritual test");
+    Tome_Team(team).Grant("circle_rituals");
     gLastDay.clear();
     SetWorldTime(0.0);
     LocalSession().magic = MagicPlayerState{};
@@ -518,5 +533,45 @@ TEST(Ritual, StartLocalGatedByMagicEnv) {
 #else
     unsetenv("RAYLIBGAME_MAGIC");
 #endif
+}
+
+TEST(Ritual, UnlockedFollowsTomePage) {
+    Ritual_TestReset();
+    Tome_Load();
+    const int team = Teams_Of(PlayerId_Local());
+    ASSERT_GT(team, 0);
+    EXPECT_TRUE(Ritual_Unlocked("purification")) << "the reset granted circle_rituals, which lists it";
+    Tome_Team(team).pages.erase("circle_rituals");
+    EXPECT_FALSE(Ritual_Unlocked("purification"));
+}
+
+TEST(Ritual, StartLocalRefusesLockedRitual) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Tome_Load();
+    std::ifstream f("resources/data/rituals.txt");
+    ASSERT_TRUE(f.is_open());
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText(text, err)) << err;
+    Tome_Team(Teams_Of(PlayerId_Local())).pages.erase("circle_rituals");
+    std::string why;
+    EXPECT_FALSE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "purification", "circle", 1.0f, why));
+    EXPECT_EQ(why, "not learned yet");
+}
+
+TEST(Ritual, UnlistedRitualIsFree) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\n", err)) << err;
+    Tome_Team(Teams_Of(PlayerId_Local())).pages.erase("circle_rituals");
+    EXPECT_TRUE(Ritual_Unlocked("puri")) << "an id on no page stays free";
+    std::string why;
+    Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why);
+    EXPECT_EQ(why.find("not learned yet"), std::string::npos) << why;
 }
 #endif
