@@ -1023,6 +1023,21 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                         std::printf("   2D north of it: h %d v %.3f\n", h->g.depthUm(h->boxX(b) + ci, h->boxY(b) + cc.ny()),
                                     h->g.velYMmS(h->boxX(b) + ci, h->boxY(b) + cc.ny()) * 1e-3);
                 }
+                // the building's columns: room, stairwell, inside and outside a window and the door
+                for (auto [ci2, cj2] : { std::pair<int, int>{ 18, 16 }, { 21, 16 }, { 23, 13 }, { 24, 13 }, { 25, 13 },
+                                         { 16, 14 }, { 15, 14 }, { 14, 14 } }) {
+                    const int b = h->boxAt(ci2, cj2);
+                    if (b < 0) { std::printf("   col (%d, %d) 2D: surf %lld\n", ci2, cj2, (long long)h->g.surfaceUm(ci2, cj2)); continue; }
+                    const Cells& cc = *h->cells(b);
+                    const int li = ci2 - h->boxX(b), lj = cj2 - h->boxY(b);
+                    std::printf("   col (%d, %d):", ci2, cj2);
+                    for (int k = 0; k < cc.nz(); ++k)
+                        if (!cc.solid(li, lj, k))
+                            std::printf(" k%d f %d s%d H %lld v %.3f,%.3f,%.3f;", k, cc.fillUm(li, lj, k), (int)cc.supported(li, lj, k),
+                                        (long long)cc.headUm(li, lj, k), cc.velE9(li, lj, k, 0) * 1e-9,
+                                        cc.velE9(li, lj, k, 1) * 1e-9, cc.velE9(li, lj, k, 2) * 1e-9);
+                    std::printf("\n");
+                }
             }
         }
         static std::string lastBoxes;
