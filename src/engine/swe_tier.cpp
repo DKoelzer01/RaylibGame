@@ -1512,8 +1512,9 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
                 (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
     EXPECT_EQ(b, a) << "4 threads";
     EXPECT_EQ(c, a) << "8 threads";
-    EXPECT_EQ(a, 0x63a56a41bf8d30f5ull) << std::hex << "pinned: the hash before the caches (staging adc690696, Linux "
-                                        << "-O1); got 0x" << a;
+    // pinned: the state before the caches (staging adc690696, Linux -O1), under #4908's per-block / per-row hash; the
+    // serial hash of the same state was 0x63a56a41bf8d30f5
+    EXPECT_EQ(a, 0xfbf148adeeacf2a9ull) << std::hex << "pinned: the hash before the caches; got 0x" << a;
 }
 
 // (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep: printed,
