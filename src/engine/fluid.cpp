@@ -1825,10 +1825,9 @@ void RunJob() {
             // over ~0.15 s instead of appearing whole (#366: water read as packets jumping a metre at a time). Solid cells follow
             // at once. A brick keeps publishing while it eases. Only the mesher reads the eased copy (WaterField::Brick::drawn);
             // queries, buckets and pumps read the simulated fill, so the ease never creates or loses water.
-            // (#4907) A headless server draws nothing: no eased copy, no drawn* cells, no octant diff or redraw boxes below. The sim
-            // state, the stats, the sleep rules above and the published fill/flags/shut/flow (the queries') are the same either way.
-            if (headless) { b.easing = false; b.dispSet = false; }
-            else if (b.changed || b.easing) {
+            // (#4907) A headless server keeps the easing (it decides `moving` and when a brick publishes, so the published copies and
+            // the hash match a drawing run's) but skips the drawn cells, the octant diff and the redraw boxes below.
+            if (b.changed || b.easing) {
                 bool still = false;
                 if (!b.dispSet) { b.disp = b.fill; b.dispSet = true; }
                 else
@@ -1852,12 +1851,12 @@ void RunJob() {
             // and wake again every second or so, and their films blinked out and back each time).
             if (b.active || b.easing) b.movingStep = stepCount;
             const bool movingNow = stepCount - b.movingStep < FilmHoldSteps();
-            const bool movedFlip = !headless && b.drawnSet && b.drawnMoving != movingNow; // its thin films show or hide (#649)
+            const bool movedFlip = b.drawnSet && b.drawnMoving != movingNow; // its thin films show or hide (#649)
             out.flip = movedFlip;
             // The current changed (#677): a steady stream's levels hold, so it redraws on its flow - some column 20 cm/s off
             // what was drawn, at most every 2 s (80 ticks).
             bool flowRedraw = false;
-            if (!headless && !b.colFlow.empty() && stepCount - b.flowStep >= 80) {
+            if (!b.colFlow.empty() && stepCount - b.flowStep >= 80) {
                 if (b.drawnFlow.size() != b.colFlow.size()) flowRedraw = true;
                 else for (size_t k = 0; k < b.colFlow.size() && !flowRedraw; ++k) flowRedraw = abs((int)b.colFlow[k] - (int)b.drawnFlow[k]) > 20;
             }
@@ -1911,7 +1910,8 @@ void RunJob() {
                 c1[o][0] = std::max(c1[o][0], x); c1[o][1] = std::max(c1[o][1], y); c1[o][2] = std::max(c1[o][2], z);
                 b.drawn[i] = b.disp[i]; b.drawnFlags[i] = b.flags[i];
             }
-            if (!headless) { b.drawnSet = true; b.drawnMoving = movingNow; }
+            b.drawnSet = true;
+            b.drawnMoving = movingNow;
             for (int o = 0; o < 8; ++o) {
                 if (c1[o][0] < 0) continue;
                 int* bx = out.box[out.boxes++];
@@ -5428,13 +5428,14 @@ TEST(FluidCpuBench, PublishSceneRunsAndVolumeIsCubicMetres) {
 // (#4907) A headless server's publish skips the render-only work (easing, drawn cells, redraw boxes) and nothing else: the
 // sim state, the lockstep hash and the published fill/flags/shut/flow come out identical to a drawing run's.
 TEST(FluidHeadless, PublishGivesTheSameSimStateAndHashAsADrawingRun) {
-    struct Out { std::vector<uint64_t> hashes; std::vector<uint8_t> pubFill, pubFlags, pubShut; std::vector<int16_t> pubFlow; long long drawnSum = 0; };
+    struct Out { std::vector<uint64_t> hashes; std::vector<uint8_t> pubFill, pubFlags, pubShut; std::vector<int16_t> pubFlow; std::vector<uint8_t> pubMoving; std::vector<int> pubCount; long long drawnSum = 0; };
     auto run = [](bool headless) {
         Out o;
         gPublishHeadless = headless ? 1 : 0;
         gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
         std::vector<Brick*> all = ::PublishBenchScene(1, 3);
         for (Brick* b : all) b->changed = true;
+        std::vector<std::shared_ptr<WaterField::Brick>> keep; std::set<const WaterField::Brick*> seen; // published copies already counted
         const int pubs = 40; // even: the step accumulator (1.5 a job) is back where it started
         for (int t = 0; t < pubs; ++t) {
             Brick* b = all[(size_t)t % all.size()];
@@ -5445,6 +5446,21 @@ TEST(FluidHeadless, PublishGivesTheSameSimStateAndHashAsADrawingRun) {
             b->changed = true;
             RunJob();
             o.hashes.push_back(Fluid::StateHash());
+            // per publish: which bricks got a new published copy, and each one's `moving` (the cadence a drawing run has)
+            int fresh = 0;
+            for (const WaterField::Site& ps : WaterField::Current()->sites) {
+                if (!ps.bricks) continue;
+                std::vector<int64_t> keys;
+                for (const auto& kv : *ps.bricks) keys.push_back(kv.first);
+                std::sort(keys.begin(), keys.end());
+                for (int64_t k : keys) {
+                    const WaterField::Brick* pbp = ps.bricks->at(k).get();
+                    const auto it = seen.find(pbp);
+                    if (it == seen.end()) { ++fresh; seen.insert(pbp); keep.push_back(ps.bricks->at(k)); } // kept alive: no address is reused
+                    o.pubMoving.push_back(pbp->moving ? 1 : 0);
+                }
+            }
+            o.pubCount.push_back(fresh);
         }
         const WaterField::SnapshotPtr snap = WaterField::Current();
         for (const WaterField::Site& ps : snap->sites) {
@@ -5477,6 +5493,8 @@ TEST(FluidHeadless, PublishGivesTheSameSimStateAndHashAsADrawingRun) {
     EXPECT_EQ(normal.pubFlags, headless.pubFlags);
     EXPECT_EQ(normal.pubShut, headless.pubShut);
     EXPECT_EQ(normal.pubFlow, headless.pubFlow);
+    EXPECT_EQ(normal.pubMoving, headless.pubMoving) << "`moving` of every brick after every publish";
+    EXPECT_EQ(normal.pubCount, headless.pubCount) << "bricks published per publish";
     EXPECT_GT(normal.drawnSum, 0) << "the drawing run eases a drawn copy";
     EXPECT_EQ(headless.drawnSum, 0) << "the headless run publishes none";
 }
