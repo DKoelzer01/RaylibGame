@@ -6944,11 +6944,11 @@ float OneSidedHausdorff(const ChunkMeshData& from, const ChunkMeshData& to) {
 }
 
 // (#4898) Coarse-first sampling of generated water at any level: its surface stays within one sample of the exact one, both ways,
-// on a sloping shore, on a one-block step in the ground, and over a narrow channel (the water is cut where the ground rises
+// on a sloping shore, on a one-block step in the ground, over a narrow channel, and over features one sample wide (the water is cut where the ground rises
 // through it; the step and the channel are not linear, so the bound can fail), with fewer exact density samples taken.
 TEST(Voxel, CoarseFirstGeneratedWaterStaysWithinOneBlockOfTheExact) {
     long long before[6], after[6];
-    for (int shape = 0; shape < 3; ++shape) for (int level : { 1, 2, 3, 5 }) {
+    for (int shape = 0; shape < 5; ++shape) for (int level : { 1, 2, 3, 5 }) {
         NodeKey key{}; key.level = level;
         const float size = key.size(), stride = key.stride();
         key.x = (int)floorf(1000.0f / size); key.y = 0; key.z = 0;
@@ -6964,6 +6964,8 @@ TEST(Voxel, CoarseFirstGeneratedWaterStaysWithinOneBlockOfTheExact) {
             const float zr = z * stride - 0.5f * size; // along z, from the chunk's middle
             float ground = field.sea + 0.2f * zr; // shape 0: rises 0.2 m a metre along z: the shore runs across the middle
             if (shape == 1) ground = field.sea + (zr < 0.0f ? -2.0f * stride : 2.0f * stride); // a step of 4 blocks at the middle
+            if (shape == 3) ground = field.sea + 0.2f * zr - (z == 9 ? 3.0f * stride : 0.0f); // a one-sample trench, narrower than a block
+            if (shape == 4) ground = field.sea + 0.2f * zr + (z == 9 && x > 4 && x < 14 ? 3.0f * stride : 0.0f); // a one-sample wall across part of the slope
             if (shape == 2) ground = field.sea + 0.2f * zr - (fabsf(zr) < 1.5f * stride ? 3.0f * stride : 0.0f); // a channel 3 blocks wide, 3 deep, in the slope
             cache.dens[((size_t)z * S + y) * S + x] = ISO_LEVEL + DENSITY_GRADIENT * (ground - Vector3Length(p));
         }
