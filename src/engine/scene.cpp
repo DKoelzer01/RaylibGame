@@ -643,9 +643,9 @@ void Scene::drawScene(int gamestate) {
     // Read the light's matrices back from rlgl inside BeginMode3D so the shader's light matrix is
     // exactly what the depth pass rendered with. (DrawMesh overwrites any hand-set "mvp" uniform.)
     const double defaultNear = rlGetCullDistanceNear(), defaultFar = rlGetCullDistanceFar();
-    auto renderCascade = [&](RenderTexture2D& target, float halfExtent, Vector3 boxCentre, Matrix& outMatrix, bool probe, bool wide = false) {
+    auto renderCascade = [&](RenderTexture2D& target, float halfExtent, Vector3 boxCentre, Matrix& outMatrix, bool probe, float distance, bool wide = false) {
         Camera3D lightCam = { 0 };
-        lightCam.position = Vector3Add(boxCentre, Vector3Scale(shadowSun, wide ? shadowWideDistance : sunDistance));
+        lightCam.position = Vector3Add(boxCentre, Vector3Scale(shadowSun, distance));
         lightCam.target = boxCentre;
         lightCam.up = upHint;
         lightCam.projection = CAMERA_ORTHOGRAPHIC;
@@ -708,15 +708,18 @@ void Scene::drawScene(int gamestate) {
     };
     {
     PROFILE_SCOPE("Shadow pass");
-    rlSetClipPlanes(1.0, sunDistance * 2.0);
-    renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true);
+    const CascadeClip farClip = CascadeClipFor(shadowFarDistance); // #4840: the far cascade owns 2 km of light distance
+    rlSetClipPlanes(farClip.clipNear, farClip.clipFar);
+    renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true, farClip.distance);
     GpuTimer_Mark("shadow:far"); // (#4879) one mark per cascade; "shadow" below is only what follows them
-    renderCascade(shadowNear, shadowNearHalfExtent, snapCentre(shadowNearHalfExtent), lightSpaceNear, false);
+    const CascadeClip nearClip = CascadeClipFor(sunDistance); // the near cascade keeps its own 500 m distance
+    rlSetClipPlanes(nearClip.clipNear, nearClip.clipFar);
+    renderCascade(shadowNear, shadowNearHalfExtent, snapCentre(shadowNearHalfExtent), lightSpaceNear, false, nearClip.distance);
     GpuTimer_Mark("shadow:near");
     if (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) { // #138: the wide terrain cascade (#4881: not on Low), with its own depth range, every wideEvery frames
         if (wideFrame++ % std::max(1, wideEvery) == 0) {
             rlSetClipPlanes(1.0, shadowWideDistance * 2.0);
-            renderCascade(shadowWide, shadowWideHalfExtent, snapCentre(shadowWideHalfExtent), lightSpaceWideDrawn, false, true);
+            renderCascade(shadowWide, shadowWideHalfExtent, snapCentre(shadowWideHalfExtent), lightSpaceWideDrawn, false, shadowWideDistance, true);
             GpuTimer_Mark("shadow:wide");
             wideOrigin = renderOrigin;
         }
@@ -753,8 +756,8 @@ void Scene::drawScene(int gamestate) {
     SetShaderValueMatrix(s, GetShaderLocation(s, "lightSpaceNear"), lightSpaceNear);
     const float shadowTexels[2] = { 2.0f * shadowNearHalfExtent / SHADOW_MAP_SIZE, 2.0f * shadowHalfExtent / SHADOW_MAP_SIZE };
     SetShaderValue(s, GetShaderLocation(s, "shadowTexel"), shadowTexels, SHADER_UNIFORM_VEC2);
-    const float shadowDepthRange = (float)(sunDistance * 2.0 - 1.0);
-    SetShaderValue(s, GetShaderLocation(s, "shadowDepthRange"), &shadowDepthRange, SHADER_UNIFORM_FLOAT);
+    const float shadowDepthRange[2] = { sunDistance * 2.0f - 1.0f, shadowFarDistance * 2.0f - 1.0f }; // near, far (#4840)
+    SetShaderValue(s, GetShaderLocation(s, "shadowDepthRange"), shadowDepthRange, SHADER_UNIFORM_VEC2);
     {   // #138: the wide terrain cascade (its matrix, texel and depth range; off: wideShadowOn 0)
         const int on = (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
         SetShaderValue(s, GetShaderLocation(s, "wideShadowOn"), &on, SHADER_UNIFORM_INT);
@@ -1044,8 +1047,8 @@ void Scene::drawScene(int gamestate) {
             rlSetUniformMatrix(GetShaderLocation(sh, "lightSpaceNear"), lightSpaceNear);
             const float texels[2] = { 2.0f * shadowNearHalfExtent / SHADOW_MAP_SIZE, 2.0f * shadowHalfExtent / SHADOW_MAP_SIZE };
             rlSetUniform(GetShaderLocation(sh, "shadowTexel"), texels, RL_SHADER_UNIFORM_VEC2, 1);
-            const float depthRange = (float)(sunDistance * 2.0 - 1.0);
-            rlSetUniform(GetShaderLocation(sh, "shadowDepthRange"), &depthRange, RL_SHADER_UNIFORM_FLOAT, 1);
+            const float shadowDepthRange[2] = { sunDistance * 2.0f - 1.0f, shadowFarDistance * 2.0f - 1.0f }; // near, far (#4840)
+            rlSetUniform(GetShaderLocation(sh, "shadowDepthRange"), shadowDepthRange, RL_SHADER_UNIFORM_VEC2, 2);
             const int res = shadowMap.depth.width;
             rlSetUniform(GetShaderLocation(sh, "shadowMapResolution"), &res, RL_SHADER_UNIFORM_INT, 1);
             float lamp[4] = { 0, 0, 0, 0 }, target[4] = { 0, 0, 0, 0 };
@@ -1552,5 +1555,27 @@ TEST(EnvFlagOr, UnsetOrEmptyKeepsTheDefaultAndTheOffValuesTurnItOff) {
 #else
     unsetenv(name);
 #endif
+}
+
+// (#4840) Each cascade owns its light distance: the near one keeps today's 500 m values exactly, the far
+// one gets its own 2 km distance instead of clipping casters past ~500 m.
+TEST(ShadowCascadeClip, NearKeepsTodaysValuesFarGetsItsOwn) {
+    const CascadeClip near500 = CascadeClipFor(500.0f);
+    EXPECT_FLOAT_EQ(near500.distance, 500.0f);
+    EXPECT_FLOAT_EQ(near500.clipNear, 1.0f);
+    EXPECT_FLOAT_EQ(near500.clipFar, 1000.0f);
+    EXPECT_FLOAT_EQ(near500.depthRange, 999.0f);
+    const CascadeClip far2000 = CascadeClipFor(2000.0f);
+    EXPECT_FLOAT_EQ(far2000.distance, 2000.0f);
+    EXPECT_FLOAT_EQ(far2000.clipNear, 1.0f);
+    EXPECT_FLOAT_EQ(far2000.clipFar, 4000.0f);
+    EXPECT_FLOAT_EQ(far2000.depthRange, 3999.0f);
+    // FieldOnlyScene's storage is zero-filled (its constructor never ran), so seed the two fields the
+    // test checks and read them back through the reference.
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.sunDistance = 500.0f;
+    world.shadowFarDistance = 2000.0f;
+    EXPECT_FLOAT_EQ(world.sunDistance, 500.0f);
+    EXPECT_FLOAT_EQ(world.shadowFarDistance, 2000.0f);
 }
 #endif

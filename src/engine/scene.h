@@ -53,6 +53,12 @@ int Scene_ShadowQuality();
 bool Scene_WideShadowsWanted(int quality); // the wide cascade runs at this quality
 void SetShadowCompare(unsigned int depthTexture, bool on); // shadow maps: hardware compare on/off (debug previews read raw depth)
 
+// One shadow cascade's clip planes and depth range from its light distance in metres (#4840): the
+// light camera sits `distance` back along the sun, the ortho box spans twice that, and the depth
+// range is the far plane minus one (the near plane's value in clip space).
+struct CascadeClip { float distance; float clipNear; float clipFar; float depthRange; };
+inline CascadeClip CascadeClipFor(float distance) { return { distance, 1.0f, distance * 2.0f, distance * 2.0f - 1.0f }; }
+
 class Scene {
     public:
         std::string name; // Name of the scene
@@ -121,6 +127,7 @@ class Scene {
         Vector3 sunDirection = { 1.0f, 0.0f, 0.0f };
         float shadowHalfExtent = 200.0f;   // half-width of the orthographic shadow box
         float sunDistance = 500.0f;
+        float shadowFarDistance = 2000.0f;
         Vector3 shadowSunLocal{ 0, 1, 0 }; uint64_t shadowSunBody = 0; // the stepped shadow light direction (ground frame)
 
         bool debugDraw = false;  // F3: light marker, shadow box, shadow-map preview
