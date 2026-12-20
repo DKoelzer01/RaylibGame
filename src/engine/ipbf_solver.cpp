@@ -5,6 +5,8 @@
 #include "jobsystem.h"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -200,10 +202,23 @@ template <class F> void Solver::forRanges(int n, F&& f) {
         f(0, 0, n);
         return;
     }
-    ParallelParts(*jobs_, parts, [&](int p) {
+    // (#4905) The split stays n * p / parts (the same parts as before), but the parts are pulled from one counter by
+    // the caller and at most threadCount() helper jobs, not one submitted job per part (4T+3 submits under the pool's
+    // mutex a pass). Each part writes its own range, so which thread runs it changes nothing.
+    ++forkJoins_;
+    struct Shared { std::atomic<int> next{ 0 }, done{ 0 }; };
+    auto sh = std::make_shared<Shared>();
+    auto run = [&f, n, parts](int p) {
         const int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
         f(p, a, e);
-    }, 0.0f, JobTag::Fluid);
+    };
+    const auto* runP = &run; // the helpers touch it only for a part they pulled, and the caller waits for every part
+    auto pull = [](Shared& s, int np, const decltype(run)* r) { for (int p; (p = s.next.fetch_add(1)) < np;) { (*r)(p); s.done.fetch_add(1); } };
+    const int helpers = std::min(parts - 1, (int)jobs_->threadCount());
+    for (int k = 0; k < helpers; ++k) jobs_->submit(0.0f, [sh, parts, pull, runP] { pull(*sh, parts, runP); }, false, JobTag::Fluid);
+    jobSubmits_ += helpers;
+    pull(*sh, parts, runP);
+    SpinWaitBackoff([sh, parts] { return sh->done.load() >= parts; });
 }
 
 template <class F> void Solver::forParts(int n, F&& f) {
