@@ -1,5 +1,6 @@
 // (#4176) S0 shallow-water kernel: see swe.h for the model, the units and why each choice was made.
 #include "swe.h"
+#include "swe_div.h"
 
 #include "jobsystem.h"
 
@@ -427,7 +428,7 @@ void Grid::passVelocity(int t) {
             if (i == 0) { hf = h[idx(0, j)]; open = cfg.edge[West] != Edge::Wall; }
             else if (i == nx) { hf = h[idx(nx - 1, j)]; open = cfg.edge[East] != Edge::Wall; }
             else hf = upDepth(idx(i - 1, j), idx(i, j), ux[f]);
-            qx[f] = open && hf > eps ? (int64_t)(((i128)ux[f] * hf) / 1000000) : 0;
+            qx[f] = open && hf > eps ? (int64_t)DivI128((i128)ux[f] * hf, 1000000) : 0;
         }
     for (int j = y0; j < fy1; ++j)
         for (int i = x0; i < x1; ++i) {
@@ -437,7 +438,7 @@ void Grid::passVelocity(int t) {
             if (j == 0) { hf = h[idx(i, 0)]; open = cfg.edge[South] != Edge::Wall; }
             else if (j == ny) { hf = h[idx(i, ny - 1)]; open = cfg.edge[North] != Edge::Wall; }
             else hf = upDepth(idx(i, j - 1), idx(i, j), uy[f]);
-            qy[f] = open && hf > eps ? (int64_t)(((i128)uy[f] * hf) / 1000000) : 0;
+            qy[f] = open && hf > eps ? (int64_t)DivI128((i128)uy[f] * hf, 1000000) : 0;
         }
 }
 
@@ -462,16 +463,17 @@ void Grid::passMomentum(int t) {
         uNew = 0;
         if (std::max(hA, hC) <= eps) return 0;
         int64_t u = u0 - RoundShift(kPress * (hC - hA));                        // -g d(h*)/dx dt
-        u -= (int64_t)((adv * curDtUs) / ((i128)1000000 * cfg.cellMm * (hA + hC))); // -(q/h) du/dx dt
+        // -(q/h) du/dx dt (adv == 0 gives 0 / d = 0: skipped, d > 0 since max(hA, hC) > eps)
+        if (adv != 0) u -= (int64_t)DivI128(adv * curDtUs, (i128)1000000 * cfg.cellMm * (hA + hC));
         int64_t hup = u > 0 ? hA : hC;
         if (hup <= eps) return 0;           // nothing can leave a side with no water above the face bed
         if (n > 0 && u0 != 0) {
-            i128 ds = (i128)kFric * Abs64(u0) / ((i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
-            u = (int64_t)(((i128)u * 1000000000) / (1000000000 + ds));
+            i128 ds = DivI128((i128)kFric * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
+            u = (int64_t)DivI128((i128)u * 1000000000, 1000000000 + ds);
         }
         u = std::max(-umax, std::min(umax, u));
         uNew = u;
-        return (int64_t)(((i128)u * hup) / 1000000);
+        return (int64_t)DivI128((i128)u * hup, 1000000);
     };
     // A boundary face: d is the inside column's depth, inner the velocity of the face next to it, outwardSign -1 on
     // the west/south edges and +1 on the east/north ones. Outflow only.
@@ -484,13 +486,13 @@ void Grid::passMomentum(int t) {
             uint64_t r = ISqrt((uint64_t)cfg.edgeSlopeE6[side] * 1000000ull); // sqrt(S) * 1e6
             uint64_t c = CbrtE4(d);
             // (1/n) h^(2/3) sqrt(S) = (1e4 / n) (c 1e-4)^2 (r 1e-6) m/s = c^2 r / (10 n) in 1e-9 m/s
-            u = (int64_t)(((i128)c * c * r) / ((i128)10 * n));
+            u = (int64_t)DivI128((i128)c * c * r, (i128)10 * n);
         } else if (e == Edge::FreeOutflow || e == Edge::ManningOutflow) {
             if (inner * outwardSign > 0) u = Abs64(inner);
         }
         u = std::min(u, umax);
         uNew = outwardSign * u;
-        return outwardSign * (int64_t)(((i128)u * d) / 1000000);
+        return outwardSign * (int64_t)DivI128((i128)u * d, 1000000);
     };
 
     // x-faces
@@ -571,9 +573,9 @@ void Grid::passTransfer(int t) {
     auto limit = [&](int64_t& q, int64_t& u, int32_t& T, size_t giver) {
         int64_t want = outSum[giver], have = h[giver];
         if (T != 0 && want > have) {
-            T = (int32_t)(((i128)T * have) / want);
-            q = (int64_t)(((i128)q * have) / want);
-            u = (int64_t)(((i128)u * have) / want);
+            T = (int32_t)DivI128((i128)T * have, want);
+            q = (int64_t)DivI128((i128)q * have, want);
+            u = (int64_t)DivI128((i128)u * have, want);
         }
     };
     for (int j = y0; j < y1; ++j)
@@ -796,6 +798,113 @@ TEST(SweMath, IntegerRoots) {
         double want = std::cbrt(d * 1e-6) * 1e4;
         EXPECT_NEAR(CbrtE4(d), want, want * 0.0008 + 1.0) << d;
     }
+}
+
+// (#4904) The fast divisions of swe_div.h against the plain __int128 expressions they replace, bit for bit: edge cases,
+// the kernels' real operand extremes, and random operands of every magnitude (both fast paths and the fallbacks).
+struct SplitMix { // deterministic test noise, full 64 bits
+    uint64_t s;
+    explicit SplitMix(uint64_t seed) : s(seed) {}
+    uint64_t next() {
+        uint64_t z = (s += 0x9e3779b97f4a7c15ull);
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        return z ^ (z >> 31);
+    }
+    // a value of a random bit length in [0, maxBits] (maxBits <= 126), random sign when sign
+    __int128 bits(int maxBits, bool sign) {
+        const int b = (int)(next() % (uint64_t)(maxBits + 1));
+        unsigned __int128 v = ((unsigned __int128)next() << 64) | next();
+        v = b == 0 ? 0 : v >> (128 - b);
+        return sign && (next() & 1) ? -(__int128)v : (__int128)v;
+    }
+};
+std::string Hex128(__int128 v) {
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%s0x%016llx%016llx", v < 0 ? "-" : "", (unsigned long long)((v < 0 ? -(unsigned __int128)v : (unsigned __int128)v) >> 64),
+                  (unsigned long long)(v < 0 ? -(unsigned __int128)v : (unsigned __int128)v));
+    return buf;
+}
+int64_t OldRoundDiv(__int128 n, __int128 d) { // swe3d.cpp's RoundDiv before #4904
+    return n >= 0 ? (int64_t)((n + d / 2) / d) : -(int64_t)((-n + d / 2) / d);
+}
+
+TEST(SweDiv, DivI128MatchesInt128Division) {
+    const __int128 p63 = (__int128)1 << 63, p64 = (__int128)1 << 64, big = (__int128)1 << 126;
+    std::vector<__int128> ns = { 0, 1, -1, 2, -2, 999999, 1000000, -1000000, INT64_MAX, INT64_MIN, (__int128)INT64_MIN + 1,
+                                 (__int128)INT64_MAX - 1, p63, -p63 - 1, p63 + 1, p64, -p64, p64 - 1, big, -big, big - 1 };
+    std::vector<__int128> ds = { 1, -1, 2, -2, 3, -3, 16, 64, 1000, 1000000, 1000000000, -1000000000, INT64_MAX, INT64_MIN,
+                                 (__int128)INT64_MIN + 1, p63, -p63 - 1, p64, -p64, big, -big, 1000000000 + (__int128)INT64_MAX };
+    // the kernels' extremes: speeds to INT32_MAX mm/s (1e-9 m/s: * 1e6), depths and fills to INT32_MAX um, dt to 1 s,
+    // momenta f * v, Manning numerators 981 dt n^2 |u| with n to 65535e-4
+    const __int128 umax = (__int128)INT32_MAX * 1000000, fric = (__int128)981 * 1000000 * 65535 * 65535;
+    for (__int128 a : { umax, umax * INT32_MAX, umax * 1000000, fric * umax, fric, umax * 1000000000, (__int128)INT32_MAX * INT32_MAX })
+        for (__int128 s : { 1, -1 }) ns.push_back(a * s), ns.push_back(a * s + 1), ns.push_back(a * s - 1);
+    for (__int128 a : { (__int128)INT32_MAX, (__int128)INT32_MAX * 1000000, (__int128)2 * INT32_MAX, (__int128)1000000000 + fric * umax })
+        ds.push_back(a), ds.push_back(a - 1);
+    int64_t checked = 0;
+    auto check = [&](__int128 n, __int128 d) {
+        ++checked;
+        const __int128 want = n / d, got = DivI128(n, d);
+        if (got != want) ADD_FAILURE() << Hex128(n) << " / " << Hex128(d) << ": " << Hex128(got) << " want " << Hex128(want);
+        return got == want;
+    };
+    for (__int128 n : ns)
+        for (__int128 d : ds) check(n, d);
+    SplitMix r(4904);
+    for (int it = 0; it < 1500000; ++it) {
+        const __int128 n = r.bits(it % 3 == 0 ? 126 : 64, true);
+        __int128 d = it % 4 == 0 ? ds[r.next() % ds.size()] : r.bits(it % 3 == 1 ? 126 : 64, true);
+        if (d == 0) d = 1;
+        if (!check(n, d)) break;
+        // the kernels' shapes: a 64-bit factor times a 32-bit one over a 32-bit or constant divisor
+        const __int128 m = (__int128)(int64_t)r.next() * (int32_t)r.next();
+        const int64_t c[] = { 1000000, 1000000000, 2, 16, 64, (int64_t)(r.next() % INT32_MAX) + 1 };
+        if (!check(m, c[it % 6])) break;
+    }
+    std::printf("[ swe div ] DivI128 == __int128 division on %lld operand pairs\n", (long long)checked);
+}
+
+TEST(SweDiv, RoundDivByMatchesInt128RoundDiv) {
+    const __int128 p63 = (__int128)1 << 63;
+    // divisors: every cap = cellMm * 1000 that fits int32, small d, and arbitrary d up to 2^63 - 1
+    std::vector<uint64_t> ds = { 1, 2, 3, 5, 7, 10, 1000, 2000, 3000, 7000, 1000000, 2147483000, 2147483647ull, 4294967295ull,
+                                 4294967296ull, 4294967297ull, (1ull << 62) + 1, (1ull << 63) - 1, 1ull << 62, 1ull << 40 };
+    SplitMix r(1904);
+    for (int i = 0; i < 300; ++i) ds.push_back(1000 * (1 + r.next() % 2147483));
+    for (int i = 0; i < 300; ++i) ds.push_back(1 + r.next() % 4096);
+    for (int i = 0; i < 100; ++i) ds.push_back(1 + (r.next() >> (1 + r.next() % 63)));
+    int64_t checked = 0;
+    for (uint64_t d : ds) {
+        const RecipU63 rc(d);
+        const __int128 D = (__int128)d, lim = p63 - D / 2;
+        auto check = [&](__int128 n) {
+            ++checked;
+            const int64_t want = OldRoundDiv(n, D), got = RoundDivBy(n, rc);
+            if (got != want) ADD_FAILURE() << Hex128(n) << " / " << d << ": " << got << " want " << want;
+            return got == want;
+        };
+        auto checkX = [&](uint64_t x) { // the bare reciprocal, x < 2^63
+            ++checked;
+            if (rc.div(x) != x / d) ADD_FAILURE() << x << " / " << d << ": " << rc.div(x) << " want " << x / d;
+        };
+        // around the fast path's limit, the rounding midpoints and the multiples of d (small and near 2^63)
+        for (__int128 b : { (__int128)0, lim, p63, D / 2, D, 2 * D, (p63 - 1) / D * D, (p63 - 1) / D * D + D / 2 })
+            for (__int128 o : { -2, -1, 0, 1, 2 })
+                for (__int128 s : { 1, -1 }) check(s * (b + o));
+        for (uint64_t x : { 0ull, 1ull, d - 1, d, d + 1, (uint64_t)INT64_MAX, (uint64_t)INT64_MAX - (uint64_t)INT64_MAX % d,
+                            (uint64_t)INT64_MAX - (uint64_t)INT64_MAX % d - 1 })
+            if (x <= (uint64_t)INT64_MAX) checkX(x);
+        // the kernels' operands: kG * dH * dt with heads to INT32_MAX um apart and dt to 1 s
+        for (int i = 0; i < 200; ++i) check((__int128)9810 * (int32_t)r.next() * (int64_t)(r.next() % 1000001));
+        for (int i = 0; i < 2000; ++i) {
+            check(r.bits(i % 5 == 0 ? 100 : 64, true));
+            checkX(r.next() >> (1 + r.next() % 63));
+            const uint64_t q = r.next() >> (1 + r.next() % 63), x = q / d * d;
+            checkX(x); if (x > 0) checkX(x - 1);
+        }
+    }
+    std::printf("[ swe div ] RoundDivBy == __int128 RoundDiv on %lld cases, %zu divisors\n", (long long)checked, ds.size());
 }
 
 // Gate: a lake at rest stays bit-identical over 10,000 substeps on a random bed with dry islands; it sleeps.
