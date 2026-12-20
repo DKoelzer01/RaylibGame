@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -568,6 +569,17 @@ bool HasSoil(const Planetoid& p) {
     return f && !f->moon;
 }
 
+// #1279: OreKindAt's 48 m deposit hash, but the body's ores= profile weights pick the id. Pure (no Planetoid).
+const char* WeightedOreAt(Vector3 local, unsigned int seed, const std::vector<BodyOreWeight>& profile) {
+    const int x = (int)floorf(local.x / 48.0f), y = (int)floorf(local.y / 48.0f), z = (int)floorf(local.z / 48.0f);
+    uint32_t h = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u ^ seed * 2654435761u;
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    const unsigned r = h % 100;
+    unsigned acc = 0;
+    for (const BodyOreWeight& o : profile) { acc += (unsigned)o.weight; if (r < acc) return o.id.c_str(); }
+    return profile.back().id.c_str(); // weights sum to 100: unreachable
+}
+
 const char* OreKindOf(const Planetoid& body, Vector3 local) {
     if (const auto* pf = dynamic_cast<const PlanetField*>(body.field.get())) {
         const float d = Vector3Length(local);
@@ -587,6 +599,8 @@ const char* OreKindOf(const Planetoid& body, Vector3 local) {
         const unsigned r = h % 100;
         return r < 45 ? "nickel_iron_ore" : r < 65 ? "iron_ore" : r < 80 ? "platinum_ore" : r < 86 ? "iridium_ore" : "copper_ore";
     }
+    if (const std::vector<BodyOreWeight>* prof = BodyOreProfile(body.name); prof && !prof->empty())
+        return WeightedOreAt(local, body.seed, *prof); // #1279
     return OreKindAt(local, body.seed);
 }
 
