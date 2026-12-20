@@ -1526,17 +1526,6 @@ TEST(SweHybrid, SeamCornerLakeStill) {
     EXPECT_EQ(CornerLake(20, &js8).hash, h1) << "8 threads";
 }
 
-TEST(SweProbe, DeepSeamLake) {
-    for (int64_t lvl : { 5200000ll, 10200000ll }) {
-        const SeamLakeResult r = SeamLake(5000, 120, nullptr, false, lvl, false, false, 12);
-        std::printf("[ probe ] seam lake %.1f m 5 mm: worst 20 s %.3f mm, late %.3f mm, late vz %.4f, held %d, mass %lld\n",
-                    lvl * 1e-6, r.worstAvg * 1e3, r.lateAvg * 1e3, r.vz, (int)r.held, (long long)r.mass);
-        const SeamLakeResult b = SeamLake(50000, 120, nullptr, false, lvl, false, false, 12);
-        std::printf("[ probe ] seam lake %.1f m 5 cm: worst 20 s %.3f mm, late %.3f mm, late vz %.4f, held %d, mass %lld\n",
-                    lvl * 1e-6, b.worstAvg * 1e3, b.lateAvg * 1e3, b.vz, (int)b.held, (long long)b.mass);
-    }
-}
-
 TEST(SweHybrid, HashesOneFourEight) {
     JobSystem js4(4), js8(8);
     auto run = [](JobSystem* js) {

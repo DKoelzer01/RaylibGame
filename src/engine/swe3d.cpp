@@ -44,6 +44,7 @@ Cells::Cells(const Config3& c) : cfg(c) {
     cfg.nx = std::max(1, cfg.nx); cfg.ny = std::max(1, cfg.ny); cfg.nz = std::max(1, cfg.nz);
     cfg.cellMm = std::max(1, cfg.cellMm);
     cfg.slotK = std::max(1, cfg.slotK);
+    cfg.cflPressurePermille = std::max(1, cfg.cflPressurePermille);
     cap = cfg.cellMm * 1000;
     tension = (int32_t)((int64_t)cap * std::max(0, std::min(999, cfg.tensionPermille)) / 1000);
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
@@ -108,7 +109,7 @@ void Cells::setFillUm(int i, int j, int k, int32_t fillUm) {
     for (auto& v : p) v[c] = 0;
     // keep the row's CFL cache at or above what this fill can need (the next substep recomputes it exactly)
     int64_t d = fillUm >= cap ? (int64_t)cfg.slotK * cap + fillUm : fillUm;
-    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), 0));
 }
 
 void Cells::setVelE9(int i, int j, int k, int axis, int64_t vE9) {
@@ -129,7 +130,7 @@ void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) {
     f[c] = (int32_t)nf;
     wakeRow(j);
     int64_t d = nf >= cap ? (int64_t)cfg.slotK * cap + nf : nf;      // as setFillUm: the CFL cache sees the fill
-    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), 0));
 }
 
 void Cells::adoptState(const Cells& o, int di, int dj) {
@@ -144,7 +145,7 @@ void Cells::adoptState(const Cells& o, int di, int dj) {
                 wakeRow(nj);
                 int64_t d = f[c] >= cap ? (int64_t)cfg.slotK * cap + f[c] : f[c];
                 int64_t v = f[c] > 0 ? std::max({ std::llabs(p[0][c] / f[c]), std::llabs(p[1][c] / f[c]), std::llabs(p[2][c] / f[c]) }) : 0;
-                rowSpeed[nj] = std::max<int64_t>(rowSpeed[nj], (int64_t)ISqrt((uint64_t)(9810000ll * d)) + v / 1000);
+                rowSpeed[nj] = std::max<int64_t>(rowSpeed[nj], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), v / 1000));
             }
     led = o.led;
 }
@@ -851,7 +852,7 @@ void Cells::passCells(int j) {
             }
             if (fc > 0) {
                 int64_t d = !sup[c] ? 0 : fc >= cap - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
-                int64_t s = (int64_t)ISqrt((uint64_t)(9810000ll * d)) + vabs / 1000; // um/s
+                int64_t s = cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), vabs / 1000); // um/s
                 smax = std::max(smax, s);
             }
         }
@@ -913,7 +914,7 @@ void Cells::applySources() {
         int j = (int)((c / cfg.nx) % cfg.ny);
         wakeRow(j);
         int64_t dd = d >= cap ? (int64_t)cfg.slotK * cap + d : d;
-        rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (int64_t)ISqrt((uint64_t)(9810000ll * dd)));
+        rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * dd)), 0));
     }
 }
 
@@ -1594,75 +1595,51 @@ TEST(Swe3Deep, TenMetreLakeHoldsLevel) {
     EXPECT_EQ(mass, 0);
 }
 
-// PROBE (temporary): deep lakes under stress
-double DeepStress(const char* name, int nx, int ny, int nz, int64_t lvl, int64_t bump, int bed, bool caves, int64_t fixedUs,
-                int seconds, JobSystem* js = nullptr, bool quiet = false) {
-    double vEnd = 0;
-    Cells c(C3(nx, ny, nz));
-    c.setJobs(js);
-    if (caves) CaveTerrain(c, 7, 0, 2, nz - 1, 9);
-    for (int j = 0; j < ny && bed; ++j)
-        for (int i = 0; i < nx; ++i) {
-            const int g = ((i / 5) + (j / 7)) % (bed + 1);
-            for (int k = 0; k < g; ++k) c.setSolid(i, j, k, true);
-        }
+// PROBE (temporary): substeps at the CFL's own limit
+struct AtLimitResult { double vEnd, vMax; int64_t mass, minLim, maxLim; };
+AtLimitResult AtLimit(int nx, int ny, int64_t lvl, int64_t bump, int press, int seconds) {
+    Config3 cfg = C3(nx, ny, (int)(lvl / 1000000) + 2);
+    cfg.cflPressurePermille = press;
+    Cells c(cfg);
     c.fillToLevelUm(lvl);
     const int64_t cap = c.capUm();
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < 2; ++i) {
             int64_t left = bump;
-            for (int k = 0; k < nz && left > 0; ++k) {
-                if (c.solid(i, j, k) || c.fillUm(i, j, k) >= cap) continue;
+            for (int k = 0; k < cfg.nz && left > 0; ++k) {
+                if (c.fillUm(i, j, k) >= cap) continue;
                 const int64_t add = std::min<int64_t>(left, cap - c.fillUm(i, j, k));
                 c.setFillUm(i, j, k, (int32_t)(c.fillUm(i, j, k) + add));
                 left -= add;
             }
         }
-    int64_t mass = 0, minLim = INT64_MAX;
-    int64_t subs = 0;
-    if (!quiet) std::printf("[ probe ] %s:", name);
-    for (int s = 1; s <= seconds * 40; ++s) {
-        if (fixedUs) { for (int64_t t = 0; t < 25000; t += fixedUs) { c.substep(fixedUs); ++subs; } }
-        else { minLim = std::min<int64_t>(minLim, c.cflLimitUs()); subs += c.step(25000); }
-        mass = std::max<int64_t>(mass, std::llabs(c.massErrorUm()));
-        if (s % 400) continue;
-        double vmax = 0, ke = 0;
-        for (int k = 0; k < nz; ++k)
-            for (int j = 0; j < ny; ++j)
-                for (int i = 0; i < nx; ++i) {
-                    if (c.solid(i, j, k) || c.fillUm(i, j, k) < 10000) continue;
-                    double v2 = 0;
-                    for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
-                    vmax = std::max(vmax, std::sqrt(v2));
-                    ke += 0.5 * v2 * c.fillUm(i, j, k) * 1e-6;
-                }
-        vEnd = std::max(vEnd, vmax);
-        if (!quiet) std::printf(" %ds v%.3f ke%.3f |", s / 40, vmax, ke);
+    AtLimitResult r{ 0, 0, 0, INT64_MAX, 0 };
+    for (int64_t t = 0; t < seconds * 1000000ll;) {
+        const int64_t d = c.cflLimitUs();
+        r.minLim = std::min(r.minLim, d); r.maxLim = std::max(r.maxLim, d);
+        c.substep(d);
+        t += d;
+        r.mass = std::max<int64_t>(r.mass, std::llabs(c.massErrorUm()));
     }
-    if (quiet) return vEnd;
-    std::printf(" mass %lld minLim %lld subs/tick %.2f hash %016llx\n", (long long)mass, (long long)minLim,
-                subs / (seconds * 40.0), (unsigned long long)c.stateHash());
-    return vEnd;
+    for (int k = 0; k < cfg.nz; ++k)
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                if (c.fillUm(i, j, k) < 10000) continue;
+                double v2 = 0;
+                for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                r.vEnd = std::max(r.vEnd, std::sqrt(v2));
+            }
+    return r;
 }
 
-TEST(SweProbe, DeepStress) {
-    struct Case { int nx, ny; int64_t lvl; };
-    for (Case cs : { Case{20,12,1200000}, Case{20,12,2200000}, Case{20,12,3200000}, Case{20,12,4200000}, Case{20,12,5200000},
-                     Case{20,12,6200000}, Case{20,12,8200000}, Case{20,12,10200000}, Case{20,12,14200000}, Case{20,12,20200000},
-                     Case{4,4,10200000}, Case{1,1,10200000}, Case{8,1,10200000} }) {
-        const int nz = (int)(cs.lvl / 1000000) + 2;
-        int64_t lo = 10000, hi = 30000;                // lo stable, hi unstable (checked)
-        const bool hiBad = DeepStress("", cs.nx, cs.ny, nz, cs.lvl, 500000, 0, false, hi, 20, nullptr, true) > 0.5;
-        while (hiBad && hi - lo > 250) {
-            const int64_t m = (lo + hi) / 2;
-            if (DeepStress("", cs.nx, cs.ny, nz, cs.lvl, 500000, 0, false, m, 20, nullptr, true) > 0.5) hi = m; else lo = m;
-        }
-        Cells c(C3(cs.nx, cs.ny, nz));
-        c.fillToLevelUm(cs.lvl);
-        c.substep(1);
-        std::printf("[ probe ] %dx%d level %.1f m: stable fixed substep up to %lld us, unstable from %lld us%s; cflLimit at rest %lld us\n",
-                    cs.nx, cs.ny, cs.lvl * 1e-6, (long long)lo, (long long)hi, hiBad ? "" : " (30 ms stable)", (long long)c.cflLimitUs());
-    }
+TEST(SweProbe, AtLimit) {
+    for (int press : { 450, 400 })
+        for (int64_t lvl : { 2200000ll, 4200000ll, 5200000ll, 6200000ll, 8200000ll, 10200000ll, 14200000ll, 20200000ll })
+            for (int64_t bump : { 50000ll, 500000ll }) {
+                const AtLimitResult r = AtLimit(20, 12, lvl, bump, press, 60);
+                std::printf("[ probe ] press %d level %.1f m bump %.2f m: substep %lld..%lld us, |v| at 60 s %.4f m/s, mass %lld\n",
+                            press, lvl * 1e-6, bump * 1e-6, (long long)r.minLim, (long long)r.maxLim, r.vEnd, (long long)r.mass);
+            }
 }
 
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every
