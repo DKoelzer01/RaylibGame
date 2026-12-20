@@ -1067,7 +1067,9 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                         const int64_t de = std::llabs(a.surfUm() - b2.surfUm());
                         if (de > worst) { worst = de; wi = i; wj = j; wd = dir; }
                     }
-            std::printf(" | steepest %.3f m at (%d, %d) %s\n", worst * 1e-6, wi, wj, wd ? "north" : "east");
+            std::printf(" | steepest %.3f m at (%d, %d) %s | outside %.4f m, upstairs %.4f m, ground (16, 14) %.4f m\n",
+                        worst * 1e-6, wi, wj, wd ? "north" : "east", outsideMean(), AutoLevel(*h, 18, 16) * 1e-6,
+                        AutoLevel(*h, 16, 14) * 1e-6);
         }
     });
     closeView((int)std::lround(runS * 40));
