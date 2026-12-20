@@ -1013,12 +1013,13 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
             GpuBlockJob job;
             job.block = ChunkBlockOf(key);
             // (#1058) Counted for cost checks: blocks on the GPU, and those the cave-segment limit (kGpuCaveSegsMax) sends to the CPU path.
-            static std::atomic<int> gCaveGpuBlocks{ 0 }, gCaveCpuBlocks{ 0 };
-            static const bool caveCountReport = (atexit([] { printf("bench: cave blocks: %d on the GPU, %d over the %d-segment limit (CPU path)\n", gCaveGpuBlocks.load(), gCaveCpuBlocks.load(), PlanetField::kGpuCaveSegsMax); }), true);
+            static std::atomic<int> gCaveGpuBlocks{ 0 }, gCaveCpuBlocks{ 0 }, gCaveMaxSegs{ 0 };
+            static const bool caveCountReport = (atexit([] { printf("bench: cave blocks: %d on the GPU, %d over the %d-segment limit (CPU path), most segments in one block %d\n", gCaveGpuBlocks.load(), gCaveCpuBlocks.load(), PlanetField::kGpuCaveSegsMax, gCaveMaxSegs.load()); }), true);
             (void)caveCountReport;
             const bool prepOk = pf->prepareBlock(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.grid) &&
                                 pf->blockIslands(job.block.origin, job.block.stride, job.block.E, job.islands, 64);
             const bool caveOk = prepOk && pf->blockCaveSegs(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.caveSegs, PlanetField::kGpuCaveSegsMax);
+            if (prepOk) { const int n = (int)(job.caveSegs.size() / 24); int m = gCaveMaxSegs.load(); while (n > m && !gCaveMaxSegs.compare_exchange_weak(m, n)) {} } // (#4896) the list is filled even when over the cap
             if (caveOk) ++gCaveGpuBlocks; else if (prepOk) ++gCaveCpuBlocks;
             if (caveOk) { // (#615) else the CPU path
                 const float prepMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();

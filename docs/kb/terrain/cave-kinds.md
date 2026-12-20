@@ -34,7 +34,7 @@ Do not insert a row in the middle (kind numbers are in cached cells and in the G
 
 **Dead end: a tall passage by a large `flat`** (tried for fault fissures, #1076, with `flat` 6-12). The cave distance
 divides the vertical offset by `flat`: a point 30 m above such a segment reads as under 2 m away, so the segment's
-reach explodes and far too many blocks list it (cost, and the 64-segment cap, `terrain.cave-graph`). Done instead: the
+reach explodes and far too many blocks list it (cost, and the 256-segment cap, `terrain.cave-graph`). Done instead: the
 kind `Fissure` (7) with the `slot` column and its own distance term on the CPU and in the shader (unit test
 `Voxel.FaultFissuresFollowTheFaultLines`, scenario `caves/fissure-view`, A/B `RAYLIBGAME_CAVE_FISSURES=0`).
 
