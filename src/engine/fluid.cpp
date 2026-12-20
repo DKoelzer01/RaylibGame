@@ -77,6 +77,9 @@ constexpr int kFilmThinEvery = 10; // of those passes: every 20 s their films (3
 // one cell deep on the ground, no water over it, thinner than this, loses a unit every 20 s with the films (a 2 cm
 // puddle: ~7 min). Deeper pools and ponds never dry.
 constexpr float kPuddleDryDepth = 0.05f; // m
+long long gFilmDryScanned = 0, gFilmDrySkipped = 0; // (#4882) sleeping bricks the film-dry pass walked cell by cell / skipped on the recount's summary (publish job only)
+int gDryPasses = 0;                                 // (#1944) film-dry passes so far (every kFilmThinEvery-th thins films); tests reset it
+bool gFilmDryNoSkip = false;                        // (#4882) tests: walk every brick, to compare against the skip
 std::atomic<bool> gFilmDryDue{ false }; // (#454) set by Update, taken by the next publish
 constexpr int kSubsteps = 3;           // CPU simulation steps per 50 ms (water moves a cell a step)
 constexpr double kTickSeconds = 0.025; // a tick (a job + meshes) every 25 ms: water moved in 1-3 cell jumps every 50-100 ms, hard to follow (#366)
@@ -205,6 +208,10 @@ struct Brick {
     uint8_t statKinds = 0;
     float statWet = 0.0f, statVolume = 0.0f, statOther = 0.0f;
     int statSolid = 0; // solid cells (all solid: nothing to run, #669)
+    // (#4882) Per cell kind, the least fill of a wet cell that is neither solid nor a source, as the last recount saw it (256: none).
+    // The film-dry pass skips a sleeping brick whose cells cannot dry; set only by that recount, so a hand-set statSet never skips.
+    bool thinSet = false;
+    uint16_t statMinFill[8] = { 256, 256, 256, 256, 256, 256, 256, 256 };
     int slot = -1;                  // GPU mode: its place in the GPU brick pool (-1: none yet)
     std::vector<FluidKernel::Vec4> faces; // CPU mode: the face flows as applied (#654: momentum between ticks; empty: at rest)
     std::vector<int16_t> carry;           // CPU mode (#2762, FLUID_CARRY): the column pairs' sub-unit carries between ticks, 4 a cell as Grid::carry (empty: none)
@@ -1716,8 +1723,7 @@ void RunJob() {
         }
     }
     const bool filmDry = gFilmDryDue.exchange(false); // (#454) this publish dries sleeping bricks' specks (Update sets it every 2 s)
-    static int dryPasses = 0; // (#1944) the job's; GPU and CPU count the same passes
-    const bool filmThin = filmDry && ++dryPasses % kFilmThinEvery == 0; // and every 20 s thins their films a unit
+    const bool filmThin = filmDry && ++gDryPasses % kFilmThinEvery == 0; // (#1944) gDryPasses: the job's; GPU and CPU count the same passes // and every 20 s thins their films a unit
     static const bool fluidDiag = EnvFlag("RAYLIBGAME_FLUID_DIAG"); // (#3895) what holds leftover water; off by default
     const bool headless = gPublishHeadless >= 0 ? gPublishHeadless != 0 : Headless(); // (#4907) tests force it; a server draws nothing
     auto publishBrick = [&](PubOut& out) {
@@ -1732,7 +1738,17 @@ void RunJob() {
             if (!b.active && !noEvap && filmDry) {
                 bool dried = false;
                 const int shallowUnits = (int)(kPuddleDryDepth * 255.0f / WaterField::CellSize()); // (#1944)
-                for (int z = 0; z < B; ++z)
+                // (#4882) Exact skip: the loop below only acts on a wet, non-solid, non-source cell that is a film (fill under its kind's
+                // minSpread) or, on a thinning pass, under shallowUnits. The last recount holds the least such fill per kind; with the
+                // brick unchanged since (no changed, no host write pending) nothing can dry and the 4096-cell walk is skipped.
+                bool mayDry = true;
+                if (b.thinSet && b.statSet && !b.changed && !b.cpuDirty && !gFilmDryNoSkip) {
+                    mayDry = false;
+                    for (int k = 0; k < 8 && !mayDry; ++k)
+                        mayDry = b.statMinFill[k] < kindMinSpread[k] || (filmThin && b.statMinFill[k] < shallowUnits);
+                }
+                if (mayDry) ++gFilmDryScanned; else ++gFilmDrySkipped;
+                for (int z = 0; mayDry && z < B; ++z)
                     for (int y = 0; y < B; ++y)
                         for (int x = 0; x < B; ++x) {
                             const int i = Idx(x, y, z), f = b.fill[i];
@@ -1754,16 +1770,19 @@ void RunJob() {
             if (b.changed || !b.statSet) { // kinds in the brick (bit k), wet cells, volumes: recounted when it changed
                 uint8_t kindsHere = 0;
                 int wet = 0, vol = 0, other = 0, solid = 0;
+                uint16_t minFill[8] = { 256, 256, 256, 256, 256, 256, 256, 256 };
                 for (int i = 0; i < B3; ++i)
                     if (b.fill[i] && !(b.flags[i] & kSolid)) {
                         const int k = CellKind(b.flags[i]);
                         kindsHere |= (uint8_t)(1 << k);
                         if (b.flags[i] & kSource) continue;
+                        if (b.fill[i] < minFill[k]) minFill[k] = b.fill[i];
                         ++wet;
                         (k ? other : vol) += b.fill[i];
                     }
                 for (int i = 0; i < B3; ++i) solid += (b.flags[i] & kSolid) ? 1 : 0;
                 b.statSolid = solid; b.statKinds = kindsHere; b.statWet = (float)wet; b.statVolume = vol / 255.0f * WaterField::CellVolume(); b.statOther = other / 255.0f * WaterField::CellVolume(); b.statSet = true;
+                std::copy(minFill, minFill + 8, b.statMinFill); b.thinSet = true;
             }
             const uint8_t present = b.statKinds;
             // Resting water sleeps (#366): an awake brick whose cells all stayed within kSettleDiff of where they were
@@ -5300,6 +5319,57 @@ TEST(FluidFallVec, LakeWithPourHashesTheSameOffAndOn) {
     EXPECT_EQ(perOn.second, perOff.second) << "vec flag does not change the hash (persistent path)";
 }
 
+// (#4882) The film-dry pass skips a sleeping brick whose last recount found no cell that can dry: same hashes and the same dried
+// cells as the full walk, with fewer bricks walked cell by cell. Edits at passes 3, 12 and 22 (a speck, a film, a shallow puddle on
+// the floor of a lake brick) must still be found: the edit marks the brick changed, so it is walked again.
+TEST(FluidFilmDry, SleepingBricksWithNothingToDrySkipTheCellWalkWithIdenticalResults) {
+    struct Out { std::vector<uint64_t> hashes; long long scanned = 0, skipped = 0; std::vector<int> fills; };
+    auto run = [](bool noSkip) {
+        Out o;
+        gFilmDryNoSkip = noSkip; gDryPasses = 0;
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+        std::vector<Brick*> all = ::PublishBenchScene(1, 3);
+        for (Brick* b : all) b->changed = true;
+        RunJob(); // every brick publishes and recounts once
+        gFilmDryScanned = gFilmDrySkipped = 0;
+        const std::pair<int, int> edits[3] = { { 3, 2 }, { 12, 5 }, { 22, 12 } };
+        std::vector<int> cells;
+        for (int pass = 0; pass < 25; ++pass) {
+            for (int e = 0; e < 3; ++e)
+                if (edits[e].first == pass) {
+                    Brick* b = all[(size_t)(e * 3 + 1) % all.size()];
+                    int i = -1;
+                    for (int c = B * B; c < B3 && i < 0; ++c) // a wet cell with ground (solid) right under it
+                        if (b->fill[c] > 0 && !(b->flags[c] & kSolid) && (b->flags[c - B * B] & kSolid)) i = c;
+                    EXPECT_GE(i, 0);
+                    if (i < 0) continue;
+                    b->fill[i] = (uint8_t)edits[e].second; b->changed = true;
+                    cells.push_back(i);
+                }
+            gFilmDryDue = true;
+            RunJob();
+            o.hashes.push_back(Fluid::StateHash());
+        }
+        for (Brick* b : all) o.fills.insert(o.fills.end(), b->fill.begin(), b->fill.end());
+        o.scanned = gFilmDryScanned; o.skipped = gFilmDrySkipped;
+        CpuSlotTableClear();
+        while (!sites.empty()) sites.pop_back();
+        WaterField::Clear();
+        gFilmDryNoSkip = false;
+        return o;
+    };
+    const Out full = run(true);
+    const Out skip = run(false);
+    EXPECT_EQ(full.hashes, skip.hashes) << "the lockstep hash after every pass";
+    EXPECT_EQ(full.fills, skip.fills);
+    EXPECT_NE(full.hashes.front(), full.hashes.back()) << "not vacuous: an edited film dried";
+    EXPECT_EQ(full.skipped, 0) << "the full walk visits every sleeping brick every pass";
+    EXPECT_EQ(full.scanned, 25 * 9);
+    EXPECT_EQ(skip.scanned + skip.skipped, full.scanned) << "every sleeping brick is either walked or skipped";
+    EXPECT_LT(skip.scanned, full.scanned / 4) << "the walk shrinks to the edited bricks and the bricks that dried something";
+    EXPECT_GT(skip.skipped, 0);
+}
+
 namespace {
 struct LodRig { // #3650: three bricks in a row west to east on PlaneGround(2.0f), wired as at 4486-4488
     std::unique_ptr<Site> site; Site* sp = nullptr; Brick* bs[3]; // sp: `site` is moved into the global list below
@@ -6666,7 +6736,7 @@ TEST(FluidCensus, LiddedColumnChangesCountAsInteriorNotSurface) {
 
 // (#747) The census's previous fill lives in a side table, not in the Brick: 4 KiB a brick with the census off (the first cut
 // kept it as a member). sizeof(Brick) on the 64-bit builds is its pre-#4165 size.
-constexpr size_t kBrickBytesBeforeCensusPrev = 34808; // bytes: the Brick without the census member (64-bit); staging's 34800 (after #4907 dropped two GPU-only 8-byte fields) plus hashDirty and hashCache (#4883: 8 after padding)
+constexpr size_t kBrickBytesBeforeCensusPrev = 34832; // bytes: the Brick without the census member (64-bit); 34816 until #4907 dropped two GPU-only 8-byte fields, +24 for the film-dry summary (#4882) plus hashDirty and hashCache (#4883, TO VERIFY)
 TEST(FluidCensus, BrickCarriesNoCensusPrevFill) {
     if (sizeof(void*) != 8) GTEST_SKIP() << "the size is the 64-bit layout's";
     EXPECT_EQ(sizeof(Brick), (size_t)kBrickBytesBeforeCensusPrev);
