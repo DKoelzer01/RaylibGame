@@ -17,6 +17,7 @@
 #include <rlgl.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <mutex>
@@ -1703,7 +1704,15 @@ bool Plot::bounds(Vector3& centre, float& radius) const {
     return true;
 }
 
-bool PartsProbe_On() { return getenv("RAYLIBGAME_PARTS_PROBE") != nullptr; } // (#3564)
+// (#3564, #4862) The env flag is read once (first call) and cached: PartsProbe_On() runs per plot per frame, and getenv scans the
+// whole environment each time. Tests that flip the variable mid-process call PartsProbe_Refresh() to re-read it.
+static std::atomic<int> g_partsProbe{ -1 }; // -1 = not read yet
+void PartsProbe_Refresh() { g_partsProbe.store(getenv("RAYLIBGAME_PARTS_PROBE") != nullptr ? 1 : 0, std::memory_order_relaxed); }
+bool PartsProbe_On() {
+    int v = g_partsProbe.load(std::memory_order_relaxed);
+    if (v < 0) { PartsProbe_Refresh(); v = g_partsProbe.load(std::memory_order_relaxed); }
+    return v != 0;
+}
 
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
@@ -3098,10 +3107,13 @@ void UnsetEnv(const std::string& name) {
 TEST(PlotPartsProbe, GateFollowsEnv) {
     const char* const kName = "RAYLIBGAME_PARTS_PROBE";
     UnsetEnv(kName);
+    PartsProbe_Refresh(); // (#4862) the gate is cached; re-read after each env change
     EXPECT_FALSE(PartsProbe_On());
     SetEnv(kName, "1");
+    PartsProbe_Refresh();
     EXPECT_TRUE(PartsProbe_On());
     UnsetEnv(kName);
+    PartsProbe_Refresh();
     EXPECT_FALSE(PartsProbe_On());
 }
 
