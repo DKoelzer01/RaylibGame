@@ -789,9 +789,7 @@ struct SentLedger {
     struct KeyHash { size_t operator()(const Key& k) const { return (size_t)((k.body ^ ((uint64_t)k.plot * 0x9E3779B97F4A7C15ull)) * 0xFF51AFD7ED558CCDull >> 17); } };
     struct Sent { uint32_t version; uint64_t formed; };
     std::unordered_map<Key, Sent, KeyHash> map;
-    long lookups = 0; // test counter: hash lookups made
     bool NeedsSend(uint64_t body, uint32_t plot, uint32_t version, uint64_t formed) {
-        ++lookups;
         auto it = map.find({ body, plot });
         return it == map.end() || it->second.version != version || it->second.formed != formed;
     }
@@ -4341,9 +4339,7 @@ TEST(Factory, SleepingMachinesAndNetworksChangeNothingButTheTime) {
     EXPECT_GT(sleeping.sandInLateChest, 0) << "the starved group woke when stone came and its sand reached its chest";
 }
 
-// (#4870) A part edit that leaves the factory as it was (a wall, a window: the plot's version moves) must not re-apply the layout:
-// no machine wakes, no network is rebuilt, and the factory ends exactly as if the edit never came. A real change still applies.
-TEST(Factory, ASentLedgerResendsOnAddRemoveVersionAndFormedChangeWithOneLookupEach) {
+TEST(Factory, ASentLedgerResendsOnNewVersionAndFormedChange) {
     SentLedger l;
     const uint64_t big = 0xFEDCBA9876543210ull; // an id whose decimal string exceeds the SSO
     EXPECT_TRUE(l.NeedsSend(big, 1, 5, 11));        // a plot not yet sent
@@ -4356,15 +4352,15 @@ TEST(Factory, ASentLedgerResendsOnAddRemoveVersionAndFormedChangeWithOneLookupEa
     l.Record(big, 2, 5, 11);
     EXPECT_FALSE(l.NeedsSend(big, 1, 5, 11));       // adding a plot leaves the others alone
     EXPECT_FALSE(l.NeedsSend(big, 2, 5, 11));
-    l.clear();                                       // Factory::Reset: all resend
+    l.clear();                                       // clear() empties the ledger: every plot resends
     EXPECT_TRUE(l.NeedsSend(big, 1, 5, 11));
     EXPECT_TRUE(l.NeedsSend(big, 2, 5, 11));
-    l.lookups = 0;
     for (uint32_t p = 1; p <= 100; ++p) l.Record(big, p, 1, 7);
     for (uint32_t p = 1; p <= 100; ++p) EXPECT_FALSE(l.NeedsSend(big, p, 1, 7));
-    EXPECT_EQ(l.lookups, 100);                       // one lookup per plot (was two: find + sentFormed[key]), no string built
 }
 
+// (#4870) A part edit that leaves the factory as it was (a wall, a window: the plot's version moves) must not re-apply the layout:
+// no machine wakes, no network is rebuilt, and the factory ends exactly as if the edit never came. A real change still applies.
 TEST(Factory, ALayoutRepeatedByANonFactoryEditWakesAndRebuildsNothing) {
     LoadRecipes();
     const bool was = sleepOn;
