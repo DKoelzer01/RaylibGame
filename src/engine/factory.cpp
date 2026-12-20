@@ -5063,10 +5063,13 @@ TEST(Factory, TheSummaryNeverMakesMoreThanTheFullSimWithLongCrafts) {
 // (#4872) AdvanceSummary on a plot of many separate stone -> macerator -> chest groups (each its own item net and power net;
 // every third group's chest runs dry and every fourth generator's coal runs out: events). The result is pinned from the
 // version that looked at every node for every net (made/used per item and the plot's StateHash); `visits` counts the
-// bucket entries the solve touches, which must grow with the groups, not with groups squared.
+// bucket entries the solve touches (only the visit() calls: a quadratic loop outside visit() would not show), which must
+// grow with the groups, not with groups squared. `dense` extra groups each have one generator, three macerators and two
+// chests on ONE item net and one power net (stone in both chests and in two of the macerators, coal for the generator is
+// short in every other group), so several takers, tie-breaks, rounding remainders and shared chests are exercised.
 namespace {
 struct SumGroupsRun { std::string stats; uint64_t hash = 0; long long visits = 0; };
-SumGroupsRun RunSummaryGroups(int groups, bool mixed, long long ticks) {
+SumGroupsRun RunSummaryGroups(int groups, bool mixed, long long ticks, int dense = 0) {
     LoadRecipes();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
     std::vector<OraclePart> parts;
@@ -5077,6 +5080,14 @@ SumGroupsRun RunSummaryGroups(int groups, bool mixed, long long ticks) {
         parts.push_back({ PartType::Macerator, 6, z }); parts.push_back({ PartType::Chest, 9, z });
         for (const Int3& c : Row(3, 10, z + 2)) conveyors.push_back(c);
         for (const Int3& c : Row(0, 7, z - 1)) cables.push_back(c);
+    }
+    for (int d = 0; d < dense; ++d) {
+        const int z = (groups + d) * 6;
+        parts.push_back({ PartType::Generator, 0, z }); parts.push_back({ PartType::Chest, 3, z });
+        parts.push_back({ PartType::Macerator, 6, z }); parts.push_back({ PartType::Macerator, 9, z });
+        parts.push_back({ PartType::Macerator, 12, z }); parts.push_back({ PartType::Chest, 15, z });
+        for (const Int3& c : Row(3, 16, z + 2)) conveyors.push_back(c);
+        for (const Int3& c : Row(0, 13, z - 1)) cables.push_back(c);
     }
     ApplyLayout(OracleLayout(41, parts, conveyors, cables));
     PlotSim& ps = *FindPlot(9, 41);
@@ -5090,6 +5101,17 @@ SumGroupsRun RunSummaryGroups(int groups, bool mixed, long long ticks) {
         InsertInto(M(1), tables.item("stone"), mixed && g % 3 == 0 ? 20 : 640, false, b);
         M(0).euCap = (long long)std::max(1, Def(PartType::Generator).euOut) * kCapTicks;
         M(2).capPerWindow[ri] = 12;
+    }
+    for (int d = 0; d < dense; ++d) {
+        const int base = groups * 4 + d * 6;
+        auto M = [&](int k) -> Machine& { return ps.machines[ps.byPart.at(base + k)]; };
+        InsertInto(M(0), tables.item("coal"), d % 2 == 1 ? 2 : 64, true, b);
+        InsertInto(M(1), tables.item("stone"), 300 + 37 * d, false, b);
+        InsertInto(M(5), tables.item("stone"), 150 + 11 * d, false, b);
+        InsertInto(M(2), tables.item("stone"), 40, false, b);
+        InsertInto(M(4), tables.item("stone"), 7 + d, false, b);
+        M(0).euCap = (long long)std::max(1, Def(PartType::Generator).euOut) * kCapTicks;
+        M(2).capPerWindow[ri] = 12; M(3).capPerWindow[ri] = 12; M(4).capPerWindow[ri] = 9;
     }
     gSumVisits = 0;
     AdvanceSummary(ps, 0, ticks);
@@ -5106,8 +5128,13 @@ TEST(Factory, TheSummarySolveGivesTheSameResultsWithManyNets) {
     const SumGroupsRun r = RunSummaryGroups(12, true, 5 * 60 * kTicksPerSecond);
     EXPECT_EQ(r.stats, std::string("coal:0/18 sand:960/0 stone:0/480 ")) << "per-item made/used";
     EXPECT_EQ(r.hash, 7595590832928247937ull) << "the plot's StateHash";
+    // the same plot plus 6 groups with several machines and two shared chests on one net (pinned from the old AdvanceSummary: branch fix/4872-pin-old, commit e218d7f3)
+    const SumGroupsRun m = RunSummaryGroups(12, true, 5 * 60 * kTicksPerSecond, 6);
+    EXPECT_EQ(m.stats, std::string("coal:0/87 sand:2046/0 stone:0/1023 ")) << "per-item made/used, with the multi-machine groups";
+    EXPECT_EQ(m.hash, 5568852469726466578ull) << "the plot's StateHash, with the multi-machine groups";
 }
 
+// (counts only the visit() calls in the solve, see RunSummaryGroups: it cannot see a quadratic loop outside visit())
 TEST(Factory, TheSummarySolveWorkGrowsLinearlyWithTheNets) {
     const long long a = RunSummaryGroups(20, false, 5 * 60 * kTicksPerSecond).visits;
     const long long b = RunSummaryGroups(40, false, 5 * 60 * kTicksPerSecond).visits;
