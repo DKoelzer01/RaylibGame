@@ -78,6 +78,7 @@ constexpr int kFilmThinEvery = 10; // of those passes: every 20 s their films (3
 // puddle: ~7 min). Deeper pools and ponds never dry.
 constexpr float kPuddleDryDepth = 0.05f; // m
 long long gFilmDryScanned = 0, gFilmDrySkipped = 0; // (#4882) sleeping bricks the film-dry pass walked cell by cell / skipped on the recount's summary (publish job only)
+int gDryPasses = 0;                                 // (#1944) film-dry passes so far (every kFilmThinEvery-th thins films); tests reset it
 bool gFilmDryNoSkip = false;                        // (#4882) tests: walk every brick, to compare against the skip
 std::atomic<bool> gFilmDryDue{ false }; // (#454) set by Update, taken by the next publish
 constexpr int kSubsteps = 3;           // CPU simulation steps per 50 ms (water moves a cell a step)
@@ -1714,8 +1715,7 @@ void RunJob() {
         }
     }
     const bool filmDry = gFilmDryDue.exchange(false); // (#454) this publish dries sleeping bricks' specks (Update sets it every 2 s)
-    static int dryPasses = 0; // (#1944) the job's; GPU and CPU count the same passes
-    const bool filmThin = filmDry && ++dryPasses % kFilmThinEvery == 0; // and every 20 s thins their films a unit
+    const bool filmThin = filmDry && ++gDryPasses % kFilmThinEvery == 0; // (#1944) gDryPasses: the job's; GPU and CPU count the same passes // and every 20 s thins their films a unit
     static const bool fluidDiag = EnvFlag("RAYLIBGAME_FLUID_DIAG"); // (#3895) what holds leftover water; off by default
     const bool headless = gPublishHeadless >= 0 ? gPublishHeadless != 0 : Headless(); // (#4907) tests force it; a server draws nothing
     auto publishBrick = [&](PubOut& out) {
@@ -5259,7 +5259,7 @@ TEST(FluidFilmDry, SleepingBricksWithNothingToDrySkipTheCellWalkWithIdenticalRes
     struct Out { std::vector<uint64_t> hashes; long long scanned = 0, skipped = 0; std::vector<int> fills; };
     auto run = [](bool noSkip) {
         Out o;
-        gFilmDryNoSkip = noSkip;
+        gFilmDryNoSkip = noSkip; gDryPasses = 0;
         gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
         std::vector<Brick*> all = ::PublishBenchScene(1, 3);
         for (Brick* b : all) b->changed = true;
