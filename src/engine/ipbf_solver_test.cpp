@@ -633,6 +633,29 @@ TEST(IpbfSolver, HashOneFourEight) {
                                             "(LegacyConfig, still pinned in NbrCacheMatchesBaseHash)";
 }
 
+// (#4905) A pass submits at most threadCount() helper jobs (the old split submitted threads * 4 + 3), and the hash is the
+// same as the 1-thread run's. Counts, not milliseconds.
+TEST(IpbfSolver, ForkJoinSubmitsAtMostThreadCount) {
+    JobSystem js4(4);
+    auto run = [](JobSystem* js, int64_t* joins, int64_t* submits) {
+        Solver s(Tank(4, 2, 3));
+        s.setJobs(js);
+        Fill(s, 0, 1.5f, 0, 2, 0, 2);
+        for (int t = 0; t < 20; ++t) s.step();
+        *joins = s.forkJoins();
+        *submits = s.jobSubmits();
+        return s.hash();
+    };
+    int64_t j1, s1, j4, s4;
+    const uint64_t h1 = run(nullptr, &j1, &s1), h4 = run(&js4, &j4, &s4);
+    EXPECT_EQ(h4, h1);
+    EXPECT_EQ(s1, 0);
+    EXPECT_GT(j4, 0);
+    EXPECT_LE(s4, j4 * (int64_t)js4.threadCount());
+    std::printf("[ ipbf ] 20 steps on 4 threads: %lld fork-joins, %lld job submits (old split: %lld)\n", (long long)j4, (long long)s4,
+                (long long)(j4 * (4 * js4.threadCount() + 3)));
+}
+
 // (pass g) The neighbour cache (Gauss-Newton reads the density pass's list) must not change results: the dam break's hash
 // is pinned (HashOneFourEight's 1-thread line), with the cache on and off.
 // (pass i) RE-PINNED f3ff92e3c7a0a393 (pass f base 1ee1f2ed) -> 54aef0bb85546a65: wallGradMatch, wallEdges and clampSoft 0.02
