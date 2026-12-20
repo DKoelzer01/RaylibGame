@@ -158,7 +158,6 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "gearbenchplay.h"
 #include "fluid.h"
 #include "contraption.h"
-#include "fluidkernel.h" // --test-half (#968): FluidKernel::HalfRound
 #include "watersurface.h"
 #include "waterfield.h"
 #include "waterworks.h"
@@ -1654,10 +1653,8 @@ int main(int argc, char** argv)
     GL_Caps(); // log the GL version and the optional 4.4-4.6 paths available (#286)
     gToolDataOf = ToolWear_HeldData; // (#1449) a composed tool named by id: the held copy's parts
     // (#1047) The compute shaders the world will need, compiling on the driver's threads from now on (menus, the join, the
-    // loading screen): cold, fluid_step.comp alone blocked one frame ~3 s here and ~37 s on the CI runner.
-    Compute_Prewarm({ "resources/compute/terrain_density.comp", "resources/compute/fluid_step.comp", "resources/compute/fluid_delta.comp",
-                      "resources/compute/fluid_pack.comp", "resources/compute/fluid_flowpack.comp", "resources/compute/fluid_groups.comp",
-                      "resources/compute/chunk_cull.comp", "resources/compute/tree_cull.comp" });
+    // loading screen): cold, one compute shader alone blocked one frame ~3 s here and ~37 s on the CI runner (the fluid step's, before #4907).
+    Compute_Prewarm({ "resources/compute/terrain_density.comp", "resources/compute/chunk_cull.comp", "resources/compute/tree_cull.comp" });
     Particles_Preload(); // (#2265) its lit shader compiled on the first puff of smoke: a 172 ms frame mid-walk
     SetExitKey(KEY_NULL);
     RaylibLogLevel(); // warnings only, unless log_level is debug or trace (#2245)
@@ -1706,53 +1703,6 @@ int main(int argc, char** argv)
                 buf.destroy(); prog.unload();
             }
             printf("bench: compute: %s\n", ok ? "PASS" : "FAIL (no compute)");
-        }
-    for (int i = 1; i < argc; ++i)
-        if (std::string(argv[i]) == "--test-half") {
-            // (#968) The shader's packHalf2x16 rounding against the CPU kernel's (nearest even): 1M floats - the magnitudes a face
-            // flow and its carry take (1e-6 .. 1e3, both signs) plus values exactly halfway between two halves - through both.
-            const unsigned n = 1u << 20;
-            std::vector<unsigned> in(n);
-            uint32_t s = 12345u;
-            auto rnd = [&s] { s = s * 1664525u + 1013904223u; return s; };
-            for (unsigned k = 0; k < n; ++k) {
-                float f;
-                if (k % 4 == 3) { // exactly halfway: a half's mantissa plus half an ulp (the 13 dropped bits 0x1000)
-                    uint32_t x = (rnd() & 0x80000000u) | ((112u + rnd() % 30u) << 23) | ((rnd() & 0x3FFu) << 13) | 0x1000u;
-                    std::memcpy(&f, &x, 4);
-                } else {
-                    const float mag = powf(10.0f, -6.0f + 9.0f * (float)(rnd() & 0xFFFFFF) / 16777216.0f);
-                    f = (rnd() & 1u) ? -mag : mag;
-                }
-                std::memcpy(&in[k], &f, 4);
-            }
-            ComputeProgram prog; ComputeBuffer buf;
-            bool ok = Compute_Available() && prog.load("resources/compute/half_test.comp");
-            int bad = 0, badHalfway = 0;
-            if (ok) {
-                buf.create(n * 4, in.data());
-                prog.use(); prog.setUint("count", n); buf.bind(0);
-                prog.dispatch(n / 64);
-                std::vector<unsigned> r(n);
-                buf.download(r.data(), n * 4);
-                auto halfToFloat = [](unsigned h) { // the stored half, exactly (#2116: the shader returns the bits)
-                    const unsigned e = (h >> 10) & 31u, m = h & 1023u;
-                    const float v = e == 0 ? ldexpf((float)m, -24) : e == 31 ? INFINITY : ldexpf((float)(m | 1024u), (int)e - 25);
-                    return (h & 0x8000u) ? -v : v;
-                };
-                for (unsigned k = 0; k < n; ++k) {
-                    float f; std::memcpy(&f, &in[k], 4);
-                    const float c = FluidKernel::HalfRound(f);
-                    const float g = halfToFloat(r[k]);
-                    uint32_t cb, gb; std::memcpy(&cb, &c, 4); std::memcpy(&gb, &g, 4);
-                    if (cb != gb) {
-                        if (bad < 5) printf("bench: half: %.9g -> GPU %.9g, CPU %.9g%s\n", f, g, c, k % 4 == 3 ? " (halfway)" : "");
-                        ++bad; badHalfway += k % 4 == 3;
-                    }
-                }
-                buf.destroy(); prog.unload();
-            }
-            printf("bench: half: %u floats, %d differ (%d of them exactly halfway) -> %s\n", n, bad, badHalfway, ok && bad == 0 ? "PASS" : ok ? "FAIL" : "FAIL (no compute)");
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--shot-icons") printf("bench: icons: %d items -> bench_icons.png (%s)\n", (int)itemDB.items().size(), ItemIcons_SaveSheet("bench_icons.png") ? "saved" : "FAILED");
@@ -8179,8 +8129,8 @@ int main(int argc, char** argv)
                                 std::sort(frameMs.begin(), frameMs.end());
                                 auto pct = [&](float q) { return frameMs.empty() ? 0.0f : frameMs[std::min(frameMs.size() - 1, (size_t)(q * frameMs.size()))]; };
                                 const Fluid::Stats s = Fluid::GetStats();
-                                printf("bench: fluid-load: %d bricks (%d awake at most), %.0f m^3; step job %.2f ms mean (max %.2f), publish %.2f ms mean; frame ms p50 %.2f p95 %.2f p99 %.2f over %zu frames; GPU slots %d of %d -> PASS\n",
-                                       bricksMax, activeMax, s.volume, samples ? jobMs / samples : 0.0, jobMax, samples ? meshMs / samples : 0.0, pct(0.5f), pct(0.95f), pct(0.99f), frameMs.size(), s.gpuSlots, s.gpuCapacity);
+                                printf("bench: fluid-load: %d bricks (%d awake at most), %.0f m^3; step job %.2f ms mean (max %.2f), publish %.2f ms mean; frame ms p50 %.2f p95 %.2f p99 %.2f over %zu frames -> PASS\n",
+                                       bricksMax, activeMax, s.volume, samples ? jobMs / samples : 0.0, jobMax, samples ? meshMs / samples : 0.0, pct(0.5f), pct(0.95f), pct(0.99f), frameMs.size());
                                 benchFluidLoad = 0.0f;
                             }
                         }
@@ -8501,9 +8451,8 @@ int main(int argc, char** argv)
                         if (t - lastPrint >= 5.0) {
                             lastPrint = t;
                             const Fluid::Stats s = Fluid::GetStats();
-                            printf("bench: pond t=%3.0f s: %d bricks (%d awake), %.0f wet cells, %.1f m^3, %d bricks of pond water; middle %s, pit %s; %d settled, woken gpu %lld cpu %lld; changes (total) d%lld s%lld r%lld l%lld; GPU slots %d of %d (%lld released)\n", t, s.bricks, s.activeBricks, s.wetCells, s.volume, s.basinBricks,
-                                   Fluid::Wet(*p, pondMid) ? "wet" : "dry", Fluid::Wet(*p, pondPit) ? "wet" : "dry", s.settled, s.wakes[0], s.wakes[1], s.dbgTotal[0], s.dbgTotal[1], s.dbgTotal[2], s.dbgTotal[3],
-                                   s.gpuSlots, s.gpuCapacity, s.slotReleases);
+                            printf("bench: pond t=%3.0f s: %d bricks (%d awake), %.0f wet cells, %.1f m^3, %d bricks of pond water; middle %s, pit %s; %d settled, woken gpu %lld cpu %lld; changes (total) d%lld s%lld r%lld l%lld\n", t, s.bricks, s.activeBricks, s.wetCells, s.volume, s.basinBricks,
+                                   Fluid::Wet(*p, pondMid) ? "wet" : "dry", Fluid::Wet(*p, pondPit) ? "wet" : "dry", s.settled, s.wakes[0], s.wakes[1], s.dbgTotal[0], s.dbgTotal[1], s.dbgTotal[2], s.dbgTotal[3]);
                         }
                         if (t > 8.0 && t < 8.1) TakeScreenshot("bench_pond.png");
                         // The drain into the pit runs ~3 min on seed 42's 35 m pond (levels meet ~180 s); the water sleeps
@@ -8697,9 +8646,8 @@ int main(int argc, char** argv)
                             if (t > 60.0) {
                                 const float along = Vector3DotProduct(q, fmPlot->east);
                                 TakeScreenshot("bench_flow_meter.png");
-                                const bool gpu = Fluid::GpuMode();
-                                const bool steadyOk = !gpu || (steadyBefore > 0 && steadyAfter < steadyBefore);
-                                printf("bench: flow-meter: steady bricks %d before a pour, %d after (#674)%s\n", steadyBefore, steadyAfter, gpu ? "" : " (CPU mode: none)");
+                                const bool steadyOk = true; // the CPU kernel's steady bricks are not required here
+                                printf("bench: flow-meter: steady bricks %d before a pour, %d after (#674)\n", steadyBefore, steadyAfter);
                                 printf("bench: flow-meter: %.2f m^3/s along the trench from a 1 m^3/s spring -> %s\n", along, along > 0.6f && along < 1.4f && steadyOk ? "PASS" : "FAIL");
                                 benchFlowMeter = false;
                             }

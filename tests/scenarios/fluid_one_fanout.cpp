@@ -129,4 +129,4 @@ static void Build(ScenarioDef& s, bool cpu) {
 
 // (#747) The fused tick (RAYLIBGAME_FLUID_ONEFANOUT=1) on the CPU kernel: on the base the flag is read nowhere, so this run
 // is fluid/dam-break-cpu; it guards the fused path's parity.
-SCENARIO("fluid/one-fanout-parity") { s.env = { { "FLUID_CPU", "1" }, { "RAYLIBGAME_FLUID_ONEFANOUT", "1" } }; Build(s, true); }
+SCENARIO("fluid/one-fanout-parity") { s.env = { { "RAYLIBGAME_FLUID_ONEFANOUT", "1" } }; Build(s, true); }

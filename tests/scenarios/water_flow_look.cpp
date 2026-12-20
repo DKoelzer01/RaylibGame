@@ -42,7 +42,7 @@ SCENARIO("water/flow-look") {
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day", "--record-on-cue" };
     s.timeout = 300.0;
-    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "FLUID_CPU", "1" } };
+    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } };
 
     s.step("build the channel", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");

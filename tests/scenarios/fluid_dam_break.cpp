@@ -128,4 +128,4 @@ static void Build(ScenarioDef& s, bool cpu) {
 }
 
 SCENARIO("fluid/dam-break") { Build(s, false); }
-SCENARIO("fluid/dam-break-cpu") { s.env = { { "FLUID_CPU", "1" } }; Build(s, true); }
+SCENARIO("fluid/dam-break-cpu") { Build(s, true); }
