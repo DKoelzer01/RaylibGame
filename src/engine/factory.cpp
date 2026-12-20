@@ -4515,9 +4515,28 @@ TEST(Factory, SplitViewPublicationMatchesTheOldSingleLockedPass) {
     workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear(); tankView.clear(); pumpView.clear();
     constexpr int kPlots = 3;
     std::vector<std::vector<std::array<int, 4>>> parts(kPlots);
-    for (int p = 0; p < kPlots; ++p) ApplyLayout(TestChains(1 + p, 10, parts[p]));
+    std::vector<std::array<int, 3>> extra(kPlots); // an anvil, a boiler and a pump on each plot, off the chains
+    for (int p = 0; p < kPlots; ++p) {
+        LayoutMsg L = TestChains(1 + p, 10, parts[p]);
+        int part = 1000;
+        auto machine = [&](PartType t, int x) {
+            std::vector<Int3> cells;
+            for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ x + dx, dy, 30 + dz });
+            L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+            return part++;
+        };
+        extra[p] = { machine(PartType::Anvil, 0), machine(PartType::Boiler, 3), machine(PartType::WaterPump, 6) };
+        ApplyLayout(L);
+    }
     std::vector<PlotSim*> all;
     for (int p = 0; p < kPlots; ++p) all.push_back(FindPlot(7, 1 + p));
+    for (int p = 0; p < kPlots; ++p) { // a workpiece on the anvil, a few litres in the boiler, water in the pump's output
+        int buckets = 0;
+        InsertInto(all[p]->machines[all[p]->byPart.at(extra[p][0])], tables.item("stone"), 1, false, buckets);
+        all[p]->machines[all[p]->byPart.at(extra[p][1])].water = 5 + p;
+        all[p]->machines[all[p]->byPart.at(extra[p][2])].out[0].item = tables.item("water");
+        all[p]->machines[all[p]->byPart.at(extra[p][2])].out[0].count = 3 + p;
+    }
     for (int p = 0; p < kPlots; ++p)
         for (size_t g = 0; g < parts[p].size(); ++g) {
             int buckets = 0;
@@ -4531,7 +4550,7 @@ TEST(Factory, SplitViewPublicationMatchesTheOldSingleLockedPass) {
     MachineViewScan scan;
     std::vector<PlotJob> jobs;
     long long made = 0; int active = 0;
-    int sawWorking = 0, sawStalled = 0, sawUnpowered = 0, sawChest = 0, sawRated = 0, sawRateChange = 0;
+    int sawWorking = 0, sawStalled = 0, sawUnpowered = 0, sawChest = 0, sawRated = 0, sawRateChange = 0, sawAnvil = 0, sawTank = 0, sawPump = 0;
     size_t lastRates = 0;
     for (int t = 0; t < 400; ++t) {
         jobs.clear();
@@ -4560,9 +4579,11 @@ TEST(Factory, SplitViewPublicationMatchesTheOldSingleLockedPass) {
         EXPECT_EQ(pumpView, old.pumpView) << "tick " << t;
         EXPECT_EQ(workRateByPart, RatesNow()) << "tick " << t;
         sawWorking += !workingView.empty(); sawStalled += !stalledByPlot.empty(); sawUnpowered += !unpoweredByPlot.empty(); sawChest += !chestView.empty();
+        sawAnvil += !anvilView.empty(); sawTank += !tankView.empty(); sawPump += !pumpView.empty();
         sawRated += !workRateByPart.empty(); sawRateChange += workRateByPart.size() != lastRates; lastRates = workRateByPart.size();
     }
     EXPECT_GT(sawWorking, 100); EXPECT_GT(sawStalled, 100); EXPECT_GT(sawUnpowered, 0); EXPECT_GT(sawChest, 100);
+    EXPECT_GT(sawAnvil, 100) << "anvil workpieces were published"; EXPECT_GT(sawTank, 100) << "boiler tanks were published"; EXPECT_GT(sawPump, 100) << "pumps were published";
     EXPECT_GT(sawRated, 10) << "slowed machines were published"; EXPECT_GT(sawRateChange, 3) << "and withdrawn again";
     workerPool.stopAll();
     plots.clear(); plotIndexDirty = true;
