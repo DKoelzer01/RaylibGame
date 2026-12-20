@@ -45,6 +45,7 @@ Cells::Cells(const Config3& c) : cfg(c) {
     cfg.cellMm = std::max(1, cfg.cellMm);
     cfg.slotK = std::max(1, cfg.slotK);
     cfg.cflPressurePermille = std::max(1, cfg.cflPressurePermille);
+    pressQ16 = ((int64_t)cfg.cflPermille << 16) / cfg.cflPressurePermille;
     cap = cfg.cellMm * 1000;
     tension = (int32_t)((int64_t)cap * std::max(0, std::min(999, cfg.tensionPermille)) / 1000);
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
@@ -826,7 +827,7 @@ void Cells::passLimit(int j) {
 void Cells::passCells(int j) {
     const int nx = cfg.nx, nz = cfg.nz;
     const int64_t K = cfg.slotK, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
-    int64_t smax = 0;
+    int64_t smax = 0, cmax = 0;                     // max |v| + c; max c (its own CFL number: cflSpeed)
     bool moved = false;                              // anything in this row changed or crossed a face (sleep)
     for (int k = 0; k < nz; ++k)
         for (int i = 0; i < nx; ++i) {
@@ -852,11 +853,12 @@ void Cells::passCells(int j) {
             }
             if (fc > 0) {
                 int64_t d = !sup[c] ? 0 : fc >= cap - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
-                int64_t s = cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), vabs / 1000); // um/s
-                smax = std::max(smax, s);
+                const int64_t cw = (int64_t)ISqrt((uint64_t)(9810000ll * d)); // um/s
+                smax = std::max(smax, cw + vabs / 1000);
+                cmax = std::max(cmax, cw);
             }
         }
-    rowSpeed[j] = smax;
+    rowSpeed[j] = std::max(smax, cflSpeed(cmax, 0));
     rowAwake[j] = moved ? 1 : 0;
     if (!moved) rowIdleDtUs[j] = curDtUs;
 }

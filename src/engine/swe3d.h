@@ -265,8 +265,9 @@ private:
     std::vector<Port> ports;
     std::vector<External> exts;
     std::vector<int64_t> rowSpeed;           // per row: max of |v| + c and c * cflPermille / cflPressurePermille, um/s
+    int64_t pressQ16 = 0;                    // cflPermille / cflPressurePermille, 16.16 fixed point (constructor)
     int64_t cflSpeed(int64_t cUmS, int64_t vUmS) const {  // a cell's CFL speed from its pressure wave c and |v|
-        return std::max<int64_t>(cUmS + vUmS, cUmS * cfg.cflPermille / cfg.cflPressurePermille);
+        return std::max<int64_t>(cUmS + vUmS, (cUmS * pressQ16) >> 16);
     }
     // Sleep (exact): a row is awake when anything in it changed, crossed a face or felt a face force in the last
     // substep it was computed, or an edit, a source or an external touched it. A substep computes the awake rows and
