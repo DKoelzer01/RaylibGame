@@ -245,11 +245,16 @@ Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, cons
     : g(GridCfg(c2, terr_)), mask(terr_.nx, terr_.ny, tc), c3(c3_), terr(terr_) {
     c3.cellMm = c2.cellMm;
     const int64_t cap = (int64_t)c3.cellMm * 1000;
-    bed2.assign((size_t)terr.nx * terr.ny, 0);
+    const size_t n = (size_t)terr.nx * terr.ny;
+    bed2.assign(n, 0); lid2.assign(n, INT64_MAX); kb2.assign(n, 0); src2.assign(n, 0);
     for (int j = 0; j < terr.ny; ++j)
         for (int i = 0; i < terr.nx; ++i) {
-            bed2[(size_t)j * terr.nx + i] = terr.groundK(i, j) * cap;
-            g.setBedUm(i, j, (int32_t)std::min<int64_t>(bed2[(size_t)j * terr.nx + i], kBlockedBedUm));
+            const size_t q = (size_t)j * terr.nx + i;
+            const int kb = terr.groundK(i, j), kl = terr.lidK(i, j);
+            kb2[q] = kb;
+            bed2[q] = kb * cap;
+            lid2[q] = kl < terr.nz ? kl * cap : INT64_MAX;
+            g.setBedUm(i, j, (int32_t)std::min<int64_t>(bed2[q], kBlockedBedUm));
         }
 }
 
@@ -276,6 +281,7 @@ void Hybrid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
     for (Src& q : srcs)
         if (q.i == i && q.j == j) { q.rate = rateMm3s; found = true; }
     if (!found) srcs.push_back(Src{ i, j, rateMm3s });
+    if (i >= 0 && j >= 0 && i < terr.nx && j < terr.ny) src2[(size_t)j * terr.nx + i] = rateMm3s > 0; // one entry per column
     applySources();
     srcs.erase(std::remove_if(srcs.begin(), srcs.end(), [](const Src& q) { return q.rate == 0; }), srcs.end());
 }
@@ -285,7 +291,7 @@ void Hybrid::applySources() {
         const int b = boxAt(q.i, q.j);
         if (b >= 0) {
             g.setSourceMm3s(q.i, q.j, 0);
-            const int kb = terr.groundK(q.i, q.j);
+            const int kb = kb2[(size_t)q.j * terr.nx + q.i];   // in a box: on the grid
             if (kb < terr.nz) boxes[b].c->setSourceMm3s(q.i - boxes[b].r.x0, q.j - boxes[b].r.y0, kb, q.rate);
         } else {
             g.setSourceMm3s(q.i, q.j, q.rate);
@@ -302,10 +308,11 @@ int64_t Hybrid::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
 ColumnProbe Hybrid::probe(int i, int j) const {
     ColumnProbe p;
     const int64_t cap = (int64_t)c3.cellMm * 1000;
-    const int kb = terr.groundK(i, j), kl = terr.lidK(i, j);
-    p.bedUm = bed2[(size_t)j * g.nx() + i];
-    p.lidUm = kl < terr.nz ? kl * cap : INT64_MAX;
-    for (const Src& q : srcs) p.source |= q.i == i && q.j == j && q.rate > 0;
+    const size_t q = (size_t)j * g.nx() + i;
+    const int kb = kb2[q];
+    p.bedUm = bed2[q];
+    p.lidUm = lid2[q];
+    p.source = src2[q] != 0;
     const int b = boxAt(i, j);
     if (b < 0) {
         p.depthUm = g.depthUm(i, j);
@@ -446,8 +453,9 @@ int64_t Hybrid::shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const st
 
 void Hybrid::evaluate() {
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX(), TY = mask.tilesY();
-    std::vector<ColumnProbe> P((size_t)nx * ny);
-    for (int j = 0; j < ny; ++j)
+    std::vector<ColumnProbe>& P = probes;
+    P.resize((size_t)nx * ny);
+    for (int j = 0; j < ny; ++j)                       // every element is overwritten: last tick's values never leak
         for (int i = 0; i < nx; ++i) P[(size_t)j * nx + i] = probe(i, j);
     TierDecision d = mask.decide(tickN, P);
     // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
@@ -619,7 +627,8 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 const int64_t u = (int64_t)g.velXMmS(i, j) * 1000000, v = (int64_t)g.velYMmS(i, j) * 1000000;
                 int64_t rem = h;
                 int last = -1;
-                for (int k = terr.groundK(i, j); k < terr.nz && !terr.solid(i, j, k) && rem > 0; ++k) {
+                const int kb = kb2[(size_t)j * nx + i];
+                for (int k = kb; k < terr.nz && !terr.solid(i, j, k) && rem > 0; ++k) {
                     const int64_t put = std::min(rem, cap);
                     nc->exchangeTierUm(ci, cj, k, put);
                     rem -= put;
@@ -627,7 +636,7 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 }
                 if (rem > 0 && last >= 0) { nc->exchangeTierUm(ci, cj, last, rem); rem = 0; } // above a lid: overfill
                 if (last >= 0)
-                    for (int k = terr.groundK(i, j); k <= last; ++k) { nc->setVelE9(ci, cj, k, 0, u); nc->setVelE9(ci, cj, k, 1, v); }
+                    for (int k = kb; k <= last; ++k) { nc->setVelE9(ci, cj, k, 0, u); nc->setVelE9(ci, cj, k, 1, v); }
                 g.exchangeSeamUm(i, j, -(h - rem));
                 g.setBedUm(i, j, kBlockedBedUm);
                 g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
@@ -724,17 +733,23 @@ int64_t Hybrid::massErrorUm() const {
 
 int64_t Hybrid::seamErrorUm() const { return g.ledger().seam + ledgerSum().ports; }
 
-uint64_t Hybrid::stateHash() const {
+uint64_t Hybrid::stateHash() const { return hashOf(false); }
+uint64_t Hybrid::stateHashFull() const { return hashOf(true); }
+
+// (#4908) full: the grid's and the boxes' full walks in place of their remembered values (the same value)
+uint64_t Hybrid::hashOf(bool full) const {
     // one box (or none) mixes as pass l did: its hashes are unchanged
+    auto gh = [full](const Grid& q) { return full ? q.stateHashFull() : q.stateHash(); };
+    auto ch = [full](const Cells& q) { return full ? q.stateHashFull() : q.stateHash(); };
     auto rect = [](uint64_t x, const Rect& r) {
         x = Mix(x, (uint64_t)(uint32_t)r.x0 | (uint64_t)(uint32_t)r.y0 << 32);
         return Mix(x, (uint64_t)(uint32_t)r.x1 | (uint64_t)(uint32_t)r.y1 << 32);
     };
-    uint64_t x = Mix(0xcbf29ce484222325ull, g.stateHash());
-    x = Mix(x, boxes.empty() ? 0 : boxes[0].c->stateHash());
+    uint64_t x = Mix(0xcbf29ce484222325ull, gh(g));
+    x = Mix(x, boxes.empty() ? 0 : ch(*boxes[0].c));
     x = Mix(x, mask.hash());
     x = rect(x, boxes.empty() ? Rect{} : boxes[0].r);
-    for (size_t b = 1; b < boxes.size(); ++b) x = rect(Mix(x, boxes[b].c->stateHash()), boxes[b].r);
+    for (size_t b = 1; b < boxes.size(); ++b) x = rect(Mix(x, ch(*boxes[b].c)), boxes[b].r);
     return x;
 }
 
@@ -746,6 +761,7 @@ uint64_t Hybrid::stateHash() const {
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -1397,6 +1413,135 @@ TEST(SweHybrid, HashesOneFourEight) {
                 (unsigned long long)b, (unsigned long long)c);
     EXPECT_EQ(b, a);
     EXPECT_EQ(c, a);
+}
+
+// (#4908) Grid and Cells remember their stateHash while nothing changed. A lake at rest (every tile asleep), a drop that
+// builds a box (2D tiles and 3D rows awake and asleep), a source that runs and stops and a second drop: the hash must be
+// the full walk's at every check, every tick (1 thread) and every 40 ticks as lockstep asks (1, 4, 8 threads), and the
+// final hash the same in all four runs. The run has checks with the whole grid asleep (no walk) and awake ones after them.
+TEST(SweHybrid, StateHashMemoMatchesFullWalk) {
+    struct R { uint64_t hash = 0; int hits = 0, walks = 0, wakes = 0, bad = 0, awakeAtHit = 0; };
+    auto run = [](JobSystem* js, int every) {
+        auto h = Lake(3500000);
+        h->setJobs(js);
+        R r;
+        bool lastHit = false;
+        for (int k = 0; k < 720; ++k) {
+            if (k == 100) h->receiveDrop(24, 24, 25, 25, 800000);
+            if (k == 150) h->setSourceMm3s(10, 50, 40000000);
+            if (k == 300) h->setSourceMm3s(10, 50, 0);
+            if (k == 640) h->receiveDrop(50, 12, 51, 13, 600000);
+            h->tick();
+            if (k % every) continue;
+            const int64_t w = h->g.hashWords();
+            const uint64_t a = h->stateHash();
+            const bool hit = h->g.hashWords() == w;
+            if (hit) { ++r.hits; r.awakeAtHit += h->g.awakeTiles(); }
+            else { ++r.walks; r.wakes += lastHit ? 1 : 0; }
+            lastHit = hit;
+            if (a != h->stateHashFull() && r.bad++ < 5) ADD_FAILURE() << "memo differs from the walk at tick " << k;
+            if (h->hasBox() && h->cells()->stateHash() != h->cells()->stateHashFull() && r.bad++ < 5)
+                ADD_FAILURE() << "box memo differs at tick " << k;
+        }
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_GT(h->rebuilds(), 0) << "the drops built a box";
+        r.hash = h->stateHash();
+        return r;
+    };
+    JobSystem js4(4), js8(8);
+    const R e = run(nullptr, 1), a = run(nullptr, 40), b = run(&js4, 40), c = run(&js8, 40);
+    std::printf("[ swe hybrid ] hash memo: every tick %d checks without a walk, %d with (%d after a sleep); every 40 ticks "
+                "%d / %d; hash %016llx\n", e.hits, e.walks, e.wakes, a.hits, a.walks, (unsigned long long)e.hash);
+    for (const R* r : { &e, &a, &b, &c }) {
+        EXPECT_EQ(r->bad, 0);
+        EXPECT_EQ(r->awakeAtHit, 0) << "no walk only with every tile asleep";
+        EXPECT_EQ(r->hash, e.hash) << "the hash checks change nothing; 1, 4, 8 threads agree";
+    }
+    EXPECT_GT(e.hits, 0) << "the lake slept";
+    EXPECT_GT(e.wakes, 0) << "and woke";
+    EXPECT_GT(a.hits, 0);
+    EXPECT_GT(a.wakes, 0);
+}
+
+// (#4901) evaluate() reads each column's bed, lid and source flag from per-column caches filled at construction and by
+// setSourceMm3s, not from a walk of the terrain's layers and of the source list per column per tick. The probes must be
+// what the walk gives, and the run bit-identical: a lake on stepped beds with a roof (finite lids), a pillar (all rock),
+// a source that runs and is stopped, and a drop that promotes and demotes. Every tick every column's probe is checked
+// against the terrain walk and the source list; the hash is pinned to the value before the caches (1, 4 and 8 threads).
+TEST(SweHybrid, EvaluateCachesBitIdentical) {
+    auto run = [](JobSystem* js, bool check) {
+        Terrain3 t = LakeTerrain(64, 8);
+        for (int j = 40; j < 52; ++j)
+            for (int i = 40; i < 52; ++i) t.set(i, j, 6, true);  // a roof at 6 m over a 12 x 12 patch
+        Config c2;
+        c2.tileSize = 16;
+        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+        h->setJobs(js);
+        for (int j = 0; j < 64; ++j)
+            for (int i = 0; i < 64; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3500000 - h->bedUm(i, j)));
+        h->evaluate();
+        const int64_t cap = (int64_t)Config3{}.cellMm * 1000;
+        int bad = 0;
+        auto verify = [&](int si, int sj, bool srcOn) {
+            for (int j = 0; j < 64; ++j)
+                for (int i = 0; i < 64; ++i) {
+                    const ColumnProbe p = h->probe(i, j);
+                    const int kb = t.groundK(i, j), kl = t.lidK(i, j);
+                    const bool ok = p.bedUm == kb * cap && p.lidUm == (kl < t.nz ? kl * cap : INT64_MAX) &&
+                                    p.source == (srcOn && i == si && j == sj);
+                    if (!ok && bad++ < 5) ADD_FAILURE() << "probe (" << i << "," << j << ") differs from the terrain walk";
+                }
+        };
+        int64_t tot = h->totalUm();
+        for (int k = 0; k < 600; ++k) {
+            if (k == 4) h->receiveDrop(24, 24, 25, 25, 800000);
+            if (k == 10) h->setSourceMm3s(44, 44, 40000000);       // under the roof
+            if (k == 300) h->setSourceMm3s(44, 44, 0);
+            h->tick();
+            if (check && k % 7 == 0) verify(44, 44, k >= 10 && k < 300);
+        }
+        tot = h->totalUm() - tot;
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_GT(h->rebuilds(), 0) << "the drop built a box";
+        EXPECT_GT(tot, 0) << "the drop and the source added water";
+        return h->stateHash();
+    };
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(nullptr, true), b = run(&js4, false), c = run(&js8, false);
+    std::printf("[ swe hybrid ] evaluate caches: hash after 15 s: 1 thread %016llx, 4 %016llx, 8 %016llx\n",
+                (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
+    EXPECT_EQ(b, a) << "4 threads";
+    EXPECT_EQ(c, a) << "8 threads";
+    // pinned: the state before the caches (staging adc690696, Linux -O1), under #4908's per-block / per-row hash; the
+    // serial hash of the same state was 0x63a56a41bf8d30f5
+    EXPECT_EQ(a, 0xfbf148adeeacf2a9ull) << std::hex << "pinned: the hash before the caches; got 0x" << a;
+}
+
+// (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep: printed,
+// not gated (time it in a release build, RB_RELEASE=1; an -O1 build's ms say little).
+TEST(SweHybrid, EvaluateCostRestingLake) {
+    const int n = 320, nz = 32;
+    Terrain3 t(n, n, nz);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i)
+            for (int k = 0; k < ((i / 5) + (j / 7)) % 3; ++k) t.set(i, j, k, true);
+    Config c2;
+    c2.tileSize = 16;
+    auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3500000 - h->bedUm(i, j)));
+    h->evaluate();
+    for (int k = 0; k < 8; ++k) h->tick();
+    ASSERT_FALSE(h->hasBox());
+    const uint64_t before = h->g.stateHash();
+    const int reps = 40;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int k = 0; k < reps; ++k) h->evaluate();
+    const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / reps;
+    std::printf("[ swe hybrid ] evaluate on a resting lake, %d x %d columns, %d layers, %d awake tiles: %.1f us per call "
+                "(%.3f us per 1000 columns)\n", n, n, nz, h->g.awakeTiles(), us, us * 1000.0 / (n * n));
+    EXPECT_FALSE(h->hasBox());
+    EXPECT_EQ(h->g.stateHash(), before) << "evaluate on a resting lake changes no water";
 }
 
 } // namespace

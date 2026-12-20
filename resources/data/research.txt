@@ -69,7 +69,7 @@ node rocket_engine    | Rocket engine               | tier 7 | core            |
 node rocket_fuel      | Fuel tanks and rocket fuel  | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs titanium_alloy | unlocks recipe:fuel_tank recipe:rocket_fuel
 node flight_computer  | Flight computer             | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs advanced_circuits | unlocks recipe:guidance_computer
 node life_support     | Cockpit and life support    | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs flight_computer | unlocks recipe:cockpit
-node launch_pad       | Launch pad                  | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs rocket_engine
+node launch_pad       | Launch pad                  | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs rocket_engine | unlocks recipe:launch_pad
 node solid_boosters   | Solid rocket boosters       | tier 7 | branch combat   | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs tnt_charge rocket_engine
 node telescope_upgrade| Telescope upgrade           | tier 7 | branch exploration | units 40 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs survey_scanner
 node pad_automation   | Pad automation              | tier 7 | branch logistics | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs launch_pad drones

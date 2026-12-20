@@ -1,11 +1,11 @@
 ---
 id: water.switch-fluid-columns
-title: FLUID_COLUMNS: column-pair flow (default on) or the old face flow
+title: "FLUID_COLUMNS: column-pair flow (default on) or the old face flow"
 kind: switch
 area: water
 topics: [fluids, env, column-flow]
 sources: [src/engine/fluidkernel.h:FluidKernel::Params, src/engine/fluid.cpp:SubstepScale, src/engine/fluid.cpp:GpuInit, "#2291", "#680", "docs/notes/decisions.md Water: column-pair"]
-paths: [src/engine/fluidkernel.h, src/engine/fluid.cpp, resources/compute/fluid_step.comp]
+paths: [src/engine/fluidkernel.h, src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 fa7f157d water-session

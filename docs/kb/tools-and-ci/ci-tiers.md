@@ -27,7 +27,7 @@ status: draft
 **What a tier runs:** affected = the build, the GPU check if `gpu_changes.sh` matches the diff from the merge base,
 only the mapped scenarios, server and join tests only when mapped. Batch = every runner scenario except the names in
 `nightly_scenarios.txt`, the server and join tests, fluid parity. Full = the batch plus those slow scenarios and twins,
-pose twins, world generation metrics, perf budgets, the soak. (#3902: on a full run several of those slow steps are gated to the weekly Thursday cron or to their own input - the pose twins, the perf budgets, the drawing/scenario full tag list, worldgen's full tag list on a Thursday scheduled run; .github/workflows/selfhosted.yml:343-345, :581, :618, :734 - see `tools-and-ci.selfhosted-workflow`.)
+pose twins, world generation metrics, the soak. The perf budgets are in no tier: a dispatch with `perf=true` runs them at any tier (#3568). (#3902: on a full run several of those slow steps are gated to the weekly Thursday cron or to their own input - the pose twins, the drawing/scenario full tag list, worldgen's full tag list on a Thursday scheduled run; .github/workflows/selfhosted.yml:343-345, :581, :618, :734 - see `tools-and-ci.selfhosted-workflow`.)
 
 **The affected set.** The diff is taken against the merge base with `origin/staging` or `origin/ladder`, whichever
 gives fewer files (`ladder` is gone since #2381; the loop is a leftover, #2976). Then, per changed file:

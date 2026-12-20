@@ -30,9 +30,9 @@ held in the depth table (`src/engine/underground.cpp`, unit test `DepthTable.Ban
 **Carving.** `PlanetField::caveDistance(...)` returns the distance to the nearest cave wall; `densityNear` carves
 where it is under `2 * max(footprint, 1) + 2` and then adds rubble (`solid`). The shader twin is `caveGraphDistance`
 in `terrain.glsl`. The GPU never repeats the random choices: per block the CPU sends the segments
-(`blockCaveSegs`, 6 vec4 each, at most `kGpuCaveSegsMax` = 64).
+(`blockCaveSegs`, 6 vec4 each, at most `kGpuCaveSegsMax` = 256).
 
-**Trap: over 64 segments a block leaves the GPU path.** `blockCaveSegs` then fails and `RequestNode` builds the whole
+**Trap: over 256 segments a block leaves the GPU path.** `blockCaveSegs` then fails and `RequestNode` builds the whole
 chunk on the CPU, 10-30x slower per block with any segment (the -O3 `caves/block-cost` table on #2070,
 2026-11-28; the largest count seen then was 30 segments). A feature that adds segments, or a kind with a large
 reach (chambers are listed by blocks hundreds of metres away), raises the per-block cost and the share of blocks over

@@ -1719,3 +1719,22 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   #1637's "no terrain inside rooms" now applies to unworn buildings (wear < 0.35) only.
 - #3340 merges on the lane's review + CI; the user checks the buildings in a normal playtest. Its wear, loot and part-budget
   values stay GUESS for tuning.
+
+## Runner: perf budgets and GPU state tracking on demand; the iGPU runner (user, 2026-12-19, #3568, PR #4789)
+- The RTX 2080 SUPER leaves CI (it hosts local models); the `gpu` label moves to an Intel UHD 630 iGPU runner (Mesa, EGL
+  on a /dev/dri render node), which is also the "budget old laptop" perf reference. The GPU water path is gone; CPU only.
+- Perf budgets run only on a dispatch with `perf=true`, at any tier (no full-tier requirement); no schedule or push runs
+  them. GPU state sampling (`gpu_state`) is on demand too; a perf run turns it on. Budgets stay report-only.
+- Limits per GPU vendor; an Intel or unknown-vendor run is never judged against the NVIDIA limits.
+
+## Water: the GPU sim path is deleted; CPU water, client-only IPBF, legacy server sim until S0 (user, 2026-12-19/20, #4907, #4176, #4921; PR #4925 for the code)
+- **12-19: the GPU water SIM path is deleted completely** (the GPU fluid step, its shaders and parity tests). Water is
+  optimised for the CPU so a headless server can run it; IPBF becomes the default particle layer. Preserved: the CPU
+  flow-readout twin, the CPU-side flowing rule (`winTicks > 0`), the steady-brick lockstep rule, `gpucompute` / `glcaps`,
+  GPU water DRAWING and GPU terrain generation. The waterhf upload stays off on a server.
+- **12-20: IPBF stays CLIENT-ONLY.** Option 3 stands (the decisions are in the 12-17 entry above, PR #4687); the headless
+  server runs S0 only once S0 ships.
+- **12-20 (06:40Z): the server keeps the legacy sim until S0.** Until S0 (#4176) replaces the legacy model in the game, a
+  headless server keeps running today's legacy CPU water sim; it switches to S0 only when S0 ships. No GPU or render
+  path on the server.
+- The KB water cards that described the GPU twin are superseded by `water.cpu-only-fluid-sim` (#4921).
