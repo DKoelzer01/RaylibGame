@@ -5343,7 +5343,7 @@ TEST(FluidFilmDry, SleepingBricksWithNothingToDrySkipTheCellWalkWithIdenticalRes
                         if (b->fill[c] > 0 && !(b->flags[c] & kSolid) && (b->flags[c - B * B] & kSolid)) i = c;
                     EXPECT_GE(i, 0);
                     if (i < 0) continue;
-                    b->fill[i] = (uint8_t)edits[e].second; b->changed = true;
+                    b->fill[i] = (uint8_t)edits[e].second; b->changed = true; b->hashDirty = true;
                     cells.push_back(i);
                 }
             gFilmDryDue = true;
