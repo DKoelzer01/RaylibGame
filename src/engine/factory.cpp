@@ -5177,11 +5177,13 @@ TEST(Factory, TheItemNetPassMovesTheSameItemsAsTheFullScan) {
         for (int t = 0; t < ticks; ++t) { TickPlot(ps, 1, mk, active); hash[mode] = hash[mode] * 1000003u + StateHash(ps); }
         itemNetLegacy = false;
         made[mode] = mk;
-        for (const Machine& m : ps.machines) moved[mode] += m.type == PartType::Chest ? CountItems(m.in.data(), kChestSlots, tables.item("gravel")) + CountItems(m.in.data(), kChestSlots, tables.item("iron_dust")) : 0;
+        for (const Machine& m : ps.machines) if (m.type == PartType::Chest) for (int i = 0; i < kChestSlots; ++i) moved[mode] += m.in[i].count; // all the chests hold
     }
     plots.clear(); plotIndexDirty = true;
     EXPECT_GT(made[0], 0) << "the row works";
-    EXPECT_GT(moved[0], 0) << "the macerators' dust reached the chests over the conveyor";
+    int before = 0; // what FillItemNetRow put in the chests
+    for (int k = 3; k < n; k += 5) before += (20 + k) + 7;
+    EXPECT_GT(moved[0], before) << "the macerators' products reached the chests over the conveyor";
     EXPECT_EQ(made[0], made[1]);
     EXPECT_EQ(moved[0], moved[1]);
     EXPECT_EQ(hash[0], hash[1]) << "every machine, network credit and round-robin the same at every tick";
@@ -5195,7 +5197,7 @@ TEST(Factory, TheItemNetPassWorkGrowsLinearlyWithTheNetworkWhenNothingCanMove) {
         const int n = sizes[z];
         plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
         std::vector<OraclePart> parts;
-        for (int k = 0; k < n; ++k) parts.push_back({ k % 2 ? PartType::Generator : PartType::Macerator, 3 * k, 0 }); // no chest: nothing takes gravel
+        for (int k = 0; k < n; ++k) parts.push_back({ k % 2 ? PartType::Generator : PartType::Macerator, 3 * k, 0 }); // no chest
         ApplyLayout(OracleLayout(42, parts, Row(0, 3 * n + 2, 2), {}));
         PlotSim& ps = *FindPlot(9, 42);
         ASSERT_EQ(ps.itemNets.size(), 1u);
