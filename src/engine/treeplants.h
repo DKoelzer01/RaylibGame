@@ -1,0 +1,27 @@
+#ifndef TREEPLANTS_H
+#define TREEPLANTS_H
+
+// A planted tree is an overlay record (#3256, trees.h:10-15), keyed by its stable plant id
+// (trees.cpp:986) within a body.
+
+#include <functional>
+#include <utility>
+#include <vector>
+#include <cstdint>
+#include <unordered_map>
+struct PlantedTree { uint64_t id = 0; int variant = 0; double plantedAt = 0.0; }; // variant: trees.h; plantedAt: world s
+class TreePlantStore {
+public:
+    bool Add(uint64_t bodyId, const PlantedTree& p);            // false when that body already has p.id
+    bool Remove(uint64_t bodyId, uint64_t id);                  // false when absent
+    const PlantedTree* Find(uint64_t bodyId, uint64_t id) const;
+    std::vector<PlantedTree> OnBody(uint64_t bodyId) const;     // sorted by id
+    std::vector<std::pair<uint64_t, PlantedTree>> All() const;  // sorted by (bodyId, id)
+    size_t Count() const;
+    void Clear();
+    std::function<void(uint64_t bodyId, const PlantedTree& p, bool added)> changed; // set by Add and Remove; unset by default
+private:
+    std::unordered_map<uint64_t, std::unordered_map<uint64_t, PlantedTree>> bodies;
+};
+extern TreePlantStore gTreePlants; // defined in treeplants.cpp
+#endif

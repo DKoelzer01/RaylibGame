@@ -184,6 +184,7 @@ void SetProbeEnv(bool on) {
     if (on) setenv(name.c_str(), "1", 1);
     else unsetenv(name.c_str());
 #endif
+    PartsProbe_Refresh(); // (#4862) PartsProbe_On() caches the env
 }
 } // namespace
 

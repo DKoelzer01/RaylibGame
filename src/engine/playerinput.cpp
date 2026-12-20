@@ -22,6 +22,7 @@ constexpr int kDefault[(int)Act::Count] = {
     KEY_Q, KEY_F,
     kMouse + MOUSE_BUTTON_MIDDLE,
     0, // (#1218) the dodge key: unbound
+    KEY_Q, // (#3406) hold Q opens the shape picker in build mode
     KEY_Y,
     KEY_BACKSLASH, // (#1253) cast
     KEY_LEFT_BRACKET, KEY_RIGHT_BRACKET, // (#2596) previous / next spell
@@ -50,6 +51,7 @@ constexpr ActInfo kActs[(int)Act::Count] = {
     { "drop_item", "Inventory: drop from the slot (Ctrl: all)" }, { "swap_offhand", "Inventory: swap the slot with the off hand" },
     { "lock_on", "Lock on to a creature (toggle)" },
     { "dodge", "Dodge (also: double-tap a direction)" },
+    { "shape_picker", "Build: shape picker (hold)" },
     { "magic_sight", "Magic sight: tap to show or hide, hold to study" },
     { "cast", "Cast spell (second key)" },
     { "spell_prev", "Previous spell" }, { "spell_next", "Next spell" },
@@ -210,6 +212,18 @@ TEST(PlayerInputAbility, TheAbilityKeyIsTheLastActionOnTheApostrophe) {
     Act a = Act::Forward;
     EXPECT_TRUE(PlayerInput_ActFromId("ability", a));
     EXPECT_EQ(a, Act::Ability);
+}
+
+TEST(PlayerInputShapePicker, ThePickerKeyIsQAndTheIdRoundTrips) {
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::ShapePicker), KEY_Q);
+    EXPECT_STREQ(PlayerInput_ActId(Act::ShapePicker), "shape_picker");
+    EXPECT_STREQ(PlayerInput_ActLabel(Act::ShapePicker), "Build: shape picker (hold)");
+    Act a = Act::Forward;
+    EXPECT_TRUE(PlayerInput_ActFromId("shape_picker", a));
+    EXPECT_EQ(a, Act::ShapePicker);
+    // the pinned tail order is unchanged (menus.cpp:329)
+    EXPECT_EQ((int)Act::Ability, (int)Act::Count - 1);
+    EXPECT_EQ((int)Act::MagicSight, (int)Act::Count - 5);
 }
 
 TEST(HoldLatch, HeldDiggingIsNeverInterrupted) {

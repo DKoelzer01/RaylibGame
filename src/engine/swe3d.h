@@ -201,7 +201,15 @@ public:
     int64_t totalMomentum(int axis) const;
     const Ledger3& ledger() const { return led; }
     int64_t massErrorUm() const { return totalUm() - (led.edits + led.sourced - led.sunk + led.ports); }
-    uint64_t stateHash() const;       // fills, momenta and port velocities in index order
+    // (#4908) Hashed per row of cells j (its fills, then its momenta x, y, z, each layer by layer, then the velocities of
+    // the ports in that row in port order), the row hashes folded in row order. stateHash keeps each row's hash and
+    // recomputes only the rows something changed since the last call (a substep computed them, an edit, a port, a
+    // source), on the pool when there are many; with nothing changed it returns the last value. stateHashFull
+    // recomputes every row (the same value). Not for concurrent calls on one box.
+    uint64_t stateHash() const;
+    uint64_t stateHashFull() const;
+    int64_t hashWords() const { return hashWordsN; } // state words stateHash has read since set-up
+    int64_t hashRows() const { return hashRowsN; }   // rows stateHash has recomputed since set-up
     int64_t substeps() const { return nSub; }
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;
@@ -261,7 +269,18 @@ private:
     std::vector<uint8_t> rowAwake;
     std::vector<int64_t> rowIdleDtUs;
     std::vector<int> proc;                   // rows to compute this substep, ascending
-    void wakeRow(int j) { rowAwake[j] = 1; }
+    void wakeRow(int j) { rowAwake[j] = 1; dirtyRow(j); } // serial callers only (edits, port totals, sources)
+    // (#4908) the hash caches: rowHash is valid for every row not in dirtyRows, hashMemo (the fold) while hashOk.
+    // rowPorts: per row, its ports in port order. Serial callers only.
+    void dirtyRow(int j) { if (!rowDirty[j]) { rowDirty[j] = 1; dirtyRows.push_back(j); } hashOk = false; }
+    uint64_t hashRow(int j) const;
+    std::vector<std::vector<int>> rowPorts;
+    mutable std::vector<uint64_t> rowHash;
+    mutable std::vector<uint8_t> rowDirty;
+    mutable std::vector<int> dirtyRows;
+    mutable uint64_t hashMemo = 0;
+    mutable bool hashOk = false;
+    mutable int64_t hashWordsN = 0, hashRowsN = 0;
     struct Source { int64_t cell; int64_t rateMm3s; int64_t accMm3Us; };
     std::vector<Source> sources;
     Ledger3 led;

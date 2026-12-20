@@ -5,6 +5,7 @@
 #include "gpucompute.h"
 #include "glcaps.h"
 #include "utils/logger.h"
+#include "startphases.h"
 
 #include "external/glad.h"
 #include <rlgl.h>
@@ -16,6 +17,7 @@ static std::atomic<bool> gPackOnWorkers{ false };
 // #480: chunks by how many distinct materials they hold (1..16+), for sizing the palette.
 static std::atomic<long long> gPaletteUse[17];
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -195,9 +197,15 @@ namespace {
         BindAttributes();
     }
 
+    // (#2433) The "arena" start phase's detail: the sizes Init() reserves. Pure, so the unit test checks it.
+    std::string ArenaReserveDetail(int verts, int indices) {
+        return std::to_string(verts) + " vertices, " + std::to_string(indices) + " indices reserved";
+    }
+
     bool Init() {
         if (S.tried) return S.ok;
         S.tried = true;
+        const auto tArena0 = std::chrono::steady_clock::now(); // (#2433) times the arena reserve phase
         const char* env = getenv("RAYLIBGAME_ARENA");
         if (env && env[0] == '0') { LOG_INFO("Arena", "off (RAYLIBGAME_ARENA=0)\n"); return false; }
         if (rlGetVersion() != RL_OPENGL_43 || !glad_glMultiDrawElementsIndirect || !glad_glCopyBufferSubData || !Compute_Available()) {
@@ -236,6 +244,8 @@ namespace {
         S.ok = true;
         gPackOnWorkers = true;
         LOG_INFO("Arena", "terrain mesh arena: %d vertices, %d indices, GPU chunk culling\n", v0, i0);
+        StartPhases::Add("arena", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tArena0).count(),
+                         ArenaReserveDetail(v0, i0)); // (#2433) the start phase line covers the arena reserve
         return true;
     }
 
@@ -764,5 +774,11 @@ TEST(ArenaStagingFence, DeadFenceRetiresSpan) {
     EXPECT_TRUE(FenceRetired((GLsync)1, GL_ALREADY_SIGNALED));
     EXPECT_TRUE(FenceRetired((GLsync)1, GL_CONDITION_SATISFIED));
     EXPECT_FALSE(FenceRetired((GLsync)1, GL_TIMEOUT_EXPIRED));
+}
+
+// (#2433) The arena reserve phase's detail text.
+TEST(ArenaReserveDetail, NamesTheReservedSizes) {
+    EXPECT_EQ(ArenaReserveDetail(5000000, 15000000), "5000000 vertices, 15000000 indices reserved");
+    EXPECT_EQ(ArenaReserveDetail(0, 0), "0 vertices, 0 indices reserved");
 }
 #endif

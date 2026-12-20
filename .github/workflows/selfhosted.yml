@@ -143,7 +143,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: '${{ env.REF }}' # the plan job checks out the branch: it resolves REF to the sha (#4799)
           persist-credentials: false
           fetch-depth: 300 # the merge base with the integration branch or ladder
       - name: Plan
@@ -171,8 +171,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Paths and version
         run: bash tools/ci/selfhosted_env.sh
       - name: Build the server (tools/build_linux.sh --inside, with GNS) and game_tests
@@ -235,9 +238,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -458,9 +464,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -784,9 +793,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -935,8 +947,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ env.LATE != '1' }}
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
+      - name: Pinned checkout sha (#4799)
+        if: ${{ env.LATE != '1' }}
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         if: ${{ env.LATE != '1' }}
         env:

@@ -263,5 +263,8 @@ bool TreeClearingReaches(const TreeTileKey& key, const TreeTile& tile, float pla
 // and odds as the placement), for painting distant forests into the terrain.
 class PlanetField;
 float TreeCanopy(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field = nullptr); // field: by its biomes (Plan 5 B)
+// ...with the field's climateAt(dir, elevation) (temp, moist) and biomeJitterAt(dir) already in hand (the mesher, #4897):
+// the same answer, without reading those noises a second time. field must not be null.
+float TreeCanopy(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field, float temp, float moist, float jitter);
 
 #endif

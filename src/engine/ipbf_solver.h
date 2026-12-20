@@ -215,6 +215,8 @@ public:
     // (pass 3b) the bench swaps the whole config on a copied state (the carried weights pad lazily); the blend weights read
     void setConfig(const SolverConfig& c) { cfg_ = c; }
     const std::vector<float>& calmWeights() const { return calmW_; }
+    int64_t forkJoins() const { return forkJoins_; }   // (#4905) parallel passes run (joins), and the jobs they submitted
+    int64_t jobSubmits() const { return jobSubmits_; }
     int64_t skinBuilds() const { return skinBuilds_; } // (pass k) candidate-list builds (skin > 0)
     size_t workingSetBytes() const;     // (pass k) the solver's allocated state and scratch (vector capacities), bytes
     void add(Vec3 p, Vec3 v);           // counted in added()
@@ -253,6 +255,7 @@ private:
     void cellSleepStart(int n);
     void cellSleepEnd(int n);
     template <class F> void forParts(int n, F&& f);
+    void buildGrid(Grid& g, const std::vector<Vec3>& pos, float cell = kRadius); // (#4906) Grid::Build on the job system
     template <class F> void forRanges(int n, F&& f); // f(part, begin, end); the split depends on n and the thread count only
     int partCount(int n) const;
     Vec3 gradW(Vec3 d, float r2) const;
@@ -260,6 +263,7 @@ private:
     SolverConfig cfg_;
     JobSystem* jobs_ = nullptr;
     StepProf* prof_ = nullptr;
+    int64_t forkJoins_ = 0, jobSubmits_ = 0;
     Grid grid_;
     std::vector<Vec3> x_, v_, x0_, xn_, gs_, vn_, y_, xs_;
     std::vector<float> rho_, c_, cp_; // cp_: dC/dx (1 with the hard clamp where C > 0)
@@ -272,6 +276,7 @@ private:
     // (2.8a) the sleep cells (domain cells of kRadius: cx_ * cy_ * cz_), cleared through occ_ (the occupied ones)
     int cx_ = 0, cy_ = 0, cz_ = 0, lastAsleep_ = 0, lastDeep_ = 0;
     std::vector<int> pc_, cellN_, occ_;
+    std::vector<uint8_t> occTmp_; // per occupied cell: the stage verdict before it is applied to cellF_
     std::vector<uint8_t> cellF_;
     // (pass g) per-part neighbour lists (parts are fixed index ranges for a given n, so producer and consumer agree)
     struct NbG { int j; Vec3 g; };      // a neighbour and gradW(x_j - x_i)
