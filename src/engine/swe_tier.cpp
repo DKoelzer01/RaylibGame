@@ -746,6 +746,7 @@ uint64_t Hybrid::stateHash() const {
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -1448,6 +1449,33 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
                 (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
     EXPECT_EQ(b, a) << "4 threads";
     EXPECT_EQ(c, a) << "8 threads";
+}
+
+// (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep: printed,
+// not gated (time it in a release build, RB_RELEASE=1; an -O1 build's ms say little).
+TEST(SweHybrid, EvaluateCostRestingLake) {
+    const int n = 320, nz = 32;
+    Terrain3 t(n, n, nz);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i)
+            for (int k = 0; k < ((i / 5) + (j / 7)) % 3; ++k) t.set(i, j, k, true);
+    Config c2;
+    c2.tileSize = 16;
+    auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3500000 - h->bedUm(i, j)));
+    h->evaluate();
+    for (int k = 0; k < 8; ++k) h->tick();
+    ASSERT_FALSE(h->hasBox());
+    const uint64_t before = h->stateHash();
+    const int reps = 40;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int k = 0; k < reps; ++k) h->evaluate();
+    const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / reps;
+    std::printf("[ swe hybrid ] evaluate on a resting lake, %d x %d columns, %d layers, %d awake tiles: %.1f us per call "
+                "(%.3f us per 1000 columns)\n", n, n, nz, h->g.awakeTiles(), us, us * 1000.0 / (n * n));
+    EXPECT_FALSE(h->hasBox());
+    EXPECT_EQ(h->g.stateHash(), before) << "evaluate on a resting lake changes no water";
 }
 
 } // namespace
