@@ -1310,8 +1310,8 @@ struct SeamLakeResult {
     uint64_t hash = 0;
 };
 SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose, int64_t levelUm = 5200000,
-                        bool stepStats = false, bool twoD = false) {
-    Terrain3 t(40, 30, 8);
+                        bool stepStats = false, bool twoD = false, int nz = 8) {
+    Terrain3 t(40, 30, nz);
     Config c2; c2.tileSize = 4;
     TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
     auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
@@ -1455,8 +1455,8 @@ struct CornerLakeResult {
     int64_t mass = 0;
     uint64_t hash = 0;
 };
-CornerLakeResult CornerLake(int seconds, JobSystem* js, int64_t levelUm = 5200000, int64_t bumpUm = 50000) {
-    Terrain3 t(40, 30, 8);
+CornerLakeResult CornerLake(int seconds, JobSystem* js, int64_t levelUm = 5200000, int64_t bumpUm = 50000, int nz = 8) {
+    Terrain3 t(40, 30, nz);
     Config c2; c2.tileSize = 4;
     TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
     auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
@@ -1524,6 +1524,19 @@ TEST(SweHybrid, SeamCornerLakeStill) {
     const uint64_t h1 = CornerLake(20, nullptr).hash;
     EXPECT_EQ(CornerLake(20, &js4).hash, h1) << "4 threads";
     EXPECT_EQ(CornerLake(20, &js8).hash, h1) << "8 threads";
+}
+
+TEST(SweProbe, DeepSeamLake) {
+    for (int64_t lvl : { 6200000ll, 8200000ll, 10200000ll }) {
+        for (int mode = 0; mode < 2; ++mode) {
+            const SeamLakeResult r = SeamLake(50000, 60, nullptr, true, lvl, true, mode == 1, 12);
+            std::printf("[ probe ] seam lake %.1f m %s: worst box 1 s %.3f mm, 20 s %.3f mm, late vz %.4f, vzStep %.4f, held %d, mass %lld\n",
+                        lvl * 1e-6, mode ? "all-2D" : "box", r.worstBox * 1e3, r.worstAvg * 1e3, r.vz, r.vzStep, (int)r.held, (long long)r.mass);
+        }
+        const CornerLakeResult c = CornerLake(60, nullptr, lvl, 50000, 12);
+        std::printf("[ probe ] corner lake %.1f m: vLate %.4f keEarly %.4f keLate %.4f worstLate %.3f mm held %d mass %lld\n",
+                    lvl * 1e-6, c.vLate, c.keEarly, c.keLate, c.worstLate * 1e3, (int)c.held, (long long)c.mass);
+    }
 }
 
 TEST(SweHybrid, HashesOneFourEight) {
