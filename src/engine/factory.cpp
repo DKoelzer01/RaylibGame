@@ -782,8 +782,21 @@ void GrantTicks(long long n, long long cap) {
     creditCv.notify_all();
 }
 
-std::unordered_map<std::string, uint32_t> sentVersions; // main thread: layouts already sent
-std::unordered_map<std::string, uint64_t> sentFormed;    // (#1429 PR 4) main thread: the formed list each layout was sent with (a hash)
+// (#4864) main thread: the layout each (body, plot) was last sent with - its version, and (#1429 PR 4) a hash of its formed
+// list. One integer-keyed entry, one lookup per plot per frame: no key string is built (Factory::Sync ran this per plot, per frame).
+struct SentLedger {
+    struct Key { uint64_t body; uint32_t plot; bool operator==(const Key& o) const { return body == o.body && plot == o.plot; } };
+    struct KeyHash { size_t operator()(const Key& k) const { return (size_t)((k.body ^ ((uint64_t)k.plot * 0x9E3779B97F4A7C15ull)) * 0xFF51AFD7ED558CCDull >> 17); } };
+    struct Sent { uint32_t version; uint64_t formed; };
+    std::unordered_map<Key, Sent, KeyHash> map;
+    bool NeedsSend(uint64_t body, uint32_t plot, uint32_t version, uint64_t formed) {
+        auto it = map.find({ body, plot });
+        return it == map.end() || it->second.version != version || it->second.formed != formed;
+    }
+    void Record(uint64_t body, uint32_t plot, uint32_t version, uint64_t formed) { map[{ body, plot }] = { version, formed }; }
+    void clear() { map.clear(); }
+};
+SentLedger sentLedger;
 
 // (#1207) FindPlot through a hash of (body, plot) -> index, rebuilt when the plot list changes (a new plot, a reset, a
 // moved plot: plotIndexDirty); every hit is checked against the plot itself. Sim thread (and callers under simMutex).
@@ -3216,8 +3229,6 @@ void SimLoop() {
     }
 }
 
-std::string PlotKey(uint64_t body, uint32_t plot) { return std::to_string(body) + ":" + std::to_string(plot); }
-
 // FNV-1a over a plot's simulated state: every machine's slots, recipe, progress, energy, fuel, status, water and heat, the
 // item networks' credit and round-robin, and the shaft networks. The unit tests' determinism gates and (#1015) the
 // scenarios' state hashes (Factory::StateHash).
@@ -3263,8 +3274,7 @@ void Factory::Reset() {
     resetRequested = true;
     layoutQueue.clear();
     itemQueue.clear();
-    sentVersions.clear();
-    sentFormed.clear();
+    sentLedger.clear();
     RotationSources_Reset(); // (#1270)
 }
 
@@ -3279,16 +3289,13 @@ void Factory::Sync(Scene& world) {
         auto* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->plots) continue;
         for (auto& pl : body->plots->plots) {
-            const std::string key = PlotKey(body->id, pl->id);
-            auto sv = sentVersions.find(key);
             // (#1429 PR 4) forming or unforming a structure changes no part (no version): its list resends the layout too
             uint64_t formedHash = 1469598103934665603ULL;
             for (int f : pl->formed) formedHash = (formedHash ^ (uint64_t)(uint32_t)f) * 1099511628211ULL;
-            if (sv == sentVersions.end() || sv->second != pl->version || sentFormed[key] != formedHash) {
+            if (sentLedger.NeedsSend(body->id, pl->id, pl->version, formedHash)) {
                 const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
                 const double probeLayout0 = probeOn ? GetTime() : 0.0; // (#3564)
                 PROFILE_SCOPE("factory layout"); // (#3564) the LayoutMsg rebuild
-                sentFormed[key] = formedHash;
                 LayoutMsg L{ body->id, pl->id, pl->version, {}, {}, {}, {}, {} };
                 L.refundTo = pl->refundTo; pl->refundTo = 0; // (#854)
                 std::vector<std::pair<Int3, CellShape>> fp;
@@ -3375,7 +3382,7 @@ void Factory::Sync(Scene& world) {
                 L.belts = pl->belts; // (#1735 PR 3)
                 std::lock_guard<std::mutex> q(queueMutex);
                 layoutQueue.push_back(std::move(L));
-                sentVersions[key] = pl->version;
+                sentLedger.Record(body->id, pl->id, pl->version, formedHash);
                 if (probeOn) Profiler_Sample("probe:factory layout rebuild", (GetTime() - probeLayout0) * 1000.0); // (#3564)
             }
             if (nearCheck) {
@@ -4330,6 +4337,26 @@ TEST(Factory, SleepingMachinesAndNetworksChangeNothingButTheTime) {
     EXPECT_GT(sleeping.asleepMachines, 0) << "the starved macerators sleep";
     EXPECT_GT(sleeping.asleepNets, 0) << "their conveyor networks sleep";
     EXPECT_GT(sleeping.sandInLateChest, 0) << "the starved group woke when stone came and its sand reached its chest";
+}
+
+TEST(Factory, ASentLedgerResendsOnNewVersionAndFormedChange) {
+    SentLedger l;
+    const uint64_t big = 0xFEDCBA9876543210ull; // an id whose decimal string exceeds the SSO
+    EXPECT_TRUE(l.NeedsSend(big, 1, 5, 11));        // a plot not yet sent
+    l.Record(big, 1, 5, 11);
+    EXPECT_FALSE(l.NeedsSend(big, 1, 5, 11));       // unchanged: no resend
+    EXPECT_TRUE(l.NeedsSend(big, 1, 6, 11));        // version moved
+    EXPECT_TRUE(l.NeedsSend(big, 1, 5, 12));        // formed list moved
+    EXPECT_TRUE(l.NeedsSend(big, 2, 5, 11));        // another plot of the body
+    EXPECT_TRUE(l.NeedsSend(big + 1, 1, 5, 11));    // the same plot id on another body
+    l.Record(big, 2, 5, 11);
+    EXPECT_FALSE(l.NeedsSend(big, 1, 5, 11));       // adding a plot leaves the others alone
+    EXPECT_FALSE(l.NeedsSend(big, 2, 5, 11));
+    l.clear();                                       // clear() empties the ledger: every plot resends
+    EXPECT_TRUE(l.NeedsSend(big, 1, 5, 11));
+    EXPECT_TRUE(l.NeedsSend(big, 2, 5, 11));
+    for (uint32_t p = 1; p <= 100; ++p) l.Record(big, p, 1, 7);
+    for (uint32_t p = 1; p <= 100; ++p) EXPECT_FALSE(l.NeedsSend(big, p, 1, 7));
 }
 
 // (#4870) A part edit that leaves the factory as it was (a wall, a window: the plot's version moves) must not re-apply the layout:
