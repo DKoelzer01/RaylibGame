@@ -1,6 +1,6 @@
 ---
 id: water.levelling
-title: The levelling pass: how connected water finds one level (U-bends, flooded chambers)
+title: "The levelling pass: how connected water finds one level (U-bends, flooded chambers)"
 kind: subsystem
 area: water
 topics: [fluids, levelling, pressure]
@@ -33,7 +33,7 @@ pressure pass (`water.switch-fluid-pressure`) and the host's slower **levelling 
 **Rules it follows** (keep them in a change):
 - cells are keyed with `CellKey`, never `Key` (`water.gotcha-cell-key-overflow`);
 - a cell filled from empty gets its kind through `TakeKind`;
-- every changed cell is sent to the GPU with `GpuDelta` (`water.gotcha-gpu-mirror-lag`);
+- (the old GPU mirror deltas, `GpuDelta`, went with the GPU sim, #4907: a host change writes the cells directly);
 - a small nudge (at most 2 x `kSettleDiff`) does not wake a settled brick, or resting ponds would never sleep.
 
 Do not: use levelling to move water between kinds; lower a source-fed body; run it per tick (it walks every full cell).

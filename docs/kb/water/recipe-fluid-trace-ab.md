@@ -1,6 +1,6 @@
 ---
 id: water.recipe-fluid-trace-ab
-title: Lockstep trace A/B: proving two fluid code paths bit-identical
+title: "Lockstep trace A/B: proving two fluid code paths bit-identical"
 kind: recipe
 area: water
 topics: [fluids, lockstep, determinism, tests]
@@ -18,6 +18,6 @@ To show that a refactor or switch (e.g. #3651's persistent CPU slots against the
 3. Diff the two files: every line must be equal. The `--scenario-parity` harness in `src/space/scenario.cpp` shows the compare pattern.
 4. In one process (unit test): build the identical rig twice on the file-static `sites`, run `CpuTick(3)` N times per rig with the switch off then on, hash fill/flags/target/shut per brick per tick and compare the hash vectors (see water.recipe-fluid-cpu-tick-rig).
 
-If the traces part, localise with `RAYLIBGAME_FLUID_TRACE_BRICKS=1` and `RAYLIBGAME_FLUID_TRACE_CELLS=i,j,k` (see water.gotcha-host-rule-parity-break and water.switch-fluid-lockstep).
+If the traces part, localise with `RAYLIBGAME_FLUID_TRACE_BRICKS=1` and `RAYLIBGAME_FLUID_TRACE_CELLS=i,j,k` (see water.cpu-only-fluid-sim and water.switch-fluid-lockstep).
 
 **Not:** do not compare unlocked runs; without lockstep the step count per frame differs and the hashes part for timing reasons.
