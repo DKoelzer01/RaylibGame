@@ -19,4 +19,6 @@ Scenario-selection consequence: scenarios flagged needsGpuFluid (src/space/scena
 fluid/column-records and water/height-surface, GpuFluidFilterKeeps in scenario.cpp) have no GPU runner step, and the
 cpu job leaves them out via RAYLIBGAME_SCENARIO_GPU_FLUID=skip (#3537); their -cpu twins still run.
 
+The GPU fluid sim itself is deleted (#4907, PR #4925), so the flag is now a filter with nothing GPU behind it.
+
 Do not report these leftovers as bugs; do not re-add the step without a user decision.

@@ -17,8 +17,8 @@ Answers of the area owner. "Unknown" means nobody knows yet: do not write a spec
 - Frames default: off on staging until F8a merges (approved by the user; waits for the coordinator). Which systems
   still read render-origin floats with frames on: not listed anywhere; F8b (#2113) and the renderOrigin ratchet
   (static check 4) are the count.
-- CPU against GPU: meant to be bit-exact for every lockstep scenario; #968 is a tolerated bug
-  (`water.cpu-gpu-parity`).
+- CPU against GPU: moot since the GPU sim was deleted (12-19, #4907); the CPU kernel is the only one
+  (`water.cpu-only-fluid-sim`).
 - Lava crust: Obsidian is the ruling, Basalt the placeholder; oil becomes a bucket once Progression agrees
   (`water.decision-bucket-only`).
 - Every lake infinite: deliberate (`water.deadend-drainable-lakes`); the user has not confirmed it.
