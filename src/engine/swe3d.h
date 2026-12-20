@@ -202,6 +202,10 @@ public:
     const Ledger3& ledger() const { return led; }
     int64_t massErrorUm() const { return totalUm() - (led.edits + led.sourced - led.sunk + led.ports); }
     uint64_t stateHash() const;       // fills, momenta and port velocities in index order
+    // (#4908) as Grid: stateHash remembers its value while nothing changed (no edit, no port added, no substep that
+    // computed a row or ran a source); stateHashFull is the walk. Not for concurrent calls on one box.
+    uint64_t stateHashFull() const;
+    int64_t hashWords() const { return hashWordsN; } // words stateHash has walked since set-up
     int64_t substeps() const { return nSub; }
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;
@@ -261,7 +265,10 @@ private:
     std::vector<uint8_t> rowAwake;
     std::vector<int64_t> rowIdleDtUs;
     std::vector<int> proc;                   // rows to compute this substep, ascending
-    void wakeRow(int j) { rowAwake[j] = 1; }
+    void wakeRow(int j) { rowAwake[j] = 1; hashOk = false; } // serial callers only (edits, port totals, sources)
+    mutable uint64_t hashMemo = 0;           // (#4908) stateHash's last value, valid while hashOk
+    mutable bool hashOk = false;
+    mutable int64_t hashWordsN = 0;
     struct Source { int64_t cell; int64_t rateMm3s; int64_t accMm3Us; };
     std::vector<Source> sources;
     Ledger3 led;

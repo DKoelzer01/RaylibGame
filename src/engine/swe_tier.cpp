@@ -733,17 +733,23 @@ int64_t Hybrid::massErrorUm() const {
 
 int64_t Hybrid::seamErrorUm() const { return g.ledger().seam + ledgerSum().ports; }
 
-uint64_t Hybrid::stateHash() const {
+uint64_t Hybrid::stateHash() const { return hashOf(false); }
+uint64_t Hybrid::stateHashFull() const { return hashOf(true); }
+
+// (#4908) full: the grid's and the boxes' full walks in place of their remembered values (the same value)
+uint64_t Hybrid::hashOf(bool full) const {
     // one box (or none) mixes as pass l did: its hashes are unchanged
+    auto gh = [full](const Grid& q) { return full ? q.stateHashFull() : q.stateHash(); };
+    auto ch = [full](const Cells& q) { return full ? q.stateHashFull() : q.stateHash(); };
     auto rect = [](uint64_t x, const Rect& r) {
         x = Mix(x, (uint64_t)(uint32_t)r.x0 | (uint64_t)(uint32_t)r.y0 << 32);
         return Mix(x, (uint64_t)(uint32_t)r.x1 | (uint64_t)(uint32_t)r.y1 << 32);
     };
-    uint64_t x = Mix(0xcbf29ce484222325ull, g.stateHash());
-    x = Mix(x, boxes.empty() ? 0 : boxes[0].c->stateHash());
+    uint64_t x = Mix(0xcbf29ce484222325ull, gh(g));
+    x = Mix(x, boxes.empty() ? 0 : ch(*boxes[0].c));
     x = Mix(x, mask.hash());
     x = rect(x, boxes.empty() ? Rect{} : boxes[0].r);
-    for (size_t b = 1; b < boxes.size(); ++b) x = rect(Mix(x, boxes[b].c->stateHash()), boxes[b].r);
+    for (size_t b = 1; b < boxes.size(); ++b) x = rect(Mix(x, ch(*boxes[b].c)), boxes[b].r);
     return x;
 }
 
@@ -1407,6 +1413,54 @@ TEST(SweHybrid, HashesOneFourEight) {
                 (unsigned long long)b, (unsigned long long)c);
     EXPECT_EQ(b, a);
     EXPECT_EQ(c, a);
+}
+
+// (#4908) Grid and Cells remember their stateHash while nothing changed. A lake at rest (every tile asleep), a drop that
+// builds a box (2D tiles and 3D rows awake and asleep), a source that runs and stops and a second drop: the hash must be
+// the full walk's at every check, every tick (1 thread) and every 40 ticks as lockstep asks (1, 4, 8 threads), and the
+// final hash the same in all four runs. The run has checks with the whole grid asleep (no walk) and awake ones after them.
+TEST(SweHybrid, StateHashMemoMatchesFullWalk) {
+    struct R { uint64_t hash = 0; int hits = 0, walks = 0, wakes = 0, bad = 0, awakeAtHit = 0; };
+    auto run = [](JobSystem* js, int every) {
+        auto h = Lake(3500000);
+        h->setJobs(js);
+        R r;
+        bool lastHit = false;
+        for (int k = 0; k < 720; ++k) {
+            if (k == 100) h->receiveDrop(24, 24, 25, 25, 800000);
+            if (k == 150) h->setSourceMm3s(10, 50, 40000000);
+            if (k == 300) h->setSourceMm3s(10, 50, 0);
+            if (k == 640) h->receiveDrop(50, 12, 51, 13, 600000);
+            h->tick();
+            if (k % every) continue;
+            const int64_t w = h->g.hashWords();
+            const uint64_t a = h->stateHash();
+            const bool hit = h->g.hashWords() == w;
+            if (hit) { ++r.hits; r.awakeAtHit += h->g.awakeTiles(); }
+            else { ++r.walks; r.wakes += lastHit ? 1 : 0; }
+            lastHit = hit;
+            if (a != h->stateHashFull() && r.bad++ < 5) ADD_FAILURE() << "memo differs from the walk at tick " << k;
+            if (h->hasBox() && h->cells()->stateHash() != h->cells()->stateHashFull() && r.bad++ < 5)
+                ADD_FAILURE() << "box memo differs at tick " << k;
+        }
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_GT(h->rebuilds(), 0) << "the drops built a box";
+        r.hash = h->stateHash();
+        return r;
+    };
+    JobSystem js4(4), js8(8);
+    const R e = run(nullptr, 1), a = run(nullptr, 40), b = run(&js4, 40), c = run(&js8, 40);
+    std::printf("[ swe hybrid ] hash memo: every tick %d checks without a walk, %d with (%d after a sleep); every 40 ticks "
+                "%d / %d; hash %016llx\n", e.hits, e.walks, e.wakes, a.hits, a.walks, (unsigned long long)e.hash);
+    for (const R* r : { &e, &a, &b, &c }) {
+        EXPECT_EQ(r->bad, 0);
+        EXPECT_EQ(r->awakeAtHit, 0) << "no walk only with every tile asleep";
+        EXPECT_EQ(r->hash, e.hash) << "the hash checks change nothing; 1, 4, 8 threads agree";
+    }
+    EXPECT_GT(e.hits, 0) << "the lake slept";
+    EXPECT_GT(e.wakes, 0) << "and woke";
+    EXPECT_GT(a.hits, 0);
+    EXPECT_GT(a.wakes, 0);
 }
 
 // (#4901) evaluate() reads each column's bed, lid and source flag from per-column caches filled at construction and by
