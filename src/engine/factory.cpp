@@ -5193,6 +5193,14 @@ TEST(Factory, TheItemNetPassWorkGrowsLinearlyWithTheNetworkWhenNothingCanMove) {
     LoadRecipes();
     long long fast[2] = {}, legacy[2] = {};
     const int sizes[2] = { 30, 120 };
+    int stuck = -1; // an item neither a macerator nor a generator takes
+    for (const char* name : { "ruby", "emerald", "sapphire", "amethyst", "iron_plate", "bronze_ingot", "glass" }) {
+        Machine mac, gen;
+        mac.type = PartType::Macerator; gen.type = PartType::Generator;
+        const int id = tables.item(name);
+        if (id >= 0 && !AcceptsIn(mac, id) && !AcceptsIn(gen, id)) { stuck = id; break; }
+    }
+    ASSERT_GE(stuck, 0) << "an item nothing in the row takes";
     for (int z = 0; z < 2; ++z) {
         const int n = sizes[z];
         plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
