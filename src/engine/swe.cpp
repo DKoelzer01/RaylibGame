@@ -98,12 +98,35 @@ Grid::Grid(const Config& c) : cfg(c) {
     active.assign(tiles, 1);                       // the first substep looks at everything
     tileSpeed.assign(tiles, 0);
     tileLeft.assign(tiles, 0);
+    tileChg.assign(tiles, 0);
+    hbX = (cfg.nx + kHashBlock - 1) / kHashBlock;
+    hbY = (cfg.ny + kHashBlock - 1) / kHashBlock;
+    blockHash.assign((size_t)hbX * hbY, 0);
+    blockDirty.assign((size_t)hbX * hbY, 1);       // no block hashed yet
+    dirtyBlocks.resize((size_t)hbX * hbY);
+    for (int bl = 0; bl < hbX * hbY; ++bl) dirtyBlocks[bl] = bl;
     (void)Cbrts();                                 // build the table before any worker thread can race to it
 }
 
 void Grid::wake(int i, int j) {
     active[tileOf(i, j)] = 1;
-    hashOk = false;                                // every edit wakes what it touched (#4908: and drops the memo)
+    dirtyCol(i, j);                                // every edit wakes what it touched (#4908: and its hash block)
+}
+
+void Grid::dirtyCol(int i, int j) {
+    const int bl = (j / kHashBlock) * hbX + i / kHashBlock;
+    if (!blockDirty[bl]) { blockDirty[bl] = 1; dirtyBlocks.push_back(bl); }
+    hashOk = false;
+}
+
+// A tile's state (its columns' depths, its owned faces) lies in the blocks its columns overlap: an owned face's block is
+// its column's (the east / north edge faces: the last column's), as the tile's.
+void Grid::dirtyTile(int t) {
+    const int x0 = (t % tilesX) * cfg.tileSize, y0 = (t / tilesX) * cfg.tileSize;
+    const int x1 = std::min(cfg.nx, x0 + cfg.tileSize), y1 = std::min(cfg.ny, y0 + cfg.tileSize);
+    for (int by = y0 / kHashBlock; by <= (y1 - 1) / kHashBlock; ++by)
+        for (int bx = x0 / kHashBlock; bx <= (x1 - 1) / kHashBlock; ++bx)
+            dirtyCol(bx * kHashBlock, by * kHashBlock);
 }
 
 void Grid::setBedUm(int i, int j, int32_t bedUm) {
@@ -135,7 +158,7 @@ void Grid::clearFlow() {
     for (auto* v : { &ux, &uy, &qx, &qy, &unx, &uny, &qnx, &qny }) std::fill(v->begin(), v->end(), 0);
     std::fill(tx.begin(), tx.end(), 0); std::fill(ty.begin(), ty.end(), 0);
     std::fill(active.begin(), active.end(), 1);
-    hashOk = false;
+    for (int t = 0; t < tilesX * tilesY; ++t) dirtyTile(t);
 }
 
 void Grid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
@@ -208,6 +231,8 @@ void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t out
     push(momX, ux[(size_t)j * sx + i], ux[(size_t)j * sx + i + 1], open(i - 1, j, West), open(i + 1, j, East));
     push(momY, uy[(size_t)j * cfg.nx + i], uy[(size_t)(j + 1) * cfg.nx + i], open(i, j - 1, South), open(i, j + 1, North));
     wake(i, j);
+    dirtyCol(std::min(i + 1, cfg.nx - 1), j);     // (#4908) the east and north faces may be in other blocks
+    dirtyCol(i, std::min(j + 1, cfg.ny - 1));
 }
 
 // ---- Reads ----
@@ -236,24 +261,72 @@ int64_t Grid::totalUm() const {
     return s;
 }
 
-// (#4908) The hashed state changes only in the tiles a substep computes, in the sources' and the sponge's columns, and
-// through the edits (each wakes its tile, which drops the memo). A substep with none of these leaves it as it was.
+namespace {
+// FNV-1a style over 64-bit words with an xor-shift (the mix every S0 hash uses)
+inline void HashMix(uint64_t& x, uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; }
+constexpr uint64_t kHashSeed = 0xcbf29ce484222325ull;
+constexpr int kParallelHashBlocks = 8;  // fewer dirty blocks than this are hashed on the calling thread
+} // namespace
+
+// (#4908) One block: its columns' depths, then its x faces, then its y faces, each in row order. The block owns the faces
+// a tile would (the west / south faces of its columns, the edge faces on the grid's east / north side).
+uint64_t Grid::hashBlock(int bl) const {
+    const int nx = cfg.nx, ny = cfg.ny;
+    const int x0 = (bl % hbX) * kHashBlock, y0 = (bl / hbX) * kHashBlock;
+    const int x1 = std::min(nx, x0 + kHashBlock), y1 = std::min(ny, y0 + kHashBlock);
+    const int fx1 = x1 == nx ? x1 + 1 : x1, fy1 = y1 == ny ? y1 + 1 : y1;
+    uint64_t x = kHashSeed;
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < x1; ++i) HashMix(x, (uint64_t)(uint32_t)h[idx(i, j)]);
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < fx1; ++i) HashMix(x, (uint64_t)ux[(size_t)j * (nx + 1) + i]);
+    for (int j = y0; j < fy1; ++j)
+        for (int i = x0; i < x1; ++i) HashMix(x, (uint64_t)uy[(size_t)j * nx + i]);
+    return x;
+}
+
+uint64_t Grid::foldBlocks(const std::vector<uint64_t>& bh) const {
+    uint64_t x = kHashSeed;
+    for (uint64_t v : bh) HashMix(x, v);
+    for (const SpongeCol& c : sponge) { HashMix(x, (uint64_t)c.hRef); HashMix(x, (uint64_t)c.uxRef); HashMix(x, (uint64_t)c.uyRef); }
+    return x;
+}
+
+// (#4908) The hashed state changes only in the tiles a substep changed (see tileChg), in the sources' and the sponge's
+// columns and the sponge's means, and through the edits; each marks its blocks dirty (and drops the memo). Each dirty
+// block is hashed on its own, so the pool's split changes nothing; the fold is in block order on the calling thread.
 uint64_t Grid::stateHash() const {
     if (hashOk) return hashMemo;
-    hashMemo = stateHashFull();
+    const int n = (int)dirtyBlocks.size();
+    const int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+    if (threads > 1 && n >= kParallelHashBlocks) {
+        const int parts = std::min(threads, n);
+        ParallelParts(*jobs, parts, [&](int p) {
+            const int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
+            for (int k = a; k < e; ++k) blockHash[dirtyBlocks[k]] = hashBlock(dirtyBlocks[k]);
+        }, 0.0f, JobTag::Fluid);
+    } else {
+        for (int bl : dirtyBlocks) blockHash[bl] = hashBlock(bl);
+    }
+    for (int bl : dirtyBlocks) {
+        blockDirty[bl] = 0;
+        const int w = std::min(cfg.nx - (bl % hbX) * kHashBlock, kHashBlock);
+        const int r = std::min(cfg.ny - (bl / hbX) * kHashBlock, kHashBlock);
+        const bool east = (bl % hbX) == hbX - 1, north = (bl / hbX) == hbY - 1;
+        hashWordsN += (int64_t)w * r + (int64_t)(w + (east ? 1 : 0)) * r + (int64_t)w * (r + (north ? 1 : 0));
+    }
+    hashBlocksN += n;
+    hashWordsN += 3 * (int64_t)sponge.size();
+    dirtyBlocks.clear();
+    hashMemo = foldBlocks(blockHash);
     hashOk = true;
-    hashWordsN += (int64_t)(h.size() + ux.size() + uy.size() + 3 * sponge.size());
     return hashMemo;
 }
 
 uint64_t Grid::stateHashFull() const {
-    uint64_t x = 0xcbf29ce484222325ull; // FNV-1a over 64-bit words
-    auto mix = [&x](uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; };
-    for (int32_t d : h) mix((uint64_t)(uint32_t)d);
-    for (int64_t u : ux) mix((uint64_t)u);
-    for (int64_t u : uy) mix((uint64_t)u);
-    for (const SpongeCol& c : sponge) { mix((uint64_t)c.hRef); mix((uint64_t)c.uxRef); mix((uint64_t)c.uyRef); } // (m) none: as before
-    return x;
+    std::vector<uint64_t> bh((size_t)hbX * hbY);
+    for (int bl = 0; bl < hbX * hbY; ++bl) bh[bl] = hashBlock(bl);
+    return foldBlocks(bh);
 }
 
 int Grid::awakeTiles() const {
@@ -397,13 +470,15 @@ void Grid::substep(int64_t dtUs) {
 
     const int64_t tB = prof ? NowNs() : 0;
     buildProcessedList();
-    if (!proc.empty() || !sources.empty() || !sponge.empty()) hashOk = false; // (#4908) see stateHash
+    if (!sponge.empty()) hashOk = false;           // (#4908) its running means move every substep (see stateHash)
     if (prof) { prof->buildNs += NowNs() - tB; prof->tilesProc += (int64_t)proc.size(); ++prof->substeps; }
     forParts(0, [this](int t) { passVelocity(t); });
     forParts(1, [this](int t) { passMomentum(t); });
     forParts(2, [this](int t) { passOutflow(t); });
     forParts(3, [this](int t) { passTransfer(t); });
     forParts(4, [this](int t) { passColumns(t); });
+    for (int t : proc)                             // (#4908) the tiles whose state may have changed: their hash blocks
+        if (tileChg[t]) { tileChg[t] = 0; dirtyTile(t); }
     const int64_t tL = prof ? NowNs() : 0;
     for (int t : proc) { led.leftEdges += tileLeft[t]; tileLeft[t] = 0; }
     applySources();
@@ -425,6 +500,10 @@ void Grid::substep(int64_t dtUs) {
 // advection of the momentum pass reads it. Also resets the tile's activity.
 void Grid::passVelocity(int t) {
     SWE_TILE_BOUNDS(t);
+    // (#4908) A tile inactive before this substep and after it has the same state: inactive before means its owned
+    // faces were all zero (u and q) when it was last computed and nothing touched it since (edits, sources and the sponge
+    // set active, and mark their own blocks); inactive after means they are all zero again and no depth moved.
+    tileChg[t] = active[t];
     active[t] = 0;
     const int nx = cfg.nx, ny = cfg.ny, eps = cfg.wetEpsUm;
     auto upDepth = [&](size_t a, size_t c, int64_t u) -> int64_t { // the upwind side's depth over the face bed
@@ -646,6 +725,7 @@ void Grid::passColumns(int t) {
         }
     tileSpeed[t] = smax;
     if (changed) active[t] = 1;
+    if (active[t]) tileChg[t] = 1;                 // (#4908) see passVelocity
 }
 
 #undef SWE_TILE_BOUNDS
@@ -721,6 +801,7 @@ void Grid::applySponge() {
         if (changed) {
             const int t = tileOf(i, j);
             active[t] = 1;
+            dirtyCol(i, j);                        // (#4908)
             const int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
             tileSpeed[t] = std::max(tileSpeed[t], c + std::max(Abs64(ux[(size_t)j * sx + i]), Abs64(uy[(size_t)j * nx + i])) / 1000);
         }
@@ -749,6 +830,7 @@ void Grid::applySources() {
         int i = (int)(s.col % cfg.nx), j = (int)(s.col / cfg.nx);
         int t = tileOf(i, j);
         active[t] = 1;
+        dirtyCol(i, j);                            // (#4908)
         // keep the tile's CFL cache current (the source changed a depth after pass D)
         int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
         tileSpeed[t] = std::max(tileSpeed[t], c);
@@ -1170,7 +1252,8 @@ uint64_t ThreadScene(JobSystem* js, int tile, bool sleep, int* awake) {
 TEST(SweThreads, HashIndependentOfThreadsTilesAndSleep) {
     int awake = 0;
     uint64_t ref = ThreadScene(nullptr, 16, true, &awake);
-    JobSystem js(8);
+    JobSystem js(8), js4(4);
+    EXPECT_EQ(ThreadScene(&js4, 16, true, nullptr), ref) << "4 threads";
     EXPECT_EQ(ThreadScene(&js, 16, true, nullptr), ref) << "8 threads";
     EXPECT_EQ(ThreadScene(&js, 7, true, nullptr), ref) << "8 threads, 7x7 tiles";
     EXPECT_EQ(ThreadScene(nullptr, 1000, true, nullptr), ref) << "one tile";
@@ -1194,73 +1277,99 @@ TEST(SweSleep, LocalDisturbanceWakesOnlyNearbyTiles) {
     EXPECT_EQ(g.massErrorUm(), 0);
 }
 
-// (#4908) The work stateHash does per call, in words walked: the whole state on the first call, none on a lake at rest
-// (every tile asleep, however many substeps passed), the whole state again after an edit and while a tile is awake.
-// Every value is the full walk's.
+// (#4908) The work stateHash does per call, in hash blocks (16 x 16 columns) and words read: every block on the first
+// call, none on a lake at rest (every tile asleep, however many substeps passed), the edited column's block after an
+// edit, and while a wave spreads only the blocks of the tiles it changed (here the tiles are the blocks: at most the 3x3
+// round the edit, of 64). Every value is the full recompute's.
 TEST(SweSleep, StateHashWorkPerCall) {
     Grid g(Cfg(128, 128, 1000));
     g.fillToLevelUm(1000000);
     g.substep(10000);
     ASSERT_EQ(g.awakeTiles(), 0);
+    ASSERT_EQ(g.hashBlockCount(), 64);
     const int64_t full = 128 * 128 + 129 * 128 + 128 * 129;    // h, ux, uy
-    auto call = [&g](uint64_t* v) {
-        const int64_t w = g.hashWords();
+    int64_t words = 0;
+    auto call = [&g, &words](uint64_t* v) {
+        const int64_t w = g.hashWords(), b = g.hashBlocks();
         *v = g.stateHash();
         EXPECT_EQ(*v, g.stateHashFull());
-        return g.hashWords() - w;
+        words = g.hashWords() - w;
+        return g.hashBlocks() - b;
     };
     uint64_t rest = 0, v = 0;
-    EXPECT_EQ(call(&rest), full) << "the first call walks";
+    EXPECT_EQ(call(&rest), 64) << "the first call hashes every block";
+    EXPECT_EQ(words, full);
     for (int k = 0; k < 40; ++k) g.substep(10000);
     EXPECT_EQ(g.awakeTiles(), 0);
-    EXPECT_EQ(call(&v), 0) << "asleep for 40 substeps: no walk";
+    EXPECT_EQ(call(&v), 0) << "asleep for 40 substeps: nothing hashed";
     EXPECT_EQ(v, rest);
     EXPECT_EQ(call(&v), 0) << "nothing between two calls";
     g.setDepthUm(20, 20, 1010000);                              // +1 cm in one column
-    EXPECT_EQ(call(&v), full) << "an edit drops the memo";
+    EXPECT_EQ(call(&v), 1) << "an edit: its block";
+    EXPECT_EQ(words, 3 * 16 * 16);
     EXPECT_NE(v, rest);
+    int64_t most = 0;
     for (int k = 0; k < 20; ++k) {
         g.substep(10000);
-        EXPECT_EQ(call(&v), full) << "awake, substep " << k;
+        const int64_t n = call(&v);
+        EXPECT_GE(n, 1) << "awake, substep " << k;
+        EXPECT_LE(n, 9) << "awake, substep " << k;
+        most = std::max(most, n);
     }
+    std::printf("[ swe ] hash work: 64 blocks on the first call, 0 at rest, 1 after an edit, at most %lld per call while "
+                "%d tiles are awake\n", (long long)most, g.awakeTiles());
     EXPECT_GT(g.awakeTiles(), 0);
     EXPECT_EQ(g.massErrorUm(), 0);
 }
 
-// (#4908) Every way the hashed state changes drops the memo: substeps over awake tiles, a source, a sink, the sponge
-// (its running means move on a lake at rest), a face velocity, clearFlow and a seam exchange. Checked against the full
-// walk after every substep and every edit.
+// (#4908) Every way the hashed state changes marks its blocks: substeps over awake tiles, a source, a sink, the sponge
+// (its running means move on a lake at rest), a face velocity, clearFlow, a seam exchange and seam momentum (whose east
+// and north faces can be in the next block). Checked against the full recompute after every substep and every edit, with
+// sleep tiles smaller than a block, straddling blocks (7) and equal to them, on 1, 4 and 8 threads (12 blocks: the dirty
+// ones are hashed on the pool when there are 8 or more). The value is the same for all of them.
 TEST(SweSleep, StateHashMemoMatchesFullWalk) {
-    Config c = Cfg(64, 48, 1000);
-    c.tileSize = 8;
-    c.edge[East] = Edge::FreeOutflow;
-    c.spongeCols[East] = 6;
-    Grid g(c);
-    RandomBed(g, 7, 0, 300000);
-    g.fillToLevelUm(800000);
-    int bad = 0, hits = 0;
-    auto check = [&](int k) {
-        const int64_t w = g.hashWords();
-        const uint64_t a = g.stateHash();
-        if (g.hashWords() == w) ++hits;
-        if (a != g.stateHashFull() && bad++ < 5) ADD_FAILURE() << "memo differs from the walk at " << k;
+    auto run = [](int tile, JobSystem* js) {
+        Config c = Cfg(64, 48, 1000);
+        c.tileSize = tile;
+        c.edge[East] = Edge::FreeOutflow;
+        c.spongeCols[East] = 6;
+        Grid g(c);
+        g.setJobs(js);
+        RandomBed(g, 7, 0, 300000);
+        g.fillToLevelUm(800000);
+        int bad = 0, hits = 0, part = 0;
+        auto check = [&](int k) {
+            const int64_t w = g.hashWords(), b = g.hashBlocks();
+            const uint64_t a = g.stateHash();
+            if (g.hashWords() == w) ++hits;
+            if (g.hashBlocks() - b > 0 && g.hashBlocks() - b < g.hashBlockCount()) ++part;
+            if (a != g.stateHashFull() && bad++ < 5) ADD_FAILURE() << "tile " << tile << ": cache differs at " << k;
+        };
+        for (int k = 0; k < 400; ++k) {
+            if (k == 40) g.setSourceMm3s(10, 10, 300000000);
+            if (k == 80) g.setSourceMm3s(30, 20, -200000000);
+            if (k == 120) { g.setSourceMm3s(10, 10, 0); g.setSourceMm3s(30, 20, 0); }
+            if (k == 200) g.setFaceVelE9(0, 20, 30, 50000000);
+            if (k == 250) g.clearFlow();
+            if (k == 300) g.exchangeSeamUm(5, 5, 4000);
+            if (k == 310) g.addSeamMomentum(15, 31, 4000000000ll, -3000000000ll);   // its east face in block (1, 1), north face in (0, 2)
+            if (k == 320) g.setFaceVelE9(1, 40, 10, -30000000);
+            if (k == 200 || k == 250 || k == 300 || k == 310 || k == 320) check(k);
+            g.substep(10000);
+            check(k);
+            if (k % 3 == 0) check(k);                           // twice with nothing between: the memo's value
+        }
+        EXPECT_EQ(bad, 0);
+        EXPECT_GT(hits, 0);
+        EXPECT_GT(part, 0) << "some calls hashed only some blocks";
+        EXPECT_EQ(g.massErrorUm(), 0);
+        return g.stateHash();
     };
-    for (int k = 0; k < 400; ++k) {
-        if (k == 40) g.setSourceMm3s(10, 10, 300000000);
-        if (k == 80) g.setSourceMm3s(30, 20, -200000000);
-        if (k == 120) { g.setSourceMm3s(10, 10, 0); g.setSourceMm3s(30, 20, 0); }
-        if (k == 200) g.setFaceVelE9(0, 20, 30, 50000000);
-        if (k == 250) g.clearFlow();
-        if (k == 300) g.exchangeSeamUm(5, 5, 4000);
-        if (k == 320) g.setFaceVelE9(1, 40, 10, -30000000);
-        if (k == 200 || k == 250 || k == 300 || k == 320) check(k);
-        g.substep(10000);
-        check(k);
-        if (k % 3 == 0) check(k);                               // twice with nothing between: the memo's value
-    }
-    EXPECT_EQ(bad, 0);
-    EXPECT_GT(hits, 0);
-    EXPECT_EQ(g.massErrorUm(), 0);
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(8, nullptr);
+    EXPECT_EQ(run(7, &js4), a) << "7x7 tiles, 4 threads";
+    EXPECT_EQ(run(16, &js8), a) << "16x16 tiles, 8 threads";
+    EXPECT_EQ(run(5, nullptr), a) << "5x5 tiles";
 }
 
 } // namespace

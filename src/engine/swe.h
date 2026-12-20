@@ -183,12 +183,19 @@ public:
     int64_t massErrorUm() const {
         return totalUm() - (led.edits + led.sourced - led.sunk - led.leftEdges + led.seam + led.spongeIn - led.spongeOut);
     }
-    uint64_t stateHash() const;                     // h, qx, qy in index order: thread and tile independent
-    // (#4908) stateHash remembers its value: a call with nothing changed since the last one (no edit, no substep that
-    // computed a tile or ran a source or the sponge) returns it without the walk. stateHashFull is the walk itself;
-    // both give the same value. The memo makes stateHash a writer: not for concurrent calls on one grid.
+    // (#4908) h, ux, uy hashed per block of kHashBlock x kHashBlock columns (a block owns its columns' depths and their
+    // west and south faces, plus the grid's east / north edge faces where it touches them), the block hashes folded in
+    // block order, then the sponge's running means. The blocks do not depend on tileSize or the thread count, so neither
+    // does the value. stateHash keeps each block's hash and recomputes only the blocks something changed since the
+    // last call (a substep that changed a tile, an edit, a source, the sponge), on the pool when there are many; a call
+    // with nothing changed returns the last value. stateHashFull recomputes every block (the same value). The caches
+    // make stateHash a writer: not for concurrent calls on one grid.
+    static constexpr int kHashBlock = 16;
+    uint64_t stateHash() const;
     uint64_t stateHashFull() const;
-    int64_t hashWords() const { return hashWordsN; } // words stateHash has walked since set-up (tests: its work)
+    int64_t hashWords() const { return hashWordsN; }   // state words stateHash has read since set-up (tests: its work)
+    int64_t hashBlocks() const { return hashBlocksN; } // blocks stateHash has recomputed since set-up
+    int hashBlockCount() const { return hbX * hbY; }
     int tileCount() const { return tilesX * tilesY; }
     int awakeTiles() const;                         // active after the last substep
     int processedTiles() const { return (int)proc.size(); } // processed in the next substep
@@ -200,6 +207,10 @@ private:
     size_t idx(int i, int j) const { return (size_t)j * cfg.nx + i; }
     int tileOf(int i, int j) const { return (j / cfg.tileSize) * tilesX + i / cfg.tileSize; }
     void wake(int i, int j);
+    void dirtyCol(int i, int j);        // (#4908) the hash block of column (i, j) must be hashed again
+    void dirtyTile(int t);              // ... every block a sleep tile's columns overlap
+    uint64_t hashBlock(int bl) const;   // one block's hash from the state
+    uint64_t foldBlocks(const std::vector<uint64_t>& bh) const; // block hashes in block order, then the sponge
     void buildProcessedList();
     template <class F> void forParts(int pass, F&& perTile);
     void passVelocity(int t);
@@ -234,9 +245,17 @@ private:
     struct SpongeCol { int64_t col; int64_t rateE6; int64_t hRef, uxRef, uyRef; };
     std::vector<SpongeCol> sponge;
     bool spongeInit = false;
-    mutable uint64_t hashMemo = 0;      // (#4908) stateHash's last value, valid while hashOk
+    // (#4908) the hash caches. tileChg: per sleep tile, written by its own passes (the tile's state may have changed this
+    // substep: it was active before or is after); the substep turns it into dirty blocks. blockHash is valid for every
+    // block not in dirtyBlocks; hashMemo is the fold, valid while hashOk.
+    std::vector<uint8_t> tileChg;
+    int hbX = 0, hbY = 0;
+    mutable std::vector<uint64_t> blockHash;
+    mutable std::vector<uint8_t> blockDirty;
+    mutable std::vector<int> dirtyBlocks;
+    mutable uint64_t hashMemo = 0;
     mutable bool hashOk = false;
-    mutable int64_t hashWordsN = 0;
+    mutable int64_t hashWordsN = 0, hashBlocksN = 0;
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;
