@@ -1,5 +1,6 @@
 #include "bodies.h"
 #include "worldprofile.h"
+#include "inventory.h"
 #include "utils/logger.h"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <unordered_map>
 
 const char* BodyKindName(BodyKind kind) {
     switch (kind) {
@@ -55,6 +57,12 @@ namespace {
         if (strtof(buf, nullptr) != v) snprintf(buf, sizeof(buf), "%.9g", v);
         return buf;
     }
+}
+
+static std::unordered_map<std::string, std::vector<BodyOreWeight>> gOreProfiles; // #1279
+const std::vector<BodyOreWeight>* BodyOreProfile(const std::string& n) {
+    auto it = gOreProfiles.find(n);
+    return it == gOreProfiles.end() ? nullptr : &it->second;
 }
 
 bool ParseBodyDef(const std::string& line, BodyDef& out, std::string& error) {
@@ -113,6 +121,33 @@ bool ParseBodyDef(const std::string& line, BodyDef& out, std::string& error) {
         }
         else if (key == "thickness") ok = ParseFloat(val, d.thickness) && d.thickness >= 0.0f;
         else if (key == "maxspin") ok = ParseFloat(val, d.maxSpinDegPerSec) && d.maxSpinDegPerSec >= 0.0f;
+        else if (key == "ores") {
+            std::vector<BodyOreWeight> ores;
+            if (!val.empty() && val.back() == ',') ok = false; // trailing comma
+            std::stringstream oss(val);
+            std::string pair;
+            while (std::getline(oss, pair, ',')) {
+                const size_t colon = pair.find(':');
+                if (colon == std::string::npos || colon == 0) { ok = false; break; }
+                const std::string id = pair.substr(0, colon);
+                const std::string ws = pair.substr(colon + 1);
+                char* end = nullptr;
+                const long w = strtol(ws.c_str(), &end, 10);
+                if (!end || *end != '\0' || w < 1 || w > 100) { ok = false; break; }
+                ores.push_back({ id, (int)w });
+            }
+            if (ok && !ores.empty()) {
+                if (!itemDB.items().empty()) {
+                    for (const auto& o : ores)
+                        if (!itemDB.find(o.id)) { ok = false; break; }
+                }
+                int sum = 0;
+                for (const auto& o : ores) sum += o.weight;
+                if (sum != 100) ok = false;
+            }
+            if (ok && ores.empty()) ok = false;
+            if (ok) d.ores = ores;
+        }
         else { error = "unknown key '" + key + "'"; return false; }
         if (!ok) { error = "bad value for '" + key + "': '" + val + "'"; return false; }
     }
@@ -121,6 +156,7 @@ bool ParseBodyDef(const std::string& line, BodyDef& out, std::string& error) {
         return false;
     }
     out = d;
+    if (!d.ores.empty()) gOreProfiles[d.name] = d.ores; // #1279: reaches mining by name
     return true;
 }
 
@@ -135,6 +171,13 @@ std::string FormatBodyDef(const BodyDef& d) {
         if (!d.orbitParent.empty()) s += " orbit=" + d.orbitParent + "," + Num(d.orbitAltitude) + "," + Num(d.orbitPhaseDeg);
         else s += " position=" + Num(d.position.x) + "," + Num(d.position.y) + "," + Num(d.position.z);
         s += d.spinFromDay ? " day=" + Num(d.dayLength) : " spin=" + Num(d.spinDegPerSec);
+    }
+    if (!d.ores.empty()) {
+        s += " ores=";
+        for (size_t i = 0; i < d.ores.size(); ++i) {
+            if (i > 0) s += ",";
+            s += d.ores[i].id + ":" + std::to_string(d.ores[i].weight);
+        }
     }
     // round trip, #1857 M15
     if (d.hasLuminosity) s += " luminosity=" + Num(d.luminosity);
@@ -213,6 +256,7 @@ SystemDef LegacySystemDef(int count, int size, float systemRadius, float maxSpin
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 
 TEST(Bodies, StarKindParsesAndRoundTrips) {
     BodyDef d;
@@ -232,5 +276,50 @@ TEST(Bodies, LuminosityOnlyOnStars) {
     std::string err;
     EXPECT_FALSE(ParseBodyDef("planet terra radius=60000 luminosity=2", d, err));
     EXPECT_FALSE(ParseBodyDef("star sol radius=1000 luminosity=0", d, err));
+}
+
+TEST(Bodies, BeltProfileParsesAndRoundTrips) {
+    UnitTest::EnsureItemDB();
+    BodyDef d;
+    std::string err;
+    ASSERT_TRUE(ParseBodyDef(
+        "asteroid cinder radius=250 orbit=terra,3500000,0 gravity=auto ores=ice:40,nickel_iron_ore:30,platinum_ore:15,iridium_ore:15",
+        d, err)) << err;
+    EXPECT_EQ(d.ores.size(), 4u);
+    EXPECT_EQ(d.ores[0].id, "ice");
+    EXPECT_EQ(d.ores[0].weight, 40);
+
+    std::string formatted = FormatBodyDef(d);
+    EXPECT_NE(formatted.find("ores=ice:40,nickel_iron_ore:30,platinum_ore:15,iridium_ore:15"), std::string::npos);
+
+    BodyDef d2;
+    ASSERT_TRUE(ParseBodyDef(formatted, d2, err)) << err;
+    EXPECT_EQ(d2.ores.size(), 4u);
+    for (size_t i = 0; i < d.ores.size(); ++i) {
+        EXPECT_EQ(d2.ores[i].id, d.ores[i].id);
+        EXPECT_EQ(d2.ores[i].weight, d.ores[i].weight);
+    }
+
+    const auto* p = BodyOreProfile("cinder");
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->size(), d.ores.size());
+    for (size_t i = 0; i < d.ores.size(); ++i) {
+        EXPECT_EQ((*p)[i].id, d.ores[i].id);
+        EXPECT_EQ((*p)[i].weight, d.ores[i].weight);
+    }
+    EXPECT_EQ(BodyOreProfile("nope"), nullptr);
+
+    // Fail: sum != 100
+    EXPECT_FALSE(ParseBodyDef("asteroid x radius=100 ores=ice:50,nickel_iron_ore:40", d, err));
+    // Fail: unknown id
+    EXPECT_FALSE(ParseBodyDef("asteroid x radius=100 ores=bogus_ore:100", d, err));
+    // Fail: weight 0
+    EXPECT_FALSE(ParseBodyDef("asteroid x radius=100 ores=ice:0,iron:100", d, err));
+    // Fail: trailing comma
+    EXPECT_FALSE(ParseBodyDef("asteroid x radius=100 ores=ice:50,nickel_iron_ore:50,", d, err));
+
+    // No ores= key => ores empty
+    ASSERT_TRUE(ParseBodyDef("asteroid plain radius=100 position=0,0,0", d, err)) << err;
+    EXPECT_TRUE(d.ores.empty());
 }
 #endif
