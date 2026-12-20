@@ -615,6 +615,31 @@ TEST(IpbfSolver, ParticleCountConserved) {
     EXPECT_GT(e.s.added(), 3840 + 900);
 }
 
+// (#4906) the parallel leaver scan before the compaction: particles pushed through scene E's open east face (above
+// xMaxOpenAboveZ) leave on some steps, and the hash, the count and removed() are the same on 1 and 4 threads (steps
+// with nothing leaving skip the serial pass).
+TEST(IpbfSolver, CompactionLeaversOneFour) {
+    JobSystem js4(4);
+    auto run = [](JobSystem* js, uint64_t* h, int64_t* removed, int* cnt) {
+        SceneE e;
+        e.s.setJobs(js);
+        for (int t = 0; t < 300; ++t) {
+            if (t % 25 == 0) // 3 particles just inside the open face, moving out
+                for (int q = 0; q < 3; ++q) e.s.add(Vec3{ 7.9f, 3.f + q, 12.f }, Vec3{ 6.f, 0.f, 0.f });
+            e.step();
+            ASSERT_EQ(e.s.added() - e.s.removed(), (int64_t)e.s.count()) << "step " << t;
+        }
+        *h = e.s.hash(); *removed = e.s.removed(); *cnt = e.s.count();
+    };
+    uint64_t h1 = 0, h4 = 0; int64_t r1 = 0, r4 = 0; int c1 = 0, c4 = 0;
+    run(nullptr, &h1, &r1, &c1);
+    run(&js4, &h4, &r4, &c4);
+    EXPECT_GT(r1, 0) << "the pushed particles must leave";
+    EXPECT_EQ(h4, h1);
+    EXPECT_EQ(r4, r1);
+    EXPECT_EQ(c4, c1);
+}
+
 TEST(IpbfSolver, HashOneFourEight) {
     JobSystem js4(4), js8(8);
     auto run = [](JobSystem* js) {

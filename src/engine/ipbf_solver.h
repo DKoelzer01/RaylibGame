@@ -289,6 +289,7 @@ private:
     std::vector<float> cS_, cpS_, rhoS_, calmW_, calmE_;
     std::vector<Vec3> vS_, xBuild_;
     std::vector<uint8_t> partFlag_;
+    std::vector<int> leaveFirst_; // (#4906) per part: the first particle past the open east face, or n
     std::vector<std::vector<uint32_t>> nbs_; // (pass k, search 2) per-part neighbour slots
     std::vector<std::vector<float>> nbc_;    // (cost pass, search 3) per-part gradient coefficients, parallel to nbs_
     std::vector<float> sx_, sy_, sz_;        // (cost pass, laneSum) the sorted positions as SoA, padded by 8
