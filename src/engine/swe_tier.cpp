@@ -1527,15 +1527,13 @@ TEST(SweHybrid, SeamCornerLakeStill) {
 }
 
 TEST(SweProbe, DeepSeamLake) {
-    for (int64_t lvl : { 6200000ll, 8200000ll, 10200000ll }) {
-        for (int mode = 0; mode < 2; ++mode) {
-            const SeamLakeResult r = SeamLake(50000, 60, nullptr, true, lvl, true, mode == 1, 12);
-            std::printf("[ probe ] seam lake %.1f m %s: worst box 1 s %.3f mm, 20 s %.3f mm, late vz %.4f, vzStep %.4f, held %d, mass %lld\n",
-                        lvl * 1e-6, mode ? "all-2D" : "box", r.worstBox * 1e3, r.worstAvg * 1e3, r.vz, r.vzStep, (int)r.held, (long long)r.mass);
-        }
-        const CornerLakeResult c = CornerLake(60, nullptr, lvl, 50000, 12);
-        std::printf("[ probe ] corner lake %.1f m: vLate %.4f keEarly %.4f keLate %.4f worstLate %.3f mm held %d mass %lld\n",
-                    lvl * 1e-6, c.vLate, c.keEarly, c.keLate, c.worstLate * 1e3, (int)c.held, (long long)c.mass);
+    for (int64_t lvl : { 5200000ll, 10200000ll }) {
+        const SeamLakeResult r = SeamLake(5000, 120, nullptr, false, lvl, false, false, 12);
+        std::printf("[ probe ] seam lake %.1f m 5 mm: worst 20 s %.3f mm, late %.3f mm, late vz %.4f, held %d, mass %lld\n",
+                    lvl * 1e-6, r.worstAvg * 1e3, r.lateAvg * 1e3, r.vz, (int)r.held, (long long)r.mass);
+        const SeamLakeResult b = SeamLake(50000, 120, nullptr, false, lvl, false, false, 12);
+        std::printf("[ probe ] seam lake %.1f m 5 cm: worst 20 s %.3f mm, late %.3f mm, late vz %.4f, held %d, mass %lld\n",
+                    lvl * 1e-6, b.worstAvg * 1e3, b.lateAvg * 1e3, b.vz, (int)b.held, (long long)b.mass);
     }
 }
 

@@ -1642,18 +1642,15 @@ void DeepStress(const char* name, int nx, int ny, int nz, int64_t lvl, int64_t b
 }
 
 TEST(SweProbe, DeepStress) {
-    DeepStress("10.2 m 5cm", 20, 12, 12, 10200000, 50000, 0, false, 0, 120);
-    DeepStress("10.2 m 50cm", 20, 12, 12, 10200000, 500000, 0, false, 0, 120);
-    DeepStress("10.0 m boundary 5cm", 20, 12, 12, 10000000, 50000, 0, false, 0, 120);
-    DeepStress("10.2 m bed 0-2 m 5cm", 20, 12, 12, 10200000, 50000, 2, false, 0, 120);
-    DeepStress("10.2 m caves 5cm", 20, 12, 12, 10200000, 50000, 0, true, 0, 120);
-    DeepStress("14.2 m 5cm", 20, 12, 16, 14200000, 50000, 0, false, 0, 120);
-    DeepStress("10.2 m fixed 12.5ms", 20, 12, 12, 10200000, 50000, 0, false, 12500, 120);
-    DeepStress("10.2 m fixed 25ms", 20, 12, 12, 10200000, 50000, 0, false, 25000, 30);
-    DeepStress("6.2 m fixed 25ms", 20, 12, 8, 6200000, 50000, 0, false, 25000, 30);
-    DeepStress("10.2 m 40x30 50cm", 40, 30, 12, 10200000, 500000, 0, false, 0, 120);
-    JobSystem js4(4);
-    DeepStress("10.2 m 50cm 4thr (hash)", 20, 12, 12, 10200000, 500000, 0, false, 0, 120, &js4);
+    for (int64_t us : { 15000ll, 17500ll, 20000ll, 22500ll }) {
+        char n[64];
+        std::snprintf(n, sizeof n, "10.2 m 50cm fixed %lld us", (long long)us);
+        DeepStress(n, 20, 12, 12, 10200000, 500000, 0, false, us, 30);
+        std::snprintf(n, sizeof n, "6.2 m 50cm fixed %lld us", (long long)us);
+        DeepStress(n, 20, 12, 8, 6200000, 500000, 0, false, us, 30);
+        std::snprintf(n, sizeof n, "1.2 m 50cm fixed %lld us", (long long)us);
+        DeepStress(n, 20, 12, 4, 1200000, 500000, 0, false, us, 30);
+    }
 }
 
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every
