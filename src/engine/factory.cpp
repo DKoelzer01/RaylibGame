@@ -2507,6 +2507,7 @@ constexpr int kSolveRounds = 64;                            // (guess)
 constexpr int kMaxSegments = 32;                            // (guess) events per advance; time beyond them makes nothing
 constexpr long long kAdvanceEvery = 10 * kTicksPerSecond;   // (guess) an advance every 10 s per plot (staggered)
 
+long long gSumVisits = 0; // (#4872 test counter) bucket entries the summary solve touched
 struct SumNode { int mi, recipe; long long rate; int fuelItem = -1; }; // crafts per tick x kFix; a fuel machine's fuel
 struct SumGen { int mi; long long eu; long long scale = kFix; int fuelItem = -1; long long drawn = 0; }; // EU/tick x kFix it may give
 
@@ -5035,6 +5036,65 @@ TEST(Factory, TheSummaryNeverMakesMoreThanTheFullSimWithLongCrafts) {
             printf("oracle (300-tick crafts): %-18s %-14s full %5lld  summary %5lld\n", names[p], item.c_str(), a, bsum);
             EXPECT_LE(bsum, a) << names[p] << ", " << item << ": the summary may never make more than the full sim";
         }
+}
+
+// (#4872) AdvanceSummary on a plot of many separate stone -> macerator -> chest groups (each its own item net and power net;
+// every third group's chest runs dry and every fourth generator's coal runs out: events). The result is pinned from the
+// version that looked at every node for every net (made/used per item and the plot's StateHash); `visits` counts the
+// bucket entries the solve touches, which must grow with the groups, not with groups squared.
+namespace {
+struct SumGroupsRun { std::string stats; uint64_t hash = 0; long long visits = 0; };
+SumGroupsRun RunSummaryGroups(int groups, bool mixed, long long ticks) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<OraclePart> parts;
+    std::vector<Int3> conveyors, cables;
+    for (int g = 0; g < groups; ++g) {
+        const int z = g * 6;
+        parts.push_back({ PartType::Generator, 0, z }); parts.push_back({ PartType::Chest, 3, z });
+        parts.push_back({ PartType::Macerator, 6, z }); parts.push_back({ PartType::Chest, 9, z });
+        for (const Int3& c : Row(3, 10, z + 2)) conveyors.push_back(c);
+        for (const Int3& c : Row(0, 7, z - 1)) cables.push_back(c);
+    }
+    ApplyLayout(OracleLayout(41, parts, conveyors, cables));
+    PlotSim& ps = *FindPlot(9, 41);
+    const auto* stone = RecipeFor(PartType::Macerator, "stone");
+    int ri = -1; for (int i = 0; i < (int)tables.recipes.size(); ++i) if (stone && &tables.recipes[i] == stone) ri = i;
+    EXPECT_GE(ri, 0);
+    int b = 0;
+    for (int g = 0; g < groups; ++g) {
+        auto M = [&](int k) -> Machine& { return ps.machines[ps.byPart.at(g * 4 + k)]; };
+        InsertInto(M(0), tables.item("coal"), mixed && g % 4 == 1 ? 1 : 64, true, b);
+        InsertInto(M(1), tables.item("stone"), mixed && g % 3 == 0 ? 20 : 640, false, b);
+        M(0).euCap = (long long)std::max(1, Def(PartType::Generator).euOut) * kCapTicks;
+        M(2).capPerWindow[ri] = 12;
+    }
+    gSumVisits = 0;
+    AdvanceSummary(ps, 0, ticks);
+    SumGroupsRun r;
+    r.visits = gSumVisits;
+    for (const auto& [item, s] : ps.stats.items) r.stats += tables.name(item) + ":" + std::to_string(s.made.total + s.made.acc) + "/" + std::to_string(s.used.total + s.used.acc) + " ";
+    r.hash = StateHash(ps);
+    plots.clear(); plotIndexDirty = true;
+    return r;
+}
+} // namespace
+
+TEST(Factory, TheSummarySolveGivesTheSameResultsWithManyNets) {
+    const SumGroupsRun r = RunSummaryGroups(12, true, 5 * 60 * kTicksPerSecond);
+    printf("pin: stats [%s] hash %llu\n", r.stats.c_str(), (unsigned long long)r.hash);
+    EXPECT_EQ(r.stats, std::string("PIN")) << "per-item made/used";
+    EXPECT_EQ(r.hash, 0ull) << "the plot's StateHash";
+}
+
+TEST(Factory, TheSummarySolveWorkGrowsLinearlyWithTheNets) {
+    const long long a = RunSummaryGroups(20, false, 5 * 60 * kTicksPerSecond).visits;
+    const long long b = RunSummaryGroups(40, false, 5 * 60 * kTicksPerSecond).visits;
+    const long long c = RunSummaryGroups(80, false, 5 * 60 * kTicksPerSecond).visits;
+    printf("summary solve visits: 20 groups %lld, 40 groups %lld, 80 groups %lld\n", a, b, c);
+    EXPECT_GT(a, 0);
+    EXPECT_LE(b * 10, a * 21) << "doubling the nets about doubles the work";
+    EXPECT_LE(c * 10, b * 21);
 }
 
 // (#1763) The oracle with a formed structure: it enters the summary after measuring and still never makes more than the full sim.
