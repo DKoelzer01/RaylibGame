@@ -1072,6 +1072,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                               pf->sampleBlock(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.grid, chk.data());
                               float mx = -1e9f; for (float v : chk) mx = std::max(mx, v);
                               if (mx >= ISO_LEVEL) ++vBad;
+                              if ((vN.load() % 600) == 1) { printf("bench: VERIFY4900 so far: %d seen, %d bad, max density %.4f\n", vN.load(), vBad.load(), mx); fflush(stdout); }
                               float cur = vMax.load(); while (mx > cur && !vMax.compare_exchange_weak(cur, mx)) {}
                           } }
                         TraceMark(id, key, &NodeTrace::meshed);
