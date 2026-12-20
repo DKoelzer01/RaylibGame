@@ -1462,7 +1462,7 @@ TEST(IpbfSleep, BoundaryVerdictCached) {
     EXPECT_LE(e1, cells + 2 * 8 * 8 * 3) << "at most one evaluation per in-domain cell";
     EXPECT_LE(e4, e1 + 0) << "the same bound on 4 threads";
     EXPECT_GT(l1, 8 * e1) << "most lookups hit the cache";
-    EXPECT_LE(e1 - em1, e1 / 4) << "after the first 100 steps few new cells are evaluated, lookups keep coming";
+    EXPECT_LT(100 * (e1 - em1), l1 - lm1) << "in the second 100 steps under 1% of the lookups evaluate";
     EXPECT_GT(l1 - lm1, 0);
 }
 
