@@ -7111,7 +7111,7 @@ TEST(Factory, AClientsBeltReplicaMatchesThePlotEveryStep) {
     EXPECT_GT(wakes, 0) << "the macerator woke its belt";
     EXPECT_GT(takes, kFeedMax) << "it took items more than once";
 
-    LayoutMsg again = L; again.version = 2;
+    LayoutMsg again = L; again.version = 2; again.cables.push_back({ 50, 0, 50 }); // (#4870) a layout that differs: an identical one is not re-applied
     ApplyLayout(again);
     ps = FindPlot(9, 7);
     TickPlot(*ps, 1, made, active);
