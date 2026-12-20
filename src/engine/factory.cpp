@@ -461,6 +461,10 @@ struct Net {
     bool asleep = false; // (#1214) its last pass moved nothing and none of its machines changed since
     long long supply = 0, demand = 0; int ticks = 1; // the last step's EU made and wanted, over its ticks (cable tooltips, #570)
     long long carried = 0;                           // (#1620 C2b) of that demand, what the cables could carry ("carries X of Y")
+    // (#4866) The last power flow solve: its inputs (dt, then each source's and sink's node and amount) and its results. The
+    // solve is a pure function of them and the plot's graph (a rebuild of the nets drops this), so an identical tick reuses it.
+    std::vector<int64_t> flowKey, flowReach, flowSrc;
+    int flowSolves = 0;                              // full solves run (a test counter; not state)
 };
 
 // (#1199) Production statistics: a count kept in Factorio's windows, rolled once a second of factory time: the last minute by
@@ -1938,8 +1942,15 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 else if (def.power == Power::Motor && VoltsOf(m) >= net.voltage && ps.rot.NetHasLoad(m.part)) { sinks.push_back({ node, (long long)Rotation::kMotorEuPerTick * dt }); sinkMachine.push_back(mi); }
                 else if (m.type == PartType::RuinCache && m.status == MachineStatus::Working) { sinks.push_back({ node, std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy) }); sinkMachine.push_back(mi); } // (#2072) a cache's lock on the cables
             }
-            std::vector<int64_t> srcFlow;
-            std::vector<int64_t> reach = Conduit_MaxFlow(ps.powerGraph, sources, sinks, dt, &srcFlow);
+            std::vector<int64_t> flowKey{ dt };
+            for (const ConduitFlowNode& n : sources) { flowKey.push_back(n.node); flowKey.push_back(n.amount); }
+            flowKey.push_back(-1);
+            for (const ConduitFlowNode& n : sinks) { flowKey.push_back(n.node); flowKey.push_back(n.amount); }
+            std::vector<int64_t> srcFlow, reach;
+            if (net.flowKey == flowKey) { reach = net.flowReach; srcFlow = net.flowSrc; } // (#4866) nothing changed: same answer
+            else {
+            ++net.flowSolves;
+            reach = Conduit_MaxFlow(ps.powerGraph, sources, sinks, dt, &srcFlow);
             long long want = 0, got = 0;
             for (size_t i = 0; i < sinks.size(); ++i) { want += sinks[i].amount; got += reach[i]; }
             if (got < want) {
@@ -1961,6 +1972,8 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 }
                 reach = bestReach;
                 srcFlow = bestFlow;
+            }
+            net.flowKey = std::move(flowKey); net.flowReach = reach; net.flowSrc = srcFlow;
             }
             capped = 0;
             for (size_t i = 0; i < sinks.size(); ++i) { ps.machines[sinkMachine[i]].reach = reach[i]; capped += reach[i]; }
@@ -4887,6 +4900,52 @@ TEST(Factory, AnOverloadedPowerNetSlowsItsMachinesNearThePlayerAndDoesNotStallTh
     EXPECT_GE(made * 100, full * 5 / 8 * 85) << "about 5/8 of the full rate (at least 85% of it): made " << made << " of " << full;
     EXPECT_LE(made, full * 32 / 48) << "and no more than the share allows";
     plots.clear(); plotIndexDirty = true;
+}
+
+// (#4866) A power net reuses its last max-flow solve while its inputs are identical. Compare a run that keeps the reuse against
+// one that drops it every tick: the same EU made and used and the same machine states, with far fewer solves. The generator runs
+// dry part way (its source amount changes: a wake) and the second run uses another cable layout (a rebuilt net).
+namespace {
+struct PowerCacheRun { long long used = 0, made = 0; int solves = 0; std::vector<int> received; };
+PowerCacheRun RunPowerCache(uint32_t plotId, const std::vector<Int3>& cables, int ticks, bool dropCache) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<OraclePart> parts = { { PartType::Generator, 1, 0 }, { PartType::Generator, 4, 0 } };
+    for (int k = 0; k < 8; ++k) parts.push_back({ PartType::Macerator, 7 + 3 * k, 0 });
+    ApplyLayout(OracleLayout(plotId, parts, {}, cables));
+    PlotSim& ps = *FindPlot(9, plotId);
+    int b = 0;
+    InsertInto(ps.machines[ps.byPart.at(0)], tables.item("coal"), 2, true, b);
+    InsertInto(ps.machines[ps.byPart.at(1)], tables.item("coal"), 64, true, b);
+    for (int k = 2; k < 10; ++k) InsertInto(ps.machines[ps.byPart.at(k)], tables.item("iron_ore"), 64, false, b);
+    long long made = 0; int active = 0;
+    PowerCacheRun r;
+    for (int t = 0; t < ticks; ++t) {
+        if (dropCache) for (Net& n : ps.powerNets) n.flowKey.clear();
+        TickPlot(ps, 1, made, active);
+        for (const Machine& m : ps.machines) r.received.push_back(m.received);
+    }
+    for (const auto& kv : ps.stats.euUsed) r.used += kv.second.total + kv.second.acc;
+    for (const auto& kv : ps.stats.euMade) r.made += kv.second.total + kv.second.acc;
+    for (const Net& n : ps.powerNets) r.solves += n.flowSolves;
+    plots.clear(); plotIndexDirty = true;
+    return r;
+}
+}
+TEST(Factory, APowerNetReusesItsFlowSolveWhileNothingChangesAndMatchesAFullSolve) {
+    const int ticks = 3000;
+    for (int layout = 0; layout < 2; ++layout) {
+        const std::vector<Int3> cables = layout == 0 ? Row(0, 27, -1) : Row(0, 12, -1);
+        const PowerCacheRun cached = RunPowerCache(9, cables, ticks, false);
+        const PowerCacheRun full = RunPowerCache(9, cables, ticks, true);
+        EXPECT_EQ(cached.used, full.used) << "layout " << layout;
+        EXPECT_EQ(cached.made, full.made) << "layout " << layout;
+        EXPECT_EQ(cached.received, full.received) << "layout " << layout << ": every machine got the same EU every tick";
+        EXPECT_GT(full.made, 0);
+        EXPECT_GE(full.solves, ticks) << "dropping the key solves every tick";
+        EXPECT_LT(cached.solves * 4, full.solves) << "an unchanged net solves a few times, not every tick: " << cached.solves << " of " << full.solves;
+        EXPECT_GE(cached.solves, 2) << "the generator running dry changed the inputs: a wake";
+    }
 }
 
 // (#1620 C2b) Cables carry what their copper allows (32 EU/t a path). Two LV generators (64 EU/t) and eight macerators wanting

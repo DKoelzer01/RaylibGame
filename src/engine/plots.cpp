@@ -95,6 +95,7 @@ constexpr const char* kPartSaveNames[] = {
     "SlopeLow", // (#3244 R4)
     "Brace", // (#3244 P4)
     "Board", // (#3244)
+    "LaunchPad", // (#4326) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -216,6 +217,7 @@ const char* PartName(PartType t) {
         case PartType::Bed: return "bed";
         case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
         case PartType::ValleyRoof: return "valley roof"; // (#3727)
+        case PartType::LaunchPad: return "launch pad"; // (#4326)
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -350,6 +352,7 @@ const char* PartCostItem(PartType t) {
         case PartType::Shrine: return "shrine"; // (#2402) placed from the hand
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::Piston: return "piston"; // (#3839)
+        case PartType::LaunchPad: return "launch_pad"; // (#4326) placed from the hand
         case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
         case PartType::ClaimBanner: return "claim_banner"; case PartType::ClaimBanner2: return "bronze_claim_banner"; // (#343)
         case PartType::ClaimBanner3: return "steel_claim_banner"; case PartType::ClaimBanner4: return "titanium_claim_banner";
@@ -509,6 +512,7 @@ static Color PartColor(PartType t) {
         case PartType::Shrine: return { 176, 170, 200, 255 }; // (#2402) pale stone with a violet cast
         case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
         case PartType::Piston: return { 150, 152, 160, 255 }; // (#3839) steel grey
+        case PartType::LaunchPad: return { 120, 122, 130, 255 }; // (#4326) GUESS dark steel
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -606,7 +610,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
-        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: return PatMetal; // (#1275, #3839)
+        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
@@ -727,6 +731,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             break;
         case PartType::Snare: // a low trap frame: the Slab shape (#176)
         case PartType::Lever:  // (#1641 slice 2c) a low iron box on the floor, a cell wide: easy to aim at
+        case PartType::LaunchPad: // (#4326) a flat pad: one cell, the Slab shape
         case PartType::Slab: {  // the lower half of the cell
             CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 0.5f;
             out.push_back({ { 0, 0, 0 }, s });
@@ -3002,8 +3007,9 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 }
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
-    EXPECT_EQ((int)PartType::Board, (int)PartType::Count - 1);
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 14);
+    EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
+    EXPECT_EQ((int)PartType::LaunchPad, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 15);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
@@ -3221,8 +3227,24 @@ TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_TRUE(rec) << "no recipe piston";
 }
 
+TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
+    EXPECT_EQ((int)PartType::LaunchPad, (int)PartType::Count - 1); // (#4326)
+    EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
+    EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
+    EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
+    UnitTest::EnsureItemDB();
+    EXPECT_NE(itemDB.find("launch_pad"), nullptr) << "no item launch_pad";
+    bool rec = false;
+    for (const Recipe& r : itemDB.recipes()) rec |= (r.output == "launch_pad");
+    EXPECT_TRUE(rec) << "no recipe launch_pad";
+    std::vector<std::pair<Int3, CellShape>> cells;
+    PartCells(PartType::LaunchPad, cells); // static in this file
+    ASSERT_EQ(cells.size(), 1u);
+}
+
 TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Seat + 1); // (#3727)
+    EXPECT_EQ((int)PartType::LaunchPad, (int)PartType::Count - 1); // (#4326)
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
