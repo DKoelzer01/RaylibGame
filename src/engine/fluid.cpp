@@ -5092,11 +5092,18 @@ uint64_t BrickHash(const Brick& b) {
     for (const FluidKernel::Vec4& f : b.faces) { unsigned w[4]; memcpy(w, &f, sizeof w); for (unsigned x : w) h = F(h, x); }
     return h;
 }
+// -1: not read yet (the flag is read on the first StateHash call: a scenario sets its environment in main(), after static init).
+int gHashVerify = -1;
+bool HashVerifyOn() {
+    if (gHashVerify < 0) {
 #ifdef RAYLIBGAME_UNIT_TESTS
-bool gHashVerify = true;
+        gHashVerify = 1;
 #else
-bool gHashVerify = EnvFlag("RAYLIBGAME_FLUID_HASHCHECK");
+        gHashVerify = EnvFlag("RAYLIBGAME_FLUID_HASHCHECK") ? 1 : 0;
 #endif
+    }
+    return gHashVerify != 0;
+}
 long long gHashLastBricks = 0, gHashTotalBricks = 0, gHashMismatches = 0;
 }
 
@@ -5105,6 +5112,7 @@ static uint64_t StateHashImpl(bool cached) {
     std::lock_guard<std::mutex> lock(simMx); // between ticks, as Save
     struct SiteKeys { Site* sp; std::vector<int64_t> keys; };
     std::vector<SiteKeys> all;
+    const bool verify = HashVerifyOn();
     std::vector<Brick*> todo, check; // bricks to hash now; clean bricks to re-walk for the check
     for (const auto& sp : sites) {
         all.push_back({ sp.get(), {} });
@@ -5113,7 +5121,7 @@ static uint64_t StateHashImpl(bool cached) {
             keys.push_back(kv.first);
             Brick* b = kv.second.get();
             if (!cached || b->hashDirty) todo.push_back(b);
-            else if (gHashVerify) check.push_back(b);
+            else if (verify) check.push_back(b);
         }
         std::sort(keys.begin(), keys.end());
     }
@@ -5125,6 +5133,9 @@ static uint64_t StateHashImpl(bool cached) {
         for (size_t i = 0; i < check.size(); ++i) if (bad[i]) {
             ++gHashMismatches;
             fprintf(stderr, "Fluid::StateHash: stale cached hash for brick (%d,%d,%d): a write to a hashed field did not set hashDirty\n", check[i]->bi, check[i]->bj, check[i]->bk);
+#ifdef RAYLIBGAME_UNIT_TESTS
+            fflush(stderr); abort(); // a stale cache must fail any test that meets it, not just bump a counter
+#endif
             check[i]->hashCache = BrickHash(*check[i]);
         }
     }
@@ -5146,7 +5157,7 @@ static uint64_t StateHashImpl(bool cached) {
 uint64_t Fluid::StateHash() { return StateHashImpl(true); }
 uint64_t Fluid::StateHashFull() { return StateHashImpl(false); }
 Fluid::HashStats Fluid::GetHashStats() { return { gHashLastBricks, gHashTotalBricks, gHashMismatches }; }
-void Fluid::SetHashVerify(bool on) { gHashVerify = on; }
+void Fluid::SetHashVerify(bool on) { gHashVerify = on ? 1 : 0; }
 
 // (#333, lockstep step 2): the CPU water state of one body as an immutable copy the caller holds, under simMx between
 // ticks (as Save): every field the step reads back, so Restore can put the sim into this state. No save-format change.
@@ -6938,9 +6949,10 @@ TEST(FluidStateHash, CachedEqualsFullWalkOverADamRunAndSleepingBricksAreNotRehas
     CpuSlotTableClear(); sites.pop_back();
 }
 
-// (#4883): the value does not depend on how many workers hash the dirty bricks: the fold is in key order (a machine with fewer
-// hardware threads than 8 runs the same code with fewer parts).
-TEST(FluidStateHash, TheCachedValueIsTheSameForOneFourAndEightWorkers) {
+// (#4883): the cached value equals the full walk across the requested worker settings (RAYLIBGAME_CPU_THREADS 1, 4, 8). The
+// worker count is capped at hardware_concurrency(), so a small machine runs fewer than 8 real threads; this proves the fold is
+// sequential in key order and independent of the part count, not that 8 threads ran.
+TEST(FluidStateHash, TheCachedValueEqualsTheFullWalkAcrossRequestedWorkerSettings) {
     gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0; CpuSlotTableClear();
     std::unique_ptr<Site> scene = BenchSceneDam(6);
     Site* sp = scene.get();
