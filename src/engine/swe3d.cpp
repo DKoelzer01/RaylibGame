@@ -771,27 +771,27 @@ void Cells::passLimit(int j) {
     auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
         const int64_t fb = f[b], fc = f[c];
-        const bool full = fb >= cap - ten[b] && fc >= cap - ten[c];
-        const int64_t w = std::min(fb, fc);
-        auto laplacian = [&](int shift) {
+        if (fb >= cap - ten[b] && fc >= cap - ten[c]) {
+            const int64_t w = std::min(fb, fc);
             for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << shift);
-        };
-        if (!sideways) { if (full) laplacian(kFullMixShift); return; }
-        if (fb < 1 || fc < 1) return;
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+            return;
+        }
+        if (!sideways || fb < 1 || fc < 1) return;
         const bool ha = wetSup(a, 1), hd = wetSup(d, 1);
+        const int64_t w = std::min(fb, fc);
         // A slab against rock or the box edge (a window, a door, a passage's end) keeps the Laplacian: with the
         // biharmonic there, scene G's seiche pumped its east windows to a 14 mm standing step (5.3 mm with this).
-        if ((!ha && (a == SIZE_MAX || sol[a])) || (!hd && (d == SIZE_MAX || sol[d]))) { laplacian(kFullMixShift); return; }
-        auto biharmonic = [&](int shift) {
-            for (int q = 0; q < 3; ++q) {
-                const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
-                const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
-                m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w, 1 << shift);
-            }
-        };
-        if (full) { laplacian(kFullMixShift + 1); biharmonic(kSlabMixShift + 1); return; }
-        biharmonic(kSlabMixShift);
+        if ((!ha && (a == SIZE_MAX || sol[a])) || (!hd && (d == SIZE_MAX || sol[d]))) {
+            for (int q = 0; q < 3; ++q)
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+            return;
+        }
+        for (int q = 0; q < 3; ++q) {
+            const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
+            const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
+            m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w, 1 << kSlabMixShift);
+        }
     };
     int64_t m[3];
     for (int k = 0; k < nz; ++k) {
