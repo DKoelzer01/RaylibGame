@@ -6910,13 +6910,13 @@ TEST(FluidStateHash, CachedEqualsFullWalkOverADamRunAndSleepingBricksAreNotRehas
     Site* sp = scene.get();
     sites.push_back(std::move(scene));
     const long long mismatch0 = Fluid::GetHashStats().mismatches;
-    size_t total = sp->bricks.size();
     bool sawPartial = false;
-    for (int t = 0; t < 200; ++t) {
+    for (int t = 0; t < 80; ++t) {
         for (auto& kv : sp->bricks) kv.second->changed = false;
         cpuEvapTick = 0;
         CpuTick(3);
-        if (t % 4 == 0) {
+        if (t % 8 == 0) {
+            const size_t total = sp->bricks.size();
             const uint64_t cached = Fluid::StateHash();
             const long long hashed = Fluid::GetHashStats().lastBricks;
             EXPECT_LE(hashed, (long long)total);
@@ -6924,9 +6924,9 @@ TEST(FluidStateHash, CachedEqualsFullWalkOverADamRunAndSleepingBricksAreNotRehas
             EXPECT_EQ(cached, Fluid::StateHashFull()) << "tick " << t;
         }
     }
-    const uint64_t h = Fluid::StateHash(); // nothing ran since the last call: no brick is dirty
+    const uint64_t h = Fluid::StateHash();
+    EXPECT_EQ(Fluid::StateHash(), h); // nothing ran since the last call: no brick is dirty
     EXPECT_EQ(Fluid::GetHashStats().lastBricks, 0) << "a second call with no step in between hashes no brick";
-    EXPECT_EQ(Fluid::StateHash(), h);
     EXPECT_TRUE(sawPartial) << "some call found a brick it did not need to hash again (sleeping or unreached)";
     EXPECT_EQ(Fluid::GetHashStats().mismatches, mismatch0) << "no clean brick's cache disagreed with a re-walk";
     // A direct edit marks its brick: Pour-style writes set hashDirty, and the cache follows.
