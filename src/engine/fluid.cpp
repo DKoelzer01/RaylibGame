@@ -15,6 +15,7 @@
 #include "fluidkernel.h"
 #include "simclock.h"
 #include "glcaps.h"
+#include "headless.h"
 #include "gputimer.h"
 #include "plantedfault.h"
 #include "utils/cputhreads.h"
@@ -816,6 +817,7 @@ long long filmFlips = 0;              // bricks whose films switched shown/hidde
 std::atomic<long long> diagTicks{ 0 }, diagFlowReads{ 0 }; // (#1407) for Stats: ticks, flux reads
 constexpr long long kSlotKeepTicks = 80; // 2 s of ticks: a brick away from awake water keeps its slot this long (#675)
 void Touch(Brick* b) { b->hashDirty = true; if (b->settled) ++wakeTouch; b->active = true; b->idle = 0; b->changed = true; b->settled = false; b->steady = false; b->flatSince = -1; }
+static int gPublishHeadless = -1; // tests (#4907): -1 the process's Headless(), else 0 / 1
 void CpuTick(int n); // CPU mode: the GPU's step on the CPU (#654), below
 static void CpuTickPersistent(int n); // persistent-slot CPU tick (#3651), below
 // The pressure pass (#1168, CPU-only opt-in for now). Read on first use, not at static init: a scenario's s.env is set in main().
@@ -1717,6 +1719,7 @@ void RunJob() {
     static int dryPasses = 0; // (#1944) the job's; GPU and CPU count the same passes
     const bool filmThin = filmDry && ++dryPasses % kFilmThinEvery == 0; // and every 20 s thins their films a unit
     static const bool fluidDiag = EnvFlag("RAYLIBGAME_FLUID_DIAG"); // (#3895) what holds leftover water; off by default
+    const bool headless = gPublishHeadless >= 0 ? gPublishHeadless != 0 : Headless(); // (#4907) tests force it; a server draws nothing
     auto publishBrick = [&](PubOut& out) {
             Brick& b = *out.b;
             // (#454) Films dry in sleeping bricks too: a film under the spread limit never moves, and the kernels' evaporation
@@ -1830,6 +1833,8 @@ void RunJob() {
             // over ~0.15 s instead of appearing whole (#366: water read as packets jumping a metre at a time). Solid cells follow
             // at once. A brick keeps publishing while it eases. Only the mesher reads the eased copy (WaterField::Brick::drawn);
             // queries, buckets and pumps read the simulated fill, so the ease never creates or loses water.
+            // (#4907) A headless server keeps the easing (it decides `moving` and when a brick publishes, so the published copies and
+            // the hash match a drawing run's) but skips the drawn cells, the octant diff and the redraw boxes below.
             if (b.changed || b.easing) {
                 bool still = false;
                 if (!b.dispSet) { b.disp = b.fill; b.dispSet = true; }
@@ -1868,7 +1873,7 @@ void RunJob() {
             if (flowRedraw) { b.drawnFlow = b.colFlow; b.flowStep = stepCount; }
             out.pb = std::make_shared<WaterField::Brick>();
             WaterField::Brick* pb = out.pb.get();
-            pb->fill = b.fill; pb->drawn = b.disp; pb->flags = b.flags; pb->shut = b.shut; pb->kinds = present; pb->moving = movingNow; // queries read the simulated water, the mesher the eased
+            pb->fill = b.fill; if (!headless) pb->drawn = b.disp; pb->flags = b.flags; pb->shut = b.shut; pb->kinds = present; pb->moving = movingNow; // queries read the simulated water, the mesher the eased
             // The drawn current (#677, #695): per column the solver's flow at its surface, cm/s along the site's east and
             // north - the top water cell's face flows over the column's wetted depth (a column's top cell carries the
             // column's flow). From the CPU kernel's column pairs (takeColFlow), else from its faces here.
@@ -1899,7 +1904,7 @@ void RunJob() {
             int c0[8][3], c1[8][3], mag[8] = {}; // mag: the largest change in each (coarse chunks wait for a bigger one, world.cpp)
             for (int o = 0; o < 8; ++o) { c0[o][0] = c0[o][1] = c0[o][2] = B; c1[o][0] = c1[o][1] = c1[o][2] = -1; }
             const int filmMin = WaterField::FilmMinFill();
-            for (int i = 0; i < B3; ++i) {
+            for (int i = 0; i < B3 && !headless; ++i) {
                 // A cell crossing the film rule (wet <-> dry, ~0.5 cm, #3420) redraws even when it moved under 6 units: a film cell
                 // draining to 0 or gaining 1-5 units left a hole or a patch until a neighbour's change rebuilt the chunk.
                 const bool v = !b.drawnSet || abs((int)b.disp[i] - (int)b.drawn[i]) >= 6 || ((b.disp[i] >= filmMin) != (b.drawn[i] >= filmMin)) || ((b.flags[i] ^ b.drawnFlags[i]) & kSolid) ||
@@ -5485,6 +5490,80 @@ TEST(FluidCpuBench, PublishSceneRunsAndVolumeIsCubicMetres) {
     const Fluid::CpuBenchResult v = Fluid::RunCpuBench(true, 1, 1);
     EXPECT_DOUBLE_EQ(v.volumeStart, (double)units * WaterField::CellVolume() / 255.0); // m^3, not 255x
     gCpuSlots = false; gCpuLod = false; CpuSlotTableClear(); // as the bench tests above clean up
+}
+
+// (#4907) A headless server's publish skips the render-only work (easing, drawn cells, redraw boxes) and nothing else: the
+// sim state, the lockstep hash and the published fill/flags/shut/flow come out identical to a drawing run's.
+TEST(FluidHeadless, PublishGivesTheSameSimStateAndHashAsADrawingRun) {
+    struct Out { std::vector<uint64_t> hashes; std::vector<uint8_t> pubFill, pubFlags, pubShut; std::vector<int16_t> pubFlow; std::vector<uint8_t> pubMoving; std::vector<int> pubCount; long long drawnSum = 0; };
+    auto run = [](bool headless) {
+        Out o;
+        gPublishHeadless = headless ? 1 : 0;
+        gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
+        std::vector<Brick*> all = ::PublishBenchScene(1, 3);
+        for (Brick* b : all) b->changed = true;
+        std::vector<std::shared_ptr<const WaterField::Brick>> keep; std::set<const WaterField::Brick*> seen; // published copies already counted
+        const int pubs = 40; // even: the step accumulator (1.5 a job) is back where it started
+        for (int t = 0; t < pubs; ++t) {
+            Brick* b = all[(size_t)t % all.size()];
+            int i = 0;
+            while (i < B3 && (b->fill[i] == 0 || (b->flags[i] & kSolid))) ++i;
+            if (i >= B3) i = 0;
+            b->hashDirty = true; b->fill[i] = (uint8_t)(b->fill[i] == 255 ? 0 : 255); // identical edits in both runs keep the water moving
+            b->changed = true;
+            RunJob();
+            o.hashes.push_back(Fluid::StateHash());
+            // per publish: which bricks got a new published copy, and each one's `moving` (the cadence a drawing run has)
+            int fresh = 0;
+            for (const WaterField::Site& ps : WaterField::Current()->sites) {
+                if (!ps.bricks) continue;
+                std::vector<int64_t> keys;
+                for (const auto& kv : *ps.bricks) keys.push_back(kv.first);
+                std::sort(keys.begin(), keys.end());
+                for (int64_t k : keys) {
+                    const WaterField::Brick* pbp = ps.bricks->at(k).get();
+                    const auto it = seen.find(pbp);
+                    if (it == seen.end()) { ++fresh; seen.insert(pbp); keep.push_back(ps.bricks->at(k)); } // kept alive: no address is reused
+                    o.pubMoving.push_back(pbp->moving ? 1 : 0);
+                }
+            }
+            o.pubCount.push_back(fresh);
+        }
+        const WaterField::SnapshotPtr snap = WaterField::Current();
+        for (const WaterField::Site& ps : snap->sites) {
+            if (!ps.bricks) continue;
+            std::vector<int64_t> keys;
+            for (const auto& kv : *ps.bricks) keys.push_back(kv.first);
+            std::sort(keys.begin(), keys.end());
+            for (int64_t k : keys) {
+                const WaterField::Brick& pb = *ps.bricks->at(k);
+                o.pubFill.insert(o.pubFill.end(), pb.fill.begin(), pb.fill.end());
+                o.pubFlags.insert(o.pubFlags.end(), pb.flags.begin(), pb.flags.end());
+                o.pubShut.insert(o.pubShut.end(), pb.shut.begin(), pb.shut.end());
+                o.pubFlow.insert(o.pubFlow.end(), pb.flow.begin(), pb.flow.end());
+                for (uint8_t d : pb.drawn) o.drawnSum += d;
+            }
+        }
+        CpuSlotTableClear();
+        while (!sites.empty()) sites.pop_back();
+        WaterField::Clear();
+        gPublishHeadless = -1;
+        return o;
+    };
+    const Out normal = run(false);
+    const Out headless = run(true);
+    ASSERT_EQ(normal.hashes.size(), headless.hashes.size());
+    EXPECT_NE(normal.hashes.front(), normal.hashes.back()) << "not vacuous: the water moved";
+    EXPECT_EQ(normal.hashes, headless.hashes) << "the lockstep hash after every publish";
+    EXPECT_FALSE(normal.pubFill.empty());
+    EXPECT_EQ(normal.pubFill, headless.pubFill);
+    EXPECT_EQ(normal.pubFlags, headless.pubFlags);
+    EXPECT_EQ(normal.pubShut, headless.pubShut);
+    EXPECT_EQ(normal.pubFlow, headless.pubFlow);
+    EXPECT_EQ(normal.pubMoving, headless.pubMoving) << "`moving` of every brick after every publish";
+    EXPECT_EQ(normal.pubCount, headless.pubCount) << "bricks published per publish";
+    EXPECT_GT(normal.drawnSum, 0) << "the drawing run eases a drawn copy";
+    EXPECT_EQ(headless.drawnSum, 0) << "the headless run publishes none";
 }
 
 // (#3757) A focus 200 m out far-skips every brick of the bench scene; the water is conserved.

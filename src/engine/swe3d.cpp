@@ -1,5 +1,6 @@
 // (#4176 b, c) 3D water cells with momentum and the seam to the 2D grid: see swe3d.h for the model and the units.
 #include "swe3d.h"
+#include "swe_div.h"
 
 #include "jobsystem.h"
 
@@ -22,10 +23,10 @@ constexpr int kSlabMixShift = 6;     // slabs sideways: biharmonic, 1/64 of 3 (v
 
 // n / d rounded half away from zero (d > 0): mirror symmetric, so a mirrored scene gives a mirrored state.
 inline int64_t RoundDiv(i128 n, i128 d) {
-    return n >= 0 ? (int64_t)((n + d / 2) / d) : -(int64_t)((-n + d / 2) / d);
+    return n >= 0 ? (int64_t)DivI128(n + d / 2, d) : -(int64_t)DivI128(-n + d / 2, d);
 }
 // n / d rounded away from zero (d > 0)
-inline int64_t CeilDiv(i128 n, i128 d) { return n >= 0 ? (int64_t)((n + d - 1) / d) : -(int64_t)((-n + d - 1) / d); }
+inline int64_t CeilDiv(i128 n, i128 d) { return n >= 0 ? (int64_t)DivI128(n + d - 1, d) : -(int64_t)DivI128(-n + d - 1, d); }
 // A transfer of a donor with water fraction wet / cap at speed u for dt
 inline int32_t TransferUm(int64_t u, int64_t dt, int64_t wet, i128 den) {
     i128 n = (i128)u * dt * wet;
@@ -386,7 +387,7 @@ void Cells::passFaces(int j) {
         T = 0;
         if (fb == 0 && fc == 0) { A = 0; return; }
         A = acc;
-        int64_t vm = (int64_t)(((i128)p[a][b] + p[a][c]) / (fb + fc)) + acc;
+        int64_t vm = (int64_t)DivI128((i128)p[a][b] + p[a][c], fb + fc) + acc;
         int64_t u = 0, wet = 0;
         if (vm > 0 && fb > 0) {
             u = p[a][b] / fb + acc;
@@ -412,7 +413,8 @@ void Cells::passFaces(int j) {
         const size_t u = d - layer;
         return sol[u] == 0 && (!sup[u] || f[u] < cap / 2);
     };
-    auto horizontalAcc = [&](size_t b, size_t c) { return RoundDiv((i128)kG * (H[b] - H[c]) * dt, cap); };
+    const RecipU63 capDiv((uint64_t)cap);                        // RoundDiv(n, cap) by multiply-high (swe_div.h)
+    auto horizontalAcc = [&](size_t b, size_t c) { return RoundDivBy((i128)kG * (H[b] - H[c]) * dt, capDiv); };
     // t rests on b (sup[t] with b open: b full, or within its suction limit under t's water): pressure; else free
     // fall. (#4176 S0 deep water) An underfilled b pulls the water above with its own head, the head its floor face
     // pushes with (one pressure per cell: what one face takes from the column the other gives), but its suction never
@@ -423,9 +425,9 @@ void Cells::passFaces(int j) {
     // (7.2 m even at 8 ms; Swe3Deep.TenMetreLakeHoldsLevel).
     auto verticalAcc = [&](size_t b, size_t t) -> int64_t {
         if (!sup[t]) return -kG * dt;
-        const int64_t a = RoundDiv((i128)kG * (H[b] - H[t]) * dt, cap);
+        const int64_t a = RoundDivBy((i128)kG * (H[b] - H[t]) * dt, capDiv);
         if (f[b] >= cap || f[t] == 0) return a;
-        return std::max<int64_t>(a, RoundDiv((i128)kG * (Hs[b] - H[t]) * dt, cap) - kG * dt);
+        return std::max<int64_t>(a, RoundDivBy((i128)kG * (Hs[b] - H[t]) * dt, capDiv) - kG * dt);
     };
 
     // A port face: cell ci inside, the external outside. Hydrostatic reconstruction over the face bottom; outflow at the
@@ -453,11 +455,11 @@ void Cells::passFaces(int j) {
         int64_t accIn, wetIn, wetOut;
         if (pt.dir == PortDir::Down) {
             bool held = e.head >= z;                       // the 2D surface reaches the box floor
-            accIn = held ? RoundDiv((i128)kG * (e.head - H[ci]) * dt, cap) : -kG * dt;
+            accIn = held ? RoundDivBy((i128)kG * (e.head - H[ci]) * dt, capDiv) : -kG * dt;
             wetIn = std::min<int64_t>(fcell, cap);
             wetOut = held && e.avail > 0 ? cap : 0;
         } else {
-            accIn = RoundDiv((i128)kG * (std::max(e.head, bottom) - std::max(H[ci], bottom)) * dt, cap);
+            accIn = RoundDivBy((i128)kG * (std::max(e.head, bottom) - std::max(H[ci], bottom)) * dt, capDiv);
             wetIn = Clamp64(z + std::min<int64_t>(fcell, cap) - bottom, 0, cap);
             wetOut = e.avail > 0 ? Clamp64(std::min(e.head, top) - bottom, 0, cap) : 0;
         }
@@ -485,7 +487,7 @@ void Cells::passFaces(int j) {
                 }
                 if (sf > 0) vRef += (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
             }
-            cIn = (int64_t)(((i128)cIn * D + L * vRef) / (D + L));
+            cIn = (int64_t)DivI128((i128)cIn * D + L * vRef, D + L);
         }
         // pt.u is rewritten on every path below, every substep, drowned or not: -sp when out, sp when in (in drowned mode
         // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.
@@ -635,13 +637,13 @@ void Cells::passImpulse(int j) {
                 int64_t sp = 0;
                 for (int a = 0; a < 3; ++a) sp = std::max<int64_t>(sp, (p[a][c] < 0 ? -p[a][c] : p[a][c]) / fc / 1000);
                 if (aw > 0 && sp > 0) {
-                    const int64_t r = std::max<int64_t>(1, (int64_t)(((i128)wet * cap) / aw)); // hydraulic radius, um
-                    ds = (int64_t)(((i128)kFric * dt * sp) / ((i128)r * CbrtE4(r) * 1000));
+                    const int64_t r = std::max<int64_t>(1, (int64_t)DivI128((i128)wet * cap, aw)); // hydraulic radius, um
+                    ds = (int64_t)DivI128((i128)kFric * dt * sp, (i128)r * CbrtE4(r) * 1000);
                 }
             }
             for (int a = 0; a < 3; ++a) {
                 int64_t v = Clamp64(p[a][c] + fc * dv[a], -fc * vmax, fc * vmax);
-                if (ds > 0) v = (int64_t)(((i128)v * 1000000000) / (1000000000 + ds));
+                if (ds > 0) v = (int64_t)DivI128((i128)v * 1000000000, 1000000000 + ds);
                 if (cfg.dragPermilleS > 0 && sup[c]) v -= RoundDiv((i128)v * cfg.dragPermilleS * dt, (i128)1000000000);
                 // momentum into a wall or floor is dropped (inelastic)
                 if (v < 0 && wall(a, i, j, k, -1)) v = 0;
@@ -663,7 +665,7 @@ void Cells::passImpulse(int j) {
             int32_t rem = 0;
             if (out > fc) {
                 int64_t given = 0;
-                for (int q = 0; q < 6; ++q) given += (int64_t)(((i128)o[q] * fc) / out);
+                for (int q = 0; q < 6; ++q) given += (int64_t)DivI128((i128)o[q] * fc, out);
                 rem = (int32_t)(fc - given);
             }
             limRem[c] = rem;
@@ -683,7 +685,7 @@ void Cells::passLimit(int j) {
         if (g == SIZE_MAX) {                                   // the external gives
             const Port& pt = ports[pi];
             const External& e = exts[pt.ext];
-            if (e.give > e.avail) T = (int32_t)(((i128)T * e.avail) / e.give);
+            if (e.give > e.avail) T = (int32_t)DivI128((i128)T * e.avail, e.give);
             m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
             return;
         }
@@ -691,11 +693,11 @@ void Cells::passLimit(int j) {
         if (want > have) {
             const bool pos = T > 0;
             int32_t r = limRem[g] != 0 && limFace[g] == 2 * a + (pos ? 1 : 0) ? limRem[g] : 0;
-            T = (int32_t)(((i128)T * have) / want);
+            T = (int32_t)DivI128((i128)T * have, want);
             T += pos ? r : -r;
         }
         if (have > 0)
-            for (int q = 0; q < 3; ++q) m[q] = (int64_t)(((i128)T * pN[q][g]) / have);
+            for (int q = 0; q < 3; ++q) m[q] = (int64_t)DivI128((i128)T * pN[q][g], have);
     };
     // Between two full, supported cells (enclosed or deep water), and sideways between any two supported wet cells
     // (slabs too): a conservative exchange of 1/16 of their velocity difference per substep, weighted by the smaller
@@ -722,7 +724,7 @@ void Cells::passLimit(int j) {
         if (fb >= cap - ten[b] && fc >= cap - ten[c]) {
             const int64_t w = std::min(fb, fc);
             for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)(((i128)(pN[q][b] / fb - pN[q][c] / fc) * w) / (1 << kFullMixShift));
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
             return;
         }
         if (!sideways || fb < 1 || fc < 1) return;
@@ -732,13 +734,13 @@ void Cells::passLimit(int j) {
         // biharmonic there, scene G's seiche pumped its east windows to a 14 mm standing step (5.3 mm with this).
         if ((!ha && (a == SIZE_MAX || sol[a])) || (!hd && (d == SIZE_MAX || sol[d]))) {
             for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)(((i128)(pN[q][b] / fb - pN[q][c] / fc) * w) / (1 << kFullMixShift));
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
             return;
         }
         for (int q = 0; q < 3; ++q) {
             const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
             const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
-            m[q] += (int64_t)(((i128)(3 * (vb - vc) - (va - vd)) * w) / (1 << kSlabMixShift));
+            m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w, 1 << kSlabMixShift);
         }
     };
     int64_t m[3];
