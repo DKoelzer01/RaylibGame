@@ -221,6 +221,16 @@ template <class F> void Solver::forRanges(int n, F&& f) {
     SpinWaitBackoff([sh, parts] { return sh->done.load() >= parts; });
 }
 
+void Solver::buildGrid(Grid& g, const std::vector<Vec3>& pos, float cell) {
+    struct Par : ParRanges {
+        Solver& s;
+        explicit Par(Solver& sv) : s(sv) {}
+        int parts(int n) const override { return s.partCount(n); }
+        void ranges(int n, const std::function<void(int, int, int)>& f) override { s.forRanges(n, f); }
+    } par(*this);
+    g.Build(pos, cell, jobs_ ? &par : nullptr);
+}
+
 template <class F> void Solver::forParts(int n, F&& f) {
     forRanges(n, [&](int, int a, int e) {
         for (int i = a; i < e; ++i) f(i);
@@ -512,7 +522,7 @@ void Solver::step() {
     auto skinBuild = [&]() {
         candOff_.resize(n);
         candCnt_.resize(n);
-        gridSkin_.Build(x_, kRadius + cfg_.skin);
+        buildGrid(gridSkin_, x_, kRadius + cfg_.skin);
         forRanges(n, [&](int p, int a, int e) {
             std::vector<int>& b = cand_[p];
             b.clear();
@@ -559,7 +569,7 @@ void Solver::step() {
     for (int it = 0; it < iters; ++it) {
         const bool extra = it >= cfg_.iterations; // (pass i) only the loaded particles move
         if (!useSkin) {
-            grid_.Build(x_);
+            buildGrid(grid_, x_);
             if (lanes) { // (cost pass) the sorted positions as SoA for the lane walk, padded so a run's last 8 can load
                 sx_.assign(n + 8, 0.f); sy_.assign(n + 8, 0.f); sz_.assign(n + 8, 0.f);
                 const Vec3* spp = grid_.spos();
@@ -813,7 +823,7 @@ void Solver::step() {
     if ((cfg_.xsph > 0.f || settleOn || blendOn) && n > 0) {
         if (xm != 0) {} // (cost pass) the last density walk's list and grid: no build
         else if (!useSkin) {
-            grid_.Build(x_);
+            buildGrid(grid_, x_);
             lap(&StepProf::msBuild);
         } else skinCheck(false);
         vn_.resize(n);
@@ -899,7 +909,7 @@ void Solver::step() {
     }
     if (cellSleep && n > 0) cellSleepEnd(n);
     else if (sleepOn && n > 0) {
-        if (!useSkin && !(cfg_.xsph > 0.f || settleOn)) grid_.Build(x_);
+        if (!useSkin && !(cfg_.xsph > 0.f || settleOn)) buildGrid(grid_, x_);
         sleepN_.resize(n);
         const float sv2 = cfg_.sleepV * cfg_.sleepV, wv2 = cfg_.wakeV * cfg_.wakeV;
         forRanges(n, [&](int p, int a, int e) {

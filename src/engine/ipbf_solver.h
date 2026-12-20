@@ -255,6 +255,7 @@ private:
     void cellSleepStart(int n);
     void cellSleepEnd(int n);
     template <class F> void forParts(int n, F&& f);
+    void buildGrid(Grid& g, const std::vector<Vec3>& pos, float cell = kRadius); // (#4906) Grid::Build on the job system
     template <class F> void forRanges(int n, F&& f); // f(part, begin, end); the split depends on n and the thread count only
     int partCount(int n) const;
     Vec3 gradW(Vec3 d, float r2) const;

@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-17 d1cae81e lw23-kb-card-1713
 status: draft
 ---
-`FluidKernel::Pass::colApply` (src/engine/fluidkernel.cpp:658-676) computes a cell's new fill from the column flows: `nf = clamp(F(c) + g.delta[gi], 0, cap)` with `cap = max(CAP(c), F(c))` — a cell already over its room keeps the excess (the GPU twin can find one: a CPU change placed by a mirror a tick old). On CPU no cell is over its room.
+`FluidKernel::Pass::colApply` (src/engine/fluidkernel.cpp:658-676) computes a cell's new fill from the column flows: `nf = clamp(F(c) + g.delta[gi], 0, cap)` with `cap = max(CAP(c), F(c))` — a cell already over its room keeps the excess (this was reachable on the old GPU twin, where a CPU change could be placed by a mirror a tick old; the GPU twin is deleted, #4907). On the CPU kernel no cell is over its room.
 
 It then absorbs two neighbours, each only when that neighbour is processed and not SOLID. The cell below b (`bl`): `over = F(b) + g.delta[bl] - max(CAP(b), F(b))`, added to `nf` when `over > 0` (and `nf == 0` takes `b`'s kind). The cell above a (`ab`): `under = F(a) + g.delta[ab]`, added when `under < 0` (c covers a's shortfall). It returns `clamp(nf, 0, cap)`.
 
