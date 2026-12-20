@@ -8,7 +8,7 @@
 #include "world.h"
 
 SCENARIO("ui/hud-widget-toggles") {
-    s.tags = { "ui" };
+    s.tags = { "world", "ui" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day", "--record-hud", "1" };
     s.timeout = 60.0;
