@@ -4521,7 +4521,7 @@ void WaterTriangleProbe_Take(std::vector<Vector3>& out) {
 }
 // RAYLIBGAME_WATER_COARSE=0: sample every water density point (no coarse-first skipping), for A/B.
 static const bool kWaterCoarse = [] { const char* e = getenv("RAYLIBGAME_WATER_COARSE"); return !(e && e[0] == '0'); }();
-static std::atomic<int> gWaterCoarseForce{ -1 }; // tests only: 0 = never coarse-first, 1 = as the build decides, -1 = RAYLIBGAME_WATER_COARSE
+static std::atomic<int> gWaterCoarseForce{ -1 }; // tests only: 0 = never coarse-first, 1 = force coarse-first on (whatever RAYLIBGAME_WATER_COARSE says), -1 = follow RAYLIBGAME_WATER_COARSE
 static long long NowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const float* dens, const PlanetField::BlockGrid* grid,
                            const ChunkWaterGen& gen, WaterField::ChunkSampler& sim) {
@@ -6944,10 +6944,11 @@ float OneSidedHausdorff(const ChunkMeshData& from, const ChunkMeshData& to) {
 }
 
 // (#4898) Coarse-first sampling of generated water at any level: its surface stays within one sample of the exact one, both ways,
-// on a sloping shore (the water is cut where the ground rises through it), with fewer exact density samples taken.
+// on a sloping shore, on a one-block step in the ground, and over a narrow channel (the water is cut where the ground rises
+// through it; the step and the channel are not linear, so the bound can fail), with fewer exact density samples taken.
 TEST(Voxel, CoarseFirstGeneratedWaterStaysWithinOneBlockOfTheExact) {
     long long before[6], after[6];
-    for (int level : { 1, 2, 3, 5 }) {
+    for (int shape = 0; shape < 3; ++shape) for (int level : { 1, 2, 3, 5 }) {
         NodeKey key{}; key.level = level;
         const float size = key.size(), stride = key.stride();
         key.x = (int)floorf(1000.0f / size); key.y = 0; key.z = 0;
@@ -6960,7 +6961,10 @@ TEST(Voxel, CoarseFirstGeneratedWaterStaysWithinOneBlockOfTheExact) {
         const Vector3 o = key.origin();
         for (int z = 0; z < S; ++z) for (int y = 0; y < S; ++y) for (int x = 0; x < S; ++x) {
             const Vector3 p = { o.x + x * stride, o.y + y * stride, o.z + z * stride };
-            const float ground = field.sea + 0.2f * (z * stride - 0.5f * size); // rises 0.2 m a metre along z: the shore runs across the middle
+            const float zr = z * stride - 0.5f * size; // along z, from the chunk's middle
+            float ground = field.sea + 0.2f * zr; // shape 0: rises 0.2 m a metre along z: the shore runs across the middle
+            if (shape == 1) ground = field.sea + (zr < 0.0f ? -2.0f * stride : 2.0f * stride); // a step of 4 blocks at the middle
+            if (shape == 2) ground = field.sea + 0.2f * zr - (fabsf(zr) < 1.5f * stride ? 3.0f * stride : 0.0f); // a channel 3 blocks wide, 3 deep, in the slope
             cache.dens[((size_t)z * S + y) * S + x] = ISO_LEVEL + DENSITY_GRADIENT * (ground - Vector3Length(p));
         }
         ChunkMeshData exact, coarse;
@@ -6976,12 +6980,12 @@ TEST(Voxel, CoarseFirstGeneratedWaterStaysWithinOneBlockOfTheExact) {
         ChunkWaterPhases(after);
         const long long coarseSamples = after[4] - before[4];
         gWaterCoarseForce = -1;
-        ASSERT_FALSE(exact.waterIndices.empty()) << "level " << level << ": no water to compare";
-        ASSERT_FALSE(coarse.waterIndices.empty()) << "level " << level << ": coarse-first dropped all the water";
+        ASSERT_FALSE(exact.waterIndices.empty()) << "shape " << shape << " level " << level << ": no water to compare";
+        ASSERT_FALSE(coarse.waterIndices.empty()) << "shape " << shape << " level " << level << ": coarse-first dropped all the water";
         const float h = std::max(OneSidedHausdorff(exact, coarse), OneSidedHausdorff(coarse, exact));
-        EXPECT_LE(h, stride) << "level " << level << ": the coarse-first surface is " << h << " m from the exact one";
-        EXPECT_LT(coarseSamples, exactSamples) << "level " << level << ": coarse-first saved no density samples";
-        printf("[coarse-water] level %d stride %.2f m: Hausdorff %.4f m, exact samples %lld -> %lld, tris %zu -> %zu\n", level, stride, h,
+        EXPECT_LE(h, stride) << "shape " << shape << " level " << level << ": the coarse-first surface is " << h << " m from the exact one";
+        EXPECT_LT(coarseSamples, exactSamples) << "shape " << shape << " level " << level << ": coarse-first saved no density samples";
+        printf("[coarse-water] shape %d level %d stride %.2f m: Hausdorff %.4f m, exact samples %lld -> %lld, tris %zu -> %zu\n", shape, level, stride, h,
                exactSamples, coarseSamples, exact.waterIndices.size() / 3, coarse.waterIndices.size() / 3);
     }
 }
