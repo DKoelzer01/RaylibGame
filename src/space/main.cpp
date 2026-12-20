@@ -105,6 +105,7 @@
 #include "cavegas.h"
 #include "playerrecord.h"
 #include "commandline.h"
+#include "traderpanel.h"
 #include "locate.h"
 #include "research.h"
 #include "researchtab.h"
@@ -11207,6 +11208,7 @@ int main(int argc, char** argv)
         // A scenario's scripted presses (gScenarioInput, gFakePressed) reach the window keys like the player's.
         CommandLine_SetWorld(gameState == 1 ? &world : nullptr); // (#1584) scenarios run commands too: they are benches, which never open the line
         if (!bench && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
+        if (gameState == 1 && !loading) TraderPanel_Update(world); // (#3212) the trader panel's per-frame step; no !bench gate: scenarios may run it
         if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
@@ -15230,6 +15232,7 @@ int main(int argc, char** argv)
                 GameUI_Draw(world);
                 if (gameState == 1) ShapePicker::Draw(); // (#3406)
                 if (gameState == 1) CommandLine_Draw(); // (#823)
+                if (gameState == 1) TraderPanel_Draw(); // (#3212) the trader panel, inside the ImGui frame
                 BugReport_Draw();
                 BugReport_Update();
                 rlImGuiEnd();
