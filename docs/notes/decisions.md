@@ -1831,3 +1831,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   delegate for the same task is cancelled first.
 - When local mode ends (the local model is serving again), running subagents finish their task and PR; every task
   started after that goes back to the local route (local models draft, Claude reviews).
+
+## Plots split into sub-plot regions for rendering and optimisation (user, 2026-12-20, 16:52 CST, #4876)
+- Large plots are divided into sub-plot regions. A region is the unit for edits and layout apply (an edit re-sends,
+  re-applies and wakes only its region), for render meshes, and for sim and thread jobs, so an edit in one area never
+  updates the whole megabase plot. Region size, cross-border nets and the save format come from the Factory lane's design
+  read on #4876 (Planner review before any build).
