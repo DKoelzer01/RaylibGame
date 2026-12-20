@@ -284,6 +284,7 @@ void Solver::buildCells(int n) {
         cx_ = X; cy_ = Y; cz_ = Z;
         cellN_.assign((size_t)X * Y * Z, 0);
         cellF_.assign((size_t)X * Y * Z, 0);
+        bcCache_.assign((size_t)X * Y * Z, Relaxed<uint8_t>());
         occ_.clear();
     }
     for (int c : occ_) { cellN_[c] = 0; cellF_[c] = 0; }
@@ -305,13 +306,23 @@ bool Solver::boundaryCalm(int a, int b, int c) const {
     if (!cfg_.sleepWalls) return false;
     if (a < 0 || b < 0 || c < 0 || b >= cy_ || c >= cz_) return true;
     if (a >= cx_) return (c + 1) * kRadius <= dom_.xMaxOpenAboveZ; // the east face is open above xMaxOpenAboveZ
-    if (dom_.isSolid((int)(a * kRadius), (int)(b * kRadius), (int)(c * kRadius))) return true;
-    if (dom_.sdf) {
+    // (#4902) the rest depends on the fixed domain only: memoise it per cell (a benign race: every writer stores the same value)
+    const size_t q = ((size_t)c * cy_ + b) * cx_ + a;
+    bcLookups_.v.fetch_add(1, std::memory_order_relaxed);
+    if (q < bcCache_.size()) {
+        const uint8_t got = bcCache_[q].v.load(std::memory_order_relaxed);
+        if (got) return got == 1;
+    }
+    bcEvals_.v.fetch_add(1, std::memory_order_relaxed);
+    bool calm = false;
+    if (dom_.isSolid((int)(a * kRadius), (int)(b * kRadius), (int)(c * kRadius))) calm = true;
+    else if (dom_.sdf) {
         Vec3 nn;
         const Vec3 m{ (a + 0.5f) * kRadius, (b + 0.5f) * kRadius, (c + 0.5f) * kRadius };
-        return dom_.sdf(m, &nn) < -0.87f * kRadius;
+        calm = dom_.sdf(m, &nn) < -0.87f * kRadius;
     }
-    return false;
+    if (q < bcCache_.size()) bcCache_[q].v.store(calm ? 1 : 2, std::memory_order_relaxed);
+    return calm;
 }
 
 void Solver::cellSleepStart(int n) {

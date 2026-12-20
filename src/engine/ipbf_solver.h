@@ -16,6 +16,7 @@
 // Mass: the particle count is exact; added() - removed() == count() always.
 #include "ipbf.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -222,6 +223,9 @@ public:
     void add(Vec3 p, Vec3 v);           // counted in added()
     void step();                        // one dt
     int count() const { return (int)x_.size(); }
+    // (#4902, tests) boundaryCalm calls that got past the box faces, and how many of them evaluated the solid / SDF test
+    int64_t boundaryLookups() const { return bcLookups_.v.load(std::memory_order_relaxed); }
+    int64_t boundaryEvals() const { return bcEvals_.v.load(std::memory_order_relaxed); }
     int sleeping() const;               // (pass i) particles asleep after the last step (sleepSteps > 0); sleepMode 1: in the last step
     int deepSleeping() const { return cfg_.sleepSteps > 0 && cfg_.sleepMode == 1 ? lastDeep_ : 0; } // (2.8a, sleepMode 1) of those, the deep ones (no density walk) in the last step
     int settled() const;                // (pass i) particles settled after the last step (settleSteps > 0)
@@ -252,6 +256,13 @@ private:
     // asleep_ (1 asleep, 2 deep) from sleep_; cellSleepEnd updates sleep_ from the final velocities (wake by hot cells)
     void buildCells(int n);
     bool boundaryCalm(int a, int b, int c) const;
+    // (#4902) a byte / counter that parallel parts may write (relaxed) and that copies with the solver
+    template <class T> struct Relaxed {
+        mutable std::atomic<T> v{};
+        Relaxed() = default;
+        Relaxed(const Relaxed& o) : v(o.v.load(std::memory_order_relaxed)) {}
+        Relaxed& operator=(const Relaxed& o) { v.store(o.v.load(std::memory_order_relaxed), std::memory_order_relaxed); return *this; }
+    };
     void cellSleepStart(int n);
     void cellSleepEnd(int n);
     template <class F> void forParts(int n, F&& f);
@@ -278,6 +289,11 @@ private:
     std::vector<int> pc_, cellN_, occ_;
     std::vector<uint8_t> occTmp_; // per occupied cell: the stage verdict before it is applied to cellF_
     std::vector<uint8_t> cellF_;
+    // (#4902) the persistent boundary verdict per in-domain cell (0 unknown, 1 calm, 2 not): the domain never changes, so the
+    // solid / SDF part of boundaryCalm is evaluated once per cell for the solver's life, not per step. The cache holds the
+    // value the evaluation returns, so the cell flags (and every hash) are the same with and without it.
+    mutable std::vector<Relaxed<uint8_t>> bcCache_;
+    mutable Relaxed<int64_t> bcLookups_, bcEvals_;
     // (pass g) per-part neighbour lists (parts are fixed index ranges for a given n, so producer and consumer agree)
     struct NbG { int j; Vec3 g; };      // a neighbour and gradW(x_j - x_i)
     std::vector<std::vector<int>> cand_;

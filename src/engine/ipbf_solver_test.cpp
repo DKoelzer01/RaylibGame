@@ -1427,6 +1427,45 @@ TEST(IpbfSleep, RestingBoxAtRest) {
         }
 }
 
+// (#4902) The boundary verdict of a sleep cell is memoised per cell for the solver's life: with the sleep off it is never
+// asked; with it on over a terrain SDF it is evaluated at most once per cell, and later steps only look it up. The hash
+// is the same on 1 and 4 threads (the existing pins cover the values: the cache returns what the evaluation did).
+TEST(IpbfSleep, BoundaryVerdictCached) {
+    JobSystem js4(4);
+    int64_t sdfCalls = 0;
+    auto run = [&](JobSystem* js, bool sleepOn, int64_t* looks, int64_t* evals, int64_t* evalsMid, int64_t* looksMid) {
+        Domain d = Tank(4, 4, 4);
+        d.sdf = [&sdfCalls, js](Vec3 p, Vec3* n) { (void)js; *n = Vec3{ 0, 0, 1 }; return p.z - 0.5f; };
+        SolverConfig c;
+        if (sleepOn) ApplyCellSleep(c, true);
+        Solver s(d, c);
+        s.setJobs(js);
+        Fill(s, 0, 4, 0, 4, 0.5f, 2.5f);
+        for (int t = 0; t < 100; ++t) s.step();
+        *evalsMid = s.boundaryEvals();
+        *looksMid = s.boundaryLookups();
+        for (int t = 0; t < 100; ++t) s.step();
+        *looks = s.boundaryLookups();
+        *evals = s.boundaryEvals();
+        return s.hash();
+    };
+    int64_t l0, e0, em0, lm0;
+    run(nullptr, false, &l0, &e0, &em0, &lm0);
+    EXPECT_EQ(l0, 0) << "sleep off: the cell verdict is never asked";
+    int64_t l1, e1, em1, lm1, l4, e4, em4, lm4;
+    const uint64_t h1 = run(nullptr, true, &l1, &e1, &em1, &lm1);
+    const uint64_t h4 = run(&js4, true, &l4, &e4, &em4, &lm4);
+    std::printf("[ ipbf sleep ] boundary verdict: %lld lookups, %lld evaluations in 200 steps (%lld / %lld by step 100)\n",
+                (long long)l1, (long long)e1, (long long)lm1, (long long)em1);
+    EXPECT_EQ(h4, h1);
+    const int64_t cells = 8 * 8 * 8;
+    EXPECT_LE(e1, cells + 2 * 8 * 8 * 3) << "at most one evaluation per in-domain cell";
+    EXPECT_LE(e4, 2 * e1) << "4 threads: two parts may both evaluate a cell before either stores, never more";
+    EXPECT_GT(l1, 8 * e1) << "most lookups hit the cache";
+    EXPECT_LT(100 * (e1 - em1), l1 - lm1) << "in the second 100 steps under 1% of the lookups evaluate";
+    EXPECT_GT(l1 - lm1, 0);
+}
+
 // Thread-count independence with the sleep on: the dam break (nothing sleeps in its 2 s: the defaults' pinned hash must
 // hold) and a settled pool that sleeps, then is hit by a falling block (sleep, wake and the deep skip all exercised);
 // the particle count exact throughout.
