@@ -79,7 +79,7 @@ constexpr float kPuddleDryDepth = 0.05f; // m
 std::atomic<bool> gFilmDryDue{ false }; // (#454) set by Update, taken by the next publish
 constexpr int kSubsteps = 3;           // CPU simulation steps per 50 ms (water moves a cell a step)
 constexpr double kTickSeconds = 0.025; // a tick (a job + meshes) every 25 ms: water moved in 1-3 cell jumps every 50-100 ms, hard to follow (#366)
-constexpr float kGpuSubstepSeconds = 0.05f / (2 * kSubsteps); // the GPU runs twice the CPU's substeps: 120 a second (GpuTick)
+constexpr float kSubstepSeconds = 0.05f / (2 * kSubsteps); // 120 substeps a second
 // (#1425) A tick's job can start only when the last one has finished, so a frame longer than a tick (under ~40 FPS) used to
 // drop the time beyond the one tick it ran. The job now runs the ticks that fell due (at most kMaxCatchUp, 0.2 s): one job,
 // that many ticks' substeps. Set by Update before the job starts; the job and the flow readout read it.
@@ -128,7 +128,6 @@ const int kFlatDiff = std::max(4, (int)lroundf(0.05f * 255.0f / WaterField::Cell
 static bool LockstepOn() { static const bool v = EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP"); return v; }
 static float SteadyNetFrom(const char* e, bool lockstep) { return lockstep || !e ? 5.0f : (float)atof(e); }
 const float kSteadyNet = SteadyNetFrom(getenv("RAYLIBGAME_STEADY_NET"), LockstepOn());
-constexpr long long kSteadySampleTicks = 40; // a steady brick is read back once in this many ticks (1 s; staggered by slot, #674)
 constexpr long long kFilmHoldSteps = 300; // 5 s of steps: a brick's films stay drawn this long after it stops moving (#660)
 inline long long FilmHoldSteps() { static const long long h = getenv("RAYLIBGAME_FILM_HOLD") && atoi(getenv("RAYLIBGAME_FILM_HOLD")) == 0 ? 1 : kFilmHoldSteps; return h; } // A/B: =0 no hold
 // Levelling pass interval (steps), by how much water is awake: 4x a second for a few hundred bricks (a dug channel fills
@@ -218,11 +217,10 @@ struct Brick {
     // unit-test builds) re-walks every clean brick and counts a cache that disagrees.
     bool hashDirty = true;
     uint64_t hashCache = 0;
-    int cpuSlotNeeded = -1;         // the tick CpuTick last needed this brick; the CPU twin of slotNeeded
+    int cpuSlotNeeded = -1;         // the tick CpuTick last needed this brick
     bool upload = false;            // GPU mode: the whole brick (cells, flags, targets) goes up next tick
     int sinkRelease = -1;           // its cells hold a released reach's downstream sink: that release's index (river flow, #656)
     int blockRelease = -1, blocked = 0; // cells of ground added into that released reach's river (the dam: #656 follow-up)
-    long long slotNeeded = 0;       // GPU mode: the last tick it was awake or near awake water (#675: else its slot is given back)
     bool hadSlot = false;           // GPU mode: it held a slot before (back from release: uploaded without waking)
     bool zeroFaces = false;         // GPU mode: its slot's momentum is cleared before the next step (an inactive brick holds none, #855)
     // Steady flow (#674): levels stable over a settle window while water keeps moving through (the GPU reported changes in at
@@ -244,7 +242,6 @@ struct Brick {
     int tile = -1;                  // its tile in the tile store (-1: none)
     bool tileNew = false;           // the tile was handed out since the last upload: its previous records are set with its current ones
     bool tileFeed = false;          // queued for an upload of `rec` to its tile (the CPU feeder)
-    long long recDispatch = -1;     // GPU mode: the last dispatch whose flow pack wrote its tile
     uint32_t hand[8] = {};          // (#3453) a bit a column: simple and the brick holds a tile (the height surface draws it); WaterField::Brick::hand
 };
 inline int Cap(const Brick* b, int i) { return 255 - b->shut[i]; }          // what the cell holds (#454)
@@ -816,10 +813,7 @@ std::atomic<long long> pourDroppedUnits{ 0 }; // fill units pours found no room 
 enum LedgerCause { kLedgerPoured, kLedgerTaken, kLedgerTakenFree, kLedgerSpring, kLedgerDried, kLedgerDisplaced, kLedgerCauses };
 std::atomic<long long> ledgerUnits[kLedgerCauses] = {};
 long long filmFlips = 0;              // bricks whose films switched shown/hidden (stats, #660)
-long long slotReleases = 0;           // GPU slots given back by sleeping bricks (stats, #675)
-std::atomic<long long> diagTicks{ 0 }, diagDispatches{ 0 }, diagFlowReads{ 0 }; // (#1407) for Stats: ticks, GPU dispatches, flux reads
-int slotsUsed = 0;                    // GPU slots held now (stats, #675)
-int G_Capacity();                     // the GPU brick pool (below)
+std::atomic<long long> diagTicks{ 0 }, diagFlowReads{ 0 }; // (#1407) for Stats: ticks, flux reads
 constexpr long long kSlotKeepTicks = 80; // 2 s of ticks: a brick away from awake water keeps its slot this long (#675)
 void Touch(Brick* b) { b->hashDirty = true; if (b->settled) ++wakeTouch; b->active = true; b->idle = 0; b->changed = true; b->settled = false; b->steady = false; b->flatSince = -1; }
 void CpuTick(int n); // CPU mode: the GPU's step on the CPU (#654), below
@@ -833,20 +827,11 @@ static bool FlatSleepOn() { static const bool on = EnvFlagOr("RAYLIBGAME_FLUID_F
 // it). Under and over a big pool they were most of every dispatch.
 inline bool RunsBeside(const Brick& o, int fc) { return !(o.statSet && (o.statSolid == B3 || (fc == 5 && o.statKinds == 0))); }
 
-// GPU mode (fluid on compute shaders): CPU-side changes to the mirror (buckets, pumps, springs, levelling) go
-// to the GPU as deltas next tick; bricks waiting for a full upload take theirs from the mirror instead.
-bool gpuMode = false;
 // Tests (#968/#982, RAYLIBGAME_FLUID_TRACE): a face request after a tick - the brick that asked, the face, and whether the
 // neighbour exists (woken) or is made (new) - to diff the CPU and GPU paths.
 inline void TraceRequest(const Brick* br, int face, bool exists) {
     static const bool t = EnvFlag("RAYLIBGAME_FLUID_TRACE");
     if (t) printf("fluid trace request %lld: %d,%d,%d face %d %s\n", stepCount, br->bi, br->bj, br->bk, face, exists ? "wake" : "new");
-}
-struct GpuDeltaRec { Brick* b; int i; int d; uint8_t kind; };
-std::vector<GpuDeltaRec> gpuDeltas;
-inline void GpuDelta(Brick* b, int i, int d) {
-    if (!gpuMode || d == 0 || b->slot < 0 || b->upload) return;
-    gpuDeltas.push_back({ b, i, d, (uint8_t)CellKind(b->flags[i]) });
 }
 
 // Kinds don't mix: fluid moves only into an empty cell or one of its own kind; an empty cell
@@ -912,7 +897,7 @@ void StepSpring(Site& s, Site::Spring& sp) {
             if (add <= 0) return SpringReach() == 0; // at the head here (another outlet cell may be lower)
             TakeKind(b, i, (uint8_t)(sp.kind << kKindShift));
             b->fill[i] = (uint8_t)(b->fill[i] + add);
-            GpuDelta(b, i, add);
+            
             b->cpuDirty = true; b->hashDirty = true;
             ledgerUnits[kLedgerSpring] += add;
             sp.acc -= (int64_t)add << 20;
@@ -1091,7 +1076,7 @@ void LevelSite(Site& s) {
                 const int di = (int)lroundf(d);
                 const int nf = std::clamp((int)now + di, 0, Cap(c.b, c.i));
                 carry = d - (float)(nf - (int)now);
-                if (nf != c.b->fill[c.i]) { if (nf > 0) TakeKind(c.b, c.i, kind0); GpuDelta(c.b, c.i, nf - (int)c.b->fill[c.i]); c.b->fill[c.i] = (uint8_t)nf; c.b->cpuDirty = true; c.b->hashDirty = true; if (c.b->settled && abs(nf - (int)c.b->check[c.i]) <= 2 * kSettleDiff) c.b->changed = true; else Touch(c.b); ++dbgLevel; } // a resting brick: small levelling nudges do not wake it (#366)
+                if (nf != c.b->fill[c.i]) { if (nf > 0) TakeKind(c.b, c.i, kind0); c.b->fill[c.i] = (uint8_t)nf; c.b->cpuDirty = true; c.b->hashDirty = true; if (c.b->settled && abs(nf - (int)c.b->check[c.i]) <= 2 * kSettleDiff) c.b->changed = true; else Touch(c.b); ++dbgLevel; } // a resting brick: small levelling nudges do not wake it (#366)
             }
         }
     }
@@ -1308,8 +1293,8 @@ void ApplyCommand(const Command& c) {
                         const int add = (int)std::min(left, (float)std::max(0, Cap(b, i) - b->fill[i]));
                         if (add <= 0) continue;
                         b->fill[i] = (uint8_t)(b->fill[i] + add);
-                        GpuDelta(b, i, add);
-                        b->cpuDirty = true; b->hashDirty = true;
+                        
+                        b->cpuDirty = true;
                         left -= add;
                         ledgerUnits[kLedgerPoured] += add;
                         Touch(b);
@@ -1343,7 +1328,7 @@ void ApplyCommand(const Command& c) {
                         const float dx = (float)(ci + di - rel.ci), dy = (float)(cj + dj - rel.cj);
                         if (dx * dx + dy * dy < rel.r * rel.r) { infinite = true; break; }
                     }
-                if (!infinite) { b->fill[i] = (uint8_t)(b->fill[i] - t); GpuDelta(b, i, -t); b->cpuDirty = true; b->hashDirty = true; }
+                if (!infinite) { b->fill[i] = (uint8_t)(b->fill[i] - t); b->cpuDirty = true; b->hashDirty = true; }
                 ledgerUnits[infinite ? kLedgerTakenFree : kLedgerTaken] += t;
                 want -= t;
                 Touch(b);
@@ -1389,7 +1374,7 @@ long long PlaceOwed(Site& s) {
                 if (add <= 0) continue;
                 TakeKind(b, i, (uint8_t)(first.kind << kKindShift));
                 b->fill[i] = (uint8_t)(b->fill[i] + add);
-                GpuDelta(b, i, add);
+                
                 b->cpuDirty = true; b->hashDirty = true;
                 left -= add;
                 Touch(b);
@@ -1410,24 +1395,18 @@ long long PlaceOwed(Site& s) {
 //
 // A tile holds one brick's 16 x 16 column records (FluidKernel::ColumnRecord: bed, surface, kind, class) with each column's
 // current, for the last write and the one before it, so a later phase can blend between two ticks. A brick takes a tile when
-// it first has a simple column and gives it back when it holds no water. Tiles do not follow GPU slots: a sleeping brick
-// that gave its slot back keeps its tile and its last records.
+// it first has a simple column and gives it back when it holds no water.
 //
-// Two feeders, one rule: whoever stepped the brick last writes its tile.
-// - GPU: the flow pack (fluid_flowpack.comp) writes the tiles of the bricks it lists, every dispatch, on the GPU.
-// - CPU: the publish computes the same records from the CPU's cells for every brick whose cells (or those of the brick over
-//   or under it) changed, and queues an upload unless the last dispatch's flow pack wrote the tile from cells at least as
-//   new (card water.gotcha-gpu-mirror-lag: an upload must not overwrite a fresher GPU record). That is every changed brick
-//   in CPU mode, and in GPU mode the bricks outside the dispatch (asleep: film drying, levelling nudges), a tile just handed
-//   out, and bricks the CPU changed after the dispatch (an upload pending).
-// TilesSync (main thread, before the tick's dispatch) uploads the queue.
+// One feeder: the publish computes the records from the CPU's cells for every brick whose cells (or those of the brick over or
+// under it) changed, and queues an upload. (Until #4907 a GPU flow pack also wrote tiles; the GPU fluid step is deleted.)
+// TilesSync (main thread, before the tick's step) uploads the queue.
 //
 // The buffer, kTileWords uint32 a tile: [0, 512) the previous write (per column: record, current as the flow pack packs
 // it), [512, 1024) the current one, [1024] the tick that wrote it, [1025, 1031) the tiles of the six face neighbours
 // (-x +x -y +y -z +z, kNoTile: none), [1031] unused.
 // ---------------------------------------------------------------------------------------------
 inline bool TilesOn() { static const bool on = EnvFlag("RAYLIBGAME_WATER_HF"); return on; }
-using Fluid::kTileWords; using Fluid::kTileCur; using Fluid::kTileTick; using Fluid::kTileNbr; // fluid.h; fluid_flowpack.comp: TILE_WORDS, TILE_CUR, TILE_TICK; water_surface.vs
+using Fluid::kTileWords; using Fluid::kTileCur; using Fluid::kTileTick; using Fluid::kTileNbr; // fluid.h; water_surface.vs
 constexpr int kTilesStart = 1024, kTilesMax = 4096; // GUESS (user, 2026-12-10): 1024 tiles = 16,000 m^2 of water surface, doubling to 4096
 using Fluid::kNoTile;
 struct TileStore {
@@ -1443,13 +1422,12 @@ struct TileStore {
     std::vector<uint8_t> headQueued;  // per tile: in headDirty
     ComputeBuffer buf, listTiles;     // the tiles; per dispatch-list entry its tile (the flow pack's binding 4)
     int bufTiles = 0;                 // tiles the buffer holds (0: not made)
-    long long dispatchSeq = 0;        // GpuTick calls: Brick::recDispatch equal to it = the last dispatch wrote the brick's tile
     uint32_t tick = 0;                // stamped on the tiles written this tick
     double syncTime = 0.0;            // SimTime() of the last sync, and the seconds since the one before (phase 3's blend, Fluid::SurfaceBlend)
     double syncSeconds = 0.0;
     // Fluid::GetTileStats
-    long long refused = 0, syncs = 0, upBytes = 0, upTiles = 0, gpuTiles = 0;
-    long long checks = 0, checkedTiles = 0, checkedGpu = 0, checkedColumns = 0, checkedSimple = 0, checkedComplex = 0, mismatches = 0;
+    long long refused = 0, syncs = 0, upBytes = 0, upTiles = 0;
+    long long checks = 0, checkedTiles = 0, checkedColumns = 0, checkedSimple = 0, checkedComplex = 0, mismatches = 0;
     long long handFlips = 0;          // (#3453) columns whose hand-over bit changed
 } T;
 
@@ -1502,9 +1480,7 @@ void TileAfterRecords(Brick& b) {
     if (b.tile < 0 && b.recSimple > 0) TileAlloc(b);
     else if (b.tile >= 0 && b.recWet == 0) TileRelease(b);
     if (b.tile < 0) return;
-    const auto pending = [](const Brick* o) { return o && o->upload; };
-    const bool gpuWrote = gpuMode && b.recDispatch == T.dispatchSeq && !b.upload && !pending(b.nbr[4]) && !pending(b.nbr[5]);
-    if ((b.tileNew || !gpuWrote) && !b.tileFeed) { b.tileFeed = true; T.feed.push_back(&b); }
+    if (!b.tileFeed) { b.tileFeed = true; T.feed.push_back(&b); }
 }
 
 // Main thread, once a tick before the step (no job running): the tile buffer is made or grown, and the queued neighbour
@@ -1616,7 +1592,6 @@ void TilesCheck() {
         if (!b || b->rec.size() != 256) continue;
         const uint32_t* tw = &all[(size_t)t * kTileWords];
         ++T.checkedTiles;
-        if (gpuMode && b->recDispatch == T.dispatchSeq && tw[kTileTick] != T.tick) ++T.checkedGpu; // written by the last flow pack, not uploaded since
         for (int c = 0; c < 256; ++c) {
             const uint32_t gpu = tw[kTileCur + 2 * c], cpu = b->rec[c];
             ++T.checkedColumns;
@@ -1624,9 +1599,9 @@ void TilesCheck() {
             T.checkedComplex += FluidKernel::ColClass(cpu) == FluidKernel::kColComplex ? 1 : 0;
             if (gpu == cpu) continue;
             if (++T.mismatches <= 16)
-                printf("fluid tiles: MISMATCH tick %u brick %d,%d,%d column %d,%d: tile %08x (surface %d bed %d kind %d class %u), C++ %08x (surface %d bed %d kind %d class %u); stamp %u, dispatch %lld of %lld\n",
+                printf("fluid tiles: MISMATCH tick %u brick %d,%d,%d column %d,%d: tile %08x (surface %d bed %d kind %d class %u), C++ %08x (surface %d bed %d kind %d class %u); stamp %u\n",
                        T.tick, b->bi, b->bj, b->bk, c % B, c / B, gpu, FluidKernel::ColSurface(gpu), FluidKernel::ColBed(gpu), FluidKernel::ColKind(gpu), FluidKernel::ColClass(gpu),
-                       cpu, FluidKernel::ColSurface(cpu), FluidKernel::ColBed(cpu), FluidKernel::ColKind(cpu), FluidKernel::ColClass(cpu), tw[kTileTick], b->recDispatch, T.dispatchSeq);
+                       cpu, FluidKernel::ColSurface(cpu), FluidKernel::ColBed(cpu), FluidKernel::ColKind(cpu), FluidKernel::ColClass(cpu), tw[kTileTick]);
         }
     }
 }
@@ -1641,8 +1616,6 @@ void TilesReset() {
 }
 
 std::vector<Command> jobCommands;
-bool gInlineGpu = false;  // GPU lockstep: RunJob runs on the main thread and calls GpuTick itself (#680)
-void GpuTick(int n);       // GPU mode's step (below)
 
 int jobClassified = 0; double jobClassifyMs = 0.0; // (#3511) the last job's classification: bricks, wall ms (the stats)
 
@@ -1706,16 +1679,12 @@ void RunJob() {
     n *= std::max(1, speed.load()) * gTickMul;
     for (int k = 0; k < n; ++k) {
         ++stepCount;
-        for (auto& s : sites) for (Site::Spring& sp : s->springs) StepSpring(*s, sp); // the cells: the GPU (GpuTick) or CpuTick below
+        for (auto& s : sites) for (Site::Spring& sp : s->springs) StepSpring(*s, sp); // the cells: CpuTick below
         static const bool levelOff = getenv("RAYLIBGAME_FLUID_LEVEL") && atoi(getenv("RAYLIBGAME_FLUID_LEVEL")) == 0; // A/B: no levelling pass
         if (!levelOff && stepCount % LevelEvery() == 0) for (auto& s : sites) LevelSite(*s);
     }
-    // CPU mode: the GPU's step on the CPU (#654), at its substep count (120 a second).
-    if (!gpuMode) CpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()) * gTickMul);
-    // GPU lockstep (tests, #680): the job runs on the main thread and steps the GPU here, where the CPU steps - after this
-    // tick's commands, classification and levelling, before the publish and the settle checks - so both modes keep one
-    // order (the dispatch used to come before the job: the sleep checks saw the state a tick early).
-    else if (gInlineGpu) GpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()) * gTickMul);
+    // The step, at 120 substeps a second.
+    CpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()) * gTickMul);
     const auto t1 = std::chrono::steady_clock::now();
     // Publish: a new snapshot of the water field (waterfield.h) sharing every unchanged brick; the changed bricks'
     // bounds go out with it, so the chunks there redraw their water (the chunk mesher draws all fluid, #360).
@@ -1776,7 +1745,7 @@ void RunJob() {
                             ledgerUnits[kLedgerDried] += f <= 2 ? f : 1;
                             dried = true;
                         }
-                if (dried) { b.changed = true; b.statSet = false; b.cpuDirty = true; b.hashDirty = true; if (gpuMode && b.slot >= 0) b.upload = true; }
+                if (dried) { b.changed = true; b.statSet = false; b.cpuDirty = true; b.hashDirty = true; }
             }
             if (TilesOn()) b.recDirty = b.changed || b.rec.empty(); // (#3450) its column records are computed again below
             if (b.changed || !b.statSet) { // kinds in the brick (bit k), wet cells, volumes: recounted when it changed
@@ -1812,18 +1781,14 @@ void RunJob() {
                 else if (stepCount - b.checkStep >= kSettleSteps) {
                     const int maxd = SettleDrift(b); // a few outlier cells allowed (#855); the volume check below still catches
                                                      // water that is really going somewhere
-                    // Levels held: at rest it sleeps; with water still passing through (the GPU changed it in half its ticks
-                    // or more) it is steady (#674: keeps running, read back once a second). Levels moved: neither.
-                    // Passing through means a net current too (#680): at 0.25 m cells resting water jitters a fill unit nearly
-                    // every tick, so "the GPU changed it" held ~140 bricks of a still pond awake as steady flow. The net current
-                    // (the mean of its columns' signed flows, #677's colFlow, cm/s) averages jitter out; a real stream moves
-                    // its columns the same way. No current published yet: the old rule.
-                    // On the CPU there is no GPU change count (winFlow stays 0): the net current alone decides, else a stream that
-                    // rests in its levels was "not flowing" and had its drawn current zeroed on sleeping (#3437: with the calmer
-                    // water, fluid/stream-draw drew 0 for a moment under null GL).
-                    // In lockstep the GPU run decides the same way (its change count is not the CPU's: CPU = GPU parity, #968).
+                    // Levels held: at rest it sleeps; with water still passing through (a net current) it is steady (#674: keeps
+                    // running, sampled once a second). Levels moved: neither.
+                    // Passing through means a net current (#680): at 0.25 m cells resting water jitters a fill unit nearly every tick.
+                    // The net current (the mean of its columns' signed flows, #677's colFlow, cm/s) averages jitter out; a real stream
+                    // moves its columns the same way. The net current alone decides, else a stream that rests in its levels was
+                    // "not flowing" and had its drawn current zeroed on sleeping (#3437).
                     static const bool lockstep = EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP");
-                    bool flowing = b.winTicks > 0 && (b.winFlow * 2 >= b.winTicks || !gpuMode || lockstep);
+                    bool flowing = b.winTicks > 0;
                     // The current is the window's mean (user, #1032): one readback's last substep caught a trickle that moved a unit
                     // now and then as a full unit's speed (28-68 cm/s over a shallow column), and a channel still topping up slowly
                     // stayed "steady" for minutes. RAYLIBGAME_STEADY_SNAPSHOT=1: the last readback alone (the old rule), for A/B.
@@ -1906,7 +1871,7 @@ void RunJob() {
             pb->fill = b.fill; pb->drawn = b.disp; pb->flags = b.flags; pb->shut = b.shut; pb->kinds = present; pb->moving = movingNow; // queries read the simulated water, the mesher the eased
             // The drawn current (#677, #695): per column the solver's flow at its surface, cm/s along the site's east and
             // north - the top water cell's face flows over the column's wetted depth (a column's top cell carries the
-            // column's flow). GPU: fluid_flowpack.comp, read back with the cells; CPU kernel: from its faces here.
+            // column's flow). From the CPU kernel's column pairs (takeColFlow), else from its faces here.
             if (!b.colFlow.empty()) pb->flow = b.colFlow;
             else if (b.faces.size() == (size_t)B3 && !(getenv("RAYLIBGAME_FLUID_REALFLOW") && atoi(getenv("RAYLIBGAME_FLUID_REALFLOW")) == 0)) {
                 pb->flow.assign(512, 0);
@@ -2065,16 +2030,15 @@ void RunJob() {
         st.wakes[0] = wakeGpu; st.wakes[1] = wakeTouch;
         st.pinnedFaces = pinnedFaces;
         st.filmFlips = filmFlips;
-        st.gpuSlots = slotsUsed; st.gpuCapacity = G_Capacity(); st.slotReleases = slotReleases;
-        st.ticks = diagTicks.load(); st.dispatches = diagDispatches.load(); st.flowReads = diagFlowReads.load();
+        st.ticks = diagTicks.load(); st.flowReads = diagFlowReads.load();
         st.dbg[0] = dbgDown; st.dbg[1] = dbgSide; st.dbg[2] = dbgSrc; st.dbg[3] = dbgLevel; dbgDown = dbgSide = dbgSrc = dbgLevel = 0;
         st.settled = (int)settledTotal;
         pubStats = st;
         awakeBricksLast = st.activeBricks; // the levelling interval (LevelEvery)
     }
-    // CPU = GPU parity (#968, tests): RAYLIBGAME_FLUID_TRACE=1 in lockstep prints, after every tick, the total fill and a hash
+    // Trace (#968, tests; the GPU sim was removed in #4907, so there is no GPU run to diff against): RAYLIBGAME_FLUID_TRACE=1 in lockstep prints, after every tick, the total fill and a hash
     // of every brick's cells (in brick-key order), and the bricks of the first tick a hash differs from the last line's
-    // brick list can be diffed between a FLUID_CPU=1 run and a GPU run.
+    // brick list can be diffed between two CPU runs.
     static const bool trace = EnvFlag("RAYLIBGAME_FLUID_TRACE") && EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP");
     if (trace) {
         std::vector<std::pair<std::tuple<int, int, int>, const Brick*>> all;
@@ -2089,7 +2053,7 @@ void RunJob() {
             per += TextFormat(" %d,%d,%d:%08x", std::get<0>(key), std::get<1>(key), std::get<2>(key), (unsigned)(hb & 0xFFFFFFFFu));
         }
         printf("fluid trace %lld: %zu bricks, %lld units, hash %016llx\n", stepCount, all.size(), total, (unsigned long long)h);
-        // --scenario-parity (#968): the lines to a file the parent compares, and the run ends after so many traced ticks.
+        // (#968; the --scenario-parity comparison against a GPU run was removed with the GPU sim, #4907): the lines to a file, and the run ends after so many traced ticks.
         static FILE* traceFile = [] { const char* e = getenv("RAYLIBGAME_FLUID_TRACE_FILE"); return e && e[0] ? fopen(e, "w") : nullptr; }();
         static const long long traceStop = [] { const char* e = getenv("RAYLIBGAME_FLUID_TRACE_STOP"); return e ? atoll(e) : 0ll; }();
         static long long traced = 0;
@@ -2114,229 +2078,18 @@ void RunJob() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// GPU mode: the cells live in a GPU brick pool; once a tick (main thread, no job running) the last
-// tick's results come back for the bricks that changed, new and reclassified bricks and the CPU's deltas
-// go up, and the next substeps run as compute dispatches (resources/compute/fluid_step.comp).
-// ---------------------------------------------------------------------------------------------
+// The flow watches (#392): Fluid::FlowAt asks for the flow around a point; CpuFlowResolve resolves each to cells and CpuFlowRead
+// reads their flux every tick and publishes a smoothed value. A watch nobody asked about for 3 s is dropped.
+struct FlowWatchCell { int block, cell; Vector3 e, n, u; float wx, wy, wz; }; // w: 1 / the ball's cells on its line along each axis
 
-struct GpuState {
-    bool init = false, ok = false;
-    ComputeProgram step, delta;
-    ComputeBuffer a, b, nbrs, list, inS, flags, deltas;
-    ComputeBuffer faceP, faceN;            // face flows (#642, fluid_step.comp): applied (a vec4 a cell) / new (two vec4 a cell)
-    ComputeBuffer press, pressN;           // the pressure pass (#1168): each cell's head (int, by slot, kept while the slot is
-                                           // held) and this substep's (scratch); bound only with the pass on
-    // Async readback (#669): the dispatch's flags and its bricks' cells packed (fluid_pack.comp) are copied into a persistent
-    // mapped buffer behind a fence and read the next tick; without buffer storage, the old per-brick downloads.
-    ComputeProgram pack, flowPack; // flowPack: per column the solver's current, for drawing (#677)
-    ComputeBuffer flowPacked;
-    bool realFlow = false;      // the drawn current from the solver (RAYLIBGAME_FLUID_REALFLOW=0: the surface-slope estimate)
-    ComputeBuffer packed;
-    unsigned rbBuf = 0; unsigned char* rbPtr = nullptr; size_t rbCap = 0; void* rbFence = nullptr; size_t rbFlagsBytes = 0, rbSinkAt = 0, rbSinkBytes = 0; bool sinkOn = false; // sinkOn: some release measures its outflow (#656); rbSinkAt: its counters in the mapped buffer
-    size_t rbFlowAt = 0, rbFlowBytes = 0; // the drawn current's columns in the mapped buffer (#677), after the sink counters
-    size_t flowDownBytes = 0;             // synchronous readback (lockstep, #3417): the columns waiting in flowPacked for the download
-    bool asyncRb = false;
-    // The dry-cell skip (#675, fluid_groups.comp): per slot 3 substeps x 64 group bits (wet), the listed groups + dispatch args.
-    ComputeProgram groups;
-    ComputeBuffer mask, glist;
-    ComputeBuffer sinkOut; // per slot: fill units its sinks took in (river flow, #656; binding 12)
-    // The column-pair flow's scratch (#680, FLUID_COLUMNS; binding 13): a cell's delta, demand, capacity and its pairs'
-    // codes, 20 bytes (only allocated with the column model on).
-    ComputeBuffer col;
-    bool colOn = false;
-    bool groupsOn = false;
-    int maskCur = 0;
-    int capacity = 0;                      // bricks
-    std::vector<Brick*> owner;             // slot -> brick
-    std::vector<Site*> ownerSite;
-    std::vector<int> lastList;             // slots processed by the last dispatch
-    int lastN = 0;                         // substeps in it
-    bool nbrDirty = false;
-    // Flow readout (#392): watched bricks' flux blocks (fluid_step.comp bindings 6-7).
-    ComputeBuffer watch, flux;
-    std::vector<int> watchOf;              // slot -> flux block, -1 (uploaded to `watch`)
-    int fluxBlocks = 0;
-    struct WatchCell { int block, cell; Vector3 e, n, u; float wx, wy, wz; }; // w: 1 / the ball's cells on its line along each axis
-    std::vector<std::vector<WatchCell>> watchCells; // per flow watch: its cells as resolved for the last dispatch
-} G;
-int G_Capacity() { return G.capacity; }
-
-// Flow watches (#392): Fluid::FlowAt asks for the flow around a point; GpuTick resolves each to cells, reads their flux
-// every tick and publishes a smoothed value. A watch nobody asked about for 3 s is dropped.
 struct FlowWatch { uint64_t body = 0; Vector3 local{}; float r = 1.0f; double lastAsk = 0.0; Vector3 value{}; };
 std::vector<FlowWatch> flowWatches;
 std::mutex flowMx;
 
-constexpr unsigned kCellsPerBrick = (unsigned)B3;
-constexpr unsigned kFacePBytes = 8, kFaceNBytes = 16; // half-precision face flows a cell (#675; were 16 and 32)
-constexpr unsigned kColBytes = 28;                    // the column flow's scratch a cell (#680: delta, demand, capacity, codes; #2762: the pairs' carries)
 
-bool GpuInit() {
-    if (G.init) return G.ok;
-    G.init = true;
-    GpuMemTag gm_("fluid"); // VRAM accounting (#302, #1603: the brick buffers)
-    G.ok = Compute_Available() && G.step.load("resources/compute/fluid_step.comp") && G.delta.load("resources/compute/fluid_delta.comp");
-    if (G.ok) {
-        G.list.create(64 * 4); G.deltas.create(64 * 16); G.inS.create(64 * 4); G.flags.create(64 * 4); G.nbrs.create(64 * 24);
-        G.a.create(64 * kCellsPerBrick * 4); G.b.create(64 * kCellsPerBrick * 4);
-        const std::vector<float> noFlow((size_t)64 * kCellsPerBrick * 8, 0.0f);
-        G.faceP.create(64 * kCellsPerBrick * kFacePBytes, noFlow.data()); G.faceN.create(64 * kCellsPerBrick * kFaceNBytes, noFlow.data());
-        if (PressureOn()) { G.press.create(64 * kCellsPerBrick * 4, noFlow.data()); G.pressN.create(64 * kCellsPerBrick * 4, noFlow.data()); } // (#1168: zeros)
-        G.capacity = 64;
-        G.owner.assign(64, nullptr); G.ownerSite.assign(64, nullptr);
-        const std::vector<unsigned> zeros(64, 0u);
-        G.flags.upload(zeros.data(), 64 * 4);
-        G.sinkOut.create(64 * 4, zeros.data());
-        G.colOn = EnvFlagOr("FLUID_COLUMNS", true); // on by default (#2291)
-        if (G.colOn) { const std::vector<unsigned> zc((size_t)64 * kCellsPerBrick * kColBytes / 4, 0u); G.col.create(64 * kCellsPerBrick * kColBytes, zc.data()); }
-        // Async readback (#669): buffer storage for the persistent mapping, the pack pass; else the old downloads.
-        // Lockstep (tests) reads each dispatch back as it ends (GpuTick, #680): synchronously.
-        G.asyncRb = !EnvFlag("RAYLIBGAME_FLUID_SYNC_READBACK") && !EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP") && GL_Caps().bufferStorage && glad_glFenceSync && G.pack.load("resources/compute/fluid_pack.comp");
-        if (G.asyncRb) G.packed.create(64 * kCellsPerBrick * 2);
-        // Not tied to the async readback (#3417): lockstep and the download path read the current back synchronously too.
-        G.realFlow = !(getenv("RAYLIBGAME_FLUID_REALFLOW") && atoi(getenv("RAYLIBGAME_FLUID_REALFLOW")) == 0) && G.flowPack.load("resources/compute/fluid_flowpack.comp");
-        if (G.realFlow) G.flowPacked.create(64 * 256 * 4);
-        G.groupsOn = !(getenv("RAYLIBGAME_FLUID_GROUPS") && atoi(getenv("RAYLIBGAME_FLUID_GROUPS")) == 0) && glad_glDispatchComputeIndirect && G.groups.load("resources/compute/fluid_groups.comp");
-        if (G.groupsOn) {
-            const std::vector<unsigned> zero((size_t)(8 + 64 * 64), 0u);
-            G.mask.create(64 * 6 * 4, zero.data()); G.glist.create((8 + 64 * 64) * 4, zero.data());
-        }
-    }
-    TraceLog(LOG_WARNING, "Fluid: %s%s", G.ok ? "GPU compute" : "CPU (no compute)", G.asyncRb ? ", async readback" : "");
-    return G.ok;
-}
-
-void GpuGrow(int need) {
-    if (need <= G.capacity) return;
-    int cap = G.capacity;
-    while (cap < need) cap *= 2;
-    auto grow = [](ComputeBuffer& buf, unsigned bytesOld, unsigned bytesNew) {
-        ComputeBuffer nb; nb.create(bytesNew);
-        rlCopyShaderBuffer(nb.id, buf.id, 0, 0, bytesOld);
-        buf.destroy(); buf = nb;
-    };
-    grow(G.a, G.capacity * kCellsPerBrick * 4, cap * kCellsPerBrick * 4);
-    grow(G.b, G.capacity * kCellsPerBrick * 4, cap * kCellsPerBrick * 4);
-    grow(G.faceP, G.capacity * kCellsPerBrick * kFacePBytes, cap * kCellsPerBrick * kFacePBytes);
-    grow(G.faceN, G.capacity * kCellsPerBrick * kFaceNBytes, cap * kCellsPerBrick * kFaceNBytes);
-    if (PressureOn()) { grow(G.press, G.capacity * kCellsPerBrick * 4, cap * kCellsPerBrick * 4); grow(G.pressN, G.capacity * kCellsPerBrick * 4, cap * kCellsPerBrick * 4); }
-    grow(G.flags, G.capacity * 4, cap * 4);
-    grow(G.sinkOut, G.capacity * 4, cap * 4);
-    if (G.colOn) grow(G.col, G.capacity * kCellsPerBrick * kColBytes, cap * kCellsPerBrick * kColBytes);
-    if (G.groupsOn) {
-        grow(G.mask, G.capacity * 6 * 4, cap * 6 * 4);
-        const std::vector<unsigned> zero((size_t)(8 + cap * 64), 0u);
-        G.glist.destroy(); G.glist.create((unsigned)zero.size() * 4, zero.data());
-    }
-    G.inS.resize(cap * 4);
-    G.nbrs.resize(cap * 24);
-    const std::vector<unsigned> zeros(cap - G.capacity, 0u);
-    G.flags.upload(zeros.data(), (unsigned)zeros.size() * 4, G.capacity * 4);
-    G.sinkOut.upload(zeros.data(), (unsigned)zeros.size() * 4, G.capacity * 4);
-    G.owner.resize(cap, nullptr); G.ownerSite.resize(cap, nullptr);
-    G.capacity = cap;
-    G.nbrDirty = true;
-}
-
-// #2762: a slot's column scratch holds its pairs' carries between substeps: zero the whole record (delta, demand, capacity and codes are rewritten every substep).
-void GpuZeroCarry(int slot) {
-    if (!CarryOn() || !G.colOn || slot < 0) return;
-    static const std::vector<unsigned> noCol((size_t)kCellsPerBrick * kColBytes / 4, 0u);
-    G.col.upload(noCol.data(), kCellsPerBrick * kColBytes, slot * kCellsPerBrick * kColBytes);
-}
-
-void GpuUploadBrick(const Brick& b) {
-    static std::vector<unsigned> packed(kCellsPerBrick);
-    for (int i = 0; i < B3; ++i) packed[i] = b.fill[i] | ((unsigned)b.flags[i] << 8) | ((unsigned)b.target[i] << 16) | ((unsigned)b.shut[i] << 24); // shut in bits 24-31 (#454)
-    G.a.upload(packed.data(), kCellsPerBrick * 4, b.slot * kCellsPerBrick * 4);
-    G.b.upload(packed.data(), kCellsPerBrick * 4, b.slot * kCellsPerBrick * 4);
-    static const std::vector<float> noFlow((size_t)kCellsPerBrick * 4, 0.0f); // a (re)classified brick starts at rest (#642)
-    G.faceP.upload(noFlow.data(), kCellsPerBrick * kFacePBytes, b.slot * kCellsPerBrick * kFacePBytes);
-    GpuZeroCarry(b.slot);
-    if (PressureOn()) { // (#1168) the heads it had when its slot was given back (as the CPU keeps them), else none
-        static const std::vector<int32_t> none(kCellsPerBrick, 0);
-        G.press.upload(b.press.size() == (size_t)kCellsPerBrick ? b.press.data() : none.data(), kCellsPerBrick * 4, b.slot * kCellsPerBrick * 4);
-    }
-    if (G.groupsOn) { static const unsigned all[6] = { ~0u, ~0u, ~0u, ~0u, ~0u, ~0u }; G.mask.upload(all, 24, b.slot * 24); } // every group listed once: the next substeps narrow it
-}
-
-// Flow readout (#392). Read: the flux the last dispatch added in the watched cells, summed per watch into body-local
-// m^3/s (two faces per axis: halved), each cell weighted 1 / the cells of the ball on its line along that axis: the mean flux
-// through the ball's parallel slices, so a watch spanning a channel reads its discharge at any cell size (W4c: the old
-// division by the diameter under-read 3x with quarter-metre cells), smoothed over ~0.5 s; the buffer is cleared for the next dispatch.
-void GpuFlowRead() {
-    if (G.fluxBlocks <= 0 || G.watchCells.empty()) return;
-    ++diagFlowReads;
-    std::vector<int> fx((size_t)G.fluxBlocks * kCellsPerBrick * 4);
-    G.flux.download(fx.data(), (unsigned)(fx.size() * 4));
-    const float perSecond = WaterField::CellVolume() / (255.0f * (float)kTickSeconds * (float)(std::max(1, speed.load()) * gTickMul)); // fill units a dispatch (a tick, or the ticks it caught up, #1425) -> m^3/s
-    std::lock_guard<std::mutex> lk(flowMx);
-    for (size_t w = 0; w < G.watchCells.size() && w < flowWatches.size(); ++w) {
-        Vector3 sum{};
-        for (const auto& c : G.watchCells[w]) {
-            const int* f = &fx[((size_t)c.block * kCellsPerBrick + c.cell) * 4];
-            sum = Vector3Add(sum, Vector3Add(Vector3Add(Vector3Scale(c.e, (float)f[0] * c.wx), Vector3Scale(c.n, (float)f[1] * c.wy)), Vector3Scale(c.u, (float)f[2] * c.wz)));
-        }
-        const Vector3 q = Vector3Scale(sum, 0.5f * perSecond); // each line through the ball weighted 1 / its cells: the flux through its disc (W4c)
-        flowWatches[w].value = Vector3Lerp(flowWatches[w].value, q, 0.1f);
-    }
-    std::fill(fx.begin(), fx.end(), 0);
-    G.flux.upload(fx.data(), (unsigned)(fx.size() * 4));
-}
-
-// Resolve: each live watch to the cells within its radius in bricks on the GPU; one flux block per watched brick.
-void GpuFlowResolve() {
-    {   // Nothing watched now or last time, buffers sized: nothing to rebuild (the common case: no meters or wheels).
-        std::lock_guard<std::mutex> lk(flowMx);
-        if (flowWatches.empty() && G.fluxBlocks == 0 && (int)G.watchOf.size() == G.capacity) return;
-    }
-    std::vector<int> watchOf(G.capacity, -1);
-    std::vector<std::vector<GpuState::WatchCell>> cells;
-    int blocks = 0;
-    {
-        std::lock_guard<std::mutex> lk(flowMx);
-        const double now = GetTime();
-        flowWatches.erase(std::remove_if(flowWatches.begin(), flowWatches.end(), [&](const FlowWatch& w) { return now - w.lastAsk > 3.0; }), flowWatches.end());
-        cells.resize(flowWatches.size());
-        for (size_t w = 0; w < flowWatches.size(); ++w) {
-            const FlowWatch& fw = flowWatches[w];
-            Site* s = SiteFor(fw.body, fw.local, false);
-            if (!s) continue;
-            int ci, cj, ck;
-            s->cellOf(fw.local, ci, cj, ck);
-            const float rc = fw.r / WaterField::CellSize(); // the watch radius in cells
-            const int R = (int)ceilf(rc);
-            for (int dk = -R; dk <= R; ++dk)
-                for (int dj = -R; dj <= R; ++dj)
-                    for (int di = -R; di <= R; ++di) {
-                        if (di * di + dj * dj + dk * dk > rc * rc) continue;
-                        Brick* b; int i;
-                        if (!s->cell(ci + di, cj + dj, ck + dk, b, i) || b->slot < 0) continue;
-                        if (watchOf[b->slot] < 0) watchOf[b->slot] = blocks++;
-                        auto line = [&](int a, int b2) { return 1.0f / (2.0f * floorf(sqrtf(std::max(0.0f, rc * rc - (float)(a * a + b2 * b2)))) + 1.0f); };
-                        cells[w].push_back({ watchOf[b->slot], i, s->e, s->n, s->u, line(dj, dk), line(di, dk), line(di, dj) });
-                    }
-        }
-    }
-    if ((int)G.watchOf.size() != G.capacity || watchOf != G.watchOf) {
-        if (G.watch.bytes < (unsigned)G.capacity * 4) { if (G.watch.id) G.watch.destroy(); G.watch.create((unsigned)G.capacity * 4); }
-        G.watch.upload(watchOf.data(), (unsigned)G.capacity * 4);
-        G.watchOf = watchOf;
-    }
-    const unsigned need = (unsigned)std::max(1, blocks) * kCellsPerBrick * 16;
-    if (G.flux.bytes < need) { // grown (cleared)
-        if (G.flux.id) { G.flux.destroy(); } G.flux.create(need);
-        const std::vector<int> zeros(need / 4, 0);
-        G.flux.upload(zeros.data(), need);
-    }
-    G.fluxBlocks = blocks;
-    G.watchCells = std::move(cells);
-}
-
-// The CPU twins of the two above (#3650): same units, same signs, host memory. The statics persist across ticks, as G's.
+// Host memory; the statics persist across ticks (#3650).
 int cpuFluxBlocks = 0;
-std::vector<std::vector<GpuState::WatchCell>> cpuFlowCells;
+std::vector<std::vector<FlowWatchCell>> cpuFlowCells;
 
 // Resolve: each live watch to the cells within its radius in bricks on the CPU; one flux block per watched brick.
 void CpuFlowResolve(FluidKernel::Grid& g) {
@@ -2373,7 +2126,7 @@ void CpuFlowResolve(FluidKernel::Grid& g) {
     cpuFluxBlocks = blocks;
 }
 
-// Read the flux the last substeps added in the watched cells into each watch's smoothed value (the CPU twin of GpuFlowRead).
+// Read the flux the last substeps added in the watched cells into each watch's smoothed value.
 void CpuFlowRead(FluidKernel::Grid& g) {
     if (cpuFluxBlocks <= 0 || cpuFlowCells.empty()) return;
     ++diagFlowReads;
@@ -2391,54 +2144,6 @@ void CpuFlowRead(FluidKernel::Grid& g) {
     std::fill(g.flux.begin(), g.flux.begin() + (size_t)cpuFluxBlocks * 4096 * 4, 0);
 }
 
-// Released reaches' outflow (#656): what their sinks took in, credited to each sink brick's release. It rides the async
-// readback (copied with the flags each dispatch, read a tick later); without it, a stalling download once a second (with
-// 1800 bricks at 0.25 m cells that stall was a 35 ms frame every second).
-void creditSinks(const unsigned* units, int slots) {
-    for (int slot = 0; slot < slots && slot < (int)G.owner.size(); ++slot) {
-        const Brick* br = G.owner[slot];
-        Site* st = G.ownerSite[slot];
-        if (units[slot] && br && st && br->sinkRelease >= 0 && br->sinkRelease < (int)st->releases.size()) st->releases[br->sinkRelease].sinkUnits += (double)(int32_t)units[slot]; // net, signed (#875)
-    }
-}
-
-// The drawn current (#677): per column the solver's flow at its surface, 1 KB a brick (fluid_flowpack.comp), for the first
-// `count` bricks of the dispatch list. Reads the cells and the faces only: the simulated water is untouched.
-void dispatchFlowPack(size_t count, int bricks) {
-    const size_t flowBytes = count * 256 * 4;
-    if (G.flowPacked.bytes < flowBytes) G.flowPacked.resize((unsigned)(flowBytes * 2));
-    G.flowPack.use();
-    G.flowPack.setUint("count", (unsigned)count);
-    const float cs = WaterField::CellSize();
-    rlSetUniform(G.flowPack.uniform("cellSize"), &cs, RL_SHADER_UNIFORM_FLOAT, 1);
-    G.flowPack.setInt("columns", G.colOn ? 1 : 0); // #855: column records sit at run bottoms, with the units moved
-    { FluidKernel::Params kp; kp.setCell(cs, ColumnCells()); G.flowPack.setFloat("unitFlow", 1.0f / ((kGpuSubstepSeconds / SubstepScale()) * kp.units)); }
-    G.a.bind(0); G.list.bind(3); G.faceN.bind(9); G.flowPacked.bind(13);
-    // The water surface's column records (#3450): the listed bricks that hold a tile get theirs written in the same pass
-    // (bindings 2, 4 and 5; the step binds its own buffers there again before its next dispatch).
-    const bool records = TilesOn() && T.bufTiles > 0;
-    G.flowPack.setInt("records", records ? 1 : 0);
-    if (records) {
-        static std::vector<uint32_t> tileOf;
-        tileOf.resize(count);
-        for (size_t li = 0; li < count; ++li) {
-            Brick* br = G.owner[G.lastList[li]];
-            const bool has = br && br->tile >= 0 && br->tile < T.bufTiles;
-            tileOf[li] = has ? (uint32_t)br->tile : kNoTile;
-            if (has) { br->recDispatch = T.dispatchSeq; ++T.gpuTiles; }
-        }
-        const unsigned listBytes = (unsigned)(count * 4);
-        if (!T.listTiles.id) T.listTiles.create(std::max(listBytes * 2, 256u));
-        else if (T.listTiles.bytes < listBytes) T.listTiles.resize(listBytes * 2);
-        T.listTiles.upload(tileOf.data(), listBytes);
-        T.upBytes += listBytes;
-        G.flowPack.setInt("filmMin", WaterField::FilmMinFill());
-        G.flowPack.setUint("tick", T.tick);
-        G.nbrs.bind(2); T.listTiles.bind(4); T.buf.bind(5);
-    }
-    G.flowPack.dispatch(1, bricks);
-}
-
 // Keeps a brick's drawn current from `fp` (256 columns, east in the low 16 bits and north in the high), and sums it into the
 // settle window (#1032).
 void takeColFlow(Brick* br, const uint32_t* fp) {
@@ -2449,416 +2154,7 @@ void takeColFlow(Brick* br, const uint32_t* fp) {
     ++br->winColN;
 }
 
-// glClientWaitSync result -> true only when the copy is done. (#4569, mirrors terraingpu.cpp's FenceWaitState).
-static bool RbWaitDone(GLenum r) { return r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED; }
-
-// 1. of GpuTick: the results of the last dispatch - which bricks changed (and want neighbours), then their cells. Also right
-// after the dispatch in lockstep (#680: a tick's commands then meet the state the GPU is about to step, as on the CPU).
-void GpuReadback() {
-    // 1. Results of the last dispatch: which bricks changed (and want neighbours), then their cells.
-    if (!G.lastList.empty()) {
-        // The flags and packed cells: from the mapped buffer the last dispatch copied into (#669: no stall; the copy was
-        // queued a tick ago), else downloaded.
-        std::vector<unsigned> flagsV;
-        const unsigned* flags = nullptr;
-        const uint32_t* packed = nullptr;
-        bool mapped = false;
-        if (G.asyncRb && G.rbFence) {
-            // Wait again until the copy is done (#1679): skipping this readback is not safe, GpuTick dispatches next and
-            // overwrites lastList, the fence and the mapped buffer, so these results would be lost. A failed wait (a broken
-            // fence) drops to the download path below instead of reading a buffer the copy may not have filled. The wait is
-            // bounded at 10 tries x 100 ms; a timed-out wait is failed. (#4569)
-            GLenum waited = GL_WAIT_FAILED;
-            for (int tries = 0; tries < 10; ++tries) { // (#4569) at most 10 x 100 ms: a stuck fence must not hang the fluid tick
-                waited = glClientWaitSync((GLsync)G.rbFence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull); // 100 ms a try
-                if (RbWaitDone(waited) || waited == GL_WAIT_FAILED) break;
-            }
-            glDeleteSync((GLsync)G.rbFence); G.rbFence = nullptr;
-            mapped = RbWaitDone(waited); // (#4569) timed out or failed: the download path below
-        }
-        if (mapped) {
-            flags = (const unsigned*)G.rbPtr;
-            packed = (const uint32_t*)(G.rbPtr + G.rbFlagsBytes);
-            if (G.rbSinkBytes) creditSinks((const unsigned*)(G.rbPtr + G.rbSinkAt), (int)(G.rbSinkBytes / 4)); // #656
-            // The drawn current (#677): per column the solver's flow, kept on the brick until it next publishes.
-            if (G.rbFlowBytes) {
-                const uint32_t* fp = (const uint32_t*)(G.rbPtr + G.rbFlowAt);
-                const size_t n = std::min(G.lastList.size(), G.rbFlowBytes / (256 * 4));
-                for (size_t li = 0; li < n; ++li) {
-                    Brick* br = G.owner[G.lastList[li]];
-                    if (br) takeColFlow(br, fp + li * 256);
-                }
-            }
-        } else {
-            flagsV.resize(G.capacity);
-            G.flags.download(flagsV.data(), G.capacity * 4);
-            flags = flagsV.data();
-            // The same current by a synchronous download (lockstep and the no-buffer-storage path, #3417: they drew the
-            // surface-slope estimate instead).
-            if (G.flowDownBytes) {
-                static std::vector<uint32_t> fpv;
-                fpv.resize(G.flowDownBytes / 4);
-                G.flowPacked.download(fpv.data(), (unsigned)G.flowDownBytes);
-                const size_t n = std::min(G.lastList.size(), G.flowDownBytes / (256 * 4));
-                for (size_t li = 0; li < n; ++li)
-                    if (Brick* br = G.owner[G.lastList[li]]) takeColFlow(br, fpv.data() + li * 256);
-                G.flowDownBytes = 0;
-            }
-        }
-        const int flagSlots = packed ? (int)(G.rbFlagsBytes / 4) : G.capacity;
-        static std::vector<unsigned> cells(kCellsPerBrick);
-        static const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
-        // A brick the CPU reclassified since that dispatch (upload pending) or is reclassifying now (not ready: a worker reads
-        // its fill) keeps the CPU state: the GPU's older fill would put water back into cells that became solid (PR #129 review).
-        // A steady brick (#674) is read back on one tick in kSteadySampleTicks (staggered by slot); it keeps running between.
-        static long long rbTick = 0;
-        ++rbTick;
-        auto sampled = [&](int slot, const Brick* br) { return !br->steady || (rbTick + slot) % kSteadySampleTicks == 0; };
-        auto takes = [&](size_t li) {
-            const int slot = G.lastList[li];
-            const Brick* br = G.owner[slot];
-            return br && G.ownerSite[slot] && slot < flagSlots && (flags[slot] & 1u) && br->ready && !br->upload && sampled(slot, br);
-        };
-        // The packed cells into the bricks, on the workers (#669: ~3000 bricks x 4096 cells on the main thread took ~10 ms a tick);
-        // drift: how far a settled brick's cells moved from where it settled.
-        std::vector<int> drift(G.lastList.size(), 0);
-        if (packed) {
-            const int n = (int)G.lastList.size();
-            const int parts = std::max(1, std::min(n, CpuThreads()));
-            auto unpack = [&](int part) {
-                for (int li = part; li < n; li += parts) {
-                    if (!takes((size_t)li)) continue;
-                    Brick* br = G.owner[G.lastList[li]];
-                    const uint32_t* pc = packed + (size_t)li * (kCellsPerBrick / 2);
-                    for (int i = 0; i < B3; ++i) {
-                        const uint32_t v = (pc[i >> 1] >> ((i & 1) * 16)) & 0xFFFFu; // fill | kind << 8 (fluid_pack.comp)
-                        br->fill[i] = (uint8_t)(v & 255u);
-                        br->flags[i] = (uint8_t)((br->flags[i] & ~kKindMask) | (((v >> 8) & 7u) << kKindShift));
-                    }
-                    drift[li] = br->settled ? SettleDrift(*br) : 0;
-                }
-            };
-            ParallelParts(WorldJobs(), parts, unpack, -3.0f, JobTag::Fluid); // (#1671)
-        }
-        for (size_t li = 0; li < G.lastList.size(); ++li) {
-            const int slot = G.lastList[li];
-            Brick* br = G.owner[slot];
-            Site* site = G.ownerSite[slot];
-            if (!br || !site || slot >= flagSlots) continue;
-            const unsigned fl = flags[slot];
-            if (fl & 1u) ++br->winFlow; // the GPU changed it this tick (steady flow, #674)
-            if (br->steady && !takes(li)) {
-                // Steady, not read this tick: it keeps running (no idle count: the water still passes through).
-            } else if (br->steady) {
-                br->changed = true; // read back: published (its levels are checked at the end of the settle window)
-            } else if (takes(li)) {
-                if (!packed) {
-                    G.a.download(cells.data(), kCellsPerBrick * 4, slot * kCellsPerBrick * 4);
-                    for (int i = 0; i < B3; ++i) {
-                        br->fill[i] = (uint8_t)(cells[i] & 255u);
-                        br->flags[i] = (uint8_t)((br->flags[i] & ~kKindMask) | (((cells[i] >> 8) & 255u) & kKindMask));
-                    }
-                    if (br->settled) drift[li] = SettleDrift(*br);
-                }
-                if (br->settled && drift[li] <= kSettleDiff) br->changed = true; // a resting brick at the edge of a dispatch: stays asleep (#366)
-                else {
-                    if (br->settled) { ++wakeGpu; br->settled = false; }
-                    Touch(br);
-                    for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->active = true; o->idle = 0; }
-                }
-            } else if (br->active && (br->idle += G.lastN) > kSleepSteps) {
-                br->active = false;
-            }
-            // A face request: the neighbour brick is made if missing, woken if asleep - as the CPU tick does (#855: here it was
-            // only made, so the column pairs' requests never woke a sleeping brick on the GPU, and CPU and GPU parted once
-            // bricks slept; nor did a resting brick at a dispatch's edge pass its requests on).
-            for (int face = 0; face < 6; ++face)
-                if (fl & (2u << face)) {
-                    TraceRequest(br, face, br->nbr[face] != nullptr);
-                    if (Brick* o = br->nbr[face]) { o->active = true; o->idle = 0; }
-                    else ensureQueue.push_back({ site, br->bi + d[face][0], br->bj + d[face][1], br->bk + d[face][2] });
-                }
-        }
-        FlushEnsures(); // the missing bricks asked for, in one fixed order (#982)
-        // An inactive brick holds no momentum (#855): a slot given back and taken again starts at rest (GpuUploadBrick), so a
-        // brick that ran asleep (at a dispatch's edge) drops what it carried, here and in the CPU tick alike.
-        for (size_t li = 0; li < G.lastList.size(); ++li)
-            if (Brick* br = G.owner[G.lastList[li]]; br && !br->active) br->zeroFaces = true;
-        static std::vector<unsigned> zeros;
-        zeros.assign(G.capacity, 0u);
-        G.flags.upload(zeros.data(), G.capacity * 4);
-        G.lastList.clear();
-    }
-}
-
-void GpuTick(int n) {
-    ++diagDispatches;
-    ++T.dispatchSeq; // (#3450) a tile is the GPU's only if this dispatch's flow pack writes it
-    G.sinkOn = false;
-    for (auto& s : sites) for (const Site::Release& r : s->releases) G.sinkOn = G.sinkOn || r.piece >= 0;
-    static int sinkTick = 0;
-    if (!G.asyncRb && G.sinkOn && ++sinkTick % 20 == 0 && G.capacity > 0) {
-        static std::vector<unsigned> units, zeros;
-        units.resize(G.capacity); zeros.assign(G.capacity, 0u);
-        G.sinkOut.download(units.data(), G.capacity * 4);
-        G.sinkOut.upload(zeros.data(), G.capacity * 4);
-        creditSinks(units.data(), G.capacity);
-    }
-    GpuReadback();
-    GpuTimer_Mark("fluid-read"); // benches: the readback above (#669)
-    GpuFlowRead(); // 1b. the watched cells' flux since the last read (#392)
-    // 2. Slots for classified bricks; whole bricks up.
-    int used = 0;
-    for (Brick* o : G.owner) used += o ? 1 : 0;
-    // Only bricks near awake water hold a slot (#675): the awake ones, and two rings of neighbours (the step runs a ring and
-    // reads across its faces; the column depth looks down further). One not needed for kSlotKeepTicks gives its slot back:
-    // its CPU copy is current (results come back every tick it runs), and it goes up whole when it is needed again, without
-    // waking (a read-only ring would wake the next ring: a whole lake). A settled lake then holds no GPU memory.
-    static long long slotTick = 0;
-    ++slotTick;
-    static const bool keepAll = EnvFlag("RAYLIBGAME_FLUID_KEEP_SLOTS"); // A/B: every brick keeps its slot (before #675)
-    for (auto& s : sites)
-        for (auto& kv : s->bricks) {
-            Brick& br = *kv.second;
-            if (!br.ready || !(br.active || br.upload || keepAll)) continue;
-            br.slotNeeded = slotTick;
-            for (Brick* o : br.nbr) {
-                if (!o) continue;
-                o->slotNeeded = slotTick;
-                for (Brick* o2 : o->nbr) if (o2) o2->slotNeeded = slotTick;
-            }
-        }
-    for (auto& s : sites)
-        for (auto& kv : s->bricks) {
-            Brick& br = *kv.second;
-            if (!br.ready) continue;
-            const bool needed = slotTick - br.slotNeeded <= kSlotKeepTicks;
-            if (br.slot >= 0 && !needed && !br.active && !br.upload) { // released
-                if (PressureOn()) { br.press.resize(kCellsPerBrick); G.press.download(br.press.data(), kCellsPerBrick * 4, br.slot * kCellsPerBrick * 4); } // (#1168, rare)
-                G.owner[br.slot] = nullptr; G.ownerSite[br.slot] = nullptr;
-                br.slot = -1; --used; G.nbrDirty = true; ++slotReleases;
-                continue;
-            }
-            if (br.slot < 0) {
-                if (!needed) continue;
-                GpuGrow(used + 1);
-                int slot = 0;
-                while (G.owner[slot]) ++slot;
-                br.slot = slot; G.owner[slot] = &br; G.ownerSite[slot] = s.get();
-                ++used;
-                G.nbrDirty = true;
-                if (br.hadSlot && !br.upload) { GpuUploadBrick(br); continue; } // back from release: up as it is, asleep
-                br.upload = true;
-            }
-            if (br.upload) { GpuUploadBrick(br); br.upload = false; br.active = true; br.idle = 0; G.nbrDirty = true; }
-            br.hadSlot = true;
-        }
-    slotsUsed = used;
-    if (G.nbrDirty) {
-        std::vector<int> nb(G.capacity * 6, -1);
-        for (int slot = 0; slot < G.capacity; ++slot)
-            if (Brick* br = G.owner[slot])
-                for (int f = 0; f < 6; ++f) nb[slot * 6 + f] = (br->nbr[f] && br->nbr[f]->ready && br->nbr[f]->slot >= 0) ? br->nbr[f]->slot : -1;
-        G.nbrs.upload(nb.data(), G.capacity * 24);
-        G.nbrDirty = false;
-    }
-    GpuTimer_Mark("fluid-upload"); // benches: slots and whole-brick uploads, neighbours (#669)
-    // 3. The CPU's deltas (summed per cell).
-    if (!gpuDeltas.empty()) {
-        struct D { unsigned cell; int delta; unsigned kind; unsigned pad; };
-        // std430 block Deltas (resources/compute/fluid_delta.comp): struct Delta { uint cell; int delta; uint kind; uint pad; }, uploaded to G.deltas.
-        static_assert(sizeof(D) == 16 && offsetof(D, cell) == 0 && offsetof(D, delta) == 4 && offsetof(D, kind) == 8 && offsetof(D, pad) == 12, "std430 Delta: fluid_delta.comp");
-        // Summed per cell by a sort (#669: a hash map of a big pool's levelling nudges took ~10 ms a tick).
-        static std::vector<D> raw;
-        raw.clear();
-        for (const GpuDeltaRec& r : gpuDeltas)
-            if (r.b->slot >= 0) raw.push_back({ (unsigned)r.b->slot * kCellsPerBrick + (unsigned)r.i, r.d, r.kind, 0u });
-        gpuDeltas.clear();
-        std::stable_sort(raw.begin(), raw.end(), [](const D& a, const D& b) { return a.cell < b.cell; }); // later deltas' kinds win
-        std::vector<D> list;
-        for (size_t i = 0; i < raw.size();) {
-            D sum = raw[i];
-            size_t j = i + 1;
-            for (; j < raw.size() && raw[j].cell == sum.cell; ++j) { sum.delta += raw[j].delta; sum.kind = raw[j].kind; }
-            if (sum.delta) list.push_back(sum);
-            i = j;
-        }
-        if (!list.empty()) {
-            if (G.deltas.bytes < list.size() * sizeof(D)) G.deltas.resize((unsigned)(list.size() * 2 * sizeof(D)));
-            G.deltas.upload(list.data(), (unsigned)(list.size() * sizeof(D)));
-            G.delta.use();
-            G.delta.setUint("count", (unsigned)list.size());
-            G.delta.setInt("useGroups", G.groupsOn ? 1 : 0);
-            G.a.bind(0); G.deltas.bind(1); G.flags.bind(2); G.nbrs.bind(3); if (G.groupsOn) G.mask.bind(10); // a change wets its group (#675)
-            G.delta.setInt("mode", 0);
-            G.delta.dispatch(((unsigned)list.size() + 63) / 64);
-            // What did not fit (the CPU placed it on a mirror a dispatch old) goes up its column, in list order (#840).
-            G.delta.setInt("mode", 1);
-            G.delta.dispatch(1);
-            for (const D& dd : list) if (Brick* br = G.owner[dd.cell / kCellsPerBrick]) { if (!br->settled) { br->active = true; br->idle = 0; } } // a settled brick took a CPU nudge (levelling) asleep
-        }
-    }
-    // 3b. Bricks that went to sleep hold no momentum (#855; the CPU tick clears its copies): their slots' face records cleared.
-    {
-        static const std::vector<float> noFlow((size_t)kCellsPerBrick * 4, 0.0f);
-        for (auto& s : sites)
-            for (auto& kv : s->bricks) {
-                Brick& br = *kv.second;
-                if (!br.zeroFaces) continue;
-                br.zeroFaces = false;
-                if (br.slot >= 0) { G.faceP.upload(noFlow.data(), kCellsPerBrick * kFacePBytes, br.slot * kCellsPerBrick * kFacePBytes); GpuZeroCarry(br.slot); }
-            }
-    }
-    // 4. The bricks to run: the awake ones and their neighbours (flux only between bricks both in the set).
-    // inS: 0 = not run; a run slot holds its gravity root's float bits (SiteGRoot, #1942: never 0, the shader reads both).
-    std::vector<unsigned> inS(G.capacity, 0u);
-    auto SlotGBits = [](int slot) { float g = SiteGRoot(G.ownerSite[slot]); unsigned u; memcpy(&u, &g, 4); return u; };
-    std::vector<int> list;
-    for (int slot = 0; slot < G.capacity; ++slot) {
-        Brick* br = G.owner[slot];
-        if (!br || !br->active) continue;
-        if (!inS[slot]) { inS[slot] = SlotGBits(slot); list.push_back(slot); }
-        for (int fc = 0; fc < 6; ++fc) {
-            Brick* o = br->nbr[fc];
-            if (!o || o->slot < 0 || inS[o->slot]) continue;
-            // Not run (#669): a brick of solid rock (water never enters it) or a dry brick above (water only rises into it
-            // through sources, pours or levelling, which wake it): under and over a big pool they were most of the dispatch.
-            if (!o->active && !RunsBeside(*o, fc)) continue;
-            inS[o->slot] = SlotGBits(o->slot); list.push_back(o->slot);
-        }
-    }
-    if (list.empty()) return;
-    G.inS.upload(inS.data(), G.capacity * 4);
-    if (G.list.bytes < list.size() * 4) G.list.resize((unsigned)(list.size() * 8));
-    G.list.upload(list.data(), (unsigned)(list.size() * 4));
-    GpuTimer_Mark("fluid-list"); // benches: deltas and the brick list (#669)
-    // 5. n substeps: vertical A -> B, face flows B -> N, apply B, N -> A, P (#642).
-    G.step.use();
-    G.step.setUint("count", (unsigned)list.size());
-    int spread[8], visc[8];
-    float fricLin[8], fricQuad[8];
-    for (int k = 0; k < 8; ++k) { spread[k] = kindMinSpread[k]; visc[k] = kindVisc[k]; KindFriction(k, fricLin[k], fricQuad[k]); }
-    rlSetUniform(G.step.uniform("minSpread"), spread, RL_SHADER_UNIFORM_INT, 8);
-    rlSetUniform(G.step.uniform("visc"), visc, RL_SHADER_UNIFORM_INT, 8);
-    rlSetUniform(G.step.uniform("frictionLin"), fricLin, RL_SHADER_UNIFORM_FLOAT, 8);
-    rlSetUniform(G.step.uniform("frictionQuad"), fricQuad, RL_SHADER_UNIFORM_FLOAT, 8);
-    n *= SubstepScale();
-    const float substepDt = kGpuSubstepSeconds / SubstepScale();
-    rlSetUniform(G.step.uniform("dt"), &substepDt, RL_SHADER_UNIFORM_FLOAT, 1);
-    const float cellSize = WaterField::CellSize();
-    rlSetUniform(G.step.uniform("cellSize"), &cellSize, RL_SHADER_UNIFORM_FLOAT, 1);
-    G.step.setInt("kColumnCells", ColumnCells());
-    { // fill units per m^3 / per metre, the CPU kernel's own floats (#680: the shader divided them itself, not correctly rounded)
-        FluidKernel::Params kp; kp.setCell(cellSize, ColumnCells());
-        G.step.setFloat("kUnits", kp.units); G.step.setFloat("kHu", kp.hu); G.step.setInt("wakeUnits", kp.wakeUnits); G.step.setInt("shareFloat", kp.shareFloat ? 1 : 0); // #1041
-    }
-    static const bool advectOn = !EnvFlag("FLUID_NOADVECT");
-    G.step.setInt("columns", G.colOn ? 1 : 0); // the column-pair flow (#680): its passes in fluid_step.comp
-    G.step.setInt("carryOn", (G.colOn && CarryOn()) ? 1 : 0); // #2762: the sub-unit carry
-    G.step.setFloat("dampLin", FluidKernel::Params{}.dampLin); // #3437: the column pairs' damping
-    G.step.setInt("advect", advectOn ? 1 : 0);
-    if (G.colOn) G.col.bind(13);
-    static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP"); // tests: specks kept (water accounting, #454)
-    static unsigned evapTick = 0;
-    GpuFlowResolve(); // which bricks the flow watches need this dispatch (#392)
-    G.nbrs.bind(2); G.list.bind(3); G.inS.bind(4); G.flags.bind(5); G.watch.bind(6); G.flux.bind(7); G.faceP.bind(8); G.faceN.bind(9); G.sinkOut.bind(12);
-    G.step.setInt("pressure", PressureOn() ? 1 : 0);
-    if (PressureOn()) { G.press.bind(14); G.pressN.bind(15); } // the pressure pass (#1168)
-    const unsigned bricks = (unsigned)list.size(); // 2D dispatch: 64 groups of 64 cells per brick, one row per brick
-    // The dry-cell skip (#675, fluid_groups.comp): each substep runs only the 64-cell groups near water, by indirect dispatch.
-    G.step.setInt("useGroups", G.groupsOn ? 1 : 0);
-    if (G.groupsOn) {
-        G.groups.use();
-        G.groups.setUint("count", bricks);
-        G.mask.bind(10); G.glist.bind(11);
-    }
-    auto pass = [&](int p) {
-        G.step.setInt("pass", p);
-        if (G.groupsOn) G.step.dispatchIndirect(G.glist, 0);
-        else G.step.dispatch(kCellsPerBrick / 64u, bricks);
-    };
-    for (int k = 0; k < n; ++k) {
-        if (G.groupsOn) {
-            G.maskCur = (G.maskCur + 1) % 3;
-            G.groups.use();
-            G.groups.setInt("cur", G.maskCur);
-            G.groups.setInt("mode", 0); G.groups.dispatch(bricks);
-            G.groups.setInt("mode", 1); G.groups.dispatch(1);
-            G.step.use();
-            G.step.setInt("maskCur", G.maskCur);
-        }
-        G.a.bind(0); G.b.bind(1); pass(0);
-        G.b.bind(0); G.a.bind(1); pass(1);
-        if (G.colOn) pass(3); // the column pairs' scaled move (#680)
-        // Specks soak away on one substep in kEvapEvery: one must rest across it. Every substep, a spreading film lost the
-        // edge it had just laid down, again and again (#454: 7-12% of a draining pond).
-        G.step.setInt("evaporate", !noEvap && ++evapTick % (kEvapEvery * (unsigned)SubstepScale()) == 0 ? 1 : 0);
-        pass(2);
-    }
-    G.lastList = list;
-    G.lastN = n;
-    // 6. Async readback (#669): pack the processed bricks' cells, copy them and the flags into the mapped buffer, fence.
-    if (G.asyncRb) {
-        const size_t packedBytes = (size_t)list.size() * kCellsPerBrick * 2, flagsBytes = (size_t)G.capacity * 4;
-        if (G.packed.bytes < packedBytes) G.packed.resize((unsigned)(packedBytes * 2));
-        G.pack.use();
-        G.pack.setUint("count", (unsigned)list.size());
-        G.a.bind(0); G.list.bind(3); G.packed.bind(10);
-        G.pack.dispatch(kCellsPerBrick / 2 / 64u, bricks);
-        const size_t sinkBytes = G.sinkOn ? (size_t)G.capacity * 4 : 0; // released reaches' sink counters (#656)
-        // The drawn current (#677): per column the solver's flow at its surface, 1 KB a brick (fluid_flowpack.comp).
-        const size_t flowBytes = G.realFlow ? (size_t)list.size() * 256 * 4 : 0;
-        if (flowBytes) dispatchFlowPack(list.size(), bricks);
-        const size_t total = flagsBytes + packedBytes + sinkBytes + flowBytes; // mapped: flags, cells, sink counters, current
-        if (G.rbCap < total) {
-            if (G.rbBuf) { glDeleteBuffers(1, (GLuint*)&G.rbBuf); G.rbBuf = 0; G.rbPtr = nullptr; }
-            size_t cap = 1u << 20;
-            while (cap < total) cap <<= 1;
-            GLuint buf = 0;
-            glGenBuffers(1, &buf);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, buf);
-            const GLbitfield mapFlags = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-            GpuMemTag gm_("fluid readback"); // VRAM accounting (#302)
-            glBufferStorage(GL_COPY_WRITE_BUFFER, (GLsizeiptr)cap, nullptr, mapFlags | GL_CLIENT_STORAGE_BIT);
-            G.rbPtr = (unsigned char*)glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, (GLsizeiptr)cap, mapFlags);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-            if (!G.rbPtr) { glDeleteBuffers(1, &buf); G.asyncRb = false; TraceLog(LOG_WARNING, "Fluid: persistent map failed: synchronous readback"); return; }
-            G.rbBuf = buf; G.rbCap = cap;
-        }
-        glBindBuffer(GL_COPY_WRITE_BUFFER, G.rbBuf);
-        glBindBuffer(GL_COPY_READ_BUFFER, G.flags.id);
-        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, (GLsizeiptr)flagsBytes);
-        glBindBuffer(GL_COPY_READ_BUFFER, G.packed.id);
-        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, (GLintptr)flagsBytes, (GLsizeiptr)packedBytes);
-        if (sinkBytes) {
-            glBindBuffer(GL_COPY_READ_BUFFER, G.sinkOut.id);
-            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, (GLintptr)(flagsBytes + packedBytes), (GLsizeiptr)sinkBytes);
-        }
-        if (flowBytes) {
-            glBindBuffer(GL_COPY_READ_BUFFER, G.flowPacked.id);
-            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, (GLintptr)(flagsBytes + packedBytes + sinkBytes), (GLsizeiptr)flowBytes);
-        }
-        glBindBuffer(GL_COPY_READ_BUFFER, 0);
-        glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-        if (sinkBytes) { static std::vector<unsigned> zeros; zeros.assign(G.capacity, 0u); G.sinkOut.upload(zeros.data(), (unsigned)sinkBytes); } // counted from here on
-        G.rbFlagsBytes = flagsBytes;
-        G.rbSinkAt = flagsBytes + packedBytes; G.rbSinkBytes = sinkBytes;
-        G.rbFlowAt = flagsBytes + packedBytes + sinkBytes; G.rbFlowBytes = flowBytes;
-        G.rbFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0); // (#4569) null: GpuReadback then takes the download path
-        if (!G.rbFence) LOG_WARN("Fluid", "glFenceSync failed: this dispatch's readback uses the synchronous download\n");
-        glFlush();
-    } else if (G.realFlow) {
-        // Synchronous readback (lockstep, #3417): the current is packed now and downloaded with the cells in GpuReadback.
-        dispatchFlowPack(list.size(), bricks);
-        G.flowDownBytes = list.size() * 256 * 4;
-    }
-    // Lockstep (tests, #680): read this dispatch back now (synchronously), so the job that follows places its commands on
-    // the state the GPU just reached - the CPU's order (commands, then the substeps) - instead of a dispatch behind.
-    static const bool lockstep = EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP");
-    if (lockstep) GpuReadback();
-}
-
-// CPU mode (#654: no compute shaders - a headless server, FLUID_CPU=1): the same step as the GPU's (fluidkernel.h) on a grid
+// CPU mode (#654: no compute shaders - a headless server; the only kernel since the GPU sim was removed, #4907): the same step the GPU had (fluidkernel.h) on a grid
 // packed each tick from the awake bricks, their neighbours (processed too, as on the GPU) and the ring past them (read only,
 // for the columns and the cells beside), then unpacked with the GPU readback's rules for waking and sleeping.
 FluidKernel::Grid cpuGrid;
@@ -3135,7 +2431,7 @@ static void CpuTickPersistent(int n) {
     });
     FluidKernel::Params p;
     for (int k = 0; k < 8; ++k) { p.minSpread[k] = kindMinSpread[k]; p.visc[k] = kindVisc[k]; KindFriction(k, p.frictionLin[k], p.frictionQuad[k]); }
-    p.dt = kGpuSubstepSeconds / SubstepScale();
+    p.dt = kSubstepSeconds / SubstepScale();
     p.setCell(WaterField::CellSize(), ColumnCells());
     static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP");
     static const bool filmEvapOn = EnvFlagOr("RAYLIBGAME_FILM_EVAP", true); // (#3681) films below 2 cm evaporate
@@ -3511,7 +2807,7 @@ void CpuTick(int n) {
     TickMark();
     FluidKernel::Params p;
     for (int k = 0; k < 8; ++k) { p.minSpread[k] = kindMinSpread[k]; p.visc[k] = kindVisc[k]; KindFriction(k, p.frictionLin[k], p.frictionQuad[k]); }
-    p.dt = kGpuSubstepSeconds / SubstepScale();
+    p.dt = kSubstepSeconds / SubstepScale();
     p.setCell(WaterField::CellSize(), ColumnCells());
     static const bool noEvap = EnvFlag("RAYLIBGAME_FLUID_NOEVAP");
     static const bool filmEvapOn = EnvFlagOr("RAYLIBGAME_FILM_EVAP", true); // (#3681) films below 2 cm evaporate
@@ -3609,16 +2905,6 @@ void CpuTick(int n) {
         CensusCollect(slots, list, skip, ringStart, g.flags.data());
         if (gCensus.ticks % kCensusPrintEvery == 0 && !gTickTiming) FluidCensusPrint("tick"); // (!gTickTiming: the bench keeps its output to the one final block)
     }
-}
-
-void GpuReset() {
-    if (G.capacity > 0) { std::vector<unsigned> zeros(G.capacity, 0u); G.flags.upload(zeros.data(), G.capacity * 4); } // no stale face requests on reused slots
-    for (Brick*& o : G.owner) o = nullptr;
-    for (Site*& o : G.ownerSite) o = nullptr;
-    G.lastList.clear();
-    if (G.rbFence) { glDeleteSync((GLsync)G.rbFence); G.rbFence = nullptr; } // the last dispatch's readback is dropped (#669)
-    gpuDeltas.clear();
-    G.nbrDirty = true;
 }
 
 } // namespace
@@ -4098,7 +3384,6 @@ Fluid::PublishBenchResult Fluid::RunPublishBench(int bricksPerSide, int ticks) {
 void Fluid::Reset() {
     WaitIdle();
     std::lock_guard<std::mutex> lock(simMx);
-    GpuReset(); // the GPU pool forgets its bricks (before the sites holding them go)
     TilesReset(); // and the water surface's tiles (#3450)
     CpuSlotTableClear(); // the slot table's Brick* die with the sites
     partSnaps.clear(); // build parts are read again from the new world (#391)
@@ -4120,8 +3405,8 @@ Fluid::TileStats Fluid::GetTileStats() {
     std::lock_guard<std::mutex> lock(simMx);
     TileStats s;
     s.tiles = T.used; s.capacity = (int)T.owner.size(); s.onGpu = T.bufTiles > 0;
-    s.refused = T.refused; s.syncs = T.syncs; s.uploadBytes = T.upBytes; s.uploadedTiles = T.upTiles; s.gpuTiles = T.gpuTiles;
-    s.checks = T.checks; s.checkedTiles = T.checkedTiles; s.checkedGpuTiles = T.checkedGpu;
+    s.refused = T.refused; s.syncs = T.syncs; s.uploadBytes = T.upBytes; s.uploadedTiles = T.upTiles;
+    s.checks = T.checks; s.checkedTiles = T.checkedTiles;
     s.checkedColumns = T.checkedColumns; s.checkedSimple = T.checkedSimple; s.checkedComplex = T.checkedComplex; s.mismatches = T.mismatches;
     s.handFlips = T.handFlips;
     return s;
@@ -4167,9 +3452,8 @@ Vector3 Fluid::FlowAt(const Planetoid& body, Vector3 local, float radius) {
     const double now = GetTime();
     radius = std::max(0.5f, radius); // as stored: a smaller radius matched no watch and added one every call (#392 review)
     // The CPU path resolves watches in CpuFlowResolve, which expires them every tick: same 3 s rule here as a backstop for
-    // the ticks a tick has no watch work. Not on the GPU path: GpuFlowResolve erases there, and watchCells is indexed by position until its next resolve.
-    if (!gpuMode)
-        flowWatches.erase(std::remove_if(flowWatches.begin(), flowWatches.end(), [&](const FlowWatch& w) { return now - w.lastAsk > 3.0; }), flowWatches.end());
+    // the ticks a tick has no watch work.
+    flowWatches.erase(std::remove_if(flowWatches.begin(), flowWatches.end(), [&](const FlowWatch& w) { return now - w.lastAsk > 3.0; }), flowWatches.end());
     // CPU mode reads its flux back through CpuFlowRead on the plain CPU tick; the persistent-slot path keeps no readout.
     for (FlowWatch& w : flowWatches)
         if (w.body == body.id && fabsf(w.r - radius) < 0.01f && Vector3DistanceSqr(w.local, local) < 0.25f) { w.lastAsk = now; return w.value; }
@@ -4630,12 +3914,12 @@ Fluid::StampResult Fluid::NoteStamp(long long tick, uint64_t hostHash) {
 int Fluid::MismatchCount() { return gStampMismatch; }
 
 // (#747) the one line naming the fluid path, printed once at the first tick's decision: the bench report could not
-// prove which path a run took (FLUID_CPU is read once, in Update's decided block).
+// prove which path a run took (always the CPU kernel since the GPU step was deleted, #4907).
 static bool gFluidPathPrinted = false;
 static void LogFluidPath(FILE* out = stdout) { // (the test passes a temp file: stdout is a macro on MinGW)
     if (gFluidPathPrinted) return;
     gFluidPathPrinted = true;
-    fprintf(out, "[fluid] path=%s\n", gpuMode ? "gpu" : "cpu");
+    fprintf(out, "[fluid] path=%s\n", "cpu");
     fflush(out);
 }
 
@@ -4674,13 +3958,12 @@ void Fluid::Update(Scene& world, float dt) {
     {
         std::lock_guard<std::mutex> lock(simMx); // free: no job is running
         static bool decided = false;
-        if (!decided) { decided = true; gpuMode = !EnvFlag("FLUID_CPU") && GpuInit(); LogFluidPath(); }
+        if (!decided) { decided = true; LogFluidPath(); }
         if (TilesOn()) { // (#3450) the water surface's tiles: the last publish's uploads, before this tick's dispatch
             TilesSync();
             static const bool check = EnvFlag("RAYLIBGAME_WATER_HF_CHECK") && lockstep;
             if (check) TilesCheck();
         }
-        if (gpuMode && !G.lastList.empty()) work = true; // the last dispatch's results still to read back
         for (auto& s : sites) {
             if (!s->pending.empty()) work = true;
             for (auto& kv : s->bricks) if (kv.second->active || kv.second->changed) { work = true; break; }
@@ -4704,17 +3987,6 @@ void Fluid::Update(Scene& world, float dt) {
                 refs[id] = { p->field, p->edits, dynamic_cast<const PlanetField*>(p->field.get()), ps != partSnaps.end() ? ps->second : nullptr, FluidGravityScale(*p) };
             }
     }
-    // GPU substeps: twice the CPU's - the order-independent GPU step moves water one cell a substep, where the
-    // CPU's in-place sweep carried it several cells along the sweep.
-    // GPU lockstep (#680): the job runs here, on the main thread, and steps the GPU where the CPU would step (RunJob).
-    if (gpuMode && lockstep) {
-        { std::lock_guard<std::mutex> c(cmdMx); jobCommands.swap(commands); }
-        running = true; gInlineGpu = true;
-        RunJob();
-        gInlineGpu = false; running = false;
-        return;
-    }
-    if (gpuMode) { std::lock_guard<std::mutex> lock(simMx); GpuTick((int)lround(2 * kSubsteps * (kTickSeconds / 0.05)) * std::max(1, speed.load()) * gTickMul); } // 120 a second, as before
     // (#3757) Focus: main thread, before the job. (#333) Lockstep reads the focus source only
     // (player.nearest is this machine's); SortedFoci makes the set order-free.
     gCpuFoci.clear();
@@ -5339,7 +4611,6 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
 }
 
 Fluid::Stats Fluid::GetStats() { std::lock_guard<std::mutex> p(pubMx); return pubStats; }
-bool Fluid::GpuMode() { return gpuMode; }
 
 void Fluid::WaitIdle() {
     SpinWaitBackoff([] { return !running.load(); }); // running is file-static, so no capture is needed
@@ -5542,13 +4813,6 @@ struct SnapRig { // (#3652) a field-only scene: one body with n plots, ids 1..n,
         world.objects.push_back(std::unique_ptr<Object>(b)); body = b;
     }
 };
-}
-TEST(FluidReadbackFence, WaitDoneOnlyWhenSignalled) {
-    EXPECT_TRUE(RbWaitDone(GL_ALREADY_SIGNALED));
-    EXPECT_TRUE(RbWaitDone(GL_CONDITION_SATISFIED));
-    EXPECT_FALSE(RbWaitDone(GL_TIMEOUT_EXPIRED)); // (#4569) timed out: failed, download path
-    EXPECT_FALSE(RbWaitDone(GL_WAIT_FAILED));
-    EXPECT_FALSE(RbWaitDone(0)); // unknown: not done
 }
 TEST(SnapSolid, CountsIteratesAndComparesWholePlot) {
     SnapSolid s; // (#3564) two sections: {0,0,0} holds two cells, {1,0,0} one
@@ -6514,7 +5778,6 @@ TEST(FluidPathLog, PrintsTheChosenPathExactlyOnce) {
     FILE* tmp = std::tmpfile();
     ASSERT_NE(tmp, nullptr);
     gFluidPathPrinted = false;
-    gpuMode = false;
     LogFluidPath(tmp);
     LogFluidPath(tmp); // the second call must not print again
     fflush(tmp);
@@ -7316,7 +6579,7 @@ TEST(FluidCensus, LiddedColumnChangesCountAsInteriorNotSurface) {
 
 // (#747) The census's previous fill lives in a side table, not in the Brick: 4 KiB a brick with the census off (the first cut
 // kept it as a member). sizeof(Brick) on the 64-bit builds is its pre-#4165 size.
-constexpr size_t kBrickBytesBeforeCensusPrev = 34832; // bytes: the Brick of staging before the member was added (64-bit), plus hashDirty and hashCache (#4883: 16)
+constexpr size_t kBrickBytesBeforeCensusPrev = 34816; // bytes: the Brick without the census member (64-bit); 34816 = staging's 34800 (after #4907 dropped two GPU-only 8-byte fields) plus hashDirty and hashCache (#4883: 16)
 TEST(FluidCensus, BrickCarriesNoCensusPrevFill) {
     if (sizeof(void*) != 8) GTEST_SKIP() << "the size is the 64-bit layout's";
     EXPECT_EQ(sizeof(Brick), (size_t)kBrickBytesBeforeCensusPrev);
@@ -7564,13 +6827,13 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
     // A/B whose identity is claimed in a comment or covered by a test). A new read fails here
     // until it is classified here and in docs/notes/fluid-sim-switches.md.
     static const char* kNonSim[] = {
-        "FLUID_CPU", "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
+        "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
         "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
         "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_AWAKE_SKIP", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
         "RAYLIBGAME_FLUID_FALL_VEC", "RAYLIBGAME_FLUID_FLAG_FIXUP",
-        "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_KEEP_SLOTS", "RAYLIBGAME_FLUID_ONEFANOUT", "RAYLIBGAME_FLUID_REALFLOW",
+        "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_HASHCHECK", "RAYLIBGAME_FLUID_ONEFANOUT", "RAYLIBGAME_FLUID_REALFLOW",
         "RAYLIBGAME_FLUID_RING_TRIM",
-        "RAYLIBGAME_FLUID_SYNC_READBACK", "RAYLIBGAME_FLUID_TRACE", "RAYLIBGAME_FLUID_TRACE_BRICKS",
+        "RAYLIBGAME_FLUID_TRACE", "RAYLIBGAME_FLUID_TRACE_BRICKS",
         "RAYLIBGAME_FLUID_TRACE_CELLS", "RAYLIBGAME_FLUID_TRACE_FILE", "RAYLIBGAME_FLUID_TRACE_STOP",
         "RAYLIBGAME_LOAD_PROFILE", "RAYLIBGAME_RIVERFLOW_LOG", "RAYLIBGAME_RIVERFLOW_WALL",
         "RAYLIBGAME_WATER_HF", "RAYLIBGAME_WATER_HF_BLEND", "RAYLIBGAME_WATER_HF_CHECK",

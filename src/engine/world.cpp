@@ -746,7 +746,7 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
             Shader sh = shader;
             material.shader = sh;
             rlEnableShader(sh.id);
-            if (bind) bind(sh);
+            Translucent_BindOnce(bind, sh);
             SetShaderValue(sh, occluderLoc, occluder.data(), SHADER_UNIFORM_VEC4);
             const int field = 2, off = 0;
             const float t = (float)fmod(GetTime(), 3600.0), whole = 1.0f;
@@ -1942,13 +1942,23 @@ static void UpdateWater(Scene& world) {
     }
     // Water caches only for nodes on screen (#382 review: ring and cached nodes kept ~160 KB each, past 128 MB): a node
     // out of the draw list for 5 s drops it; drawn again, its next water change costs one full build.
+    // (#4867) Spread over kSweepSlices frames: a pass starts every 2 s and each frame walks 1/16 of every body's hash buckets
+    // (a one-frame walk over the ~40k-node ring was a periodic hitch). A rehash between slices can make a pass skip or repeat a
+    // few nodes; the next pass catches them.
     static double lastSweep = 0.0;
-    if (now - lastSweep > 2.0) {
-        lastSweep = now;
+    static int sweepSlice = -1; // -1: no pass running, else the next slice
+    constexpr int kSweepSlices = 16;
+    if (sweepSlice < 0 && now - lastSweep > 2.0) { lastSweep = now; sweepSlice = 0; }
+    if (sweepSlice >= 0) {
         for (auto& obj : world.objects)
-            if (auto* p = dynamic_cast<Planetoid*>(obj.get()))
-                for (auto& n : p->nodes)
-                    if (n.second->waterCache && !n.second->waterBusy && now - n.second->waterDrawnAt > 5.0) n.second->waterCache.reset();
+            if (auto* p = dynamic_cast<Planetoid*>(obj.get())) {
+                const size_t bc = p->nodes.bucket_count();
+                const size_t from = bc * (size_t)sweepSlice / kSweepSlices, to = bc * (size_t)(sweepSlice + 1) / kSweepSlices;
+                for (size_t b = from; b < to; ++b)
+                    for (auto it = p->nodes.begin(b); it != p->nodes.end(b); ++it)
+                        if (it->second->waterCache && !it->second->waterBusy && now - it->second->waterDrawnAt > 5.0) it->second->waterCache.reset();
+            }
+        if (++sweepSlice >= kSweepSlices) sweepSlice = -1;
     }
     int budget = 64; // water jobs a frame
     // In flight at once: half the workers, so streaming always has the rest (a draining pond kept hundreds a second going).

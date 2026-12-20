@@ -5,7 +5,7 @@ kind: invariant
 area: water
 topics: [fluids, kinds]
 sources: [src/engine/fluid.cpp:TakeKind, src/engine/fluidkernel.cpp:Pass::kindFor, src/engine/fluid.h:Fluid::Kind, "docs/notes/decisions.md Generic fluids 2026-11-12", "#2291"]
-paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp]
+paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 fa7f157d water-session
