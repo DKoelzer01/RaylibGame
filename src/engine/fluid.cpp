@@ -5101,7 +5101,7 @@ long long gHashLastBricks = 0, gHashTotalBricks = 0, gHashMismatches = 0;
 }
 
 static uint64_t StateHashImpl(bool cached) {
-    WaitIdle();
+    Fluid::WaitIdle();
     std::lock_guard<std::mutex> lock(simMx); // between ticks, as Save
     struct SiteKeys { Site* sp; std::vector<int64_t> keys; };
     std::vector<SiteKeys> all;
