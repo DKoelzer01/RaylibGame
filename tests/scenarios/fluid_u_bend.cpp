@@ -210,8 +210,7 @@ static void Build(ScenarioDef& s) {
     });
 }
 
-// The pressure pass (#1168) is on by default since #1898. The default (GPU) path; --scenario-parity fluid/u-bend runs it on
-// both kernels and compares them cell by cell (it sets FLUID_CPU itself, so this variant leaves it alone).
+// The pressure pass (#1168) is on by default since #1898. The CPU kernel is the only one since the GPU sim was removed (#4907).
 SCENARIO("fluid/u-bend") { Build(s); }
 // The CPU kernel (a headless server's path).
 SCENARIO("fluid/u-bend-cpu") { Build(s); }

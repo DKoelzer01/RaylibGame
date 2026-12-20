@@ -2028,9 +2028,9 @@ void RunJob() {
         pubStats = st;
         awakeBricksLast = st.activeBricks; // the levelling interval (LevelEvery)
     }
-    // CPU = GPU parity (#968, tests): RAYLIBGAME_FLUID_TRACE=1 in lockstep prints, after every tick, the total fill and a hash
+    // Trace (#968, tests; the GPU sim was removed in #4907, so there is no GPU run to diff against): RAYLIBGAME_FLUID_TRACE=1 in lockstep prints, after every tick, the total fill and a hash
     // of every brick's cells (in brick-key order), and the bricks of the first tick a hash differs from the last line's
-    // brick list can be diffed between a FLUID_CPU=1 run and a GPU run.
+    // brick list can be diffed between two CPU runs.
     static const bool trace = EnvFlag("RAYLIBGAME_FLUID_TRACE") && EnvFlag("RAYLIBGAME_FLUID_LOCKSTEP");
     if (trace) {
         std::vector<std::pair<std::tuple<int, int, int>, const Brick*>> all;
@@ -2045,7 +2045,7 @@ void RunJob() {
             per += TextFormat(" %d,%d,%d:%08x", std::get<0>(key), std::get<1>(key), std::get<2>(key), (unsigned)(hb & 0xFFFFFFFFu));
         }
         printf("fluid trace %lld: %zu bricks, %lld units, hash %016llx\n", stepCount, all.size(), total, (unsigned long long)h);
-        // --scenario-parity (#968): the lines to a file the parent compares, and the run ends after so many traced ticks.
+        // (#968; the --scenario-parity comparison against a GPU run was removed with the GPU sim, #4907): the lines to a file, and the run ends after so many traced ticks.
         static FILE* traceFile = [] { const char* e = getenv("RAYLIBGAME_FLUID_TRACE_FILE"); return e && e[0] ? fopen(e, "w") : nullptr; }();
         static const long long traceStop = [] { const char* e = getenv("RAYLIBGAME_FLUID_TRACE_STOP"); return e ? atoll(e) : 0ll; }();
         static long long traced = 0;
@@ -2146,7 +2146,7 @@ void takeColFlow(Brick* br, const uint32_t* fp) {
     ++br->winColN;
 }
 
-// CPU mode (#654: no compute shaders - a headless server, FLUID_CPU=1): the same step as the GPU's (fluidkernel.h) on a grid
+// CPU mode (#654: no compute shaders - a headless server; the only kernel since the GPU sim was removed, #4907): the same step the GPU had (fluidkernel.h) on a grid
 // packed each tick from the awake bricks, their neighbours (processed too, as on the GPU) and the ring past them (read only,
 // for the columns and the cells beside), then unpacked with the GPU readback's rules for waking and sleeping.
 FluidKernel::Grid cpuGrid;

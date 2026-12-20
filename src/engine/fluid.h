@@ -213,7 +213,7 @@ namespace Fluid {
         long long uploadedTiles = 0;      // tiles written by the CPU feeder (uploads)
         long long gpuTiles = 0;           // tiles written by the GPU's flow pack
         long long checks = 0;             // ticks compared
-        long long checkedTiles = 0, checkedGpuTiles = 0; // tiles compared / those the last dispatch's flow pack had written
+        long long checkedTiles = 0; // tiles compared
         long long checkedColumns = 0, checkedSimple = 0, checkedComplex = 0; // columns compared, by the C++ record's class
         long long mismatches = 0;         // columns whose tile record differs from the C++ record
         long long handFlips = 0;          // (#3453) columns whose hand-over bit changed (the height surface took or gave one back) since the start

@@ -8646,9 +8646,8 @@ int main(int argc, char** argv)
                             if (t > 60.0) {
                                 const float along = Vector3DotProduct(q, fmPlot->east);
                                 TakeScreenshot("bench_flow_meter.png");
-                                const bool steadyOk = true; // the CPU kernel's steady bricks are not required here
                                 printf("bench: flow-meter: steady bricks %d before a pour, %d after (#674)\n", steadyBefore, steadyAfter);
-                                printf("bench: flow-meter: %.2f m^3/s along the trench from a 1 m^3/s spring -> %s\n", along, along > 0.6f && along < 1.4f && steadyOk ? "PASS" : "FAIL");
+                                printf("bench: flow-meter: %.2f m^3/s along the trench from a 1 m^3/s spring -> %s\n", along, along > 0.6f && along < 1.4f ? "PASS" : "FAIL");
                                 benchFlowMeter = false;
                             }
                         }
