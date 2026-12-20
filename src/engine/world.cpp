@@ -1033,7 +1033,8 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 float dx = std::max({ o.x - 0.0f, 0.0f, -(o.x + ext) }), dy = std::max({ o.y, 0.0f, -(o.y + ext) }), dz = std::max({ o.z, 0.0f, -(o.z + ext) });
                 const float dmin = sqrtf(dx * dx + dy * dy + dz * dz);
                 float hmax = -1e30f, hmin = 1e30f; for (float v : job.grid.h) { hmax = std::max(hmax, v); hmin = std::min(hmin, v); }
-                provAir = job.islands.empty() && dmin > pf->radius + hmax + 50.0f + 8.0f;
+                float mmax = 0.0f; for (const auto& cc : job.grid.cols) mmax = std::max(mmax, cc.mask);
+                provAir = job.islands.empty() && dmin > pf->radius + std::max(hmax, 0.0f) + (mmax > 0.0f ? 50.0f : 15.0f) + 8.0f;
                 mAbove = Vector3Length(c) > pf->radius + 0.5f * (hmax + hmin) ? 1 : 0;
             }
             const int mLevel = std::min(7, std::max(0, (int)key.level));
