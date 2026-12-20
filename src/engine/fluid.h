@@ -145,6 +145,13 @@ namespace Fluid {
     // (#333, lockstep step 1): deterministic hash of the CPU sim's water state, as Factory::StateHash: sites sorted by
     // (body, index), bricks sorted by key, FNV-1a 64 over cells and the per-brick state the CPU step reads. Hash only.
     uint64_t StateHash();
+    // (#4883) StateHash caches each brick's hash until a write to a hashed field marks it dirty. StateHashFull walks every brick
+    // (no cache; refreshes the stored per-brick values); HashStats: bricks hashed by the last cached call, in total, and clean bricks
+    // whose cache disagreed with a re-walk (checked when SetHashVerify is on: unit tests, RAYLIBGAME_FLUID_HASHCHECK).
+    uint64_t StateHashFull();
+    struct HashStats { long long lastBricks, totalBricks, mismatches; };
+    HashStats GetHashStats();
+    void SetHashVerify(bool on);
 
     struct FluidSnapshot {
         struct FaceFlow { float x, y, z, w; }; struct LostCell { uint16_t cell; uint8_t units, kind; };
