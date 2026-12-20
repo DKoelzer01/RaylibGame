@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,17 @@ double ReadLE(const uint8_t* p, int size) {
     double d;
     std::memcpy(&d, p, sizeof(double));
     return d;
+}
+
+// Returns v when it is finite, else fallback; guards every PLY-parsed float.
+double finiteOr(double v, double fallback) { return std::isfinite(v) ? v : fallback; }
+float finiteOr(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
+// Log-space scale in metres: non-finite -> -4, finite clamped to [-20, 10], then expf.
+float logScale(double v) {
+    double s = finiteOr(v, -4.0);
+    if (s < -20.0) s = -20.0;
+    if (s > 10.0) s = 10.0;
+    return ::expf(static_cast<float>(s));
 }
 
 }  // namespace
@@ -171,25 +183,26 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
 
         Splat splat;
         // PLY positions are already world-relative; no render-origin offset here.
-        splat.px = static_cast<float>(values[0]);
-        splat.py = static_cast<float>(values[1]);
-        splat.pz = static_cast<float>(values[2]);
+        splat.px = finiteOr(static_cast<float>(values[0]), 0.0f);
+        splat.py = finiteOr(static_cast<float>(values[1]), 0.0f);
+        splat.pz = finiteOr(static_cast<float>(values[2]), 0.0f);
         // PLY scales are log-space: convert to metres with expf().
-        splat.sx = ::expf(static_cast<float>(values[3]));
-        splat.sy = ::expf(static_cast<float>(values[4]));
-        splat.sz = ::expf(static_cast<float>(values[5]));
+        splat.sx = logScale(values[3]);
+        splat.sy = logScale(values[4]);
+        splat.sz = logScale(values[5]);
 
         // Quaternion is (w, x, y, z); normalise, then quantise each component.
         double length = std::sqrt(values[6] * values[6] + values[7] * values[7] +
                                   values[8] * values[8] + values[9] * values[9]);
-        double qw = 0, qx = 0, qy = 0, qz = 0;
-        if (length > 0) {
+        double qw = 1, qx = 0, qy = 0, qz = 0;
+        if (std::isfinite(length) && length > 0) {
             qw = values[6] / length;
             qx = values[7] / length;
             qy = values[8] / length;
             qz = values[9] / length;
         }
         auto quantise = [](double c) {
+            if (!std::isfinite(c)) return static_cast<int8_t>(0);
             long q = std::lround(c * 127.0);
             if (q > 127) q = 127;
             if (q < -127) q = -127;
@@ -202,7 +215,7 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
 
         // SH DC term to a 0..255 channel: clamp(0.5 + 0.28209479 * f_dc_i) * 255.
         auto channel = [](double dc) {
-            double value = 0.5 + 0.28209479 * dc;
+            double value = 0.5 + 0.28209479 * finiteOr(dc, 0.0);
             if (value < 0) value = 0;
             if (value > 1) value = 1;
             return static_cast<uint8_t>(std::lround(value * 255.0));
@@ -212,7 +225,7 @@ bool SplatPLYLoad(const void* bytes, size_t byteCount, std::vector<Splat>& out, 
         splat.b = channel(values[12]);
 
         // Opacity is a logit: sigmoid, then 0..255.
-        double sigmoid = 1.0 / (1.0 + std::exp(-values[13]));
+        double sigmoid = 1.0 / (1.0 + std::exp(-finiteOr(values[13], 0.0)));
         splat.opacity = static_cast<uint8_t>(std::lround(sigmoid * 255.0));
 
         out[static_cast<size_t>(v)] = splat;
@@ -387,6 +400,99 @@ TEST(SplatPLY, RejectsFormatSuffixAndHugeCount) {
         EXPECT_FALSE(SplatPLYLoad(blob.data(), blob.size(), out, &err));
         EXPECT_TRUE(out.empty());
         EXPECT_FALSE(err.empty());
+    }
+}
+
+TEST(SplatPLY, NonFiniteInputs) {
+    const float nan = std::nanf("");
+    const float inf = HUGE_VALF;
+    {   // a: non-finite positions fall back to 0.
+        std::vector<float> row = {nan, -inf, inf, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+        std::string blob = MakeSplatPly(kSplatProps, {row});
+        std::vector<Splat> out;
+        std::string err;
+        ASSERT_TRUE(SplatPLYLoad(blob.data(), blob.size(), out, &err)) << err;
+        ASSERT_EQ(out.size(), 1u);
+        EXPECT_TRUE(std::isfinite(out[0].px));
+        EXPECT_TRUE(std::isfinite(out[0].py));
+        EXPECT_TRUE(std::isfinite(out[0].pz));
+        EXPECT_TRUE(std::isfinite(out[0].sx));
+        EXPECT_TRUE(std::isfinite(out[0].sy));
+        EXPECT_TRUE(std::isfinite(out[0].sz));
+        EXPECT_FLOAT_EQ(out[0].px, 0.0f);
+        EXPECT_FLOAT_EQ(out[0].py, 0.0f);
+        EXPECT_FLOAT_EQ(out[0].pz, 0.0f);
+    }
+    {   // b: non-finite log-scales fall back to -4, so expf(-4) metres.
+        std::vector<float> row = {0, 0, 0, inf, -inf, nan, 1, 0, 0, 0, 0, 0, 0, 0};
+        std::string blob = MakeSplatPly(kSplatProps, {row});
+        std::vector<Splat> out;
+        std::string err;
+        ASSERT_TRUE(SplatPLYLoad(blob.data(), blob.size(), out, &err)) << err;
+        ASSERT_EQ(out.size(), 1u);
+        EXPECT_TRUE(std::isfinite(out[0].px));
+        EXPECT_TRUE(std::isfinite(out[0].py));
+        EXPECT_TRUE(std::isfinite(out[0].pz));
+        EXPECT_TRUE(std::isfinite(out[0].sx));
+        EXPECT_TRUE(std::isfinite(out[0].sy));
+        EXPECT_TRUE(std::isfinite(out[0].sz));
+        EXPECT_NEAR(out[0].sx, ::expf(-4.0f), 1e-6f);
+        EXPECT_NEAR(out[0].sy, ::expf(-4.0f), 1e-6f);
+        EXPECT_NEAR(out[0].sz, ::expf(-4.0f), 1e-6f);
+    }
+    {   // c: zero-length quaternion keeps the identity rotation.
+        std::vector<float> row = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        std::string blob = MakeSplatPly(kSplatProps, {row});
+        std::vector<Splat> out;
+        std::string err;
+        ASSERT_TRUE(SplatPLYLoad(blob.data(), blob.size(), out, &err)) << err;
+        ASSERT_EQ(out.size(), 1u);
+        EXPECT_TRUE(std::isfinite(out[0].px));
+        EXPECT_TRUE(std::isfinite(out[0].py));
+        EXPECT_TRUE(std::isfinite(out[0].pz));
+        EXPECT_TRUE(std::isfinite(out[0].sx));
+        EXPECT_TRUE(std::isfinite(out[0].sy));
+        EXPECT_TRUE(std::isfinite(out[0].sz));
+        EXPECT_EQ(out[0].qw, 127);
+        EXPECT_EQ(out[0].qx, 0);
+        EXPECT_EQ(out[0].qy, 0);
+        EXPECT_EQ(out[0].qz, 0);
+    }
+    {   // d: non-finite rotations quantise to the identity, never UB from lround.
+        std::vector<float> row = {0, 0, 0, 0, 0, 0, nan, nan, nan, nan, 0, 0, 0, 0};
+        std::string blob = MakeSplatPly(kSplatProps, {row});
+        std::vector<Splat> out;
+        std::string err;
+        ASSERT_TRUE(SplatPLYLoad(blob.data(), blob.size(), out, &err)) << err;
+        ASSERT_EQ(out.size(), 1u);
+        EXPECT_TRUE(std::isfinite(out[0].px));
+        EXPECT_TRUE(std::isfinite(out[0].py));
+        EXPECT_TRUE(std::isfinite(out[0].pz));
+        EXPECT_TRUE(std::isfinite(out[0].sx));
+        EXPECT_TRUE(std::isfinite(out[0].sy));
+        EXPECT_TRUE(std::isfinite(out[0].sz));
+        EXPECT_EQ(out[0].qw, 127);
+        EXPECT_EQ(out[0].qx, 0);
+        EXPECT_EQ(out[0].qy, 0);
+        EXPECT_EQ(out[0].qz, 0);
+    }
+    {   // e: non-finite DC terms fall back to mid grey, opacity to 0.5.
+        std::vector<float> row = {1, 2, 3, 0, 0, 0, 1, 0, 0, 0, nan, 0, 0, nan};
+        std::string blob = MakeSplatPly(kSplatProps, {row});
+        std::vector<Splat> out;
+        std::string err;
+        ASSERT_TRUE(SplatPLYLoad(blob.data(), blob.size(), out, &err)) << err;
+        ASSERT_EQ(out.size(), 1u);
+        EXPECT_TRUE(std::isfinite(out[0].px));
+        EXPECT_TRUE(std::isfinite(out[0].py));
+        EXPECT_TRUE(std::isfinite(out[0].pz));
+        EXPECT_TRUE(std::isfinite(out[0].sx));
+        EXPECT_TRUE(std::isfinite(out[0].sy));
+        EXPECT_TRUE(std::isfinite(out[0].sz));
+        EXPECT_EQ(out[0].opacity, 128);
+        EXPECT_EQ(out[0].r, 128);
+        EXPECT_EQ(out[0].g, 128);
+        EXPECT_EQ(out[0].b, 128);
     }
 }
 #endif
