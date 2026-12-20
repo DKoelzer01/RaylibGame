@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 // Implicit Position-Based Fluids (Diaz et al., SIGGRAPH Asia 2025), part 1: grid + kernels (#4210).
@@ -43,14 +44,24 @@ inline Vec3 KernelGradW(Vec3 d, float r2) {
     return d * KernelGradCoef(r2);
 }
 
-// Uniform grid, cell size kRadius. Build: serial stable counting sort. ForEachNeighbour: 27-cell
+// Uniform grid, cell size kRadius. Build: stable counting sort (parallel with a ParRanges, same result). ForEachNeighbour: 27-cell
 // stencil, fixed order (dz, dy, dx loops outer to inner, each -1..1 ascending), ascending index
 // within a cell: neighbour sums identical on any thread count.
+// (#4906) Parallel-for hook for Grid::Build: parts(n) is the part count for n items, ranges(n, f) calls f(part, begin, end)
+// for the parts 0..parts(n)-1 (split n * p / parts), in any order and on any thread, returning when all are done.
+struct ParRanges {
+    virtual ~ParRanges() = default;
+    virtual int parts(int n) const = 0;
+    virtual void ranges(int n, const std::function<void(int, int, int)>& f) = 0;
+};
+
 class Grid {
 public:
     // cell: the cell size and the neighbour radius (pass g: > kRadius for the skin list of Solver; kRadius = the
     // kernel's neighbours, bit-identical to before)
-    void Build(const std::vector<Vec3>& pos, float cell = kRadius);
+    // par (#4906): a stable parallel counting sort (per-part histograms laid out in part order), the same sorted_/offs_/spos_
+    // as the serial build on any part count; null, or too many cells for the histograms: the serial build.
+    void Build(const std::vector<Vec3>& pos, float cell = kRadius, ParRanges* par = nullptr);
     template <class F>
     void ForEachNeighbour(int i, F&& f) const {
         const Vec3 p = pos_[i];
@@ -95,13 +106,14 @@ public:
     }
     size_t bytes() const { // (pass k) allocated working set
         return (pos_.capacity() + spos_.capacity()) * sizeof(Vec3)
-             + (offs_.capacity() + sorted_.capacity() + cellOf_.capacity() + cursor_.capacity()) * sizeof(int);
+             + (offs_.capacity() + sorted_.capacity() + cellOf_.capacity() + cursor_.capacity() + hist_.capacity() + chunk_.capacity()) * sizeof(int);
     }
 private:
     std::vector<Vec3> pos_, spos_;
     std::vector<int> offs_;   // [cells+1]; cell c's range in sorted_ is [offs_[c], offs_[c+1])
     std::vector<int> sorted_; // particle indices grouped by cell, ascending within a cell
     std::vector<int> cellOf_, cursor_; // Build's scratch (pass f: kept, not allocated per build)
+    std::vector<int> hist_, chunk_; // (#4906) the parallel build's per-part histograms and per-cell-range sums
     float cell_ = kRadius;
     int ox_ = 0, oy_ = 0, oz_ = 0; // origin cell = floor(min / kRadius) per axis
     int nx_ = 0, ny_ = 0, nz_ = 0; // dimensions in cells
