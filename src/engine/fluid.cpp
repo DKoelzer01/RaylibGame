@@ -6225,11 +6225,19 @@ TEST(FluidStateHash, TheCachedValueEqualsTheFullWalkAcrossRequestedWorkerSetting
     uint64_t v[3];
     const int counts[3] = { 1, 4, 8 };
     for (int k = 0; k < 3; ++k) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_CPU_THREADS", std::to_string(counts[k]).c_str());
+#else
         setenv("RAYLIBGAME_CPU_THREADS", std::to_string(counts[k]).c_str(), 1);
+#endif
         for (auto& kv : sp->bricks) kv.second->hashDirty = true;
         v[k] = Fluid::StateHash();
     }
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CPU_THREADS", saved.c_str()); // an empty value removes it
+#else
     if (savedEnv) setenv("RAYLIBGAME_CPU_THREADS", saved.c_str(), 1); else unsetenv("RAYLIBGAME_CPU_THREADS");
+#endif
     EXPECT_EQ(v[0], v[1]); EXPECT_EQ(v[0], v[2]);
     EXPECT_EQ(v[0], Fluid::StateHashFull());
     CpuSlotTableClear(); sites.pop_back();
