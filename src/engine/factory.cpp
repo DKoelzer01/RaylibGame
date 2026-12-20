@@ -2004,6 +2004,17 @@ void StepBelts(PlotSim& ps, int dt) {
     }
 }
 
+// (#4875) Time per status by machine kind: one map lookup per distinct kind per call, not per machine per tick. The map
+// stays (ordered: the stats view reads it); the per-kind row is cached by pointer (std::map nodes never move).
+static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines, int dt) {
+    std::array<std::array<long long, 8>*, (size_t)PartType::Count> row{};
+    for (const Machine& m : machines) {
+        std::array<long long, 8>*& r = row[(size_t)m.type];
+        if (!r) r = &st.statusTicks[(int)m.type];
+        (*r)[StatusSlot(m.status)] += dt;
+    }
+}
+
 void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     gCount = &ps.stats; // (#1199) BurnFuel counts into this plot
     MbDemand(ps); // (#1429 PR 4) what the energy hatches ask
@@ -2327,7 +2338,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         }
     }
     // (#1199) Time per status by machine kind: every machine, every tick of this step.
-    for (const Machine& m : ps.machines) ps.stats.statusTicks[(int)m.type][StatusSlot(m.status)] += dt;
+    CountStatusTicks(ps.stats, ps.machines, dt);
     // (#1214) A machine whose contents changed wakes its conveyor network (the change is seen; the flag is spent), and
     // (#1735 PR 3) the belts it takes from (it may have room now).
     for (size_t mi = 0; mi < ps.machines.size(); ++mi) {
@@ -2839,7 +2850,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
         }
         for (Machine& m : ps.machines) { m.dirty = true; m.asleep = false; } // (back near, everything looks again)
         for (size_t k = 0; k < nodes.size(); ++k) ps.machines[nodes[k].mi].status = crafts[k] > 0 ? MachineStatus::Working : MachineStatus::Idle;
-        for (const Machine& m : ps.machines) ps.stats.statusTicks[(int)m.type][StatusSlot(m.status)] += dt; // (#1199 counters: the bottleneck finder sees far plots too)
+        CountStatusTicks(ps.stats, ps.machines, dt); // (#1199 counters: the bottleneck finder sees far plots too)
         if (summaryLog) {
             long long c = 0, rates = 0;
             for (size_t k = 0; k < nodes.size(); ++k) { c += crafts[k]; rates += nodes[k].rate; }
@@ -7852,6 +7863,23 @@ TEST(Factory, SavedRecipeNameChecksTheIndexOnLoad) {
     ps = FindPlot(9, 3);
     ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, -1);
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#4875) The per-status tick counters: every machine adds dt to its kind's row at its status, every tick, asleep or not
+// (pinned from the old per-machine map lookup).
+TEST(Factory, StatusTicksCountEveryMachineEveryTickByKindAndStatus) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    ApplyLayout(OracleLayout(2, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 }, { PartType::Macerator, 6, 0 } }, {}, Row(0, 4, -1)));
+    PlotSim& ps = *FindPlot(9, 2);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 50; ++t) TickPlot(ps, 1, made, active);
+    for (int t = 0; t < 10; ++t) TickPlot(ps, 3, made, active);
+    auto total = [&](PartType k) { long long n = 0; for (long long v : ps.stats.statusTicks[(int)k]) n += v; return n; };
+    EXPECT_EQ(total(PartType::Generator), 50 + 30);
+    EXPECT_EQ(total(PartType::Macerator), 2 * (50 + 30));
+    EXPECT_EQ(ps.stats.statusTicks.size(), 2u) << "only kinds with a machine have a row";
     plots.clear(); plotIndexDirty = true;
 }
 
