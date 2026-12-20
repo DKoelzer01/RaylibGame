@@ -5435,7 +5435,7 @@ TEST(FluidHeadless, PublishGivesTheSameSimStateAndHashAsADrawingRun) {
         gCpuSlots = false; gCpuLod = false; cpuEvapTick = 0;
         std::vector<Brick*> all = ::PublishBenchScene(1, 3);
         for (Brick* b : all) b->changed = true;
-        std::vector<std::shared_ptr<WaterField::Brick>> keep; std::set<const WaterField::Brick*> seen; // published copies already counted
+        std::vector<std::shared_ptr<const WaterField::Brick>> keep; std::set<const WaterField::Brick*> seen; // published copies already counted
         const int pubs = 40; // even: the step accumulator (1.5 a job) is back where it started
         for (int t = 0; t < pubs; ++t) {
             Brick* b = all[(size_t)t % all.size()];
