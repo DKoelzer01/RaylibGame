@@ -1478,7 +1478,7 @@ TEST(SweHybrid, EvaluateCostRestingLake) {
     h->evaluate();
     for (int k = 0; k < 8; ++k) h->tick();
     ASSERT_FALSE(h->hasBox());
-    const uint64_t before = h->stateHash();
+    const uint64_t before = h->g.stateHash();
     const int reps = 40;
     const auto t0 = std::chrono::steady_clock::now();
     for (int k = 0; k < reps; ++k) h->evaluate();
