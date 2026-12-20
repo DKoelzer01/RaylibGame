@@ -1025,7 +1025,7 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                 }
                 // the building's columns: room, stairwell, inside and outside a window and the door
                 for (auto [ci2, cj2] : { std::pair<int, int>{ 18, 16 }, { 21, 16 }, { 23, 13 }, { 24, 13 }, { 25, 13 },
-                                         { 16, 14 }, { 15, 14 }, { 14, 14 } }) {
+                                         { 16, 14 }, { 15, 14 }, { 14, 14 }, { 25, 11 }, { 25, 12 } }) {
                     const int b = h->boxAt(ci2, cj2);
                     if (b < 0) { std::printf("   col (%d, %d) 2D: surf %lld\n", ci2, cj2, (long long)h->g.surfaceUm(ci2, cj2)); continue; }
                     const Cells& cc = *h->cells(b);
