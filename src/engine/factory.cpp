@@ -32,11 +32,13 @@
 #include <array>
 #include <cstdlib>
 #include <atomic>
+#include <climits>
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -461,6 +463,10 @@ struct Net {
     bool asleep = false; // (#1214) its last pass moved nothing and none of its machines changed since
     long long supply = 0, demand = 0; int ticks = 1; // the last step's EU made and wanted, over its ticks (cable tooltips, #570)
     long long carried = 0;                           // (#1620 C2b) of that demand, what the cables could carry ("carries X of Y")
+    // (#4866) The last power flow solve: its inputs (dt, then each source's and sink's node and amount) and its results. The
+    // solve is a pure function of them and the plot's graph (a rebuild of the nets drops this), so an identical tick reuses it.
+    std::vector<int64_t> flowKey, flowReach, flowSrc;
+    int flowSolves = 0;                              // full solves run (a test counter; not state)
 };
 
 // (#1199) Production statistics: a count kept in Factorio's windows, rolled once a second of factory time: the last minute by
@@ -487,6 +493,7 @@ struct PlotSim {
     uint32_t plot = 0, version = 0;
     bool nearPlayer = true;
     std::vector<Machine> machines;
+    std::shared_ptr<const struct LayoutMsg> applied; // (#4870) the layout last applied in full, to recognise a repeat of it
     std::unordered_map<int, int> byPart;
     std::vector<Net> itemNets, powerNets;
     std::unordered_map<Int3, int> cableNet; // cable cell -> its power network (#570)
@@ -1252,9 +1259,62 @@ void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
     }
 }
 
+// (#4870) Two layouts that describe the same plot (version and refundTo aside): applying the second changes nothing.
+static bool SameLayout(const LayoutMsg& a, const LayoutMsg& b) {
+    if (a.body != b.body || a.plot != b.plot || a.machines != b.machines || a.machineCells != b.machineCells || a.machineVariant != b.machineVariant
+        || a.machineTier != b.machineTier || a.conveyors != b.conveyors || a.cables != b.cables || a.machineHatch != b.machineHatch
+        || a.machineDrill.size() != b.machineDrill.size() || a.belts.size() != b.belts.size() || a.rotation.size() != b.rotation.size()
+        || a.structures.size() != b.structures.size()) return false;
+    for (size_t i = 0; i < a.machineDrill.size(); ++i) {
+        const LayoutMsg::Drill &x = a.machineDrill[i], &y = b.machineDrill[i];
+        if (x.drill != y.drill || x.deposit != y.deposit || x.pool != y.pool || x.grade != y.grade || x.head.x != y.head.x || x.head.y != y.head.y || x.head.z != y.head.z || x.spacing != y.spacing) return false;
+    }
+    for (size_t i = 0; i < a.belts.size(); ++i) {
+        const ConduitRun &x = a.belts[i], &y = b.belts[i];
+        if (x.id != y.id || x.kind != y.kind || x.material != y.material || x.size != y.size || x.points != y.points) return false;
+    }
+    for (size_t i = 0; i < a.structures.size(); ++i) {
+        const LayoutMsg::Structure &x = a.structures[i], &y = b.structures[i];
+        if (x.controller != y.controller || x.machine != y.machine || x.parallel != y.parallel || x.tier != y.tier || x.hatches != y.hatches) return false;
+    }
+    for (size_t i = 0; i < a.rotation.size(); ++i) {
+        const RotationPartMsg &x = a.rotation[i], &y = b.rotation[i];
+        if (x.part != y.part || x.type != y.type || x.axisSign != y.axisSign || x.geom.kind != y.geom.kind || x.geom.axis != y.geom.axis || x.geom.mainNode != y.geom.mainNode
+            || x.geom.cells.size() != y.geom.cells.size() || x.geom.ports.size() != y.geom.ports.size() || x.geom.nodes.size() != y.geom.nodes.size() || x.geom.innerLinks.size() != y.geom.innerLinks.size()) return false;
+        for (size_t k = 0; k < x.geom.cells.size(); ++k) if (!(x.geom.cells[k] == y.geom.cells[k])) return false;
+        for (size_t k = 0; k < x.geom.ports.size(); ++k) {
+            const Rotation::Port &p = x.geom.ports[k], &q = y.geom.ports[k];
+            if (!(p.cell == q.cell) || p.face != q.face || p.node != q.node || p.factor != q.factor) return false;
+        }
+        for (size_t k = 0; k < x.geom.nodes.size(); ++k) {
+            const Rotation::Node &p = x.geom.nodes[k], &q = y.geom.nodes[k];
+            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running) return false;
+        }
+        for (size_t k = 0; k < x.geom.innerLinks.size(); ++k) {
+            const Rotation::Link &p = x.geom.innerLinks[k], &q = y.geom.innerLinks[k];
+            if (p.a != q.a || p.b != q.b || p.num != q.num || p.den != q.den) return false;
+        }
+    }
+    return true;
+}
+// Anything a load or a carried machine left for this plot is applied by a layout: such a layout is never a repeat.
+template <class Map> static bool HasPendingFor(const Map& m, uint64_t body, uint32_t plot) {
+    const auto it = m.lower_bound(std::make_tuple(body, plot, INT_MIN));
+    return it != m.end() && std::get<0>(it->first) == body && std::get<1>(it->first) == plot;
+}
+
 void ApplyLayout(const LayoutMsg& L) {
     PlotSim* ps = FindPlot(L.body, L.plot);
     if (!ps) { plots.push_back({}); ps = &plots.back(); ps->body = L.body; ps->plot = L.plot; plotIndexDirty = true; }
+    // (#4870) The same layout again (a wall or a window went up: the plot's version moved, the factory did not): the machines,
+    // networks and belts stand as they are, nothing wakes, and nothing is rebuilt.
+    if (ps->applied && L.refundTo == 0 && SameLayout(*ps->applied, L) && !HasPendingFor(pendingStates, L.body, L.plot)
+        && !HasPendingFor(pendingMoved, L.body, L.plot) && !HasPendingFor(pendingBelts, L.body, L.plot)) {
+        ps->version = L.version;
+        ++Factory_LayoutStats().layoutNoOps;
+        return;
+    }
+    ++Factory_LayoutStats().layoutApplies;
     ps->version = L.version;
     // Keep the state of machines still there (same part index and type).
     std::vector<Machine> next;
@@ -1424,6 +1484,7 @@ void ApplyLayout(const LayoutMsg& L) {
     BuildNets(*ps, L);
     BuildBelts(*ps, L); // (#1735 PR 3)
     ps->rot.Set(L.rotation); // (#1269)
+    ps->applied = std::make_shared<const LayoutMsg>(L); // (#4870)
 }
 
 // (#2260) A large boiler takes water from its fluid input hatches into its own tank, and fuel it burns from its item input
@@ -1938,8 +1999,15 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 else if (def.power == Power::Motor && VoltsOf(m) >= net.voltage && ps.rot.NetHasLoad(m.part)) { sinks.push_back({ node, (long long)Rotation::kMotorEuPerTick * dt }); sinkMachine.push_back(mi); }
                 else if (m.type == PartType::RuinCache && m.status == MachineStatus::Working) { sinks.push_back({ node, std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy) }); sinkMachine.push_back(mi); } // (#2072) a cache's lock on the cables
             }
-            std::vector<int64_t> srcFlow;
-            std::vector<int64_t> reach = Conduit_MaxFlow(ps.powerGraph, sources, sinks, dt, &srcFlow);
+            std::vector<int64_t> flowKey{ dt };
+            for (const ConduitFlowNode& n : sources) { flowKey.push_back(n.node); flowKey.push_back(n.amount); }
+            flowKey.push_back(-1);
+            for (const ConduitFlowNode& n : sinks) { flowKey.push_back(n.node); flowKey.push_back(n.amount); }
+            std::vector<int64_t> srcFlow, reach;
+            if (net.flowKey == flowKey) { reach = net.flowReach; srcFlow = net.flowSrc; } // (#4866) nothing changed: same answer
+            else {
+            ++net.flowSolves;
+            reach = Conduit_MaxFlow(ps.powerGraph, sources, sinks, dt, &srcFlow);
             long long want = 0, got = 0;
             for (size_t i = 0; i < sinks.size(); ++i) { want += sinks[i].amount; got += reach[i]; }
             if (got < want) {
@@ -1961,6 +2029,8 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 }
                 reach = bestReach;
                 srcFlow = bestFlow;
+            }
+            net.flowKey = std::move(flowKey); net.flowReach = reach; net.flowSrc = srcFlow;
             }
             capped = 0;
             for (size_t i = 0; i < sinks.size(); ++i) { ps.machines[sinkMachine[i]].reach = reach[i]; capped += reach[i]; }
@@ -4262,6 +4332,67 @@ TEST(Factory, SleepingMachinesAndNetworksChangeNothingButTheTime) {
     EXPECT_GT(sleeping.sandInLateChest, 0) << "the starved group woke when stone came and its sand reached its chest";
 }
 
+// (#4870) A part edit that leaves the factory as it was (a wall, a window: the plot's version moves) must not re-apply the layout:
+// no machine wakes, no network is rebuilt, and the factory ends exactly as if the edit never came. A real change still applies.
+TEST(Factory, ALayoutRepeatedByANonFactoryEditWakesAndRebuildsNothing) {
+    LoadRecipes();
+    const bool was = sleepOn;
+    sleepOn = true;
+    struct Out { uint64_t hash = 0; long long made = 0; int asleepAfterEdit = 0, asleepBeforeEdit = 0; long noOps = 0, applies = 0; const void* netsData = nullptr, *netsAfter = nullptr; };
+    auto run = [&](bool edits) {
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+        std::vector<std::array<int, 4>> parts;
+        LayoutMsg L = TestChains(1, 10, parts);
+        ApplyLayout(L);
+        PlotSim& ps = *FindPlot(7, 1);
+        for (size_t g = 0; g < parts.size(); ++g) { // groups 2, 5, 8 starved: their macerators sleep
+            int buckets = 0;
+            InsertInto(ps.machines[ps.byPart.at(parts[g][0])], tables.item("coal"), 16, false, buckets);
+            if (g % 3 == 2) continue;
+            InsertInto(ps.machines[ps.byPart.at(parts[g][1])], tables.item("stone"), 24, false, buckets);
+            InsertInto(ps.machines[ps.byPart.at(parts[g][2])], tables.item("stone"), 24, false, buckets);
+        }
+        Out o;
+        const long noOps0 = Factory_LayoutStats().layoutNoOps, applies0 = Factory_LayoutStats().layoutApplies;
+        long long made = 0; int active = 0;
+        std::vector<PlotJob> jobs{ { &ps, 1 } };
+        for (int t = 0; t < 600; ++t) {
+            if (edits && t >= 300 && t % 50 == 0) { // fifty walls: the version moves, the layout is the same
+                for (const Machine& m : ps.machines) o.asleepBeforeEdit += m.asleep;
+                const void* nets = ps.itemNets.data();
+                LayoutMsg again = L; again.version = 2 + t;
+                ApplyLayout(again);
+                for (const Machine& m : ps.machines) o.asleepAfterEdit += m.asleep;
+                o.netsData = nets; o.netsAfter = ps.itemNets.data();
+                EXPECT_EQ(ps.version, again.version);
+            }
+            TickPlots(jobs, 1, made, active);
+        }
+        o.hash = StateHash(ps); o.made = made;
+        o.noOps = Factory_LayoutStats().layoutNoOps - noOps0; o.applies = Factory_LayoutStats().layoutApplies - applies0;
+        if (edits) { // a real change (one more cable cell) applies in full and wakes everything
+            LayoutMsg changed = L; changed.version = 9999; changed.cables.push_back({ 0, 0, 40 });
+            ApplyLayout(changed);
+            EXPECT_EQ(Factory_LayoutStats().layoutApplies - applies0, 1) << "a changed layout is applied";
+            for (const Machine& m : ps.machines) EXPECT_FALSE(m.asleep) << "and wakes every machine";
+        }
+        return o;
+    };
+    const Out plain = run(false), edited = run(true);
+    sleepOn = was;
+    EXPECT_GT(plain.made, 0);
+    EXPECT_EQ(plain.noOps, 0);
+    EXPECT_EQ(edited.noOps, 6) << "six repeats of the layout (ticks 300, 350 ... 550), none of them re-applied";
+    EXPECT_EQ(edited.applies, 0) << "no machine copy, no network rebuild";
+    EXPECT_GT(edited.asleepBeforeEdit, 0) << "the starved macerators were asleep";
+    EXPECT_EQ(edited.asleepAfterEdit, edited.asleepBeforeEdit) << "and stay asleep through the edits";
+    EXPECT_EQ(edited.netsAfter, edited.netsData) << "the item networks were not rebuilt";
+    EXPECT_EQ(edited.made, plain.made) << "the same output as the factory that never saw an edit";
+    EXPECT_EQ(edited.hash, plain.hash) << "every machine and network ends the same";
+    workerPool.stopAll();
+    plots.clear(); plotIndexDirty = true;
+}
+
 // (#1271 L3) Steam on rotation and the bridge to LV, on one plot:
 //  - a boiler, a steam engine against it, a shaft to a mechanical press (iron ingots) and on to a dynamo cabled to an electric
 //    furnace (iron ore): the boiler warms up, the engine turns the press and the dynamo, the dynamo powers the furnace;
@@ -4887,6 +5018,52 @@ TEST(Factory, AnOverloadedPowerNetSlowsItsMachinesNearThePlayerAndDoesNotStallTh
     EXPECT_GE(made * 100, full * 5 / 8 * 85) << "about 5/8 of the full rate (at least 85% of it): made " << made << " of " << full;
     EXPECT_LE(made, full * 32 / 48) << "and no more than the share allows";
     plots.clear(); plotIndexDirty = true;
+}
+
+// (#4866) A power net reuses its last max-flow solve while its inputs are identical. Compare a run that keeps the reuse against
+// one that drops it every tick: the same EU made and used and the same machine states, with far fewer solves. The generator runs
+// dry part way (its source amount changes: a wake) and the second run uses another cable layout (a rebuilt net).
+namespace {
+struct PowerCacheRun { long long used = 0, made = 0; int solves = 0; std::vector<int> received; };
+PowerCacheRun RunPowerCache(uint32_t plotId, const std::vector<Int3>& cables, int ticks, bool dropCache) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<OraclePart> parts = { { PartType::Generator, 1, 0 }, { PartType::Generator, 4, 0 } };
+    for (int k = 0; k < 8; ++k) parts.push_back({ PartType::Macerator, 7 + 3 * k, 0 });
+    ApplyLayout(OracleLayout(plotId, parts, {}, cables));
+    PlotSim& ps = *FindPlot(9, plotId);
+    int b = 0;
+    InsertInto(ps.machines[ps.byPart.at(0)], tables.item("coal"), 2, true, b);
+    InsertInto(ps.machines[ps.byPart.at(1)], tables.item("coal"), 64, true, b);
+    for (int k = 2; k < 10; ++k) InsertInto(ps.machines[ps.byPart.at(k)], tables.item("iron_ore"), 64, false, b);
+    long long made = 0; int active = 0;
+    PowerCacheRun r;
+    for (int t = 0; t < ticks; ++t) {
+        if (dropCache) for (Net& n : ps.powerNets) n.flowKey.clear();
+        TickPlot(ps, 1, made, active);
+        for (const Machine& m : ps.machines) r.received.push_back(m.received);
+    }
+    for (const auto& kv : ps.stats.euUsed) r.used += kv.second.total + kv.second.acc;
+    for (const auto& kv : ps.stats.euMade) r.made += kv.second.total + kv.second.acc;
+    for (const Net& n : ps.powerNets) r.solves += n.flowSolves;
+    plots.clear(); plotIndexDirty = true;
+    return r;
+}
+}
+TEST(Factory, APowerNetReusesItsFlowSolveWhileNothingChangesAndMatchesAFullSolve) {
+    const int ticks = 3000;
+    for (int layout = 0; layout < 2; ++layout) {
+        const std::vector<Int3> cables = layout == 0 ? Row(0, 27, -1) : Row(0, 12, -1);
+        const PowerCacheRun cached = RunPowerCache(9, cables, ticks, false);
+        const PowerCacheRun full = RunPowerCache(9, cables, ticks, true);
+        EXPECT_EQ(cached.used, full.used) << "layout " << layout;
+        EXPECT_EQ(cached.made, full.made) << "layout " << layout;
+        EXPECT_EQ(cached.received, full.received) << "layout " << layout << ": every machine got the same EU every tick";
+        EXPECT_GT(full.made, 0);
+        EXPECT_GE(full.solves, ticks) << "dropping the key solves every tick";
+        EXPECT_LT(cached.solves * 4, full.solves) << "an unchanged net solves a few times, not every tick: " << cached.solves << " of " << full.solves;
+        EXPECT_GE(cached.solves, 2) << "the generator running dry changed the inputs: a wake";
+    }
 }
 
 // (#1620 C2b) Cables carry what their copper allows (32 EU/t a path). Two LV generators (64 EU/t) and eight macerators wanting
@@ -6934,7 +7111,7 @@ TEST(Factory, AClientsBeltReplicaMatchesThePlotEveryStep) {
     EXPECT_GT(wakes, 0) << "the macerator woke its belt";
     EXPECT_GT(takes, kFeedMax) << "it took items more than once";
 
-    LayoutMsg again = L; again.version = 2;
+    LayoutMsg again = L; again.version = 2; again.cables.push_back({ 50, 0, 50 }); // (#4870) a layout that differs: an identical one is not re-applied
     ApplyLayout(again);
     ps = FindPlot(9, 7);
     TickPlot(*ps, 1, made, active);

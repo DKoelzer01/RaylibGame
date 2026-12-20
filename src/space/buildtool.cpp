@@ -988,6 +988,7 @@ void BuildTool_DrawHUD() {
 
 namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
+    bool machineAimPinned = false; // (#1796 tests) the aim is pinned: MachineInteract leaves machineAim alone
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1010,6 +1011,12 @@ bool BuildTool_AimingUsable() {
     return gp && machineAim.part < (int)gp->parts.size() && GateLocked(gp->parts[machineAim.part]);
 }
 PartType BuildTool_AimedType() { return machineAim.part >= 0 ? machineAim.type : PartType::Count; }
+
+void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type) { // (#1796 tests) pin the aim on a placed part until BuildTool_TestAimClear()
+    machineAim = MachineAim{ body, plot, part, type, Int3{ 0, 0, 0 } };
+    machineAimPinned = true;
+}
+void BuildTool_TestAimClear() { machineAimPinned = false; machineAim = MachineAim{}; } // (#1796 tests) release the pinned aim
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1065,6 +1072,7 @@ void Machine_Update(Scene& world, const PlayerInput& in) {
 
 namespace {
 void MachineInteract(Scene& world, const PlayerInput& in) {
+    if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     machineAim = MachineAim{};
     farmAim = FarmAim{};
     Planetoid* body = player.nearest;
@@ -1544,6 +1552,16 @@ void BuildTool_ForgetWorld() { aim = {}; BeltTool_ForgetWorld(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(BuildAim, TestAimPinsTheAimUntilCleared) { // (#1796)
+    BuildTool_TestAimClear();
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Count);
+    BuildTool_TestAim(7, 3, 2, PartType::Furnace);
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Furnace);
+    const PlayerInput in; MachineInteract(UnitTest::FieldOnlyScene(), in); // (#1796) the pin survives MachineInteract
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Furnace); // fails with Count if the guard is not the first line
+    BuildTool_TestAimClear();
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Count);
+}
 // #1578 (playtest: a ladder placed against a wall showed its edge): automatic facing turns a ladder's climbing face out of the
 // wall (its frame against the wall), and a machine's front (local +z) as before.
 TEST(BuildFacing, LadderClimbingFaceOutOfTheWallMachinesFrontAsBefore) {

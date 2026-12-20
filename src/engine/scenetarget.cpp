@@ -1,5 +1,6 @@
 #include "scenetarget.h"
 #include "gpumem.h"
+#include "gputimer.h" // (#4879) marks inside the post stack (no GL calls unless the timer is enabled)
 #include "glcaps.h"
 #include "utils/logger.h"
 #include "envflag.h"
@@ -954,6 +955,7 @@ void SceneTarget_End() {
         glBlitFramebuffer(0, 0, S.w, S.h, 0, 0, S.w, S.h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    GpuTimer_Mark("post:resolve"); // (#4879) colour + depth resolve
     if (hizOn) { // #134: the pyramid for next frame's terrain cull, and the view-projection this depth was drawn with
         glUseProgram(S.hizProg);
         const GLint locFrom = glGetUniformLocation(S.hizProg, "fromDepth"), locSrc = glGetUniformLocation(S.hizProg, "srcSize"), locDst = glGetUniformLocation(S.hizProg, "dstSize");
@@ -978,6 +980,7 @@ void SceneTarget_End() {
         S.hizVP = S.hizPendingVP; S.hizFrame = S.frame;
         S.hizValid = true;
     }
+    GpuTimer_Mark("post:hizbuild");
     S.hizPending = false;
     ++S.frame;
     if (TaaOn()) { ++S.taaIndex; S.taaJittered = false; } // (#3410) the next frame's phase
@@ -1009,7 +1012,8 @@ void SceneTarget_End() {
                 printf("exposure: %.3f (scene log-average luminance %.4f; %.0f of 2304 samples NaN/Inf)\n", v[0], v[1], v[2]);
             }
         }
-        if (S.bloom && S.bloomTex[0]) RunBloom(); // #140 (sets its own viewports; the composite below sets the window's)
+        GpuTimer_Mark("post:exposure");
+        if (S.bloom && S.bloomTex[0]) { RunBloom(); GpuTimer_Mark("post:bloom"); } // #140 (sets its own viewports; the composite below sets the window's)
     }
     S.clipControl(kLowerLeft, kNegOneToOne);
     glDepthFunc(GL_LEQUAL);
@@ -1060,6 +1064,7 @@ void SceneTarget_End() {
     }
     glBindVertexArray(S.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    GpuTimer_Mark("post:composite"); // contact shadows, SSAO, grounding and the tonemap
     GLuint finalTex = S.ldrTex;
     if (taaRun) { // (#3430) the resolve: the composite (ldrTex) and the history into the other history texture, which is then what is shown
         static const bool debugView = EnvFlag("RAYLIBGAME_TAA_DEBUG");
@@ -1090,6 +1095,7 @@ void SceneTarget_End() {
         glActiveTexture(GL_TEXTURE0);
         S.taaRead = dst; S.taaHistTexValid = true;
         finalTex = S.taaTex[dst];
+        GpuTimer_Mark("post:taa");
     }
     if (fxaaOn) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);

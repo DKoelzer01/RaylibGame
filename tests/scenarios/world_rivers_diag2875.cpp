@@ -24,7 +24,8 @@ void PrintEnv() {
 }
 
 SCENARIO("world/rivers-diag2875") {
-    s.tags = { "world", "water", "terrain" };
+    // #4787: seed 2554 is the point of this run; it cold-bakes on purpose (tag bakes exempts it from the #2434 unexpected-cold-bake check).
+    s.tags = { "world", "water", "terrain", "bakes" };
     s.world = ScenarioWorld::Planet;
     s.seed = 2554;
     s.timeout = 1200.0;
@@ -121,6 +122,15 @@ SCENARIO("world/rivers-diag2875") {
             }
         }
         c.check("a long path", dirs.size() > 100);
+        return true;
+    });
+    // (#2875) Do not hand the seed-2554 bake to the shared bench cache: Scenario_Shutdown gives back
+    // <WorldSavePath()>+".erosion" when the run baked (src/space/scenario.cpp:756-771, no seed check).
+    // Delete the scratch copy so there is nothing to give back. Never touch the shared cache itself.
+    s.step("drop the scratch bake", 60.0, [](ScenarioCtx& c) {
+        const std::string bake = std::string(WorldSavePath()) + ".erosion";
+        if (std::remove(bake.c_str()) == 0) printf("diag2875: removed the scratch erosion bake %s\n", bake.c_str());
+        else printf("diag2875: no scratch erosion bake at %s\n", bake.c_str());
         return true;
     });
 }

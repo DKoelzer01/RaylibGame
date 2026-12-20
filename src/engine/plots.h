@@ -92,6 +92,7 @@ enum class PartType : uint8_t {
     Piston,                                                          // (#3839) piston: extends a body with rotation power (data only)
     Table, Shelf, Bench, Seat,               // (#3775) furniture (appended)
     ValleyRoof,          // (#3727) valley roof piece: one cell, a union of two roof wedges (cross gables)
+    LaunchPad,                                                         // (#4326) launch pad: one flat cell; Part::material unused (0)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -414,6 +415,7 @@ Vector3 PlotSectionCentre(Int3 key);
 constexpr float kPlotSectionRadiusM = 6.9282f; // half the diagonal of an 8 m cube
 bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius);
 
-bool PartsProbe_On(); // (#3564)
+bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
+void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 
 #endif

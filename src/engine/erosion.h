@@ -81,6 +81,7 @@ public:
     bool save(const std::string& path) const;          // ERO6: the params key, deltas, split bytes, deflated in 16 pieces; the ponds; the hash; written to path.tmp, then renamed
     bool load(const std::string& path, float planetRadius, unsigned int seed, uint64_t paramsKey); // false: missing, other seed, radius, parameters or code version
     static bool PeekHash(const std::string& path, uint64_t& hash); // (#998) a cache file's hash from its header, without loading it
+    static bool PeekKey(const std::string& path, uint64_t& key, unsigned& seed); // (#4787) the header's bake key and seed, without loading it
     uint64_t hash() const { return hashValue; }
     float buildSeconds = 0.0f, coarseSeconds = 0.0f, refineSeconds = 0.0f, maxCut = 0.0f, maxRaise = 0.0f;
     std::string profile;      // #605: seconds per pass of the last build()

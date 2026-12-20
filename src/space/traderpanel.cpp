@@ -14,6 +14,7 @@ static Trader_Conversation gConv;
 static const Scene* gWorld = nullptr;   // the Scene Update was last given; null without one
 static char gInput[256] = {};           // the line being typed; NUL-terminated
 static std::vector<std::string> gLines; // display lines: what was said, what the trader answered
+static size_t gLastLineCount = 0;       // history line count at the last Draw
 static std::string gStatus;             // the last deal or refusal, drawn under the lines
 static bool gOpen = false;
 static bool gLoaded = false;
@@ -22,15 +23,16 @@ static bool gFocus = false;             // chunk 2: the panel has the keyboard
 void TraderPanel_Open(const std::string& traderName) {
     if (gOpen) return;
     if (!gLoaded) {
-        // Once per process: a failed load or another trader's name leaves the panel shut.
-        gLoaded = true;
+        // Once per process: a failed load or another trader's name leaves the panel shut and gLoaded false, so the next Open retries with its own name.
         std::string err;
         const bool ok = Trader_LoadStock("resources/data/trader_stock.txt", &gRecord, &err);
         if (!ok || gRecord.name != traderName) return;
+        gLoaded = true;
     }
     gOpen = gFocus = true;
     gInput[0] = '\0';
     gLines.clear();
+    gLastLineCount = 0;
     gStatus.clear();
     gConv = Trader_Conversation{};
     gTalk = TraderTalk{};
@@ -42,6 +44,7 @@ void TraderPanel_Close() {
     gWorld = nullptr;
     gInput[0] = '\0';
     gLines.clear();
+    gLastLineCount = 0;
     gStatus.clear();
     gConv = Trader_Conversation{};
 }
@@ -98,9 +101,11 @@ void TraderPanel_Draw() {
         ImGui::TextUnformatted(line.c_str());
         ImGui::PopTextWrapPos();
     }
-    // Scroll to the bottom when a new line arrived (gFocus set on the first open frame or a new line).
+    // Scroll to the bottom on the first open frame or when the history line count grew since the last Draw.
+    const bool grew = gLines.size() != gLastLineCount;
+    gLastLineCount = gLines.size();
     const bool firstFrame = gFocus;
-    if (gFocus) {
+    if (gFocus || grew) {
         ImGui::SetScrollHereY(1.0f);
         gFocus = false;
     }
@@ -154,6 +159,18 @@ static void TraderPanelUnsetLlmEnv() {
     unsetenv("RAYLIBGAME_TRADER_LLM");
     unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
 #endif
+}
+
+TEST(TraderPanel, FailedOpenLeavesPanelShut) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("NoSuchTrader");   // stock file loads, the name does not match
+    EXPECT_FALSE(TraderPanel_IsOpen());
+    TraderPanel_Open("SomeoneElse");    // must retry the load and still refuse
+    EXPECT_FALSE(TraderPanel_IsOpen());
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    EXPECT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_Close();
 }
 
 TEST(TraderPanel, FallbackLineWhenLlmOff) {
