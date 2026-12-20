@@ -6579,7 +6579,7 @@ TEST(FluidCensus, LiddedColumnChangesCountAsInteriorNotSurface) {
 
 // (#747) The census's previous fill lives in a side table, not in the Brick: 4 KiB a brick with the census off (the first cut
 // kept it as a member). sizeof(Brick) on the 64-bit builds is its pre-#4165 size.
-constexpr size_t kBrickBytesBeforeCensusPrev = 34816; // bytes: the Brick without the census member (64-bit); 34816 = staging's 34800 (after #4907 dropped two GPU-only 8-byte fields) plus hashDirty and hashCache (#4883: 16)
+constexpr size_t kBrickBytesBeforeCensusPrev = 34808; // bytes: the Brick without the census member (64-bit); staging's 34800 (after #4907 dropped two GPU-only 8-byte fields) plus hashDirty and hashCache (#4883: 8 after padding)
 TEST(FluidCensus, BrickCarriesNoCensusPrevFill) {
     if (sizeof(void*) != 8) GTEST_SKIP() << "the size is the 64-bit layout's";
     EXPECT_EQ(sizeof(Brick), (size_t)kBrickBytesBeforeCensusPrev);
@@ -6828,7 +6828,7 @@ TEST(FluidSimSwitchAudit, EveryEnvReadInBothFluidSimFilesIsInAList) {
     // until it is classified here and in docs/notes/fluid-sim-switches.md.
     static const char* kNonSim[] = {
         "FLUID_CPU_FULLFIRST", "RAYLIBGAME_BENCH_DAM_OUTLETS", "RAYLIBGAME_BENCH_FOCUS_OFFSET",
-        "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS",
+        "RAYLIBGAME_BENCH_SCENE", "RAYLIBGAME_CPU_SLOTS", "RAYLIBGAME_CPU_THREADS",
         "RAYLIBGAME_FILM_HOLD", "RAYLIBGAME_FLUID_APPLY_FAST", "RAYLIBGAME_FLUID_AWAKE_SKIP", "RAYLIBGAME_FLUID_CENSUS", "RAYLIBGAME_FLUID_DEBUG", "RAYLIBGAME_FLUID_DIAG",
         "RAYLIBGAME_FLUID_FALL_VEC", "RAYLIBGAME_FLUID_FLAG_FIXUP",
         "RAYLIBGAME_FLUID_GROUPS", "RAYLIBGAME_FLUID_HASHCHECK", "RAYLIBGAME_FLUID_ONEFANOUT", "RAYLIBGAME_FLUID_REALFLOW",
