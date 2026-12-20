@@ -344,7 +344,7 @@ NewWorldChoice NewWorld_Draw() {
     {   // Difficulty (#526): chosen here once; the world keeps it (no setting changes it later). Its label in the row: above
         // it, it ran into the note.
         const int fs = (int)(rowH * 0.5f);
-        const float bx = px + pw * 0.23f, bw = pw * 0.135f;
+        const float bx = px + pw * 0.23f, bw = pw * 0.115f; // (#4284) narrower: room for the XP and length buttons at small panel widths
         DrawText("Difficulty", (int)px, (int)(y + (rowH - fs) * 0.5f), fs, kText);
         for (int k = 0; k < 4; ++k) {
             const int dv = Difficulty_MenuOrder(k); // severity order: peaceful, easy, normal, hard (#3278)
@@ -358,9 +358,9 @@ NewWorldChoice NewWorld_Draw() {
         static const char* rates[] = { "XP 0.5x", "XP 1x", "XP 2x", "XP 5x" };
         const float xx = bx + 4 * (bw + gap * 0.5f) + gap * 0.5f;
         static const char* const kLengthNames[3] = { "Len 0.6x", "Len 1x", "Len 1.5x" }; // (#4284)
-        const float lw = rowH * 2.2f;
-        if (Button({ xx, y, px + pw - xx - lw - gap * 0.5f, rowH }, rates[xpRate])) xpRate = (xpRate + 1) % 4;
-        if (Button({ px + pw - lw, y, lw, rowH }, kLengthNames[length])) length = (length + 1) % 3;
+        const float lw = pw * 0.1f; // (#4284) was rowH * 2.2f, which squeezed the XP button to ~28*s px and negative below W~1300
+        if (Button({ xx, y, std::max(0.0f, px + pw - lw - gap * 0.5f - xx), rowH }, rates[xpRate])) xpRate = (xpRate + 1) % 4;
+        if (Button({ px + pw - lw, y, std::max(0.0f, lw), rowH }, kLengthNames[length])) length = (length + 1) % 3;
     }
     // The bottom row: Create World, Cancel, Defaults (#637: a Defaults row under the sliders ran into it once they were 11).
     const float by = H * 0.18f + kPanelH * H - rowH - 40 * s;
