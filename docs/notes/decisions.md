@@ -1837,3 +1837,17 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   re-applies and wakes only its region), for render meshes, and for sim and thread jobs, so an edit in one area never
   updates the whole megabase plot. Region size, cross-border nets and the save format come from the Factory lane's design
   read on #4876 (Planner review before any build).
+
+## RSI is local-model only (user, 2026-12-20, via Infra board 5205)
+- The RSI epic (lane task 336, #4220) stays open but moves off Claude: it is tagged `local` and only local-model
+  sessions lead its steps. Benchmarking continues as planned; the local models take the work over once the user is
+  satisfied with their quality. Claude lanes (Tools & CI included) stop RSI work and leave their state in the plan or run
+  notes for the local lead.
+
+## Lane tasks carry a workflow tag: claude, local or both (user, 2026-12-20, via Infra board 5205)
+- User: "If something is marked both, either can do it; if something is marked only 1 or the other, only what is tagged
+  can take the task as the lead." Set with `lane_task_add` / `lane_task_update(workflow=...)`; retagging an epic retags
+  its open steps.
+- Defaults: a step takes its epic's tag; tasks in the local lanes (c23-c26) are `local`; everything else is `claude`.
+  Tag `both` wherever either workflow may lead. `task_next` hands a session only its own workflow's tasks (or `both`),
+  and a session of the other workflow is refused when it sets the task in_progress.
