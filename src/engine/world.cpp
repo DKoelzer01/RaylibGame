@@ -1065,6 +1065,15 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                     if (tmp.positions.empty() && tmp.waterPositions.empty() && tmp.transPositions.empty() && tmp.grass.empty() && tmp.indices.empty() &&
                         tmp.waterIndices.empty() && !tmp.waterCache && !tmp.overflow) {
                         ++gAirSkipped;
+                        { static std::atomic<int> vN{ 0 }, vBad{ 0 }; static std::atomic<float> vMax{ -1e9f };
+                          static const bool vr = (atexit([] { printf("bench: VERIFY4900: checked %d skipped blocks on the CPU twin, %d with a sample >= ISO, max density %.4f (ISO 0.5)\n", vN.load(), vBad.load(), vMax.load()); }), true); (void)vr;
+                          if ((vN++ % 12) == 0) {
+                              std::vector<float> chk(n);
+                              pf->sampleBlock(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.grid, chk.data());
+                              float mx = -1e9f; for (float v : chk) mx = std::max(mx, v);
+                              if (mx >= ISO_LEVEL) ++vBad;
+                              float cur = vMax.load(); while (mx > cur && !vMax.compare_exchange_weak(cur, mx)) {}
+                          } }
                         TraceMark(id, key, &NodeTrace::meshed);
                         std::lock_guard<std::mutex> lock(resultsMutex);
                         results.push_back(std::move(tmp));
