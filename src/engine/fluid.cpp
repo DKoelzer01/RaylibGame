@@ -7304,7 +7304,7 @@ TEST(FluidCensus, LiddedColumnChangesCountAsInteriorNotSurface) {
 
 // (#747) The census's previous fill lives in a side table, not in the Brick: 4 KiB a brick with the census off (the first cut
 // kept it as a member). sizeof(Brick) on the 64-bit builds is its pre-#4165 size.
-constexpr size_t kBrickBytesBeforeCensusPrev = 34816; // bytes: the Brick of staging before the member was added (64-bit)
+constexpr size_t kBrickBytesBeforeCensusPrev = 34832; // bytes: the Brick of staging before the member was added (64-bit), plus hashDirty and hashCache (#4883: 16)
 TEST(FluidCensus, BrickCarriesNoCensusPrevFill) {
     if (sizeof(void*) != 8) GTEST_SKIP() << "the size is the 64-bit layout's";
     EXPECT_EQ(sizeof(Brick), (size_t)kBrickBytesBeforeCensusPrev);
