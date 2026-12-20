@@ -1823,3 +1823,11 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 ## Lanes may add `runner-evidence` (user, 2026-12-20, 15:28 CST)
 - Topic lanes may add the `runner-evidence` label to their own PRs when the evidence is a runner run they started (or a
   gpu_job A/B, per the 12-20 ruling). This replaces the earlier practice where only the Planner or Pilot added it.
+
+## Claude subagents replace the local route while local mode is on (user, 2026-12-20, 15:55 CST)
+- While local mode is on (Infra's evals settle the local model layout, about 12-20..12-22), topic lanes may use Claude
+  subagents in place of delegates + code_worker, as in the 12-20 bug-hunt batches: the subagent edits directly, builds
+  and tests in the sandbox and opens the PR. Slot leases, issue-per-task, review rules and CI-before-ready stay. A queued
+  delegate for the same task is cancelled first.
+- When local mode ends (the local model is serving again), running subagents finish their task and PR; every task
+  started after that goes back to the local route (local models draft, Claude reviews).
