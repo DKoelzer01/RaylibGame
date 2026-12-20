@@ -40,3 +40,4 @@ float Ritual_Strain(const RitualDef& r, float precision); // def.strain in v1
 // Starting a ritual (#1259 step 3): gate, check, strain (backlash consumes nothing), toll, reagents, effect,
 // daily record, quest a11 count, toast. world unused in v1. why: failure reason.
 bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& site, float precision, std::string& why);
+bool Ritual_Unlocked(const std::string& id); // true when the local player's team owns a tome page listing "ritual:<id>", or no page lists it
