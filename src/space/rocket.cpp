@@ -482,6 +482,8 @@ namespace {
             if (cockpit) plot.damage[lead] = std::min(plot.damage[lead], 0.9f);
             if (plot.damage[lead] > before) {
                 GameUI_Toast(TextFormat("The %s is overheating: %.0f%% damaged (%.0f C, it takes %.0f C)", PartName(plot.parts[lead].type), plot.damage[lead] * 100.0f, temperature, limit));
+                if (const int stall = Audio_Sound("machine_stall"); stall >= 0) // (#4024) the overheat carries by a machine-trouble cue too
+                    Audio_PlaySound(stall, AudioBus::Machines, AudioPriority::Normal, 0.5f, 1.0f);
                 ++damage;
             }
             overheat = 0.0;
@@ -677,7 +679,7 @@ namespace {
             const float vn = Vector3DotProduct(vrel, gup);
             if (vn < 0.0f) vel = Vector3Subtract(vel, Vector3Scale(gup, vn * 1.3f));
             angVel = Vector3Scale(angVel, 0.5f);
-            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); GameUI_Toast("Impact: parts broken"); }
+            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); GameUI_Toast("Impact: parts broken"); Audio_Play(Sfx::Dig, 0.8f, 0.5f); } // (#4024) the impact carries by a low crunch
         }
     }
 
@@ -1615,6 +1617,12 @@ TEST(RocketStages, BenchRocketStackSplitsAndBurns) {
     std::vector<float> dv = StageDeltaVs(stages);
     ASSERT_EQ(dv.size(), 1u);
     EXPECT_NEAR(dv[0], 3369.0f, 1.0f);
+}
+
+TEST(AudioToastCues, RocketCueNamesResolve) {
+    EXPECT_TRUE(Audio_HasProcedural("machine_stall")) << "the overheat cue (#4024)";
+    EXPECT_STREQ(Audio_SfxName(Sfx::Dig), "dig") << "the impact cue (#4024)";
+    EXPECT_LT((int)Sfx::Dig, (int)Sfx::Count);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
