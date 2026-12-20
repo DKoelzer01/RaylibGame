@@ -851,6 +851,18 @@ void Planetoid::draw(const RenderContext& ctx) {
     if (ctx.drawCalls) *ctx.drawCalls += n; // listed (the GPU culls some of them)
 }
 
+// (#4886) The same gates as drawTransparent, minus the ones it checks late (far sphere): an over-report only costs the resolve
+// the frame had before. Water is a chunk with a water mesh that is not fading out, or a height-surface tile of this body.
+bool Planetoid::hasWaterToDraw(const RenderContext& ctx) const {
+    if (!isActive || drawList.empty() || !ctx.waterMaterial) return false;
+    for (const Chunk* ch : drawList) if (ch->waterMesh.vaoId != 0 && !ch->fadeOut) return true;
+    if (ctx.waterSurfaceShader) {
+        const Fluid::SurfaceTiles st = Fluid::GetSurfaceTiles();
+        if (st.tiles) for (const Fluid::SurfaceTile& t : *st.tiles) if (t.body == id) return true;
+    }
+    return false;
+}
+
 void Planetoid::drawTransparent(const RenderContext& ctx) {
     // Every body with water meshes, not only those with a sea (#670: simulated water on the sandbox plane, or poured on a moon,
     // was simulated but never drawn). Chunks without water add nothing.
