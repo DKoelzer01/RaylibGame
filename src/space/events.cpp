@@ -323,10 +323,40 @@ bool Events_TestImpact(Scene& world, Planetoid& body, float dist, float bearing)
     return Impact(world, body, body.toLocalOf(player.position, world.renderOrigin), dist, bearing, false); // the crater at once
 }
 
+std::vector<std::pair<std::string, int>> Events_MeteoriteLoot() {
+    std::vector<std::pair<std::string, int>> out;
+    out.push_back({ "nickel_iron_ore", GameRng_Int(6, 10) });
+    if (GameRng_Int(0, 99) < 35) out.push_back({ "platinum_ore", 2 });
+    if (GameRng_Int(0, 99) < 12) out.push_back({ "iridium_ore", 1 });
+    if (GameRng_Int(0, 99) < 15) out.push_back({ "meteoric_iron_ore", GameRng_Int(1, 2) }); // (#4308)
+    return out;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
 TEST(AudioToastCues, ShowerBoomNameResolves) {
     EXPECT_TRUE(Audio_HasProcedural("thunder_far")) << "the shower cue (#4024)";
+}
+
+TEST(MeteoriteLoot, IsSeededAndGivesMeteoricIronNowAndThenWithoutLosingNickelIron) {
+    auto run = [](uint64_t seed) {
+        GameRng_Seed(seed);
+        std::vector<std::pair<std::string, int>> all;
+        for (int i = 0; i < 400; ++i) { auto l = Events_MeteoriteLoot(); all.insert(all.end(), l.begin(), l.end()); all.push_back({ "|", 0 }); }
+        return all;
+    };
+    const auto a = run(4308), b = run(4308);
+    EXPECT_EQ(a, b) << "the same seed rolls the same loot";
+    int meteors = 0, withIron = 0, nickelFirst = 0; bool inIron = false;
+    for (const auto& [id, n] : a) {
+        if (id == "|") { ++meteors; withIron += inIron; inIron = false; continue; }
+        if (id == "meteoric_iron_ore") { inIron = true; EXPECT_GE(n, 1); EXPECT_LE(n, 2); }
+        if (id == "nickel_iron_ore") { ++nickelFirst; EXPECT_GE(n, 6); EXPECT_LE(n, 10); }
+    }
+    EXPECT_EQ(nickelFirst, meteors) << "every meteorite still gives nickel-iron";
+    EXPECT_GT(withIron, 20) << "about 15% of 400 carry meteoric iron";
+    EXPECT_LT(withIron, 120);
+    EXPECT_NE(a, run(4309)) << "another seed rolls another run";
 }
 #endif
