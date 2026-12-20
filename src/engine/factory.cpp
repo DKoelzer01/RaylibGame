@@ -467,6 +467,7 @@ struct Net {
     // solve is a pure function of them and the plot's graph (a rebuild of the nets drops this), so an identical tick reuses it.
     std::vector<int64_t> flowKey, flowReach, flowSrc;
     int flowSolves = 0;                              // full solves run (a test counter; not state)
+    long long feedTries = 0;                         // (#4871) takes-it checks and feeds tried by item passes (a test counter; not state)
 };
 
 // (#1199) Production statistics: a count kept in Factorio's windows, rolled once a second of factory time: the last minute by
@@ -1931,6 +1932,47 @@ bool FeedOne(Machine& dst, int item) {
     return moved;
 }
 
+// (#4871) One pass of a conveyor network: the first source output (cyclic from net.rr, then slot order) that some other machine
+// takes moves one item to the first such machine in cyclic order after the source. Within a pass nothing changes until the
+// move, and whether a machine takes an item depends on that machine and the item alone, so each item's takers are found once
+// (net positions, ascending) and only they are tried, in the same cyclic order: an item nobody takes costs one acceptance
+// scan instead of a try per machine. The cost scales with the number of takers, not with n; when many takers are all full, each
+// source slot still tries every taker (O(sources x takers)) and this change does not improve that case. Returns whether an item
+// moved. net.feedTries counts the checks (a test counter).
+bool ItemNetPass(PlotSim& ps, Net& net) {
+    const int n = (int)net.machines.size();
+    std::map<int, std::vector<int>> takers; // item -> positions in net.machines of the machines that take it
+    for (int s = 0; s < n; ++s) {
+        const int sp = (net.rr + s) % n;
+        Machine& src = ps.machines[net.machines[sp]];
+        const bool chest = src.type == PartType::Chest;
+        Stack* from = chest ? src.in.data() : src.out;
+        const int fromN = chest ? kChestSlots : kSlots;
+        for (int i = 0; i < fromN; ++i) {
+            if (from[i].count <= 0 || !Plain(from[i])) continue; // (#1446) conveyors never move an item with data (TakeItems skips it: it would copy)
+            const int item = from[i].item;
+            auto it = takers.find(item);
+            if (it == takers.end()) {
+                it = takers.emplace(item, std::vector<int>()).first;
+                for (int p = 0; p < n; ++p) { ++net.feedTries; if (AcceptsIn(ps.machines[net.machines[p]], item)) it->second.push_back(p); }
+            }
+            const std::vector<int>& tk = it->second;
+            const size_t first = (size_t)(std::upper_bound(tk.begin(), tk.end(), sp) - tk.begin()); // the first taker after the source, then wrapping round
+            for (size_t k = 0; k < tk.size(); ++k) {
+                Machine& dst = ps.machines[net.machines[tk[(first + k) % tk.size()]]];
+                if (&dst == &src || (chest && dst.type == PartType::Chest)) continue;
+                ++net.feedTries;
+                if (FeedOne(dst, item)) { TakeItems(from, fromN, item, 1); return true; }
+            }
+        }
+    }
+    return false;
+}
+#ifdef RAYLIBGAME_UNIT_TESTS
+bool itemNetLegacy = false; // (#4871 test) run the pre-#4871 scan instead, to compare
+bool ItemNetPassLegacy(PlotSim& ps, Net& net);
+#endif
+
 // (#1735 PR 3) Belts, dt ticks: each tick every loader (in line order) puts one item from its machine's outputs (a chest: its
 // contents) onto its line's start when there is room, then the lines move (Belt_Step, line order) and the front items go
 // into their sink machines. Deterministic: integer positions, fixed orders, no time.
@@ -2304,22 +2346,11 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         // its credit and steps its round-robin start as that pass did (the order of later moves stays the same).
         if (net.asleep && sleepOn) { if (net.credit >= kTicksPerSecond && n > 1) net.rr = (net.rr + 1) % n; continue; }
         while (net.credit >= kTicksPerSecond && n > 1) {
-            bool moved = false;
-            for (int s = 0; s < n && !moved; ++s) {
-                Machine& src = ps.machines[net.machines[(net.rr + s) % n]];
-                const bool chest = src.type == PartType::Chest;
-                Stack* from = chest ? src.in.data() : src.out;
-                const int fromN = chest ? kChestSlots : kSlots;
-                for (int i = 0; i < fromN && !moved; ++i) {
-                    if (from[i].count <= 0 || !Plain(from[i])) continue; // (#1446) conveyors never move an item with data (TakeItems skips it: it would copy)
-                    const int item = from[i].item;
-                    for (int d = 1; d < n && !moved; ++d) {
-                        Machine& dst = ps.machines[net.machines[(net.rr + s + d) % n]];
-                        if (&dst == &src || (chest && dst.type == PartType::Chest)) continue;
-                        if (FeedOne(dst, item)) { moved = true; TakeItems(from, fromN, item, 1); }
-                    }
-                }
-            }
+#ifdef RAYLIBGAME_UNIT_TESTS
+            const bool moved = itemNetLegacy ? ItemNetPassLegacy(ps, net) : ItemNetPass(ps, net);
+#else
+            const bool moved = ItemNetPass(ps, net);
+#endif
             net.rr = (net.rr + 1) % std::max(1, n);
             if (!moved) { net.asleep = true; break; } // (#1214) until one of its machines changes
             net.credit -= kTicksPerSecond;
@@ -5116,6 +5147,113 @@ CableRun RunCableLine(uint32_t plotId, const std::vector<Int3>& cables, int tick
     return r;
 }
 } // namespace
+
+// ---- (#4871) the item network pass: the takers table gives the old scan's results, and its work grows linearly ----
+namespace {
+// The pre-#4871 pass, kept as the reference: every source output against every machine after it, FeedOne on each.
+bool ItemNetPassLegacy(PlotSim& ps, Net& net) {
+    const int n = (int)net.machines.size();
+    for (int s = 0; s < n; ++s) {
+        Machine& src = ps.machines[net.machines[(net.rr + s) % n]];
+        const bool chest = src.type == PartType::Chest;
+        Stack* from = chest ? src.in.data() : src.out;
+        const int fromN = chest ? kChestSlots : kSlots;
+        for (int i = 0; i < fromN; ++i) {
+            if (from[i].count <= 0 || !Plain(from[i])) continue;
+            const int item = from[i].item;
+            for (int d = 1; d < n; ++d) {
+                Machine& dst = ps.machines[net.machines[(net.rr + s + d) % n]];
+                if (&dst == &src || (chest && dst.type == PartType::Chest)) continue;
+                ++net.feedTries;
+                if (FeedOne(dst, item)) { TakeItems(from, fromN, item, 1); return true; }
+            }
+        }
+    }
+    return false;
+}
+// `n` machines in one row on one conveyor: macerators (stone, ore, some without power), chests holding mixed items, generators.
+LayoutMsg ItemNetRow(uint32_t plotId, int n) {
+    std::vector<OraclePart> parts;
+    for (int k = 0; k < n; ++k) parts.push_back({ k % 5 == 3 ? PartType::Chest : k % 5 == 4 ? PartType::Generator : PartType::Macerator, 3 * k, 0 });
+    return OracleLayout(plotId, parts, Row(0, 3 * n + 2, 2), Row(0, 3 * n + 2, -1));
+}
+void FillItemNetRow(PlotSim& ps, int n) {
+    int b = 0;
+    const int stone = tables.item("stone"), ore = tables.item("iron_ore"), coal = tables.item("coal"), sand = tables.item("sand");
+    for (int k = 0; k < n; ++k) {
+        Machine& m = ps.machines[ps.byPart.at(k)];
+        if (k % 5 == 3) { AddItems(m.in.data(), kChestSlots, k % 2 ? sand : ore, 20 + k); AddItems(m.in.data(), kChestSlots, coal, 7); }
+        else if (k % 5 == 4) InsertInto(m, coal, 30, true, b);
+        else InsertInto(m, k % 2 ? stone : ore, 40, false, b);
+    }
+}
+} // namespace
+
+TEST(Factory, TheItemNetPassMovesTheSameItemsAsTheFullScan) {
+    LoadRecipes();
+    constexpr int n = 40, ticks = 600;
+    uint64_t hash[2] = {}; long long made[2] = {};
+    int moved[2] = {};
+    for (int mode = 0; mode < 2; ++mode) {
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+        ApplyLayout(ItemNetRow(41, n));
+        PlotSim& ps = *FindPlot(9, 41);
+        ASSERT_EQ(ps.itemNets.size(), 1u) << "one network";
+        ASSERT_EQ((int)ps.itemNets[0].machines.size(), n);
+        FillItemNetRow(ps, n);
+        itemNetLegacy = mode == 1;
+        long long mk = 0; int active = 0;
+        for (int t = 0; t < ticks; ++t) { TickPlot(ps, 1, mk, active); hash[mode] = hash[mode] * 1000003u + StateHash(ps); }
+        itemNetLegacy = false;
+        made[mode] = mk;
+        for (const Machine& m : ps.machines) if (m.type == PartType::Chest) for (int i = 0; i < kChestSlots; ++i) moved[mode] += m.in[i].count; // all the chests hold
+    }
+    plots.clear(); plotIndexDirty = true;
+    EXPECT_GT(made[0], 0) << "the row works";
+    int before = 0; // what FillItemNetRow put in the chests
+    for (int k = 3; k < n; k += 5) before += (20 + k) + 7;
+    EXPECT_GT(moved[0], before) << "the macerators' products reached the chests over the conveyor";
+    EXPECT_EQ(made[0], made[1]);
+    EXPECT_EQ(moved[0], moved[1]);
+    EXPECT_EQ(hash[0], hash[1]) << "every machine, network credit and round-robin the same at every tick";
+}
+
+TEST(Factory, TheItemNetPassWorkGrowsLinearlyWhenNoMachineTakesTheItem) {
+    LoadRecipes();
+    long long fast[2] = {}, legacy[2] = {};
+    const int sizes[2] = { 30, 120 };
+    for (int z = 0; z < 2; ++z) {
+        const int n = sizes[z];
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+        std::vector<OraclePart> parts;
+        for (int k = 0; k < n; ++k) parts.push_back({ k % 2 ? PartType::Generator : PartType::Macerator, 3 * k, 0 }); // no chest
+        ApplyLayout(OracleLayout(42, parts, Row(0, 3 * n + 2, 2), {}));
+        PlotSim& ps = *FindPlot(9, 42);
+        ASSERT_EQ(ps.itemNets.size(), 1u);
+        // Zero-taker case only: with takers that are all full the work is still sources x takers, not covered here.
+        int stuck = -1; // an item no machine of the row takes
+        for (const char* name : { "ruby", "emerald", "sapphire", "amethyst", "iron_plate", "bronze_ingot", "glass" }) {
+            const int id = tables.item(name);
+            bool taken = id < 0;
+            for (const Machine& m : ps.machines) taken |= AcceptsIn(m, id);
+            if (!taken) { stuck = id; break; }
+        }
+        ASSERT_GE(stuck, 0) << "an item nothing in the row takes";
+        for (int k = 0; k < n; ++k) AddItems(ps.machines[ps.byPart.at(k)].out, kSlots, stuck, 5);
+        Net& net = ps.itemNets[0];
+        ASSERT_EQ((int)net.machines.size(), n);
+        net.feedTries = 0;
+        EXPECT_FALSE(ItemNetPass(ps, net));
+        fast[z] = net.feedTries;
+        net.feedTries = 0;
+        EXPECT_FALSE(ItemNetPassLegacy(ps, net));
+        legacy[z] = net.feedTries;
+    }
+    plots.clear(); plotIndexDirty = true;
+    EXPECT_LE(fast[1], fast[0] * 4 + 4) << "4x the machines, 4x the checks: " << fast[0] << " -> " << fast[1];
+    EXPECT_GE(legacy[1], legacy[0] * 12) << "the old scan grew with the square: " << legacy[0] << " -> " << legacy[1];
+    EXPECT_LT(fast[1] * 20, legacy[1]) << "new " << fast[1] << " against old " << legacy[1] << " checks";
+}
 
 TEST(Factory, ACableCarriesItsCapacity) {
     constexpr int kT = 10 * kTicksPerSecond;
