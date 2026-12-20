@@ -5193,14 +5193,6 @@ TEST(Factory, TheItemNetPassWorkGrowsLinearlyWithTheNetworkWhenNothingCanMove) {
     LoadRecipes();
     long long fast[2] = {}, legacy[2] = {};
     const int sizes[2] = { 30, 120 };
-    int stuck = -1; // an item neither a macerator nor a generator takes
-    for (const char* name : { "ruby", "emerald", "sapphire", "amethyst", "iron_plate", "bronze_ingot", "glass" }) {
-        Machine mac, gen;
-        mac.type = PartType::Macerator; gen.type = PartType::Generator;
-        const int id = tables.item(name);
-        if (id >= 0 && !AcceptsIn(mac, id) && !AcceptsIn(gen, id)) { stuck = id; break; }
-    }
-    ASSERT_GE(stuck, 0) << "an item nothing in the row takes";
     for (int z = 0; z < 2; ++z) {
         const int n = sizes[z];
         plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
@@ -5209,7 +5201,15 @@ TEST(Factory, TheItemNetPassWorkGrowsLinearlyWithTheNetworkWhenNothingCanMove) {
         ApplyLayout(OracleLayout(42, parts, Row(0, 3 * n + 2, 2), {}));
         PlotSim& ps = *FindPlot(9, 42);
         ASSERT_EQ(ps.itemNets.size(), 1u);
-        for (int k = 0; k < n; ++k) AddItems(ps.machines[ps.byPart.at(k)].out, kSlots, tables.item("gravel"), 5);
+        int stuck = -1; // an item no machine of the row takes
+        for (const char* name : { "ruby", "emerald", "sapphire", "amethyst", "iron_plate", "bronze_ingot", "glass" }) {
+            const int id = tables.item(name);
+            bool taken = id < 0;
+            for (const Machine& m : ps.machines) taken |= AcceptsIn(m, id);
+            if (!taken) { stuck = id; break; }
+        }
+        ASSERT_GE(stuck, 0) << "an item nothing in the row takes";
+        for (int k = 0; k < n; ++k) AddItems(ps.machines[ps.byPart.at(k)].out, kSlots, stuck, 5);
         Net& net = ps.itemNets[0];
         ASSERT_EQ((int)net.machines.size(), n);
         net.feedTries = 0;
