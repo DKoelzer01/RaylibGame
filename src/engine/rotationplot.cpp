@@ -368,6 +368,8 @@ TEST(RotationPlot, CachedStepMatchesAFullSolveEveryTickAndSkipsUnchangedOnes) {
         std::vector<RotationPartMsg> msgs;
         for (int k = 0; k < millstones; ++k) msgs.push_back(Describe(PartType::Millstone, { 0, 2 * k, 0 }, 0, k));
         msgs.push_back(Describe(PartType::HandCrank, { 0, 2 * millstones, 0 }, up, 9));
+        msgs.push_back(Describe(PartType::WaterWheel, { 20, 20, 0 }, 0, 20));  // a separate fed net: wheel hub at (21, 21, 0)
+        msgs.push_back(Describe(PartType::Shaft, { 21, 21, 1 }, 0, 21));
         return msgs;
     };
     RotationPlot cached, full;
@@ -375,18 +377,21 @@ TEST(RotationPlot, CachedStepMatchesAFullSolveEveryTickAndSkipsUnchangedOnes) {
     cached.Set(layout(3)); full.Set(layout(3));
     for (int tick = 0; tick < 40; ++tick) {
         for (RotationPlot* rp : { &cached, &full }) {
+            if (tick == 3) rp->SetSourceRpm(20, 12);                  // a fed source starts turning
+            if (tick == 10) rp->SetSourceRpm(20, 20);                 // and changes speed (ticks 4-9 and 11-29 hold it)
+            if (tick == 30) rp->SetSourceRpm(20, 0);                  // then stops
             if (tick == 5 || tick == 6) rp->Hold(9);                  // the crank starts, then runs out
             if (tick >= 2 && tick < 12) rp->SetRunning(0, true);      // a wake: one millstone gets work
             if (tick == 8) rp->SetRunning(1, true);                   // a second: the net slows
             if (tick == 15) rp->SetRunning(0, false);                 // and goes idle again
-            if (tick == 20) { rp->Set(layout(4)); rp->Hold(9); }      // topology change (a fourth millstone) while held
+            if (tick == 20) { rp->Set(layout(4)); rp->Hold(9); }      // carry-over: a Set while a crank hold is active keeps the crank turning, and the new layout must be re-solved; topology change (a fourth millstone) while held
             if (tick == 22) rp->SetRunning(3, true);
             rp->Step(1);
         }
         EXPECT_EQ(cached.Hash(), full.Hash()) << "tick " << tick;
         EXPECT_EQ(cached.res.speedMilli, full.res.speedMilli) << "tick " << tick;
         EXPECT_EQ(cached.res.nominalMilli, full.res.nominalMilli) << "tick " << tick;
-        for (int part : { 0, 1, 2, 3, 9 }) {
+        for (int part : { 0, 1, 2, 3, 9, 21 }) {
             EXPECT_EQ(cached.NetHasLoad(part), full.NetHasLoad(part)) << "tick " << tick << " part " << part;
             EXPECT_EQ(cached.StatusOf(part), full.StatusOf(part)) << "tick " << tick << " part " << part;
         }
