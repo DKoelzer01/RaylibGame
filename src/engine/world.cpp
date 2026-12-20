@@ -955,7 +955,7 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
 // Node requests / results
 // ---------------------------------------------------------------------------------------------
 
-std::atomic<long long> gM4900[7][8];
+std::atomic<long long> gM4900[14][8];
 static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     ++gRequests;
     if (gTraceOn.load(std::memory_order_relaxed)) {
@@ -1023,9 +1023,9 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
             if (prepOk) { const int n = (int)(job.caveSegs.size() / 24); int m = gCaveMaxSegs.load(); while (n > m && !gCaveMaxSegs.compare_exchange_weak(m, n)) {} } // (#4896) the list is filled even when over the cap
             if (caveOk) ++gCaveGpuBlocks; else if (prepOk) ++gCaveCpuBlocks;
             // (#4900 MEASURE) uniform-block counters
-                        static const bool mRep = (atexit([] { for (int l = 0; l < 8; ++l) if (gM4900[0][l]) printf("bench4900: level %d: gpu blocks %lld, empty mesh %lld (above ground %lld, below %lld), provable-above %lld (of which really empty %lld), has water %lld\n", l, gM4900[0][l].load(), gM4900[1][l].load(), gM4900[4][l].load(), gM4900[5][l].load(), gM4900[2][l].load(), gM4900[3][l].load(), gM4900[6][l].load()); }), true);
+                        static const bool mRep = (atexit([] { for (int l = 0; l < 8; ++l) if (gM4900[0][l]) printf("bench4900: level %d: gpu blocks %lld, empty mesh %lld (above ground %lld, below %lld), provable-above %lld (of which really empty %lld), has water %lld; empty by gap over max ground+8 m: <0 %lld, 0-15 %lld, 15-50 %lld, 50-200 %lld, >200 %lld; empty with mask>0 %lld, empty gap>=15 mask==0 %lld\n", l, gM4900[0][l].load(), gM4900[1][l].load(), gM4900[4][l].load(), gM4900[5][l].load(), gM4900[2][l].load(), gM4900[3][l].load(), gM4900[6][l].load(), gM4900[7][l].load(), gM4900[8][l].load(), gM4900[9][l].load(), gM4900[10][l].load(), gM4900[11][l].load(), gM4900[12][l].load(), gM4900[13][l].load()); }), true);
             (void)mRep;
-            bool provAir = false; int mAbove = 0;
+            bool provAir = false; int mAbove = 0; float mGap = -1e9f; bool mMask = false;
             if (caveOk && !job.grid.h.empty()) {
                 const float ext = job.block.stride * (float)(job.block.E - 1);
                 const Vector3 o = job.block.origin;
@@ -1034,6 +1034,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 const float dmin = sqrtf(dx * dx + dy * dy + dz * dz);
                 float hmax = -1e30f, hmin = 1e30f; for (float v : job.grid.h) { hmax = std::max(hmax, v); hmin = std::min(hmin, v); }
                 float mmax = 0.0f; for (const auto& cc : job.grid.cols) mmax = std::max(mmax, cc.mask);
+                mGap = dmin - pf->radius - std::max(hmax, 0.0f) - 8.0f; mMask = mmax > 0.0f;
                 provAir = job.islands.empty() && dmin > pf->radius + std::max(hmax, 0.0f) + (mmax > 0.0f ? 50.0f : 15.0f) + 8.0f;
                 mAbove = Vector3Length(c) > pf->radius + 0.5f * (hmax + hmin) ? 1 : 0;
             }
@@ -1046,17 +1047,17 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 job.priority = priority; // edits (negative) go ahead of background LOD builds
                 auto shared = std::make_shared<ChunkMeshData>(std::move(data));
                 auto grid = std::make_shared<const PlanetField::BlockGrid>(job.grid); // the materials read the surface from it (#148)
-                job.done = [field, edits, shared, wanted, version, priority, prepMs, token, grid, key, E = job.block.E, provAir, mAbove, mLevel](std::shared_ptr<const float> batch, size_t offset) {
+                job.done = [field, edits, shared, wanted, version, priority, prepMs, token, grid, key, E = job.block.E, provAir, mAbove, mLevel, mGap, mMask](std::shared_ptr<const float> batch, size_t offset) {
                     TraceMark(shared->planetoidId, shared->key, &NodeTrace::gpuDone);
                     JobSystem::tagNext(JobTag::ChunkMesh);
-                    Jobs().submit(priority, [field, edits, shared, wanted, version, prepMs, batch, offset, token, grid, key, E, priority, provAir, mAbove, mLevel] {
+                    Jobs().submit(priority, [field, edits, shared, wanted, version, prepMs, batch, offset, token, grid, key, E, priority, provAir, mAbove, mLevel, mGap, mMask] {
                         if (wanted->load() != version) { ++gSkipped; return; }
                         if (priority < 0.0f) gBaseBlocks.put(field, key, batch.get() + offset, (size_t)E * E * E, grid); // an edit remesh (#4895)
                         BuildChunkMeshFromBase(*field, *edits, *shared, batch.get() + offset, prepMs, grid.get(), grid);
                         { // (#4900 MEASURE)
                                                         const bool w = !shared->waterPositions.empty();
                             const bool emp = shared->positions.empty() && !w && shared->transPositions.empty() && shared->grass.empty();
-                            ++gM4900[0][mLevel]; if (emp) { ++gM4900[1][mLevel]; ++gM4900[mAbove ? 4 : 5][mLevel]; } if (provAir) { ++gM4900[2][mLevel]; if (emp) ++gM4900[3][mLevel]; } if (w) ++gM4900[6][mLevel];
+                            ++gM4900[0][mLevel]; if (emp) { ++gM4900[1][mLevel]; ++gM4900[mAbove ? 4 : 5][mLevel]; } if (provAir) { ++gM4900[2][mLevel]; if (emp) ++gM4900[3][mLevel]; } if (w) ++gM4900[6][mLevel]; if (emp) { const int b = mGap < 0 ? 0 : mGap < 15 ? 1 : mGap < 50 ? 2 : mGap < 200 ? 3 : 4; ++gM4900[7 + (b > 0 ? b : 0)][mLevel]; if (mMask) ++gM4900[12][mLevel]; if (mGap >= 15 && !mMask) ++gM4900[13][mLevel]; }
                         }
                         TraceMark(shared->planetoidId, shared->key, &NodeTrace::meshed);
                         std::lock_guard<std::mutex> lock(resultsMutex);
