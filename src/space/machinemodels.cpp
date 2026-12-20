@@ -1291,6 +1291,15 @@ TEST(Machines, RaycastDetailsCacheMatchesFreshBoxesAcrossAnEdit) {
             ASSERT_EQ(a, b) << when;
             if (a) { ++hits; EXPECT_EQ(pa, pb) << when; EXPECT_EQ(da, db) << when; }
         }
+        BuildChimneyBoxes(plot, fresh); // plus a ray through the centre of every chimney box, which must hit
+        for (const ChimneyBox& cb : fresh) {
+            const Vector3 o = { (cb.lo.x + cb.hi.x) * 0.5f, (cb.lo.y + cb.hi.y) * 0.5f, -2.0f };
+            int pa = -1, pb = -1; float da = 0.0f, db = 0.0f;
+            const bool a = RaycastChimneyBoxes(fresh, o, { 0, 0, 1 }, 6.0f, pa, da);
+            const bool b = Machine_RaycastDetails(plot, o, { 0, 0, 1 }, 6.0f, pb, db);
+            ASSERT_EQ(a, b) << when;
+            if (a) { ++hits; EXPECT_EQ(pa, pb) << when; EXPECT_EQ(da, db) << when; }
+        }
     };
     // A ray through part 0's chimney (its box's centre height and x), from in front of the plot.
     auto rayThroughPart0 = [&](int& part) {
