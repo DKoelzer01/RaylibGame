@@ -2540,13 +2540,17 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             for (int i = 0; i < InSlots(m); ++i) if (m.in[i].count > 0 && Plain(m.in[i])) own[mi][m.in[i].item] += m.in[i].count;
             if (m.fuel.count > 0) own[mi][m.fuel.item] += m.fuel.count;
         }
+        // (#4872) The chests by item net (ascending), so a net's room is summed over its own chests only.
+        std::vector<std::vector<int>> netChests(nets);
+        for (int mi = 0; mi < nm; ++mi) if (ps.machines[mi].type == PartType::Chest) netChests[netOf(mi)].push_back(mi);
+        auto visit = [&](const std::vector<int>& v) -> const std::vector<int>& { gSumVisits += (long long)v.size(); return v; };
         auto roomFor = [&](const Stack* s, int n, int item) { long long r = 0; for (int i = 0; i < n; ++i) r += s[i].count <= 0 ? tables.cap(item) : s[i].item == item && Plain(s[i]) ? std::max(0, tables.cap(item) - s[i].count) : 0; return r; };
         auto chestRoomFor = [&](int net, int item) {
             auto key = std::make_pair(net, item);
             auto it = chestRoom.find(key);
             if (it != chestRoom.end()) return it->second;
             long long r = 0;
-            for (int mi = 0; mi < nm; ++mi) if (ps.machines[mi].type == PartType::Chest && netOf(mi) == net) r += roomFor(ps.machines[mi].in.data(), kChestSlots, item);
+            for (int mi : visit(netChests[net])) r += roomFor(ps.machines[mi].in.data(), kChestSlots, item);
             return chestRoom[key] = r;
         };
         auto outRoom = [&](int mi, int item) { if (!isMb(mi)) return roomFor(ps.machines[mi].out, kSlots, item); std::vector<int> hs; MbHatchesOf(ps, ps.machines[mi], kHatchItemOut, hs); long long r = 0; for (int h : hs) r += roomFor(ps.machines[h].out, kSlots, item); return r; };
@@ -2580,6 +2584,19 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 nodes.push_back(n);
             }
         }
+        // (#4872) The nodes and generators by item net and by power net, once a segment (each list in
+        // ascending order, as the scans over all of them visited them): every loop below touches only its own net's.
+        std::vector<std::vector<int>> netNodes(nets), netGens(nets), pnNodes(ps.powerNets.size()), pnGens(ps.powerNets.size());
+        for (size_t k = 0; k < nodes.size(); ++k) {
+            netNodes[netOf(nodes[k].mi)].push_back((int)k);
+            const int pn = nodeEu(nodes[k].mi) ? nodePn(nodes[k].mi) : -1;
+            if (pn >= 0 && pn < (int)pnNodes.size()) pnNodes[pn].push_back((int)k);
+        }
+        for (size_t g = 0; g < gens.size(); ++g) {
+            netGens[netOf(gens[g].mi)].push_back((int)g);
+            const int pn = ps.machines[gens[g].mi].powerNet;
+            if (pn >= 0 && pn < (int)pnGens.size()) pnGens[pn].push_back((int)g);
+        }
         // Per tick x kFix: what a node takes and makes of each item; what a generator burns.
         auto nodeNeeds = [&](const SumNode& n, std::vector<std::pair<int, long long>>& out) {
             const Recipe& r = tables.recipes[n.recipe];
@@ -2595,11 +2612,11 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             // Power: a net's consumers share its generators' supply (the TickPlot rule: everyone slows equally).
             for (size_t pn = 0; pn < ps.powerNets.size(); ++pn) {
                 long long demand = 0, supply = 0;
-                for (const SumNode& n : nodes) if (nodePn(n.mi) == (int)pn && nodeEu(n.mi)) { const Recipe& r = tables.recipes[n.recipe]; demand += n.rate * EuOf(ps.machines[n.mi], r) * TicksOf(ps.machines[n.mi], r); } // (EU a tick while it crafts x the ticks of a craft)
-                for (const SumGen& g : gens) if (ps.machines[g.mi].powerNet == (int)pn) supply += Scaled(g.eu, g.scale, kFix);
-                if (demand > supply) for (SumNode& n : nodes) if (nodePn(n.mi) == (int)pn && nodeEu(n.mi)) scaleNode(n, supply, demand);
+                for (int k : visit(pnNodes[pn])) { const SumNode& n = nodes[k]; const Recipe& r = tables.recipes[n.recipe]; demand += n.rate * EuOf(ps.machines[n.mi], r) * TicksOf(ps.machines[n.mi], r); } // (EU a tick while it crafts x the ticks of a craft)
+                for (int g : visit(pnGens[pn])) supply += Scaled(gens[g].eu, gens[g].scale, kFix);
+                if (demand > supply) for (int k : visit(pnNodes[pn])) scaleNode(nodes[k], supply, demand);
                 const long long used = std::min(demand, supply);
-                for (SumGen& g : gens) if (ps.machines[g.mi].powerNet == (int)pn) g.drawn = Scaled(Scaled(g.eu, g.scale, kFix), used, std::max(1LL, supply));
+                for (int gi : visit(pnGens[pn])) { SumGen& g = gens[gi]; g.drawn = Scaled(Scaled(g.eu, g.scale, kFix), used, std::max(1LL, supply)); }
             }
             // Items: per net and item, what producers make (P) against what consumers without their own stock want (D').
             std::map<std::pair<int, int>, long long> made, want;
@@ -2614,37 +2631,39 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             for (const auto& [key, w] : want) {
                 const long long p = made.count(key) ? made[key] : 0;
                 if (w <= p || chestStock.count(key)) continue; // enough made, or a chest covers the rest (until it empties: an event)
-                for (SumNode& n : nodes) {
-                    if (netOf(n.mi) != key.first || own[n.mi].count(key.second)) continue;
+                for (int k : visit(netNodes[key.first])) {
+                    SumNode& n = nodes[k];
+                    if (own[n.mi].count(key.second)) continue;
                     nodeNeeds(n, needs);
                     for (const auto& [item, need] : needs) if (item == key.second && need > 0) { scaleNode(n, p, w); break; }
                 }
-                for (SumGen& g : gens) if (netOf(g.mi) == key.first && g.fuelItem == key.second && !own[g.mi].count(g.fuelItem)) { const long long v = Scaled(g.scale, p, w); if (v < g.scale) { g.scale = v; changed = true; } }
+                for (int gi : visit(netGens[key.first])) { SumGen& g = gens[gi]; if (g.fuelItem != key.second || own[g.mi].count(g.fuelItem)) continue; const long long v = Scaled(g.scale, p, w); if (v < g.scale) { g.scale = v; changed = true; } }
             }
             // Outputs: what is made and not taken needs a chest's room, or the maker's own room; else the maker slows to the take.
             for (const auto& [key, p] : made) {
                 const long long w = want.count(key) ? want[key] : 0;
                 if (p <= w || chestRoomFor(key.first, key.second) > 0) continue;
                 long long fromRoomless = 0;
-                for (const SumNode& n : nodes) {
-                    if (netOf(n.mi) != key.first) continue;
+                for (int k : visit(netNodes[key.first])) {
+                    const SumNode& n = nodes[k];
                     for (const Stack& s : tables.recipes[n.recipe].out) if (s.item == key.second && outRoom(n.mi, s.item) <= 0) fromRoomless += n.rate * s.count;
                 }
                 if (fromRoomless <= 0) continue;
                 const long long take = std::max(0LL, w - (p - fromRoomless));
-                for (SumNode& n : nodes) {
-                    if (netOf(n.mi) != key.first) continue;
+                for (int k : visit(netNodes[key.first])) {
+                    SumNode& n = nodes[k];
                     for (const Stack& s : tables.recipes[n.recipe].out) if (s.item == key.second && outRoom(n.mi, s.item) <= 0) { scaleNode(n, take, fromRoomless); break; }
                 }
             }
             // The conveyor budget: 8 items/s a network.
             const long long budget = (long long)kConveyorItemsPerSecond * kFix / kTicksPerSecond;
+            std::vector<long long> flows(ps.itemNets.size(), 0); // (#4872) each net's flow in one pass over made and want
+            for (const auto& [key, p] : made) if (key.first < (int)flows.size()) flows[key.first] += std::max(p, want.count(key) ? want[key] : 0LL);
+            for (const auto& [key, w] : want) if (key.first < (int)flows.size() && !made.count(key)) flows[key.first] += w;
             for (int net = 0; net < (int)ps.itemNets.size(); ++net) {
-                long long flow = 0;
-                for (const auto& [key, p] : made) if (key.first == net) flow += std::max(p, want.count(key) ? want[key] : 0LL);
-                for (const auto& [key, w] : want) if (key.first == net && !made.count(key)) flow += w;
+                const long long flow = flows[net];
                 if (flow <= budget) continue;
-                for (SumNode& n : nodes) if (netOf(n.mi) == net) scaleNode(n, budget, flow);
+                for (int k : visit(netNodes[net])) scaleNode(nodes[k], budget, flow);
             }
             if (!changed) break;
         }
@@ -2666,8 +2685,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             if (p <= w) continue;
             const long long room = chestRoomFor(key.first, key.second);
             if (room > 0) { dt = std::min(dt, room * kFix / (p - w)); continue; }
-            for (int mi = 0; mi < nm; ++mi) if (netOf(mi) == key.first && ownMake[mi].count(key.second) && ownMake[mi][key.second] > 0)
-                dt = std::min(dt, outRoom(mi, key.second) * kFix / ownMake[mi][key.second]);
+            for (int k : visit(netNodes[key.first])) { const int mi = nodes[k].mi; if (ownMake[mi].count(key.second) && ownMake[mi][key.second] > 0) dt = std::min(dt, outRoom(mi, key.second) * kFix / ownMake[mi][key.second]); } // (a machine with two recipes is seen twice: the min is the same)
         }
         dt = std::max(1LL, dt);
         // Apply the segment: crafts (whole ones, the rest carried), their inputs (own slots first, then what the net made,
@@ -2697,8 +2715,8 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 const long long have = (makeN.count(key) ? makeN[key] : 0) + (chestStock.count(key) ? chestStock[key] : 0);
                 if (need <= have) continue;
                 short_ = true;
-                for (size_t k = 0; k < nodes.size(); ++k) {
-                    if (netOf(nodes[k].mi) != key.first || crafts[k] <= 0) continue;
+                for (int k : visit(netNodes[key.first])) {
+                    if (crafts[k] <= 0) continue;
                     bool uses = nodes[k].fuelItem == key.second;
                     for (const Stack& s : tables.recipes[nodes[k].recipe].in) uses |= s.item == key.second;
                     if (uses) crafts[k] = crafts[k] * have / need;
@@ -2725,12 +2743,15 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             }
         }
         // Generators: the fuel for the EU their consumers drew in whole crafts (rounded up).
-        std::vector<long long> genFuel(gens.size());
+        std::vector<long long> genFuel(gens.size()), pnEuAll(pnNodes.size(), 0), pnSupply(pnNodes.size(), 0); // (#4872) per power net, once
+        for (size_t pn = 0; pn < pnNodes.size(); ++pn) {
+            for (int k : visit(pnNodes[pn])) { const Recipe& r = tables.recipes[nodes[k].recipe]; pnEuAll[pn] += crafts[k] * EuOf(ps.machines[nodes[k].mi], r) * TicksOf(ps.machines[nodes[k].mi], r); }
+            for (int g : visit(pnGens[pn])) pnSupply[pn] += Scaled(gens[g].eu, gens[g].scale, kFix);
+        }
         for (size_t g = 0; g < gens.size(); ++g) {
-            long long eu = 0, euAll = 0, supply = 0;
+            long long eu = 0;
             const int pn = ps.machines[gens[g].mi].powerNet;
-            for (size_t k = 0; k < nodes.size(); ++k) if (nodeEu(nodes[k].mi) && nodePn(nodes[k].mi) == pn) { const Recipe& r = tables.recipes[nodes[k].recipe]; euAll += crafts[k] * EuOf(ps.machines[nodes[k].mi], r) * TicksOf(ps.machines[nodes[k].mi], r); }
-            for (const SumGen& o : gens) if (ps.machines[o.mi].powerNet == pn) supply += Scaled(o.eu, o.scale, kFix);
+            const long long euAll = pn >= 0 && pn < (int)pnEuAll.size() ? pnEuAll[pn] : 0, supply = pn >= 0 && pn < (int)pnSupply.size() ? pnSupply[pn] : 0;
             eu = Scaled(euAll, Scaled(gens[g].eu, gens[g].scale, kFix), std::max(1LL, supply));
             const long long per = (long long)std::max(1, Def(ps.machines[gens[g].mi].type).euOut) * fuelOf(gens[g].fuelItem);
             genFuel[g] = (eu + per - 1) / per;
@@ -2766,9 +2787,9 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             const long long fromMade = std::min(need, makeN.count(key) ? makeN[key] : 0LL);
             if (fromMade) makeN[key] -= fromMade;
             long long left = need - fromMade;
-            for (int mi = 0; mi < nm && left > 0; ++mi) {
+            for (int mi : visit(netChests[key.first])) {
+                if (left <= 0) break;
                 Machine& c = ps.machines[mi];
-                if (c.type != PartType::Chest || netOf(mi) != key.first) continue;
                 const long long a = std::min<long long>(left, CountItems(c.in.data(), kChestSlots, key.second));
                 if (a > 0) { TakeItems(c.in.data(), kChestSlots, key.second, (int)a); left -= a; c.dirty = true; }
             }
@@ -2778,9 +2799,10 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             // (#3897) A composed key: one copy a slot with its record, the maker's out slots first, the chests the overflow.
             if (left > 0 && Composed_Is(tables.name(key.second))) {
                 const std::string name = tables.name(key.second);
-                for (size_t k = 0; k < nodes.size() && left > 0; ++k) {
+                for (int k : visit(netNodes[key.first])) {
+                    if (left <= 0) break;
                     Machine& m = ps.machines[nodes[k].mi];
-                    if (netOf(nodes[k].mi) != key.first || isMb(nodes[k].mi)) continue;
+                    if (isMb(nodes[k].mi)) continue;
                     const Recipe& r = tables.recipes[nodes[k].recipe];
                     bool makes = false;
                     for (const Stack& s : r.out) if (s.item == key.second) makes = true;
@@ -2795,23 +2817,23 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                     for (int q = 0; q < kSlots && left > 0; ++q) if (m.out[q].count <= 0) {
                         m.out[q] = Stack{}; m.out[q].item = key.second; m.out[q].count = 1; m.out[q].data = firstUsed ? dataRest : dataFirst; firstUsed = true; --left;
                     }
-                    for (int mi = 0; mi < nm && left > 0; ++mi) {
+                    for (int mi : visit(netChests[key.first])) {
+                        if (left <= 0) break;
                         Machine& c = ps.machines[mi];
-                        if (c.type != PartType::Chest || netOf(mi) != key.first) continue;
                         for (int q = 0; q < kChestSlots && left > 0; ++q) if (c.in[q].count <= 0) {
                             c.in[q] = Stack{}; c.in[q].item = key.second; c.in[q].count = 1; c.in[q].data = firstUsed ? dataRest : dataFirst; firstUsed = true; --left;
                         }
                     }
                 }
             }
-            for (int mi = 0; mi < nm && left > 0; ++mi) {
+            for (int mi : visit(netChests[key.first])) {
+                if (left <= 0) break;
                 Machine& c = ps.machines[mi];
-                if (c.type != PartType::Chest || netOf(mi) != key.first) continue;
                 left = AddItems(c.in.data(), kChestSlots, key.second, (int)left);
                 c.dirty = true;
             }
-            for (size_t k = 0; k < nodes.size() && left > 0; ++k) {
-                if (netOf(nodes[k].mi) != key.first) continue;
+            for (int k : visit(netNodes[key.first])) {
+                if (left <= 0) break;
                 for (const Stack& s : tables.recipes[nodes[k].recipe].out) if (s.item == key.second && left > 0) left = placeOut(nodes[k].mi, key.second, left);
             }
         }
@@ -5082,9 +5104,8 @@ SumGroupsRun RunSummaryGroups(int groups, bool mixed, long long ticks) {
 
 TEST(Factory, TheSummarySolveGivesTheSameResultsWithManyNets) {
     const SumGroupsRun r = RunSummaryGroups(12, true, 5 * 60 * kTicksPerSecond);
-    printf("pin: stats [%s] hash %llu\n", r.stats.c_str(), (unsigned long long)r.hash);
-    EXPECT_EQ(r.stats, std::string("PIN")) << "per-item made/used";
-    EXPECT_EQ(r.hash, 0ull) << "the plot's StateHash";
+    EXPECT_EQ(r.stats, std::string("coal:0/18 sand:960/0 stone:0/480 ")) << "per-item made/used";
+    EXPECT_EQ(r.hash, 7595590832928247937ull) << "the plot's StateHash";
 }
 
 TEST(Factory, TheSummarySolveWorkGrowsLinearlyWithTheNets) {
