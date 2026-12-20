@@ -12,6 +12,7 @@
 #include "farming.h"
 #include "audio.h"
 #include "gamerng.h"
+#include "events.h" // (#4308) Events_MeteoriteLoot
 #include "gameui.h"
 #include "hotbar.h"
 #include "inventory.h"
@@ -601,11 +602,9 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
         RecheckLocal(*body, *hitPlot); // (#1429 PR 3) a structure that lost a part unforms
         if (bannerClaim) { Claims_Remove(bannerClaim); GameUI_Toast("The banner is down: the land is no longer claimed"); }
         if (removed.type == PartType::Meteorite && !terrainTool.creative) { // (#177) space rock: nickel-iron, now and then platinum or iridium ore
-            const int n = GameRng_Int(6, 10), pt = GameRng_Int(0, 99) < 35 ? 2 : 0, ir = GameRng_Int(0, 99) < 12 ? 1 : 0; // the authority rolls (#316)
-            inventory.add("nickel_iron_ore", n);
-            if (pt) inventory.add("platinum_ore", pt);
-            if (ir) inventory.add("iridium_ore", ir);
-            GameUI_Toast(TextFormat("The meteorite breaks apart: +%d nickel-iron%s%s", n, pt ? ", +2 platinum ore" : "", ir ? ", +1 iridium ore" : ""));
+            std::string what;
+            for (const auto& [item, n] : Events_MeteoriteLoot()) { inventory.add(item.c_str(), n); what += TextFormat("%s+%d %s", what.empty() ? "" : ", ", n, item.c_str()); } // the authority rolls (#316)
+            GameUI_Toast(("The meteorite breaks apart: " + what).c_str());
         } else if (!terrainTool.creative) inventory.add(PartItem(removed), PartCostCount(removed.type));
         if (std::vector<std::pair<std::string, int>> drops; Structures_BreakLoot(*body, hitPlot->id, part, removed, drops)) { // (#1641 slice 2c) a dungeon urn or crate: its loot
             std::string what;
