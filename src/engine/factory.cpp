@@ -32,11 +32,13 @@
 #include <array>
 #include <cstdlib>
 #include <atomic>
+#include <climits>
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -491,6 +493,7 @@ struct PlotSim {
     uint32_t plot = 0, version = 0;
     bool nearPlayer = true;
     std::vector<Machine> machines;
+    std::shared_ptr<const struct LayoutMsg> applied; // (#4870) the layout last applied in full, to recognise a repeat of it
     std::unordered_map<int, int> byPart;
     std::vector<Net> itemNets, powerNets;
     std::unordered_map<Int3, int> cableNet; // cable cell -> its power network (#570)
@@ -1256,9 +1259,62 @@ void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
     }
 }
 
+// (#4870) Two layouts that describe the same plot (version and refundTo aside): applying the second changes nothing.
+static bool SameLayout(const LayoutMsg& a, const LayoutMsg& b) {
+    if (a.body != b.body || a.plot != b.plot || a.machines != b.machines || a.machineCells != b.machineCells || a.machineVariant != b.machineVariant
+        || a.machineTier != b.machineTier || a.conveyors != b.conveyors || a.cables != b.cables || a.machineHatch != b.machineHatch
+        || a.machineDrill.size() != b.machineDrill.size() || a.belts.size() != b.belts.size() || a.rotation.size() != b.rotation.size()
+        || a.structures.size() != b.structures.size()) return false;
+    for (size_t i = 0; i < a.machineDrill.size(); ++i) {
+        const LayoutMsg::Drill &x = a.machineDrill[i], &y = b.machineDrill[i];
+        if (x.drill != y.drill || x.deposit != y.deposit || x.pool != y.pool || x.grade != y.grade || x.head.x != y.head.x || x.head.y != y.head.y || x.head.z != y.head.z || x.spacing != y.spacing) return false;
+    }
+    for (size_t i = 0; i < a.belts.size(); ++i) {
+        const ConduitRun &x = a.belts[i], &y = b.belts[i];
+        if (x.id != y.id || x.kind != y.kind || x.material != y.material || x.size != y.size || x.points != y.points) return false;
+    }
+    for (size_t i = 0; i < a.structures.size(); ++i) {
+        const LayoutMsg::Structure &x = a.structures[i], &y = b.structures[i];
+        if (x.controller != y.controller || x.machine != y.machine || x.parallel != y.parallel || x.tier != y.tier || x.hatches != y.hatches) return false;
+    }
+    for (size_t i = 0; i < a.rotation.size(); ++i) {
+        const RotationPartMsg &x = a.rotation[i], &y = b.rotation[i];
+        if (x.part != y.part || x.type != y.type || x.axisSign != y.axisSign || x.geom.kind != y.geom.kind || x.geom.axis != y.geom.axis || x.geom.mainNode != y.geom.mainNode
+            || x.geom.cells.size() != y.geom.cells.size() || x.geom.ports.size() != y.geom.ports.size() || x.geom.nodes.size() != y.geom.nodes.size() || x.geom.innerLinks.size() != y.geom.innerLinks.size()) return false;
+        for (size_t k = 0; k < x.geom.cells.size(); ++k) if (!(x.geom.cells[k] == y.geom.cells[k])) return false;
+        for (size_t k = 0; k < x.geom.ports.size(); ++k) {
+            const Rotation::Port &p = x.geom.ports[k], &q = y.geom.ports[k];
+            if (!(p.cell == q.cell) || p.face != q.face || p.node != q.node || p.factor != q.factor) return false;
+        }
+        for (size_t k = 0; k < x.geom.nodes.size(); ++k) {
+            const Rotation::Node &p = x.geom.nodes[k], &q = y.geom.nodes[k];
+            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running) return false;
+        }
+        for (size_t k = 0; k < x.geom.innerLinks.size(); ++k) {
+            const Rotation::Link &p = x.geom.innerLinks[k], &q = y.geom.innerLinks[k];
+            if (p.a != q.a || p.b != q.b || p.num != q.num || p.den != q.den) return false;
+        }
+    }
+    return true;
+}
+// Anything a load or a carried machine left for this plot is applied by a layout: such a layout is never a repeat.
+template <class Map> static bool HasPendingFor(const Map& m, uint64_t body, uint32_t plot) {
+    const auto it = m.lower_bound(std::make_tuple(body, plot, INT_MIN));
+    return it != m.end() && std::get<0>(it->first) == body && std::get<1>(it->first) == plot;
+}
+
 void ApplyLayout(const LayoutMsg& L) {
     PlotSim* ps = FindPlot(L.body, L.plot);
     if (!ps) { plots.push_back({}); ps = &plots.back(); ps->body = L.body; ps->plot = L.plot; plotIndexDirty = true; }
+    // (#4870) The same layout again (a wall or a window went up: the plot's version moved, the factory did not): the machines,
+    // networks and belts stand as they are, nothing wakes, and nothing is rebuilt.
+    if (ps->applied && L.refundTo == 0 && SameLayout(*ps->applied, L) && !HasPendingFor(pendingStates, L.body, L.plot)
+        && !HasPendingFor(pendingMoved, L.body, L.plot) && !HasPendingFor(pendingBelts, L.body, L.plot)) {
+        ps->version = L.version;
+        ++Factory_LayoutStats().layoutNoOps;
+        return;
+    }
+    ++Factory_LayoutStats().layoutApplies;
     ps->version = L.version;
     // Keep the state of machines still there (same part index and type).
     std::vector<Machine> next;
@@ -1428,6 +1484,7 @@ void ApplyLayout(const LayoutMsg& L) {
     BuildNets(*ps, L);
     BuildBelts(*ps, L); // (#1735 PR 3)
     ps->rot.Set(L.rotation); // (#1269)
+    ps->applied = std::make_shared<const LayoutMsg>(L); // (#4870)
 }
 
 // (#2260) A large boiler takes water from its fluid input hatches into its own tank, and fuel it burns from its item input
@@ -4273,6 +4330,67 @@ TEST(Factory, SleepingMachinesAndNetworksChangeNothingButTheTime) {
     EXPECT_GT(sleeping.asleepMachines, 0) << "the starved macerators sleep";
     EXPECT_GT(sleeping.asleepNets, 0) << "their conveyor networks sleep";
     EXPECT_GT(sleeping.sandInLateChest, 0) << "the starved group woke when stone came and its sand reached its chest";
+}
+
+// (#4870) A part edit that leaves the factory as it was (a wall, a window: the plot's version moves) must not re-apply the layout:
+// no machine wakes, no network is rebuilt, and the factory ends exactly as if the edit never came. A real change still applies.
+TEST(Factory, ALayoutRepeatedByANonFactoryEditWakesAndRebuildsNothing) {
+    LoadRecipes();
+    const bool was = sleepOn;
+    sleepOn = true;
+    struct Out { uint64_t hash = 0; long long made = 0; int asleepAfterEdit = 0, asleepBeforeEdit = 0; long noOps = 0, applies = 0; const void* netsData = nullptr, *netsAfter = nullptr; };
+    auto run = [&](bool edits) {
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+        std::vector<std::array<int, 4>> parts;
+        LayoutMsg L = TestChains(1, 10, parts);
+        ApplyLayout(L);
+        PlotSim& ps = *FindPlot(7, 1);
+        for (size_t g = 0; g < parts.size(); ++g) { // groups 2, 5, 8 starved: their macerators sleep
+            int buckets = 0;
+            InsertInto(ps.machines[ps.byPart.at(parts[g][0])], tables.item("coal"), 16, false, buckets);
+            if (g % 3 == 2) continue;
+            InsertInto(ps.machines[ps.byPart.at(parts[g][1])], tables.item("stone"), 24, false, buckets);
+            InsertInto(ps.machines[ps.byPart.at(parts[g][2])], tables.item("stone"), 24, false, buckets);
+        }
+        Out o;
+        const long noOps0 = Factory_LayoutStats().layoutNoOps, applies0 = Factory_LayoutStats().layoutApplies;
+        long long made = 0; int active = 0;
+        std::vector<PlotJob> jobs{ { &ps, 1 } };
+        for (int t = 0; t < 600; ++t) {
+            if (edits && t >= 300 && t % 50 == 0) { // fifty walls: the version moves, the layout is the same
+                for (const Machine& m : ps.machines) o.asleepBeforeEdit += m.asleep;
+                const void* nets = ps.itemNets.data();
+                LayoutMsg again = L; again.version = 2 + t;
+                ApplyLayout(again);
+                for (const Machine& m : ps.machines) o.asleepAfterEdit += m.asleep;
+                o.netsData = nets; o.netsAfter = ps.itemNets.data();
+                EXPECT_EQ(ps.version, again.version);
+            }
+            TickPlots(jobs, 1, made, active);
+        }
+        o.hash = StateHash(ps); o.made = made;
+        o.noOps = Factory_LayoutStats().layoutNoOps - noOps0; o.applies = Factory_LayoutStats().layoutApplies - applies0;
+        if (edits) { // a real change (one more cable cell) applies in full and wakes everything
+            LayoutMsg changed = L; changed.version = 9999; changed.cables.push_back({ 0, 0, 40 });
+            ApplyLayout(changed);
+            EXPECT_EQ(Factory_LayoutStats().layoutApplies - applies0, 1) << "a changed layout is applied";
+            for (const Machine& m : ps.machines) EXPECT_FALSE(m.asleep) << "and wakes every machine";
+        }
+        return o;
+    };
+    const Out plain = run(false), edited = run(true);
+    sleepOn = was;
+    EXPECT_GT(plain.made, 0);
+    EXPECT_EQ(plain.noOps, 0);
+    EXPECT_EQ(edited.noOps, 6) << "six repeats of the layout (ticks 300, 350 ... 550), none of them re-applied";
+    EXPECT_EQ(edited.applies, 0) << "no machine copy, no network rebuild";
+    EXPECT_GT(edited.asleepBeforeEdit, 0) << "the starved macerators were asleep";
+    EXPECT_EQ(edited.asleepAfterEdit, edited.asleepBeforeEdit) << "and stay asleep through the edits";
+    EXPECT_EQ(edited.netsAfter, edited.netsData) << "the item networks were not rebuilt";
+    EXPECT_EQ(edited.made, plain.made) << "the same output as the factory that never saw an edit";
+    EXPECT_EQ(edited.hash, plain.hash) << "every machine and network ends the same";
+    workerPool.stopAll();
+    plots.clear(); plotIndexDirty = true;
 }
 
 // (#1271 L3) Steam on rotation and the bridge to LV, on one plot:
