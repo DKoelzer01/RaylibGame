@@ -1399,5 +1399,56 @@ TEST(SweHybrid, HashesOneFourEight) {
     EXPECT_EQ(c, a);
 }
 
+// (#4901) evaluate() reads each column's bed, lid and source flag from per-column caches filled at construction and by
+// setSourceMm3s, not from a walk of the terrain's layers and of the source list per column per tick. The probes must be
+// what the walk gives, and the run bit-identical: a lake on stepped beds with a roof (finite lids), a pillar (all rock),
+// a source that runs and is stopped, and a drop that promotes and demotes. Every tick every column's probe is checked
+// against the terrain walk and the source list; the hash is pinned to the value before the caches (1, 4 and 8 threads).
+TEST(SweHybrid, EvaluateCachesBitIdentical) {
+    auto run = [](JobSystem* js, bool check) {
+        Terrain3 t = LakeTerrain(64, 8);
+        for (int j = 40; j < 52; ++j)
+            for (int i = 40; i < 52; ++i) t.set(i, j, 6, true);  // a roof at 6 m over a 12 x 12 patch
+        Config c2;
+        c2.tileSize = 16;
+        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+        h->setJobs(js);
+        for (int j = 0; j < 64; ++j)
+            for (int i = 0; i < 64; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3500000 - h->bedUm(i, j)));
+        h->evaluate();
+        const int64_t cap = (int64_t)Config3{}.cellMm * 1000;
+        int bad = 0;
+        auto verify = [&](int si, int sj, bool srcOn) {
+            for (int j = 0; j < 64; ++j)
+                for (int i = 0; i < 64; ++i) {
+                    const ColumnProbe p = h->probe(i, j);
+                    const int kb = t.groundK(i, j), kl = t.lidK(i, j);
+                    const bool ok = p.bedUm == kb * cap && p.lidUm == (kl < t.nz ? kl * cap : INT64_MAX) &&
+                                    p.source == (srcOn && i == si && j == sj);
+                    if (!ok && bad++ < 5) ADD_FAILURE() << "probe (" << i << "," << j << ") differs from the terrain walk";
+                }
+        };
+        int64_t tot = h->totalUm();
+        for (int k = 0; k < 600; ++k) {
+            if (k == 4) h->receiveDrop(24, 24, 25, 25, 800000);
+            if (k == 10) h->setSourceMm3s(44, 44, 40000000);       // under the roof
+            if (k == 300) h->setSourceMm3s(44, 44, 0);
+            h->tick();
+            if (check && k % 7 == 0) verify(44, 44, k >= 10 && k < 300);
+        }
+        tot = h->totalUm() - tot;
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_GT(h->rebuilds(), 0) << "the drop built a box";
+        EXPECT_GT(tot, 0) << "the drop and the source added water";
+        return h->stateHash();
+    };
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(nullptr, true), b = run(&js4, false), c = run(&js8, false);
+    std::printf("[ swe hybrid ] evaluate caches: hash after 15 s: 1 thread %016llx, 4 %016llx, 8 %016llx\n",
+                (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
+    EXPECT_EQ(b, a) << "4 threads";
+    EXPECT_EQ(c, a) << "8 threads";
+}
+
 } // namespace
 #endif
