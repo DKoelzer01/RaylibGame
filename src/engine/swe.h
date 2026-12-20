@@ -184,6 +184,11 @@ public:
         return totalUm() - (led.edits + led.sourced - led.sunk - led.leftEdges + led.seam + led.spongeIn - led.spongeOut);
     }
     uint64_t stateHash() const;                     // h, qx, qy in index order: thread and tile independent
+    // (#4908) stateHash remembers its value: a call with nothing changed since the last one (no edit, no substep that
+    // computed a tile or ran a source or the sponge) returns it without the walk. stateHashFull is the walk itself;
+    // both give the same value. The memo makes stateHash a writer: not for concurrent calls on one grid.
+    uint64_t stateHashFull() const;
+    int64_t hashWords() const { return hashWordsN; } // words stateHash has walked since set-up (tests: its work)
     int tileCount() const { return tilesX * tilesY; }
     int awakeTiles() const;                         // active after the last substep
     int processedTiles() const { return (int)proc.size(); } // processed in the next substep
@@ -229,6 +234,9 @@ private:
     struct SpongeCol { int64_t col; int64_t rateE6; int64_t hRef, uxRef, uyRef; };
     std::vector<SpongeCol> sponge;
     bool spongeInit = false;
+    mutable uint64_t hashMemo = 0;      // (#4908) stateHash's last value, valid while hashOk
+    mutable bool hashOk = false;
+    mutable int64_t hashWordsN = 0;
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;

@@ -103,6 +103,7 @@ Grid::Grid(const Config& c) : cfg(c) {
 
 void Grid::wake(int i, int j) {
     active[tileOf(i, j)] = 1;
+    hashOk = false;                                // every edit wakes what it touched (#4908: and drops the memo)
 }
 
 void Grid::setBedUm(int i, int j, int32_t bedUm) {
@@ -134,6 +135,7 @@ void Grid::clearFlow() {
     for (auto* v : { &ux, &uy, &qx, &qy, &unx, &uny, &qnx, &qny }) std::fill(v->begin(), v->end(), 0);
     std::fill(tx.begin(), tx.end(), 0); std::fill(ty.begin(), ty.end(), 0);
     std::fill(active.begin(), active.end(), 1);
+    hashOk = false;
 }
 
 void Grid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
@@ -234,7 +236,17 @@ int64_t Grid::totalUm() const {
     return s;
 }
 
+// (#4908) The hashed state changes only in the tiles a substep computes, in the sources' and the sponge's columns, and
+// through the edits (each wakes its tile, which drops the memo). A substep with none of these leaves it as it was.
 uint64_t Grid::stateHash() const {
+    if (hashOk) return hashMemo;
+    hashMemo = stateHashFull();
+    hashOk = true;
+    hashWordsN += (int64_t)(h.size() + ux.size() + uy.size() + 3 * sponge.size());
+    return hashMemo;
+}
+
+uint64_t Grid::stateHashFull() const {
     uint64_t x = 0xcbf29ce484222325ull; // FNV-1a over 64-bit words
     auto mix = [&x](uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; };
     for (int32_t d : h) mix((uint64_t)(uint32_t)d);
@@ -385,6 +397,7 @@ void Grid::substep(int64_t dtUs) {
 
     const int64_t tB = prof ? NowNs() : 0;
     buildProcessedList();
+    if (!proc.empty() || !sources.empty() || !sponge.empty()) hashOk = false; // (#4908) see stateHash
     if (prof) { prof->buildNs += NowNs() - tB; prof->tilesProc += (int64_t)proc.size(); ++prof->substeps; }
     forParts(0, [this](int t) { passVelocity(t); });
     forParts(1, [this](int t) { passMomentum(t); });
@@ -1178,6 +1191,75 @@ TEST(SweSleep, LocalDisturbanceWakesOnlyNearbyTiles) {
     for (int k = 0; k < 20; ++k) g.substep(10000);
     EXPECT_GT(g.awakeTiles(), 0);
     EXPECT_LE(g.awakeTiles(), 9);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// (#4908) The work stateHash does per call, in words walked: the whole state on the first call, none on a lake at rest
+// (every tile asleep, however many substeps passed), the whole state again after an edit and while a tile is awake.
+// Every value is the full walk's.
+TEST(SweSleep, StateHashWorkPerCall) {
+    Grid g(Cfg(128, 128, 1000));
+    g.fillToLevelUm(1000000);
+    g.substep(10000);
+    ASSERT_EQ(g.awakeTiles(), 0);
+    const int64_t full = 128 * 128 + 129 * 128 + 128 * 129;    // h, ux, uy
+    auto call = [&g](uint64_t* v) {
+        const int64_t w = g.hashWords();
+        *v = g.stateHash();
+        EXPECT_EQ(*v, g.stateHashFull());
+        return g.hashWords() - w;
+    };
+    uint64_t rest = 0, v = 0;
+    EXPECT_EQ(call(&rest), full) << "the first call walks";
+    for (int k = 0; k < 40; ++k) g.substep(10000);
+    EXPECT_EQ(g.awakeTiles(), 0);
+    EXPECT_EQ(call(&v), 0) << "asleep for 40 substeps: no walk";
+    EXPECT_EQ(v, rest);
+    EXPECT_EQ(call(&v), 0) << "nothing between two calls";
+    g.setDepthUm(20, 20, 1010000);                              // +1 cm in one column
+    EXPECT_EQ(call(&v), full) << "an edit drops the memo";
+    EXPECT_NE(v, rest);
+    for (int k = 0; k < 20; ++k) {
+        g.substep(10000);
+        EXPECT_EQ(call(&v), full) << "awake, substep " << k;
+    }
+    EXPECT_GT(g.awakeTiles(), 0);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// (#4908) Every way the hashed state changes drops the memo: substeps over awake tiles, a source, a sink, the sponge
+// (its running means move on a lake at rest), a face velocity, clearFlow and a seam exchange. Checked against the full
+// walk after every substep and every edit.
+TEST(SweSleep, StateHashMemoMatchesFullWalk) {
+    Config c = Cfg(64, 48, 1000);
+    c.tileSize = 8;
+    c.edge[East] = Edge::FreeOutflow;
+    c.spongeCols[East] = 6;
+    Grid g(c);
+    RandomBed(g, 7, 0, 300000);
+    g.fillToLevelUm(800000);
+    int bad = 0, hits = 0;
+    auto check = [&](int k) {
+        const int64_t w = g.hashWords();
+        const uint64_t a = g.stateHash();
+        if (g.hashWords() == w) ++hits;
+        if (a != g.stateHashFull() && bad++ < 5) ADD_FAILURE() << "memo differs from the walk at " << k;
+    };
+    for (int k = 0; k < 400; ++k) {
+        if (k == 40) g.setSourceMm3s(10, 10, 300000000);
+        if (k == 80) g.setSourceMm3s(30, 20, -200000000);
+        if (k == 120) { g.setSourceMm3s(10, 10, 0); g.setSourceMm3s(30, 20, 0); }
+        if (k == 200) g.setFaceVelE9(0, 20, 30, 50000000);
+        if (k == 250) g.clearFlow();
+        if (k == 300) g.exchangeSeamUm(5, 5, 4000);
+        if (k == 320) g.setFaceVelE9(1, 40, 10, -30000000);
+        if (k == 200 || k == 250 || k == 300 || k == 320) check(k);
+        g.substep(10000);
+        check(k);
+        if (k % 3 == 0) check(k);                               // twice with nothing between: the memo's value
+    }
+    EXPECT_EQ(bad, 0);
+    EXPECT_GT(hits, 0);
     EXPECT_EQ(g.massErrorUm(), 0);
 }
 

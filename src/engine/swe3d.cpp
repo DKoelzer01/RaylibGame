@@ -234,7 +234,17 @@ int64_t Cells::totalMomentum(int axis) const {
     return s;
 }
 
+// (#4908) The hashed state changes only in the rows a substep computes (port velocities included: a port is set in its
+// row's face pass), in the sources' cells and through the edits and addPort (each wakes a row, which drops the memo).
 uint64_t Cells::stateHash() const {
+    if (hashOk) return hashMemo;
+    hashMemo = stateHashFull();
+    hashOk = true;
+    hashWordsN += (int64_t)(f.size() + p[0].size() + p[1].size() + p[2].size() + ports.size());
+    return hashMemo;
+}
+
+uint64_t Cells::stateHashFull() const {
     uint64_t x = 0xcbf29ce484222325ull; // FNV-1a over 64-bit words, as Grid::stateHash
     auto mix = [&x](uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; };
     for (int32_t v : f) mix((uint64_t)(uint32_t)v);
@@ -305,6 +315,7 @@ void Cells::substep(int64_t dtUs) {
             on = rowAwake[q] != 0 || dtUs > rowIdleDtUs[q];
         if (on) proc.push_back(j);
     }
+    if (!proc.empty() || !sources.empty()) hashOk = false; // (#4908) see stateHash
     forRows([this](int j) { passHeads(j); });
     forRows([this](int j) { passFaces(j); });
     serialExternalLimits();
