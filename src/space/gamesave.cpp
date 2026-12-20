@@ -932,6 +932,24 @@ TEST_F(SaveTest, DifficultyRoundTripsForEveryDifficulty) {
     worldDifficulty = saved;
 }
 
+// (#4284) Every world length saves under its own number and loads back unchanged; an out-of-range number clamps to 0..2.
+TEST_F(SaveTest, WorldLengthRoundTripsForEveryPreset) {
+    const WorldLength saved = World_GetLength();
+    for (int v = 0; v <= 2; ++v) {
+        World_SetLength((WorldLength)v);
+        const std::string w = WriteExtras();
+        EXPECT_EQ(Lines(w, ("world_length " + std::to_string(v)).c_str()), 1) << "world_length " << v;
+        World_SetLength(WorldLength::Normal);
+        ReadExtras(w);
+        EXPECT_EQ((int)World_GetLength(), v);
+    }
+    ReadExtras("world_length 9\nend_extras\n");
+    EXPECT_EQ(World_GetLength(), WorldLength::Long);
+    ReadExtras("world_length -4\nend_extras\n");
+    EXPECT_EQ(World_GetLength(), WorldLength::Short);
+    World_SetLength(saved);
+}
+
 TEST(Survival, DifficultyScalesOnEasy) { // (#3278)
     const int saved = worldDifficulty;
     const float hunger[] = {0.6f, 1.0f, 1.25f, 0.8f};

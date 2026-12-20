@@ -134,7 +134,7 @@ Rulings 2026-11-19 to 2026-11-21 (user)
   adds an LV assembler.
 - Tiered machines (#1427, part of the ladder rework): every machine gets a variant for each tier after the one it's
   introduced in, each with its own recipe (not crafted from the previous tier's machine). A tier unlocks its recipes;
-  lower-tier recipes run in higher-tier machines, overclocked x2 speed for x3 EU/t per tier step, no cap. Non-electric
+  lower-tier recipes run in higher-tier machines, overclocked x2 speed for x4 EU/t per tier step, no cap (#3676, user ruling 2026-12-11: the GregTech ratio; the shipped x3 was a #1427 leftover). Non-electric
   machines serve tiers 1-3; from LV, electric tiered successors replace them.
 - Disassembly: an assembler mode, one recipe level down (direct inputs). Yield by the item's tier vs the assembler's:
   same 50%, one above 10%, two above 1%, more 0; one below 75%, two or more below 100%. Whole parts (circuits,
@@ -1335,8 +1335,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Skill clock stays and scales with the length preset;** skill levels never gate milestones (#3671).
 - **Rebudget T0-T1:** no hand action goes past about 300 before a tool or machine alternative exists (T0 asked for 1,126
   hand-gathered items) (#3671).
-- **Overclock is the GregTech ratio** (2x speed for 4x power, as shipped); heat multiblocks get a perfect overclock per
-  coil step (#3676).
+- **Overclock is the GregTech ratio** (2x speed for 4x power per tier step, energy-neutral per craft, no cap; #3676,
+  user ruling 2026-12-11; the shipped x3 was a #1427 leftover, corrected by #3676).
+  - **#1429 heat multiblocks (design only, no code yet):** a perfect overclock per coil step: 4x speed for 4x power,
+    so energy per craft stays the same; bounded only by the existing coil tiers.
 - **Offline factories run at full rate through the summary sim** while every team member is offline; civ milestones
   still never happen offscreen (#3703).
 
