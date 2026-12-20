@@ -1,6 +1,6 @@
 ---
 id: water.gotcha-flow-meter-steady-bricks
-title: fluid/flow-meter: both steady-brick checks failing together means zero steady bricks found
+title: "fluid/flow-meter: both steady-brick checks failing together means zero steady bricks found"
 kind: gotcha
 area: water
 topics: [tests, runner, gpu, scenarios, steady]
