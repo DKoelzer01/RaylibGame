@@ -184,13 +184,10 @@ namespace Fluid {
         long long wakes[2] = {};    // settled bricks woken: by the GPU step (drift), by a CPU change (Touch: levelling, commands)
         long long pinnedFaces = 0;  // pond faces held as sources: their neighbour brick could not join the site (#384)
         long long filmFlips = 0;    // bricks whose thin films switched shown/hidden since the start (#660: a blink each)
-        int gpuSlots = 0, gpuCapacity = 0; // GPU bricks holding a slot now / the pool (#675: ~230 KB a brick)
         int steadyBricks = 0;             // awake in steady flow (#674: running, read back once a second)
-        long long slotReleases = 0;       // slots given back by sleeping bricks since the start (#675)
-        long long ticks = 0, dispatches = 0, flowReads = 0; // (#1407 diagnostics) ticks started by Update, GpuTick calls, flux readbacks for watches
+        long long ticks = 0, flowReads = 0; // (#1407 diagnostics) ticks started by Update, flux readbacks for watches
     };
     Stats GetStats();
-    bool GpuMode(); // the step runs on compute shaders (else the CPU kernel, #654)
     void WaitIdle();            // tests: until no step job is running
     void SetSpeed(int steps);   // tests: steps per tick (1 = 20 Hz real time)
     bool Asleep();              // every brick asleep and nothing queued
@@ -216,7 +213,7 @@ namespace Fluid {
         long long uploadedTiles = 0;      // tiles written by the CPU feeder (uploads)
         long long gpuTiles = 0;           // tiles written by the GPU's flow pack
         long long checks = 0;             // ticks compared
-        long long checkedTiles = 0, checkedGpuTiles = 0; // tiles compared / those the last dispatch's flow pack had written
+        long long checkedTiles = 0; // tiles compared
         long long checkedColumns = 0, checkedSimple = 0, checkedComplex = 0; // columns compared, by the C++ record's class
         long long mismatches = 0;         // columns whose tile record differs from the C++ record
         long long handFlips = 0;          // (#3453) columns whose hand-over bit changed (the height surface took or gave one back) since the start
