@@ -843,11 +843,12 @@ void Planetoid::draw(const RenderContext& ctx) {
             // (#910) Not the nodes near the camera: walking moves the eye between frames, and ground hidden from last frame's eye
             // was culled for a frame while visible from this one (grass over nothing). RAYLIBGAME_HIZ_NEAR (m, default 64).
             static const float hizNear = getenv("RAYLIBGAME_HIZ_NEAR") ? (float)atof(getenv("RAYLIBGAME_HIZ_NEAR")) : 64.0f;
-            cull.hizCam = toLocal(ctx.cameraPos); cull.hizNear = hizNear;
+            cull.hizCam = toLocal(ctx.cameraPos);
+            cull.hizNear = Taa::HiZGuard(hizNear, Vector3Distance(cull.hizCam, hizCamLocal)); // (#4842) scales with the eye step
         }
     }
     const int n = TerrainArena_Flush(ctx.terrainMaterial->shader.id, false, bodyNow, cull);
-    if (hizBodyFrame != SceneTarget_Frame()) { hizBody = bodyNow; hizBodyFrame = SceneTarget_Frame(); } // the first draw this frame
+    if (hizBodyFrame != SceneTarget_Frame()) { hizBody = bodyNow; hizCamLocal = toLocal(ctx.cameraPos); hizBodyFrame = SceneTarget_Frame(); } // the first draw this frame
     if (ctx.drawCalls) *ctx.drawCalls += n; // listed (the GPU culls some of them)
 }
 
