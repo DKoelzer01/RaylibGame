@@ -149,7 +149,14 @@ public:
     // tick. Its tiles promote in that tick's decide(); returns the tick the caller applies the edit at.
     int64_t receiveEvent(int64_t tick, int i0, int j0, int i1, int j1, int radius);
     // The triggers and the window over probes[j * nx + i] (all columns), at tick.
-    TierDecision decide(int64_t tick, const std::vector<ColumnProbe>& probes);
+    // (#4901) What a tile's columns and faces give (the G1, G2, K2, K3 and airborne bits, the K1 face, the per-column
+    // and per-face demote tests, the largest speed) depends only on the probes of its columns and of the columns beside
+    // its edges, so it is kept per tile. changed (one entry per tile, 1: a probe of the tile changed since the last
+    // decide) lets decide scan only the changed tiles and their 4 neighbours and reuse the rest; nullptr scans every tile
+    // (and the next call with changed scans every tile again: these probes may not be the caller's). The same decision
+    // either way.
+    TierDecision decide(int64_t tick, const std::vector<ColumnProbe>& probes, const std::vector<uint8_t>* changed = nullptr);
+    int64_t tilesScanned() const { return nScanned; }  // (#4901) tiles decide() has scanned since set-up
     // Applies the decision (possibly edited by the caller) and this tick's counters.
     void commit(int64_t tick, const TierDecision& d);
     void forceTier(int t, Tier w) { tierV[t] = (uint8_t)w; } // set-up only (tests)
@@ -176,6 +183,12 @@ private:
     struct Event { int i0, j0, i1, j1, radius; int64_t receipt, apply; };
     std::vector<Event> events;
     int64_t nProm = 0, nDem = 0;
+    // (#4901) per tile, from the last scan of its columns and faces: trigger bits, demote-calm, a K1 face, largest speed
+    void scanTile(int t, const std::vector<ColumnProbe>& P);
+    std::vector<uint8_t> cWhy, cCalm, cK1;
+    std::vector<int32_t> cSpd;
+    bool cOk = false;      // the per-tile values are from the probes the caller passes with `changed`
+    int64_t nScanned = 0;
 };
 
 // Rock voxels over the whole domain, 1 cell (cellMm) per column and layer, layer 0 at z = 0.
@@ -250,6 +263,13 @@ public:
     int64_t columnWaterUm(int i, int j) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
     const RockColumns& terrain() const { return terr; }
+    // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
+    // changed (Grid::takeChangedBlocks), tiles a box covers (every tick), tiles whose source was set, and every column
+    // after a rebuild; decide() then scans only tiles a changed probe touches. Off: every column probed and every tile
+    // scanned per evaluate, as before (tests compare the two). The decisions and the state are the same either way.
+    void setEvalCache(bool on) { evalCache = on; probesOk = false; }
+    int64_t probedColumns() const { return nProbed; }       // columns evaluate() has probed since set-up
+    const std::vector<ColumnProbe>& lastProbes() const { return probes; }  // the probes the last evaluate() decided on
     // (#4903) bytes of the per-column tables Hybrid keeps beside the grid: the rock runs and the column caches
     size_t columnBytes() const { return terr.bytes() + (kb2.size() + kl2.size()) * sizeof(int32_t) + src2.size(); }
 
@@ -276,7 +296,10 @@ private:
     std::vector<uint8_t> src2;
     int64_t bedOf(size_t q) const { return kb2[q] * ((int64_t)c3.cellMm * 1000); }
     int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
-    std::vector<ColumnProbe> probes;   // evaluate's scratch (one per column), kept to save the allocation per tick
+    std::vector<ColumnProbe> probes;   // (#4901) one per column, kept across ticks (see setEvalCache)
+    std::vector<uint8_t> chgBlk, reprobeT, chgT; // grid blocks changed; tiles to probe again (sources); tiles whose probes changed
+    bool probesOk = false, evalCache = true;
+    int64_t nProbed = 0;
     std::vector<Box> boxes;       // disjoint, at least a tile apart, in (y0, x0) order
     JobSystem* jobs = nullptr;
     Ledger3 retired;  // the 3D ledgers of boxes rebuilt or gone (new boxes start from zero)

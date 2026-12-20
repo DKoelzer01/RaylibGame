@@ -103,6 +103,7 @@ Grid::Grid(const Config& c) : cfg(c) {
     hbY = (cfg.ny + kHashBlock - 1) / kHashBlock;
     blockHash.assign((size_t)hbX * hbY, 0);
     blockDirty.assign((size_t)hbX * hbY, 1);       // no block hashed yet
+    blockChg.assign((size_t)hbX * hbY, 1);         // (#4901) nothing read yet
     dirtyBlocks.resize((size_t)hbX * hbY);
     for (int bl = 0; bl < hbX * hbY; ++bl) dirtyBlocks[bl] = bl;
     (void)Cbrts();                                 // build the table before any worker thread can race to it
@@ -116,7 +117,13 @@ void Grid::wake(int i, int j) {
 void Grid::dirtyCol(int i, int j) {
     const int bl = (j / kHashBlock) * hbX + i / kHashBlock;
     if (!blockDirty[bl]) { blockDirty[bl] = 1; dirtyBlocks.push_back(bl); }
+    blockChg[bl] = 1;
     hashOk = false;
+}
+
+void Grid::takeChangedBlocks(std::vector<uint8_t>& out) {
+    out = blockChg;
+    std::fill(blockChg.begin(), blockChg.end(), 0);
 }
 
 // A tile's state (its columns' depths, its owned faces) lies in the blocks its columns overlap: an owned face's block is
