@@ -1819,3 +1819,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 ## Infra subagents use Sonnet, Haiku for lookups (user, 2026-12-20)
 
 - Subagents spawned by Infra sessions use Sonnet always, and Haiku for lookups. This replaces the 12-17 "one tier down" rule (B in the spend plan above) for Infra's own Agent calls.
+
+## Lanes may add `runner-evidence` (user, 2026-12-20, 15:28 CST)
+- Topic lanes may add the `runner-evidence` label to their own PRs when the evidence is a runner run they started (or a
+  gpu_job A/B, per the 12-20 ruling). This replaces the earlier practice where only the Planner or Pilot added it.
