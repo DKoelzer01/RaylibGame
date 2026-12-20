@@ -1594,6 +1594,68 @@ TEST(Swe3Deep, TenMetreLakeHoldsLevel) {
     EXPECT_EQ(mass, 0);
 }
 
+// PROBE (temporary): deep lakes under stress
+void DeepStress(const char* name, int nx, int ny, int nz, int64_t lvl, int64_t bump, int bed, bool caves, int64_t fixedUs,
+                int seconds, JobSystem* js = nullptr) {
+    Cells c(C3(nx, ny, nz));
+    c.setJobs(js);
+    if (caves) CaveTerrain(c, 7, 0, 2, nz - 1, 9);
+    for (int j = 0; j < ny && bed; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const int g = ((i / 5) + (j / 7)) % (bed + 1);
+            for (int k = 0; k < g; ++k) c.setSolid(i, j, k, true);
+        }
+    c.fillToLevelUm(lvl);
+    const int64_t cap = c.capUm();
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < 2; ++i) {
+            int64_t left = bump;
+            for (int k = 0; k < nz && left > 0; ++k) {
+                if (c.solid(i, j, k) || c.fillUm(i, j, k) >= cap) continue;
+                const int64_t add = std::min<int64_t>(left, cap - c.fillUm(i, j, k));
+                c.setFillUm(i, j, k, (int32_t)(c.fillUm(i, j, k) + add));
+                left -= add;
+            }
+        }
+    int64_t mass = 0, minLim = INT64_MAX;
+    int64_t subs = 0;
+    std::printf("[ probe ] %s:", name);
+    for (int s = 1; s <= seconds * 40; ++s) {
+        if (fixedUs) { for (int64_t t = 0; t < 25000; t += fixedUs) { c.substep(fixedUs); ++subs; } }
+        else { minLim = std::min<int64_t>(minLim, c.cflLimitUs()); subs += c.step(25000); }
+        mass = std::max<int64_t>(mass, std::llabs(c.massErrorUm()));
+        if (s % 400) continue;
+        double vmax = 0, ke = 0;
+        for (int k = 0; k < nz; ++k)
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i) {
+                    if (c.solid(i, j, k) || c.fillUm(i, j, k) < 10000) continue;
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    vmax = std::max(vmax, std::sqrt(v2));
+                    ke += 0.5 * v2 * c.fillUm(i, j, k) * 1e-6;
+                }
+        std::printf(" %ds v%.3f ke%.3f |", s / 40, vmax, ke);
+    }
+    std::printf(" mass %lld minLim %lld subs/tick %.2f hash %016llx\n", (long long)mass, (long long)minLim,
+                subs / (seconds * 40.0), (unsigned long long)c.stateHash());
+}
+
+TEST(SweProbe, DeepStress) {
+    DeepStress("10.2 m 5cm", 20, 12, 12, 10200000, 50000, 0, false, 0, 120);
+    DeepStress("10.2 m 50cm", 20, 12, 12, 10200000, 500000, 0, false, 0, 120);
+    DeepStress("10.0 m boundary 5cm", 20, 12, 12, 10000000, 50000, 0, false, 0, 120);
+    DeepStress("10.2 m bed 0-2 m 5cm", 20, 12, 12, 10200000, 50000, 2, false, 0, 120);
+    DeepStress("10.2 m caves 5cm", 20, 12, 12, 10200000, 50000, 0, true, 0, 120);
+    DeepStress("14.2 m 5cm", 20, 12, 16, 14200000, 50000, 0, false, 0, 120);
+    DeepStress("10.2 m fixed 12.5ms", 20, 12, 12, 10200000, 50000, 0, false, 12500, 120);
+    DeepStress("10.2 m fixed 25ms", 20, 12, 12, 10200000, 50000, 0, false, 25000, 30);
+    DeepStress("6.2 m fixed 25ms", 20, 12, 8, 6200000, 50000, 0, false, 25000, 30);
+    DeepStress("10.2 m 40x30 50cm", 40, 30, 12, 10200000, 500000, 0, false, 0, 120);
+    JobSystem js4(4);
+    DeepStress("10.2 m 50cm 4thr (hash)", 20, 12, 12, 10200000, 500000, 0, false, 0, 120, &js4);
+}
+
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every
 // side) stays bit-identical on both sides, and not one micrometre crosses the seam.
 TEST(SweSeam, LakeAtRestBitExact) {
