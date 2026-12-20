@@ -1922,8 +1922,10 @@ bool FeedOne(Machine& dst, int item) {
 // (#4871) One pass of a conveyor network: the first source output (cyclic from net.rr, then slot order) that some other machine
 // takes moves one item to the first such machine in cyclic order after the source. Within a pass nothing changes until the
 // move, and whether a machine takes an item depends on that machine and the item alone, so each item's takers are found once
-// (net positions, ascending) and only they are tried, in the same cyclic order: the O(n^2) scan of every output against every
-// machine becomes O(n) per distinct item. Returns whether an item moved. net.feedTries counts the checks (a test counter).
+// (net positions, ascending) and only they are tried, in the same cyclic order: an item nobody takes costs one acceptance
+// scan instead of a try per machine. The cost scales with the number of takers, not with n; when many takers are all full, each
+// source slot still tries every taker (O(sources x takers)) and this change does not improve that case. Returns whether an item
+// moved. net.feedTries counts the checks (a test counter).
 bool ItemNetPass(PlotSim& ps, Net& net) {
     const int n = (int)net.machines.size();
     std::map<int, std::vector<int>> takers; // item -> positions in net.machines of the machines that take it
@@ -5189,7 +5191,7 @@ TEST(Factory, TheItemNetPassMovesTheSameItemsAsTheFullScan) {
     EXPECT_EQ(hash[0], hash[1]) << "every machine, network credit and round-robin the same at every tick";
 }
 
-TEST(Factory, TheItemNetPassWorkGrowsLinearlyWithTheNetworkWhenNothingCanMove) {
+TEST(Factory, TheItemNetPassWorkGrowsLinearlyWhenNoMachineTakesTheItem) {
     LoadRecipes();
     long long fast[2] = {}, legacy[2] = {};
     const int sizes[2] = { 30, 120 };
@@ -5201,6 +5203,7 @@ TEST(Factory, TheItemNetPassWorkGrowsLinearlyWithTheNetworkWhenNothingCanMove) {
         ApplyLayout(OracleLayout(42, parts, Row(0, 3 * n + 2, 2), {}));
         PlotSim& ps = *FindPlot(9, 42);
         ASSERT_EQ(ps.itemNets.size(), 1u);
+        // Zero-taker case only: with takers that are all full the work is still sources x takers, not covered here.
         int stuck = -1; // an item no machine of the row takes
         for (const char* name : { "ruby", "emerald", "sapphire", "amethyst", "iron_plate", "bronze_ingot", "glass" }) {
             const int id = tables.item(name);
