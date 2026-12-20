@@ -186,7 +186,7 @@ SCENARIO("magic/spell-bolt-join") {
         if (!c.check("the hornhide is still there", i >= 0)) return true;
         c.eq("one cast ran on the host", SpellHost_CastsRun(), S.casts0 + 1);
         const std::string lostLabel = "creature health lost on the host (Burn 12; the status may add a little) [" + std::to_string(Animals_HitTraceCount()) +
-                                      " Animals_Hit calls: " + Animals_HitTraceLog() + "]"; // (TextFormat's buffer is short)
+                                      " health hits (Animals_Hit, Animals_HitNetEvent): " + Animals_HitTraceLog() + "]"; // (TextFormat's buffer is short)
         c.between(lostLabel.c_str(), S.hp0 - Animals_HealthOf(i), 12.0 - 1e-3, 16.0);
         c.eq("one creature event of the projectile core", Projectiles_Events(ProjEvent::Creature) - S.creatureEvents0, 1);
         c.gt("a shot flew on the host", S.mostShots - S.shots0, 0.5);

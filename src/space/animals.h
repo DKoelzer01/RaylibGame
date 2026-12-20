@@ -129,7 +129,7 @@ float Animals_HitDistance(int index, Vector3 from, double window);
 bool Animals_FrontHit(int index, Vector3 from); // (#3433) attacker at body-local 'from' is within the creature's front arc; false: no such animal
 float Animals_RewindDistance(const std::vector<std::pair<double, Vector3>>& trail, Vector3 current, Vector3 from, double now, double window); // (the rule; tests)
 bool Animals_Hit(int index, float damage);                     // true if it fell
-// (#3340 diagnostics) on: log each hit on a hornhide (stderr and a kept list); the count is of Animals_Hit calls. No behaviour change.
+// (#3340 diagnostics) on: log each hit on a hornhide (stderr and a kept list); the count is of Animals_Hit and Animals_HitNetEvent calls. No behaviour change.
 void Animals_HitTrace(bool on);
 int Animals_HitTraceCount();
 const std::string& Animals_HitTraceLog();
