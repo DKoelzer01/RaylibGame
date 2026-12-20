@@ -771,13 +771,15 @@ void Cells::passLimit(int j) {
     auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
         const int64_t fb = f[b], fc = f[c];
-        if (fb >= cap - ten[b] && fc >= cap - ten[c]) {
-            const int64_t w = std::min(fb, fc);
-            for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+        if (!sideways) {
+            if (fb >= cap - ten[b] && fc >= cap - ten[c]) {
+                const int64_t w = std::min(fb, fc);
+                for (int q = 0; q < 3; ++q)
+                    m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+            }
             return;
         }
-        if (!sideways || fb < 1 || fc < 1) return;
+        if (fb < 1 || fc < 1) return;
         const bool ha = wetSup(a, 1), hd = wetSup(d, 1);
         const int64_t w = std::min(fb, fc);
         // A slab against rock or the box edge (a window, a door, a passage's end) keeps the Laplacian: with the
