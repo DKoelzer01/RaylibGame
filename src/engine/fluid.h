@@ -101,9 +101,10 @@ namespace Fluid {
     // its own kind, so oil rests on water). Up to 8 kinds. Per kind: how readily it spreads sideways
     // (viscosity), the thinnest film that still spreads, its colour, opacity and glow, and what a bucket
     // scooping it yields.
+    struct Rgba { unsigned char r = 0, g = 0, b = 0, a = 255; }; // a plain colour: the sim API carries no raylib Color (#4907)
     struct Kind {
         std::string id = "water", name = "Water";
-        Color color = { 40, 90, 160, 255 };
+        Rgba color = { 40, 90, 160, 255 };
         float opacity = 0.6f, glow = 0.0f;   // glow: emissive strength (lava)
         int viscosity = 5;                   // sideways flow per step = difference / viscosity (water 5)
         int minSpread = 10;                  // films thinner than this (/255 m) stay put
