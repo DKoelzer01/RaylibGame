@@ -2574,14 +2574,23 @@ static bool CopyWholeFile(const std::string& src, const std::string& dst) {
 // a run that baked (or a shared copy that is missing) puts the save's bake there. shared "" = off.
 bool SharedBake_Before(const std::string& cache, const std::string& shared) {
     std::error_code ec;
-    return !shared.empty() && !std::filesystem::exists(cache, ec) && std::filesystem::exists(shared, ec) && CopyWholeFile(shared, cache);
+    if (shared.empty()) return false;
+    // (#4894) The river network sits beside the bake (<cache>.rivers, keyed on its own): it comes along, or every new save rebuilds it.
+    if (!std::filesystem::exists(cache + ".rivers", ec) && std::filesystem::exists(shared + ".rivers", ec)) CopyWholeFile(shared + ".rivers", cache + ".rivers");
+    return !std::filesystem::exists(cache, ec) && std::filesystem::exists(shared, ec) && CopyWholeFile(shared, cache);
 }
 void SharedBake_After(const std::string& cache, const std::string& shared, bool baked) {
     std::error_code ec;
-    if (shared.empty() || !std::filesystem::exists(cache, ec) || (!baked && std::filesystem::exists(shared, ec))) return;
+    if (shared.empty()) return;
     const std::filesystem::path dir = std::filesystem::path(shared).parent_path();
-    if (!dir.empty()) std::filesystem::create_directories(dir, ec);
-    CopyWholeFile(cache, shared);
+    if (std::filesystem::exists(cache, ec) && (baked || !std::filesystem::exists(shared, ec))) {
+        if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+        CopyWholeFile(cache, shared);
+    }
+    if (std::filesystem::exists(cache + ".rivers", ec) && (baked || !std::filesystem::exists(shared + ".rivers", ec))) {
+        if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+        CopyWholeFile(cache + ".rivers", shared + ".rivers");
+    }
 }
 
 void generateWorld(Scene& world) {
@@ -2626,7 +2635,7 @@ void generateWorld(Scene& world) {
                 if (SharedBake_Before(cache, shared)) LOG_INFO("World", "the bake cache of this world from %s (#2371)\n", shared.c_str());
                 const int bakesBefore = ErosionBakeCount();
                 std::atomic<bool> baked{ false };
-                std::thread bake([&] { field->bakeErosion(cache); baked.store(true); });
+                std::thread bake([&] { field->bakeErosion(cache); field->rivers(); baked.store(true); }); // (#4894) the network is built (or loaded) here, inside the loading screen, so the shared copy below has it
                 while (!baked.load()) {
                     // A cache read (a save's own bake) is "loading"; only a real bake says it shapes the world (#505).
                     if (gWorldGenWait) gWorldGenWait(ErosionBaking() ? ErosionBakeProgress() : 0.0f, ErosionBaking() ? "Shaping the world (erosion)" : "Loading the world's terrain");
@@ -3751,6 +3760,11 @@ TEST(SharedBake, ANewSaveOfTheSameWorldGetsItsBake) {
     EXPECT_EQ(read(shared), "a newer bake");
     EXPECT_FALSE(SharedBake_Before(first, shared)) << "a save's own cache is never replaced";
     EXPECT_EQ(read(first), "an old bake");
+    write(second + ".rivers", "rivers 1");   // (#4894) the network follows the bake, both ways
+    SharedBake_After(second, shared, true);
+    EXPECT_EQ(read(shared + ".rivers"), "rivers 1");
+    SharedBake_Before(dir + "/third.sav.erosion", shared);
+    EXPECT_EQ(read(dir + "/third.sav.erosion.rivers"), "rivers 1") << "a new save gets the shared river network";
     EXPECT_FALSE(SharedBake_Before(dir + "/other.sav.erosion", "")) << "off (MP, scenarios)";
     int leftovers = 0;
     for (const auto& e : fs::recursive_directory_iterator(dir, ec)) leftovers += e.path().string().find(".copy") != std::string::npos;
