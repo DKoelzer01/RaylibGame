@@ -1310,8 +1310,8 @@ struct SeamLakeResult {
     uint64_t hash = 0;
 };
 SeamLakeResult SeamLake(int32_t bumpUm, int seconds, JobSystem* js, bool verbose, int64_t levelUm = 5200000,
-                        bool stepStats = false, bool twoD = false, int nz = 8) {
-    Terrain3 t(40, 30, nz);
+                        bool stepStats = false, bool twoD = false) {
+    Terrain3 t(40, 30, 8);
     Config c2; c2.tileSize = 4;
     TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
     auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
@@ -1455,8 +1455,8 @@ struct CornerLakeResult {
     int64_t mass = 0;
     uint64_t hash = 0;
 };
-CornerLakeResult CornerLake(int seconds, JobSystem* js, int64_t levelUm = 5200000, int64_t bumpUm = 50000, int nz = 8) {
-    Terrain3 t(40, 30, nz);
+CornerLakeResult CornerLake(int seconds, JobSystem* js, int64_t levelUm = 5200000, int64_t bumpUm = 50000) {
+    Terrain3 t(40, 30, 8);
     Config c2; c2.tileSize = 4;
     TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
     auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);

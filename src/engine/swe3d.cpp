@@ -1060,6 +1060,13 @@ int64_t SurfaceOf(const Cells& c, int i, int j) {
     return -1;
 }
 
+// |v| of a cell's water, m/s.
+double Speed3(const Cells& c, int i, int j, int k) {
+    double v2 = 0;
+    for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+    return std::sqrt(v2);
+}
+
 // Gate: a lake at rest in caves (overhangs, capped tunnels with their slot overfill, closed pockets) stays
 // bit-identical, at a level inside a layer and at a layer boundary. No transfer anywhere.
 TEST(Swe3LakeAtRest, CavesBitExact) {
@@ -1564,7 +1571,7 @@ TEST(Swe3Deep, TenMetreLakeHoldsLevel) {
     for (int j = 0; j < 12; ++j)
         for (int i = 0; i < 2; ++i) c.setFillUm(i, j, 10, c.fillUm(i, j, 10) + 50000);
     const double mean0 = (lvl + 50000 / 10) * 1e-6;
-    double worstMean = 0, worstCol = 0, vz = 0;
+    double worstMean = 0, worstCol = 0, vz = 0, v = 0, vRun = 0;
     int64_t minLim = INT64_MAX, mass = 0;
     for (int s = 1; s <= 120 * 40; ++s) {
         minLim = std::min<int64_t>(minLim, c.cflLimitUs());
@@ -1572,74 +1579,90 @@ TEST(Swe3Deep, TenMetreLakeHoldsLevel) {
         mass = std::max<int64_t>(mass, std::llabs(c.massErrorUm()));
         if (s % 40) continue;
         double mean = 0;
-        worstCol = 0; vz = 0;
+        worstCol = 0; vz = 0; v = 0;
         for (int j = 0; j < 12; ++j)
             for (int i = 0; i < 20; ++i) {
                 int64_t col = 0;
                 for (int k = 0; k < 12; ++k) {
                     col += std::min<int64_t>(c.fillUm(i, j, k), cap);
                     if (c.fillUm(i, j, k) > 0) vz = std::max(vz, std::fabs(c.velE9(i, j, k, 2) * 1e-9));
+                    if (c.fillUm(i, j, k) > 0) v = std::max(v, Speed3(c, i, j, k));
                 }
                 mean += col * 1e-6 / 240;
                 worstCol = std::max(worstCol, std::fabs(col * 1e-6 - mean0));
             }
         worstMean = std::max(worstMean, std::fabs(mean - mean0));
+        vRun = std::max(vRun, v);
     }
     std::printf("[ swe3 ] 10.2 m lake, 120 s at step(25000) (CFL limit at least %lld us): mean level off by at most %.3f mm, "
-                "worst column at the end %.3f mm, |vz| at the end %.5f m/s\n", (long long)minLim, worstMean * 1e3,
-                worstCol * 1e3, vz);
+                "worst column at the end %.3f mm, |vz| at the end %.5f m/s, max |v| %.5f m/s (every second), %.5f m/s at the "
+                "end\n", (long long)minLim, worstMean * 1e3, worstCol * 1e3, vz, vRun, v);
     EXPECT_GE(minLim, 12500) << "the default substep: 25 ms in two";
     EXPECT_LT(worstMean, 0.001);
     EXPECT_LT(worstCol, 0.001);
     EXPECT_LT(vz, 0.01);
+    EXPECT_LT(vRun, 0.02) << "no growing oscillation: |v| stays under 2 cm/s (the bump's own seiche: about 6 mm/s)";
+    EXPECT_LT(v, 0.01);
     EXPECT_EQ(mass, 0);
 }
 
-// PROBE (temporary): substeps at the CFL's own limit
-struct AtLimitResult { double vEnd, vMax; int64_t mass, minLim, maxLim; };
-AtLimitResult AtLimit(int nx, int ny, int64_t lvl, int64_t bump, int press, int seconds) {
-    Config3 cfg = C3(nx, ny, (int)(lvl / 1000000) + 2);
-    cfg.cflPressurePermille = press;
-    Cells c(cfg);
+// Gate (#4176 S0 deep water): a lake stepped at the CFL's own limit (each substep as long as cflLimitUs() allows) settles
+// at any depth. 20 x 12 columns, a bump on two rows of columns, 60 s; |v| at the end under 1 cm/s, mass exact. The
+// explicit scheme holds a deep lake up to about 0.447 (a Courant number on the pressure wave c = sqrt(g (K dx + D)),
+// sandbox -O1 bisection at 5-8 m: stable at 19.06 ms, not at 19.22 ms at 6.2 m), so with the CFL number 0.45 on |v| + c
+// alone the limit sat on the edge: 5-8 m lakes kept or grew their seiche (|v| at 60 s 0.088 m/s at 6.2 m from a 5 cm
+// bump, 0.043-0.047 m/s at 8.2 and 10.2 m from 50 cm). The pressure wave's own CFL number (cflPressurePermille 400)
+// keeps it under the edge (0.0004-0.0027 m/s). Step(25000) still takes two substeps at any of these depths (the limit
+// stays over 12.5 ms up to D + K dx of about 104 m), so the default substep and every existing hash are unchanged.
+// Also the hash on 1, 4 and 8 threads (20 s).
+struct AtLimitResult { double v; int64_t mass, minLim; uint64_t hash; };
+AtLimitResult LakeAtCflLimit(int64_t lvl, int64_t bump, int seconds, JobSystem* js = nullptr) {
+    const int nz = (int)(lvl / 1000000) + 2;
+    Cells c(C3(20, 12, nz));
+    c.setJobs(js);
     c.fillToLevelUm(lvl);
     const int64_t cap = c.capUm();
-    for (int j = 0; j < ny; ++j)
+    for (int j = 0; j < 12; ++j)
         for (int i = 0; i < 2; ++i) {
             int64_t left = bump;
-            for (int k = 0; k < cfg.nz && left > 0; ++k) {
+            for (int k = 0; k < nz && left > 0; ++k) {
                 if (c.fillUm(i, j, k) >= cap) continue;
                 const int64_t add = std::min<int64_t>(left, cap - c.fillUm(i, j, k));
                 c.setFillUm(i, j, k, (int32_t)(c.fillUm(i, j, k) + add));
                 left -= add;
             }
         }
-    AtLimitResult r{ 0, 0, 0, INT64_MAX, 0 };
+    AtLimitResult r{ 0, 0, INT64_MAX, 0 };
     for (int64_t t = 0; t < seconds * 1000000ll;) {
         const int64_t d = c.cflLimitUs();
-        r.minLim = std::min(r.minLim, d); r.maxLim = std::max(r.maxLim, d);
+        r.minLim = std::min(r.minLim, d);
         c.substep(d);
         t += d;
         r.mass = std::max<int64_t>(r.mass, std::llabs(c.massErrorUm()));
     }
-    for (int k = 0; k < cfg.nz; ++k)
-        for (int j = 0; j < ny; ++j)
-            for (int i = 0; i < nx; ++i) {
-                if (c.fillUm(i, j, k) < 10000) continue;
-                double v2 = 0;
-                for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
-                r.vEnd = std::max(r.vEnd, std::sqrt(v2));
-            }
+    for (int k = 0; k < nz; ++k)
+        for (int j = 0; j < 12; ++j)
+            for (int i = 0; i < 20; ++i)
+                if (c.fillUm(i, j, k) >= 10000) r.v = std::max(r.v, Speed3(c, i, j, k));
+    r.hash = c.stateHash();
     return r;
 }
 
-TEST(SweProbe, AtLimit) {
-    for (int press : { 450, 400 })
-        for (int64_t lvl : { 2200000ll, 4200000ll, 5200000ll, 6200000ll, 8200000ll, 10200000ll, 14200000ll, 20200000ll })
-            for (int64_t bump : { 50000ll, 500000ll }) {
-                const AtLimitResult r = AtLimit(20, 12, lvl, bump, press, 60);
-                std::printf("[ probe ] press %d level %.1f m bump %.2f m: substep %lld..%lld us, |v| at 60 s %.4f m/s, mass %lld\n",
-                            press, lvl * 1e-6, bump * 1e-6, (long long)r.minLim, (long long)r.maxLim, r.vEnd, (long long)r.mass);
-            }
+TEST(Swe3Deep, LakeAtCflLimitSettles) {
+    struct Case { int64_t lvl, bump; };
+    for (Case cs : { Case{ 5200000, 50000 }, Case{ 6200000, 50000 }, Case{ 6200000, 500000 }, Case{ 8200000, 500000 },
+                     Case{ 10200000, 500000 } }) {
+        const AtLimitResult r = LakeAtCflLimit(cs.lvl, cs.bump, 60);
+        std::printf("[ swe3 ] lake %.1f m, %.2f m bump, 60 s at the CFL limit (substeps from %lld us): |v| at the end %.4f m/s\n",
+                    cs.lvl * 1e-6, cs.bump * 1e-6, (long long)r.minLim, r.v);
+        EXPECT_LT(r.v, 0.01) << cs.lvl << " " << cs.bump;
+        EXPECT_GE(r.minLim, 12500) << "step(25000) stays at two substeps";
+        EXPECT_EQ(r.mass, 0);
+    }
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = LakeAtCflLimit(10200000, 500000, 20).hash;
+    EXPECT_EQ(LakeAtCflLimit(10200000, 500000, 20, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(LakeAtCflLimit(10200000, 500000, 20, &js8).hash, h1) << "8 threads";
 }
 
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every
