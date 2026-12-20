@@ -746,7 +746,7 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
             Shader sh = shader;
             material.shader = sh;
             rlEnableShader(sh.id);
-            if (bind) bind(sh);
+            Translucent_BindOnce(bind, sh);
             SetShaderValue(sh, occluderLoc, occluder.data(), SHADER_UNIFORM_VEC4);
             const int field = 2, off = 0;
             const float t = (float)fmod(GetTime(), 3600.0), whole = 1.0f;

@@ -1766,7 +1766,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
                     Shader sh = shader;
                     material.shader = sh;
                     rlEnableShader(sh.id);
-                    if (bind) bind(sh);
+                    Translucent_BindOnce(bind, sh);
                     const int on = 1, off = 0;
                     const int loc = GetShaderLocation(sh, "translucent");
                     SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
