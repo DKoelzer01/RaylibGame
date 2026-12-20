@@ -40,6 +40,7 @@
 #include <cstring>
 #include <deque>
 #include <list>
+#include <map>
 #include <mutex>
 #include <future>
 #include <random>
@@ -4059,6 +4060,7 @@ bool SameMesh(const ChunkMeshData& a, const ChunkMeshData& b) {
 // Every edit-lattice sample of the node's box set to v.
 std::shared_ptr<TerrainDeltas> FillDeltas(const NodeKey& key, int16_t v) {
     auto d = std::make_shared<TerrainDeltas>();
+    std::map<TerrainDeltas::Key, std::shared_ptr<DeltaChunk>> mine;
     const Vector3 o = key.origin();
     const int ox = (int)lroundf(o.x / kVoxelSize), oy = (int)lroundf(o.y / kVoxelSize), oz = (int)lroundf(o.z / kVoxelSize);
     const int n = CHUNK_SIZE << key.level;
@@ -4067,10 +4069,11 @@ std::shared_ptr<TerrainDeltas> FillDeltas(const NodeKey& key, int16_t v) {
         for (int y = -2; y < n + 3; ++y)
             for (int x = -2; x < n + 3; ++x) {
                 const int wx = ox + x, wy = oy + y, wz = oz + z, cx = fdiv(wx), cy = fdiv(wy), cz = fdiv(wz);
-                auto& c = d->chunks[TerrainDeltas::KeyOf(cx, cy, cz)];
+                auto& c = mine[TerrainDeltas::KeyOf(cx, cy, cz)];
                 if (!c) c = std::make_shared<DeltaChunk>();
                 c->set(((wz - cz * kDeltaChunk) * kDeltaChunk + (wy - cy * kDeltaChunk)) * kDeltaChunk + (wx - cx * kDeltaChunk), v);
             }
+    for (auto& kv : mine) d->chunks[kv.first] = kv.second;
     return d;
 }
 }
