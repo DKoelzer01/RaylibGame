@@ -5146,7 +5146,7 @@ bool ItemNetPassLegacy(PlotSim& ps, Net& net) {
 LayoutMsg ItemNetRow(uint32_t plotId, int n) {
     std::vector<OraclePart> parts;
     for (int k = 0; k < n; ++k) parts.push_back({ k % 5 == 3 ? PartType::Chest : k % 5 == 4 ? PartType::Generator : PartType::Macerator, 3 * k, 0 });
-    return OracleLayout(plotId, parts, Row(3, 3 * n + 2, 2), Row(0, 3 * n + 2, -1));
+    return OracleLayout(plotId, parts, Row(0, 3 * n + 2, 2), Row(0, 3 * n + 2, -1));
 }
 void FillItemNetRow(PlotSim& ps, int n) {
     int b = 0;
@@ -5196,7 +5196,7 @@ TEST(Factory, TheItemNetPassWorkGrowsLinearlyWithTheNetworkWhenNothingCanMove) {
         plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
         std::vector<OraclePart> parts;
         for (int k = 0; k < n; ++k) parts.push_back({ k % 2 ? PartType::Generator : PartType::Macerator, 3 * k, 0 }); // no chest: nothing takes gravel
-        ApplyLayout(OracleLayout(42, parts, Row(3, 3 * n + 2, 2), {}));
+        ApplyLayout(OracleLayout(42, parts, Row(0, 3 * n + 2, 2), {}));
         PlotSim& ps = *FindPlot(9, 42);
         ASSERT_EQ(ps.itemNets.size(), 1u);
         for (int k = 0; k < n; ++k) AddItems(ps.machines[ps.byPart.at(k)].out, kSlots, tables.item("gravel"), 5);
