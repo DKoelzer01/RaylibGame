@@ -352,12 +352,18 @@ public:
     // variantAt returns an id into BiomeVariants().defs (its .type == biomeAt's biome). CPU only: nothing on the
     // GPU path reads it yet (#1985 adds it to terrain.glsl when a variant changes the 3D density).
     float variantU(Vector3 dir) const;
+    float variantU(Vector3 dir, float j) const; // with j = biomeJitterAt(dir) (#4897)
     int variantOf(Biome type, const Climate& c, float elev, float u) const;
     int variantAt(Vector3 dir, float elev) const;
     // ...with the variant noise read at uDir (a point near dir): the flora dithers its variant borders this way (#1978).
     int variantAt(Vector3 dir, float elev, Vector3 uDir) const;
     // ...with climateAt(dir, elev) already in hand (the mesher, #2032): the same answer without computing it again.
     int variantAt(Vector3 dir, float elev, Vector3 uDir, Climate atDir) const;
+    // ...and biomeJitter at dir (j = biomeJitter.fractal(2, dir * radius), the term variantAt adds; #4897) too.
+    int variantAt(Vector3 dir, float elev, Vector3 uDir, Climate atDir, float j) const;
+    // variantAt(dir, elev) (uDir = dir) with the climate and j in hand: variantU reuses j, so no noise is read twice.
+    int variantAtKnown(Vector3 dir, float elev, Climate atDir, float j) const;
+    float biomeJitterAt(Vector3 dir) const; // the j above
     Vector3 nearestVariantDir(Vector3 home, int variant) const; // as nearestBiomeDir, for --bench-biome <type>.<id>
     Vector3 nearestDeepDir(Vector3 home, const std::function<bool(Vector3, float)>& is) const; // ...is(dir, elev) 200 m out on four sides
     // Biome landforms (Plan 5 B) added to the height before rivers carve it: desert dunes, badlands
