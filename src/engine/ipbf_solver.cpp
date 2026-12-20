@@ -924,9 +924,21 @@ void Solver::step() {
         sleep_.swap(sleepN_);
     }
     // the open east face: particles past it leave (stable compaction)
-    int w = 0;
-    for (int i = 0; i < n; ++i) {
-        if (x_[i].x >= (float)dom_.nx) { ++removed_; continue; }
+    // (#4906) the first leaver per part, found in parallel: nothing leaving skips the serial pass, and the serial pass
+    // starts at the first leaver (the particles before it stay where they are)
+    const float xOpen = (float)dom_.nx;
+    int first = n;
+    if (n > 0) {
+        leaveFirst_.assign(partCount(n), n);
+        forRanges(n, [&](int p, int a, int e) {
+            for (int i = a; i < e; ++i)
+                if (x_[i].x >= xOpen) { leaveFirst_[p] = i; break; }
+        });
+        for (int v : leaveFirst_) first = std::min(first, v);
+    }
+    int w = first;
+    for (int i = first; i < n; ++i) {
+        if (x_[i].x >= xOpen) { ++removed_; continue; }
         if (w != i) {
             x_[w] = x_[i]; v_[w] = v_[i]; rho_[w] = rho_[i];
             if (warm) corr_[w] = corr_[i];
