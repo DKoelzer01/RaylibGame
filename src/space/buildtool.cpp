@@ -38,6 +38,7 @@
 #include "combat.h"     // (#2072) Combat_Drop: a cache's overflow
 #include "skills.h"     // (#3352) Skills_CombatLevel: the gear roll
 #include "playersession.h"
+#include "shapepicker.h" // (#3406) the wheel cycles Favourites + Recent
 #include "multiblock.h" // (#1429 PR 3)
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
@@ -681,10 +682,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         // The wheel picks the shape (any shape from the selected material); machines come from the hotbar.
         const bool modWheel = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT); // #227: the plain wheel scrolls the hotbar
         if (modWheel && IsShape((PartType)buildTool.part) && wheel != 0.0f) { // Ctrl/Alt + wheel: step through kShapes
-            int k = 0;
-            for (int i = 0; i < kShapeCount; ++i) if ((int)kShapes[i] == buildTool.part) k = i;
-            k = (k + (wheel > 0 ? 1 : kShapeCount - 1)) % kShapeCount;
-            buildTool.part = (int)kShapes[k];
+            ShapePicker::CycleList(wheel > 0 ? 1 : -1); // (#3406) Favourites + Recent, every shape when both are empty
         }
         if (in.hit(Act::Rotate) || in.hit(Act::Flip)) {
             if (!buildTool.orientManual) GameUI_Toast("Rotating by hand (parts face you again with the next part, or G)");
