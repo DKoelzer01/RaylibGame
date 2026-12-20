@@ -31,6 +31,7 @@
 #include "terraintool.h"
 #include "navigation.h"
 #include "farming.h"
+#include "treeplants.h"
 #include "animals.h"
 #include "flares.h"
 #include "particles.h"
@@ -448,6 +449,7 @@ void GameSave_Register() {
         NetId_Save(f); // first: loads allocate ids for lines from older saves after it (#317)
         GameRng_Save(f); // the gameplay RNG continues where it was (#316)
         Farm_Save(f);
+        TreePlants_Save(f, [](uint64_t bodyId) { Planetoid* b = Planetoid::findNet(bodyId); return b ? b->name : std::string(); }); // (#4325) by body name, like the Farm key
         Animals_Save(f);
         Structures_Save(f); // #164
         Trapping_Save(f);   // #176
@@ -507,6 +509,7 @@ void GameSave_Register() {
         Nav_Reset();
         QuestBook_Reset();
         Farm_Reset();
+        TreePlants_Reset(); // (#4325) plant lines bring them back
         Animals_Reset();
         Flares_Clear(); // (#2062) flares are not saved: none survive into the loaded world
         Fishing_Reset(); // (#902) a line cast in the old world held its body
@@ -549,6 +552,7 @@ void GameSave_Register() {
             if (Teams_LoadLine(tok, f, me)) continue;
             if (QuestBook_LoadLine(tok, f)) continue;
             if (Farm_LoadLine(tok, f)) continue;
+            if (TreePlants_LoadLine(tok, f, [](const char* name) { for (Planetoid* b : Planetoid::All()) if (b->name == name) return b->netId; return (uint64_t)0; })) continue; // (#4325) bodies exist before the extras are read
             if (Animals_LoadLine(tok, f)) continue;
             if (Structures_LoadLine(tok, f)) continue;
             if (Trapping_LoadLine(tok, f)) continue;
@@ -717,6 +721,7 @@ bool GameSave_TestSplit(Scene& world) {
 // ---- Unit tests (#869): the player record and the world file's extras (format 13); the migration chain and refusals (#1693) ----
 // The world file's own header and bodies need a Scene (GL); --test-save-split covers those. These cover what the hooks
 // read and write, which is where the player and the teams live.
+#include <memory>
 #include "unit_helpers.h"
 
 namespace {
@@ -1147,5 +1152,30 @@ TEST_F(SaveTest, CaravanRoundTrip) {
     EXPECT_DOUBLE_EQ(Caravan_VisitEnd(), 300.0);
     EXPECT_EQ(Caravan_StockOf("stone"), 17);
     Caravan_Reset();
+}
+
+TEST(TreePlants, HooksRoundTrip) { // (#4325) the hooks carry the plant lines
+    UnitTest::EnsureItemDB();
+    const std::string oldPath = WorldSavePath();
+    SetWorldSavePath((UnitTest::ScratchDir() + "/plant_world.sav").c_str());
+    GameSave_Register();
+    Teams_Reset();
+    auto body = std::make_unique<Planetoid>("plantunit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body->netId = NetId_Make(NetKind::Body, 3);
+    TreePlants_Reset();
+    gTreePlants.Add(body->netId, { 7, 2, 12.5 });
+    const std::string p = UnitTest::ScratchDir() + "/plant_extras.txt";
+    { FILE* f = fopen(p.c_str(), "w"); ASSERT_NE(f, nullptr); saveExtrasHook(f); fprintf(f, "end_extras\n"); fclose(f); }
+    const std::string text = Slurp(p);
+    EXPECT_NE(text.find("plant plantunit 7 2 12.5000"), std::string::npos);
+    TreePlants_Reset();
+    { FILE* f = fopen(p.c_str(), "r"); ASSERT_NE(f, nullptr); loadExtrasHook(f); fclose(f); }
+    const PlantedTree* got = gTreePlants.Find(body->netId, 7);
+    ASSERT_NE(got, nullptr);
+    EXPECT_EQ(got->variant, 2);
+    EXPECT_DOUBLE_EQ(got->plantedAt, 12.5);
+    TreePlants_Reset();
+    SetWorldSavePath(oldPath.c_str());
+    Teams_Reset();
 }
 #endif
