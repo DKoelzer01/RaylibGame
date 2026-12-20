@@ -246,7 +246,13 @@ private:
     Ledger3 ledgerSum() const;    // retired + every box's
     Config3 c3;
     Terrain3 terr;
-    std::vector<int64_t> bed2;
+    // (#4901) per column, from the terrain at construction (it never changes): bed (um), the bed's layer (groundK) and
+    // the lid (um, INT64_MAX: sky); and whether a source with rate > 0 sits on it (kept by setSourceMm3s). probe() reads
+    // these instead of walking the terrain's layers (a cache miss per layer) and the source list for every column
+    std::vector<int64_t> bed2, lid2;
+    std::vector<int32_t> kb2;
+    std::vector<uint8_t> src2;
+    std::vector<ColumnProbe> probes;   // evaluate's scratch (one per column), kept to save the allocation per tick
     std::vector<Box> boxes;       // disjoint, at least a tile apart, in (y0, x0) order
     JobSystem* jobs = nullptr;
     Ledger3 retired;  // the 3D ledgers of boxes rebuilt or gone (new boxes start from zero)
