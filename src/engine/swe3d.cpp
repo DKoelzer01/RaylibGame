@@ -28,9 +28,9 @@ inline int64_t RoundDiv(i128 n, i128 d) {
 // n / d rounded away from zero (d > 0)
 inline int64_t CeilDiv(i128 n, i128 d) { return n >= 0 ? (int64_t)DivI128(n + d - 1, d) : -(int64_t)DivI128(-n + d - 1, d); }
 // A transfer of a donor with water fraction wet / cap at speed u for dt
-inline int32_t TransferUm(int64_t u, int64_t dt, int64_t wet, i128 den) {
+inline int32_t TransferUm(int64_t u, int64_t dt, int64_t wet, const RecipU64& den) { // den: 1e9 cap (swe_div.h)
     i128 n = (i128)u * dt * wet;
-    return (int32_t)(wet < kFilmUm ? CeilDiv(n, den) : RoundDiv(n, den));
+    return (int32_t)(wet < kFilmUm ? CeilDivBy(n, den) : RoundDivBy(n, den));
 }
 inline int64_t Clamp64(int64_t v, int64_t lo, int64_t hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -428,7 +428,7 @@ void Cells::passHeads(int j) {
 void Cells::passFaces(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
-    const i128 tDen = (i128)kE9 * cap;
+    const RecipU64 tDen((uint64_t)kE9 * (uint64_t)cap);         // cap >= 1000 (cellMm >= 1)
 
     // An interior face between open cells b (behind) and c (ahead) along axis a with force acc: the donor is the side
     // the mass-weighted mean velocity (plus the force) comes from; it sends its water at its own velocity plus the force.
@@ -636,6 +636,7 @@ void Cells::passImpulse(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     const int64_t kFric = 981ll * cfg.manningE4 * cfg.manningE4;   // g n^2 * 1e10 (g 981e-2, n^2 * 1e8)
+    const RecipU64 fricDiv(1000);                                   // (#4904) DivI128By2 (swe_div.h)
     // Is the face of cell (i, jj, k) on side dir (-1 behind, +1 ahead) along axis a a wall: a solid neighbour, or the
     // box boundary without a port?
     auto wall = [&](int a, int i, int jj, int k, int dir) {
@@ -688,7 +689,7 @@ void Cells::passImpulse(int j) {
                 for (int a = 0; a < 3; ++a) sp = std::max<int64_t>(sp, (p[a][c] < 0 ? -p[a][c] : p[a][c]) / fc / 1000);
                 if (aw > 0 && sp > 0) {
                     const int64_t r = std::max<int64_t>(1, (int64_t)DivI128((i128)wet * cap, aw)); // hydraulic radius, um
-                    ds = (int64_t)DivI128((i128)kFric * dt * sp, (i128)r * CbrtE4(r) * 1000);
+                    ds = (int64_t)DivI128By2((i128)kFric * dt * sp, fricDiv, (i128)r * CbrtE4(r)); // / (r CbrtE4(r) 1000)
                 }
             }
             for (int a = 0; a < 3; ++a) {
