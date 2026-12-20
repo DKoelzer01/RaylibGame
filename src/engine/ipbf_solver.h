@@ -272,6 +272,7 @@ private:
     // (2.8a) the sleep cells (domain cells of kRadius: cx_ * cy_ * cz_), cleared through occ_ (the occupied ones)
     int cx_ = 0, cy_ = 0, cz_ = 0, lastAsleep_ = 0, lastDeep_ = 0;
     std::vector<int> pc_, cellN_, occ_;
+    std::vector<uint8_t> occTmp_; // per occupied cell: the stage verdict before it is applied to cellF_
     std::vector<uint8_t> cellF_;
     // (pass g) per-part neighbour lists (parts are fixed index ranges for a given n, so producer and consumer agree)
     struct NbG { int j; Vec3 g; };      // a neighbour and gradW(x_j - x_i)

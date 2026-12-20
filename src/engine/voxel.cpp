@@ -3837,11 +3837,15 @@ Biome PlanetField::biomeAt(Vector3 dir, float elev) const {
     return biomeOf(c, elev);
 }
 
-float PlanetField::variantU(Vector3 dir) const {
+float PlanetField::biomeJitterAt(Vector3 dir) const { return biomeJitter.fractal(2, dir.x * radius, dir.y * radius, dir.z * radius); }
+
+float PlanetField::variantU(Vector3 dir) const { return variantU(dir, biomeJitterAt(dir)); }
+
+float PlanetField::variantU(Vector3 dir, float j) const {
     const float bs = 1.0f / std::max(gen.biomeSize, 0.1f); // larger biomes, larger variant patches
     const float x = dir.x * radius, y = dir.y * radius, z = dir.z * radius;
     // The fine border wobble (as biomeAt's) so variants interleave over ~100 m instead of meeting on a line.
-    const float v = variantNoise.fractal(2, x * bs, y * bs, z * bs) + 0.02f * biomeJitter.fractal(2, x, y, z);
+    const float v = variantNoise.fractal(2, x * bs, y * bs, z * bs) + 0.02f * j;
     if (v <= variantQ[0]) return 0.0f;
     if (v >= variantQ[64]) return 0.999999f;
     const int k = (int)(std::upper_bound(variantQ, variantQ + 65, v) - variantQ) - 1; // variantQ[k] <= v < variantQ[k + 1]
@@ -3866,8 +3870,15 @@ int PlanetField::variantAt(Vector3 dir, float elev) const { return variantAt(dir
 
 int PlanetField::variantAt(Vector3 dir, float elev, Vector3 uDir) const { return variantAt(dir, elev, uDir, climateAt(dir, elev)); }
 
-int PlanetField::variantAt(Vector3 dir, float elev, Vector3 uDir, Climate c) const {
-    const float j = biomeJitter.fractal(2, dir.x * radius, dir.y * radius, dir.z * radius); // as biomeAt
+int PlanetField::variantAt(Vector3 dir, float elev, Vector3 uDir, Climate c) const { return variantAt(dir, elev, uDir, c, biomeJitterAt(dir)); }
+
+int PlanetField::variantAtKnown(Vector3 dir, float elev, Climate c, float j) const {
+    c.temp += 1.2f * j;
+    c.moist += 0.035f * j;
+    return variantOf(biomeOf(c, elev), c, elev, variantU(dir, j));
+}
+
+int PlanetField::variantAt(Vector3 dir, float elev, Vector3 uDir, Climate c, float j) const { // j as biomeAt's
     c.temp += 1.2f * j;
     c.moist += 0.035f * j;
     return variantOf(biomeOf(c, elev), c, elev, variantU(uDir));
@@ -5586,6 +5597,8 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                     const float d = Vector3Length(p);
                     const Vector3 up = Vector3Scale(p, 1.0f / d);
                     const PlanetField::Climate cl = planetLife->climateAt(up, d - planetLife->radius);
+                    const bool canopy = sky > 0.9f && (m == VoxelMaterial::Grass || m == VoxelMaterial::Regolith);
+                    const float jit = canopy || BiomeTintOn() ? planetLife->biomeJitterAt(up) : 0.0f; // once for the variant and the canopy (#4897)
                     // (#2032) The biome variant for its grass and canopy tints, read ~100 m off at random per vertex as the
                     // flora reads it per plant (trees.cpp), so neighbouring variants' colours cross-fade over ~200 m.
                     int variant = -1;
@@ -5596,13 +5609,13 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                         const Vector3 u1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
                         const Vector3 u2 = Vector3CrossProduct(u1, up);
                         const Vector3 uDir = Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(u1, ox * k), Vector3Scale(u2, oy * k))));
-                        variant = planetLife->variantAt(up, d - planetLife->radius, uDir, cl); // cl: the same climateAt (#2032)
+                        variant = planetLife->variantAt(up, d - planetLife->radius, uDir, cl, jit); // cl: the same climateAt (#2032)
                     }
                     out.tangents[v * 4 + 1] = BiomeClimateCode(cl.temp, cl.moist, variant); // from 2 (#254)
                     // Distant forests: canopy cover (x), painted in where the real trees fade out.
-                    if (sky > 0.9f && (m == VoxelMaterial::Grass || m == VoxelMaterial::Regolith)) {
+                    if (canopy) {
                         const float steep = 1.0f - Vector3DotProduct(n, up);
-                        out.tangents[v * 4 + 0] = TreeCanopy(up, planetLife->radius, d - planetLife->radius, planetLife->foliageSeed, planetLife) * std::clamp(1.0f - (steep - 0.1f) / 0.15f, 0.0f, 1.0f);
+                        out.tangents[v * 4 + 0] = TreeCanopy(up, planetLife->radius, d - planetLife->radius, planetLife->foliageSeed, planetLife, cl.temp, cl.moist, jit) * std::clamp(1.0f - (steep - 0.1f) / 0.15f, 0.0f, 1.0f);
                     }
                 }
                 out.positions[v * 3 + 0] = lp.x;

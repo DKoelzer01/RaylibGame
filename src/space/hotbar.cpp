@@ -25,6 +25,7 @@
 #include "simclock.h"
 #include "flares.h"
 #include "telescope.h"
+#include "menus.h" // (#575) settings.showHotbar
 #include "worldtypes.h"
 #include <raymath.h>
 #include <memory>
@@ -285,7 +286,10 @@ static void DrawOffHand(int x, int y, int size, float sc) {
     DrawText(name.c_str(), x + (size - MeasureText(name.c_str(), fs)) / 2, y + size - fs - (int)(6 * sc), fs, RAYWHITE);
 }
 
+bool Hotbar_Shown() { return settings.showHotbar; } // (#575)
+
 void Hotbar_DrawHUD(bool piloting) {
+    if (!Hotbar_Shown()) return; // (#575) the Interface tab's toggle hides the hotbar and the off hand
     const float sc = GameUI_HudScale(); // (#827, #925) the HUD's size
     const int n = kHotbarSlots, size = (int)(64 * sc), gap = (int)(6 * sc);
     const int w = n * size + (n - 1) * gap;
@@ -403,6 +407,14 @@ bool Hotbar_PlaceTorch() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1158): the hand follows the selected slot ----
 #include "unit_helpers.h"
+
+TEST(Hotbar, HiddenByItsSetting) {
+    EXPECT_TRUE(Hotbar_Shown()) << "the hotbar shows by default";
+    settings.showHotbar = false;
+    EXPECT_FALSE(Hotbar_Shown()) << "the Interface tab's toggle hides the hotbar and the off hand";
+    settings.showHotbar = true;
+    EXPECT_TRUE(Hotbar_Shown());
+}
 
 // Dirt in the selected slot, more in the grid: the slot's stack placed out (or moved away) leaves bare hands, not dirt still
 // in hand over an empty slot; a shovel moved into the slot is taken in hand; a tool a test set with no slot item stays.

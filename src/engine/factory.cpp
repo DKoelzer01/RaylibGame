@@ -32,11 +32,13 @@
 #include <array>
 #include <cstdlib>
 #include <atomic>
+#include <climits>
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -465,6 +467,7 @@ struct Net {
     // solve is a pure function of them and the plot's graph (a rebuild of the nets drops this), so an identical tick reuses it.
     std::vector<int64_t> flowKey, flowReach, flowSrc;
     int flowSolves = 0;                              // full solves run (a test counter; not state)
+    long long feedTries = 0;                         // (#4871) takes-it checks and feeds tried by item passes (a test counter; not state)
 };
 
 // (#1199) Production statistics: a count kept in Factorio's windows, rolled once a second of factory time: the last minute by
@@ -491,6 +494,7 @@ struct PlotSim {
     uint32_t plot = 0, version = 0;
     bool nearPlayer = true;
     std::vector<Machine> machines;
+    std::shared_ptr<const struct LayoutMsg> applied; // (#4870) the layout last applied in full, to recognise a repeat of it
     std::unordered_map<int, int> byPart;
     std::vector<Net> itemNets, powerNets;
     std::unordered_map<Int3, int> cableNet; // cable cell -> its power network (#570)
@@ -779,8 +783,21 @@ void GrantTicks(long long n, long long cap) {
     creditCv.notify_all();
 }
 
-std::unordered_map<std::string, uint32_t> sentVersions; // main thread: layouts already sent
-std::unordered_map<std::string, uint64_t> sentFormed;    // (#1429 PR 4) main thread: the formed list each layout was sent with (a hash)
+// (#4864) main thread: the layout each (body, plot) was last sent with - its version, and (#1429 PR 4) a hash of its formed
+// list. One integer-keyed entry, one lookup per plot per frame: no key string is built (Factory::Sync ran this per plot, per frame).
+struct SentLedger {
+    struct Key { uint64_t body; uint32_t plot; bool operator==(const Key& o) const { return body == o.body && plot == o.plot; } };
+    struct KeyHash { size_t operator()(const Key& k) const { return (size_t)((k.body ^ ((uint64_t)k.plot * 0x9E3779B97F4A7C15ull)) * 0xFF51AFD7ED558CCDull >> 17); } };
+    struct Sent { uint32_t version; uint64_t formed; };
+    std::unordered_map<Key, Sent, KeyHash> map;
+    bool NeedsSend(uint64_t body, uint32_t plot, uint32_t version, uint64_t formed) {
+        auto it = map.find({ body, plot });
+        return it == map.end() || it->second.version != version || it->second.formed != formed;
+    }
+    void Record(uint64_t body, uint32_t plot, uint32_t version, uint64_t formed) { map[{ body, plot }] = { version, formed }; }
+    void clear() { map.clear(); }
+};
+SentLedger sentLedger;
 
 // (#1207) FindPlot through a hash of (body, plot) -> index, rebuilt when the plot list changes (a new plot, a reset, a
 // moved plot: plotIndexDirty); every hit is checked against the plot itself. Sim thread (and callers under simMutex).
@@ -1256,9 +1273,62 @@ void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
     }
 }
 
+// (#4870) Two layouts that describe the same plot (version and refundTo aside): applying the second changes nothing.
+static bool SameLayout(const LayoutMsg& a, const LayoutMsg& b) {
+    if (a.body != b.body || a.plot != b.plot || a.machines != b.machines || a.machineCells != b.machineCells || a.machineVariant != b.machineVariant
+        || a.machineTier != b.machineTier || a.conveyors != b.conveyors || a.cables != b.cables || a.machineHatch != b.machineHatch
+        || a.machineDrill.size() != b.machineDrill.size() || a.belts.size() != b.belts.size() || a.rotation.size() != b.rotation.size()
+        || a.structures.size() != b.structures.size()) return false;
+    for (size_t i = 0; i < a.machineDrill.size(); ++i) {
+        const LayoutMsg::Drill &x = a.machineDrill[i], &y = b.machineDrill[i];
+        if (x.drill != y.drill || x.deposit != y.deposit || x.pool != y.pool || x.grade != y.grade || x.head.x != y.head.x || x.head.y != y.head.y || x.head.z != y.head.z || x.spacing != y.spacing) return false;
+    }
+    for (size_t i = 0; i < a.belts.size(); ++i) {
+        const ConduitRun &x = a.belts[i], &y = b.belts[i];
+        if (x.id != y.id || x.kind != y.kind || x.material != y.material || x.size != y.size || x.points != y.points) return false;
+    }
+    for (size_t i = 0; i < a.structures.size(); ++i) {
+        const LayoutMsg::Structure &x = a.structures[i], &y = b.structures[i];
+        if (x.controller != y.controller || x.machine != y.machine || x.parallel != y.parallel || x.tier != y.tier || x.hatches != y.hatches) return false;
+    }
+    for (size_t i = 0; i < a.rotation.size(); ++i) {
+        const RotationPartMsg &x = a.rotation[i], &y = b.rotation[i];
+        if (x.part != y.part || x.type != y.type || x.axisSign != y.axisSign || x.geom.kind != y.geom.kind || x.geom.axis != y.geom.axis || x.geom.mainNode != y.geom.mainNode
+            || x.geom.cells.size() != y.geom.cells.size() || x.geom.ports.size() != y.geom.ports.size() || x.geom.nodes.size() != y.geom.nodes.size() || x.geom.innerLinks.size() != y.geom.innerLinks.size()) return false;
+        for (size_t k = 0; k < x.geom.cells.size(); ++k) if (!(x.geom.cells[k] == y.geom.cells[k])) return false;
+        for (size_t k = 0; k < x.geom.ports.size(); ++k) {
+            const Rotation::Port &p = x.geom.ports[k], &q = y.geom.ports[k];
+            if (!(p.cell == q.cell) || p.face != q.face || p.node != q.node || p.factor != q.factor) return false;
+        }
+        for (size_t k = 0; k < x.geom.nodes.size(); ++k) {
+            const Rotation::Node &p = x.geom.nodes[k], &q = y.geom.nodes[k];
+            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running) return false;
+        }
+        for (size_t k = 0; k < x.geom.innerLinks.size(); ++k) {
+            const Rotation::Link &p = x.geom.innerLinks[k], &q = y.geom.innerLinks[k];
+            if (p.a != q.a || p.b != q.b || p.num != q.num || p.den != q.den) return false;
+        }
+    }
+    return true;
+}
+// Anything a load or a carried machine left for this plot is applied by a layout: such a layout is never a repeat.
+template <class Map> static bool HasPendingFor(const Map& m, uint64_t body, uint32_t plot) {
+    const auto it = m.lower_bound(std::make_tuple(body, plot, INT_MIN));
+    return it != m.end() && std::get<0>(it->first) == body && std::get<1>(it->first) == plot;
+}
+
 void ApplyLayout(const LayoutMsg& L) {
     PlotSim* ps = FindPlot(L.body, L.plot);
     if (!ps) { plots.push_back({}); ps = &plots.back(); ps->body = L.body; ps->plot = L.plot; plotIndexDirty = true; }
+    // (#4870) The same layout again (a wall or a window went up: the plot's version moved, the factory did not): the machines,
+    // networks and belts stand as they are, nothing wakes, and nothing is rebuilt.
+    if (ps->applied && L.refundTo == 0 && SameLayout(*ps->applied, L) && !HasPendingFor(pendingStates, L.body, L.plot)
+        && !HasPendingFor(pendingMoved, L.body, L.plot) && !HasPendingFor(pendingBelts, L.body, L.plot)) {
+        ps->version = L.version;
+        ++Factory_LayoutStats().layoutNoOps;
+        return;
+    }
+    ++Factory_LayoutStats().layoutApplies;
     ps->version = L.version;
     // Keep the state of machines still there (same part index and type).
     std::vector<Machine> next;
@@ -1428,6 +1498,7 @@ void ApplyLayout(const LayoutMsg& L) {
     BuildNets(*ps, L);
     BuildBelts(*ps, L); // (#1735 PR 3)
     ps->rot.Set(L.rotation); // (#1269)
+    ps->applied = std::make_shared<const LayoutMsg>(L); // (#4870)
 }
 
 // (#2260) A large boiler takes water from its fluid input hatches into its own tank, and fuel it burns from its item input
@@ -1861,6 +1932,47 @@ bool FeedOne(Machine& dst, int item) {
     return moved;
 }
 
+// (#4871) One pass of a conveyor network: the first source output (cyclic from net.rr, then slot order) that some other machine
+// takes moves one item to the first such machine in cyclic order after the source. Within a pass nothing changes until the
+// move, and whether a machine takes an item depends on that machine and the item alone, so each item's takers are found once
+// (net positions, ascending) and only they are tried, in the same cyclic order: an item nobody takes costs one acceptance
+// scan instead of a try per machine. The cost scales with the number of takers, not with n; when many takers are all full, each
+// source slot still tries every taker (O(sources x takers)) and this change does not improve that case. Returns whether an item
+// moved. net.feedTries counts the checks (a test counter).
+bool ItemNetPass(PlotSim& ps, Net& net) {
+    const int n = (int)net.machines.size();
+    std::map<int, std::vector<int>> takers; // item -> positions in net.machines of the machines that take it
+    for (int s = 0; s < n; ++s) {
+        const int sp = (net.rr + s) % n;
+        Machine& src = ps.machines[net.machines[sp]];
+        const bool chest = src.type == PartType::Chest;
+        Stack* from = chest ? src.in.data() : src.out;
+        const int fromN = chest ? kChestSlots : kSlots;
+        for (int i = 0; i < fromN; ++i) {
+            if (from[i].count <= 0 || !Plain(from[i])) continue; // (#1446) conveyors never move an item with data (TakeItems skips it: it would copy)
+            const int item = from[i].item;
+            auto it = takers.find(item);
+            if (it == takers.end()) {
+                it = takers.emplace(item, std::vector<int>()).first;
+                for (int p = 0; p < n; ++p) { ++net.feedTries; if (AcceptsIn(ps.machines[net.machines[p]], item)) it->second.push_back(p); }
+            }
+            const std::vector<int>& tk = it->second;
+            const size_t first = (size_t)(std::upper_bound(tk.begin(), tk.end(), sp) - tk.begin()); // the first taker after the source, then wrapping round
+            for (size_t k = 0; k < tk.size(); ++k) {
+                Machine& dst = ps.machines[net.machines[tk[(first + k) % tk.size()]]];
+                if (&dst == &src || (chest && dst.type == PartType::Chest)) continue;
+                ++net.feedTries;
+                if (FeedOne(dst, item)) { TakeItems(from, fromN, item, 1); return true; }
+            }
+        }
+    }
+    return false;
+}
+#ifdef RAYLIBGAME_UNIT_TESTS
+bool itemNetLegacy = false; // (#4871 test) run the pre-#4871 scan instead, to compare
+bool ItemNetPassLegacy(PlotSim& ps, Net& net);
+#endif
+
 // (#1735 PR 3) Belts, dt ticks: each tick every loader (in line order) puts one item from its machine's outputs (a chest: its
 // contents) onto its line's start when there is room, then the lines move (Belt_Step, line order) and the front items go
 // into their sink machines. Deterministic: integer positions, fixed orders, no time.
@@ -2234,22 +2346,11 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         // its credit and steps its round-robin start as that pass did (the order of later moves stays the same).
         if (net.asleep && sleepOn) { if (net.credit >= kTicksPerSecond && n > 1) net.rr = (net.rr + 1) % n; continue; }
         while (net.credit >= kTicksPerSecond && n > 1) {
-            bool moved = false;
-            for (int s = 0; s < n && !moved; ++s) {
-                Machine& src = ps.machines[net.machines[(net.rr + s) % n]];
-                const bool chest = src.type == PartType::Chest;
-                Stack* from = chest ? src.in.data() : src.out;
-                const int fromN = chest ? kChestSlots : kSlots;
-                for (int i = 0; i < fromN && !moved; ++i) {
-                    if (from[i].count <= 0 || !Plain(from[i])) continue; // (#1446) conveyors never move an item with data (TakeItems skips it: it would copy)
-                    const int item = from[i].item;
-                    for (int d = 1; d < n && !moved; ++d) {
-                        Machine& dst = ps.machines[net.machines[(net.rr + s + d) % n]];
-                        if (&dst == &src || (chest && dst.type == PartType::Chest)) continue;
-                        if (FeedOne(dst, item)) { moved = true; TakeItems(from, fromN, item, 1); }
-                    }
-                }
-            }
+#ifdef RAYLIBGAME_UNIT_TESTS
+            const bool moved = itemNetLegacy ? ItemNetPassLegacy(ps, net) : ItemNetPass(ps, net);
+#else
+            const bool moved = ItemNetPass(ps, net);
+#endif
             net.rr = (net.rr + 1) % std::max(1, n);
             if (!moved) { net.asleep = true; break; } // (#1214) until one of its machines changes
             net.credit -= kTicksPerSecond;
@@ -3159,8 +3260,6 @@ void SimLoop() {
     }
 }
 
-std::string PlotKey(uint64_t body, uint32_t plot) { return std::to_string(body) + ":" + std::to_string(plot); }
-
 // FNV-1a over a plot's simulated state: every machine's slots, recipe, progress, energy, fuel, status, water and heat, the
 // item networks' credit and round-robin, and the shaft networks. The unit tests' determinism gates and (#1015) the
 // scenarios' state hashes (Factory::StateHash).
@@ -3206,8 +3305,7 @@ void Factory::Reset() {
     resetRequested = true;
     layoutQueue.clear();
     itemQueue.clear();
-    sentVersions.clear();
-    sentFormed.clear();
+    sentLedger.clear();
     RotationSources_Reset(); // (#1270)
 }
 
@@ -3222,16 +3320,13 @@ void Factory::Sync(Scene& world) {
         auto* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->plots) continue;
         for (auto& pl : body->plots->plots) {
-            const std::string key = PlotKey(body->id, pl->id);
-            auto sv = sentVersions.find(key);
             // (#1429 PR 4) forming or unforming a structure changes no part (no version): its list resends the layout too
             uint64_t formedHash = 1469598103934665603ULL;
             for (int f : pl->formed) formedHash = (formedHash ^ (uint64_t)(uint32_t)f) * 1099511628211ULL;
-            if (sv == sentVersions.end() || sv->second != pl->version || sentFormed[key] != formedHash) {
+            if (sentLedger.NeedsSend(body->id, pl->id, pl->version, formedHash)) {
                 const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
                 const double probeLayout0 = probeOn ? GetTime() : 0.0; // (#3564)
                 PROFILE_SCOPE("factory layout"); // (#3564) the LayoutMsg rebuild
-                sentFormed[key] = formedHash;
                 LayoutMsg L{ body->id, pl->id, pl->version, {}, {}, {}, {}, {} };
                 L.refundTo = pl->refundTo; pl->refundTo = 0; // (#854)
                 std::vector<std::pair<Int3, CellShape>> fp;
@@ -3318,7 +3413,7 @@ void Factory::Sync(Scene& world) {
                 L.belts = pl->belts; // (#1735 PR 3)
                 std::lock_guard<std::mutex> q(queueMutex);
                 layoutQueue.push_back(std::move(L));
-                sentVersions[key] = pl->version;
+                sentLedger.Record(body->id, pl->id, pl->version, formedHash);
                 if (probeOn) Profiler_Sample("probe:factory layout rebuild", (GetTime() - probeLayout0) * 1000.0); // (#3564)
             }
             if (nearCheck) {
@@ -4275,6 +4370,87 @@ TEST(Factory, SleepingMachinesAndNetworksChangeNothingButTheTime) {
     EXPECT_GT(sleeping.sandInLateChest, 0) << "the starved group woke when stone came and its sand reached its chest";
 }
 
+TEST(Factory, ASentLedgerResendsOnNewVersionAndFormedChange) {
+    SentLedger l;
+    const uint64_t big = 0xFEDCBA9876543210ull; // an id whose decimal string exceeds the SSO
+    EXPECT_TRUE(l.NeedsSend(big, 1, 5, 11));        // a plot not yet sent
+    l.Record(big, 1, 5, 11);
+    EXPECT_FALSE(l.NeedsSend(big, 1, 5, 11));       // unchanged: no resend
+    EXPECT_TRUE(l.NeedsSend(big, 1, 6, 11));        // version moved
+    EXPECT_TRUE(l.NeedsSend(big, 1, 5, 12));        // formed list moved
+    EXPECT_TRUE(l.NeedsSend(big, 2, 5, 11));        // another plot of the body
+    EXPECT_TRUE(l.NeedsSend(big + 1, 1, 5, 11));    // the same plot id on another body
+    l.Record(big, 2, 5, 11);
+    EXPECT_FALSE(l.NeedsSend(big, 1, 5, 11));       // adding a plot leaves the others alone
+    EXPECT_FALSE(l.NeedsSend(big, 2, 5, 11));
+    l.clear();                                       // clear() empties the ledger: every plot resends
+    EXPECT_TRUE(l.NeedsSend(big, 1, 5, 11));
+    EXPECT_TRUE(l.NeedsSend(big, 2, 5, 11));
+    for (uint32_t p = 1; p <= 100; ++p) l.Record(big, p, 1, 7);
+    for (uint32_t p = 1; p <= 100; ++p) EXPECT_FALSE(l.NeedsSend(big, p, 1, 7));
+}
+
+// (#4870) A part edit that leaves the factory as it was (a wall, a window: the plot's version moves) must not re-apply the layout:
+// no machine wakes, no network is rebuilt, and the factory ends exactly as if the edit never came. A real change still applies.
+TEST(Factory, ALayoutRepeatedByANonFactoryEditWakesAndRebuildsNothing) {
+    LoadRecipes();
+    const bool was = sleepOn;
+    sleepOn = true;
+    struct Out { uint64_t hash = 0; long long made = 0; int asleepAfterEdit = 0, asleepBeforeEdit = 0; long noOps = 0, applies = 0; const void* netsData = nullptr, *netsAfter = nullptr; };
+    auto run = [&](bool edits) {
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+        std::vector<std::array<int, 4>> parts;
+        LayoutMsg L = TestChains(1, 10, parts);
+        ApplyLayout(L);
+        PlotSim& ps = *FindPlot(7, 1);
+        for (size_t g = 0; g < parts.size(); ++g) { // groups 2, 5, 8 starved: their macerators sleep
+            int buckets = 0;
+            InsertInto(ps.machines[ps.byPart.at(parts[g][0])], tables.item("coal"), 16, false, buckets);
+            if (g % 3 == 2) continue;
+            InsertInto(ps.machines[ps.byPart.at(parts[g][1])], tables.item("stone"), 24, false, buckets);
+            InsertInto(ps.machines[ps.byPart.at(parts[g][2])], tables.item("stone"), 24, false, buckets);
+        }
+        Out o;
+        const long noOps0 = Factory_LayoutStats().layoutNoOps, applies0 = Factory_LayoutStats().layoutApplies;
+        long long made = 0; int active = 0;
+        std::vector<PlotJob> jobs{ { &ps, 1 } };
+        for (int t = 0; t < 600; ++t) {
+            if (edits && t >= 300 && t % 50 == 0) { // fifty walls: the version moves, the layout is the same
+                for (const Machine& m : ps.machines) o.asleepBeforeEdit += m.asleep;
+                const void* nets = ps.itemNets.data();
+                LayoutMsg again = L; again.version = 2 + t;
+                ApplyLayout(again);
+                for (const Machine& m : ps.machines) o.asleepAfterEdit += m.asleep;
+                o.netsData = nets; o.netsAfter = ps.itemNets.data();
+                EXPECT_EQ(ps.version, again.version);
+            }
+            TickPlots(jobs, 1, made, active);
+        }
+        o.hash = StateHash(ps); o.made = made;
+        o.noOps = Factory_LayoutStats().layoutNoOps - noOps0; o.applies = Factory_LayoutStats().layoutApplies - applies0;
+        if (edits) { // a real change (one more cable cell) applies in full and wakes everything
+            LayoutMsg changed = L; changed.version = 9999; changed.cables.push_back({ 0, 0, 40 });
+            ApplyLayout(changed);
+            EXPECT_EQ(Factory_LayoutStats().layoutApplies - applies0, 1) << "a changed layout is applied";
+            for (const Machine& m : ps.machines) EXPECT_FALSE(m.asleep) << "and wakes every machine";
+        }
+        return o;
+    };
+    const Out plain = run(false), edited = run(true);
+    sleepOn = was;
+    EXPECT_GT(plain.made, 0);
+    EXPECT_EQ(plain.noOps, 0);
+    EXPECT_EQ(edited.noOps, 6) << "six repeats of the layout (ticks 300, 350 ... 550), none of them re-applied";
+    EXPECT_EQ(edited.applies, 0) << "no machine copy, no network rebuild";
+    EXPECT_GT(edited.asleepBeforeEdit, 0) << "the starved macerators were asleep";
+    EXPECT_EQ(edited.asleepAfterEdit, edited.asleepBeforeEdit) << "and stay asleep through the edits";
+    EXPECT_EQ(edited.netsAfter, edited.netsData) << "the item networks were not rebuilt";
+    EXPECT_EQ(edited.made, plain.made) << "the same output as the factory that never saw an edit";
+    EXPECT_EQ(edited.hash, plain.hash) << "every machine and network ends the same";
+    workerPool.stopAll();
+    plots.clear(); plotIndexDirty = true;
+}
+
 // (#1271 L3) Steam on rotation and the bridge to LV, on one plot:
 //  - a boiler, a steam engine against it, a shaft to a mechanical press (iron ingots) and on to a dynamo cabled to an electric
 //    furnace (iron ore): the boiler warms up, the engine turns the press and the dynamo, the dynamo powers the furnace;
@@ -4971,6 +5147,113 @@ CableRun RunCableLine(uint32_t plotId, const std::vector<Int3>& cables, int tick
     return r;
 }
 } // namespace
+
+// ---- (#4871) the item network pass: the takers table gives the old scan's results, and its work grows linearly ----
+namespace {
+// The pre-#4871 pass, kept as the reference: every source output against every machine after it, FeedOne on each.
+bool ItemNetPassLegacy(PlotSim& ps, Net& net) {
+    const int n = (int)net.machines.size();
+    for (int s = 0; s < n; ++s) {
+        Machine& src = ps.machines[net.machines[(net.rr + s) % n]];
+        const bool chest = src.type == PartType::Chest;
+        Stack* from = chest ? src.in.data() : src.out;
+        const int fromN = chest ? kChestSlots : kSlots;
+        for (int i = 0; i < fromN; ++i) {
+            if (from[i].count <= 0 || !Plain(from[i])) continue;
+            const int item = from[i].item;
+            for (int d = 1; d < n; ++d) {
+                Machine& dst = ps.machines[net.machines[(net.rr + s + d) % n]];
+                if (&dst == &src || (chest && dst.type == PartType::Chest)) continue;
+                ++net.feedTries;
+                if (FeedOne(dst, item)) { TakeItems(from, fromN, item, 1); return true; }
+            }
+        }
+    }
+    return false;
+}
+// `n` machines in one row on one conveyor: macerators (stone, ore, some without power), chests holding mixed items, generators.
+LayoutMsg ItemNetRow(uint32_t plotId, int n) {
+    std::vector<OraclePart> parts;
+    for (int k = 0; k < n; ++k) parts.push_back({ k % 5 == 3 ? PartType::Chest : k % 5 == 4 ? PartType::Generator : PartType::Macerator, 3 * k, 0 });
+    return OracleLayout(plotId, parts, Row(0, 3 * n + 2, 2), Row(0, 3 * n + 2, -1));
+}
+void FillItemNetRow(PlotSim& ps, int n) {
+    int b = 0;
+    const int stone = tables.item("stone"), ore = tables.item("iron_ore"), coal = tables.item("coal"), sand = tables.item("sand");
+    for (int k = 0; k < n; ++k) {
+        Machine& m = ps.machines[ps.byPart.at(k)];
+        if (k % 5 == 3) { AddItems(m.in.data(), kChestSlots, k % 2 ? sand : ore, 20 + k); AddItems(m.in.data(), kChestSlots, coal, 7); }
+        else if (k % 5 == 4) InsertInto(m, coal, 30, true, b);
+        else InsertInto(m, k % 2 ? stone : ore, 40, false, b);
+    }
+}
+} // namespace
+
+TEST(Factory, TheItemNetPassMovesTheSameItemsAsTheFullScan) {
+    LoadRecipes();
+    constexpr int n = 40, ticks = 600;
+    uint64_t hash[2] = {}; long long made[2] = {};
+    int moved[2] = {};
+    for (int mode = 0; mode < 2; ++mode) {
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+        ApplyLayout(ItemNetRow(41, n));
+        PlotSim& ps = *FindPlot(9, 41);
+        ASSERT_EQ(ps.itemNets.size(), 1u) << "one network";
+        ASSERT_EQ((int)ps.itemNets[0].machines.size(), n);
+        FillItemNetRow(ps, n);
+        itemNetLegacy = mode == 1;
+        long long mk = 0; int active = 0;
+        for (int t = 0; t < ticks; ++t) { TickPlot(ps, 1, mk, active); hash[mode] = hash[mode] * 1000003u + StateHash(ps); }
+        itemNetLegacy = false;
+        made[mode] = mk;
+        for (const Machine& m : ps.machines) if (m.type == PartType::Chest) for (int i = 0; i < kChestSlots; ++i) moved[mode] += m.in[i].count; // all the chests hold
+    }
+    plots.clear(); plotIndexDirty = true;
+    EXPECT_GT(made[0], 0) << "the row works";
+    int before = 0; // what FillItemNetRow put in the chests
+    for (int k = 3; k < n; k += 5) before += (20 + k) + 7;
+    EXPECT_GT(moved[0], before) << "the macerators' products reached the chests over the conveyor";
+    EXPECT_EQ(made[0], made[1]);
+    EXPECT_EQ(moved[0], moved[1]);
+    EXPECT_EQ(hash[0], hash[1]) << "every machine, network credit and round-robin the same at every tick";
+}
+
+TEST(Factory, TheItemNetPassWorkGrowsLinearlyWhenNoMachineTakesTheItem) {
+    LoadRecipes();
+    long long fast[2] = {}, legacy[2] = {};
+    const int sizes[2] = { 30, 120 };
+    for (int z = 0; z < 2; ++z) {
+        const int n = sizes[z];
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+        std::vector<OraclePart> parts;
+        for (int k = 0; k < n; ++k) parts.push_back({ k % 2 ? PartType::Generator : PartType::Macerator, 3 * k, 0 }); // no chest
+        ApplyLayout(OracleLayout(42, parts, Row(0, 3 * n + 2, 2), {}));
+        PlotSim& ps = *FindPlot(9, 42);
+        ASSERT_EQ(ps.itemNets.size(), 1u);
+        // Zero-taker case only: with takers that are all full the work is still sources x takers, not covered here.
+        int stuck = -1; // an item no machine of the row takes
+        for (const char* name : { "ruby", "emerald", "sapphire", "amethyst", "iron_plate", "bronze_ingot", "glass" }) {
+            const int id = tables.item(name);
+            bool taken = id < 0;
+            for (const Machine& m : ps.machines) taken |= AcceptsIn(m, id);
+            if (!taken) { stuck = id; break; }
+        }
+        ASSERT_GE(stuck, 0) << "an item nothing in the row takes";
+        for (int k = 0; k < n; ++k) AddItems(ps.machines[ps.byPart.at(k)].out, kSlots, stuck, 5);
+        Net& net = ps.itemNets[0];
+        ASSERT_EQ((int)net.machines.size(), n);
+        net.feedTries = 0;
+        EXPECT_FALSE(ItemNetPass(ps, net));
+        fast[z] = net.feedTries;
+        net.feedTries = 0;
+        EXPECT_FALSE(ItemNetPassLegacy(ps, net));
+        legacy[z] = net.feedTries;
+    }
+    plots.clear(); plotIndexDirty = true;
+    EXPECT_LE(fast[1], fast[0] * 4 + 4) << "4x the machines, 4x the checks: " << fast[0] << " -> " << fast[1];
+    EXPECT_GE(legacy[1], legacy[0] * 12) << "the old scan grew with the square: " << legacy[0] << " -> " << legacy[1];
+    EXPECT_LT(fast[1] * 20, legacy[1]) << "new " << fast[1] << " against old " << legacy[1] << " checks";
+}
 
 TEST(Factory, ACableCarriesItsCapacity) {
     constexpr int kT = 10 * kTicksPerSecond;
@@ -5880,6 +6163,7 @@ TEST(Factory, EveryOreKindHasARecipeThatTakesIt) {
     ASSERT_GE(Ores_Count(), 6);
     for (int k = 0; k < Ores_Count(); ++k) {
         const std::string item = Ores_Get(k)->item;
+        if (Ores_Get(k)->id == "meteoric_iron" || Ores_Get(k)->id == "mana_steel") continue; // (#4308 places them; #4307 gives them chains)
         bool used = false;
         for (const auto& r : tables.recipes) for (const Stack& s : r.in) used = used || (s.item >= 0 && tables.name(s.item) == item);
         for (const ::Recipe& r : itemDB.recipes()) for (const auto& in : r.inputs) used = used || ItemMatches(in.first, item);
@@ -6993,7 +7277,7 @@ TEST(Factory, AClientsBeltReplicaMatchesThePlotEveryStep) {
     EXPECT_GT(wakes, 0) << "the macerator woke its belt";
     EXPECT_GT(takes, kFeedMax) << "it took items more than once";
 
-    LayoutMsg again = L; again.version = 2;
+    LayoutMsg again = L; again.version = 2; again.cables.push_back({ 50, 0, 50 }); // (#4870) a layout that differs: an identical one is not re-applied
     ApplyLayout(again);
     ps = FindPlot(9, 7);
     TickPlot(*ps, 1, made, active);

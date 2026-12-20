@@ -312,10 +312,15 @@ void Solver::cellSleepStart(int n) {
                 }
         return true;
     };
-    for (int c : occ_)
-        if ((cellF_[c] & kCalm) && around(c, kCalm)) cellF_[c] |= kSleep;
-    for (int c : occ_)
-        if ((cellF_[c] & kSleep) && around(c, kSleep)) cellF_[c] |= kDeep;
+    // The two scans (26 neighbours per occupied cell, boundaryCalm's SDF calls) run per part over occ_: each cell's verdict
+    // reads the flags of the previous stage only and goes to occTmp_ (its own slot), then is applied, so no part reads a
+    // byte another part writes and the flags do not depend on the partition.
+    const int no = (int)occ_.size();
+    occTmp_.resize(no);
+    forParts(no, [&](int k) { const int c = occ_[k]; occTmp_[k] = (cellF_[c] & kCalm) && around(c, kCalm) ? kSleep : 0; });
+    forParts(no, [&](int k) { cellF_[occ_[k]] |= occTmp_[k]; });
+    forParts(no, [&](int k) { const int c = occ_[k]; occTmp_[k] = (cellF_[c] & kSleep) && around(c, kSleep) ? kDeep : 0; });
+    forParts(no, [&](int k) { cellF_[occ_[k]] |= occTmp_[k]; });
     forParts(n, [&](int i) {
         const uint8_t f = cellF_[pc_[i]];
         asleep_[i] = (f & kDeep) ? 2 : (f & kSleep) ? 1 : 0;
@@ -328,7 +333,10 @@ void Solver::cellSleepEnd(int n) {
     const float sv2 = cfg_.sleepV * cfg_.sleepV, wv2 = cfg_.wakeV * cfg_.wakeV;
     for (int i = 0; i < n; ++i)
         if (dot(v_[i], v_[i]) > wv2) cellF_[pc_[i]] |= kHot;
-    for (int cell : occ_) {
+    const int no = (int)occ_.size();
+    occTmp_.resize(no);
+    forParts(no, [&](int k) { // per occupied cell, reads kHot only; kNearHot goes through occTmp_ (see cellSleepStart)
+        const int cell = occ_[k];
         const int a = cell % cx_, b = (cell / cx_) % cy_, c = cell / (cx_ * cy_);
         bool hot = false;
         for (int dz = -1; dz <= 1 && !hot; ++dz)
@@ -338,8 +346,9 @@ void Solver::cellSleepEnd(int n) {
                     if (x < 0 || y < 0 || z < 0 || x >= cx_ || y >= cy_ || z >= cz_) continue;
                     hot = (cellF_[(z * cy_ + y) * cx_ + x] & kHot) != 0;
                 }
-        if (hot) cellF_[cell] |= kNearHot;
-    }
+        occTmp_[k] = hot ? kNearHot : 0;
+    });
+    forParts(no, [&](int k) { cellF_[occ_[k]] |= occTmp_[k]; });
     forParts(n, [&](int i) { // Jacobi: each particle's own count from its own state and the flags
         if (cellF_[pc_[i]] & kNearHot) sleep_[i] = 0;
         else if (!asleep_[i]) sleep_[i] = dot(v_[i], v_[i]) < sv2 ? (uint16_t)std::min(sleep_[i] + 1, 65535) : (uint16_t)0;
@@ -934,7 +943,7 @@ size_t Solver::workingSetBytes() const {
     size_t b = grid_.bytes() + gridSkin_.bytes();
     auto v = [&](const auto& a) { b += a.capacity() * sizeof(a[0]); };
     v(x_); v(v_); v(x0_); v(xn_); v(gs_); v(vn_); v(y_); v(xs_); v(rho_); v(c_); v(cp_); v(nbr_); v(corr_);
-    v(sleep_); v(sleepN_); v(calm_); v(calmN_); v(deep_); v(asleep_); v(settled_); v(candOff_); v(candCnt_); v(nbgOff_);
+    v(sleep_); v(sleepN_); v(calm_); v(calmN_); v(deep_); v(occTmp_); v(asleep_); v(settled_); v(candOff_); v(candCnt_); v(nbgOff_);
     v(nbgCnt_); v(perm_); v(keys_); v(tmpV_); v(tmpF_); v(cS_); v(cpS_); v(rhoS_); v(calmW_); v(calmE_); v(vS_); v(xBuild_);
     for (const auto& c : cand_) v(c);
     for (const auto& c : nbg_) v(c);

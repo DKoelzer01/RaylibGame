@@ -23,7 +23,6 @@ SCENARIO("water/sun-glint") {
     s.world = ScenarioWorld::Planet;
     s.timeout = 240.0;
     s.expectNoClip = true;
-    s.env = { { "FLUID_CPU", "1" } };
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("idle world"); return c.T >= 2.0 && WorldIdle(); });
     s.step("find the nearest shore", 1.0, [](ScenarioCtx& c) {

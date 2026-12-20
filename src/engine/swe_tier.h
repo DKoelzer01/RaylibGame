@@ -224,6 +224,7 @@ public:
     int64_t massErrorUm() const;
     int64_t seamErrorUm() const;
     uint64_t stateHash() const;                              // 2D, 3D, the mask and the boxes (one box: as pass l)
+    uint64_t stateHashFull() const;                          // (#4908) the same from the full walks (tests: the memos)
     ColumnProbe probe(int i, int j) const;
     int64_t bedUm(int i, int j) const { return bed2[(size_t)j * g.nx() + i]; }
     // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
@@ -238,6 +239,7 @@ private:
                   bool operator==(const Rect& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; } };
     struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; }; // grownAt: last active tick
     void rebuild(const std::vector<Rect>& n);
+    uint64_t hashOf(bool full) const;
     // the largest step the columns of box b leaving the region `tr` (in tiles, inclusive) would stand at against their
     // neighbours after demote (TierConfig::shrinkStepUm), from this tick's probes P; 0 when none leaves
     int64_t shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const std::vector<ColumnProbe>& P) const;
