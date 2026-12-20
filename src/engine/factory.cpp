@@ -502,7 +502,7 @@ struct PlotSim {
     PlotStats stats;                        // (#1199)
     RotationPlot rot;                       // (#1269) its shaft networks (per plot: ticks on any worker)
     // (#1207) what this plot last put in the near-plot views (working machines, chests and a hash of their contents)
-    struct Published { bool near = false; std::vector<int> working, chests, stalled, unpowered; uint64_t chestHash = 0; std::vector<std::pair<int, int>> anvils; } pub; // anvils (#1613): (part, workpiece item)
+    struct Published { bool near = false; std::vector<int> working, chests, stalled, unpowered, rated; uint64_t chestHash = 0; std::vector<std::pair<int, int>> anvils; } pub; // anvils (#1613): (part, workpiece item)
     // (#1261) the summary sim's state (doc 2.1): Near ticks every tick; Measuring takes today's 20-tick step for 60 s and
     // counts each machine's crafts; Summary is advanced by rates (S2) until the plot comes near again.
     enum class Mode : uint8_t { Near, Measuring, Summary } mode = Mode::Near;
@@ -2975,6 +2975,122 @@ void PublishBelts(bool reset, long long tick) {
     }
 }
 
+// (#4874) The machine views, built in two steps so the sim's view mutex is held for the short one only: ScanMachineViews reads
+// the plots (sim thread data: nothing else writes them) into local vectors and maps with no lock held; ApplyMachineViews, under
+// viewMutex, moves them into the published maps, touching only what changed. The lists published are what the single locked pass
+// built before (the multiplayer host sends them: hostserver.cpp), in the same order.
+struct PlotViewScan {
+    bool near = false;
+    std::vector<int> working, chests, stalled, unpowered;
+    std::vector<int> rated;      // the working machines on a short share of their EU, parallel to ratePercent
+    std::vector<int> ratePercent;
+    std::vector<std::pair<int, int>> anvils;
+    uint64_t chestHash = 0;
+};
+struct MachineViewScan {
+    std::vector<PlotViewScan> plots; // parallel to `plots`
+    std::map<std::tuple<uint64_t, uint32_t, int>, int> tank, pump;
+};
+void ScanMachineViews(MachineViewScan& out) {
+    out.plots.resize(plots.size());
+    out.tank.clear(); out.pump.clear();
+    for (size_t pi = 0; pi < plots.size(); ++pi) {
+        const PlotSim& ps = plots[pi];
+        PlotViewScan& sc = out.plots[pi];
+        sc = PlotViewScan{};
+        // Boilers' tank room and pumps' water (every plot; few machines): one pass.
+        for (const Machine& m : ps.machines) {
+            if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) out.tank[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water; // (#2260) and fluid input hatches
+            else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; out.pump[std::make_tuple(ps.body, ps.plot, m.part)] = w; } // (#1734) the rotary pump too
+        }
+        if (!ps.nearPlayer) continue;
+        sc.near = true;
+        uint64_t h = 1469598103934665603ull; // FNV-1a over the chests' parts and slots
+        auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+        for (const Machine& m : ps.machines) {
+            if (m.status == MachineStatus::Working) sc.working.push_back(m.part);
+            else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) { // (#1243)
+                sc.stalled.push_back(m.part);
+                if (m.status == MachineStatus::NoPower) sc.unpowered.push_back(m.part); // (#2773) the unpowered look
+            }
+            if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it (#3913)
+                const int item = AnvilPiece(m);
+                if (item >= 0) sc.anvils.push_back({ m.part, item });
+            }
+            if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu) { // (#1356) an EU machine on a short share of its recipe's EU runs slower
+                const int need = JobEu(m);
+                if (need > 0) {
+                    const int rate = std::min(100, (int)((long long)m.received * 100 / need));
+                    if (rate < 100) { sc.rated.push_back(m.part); sc.ratePercent.push_back(rate); }
+                }
+            }
+            if (m.type != PartType::Chest) continue;
+            sc.chests.push_back(m.part);
+            mix((uint64_t)m.part);
+            for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0) mix(((uint64_t)(uint32_t)m.in[i].item << 32) ^ (uint64_t)(uint32_t)(m.in[i].count * 64 + i));
+        }
+        sc.chestHash = h;
+    }
+}
+// viewMutex held. `rebuild`: a reset or a moved plot, every near view is built from scratch.
+void ApplyMachineViews(MachineViewScan& scan, bool rebuild) {
+    pumpView.swap(scan.pump);
+    tankView.swap(scan.tank);
+    if (rebuild) {
+        workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear();
+        for (PlotSim& ps : plots) ps.pub = PlotSim::Published{};
+    }
+    for (size_t pi = 0; pi < plots.size(); ++pi) {
+        PlotSim& ps = plots[pi];
+        PlotViewScan& sc = scan.plots[pi];
+        PlotSim::Published& pub = ps.pub;
+        auto unpublishRates = [&] { for (int part : pub.rated) workRateByPart.erase(WorkingKey(ps.body, ps.plot, part)); pub.rated.clear(); };
+        auto unpublishWorking = [&] { for (int part : pub.working) workingView.erase(WorkingKey(ps.body, ps.plot, part)); unpublishRates(); workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
+                                      stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear();
+                                      unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
+        auto unpublishChests = [&] { for (int part : pub.chests) chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
+        auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
+        if (!sc.near) {
+            if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
+            continue;
+        }
+        if (!pub.near || sc.working != pub.working) {
+            unpublishWorking();
+            for (int part : sc.working) workingView.insert(WorkingKey(ps.body, ps.plot, part));
+            if (!sc.working.empty()) workingByPlot[{ ps.body, ps.plot }] = sc.working;
+            pub.working = std::move(sc.working);
+        }
+        if (!pub.near || sc.stalled != pub.stalled) { // (#1243) machine sounds' stall cues
+            if (sc.stalled.empty()) stalledByPlot.erase({ ps.body, ps.plot }); else stalledByPlot[{ ps.body, ps.plot }] = sc.stalled;
+            pub.stalled = std::move(sc.stalled);
+        }
+        if (!pub.near || sc.unpowered != pub.unpowered) {
+            if (sc.unpowered.empty()) unpoweredByPlot.erase({ ps.body, ps.plot }); else unpoweredByPlot[{ ps.body, ps.plot }] = sc.unpowered;
+            pub.unpowered = std::move(sc.unpowered);
+        }
+        // (#1356, #4874) only the rated machines touch workRateByPart: the entries the plot published last time go, this tick's are set
+        unpublishRates();
+        for (size_t i = 0; i < sc.rated.size(); ++i) workRateByPart[WorkingKey(ps.body, ps.plot, sc.rated[i])] = sc.ratePercent[i];
+        pub.rated = std::move(sc.rated);
+        if (!pub.near || sc.chestHash != pub.chestHash || sc.chests != pub.chests) {
+            unpublishChests();
+            for (const Machine& m : ps.machines) {
+                if (m.type != PartType::Chest) continue;
+                auto& v = chestView[std::make_tuple(ps.body, ps.plot, m.part)];
+                for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0 && Plain(m.in[i])) v.push_back({ m.in[i].item, m.in[i].count }); // (#1446) crafting from chests never takes an item with data
+            }
+            pub.chests = std::move(sc.chests);
+            pub.chestHash = sc.chestHash;
+        }
+        if (!pub.near || sc.anvils != pub.anvils) {
+            unpublishAnvils();
+            for (const auto& a : sc.anvils) anvilView[std::make_tuple(ps.body, ps.plot, a.first)] = a.second;
+            pub.anvils = std::move(sc.anvils);
+        }
+        pub.near = true;
+    }
+}
+
 void SimLoop() {
     Log_SetThreadName("factory");
     using clk = std::chrono::steady_clock;
@@ -3147,6 +3263,9 @@ void SimLoop() {
             const double ms = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
             emaMs = emaMs == 0.0 ? ms : emaMs * 0.95 + ms * 0.05;
             maxMs = std::max(maxMs, ms);
+            static MachineViewScan viewScan; // (#4874) built before the lock is taken
+            const bool viewRebuild = reset || viewsRebuild;
+            ScanMachineViews(viewScan);
             {
                 std::lock_guard<std::mutex> v(viewMutex);
                 stats.machines = machines; stats.activeMachines = active; stats.itemNetworks = inets; stats.powerNetworks = pnets;
@@ -3162,97 +3281,17 @@ void SimLoop() {
                     for (const auto& [item, count] : ps.completed) if (madeResults.size() < 65536) madeResults.push_back({ ps.body, ps.plot, item, count });
                     ps.completed.clear();
                 }
-                pumpView.clear();
                 for (const auto& [k, n] : drained) if (auto pit = pumpPending.find(k); pit != pumpPending.end() && (pit->second -= n) <= 0) pumpPending.erase(pit);
                 if (reset) pumpPending.clear();
-                tankView.clear();
                 for (const auto& [k, n] : filled) if (auto tit = tankPending.find(k); tit != tankPending.end() && (tit->second -= n) <= 0) tankPending.erase(tit);
                 if (reset) tankPending.clear();
-                // Boilers' tank room and pumps' water (every plot; few machines): one pass.
-                for (const PlotSim& ps : plots)
-                    for (const Machine& m : ps.machines) {
-                        if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) tankView[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water; // (#2260) and fluid input hatches
-                        else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; pumpView[std::make_tuple(ps.body, ps.plot, m.part)] = w; } // (#1734) the rotary pump too
-                    }
                 PublishRotation(reset || viewsRebuild); // (#1269)
                 PublishBelts(reset || viewsRebuild, t + 1); // (#2053)
                 // (#1207) Machines working and chest contents on the plots near the player (models, smoke, chest screens): each
                 // plot republishes only what changed since it last did (they were rebuilt for every machine every tick: ~60%
                 // of a 5000-machine tick). A plot leaving "near" takes its entries away; a reset or a moved plot rebuilds all.
-                if (reset || viewsRebuild) {
-                    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear();
-                    for (PlotSim& ps : plots) ps.pub = PlotSim::Published{};
-                    viewsRebuild = false;
-                }
-                static std::vector<int> working, chests, stalled, unpowered;
-                static std::vector<std::pair<int, int>> anvils;
-                for (PlotSim& ps : plots) {
-                    PlotSim::Published& pub = ps.pub;
-                    auto unpublishWorking = [&] { for (int part : pub.working) { workingView.erase(WorkingKey(ps.body, ps.plot, part)); workRateByPart.erase(WorkingKey(ps.body, ps.plot, part)); } workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
-                                                  stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear();
-                                                  unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
-                    auto unpublishChests = [&] { for (int part : pub.chests) chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
-                    auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
-                    if (!ps.nearPlayer) {
-                        if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
-                        continue;
-                    }
-                    working.clear(); chests.clear(); stalled.clear(); unpowered.clear(); anvils.clear();
-                    uint64_t h = 1469598103934665603ull; // FNV-1a over the chests' parts and slots
-                    auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
-                    for (const Machine& m : ps.machines) {
-                        if (m.status == MachineStatus::Working) working.push_back(m.part);
-                        else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) { // (#1243)
-                            stalled.push_back(m.part);
-                            if (m.status == MachineStatus::NoPower) unpowered.push_back(m.part); // (#2773) the unpowered look
-                        }
-                        if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it (#3913)
-                            const int item = AnvilPiece(m);
-                            if (item >= 0) anvils.push_back({ m.part, item });
-                        }
-                        int rate = 100; // (#1356) an EU machine on a short share of its recipe's EU runs slower
-                        if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu) {
-                            const int need = JobEu(m);
-                            if (need > 0) rate = std::min(100, (int)((long long)m.received * 100 / need));
-                        }
-                        const uint64_t rk = WorkingKey(ps.body, ps.plot, m.part);
-                        if (rate < 100) workRateByPart[rk] = rate; else workRateByPart.erase(rk);
-                        if (m.type != PartType::Chest) continue;
-                        chests.push_back(m.part);
-                        mix((uint64_t)m.part);
-                        for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0) mix(((uint64_t)(uint32_t)m.in[i].item << 32) ^ (uint64_t)(uint32_t)(m.in[i].count * 64 + i));
-                    }
-                    if (!pub.near || working != pub.working) {
-                        unpublishWorking();
-                        for (int part : working) workingView.insert(WorkingKey(ps.body, ps.plot, part));
-                        if (!working.empty()) workingByPlot[{ ps.body, ps.plot }] = working;
-                        pub.working = working;
-                    }
-                    if (!pub.near || stalled != pub.stalled) { // (#1243) machine sounds' stall cues
-                        if (stalled.empty()) stalledByPlot.erase({ ps.body, ps.plot }); else stalledByPlot[{ ps.body, ps.plot }] = stalled;
-                        pub.stalled = stalled;
-                    }
-                    if (!pub.near || unpowered != pub.unpowered) {
-                        if (unpowered.empty()) unpoweredByPlot.erase({ ps.body, ps.plot }); else unpoweredByPlot[{ ps.body, ps.plot }] = unpowered;
-                        pub.unpowered = unpowered;
-                    }
-                    if (!pub.near || h != pub.chestHash || chests != pub.chests) {
-                        unpublishChests();
-                        for (const Machine& m : ps.machines) {
-                            if (m.type != PartType::Chest) continue;
-                            auto& v = chestView[std::make_tuple(ps.body, ps.plot, m.part)];
-                            for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0 && Plain(m.in[i])) v.push_back({ m.in[i].item, m.in[i].count }); // (#1446) crafting from chests never takes an item with data
-                        }
-                        pub.chests = chests;
-                        pub.chestHash = h;
-                    }
-                    if (!pub.near || anvils != pub.anvils) {
-                        unpublishAnvils();
-                        for (const auto& a : anvils) anvilView[std::make_tuple(ps.body, ps.plot, a.first)] = a.second;
-                        pub.anvils = anvils;
-                    }
-                    pub.near = true;
-                }
+                ApplyMachineViews(viewScan, viewRebuild);
+                viewsRebuild = false;
             }
             // (#1207) The whole tick (commands, plots, views) into the last minute's ring; its percentiles once a second.
             const auto t3 = clk::now();
@@ -4381,6 +4420,174 @@ TEST(Factory, PlotsTickedOnFourWorkersMatchOneWorker) {
     EXPECT_EQ(two.hash, one.hash) << "every machine and network the same whatever the worker count";
     EXPECT_GT(one.gravelMilled, 0) << "(#1269) the cranked millstones ground stone, slowed";
     EXPECT_EQ(four.gravelMilled, one.gravelMilled) << "rotation is per plot: the same on any worker";
+}
+
+namespace {
+// (#4874) The per-tick view publication before it was split into a scan (no lock) and an apply (under the lock): the old
+// single locked pass over every near plot's machines, kept here as the oracle for the published maps.
+struct OldViews {
+    std::unordered_set<uint64_t> workingView;
+    std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> workingByPlot, stalledByPlot, unpoweredByPlot;
+    std::map<std::tuple<uint64_t, uint32_t, int>, std::vector<std::pair<int, int>>> chestView;
+    std::map<std::tuple<uint64_t, uint32_t, int>, int> anvilView, tankView, pumpView;
+    std::vector<PlotSim::Published> pubs;
+};
+void OldPublish(OldViews& o, bool rebuild) {
+    o.pubs.resize(plots.size());
+    o.tankView.clear(); o.pumpView.clear();
+    for (const PlotSim& ps : plots)
+        for (const Machine& m : ps.machines) {
+            if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) o.tankView[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water;
+            else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; o.pumpView[std::make_tuple(ps.body, ps.plot, m.part)] = w; }
+        }
+    if (rebuild) {
+        o.workingView.clear(); o.workingByPlot.clear(); o.chestView.clear(); o.stalledByPlot.clear(); o.unpoweredByPlot.clear(); o.anvilView.clear();
+        for (auto& p : o.pubs) p = PlotSim::Published{};
+    }
+    for (size_t pi = 0; pi < plots.size(); ++pi) {
+        PlotSim& ps = plots[pi];
+        PlotSim::Published& pub = o.pubs[pi];
+        auto unpublishWorking = [&] { for (int part : pub.working) o.workingView.erase(WorkingKey(ps.body, ps.plot, part)); o.workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
+                                      o.stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear(); o.unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
+        auto unpublishChests = [&] { for (int part : pub.chests) o.chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
+        auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) o.anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
+        if (!ps.nearPlayer) {
+            if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
+            continue;
+        }
+        std::vector<int> working, chests, stalled, unpowered;
+        std::vector<std::pair<int, int>> anvils;
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+        for (const Machine& m : ps.machines) {
+            if (m.status == MachineStatus::Working) working.push_back(m.part);
+            else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) { stalled.push_back(m.part); if (m.status == MachineStatus::NoPower) unpowered.push_back(m.part); }
+            if (m.type == PartType::Anvil) { const int item = AnvilPiece(m); if (item >= 0) anvils.push_back({ m.part, item }); }
+            if (m.type != PartType::Chest) continue;
+            chests.push_back(m.part);
+            mix((uint64_t)m.part);
+            for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0) mix(((uint64_t)(uint32_t)m.in[i].item << 32) ^ (uint64_t)(uint32_t)(m.in[i].count * 64 + i));
+        }
+        if (!pub.near || working != pub.working) {
+            unpublishWorking();
+            for (int part : working) o.workingView.insert(WorkingKey(ps.body, ps.plot, part));
+            if (!working.empty()) o.workingByPlot[{ ps.body, ps.plot }] = working;
+            pub.working = working;
+        }
+        if (!pub.near || stalled != pub.stalled) { if (stalled.empty()) o.stalledByPlot.erase({ ps.body, ps.plot }); else o.stalledByPlot[{ ps.body, ps.plot }] = stalled; pub.stalled = stalled; }
+        if (!pub.near || unpowered != pub.unpowered) { if (unpowered.empty()) o.unpoweredByPlot.erase({ ps.body, ps.plot }); else o.unpoweredByPlot[{ ps.body, ps.plot }] = unpowered; pub.unpowered = unpowered; }
+        if (!pub.near || h != pub.chestHash || chests != pub.chests) {
+            unpublishChests();
+            for (const Machine& m : ps.machines) {
+                if (m.type != PartType::Chest) continue;
+                auto& v = o.chestView[std::make_tuple(ps.body, ps.plot, m.part)];
+                for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0 && Plain(m.in[i])) v.push_back({ m.in[i].item, m.in[i].count });
+            }
+            pub.chests = chests; pub.chestHash = h;
+        }
+        if (!pub.near || anvils != pub.anvils) { unpublishAnvils(); for (const auto& a : anvils) o.anvilView[std::make_tuple(ps.body, ps.plot, a.first)] = a.second; pub.anvils = anvils; }
+        pub.near = true;
+    }
+}
+// What workRateByPart holds on the near plots: the percent of every working EU machine on a short share, found afresh.
+std::map<uint64_t, int> RatesNow() {
+    std::map<uint64_t, int> r;
+    for (const PlotSim& ps : plots) {
+        if (!ps.nearPlayer) continue;
+        for (const Machine& m : ps.machines) {
+            if (m.status != MachineStatus::Working || PowerOf(m) != Power::Eu) continue;
+            const int need = JobEu(m);
+            if (need <= 0) continue;
+            const int rate = std::min(100, (int)((long long)m.received * 100 / need));
+            if (rate < 100) r[WorkingKey(ps.body, ps.plot, m.part)] = rate;
+        }
+    }
+    return r;
+}
+} // namespace
+
+// (#4874) The scan (no lock) plus the apply (under the lock) publish exactly what the old single locked pass did, tick for
+// tick: working, stalled, unpowered, chests, anvils, tanks, pumps and the slowed machines' rates, through a plot leaving
+// "near", coming back, and a full rebuild; and the scan itself leaves every published map alone.
+TEST(Factory, SplitViewPublicationMatchesTheOldSingleLockedPass) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear(); tankView.clear(); pumpView.clear();
+    constexpr int kPlots = 3;
+    std::vector<std::vector<std::array<int, 4>>> parts(kPlots);
+    std::vector<std::array<int, 3>> extra(kPlots); // an anvil, a boiler and a pump on each plot, off the chains
+    for (int p = 0; p < kPlots; ++p) {
+        LayoutMsg L = TestChains(1 + p, 10, parts[p]);
+        int part = 1000;
+        auto machine = [&](PartType t, int x) {
+            std::vector<Int3> cells;
+            for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ x + dx, dy, 30 + dz });
+            L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+            return part++;
+        };
+        extra[p] = { machine(PartType::Anvil, 0), machine(PartType::Boiler, 3), machine(PartType::WaterPump, 6) };
+        ApplyLayout(L);
+    }
+    std::vector<PlotSim*> all;
+    for (int p = 0; p < kPlots; ++p) all.push_back(FindPlot(7, 1 + p));
+    for (int p = 0; p < kPlots; ++p) { // a workpiece on the anvil, a few litres in the boiler, water in the pump's output
+        int buckets = 0;
+        InsertInto(all[p]->machines[all[p]->byPart.at(extra[p][0])], tables.item("stone"), 1, false, buckets);
+        all[p]->machines[all[p]->byPart.at(extra[p][1])].water = 5 + p;
+        all[p]->machines[all[p]->byPart.at(extra[p][2])].out[0].item = tables.item("water");
+        all[p]->machines[all[p]->byPart.at(extra[p][2])].out[0].count = 3 + p;
+    }
+    for (int p = 0; p < kPlots; ++p)
+        for (size_t g = 0; g < parts[p].size(); ++g) {
+            int buckets = 0;
+            if (g % 7 != 6) InsertInto(all[p]->machines[all[p]->byPart.at(parts[p][g][0])], tables.item("coal"), 16, false, buckets);
+            if (g % 3 == 2) continue;
+            InsertInto(all[p]->machines[all[p]->byPart.at(parts[p][g][1])], tables.item("stone"), 24, false, buckets);
+            InsertInto(all[p]->machines[all[p]->byPart.at(parts[p][g][2])], tables.item("stone"), 24, false, buckets);
+        }
+    all[2]->nearPlayer = false;
+    OldViews old;
+    MachineViewScan scan;
+    std::vector<PlotJob> jobs;
+    long long made = 0; int active = 0;
+    int sawWorking = 0, sawStalled = 0, sawUnpowered = 0, sawChest = 0, sawRated = 0, sawRateChange = 0, sawAnvil = 0, sawTank = 0, sawPump = 0;
+    size_t lastRates = 0;
+    for (int t = 0; t < 400; ++t) {
+        jobs.clear();
+        for (PlotSim* ps : all) jobs.push_back({ ps, 1 });
+        TickPlots(jobs, 1, made, active);
+        if (t == 120) all[2]->nearPlayer = true;      // comes near: published from scratch
+        if (t == 200) all[0]->nearPlayer = false;     // leaves: everything it published goes
+        if (t == 260) all[0]->nearPlayer = true;
+        if (t >= 30 && t % 3 == 0) // a short EU share on a working machine on the near plots, for some ticks
+            for (PlotSim* ps : all) for (Machine& m : ps->machines) if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu && JobEu(m) > 0) m.received = JobEu(m) * (t % 2 ? 40 : 75) / 100;
+        const bool rebuild = t == 300;
+        const auto beforeWorking = workingView; const auto beforeRates = workRateByPart; const auto beforeChests = chestView;
+        ScanMachineViews(scan);
+        EXPECT_EQ(workingView, beforeWorking) << "the scan publishes nothing";
+        EXPECT_EQ(workRateByPart, beforeRates);
+        EXPECT_EQ(chestView, beforeChests);
+        ApplyMachineViews(scan, rebuild);
+        OldPublish(old, rebuild);
+        EXPECT_EQ(workingView, old.workingView) << "tick " << t;
+        EXPECT_EQ(workingByPlot, old.workingByPlot) << "tick " << t;
+        EXPECT_EQ(stalledByPlot, old.stalledByPlot) << "tick " << t;
+        EXPECT_EQ(unpoweredByPlot, old.unpoweredByPlot) << "tick " << t;
+        EXPECT_EQ(chestView, old.chestView) << "tick " << t;
+        EXPECT_EQ(anvilView, old.anvilView) << "tick " << t;
+        EXPECT_EQ(tankView, old.tankView) << "tick " << t;
+        EXPECT_EQ(pumpView, old.pumpView) << "tick " << t;
+        EXPECT_EQ(workRateByPart, RatesNow()) << "tick " << t;
+        sawWorking += !workingView.empty(); sawStalled += !stalledByPlot.empty(); sawUnpowered += !unpoweredByPlot.empty(); sawChest += !chestView.empty();
+        sawAnvil += !anvilView.empty(); sawTank += !tankView.empty(); sawPump += !pumpView.empty();
+        sawRated += !workRateByPart.empty(); sawRateChange += workRateByPart.size() != lastRates; lastRates = workRateByPart.size();
+    }
+    EXPECT_GT(sawWorking, 100); EXPECT_GT(sawStalled, 100); EXPECT_GT(sawUnpowered, 0); EXPECT_GT(sawChest, 100);
+    EXPECT_GT(sawAnvil, 100) << "anvil workpieces were published"; EXPECT_GT(sawTank, 100) << "boiler tanks were published"; EXPECT_GT(sawPump, 100) << "pumps were published";
+    EXPECT_GT(sawRated, 10) << "slowed machines were published"; EXPECT_GT(sawRateChange, 3) << "and withdrawn again";
+    workerPool.stopAll();
+    plots.clear(); plotIndexDirty = true;
+    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear(); tankView.clear(); pumpView.clear();
 }
 
 TEST(Factory, SleepingMachinesAndNetworksChangeNothingButTheTime) {
