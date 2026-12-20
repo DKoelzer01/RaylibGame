@@ -17,18 +17,18 @@ static std::vector<std::string> gLines; // display lines: what was said, what th
 static size_t gLastLineCount = 0;       // history line count at the last Draw
 static std::string gStatus;             // the last deal or refusal, drawn under the lines
 static bool gOpen = false;
-static bool gLoaded = false;
+static bool gStockLoaded = false;
 static bool gFocus = false;             // chunk 2: the panel has the keyboard
 
 void TraderPanel_Open(const std::string& traderName) {
     if (gOpen) return;
-    if (!gLoaded) {
-        // Once per process: a failed load or another trader's name leaves the panel shut and gLoaded false, so the next Open retries with its own name.
+    if (!gStockLoaded) {
+        // The stock file is loaded once per process and cached in gRecord; the name check below runs on every Open.
         std::string err;
-        const bool ok = Trader_LoadStock("resources/data/trader_stock.txt", &gRecord, &err);
-        if (!ok || gRecord.name != traderName) return;
-        gLoaded = true;
+        if (!Trader_LoadStock("resources/data/trader_stock.txt", &gRecord, &err)) return;
+        gStockLoaded = true;
     }
+    if (gRecord.name != traderName) return; // unknown trader name: the panel stays shut, in any test order
     gOpen = gFocus = true;
     gInput[0] = '\0';
     gLines.clear();
@@ -170,6 +170,17 @@ TEST(TraderPanel, FailedOpenLeavesPanelShut) {
     TraderPanel_Close();
     TraderPanel_Open("Otto");
     EXPECT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_Close();
+}
+
+TEST(TraderPanel, NameCheckRunsAfterFirstLoad) {
+    // (#3212) The name check must not be skipped once the stock file is cached.
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");                  // first load: caches the stock
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_Close();
+    TraderPanel_Open("NoSuchTrader");          // stock cached, name still checked
+    EXPECT_FALSE(TraderPanel_IsOpen());
     TraderPanel_Close();
 }
 
