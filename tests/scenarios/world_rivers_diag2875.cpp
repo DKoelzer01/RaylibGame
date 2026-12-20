@@ -124,4 +124,13 @@ SCENARIO("world/rivers-diag2875") {
         c.check("a long path", dirs.size() > 100);
         return true;
     });
+    // (#2875) Do not hand the seed-2554 bake to the shared bench cache: Scenario_Shutdown gives back
+    // <WorldSavePath()>+".erosion" when the run baked (src/space/scenario.cpp:756-771, no seed check).
+    // Delete the scratch copy so there is nothing to give back. Never touch the shared cache itself.
+    s.step("drop the scratch bake", 60.0, [](ScenarioCtx& c) {
+        const std::string bake = std::string(WorldSavePath()) + ".erosion";
+        if (std::remove(bake.c_str()) == 0) printf("diag2875: removed the scratch erosion bake %s\n", bake.c_str());
+        else printf("diag2875: no scratch erosion bake at %s\n", bake.c_str());
+        return true;
+    });
 }
