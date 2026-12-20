@@ -15309,6 +15309,7 @@ int main(int argc, char** argv)
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
+    WorldJobs_Shutdown(); // (#4978) the workers joined while the statics they read (the cave cache) are alive
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();
     if (serverMode) ServerExit(0); // Linux: ends here (an open stdin would hang exit(), #792); Windows: returns

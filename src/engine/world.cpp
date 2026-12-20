@@ -163,6 +163,10 @@ namespace {
 }
 
 JobSystem& WorldJobs() { return Jobs(); }
+// (#4978) A worker still running a tree-tile job read the function-local static CaveCache (voxel.cpp Caves()) while exit()
+// destroyed it. The pool is constant-initialised, so it was destroyed after that static. Called at the end of main, with the
+// statics alive: queued jobs are dropped, running ones finish, the workers are joined.
+void WorldJobs_Shutdown() { jobs.reset(); }
 
 // ---------------------------------------------------------------------------------------------
 // Planetoid

@@ -256,6 +256,7 @@ std::string BackupDir();
 extern bool gSandboxWorld; // --sandbox (#662): the start planet is a flat test plane (set before world generation)
 class JobSystem;
 JobSystem& WorldJobs(); // the shared worker pool (chunk builds, foliage tiles)
+void WorldJobs_Shutdown(); // (#4978) drop the queued jobs and join the workers; main calls it before exit() runs the statics' destructors
 // Gravity (m/s^2, render space) summed over every body, and one body's share of it: inverse-square
 // outside a body, linear to zero at its centre inside, surfaceGravity at its radius.
 Vector3 GravityAt(Scene& world, Vector3 renderPoint);
