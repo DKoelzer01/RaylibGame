@@ -5274,7 +5274,8 @@ TEST(FluidFilmDry, SleepingBricksWithNothingToDrySkipTheCellWalkWithIdenticalRes
                     int i = -1;
                     for (int c = B * B; c < B3 && i < 0; ++c) // a wet cell with ground (solid) right under it
                         if (b->fill[c] > 0 && !(b->flags[c] & kSolid) && (b->flags[c - B * B] & kSolid)) i = c;
-                    ASSERT_GE(i, 0);
+                    EXPECT_GE(i, 0);
+                    if (i < 0) continue;
                     b->fill[i] = (uint8_t)edits[e].second; b->changed = true;
                     cells.push_back(i);
                 }
