@@ -13,6 +13,7 @@
 #include "worldtypes.h"
 #include "factory.h"
 #include "fluid.h"
+#include "fluid_render.h"
 #include "saveversion.h"
 #include "savemigrate.h"
 #include "net.h"
