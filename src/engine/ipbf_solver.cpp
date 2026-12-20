@@ -5,6 +5,8 @@
 #include "jobsystem.h"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -200,10 +202,33 @@ template <class F> void Solver::forRanges(int n, F&& f) {
         f(0, 0, n);
         return;
     }
-    ParallelParts(*jobs_, parts, [&](int p) {
+    // (#4905) The split stays n * p / parts (the same parts as before), but the parts are pulled from one counter by
+    // the caller and at most threadCount() helper jobs, not one submitted job per part (4T+3 submits under the pool's
+    // mutex a pass). Each part writes its own range, so which thread runs it changes nothing.
+    ++forkJoins_;
+    struct Shared { std::atomic<int> next{ 0 }, done{ 0 }; };
+    auto sh = std::make_shared<Shared>();
+    auto run = [&f, n, parts](int p) {
         const int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
         f(p, a, e);
-    }, 0.0f, JobTag::Fluid);
+    };
+    const auto* runP = &run; // the helpers touch it only for a part they pulled, and the caller waits for every part
+    auto pull = [](Shared& s, int np, const decltype(run)* r) { for (int p; (p = s.next.fetch_add(1)) < np;) { (*r)(p); s.done.fetch_add(1); } };
+    const int helpers = std::min(parts - 1, (int)jobs_->threadCount());
+    for (int k = 0; k < helpers; ++k) jobs_->submit(0.0f, [sh, parts, pull, runP] { pull(*sh, parts, runP); }, false, JobTag::Fluid);
+    jobSubmits_ += helpers;
+    pull(*sh, parts, runP);
+    SpinWaitBackoff([sh, parts] { return sh->done.load() >= parts; });
+}
+
+void Solver::buildGrid(Grid& g, const std::vector<Vec3>& pos, float cell) {
+    struct Par : ParRanges {
+        Solver& s;
+        explicit Par(Solver& sv) : s(sv) {}
+        int parts(int n) const override { return s.partCount(n); }
+        void ranges(int n, const std::function<void(int, int, int)>& f) override { s.forRanges(n, f); }
+    } par(*this);
+    g.Build(pos, cell, jobs_ ? &par : nullptr);
 }
 
 template <class F> void Solver::forParts(int n, F&& f) {
@@ -259,6 +284,7 @@ void Solver::buildCells(int n) {
         cx_ = X; cy_ = Y; cz_ = Z;
         cellN_.assign((size_t)X * Y * Z, 0);
         cellF_.assign((size_t)X * Y * Z, 0);
+        bcCache_.assign((size_t)X * Y * Z, Relaxed<uint8_t>());
         occ_.clear();
     }
     for (int c : occ_) { cellN_[c] = 0; cellF_[c] = 0; }
@@ -280,13 +306,23 @@ bool Solver::boundaryCalm(int a, int b, int c) const {
     if (!cfg_.sleepWalls) return false;
     if (a < 0 || b < 0 || c < 0 || b >= cy_ || c >= cz_) return true;
     if (a >= cx_) return (c + 1) * kRadius <= dom_.xMaxOpenAboveZ; // the east face is open above xMaxOpenAboveZ
-    if (dom_.isSolid((int)(a * kRadius), (int)(b * kRadius), (int)(c * kRadius))) return true;
-    if (dom_.sdf) {
+    // (#4902) the rest depends on the fixed domain only: memoise it per cell (a benign race: every writer stores the same value)
+    const size_t q = ((size_t)c * cy_ + b) * cx_ + a;
+    bcLookups_.v.fetch_add(1, std::memory_order_relaxed);
+    if (q < bcCache_.size()) {
+        const uint8_t got = bcCache_[q].v.load(std::memory_order_relaxed);
+        if (got) return got == 1;
+    }
+    bcEvals_.v.fetch_add(1, std::memory_order_relaxed);
+    bool calm = false;
+    if (dom_.isSolid((int)(a * kRadius), (int)(b * kRadius), (int)(c * kRadius))) calm = true;
+    else if (dom_.sdf) {
         Vec3 nn;
         const Vec3 m{ (a + 0.5f) * kRadius, (b + 0.5f) * kRadius, (c + 0.5f) * kRadius };
-        return dom_.sdf(m, &nn) < -0.87f * kRadius;
+        calm = dom_.sdf(m, &nn) < -0.87f * kRadius;
     }
-    return false;
+    if (q < bcCache_.size()) bcCache_[q].v.store(calm ? 1 : 2, std::memory_order_relaxed);
+    return calm;
 }
 
 void Solver::cellSleepStart(int n) {
@@ -497,7 +533,7 @@ void Solver::step() {
     auto skinBuild = [&]() {
         candOff_.resize(n);
         candCnt_.resize(n);
-        gridSkin_.Build(x_, kRadius + cfg_.skin);
+        buildGrid(gridSkin_, x_, kRadius + cfg_.skin);
         forRanges(n, [&](int p, int a, int e) {
             std::vector<int>& b = cand_[p];
             b.clear();
@@ -544,7 +580,7 @@ void Solver::step() {
     for (int it = 0; it < iters; ++it) {
         const bool extra = it >= cfg_.iterations; // (pass i) only the loaded particles move
         if (!useSkin) {
-            grid_.Build(x_);
+            buildGrid(grid_, x_);
             if (lanes) { // (cost pass) the sorted positions as SoA for the lane walk, padded so a run's last 8 can load
                 sx_.assign(n + 8, 0.f); sy_.assign(n + 8, 0.f); sz_.assign(n + 8, 0.f);
                 const Vec3* spp = grid_.spos();
@@ -798,7 +834,7 @@ void Solver::step() {
     if ((cfg_.xsph > 0.f || settleOn || blendOn) && n > 0) {
         if (xm != 0) {} // (cost pass) the last density walk's list and grid: no build
         else if (!useSkin) {
-            grid_.Build(x_);
+            buildGrid(grid_, x_);
             lap(&StepProf::msBuild);
         } else skinCheck(false);
         vn_.resize(n);
@@ -884,7 +920,7 @@ void Solver::step() {
     }
     if (cellSleep && n > 0) cellSleepEnd(n);
     else if (sleepOn && n > 0) {
-        if (!useSkin && !(cfg_.xsph > 0.f || settleOn)) grid_.Build(x_);
+        if (!useSkin && !(cfg_.xsph > 0.f || settleOn)) buildGrid(grid_, x_);
         sleepN_.resize(n);
         const float sv2 = cfg_.sleepV * cfg_.sleepV, wv2 = cfg_.wakeV * cfg_.wakeV;
         forRanges(n, [&](int p, int a, int e) {
@@ -899,9 +935,21 @@ void Solver::step() {
         sleep_.swap(sleepN_);
     }
     // the open east face: particles past it leave (stable compaction)
-    int w = 0;
-    for (int i = 0; i < n; ++i) {
-        if (x_[i].x >= (float)dom_.nx) { ++removed_; continue; }
+    // (#4906) the first leaver per part, found in parallel: nothing leaving skips the serial pass, and the serial pass
+    // starts at the first leaver (the particles before it stay where they are)
+    const float xOpen = (float)dom_.nx;
+    int first = n;
+    if (n > 0) {
+        leaveFirst_.assign(partCount(n), n);
+        forRanges(n, [&](int p, int a, int e) {
+            for (int i = a; i < e; ++i)
+                if (x_[i].x >= xOpen) { leaveFirst_[p] = i; break; }
+        });
+        for (int v : leaveFirst_) first = std::min(first, v);
+    }
+    int w = first;
+    for (int i = first; i < n; ++i) {
+        if (x_[i].x >= xOpen) { ++removed_; continue; }
         if (w != i) {
             x_[w] = x_[i]; v_[w] = v_[i]; rho_[w] = rho_[i];
             if (warm) corr_[w] = corr_[i];

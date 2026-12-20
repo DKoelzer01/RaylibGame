@@ -1659,9 +1659,9 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             glUniform3f(gTcCam, ctx.cameraPos.x, ctx.cameraPos.y, ctx.cameraPos.z);
             // As the terrain's (#910): last frame's depth was seen from another eye; near trees move most across the screen.
             static const float hizNear = getenv("RAYLIBGAME_HIZ_NEAR") ? (float)atof(getenv("RAYLIBGAME_HIZ_NEAR")) : 64.0f;
-            glUniform1f(gTcHizNear, hizNear);
+            glUniform1f(gTcHizNear, Taa::HiZGuard(hizNear, Vector3Distance(ctx.cameraPos, hizCam))); // (#4842)
         }
-        if (hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizFrame = SceneTarget_Frame(); }
+        if (hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizCam = ctx.cameraPos; hizFrame = SceneTarget_Frame(); }
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBuf);
         for (int slot = 0; slot < kCmds; ++slot) {
             const int mesh = slot % kTreeMeshes, lod = slot / kTreeMeshes;

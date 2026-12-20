@@ -83,7 +83,7 @@ type, the pipe. GUESS: 1 jar = 8 measures.
 | Sending runes | 6 | node `sending_runes` | Aether per stack | paired stones, short hops (Q7) |
 
 Rules:
-- **Tier variants (Q9):** the #1427 rule (a variant per later tier, x2 speed for x3 EU/t) applies to the electric
+- **Tier variants (Q9):** the #1427 rule (a variant per later tier, x2 speed for x4 EU/t) applies to the electric
   magic machines (distillery, mixer, chamber, coil). Mana-driven ones (siphon, generators, altar, runes, circle,
   bench) have one form; they scale by count and by better nodes.
 - **Yield order is a test:** hybrid 0.35 < tech 0.5 = magic 0.5 < hand 1.0 (metal per component, ruling 2026-11-22);

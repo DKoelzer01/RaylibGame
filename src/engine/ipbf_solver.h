@@ -16,6 +16,7 @@
 // Mass: the particle count is exact; added() - removed() == count() always.
 #include "ipbf.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -215,11 +216,16 @@ public:
     // (pass 3b) the bench swaps the whole config on a copied state (the carried weights pad lazily); the blend weights read
     void setConfig(const SolverConfig& c) { cfg_ = c; }
     const std::vector<float>& calmWeights() const { return calmW_; }
+    int64_t forkJoins() const { return forkJoins_; }   // (#4905) parallel passes run (joins), and the jobs they submitted
+    int64_t jobSubmits() const { return jobSubmits_; }
     int64_t skinBuilds() const { return skinBuilds_; } // (pass k) candidate-list builds (skin > 0)
     size_t workingSetBytes() const;     // (pass k) the solver's allocated state and scratch (vector capacities), bytes
     void add(Vec3 p, Vec3 v);           // counted in added()
     void step();                        // one dt
     int count() const { return (int)x_.size(); }
+    // (#4902, tests) boundaryCalm calls that got past the box faces, and how many of them evaluated the solid / SDF test
+    int64_t boundaryLookups() const { return bcLookups_.v.load(std::memory_order_relaxed); }
+    int64_t boundaryEvals() const { return bcEvals_.v.load(std::memory_order_relaxed); }
     int sleeping() const;               // (pass i) particles asleep after the last step (sleepSteps > 0); sleepMode 1: in the last step
     int deepSleeping() const { return cfg_.sleepSteps > 0 && cfg_.sleepMode == 1 ? lastDeep_ : 0; } // (2.8a, sleepMode 1) of those, the deep ones (no density walk) in the last step
     int settled() const;                // (pass i) particles settled after the last step (settleSteps > 0)
@@ -250,9 +256,17 @@ private:
     // asleep_ (1 asleep, 2 deep) from sleep_; cellSleepEnd updates sleep_ from the final velocities (wake by hot cells)
     void buildCells(int n);
     bool boundaryCalm(int a, int b, int c) const;
+    // (#4902) a byte / counter that parallel parts may write (relaxed) and that copies with the solver
+    template <class T> struct Relaxed {
+        mutable std::atomic<T> v{};
+        Relaxed() = default;
+        Relaxed(const Relaxed& o) : v(o.v.load(std::memory_order_relaxed)) {}
+        Relaxed& operator=(const Relaxed& o) { v.store(o.v.load(std::memory_order_relaxed), std::memory_order_relaxed); return *this; }
+    };
     void cellSleepStart(int n);
     void cellSleepEnd(int n);
     template <class F> void forParts(int n, F&& f);
+    void buildGrid(Grid& g, const std::vector<Vec3>& pos, float cell = kRadius); // (#4906) Grid::Build on the job system
     template <class F> void forRanges(int n, F&& f); // f(part, begin, end); the split depends on n and the thread count only
     int partCount(int n) const;
     Vec3 gradW(Vec3 d, float r2) const;
@@ -260,6 +274,7 @@ private:
     SolverConfig cfg_;
     JobSystem* jobs_ = nullptr;
     StepProf* prof_ = nullptr;
+    int64_t forkJoins_ = 0, jobSubmits_ = 0;
     Grid grid_;
     std::vector<Vec3> x_, v_, x0_, xn_, gs_, vn_, y_, xs_;
     std::vector<float> rho_, c_, cp_; // cp_: dC/dx (1 with the hard clamp where C > 0)
@@ -274,6 +289,11 @@ private:
     std::vector<int> pc_, cellN_, occ_;
     std::vector<uint8_t> occTmp_; // per occupied cell: the stage verdict before it is applied to cellF_
     std::vector<uint8_t> cellF_;
+    // (#4902) the persistent boundary verdict per in-domain cell (0 unknown, 1 calm, 2 not): the domain never changes, so the
+    // solid / SDF part of boundaryCalm is evaluated once per cell for the solver's life, not per step. The cache holds the
+    // value the evaluation returns, so the cell flags (and every hash) are the same with and without it.
+    mutable std::vector<Relaxed<uint8_t>> bcCache_;
+    mutable Relaxed<int64_t> bcLookups_, bcEvals_;
     // (pass g) per-part neighbour lists (parts are fixed index ranges for a given n, so producer and consumer agree)
     struct NbG { int j; Vec3 g; };      // a neighbour and gradW(x_j - x_i)
     std::vector<std::vector<int>> cand_;
@@ -285,6 +305,7 @@ private:
     std::vector<float> cS_, cpS_, rhoS_, calmW_, calmE_;
     std::vector<Vec3> vS_, xBuild_;
     std::vector<uint8_t> partFlag_;
+    std::vector<int> leaveFirst_; // (#4906) per part: the first particle past the open east face, or n
     std::vector<std::vector<uint32_t>> nbs_; // (pass k, search 2) per-part neighbour slots
     std::vector<std::vector<float>> nbc_;    // (cost pass, search 3) per-part gradient coefficients, parallel to nbs_
     std::vector<float> sx_, sy_, sz_;        // (cost pass, laneSum) the sorted positions as SoA, padded by 8

@@ -502,7 +502,7 @@ struct PlotSim {
     PlotStats stats;                        // (#1199)
     RotationPlot rot;                       // (#1269) its shaft networks (per plot: ticks on any worker)
     // (#1207) what this plot last put in the near-plot views (working machines, chests and a hash of their contents)
-    struct Published { bool near = false; std::vector<int> working, chests, stalled, unpowered; uint64_t chestHash = 0; std::vector<std::pair<int, int>> anvils; } pub; // anvils (#1613): (part, workpiece item)
+    struct Published { bool near = false; std::vector<int> working, chests, stalled, unpowered, rated; uint64_t chestHash = 0; std::vector<std::pair<int, int>> anvils; } pub; // anvils (#1613): (part, workpiece item)
     // (#1261) the summary sim's state (doc 2.1): Near ticks every tick; Measuring takes today's 20-tick step for 60 s and
     // counts each machine's crafts; Summary is advanced by rates (S2) until the plot comes near again.
     enum class Mode : uint8_t { Near, Measuring, Summary } mode = Mode::Near;
@@ -2004,6 +2004,17 @@ void StepBelts(PlotSim& ps, int dt) {
     }
 }
 
+// (#4875) Time per status by machine kind: one map lookup per distinct kind per call, not per machine per tick. The map
+// stays (ordered: the stats view reads it); the per-kind row is cached by pointer (std::map nodes never move).
+static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines, int dt) {
+    std::array<std::array<long long, 8>*, (size_t)PartType::Count> row{};
+    for (const Machine& m : machines) {
+        std::array<long long, 8>*& r = row[(size_t)m.type];
+        if (!r) r = &st.statusTicks[(int)m.type];
+        (*r)[StatusSlot(m.status)] += dt;
+    }
+}
+
 void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     gCount = &ps.stats; // (#1199) BurnFuel counts into this plot
     MbDemand(ps); // (#1429 PR 4) what the energy hatches ask
@@ -2327,7 +2338,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         }
     }
     // (#1199) Time per status by machine kind: every machine, every tick of this step.
-    for (const Machine& m : ps.machines) ps.stats.statusTicks[(int)m.type][StatusSlot(m.status)] += dt;
+    CountStatusTicks(ps.stats, ps.machines, dt);
     // (#1214) A machine whose contents changed wakes its conveyor network (the change is seen; the flag is spent), and
     // (#1735 PR 3) the belts it takes from (it may have room now).
     for (size_t mi = 0; mi < ps.machines.size(); ++mi) {
@@ -2507,6 +2518,7 @@ constexpr int kSolveRounds = 64;                            // (guess)
 constexpr int kMaxSegments = 32;                            // (guess) events per advance; time beyond them makes nothing
 constexpr long long kAdvanceEvery = 10 * kTicksPerSecond;   // (guess) an advance every 10 s per plot (staggered)
 
+long long gSumVisits = 0; // (#4872 test counter) bucket entries the summary solve touched
 struct SumNode { int mi, recipe; long long rate; int fuelItem = -1; }; // crafts per tick x kFix; a fuel machine's fuel
 struct SumGen { int mi; long long eu; long long scale = kFix; int fuelItem = -1; long long drawn = 0; }; // EU/tick x kFix it may give
 
@@ -2539,13 +2551,17 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             for (int i = 0; i < InSlots(m); ++i) if (m.in[i].count > 0 && Plain(m.in[i])) own[mi][m.in[i].item] += m.in[i].count;
             if (m.fuel.count > 0) own[mi][m.fuel.item] += m.fuel.count;
         }
+        // (#4872) The chests by item net (ascending), so a net's room is summed over its own chests only.
+        std::vector<std::vector<int>> netChests(nets);
+        for (int mi = 0; mi < nm; ++mi) if (ps.machines[mi].type == PartType::Chest) netChests[netOf(mi)].push_back(mi);
+        auto visit = [&](const std::vector<int>& v) -> const std::vector<int>& { gSumVisits += (long long)v.size(); return v; };
         auto roomFor = [&](const Stack* s, int n, int item) { long long r = 0; for (int i = 0; i < n; ++i) r += s[i].count <= 0 ? tables.cap(item) : s[i].item == item && Plain(s[i]) ? std::max(0, tables.cap(item) - s[i].count) : 0; return r; };
         auto chestRoomFor = [&](int net, int item) {
             auto key = std::make_pair(net, item);
             auto it = chestRoom.find(key);
             if (it != chestRoom.end()) return it->second;
             long long r = 0;
-            for (int mi = 0; mi < nm; ++mi) if (ps.machines[mi].type == PartType::Chest && netOf(mi) == net) r += roomFor(ps.machines[mi].in.data(), kChestSlots, item);
+            for (int mi : visit(netChests[net])) r += roomFor(ps.machines[mi].in.data(), kChestSlots, item);
             return chestRoom[key] = r;
         };
         auto outRoom = [&](int mi, int item) { if (!isMb(mi)) return roomFor(ps.machines[mi].out, kSlots, item); std::vector<int> hs; MbHatchesOf(ps, ps.machines[mi], kHatchItemOut, hs); long long r = 0; for (int h : hs) r += roomFor(ps.machines[h].out, kSlots, item); return r; };
@@ -2579,6 +2595,19 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 nodes.push_back(n);
             }
         }
+        // (#4872) The nodes and generators by item net and by power net, once a segment (each list in
+        // ascending order, as the scans over all of them visited them): every loop below touches only its own net's.
+        std::vector<std::vector<int>> netNodes(nets), netGens(nets), pnNodes(ps.powerNets.size()), pnGens(ps.powerNets.size());
+        for (size_t k = 0; k < nodes.size(); ++k) {
+            netNodes[netOf(nodes[k].mi)].push_back((int)k);
+            const int pn = nodeEu(nodes[k].mi) ? nodePn(nodes[k].mi) : -1;
+            if (pn >= 0 && pn < (int)pnNodes.size()) pnNodes[pn].push_back((int)k);
+        }
+        for (size_t g = 0; g < gens.size(); ++g) {
+            netGens[netOf(gens[g].mi)].push_back((int)g);
+            const int pn = ps.machines[gens[g].mi].powerNet;
+            if (pn >= 0 && pn < (int)pnGens.size()) pnGens[pn].push_back((int)g);
+        }
         // Per tick x kFix: what a node takes and makes of each item; what a generator burns.
         auto nodeNeeds = [&](const SumNode& n, std::vector<std::pair<int, long long>>& out) {
             const Recipe& r = tables.recipes[n.recipe];
@@ -2594,11 +2623,11 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             // Power: a net's consumers share its generators' supply (the TickPlot rule: everyone slows equally).
             for (size_t pn = 0; pn < ps.powerNets.size(); ++pn) {
                 long long demand = 0, supply = 0;
-                for (const SumNode& n : nodes) if (nodePn(n.mi) == (int)pn && nodeEu(n.mi)) { const Recipe& r = tables.recipes[n.recipe]; demand += n.rate * EuOf(ps.machines[n.mi], r) * TicksOf(ps.machines[n.mi], r); } // (EU a tick while it crafts x the ticks of a craft)
-                for (const SumGen& g : gens) if (ps.machines[g.mi].powerNet == (int)pn) supply += Scaled(g.eu, g.scale, kFix);
-                if (demand > supply) for (SumNode& n : nodes) if (nodePn(n.mi) == (int)pn && nodeEu(n.mi)) scaleNode(n, supply, demand);
+                for (int k : visit(pnNodes[pn])) { const SumNode& n = nodes[k]; const Recipe& r = tables.recipes[n.recipe]; demand += n.rate * EuOf(ps.machines[n.mi], r) * TicksOf(ps.machines[n.mi], r); } // (EU a tick while it crafts x the ticks of a craft)
+                for (int g : visit(pnGens[pn])) supply += Scaled(gens[g].eu, gens[g].scale, kFix);
+                if (demand > supply) for (int k : visit(pnNodes[pn])) scaleNode(nodes[k], supply, demand);
                 const long long used = std::min(demand, supply);
-                for (SumGen& g : gens) if (ps.machines[g.mi].powerNet == (int)pn) g.drawn = Scaled(Scaled(g.eu, g.scale, kFix), used, std::max(1LL, supply));
+                for (int gi : visit(pnGens[pn])) { SumGen& g = gens[gi]; g.drawn = Scaled(Scaled(g.eu, g.scale, kFix), used, std::max(1LL, supply)); }
             }
             // Items: per net and item, what producers make (P) against what consumers without their own stock want (D').
             std::map<std::pair<int, int>, long long> made, want;
@@ -2613,37 +2642,39 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             for (const auto& [key, w] : want) {
                 const long long p = made.count(key) ? made[key] : 0;
                 if (w <= p || chestStock.count(key)) continue; // enough made, or a chest covers the rest (until it empties: an event)
-                for (SumNode& n : nodes) {
-                    if (netOf(n.mi) != key.first || own[n.mi].count(key.second)) continue;
+                for (int k : visit(netNodes[key.first])) {
+                    SumNode& n = nodes[k];
+                    if (own[n.mi].count(key.second)) continue;
                     nodeNeeds(n, needs);
                     for (const auto& [item, need] : needs) if (item == key.second && need > 0) { scaleNode(n, p, w); break; }
                 }
-                for (SumGen& g : gens) if (netOf(g.mi) == key.first && g.fuelItem == key.second && !own[g.mi].count(g.fuelItem)) { const long long v = Scaled(g.scale, p, w); if (v < g.scale) { g.scale = v; changed = true; } }
+                for (int gi : visit(netGens[key.first])) { SumGen& g = gens[gi]; if (g.fuelItem != key.second || own[g.mi].count(g.fuelItem)) continue; const long long v = Scaled(g.scale, p, w); if (v < g.scale) { g.scale = v; changed = true; } }
             }
             // Outputs: what is made and not taken needs a chest's room, or the maker's own room; else the maker slows to the take.
             for (const auto& [key, p] : made) {
                 const long long w = want.count(key) ? want[key] : 0;
                 if (p <= w || chestRoomFor(key.first, key.second) > 0) continue;
                 long long fromRoomless = 0;
-                for (const SumNode& n : nodes) {
-                    if (netOf(n.mi) != key.first) continue;
+                for (int k : visit(netNodes[key.first])) {
+                    const SumNode& n = nodes[k];
                     for (const Stack& s : tables.recipes[n.recipe].out) if (s.item == key.second && outRoom(n.mi, s.item) <= 0) fromRoomless += n.rate * s.count;
                 }
                 if (fromRoomless <= 0) continue;
                 const long long take = std::max(0LL, w - (p - fromRoomless));
-                for (SumNode& n : nodes) {
-                    if (netOf(n.mi) != key.first) continue;
+                for (int k : visit(netNodes[key.first])) {
+                    SumNode& n = nodes[k];
                     for (const Stack& s : tables.recipes[n.recipe].out) if (s.item == key.second && outRoom(n.mi, s.item) <= 0) { scaleNode(n, take, fromRoomless); break; }
                 }
             }
             // The conveyor budget: 8 items/s a network.
             const long long budget = (long long)kConveyorItemsPerSecond * kFix / kTicksPerSecond;
+            std::vector<long long> flows(ps.itemNets.size(), 0); // (#4872) each net's flow in one pass over made and want
+            for (const auto& [key, p] : made) if (key.first < (int)flows.size()) flows[key.first] += std::max(p, want.count(key) ? want[key] : 0LL);
+            for (const auto& [key, w] : want) if (key.first < (int)flows.size() && !made.count(key)) flows[key.first] += w;
             for (int net = 0; net < (int)ps.itemNets.size(); ++net) {
-                long long flow = 0;
-                for (const auto& [key, p] : made) if (key.first == net) flow += std::max(p, want.count(key) ? want[key] : 0LL);
-                for (const auto& [key, w] : want) if (key.first == net && !made.count(key)) flow += w;
+                const long long flow = flows[net];
                 if (flow <= budget) continue;
-                for (SumNode& n : nodes) if (netOf(n.mi) == net) scaleNode(n, budget, flow);
+                for (int k : visit(netNodes[net])) scaleNode(nodes[k], budget, flow);
             }
             if (!changed) break;
         }
@@ -2665,8 +2696,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             if (p <= w) continue;
             const long long room = chestRoomFor(key.first, key.second);
             if (room > 0) { dt = std::min(dt, room * kFix / (p - w)); continue; }
-            for (int mi = 0; mi < nm; ++mi) if (netOf(mi) == key.first && ownMake[mi].count(key.second) && ownMake[mi][key.second] > 0)
-                dt = std::min(dt, outRoom(mi, key.second) * kFix / ownMake[mi][key.second]);
+            for (int k : visit(netNodes[key.first])) { const int mi = nodes[k].mi; if (ownMake[mi].count(key.second) && ownMake[mi][key.second] > 0) dt = std::min(dt, outRoom(mi, key.second) * kFix / ownMake[mi][key.second]); } // (a machine with two recipes is seen twice: the min is the same)
         }
         dt = std::max(1LL, dt);
         // Apply the segment: crafts (whole ones, the rest carried), their inputs (own slots first, then what the net made,
@@ -2696,8 +2726,8 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                 const long long have = (makeN.count(key) ? makeN[key] : 0) + (chestStock.count(key) ? chestStock[key] : 0);
                 if (need <= have) continue;
                 short_ = true;
-                for (size_t k = 0; k < nodes.size(); ++k) {
-                    if (netOf(nodes[k].mi) != key.first || crafts[k] <= 0) continue;
+                for (int k : visit(netNodes[key.first])) {
+                    if (crafts[k] <= 0) continue;
                     bool uses = nodes[k].fuelItem == key.second;
                     for (const Stack& s : tables.recipes[nodes[k].recipe].in) uses |= s.item == key.second;
                     if (uses) crafts[k] = crafts[k] * have / need;
@@ -2724,12 +2754,15 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             }
         }
         // Generators: the fuel for the EU their consumers drew in whole crafts (rounded up).
-        std::vector<long long> genFuel(gens.size());
+        std::vector<long long> genFuel(gens.size()), pnEuAll(pnNodes.size(), 0), pnSupply(pnNodes.size(), 0); // (#4872) per power net, once
+        for (size_t pn = 0; pn < pnNodes.size(); ++pn) {
+            for (int k : visit(pnNodes[pn])) { const Recipe& r = tables.recipes[nodes[k].recipe]; pnEuAll[pn] += crafts[k] * EuOf(ps.machines[nodes[k].mi], r) * TicksOf(ps.machines[nodes[k].mi], r); }
+            for (int g : visit(pnGens[pn])) pnSupply[pn] += Scaled(gens[g].eu, gens[g].scale, kFix);
+        }
         for (size_t g = 0; g < gens.size(); ++g) {
-            long long eu = 0, euAll = 0, supply = 0;
+            long long eu = 0;
             const int pn = ps.machines[gens[g].mi].powerNet;
-            for (size_t k = 0; k < nodes.size(); ++k) if (nodeEu(nodes[k].mi) && nodePn(nodes[k].mi) == pn) { const Recipe& r = tables.recipes[nodes[k].recipe]; euAll += crafts[k] * EuOf(ps.machines[nodes[k].mi], r) * TicksOf(ps.machines[nodes[k].mi], r); }
-            for (const SumGen& o : gens) if (ps.machines[o.mi].powerNet == pn) supply += Scaled(o.eu, o.scale, kFix);
+            const long long euAll = pn >= 0 && pn < (int)pnEuAll.size() ? pnEuAll[pn] : 0, supply = pn >= 0 && pn < (int)pnSupply.size() ? pnSupply[pn] : 0;
             eu = Scaled(euAll, Scaled(gens[g].eu, gens[g].scale, kFix), std::max(1LL, supply));
             const long long per = (long long)std::max(1, Def(ps.machines[gens[g].mi].type).euOut) * fuelOf(gens[g].fuelItem);
             genFuel[g] = (eu + per - 1) / per;
@@ -2765,9 +2798,9 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             const long long fromMade = std::min(need, makeN.count(key) ? makeN[key] : 0LL);
             if (fromMade) makeN[key] -= fromMade;
             long long left = need - fromMade;
-            for (int mi = 0; mi < nm && left > 0; ++mi) {
+            for (int mi : visit(netChests[key.first])) {
+                if (left <= 0) break;
                 Machine& c = ps.machines[mi];
-                if (c.type != PartType::Chest || netOf(mi) != key.first) continue;
                 const long long a = std::min<long long>(left, CountItems(c.in.data(), kChestSlots, key.second));
                 if (a > 0) { TakeItems(c.in.data(), kChestSlots, key.second, (int)a); left -= a; c.dirty = true; }
             }
@@ -2777,9 +2810,10 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             // (#3897) A composed key: one copy a slot with its record, the maker's out slots first, the chests the overflow.
             if (left > 0 && Composed_Is(tables.name(key.second))) {
                 const std::string name = tables.name(key.second);
-                for (size_t k = 0; k < nodes.size() && left > 0; ++k) {
+                for (int k : visit(netNodes[key.first])) {
+                    if (left <= 0) break;
                     Machine& m = ps.machines[nodes[k].mi];
-                    if (netOf(nodes[k].mi) != key.first || isMb(nodes[k].mi)) continue;
+                    if (isMb(nodes[k].mi)) continue;
                     const Recipe& r = tables.recipes[nodes[k].recipe];
                     bool makes = false;
                     for (const Stack& s : r.out) if (s.item == key.second) makes = true;
@@ -2794,29 +2828,29 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
                     for (int q = 0; q < kSlots && left > 0; ++q) if (m.out[q].count <= 0) {
                         m.out[q] = Stack{}; m.out[q].item = key.second; m.out[q].count = 1; m.out[q].data = firstUsed ? dataRest : dataFirst; firstUsed = true; --left;
                     }
-                    for (int mi = 0; mi < nm && left > 0; ++mi) {
+                    for (int mi : visit(netChests[key.first])) {
+                        if (left <= 0) break;
                         Machine& c = ps.machines[mi];
-                        if (c.type != PartType::Chest || netOf(mi) != key.first) continue;
                         for (int q = 0; q < kChestSlots && left > 0; ++q) if (c.in[q].count <= 0) {
                             c.in[q] = Stack{}; c.in[q].item = key.second; c.in[q].count = 1; c.in[q].data = firstUsed ? dataRest : dataFirst; firstUsed = true; --left;
                         }
                     }
                 }
             }
-            for (int mi = 0; mi < nm && left > 0; ++mi) {
+            for (int mi : visit(netChests[key.first])) {
+                if (left <= 0) break;
                 Machine& c = ps.machines[mi];
-                if (c.type != PartType::Chest || netOf(mi) != key.first) continue;
                 left = AddItems(c.in.data(), kChestSlots, key.second, (int)left);
                 c.dirty = true;
             }
-            for (size_t k = 0; k < nodes.size() && left > 0; ++k) {
-                if (netOf(nodes[k].mi) != key.first) continue;
+            for (int k : visit(netNodes[key.first])) {
+                if (left <= 0) break;
                 for (const Stack& s : tables.recipes[nodes[k].recipe].out) if (s.item == key.second && left > 0) left = placeOut(nodes[k].mi, key.second, left);
             }
         }
         for (Machine& m : ps.machines) { m.dirty = true; m.asleep = false; } // (back near, everything looks again)
         for (size_t k = 0; k < nodes.size(); ++k) ps.machines[nodes[k].mi].status = crafts[k] > 0 ? MachineStatus::Working : MachineStatus::Idle;
-        for (const Machine& m : ps.machines) ps.stats.statusTicks[(int)m.type][StatusSlot(m.status)] += dt; // (#1199 counters: the bottleneck finder sees far plots too)
+        CountStatusTicks(ps.stats, ps.machines, dt); // (#1199 counters: the bottleneck finder sees far plots too)
         if (summaryLog) {
             long long c = 0, rates = 0;
             for (size_t k = 0; k < nodes.size(); ++k) { c += crafts[k]; rates += nodes[k].rate; }
@@ -2949,6 +2983,122 @@ void PublishBelts(bool reset, long long tick) {
                 if (!known) v.names.push_back({ it.item, tables.name(it.item) });
             }
         }
+    }
+}
+
+// (#4874) The machine views, built in two steps so the sim's view mutex is held for the short one only: ScanMachineViews reads
+// the plots (sim thread data: nothing else writes them) into local vectors and maps with no lock held; ApplyMachineViews, under
+// viewMutex, moves them into the published maps, touching only what changed. The lists published are what the single locked pass
+// built before (the multiplayer host sends them: hostserver.cpp), in the same order.
+struct PlotViewScan {
+    bool near = false;
+    std::vector<int> working, chests, stalled, unpowered;
+    std::vector<int> rated;      // the working machines on a short share of their EU, parallel to ratePercent
+    std::vector<int> ratePercent;
+    std::vector<std::pair<int, int>> anvils;
+    uint64_t chestHash = 0;
+};
+struct MachineViewScan {
+    std::vector<PlotViewScan> plots; // parallel to `plots`
+    std::map<std::tuple<uint64_t, uint32_t, int>, int> tank, pump;
+};
+void ScanMachineViews(MachineViewScan& out) {
+    out.plots.resize(plots.size());
+    out.tank.clear(); out.pump.clear();
+    for (size_t pi = 0; pi < plots.size(); ++pi) {
+        const PlotSim& ps = plots[pi];
+        PlotViewScan& sc = out.plots[pi];
+        sc = PlotViewScan{};
+        // Boilers' tank room and pumps' water (every plot; few machines): one pass.
+        for (const Machine& m : ps.machines) {
+            if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) out.tank[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water; // (#2260) and fluid input hatches
+            else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; out.pump[std::make_tuple(ps.body, ps.plot, m.part)] = w; } // (#1734) the rotary pump too
+        }
+        if (!ps.nearPlayer) continue;
+        sc.near = true;
+        uint64_t h = 1469598103934665603ull; // FNV-1a over the chests' parts and slots
+        auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+        for (const Machine& m : ps.machines) {
+            if (m.status == MachineStatus::Working) sc.working.push_back(m.part);
+            else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) { // (#1243)
+                sc.stalled.push_back(m.part);
+                if (m.status == MachineStatus::NoPower) sc.unpowered.push_back(m.part); // (#2773) the unpowered look
+            }
+            if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it (#3913)
+                const int item = AnvilPiece(m);
+                if (item >= 0) sc.anvils.push_back({ m.part, item });
+            }
+            if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu) { // (#1356) an EU machine on a short share of its recipe's EU runs slower
+                const int need = JobEu(m);
+                if (need > 0) {
+                    const int rate = std::min(100, (int)((long long)m.received * 100 / need));
+                    if (rate < 100) { sc.rated.push_back(m.part); sc.ratePercent.push_back(rate); }
+                }
+            }
+            if (m.type != PartType::Chest) continue;
+            sc.chests.push_back(m.part);
+            mix((uint64_t)m.part);
+            for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0) mix(((uint64_t)(uint32_t)m.in[i].item << 32) ^ (uint64_t)(uint32_t)(m.in[i].count * 64 + i));
+        }
+        sc.chestHash = h;
+    }
+}
+// viewMutex held. `rebuild`: a reset or a moved plot, every near view is built from scratch.
+void ApplyMachineViews(MachineViewScan& scan, bool rebuild) {
+    pumpView.swap(scan.pump);
+    tankView.swap(scan.tank);
+    if (rebuild) {
+        workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear();
+        for (PlotSim& ps : plots) ps.pub = PlotSim::Published{};
+    }
+    for (size_t pi = 0; pi < plots.size(); ++pi) {
+        PlotSim& ps = plots[pi];
+        PlotViewScan& sc = scan.plots[pi];
+        PlotSim::Published& pub = ps.pub;
+        auto unpublishRates = [&] { for (int part : pub.rated) workRateByPart.erase(WorkingKey(ps.body, ps.plot, part)); pub.rated.clear(); };
+        auto unpublishWorking = [&] { for (int part : pub.working) workingView.erase(WorkingKey(ps.body, ps.plot, part)); unpublishRates(); workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
+                                      stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear();
+                                      unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
+        auto unpublishChests = [&] { for (int part : pub.chests) chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
+        auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
+        if (!sc.near) {
+            if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
+            continue;
+        }
+        if (!pub.near || sc.working != pub.working) {
+            unpublishWorking();
+            for (int part : sc.working) workingView.insert(WorkingKey(ps.body, ps.plot, part));
+            if (!sc.working.empty()) workingByPlot[{ ps.body, ps.plot }] = sc.working;
+            pub.working = std::move(sc.working);
+        }
+        if (!pub.near || sc.stalled != pub.stalled) { // (#1243) machine sounds' stall cues
+            if (sc.stalled.empty()) stalledByPlot.erase({ ps.body, ps.plot }); else stalledByPlot[{ ps.body, ps.plot }] = sc.stalled;
+            pub.stalled = std::move(sc.stalled);
+        }
+        if (!pub.near || sc.unpowered != pub.unpowered) {
+            if (sc.unpowered.empty()) unpoweredByPlot.erase({ ps.body, ps.plot }); else unpoweredByPlot[{ ps.body, ps.plot }] = sc.unpowered;
+            pub.unpowered = std::move(sc.unpowered);
+        }
+        // (#1356, #4874) only the rated machines touch workRateByPart: the entries the plot published last time go, this tick's are set
+        unpublishRates();
+        for (size_t i = 0; i < sc.rated.size(); ++i) workRateByPart[WorkingKey(ps.body, ps.plot, sc.rated[i])] = sc.ratePercent[i];
+        pub.rated = std::move(sc.rated);
+        if (!pub.near || sc.chestHash != pub.chestHash || sc.chests != pub.chests) {
+            unpublishChests();
+            for (const Machine& m : ps.machines) {
+                if (m.type != PartType::Chest) continue;
+                auto& v = chestView[std::make_tuple(ps.body, ps.plot, m.part)];
+                for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0 && Plain(m.in[i])) v.push_back({ m.in[i].item, m.in[i].count }); // (#1446) crafting from chests never takes an item with data
+            }
+            pub.chests = std::move(sc.chests);
+            pub.chestHash = sc.chestHash;
+        }
+        if (!pub.near || sc.anvils != pub.anvils) {
+            unpublishAnvils();
+            for (const auto& a : sc.anvils) anvilView[std::make_tuple(ps.body, ps.plot, a.first)] = a.second;
+            pub.anvils = std::move(sc.anvils);
+        }
+        pub.near = true;
     }
 }
 
@@ -3124,6 +3274,9 @@ void SimLoop() {
             const double ms = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
             emaMs = emaMs == 0.0 ? ms : emaMs * 0.95 + ms * 0.05;
             maxMs = std::max(maxMs, ms);
+            static MachineViewScan viewScan; // (#4874) built before the lock is taken
+            const bool viewRebuild = reset || viewsRebuild;
+            ScanMachineViews(viewScan);
             {
                 std::lock_guard<std::mutex> v(viewMutex);
                 stats.machines = machines; stats.activeMachines = active; stats.itemNetworks = inets; stats.powerNetworks = pnets;
@@ -3139,97 +3292,17 @@ void SimLoop() {
                     for (const auto& [item, count] : ps.completed) if (madeResults.size() < 65536) madeResults.push_back({ ps.body, ps.plot, item, count });
                     ps.completed.clear();
                 }
-                pumpView.clear();
                 for (const auto& [k, n] : drained) if (auto pit = pumpPending.find(k); pit != pumpPending.end() && (pit->second -= n) <= 0) pumpPending.erase(pit);
                 if (reset) pumpPending.clear();
-                tankView.clear();
                 for (const auto& [k, n] : filled) if (auto tit = tankPending.find(k); tit != tankPending.end() && (tit->second -= n) <= 0) tankPending.erase(tit);
                 if (reset) tankPending.clear();
-                // Boilers' tank room and pumps' water (every plot; few machines): one pass.
-                for (const PlotSim& ps : plots)
-                    for (const Machine& m : ps.machines) {
-                        if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) tankView[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water; // (#2260) and fluid input hatches
-                        else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; pumpView[std::make_tuple(ps.body, ps.plot, m.part)] = w; } // (#1734) the rotary pump too
-                    }
                 PublishRotation(reset || viewsRebuild); // (#1269)
                 PublishBelts(reset || viewsRebuild, t + 1); // (#2053)
                 // (#1207) Machines working and chest contents on the plots near the player (models, smoke, chest screens): each
                 // plot republishes only what changed since it last did (they were rebuilt for every machine every tick: ~60%
                 // of a 5000-machine tick). A plot leaving "near" takes its entries away; a reset or a moved plot rebuilds all.
-                if (reset || viewsRebuild) {
-                    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear();
-                    for (PlotSim& ps : plots) ps.pub = PlotSim::Published{};
-                    viewsRebuild = false;
-                }
-                static std::vector<int> working, chests, stalled, unpowered;
-                static std::vector<std::pair<int, int>> anvils;
-                for (PlotSim& ps : plots) {
-                    PlotSim::Published& pub = ps.pub;
-                    auto unpublishWorking = [&] { for (int part : pub.working) { workingView.erase(WorkingKey(ps.body, ps.plot, part)); workRateByPart.erase(WorkingKey(ps.body, ps.plot, part)); } workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
-                                                  stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear();
-                                                  unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
-                    auto unpublishChests = [&] { for (int part : pub.chests) chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
-                    auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
-                    if (!ps.nearPlayer) {
-                        if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
-                        continue;
-                    }
-                    working.clear(); chests.clear(); stalled.clear(); unpowered.clear(); anvils.clear();
-                    uint64_t h = 1469598103934665603ull; // FNV-1a over the chests' parts and slots
-                    auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
-                    for (const Machine& m : ps.machines) {
-                        if (m.status == MachineStatus::Working) working.push_back(m.part);
-                        else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) { // (#1243)
-                            stalled.push_back(m.part);
-                            if (m.status == MachineStatus::NoPower) unpowered.push_back(m.part); // (#2773) the unpowered look
-                        }
-                        if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it (#3913)
-                            const int item = AnvilPiece(m);
-                            if (item >= 0) anvils.push_back({ m.part, item });
-                        }
-                        int rate = 100; // (#1356) an EU machine on a short share of its recipe's EU runs slower
-                        if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu) {
-                            const int need = JobEu(m);
-                            if (need > 0) rate = std::min(100, (int)((long long)m.received * 100 / need));
-                        }
-                        const uint64_t rk = WorkingKey(ps.body, ps.plot, m.part);
-                        if (rate < 100) workRateByPart[rk] = rate; else workRateByPart.erase(rk);
-                        if (m.type != PartType::Chest) continue;
-                        chests.push_back(m.part);
-                        mix((uint64_t)m.part);
-                        for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0) mix(((uint64_t)(uint32_t)m.in[i].item << 32) ^ (uint64_t)(uint32_t)(m.in[i].count * 64 + i));
-                    }
-                    if (!pub.near || working != pub.working) {
-                        unpublishWorking();
-                        for (int part : working) workingView.insert(WorkingKey(ps.body, ps.plot, part));
-                        if (!working.empty()) workingByPlot[{ ps.body, ps.plot }] = working;
-                        pub.working = working;
-                    }
-                    if (!pub.near || stalled != pub.stalled) { // (#1243) machine sounds' stall cues
-                        if (stalled.empty()) stalledByPlot.erase({ ps.body, ps.plot }); else stalledByPlot[{ ps.body, ps.plot }] = stalled;
-                        pub.stalled = stalled;
-                    }
-                    if (!pub.near || unpowered != pub.unpowered) {
-                        if (unpowered.empty()) unpoweredByPlot.erase({ ps.body, ps.plot }); else unpoweredByPlot[{ ps.body, ps.plot }] = unpowered;
-                        pub.unpowered = unpowered;
-                    }
-                    if (!pub.near || h != pub.chestHash || chests != pub.chests) {
-                        unpublishChests();
-                        for (const Machine& m : ps.machines) {
-                            if (m.type != PartType::Chest) continue;
-                            auto& v = chestView[std::make_tuple(ps.body, ps.plot, m.part)];
-                            for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0 && Plain(m.in[i])) v.push_back({ m.in[i].item, m.in[i].count }); // (#1446) crafting from chests never takes an item with data
-                        }
-                        pub.chests = chests;
-                        pub.chestHash = h;
-                    }
-                    if (!pub.near || anvils != pub.anvils) {
-                        unpublishAnvils();
-                        for (const auto& a : anvils) anvilView[std::make_tuple(ps.body, ps.plot, a.first)] = a.second;
-                        pub.anvils = anvils;
-                    }
-                    pub.near = true;
-                }
+                ApplyMachineViews(viewScan, viewRebuild);
+                viewsRebuild = false;
             }
             // (#1207) The whole tick (commands, plots, views) into the last minute's ring; its percentiles once a second.
             const auto t3 = clk::now();
@@ -4360,6 +4433,174 @@ TEST(Factory, PlotsTickedOnFourWorkersMatchOneWorker) {
     EXPECT_EQ(four.gravelMilled, one.gravelMilled) << "rotation is per plot: the same on any worker";
 }
 
+namespace {
+// (#4874) The per-tick view publication before it was split into a scan (no lock) and an apply (under the lock): the old
+// single locked pass over every near plot's machines, kept here as the oracle for the published maps.
+struct OldViews {
+    std::unordered_set<uint64_t> workingView;
+    std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> workingByPlot, stalledByPlot, unpoweredByPlot;
+    std::map<std::tuple<uint64_t, uint32_t, int>, std::vector<std::pair<int, int>>> chestView;
+    std::map<std::tuple<uint64_t, uint32_t, int>, int> anvilView, tankView, pumpView;
+    std::vector<PlotSim::Published> pubs;
+};
+void OldPublish(OldViews& o, bool rebuild) {
+    o.pubs.resize(plots.size());
+    o.tankView.clear(); o.pumpView.clear();
+    for (const PlotSim& ps : plots)
+        for (const Machine& m : ps.machines) {
+            if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) o.tankView[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water;
+            else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; o.pumpView[std::make_tuple(ps.body, ps.plot, m.part)] = w; }
+        }
+    if (rebuild) {
+        o.workingView.clear(); o.workingByPlot.clear(); o.chestView.clear(); o.stalledByPlot.clear(); o.unpoweredByPlot.clear(); o.anvilView.clear();
+        for (auto& p : o.pubs) p = PlotSim::Published{};
+    }
+    for (size_t pi = 0; pi < plots.size(); ++pi) {
+        PlotSim& ps = plots[pi];
+        PlotSim::Published& pub = o.pubs[pi];
+        auto unpublishWorking = [&] { for (int part : pub.working) o.workingView.erase(WorkingKey(ps.body, ps.plot, part)); o.workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
+                                      o.stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear(); o.unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
+        auto unpublishChests = [&] { for (int part : pub.chests) o.chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
+        auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) o.anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
+        if (!ps.nearPlayer) {
+            if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
+            continue;
+        }
+        std::vector<int> working, chests, stalled, unpowered;
+        std::vector<std::pair<int, int>> anvils;
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+        for (const Machine& m : ps.machines) {
+            if (m.status == MachineStatus::Working) working.push_back(m.part);
+            else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) { stalled.push_back(m.part); if (m.status == MachineStatus::NoPower) unpowered.push_back(m.part); }
+            if (m.type == PartType::Anvil) { const int item = AnvilPiece(m); if (item >= 0) anvils.push_back({ m.part, item }); }
+            if (m.type != PartType::Chest) continue;
+            chests.push_back(m.part);
+            mix((uint64_t)m.part);
+            for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0) mix(((uint64_t)(uint32_t)m.in[i].item << 32) ^ (uint64_t)(uint32_t)(m.in[i].count * 64 + i));
+        }
+        if (!pub.near || working != pub.working) {
+            unpublishWorking();
+            for (int part : working) o.workingView.insert(WorkingKey(ps.body, ps.plot, part));
+            if (!working.empty()) o.workingByPlot[{ ps.body, ps.plot }] = working;
+            pub.working = working;
+        }
+        if (!pub.near || stalled != pub.stalled) { if (stalled.empty()) o.stalledByPlot.erase({ ps.body, ps.plot }); else o.stalledByPlot[{ ps.body, ps.plot }] = stalled; pub.stalled = stalled; }
+        if (!pub.near || unpowered != pub.unpowered) { if (unpowered.empty()) o.unpoweredByPlot.erase({ ps.body, ps.plot }); else o.unpoweredByPlot[{ ps.body, ps.plot }] = unpowered; pub.unpowered = unpowered; }
+        if (!pub.near || h != pub.chestHash || chests != pub.chests) {
+            unpublishChests();
+            for (const Machine& m : ps.machines) {
+                if (m.type != PartType::Chest) continue;
+                auto& v = o.chestView[std::make_tuple(ps.body, ps.plot, m.part)];
+                for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0 && Plain(m.in[i])) v.push_back({ m.in[i].item, m.in[i].count });
+            }
+            pub.chests = chests; pub.chestHash = h;
+        }
+        if (!pub.near || anvils != pub.anvils) { unpublishAnvils(); for (const auto& a : anvils) o.anvilView[std::make_tuple(ps.body, ps.plot, a.first)] = a.second; pub.anvils = anvils; }
+        pub.near = true;
+    }
+}
+// What workRateByPart holds on the near plots: the percent of every working EU machine on a short share, found afresh.
+std::map<uint64_t, int> RatesNow() {
+    std::map<uint64_t, int> r;
+    for (const PlotSim& ps : plots) {
+        if (!ps.nearPlayer) continue;
+        for (const Machine& m : ps.machines) {
+            if (m.status != MachineStatus::Working || PowerOf(m) != Power::Eu) continue;
+            const int need = JobEu(m);
+            if (need <= 0) continue;
+            const int rate = std::min(100, (int)((long long)m.received * 100 / need));
+            if (rate < 100) r[WorkingKey(ps.body, ps.plot, m.part)] = rate;
+        }
+    }
+    return r;
+}
+} // namespace
+
+// (#4874) The scan (no lock) plus the apply (under the lock) publish exactly what the old single locked pass did, tick for
+// tick: working, stalled, unpowered, chests, anvils, tanks, pumps and the slowed machines' rates, through a plot leaving
+// "near", coming back, and a full rebuild; and the scan itself leaves every published map alone.
+TEST(Factory, SplitViewPublicationMatchesTheOldSingleLockedPass) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear(); tankView.clear(); pumpView.clear();
+    constexpr int kPlots = 3;
+    std::vector<std::vector<std::array<int, 4>>> parts(kPlots);
+    std::vector<std::array<int, 3>> extra(kPlots); // an anvil, a boiler and a pump on each plot, off the chains
+    for (int p = 0; p < kPlots; ++p) {
+        LayoutMsg L = TestChains(1 + p, 10, parts[p]);
+        int part = 1000;
+        auto machine = [&](PartType t, int x) {
+            std::vector<Int3> cells;
+            for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ x + dx, dy, 30 + dz });
+            L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+            return part++;
+        };
+        extra[p] = { machine(PartType::Anvil, 0), machine(PartType::Boiler, 3), machine(PartType::WaterPump, 6) };
+        ApplyLayout(L);
+    }
+    std::vector<PlotSim*> all;
+    for (int p = 0; p < kPlots; ++p) all.push_back(FindPlot(7, 1 + p));
+    for (int p = 0; p < kPlots; ++p) { // a workpiece on the anvil, a few litres in the boiler, water in the pump's output
+        int buckets = 0;
+        InsertInto(all[p]->machines[all[p]->byPart.at(extra[p][0])], tables.item("stone"), 1, false, buckets);
+        all[p]->machines[all[p]->byPart.at(extra[p][1])].water = 5 + p;
+        all[p]->machines[all[p]->byPart.at(extra[p][2])].out[0].item = tables.item("water");
+        all[p]->machines[all[p]->byPart.at(extra[p][2])].out[0].count = 3 + p;
+    }
+    for (int p = 0; p < kPlots; ++p)
+        for (size_t g = 0; g < parts[p].size(); ++g) {
+            int buckets = 0;
+            if (g % 7 != 6) InsertInto(all[p]->machines[all[p]->byPart.at(parts[p][g][0])], tables.item("coal"), 16, false, buckets);
+            if (g % 3 == 2) continue;
+            InsertInto(all[p]->machines[all[p]->byPart.at(parts[p][g][1])], tables.item("stone"), 24, false, buckets);
+            InsertInto(all[p]->machines[all[p]->byPart.at(parts[p][g][2])], tables.item("stone"), 24, false, buckets);
+        }
+    all[2]->nearPlayer = false;
+    OldViews old;
+    MachineViewScan scan;
+    std::vector<PlotJob> jobs;
+    long long made = 0; int active = 0;
+    int sawWorking = 0, sawStalled = 0, sawUnpowered = 0, sawChest = 0, sawRated = 0, sawRateChange = 0, sawAnvil = 0, sawTank = 0, sawPump = 0;
+    size_t lastRates = 0;
+    for (int t = 0; t < 400; ++t) {
+        jobs.clear();
+        for (PlotSim* ps : all) jobs.push_back({ ps, 1 });
+        TickPlots(jobs, 1, made, active);
+        if (t == 120) all[2]->nearPlayer = true;      // comes near: published from scratch
+        if (t == 200) all[0]->nearPlayer = false;     // leaves: everything it published goes
+        if (t == 260) all[0]->nearPlayer = true;
+        if (t >= 30 && t % 3 == 0) // a short EU share on a working machine on the near plots, for some ticks
+            for (PlotSim* ps : all) for (Machine& m : ps->machines) if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu && JobEu(m) > 0) m.received = JobEu(m) * (t % 2 ? 40 : 75) / 100;
+        const bool rebuild = t == 300;
+        const auto beforeWorking = workingView; const auto beforeRates = workRateByPart; const auto beforeChests = chestView;
+        ScanMachineViews(scan);
+        EXPECT_EQ(workingView, beforeWorking) << "the scan publishes nothing";
+        EXPECT_EQ(workRateByPart, beforeRates);
+        EXPECT_EQ(chestView, beforeChests);
+        ApplyMachineViews(scan, rebuild);
+        OldPublish(old, rebuild);
+        EXPECT_EQ(workingView, old.workingView) << "tick " << t;
+        EXPECT_EQ(workingByPlot, old.workingByPlot) << "tick " << t;
+        EXPECT_EQ(stalledByPlot, old.stalledByPlot) << "tick " << t;
+        EXPECT_EQ(unpoweredByPlot, old.unpoweredByPlot) << "tick " << t;
+        EXPECT_EQ(chestView, old.chestView) << "tick " << t;
+        EXPECT_EQ(anvilView, old.anvilView) << "tick " << t;
+        EXPECT_EQ(tankView, old.tankView) << "tick " << t;
+        EXPECT_EQ(pumpView, old.pumpView) << "tick " << t;
+        EXPECT_EQ(workRateByPart, RatesNow()) << "tick " << t;
+        sawWorking += !workingView.empty(); sawStalled += !stalledByPlot.empty(); sawUnpowered += !unpoweredByPlot.empty(); sawChest += !chestView.empty();
+        sawAnvil += !anvilView.empty(); sawTank += !tankView.empty(); sawPump += !pumpView.empty();
+        sawRated += !workRateByPart.empty(); sawRateChange += workRateByPart.size() != lastRates; lastRates = workRateByPart.size();
+    }
+    EXPECT_GT(sawWorking, 100); EXPECT_GT(sawStalled, 100); EXPECT_GT(sawUnpowered, 0); EXPECT_GT(sawChest, 100);
+    EXPECT_GT(sawAnvil, 100) << "anvil workpieces were published"; EXPECT_GT(sawTank, 100) << "boiler tanks were published"; EXPECT_GT(sawPump, 100) << "pumps were published";
+    EXPECT_GT(sawRated, 10) << "slowed machines were published"; EXPECT_GT(sawRateChange, 3) << "and withdrawn again";
+    workerPool.stopAll();
+    plots.clear(); plotIndexDirty = true;
+    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear(); tankView.clear(); pumpView.clear();
+}
+
 TEST(Factory, SleepingMachinesAndNetworksChangeNothingButTheTime) {
     const ChainsRun awake = RunChains(false), sleeping = RunChains(true);
     EXPECT_GT(awake.made, 0) << "the chains work";
@@ -5035,6 +5276,91 @@ TEST(Factory, TheSummaryNeverMakesMoreThanTheFullSimWithLongCrafts) {
             printf("oracle (300-tick crafts): %-18s %-14s full %5lld  summary %5lld\n", names[p], item.c_str(), a, bsum);
             EXPECT_LE(bsum, a) << names[p] << ", " << item << ": the summary may never make more than the full sim";
         }
+}
+
+// (#4872) AdvanceSummary on a plot of many separate stone -> macerator -> chest groups (each its own item net and power net;
+// every third group's chest runs dry and every fourth generator's coal runs out: events). The result is pinned from the
+// version that looked at every node for every net (made/used per item and the plot's StateHash); `visits` counts the
+// bucket entries the solve touches (only the visit() calls: a quadratic loop outside visit() would not show), which must
+// grow with the groups, not with groups squared. `dense` extra groups each have one generator, three macerators and two
+// chests on ONE item net and one power net (stone in both chests and in two of the macerators, coal for the generator is
+// short in every other group), so several takers, tie-breaks, rounding remainders and shared chests are exercised.
+namespace {
+struct SumGroupsRun { std::string stats; uint64_t hash = 0; long long visits = 0; };
+SumGroupsRun RunSummaryGroups(int groups, bool mixed, long long ticks, int dense = 0) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<OraclePart> parts;
+    std::vector<Int3> conveyors, cables;
+    for (int g = 0; g < groups; ++g) {
+        const int z = g * 6;
+        parts.push_back({ PartType::Generator, 0, z }); parts.push_back({ PartType::Chest, 3, z });
+        parts.push_back({ PartType::Macerator, 6, z }); parts.push_back({ PartType::Chest, 9, z });
+        for (const Int3& c : Row(3, 10, z + 2)) conveyors.push_back(c);
+        for (const Int3& c : Row(0, 7, z - 1)) cables.push_back(c);
+    }
+    for (int d = 0; d < dense; ++d) {
+        const int z = (groups + d) * 6;
+        parts.push_back({ PartType::Generator, 0, z }); parts.push_back({ PartType::Chest, 3, z });
+        parts.push_back({ PartType::Macerator, 6, z }); parts.push_back({ PartType::Macerator, 9, z });
+        parts.push_back({ PartType::Macerator, 12, z }); parts.push_back({ PartType::Chest, 15, z });
+        for (const Int3& c : Row(3, 16, z + 2)) conveyors.push_back(c);
+        for (const Int3& c : Row(0, 13, z - 1)) cables.push_back(c);
+    }
+    ApplyLayout(OracleLayout(41, parts, conveyors, cables));
+    PlotSim& ps = *FindPlot(9, 41);
+    int ri = -1;
+    for (int i = 0; i < (int)tables.recipes.size() && ri < 0; ++i) { const Recipe& r = tables.recipes[i]; if (r.machine == PartType::Macerator && !r.in.empty() && r.in[0].item == tables.item("stone") && !r.out.empty()) ri = i; }
+    EXPECT_GE(ri, 0);
+    int b = 0;
+    for (int g = 0; g < groups; ++g) {
+        auto M = [&](int k) -> Machine& { return ps.machines[ps.byPart.at(g * 4 + k)]; };
+        InsertInto(M(0), tables.item("coal"), mixed && g % 4 == 1 ? 1 : 64, true, b);
+        InsertInto(M(1), tables.item("stone"), mixed && g % 3 == 0 ? 20 : 640, false, b);
+        M(0).euCap = (long long)std::max(1, Def(PartType::Generator).euOut) * kCapTicks;
+        M(2).capPerWindow[ri] = 12;
+    }
+    for (int d = 0; d < dense; ++d) {
+        const int base = groups * 4 + d * 6;
+        auto M = [&](int k) -> Machine& { return ps.machines[ps.byPart.at(base + k)]; };
+        InsertInto(M(0), tables.item("coal"), d % 2 == 1 ? 2 : 64, true, b);
+        InsertInto(M(1), tables.item("stone"), 300 + 37 * d, false, b);
+        InsertInto(M(5), tables.item("stone"), 150 + 11 * d, false, b);
+        InsertInto(M(2), tables.item("stone"), 40, false, b);
+        InsertInto(M(4), tables.item("stone"), 7 + d, false, b);
+        M(0).euCap = (long long)std::max(1, Def(PartType::Generator).euOut) * kCapTicks;
+        M(2).capPerWindow[ri] = 12; M(3).capPerWindow[ri] = 12; M(4).capPerWindow[ri] = 9;
+    }
+    gSumVisits = 0;
+    AdvanceSummary(ps, 0, ticks);
+    SumGroupsRun r;
+    r.visits = gSumVisits;
+    for (const auto& [item, s] : ps.stats.items) r.stats += tables.name(item) + ":" + std::to_string(s.made.total + s.made.acc) + "/" + std::to_string(s.used.total + s.used.acc) + " ";
+    r.hash = StateHash(ps);
+    plots.clear(); plotIndexDirty = true;
+    return r;
+}
+} // namespace
+
+TEST(Factory, TheSummarySolveGivesTheSameResultsWithManyNets) {
+    const SumGroupsRun r = RunSummaryGroups(12, true, 5 * 60 * kTicksPerSecond);
+    EXPECT_EQ(r.stats, std::string("coal:0/18 sand:960/0 stone:0/480 ")) << "per-item made/used";
+    EXPECT_EQ(r.hash, 7595590832928247937ull) << "the plot's StateHash";
+    // the same plot plus 6 groups with several machines and two shared chests on one net (pinned from the old AdvanceSummary: branch fix/4872-pin-old, commit e218d7f3)
+    const SumGroupsRun m = RunSummaryGroups(12, true, 5 * 60 * kTicksPerSecond, 6);
+    EXPECT_EQ(m.stats, std::string("coal:0/87 sand:2046/0 stone:0/1023 ")) << "per-item made/used, with the multi-machine groups";
+    EXPECT_EQ(m.hash, 5568852469726466578ull) << "the plot's StateHash, with the multi-machine groups";
+}
+
+// (counts only the visit() calls in the solve, see RunSummaryGroups: it cannot see a quadratic loop outside visit())
+TEST(Factory, TheSummarySolveWorkGrowsLinearlyWithTheNets) {
+    const long long a = RunSummaryGroups(20, false, 5 * 60 * kTicksPerSecond).visits;
+    const long long b = RunSummaryGroups(40, false, 5 * 60 * kTicksPerSecond).visits;
+    const long long c = RunSummaryGroups(80, false, 5 * 60 * kTicksPerSecond).visits;
+    printf("summary solve visits: 20 groups %lld, 40 groups %lld, 80 groups %lld\n", a, b, c);
+    EXPECT_GT(a, 0);
+    EXPECT_LE(b * 10, a * 21) << "doubling the nets about doubles the work";
+    EXPECT_LE(c * 10, b * 21);
 }
 
 // (#1763) The oracle with a formed structure: it enters the summary after measuring and still never makes more than the full sim.
@@ -6356,11 +6682,11 @@ TEST(Factory, AnAssemblerSetToDisassembleGivesBackPartsAtItsTiersYield) {
     const int wires = CountItems(M(1).out, kSlots, wire), tubes = CountItems(M(1).out, kSlots, tube);
     EXPECT_GT(wires, 0); EXPECT_LT(wires, 12) << "12 wires went in: rolled at 50% each, never all";
     EXPECT_LE(tubes, 6);
-    // MV: 75% (one tier below), overclocked one step: half the time at 3x the EU a tick (48 on one 32 EU/t generator: 2/3 speed)
+    // MV: 75% (one tier below), overclocked one step: half the time at 4x the EU a tick (64 on one 32 EU/t generator: half speed)
     EXPECT_EQ(InsertInto(M(2), circuit, 4, false, b), 0);
     M(2).dirty = true;
-    for (int t = 0; t < 4 * ticks; ++t) TickPlot(*ps, 1, made, active);
-    EXPECT_EQ(CountItems(M(2).in.data(), kSlots, circuit), 0) << "MV: four taken apart in 4 x 160 x 1/2 x 3/2 = 480 ticks";
+    for (int t = 0; t < 8 * ticks; ++t) TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(CountItems(M(2).in.data(), kSlots, circuit), 0) << "MV: four taken apart in 4 x 160 x 1/2 x 2 = 640 ticks";
     EXPECT_EQ(CountItems(M(2).out, kSlots, steel), 3) << "4 x 75% = 3 plates";
     plots.clear(); plotIndexDirty = true;
 }
@@ -6389,7 +6715,7 @@ TEST(Factory, DisassemblyJobRestartsWhenTheSlotsItemChanges) {
     EXPECT_EQ(m1.disTicks, 200);
     plots.clear(); plotIndexDirty = true;
 }
-// (#1427 L7a) Tiers: an MV macerator runs the LV iron recipe overclocked one step (half the time, three times the EU a
+// (#1427 L7a) Tiers: an MV macerator runs the LV iron recipe overclocked one step (half the time, four times the EU a
 // tick); a recipe a tier above a machine never starts in it.
 TEST(Factory, AHigherTierMachineOverclocksALowerRecipeAndALowerOneRefusesAHigherRecipe) {
     LoadRecipes();
@@ -6408,7 +6734,7 @@ TEST(Factory, AHigherTierMachineOverclocksALowerRecipeAndALowerOneRefusesAHigher
     ASSERT_NE(iron, nullptr);
     EXPECT_EQ(iron->tier, 0) << "no tier column: the macerator's first, LV";
     EXPECT_EQ(TicksOf(mv, *iron), iron->ticks / 2);
-    EXPECT_EQ(EuOf(mv, *iron), iron->eu * 3);
+    EXPECT_EQ(EuOf(mv, *iron), iron->eu * 4);
     EXPECT_EQ(TicksOf(lv, *iron), iron->ticks);
     int b = 0;
     InsertInto(gen, tables.item("coal"), 32, true, b);
@@ -7537,6 +7863,23 @@ TEST(Factory, SavedRecipeNameChecksTheIndexOnLoad) {
     ps = FindPlot(9, 3);
     ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, -1);
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#4875) The per-status tick counters: every machine adds dt to its kind's row at its status, every tick, asleep or not
+// (pinned from the old per-machine map lookup).
+TEST(Factory, StatusTicksCountEveryMachineEveryTickByKindAndStatus) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    ApplyLayout(OracleLayout(2, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 }, { PartType::Macerator, 6, 0 } }, {}, Row(0, 4, -1)));
+    PlotSim& ps = *FindPlot(9, 2);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 50; ++t) TickPlot(ps, 1, made, active);
+    for (int t = 0; t < 10; ++t) TickPlot(ps, 3, made, active);
+    auto total = [&](PartType k) { long long n = 0; for (long long v : ps.stats.statusTicks[(int)k]) n += v; return n; };
+    EXPECT_EQ(total(PartType::Generator), 50 + 30);
+    EXPECT_EQ(total(PartType::Macerator), 2 * (50 + 30));
+    EXPECT_EQ(ps.stats.statusTicks.size(), 2u) << "only kinds with a machine have a row";
     plots.clear(); plotIndexDirty = true;
 }
 

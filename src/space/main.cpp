@@ -491,7 +491,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         if (start->trees) start->trees->addClearing(start->toLocal(feet), 14.0f);
     }
     // The starting kit by difficulty (a save restores its own inventory and difficulty).
-    if (reset) { worldDifficulty = settings.difficulty; worldXpRate = settings.xpRate; } // (xp: #883)
+    if (reset) { worldDifficulty = settings.difficulty; worldXpRate = settings.xpRate; World_SetLength(WorldLength::Normal); } // (xp: #883) (#4284) a new world starts at Normal
     if (inventory.count("telescope") == 0) inventory.add("telescope", 1);
     if (inventory.count("map") == 0 && worldDifficulty != 2) inventory.add("map", 1); // hard: find your own way
     if (reset && worldDifficulty == 0) inventory.add("berries", 6);
@@ -15003,6 +15003,7 @@ int main(int argc, char** argv)
                 SetWorldSavePath(save.c_str());
                 NewWorld_Apply(nw);
                 settings.difficulty = nw.difficulty; settings.xpRate = nw.xpRate; Settings_Save();
+                World_SetLength(nw.length);
                 gameState = 0; // (the menu again if it fails: the Host page says why)
                 hostSave(hostNewWorldReq, save, nw.seed != 0 ? nw.seed : worldGen.seed, true);
             } else if (gameState == 3 && hostNewWorldPending && nw.kind == NewWorldChoice::Cancel) {
@@ -15022,6 +15023,7 @@ int main(int argc, char** argv)
                         PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
                     } else {
                         StartNewWorld(world, true, !bench);
+                        World_SetLength(nw.length); // (#4284) the screen's pick, applied after the reset above
                     }
                 }
                 if (!cancelled) {

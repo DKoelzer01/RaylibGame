@@ -247,7 +247,12 @@ void Events_Update(Scene& world, float dt) {
     if (AboveGround(*pf, me) > 400.0f) return;                             // on the ground (or near it) only
     const double now = WorldTime();
     if (now < showerEnd && DarkAt(world, *body, me)) {
-        if (seenShower != showerId) { seenShower = showerId; GameUI_Toast("A meteor shower lights up the sky"); }
+        if (seenShower != showerId) {
+            seenShower = showerId;
+            GameUI_Toast("A meteor shower lights up the sky");
+            if (const int boom = Audio_Sound("thunder_far"); boom >= 0) // (#4024) the boom carries the shower too
+                Audio_PlaySound(boom, AudioBus::Effects, AudioPriority::Normal, 0.7f, 1.0f);
+        }
         if ((nextStreak -= dt) <= 0.0f) { // a streak high over the player, crossing the sky
             nextStreak = 0.12f + 0.35f * Rand();
             const Vector3 up = body->dirToWorld(Vector3Normalize(me));
@@ -317,3 +322,11 @@ bool Events_LoadLine(const char* tok, FILE* f) {
 bool Events_TestImpact(Scene& world, Planetoid& body, float dist, float bearing) {
     return Impact(world, body, body.toLocalOf(player.position, world.renderOrigin), dist, bearing, false); // the crater at once
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(AudioToastCues, ShowerBoomNameResolves) {
+    EXPECT_TRUE(Audio_HasProcedural("thunder_far")) << "the shower cue (#4024)";
+}
+#endif
