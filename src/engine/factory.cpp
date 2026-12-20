@@ -5058,8 +5058,8 @@ SumGroupsRun RunSummaryGroups(int groups, bool mixed, long long ticks) {
     }
     ApplyLayout(OracleLayout(41, parts, conveyors, cables));
     PlotSim& ps = *FindPlot(9, 41);
-    const auto* stone = RecipeFor(PartType::Macerator, "stone");
-    int ri = -1; for (int i = 0; i < (int)tables.recipes.size(); ++i) if (stone && &tables.recipes[i] == stone) ri = i;
+    int ri = -1;
+    for (int i = 0; i < (int)tables.recipes.size() && ri < 0; ++i) { const Recipe& r = tables.recipes[i]; if (r.machine == PartType::Macerator && !r.in.empty() && r.in[0].item == tables.item("stone") && !r.out.empty()) ri = i; }
     EXPECT_GE(ri, 0);
     int b = 0;
     for (int g = 0; g < groups; ++g) {
