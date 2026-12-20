@@ -30,6 +30,11 @@
 
 bool benchMode = false; // set by the game executables (--bench)
 
+static int gShadowQuality = 2; // (#4881) 0 Low, 1 Medium, 2 High
+void Scene_SetShadowQuality(int quality) { gShadowQuality = std::clamp(quality, 0, 2); }
+int Scene_ShadowQuality() { return gShadowQuality; }
+bool Scene_WideShadowsWanted(int quality) { return quality >= 1; }
+
 // ---------------------------------------------------------------------------------------------
 // HotShader
 // ---------------------------------------------------------------------------------------------
@@ -708,7 +713,7 @@ void Scene::drawScene(int gamestate) {
     GpuTimer_Mark("shadow:far"); // (#4879) one mark per cascade; "shadow" below is only what follows them
     renderCascade(shadowNear, shadowNearHalfExtent, snapCentre(shadowNearHalfExtent), lightSpaceNear, false);
     GpuTimer_Mark("shadow:near");
-    if (wideShadows && shadowWide.id > 0) { // #138: the wide terrain cascade, with its own depth range, every wideEvery frames
+    if (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) { // #138: the wide terrain cascade (#4881: not on Low), with its own depth range, every wideEvery frames
         if (wideFrame++ % std::max(1, wideEvery) == 0) {
             rlSetClipPlanes(1.0, shadowWideDistance * 2.0);
             renderCascade(shadowWide, shadowWideHalfExtent, snapCentre(shadowWideHalfExtent), lightSpaceWideDrawn, false, true);
@@ -718,6 +723,8 @@ void Scene::drawScene(int gamestate) {
         // Render space moved with the floating origin since it was drawn: shift the lookup back to that frame's space.
         const Vector3 shift = (renderOrigin - wideOrigin).toFloat();
         lightSpaceWide = MatrixMultiply(MatrixTranslate(shift.x, shift.y, shift.z), lightSpaceWideDrawn);
+    } else {
+        wideFrame = 0; // (#4881) off (Low) or unavailable: the first frame back redraws the wide map, not up to wideEvery-1 stale ones
     }
     GpuTimer_Mark("shadow");
     KickGpu();
@@ -749,7 +756,7 @@ void Scene::drawScene(int gamestate) {
     const float shadowDepthRange = (float)(sunDistance * 2.0 - 1.0);
     SetShaderValue(s, GetShaderLocation(s, "shadowDepthRange"), &shadowDepthRange, SHADER_UNIFORM_FLOAT);
     {   // #138: the wide terrain cascade (its matrix, texel and depth range; off: wideShadowOn 0)
-        const int on = (wideShadows && shadowWide.id > 0) ? 1 : 0;
+        const int on = (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
         SetShaderValue(s, GetShaderLocation(s, "wideShadowOn"), &on, SHADER_UNIFORM_INT);
         if (on) {
             SetShaderValueMatrix(s, GetShaderLocation(s, "lightSpaceWide"), lightSpaceWide);
