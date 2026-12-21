@@ -5,6 +5,7 @@
 #include "buildtool.h" // extern BuildToolState& buildTool; int part
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <cctype>
 
 namespace ShapePicker {
@@ -171,6 +172,55 @@ void NotePicked(int shapeIndex) {
     if (recent.size() > 8) recent.pop_back();
 }
 
+std::vector<int> CycleOrder() {
+    std::vector<int> fav = favourites;
+    std::sort(fav.begin(), fav.end());
+    for (int r : recent)
+        if (std::find(fav.begin(), fav.end(), r) == fav.end()) fav.push_back(r);
+    if (fav.empty())
+        for (int i = 0; i < kShapeCount; ++i) fav.push_back(i);
+    return fav;
+}
+
+int NextInCycle(int currentShape, int dir) {
+    const std::vector<int> order = CycleOrder();
+    const int n = (int)order.size();
+    auto it = std::find(order.begin(), order.end(), currentShape);
+    if (it == order.end()) return dir > 0 ? order.front() : order.back();
+    const int k = (int)(it - order.begin());
+    return order[((k + (dir > 0 ? 1 : n - 1)) % n)];
+}
+
+void CycleList(int dir) {
+    int cur = -1;
+    for (int i = 0; i < kShapeCount; ++i) if ((int)kShapes[i] == buildTool.part) cur = i;
+    buildTool.part = (int)kShapes[NextInCycle(cur, dir)];
+}
+
+std::string FavouritesLine() {
+    if (favourites.empty()) return "";
+    std::vector<int> fav = favourites;
+    std::sort(fav.begin(), fav.end());
+    std::string s = "favourites";
+    for (int i : fav) s += " " + std::to_string(i);
+    return s + "\n";
+}
+
+bool LoadFavouritesLine(const char* tok, FILE* f) {
+    if (strcmp(tok, "favourites") != 0) return false;
+    char rest[256] = {};
+    favourites.clear();
+    if (!fgets(rest, sizeof(rest), f)) return true;
+    for (const char* p = rest; *p;) {
+        char* end = nullptr;
+        const long v = strtol(p, &end, 10);
+        if (end == p) break;
+        if (v >= 0 && v < kShapeCount && !IsFavourite((int)v)) favourites.push_back((int)v);
+        p = end;
+    }
+    return true;
+}
+
 int Pick(int shapeIndex) { NotePicked(shapeIndex); return (int)kShapes[shapeIndex]; }
 
 void Draw() {
@@ -269,7 +319,7 @@ TEST(ShapePickerLogic, SearchIsACaseInsensitiveWordPrefix) {
     SetSearch("BEAM");
     EXPECT_EQ(Visible(), (std::vector<int>{4, 5, 6}));
     SetSearch("pane");
-    EXPECT_EQ(Visible(), (std::vector<int>{9}));
+    EXPECT_EQ(Visible(), (std::vector<int>{9, 14}));
     SetSearch("zzz");
     EXPECT_EQ(Visible(), (std::vector<int>{}));
     SetSearch("");
@@ -291,6 +341,65 @@ TEST(ShapePickerLogic, FavouriteTogglesAndShowsInItsCategory) {
     EXPECT_EQ(Visible(), (std::vector<int>{3}));
     EXPECT_FALSE(ToggleFavourite(3));
     EXPECT_EQ(Visible(), (std::vector<int>{}));
+}
+
+TEST(ShapePickerCycle, FallsBackToEveryShapeWhenListsEmpty) {
+    Reset();
+    EXPECT_EQ((int)CycleOrder().size(), kShapeCount);
+    EXPECT_EQ(NextInCycle(0, 1), 1);
+    EXPECT_EQ(NextInCycle(0, -1), kShapeCount - 1);
+    EXPECT_EQ(NextInCycle(kShapeCount - 1, 1), 0);
+}
+
+TEST(ShapePickerCycle, CyclesFavouritesThenRecentOnly) {
+    Reset();
+    ToggleFavourite(7); ToggleFavourite(2);
+    NotePicked(5); NotePicked(7); // 7 is both: listed once
+    EXPECT_EQ(CycleOrder(), (std::vector<int>{2, 7, 5}));
+    EXPECT_EQ(NextInCycle(2, 1), 7);
+    EXPECT_EQ(NextInCycle(5, 1), 2);
+    EXPECT_EQ(NextInCycle(2, -1), 5);
+    EXPECT_EQ(NextInCycle(9, 1), 2);  // not in the list: enter at the ends
+    EXPECT_EQ(NextInCycle(9, -1), 5);
+}
+
+TEST(ShapePickerCycle, WheelCycleDoesNotNoteRecent) {
+    Reset();
+    ToggleFavourite(3); ToggleFavourite(7);
+    buildTool.part = (int)kShapes[3];
+    CycleList(1);
+    EXPECT_EQ(buildTool.part, (int)kShapes[7]);
+    EXPECT_TRUE(Recent().empty());
+}
+
+TEST(ShapePickerSave, FavouritesLineRoundTripsAscending) {
+    Reset();
+    EXPECT_EQ(FavouritesLine(), "");
+    ToggleFavourite(7); ToggleFavourite(2);
+    EXPECT_EQ(FavouritesLine(), "favourites 2 7\n");
+    const char* path = "shapepicker_fav_test.tmp";
+    FILE* w = fopen(path, "wb"); ASSERT_TRUE(w);
+    fputs("favourites 2 7\nfavourites_x 1\n", w); fclose(w);
+    Reset();
+    NotePicked(4);
+    FILE* r = fopen(path, "rb"); ASSERT_TRUE(r);
+    char tok[64] = {};
+    ASSERT_EQ(fscanf(r, "%63s", tok), 1);
+    EXPECT_TRUE(LoadFavouritesLine(tok, r));
+    EXPECT_TRUE(IsFavourite(2)); EXPECT_TRUE(IsFavourite(7));
+    EXPECT_EQ(Recent(), (std::vector<int>{4})) << "Recent is session-only";
+    ASSERT_EQ(fscanf(r, "%63s", tok), 1);
+    EXPECT_FALSE(LoadFavouritesLine(tok, r)) << "another token is not ours";
+    fclose(r); remove(path);
+}
+
+TEST(ShapePickerSave, OldFileWithoutTheLineLoadsNone) {
+    Reset();
+    ToggleFavourite(1);
+    EXPECT_FALSE(LoadFavouritesLine("hotbar", stdin));
+    EXPECT_TRUE(IsFavourite(1)) << "untouched until a favourites line is read";
+    Reset();
+    EXPECT_EQ(FavouritesLine(), "");
 }
 
 TEST(ShapePickerState, TapPinsLongHoldCloses) {

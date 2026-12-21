@@ -103,11 +103,10 @@ SCENARIO("skills/combat-xp") {
     });
     s.step("a bronze sword and a dummy", 6.0, [](ScenarioCtx& c) {
         if (c.t < 0.5) return false;
-        const Recipe* sword = nullptr;
-        for (const Recipe& r : itemDB.recipes()) if (r.output == "weapon_sword" && !r.inputs.empty() && r.inputs[0].first == "bronze_blade") sword = &r;
-        if (!c.check("a bronze sword recipe", sword != nullptr)) { c.fail("no recipe"); return true; }
-        for (const auto& in : sword->inputs) inventory.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second);
-        c.check("crafted", inventory.craft(*sword));
+        inventory.add("bronze_blade", 2); inventory.add("wood_handle", 1);
+        AssemblySlots sl; sl.head = "bronze_blade"; sl.handle = "wood_handle";
+        InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+        if (!c.check("assembled from slots", Composed_Assemble("weapon_sword", sl, inventory, out, &why))) { c.fail("no sword"); return true; }
         Vector3 right;
         S.at = GroundAhead(c, 1.3f, right);
         S.face = Vector3CrossProduct(Vector3Normalize(EyeLocal(c)), right); // its back to the player

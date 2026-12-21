@@ -2,6 +2,7 @@
 #include "terrainmaterial.h"
 #include "biomevariants.h"
 #include "gamerng.h"
+#include "net.h"
 #include "world.h"
 #include "playerinput.h"
 #include "inventory.h"
@@ -996,6 +997,32 @@ void TerrainTool_PlantRemoved(Planetoid& body, uint64_t id, double when, bool mi
     if (mine && standing) ShowDrops(TerrainTool_PlantDrops(body, p)); // (the items themselves came as inventory deltas)
     if (id == pendingFell) pendingFell = 0;
     body.trees->remove(id, when);
+}
+bool TerrainTool_PlantSaplingFor(Inventory& inv, Planetoid& body, Vector3 local, std::string* why) {
+    auto refuse = [&](const char* m) { if (why) *why = m; return false; };
+    if (gNetRole == NetRole::Client) return refuse("Only the host can plant trees for now");
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || !body.trees || !body.edits) return refuse("Nothing grows here");
+    if (inv.count("sapling") <= 0) return refuse("No sapling");
+    const float len = Vector3Length(local);
+    if (len < 1.0f) return refuse("Can't plant there");
+    const Vector3 up = Vector3Scale(local, 1.0f / len);
+    const VoxelMaterial m = body.materialAt(Vector3Subtract(local, Vector3Scale(up, 0.3f)));
+    if (m != VoxelMaterial::Grass && m != VoxelMaterial::Regolith) return refuse("Saplings need soil: grass or dirt");
+    uint64_t id = 0; Vector3 ground{};
+    if (!PlantedLocate(*pf, *body.edits, local, id, ground) || Vector3Distance(ground, local) > 1.5f) return refuse("Can't plant there");
+    std::vector<Plant> near;
+    body.trees->plantsNear(ground, 3.0f, near);
+    if (!near.empty() || PlantedNearStored(body.netId, ground, pf->radius, 3.0f)) return refuse("Too close to another plant");
+    // The species: one of the wild trees around, so the local mix (a dominant species, two others) decides.
+    std::vector<Plant> wood;
+    body.trees->plantsNear(ground, 40.0f, wood);
+    wood.erase(std::remove_if(wood.begin(), wood.end(), [](const Plant& p) { return !p.tree() || IsPlantedId(p.id); }), wood.end());
+    const WoodSpecies sp = wood.empty() ? WoodSpecies::Oak : SpeciesOfVariant(wood[GameRng_Int(0, (int)wood.size() - 1)].variant);
+    PlantedTree rec; rec.id = id; rec.variant = (int)sp * kTreeClasses + 1; rec.plantedAt = WorldTime(); // medium class when grown
+    if (!gTreePlants.Add(body.netId, rec)) return refuse("A tree is already growing there");
+    if (!inv.remove("sapling", 1)) { gTreePlants.Remove(body.netId, id); return refuse("No sapling"); }
+    return true;
 }
 float TerrainTool_ChopProgress() { return hasPlant && chopId == plantHit.plant.id ? std::min(chopWork, 1.0f) : 0.0f; }
 bool TerrainTool_AimingPlant(uint64_t* id) {

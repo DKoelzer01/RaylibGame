@@ -4,8 +4,8 @@ title: Per-player magic state - pool, magic sight, strain and burden, the shrine
 kind: subsystem
 area: ui-ux
 topics: [magic, player, saves]
-sources: [src/space/magicsight.h, src/space/burden.h, src/space/shrine.h, src/space/tome.h, src/space/playersession.h, "#1249", "#1255", "#2402", "#1251"]
-paths: [src/space/magicsight.h, src/space/burden.h, src/space/shrine.h, src/space/tome.h]
+sources: [src/space/magicsight.h, src/space/burden.h, src/space/shrine.h, src/space/tome.h, src/space/playersession.h, src/space/ritual.h, src/space/ritual.cpp, "#1249", "#1255", "#2402", "#1251", "#1259"]
+paths: [src/space/magicsight.h, src/space/burden.h, src/space/shrine.h, src/space/tome.h, src/space/ritual.h, src/space/ritual.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 b86e3ffe ui-ux-session
@@ -21,6 +21,6 @@ status: reviewed
 
 **Tome (#1251, `tome.h`):** pages (`resources/data/tome.txt`) cost aspects and are kept per TEAM; aspects are per player. A page's `unlocks` may hold `spell:<token id>`; this gates the editor and the server's edit check. Protocol: `TomeUnlock` (client), `TomePages` (server; `kMaxTomePages = 128`).
 
-**Rituals:** there is no ritual code on staging; `burden.h` only mentions rituals as a future strain source and cure, and the plan is `docs/plans/magic-pass-2.md`.
+**Rituals (#1259, `src/space/ritual.h`):** `Ritual_LoadText` parses `resources/data/rituals.txt` (purification, weather calling). `Ritual_StartLocal` checks the site, daily limit and reagents in the player inventory, adds strain (a backlash consumes nothing) and a 2.0 burden toll (GUESS), then `Burden_Cure` or `Weather_CallRitual`, records the day, counts `QuestBook_Count("arcane_ritual")` and toasts. `Ritual_Unlocked` follows the team's `circle_rituals` tome page. `Ritual_Update`, called from `MagicSight_Update`, opens the window near a TransmutationCircle or Shrine part within `kRitualRange` = 4 m (GUESS) on the semicolon key (GUESS; R is Act::Rotate). Scenario `magic/ritual`.
 
 Everything here is behind `RAYLIBGAME_MAGIC`.

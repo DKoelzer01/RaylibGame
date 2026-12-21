@@ -7,6 +7,7 @@
 #include "microtext.h"
 #include "jobsystem.h" // (#3405) JobTag::ChunkMesh, the micro mesh jobs
 #include "multiblock.h"
+#include "decor.h"
 #include "contraption.h"
 #include "translucent.h"
 #include "profiler.h" // (#3564) the plot remesh / section build zones
@@ -90,6 +91,11 @@ constexpr const char* kPartSaveNames[] = {
     "Piston", // (#3839) last type, enum order.
     "Table", "Shelf", "Bench", "Seat", // (#3775) appended
     "ValleyRoof", // (#3727) appended
+    // (#3244)
+    "Slab2", "Slope2", "Corner2", "Pane2", "Panel2", "Stair", "Arch", "Column", "WindowFrame", "Decor", "DecorTall",
+    "SlopeLow", // (#3244 R4)
+    "Brace", // (#3244 P4)
+    "Board", // (#3244)
     "LaunchPad", // (#4326) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
@@ -238,6 +244,20 @@ const char* PartName(PartType t) {
         case PartType::SteamEngine: return "steam engine"; // (#1271 L3)
         case PartType::Dynamo: return "dynamo";
         case PartType::Motor: return "electric motor";
+        case PartType::Slab2: return "Slab 2x2";
+        case PartType::Slope2: return "Slope 2x2";
+        case PartType::Corner2: return "Corner 2x2";
+        case PartType::Pane2: return "Pane 1 m";
+        case PartType::Panel2: return "Panel 1 m";
+        case PartType::Stair: return "Stair";
+        case PartType::Arch: return "Arch";
+        case PartType::Column: return "Column";
+        case PartType::WindowFrame: return "Window frame";
+        case PartType::Decor: return "Decor";
+        case PartType::DecorTall: return "Decor (tall)";
+        case PartType::SlopeLow: return "Slope 2:1";
+        case PartType::Brace: return "Brace";
+        case PartType::Board: return "Board";
         default: return "?";
     }
 }
@@ -247,6 +267,11 @@ int PartCostCount(PartType t) {
         case PartType::Beam2: return 2; // beams are placed as single cubes (#200): one item a cell, as a cube
         case PartType::Beam4: return 4;
         case PartType::Beam8: return 8;
+        case PartType::Slab2: return 2; case PartType::Slope2: return 4; case PartType::Corner2: return 3; // (#3244 E3) guessed
+        case PartType::Pane2: return 1; case PartType::Panel2: return 2; case PartType::Stair: return 4;
+        case PartType::Arch: return 2; case PartType::Column: return 4; case PartType::WindowFrame: return 2;
+        case PartType::SlopeLow: return 6; // (#3244 R4) guessed
+        case PartType::Board: return 1; // (#3244) one cell of material
         default: return 1; // cube, slope, corner; connectors and machines: one of their own item
     }
 }
@@ -348,6 +373,7 @@ const char* PartCostItem(PartType t) {
             const char* id = Multiblock_PartItem(t, 0);
             return *id ? id : "stone_brick";
         }
+        case PartType::Pane2: return "glass"; // (#3244 E3) guessed
         default: { const char* m = PartMachineName(t); return m ? m : "stone_brick"; } // shapes: material 0 (#1090: was concrete)
     }
 }
@@ -406,6 +432,16 @@ namespace {
         { "peridot_block", "Peridot", { 140, 190, 40, 255 } },
         { "obsidian_block", "Obsidian", { 30, 26, 36, 255 } },
         { "diamond_block", "Diamond", { 220, 236, 244, 255 } },
+        // (#3244 E5) Nine more building materials, appended (parts save the index).
+        { "slate", "Slate", { 88, 94, 104, 255 } },
+        { "thatch", "Thatch", { 214, 186, 110, 255 } },
+        { "mossy_stone_brick", "Mossy stone brick", { 118, 130, 108, 255 } },
+        { "rusted_iron_plate", "Rusted iron plate", { 150, 92, 60, 255 } },
+        { "vines", "Vines", { 62, 104, 54, 255 } },
+        { "brass", "Brass", { 206, 168, 84, 255 } },
+        { "composite_panel", "Composite panel", { 226, 224, 216, 255 } },
+        { "glow_crystal", "Glow crystal", { 110, 220, 230, 255 } },
+        { "cracked_marble", "Cracked marble", { 210, 208, 204, 255 } },
     };
 }
 int BuildMaterialCount() { return (int)(sizeof(kBuildMaterials) / sizeof(kBuildMaterials[0])); }
@@ -415,7 +451,12 @@ int BuildMaterialForItem(const char* item) {
     return -1;
 }
 const char* PartItem(const Part& p) {
-    if (IsShape(p.type)) return GetBuildMaterial(p.material).item;
+    if (IsShape(p.type) || p.type == PartType::Arch || p.type == PartType::Column || p.type == PartType::WindowFrame) // (#3244 E3): built from a material like shapes
+        return GetBuildMaterial(p.material).item;
+    if (p.type == PartType::Decor || p.type == PartType::DecorTall) { // (#3244 E3): the catalog entry's item; stone brick when out of range
+        const DecorEntry* e = (p.material < Decor_Count()) ? Decor_Get((int)p.material) : nullptr;
+        return e ? e->item.c_str() : "stone_brick";
+    }
     if (IsMultiblockPart(p.type)) { const char* id = Multiblock_PartItem(p.type, p.material); if (*id) return id; } // (#1429)
     if (p.material > 0 && IsMachine(p.type)) { // (#1427 L7a) a tiered machine's variant: its step in the material
         static std::mutex m;
@@ -519,26 +560,40 @@ enum PartPattern : unsigned char {
     PatGem, PatLog, PatClay, PatIce, PatCoal, PatLamp, PatMarble, PatLadder, // PatLadder (#1105): rails and rungs, the rest cut away (parts.fs)
     PatMachine = 20, PatConveyor, PatCable, PatFarmland, PatHull
 };
+static unsigned char ItemPattern(const std::string& item) {
+    auto ends = [&](const char* s) { const size_t n = strlen(s); return item.size() >= n && item.compare(item.size() - n, n, s) == 0; };
+    if (ends("_planks")) return PatPlanks;
+    if (ends("_log")) return PatLog;
+    if (ends("_plaster")) return PatPlaster;
+    if (ends("_glass") || item == "glass") return PatGlass;
+    if (ends("_block")) return PatGem;
+    if (item == "stone_brick") return PatStone;
+    if (item == "iron_plate") return PatMetal;
+    if (item == "heat_shield_tile") return PatTiles;
+    if (item == "brick") return PatBrick;
+    // #1098: dressed stone keeps each rock's old look (dirt and clay parts became stone brick and brick)
+    if (item == "marble_brick" || item == "limestone_brick") return PatMarble;
+    if (item == "granite_brick" || item == "basalt_brick" || item == "sandstone_brick") return PatPolished;
+    if (item == "ice") return PatIce;
+    if (item == "coal") return PatCoal;
+    if (item == "lamp") return PatLamp;
+    // (#3244 E5) The nine appended building materials.
+    if (item == "slate") return PatPolished;
+    if (item == "thatch" || item == "vines") return PatPlanks;
+    if (item == "mossy_stone_brick") return PatStone;
+    if (item == "rusted_iron_plate" || item == "brass") return PatMetal;
+    if (item == "composite_panel") return PatConcrete;
+    if (item == "glow_crystal") return PatGem;
+    if (item == "cracked_marble") return PatMarble;
+    return PatConcrete;
+}
+
 static unsigned char PartPatternOf(const Part& p) {
-    if (IsShape(p.type)) {
-        const std::string item = GetBuildMaterial(p.material).item;
-        auto ends = [&](const char* s) { const size_t n = strlen(s); return item.size() >= n && item.compare(item.size() - n, n, s) == 0; };
-        if (ends("_planks")) return PatPlanks;
-        if (ends("_log")) return PatLog;
-        if (ends("_plaster")) return PatPlaster;
-        if (ends("_glass") || item == "glass") return PatGlass;
-        if (ends("_block")) return PatGem;
-        if (item == "stone_brick") return PatStone;
-        if (item == "iron_plate") return PatMetal;
-        if (item == "heat_shield_tile") return PatTiles;
-        if (item == "brick") return PatBrick;
-        // #1098: dressed stone keeps each rock's old look (dirt and clay parts became stone brick and brick)
-        if (item == "marble_brick" || item == "limestone_brick") return PatMarble;
-        if (item == "granite_brick" || item == "basalt_brick" || item == "sandstone_brick") return PatPolished;
-        if (item == "ice") return PatIce;
-        if (item == "coal") return PatCoal;
-        if (item == "lamp") return PatLamp;
-        return PatConcrete;
+    if (IsShape(p.type) || p.type == PartType::Arch || p.type == PartType::Column || p.type == PartType::WindowFrame) // (#3244 E3): built from a material like shapes
+        return ItemPattern(GetBuildMaterial(p.material).item);
+    if (p.type == PartType::Decor || p.type == PartType::DecorTall) { // (#3244 E3): the catalog entry's item picks the pattern
+        const DecorEntry* e = (p.material < Decor_Count()) ? Decor_Get((int)p.material) : nullptr;
+        return e ? ItemPattern(e->item) : PatConcrete;
     }
     switch (p.type) {
         case PartType::Chest: case PartType::Fence: case PartType::Gate: return PatPlanks;
@@ -731,6 +786,78 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             for (int z = 0; z < n; ++z) out.push_back({ { 0, 0, z }, full });
             break;
         }
+        case PartType::Slab2: { // (#3244 E1) the lower half of a 2 x 2 footprint (Slab over x,z)
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 0.5f;
+            for (int z = 0; z < 2; ++z) for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, z }, s });
+            break;
+        }
+        case PartType::Slope2: { // (#3244 E1) the wedge y+z<=2 over the 2 x 2 x 2, rising toward -z like Slope
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 1 }; s.d[0] = 1.0f; // the cut cells keep the local planes
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, 0 }, full }); // the bottom front row is whole
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 1, 0 }, s }); // the top front row is cut
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, 1 }, s }); // the bottom back row is cut
+            break;
+        }
+        case PartType::Corner2: { // (#3244 E1) Corner's planes at double extent (part-space y+z<=2, x+y<=2)
+            CellShape xy; xy.full = false; xy.planes = 1; xy.n[0] = { 1, 1, 0 }; xy.d[0] = 1.0f; // cut by x+y<=2 alone
+            CellShape yz; yz.full = false; yz.planes = 1; yz.n[0] = { 0, 1, 1 }; yz.d[0] = 1.0f; // cut by y+z<=2 alone
+            CellShape both; both.full = false; both.planes = 2; both.n[0] = { 0, 1, 1 }; both.d[0] = 1.0f; both.n[1] = { 1, 1, 0 }; both.d[1] = 1.0f; // both
+            out.push_back({ { 0, 0, 0 }, full }); // the corner cell itself is whole
+            out.push_back({ { 1, 0, 0 }, xy });
+            out.push_back({ { 0, 1, 0 }, both });
+            out.push_back({ { 0, 0, 1 }, yz });
+            out.push_back({ { 1, 0, 1 }, both });
+            break;
+        }
+        case PartType::Pane2: { // (#3244 E1) a 1 m thin board through the middle in z (Pane, 1 x 2 in x,y)
+            CellShape s; s.full = false; s.planes = 2; s.n[0] = { 0, 0, 1 }; s.d[0] = 0.56f; s.n[1] = { 0, 0, -1 }; s.d[1] = -0.44f;
+            for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, 0 }, s });
+            break;
+        }
+        case PartType::Panel2: { // (#3244 E1) Panel's half thickness against the z=0 face (1 x 2 in x,y)
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 0, 1 }; s.d[0] = 0.5f;
+            for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, 0 }, s });
+            break;
+        }
+        case PartType::Stair: { // (#3244 E1) the bottom 2 x 2 layer plus the top back half
+            for (int z = 0; z < 2; ++z) for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, z }, full });
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 1, 1 }, full });
+            break;
+        }
+        case PartType::Arch: // (#3244 E1) the two top corner cells, spanning x at the front
+            out.push_back({ { 0, 1, 0 }, full }); out.push_back({ { 1, 1, 0 }, full });
+            break;
+        case PartType::Column: // (#3244 E1) the 2 x 2 x 2 column
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::WindowFrame: // (#3244 E1) the 2 x 2 x 2 frame
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::Decor: // (#3244 E1) the 2 x 2 x 2 decor block
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::DecorTall: // (#3244 E1) 2 x 4 x 2 (y up to 3)
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 4; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::SlopeLow: { // wedge y + z/2 <= 2 over part-space x 0..1, y 0..1, z -2..1 (centred on the origin so the turned-round wedge has the same origin z: a near and a far wedge never share an origin), rising toward -z
+            auto cut = [](float d) { CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0.5f }; s.d[0] = d; return s; };
+            for (int x = 0; x < 2; ++x) {
+                out.push_back({ { x, 0, -2 }, full }); out.push_back({ { x, 1, -2 }, cut(1.0f) });
+                out.push_back({ { x, 0, -1 }, full }); out.push_back({ { x, 1, -1 }, cut(0.5f) });
+                out.push_back({ { x, 0, 0 }, cut(1.0f) }); out.push_back({ { x, 0, 1 }, cut(0.5f) });
+            }
+            break; }
+        case PartType::Brace: { // the strip |Y - X| <= 0.5 over the 2 x 2 x 1 box (part space), from low-left to up-right
+            CellShape both; both.full = false; both.planes = 2; both.n[0] = { -1, 1, 0 }; both.d[0] = 0.5f; both.n[1] = { 1, -1, 0 }; both.d[1] = 0.5f;
+            CellShape upper; upper.full = false; upper.planes = 1; upper.n[0] = { -1, 1, 0 }; upper.d[0] = -0.5f; // cell (x 0, y 1)
+            CellShape lower; lower.full = false; lower.planes = 1; lower.n[0] = { 1, -1, 0 }; lower.d[0] = -0.5f; // cell (x 1, y 0)
+            out.push_back({ { 0, 0, 0 }, both }); out.push_back({ { 1, 1, 0 }, both });
+            out.push_back({ { 0, 1, 0 }, upper }); out.push_back({ { 1, 0, 0 }, lower });
+            break; }
+        case PartType::Board: { // (#3244) a thin board on the x=0 face: 1/8 of a cell (6.25 cm) thick, the full 0.5 x 0.5 m face
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 1, 0, 0 }; s.d[0] = 0.125f;
+            out.push_back({ { 0, 0, 0 }, s });
+            break; }
         case PartType::ValleyRoof: { // (#3727) one cell: union of two 45-degree roof wedges, valley line along x at z = 0.5
             CellShape s; s.full = false; s.planes = 2;
             s.n[0] = { 0, 1, 1 }; s.d[0] = 0.5f;   // wedge 0: y + z <= 0.5
@@ -888,6 +1015,42 @@ int Plot::placeFree(const Part& p, const FreeXform& x) {
     if (idx < 0) return -1;
     freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
     return idx;
+}
+
+int Plot::placeDecor(PartType t, Int3 cell, int ox, int oz, int yaw10, uint8_t material) {
+    const int yaw = ((yaw10 % 3600) + 3600) % 3600;
+    return placeFree(Part{ t, cell, 0, material }, FreeXform{ (uint8_t)std::clamp(ox, 0, 15), (uint8_t)std::clamp(oz, 0, 15), (uint16_t)yaw });
+}
+
+int Plot::moveDecor(int idx, Int3 cell, const FreeXform& x) {
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count || !freeX.count(idx)) return -1;
+    const Part old = parts[idx];
+    if (old.origin == cell) { // turned or nudged inside its cell: the part stays where it is
+        freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
+        std::vector<std::pair<Int3, CellShape>> own;
+        Footprint(old, own);
+        ++version; // (#3652) before the touches: ring entries carry the new version
+        for (const auto& c : own) { markDirty(c.first); changedCells.push_back(c.first); } // the mesh and the net diff see the turn
+        return idx;
+    }
+    Part np = old;
+    np.origin = cell;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Footprint(np, fp);
+    for (const auto& c : fp) { // the part's own cells do not block its move
+        auto it = cells.find(c.first);
+        if (it != cells.end() && it->second.part != idx) return -1;
+        if (!micro.empty() && microBlocks(c.first, c.second)) return -1;
+    }
+    const FreeXform keep = freeX[idx];
+    const auto dit = damage.find(idx); // remove() erases the part's damage: carry it over
+    const bool hadDamage = dit != damage.end();
+    const float dmg = hadDamage ? dit->second : 0.0f;
+    remove(idx);
+    int ni = placeFree(np, x);
+    if (ni < 0) { ni = placeFree(old, keep); if (ni >= 0 && hadDamage) damage[ni] = dmg; return -1; } // not reached once the footprint check passed; never lose the part
+    if (hadDamage) damage[ni] = dmg;
+    return ni;
 }
 
 bool Plot::freeXform(int partIndex, FreeXform& out) const {
@@ -2731,6 +2894,35 @@ TEST(BuildMaterials, OldSlotsKeepTheirIndexAndBecomeBricks) {
     EXPECT_EQ(PartPatternOf(Part{ PartType::Cube, { 0, 0, 0 }, 0, 40 }), PatBrick);
 }
 
+TEST(BuildMaterials, NewItemsKnown) {
+    // (#3244 E5) Each appended building material is a known item with at least one recipe producing it.
+    UnitTest::EnsureItemDB();
+    const char* added[9] = { "slate", "thatch", "mossy_stone_brick", "rusted_iron_plate", "vines",
+                             "brass", "composite_panel", "glow_crystal", "cracked_marble" };
+    for (const char* id : added) {
+        EXPECT_NE(itemDB.find(id), nullptr) << id << " missing from items.txt";
+        bool made = false;
+        for (const Recipe& r : itemDB.recipes()) if (r.output == id) made = true;
+        EXPECT_TRUE(made) << "no recipe produces " << id;
+    }
+}
+
+TEST(BuildMaterials, AppendedKeepOldIndices) {
+    // (#3244 E5) The table grew by exactly 9 (46 -> 55); old slots keep their names (saves store the index).
+    EXPECT_EQ(BuildMaterialCount(), 55);
+    EXPECT_STREQ(GetBuildMaterial(0).item, "stone_brick");
+    EXPECT_STREQ(GetBuildMaterial(45).item, "diamond_block");
+    const std::pair<const char*, unsigned char> want[9] = {
+        { "slate", PatPolished }, { "thatch", PatPlanks }, { "mossy_stone_brick", PatStone },
+        { "rusted_iron_plate", PatMetal }, { "vines", PatPlanks }, { "brass", PatMetal },
+        { "composite_panel", PatConcrete }, { "glow_crystal", PatGem }, { "cracked_marble", PatMarble } };
+    auto pat = [](const char* item) { return PartPatternOf(Part{ PartType::Cube, { 0, 0, 0 }, 0, (uint8_t)BuildMaterialForItem(item) }); };
+    for (const auto& w : want) {
+        EXPECT_GE(BuildMaterialForItem(w.first), 0) << w.first;
+        EXPECT_EQ(pat(w.first), w.second) << w.first;
+    }
+}
+
 // (#1735 PR 3) A plot's belts: added with the next free id (an invalid run refused), removed by id, saved (plots7) and loaded;
 // a plot with only belts is saved too.
 TEST(PlotBelts, AddRemoveSaveLoad) {
@@ -2859,6 +3051,197 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
 }
 
+TEST(PlotsNewParts, SaveNamesRoundTrip) {
+    EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
+    EXPECT_EQ((int)PartType::LaunchPad, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 15);
+    for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
+}
+TEST(PlotsNewParts, NewShapes) {
+    EXPECT_TRUE(IsShape(PartType::Slab2)); EXPECT_TRUE(IsShape(PartType::Stair));
+    EXPECT_TRUE(IsShape(PartType::SlopeLow));
+    EXPECT_TRUE(IsShape(PartType::Brace));
+    EXPECT_TRUE(IsShape(PartType::Board));
+    EXPECT_FALSE(IsShape(PartType::Arch)); EXPECT_FALSE(IsShape(PartType::DecorTall));
+    EXPECT_EQ(kShapeCount, 18);
+    EXPECT_EQ(kShapes[kShapeCount - 1], PartType::Board);
+    EXPECT_TRUE(IsShape(kShapes[kShapeCount - 1]));
+}
+
+// (#3244 E1) The new parts' cells: PartCells is file-local, so they are reached through a part's footprint.
+TEST(PlotsNewParts, BigShapeCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    // 1. Slab2: 2 x 2 cells, each the lower half
+    cells = cellsOf(PartType::Slab2);
+    ASSERT_EQ(cells.size(), 4u);
+
+    // 2. Slope: one cell, its cut plane
+    cells = cellsOf(PartType::Slope);
+    ASSERT_EQ(cells.size(), 1u);
+    const CellShape slopePlane = cells[0].second;
+
+    // 3. Slope2: the 2 x 2 x 2 wedge minus the top back cell: 2 full, 4 cut on Slope's plane
+    cells = cellsOf(PartType::Slope2);
+    ASSERT_EQ(cells.size(), 6u);
+    int full = 0, cut = 0;
+    for (const auto& c : cells) {
+        if (c.second.full) ++full;
+        else ++cut;
+    }
+    EXPECT_EQ(full, 2);
+    EXPECT_EQ(cut, 4);
+    for (const auto& c : cells) {
+        if (c.second.full) continue;
+        EXPECT_EQ(c.second.planes, 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_FLOAT_EQ(c.second.d[0], 1.0f) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_FLOAT_EQ(c.second.n[0].x, slopePlane.n[0].x) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_EQ(c.second.n[0].y, 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_EQ(c.second.n[0].z, 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+    }
+
+    // 4. Sizes
+    EXPECT_EQ(cellsOf(PartType::Stair).size(), 6u);
+    EXPECT_EQ(cellsOf(PartType::Arch).size(), 2u);
+    EXPECT_EQ(cellsOf(PartType::Column).size(), 8u);
+    EXPECT_EQ(cellsOf(PartType::Decor).size(), 8u);
+    EXPECT_EQ(cellsOf(PartType::DecorTall).size(), 16u);
+}
+
+// (#3244 R4) SlopeLow: the 2 wide x 2 high x 4 long roof wedge, 12 cells.
+TEST(PlotsNewParts, SlopeLowCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    cells = cellsOf(PartType::SlopeLow);
+    ASSERT_EQ(cells.size(), 12u);
+    int full = 0, cut = 0;
+    for (const auto& c : cells) {
+        if (c.second.full) ++full;
+        else ++cut;
+    }
+    EXPECT_EQ(full, 4);
+    EXPECT_EQ(cut, 8);
+    int maxY = 0, maxZ = 0;
+    for (const auto& c : cells) {
+        EXPECT_TRUE(c.first.x == 0 || c.first.x == 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        maxY = std::max(maxY, c.first.y);
+        maxZ = std::max(maxZ, c.first.z);
+    }
+    EXPECT_EQ(maxY, 1);
+    EXPECT_EQ(maxZ, 1);
+    EXPECT_EQ(PartCostCount(PartType::SlopeLow), 6);
+}
+
+// (#3244 P4) Brace: the diagonal board in the 2 x 2 x 1 box, 4 cells on the |Y - X| <= 0.5 strip.
+TEST(PlotsNewParts, BraceCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    cells = cellsOf(PartType::Brace);
+    ASSERT_EQ(cells.size(), 4u);
+    int full = 0, twoPlanes = 0, onePlane = 0;
+    int maxX = 0, maxY = 0;
+    for (const auto& c : cells) {
+        if (c.second.full) ++full;
+        if (c.second.planes == 2) ++twoPlanes;
+        if (c.second.planes == 1) ++onePlane;
+        EXPECT_EQ(c.first.z, 0) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        maxX = std::max(maxX, c.first.x);
+        maxY = std::max(maxY, c.first.y);
+    }
+    EXPECT_EQ(full, 0);
+    EXPECT_EQ(twoPlanes, 2);
+    EXPECT_EQ(onePlane, 2);
+    EXPECT_EQ(maxX, 1);
+    EXPECT_EQ(maxY, 1);
+    EXPECT_EQ(PartCostCount(PartType::Brace), 1);
+}
+
+// (#3244) Board: one cell, a 1/8-cell-thick board on the x=0 face; turned so its +x is world +y it still fills one cell.
+TEST(PlotsNewParts, BoardCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    cells = cellsOf(PartType::Board);
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_EQ(cells[0].first.x, 0);
+    EXPECT_EQ(cells[0].first.y, 0);
+    EXPECT_EQ(cells[0].first.z, 0);
+    EXPECT_FALSE(cells[0].second.full);
+    EXPECT_EQ(cells[0].second.planes, 1);
+    EXPECT_EQ(cells[0].second.n[0].x, 1);
+    EXPECT_EQ(cells[0].second.n[0].y, 0);
+    EXPECT_EQ(cells[0].second.n[0].z, 0);
+    EXPECT_FLOAT_EQ(cells[0].second.d[0], 0.125f);
+    EXPECT_EQ(PartCostCount(PartType::Board), 1);
+
+    // The orientation whose local +x is world +y: the board lies flat on the y face, still one cell at the origin.
+    int o = -1;
+    for (int i = 0; i < 24; ++i) {
+        const int* m = Orientation(i);
+        if (m[0] == 0 && m[3] == 1 && m[6] == 0) { o = i; break; }
+    }
+    ASSERT_GE(o, 0);
+    cells.clear();
+    Plot::Footprint(Part{ PartType::Board, { 0, 0, 0 }, (uint8_t)o, 0 }, cells);
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_EQ(cells[0].second.n[0].x, 0);
+    EXPECT_EQ(cells[0].second.n[0].y, 1);
+    EXPECT_EQ(cells[0].second.n[0].z, 0);
+}
+
+// (#3244 E3) The 11 new part types' costs: guessed counts, Pane2 the glass item, the rest stone brick.
+TEST(PlotsNewParts, Costs) {
+    // 1. PartCostCount
+    EXPECT_EQ(PartCostCount(PartType::Slab2), 2);
+    EXPECT_EQ(PartCostCount(PartType::Slope2), 4);
+    EXPECT_EQ(PartCostCount(PartType::Corner2), 3);
+    EXPECT_EQ(PartCostCount(PartType::Pane2), 1);
+    EXPECT_EQ(PartCostCount(PartType::Panel2), 2);
+    EXPECT_EQ(PartCostCount(PartType::Stair), 4);
+    EXPECT_EQ(PartCostCount(PartType::Arch), 2);
+    EXPECT_EQ(PartCostCount(PartType::Column), 4);
+    EXPECT_EQ(PartCostCount(PartType::WindowFrame), 2);
+    EXPECT_EQ(PartCostCount(PartType::Decor), 1);
+    EXPECT_EQ(PartCostCount(PartType::DecorTall), 1);
+
+    // 2. PartCostItem
+    EXPECT_STREQ(PartCostItem(PartType::Pane2), "glass");
+    EXPECT_STREQ(PartCostItem(PartType::Arch), "stone_brick");
+
+    // 3. PartItem: Column from its material (2 = iron_plate); Decor from the catalog (0 = oak_planks, 8 = iron_plate)
+    EXPECT_STREQ(PartItem(Part{ PartType::Column, { 0, 0, 0 }, (uint8_t)0, 2 }), "iron_plate");
+    EXPECT_STREQ(PartItem(Part{ PartType::Decor, { 0, 0, 0 }, (uint8_t)0, 0 }), "oak_planks");
+    EXPECT_STREQ(PartItem(Part{ PartType::DecorTall, { 0, 0, 0 }, (uint8_t)0, 8 }), "iron_plate");
+    EXPECT_STREQ(PartItem(Part{ PartType::Decor, { 0, 0, 0 }, (uint8_t)0, 200 }), "stone_brick"); // out of range
+}
+
+// (#3244 E3) The five non-shape types draw as their material, not as machine parts.
+TEST(PlotsNewParts, DecorPattern) {
+    const auto pat = [](PartType t, int material) { return PartPatternOf(Part{ t, { 0, 0, 0 }, (uint8_t)0, (uint8_t)material }); };
+    EXPECT_EQ(pat(PartType::Arch, 6), PatPlanks);        // kBuildMaterials[6] = oak_planks
+    EXPECT_EQ(pat(PartType::WindowFrame, 3), PatGlass); // glass
+    EXPECT_EQ(pat(PartType::Decor, 0), PatPlanks);      // catalog index 0 = table = oak_planks
+    EXPECT_EQ(pat(PartType::DecorTall, 8), PatMetal);   // catalog index 8 = cargo_container = iron_plate
+    EXPECT_EQ(pat(PartType::Decor, 200), PatConcrete);  // out of range: no entry to read
+    for (PartType t : { PartType::Arch, PartType::Column, PartType::WindowFrame, PartType::Decor, PartType::DecorTall })
+        EXPECT_NE(pat(t, 0), PatMachine) << "type " << (int)t;
+}
+
 // ---- Fuzz (#3526): a damaged plots block loads or is refused; it never crashes, hangs or asks for 64 MB at once ----
 #include "fuzz_util.h"
 TEST(FuzzSaves, PlotSetLoad) {
@@ -2905,6 +3288,7 @@ TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
 }
 
 TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
+    EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Seat + 1); // (#3727)
     EXPECT_EQ((int)PartType::LaunchPad, (int)PartType::Count - 1); // (#4326)
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
@@ -3495,5 +3879,95 @@ TEST(PlotFreeDecor, LoadClampsCorruptOffsetsAndSkipsBadIndex) {
     EXPECT_EQ((int)got.oz, 15);
     EXPECT_EQ((int)got.yaw10, 3599);
     EXPECT_FALSE(p->freeXform(9, got)) << "index 9 names no part";
+}
+
+// (#3289) placeDecor: type check, offset clamp, yaw wrap (negative too), footprint refusal.
+TEST(PlotDecor, PlaceAtFreePosition) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->placeDecor(PartType::Cube, { 1, 1, 1 }, 3, 3, 100), -1) << "a cube is not decor";
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 7, 2, 1234);
+    ASSERT_GE(a, 0);
+    FreeXform x{};
+    ASSERT_TRUE(p->freeXform(a, x));
+    EXPECT_EQ((int)x.ox, 7);
+    EXPECT_EQ((int)x.oz, 2);
+    EXPECT_EQ((int)x.yaw10, 1234);
+    EXPECT_EQ(p->placeDecor(PartType::Seat, { 1, 1, 1 }, 0, 0, 0), -1) << "the cell is taken";
+    const int b = p->placeDecor(PartType::Seat, { 2, 1, 1 }, -4, 40, -100);
+    ASSERT_GE(b, 0);
+    ASSERT_TRUE(p->freeXform(b, x));
+    EXPECT_EQ((int)x.ox, 0);
+    EXPECT_EQ((int)x.oz, 15);
+    EXPECT_EQ((int)x.yaw10, 3500) << "-10 degrees wraps to 350";
+    ASSERT_GE(p->placeDecor(PartType::Table, { 3, 1, 1 }, 0, 0, 7200), 0);
+}
+
+// (#3289) moveDecor: in-place turn keeps the index, a cross-cell move re-places it, a blocked or non-decor target refuses.
+TEST(PlotDecor, MoveRotateAndRefuse) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 4, 4, 0);
+    const int wall = p->place(Part{ PartType::Cube, { 5, 1, 1 }, 0, 0 });
+    ASSERT_GE(a, 0);
+    ASSERT_GE(wall, 0);
+    FreeXform x{};
+    EXPECT_EQ(p->moveDecor(a, { 1, 1, 1 }, FreeXform{ 9, 10, 450 }), a) << "turning in place keeps the index";
+    ASSERT_TRUE(p->freeXform(a, x));
+    EXPECT_EQ((int)x.ox, 9);
+    EXPECT_EQ((int)x.yaw10, 450);
+    EXPECT_EQ(p->moveDecor(a, { 5, 1, 1 }, FreeXform{ 0, 0, 0 }), -1) << "a cell holding a part refuses";
+    EXPECT_EQ(p->partAt({ 1, 1, 1 }), a) << "a refused move leaves the item where it was";
+    EXPECT_EQ(p->moveDecor(wall, { 6, 1, 1 }, FreeXform{}), -1) << "a plain part is no decor";
+    const int n = p->moveDecor(a, { 3, 1, 1 }, FreeXform{ 2, 3, 3700 });
+    ASSERT_GE(n, 0);
+    EXPECT_EQ(p->partAt({ 3, 1, 1 }), n);
+    EXPECT_EQ(p->partAt({ 1, 1, 1 }), -1);
+    ASSERT_TRUE(p->freeXform(n, x));
+    EXPECT_EQ((int)x.oz, 3);
+    EXPECT_EQ((int)x.yaw10, 100);
+    EXPECT_EQ(p->moveDecor(99, { 3, 1, 1 }, FreeXform{}), -1);
+}
+
+// (#3289) An in-place turn marks the part's cells changed (re-mesh, net diff); a cross-cell move keeps the part's damage.
+TEST(PlotDecor, TurnMarksCellsAndMoveKeepsDamage) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 4, 4, 0);
+    ASSERT_GE(a, 0);
+    p->changedCells.clear();
+    const auto v0 = p->version;
+    ASSERT_EQ(p->moveDecor(a, { 1, 1, 1 }, FreeXform{ 9, 10, 450 }), a);
+    EXPECT_GT(p->version, v0);
+    ASSERT_FALSE(p->changedCells.empty());
+    EXPECT_TRUE(p->changedCells.front() == (Int3{ 1, 1, 1 }));
+    p->damage[a] = 0.5f;
+    const int n = p->moveDecor(a, { 3, 1, 1 }, FreeXform{ 2, 3, 100 });
+    ASSERT_GE(n, 0);
+    ASSERT_EQ(p->damage.count(n), 1u);
+    EXPECT_FLOAT_EQ(p->damage.at(n), 0.5f);
+}
+
+// (#3289) A microblock bit in the target cell refuses placeDecor and moveDecor, and a refused move leaves the plot as it was.
+TEST(PlotDecor, MicroBitBlocksPlaceAndMove) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    ASSERT_TRUE(p->microApply(MicroEdit{ { 5 * 16, 16, 16 }, { 6 * 16, 32, 32 }, 2 }).ok); // fills the cell {5,1,1}
+    EXPECT_EQ(p->placeDecor(PartType::Table, { 5, 1, 1 }, 8, 8, 0), -1) << "a micro bit blocks placing";
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 4, 4, 900);
+    ASSERT_GE(a, 0);
+    const int live = p->partCount();
+    EXPECT_EQ(p->moveDecor(a, { 5, 1, 1 }, FreeXform{ 1, 1, 0 }), -1) << "a micro bit blocks moving";
+    EXPECT_EQ(p->partCount(), live);
+    EXPECT_EQ(p->partAt({ 1, 1, 1 }), a);
+    FreeXform x{};
+    ASSERT_TRUE(p->freeXform(a, x));
+    EXPECT_EQ((int)x.ox, 4);
+    EXPECT_EQ((int)x.oz, 4);
+    EXPECT_EQ((int)x.yaw10, 900);
 }
 #endif

@@ -1,6 +1,7 @@
 #include "fluid.h"
 #include "factory.h"
 #include "animals.h"
+#include "simclock.h"
 #include "gamerng.h"
 #include "netid.h"
 #include "playerinput.h"
@@ -1122,9 +1123,28 @@ int Animals_Nearest(Vector3 local, float range) {
     return best;
 }
 
+// (#3340 diagnostics) While on, every hit on a hornhide is logged to stderr and kept: net id, amount, health after, SimTick.
+static bool gHitTrace = false;
+static int gHitTraceCount = 0;
+static std::string gHitTraceLog;
+static void TraceHit(const Animal& a, const char* what, float amount, float healthAfter, const char* extra) {
+    if (!gHitTrace || species[a.species].id != "hornhide") return;
+    const bool raw = std::string(what) != "Animals_HitEvent"; // (HitEvent calls Animals_Hit: count the one that takes the health)
+    char line[200];
+    snprintf(line, sizeof line, "[%s #%d] net=%llu amount=%.2f health=%.2f tick=%lld %s;", what, gHitTraceCount + (raw ? 1 : 0), (unsigned long long)a.netId, amount, healthAfter, (long long)SimTick(), extra);
+    fprintf(stderr, "hornhide-hit-trace %s\n", line);
+    gHitTraceLog += line;
+    gHitTraceLog += ' ';
+    if (raw) ++gHitTraceCount;
+}
+void Animals_HitTrace(bool on) { gHitTrace = on; gHitTraceCount = 0; gHitTraceLog.clear(); }
+int Animals_HitTraceCount() { return gHitTraceCount; }
+const std::string& Animals_HitTraceLog() { return gHitTraceLog; }
+
 bool Animals_Hit(int i, float damage) {
     if (i < 0 || i >= (int)animals.size()) return false;
     Animal& a = animals[i];
+    TraceHit(a, "Animals_Hit", damage, a.health - damage, "");
     a.hitLocal = true; a.hitSession = 0;
     a.health -= damage;
     if (const CreatureSpec* cs = Creature_Spec(species[a.species].id)) {
@@ -1149,6 +1169,7 @@ bool Animals_HitEvent(int i, const DamageEvent& e, float* dealtOut) {
     if (i < 0 || i >= (int)animals.size()) return false;
     const float amount = TypedAmount(animals[i], e); // (#1215, #1217; #1223: a creature's own resistances)
     if (dealtOut) *dealtOut = amount;
+    { char x[80]; snprintf(x, sizeof x, "type=%d source=%llu raw=%.2f", (int)e.type, (unsigned long long)e.sourceId, e.amount); TraceHit(animals[i], "Animals_HitEvent", amount, animals[i].health, x); }
     const bool fell = Animals_Hit(i, amount);
     if (!fell) MaybeSplit(i, e.type); // (#1226) an ooze cut in two
     return fell;
@@ -1163,7 +1184,8 @@ bool Animals_StaggerNet(uint64_t netId, float seconds) { // (#3433) a joined pla
     Animal& a = animals[i];
     LoadSpecies();
     if (a.poise.max <= 0.0f && a.species >= 0 && a.species < (int)species.size()) Poise_Init(a.poise, Poise_CreatureMax(species[a.species].health));
-    Poise_Stagger(a.poise, seconds);
+    const CreatureSpec* cs = a.species >= 0 && a.species < (int)species.size() ? Creature_Spec(species[a.species].id) : nullptr;
+    Poise_Parry(a.poise, a.poise.max * PoiseTune::kParryPoiseShare, cs && cs->parryResist, seconds); // (#3686) a boss or heavy wears down under parries (host-side decision, no wire change)
     return true;
 }
 
@@ -2356,14 +2378,17 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             const DVec3 atCorrode = body->toWorldD(DVec3(a.pos)); // (#4024) the corrode reads by caption from the creature, not by toast
                             Subtitles_Event(TextFormat("The %s corrodes your %s", s.name.c_str(), terrainTool.heldTool.c_str()), true, &atCorrode, Audio_GetListener());
                         }
+                        bool parryHeld = false; // (#3686) the parry was resisted: the creature holds
                         if (r.parried) { // (#1218) a parry staggers the attacker (2 s, #1217)
                             if (a.poise.max <= 0.0f) Poise_Init(a.poise, Poise_CreatureMax(s.health));
-                            Poise_Stagger(a.poise, PoiseTune::kParryStaggerTime);
+                            const int staggers0 = a.poise.staggers;
+                            Poise_Parry(a.poise, a.poise.max * PoiseTune::kParryPoiseShare, cs && cs->parryResist, PoiseTune::kParryStaggerTime); // (#3686) bosses/heavies resist: three parries break them
+                            parryHeld = cs && cs->parryResist && a.poise.staggers == staggers0; // (#3686) no fresh stagger from this parry (worn, or mid-stagger/immune): it holds
                         }
                         Audio_Play(Sfx::Error, 0.7f, r.blocked ? 0.9f : 0.5f);
                         if (r.parried || r.dodged || r.blocked) { // (#4024) what it met you reads by caption from the creature, not by toast
                             const DVec3 atBlock = body->toWorldD(DVec3(a.pos));
-                            Subtitles_Event(r.parried ? TextFormat("Parried! The %s staggers", s.name.c_str()) : r.dodged ? TextFormat("You dodge the %s", s.name.c_str()) : TextFormat("You block the %s", s.name.c_str()), true, &atBlock, Audio_GetListener());
+                            Subtitles_Event(r.parried ? TextFormat(parryHeld ? "Parried! The %s holds" : "Parried! The %s staggers", s.name.c_str()) : r.dodged ? TextFormat("You dodge the %s", s.name.c_str()) : TextFormat("You block the %s", s.name.c_str()), true, &atBlock, Audio_GetListener());
                         }
                         else { // (#1635) the hit: a caption with its direction, not a toast
                             const DVec3 at = body->toWorldD(DVec3(a.pos));
@@ -2959,6 +2984,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0), terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#334) a client: the server decides
             // (#3475) armour once on the sum; (#3477) the predicted total also pays the hit's XP share (the host's MsgSkillState replaces it)
             const float predicted = Damage_ApplyEvent(e.amount, e.type, e.extraAmount, e.extraType, ResistOf(a));
+            survival.lastDealtDamage = predicted; // (#3758) record the dealt damage for the hit-stop
             { float v1, v2; DamageNumbers_Split(predicted, e.amount, e.extraAmount, v1, v2); DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
             SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, false, predicted, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         } else {
@@ -2967,6 +2993,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             SkillPlay_ApplyKeystoneHit(LocalSession().skills, HeldSkillItem(), e, maxHp > 0.0f ? hpBefore / maxHp : 1.0f, hs ? hs->resist.armour : 0.0f, survival.health / 100.0f, player.airborneOrDodged(survival.dodgeInvuln > 0.0f), e.fromFront); // (#3433) the slotted keystones' conditions on the landed hit
             float dealt = 0.0f;
             const bool fell = Animals_HitEvent(h.i, e, &dealt);
+            survival.lastDealtDamage = dealt; // (#3758) record the dealt damage for the hit-stop
             DamageNumbers_FromHit(here->netId, DVec3(h.at), here->dirToWorld(up), e, dealt, e.crit, false);
             SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, fell, dealt, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         }
@@ -3740,6 +3767,7 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     a.hitSession = player; a.hitLocal = false;
     const float damage = raw ? e.amount : TypedAmount(a, e); // (#1509) a client's hit as a local one: resistances, poise, its effect
     if (dealtOut) *dealtOut = damage;
+    { char x[80]; snprintf(x, sizeof x, "type=%d source=%llu raw=%.2f session=%u", (int)e.type, (unsigned long long)e.sourceId, e.amount, (unsigned)player); TraceHit(a, "Animals_HitNetEvent", damage, a.health - damage, x); }
     a.health -= damage;
     a.fleeTimer = !species[a.species].hostile || a.health < 0.35f * species[a.species].health ? 5.0f : 0.0f;
     if (species[a.species].hostile && a.fleeTimer <= 0.0f) a.angryUntil = WorldTime() + 20.0;
@@ -3778,6 +3806,20 @@ bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why
 #include "unit_helpers.h"
 TEST(AnimalPoise, StaggerNetUnknownReturnsFalse) { // (#3433) an unknown netId staggers nothing
     EXPECT_FALSE(Animals_StaggerNet(0x7FFF000000000000ull, 2.0f));
+}
+TEST(AnimalPoise, StaggerNetResistersNeedThreeParries) { // (#3686) a flagged species survives two parries, staggers on the third; a plain one staggers on the first
+    LoadSpecies();
+    const int miner = SpeciesIndex("lost_miner"), thorn = SpeciesIndex("thornback");
+    if (miner < 0 || thorn < 0 || !Creature_Spec("lost_miner")) GTEST_SKIP() << "species data not loaded";
+    ASSERT_TRUE(Creature_Spec("lost_miner")->parryResist);
+    animals.clear();
+    for (int k = 0; k < 2; ++k) { Animal a; a.species = k ? thorn : miner; a.health = 100.0f; a.netId = 8801 + k; animals.push_back(a); }
+    for (int k = 0; k < 2; ++k) { ASSERT_TRUE(Animals_StaggerNet(8801, 2.0f)); EXPECT_FALSE(Poise_Staggered(animals[0].poise)); }
+    ASSERT_TRUE(Animals_StaggerNet(8801, 2.0f));
+    EXPECT_TRUE(Poise_Staggered(animals[0].poise));
+    ASSERT_TRUE(Animals_StaggerNet(8802, 2.0f));
+    EXPECT_TRUE(Poise_Staggered(animals[1].poise));
+    animals.clear();
 }
 TEST(AnimalLagCompensation, AHitCountsWhereTheAnimalWasWithinTheRewind) { // (#1108)
     // A deer fleeing at 6 m/s along x, its trail a sample every sim step (60 Hz) for 0.3 s; the hunter stands at x = -4.4,
@@ -4758,6 +4800,13 @@ TEST(AnimalPath, WrappersForwardToTheSearch) { // (#3776)
     EXPECT_TRUE(done);
     EXPECT_EQ(Animals_PathPlanCount(), before + 1);
     EXPECT_FALSE(route.empty()); // 10 m route found on flat ground
+}
+// (#3758) The last hit's damage defaults to zero and round-trips an assignment.
+TEST(DealtDamage, FieldDefaultsToZero) {
+    SurvivalState sv;
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 0.0f);
+    sv.lastDealtDamage = 12.5f;
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 12.5f);
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
