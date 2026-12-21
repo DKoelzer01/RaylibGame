@@ -1150,20 +1150,22 @@ void Scene::drawScene(int gamestate) {
             // The height surface's program (#3451: water.fs with its own vertex stage) gets the same; not loaded: skipped.
             for (Shader* s : { &ws, &waterSurface.shader }) {
                 if (s->id == 0) continue;
-                SetShaderValue(*s, GetShaderLocation(*s, "viewPos"), &camera.position, SHADER_UNIFORM_VEC3);
-                SetShaderValue(*s, GetShaderLocation(*s, "sunDir"), &lightDirection, SHADER_UNIFORM_VEC3);
-                SetShaderValue(*s, GetShaderLocation(*s, "skyColor"), &skyHorizon, SHADER_UNIFORM_VEC3);
-                SetShaderValue(*s, GetShaderLocation(*s, "fogColor"), &effFog, SHADER_UNIFORM_VEC3);
-                SetShaderValue(*s, GetShaderLocation(*s, "fogDensity"), &effFogDensity, SHADER_UNIFORM_FLOAT);
-                SetShaderValue(*s, GetShaderLocation(*s, "time"), &now, SHADER_UNIFORM_FLOAT);
+                WaterLocs& L = WaterLocsFor(*s);
+                SetShaderValue(*s, L.viewPos, &camera.position, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, L.sunDir, &lightDirection, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, L.skyColor, &skyHorizon, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, L.fogColor, &effFog, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, L.fogDensity, &effFogDensity, SHADER_UNIFORM_FLOAT);
+                SetShaderValue(*s, L.time, &now, SHADER_UNIFORM_FLOAT);
             }
             ctx.waterSurfaceShader = waterSurface.shader.id ? &waterSurface.shader : nullptr;
             waterMaterial.shader = ws;
             ctx.waterMaterial = &waterMaterial;
-            ctx.waterTexOriginLoc = GetShaderLocation(ws, "chunkTexOrigin");
-            ctx.waterClipLoc = GetShaderLocation(ws, "chunkClipMax");
-            ctx.waterOccluderLoc = GetShaderLocation(ws, "sunOccluder");
-            ctx.waterHandLoc = GetShaderLocation(ws, "hfMode");
+            const WaterLocs& Lw = WaterLocsFor(ws);
+            ctx.waterTexOriginLoc = Lw.texOrigin;
+            ctx.waterClipLoc = Lw.clipMax;
+            ctx.waterOccluderLoc = Lw.sunOccluder;
+            ctx.waterHandLoc = Lw.hfMode;
         };
         prepareWater();
         if (!farBodies.empty() || farExtra) {
@@ -1349,18 +1351,19 @@ void Scene::drawScene(int gamestate) {
             for (Shader* s : { &water.shader, &waterSurface.shader }) { // the height surface's program too, when loaded (#3451)
                 if (s->id == 0) continue;
                 Shader& ws = *s;
-                SetShaderValue(ws, GetShaderLocation(ws, "ssrOn"), &on, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "thickOn"), &thickOn, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "filmDrape"), &filmDrape, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "causticsOn"), &causticsOn, SHADER_UNIFORM_INT);
+                WaterLocs& L = WaterLocsFor(ws);
+                if (UniformGateSet(L.vSsrOn, on)) SetShaderValue(ws, L.ssrOn, &on, SHADER_UNIFORM_INT);
+                if (UniformGateSet(L.vFarCalm, farCalm)) SetShaderValue(ws, L.farCalm, &farCalm, SHADER_UNIFORM_INT);
+                if (UniformGateSet(L.vThickOn, thickOn)) SetShaderValue(ws, L.thickOn, &thickOn, SHADER_UNIFORM_INT);
+                if (UniformGateSet(L.vFilmDrape, filmDrape)) SetShaderValue(ws, L.filmDrape, &filmDrape, SHADER_UNIFORM_INT);
+                if (UniformGateSet(L.vCausticsOn, causticsOn)) SetShaderValue(ws, L.causticsOn, &causticsOn, SHADER_UNIFORM_INT);
                 if (!ssr) continue;
                 const int u13 = 16, u14 = 17;
                 const float size[2] = { (float)sw, (float)sh };
-                SetShaderValue(ws, GetShaderLocation(ws, "ssrColor"), &u13, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "ssrDepth"), &u14, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "ssrSize"), size, SHADER_UNIFORM_VEC2);
-                SetShaderValueMatrix(ws, GetShaderLocation(ws, "ssrViewProj"), MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
+                SetShaderValue(ws, L.ssrColor, &u13, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, L.ssrDepth, &u14, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, L.ssrSize, size, SHADER_UNIFORM_VEC2);
+                SetShaderValueMatrix(ws, L.ssrViewProj, MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
             }
         }
         // Transparent pass (sea surfaces) after everything opaque. Depth writes stay on: where LOD
