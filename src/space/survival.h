@@ -74,7 +74,7 @@ struct SurvivalState {
     double lastHitAt = -1e9;                                  // sim time of the last hit taken (the camera shake, hit-stop)
     float lastHitStrength = 0.0f;                             // 0..1 (20 damage = 1)
     double lastDealtAt = -1e9;                                // (#1216) sim time of the last melee hit landed (the hit-stop)
-    float lastDealtDamage = 0.0f; // (#3758) damage of the last hit the player landed (the hit-stop length); runtime only, not saved
+    float lastDealtDamage = -1.0f; // (#3758) damage of the last hit the player landed (the hit-stop length); -1: none recorded, 0: fully resisted; runtime only, not saved
     int shocks = 0;                                           // (#1216) shocks taken (a melee wind-up sees each one)
     PoiseState poise;                                         // (#1217) from armour (combat.cpp sets its size)
     int staggers = 0;                                         // (#1217) times staggered (a melee wind-up sees each one)
