@@ -7,7 +7,7 @@
 #include <raymath.h>
 #include <cmath>
 
-extern long long gLodSelects;
+long long LodSelectsOf(uint64_t bodyId); // world.cpp
 
 namespace {
 struct State {
@@ -35,7 +35,7 @@ SCENARIO("world/lod-stillcam-rate") {
             S.target = Vector3Add(feet, Vector3Add(Vector3Scale(out, 30.0f), Vector3Scale(out, 40.0f)));
             S.up = up;
             S.placed = true;
-            S.s0 = gLodSelects;
+            S.s0 = LodSelectsOf(c.body->id);
             S.window = 0;
         }
         return true;
@@ -44,8 +44,8 @@ SCENARIO("world/lod-stillcam-rate") {
     s.step("60 still frames", 15.0, [](ScenarioCtx& c) {
         c.camera(S.eye, S.target, S.up);
         if (++S.window >= 60) {
-            c.lt("selections in 60 still frames", (double)(gLodSelects - S.s0), 7.0);
-            c.metric("LOD selections since start", (double)gLodSelects, "selects");
+            c.lt("selections in 60 still frames", (double)(LodSelectsOf(c.body->id) - S.s0), 7.0);
+            c.metric("LOD selections since start", (double)LodSelectsOf(c.body->id), "selects");
             return true;
         }
         return false;
@@ -58,12 +58,12 @@ SCENARIO("world/lod-stillcam-rate") {
             if (!WorldIdle()) return false;
             c.eq("lodUncovered after convergence", (double)GetWorldStats().lodUncovered, 0.0);
             S.converged = true;
-            S.c0 = gLodSelects;
+            S.c0 = LodSelectsOf(c.body->id);
             S.hold = 0;
             return false;
         }
         if (++S.hold >= 30) {
-            c.eq("selections over 30 still frames", (double)(gLodSelects - S.c0), 0.0);
+            c.eq("selections over 30 still frames", (double)(LodSelectsOf(c.body->id) - S.c0), 0.0);
             return true;
         }
         return false;

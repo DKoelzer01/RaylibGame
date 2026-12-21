@@ -174,7 +174,9 @@ namespace {
     }
 }
 
-long long gLodSelects = 0; // (#1579, task 939) full UpdateLod selections since start
+// (#1579, task 939) Full UpdateLod selections since start, per body id (scenarios; other bodies orbit, so their camera-relative position is never still).
+static std::unordered_map<uint64_t, long long> gLodSelects;
+long long LodSelectsOf(uint64_t bodyId) { auto it = gLodSelects.find(bodyId); return it == gLodSelects.end() ? 0 : it->second; }
 
 JobSystem& WorldJobs() { return Jobs(); }
 // (#4978) A worker still running a tree-tile job read the function-local static CaveCache (voxel.cpp Caves()) while exit()
@@ -1415,7 +1417,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     // Camera still (under 1 m), zoomed or not: re-select at most 10/s (stays dirty); never while gZoomUrgent (#1424).
     const double nowSel = GetTime();
     if (Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && !gZoomUrgent && nowSel - p.lodSelectedAt < 0.1) return 0;
-    ++gLodSelects;
+    ++gLodSelects[p.id];
     p.lodSelectedAt = nowSel;
     p.lodDirty = false;
     p.lodCamLocal = camLocal;
