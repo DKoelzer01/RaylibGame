@@ -63,7 +63,10 @@ SCENARIO("world/lod-stillcam-rate") {
         c.metric("busy frames in the window", (double)S.window, "frames");
         c.metric("busy wall time in the window", elapsed, "s");
         c.metric("LOD selections in the window", n, "selects");
-        c.lt("selections per second while builds arrive", n / std::max(elapsed, 0.3), 13.0);
+        c.metric("selections per second while builds arrive", n / std::max(elapsed, 0.3), "selects/s");
+        // Unlimited, every busy frame selects (n == frames). The 10 Hz limit gives ~8 per second; each short idle between
+        // build batches adds one at once, so the bound is half the frames, not 10 Hz exactly.
+        c.lt("selections per busy frame", n / (double)S.window, 0.6);
         return true;
     });
 
