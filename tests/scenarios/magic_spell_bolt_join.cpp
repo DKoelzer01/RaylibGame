@@ -181,8 +181,10 @@ SCENARIO("magic/spell-bolt-join") {
             }
             return false;
         }
-        if (S.hitAt < 0.0) S.hitAt = c.clock;
-        if (c.clock - S.hitAt < 1.0) return false; // the Burn status' ticks land
+        // c.t (sim seconds), not c.clock: c.clock leaves out the sim time held by world work, but the Burn ticks in sim time, so on
+        // a loaded runner (structures building) the clock's 1 s covered the whole 4 s Burn: 24.1 lost, not 15 (#3340).
+        if (S.hitAt < 0.0) S.hitAt = c.t;
+        if (c.t - S.hitAt < 1.0) return false; // the Burn status' ticks land
         if (!c.check("the hornhide is still there", i >= 0)) return true;
         c.eq("one cast ran on the host", SpellHost_CastsRun(), S.casts0 + 1);
         const std::string lostLabel = "creature health lost on the host (Burn 12; the status may add a little) [" + std::to_string(Animals_HitTraceCount()) +
