@@ -20,6 +20,7 @@ struct PartEdit;
 
 constexpr float kCacheHoldSeconds = 3.0f;   // how long E is held to open one (the user confirmed 3 s, #2072)
 constexpr float kCacheReach = 4.0f;         // m: the host's reach check (as machine actions)
+constexpr float kCacheShareRadius = 24.0f;  // m, GUESS (#3421): every player this near an opening cache rolls their own gear
 
 inline CacheKind CacheKindOf(const Part& p) { const int k = p.material & 3; return k > 2 ? CacheKind::Small : (CacheKind)k; }
 const char* CacheKindName(CacheKind k);     // "sealed cache", "sealed vault", "deep vault"
@@ -42,9 +43,10 @@ struct CacheGear { uint32_t player = 0; int combatLevel = 0; std::vector<InvSlot
 // The authority opens it: checks it is sealed and the need, spends it, rolls, applies the parts to `inv` (what doesn't fit
 // goes to `overflow`) and the team rewards, and marks the part opened (the edits for the clients). False + why: nothing done.
 // `gear` (nullptr: no gear is rolled, as before) takes the gear drop, and adds its line to `rolls`.
+// `others` (#3421): the other players near it; each takes their own roll (their copies in `found`, no line in `rolls`).
 bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team, std::vector<CacheRoll>& rolls,
                 std::vector<std::pair<std::string, int>>& overflow, std::vector<PartEdit>* edits, std::string* why,
-                CacheGear* gear = nullptr);
+                CacheGear* gear = nullptr, std::vector<CacheGear>* others = nullptr);
 
 // The opener's screen: the rolls' lines for a few seconds, and the hold ring while E is held (progress 0..1, <0 none).
 void RuinCache_ShowResult(CacheKind kind, const std::vector<std::string>& lines);

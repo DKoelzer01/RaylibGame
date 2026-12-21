@@ -29,6 +29,7 @@
 #include "world.h"
 #include "worldgenparams.h"
 #include "player.h"
+#include "playersession.h" // (#3421) the host's own player
 #include "netclient.h"
 #include "terraintool.h"
 #include "buildtool.h"
@@ -963,13 +964,15 @@ namespace {
         CacheGear gear; // (#3352) the gear drop: this session's player, rolled with their combat level
         gear.player = session;
         gear.combatLevel = Skills_CombatLevel(rm.skills);
-        if (!Cache_Open(b, plot, part, rm.inventory, TeamOfSession(session), rolls, overflow, &edits, &why, &gear)) { refuse(why); return; }
+        std::vector<CacheGear> others = Host_CacheNearby(b, at, session); // (#3421)
+        if (!Cache_Open(b, plot, part, rm.inventory, TeamOfSession(session), rolls, overflow, &edits, &why, &gear, &others)) { refuse(why); return; }
         SendPartEdits(b.netId, plot.id, edits);
         SendChangedItems(conn, rm.inventory, before);
         std::string name;
         for (const Session& s : sessions) if (s.id == session) name = s.name;
         for (const auto& [item, n] : overflow) Combat_DropFor(b.name, DVec3(at), InvSlot{ item, (int64_t)n * 100 }, name); // what didn't fit: at the cache
         for (const InvSlot& s : gear.found) if (rm.inventory.addInstance(s.id, s.data) < 0) Combat_DropFor(b.name, DVec3(at), s, name); // (#3352) after the deltas: a full bag drops it at the cache
+        Host_CacheDeliver(others); // (#3421)
         SendMsg(conn, MsgChat{ 0, std::string("Opened the ") + CacheKindName(CacheKindOf(pt)) + ":" }); // (the client's result panel: RuinCache_TakeHostLine)
         for (const CacheRoll& r : rolls) SendMsg(conn, MsgChat{ 0, "  " + r.text });
         ++machineActions;
@@ -1456,6 +1459,7 @@ namespace {
     // (#334 slice 2) the remote players for the animals to mind, each frame; a bite on one:
     // the server's copy takes it (Combat_DamageFor: health, the shove, a held block facing it cuts both - #337); its client gets the hit's feel.
     bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear);
+    bool GiveGear(uint32_t session, const InvSlot& s); // (#3421)
     // (#3907) The full MsgDamage for a bite on a remote player: what the server rolled, plus the shove the hit added.
     MsgDamage Host_DamageMsgFeedback(const DamageEvent& e, const DamageResult& dr, const Planetoid& body, const Vector3& pushDelta) {
         MsgDamage m; m.amount = e.amount; m.kind = (uint8_t)e.kind; m.hasSource = e.hasSource; m.knockback = e.knockback; m.sourceId = e.sourceId;
@@ -1542,11 +1546,27 @@ namespace {
             return rh;
         };
         if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return CreditKill(session, netId, drops, gear); }; // (#3474)
+        if (!gAnimalGearCredit) gAnimalGearCredit = [](uint32_t session, const InvSlot& s) { return GiveGear(session, s); }; // (#3421)
         if (!gAnimalSessionLevel) gAnimalSessionLevel = [](uint32_t session) { auto r = remotes.find(session); return r == remotes.end() ? 0 : Skills_CombatLevel(r->second.skills); };
         if (!gAnimalSessionName) gAnimalSessionName = [](uint32_t session) { for (const Session& s : sessions) if (s.id == session) return s.name; return std::string(); };
     }
     uint32_t ConnOf(uint32_t session) { for (const Session& s : sessions) if (s.id == session && s.online) return s.conn; return 0; }
     bool DropOverflowGear(const std::string& body, const DVec3& at, const std::string& who, const InvSlot& s) { return Combat_DropFor(body, at, s, who); } // (#3474) a pile owned by the player
+    // One gear copy into a joined player's bag (the instance journal tells their client); full: a pile of theirs at their
+    // feet. False: no such player.
+    bool GiveGear(uint32_t session, const InvSlot& s) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return false;
+        Remote& rm = rit->second;
+        if (rm.inventory.addInstance(s.id, s.data) < 0) {
+            std::string who; for (const Session& x : sessions) if (x.id == session) who = x.name;
+            Player::NetState at; // (#3474) the anchored feet, as OnFire and DropItems use (a remote's world position lags the turning planet, #856)
+            const Planetoid* b = hostWorld && rm.player.netState(*hostWorld, at) ? Planetoid::findNet(at.body) : nullptr;
+            if (!b || !DropOverflowGear(b->name, at.local, who, s))
+                if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
+        }
+        return true;
+    }
     // (#2590) A creature a joined player felled, by any means (a swing, a shot, a spell): the kill counts for their team
     // (#338), and the drops go into their inventory as the server keeps it, with the change to their client in one go.
     bool CreditKill(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) {
@@ -1560,14 +1580,7 @@ namespace {
         for (const auto& [item, n] : drops) { rm.inventory.add(item, n); got += TextFormat(" +%d %s", n, item.c_str()); }
         for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
         // (#3352) Gear goes in after the deltas: the instance journal tells the client; adding earlier would double-count.
-        for (const InvSlot& s : gear)
-            if (rm.inventory.addInstance(s.id, s.data) < 0) {
-                std::string who; for (const Session& x : sessions) if (x.id == session) who = x.name;
-                Player::NetState at; // (#3474) the anchored feet, as OnFire and DropItems use (a remote's world position lags the turning planet, #856)
-                const Planetoid* b = hostWorld && rm.player.netState(*hostWorld, at) ? Planetoid::findNet(at.body) : nullptr;
-                if (!b || !DropOverflowGear(b->name, at.local, who, s))
-                    if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
-            }
+        for (const InvSlot& s : gear) GiveGear(session, s);
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
         return true;
     }
@@ -3673,6 +3686,30 @@ int Host_CreativeGives() { return creativeGives; }
 int Host_CreativeRefused() { return creativeRefused; }
 int Host_LoadoutsRefused() { return loadoutsRefused; }
 std::string Host_HeldItem(uint32_t session) { return HeldItem(session); }
+std::vector<CacheGear> Host_CacheNearby(const Planetoid& body, Vector3 at, uint32_t opener) {
+    std::vector<CacheGear> out;
+    if (!hostWorld) return out;
+    auto near = [&](const Player& p) {
+        Player::NetState ns;
+        return p.netState(*hostWorld, ns) && ns.body == body.netId && (ns.local - DVec3(at)).length() * body.scale <= kCacheShareRadius;
+    };
+    auto add = [&](uint32_t player, const SkillState& skills) {
+        CacheGear g; g.player = player; g.combatLevel = Skills_CombatLevel(skills); out.push_back(g);
+    };
+    if (opener != 0 && !Headless() && !LocalSession().survival.dead && near(LocalSession().player)) add(0, LocalSession().skills);
+    for (const Session& s : sessions) {
+        const auto rit = remotes.find(s.id); // (remotes outlive a disconnect: online players only)
+        if (s.id != opener && s.online && rit != remotes.end() && !rit->second.survival.dead && near(rit->second.player)) add(s.id, rit->second.skills);
+    }
+    return out;
+}
+void Host_CacheDeliver(const std::vector<CacheGear>& shares) {
+    for (const CacheGear& g : shares)
+        for (const InvSlot& s : g.found) {
+            if (g.player != 0) GiveGear(g.player, s);
+            else if (inventory.addInstance(s.id, s.data) < 0) Combat_Drop(LocalSession(), s);
+        }
+}
 bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut) {
     std::vector<std::pair<std::string, int>> drops;
     std::vector<InvSlot> gear;
