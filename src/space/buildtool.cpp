@@ -1118,7 +1118,24 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         switch (Structures_InteractRift(world, *body, start, me, 30.0f, inventory, missing)) {
         case RiftRepairResult::Repaired: GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
         case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
-        case RiftRepairResult::AlreadyRepaired: GameUI_Toast("Already repaired"); break;
+        case RiftRepairResult::AlreadyRepaired: { // (#3860) A repaired gate travels to its paired end, costing one charge item.
+            RiftTravel travel;
+            switch (Structures_TravelRift(*body, start, me, 30.0f, inventory, travel)) {
+            case RiftTravelResult::Travelled: {
+                if (const auto* field = dynamic_cast<const PlanetField*>(body->field.get())) { // stand 1 m over the paired end's surface
+                    const float r = field->radius + field->elevation(travel.destDir) + 1.0f;
+                    player.position = body->toWorldD(DVec3(travel.destDir) * (double)r);
+                    player.up = body->dirToWorld(travel.destDir);
+                }
+                GameUI_Toast("The gate carries you through"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+                break;
+            }
+            case RiftTravelResult::NoCharge: GameUI_Toast("The gate needs a charge item"); Audio_Play(Sfx::Error, 0.5f); break;
+            case RiftTravelResult::NotRepaired: GameUI_Toast("The far end of the gate is not repaired"); break;
+            case RiftTravelResult::NotNear: GameUI_Toast("Already repaired"); break;
+            }
+            break;
+        }
         case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
         case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
         }
