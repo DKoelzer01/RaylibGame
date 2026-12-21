@@ -92,6 +92,7 @@ AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part) {
     if (wears) { // (#1613 slice 3) the Quick forge is a fixed number of strokes' wear
         ToolWear_OnStroke(terrainTool.heldTool, Factory::QuickForge(body, plot, part) ? kQuickForgeWear : 1);
     }
+    if (gForgeRequest && Factory::Remote()) { gForgeRequest(body, plot, part, 5, 0, 0, 0, 0, 0); return AnvilStrike::Ok; } // (#1613 slice 4) joined: the host strikes, at our Smithing level
     Factory::Strike(body, plot, part);
     return AnvilStrike::Ok;
 }
@@ -101,6 +102,14 @@ AnvilStrike BuildTool_StrokeAnvil(uint64_t body, uint32_t plot, int part, const 
     *played = false;
     const AnvilStrike ok = AnvilHammerGate(body, plot, part, &wears);
     if (ok != AnvilStrike::Ok) return ok;
+    if (gForgeRequest && Factory::Remote()) { // (#1613 slice 4) joined: the host replays the stroke (the session we last heard of must exist); the hammer wears here as ever
+        Factory::ForgeSessionView sv;
+        if (!Factory::ForgeSession(body, plot, part, sv) || sv.finished) return AnvilStrike::Ok;
+        gForgeRequest(body, plot, part, 1, (int)mv.type, mv.x, mv.y, mv.dx, mv.dy);
+        if (wears) ToolWear_OnStroke(terrainTool.heldTool, 1);
+        *played = true;
+        return AnvilStrike::Ok;
+    }
     if (!Factory::ForgeStroke(body, plot, part, mv)) return AnvilStrike::Ok; // no session, or the stroke queue is full: nothing struck
     if (wears) ToolWear_OnStroke(terrainTool.heldTool, 1);
     *played = true;
