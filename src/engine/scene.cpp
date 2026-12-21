@@ -181,6 +181,8 @@ extern "C" {
     extern PfnStencilOp glad_glStencilOp;
     typedef void (*PfnGetIntegerv)(unsigned int, int*);
     extern PfnGetIntegerv glad_glGetIntegerv;
+    typedef void (*PfnDepthFunc)(unsigned int);
+    extern PfnDepthFunc glad_glDepthFunc;
 }
 // Hand the queued commands to the GPU now (pass boundaries): without this the driver held the whole frame
 // until the swap, so the GPU only started once the CPU had finished submitting, and CPU and GPU ran one
@@ -985,7 +987,11 @@ void Scene::drawScene(int gamestate) {
         rlDisableDepthMask();
         if (drawSkybox) DrawModel(skybox, (Vector3){0, 0, 0}, 1.0f, WHITE); // skybox.vs strips translation and scales the cube
         GpuTimer_Mark("sky:stars");
-        if (drawSkybox) {
+        // (#4884) RAYLIBGAME_SKY_AFTER_OPAQUE=1 (A/B, default off): the dome is drawn after the opaque pass (before the SSR
+        // resolve), where the depth test rejects it behind terrain, instead of over the whole screen first.
+        static const bool skyAfterOpaque = EnvFlag("RAYLIBGAME_SKY_AFTER_OPAQUE");
+        const bool skyLate = skyAfterOpaque && revZ && drawSkybox;
+        auto drawDome = [&]() {
             // The sky (and the sun disc, also in space) blended over the stars.
             {   // (#4854) the dome's uniform block, timed on its own; the draw below stays outside the zone
                 PROFILE_SCOPE("sky dome uniforms");
@@ -1040,8 +1046,9 @@ void Scene::drawScene(int gamestate) {
                 atmosphereDome.materials[0].shader = as;
             }
             DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
-        }
-        Profiler_Counter("loc lookups: sky", skyLocs); // (#4854)
+        };
+        if (drawSkybox && !skyLate) drawDome();
+        if (!skyLate) Profiler_Counter("loc lookups: sky", skyLocs); // (#4854; with the late dome it counts at the late draw)
         rlEnableBackfaceCulling();
         rlEnableDepthMask();
         GpuTimer_Mark("sky");
@@ -1332,6 +1339,20 @@ void Scene::drawScene(int gamestate) {
         }
         GpuTimer_Mark("grass");
         KickGpu();
+        if (skyLate) {   // (#4884) reverse-Z: the dome sits at depth 0, so GEQUAL keeps it to the pixels nothing opaque covered
+            int prevFunc = 0x0201; // GL_LESS, only if the query is missing
+            if (glad_glGetIntegerv) glad_glGetIntegerv(0x0B74, &prevFunc); // GL_DEPTH_FUNC
+            glad_glDepthFunc(0x0206); // GL_GEQUAL
+            rlDisableBackfaceCulling();
+            rlDisableDepthMask();
+            drawDome();
+            rlEnableBackfaceCulling();
+            rlEnableDepthMask();
+            glad_glDepthFunc((unsigned int)prevFunc);
+            Profiler_Counter("loc lookups: sky", skyLocs);
+            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky still measures it
+            KickGpu();
+        }
 
         // (#1164 part 3) Screen-space reflections on the water: the opaque scene so far, resolved, with this view's
         // matrix; the water shader marches its reflected ray through the depth and falls back to the sky. Reverse-Z only
