@@ -68,6 +68,7 @@ SCENARIO("water/animal-in-water") {
             S.spawned = true;
             return false;
         }
+        if (c.t > 6.0 && c.t < 6.2) { const int i = Animals_Nearest(S.at(S.animalAt, 0.0f), 30.0f); c.note(TextFormat("diag: animal %d, drawn %d, before water %d, dist to camera %.1f, inView %d", i, Animals_DrawnCount(), c.world.opaqueDrawnBeforeWater, i < 0 ? -1.0f : Vector3Distance(c.body->toWorld(Animals_Position(i)), c.world.camera.position), i < 0 ? -1 : (int)c.world.inView(c.body->toWorld(Animals_Position(i)), 1.0f))); }
         c.check("pool wet in the bowl", Fluid::AnyWaterNear(*c.body, S.at(kBowlAt, 0.3f), 3.0f));
         if (!NoRender()) {
             c.check("animal-in-view", Animals_DrawnCount() >= 1);
