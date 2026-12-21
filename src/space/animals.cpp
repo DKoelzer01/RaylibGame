@@ -2747,6 +2747,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             young.followUntil = -1.0;
             young.rng = a.rng ^ 0x9e37u;
             young.netId = NetId_Allocate(NetKind::Animal);
+            young.dealt.clear(); // (#3421) a newborn has no contributors
             const bool seen = here && here->name == a.body; // before the push: it may move the vector (a, b)
             const std::string kind = species[a.species].name;
             const DVec3 atBirth = seen ? here->toWorldD((a.pos + b.pos) * 0.5) : DVec3{}; // (#4024) before the push: the pair's midpoint

@@ -3698,7 +3698,7 @@ std::vector<CacheGear> Host_CacheNearby(const Planetoid& body, Vector3 at, uint3
     };
     if (opener != 0 && !Headless() && !LocalSession().survival.dead && near(LocalSession().player)) add(0, LocalSession().skills);
     for (const Session& s : sessions) {
-        const auto rit = remotes.find(s.id); // (remotes outlive a disconnect: online players only)
+        const auto rit = remotes.find(s.id); // (online players only)
         if (s.id != opener && s.online && rit != remotes.end() && !rit->second.survival.dead && near(rit->second.player)) add(s.id, rit->second.skills);
     }
     return out;
