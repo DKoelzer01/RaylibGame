@@ -6678,7 +6678,7 @@ TEST(Factory, ThePlayersStrokesForgeTheHeadAndFinishEndsIt) {
     { int b = 0; anvil.pick = head; InsertInto(anvil, tables.item("iron_ingot"), 1, false, b); anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active); }
     int queued = 0;
     while (Factory::ForgeStroke(7, 96, 0, ForgeMove{ ForgeStroke::Flatten, 0, 0, 0, 0, 0 }) && queued < 1000) ++queued;
-    EXPECT_EQ(queued, kForgeStrokeQueue);
+    EXPECT_EQ(queued, Factory::kForgeStrokeQueue);
     // a Quick forge cannot start mid-play (the session would be stuck) ...
     EXPECT_FALSE(Factory::SetQuickForge(7, 96, 0, true));
     EXPECT_TRUE(Factory::ForgeFinish(7, 96, 0));
