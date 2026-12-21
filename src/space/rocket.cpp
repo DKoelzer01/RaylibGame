@@ -80,6 +80,8 @@ namespace {
     bool mapView = false;
     std::map<std::string, float> heatLimit;             // item -> degrees C it survives
     double flightTime = 0.0;
+    double peakAltitude = 0.0;   // (#4312) the flight's peak altitude over the dominant body, m
+    bool soundingMarked = false; // (#4312) 'find sounding_rocket' already latched this flight
     RocketAutopilot autopilot = RocketAutopilot::Off;
     double autoTarget = 45000.0;
     int landings = 0, damage = 0;
@@ -361,6 +363,8 @@ namespace {
         vel = body->surfaceVelocity((com - world.renderOrigin).toFloat());
         angVel = { 0, 0, 0 };
         flightTime = 0.0;
+        peakAltitude = 0.0;
+        soundingMarked = false;
         world.objects.push_back(std::move(veh));
         state = RocketState::Flying;
         SyncVehicle(world);
@@ -657,9 +661,15 @@ namespace {
         const float w = Vector3Length(angVel);
         if (w > 1e-7f) rot = QuaternionNormalize(QuaternionMultiply(QuaternionFromAxisAngle(Vector3Scale(angVel, 1.0f / w), w * h), rot));
         flightTime += h;
-        if (stepEnd) { // (#4312) 'find sounding_rocket': flown to 20 km and up (tiers.txt tier 7)
-            if (Planetoid* dom = Dominant(world, com))
-                if ((com - dom->worldPos).length() - dom->radius * dom->scale >= kSoundingRocketAltitude) ResearchGate_MarkFind("sounding_rocket");
+        if (stepEnd) { // (#4312) 'find sounding_rocket': the flight's peak altitude over the dominant body reaches 20 km (tiers.txt tier 7), once per flight
+            if (Planetoid* dom = Dominant(world, com)) {
+                const double alt = (com - dom->worldPos).length() - dom->radius * dom->scale;
+                if (alt > peakAltitude) peakAltitude = alt;
+                if (!soundingMarked && peakAltitude >= kSoundingRocketAltitude) {
+                    soundingMarked = true;
+                    ResearchGate_MarkFind("sounding_rocket");
+                }
+            }
         }
         // Contacts: the rocket's bottom against the ground body below.
         if (flightTime < 1.0) return;
@@ -1218,6 +1228,8 @@ void Rocket_Reset() {
     overheat = 0.0;
     mapView = false;
     flightTime = 0.0;
+    peakAltitude = 0.0;
+    soundingMarked = false;
     landings = damage = 0;
     lastTouchdown = 0.0f;
 }
@@ -1524,6 +1536,8 @@ TEST(RocketReset, ClearsPerFlightState) {
     overheat = 5;
     mapView = true;
     flightTime = 77;
+    peakAltitude = 25000.0;
+    soundingMarked = true;
     landings = 2;
     damage = 4;
     lastTouchdown = 3;
@@ -1536,6 +1550,8 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(overheat, 0.0);
     EXPECT_EQ(mapView, false);
     EXPECT_EQ(flightTime, 0.0);
+    EXPECT_EQ(peakAltitude, 0.0);
+    EXPECT_FALSE(soundingMarked);
     EXPECT_EQ(landings, 0);
     EXPECT_EQ(damage, 0);
     EXPECT_EQ(lastTouchdown, 0.0f);
