@@ -4,8 +4,8 @@ State: Flagged (features.md, 2026-12-08). Area: water (the Water session owns th
 track).
 
 Flag: RAYLIBGAME_FRAMES - on by default since F8a (#2114); a value starting with `0` (`RAYLIBGAME_FRAMES=0`) turns it
-off. Tracking: #667 (Plan 11: body-relative physics frames), #2114 (F8a, on by default, approved 2026-11-27, draft PR
-waiting on a playtest build and the coordinator's go), #2113 (F8b, delete the old paths), #1412
+off. Tracking: #667 (Plan 11: body-relative physics frames), #2114 (F8a, PR #4310, default ON on staging, not for
+develop until the user's playtest; approved 2026-11-27), #2113 (F8b, delete the old paths), #1412
 (F4, cameras), #1703 (rendering track), #1698 (F6, animals and rocks).
 
 Sources (condensed here on 2026-12-08; the originals stay where they are):
