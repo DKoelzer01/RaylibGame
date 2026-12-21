@@ -142,7 +142,7 @@ namespace {
 bool IsMachineItem(const std::string& id) {
     for (int t = 0; t < (int)PartType::Count; ++t) if (id == PartCostItem((PartType)t) && IsMachine((PartType)t)) return true;
     { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) return true; } // (#1427 L7a) a tiered variant
-    return false;
+    return id == "steel_anvil" || id == "tungsten_steel_anvil"; // (#5043)
 }
 
 // Foundation (#210): the terrain inside the part's cells is subtracted, exactly those boxes (a carve, as mining, but with
@@ -510,7 +510,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     // (#1427 L7a) a machine's material is its variant's step (0 for untiered ones: the shape material the build tool last held
     // never rides along)
     Part part = placed;
-    if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, MachineTiers_MaxStep(part.type));
+    if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, part.type == PartType::Anvil ? 2 : MachineTiers_MaxStep(part.type)); // (#5043) the anvil has steel (1) and tungsten steel (2) steps outside any tier family
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
     const PartType t = part.type;

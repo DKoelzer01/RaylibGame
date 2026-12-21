@@ -66,6 +66,8 @@ namespace {
         if (step) *step = 0;
         { PartType mt; int mm = 0; if (Multiblock_ItemPart(id, mt, mm)) { if (step) *step = mm; return mt; } } // (#1429) a multiblock part: its list index is the step
         { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) { if (step) *step = vs; return vt; } } // (#1427 L7a) a machine variant
+        if (id == "steel_anvil") { if (step) *step = 1; return PartType::Anvil; } // (#5043) the anvil's variants: in no machine_tiers family, so exact items (step = the forge's anvil tier - 1)
+        if (id == "tungsten_steel_anvil") { if (step) *step = 2; return PartType::Anvil; }
         for (int t = 0; t < (int)PartType::Count; ++t)
             if (IsShape((PartType)t)) continue; else
             if (id == PartCostItem((PartType)t)) return (PartType)t;
@@ -420,6 +422,14 @@ bool Hotbar_PlantSapling() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1158): the hand follows the selected slot ----
 #include "unit_helpers.h"
+
+TEST(Hotbar, TheSteelAnvilItemsPlaceAnAnvilOfTheirStep) { // (#5043)
+    int step = -1;
+    EXPECT_EQ(PartForItem("steel_anvil", &step), PartType::Anvil); EXPECT_EQ(step, 1);
+    EXPECT_EQ(PartForItem("tungsten_steel_anvil", &step), PartType::Anvil); EXPECT_EQ(step, 2);
+    EXPECT_EQ(PartForItem("anvil", &step), PartType::Anvil); EXPECT_EQ(step, 0);
+    EXPECT_STREQ(PartItem(Part{ PartType::Anvil, { 0, 0, 0 }, 0, 2 }), "tungsten_steel_anvil") << "it refunds its own item";
+}
 
 TEST(Hotbar, HiddenByItsSetting) {
     EXPECT_TRUE(Hotbar_Shown()) << "the hotbar shows by default";
