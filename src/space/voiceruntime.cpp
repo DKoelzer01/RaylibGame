@@ -27,7 +27,10 @@ void RealPush(int src, const float* s, int n) { Audio_PcmSourcePush(src, s, n); 
 void RealSetPos(int src, const DVec3& p) { Audio_PcmSourceSetPosition(src, p); }
 void RealDestroy(int src) { Audio_PcmSourceDestroy(src); }
 
-void FreeSlot(Slot& s) {
+// Also drops the player's buffered audio in the shared VoicePlayback source, so it stops delivering for them.
+void FreeSlot(int playerId) {
+    Slot& s = g_slots[playerId];
+    VoicePlayback_ResetPlayer(playerId);
     if (s.src >= 0 && g_api.destroy) g_api.destroy(s.src);
     s = Slot{};
 }
@@ -47,7 +50,7 @@ void SetApiReal() {
 }
 
 void ResetState() {
-    for (Slot& s : g_slots) FreeSlot(s);
+    for (int id = 0; id < kVoiceMaxPlayers; ++id) FreeSlot(id);
 }
 
 } // namespace
@@ -99,7 +102,7 @@ void VoiceRuntime_Update(float dt, Vector3 listenerPos) {
         Slot& s = g_slots[id];
         if (!s.talking) continue;
         s.idle += dt;
-        if (s.idle >= kVoiceIdleSeconds) { FreeSlot(s); continue; }
+        if (s.idle >= kVoiceIdleSeconds) { FreeSlot(id); continue; }
         DVec3 pos;
         if (s.src >= 0 && g_posFn && g_posFn(id, pos) && g_api.setPosition) g_api.setPosition(s.src, pos);
     }
@@ -139,6 +142,8 @@ void InitFakes() {
 }
 const unsigned char kPkt[4] = { 1, 2, 3, 4 };
 const Vector3 kListener{ 0, 0, 0 };
+int g_leftover = 0;
+void FLeftover(int, const float*, int, const DVec3&) { ++g_leftover; }
 } // namespace
 
 TEST(VoiceRuntime, CreatesSourceOnFirstFrameAndPushes) {
@@ -204,5 +209,16 @@ TEST(VoiceRuntime, IgnoresPlayersBeyondMax) {
     EXPECT_EQ(-1, VoiceRuntime_SourceOf(kVoiceMaxPlayers));
     VoiceRuntime_Shutdown();
     EXPECT_EQ(kVoiceMaxPlayers, g_fake.destroyed);
+}
+
+TEST(VoiceRuntime, ShutdownClearsSharedPlayback) {
+    InitFakes();
+    VoiceRuntime_OnPacket(4, 1, kPkt, 4);
+    VoiceRuntime_Shutdown();
+    g_leftover = 0;
+    VoicePlayback_SetSink(FLeftover);
+    VoicePlayback_Update(kVoiceFrameSeconds, DVec3{}, FPos);
+    EXPECT_EQ(0, g_leftover);
+    VoicePlayback_SetSink(nullptr);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

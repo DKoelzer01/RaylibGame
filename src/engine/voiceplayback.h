@@ -79,6 +79,7 @@ void VoicePlayback_SetDecoder(VoiceDecodeFn fn);
 void VoicePlayback_SetSink(VoiceSinkFn fn);
 void VoicePlayback_PushPacket(int playerId, unsigned int seq, const unsigned char* bytes, int len);
 void VoicePlayback_Update(float dt, const DVec3& listener, VoicePosFn getPos);
+void VoicePlayback_ResetPlayer(int playerId);
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // Compile-level check (#3134 part 2b); behaviour is tested in voiceplayback.cpp.
