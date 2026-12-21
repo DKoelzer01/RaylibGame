@@ -356,14 +356,40 @@ void TierMask::commit(int64_t tick, const TierDecision& d) {
 
 bool TierMask::absorb(const TierMask& o, int dtx, int dty) {
     if (o.cfg.tileSize != cfg.tileSize || dtx < 0 || dty < 0 || dtx + o.tx > tx || dty + o.ty > ty) return false;
-    for (int b = 0; b < o.ty; ++b)
-        for (int a = 0; a < o.tx; ++a) {
-            const size_t s = (size_t)b * o.tx + a, d = (size_t)(b + dty) * tx + a + dtx;
+    copyFrom(o, 0, 0, o.tx, o.ty, dtx, dty);
+    return true;
+}
+
+void TierMask::markLive(std::vector<uint8_t>& live) const {
+    const int S = cfg.tileSize;
+    for (size_t t = 0; t < tierV.size(); ++t)
+        if (tierV[t] != (uint8_t)Tier::D2 || pendV[t]) live[t] = 1;
+    for (const Event& e : events)
+        for (int b = std::max(0, e.j0 - e.radius) / S; b <= std::min(ny - 1, e.j1 + e.radius) / S; ++b)
+            for (int a = std::max(0, e.i0 - e.radius) / S; a <= std::min(nx - 1, e.i1 + e.radius) / S; ++a) live[(size_t)b * tx + a] = 1;
+}
+
+bool TierMask::crop(const TierMask& o, int dtx, int dty) {
+    if (o.cfg.tileSize != cfg.tileSize || dtx < 0 || dty < 0 || dtx + tx > o.tx || dty + ty > o.ty) return false;
+    std::vector<uint8_t> live(o.tierV.size(), 0);
+    o.markLive(live);
+    for (int t = 0; t < o.tx * o.ty; ++t) {
+        const int a = t % o.tx - dtx, b = t / o.tx - dty;
+        if (live[(size_t)t] && (a < 0 || b < 0 || a >= tx || b >= ty)) return false;
+    }
+    copyFrom(o, dtx, dty, tx, ty, 0, 0);
+    return true;
+}
+
+void TierMask::copyFrom(const TierMask& o, int sx, int sy, int w, int h, int dtx, int dty) {
+    for (int b = 0; b < h; ++b)
+        for (int a = 0; a < w; ++a) {
+            const size_t s = (size_t)(b + sy) * o.tx + a + sx, d = (size_t)(b + dty) * tx + a + dtx;
             tierV[d] = o.tierV[s]; whyV[d] = o.whyV[s]; pendV[d] = o.pendV[s];
             ageV[d] = o.ageV[s]; steadyV[d] = o.steadyV[s]; k1V[d] = o.k1V[s]; baseSpeedV[d] = o.baseSpeedV[s];
             changesV[d] = o.changesV[s]; lastEventV[d] = o.lastEventV[s]; lastChangeV[d] = o.lastChangeV[s];
         }
-    const int di = dtx * cfg.tileSize, dj = dty * cfg.tileSize;
+    const int di = (dtx - sx) * cfg.tileSize, dj = (dty - sy) * cfg.tileSize;
     for (Event e : o.events) {
         e.i0 += di; e.i1 += di; e.j0 += dj; e.j1 += dj;
         events.push_back(e);
@@ -373,7 +399,6 @@ bool TierMask::absorb(const TierMask& o, int dtx, int dty) {
     nScanned += o.nScanned;
     cOk = false;
     nSteady.clear();
-    return true;
 }
 
 uint64_t TierMask::hash() const {
@@ -997,9 +1022,57 @@ bool Hybrid::absorb(const Hybrid& o, int di, int dj) {
     if (di < 0 || dj < 0 || di % S || dj % S || di % g.config().tileSize || dj % g.config().tileSize) return false;
     if (!g.absorb(o.g, di, dj)) return false;
     if (!mask.absorb(o.mask, di / S, dj / S)) return false;
+    adopt(o, di, dj);
+    return true;
+}
+
+bool Hybrid::crop(const Hybrid& o, int x0, int y0) {
+    const int S = mask.config().tileSize, nx = g.nx(), ny = g.ny();
+    if (x0 < 0 || y0 < 0 || x0 % S || y0 % S || x0 + nx > o.g.nx() || y0 + ny > o.g.ny() || terr.nz != o.terr.nz) return false;
+    auto in = [&](int i0, int j0, int i1, int j1) { return i0 >= x0 && j0 >= y0 && i1 <= x0 + nx && j1 <= y0 + ny; };
+    for (const Box& b : o.boxes) if (!in(b.r.x0, b.r.y0, b.r.x1, b.r.y1)) return false;
+    for (const Src& q : o.srcs) if (!in(q.i, q.j, q.i + 1, q.j + 1)) return false;
+    for (const Drop& d : o.drops) if (!in(d.i0, d.j0, d.i1 + 1, d.j1 + 1)) return false;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const size_t q = (size_t)j * nx + i, a = (size_t)(j + y0) * o.g.nx() + i + x0;
+            if (kb2[q] != o.kb2[a] || kl2[q] != o.kl2[a]) return false;
+        }
+    if (!g.crop(o.g, x0, y0) || !mask.crop(o.mask, x0 / S, y0 / S)) return false;
+    adopt(o, -x0, -y0);
+    return true;
+}
+
+void Hybrid::markLive(std::vector<uint8_t>& live) const {
+    const int S = mask.config().tileSize, TX = mask.tilesX();
+    mask.markLive(live);
+    auto over = [&](int i0, int j0, int i1, int j1) {     // columns, inclusive
+        for (int y = std::max(0, j0) / S; y <= std::min(g.ny() - 1, j1) / S; ++y)
+            for (int x = std::max(0, i0) / S; x <= std::min(g.nx() - 1, i1) / S; ++x) live[(size_t)y * TX + x] = 1;
+    };
+    for (const Box& b : boxes) over(b.r.x0, b.r.y0, b.r.x1 - 1, b.r.y1 - 1);
+    for (const Src& q : srcs) over(q.i, q.j, q.i, q.j);
+    for (const Drop& d : drops) over(d.i0, d.j0, d.i1, d.j1);
+}
+
+bool Hybrid::still() const {
+    if (!boxes.empty() || !srcs.empty() || !drops.empty()) return false;
+    std::vector<uint8_t> live((size_t)mask.tileCount(), 0);
+    mask.markLive(live);
+    return std::find(live.begin(), live.end(), 1) == live.end() && g.still();
+}
+
+Ledger Hybrid::massLedger() const {
+    Ledger l = g.ledger();
+    const Ledger3 b = ledgerSum();
+    l.edits += b.edits; l.sourced += b.sourced; l.sunk += b.sunk; l.seam += b.ports;
+    return l;
+}
+
+void Hybrid::adopt(const Hybrid& o, int di, int dj) {
     const int nx = g.nx(), onx = o.g.nx();
-    for (int j = 0; j < o.g.ny(); ++j)
-        for (int i = 0; i < onx; ++i) src2[(size_t)(j + dj) * nx + i + di] = o.src2[(size_t)j * onx + i];
+    for (int j = std::max(0, -dj); j < std::min(o.g.ny(), g.ny() - dj); ++j)
+        for (int i = std::max(0, -di); i < std::min(onx, nx - di); ++i) src2[(size_t)(j + dj) * nx + i + di] = o.src2[(size_t)j * onx + i];
     for (const Box& ob : o.boxes) {
         Box nb;
         nb.r = Rect{ ob.r.x0 + di, ob.r.y0 + dj, ob.r.x1 + di, ob.r.y1 + dj };
@@ -1025,7 +1098,6 @@ bool Hybrid::absorb(const Hybrid& o, int di, int dj) {
     probesOk = false;
     std::fill(waterT.begin(), waterT.end(), 1);
     applySources();
-    return true;
 }
 
 void Hybrid::tick() {
@@ -1282,6 +1354,31 @@ void Sites::tick() {
     else for (Site& s : sites) s.h->tick();
     ++tickN;
     grow();
+    shrink();
+}
+
+void Sites::refreshWet(Site& s) {
+    // (slice 2) the tiles whose water may have changed are read again; a new site (empty wetT) reads every tile it needs
+    const size_t T = (size_t)s.h->mask.tileCount();
+    s.h->takeWaterTiles(marks);
+    if (s.wetT.size() != T) s.wetT.assign(T, 2);
+    for (size_t t = 0; t < T; ++t)
+        if (marks[t]) s.wetT[t] = 2;
+}
+
+bool Sites::tileWet(Site& s, int t, bool cached, int64_t& cols) const {
+    if (cached && s.wetT[(size_t)t] != 2) return s.wetT[(size_t)t] != 0;
+    const Hybrid& h = *s.h;                               // read the whole tile again
+    const int S = h.mask.config().tileSize, TX = h.mask.tilesX(), x0 = t % TX * S, y0 = t / TX * S;
+    const int x1 = std::min(s.r.x1 - s.r.x0, x0 + S), y1 = std::min(s.r.y1 - s.r.y0, y0 + S);
+    bool wet = false;
+    for (int j = y0; j < y1 && !wet; ++j)
+        for (int i = x0; i < x1 && !wet; ++i) {
+            ++cols;
+            wet = h.columnWaterUm(i, j) > 0;
+        }
+    if (cached) s.wetT[(size_t)t] = wet;
+    return wet;
 }
 
 int Sites::wetSides(Site& s, bool cached, int64_t& cols) {
@@ -1303,17 +1400,7 @@ int Sites::wetSides(Site& s, bool cached, int64_t& cols) {
         }
         for (int ty = b0 / S; ty * S < b1; ++ty)
             for (int tx = a0 / S; tx * S < a1; ++tx) {
-                uint8_t& v = s.wetT[(size_t)ty * TX + tx];
-                if (v == 2) {                             // read the whole tile again
-                    v = 0;
-                    const int x1 = std::min(W, (tx + 1) * S), y1 = std::min(H, (ty + 1) * S);
-                    for (int j = ty * S; j < y1 && !v; ++j)
-                        for (int i = tx * S; i < x1 && !v; ++i) {
-                            ++cols;
-                            if (h.columnWaterUm(i, j) > 0) v = 1;
-                        }
-                }
-                if (v) return true;
+                if (tileWet(s, ty * TX + tx, true, cols)) return true;
             }
         return false;
     };
@@ -1331,12 +1418,7 @@ void Sites::grow() {
     bool any = false;
     for (Site& s : sites) {
         const Rect& r = s.r;
-        // (slice 2) the tiles whose water may have changed are read again; a new site (empty wetT) reads every band tile
-        const size_t T = (size_t)s.h->mask.tileCount();
-        s.h->takeWaterTiles(marks);
-        if (s.wetT.size() != T) s.wetT.assign(T, 2);
-        for (size_t t = 0; t < T; ++t)
-            if (marks[t]) s.wetT[t] = 2;
+        refreshWet(s);
         const int sides = wetSides(s, growCache, nScanCols);
         if (growCheck) {
             int64_t c = 0;
@@ -1354,6 +1436,80 @@ void Sites::grow() {
         want.push_back(w);
     }
     if (any) place(std::move(want));
+}
+
+int Sites::dryRows(Site& s, int side, bool cached, int64_t& cols) const {
+    const int K = U / s.h->mask.config().tileSize, TX = s.h->mask.tilesX(), TY = s.h->mask.tilesY();   // mask tiles a site tile
+    const bool x = side == West || side == East;
+    const int n = ((x ? s.r.x1 - s.r.x0 : s.r.y1 - s.r.y0) + U - 1) / U;
+    for (int row = 0; row < n; ++row) {
+        const int a = (side == West || side == South ? row : n - 1 - row) * K;                          // the row's first mask tiles
+        const int tx0 = x ? a : 0, tx1 = x ? std::min(TX, a + K) : TX, ty0 = x ? 0 : a, ty1 = x ? TY : std::min(TY, a + K);
+        for (int ty = ty0; ty < ty1; ++ty)
+            for (int tx = tx0; tx < tx1; ++tx)
+                if (live[(size_t)ty * TX + tx] || tileWet(s, ty * TX + tx, cached, cols)) return row;
+    }
+    return n;
+}
+
+void Sites::shrink() {
+    const int band = sc.growTiles + sc.marginTiles;
+    std::vector<Site> next;
+    for (Site& s : sites) {
+        const Rect r = s.r;
+        const int NX = (r.x1 - r.x0 + U - 1) / U;
+        refreshWet(s);                                    // (a site grow just made: every tile)
+        live.assign((size_t)s.h->mask.tileCount(), 0);
+        s.h->markLive(live);
+        int rows[4] = { dryRows(s, West, growCache, nShrinkCols), 0, 0, 0 };
+        const bool dry = rows[West] == NX;                // no live tile at all
+        for (int d = East; d <= North && !dry; ++d) rows[d] = dryRows(s, d, growCache, nShrinkCols);
+        if (growCheck) {
+            int64_t c = 0;
+            for (int d = West; d <= (dry ? West : North); ++d) { ++nShrinkChk; nShrinkMis += dryRows(s, d, false, c) != rows[d]; }
+        }
+        if (dry) {
+            for (int d = 0; d < 4; ++d) s.holdT[d] = s.holdRows[d] = 0;
+            if (sc.dropHoldTicks > 0) s.dryTicks = std::min(s.dryTicks + 1, sc.dropHoldTicks);
+            if (sc.dropHoldTicks <= 0 || s.dryTicks < sc.dropHoldTicks || !s.h->still()) { next.push_back(std::move(s)); continue; }
+            const Ledger l = s.h->massLedger();
+            dropped.edits += l.edits; dropped.sourced += l.sourced; dropped.sunk += l.sunk; dropped.leftEdges += l.leftEdges;
+            dropped.seam += l.seam; dropped.spongeIn += l.spongeIn; dropped.spongeOut += l.spongeOut;
+            droppedWorst = std::max(droppedWorst, s.h->worstLedgerUm());
+            log.push_back(Change{ tickN, r, 0, What::Dropped });
+            ++nDrop;
+            continue;
+        }
+        s.dryTicks = 0;
+        int cut[4] = { 0, 0, 0, 0 };                      // rows each side gives back
+        for (int d = 0; d < 4 && sc.shrinkHoldTicks > 0; ++d) {
+            if (rows[d] < band) { s.holdT[d] = s.holdRows[d] = 0; continue; }
+            s.holdRows[d] = s.holdT[d] ? std::min(s.holdRows[d], rows[d]) : rows[d];
+            if (++s.holdT[d] >= sc.shrinkHoldTicks) cut[d] = s.holdRows[d] - sc.growTiles;
+        }
+        if (!(cut[West] | cut[East] | cut[South] | cut[North])) { next.push_back(std::move(s)); continue; }
+        Site n;
+        const int NY = (r.y1 - r.y0 + U - 1) / U;         // the last row may be a partial tile (the world's edge)
+        n.r.x0 = r.x0 + cut[West] * U;
+        n.r.y0 = r.y0 + cut[South] * U;
+        n.r.x1 = cut[East] ? r.x0 + (NX - cut[East]) * U : r.x1;
+        n.r.y1 = cut[North] ? r.y0 + (NY - cut[North]) * U : r.y1;
+        n.h = make(n.r);
+        if (!n.h->crop(*s.h, n.r.x0 - r.x0, n.r.y0 - r.y0)) {   // water or state in rows found dry for the whole hold: a bug
+            std::fprintf(stderr, "swe Sites::shrink: crop refused site (%d,%d)-(%d,%d) to (%d,%d)-(%d,%d)\n", r.x0, r.y0, r.x1, r.y1,
+                         n.r.x0, n.r.y0, n.r.x1, n.r.y1);
+            std::abort();
+        }
+        // the rows cut were not live: the other sides' counts stay true
+        for (int d = 0; d < 4; ++d)
+            if (!cut[d]) { n.holdT[d] = s.holdT[d]; n.holdRows[d] = s.holdRows[d]; }
+        log.push_back(Change{ tickN, n.r, 1, What::Shrunk });
+        ++nShrink;
+        next.push_back(std::move(n));
+    }
+    // a west or south cut moves an origin: the order again
+    std::sort(next.begin(), next.end(), [](const Site& p, const Site& q) { return p.r.y0 != q.r.y0 ? p.r.y0 < q.r.y0 : p.r.x0 < q.r.x0; });
+    sites = std::move(next);
 }
 
 int64_t Sites::edgeWaterUm() const {
@@ -1378,13 +1534,30 @@ int64_t Sites::totalUm() const {
 }
 
 int64_t Sites::massErrorUm() const {
-    int64_t e = 0;
+    const Ledger& d = dropped;                             // the dropped sites held 0 um: their ledgers come to 0
+    int64_t e = -(d.edits + d.sourced - d.sunk - d.leftEdges + d.seam + d.spongeIn - d.spongeOut);
     for (const Site& s : sites) e += s.h->massErrorUm();
     return e;
 }
 
+Ledger Sites::ledger() const {
+    Ledger t = dropped;
+    for (const Site& s : sites) {
+        const Ledger l = s.h->massLedger();
+        t.edits += l.edits; t.sourced += l.sourced; t.sunk += l.sunk; t.leftEdges += l.leftEdges;
+        t.seam += l.seam; t.spongeIn += l.spongeIn; t.spongeOut += l.spongeOut;
+    }
+    return t;
+}
+
+int64_t Sites::worstLedgerUm() const {
+    int64_t w = droppedWorst;
+    for (const Site& s : sites) w = std::max(w, s.h->worstLedgerUm());
+    return w;
+}
+
 int64_t Sites::seamErrorUm() const {
-    int64_t e = 0;
+    int64_t e = dropped.seam;
     for (const Site& s : sites) e += s.h->seamErrorUm();
     return e;
 }
@@ -1396,6 +1569,12 @@ uint64_t Sites::stateHash() const {
         x = Mix(x, (uint64_t)(uint32_t)s.r.x0 | (uint64_t)(uint32_t)s.r.y0 << 32);
         x = Mix(x, (uint64_t)(uint32_t)s.r.x1 | (uint64_t)(uint32_t)s.r.y1 << 32);
         x = Mix(x, s.h->stateHash());
+        // (slice 3) running holds decide later drops and shrinks; a site with none hashes as in slices 1 and 2
+        uint64_t any = (uint64_t)s.dryTicks;
+        for (int d = 0; d < 4; ++d) any |= (uint64_t)s.holdT[d];
+        if (!any) continue;
+        x = Mix(x, (uint64_t)s.dryTicks);
+        for (int d = 0; d < 4; ++d) x = Mix(x, (uint64_t)(uint32_t)s.holdT[d] | (uint64_t)(uint32_t)s.holdRows[d] << 32);
     }
     return x;
 }
@@ -2663,7 +2842,7 @@ TEST(SweSites, AbsorbWithBoxAtOffsetKeepsMassAndLedgers) {
 }
 
 // A dam break down a long channel: the site grows before the water comes near its edge (the ruling: an
-// inner site edge is a wall water never reaches), early (water anywhere in the margin band), never shrinks and never
+// inner site edge is a wall water never reaches), early (water anywhere in the margin band), does not shrink here and never
 // grows the same side again before the water has crossed the new band. Mass exact every tick; the same growth and the
 // same state at 1 and 4 threads.
 TEST(SweSites, GrowsBeforeWaterReachesEdge) {
@@ -2843,6 +3022,390 @@ TEST(SweSites, ThreeSitesParallelSameHash) {
             EXPECT_EQ(r->log[k].tick, a.log[k].tick);
             EXPECT_TRUE(r->log[k].r == a.log[k].r);
         }
+    }
+}
+
+
+// (slice 3) A flat world, bed 1 m, with wells: single columns with their bed at 0. Water under 1 m deep in a well stays
+// in it and leaves no film anywhere, so a test decides exactly which tiles hold water.
+Terrain3 WellWorld(int nx, int ny, const std::vector<std::array<int, 2>>& wells) {
+    Terrain3 t(nx, ny, 4);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) t.set(i, j, 0, true);
+    for (const auto& w : wells) t.set(w[0], w[1], 0, false);
+    return t;
+}
+
+void ExpectSameLog(const std::vector<Sites::Change>& a, const std::vector<Sites::Change>& b, const char* what) {
+    ASSERT_EQ(a.size(), b.size()) << what;
+    for (size_t k = 0; k < a.size(); ++k) {
+        EXPECT_EQ(a[k].tick, b[k].tick) << what << ", change " << k;
+        EXPECT_TRUE(a[k].r == b[k].r) << what << ", change " << k;
+        EXPECT_EQ(a[k].members, b[k].members) << what << ", change " << k;
+        EXPECT_TRUE(a[k].what == b[k].what) << what << ", change " << k;
+    }
+}
+
+// (slice 3) Hybrid::crop: the kept columns step on bit-identically (2D, with a running source and its carried fraction),
+// the ledgers come along whole; with a box the mass and the ledgers are exact.
+TEST(SweSites, CropStepsOnBitIdentical) {
+    const Terrain3 t(160, 96, 4);
+    Hybrid a(SitesGrid(), Config3{}, t, TierConfig{});
+    for (int j = 40; j < 56; ++j)
+        for (int i = 72; i < 88; ++i) a.setDepthUm(i, j, 400000);      // under K1's 0.5 m: stays 2D
+    a.setSourceMm3s(90, 48, 3000000);
+    a.evaluate();
+    for (int k = 0; k < 30; ++k) a.tick();
+    const int X0 = 32, Y0 = 16, W = 96, H = 64;
+    Hybrid b(SitesGrid(), Config3{}, Terrain3(W, H, 4), TierConfig{});
+    ASSERT_TRUE(b.crop(a, X0, Y0));
+    EXPECT_EQ(b.totalUm(), a.totalUm());
+    EXPECT_EQ(b.massErrorUm(), 0);
+    EXPECT_EQ(b.tickNo(), a.tickNo());
+    int differ = 0;
+    for (int k = 0; k < 120; ++k) {
+        a.tick();
+        b.tick();
+        for (int j = 0; j < H; ++j)
+            for (int i = 0; i < W; ++i)
+                if (b.g.depthUm(i, j) != a.g.depthUm(i + X0, j + Y0) || b.g.qxE9(i, j) != a.g.qxE9(i + X0, j + Y0) ||
+                    b.g.qyE9(i, j) != a.g.qyE9(i + X0, j + Y0)) {
+                    if (differ++ == 0) ADD_FAILURE() << "differs at tick " << k << " column " << i << ", " << j;
+                }
+    }
+    EXPECT_EQ(differ, 0);
+    EXPECT_FALSE(a.hasBox());
+    EXPECT_EQ(b.totalUm(), a.totalUm());
+    EXPECT_EQ(b.g.ledger().sourced, a.g.ledger().sourced) << "the source's carried fraction came along";
+
+    // a deep dam with a box in the middle of a dry plain
+    Hybrid c(SitesGrid(), Config3{}, t, TierConfig{});
+    for (int j = 40; j < 56; ++j)
+        for (int i = 72; i < 88; ++i) c.setDepthUm(i, j, 400000);
+    c.evaluate();
+    c.receiveDrop(78, 46, 79, 47, 800000);
+    for (int k = 0; k < 12; ++k) c.tick();
+    ASSERT_TRUE(c.hasBox());
+    Hybrid d(SitesGrid(), Config3{}, Terrain3(W, H, 4), TierConfig{});
+    ASSERT_TRUE(d.crop(c, X0, Y0));
+    EXPECT_EQ(d.totalUm(), c.totalUm());
+    EXPECT_EQ(d.massErrorUm(), 0);
+    EXPECT_EQ(d.seamErrorUm(), 0);
+    EXPECT_EQ(d.boxCount(), c.boxCount());
+    EXPECT_EQ(d.boxX(), c.boxX() - X0);
+    EXPECT_EQ(d.boxY(), c.boxY() - Y0);
+    const int64_t tot = d.totalUm();
+    for (int k = 0; k < 120; ++k) d.tick();
+    EXPECT_EQ(d.worstLedgerUm(), 0);
+    EXPECT_EQ(d.totalUm(), tot);
+}
+
+// (slice 3) Hybrid::crop refuses to cut off anything: 1 um of water, a sink, a pending drop, a box, a face's velocity in
+// a dry column (inside the part cut and on the cut itself), a rectangle off the tile grid, another terrain.
+TEST(SweSites, CropRefusesToLoseAnything) {
+    const Terrain3 t(128, 64, 4);
+    auto refused = [&](const char* what, int x0, auto&& put) {
+        Hybrid a(SitesGrid(), Config3{}, t, TierConfig{});
+        a.setDepthUm(20, 20, 300000);
+        put(a);
+        Hybrid b(SitesGrid(), Config3{}, Terrain3(64, 64, 4), TierConfig{});
+        EXPECT_FALSE(b.crop(a, x0, 0)) << what;
+    };
+    {
+        Hybrid a(SitesGrid(), Config3{}, t, TierConfig{});
+        a.setDepthUm(20, 20, 300000);
+        Hybrid b(SitesGrid(), Config3{}, Terrain3(64, 64, 4), TierConfig{});
+        EXPECT_TRUE(b.crop(a, 0, 0)) << "the control: nothing outside";
+        EXPECT_EQ(b.totalUm(), 300000);
+    }
+    refused("1 um of water", 0, [](Hybrid& a) { a.setDepthUm(127, 63, 1); });
+    refused("the water west of the cut", 32, [](Hybrid&) {});
+    refused("a sink", 0, [](Hybrid& a) { a.setSourceMm3s(100, 10, -1000); });
+    refused("a source", 0, [](Hybrid& a) { a.setSourceMm3s(100, 10, 1000); });
+    refused("a pending drop", 0, [](Hybrid& a) { a.receiveDrop(60, 10, 64, 10, 1000); });
+    refused("a velocity past the cut", 0, [](Hybrid& a) { a.g.setFaceVelE9(0, 100, 10, 5); });
+    refused("a velocity on the cut", 0, [](Hybrid& a) { a.g.setFaceVelE9(0, 64, 10, 5); });
+    refused("a 3D tile", 0, [](Hybrid& a) { a.mask.forceTier(a.mask.tileOf(100, 10), Tier::D3); });
+    refused("a box", 0, [](Hybrid& a) {
+        a.setDepthUm(100, 10, 300000);
+        a.evaluate();
+        a.receiveDrop(100, 10, 100, 10, 1000);
+        a.tick();
+        EXPECT_TRUE(a.hasBox());
+    });
+    refused("off the tile grid", 8, [](Hybrid&) {});
+    Hybrid a(SitesGrid(), Config3{}, t, TierConfig{});
+    Hybrid b(SitesGrid(), Config3{}, WellWorld(64, 64, {}), TierConfig{});
+    EXPECT_FALSE(b.crop(a, 0, 0)) << "another terrain";
+}
+
+// (slice 3) A site is dropped only after dropHoldTicks ticks without water or anything that makes it: a well drained by
+// its sink keeps its site while the sink is there, a drop received during the hold and 1 um put in later each start the
+// hold again. The ledgers stay exact and whole across the drop; a later edit makes the site again. 1, 4, 8 threads agree.
+TEST(SweSites, DropsDrySiteAfterHold) {
+    const std::array<int, 2> A{ 56, 56 }, B{ 312, 56 };
+    const Terrain3 t = WellWorld(384, 112, { A, B });
+    struct R { uint64_t held, end; std::vector<Sites::Change> log; };
+    auto run = [&](JobSystem* js) {
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.setJobs(js);
+        w.setGrowCheck(true);
+        const int hold = SiteConfig{}.dropHoldTicks;
+        w.setDepthUm(A[0], A[1], 500000);
+        w.setDepthUm(B[0], B[1], 700000);
+        w.evaluate();
+        EXPECT_EQ(w.count(), 2);
+        int bad = 0;
+        auto ticks = [&](int n) {
+            for (int k = 0; k < n; ++k) {
+                w.tick();
+                const Ledger l = w.ledger();
+                if ((w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0 ||
+                     w.totalUm() != l.edits + l.sourced - l.sunk - l.leftEdges + l.seam) && bad++ == 0)
+                    ADD_FAILURE() << "mass or edge at tick " << w.tickNo();
+            }
+        };
+        w.setSourceMm3s(A[0], A[1], -200000000);          // 0.2 m/s: dry in 2.5 s
+        ticks(120 + 2 * hold);
+        EXPECT_EQ(w.totalUm(), 700000) << "well A is dry";
+        EXPECT_EQ(w.ledger().sunk, 500000);
+        EXPECT_EQ(w.count(), 2) << "a sink keeps its site";
+        w.setSourceMm3s(A[0], A[1], 0);
+        ticks(hold - 1);
+        EXPECT_EQ(w.count(), 2) << "one tick short of the hold";
+        R r{};
+        r.held = w.stateHash();
+        w.receiveDrop(A[0], A[1], A[0], A[1], 1);         // 1 um, due 4 ticks from now
+        ticks(3);
+        EXPECT_EQ(w.count(), 2) << "a pending drop keeps the site";
+        EXPECT_EQ(w.totalUm(), 700000);
+        ticks(5);
+        EXPECT_EQ(w.totalUm(), 700001);
+        ticks(2 * hold);
+        EXPECT_EQ(w.count(), 2) << "1 um of water keeps the site";
+        w.setDepthUm(A[0], A[1], 0);
+        ticks(hold - 1);
+        EXPECT_EQ(w.count(), 2);
+        EXPECT_EQ(w.drops(), 0);
+        ticks(1);
+        EXPECT_EQ(w.count(), 1) << "dry for the whole hold";
+        EXPECT_EQ(w.drops(), 1);
+        EXPECT_EQ(w.siteAt(A[0], A[1]), -1);
+        EXPECT_TRUE(w.changes().back().what == Sites::What::Dropped);
+        EXPECT_EQ(w.totalUm(), 700000);
+        EXPECT_EQ(w.ledger().sunk, 500000) << "the dropped site's ledger is kept";
+        ticks(2 * hold);
+        EXPECT_EQ(w.count(), 1) << "no edit: the site stays gone";
+        w.setDepthUm(A[0], A[1], 300000);
+        ticks(2 * hold);
+        EXPECT_EQ(w.count(), 2) << "an edit makes it again";
+        EXPECT_EQ(w.totalUm(), 1000000);
+        w.setDepthUm(A[0], A[1], 0);
+        w.setDepthUm(B[0], B[1], 0);
+        ticks(hold);
+        EXPECT_EQ(w.count(), 0) << "no water: no site";
+        EXPECT_EQ(w.totalUm(), 0);
+        ticks(2);
+        EXPECT_EQ(w.drops(), 3);
+        EXPECT_EQ(w.shrinks() + w.grows() + w.merges(), 0);
+        EXPECT_EQ(w.worstLedgerUm(), 0);
+        EXPECT_GT(w.growChecks(), 0);
+        EXPECT_EQ(w.growMismatches(), 0);
+        EXPECT_GT(w.shrinkChecks(), 0);
+        EXPECT_EQ(w.shrinkMismatches(), 0);
+        r.end = w.stateHash();
+        r.log = w.changes();
+        std::printf("[ swe sites ] drop: hash in the hold %016llx, no site %016llx; %d drops at ticks", (unsigned long long)r.held,
+                    (unsigned long long)r.end, w.drops());
+        for (const auto& c : r.log) if (c.what == Sites::What::Dropped) std::printf(" %lld", (long long)c.tick);
+        std::printf("\n");
+        return r;
+    };
+    JobSystem js4(4), js8(8);
+    const R a = run(nullptr), b = run(&js4), c = run(&js8);
+    EXPECT_EQ(b.held, a.held);
+    EXPECT_EQ(c.held, a.held);
+    EXPECT_EQ(b.end, a.end);
+    EXPECT_EQ(c.end, a.end);
+    ExpectSameLog(a.log, b.log, "4 threads");
+    ExpectSameLog(a.log, c.log, "8 threads");
+}
+
+// (slice 3) Shrinking has a hold and a band: water that comes and goes faster than the hold keeps the site as it is; once
+// gone for the hold the side gives back, once, to growTiles rows beyond the water; water anywhere short of the margin
+// then neither grows nor shrinks it, whatever it does; water in the margin grows it, and that growth does not start a
+// shrink. Mass exact, no water on an inner edge at any tick; 1, 4, 8 threads agree.
+TEST(SweSites, ShrinksWithoutFlipFlop) {
+    // well 0 always holds water; the site around wells 0 and 1 spans x [0, 448) (the world's west edge on its side)
+    const std::vector<std::array<int, 2>> wells{ { 40, 56 }, { 392, 56 }, { 72, 56 }, { 88, 56 } };
+    const Terrain3 t = WellWorld(512, 112, wells);
+    struct R { uint64_t held, end; std::vector<Sites::Change> log; };
+    auto run = [&](JobSystem* js) {
+        const int hold = SiteConfig{}.shrinkHoldTicks;
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.setJobs(js);
+        w.setGrowCheck(true);
+        w.cover(wells[0][0], 56, wells[1][0], 56);
+        auto put = [&](int k, int32_t d) { w.setDepthUm(wells[(size_t)k][0], wells[(size_t)k][1], d); };
+        put(0, 500000);
+        put(1, 500000);
+        w.evaluate();
+        EXPECT_EQ(w.count(), 1);
+        const Sites::Rect r0 = w.rect(0);
+        EXPECT_TRUE(r0 == (Sites::Rect{ 0, 0, 448, 112 }));
+        int bad = 0;
+        auto ticks = [&](int n) {
+            for (int k = 0; k < n; ++k) {
+                w.tick();
+                if ((w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0)
+                    ADD_FAILURE() << "mass or edge at tick " << w.tickNo();
+            }
+        };
+        const size_t log0 = w.changes().size();
+        // the far well wet and dry in turn, dry for one tick less than the hold each time
+        for (int k = 0; k < 4; ++k) {
+            put(1, 0);
+            ticks(hold - 1);
+            put(1, 500000);
+            ticks(1);
+        }
+        EXPECT_EQ(w.changes().size(), log0) << "never dry for the hold: no change";
+        put(1, 0);
+        ticks(hold - 1);
+        EXPECT_TRUE(w.rect(0) == r0);
+        R r{};
+        r.held = w.stateHash();
+        ticks(1);
+        // the wet well is in site tile 2: 4 rows stay beyond it
+        const Sites::Rect r1{ 0, 0, 112, 112 };
+        EXPECT_EQ(w.shrinks(), 1);
+        EXPECT_TRUE(w.rect(0) == r1) << w.rect(0).x1;
+        EXPECT_EQ(w.totalUm(), 500000);
+        ticks(3 * hold);
+        EXPECT_TRUE(w.rect(0) == r1) << "at rest: no more change";
+        // site tile 4 is short of the margin (tiles 5, 6): water coming and going there, at any pace, changes nothing
+        for (int k = 0; k < 3; ++k) {
+            put(2, 500000);
+            ticks(k == 1 ? hold + 10 : 7);
+            put(2, 0);
+            ticks(k == 1 ? hold + 10 : 7);
+        }
+        EXPECT_EQ(w.changes().size(), log0 + 1) << "no flip-flop short of the margin";
+        // water in the margin (put into the site itself: cover would not grow it for tile 4, and would for 5)
+        w.site(0).setDepthUm(wells[3][0], wells[3][1], 500000);
+        ticks(1);
+        const Sites::Rect r2{ 0, 0, 176, 112 };
+        EXPECT_EQ(w.grows(), 1);
+        EXPECT_TRUE(w.rect(0) == r2) << w.rect(0).x1;
+        ticks(3 * hold);
+        EXPECT_TRUE(w.rect(0) == r2) << "a growth does not start a shrink";
+        put(3, 0);
+        ticks(hold - 1);
+        EXPECT_TRUE(w.rect(0) == r2);
+        ticks(1);
+        EXPECT_TRUE(w.rect(0) == r1);
+        ticks(2 * hold);
+        EXPECT_TRUE(w.rect(0) == r1);
+        EXPECT_EQ(w.shrinks(), 2);
+        EXPECT_EQ(w.changes().size(), log0 + 3);
+        EXPECT_EQ(w.count(), 1);
+        EXPECT_EQ(w.totalUm(), 500000);
+        EXPECT_EQ(w.worstLedgerUm(), 0);
+        EXPECT_GT(w.growChecks(), 0);
+        EXPECT_EQ(w.growMismatches(), 0);
+        EXPECT_GT(w.shrinkChecks(), 0);
+        EXPECT_EQ(w.shrinkMismatches(), 0);
+        r.end = w.stateHash();
+        r.log = w.changes();
+        std::printf("[ swe sites ] shrink: hash in the hold %016llx, end %016llx; %d shrinks, %d growths; %lld sides checked, "
+                    "columns read %lld to grow, %lld to shrink\n", (unsigned long long)r.held, (unsigned long long)r.end, w.shrinks(),
+                    w.grows(), (long long)(w.growChecks() + w.shrinkChecks()), (long long)w.scannedColumns(), (long long)w.shrinkColumns());
+        return r;
+    };
+    JobSystem js4(4), js8(8);
+    const R a = run(nullptr), b = run(&js4), c = run(&js8);
+    EXPECT_EQ(b.held, a.held);
+    EXPECT_EQ(c.held, a.held);
+    EXPECT_EQ(b.end, a.end);
+    EXPECT_EQ(c.end, a.end);
+    ExpectSameLog(a.log, b.log, "4 threads");
+    ExpectSameLog(a.log, c.log, "8 threads");
+}
+
+// (slice 3) Moving water: two dam breaks in one wide site and a third site that dries. The wide site shrinks on both
+// sides while its water spreads, then grows again where the front comes; a side that shrank grows again no sooner than the
+// front needs to cross 2 site tiles, and a side that grew shrinks no sooner than the hold. Exact mass, no water on
+// an inner edge; the same state and log at 1, 4 and 8 threads and with the full scans.
+TEST(SweSites, ShrinkDropMovingWaterSameHash) {
+    const Terrain3 t(960, 160, 4);
+    struct R { uint64_t mid, end; std::vector<Sites::Change> log; int64_t total; };
+    auto run = [&](JobSystem* js, bool cache) {
+        const int hold = SiteConfig{}.shrinkHoldTicks;
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.setJobs(js);
+        w.setGrowCache(cache);
+        w.setGrowCheck(true);
+        w.cover(48, 80, 560, 80);                        // x [0, 624)
+        w.cover(800, 80, 800, 80);
+        Dams(w, { { 240, 72, 256, 88 }, { 304, 72, 320, 88 } }, 400000);
+        EXPECT_EQ(w.count(), 2);
+        const int64_t tot = w.totalUm();
+        int bad = 0;
+        R r{};
+        for (int k = 0; k < 1600; ++k) {
+            if (k == 4) w.receiveDrop(246, 78, 247, 79, 800000);
+            w.tick();
+            const int64_t want = tot + (k >= 8 ? 4 * 800000 : 0);
+            if ((w.totalUm() != want || w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0)
+                ADD_FAILURE() << "mass or edge at tick " << k << ": " << w.totalUm() - want;
+            if (k == hold + 20) r.mid = w.stateHash();
+        }
+        EXPECT_EQ(w.drops(), 1) << "the covered site that never had water";
+        EXPECT_GE(w.shrinks(), 1);
+        EXPECT_EQ(w.count(), 1);
+        const auto& log = w.changes();
+        // per side of the wide site (the only one after the drop): the last move out and in
+        const Sites::Change* prev = nullptr;
+        int64_t grew[4] = { -1, -1, -1, -1 }, shrank[4] = { -1, -1, -1, -1 };
+        for (const auto& c : log) {
+            if (c.tick == 0) { if (c.r.x0 == 0) prev = &c; continue; }
+            if (c.what == Sites::What::Dropped) continue;
+            if (!prev) { ADD_FAILURE() << "no first rectangle"; break; }
+            const int out[4] = { prev->r.x0 - c.r.x0, c.r.x1 - prev->r.x1, prev->r.y0 - c.r.y0, c.r.y1 - prev->r.y1 };
+            for (int d = 0; d < 4; ++d) {
+                if (out[d] > 0) { grew[d] = c.tick; if (shrank[d] >= 0) EXPECT_GE(c.tick - shrank[d], 40) << "side " << d; }
+                if (out[d] < 0) {
+                    if (grew[d] >= 0) EXPECT_GE(c.tick - grew[d], hold) << "side " << d;
+                    if (shrank[d] >= 0) EXPECT_GE(c.tick - shrank[d], hold) << "side " << d;
+                    shrank[d] = c.tick;
+                }
+            }
+            prev = &c;
+        }
+        EXPECT_EQ(w.worstLedgerUm(), 0);
+        EXPECT_GT(w.growChecks(), 0);
+        EXPECT_EQ(w.growMismatches(), 0);
+        EXPECT_GT(w.shrinkChecks(), 0);
+        EXPECT_EQ(w.shrinkMismatches(), 0);
+        r.end = w.stateHash();
+        r.log = log;
+        r.total = w.totalUm();
+        std::printf("[ swe sites ] moving water (%s, %s scan): hash mid %016llx end %016llx; %d shrinks, %d growths, %d drops:",
+                    js ? "pool" : "1 thread", cache ? "cached" : "full", (unsigned long long)r.mid, (unsigned long long)r.end,
+                    w.shrinks(), w.grows(), w.drops());
+        for (const auto& c : log)
+            if (c.tick) std::printf(" %lld:%s x [%d, %d) y [%d, %d)", (long long)c.tick, c.what == Sites::What::Placed ? "place" :
+                                    c.what == Sites::What::Shrunk ? "shrink" : "drop", c.r.x0, c.r.x1, c.r.y0, c.r.y1);
+        std::printf("; columns read %lld to grow, %lld to shrink\n", (long long)w.scannedColumns(), (long long)w.shrinkColumns());
+        return r;
+    };
+    JobSystem js4(4), js8(8);
+    const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
+    for (const R* r : { &b, &c, &d }) {
+        EXPECT_EQ(r->mid, a.mid);
+        EXPECT_EQ(r->end, a.end);
+        EXPECT_EQ(r->total, a.total);
+        ExpectSameLog(a.log, r->log, r == &b ? "4 threads" : r == &c ? "8 threads" : "full scans");
     }
 }
 
