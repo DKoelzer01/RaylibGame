@@ -954,7 +954,9 @@ PlantDrops TerrainTool_PlantDrops(const Planetoid& body, const Plant& p) {
         const int logs = std::clamp((int)lroundf(3.0f * p.chopSize()), 1, 48); // the trunk (#274): 3-5 from a medium tree, ~26 from a giant
         d.items.push_back({ sp.log, logs });
         const ItemDef* logDef = itemDB.find(sp.log); // (#1995 phase 2) the new species drop existing logs: name the item
-        d.toast = TextFormat("+%d %s%s%s", logs, logDef ? logDef->name.c_str() : sp.log.c_str(), logs > 1 && logDef ? "s" : "", rubber ? "  +1 rubber" : "");
+        const bool sapling = itemDB.find("sapling") != nullptr; // (#4325) every felled wild tree gives one sapling to plant
+        if (sapling) add("sapling", 1);
+        d.toast = TextFormat("+%d %s%s%s%s", logs, logDef ? logDef->name.c_str() : sp.log.c_str(), logs > 1 && logDef ? "s" : "", rubber ? "  +1 rubber" : "", sapling ? "  +1 sapling" : "");
         d.sound = 1;
     } else if (p.stone()) {
         // A stone or two picked up off the ground; by size class (#1995 phase 3, GUESS): pebbles 1, a rock 3, a boulder 6.
@@ -1114,6 +1116,7 @@ void TerrainTool_ForgetWorld() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 
 TEST(PlantedFault, TerrainYieldHalfHalvesScaleYield) {
     DigYield g; g.items["gravel"] = 2.0f;
@@ -1134,5 +1137,19 @@ TEST(PlantedFault, TerrainYieldHalfHalvesScaleYield) {
 #endif
     TerrainTool_ScaleYield(g, 1.0f, 1.0f);
     EXPECT_FLOAT_EQ(g.items["gravel"], 2.0f); // after the plant is removed the stroke pays in full again
+}
+
+TEST(PlantDrops, FelledWildTreeDropsExactlyOneSapling) {
+    UnitTest::EnsureItemDB(); // loads resources/data/items.txt; run from the repo root
+    Planetoid body("sapling-drop", DVec3(0, 0, 0), std::make_shared<EmptyField>(1.0f), 1.0f);
+    Plant p{};
+    p.id = 7; p.base = { 0, 0, 0 }; p.up = { 0, 1, 0 };
+    p.height = 5.2f; p.radius = 0.3f; p.scale = 1.0f; p.variant = 1; // medium oak: a tree, volume 1, 3 logs
+    int saplings = 0, logs = 0;
+    for (const auto& [item, n] : TerrainTool_PlantDrops(body, p).items) {
+        if (item == "sapling") saplings += n; else logs += n;
+    }
+    EXPECT_EQ(saplings, 1);
+    EXPECT_EQ(logs, 3); // the log drop is unchanged
 }
 #endif

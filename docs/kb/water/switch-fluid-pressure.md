@@ -1,11 +1,11 @@
 ---
 id: water.switch-fluid-pressure
-title: RAYLIBGAME_FLUID_PRESSURE: the U-bend pressure pass, default on
+title: "RAYLIBGAME_FLUID_PRESSURE: the U-bend pressure pass, default on"
 kind: switch
 area: water
 topics: [fluids, env, pressure]
 sources: [src/engine/fluidkernel.h:FluidKernel::Params, src/engine/fluid.cpp:PressureOn, "docs/notes/architecture.md Fluids", "#1168", "#1898", tools/ci/known_failures.txt]
-paths: [src/engine/fluidkernel.h, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp, src/engine/fluid.cpp]
+paths: [src/engine/fluidkernel.h, src/engine/fluidkernel.cpp, src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 fa7f157d water-session

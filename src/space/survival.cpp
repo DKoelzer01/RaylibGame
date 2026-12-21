@@ -29,6 +29,7 @@
 #include "skills.h"
 #include "terraintool.h"
 #include "plots.h"
+#include "menus.h" // (#575) settings.showVitals
 
 #include <algorithm>
 #include <cmath>
@@ -445,7 +446,10 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
     DrawText(TextFormat("%s %3.0f", label, value), x + (int)(6 * hudS), y + (int)hudS, (int)(14 * hudS), RAYWHITE);
 }
 
+bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
+
 void Survival_DrawHUD() {
+    if (!Survival_VitalsShown()) return; // (#575) the Interface tab's toggle hides the vitals bars
     hudS = GameUI_HudScale(); // (#925) the bars at the HUD's size
     const float s = hudS;
     const int x = (int)(20 * s), y = GetScreenHeight() - (int)(192 * s);
@@ -912,6 +916,14 @@ int QuestBook_TierReport(const char* path) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1099): the temperature readout does not flicker at the cold edge ----
 #include "unit_helpers.h"
+
+TEST(Survival, VitalsHiddenByTheirSetting) {
+    EXPECT_TRUE(Survival_VitalsShown()) << "the vitals bars show by default";
+    settings.showVitals = false;
+    EXPECT_FALSE(Survival_VitalsShown()) << "the Interface tab's toggle hides the vitals bars";
+    settings.showVitals = true;
+    EXPECT_TRUE(Survival_VitalsShown());
+}
 
 TEST(Survival, TheFeltTemperatureEasesAndItsBandDoesNotFlickerAtTheEdge) {
     SurvivalState s;

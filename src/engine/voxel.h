@@ -261,6 +261,12 @@ public:
     static int OreKindCount();                  // (#1466) the kinds in ores.txt
     static const char* OreKindName(int kind);   // its item ("iron_ore", ...), from ores.txt; nullptr outside it
     int oreKind(Vector3 p, float depth) const;
+    // (#4308) An extra ore source from a layer the engine can't see (the magic layer's mana_steel near mana nodes): a kind
+    // for a point `depth` m under the surface, or -1. Called from oreKind on the mesh workers: it must be thread-safe, cheap
+    // and a pure function of (this field's seed, p, depth). Never save state, never a terrain edit. Planets only.
+    using OreHook = std::function<int(const PlanetField&, Vector3 p, float depth)>;
+    OreHook oreHook;                           // copied from the default at construction; set before the field meshes
+    static void SetDefaultOreHook(OreHook h);  // what new fields get (registered once at start-up by the game layer)
     int depositNear(Vector3 p, float reach) const; // the main ore kind of a deposit within `reach` m, or -1
     // (#2071) The deposit a drill at `base` works: the one nearest the base whose shape's envelope touches the line from
     // the base `reach` m straight down. Its cell in cx/cy/cz (its id: Deposits_Id). False: none in reach (or the moon).
@@ -352,12 +358,18 @@ public:
     // variantAt returns an id into BiomeVariants().defs (its .type == biomeAt's biome). CPU only: nothing on the
     // GPU path reads it yet (#1985 adds it to terrain.glsl when a variant changes the 3D density).
     float variantU(Vector3 dir) const;
+    float variantU(Vector3 dir, float j) const; // with j = biomeJitterAt(dir) (#4897)
     int variantOf(Biome type, const Climate& c, float elev, float u) const;
     int variantAt(Vector3 dir, float elev) const;
     // ...with the variant noise read at uDir (a point near dir): the flora dithers its variant borders this way (#1978).
     int variantAt(Vector3 dir, float elev, Vector3 uDir) const;
     // ...with climateAt(dir, elev) already in hand (the mesher, #2032): the same answer without computing it again.
     int variantAt(Vector3 dir, float elev, Vector3 uDir, Climate atDir) const;
+    // ...and biomeJitter at dir (j = biomeJitter.fractal(2, dir * radius), the term variantAt adds; #4897) too.
+    int variantAt(Vector3 dir, float elev, Vector3 uDir, Climate atDir, float j) const;
+    // variantAt(dir, elev) (uDir = dir) with the climate and j in hand: variantU reuses j, so no noise is read twice.
+    int variantAtKnown(Vector3 dir, float elev, Climate atDir, float j) const;
+    float biomeJitterAt(Vector3 dir) const; // the j above
     Vector3 nearestVariantDir(Vector3 home, int variant) const; // as nearestBiomeDir, for --bench-biome <type>.<id>
     Vector3 nearestDeepDir(Vector3 home, const std::function<bool(Vector3, float)>& is) const; // ...is(dir, elev) 200 m out on four sides
     // Biome landforms (Plan 5 B) added to the height before rivers carve it: desert dunes, badlands
@@ -415,7 +427,7 @@ public:
     // when more than maxSegs (the GPU's cap: the block takes the CPU path). RAYLIBGAME_CAVES=1: graph tunnels instead of
     // the noise tunnels (and their #549 mouths); 0 (the default until natural mouths, step 3) keeps today's caves.
     bool blockCaveSegs(Vector3 origin, float stride, int S, float footprint, std::vector<float>& out, int maxSegs) const;
-    static constexpr int kGpuCaveSegsMax = 64;  // (#1465) a block with more cave segments takes the CPU path (was 32: ~15% of cave blocks over it)
+    static constexpr int kGpuCaveSegsMax = 256; // (#1465, #4896) a block with more cave segments takes the CPU path (was 32, then 64: 2-5% of cave blocks, ~20 ms each on the CPU). The list is an SSBO read by a loop on the count, so the cap is a cost bound, not a shader array size
     static bool CavesGraph();
     // (#615 step 3) The nearest hillside cave mouth to a direction within range (m): its axis point at the slope face and the
     // outward (downhill) direction, body-local. Tests and captures.

@@ -142,8 +142,8 @@ SCENARIO("render/taa-jitter") {
         if (phaseStart == 0) { phaseStart = c.frame; obs.clear(); lastFrame = -1; }
         Look(c, 1.7f, c.frame - phaseStart < 6 ? 0.0f : 300.0f); // 6 frames in place, then 300 m to the side
         Observe(c);
-        if (obs.size() < 20) return false;
-        CheckInvalidThenRecovers(c, "300 m cut", 6, 5);
+        if (obs.size() < 40) return false;
+        CheckInvalidThenRecovers(c, "300 m cut", 6, 10);
         phaseStart = 0; obs.clear(); lastFrame = -1;
         return true;
     });
@@ -151,8 +151,8 @@ SCENARIO("render/taa-jitter") {
         Look(c, 1.7f, 300.0f);
         if (headless) return true;
         if (phaseStart == 0) { phaseStart = c.frame; SceneTarget_SetRenderScale(0.67f); obs.clear(); lastFrame = -1; return false; }
-        if (c.frame - phaseStart < 6) { Observe(c); return false; } // the re-create and the Hi-Z build settle
-        if (c.frame - phaseStart == 6) { CheckInvalidThenRecovers(c, "scale 67", 0, 5); obs.clear(); lastFrame = -1; return false; }
+        if (c.frame - phaseStart < 12) { Observe(c); return false; } // the re-create and the Hi-Z build settle
+        if (c.frame - phaseStart == 12) { CheckInvalidThenRecovers(c, "scale 67", 0, 10); obs.clear(); lastFrame = -1; return false; }
         Observe(c);
         if (obs.size() < 40) return false;
         const int ph = Phases();

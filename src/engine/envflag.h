@@ -3,7 +3,7 @@
 #include <cstring>
 
 // An on/off environment switch (#751): on when set to anything but empty, "0", "false" or "off". Testing only whether a
-// variable is set made FLUID_CPU=0 select the CPU fluid kernel all the same.
+// variable is set made FLUID_CPU=0 select a different kernel all the same (the GPU one, since removed, #4907).
 inline bool EnvFlag(const char* name) {
     const char* e = std::getenv(name);
     if (!e || !e[0]) return false;

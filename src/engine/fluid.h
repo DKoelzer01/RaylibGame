@@ -1,8 +1,10 @@
 #ifndef FLUID_H
 #define FLUID_H
 
-// Flowing water (Plan 4): a sparse 3D cellular simulation, Terraria-style, with 1 m cells - the changing part of the
-// one voxel water field (#360, waterfield.h).
+// Flowing water (Plan 4): a sparse 3D cellular simulation, Terraria-style, with 0.25 m cells (WaterField::CellSize(); 1 m is the
+// RAYLIBGAME_FLUID_CELL=1 opt-in) - the changing part of the one voxel water field (#360, waterfield.h).
+// Water is CPU only, lockstep in multiplayer (decisions.md, 12-12); the GPU fluid sim is being removed (#4907), so do not
+// keep a GPU twin in step.
 //
 // Generated water (the sea, rivers, lakes, ponds: PlanetField::waterSourceAt) is computed on demand and never stored.
 // The simulation starts where a terrain edit (or a bucket, a pump, a spring) opens space next to water, and keeps every
@@ -18,11 +20,11 @@
 // cells when it is first classified, and pulls in the neighbours that hold more of it, so the pond joins whole and can
 // drain away. There is no take-over: nothing generated is hidden, the chunks draw both as one surface.
 //
-// Step (3 a tick at 20 Hz, on a worker): bottom to top, water falls into the cell below, then what is left evens
+// Step (3 substeps a tick, a tick every kTickSeconds = 25 ms (40 Hz) = 120 substeps a second, on a worker): bottom to top, water falls into the cell below, then what is left evens
 // out with the four side neighbours (a fifth of the difference each; films under ~3 cm stay put). Twice
 // a second a levelling pass makes each connected body of water communicate (U-bends, a flooded cave
 // rising to its source's level), easing toward the level a little at a time. Bricks with no change
-// for 2 s sleep; edits, buckets and moving neighbours wake them.
+// for kSleepSteps substeps (120, ~1 s) sleep; edits, buckets and moving neighbours wake them.
 //
 // Drawing: each tick that changed cells publishes a WaterField snapshot; the chunk mesher draws every fluid surface
 // from it and the generated water at every level of detail, and the chunks the changes touch redraw their water.
@@ -63,9 +65,7 @@ namespace Fluid {
     int ReleasedReaches(); // tests: river reaches released (#361)
     float ReleaseInflowScale(); // tests: the lowest flow share feeding a released reach's springs (1 natural, #656); -1: none
     float ReleasedNaturalFlow(); // tests: the released reaches' natural inflow (their springs' m^3/s summed, #1039: a weir's head)
-    // water.fs: the fluid kinds' colours (uniform arrays fluidColors / fluidGlows), with the shader bound. The chunks
-    // draw every fluid surface (waterfield.h); a vertex carries its kind.
-    void BindKindUniforms(const Shader& shader);
+    // (BindKindUniforms, the shader side of the kinds: fluid_render.h)
     bool DebugView();                 // #695: water coloured by speed, stripes along the current (RAYLIBGAME_FLUID_DEBUG=1)
     void SetDebugView(bool on);
 
@@ -101,9 +101,10 @@ namespace Fluid {
     // its own kind, so oil rests on water). Up to 8 kinds. Per kind: how readily it spreads sideways
     // (viscosity), the thinnest film that still spreads, its colour, opacity and glow, and what a bucket
     // scooping it yields.
+    struct Rgba { unsigned char r = 0, g = 0, b = 0, a = 255; }; // a plain colour: the sim API carries no raylib Color (#4907)
     struct Kind {
         std::string id = "water", name = "Water";
-        Color color = { 40, 90, 160, 255 };
+        Rgba color = { 40, 90, 160, 255 };
         float opacity = 0.6f, glow = 0.0f;   // glow: emissive strength (lava)
         int viscosity = 5;                   // sideways flow per step = difference / viscosity (water 5)
         int minSpread = 10;                  // films thinner than this (/255 m) stay put
@@ -147,6 +148,13 @@ namespace Fluid {
     // (#333, lockstep step 1): deterministic hash of the CPU sim's water state, as Factory::StateHash: sites sorted by
     // (body, index), bricks sorted by key, FNV-1a 64 over cells and the per-brick state the CPU step reads. Hash only.
     uint64_t StateHash();
+    // (#4883) StateHash caches each brick's hash until a write to a hashed field marks it dirty. StateHashFull walks every brick
+    // (no cache; refreshes the stored per-brick values); HashStats: bricks hashed by the last cached call, in total, and clean bricks
+    // whose cache disagreed with a re-walk (checked when SetHashVerify is on: unit tests, RAYLIBGAME_FLUID_HASHCHECK).
+    uint64_t StateHashFull();
+    struct HashStats { long long lastBricks, totalBricks, mismatches; };
+    HashStats GetHashStats();
+    void SetHashVerify(bool on);
 
     struct FluidSnapshot {
         struct FaceFlow { float x, y, z, w; }; struct LostCell { uint16_t cell; uint8_t units, kind; };
@@ -186,15 +194,12 @@ namespace Fluid {
         long long wakes[2] = {};    // settled bricks woken: by the GPU step (drift), by a CPU change (Touch: levelling, commands)
         long long pinnedFaces = 0;  // pond faces held as sources: their neighbour brick could not join the site (#384)
         long long filmFlips = 0;    // bricks whose thin films switched shown/hidden since the start (#660: a blink each)
-        int gpuSlots = 0, gpuCapacity = 0; // GPU bricks holding a slot now / the pool (#675: ~230 KB a brick)
         int steadyBricks = 0;             // awake in steady flow (#674: running, read back once a second)
-        long long slotReleases = 0;       // slots given back by sleeping bricks since the start (#675)
-        long long ticks = 0, dispatches = 0, flowReads = 0; // (#1407 diagnostics) ticks started by Update, GpuTick calls, flux readbacks for watches
+        long long ticks = 0, flowReads = 0; // (#1407 diagnostics) ticks started by Update, flux readbacks for watches
     };
     Stats GetStats();
-    bool GpuMode(); // the step runs on compute shaders (else the CPU kernel, #654)
     void WaitIdle();            // tests: until no step job is running
-    void SetSpeed(int steps);   // tests: steps per tick (1 = 20 Hz real time)
+    void SetSpeed(int steps);   // tests: steps per tick (1 = real time: a tick every 25 ms, 40 Hz)
     bool Asleep();              // every brick asleep and nothing queued
     int HeadAt(const Planetoid& body, Vector3 local); // tests (#1168, CPU mode): the stored pressure head of the cell there (-1: none)
     // Tests (#1168): m^3 of water in the simulation's own bricks (not the drawn snapshot) whose cell centres lie in a box:
@@ -218,7 +223,7 @@ namespace Fluid {
         long long uploadedTiles = 0;      // tiles written by the CPU feeder (uploads)
         long long gpuTiles = 0;           // tiles written by the GPU's flow pack
         long long checks = 0;             // ticks compared
-        long long checkedTiles = 0, checkedGpuTiles = 0; // tiles compared / those the last dispatch's flow pack had written
+        long long checkedTiles = 0; // tiles compared
         long long checkedColumns = 0, checkedSimple = 0, checkedComplex = 0; // columns compared, by the C++ record's class
         long long mismatches = 0;         // columns whose tile record differs from the C++ record
         long long handFlips = 0;          // (#3453) columns whose hand-over bit changed (the height surface took or gave one back) since the start

@@ -24,7 +24,7 @@ status: reviewed
   platforms differ, on both = a deliberate terrain change: update the constant); `BeltSim.FixedRunMatchesTheGoldenHash`.
 - **`--test-terrain-gpu`** (legacy flag, needs a GPU; runner): CPU terrain = GPU terrain (`core.cpu-gpu-terrain-twin`).
 - **`--cave-stats R [D]`** prints a density hash that refactors must keep (docs/notes/architecture.md, Caves).
-- Fluid CPU vs GPU parity is informational, not a gate (`water.cpu-gpu-parity`).
+- Fluid CPU vs GPU parity no longer exists: the GPU sim was deleted (#4907, `water.cpu-only-fluid-sim`).
 
 A golden needs a run that repeats: call `hashState` at a moment fixed by state or tick counts, never by the wall clock.
 A hash that changed is not updated to make a PR green unless the rules changed on purpose.

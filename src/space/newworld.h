@@ -7,6 +7,7 @@
 // player creates the world or cancels; NewWorld_Apply then sets the seed and writes the parameters beside the save,
 // right before the world is generated.
 #include "worldgenparams.h"
+#include "skills.h"
 #include <cstdint>
 
 struct NewWorldChoice {
@@ -15,6 +16,7 @@ struct NewWorldChoice {
     WorldGenParams params;
     int difficulty = 1; // 0 peaceful, 1 normal, 2 hard, 3 easy (appended after hard so old saves keep their numbers): chosen here and kept by the world for good (#526, #3278)
     float xpRate = 1.0f; // (#883) the world's skill XP rate: 0.5, 1, 2 or 5
+    WorldLength length = WorldLength::Normal; // (#4284) the world's length preset: chosen here, kept by the world
 };
 inline constexpr float kXpRates[4] = { 0.5f, 1.0f, 2.0f, 5.0f }; // (#883) the XP rates the New World screen offers
 

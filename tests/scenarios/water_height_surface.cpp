@@ -92,7 +92,7 @@ void Build(ScenarioDef& s, bool surface) {
     s.timeout = 180.0;
     s.needsRender = true; // the grid has to be drawn for the draw counts (and for a capture)
     if (surface) s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_CHECK", "1" } };
-    // (#3537) the surface variant needs the GPU fluid step (Fluid::GpuMode()).
+    // (#3537) the surface variant needs compute (the tile buffer): the GPU filter skips it elsewhere.
     if (surface) s.needsGpuFluid = true;
     s.step("carve a basin and a groove sloping into it", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
@@ -166,7 +166,7 @@ void Build(ScenarioDef& s, bool surface) {
         c.note(TextFormat("thin sheet on a slope against the terrain under it: while the pour ran %d corners, %.1f to %.1f cm over it (mean %.1f), %d without ground under them; at rest %d corners, %.1f to %.1f cm (mean %.1f), %d without ground",
                           S.gap.n, S.gap.n ? S.gap.lo * 100.0f : 0.0f, S.gap.n ? S.gap.hi * 100.0f : 0.0f, S.gap.n ? (float)(S.gap.sum / S.gap.n) * 100.0f : 0.0f, S.gap.noGround,
                           restGap.n, restGap.n ? restGap.lo * 100.0f : 0.0f, restGap.n ? restGap.hi * 100.0f : 0.0f, restGap.n ? (float)(restGap.sum / restGap.n) * 100.0f : 0.0f, restGap.noGround));
-        c.check("the step runs on the GPU and both switches are on", Fluid::GpuMode() && Fluid::SurfaceDrawOn());
+        c.check("both switches are on", Fluid::SurfaceDrawOn());
         c.check("the tile buffer exists", ts.onGpu);
         c.eq("columns whose tile record and C++ record differ (the rule of fluid/column-records)", (double)ts.mismatches, 0.0);
         c.gt("frames the grid was drawn in", (double)frames, 600.0);
