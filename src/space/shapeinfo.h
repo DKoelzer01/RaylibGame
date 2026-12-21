@@ -15,6 +15,8 @@ struct Info {
 
 Info Of(PartType t, int material = 0);
 
+std::string Line(PartType t, int material = 0); // "1 x 1 x 1, cost 4 stone_brick"
+
 } // namespace ShapeInfo
 
 #endif // SHAPEINFO_H
