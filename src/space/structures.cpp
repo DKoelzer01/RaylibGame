@@ -2820,10 +2820,12 @@ TEST(Structures, GeneratedBuildingGetsItsYard) { // (#3732)
     const std::vector<Part> a = build(kRingTile + 901), b = build(kRingTile + 902);
     // The building turned a quarter and centred: 6 x 10 cells, x -3..2, z -5..4.
     int fences = 0, gates = 0, inside = 0;
+    std::vector<std::pair<Int3, CellShape>> fp;
     for (const Part& p : a) {
         fences += p.type == PartType::Fence;
         gates += p.type == PartType::Gate;
-        inside += p.origin.x >= -3 && p.origin.x <= 2 && p.origin.z >= -5 && p.origin.z <= 4;
+        Footprint(p, fp); // (cells, not origins: a turned part's cell is not its origin)
+        for (const auto& c : fp) inside += c.first.x >= -3 && c.first.x <= 2 && c.first.z >= -5 && c.first.z <= 4;
     }
     EXPECT_GT(fences, 20);
     EXPECT_EQ(gates, 1);
