@@ -131,6 +131,7 @@ void GlyphUI_Draw() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 
 #include <gtest/gtest.h>
+#include "tome.h" // Tome_Load: the essence reagents rituals.txt names
 
 TEST(GlyphUI, ComposeKeepsTheTierRingCap) {
     GlyphReading g;
@@ -151,6 +152,7 @@ TEST(GlyphUI, ComposeKeepsTheTierRingCap) {
 
 // Every shipped ritual can be asked for from the quick-pick panel (counted: the two in rituals.txt).
 TEST(GlyphUI, QuickPickReachesEveryShippedRitual) {
+    ASSERT_TRUE(Tome_Load());
     ASSERT_TRUE(Ritual_Load());
     int reached = 0;
     for (const RitualDef& d : Ritual_All()) {
