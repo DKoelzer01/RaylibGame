@@ -1843,6 +1843,9 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   sessions lead its steps. Benchmarking continues as planned; the local models take the work over once the user is
   satisfied with their quality. Claude lanes (Tools & CI included) stop RSI work and leave their state in the plan or run
   notes for the local lead.
+- Clarified (user, 2026-12-21 03:19Z, via gateway board 5379): "local only" restricts who owns and runs the RSI
+  workflow, not where its data came from. RSI datasets (task 913) use all available non-secret data, Claude-generated
+  material included, with integrity/tamper checks; the local stack does all the work without Claude involvement.
 
 ## Lane tasks carry a workflow tag: claude, local or both (user, 2026-12-20, via Infra board 5205)
 - User: "If something is marked both, either can do it; if something is marked only 1 or the other, only what is tagged
