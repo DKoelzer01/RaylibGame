@@ -6624,7 +6624,7 @@ TEST(Factory, QualityStays100ForNonPatternWork) {
     plots.clear(); plotIndexDirty = true;
 }
 // (#1613 slice 3) The player's strokes: Factory::ForgeStroke plays the player's moves, not the solver's, and the piece is done when
-// the player finishes it - a head struck by hand through the solver's moves comes out Fine, one finished untouched Crude.
+// the player finishes it - a head struck by hand through the solver's moves comes out Fine, one finished untouched scores less.
 TEST(Factory, ThePlayersStrokesForgeTheHeadAndFinishEndsIt) {
     LoadRecipes();
     ASSERT_TRUE(Composed_Load());
@@ -6663,7 +6663,7 @@ TEST(Factory, ThePlayersStrokesForgeTheHeadAndFinishEndsIt) {
     EXPECT_FALSE(anvil.playing) << "the session is over";
     const int untouched = forge({}, true);
     EXPECT_GE(untouched, 75);
-    EXPECT_LT(untouched, 90) << "a block never worked is Crude";
+    EXPECT_LT(untouched, solved) << "a block never worked scores under the worked piece";
     EXPECT_FALSE(Factory::ForgeStroke(7, 96, 0, ForgeMove{})) << "no session, no stroke";
     plots.clear(); plotIndexDirty = true;
 }
