@@ -5,8 +5,11 @@
 #include "gameui.h" // (#1119) the start and stop toasts
 #include "menus.h"        // (#2263) settings.captureDir
 #include "utils/logger.h"
+#include "videocapture.h" // (#5056) --video
 
 #include <raylib.h>
+#include <rlgl.h>
+#include "external/glad.h" // (#5056) the PBO ring of --video
 #include "external/msf_gif.h" // raylib bundles msf_gif (its own GIF recording) and exports it
 
 #include <algorithm>
@@ -312,6 +315,107 @@ namespace {
         if (removed > 0) printf("record: removed the %d oldest captures to stay under %.1f GB\n", removed, maxBytes / (1024.0 * 1024.0 * 1024.0));
     }
 
+
+    // (#5056) --video <name>: real-time capture. Each frame is read back with glReadPixels into one of 3 pixel-pack buffers (no
+    // stall: the read is queued on the GPU), and the buffer of 2 frames earlier is mapped and handed to the VideoSink writer
+    // thread, which pipes it to an ffmpeg child (NVENC / VAAPI / libx264). The real clock: no fixed dt; frames.csv lists each
+    // frame's wall time and frame time. Frames the writer can't take are dropped (counted), never waited for.
+    bool videoMode = false;
+    struct VideoMeta { int idx = 0; double t = 0.0, ms = 0.0; };
+    struct VideoState {
+        VideoCapture::VideoSink sink;
+        unsigned pbo[VideoCapture::kVideoRingSlots] = { 0, 0, 0 };
+        VideoMeta meta[VideoCapture::kVideoRingSlots];
+        int w = 0, h = 0;
+        bool opened = false, failed = false;
+        bool stopEarly = false; // the window stayed resized: end the capture (FinishVideo drains only frames really read)
+        VideoCapture::VideoSizeMismatchGate gate;
+        FILE* csv = nullptr;
+        std::string mp4, csvPath, encoder;
+        int delivered = 0, dropped = 0;
+    } vid;
+
+    bool VideoOpen() {
+        vid.w = GetRenderWidth(); vid.h = GetRenderHeight();
+        const char* req = getenv("RAYLIBGAME_VIDEO_ENCODER");
+        std::error_code ec;
+        vid.encoder = VideoCapture::VideoPickEncoder(req ? req : "", std::filesystem::exists("/dev/nvidiactl", ec), std::filesystem::exists("/dev/dri/renderD128", ec));
+        vid.mp4 = dir + "/capture.mp4"; vid.csvPath = dir + "/frames.csv";
+        const int fps = 60;
+        std::string err;
+        if (!vid.sink.Open(VideoCapture::VideoFfmpegArgv(vid.encoder, vid.w, vid.h, fps, vid.mp4), err)) {
+            LOG_ERROR("Recorder", "--video: %s", err.c_str());
+            printf("record: --video failed: %s\n", err.c_str());
+            return false;
+        }
+        vid.csv = fopen(vid.csvPath.c_str(), "wb");
+        if (vid.csv) fprintf(vid.csv, "%s\n", VideoCapture::VideoCsvHeader().c_str());
+        glGenBuffers(VideoCapture::kVideoRingSlots, vid.pbo);
+        for (unsigned b : vid.pbo) { glBindBuffer(GL_PIXEL_PACK_BUFFER, b); glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)vid.w * vid.h * 4, nullptr, GL_STREAM_READ); }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        vid.opened = true;
+        LOG_INFO("Recorder", "--video %dx%d via %s to %s", vid.w, vid.h, vid.encoder.c_str(), vid.mp4.c_str());
+        return true;
+    }
+    // Map slot's buffer (its read is 2 frames old, so it is done) and queue the pixels for the writer.
+    void VideoDrain(int slot) {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, vid.pbo[slot]);
+        const size_t bytes = (size_t)vid.w * vid.h * 4;
+        const void* p = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)bytes, GL_MAP_READ_BIT);
+        if (!p) { ++vid.dropped; return; }
+        std::vector<uint8_t> f((const uint8_t*)p, (const uint8_t*)p + bytes);
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        const VideoMeta& mt = vid.meta[slot];
+        if (vid.sink.Push(std::move(f))) {
+            ++vid.delivered;
+            if (vid.csv) fprintf(vid.csv, "%s\n", VideoCapture::VideoCsvRow(mt.idx, mt.t, mt.ms).c_str());
+        } else ++vid.dropped; // the encoder is behind (or gone): this frame is skipped
+    }
+    // One frame: issue its readback, map the one from 2 frames ago. Main thread, GL context current.
+    void VideoCaptureFrame() {
+        if (vid.failed) return;
+        if (!vid.opened && !VideoOpen()) { vid.failed = true; captured = framesWanted; return; }
+        if (GetRenderWidth() != vid.w || GetRenderHeight() != vid.h) { // resized mid-capture: frames would not fit the encoder
+            ++vid.dropped;
+            if (vid.gate.Mismatch()) {
+                LOG_ERROR("Recorder", "--video: window size changed from %dx%d to %dx%d; ending the capture", vid.w, vid.h, GetRenderWidth(), GetRenderHeight());
+                vid.stopEarly = true;
+            }
+            return;
+        }
+        vid.gate.Match();
+        rlDrawRenderBatchActive();
+        const int slot = VideoCapture::VideoSlotWrite(captured);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, vid.pbo[slot]);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, vid.w, vid.h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        vid.meta[slot] = { captured, GetTime() - clockStart, (double)GetFrameTime() * 1000.0 };
+        const int ready = VideoCapture::VideoSlotReady(captured);
+        if (ready >= 0) VideoDrain(ready);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        ++captured;
+    }
+    // The end: map the (up to 2) reads still in flight, close the pipe, wait for ffmpeg, then the contact sheet from the mp4.
+    void FinishVideo() {
+        if (vid.opened) {
+            for (int k = std::max(0, captured - (VideoCapture::kVideoRingSlots - 1)); k < captured; ++k) VideoDrain(VideoCapture::VideoSlotWrite(k));
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            glDeleteBuffers(VideoCapture::kVideoRingSlots, vid.pbo);
+            const int rc = vid.sink.Close();
+            if (vid.csv) { fclose(vid.csv); vid.csv = nullptr; }
+            if (rc != 0 || vid.sink.Failed()) { ++writeFails; LOG_ERROR("Recorder", "--video: ffmpeg (%s) exited with %d%s", vid.encoder.c_str(), rc, vid.sink.Failed() ? ", writes failed" : ""); }
+            std::string sheet = "-";
+            if (wantSheet && rc == 0 && vid.delivered > 0) {
+                const std::string sp = dir + "/sheet.png";
+                if (VideoCapture::VideoRun(VideoCapture::VideoSheetArgv(vid.mp4, sp, vid.delivered)) == 0) sheet = sp; else ++writeFails;
+            }
+            printf("record: %s frames=%d video=%s csv=%s sheet=%s encoder=%s dropped=%d\n", dir.c_str(), vid.delivered, rc == 0 ? vid.mp4.c_str() : "FAILED",
+                   vid.csvPath.c_str(), sheet.c_str(), vid.encoder.c_str(), vid.dropped);
+            fflush(stdout);
+        }
+        vid.opened = false; vid.failed = false; vid.stopEarly = false; vid.gate.Match(); vid.delivered = vid.dropped = 0;
+    }
+
     // (#1119) a capture folder as the player knows it: "<date>/<HHMMSS>" (the last two parts of the path)
     std::string FolderName(const std::string& d) {
         const std::filesystem::path p(d);
@@ -331,6 +435,7 @@ namespace {
         const float dt = fixedDt > 0.0f ? fixedDt : 1.0f / 60.0f;
         gifCentis = std::max(2, (int)lroundf(100.0f * dt * (float)every));
         gifPath = dir + "/capture.gif";
+        if (videoMode) return; // (#5056) no PNG writer: the VideoSink opens with the first frame
         writer = std::thread(WriterLoop);
         writerRunning = true;
     }
@@ -346,6 +451,14 @@ namespace {
         Finish();
     }
     void Finish() {
+        if (videoMode) {
+            FinishVideo();
+            LOG_INFO("Recorder", "video saved: %s", dir.c_str());
+            Prune(dir);
+            { std::lock_guard<std::mutex> lk(lastDirM); lastDir = dir; }
+            if (cli && !keepRunning) finished = true;
+            return;
+        }
         if (writerRunning) { Push(Job{ Image{}, "", false, true }); writer.join(); writerRunning = false; }
         std::string sheetPath = "-";
         if (wantSheet && !thumbs.empty()) {
@@ -387,6 +500,15 @@ bool Recorder_ParseArg(int argc, char** argv, int& i) {
     auto next = [&](const char*& v) { if (i + 1 >= argc) return false; v = argv[++i]; return true; };
     const char* v = nullptr;
     if (a == "--record" && next(v)) { dir = v; cli = true; if (fixedDt <= 0.0f) fixedDt = 1.0f / 60.0f; return true; }
+    if (a == "--video" && next(v)) { // (#5056) real-time mp4 via ffmpeg: no fixed dt (the real clock), PNG path untouched
+#ifdef _WIN32
+        LOG_ERROR("Recorder", "--video is POSIX only (fork + a pipe to ffmpeg); use --record on Windows");
+        printf("--video is POSIX only; use --record on Windows\n");
+        exit(2);
+#else
+        dir = v; cli = true; videoMode = true; return true;
+#endif
+    }
     if (a == "--frames" && next(v)) { framesWanted = std::max(1, atoi(v)); return true; }
     if (a == "--record-every" && next(v)) { every = std::max(1, atoi(v)); return true; }
     if (a == "--record-start" && next(v)) { startDelay = (float)atof(v); return true; }
@@ -492,6 +614,11 @@ void Recorder_Capture() {
     // Called where WantsFrame said yes; counts rendered frames on the HUD pass (every frame reaches it).
     // Only the readback here; the writer thread does the rest (#537). F10 skips the frame when the writer is behind.
     if (!cli) { std::lock_guard<std::mutex> lk(m); if (queue.size() >= 8) { ++dropped; return; } }
+    if (videoMode) { // (#5056) async PBO readback, the real clock
+        VideoCaptureFrame();
+        if (captured >= framesWanted || vid.stopEarly) End(false);
+        return;
+    }
     Image img = LoadImageFromScreen();
     ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
     const float dt = timeDt > 0.0f ? timeDt : fixedDt; // #4176: --record-time-dt labels frames in sim seconds

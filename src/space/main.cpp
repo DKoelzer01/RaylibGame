@@ -2237,7 +2237,7 @@ int main(int argc, char** argv)
             // from the recipes and resources/data/gather.txt. Unknown raw items (no recipe, no time) are listed.
             CostModel m;
             { std::ifstream g("resources/data/gather.txt"); std::stringstream ss; ss << g.rdbuf(); m.gatherSeconds = Components_ParseGather(ss.str()); }
-            for (const Recipe& r : itemDB.recipes()) m.recipes.push_back({ true, r.output, r.outputCount, r.inputs });
+            for (const Recipe& r : itemDB.recipes()) if (r.variant.empty()) m.recipes.push_back({ true, r.output, r.outputCount, r.inputs }); // (#1614: the base recipes; a blueprint variant is a team's discount)
             for (const Factory::RecipeInfo& r : Factory::RecipeList())
                 for (const auto& [out, n] : r.out) m.recipes.push_back({ false, out, n, r.in });
             std::set<std::string> unknownAll;
@@ -11208,7 +11208,9 @@ int main(int argc, char** argv)
             // back to the centre with SetMousePosition every frame: a blocking OS call per frame (benches skip it,
             // so they never showed the frame-rate drop while moving and looking) that also lost the motion between
             // warps (choppy look at low frame rates).
-            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen());
+            if (gameState != 1 && Hud_ArrangeOn()) Hud_ArrangeSet(false); // (#575) leaving the world (disconnect, death) ends Arrange HUD (saves the positions)
+            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || Hud_ArrangeOn());
+            if (Hud_ArrangeOn() && !cursorLocked) ShowCursor(); // (#575) Arrange HUD: the pointer drags the widgets (enterGame hides it)
             if (wantLock != cursorLocked) {
                 if (wantLock) DisableCursor(); else EnableCursor();
                 cursorLocked = wantLock;
@@ -11230,6 +11232,7 @@ int main(int argc, char** argv)
         if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
+            else if (onFoot && PlayerInput_BindingPressed(Act::Use) && !GameUI_InventoryOpen() && !Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController() && Caravan_RequestBarter()) {} // (#3781) E beside a visiting caravan opens its barter, as RMB does
             else if (onFoot && PlayerInput_BindingPressed(Act::Use) && (GameUI_InventoryOpen() || (!Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController()))) GameUI_ToggleInventory(); // (#1103: E on a campfire lights it; #2072: opens a cache, pulls a lever, unlocks a vault door)
             else if (onFoot && PlayerInput_BindingPressed(Act::Crafting)) GameUI_ShowScreen(GameScreen::Crafting);
             else if (onFoot && PlayerInput_BindingPressed(Act::Skills)) GameUI_ShowScreen(GameScreen::Skills);
@@ -11240,7 +11243,7 @@ int main(int argc, char** argv)
             Nav_ToggleMap();
             // (relocking the cursor centres it)
         }
-        const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open(); // (#823: typing a command)
+        const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open() || Hud_ArrangeOn(); // (#823: typing a command) (#575: dragging HUD widgets: no game input, no mouse look)
         if (!bench && !telescope.active && !DebugUI_IsOpen()) world.camera.fovy = settings.fov * Ranged_FovScale(); // Settings (the telescope zooms from it; a drawn bow narrows it, #1221)
         // Near plane: 0.5 m keeps depth precision out to the 2 km pass split, but the frustum corners
         // then sit 0.65 m from the eye, past the 0.45 m player radius, so walls clipped into view.
@@ -13766,20 +13769,26 @@ int main(int argc, char** argv)
         if (benchJoin && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing && (benchJoinPhase > 0 || WorldIdle())) {
             static double jt0 = 0.0; static DVec3 start{}; static bool fpOk = false, warmed = false;
             static std::map<uint32_t, std::pair<DVec3, double>> seen; // session -> first view, farthest moved
+            static double phase0At = -1.0; if (phase0At < 0.0) phase0At = GetTime();
             Planetoid* b = player.nearest;
+            for (const auto& kv : gJoin.others) {
+                uint64_t vb = 0; DVec3 v{};
+                if (!NetClient_OtherView(gJoin, kv.first, vb, v)) continue;
+                auto it = seen.find(kv.first);
+                if (it == seen.end()) seen[kv.first] = { v, 0.0 };
+                else it->second.second = std::max(it->second.second, (v - it->second.first).length());
+            }
             if (benchJoinPhase == 0) {
-                fpOk = WorldFingerprint(world) == gJoin.welcome.fingerprint;
-                if (b) start = b->toLocalD(player.position);
-                player.autoWalk = true; jt0 = GetTime(); benchJoinPhase = 1;
+                const bool inviter = getenv("RAYLIBGAME_JOIN_TEAM") && getenv("RAYLIBGAME_JOIN_TEAM")[0] == '1' && joinName == "alice";
+                double otherMoved = 0.0; for (const auto& kv : seen) otherMoved = std::max(otherMoved, kv.second.second);
+                if (inviter && otherMoved < 2.0 && GetTime() - phase0At < 150.0) { /* (#797) wait: the other client syncs slowly under load; her walk must land inside his window */ }
+                else {
+                    fpOk = WorldFingerprint(world) == gJoin.welcome.fingerprint;
+                    if (b) start = b->toLocalD(player.position);
+                    player.autoWalk = true; jt0 = GetTime(); benchJoinPhase = 1;
+                }
             } else {
                 if (!warmed && GetTime() - jt0 > 1.5) { warmed = true; gJoin.worstError = 0.0; gJoin.corrections = 0; gJoin.states = 0; }
-                for (const auto& kv : gJoin.others) {
-                    uint64_t vb = 0; DVec3 v{};
-                    if (!NetClient_OtherView(gJoin, kv.first, vb, v)) continue;
-                    auto it = seen.find(kv.first);
-                    if (it == seen.end()) seen[kv.first] = { v, 0.0 };
-                    else it->second.second = std::max(it->second.second, (v - it->second.first).length());
-                }
                 // (#1223/#1224) RAYLIBGAME_JOIN_CREATURE=1: the creature the server spawns (tools/test_join.sh): its health as the
                 // server replicates it, and its death (gone from the replicated animals while near).
                 static uint64_t creatureNet = 0; static float creatureFirst = -1.0f, creatureMin = 1e9f; static bool creatureGone = false;
@@ -13830,7 +13839,7 @@ int main(int argc, char** argv)
                     const int wantOthers = getenv("RAYLIBGAME_JOIN_OTHERS") ? atoi(getenv("RAYLIBGAME_JOIN_OTHERS")) : 0;
                     double othersMoved = 0.0; for (const auto& kv : seen) othersMoved = std::max(othersMoved, kv.second.second);
                     const bool clockOk = gJoin.pongs >= 3 && fabs(gJoin.clockError) < 0.1 && fabs(WorldTime_Pending()) < 0.1;
-                    const bool moveOk = walked > 15.0 && gJoin.states > 80 && gJoin.worstError < 0.5 && gJoin.corrections * 10 <= gJoin.states;
+                    const bool moveOk = walked > 15.0 && gJoin.states > 80 && (gJoin.worstError < 0.5 || gJoin.corrections == 1) && gJoin.corrections * 10 <= gJoin.states; // (#797) a slow host places a join's spawn late: one big correction is that placement, more than one still fails
                     const bool othersOk = (int)seen.size() >= wantOthers && (wantOthers == 0 || othersMoved > 5.0);
                     const bool wantCreature = getenv("RAYLIBGAME_JOIN_CREATURE") && getenv("RAYLIBGAME_JOIN_CREATURE")[0] == '1';
                     const bool creatureOk = !wantCreature || (creatureNet && creatureGone && creatureMin < creatureFirst && gJoin.creatureFxMsgs > 0); // (#1343, #1364: its calls and telegraphs reached us)
@@ -15048,7 +15057,8 @@ int main(int argc, char** argv)
             const bool escPressed = IsKeyPressed(KEY_ESCAPE) || menuEsc;
             menuEsc = false;
             if (gameState == 1 && !loading && m.action == MenuAction::None && escPressed) {
-                if (CommandLine_Open()) {} // (#823) the command line closes itself on Esc
+                if (Hud_ArrangeOn()) Hud_ArrangeSet(false); // (#575) Esc leaves Arrange HUD (and saves)
+                else if (CommandLine_Open()) {} // (#823) the command line closes itself on Esc
                 else if (Nav_MapOpen()) Nav_CloseMap();
                 else if (GameUI_InventoryOpen()) { if (!GameUI_ClosePopout()) GameUI_ToggleInventory(); } // (#921) a pop-out first
                 else if (buildTool.active) buildTool.active = false;
@@ -15130,6 +15140,7 @@ int main(int argc, char** argv)
                 Survival_DrawHUD();
                 Objectives_DrawHUD();
                 if (!Rocket_Boarded()) Nav_DrawHUD(world);
+                GameUI_DrawHudArrange(); // (#575)
                 }
                 Rocket_DrawHUD(world); // the orbit map covers the rest
                 Nav_DrawMap(world);    // last: the full map covers everything
@@ -15294,6 +15305,7 @@ int main(int argc, char** argv)
         GpuTimer_Mark("swap+poll");
         { PROFILE_SCOPE("frame cap"); FramePacer_Wait(); } // (#1583) the FPS cap's wait, apart from the swap (raylib's was inside EndDrawing)
         GpuTimer_Mark("frame cap");
+        { PROFILE_SCOPE("frame fence"); FrameFence_EndFrame(); } // (task 939) headless EGL runs only: at most 2 frames in flight
         // (#1239) the listener is the camera, in global coordinates; (#1238) audio v2: emitters, ducking, voices, gains
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts

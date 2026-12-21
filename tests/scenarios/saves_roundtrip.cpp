@@ -111,7 +111,20 @@ SCENARIO("saves/roundtrip") {
             if (!c.check("the second save (right after the load)", SaveWorld(c.world))) return true;
             CopySave(dir, R.b);
             R.loadFrame = c.frame;
+            return false; // second save taken; now settle the factory layouts
         }
+        if (c.frame - R.loadFrame < 20) return false; // the layouts reach the factory (as golden-load)
+        Factory::Sync(c.world);
+        Factory::WaitTicks(3);
+        const auto got = Factory::ChestContents(c.body->id, R.plotId, R.chest);
+        bool chestOk = got.size() == 2;
+        for (const auto& [item, n] : got) chestOk &= (item == "iron_ingot" && n == 40) || (item == "copper_ingot" && n == 7);
+        c.check("the chest holds its items after the load", chestOk, std::to_string(got.size()) + " kinds");
+        Factory::View(c.body->id, R.plotId, R.fire); // first View with a new watch key is empty
+        Factory::WaitTicks(2);
+        Factory::Sync(c.world);
+        const MachineView fv = Factory::View(c.body->id, R.plotId, R.fire);
+        c.check("the campfire holds its coal after the load", fv.valid && fv.fuelSlot.first == "coal" && fv.fuelSlot.second == 3);
         int files = 0, differ = 0;
         std::error_code ec;
         for (const auto& e : fs::recursive_directory_iterator(R.a, ec)) {

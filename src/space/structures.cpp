@@ -86,6 +86,9 @@ constexpr int kRiftTries = 96; // draws per end before giving up
 constexpr int kSpotTries = 4;                          // spots tried in a tile before it is left empty
 constexpr float kPrecursorApart = 4000.0f; // m: min ground distance between two precursor ruin sites (#3822)
 constexpr int kPrecursorTries = 96;        // draws per site before it is left out (#3822)
+constexpr uint64_t kPrecursorTile = 8ull << 48; // (#3822) precursor tiles kPrecursorTile + k; past rift (6<<48) and ring (7<<48)
+std::unordered_map<std::string, int> precursorCounts; // (#3822) body -> precursor sites; absent or 0 = off
+int PrecursorCount(const std::string& body) { auto it = precursorCounts.find(body); return it == precursorCounts.end() ? 0 : it->second; }
 std::unordered_map<std::string, std::unordered_set<uint64_t>> builtTiles;   // body name -> tiles decided (built or skipped)
 // (#1468) The underground sites of the cells looked at this session, by body (a cell's site is a pure function of the
 // seed; finding it reads the cave graph, and a cell whose site is out of range or native is looked at again every second).
@@ -125,6 +128,7 @@ PartType TypeNamed(const std::string& n) {
         { "fuel_tank", PartType::FuelTank }, { "rocket_engine", PartType::RocketEngine }, { "cabin", PartType::Cabin },
         { "landing_leg", PartType::LandingLeg }, { "torch", PartType::Torch },
         { "farmland", PartType::Farmland }, { "generator", PartType::Generator }, { "battery", PartType::Battery }, // (#720: salvage)
+        { "meteorite", PartType::Meteorite }, // (#164) appended: the sites' .st names it; the order is the save's
     };
     for (auto& k : kNames) if (n == k.first) return k.second;
     return PartType::Count;
@@ -594,6 +598,12 @@ std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int c
 // that suits its footprint (up to kSpotTries spots). Nothing within kSpawnKeepOut of the start or of a ring site.
 // Ring tiles (kRingTile + k) are the ring sites.
 Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radius, Vector3 start, const std::string& body) {
+    if (tile >= kPrecursorTile) { // (#3822) precursor ruin sites: the k-th of the body's seed-pure list
+        const int k = (int)(tile - kPrecursorTile);
+        if (k >= PrecursorCount(body)) return Site{};
+        const std::vector<Site> list = PrecursorRuinSites(pf, start, PrecursorCount(body));
+        return k < (int)list.size() ? list[k] : Site{};
+    }
     if (tile >= kRingTile) return RingSite(pf, start, (int)(tile - kRingTile));
     if (tile >= kRiftTile) return RiftEnd(pf, start, (int)(tile - kRiftTile), body);
     Site s;
@@ -1517,6 +1527,8 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
     if (GroundDistance(up, start, pf->radius) < kRingFar + kBuildRange)
         for (int k = 0; k < 2; ++k) consider(kRingTile + (uint64_t)k, start);
     for (int k = 0; k < 2; ++k) consider(kRiftTile + (uint64_t)k, start); // the two rift ends (#3804)
+    const int pc = PrecursorCount(body.name);
+    for (int k = 0; k < pc; ++k) consider(kPrecursorTile + (uint64_t)k, start); // precursor ruin sites (#3822)
 }
 
 // Underground sites (#1468 step 2): the lost colony's mineshafts. The site layer (undergroundsites.h) gives a room box in
@@ -1671,9 +1683,11 @@ bool structuresOn = true; // tests that count every part on the planet turn worl
 void Structures_SetEnabled(bool on) { structuresOn = on; }
 
 double lastUpdateMs = 0.0; // tests (#1791): main-thread time of the last Structures_Update
+Scene* gStructuresWorld = nullptr; // (#1692) the world Structures_Update last ran in: Structures_ReadFragment's renderOrigin
 void Structures_Update(Scene& world) {
     struct Timed { std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~Timed() { lastUpdateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } } timed;
+    gStructuresWorld = &world;
     if (!structuresOn) return;
     { PROFILE_SCOPE("st: PlaceJobs"); PlaceJobs(); } // every frame: a site's parts go down a few at a time
     if (GetTime() - lastCheck < 1.0) return;
@@ -1820,6 +1834,53 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
         if (d < best) { best = d; at = p; set = sets[s.set].name; found = true; }
     }
     return found;
+}
+
+// (#1692) The map fragment reveal: the nearest site (any set) within `range` m of body-local `local` that is not
+// discovered yet - the grid scan of Structures_NearestSite, skipping the tiles already found on this body. The site is
+// discovered as usual (waypoint, toast, saved); false: none undiscovered in range.
+bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std::string& set) {
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return false;
+    const Vector3 up = Vector3Normalize(local);
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, up);
+    float best = range; bool hit = false; uint64_t bestTile = 0; Vector3 bestDir{}; int bestSet = -1;
+    std::unordered_set<uint64_t> seen;
+    const int R = (int)ceilf(range / (kTile * 0.5f)) + 1; // (#1854) samples are half a tile apart: by whole tiles it saw half the range
+    for (int a = -R; a <= R; ++a)
+        for (int b = -R; b <= R; ++b) {
+            Vector3 centre;
+            const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, a * kTile * 0.5f / pf->radius), Vector3Scale(t2, b * kTile * 0.5f / pf->radius)))), pf->radius, &centre);
+            if (!seen.insert(tile).second || foundTiles[body.name].count(tile)) continue; // (#1692) one look per tile; the found ones stay hidden
+            const Site s = SiteOf(*pf, tile, centre, pf->radius, StartOf(*pf, body.seed), body.name);
+            if (!s.any) continue;
+            const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+            const float d = Vector3Distance(p, local);
+            if (d < best) { best = d; hit = true; bestTile = tile; bestDir = s.dir; bestSet = s.set; }
+        }
+    for (uint64_t t : { kRingTile, kRingTile + 1, kRiftTile, kRiftTile + 1 }) { // and the ring sites and rift ends near the start
+        if (foundTiles[body.name].count(t)) continue;
+        const Site s = SiteOf(*pf, t, Vector3{ 0, 1, 0 }, pf->radius, StartOf(*pf, body.seed), body.name);
+        if (!s.any) continue;
+        const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+        const float d = Vector3Distance(p, local);
+        if (d < best) { best = d; hit = true; bestTile = t; bestDir = s.dir; bestSet = s.set; }
+    }
+    if (!hit) return false;
+    Discover(body, bestTile, bestDir, sets[bestSet].name, sets[bestSet].kind);
+    set = sets[bestSet].name;
+    return true;
+}
+
+// (#1692) Structures_ReadFragment: the reveal within 3000 m of the player's nearest body (survival.cpp).
+bool Structures_ReadFragment() {
+    if (!gStructuresWorld || !player.nearest) return false;
+    Planetoid* body = player.nearest;
+    const Vector3 local = body->toLocalOf(player.position, gStructuresWorld->renderOrigin);
+    std::string set;
+    return Structures_RevealFragment(*body, local, 3000.0f, set);
 }
 
 RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv) {
@@ -2816,6 +2877,72 @@ TEST(Structures, NearestSiteSeesTheRiftEnd) {
     EXPECT_LT(Vector3Distance(at, local), 1.0f);
 }
 
+// (#1692) The fragment reveal finds the nearest undiscovered site round a point, skips the tiles already revealed,
+// and is deterministic (the same point gives the same set again).
+TEST(Structures, FragmentRevealsNearestUndiscoveredSite) {
+    Ensure();
+    Planetoid body("fragmenttest", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u; // a bare PlanetField defaults foliageSeed to 0
+    body.field = pf;
+    // The start is pinned so the test does not move with the spawn scorer (#1883). Restore before any assertion.
+    const char* savedSpawnScore = getenv("RAYLIBGAME_SPAWN_SCORE");
+    struct RestoreSpawnScore {
+        const char* value;
+        ~RestoreSpawnScore() {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_SPAWN_SCORE", value ? value : "");
+#else
+            if (value) setenv("RAYLIBGAME_SPAWN_SCORE", value, 1);
+            else unsetenv("RAYLIBGAME_SPAWN_SCORE");
+#endif
+        }
+    } restoreSpawnScore{savedSpawnScore};
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_SPAWN_SCORE", "0");
+#else
+    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+#endif
+    const Vector3 start = pf->findSpawnDir(7u);
+    foundTiles["fragmenttest"].clear();
+    const Vector3 local = Vector3Scale(start, pf->radius); // the spawn point
+    std::string set1, set2, set3;
+    const std::unordered_set<uint64_t> foundBefore = foundTiles["fragmenttest"];
+    ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set1));
+    EXPECT_EQ(foundTiles["fragmenttest"].size(), 1u);
+    { // (#1692) nearest-ness by independent brute-force scan
+        const Vector3 up = Vector3Normalize(local);
+        const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        const Vector3 t2 = Vector3CrossProduct(t1, up);
+        const float range = 3000.0f;
+        std::unordered_set<uint64_t> seen;
+        uint64_t nearestTile = 0; float nearestD = range; bool any = false;
+        auto consider = [&](uint64_t tile, const Site& s) {
+            if (!s.any || seen.count(tile) || foundBefore.count(tile)) return;
+            const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+            const float d = Vector3Distance(p, local);
+            if (d < nearestD) { nearestD = d; nearestTile = tile; any = true; }
+        };
+        const int R = (int)ceilf(range / (kTile * 0.5f)) + 1;
+        for (int a = -R; a <= R; ++a)
+            for (int b = -R; b <= R; ++b) {
+                Vector3 centre;
+                const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, a * kTile * 0.5f / pf->radius), Vector3Scale(t2, b * kTile * 0.5f / pf->radius)))), pf->radius, &centre);
+                consider(tile, SiteOf(*pf, tile, centre, pf->radius, StartOf(*pf, body.seed), body.name));
+            }
+        for (uint64_t t : { kRingTile, kRingTile + 1, kRiftTile, kRiftTile + 1 })
+            consider(t, SiteOf(*pf, t, Vector3{ 0, 1, 0 }, pf->radius, StartOf(*pf, body.seed), body.name));
+        ASSERT_TRUE(any);
+        EXPECT_EQ(*foundTiles["fragmenttest"].begin(), nearestTile);
+    }
+    ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set2)); // the revealed tile is skipped
+    EXPECT_EQ(foundTiles["fragmenttest"].size(), 2u);
+    foundTiles["fragmenttest"].clear();
+    ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set3));
+    EXPECT_EQ(set3, set1); // deterministic
+    foundTiles["fragmenttest"].clear(); // leave no mark for later tests
+}
+
 // (#3859 step 2) The relic pieces parse from their file; the repaired ends survive a save/load
 // round-trip and RiftPair.repaired derives from both ends (GUESS: one end is not fixed).
 TEST(Structures, RiftRepairStateSavesAndLoads) {
@@ -3063,5 +3190,69 @@ TEST(Structures, PrecursorRuinSitesComeFromTheSeed) {
     ASSERT_FALSE(b.empty());
     EXPECT_GT(GroundDistance(b[0].dir, a[0].dir, pf.radius), 1.0f);
     EXPECT_TRUE(PrecursorRuinSites(pf, start, 0).empty()); // count 0: nothing
+}
+
+TEST(Structures, PrecursorTilesDispatch) {
+    Ensure();
+    PlanetField pf(7u, 60000.0f, false);
+    pf.foliageSeed = 4242u;
+    const Vector3 start = Vector3{ 1, 0, 0 }, centre = Vector3{ 0, 0, 1 };
+    const std::vector<Site> list = PrecursorRuinSites(pf, start, 3);
+    ASSERT_FALSE(list.empty());
+    precursorCounts["prec-test"] = 3;
+    for (size_t k = 0; k < 3; ++k) {
+        const Site s = SiteOf(pf, kPrecursorTile + (uint64_t)k, centre, pf.radius, start, "prec-test");
+        EXPECT_EQ(s.any, k < list.size());
+        if (k < list.size()) {
+            EXPECT_EQ(s.set, list[k].set);
+            EXPECT_EQ(s.seed, list[k].seed);
+            EXPECT_EQ(Vector3Distance(s.dir, list[k].dir), 0.0f);
+        }
+    }
+    precursorCounts.erase("prec-test");
+}
+
+TEST(Structures, PrecursorDefaultOffByteIdentical) {
+    EXPECT_EQ(PrecursorCount("terra"), 0);
+    Ensure();
+    PlanetField pf(7u, 60000.0f, false);
+    pf.foliageSeed = 4242u;
+    const Vector3 start = Vector3{ 1, 0, 0 }, centre = Vector3{ 0, 0, 1 };
+    {
+        const Site s0 = SiteOf(pf, kPrecursorTile, centre, pf.radius, start, "terra");
+        const Site s2 = SiteOf(pf, kPrecursorTile + 2, centre, pf.radius, start, "terra");
+        EXPECT_FALSE(s0.any);
+        EXPECT_FALSE(s2.any);
+    }
+    const uint64_t t = (5ull << 48) | (300ull << 24) | 400ull;
+    Site empty;
+    {
+        empty = SiteOf(pf, t, centre, pf.radius, start, "terra");
+    }
+    Site filled;
+    precursorCounts["other-body"] = 4;
+    {
+        filled = SiteOf(pf, t, centre, pf.radius, start, "terra");
+        precursorCounts.erase("other-body");
+    }
+    EXPECT_EQ(filled.any, empty.any);
+    EXPECT_EQ(filled.set, empty.set);
+    EXPECT_EQ(filled.seed, empty.seed);
+    EXPECT_EQ(Vector3Distance(filled.dir, empty.dir), 0.0f);
+}
+
+TEST(Structures, MeteorCraterSetLoads) { // (#164)
+    Set s;
+    ASSERT_TRUE(LoadSet("resources/structures/meteor_crater.st", s));
+    EXPECT_EQ(s.kind, "wonder");
+    EXPECT_TRUE(s.biomes.empty());
+    EXPECT_FLOAT_EQ(s.weight, 0.3f);
+    EXPECT_FALSE(s.carves.empty());
+    int meteors = 0;
+    for (const Part& p : s.parts) if (p.type == PartType::Meteorite) ++meteors;
+    EXPECT_EQ(meteors, 2);
+    bool gifts = false;
+    for (const Loot& L : s.loots) if (L.table == "crater_gifts") gifts = true;
+    EXPECT_TRUE(gifts);
 }
 #endif

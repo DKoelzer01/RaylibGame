@@ -17,6 +17,7 @@ bool Combat4_On() {
 static ShieldSpec kBuckler = { "buckler", 0.55f, 45.0f, 0.55f, 1.0f };
 static ShieldSpec kRound = { "round shield", 0.75f, 60.0f, 0.33f, 1.0f };
 static ShieldSpec kTower = { "tower shield", 0.95f, 75.0f, 0.0f, 0.7f };
+static double gMissedTapGrace = 0.15; // (#3688) s, GUESS; the grace row overrides it
 
 static bool gShieldClassesLoaded = false;
 static void ShieldClasses_Load() {
@@ -36,6 +37,7 @@ static void ShieldClasses_Load() {
         if (name == "buckler") kBuckler.parryWindow = DefenseTune::kParryBaseWindow * mult;
         else if (name == "round") kRound.parryWindow = DefenseTune::kParryBaseWindow * mult;
         else if (name == "tower") kTower.parryWindow = DefenseTune::kParryBaseWindow * mult;
+        else if (name == "grace") gMissedTapGrace = mult;
     }
 }
 
@@ -50,6 +52,17 @@ const ShieldSpec* Shield_Of(const std::string& id) {
 bool Parry_InWindow(double blockStartedAt, double now, const ShieldSpec& s) {
     const double since = now - blockStartedAt;
     return since >= 0.0 && since <= s.parryWindow + 1e-6;
+}
+
+double Defense_MissedTapGrace() { ShieldClasses_Load(); return gMissedTapGrace; }
+
+// (#3688) Missed-tap rule: a tap whose parry window closed at windowClosedAt without a parry still counts as a
+// block for graceSeconds after it closed. Pure: grace seconds left at now; 0 before the window closed, after
+// the grace passed, or when graceSeconds <= 0.
+double MissedTap_GraceLeft(double windowClosedAt, double now, double graceSeconds) {
+    if (graceSeconds <= 0.0 || now < windowClosedAt) return 0.0;
+    const double left = graceSeconds - (now - windowClosedAt);
+    return left > 0.0 ? left : 0.0;
 }
 
 int DoubleTap::press(int dir, double now) {
@@ -92,6 +105,21 @@ TEST(Defense, ParryWindow) {
     EXPECT_FALSE(Parry_InWindow(10.0, 10.4, round));             // too early a raise: an ordinary block
     EXPECT_TRUE(Parry_InWindow(10.0, 10.4, *Shield_Of("buckler"))); // a buckler's window is wider
     EXPECT_FALSE(Parry_InWindow(10.0, 9.9, round));              // raised after the hit
+}
+
+TEST(Defense, MissedTapGrace) {
+    EXPECT_DOUBLE_EQ(MissedTap_GraceLeft(2.0, 2.125, 0.25), 0.125);
+    EXPECT_DOUBLE_EQ(MissedTap_GraceLeft(2.0, 2.3125, 0.25), 0.0);
+    EXPECT_DOUBLE_EQ(MissedTap_GraceLeft(2.0, 1.9, 0.25), 0.0);
+    EXPECT_DOUBLE_EQ(MissedTap_GraceLeft(2.0, 2.05, 0.0), 0.0);
+    EXPECT_NEAR(Defense_MissedTapGrace(), 0.15, 1e-7);
+    std::ifstream f("resources/data/shield_classes.txt");
+    ASSERT_TRUE(f) << "tests run from the repo root";
+    std::string line; int found = 0;
+    while (std::getline(f, line)) {
+        if (line.rfind("grace |", 0) == 0) { EXPECT_FLOAT_EQ(std::stof(line.substr(7)), 0.15f); ++found; }
+    }
+    EXPECT_EQ(found, 1);
 }
 
 TEST(Defense, DoubleTap) {

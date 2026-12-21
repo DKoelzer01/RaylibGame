@@ -65,6 +65,10 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 void Structures_TestFill(Planetoid& body);          // tests: fill every waiting chest now
 int Structures_TestCheck(Planetoid& body, int& items); // tests: how many of those chests hold items (and how many)
 bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, Vector3& at, std::string& set);
+// (#1692) nearest undiscovered surface site within `range` m of `local`; `set` (out): set name. No Scene, no player.
+bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std::string& set);
+// (#1692) the same within 3000 m of player.nearest; for survival.cpp.
+bool Structures_ReadFragment();
 // (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
 // Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
 // BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
