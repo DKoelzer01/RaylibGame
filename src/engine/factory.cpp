@@ -7949,6 +7949,36 @@ TEST(Factory, ABeltLoaderIdleFlagKeepsTheArrivalTicks) {
     MbReset();
 }
 
+// (#4877) A conveyor feeds chest M, the source of an idle belt loader: the network moves the item in after this tick's
+// dirty pass, so only StepBelts' own look at M.dirty wakes the loader in the same tick (without it: one tick late).
+TEST(Factory, AnIdleBeltLoaderLoadsInTheTickItsConveyorFeedsTheSource) {
+    LoadRecipes();
+    MbReset();
+    const ConduitRun out = BeltRun(2, { { 36, 0, 7 }, { 36, 0, 20 }, { 20, 0, 20 }, { 20, 0, 24 } }); // M -> chest D
+    LayoutMsg L = BeltLayout({ PartType::Macerator, PartType::Chest, PartType::Chest }, { out });
+    L.conveyors = { { 1, 0, 0 }, { 2, 0, 0 }, { 3, 0, 0 } }; // the macerator to chest M
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.itemNets.size(), 1u);
+    ASSERT_EQ(ps.beltLoads.size(), 1u);
+    ASSERT_EQ(ps.beltLoads[0].second, ps.byPart.at(1)) << "the belt loads from chest M";
+    Machine& src = ps.machines[ps.byPart.at(0)];
+    const int item = tables.item("glass");
+    ASSERT_GE(item, 0);
+    ASSERT_FALSE(AcceptsIn(src, item)) << "the conveyor can't take it back";
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 40; ++t) TickPlot(ps, 1, made, active); // the loader idles, the network banks credit
+    ASSERT_EQ(ps.beltLoaderIdle[0], 1);
+    ASSERT_TRUE(ps.belts[0].asleep);
+    AddItems(src.out, kSlots, item, 1);
+    src.dirty = true;
+    TickPlot(ps, 1, made, active);
+    EXPECT_EQ(CountItems(src.out, kSlots, item), 0) << "the conveyor moved it";
+    EXPECT_EQ(InChest(ps, 1, item), 0) << "the loader took it the same tick";
+    EXPECT_EQ(OnBelts(ps), 1);
+    MbReset();
+}
+
 // b) An empty source leaves its loader idle; an item that appears wakes it and is loaded and delivered.
 TEST(Factory, AnIdleBeltLoaderLoadsWhenItsSourceGainsAnItem) {
     LoadRecipes();
