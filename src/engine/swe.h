@@ -57,6 +57,8 @@
 //   those change nothing (unit test). Each window's end reads the columns of every tile with water, asleep or not. A
 //   film that dries has no face that could carry water before or after (all are at or under wetEpsUm), so nothing else
 //   moves and no tile wakes. All of it is counted in Ledger::evaporated.
+// - Limit: at 1 m columns water that flowed over a flat bed stalls over 1 mm deep (a face's transfer per substep rounds to
+//   0 um), and a column at exactly 1 mm neither flows nor dries: such sheets stay. Rain and edits under 1 mm dry.
 // - The marks and the window's clock are sim state outside stateHash: a difference in them shows in the depths, so in
 //   the hash, by the end of the window. (Hashed, a lake at rest would change its hash when its marks clear.)
 //

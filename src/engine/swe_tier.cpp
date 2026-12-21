@@ -3238,7 +3238,7 @@ TEST(SweSites, DropsDrySiteAfterHold) {
 // Films dry up (swe.h, kFilmDryUm) and their site goes with them: rain that wets an area 0.9 mm deep and is then left
 // alone dries in the windows after it, tiles asleep, and the site is dropped after its hold; a site with a well next to
 // a film loses the film and keeps the well. The gate is water + evaporated = what was put in, every tick, across the
-// drop. A site made (B, at tick 150) while the first (A) runs dries at the same ticks. 1, 4, 8 threads and the full scans agree.
+// drop. A site made at tick 150, while the first runs, dries at the same ticks. 1, 4, 8 threads and the full scans agree.
 TEST(SweSites, FilmDriesAndAbandonedSiteDrops) {
     const std::array<int, 2> W{ 312, 56 };
     const Terrain3 t = WellWorld(384, 112, { W });
@@ -3286,11 +3286,43 @@ TEST(SweSites, FilmDriesAndAbandonedSiteDrops) {
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
     std::printf("[ swe sites ] films: hash while drying %016llx, end %016llx\n", (unsigned long long)a.mid, (unsigned long long)a.end);
+    EXPECT_EQ(a.mid, 0x5e61cb160e497352ull) << std::hex << "pinned (films); got 0x" << a.mid;
+    EXPECT_EQ(a.end, 0x98727c9a39484929ull) << std::hex << "pinned (films); got 0x" << a.end;
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->mid, a.mid);
         EXPECT_EQ(r->end, a.end);
         ExpectSameLog(a.log, r->log, r == &b ? "4 threads" : r == &c ? "8 threads" : "full scans");
     }
+}
+
+// The films' clock and marks come along when a site is rebuilt: a Hybrid copied by absorb and one by crop in the middle of a
+// window (100 ticks in, one film touched 50 ticks before) dry the same films at the same ticks as the one left alone.
+TEST(SweSites, FilmClockAndMarksSurviveAbsorbAndCrop) {
+    const Terrain3 t(96, 64, 4);
+    Hybrid a(SitesGrid(), Config3{}, t, TierConfig{});
+    a.setDepthUm(20, 20, 900);
+    a.setDepthUm(30, 20, 900);
+    a.evaluate();
+    const int win = (int)(kFilmDryWindowUs / 25000);
+    for (int k = 0; k < win + 100; ++k) {
+        if (k == win + 50) a.setDepthUm(30, 20, 850);
+        a.tick();
+    }
+    Hybrid b(SitesGrid(), Config3{}, t, TierConfig{}), c(SitesGrid(), Config3{}, Terrain3(64, 48, 4), TierConfig{});
+    ASSERT_TRUE(b.absorb(a, 0, 0));
+    ASSERT_TRUE(c.crop(a, 0, 0));
+    int differ = 0;
+    for (int k = win + 101; k <= 4 * win; ++k) {
+        a.tick(); b.tick(); c.tick();
+        if (b.stateHash() != a.stateHash() || c.g.depthUm(20, 20) != a.g.depthUm(20, 20) || c.g.depthUm(30, 20) != a.g.depthUm(30, 20) ||
+            c.g.ledger().evaporated != a.g.ledger().evaporated)
+            if (differ++ == 0) ADD_FAILURE() << "differs at tick " << k;
+        if (k == 2 * win) { EXPECT_EQ(a.g.depthUm(20, 20), 800); EXPECT_EQ(a.g.depthUm(30, 20), 850) << "touched in this window"; }
+    }
+    EXPECT_EQ(differ, 0);
+    EXPECT_EQ(a.g.depthUm(20, 20), 600);
+    EXPECT_EQ(a.g.depthUm(30, 20), 650);
+    EXPECT_EQ(c.massErrorUm(), 0);
 }
 
 // (slice 3) Shrinking has a hold and a band: water that comes and goes faster than the hold keeps the site as it is; once

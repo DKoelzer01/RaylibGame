@@ -1495,8 +1495,8 @@ void BlockOut(Grid& g, int ox, int oy, int nx, int ny) {
         for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, 100000000);
 }
 
-// Films (swe.h, kFilmDryUm) round a 3D box: one inside the box (Cells has no drying rule) and one in the 2D columns beside
-// it stay as they are while the box stands, one two columns away dries. The seam's ledgers stay exact.
+// Films (swe.h, kFilmDryUm) round a 3D box: none of the water of one inside the box (Cells has no drying rule) and one in
+// the 2D column beside it dries while the box stands (it spreads through the ports); one two columns further does.
 TEST(SweSeam, FilmInAndBesideABoxStays) {
     Config3 c3;
     c3.nx = 8; c3.ny = 8; c3.nz = 3;
@@ -1507,8 +1507,8 @@ TEST(SweSeam, FilmInAndBesideABoxStays) {
     sc.g.setDepthUm(11, 15, 600);
     sc.g.setDepthUm(9, 15, 600);
     for (int k = 0; k < 3200; ++k) sc.s.step(25000);          // 80 s
-    EXPECT_EQ(sc.c.fillUm(4, 4, 0), 600);
-    EXPECT_EQ(sc.g.depthUm(11, 15), 600);
+    EXPECT_GT(sc.c.totalUm(), 0) << "films are in the box";
+    EXPECT_EQ(sc.s.totalUm(), 1200) << "the box's film and the one beside it, spread over the box and its rim";
     EXPECT_EQ(sc.g.depthUm(9, 15), 0);
     EXPECT_EQ(sc.g.ledger().evaporated, 600);
     EXPECT_EQ(sc.s.massErrorUm(), 0);

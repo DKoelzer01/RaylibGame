@@ -1483,7 +1483,8 @@ TEST(SweFilm, DriesAtTheSetRateNotAtAShore) {
 }
 
 // A sheet spreading from a small source (1 L/min and 1 L/s) on a flat bed: nothing dries while it is fed, whatever the
-// sheet's depth; once the source stops, the films it left do.
+// sheet's depth. Once the source stops the sheet stays too: at 1 m columns a flow stalls 1.3 mm or more deep (its transfer
+// per substep rounds to 0 um), so the columns under 1 mm have deeper water standing against them.
 TEST(SweFilm, FedSheetNeverDries) {
     for (int64_t rate : { 16667ll, 1000000ll }) {
         Grid g(Cfg(48, 48, 1000));
@@ -1502,22 +1503,13 @@ TEST(SweFilm, FedSheetNeverDries) {
         EXPECT_EQ(g.totalUm(), g.ledger().sourced);
         g.setSourceMm3s(24, 24, 0);
         for (int k = 0; k < 24000; ++k) g.step(25000);
-        int lo = 0, at = 0, over = 0, wetN = 0;
-        int32_t mx = 0;
-        for (int j = 0; j < 48; ++j)
-            for (int i = 0; i < 48; ++i) {
-                const int32_t d = g.depthUm(i, j);
-                wetN += d > 0; lo += d > 0 && d < 1000; at += d == 1000; over += d > 1000; mx = std::max(mx, d);
-            }
-        std::printf("[ swe film ] source %lld mm3/s for 600 s: up to %d film columns, none dried; 600 s after: %d wet (%d under "
-                    "1 mm, %d at it, %d over, deepest %d um), dried %lld of %lld um, %d tiles awake\n", (long long)rate, films, wetN, lo, at,
-                    over, mx, (long long)g.ledger().evaporated, (long long)g.ledger().sourced, g.awakeTiles());
+        std::printf("[ swe film ] source %lld mm3/s for 600 s: up to %d film columns, none dried; 600 s after it stopped %lld of "
+                    "%lld um dried\n", (long long)rate, films, (long long)g.ledger().evaporated, (long long)g.ledger().sourced);
         EXPECT_EQ(g.massErrorUm(), 0);
     }
 }
 
-// Drying is the same for 1, 4 and 8 threads, any tile size and with sleep off, and moves nothing but the films: every
-// column that is no film ends as in the run without it.
+// Drying beside moving water is the same for 1, 4 and 8 threads, any tile size and with sleep off.
 TEST(SweFilm, HashIndependentOfThreadsTilesAndSleep) {
     struct R { uint64_t hash; int64_t dried; int awake; };
     auto run = [](JobSystem* js, int tile, bool sleep) {
@@ -1550,32 +1542,6 @@ TEST(SweFilm, HashIndependentOfThreadsTilesAndSleep) {
     }
     std::printf("[ swe film ] threads, tiles, sleep: hash %016llx, %lld um dried, %d tiles awake at the end\n",
                 (unsigned long long)a.hash, (long long)a.dried, a.awake);
-}
-
-// STUDY
-TEST(SweFilm, StudyLeftovers) {
-    auto hist = [](const char* what, Grid& g) {
-        int lo = 0, at = 0, a2 = 0, a3 = 0, over = 0;
-        for (int j = 0; j < g.ny(); ++j)
-            for (int i = 0; i < g.nx(); ++i) {
-                const int32_t d = g.depthUm(i, j);
-                lo += d > 0 && d < 1000; at += d == 1000; a2 += d > 1000 && d <= 2000; a3 += d > 2000 && d <= 5000; over += d > 5000;
-            }
-        std::printf("[ study ] %s t=%llds: <1mm %d, =1mm %d, 1-2mm %d, 2-5mm %d, >5mm %d; dried %lld of %lld; awake %d\n", what,
-                    (long long)(g.timeUs() / 1000000), lo, at, a2, a3, over, (long long)g.ledger().evaporated,
-                    (long long)(g.ledger().edits + g.ledger().sourced), g.awakeTiles());
-    };
-    for (int sc = 0; sc < 5; ++sc) {
-        Config c = Cfg(64, 64, sc == 4 ? 250 : 1000);
-        Grid g(c);
-        const char* names[5] = { "flat dam 8x8x5cm", "stairs 1m/col to a sink", "stairs 0.1m/col to a sink", "flat to a sink", "stairs 1m/col, 0.25 m columns" };
-        for (int j = 0; j < 64; ++j)
-            for (int i = 0; i < 64; ++i) g.setBedUm(i, j, sc == 1 || sc == 4 ? i * 1000000 : sc == 2 ? i * 100000 : 0);
-        for (int j = 28; j < 36; ++j)
-            for (int i = 40; i < 48; ++i) g.setDepthUm(i, j, 50000);
-        if (sc) for (int j = 0; j < 64; ++j) g.setSourceMm3s(0, j, -1000000000);
-        for (int w = 0; w < 6; ++w) { for (int k = 0; k < 4000; ++k) g.step(25000); if (w != 2 && w != 4) hist(names[sc], g); }
-    }
 }
 
 // (#4903) The momentum pass's scratch is kept per processed tile, not per face of the domain: on a 512 x 512 lake (1024
