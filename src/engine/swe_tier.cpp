@@ -2786,21 +2786,21 @@ TEST(SweSites, TwoSitesHashFoldThenMerge) {
 // state hash, the growth log and the mass are the same at 1, 4 and 8 threads, and with the full margin scan; one site
 // holds a box (a drop) so the 3D passes nest too. Mass exact every tick, no water on an inner edge.
 TEST(SweSites, ThreeSitesParallelSameHash) {
-    const Terrain3 t(512, 160, 4);
+    const Terrain3 t(768, 160, 4);
     struct R { uint64_t early, end; std::vector<Sites::Change> log; int maxSites, maxBoxes; int64_t total; };
     auto run = [&](JobSystem* js, bool cache) {
         Sites w(SitesGrid(), Config3{}, t, TierConfig{});
         w.setJobs(js);
         w.setGrowCache(cache);
         w.setGrowCheck(true);
-        Dams(w, { { 32, 48, 48, 64 }, { 224, 48, 240, 64 }, { 416, 48, 432, 64 } }, 400000);
+        Dams(w, { { 64, 48, 80, 64 }, { 352, 48, 368, 64 }, { 640, 48, 656, 64 } }, 400000);
         EXPECT_EQ(w.count(), 3);
         R r{};
         r.maxSites = w.count();
         int64_t tot = w.totalUm();
         int wetEdge = 0, lost = 0;
         for (int k = 0; k < 600; ++k) {
-            if (k == 4) w.receiveDrop(230, 54, 231, 55, 800000);
+            if (k == 4) w.receiveDrop(358, 54, 359, 55, 800000);
             w.tick();
             if (k == 9) {   // the drop applied (receipt + eventDelayTicks): 4 columns of 0.8 m more
                 EXPECT_EQ(w.totalUm(), tot + 4 * 800000);
