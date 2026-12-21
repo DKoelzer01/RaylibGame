@@ -36,7 +36,7 @@ void RealTime() {
     if (next > now) std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
     next = std::max(now, next) + 1.0 / 60.0;
 }
-constexpr uint16_t kPort = 27961;
+constexpr uint16_t kPort = 27978;
 struct State {
     NetClient bob;
     double t0 = 0.0, castAt = -1.0;
