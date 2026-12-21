@@ -123,6 +123,11 @@ shrine 1           = stone 20, fibre 4
 # (#1275) the station hatch: GUESS cost; an airlock follows
 hatch 1            = iron_plate 4
 airlock 1          = hatch 1, iron_plate 2
+# (#1275) the station modules: GUESS costs
+station_habitat 1 = steel_casing 4, advanced_circuit 2, glass 2 # GUESS cost
+station_storage 1 = steel_casing 4, iron_plate 4 # GUESS cost
+station_power 1 = steel_casing 4, battery 1, advanced_circuit 2 # GUESS cost
+docking_port 1 = steel_casing 2, iron_plate 4 # GUESS cost
 # (#3839) piston: GUESS cost; steel_plate/steel_gear/copper_wire are materials.txt-generated ids
 piston 1 = steel_plate 4, steel_gear 2, copper_wire 2
 # (#1105) ladders: 4 of them climb 2 m
