@@ -137,7 +137,7 @@ float MotionFactor(const Matrix& m) {
     const double u = std::sqrt(ux * ux + uy * uy + uz * uz); // near-plane units
     const double s = std::clamp((u - 0.1) / 0.95, 0.0, 1.0);
     const double a = std::clamp((turn - 0.008726646) / 0.078539816, 0.0, 1.0); // 0.5 deg .. 5 deg
-    return (float)(1.0 + 1.5 * std::max(s, a));
+    return (float)(1.0 + 1.5 * (1.0 - std::max(s, a))); // 2.5 still .. 1 moving
 }
 
 } // namespace Taa
@@ -402,16 +402,16 @@ TEST(Taa, BlendWeightIsTheCurrentFrameAloneWithoutHistory) {
     EXPECT_GT(kCurrentWeight, 0.0f); EXPECT_LT(kCurrentWeight, 0.5f);
 }
 
-TEST(Taa, MotionFactorIsOneWhenStillAndRelaxesWithMotion) {
+TEST(Taa, MotionFactorIsRelaxedWhenStillAndTightensWithMotion) {
     Pose p = Yawed(10.0, 1.7, -4.0, 0.0); p.nearZ = 0.35f;
-    EXPECT_NEAR(MotionFactor(Reprojection(p, p)), 1.0f, 1e-5f);
+    EXPECT_NEAR(MotionFactor(Reprojection(p, p)), 2.5f, 1e-5f);
     Pose c = Yawed(10.02, 1.7, -4.0, 0.0); c.nearZ = 0.35f; // 2 cm: inside the ramp foot
-    EXPECT_NEAR(MotionFactor(Reprojection(p, c)), 1.0f, 1e-4f);
+    EXPECT_NEAR(MotionFactor(Reprojection(p, c)), 2.5f, 1e-4f);
     c = Yawed(10.5, 1.7, -4.0, 0.0); c.nearZ = 0.35f; // 50 cm: past the ramp
-    const float big = MotionFactor(Reprojection(p, c));
-    EXPECT_GT(big, 2.4f); EXPECT_LE(big, 2.5f);
+    const float moved = MotionFactor(Reprojection(p, c));
+    EXPECT_GE(moved, 1.0f); EXPECT_LT(moved, 1.1f);
     c = Yawed(10.0, 1.7, -4.0, 6.0); c.nearZ = 0.35f; // 6 deg of turn
     const float turned = MotionFactor(Reprojection(p, c));
-    EXPECT_GT(turned, 2.4f); EXPECT_LE(turned, 2.5f);
+    EXPECT_GE(turned, 1.0f); EXPECT_LT(turned, 1.1f);
 }
 #endif

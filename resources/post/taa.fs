@@ -26,10 +26,10 @@ vec3 fromYCoCg(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z
 // (#4829) Taa::MotionFactor, the same expressions.
 float motionFactor(mat4 m) {
     float turn = acos(clamp((m[0][0] + m[1][1] + m[2][2] + m[3][3] - 2.0) * 0.5, -1.0, 1.0));
-    float u = length(vec3(m[2][0], m[2][1], m[3][2]));
+    float u = length(vec3(m[2][0], m[2][1], m[2][3]));
     float s = clamp((u - 0.1) / 0.95, 0.0, 1.0);
     float a = clamp((turn - 0.008726646) / 0.078539816, 0.0, 1.0);
-    return 1.0 + 1.5 * max(s, a);
+    return 1.0 + 1.5 * (1.0 - max(s, a));
 }
 
 // Catmull-Rom through 5 bilinear taps (the corners' weights are dropped), as the upscale pass does.
