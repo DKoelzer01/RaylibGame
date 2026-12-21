@@ -1937,6 +1937,25 @@ void CaptureStep(Planetoid& p, double dt) {
     }
 }
 
+// (#1279 part 3) Anchor a captured Belt rock: circularise it at its current radius about its orbit
+// parent, prograde in the parent's equatorial (XZ) plane as PlaceBodyOnOrbit does (the formula of
+// BeltCapture's anchor-velocity helper (chunk 1 adds it), inlined: engine does not include
+// space headers). The rock stays
+// captured: it rides the circular orbit ballistically; orbitRadius/orbitPhase stay as they are (a
+// captured rock never uses the analytic path). False when not captured, no valid orbit parent, or
+// on the parent's axis (no XZ radius).
+bool CaptureAnchor(Planetoid& p) {
+    if (!p.captured || !p.orbitParent || Planetoid::find(p.orbitParentId) != p.orbitParent) return false;
+    const Planetoid& parent = *p.orbitParent;
+    const DVec3 rel = p.worldPos - parent.worldPos;
+    const double r = rel.length(), tl = sqrt(rel.x * rel.x + rel.z * rel.z);
+    if (r <= 1.0 || tl <= 0.0) return false;
+    const double v = CaptureMu(parent) > 0.0 ? sqrt(CaptureMu(parent) / r) : 0.0; // m/s at radius r
+    p.linearVelocity = Vector3Add(parent.linearVelocity, DVec3(-rel.z * (v / tl), 0.0, rel.x * (v / tl)).toFloat());
+    p.capturedAccum = 0.0; // start the fixed steps fresh on the new circular orbit
+    return true;
+}
+
 void advanceBodies(Scene& world, float dt) {
     // Runs at the start of the frame, before the player/ship update, so riders follow this
     // frame's transform (spinning here after they moved left them one frame behind the surface).
@@ -4313,5 +4332,24 @@ TEST(BeltCapture, CapturedRockMovesBallistically) {
     for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep); // 100 s: ~42 km along the orbit
     EXPECT_GT((rock->worldPos - DVec3(200000.0, 0.0, 0.0)).length(), 1000.0);       // it moved
     EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0);     // stayed circular
+}
+
+// (#1279 part 3) Anchoring sets the circular orbit speed at the current radius, perpendicular to
+// the radius vector; the anchored rock then holds that radius under CaptureStep.
+TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
+    auto parent = MakeBody(DVec3(0, 0, 0), { 0, 0, 0 });
+    parent->surfaceGravity = 9.8f; parent->gravityRadius = 60000.0f; // mu = 9.8 * 60000^2
+    auto rock = MakeBody(DVec3(200000.0, 0.0, 0.0), { 0, 0, 0 }, 100.0f);
+    rock->orbitParent = parent.get(); rock->orbitParentId = parent->id; rock->orbitRadius = 200000.0;
+    rock->linearVelocity = { 0.0f, 0.0f, 100.0f }; // too slow for a circular orbit at 200 km
+    rock->captured = false;
+    EXPECT_FALSE(CaptureAnchor(*rock)); // not captured: refuses
+    rock->captured = true;
+    EXPECT_TRUE(CaptureAnchor(*rock));
+    EXPECT_NEAR(Vector3Length(rock->linearVelocity), std::sqrt(CaptureMu(*parent) / 200000.0), 1e-3);
+    EXPECT_FLOAT_EQ(rock->linearVelocity.x, 0.0f); // perpendicular to the +x radius, prograde +z
+    EXPECT_FLOAT_EQ(rock->linearVelocity.y, 0.0f);
+    for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep);
+    EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
 }
 #endif
