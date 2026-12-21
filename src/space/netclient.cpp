@@ -483,6 +483,20 @@ namespace {
                 }
                 return;
             }
+            case NetMsg::ForgeState: { // (#1613) the host's forge session of the anvil we watch (or the word that it has none)
+                MsgForgeState f;
+                if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
+                ++c.forgeStates; c.lastForge = f;
+                if (Planetoid* b = Planetoid::findNet(f.body)) {
+                    const ForgePattern* pat = f.active ? Forge_Pattern(f.pattern) : nullptr;
+                    if (!pat || (int)f.h.size() != kForgeW * kForgeH) { Factory::SetRemoteForge(b->id, f.plot, f.part, nullptr); return; } // (none, or a pattern we don't know)
+                    Factory::ForgeSessionView v; v.pattern = pat; v.quick = f.quick; v.finished = f.finished; v.anvilCap = f.anvilCap; v.metalTier = f.metalTier;
+                    std::copy(f.h.begin(), f.h.end(), v.state.h.begin());
+                    v.state.heat = f.heat; v.state.tick = f.tick; v.state.strokes = (int)f.strokes; v.state.waste = (int)f.waste; v.state.reheats = (int)f.reheats; v.state.inputUnits = (int)f.inputUnits;
+                    Factory::SetRemoteForge(b->id, f.plot, f.part, &v);
+                }
+                return;
+            }
             case NetMsg::BeltSnapshot: { // (#1735) a near plot's belts to replay from
                 MsgBeltSnapshot s;
                 if (c.state != NetClient::State::Joined || !NetRead(r, s)) return;
@@ -1350,6 +1364,12 @@ void NetClient_MachineAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, in
     if (c.state != NetClient::State::Joined || part < 0) return;
     MsgMachineAction a; a.body = bodyNetId; a.plot = plot; a.part = part; a.action = (uint8_t)action; a.item = item; a.data = data;
     a.count = (uint16_t)std::clamp(count, 0, 65535); a.slot = (uint8_t)std::clamp(slot, 0, 255); a.which = (uint8_t)std::clamp(which, 0, 2);
+    SendMsg(c, a);
+}
+void NetClient_ForgeAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int op, int stroke, int x, int y, int dx, int dy) { // (#1613)
+    if (c.state != NetClient::State::Joined || part < 0) return;
+    MsgForgeAction a; a.body = bodyNetId; a.plot = plot; a.part = part; a.op = (uint8_t)op; a.stroke = (uint8_t)stroke;
+    a.x = (int8_t)x; a.y = (int8_t)y; a.dx = (int8_t)dx; a.dy = (int8_t)dy;
     SendMsg(c, a);
 }
 void NetClient_PlantAction(NetClient& c, int action, uint64_t bodyNetId, uint64_t plant, Vector3 ground, const std::string& seed) { // (#335; #1085: the ground)

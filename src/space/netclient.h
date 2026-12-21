@@ -121,6 +121,7 @@ struct NetClient {
     MsgCastResult lastCastResult; MsgSpellFx lastSpellFx;
     std::deque<MsgTradeResult> trades; // (#4032) the host's answers to our trade commands, oldest first (at most 8 kept)
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
+    int forgeStates = 0; MsgForgeState lastForge; // (#1613) the host's forge sessions heard (counted), and the latest
     int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
     MsgFocusSlot lastFocusSlot; // (#2597 tests) the last FocusSlot heard
     std::set<uint32_t> focusBooksHeard; // (#3050 tests) every book id a FocusSlot has named
@@ -267,6 +268,7 @@ void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, c
 void NetClient_CreativeGive(NetClient& c, const std::string& item, int count);         // (#866) creative items ("" clears the inventory)
 void NetClient_SetGem(NetClient& c, const std::string& item, const std::string& data, const std::string& gem); // (#1219)
 void NetClient_MachineAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int which, const std::string& data = {}); // (#332; #1446 data)
+void NetClient_ForgeAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int op, int stroke = 0, int x = 0, int y = 0, int dx = 0, int dy = 0); // (#1613) a stroke (op 1), finish (2), Quick forge on / off (3, 4) or a strike (5) at an anvil
 void NetClient_PlantAction(NetClient& c, int action, uint64_t bodyNetId, uint64_t plant, Vector3 ground, const std::string& seed); // (#335) 1 fell, 2 sow, 3 harvest (#1085: at the body-local ground)
 const char* NetClient_StateName(NetClient::State s);
 class Inventory;
