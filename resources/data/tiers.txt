@@ -20,7 +20,7 @@
     task | get bronze_pick_head 1 | Hammer the rough head at the anvil (hold RMB on it)
     task | get bronze_pickaxe 1   | Haft the head into a bronze pickaxe (Tab)
     milestone | settlers-housed 3 | Hamlet: 3 settlers housed | CIV
-    milestone | room-role workshop 1 | Workshop: a workshop room for a settler to work in | CIV
+    milestone | room-role workshop 1 | Workshop: an enclosed workshop room with a door | CIV
     milestone | needs-met 3 2 | Fed and safe: 3 settlers' needs met for 2 days | CIV
 2 | Iron and rotation | iron_ingot      | Iron comes from a bloomery: iron ore and charcoal (logs in a campfire) make a bloom; hammer it into an ingot at the anvil. A water wheel in a stream or a windmill in the wind turns shafts; set a mechanical press on one to press blooms, ingots into plates, faster than any hammer.
     task | place bloomery         | Build a bloomery (stone and clay) and place it
@@ -51,8 +51,8 @@
     milestone | find coal_seam           | Survey a deep coal seam in the caves and bring back a sample
     milestone | room-role council 1 | Council room | CIV
     milestone | settlers-working steam | Steam settlement: a settler runs a steam machine | CIV
-    milestone | room-role kitchen 1 | Kitchen: a kitchen room, staffed | CIV
-    milestone | room-role library 1 | Library: a library room, staffed | CIV
+    milestone | room-role kitchen 1 | Kitchen: an enclosed kitchen room with a door | CIV
+    milestone | room-role library 1 | Library: an enclosed library room with a door | CIV
 4 | LV electric      | electric_furnace | Basic circuits on a steel hull make your first LV machine. Power it from an LV generator (32 V; steam machines refuse it).
     task | get basic_circuit 1    | Craft a basic circuit
     task | get lv_hull 1          | Craft an LV machine hull

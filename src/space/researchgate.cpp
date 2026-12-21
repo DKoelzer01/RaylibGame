@@ -330,7 +330,8 @@ bool ResearchGate_MilestoneMet(const ResearchState& s, int tier) {
         return met >= ResearchGate_MilestoneNeed(tier);
     }
     if (!ResearchGate_CoreDone(s, tier)) return false; // (a tasks tier: today's rule)
-    for (int l = 0; l < (int)m->lines.size(); ++l) if (!s.milestoneDone.count({ tier, l })) return false;
+    for (int l = 0; l < (int)m->lines.size(); ++l) // (#3782) CIV lines are not required: a tasks tier does not wait on the civ track
+        if (m->lines[l].track != "CIV" && !s.milestoneDone.count({ tier, l })) return false;
     return true;
 }
 
@@ -538,6 +539,20 @@ TEST(ResearchGate, ShippedCivRowsParseAndValidate) { // (#3782) phase I CIV rows
     EXPECT_EQ(t3->lines[6].options[0].kind, "settlers-working");
     EXPECT_EQ(t3->lines[6].options[0].what, "steam");
     for (int t = 0; t <= 8; ++t) EXPECT_FALSE(ResearchGate_TierGatesOnMilestones(t)) << "no gate line is shipped";
+}
+
+TEST(ResearchGate, ShippedTierThreeIsMetWithoutItsCivLines) { // (#3782)
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(ResearchGate_LoadMilestones());
+    const TierMilestone* m = ResearchGate_Milestone(3);
+    ASSERT_NE(m, nullptr);
+    ResearchState s;
+    for (const ResearchNode& n : Research_Nodes()) if (n.tier == 3 && n.core) s.done.insert(n.id);
+    for (int l = 0; l < (int)m->lines.size(); ++l) if (m->lines[l].track == "TEC") s.milestoneDone.insert({ 3, l });
+    ASSERT_LT(s.milestoneDone.size(), m->lines.size()) << "tier 3 ships CIV lines";
+    EXPECT_TRUE(ResearchGate_MilestoneMet(s, 3));
+    s.milestoneDone.erase({ 3, 0 });
+    EXPECT_FALSE(ResearchGate_MilestoneMet(s, 3)) << "a TEC line still owed";
 }
 
 TEST(ResearchGate, ParsingAndValidationCatchBadMilestones) {

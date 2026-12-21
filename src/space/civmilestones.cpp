@@ -14,6 +14,24 @@
 namespace {
 double nextAt = -1.0;
 
+// One plot's last room scan, reused while the plot is unchanged. Keyed by the plot instance's serial; not saved.
+struct PlotScan { uint32_t version = 0; uint64_t farVersion = 0; int beds = 0; int roles[kRoleCount] = {}; };
+std::map<uint64_t, PlotScan> scans;
+
+PlotScan ScanPlot(const Plot& plot) {
+    // (damage can be set without a version bump and unseals a wall, so a damaged plot is never reused)
+    const auto it = scans.find(plot.serial.v);
+    if (plot.damage.empty() && it != scans.end() && it->second.version == plot.version && it->second.farVersion == plot.farVersion) return it->second;
+    PlotScan s{ plot.version, plot.farVersion };
+    for (const SettlementRoom& r : Settlement_FindRooms(plot)) {
+        if (r.role != kRoleNone) ++s.roles[r.role];
+        if (r.role == kRoleBedroom && r.furniture[kRoleBedroom] >= 1) ++s.beds;
+    }
+    if (plot.damage.empty()) scans[plot.serial.v] = s;
+    else scans.erase(plot.serial.v);
+    return s;
+}
+
 SettlementRole RoleOf(const std::string& name) {
     if (name == "bedroom") return kRoleBedroom;
     if (name == "workshop") return kRoleWorkshop;
@@ -31,14 +49,16 @@ void CivMilestones_Update(double nowSeconds) {
     if (nowSeconds < nextAt) return;
     nextAt = nowSeconds + 3.0; // (a room scan floods a plot's whole bounding box: not twice a second)
 
-    // Collect wanted rows from tiers 1..kLastMilestoneTier.
+    // Collect wanted rows from tiers 1..kLastMilestoneTier; a line already done for the marking team is dropped.
+    const ResearchState& team = ResearchGate_Team();
     std::vector<std::pair<std::string, int>> roomRoleRows;   // (role, count)
     std::vector<int> settlersHousedRows;                     // N
     for (int tier = 1; tier <= kLastMilestoneTier; ++tier) {
         const TierMilestone* m = ResearchGate_Milestone(tier);
         if (!m) continue;
-        for (const MilestoneLine& line : m->lines) {
-            for (const MilestoneOption& o : line.options) {
+        for (int l = 0; l < (int)m->lines.size(); ++l) {
+            if (team.milestoneDone.count({ tier, l })) continue;
+            for (const MilestoneOption& o : m->lines[l].options) {
                 // The six other civ kinds are not evaluated here.
                 if (o.kind == "room-role") roomRoleRows.push_back({ o.what, o.count });
                 else if (o.kind == "settlers-housed") settlersHousedRows.push_back(o.count);
@@ -72,18 +92,13 @@ void CivMilestones_Update(double nowSeconds) {
                 canMatter = canMatter || (role != kRoleNone && furniture[role] >= count);
             }
             if (!hasDoor || !canMatter) continue;
-            const std::vector<SettlementRoom> rooms = Settlement_FindRooms(*plot);
-            // Count rooms per role.
-            std::map<SettlementRole, int> roleCounts;
-            for (const SettlementRoom& r : rooms) {
-                if (r.role != kRoleNone) ++roleCounts[r.role];
-                if (r.role == kRoleBedroom && r.furniture[kRoleBedroom] >= 1) ++beds;
-            }
+            const PlotScan scan = ScanPlot(*plot);
+            beds += scan.beds;
             // Check room-role rows against this plot's rooms.
             for (const auto& [roleName, count] : roomRoleRows) {
                 const SettlementRole role = RoleOf(roleName);
                 if (role == kRoleNone) continue; // unknown: skip
-                if (roleCounts[role] >= count) ResearchGate_MarkCiv("room-role", roleName, count);
+                if (scan.roles[role] >= count) ResearchGate_MarkCiv("room-role", roleName, count);
             }
         }
     }
@@ -94,7 +109,7 @@ void CivMilestones_Update(double nowSeconds) {
     }
 }
 
-void CivMilestones_Reset() { nextAt = -1.0; }
+void CivMilestones_Reset() { nextAt = -1.0; scans.clear(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -152,6 +167,27 @@ TEST(CivMilestones, BenchRoomIsAWorkshopRoom) {
     EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 0u) << "no door: no sealed room";
     AddGateDoor(*plot);
     CivMilestones_Update(200.0);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 1u);
+    delete body; Settlers().clear(); ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
+}
+
+TEST(CivMilestones, AnEditedPlotIsScannedAgain) {
+    ASSERT_TRUE(Research_Load()); ResearchGate_SelectTeam(7); Research_Team(7).milestoneDone.clear(); Settlers().clear();
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | room-role workshop 1 | w | CIV\n", error)) << error;
+    auto* body = new Planetoid("civ", DVec3(0.0,0.0,0.0), {0,0,0}, 1.0f, 42u, 100.0f);
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->createAt(1u, {0.0f,0.0f,0.0f});
+    BuildShell(*plot, 7, 7, 7);
+    AddGateDoor(*plot);
+    plot->place(Part{ PartType::Bench, {2,2,2}, 0, 0 });
+    ASSERT_TRUE(plot->remove(plot->partAt({3,6,3}))); // a hole in the wall: no room
+    CivMilestones_Update(100.0);
+    CivMilestones_Update(200.0);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 0u);
+    ASSERT_GE(plot->place(Part{ PartType::Cube, {3,6,3}, 0, 0 }), 0);
+    CivMilestones_Update(300.0);
     EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 1u);
     delete body; Settlers().clear(); ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
 }

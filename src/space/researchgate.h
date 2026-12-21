@@ -70,12 +70,13 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
 bool ResearchGate_LoadMilestones(const char* path = "resources/data/tiers.txt");
 void ResearchGate_InstallTierGate(); // (#1271 L6b-2) the game: tiers 3-7 close on their milestone too (gQuestTierGate)
 void ResearchGate_InstallDisassembly(); // (#1427 L7c) the game: items' ladder tiers and food excluded, for the disassembly index (before the factory loads)
-const TierMilestone* ResearchGate_Milestone(int tier); // nullptr: none (tiers 0-2 end on tasks)
+const TierMilestone* ResearchGate_Milestone(int tier); // nullptr: none (tiers 0-2 end on tasks; 1-2 may hold CIV lines)
 // (#3770) The tier's switch, from tiers.txt: a "gate | milestones" line indented under the tier (default "gate | tasks").
 bool ResearchGate_TierGatesOnMilestones(int tier);
 int ResearchGate_MilestoneNeed(int tier);
 // Checks: tiers 3-7 each have a milestone with at least one delivery, one build and one find; known build kinds and find
-// ids; counts, rates and windows over zero; no milestone outside tiers 3-7. The problems, one a line ("" none).
+// ids; counts, rates and windows over zero; no milestone outside tiers 3-8,
+// except switched tiers and all-CIV tiers below 3. The problems, one a line ("" none).
 std::string ResearchGate_ValidateMilestones();
 std::string ResearchGate_LineLabel(const MilestoneLine& l);   // (#1271 L6b-2) "deliver 50 steel_plate" when a line has no text
 // (#1271 L6b-2) At a lab: hand in what the team's current milestone (its tier, 3-7) still wants and the inventory holds -
@@ -97,4 +98,4 @@ void ResearchGate_MarkFind(const std::string& what);
 // perMinute and no minute under 80% of it (decided).
 bool ResearchGate_ThroughputMet(const std::vector<float>& perMinuteOldestFirst, int perMinute, int minutes);
 bool ResearchGate_CoreDone(const ResearchState& s, int tier);     // every core node of the tier done
-bool ResearchGate_MilestoneMet(const ResearchState& s, int tier); // (#3770) tasks tier: core done and every line done; a milestones-switched tier: N of its lines (ResearchGate_MilestoneNeed)
+bool ResearchGate_MilestoneMet(const ResearchState& s, int tier); // (#3770) tasks tier: core done and every non-CIV line done; a milestones-switched tier: N of its lines (ResearchGate_MilestoneNeed)
