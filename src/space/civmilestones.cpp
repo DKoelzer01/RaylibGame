@@ -13,13 +13,23 @@
 
 namespace {
 double nextAt = -1.0;
+
+SettlementRole RoleOf(const std::string& name) {
+    if (name == "bedroom") return kRoleBedroom;
+    if (name == "workshop") return kRoleWorkshop;
+    if (name == "kitchen") return kRoleKitchen;
+    if (name == "library") return kRoleLibrary;
+    if (name == "storage") return kRoleStorage;
+    if (name == "council") return kRoleCouncil;
+    return kRoleNone;
+}
 }
 
 void CivMilestones_Update(double nowSeconds) {
     if (gNetRole == NetRole::Client) return;
     if (nextAt - nowSeconds > 5.0) nextAt = -1.0; // (time went back)
     if (nowSeconds < nextAt) return;
-    nextAt = nowSeconds + 3.0; // (a room scan floods every plot's whole bounding box: not twice a second)
+    nextAt = nowSeconds + 3.0; // (a room scan floods a plot's whole bounding box: not twice a second)
 
     // Collect wanted rows from tiers 1..kLastMilestoneTier.
     std::vector<std::pair<std::string, int>> roomRoleRows;   // (role, count)
@@ -37,6 +47,10 @@ void CivMilestones_Update(double nowSeconds) {
     }
     if (roomRoleRows.empty() && settlersHousedRows.empty()) return;
 
+    // Beds only matter once enough settlers exist for some settlers-housed row.
+    bool wantBeds = false;
+    for (int n : settlersHousedRows) wantBeds = wantBeds || (int)Settlers().size() >= n;
+
     // Count beds across all bodies with plots.
     int beds = 0;
     for (Planetoid* body : Planetoid::All()) {
@@ -44,9 +58,20 @@ void CivMilestones_Update(double nowSeconds) {
         if (!body->plots) continue;
         for (auto& plot : body->plots->plots) {
             if (!plot) continue;
-            bool hasDoor = false; // a room needs a door: a plot with none has no rooms, so skip the flood fill
-            for (const Part& pt : plot->parts) if (pt.type == PartType::Gate || IsHatchType(pt.type)) { hasDoor = true; break; }
-            if (!hasDoor) continue;
+            // The flood fill covers the plot's whole bounding box (a large ruin: a stall of hundreds of ms, which
+            // restarts a held E, #4761), so it runs only where it can matter: a door and enough furniture.
+            bool hasDoor = false;
+            int furniture[kRoleCount] = {};
+            for (const Part& pt : plot->parts) {
+                if (pt.type == PartType::Gate || IsHatchType(pt.type)) hasDoor = true;
+                for (const FurnitureEntry& e : kFurniture) if (pt.type == e.type) { ++furniture[e.role]; break; }
+            }
+            bool canMatter = wantBeds && furniture[kRoleBedroom] > 0;
+            for (const auto& [roleName, count] : roomRoleRows) {
+                const SettlementRole role = RoleOf(roleName);
+                canMatter = canMatter || (role != kRoleNone && furniture[role] >= count);
+            }
+            if (!hasDoor || !canMatter) continue;
             const std::vector<SettlementRoom> rooms = Settlement_FindRooms(*plot);
             // Count rooms per role.
             std::map<SettlementRole, int> roleCounts;
@@ -56,14 +81,8 @@ void CivMilestones_Update(double nowSeconds) {
             }
             // Check room-role rows against this plot's rooms.
             for (const auto& [roleName, count] : roomRoleRows) {
-                SettlementRole role = kRoleNone;
-                if (roleName == "bedroom") role = kRoleBedroom;
-                else if (roleName == "workshop") role = kRoleWorkshop;
-                else if (roleName == "kitchen") role = kRoleKitchen;
-                else if (roleName == "library") role = kRoleLibrary;
-                else if (roleName == "storage") role = kRoleStorage;
-                else if (roleName == "council") role = kRoleCouncil;
-                else continue; // unknown: skip
+                const SettlementRole role = RoleOf(roleName);
+                if (role == kRoleNone) continue; // unknown: skip
                 if (roleCounts[role] >= count) ResearchGate_MarkCiv("room-role", roleName, count);
             }
         }
