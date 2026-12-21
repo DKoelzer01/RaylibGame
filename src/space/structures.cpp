@@ -112,6 +112,7 @@ PartType TypeNamed(const std::string& n) {
         { "fuel_tank", PartType::FuelTank }, { "rocket_engine", PartType::RocketEngine }, { "cabin", PartType::Cabin },
         { "landing_leg", PartType::LandingLeg }, { "torch", PartType::Torch },
         { "farmland", PartType::Farmland }, { "generator", PartType::Generator }, { "battery", PartType::Battery }, // (#720: salvage)
+        { "meteorite", PartType::Meteorite }, // (#164) appended: the sites' .st names it; the order is the save's
     };
     for (auto& k : kNames) if (n == k.first) return k.second;
     return PartType::Count;
@@ -2361,5 +2362,20 @@ TEST(Structures, PrecursorRuinSitesComeFromTheSeed) {
     ASSERT_FALSE(b.empty());
     EXPECT_GT(GroundDistance(b[0].dir, a[0].dir, pf.radius), 1.0f);
     EXPECT_TRUE(PrecursorRuinSites(pf, start, 0).empty()); // count 0: nothing
+}
+
+TEST(Structures, MeteorCraterSetLoads) { // (#164)
+    Set s;
+    ASSERT_TRUE(LoadSet("resources/structures/meteor_crater.st", s));
+    EXPECT_EQ(s.kind, "wonder");
+    EXPECT_TRUE(s.biomes.empty());
+    EXPECT_FLOAT_EQ(s.weight, 0.3f);
+    EXPECT_FALSE(s.carves.empty());
+    int meteors = 0;
+    for (const Part& p : s.parts) if (p.type == PartType::Meteorite) ++meteors;
+    EXPECT_EQ(meteors, 2);
+    bool gifts = false;
+    for (const Loot& L : s.loots) if (L.table == "crater_gifts") gifts = true;
+    EXPECT_TRUE(gifts);
 }
 #endif
