@@ -10,9 +10,12 @@
 // the animals (RAYLIBGAME_ANIMALS=0), the seed (42, fixed frame step by the scenario runner), no recording. Then
 // 2 s settle, a fixed number of still frames (frame-counted, not wall-clock: the TAA jitter phase is the same), and the
 // picture: shots/static-look.png (or -water) in the run folder, plus an FNV-1a hash of its pixels as a note and metric.
+// The picture is read inside the frame, after the 3D view and before the HUD (#5165: a step runs before BeginDrawing,
+// where the screen read gave the HUD over black on a real GPU), and the scenario fails when it is mostly black.
 // Run it: $GAME --scenario render/static-look [--render-scale 50] [--aa taa] [--sun-elev 8]
 #include "scenario.h"
 #include "picture_views.h"
+#include "player.h"
 #include "world.h"
 #include <raymath.h>
 #include <cmath>
@@ -28,8 +31,16 @@ constexpr double kFrozenClock = 1000.0;   // the game clock every frame of the r
 long holdStart = -1;
 double idleAt = -1.0;
 bool located = false;
+Image grabbed{};                          // the picture, read by GrabScene inside the frame (#5165)
+bool wasGrabbed = false;
 
 void Freeze() { gGameClock = kFrozenClock; }
+
+void GrabScene() {
+    grabbed = LoadImageFromScreen();
+    wasGrabbed = true;
+    gScenarioGrabScene = nullptr;
+}
 
 std::string SunElev() {
     const char* e = getenv("RAYLIBGAME_STATIC_SUN_ELEV");
@@ -82,7 +93,7 @@ void Build(ScenarioDef& s, bool water) {
     s.step("settle", 60.0, [](ScenarioCtx& c) {
         Freeze();
         c.waitingFor("2 s of play and an idle world");
-        holdStart = -1; idleAt = -1.0; located = false;
+        holdStart = -1; idleAt = -1.0; located = false; wasGrabbed = false;
         return c.T >= 2.0 && WorldIdle();
     });
     s.step("locate", 1.0, [water](ScenarioCtx& c) {
@@ -101,9 +112,12 @@ void Build(ScenarioDef& s, bool water) {
     s.step("hold still, then the picture", 60.0, [water](ScenarioCtx& c) {
         Freeze();
         Cam(c, water);
+        player.velocity = Vector3Subtract(player.velocity, player.groundVelocity(c.world)); // (#5165) at rest on the ground
         if (holdStart < 0) holdStart = c.frame;
         if (c.frame - holdStart < kHoldFrames) return false;
-        Image im = LoadImageFromScreen();
+        if (!wasGrabbed) { gScenarioGrabScene = GrabScene; return false; } // read in this frame's draw, judged next step call
+        Image im = grabbed;
+        grabbed = Image{};
         if (!im.data || im.width <= 0 || im.height <= 0) { UnloadImage(im); c.note("static-look: no picture (nothing drawn): hash skipped"); c.fail("static-look: nothing was drawn (LoadImageFromScreen returned no pixels), no picture written"); return true; }
         if (im.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) ImageFormat(&im, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
         uint64_t h = 1469598103934665603ull; // FNV-1a over the RGBA bytes
@@ -119,6 +133,11 @@ void Build(ScenarioDef& s, bool water) {
         snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
         c.note(std::string("static-look picture ") + path + (ok ? "" : " (WRITE FAILED)") + " " + std::to_string(im.width) + "x" + std::to_string(im.height) + " hash " + hex);
         c.check("the picture was written", ok);
+        size_t black = 0; // (#5165) a 3D view that was not drawn reads back black
+        for (size_t i = 0; i < n; i += 4) black += px[i] <= 4 && px[i + 1] <= 4 && px[i + 2] <= 4;
+        const double blackShare = (double)black / (double)(n / 4);
+        c.metric("picture black share", blackShare, "");
+        c.check("the picture is not mostly black (the 3D view was drawn)", blackShare < 0.9, "black share " + std::to_string(blackShare));
         c.metric("picture hash (low 32 bits, compare two runs)", (double)(h & 0xffffffffull), "");
         UnloadImage(im);
         return true;

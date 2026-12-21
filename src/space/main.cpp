@@ -15161,6 +15161,7 @@ int main(int argc, char** argv)
                 if (Recorder_Active()) ClipTelemetry_DrawTag();       // a recorded frame says so ("CLIPPED")
                 player.recordFly(world); // after the fly camera's input (in drawScene): the pose to carry next frame
                 if (!noHud && !gHeadless && !gNoRender) Viewmodel_Draw(world);   // the hands, over the world
+                if (gScenarioGrabScene) { rlDrawRenderBatchActive(); gScenarioGrabScene(); } // (#5165) a scenario's picture: before any HUD
                 if (gScenarioDraw2D && !gHeadless && !gNoRender) gScenarioDraw2D(); // (#3237) a scenario's own labels: in every recording, with or without the HUD
                 if (Recorder_WantsFrame(false)) { rlDrawRenderBatchActive(); Recorder_Capture(); } // --record-hud 0: before the UI
                 DamageNumbers_Update(GetFrameTime()); // (#3473) every frame, also with the HUD hidden, the inventory open or headless: real time, a hit-stop does not freeze them
