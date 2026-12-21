@@ -14,6 +14,7 @@
 ^playtest/ | Tools
 ^llm/                         | UI/UX
 ^trader/                     | UI/UX
+^civ/                        | UI/UX
 ^(ui|input|saves|net|audio|player|survival|quests|adventure|hazards)/ | UI/UX
 ^perf/                        | Tools
 ^harness/                     | Tools

@@ -37,6 +37,8 @@ GameSettings settings;
 // (#1729) The cap in force: while the settings page is open a cap under 30 fps is held at 30, so a slip of the slider cannot make the menu unusable; 0 (uncapped) stays 0.
 static int EffectiveFpsCap(int cap, bool settingsOpen) { cap = std::max(0, cap); if (settingsOpen && cap > 0 && cap < 30) return 30; return cap; }
 static bool gSettingsOpen = false;
+static bool gHudArrange = false, gHudArrangeStart = false; // (#575) the Arrange HUD mode (not saved); the Settings button's request, taken by Menu_Pause
+static bool gInPauseMenu = false; // (#575) set by Menu_Pause / Menu_Main: whether the Settings page was opened from the pause menu
 
 namespace {
     // (#2955) Calculate row height for a tab with N rows, shrinking if needed to fit above Back.
@@ -261,7 +263,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     // Back is pinned to the bottom edge; if a tab's rows still would not fit above it, they shrink. Returns true on Back.
     enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Interface, Count };
     SettingsTab settingsTab = SettingsTab::Graphics;
-    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5, 6 };
+    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5, 7 };
     float settingsContentBottom = 0.0f; Rectangle settingsBackRect{}; // the last frame's layout (--shot-settings checks it)
     bool SettingsPage() {
         if (!gSettingsOpen) { gSettingsOpen = true; Settings_Apply(); }
@@ -342,6 +344,8 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             changed |= Toggle({ x, y, w, h }, "Show minimap", settings.showMinimap); next();
             changed |= Toggle({ x, y, w, h }, "Show toasts", settings.showToasts); next();
             if (Button({ x, y, w, h }, "Reset positions")) { HudPosReset(settings); Settings_Save(); } // (#575)
+            next();
+            if (Button({ x, y, w, h }, gInPauseMenu ? "Arrange HUD" : "Arrange HUD (from the pause menu)") && gInPauseMenu) gHudArrangeStart = true; // (#575) the HUD is behind the pause menu
             next();
             break;
         }
@@ -857,6 +861,7 @@ int Menu_SuitColorCount() { return kSuitCount; }
 uint32_t Menu_SuitColor(int i) { return i >= 0 && i < kSuitCount ? kSuits[i] : 0; }
 
 MenuResult Menu_Main() {
+    gInPauseMenu = false;
     MenuResult r;
     LogPage("main", mainPage, loggedMain);
     Backdrop("PLANETOID");
@@ -926,6 +931,12 @@ MenuResult Menu_Main() {
 }
 
 void Menu_ResetPause() { pausePage = Page::Main; }
+bool Hud_ArrangeOn() { return gHudArrange; }
+void Hud_ArrangeSet(bool on) { const bool was = gHudArrange; gHudArrange = on; if (was && !on) Settings_Save(); }
+float Hud_FractionAfterDrag(float startFrac, float deltaPx, float screenPx) {
+    if (screenPx <= 0.0f) return startFrac;
+    return std::clamp(startFrac + deltaPx / screenPx, 0.005f, 0.955f);
+}
 void Menu_TestSettings(int tab, bool pause) {
     settingsTab = (SettingsTab)std::clamp(tab, 0, (int)SettingsTab::Count - 1);
     if (pause) pausePage = Page::Settings; else mainPage = Page::Settings;
@@ -935,6 +946,7 @@ bool Menu_TestSaves() { return TestSaveOps(); }
 
 MenuResult Menu_Pause() {
     MenuResult r;
+    gInPauseMenu = true;
     LogPage("pause", pausePage, loggedPause);
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.65f));
     const float s = Scale();
@@ -942,6 +954,10 @@ MenuResult Menu_Pause() {
     DrawText("Paused", (GetScreenWidth() - MeasureText("Paused", fs)) / 2, (int)(GetScreenHeight() * 0.2f), fs, kText);
     if (pausePage == Page::Settings) {
         if (SettingsPage()) pausePage = Page::Main;
+        if (gHudArrangeStart) { // (#575) close Settings and the pause menu so the HUD is visible, then drag
+            gHudArrangeStart = false; gSettingsOpen = false; Settings_Apply(); Settings_Save();
+            pausePage = Page::Main; gHudArrange = true; r.action = MenuAction::Resume;
+        }
         return r;
     }
     const Rectangle panel = { Row(0).x - 30 * s, Row(0).y - 30 * s, Row(0).width + 60 * s, Row(4).y + Row(4).height - Row(0).y + 60 * s };
@@ -977,6 +993,13 @@ TEST(Menus, HudPosDefaultsAndReset) { // (#575)
     GameSettings s{}; s.hudPos[kHudToasts][0] = 0.1f; HudPosReset(s);
     EXPECT_EQ(memcmp(s.hudPos, want, sizeof(want)), 0);
 }
+TEST(Menus, HudDragFractionMovesAndClamps) { // (#575)
+    EXPECT_FLOAT_EQ(Hud_FractionAfterDrag(0.5f, 100.0f, 1000.0f), 0.6f);
+    EXPECT_FLOAT_EQ(Hud_FractionAfterDrag(0.5f, -900.0f, 1000.0f), 0.005f);
+    EXPECT_FLOAT_EQ(Hud_FractionAfterDrag(0.5f, 900.0f, 1000.0f), 0.955f);
+    EXPECT_FLOAT_EQ(Hud_FractionAfterDrag(0.3f, 50.0f, 0.0f), 0.3f); // no screen: unchanged
+}
+TEST(Menus, HudArrangeIsOffAtStartup) { EXPECT_FALSE(Hud_ArrangeOn()); } // (#575) never saved, never loaded
 TEST(Menus, HudPosApplyClampsAndConsumes) { // (#575)
     GameSettings s{};
     EXPECT_TRUE(HudPosApply(s, "hudpos_hotbar_x", 2.0f)); EXPECT_FLOAT_EQ(s.hudPos[kHudHotbar][0], 0.955f);
