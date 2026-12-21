@@ -24,9 +24,9 @@ constexpr int kSlabMixShift = 6;     // slabs sideways: biharmonic, 1/64 of 3 (v
 // EXPERIMENT KNOBS (fill pass, never merged): SWE_X=side,vert,wall,drag,bih (mix numerators over 1024; drag mode)
 inline int XKnob(int q) {
     static const int* v = [] {
-        static int a[10] = { 64, 64, 64, 0, 0, 0, 0, 0, 0, 50 };
+        static int a[12] = { 64, 64, 64, 0, 0, 0, 0, 0, 0, 50, 0, 0 };
         if (const char* s = std::getenv("SWE_X"))
-            for (int i = 0; i < 10 && *s; ++i) { a[i] = std::atoi(s); while (*s && *s != ',') ++s; if (*s) ++s; }
+            for (int i = 0; i < 12 && *s; ++i) { a[i] = std::atoi(s); while (*s && *s != ',') ++s; if (*s) ++s; }
         return a;
     }();
     return v[q];
@@ -810,7 +810,14 @@ void Cells::passLimit(int j) {
         const int64_t fb = f[b], fc = f[c];
         if (fb >= cap - ten[b] && fc >= cap - ten[c]) {
             const int64_t w = std::min(fb, fc);
-            const int num = sideways ? XKnob(0) : XKnob(1);
+            int num = sideways ? XKnob(0) : XKnob(1);
+            // EXP knob 11: the staging mix (1/16) sideways within knob-11 cells of the box edge
+            if (sideways && XKnob(10) > 0) {
+                const int w = XKnob(10);
+                auto edge = [&](size_t x) { const int ii = (int)(x % nx), jj = (int)((x / nx) % ny);
+                                            return ii < w || jj < w || ii >= nx - w || jj >= ny - w; };
+                if (edge(b) || edge(c)) num = 64;
+            }
             if (num == 64) {
                 for (int q = 0; q < 3; ++q)
                     m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
