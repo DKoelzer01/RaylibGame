@@ -1,8 +1,12 @@
 // render/static-look and render/static-look-water (#4268): one bit-reproducible picture of the same scene, so before/after
 // GPU captures (TAA, shadow clip, SSR) are a counted gate: two runs of one build should differ by 0 pixels.
 // What is held still: the camera (fixed spot, fixed look), the sun (--sun-elev DEG, default 45; RAYLIBGAME_STATIC_SUN_ELEV
-// or a --sun-elev after --scenario overrides it), the game clock (gGameClock set to a constant every frame, so the water,
-// foliage and sky shader times do not move), the weather (RAYLIBGAME_WEATHER_FORCE=0, clear), the wind (RAYLIBGAME_WIND=0),
+// or a --sun-elev after --scenario overrides it), the game clock (Freeze() sets gGameClock to a constant in
+// Scenario_Frame; main.cpp then adds frameDt in the same frame, so the drawn clock is base + frameDt: the same every frame
+// only because the step is a fixed 1/60). That covers the shader times scene.cpp takes from GameClock() (water, foliage,
+// sky). NOT covered: src/engine/world.cpp:752 feeds the translucent material shader `time` from fmod(GetTime(), 3600),
+// the wall clock, so a translucent part on screen can differ between runs. RAYLIBGAME_WIND=0 also disables aeolian
+// erosion, so the terrain differs from a default-wind world. Also held: the weather (RAYLIBGAME_WEATHER_FORCE=0, clear), the wind (RAYLIBGAME_WIND=0),
 // the animals (RAYLIBGAME_ANIMALS=0), the seed (42, fixed frame step by the scenario runner), no recording. Then
 // 2 s settle, a fixed number of still frames (frame-counted, not wall-clock: the TAA jitter phase is the same), and the
 // picture: shots/static-look.png (or -water) in the run folder, plus an FNV-1a hash of its pixels as a note and metric.
@@ -100,7 +104,7 @@ void Build(ScenarioDef& s, bool water) {
         if (holdStart < 0) holdStart = c.frame;
         if (c.frame - holdStart < kHoldFrames) return false;
         Image im = LoadImageFromScreen();
-        if (!im.data || im.width <= 0 || im.height <= 0) { UnloadImage(im); c.note("static-look: no picture (nothing drawn): hash skipped"); c.check("the settled scene ran to its picture (nothing drawn: no picture)", true); return true; }
+        if (!im.data || im.width <= 0 || im.height <= 0) { UnloadImage(im); c.note("static-look: no picture (nothing drawn): hash skipped"); c.fail("static-look: nothing was drawn (LoadImageFromScreen returned no pixels), no picture written"); return true; }
         if (im.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) ImageFormat(&im, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
         uint64_t h = 1469598103934665603ull; // FNV-1a over the RGBA bytes
         const unsigned char* px = (const unsigned char*)im.data;
