@@ -100,7 +100,11 @@ bool MoveItems(BeltLine& L) {
 } // namespace
 
 void Belt_Step(std::vector<BeltLine>& lines, const BeltSinkFn& sink, std::vector<int>* taken) {
-    std::vector<char> changed(lines.size(), 0);
+    static thread_local std::vector<char> changed; // reused across calls; thread_local: plot worker threads call Belt_Step concurrently
+    changed.assign(lines.size(), 0);
+    bool anyAwake = false;
+    for (size_t i = 0; i < lines.size(); ++i) if (!lines[i].asleep) { anyAwake = true; break; }
+    if (!anyAwake) return; // all asleep: the old loop skipped every line, changed stayed zero and the wake pass woke nothing
     for (size_t i = 0; i < lines.size(); ++i) {
         BeltLine& L = lines[i];
         if (L.asleep) continue;
