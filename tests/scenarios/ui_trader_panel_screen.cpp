@@ -1,4 +1,4 @@
-// trader/panel-screen: the trader talk panel (#3212) end to end on the scripted LLM: /trade opens it, one sent line
+// trader/panel-screen: the trader talk panel (#3212) end to end on the dev-backend LLM (a fixture reply): /trade opens it, one sent line
 // settles into the display lines and the deal status ("sold/bought x2 for 240 copper"). Modelled on trader/talk-seam.
 #include "scenario.h"
 #include "traderpanel.h"
@@ -20,18 +20,22 @@ SCENARIO("trader/panel-screen") {
     static int guard = 0;
 
     s.step("setup", 30.0, [&](ScenarioCtx& c) {
-        const bool ok = PtLlm_WriteFile("trader_panel_scripted.txt", "offer warm\nTwo eggs for you.\nsell egg 2 120\n");
-        c.check("scripted file written", ok);
+        // The scripted file backend answers one line per call, which can never be a valid 3-line trade reply (it
+        // would settle as the fallback, "the trader is busy"). So the dev-backend command replays a fixture instead.
+        const bool ok = PtLlm_WriteFile("trader_panel_fixture.json",
+            "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":"
+            "\"offer warm\\nTwo eggs for you.\\nsell egg 2 120\\n\"},\"finish_reason\":\"stop\"}]}");
+        c.check("fixture written", ok);
 #ifdef _WIN32
         _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
-        _putenv_s("RAYLIBGAME_LLM_SCRIPTED_FILE", "trader_panel_scripted.txt");
-        _putenv_s("RAYLIBGAME_LLM_DEV_BACKEND", "");
-        _putenv_s("RAYLIBGAME_PLAYTEST_LLM_CMD", "");
+        _putenv_s("RAYLIBGAME_LLM_SCRIPTED_FILE", "");
+        _putenv_s("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
+        _putenv_s("RAYLIBGAME_PLAYTEST_LLM_CMD", "type \"trader_panel_fixture.json\"");
 #else
         setenv("RAYLIBGAME_TRADER_LLM", "1", 1);
-        setenv("RAYLIBGAME_LLM_SCRIPTED_FILE", "trader_panel_scripted.txt", 1);
-        unsetenv("RAYLIBGAME_LLM_DEV_BACKEND");
-        unsetenv("RAYLIBGAME_PLAYTEST_LLM_CMD");
+        unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+        setenv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions", 1);
+        setenv("RAYLIBGAME_PLAYTEST_LLM_CMD", "cat \"trader_panel_fixture.json\"", 1);
 #endif
         return true;
     });
@@ -50,9 +54,9 @@ SCENARIO("trader/panel-screen") {
     });
 
     s.step("pump to settled", 60.0, [&](ScenarioCtx& c) {
-        c.waitingForWall("scripted llm pump");
+        c.waitingForWall("llm pump");
         TraderPanel_TestUpdate();
-        if (++guard > 400) c.fail("talk never settled");
+        if (++guard > 20000) c.fail("talk never settled");
         return TraderPanel_TestLineCount() >= 2; // no partials: the settle shows as the 2nd line
     });
     s.step("deal checks", 30.0, [&](ScenarioCtx& c) {
@@ -76,10 +80,12 @@ SCENARIO("trader/panel-screen") {
         c.check("state reset", TraderPanel_TestLineCount() == 0 && TraderPanel_TestStatus().empty());
 #ifdef _WIN32
         _putenv_s("RAYLIBGAME_TRADER_LLM", "");
-        _putenv_s("RAYLIBGAME_LLM_SCRIPTED_FILE", "");
+        _putenv_s("RAYLIBGAME_LLM_DEV_BACKEND", "");
+        _putenv_s("RAYLIBGAME_PLAYTEST_LLM_CMD", "");
 #else
         unsetenv("RAYLIBGAME_TRADER_LLM");
-        unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+        unsetenv("RAYLIBGAME_LLM_DEV_BACKEND");
+        unsetenv("RAYLIBGAME_PLAYTEST_LLM_CMD");
 #endif
         return true; // (the reset runs last: the panel's statics leak across tests)
     });
