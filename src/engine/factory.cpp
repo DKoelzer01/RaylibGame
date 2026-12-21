@@ -518,7 +518,7 @@ struct PlotSim {
     PlotStats stats;                        // (#1199)
     RotationPlot rot;                       // (#1269) its shaft networks (per plot: ticks on any worker)
     // (#1207) what this plot last put in the near-plot views (working machines, chests and a hash of their contents)
-    struct Published { bool near = false; std::vector<int> working, chests, stalled, unpowered, rated; uint64_t chestHash = 0; std::vector<std::pair<int, int>> anvils; } pub; // anvils (#1613): (part, workpiece item)
+    struct Published { bool near = false; std::vector<int> working, chests, stalled, unpowered, rated; uint64_t chestHash = 0; std::vector<std::pair<int, int>> anvils; std::vector<std::pair<int, Factory::ForgeHeights>> grids; } pub; // anvils (#1613): (part, workpiece item); grids (#5123): (part, forge heights)
     // (#1261) the summary sim's state (doc 2.1): Near ticks every tick; Measuring takes today's 20-tick step for 60 s and
     // counts each machine's crafts; Summary is advanced by rates (S2) until the plot comes near again.
     enum class Mode : uint8_t { Near, Measuring, Summary } mode = Mode::Near;
@@ -751,6 +751,7 @@ inline uint64_t WorkingKey(uint64_t body, uint32_t plot, int part) {
 bool viewsRebuild = false; // (#1207) a moved plot: rebuild the near-plot views from scratch
 std::unordered_set<uint64_t> workingView;                          // machines working on near plots (viewMutex)
 std::map<std::tuple<uint64_t, uint32_t, int>, int> anvilView;     // (#1613) the workpiece on each anvil of a near plot (item; viewMutex)
+std::map<std::tuple<uint64_t, uint32_t, int>, Factory::ForgeHeights> anvilGridView; // (#5123) the forge grid of each near anvil with a session (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> workingByPlot; // (#332) the same, by plot
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> stalledByPlot; // (#1243) machines stopped for a reason (no power, output full, no fuel, no water) on near plots (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> unpoweredByPlot; // (#2773) those of them stopped for no power (viewMutex)
@@ -3102,6 +3103,7 @@ struct PlotViewScan {
     std::vector<int> rated;      // the working machines on a short share of their EU, parallel to ratePercent
     std::vector<int> ratePercent;
     std::vector<std::pair<int, int>> anvils;
+    std::vector<std::pair<int, Factory::ForgeHeights>> grids; // (#5123)
     uint64_t chestHash = 0;
 };
 struct MachineViewScan {
@@ -3133,6 +3135,7 @@ void ScanMachineViews(MachineViewScan& out) {
             if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it (#3913)
                 const int item = AnvilPiece(m);
                 if (item >= 0) sc.anvils.push_back({ m.part, item });
+                if (m.forgePat) sc.grids.push_back({ m.part, m.forge.h }); // (#5123)
             }
             if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu) { // (#1356) an EU machine on a short share of its recipe's EU runs slower
                 const int need = JobEu(m);
@@ -3154,7 +3157,7 @@ void ApplyMachineViews(MachineViewScan& scan, bool rebuild) {
     pumpView.swap(scan.pump);
     tankView.swap(scan.tank);
     if (rebuild) {
-        workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear();
+        workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); anvilGridView.clear(); workRateByPart.clear();
         for (PlotSim& ps : plots) ps.pub = PlotSim::Published{};
     }
     for (size_t pi = 0; pi < plots.size(); ++pi) {
@@ -3167,8 +3170,9 @@ void ApplyMachineViews(MachineViewScan& scan, bool rebuild) {
                                       unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
         auto unpublishChests = [&] { for (int part : pub.chests) chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
         auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
+        auto unpublishGrids = [&] { for (const auto& g : pub.grids) anvilGridView.erase(std::make_tuple(ps.body, ps.plot, g.first)); pub.grids.clear(); };
         if (!sc.near) {
-            if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
+            if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); unpublishGrids(); pub.near = false; }
             continue;
         }
         if (!pub.near || sc.working != pub.working) {
@@ -3203,6 +3207,11 @@ void ApplyMachineViews(MachineViewScan& scan, bool rebuild) {
             unpublishAnvils();
             for (const auto& a : sc.anvils) anvilView[std::make_tuple(ps.body, ps.plot, a.first)] = a.second;
             pub.anvils = std::move(sc.anvils);
+        }
+        if (!pub.near || sc.grids != pub.grids) { // (#5123)
+            unpublishGrids();
+            for (const auto& g : sc.grids) anvilGridView[std::make_tuple(ps.body, ps.plot, g.first)] = g.second;
+            pub.grids = std::move(sc.grids);
         }
         pub.near = true;
     }
@@ -4384,6 +4393,22 @@ std::string Factory::Workpiece(uint64_t body, uint32_t plot, int part) {
     }
     auto it = anvilView.find(std::make_tuple(body, plot, part));
     return it == anvilView.end() ? std::string() : tables.name(it->second);
+}
+
+bool Factory::ForgeGrid(uint64_t body, uint32_t plot, int part, ForgeHeights& out) {
+    std::lock_guard<std::mutex> v(viewMutex);
+    const auto key = std::make_tuple(body, plot, part);
+    if (remoteMode) { // (#5123) the host's ForgeState of the watched anvil
+        std::lock_guard<std::mutex> l(remoteForgeMutex);
+        auto it = remoteForge.find(key);
+        if (it == remoteForge.end()) return false;
+        out = it->second.state.h;
+        return true;
+    }
+    auto it = anvilGridView.find(key);
+    if (it == anvilGridView.end()) return false;
+    out = it->second;
+    return true;
 }
 
 bool Factory::Working(uint64_t body, uint32_t plot, int part) {
@@ -6824,8 +6849,13 @@ TEST(Factory, AJoinedSmithsCapScoresHisPieceAndTheStrokeCountIsCapped) {
     const ForgePattern* p2 = Forge_Pattern("hammer_head");
     ASSERT_NE(p2, nullptr);
     Factory::ForgeSessionView sent; sent.pattern = p2; sent.quick = true; sent.anvilCap = 118;
+    sent.state.h[5] = 2;
     Factory::SetRemoteForge(7, 97, 0, &sent);
     EXPECT_TRUE(Factory::ForgeSession(7, 97, 0, none));
+    Factory::ForgeHeights grid{};
+    EXPECT_TRUE(Factory::ForgeGrid(7, 97, 0, grid)) << "(#5123) a joined client draws the host's grid";
+    EXPECT_EQ(grid, sent.state.h);
+    EXPECT_FALSE(Factory::ForgeGrid(7, 97, 1, grid)) << "only the watched anvil";
     EXPECT_EQ(none.pattern, p2);
     EXPECT_TRUE(Factory::QuickForge(7, 97, 0));
     Factory::SetRemoteForge(7, 97, 0, nullptr);
