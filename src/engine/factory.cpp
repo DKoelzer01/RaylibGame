@@ -7637,6 +7637,18 @@ TEST(Factory, RegionHashesAreSortedPerPlotAndCatchAMachineChange) {
     MbReset();
 }
 
+TEST(Factory, PlotRegionOfFloorsSectionKeys) {
+    EXPECT_EQ(Plot_RegionOf({ 0, 0, 0 }), (Int3{ 0, 0, 0 }));
+    EXPECT_EQ(Plot_RegionOf({ 3, 4, -1 }), (Int3{ 0, 1, -1 }));
+    EXPECT_EQ(Plot_RegionOf({ 4, 4, 4 }), (Int3{ 1, 1, 1 }));
+    EXPECT_EQ(Plot_RegionOf({ -5, -1, 0 }), (Int3{ -2, -1, 0 }));
+    EXPECT_EQ(Plot_RegionOf({ 15, 16, -4 }), (Int3{ 3, 4, -1 }));
+    EXPECT_EQ(Plot_RegionOfCell({ 0, 0, 0 }), (Int3{ 0, 0, 0 }));
+    EXPECT_EQ(Plot_RegionOfCell({ 63, 0, 0 }), (Int3{ 0, 0, 0 }));
+    EXPECT_EQ(Plot_RegionOfCell({ 64, 0, 0 }), (Int3{ 1, 0, 0 }));
+    EXPECT_EQ(Plot_RegionOfCell({ -1, 0, 0 }), (Int3{ -1, 0, 0 }));
+}
+
 TEST(Factory, ChestFoodAgesAndTurnsToRotAndSurvivesTheSave) {
     LoadRecipes();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();

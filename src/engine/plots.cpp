@@ -870,6 +870,12 @@ static Int3 SectionOf(Int3 c) {
     return { fd(c.x), fd(c.y), fd(c.z) };
 }
 
+Int3 Plot_RegionOf(Int3 s) {
+    auto fd = [](int a) { return a >= 0 ? a / kRegionSections : -((-a + kRegionSections - 1) / kRegionSections); };
+    return { fd(s.x), fd(s.y), fd(s.z) };
+}
+Int3 Plot_RegionOfCell(Int3 c) { return Plot_RegionOf(SectionOf(c)); }
+
 int Plot::place(const Part& p) {
     if (!canPlace(p)) return -1;
     std::vector<std::pair<Int3, CellShape>> fp;
