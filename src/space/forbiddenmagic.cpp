@@ -23,6 +23,14 @@ float Forbidden_BurdenMul(const ForbiddenState& s) {
     return 1.0f + kBurdenMulMax * (s.taint / kTaintMax);
 }
 
+ForbiddenCosts Forbidden_Costs(int rings) {
+    ForbiddenCosts c;
+    if (rings <= 0) return c;
+    c.strain = 10.0f * (float)rings; // GUESS (#3799): strain per forbidden ring
+    c.burden = 4.0f * (float)rings;  // GUESS (#3799): burden per forbidden ring
+    return c;
+}
+
 ForbiddenLevel Forbidden_Level(const ForbiddenState& s) {
     if (s.taint >= kCondemnedAt) return ForbiddenLevel::Condemned;
     if (s.taint >= kTaintedAt) return ForbiddenLevel::Tainted;
@@ -106,5 +114,25 @@ TEST(ForbiddenMagic, BurdenMultiplierIsMonotonic) {
     const float mul0 = Forbidden_BurdenMul(s);
     EXPECT_GT(mul30, mul10);
     EXPECT_GT(mul10, mul0);
+}
+
+TEST(ForbiddenMagic, EventDefaultsAndCostsScaleWithRings) {
+    ForbiddenCastEvent ev;
+    EXPECT_EQ(ev.casterId, 0u);
+    EXPECT_EQ(ev.day, 0);
+    EXPECT_EQ(ev.rings, 1);
+    EXPECT_TRUE(ev.witnessCreatures.empty());
+    const ForbiddenCosts c1 = Forbidden_Costs(1);
+    EXPECT_FLOAT_EQ(c1.strain, 10.0f);
+    EXPECT_FLOAT_EQ(c1.burden, 4.0f);
+    const ForbiddenCosts c3 = Forbidden_Costs(3);
+    EXPECT_FLOAT_EQ(c3.strain, 30.0f);
+    EXPECT_FLOAT_EQ(c3.burden, 12.0f);
+    const ForbiddenCosts c0 = Forbidden_Costs(0);
+    EXPECT_FLOAT_EQ(c0.strain, 0.0f);
+    EXPECT_FLOAT_EQ(c0.burden, 0.0f);
+    const ForbiddenCosts cneg = Forbidden_Costs(-2);
+    EXPECT_FLOAT_EQ(cneg.strain, 0.0f);
+    EXPECT_FLOAT_EQ(cneg.burden, 0.0f);
 }
 #endif
