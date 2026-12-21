@@ -6,6 +6,7 @@
 #include "settlerbody.h"
 #include "worldtypes.h"
 #include "plots.h"
+#include <algorithm>
 #include <map>
 #include <string>
 #include <utility>
@@ -19,7 +20,7 @@ void CivMilestones_Update(double nowSeconds) {
     if (gNetRole == NetRole::Client) return;
     if (nextAt - nowSeconds > 1.0) nextAt = -1.0;
     if (nowSeconds < nextAt) return;
-    nextAt = nowSeconds + 0.5;
+    nextAt = nowSeconds + 2.0; // (the room fill is a flood over each plot's bounding box: not every half second)
 
     // Collect wanted rows from tiers 1..kLastMilestoneTier.
     std::vector<std::pair<std::string, int>> roomRoleRows;   // (role, count)
@@ -44,6 +45,8 @@ void CivMilestones_Update(double nowSeconds) {
         if (!body->plots) continue;
         for (auto& plot : body->plots->plots) {
             if (!plot) continue;
+            // A room needs a door on its boundary: a plot with no gate or hatch has none, so skip its flood fill.
+            if (std::none_of(plot->parts.begin(), plot->parts.end(), [](const Part& q) { return q.type == PartType::Gate || IsHatchType(q.type); })) continue;
             const std::vector<SettlementRoom> rooms = Settlement_FindRooms(*plot);
             // Count rooms per role.
             std::map<SettlementRole, int> roleCounts;
