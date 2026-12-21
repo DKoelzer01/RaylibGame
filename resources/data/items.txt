@@ -538,3 +538,6 @@ blueprint_lv_motor | LV motor blueprint | 1 | 90,140,200 | The plans for a leane
 blueprint_lv_hull | LV hull blueprint | 1 | 90,140,200 | The plans for a leaner LV machine hull. Once your team has held it, the cheaper hull recipe stays known, even if the sheet is lost.
 blueprint_lv_pump | LV pump blueprint | 1 | 90,140,200 | The plans for a leaner LV pump. Once your team has held it, the cheaper pump recipe stays known, even if the sheet is lost.
 blueprint_lv_heating_coil | LV heating coil blueprint | 1 | 90,140,200 | The plans for a leaner LV heating coil. Once your team has held it, the cheaper heating coil recipe stays known, even if the sheet is lost.
+# --- (#5043) steel and tungsten steel anvils: their forge quality caps are GUESS values (Forge_AnvilCap) ---
+steel_anvil          | Steel anvil          | 20  | 150,155,165 | A steel anvil: the forge's quality cap is higher than the bronze anvil's (a GUESS value). Works like the anvil: hold RMB to hammer.
+tungsten_steel_anvil | Tungsten steel anvil | 20  | 120,125,140 | A tungsten steel anvil: the highest forge quality cap (a GUESS value). Works like the anvil: hold RMB to hammer.

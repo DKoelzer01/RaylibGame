@@ -1,6 +1,8 @@
 #include "barterui.h"
 #include "caravan.h"
 #include "inventory.h"
+#include "net.h"
+#include "netclient.h"
 #include "imgui.h"
 #include <string>
 #include <vector>
@@ -8,47 +10,72 @@
 namespace {
     int64_t copperLedger = 0;
     std::string lastReason;
+    uint32_t nextReq = 0; // (#3781) a joined player's request counter: the host refuses one it has seen
+    NetClient* JoinedClient() { return gNetRole == NetRole::Client && gNetClient && gNetClient->state == NetClient::State::Joined ? gNetClient : nullptr; }
 
-    bool Refuse(const char* why) { lastReason = why; return false; }
-
-    // Every refusal comes before any state moves: the caravan's stock, the counter, the ledger and the inventory.
-    bool Deal(const std::string& item, int qty, bool playerBuys) {
-        if (qty < 1) return Refuse("bad quantity");
-        const TradeGoodsEntry* entry = nullptr;
-        const std::vector<TradeGoodsEntry> goods = Caravan_Goods();
-        for (const TradeGoodsEntry& e : goods) if (e.item == item) { entry = &e; break; }
-        if (!entry) return Refuse("the caravan does not carry it");
-        if (playerBuys) {
-            if (copperLedger < entry->buyCopper * qty) return Refuse("not enough copper");
-            if (Caravan_StockOf(item) < qty) return Refuse("not enough stock");
-            // (#3781) Inventory::add drops what does not fit: refuse first so a full inventory pays nothing.
-            // Probe on a copy: no capacity API is public, and the probe must not move the real inventory.
-            Inventory probe = inventory;
-            if (probe.addAmount(item, qty) > 0.0) return Refuse("no room");
-        } else if (inventory.count(item) < qty) {
-            return Refuse("you do not have that many");
-        }
-        // nullptr playerItems: the inventory moves below, from the global one.
-        TradeGoodsResult r = Caravan_Deal(&copperLedger, nullptr, playerBuys ? "sell" : "buy", item, qty);
-        if (!r.ok) return Refuse(r.reason.c_str());
-        if (playerBuys) inventory.add(item, (int)r.qty);
-        else inventory.remove(item, (int)r.qty);
-        lastReason.clear();
-        return true;
-    }
+    bool Refuse(std::string* why, const char* text) { if (why) *why = text; return false; }
 }
 
-bool BarterUI_Buy(const std::string& item, int qty) { return Deal(item, qty, true); }
-bool BarterUI_Sell(const std::string& item, int qty) { return Deal(item, qty, false); }
+// Every refusal comes before any state moves: the caravan's stock, the counter, the ledger and the inventory.
+// Shared by the local player (BarterUI_Buy/Sell) and the host's joined players (their own inventory and ledger).
+bool BarterUI_Apply(Inventory& inv, int64_t& copper, const std::string& item, int qty, bool playerBuys, std::string* why) {
+    if (why) why->clear();
+    if (qty < 1) return Refuse(why, "bad quantity");
+    const TradeGoodsEntry* entry = nullptr;
+    const std::vector<TradeGoodsEntry> goods = Caravan_Goods();
+    for (const TradeGoodsEntry& e : goods) if (e.item == item) { entry = &e; break; }
+    if (!entry) return Refuse(why, "the caravan does not carry it");
+    if (playerBuys) {
+        if (copper < entry->buyCopper * qty) return Refuse(why, "not enough copper");
+        if (Caravan_StockOf(item) < qty) return Refuse(why, "not enough stock");
+        // (#3781) Inventory::add drops what does not fit: refuse first so a full inventory pays nothing.
+        // Probe on a copy: no capacity API is public, and the probe must not move the real inventory.
+        Inventory probe = inv;
+        if (probe.addAmount(item, qty) > 0.0) return Refuse(why, "no room");
+    } else if (inv.count(item) < qty) {
+        return Refuse(why, "you do not have that many");
+    }
+    // nullptr playerItems: the inventory moves below.
+    TradeGoodsResult r = Caravan_Deal(&copper, nullptr, playerBuys ? "sell" : "buy", item, qty);
+    if (!r.ok) { if (why) *why = r.reason; return false; }
+    if (playerBuys) inv.add(item, (int)r.qty);
+    else inv.remove(item, (int)r.qty);
+    return true;
+}
+
+bool BarterUI_Request(NetClient& c, const std::string& item, int qty, bool playerBuys) {
+    if (c.state != NetClient::State::Joined || item.empty() || qty < 1) return false;
+    lastReason.clear();
+    NetClient_Barter(c, ++nextReq, playerBuys ? 0 : 1, item, qty);
+    return true; // the answer (applied or why not) comes back through BarterUI_Poll
+}
+void BarterUI_Poll(NetClient& c) {
+    while (!c.barters.empty()) {
+        const MsgBarterResult& r = c.barters.front();
+        copperLedger = r.copper;
+        lastReason = r.applied ? std::string() : r.reason;
+        c.barters.pop_front();
+    }
+}
+bool BarterUI_Buy(const std::string& item, int qty) {
+    if (NetClient* c = JoinedClient()) return BarterUI_Request(*c, item, qty, true);
+    return BarterUI_Apply(inventory, copperLedger, item, qty, true, &lastReason);
+}
+bool BarterUI_Sell(const std::string& item, int qty) {
+    if (NetClient* c = JoinedClient()) return BarterUI_Request(*c, item, qty, false);
+    return BarterUI_Apply(inventory, copperLedger, item, qty, false, &lastReason);
+}
 int64_t BarterUI_Copper() { return copperLedger; }
 const std::string& BarterUI_LastReason() { return lastReason; }
 
 void BarterUI_ResetForTests() {
     copperLedger = 0;
     lastReason.clear();
+    nextReq = 0;
 }
 
 void BarterUI_Draw() {
+    if (NetClient* c = JoinedClient()) BarterUI_Poll(*c);   // (#3781) the host's answers, also while the panel is shut
     if (!Caravan_BarterOpen()) return;
     if (!Caravan_VisitActive()) { Caravan_CloseBarter(); return; }
     bool open = true;
@@ -102,6 +129,33 @@ TEST(BarterUI, SellThenBuyMovesStockAndInventory) {
     CleanSlate();
 }
 
+TEST(BarterUI, ApplyOnAnotherInventoryAndLedger) { // (#3781) the host's path for a joined player
+    CleanSlate();
+    Inventory theirs; int64_t copper = 0; std::string why;
+    theirs.add("egg", 4);
+    EXPECT_TRUE(BarterUI_Apply(theirs, copper, "egg", 4, false, &why));
+    EXPECT_EQ(copper, 24); EXPECT_EQ(theirs.count("egg"), 0); EXPECT_EQ(why, "");
+    EXPECT_TRUE(BarterUI_Apply(theirs, copper, "stone", 6, true, &why));
+    EXPECT_EQ(copper, 0); EXPECT_EQ(theirs.count("stone"), 6); EXPECT_EQ(Caravan_StockOf("stone"), 14);
+    EXPECT_FALSE(BarterUI_Apply(theirs, copper, "stone", 1, true, &why));
+    EXPECT_EQ(why, "not enough copper");
+    EXPECT_EQ(copper, 0); EXPECT_EQ(Caravan_TradesCompleted(), 2);
+    EXPECT_EQ(BarterUI_Copper(), 0);              // the local ledger and inventory were not touched
+    EXPECT_EQ(inventory.count("stone"), 0);
+    CleanSlate();
+}
+
+TEST(BarterUI, NearStandNeedsAVisitTheBodyAndTheRange) {
+    CleanSlate();
+    Caravan_SetStandForTests(5, DVec3{ 10.0, 20.0, 30.0 });
+    EXPECT_TRUE(Caravan_NearStand(5, DVec3{ 10.0, 20.0, 40.0 }));
+    EXPECT_FALSE(Caravan_NearStand(5, DVec3{ 10.0, 20.0, 30.0 + kCaravanNearMeters + 1.0 }));
+    EXPECT_FALSE(Caravan_NearStand(6, DVec3{ 10.0, 20.0, 30.0 }));
+    Caravan_SetVisitForTests(-10.0, -5.0, 7, 5000.0);   // over
+    EXPECT_FALSE(Caravan_NearStand(5, DVec3{ 10.0, 20.0, 30.0 }));
+    CleanSlate();
+}
+
 TEST(BarterUI, RefusalsLeaveEverything) {
     CleanSlate();
     inventory.add("egg", 2);
@@ -121,6 +175,24 @@ TEST(BarterUI, RefusalsLeaveEverything) {
     EXPECT_FALSE(BarterUI_Sell("stone", 0));       untouched("bad quantity");
     EXPECT_FALSE(BarterUI_Buy("stone", -1));       untouched("bad quantity");
     CleanSlate();
+}
+
+TEST(BarterUI, JoinedClientAnswersSetTheReasonAndCopper) { // (#3781)
+    CleanSlate();
+    NetClient c; c.state = NetClient::State::Joined;
+    c.barters.push_back(MsgBarterResult{ 1, true, "", 18 });
+    c.barters.push_back(MsgBarterResult{ 2, false, "not enough copper", 18 });
+    BarterUI_Poll(c);
+    EXPECT_TRUE(c.barters.empty());
+    EXPECT_EQ(BarterUI_Copper(), 18);
+    EXPECT_EQ(BarterUI_LastReason(), "not enough copper");
+    c.barters.push_back(MsgBarterResult{ 3, true, "", 14 });
+    BarterUI_Poll(c);
+    EXPECT_EQ(BarterUI_Copper(), 14);
+    EXPECT_EQ(BarterUI_LastReason(), "");              // a success clears the line
+    NetClient idle;                                    // not joined: no request goes out
+    EXPECT_FALSE(BarterUI_Request(idle, "stone", 1, true));
+    EXPECT_EQ(Caravan_TradesCompleted(), 0);
 }
 
 TEST(BarterUI, FullInventoryRefusesBuy) {

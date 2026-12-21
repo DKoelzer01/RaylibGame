@@ -8,6 +8,8 @@
 #include "tome.h"
 #include "spellhost.h"
 #include "trader.h"
+#include "caravan.h" // (#3781) the visiting caravan, for BarterRequest
+#include "barterui.h"
 #include "focusbooks.h"
 #include "foci.h"
 #include "fluid.h"
@@ -191,6 +193,8 @@ namespace {
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
+        uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
+        int64_t barterCopper = 0;   // (#3781) its copper ledger with the caravan (unsaved, like the local one: no persistent copper yet, #3079)
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
@@ -653,6 +657,15 @@ namespace {
         SendTreePlantPieces(treePlantChanges, false, conns);
         treePlantChanges.clear();
     }
+    // (#3781) The visiting caravan: its state to a joining client, then to every joined client when Caravan_StateRev() moves
+    // (a visit starts, a deal changes the stock; the end of a visit is each client's own clock on visitEnd).
+    uint32_t caravanSentRev = 0;
+    void SendCaravanChanges() {
+        if (Caravan_StateRev() == caravanSentRev) return;
+        caravanSentRev = Caravan_StateRev();
+        const MsgCaravanState m = Caravan_StateMsg();
+        for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
+    }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
     // kMachineRange of each player go out (as part lists) twice a second when they change. Results of a player's action
@@ -674,6 +687,19 @@ namespace {
         sent = parts; last = now;
         return true;
     }
+    // (#1613 slice 4) Why a joined player's forge request is refused (nullptr: it stands). The part must be an anvil, within reach and
+    // on ground the player may work (claimWhy: the claim's refusal, "" none); a job on the anvil needs the held hammer of the job's
+    // metal tier or better (creative: any). The hammer is the server's own copy of what the player holds, never the client's word.
+    const char* ForgeRefusal(bool isAnvil, float distance, const std::string& claimWhy, bool creative, const std::string& job, const std::string& held, const std::string& heldData, std::string* claimOut) {
+        if (!isAnvil) return "That anvil isn't there any more";
+        if (!claimWhy.empty()) { if (claimOut) *claimOut = claimWhy; return "claimed"; }
+        if (distance > kMachineReach) return "That anvil is out of reach";
+        if (creative || job.empty()) return nullptr;
+        const AnvilStrike r = Composed_AnvilStrike(held, heldData, Forge_JobTier(job));
+        if (r == AnvilStrike::NoHammer) return "Hammering needs a smith's hammer in hand";
+        if (r == AnvilStrike::TooWeak) return "This metal needs a better hammer";
+        return nullptr;
+    }
     bool ListOut(std::vector<int>& sent, const std::vector<int>& parts) { if (parts == sent) return false; sent = parts; return true; } // (#3914) whether one of the plot's lists (stalled or unpowered) changed since the last message
     bool RatesOut(std::vector<uint8_t>& sent, const std::vector<uint8_t>& rates) { if (rates == sent) return false; sent = rates; return true; } // (#4211) whether the rates list changed since the last message
     // (#854) the chests near each player: their views go to it (what crafting may draw on), once a second when they change
@@ -681,6 +707,9 @@ namespace {
     long long lastChestViews = 0;
     std::map<std::pair<uint32_t, Factory::MachineKey>, uint64_t> chestViewSent; // (session, chest) -> hash of what it was sent
     bool ClaimBlocks(uint32_t session, const Planetoid* b, Vector3 local, bool count = true); // (#343, below)
+    struct ForgeSent { std::vector<uint8_t> bytes; };   // (#1613) the forge state last sent to a session (the first send always goes)
+    std::map<uint32_t, ForgeSent> forgeSent;
+    void SendForgeState(uint32_t conn, uint32_t session, Planetoid& b, uint32_t plotId, int part); // (below)
     std::string ClaimRefusal(const Planetoid* b, Vector3 local);
     std::vector<std::pair<Planetoid*, std::pair<Plot*, int>>> ChestsNear(uint32_t session, const Remote& r) { // (#343: not another team's claimed chests)
         std::vector<std::pair<Planetoid*, std::pair<Plot*, int>>> out;
@@ -765,6 +794,7 @@ namespace {
                 if (!v.view.valid) continue;
                 v.view.runLine = Alchemy_PanelLine(bid, plot, part); // (#1401) the host's run line for a vessel ("" for other machines)
                 SendMsg(conn, v);
+                if (b->plots) if (Plot* wp = b->plots->byId(plot)) if (part >= 0 && part < (int)wp->parts.size() && wp->parts[part].type == PartType::Anvil) SendForgeState(conn, p.session, *b, plot, part); // (#1613 slice 4) the anvil's forge session
             }
         }
         if (SimTick() - lastMachineStates >= 30) { // 2 Hz
@@ -954,7 +984,12 @@ namespace {
         const Vector3 at = plot->toBody({ (c.x + 1.0f) * kCellSize, (c.y + 1.0f) * kCellSize, (c.z + 1.0f) * kCellSize });
         if (ClaimBlocks(session, b, at)) { const std::string why = ClaimRefusal(b, at); refuse(why.c_str()); return; } // (#343) no opening another team's chests and machines
         if (rit->second.player.nearest != b || Vector3Distance(at, b->toLocalD(rit->second.player.position).toFloat()) > kMachineReach) { if (a.action != 6) refuse("That machine is out of reach"); return; }
-        if (a.action == 6) { machineWatch[session] = { key, true }; return; }
+        if (a.action == 6) { // (#1613) a watch moved to another machine: its forge state goes out again at once
+            const MachineWatch& old = machineWatch[session];
+            if (!old.on || old.key != key) forgeSent.erase(session);
+            machineWatch[session] = { key, true };
+            return;
+        }
         Inventory& inv = rit->second.inventory;
         const PartType type = plot->parts[a.part].type;
         const auto before = AllAmounts(inv);
@@ -1048,6 +1083,64 @@ namespace {
             default: return;
         }
         SendChangedItems(conn, inv, before);
+    }
+
+    // (#1613 slice 4) A joined smith's forge request: checked as a machine action is (reach, claims) plus the held hammer, then
+    // played through the same Factory calls the local player's HUD makes, at the requester's own Smithing cap.
+    int forgeActions = 0, forgeRefused = 0, forgeStates = 0;
+    void OnForgeAction(uint32_t conn, uint32_t session, const MsgForgeAction& a) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end() || rit->second.survival.dead) return;
+        Planetoid* b = Planetoid::findNet(a.body);
+        Plot* plot = b && b->plots ? b->plots->byId(a.plot) : nullptr;
+        const bool isAnvil = plot && a.part >= 0 && a.part < (int)plot->parts.size() && plot->parts[a.part].type == PartType::Anvil;
+        std::string claimWhy, job, held, heldData; float dist = 0.0f; bool nearBody = false;
+        if (isAnvil) {
+            const Int3 c = plot->parts[a.part].origin;
+            const Vector3 at = plot->toBody({ (c.x + 1.0f) * kCellSize, (c.y + 1.0f) * kCellSize, (c.z + 1.0f) * kCellSize });
+            if (ClaimBlocks(session, b, at)) claimWhy = ClaimRefusal(b, at);
+            nearBody = rit->second.player.nearest == b;
+            dist = nearBody ? Vector3Distance(at, b->toLocalD(rit->second.player.position).toFloat()) : 1e9f;
+            const MachineView v = Factory::View(b->id, plot->id, a.part);
+            job = v.output.substr(0, v.output.find(' ')); // the job the anvil works on, as the player's own gate reads it (buildtool.cpp)
+            if (job.empty()) job = v.pick;
+            if (job.empty()) for (const auto& sl : v.inSlots) if (!sl.first.empty()) { job = sl.first; break; }
+            held = HeldItem(session);
+            heldData = RemoteHeldData(session, held); // the held copy's record, as the shots and spells read it
+        }
+        std::string claimOut;
+        const char* why = ForgeRefusal(isAnvil, dist, claimWhy, rit->second.creative, job, held, heldData, &claimOut);
+        if (why) { ++forgeRefused; SendMsg(conn, MsgChat{ 0, claimOut.empty() ? std::string(why) : claimOut }); return; }
+        const int cap = Skills_SmithingCap(Skills_Level(rit->second.skills, "smithing")); // the player's own, as the server counts it
+        ++forgeActions;
+        switch (a.op) {
+            case 1: { // one stroke: the queue, the session's stroke count and a finished session refuse it (silently: a held key)
+                ForgeMove mv{}; mv.type = (ForgeStroke)a.stroke; mv.x = a.x; mv.y = a.y; mv.dx = a.dx; mv.dy = a.dy;
+                if (Factory::ForgeStroke(b->id, plot->id, a.part, mv, cap)) RemoteXp(session, "forge_stroke"); else ++forgeRefused;
+                break;
+            }
+            case 2: if (!Factory::ForgeFinish(b->id, plot->id, a.part, cap)) ++forgeRefused; break;
+            case 3: case 4: if (!Factory::SetQuickForge(b->id, plot->id, a.part, a.op == 3)) { ++forgeRefused; SendMsg(conn, MsgChat{ 0, "The forge is under way: finish this piece first" }); } break;
+            case 5: Factory::Strike(b->id, plot->id, a.part, cap); break; // a Quick forge's strike (or the solver's)
+            default: break;
+        }
+    }
+    // The forge session of the anvil a player watches, sent when it changes (and at once when the watch moves to an anvil).
+    void SendForgeState(uint32_t conn, uint32_t session, Planetoid& b, uint32_t plotId, int part) {
+        MsgForgeState m; m.body = b.netId; m.plot = plotId; m.part = part;
+        Factory::ForgeSessionView v;
+        if (Factory::ForgeSession(b.id, plotId, part, v, true) && v.pattern) {
+            m.active = true; m.quick = v.quick; m.finished = v.finished; m.pattern = v.pattern->id;
+            m.h.assign(v.state.h.begin(), v.state.h.end());
+            m.heat = (uint16_t)std::clamp(v.state.heat, 0, 1000); m.tick = v.state.tick; m.strokes = (uint32_t)std::max(0, v.state.strokes);
+            m.waste = (uint32_t)std::max(0, v.state.waste); m.reheats = (uint32_t)std::max(0, v.state.reheats); m.inputUnits = (uint32_t)std::max(0, v.state.inputUnits);
+            m.anvilCap = (uint8_t)std::clamp(v.anvilCap, 75, 130); m.metalTier = (uint8_t)std::clamp(v.metalTier, 0, 8);
+        }
+        NetWriter w; NetWrite(w, m);
+        ForgeSent& sent = forgeSent[session];
+        if (sent.bytes == w.bytes) return; // nothing new (the first send, empty before, always goes: a session or the word that there is none)
+        sent.bytes = w.bytes; ++forgeStates;
+        SendMsg(conn, m);
     }
 
     // ---- Plants and farming (#335) ----
@@ -1719,6 +1812,7 @@ namespace {
         ForgetSync(conn);      // (#776) its join sync, if it was still running
         deltas.erase(conn);    // (#769) its snapshot bases
         animalsSent.erase(conn); // (#334) the animals it was sent
+        forgeSent.erase(session); machineWatch.erase(session); // (#1613) a rejoin watches afresh and is sent the anvil's session again
         peers.erase(it);
         Net_Close(conn);
         // (#346) their record written, and the player gone from the world until they come back (unless the session is
@@ -2197,6 +2291,7 @@ namespace {
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
+        SendMsg(conn, Caravan_StateMsg()); // (#3781) and the visiting caravan, if any
     }
 
     // ---- Terrain edits (#329) ----
@@ -3056,6 +3151,12 @@ namespace {
                 OnMachineAction(m.conn, it->second.session, a);
                 return;
             }
+            case NetMsg::ForgeAction: { // (#1613 slice 4) a stroke, the finish or the Quick forge at an anvil
+                MsgForgeAction a;
+                if (!it->second.joined || !NetRead(r, a)) return;
+                OnForgeAction(m.conn, it->second.session, a);
+                return;
+            }
             case NetMsg::BeltResync: { // (#1735) the client's replica of a plot's belts drifted: a snapshot next cycle
                 MsgBeltResync q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -3147,6 +3248,24 @@ namespace {
                 if (!res.ok) { ++gearBenchRefused; SendMsg(m.conn, MsgChat{ 0, "Gear bench: " + res.error }); return; }
                 ++gearBenchActs;
                 SendChangedItems(m.conn, inv, before); // (the copy's change or removal reaches the client through the instance journal)
+                return;
+            }
+            case NetMsg::BarterRequest: { // (#3781) a caravan barter click: same checks as the local panel, on this session's inventory and ledger
+                MsgBarterRequest q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Remote& rm = rit->second;
+                auto answer = [&](bool ok, const std::string& why) { SendMsg(m.conn, MsgBarterResult{ q.reqId, ok, why, rm.barterCopper }); };
+                if (q.reqId <= rm.lastBarterReq) { answer(false, "replay"); return; }
+                rm.lastBarterReq = q.reqId;
+                Player::NetState feet; const Planetoid* body = rm.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
+                if (!body || !Caravan_NearStand(body->id, feet.local)) { answer(false, "no caravan here"); return; }
+                auto before = AllAmounts(rm.inventory);
+                std::string why;
+                if (!BarterUI_Apply(rm.inventory, rm.barterCopper, q.item, (int)q.qty, q.side == 0, &why)) { answer(false, why); return; }
+                SendChangedItems(m.conn, rm.inventory, before);
+                answer(true, "");
                 return;
             }
             case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate, apply, answer
@@ -3705,6 +3824,7 @@ void Host_Update(Scene& world) {
     SendMagic();          // (#2400) and their magic state, when it changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
+    SendCaravanChanges(); // (#3781) and the caravan's visit or stock, if it changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -3753,6 +3873,7 @@ void Host_Stop() {
     ConjuredField_SetSink(nullptr);
     gTreePlants.changed = nullptr; // (#4325)
     treePlantChanges.clear();
+    caravanSentRev = 0;
     gNetRole = NetRole::Offline;
 }
 
@@ -3913,6 +4034,8 @@ bool Host_TestTeamUp(uint32_t a, uint32_t b) {
     return team != 0 && Teams_Of(sb->uuid) == team;
 }
 int Host_TeamXpGiven() { return teamXpGiven; }
+int Host_ForgeRefused() { return forgeRefused; } // (#1613 tests) forge requests the host refused or dropped
+double Host_TestXpOf(uint32_t session, const std::string& skill) { auto it = remotes.find(session); if (it == remotes.end()) return -1.0; auto x = it->second.skills.xp.find(skill); return x == it->second.skills.xp.end() ? 0.0 : x->second; } // (#1613 tests)
 int Host_SkillSpends() { return skillSpends; }
 int Host_SkillSpendsRefused() { return skillSpendsRefused; }
 // (#3377 tests)
@@ -4001,6 +4124,25 @@ TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
     EXPECT_FALSE(Build_SameCommit("e5f5f1", "e5f5f132")) << "6 digits: too short to tell commits apart";
     EXPECT_FALSE(Build_SameCommit("unknown", "e5f5f13"));
     EXPECT_TRUE(Build_SameCommit("unknown", "unknown")) << "(unchanged: equal strings match)";
+}
+
+// (#1613 slice 4) The host's checks on a joined smith's forge request: an anvil, in reach, on ground he may work, the hammer of the job's tier.
+TEST(HostServer, ForgeRequestsAreRefusedOutOfReachOnClaimsAndWithoutTheHammer) {
+    ASSERT_TRUE(Composed_Load());
+    const std::string bronzeHammer = Composed_MakeData("bronze"), stoneHammer = Composed_MakeData("stone");
+    std::string claim;
+    EXPECT_EQ(ForgeRefusal(true, 2.0f, "", false, "iron_hammer_head", "tool_hammer", bronzeHammer, &claim), nullptr) << "in reach, his own ground, a bronze hammer on an iron head (tier 1)";
+    EXPECT_STREQ(ForgeRefusal(false, 2.0f, "", false, "iron_hammer_head", "tool_hammer", bronzeHammer, &claim), "That anvil isn't there any more") << "no anvil there";
+    EXPECT_STREQ(ForgeRefusal(true, kMachineReach + 0.5f, "", false, "iron_hammer_head", "tool_hammer", bronzeHammer, &claim), "That anvil is out of reach");
+    EXPECT_EQ(ForgeRefusal(true, kMachineReach, "", false, "iron_hammer_head", "tool_hammer", bronzeHammer, &claim), nullptr) << "reach is inclusive, as a machine's";
+    claim.clear();
+    EXPECT_NE(ForgeRefusal(true, 2.0f, "That ground is claimed by Ann's team", false, "iron_hammer_head", "tool_hammer", bronzeHammer, &claim), nullptr);
+    EXPECT_EQ(claim, "That ground is claimed by Ann's team") << "another team's claim: the claim's own words go back";
+    EXPECT_STREQ(ForgeRefusal(true, 2.0f, "", false, "iron_hammer_head", "", "", &claim), "Hammering needs a smith's hammer in hand") << "bare hands";
+    EXPECT_STREQ(ForgeRefusal(true, 2.0f, "", false, "iron_hammer_head", "tool_pickaxe", bronzeHammer, &claim), "Hammering needs a smith's hammer in hand") << "a pickaxe is no hammer";
+    EXPECT_STREQ(ForgeRefusal(true, 2.0f, "", false, "steel_ingot", "tool_hammer", stoneHammer, &claim), "This metal needs a better hammer") << "a stone hammer on steel";
+    EXPECT_EQ(ForgeRefusal(true, 2.0f, "", true, "steel_ingot", "", "", &claim), nullptr) << "creative: any hammer, or none";
+    EXPECT_EQ(ForgeRefusal(true, 2.0f, "", false, "", "", "", &claim), nullptr) << "no job on the anvil: nothing to gate (the stroke itself finds no session)";
 }
 
 // (#3913) A plot's MachineStates go out when its working parts or its anvil workpieces changed since the last message.

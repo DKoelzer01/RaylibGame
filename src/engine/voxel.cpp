@@ -6172,7 +6172,7 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
                bits(expf(-x * 3.0f)), bits(powf(x * 7.0f, 0.45f)), bits(logf(x * 1000.0f)), bits(asinf(x - 0.5f)));
     }
     printf("terrain probe hash %016llx\n", (unsigned long long)h);
-    constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (#4835)
+    constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (sandbox) (#4835)
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
 }
 
@@ -7125,7 +7125,7 @@ TEST(Voxel, CoarseFirstGeneratedWaterStaysWithinOneBlockOfTheExact) {
     }
 }
 
-TEST(Voxel, StoneClassesAreDeterministicAndCellOwned) {
+TEST(Voxel, StoneClassesAreDeterministic) {
     PlanetField::tIgnoreBake = true;
     PlanetField f1(42u, 32000.0f, false);
     PlanetField f2(42u, 32000.0f, false);
@@ -7145,6 +7145,37 @@ TEST(Voxel, StoneClassesAreDeterministicAndCellOwned) {
         EXPECT_EQ(bits(f1.stoneField(p, surf - 10.0f, surf, 1.0f)), bits(-1e9f));
         EXPECT_EQ(bits(f2.stoneField(p, surf + 10.0f, surf, 1.0f)), bits(-1e9f));
         EXPECT_EQ(bits(f2.stoneField(p, surf - 10.0f, surf, 1.0f)), bits(-1e9f));
+    }
+    // (#4835 review) A constructed hit: replay the stone hash to find a cell that owns a stone, the same
+    // scan StoneTermFadesWithFootprintAndStaysNearSurface uses, and check a sample inside that stone is
+    // solid. Cell ownership (a stone is generated only from the cell holding its surface projection)
+    // prunes generation; it is not observable through PlanetField::stoneField: any sample within a
+    // stone's horizontal reach has the owner cell inside its scan box, so an ownership assert needs a
+    // production-code change. Hence the test name.
+    {
+        PlanetField g(7u, 300.0f, false);
+        bool solid = false;
+        for (int cz = -40; cz <= 40 && !solid; ++cz)
+            for (int cy = -40; cy <= 40 && !solid; ++cy)
+                for (int cx = -40; cx <= 40 && !solid; ++cx)
+                    for (int cls = 0; cls < 4 && !solid; ++cls) {
+                        uint32_t hh = PondHash(cx, cy, cz, (uint32_t)(g.radius * 3.0f) ^ kStoneSeed[cls]);
+                        if (PondUnit(hh) >= kStoneOcc[cls]) continue;
+                        const Vector3 c = { (cx + PondUnit(hh)) * kStoneCell[cls], (cy + PondUnit(hh)) * kStoneCell[cls], (cz + PondUnit(hh)) * kStoneCell[cls] };
+                        const float len = Vector3Length(c); if (len < 1.0f) continue;
+                        const Vector3 bdir = Vector3Scale(c, 1.0f / len);
+                        const Vector3 q = Vector3Scale(bdir, g.radius);
+                        if ((int)floorf(q.x / kStoneCell[cls]) != cx || (int)floorf(q.y / kStoneCell[cls]) != cy || (int)floorf(q.z / kStoneCell[cls]) != cz) continue;
+                        const float u = PondUnit(hh);
+                        const float r = kStoneRMin[cls] + (kStoneRMax[cls] - kStoneRMin[cls]) * u * u;
+                        const float lift = r * (0.1f + 0.3f * PondUnit(hh));
+                        const float surface = g.radius + 10.0f;
+                        const float d = surface + lift;
+                        const Vector3 p = Vector3Scale(bdir, surface + lift);
+                        EXPECT_GT(g.stoneField(p, d, surface, 1.0f), -1e9f) << "cls " << cls << " cell " << cx << "," << cy << "," << cz;
+                        solid = true;
+                    }
+        EXPECT_TRUE(solid);
     }
     PlanetField::tIgnoreBake = false;
 }
@@ -7194,7 +7225,7 @@ TEST(Voxel, StoneTermFadesWithFootprintAndStaysNearSurface) {
                         const float lift = r * (0.1f + 0.3f * PondUnit(hh));
                         const float surface = g.radius + 10.0f;
                         const float d = surface + lift;
-                        const Vector3 p = Vector3Scale(bdir, d);
+                        const Vector3 p = Vector3Scale(bdir, surface + lift);
                         const float m = g.stoneField(p, d, surface, 1.0f);
                         EXPECT_GT(m, 0.0f) << "stone cls " << cls << " at " << cx << "," << cy << "," << cz;
                         found = true;

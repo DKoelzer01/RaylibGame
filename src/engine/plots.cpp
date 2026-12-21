@@ -463,6 +463,7 @@ const char* PartItem(const Part& p) {
         return e ? e->item.c_str() : "stone_brick";
     }
     if (IsMultiblockPart(p.type)) { const char* id = Multiblock_PartItem(p.type, p.material); if (*id) return id; } // (#1429)
+    if (p.type == PartType::Anvil && p.material > 0) return p.material == 1 ? "steel_anvil" : "tungsten_steel_anvil"; // (#5043) the anvil's steps are items of their own (no tier family)
     if (p.material > 0 && IsMachine(p.type)) { // (#1427 L7a) a tiered machine's variant: its step in the material
         static std::mutex m;
         static std::map<std::pair<int, int>, std::string> names; // (nodes never move: the pointers stay good)
