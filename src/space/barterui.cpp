@@ -1,6 +1,8 @@
 #include "barterui.h"
 #include "caravan.h"
 #include "inventory.h"
+#include "net.h"
+#include "netclient.h"
 #include "imgui.h"
 #include <string>
 #include <vector>
@@ -8,6 +10,8 @@
 namespace {
     int64_t copperLedger = 0;
     std::string lastReason;
+    uint32_t nextReq = 0; // (#3781) a joined player's request counter: the host refuses one it has seen
+    NetClient* JoinedClient() { return gNetRole == NetRole::Client && gNetClient && gNetClient->state == NetClient::State::Joined ? gNetClient : nullptr; }
 
     bool Refuse(std::string* why, const char* text) { if (why) *why = text; return false; }
 }
@@ -39,17 +43,39 @@ bool BarterUI_Apply(Inventory& inv, int64_t& copper, const std::string& item, in
     return true;
 }
 
-bool BarterUI_Buy(const std::string& item, int qty) { return BarterUI_Apply(inventory, copperLedger, item, qty, true, &lastReason); }
-bool BarterUI_Sell(const std::string& item, int qty) { return BarterUI_Apply(inventory, copperLedger, item, qty, false, &lastReason); }
+bool BarterUI_Request(NetClient& c, const std::string& item, int qty, bool playerBuys) {
+    if (c.state != NetClient::State::Joined || item.empty() || qty < 1) return false;
+    lastReason.clear();
+    NetClient_Barter(c, ++nextReq, playerBuys ? 0 : 1, item, qty);
+    return true; // the answer (applied or why not) comes back through BarterUI_Poll
+}
+void BarterUI_Poll(NetClient& c) {
+    while (!c.barters.empty()) {
+        const MsgBarterResult& r = c.barters.front();
+        copperLedger = r.copper;
+        lastReason = r.applied ? std::string() : r.reason;
+        c.barters.pop_front();
+    }
+}
+bool BarterUI_Buy(const std::string& item, int qty) {
+    if (NetClient* c = JoinedClient()) return BarterUI_Request(*c, item, qty, true);
+    return BarterUI_Apply(inventory, copperLedger, item, qty, true, &lastReason);
+}
+bool BarterUI_Sell(const std::string& item, int qty) {
+    if (NetClient* c = JoinedClient()) return BarterUI_Request(*c, item, qty, false);
+    return BarterUI_Apply(inventory, copperLedger, item, qty, false, &lastReason);
+}
 int64_t BarterUI_Copper() { return copperLedger; }
 const std::string& BarterUI_LastReason() { return lastReason; }
 
 void BarterUI_ResetForTests() {
     copperLedger = 0;
     lastReason.clear();
+    nextReq = 0;
 }
 
 void BarterUI_Draw() {
+    if (NetClient* c = JoinedClient()) BarterUI_Poll(*c);   // (#3781) the host's answers, also while the panel is shut
     if (!Caravan_BarterOpen()) return;
     if (!Caravan_VisitActive()) { Caravan_CloseBarter(); return; }
     bool open = true;
@@ -149,6 +175,24 @@ TEST(BarterUI, RefusalsLeaveEverything) {
     EXPECT_FALSE(BarterUI_Sell("stone", 0));       untouched("bad quantity");
     EXPECT_FALSE(BarterUI_Buy("stone", -1));       untouched("bad quantity");
     CleanSlate();
+}
+
+TEST(BarterUI, JoinedClientAnswersSetTheReasonAndCopper) { // (#3781)
+    CleanSlate();
+    NetClient c; c.state = NetClient::State::Joined;
+    c.barters.push_back(MsgBarterResult{ 1, true, "", 18 });
+    c.barters.push_back(MsgBarterResult{ 2, false, "not enough copper", 18 });
+    BarterUI_Poll(c);
+    EXPECT_TRUE(c.barters.empty());
+    EXPECT_EQ(BarterUI_Copper(), 18);
+    EXPECT_EQ(BarterUI_LastReason(), "not enough copper");
+    c.barters.push_back(MsgBarterResult{ 3, true, "", 14 });
+    BarterUI_Poll(c);
+    EXPECT_EQ(BarterUI_Copper(), 14);
+    EXPECT_EQ(BarterUI_LastReason(), "");              // a success clears the line
+    NetClient idle;                                    // not joined: no request goes out
+    EXPECT_FALSE(BarterUI_Request(idle, "stone", 1, true));
+    EXPECT_EQ(Caravan_TradesCompleted(), 0);
 }
 
 TEST(BarterUI, FullInventoryRefusesBuy) {

@@ -122,6 +122,7 @@ struct NetClient {
     std::deque<MsgTradeResult> trades; // (#4032) the host's answers to our trade commands, oldest first (at most 8 kept)
     std::deque<MsgBarterResult> barters; // (#3781) the host's answers to our barter clicks, oldest first (at most 8 kept)
     MsgBarterResult lastBarter;
+    int caravanMsgs = 0; // (#3781) CaravanState messages heard
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
     int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
     MsgFocusSlot lastFocusSlot; // (#2597 tests) the last FocusSlot heard

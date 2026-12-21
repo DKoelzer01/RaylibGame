@@ -18,6 +18,7 @@
 constexpr double kCaravanVisitMinGapSeconds = 3600.0, kCaravanVisitMaxGapSeconds = 7200.0, kCaravanVisitSeconds = 300.0, kCaravanNearMeters = 12.0;
 
 class Scene;
+struct MsgCaravanState;
 
 void Caravan_Update(Scene& world, float dt);   // the authority's visit timer
 void Caravan_Reset();
@@ -39,6 +40,12 @@ int64_t Caravan_StockOf(const std::string& item); // 0 if not carried
 std::vector<TradeGoodsEntry> Caravan_Goods();
 TradeGoodsResult Caravan_Deal(int64_t* playerCopper, std::map<std::string, int64_t>* playerItems,
                               const std::string& side, const std::string& item, int64_t qty);
+// (#3781) The caravan over the net: the host sends Caravan_StateMsg() to joined clients when Caravan_StateRev() changes (a visit
+// starts, a deal moves the stock) and at join; a client feeds what it hears to Caravan_ApplyMirror, after which
+// Caravan_VisitActive/NearStand/Goods/StockOf answer from the mirror (a client never rolls visits of its own).
+uint32_t Caravan_StateRev();                   // rises with every change the clients must hear (starts at 1)
+MsgCaravanState Caravan_StateMsg();            // the visit, stand and stock as they are now
+bool Caravan_ApplyMirror(const MsgCaravanState& m); // false (nothing changed) for a stale seq; true when applied
 void Caravan_ForceVisit();                     // tests/debug: a visit starts on the next Update
 void Caravan_SetVisitForTests(double start, double end, uint32_t id, double next);
 void Caravan_SetStandForTests(uint64_t bodyId, DVec3 local);
