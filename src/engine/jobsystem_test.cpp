@@ -18,14 +18,15 @@ struct ReopenAtEnd { ~ReopenAtEnd() { WorldJobs_ReopenForTests(); } };
 struct Gate {
     unsigned n = 0;
     std::atomic<unsigned> started{ 0 }, finished{ 0 }, queuedRan{ 0 };
-    std::atomic<bool> allQueued{ false };
+    std::atomic<bool> allQueued{ false }, released{ false }; // released: latched, because a released job's own submits refill queued()
     bool timedOut = false;
     template <class F> void run(F inJob) {
         n = WorldJobs().threadCount();
         for (unsigned i = 0; i < n; ++i) WorldJobs().submit(0.0f, [this, inJob] {
             ++started;
             const auto t0 = std::chrono::steady_clock::now();
-            while (!(allQueued.load() && WorldJobs().queued() == 0)) { // WorldJobs() is the pool under shutdown
+            while (!released.load()) { // WorldJobs() is the pool under shutdown
+                if (allQueued.load() && WorldJobs().queued() == 0) { released = true; break; }
                 if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(30)) { timedOut = true; break; }
                 std::this_thread::yield();
             }
