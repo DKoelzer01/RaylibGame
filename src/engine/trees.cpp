@@ -1369,11 +1369,13 @@ TreeSystem::~TreeSystem() {
             if (vao[s][slot]) rlUnloadVertexArray(vao[s][slot]);
             if (vbo[s][slot]) rlUnloadVertexBuffer(vbo[s][slot]);
         }
-    for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) {
-        if (culledVao[slot]) rlUnloadVertexArray(culledVao[slot]);
-        if (culledVbo[slot]) rlUnloadVertexBuffer(culledVbo[slot]);
+    for (int s = 0; s < kTreeSets; ++s) {
+        for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) {
+            if (culledVao[s][slot]) rlUnloadVertexArray(culledVao[s][slot]);
+            if (culledVbo[s][slot]) rlUnloadVertexBuffer(culledVbo[s][slot]);
+        }
+        for (unsigned int& b : cmdBuf[s]) if (b) glDeleteBuffers(1, &b);
     }
-    for (unsigned int& b : cmdBuf) if (b) glDeleteBuffers(1, &b);
 }
 
 // (#3256) An edit that removes the ground under a plant's root makes it fall. True when the generated
@@ -1679,8 +1681,8 @@ void TreeSystem::finishBatch() {
                 if (s == 0) drawnInstances += n;
                 const VariantMesh& m = Variant(mesh, lod);
                 if (fill(vbo[s][slot], capacity[s][slot], buf[s][lod].data(), n)) vao[s][slot] = makeVao(vbo[s][slot], m);
-                // #292: room for the visible instances of this slot (the view cull writes them), and a VAO on it.
-                if (s == 0 && fill(culledVbo[slot], culledCapacity[slot], nullptr, n)) culledVao[slot] = makeVao(culledVbo[slot], m);
+                // #292: room for the visible instances of this slot (the set's cull writes them, #5144), and a VAO on it.
+                if (fill(culledVbo[s][slot], culledCapacity[s][slot], nullptr, n)) culledVao[s][slot] = makeVao(culledVbo[s][slot], m);
             }
     }
 }
@@ -1710,15 +1712,19 @@ namespace {
 }
 
 int TreeSystem::visibleInstances() const {
-    if (!cmdBuf[cmdCur]) return -1;
+    if (!cmdBuf[0][cmdCur[0]]) return -1;
     GLuint cmds[2 * kTreeMeshes][4];
-    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf[cmdCur]); // the slot the last cull wrote
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf[0][cmdCur[0]]); // the slot the view's last cull wrote
     glGetBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, sizeof(cmds), cmds);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     int n = 0;
     for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) if (count[0][slot]) n += (int)cmds[slot][1];
     return n;
 }
+
+// (#5144) The shadow caster sets cull on the GPU too, against their cascade's light frustum: casters outside its box or
+// past its clip planes were clipped after their vertex work. RAYLIBGAME_TREE_SHADOW_CULL=0: unculled (A/B).
+static bool TreeShadowCullOn() { static const bool on = EnvFlagOr("RAYLIBGAME_TREE_SHADOW_CULL", true); return on; }
 
 void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyLod, int set) {
     set = std::clamp(set, 0, kTreeSets - 1);
@@ -1729,7 +1735,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
     const float occluder[4] = { c.x, c.y, c.z, std::max(0.0f, body.radius - 60.0f) * body.scale };
     rlSetUniform(ctx.treeOccluderLoc, occluder, RL_SHADER_UNIFORM_VEC4, 1);
     // #292: the main view culls on the GPU first (all slots), then draws each slot's visible instances indirectly.
-    const bool gpuCull = set == 0 && ctx.frustum && TreeCullReady();
+    const bool gpuCull = ctx.frustum && TreeCullReady() && (set == 0 || TreeShadowCullOn());
     if (gpuCull) {
         constexpr int kCmds = 2 * kTreeMeshes;
         GLuint cmds[kCmds][4];
@@ -1740,8 +1746,8 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
         GpuMemTag gm728_("trees"); // VRAM accounting (#302)
         // Two indirect buffers, one per cull: the previous cull's draws may still be queued reading the other, so writing
         // the zeroed commands (and the compute's counts) here never waits on them (Mesa stalled on the single buffer).
-        cmdCur ^= 1;
-        unsigned int& cmd = cmdBuf[cmdCur];
+        cmdCur[set] ^= 1;
+        unsigned int& cmd = cmdBuf[set][cmdCur[set]];
         if (!cmd) glGenBuffers(1, &cmd);
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmd);
         {
@@ -1758,7 +1764,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
         // RAYLIBGAME_TREE_HIZ=0: off (A/Bs).
         static const bool hizAllowed = !(getenv("RAYLIBGAME_TREE_HIZ") && !EnvFlag("RAYLIBGAME_TREE_HIZ"));
         unsigned hizTex = 0; int hizW = 0, hizH = 0, hizLevels = 0; Matrix hizVP{};
-        const bool hiz = hizAllowed && hizFrame >= 0 && SceneTarget_HiZFrame() == hizFrame && SceneTarget_HiZ(hizTex, hizW, hizH, hizLevels, hizVP);
+        const bool hiz = set == 0 && hizAllowed && hizFrame >= 0 && SceneTarget_HiZFrame() == hizFrame && SceneTarget_HiZ(hizTex, hizW, hizH, hizLevels, hizVP);
         glUniform1i(gTcHizOn, hiz ? 1 : 0);
         constexpr int kHizUnit = 31; // its own unit: 7 (the terrain cull's) holds the near shadow cascade the tree draw samples
         if (hiz) {
@@ -1780,20 +1786,20 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             static const float hizNear = getenv("RAYLIBGAME_HIZ_NEAR") ? (float)atof(getenv("RAYLIBGAME_HIZ_NEAR")) : 64.0f;
             glUniform1f(gTcHizNear, Taa::HiZGuard(hizNear, Vector3Distance(ctx.cameraPos, hizCam))); // (#4842)
         }
-        if (hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizCam = ctx.cameraPos; hizFrame = SceneTarget_Frame(); }
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBuf[cmdCur]);
+        if (set == 0 && hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizCam = ctx.cameraPos; hizFrame = SceneTarget_Frame(); }
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBuf[set][cmdCur[set]]);
         for (int slot = 0; slot < kCmds; ++slot) {
             const int mesh = slot % kTreeMeshes, lod = slot / kTreeMeshes;
-            if (!count[0][slot] || !culledVbo[slot] || (onlyLod >= 0 && lod != onlyLod)) continue;
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, vbo[0][slot]);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, culledVbo[slot]);
-            glUniform1ui(gTcN, (GLuint)count[0][slot]);
+            if (!count[set][slot] || !culledVbo[set][slot] || (onlyLod >= 0 && lod != onlyLod)) continue;
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, vbo[set][slot]);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, culledVbo[set][slot]);
+            glUniform1ui(gTcN, (GLuint)count[set][slot]);
             glUniform1ui(gTcCmd, (GLuint)slot);
             // #745: the far-forest boost grows far trees up to 1.7x in trees.vs; pad the bound to match (RAYLIBGAME_FAR_FOREST=0: off).
             static const float farPad = [] { const char* e = getenv("RAYLIBGAME_FAR_FOREST"); return e && e[0] == '0' ? 1.0f : 1.7f; }(); // on by default (user, 2026-11-19); up to 1.7x
             constexpr float kVariationPad = 1.25f; // #1979: trees.vs stretches a tree up to 1.2x and leans it 4 degrees
             glUniform1f(gTcRadius, Variant(mesh, lod).boundRadius * farPad * kVariationPad);
-            glDispatchCompute((GLuint)((count[0][slot] + 63) / 64), 1, 1);
+            glDispatchCompute((GLuint)((count[set][slot] + 63) / 64), 1, 1);
         }
         glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
         if (hiz) { glActiveTexture(GL_TEXTURE0 + kHizUnit); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0); }
@@ -1825,9 +1831,9 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             if (kindLoc >= 0) glUniform1f(kindLoc, kind);
             if (offLoc >= 0) glUniform1f(offLoc, texOff);
         }
-        if (gpuCull && culledVao[slot]) {
-            glBindVertexArray(culledVao[slot]);
-            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf[cmdCur]);
+        if (gpuCull && culledVao[set][slot]) {
+            glBindVertexArray(culledVao[set][slot]);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf[set][cmdCur[set]]);
             glDrawArraysIndirect(GL_TRIANGLES, (const void*)(size_t)(slot * 4 * sizeof(GLuint)));
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
             glBindVertexArray(0);
