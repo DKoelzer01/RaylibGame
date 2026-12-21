@@ -209,8 +209,8 @@ void LocalLights_Upload(const std::vector<LocalLight>& lights, Vector3 cameraPos
     if (tileChanged) {
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tx * (kLightsPerTile + 1), ty, GL_RED_INTEGER, GL_INT, tileData.data());
-        Profiler_Counter("local-light tile bytes", (double)TileUploadBytes(tx, ty));
     }
+    Profiler_Counter("local-light tile bytes", tileChanged ? (double)TileUploadBytes(tx, ty) : 0.0); // bytes sent this frame, one sample a frame
     glBindTexture(GL_TEXTURE_2D, 0);
     // Bound once for the frame: nothing else uses these units.
     glActiveTexture(GL_TEXTURE0 + kLightUnit); glBindTexture(GL_TEXTURE_2D, lightTex);
