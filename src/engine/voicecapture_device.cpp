@@ -5,7 +5,7 @@
 
 namespace {
 
-const VoiceDeviceBackend* g_backend = nullptr; // the backend the next Start opens; nullptr = none installed
+const VoiceDeviceBackend* g_backend = nullptr; // the backend the next Start opens; nullptr = built-in miniaudio backend
 const VoiceDeviceBackend* g_active = nullptr;  // the backend the current Start opened; nullptr = not started
 void* g_state = nullptr;                       // the state open handed out, given back to close
 
