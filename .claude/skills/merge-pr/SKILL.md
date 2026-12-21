@@ -15,7 +15,7 @@ argument-hint: "<PR> [--runner <run id>]"
 4. After it merges:
    - board: `bash tools/coord/board.sh set <issue> -s "In review"` (Done only when the fix reaches develop) and label
      the issues `fixed in open PR` if they aren't;
-   - player-visible change: add a line to the playtest board (build/playtest-board/index.html in the coordinator's
+   - player-visible change (historical: PC era; the playtest board served the user's PC playtests, skip it unless the user still asks for it): add a line to the playtest board (build/playtest-board/index.html in the coordinator's
      worktree) and republish it;
    - tell the session (one line), and any session whose branch builds on it.
 5. Merges into develop/main only with the user's explicit OK.
