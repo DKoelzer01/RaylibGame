@@ -1,4 +1,5 @@
 #include "gameui.h"
+#include "barterui.h"
 #include "lightlevel.h"
 #include "claims.h"
 #include "machineact.h"
@@ -2371,6 +2372,7 @@ void GameUI_Draw(Scene& world) {
     uiWorld = &world;
     RecipeBook_Update(); // new recipes: a toast
     RunCraftQueue(); // (#824) queued crafts, window open or not
+    BarterUI_Draw(); // (#3781) the caravan's barter window, open or not
     if (!inventoryOpen) { SlotRules_Cancel(); ReturnCursorStack(); binned = InvSlot{}; container.open = false; tabWindowJustOpened = true; return; } // a stack still held goes back in (#192); (#1080) placed again when it opens
     if (cursorStack.empty()) cursorCredited = false; // (#1728)
     if (cursorStack.heat > 0.0f) cursorStack.heat = std::max(0.0f, cursorStack.heat - GameFrameTime() / Inventory::kCoolSeconds); // held, it cools as in a cell (#580)
@@ -2658,6 +2660,60 @@ static void DrawTierBanner() {
     DrawText(text.c_str(), (w - std::min(MeasureText(text.c_str(), fsText), tw)) / 2, ty, fsText, Fade(Color{ 200, 206, 216, 255 }, alpha));
 }
 
+// (#575) The toast, centred on x and with its top at y of settings.hudPos[kHudToasts] (the default is the old fixed spot).
+static void DrawHudToast() {
+    if (GetTime() >= toastUntil) return;
+    const int fs = (int)(20 * GameUI_HudScale()); // (#891: at the scale, above the hotbar)
+    DrawText(toast.c_str(), (int)(settings.hudPos[kHudToasts][0] * GetScreenWidth()) - MeasureText(toast.c_str(), fs) / 2, (int)(settings.hudPos[kHudToasts][1] * GetScreenHeight()), fs, YELLOW);
+}
+
+// (#575) Arrange HUD: the box of each shown widget at the current positions and HUD scale (the minimap's own when it is up).
+static Rectangle HudWidgetRect(int wd) {
+    const float sc = GameUI_HudScale(), W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
+    const float fx = settings.hudPos[wd][0] * W, fy = settings.hudPos[wd][1] * H;
+    switch (wd) {
+    case kHudHotbar: { const float size = (float)(int)(64 * sc), w = kHotbarSlots * size + (kHotbarSlots - 1) * (float)(int)(6 * sc); return { fx - w * 0.5f, fy - size * 0.5f, w, size }; }
+    case kHudVitals: return { fx, fy, 260.0f * sc, 110.0f * sc };
+    case kHudMinimap: { const Rectangle r = Nav_MinimapRect(); return r.width > 0.0f ? r : Rectangle{ fx - 104.0f, fy - 104.0f, 208.0f, 208.0f }; }
+    default: { const int fs = (int)(20 * sc); return { fx - MeasureText("Toast", fs) * 0.5f, fy, (float)MeasureText("Toast", fs), (float)fs }; }
+    }
+}
+
+void GameUI_DrawHudArrange() {
+    if (!Hud_ArrangeOn()) return;
+    static int dragging = -1; static Vector2 grabAt{}, startFrac{};
+    const bool shown[kHudCount] = { settings.showHotbar, settings.showVitals, settings.showMinimap, settings.showToasts };
+    const float W = (float)GetScreenWidth(), H = (float)GetScreenHeight(), sc = GameUI_HudScale();
+    const Vector2 m = GetMousePosition();
+    const int fs = (int)(24 * sc);
+    const char* done = "Done (Esc)";
+    const Rectangle doneR = { W * 0.5f - (MeasureText(done, fs) + 24) * 0.5f, 12.0f, (float)(MeasureText(done, fs) + 24), fs + 12.0f };
+    const bool onDone = CheckCollisionPointRec(m, doneR);
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (onDone) { Hud_ArrangeSet(false); dragging = -1; return; }
+        for (int i = kHudCount - 1; i >= 0 && dragging < 0; --i)
+            if (shown[i] && CheckCollisionPointRec(m, HudWidgetRect(i))) { dragging = i; grabAt = m; startFrac = { settings.hudPos[i][0], settings.hudPos[i][1] }; }
+    }
+    if (dragging >= 0) {
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            settings.hudPos[dragging][0] = Hud_FractionAfterDrag(startFrac.x, m.x - grabAt.x, W);
+            settings.hudPos[dragging][1] = Hud_FractionAfterDrag(startFrac.y, m.y - grabAt.y, H);
+        } else { dragging = -1; Settings_Save(); }
+    }
+    static const char* const names[kHudCount] = { "Hotbar", "Vitals", "Minimap", "Toasts" };
+    for (int i = 0; i < kHudCount; ++i) {
+        if (!shown[i]) continue;
+        const Rectangle r = HudWidgetRect(i);
+        const Color c = dragging == i ? Color{ 255, 220, 90, 255 } : Color{ 120, 200, 255, 255 };
+        DrawRectangleRec(r, Fade(c, 0.12f)); DrawRectangleLinesEx(r, 2.0f, c);
+        DrawRectangle((int)(r.x + r.width * 0.5f) - 5, (int)(r.y + r.height * 0.5f) - 5, 10, 10, c); // the handle
+        DrawText(names[i], (int)r.x + 4, (int)r.y - (int)(16 * sc) - 2, (int)(16 * sc), c);
+    }
+    if (shown[kHudToasts] && GetTime() >= toastUntil) { const int tfs = (int)(20 * sc); DrawText("Toast", (int)(settings.hudPos[kHudToasts][0] * W) - MeasureText("Toast", tfs) / 2, (int)(settings.hudPos[kHudToasts][1] * H), tfs, Fade(YELLOW, 0.6f)); }
+    DrawRectangleRec(doneR, Fade(onDone ? SKYBLUE : DARKGRAY, 0.85f)); DrawRectangleLinesEx(doneR, 2.0f, RAYWHITE);
+    DrawText(done, (int)doneR.x + 12, (int)doneR.y + 6, fs, RAYWHITE);
+}
+
 void GameUI_DrawHUD(Scene& world) {
     DrawTeamStrip();
     DrawTierBanner(); // (#226)
@@ -2697,7 +2753,7 @@ void GameUI_DrawHUD(Scene& world) {
     StatusBar_Draw(); // (#1777) status effects, left edge (also while piloting)
     if (ship.piloted) {
         DrawText(TextFormat("SHIP  %.0f m/s", relSpeed(ship.velocity)), w - 220, 70, 20, SKYBLUE);
-        if (GetTime() < toastUntil) { const int fs = (int)(20 * GameUI_HudScale()); DrawText(toast.c_str(), (GetScreenWidth() - MeasureText(toast.c_str(), fs)) / 2, (int)(GetScreenHeight() * 0.70f), fs, YELLOW); } // (#891: at the scale, above the hotbar)
+        DrawHudToast();
         return;
     }
     // Jetpack fuel bar (top right): only with a jetpack (a thruster pack and suit power, #217).
@@ -2710,8 +2766,12 @@ void GameUI_DrawHUD(Scene& world) {
     // are in; world kilometres out in space), then speed and gravity, then the biome and the weather. (#932, the user) Only
     // while the minimap is on screen (a Map carried): it reads as the map's caption.
     if (Nav_MinimapShown()) {
-        int ly = 384; // the minimap and its scale line end at ~372
-        const int lfs = (int)(16 * GameUI_HudScale()); auto line = [&](const char* t, Color c) { DrawText(t, w - 20 - MeasureText(t, lfs), ly, lfs, c); ly += lfs + 4; }; // (#891: at the scale) // right-aligned with the minimap
+        const Rectangle mmr = Nav_MinimapRect(); // (#575) follows the minimap wherever it is put
+        static const GameSettings kDef{}; // with the minimap at its default place the caption keeps its old spot (right edge w - 20, first line y 384)
+        const float defRight = kDef.hudPos[kHudMinimap][0] * w + 104.0f, defBottom = kDef.hudPos[kHudMinimap][1] * GetScreenHeight() + 104.0f;
+        const int capRight = (int)(mmr.x + mmr.width - defRight) + w - 20;
+        int ly = (int)(mmr.y + mmr.height - defBottom) + 384; // the minimap and its scale line end at ~372 by default
+        const int lfs = (int)(16 * GameUI_HudScale()); auto line = [&](const char* t, Color c) { DrawText(t, capRight - MeasureText(t, lfs), ly, lfs, c); ly += lfs + 4; }; // (#891: at the scale) // right-aligned with the minimap
         bool rotate = false;
         Planetoid* ref = player.nearest ? player.nearest : player.flyReference(world, rotate);
         const DVec3 local = ref ? ref->toLocalD(player.position) : DVec3{};
@@ -2734,7 +2794,7 @@ void GameUI_DrawHUD(Scene& world) {
         if (variant[0] && btype[0]) {
             const int sfs = (int)(12 * GameUI_HudScale());
             const std::string paren = std::string(" (") + btype + ")";
-            const int vw = MeasureText(variant, lfs), x = w - 20 - vw - 6 - MeasureText(paren.c_str(), sfs);
+            const int vw = MeasureText(variant, lfs), x = capRight - vw - 6 - MeasureText(paren.c_str(), sfs);
             DrawText(variant, x, ly, lfs, Fade(RAYWHITE, 0.8f));
             DrawText(paren.c_str(), x + vw + 6, ly + (lfs - sfs), sfs, Fade(RAYWHITE, 0.8f)); // bottom-aligned with the caption size
             ly += lfs + 4;
@@ -2750,7 +2810,7 @@ void GameUI_DrawHUD(Scene& world) {
         if (player.jetpackAccel > 0.0f) // only with a jetpack: nothing else uses them (#531)
             line(TextFormat("dampeners %s (B)", player.dampeners ? "on" : "off"), player.dampeners ? RAYWHITE : ORANGE);
     }
-    if (GetTime() < toastUntil) { const int fs = (int)(20 * GameUI_HudScale()); DrawText(toast.c_str(), (GetScreenWidth() - MeasureText(toast.c_str(), fs)) / 2, (int)(GetScreenHeight() * 0.70f), fs, YELLOW); } // (#891: at the scale, above the hotbar)
+    DrawHudToast();
 }
 
 // (#824) the crafting queue from outside (tests; later, e.g. a recipe's "craft" from the database pop-up, #826)

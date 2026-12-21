@@ -52,3 +52,8 @@ coke_oven_battery_controller | tier 3
 large_macerator_controller | tier 4
 large_boiler_controller | tier 3
 wrench | tier 3
+# (#1614, Q5) a blueprint's cheaper recipe: a "get" of the blueprint item (the team book's obtained map keeps it for good)
+lv_motor#blueprint_lv_motor | get blueprint_lv_motor 1
+lv_hull#blueprint_lv_hull | get blueprint_lv_hull 1
+lv_pump#blueprint_lv_pump | get blueprint_lv_pump 1
+lv_heating_coil#blueprint_lv_heating_coil | get blueprint_lv_heating_coil 1

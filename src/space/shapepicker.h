@@ -35,6 +35,11 @@ int NextInCycle(int currentShape, int dir); // the shape index one step (dir +1/
 void CycleList(int dir); // the Ctrl/Alt+wheel step: sets buildTool.part; never calls NotePicked
 std::string FavouritesLine(); // "favourites 2 7\n" (ascending), "" when none: the profile's record line
 bool LoadFavouritesLine(const char* tok, FILE* f); // true if tok is "favourites" (reads the rest of the line)
+void BindSlot(int slot, const char* partName);      // remember partName for slot 0..kHotbarSlots-1; ignore bad input
+const std::string& HotbarShape(int slot);           // the bound part name, "" when none
+void ApplySlotShape(int slot);                      // buildTool.part = the bound shape when bound
+void HotbarShapeSave(FILE* f);                      // "hotbarshape <slot> <partname>" lines, ascending slot
+bool LoadHotbarShapeLine(const char* tok, FILE* f); // true if tok is "hotbarshape"; consumes the rest of the line
 int Pick(int shapeIndex); // NotePicked(shapeIndex), then return (int)kShapes[shapeIndex]
 void Draw(); // the panel; call every frame while IsOpen(), inside an ImGui frame
 
