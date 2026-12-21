@@ -687,7 +687,7 @@ TEST(Projectiles, AnExpiredShotDropsItsItemWhereItExpired) { // (#3557)
     ProjHit got; bool seen = false;
     Projectiles_Reset();
     Projectiles_SetListener(kListener, [&](const ProjHit& h) { got = h; seen = true; return PlayerShotEvent(h); });
-    ProjSpawn s; s.body = body->netId; s.kind = k; s.pos = {0, 4000, 0}; s.vel = {10, 0, 0}; s.targets = 0; s.listener = kListener;
+    ProjSpawn s; s.body = body->netId; s.kind = k; s.pos = {0, 40000, 0}; s.vel = {10, 0, 0}; s.targets = 0; s.listener = kListener;
     s.item = "weapon_spear";
     Projectiles_Spawn(s);
     for (int i = 0; i < 31; ++i) Projectiles_Step(UnitTest::FieldOnlyScene(), 1.0f); // life 30 s at 1 g (projectiles.txt): expired in flight
