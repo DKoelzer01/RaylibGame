@@ -1914,6 +1914,29 @@ void PlaceBodyOnOrbit(Planetoid& p) {
     p.linearVelocity = Vector3Add(parent.linearVelocity, { (float)(-s * v), 0.0f, (float)(c * v) });
 }
 
+// (#1279 part 3) A captured Belt rock moves ballistically under its orbit parent's gravity, in
+// fixed steps of kCaptureStep s (deterministic; leftover time carries in capturedAccum).
+constexpr double kCaptureStep = 0.05; // s: one integration step
+
+double CaptureMu(const Planetoid& b) { // as rocket.cpp's Mu: surface gravity times R squared, m^3/s^2
+    const double R = b.gravityRadius > 0.0f ? b.gravityRadius : (double)b.radius * b.scale;
+    return (double)b.surfaceGravity * R * R;
+}
+
+void CaptureStep(Planetoid& p, double dt) {
+    Planetoid* parent = p.orbitParent && Planetoid::find(p.orbitParentId) == p.orbitParent ? p.orbitParent : nullptr;
+    p.capturedAccum += dt;
+    while (p.capturedAccum >= kCaptureStep) {
+        p.capturedAccum -= kCaptureStep;
+        if (parent) {
+            const DVec3 rel = p.worldPos - parent->worldPos;
+            const double r = rel.length();
+            if (r > 1.0) p.linearVelocity = Vector3Add(p.linearVelocity, DVec3(rel * (-CaptureMu(*parent) / (r * r * r)) * kCaptureStep).toFloat());
+        }
+        p.worldPos = p.worldPos + DVec3(p.linearVelocity) * kCaptureStep;
+    }
+}
+
 void advanceBodies(Scene& world, float dt) {
     // Runs at the start of the frame, before the player/ship update, so riders follow this
     // frame's transform (spinning here after they moved left them one frame behind the surface).
@@ -1944,7 +1967,8 @@ void advanceBodies(Scene& world, float dt) {
             p->spinPhaseFor = p->spin;
             p->spinAngleSet = true;
         }
-        if (p->orbitParent) { PlaceBodyOnOrbit(*p); moved = true; } // parents come first in the list
+        if (p->captured) { CaptureStep(*p, (double)dt); moved = true; } // (#1279 part 3) captured: ballistic, not the analytic path
+        else if (p->orbitParent) { PlaceBodyOnOrbit(*p); moved = true; } // parents come first in the list
     }
     if (moved) world.syncRenderPositions();
     if (Star_Active()) world.sunDirection = Star_SunDirection(worldTime).toFloat(); // (#1273) light from the star's position
@@ -4276,5 +4300,18 @@ TEST(World, LunaFieldCarriesItsWorldFileResources) { // (#1276) the production p
     EXPECT_GT(hits, 0) << "no anorthite pocket in 10000 samples 10 m under Luna's surface";
     EXPECT_EQ(wrong, 0) << "the moon placed an ore worlds/luna.txt does not list";
     PlanetField::tIgnoreBake = false;
+}
+
+// (#1279 part 3) A captured rock on a circular orbit stays on it under fixed-step ballistic motion.
+TEST(BeltCapture, CapturedRockMovesBallistically) {
+    auto parent = MakeBody(DVec3(0, 0, 0), { 0, 0, 0 });
+    parent->surfaceGravity = 9.8f; parent->gravityRadius = 60000.0f;
+    auto rock = MakeBody(DVec3(200000.0, 0.0, 0.0), { 0, 0, 0 }, 100.0f);
+    rock->orbitParent = parent.get(); rock->orbitParentId = parent->id; rock->orbitRadius = 200000.0;
+    rock->linearVelocity = { 0.0f, 0.0f, (float)std::sqrt(CaptureMu(*parent) / 200000.0) }; // prograde circular
+    rock->captured = true;
+    for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep); // 100 s: ~42 km along the orbit
+    EXPECT_GT((rock->worldPos - DVec3(200000.0, 0.0, 0.0)).length(), 1000.0);       // it moved
+    EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0);     // stayed circular
 }
 #endif
