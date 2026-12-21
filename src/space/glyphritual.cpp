@@ -3,6 +3,12 @@
 #include <algorithm>
 #include <string>
 
+#include "scene.h"         // Scene
+#include "ritual.h"        // Ritual_All, Ritual_StartLocal
+#include "burden.h"        // Strain_Add, Burden_BacklashHealth
+#include "playersession.h" // LocalSession
+#include "survival.h"      // survival.health
+
 bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& why) {
     why = "";
     if (!r.ok) { why = r.problem; return false; }
@@ -30,6 +36,34 @@ bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& 
     const int rings = (r.verb.empty() ? 0 : 1) + (int)r.modifiers.size();
     out.strain = (10.0f + 5.0f * (float)rings) * (1.0f - GlyphPrecisionBonus(r.precision));
 
+    return true;
+}
+
+bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::string& why) {
+    GlyphRitual gr;
+    if (!BindRitual(r, tier, gr, why)) return false;
+
+    // The ritual whose glyph-resolution keys match: aspect == sigil, verb == effect (ritual.h).
+    const RitualDef* def = nullptr;
+    for (const auto& d : Ritual_All()) {
+        if (d.aspect == gr.sigil && d.verb == gr.effect) { def = &d; break; }
+    }
+    if (!def) { why = "no rite answers this glyph yet"; return false; }
+
+    // The glyph's strain through the ritual's own Strain call; a backlash consumes nothing.
+    MagicPlayerState& me = LocalSession().magic;
+    if (Strain_Add(me, gr.strain)) {
+        LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
+        me.pool = 0.0f;
+        why = "backlash";
+        return false;
+    }
+
+    // The existing start path (gate, check, toll, reagents, effect). GlyphReading precision 0..1
+    // clamped to the ritual contract's [0.5, 1.5].
+    const float precision = std::min(1.5f, std::max(0.5f, r.precision));
+    std::string inner;
+    if (!Ritual_StartLocal(world, def->id, def->sites.front(), precision, inner)) { why = inner; return false; }
     return true;
 }
 
