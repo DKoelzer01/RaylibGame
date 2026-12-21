@@ -22,6 +22,7 @@ public:
     size_t Count() const;
     void Clear();
     std::function<void(uint64_t bodyId, const PlantedTree& p, bool added)> changed; // set by Add and Remove; unset by default
+    std::function<void()> cleared; // fires in Clear(); unset by default (#4325: a load must reach joined clients)
 private:
     std::unordered_map<uint64_t, std::unordered_map<uint64_t, PlantedTree>> bodies;
 };
