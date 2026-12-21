@@ -224,4 +224,19 @@ TEST(WindShaders, WindAtUsesCpuPrecomputedAxes) { // (#4858)
     EXPECT_NE(gl.find("windAxis1"), std::string::npos);
     EXPECT_NE(gl.find("windAxis2"), std::string::npos);
 }
+
+#include <cstring>
+TEST(WindVertexHoist, InstanceConstantsComputedOnce) { // (#4858) per-instance constants computed once
+    auto count = [](const std::string& s, const std::string& n) {
+        size_t c = 0; for (size_t p = s.find(n); p != std::string::npos; p = s.find(n, p + n.size())) ++c;
+        return c;
+    };
+    std::ifstream tf("resources/trees.vs"), gf("resources/grass.vs");
+    const std::string ts((std::istreambuf_iterator<char>(tf)), std::istreambuf_iterator<char>());
+    const std::string gs((std::istreambuf_iterator<char>(gf)), std::istreambuf_iterator<char>());
+    ASSERT_FALSE(ts.empty());
+    ASSERT_FALSE(gs.empty());
+    EXPECT_EQ(count(ts, "matModel * vec4(instPosScale.xyz, 1.0)"), 1u) << "hoist the world-space root";
+    EXPECT_EQ(count(gs, "length(root - viewPos)"), 1u) << "hoist the camera distance";
+}
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -36,10 +36,12 @@ void main()
     float a = h * 6.2831853;
     vec3 t = t0 * cos(a) + b0 * sin(a);
     vec3 b = cross(up, t);
+    vec3 b = cross(up, t);
+    float dist = length(root - viewPos); // (#4858) per instance: camera distance, shared by shrink and keep
     float s = mod(instPosScale.w, 10.0);  // the tens carry the variant (foliage.cpp)
     // Shrink toward the ground over the fade band too (#241), so the far edge sinks away rather than
     // ending in a line of full-height blades.
-    s *= mix(1.0, 0.3, smoothstep(0.6 * fadeEnd, fadeEnd, length(root - viewPos)));
+    s *= mix(1.0, 0.3, smoothstep(0.6 * fadeEnd, fadeEnd, dist));
     float y = vertexPosition.y;
     vec3 sway;
     if (windOn > 0.5) {
@@ -78,6 +80,6 @@ void main()
     gl_Position = matViewProj * vec4(p, 1.0);
     // Thin clumps with distance: past 30% of the draw distance drop a growing share of the blades (down to a third by
     // 85%), the same blades for all three corners so a dropped blade is clipped away whole.
-    float keep = mix(1.0, 0.33, smoothstep(0.3 * fadeEnd, 0.85 * fadeEnd, length(root - viewPos)));
+    float keep = mix(1.0, 0.33, smoothstep(0.3 * fadeEnd, 0.85 * fadeEnd, dist));
     if (fract(float(gl_VertexID / 3) * 0.618034) > keep) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }
