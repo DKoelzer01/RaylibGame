@@ -27,6 +27,22 @@ float MaxAbsDiff(const std::vector<float>& a, const std::vector<float>& b) {
     return mx;
 }
 
+// sum(a*b) / sum(b*b): 1 when a matches b, about 0.5 when a is half of b.
+double Gain(const std::vector<float>& a, const std::vector<float>& b) {
+    double ab = 0.0, bb = 0.0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        ab += static_cast<double>(a[i]) * b[i];
+        bb += static_cast<double>(b[i]) * b[i];
+    }
+    return ab / bb;
+}
+
+double Rms(const std::vector<float>& a, const std::vector<float>& b) {
+    double sum = 0.0;
+    for (size_t i = 0; i < a.size(); ++i) sum += static_cast<double>(a[i] - b[i]) * (a[i] - b[i]);
+    return std::sqrt(sum / static_cast<double>(a.size()));
+}
+
 }  // namespace
 
 TEST(LlmLoraGolden, Qwen3MatchesLlamaCpp) {
@@ -86,6 +102,9 @@ TEST(LlmLoraGolden, Qwen3MatchesLlamaCpp) {
     const float effect = MaxAbsDiff(adapted, plain);
     std::printf("LlmLoraGolden max abs: adapted %.6f, base %.6f, delta %.6f, adapter ignored %.6f, effect %.6f\n",
                 errAdapted, errBase, errDelta, errIgnored, effect);
+    std::printf("LlmLoraGolden rms: adapted %.6f, base %.6f, delta %.6f, golden delta %.6f; delta gain %.4f\n",
+                Rms(adapted, golden), Rms(plain, goldenBase), Rms(delta, goldenDelta), Rms(golden, goldenBase),
+                Gain(delta, goldenDelta));
 
     EXPECT_GT(effect, 0.5f) << "adapter had too little effect on the logits";
     EXPECT_LT(errAdapted, 100.0f);
