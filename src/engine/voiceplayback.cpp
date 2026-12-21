@@ -2,6 +2,7 @@
 #include "voiceplayback.h"
 
 #include <cstring>
+#include <cmath>
 
 void VoiceJitterBuffer::Push(unsigned int seq, const float* frame) {
     // Drop a frame we already played (once anything has) or one we still hold: seqs never repeat in the buffer.
@@ -54,6 +55,55 @@ float VoiceDistanceGain(float meters) {
     if (meters >= 50.0f) return 0.0f;
     const float t = (meters - 5.0f) / 45.0f;
     return 1.0f - t * t * (3.0f - 2.0f * t);
+}
+
+// ---- (#3134 part 2b) Playback source ----
+void VoicePlaybackSource::SetDecoder(VoiceDecodeFn fn) { decode_ = fn; }
+void VoicePlaybackSource::SetSink(VoiceSinkFn fn) { sink_ = fn; }
+
+void VoicePlaybackSource::PushPacket(int playerId, unsigned int seq, const unsigned char* bytes, int len) {
+    if (playerId < 0 || playerId >= kVoiceMaxPlayers || !decode_ || !bytes) return;
+    Player& p = players_[playerId];
+    float pcm[VoiceJitterBuffer::kFrameSamples];
+    if (decode_(bytes, len, pcm) != VoiceJitterBuffer::kFrameSamples) return; // undecodable: dropped
+    p.jb.Push(seq, pcm);
+    p.active = true;
+}
+
+void VoicePlaybackSource::Update(float dt, const DVec3& listener, VoicePosFn getPos) {
+    if (!sink_ || !getPos || dt <= 0.0f) return;
+    for (int id = 0; id < kVoiceMaxPlayers; ++id) {
+        Player& p = players_[id];
+        if (!p.active) continue;
+        p.acc += dt;
+        while (p.acc >= kVoiceFrameSeconds) {
+            p.acc -= kVoiceFrameSeconds;
+            float frame[VoiceJitterBuffer::kFrameSamples];
+            if (!p.jb.Pop(frame)) std::memset(frame, 0, sizeof(frame)); // underrun: silence keeps the stream
+            DVec3 pos{};
+            if (!getPos(id, pos)) continue; // player gone this tick
+            const DVec3 d = pos - listener;
+            const float dist = std::sqrt((float)(d.x * d.x + d.y * d.y + d.z * d.z));
+            if (VoiceDistanceGain(dist) <= 0.0f) continue; // beyond 50 m: not delivered
+            sink_(id, frame, VoiceJitterBuffer::kFrameSamples, pos);
+        }
+    }
+}
+
+void VoicePlaybackSource::ResetPlayer(int playerId) {
+    if (playerId < 0 || playerId >= kVoiceMaxPlayers) return;
+    players_[playerId] = Player{};
+}
+
+// Plain API (#3134): one shared source for the game-side wiring.
+static VoicePlaybackSource g_voiceSource;
+void VoicePlayback_SetDecoder(VoiceDecodeFn fn) { g_voiceSource.SetDecoder(fn); }
+void VoicePlayback_SetSink(VoiceSinkFn fn) { g_voiceSource.SetSink(fn); }
+void VoicePlayback_PushPacket(int playerId, unsigned int seq, const unsigned char* bytes, int len) {
+    g_voiceSource.PushPacket(playerId, seq, bytes, len);
+}
+void VoicePlayback_Update(float dt, const DVec3& listener, VoicePosFn getPos) {
+    g_voiceSource.Update(dt, listener, getPos);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -144,5 +194,37 @@ TEST(VoicePlayback, DistanceGainCurve) {
     }
 }
 
+int FakeDecode(const unsigned char*, int, float* pcm) {
+    for (int i = 0; i < VoiceJitterBuffer::kFrameSamples; ++i) pcm[i] = 1.0f;
+    return VoiceJitterBuffer::kFrameSamples;
+}
+struct SinkRec { int playerId = -1; float first = -1.0f; int count = 0; };
+SinkRec g_sink;
+void FakeSink(int playerId, const float* pcm, int, const DVec3&) {
+    g_sink.playerId = playerId; g_sink.first = pcm[0]; ++g_sink.count;
+}
+DVec3 g_remote{ 0.0, 0.0, 0.0 };
+bool FakePos(int, DVec3& out) { out = g_remote; return true; }
+
+TEST(VoicePlaybackSource, DecodesAndDeliversInOrder) {
+    g_sink = SinkRec{};
+    VoicePlaybackSource src;
+    src.SetDecoder(FakeDecode);
+    src.SetSink(FakeSink);
+    const unsigned char bytes[64] = { 0 };
+    src.PushPacket(0, 2, bytes, 10); // seq 2 first: seq 1 must be delivered first
+    src.PushPacket(0, 1, bytes, 10);
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos);
+    EXPECT_EQ(1, g_sink.count);
+    EXPECT_EQ(0, g_sink.playerId);
+    EXPECT_FLOAT_EQ(1.0f, g_sink.first);
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos);
+    EXPECT_EQ(2, g_sink.count);
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos); // underrun: one silent frame
+    EXPECT_EQ(3, g_sink.count);
+    EXPECT_FLOAT_EQ(0.0f, g_sink.first);
+}
+
 } // namespace
 #endif // RAYLIBGAME_UNIT_TESTS
+
