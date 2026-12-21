@@ -7943,4 +7943,86 @@ TEST(Factory, RegionsCoverEveryMachineExactlyOnce) {
     EXPECT_EQ(all, (std::vector<int>{ 0, 1, 2, 3 }));
     plots.clear(); plotIndexDirty = true;
 }
+
+// (#4876 step 1) The region index keys by each machine's origin cell, not by its part index: reversing the layout's machine
+// list moves machines between list slots, so every region key stays the same and the machine indices only follow their cell.
+TEST(Factory, RegionsStableUnderMachineReorder) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    ApplyLayout(OracleLayout(22, { { PartType::Chest, 0, 0 }, { PartType::Chest, 64, 0 }, { PartType::Chest, 200, 0 } }, {}, {}));
+    PlotSim* ps = FindPlot(9, 22);
+    ASSERT_TRUE(ps);
+    auto snapshot = [](PlotSim& p) { // region key -> its machine indices, ascending
+        std::vector<std::pair<Int3, std::vector<int>>> snap;
+        for (const auto& kv : p.regions) { std::vector<int> v = kv.second; std::sort(v.begin(), v.end()); snap.push_back({ kv.first, v }); }
+        return snap;
+    };
+    const auto before = snapshot(*ps);
+    ASSERT_EQ(before.size(), 3u);
+    LayoutMsg L = OracleLayout(22, { { PartType::Chest, 0, 0 }, { PartType::Chest, 64, 0 }, { PartType::Chest, 200, 0 } }, {}, {});
+    ASSERT_EQ(L.machines.size(), 3u);
+    std::reverse(L.machines.begin(), L.machines.end());
+    std::reverse(L.machineCells.begin(), L.machineCells.end());
+    std::reverse(L.machineVariant.begin(), L.machineVariant.end());
+    std::reverse(L.machineHatch.begin(), L.machineHatch.end());
+    std::reverse(L.machineTier.begin(), L.machineTier.end());
+    L.version = 2;
+    ApplyLayout(L);
+    ps = FindPlot(9, 22);
+    ASSERT_TRUE(ps);
+    // The snapshot of the reordered plot: the same region keys, now holding the machine indices that sit in those cells.
+    const auto after = snapshot(*ps);
+    EXPECT_EQ(after.size(), before.size());
+    for (size_t i = 0; i < std::min(after.size(), before.size()); ++i) {
+        EXPECT_EQ(after[i].first, before[i].first) << "the region keys do not move with the machine list";
+        EXPECT_EQ(after[i].second, (std::vector<int>{ (int)before.size() - 1 - before[i].second[0] })) << "the machine that moved into that cell takes its index";
+    }
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+}
+
+// (#4876 step 1) Derived data only: the region index is out of StateHash and out of the save, so dropping and rebuilding it
+// changes neither a plot's hash nor its saved text.
+TEST(Factory, RegionsNotHashedNorSaved) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    ApplyLayout(OracleLayout(23, { { PartType::Chest, 0, 0 }, { PartType::Macerator, 64, 0 } }, {}, {}));
+    PlotSim* ps = FindPlot(9, 23);
+    ASSERT_TRUE(ps);
+    ASSERT_FALSE(ps->regions.empty());
+    int b = 0;
+    InsertInto(ps->machines[ps->byPart.at(0)], tables.item("stone"), 10, false, b);
+    const uint64_t h1 = StateHash(*ps);
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_regions_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    const std::string s1 = [&] { std::string t; for (size_t i = 0; i < lines.size(); ++i) { if (i) t += "\n"; t += lines[i]; } return t; }();
+    std::remove(path.c_str());
+    ps->regions.clear();
+    EXPECT_EQ(StateHash(*ps), h1) << "the index is derived: it is out of the hash";
+    f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines2 = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    const std::string s2 = [&] { std::string t; for (size_t i = 0; i < lines2.size(); ++i) { if (i) t += "\n"; t += lines2[i]; } return t; }();
+    EXPECT_EQ(s2, s1) << "the index is derived: it is out of the save";
+    RebuildRegions(*ps);
+    EXPECT_EQ(StateHash(*ps), h1) << "rebuilding the index changes nothing the hash sees";
+    f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines3 = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    const std::string s3 = [&] { std::string t; for (size_t i = 0; i < lines3.size(); ++i) { if (i) t += "\n"; t += lines3[i]; } return t; }();
+    EXPECT_EQ(s3, s1) << "and RebuildRegions leaves the save as it was";
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+}
 #endif
