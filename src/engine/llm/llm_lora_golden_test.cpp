@@ -106,8 +106,12 @@ TEST(LlmLoraGolden, Qwen3MatchesLlamaCpp) {
                 Rms(adapted, golden), Rms(plain, goldenBase), Rms(delta, goldenDelta), Rms(golden, goldenBase),
                 Gain(delta, goldenDelta));
 
+    // Measured 2026-12-21 (Q8_0 base here, f16 adapter in llama.cpp): adapted 0.2333, delta 0.3181, gain 1.008; without
+    // the adapter the same build is 0.2865 off llama.cpp, so the error is that baseline's size. Ignoring the adapter
+    // gives 0.7613.
     EXPECT_GT(effect, 0.5f) << "adapter had too little effect on the logits";
-    EXPECT_LT(errAdapted, 100.0f);
-    EXPECT_LT(errDelta, 100.0f);
+    EXPECT_LT(errAdapted, 0.3f);
+    EXPECT_LT(errDelta, 0.4f);
+    EXPECT_NEAR(Gain(delta, goldenDelta), 1.0, 0.1) << "adapter delta is scaled differently from llama.cpp";
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
