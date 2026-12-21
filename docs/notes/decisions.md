@@ -1971,6 +1971,8 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
 - No local delegates or code_worker jobs until then (user, 2026-12-21, about 17:40 CST): all of this work is done by
   Claude. A lane whose task waits on a queued delegate or local job cancels it and does the task with a Claude subagent.
   Lanes that run out of work get more.
+- No cap on subagents, code or review, until the same time (user, 2026-12-21, about 17:45 CST). The local-model lanes
+  (coordinator-23 to 26) are paused and resume only when the user says so.
 
 ## GPU CI on AMD: a trial, then a PR / nightly / weekly split (user, 2026-12-21, #5178)
 - The game supports NVIDIA and AMD with no hard dependency on either. First a report-only trial on devbox's MI25, beside
