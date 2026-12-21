@@ -38,10 +38,12 @@ TEST(LlmLoraGolden, Qwen3MatchesLlamaCpp) {
 
     const std::string dir = "tests/golden/llamacpp_lora/";
     std::string err;
-    std::vector<uint8_t> rba, tokenBytes, goldenBytes, rbm;
+    std::vector<uint8_t> rba, tokenBytes, goldenBytes, baseBytes, rbm;
     ASSERT_TRUE(Rbm_ReadFile((dir + "synthetic-lora-qwen3-0.6b-r4.rba").c_str(), &rba, &err)) << err;
     ASSERT_TRUE(Rbm_ReadFile((dir + "llamacpp-Qwen3-0.6B-Q8_0-tokens.bin").c_str(), &tokenBytes, &err)) << err;
     ASSERT_TRUE(Rbm_ReadFile((dir + "llamacpp-Qwen3-0.6B-Q8_0.bin").c_str(), &goldenBytes, &err)) << err;
+    // llama.cpp on the same model, tokens and commit, without the adapter.
+    ASSERT_TRUE(Rbm_ReadFile("tests/golden/llamacpp/llamacpp-Qwen3-0.6B-Q8_0.bin", &baseBytes, &err)) << err;
     {
         std::vector<uint8_t> gguf;
         ASSERT_TRUE(Rbm_ReadFile(modelPath.c_str(), &gguf, &err)) << err;
@@ -62,6 +64,9 @@ TEST(LlmLoraGolden, Qwen3MatchesLlamaCpp) {
     ASSERT_EQ(golden.size(), static_cast<size_t>(model.vocab));
     std::memcpy(tokens.data(), tokenBytes.data(), tokens.size() * sizeof(int32_t));
     std::memcpy(golden.data(), goldenBytes.data(), golden.size() * sizeof(float));
+    std::vector<float> goldenBase(golden.size());
+    ASSERT_EQ(baseBytes.size(), goldenBytes.size());
+    std::memcpy(goldenBase.data(), baseBytes.data(), baseBytes.size());
 
     std::vector<float> plain, adapted;
     ASSERT_TRUE(Llm_ForwardSeqNoCache(model, kLlmPathTwin, tokens, &plain, nullptr, nullptr));
@@ -69,13 +74,21 @@ TEST(LlmLoraGolden, Qwen3MatchesLlamaCpp) {
     ASSERT_EQ(plain.size(), golden.size());
     ASSERT_EQ(adapted.size(), golden.size());
 
-    const float err_adapted = MaxAbsDiff(adapted, golden);
-    const float err_plain = MaxAbsDiff(plain, golden);
+    std::vector<float> delta(golden.size()), goldenDelta(golden.size());
+    for (size_t i = 0; i < golden.size(); ++i) {
+        delta[i] = adapted[i] - plain[i];
+        goldenDelta[i] = golden[i] - goldenBase[i];
+    }
+    const float errAdapted = MaxAbsDiff(adapted, golden);
+    const float errBase = MaxAbsDiff(plain, goldenBase);
+    const float errDelta = MaxAbsDiff(delta, goldenDelta);
+    const float errIgnored = MaxAbsDiff(plain, golden);
     const float effect = MaxAbsDiff(adapted, plain);
-    std::printf("LlmLoraGolden max abs: adapted-vs-llama.cpp %.6f, plain-vs-llama.cpp %.6f, adapter effect %.6f\n",
-                err_adapted, err_plain, effect);
+    std::printf("LlmLoraGolden max abs: adapted %.6f, base %.6f, delta %.6f, adapter ignored %.6f, effect %.6f\n",
+                errAdapted, errBase, errDelta, errIgnored, effect);
 
     EXPECT_GT(effect, 0.5f) << "adapter had too little effect on the logits";
-    EXPECT_LT(err_adapted, 100.0f);
+    EXPECT_LT(errAdapted, 100.0f);
+    EXPECT_LT(errDelta, 100.0f);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
