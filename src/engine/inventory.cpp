@@ -309,7 +309,7 @@ static float MixHeat(int64_t a, float ha, int64_t b, float hb) {
     return a + b > 0 ? (float)(((double)a * ha + (double)b * hb) / (double)(a + b)) : 0.0f;
 }
 
-static int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb) { // (#3802)
+int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb) { // (#3802)
     if (fa < 0) return fb;
     if (fb < 0) return fa;
     return a + b > 0 ? (int64_t)(((double)a * fa + (double)b * fb) / (double)(a + b)) : -1; }

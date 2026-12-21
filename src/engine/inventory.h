@@ -62,6 +62,10 @@ extern int (*gFoodShelfDays)(const std::string& id); // (#3802) shelf days of fo
 // consult it.
 extern double (*gSpoilRateScale)();
 
+// (#3802) The freshness of `a` hundredths at `fa` ticks joined by `b` at `fb`, by amount. A tracked side wins over an
+// untracked (-1) one.
+int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb);
+
 // What mining a voxel material yields.
 // `soil`: a living world (a planet, not a moon or an asteroid): its regolith is dirt.
 const char* ItemForMaterial(VoxelMaterial m, bool soil = false);
