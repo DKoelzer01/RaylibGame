@@ -3223,6 +3223,8 @@ TEST(SweSites, DropsDrySiteAfterHold) {
     };
     JobSystem js4(4), js8(8);
     const R a = run(nullptr), b = run(&js4), c = run(&js8);
+    EXPECT_EQ(a.held, 0x5496f6fc3cc2de8aull) << std::hex << "pinned (slice 3); got 0x" << a.held;
+    EXPECT_EQ(a.end, 0xaf63bd49fd1c5dbbull) << std::hex << "pinned (slice 3); got 0x" << a.end;
     EXPECT_EQ(b.held, a.held);
     EXPECT_EQ(c.held, a.held);
     EXPECT_EQ(b.end, a.end);
@@ -3291,7 +3293,7 @@ TEST(SweSites, ShrinksWithoutFlipFlop) {
             ticks(k == 1 ? hold + 10 : 7);
         }
         EXPECT_EQ(w.changes().size(), log0 + 1) << "no flip-flop short of the margin";
-        // water in the margin (put into the site itself: cover would not grow it for tile 4, and would for 5)
+        // water in the margin (put into the site itself: Sites::setDepthUm would cover it first)
         w.site(0).setDepthUm(wells[3][0], wells[3][1], 500000);
         ticks(1);
         const Sites::Rect r2{ 0, 0, 176, 112 };
@@ -3324,6 +3326,8 @@ TEST(SweSites, ShrinksWithoutFlipFlop) {
     };
     JobSystem js4(4), js8(8);
     const R a = run(nullptr), b = run(&js4), c = run(&js8);
+    EXPECT_EQ(a.held, 0x93008ac36804d7e6ull) << std::hex << "pinned (slice 3); got 0x" << a.held;
+    EXPECT_EQ(a.end, 0x4d472a0cac806f63ull) << std::hex << "pinned (slice 3); got 0x" << a.end;
     EXPECT_EQ(b.held, a.held);
     EXPECT_EQ(c.held, a.held);
     EXPECT_EQ(b.end, a.end);
@@ -3333,9 +3337,9 @@ TEST(SweSites, ShrinksWithoutFlipFlop) {
 }
 
 // (slice 3) Moving water: two dam breaks in one wide site and a third site that dries. The wide site shrinks on both
-// sides while its water spreads, then grows again where the front comes; a side that shrank grows again no sooner than the
-// front needs to cross 2 site tiles, and a side that grew shrinks no sooner than the hold. Exact mass, no water on
-// an inner edge; the same state and log at 1, 4 and 8 threads and with the full scans.
+// sides (x) while its water spreads, and grows north later as the front gets there; were a side to turn, it could not grow
+// within 1 s of shrinking nor shrink within the hold of growing. Exact mass, no water on an inner edge; the same state
+// and log at 1, 4 and 8 threads and with the full scans.
 TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     const Terrain3 t(960, 160, 4);
     struct R { uint64_t mid, end; std::vector<Sites::Change> log; int64_t total; };
@@ -3401,6 +3405,8 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     };
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
+    EXPECT_EQ(a.mid, 0xa8d178e9535c8d9full) << std::hex << "pinned (slice 3); got 0x" << a.mid;
+    EXPECT_EQ(a.end, 0x9c95ba49c4a8ca00ull) << std::hex << "pinned (slice 3); got 0x" << a.end;
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->mid, a.mid);
         EXPECT_EQ(r->end, a.end);
