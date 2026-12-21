@@ -1070,6 +1070,32 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
             std::printf(" | steepest %.3f m at (%d, %d) %s | outside %.4f m, upstairs %.4f m, ground (16, 14) %.4f m\n",
                         worst * 1e-6, wi, wj, wd ? "north" : "east", outsideMean(), AutoLevel(*h, 18, 16) * 1e-6,
                         AutoLevel(*h, 16, 14) * 1e-6);
+            // EXP port ledger (never merged): the last 10 s per port class, then the ports that moved the most water
+            // against the head
+            if (t % 400 == 0)
+                for (int b = 0; b < h->boxCount(); ++b) {
+                    Cells& cc = *h->cells(b);
+                    static const char* nm[4] = { "closed", "down", "free", "drowned" };
+                    std::printf("   ledger box %d [x %d..%d y %d..%d]:", b, h->boxX(b), h->boxX(b) + cc.nx() - 1, h->boxY(b),
+                                h->boxY(b) + cc.ny() - 1);
+                    for (int m = 1; m < 4; ++m) {
+                        const double* r = cc.portLedger(m);
+                        std::printf(" %s net %.3f in %.3f out %.3f U %.4f KEin %.4f KEout %.4f;", nm[m], r[0], r[1], r[2], r[3], r[4], r[5]);
+                    }
+                    std::printf("\n");
+                    std::vector<std::pair<double, int>> top;
+                    for (int q = 0; q < cc.portCount(); ++q) { double o[7]; cc.portLedgerOf(q, o); top.push_back({ -o[3], q }); }
+                    std::sort(top.begin(), top.end());
+                    for (int n = 0; n < (int)top.size() && n < 8; ++n) {
+                        double o[7]; cc.portLedgerOf(top[n].second, o);
+                        int pi, pj, pk; PortDir pd;
+                        cc.portFace(top[n].second, &pi, &pj, &pk, &pd);
+                        static const char* dn[5] = { "W", "E", "S", "N", "D" };
+                        std::printf("    port (%d, %d, k%d) %s mode %s: net %.3f in %.3f out %.3f U %.4f KEin %.4f KEout %.4f\n",
+                                    h->boxX(b) + pi, h->boxY(b) + pj, pk, dn[(int)pd], nm[(int)o[6]], o[0], o[1], o[2], o[3], o[4], o[5]);
+                    }
+                    cc.resetPortLedger();
+                }
         }
     });
     closeView((int)std::lround(runS * 40));

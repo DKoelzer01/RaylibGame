@@ -5,6 +5,7 @@
 #include "jobsystem.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace swe {
@@ -20,6 +21,16 @@ constexpr int64_t kFilmUm = 1000;    // donors thinner than 1 mm round their tra
                                      // droplet whose transfer is under half a micrometre never moves)
 constexpr int kFullMixShift = 4;     // full supported neighbours exchange 1/16 of their velocity difference per substep
 constexpr int kSlabMixShift = 6;     // slabs sideways: biharmonic, 1/64 of 3 (vb - vc) - (va - vd) (passLimit)
+// EXPERIMENT KNOBS (fill pass, never merged): SWE_X=side,vert,wall,drag,bih (mix numerators over 1024; drag mode)
+inline int XKnob(int q) {
+    static const int* v = [] {
+        static int a[8] = { 64, 64, 64, 0, 0, 0, 0, 0 };
+        if (const char* s = std::getenv("SWE_X"))
+            for (int i = 0; i < 8 && *s; ++i) { a[i] = std::atoi(s); while (*s && *s != ',') ++s; if (*s) ++s; }
+        return a;
+    }();
+    return v[q];
+}
 
 // n / d rounded half away from zero (d > 0): mirror symmetric, so a mirrored scene gives a mirrored state.
 inline int64_t RoundDiv(i128 n, i128 d) {
@@ -362,6 +373,7 @@ void Cells::substep(int64_t dtUs) {
             on = rowAwake[q] != 0 || dtUs > rowIdleDtUs[q];
         if (on) proc.push_back(j);
     }
+    if (XKnob(5) > 0 && dF.size() != f.size()) dF.assign(f.size(), 0);
     for (int j : proc) dirtyRow(j);                  // (#4908) the rows this substep computes (see stateHash)
     forRows([this](int j) { passHeads(j); });
     forRows([this](int j) { passFaces(j); });
@@ -425,6 +437,9 @@ void Cells::passHeads(int j) {
             }
             else if (fc >= cap) { hs = z + cap; H[c] = hs + K * (fc - cap); }
             else { hs = z + fc; H[c] = hs; }                           // a slab with its surface open
+            // EXP knob 5: bulk damping of the slot, K * beta/1000 * (fill change last substep), full cells only
+            if (XKnob(5) > 0 && sup[c] && fc >= cap - ten[c] && !dF.empty())
+                H[c] += RoundDiv((i128)K * XKnob(5) * dF[c], 1000);
             Hs[c] = hs;
             aboveConn = fc > 0 && sup[c];
             hsAbove = hs;
@@ -506,6 +521,7 @@ void Cells::passFaces(int j) {
         const int s = InSign(pt.dir), a = AxisOf(pt.dir);
         const int64_t z = floorUm(k), top = z + cap;
         T = 0; A = 0;
+        pt.mode = 0; pt.dH = 0;
         // the face is open from its bottom to the cell top; a Down port needs the 2D bed below the box floor
         int64_t bottom = pt.dir == PortDir::Down ? z : std::max(z, e.bed);
         if (bottom >= top || (pt.dir == PortDir::Down && e.bed >= z)) { pt.u = 0; return; }
@@ -516,15 +532,17 @@ void Cells::passFaces(int j) {
             accIn = held ? RoundDivBy((i128)kG * (e.head - H[ci]) * dt, capDiv) : -kG * dt;
             wetIn = std::min<int64_t>(fcell, cap);
             wetOut = held && e.avail > 0 ? cap : 0;
+            pt.mode = 1; pt.dH = held ? e.head - H[ci] : 0;
         } else {
             accIn = RoundDivBy((i128)kG * (std::max(e.head, bottom) - std::max(H[ci], bottom)) * dt, capDiv);
             wetIn = Clamp64(z + std::min<int64_t>(fcell, cap) - bottom, 0, cap);
             wetOut = e.avail > 0 ? Clamp64(std::min(e.head, top) - bottom, 0, cap) : 0;
+            pt.mode = 2; pt.dH = std::max(e.head, bottom) - std::max(H[ci], bottom);
         }
         A = s * accIn;
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
-        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) cIn = -cOut;  // drowned: as an interior face
+        if (pt.dir != PortDir::Down && e.head >= top && fcell >= cap - ten[ci]) { cIn = -cOut; pt.mode = 3; }  // drowned: as an interior face
         else if (pt.dir != PortDir::Down && cIn > 0) {
             // (#4176 S0 seam pump) a free-surface side face's inflow memory is advected from upwind, as a 2D face's
             // momentum is: semi-implicit, cIn = (cIn dx + L v_ref) / (dx + L), L = |u| dt. v_ref is the velocity of
@@ -686,10 +704,20 @@ void Cells::passImpulse(int j) {
             // 2D law (R = depth); a full 1 m pipe cell walled on four sides R = 0.25 m. Water away from walls and free
             // fall feel none. ds = g dt n^2 |v| / R^(4/3) * 1e9; |v| is the old speed (um/s, max over the axes).
             int64_t ds = 0;
+            int64_t colD = 0;                       // EXP drag mode 1: the floor's friction spread over the column
+            if (XKnob(3) == 1 && kFric > 0 && sup[c]) {
+                int k0 = k;
+                while (k0 > 0 && !sol[idx(i, j, k0 - 1)] && sup[idx(i, j, k0 - 1)] && f[idx(i, j, k0 - 1)] > 0) --k0;
+                const bool floored = k0 == 0 ? portD[(size_t)j * nx + i] < 0 : sol[idx(i, j, k0 - 1)] != 0;
+                int k1 = k;
+                while (k1 + 1 < nz && !sol[idx(i, j, k1 + 1)] && sup[idx(i, j, k1 + 1)] && f[idx(i, j, k1 + 1)] > 0) ++k1;
+                if (floored && k1 > k0)
+                    for (int q = k0; q <= k1; ++q) colD += std::min<int64_t>(f[idx(i, j, q)], cap);
+            }
             if (kFric > 0 && sup[c]) {
                 const int64_t wet = std::min<int64_t>(fc, cap);
                 int64_t aw = 0;                                          // wetted wall area, um over the footprint
-                aw += wall(2, i, j, k, -1) ? cap : 0;
+                aw += wall(2, i, j, k, -1) && colD == 0 ? cap : 0;
                 aw += fc >= cap && wall(2, i, j, k, +1) ? cap : 0;
                 for (int a = 0; a < 2; ++a) aw += (wall(a, i, j, k, -1) ? wet : 0) + (wall(a, i, j, k, +1) ? wet : 0);
                 int64_t sp = 0;
@@ -698,6 +726,7 @@ void Cells::passImpulse(int j) {
                     const int64_t r = std::max<int64_t>(1, (int64_t)DivI128((i128)wet * cap, aw)); // hydraulic radius, um
                     ds = (int64_t)DivI128((i128)kFric * dt * sp, (i128)r * CbrtE4(r) * 1000);
                 }
+                if (colD > 0 && sp > 0) ds += (int64_t)DivI128((i128)kFric * dt * sp, (i128)colD * CbrtE4(colD) * 1000);
             }
             for (int a = 0; a < 3; ++a) {
                 int64_t v = Clamp64(p[a][c] + fc * dv[a], -fc * vmax, fc * vmax);
@@ -781,8 +810,23 @@ void Cells::passLimit(int j) {
         const int64_t fb = f[b], fc = f[c];
         if (fb >= cap - ten[b] && fc >= cap - ten[c]) {
             const int64_t w = std::min(fb, fc);
-            for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+            const int num = sideways ? XKnob(0) : XKnob(1);
+            if (num == 64) {
+                for (int q = 0; q < 3; ++q)
+                    m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+            } else {
+                for (int q = 0; q < 3; ++q)
+                    m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w * num, 1024);
+            }
+            // EXP: biharmonic share on top (num/1024 of 3 (vb - vc) - (va - vd)), sideways only
+            if (sideways && XKnob(4) > 0) {
+                const bool ha = wetSup(a, 1), hd = wetSup(d, 1);
+                for (int q = 0; q < 3; ++q) {
+                    const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
+                    const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
+                    m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w * XKnob(4), 1024);
+                }
+            }
             return;
         }
         if (!sideways || fb < 1 || fc < 1) return;
@@ -792,7 +836,7 @@ void Cells::passLimit(int j) {
         // biharmonic there, scene G's seiche pumped its east windows to a 14 mm standing step (5.3 mm with this).
         if ((!ha && (a == SIZE_MAX || sol[a])) || (!hd && (d == SIZE_MAX || sol[d]))) {
             for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w * XKnob(2), 1024);
             return;
         }
         for (int q = 0; q < 3; ++q) {
@@ -846,6 +890,7 @@ void Cells::passCells(int j) {
             // dt, so only a row whose faces all push exactly nothing stays asleep at any shorter substep
             moved = moved || (ax[xw] | ax[xe] | ay[ys] | az[zd] | az[zu]) != 0 || (j == cfg.ny - 1 && ay[yn] != 0);
             int64_t fc = (int64_t)f[c] + tx[xw] - tx[xe] + ty[ys] - ty[yn] + tz[zd] - tz[zu];
+            if (!dF.empty()) dF[c] = (int32_t)(fc - f[c]);
             f[c] = (int32_t)fc;
             int64_t vabs = 0;
             for (int q = 0; q < 3; ++q) {
@@ -881,6 +926,12 @@ void Cells::serialPortTotals() {
         const int a = AxisOf(pt.dir), s = InSign(pt.dir);
         const int32_t T = a == 0 ? tx[fi] : a == 1 ? ty[fi] : tz[fi];
         pt.lastIn = (int64_t)s * T;
+        {   // EXP port ledger
+            const double t = pt.lastIn * 1e-6, uu = pt.u * 1e-9, U = -t * pt.dH * 1e-6, ke = std::fabs(t) * uu * uu / (2 * 9.81);
+            double* r = pled[pt.mode];
+            r[0] += t; if (t > 0) { r[1] += t; r[4] += ke; } else { r[2] -= t; r[5] += ke; } r[3] += U;
+            pt.net += pt.lastIn; if (t > 0) { pt.gin += pt.lastIn; pt.KEin += ke; } else { pt.gout -= pt.lastIn; pt.KEout += ke; } pt.U += U;
+        }
         External& e = exts[pt.ext];
         e.net += pt.lastIn;
         e.total += pt.lastIn;
@@ -984,7 +1035,7 @@ void Coupled::substepBox(int64_t dtUs) {
         if (net != 0) g.exchangeSeamUm(extCol[e] % n2, extCol[e] / n2, -net);
         // after the mass: the column's depth now includes what arrived
         // (seamMomentum off: what arrives comes at rest, mixed in all the same; the A/B against momentum handed over)
-        const bool sm = c.config().seamMomentum;
+        const bool sm = c.config().seamMomentum && XKnob(6) == 0;   // EXP knob 7: 1 = seam momentum off
         const int64_t mX = sm ? c.externalOutMomentum((int)e, 0) : 0, mY = sm ? c.externalOutMomentum((int)e, 1) : 0;
         const int64_t out = c.externalOutUm((int)e);
         if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
