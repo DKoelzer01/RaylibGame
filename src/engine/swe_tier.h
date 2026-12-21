@@ -349,6 +349,11 @@ public:
     // evaluate() probes every column.
     // Returns false when di, dj or the sizes break those rules (nothing is copied then).
     bool absorb(const Hybrid& o, int di, int dj);
+    // (#4903, Sites slice 2) the tiles (this mask's) whose water may have changed since the last call: out[t] = 1 for a
+    // tile evaluate() probed (its grid blocks or box rows were written, or its source was set), a tile setDepthUm or a
+    // due drop wrote, and every tile after a rebuild, an absorb or set-up; then the marks clear. A tile left 0 holds the
+    // same columnWaterUm in every column as at the last call (Sites' margin scan reads only the marked tiles again).
+    void takeWaterTiles(std::vector<uint8_t>& out);
 
 private:
     struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool empty() const { return x1 <= x0 || y1 <= y0; }
@@ -381,6 +386,7 @@ private:
     std::vector<std::vector<uint8_t>> boxRows;   // per box: its rows of cells changed since the last evaluate
     std::vector<int> probeList, tileBox;         // tiles to probe this evaluate; the box holding each tile (-1: none)
     std::vector<uint8_t> probeMode;              // per tile: 0 kept, 1 every column, 2 the columns of changed box rows
+    std::vector<uint8_t> waterT;                 // (#4903) per tile: its water may have changed (takeWaterTiles)
     std::vector<int32_t> probeN;                 // per tile: columns probed this evaluate
     bool probesOk = false, evalCache = true;
     int64_t nProbed = 0;
@@ -405,6 +411,12 @@ private:
 //   the water then lies at least growTiles site tiles from the moved edge, so the next growth of that side needs it
 //   to cross growTiles - marginTiles tiles first). Sites never shrink in slice 1, so a side cannot flip-flop. Sides
 //   and sites are walked in a fixed order: deterministic, no thread count.
+//   (Slice 2) The scan keeps, per site and mask tile, whether the tile holds water, and reads again only the tiles the
+//   site's Hybrid marks as possibly changed (Hybrid::takeWaterTiles); the bands are whole mask tiles (a site's inner
+//   edges sit on the site-tile grid), so the decision is the full scan's (setGrowCheck compares the two every tick).
+// - (Slice 2) The sites tick in parallel on the pool, one part per site (each Hybrid nests its own passes): sites are
+//   disjoint and each writes only its own Hybrid, so the state is the same for any thread count. Growth and merges
+//   run after every site's tick, on the calling thread, in site order.
 // - Two sites mergeGapTiles site tiles apart or closer (Chebyshev, diagonals count; overlapping too) merge into one
 //   site over their bounding rectangle, repeated until no two are that close (as the boxes merge). Growth and merges
 //   build the new site fresh and copy every old site into it (Hybrid::absorb): integer copies, the mass and the
@@ -415,8 +427,6 @@ private:
 //   state folds, in site order ((y0, x0)), each site's rectangle and Hybrid hash: a new definition, independent of
 //   the thread count and of the order sites were made in.
 // Not in slice 1, the remaining steps:
-// - parallel site stepping (StepGrids);
-// - a cheaper margin scan than walking columnWaterUm over the margin bands each tick;
 // - building a site's terrain from rock runs (RockColumns), not a temporary columns x layers Terrain3;
 // - shrinking, dropping and splitting sites, with hysteresis;
 // - wiring Sites into the server and the scenes;
@@ -464,9 +474,18 @@ public:
     int64_t edgeWaterUm() const;
     struct Change { int64_t tick; Rect r; int members; };   // a site made, grown or merged at tick (log for tests)
     const std::vector<Change>& changes() const { return log; }
+    // (slice 2) the margin scan: off reads every column of every band each tick (slice 1's scan; the same decisions)
+    void setGrowCache(bool on) { growCache = on; }
+    // tests: every tick also run the full scan and count the sides where it disagrees with the one used
+    void setGrowCheck(bool on) { growCheck = on; }
+    int64_t growMismatches() const { return nGrowMis; }
+    int64_t growChecks() const { return nGrowChk; }   // sides compared
+    int64_t scannedColumns() const { return nScanCols; }   // columns the scan used read (columnWaterUm calls)
+    int64_t fullScanColumns() const { return nFullCols; }  // columns the check's full scan read
 
 private:
-    struct Site { Rect r; std::unique_ptr<Hybrid> h; };
+    // wetT: per mask tile of the site, 0 dry, 1 water in a column, 2 not known (read again when a band needs it)
+    struct Site { Rect r; std::unique_ptr<Hybrid> h; std::vector<uint8_t> wetT; };
     Config c2;
     Config3 c3;
     TierConfig tc;
@@ -478,6 +497,12 @@ private:
     int64_t tickN = 0;
     int nGrow = 0, nMerge = 0;
     std::vector<Change> log;
+    bool growCache = true, growCheck = false;
+    int64_t nGrowMis = 0, nGrowChk = 0, nScanCols = 0, nFullCols = 0;
+    std::vector<uint8_t> marks;   // grow's scratch (Hybrid::takeWaterTiles)
+    // the inner sides (bit West..North) of site s with water in their margin band: from the cached tiles (cached) or by
+    // reading every band column
+    int wetSides(Site& s, bool cached, int64_t& cols);
     Rect snap(int i0, int j0, int i1, int j1, int pad) const;  // the site tiles over columns, pad tiles round, clipped
     bool inner(const Rect& r, int side) const;                // side (West..North) of r is not the world's edge
     // the sites become the rectangles `want` (one per site, never smaller than the site, then extra new ones):
