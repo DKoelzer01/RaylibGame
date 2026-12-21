@@ -11,6 +11,11 @@ supersedes: []
 verified: 2026-12-10 92d03199 kb-review (unverified: flake status after #3440)
 status: draft
 ---
+
+**Obsolete (user ruling 2026-12-12 "Water: CPU only"; GPU sim deleted, #4907):** the `--scenario-parity` tool and the
+GPU run it compared against no longer exist, so this card's symptom and its fix are history. Kept so old issue
+references still resolve; do not run parity work (`water.cpu-only-fluid-sim`). Historical text below.
+
 Symptom: `--scenario-parity fluid/displaced 700` passed 4 of 6 runs on plain staging (CPU and GPU parted at tick 1, 4
 or 13; #3427). Part of the cause was the lockstep tick grid starting on a wall-clock dependent frame; #3440 anchors it
 per scenario step (water.switch-fluid-lockstep) and the check then passed 10 of 10. If it flakes again, one pass proves

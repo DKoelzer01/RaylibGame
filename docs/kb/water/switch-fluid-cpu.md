@@ -11,6 +11,14 @@ supersedes: []
 verified: 2026-12-04 fa7f157d water-session
 status: reviewed
 ---
+
+**Obsolete (user ruling 2026-12-12 "Water: CPU only"; GPU sim deleted, #4907):** the `FLUID_CPU` switch no longer
+exists: nothing in src/ or tools/ reads it (the only `FLUID_CPU_*` read left is `FLUID_CPU_FULLFIRST`), and water
+always runs the CPU kernel `FluidKernel::Substep` (`water.cpu-only-fluid-sim`; see the comment in
+src/engine/envflag.h). The `-cpu` scenario twins still exist but no longer set the flag (for example
+`fluid/u-bend-cpu` is a plain `Build(s)`); they are named variants now. Historical text below; do not re-add a
+GPU/CPU selector without a new user ruling.
+
 `FLUID_CPU` (no `RAYLIBGAME_` prefix), read with `EnvFlag` once, at the first tick: `gpuMode = !EnvFlag("FLUID_CPU") &&
 GpuInit()`. Default: GPU compute when available, else the CPU kernel (the log line "Fluid: GPU compute" or "Fluid: CPU
 (no compute)"). `Fluid::GpuMode()` reports it.
