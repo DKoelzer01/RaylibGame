@@ -3,9 +3,12 @@
 #include "plots.h" // kShapes, kShapeCount, PartType, PartName
 #include "imgui.h"
 #include "buildtool.h" // extern BuildToolState& buildTool; int part
+#include "hotbar.h" // kHotbarSlots
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <cctype>
+#include <map>
 
 namespace ShapePicker {
 
@@ -13,6 +16,7 @@ namespace {
 
 std::vector<int> favourites;
 std::vector<int> recent;
+std::map<int, std::string> hotbarShapes;
 char search[64] = { 0 };
 Cat category = Cat::All;
 
@@ -20,6 +24,14 @@ bool open = false;   // the panel is showing (a quick view while the key is held
 bool pinned = false; // the panel stays open after the key is released
 float heldSec = 0.0f; // seconds the ShapePicker key has been held this press (s)
 bool wasHeld = false; // the key was held on the previous frame: detects press and release edges
+int focus = -1;
+
+int ShapeIndexOfName(const char* name) {
+    for (int i = 0; i < kShapeCount; ++i) {
+        if (strcmp(PartName(kShapes[i]), name) == 0) return i;
+    }
+    return -1;
+}
 
 bool ContainsCaseInsensitive(const char* name, const char* needle) {
     if (!*needle) return true;
@@ -71,10 +83,12 @@ Cat CategoryOf(int shapeIndex) {
 void Reset() {
     favourites.clear();
     recent.clear();
+    hotbarShapes.clear();
     search[0] = 0;
     category = Cat::All;
     open = false;
     pinned = false;
+    focus = -1;
     heldSec = 0.0f;
     wasHeld = false;
 }
@@ -93,6 +107,7 @@ void Frame(const PlayerInput& in, bool buildActive, float dt) {
             // First frame of a new press: start from a clean view of every shape.
             SetSearch("");
             SetCategory(Cat::All);
+            focus = -1;
         }
         if (held) {
             open = true; // the quick view while held; stays open when pinned
@@ -119,8 +134,11 @@ void SetCategory(Cat c) { category = c; }
 Cat Category() { return category; }
 
 void SetSearch(const char* s) {
-    std::strncpy(search, s ? s : "", sizeof(search) - 1);
-    search[sizeof(search) - 1] = 0;
+    if (strcmp(search, s ? s : "") != 0) {
+        std::strncpy(search, s ? s : "", sizeof(search) - 1);
+        search[sizeof(search) - 1] = 0;
+        focus = -1;
+    }
 }
 const char* Search() { return search; }
 std::vector<int> Visible() {
@@ -171,7 +189,139 @@ void NotePicked(int shapeIndex) {
     if (recent.size() > 8) recent.pop_back();
 }
 
+std::vector<int> CycleOrder() {
+    std::vector<int> fav = favourites;
+    std::sort(fav.begin(), fav.end());
+    for (int r : recent)
+        if (std::find(fav.begin(), fav.end(), r) == fav.end()) fav.push_back(r);
+    if (fav.empty())
+        for (int i = 0; i < kShapeCount; ++i) fav.push_back(i);
+    return fav;
+}
+
+int NextInCycle(int currentShape, int dir) {
+    const std::vector<int> order = CycleOrder();
+    const int n = (int)order.size();
+    auto it = std::find(order.begin(), order.end(), currentShape);
+    if (it == order.end()) return dir > 0 ? order.front() : order.back();
+    const int k = (int)(it - order.begin());
+    return order[((k + (dir > 0 ? 1 : n - 1)) % n)];
+}
+
+void CycleList(int dir) {
+    int cur = -1;
+    for (int i = 0; i < kShapeCount; ++i) if ((int)kShapes[i] == buildTool.part) cur = i;
+    const int next = NextInCycle(cur, dir);
+    buildTool.part = (int)kShapes[next];
+    const int sel = Hotbar_Selected();
+    if (!HotbarShape(sel).empty()) BindSlot(sel, TileName(next)); // (#3406) a deliberate change on a bound slot rebinds it
+}
+
+std::string FavouritesLine() {
+    if (favourites.empty()) return "";
+    std::vector<int> fav = favourites;
+    std::sort(fav.begin(), fav.end());
+    std::string s = "favourites";
+    for (int i : fav) s += " " + std::to_string(i);
+    return s + "\n";
+}
+
+bool LoadFavouritesLine(const char* tok, FILE* f) {
+    if (strcmp(tok, "favourites") != 0) return false;
+    char rest[256] = {};
+    favourites.clear();
+    if (!fgets(rest, sizeof(rest), f)) return true;
+    for (const char* p = rest; *p;) {
+        char* end = nullptr;
+        const long v = strtol(p, &end, 10);
+        if (end == p) break;
+        if (v >= 0 && v < kShapeCount && !IsFavourite((int)v)) favourites.push_back((int)v);
+        p = end;
+    }
+    return true;
+}
+
+void BindSlot(int slot, const char* partName) {
+    if (slot < 0 || slot >= kHotbarSlots || !partName || ShapeIndexOfName(partName) < 0) return;
+    hotbarShapes[slot] = partName;
+}
+
+const std::string& HotbarShape(int slot) {
+    auto it = hotbarShapes.find(slot);
+    static const std::string empty;
+    return it != hotbarShapes.end() ? it->second : empty;
+}
+
+void ApplySlotShape(int slot) {
+    int idx = ShapeIndexOfName(HotbarShape(slot).c_str());
+    if (idx >= 0) {
+        buildTool.part = (int)kShapes[idx];
+    }
+}
+
+void HotbarShapeSave(FILE* f) {
+    for (const auto& kv : hotbarShapes) {
+        fprintf(f, "hotbarshape %d %s\n", kv.first, kv.second.c_str());
+    }
+}
+
+bool LoadHotbarShapeLine(const char* tok, FILE* f) {
+    if (strcmp(tok, "hotbarshape") != 0) return false;
+    int slot = -1;
+    if (fscanf(f, " %d", &slot) != 1) { // malformed: drop the rest of the line so it is not read as tokens
+        char junk[256];
+        if (fgets(junk, sizeof(junk), f)) {
+            while (!strchr(junk, '\n') && fgets(junk, sizeof(junk), f)) {}
+        }
+        return true;
+    }
+    // Consume the rest of the line, which holds the part name (may contain spaces).
+    char line[128];
+    if (!fgets(line, sizeof(line), f)) return true;
+    char* name = line;
+    while (*name == ' ') ++name;
+    size_t len = strlen(name);
+    while (len > 0 && (name[len - 1] == '\r' || name[len - 1] == '\n' || name[len - 1] == ' ')) {
+        name[--len] = '\0';
+    }
+    if (slot >= 0 && slot < kHotbarSlots && ShapeIndexOfName(name) >= 0) {
+        hotbarShapes[slot] = name;
+    }
+    return true;
+}
+
 int Pick(int shapeIndex) { NotePicked(shapeIndex); return (int)kShapes[shapeIndex]; }
+
+int Focus() {
+    int n = (int)Visible().size();
+    if (n == 0 || focus < 0) return -1;
+    return std::min(focus, n - 1);
+}
+
+void MoveFocus(int step) {
+    int n = (int)Visible().size();
+    if (n == 0) {
+        focus = -1;
+    } else if (focus < 0) {
+        focus = step < 0 ? n - 1 : 0;
+    } else {
+        focus = ((focus + step) % n + n) % n;
+    }
+}
+
+int PickFocused() {
+    std::vector<int> vis = Visible();
+    if (vis.empty()) return -1;
+    int f = Focus();
+    int picked = Pick(vis[f >= 0 ? f : 0]);
+    buildTool.part = picked;
+    return picked;
+}
+
+void Close() {
+    open = false;
+    pinned = false;
+}
 
 void Draw() {
     if (!IsOpen()) return;
@@ -202,9 +352,19 @@ void Draw() {
         synced = true;
     }
     ImGui::InputTextWithHint("##shapesearch", "search shapes", buf, sizeof(buf));
+    const bool searchActive = ImGui::IsItemActive();
     SetSearch(buf);
-    if (ImGui::IsKeyPressed(ImGuiKey_Enter) && !Visible().empty())
-        buildTool.part = Pick(Visible().front());
+    if (ImGui::IsKeyPressed(ImGuiKey_Enter) && !Visible().empty()) {
+        if (searchActive) buildTool.part = Pick(Visible().front());
+        else PickFocused();
+    }
+    if (!searchActive) {
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) MoveFocus(-1);
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) MoveFocus(1);
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) MoveFocus(-6);
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) MoveFocus(6);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) Close();
 
     // Tiles, 6 per row
     auto vis = Visible();
@@ -213,10 +373,16 @@ void Draw() {
         const char* label = TileName(idx);
         if ((int)kShapes[idx] == buildTool.part) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.5f, 0.25f, 1.0f));
-            if (ImGui::SmallButton(label)) buildTool.part = Pick(idx);
+            if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); } // (#3406) picking binds too.
             ImGui::PopStyleColor();
         } else {
-            if (ImGui::SmallButton(label)) buildTool.part = Pick(idx);
+            if (n == Focus()) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.35f, 0.6f, 1.0f));
+                if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); }
+                ImGui::PopStyleColor();
+            } else {
+                if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); }
+            }
         }
         ImGui::SameLine();
         char lbl[32];
@@ -269,7 +435,7 @@ TEST(ShapePickerLogic, SearchIsACaseInsensitiveWordPrefix) {
     SetSearch("BEAM");
     EXPECT_EQ(Visible(), (std::vector<int>{4, 5, 6}));
     SetSearch("pane");
-    EXPECT_EQ(Visible(), (std::vector<int>{9}));
+    EXPECT_EQ(Visible(), (std::vector<int>{9, 14}));
     SetSearch("zzz");
     EXPECT_EQ(Visible(), (std::vector<int>{}));
     SetSearch("");
@@ -291,6 +457,65 @@ TEST(ShapePickerLogic, FavouriteTogglesAndShowsInItsCategory) {
     EXPECT_EQ(Visible(), (std::vector<int>{3}));
     EXPECT_FALSE(ToggleFavourite(3));
     EXPECT_EQ(Visible(), (std::vector<int>{}));
+}
+
+TEST(ShapePickerCycle, FallsBackToEveryShapeWhenListsEmpty) {
+    Reset();
+    EXPECT_EQ((int)CycleOrder().size(), kShapeCount);
+    EXPECT_EQ(NextInCycle(0, 1), 1);
+    EXPECT_EQ(NextInCycle(0, -1), kShapeCount - 1);
+    EXPECT_EQ(NextInCycle(kShapeCount - 1, 1), 0);
+}
+
+TEST(ShapePickerCycle, CyclesFavouritesThenRecentOnly) {
+    Reset();
+    ToggleFavourite(7); ToggleFavourite(2);
+    NotePicked(5); NotePicked(7); // 7 is both: listed once
+    EXPECT_EQ(CycleOrder(), (std::vector<int>{2, 7, 5}));
+    EXPECT_EQ(NextInCycle(2, 1), 7);
+    EXPECT_EQ(NextInCycle(5, 1), 2);
+    EXPECT_EQ(NextInCycle(2, -1), 5);
+    EXPECT_EQ(NextInCycle(9, 1), 2);  // not in the list: enter at the ends
+    EXPECT_EQ(NextInCycle(9, -1), 5);
+}
+
+TEST(ShapePickerCycle, WheelCycleDoesNotNoteRecent) {
+    Reset();
+    ToggleFavourite(3); ToggleFavourite(7);
+    buildTool.part = (int)kShapes[3];
+    CycleList(1);
+    EXPECT_EQ(buildTool.part, (int)kShapes[7]);
+    EXPECT_TRUE(Recent().empty());
+}
+
+TEST(ShapePickerSave, FavouritesLineRoundTripsAscending) {
+    Reset();
+    EXPECT_EQ(FavouritesLine(), "");
+    ToggleFavourite(7); ToggleFavourite(2);
+    EXPECT_EQ(FavouritesLine(), "favourites 2 7\n");
+    const char* path = "shapepicker_fav_test.tmp";
+    FILE* w = fopen(path, "wb"); ASSERT_TRUE(w);
+    fputs("favourites 2 7\nfavourites_x 1\n", w); fclose(w);
+    Reset();
+    NotePicked(4);
+    FILE* r = fopen(path, "rb"); ASSERT_TRUE(r);
+    char tok[64] = {};
+    ASSERT_EQ(fscanf(r, "%63s", tok), 1);
+    EXPECT_TRUE(LoadFavouritesLine(tok, r));
+    EXPECT_TRUE(IsFavourite(2)); EXPECT_TRUE(IsFavourite(7));
+    EXPECT_EQ(Recent(), (std::vector<int>{4})) << "Recent is session-only";
+    ASSERT_EQ(fscanf(r, "%63s", tok), 1);
+    EXPECT_FALSE(LoadFavouritesLine(tok, r)) << "another token is not ours";
+    fclose(r); remove(path);
+}
+
+TEST(ShapePickerSave, OldFileWithoutTheLineLoadsNone) {
+    Reset();
+    ToggleFavourite(1);
+    EXPECT_FALSE(LoadFavouritesLine("hotbar", stdin));
+    EXPECT_TRUE(IsFavourite(1)) << "untouched until a favourites line is read";
+    Reset();
+    EXPECT_EQ(FavouritesLine(), "");
 }
 
 TEST(ShapePickerState, TapPinsLongHoldCloses) {
@@ -317,5 +542,116 @@ TEST(ShapePickerPick, PickReturnsThePartTypeAndRecordsRecent) {
     ASSERT_EQ(r.size(), 2u);
     EXPECT_EQ(r[0], 2);
     EXPECT_EQ(r[1], 7);
+}
+
+TEST(ShapePickerFocus, MoveFocusWrapsAndClamps) {
+    Reset();
+    EXPECT_EQ(Focus(), -1);
+    MoveFocus(1);
+    EXPECT_EQ(Focus(), 0);
+    MoveFocus(2);
+    EXPECT_EQ(Focus(), 2);
+    SetSearch("pane");
+    MoveFocus(1);
+    EXPECT_EQ(Focus(), 0);
+    MoveFocus(-1);
+    EXPECT_EQ(Focus(), 1);
+    SetSearch("zzz");
+    EXPECT_EQ(Focus(), -1);
+}
+
+TEST(ShapePickerFocus, EnterPicksTheFocusedTile) {
+    Reset();
+    buildTool.part = (int)PartType::Cube;
+    SetSearch("pane");
+    MoveFocus(1);
+    EXPECT_EQ(PickFocused(), (int)kShapes[9]);
+    EXPECT_EQ(buildTool.part, (int)kShapes[9]);
+    EXPECT_EQ(Recent().front(), 9);
+    Reset();
+    EXPECT_EQ(PickFocused(), (int)kShapes[0]);
+    SetSearch("zzz");
+    EXPECT_EQ(PickFocused(), -1);
+}
+
+TEST(ShapePickerFocus, CloseShutsAPinnedPanel) {
+    Reset();
+    PlayerInput in; in.hold(Act::ShapePicker);
+    Frame(in, true, 0.05f); Frame(PlayerInput(), true, 0.05f);
+    EXPECT_TRUE(IsPinned());
+    Close();
+    EXPECT_FALSE(IsOpen());
+    EXPECT_FALSE(IsPinned());
+}
+
+TEST(ShapePickerHotbarShape, LinesRoundTripAscending) {
+    Reset();
+    BindSlot(3, "slab");
+    BindSlot(0, "beam 1 m");
+    BindSlot(10, "slab");
+    BindSlot(1, "nonsense");
+    EXPECT_EQ(HotbarShape(10), "");
+    EXPECT_EQ(HotbarShape(1), "");
+    const char* path = "shapepicker_hotbarshape_test.tmp";
+    FILE* w = fopen(path, "wb"); ASSERT_TRUE(w);
+    HotbarShapeSave(w);
+    fclose(w);
+    FILE* r1 = fopen(path, "rb"); ASSERT_TRUE(r1);
+    char line[256];
+    bool seen0 = false, seen3 = false;
+    while (fgets(line, sizeof(line), r1)) {
+        if (strcmp(line, "hotbarshape 0 beam 1 m\n") == 0) {
+            EXPECT_FALSE(seen3) << "0 must come before 3";
+            seen0 = true;
+        } else if (strcmp(line, "hotbarshape 3 slab\n") == 0) {
+            EXPECT_TRUE(seen0) << "3 must come after 0";
+            seen3 = true;
+        }
+    }
+    EXPECT_TRUE(seen0);
+    EXPECT_TRUE(seen3);
+    fclose(r1);
+    Reset();
+    FILE* r = fopen(path, "rb"); ASSERT_TRUE(r);
+    char tok[64] = {};
+    int loaded = 0;
+    while (fscanf(r, "%63s", tok) == 1) {
+        if (LoadHotbarShapeLine(tok, r)) ++loaded;
+    }
+    EXPECT_EQ(loaded, 2);
+    EXPECT_EQ(HotbarShape(0), "beam 1 m");
+    EXPECT_EQ(HotbarShape(3), "slab");
+    EXPECT_FALSE(LoadHotbarShapeLine("favourites", stdin));
+    fclose(r);
+    remove(path);
+    Reset();
+}
+
+TEST(ShapePickerHotbarShape, CyclingOnABoundSlotRebindsIt) {
+    Reset();
+    const int sel = Hotbar_Selected();
+    ToggleFavourite(3); ToggleFavourite(7);
+    buildTool.part = (int)kShapes[3];
+    CycleList(1);
+    EXPECT_EQ(HotbarShape(sel), "") << "an unbound slot stays unbound";
+    BindSlot(sel, TileName(3));
+    buildTool.part = (int)kShapes[3];
+    CycleList(1);
+    EXPECT_EQ(HotbarShape(sel), TileName(7)) << "a bound slot follows the cycled shape";
+    Reset();
+}
+
+TEST(ShapePickerHotbarShape, ApplySetsTheBoundShapeOnly) {
+    Reset();
+    buildTool.part = (int)kShapes[0];
+    BindSlot(2, "post");
+    ApplySlotShape(2);
+    EXPECT_EQ(buildTool.part, (int)PartType::Post);
+    ApplySlotShape(5);
+    EXPECT_EQ(buildTool.part, (int)PartType::Post);
+    BindSlot(2, "slab");
+    ApplySlotShape(2);
+    EXPECT_EQ(buildTool.part, (int)PartType::Slab);
+    Reset();
 }
 #endif

@@ -5,7 +5,8 @@
 // ballistic arc, comes to rest on the ground and burns for a minute. While it burns at rest it is a source in the light
 // grid (lightlevel.h), not a point light: it costs no point-light slot (#1739/#1576) and the creatures' and caves' light
 // reads see it with no code of their own. Its reach fades to nothing over its last seconds, then it is gone.
-// Local only: flares are not saved and do not replicate yet (a client cannot throw one; a host's flare is its own).
+// Flares are not saved. A client's throw asks the host (a MsgFire with item "flare"); the host adjudicates and
+// broadcasts MsgFlareThrow to clients on that body, which spawn a replica here (#2079).
 
 #include "dvec3.h"
 #include <raylib.h>
@@ -18,6 +19,7 @@ class Planetoid;
 constexpr float kFlareBurnSeconds = 60.0f; // (user, 2026-11-27)
 constexpr float kFlareFadeSeconds = 10.0f; // the last seconds the reach shrinks to 0 (GUESS)
 constexpr float kFlareReach = 16.0f;       // m of light-grid reach at full burn, between a torch's 12 and a lamp's 20 (user, 2026-11-27)
+constexpr float kFlareThrowSpeed = 12.0f; // m/s off the hand (GUESS: a few metres' lob, ~15 m on the flat)
 
 // A flare thrown from `from` (body-local) with `velocity` (body-local m/s); burnSeconds < 0: kFlareBurnSeconds.
 void Flares_Throw(Planetoid& body, const DVec3& from, Vector3 velocity, float burnSeconds = -1.0f);

@@ -58,7 +58,7 @@ using WaterField::CellKind;
 // The kind table, read by the step job (written only at startup): sideways divisor and film limit per kind.
 std::vector<Fluid::Kind> kinds(1);
 int kindVisc[8] = { 5, 5, 5, 5, 5, 5, 5, 5 }, kindMinSpread[8] = { 10, 10, 10, 10, 10, 10, 10, 10 };
-constexpr float kSiteReach = 256.0f;   // m: a site reaches this far from its origin (16 bricks of 1 m cells)
+constexpr float kSiteReach = 256.0f;   // m: a site reaches this far from its origin (16 bricks of 1 m cells, 64 of 0.25 m cells)
 // Tests only: RAYLIBGAME_FLUID_SITE_BRICKS=N shrinks a site so a pond straddles its edge (#384).
 inline int SiteBricks() {
     static const int n = getenv("RAYLIBGAME_FLUID_SITE_BRICKS") ? std::max(1, atoi(getenv("RAYLIBGAME_FLUID_SITE_BRICKS")))
@@ -118,7 +118,7 @@ inline void KindFriction(int kind, float& lin, float& quad) {
     lin = 0.05f * v;
     quad = 0.005f * v * v;
 }
-constexpr int kSleepSteps = 120;       // 2 s without change: a brick sleeps
+constexpr int kSleepSteps = 120;       // 120 substeps (~1 s at 120 a second) without change: a brick sleeps
 constexpr int kSettleSteps = 180;      // 3 s window: a brick whose cells all moved less than kSettleDiff in it sleeps (#366)
 // Fill units for 1.6 cm (4 at 1 m, 16 at 0.25 m: in units a quarter-metre cell's resting water never settled, W4c #674).
 const int kSettleDiff = std::max(4, (int)lroundf(0.016f * 255.0f / WaterField::CellSize()));
@@ -150,7 +150,7 @@ inline int InitPace(int pending) {     // bricks a step while `pending` wait (RA
     static const int forced = [] { const char* e = getenv("RAYLIBGAME_FLUID_INIT"); return e ? std::max(1, atoi(e)) : 0; }();
     return forced ? forced : (pending <= kInitSmallQueue ? kInitPerStepFast : kInitPerStepDefault);
 }
-// Bricks per site: 4096 of 1 m cells; smaller cells need more for the same water surface (1/cell^2), at most 32768 (~1.2 GB
+// Bricks per site: 4096 at 1 m cells (the base of the formula; 0.25 m cells give 65536, capped below); smaller cells need more for the same water surface (1/cell^2), at most 32768 (~1.2 GB
 // of CPU bricks: W4c #642).
 inline int MaxBricks() { static const int n = std::min(32768, (int)lroundf(4096.0f / (WaterField::CellSize() * WaterField::CellSize()))); return n; }
 
@@ -185,6 +185,7 @@ struct Brick {
     bool active = true;
     int idle = 0;
     bool changed = true;            // since the last publish
+    bool flowing = false; // (#747) planned column flow ran in this brick last tick (RAYLIBGAME_FLUID_FLOW_SPLIT): the wake edge compares against it. Runtime state: never saved.
     bool cpuLodSkip = false;       // RAYLIBGAME_CPU_LOD (#3650): skipped this tick - keeps its slot, g.processed is 0
     bool cpuFarSkip = false;  // (#3757) skipped by distance, not quiet: splits the skip counters
     int cpuFarAge = 0;        // (#3757) ticks counted while ready+active; stepped when cpuFarAge % 4 == 0
@@ -2225,6 +2226,7 @@ long long cpuFarSkipped = 0; // bricks far-skipped since start (#3757): tests an
 long long cpuRingPacked = 0;  // ring bricks packed since start (#747): tests and a debug readout
 long long cpuRingTrimmed = 0; // ring bricks trimmed since start (#747): tests and a debug readout
 long long cpuScanVisits = 0; // bricks the CPU tick's list scan visited since start (#747 lane 202): tests and a debug readout
+long long cpuBrickWalks = 0; // brick-map entries the persistent CPU tick's scans touched (#4880): tests count the walk work
 long long cpuScanSleep = 0;  // of those visits, bricks that were not ready or asleep (#747 lane 202)
 // (#3757, #3924) Far when over kFarMetres from every focus on the brick's body. Guards as LodQuiet.
 bool FarSkip(const Site& s, const Brick& b) {
@@ -2351,22 +2353,25 @@ static void CpuTickPersistent(int n) {
             for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), true);
         }
     } else {
+    // (#4880) One walk of the brick maps: the awake bricks go on a list in map order (what the second walk visited), and the
+    // second pass reads that list. The flags set below never change `active`/`ready`, so the list is what the old second scan found.
+    static std::vector<std::pair<Brick*, Site*>> awakeList; // reused: no per-tick allocation
+    awakeList.clear();
+    long long scanned = 0;
     for (auto& s : sites) for (auto& kv : s->bricks) if (Brick* b = kv.second.get()) {
-        ++cpuScanVisits;
-        if (b->ready && b->active) { b->hashDirty = true; ++b->cpuFarAge; } // (#3757)
+        ++scanned;
+        if (b->ready && b->active) { b->hashDirty = true; ++b->cpuFarAge; awakeList.push_back({ b, s.get() }); } // (#3757)
         const bool lod = gCpuLod && b->ready && b->active && LodQuiet(*b);
         b->cpuFarSkip = !lod && b->ready && b->active && b->cpuFarAge % 4 != 0 && FarSkip(*s, *b);
         b->cpuLodSkip = lod || b->cpuFarSkip;
     }
-    for (auto& s : sites)
-        for (auto& kv : s->bricks) {
-            Brick* b = kv.second.get();
-            ++cpuScanVisits;
-            if (!b->ready || !b->active) { ++cpuScanSleep; continue; }
-            if (b->cpuLodSkip) { if (b->cpuFarSkip) ++cpuFarSkipped; else ++cpuLodSkipped; skipped.push_back(b); }
-            add(b, s.get(), !b->cpuLodSkip);
-            for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, s.get(), !o->cpuLodSkip);
-        }
+    cpuScanVisits += 2 * scanned; cpuScanSleep += scanned - (long long)awakeList.size(); // counted as the two full walks were
+    cpuBrickWalks += scanned + (long long)awakeList.size();
+    for (auto& [b, sp] : awakeList) {
+        if (b->cpuLodSkip) { if (b->cpuFarSkip) ++cpuFarSkipped; else ++cpuLodSkipped; skipped.push_back(b); }
+        add(b, sp, !b->cpuLodSkip);
+        for (int fc = 0; fc < 6; ++fc) if (Brick* o = b->nbr[fc]; o && (o->active || RunsBeside(*o, fc))) add(o, sp, !o->cpuLodSkip);
+    }
     }
     const int processedCount = (int)list.size();
     // Pass 2: read-only ring (neighbours of processed bricks)
@@ -2509,12 +2514,16 @@ static void CpuTickPersistent(int n) {
         }
         slotDrift[li] = drift;
     });
+    const bool flowSplit = EnvFlag("RAYLIBGAME_FLUID_FLOW_SPLIT"); // (#747) read once per tick, like the kernel's gFlowSplit
     for (int li = 0; li < processedCount; ++li) {
         int i = list[li];
         Brick* br = cpuOwners[i];
         Site* ss = cpuOwnerSites[i];
         const uint32_t fl = g.flags[i];
         if (g.sinkOut[i] && br->sinkRelease >= 0 && br->sinkRelease < (int)ss->releases.size()) ss->releases[br->sinkRelease].sinkUnits += (double)(int32_t)g.sinkOut[i];
+        const bool nowFlow = flowSplit && (fl & (1u << 7)) != 0u;
+        const bool flowEdge = nowFlow != br->flowing;
+        br->flowing = nowFlow;
         if (fl & 1u) {
             const int drift = slotDrift[li];
             if (br->settled && drift <= kSettleDiff) br->changed = true;
@@ -2523,6 +2532,8 @@ static void CpuTickPersistent(int n) {
                 Touch(br);
                 for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->hashDirty = true; o->active = true; o->idle = 0; }
             }
+        } else if (flowEdge) { // (#747) a flowing start or stop edge wakes the neighbours once; a flowing tick does not
+            for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->active = true; o->idle = 0; }
         } else if (br->active && (br->idle += n) > kSleepSteps) {
             br->active = false;
             br->zeroFaces = true;
@@ -2895,11 +2906,15 @@ void CpuTick(int n) {
         slotDrift[li] = drift;
     });
     TickMark();
+    const bool flowSplit = EnvFlag("RAYLIBGAME_FLUID_FLOW_SPLIT"); // (#747) read once per tick, like the kernel's gFlowSplit
     for (int li = 0; li < (int)list.size(); ++li) {
         const int i = list[li];
         Brick* br = slots[i];
         const uint32_t fl = g.flags[i];
         if (g.sinkOut[i] && br->sinkRelease >= 0 && br->sinkRelease < (int)slotSite[i]->releases.size()) slotSite[i]->releases[br->sinkRelease].sinkUnits += (double)(int32_t)g.sinkOut[i]; // net, signed (#875) // #656
+        const bool nowFlow = flowSplit && (fl & (1u << 7)) != 0u;
+        const bool flowEdge = nowFlow != br->flowing;
+        br->flowing = nowFlow;
         if (fl & 1u) {
             const int drift = slotDrift[li];
             if (br->settled && drift <= kSettleDiff) br->changed = true; // a resting brick at the edge: stays asleep (#366)
@@ -2908,6 +2923,8 @@ void CpuTick(int n) {
                 Touch(br);
                 for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->hashDirty = true; o->active = true; o->idle = 0; }
             }
+        } else if (flowEdge) { // (#747) a flowing start or stop edge wakes the neighbours once; a flowing tick does not
+            for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->active = true; o->idle = 0; }
         } else if (br->active && (br->idle += n) > kSleepSteps) {
             br->active = false;
         }
@@ -4802,7 +4819,7 @@ std::vector<FluidSimSwitch> Fluid_SimSwitches() {
     // these desyncs silently. The FluidSimSwitchAudit companion test fails on a new unlisted read in any of the three.
     static const char* kSimSwitches[] = {
         "FLUID_ADVECT_Q", "FLUID_CARRY", "FLUID_COLUMNS", "FLUID_COL_QUARTER", "FLUID_DAMP", "FLUID_NOADVECT",
-        "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FILM_EVAP", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_GSCALE",
+        "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FILM_EVAP", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_FLOW_SPLIT", "RAYLIBGAME_FLUID_GSCALE",
         "RAYLIBGAME_FLUID_INIT", "RAYLIBGAME_FLUID_LEVEL", "RAYLIBGAME_FLUID_LOCKSTEP",
         "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_PRESSURE", "RAYLIBGAME_FLUID_SHARE_INT", "RAYLIBGAME_FLUID_SITE_BRICKS",
         "RAYLIBGAME_FLUID_SUBSTEP_SCALE", "RAYLIBGAME_GEN_ORIGINAL_GROUND",
@@ -6629,6 +6646,25 @@ TEST(FluidCensus, ScanVisitsCountEveryBrickTheTickScans) {
     EXPECT_EQ(gCensus.scanVisits, 30) << "three bricks scanned a tick, ten ticks";
     EXPECT_EQ(gCensus.scanSleep, 30) << "every one passed over as asleep";
     gFluidCensus = false; gCensus.Reset();
+}
+
+// (#4880) The persistent CPU tick walks the brick maps once and visits only the awake bricks in its second pass: with all
+// asleep that is one touch per brick a tick (it was two); with one awake it is one per brick plus one. The scan counters keep
+// counting as the two full walks did.
+TEST(FluidCensus, PersistentTickWalksTheBrickMapOnce) {
+    gCpuSlots = true; gCpuLod = false; gCpuFar = false; cpuEvapTick = 0; CpuSlotTableClear();
+    LodRig rig;
+    for (int bi = 0; bi < 3; ++bi) rig.bs[bi]->active = false;
+    cpuScanVisits = 0; cpuScanSleep = 0; cpuBrickWalks = 0;
+    rig.Run(10);
+    EXPECT_EQ(cpuBrickWalks, 30) << "three asleep bricks, ten ticks: one touch each a tick";
+    EXPECT_EQ(cpuScanVisits, 60) << "the visit counter still counts two walks";
+    EXPECT_EQ(cpuScanSleep, 30);
+    rig.bs[0]->active = true; rig.bs[0]->idle = 0;
+    cpuBrickWalks = 0;
+    rig.Run(1);
+    EXPECT_EQ(cpuBrickWalks, 3 + 1) << "one awake brick: the map walk plus that brick";
+    gCpuSlots = false; CpuSlotTableClear();
 }
 
 // (#747) stable-fill measure: a pool at rest records its hash every tick, so its streak counts up to the tick count.

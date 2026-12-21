@@ -7,6 +7,7 @@
 #include "forms.h"
 #include "disassembly.h"
 #include "composed.h"
+#include "forge.h"
 #include "itemdata.h"
 #include "rotationplot.h"
 #include "rotationsources.h"
@@ -323,7 +324,7 @@ void LoadRecipes() {
     }
     // (#1427 L7c) The disassembly index, from the forward recipes: hand recipes, then the assembler's (one output each)
     std::vector<DisassemblyRecipe> forward;
-    for (const ::Recipe& h : itemDB.recipes()) if (!h.formShape) forward.push_back({ h.output, h.outputCount, h.inputs, 0, 0 }); // (#1614: form shapes are raw material to disassembly)
+    for (const ::Recipe& h : itemDB.recipes()) if (!h.formShape && h.variant.empty()) forward.push_back({ h.output, h.outputCount, h.inputs, 0, 0 }); // (#1614: form shapes are raw material to disassembly; a blueprint variant is no second way to make it: the base's yield)
     for (const Recipe& r : tables.recipes) {
         if (r.machine != PartType::LvAssembler || r.out.size() != 1) continue;
         DisassemblyRecipe d{ tables.name(r.out[0].item), r.out[0].count, {}, r.ticks, r.eu };
@@ -399,6 +400,21 @@ struct Machine {
     int boiler = -1;                        // (#1271 L3) a steam engine: the boiler it draws steam from (one touching it), else -1
     int bellows = -1;                       // (#1271 L2) a bloomery or blast furnace: the bellows touching it (blowing while its shaft turns), else -1
     int strike = 0;                         // (#1271 L2) a manual machine (the anvil): ticks of work a player's strikes have put in, not yet used
+    // (#1613) An anvil's forge session (not saved: a load starts it again): the head's pattern, the forge grid, the strokes a
+    // strike plays (the solver's moves until the stroke UI lands) and how far they got; forgeJob is the recipe it is for (-2:
+    // a re-forge); strokes are the strikes waiting to be played (two ahead, as strike); quick: the Quick forge (95, one strike).
+    const ForgePattern* forgePat = nullptr;
+    ForgeState forge;
+    std::vector<ForgeMove> forgePlan;
+    int forgePos = 0, forgeJob = -1, strokes = 0, anvilTier = 1;
+    bool quick = false;
+    // (#1613 slice 3) A player's strokes instead of the solver's: the moves waiting to be played, set by the first one; the piece
+    // is done when the player finishes it. forgeT0 is the tick the session began, forgeTier its metal's tier (not saved).
+    std::vector<ForgeMove> playMoves;
+    bool playing = false, finish = false;
+    long long forgeT0 = 0;
+    int forgeTier = 1;
+    int forgeCap = 0, forgeMoves = 0; // (#1613 slice 4) the skill cap a joined smith's request carried (0: the local one), the strokes sent so far (not saved)
     // (#1427 L7c) an assembler set to disassemble: the input slot it is taking apart (-1: none), that job's time and EU a
     // tick (overclocked), the raw parts' fractions carried (hundredths, by item id) and the chance rolls' state (both saved)
     int disSlot = -1, disTicks = 0, disEu = 0;
@@ -502,7 +518,7 @@ struct PlotSim {
     PlotStats stats;                        // (#1199)
     RotationPlot rot;                       // (#1269) its shaft networks (per plot: ticks on any worker)
     // (#1207) what this plot last put in the near-plot views (working machines, chests and a hash of their contents)
-    struct Published { bool near = false; std::vector<int> working, chests, stalled, unpowered; uint64_t chestHash = 0; std::vector<std::pair<int, int>> anvils; } pub; // anvils (#1613): (part, workpiece item)
+    struct Published { bool near = false; std::vector<int> working, chests, stalled, unpowered, rated; uint64_t chestHash = 0; std::vector<std::pair<int, int>> anvils; } pub; // anvils (#1613): (part, workpiece item)
     // (#1261) the summary sim's state (doc 2.1): Near ticks every tick; Measuring takes today's 20-tick step for 60 s and
     // counts each machine's crafts; Summary is advanced by rates (S2) until the plot comes near again.
     enum class Mode : uint8_t { Near, Measuring, Summary } mode = Mode::Near;
@@ -671,6 +687,7 @@ struct LayoutMsg {
     // (#1429 PR 4) per machine its hatch kind (kHatch*; empty: none); and the formed structures: controller part, the machine
     // whose recipes it runs, its parallel, its voltage tier, its hatches' parts
     std::vector<uint8_t> machineHatch;
+    std::vector<uint8_t> machineStep;                     // (#5043) per machine (may be shorter: 0): an anvil's placed step (0 bronze, 1 steel, 2 tungsten steel)
     struct Structure { int controller = -1; PartType machine = PartType::Count; int parallel = 1, tier = -1; std::vector<int> hatches; };
     std::vector<Structure> structures;
 };
@@ -747,6 +764,10 @@ std::vector<Factory::MachineKey> watchMany;                        // (#332) a s
 std::map<Factory::MachineKey, MachineView> watchManyViews;
 std::vector<Vector3> nearPoints;                                    // (#332) main thread: a server's players
 bool cameraNear = true;                                              // (#1302) main thread: the camera makes plots near (not on a dedicated server)
+namespace { // (#1613 slice 4) a joined client's copy of the host's forge session (the one anvil it watches)
+std::mutex remoteForgeMutex;
+std::map<std::tuple<uint64_t, uint32_t, int>, Factory::ForgeSessionView> remoteForge;
+}
 bool remoteMode = false;                                            // (#332) a client: views from the server
 std::map<Factory::MachineKey, MachineView> remoteViews;
 std::unordered_set<uint64_t> remoteWorking;
@@ -1276,7 +1297,7 @@ void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
 // (#4870) Two layouts that describe the same plot (version and refundTo aside): applying the second changes nothing.
 static bool SameLayout(const LayoutMsg& a, const LayoutMsg& b) {
     if (a.body != b.body || a.plot != b.plot || a.machines != b.machines || a.machineCells != b.machineCells || a.machineVariant != b.machineVariant
-        || a.machineTier != b.machineTier || a.conveyors != b.conveyors || a.cables != b.cables || a.machineHatch != b.machineHatch
+        || a.machineTier != b.machineTier || a.conveyors != b.conveyors || a.cables != b.cables || a.machineHatch != b.machineHatch || a.machineStep != b.machineStep
         || a.machineDrill.size() != b.machineDrill.size() || a.belts.size() != b.belts.size() || a.rotation.size() != b.rotation.size()
         || a.structures.size() != b.structures.size()) return false;
     for (size_t i = 0; i < a.machineDrill.size(); ++i) {
@@ -1345,6 +1366,7 @@ void ApplyLayout(const LayoutMsg& L) {
         m.variant = i < L.machineVariant.size() && !L.machineVariant[i].empty() ? tables.item(L.machineVariant[i]) : -1;
         m.tier = i < L.machineTier.size() ? L.machineTier[i] : MachineTiers_PartTier(type, 0, Def(type).volts); // (#1427 L7a)
         m.hatch = i < L.machineHatch.size() ? L.machineHatch[i] : kHatchNone; // (#1429 PR 4)
+        m.anvilTier = 1 + (type == PartType::Anvil && i < L.machineStep.size() ? std::min<int>(L.machineStep[i], 2) : 0); // (#5043) the caps for steel and tungsten steel are GUESS values (Forge_AnvilCap)
         if (type == PartType::RuinCache) { // (#2072) its variant is its power opener's id (Sync sends only those)
             const CacheOpener* o = i < L.machineVariant.size() ? CacheOpener_Find(L.machineVariant[i]) : nullptr;
             m.variant = -1;
@@ -1677,6 +1699,45 @@ void ForgetCacheCharges(uint64_t body, uint32_t plot) { // a new layout: part in
 //   a gem out: without that material, the last gem set comes out beside it, or breaks (25%, GUESS).
 // The copy (and the gem) go to empty output slots. True if a copy is on it (its job ran, or waits): no recipe this tick.
 constexpr int kAnvilJobTicks = 80;           // two strikes (GUESS)
+// (#1613) The forge session. The player's smithing skill cap (Forge_Quality's skillCap): 130 (none) until the skill lands.
+std::atomic<int> gSmithingSkillCap{ 130 };
+void ForgeReset(Machine& m) { m.forgePat = nullptr; m.forgePlan.clear(); m.forgePos = 0; m.forgeJob = -1; m.strokes = 0; m.quality = 100; m.playMoves.clear(); m.playing = m.finish = false; m.forgeCap = 0; m.forgeMoves = 0; }
+void ForgeBegin(Machine& m, const ForgePattern* pat, int metalTier, int job) {
+    ForgeReset(m);
+    m.forgePat = pat; m.forgeJob = job; m.forgeT0 = tickCount.load(); m.forgeTier = metalTier;
+    m.forge = Forge_Start(pat->ingots, kForgeHeatFull);
+    m.forgePlan = Forge_Solve(*pat, metalTier);
+}
+// Plays the strokes the strikes queued (one each); when the plan is done (the Quick forge: at its first strike) the piece's
+// quality is set on the machine. True once done.
+bool ForgeStep(Machine& m, int metalTier) {
+    bool done;
+    if (m.playing) { // (#1613 slice 3) the player's strokes, in order; done when the player says so
+        for (const ForgeMove& mv : m.playMoves) Forge_Apply(m.forge, mv, Forge_CoolRate(metalTier), metalTier, metalTier);
+        m.playMoves.clear(); m.strokes = 0;
+        done = m.finish;
+        if (done) m.quality = Forge_Quality(m.forge, *m.forgePat, Forge_AnvilCap(m.anvilTier), m.forgeCap > 0 ? m.forgeCap : gSmithingSkillCap.load());
+        return done;
+    }
+    const int before = m.forgePos;
+    while (m.strokes > 0 && m.forgePos < (int)m.forgePlan.size()) {
+        Forge_Apply(m.forge, m.forgePlan[m.forgePos++], Forge_CoolRate(metalTier), metalTier, metalTier);
+        --m.strokes;
+    }
+    const bool played = m.forgePos > before;
+    m.strokes = 0;
+    done = m.quick ? played || m.forgePos >= (int)m.forgePlan.size() : m.forgePos >= (int)m.forgePlan.size();
+    if (done) {
+        const int skill = m.forgeCap > 0 ? m.forgeCap : gSmithingSkillCap.load();
+        const int cap = std::min(Forge_AnvilCap(m.anvilTier), skill);
+        m.quality = m.quick ? std::min(Forge_QuickQuality(), cap) : Forge_Quality(m.forge, *m.forgePat, Forge_AnvilCap(m.anvilTier), skill);
+    }
+    return done;
+}
+// How far along the work bar a session is: the whole bar only once done (the last tick is the finish).
+int ForgeProgress(const Machine& m, bool done, int total) {
+    return done ? total : (int)((long long)(total - 1) * m.forgePos / std::max<size_t>(1, m.forgePlan.size()));
+}
 constexpr int kGemBreakPercent = 25;         // GUESS
 bool RepairMaterial(const std::string& head, int item) {
     const std::string n = tables.name(item);
@@ -1690,20 +1751,41 @@ bool AnvilJob(PlotSim& ps, Machine& m, int& active) {
     const std::string cls = tables.name(m.in[di].item);
     const ComposedStats st = Composed_Stats(cls, m.in[di].data);
     int mi = -1;
-    if (st.valid && st.wear > 0)
+    // (#1613) set to re-forge (mode 1): its head's pattern forged again with a unit of the head's material (job 3)
+    const ComposedClass* cc = Composed_Class(cls);
+    std::string headPart = cc ? cc->headPart : std::string();
+    for (char& ch : headPart) if (ch == ' ') ch = '_';
+    const ForgePattern* reforgePat = m.mode == 1 && st.valid && cc ? Forge_PatternFor(headPart) : nullptr;
+    if (st.valid && (st.wear > 0 || reforgePat))
         for (int si = 0; si < InSlots(m); ++si) if (si != di && m.in[si].count > 0 && Plain(m.in[si]) && RepairMaterial(st.head, m.in[si].item)) { mi = si; break; }
-    const int job = mi >= 0 ? 1 : (!st.gems.empty() ? 2 : 0);
+    const int job = mi >= 0 ? (reforgePat ? 3 : 1) : (!st.gems.empty() ? 2 : 0);
     if (job == 0) { m.anvilJob = 0; m.progress = 0; m.status = MachineStatus::Idle; return true; } // it waits to be taken back
-    if (m.anvilJob != job) { m.anvilJob = (uint8_t)job; m.progress = 0; }
-    const int ticks = std::min(m.strike, kAnvilJobTicks - m.progress);
-    m.strike -= ticks; m.progress += ticks;
+    if (m.anvilJob != job) { m.anvilJob = (uint8_t)job; m.progress = 0; ForgeReset(m); }
+    int ticks;
+    if (job == 3) { // a session; the bar follows its strokes, the quality is set when they are done
+        const int mt = Forge_MetalTier(st.head);
+        if (m.forgeJob != -2 || m.forgePat != reforgePat) { ForgeBegin(m, reforgePat, mt, -2); }
+        const bool done = ForgeStep(m, mt);
+        ticks = std::max(0, ForgeProgress(m, done, kAnvilJobTicks) - m.progress);
+        m.strike = 0;
+    } else {
+        ticks = std::min(m.strike, kAnvilJobTicks - m.progress);
+        m.strike -= ticks; m.strokes = 0;
+    }
+    m.progress += ticks;
     if (m.progress < kAnvilJobTicks) { m.status = ticks > 0 ? MachineStatus::Working : MachineStatus::Idle; if (ticks > 0) ++active; return true; }
     int q1 = -1, q2 = -1;
     for (int q = 0; q < kSlots; ++q) if (m.out[q].count <= 0) { if (q1 < 0) q1 = q; else if (q2 < 0) q2 = q; }
     if (q1 < 0 || (job == 2 && q2 < 0)) { m.status = MachineStatus::OutputFull; return true; }
     std::string d = m.in[di].data;
-    if (job == 1) {
-        d = ItemData::SetInt(d, "w", std::max(0, st.wear - st.durability / 2));
+    if (job == 1 || job == 3) {
+        if (job == 1) d = ItemData::SetInt(d, "w", std::max(0, st.wear - st.durability / 2));
+        else { // (#1613) re-forged: the better of the old and the new quality, the wear reset, a unit of its material used
+            const int q = std::max(st.qualityPct, m.quality);
+            if (q != 100) d = ItemData::SetInt(d, "q", q);
+            d = ItemData::SetInt(d, "w", 0);
+            ForgeReset(m);
+        }
         if (--m.in[mi].count <= 0 && m.in[mi].centi <= 0) m.in[mi] = Stack{};
     } else {
         std::string j;
@@ -2004,6 +2086,17 @@ void StepBelts(PlotSim& ps, int dt) {
     }
 }
 
+// (#4875) Time per status by machine kind: one map lookup per distinct kind per call, not per machine per tick. The map
+// stays (ordered: the stats view reads it); the per-kind row is cached by pointer (std::map nodes never move).
+static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines, int dt) {
+    std::array<std::array<long long, 8>*, (size_t)PartType::Count> row{};
+    for (const Machine& m : machines) {
+        std::array<long long, 8>*& r = row[(size_t)m.type];
+        if (!r) r = &st.statusTicks[(int)m.type];
+        (*r)[StatusSlot(m.status)] += dt;
+    }
+}
+
 void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     gCount = &ps.stats; // (#1199) BurnFuel counts into this plot
     MbDemand(ps); // (#1429 PR 4) what the energy hatches ask
@@ -2209,7 +2302,8 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         };
         if (m.recipe >= 0 && !inputsHere(tables.recipes[m.recipe])) { m.recipe = -1; m.progress = 0; }
         if (m.fire == kFireOut) { m.status = MachineStatus::Idle; continue; } // (#1103) put out: no burn, no cooking
-        if (m.mode == 1) { m.recipe = -1; DisassembleStep(ps, m, dt, made, active); continue; } // (#1427 L7c) set to disassemble
+        if (m.mode == 1 && m.type != PartType::Anvil) { m.recipe = -1; DisassembleStep(ps, m, dt, made, active); continue; } // (#1427 L7c) set to disassemble (an anvil's mode 1 is a re-forge, #1613)
+        if (m.type == PartType::Anvil && m.recipe < 0 && m.forgeJob >= 0) ForgeReset(m); // (#1613) its recipe is gone: so is the session
         if (m.type == PartType::Anvil && m.recipe < 0 && AnvilJob(ps, m, active)) continue; // (#1219) a composed copy on it: repair / a gem out
         if (m.recipe < 0 && m.drill && (!m.deposit || m.tooClose || m.depBudget <= 0)) { m.status = DrillBlocked(ps.body, m); m.asleep = true; continue; } // (#2071) a grant wakes it
         if (m.recipe < 0) {
@@ -2253,8 +2347,20 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 // stall them: a 5-of-8 EU share made 0 ticks every tick near the player)
                 if (rEu > 0) { const int eu = m.received + m.euCarry; ticks = eu / rEu; m.euCarry = eu % rEu; } else ticks = dt;
             } else if (def.power == Power::Manual) { // (#1271 L2) as far as the player's strikes go
-                ticks = std::min(m.strike, rTicks - m.progress);
-                m.strike -= ticks;
+                // (#1613) a head's recipe at an anvil is a forge session: each strike plays one stroke, the bar follows them, and
+                // the piece's quality comes from Forge_Quality when they are done
+                const ForgePattern* fp = nullptr;
+                if (m.type == PartType::Anvil && !r.out.empty() && !Composed_Is(tables.name(r.out[0].item))) fp = Forge_PatternFor(tables.name(r.out[0].item));
+                if (fp) {
+                    const int mt = Forge_MetalTier(tables.name(r.out[0].item));
+                    if (m.forgeJob != m.recipe || m.forgePat != fp) ForgeBegin(m, fp, mt, m.recipe);
+                    const bool done = ForgeStep(m, mt);
+                    ticks = std::max(0, ForgeProgress(m, done, rTicks) - m.progress);
+                    m.strike = 0;
+                } else {
+                    ticks = std::min(m.strike, rTicks - m.progress);
+                    m.strike -= ticks; m.strokes = 0;
+                }
                 if (ticks == 0) { m.status = MachineStatus::Idle; continue; }
             } else if (def.power == Power::Fuel) {
                 ticks = BurnFuel(m, def, std::min(dt + BellowsTicks(ps, m, dt), rTicks - m.progress)); // (#1271 L2) bellows: up to twice as fast
@@ -2288,6 +2394,16 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                         continue;
                     }
                 }
+                if (m.forgePat && m.quality != 100 && !r.out.empty() && s.item == r.out[0].item) { // (#1613) a forged head carries its quality
+                    const std::string data = ItemData::SetInt(std::string(), "q", m.quality);
+                    for (int u = 0; u < std::max(1, s.count) && fits; ++u) {
+                        int q = 0; while (q < kSlots && trial[q].count > 0) ++q;
+                        if (q == kSlots) { fits = false; break; }
+                        trial[q] = Stack{}; trial[q].item = s.item; trial[q].count = 1; trial[q].data = data;
+                    }
+                    if (!fits) break;
+                    continue;
+                }
                 if (AddItems(trial, kSlots, s.item, s.count) > 0) { fits = false; break; }
             }
             std::map<int, int> carry; // (#1734) outputs by chance: the machine's carried fractions, kept only if all fits
@@ -2315,6 +2431,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (!r.chance.empty()) { for (auto it = carry.begin(); it != carry.end();) it = it->second == 0 ? carry.erase(it) : std::next(it); m.chanceCarry = std::move(carry); }
             for (const auto& [id, n] : lucky) { made += n; ps.stats.items[id].made.add(n); if (ps.completed.size() < 4096) ps.completed.emplace_back(id, n); }
             m.quality = 100; // (#1446 2c) used
+            ForgeReset(m); // (#1613) its session is over
             for (const Stack& s : r.in) TakeItems(m.in.data(), kSlots, s.item, s.count); // consumed now, at the end (#193)
             std::copy(trial, trial + kSlots, m.out);
             for (const Stack& s : r.out) { made += s.count; ps.stats.items[s.item].made.add(s.count); if (ps.completed.size() < 4096) ps.completed.emplace_back(s.item, s.count); } // (#1199; #1728 completed: counts for the owner's quests)
@@ -2327,7 +2444,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         }
     }
     // (#1199) Time per status by machine kind: every machine, every tick of this step.
-    for (const Machine& m : ps.machines) ps.stats.statusTicks[(int)m.type][StatusSlot(m.status)] += dt;
+    CountStatusTicks(ps.stats, ps.machines, dt);
     // (#1214) A machine whose contents changed wakes its conveyor network (the change is seen; the flag is spent), and
     // (#1735 PR 3) the belts it takes from (it may have room now).
     for (size_t mi = 0; mi < ps.machines.size(); ++mi) {
@@ -2839,7 +2956,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
         }
         for (Machine& m : ps.machines) { m.dirty = true; m.asleep = false; } // (back near, everything looks again)
         for (size_t k = 0; k < nodes.size(); ++k) ps.machines[nodes[k].mi].status = crafts[k] > 0 ? MachineStatus::Working : MachineStatus::Idle;
-        for (const Machine& m : ps.machines) ps.stats.statusTicks[(int)m.type][StatusSlot(m.status)] += dt; // (#1199 counters: the bottleneck finder sees far plots too)
+        CountStatusTicks(ps.stats, ps.machines, dt); // (#1199 counters: the bottleneck finder sees far plots too)
         if (summaryLog) {
             long long c = 0, rates = 0;
             for (size_t k = 0; k < nodes.size(); ++k) { c += crafts[k]; rates += nodes[k].rate; }
@@ -2975,6 +3092,122 @@ void PublishBelts(bool reset, long long tick) {
     }
 }
 
+// (#4874) The machine views, built in two steps so the sim's view mutex is held for the short one only: ScanMachineViews reads
+// the plots (sim thread data: nothing else writes them) into local vectors and maps with no lock held; ApplyMachineViews, under
+// viewMutex, moves them into the published maps, touching only what changed. The lists published are what the single locked pass
+// built before (the multiplayer host sends them: hostserver.cpp), in the same order.
+struct PlotViewScan {
+    bool near = false;
+    std::vector<int> working, chests, stalled, unpowered;
+    std::vector<int> rated;      // the working machines on a short share of their EU, parallel to ratePercent
+    std::vector<int> ratePercent;
+    std::vector<std::pair<int, int>> anvils;
+    uint64_t chestHash = 0;
+};
+struct MachineViewScan {
+    std::vector<PlotViewScan> plots; // parallel to `plots`
+    std::map<std::tuple<uint64_t, uint32_t, int>, int> tank, pump;
+};
+void ScanMachineViews(MachineViewScan& out) {
+    out.plots.resize(plots.size());
+    out.tank.clear(); out.pump.clear();
+    for (size_t pi = 0; pi < plots.size(); ++pi) {
+        const PlotSim& ps = plots[pi];
+        PlotViewScan& sc = out.plots[pi];
+        sc = PlotViewScan{};
+        // Boilers' tank room and pumps' water (every plot; few machines): one pass.
+        for (const Machine& m : ps.machines) {
+            if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) out.tank[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water; // (#2260) and fluid input hatches
+            else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; out.pump[std::make_tuple(ps.body, ps.plot, m.part)] = w; } // (#1734) the rotary pump too
+        }
+        if (!ps.nearPlayer) continue;
+        sc.near = true;
+        uint64_t h = 1469598103934665603ull; // FNV-1a over the chests' parts and slots
+        auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+        for (const Machine& m : ps.machines) {
+            if (m.status == MachineStatus::Working) sc.working.push_back(m.part);
+            else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) { // (#1243)
+                sc.stalled.push_back(m.part);
+                if (m.status == MachineStatus::NoPower) sc.unpowered.push_back(m.part); // (#2773) the unpowered look
+            }
+            if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it (#3913)
+                const int item = AnvilPiece(m);
+                if (item >= 0) sc.anvils.push_back({ m.part, item });
+            }
+            if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu) { // (#1356) an EU machine on a short share of its recipe's EU runs slower
+                const int need = JobEu(m);
+                if (need > 0) {
+                    const int rate = std::min(100, (int)((long long)m.received * 100 / need));
+                    if (rate < 100) { sc.rated.push_back(m.part); sc.ratePercent.push_back(rate); }
+                }
+            }
+            if (m.type != PartType::Chest) continue;
+            sc.chests.push_back(m.part);
+            mix((uint64_t)m.part);
+            for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0) mix(((uint64_t)(uint32_t)m.in[i].item << 32) ^ (uint64_t)(uint32_t)(m.in[i].count * 64 + i));
+        }
+        sc.chestHash = h;
+    }
+}
+// viewMutex held. `rebuild`: a reset or a moved plot, every near view is built from scratch.
+void ApplyMachineViews(MachineViewScan& scan, bool rebuild) {
+    pumpView.swap(scan.pump);
+    tankView.swap(scan.tank);
+    if (rebuild) {
+        workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear();
+        for (PlotSim& ps : plots) ps.pub = PlotSim::Published{};
+    }
+    for (size_t pi = 0; pi < plots.size(); ++pi) {
+        PlotSim& ps = plots[pi];
+        PlotViewScan& sc = scan.plots[pi];
+        PlotSim::Published& pub = ps.pub;
+        auto unpublishRates = [&] { for (int part : pub.rated) workRateByPart.erase(WorkingKey(ps.body, ps.plot, part)); pub.rated.clear(); };
+        auto unpublishWorking = [&] { for (int part : pub.working) workingView.erase(WorkingKey(ps.body, ps.plot, part)); unpublishRates(); workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
+                                      stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear();
+                                      unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
+        auto unpublishChests = [&] { for (int part : pub.chests) chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
+        auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
+        if (!sc.near) {
+            if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
+            continue;
+        }
+        if (!pub.near || sc.working != pub.working) {
+            unpublishWorking();
+            for (int part : sc.working) workingView.insert(WorkingKey(ps.body, ps.plot, part));
+            if (!sc.working.empty()) workingByPlot[{ ps.body, ps.plot }] = sc.working;
+            pub.working = std::move(sc.working);
+        }
+        if (!pub.near || sc.stalled != pub.stalled) { // (#1243) machine sounds' stall cues
+            if (sc.stalled.empty()) stalledByPlot.erase({ ps.body, ps.plot }); else stalledByPlot[{ ps.body, ps.plot }] = sc.stalled;
+            pub.stalled = std::move(sc.stalled);
+        }
+        if (!pub.near || sc.unpowered != pub.unpowered) {
+            if (sc.unpowered.empty()) unpoweredByPlot.erase({ ps.body, ps.plot }); else unpoweredByPlot[{ ps.body, ps.plot }] = sc.unpowered;
+            pub.unpowered = std::move(sc.unpowered);
+        }
+        // (#1356, #4874) only the rated machines touch workRateByPart: the entries the plot published last time go, this tick's are set
+        unpublishRates();
+        for (size_t i = 0; i < sc.rated.size(); ++i) workRateByPart[WorkingKey(ps.body, ps.plot, sc.rated[i])] = sc.ratePercent[i];
+        pub.rated = std::move(sc.rated);
+        if (!pub.near || sc.chestHash != pub.chestHash || sc.chests != pub.chests) {
+            unpublishChests();
+            for (const Machine& m : ps.machines) {
+                if (m.type != PartType::Chest) continue;
+                auto& v = chestView[std::make_tuple(ps.body, ps.plot, m.part)];
+                for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0 && Plain(m.in[i])) v.push_back({ m.in[i].item, m.in[i].count }); // (#1446) crafting from chests never takes an item with data
+            }
+            pub.chests = std::move(sc.chests);
+            pub.chestHash = sc.chestHash;
+        }
+        if (!pub.near || sc.anvils != pub.anvils) {
+            unpublishAnvils();
+            for (const auto& a : sc.anvils) anvilView[std::make_tuple(ps.body, ps.plot, a.first)] = a.second;
+            pub.anvils = std::move(sc.anvils);
+        }
+        pub.near = true;
+    }
+}
+
 void SimLoop() {
     Log_SetThreadName("factory");
     using clk = std::chrono::steady_clock;
@@ -3021,7 +3254,7 @@ void SimLoop() {
                 if (im.kind == 11) { if (p) p->rot.Hold(im.part); continue; } // (#1269) a player turns a hand crank
                 if (im.kind == 14) { if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; if (im.count < 0) { sm.pick = im.item; if (sm.recipe >= 0 && sm.pick >= 0 && (tables.recipes[sm.recipe].out.empty() || tables.recipes[sm.recipe].out[0].item != sm.pick)) { sm.recipe = -1; sm.progress = 0; } } else { sm.mode = (uint8_t)std::clamp(im.count, 0, 1); sm.recipe = -1; sm.progress = 0; sm.disSlot = -1; sm.disTicks = 0; } sm.dirty = true; } continue; } // (#1271 L6c) an assembler's mode (count 0/1), or a machine's recipe pick (count -1: item, -1 any)
                 if (im.kind == 13) { // (#1271 L2) a strike on an anvil: its work, up to two strikes ahead
-                    if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; sm.strike = std::min(sm.strike + kStrikeTicks, 2 * kStrikeTicks); sm.dirty = true; }
+                    if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; sm.strike = std::min(sm.strike + kStrikeTicks, 2 * kStrikeTicks); sm.strokes = std::min(sm.strokes + 1, 2); sm.forgeCap = im.count > 0 ? std::clamp(im.count, 75, 130) : 0; /* (#1613 slice 4) the striker's own cap (0: the local one) */ sm.dirty = true; }
                     continue;
                 }
                 if (im.kind == 12) { if (p) p->rot.SetSourceRpm(im.part, im.count); continue; } // (#1270) a water wheel's or windmill's sampled speed
@@ -3147,6 +3380,9 @@ void SimLoop() {
             const double ms = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
             emaMs = emaMs == 0.0 ? ms : emaMs * 0.95 + ms * 0.05;
             maxMs = std::max(maxMs, ms);
+            static MachineViewScan viewScan; // (#4874) built before the lock is taken
+            const bool viewRebuild = reset || viewsRebuild;
+            ScanMachineViews(viewScan);
             {
                 std::lock_guard<std::mutex> v(viewMutex);
                 stats.machines = machines; stats.activeMachines = active; stats.itemNetworks = inets; stats.powerNetworks = pnets;
@@ -3162,97 +3398,17 @@ void SimLoop() {
                     for (const auto& [item, count] : ps.completed) if (madeResults.size() < 65536) madeResults.push_back({ ps.body, ps.plot, item, count });
                     ps.completed.clear();
                 }
-                pumpView.clear();
                 for (const auto& [k, n] : drained) if (auto pit = pumpPending.find(k); pit != pumpPending.end() && (pit->second -= n) <= 0) pumpPending.erase(pit);
                 if (reset) pumpPending.clear();
-                tankView.clear();
                 for (const auto& [k, n] : filled) if (auto tit = tankPending.find(k); tit != tankPending.end() && (tit->second -= n) <= 0) tankPending.erase(tit);
                 if (reset) tankPending.clear();
-                // Boilers' tank room and pumps' water (every plot; few machines): one pass.
-                for (const PlotSim& ps : plots)
-                    for (const Machine& m : ps.machines) {
-                        if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) tankView[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water; // (#2260) and fluid input hatches
-                        else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; pumpView[std::make_tuple(ps.body, ps.plot, m.part)] = w; } // (#1734) the rotary pump too
-                    }
                 PublishRotation(reset || viewsRebuild); // (#1269)
                 PublishBelts(reset || viewsRebuild, t + 1); // (#2053)
                 // (#1207) Machines working and chest contents on the plots near the player (models, smoke, chest screens): each
                 // plot republishes only what changed since it last did (they were rebuilt for every machine every tick: ~60%
                 // of a 5000-machine tick). A plot leaving "near" takes its entries away; a reset or a moved plot rebuilds all.
-                if (reset || viewsRebuild) {
-                    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear();
-                    for (PlotSim& ps : plots) ps.pub = PlotSim::Published{};
-                    viewsRebuild = false;
-                }
-                static std::vector<int> working, chests, stalled, unpowered;
-                static std::vector<std::pair<int, int>> anvils;
-                for (PlotSim& ps : plots) {
-                    PlotSim::Published& pub = ps.pub;
-                    auto unpublishWorking = [&] { for (int part : pub.working) { workingView.erase(WorkingKey(ps.body, ps.plot, part)); workRateByPart.erase(WorkingKey(ps.body, ps.plot, part)); } workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
-                                                  stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear();
-                                                  unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
-                    auto unpublishChests = [&] { for (int part : pub.chests) chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
-                    auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
-                    if (!ps.nearPlayer) {
-                        if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
-                        continue;
-                    }
-                    working.clear(); chests.clear(); stalled.clear(); unpowered.clear(); anvils.clear();
-                    uint64_t h = 1469598103934665603ull; // FNV-1a over the chests' parts and slots
-                    auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
-                    for (const Machine& m : ps.machines) {
-                        if (m.status == MachineStatus::Working) working.push_back(m.part);
-                        else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) { // (#1243)
-                            stalled.push_back(m.part);
-                            if (m.status == MachineStatus::NoPower) unpowered.push_back(m.part); // (#2773) the unpowered look
-                        }
-                        if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it (#3913)
-                            const int item = AnvilPiece(m);
-                            if (item >= 0) anvils.push_back({ m.part, item });
-                        }
-                        int rate = 100; // (#1356) an EU machine on a short share of its recipe's EU runs slower
-                        if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu) {
-                            const int need = JobEu(m);
-                            if (need > 0) rate = std::min(100, (int)((long long)m.received * 100 / need));
-                        }
-                        const uint64_t rk = WorkingKey(ps.body, ps.plot, m.part);
-                        if (rate < 100) workRateByPart[rk] = rate; else workRateByPart.erase(rk);
-                        if (m.type != PartType::Chest) continue;
-                        chests.push_back(m.part);
-                        mix((uint64_t)m.part);
-                        for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0) mix(((uint64_t)(uint32_t)m.in[i].item << 32) ^ (uint64_t)(uint32_t)(m.in[i].count * 64 + i));
-                    }
-                    if (!pub.near || working != pub.working) {
-                        unpublishWorking();
-                        for (int part : working) workingView.insert(WorkingKey(ps.body, ps.plot, part));
-                        if (!working.empty()) workingByPlot[{ ps.body, ps.plot }] = working;
-                        pub.working = working;
-                    }
-                    if (!pub.near || stalled != pub.stalled) { // (#1243) machine sounds' stall cues
-                        if (stalled.empty()) stalledByPlot.erase({ ps.body, ps.plot }); else stalledByPlot[{ ps.body, ps.plot }] = stalled;
-                        pub.stalled = stalled;
-                    }
-                    if (!pub.near || unpowered != pub.unpowered) {
-                        if (unpowered.empty()) unpoweredByPlot.erase({ ps.body, ps.plot }); else unpoweredByPlot[{ ps.body, ps.plot }] = unpowered;
-                        pub.unpowered = unpowered;
-                    }
-                    if (!pub.near || h != pub.chestHash || chests != pub.chests) {
-                        unpublishChests();
-                        for (const Machine& m : ps.machines) {
-                            if (m.type != PartType::Chest) continue;
-                            auto& v = chestView[std::make_tuple(ps.body, ps.plot, m.part)];
-                            for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0 && Plain(m.in[i])) v.push_back({ m.in[i].item, m.in[i].count }); // (#1446) crafting from chests never takes an item with data
-                        }
-                        pub.chests = chests;
-                        pub.chestHash = h;
-                    }
-                    if (!pub.near || anvils != pub.anvils) {
-                        unpublishAnvils();
-                        for (const auto& a : anvils) anvilView[std::make_tuple(ps.body, ps.plot, a.first)] = a.second;
-                        pub.anvils = anvils;
-                    }
-                    pub.near = true;
-                }
+                ApplyMachineViews(viewScan, viewRebuild);
+                viewsRebuild = false;
             }
             // (#1207) The whole tick (commands, plots, views) into the last minute's ring; its percentiles once a second.
             const auto t3 = clk::now();
@@ -3418,6 +3574,7 @@ void Factory::Sync(Scene& world) {
                         if (part.type == PartType::ManaSiphon) variant = "jar_none"; // (#1252) idle until the game finds the ley node it stands on
                         L.machineVariant.push_back(variant);
                         L.machineTier.push_back(MachineTiers_PartTier(part.type, part.material, Def(part.type).volts)); // (#1427 L7a) its variant
+                        if (part.type == PartType::Anvil) { L.machineStep.resize(L.machines.size() - 1, 0); L.machineStep.push_back(part.material); } // (#5043)
                     } else if (part.type == PartType::RuinCache && !CacheOpened(part)) { // (#2072) a sealed cache with a power lock
                         const CacheOpener* o = CacheOpenerOf(part);
                         if (o && o->kind == OpenerKind::Power) {
@@ -3490,7 +3647,7 @@ MachineView Factory::View(uint64_t body, uint32_t plot, int part) {
     std::lock_guard<std::mutex> v(viewMutex);
     const auto key = std::make_tuple(body, plot, part);
     if (remoteMode) { // (#332) a client: the server's view (asked for when the key changes)
-        if (watchKey != key) { watchKey = key; if (gFactoryRemoteWatch) gFactoryRemoteWatch(body, plot, part); }
+        if (watchKey != key) { watchKey = key; { std::lock_guard<std::mutex> fl(remoteForgeMutex); remoteForge.clear(); } if (gFactoryRemoteWatch) gFactoryRemoteWatch(body, plot, part); }
         auto it = remoteViews.find(key); return it == remoteViews.end() ? MachineView{} : it->second;
     }
     if (watchKey != key) { watchKey = key; return MachineView{}; } // filled from the next tick on
@@ -3760,9 +3917,93 @@ void Factory::SetPick(uint64_t body, uint32_t plot, int part, const std::string&
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 14, body, plot, part, item.empty() ? -1 : tables.item(item), -1 });
 }
-void Factory::Strike(uint64_t body, uint32_t plot, int part) { // (#1271 L2)
+// (#1613) The smith's skill cap on every forge (Forge_Quality's skillCap, 130 = none until the skill lands) and the Quick
+// forge: an anvil set to it makes a head in one strike at Forge_QuickQuality() (95), the caps still applying.
+void Factory::SetSmithingSkillCap(int cap) { gSmithingSkillCap = std::max(75, std::min(130, cap)); }
+int Factory::SmithingSkillCap() { return gSmithingSkillCap; }
+bool Factory::SetQuickForge(uint64_t body, uint32_t plot, int part, bool quick) {
+    std::lock_guard<std::mutex> lock(simMutex);
+    PlotSim* p = FindPlot(body, plot);
+    auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
+    if (!p || it == p->byPart.end() || p->machines[it->second].type != PartType::Anvil) return false;
+    Machine& m = p->machines[it->second];
+    if (m.playing && quick) return false; // (#1613 slice 3) a session the player has begun is theirs to finish: no Quick forge mid-play
+    m.quick = quick; m.dirty = true;
+    return true;
+}
+void Factory::SetRemoteForge(uint64_t body, uint32_t plot, int part, const ForgeSessionView* v) {
+    std::lock_guard<std::mutex> l(remoteForgeMutex);
+    remoteForge.clear(); // the host sends the one anvil we watch: an older session is a ghost
+    if (v && v->pattern) remoteForge[std::make_tuple(body, plot, part)] = *v;
+}
+bool Factory::QuickForge(uint64_t body, uint32_t plot, int part) { // under the normal lock: the strike path's wear needs a sure answer
+    if (remoteMode) { ForgeSessionView v; return ForgeSession(body, plot, part, v) && v.quick; }
+    std::lock_guard<std::mutex> lock(simMutex);
+    PlotSim* p = FindPlot(body, plot);
+    auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
+    return p && it != p->byPart.end() && p->machines[it->second].type == PartType::Anvil && p->machines[it->second].forgePat && p->machines[it->second].quick;
+}
+// (#1613 slice 3) The player's strokes: the forge session of an anvil as the play layer sees it, one stroke the player chose
+// (its tick is the session's age, 20 Hz) and the player's "that is done". Under simMutex, like SetQuickForge; the session
+// view try-locks (the sim holds it for a tick) and answers the last one it got when it is busy.
+bool Factory::ForgeSession(uint64_t body, uint32_t plot, int part, ForgeSessionView& out, bool wait) {
+    if (remoteMode) { // (#1613 slice 4) a joined client: the session the host last sent for this anvil
+        std::lock_guard<std::mutex> l(remoteForgeMutex);
+        auto it = remoteForge.find(std::make_tuple(body, plot, part));
+        if (it == remoteForge.end()) return false;
+        out = it->second;
+        return true;
+    }
+    static std::mutex cacheMutex; static ForgeSessionView last; static std::tuple<uint64_t, uint32_t, int> lastKey; static bool lastOk = false;
+    std::unique_lock<std::mutex> lock(simMutex, std::defer_lock);
+    if (wait) lock.lock(); else lock.try_lock(); // (#1613 slice 4) the host's sync waits: a busy sim must not read as no session
+    std::lock_guard<std::mutex> c(cacheMutex);
+    const auto key = std::make_tuple(body, plot, part);
+    if (!lock.owns_lock()) { if (!lastOk || lastKey != key) return false; out = last; return true; }
+    PlotSim* p = FindPlot(body, plot);
+    auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
+    lastOk = false; lastKey = key;
+    if (!p || it == p->byPart.end()) return false;
+    const Machine& m = p->machines[it->second];
+    if (m.type != PartType::Anvil || !m.forgePat) return false;
+    last.pattern = m.forgePat; last.state = m.forge; last.anvilCap = Forge_AnvilCap(m.anvilTier); last.metalTier = m.forgeTier;
+    last.quick = m.quick; last.finished = m.finish; lastOk = true;
+    out = last;
+    return true;
+}
+// These write the machine under simMutex from the caller's thread (Strike goes through itemQueue instead), and the tick stamp is
+// this sim's tickCount. A joined client has no sim: its strokes go to the host as ForgeAction requests (forgeplay), which the
+// host replays here with the requester's own skill cap.
+bool Factory::ForgeStroke(uint64_t body, uint32_t plot, int part, ForgeMove mv, int skillCap) {
+    if (remoteMode) return false;
+    std::lock_guard<std::mutex> lock(simMutex);
+    PlotSim* p = FindPlot(body, plot);
+    auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
+    if (!p || it == p->byPart.end() || p->machines[it->second].type != PartType::Anvil) return false;
+    Machine& m = p->machines[it->second];
+    if (!m.forgePat || m.quick || m.finish || (int)m.playMoves.size() >= kForgeStrokeQueue || m.forgeMoves >= kForgeMaxMoves) return false;
+    m.playing = true; ++m.forgeMoves;
+    m.forgeCap = skillCap > 0 ? std::clamp(skillCap, 75, 130) : 0; // each request sets the cap (0: the local one), so no earlier toucher's cap lingers
+    mv.tick = (uint32_t)std::max<long long>(0, tickCount.load() - m.forgeT0);
+    m.playMoves.push_back(mv); m.dirty = true;
+    return true;
+}
+bool Factory::ForgeFinish(uint64_t body, uint32_t plot, int part, int skillCap) {
+    if (remoteMode) return false;
+    std::lock_guard<std::mutex> lock(simMutex);
+    PlotSim* p = FindPlot(body, plot);
+    auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
+    if (!p || it == p->byPart.end() || p->machines[it->second].type != PartType::Anvil) return false;
+    Machine& m = p->machines[it->second];
+    if (!m.forgePat || m.quick) return false;
+    m.playing = m.finish = true; // (finishing a block never worked is the player's choice too)
+    m.forgeCap = skillCap > 0 ? std::clamp(skillCap, 75, 130) : 0; // (as ForgeStroke)
+    m.dirty = true;
+    return true;
+}
+void Factory::Strike(uint64_t body, uint32_t plot, int part, int skillCap) { // (#1271 L2; #1613 slice 4: skillCap, a joined smith's own)
     std::lock_guard<std::mutex> q(queueMutex);
-    itemQueue.push_back(ItemMsg{ 13, body, plot, part, -1, 0 });
+    itemQueue.push_back(ItemMsg{ 13, body, plot, part, -1, skillCap });
 }
 float Factory::CacheCharged(uint64_t body, uint32_t plot, int part) { // (#2072)
     if (remoteMode) { // (#2181) a joined client simulates none of the host's plots: the host's view of the cache (View asks
@@ -4227,6 +4468,7 @@ float Factory::WorkRate(uint64_t body, uint32_t plot, int part) {
 void Factory::SetRemote(bool remote) {
     std::lock_guard<std::mutex> v(viewMutex);
     remoteMode = remote;
+    { std::lock_guard<std::mutex> fl(remoteForgeMutex); remoteForge.clear(); }
     remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
     remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear(); remoteWorkRatesByPlot.clear();
 }
@@ -4381,6 +4623,174 @@ TEST(Factory, PlotsTickedOnFourWorkersMatchOneWorker) {
     EXPECT_EQ(two.hash, one.hash) << "every machine and network the same whatever the worker count";
     EXPECT_GT(one.gravelMilled, 0) << "(#1269) the cranked millstones ground stone, slowed";
     EXPECT_EQ(four.gravelMilled, one.gravelMilled) << "rotation is per plot: the same on any worker";
+}
+
+namespace {
+// (#4874) The per-tick view publication before it was split into a scan (no lock) and an apply (under the lock): the old
+// single locked pass over every near plot's machines, kept here as the oracle for the published maps.
+struct OldViews {
+    std::unordered_set<uint64_t> workingView;
+    std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> workingByPlot, stalledByPlot, unpoweredByPlot;
+    std::map<std::tuple<uint64_t, uint32_t, int>, std::vector<std::pair<int, int>>> chestView;
+    std::map<std::tuple<uint64_t, uint32_t, int>, int> anvilView, tankView, pumpView;
+    std::vector<PlotSim::Published> pubs;
+};
+void OldPublish(OldViews& o, bool rebuild) {
+    o.pubs.resize(plots.size());
+    o.tankView.clear(); o.pumpView.clear();
+    for (const PlotSim& ps : plots)
+        for (const Machine& m : ps.machines) {
+            if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) o.tankView[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water;
+            else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; o.pumpView[std::make_tuple(ps.body, ps.plot, m.part)] = w; }
+        }
+    if (rebuild) {
+        o.workingView.clear(); o.workingByPlot.clear(); o.chestView.clear(); o.stalledByPlot.clear(); o.unpoweredByPlot.clear(); o.anvilView.clear();
+        for (auto& p : o.pubs) p = PlotSim::Published{};
+    }
+    for (size_t pi = 0; pi < plots.size(); ++pi) {
+        PlotSim& ps = plots[pi];
+        PlotSim::Published& pub = o.pubs[pi];
+        auto unpublishWorking = [&] { for (int part : pub.working) o.workingView.erase(WorkingKey(ps.body, ps.plot, part)); o.workingByPlot.erase({ ps.body, ps.plot }); pub.working.clear();
+                                      o.stalledByPlot.erase({ ps.body, ps.plot }); pub.stalled.clear(); o.unpoweredByPlot.erase({ ps.body, ps.plot }); pub.unpowered.clear(); };
+        auto unpublishChests = [&] { for (int part : pub.chests) o.chestView.erase(std::make_tuple(ps.body, ps.plot, part)); pub.chests.clear(); };
+        auto unpublishAnvils = [&] { for (const auto& a : pub.anvils) o.anvilView.erase(std::make_tuple(ps.body, ps.plot, a.first)); pub.anvils.clear(); };
+        if (!ps.nearPlayer) {
+            if (pub.near) { unpublishWorking(); unpublishChests(); unpublishAnvils(); pub.near = false; }
+            continue;
+        }
+        std::vector<int> working, chests, stalled, unpowered;
+        std::vector<std::pair<int, int>> anvils;
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+        for (const Machine& m : ps.machines) {
+            if (m.status == MachineStatus::Working) working.push_back(m.part);
+            else if (m.status != MachineStatus::Idle && m.status != MachineStatus::NoLoad) { stalled.push_back(m.part); if (m.status == MachineStatus::NoPower) unpowered.push_back(m.part); }
+            if (m.type == PartType::Anvil) { const int item = AnvilPiece(m); if (item >= 0) anvils.push_back({ m.part, item }); }
+            if (m.type != PartType::Chest) continue;
+            chests.push_back(m.part);
+            mix((uint64_t)m.part);
+            for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0) mix(((uint64_t)(uint32_t)m.in[i].item << 32) ^ (uint64_t)(uint32_t)(m.in[i].count * 64 + i));
+        }
+        if (!pub.near || working != pub.working) {
+            unpublishWorking();
+            for (int part : working) o.workingView.insert(WorkingKey(ps.body, ps.plot, part));
+            if (!working.empty()) o.workingByPlot[{ ps.body, ps.plot }] = working;
+            pub.working = working;
+        }
+        if (!pub.near || stalled != pub.stalled) { if (stalled.empty()) o.stalledByPlot.erase({ ps.body, ps.plot }); else o.stalledByPlot[{ ps.body, ps.plot }] = stalled; pub.stalled = stalled; }
+        if (!pub.near || unpowered != pub.unpowered) { if (unpowered.empty()) o.unpoweredByPlot.erase({ ps.body, ps.plot }); else o.unpoweredByPlot[{ ps.body, ps.plot }] = unpowered; pub.unpowered = unpowered; }
+        if (!pub.near || h != pub.chestHash || chests != pub.chests) {
+            unpublishChests();
+            for (const Machine& m : ps.machines) {
+                if (m.type != PartType::Chest) continue;
+                auto& v = o.chestView[std::make_tuple(ps.body, ps.plot, m.part)];
+                for (int i = 0; i < kChestSlots; ++i) if (m.in[i].count > 0 && Plain(m.in[i])) v.push_back({ m.in[i].item, m.in[i].count });
+            }
+            pub.chests = chests; pub.chestHash = h;
+        }
+        if (!pub.near || anvils != pub.anvils) { unpublishAnvils(); for (const auto& a : anvils) o.anvilView[std::make_tuple(ps.body, ps.plot, a.first)] = a.second; pub.anvils = anvils; }
+        pub.near = true;
+    }
+}
+// What workRateByPart holds on the near plots: the percent of every working EU machine on a short share, found afresh.
+std::map<uint64_t, int> RatesNow() {
+    std::map<uint64_t, int> r;
+    for (const PlotSim& ps : plots) {
+        if (!ps.nearPlayer) continue;
+        for (const Machine& m : ps.machines) {
+            if (m.status != MachineStatus::Working || PowerOf(m) != Power::Eu) continue;
+            const int need = JobEu(m);
+            if (need <= 0) continue;
+            const int rate = std::min(100, (int)((long long)m.received * 100 / need));
+            if (rate < 100) r[WorkingKey(ps.body, ps.plot, m.part)] = rate;
+        }
+    }
+    return r;
+}
+} // namespace
+
+// (#4874) The scan (no lock) plus the apply (under the lock) publish exactly what the old single locked pass did, tick for
+// tick: working, stalled, unpowered, chests, anvils, tanks, pumps and the slowed machines' rates, through a plot leaving
+// "near", coming back, and a full rebuild; and the scan itself leaves every published map alone.
+TEST(Factory, SplitViewPublicationMatchesTheOldSingleLockedPass) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear(); tankView.clear(); pumpView.clear();
+    constexpr int kPlots = 3;
+    std::vector<std::vector<std::array<int, 4>>> parts(kPlots);
+    std::vector<std::array<int, 3>> extra(kPlots); // an anvil, a boiler and a pump on each plot, off the chains
+    for (int p = 0; p < kPlots; ++p) {
+        LayoutMsg L = TestChains(1 + p, 10, parts[p]);
+        int part = 1000;
+        auto machine = [&](PartType t, int x) {
+            std::vector<Int3> cells;
+            for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ x + dx, dy, 30 + dz });
+            L.machines.push_back({ part, t }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+            return part++;
+        };
+        extra[p] = { machine(PartType::Anvil, 0), machine(PartType::Boiler, 3), machine(PartType::WaterPump, 6) };
+        ApplyLayout(L);
+    }
+    std::vector<PlotSim*> all;
+    for (int p = 0; p < kPlots; ++p) all.push_back(FindPlot(7, 1 + p));
+    for (int p = 0; p < kPlots; ++p) { // a workpiece on the anvil, a few litres in the boiler, water in the pump's output
+        int buckets = 0;
+        InsertInto(all[p]->machines[all[p]->byPart.at(extra[p][0])], tables.item("stone"), 1, false, buckets);
+        all[p]->machines[all[p]->byPart.at(extra[p][1])].water = 5 + p;
+        all[p]->machines[all[p]->byPart.at(extra[p][2])].out[0].item = tables.item("water");
+        all[p]->machines[all[p]->byPart.at(extra[p][2])].out[0].count = 3 + p;
+    }
+    for (int p = 0; p < kPlots; ++p)
+        for (size_t g = 0; g < parts[p].size(); ++g) {
+            int buckets = 0;
+            if (g % 7 != 6) InsertInto(all[p]->machines[all[p]->byPart.at(parts[p][g][0])], tables.item("coal"), 16, false, buckets);
+            if (g % 3 == 2) continue;
+            InsertInto(all[p]->machines[all[p]->byPart.at(parts[p][g][1])], tables.item("stone"), 24, false, buckets);
+            InsertInto(all[p]->machines[all[p]->byPart.at(parts[p][g][2])], tables.item("stone"), 24, false, buckets);
+        }
+    all[2]->nearPlayer = false;
+    OldViews old;
+    MachineViewScan scan;
+    std::vector<PlotJob> jobs;
+    long long made = 0; int active = 0;
+    int sawWorking = 0, sawStalled = 0, sawUnpowered = 0, sawChest = 0, sawRated = 0, sawRateChange = 0, sawAnvil = 0, sawTank = 0, sawPump = 0;
+    size_t lastRates = 0;
+    for (int t = 0; t < 400; ++t) {
+        jobs.clear();
+        for (PlotSim* ps : all) jobs.push_back({ ps, 1 });
+        TickPlots(jobs, 1, made, active);
+        if (t == 120) all[2]->nearPlayer = true;      // comes near: published from scratch
+        if (t == 200) all[0]->nearPlayer = false;     // leaves: everything it published goes
+        if (t == 260) all[0]->nearPlayer = true;
+        if (t >= 30 && t % 3 == 0) // a short EU share on a working machine on the near plots, for some ticks
+            for (PlotSim* ps : all) for (Machine& m : ps->machines) if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu && JobEu(m) > 0) m.received = JobEu(m) * (t % 2 ? 40 : 75) / 100;
+        const bool rebuild = t == 300;
+        const auto beforeWorking = workingView; const auto beforeRates = workRateByPart; const auto beforeChests = chestView;
+        ScanMachineViews(scan);
+        EXPECT_EQ(workingView, beforeWorking) << "the scan publishes nothing";
+        EXPECT_EQ(workRateByPart, beforeRates);
+        EXPECT_EQ(chestView, beforeChests);
+        ApplyMachineViews(scan, rebuild);
+        OldPublish(old, rebuild);
+        EXPECT_EQ(workingView, old.workingView) << "tick " << t;
+        EXPECT_EQ(workingByPlot, old.workingByPlot) << "tick " << t;
+        EXPECT_EQ(stalledByPlot, old.stalledByPlot) << "tick " << t;
+        EXPECT_EQ(unpoweredByPlot, old.unpoweredByPlot) << "tick " << t;
+        EXPECT_EQ(chestView, old.chestView) << "tick " << t;
+        EXPECT_EQ(anvilView, old.anvilView) << "tick " << t;
+        EXPECT_EQ(tankView, old.tankView) << "tick " << t;
+        EXPECT_EQ(pumpView, old.pumpView) << "tick " << t;
+        EXPECT_EQ(workRateByPart, RatesNow()) << "tick " << t;
+        sawWorking += !workingView.empty(); sawStalled += !stalledByPlot.empty(); sawUnpowered += !unpoweredByPlot.empty(); sawChest += !chestView.empty();
+        sawAnvil += !anvilView.empty(); sawTank += !tankView.empty(); sawPump += !pumpView.empty();
+        sawRated += !workRateByPart.empty(); sawRateChange += workRateByPart.size() != lastRates; lastRates = workRateByPart.size();
+    }
+    EXPECT_GT(sawWorking, 100); EXPECT_GT(sawStalled, 100); EXPECT_GT(sawUnpowered, 0); EXPECT_GT(sawChest, 100);
+    EXPECT_GT(sawAnvil, 100) << "anvil workpieces were published"; EXPECT_GT(sawTank, 100) << "boiler tanks were published"; EXPECT_GT(sawPump, 100) << "pumps were published";
+    EXPECT_GT(sawRated, 10) << "slowed machines were published"; EXPECT_GT(sawRateChange, 3) << "and withdrawn again";
+    workerPool.stopAll();
+    plots.clear(); plotIndexDirty = true;
+    workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); workRateByPart.clear(); tankView.clear(); pumpView.clear();
 }
 
 TEST(Factory, SleepingMachinesAndNetworksChangeNothingButTheTime) {
@@ -6136,6 +6546,293 @@ TEST(Factory, AnAnvilRepairsACopyAndTakesAGemOut) {
     tickCount = 0;
     plots.clear(); plotIndexDirty = true;
 }
+
+// (#1613) The forge session at an anvil: a re-forge (mode 1: a copy and a unit of its head's material) plays its head's pattern
+// and the copy comes out at the better of its old quality and the new one (capped by the anvil and the smith), its wear reset
+// and the unit used.
+TEST(Factory, ReforgeRaisesQualityCostsMaterialAndResetsWear) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 96; L.version = 1;
+    L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 96);
+    Machine& anvil = ps.machines[0];
+    long long made = 0; int active = 0;
+    anvil.mode = 1;
+    auto reforge = [&](const std::string& copy) -> std::string { // the copy struck until it comes out; "" if it never did
+        for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{};
+        anvil.in[0] = Stack{}; anvil.in[0].item = tables.item("tool_pickaxe"); anvil.in[0].count = 1; anvil.in[0].data = copy;
+        int b = 0;
+        InsertInto(anvil, tables.item("bronze_ingot"), 1, false, b);
+        for (int t = 0; t < 900; ++t) {
+            anvil.strokes = 1; anvil.dirty = true;
+            TickPlot(ps, 1, made, active);
+            for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && !anvil.out[q].data.empty()) return anvil.out[q].data;
+        }
+        return std::string();
+    };
+    const std::string worn = ItemData::SetInt(Composed_MakeData("bronze"), "w", 120);
+    const std::string r1 = reforge(worn);
+    ASSERT_FALSE(r1.empty()) << "the strikes finish the re-forge";
+    EXPECT_GE(ItemData::GetInt(r1, "q", 100), 110) << "a solved pattern at the bronze anvil is Fine";
+    EXPECT_LE(ItemData::GetInt(r1, "q", 100), Forge_AnvilCap(1)) << "never over the anvil's cap";
+    EXPECT_EQ(ItemData::GetInt(r1, "w", -1), 0) << "wear reset";
+    EXPECT_EQ(CountItems(anvil.in.data(), InSlots(anvil), tables.item("bronze_ingot")), 0) << "an ingot of the head's metal used";
+    // Better already: it keeps its 125 (max of old and new)
+    EXPECT_EQ(ItemData::GetInt(reforge(ItemData::SetInt(Composed_MakeData("bronze"), "q", 125)), "q", 100), 125);
+    // A smith's skill cap holds the new quality: 105 over the old 100
+    Factory::SetSmithingSkillCap(105);
+    EXPECT_EQ(ItemData::GetInt(reforge(Composed_MakeData("bronze")), "q", 100), 105);
+    Factory::SetSmithingSkillCap(130);
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#1613) A struck head carries Forge_Quality's result as its q (Fine, not Common, at the bronze anvil); the Quick forge makes
+// it 95 in one strike.
+TEST(Factory, AStruckHeadCarriesTheForgedQuality) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 98; L.version = 1;
+    L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 98);
+    Machine& anvil = ps.machines[0];
+    long long made = 0; int active = 0;
+    int strokesPlayed = 0;
+    auto forge = [&]() -> const Stack* {
+        for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{};
+        strokesPlayed = 0;
+        anvil.pick = tables.item("iron_hammer_head");
+        int b = 0;
+        InsertInto(anvil, tables.item("iron_ingot"), 1, false, b);
+        for (int t = 0; t < 900; ++t) {
+            anvil.strokes = 1; anvil.dirty = true;
+            TickPlot(ps, 1, made, active);
+            ++strokesPlayed;
+            for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && anvil.out[q].item == tables.item("iron_hammer_head")) return &anvil.out[q];
+        }
+        return nullptr;
+    };
+    const Stack* h = forge();
+    ASSERT_NE(h, nullptr);
+    EXPECT_GE(strokesPlayed, 20) << "a head takes as many strikes as its pattern has strokes";
+    EXPECT_GE(ItemData::GetInt(h->data, "q", 100), 110) << "Fine, not Common";
+    EXPECT_LE(ItemData::GetInt(h->data, "q", 100), 118);
+    EXPECT_EQ(anvil.quality, 100) << "used once";
+    ASSERT_TRUE(Factory::SetQuickForge(7, 98, 0, true));
+    h = forge();
+    ASSERT_NE(h, nullptr);
+    EXPECT_EQ(ItemData::GetInt(h->data, "q", 100), Forge_QuickQuality());
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#5043) A placed anvil's step is its tier: a steel anvil caps a struck head at Forge_AnvilCap steel, a tungsten steel one at its
+// value (GUESS caps); both anvils and their recipes are in the data.
+TEST(Factory, ASteelAndATungstenSteelAnvilRaiseTheForgeCap) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_NE(itemDB.find("steel_anvil"), nullptr);
+    ASSERT_NE(itemDB.find("tungsten_steel_anvil"), nullptr);
+    int found = 0;
+    for (const ::Recipe& r : itemDB.recipes()) if (r.output == "steel_anvil" || r.output == "tungsten_steel_anvil") ++found;
+    EXPECT_EQ(found, 2) << "a recipe for each";
+    int best[3] = { 0, 0, 0 };
+    for (int step = 0; step <= 2; ++step) {
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+        LayoutMsg L{};
+        L.body = 7; L.plot = 97; L.version = 1;
+        L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+        L.machineStep.push_back((uint8_t)step);
+        ApplyLayout(L);
+        PlotSim& ps = *FindPlot(7, 97);
+        Machine& anvil = ps.machines[0];
+        EXPECT_EQ(Forge_AnvilCap(anvil.anvilTier), step == 0 ? 118 : step == 1 ? 126 : 130);
+        long long made = 0; int active = 0;
+        anvil.pick = tables.item("iron_hammer_head");
+        int b = 0;
+        InsertInto(anvil, tables.item("iron_ingot"), 1, false, b);
+        for (int t = 0; t < 900; ++t) {
+            anvil.strokes = 1; anvil.dirty = true;
+            TickPlot(ps, 1, made, active);
+            bool got = false;
+            for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && anvil.out[q].item == tables.item("iron_hammer_head")) { best[step] = ItemData::GetInt(anvil.out[q].data, "q", 100); got = true; }
+            if (got) break;
+        }
+        EXPECT_LE(best[step], Forge_AnvilCap(1 + step));
+    }
+    EXPECT_GT(best[1], 118) << "a steel anvil lifts a perfect head past the bronze cap";
+    EXPECT_GT(best[2], 126) << "a tungsten steel anvil past the steel cap";
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#1613) Work with no pattern (a bloom into an ingot, a repair) is not forged: its output stays plain, quality 100.
+TEST(Factory, QualityStays100ForNonPatternWork) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 97; L.version = 1;
+    L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 97);
+    Machine& anvil = ps.machines[0];
+    long long made = 0; int active = 0;
+    int b = 0;
+    InsertInto(anvil, tables.item("iron_bloom"), 1, false, b);
+    for (int t = 0; t < 400; ++t) { anvil.strokes = 1; anvil.strike = std::min(anvil.strike + kStrikeTicks, 2 * kStrikeTicks); anvil.dirty = true; TickPlot(ps, 1, made, active); }
+    EXPECT_EQ(CountItems(anvil.out, kSlots, tables.item("iron_ingot")), 1) << "a plain ingot (CountItems counts plain stacks only)";
+    EXPECT_EQ(anvil.quality, 100);
+    EXPECT_EQ(anvil.forgeJob, -1) << "no session";
+    // A repair is not forged either: the copy comes back with no quality set.
+    for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{};
+    anvil.in[0] = Stack{}; anvil.in[0].item = tables.item("weapon_sword"); anvil.in[0].count = 1; anvil.in[0].data = ItemData::SetInt(Composed_MakeData("bronze"), "w", 300);
+    InsertInto(anvil, tables.item("bronze_ingot"), 1, false, b);
+    for (int t = 0; t < 400; ++t) { anvil.strokes = 1; anvil.strike = std::min(anvil.strike + kStrikeTicks, 2 * kStrikeTicks); anvil.dirty = true; TickPlot(ps, 1, made, active); }
+    const Stack* c = nullptr;
+    for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && !anvil.out[q].data.empty()) c = &anvil.out[q];
+    ASSERT_NE(c, nullptr);
+    EXPECT_EQ(ItemData::GetInt(c->data, "q", 100), 100);
+    EXPECT_EQ(anvil.forgeJob, -1);
+    plots.clear(); plotIndexDirty = true;
+}
+// (#1613 slice 3) The player's strokes: Factory::ForgeStroke plays the player's moves, not the solver's, and the piece is done when
+// the player finishes it - a head struck by hand through the solver's moves comes out Fine, one finished untouched scores less.
+TEST(Factory, ThePlayersStrokesForgeTheHeadAndFinishEndsIt) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 96; L.version = 1;
+    L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 96);
+    Machine& anvil = ps.machines[0];
+    long long made = 0; int active = 0;
+    const int head = tables.item("iron_hammer_head");
+    auto forge = [&](const std::vector<ForgeMove>& moves, bool finish) -> int { // the head's q, -1 when none came out
+        for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{};
+        anvil.pick = head;
+        int b = 0;
+        InsertInto(anvil, tables.item("iron_ingot"), 1, false, b);
+        anvil.dirty = true; anvil.asleep = false;
+        TickPlot(ps, 1, made, active); // the session begins
+        Factory::ForgeSessionView v;
+        EXPECT_TRUE(Factory::ForgeSession(7, 96, 0, v));
+        EXPECT_NE(v.pattern, nullptr);
+        for (const ForgeMove& mv : moves) { EXPECT_TRUE(Factory::ForgeStroke(7, 96, 0, mv)); TickPlot(ps, 1, made, active); }
+        for (int t = 0; t < 5; ++t) { TickPlot(ps, 1, made, active); anvil.strokes = 1; }
+        for (int q = 0; q < kSlots; ++q) EXPECT_FALSE(anvil.out[q].count > 0 && anvil.out[q].item == head) << "not done until the player finishes it";
+        if (finish) EXPECT_TRUE(Factory::ForgeFinish(7, 96, 0));
+        for (int t = 0; t < 5; ++t) TickPlot(ps, 1, made, active);
+        for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && anvil.out[q].item == head) return ItemData::GetInt(anvil.out[q].data, "q", 100);
+        return -1;
+    };
+    const ForgePattern* pat = Forge_PatternFor("iron_hammer_head");
+    ASSERT_NE(pat, nullptr);
+    const int solved = forge(Forge_Solve(*pat, Forge_MetalTier("iron_ingot")), true);
+    EXPECT_GE(solved, 110) << "the solver's strokes, played by hand: Fine";
+    EXPECT_LE(solved, Forge_AnvilCap(1));
+    EXPECT_FALSE(anvil.playing) << "the session is over";
+    const int untouched = forge({}, true);
+    EXPECT_GE(untouched, 75);
+    EXPECT_LT(untouched, solved) << "a block never worked scores under the worked piece";
+    EXPECT_FALSE(Factory::ForgeStroke(7, 96, 0, ForgeMove{})) << "no session, no stroke";
+    // the stroke queue holds kForgeStrokeQueue strokes between ticks
+    { int b = 0; anvil.pick = head; InsertInto(anvil, tables.item("iron_ingot"), 1, false, b); anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active); }
+    int queued = 0;
+    while (Factory::ForgeStroke(7, 96, 0, ForgeMove{ ForgeStroke::Flatten, 0, 0, 0, 0, 0 }) && queued < 1000) ++queued;
+    EXPECT_EQ(queued, Factory::kForgeStrokeQueue);
+    // a Quick forge cannot start mid-play (the session would be stuck) ...
+    EXPECT_FALSE(Factory::SetQuickForge(7, 96, 0, true));
+    EXPECT_TRUE(Factory::ForgeFinish(7, 96, 0));
+    for (int t = 0; t < 5; ++t) TickPlot(ps, 1, made, active);
+    // ... and with it on first, the player's strokes and finish are refused
+    { int b = 0; for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{}; InsertInto(anvil, tables.item("iron_ingot"), 1, false, b); anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active); }
+    EXPECT_TRUE(Factory::SetQuickForge(7, 96, 0, true));
+    EXPECT_TRUE(Factory::QuickForge(7, 96, 0));
+    EXPECT_FALSE(Factory::ForgeStroke(7, 96, 0, ForgeMove{}));
+    EXPECT_FALSE(Factory::ForgeFinish(7, 96, 0));
+    Factory::SetQuickForge(7, 96, 0, false);
+    plots.clear(); plotIndexDirty = true;
+}
+// (#1613 slice 4) A joined smith's request carries his own skill cap: the host scores his piece at that cap (not the global one),
+// and a session takes no more than kForgeMaxMoves strokes however the queue is drained. A joined client itself plays nothing here.
+TEST(Factory, AJoinedSmithsCapScoresHisPieceAndTheStrokeCountIsCapped) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 97; L.version = 1;
+    L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 97);
+    Machine& anvil = ps.machines[0];
+    long long made = 0; int active = 0;
+    const int head = tables.item("iron_hammer_head");
+    const ForgePattern* pat = Forge_PatternFor("iron_hammer_head");
+    ASSERT_NE(pat, nullptr);
+    const std::vector<ForgeMove> plan = Forge_Solve(*pat, Forge_MetalTier("iron_ingot"));
+    Factory::SetSmithingSkillCap(130); // the host's own (none)
+    auto forge = [&](int cap) -> int {
+        for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{};
+        anvil.pick = head;
+        int b = 0;
+        InsertInto(anvil, tables.item("iron_ingot"), 1, false, b);
+        anvil.dirty = true; anvil.asleep = false;
+        TickPlot(ps, 1, made, active);
+        for (const ForgeMove& mv : plan) { EXPECT_TRUE(Factory::ForgeStroke(7, 97, 0, mv, cap)); TickPlot(ps, 1, made, active); }
+        EXPECT_TRUE(Factory::ForgeFinish(7, 97, 0, cap));
+        for (int t = 0; t < 5; ++t) TickPlot(ps, 1, made, active);
+        for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && anvil.out[q].item == head) return ItemData::GetInt(anvil.out[q].data, "q", 100);
+        return -1;
+    };
+    const int own = forge(0), low = forge(80);
+    EXPECT_GE(own, 110) << "no request cap: the host's own (130), the anvil's 118 on top";
+    EXPECT_EQ(low, 80) << "a request cap of 80 holds the same strokes to 80";
+    EXPECT_EQ(Factory::SmithingSkillCap(), 130) << "and never moves the host's own";
+    { // a request with cap 0 (the host's own player) takes the cap back: the last toucher's does not linger
+        for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{};
+        anvil.pick = head; int b = 0; InsertInto(anvil, tables.item("iron_ingot"), 1, false, b); anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active);
+        for (size_t i = 0; i < plan.size(); ++i) { EXPECT_TRUE(Factory::ForgeStroke(7, 97, 0, plan[i], i == 0 ? 80 : 0)); TickPlot(ps, 1, made, active); }
+        EXPECT_TRUE(Factory::ForgeFinish(7, 97, 0));
+        for (int t = 0; t < 5; ++t) TickPlot(ps, 1, made, active);
+        int q2 = -1;
+        for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && anvil.out[q].item == head) q2 = ItemData::GetInt(anvil.out[q].data, "q", 100);
+        EXPECT_EQ(q2, own) << "a joined smith's one stroke does not hold the host's own finish to his cap";
+    }
+    // the stroke count: a no-op stroke (a Reheat) still counts, so a session ends its strokes at kForgeMaxMoves
+    { int b = 0; for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{}; anvil.pick = head; InsertInto(anvil, tables.item("iron_ingot"), 1, false, b); anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active); }
+    int accepted = 0;
+    for (int i = 0; i < Factory::kForgeMaxMoves + 100; ++i) {
+        if (Factory::ForgeStroke(7, 97, 0, ForgeMove{ ForgeStroke::Reheat, 0, 0, 0, 0, 0 })) ++accepted;
+        TickPlot(ps, 1, made, active);
+    }
+    EXPECT_EQ(accepted, Factory::kForgeMaxMoves) << "no stroke past the cap, drained each tick";
+    EXPECT_TRUE(Factory::ForgeFinish(7, 97, 0));
+    for (int t = 0; t < 5; ++t) TickPlot(ps, 1, made, active);
+    Factory::SetRemote(true);
+    EXPECT_FALSE(Factory::ForgeStroke(7, 97, 0, ForgeMove{})) << "a joined client's own factory plays no strokes: it asks the host";
+    EXPECT_FALSE(Factory::ForgeFinish(7, 97, 0));
+    Factory::ForgeSessionView none;
+    EXPECT_FALSE(Factory::ForgeSession(7, 97, 0, none)) << "and has only the session the host sent";
+    const ForgePattern* p2 = Forge_Pattern("hammer_head");
+    ASSERT_NE(p2, nullptr);
+    Factory::ForgeSessionView sent; sent.pattern = p2; sent.quick = true; sent.anvilCap = 118;
+    Factory::SetRemoteForge(7, 97, 0, &sent);
+    EXPECT_TRUE(Factory::ForgeSession(7, 97, 0, none));
+    EXPECT_EQ(none.pattern, p2);
+    EXPECT_TRUE(Factory::QuickForge(7, 97, 0));
+    Factory::SetRemoteForge(7, 97, 0, nullptr);
+    EXPECT_FALSE(Factory::ForgeSession(7, 97, 0, none));
+    Factory::SetRemote(false);
+    plots.clear(); plotIndexDirty = true;
+}
 // (#1271 L6c) The LV assembler: on a generator's power it assembles basic circuits from their parts; switched to
 // disassembly (#1427 to come) it waits, and switched back it goes on.
 // (#1446 step 2c) A machine making a composed class: each copy lands in an output slot of its own with its record built from
@@ -6271,7 +6968,7 @@ TEST(Factory, EveryOreKindHasARecipeThatTakesIt) {
     ASSERT_GE(Ores_Count(), 6);
     for (int k = 0; k < Ores_Count(); ++k) {
         const std::string item = Ores_Get(k)->item;
-        if (Ores_Get(k)->id == "meteoric_iron" || Ores_Get(k)->id == "mana_steel") continue; // (#4308 places them; #4307 gives them chains)
+        if (Ores_Get(k)->id == "meteoric_iron" || Ores_Get(k)->id == "mana_steel") continue; // (#4308: mana nodes and meteorites place them, not a family; #4307 gives them chains)
         bool used = false;
         for (const auto& r : tables.recipes) for (const Stack& s : r.in) used = used || (s.item >= 0 && tables.name(s.item) == item);
         for (const ::Recipe& r : itemDB.recipes()) for (const auto& in : r.inputs) used = used || ItemMatches(in.first, item);
@@ -6364,6 +7061,17 @@ TEST(Factory, EachAlloyOfTheMaterialColumnIsMadeByItsTier) {
         for (const auto& r : tables.recipes) for (const Stack& o : r.out) made = made || o.item == id;
         EXPECT_TRUE(made) << metal << ": an ore chain makes it";
     }
+}
+
+// (#1614, Q5) A blueprint's cheaper recipe is no second forward recipe: taking a motor apart gives the base recipe's 4 wire, not 2.
+TEST(Factory, TheMotorBlueprintVariantDoesNotCutTheDisassemblyYield) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    const DisassemblyEntry* e = Disassembly_Find("lv_motor");
+    ASSERT_NE(e, nullptr);
+    int wire = 0;
+    for (const DisassemblyPart& pt : e->parts) if (pt.item == "copper_wire") wire += pt.count;
+    EXPECT_EQ(wire, 4) << "the base recipe's wire (the variant makes 2)";
 }
 
 TEST(Factory, AnLvAssemblerMakesCircuitsAndWaitsWhenSetToDisassemble) {
@@ -6464,11 +7172,11 @@ TEST(Factory, AnAssemblerSetToDisassembleGivesBackPartsAtItsTiersYield) {
     const int wires = CountItems(M(1).out, kSlots, wire), tubes = CountItems(M(1).out, kSlots, tube);
     EXPECT_GT(wires, 0); EXPECT_LT(wires, 12) << "12 wires went in: rolled at 50% each, never all";
     EXPECT_LE(tubes, 6);
-    // MV: 75% (one tier below), overclocked one step: half the time at 3x the EU a tick (48 on one 32 EU/t generator: 2/3 speed)
+    // MV: 75% (one tier below), overclocked one step: half the time at 4x the EU a tick (64 on one 32 EU/t generator: half speed)
     EXPECT_EQ(InsertInto(M(2), circuit, 4, false, b), 0);
     M(2).dirty = true;
-    for (int t = 0; t < 4 * ticks; ++t) TickPlot(*ps, 1, made, active);
-    EXPECT_EQ(CountItems(M(2).in.data(), kSlots, circuit), 0) << "MV: four taken apart in 4 x 160 x 1/2 x 3/2 = 480 ticks";
+    for (int t = 0; t < 8 * ticks; ++t) TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(CountItems(M(2).in.data(), kSlots, circuit), 0) << "MV: four taken apart in 4 x 160 x 1/2 x 2 = 640 ticks";
     EXPECT_EQ(CountItems(M(2).out, kSlots, steel), 3) << "4 x 75% = 3 plates";
     plots.clear(); plotIndexDirty = true;
 }
@@ -6497,7 +7205,7 @@ TEST(Factory, DisassemblyJobRestartsWhenTheSlotsItemChanges) {
     EXPECT_EQ(m1.disTicks, 200);
     plots.clear(); plotIndexDirty = true;
 }
-// (#1427 L7a) Tiers: an MV macerator runs the LV iron recipe overclocked one step (half the time, three times the EU a
+// (#1427 L7a) Tiers: an MV macerator runs the LV iron recipe overclocked one step (half the time, four times the EU a
 // tick); a recipe a tier above a machine never starts in it.
 TEST(Factory, AHigherTierMachineOverclocksALowerRecipeAndALowerOneRefusesAHigherRecipe) {
     LoadRecipes();
@@ -6516,7 +7224,7 @@ TEST(Factory, AHigherTierMachineOverclocksALowerRecipeAndALowerOneRefusesAHigher
     ASSERT_NE(iron, nullptr);
     EXPECT_EQ(iron->tier, 0) << "no tier column: the macerator's first, LV";
     EXPECT_EQ(TicksOf(mv, *iron), iron->ticks / 2);
-    EXPECT_EQ(EuOf(mv, *iron), iron->eu * 3);
+    EXPECT_EQ(EuOf(mv, *iron), iron->eu * 4);
     EXPECT_EQ(TicksOf(lv, *iron), iron->ticks);
     int b = 0;
     InsertInto(gen, tables.item("coal"), 32, true, b);
@@ -7645,6 +8353,23 @@ TEST(Factory, SavedRecipeNameChecksTheIndexOnLoad) {
     ps = FindPlot(9, 3);
     ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[ps->byPart.at(0)].recipe, -1);
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#4875) The per-status tick counters: every machine adds dt to its kind's row at its status, every tick, asleep or not
+// (pinned from the old per-machine map lookup).
+TEST(Factory, StatusTicksCountEveryMachineEveryTickByKindAndStatus) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    ApplyLayout(OracleLayout(2, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 }, { PartType::Macerator, 6, 0 } }, {}, Row(0, 4, -1)));
+    PlotSim& ps = *FindPlot(9, 2);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 50; ++t) TickPlot(ps, 1, made, active);
+    for (int t = 0; t < 10; ++t) TickPlot(ps, 3, made, active);
+    auto total = [&](PartType k) { long long n = 0; for (long long v : ps.stats.statusTicks[(int)k]) n += v; return n; };
+    EXPECT_EQ(total(PartType::Generator), 50 + 30);
+    EXPECT_EQ(total(PartType::Macerator), 2 * (50 + 30));
+    EXPECT_EQ(ps.stats.statusTicks.size(), 2u) << "only kinds with a machine have a row";
     plots.clear(); plotIndexDirty = true;
 }
 

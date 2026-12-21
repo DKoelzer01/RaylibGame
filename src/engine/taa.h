@@ -63,6 +63,10 @@ Matrix Reprojection(const Pose& prev, const Pose& cur);
 // The history cannot be trusted: the eye jumped more than 50 m or the view turned more than 60 degrees in one frame
 // (teleport, respawn, load, warp), or the frame gap is over 0.25 s (alt-tab, a hitch). GUESS thresholds (design 3.3).
 bool IsCut(const Pose& prev, const Pose& cur, double dtSeconds);
+// (#4842) The Hi-Z guard distance around the eye: the pyramid was seen from where the eye was one frame ago, and the parallax
+// error of a hidden-looking occluder is about eyeStep / distance, so the guard grows with the step: max(base, 24 * step). A
+// teleport or respawn is a huge step, so it turns the Hi-Z test off for that frame without any extra flag. Same units as base.
+float HiZGuard(float base, float eyeStep);
 
 // (#3430, B2) The resolve's maths on the CPU, the same expressions as resources/post/taa.fs, so a unit test can pin the
 // conventions the shader relies on.

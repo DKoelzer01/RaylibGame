@@ -1,8 +1,10 @@
 #ifndef FLUID_H
 #define FLUID_H
 
-// Flowing water (Plan 4): a sparse 3D cellular simulation, Terraria-style, with 1 m cells - the changing part of the
-// one voxel water field (#360, waterfield.h).
+// Flowing water (Plan 4): a sparse 3D cellular simulation, Terraria-style, with 0.25 m cells (WaterField::CellSize(); 1 m is the
+// RAYLIBGAME_FLUID_CELL=1 opt-in) - the changing part of the one voxel water field (#360, waterfield.h).
+// Water is CPU only, lockstep in multiplayer (decisions.md, 12-12); the GPU fluid sim is being removed (#4907), so do not
+// keep a GPU twin in step.
 //
 // Generated water (the sea, rivers, lakes, ponds: PlanetField::waterSourceAt) is computed on demand and never stored.
 // The simulation starts where a terrain edit (or a bucket, a pump, a spring) opens space next to water, and keeps every
@@ -18,11 +20,11 @@
 // cells when it is first classified, and pulls in the neighbours that hold more of it, so the pond joins whole and can
 // drain away. There is no take-over: nothing generated is hidden, the chunks draw both as one surface.
 //
-// Step (3 a tick at 20 Hz, on a worker): bottom to top, water falls into the cell below, then what is left evens
+// Step (3 substeps a tick, a tick every kTickSeconds = 25 ms (40 Hz) = 120 substeps a second, on a worker): bottom to top, water falls into the cell below, then what is left evens
 // out with the four side neighbours (a fifth of the difference each; films under ~3 cm stay put). Twice
 // a second a levelling pass makes each connected body of water communicate (U-bends, a flooded cave
 // rising to its source's level), easing toward the level a little at a time. Bricks with no change
-// for 2 s sleep; edits, buckets and moving neighbours wake them.
+// for kSleepSteps substeps (120, ~1 s) sleep; edits, buckets and moving neighbours wake them.
 //
 // Drawing: each tick that changed cells publishes a WaterField snapshot; the chunk mesher draws every fluid surface
 // from it and the generated water at every level of detail, and the chunks the changes touch redraw their water.
@@ -99,9 +101,10 @@ namespace Fluid {
     // its own kind, so oil rests on water). Up to 8 kinds. Per kind: how readily it spreads sideways
     // (viscosity), the thinnest film that still spreads, its colour, opacity and glow, and what a bucket
     // scooping it yields.
+    struct Rgba { unsigned char r = 0, g = 0, b = 0, a = 255; }; // a plain colour: the sim API carries no raylib Color (#4907)
     struct Kind {
         std::string id = "water", name = "Water";
-        Color color = { 40, 90, 160, 255 };
+        Rgba color = { 40, 90, 160, 255 };
         float opacity = 0.6f, glow = 0.0f;   // glow: emissive strength (lava)
         int viscosity = 5;                   // sideways flow per step = difference / viscosity (water 5)
         int minSpread = 10;                  // films thinner than this (/255 m) stay put
@@ -196,7 +199,7 @@ namespace Fluid {
     };
     Stats GetStats();
     void WaitIdle();            // tests: until no step job is running
-    void SetSpeed(int steps);   // tests: steps per tick (1 = 20 Hz real time)
+    void SetSpeed(int steps);   // tests: steps per tick (1 = real time: a tick every 25 ms, 40 Hz)
     bool Asleep();              // every brick asleep and nothing queued
     int HeadAt(const Planetoid& body, Vector3 local); // tests (#1168, CPU mode): the stored pressure head of the cell there (-1: none)
     // Tests (#1168): m^3 of water in the simulation's own bricks (not the drawn snapshot) whose cell centres lie in a box:

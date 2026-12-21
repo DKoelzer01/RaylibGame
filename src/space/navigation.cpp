@@ -182,7 +182,7 @@ void RenderRows(MapImage& m, int y0, int y1) {
             int wk;
             if (!water && m.water && MapFeatures_WaterAt(*m.water, Vector3Scale(dir, f.radius + h), wd, wk)) { // (#1795) the simulation's water
                 if (wk == 0) c = { 0.04f, 0.16f, 0.30f };
-                else { const Color k = Fluid::KindInfo(wk).color; c = { powf(k.r / 255.0f, 2.2f) * 0.6f, powf(k.g / 255.0f, 2.2f) * 0.6f, powf(k.b / 255.0f, 2.2f) * 0.6f }; }
+                else { const Fluid::Rgba k = Fluid::KindInfo(wk).color; c = { powf(k.r / 255.0f, 2.2f) * 0.6f, powf(k.g / 255.0f, 2.2f) * 0.6f, powf(k.b / 255.0f, 2.2f) * 0.6f }; }
                 water = true;
             }
             if (!water && f.inlandWaterNear(dir, 0.0f, m.mpp)) {
@@ -368,7 +368,7 @@ bool Nav_MinimapReady() { return minimap.tex.id != 0; }
 static double minimapDrawnAt = -1.0; // (#932) when the minimap last drew
 bool Nav_MinimapShown() { return GetTime() - minimapDrawnAt < 0.25; } // (#937: 0.25 s, so one slow frame does not blink the readout)
 static constexpr float kMiniSize = 200.0f, kMiniRim = 4.0f; // the minimap's diameter and its dark rim, px
-static Vector2 MinimapCentre() { return { GetScreenWidth() - kMiniSize * 0.5f - 20.0f, 150.0f + kMiniSize * 0.5f }; }
+static Vector2 MinimapCentre() { return { settings.hudPos[kHudMinimap][0] * GetScreenWidth(), settings.hudPos[kHudMinimap][1] * GetScreenHeight() }; } // (#575) the circle's centre, screen fractions
 Rectangle Nav_MinimapRect() {
     if (!Nav_MinimapShown()) return { 0, 0, 0, 0 };
     const Vector2 c = MinimapCentre();
@@ -911,5 +911,16 @@ TEST(Navigation, TilesUnderAnImageHoldEveryExploredTileItsPixelsShow) {
             }
         EXPECT_EQ(missing, 0) << "pixels whose explored tile was left out, centre " << c.x << " " << c.y << " " << c.z;
     }
+}
+
+TEST(Navigation, MinimapRectFollowsHudPos) { // (#575)
+    const float fx = 0.30f, fy = 0.40f, sx = (float)GetScreenWidth(), sy = (float)GetScreenHeight();
+    settings.hudPos[kHudMinimap][0] = fx; settings.hudPos[kHudMinimap][1] = fy;
+    minimapDrawnAt = GetTime(); // as if drawn this frame, so Nav_MinimapShown() holds
+    const Rectangle r = Nav_MinimapRect();
+    EXPECT_FLOAT_EQ(r.x + r.width * 0.5f, fx * sx);
+    EXPECT_FLOAT_EQ(r.y + r.height * 0.5f, fy * sy);
+    EXPECT_FLOAT_EQ(r.width, 208.0f); // kMiniSize + 2 * kMiniRim
+    settings.hudPos[kHudMinimap][0] = 0.92f; settings.hudPos[kHudMinimap][1] = 0.20f; // restore the defaults
 }
 #endif

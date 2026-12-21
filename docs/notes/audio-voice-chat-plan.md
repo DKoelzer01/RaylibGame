@@ -17,7 +17,8 @@ State: design, no code. Area: Audio (coordinator-19). Tracking: #3134 (proximity
 
 ## Codec: Opus (libopus, BSD-3-Clause)
 
-- Licence: BSD-3 (Xiph.Org), fine under the no-GPL policy (docs/project/reference-licences.md). Opus is not listed there yet; add a row in part 1.
+- Licence notice (#3134 follow-up): libopus (Opus) is BSD-3-Clause, Copyright (c) Xiph.Org Foundation and contributors. It is fetched at build time by CMake FetchContent from https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz (CMakeLists.txt, pinned by hash) - it is NOT vendored in the repository; the full BSD-3 text ships in the fetched source (COPYING).
+- The plan below originally said "add a row in part 1" of docs/project/reference-licences.md; that catalogue covers reference datasets only, not code libraries, and there is no third-party library notices document in the repo (THIRD_PARTY_NOTICES.md is referenced from src/engine/waterhf.cpp and resources/llm/PROVENANCE.txt but does not exist), so this notice lives here.
 - Settings: 48 kHz (native; decoder cannot output 44.1 kHz), mono, 20 ms frames, 24 kbit/s default (tunable 12-32), DTX off.
 - Bandwidth per talker: 24 kbit/s = 60 B per 20 ms packet, 50 pkt/s; ~35-45 kbit/s on the wire; 8 talkers ~300 kbit/s worst case. #3134 asks to measure bandwidth and CPU for 4-8 players (expect ~1-2% of one core per stream).
 
