@@ -19,7 +19,7 @@ void CivMilestones_Update(double nowSeconds) {
     if (gNetRole == NetRole::Client) return;
     if (nextAt - nowSeconds > 1.0) nextAt = -1.0;
     if (nowSeconds < nextAt) return;
-    nextAt = nowSeconds + 0.5;
+    nextAt = nowSeconds + 3.0; // (a room scan floods every plot's whole bounding box: not twice a second)
 
     // Collect wanted rows from tiers 1..kLastMilestoneTier.
     std::vector<std::pair<std::string, int>> roomRoleRows;   // (role, count)
@@ -44,6 +44,9 @@ void CivMilestones_Update(double nowSeconds) {
         if (!body->plots) continue;
         for (auto& plot : body->plots->plots) {
             if (!plot) continue;
+            bool hasDoor = false; // a room needs a door: a plot with none has no rooms, so skip the flood fill
+            for (const Part& pt : plot->parts) if (pt.type == PartType::Gate || IsHatchType(pt.type)) { hasDoor = true; break; }
+            if (!hasDoor) continue;
             const std::vector<SettlementRoom> rooms = Settlement_FindRooms(*plot);
             // Count rooms per role.
             std::map<SettlementRole, int> roleCounts;
