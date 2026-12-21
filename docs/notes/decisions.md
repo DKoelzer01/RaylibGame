@@ -1719,6 +1719,19 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Still open:** the budget ladder (coarser spacing vs fewer particles on weak machines) waits for the PC
   thread-sweep numbers. The stage-1 coupling prototype waits for the Water lane's S0 pass.
 
+## S0 water over large domains: one solver per water site (user, 2026-12-21, #4903; design note `~/lanes/coordinator-5/notes/2026-12-21-s0-sparse-domain-design.md`)
+- **Region unit = per-site solvers (option B):** one Hybrid per water body over its own world-aligned rectangle; memory
+  and per-tick tile work scale with water area, not the world. The solver core is unchanged. Rejected: one paged world
+  grid (A) and a hashed sparse world grid (C). Lazily allocated pages may come later inside a site, only if measured
+  sites turn out mostly dry.
+- **Growth and merge (Planner, within the ruling):** a site grows before water or awake tiles come within 2 tiles of
+  its edge and merges with a site within 1 tile, deterministically and with hysteresis (no flip-flop). Starting
+  values; tests pin the behaviour.
+- **A site edge is a wall water never reaches (Planner, from the mass-exact gate):** there is no outflow to
+  "unsimulated" water. A test asserts that water never touches a site edge.
+- **Hashes (Planner):** single-site scenes keep today's pinned hashes. A multi-site state hash is a new definition:
+  sites fold in a deterministic order and the result is independent of the thread count.
+
 ## Ruins: ground mounds inside worn ruins (user, 2026-12-18, #3244 (building generator v2), PR #3340)
 - Ruins with wear >= 0.35 get ground mounds inside their rooms (design note section 5.4), so they read as old and buried.
   #1637's "no terrain inside rooms" now applies to unworn buildings (wear < 0.35) only.
