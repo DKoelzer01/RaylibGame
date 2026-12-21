@@ -1011,6 +1011,7 @@ uint64_t Coupled::stateHash() const {
 // ---- Unit tests (#4176 b, c): the 3D cell gates and the seam gates ----
 // Analytic references (free fall, Torricelli, levels) are evaluated in double here: only the kernels are integer.
 #include <gtest/gtest.h>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -1361,6 +1362,42 @@ TEST(Swe3Threads, HashIndependentOfThreads) {
     JobSystem js3(3);
     EXPECT_EQ(Scene3(&js3), ref) << "3 threads";
     std::printf("[ swe3 ] thread scene hash %016llx\n", (unsigned long long)ref);
+}
+
+// (#4905) What a box's substeps cost on 1, 4 and 8 threads: a 64 x 64 x 16 box, a dam break 8 m high over half of it
+// (every row awake), 20 ticks of 25 ms, 3 interleaved repetitions (fresh boxes; the best per thread count printed). Gated:
+// the same hash and exact mass on every thread count. The ms are printed, not gated (time them in a release build,
+// RB_RELEASE=1).
+TEST(Swe3Threads, DamBreakCostPerTick) {
+    auto run = [](JobSystem* js, double* ms) {
+        Cells c(C3(64, 64, 16));
+        c.setJobs(js);
+        for (int j = 0; j < 64; ++j)
+            for (int i = 0; i < 64; ++i) {
+                c.setSolid(i, j, 0, true);
+                if (i < 32)
+                    for (int k = 1; k < 9; ++k) c.setFillUm(i, j, k, c.capUm());
+            }
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int n = 0; n < 20; ++n) c.step(25000);
+        *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 20;
+        EXPECT_EQ(c.massErrorUm(), 0);
+        return c.stateHash();
+    };
+    JobSystem js4(4), js8(8);
+    JobSystem* pools[3] = { nullptr, &js4, &js8 };
+    double best[3] = { 1e30, 1e30, 1e30 };
+    uint64_t ref = 0;
+    for (int rep = 0; rep < 3; ++rep)
+        for (int t = 0; t < 3; ++t) {
+            double ms = 0;
+            const uint64_t h = run(pools[t], &ms);
+            if (rep == 0 && t == 0) ref = h;
+            EXPECT_EQ(h, ref) << "thread count " << t;
+            best[t] = std::min(best[t], ms);
+        }
+    std::printf("[ swe3 ] dam break 64 x 64 x 16, ms per 25 ms tick (best of 3): 1 thread %.3f, 4 %.3f, 8 %.3f; hash %016llx\n",
+                best[0], best[1], best[2], (unsigned long long)ref);
 }
 
 // Gate: sleep is exact. A long cave lake at rest, disturbed late at one end by a spring and a dropped block: the same
