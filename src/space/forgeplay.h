@@ -1,0 +1,34 @@
+#pragma once
+
+// (#1613 slice 3) The forging minigame at the anvil, the play layer: a head's pattern is on the anvil as a 12x8 height grid
+// (Factory::ForgeSession), the player moves a cursor over it, picks a stroke and hammers it in (RMB, one stroke a press); heat,
+// the stroke count and the quality so far are on the HUD. End calls the piece done (the factory scores it); Insert switches the
+// Quick forge (one strike, 95, the fixed wear below). Every stroke wears the hammer (BuildTool_StrokeAnvil) and pays Smithing XP
+// ("forge_stroke"); the player's Smithing level sets the quality cap (Skills_SmithingCap -> Factory::SetSmithingSkillCap).
+// Keys (no letter is free, the arrows turn the camera): numpad 8/4/6/2 move the cursor (a Draw goes the way the cursor last
+// moved), PageUp/PageDown change the stroke, End finishes, Insert is the Quick forge.
+
+#include <cstdint>
+#include "forge.h"
+
+constexpr int kForgeStrokeKinds = 5; // Flatten, Draw, Upset, Punch, Reheat
+constexpr int kHudCell = 26, kHudTop = 58, kHudBelow = 146, kHudRightMargin = 40; // the grid's HUD layout (px)
+constexpr int kQuickForgeWear = 6; // GUESS: the strokes' hammer wear a Quick forge charges (the design comment does not pin it)
+
+struct ForgePlayState {
+    int cx = kForgeW / 2, cy = kForgeH / 2;      // the cursor
+    ForgeStroke stroke = ForgeStroke::Draw;
+    int dx = 1, dy = 0;                           // a Draw's direction: the cursor's last step
+};
+void ForgePlay_Step(ForgePlayState& s, int dx, int dy);   // moves the cursor (clamped to the grid) and aims a Draw that way
+void ForgePlay_CycleStroke(ForgePlayState& s, int by);    // Flatten, Draw, Upset, Punch, Reheat, round
+ForgeMove ForgePlay_MakeMove(const ForgePlayState& s);    // the stroke at the cursor (tick is the factory's)
+const char* ForgePlay_StrokeName(ForgeStroke t);
+int ForgePlay_SkillCap(int smithingLevel);                // what the player's Smithing level lets a piece reach
+
+// The aimed anvil, each frame (the aim: BuildTool's machine aim). rmbPressed: RMB went down this frame; rmbDown: it is held. Keeps the factory's
+// skill cap at the local player's, handles the keys and the stroke. True when RMB is a stroke of the player's own session (the
+// caller then skips the old hold-RMB strike); false with no session, the Quick forge on, or no hammer held.
+bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown);
+// The grid and its readouts at the right of the screen, while the aimed anvil has a session.
+void ForgePlay_Draw(uint64_t body, uint32_t plot, int part);
