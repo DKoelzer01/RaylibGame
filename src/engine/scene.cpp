@@ -468,6 +468,53 @@ static float AerialHazeShare(float atmDensity, float viewScale) {
 static int SkyHazeShaderLookups(bool hazeLut) { return 1 + (hazeLut ? 4 : 0); } // skyHaze + 4 LUT uniforms
 static int SkyDomeLookups(bool skyLut) { return 15 + (skyLut ? 8 : 0); }        // 12 sun/cloud + skyPhys/skyViewLut/skyTransLut + 8 LUT extras
 
+// (#939) true = the value changed since the last call (the caller must SetShaderValue), false = skip. Pure, no GL.
+template <class T>
+bool UniformGateSet(T& last, const T& v) {
+    if (last == v) return false;
+    last = v;
+    return true;
+}
+
+// (#939) Uniform locations per water program (water.shader, waterSurface.shader), keyed by program id:
+// a reload hands in a new program, so the stale entry is refetched. Pattern of BiomeTint_Bind.
+struct WaterLocs {
+    unsigned int prog = 0;
+    int viewPos = -1, sunDir = -1, skyColor = -1, fogColor = -1, fogDensity = -1, time = -1;
+    int ssrOn = -1, farCalm = -1, thickOn = -1, filmDrape = -1, causticsOn = -1;
+    int ssrColor = -1, ssrDepth = -1, ssrSize = -1, ssrViewProj = -1;
+    int texOrigin = -1, clipMax = -1, sunOccluder = -1, hfMode = -1;
+    int vSsrOn = -1, vFarCalm = -1, vThickOn = -1, vFilmDrape = -1, vCausticsOn = -1; // -1 sentinel: the switches are 0/1
+};
+static WaterLocs g_waterLocs[2];
+static WaterLocs& WaterLocsFor(Shader& s) {
+    for (WaterLocs& w : g_waterLocs) if (w.prog == s.id) return w;
+    static int next = 0;
+    WaterLocs& w = g_waterLocs[next++ % 2];
+    w = WaterLocs{};
+    w.prog = s.id;
+    w.viewPos = GetShaderLocation(s, "viewPos");
+    w.sunDir = GetShaderLocation(s, "sunDir");
+    w.skyColor = GetShaderLocation(s, "skyColor");
+    w.fogColor = GetShaderLocation(s, "fogColor");
+    w.fogDensity = GetShaderLocation(s, "fogDensity");
+    w.time = GetShaderLocation(s, "time");
+    w.ssrOn = GetShaderLocation(s, "ssrOn");
+    w.farCalm = GetShaderLocation(s, "farCalm");
+    w.thickOn = GetShaderLocation(s, "thickOn");
+    w.filmDrape = GetShaderLocation(s, "filmDrape");
+    w.causticsOn = GetShaderLocation(s, "causticsOn");
+    w.ssrColor = GetShaderLocation(s, "ssrColor");
+    w.ssrDepth = GetShaderLocation(s, "ssrDepth");
+    w.ssrSize = GetShaderLocation(s, "ssrSize");
+    w.ssrViewProj = GetShaderLocation(s, "ssrViewProj");
+    w.texOrigin = GetShaderLocation(s, "chunkTexOrigin");
+    w.clipMax = GetShaderLocation(s, "chunkClipMax");
+    w.sunOccluder = GetShaderLocation(s, "sunOccluder");
+    w.hfMode = GetShaderLocation(s, "hfMode");
+    return w;
+}
+
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
@@ -1573,5 +1620,18 @@ TEST(SkyLocLookups, MirrorTheSkySetupBlocks) {
     EXPECT_EQ(SkyHazeShaderLookups(true), 5);  // + skyHazeLut/Up/Sun/skyPhysTint
     EXPECT_EQ(SkyDomeLookups(false), 15);      // the unconditional dome lookups
     EXPECT_EQ(SkyDomeLookups(true), 23);       // + the 8 LUT extras
+}
+
+TEST(WaterUniformGate, UnchangedValuesSkipTheUpload) {
+    int i = -1; // the sentinel WaterLocs uses; the switches are 0/1, never -1
+    EXPECT_TRUE(UniformGateSet(i, 1));
+    EXPECT_FALSE(UniformGateSet(i, 1)); // unchanged: skip
+    EXPECT_TRUE(UniformGateSet(i, 0));  // changed: upload
+    EXPECT_EQ(i, 0);
+    float f = -1.0f;
+    EXPECT_TRUE(UniformGateSet(f, 0.5f));
+    EXPECT_FALSE(UniformGateSet(f, 0.5f));
+    EXPECT_TRUE(UniformGateSet(f, 0.25f));
+    EXPECT_FLOAT_EQ(f, 0.25f);
 }
 #endif
