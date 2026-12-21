@@ -25,9 +25,12 @@ inline CacheKind CacheKindOf(const Part& p) { const int k = p.material & 3; retu
 const char* CacheKindName(CacheKind k);     // "sealed cache", "sealed vault", "deep vault"
 
 // What the cache needs is its opener (cacheopeners.h, resources/data/cache_openers.txt): power charged into its lock from a
-// grid or a battery bank, a tool (kept) or a part (spent). The line the prompt shows while it can't open ("" when it can):
+// grid or a battery bank, a tool (kept) or a part (spent); or any one of the other routes' openers (`also`, #3669). The line the prompt shows while it can't open ("" when it can):
 // "Sealed: ..." or, while its lock charges, "Charging 40%: ...".
 std::string CacheMissing(const Planetoid& body, const Plot& plot, int part, const Inventory& inv);
+// What opening would use now: its own opener when that is there (a jar is never spent on a charged lock), else the first
+// `also` opener in `inv`; null while it can't open.
+const CacheOpener* CacheOpenerUsable(const Planetoid& body, const Plot& plot, int part, const Inventory& inv);
 
 // The cache's id: the world's seed and where the cache is on its body (a ruin is built in the same place on every peer).
 uint64_t CacheId(const Planetoid& body, const Plot& plot, const Part& p);

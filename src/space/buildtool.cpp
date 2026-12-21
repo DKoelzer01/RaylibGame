@@ -1490,11 +1490,22 @@ void Machine_DrawHUD() {
         if (!cp || machineAim.part >= (int)cp->parts.size()) return;
         const Part& q = cp->parts[machineAim.part];
         const std::string missing = CacheMissing(*cb, *cp, machineAim.part, inventory);
-        const std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing : "hold E to open it";
-        // A power need is long ("... (a battery bank or a cable)"): its parenthesis on a second line, and the panel kept on
-        // screen (at 960 px it ran off the right edge).
-        std::vector<std::string> lines{ what };
-        if (const size_t paren = what.find(" ("); paren != std::string::npos) lines = { what.substr(0, paren), what.substr(paren + 1) };
+        std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing : "hold E to open it";
+        // (#3669) say what the hold will spend
+        if (const CacheOpener* use = CacheOpened(q) ? nullptr : CacheOpenerUsable(*cb, *cp, machineAim.part, inventory); use && use->kind == OpenerKind::Part) {
+            const ItemDef* d = itemDB.find(use->item);
+            what += " (uses up: " + (d ? d->name : use->item) + ")";
+        }
+        // A power need is long ("... (a battery bank or a cable); or ..."): each other opener and then a parenthesis on a
+        // line of its own, and the panel kept on screen (at 960 px it ran off the right edge).
+        std::vector<std::string> lines;
+        for (size_t from = 0; from < what.size();) {
+            const size_t semi = std::min(what.find("; ", from), what.size());
+            const std::string piece = what.substr(from, semi - from);
+            if (const size_t paren = piece.find(" ("); paren != std::string::npos) lines.insert(lines.end(), { piece.substr(0, paren), piece.substr(paren + 1) });
+            else lines.push_back(piece);
+            from = semi + 2;
+        }
         int w = std::max(300, MeasureText(CacheKindName(CacheKindOf(q)), 20));
         for (const std::string& l : lines) w = std::max(w, MeasureText(l.c_str(), 16));
         const int y = GetScreenHeight() / 2 + 40, h = 32 + 20 * (int)lines.size();
