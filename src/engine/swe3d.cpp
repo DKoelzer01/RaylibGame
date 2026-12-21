@@ -24,9 +24,9 @@ constexpr int kSlabMixShift = 6;     // slabs sideways: biharmonic, 1/64 of 3 (v
 // EXPERIMENT KNOBS (fill pass, never merged): SWE_X=side,vert,wall,drag,bih (mix numerators over 1024; drag mode)
 inline int XKnob(int q) {
     static const int* v = [] {
-        static int a[8] = { 64, 64, 64, 0, 0, 0, 0, 0 };
+        static int a[10] = { 64, 64, 64, 0, 0, 0, 0, 0, 0, 50 };
         if (const char* s = std::getenv("SWE_X"))
-            for (int i = 0; i < 8 && *s; ++i) { a[i] = std::atoi(s); while (*s && *s != ',') ++s; if (*s) ++s; }
+            for (int i = 0; i < 10 && *s; ++i) { a[i] = std::atoi(s); while (*s && *s != ',') ++s; if (*s) ++s; }
         return a;
     }();
     return v[q];
@@ -1027,8 +1027,13 @@ void Coupled::substepBox(int64_t dtUs) {
         auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
         const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
         const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
-        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx, vy);
+        // EXP knob 9: the free port's reference speed from the 2D velocity before the seam handover (minus what the
+        // last handover(s) added to the far face; 1 = last substep's only, 2 = accumulated, decaying over knob 10 / 10 s)
+        const int64_t hx = XKnob(8) > 0 && seamDv.size() == 2 * extCol.size() ? seamDv[2 * e] : 0;
+        const int64_t hy = XKnob(8) > 0 && seamDv.size() == 2 * extCol.size() ? seamDv[2 * e + 1] : 0;
+        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx - hx, vy - hy);
     }
+    if (XKnob(8) > 0 && seamDv.size() != 2 * extCol.size()) seamDv.assign(2 * extCol.size(), 0);
     c.substep(dtUs);
     for (size_t e = 0; e < extCol.size(); ++e) {
         int64_t net = c.externalNetUm((int)e);
@@ -1038,7 +1043,28 @@ void Coupled::substepBox(int64_t dtUs) {
         const bool sm = c.config().seamMomentum && XKnob(6) == 0;   // EXP knob 7: 1 = seam momentum off
         const int64_t mX = sm ? c.externalOutMomentum((int)e, 0) : 0, mY = sm ? c.externalOutMomentum((int)e, 1) : 0;
         const int64_t out = c.externalOutUm((int)e);
-        if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
+        if (XKnob(8) == 0) {
+            if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
+            continue;
+        }
+        const int i2 = extCol[e] % n2, j2 = extCol[e] / n2;
+        auto farV = [&]() {
+            const int64_t d = g.depthUm(i2, j2);
+            auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
+            const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
+            const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
+            return std::pair<int64_t, int64_t>(vx, vy);
+        };
+        const auto v0 = farV();
+        if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(i2, j2, mX, mY, out);
+        const auto v1 = farV();
+        if (XKnob(8) == 1) { seamDv[2 * e] = v1.first - v0.first; seamDv[2 * e + 1] = v1.second - v0.second; }
+        else {
+            const int64_t keep = std::max<int64_t>(0, (int64_t)XKnob(9) * 100000 - dtUs);   // tau us
+            const int64_t tau = std::max<int64_t>(1, (int64_t)XKnob(9) * 100000);
+            seamDv[2 * e] = (int64_t)((i128)seamDv[2 * e] * keep / tau) + v1.first - v0.first;
+            seamDv[2 * e + 1] = (int64_t)((i128)seamDv[2 * e + 1] * keep / tau) + v1.second - v0.second;
+        }
     }
 }
 

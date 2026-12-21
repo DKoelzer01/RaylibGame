@@ -336,6 +336,7 @@ private:
     Cells& c;
     int ox, oy;
     std::vector<int> extCol;          // per external: the 2D column index (j * nx + i)
+    std::vector<int64_t> seamDv;      // EXP knob 9: per external, the far-face velocity the seam handover added (x, y)
     int externalFor(int i2, int j2);
 };
 
