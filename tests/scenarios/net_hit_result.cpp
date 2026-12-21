@@ -1,14 +1,18 @@
 // net/hit-result (#3391): a joined player hears what their own hits on a creature dealt. The game hosts (--host; needs a
 // GameNetworkingSockets build, else one SKIP check passes) and bob joins in this process. The host pins a hornhide side-on
 // 2 m from where it has him:
-//   bob swings a sword at it once: one MsgHitResult (melee, slash), its dealt amount equal to the health the hornhide lost;
-//   bob shoots it once with a full-draw flint arrow: a second one (shot, pierce), again equal to the health it lost.
+//   bob swings a heat-affix sword at it once: one MsgHitResult (melee, slash + heat), its two amounts summing to the health
+//   the hornhide lost;
+//   bob shoots it once with a full-draw flint arrow: a second one (shot, pierce), again equal to the health it lost;
+//   a slash + heat bite on bob: his MsgDamage carries both types and what the server dealt.
 #include "scenario.h"
 #include "animals.h"
+#include "composed.h"
 #include "creatures.h" // Throw_Aim
 #include "damage.h"
 #include "fluid.h"
 #include "hostserver.h"
+#include "itemdata.h"
 #include "netclient.h"
 #include "netproto.h"
 #include "net.h"
@@ -34,7 +38,8 @@ struct State {
     bool skip = false;
     uint64_t net = 0;
     Vector3 at{}, face{};
-    float hp0 = 0.0f;
+    float hp0 = 0.0f, bitten = 0.0f;
+    std::string sword; // its record: a bronze copy with an added-heat affix
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void Update() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
@@ -82,7 +87,8 @@ SCENARIO("net/hit-result") {
         DVec3 eye;
         if (!BobEye(c, eye)) { c.waitingFor("bob's player on the scenario body"); return false; }
         if (!S.net) {
-            c.check("the host gives bob a sword", Host_TestGive(Bob(), "weapon_sword", 1));
+            S.sword = ItemData::Set(ItemData::Set(Composed_MakeData("bronze"), "r", "2"), "a", "add_heat:2000");
+            c.check("the host gives bob a heat sword", Host_TestGiveInstance(Bob(), "weapon_sword", S.sword));
             NetClient_SetLoadout(S.bob, "weapon_sword", false, 0);
             const Vector3 up = Vector3Normalize(eye.toFloat());
             const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, Vector3{ 0, 0, 1 }));
@@ -102,7 +108,7 @@ SCENARIO("net/hit-result") {
         c.waitingFor(TextFormat("the server to let bob hold the sword (holds '%s')", Host_HeldItem(Bob()).c_str()));
         if (Host_HeldItem(Bob()) != "weapon_sword" || c.clock - S.t0 < 1.0) return false;
         S.hp0 = Animals_HealthOf(Idx());
-        NetClient_HitAnimal(S.bob, S.net, 0, "weapon_sword", std::string());
+        NetClient_HitAnimal(S.bob, S.net, 0, "weapon_sword", S.sword);
         return true;
     });
     s.step("bob hears what his swing dealt", 8.0, [](ScenarioCtx& c) {
@@ -115,7 +121,9 @@ SCENARIO("net/hit-result") {
         c.check("for the hornhide", m.netId == S.net && m.body == c.body->netId);
         c.eq("a melee hit", (int)m.source, (int)kNetHitMelee);
         c.eq("slash", (int)m.type, (int)DamageType::Slash);
-        c.gt("it dealt damage", m.dealt + m.extraDealt, 0.0);
+        c.gt("it dealt slash damage", m.dealt, 0.0);
+        c.eq("heat", (int)m.extraType, (int)DamageType::Heat);
+        c.gt("it dealt heat damage", m.extraDealt, 0.0);
         c.near("the health the hornhide lost", S.hp0 - Animals_HealthOf(Idx()), m.dealt + m.extraDealt, 0.01);
         c.check("the host gives bob a bow", Host_TestGive(Bob(), "weapon_bow", 1));
         c.check("and an arrow", Host_TestGive(Bob(), "arrow_flint", 1));
@@ -150,6 +158,22 @@ SCENARIO("net/hit-result") {
         c.eq("a shot", (int)m.source, (int)kNetHitShot);
         c.eq("pierce", (int)m.type, (int)DamageType::Pierce);
         c.near("the health the hornhide lost", S.hp0 - Animals_HealthOf(Idx()), m.dealt + m.extraDealt, 0.01);
+        DamageEvent bite;
+        bite.amount = 6.0f; bite.type = DamageType::Slash; bite.extraAmount = 3.0f; bite.extraType = DamageType::Heat;
+        const RemoteHit rh = gAnimalDamageRemote ? gAnimalDamageRemote(Bob(), bite) : RemoteHit{};
+        c.check("the server lands a bite on bob", rh.known);
+        S.bitten = rh.dealt;
+        return true;
+    });
+    s.step("bob hears what the bite on him dealt", 8.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update(); Pin();
+        c.waitingFor(TextFormat("hits taken %d", S.bob.damageTaken));
+        if (S.bob.damageTaken == 0) return false;
+        c.gt("the bite dealt damage", S.bitten, 0.0);
+        c.near("the amount the server dealt", S.bob.lastDamageDealt, S.bitten, 0.01);
+        c.eq("taken slash", (int)S.bob.lastDamageType, (int)DamageType::Slash);
+        c.eq("taken heat", (int)S.bob.lastDamageExtraType, (int)DamageType::Heat);
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob);
         return true;
