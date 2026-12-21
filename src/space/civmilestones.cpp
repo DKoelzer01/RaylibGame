@@ -7,6 +7,9 @@
 #include "worldtypes.h"
 #include "plots.h"
 #include <map>
+#include <algorithm>
+#include <cstdio>
+#include <raylib.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,6 +51,8 @@ void CivMilestones_Update(double nowSeconds) {
             for (const Part& pt : plot->parts) if (pt.type == PartType::Gate || IsHatchType(pt.type)) { hasDoor = true; break; }
             if (!hasDoor) continue;
             const std::vector<SettlementRoom> rooms = Settlement_FindRooms(*plot);
+            { Int3 lo{ 1 << 30, 1 << 30, 1 << 30 }, hi{ -(1 << 30), -(1 << 30), -(1 << 30) }; std::map<int, int> ty; for (const auto& kv : plot->cells) { lo = { std::min(lo.x, kv.first.x), std::min(lo.y, kv.first.y), std::min(lo.z, kv.first.z) }; hi = { std::max(hi.x, kv.first.x), std::max(hi.y, kv.first.y), std::max(hi.z, kv.first.z) }; } for (const Part& q : plot->parts) ++ty[(int)q.type];
+              printf("CIVLOG sim=%.2f wall=%.3f plot=%u parts=%d cells=%d box=%dx%dx%d rooms=%d types", nowSeconds, GetTime(), plot->id, (int)plot->parts.size(), (int)plot->cells.size(), hi.x - lo.x + 1, hi.y - lo.y + 1, hi.z - lo.z + 1, (int)rooms.size()); for (auto& [k, n] : ty) printf(" %d:%d", k, n); printf("\n"); }
             // Count rooms per role.
             std::map<SettlementRole, int> roleCounts;
             for (const SettlementRoom& r : rooms) {
