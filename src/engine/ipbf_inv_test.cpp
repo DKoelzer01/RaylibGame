@@ -53,6 +53,9 @@ bool ApplyVariant(const std::string& v, SolverConfig& c, bool& sdf) {
     if (v == "dt40") { c.dt = 1.f / 40.f; return true; }
     if (v == "dt40it3") { c.dt = 1.f / 40.f; c.iterations = 3; return true; }
     if (v == "sleep") { ApplyCellSleep(c); return true; }
+    if (v == "sleepnw") { ApplyCellSleep(c, false); return true; }
+    if (v == "msleep") { ApplyCellSleep(c, false); c.sleepMode = 2; return true; }
+    if (v == "msleepw") { ApplyCellSleep(c, true); c.sleepMode = 2; return true; }
     if (v == "sdf") { sdf = true; return true; }
     if (v == "sdfsleep") { sdf = true; ApplyCellSleep(c); return true; }
     if (v == "noblend") { c.blendRate = 0.f; return true; }
@@ -97,7 +100,7 @@ Solver MakeScene(const std::string& scene, int nTarget, SolverConfig c, bool sdf
 
 // quality: mean compression max(0, rho/rho0 - 1), rms and max speed, and the share of "coherent interior" particles
 // (every particle within kRadius moves within 5 cm/s of it, and it has >= 30 of them): what a rigid-advection sleep could skip
-struct Quality { double comp = 0, vrms = 0, vmax = 0, coherent = 0; };
+struct Quality { double comp = 0, vrms = 0, vmax = 0, coherent = 0, zext = 0; };
 Quality Measure(const Solver& s) {
     Quality q;
     const auto& x = s.positions();
@@ -107,7 +110,9 @@ Quality Measure(const Solver& s) {
     Grid g;
     g.Build(x);
     int coh = 0;
+    float zlo = 1e30f, zhi = -1e30f;
     for (int i = 0; i < n; ++i) {
+        zlo = std::min(zlo, x[i].z); zhi = std::max(zhi, x[i].z);
         q.comp += std::max(0.0, (double)s.density(i) / s.restDensity() - 1.0);
         const double sp = std::sqrt(dot(v[i], v[i]));
         q.vrms += sp * sp;
@@ -124,6 +129,7 @@ Quality Measure(const Solver& s) {
     q.comp /= n;
     q.vrms = std::sqrt(q.vrms / n);
     q.coherent = (double)coh / n;
+    q.zext = zhi - zlo;
     return q;
 }
 } // namespace
@@ -168,13 +174,13 @@ TEST(IpbfInv, Sweep) {
                 s.setProf(nullptr);
                 s.setJobs(nullptr);
                 const double k = 1.0 / p.steps, perTick = 0.025 / w.dt;
-                const Quality q = r == 0 && t == std::atoi(ts[0].c_str()) ? Measure(s) : Quality{ -1, -1, -1, -1 };
+                const Quality q = r == 0 && t == std::atoi(ts[0].c_str()) ? Measure(s) : Quality{ -1, -1, -1, -1, -1 };
                 std::printf("INV scene=%s v=%s N=%d T=%d r=%d ms_step=%.3f ms_tick=%.3f guess=%.3f build=%.3f density=%.3f newton=%.3f "
-                            "vel=%.3f xsph=%.3f compact=%.3f reorder=%.3f nbp=%.1f sleep=%d deep=%d joins=%lld comp=%.4f vrms=%.3f vmax=%.2f coh=%.3f\n",
+                            "vel=%.3f xsph=%.3f compact=%.3f reorder=%.3f nbp=%.1f sleep=%d deep=%d joins=%lld comp=%.4f vrms=%.3f vmax=%.2f coh=%.3f zext=%.3f\n",
                             scene.c_str(), w.v.c_str(), s.count(), t, r, p.msTotal * k, p.msTotal * k * perTick, p.msGuess * k, p.msBuild * k,
                             p.msDensity * k, p.msNewton * k, p.msVelocity * k, p.msXsph * k, p.msCompact * k, p.msReorder * k,
                             (double)p.neighbours / std::max<int64_t>(1, p.particleSteps), s.sleeping(), s.deepSleeping(),
-                            (long long)s.forkJoins(), q.comp, q.vrms, q.vmax, q.coherent);
+                            (long long)s.forkJoins(), q.comp, q.vrms, q.vmax, q.coherent, q.zext);
                 std::fflush(stdout);
             }
 }

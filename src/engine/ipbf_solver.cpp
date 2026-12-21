@@ -367,8 +367,34 @@ void Solver::cellSleepStart(int n) {
 void Solver::cellSleepEnd(int n) {
     buildCells(n); // at the final positions
     const float sv2 = cfg_.sleepV * cfg_.sleepV, wv2 = cfg_.wakeV * cfg_.wakeV;
-    for (int i = 0; i < n; ++i)
-        if (dot(v_[i], v_[i]) > wv2) cellF_[pc_[i]] |= kHot;
+    // (inv, mode 2: moving sleep) speeds are taken relative to the particle's cell mean velocity, and a cell whose mean
+    // differs from an occupied neighbour cell's by more than wakeV (shear) is hot: a blob in coherent motion sleeps inside
+    const bool mov = cfg_.sleepMode == 2;
+    if (mov) {
+        cellV_.resize(cellN_.size());
+        for (int c : occ_) cellV_[c] = Vec3{ 0, 0, 0 };
+        for (int i = 0; i < n; ++i) cellV_[pc_[i]] = cellV_[pc_[i]] + v_[i];
+        for (int c : occ_) cellV_[c] = cellV_[c] * (1.f / cellN_[c]);
+    }
+    auto rel = [&](int i) { return mov ? v_[i] - cellV_[pc_[i]] : v_[i]; };
+    for (int i = 0; i < n; ++i) {
+        const Vec3 r = rel(i);
+        if (dot(r, r) > wv2) cellF_[pc_[i]] |= kHot;
+    }
+    if (mov)
+        for (int cell : occ_) {
+            const int a = cell % cx_, b = (cell / cx_) % cy_, c = cell / (cx_ * cy_);
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int x = a + dx, y = b + dy, z = c + dz;
+                        if (x < 0 || y < 0 || z < 0 || x >= cx_ || y >= cy_ || z >= cz_) continue;
+                        const int q = (z * cy_ + y) * cx_ + x;
+                        if (cellN_[q] == 0) continue;
+                        const Vec3 d = cellV_[q] - cellV_[cell];
+                        if (dot(d, d) > wv2) cellF_[cell] |= kHot;
+                    }
+        }
     const int no = (int)occ_.size();
     occTmp_.resize(no);
     forParts(no, [&](int k) { // per occupied cell, reads kHot only; kNearHot goes through occTmp_ (see cellSleepStart)
@@ -387,7 +413,7 @@ void Solver::cellSleepEnd(int n) {
     forParts(no, [&](int k) { cellF_[occ_[k]] |= occTmp_[k]; });
     forParts(n, [&](int i) { // Jacobi: each particle's own count from its own state and the flags
         if (cellF_[pc_[i]] & kNearHot) sleep_[i] = 0;
-        else if (!asleep_[i]) sleep_[i] = dot(v_[i], v_[i]) < sv2 ? (uint16_t)std::min(sleep_[i] + 1, 65535) : (uint16_t)0;
+        else if (!asleep_[i]) sleep_[i] = dot(rel(i), rel(i)) < sv2 ? (uint16_t)std::min(sleep_[i] + 1, 65535) : (uint16_t)0;
     });
 }
 
@@ -432,7 +458,7 @@ void Solver::step() {
             for (size_t i = old; i < x_.size(); ++i) calmE_[i] = epsTarget(std::sqrt(dot(v_[i], v_[i])));
     }
     if (warm) corr_.resize(x_.size(), Vec3{ 0, 0, 0 });
-    const bool cellSleep = sleepOn && cfg_.sleepMode == 1; // (2.8a) the deep sleepers keep their density across steps
+    const bool cellSleep = sleepOn && cfg_.sleepMode >= 1; // (inv) mode 2: moving sleep // (2.8a) the deep sleepers keep their density across steps
     if (sleepOn) sleep_.resize(x_.size(), 0);
     if (settleOn) calm_.resize(x_.size(), 0);
     if (deepOn || cellSleep) rho_.resize(x_.size(), cellSleep ? rhoRest_ : 0.f);
@@ -476,6 +502,7 @@ void Solver::step() {
     // it stays calm (a sleeper fell asleep under sleepV, far below blendV0 / epsV0, so an awake twin's targets are 1 too)
     // and wakes with the full calm damping. The weights are per particle: the Morton permutation and the compaction carry them.
     auto calmW = [&](int i) { return blendOn ? calmW_[i] : 0.f; };
+    if (sleepOn) coast_.assign(n, 0);
     forParts(n, [&](int i) {
         if (blendOn) {
             const float sp = std::sqrt(dot(v_[i], v_[i]));
@@ -487,7 +514,11 @@ void Solver::step() {
                 calmE_[i] += std::clamp(epsTarget(sp) - calmE_[i], -downE, cfg_.epsRateUp);
             }
         }
-        if (isAsleep(i)) { v_[i] = Vec3{ 0, 0, 0 }; return; }
+        if (isAsleep(i)) { // (inv) mode 2: an unloaded sleeper (no compression: free fall, a jet) coasts ballistically; a loaded one holds
+            const bool coast = cfg_.sleepMode == 2 && rho_[i] <= 1.02f * rhoRest_;
+            coast_[i] = coast;
+            if (!coast) { v_[i] = Vec3{ 0, 0, 0 }; return; }
+        }
         v_[i] = v_[i] + cfg_.gravity * dt;
         x_[i] = project(x_[i] + v_[i] * dt);
     });
@@ -816,7 +847,7 @@ void Solver::step() {
     const float inv = 1.f / dt;
     forParts(n, [&](int i) {
         Vec3 v = (x_[i] - x0_[i]) * inv - (x_[i] - xn_[i]) * (cfg_.lastDamp * inv);
-        if (isAsleep(i)) v = Vec3{ 0, 0, 0 };
+        if (isAsleep(i) && !(cfg_.sleepMode == 2 && coast_[i])) v = Vec3{ 0, 0, 0 };
         if (damp) { // Diaz 2025 eq. 16-18
             const Vec3 e = xs_[i] - x_[i];
             const float dist = std::sqrt(dot(e, e)), lim = cfg_.dampBeta * kRadius;
@@ -1013,7 +1044,7 @@ Solver MakeBlob32k(SolverConfig c) {
 }
 
 int Solver::sleeping() const {
-    if (cfg_.sleepSteps > 0 && cfg_.sleepMode == 1) return lastAsleep_;
+    if (cfg_.sleepSteps > 0 && cfg_.sleepMode >= 1) return lastAsleep_;
     int k = 0;
     if (cfg_.sleepSteps > 0)
         for (uint16_t c : sleep_) k += c >= cfg_.sleepSteps;

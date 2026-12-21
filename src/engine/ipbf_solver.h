@@ -227,7 +227,7 @@ public:
     int64_t boundaryLookups() const { return bcLookups_.v.load(std::memory_order_relaxed); }
     int64_t boundaryEvals() const { return bcEvals_.v.load(std::memory_order_relaxed); }
     int sleeping() const;               // (pass i) particles asleep after the last step (sleepSteps > 0); sleepMode 1: in the last step
-    int deepSleeping() const { return cfg_.sleepSteps > 0 && cfg_.sleepMode == 1 ? lastDeep_ : 0; } // (2.8a, sleepMode 1) of those, the deep ones (no density walk) in the last step
+    int deepSleeping() const { return cfg_.sleepSteps > 0 && cfg_.sleepMode >= 1 ? lastDeep_ : 0; } // (2.8a, sleepMode 1) of those, the deep ones (no density walk) in the last step
     int settled() const;                // (pass i) particles settled after the last step (settleSteps > 0)
     int64_t added() const { return added_; }
     int64_t removed() const { return removed_; }
@@ -289,6 +289,8 @@ private:
     std::vector<int> pc_, cellN_, occ_;
     std::vector<uint8_t> occTmp_; // per occupied cell: the stage verdict before it is applied to cellF_
     std::vector<uint8_t> cellF_;
+    std::vector<Vec3> cellV_; // (inv, sleepMode 2) per-cell mean velocity
+    std::vector<uint8_t> coast_; // (inv, sleepMode 2) this step's coasting sleepers
     // (#4902) the persistent boundary verdict per in-domain cell (0 unknown, 1 calm, 2 not): the domain never changes, so the
     // solid / SDF part of boundaryCalm is evaluated once per cell for the solver's life, not per step. The cache holds the
     // value the evaluation returns, so the cell flags (and every hash) are the same with and without it.
