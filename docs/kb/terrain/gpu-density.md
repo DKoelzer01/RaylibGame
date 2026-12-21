@@ -14,7 +14,7 @@ status: reviewed
 Base densities of planet blocks are computed by a compute shader, `resources/compute/terrain_density.comp`
 (`local_size_x` 64). The CPU still does the expensive, branchy part: per block it builds the height grid
 (`prepareBlock`), the floating island list (`blockIslands`, up to 64) and the cave segment list (`blockCaveSegs`, up
-to `kGpuCaveSegsMax` = 64). If any of the three fails, the block takes the CPU path (`BuildChunkMesh`).
+to `kGpuCaveSegsMax` = 256). If any of the three fails, the block takes the CPU path (`BuildChunkMesh`).
 
 What the shader gets per block (bindings 0 Grid, 1 Islands, 2 Out, 3 Blocks, 4 Caves): a block record (`BlockGpu`, 128 bytes, held by a `static_assert`); per
 grid node 8 floats (elevation, 3D mask, f, wet, river, 3 unused); per cave segment 24 floats (6 vec4); per island

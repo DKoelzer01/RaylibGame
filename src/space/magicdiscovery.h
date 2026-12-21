@@ -38,5 +38,6 @@ void MagicDiscovery_Install();                    // the hooks (the crystal in r
 void MagicDiscovery_Update(Scene& world, float dt); // node motes and touch, finds by item, quest events
 bool MagicDiscovery_IsPage(const std::string& id);
 bool MagicDiscovery_ReadPage();                    // the local player reads a First Sight page: true if it taught the sight
+void MagicDiscovery_TookCircle(int n);                   // (#3771) n items taken by hand: the arcane_transmute quest event
 // May a chest at this body-local point hold this item? Magic items only near a ley line; everything else yes.
 bool MagicDiscovery_LootAllowed(const Planetoid& body, Vector3 local, const std::string& item);

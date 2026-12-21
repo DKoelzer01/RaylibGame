@@ -47,3 +47,14 @@ board's auto-add workflow adds new issues itself, but sets no fields, so:
   A doc needs handling when `routed` is missing or differs from `at`.
 - A new build: retests of items that failed get a fresh id (`1157-2`), passed items leave the page, and the old marks
   are deleted so the page starts clean.
+
+## Board rules (moved from CLAUDE.md, #3584)
+
+- **Issues:** one issue per task; related ones as sub-issues (`gh issue create --parent <n>`, or the `file-issue` skill's `--parent`).
+
+- **Board** (project 5, every open issue with Status, Priority, Size, Kind): never run `gh project` (it exhausted the
+  GraphQL budget, #582). Set fields with the deweyserver MCP `board_set(issue, status, priority, size, kind)` (one
+  batched call); `board_get(issue)` reads them. If the tool reports no token, put "#N -> fields" in your report. Status: Backlog -> Ready -> In progress -> In review -> Done (in develop).
+  Priority P0 now / P1 next / P2 later / P3 someday - don't raise one yourself, propose it. Size XS < 1 h, S half a
+  session, M a session, L 2-3, XL a milestone. Kind: Feature, Bug, Performance, Tracking.
+

@@ -29,11 +29,13 @@ void Hotbar_Reset();                                  // the default bindings
 struct PlayerInput;
 void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting);
 void Hotbar_DrawHUD(bool piloting);
+bool Hotbar_Shown();                                        // (#575) settings.showHotbar: the hotbar and the off hand hide when it is off
 void Hotbar_Bind(int slot, const std::string& id);    // slot 0..9 (key 1 .. key 0)
 void Hotbar_Unbind(const std::string& id);            // quietly empty its slot (a broken tool, #209); the hand empties if it held it
 const std::string& Hotbar_Slot(int slot);
 int Hotbar_Selected();
 inline bool Hotbar_IsLight(const std::string& id) { return id == "torch" || id == "fibre_torch"; } // held for light (#218)
+bool Hotbar_PlantSapling();  // the sapling in hand into the ground at the crosshair (RMB), #4325
 bool Hotbar_PlaceTorch();   // the torch or snare in hand onto the ground at the crosshair (RMB; tests call it after aiming), #218 #176
 inline bool Hotbar_IsPlaceable(const std::string& id) { return id == "snare"; } // set down from the hand with RMB (#176)
 std::string Hotbar_HeldFood();                        // the food or animal feed in hand (a selected slot), or ""

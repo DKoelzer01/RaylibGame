@@ -62,7 +62,7 @@ What the code says (staging 770d59b8) against the docs:
 | Client view | not specified | interpolation delay 0.1 s (`kInterpDelay`, netclient.h) |
 | Transport | Steam networking sockets: relay, lobbies, invites, rich presence, and connect by IP; GameNetworkingSockets only as a fallback | Valve's open-source GameNetworkingSockets, built static with protobuf, behind the CMake option `ENABLE_GNS` (default OFF in CMakeLists.txt; without it `src/engine/net.*` builds as stubs). Connect by IP (`ConnectByIPAddress`) only; no Steamworks relay, lobby or `ConnectP2P` code found. docs/hosting.md ("by IP address") matches the code. |
 | Players | 8-32 | default 8; `max_players` 1-64 in the server config (serverconsole.cpp) |
-| Protocol | not specified | `kNetProtocol = 88` (src/engine/netproto.h); the handshake refuses a mismatch; numbers are reserved in tools/ci/protocol_reservations.txt |
+| Protocol | not specified | `kNetProtocol = 104` (src/engine/netproto.h on staging cb6f5952; 102-104 are the #3354 gear stations: reforge, affix transfer, socketing); the handshake refuses a mismatch; numbers are reserved in tools/ci/protocol_reservations.txt |
 | Status | "draft for review", phase 1 steps proposed | features.md: Shipped; host game, dedicated server, crafting, machines, claims, teams, combat and spell casts all have protocol versions |
 
 ## Decisions

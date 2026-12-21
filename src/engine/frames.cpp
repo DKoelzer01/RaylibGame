@@ -13,7 +13,7 @@
 // static initialisers ran - read there, every "-pose" scenario ran with the switch off.
 static int gFramesOn = -1; // -1: not read yet
 bool Frames_On() {
-    if (gFramesOn < 0) { const char* e = getenv("RAYLIBGAME_FRAMES"); gFramesOn = (e && e[0] == '1') ? 1 : 0; }
+    if (gFramesOn < 0) { const char* e = getenv("RAYLIBGAME_FRAMES"); gFramesOn = (e && e[0] == '0') ? 0 : 1; } // F8a (#2114): on by default; a value starting with 0 escapes
     return gFramesOn == 1;
 }
 void Frames_SetOn(bool on) { gFramesOn = on ? 1 : 0; }
@@ -150,7 +150,7 @@ DVec3 Frames_Acceleration(const std::vector<Planetoid*>& bodies, const FramePos&
 
 double Frames_AltitudeLine(const Planetoid& b) {
     switch (b.kind) {
-        case BodyKind::Planet: return 35000.0; // the top of the air (rocket.cpp kAirTop): orbits (periapsis above it) are Centred
+        case BodyKind::Planet: return 35000.0; // the top of the air (rocket.cpp kAirTop); the frame switches above 1.05 x this; orbit is 40 km (#3693)
         case BodyKind::Moon: return std::max(2000.0, 0.2 * SurfaceRadius(b));
         default: return kInf;                   // asteroids, ring rocks: Fixed over their whole SOI
     }
@@ -197,6 +197,7 @@ FrameRef Frames_Choose(const std::vector<Planetoid*>& bodies, const DVec3& pg, F
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <memory>
+#include <cstdlib>
 
 namespace {
 // A body at a global position, turned and spinning: a planet (Terra-like) or a child on a circular orbit.
@@ -315,5 +316,28 @@ TEST(FramesCore, StationFrameAndFreeFall) {
     const DVec3 g = st->freeFallAcc;
     EXPECT_GT(g.length(), 1.0); // ~1.9 m/s^2 at 105 km
     EXPECT_LT(Dist(Frames_Pose(*st).acc, g), 1e-9);
+}
+
+// F8a (#2114): on by default; a value starting with '0' is the escape. The switch is read once per process, so each
+// env setting resets the cache (tools-and-ci.recipe-env-var-in-unit-test: set the env, run, unset, EXPECT last).
+namespace {
+void SetFramesEnv(const char* v) { // null: unset
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_FRAMES", v ? v : "");
+#else
+    if (v) setenv("RAYLIBGAME_FRAMES", v, 1); else unsetenv("RAYLIBGAME_FRAMES");
+#endif
+    gFramesOn = -1; // re-read on the next Frames_On()
+}
+}
+
+TEST(FramesSwitch, DefaultOnZeroEscape) {
+    SetFramesEnv(nullptr); EXPECT_TRUE(Frames_On());  // unset: on
+    SetFramesEnv("1");     EXPECT_TRUE(Frames_On());
+    SetFramesEnv("true");  EXPECT_TRUE(Frames_On());  // anything not starting with 0: on
+    SetFramesEnv("");      EXPECT_TRUE(Frames_On());
+    SetFramesEnv("0");     EXPECT_FALSE(Frames_On()); // the escape
+    SetFramesEnv("01");    EXPECT_FALSE(Frames_On());
+    SetFramesEnv(nullptr); // leave the env clean: the next read is the default
 }
 #endif

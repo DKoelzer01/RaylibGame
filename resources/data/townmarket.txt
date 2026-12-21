@@ -1,0 +1,11 @@
+# Town market fixed prices (#3818 sub-step 2a): region key = lower-case biome name; the stall sells at base, buys at base/2 (min 1); prices in copper 1..99999. The deterministic market (#3079) replaces this table later.
+region forest
+item coal 8
+item iron_ore 20
+item glass 30
+region desert
+item coal 12
+item glass 40
+region taiga
+item charcoal 6
+item coal 10

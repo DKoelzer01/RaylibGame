@@ -306,7 +306,22 @@ std::string TextSafe_PromptSlot(const std::string& label, const std::string& pla
 }
 
 std::string TextSafe_FilterModelOutput(const std::string& s) {
-    return TextSafe_FilterProfanity(TextSafe_Sanitize(s, TextKind::Speech));
+    // A model reply keeps its lines: a grammar-constrained reply's newlines and its final newline are content the
+    // parser reads, so folding them into one space would break it (#3105). Each line is sanitized and filtered on
+    // its own, then the lines are rejoined with the same newlines the input had, trailing ones included.
+    std::string out;
+    size_t begin = 0;
+    bool first = true;
+    while (true) {
+        const size_t nl = s.find('\n', begin);
+        const std::string line = (nl == std::string::npos) ? s.substr(begin) : s.substr(begin, nl - begin);
+        if (!first) out += '\n';
+        first = false;
+        out += TextSafe_FilterProfanity(TextSafe_Sanitize(line, TextKind::Speech));
+        if (nl == std::string::npos) break;
+        begin = nl + 1;
+    }
+    return out;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -413,6 +428,17 @@ TEST(TextSafe, ModelOutput) {
     TextSafe_SetFilter(true);
     TextSafe_LoadWords("# c\nbad\nheck\n");
     EXPECT_EQ(TextSafe_FilterModelOutput("What the heck"), "What the ****");
+    TextSafe_SetFilter(true);
+}
+
+// A model reply keeps its line structure and its final newline; each line is still sanitized and filtered (#3105).
+TEST(TextSafe, ModelOutputKeepsLines) {
+    TextSafe_SetFilter(true);
+    TextSafe_LoadWords("# c\nbad\n");
+    EXPECT_EQ(TextSafe_FilterModelOutput("offer calm\nhell bad\n- \n"), "offer calm\nhell ***\n-\n");
+    EXPECT_EQ(TextSafe_FilterModelOutput("a\n\nb\n"), "a\n\nb\n");
+    EXPECT_EQ(TextSafe_FilterModelOutput("\n"), "\n");
+    EXPECT_EQ(TextSafe_FilterModelOutput("one line"), "one line");
     TextSafe_SetFilter(true);
 }
 #endif

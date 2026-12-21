@@ -3,9 +3,9 @@
 State: Flagged (features.md, 2026-12-08). Area: water (the Water session owns the core; Lighting owns the rendering
 track).
 
-Flag: RAYLIBGAME_FRAMES=1 turns it on; off by default on staging (checked 2026-12-08: `Frames_On()` is on only when the
-value starts with `1`). Tracking: #667 (Plan 11: body-relative physics frames), #2114 (F8a, on by default, approved
-2026-11-27, draft PR waiting on a playtest build and the coordinator's go), #2113 (F8b, delete the old paths), #1412
+Flag: RAYLIBGAME_FRAMES - on by default since F8a (#2114); a value starting with `0` (`RAYLIBGAME_FRAMES=0`) turns it
+off. Tracking: #667 (Plan 11: body-relative physics frames), #2114 (F8a, PR #4310, default ON on staging, not for
+develop until the user's playtest; approved 2026-11-27), #2113 (F8b, delete the old paths), #1412
 (F4, cameras), #1703 (rendering track), #1698 (F6, animals and rocks).
 
 Sources (condensed here on 2026-12-08; the originals stay where they are):
@@ -50,6 +50,9 @@ Switching:
   ring rocks are Fixed over their whole SOI. Crossed upward at 1.05 x and downward at 0.95 x the line; any contact
   forces Fixed. At the switch the velocity gains or loses omega x r (about 166 m/s at 35 km over Terra's equator), so
   the global path has no jump.
+- The orbit threshold -- when the HUD says IN ORBIT and the tier-7 quest counts -- is 40 km
+  (rocket.h kRocketOrbitAltitude, #3693), above the up-switch at 36.75 km, so orbit is always claimed in
+  a Centred frame; 35 km is only the air top and the frame line.
 - SOI: today's Laplace rule (r = a (m/M)^0.4, at least 2 R; loose asteroids 10 R; root bodies everywhere); the
   smallest SOI holding the point wins; enter at 0.97 x, leave at 1.03 x. Checks run every substep (1/120 s).
 
@@ -107,7 +110,7 @@ of frame ref; prediction (#327) runs in the server's frame.
 | F5 | Rockets, the ship, stations | #1457 | Closed |
 | F6 | Animals, ring rocks, other bodies | #1698, #1702 | Part 1 (#1702) closed, #1698 open |
 | F7 | Saves and migration | #2074, #2081, #2083 | Closed |
-| F8a | On by default | #2114 | Draft PR, open |
+| F8a | On by default | #2114 | default on (escape =0) |
 | F8b | Delete the pre-frames paths and the switch | #2113 | Open, prep on a branch |
 | Track | Rendering in body-local space | #1703 | Open, blocked on #2114 |
 
@@ -117,8 +120,8 @@ later. Known flaky: `frames/build-hold(-pose)` about 10% (#1759).
 
 ## Open questions
 
-- When F8a merges: it waits on a playtest build and the coordinator's go (approved 2026-11-27, still a draft on
-  2026-12-08).
+- F8a has landed (default on, escape `=0`); it must not reach develop until the user has played with it (approved
+  2026-11-27).
 - Which systems still read render-origin floats with frames on: not listed; F8b and the renderOrigin ratchet are the
   count (water.state-owner-answers).
 - The telescope tracking (answer 7) and the Attached frame for seated crew (answer 4) have no step issue found here

@@ -60,3 +60,10 @@ private:
 };
 
 void Llm_MatVecPool(LlmPool* pool, const LlmMat& w, const float* x, float* y);
+
+// (#3598) Process-wide engine pool, created once (std::call_once). nullptr when the machine is too
+// small for workers; callers keep the serial path. Leaked on purpose: never Stop()ed, no destructor
+// at static teardown; its workers die at process exit.
+LlmPool* Llm_SharedPool();
+// Test-only total-thread-count override; call before the first Llm_SharedPool() call.
+void Llm_SharedPoolSetThreadsForTests(int totalThreads);

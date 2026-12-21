@@ -8,6 +8,7 @@
 #include "combat.h"
 #include "claims.h"
 #include "events.h"
+#include "caravan.h"
 #include "gamerng.h"
 #include "headless.h"
 #include "menus.h"
@@ -20,6 +21,7 @@
 #include "player.h"
 #include "playerrecord.h"
 #include "teamquests.h"
+#include "townquests.h"
 #include "world.h"
 #include "ship.h"
 #include "survival.h"
@@ -29,6 +31,7 @@
 #include "terraintool.h"
 #include "navigation.h"
 #include "farming.h"
+#include "treeplants.h"
 #include "animals.h"
 #include "flares.h"
 #include "particles.h"
@@ -38,6 +41,7 @@
 #include "toolwear.h"
 #include "playersession.h"
 #include "skills.h"
+#include "shapepicker.h" // (#3406)
 #include "magic.h"      // (#1249) Magic_Enabled
 #include "magicsight.h"
 #include "potions.h" // (#1254)
@@ -82,6 +86,13 @@ bool GameSave_TakeLoadedFrame(unsigned long long& bodyNetId, DVec3& local, Frame
 }
 
 namespace {
+// (#3465) A name is the rest of its save line; drop the line ending's '\r' and any padding after it.
+static void TrimRight(char* s) {
+    const size_t n = strlen(s);
+    size_t k = n;
+    while (k > 0 && (s[k - 1] == '\r' || s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
+    s[k] = '\0';
+}
 // This game has a player of its own to save (not a dedicated server, which has none; not a joined client, whose world
 // and player are the server's).
 bool LocalPlayer() { return !Headless() && gNetRole != NetRole::Client; }
@@ -117,6 +128,7 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         const InvSlot& s = t.inv.grid()[i];
         if (!s.empty()) fprintf(f, "slot %d %s %lld\n", i, s.id.c_str(), (long long)s.centi);
         if (!s.empty() && s.heat > 0.0f) fprintf(f, "slot_heat %d %.3f\n", i, s.heat); // still hot (#580)
+        if (!s.empty() && s.freshLeft != -1) fprintf(f, "slot_fresh %d %lld\n", i, (long long)s.freshLeft); // (#3802)
         if (!s.empty() && s.hasData() && ItemData::Valid(s.data)) fprintf(f, "slot_data %d %s\n", i, s.data.c_str()); // (#1446) its own record
     }
     fputs(MicroLedger_SaveText(t.inv.microCredit).c_str(), f);
@@ -126,10 +138,11 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         HelpManual_Save(f);
         Nav_Save(f);
         Suit_Save(f);
-        Armour_Save(f, t.sv.worn); // (#1220)
         ToolWear_Save(f);
         QuestBook_SavePins(f); // (#825) the player's pinned quests
         fputs(Skills_SaveText(LocalSession().skills).c_str(), f); // (#883) XP and perks
+        fputs(ShapePicker::FavouritesLine().c_str(), f); // (#3406) the build shape picker's favourites
+        ShapePicker::HotbarShapeSave(f); // (#3406) the shapes bound to hotbar slots
         if (Magic_Enabled() || LocalSession().magic.sight) fputs(MagicSight_SaveText(LocalSession().magic).c_str(), f); // (#1249)
         if (Magic_Enabled()) fputs(Potion_SaveText(Potion_Local()).c_str(), f); // (#1254) potions running, the cleansing draught's day
     } else {
@@ -138,6 +151,7 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         if (t.magic && (Magic_Enabled() || t.magic->sight)) fputs(MagicSight_SaveText(*t.magic).c_str(), f); // (#2400) and sight, pool, studies
         if (t.potions && Magic_Enabled()) fputs(Potion_SaveText(*t.potions).c_str(), f);                      // and potions running
     }
+    Armour_Save(f, t.sv.worn); // (#1220, #3345) worn armour: the player's own and a server's remote record's
     fprintf(f, "survival %f %f %f %d\n", t.sv.oxygen, t.sv.power, t.sv.health, t.sv.deaths);
     fprintf(f, "food %f\n", t.sv.food);
     if (t.sv.hasBed) fprintf(f, "bed %s %u %d %d %d\n", t.sv.bedBody.c_str(), t.sv.bedPlot, t.sv.bedCell[0], t.sv.bedCell[1], t.sv.bedCell[2]); // #800: the player's spawn bed
@@ -151,7 +165,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (fscanf(f, " %63s %u %d %d %d", b, &pl, &x, &y, &z) == 5) { t.sv.hasBed = true; t.sv.bedBody = b; t.sv.bedPlot = pl; t.sv.bedCell[0] = x; t.sv.bedCell[1] = y; t.sv.bedCell[2] = z; }
         return true;
     }
-    if (!t.local && t.skills && (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0)) { // (#920) a remote player's skills, not kept as text
+    if (!t.local && t.skills && (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0)) { // (#920) a remote player's skills, not kept as text
         char rest[256] = {};
         if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(*t.skills, (std::string(tok) + rest).c_str());
         return true;
@@ -161,16 +175,18 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (fgets(rest, sizeof(rest), f)) { const std::string l = std::string(tok) + rest; if (!Potion_LoadLine(*t.potions, l.c_str())) MagicSight_LoadLine(*t.magic, l.c_str()); }
         return true;
     }
+    if (Armour_LoadLine(tok, f, t.sv.worn)) return true; // (#1220, #3345) worn armour: the player's own and a server's remote record's
     if (t.local) {
         if (strcmp(tok, "creative") == 0) { int c = 0; if (fscanf(f, " %d", &c) == 1) terrainTool.creative = c != 0; return true; }
         if (Hotbar_LoadLine(tok, f)) return true;
         if (HelpManual_LoadLine(tok, f)) return true;
         if (Nav_LoadLine(tok, f)) return true;
         if (Suit_LoadLine(tok, f)) return true;
-        if (Armour_LoadLine(tok, f, t.sv.worn)) return true; // (#1220)
         if (ToolWear_LoadLine(tok, f)) return true;
         if (QuestBook_LoadPinLine(tok, f)) return true; // (#825)
-        if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
+        if (ShapePicker::LoadFavouritesLine(tok, f)) return true; // (#3406)
+        if (ShapePicker::LoadHotbarShapeLine(tok, f)) return true; // (#3406)
+        if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
             char rest[256] = {};
             if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(LocalSession().skills, (std::string(tok) + rest).c_str());
             return true;
@@ -260,6 +276,11 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (fscanf(f, " %d %f", &i, &h) == 2 && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty()) t.inv.grid()[i].heat = std::clamp(h, 0.0f, 1.0f);
         return true;
     }
+    if (strcmp(tok, "slot_fresh") == 0) { // (#3802) after its slot line
+        int i = 0; long long v = -1;
+        if (fscanf(f, " %d %lld", &i, &v) == 2 && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty()) t.inv.grid()[i].freshLeft = v;
+        return true;
+    }
     if (strcmp(tok, "item") == 0) {
         char id[64] = {};
         int n = 0;
@@ -301,7 +322,7 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
     while (fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
         char word[128] = {};
         if (strcmp(tok, "uuid") == 0) { if (fscanf(f, " %127s", word) == 1) m.uuid = word; continue; }
-        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127s", word) == 1) m.name = word; continue; }
+        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = word; } continue; } // (#3465) the rest of the line: a name may hold spaces
         if (strcmp(tok, "team") == 0) { int tm = 0; fscanf(f, " %d", &tm); continue; } // (the world's team lines are the truth)
         if (strcmp(tok, "first_seen") == 0) { fscanf(f, " %lf", &m.firstSeen); continue; }
         if (strcmp(tok, "last_seen") == 0) { double x = 0; fscanf(f, " %lf", &x); continue; }
@@ -414,7 +435,7 @@ std::vector<PlayerRecordMeta> PlayerRecord_List() {
         if (fscanf(f, " RAYLIBGAME_PLAYER %d", &version) == 1)
             while ((m.uuid.empty() || m.name.empty()) && fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
                 if (strcmp(tok, "uuid") == 0 && fscanf(f, " %127s", word) == 1) m.uuid = word;
-                else if (strcmp(tok, "name") == 0 && fscanf(f, " %127s", word) == 1) m.name = word;
+                else if (strcmp(tok, "name") == 0 && fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = word; } // (#3465) the rest of the line: a name may hold spaces
                 else { char rest[512]; if (!fgets(rest, sizeof(rest), f)) break; }
             }
         fclose(f);
@@ -433,6 +454,7 @@ void GameSave_Register() {
         NetId_Save(f); // first: loads allocate ids for lines from older saves after it (#317)
         GameRng_Save(f); // the gameplay RNG continues where it was (#316)
         Farm_Save(f);
+        TreePlants_Save(f, [](uint64_t bodyId) { Planetoid* b = Planetoid::findNet(bodyId); return b ? b->name : std::string(); }); // (#4325) by body name, like the Farm key
         Animals_Save(f);
         Structures_Save(f); // #164
         Trapping_Save(f);   // #176
@@ -440,10 +462,13 @@ void GameSave_Register() {
         Blueprint_SaveGhosts(f); // blueprint parts not built yet (#1018)
         Claims_Save(f);     // land claims (#343)
         Events_Save(f);     // #177
+        Caravan_Save(f);   // #3781 caravan visit
+        TownQuests_Save(f);  // #3818 town quest board
         Rocket_Save(f);
         Station_Save(f);
         fprintf(f, "difficulty %d\n", worldDifficulty);
         fprintf(f, "xp_rate %g\n", worldXpRate); // (#883)
+        fprintf(f, "world_length %d\n", (int)worldLengthPreset); // (#4284)
         fputs("ladder 1\n", f); // (#1272) written on the new tier ladder: never migrated again
         // Teams and their quest books (#346: quests and tiers are a team's); this game's player is in one (a team of one to
         // start with), and the world's owner is whoever saved it first.
@@ -489,6 +514,7 @@ void GameSave_Register() {
         Nav_Reset();
         QuestBook_Reset();
         Farm_Reset();
+        TreePlants_Reset(); // (#4325) plant lines bring them back
         Animals_Reset();
         Flares_Clear(); // (#2062) flares are not saved: none survive into the loaded world
         Fishing_Reset(); // (#902) a line cast in the old world held its body
@@ -500,6 +526,7 @@ void GameSave_Register() {
         Suit_Reset();
         survival.worn = ArmourWorn{}; // (#1220) the record's armour_worn line puts it back
         ToolWear_Reset();
+        ShapePicker::Reset(); // (#3406) the record's favourites line puts them back
         LocalSession().skills = SkillState{}; // (#883)
         LocalSession().magic = MagicPlayerState{}; Potion_Local() = PotionState{}; // (#1249)
         RecipeBook_Reset();
@@ -509,10 +536,13 @@ void GameSave_Register() {
         Teams_Reset();
         QuestBook_ClearPins(); // (#825) the record's pins come back with it
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
+        TownQuests_Reset(); // #3818
+        Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
         survival.hasBed = false; // #800: the record's bed line sets it
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
         worldXpRate = 1.0f; // (#883) likewise: 1x
+        worldLengthPreset = WorldLength::Normal; // (#4284) a save without the line: normal
         ladderWorld = false; // (#1272) a save without the line: from before the ladder
         playerLoaded = false;
         bodyFramed = false;
@@ -528,6 +558,7 @@ void GameSave_Register() {
             if (Teams_LoadLine(tok, f, me)) continue;
             if (QuestBook_LoadLine(tok, f)) continue;
             if (Farm_LoadLine(tok, f)) continue;
+            if (TreePlants_LoadLine(tok, f, [](const char* name) { for (Planetoid* b : Planetoid::All()) if (b->name == name) return b->netId; return (uint64_t)0; })) continue; // (#4325) bodies exist before the extras are read
             if (Animals_LoadLine(tok, f)) continue;
             if (Structures_LoadLine(tok, f)) continue;
             if (Trapping_LoadLine(tok, f)) continue;
@@ -535,13 +566,17 @@ void GameSave_Register() {
             if (Blueprint_LoadGhostLine(tok, f)) continue; // (#1018)
             if (Claims_LoadLine(tok, f)) continue;
             if (Events_LoadLine(tok, f)) continue;
+            if (Caravan_LoadLine(tok, f)) continue; // #3781
+            if (TownQuests_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
             if (Station_LoadLine(tok, f)) continue;
             if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers
             if (strcmp(tok, "xp_rate") == 0) { float x = 1.0f; if (fscanf(f, " %f", &x) == 1) worldXpRate = std::clamp(x, 0.5f, 5.0f); continue; } // (#883)
+            if (strcmp(tok, "world_length") == 0) { int v = 1; if (fscanf(f, " %d", &v) == 1) worldLengthPreset = (WorldLength)std::clamp(v, 0, 2); continue; } // (#4284)
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
         }
+        Claims_LoadDone(); // (#3553) shift lastSeen by the offline gap
         if (!local) return; // a server: it has no player of its own (the records are its clients')
 
         // The player's record: ours; else (a world made on another PC, opened here) its owner's, which we continue as.
@@ -693,6 +728,7 @@ bool GameSave_TestSplit(Scene& world) {
 // ---- Unit tests (#869): the player record and the world file's extras (format 13); the migration chain and refusals (#1693) ----
 // The world file's own header and bodies need a Scene (GL); --test-save-split covers those. These cover what the hooks
 // read and write, which is where the player and the teams live.
+#include <memory>
 #include "unit_helpers.h"
 
 namespace {
@@ -795,6 +831,23 @@ TEST_F(SaveTest, PlayerRecordKeepsItemData) {
     EXPECT_EQ(m2.kept.find("slot_data"), std::string::npos) << "read, not kept as text: " << m2.kept;
 }
 
+// (#3345) A remote player's worn armour in their record: written from their SurvivalState, read back into it, never kept as text too.
+TEST_F(SaveTest, PlayerRecordKeepsArmourWorn) {
+    Player p; p.forward = { 0, 0, 1 };
+    Inventory inv; SurvivalState sv;
+    sv.worn.id[1] = "armour_chest"; sv.worn.data[1] = Armour_DefaultData("bronze", 110);
+    PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("armoured"); meta.name = "armoured";
+    const std::string path = PlayerRecord_Path(meta.uuid);
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, meta, 0.0));
+    EXPECT_NE(Slurp(path).find("armour_worn"), std::string::npos);
+    Player p2; Inventory inv2; SurvivalState sv2; PlayerRecordMeta m2;
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, inv2, sv2, m2));
+    EXPECT_EQ(sv2.worn.id[1], "armour_chest");
+    EXPECT_EQ(sv2.worn.data[1], Armour_DefaultData("bronze", 110));
+    for (int i : { 0, 2, 3 }) { EXPECT_TRUE(sv2.worn.id[i].empty()) << "slot " << i; EXPECT_TRUE(sv2.worn.data[i].empty()) << "slot " << i; }
+    EXPECT_EQ(m2.kept.find("armour_worn"), std::string::npos) << "read, not kept as text: " << m2.kept;
+}
+
 // (#920) A remote player's skills in their record: read into their SkillState, written from it, never kept as text too.
 TEST_F(SaveTest, PlayerRecordSkillsRoundTrip) {
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
@@ -845,6 +898,39 @@ TEST_F(SaveTest, TeamLinesRoundTrip) {
     EXPECT_EQ(r.quests, "quest 2\nside_done e0f\n");
 }
 
+// (#3406) The local record's "hotbarshape <slot> <part name>" line: the name is the rest of the line (it holds spaces), an old
+// record without it binds nothing, and the write puts it back.
+TEST_F(SaveTest, HotbarShapeLineIsReadAndConsumed) {
+    ShapePicker::Reset();
+    const std::string p = dir + "/hotbarshape.txt";
+    Spit(p, "hotbarshape 3 beam 1 m\nhotbarshape 0 slab\nsentinel_token 1\n");
+    RecordTarget t = LocalTarget();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64] = {};
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_STREQ(tok, "sentinel_token") << "the name's spaces were consumed with the line";
+    fclose(f);
+    EXPECT_EQ(ShapePicker::HotbarShape(3), "beam 1 m");
+    EXPECT_EQ(ShapePicker::HotbarShape(0), "slab");
+    const std::string q = dir + "/hotbarshape_out.txt";
+    { FILE* w = fopen(q.c_str(), "wb"); WritePlayerLines(w, t); fclose(w); } // "wb": Slurp reads raw bytes; text mode writes "\r\n" on Windows
+    const std::string out = Slurp(q);
+    EXPECT_NE(out.find("hotbarshape 0 slab\nhotbarshape 3 beam 1 m\n"), std::string::npos) << "written ascending";
+    ShapePicker::Reset();
+}
+
+TEST_F(SaveTest, OldRecordWithoutHotbarShapeLineLeavesBindingsEmpty) {
+    ShapePicker::BindSlot(4, "slab"); // a binding left from another world
+    ReadExtras("end_extras\n");
+    EXPECT_EQ(ShapePicker::HotbarShape(4), "") << "a load starts with no bindings";
+    ShapePicker::Reset();
+}
+
 // Format 13: the world's extras hold the team and no player lines; the player's record beside it brings them back.
 TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
     inventory.clear(); inventory.add("iron_ingot", 7);
@@ -889,6 +975,24 @@ TEST_F(SaveTest, DifficultyRoundTripsForEveryDifficulty) {
     ReadExtras("difficulty -4\nend_extras\n");
     EXPECT_EQ(worldDifficulty, 0);
     worldDifficulty = saved;
+}
+
+// (#4284) Every world length saves under its own number and loads back unchanged; an out-of-range number clamps to 0..2.
+TEST_F(SaveTest, WorldLengthRoundTripsForEveryPreset) {
+    const WorldLength saved = World_GetLength();
+    for (int v = 0; v <= 2; ++v) {
+        World_SetLength((WorldLength)v);
+        const std::string w = WriteExtras();
+        EXPECT_EQ(Lines(w, ("world_length " + std::to_string(v)).c_str()), 1) << "world_length " << v;
+        World_SetLength(WorldLength::Normal);
+        ReadExtras(w);
+        EXPECT_EQ((int)World_GetLength(), v);
+    }
+    ReadExtras("world_length 9\nend_extras\n");
+    EXPECT_EQ(World_GetLength(), WorldLength::Long);
+    ReadExtras("world_length -4\nend_extras\n");
+    EXPECT_EQ(World_GetLength(), WorldLength::Short);
+    World_SetLength(saved);
 }
 
 TEST(Survival, DifficultyScalesOnEasy) { // (#3278)
@@ -951,5 +1055,167 @@ TEST_F(SaveTest, APlayerRecordFromANewerBuildIsNotRead) {
     EXPECT_FALSE(PlayerRecord_Read(path, p, inv, sv, m));
     Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nend_record\n");
     EXPECT_TRUE(PlayerRecord_Read(path, p, inv, sv, m));
+}
+
+// ---- Fuzz (#3526): damaged save text is skipped or refused; a read never crashes, hangs or asks for 64 MB at once ----
+#include "fuzz_util.h"
+namespace {
+// One line of every kind the extras hook's readers know (formats as their Save functions write them).
+const char* const kFuzzExtras =
+    "netid_next 5\ngame_rng 9764936759624929227\n"
+    "crop terra 1 2 3 wheat 0.5 1\n"
+    "animal sheep terra 10.5 60000.0 -4.25 1.5 20 300 1 0 0\nanimal_id 216172782113783809\nanimal_home 1 2 3\nanimal_elite 1\n"
+    "animal_tiles terra 3 281480076984542 281480060207326 281480060207329\n"
+    "structure_tiles terra 2 281480076984542 281480060207326\nstructure_site terra 281480076984542 0.5 0.5 0.7 ruin Old Watchtower\n"
+    "structure_kinds 2 ruin camp\nstructure_found terra 1 281480076984542\nstructure_break terra 3 0 1 2 3 9 ruin_chest 77\nstructure_loot terra 3 1 ruin_chest 77\n"
+    "snare terra 1 2 3 0 0.5\n"
+    "grave_counter 2\ngrave terra 1.5 60000.25 -3.5 0 2 iron_ingot 700 stone_pickaxe|h=3 100 Dewey the bold\n"
+    "grave_mp 7 1795740722 1795740722 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\ndropped terra 1.5 60000.25 -3.5 1 1 coal 300\ndropped_mp 9 1795740722 -\n"
+    "ghost terra 1 9 0 0 0 0 0\n"
+    "claim 1 1 terra 10 60000 5 24 1795740722 1795740722 3 0\nclaim_ally 1 2\n"
+    "events_meteor 0 -1.000 -1.000 0 0\nevents_meteor_next 120.5\n"
+    "rocket flying 0 70000 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0.5 10 30\nplots7 1\nplot 1 0 0 0 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
+    "machines 1\nm 1 0 -1 0 0 0 2 iron_ingot 40 copper_ingot 7 0\nrocket_id 288230376151711745\nrocket_frame 72057594037927936 F 1 2 3 4 5 6\n"
+    "station terra 70000 0 0 0 950 0 0 0 0 12\nplots5 1\nplot 1 0 0 0 1 0.0\n9 0 0 0 0 0\nwear 0 0.00\nmachines 0\nstation_id 360287970189639681\n"
+    "difficulty 1\nxp_rate 1\nladder 1\n"
+    "owner b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nteam 1 000000 player\nteam_member 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nteam_owner 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\n"
+    "team_quests 1\nquest 0\ntier_time 0 12\nquest_done 0 1\nplaced furnace\nobtained map 1.00\nquest_flags 0 0 0\nquest_count explored 16.00\nside_done first_steps\nteam_tiles terra 2 1f 2f\nteam_quests_end\n"
+    "team_tome 1\npages a b c\nteam_tome_end\nteam_research 1\ndone smelting\nqueue alloys\nprogress alloys 3\nteam_research_end\nteam_store 1 2 iron_ingot 500 coal 100\n"
+    "player_tiles b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nterra 2 1f 2f\nplayer_tiles_end\n"
+    "focus_books 1\n"
+    "end_extras\n";
+const char* const kFuzzRecord =
+    "RAYLIBGAME_PLAYER 1\nuuid b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nname player\nteam 1\nfirst_seen 1795740722\nlast_seen 1795740722\nplay_time 7\n"
+    "player -51873.503637 28942.537485 -8828.385034 0.863786 -0.482012 0.146759 1 0.000000\nplayer_body 72057594037927936 -51873.246808 28942.537485 -8829.893970\n"
+    "player_frame 72057594037927936 F 1 2 3 4 5 6\nplayer_up -0.863816 0.481943 -0.146811\nplayer_vel -15.386826 0.000000 90.534271\n"
+    "inv_cols 10\nslot 50 telescope 100\nslot 51 map 100\nslot 3 iron_ingot 700\nslot_heat 3 0.5\nslot 4 stone_pickaxe 100\nslot_data 4 h=3\nitem coal 5\n"
+    "creative 0\nhotbar 0 45\nhotbar 1 iron_ingot\nwiki_discovered 2 furnace kiln\n"
+    "nav_explored terra 3 281480076984542 281480060207326 281480060207329\nnav_waypoint terra 0.5 0.5 0.7 home\nnav_start terra -0.863812 0.481943 -0.146836\n"
+    "suit basic_suit 2 - -\narmour_worn - iron_chest@h=3 - -\ntool_wear stone_pickaxe 12\nmap_pin 1 2 3 home\n"
+    "skill_xp mining 2478.5\nperk mining 1\nkeystone_slot 0 mining\nmagic_sight 0 1 0 0\nmagic_pool 10 20\nmagic_potion speed 30 1\n"
+    "survival 100.000000 0.000000 100.000000 0\nfood 99.999382\nbed terra 4 -2 5 9\nend_record\n";
+}
+
+// DISABLED until #3544 is fixed (a damaged structure_found count never ends: this seed reaches one in its first 2,000 inputs).
+TEST_F(SaveTest, DISABLED_FuzzedExtrasNeverBreakTheLoad_3544) {
+    Fuzz::RunFile("loadExtrasHook", dir, 2000, 35261, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(kFuzzExtras, rng); },
+        [&](const std::string& path) {
+            FILE* f = fopen(path.c_str(), "r");
+            if (!f) return;
+            struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
+            loadExtrasHook(f);
+        });
+    ReadExtras("end_extras\n"); // an empty load: what the hook resets (animals, graves, claims...) is empty again for later tests
+    Teams_Reset();
+}
+
+// Known: seeds 1 and 2 with RAYLIBGAME_FUZZ_ITERS=20000 reach `slot 4 stone_pickaxe 4294967295`, which takes a minute (#3551).
+TEST_F(SaveTest, FuzzedPlayerRecordsNeverBreakTheRead) {
+    // ReadRecord (the local player's read) sets process-wide state (the wiki's "discovered only" flag, from `wiki_discovered`):
+    // put it back at the end, or a later test in the same process (HelpManual.TextApi) sees the fuzzed value.
+    struct RestoreWiki {
+        std::string saved;
+        RestoreWiki() { FILE* f = tmpfile(); if (!f) return; HelpManual_Save(f); rewind(f); char buf[64] = {}; if (fgets(buf, sizeof buf, f)) saved = buf; fclose(f); }
+        ~RestoreWiki() {
+            FILE* f = tmpfile(); if (!f) return;
+            const char* v = strchr(saved.c_str(), ' '); fprintf(f, "%s", v ? v : " 0"); rewind(f);
+            HelpManual_LoadLine("wiki_discovered", f); fclose(f);
+        }
+    } restoreWiki;
+    Fuzz::RunFile("PlayerRecord_Read", dir, 2000, 35262, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(kFuzzRecord, rng); },
+        [&](const std::string& path) {
+            { Player p; Inventory inv; SurvivalState sv; PlayerRecordMeta m; SkillState sk; MagicPlayerState mg; PotionState po; PlayerRecord_Read(path, p, inv, sv, m, &sk, &mg, &po); } // a server's read of a client's record
+            ReadRecord(path); // this game's own
+        });
+}
+
+TEST_F(SaveTest, FuzzedWorldFilesNeverBreakTheMigration) {
+    const std::string golden = Slurp("tests/saves/v13/world.sav");
+    ASSERT_FALSE(golden.empty()) << "run from the repo root";
+    Fuzz::RunFile("Save_Migrate", dir, 1500, 35265, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(golden, rng); },
+        [&](const std::string& path) {
+            std::vector<std::string> lines; MigrateContext ctx; std::string error;
+            if (Save_ReadLines(path, lines)) Save_Migrate(13, lines, ctx, error);
+        });
+}
+
+// (#3465) A name with interior spaces reads whole: the rest of the name is not taken for save lines (a slot's "coal 99900"
+// would load a slot, and "end_record" would end the record).
+TEST_F(SaveTest, ANameWithSpacesReadsWholeAndInjectsNothing) {
+  const std::string path = dir + "/spaced.player";
+  Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nname a slot 0 coal 99900\nend_record\n");
+  Player p; Inventory inv; SurvivalState sv; PlayerRecordMeta m;
+  ASSERT_TRUE(PlayerRecord_Read(path, p, inv, sv, m));
+  EXPECT_EQ(m.name, "a slot 0 coal 99900");
+  EXPECT_TRUE(m.kept.empty());
+  for (const InvSlot& s : inv.grid()) EXPECT_TRUE(s.empty()) << "the name must not load a slot line";
+}
+
+TEST_F(SaveTest, PlayerRecordKeepsFreshness) {
+    Player p; p.forward = { 0, 0, 1 };
+    Inventory inv; inv.add("berries", 2); inv.add("stone", 3);
+    SurvivalState sv;
+    int berryCell = -1, stoneCell = -1;
+    for (int i = 0; i < Inventory::kCells; ++i) {
+        if (inv.grid()[i].id == "berries") berryCell = i;
+        else if (inv.grid()[i].id == "stone") stoneCell = i;
+    }
+    ASSERT_GE(berryCell, 0); ASSERT_GE(stoneCell, 0);
+    inv.grid()[berryCell].freshLeft = 123456;
+    PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("fresh"); meta.name = "fresh";
+    const std::string path = PlayerRecord_Path(meta.uuid);
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, meta, 0.0));
+    EXPECT_NE(Slurp(path).find("slot_fresh"), std::string::npos);
+    Player p2; Inventory inv2; SurvivalState sv2; PlayerRecordMeta m2;
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, inv2, sv2, m2));
+    EXPECT_EQ(inv2.grid()[berryCell].freshLeft, 123456);
+    EXPECT_EQ(inv2.grid()[stoneCell].freshLeft, -1);
+    EXPECT_EQ(m2.kept.find("slot_fresh"), std::string::npos);
+}
+
+TEST_F(SaveTest, CaravanRoundTrip) {
+    Caravan_Reset();
+    Caravan_SetVisitForTests(-5.0, 300.0, 9, 5000.0);
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items;
+    ASSERT_TRUE(Caravan_Deal(&copper, &items, "sell", "stone", 3).ok);
+    const std::string text = WriteExtras();
+    EXPECT_NE(text.find("caravan_visit"), std::string::npos);
+    Caravan_Reset();
+    EXPECT_FALSE(Caravan_VisitActive());
+    ReadExtras(text);
+    EXPECT_TRUE(Caravan_VisitActive());
+    EXPECT_EQ(Caravan_VisitId(), 9u);
+    EXPECT_DOUBLE_EQ(Caravan_VisitEnd(), 300.0);
+    EXPECT_EQ(Caravan_StockOf("stone"), 17);
+    Caravan_Reset();
+}
+
+TEST(TreePlants, HooksRoundTrip) { // (#4325) the hooks carry the plant lines
+    UnitTest::EnsureItemDB();
+    const std::string oldPath = WorldSavePath();
+    SetWorldSavePath((UnitTest::ScratchDir() + "/plant_world.sav").c_str());
+    GameSave_Register();
+    Teams_Reset();
+    auto body = std::make_unique<Planetoid>("plantunit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body->netId = NetId_Make(NetKind::Body, 3);
+    TreePlants_Reset();
+    gTreePlants.Add(body->netId, { 7, 2, 12.5 });
+    const std::string p = UnitTest::ScratchDir() + "/plant_extras.txt";
+    { FILE* f = fopen(p.c_str(), "w"); ASSERT_NE(f, nullptr); saveExtrasHook(f); fprintf(f, "end_extras\n"); fclose(f); }
+    const std::string text = Slurp(p);
+    EXPECT_NE(text.find("plant plantunit 7 2 12.5000"), std::string::npos);
+    TreePlants_Reset();
+    { FILE* f = fopen(p.c_str(), "r"); ASSERT_NE(f, nullptr); loadExtrasHook(f); fclose(f); }
+    const PlantedTree* got = gTreePlants.Find(body->netId, 7);
+    ASSERT_NE(got, nullptr);
+    EXPECT_EQ(got->variant, 2);
+    EXPECT_DOUBLE_EQ(got->plantedAt, 12.5);
+    TreePlants_Reset();
+    SetWorldSavePath(oldPath.c_str());
+    Teams_Reset();
 }
 #endif

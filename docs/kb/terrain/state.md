@@ -21,9 +21,8 @@ to the mantle; fault fissures; the underground 3D rock field; LOD bridges and sk
 
 **In progress (surface model, #2516 "Surface terrain: one cohesive model for cliffs, overhangs, rivers, lakes and
 waterfalls")**
-- #2525 (river long profile by rock hardness): PR #2876 is open, not merged (checked 2026-12-04); its switch
-  `RAYLIBGAME_RIVER_PROFILE` is not on staging.
-- #2526 (still water as one rule: lakes, ponds, plunge pools): in progress, not on staging.
+- #2525 (river long profile by rock hardness): on staging, on by default (off only with `RAYLIBGAME_RIVER_PROFILE=0`, and only with `params.bedRock`; `src/engine/rivers.cpp`).
+- #2526 (still water as one rule): step 5b ponds are on staging, on by default (`RAYLIBGAME_STILL_WATER=0` restores the old rule; `terrain.pond-still-water`); 5c (lakes and plunge pools), #2527, #2528 are left; #2529 is held for the user (state of 2026-12-08, not re-checked).
 - #2527 (cliff-band field in the bake), #2528 (alcove primitive on the cave-segment channel): backlog.
 - #2529 (delete option A and the old river paths): held for the user.
 

@@ -1,0 +1,14 @@
+---
+id: space.gotcha-machineact-insertslot-sites
+title: MachineAct_InsertSlot has three call sites; a new parameter needs a default or all three must change
+kind: gotcha
+area: space
+topics: [machineact, ui, callers]
+sources: [src/space/machineact.cpp:MachineAct_InsertSlot, src/space/machineact.h, "#526"]
+paths: [src/space/machineact.cpp, src/space/machineact.h]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-12 879ace52 p2-122
+status: draft
+---
+**Trap:** `MachineAct_InsertSlot` (defined in `src/space/machineact.cpp`, prototype in machineact.h) takes trailing default arguments (`centi = 0`, `data = {}`) and has exactly three call sites: gameui.cpp twice (chest and container insert) and main.cpp once. A new parameter without a default forces edits at all three sites, and the main.cpp one is far from the UI code. Following the existing pattern, give a new parameter a default and the callers stay untouched; reserve the no-default form for parameters every site must pass explicitly.

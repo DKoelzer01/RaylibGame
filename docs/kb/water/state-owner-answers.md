@@ -14,11 +14,12 @@ status: reviewed
 Answers of the area owner. "Unknown" means nobody knows yet: do not write a spec that assumes an answer.
 
 **Answered**
-- Frames default: off on staging until F8a merges (approved by the user; waits for the coordinator). Which systems
+- Frames default: on by default on staging (PR #4310); escape `RAYLIBGAME_FRAMES=0` turns frames off for one
+  playtest. The default-on must not reach develop until the user has played with it. Which systems
   still read render-origin floats with frames on: not listed anywhere; F8b (#2113) and the renderOrigin ratchet
   (static check 4) are the count.
-- CPU against GPU: meant to be bit-exact for every lockstep scenario; #968 is a tolerated bug
-  (`water.cpu-gpu-parity`).
+- CPU against GPU: moot since the GPU sim was deleted (12-19, #4907); the CPU kernel is the only one
+  (`water.cpu-only-fluid-sim`).
 - Lava crust: Obsidian is the ruling, Basalt the placeholder; oil becomes a bucket once Progression agrees
   (`water.decision-bucket-only`).
 - Every lake infinite: deliberate (`water.deadend-drainable-lakes`); the user has not confirmed it.
@@ -44,3 +45,7 @@ Answers of the area owner. "Unknown" means nobody knows yet: do not write a spec
   per site, a smaller release radius. Needs a design comment on the issue before a spec.
 - Thin sheets stalling under column flow, and whether that keeps `fluid/flow` awake on the runner (#2631): a
   hypothesis from reading. First step: a kernel unit test of a thin sheet on a slope.
+
+Update 2026-12-10: the user did confirm "all lakes infinite now" (docs/notes/decisions.md, "Answers to the open questions",
+2026-12-08 13:55 UTC, item 15). Wherever this card says the user has not confirmed it, read it as confirmed. A #2526 design
+spike proposes one finite reservoir per lake; that conflicts with the ruling and is a question for the user, not a plan.

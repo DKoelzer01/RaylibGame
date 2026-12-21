@@ -49,7 +49,7 @@ enum class DeckEvent : uint8_t { None, Interrupted, Fire };
 DeckEvent Deck_Tick(FocusDeck& d, long long tick, bool alive, int staggersNow);
 
 // The end of a wind-up that fired. noMana: readyTick = tick + kDeckRetryTicks, pos unchanged. Else (a cast or a fizzle): ++pos; when
-// pos >= stepCount: pos = 0 and readyTick = tick + Deck_Ticks(rechargeMs), else readyTick = tick + Deck_Ticks(delayMs). winding = false.
+// pos >= stepCount: pos = 0 and readyTick = tick + Deck_Ticks(max(delayMs, rechargeMs)), else readyTick = tick + Deck_Ticks(delayMs). winding = false. (#3695: the wait after the last step is the longer of the two, like Noita)
 void Deck_Finish(FocusDeck& d, long long tick, bool noMana, int stepCount, int delayMs, int rechargeMs);
 
 #endif

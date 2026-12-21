@@ -189,7 +189,7 @@ TEST(MachineTiers, TheDataFileGivesTiersOverclockFamiliesAndYields) {
     EXPECT_EQ(MachineTiers_ForVolts(128), 1);
     EXPECT_EQ(MachineTiers_ForVolts(8), -1) << "steam machines are under LV";
     const MachineOverclock& oc = MachineTiers_Overclock();
-    EXPECT_EQ(oc.speed, 2); EXPECT_EQ(oc.eu, 3); EXPECT_EQ(oc.cap, 0) << "the user's numbers: x2 speed for x3 EU/t, no cap";
+    EXPECT_EQ(oc.speed, 2); EXPECT_EQ(oc.eu, 4); EXPECT_EQ(oc.cap, 0) << "the user's 2026-12-11 ruling (#3676): GregTech ratio, x2 speed for x4 EU/t, no cap";
     EXPECT_TRUE(MachineTiers_Tiered(PartType::Macerator));
     EXPECT_FALSE(MachineTiers_Tiered(PartType::Campfire));
     EXPECT_EQ(MachineTiers_VariantItem(PartType::Macerator, 0), "macerator");
@@ -208,7 +208,7 @@ TEST(MachineTiers, TheDataFileGivesTiersOverclockFamiliesAndYields) {
     EXPECT_EQ(MachineTiers_YieldPercent(1, 0), 75);
     EXPECT_EQ(MachineTiers_YieldPercent(3, 0), 100);
 }
-TEST(MachineTiers, OverclockingHalvesTheTimeAndTriplesTheEuPerStep) {
+TEST(MachineTiers, OverclockingHalvesTheTimeAndQuadruplesTheEuPerStep) {
     MachineTiers_Load();
     EXPECT_EQ(MachineTiers_Steps(1, 0), 1);
     EXPECT_EQ(MachineTiers_Steps(2, 0), 2);
@@ -217,8 +217,8 @@ TEST(MachineTiers, OverclockingHalvesTheTimeAndTriplesTheEuPerStep) {
     EXPECT_EQ(MachineTiers_Ticks(200, 1), 100);
     EXPECT_EQ(MachineTiers_Ticks(200, 2), 50);
     EXPECT_EQ(MachineTiers_Ticks(3, 5), 1) << "never under a tick";
-    EXPECT_EQ(MachineTiers_Eu(16, 1), 48);
-    EXPECT_EQ(MachineTiers_Eu(16, 2), 144);
+    EXPECT_EQ(MachineTiers_Eu(16, 1), 64);
+    EXPECT_EQ(MachineTiers_Eu(16, 2), 256);
 }
 // (#1427 L7b) Every variant item exists (made from the table) and has its own recipe (machine_tier_recipes.txt), which
 // never takes a machine of its family: each tier has its own recipe (the user's decision).

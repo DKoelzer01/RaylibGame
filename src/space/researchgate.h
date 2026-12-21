@@ -18,6 +18,7 @@
 //     milestone | find <find id>                | text     (coal_seam, crystal_sample, vent_sample, seafloor_survey,
 //                                                           moon_survey, sounding_rocket; a ruin schematic replaces a find
 //                                                           whose feature the world lacks: step L6)
+//     milestone | core                                | text     (#3770) the tier's core research done; takes no argument
 // Every line is required; " or " separates alternatives within a line. A tier's milestone is met when all of its core nodes
 // are done and every line is (the team's research state records the lines done, in any order).
 
@@ -25,6 +26,8 @@
 #include "research.h"
 #include <string>
 #include <vector>
+
+class Inventory; // (#3907) the requester's inventory: the host runs the hand-in on it
 
 bool ResearchGate_On();
 void ResearchGate_SetOn(bool on);
@@ -54,13 +57,13 @@ bool ResearchGate_TomeBlocksRecipe(const std::string& output);
 // a tier without a milestone never gates). Tiers 0-2 end on tasks.
 constexpr int kFirstMilestoneTier = 3, kLastMilestoneTier = 8, kRequiredMilestoneTier = 7;
 struct MilestoneOption {
-    std::string kind;          // deliver, build, find
+    std::string kind;          // deliver, build, find, core (#3770: the tier's core research done; no argument)
     std::string what;          // deliver: the item; build: lab_node | throughput | rocket_on_pad; find: the find id
     std::string item;          // build throughput: the item made
     int count = 0;             // deliver: how many; build throughput: per minute
     int minutes = 0;           // build throughput: the window
 };
-struct MilestoneLine { std::vector<MilestoneOption> options; std::string text; }; // any one option meets the line
+struct MilestoneLine { std::vector<MilestoneOption> options; std::string text; std::string track = "TEC"; bool persistent = false; }; // any one option meets the line; (#3770) track: TEC, MAG, EXP or CIV -- no column: TEC; persistent: the reserved latch flag -- parsed, never read in step 1
 struct TierMilestone { int tier = 0; std::vector<MilestoneLine> lines; };
 
 bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error);
@@ -68,6 +71,9 @@ bool ResearchGate_LoadMilestones(const char* path = "resources/data/tiers.txt");
 void ResearchGate_InstallTierGate(); // (#1271 L6b-2) the game: tiers 3-7 close on their milestone too (gQuestTierGate)
 void ResearchGate_InstallDisassembly(); // (#1427 L7c) the game: items' ladder tiers and food excluded, for the disassembly index (before the factory loads)
 const TierMilestone* ResearchGate_Milestone(int tier); // nullptr: none (tiers 0-2 end on tasks)
+// (#3770) The tier's switch, from tiers.txt: a "gate | milestones" line indented under the tier (default "gate | tasks").
+bool ResearchGate_TierGatesOnMilestones(int tier);
+int ResearchGate_MilestoneNeed(int tier);
 // Checks: tiers 3-7 each have a milestone with at least one delivery, one build and one find; known build kinds and find
 // ids; counts, rates and windows over zero; no milestone outside tiers 3-7. The problems, one a line ("" none).
 std::string ResearchGate_ValidateMilestones();
@@ -75,11 +81,17 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l);   // (#1271 L6b-2) "
 // (#1271 L6b-2) At a lab: hand in what the team's current milestone (its tier, 3-7) still wants and the inventory holds -
 // every delivery in full, and a find (its sample, or a ruin's schematic standing in) - consumed. How many lines it completed.
 int ResearchGate_HandIn();
+// (#3770/#3907) The same hand-in on a given inventory (the host: a joined player's, with that team selected by
+// ResearchGate_SelectTeam); a non-null doneLines receives each completed line's text instead of a toast.
+int ResearchGate_HandIn(Inventory& inv, std::vector<std::string>* doneLines = nullptr);
 // (#1271 L6b-2) A working build happened (lab_node: a lab on a steam engine's shaft completed a node; rocket_on_pad): every
 // milestone line of tiers 3-7 with that build is marked done.
 void ResearchGate_MarkBuild(const std::string& what);
+// (#4312) A find happened outside a lab hand-in (the rocket flight reached its altitude): every milestone line of
+// tiers 3-7 with that find id is marked done, like ResearchGate_MarkBuild.
+void ResearchGate_MarkFind(const std::string& what);
 // (#1271 L6b-2) A throughput target: over the last `minutes` per-minute buckets of what machines made, the mean at least
 // perMinute and no minute under 80% of it (decided).
 bool ResearchGate_ThroughputMet(const std::vector<float>& perMinuteOldestFirst, int perMinute, int minutes);
 bool ResearchGate_CoreDone(const ResearchState& s, int tier);     // every core node of the tier done
-bool ResearchGate_MilestoneMet(const ResearchState& s, int tier); // core done and every milestone line done
+bool ResearchGate_MilestoneMet(const ResearchState& s, int tier); // (#3770) tasks tier: core done and every line done; a milestones-switched tier: N of its lines (ResearchGate_MilestoneNeed)

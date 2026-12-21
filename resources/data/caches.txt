@@ -47,7 +47,7 @@ parts 8 uncommon | thruster_pack 1-1 | heat_shield_tile 4-8 | advanced_circuit 3
 parts 8 rare     | flight_pack 1-1 | rocket_engine 1-1
 parts 9 common   | platinum_ingot 1-3 | nickel_ingot 4-8 | anorthite 8-16
 parts 9 uncommon | superconductor 1-3 | iridium_ingot 1-2 | helium3 1-3
-parts 9 rare     | ev_hull 1-1 | superconductor 4-8
+parts 9 rare     | iv_hull 1-1 | superconductor 4-8
 #
 # blueprint <preset id> | tier <n> | <shown name>: a preset (resources/blueprints/<id>.bp) for the team's library, from
 # tier n on (deep caches: one tier early). More presets come with their layouts.

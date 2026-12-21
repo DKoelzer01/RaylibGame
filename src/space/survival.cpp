@@ -2,6 +2,8 @@
 #include "uipalette.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
+#include "researchtab.h"
+#include "research.h"
 #include "net.h"
 #include "gamerng.h"
 #include "playerinput.h"
@@ -9,6 +11,7 @@
 #include "questtree.h"
 #include "weather.h"
 #include "rocket.h"
+#include "structures.h" // (#1692) map_fragment
 #include "station.h"
 #include "inventory.h"
 #include "player.h"
@@ -29,6 +32,8 @@
 #include "skills.h"
 #include "terraintool.h"
 #include "plots.h"
+#include "menus.h" // (#575) settings.showVitals
+#include <fstream>
 
 #include <algorithm>
 #include <cmath>
@@ -60,7 +65,7 @@ int Difficulty_MenuSlot(int d) { return d == 0 ? 0 : d == 3 ? 1 : d == 1 ? 2 : d
 // ---------------------------------------------------------------------------------------------
 
 namespace {
-    struct Food { float value = 0.0f; bool raw = false; bool cure = false; }; // cure (#1374): cures poison, eaten even when full
+    struct Food { float value = 0.0f; bool raw = false; bool cure = false; int shelfDays = 0; }; // cure (#1374): cures poison, eaten even when full
     std::unordered_map<std::string, Food> foods;
     bool foodsLoaded = false;
 
@@ -74,8 +79,9 @@ namespace {
             if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
             char id[64] = {}, flag[32] = {};
             float v = 0.0f;
-            // "id | value | raw/cure" (the third column optional)
-            if (sscanf(line, " %63[^ |] | %f | %31[^ |\r\n]", id, &v, flag) >= 2) foods[id] = { v, strcmp(flag, "raw") == 0, strcmp(flag, "cure") == 0 };
+            // "id | value | raw/cure | shelf days" (the third column optional; #3802: the fourth column is the shelf days)
+            int days = 0;
+            if (sscanf(line, " %63[^ |] | %f | %31[^ |\r\n] | %d", id, &v, flag, &days) >= 2) foods[id] = { v, strcmp(flag, "raw") == 0, strcmp(flag, "cure") == 0, days > 0 ? days : 0 };
         }
         fclose(f);
     }
@@ -129,6 +135,17 @@ const char* Survival_BiomeName() {
     return label;
 }
 
+// (#1987) The parts the caption draws separately: the variant's own name ("" where Survival_BiomeName shows the
+// type alone: off-planet, or the variant named after its type), and the type's name.
+const char* Survival_VariantLabel() {
+    if (hereBiome == Biome::Count) return "";
+    const char* v = BiomeVariantName(hereVariant);
+    return (!v[0] || !strcmp(v, BiomeName(hereBiome))) ? "" : v;
+}
+const char* Survival_BiomeTypeLabel() {
+    return hereBiome == Biome::Count ? "" : BiomeName(hereBiome);
+}
+
 // (#1099) The felt temperature eases toward the air's (the sun angle, rain and the position jitter it frame to frame:
 // the readout flickered between cold and fine at 5 C), and the band the readout shows changes only 1 C past each edge.
 constexpr float kFeelSeconds = 4.0f;            // time constant of the body's temperature
@@ -159,6 +176,8 @@ float Survival_HeatStep(float heat, int level, int rating, float dt) {
 }
 bool Survival_IsFood(const std::string& id) { LoadFoods(); return foods.count(id) > 0; }
 float Survival_FoodValue(const std::string& id) { LoadFoods(); auto it = foods.find(id); return it == foods.end() ? 0.0f : it->second.value; }
+int Survival_ShelfDays(const std::string& id) { LoadFoods(); auto it = foods.find(id); return it == foods.end() ? 0 : it->second.shelfDays; }
+namespace { struct ShelfHook { ShelfHook() { gFoodShelfDays = &Survival_ShelfDays; } } gShelfHook; } // (#3802)
 
 // Fall damage from the speed into the floor at touchdown (#263). On Terra (g 5.9): a 3 m drop is safe, 20 m takes
 // ~79, 30 m ~108 (fatal); servo legs make ~6 m safe. A landing that would take 15 or less takes nothing (#536: minor
@@ -415,6 +434,13 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
 }
 
 static float hudS = 1.0f; // (#827) the interface size, for the vitals
+
+// (#1017) The vitals bar colours follow the colour vision setting: 0 O2, 1 PWR, 2 HP, 3 FOOD.
+static Color VitalColour(int role) {
+    const RolePalette& r = UiRoles();
+    return role == 0 ? r.o2 : role == 1 ? r.pwr : role == 2 ? r.hp : r.food;
+}
+
 static void Bar(int x, int y, int w, const char* label, float value, Color c, bool warn) {
     const int bh = (int)(16 * hudS);
     DrawRectangle(x, y, w, bh, Fade(BLACK, 0.55f));
@@ -424,18 +450,22 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
     DrawText(TextFormat("%s %3.0f", label, value), x + (int)(6 * hudS), y + (int)hudS, (int)(14 * hudS), RAYWHITE);
 }
 
+bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
+
 void Survival_DrawHUD() {
+    if (!Survival_VitalsShown()) return; // (#575) the Interface tab's toggle hides the vitals bars
     hudS = GameUI_HudScale(); // (#925) the bars at the HUD's size
     const float s = hudS;
-    const int x = (int)(20 * s), y = GetScreenHeight() - (int)(192 * s);
+    // (#575) the bars' top-left sits at settings.hudPos[kHudVitals] (screen fractions).
+    const int x = (int)(settings.hudPos[kHudVitals][0] * GetScreenWidth()), y = (int)(settings.hudPos[kHudVitals][1] * GetScreenHeight());
     // The oxygen and power bars grow with the suit's capacity (basic suit: 260 px).
     const int wO2 = (int)((180.0f + 80.0f * std::min(Suit_Stats().oxygen, 2.5f)) * s), wPwr = (int)((180.0f + 80.0f * std::min(Suit_Stats().power, 2.5f)) * s), w260 = (int)(260 * s);
     // Full oxygen in breathable air (#277): no O2 bar and no "BREATHABLE AIR" label; the rows close up from the bottom.
     const bool showO2 = !(survival.oxygen >= 99.9f && survival.breathable && !survival.underwater);
-    if (showO2) Bar(x, y, wO2, "O2", survival.oxygen, { 90, 200, 255, 255 }, survival.oxygen < 20.0f);
-    if (Suit_Stats().powered) Bar(x, y + (int)(22 * s), wPwr, "PWR", survival.power, { 250, 210, 70, 255 }, survival.power < 15.0f); // hidden with no battery pack (#217)
-    Bar(x, y + (int)(44 * s), w260, "HP", survival.health, { 230, 70, 70, 255 }, survival.health < 30.0f);
-    Bar(x, y + (int)(66 * s), w260, "FOOD", survival.food, { 120, 200, 90, 255 }, survival.food < 15.0f);
+    if (showO2) Bar(x, y, wO2, "O2", survival.oxygen, VitalColour(0), survival.oxygen < 20.0f);
+    if (Suit_Stats().powered) Bar(x, y + (int)(22 * s), wPwr, "PWR", survival.power, VitalColour(1), survival.power < 15.0f); // hidden with no battery pack (#217)
+    Bar(x, y + (int)(44 * s), w260, "HP", survival.health, VitalColour(2), survival.health < 30.0f);
+    Bar(x, y + (int)(66 * s), w260, "FOOD", survival.food, VitalColour(3), survival.food < 15.0f);
     // Stamina (#165): spent by blocks; only while it is below full, under the others.
     const bool showSta = survival.stamina < 99.9f;
     if (showSta) Bar(x, y + (int)(88 * s), w260, "STA", survival.stamina, { 235, 235, 235, 255 }, survival.stamina < 20.0f);
@@ -511,6 +541,10 @@ namespace {
         return cols;
     }
 
+    // (#3770) A tier header: 4+ columns and not a line ResearchGate_LoadMilestonesText owns ("task", "milestone" -- which
+    // gained the optional track column -- or "gate").
+    bool IsTierHeader(const std::vector<std::string>& cols) { return cols.size() >= 4 && cols[0] != "task" && cols[0] != "milestone" && cols[0] != "gate"; }
+
     void LoadTiers() {
         if (!tiers.empty()) return;
         FILE* f = fopen("resources/data/tiers.txt", "r");
@@ -533,7 +567,7 @@ namespace {
                 t.n = got >= 3 ? n : 1.0;
                 t.text = cols[2];
                 tiers.back().tasks.push_back(t);
-            } else if (cols.size() >= 4) {
+            } else if (IsTierHeader(cols)) { // (#3770)
                 tiers.push_back({ cols[1], cols[2], cols[3], {} });
             }
         }
@@ -563,7 +597,7 @@ namespace {
 void Objectives_MarkVisitedBody(int i) { Q().visitedBodies.insert(i); }
 
 void Objectives_Update(Scene& world) {
-    if (Rocket_Telemetry(world).periapsis > 35000.0 && Rocket_Boarded()) Q().reachedOrbit = true;
+    if (Rocket_Telemetry(world).periapsis > kRocketOrbitAltitude && Rocket_Boarded()) Q().reachedOrbit = true;
     // Visiting: within 2 radii of any body other than the start one.
     const Vector3 pr = (player.position - world.renderOrigin).toFloat();
     int index = 0;
@@ -641,7 +675,8 @@ void QuestBook_Update() {
     while (Q().tier < (int)tiers.size()) {
         Tier& t = tiers[Q().tier];
         bool open;
-        if (t.tasks.empty()) {
+        if (gQuestTierOnMilestones && gQuestTierOnMilestones(Q().tier)) open = true; // (#3770) a milestones tier: gQuestTierGate below decides
+        else if (t.tasks.empty()) {
             open = t.gate != "-" && (ObtainedTotal(t.gate) > 0.0 || (!Q().ownObtained && inventory.count(t.gate) > 0) || Q().placed.count(t.gate));
         } else {
             open = true;
@@ -810,7 +845,7 @@ void Objectives_DrawHUD() {
     layout(true);
 }
 
-bool Survival_IsUsable(const std::string& id) { return id == "oxygen_canister" || id == "power_cell" || id == "repair_kit" || Survival_IsFood(id) || MagicDiscovery_IsPage(id) || Potion_IsPotion(id); } // (#1254) potions
+bool Survival_IsUsable(const std::string& id) { return id == "oxygen_canister" || id == "power_cell" || id == "repair_kit" || id == "map_fragment" || Survival_IsFood(id) || MagicDiscovery_IsPage(id) || Potion_IsPotion(id) || !ResearchNote_NodeFor(id).empty(); } // (#1254) potions (#1614) research notes; (#1692) the map fragment
 
 // #337: using an item - the local player's (a client process asks the server instead: its inventory and vitals are the
 // server's; nothing changes here until the server's deltas come back), or a remote player's on a server (local false: no
@@ -822,6 +857,18 @@ bool Survival_UseItem(const std::string& id) {
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local) {
     if (MagicDiscovery_IsPage(id)) return local && MagicDiscovery_ReadPage(); // (#1250) the First Sight page: read it (a server's players: with the magic multiplayer step)
     if (Potion_IsPotion(id)) return local && Potion_UseLocal(id); // (#1254) drink it (a server's players: with the magic multiplayer step)
+    if (id == "map_fragment") return local && Structures_ReadFragment(); // (#1692) a reusable pointer: the fragment is NOT consumed (a server's players: with the multiplayer step, as #1250)
+    const std::string noteNode = ResearchNote_NodeFor(id); // (#1614) a research note names its node
+    if (!noteNode.empty()) {
+        if (!local) return false; // a server's remote player: the team grant is the UseItem case's (#1614)
+        if (inventory.count(id) <= 0) { Audio_Play(Sfx::Error, 0.4f); return false; }
+        const int take = Research_GrantNoteItem(Research_Team(ResearchTab_Team()), id);
+        if (take <= 0) { GameUI_Toast("This note teaches no more: your team has all it can from it"); Audio_Play(Sfx::Error, 0.4f); return false; }
+        inventory.remove(id, 1);
+        GameUI_Toast(("Your notes on " + Research_Find(noteNode)->name + ": " + std::to_string(take) + " research unit" + (take == 1 ? "" : "s")).c_str());
+        Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+        return true;
+    }
     if (id == "repair_kit") { // mends the most damaged part of the rocket in reach (rocket.h)
         if (local && inventory.count(id) > 0 && Rocket_UseRepairKit()) { inventory.remove(id, 1); return true; }
         return false;
@@ -887,6 +934,23 @@ int QuestBook_TierReport(const char* path) {
 // ---- Unit tests (#1099): the temperature readout does not flicker at the cold edge ----
 #include "unit_helpers.h"
 
+TEST(Survival, VitalsHiddenByTheirSetting) {
+    EXPECT_TRUE(Survival_VitalsShown()) << "the vitals bars show by default";
+    settings.showVitals = false;
+    EXPECT_FALSE(Survival_VitalsShown()) << "the Interface tab's toggle hides the vitals bars";
+    settings.showVitals = true;
+    EXPECT_TRUE(Survival_VitalsShown());
+}
+
+// (#1692) The map fragment is usable and reading it does not consume it.
+TEST(Survival, MapFragmentUsableAndNotConsumed) {
+    ASSERT_TRUE(Survival_IsUsable("map_fragment")) << "right-click must reach Survival_UseItem";
+    SurvivalState s; Inventory inv; SuitStats st;
+    inv.add("map_fragment", 1);
+    EXPECT_FALSE(Survival_UseItemFor("map_fragment", s, inv, st, true)) << "no world in a unit test: nothing to reveal";
+    EXPECT_EQ(inv.count("map_fragment"), 1) << "the fragment is a reusable pointer: not consumed";
+}
+
 TEST(Survival, TheFeltTemperatureEasesAndItsBandDoesNotFlickerAtTheEdge) {
     SurvivalState s;
     s.temperature = NAN;
@@ -928,6 +992,48 @@ TEST(Survival, HeatLevelByDepthAndHotAir) {
     EXPECT_EQ(Survival_HeatLevel(-30.0f, 40.0f), 1) << "hot surface air (over 35 C) counts as level 1";
     EXPECT_EQ(Survival_HeatLevel(10.0f, 55.0f), 2);
     EXPECT_EQ(Survival_HeatLevel(600.0f, 40.0f), 2) << "the deeper of the two";
+}
+
+// (#1987) The caption's biome line in parts: the variant's own name, the type's name, "" for both off-planet.
+TEST(Survival, VariantLabelParts) {
+    const Biome savedB = hereBiome; const int savedV = hereVariant;
+    const int birch = BiomeVariants().find("forest.birch_grove");
+    ASSERT_GE(birch, 0) << "resources/data/biomes.txt (tests run from the repo root)";
+    hereBiome = Biome::Forest; hereVariant = birch;
+    EXPECT_STREQ(Survival_VariantLabel(), "Birch grove");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "Forest");
+    hereVariant = -1; // no variant: the type alone
+    EXPECT_STREQ(Survival_VariantLabel(), "");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "Forest");
+    hereBiome = Biome::Count; hereVariant = -1; // off-planet
+    EXPECT_STREQ(Survival_VariantLabel(), "");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "");
+    hereBiome = savedB; hereVariant = savedV;
+}
+
+// (#1987) Survival_BiomeName keeps its behaviour: "Birch grove (Forest)" on a variant.
+TEST(Survival, VariantLabelLeavesBiomeNameAlone) {
+    const Biome savedB = hereBiome; const int savedV = hereVariant;
+    const int birch = BiomeVariants().find("forest.birch_grove");
+    ASSERT_GE(birch, 0);
+    hereBiome = Biome::Forest; hereVariant = birch;
+    EXPECT_STREQ(Survival_BiomeName(), "Birch grove (Forest)");
+    hereBiome = savedB; hereVariant = savedV;
+}
+
+// (#1017) The vitals bars take their colours from the current colour vision palette, not from fixed literals.
+TEST(Survival, VitalColoursFollowThePalette) {
+    const Color o2 = VitalColour(0), pwr = VitalColour(1), hp = VitalColour(2), food = VitalColour(3);
+    const RolePalette& r = UiRoles();
+    EXPECT_EQ(o2.r, r.o2.r); EXPECT_EQ(o2.g, r.o2.g); EXPECT_EQ(o2.b, r.o2.b); EXPECT_EQ(o2.a, r.o2.a);
+    EXPECT_EQ(pwr.r, r.pwr.r); EXPECT_EQ(pwr.g, r.pwr.g); EXPECT_EQ(pwr.b, r.pwr.b); EXPECT_EQ(pwr.a, r.pwr.a);
+    EXPECT_EQ(hp.r, r.hp.r); EXPECT_EQ(hp.g, r.hp.g); EXPECT_EQ(hp.b, r.hp.b); EXPECT_EQ(hp.a, r.hp.a);
+    EXPECT_EQ(food.r, r.food.r); EXPECT_EQ(food.g, r.food.g); EXPECT_EQ(food.b, r.food.b); EXPECT_EQ(food.a, r.food.a);
+    UiPalette_Set(ColorVision::RedGreen);
+    EXPECT_EQ(VitalColour(2).r, 213); EXPECT_EQ(VitalColour(2).g, 94); // the vermillion hp
+    EXPECT_EQ(VitalColour(3).r, 86); // the sky food
+    UiPalette_Set(ColorVision::Normal);
+    EXPECT_EQ(VitalColour(2).r, 230); EXPECT_EQ(VitalColour(2).g, 70); EXPECT_EQ(VitalColour(2).b, 70); EXPECT_EQ(VitalColour(2).a, 255);
 }
 TEST(Survival, HeatBarFillsIn3MinOneShortAnd30sTwoShortAndCoolsTwiceAsFast) {
     auto run = [](float heat, int level, int rating, float seconds) {
@@ -974,6 +1080,41 @@ TEST(Survival, BitterrootCuresPoisonEvenWhenFull) {
     EXPECT_GT(s.status.poison, 0.0f);
 }
 
+// (#1614) Every research node of the shipped table has a note item in items.txt.
+TEST(Survival, EveryResearchNodeHasANoteItem) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Research_Load());
+    int notes = 0;
+    for (const ResearchNode& n : Research_Nodes()) {
+        const std::string id = n.id + "_note";
+        EXPECT_NE(itemDB.find(id), nullptr) << id << " is missing from resources/data/items.txt";
+        ++notes;
+    }
+    EXPECT_GT(notes, 40);
+}
+
+// (#1614) Reading a note: consumes one, grants units to the team's research.
+TEST(Survival, ReadingANoteConsumesItAndGrantsItsUnits) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Research_Load());
+    World_SetLength(WorldLength::Normal);
+    Research_Reset();
+    const char* kNote = "wire_drawing_note"; // core, units 20: a note grants 2, cap 5
+    SurvivalState s; Inventory inv; const SuitStats stats{};
+    const int team = ResearchTab_Team();
+    inv.add(kNote, 2);
+    EXPECT_TRUE(Survival_UseItemFor(kNote, s, inv, stats, true));
+    EXPECT_EQ(inv.count(kNote), 1);
+    EXPECT_EQ(Research_Team(team).progress["wire_drawing"], 2);
+    EXPECT_TRUE(Survival_UseItemFor(kNote, s, inv, stats, true));
+    EXPECT_EQ(inv.count(kNote), 0);
+    EXPECT_EQ(Research_Team(team).progress["wire_drawing"], 4);
+    inv.add(kNote, 1);
+    EXPECT_FALSE(Survival_UseItemFor(kNote, s, inv, stats, false)) << "a server's remote player";
+    EXPECT_TRUE(Survival_IsUsable(kNote));
+    Research_Reset();
+}
+
 // (#1728) A "get" task counts the larger of what was obtained and what the book's machines finished, per item (a wildcard sums
 // each map first), so a fired crucible counts without anyone taking it, and made-then-taken is not counted twice.
 TEST(Survival, AGetTaskCountsTheLargerOfObtainedAndMade) {
@@ -1002,5 +1143,80 @@ TEST(Survival, AGetTaskCountsTheLargerOfObtainedAndMade) {
     QuestBook_NoteMade("unit_test_nothing_asks", 5.0);
     EXPECT_DOUBLE_EQ(team.made["unit_test_nothing_asks"], 0.0) << "nobody asks for it: not recorded";
     QuestBook_Select(nullptr);
+}
+
+// (#3802) foods.txt's 4th column: how many days a food stays on the shelf (0: not food), and the rot item exists.
+TEST(Survival, FoodShelfLifeAndRotItem) {
+    EXPECT_EQ(Survival_ShelfDays("berries"), 8);
+    EXPECT_EQ(Survival_ShelfDays("bread"), 40);
+    EXPECT_EQ(Survival_ShelfDays("raw_meat"), 4);
+    EXPECT_EQ(Survival_ShelfDays("bitterroot"), 120);
+    EXPECT_EQ(Survival_ShelfDays("cooked_fish"), 16);
+    EXPECT_EQ(Survival_ShelfDays("egg"), 56);
+    EXPECT_EQ(Survival_ShelfDays("milk"), 20);
+    EXPECT_EQ(Survival_ShelfDays("cactus"), 80);
+    EXPECT_EQ(Survival_ShelfDays("roasted_roots"), 80);
+    EXPECT_EQ(Survival_ShelfDays("stone"), 0);
+    EXPECT_EQ(Survival_ShelfDays("rot"), 0); // rot is not food
+    EXPECT_FLOAT_EQ(Survival_FoodValue("berries"), 4.0f); // column 4 did not break values
+    ASSERT_TRUE(gFoodShelfDays);
+    EXPECT_EQ(gFoodShelfDays("berries"), 8);
+    EXPECT_EQ(gFoodShelfDays("stone"), 0); // hook assigned
+    UnitTest::EnsureItemDB();
+    EXPECT_NE(itemDB.find("rot"), nullptr);
+}
+
+// (#3770) The book's tiers.txt reader must not read a milestone's track column or a gate line as a tier header.
+TEST(Survival, TierHeaderCheckSkipsMilestoneAndGateLines) {
+    EXPECT_TRUE(IsTierHeader({ "3", "Steam", "vacuum_tube", "text" }));
+    EXPECT_FALSE(IsTierHeader({ "milestone", "deliver steel_plate 50", "text", "TEC" }));
+    EXPECT_FALSE(IsTierHeader({ "gate", "milestones" }));
+    EXPECT_FALSE(IsTierHeader({ "task", "get coal 1", "text" }));
+}
+
+// (#3693) The tier-7 orbit task names the new 40 km orbit threshold, not the old 35 km air top.
+TEST(Survival, TierSevenOrbitTaskTextNamesFortyKm) {
+    LoadTiers();
+    const Tier* rocketry = nullptr;
+    for (const Tier& tier : tiers) if (tier.name == "Rocketry") rocketry = &tier;
+    ASSERT_NE(rocketry, nullptr) << "resources/data/tiers.txt has no tier named Rocketry";
+    for (const Task& t : rocketry->tasks) {
+        if (t.kind != "orbit") continue;
+        EXPECT_NE(t.text.find("40 km"), std::string::npos) << "the tier-7 orbit task text: " << t.text;
+        EXPECT_EQ(t.text.find("35 km"), std::string::npos) << "the tier-7 orbit task text still says 35 km";
+        return;
+    }
+    FAIL() << "tier Rocketry has no orbit task";
+}
+
+// (#3219) The tier-0 guide text names the item ids the game actually ships (legacy targets stay).
+TEST(Survival, Tier0TaskTextNamesCraftableIds) {
+    LoadTiers();
+    ASSERT_FALSE(tiers.empty());
+    EXPECT_EQ(tiers[0].tasks.size(), 7);
+    EXPECT_NE(tiers[0].text.find("clay"), std::string::npos) << "the tier-0 hint: " << tiers[0].text;
+    EXPECT_EQ(tiers[0].tasks[3].target, "stone_pickaxe");
+    EXPECT_NE(tiers[0].tasks[3].text.find("stone_pick_head"), std::string::npos) << "the tier-0 pickaxe task text: " << tiers[0].tasks[3].text;
+    EXPECT_NE(tiers[0].tasks[3].text.find("tool_pickaxe"), std::string::npos) << "the tier-0 pickaxe task text: " << tiers[0].tasks[3].text;
+    EXPECT_EQ(tiers[0].tasks[6].target, "fired_crucible");
+    EXPECT_NE(tiers[0].tasks[6].text.find("crucible_mold"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
+    EXPECT_NE(tiers[0].tasks[6].text.find("fired_crucible"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
+}
+
+// (#1614) The motor blueprint item exists, and the rare loot tables (ruin caches, dungeons) yield it.
+TEST(Survival, TheMotorBlueprintIsARareLootFind) {
+    UnitTest::EnsureItemDB();
+    ASSERT_NE(itemDB.find("blueprint_lv_motor"), nullptr) << "missing from resources/data/items.txt";
+    std::ifstream loot("resources/data/loot.txt");
+    ASSERT_TRUE(loot.is_open());
+    std::string line; bool inRare = false, inDungeon = false;
+    while (std::getline(loot, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        if (line.find("blueprint_lv_motor") == std::string::npos) continue;
+        if (line.rfind("ruin_rare", 0) == 0) inRare = true;
+        if (line.rfind("dungeon_rare", 0) == 0) inDungeon = true;
+    }
+    EXPECT_TRUE(inRare) << "blueprint_lv_motor is not in the ruin_rare loot table";
+    EXPECT_TRUE(inDungeon) << "blueprint_lv_motor is not in the dungeon_rare loot table";
 }
 #endif

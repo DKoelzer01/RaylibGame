@@ -21,6 +21,16 @@ status: reviewed
 - `fail_lines.txt`: the `-> FAIL` and `=== ` lines of the run's logs (cut at 400 characters), plus synthetic lines:
   `scenario: X -> FAIL: still RUNNING...` and `step: <log> -> FAIL: did not finish, its step's timeout ended it ...`
   (#2293).
+  A part the step timeout ended (its rc file still says "started") emits ONE `step:` line whose detail says how many of the
+  planned scenarios ran, how many were left RUNNING killed mid-run by the step timeout, and that the rest never ran.
+  The names of that part's RUNNING scenarios go to a temporary `.grouped-names` file and get NO standalone
+  `scenario: X -> FAIL: still RUNNING` line; a standalone still-RUNNING line is emitted only for a part that finished
+  normally (a real hang). Before this grouping (#4058) one step-timeout cascade showed up as dozens of NEW lines in
+  ci_summary - one per RUNNING results.json plus one per unfinished part - none matching known_failures.txt.
+  Triage rule: read the `step:` lines first; they say how many of the planned scenarios ran, and the grouped RUNNING
+  names are the same deaths, not extra failures.
+  Cross-reference `tools-and-ci.gotcha-awk-nr-fnr-empty-first-file`: the name-file match uses FILENAME, not the
+  NR == FNR idiom, because with an empty grouped file that idiom swallows scenarios.tsv.
 - `regression-summary-*.md` for the regression job.
 Only files newer than the job's slot lock are read, so a reused run folder adds nothing. Summaries are kept 30 days.
 The script never fails the job.

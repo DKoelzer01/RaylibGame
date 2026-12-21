@@ -32,8 +32,8 @@ precision_assembler | 512 | eu    | 0  |
 lv_lab          | 32 | eu        | 0  |
 mv_lab          | 128 | eu       | 0  |
 hv_lab          | 512 | eu       | 0  |
-fusion_reactor  | 2048 | generator | 2048 | helium3
-mass_driver     | 2048 | eu       | 0  |
+fusion_reactor  | 8192 | generator | 8192 | helium3
+mass_driver     | 8192 | eu       | 0  |
 # (#1269) power "rotation": driven by a shaft network, working at its speed (rotationplot.*)
 millstone        | 0 | rotation | 0 |
 mechanical_saw   | 0 | rotation | 0 |

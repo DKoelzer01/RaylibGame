@@ -39,6 +39,10 @@ struct BiomeVariantDef {
     static constexpr int kBake = 4;
     float bake[kBake] = { -1.0f, -1.0f, -1.0f, -1.0f };
     float ponds = -1.0f;      // (#1990) the share of the bake's ponds kept here (0..1; < 0 = its base's, else 1)
+    // (#3713) The biome's own haze (sky art slice 1), read by the frame fog (scene.cpp drawScene):
+    // a linear RGB fog colour and a multiplier on the base haze density. < 0 = not given: no haze.
+    float fogColor[3] = { -1.0f, -1.0f, -1.0f };
+    float fogDensity = -1.0f;
     bool hasSpecies() const { for (float w : species) if (w > 0.0f) return true; return false; }
     bool gated() const { return elevMin > -1e8f || elevMax < 1e8f || tempMin > -1e8f || tempMax < 1e8f || moistMin > -1e8f || moistMax < 1e8f; }
     bool admits(float elev, float temp, float moist) const {

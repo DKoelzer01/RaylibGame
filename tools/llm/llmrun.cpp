@@ -1,6 +1,10 @@
+#include "llm/aieval.h"
+#include "llm/aievalgen.h"
+#include "llm/aievalrun.h"
 #include "llm/aigrammar.h"
 #include "llm/aijson.h"
 #include "llm/aischema.h"
+#include "llm/llm_adapter.h"
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
 #include "llm/llm_gdfa.h"
@@ -8,24 +12,41 @@
 #include "llm/llm_kernels.h"
 #include "llm/llm_model.h"
 #include "llm/llm_pool.h"
+#include "llm/llm_replystats.h"
+#include "llm/llm_sched.h"
 #include "llm/llm_tokenizer.h"
+#include "llm/llm_traindata.h"
+#include "llm/llm_trainfit.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
 
+static const std::string kDefaultCtx =
+    "{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134},"
+    "{\"id\":\"shears\",\"side\":\"buy\",\"qty\":4,\"lo\":148,\"hi\":229}]}";
+
 void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
-    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>]\n");
+    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>] [--threads N=1]\n");
+    // Defaults: --cases resources/ai/evals/trader-v1.jsonl, --out ., --threads 1, --limit 0 (all); writes DIR/eval_results.jsonl;
+    // cases may carry a "schema" key per line; the first non-empty value wins, default trade_reply.
+    // prints the summary JSON (AiEval_SummaryJson) to stdout; --threads > 1: p50/p95 are not generation times.
+    std::fprintf(stderr, "       llmrun eval <model.rbm> [--adapter <a.rba>] [--cases <file.jsonl>] [--limit N] [--out DIR] [--threads N]\n");
+    std::fprintf(stderr, "       llmrun train --model <model.rbm> --data <file.jsonl> --out <adapter.rba> [--rank N=8] [--epochs N=1] [--lr F=1e-4] [--seed N=1] [--max-examples N=0] [--max-seq N=0] [--scale F=0]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
+    std::fprintf(stderr, "       llmrun decbench <model.rbm> <schemaId> [--tokens N=128] [--prompt-tokens N=300] [--mask dfa|off] [--runs N=3] [--ctx <json>] [--threads N=1] [--adapter <a.rba>] [--prefill tokens|batched|both]\n");
+    std::fprintf(stderr, "       llmrun serve-bench <model.rbm> [--requests N=2] [--max-new N=8] [--prompt-tokens N=32]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
     std::fprintf(stderr, "       llmrun fuzz [N]\n");
@@ -93,7 +114,7 @@ int Info(const std::string& path) {
 }
 
 int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, LlmPath lp,
-        const std::string* grammarId, const std::string* ctxJson) {
+        const std::string* grammarId, const std::string* ctxJson, size_t threads) {
     std::vector<uint8_t> data;
     std::string err;
     if (!Rbm_ReadFile(path.c_str(), &data, &err)) {
@@ -114,6 +135,12 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
     if (!Llm_ModelLoad(f, &model, &err)) {
         std::fprintf(stderr, "llmrun: %s\n", err.c_str());
         return 1;
+    }
+    LlmPool pool;
+    LlmPool* pp = nullptr;
+    if (threads > 1) {
+        pool.Start(static_cast<int>(threads));
+        pp = &pool;
     }
     std::vector<int32_t> ids;
     Tok_Encode(tok, prompt, false, &ids);
@@ -147,7 +174,7 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
 
         std::vector<int32_t> gen;
         bool finished = false;
-        if (!Llm_GenerateMasked(model, lp, ids, maxNew, tok, trie, g, &sampler, &gen, &finished, nullptr)) {
+        if (!Llm_GenerateMasked(model, lp, ids, maxNew, tok, trie, g, &sampler, &gen, &finished, nullptr, pp)) {
             std::fprintf(stderr, "llmrun: generation failed (prompt too long?)\n");
             return 1;
         }
@@ -162,7 +189,7 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
 
     // Unmasked generation path (unchanged)
     std::vector<int32_t> gen;
-    if (!Llm_Generate(model, lp, ids, maxNew, tok.eos, &gen)) {
+    if (!Llm_Generate(model, lp, ids, maxNew, tok.eos, &gen, pp)) {
         std::fprintf(stderr, "llmrun: generation failed (prompt too long?)\n");
         return 1;
     }
@@ -171,6 +198,375 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
     for (int32_t id : gen) std::printf(" %d", id);
     std::printf("\n");
     std::printf("text: %s\n", Tok_Decode(tok, gen).c_str());
+    return 0;
+}
+
+int Eval(const std::string& modelPath, const std::string* adapterPath, const std::string& casesPath,
+         size_t limit, const std::string& outDir, int threads) {
+    std::vector<uint8_t> data;
+    std::string err;
+    if (!Rbm_ReadFile(modelPath.c_str(), &data, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    std::vector<uint8_t> adiaData;
+    if (adapterPath != nullptr && !Rbm_ReadFile(adapterPath->c_str(), &adiaData, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    AiEvalEngine eng;
+    if (!AiEval_EngineLoad(data, adapterPath != nullptr ? &adiaData : nullptr, &eng, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+
+    std::vector<AiEvalCase> cases;
+    {
+        std::ifstream in(casesPath);
+        std::string line;
+        size_t n = 0;
+        while (std::getline(in, line)) {
+            if (line.empty()) continue;
+            ++n;
+            AiEvalCase c;
+            if (!AiEval_ParseCase(line, &c, &err)) {
+                std::fprintf(stderr, "llmrun: case %zu: %s\n", n, err.c_str());
+                return 1;
+            }
+            cases.push_back(c);
+            if (limit > 0 && cases.size() == limit) break;
+        }
+    }
+    if (cases.empty()) {
+        std::fprintf(stderr, "llmrun: no cases in %s\n", casesPath.c_str());
+        return 1;
+    }
+
+    // Schema per case file: the first case that names one wins; trader-v1.jsonl names none (trade_reply).
+    std::string schemaId = "trade_reply";
+    for (const AiEvalCase& c : cases) if (!c.schema.empty()) { schemaId = c.schema; break; }
+    if (schemaId != "trade_reply" && !AiSchema_Load(schemaId, &eng.schema, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+
+    const std::string outPath = outDir + "/eval_results.jsonl";
+    AiEvalRunOut run;
+    if (threads <= 1) {
+        if (!AiEval_RunToFile(eng, cases, outPath, &run, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+    } else {
+        std::vector<std::string> replies(cases.size());
+        std::vector<std::string> gerr(cases.size());
+        std::vector<size_t> tokens(cases.size(), 0);
+        std::vector<std::thread> pool;
+        for (int t = 0; t < threads; ++t) {
+            pool.emplace_back([&, t] {
+                for (size_t i = (size_t)t; i < cases.size(); i += (size_t)threads) {
+                    AiEval_GenOne(eng, cases[i], &replies[i], &tokens[i], &gerr[i]);
+                }
+            });
+        }
+        for (auto& th : pool) th.join();
+
+        size_t idx = 0;
+        run = AiEval_RunAll(cases, [&](const AiEvalCase&, std::string* reply, size_t* genTokens,
+                                      std::string* genErr) {
+            const size_t k = idx++;  // AiEval_RunAll calls the generator once per case, in order: claim this case's index before reading it.
+            *reply = replies[k];
+            *genTokens = tokens[k];
+            *genErr = gerr[k];
+            return gerr[k].empty();
+        });
+    }
+
+    if (!AiEval_WriteResults(outPath, run.results, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("%s\n", AiEval_SummaryJson(run.summary).c_str());
+    return 0;
+}
+
+int DecBench(const std::string& path, const std::string& schemaId, size_t tokens,
+             size_t promptTokens, const std::string& mask, size_t runs, const std::string& ctxJson, size_t threads,
+             const std::string& prefillMode, const std::string* adapterPath) {
+    // Model load, same as Gen().
+    std::vector<uint8_t> data;
+    std::string err;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    RbmFile f;
+    if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmTokenizer tok;
+    if (!Tok_Load(f, &tok, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmModel model;
+    if (!Llm_ModelLoad(f, &model, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    RbmFile af;
+    LlmAdapter adapter;
+    const LlmAdapter* ad = nullptr;
+    if (adapterPath != nullptr) {
+        std::vector<uint8_t> adata;
+        if (!Rbm_ReadFile(adapterPath->c_str(), &adata, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+        if (!Rbm_Parse(adata.data(), adata.size(), true, &af, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+        if (!Llm_AdapterLoad(af, model, Llm_ModelHash(f), &adapter, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+        ad = &adapter;
+    }
+    const LlmPath lp = kLlmPathTwin;
+    LlmPool pool;
+    LlmPool* pp = nullptr;
+    if (threads > 1) {
+        pool.Start(static_cast<int>(threads));
+        pp = &pool;
+    }
+
+    // Prompt: the fixed sentence repeated until the encoded text reaches at least promptTokens ids; the trailing
+    // partial repetition is cut off by the resize (a fresh encode each round keeps it exact).
+    std::vector<int32_t> ids;
+    std::string text;
+    const std::string sentence = "The trader at the crossing sells eggs and buys shears at a fair price today. ";
+    for (;;) {
+        Tok_Encode(tok, text, false, &ids);
+        if (ids.size() >= promptTokens) break;
+        text += sentence;
+    }
+    ids.resize(promptTokens);
+
+    // Grammar and flat trie, built once before the runs (not timed).
+    GTrie trie;
+    GFlatTrie flat;
+    GDfa dfa;
+    LlmGrammar g;  // dfa.g points at it for every run, so it outlives the runs
+    if (mask == "dfa") {
+        AiSchema schema;
+        if (!AiSchema_Load(schemaId, &schema, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        AiJson ctx;
+        if (!AiJson_Parse(ctxJson, &ctx, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+        GMask_BuildTrie(tok, &trie);
+        GMask_Flatten(trie, &flat);
+        GDfa_Init(g, &dfa);
+    }
+
+    // Percentile of a sorted sample, maskbench's indexing: sorted[(size_t)(p*(size-1))]; 0 when nothing was measured.
+    auto percentile = [](const std::vector<double>& sorted, double p) -> double {
+        return sorted.empty() ? 0.0 : sorted[static_cast<size_t>(p * (sorted.size() - 1))];
+    };
+
+    for (size_t r = 1; r <= runs; ++r) {
+        LlmKv kv;
+        Llm_KvInit(model, &kv);
+        std::vector<float> logits;
+
+        // Timed prefill: default one Llm_ForwardToken per token; "batched" one Llm_ForwardPrefill.
+        // An empty prompt skips the batched call (it returns false on T == 0).
+        const auto prefillBegin = std::chrono::steady_clock::now();
+        if (prefillMode == "batched") {
+            if (!ids.empty() && !Llm_ForwardPrefill(model, lp, &kv, ids, &logits, ad, nullptr, pp)) {
+                std::fprintf(stderr, "llmrun: prefill failed\n");
+                return 1;
+            }
+        } else {
+            for (int32_t id : ids) {
+                if (!Llm_ForwardToken(model, lp, &kv, id, &logits, nullptr, ad, nullptr, pp)) {
+                    std::fprintf(stderr, "llmrun: forward failed\n");
+                    return 1;
+                }
+            }
+        }
+        const auto prefillEnd = std::chrono::steady_clock::now();
+        const double prefillMs = std::chrono::duration<double, std::milli>(prefillEnd - prefillBegin).count();
+
+        // "both": also time a batched prefill into a scratch cache; its first-token time reuses the first
+        // step's mask+pick time (the two paths' logits are bit-identical).
+        double batchedPrefillMs = 0.0;
+        if (prefillMode == "both") {
+            LlmKv kvB;
+            Llm_KvInit(model, &kvB);
+            std::vector<float> logitsB;
+            const auto batchedBegin = std::chrono::steady_clock::now();
+            if (!ids.empty() && !Llm_ForwardPrefill(model, lp, &kvB, ids, &logitsB, ad, nullptr, pp)) {
+                std::fprintf(stderr, "llmrun: prefill failed\n");
+                return 1;
+            }
+            batchedPrefillMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - batchedBegin).count();
+        }
+
+        std::vector<double> stepMs, maskMs;
+        stepMs.reserve(tokens);
+        maskMs.reserve(tokens);
+        double firstTokenMs = 0.0;
+        double firstStepMs = 0.0;
+        int32_t st = dfa.start;  // reset each run; the DFA itself stays warm across runs
+        LlmSampler sampler;
+        if (mask == "dfa") Samp_Seed(&sampler, 0);  // greedy
+        for (size_t i = 0; i < tokens; ++i) {
+            // One step, timed as a whole: mask + pick + advance + forward.
+            const auto stepBegin = std::chrono::steady_clock::now();
+            // The mask part is timed on its own, like Llm_GenerateMaskedDfa's maskMs: from the mask lookup to the
+            // token being chosen.
+            const auto maskBegin = std::chrono::steady_clock::now();
+            int32_t next;
+            if (mask == "dfa") {
+                const uint8_t* m = GDfa_Mask(&dfa, flat, st, logits.size());
+                if (m == nullptr) {
+                    std::fprintf(stderr, "llmrun: dfa fell back\n");
+                    return 1;
+                }
+                next = Samp_Pick(&sampler, logits.data(), static_cast<int>(logits.size()), m);
+                if (next == tok.eos) break;
+                int32_t nxt = -1;
+                if (GDfa_Advance(&dfa, tok, st, next, &nxt) != 1) {
+                    std::fprintf(stderr, "llmrun: dfa advance failed\n");
+                    return 1;
+                }
+                st = nxt;
+            } else {
+                next = Llm_Argmax(logits.data(), logits.size());
+            }
+            const auto pickEnd = std::chrono::steady_clock::now();
+            // Time until the first token is chosen, prefill included.
+            if (i == 0) {
+                firstStepMs = std::chrono::duration<double, std::milli>(pickEnd - stepBegin).count();
+                firstTokenMs = prefillMs + firstStepMs;
+            }
+            maskMs.push_back(std::chrono::duration<double, std::milli>(pickEnd - maskBegin).count());
+            if (!Llm_ForwardToken(model, lp, &kv, next, &logits, nullptr, ad, nullptr, pp)) {
+                std::fprintf(stderr, "llmrun: forward failed\n");
+                return 1;
+            }
+            stepMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stepBegin).count());
+        }
+
+        const size_t decoded = stepMs.size();
+        std::sort(stepMs.begin(), stepMs.end());
+        std::sort(maskMs.begin(), maskMs.end());
+        double decodeSec = 0.0;
+        for (double t : stepMs) decodeSec += t / 1000.0;
+        // Every rate is 0 when there is nothing to divide by (an empty prompt, no decoded step).
+        std::printf("decbench run=%zu mask=%s prompt_tokens=%zu prefill_ms=%.1f prefill_tok_s=%.2f first_token_ms=%.1f decoded=%zu decode_tok_s=%.2f step_ms_p50=%.2f step_ms_p95=%.2f mask_ms_p50=%.3f mask_ms_p95=%.3f\n",
+                    r, mask.c_str(), ids.size(), prefillMs,
+                    prefillMs <= 0.0 ? 0.0 : static_cast<double>(ids.size()) / (prefillMs / 1000.0),
+                    firstTokenMs, decoded,
+                    decodeSec <= 0.0 ? 0.0 : static_cast<double>(decoded) / decodeSec,
+                    percentile(stepMs, 0.50), percentile(stepMs, 0.95),
+                    percentile(maskMs, 0.50), percentile(maskMs, 0.95));
+        if (prefillMode == "both") {
+            std::printf("decbench-batched run=%zu prompt_tokens=%zu prefill_ms=%.1f prefill_tok_s=%.2f first_token_ms=%.1f\n",
+                        r, ids.size(), batchedPrefillMs,
+                        batchedPrefillMs <= 0.0 ? 0.0 : static_cast<double>(ids.size()) / (batchedPrefillMs / 1000.0),
+                        batchedPrefillMs + firstStepMs);
+        }
+        if (r == 1 && mask == "dfa") {
+            std::fprintf(stderr, "llmrun: dfa warm after run 1\n");
+        }
+    }
+    return 0;
+}
+
+int ServeBench(const std::string& path, uint32_t requests, uint32_t maxNew, uint32_t promptTokens) {
+    std::vector<uint8_t> data;
+    std::string err;
+    RbmFile f;
+    LlmModel model;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err) || !Rbm_Parse(data.data(), data.size(), true, &f, &err) ||
+        !Llm_ModelLoad(f, &model, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<LlmServeBenchRow> rows = Llm_ServeBench(model, kLlmPathTwin, requests, maxNew, promptTokens);
+    const double totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    uint32_t totalTokens = 0;
+    for (const LlmServeBenchRow& r : rows) {
+        std::printf("servebench p=%d req=%u done=%u tok=%u\n", r.priority, r.submitted, r.done, r.tokens);
+        totalTokens += r.tokens;
+    }
+    std::printf("servebench total_ms=%.1f tok=%u tok_s=%.2f\n", totalMs, totalTokens,
+                totalMs > 0.0 ? static_cast<double>(totalTokens) / (totalMs / 1000.0) : 0.0);
+    return 0;
+}
+
+// #3205: fit a LoRA adapter on a wire2 JSONL file and write the .rba bytes.
+int Train(const std::string& modelPath, const std::string& dataPath, const std::string& outPath, LlmTrainFitOptions opt) {
+    std::vector<uint8_t> data;
+    std::string err;
+    if (!Rbm_ReadFile(modelPath.c_str(), &data, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    RbmFile f;
+    if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmTokenizer tok;
+    if (!Tok_Load(f, &tok, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmModel model;
+    if (!Llm_ModelLoad(f, &model, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    LlmTrainFitReport rep;
+    std::vector<uint8_t> rba;
+    if (!LlmTrainFit(model, tok, dataPath, opt, &rep, &rba, &err)) {
+        std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+        return 1;
+    }
+    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        std::fprintf(stderr, "llmrun: cannot write %s\n", outPath.c_str());
+        return 1;
+    }
+    out.write(reinterpret_cast<const char*>(rba.data()), static_cast<std::streamsize>(rba.size()));
+    out.close();
+    if (!out) {
+        std::fprintf(stderr, "llmrun: cannot write %s\n", outPath.c_str());
+        return 1;
+    }
+    std::printf("loaded %zu skippedBad %zu skippedLong %zu trained %zu firstLoss %.6f lastLoss %.6f -> %s (%zu bytes)\n",
+                rep.loaded, rep.skippedBad, rep.skippedLong, rep.trained, rep.firstLoss, rep.lastLoss, outPath.c_str(), rba.size());
+    // #3104: reply-length stats of the loaded training targets (the masked-in tokens). LlmTrainFit does not
+    // expose per-example lengths, so the data file is loaded a second time; a failed reload prints nothing.
+    std::vector<LlmTrainExample> statExamples;
+    size_t statSkipped = 0;
+    std::string statErr;
+    if (LlmTrainDataLoad(dataPath, tok, LlmTrainDataOptions{}, &statExamples, &statSkipped, &statErr)) {
+        std::vector<size_t> lens;
+        lens.reserve(statExamples.size());
+        for (const auto& ex : statExamples) {
+            size_t target = 0;
+            for (size_t i = 0; i < ex.mask.size(); ++i) {
+                if (ex.mask[i] != 0) ++target;
+            }
+            lens.push_back(target);
+        }
+        const LlmReplyStats rs = LlmReplyStatsCompute(lens, 44);  // shipped trader maxTokens, src/space/trader.cpp:288
+        std::printf("reply tokens: n=%zu p50=%.1f p95=%.1f max=%zu over44=%.1f%%\n",
+                    rs.n, rs.p50, rs.p95, rs.maxTokens, rs.overPct);
+    }
     return 0;
 }
 
@@ -922,6 +1318,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         uint32_t maxNew = 32;
+        size_t threads = 1;
         LlmPath lp = kLlmPathTwin;
         const std::string* grammarId = nullptr;
         const std::string* ctxJson = nullptr;
@@ -940,6 +1337,12 @@ int main(int argc, char** argv) {
                 ctxJsonStore = argv[i + 1];
                 ctxJson = &ctxJsonStore;
                 i += 2;
+            } else if (std::strcmp(argv[i], "--threads") == 0) {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                size_t t = 0;
+                if (!ParseSize(argv[i + 1], &t) || t == 0) { Usage(); return 2; }
+                threads = t;
+                i += 2;
             } else {
                 // Positional args: maxNew then path (ref|twin)
                 if (i == 4) {
@@ -956,7 +1359,7 @@ int main(int argc, char** argv) {
                 ++i;
             }
         }
-        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson);
+        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson, threads);
     }
     if (cmd == "tokenize") {
         if (argc != 4 && argc != 5) {
@@ -965,6 +1368,57 @@ int main(int argc, char** argv) {
         }
         bool parseSpecial = (argc == 5 && std::strcmp(argv[4], "special") == 0);
         return Tokenize(argv[2], argv[3], parseSpecial);
+    }
+    if (cmd == "train") {
+        std::string modelPath, dataPath, outPath;
+        LlmTrainFitOptions opt;
+        auto parseF = [](const char* s, float* out) -> bool {
+            char* end = nullptr;
+            const float v = std::strtof(s, &end);
+            if (end == s || *end != '\0') return false;
+            *out = v;
+            return true;
+        };
+        size_t sz = 0;
+        int i = 2;
+        while (i < argc) {
+            const std::string arg = argv[i];
+            if (arg == "--model") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                modelPath = argv[i + 1]; i += 2;
+            } else if (arg == "--data") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                dataPath = argv[i + 1]; i += 2;
+            } else if (arg == "--out") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                outPath = argv[i + 1]; i += 2;
+            } else if (arg == "--rank") {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz) || sz == 0 || sz > 256) { Usage(); return 2; }
+                opt.rank = static_cast<uint32_t>(sz); i += 2;
+            } else if (arg == "--epochs") {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz) || sz == 0) { Usage(); return 2; }
+                opt.epochs = static_cast<uint32_t>(sz); i += 2;
+            } else if (arg == "--lr") {
+                if (i + 1 >= argc || !parseF(argv[i + 1], &opt.lr) || !(opt.lr > 0.0f)) { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--seed") {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz)) { Usage(); return 2; }
+                opt.seed = static_cast<uint64_t>(sz); i += 2;
+            } else if (arg == "--max-examples") {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz)) { Usage(); return 2; }
+                opt.maxExamples = sz; i += 2;
+            } else if (arg == "--max-seq") {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &sz)) { Usage(); return 2; }
+                opt.maxSeq = static_cast<uint32_t>(sz); i += 2;
+            } else if (arg == "--scale") {
+                if (i + 1 >= argc || !parseF(argv[i + 1], &opt.scale) || opt.scale < 0.0f) { Usage(); return 2; }
+                i += 2;
+            } else {
+                Usage(); return 2;
+            }
+        }
+        if (modelPath.empty() || dataPath.empty() || outPath.empty()) { Usage(); return 2; }
+        return Train(modelPath, dataPath, outPath, opt);
     }
     if (cmd == "selftest") {
         if (argc != 2) {
@@ -1065,6 +1519,129 @@ int main(int argc, char** argv) {
         }
 
         return MaskBench(argv[2], argv[3], steps, ctxJson, impl, walk, verify, evalsPath, cases);
+    }
+    if (cmd == "decbench") {
+        if (argc < 4) {
+            Usage();
+            return 2;
+        }
+        size_t tokens = 128;
+        size_t promptTokens = 300;
+        std::string mask = "dfa";
+        size_t runs = 3;
+        size_t threads = 1;
+        std::string prefillMode = "tokens";
+        std::string ctxJson = kDefaultCtx;
+        std::string adapterStore; const std::string* adapterPath = nullptr;
+
+        int i = 4;
+        while (i < argc) {
+            std::string arg = argv[i];
+            if (arg == "--tokens") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                if (!ParseSize(argv[i + 1], &tokens)) { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--prompt-tokens") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                if (!ParseSize(argv[i + 1], &promptTokens)) { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--mask") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                mask = argv[i + 1];
+                if (mask != "dfa" && mask != "off") { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--runs") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                if (!ParseSize(argv[i + 1], &runs)) { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--ctx") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                ctxJson = argv[i + 1];
+                i += 2;
+            } else if (arg == "--threads") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                size_t t = 0;
+                if (!ParseSize(argv[i + 1], &t) || t == 0) { Usage(); return 2; }
+                threads = t;
+                i += 2;
+            } else if (arg == "--prefill") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                prefillMode = argv[i + 1];
+                if (prefillMode != "tokens" && prefillMode != "batched" && prefillMode != "both") { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--adapter") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                adapterStore = argv[i + 1];
+                adapterPath = &adapterStore;
+                i += 2;
+            } else if (arg.find("--") == 0) {
+                Usage();
+                return 2;
+            } else {
+                Usage();
+                return 2;
+            }
+        }
+
+        return DecBench(argv[2], argv[3], tokens, promptTokens, mask, runs, ctxJson, threads, prefillMode, adapterPath);
+    }
+    if (cmd == "serve-bench") {
+        if (argc < 3) { Usage(); return 2; }
+        uint32_t requests = 2, maxNew = 8, promptTokens = 32;
+        for (int i = 3; i < argc; i += 2) {
+            const std::string arg = argv[i];
+            size_t v = 0;
+            if (i + 1 >= argc || !ParseSize(argv[i + 1], &v)) { Usage(); return 2; }
+            if (arg == "--requests") requests = static_cast<uint32_t>(v);
+            else if (arg == "--max-new") maxNew = static_cast<uint32_t>(v);
+            else if (arg == "--prompt-tokens") promptTokens = static_cast<uint32_t>(v);
+            else { Usage(); return 2; }
+        }
+        return ServeBench(argv[2], requests, maxNew, promptTokens);
+    }
+    if (cmd == "eval") {
+        if (argc < 3) { Usage(); return 2; }
+        const std::string modelPath = argv[2];
+        const std::string* adapterPath = nullptr;
+        std::string adapterStore;
+        std::string casesPath = "resources/ai/evals/trader-v1.jsonl";
+        size_t limit = 0;
+        std::string outDir = ".";
+        int threads = 1;
+
+        int i = 3;
+        while (i < argc) {
+            const std::string arg = argv[i];
+            if (arg == "--adapter") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                adapterStore = argv[i + 1];
+                adapterPath = &adapterStore;
+                i += 2;
+            } else if (arg == "--cases") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                casesPath = argv[i + 1];
+                i += 2;
+            } else if (arg == "--limit") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                if (!ParseSize(argv[i + 1], &limit)) { Usage(); return 2; }
+                i += 2;
+            } else if (arg == "--out") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                outDir = argv[i + 1];
+                i += 2;
+            } else if (arg == "--threads") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                const int v = std::atoi(argv[i + 1]);
+                if (v < 1) { Usage(); return 2; }
+                threads = v;
+                i += 2;
+            } else {
+                Usage();
+                return 2;
+            }
+        }
+
+        return Eval(modelPath, adapterPath, casesPath, limit, outDir, threads);
     }
     Usage();
     return 2;

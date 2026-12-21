@@ -6,6 +6,7 @@
 #include "steamaudio.h"
 #include "audioscene.h"
 #include "audiosynth.h"
+#include "audiopcmsource.h"
 #include "subtitles.h"
 #include "world.h"
 
@@ -55,6 +56,8 @@ namespace {
         float lp = 0.0f, lpR = 0.0f;    // audio thread
         std::atomic<float> alpha{ 1.0f };
         std::atomic<bool> done{ false };
+        AudioPcmRing* ring = nullptr;    // (#3206) play the ring, not data
+        std::atomic<bool> ringEnded{ false };    // (#3206) no more samples, ends when drained
         // Steam Audio (#1292): stereo streams; effects on 256-frame blocks, handed out through the FIFO.
         SteamAudio::VoiceFx* fx = nullptr;
         AudioBlockFifo fifo;
@@ -104,9 +107,14 @@ namespace {
         DVec3 pos{};
         AudioAnchor anchor{};           // (#1724) pos on its body: resolved each update, so it turns with the ground
         AudioAttenuation att{};
+        int srcSlot = -1; // (#3206) PcmSource slot whose ring this voice plays, -1 otherwise
         float gain = -1.0f, pan = -1.0f, alpha = -1.0f, pitch = -1.0f; // last values handed to raylib
     };
     VoiceState vs[AudioMixer::kVoices];
+
+    // (#3206) Generated PCM sources: fixed pool, the handle is the slot index; no allocation on the audio path.
+    struct PcmSource { bool used = false; AudioPcmRing ring; int voice = -1; };
+    PcmSource pcmSources[AudioMixer::kVoices];
 
     AudioMixer mixer;
     AudioEmitters emitters;
@@ -120,9 +128,17 @@ namespace {
         const float a = d.alpha.load(std::memory_order_relaxed);
         for (unsigned int i = 0; i < frames; ++i) {
             float x = 0.0f;
-            if (d.cursor >= d.len && d.loop && d.len) d.cursor = 0;
-            if (d.cursor < d.len) x = d.data[d.cursor++];
-            else d.done.store(true, std::memory_order_relaxed);
+            if (d.ring) {
+                float s = 0.0f;
+                d.ring->Pop(&s, 1);
+                x = s;
+                if (d.ringEnded.load(std::memory_order_acquire) && d.ring->Available() == 0)
+                    d.done.store(true, std::memory_order_relaxed);
+            } else {
+                if (d.cursor >= d.len && d.loop && d.len) d.cursor = 0;
+                if (d.cursor < d.len) x = d.data[d.cursor++];
+                else d.done.store(true, std::memory_order_relaxed);
+            }
             d.lp += a * (x - d.lp);
             out[i] = d.lp;
         }
@@ -131,12 +147,18 @@ namespace {
     // non-positional sound), then the listener's muffle, into the FIFO.
     void RenderBlock(VoiceDsp& d) {
         constexpr int n = AudioBlockFifo::kBlock;
-        for (int i = 0; i < n; ++i) {
-            float x = 0.0f;
-            if (d.cursor >= d.len && d.loop && d.len) d.cursor = 0;
-            if (d.cursor < d.len) x = d.data[d.cursor++];
-            else d.done.store(true, std::memory_order_relaxed);
-            d.block[i] = x;
+        if (d.ring) {
+            d.ring->Pop(d.block, n);
+            if (d.ringEnded.load(std::memory_order_acquire) && d.ring->Available() == 0)
+                d.done.store(true, std::memory_order_relaxed);
+        } else {
+            for (int i = 0; i < n; ++i) {
+                float x = 0.0f;
+                if (d.cursor >= d.len && d.loop && d.len) d.cursor = 0;
+                if (d.cursor < d.len) x = d.data[d.cursor++];
+                else d.done.store(true, std::memory_order_relaxed);
+                d.block[i] = x;
+            }
         }
         if (reverbLive) { // (#1294) the dry sound into the reverb's send ring
             const float s = d.send.load(std::memory_order_relaxed);
@@ -171,6 +193,54 @@ namespace {
             if (d.fifo.available() == 0) RenderBlock(d);
             done += (unsigned int)d.fifo.pop(out + 2 * done, (int)(frames - done));
         }
+    }
+    // (#3206) Begin a voice playing from a PcmSource ring. No device calls; the caller must have a ready audio device.
+    int BeginRingVoice(double now, int slot, AudioBus bus, AudioPriority priority, const DVec3* pos, const AudioAttenuation& att) {
+        const int v = mixer.play(now, -1, bus, priority, 1.0f, 1.0f, -1.0f);
+        if (v < 0) return -1;
+        pcmSources[slot].used = true;
+        pcmSources[slot].voice = v;
+        pcmSources[slot].ring.Reset();
+        VoiceDsp& q = dsp[v];
+        q.data = nullptr;
+        q.len = 0;
+        q.loop = false;
+        q.cursor = 0;
+        q.lp = q.lpR = 0.0f;
+        q.done.store(false);
+        q.alpha.store(1.0f);
+        q.blend.store(0.0f);
+        q.send.store(0.0f);
+        q.sendCursor = 0;
+        q.fifo.clear();
+        SteamAudio::ResetVoice(q.fx);
+        q.ring = &pcmSources[slot].ring;
+        q.ringEnded.store(false, std::memory_order_relaxed);
+        vs[v] = VoiceState{};
+        vs[v].kind = VKind::Pcm;
+        vs[v].sound = -1;
+        vs[v].emitter = -1;
+        vs[v].srcSlot = slot;
+        vs[v].positional = (pos != nullptr);
+        vs[v].att = att;
+        if (pos) {
+            vs[v].pos = *pos;
+            vs[v].anchor = Audio_AnchorOf(*pos);
+        }
+        return v;
+    }
+    void StopRingSource(int slot) {
+        PcmSource& s = pcmSources[slot];
+        const int v = s.voice;
+        s.voice = -1;
+        if (v >= 0 && vs[v].srcSlot == slot) {
+            if (ready) StopAudioStream(voiceStream[v]);
+            dsp[v].ring = nullptr;
+            dsp[v].ringEnded.store(false, std::memory_order_relaxed);
+            vs[v] = VoiceState{};
+            mixer.release(v);
+        }
+        s.ring.Reset();
     }
     // raylib's stream callbacks carry no user pointer: one function per voice.
     template <int V> void VoiceCallback(void* out, unsigned int frames) {
@@ -393,7 +463,7 @@ namespace {
 
     void StopVoiceRaw(int v) {
         VoiceState& s = vs[v];
-        if (s.kind == VKind::Pcm) StopAudioStream(voiceStream[v]);
+        if (s.kind == VKind::Pcm) { StopAudioStream(voiceStream[v]); dsp[v].ring = nullptr; dsp[v].ringEnded.store(false, std::memory_order_relaxed); }
         else if (s.kind == VKind::Stream && s.sound >= 0) {
             SoundDef& d = table[s.sound];
             if (d.musicVoice == v) { StopMusicStream(d.music); d.musicVoice = -1; }
@@ -499,6 +569,12 @@ namespace {
     bool V2Ready() { return ready && Audio_V2(); }
 }
 
+// (#1003) The procedural dispatch, opened up so Audio_HasProcedural can ask it (the anonymous namespace above
+// otherwise hides it from the rest of the file).
+namespace {
+    bool MakeProceduralLoop(const std::string& name, std::vector<float>& out);
+}
+
 bool Audio_V2() {
     static const bool on = [] { const char* e = getenv("RAYLIBGAME_AUDIO_V2"); return e && e[0] == '1'; }();
     return on;
@@ -583,6 +659,8 @@ void Audio_Shutdown() {
         if (reverbLive) { StopAudioStream(reverbStream); UnloadAudioStream(reverbStream); reverbLive = false; }
         for (SoundDef& d : table) if (d.stream) UnloadMusicStream(d.music);
         table.clear();
+        for (PcmSource& s : pcmSources) { s.used = false; s.voice = -1; s.ring.Reset(); }
+        for (VoiceDsp& q : dsp) { q.ring = nullptr; q.ringEnded.store(false); }
         for (VoiceDsp& q : dsp) { SteamAudio::DestroyVoice(q.fx); q.fx = nullptr; } // the streams are gone: no callback runs
         SteamAudio::Shutdown();
         worldScene.reset();
@@ -605,7 +683,10 @@ void Audio_Update() {
     for (int v = 0; v < AudioMixer::kVoices; ++v) {
         const AudioMixer::Voice& vo = mixer.voice(v);
         if (!vo.active) continue;
-        if (vs[v].kind == VKind::Pcm && dsp[v].done.load(std::memory_order_relaxed)) mixer.release(v);
+        if (vs[v].kind == VKind::Pcm && dsp[v].done.load(std::memory_order_relaxed)) {
+            if (dsp[v].ring) for (PcmSource& s : pcmSources) if (s.voice == v) s.voice = -1; // (#3206) source ended
+            mixer.release(v);
+        }
         else if (vs[v].kind == VKind::Stream) {
             Music& m = table[vs[v].sound].music;
             UpdateMusicStream(m);
@@ -713,6 +794,12 @@ int Audio_Sound(const char* name) {
     }
     table.push_back(std::move(d));
     return table.back().missing ? -1 : (int)table.size() - 1;
+}
+
+bool Audio_HasProcedural(const char* name) {
+    if (!name || !*name) return false;
+    std::vector<float> scratch; // the dispatch is the single source of truth: never a copied name list
+    return MakeProceduralLoop(name, scratch);
 }
 
 void Audio_PlayAt(Sfx s, const DVec3& posGlobal, float volume, float pitch, const AudioAttenuation& att) {
@@ -845,6 +932,63 @@ bool Audio_DebugVoiceLR(int voice, float* l, float* r, bool reset) {
     return true;
 }
 
+// ---- Generated PCM sources (#3206) ----
+// The slot pool is static (a ring is never freed), so a voice callback still draining one after Stop cannot touch freed memory.
+
+namespace {
+    // The voice a source plays on, or -1 when it ended, was stolen by a louder sound, or was never placed.
+    int LiveSourceVoice(int src) {
+        if (src < 0 || src >= AudioMixer::kVoices || !pcmSources[src].used) return -1;
+        const int v = pcmSources[src].voice;
+        if (v >= 0 && mixer.voice(v).active && vs[v].srcSlot == src && dsp[v].ring == &pcmSources[src].ring) return v;
+        pcmSources[src].voice = -1;
+        return -1;
+    }
+}
+
+int Audio_PcmSourceCreate(AudioBus bus, AudioPriority priority, const AudioAttenuation& att, const DVec3* pos, const char* caption) {
+    if (!V2Ready()) return -1;
+    if (pos && Audio_Spatialize(listener, *pos, att).gain <= 0.0f) return -1; // out of earshot: no voice spent
+    int slot = -1;
+    for (int i = 0; i < AudioMixer::kVoices && slot < 0; ++i) if (!pcmSources[i].used) slot = i;
+    if (slot < 0) return -1;
+    const int v = BeginRingVoice(GetTime(), slot, bus, priority, pos, att);
+    if (v < 0) return -1;
+    SetAudioStreamVolume(voiceStream[v], 0.0f); // set properly right after (ApplyVoice)
+    SetAudioStreamPitch(voiceStream[v], 1.0f);
+    PlayAudioStream(voiceStream[v]);
+    ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), mixer.voice(v).pitch);
+    if (caption && caption[0]) Subtitles_Event(caption, false, pos, listener);
+    return slot;
+}
+
+int Audio_PcmSourcePush(int src, const float* samples, int n, bool endOfStream) {
+    const int v = LiveSourceVoice(src);
+    if (v < 0 || !samples || n < 0) return 0;
+    const int written = n > 0 ? pcmSources[src].ring.Push(samples, n) : 0;
+    if (endOfStream) dsp[v].ringEnded.store(true, std::memory_order_release);
+    return written;
+}
+
+void Audio_PcmSourceSetPosition(int src, const DVec3& posGlobal) {
+    const int v = LiveSourceVoice(src);
+    if (v < 0) return;
+    vs[v].positional = true;
+    vs[v].pos = posGlobal;
+    vs[v].anchor = Audio_AnchorOf(posGlobal);
+}
+
+void Audio_PcmSourceStop(int src) {
+    if (src < 0 || src >= AudioMixer::kVoices || !pcmSources[src].used) return;
+    StopRingSource(src);
+}
+
+void Audio_PcmSourceDestroy(int src) {
+    if (src < 0 || src >= AudioMixer::kVoices || !pcmSources[src].used) return;
+    StopRingSource(src);
+    pcmSources[src].used = false;
+}
+
 // ---- Anchors (#1724) ----
 
 AudioAnchor Audio_AnchorOf(const DVec3& g) {
@@ -873,3 +1017,124 @@ DVec3 Audio_DebugEmitterPos(int e) {
     const AudioEmitters::Emitter* em = V2Ready() ? emitters.get(e) : nullptr;
     return em ? em->pos : DVec3{};
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#1003): the procedural registry ----
+#include "unit_helpers.h"
+
+TEST(AudioRegistry, HasProceduralTrueForDispatchNames) {
+    const char* yes[] = { "hum", "test_noise", "wind", "water", "gas_hiss",
+        "step_stone", "step_water", "bed_forest_day", "bed_cold", "bed_shore", "bed_rain",
+        "thunder_near", "thunder_far", "drip", "hum_fire", "mech_gears", "machine_click",
+        "music_pad_day", "music_danger", "creature_idle_beast", "creature_telegraph_construct" };
+    for (const char* n : yes) EXPECT_TRUE(Audio_HasProcedural(n)) << n;
+}
+
+TEST(AudioRegistry, HasProceduralFalseForUnknownNames) {
+    EXPECT_FALSE(Audio_HasProcedural(nullptr));
+    EXPECT_FALSE(Audio_HasProcedural(""));
+    EXPECT_FALSE(Audio_HasProcedural("no_such_sound"));
+    EXPECT_FALSE(Audio_HasProcedural("step_marble"));
+    EXPECT_FALSE(Audio_HasProcedural("bed_nonsense"));
+    EXPECT_FALSE(Audio_HasProcedural("machine_nope"));
+    EXPECT_FALSE(Audio_HasProcedural("creature_idle_dragon"));
+}
+
+#include <fstream>
+#include <sstream>
+
+TEST(AudioRegistry, DataFileNamesResolveToProceduralOrAsset) {
+    // (#1003) Every name the shipped data files ask for must resolve, so a typo fails here instead of logging
+    // "no sound" at runtime (Audio_Sound).
+    std::vector<std::string> names;
+    {
+        std::ifstream f("resources/data/ambience.txt");
+        if (!f.is_open()) GTEST_SKIP() << "run from the repo root";
+        std::string line;
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back(); // CRLF checkouts
+            const size_t first = line.find_first_not_of(" \t");
+            if (first == std::string::npos || line[first] == '#') continue; // blank and comment lines carry no names
+            std::stringstream ss(line);
+            std::string token;
+            std::vector<std::string> tokens;
+            while (ss >> token) tokens.push_back(token);
+            if (tokens.empty()) continue;
+            if (tokens[0].rfind("@", 0) == 0 && tokens.size() > 1) names.push_back(tokens[1]); // "@rain bed_rain": the layer's sound is token 1
+            else if (tokens.size() > 2) { names.push_back(tokens[1]); names.push_back(tokens[2]); } // "biome day night volume"
+        }
+    }
+    {
+        std::ifstream f("resources/data/music.txt");
+        if (!f.is_open()) GTEST_SKIP() << "run from the repo root";
+        std::string line;
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t first = line.find_first_not_of(" \t");
+            if (first == std::string::npos || line[first] == '#') continue;
+            std::stringstream ss(line);
+            std::string kind, name;
+            if (!(ss >> kind >> name)) continue;
+            if (kind != "piece") continue; // "piece <name> <places...>": the places are biomes, not sounds
+            names.push_back(name);
+        }
+    }
+    ASSERT_FALSE(names.empty()) << "no sound names read from the data files";
+    for (const std::string& name : names)
+        EXPECT_TRUE(Audio_HasProcedural(name.c_str()) || !AudioFindAsset("resources/audio", name.c_str()).empty())
+            << "unresolved sound name: " << name;
+}
+
+TEST(AudioPcmSource, EmptyRingIsSilenceAndEndsWhenDrained) {
+    const int v = BeginRingVoice(0.0, 0, AudioBus::Effects, AudioPriority::Normal, nullptr, {});
+    ASSERT_GT(v, -1);
+    float in[3] = { 0.5f, 0.5f, 0.5f };
+    ASSERT_EQ(3, dsp[v].ring->Push(in, 3));
+    float out[4] = {};
+    FillVoice(dsp[v], out, 4);
+    EXPECT_FLOAT_EQ(out[0], 0.5f);
+    EXPECT_FLOAT_EQ(out[1], 0.5f);
+    EXPECT_FLOAT_EQ(out[2], 0.5f);
+    EXPECT_FLOAT_EQ(out[3], 0.0f);
+    EXPECT_FALSE(dsp[v].done.load());
+    EXPECT_GE(dsp[v].ring->Underruns(), 1u);
+    dsp[v].ringEnded.store(true);
+    float o2[1] = { 9.0f };
+    FillVoice(dsp[v], o2, 1);
+    EXPECT_TRUE(dsp[v].done.load());
+    EXPECT_FLOAT_EQ(o2[0], 0.0f);
+    StopRingSource(0);
+    pcmSources[0].used = false;
+}
+TEST(AudioPcmSource, ToneThroughTheVoicePathAndPlacedLeftPansLeft) {
+    const DVec3 left{ -10, 0, 0 }, right{ 10, 0, 0 };
+    listener = AudioListener{};
+    const int v = BeginRingVoice(0.0, 0, AudioBus::Effects, AudioPriority::Normal, &left, {});
+    ASSERT_GT(v, -1);
+    std::vector<float> tone(64);
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * sinf(0.3f * (float)i);
+    ASSERT_EQ(64, dsp[v].ring->Push(tone.data(), 64));
+    float out[64] = {};
+    FillVoice(dsp[v], out, 64);
+    EXPECT_NEAR(out[10], tone[10], 0.1f); // one-pole smoothing at alpha 1: passes the tone
+    EXPECT_GT(VoiceSpatial(v).pan, 0.9f);  // raylib: 1 = left
+    vs[v].pos = right; vs[v].anchor = Audio_AnchorOf(right); // what Audio_PcmSourceSetPosition does
+    EXPECT_LT(VoiceSpatial(v).pan, 0.1f);
+    StopRingSource(0);
+    pcmSources[0].used = false;
+}
+
+TEST(AudioPcmSource, StopFreesTheVoiceAndTheSlot) {
+    const int v = BeginRingVoice(0.0, 1, AudioBus::Effects, AudioPriority::Normal, nullptr, {});
+    ASSERT_GT(v, -1);
+    EXPECT_TRUE(mixer.voice(v).active);
+    EXPECT_EQ(v, pcmSources[1].voice);
+    StopRingSource(1);
+    EXPECT_FALSE(mixer.voice(v).active);
+    EXPECT_EQ(-1, pcmSources[1].voice);
+    EXPECT_EQ(nullptr, dsp[v].ring);
+    EXPECT_EQ(-1, vs[v].srcSlot);
+    EXPECT_EQ(0, pcmSources[1].ring.Available());
+    pcmSources[1].used = false;
+}
+#endif // RAYLIBGAME_UNIT_TESTS

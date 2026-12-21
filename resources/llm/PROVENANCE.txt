@@ -1,0 +1,27 @@
+Provenance of the in-game LLM weights pack (#3213)
+
+Base model
+  Qwen3-0.6B, by the Qwen team (Alibaba Group).
+  Source: https://huggingface.co/Qwen/Qwen3-0.6B; upstream licence Apache-2.0.
+  The verbatim Apache-2.0 text ships as LICENSE beside this file and the
+  attribution as NOTICE.
+
+Conversion
+  The upstream weights are converted from GGUF to the repository .rbm format
+  by tools/llm/rbmconvert (tools/llm/rbmconvert.cpp, Rbm_ConvertGguf in
+  src/engine/llm/llm_synth.cpp). The .rbm is what the game loads; the GGUF is
+  only the offline conversion input. The pack's manifest.txt
+  names the exact base file and its sha256 hash (src/engine/llm/llm_manifest.cpp).
+
+Quantization
+  Not fixed yet: the shipped quant variant is open; the pack directory
+  rbm-weights/<model>-<quant>/<version>/ names it when the pack is built.
+
+Adapters
+  Planned: no adapter ships in this pack yet. A trader voice adapter is
+  planned (docs/project/design/model-runtime.md, #3087); its training data is
+  not settled and the rbmconvert --lora conversion path is not claimed here.
+
+Related
+  THIRD_PARTY_NOTICES.md (repository root) lists third-party components.
+  Licence decision: docs/notes/decisions.md, "In-game LLM weights store".

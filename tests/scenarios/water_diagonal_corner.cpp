@@ -29,6 +29,7 @@ struct State {
     double nextPour = 0.0, nextCheck = 3.0;
     float poured = 0.0f;
     int checks = 0, simWet = 0, penVerts = 0, pastVerts = 0, verts = 0;
+    int quiet = 0, gatedChecks = 0, penWetPrev = -1; // quiet: consecutive checks whose pen wet-sample count did not change; gatedChecks: checks counted once the gate opened; penWetPrev: last check's pen count (-1: none yet)
     float worst = 0.0f; // the farthest a triangle reached past the corner (m, the nearer of its two distances from the walls' faces)
     Vector3 at(float x, float y, float z) const { return plot->toBody({ x, y, z }); } // plot metres -> body-local
     float floorTop() const { return (base.y + 1) * kCellSize; }
@@ -92,6 +93,8 @@ SCENARIO("water/diagonal-corner") {
         ++S.checks;
         std::vector<Vector3> got;
         WaterTriangleProbe_Take(got);
+        const bool gated = S.quiet >= 3; // once per check, not per triangle: 4 identical pen samples in a row (1.5 s)
+        if (gated) ++S.gatedChecks;
         for (size_t t = 0; t + 2 < got.size(); t += 3) {
             // Points over the whole triangle (a wedge's corners can all lie inside the walls, its middle over the open cell).
             const Vector3 a = S.plot->toPlot(got[t]), b = S.plot->toPlot(got[t + 1]), d = S.plot->toPlot(got[t + 2]);
@@ -108,7 +111,12 @@ SCENARIO("water/diagonal-corner") {
                 }
             ++S.verts;
             S.penVerts += pen;
-            S.pastVerts += past;
+            // Settle gate: a check's triangles count toward pastVerts only once the pen's water has settled — 4 consecutive
+            // checks (1.5 s span, covering the wall-clock remesh lag) with an unchanged wet-sample count inside the pen.
+            // While a straddling wet fluid cell's middle lies in the corner plot cell the #1773 clip deliberately lets
+            // water in (voxel.cpp dryBeside), so a mesh built during sloshing legitimately shows water past the corner
+            // (the flake this gates: 12-17 triage, FAIL/FAIL/PASS on one branch).
+            if (gated) S.pastVerts += past;
         }
         // The simulation's cells over the floor outside the corner (5 cm grid, 0.3 m square, up to 0.9 m over the floor).
         const WaterField::SnapshotPtr snap = WaterField::Current();
@@ -116,17 +124,29 @@ SCENARIO("water/diagonal-corner") {
             for (float dz = 0.025f; dz < 0.3f; dz += 0.05f)
                 for (float h = 0.05f; h < 0.9f; h += 0.1f)
                     if (WaterField::CellFill(*snap, c.body->id, S.at(CornerX() + dx, S.floorTop() + h, CornerZ() + dz), 0) > 0) { ++S.simWet; break; }
+        // The settle signal: wet samples inside the pen (2 x 2 m interior, 0.3 m grid, 0.05-0.5 m over the floor). While
+        // the pen sloshes this count changes; settled, it holds.
+        int penWet = 0;
+        const float penX = (S.base.x + 1.0f) * kCellSize, penZ = (S.base.z + 1.0f) * kCellSize;
+        for (float px = 0.1f; px < 1.9f; px += 0.3f)
+            for (float pz = 0.1f; pz < 1.9f; pz += 0.3f)
+                for (float h = 0.05f; h < 0.65f; h += 0.15f)
+                    if (WaterField::CellFill(*snap, c.body->id, S.at(penX + px, S.floorTop() + h, penZ + pz), 0) > 0) ++penWet;
+        S.quiet = penWet == S.penWetPrev ? S.quiet + 1 : 0;
+        S.penWetPrev = penWet;
         return false;
     });
     s.step("report", 1.0, [](ScenarioCtx& c) {
         gScenarioCamera = false;
         WaterTriangleProbe_Set(0, { 1, 1, 1 }, { 0, 0, 0 }); // (an empty box: records nothing)
-        c.note(TextFormat("%.1f m^3 poured; %d checks; water mesh triangles by the corner %d: %d in the pen, %d reaching past the corner (farthest "
+        c.note(TextFormat("%.1f m^3 poured; %d checks (%d counted after the settle gate opened); water mesh triangles by the corner %d: %d in the pen, %d reaching past the corner once settled (farthest "
                           "%.3f m); %d samples outside the corner with simulated water",
-                          S.poured, S.checks, S.verts, S.penVerts, S.pastVerts, S.worst, S.simWet));
+                          S.poured, S.checks, S.gatedChecks, S.verts, S.penVerts, S.pastVerts, S.worst, S.simWet));
         c.metric("water triangles past the corner", S.pastVerts, "triangles");
         c.metric("simulated water outside the corner", S.simWet, "samples");
+        c.metric("checks counted after the settle gate", S.gatedChecks, "checks");
         c.gt("checks ran while the water settled", S.checks, 10);
+        c.gt("the settle gate opened and counted checks", S.gatedChecks, 0); // the zero below must not pass vacuously
         c.gt("the pen's water was drawn by the corner", S.penVerts, 0);
         c.eq("the simulation keeps the water in the pen", S.simWet, 0);
         c.eq("no water drawn past the diagonal corner", S.pastVerts, 0);

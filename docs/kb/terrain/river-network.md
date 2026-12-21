@@ -4,7 +4,7 @@ title: The river network, terrain side
 kind: subsystem
 area: terrain
 topics: [rivers, waterfalls, lakes, erosion]
-sources: [src/engine/rivers.h:RiverNetwork, src/engine/voxel.cpp:PlanetField::rivers, src/engine/voxel.cpp:PlanetField::elevation, src/engine/erosion.h:PlanetErosion, "#547", "#641", "#2523", "#2524", "#631"]
+sources: [src/engine/rivers.h:RiverNetwork, src/engine/voxel.cpp:PlanetField::rivers, src/engine/voxel.cpp:PlanetField::elevation, src/engine/erosion.h:PlanetErosion, "#547", "#641", "#2523", "#2524", "#631", "#2525"]
 paths: [src/engine/rivers.h, src/engine/rivers.cpp, src/engine/voxel.cpp, src/engine/erosion.cpp]
 confidence: code-verified
 supersedes: []
@@ -33,7 +33,7 @@ moons, sandbox worlds and with `RAYLIBGAME_NO_RIVERS`. Storage: `terrain.bake-ca
 
 **Waterfalls** (#641): `waterfalls()` lists `Fall{lip, down, top, drop, halfWidth, ...}`; stored `FallSite` data gives
 each a plunge pool and floor width. The user's ruling: below a fall the rock decides the shape. Switches:
-`terrain.switch-rivers`. Open work, not on staging: the long profile by rock hardness (PR #2876, open on 2026-12-04).
+`terrain.switch-rivers`. The long profile by rock hardness (#2525) is on by default; `RAYLIBGAME_RIVER_PROFILE=0` keeps the pre-profile levels (A/B, `src/engine/rivers.cpp`).
 
 **Queries others use**: `nearest`, `lakeAt`, `checkDownstream`, `longestPath`, `forEachLink`, `stats()`,
 `contentHash()`; flow state (`flowOf`, `setReachFlow`, `stepFlow`) is driven by Water.

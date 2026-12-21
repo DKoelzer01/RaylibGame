@@ -1,0 +1,56 @@
+# Weekly promotion of staging into develop (#3747): every Friday 17:00 UTC, open the staging -> develop PR
+# once and enable auto-merge. Never pushes to develop directly: only the PR route, so develop's required
+# checks that only the self-hosted runner can run (selfhosted.yml) run on the PR. Needs the repository
+# secret PROMOTE_TOKEN (a PAT or GitHub App token; NOT GITHUB_TOKEN: a PR opened with GITHUB_TOKEN triggers
+# no workflows, so the required checks would never run). User decision 2026-12-11.
+name: Promote staging into develop
+on:
+  schedule:
+    - cron: "0 17 * * 5" # Fridays 17:00 UTC; the schedule reads the default branch's copy of this file
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  promote:
+    name: Promote
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # all branches and tags: git rev-list counts origin/develop..origin/staging
+          persist-credentials: false
+      - name: Decide whether to promote
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::PROMOTE_TOKEN is empty: set the repository secret PROMOTE_TOKEN to a PAT or GitHub App token (GITHUB_TOKEN opens PRs that trigger no workflows, so no required checks would run)."
+            exit 1
+          fi
+          ahead=$(git rev-list --count origin/develop..origin/staging)
+          echo "staging is ${ahead} commits ahead of develop"
+          if [ "${ahead}" -eq 0 ]; then
+            echo "skip: nothing to promote"
+            exit 0
+          fi
+          open=$(gh pr list --base develop --head staging --state open | wc -l)
+          if [ "${open}" -gt 0 ]; then
+            echo "skip: ${open} open PR(s) staging -> develop already exist"
+            exit 0
+          fi
+          echo "promote=true" >> "$GITHUB_OUTPUT"
+      - name: Open the promotion PR and enable auto-merge
+        if: steps.decide.outputs.promote == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
+        run: |
+          body="Weekly promotion of staging into develop (user decision 2026-12-11, #3747).
+          Opened automatically by .github/workflows/promote.yml every Friday 17:00 UTC, or on workflow_dispatch.
+          develop's required checks that only the self-hosted runner can run (selfhosted.yml) run on this PR.
+          Auto-merge is enabled: the PR merges once the required checks pass."
+          url=$(gh pr create --base develop --head staging \
+            --title "Promote staging into develop ($(date -u +%F))" \
+            --body "${body}")
+          gh pr merge --auto --merge "${url}"

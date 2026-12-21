@@ -7,6 +7,8 @@
 #include "animals.h"
 #include "claims.h"
 #include "hostserver.h"
+#include "magic.h"
+#include "magicdiscovery.h"
 #include "mana.h"
 #include "melee.h"
 #include "player.h"
@@ -170,9 +172,35 @@ bool SpellWorld::Test(const SpellCtx& ctx, SpellCond cond) {
         DVec3 at;
         return Touch(ctx, kIfCreatureRangeM - kSpellTouchSlackM, hit, at) && hit.kind == SpellTarget::Creature;   // (#2820: a touch finds players too)
     }
+    case SpellCond::Ground:
+    case SpellCond::Wet:
+    case SpellCond::Dark:
+    case SpellCond::Ley: {   // (#2902) the caster's state now
+        SpellCaster c;
+        std::string item, data;
+        uint64_t bodyId = 0;
+        Vector3 feet{};
+        if (!SpellWorld_Caster(world_, ctx.caster, c, item, data) || !c.player || !SpellWorld_Feet(world_, ctx.caster, bodyId, feet)) return false;
+        const Planetoid* body = Planetoid::findNet(bodyId);
+        if (!body || Vector3Length(feet) < 1.0f) return false;
+        const float sunUp = Vector3DotProduct(Vector3Normalize(world_.sunDirection), body->dirToWorld(Vector3Normalize(feet)));
+        bool nearLey = false;
+        if (cond == SpellCond::Ley) { const ManaField* f = Magic_FieldFor(*body); nearLey = f && MagicDiscovery_NearLine(*f, feet, kSpellLeyRangeM); }
+        return SpellWorld_StateHolds(cond, c.player->grounded, c.player->inWater, sunUp, nearLey);
+    }
     case SpellCond::None:
     default:
         return true;
+    }
+}
+
+bool SpellWorld_StateHolds(SpellCond cond, bool grounded, bool inWater, float sunUp, bool nearLey) {
+    switch (cond) {
+    case SpellCond::Ground: return grounded;
+    case SpellCond::Wet: return inWater;
+    case SpellCond::Dark: return sunUp < 0.0f;
+    case SpellCond::Ley: return nearLey;
+    default: return false;
     }
 }
 
@@ -466,5 +494,17 @@ TEST(SpellHost, TouchFindsAPlayerWhenNoCreatureIsHinted) {
     EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body, eye, dir, 3.0f, id, at)) << "3 m below: the aim passes over its head";
     EXPECT_FALSE(SpellWorld_PickPlayer({}, 1, body, eye, dir, 3.0f, id, at));
     EXPECT_FALSE(SpellWorld_PickPlayer(one, 1, body, eye, Vector3{ 0.0f, 0.0f, 0.0f }, 3.0f, id, at)) << "no aim";
+}
+
+TEST(SpellWorld, StateConditionsFollowTheCastersState) {   // (#2902)
+    EXPECT_TRUE(SpellWorld_StateHolds(SpellCond::Ground, true, false, 1.0f, false));
+    EXPECT_FALSE(SpellWorld_StateHolds(SpellCond::Ground, false, true, 1.0f, true));
+    EXPECT_TRUE(SpellWorld_StateHolds(SpellCond::Wet, false, true, 1.0f, false));
+    EXPECT_FALSE(SpellWorld_StateHolds(SpellCond::Wet, true, false, -1.0f, true));
+    EXPECT_TRUE(SpellWorld_StateHolds(SpellCond::Dark, true, false, -0.2f, false)) << "the sun is down";
+    EXPECT_FALSE(SpellWorld_StateHolds(SpellCond::Dark, true, false, 0.2f, false));
+    EXPECT_TRUE(SpellWorld_StateHolds(SpellCond::Ley, false, false, 1.0f, true));
+    EXPECT_FALSE(SpellWorld_StateHolds(SpellCond::Ley, true, true, -1.0f, false));
+    EXPECT_FALSE(SpellWorld_StateHolds(SpellCond::Hurt, true, true, -1.0f, true)) << "not a state condition";
 }
 #endif

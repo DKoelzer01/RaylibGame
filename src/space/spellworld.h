@@ -36,6 +36,10 @@ bool SpellWorld_HostileRule(bool pvp, int casterTeam, int targetTeam, bool claim
 // any claim the caster's team may not act in (the rule a touch on a creature follows, hostserver.cpp ClaimBlocks; ops are not
 // exempt here).
 bool SpellWorld_ClaimProtects(const std::string& body, Vector3 local, int casterTeam, int targetTeam);
+// (#2902) The conditions on the caster's state (pure): Ground = standing on something, Wet = in water, Dark = the sun is below the
+// horizon there (sunUp: the sun direction dotted with the up at the caster's feet, as magic.cpp has it), Ley = near a ley line.
+constexpr float kSpellLeyRangeM = 40.0f;   // `if_ley`: a ley line this near (the first sight's reach, magicdiscovery.cpp)
+bool SpellWorld_StateHolds(SpellCond cond, bool grounded, bool inWater, float sunUp, bool nearLey);
 // A player's body (NetId) and feet (body-local) as the server has them. False: no such player, or on no body.
 bool SpellWorld_Feet(Scene& world, uint64_t id, uint64_t& body, Vector3& feet);
 // (#2918) The caster's cast context as a cast press builds it: body, eye (feet + kSpellEyeHeightM along the body's up) and view direction, body-local; false when the caster is not on a body.
