@@ -12,6 +12,8 @@
 #include <rlgl.h>
 #include <raymath.h>
 #include <atomic>
+#include <utility>
+#include <vector>
 
 // Set once the arena is up: the mesh workers then pack the attributes themselves (TerrainArena_Pack), off the main thread (#302).
 static std::atomic<bool> gPackOnWorkers{ false };
@@ -83,6 +85,18 @@ namespace {
         void grow(int newCap) { const int u = used; release(cap, newCap - cap); used = u; cap = newCap; }
     };
 
+    // (#939) Coalesced cull-table upload: the byte range of the table written since the last flush.
+    // TerrainArena_Flush uploads that range with ONE glBufferSubData instead of one per chunk.
+    struct DirtyRange {
+        long long lo = -1, hi = -1; // [lo, hi) in bytes; lo == -1: nothing dirty
+        void Mark(long long a, long long b) { // mark bytes [a, b)
+            if (a >= b) return;
+            if (lo < 0 || a < lo) lo = a;
+            if (hi < b) hi = b;
+        }
+        void Take(long long& outLo, long long& outHi) { outLo = lo; outHi = hi; lo = hi = -1; }
+    };
+
     struct State {
         bool tried = false, ok = false;
         GLuint vao = 0, vaoDepth = 0, pos = 0, attr = 0, ibo = 0;
@@ -95,6 +109,8 @@ namespace {
         GLint cpCount = -1, cpBase = -1;
         Ranges verts, idx;
         int tableCap = 0;
+        std::vector<TableEntry> shadow; // CPU copy of S.table
+        DirtyRange tableDirty;
         // (#1603) Each slot's ranges, as the arena placed them (compaction moves them; Free releases by these)
         struct SlotRec { int vFirst = -1, vCount = 0, iFirst = -1, iCount = 0; };
         std::vector<SlotRec> slotRec;
@@ -239,6 +255,7 @@ namespace {
         S.idx.grow(i0);
         S.tableCap = 4096;
         S.table = Regrow(0, 0, (size_t)S.tableCap * sizeof(TableEntry));
+        S.shadow.resize(S.tableCap);
         glGenVertexArrays(1, &S.vao);
         glGenVertexArrays(1, &S.vaoDepth);
         EnsureRing(1); // creates the ring buffers and binds the VAOs
@@ -298,12 +315,24 @@ namespace {
             const int newCap = S.tableCap * 2;
             S.table = Regrow(S.table, (size_t)S.tableCap * sizeof(TableEntry), (size_t)newCap * sizeof(TableEntry));
             S.tableCap = newCap;
+            S.shadow.resize(newCap);
         }
         return S.slotCount++;
     }
+    // (#939) Write the shadow, mark the dirty range; Flush uploads the range with ONE glBufferSubData
+    // before the cull dispatch (in-use SSBO writes stall Mesa/UHD 630).
     void WriteTable(int slot, const void* data, size_t bytes, size_t offset = 0) {
+        if (slot < 0 || slot >= (int)S.shadow.size()) return; // arena shut down (stale handle): nothing to write
+        const long long base = (long long)slot * (long long)sizeof(TableEntry);
+        memcpy((char*)&S.shadow[slot] + offset, data, bytes);
+        S.tableDirty.Mark(base + (long long)offset, base + (long long)offset + (long long)bytes);
+    }
+    void FlushTableDirty() {
+        long long lo = 0, hi = 0;
+        S.tableDirty.Take(lo, hi);
+        if (lo < 0) return;
         glBindBuffer(GL_COPY_WRITE_BUFFER, S.table);
-        glBufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr)(slot * sizeof(TableEntry) + offset), (GLsizeiptr)bytes, data);
+        glBufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr)lo, (GLsizeiptr)(hi - lo), (const char*)S.shadow.data() + lo);
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
     }
 }
@@ -574,7 +603,7 @@ void TerrainArena_Queue(ArenaAlloc& a, Vector3 clip, float fade) {
     if (!a.valid()) return;
     if (clip.x != a.clip.x || clip.y != a.clip.y || clip.z != a.clip.z || fade != a.fade) {
         const float c[4] = { clip.x, clip.y, clip.z, fade };
-        { PROFILE_SCOPE("arena fade table writes"); WriteTable(a.slot, c, sizeof(c), offsetof(TableEntry, clip)); } // (#4852)
+        WriteTable(a.slot, c, sizeof(c), offsetof(TableEntry, clip));
         if (fade != a.fade) NoteFadeTableWrite();
         a.clip = clip; a.fade = fade;
     }
@@ -583,6 +612,7 @@ void TerrainArena_Queue(ArenaAlloc& a, Vector3 clip, float fade) {
 
 int TerrainArena_Flush(unsigned int shaderId, bool positionsOnly, const ArenaBody& body, const ArenaCull& cull) {
     ReportFadeTableWrites(); // (#4852) writes since the last flush; 0 reports nothing
+    { PROFILE_SCOPE("arena fade table writes"); FlushTableDirty(); } // (#939) #4852 zone now times it
     const int n = (int)S.queued.size();
     if (n == 0) return 0;
     EnsureRing(n);
@@ -804,5 +834,44 @@ TEST(ArenaFadeWrites, FadeWritesCountedOncePerFlush) {
     Profiler_Enable(false);
     Profiler_Reset();
     EXPECT_NE(j.find("\"name\": \"arena fade table writes\", \"mean\": 3, \"max\": 3, \"last\": 3"), std::string::npos) << j;
+}
+
+// (#939) Writes merge into one range covering every written entry; Take clears it.
+TEST(ArenaTableDirty, TakenRangeCoversEveryWrittenEntry) {
+    DirtyRange d;
+    constexpr long long E = (long long)sizeof(TableEntry); // 64 bytes per slot
+    std::vector<std::pair<long long, long long>> written;
+    auto mark = [&](int slot, size_t off, size_t bytes) {
+        d.Mark(slot * E + (long long)off, slot * E + (long long)off + (long long)bytes);
+        written.push_back({ slot * E + (long long)off, slot * E + (long long)off + (long long)bytes });
+    };
+    mark(5, offsetof(TableEntry, clip), 4 * sizeof(float));         // Queue's fade write
+    mark(2, 0, sizeof(TableEntry));                                  // Upload's whole-entry write
+    mark(400, offsetof(TableEntry, iFirst), 2 * sizeof(GLuint));     // Compact's rewrite
+    long long lo, hi;
+    d.Take(lo, hi);
+    for (const auto& w : written) { EXPECT_LE(lo, w.first); EXPECT_GE(hi, w.second); }
+    EXPECT_EQ(lo, 2 * E);
+    EXPECT_EQ(hi, 400 * E + (long long)offsetof(TableEntry, iFirst) + 2 * (long long)sizeof(GLuint));
+    d.Take(lo, hi); // cleared: a second take is empty
+    EXPECT_EQ(lo, -1);
+    EXPECT_EQ(hi, -1);
+}
+
+TEST(ArenaTableShadow, WriteTableMarksCoalescedRange) {
+    S.shadow.assign(8, TableEntry{});
+    S.tableDirty = DirtyRange{};
+    const float c[4] = { 1.0f, 2.0f, 3.0f, 0.5f };
+    WriteTable(5, c, sizeof(c), offsetof(TableEntry, clip));
+    TableEntry e{}; e.iCount = 7;
+    WriteTable(2, &e, sizeof(e));
+    long long lo, hi;
+    S.tableDirty.Take(lo, hi);
+    EXPECT_EQ(lo, 128); // slot 2 * 64
+    EXPECT_EQ(hi, 352); // slot 5 * 64 + offsetof(clip) 16 + 16 bytes
+    EXPECT_FLOAT_EQ(S.shadow[5].clip[3], 0.5f);
+    EXPECT_EQ(S.shadow[2].iCount, 7u);
+    S.shadow.clear();
+    S.tableDirty = DirtyRange{};
 }
 #endif

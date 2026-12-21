@@ -116,6 +116,7 @@ void VoicePlayback_PushPacket(int playerId, unsigned int seq, const unsigned cha
 void VoicePlayback_Update(float dt, const DVec3& listener, VoicePosFn getPos) {
     g_voiceSource.Update(dt, listener, getPos);
 }
+void VoicePlayback_ResetPlayer(int playerId) { g_voiceSource.ResetPlayer(playerId); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3134 part 2a): the jitter buffer sorts, drops and underruns; the gain curve is monotone ----

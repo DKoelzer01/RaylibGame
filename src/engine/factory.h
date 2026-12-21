@@ -181,7 +181,7 @@ namespace Factory {
     // (#1269) A player turns a hand crank: it turns for 0.3 s after the last call (call it each frame RMB is held).
     void Crank(uint64_t bodyId, uint32_t plotId, int part);
     // (#1271 L2) A player strikes an anvil with a hammer: its recipe moves on by kStrikeTicks (two strikes can wait).
-    void Strike(uint64_t bodyId, uint32_t plotId, int part);
+    void Strike(uint64_t bodyId, uint32_t plotId, int part, int skillCap = 0); // skillCap > 0 (a joined smith's, from the host): that cap scores a Quick forge's piece, not the local one
     // (#1613) Forging: a strike on a head's recipe (or a re-forge, SetMode 1 on an anvil holding a copy and a unit of its head's
     // material) plays one stroke of a forge session; when its strokes are done the piece's quality is Forge_Quality(pattern,
     // the anvil's cap Forge_AnvilCap, the skill cap) - heads carry it as q, a re-forge keeps the better of old and new and resets
@@ -193,9 +193,13 @@ namespace Factory {
     // anvil has (false: none yet, or the sim is busy with no earlier view; pattern points into the game's pattern list). ForgeStroke queues one stroke (its tick is stamped
     // here); the first one makes the session the player's. ForgeFinish: the player calls the piece done, and the next tick scores it.
     struct ForgeSessionView { const ForgePattern* pattern = nullptr; ForgeState state; int anvilCap = 0, metalTier = 1; bool quick = false, finished = false; };
-    bool ForgeSession(uint64_t bodyId, uint32_t plotId, int part, ForgeSessionView& out);
-    bool ForgeStroke(uint64_t bodyId, uint32_t plotId, int part, ForgeMove mv);
-    bool ForgeFinish(uint64_t bodyId, uint32_t plotId, int part);
+    bool ForgeSession(uint64_t bodyId, uint32_t plotId, int part, ForgeSessionView& out, bool wait = false); // wait: block for the sim (the host's sync), not a try-lock
+    // (#1613 slice 4) skillCap > 0: the host's replay of a joined player's request, scored at that player's cap, not the local one.
+    // At most kForgeMaxMoves strokes a session (Forge_Replay's own limit). On a joined client both return false (it asks the host).
+    bool ForgeStroke(uint64_t bodyId, uint32_t plotId, int part, ForgeMove mv, int skillCap = 0);
+    bool ForgeFinish(uint64_t bodyId, uint32_t plotId, int part, int skillCap = 0);
+    constexpr int kForgeMaxMoves = 4096;
+    void SetRemoteForge(uint64_t bodyId, uint32_t plotId, int part, const ForgeSessionView* v); // a joined client: the host's session for that anvil (nullptr: none)
     constexpr int kForgeStrokeQueue = 64; // strokes ForgeStroke holds between two ticks
     bool QuickForge(uint64_t bodyId, uint32_t plotId, int part); // a session on this anvil is set to the Quick forge (a sure read, unlike ForgeSession's try-lock)
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
