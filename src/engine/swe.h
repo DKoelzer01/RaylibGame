@@ -207,6 +207,13 @@ public:
     int64_t substeps() const { return nSub; }
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;                // max |u| + sqrt(g h), um/s, all columns (the CFL input)
+    // (#4903) bytes of the momentum pass's scratch (per processed tile, see fnew), and of the arrays sized by the domain's
+    // columns and faces (depth, bed, face velocity, discharge and transfer, the outflow sums): tests' memory evidence
+    size_t scratchBytes() const { return fnew.size() * sizeof(FaceNew); }
+    size_t denseBytes() const {
+        return (b.size() + h.size() + tx.size() + ty.size()) * sizeof(int32_t)
+             + (ux.size() + uy.size() + qx.size() + qy.size() + outSum.size()) * sizeof(int64_t);
+    }
 
 private:
     size_t idx(int i, int j) const { return (size_t)j * cfg.nx + i; }
@@ -235,7 +242,17 @@ private:
     std::vector<int32_t> b, h;
     std::vector<int64_t> ux, uy;        // face velocity, 1e-9 m/s: the momentum state
     std::vector<int64_t> qx, qy;        // face discharge h_up * u, E9 (what moved last substep; pass 0 refreshes it)
-    std::vector<int64_t> unx, uny, qnx, qny; // momentum pass results before the limiter (scratch)
+    // (#4903) the momentum pass's results before the limiter (new velocity u and discharge q of each face), kept per tile
+    // processed this substep, not per face of the domain: slot k holds proc[k]'s owned faces (x faces row by row,
+    // tileSize x (tileSize + 1), then y faces, (tileSize + 1) x tileSize). Only the tile itself writes and reads its slot,
+    // within one substep, so where the values sit changes nothing. Sized to the processed tiles (reallocated when they
+    // outgrow it or fall under a quarter of it): a sleeping domain keeps none of it, where unx/uny/qnx/qny took 32 B per
+    // column of the whole grid.
+    struct FaceNew { int64_t u, q; };
+    std::vector<FaceNew> fnew;
+    std::vector<int32_t> procSlot;      // per tile: its slot in fnew this substep (valid for the tiles in proc)
+    size_t slotFaces = 0;               // faces per slot, 2 * tileSize * (tileSize + 1)
+    FaceNew* slotOf(int t) { return fnew.data() + (size_t)procSlot[t] * slotFaces; }
     std::vector<int32_t> tx, ty;        // face transfer this substep, um (positive: toward +x / +y)
     std::vector<int64_t> outSum;        // per column: sum of raw outgoing transfers (scratch)
     std::vector<uint8_t> active;        // per tile, after the last substep
