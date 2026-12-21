@@ -639,6 +639,7 @@ struct BuildJob {
 };
 std::vector<BuildJob> jobs;
 int lastPlaced = 0; // parts the last RunJob placed (all of them, for a forced build)
+int foundationPasses = 0; // counts RunJob's foundation dispatches, for the tests
 // async (#1791): terrain folds on a worker and is swapped in a later frame - the site's cuts first (150-420 ms on the main
 // thread), the parts waiting for them as before; then each frame's parts' foundations in one fold (one at a time they were
 // up to 40 ms each). Otherwise (a save, a forced test build) everything is done now, a fold in flight included.
@@ -677,9 +678,9 @@ bool RunJob(Planetoid& body, BuildJob& job, double budgetMs, bool async = false)
         if (spent() > budgetMs) break;
     }
     if (async) BuildTool_TakeFoundationBatch(job.foundations);
-    if (!job.foundations.empty()) {
-        if (!async) { ApplyTerrainEdits(body, job.foundations.data(), job.foundations.size(), EditCause::Structure); job.foundations.clear(); }
-        else if (!job.fold) { job.fold = FoldTerrainEditsAsync(body, std::move(job.foundations), EditCause::Structure); job.foundations.clear(); }
+    if (!job.foundations.empty() && job.next >= job.parts.size()) { // (#3319) one pass, once every part is down
+        if (!async) { ApplyTerrainEdits(body, job.foundations.data(), job.foundations.size(), EditCause::Structure); ++foundationPasses; job.foundations.clear(); }
+        else if (!job.fold) { job.fold = FoldTerrainEditsAsync(body, std::move(job.foundations), EditCause::Structure); ++foundationPasses; job.foundations.clear(); }
     }
     return job.next >= job.parts.size() && !job.fold && job.foundations.empty();
 }
@@ -2644,6 +2645,7 @@ bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, M
 int Structures_SitesBuilt() { return sitesBuilt; }
 int Structures_JobsPending() { return (int)jobs.size(); }
 double Structures_LastUpdateMs() { return lastUpdateMs; }
+int Structures_FoundationFoldDispatches() { return foundationPasses; } // (#3319) tests
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
