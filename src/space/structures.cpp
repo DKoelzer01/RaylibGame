@@ -77,6 +77,7 @@ std::vector<std::string> planTexts[2]; // (#3159) .sp plan texts by kind: 0 ruin
 // Sites: one per 512 m tile at most (#164). Near the start (design 2026-11-17): none within kSpawnKeepOut, and two
 // guaranteed sites - a camp and a ruin - between kRingNear and kRingFar (the "ring" sites, tiles kRingTile + 0/1).
 constexpr float kTile = 512.0f, kBuildRange = 250.0f, kLootRange = 60.0f, kSiteOdds = 0.35f;
+constexpr float kFragmentUnderRange = 1000.0f; // m: the underground scan of a fragment read stops here (about 8^3 cells of 256 m; a wider one hitched the main thread)
 constexpr float kSpawnKeepOut = 150.0f, kRingNear = 300.0f, kRingFar = 800.0f, kFoundRange = 60.0f;
 constexpr float kWaterMargin = 8.0f, kMaxRise = 2.5f; // m: clear of water this far round the footprint; rise over it
 constexpr uint64_t kRingTile = 7ull << 48;             // past the six cube faces
@@ -1795,7 +1796,8 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
         char name[128]; size_t n = 0;
         if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
         auto& s = underFound[name];
-        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
+        if (n > 100000) return true; // not a sane count: a corrupt line must not spin the load
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) != 1) break; s.insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_break") == 0) { // (#1641 slice 2c) a prop that breaks open
@@ -1884,10 +1886,11 @@ bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std:
     }
     // (#1692 slice 2) The nearest undiscovered underground site: it wins when closer than the surface site, or when none is in range.
     std::vector<UndergroundSite> under;
-    UndergroundSites_Near(*pf, local, best, under); // only those closer than the surface best
+    UndergroundSites_Near(*pf, local, std::min(best, kFragmentUnderRange), under); // only those closer than the surface best, and within the capped scan
     const UndergroundSite* bestUnder = nullptr; float underD = best;
+    const auto foundIt = underFound.find(body.name);
     for (const UndergroundSite& u : under) {
-        if (underFound[body.name].count(UnderKey(u.cx, u.cy, u.cz))) continue;
+        if (foundIt != underFound.end() && foundIt->second.count(UnderKey(u.cx, u.cy, u.cz))) continue;
         const float d = Vector3Distance(u.centre, local);
         if (d < underD) { underD = d; bestUnder = &u; }
     }
@@ -2986,29 +2989,31 @@ TEST(Structures, FragmentRevealsUndergroundSites) {
     Structures_Reset();
     const Vector3 spawn = Vector3Scale(pf->findSpawnDir(7u), pf->radius);
     std::vector<UndergroundSite> near;
-    UndergroundSites_Near(*pf, spawn, 3000.0f, near);
-    ASSERT_GE(near.size(), 2u) << "the test seed has underground sites round the spawn";
+    UndergroundSites_Near(*pf, spawn, kFragmentUnderRange, near);
+    ASSERT_GE(near.size(), 2u) << "precondition: seed 7 has at least 2 underground sites within kFragmentUnderRange of the spawn; if the generator changed, pick another seed here";
     // Standing at a site's centre, that site is the nearest thing in range: it is revealed, and only it.
     const UndergroundSite& a = near[0];
     std::string set;
-    ASSERT_TRUE(Structures_RevealFragment(body, a.centre, 3000.0f, set));
+    ASSERT_TRUE(Structures_RevealFragment(body, a.centre, kFragmentUnderRange, set));
     EXPECT_EQ(underFound["undertest"].size(), 1u);
     EXPECT_EQ(underFound["undertest"].count(UnderKey(a.cx, a.cy, a.cz)), 1u);
     EXPECT_TRUE(set == "Underground mine" || set == "Underground ruin");
     EXPECT_TRUE(foundTiles["undertest"].empty());
     // A re-read points at the next undiscovered one, the nearest of the rest.
-    uint64_t nextKey = 0; float nextD = 3000.0f;
+    uint64_t nextKey = 0; float nextD = kFragmentUnderRange;
     std::vector<UndergroundSite> aroundA;
-    UndergroundSites_Near(*pf, a.centre, 3000.0f, aroundA); // the reveal's own candidates (round a, not round the spawn)
+    UndergroundSites_Near(*pf, a.centre, kFragmentUnderRange, aroundA); // the reveal's own candidates (round a, not round the spawn)
     for (const UndergroundSite& u : aroundA) {
         if (UnderKey(u.cx, u.cy, u.cz) == UnderKey(a.cx, a.cy, a.cz)) continue;
         const float d = Vector3Distance(u.centre, a.centre);
         if (d < nextD) { nextD = d; nextKey = UnderKey(u.cx, u.cy, u.cz); }
     }
     std::string set2;
-    ASSERT_TRUE(Structures_RevealFragment(body, a.centre, 3000.0f, set2));
+    ASSERT_TRUE(Structures_RevealFragment(body, a.centre, kFragmentUnderRange, set2));
     EXPECT_EQ(underFound["undertest"].size() + foundTiles["undertest"].size(), 2u);
-    if (nextD < 3000.0f && underFound["undertest"].size() == 2u) EXPECT_EQ(underFound["undertest"].count(nextKey), 1u);
+    ASSERT_LT(nextD, kFragmentUnderRange) << "precondition: a second underground site within range of the first";
+    // The second read is the nearer of that site and any surface site; when it is the underground one it is the nearest.
+    if (underFound["undertest"].size() == 2u) EXPECT_EQ(underFound["undertest"].count(nextKey), 1u);
     // Round-trip through the save: old saves have no token (the empty set), a new one restores the ids.
     FILE* f = tmpfile();
     ASSERT_TRUE(f != nullptr);
@@ -3034,14 +3039,26 @@ TEST(Structures, FragmentRevealsUndergroundSites) {
     for (const UndergroundSite& u : near) underFound["undertest"].insert(UnderKey(u.cx, u.cy, u.cz));
     const size_t underBefore = underFound["undertest"].size();
     std::vector<UndergroundSite> all;
-    UndergroundSites_Near(*pf, spawn, 3000.0f, all);
+    UndergroundSites_Near(*pf, spawn, kFragmentUnderRange, all);
     for (const UndergroundSite& u : all) underFound["undertest"].insert(UnderKey(u.cx, u.cy, u.cz));
     const size_t allBefore = underFound["undertest"].size();
     std::string set3;
-    const bool got = Structures_RevealFragment(body, spawn, 3000.0f, set3);
-    EXPECT_EQ(underFound["undertest"].size(), allBefore);
+    Structures_RevealFragment(body, spawn, kFragmentUnderRange, set3);
+    EXPECT_EQ(underFound["undertest"].size(), allBefore) << "no underground site was newly revealed";
     EXPECT_GE(allBefore, underBefore);
-    if (got) { EXPECT_EQ(foundTiles["undertest"].size(), 1u); EXPECT_NE(set3, "Underground mine"); EXPECT_NE(set3, "Underground ruin"); }
+    EXPECT_NE(set3, "Underground mine");
+    EXPECT_NE(set3, "Underground ruin");
+    // A truncated under_found line and a huge count return promptly and leave the set consistent.
+    Structures_Reset();
+    char tok2[64] = {};
+    FILE* bad = tmpfile();
+    ASSERT_TRUE(bad != nullptr);
+    fprintf(bad, "under_found undertest 5 11 22\nunder_found undertest 18446744073709551615 33\nunder_found other 3\n");
+    fflush(bad); rewind(bad);
+    while (fscanf(bad, " %63s", tok2) == 1) Structures_LoadLine(tok2, bad);
+    fclose(bad);
+    EXPECT_EQ(underFound["undertest"], (std::unordered_set<uint64_t>{ 11u, 22u })) << "the truncated line keeps what it read; the huge count is rejected";
+    EXPECT_TRUE(underFound["other"].empty());
     Structures_Reset(); // leave no mark for later tests
 }
 
