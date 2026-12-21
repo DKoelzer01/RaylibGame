@@ -33,6 +33,8 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::FluidStamp: return "fluid stamp"; case NetMsg::FluidMismatch: return "fluid mismatch"; case NetMsg::FluidResyncWant: return "fluid resync want"; case NetMsg::FluidState: return "fluid state"; case NetMsg::FluidAction: return "fluid action"; // (#333)
         case NetMsg::TreePlants: return "tree plants"; // (#4325)
         case NetMsg::FlareThrow: return "flare throw"; // (#2079)
+        case NetMsg::BarterRequest: return "barter request"; // (#3781)
+        case NetMsg::BarterResult: return "barter result";
         case NetMsg::ForgeAction: return "forge action"; case NetMsg::ForgeState: return "forge state"; // (#1613)
         default: return "?";
     }
@@ -708,6 +710,8 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::FluidAction: { MsgFluidAction m; return NetRead(r, m); } // (#333)
         case NetMsg::TreePlants: { MsgTreePlants m; return NetRead(r, m); } // (#4325)
         case NetMsg::FlareThrow: { MsgFlareThrow m; return NetRead(r, m); } // (#2079)
+        case NetMsg::BarterRequest: { MsgBarterRequest m; return NetRead(r, m); } // (#3781)
+        case NetMsg::BarterResult: { MsgBarterResult m; return NetRead(r, m); }
         case NetMsg::ForgeAction: { MsgForgeAction m; return NetRead(r, m); } // (#1613)
         case NetMsg::ForgeState: { MsgForgeState m; return NetRead(r, m); } // (#1613)
         default: return false;
@@ -835,6 +839,8 @@ bool NetProto_Test() {
     }
     { MsgChat a{ 3, "hello, world" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.from == 3 && b.text == "hello, world", "chat"); samples.push_back(s); }
     { MsgTradeRequest a{ 7, 1, "egg", 2, 120 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.reqId == 7 && b.side == 1 && b.item == "egg" && b.qty == 2 && b.price == 120, "trade request"); samples.push_back(s); }
+    { MsgBarterRequest a{ 9, 1, "egg", 3 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.item == "egg" && b.qty == 3, "barter request"); samples.push_back(s); }
+    { MsgBarterResult a{ 9, true, "", 18 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.applied && b.copper == 18, "barter result"); samples.push_back(s); }
     { MsgTradeResult a{ 7, false, "price outside band" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && !b.applied && b.reason == "price outside band", "trade result"); samples.push_back(s); }
     { MsgForgeAction a; a.body = 1; a.plot = 2; a.part = 3; a.op = 1; a.stroke = 1; a.x = 5; a.y = 4; a.dx = 1; MsgForgeAction b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.op == 1 && b.x == 5 && b.dx == 1, "forge action"); samples.push_back(s); } // (#1613)
     { MsgForgeState a; a.body = 1; a.plot = 2; a.part = 3; a.active = true; a.pattern = "pick_head"; a.h.assign(kNetForgeCells, 1); a.heat = 500; a.anvilCap = 118; MsgForgeState b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.active && b.pattern == "pick_head" && b.heat == 500, "forge state"); samples.push_back(s); } // (#1613)
@@ -1245,6 +1251,13 @@ bool NetRead(NetReader& r, MsgTrapFx& m) {
     if (m.kind > 1 || m.top < 0.0f || m.top > 4.0f) r.ok = false;
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgBarterRequest& m) { Id(w, NetMsg::BarterRequest); w.u32(m.reqId); w.u8(m.side); w.str(m.item.substr(0, 64)); w.vari(m.qty); } // (#3781)
+bool NetRead(NetReader& r, MsgBarterRequest& m) {
+    m.reqId = r.u32(); m.side = r.u8(); m.item = r.str(64); m.qty = r.vari();
+    return Done(r) && !m.item.empty() && m.side <= 1 && m.qty >= 1 && m.qty <= 1000000;
+}
+void NetWrite(NetWriter& w, const MsgBarterResult& m) { Id(w, NetMsg::BarterResult); w.u32(m.reqId); w.u8(m.applied ? 1 : 0); w.str(m.reason.substr(0, 64)); w.vari(m.copper); }
+bool NetRead(NetReader& r, MsgBarterResult& m) { m.reqId = r.u32(); const uint64_t on = r.varu(); m.applied = on != 0; m.reason = r.str(64); m.copper = r.vari(); return Done(r) && on <= 1; }
 void NetWrite(NetWriter& w, const MsgForgeAction& m) {
     Id(w, NetMsg::ForgeAction); w.varu(m.body); w.u32(m.plot); w.vari(m.part); w.u8(m.op); w.u8(m.stroke);
     w.u8((uint8_t)m.x); w.u8((uint8_t)m.y); w.u8((uint8_t)m.dx); w.u8((uint8_t)m.dy);
@@ -1932,6 +1945,23 @@ TEST(NetProto, TrapFxRoundTrips) {
     EXPECT_NEAR(b.from.x, 1.5, 0.001); EXPECT_NEAR(b.to.z, -0.5, 0.001);
     MsgTrapFx bad{ 2, 9, 400, -1, {}, 0.0f, {}, {} };
     EXPECT_FALSE(RoundTrip(bad, b));
+}
+
+TEST(NetProto, BarterRequestAndResultRoundTrip) { // (#3781)
+    MsgBarterRequest a{ 9, 1, "egg", 3 }, b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.reqId, 9u); EXPECT_EQ(b.side, 1); EXPECT_EQ(b.item, "egg"); EXPECT_EQ(b.qty, 3);
+    MsgBarterResult ra{ 9, true, "", 18 }, rb;
+    EXPECT_TRUE(RoundTrip(ra, rb));
+    EXPECT_TRUE(rb.applied); EXPECT_EQ(rb.copper, 18);
+    MsgBarterResult rr{ 9, false, "not enough copper", 0 }, rrb;
+    EXPECT_TRUE(RoundTrip(rr, rrb));
+    EXPECT_FALSE(rrb.applied); EXPECT_EQ(rrb.reason, "not enough copper");
+    MsgBarterRequest out;
+    MsgBarterRequest side2 = a; side2.side = 2; EXPECT_FALSE(RoundTrip(side2, out));
+    MsgBarterRequest qty0 = a; qty0.qty = 0; EXPECT_FALSE(RoundTrip(qty0, out));
+    MsgBarterRequest qtyBig = a; qtyBig.qty = 1000001; EXPECT_FALSE(RoundTrip(qtyBig, out));
+    MsgBarterRequest noItem = a; noItem.item.clear(); EXPECT_FALSE(RoundTrip(noItem, out));
 }
 
 TEST(NetProto, ForgeActionAndStateRoundTrip) { // (#1613 slice 4)

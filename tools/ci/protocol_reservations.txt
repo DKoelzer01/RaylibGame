@@ -94,4 +94,5 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 127 | fix/4325-treeplants-net | #4325 | TreePlants (NetMsg 78): the planted trees, a snapshot to a joining client and the changes after
 129 | pilot2-3244-buildgen | #3244 | building generator part types Slab2..Board in NetPart
 130 | flares-net-build-2079-r2 | #2079 | FlareThrow: a host's thrown flare to clients on its body (NetMsg 79; 129 is #3244's; was 128)
-131 | feat/forge-net-1613 | #1613 | ForgeAction and ForgeState (NetMsg 80, 81): a joined player's anvil strokes replayed by the host, the forge session sent back to the player watching the anvil
+132 | feat/trader-barter-part4-3781 | #3781 | BarterRequest and BarterResult: a joined player's trade with the visiting caravan, checked by the host (NetMsg 80, 81)
+133 | feat/forge-net-1613 | #1613 | ForgeAction and ForgeState (NetMsg 82, 83): a joined player's anvil strokes replayed by the host, the forge session sent back to the player watching the anvil

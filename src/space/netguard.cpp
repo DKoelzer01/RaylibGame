@@ -39,6 +39,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::FocusEdit: return { 2, 6 };     // (#2595: an inscription click)
         case NetMsg::Fire: return { 4, 8 };          // (#1222: a throw or shot every 0.6 s; the server's cooldown is checked behind this)
         case NetMsg::CastRequest: return { 6, 12 };  // (#2597: a cast press; the client's gate sends far fewer, the deck's Busy is checked behind this)
+        case NetMsg::BarterRequest: return { 2, 6 }; // (#3781) a barter click
         case NetMsg::TradeRequest: return { 2, 6 }; // (#4032) a trade command, as a gear bench op
         case NetMsg::ForgeAction: return { 10, 24 }; // (#1613) a stroke a click, a few a second; the host's stroke queue and cap are checked behind this
         case NetMsg::Bye: return { 1, 2 };
