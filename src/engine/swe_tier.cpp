@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 
 namespace swe {
@@ -353,8 +354,8 @@ void TierMask::commit(int64_t tick, const TierDecision& d) {
     nSteady.clear();
 }
 
-void TierMask::absorb(const TierMask& o, int dtx, int dty) {
-    if (o.cfg.tileSize != cfg.tileSize || dtx < 0 || dty < 0 || dtx + o.tx > tx || dty + o.ty > ty) return;
+bool TierMask::absorb(const TierMask& o, int dtx, int dty) {
+    if (o.cfg.tileSize != cfg.tileSize || dtx < 0 || dty < 0 || dtx + o.tx > tx || dty + o.ty > ty) return false;
     for (int b = 0; b < o.ty; ++b)
         for (int a = 0; a < o.tx; ++a) {
             const size_t s = (size_t)b * o.tx + a, d = (size_t)(b + dty) * tx + a + dtx;
@@ -372,6 +373,7 @@ void TierMask::absorb(const TierMask& o, int dtx, int dty) {
     nScanned += o.nScanned;
     cOk = false;
     nSteady.clear();
+    return true;
 }
 
 uint64_t TierMask::hash() const {
@@ -982,11 +984,11 @@ void Hybrid::addBox(Box&& nb) {
     boxes.push_back(std::move(nb));
 }
 
-void Hybrid::absorb(const Hybrid& o, int di, int dj) {
+bool Hybrid::absorb(const Hybrid& o, int di, int dj) {
     const int S = mask.config().tileSize;
-    if (di < 0 || dj < 0 || di % S || dj % S || di % g.config().tileSize || dj % g.config().tileSize) return;
-    g.absorb(o.g, di, dj);
-    mask.absorb(o.mask, di / S, dj / S);
+    if (di < 0 || dj < 0 || di % S || dj % S || di % g.config().tileSize || dj % g.config().tileSize) return false;
+    if (!g.absorb(o.g, di, dj)) return false;
+    if (!mask.absorb(o.mask, di / S, dj / S)) return false;
     const int nx = g.nx(), onx = o.g.nx();
     for (int j = 0; j < o.g.ny(); ++j)
         for (int i = 0; i < onx; ++i) src2[(size_t)(j + dj) * nx + i + di] = o.src2[(size_t)j * onx + i];
@@ -1203,7 +1205,11 @@ void Sites::place(std::vector<Rect> want) {
         s.h = make(c.r);
         for (int m : c.mem) {
             const Site& o = sites[(size_t)m];
-            s.h->absorb(*o.h, o.r.x0 - c.r.x0, o.r.y0 - c.r.y0);
+            if (!s.h->absorb(*o.h, o.r.x0 - c.r.x0, o.r.y0 - c.r.y0)) {   // a site rectangle off the unit grid: a bug
+                std::fprintf(stderr, "swe Sites::place: absorb refused site (%d,%d)-(%d,%d) into (%d,%d)-(%d,%d)\n", o.r.x0, o.r.y0, o.r.x1, o.r.y1,
+                             c.r.x0, c.r.y0, c.r.x1, c.r.y1);
+                std::abort();
+            }
         }
         if (c.mem.size() == 1) ++nGrow;
         if (c.mem.size() > 1) nMerge += (int)c.mem.size() - 1;

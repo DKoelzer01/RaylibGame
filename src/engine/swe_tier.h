@@ -219,7 +219,8 @@ public:
     // (#4903, Sites) copies mask o's tiles (tier, queue, window, counters) into this one, o's tile (a, b) at (a + dtx,
     // b + dty), appends o's events shifted by as many columns and adds its counts. Same tileSize; o inside this mask.
     // The next decide() scans every tile (the same decision as the cached scan).
-    void absorb(const TierMask& o, int dtx, int dty);
+    // Returns false, touching nothing, when those preconditions fail.
+    bool absorb(const TierMask& o, int dtx, int dty);
     uint64_t hash() const;
     // reads
     uint8_t why(int t) const { return whyV[t]; }       // last decide()'s triggers in the tile
@@ -346,7 +347,8 @@ public:
     // terrain whose columns under o are o's, never ticked) or has only absorbed others, over columns disjoint from o's;
     // di, dj are multiples of both tile sizes. Mass, the mass ledger and the seam ledger carry over exactly; the next
     // evaluate() probes every column.
-    void absorb(const Hybrid& o, int di, int dj);
+    // Returns false when di, dj or the sizes break those rules (nothing is copied then).
+    bool absorb(const Hybrid& o, int di, int dj);
 
 private:
     struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool empty() const { return x1 <= x0 || y1 <= y0; }
@@ -412,9 +414,13 @@ private:
 // - Hash: one site covering the whole world hashes as its Hybrid (so every pinned single-domain hash stays); any other
 //   state folds, in site order ((y0, x0)), each site's rectangle and Hybrid hash: a new definition, independent of
 //   the thread count and of the order sites were made in.
-// Not in slice 1 (notes/2026-12-21-s0-sites-pass1.md): sites stepping in parallel (StepGrids), shrinking or dropping a
-// dry site, splitting, lazily allocated pages inside a site, Hybrid built from RockColumns (a site's Terrain3 is a
-// temporary of the site's columns x layers).
+// Not in slice 1, the remaining steps:
+// - parallel site stepping (StepGrids);
+// - a cheaper margin scan than walking columnWaterUm over the margin bands each tick;
+// - building a site's terrain from rock runs (RockColumns), not a temporary columns x layers Terrain3;
+// - shrinking, dropping and splitting sites, with hysteresis;
+// - wiring Sites into the server and the scenes;
+// - lazily allocated pages inside a site, only if sites turn out mostly dry.
 struct SiteConfig {
     int marginTiles = 2;    // water within this many site tiles of an inner edge grows that side ...
     int growTiles = 4;      // ... by this many site tiles (more than the margin: the hysteresis)

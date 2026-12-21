@@ -161,7 +161,8 @@ public:
     // cache per tile; adds o's ledger to this one's. o lies inside this grid, both have the same tileSize, di and dj are
     // multiples of it, neither has a sponge. Every tile stays awake (a fresh grid's are): the next substep processes them
     // all, so a grid absorbed at offset 0 into a fresh grid of its size steps on bit-identically (unit test).
-    void absorb(const Grid& o, int di, int dj);
+    // Returns false, touching nothing, when those preconditions fail.
+    bool absorb(const Grid& o, int di, int dj);
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.
