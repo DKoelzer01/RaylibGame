@@ -220,7 +220,6 @@ public:
     void setSandbox();
     unsigned int foliageSeed = 0; // the tree system's seed (TreeCanopy matches its forests)
     unsigned int oreSeed = 0;     // ore deposits (oreKind)
-    std::vector<std::string> bodyResources; // (#1276) the body's world-file resources items; a moon places only ores whose item is listed
     SimplexNoise continents, ridges, hills, valleys, detail, cavesA, cavesB, veins, climate, caverns, ravines, ravineMask, streams, rocks, rockMask, rugged, cliffs, warp3, tempNoise, moistNoise, biomeJitter, caveMouths;
     SimplexNoise variantNoise;      // biome variants (#1977): not in gpuNoiseParams (CPU only so far)
     float variantQ[65] = {};        // ...its quantiles over the sphere (variantU maps through them to an even 0..1)
@@ -263,6 +262,7 @@ public:
     static const char* OreKindName(int kind);   // its item ("iron_ore", ...), from ores.txt; nullptr outside it
     int oreKind(Vector3 p, float depth) const;
     int moonOreKind(Vector3 p, float depth) const; // (#1276) shallow pockets on a moon of the ores its world file lists
+    void setBodyResources(const std::vector<std::string>& resources); // (#1276) copy the world-file resources list; rebuilds moonOreKinds
     // (#4308) An extra ore source from a layer the engine can't see (the magic layer's mana_steel near mana nodes): a kind
     // for a point `depth` m under the surface, or -1. Called from oreKind on the mesh workers: it must be thread-safe, cheap
     // and a pure function of (this field's seed, p, depth). Never save state, never a terrain edit. Planets only.
@@ -506,6 +506,8 @@ public:
 private:
     std::shared_ptr<RiverState> riverState;
     unsigned int riverSeed = 0;
+    std::vector<std::string> bodyResources; // (#1276) the body's world-file resources items; a moon places only ores whose item is listed
+    std::vector<int> moonOreKinds; // (#1276) bodyResources resolved to ores.txt kinds; rebuilt by setBodyResources
     float densityNear(Vector3 p, float d, float surface, float footprint, const Column3D* col = nullptr) const; // after the height map
     struct Land { float h, c, mountain, valley, valleyWeight, detail, stream, ridge; float relief = 0.0f; }; // relief: what the gullies and cliff faces added to the bake (#547: rivers keep to the bake's own floor)
     Land land(Vector3 dir, float footprint) const;     // the height map before rivers and ponds
