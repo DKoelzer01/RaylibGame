@@ -38,6 +38,16 @@ namespace {
     int PosMod(int v, int m) { const int r = v % m; return r < 0 ? r + m : r; }
     // Bytes the tile texture upload sends for a tx x ty grid of tiles (#4850): (kLightsPerTile + 1) ints per tile.
     size_t TileUploadBytes(int tx, int ty) { return (size_t)tx * (kLightsPerTile + 1) * (size_t)ty * sizeof(int); }
+
+    // FNV-1a 64 over bytes; false when equal to lastHash (#4850 upload gate).
+    bool TileDataChanged(const void* data, size_t bytes, uint64_t& lastHash) {
+        const unsigned char* p = (const unsigned char*)data;
+        uint64_t h = 1469598103934665603ULL;
+        for (size_t i = 0; i < bytes; ++i) { h ^= p[i]; h *= 1099511628211ULL; }
+        if (h == lastHash) return false;
+        lastHash = h;
+        return true;
+    }
 }
 
 static_assert(sizeof(LightCell) == 4, "the grid uploads LightCell arrays as GL_RGBA bytes");
@@ -172,6 +182,7 @@ void LocalLights_Upload(const std::vector<LocalLight>& lights, Vector3 cameraPos
     }
     }
     { PROFILE_SCOPE("locallights: texture upload");
+    static uint64_t lastTileHash = 0;
     if (!lightTex) {
         glGenTextures(1, &lightTex);
         glBindTexture(GL_TEXTURE_2D, lightTex);
@@ -191,11 +202,15 @@ void LocalLights_Upload(const std::vector<LocalLight>& lights, Vector3 cameraPos
         GpuMemTag gm83_("local lights"); // VRAM accounting (#302)
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R32I, tx * (kLightsPerTile + 1), ty, 0, GL_RED_INTEGER, GL_INT, nullptr);
         tilesX = tx; tilesY = ty;
+        lastTileHash = 0; // resized/new: next frame must upload
     }
+    const bool tileChanged = TileDataChanged(tileData.data(), TileUploadBytes(tx, ty), lastTileHash);
     glBindTexture(GL_TEXTURE_2D, tileTex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tx * (kLightsPerTile + 1), ty, GL_RED_INTEGER, GL_INT, tileData.data());
-    Profiler_Counter("local-light tile bytes", (double)TileUploadBytes(tx, ty));
+    if (tileChanged) {
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tx * (kLightsPerTile + 1), ty, GL_RED_INTEGER, GL_INT, tileData.data());
+        Profiler_Counter("local-light tile bytes", (double)TileUploadBytes(tx, ty));
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
     // Bound once for the frame: nothing else uses these units.
     glActiveTexture(GL_TEXTURE0 + kLightUnit); glBindTexture(GL_TEXTURE_2D, lightTex);
@@ -231,5 +246,18 @@ TEST(LocalLights, TileUploadBytes) {
     EXPECT_EQ(TileUploadBytes(120, 68), (size_t)522240); // 120 * 16 * 68 * 4 bytes
     EXPECT_EQ(TileUploadBytes(1, 1), (size_t)(kLightsPerTile + 1) * sizeof(int));
     EXPECT_EQ(TileUploadBytes(0, 0), (size_t)0);
+}
+
+TEST(LocalLights, TileDataChanged) {
+    uint64_t last = 0;
+    const int a[4] = { 1, 2, 3, 4 };
+    EXPECT_TRUE(TileDataChanged(a, sizeof(a), last));   // first call
+    EXPECT_FALSE(TileDataChanged(a, sizeof(a), last));  // identical
+    int b[4] = { 1, 2, 3, 5 };
+    EXPECT_TRUE(TileDataChanged(b, sizeof(b), last));   // one byte differs
+    EXPECT_FALSE(TileDataChanged(b, sizeof(b), last));
+    EXPECT_TRUE(TileDataChanged(a, sizeof(a), last));
+    EXPECT_TRUE(TileDataChanged(a, 0, last));           // size change
+    EXPECT_FALSE(TileDataChanged(a, 0, last));
 }
 #endif
