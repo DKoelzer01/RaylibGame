@@ -2734,6 +2734,7 @@ void generateWorld(Scene& world) {
             // Planet terrain: radius is sea level, where gravity's reference surface sits too; the
             // LOD root must also cover the highest mountains.
             auto field = std::make_shared<PlanetField>(seed, radius, wp.airless);
+            field->setBodyResources(wp.resources); // (#1276) a moon places the ores its world file's resources list names (Luna: anorthite)
             const bool sandbox = gSandboxWorld && kind == BodyKind::Planet; // #662: a flat test plane (no bake, no trees)
             if (wp.newWorld) field->setGenParams(WorldGenParams_ForSave(WorldSavePath())); // #504: the New World screen's choice (defaults without one)
             if (sandbox) field->setSandbox();
@@ -4221,5 +4222,26 @@ TEST(BaseBlockCache, StaysBoundedAndEvictsTheLeastRecentlyUsed) {
     EXPECT_TRUE(cache.find(field, NodeKey{ 0, 0, 0, 0 }).base);
     cache.clear();
     EXPECT_EQ(0u, cache.size());
+}
+
+TEST(World, LunaFieldCarriesItsWorldFileResources) { // (#1276) the production path: worlds/luna.txt -> field -> anorthite pockets
+    const auto wp = WorldProfile_For("luna", BodyKind::Moon);
+    ASSERT_TRUE(wp) << "resources/data/worlds/luna.txt unread from the repo root";
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(7u, wp->radius, wp->airless); // built the way generateWorld builds a body's field
+    f.setBodyResources(wp->resources);          // the copy generateWorld now does
+    int anor = -1;
+    for (int i = 0; i < PlanetField::OreKindCount(); ++i) if (std::string(PlanetField::OreKindName(i)) == "anorthite") anor = i;
+    ASSERT_GE(anor, 0) << "ores.txt has no anorthite row";
+    int hits = 0, wrong = 0;
+    for (int i = 0; i < 10000; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 10000.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
+        const Vector3 dir = { rr * cosf(a), y, rr * sinf(a) };
+        const int k = f.oreKind(Vector3Scale(dir, f.radius + f.elevation(dir) - 10.0f), 10.0f);
+        if (k == anor) ++hits; else if (k >= 0) ++wrong;
+    }
+    EXPECT_GT(hits, 0) << "no anorthite pocket in 10000 samples 10 m under Luna's surface";
+    EXPECT_EQ(wrong, 0) << "the moon placed an ore worlds/luna.txt does not list";
+    PlanetField::tIgnoreBake = false;
 }
 #endif
