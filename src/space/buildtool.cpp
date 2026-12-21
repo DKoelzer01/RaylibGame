@@ -90,8 +90,7 @@ AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part) {
     const AnvilStrike ok = AnvilHammerGate(body, plot, part, &wears);
     if (ok != AnvilStrike::Ok) return ok;
     if (wears) { // (#1613 slice 3) the Quick forge is a fixed number of strokes' wear
-        Factory::ForgeSessionView fv;
-        ToolWear_OnStroke(terrainTool.heldTool, Factory::ForgeSession(body, plot, part, fv) && fv.quick ? kQuickForgeWear : 1);
+        ToolWear_OnStroke(terrainTool.heldTool, Factory::QuickForge(body, plot, part) ? kQuickForgeWear : 1);
     }
     Factory::Strike(body, plot, part);
     return AnvilStrike::Ok;

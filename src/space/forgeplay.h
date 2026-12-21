@@ -11,6 +11,8 @@
 #include <cstdint>
 #include "forge.h"
 
+constexpr int kForgeStrokeKinds = 5; // Flatten, Draw, Upset, Punch, Reheat
+constexpr int kHudCell = 26, kHudTop = 58, kHudBelow = 146, kHudRightMargin = 40; // the grid's HUD layout (px)
 constexpr int kQuickForgeWear = 6; // GUESS: the strokes' hammer wear a Quick forge charges (the design comment does not pin it)
 
 struct ForgePlayState {

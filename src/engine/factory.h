@@ -190,12 +190,14 @@ namespace Factory {
     int SmithingSkillCap();
     bool SetQuickForge(uint64_t bodyId, uint32_t plotId, int part, bool quick);
     // (#1613 slice 3) The player's own strokes (the forge UI, forgeplay.h) instead of the solver's. ForgeSession: the session an
-    // anvil has (false: none yet; pattern points into the game's pattern list). ForgeStroke queues one stroke (its tick is stamped
+    // anvil has (false: none yet, or the sim is busy with no earlier view; pattern points into the game's pattern list). ForgeStroke queues one stroke (its tick is stamped
     // here); the first one makes the session the player's. ForgeFinish: the player calls the piece done, and the next tick scores it.
     struct ForgeSessionView { const ForgePattern* pattern = nullptr; ForgeState state; int anvilCap = 0, metalTier = 1; bool quick = false, finished = false; };
     bool ForgeSession(uint64_t bodyId, uint32_t plotId, int part, ForgeSessionView& out);
     bool ForgeStroke(uint64_t bodyId, uint32_t plotId, int part, ForgeMove mv);
     bool ForgeFinish(uint64_t bodyId, uint32_t plotId, int part);
+    constexpr int kForgeStrokeQueue = 64; // strokes ForgeStroke holds between two ticks
+    bool QuickForge(uint64_t bodyId, uint32_t plotId, int part); // a session on this anvil is set to the Quick forge (a sure read, unlike ForgeSession's try-lock)
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
     void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
     // (#1271 L6c) A machine of several recipes makes only `item`'s (its first output); "" any (the first its inputs allow).

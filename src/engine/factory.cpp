@@ -3918,8 +3918,15 @@ bool Factory::SetQuickForge(uint64_t body, uint32_t plot, int part, bool quick) 
     auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
     if (!p || it == p->byPart.end() || p->machines[it->second].type != PartType::Anvil) return false;
     Machine& m = p->machines[it->second];
+    if (m.playing && quick) return false; // (#1613 slice 3) a session the player has begun is theirs to finish: no Quick forge mid-play
     m.quick = quick; m.dirty = true;
     return true;
+}
+bool Factory::QuickForge(uint64_t body, uint32_t plot, int part) { // under the normal lock: the strike path's wear needs a sure answer
+    std::lock_guard<std::mutex> lock(simMutex);
+    PlotSim* p = FindPlot(body, plot);
+    auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
+    return p && it != p->byPart.end() && p->machines[it->second].type == PartType::Anvil && p->machines[it->second].forgePat && p->machines[it->second].quick;
 }
 // (#1613 slice 3) The player's strokes: the forge session of an anvil as the play layer sees it, one stroke the player chose
 // (its tick is the session's age, 20 Hz) and the player's "that is done". Under simMutex, like SetQuickForge; the session
@@ -3941,13 +3948,15 @@ bool Factory::ForgeSession(uint64_t body, uint32_t plot, int part, ForgeSessionV
     out = last;
     return true;
 }
+// LOCAL ONLY: these write the machine under simMutex from the caller's thread (Strike goes through itemQueue instead), and the tick
+// stamp is this sim's tickCount. Slice 4 (multiplayer) must route a stroke and a finish through an ItemMsg to the host's sim.
 bool Factory::ForgeStroke(uint64_t body, uint32_t plot, int part, ForgeMove mv) {
     std::lock_guard<std::mutex> lock(simMutex);
     PlotSim* p = FindPlot(body, plot);
     auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
     if (!p || it == p->byPart.end() || p->machines[it->second].type != PartType::Anvil) return false;
     Machine& m = p->machines[it->second];
-    if (!m.forgePat || m.quick || m.finish || m.playMoves.size() >= 64) return false;
+    if (!m.forgePat || m.quick || m.finish || (int)m.playMoves.size() >= kForgeStrokeQueue) return false;
     m.playing = true;
     mv.tick = (uint32_t)std::max<long long>(0, tickCount.load() - m.forgeT0);
     m.playMoves.push_back(mv); m.dirty = true;
@@ -6665,6 +6674,22 @@ TEST(Factory, ThePlayersStrokesForgeTheHeadAndFinishEndsIt) {
     EXPECT_GE(untouched, 75);
     EXPECT_LT(untouched, solved) << "a block never worked scores under the worked piece";
     EXPECT_FALSE(Factory::ForgeStroke(7, 96, 0, ForgeMove{})) << "no session, no stroke";
+    // the stroke queue holds kForgeStrokeQueue strokes between ticks
+    { int b = 0; anvil.pick = head; InsertInto(anvil, tables.item("iron_ingot"), 1, false, b); anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active); }
+    int queued = 0;
+    while (Factory::ForgeStroke(7, 96, 0, ForgeMove{ ForgeStroke::Flatten, 0, 0, 0, 0, 0 }) && queued < 1000) ++queued;
+    EXPECT_EQ(queued, kForgeStrokeQueue);
+    // a Quick forge cannot start mid-play (the session would be stuck) ...
+    EXPECT_FALSE(Factory::SetQuickForge(7, 96, 0, true));
+    EXPECT_TRUE(Factory::ForgeFinish(7, 96, 0));
+    for (int t = 0; t < 5; ++t) TickPlot(ps, 1, made, active);
+    // ... and with it on first, the player's strokes and finish are refused
+    { int b = 0; for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{}; InsertInto(anvil, tables.item("iron_ingot"), 1, false, b); anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active); }
+    EXPECT_TRUE(Factory::SetQuickForge(7, 96, 0, true));
+    EXPECT_TRUE(Factory::QuickForge(7, 96, 0));
+    EXPECT_FALSE(Factory::ForgeStroke(7, 96, 0, ForgeMove{}));
+    EXPECT_FALSE(Factory::ForgeFinish(7, 96, 0));
+    Factory::SetQuickForge(7, 96, 0, false);
     plots.clear(); plotIndexDirty = true;
 }
 // (#1271 L6c) The LV assembler: on a generator's power it assembles basic circuits from their parts; switched to

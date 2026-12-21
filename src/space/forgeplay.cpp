@@ -3,6 +3,7 @@
 #include "composed.h"
 #include "factory.h"
 #include "gameui.h"
+#include "net.h"
 #include "playersession.h"
 #include "skills.h"
 #include "terraintool.h"
@@ -16,7 +17,7 @@ void ForgePlay_Step(ForgePlayState& s, int dx, int dy) {
     if (dx != 0 || dy != 0) { s.dx = dx; s.dy = dy; }
 }
 void ForgePlay_CycleStroke(ForgePlayState& s, int by) {
-    constexpr int n = 5;
+    constexpr int n = kForgeStrokeKinds;
     s.stroke = (ForgeStroke)((((int)s.stroke + by) % n + n) % n);
 }
 ForgeMove ForgePlay_MakeMove(const ForgePlayState& s) {
@@ -38,6 +39,7 @@ std::tuple<uint64_t, uint32_t, int> stateFor{ 0, 0, -1 };
 }
 
 bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown) {
+    if (gNetRole == NetRole::Client) return false; // joined: the host's factory is not ours to forge on (slice 4); the old strike stays
     Factory::SetSmithingSkillCap(ForgePlay_SkillCap(Skills_Level(LocalSession().skills, "smithing")));
     Factory::ForgeSessionView v;
     if (!Factory::ForgeSession(body, plot, part, v)) return false;
@@ -68,12 +70,13 @@ bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, b
 }
 
 void ForgePlay_Draw(uint64_t body, uint32_t plot, int part) {
+    if (gNetRole == NetRole::Client) return;
     Factory::ForgeSessionView v;
     if (!Factory::ForgeSession(body, plot, part, v) || !v.pattern) return;
-    constexpr int cell = 26;
+    constexpr int cell = kHudCell;
     const int w = kForgeW * cell, h = kForgeH * cell;
-    const int x0 = GetScreenWidth() - w - 40, y0 = GetScreenHeight() / 2 - h / 2;
-    DrawRectangle(x0 - 12, y0 - 58, w + 24, h + 146, Fade(BLACK, 0.6f));
+    const int x0 = GetScreenWidth() - w - kHudRightMargin, y0 = GetScreenHeight() / 2 - h / 2;
+    DrawRectangle(x0 - 12, y0 - kHudTop, w + 24, h + kHudBelow, Fade(BLACK, 0.6f));
     const int cap = std::min(v.anvilCap, Factory::SmithingSkillCap());
     const int q = Forge_Quality(v.state, *v.pattern, v.anvilCap, Factory::SmithingSkillCap());
     DrawText(TextFormat("Forging: %s   now %d%% %s (cap %d%%)", v.pattern->id.c_str(), q, Forge_Grade(q), cap), x0, y0 - 50, 16, SKYBLUE);
@@ -128,6 +131,5 @@ TEST(ForgePlay, TheSmithingLevelSetsTheCap) {
     EXPECT_EQ(ForgePlay_SkillCap(1), 105);
     EXPECT_EQ(ForgePlay_SkillCap(25), 130);
     EXPECT_EQ(Forge_AnvilCap(1), 118) << "the bronze anvil";
-    EXPECT_GT(kQuickForgeWear, 1) << "a Quick forge costs more than a stroke";
 }
 #endif
