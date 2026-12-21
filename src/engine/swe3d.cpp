@@ -553,7 +553,7 @@ void Cells::passFaces(int j) {
             // out below (its momentum handed to 2D) gained energy every turn (scene G's corner slab ran at 4 m/s).
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
             int64_t vRef = (int64_t)s * e.vel[a];
-            if (fcell > 0) {
+            if (fcell > 0 && XKnob(7) == 0) {   // EXP knob 8: 1 = no shear term in vRef
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
                 for (int kk = 0; kk < nz; ++kk) {
