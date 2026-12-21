@@ -1944,3 +1944,17 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   Haiku-passed and Sonnet-approved on their current hash (`lanes/review-status.py` OK). Other GitHub writes stay as the
   lane rules say. Before this, local-guard refused every GitHub write and the Planner filed approved drafts (board 5953;
   #5158, #5159). Infra updates local-guard (board 5961).
+
+## Perf jobs measure the minimum settings preset (user, 2026-12-21, #5170)
+- GPU perf jobs and perf scenarios run at the minimum settings preset: every graphics quality option at its lowest or
+  off (so no MSAA). The results state the settings they ran with. Per-option A/B env switches still win over the preset.
+- Every perf baseline is re-measured once #5170 lands; numbers from before and after can't be compared.
+
+## Low graphics preset: new knobs, env-first (user, 2026-12-21, 15:20 CST, #4888)
+- Option C: add the missing quality knobs (shadow map size, SSAO and contact shadows, bloom, tree distance, grass,
+  anisotropy), each first as an env switch with defaults unchanged. Each is measured before it joins a Low/Medium/High
+  menu row. Low turns bloom off; render scale stays a manual setting.
+- Rejected: a row that bundles only today's settings, and putting the new knobs straight into presets.
+
+## Subagent slot pool recovers one step per 10 minutes (user, 2026-12-21)
+- After a load peak the slot pool climbs back one step per 10 minutes of lower load (it was 30).
