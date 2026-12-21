@@ -27,7 +27,7 @@ void View(ScenarioCtx& c) { c.camera(S.at(kBowlAt - 8.0f, -1.2f), S.at(S.spawned
 }
 SCENARIO("water/animal-in-water") {
     s.world = ScenarioWorld::Sandbox;
-    s.tags = { "water" };
+    s.tags = { "fluid", "water" };
     s.needsRender = true; // the counters below are draw counters
     s.args = { "--day" };
     s.timeout = 180.0;
