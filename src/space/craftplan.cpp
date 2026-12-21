@@ -38,6 +38,8 @@ struct Planner {
                 if (ItemMatches(want, recipes[k].output) && known(k) && std::find(visiting.begin(), visiting.end(), k) == visiting.end())
                     cands.push_back(k);
         std::stable_sort(cands.begin(), cands.end(), [&](int a, int b) { return (recipes[a].output == want) > (recipes[b].output == want); });
+        // (#1614) A known blueprint variant (cheaper, known only once its blueprint is had) goes before its base recipe.
+        std::stable_sort(cands.begin(), cands.end(), [&](int a, int b) { return recipes[a].variant.empty() < recipes[b].variant.empty(); });
         // (#1150) A group (any_planks) may come from several recipes (oak planks from oak logs, birch from birch...): each
         // candidate makes what it can and the rest goes to the next. One recipe for all of it failed with 3 oak + 3 birch logs.
         for (int k : cands) {
@@ -153,6 +155,21 @@ std::vector<Recipe> TestRecipes() {
     };
 }
 const std::function<bool(int)> kAllKnown = [](int) { return true; };
+}
+
+// (#1614, Q5) A blueprint variant (known only once its blueprint is had) is planned before the base recipe; unknown, the base is used.
+TEST(CraftPlan, ABlueprintVariantIsPreferredWhenKnown) {
+    auto R = [](const char* out, int n, std::vector<std::pair<std::string, int>> in, const char* variant = "") { Recipe r; r.output = out; r.outputCount = n; r.inputs = std::move(in); r.variant = variant; return r; };
+    const std::vector<Recipe> rs = { R("wire", 1, { { "ingot", 1 } }), R("motor", 1, { { "wire", 4 } }), R("motor", 1, { { "wire", 2 } }, "blueprint_motor") };
+    const std::function<bool(int)> withBp = [](int) { return true; }, withoutBp = [](int k) { return k != 2; };
+    const CraftPlan a = CraftPlan_Make(rs, withBp, { { "wire", 4 } }, 1, 1), b = CraftPlan_Make(rs, withBp, { { "wire", 2 } }, 1, 1);
+    ASSERT_TRUE(a.ok); ASSERT_TRUE(b.ok) << "2 wire is enough with the blueprint";
+    EXPECT_EQ(b.steps.back().recipe, 2);
+    EXPECT_EQ(a.steps.back().recipe, 2) << "the variant first even when the base could be afforded";
+    const CraftPlan c = CraftPlan_Make(rs, withoutBp, { { "wire", 4 } }, 1, 1), d = CraftPlan_Make(rs, withoutBp, { { "wire", 2 } }, 1, 1);
+    ASSERT_TRUE(c.ok);
+    EXPECT_EQ(c.steps.back().recipe, 1) << "without the blueprint: the base";
+    EXPECT_FALSE(d.ok) << "2 wire is not enough for the base";
 }
 
 TEST(CraftPlan, DirectWhenTheIngredientsAreCarried) {

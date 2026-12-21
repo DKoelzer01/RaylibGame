@@ -323,7 +323,7 @@ void LoadRecipes() {
     }
     // (#1427 L7c) The disassembly index, from the forward recipes: hand recipes, then the assembler's (one output each)
     std::vector<DisassemblyRecipe> forward;
-    for (const ::Recipe& h : itemDB.recipes()) if (!h.formShape) forward.push_back({ h.output, h.outputCount, h.inputs, 0, 0 }); // (#1614: form shapes are raw material to disassembly)
+    for (const ::Recipe& h : itemDB.recipes()) if (!h.formShape && h.variant.empty()) forward.push_back({ h.output, h.outputCount, h.inputs, 0, 0 }); // (#1614: form shapes are raw material to disassembly; a blueprint variant is no second way to make it: the base's yield)
     for (const Recipe& r : tables.recipes) {
         if (r.machine != PartType::LvAssembler || r.out.size() != 1) continue;
         DisassemblyRecipe d{ tables.name(r.out[0].item), r.out[0].count, {}, r.ticks, r.eu };
@@ -6582,6 +6582,17 @@ TEST(Factory, EachAlloyOfTheMaterialColumnIsMadeByItsTier) {
         for (const auto& r : tables.recipes) for (const Stack& o : r.out) made = made || o.item == id;
         EXPECT_TRUE(made) << metal << ": an ore chain makes it";
     }
+}
+
+// (#1614, Q5) A blueprint's cheaper recipe is no second forward recipe: taking a motor apart gives the base recipe's 4 wire, not 2.
+TEST(Factory, TheMotorBlueprintVariantDoesNotCutTheDisassemblyYield) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    const DisassemblyEntry* e = Disassembly_Find("lv_motor");
+    ASSERT_NE(e, nullptr);
+    int wire = 0;
+    for (const DisassemblyPart& pt : e->parts) if (pt.item == "copper_wire") wire += pt.count;
+    EXPECT_EQ(wire, 4) << "the base recipe's wire (the variant makes 2)";
 }
 
 TEST(Factory, AnLvAssemblerMakesCircuitsAndWaitsWhenSetToDisassemble) {
