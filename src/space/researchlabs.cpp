@@ -42,7 +42,8 @@ int ResearchLabs_Update(Scene& world, double now, bool force) {
                 if (!maxTier) continue;
                 if (!hostTeam) hostTeam = ResearchTab_Team();
                 const Vector3 at = plot->toBody({ (plot->parts[i].origin.x + 1) * kCellSize, (plot->parts[i].origin.y + 1) * kCellSize, (plot->parts[i].origin.z + 1) * kCellSize });
-                ResearchState* st = &Research_Team(ResearchLabs_OwnerTeam(body->name, at, hostTeam)); // the lab works for the team that claims its plot
+                const int team = ResearchLabs_OwnerTeam(body->name, at, hostTeam); // the lab works for the team that claims its plot
+                ResearchState* st = &Research_Team(team);
                 if (plot->parts[i].type == PartType::SteamLab)
                     for (int e = 0; e < (int)plot->parts.size(); ++e)
                         if (plot->parts[e].type == PartType::SteamEngine && Factory::RotationAt(body->id, plot->id, e).rpm != 0.0f) { engineTurned[plot.get()] = now; break; }
@@ -57,7 +58,11 @@ int ResearchLabs_Update(Scene& world, double now, bool force) {
                         GameUI_Toast(TextFormat("Research done: %s", name.c_str()));
                         // (#1271 L6b-2) tier 3's working build: a steam lab, on a plot whose steam engine turns, completed a node
                         // (turning within the last 5 s: the engine stops as the last unit finishes)
-                        if (plot->parts[i].type == PartType::SteamLab) if (auto it = engineTurned.find(plot.get()); it != engineTurned.end() && now - it->second < 5.0) ResearchGate_MarkBuild("lab_node");
+                        if (plot->parts[i].type == PartType::SteamLab) if (auto it = engineTurned.find(plot.get()); it != engineTurned.end() && now - it->second < 5.0) {
+                            ResearchGate_SelectTeam(team); // (#3554) the lab's team's milestone, not the host's
+                            ResearchGate_MarkBuild("lab_node");
+                            ResearchGate_SelectTeam(0);
+                        }
                     }
                 }
             }
