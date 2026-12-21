@@ -21,6 +21,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "frames.h"
 #include "researchgate.h"
 #include "deltav.h"
+#include "manoeuvre.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -78,6 +79,7 @@ namespace {
     float temperature = 20.0f, maxTemperature = 20.0f;  // the leading face, degrees C
     double overheat = 0.0;                               // s the leading part has been past its limit
     bool mapView = false;
+    double plannedDvPrograde = 0.0; // (#1279) manoeuvre planner: m/s along the velocity, + prograde; UI state, not saved
     std::map<std::string, float> heatLimit;             // item -> degrees C it survives
     double flightTime = 0.0;
     RocketAutopilot autopilot = RocketAutopilot::Off;
@@ -875,6 +877,12 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         if (in.down(Act::Down)) throttle = std::max(0.0f, throttle - dt * 0.6f);
         if (in.hit(Act::Brake)) throttle = 0.0f;
         if (in.hit(Act::Map)) mapView = !mapView;
+        // (#1279) manoeuvre planner keys while the orbit map is up.
+        if (mapView) {
+            if (IsKeyPressed(KEY_PAGE_UP)) plannedDvPrograde += 10.0;
+            else if (IsKeyPressed(KEY_PAGE_DOWN)) plannedDvPrograde -= 10.0;
+            else if (IsKeyPressed(KEY_BACKSPACE)) plannedDvPrograde = 0.0;
+        }
         if (in.hit(Act::Autopilot)) { // the autopilot: to orbit, or (in orbit) down to a landing; again: manual
             if (autopilot != RocketAutopilot::Off) { autopilot = RocketAutopilot::Off; GameUI_Toast("Autopilot off: manual control"); }
             else {
@@ -1049,9 +1057,12 @@ static void DrawOrbitMap(Scene& world) {
     const double semiLatus = hl * hl / mu;
     double ra = -1.0, rp = semiLatus / (1.0 + e);
     if (e < 1.0) ra = semiLatus / (1.0 - e);
+    // (#1279) the orbit after the planned burn: a second conic, and it must fit the map extent.
+    const OrbitElements cur(mu, r, vv);
+    const OrbitElements planned = plannedDvPrograde != 0.0 ? PredictedConic(cur, plannedDvPrograde) : OrbitElements();
     // Screen layout.
     const float cx = GetScreenWidth() * 0.5f, cy = GetScreenHeight() * 0.5f, panel = GetScreenHeight() * 0.42f;
-    const double extent = std::max({ R * 1.6, rl * 1.15, e < 1.0 ? ra * 1.05 : rl * 2.0 });
+    const double extent = std::max({ R * 1.6, rl * 1.15, e < 1.0 ? ra * 1.05 : rl * 2.0, planned.ra > 0.0 ? planned.ra * 1.05 : 0.0 });
     const double s = panel / extent;
     auto toScreen = [&](double x, double y) { return Vector2{ cx + (float)(x * s), cy - (float)(y * s) }; };
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.82f));
@@ -1085,6 +1096,27 @@ static void DrawOrbitMap(Scene& world) {
         if (i > 0 && (prev.x != 0.0f || prev.y != 0.0f)) DrawLineEx(prev, sp, 2.0f, rr < R ? Fade(Ui().bad, 0.8f) : Fade(Ui().good, 0.9f));
         prev = sp;
     }
+    // (#1279) the planned-burn orbit: a second conic in MAGENTA with its own Pe/Ap.
+    if (plannedDvPrograde != 0.0 && planned.e < 1.0 && planned.semiLatus > 0.0) {
+        const double dW = atan2(dot(planned.P, Q), dot(planned.P, P));
+        Vector2 pprev{};
+        for (int i = 0; i <= 360; ++i) {
+            const double nu = -PI + 2.0 * PI * i / 360.0; // true anomaly from the predicted periapsis
+            const double rr = planned.semiLatus / (1.0 + planned.e * cos(nu));
+            if (rr <= 0.0 || rr > extent * 4.0) { pprev = {}; continue; }
+            const Vector2 sp = toScreen(rr * cos(nu + dW), rr * sin(nu + dW));
+            if (i > 0 && (pprev.x != 0.0f || pprev.y != 0.0f)) DrawLineEx(pprev, sp, 1.5f, Fade(MAGENTA, 0.9f));
+            pprev = sp;
+        }
+        const Vector2 ppe = toScreen(planned.rp * cos(dW), planned.rp * sin(dW));
+        DrawCircleV(ppe, 3.0f, MAGENTA);
+        DrawText(TextFormat("Pe' %.1f km", (planned.rp - R) / 1000.0), (int)ppe.x + 8, (int)ppe.y + 10, 14, MAGENTA);
+        if (planned.ra > 0.0) {
+            const Vector2 pap = toScreen(-planned.ra * cos(dW), -planned.ra * sin(dW));
+            DrawCircleV(pap, 3.0f, MAGENTA);
+            DrawText(TextFormat("Ap' %.1f km", (planned.ra - R) / 1000.0), (int)pap.x + 8, (int)pap.y + 10, 14, MAGENTA);
+        }
+    }
     // Apoapsis and periapsis.
     const Vector2 pe = toScreen(rp, 0.0);
     DrawCircleV(pe, 5.0f, ORANGE);
@@ -1108,6 +1140,9 @@ static void DrawOrbitMap(Scene& world) {
         if (tAp < 0) tAp += 2.0 * PI / n;
         info += TextFormat("   apoapsis in %.0f s   period %.0f min", tAp, 2.0 * PI / n / 60.0);
     }
+    info += plannedDvPrograde != 0.0
+        ? TextFormat("   planned burn %+.0f m/s (PgUp/PgDn step, Bsp clears)", plannedDvPrograde)
+        : "   PgUp/PgDn: plan a burn";
     DrawText(info.c_str(), 20, GetScreenHeight() - 70, 20, RAYWHITE);
 }
 
