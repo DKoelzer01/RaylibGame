@@ -142,6 +142,7 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         QuestBook_SavePins(f); // (#825) the player's pinned quests
         fputs(Skills_SaveText(LocalSession().skills).c_str(), f); // (#883) XP and perks
         fputs(ShapePicker::FavouritesLine().c_str(), f); // (#3406) the build shape picker's favourites
+        ShapePicker::HotbarShapeSave(f); // (#3406) the shapes bound to hotbar slots
         if (Magic_Enabled() || LocalSession().magic.sight) fputs(MagicSight_SaveText(LocalSession().magic).c_str(), f); // (#1249)
         if (Magic_Enabled()) fputs(Potion_SaveText(Potion_Local()).c_str(), f); // (#1254) potions running, the cleansing draught's day
     } else {
@@ -184,6 +185,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (ToolWear_LoadLine(tok, f)) return true;
         if (QuestBook_LoadPinLine(tok, f)) return true; // (#825)
         if (ShapePicker::LoadFavouritesLine(tok, f)) return true; // (#3406)
+        if (ShapePicker::LoadHotbarShapeLine(tok, f)) return true; // (#3406)
         if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
             char rest[256] = {};
             if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(LocalSession().skills, (std::string(tok) + rest).c_str());
@@ -894,6 +896,32 @@ TEST_F(SaveTest, TeamLinesRoundTrip) {
     EXPECT_EQ(Teams_OwnerOf(t), a);
     EXPECT_EQ(Teams_Owner(), a);
     EXPECT_EQ(r.quests, "quest 2\nside_done e0f\n");
+}
+
+// (#3406) The local record's "hotbarshape <slot> <part name>" line: the name is the rest of the line (it holds spaces), an old
+// record without it binds nothing, and the write puts it back.
+TEST_F(SaveTest, HotbarShapeLineIsReadAndConsumed) {
+    ShapePicker::Reset();
+    const std::string p = dir + "/hotbarshape.txt";
+    Spit(p, "hotbarshape 3 beam 1 m\nhotbarshape 0 slab\nsentinel_token 1\n");
+    RecordTarget t = LocalTarget();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64] = {};
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_STREQ(tok, "sentinel_token") << "the name's spaces were consumed with the line";
+    fclose(f);
+    EXPECT_EQ(ShapePicker::HotbarShape(3), "beam 1 m");
+    EXPECT_EQ(ShapePicker::HotbarShape(0), "slab");
+    const std::string q = dir + "/hotbarshape_out.txt";
+    { FILE* w = fopen(q.c_str(), "w"); WritePlayerLines(w, t); fclose(w); }
+    const std::string out = Slurp(q);
+    EXPECT_NE(out.find("hotbarshape 0 slab\nhotbarshape 3 beam 1 m\n"), std::string::npos) << "written ascending";
+    ShapePicker::Reset();
 }
 
 // Format 13: the world's extras hold the team and no player lines; the player's record beside it brings them back.
