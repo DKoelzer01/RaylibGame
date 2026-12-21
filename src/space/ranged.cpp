@@ -133,6 +133,7 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
             ApplyShotPerks(se, h.launcher); // (#3359) the launcher's ranged perks
             float dealt = 0.0f;
             const bool fell = Animals_HitEvent(h.creature, se, &dealt);
+            survival.lastDealtDamage = dealt; // (#3758) record the dealt damage for the hit-stop
             SkillPlay_RangedHitXp(h.launcher, h.damage, maxHp, fell, speciesId, elite, dealt, hpBefore, &paid); // (#3359) the shot pays the launcher's skill
             if (!fell) Animals_SetXpPaid(h.creature, paid); // (a kill removed it)
             if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, se.crit, false);
