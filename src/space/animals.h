@@ -134,6 +134,8 @@ void Animals_HitTrace(bool on);
 int Animals_HitTraceCount();
 const std::string& Animals_HitTraceLog();
 // (#1215) A typed hit (damage.h): through the species' resistances, with its status effect; true if it fell. dealtOut: the damage.
+Vector3 Animals_CentreOf(int index);                           // (#3391) body-local centre; (0,0,0): no such animal
+bool Animals_Resists(int index, const struct DamageEvent& e);  // (#3391) the creature resists a component of the hit
 bool Animals_HitEvent(int index, const struct DamageEvent& e, float* dealtOut = nullptr);
 const struct StatusState* Animals_Status(int index);         // (#1215 tests) its status effects (nullptr: no such animal)
 const struct PoiseState* Animals_Poise(int index);           // (#1217 tests) its poise and stagger (nullptr: no such animal)

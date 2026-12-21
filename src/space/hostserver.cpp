@@ -25,6 +25,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "survival.h"
+#include "damagenumbers.h" // (#3391) DamageNumbers_Split
 #include "armour.h"
 #include "world.h"
 #include "worldgenparams.h"
@@ -1571,6 +1572,25 @@ namespace {
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
         return true;
     }
+    // (#3391) What a joined player's hit is about to do, read before it lands (a kill removes the creature).
+    MsgHitResult HitResultOf(uint32_t session, int i, const DamageEvent& e, uint8_t source) {
+        MsgHitResult m;
+        auto rit = remotes.find(session);
+        const Planetoid* b = rit == remotes.end() ? nullptr : rit->second.player.nearest;
+        m.netId = Animals_NetId(i);
+        if (b && Animals_Body(i) == b->name) m.body = b->netId; // (another body: no number to place, the amount still goes)
+        m.pos = DVec3(Animals_CentreOf(i));
+        m.type = (uint8_t)e.type;
+        m.extraType = (uint8_t)e.extraType;
+        m.source = source;
+        m.flags = (uint8_t)((e.crit ? kNetHitCrit : 0) | (Animals_Resists(i, e) ? kNetHitResisted : 0));
+        return m;
+    }
+    // (#3391) ... and what it dealt, to the attacking client only. 0 (fully resisted or absorbed) is sent as 0.
+    void SendHitResult(uint32_t session, MsgHitResult m, const DamageEvent& e, float dealt) {
+        DamageNumbers_Split(dealt, e.amount, e.extraAmount, m.dealt, m.extraDealt); // the split a solo hit's number shows
+        if (const uint32_t conn = ConnOf(session)) SendMsg(conn, m);
+    }
     void OnAnimalHit(Scene& world, uint32_t session, uint64_t netId, int action = 0, int flags = 0, const std::string& item = std::string(), const std::string& data = std::string()) { // flags (#1509): 1 heavy, 2 from behind
         auto rit = remotes.find(session);
         uint64_t body = 0; Vector3 at{}; double scale = 1.0;
@@ -1615,7 +1635,9 @@ namespace {
         std::vector<InvSlot> gear;
         ++animalHits;
         float dealt = 0.0f;
+        const MsgHitResult hr = HitResultOf(session, i, ev, kNetHitMelee); // (#3391)
         const bool fell = Animals_HitNetEvent(netId, ev, drops, false, &dealt, session, Skills_CombatLevel(rit->second.skills), &gear);
+        SendHitResult(session, hr, ev, dealt);
         if (fell) CreditKill(session, netId, drops, gear);
         // (#3433) the hit pays the held weapon's skill into this player's SkillState (#3477: the kill too - it pays the rest of the fight)
         for (const SkillXpEvent& xp : SkillPlay_HitEvents(false, held, Weapon_BaseDamage(held, heldData), maxHp, fell, speciesId, elite, dealt, hpBefore, &paid))
@@ -3673,12 +3695,19 @@ int Host_CreativeGives() { return creativeGives; }
 int Host_CreativeRefused() { return creativeRefused; }
 int Host_LoadoutsRefused() { return loadoutsRefused; }
 std::string Host_HeldItem(uint32_t session) { return HeldItem(session); }
-bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut) {
+bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut, uint8_t source) {
+    const int i = Animals_FindNet(netId);
+    if (i < 0) return false;
+    float dealt = 0.0f;
+    const MsgHitResult hr = HitResultOf(session, i, e, source); // (#3391)
     std::vector<std::pair<std::string, int>> drops;
     std::vector<InvSlot> gear;
     auto rit = remotes.find(session);
     const int lvl = rit == remotes.end() ? 0 : Skills_CombatLevel(rit->second.skills);
-    if (!Animals_HitNetEvent(netId, e, drops, false, dealtOut, session, lvl, &gear)) return false;
+    const bool fell = Animals_HitNetEvent(netId, e, drops, false, &dealt, session, lvl, &gear);
+    if (dealtOut) *dealtOut = dealt;
+    SendHitResult(session, hr, e, dealt);
+    if (!fell) return false;
     CreditKill(session, netId, drops, gear);
     return true;
 }
@@ -3695,7 +3724,7 @@ void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, co
     auto rit = remotes.find(session);
     if (rit != remotes.end()) SkillPlay_ApplyShotPerks(rit->second.skills, launcher, hit); // (#3433) the launcher's ranged perks
     float dealt = 0.0f;
-    const bool killed = Host_HitCreature(session, Animals_NetId(creature), hit, &dealt);
+    const bool killed = Host_HitCreature(session, Animals_NetId(creature), hit, &dealt, kNetHitShot);
     for (const SkillXpEvent& ev : SkillPlay_HitEvents(true, launcher, shotDamage, maxHp, killed, speciesId, elite, dealt, hpBefore, &paid)) RemoteXp(session, ev.event.c_str(), ev.n);
     if (!killed) Animals_SetXpPaid(creature, paid);
 }

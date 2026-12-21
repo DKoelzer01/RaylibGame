@@ -124,6 +124,7 @@ struct NetClient {
     MsgBarterResult lastBarter;
     int caravanMsgs = 0; // (#3781) CaravanState messages heard
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
+    int hitResults = 0; MsgHitResult lastHitResult; // (#3391) the host's answers to our hits on creatures
     int forgeStates = 0; MsgForgeState lastForge; // (#1613) the host's forge sessions heard (counted), and the latest
     int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
     MsgFocusSlot lastFocusSlot; // (#2597 tests) the last FocusSlot heard

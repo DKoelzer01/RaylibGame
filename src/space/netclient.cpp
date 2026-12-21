@@ -176,6 +176,16 @@ namespace {
     }
     // (#3907) The victim's floating number from the server's hit: nothing when nothing was dealt or the hit was turned
     // aside (parried bit 1, dodged bit 2); else Split scales dealt across the two components and Taken floats them.
+    // (#3391) The host's answer to our own hit: the number it dealt floats on the creature, and the hit-stop reads it. A
+    // melee hit-stop started at the swing (lastDealtAt, animals.cpp), so only a shot starts one here; a spell has none in
+    // solo play either, so it only floats. A fully resisted hit records its 0.
+    static void NetClient_ApplyHitResult(SurvivalState& sv, const MsgHitResult& m) {
+        if (m.source != kNetHitSpell) sv.lastDealtDamage = m.dealt + m.extraDealt;
+        if (m.source == kNetHitShot) sv.lastDealtAt = SimTime();
+        if (Planetoid* b = Planetoid::findNet(m.body))
+            DamageNumbers_Spawn(m.body, m.pos, b->dirToWorld(Vector3Normalize(m.pos.toFloat())), m.dealt, (DamageType)m.type,
+                                m.extraDealt, (DamageType)m.extraType, (m.flags & kNetHitCrit) != 0, false);
+    }
     static void DamageFeedbackNumbers(const Planetoid* pb, const DVec3& local, const MsgDamage& dm) {
         if (!pb || dm.dealt <= 0.0f || (dm.outcome & 3) != 0) return;
         float p1 = 0.0f, p2 = 0.0f;
@@ -455,6 +465,15 @@ namespace {
                 if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;
                 if (gNetRole != NetRole::Client) return;
                 if (Planetoid* b = Planetoid::findNet(k.body)) CaveGas_BlastSeen(*b, k.id, k.local.toFloat(), k.radius);
+                return;
+            }
+            case NetMsg::HitResult: { // (#3391) what our own hit on a creature dealt, as the host resolved it
+                MsgHitResult m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                ++c.hitResults;
+                c.lastHitResult = m;
+                if (gNetRole != NetRole::Client) return; // (a host's in-process test client: its hit isn't the host player's)
+                NetClient_ApplyHitResult(LocalSession().survival, m);
                 return;
             }
             case NetMsg::FlareThrow: { // (#2079) the host's flare thrown on that body: the same flare here
@@ -1674,6 +1693,28 @@ TEST(NetClientDamage, VictimNumbersSplitAndTurnedAsideFloatNothing) {
     EXPECT_EQ(DamageNumbers_Live(), 0);
     DamageNumbers_Reset(); dm.outcome = 0; dm.dealt = 0.0f; DamageFeedbackNumbers(&body, local, dm); // nothing dealt
     EXPECT_EQ(DamageNumbers_Live(), 0);
+}
+
+// (#3391) The host's dealt amount replaces the prediction; only a shot starts a hit-stop; a resisted hit records 0.
+TEST(NetClientDamage, HitResultSetsDealtDamageAndFloatsTheHostsNumber) {
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    const bool saved = settings.damageNumbers; settings.damageNumbers = true;
+    SurvivalState sv; sv.lastDealtDamage = 20.0f; sv.lastDealtAt = -5.0;
+    MsgHitResult m; m.body = body.netId; m.pos = DVec3{ 0, 60000, 0 }; m.dealt = 6.0f; m.extraDealt = 2.0f; m.flags = kNetHitCrit;
+    DamageNumbers_Reset(); NetClient_ApplyHitResult(sv, m); // melee
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 8.0f);
+    EXPECT_DOUBLE_EQ(sv.lastDealtAt, -5.0) << "the swing set it";
+    ASSERT_EQ(DamageNumbers_Live(), 1);
+    const DamageNumber* n = DamageNumbers_At(0); ASSERT_TRUE(n);
+    EXPECT_FLOAT_EQ(n->value, 6.0f); EXPECT_FLOAT_EQ(n->extra, 2.0f); EXPECT_TRUE(n->crit); EXPECT_FALSE(n->taken);
+    DamageNumbers_Reset(); m.source = kNetHitShot; m.dealt = 0.0f; m.extraDealt = 0.0f; NetClient_ApplyHitResult(sv, m);
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 0.0f) << "a fully resisted hit";
+    EXPECT_DOUBLE_EQ(sv.lastDealtAt, SimTime());
+    EXPECT_EQ(DamageNumbers_Live(), 0);
+    sv.lastDealtDamage = 3.0f; m.source = kNetHitSpell; m.dealt = 9.0f; NetClient_ApplyHitResult(sv, m);
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 3.0f) << "a spell leaves the hit-stop alone";
+    EXPECT_EQ(DamageNumbers_Live(), 1);
+    DamageNumbers_Reset(); settings.damageNumbers = saved;
 }
 
 // (#4325) A joiner hears a change twice at worst (hostserver.cpp:632-633): the TreePlants apply path must leave

@@ -57,7 +57,7 @@ std::string Host_HeldItem(uint32_t session);          // (#1868) the item the se
 // Animals_HitNetEvent, and when it falls the kill is credited to that session (its team's count, the drops into its
 // inventory and to its client). True if it fell; dealtOut: the damage done.
 struct DamageEvent;
-bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
+bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr, uint8_t source = 2); // source: kNetHit* (#3391), 2 a spell
 // (#3433) A joined player's shot on creature `creature` (an Animals_ index) by the launcher `launcher` (base damage `shotDamage`):
 // the hit, their shot perks and the XP events of the hit.
 void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, const std::string& launcher, float shotDamage);
