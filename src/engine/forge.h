@@ -68,6 +68,13 @@ int Forge_Quality(const ForgeState& s, const ForgePattern& p, int anvilCap, int 
 const char* Forge_Grade(int q); // "Crude" < 90, "Common" 90-109, "Fine" 110-124, "Masterwork" >= 125
 int Forge_QuickQuality();       // the Quick forge: 95
 
+// (#1613) The anvil's quality cap by its tier: 1 bronze 118 (the only anvil in play), 2 steel 126 and 3 tungsten steel 130
+// (GUESS entries nobody reaches yet; the design doc names the numbers). Tiers outside 1..3 clamp into it.
+int Forge_AnvilCap(int anvilTier);
+// (#1613) The pattern an item or head part forges: the one whose id the name ends with after a '_' (bronze_pick_head,
+// rough_bronze_blade: "pick_head", "blade"), or the id itself; nullptr for anything else (an ingot, a bloom).
+const ForgePattern* Forge_PatternFor(const std::string& itemOrPart);
+
 struct ForgeResult {
     int q = 75;
     int waste = 0;

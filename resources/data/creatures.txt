@@ -10,6 +10,7 @@
 #              type=blunt|slash|pierce|heat|cold|energy  bite=1
 #   words:     say_windup= (the wind-up: "The <name> raises_its_pick!", also its telegraph caption)  say_hit= ("swings_its_pick_into_you"); _ for spaces (#1635, GUESS wording)
 #   defence:   resist=type:share,...  armour=
+#   parry_resist: 1 = bosses/heavies resist a parry's stagger: the parry wears their poise (#3686, GUESS rows, reversible)
 #   spawning:  habitat=surface|night|cave|mouth|dungeon  depth=min-max (m)  dark= (most light it spawns in, 0..1)
 #              cap= (per 64 m chunk)  respawn= (s)  nests=1
 #              region=karst,flooded (#1740: the underground regions it spawns in, underground.h names: none karst volcanic
@@ -45,7 +46,7 @@ cave_scavenger | scavenger | aggro=territorial firesafe=0 range=16 chase=30 angr
 # comes within 10 m (a torch or lantern carried, a lamp, a fire) or it is hit, then hunts a minute past the last; drawn to light
 # (a lit player is no safer). Its plank shield takes 85% of a non-blunt hit at its face: go round it, or use blunt. Its rusted
 # pick strikes slow and hard. Drops its pick, scrap and planks, and a quarter of the time a map fragment to a dungeon.
-lost_miner | undead | aggro=territorial firesafe=0 range=12 chase=24 angry=30 sight=14 darksight=0.3 hearing=8 light=drawn wake=light wakerange=10 shield=0.85 shieldarc=60 armour=3 damage=10 reach=1.7 windup=0.9 cooldown=1.8 knock=5 type=pierce poise=20 habitat=cave depth=40-400 dark=0.1 cap=2 respawn=1500 rare=map_fragment:1:0.25 sound_idle=miner_groan sound_alert=miner_rattle sound_telegraph=creature_telegraph_miner_raise sound_hurt=miner_hurt sound_death=miner_collapse say_windup=raises_its_pick say_hit=swings_its_pick_into_you essence=rot:1:0.2 mind=beast
+lost_miner | undead | aggro=territorial firesafe=0 range=12 chase=24 angry=30 sight=14 darksight=0.3 hearing=8 light=drawn wake=light wakerange=10 shield=0.85 shieldarc=60 armour=3 damage=10 reach=1.7 windup=0.9 cooldown=1.8 knock=5 type=pierce poise=20 habitat=cave depth=40-400 dark=0.1 cap=2 respawn=1500 rare=map_fragment:1:0.25 sound_idle=miner_groan sound_alert=miner_rattle sound_telegraph=creature_telegraph_miner_raise sound_hurt=miner_hurt sound_death=miner_collapse say_windup=raises_its_pick say_hit=swings_its_pick_into_you essence=rot:1:0.2 mind=beast parry_resist=1
 # Mineral ooze (#1226): slow, in wet karst by cave water and sumps, 10 m+ down. Its touch corrodes a held tool (15 strokes;
 # a tool that strikes it, 5). Cut (slash, pierce) it splits in two, twice at most; blunt hits and fire don't split it. It takes
 # on the colour of the ore where it lives and drops that ore (3; a split-off one, 1).
@@ -55,7 +56,7 @@ mineral_ooze | ooze | aggro=territorial range=6 chase=12 angry=15 sight=0 darksi
 # Every sentinel shoots: a 1.2 s charge-up (its eye glows red to white, lighting the room), then a dart at 28 m/s for 7,
 # out to 22 m: dodge it, or take it on a shield. Weak to blunt (x1.5), hard to cut (slash 40%, pierce 50% resisted, armour
 # 2), and it neither bleeds nor is poisoned. Drops a basic circuit, iron plates and scrap: a tech shortcut.
-ruin_sentinel | construct | aggro=territorial elite=0 firesafe=0 range=20 chase=24 angry=30 sight=26 darksight=0.8 hearing=14 ranged=sentinel_dart damage=6 reach=1.6 windup=0.6 cooldown=1.5 knock=3 type=blunt resist=blunt:-0.5,slash:0.4,pierce:0.5 armour=2 immune=bleed,poison habitat=dungeon cap=2 respawn=1800 sound_idle=sentinel_hum sound_alert=sentinel_ping sound_telegraph=creature_telegraph_sentinel_charge sound_hurt=sentinel_clang sound_death=sentinel_shutdown say_windup=hums_as_it_charges say_hit=strikes_you essence=order:1:0.25 mind=beast
+ruin_sentinel | construct | aggro=territorial elite=0 firesafe=0 range=20 chase=24 angry=30 sight=26 darksight=0.8 hearing=14 ranged=sentinel_dart damage=6 reach=1.6 windup=0.6 cooldown=1.5 knock=3 type=blunt resist=blunt:-0.5,slash:0.4,pierce:0.5 armour=2 immune=bleed,poison habitat=dungeon cap=2 respawn=1800 sound_idle=sentinel_hum sound_alert=sentinel_ping sound_telegraph=creature_telegraph_sentinel_charge sound_hurt=sentinel_clang sound_death=sentinel_shutdown say_windup=hums_as_it_charges say_hit=strikes_you essence=order:1:0.25 mind=beast parry_resist=1
 # The shade (#2496, the magic doc section 6): at Overburdened (burden 80+) one comes for its player once an in-game day,
 # announced first. It is weak (12 health, 4 cold a touch, a slow 0.8 s reach you can see), minds no other player, and fades if
 # its player gets away (burdensymptoms.cpp). Never spawned by the world. It always leaves Rot essence, often Void (GUESS: the

@@ -32,6 +32,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::TradeResult: return "trade result"; // (#4032)
         case NetMsg::FluidStamp: return "fluid stamp"; case NetMsg::FluidMismatch: return "fluid mismatch"; case NetMsg::FluidResyncWant: return "fluid resync want"; case NetMsg::FluidState: return "fluid state"; case NetMsg::FluidAction: return "fluid action"; // (#333)
         case NetMsg::TreePlants: return "tree plants"; // (#4325)
+        case NetMsg::FlareThrow: return "flare throw"; // (#2079)
         default: return "?";
     }
 }
@@ -705,6 +706,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::FluidState: { MsgFluidState m; return NetRead(r, m); } // (#333)
         case NetMsg::FluidAction: { MsgFluidAction m; return NetRead(r, m); } // (#333)
         case NetMsg::TreePlants: { MsgTreePlants m; return NetRead(r, m); } // (#4325)
+        case NetMsg::FlareThrow: { MsgFlareThrow m; return NetRead(r, m); } // (#2079)
         default: return false;
     }
 }
@@ -1236,6 +1238,14 @@ void NetWrite(NetWriter& w, const MsgTrapFx& m) {
 bool NetRead(NetReader& r, MsgTrapFx& m) {
     m.kind = r.u8(); m.body = r.varu(); m.plot = r.varu(); m.part = (int32_t)r.vari(); m.at = r.pos(); m.top = r.f32(); m.from = r.pos(); m.to = r.pos();
     if (m.kind > 1 || m.top < 0.0f || m.top > 4.0f) r.ok = false;
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgFlareThrow& m) {
+    Id(w, NetMsg::FlareThrow); w.u32(m.id); w.varu(m.body); w.pos(m.from); w.f32(m.vel.x); w.f32(m.vel.y); w.f32(m.vel.z);
+}
+bool NetRead(NetReader& r, MsgFlareThrow& m) {
+    m.id = r.u32(); m.body = r.varu(); m.from = r.pos(); m.vel.x = r.f32(); m.vel.y = r.f32(); m.vel.z = r.f32();
+    if (!(fabs(m.vel.x) < 200.0f && fabs(m.vel.y) < 200.0f && fabs(m.vel.z) < 200.0f)) r.ok = false;
     return Done(r);
 }
 // ---- #337 survival ----
@@ -1878,6 +1888,16 @@ TEST(NetProto, TrapFxRoundTrips) {
     EXPECT_EQ(b.kind, 1); EXPECT_EQ(b.body, 9u); EXPECT_EQ(b.plot, 400u); EXPECT_EQ(b.part, -1);
     EXPECT_NEAR(b.from.x, 1.5, 0.001); EXPECT_NEAR(b.to.z, -0.5, 0.001);
     MsgTrapFx bad{ 2, 9, 400, -1, {}, 0.0f, {}, {} };
+    EXPECT_FALSE(RoundTrip(bad, b));
+}
+
+TEST(NetProto, FlareThrowRoundTrips) {
+    MsgFlareThrow a{ 7, 42, { 1.0, 2.0, 3.0 }, { 0.0f, 12.0f, 0.0f } }, b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.id, 7u); EXPECT_EQ(b.body, 42u);
+    EXPECT_NEAR(b.from.x, 1.0, 1e-4); EXPECT_NEAR(b.from.y, 2.0, 1e-4); EXPECT_NEAR(b.from.z, 3.0, 1e-4);
+    EXPECT_NEAR(b.vel.x, 0.0f, 1e-4); EXPECT_NEAR(b.vel.y, 12.0f, 1e-4); EXPECT_NEAR(b.vel.z, 0.0f, 1e-4);
+    MsgFlareThrow bad{ 8, 42, {}, { 1e4f, 0.0f, 0.0f } };
     EXPECT_FALSE(RoundTrip(bad, b));
 }
 

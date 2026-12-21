@@ -360,11 +360,18 @@ int Composed_ConvertInventory(Inventory& inv, std::map<std::string, int>* wearUs
             auto it = wearUsed->find(s.id);
             if (it != wearUsed->end()) { if (it->second > 0) data = ItemData::SetInt(data, "w", it->second); wearUsed->erase(it); }
         }
-        const std::string old = s.id;
-        const int64_t extra = s.centi - 100; // tools hold one a cell; any more (an odd save) become copies of their own
+        const std::string old = s.id; // (#3551) the legacy id the copies come from
+        // (#3551) a corrupted record's count can be near 2^63 (an old per-material tool with a
+        // damaged count): make at most Inventory::kCells copies - the grid cannot hold more - and
+        // stop when a copy no longer fits. Decoding only; no save-format change.
+        const int64_t copies = std::min<int64_t>(std::max<int64_t>(s.centi - 100, 0) / 100, Inventory::kCells);
         s.id = cls; s.data = data; s.centi = 100;
         ++n;
-        for (int64_t k = extra; k >= 100; k -= 100) { ++inv.muted; inv.addInstance(cls, Composed_MakeData(ItemData::Get(data, "h"))); --inv.muted; ++n; }
+        for (int64_t k = 0; k < copies; ++k) {
+            ++inv.muted; const int cell = inv.addInstance(cls, Composed_MakeData(ItemData::Get(data, "h"))); --inv.muted;
+            if (cell < 0) break; // the grid is full; any more would not fit
+            ++n;
+        }
         (void)old;
     }
     return n;
@@ -523,6 +530,20 @@ TEST(Composed, ConvertInventoryMovesOldToolsAndTheirWear) {
     EXPECT_EQ(ToolDurabilityOf("tool_axe", Composed_MakeData("iron")), 400);
     EXPECT_EQ(ToolDurabilityOf("stone_axe", ""), 150) << "old ids still answer as before";
     EXPECT_EQ(Composed_ConvertInventory(inv, &wear), 0) << "converting again does nothing";
+}
+
+// (#3551) A fuzzed save can carry a count far beyond what the grid holds: the copies are capped, not looped.
+// The 61st cell is the off hand (Inventory::kOffHand), which a tool copy never goes into, so the cap leaves 60.
+TEST(Composed, ConvertInventoryCapsACorruptedCount) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Composed_Load());
+    Inventory inv;
+    inv.grid()[4] = { "stone_pickaxe", 4294967295LL };
+    inv.grid()[5] = { "iron_axe", (int64_t)9e18 };
+    const int n = Composed_ConvertInventory(inv, nullptr);
+    EXPECT_LE(n, Inventory::kCells + 2);
+    EXPECT_EQ(inv.count("stone_pickaxe") + inv.count("iron_axe"), 0);
+    EXPECT_EQ(inv.countInstances("tool_pickaxe") + inv.countInstances("tool_axe"), Inventory::kCells - 1);
 }
 
 TEST(Composed, AssemblyFromPartItems) {

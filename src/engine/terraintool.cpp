@@ -1013,7 +1013,7 @@ bool TerrainTool_PlantSaplingFor(Inventory& inv, Planetoid& body, Vector3 local,
     if (!PlantedLocate(*pf, *body.edits, local, id, ground) || Vector3Distance(ground, local) > 1.5f) return refuse("Can't plant there");
     std::vector<Plant> near;
     body.trees->plantsNear(ground, 3.0f, near);
-    if (!near.empty()) return refuse("Too close to another plant");
+    if (!near.empty() || PlantedNearStored(body.netId, ground, pf->radius, 3.0f)) return refuse("Too close to another plant");
     // The species: one of the wild trees around, so the local mix (a dominant species, two others) decides.
     std::vector<Plant> wood;
     body.trees->plantsNear(ground, 40.0f, wood);

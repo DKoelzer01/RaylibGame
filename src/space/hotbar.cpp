@@ -294,7 +294,9 @@ void Hotbar_DrawHUD(bool piloting) {
     const float sc = GameUI_HudScale(); // (#827, #925) the HUD's size
     const int n = kHotbarSlots, size = (int)(64 * sc), gap = (int)(6 * sc);
     const int w = n * size + (n - 1) * gap;
-    const int x0 = (GetScreenWidth() - w) / 2, y0 = GetScreenHeight() - size - (int)(44 * sc);
+    // (#575) the strip's centre sits at settings.hudPos[kHudHotbar] (screen fractions).
+    const int x0 = (int)(settings.hudPos[kHudHotbar][0] * GetScreenWidth() - w * 0.5f);
+    const int y0 = (int)(settings.hudPos[kHudHotbar][1] * GetScreenHeight() - size * 0.5f);
     DrawOffHand(x0 - size - (int)(18 * sc), y0, size, sc); // (#827) the off hand, left of the hotbar
     for (int i = 0; i < n; ++i) {
         const int x = x0 + i * (size + gap);

@@ -214,6 +214,11 @@ public:
     uint64_t stateHashFull() const;
     int64_t hashWords() const { return hashWordsN; } // state words stateHash has read since set-up
     int64_t hashRows() const { return hashRowsN; }   // rows stateHash has recomputed since set-up
+    // (#4901) For a reader that keeps values derived from the cells (Hybrid's column probes): per row j (ny entries), 1
+    // where a fill, a momentum or a support flag of the row may have changed since the last call; every row before the
+    // first. The marks are the hash caches' (a substep's computed rows, the edits, ports and sources), kept apart from
+    // them. Copies the flags to out and clears them.
+    void takeChangedRows(std::vector<uint8_t>& out);
     int64_t substeps() const { return nSub; }
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;
@@ -280,7 +285,8 @@ private:
     void wakeRow(int j) { rowAwake[j] = 1; dirtyRow(j); } // serial callers only (edits, port totals, sources)
     // (#4908) the hash caches: rowHash is valid for every row not in dirtyRows, hashMemo (the fold) while hashOk.
     // rowPorts: per row, its ports in port order. Serial callers only.
-    void dirtyRow(int j) { if (!rowDirty[j]) { rowDirty[j] = 1; dirtyRows.push_back(j); } hashOk = false; }
+    void dirtyRow(int j) { if (!rowDirty[j]) { rowDirty[j] = 1; dirtyRows.push_back(j); } rowChg[j] = 1; hashOk = false; }
+    std::vector<uint8_t> rowChg;             // (#4901) per row: marked since the last takeChangedRows
     uint64_t hashRow(int j) const;
     std::vector<std::vector<int>> rowPorts;
     mutable std::vector<uint64_t> rowHash;

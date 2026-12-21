@@ -136,6 +136,8 @@ inline bool IsPlantedId(uint64_t id) { return (id >> 63) != 0; }
 // above the generated surface). False when there is no ground within reach (air, a hill built above the generated surface).
 class PlanetField;
 bool PlantedLocate(const PlanetField& f, const TerrainDeltas& edits, Vector3 local, uint64_t& id, Vector3& ground);
+// (#4325) True when a stored planted record of body bodyId is within minDist of `ground` (records not yet in a built tile).
+bool PlantedNearStored(uint64_t bodyId, Vector3 ground, float radius, float minDist);
 
 // (#3256) An edit that removes the ground under a plant's root makes it fall. True when the generated
 // density (nullptr deltas) is solid 1 m and 4 m below the root (p.base - p.up*d, d = 1 m / 4 m) but the
