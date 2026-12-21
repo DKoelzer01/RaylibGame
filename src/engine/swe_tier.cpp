@@ -2764,6 +2764,7 @@ TEST(SweSites, TwoSitesHashFoldThenMerge) {
         r.end = w->stateHash();
         r.merges = w->merges();
         r.count = w->count();
+        EXPECT_GT(w->growChecks(), 0);
         EXPECT_EQ(w->growMismatches(), 0) << "the cached margin scan decides as the full scan";
         std::printf("[ swe sites ] two dams: %d growths, %d merges, %d site(s) at 20 s; hash %016llx; margin scan: %lld sides, "
                     "%lld mismatches, columns read %lld cached vs %lld full\n", w->grows(), w->merges(), w->count(),
@@ -2817,6 +2818,7 @@ TEST(SweSites, ThreeSitesParallelSameHash) {
             if (k == 40) { r.early = w.stateHash(); EXPECT_EQ(w.count(), 3) << "still apart after 1 s"; }
         }
         for (int s = 0; s < w.count(); ++s) EXPECT_EQ(w.site(s).worstLedgerUm(), 0);
+        EXPECT_GT(w.growChecks(), 0);
         EXPECT_EQ(w.growMismatches(), 0);
         r.end = w.stateHash();
         r.log = w.changes();
