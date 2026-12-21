@@ -145,7 +145,7 @@ wireless and cross-plot storage later at EV.
 - The controller projects a ghost (wrench or toggle; next layer brighter); the player places parts and forms with a
   wrench or hammer; no auto-build; parts list with "Craft missing" through the planner. Breaking any part unforms.
 - Tier = lowest of casings and energy hatch. Up to 4 parallel; stretchable ones add per segment. Throughput, not extra
-  metal (one extra byproduct roll for the large ore line). Overclock as single machines (x2 speed for x3 EU per tier).
+  metal (one extra byproduct roll for the large ore line). Overclock as single machines (x2 speed for x4 EU per tier).
   No maintenance. Energy hatches tiered; one item and one fluid hatch kind.
 - Wall sharing, GTNH-style: any block, hatches included, may serve several structures (controllers never); breaking a
   shared block unforms all users; shared energy hatch shortfall slows all evenly; shared output hatch reserves space at
@@ -155,7 +155,7 @@ wireless and cross-plot storage later at EV.
 
 ### Tiered machines and components (source: decisions.md)
 Every machine gets a variant per tier after its first, each with its own recipe; lower recipes overclock x2 speed for
-x3 EU/t per tier step, no cap; non-electric machines serve T1-3. Disassembly is an assembler mode. Components (#1614):
+x4 EU/t per tier step, no cap; non-electric machines serve T1-3. Disassembly is an assembler mode. Components (#1614):
 7 shapes (plate, rod, wire, gear, screw, spring, cable), one alloy per tier (brass T3, solder T4, electrum + invar T5,
 stainless T6, tungsten steel T7), all hand-craftable at 1.5-2x the machine's metal; yield order magic + tech best, tech =
 magic, hand worst; cost budget is report-only. Recipe picker ("Makes") saved per machine.

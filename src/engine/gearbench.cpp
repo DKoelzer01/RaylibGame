@@ -103,7 +103,7 @@ bool GearBench_LoadText(const std::string& text) {
             } else if (p[0] == "raise") {
                 if (p.size() != 3) return false; // raise | rarity | cost
                 int rar = 0;
-                if (!ToInt(p[1], rar) || rar < 2 || rar > 4) return false;
+                if (!ToInt(p[1], rar) || rar < 2 || rar > 5) return false;
                 int cost = 0;
                 if (!ToInt(p[2], cost) || cost < 1) return false;
                 if (raiseCost[rar] != 0) return false; // no duplicate rarity
@@ -171,7 +171,7 @@ int GearBench_RerollCost(int rarity) {
 }
 
 int GearBench_RaiseCost(int toRarity) {
-    if (toRarity < 2 || toRarity > 4) return 0;
+    if (toRarity < 2 || toRarity > 5) return 0;
     EnsureLoaded();
     return gRaiseCost[toRarity];
 }
@@ -322,13 +322,17 @@ GearBenchResult GearBench_Raise(Inventory& inv, int cell, uint64_t seed) {
     const std::string& data = slot.data;
     const int rarity = Gear_RarityOf(data);
     if (rarity == 0) { result.error = "a plain item has no rarity to raise"; return result; }
-    if (rarity == 4) { result.error = "Ancient needs Ancient essence"; return result; }
     if (rarity >= 5) { result.error = "already Ancient"; return result; }
     const int to = rarity + 1;
     const int cost = GearBench_RaiseCost(to);
-    const std::string shard = GearBench_ShardId(to);
+    std::string shard = GearBench_ShardId(to);
+    if (to == 5) { // (#3329) tier gate, paid in Ancient essence
+        if (Gear_TierOf(cls, data) < 6) { result.error = "Ancient reforge needs a tier 6 or higher item"; return result; }
+        if (cost < 1) { result.error = "Ancient needs Ancient essence"; return result; }
+        shard = "ancient_essence";
+    }
     if (inv.count(shard) < cost) {
-        result.error = "needs " + std::to_string(cost) + " " + std::string(Gear_RarityName(to)) + " shards";
+        result.error = to == 5 ? "Ancient needs Ancient essence" : "needs " + std::to_string(cost) + " " + std::string(Gear_RarityName(to)) + " shards";
         return result;
     }
     inv.remove(shard, cost);
@@ -588,16 +592,25 @@ TEST(GearBench, ReforgeCosts) {
     EXPECT_EQ(GearBench_RaiseCost(3), 4);
     EXPECT_EQ(GearBench_RaiseCost(4), 6);
     EXPECT_EQ(GearBench_RaiseCost(1), 0);
-    EXPECT_EQ(GearBench_RaiseCost(5), 0);
+    EXPECT_EQ(GearBench_RaiseCost(5), 1);
 
     // Test that a minimal valid text without reforge rows still works and leaves costs at 0
     const std::string minimalText = "salvage | 1 | 1 | 3\nsalvage | 2 | 2 | 5\nsalvage | 3 | 3 | 8\nsalvage | 4 | 5 | 12\nsalvage | 5 | 8 | 20\naffix | 2 | 6\n";
     EXPECT_TRUE(GearBench_LoadText(minimalText));
     EXPECT_EQ(GearBench_RerollCost(3), 0);
 
-    // Test that an invalid raise row (rarity 5) returns false and costs remain unchanged
-    EXPECT_FALSE(GearBench_LoadText(minimalText + "\nraise | 5 | 2\n"));
+    EXPECT_TRUE(GearBench_LoadText(minimalText + "\nraise | 5 | 2\n"));
+    EXPECT_EQ(GearBench_RaiseCost(5), 2);
+    EXPECT_FALSE(GearBench_LoadText(minimalText + "\nraise | 6 | 2\n"));
     EXPECT_EQ(GearBench_RerollCost(3), 0);
+}
+
+TEST(GearBench, AncientEssenceItem) {
+    UnitTest::EnsureItemDB();
+    const ItemDef* def = itemDB.find("ancient_essence");
+    ASSERT_NE(def, nullptr);
+    EXPECT_EQ(def->name, "Ancient essence");
+    EXPECT_EQ(def->kind, ItemKind::Resource);
 }
 
 TEST(GearBench, TransferCosts) {
@@ -912,7 +925,7 @@ TEST(GearBench, Raise) {
     EXPECT_EQ(r.rarity, 3);
     EXPECT_EQ(Gear_AffixesOf(inv.grid()[cell].data).size(), 3u);
 
-    const int mythicCell = inv.addInstance("weapon_sword", Gear_RollForTest("weapon_sword", Composed_MakeData("bronze"), 4, 7));
+    const int mythicCell = inv.addInstance("weapon_sword", Gear_RollForTest("weapon_sword", Composed_MakeData("titanium"), 4, 7));
     ASSERT_GE(mythicCell, 0);
     r = GearBench_Raise(inv, mythicCell, 17);
     EXPECT_FALSE(r.ok);
@@ -944,6 +957,80 @@ TEST(GearBench, Raise) {
     r = GearBench_Raise(inv, cell3, 11);
     ASSERT_TRUE(r.ok);
     EXPECT_EQ(inv.grid()[cell3].data, firstData);
+}
+
+TEST(GearBench, RaiseToAncient) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+
+    Inventory inv;
+    UnitTest::EnsureItemDB();
+    const std::string base = Gear_RollForTest("weapon_sword", Composed_MakeData("titanium"), 4, 7);
+    ASSERT_EQ(Gear_TierOf("weapon_sword", base), 6);
+    const int cell = inv.addInstance("weapon_sword", base);
+    ASSERT_GE(cell, 0);
+    inv.add("ancient_essence", 1);
+
+    GearBenchResult r = GearBench_Raise(inv, cell, 11);
+    ASSERT_TRUE(r.ok);
+    EXPECT_EQ(r.rarity, 5);
+    const std::string& data = inv.grid()[cell].data;
+    EXPECT_EQ(Gear_RarityOf(data), 5);
+    const std::vector<GearAffix> before = Gear_AffixesOf(base);
+    const std::vector<GearAffix> after = Gear_AffixesOf(data);
+    ASSERT_EQ(after.size(), before.size());
+    for (size_t i = 0; i < after.size(); ++i) EXPECT_EQ(after[i].id, before[i].id);
+    EXPECT_TRUE(InRange("weapon_sword", data, 5));
+    EXPECT_EQ(inv.count("ancient_essence"), 0);
+    EXPECT_EQ(r.shards, 1);
+    EXPECT_EQ(r.shard, "ancient_essence");
+}
+
+TEST(GearBench, RaiseToAncientRefusals) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    GearBenchTablesGuard g;
+
+    // (a) a Mythic item with no Ancient essence at all
+    Inventory inv;
+    UnitTest::EnsureItemDB();
+    const std::string mythic = Gear_RollForTest("weapon_sword", Composed_MakeData("titanium"), 4, 7);
+    const int cell = inv.addInstance("weapon_sword", mythic);
+    ASSERT_GE(cell, 0);
+    GearBenchResult r = GearBench_Raise(inv, cell, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "Ancient needs Ancient essence");
+    EXPECT_EQ(inv.grid()[cell].data, mythic);
+    EXPECT_EQ(inv.count("ancient_essence"), 0);
+
+    // (b) the essence in hand, but the item is too low a tier to reforge
+    Inventory inv2;
+    UnitTest::EnsureItemDB();
+    const std::string bronze = Gear_RollForTest("weapon_sword", Composed_MakeData("bronze"), 4, 7);
+    const int bronzeCell = inv2.addInstance("weapon_sword", bronze);
+    ASSERT_GE(bronzeCell, 0);
+    inv2.add("ancient_essence", 2);
+    r = GearBench_Raise(inv2, bronzeCell, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "Ancient reforge needs a tier 6 or higher item");
+    EXPECT_EQ(inv2.grid()[bronzeCell].data, bronze);
+    EXPECT_EQ(inv2.count("ancient_essence"), 2);
+
+    // (c) a raise to Epic still wants Epic shards, not the essence
+    Inventory inv3;
+    UnitTest::EnsureItemDB();
+    const std::string epic = Gear_RollForTest("weapon_sword", Composed_MakeData("titanium"), 3, 7);
+    const int epicCell = inv3.addInstance("weapon_sword", epic);
+    ASSERT_GE(epicCell, 0);
+    inv3.add("ancient_essence", 2);
+    r = GearBench_Raise(inv3, epicCell, 11);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "needs 6 Mythic shards");
+    EXPECT_EQ(inv3.grid()[epicCell].data, epic);
+    EXPECT_EQ(inv3.count("ancient_essence"), 2);
 }
 
 TEST(GearBench, ReforgeRefused) {

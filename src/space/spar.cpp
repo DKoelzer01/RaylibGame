@@ -499,7 +499,7 @@ GymFight Gym_RunFight(const CreatureSpec& c, const GymConfig& cfg, uint32_t figh
                     if (!legacy && (r == StrikeResult::Hit || r == StrikeResult::Blocked)) { Move_NoteHit(g.bs.mem, hp0 - bot.health, dmg); ++result.hitsNoted; if (k == 0) result.efficacyMin = std::min(result.efficacyMin, g.bs.mem.efficacy); } // (#3282) own-hit efficacy, as animals.cpp does for a hit that landed or was blocked
                     if (r == StrikeResult::Hit && baitFlag && now - baitAt < 3.0) { ++result.baitPaid; baitFlag = false; }
                     if (r == StrikeResult::Parried) { // (#1218) the attacker staggers 2 s
-                        if (poiseOn) Poise_Stagger(g.poise, PoiseTune::kParryStaggerTime);
+                        if (poiseOn) Poise_Parry(g.poise, g.poise.max * PoiseTune::kParryPoiseShare, c.parryResist, PoiseTune::kParryStaggerTime); // (#3686)
                         else g.stunUntil = now + 2.0;
                         Motor_Cancel(g.bs.motor);
                     }

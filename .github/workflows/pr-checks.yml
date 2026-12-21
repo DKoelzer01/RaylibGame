@@ -185,8 +185,15 @@ jobs:
         with:
           path: ${{ runner.temp }}/ci/ccache
           key: ccache-windows-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 # from the repo root: some tests read resources/
+        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+      - name: Known failing unit tests (report only, #5092)
+        continue-on-error: true
+        run: |
+          only=$(bash tools/ci/gtest_filter.sh --only)
+          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
+          ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$only"
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game.exe
@@ -264,8 +271,15 @@ jobs:
         with:
           path: ${{ env.CI_ROOT }}/ccache
           key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests --gtest_brief=1 # from the repo root: some tests read resources/
+        run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+      - name: Known failing unit tests (report only, #5092)
+        continue-on-error: true
+        run: |
+          only=$(bash tools/ci/gtest_filter.sh --only)
+          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
+          ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$only"
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game

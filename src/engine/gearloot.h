@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-struct LootSource { std::string id; int chance = 0; double w[6] = {}; int floor = 0; bool endgame = false; }; // chance: percent of a source's rolls that carry gear; w: rarity weights Common..Ancient
+struct LootSource { std::string id; int chance = 0; double w[6] = {}; int floor = 0; bool endgame = false; int uniquePct = 0; }; // chance: percent of a source's rolls that carry gear; w: rarity weights Common..Ancient; uniquePct: percent chance to drop a unique
 struct LootPoolItem { std::string cls, head, handle, binding; };
 struct LootOdds { int combatLevel = 0; int difficulty = 1; int elite = 0; }; // difficulty as survival.h worldDifficulty: 2 = hard; elite: 0 = none, otherwise the elite modifier id
 struct GearDrop { std::string cls, data; int rarity = 0; }; // cls empty = no gear

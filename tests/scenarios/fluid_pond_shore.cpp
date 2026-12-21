@@ -12,12 +12,14 @@
 #include <cmath>
 
 namespace {
-struct State { Vector3 centre{}; Vector3 up{ 0, 1, 0 }; } S;
+struct State { Vector3 centre{}, up{}, out{}, side{}; } S;
 
-// A camera `dist` m out from the pond's centre at `angle` (0: on the player's side), half that high, looking at the pond.
+// A camera `dist` m out from the pond's centre at `angle` (0: dist m from the pond centre toward the player), half that high, looking at the pond.
 void Look(ScenarioCtx& c, float dist, float angle) {
-    const Vector3 eye = Vector3Add(S.centre, { dist * sinf(angle), 0.5f * dist, -dist * cosf(angle) });
-    c.camera(eye, Vector3Add(S.centre, { 0.0f, -0.2f, 0.0f }), S.up);
+    const Vector3 eye = Vector3Add(S.centre,
+        Vector3Add(Vector3Scale(S.side, dist * sinf(angle)),
+            Vector3Add(Vector3Scale(S.out, -dist * cosf(angle)), Vector3Scale(S.up, 0.5f * dist))));
+    c.camera(eye, Vector3Add(S.centre, Vector3Scale(S.up, -0.2f)), S.up);
 }
 }
 
@@ -25,14 +27,18 @@ SCENARIO("fluid/pond-shore") {
     s.tags = { "fluid", "water" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
+    s.expectNoClip = true; // (#3457) the camera must stay out of the terrain for the whole run
     s.timeout = 150.0;
     s.step("carve a bowl", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         S = State{};
         const Vector3 feet = c.body->toLocalD(player.position).toFloat();
-        S.centre = Vector3Add(feet, { 0.0f, 0.0f, 8.0f }); // 8 m ahead on the flat ground (body-local +y is up)
-        TerrainEdit cut{ Vector3Add(S.centre, { 0.0f, 2.4f, 0.0f }), 3.0f, -1.0f, true }; // the ball's centre over the ground: a bowl 0.6 m deep
+        S.up = Vector3Normalize(feet); // radial: up at the spawn (body-local +y is not up, #3457)
+        S.out = Vector3Normalize(Vector3CrossProduct(S.up, fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        S.side = Vector3CrossProduct(S.up, S.out);
+        S.centre = Vector3Add(feet, Vector3Scale(S.out, 8.0f)); // 8 m from the feet along an arbitrary ground tangent
+        TerrainEdit cut{ Vector3Add(S.centre, Vector3Scale(S.up, 2.4f)), 3.0f, -1.0f, true }; // the ball's centre over the ground: a bowl 0.6 m deep
         ApplyTerrainEdits(*c.body, &cut, 1, EditCause::Test);
         return true;
     });
@@ -40,7 +46,7 @@ SCENARIO("fluid/pond-shore") {
         c.waitingFor("the bowl built (an idle world)");
         Look(c, 4.5f, 0.0f);
         if (c.t < 1.0 || !WorldIdle()) return false;
-        Fluid::Pour(*c.body, Vector3Add(S.centre, { 0.0f, -0.3f, 0.0f }), 1.5f);
+        Fluid::Pour(*c.body, Vector3Add(S.centre, Vector3Scale(S.up, -0.3f)), 1.5f);
         return true;
     });
     s.step("rest, then look at the shore from 3, 4.5 and 6 m", 90.0, [](ScenarioCtx& c) {
@@ -49,7 +55,7 @@ SCENARIO("fluid/pond-shore") {
         Look(c, dist, angle);
         if (c.t >= 20.0 && c.t < 20.1) c.cue();
         if (c.t < 56.0) return false;
-        const float inBowl = Fluid::FluidAt(*c.body, Vector3Add(S.centre, { 0.0f, -0.6f, 0.0f }), 3.0f, 0);
+        const float inBowl = Fluid::FluidAt(*c.body, Vector3Add(S.centre, Vector3Scale(S.up, -0.6f)), 3.0f, 0);
         const float all = Fluid::FluidAt(*c.body, S.centre, 8.0f, 0);
         c.note(TextFormat("after 56 s: %.2f m^3 in the bowl, %.2f within 8 m", inBowl, all));
         c.gt("most of the pour rests in the bowl (m^3)", inBowl, 1.0);

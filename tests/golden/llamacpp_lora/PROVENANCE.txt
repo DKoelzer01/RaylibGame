@@ -1,0 +1,16 @@
+SYNTHETIC, not a trained trader adapter. Random seeded values; only purpose is to compare adapter forward vs llama.cpp --lora (#3124).
+seed=702 rank=4 alpha=8 (scale 2) targets=q_proj,v_proj on all 28 layers; A~U(-0.05,0.05) [r,in], B~U(-0.02,0.02) [out,r]; stored f16 in gguf (generated f32)
+peft generator=tools/llm/synth_lora_peft.py (pure python), converter=convert_lora_to_gguf.py --outtype f16 (base config from Qwen/Qwen3-0.6B HF)
+llama.cpp_commit=e1c548b6be9366e4186d13419877fcdf4cf3e9aa
+model=/home/claude/models/Qwen3-0.6B-Q8_0.gguf
+model_sha256=9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
+adapter_gguf_sha256=1e78aac5278e8ec0f1d5766ad5674f3866ef7043bc7e1964ab53bd0acb3a975c
+prompt=Hello my name is
+threads=4 (CPU only, -ngl 0)
+date=2026-12-21T17:28:40Z
+convert_command=/home/claude/lanes/coordinator-6/venv-702/bin/python /home/claude/llm/r5/llama.cpp/convert_lora_to_gguf.py --base /home/claude/lanes/coordinator-6/hf-qwen3-0.6b --outtype f16 --outfile /home/claude/lanes/coordinator-6/wt/adapter-702/tests/golden/llamacpp_lora/synthetic-lora-qwen3-0.6b-r4.gguf /tmp/tmp.9OeIrHVlJw
+command=nice -n 10 /home/claude/llm/r5/llama.cpp/build-cpu/bin/llama-debug -m /home/claude/models/Qwen3-0.6B-Q8_0.gguf --lora /home/claude/lanes/coordinator-6/wt/adapter-702/tests/golden/llamacpp_lora/synthetic-lora-qwen3-0.6b-r4.gguf -p Hello my name is -t 4 -ngl 0 --no-warmup -c 512 --save-logits --logits-output-dir /home/claude/lanes/coordinator-6/wt/adapter-702/tests/golden/llamacpp_lora --verbose --tensor-filter ^(inp_embd|l_out-[0-9]+|result_norm|result_output)$
+files: synthetic-lora-qwen3-0.6b-r4.gguf (adapter), llamacpp-*.bin (f32 logits with --lora), *-tokens.bin, *-prompt.txt, layers.log, convert.log
+rba_command=rbmconvert --lora synthetic-lora-qwen3-0.6b-r4.gguf --base base.rbm synthetic-lora-qwen3-0.6b-r4.rba (base.rbm = rbmconvert Qwen3-0.6B-Q8_0.gguf base.rbm, 637781248 bytes, sha256 d3fe5b5f01808bc759a550caa7675ac208674e1935a6978207516fc422bdc869; rbmconvert built from this tree with g++ -O1; verified: llmrun decbench --adapter loads it against base.rbm)
+rba_sha256=d89de1cff0d5954b9d811b5b1c664090358e42ad6ce8869dd5da2d1095b93e3a
+layout=PEFT lora_A [r,in] / lora_B [out,r]; gguf a dims {in,r}, b dims {r,out}; .rba scale = alpha/rank = 2.0; q out=2048, v out=1024; k/o/gate/up/down absent (slots not present)

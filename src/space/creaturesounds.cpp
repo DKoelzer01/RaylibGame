@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "music.h"
 #include "worldtypes.h"
+#include "playersession.h"
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +48,14 @@ float CreatureSound_Danger(CreatureEvent e, float dist) {
 namespace {
     float threat = 0.0f;
 
+    double lastHitSeen = -1e9; // sim time of the last taken hit already fed (the camera trauma reads the same fields)
+
+    // (#4294) The damage points a hit taken since `seen` adds to combat danger: its strength (0..1, 20 damage = 1)
+    // scaled back to points by kHitFullDanger. 0 when already seen or strengthless. Pure for tests.
+    float CreatureSound_HitDamage(double lastHitAt, double seen, float lastHitStrength) {
+        return lastHitAt > seen && lastHitStrength > 0.0f ? lastHitStrength * MusicTune::kHitFullDanger : 0.0f;
+    }
+
     void OnEvent(const std::string& species, CreatureEvent e, uint64_t bodyId, Vector3 local, const std::string& rowSound) {
         if (!Audio_V2()) return;
         Planetoid* body = Planetoid::find(bodyId);
@@ -79,6 +88,11 @@ void CreatureSounds_Init() {
 }
 
 void CreatureSounds_Update(float dt) {
+    // (#4294) Hits the local player took since the last frame: the music danger layer on the same curve as
+    // creature threat. Runs even with audio off (the accumulation is harmless; Music_Reset clears it).
+    const SurvivalState& sv = LocalSession().survival;
+    const float hitDamage = CreatureSound_HitDamage(sv.lastHitAt, lastHitSeen, sv.lastHitStrength);
+    if (hitDamage > 0.0f) { lastHitSeen = sv.lastHitAt; Music_NoteDamage(hitDamage); }
     if (!Audio_V2()) return;
     if (threat > 0.0f) Music_SetDanger(threat);
     threat = std::max(0.0f, threat - dt / 10.0f); // a fight's tension lingers ~10 s after the last call
@@ -111,5 +125,25 @@ TEST(CreatureSounds, DangerNearOnly) {
     EXPECT_FLOAT_EQ(CreatureSound_Danger(CreatureEvent::Alert, 10.0f), 0.6f);
     EXPECT_FLOAT_EQ(CreatureSound_Danger(CreatureEvent::Idle, 1.0f), 0.0f);
     EXPECT_FLOAT_EQ(CreatureSound_Danger(CreatureEvent::Death, 1.0f), 0.0f);
+}
+
+TEST(CreatureSounds, HitDamagePureMapping) {
+    EXPECT_FLOAT_EQ(CreatureSound_HitDamage(10.0, 5.0, 0.5f), 10.0f);
+    EXPECT_FLOAT_EQ(CreatureSound_HitDamage(5.0, 5.0, 0.5f), 0.0f);
+    EXPECT_FLOAT_EQ(CreatureSound_HitDamage(4.0, 5.0, 0.5f), 0.0f);
+    EXPECT_FLOAT_EQ(CreatureSound_HitDamage(10.0, 5.0, 0.0f), 0.0f);
+}
+
+TEST(CreatureSounds, HitsRaiseCombatDanger) {
+    Music_Reset();
+    SurvivalState& sv = LocalSession().survival;
+    const double savedAt = sv.lastHitAt; const float savedStrength = sv.lastHitStrength;
+    sv.lastHitAt = 1e8; sv.lastHitStrength = 0.5f; // 10 damage; above any lastHitSeen so far
+    CreatureSounds_Update(0.0f);
+    EXPECT_FLOAT_EQ(Music_CombatDanger(), 0.5f);
+    CreatureSounds_Update(0.0f);
+    EXPECT_FLOAT_EQ(Music_CombatDanger(), 0.5f);
+    sv.lastHitAt = savedAt; sv.lastHitStrength = savedStrength;
+    Music_Reset();
 }
 #endif

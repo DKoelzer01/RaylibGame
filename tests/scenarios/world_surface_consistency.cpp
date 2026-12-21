@@ -232,6 +232,8 @@ SCENARIO("world/surface-consistency") {
         // Lakes near the start: dry floor and drowned shore on a 10 m grid.
         long lakeSamples = 0, dryFloor = 0, drowned = 0;
         int lakesSeen = 0;
+        long lakeCellSum = 0; // #2526 A/B: cells summed over the lakes below
+        float levelSum = 0.0f, levelMax = 0.0f; // the same lakes' water levels (m)
         std::vector<int> seen;
         for (float a = -kReach; a <= kReach; a += 200.0f) {
             for (float b = -kReach; b <= kReach; b += 200.0f) {
@@ -242,6 +244,9 @@ SCENARIO("world/surface-consistency") {
                 seen.push_back(id);
                 ++lakesSeen;
                 const RiverNetwork::LakeInfo& L = net->lakeInfo(id);
+                lakeCellSum += L.cells;
+                levelSum += L.level;
+                levelMax = std::max(levelMax, L.level);
                 const Vector3 u = Vector3Normalize(Vector3CrossProduct(L.dir, fabsf(L.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
                 const Vector3 v = Vector3CrossProduct(L.dir, u);
                 const float span = L.r + RiverNetwork::kLakeMargin;
@@ -263,6 +268,12 @@ SCENARIO("world/surface-consistency") {
                           lakesSeen, kReach, lakeSamples, dryFloor, drowned));
         c.metric("lake dry-floor samples", (double)dryFloor, "samples");
         c.metric("lake drowned-shore samples", (double)drowned, "samples");
+        // #2526 A/B (RAYLIBGAME_LAKE_SPILL): the spill rule lowers levels (rim vs highest fill) but not the cell set,
+        // so the cell sum must be equal across sides and the mean/max levels lower with the rule on.
+        c.metric("lakes within 6 km of the start", (double)lakesSeen, "lakes");
+        c.metric("lake cells within 6 km of the start", (double)lakeCellSum, "cells");
+        c.metric("mean lake level within 6 km of the start", lakesSeen ? (double)(levelSum / lakesSeen) : 0.0, "m");
+        c.metric("max lake level within 6 km of the start", (double)levelMax, "m");
         // Perched river points by cause (#2522, for step 3 #2524): water/river-on-ground's walk (every 10 m of centre line, the
         // bed over 3 m above the ground), each point filed under the first cause that holds: the ground before any water
         // shaping (relief faded as by a river) already lies that far under the bed (the level was set too high); another

@@ -1,11 +1,11 @@
 ---
 id: water.water-shader
-title: The water shader: inputs, fluid kinds, current, foam, debug view
+title: "The water shader: inputs, fluid kinds, current, foam, debug view"
 kind: subsystem
 area: water
 topics: [rendering, shader, fluids]
 sources: [resources/water.fs:main, resources/water.vs:main, src/engine/fluid.cpp:Fluid::BindKindUniforms, src/engine/world.cpp:Planetoid::drawTransparent, src/engine/object.cpp:Chunk::drawWater, src/engine/object.cpp:Chunk::uploadWater, src/engine/scene.cpp:BeginWaterStencil, src/engine/scene.h:water, src/engine/voxel.cpp:MeshChunkWater, "#361", "#423", "#677", "#695", "#1164", "#2493", "#3420", "#3446"]
-paths: [resources/water.fs, resources/water.vs, src/engine/fluid.cpp, src/engine/world.cpp, src/engine/object.cpp, src/engine/scene.cpp, src/engine/voxel.cpp]
+paths: [resources/water.fs, resources/water.vs, src/engine/fluid.cpp, src/engine/world.cpp, src/engine/object.cpp, src/engine/scene.cpp, src/engine/voxel.cpp, src/engine/swedbg.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-13 75a02bd6 kb-cards-water-batch2-3893c
@@ -80,3 +80,6 @@ default on. Not captured: the wide lobe with the sun in the reflection direction
 Film opacity ramp (#3420, #3446): `thin = smoothstep(0.0, edgeFade, thick)` (water.fs) is the only lever between water thickness and on-screen opacity - `thin` is consumed at exactly one line, `alpha = max(alpha, kWetAlpha * wet) * thin`. `edgeFade` starts at `kEdgeFade` and widens to the thickness one pixel spans when `filmDrape` (RAYLIBGAME_WATER_FILM_DRAPE=1) is set. Naively widening it (a linear ramp over a few cm) makes a 5 mm film several times more transparent - it worsens "thin films show the floor" and breaks the `water/film-alpha` scenario's visibility floor (tests/scenarios/water_film_alpha.cpp). A widening ramp must be concave (e.g. `pow(smoothstep, 0.2)`) so a millimetre film keeps at least the old `kEdgeFade` share; `pow(0, c) = 0` keeps the sheet edge fading to nothing.
 
 Where the water-specific uniforms are wired: the thickOn / filmDrape statics and their SetShaderValue block (thicknessAllowed included) sit in Scene::drawScene's own body in scene.cpp - anchor: `static const int filmDrape = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE")` - not inside the prepareWater lambda. New water uniforms follow the same pattern: EnvFlag static + SetShaderValue in that block (#3420). Pin the insertion by that anchor text, never by line number.
+
+## Standalone draws (#4339 slice 1)
+Any draw through the water material outside the chunk-batch code must set the per-draw water uniforms itself, or fragments vanish: chunkClipMax to a huge value (the noClip {1e9,1e9,1e9} of waterhf.cpp:426-427 — water.fs:139 discards every fragment whose fragChunkPos, the vertexPosition of water.vs:28, exceeds chunkClipMax, and debug quads are grid-local metres), chunkTexOrigin {0,0,0}, sunOccluder {0,0,0,0} (w = 0: no occluder) and hfMode 0 (1 holds back the heightfield top surface, worldtypes.h:78). swedbg::Draw3D (src/engine/swedbg.cpp, #4339) is the first such draw. Also: the Scene onDraw3D callback runs after EndWaterStencil (scene.cpp:1292 vs the onDraw3D call at scene.cpp:1322), so the water stencil is inactive inside it.

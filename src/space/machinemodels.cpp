@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <vector>
 #include <unordered_map>
 
@@ -699,7 +700,8 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
     if (pc.version != plot.version) {
         pc.version = plot.version;
         pc.spots.clear();
-        const double probeSpots0 = PartsProbe_On() ? GetTime() : 0.0; // (#3564)
+        const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+        const double probeSpots0 = probeOn ? GetTime() : 0.0; // (#3564)
         for (size_t i = 0; i < plot.parts.size(); ++i) {
             const Part& part = plot.parts[i];
             // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
@@ -718,7 +720,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
             }
             pc.spots.push_back(s);
         }
-        if (probeSpots0 > 0.0) Profiler_Sample("probe:machinemodels spots", (GetTime() - probeSpots0) * 1000.0); // (#3564)
+        if (probeOn) Profiler_Sample("probe:machinemodels spots", (GetTime() - probeSpots0) * 1000.0); // (#3564)
     }
     return pc;
 }
@@ -1164,21 +1166,31 @@ void Machines_Draw3D(Scene& world) {
     MultiblockModels_Draw3D(world); // (#1429 PR 6) multiblock status lamps and seams
 }
 
-bool Machine_RaycastDetails(const Plot& plot, Vector3 o, Vector3 d, float maxDist, int& part, float& dist) {
-    // Chimneys stand out of the casing's cells (#285): a box round each, in plot metres (slab test).
-    bool hit = false;
-    for (size_t i = 0; i < plot.parts.size(); ++i) {
-        if (plot.parts[i].type == PartType::Count || (!IsMachine(plot.parts[i].type) && plot.parts[i].type != PartType::HandPump)) continue;
-        MachineSpot s;
-        Stack st[4];
-        if (!SpotOf(plot, i, s)) continue;
-        const int n = Stacks(s.type, s.f, st);
-        for (int k = 0; k < n; ++k) {
-            const float r = st[k].r * 1.25f;
-            const Vector3 lo = { s.floorPlot.x + st[k].x - r, s.floorPlot.y + s.f.h, s.floorPlot.z + st[k].z - r };
-            const Vector3 hi = { s.floorPlot.x + st[k].x + r, s.floorPlot.y + s.f.h + st[k].h + 0.06f, s.floorPlot.z + st[k].z + r };
+// Chimneys stand out of the casing's cells (#285): a box round each, in plot metres (slab test).
+namespace {
+    struct ChimneyBox { int part; Vector3 lo, hi; };
+    // (#4863) Every machine's chimney boxes, in part order. Cached per plot (see ChimneyBoxesOf): the footprint work runs only when the plot changed.
+    void BuildChimneyBoxes(const Plot& plot, std::vector<ChimneyBox>& out) {
+        out.clear();
+        for (size_t i = 0; i < plot.parts.size(); ++i) {
+            if (plot.parts[i].type == PartType::Count || (!IsMachine(plot.parts[i].type) && plot.parts[i].type != PartType::HandPump)) continue;
+            MachineSpot s;
+            Stack st[4];
+            if (!SpotOf(plot, i, s)) continue;
+            const int n = Stacks(s.type, s.f, st);
+            for (int k = 0; k < n; ++k) {
+                const float r = st[k].r * 1.25f;
+                out.push_back({ (int)i,
+                    { s.floorPlot.x + st[k].x - r, s.floorPlot.y + s.f.h, s.floorPlot.z + st[k].z - r },
+                    { s.floorPlot.x + st[k].x + r, s.floorPlot.y + s.f.h + st[k].h + 0.06f, s.floorPlot.z + st[k].z + r } });
+            }
+        }
+    }
+    bool RaycastChimneyBoxes(const std::vector<ChimneyBox>& boxes, Vector3 o, Vector3 d, float maxDist, int& part, float& dist) {
+        bool hit = false;
+        for (const ChimneyBox& b : boxes) {
             float t0 = 0.0f, t1 = maxDist;
-            const float oa[3] = { o.x, o.y, o.z }, da[3] = { d.x, d.y, d.z }, la[3] = { lo.x, lo.y, lo.z }, ha[3] = { hi.x, hi.y, hi.z };
+            const float oa[3] = { o.x, o.y, o.z }, da[3] = { d.x, d.y, d.z }, la[3] = { b.lo.x, b.lo.y, b.lo.z }, ha[3] = { b.hi.x, b.hi.y, b.hi.z };
             bool miss = false;
             for (int a = 0; a < 3 && !miss; ++a) {
                 if (fabsf(da[a]) < 1e-8f) { miss = oa[a] < la[a] || oa[a] > ha[a]; continue; }
@@ -1187,10 +1199,31 @@ bool Machine_RaycastDetails(const Plot& plot, Vector3 o, Vector3 d, float maxDis
                 t0 = std::max(t0, ta); t1 = std::min(t1, tb);
                 miss = t0 > t1;
             }
-            if (!miss && t0 < maxDist) { maxDist = t0; part = (int)i; dist = t0; hit = true; }
+            if (!miss && t0 < maxDist) { maxDist = t0; part = b.part; dist = t0; hit = true; }
         }
+        return hit;
     }
-    return hit;
+    // Keyed by the plot's instance serial (never reused, unlike an address a replaced plot can take over); an entry is reused only
+    // while the plot's id, version and part count match (place / remove bump the version). The map is cleared when it outgrows
+    // the plots a session holds, so plots that are gone do not pile up.
+    struct ChimneyCache { uint32_t id = 0, version = 0; size_t parts = 0; bool valid = false; std::vector<ChimneyBox> boxes; };
+    std::unordered_map<uint64_t, ChimneyCache> chimneyCache;
+    uint64_t chimneyBuilds = 0;
+    constexpr size_t kChimneyCacheMax = 256;
+    const std::vector<ChimneyBox>& ChimneyBoxesOf(const Plot& plot) {
+        if (chimneyCache.size() >= kChimneyCacheMax && !chimneyCache.count(plot.serial.v)) chimneyCache.clear();
+        ChimneyCache& c = chimneyCache[plot.serial.v];
+        if (!c.valid || c.id != plot.id || c.version != plot.version || c.parts != plot.parts.size()) {
+            BuildChimneyBoxes(plot, c.boxes);
+            c.id = plot.id; c.version = plot.version; c.parts = plot.parts.size(); c.valid = true;
+            ++chimneyBuilds;
+        }
+        return c.boxes;
+    }
+}
+
+bool Machine_RaycastDetails(const Plot& plot, Vector3 o, Vector3 d, float maxDist, int& part, float& dist) {
+    return RaycastChimneyBoxes(ChimneyBoxesOf(plot), o, d, maxDist, part, dist);
 }
 
 bool Machines_TestStack() {
@@ -1239,5 +1272,88 @@ TEST(MachineLook, FromTheFactoryStatusAndItsGlow) { // (#2773)
     for (int i = 0; i < 200; ++i) { const float e = MachineLook_Emissive(MachineLook::Blocked, i * 0.01); lo = std::min(lo, e); hi = std::max(hi, e); }
     EXPECT_NEAR(lo, 0.3f, 0.01f) << "a blocked machine's glow pulses down to idle's";
     EXPECT_NEAR(hi, 1.0f, 0.01f) << "and up to working's";
+}
+// (#4863) The cached chimney boxes give the same hit as boxes rebuilt for every ray, across an edit, and rebuild only on a change.
+TEST(Machines, RaycastDetailsCacheMatchesFreshBoxesAcrossAnEdit) {
+    Plot plot;
+    plot.east = { 1, 0, 0 }; plot.up = { 0, 1, 0 }; plot.north = { 0, 0, 1 };
+    for (int i = 0; i < 6; ++i) plot.place({ i % 2 ? PartType::Furnace : PartType::Kiln, { i * 3, 0, 0 }, 0 });
+    int hits = 0;
+    auto sameAsFresh = [&](const char* when) {
+        std::vector<ChimneyBox> fresh;
+        hits = 0;
+        for (int i = 0; i < 6; ++i) for (int zi = 0; zi < 8; ++zi) {
+            const Vector3 o = { i * 3 * kCellSize + 0.5f, 0.5f + 0.25f * (float)zi, -2.0f };
+            int pa = -1, pb = -1; float da = 0.0f, db = 0.0f;
+            BuildChimneyBoxes(plot, fresh);
+            const bool a = RaycastChimneyBoxes(fresh, o, { 0, 0, 1 }, 6.0f, pa, da);
+            const bool b = Machine_RaycastDetails(plot, o, { 0, 0, 1 }, 6.0f, pb, db);
+            ASSERT_EQ(a, b) << when;
+            if (a) { ++hits; EXPECT_EQ(pa, pb) << when; EXPECT_EQ(da, db) << when; }
+        }
+        BuildChimneyBoxes(plot, fresh); // plus a ray through the centre of every chimney box, which must hit
+        for (const ChimneyBox& cb : fresh) {
+            const Vector3 o = { (cb.lo.x + cb.hi.x) * 0.5f, (cb.lo.y + cb.hi.y) * 0.5f, -2.0f };
+            int pa = -1, pb = -1; float da = 0.0f, db = 0.0f;
+            const bool a = RaycastChimneyBoxes(fresh, o, { 0, 0, 1 }, 6.0f, pa, da);
+            const bool b = Machine_RaycastDetails(plot, o, { 0, 0, 1 }, 6.0f, pb, db);
+            ASSERT_EQ(a, b) << when;
+            if (a) { ++hits; EXPECT_EQ(pa, pb) << when; EXPECT_EQ(da, db) << when; }
+        }
+    };
+    // A ray through part 0's chimney (its box's centre height and x), from in front of the plot.
+    auto rayThroughPart0 = [&](int& part) {
+        std::vector<ChimneyBox> fresh;
+        BuildChimneyBoxes(plot, fresh);
+        for (const ChimneyBox& b : fresh) if (b.part == 0) {
+            const Vector3 o = { (b.lo.x + b.hi.x) * 0.5f, (b.lo.y + b.hi.y) * 0.5f, -2.0f };
+            float dist = 0.0f;
+            return Machine_RaycastDetails(plot, o, { 0, 0, 1 }, 6.0f, part, dist);
+        }
+        return false;
+    };
+    const uint64_t b0 = chimneyBuilds;
+    sameAsFresh("before the edit");
+    EXPECT_GT(hits, 0) << "some of the rays must hit a chimney, or the comparison proves nothing";
+    EXPECT_EQ(chimneyBuilds, b0 + 1) << "48 rays on an unchanged plot build the boxes once";
+    int part = -1;
+    ASSERT_TRUE(rayThroughPart0(part)) << "a ray through the first kiln's chimney hits before the edit";
+    EXPECT_EQ(part, 0);
+    plot.place({ PartType::Battery, { 0, 3, 0 }, 0 }); // caps the first kiln's chimney
+    sameAsFresh("after the edit");
+    EXPECT_EQ(chimneyBuilds, b0 + 2) << "the edit rebuilt them once";
+    {
+        std::vector<ChimneyBox> fresh;
+        BuildChimneyBoxes(plot, fresh);
+        bool any0 = false;
+        for (const ChimneyBox& b : fresh) any0 = any0 || b.part == 0;
+        EXPECT_FALSE(any0) << "the Battery over the first kiln removes its chimney box";
+    }
+    plot.remove(0);
+    sameAsFresh("after a removal");
+    EXPECT_EQ(chimneyBuilds, b0 + 3);
+}
+// (#4863) A plot replaced in the same storage with the same id, version and part count is not served the old plot's boxes.
+TEST(Machines, RaycastDetailsCacheIgnoresAReplacedPlotAtTheSameAddress) {
+    auto fill = [](Plot& p, PartType t) {
+        p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+        p.place({ t, { 0, 0, 0 }, 0 });
+    };
+    alignas(Plot) unsigned char storage[sizeof(Plot)];
+    Plot* p = new (storage) Plot;
+    fill(*p, PartType::Kiln);
+    const uint32_t id = p->id, version = p->version; const size_t n = p->parts.size();
+    const std::vector<ChimneyBox> first = ChimneyBoxesOf(*p);
+    ASSERT_FALSE(first.empty());
+    p->~Plot();
+    Plot* q = new (storage) Plot; // the same address
+    ASSERT_EQ(q, p);
+    fill(*q, PartType::Battery); // a part with no chimney: same id, version and part count as before
+    ASSERT_EQ(q->id, id); ASSERT_EQ(q->version, version); ASSERT_EQ(q->parts.size(), n);
+    std::vector<ChimneyBox> fresh;
+    BuildChimneyBoxes(*q, fresh);
+    EXPECT_EQ(ChimneyBoxesOf(*q).size(), fresh.size()) << "the new plot's boxes, not the old plot's";
+    EXPECT_NE(fresh.size(), first.size());
+    q->~Plot();
 }
 #endif

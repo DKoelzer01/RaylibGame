@@ -3,6 +3,7 @@
 #include <thread>
 #include "llm.h"
 #include "envflag.h"
+#include "structplan.h"
 
 bool Plan_LlmEnabled() {
     return EnvFlagOr("RAYLIBGAME_PLAN_LLM", false);
@@ -69,6 +70,22 @@ PlanHintsReply Plan_RequestHints(const PlanCtx& ctx) {
     reply.hints = hints;
     reply.usedFallback = false;
     return reply;
+}
+
+void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints) {
+    if (!hints.purpose.empty()) brief.purpose = hints.purpose;
+    if (!hints.size.empty()) brief.size = hints.size;
+    if (!hints.era.empty()) brief.era = hints.era;
+    if (!hints.building.empty()) brief.building = hints.building;
+    if (hints.storeys != 0) brief.storeys = hints.storeys;
+    if (hints.wear10 >= 0) brief.wear = static_cast<float>(hints.wear10) / 10.f;  // 0..9 -> 0.0..0.9
+    if (hints.budget != 0 && hints.budget < brief.partBudget) brief.partBudget = hints.budget;  // budget only lowers
+    for (const auto& f : hints.facts) {
+        const std::string key = "@" + f.first;  // hint slot has no @, SiteBrief fact slot has it
+        bool replaced = false;
+        for (auto& e : brief.facts) if (e.first == key) { e.second = f.second; replaced = true; break; }
+        if (!replaced) brief.facts.emplace_back(key, f.second);
+    }
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS

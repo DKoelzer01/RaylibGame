@@ -2,9 +2,9 @@
 #define FLUIDKERNEL_H
 #include "envflag.h"
 
-// The fluid step on the CPU (#654): the same three passes as resources/compute/fluid_step.comp, over the same packed
-// layout, so a machine without compute shaders (a headless dedicated server, FLUID_CPU=1) simulates water as the GPU does.
-// Keep the two in step: a change to one is a change to the other.
+// The fluid step on the CPU (#654): the four passes (0 fall, 1 plan, 2 apply, 3 move; pass 3 is the column move) over the packed
+// layout the GPU step used. The GPU fluid step (resources/compute/fluid_step.comp) is removed (#4907): water is CPU only,
+// lockstep in multiplayer (decisions.md, 12-12), so there is no GPU twin to keep in step.
 //
 // Cells: uint32 = fill (bits 0-7) | flags (8-15) | target (16-23) | ground share (24-31), slot * 4096 + x + 16 y + 256 z.
 // Faces (#642): per cell P (vec4: momentum flows across +x / +y as applied, carried units) and N (two vec4: this substep's
@@ -77,7 +77,7 @@ struct Grid {
     std::vector<Vec4> faceN;      // two vec4 a cell
     std::vector<int> nbr;         // slot * 6 + face (-x +x -y +y -z +z), -1 none
     std::vector<uint8_t> processed; // per slot
-    std::vector<uint32_t> flags;  // per slot: bit 0 changed, bits 1-6 face requests
+    std::vector<uint32_t> flags;  // per slot: bit 0 changed, bits 1-6 face requests, bit 7 flowing (#747, RAYLIBGAME_FLUID_FLOW_SPLIT; never set with the switch off)
     std::vector<int> delta;       // per cell: column-pair flow units this substep (#680; zeroed in the vertical pass)
     // The column pairs' limiter (#680): pass 1 plans each pair's units and adds them to its giver's and taker's demand;
     // the move pass scales every pair by min(1, avail / out, room / in), so no cell gives or takes more than it has.

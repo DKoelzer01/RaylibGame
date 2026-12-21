@@ -18,7 +18,7 @@ on frame grabs and the "look" verb) and `_LOOK_EVERY` (every Nth model turn the 
 asked; 0 = off; needs `_LOOK` too). A task that says "add a flag next to the other --pt- flags" has no such place:
 follow the env style.
 
-**Command override.** `RAYLIBGAME_PLAYTEST_LLM_CMD` (raw getenv in `PtLlm_CallCore`, src/space/ptllm.cpp) replaces the whole
+**Command override.** `RAYLIBGAME_PLAYTEST_LLM_CMD` (raw getenv in `PtLlm_Call`, src/space/ptllm.cpp) replaces the whole
 HTTP call with a command whose stdout is the reply body, so a unit test can fake a model with no server. The API key still
 travels only in the bodyFile + ".authheader" file, never on the command line.
 

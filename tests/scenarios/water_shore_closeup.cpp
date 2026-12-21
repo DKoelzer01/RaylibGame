@@ -125,7 +125,7 @@ SCENARIO("water/shore-closeup") {
     s.timeout = 300.0;
     s.expectNoClip = true; // the eye sits 0.4 m over the ground: it must never be inside terrain
     s.args = { "--grass-dist", "1" }; // the savanna's grass hides a film: it fades out beyond 1 m of the eye
-    s.env = { { "FLUID_CPU", "1" }, { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; // a headless run: the CPU fluid step, and films that stand
+    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; // a headless run: films that stand
 
     s.step("find a slope near the start", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");

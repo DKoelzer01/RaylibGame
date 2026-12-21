@@ -73,6 +73,8 @@ namespace {
         double t0 = 0.0;
         GLuint query[2] = { 0, 0 };         // (#1924) GPU timestamps before the uploads and after the readback copy
         bool timed = false;
+        std::vector<BlockGpu> pBlocks;      // (#4899) Dispatch's packing scratch: cleared and refilled per batch, capacity kept
+        std::vector<float> pGrid, pIsl, pCav;
     };
 
     struct State {
@@ -140,6 +142,8 @@ namespace {
         S.field = &pf;
     }
 
+    void FinishOnCpu(Slot& sl); // defined below, with the fence helpers (#3040)
+
     // Uploads the slot's jobs (all of one field) and dispatches them; sets the fence.
     void Dispatch(Slot& sl, bool readback = false) { // readback: into the mapped ring when it can (the streaming pump)
         // (#1924) Streaming batches are timed for the frame budget: timestamps, not a GL_TIME_ELAPSED query (GpuTimer's
@@ -151,8 +155,14 @@ namespace {
         }
         const PlanetField& pf = *sl.jobs.front().field;
         SetField(pf);
-        std::vector<BlockGpu> blocks;
-        std::vector<float> grid, isl, cav;
+        std::vector<BlockGpu>& blocks = sl.pBlocks;
+        std::vector<float>& grid = sl.pGrid; std::vector<float>& isl = sl.pIsl; std::vector<float>& cav = sl.pCav;
+        blocks.clear(); grid.clear(); isl.clear(); cav.clear();
+        { // (#4899) reserve once for the whole batch: no growth reallocations (and their copies) while packing
+            size_t nn = 0, ni = 0, nc = 0;
+            for (const GpuBlockJob& j : sl.jobs) { nn += j.grid.h.size(); ni += j.islands.size(); nc += j.caveSegs.size(); }
+            blocks.reserve(sl.jobs.size()); grid.reserve(nn * 8); isl.reserve(std::max<size_t>(ni, 12)); cav.reserve(std::max<size_t>(nc, 24));
+        }
         sl.outOffset.clear();
         size_t out = 0;
         int maxN = 0;
@@ -208,15 +218,40 @@ namespace {
         if (sl.timed) glQueryCounter(sl.query[1], GL_TIMESTAMP);
         sl.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         glFlush();
+        if (!sl.fence) { FinishOnCpu(sl); return; } // (#3040) glFenceSync failed (OOM / context lost)
         sl.t0 = GetTime();
         ++S.batches;
         S.blocks += (long long)sl.jobs.size();
     }
 
-    bool Done(Slot& sl, GLuint64 timeoutNs) {
-        if (!sl.fence) return false;
-        const GLenum r = glClientWaitSync(sl.fence, timeoutNs ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, timeoutNs);
-        return r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED;
+    // glClientWaitSync result -> 1 done, 0 pending, -1 failed (GL_WAIT_FAILED); unknown = pending. (#3040)
+    int FenceWaitState(GLenum r) {
+        if (r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED) return 1;
+        return r == GL_WAIT_FAILED ? -1 : 0;
+    }
+    // Slot fence wait: 1 done, 0 pending, -1 failed or no fence. (#3040)
+    int WaitSync(Slot& sl, GLuint64 timeoutNs) {
+        if (!sl.fence) return -1;
+        return FenceWaitState(glClientWaitSync(sl.fence, timeoutNs ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, timeoutNs));
+    }
+    // (#3040) A slot whose fence failed (glFenceSync returned 0, wait failed): release fence and readback ring,
+    // finish the batch on the CPU (the density-mismatch fallback), turn the GPU path off; streaming continues.
+    void FinishOnCpu(Slot& sl) {
+        if (sl.fence) glDeleteSync(sl.fence);
+        sl.fence = nullptr;
+        LOG_WARN("TerrainGpu", "GPU density fence failed: density blocks back on the CPU\n");
+        S.disabled = true;
+        if (sl.rb >= 0) { ring[sl.rb].busy.store(false); sl.rb = -1; }
+        for (GpuBlockJob& j : sl.jobs) {
+            if (!j.done) continue; // a TerrainGpu_SampleBlock job: the caller samples on the CPU
+            if (j.wanted && !j.wanted()) continue;
+            const size_t n = (size_t)j.block.E * j.block.E * j.block.E;
+            auto cpu = std::make_shared<std::vector<float>>(n);
+            j.field->sampleBlock(j.block.origin, j.block.stride, j.block.E, j.block.footprint, j.grid, cpu->data());
+            j.done(std::shared_ptr<const float>(cpu, cpu->data()), 0);
+        }
+        sl.jobs.clear();
+        sl.outOffset.clear();
     }
 }
 
@@ -257,7 +292,10 @@ void TerrainGpu_Pump() {
     if (!S.ok) return;
     // Finished batches: hand out their samples.
     for (Slot& sl : S.slots) {
-        if (!sl.fence || !Done(sl, 0)) continue;
+        if (!sl.fence) continue;
+        const int w = WaitSync(sl, 0);
+        if (w == 0) continue;
+        if (w < 0) { FinishOnCpu(sl); continue; } // (#3040) failed wait: recover, never wedge the slot
         glDeleteSync(sl.fence);
         sl.fence = nullptr;
         if (sl.timed && !sl.jobs.empty()) { // (#1924) the batch's GPU time (complete: its fence has signalled)
@@ -433,9 +471,16 @@ bool TerrainGpu_SampleBlock(const PlanetField& pf, Vector3 o, float stride, int 
     if (caveSegs) j.caveSegs = *caveSegs;
     sl.jobs.push_back(std::move(j));
     Dispatch(sl);
-    while (!Done(sl, 1000000000ull)) {}
-    glDeleteSync(sl.fence);
+    if (!sl.fence) { sl.jobs.clear(); return false; } // (#3040) fence failed: refuse (the caller samples on the CPU)
+    bool ok = false;
+    for (int tries = 0; tries < 10 && !ok; ++tries) { // (#3040) at most 10 s: never hang the bench
+        const int w = WaitSync(sl, 1000000000ull);
+        if (w == 1) ok = true;
+        else if (w < 0) break;
+    }
+    if (sl.fence) glDeleteSync(sl.fence);
     sl.fence = nullptr;
+    if (!ok) { sl.jobs.clear(); return false; }
     sl.out.download(out, (unsigned)(SS * SS * SS * 4));
     sl.jobs.clear();
     return true;
@@ -477,3 +522,19 @@ void TerrainGpu_Unload() {
     // both resident a third load ran the machine out of memory. One wait behind the loading screen.
     glFinish();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+TEST(TerrainGpuFence, WaitStateMapsDriverResults) {
+    EXPECT_EQ(FenceWaitState(GL_ALREADY_SIGNALED), 1);
+    EXPECT_EQ(FenceWaitState(GL_CONDITION_SATISFIED), 1);
+    EXPECT_EQ(FenceWaitState(GL_TIMEOUT_EXPIRED), 0);
+    EXPECT_EQ(FenceWaitState(GL_WAIT_FAILED), -1);
+    EXPECT_EQ(FenceWaitState(0), 0); // unknown: pending, not failed
+}
+TEST(TerrainGpuFence, WaitSyncWithoutFenceFails) {
+    Slot sl; // fence == nullptr: no GL call
+    EXPECT_EQ(WaitSync(sl, 0), -1);
+    EXPECT_EQ(WaitSync(sl, 1000000000ull), -1);
+}
+#endif

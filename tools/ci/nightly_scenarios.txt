@@ -31,6 +31,7 @@ render/taa-jitter          # 585 (server GPU, run 48525408045; #3408 runs drawin
 render/taa-off             # 163 (server GPU, run 48525408045)
 caves/islands              # 357
 fluid/flow                 # 346
+ui/hud-widget-toggles   # 195
 ui/map-live                # 185
 caves/cavern-view         # 176
 frames/net-correction      # 167

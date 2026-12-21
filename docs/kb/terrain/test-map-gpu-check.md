@@ -14,7 +14,7 @@ status: reviewed
 **`--test-terrain-gpu`** (`src/space/main.cpp`; runner: `game --seed 42 --bench 3 --test-terrain-gpu`; needs a
 real GPU). Each part prints "bench: terrain gpu: ... -> PASS/FAIL"; the exit code is 0 only if all pass:
 1. Points: 1,048,576 (odd ones within 5 km of the start, the rest anywhere; footprints 0-1,024 m; the last 32,768
-   near swamp sites): `terrain_test.comp` against CPU `elevationBase`, every height within 1e-4 m.
+   near swamp sites): `terrain_test.comp` against CPU `elevationBase`, every height within 1e-4 m (1e-3 m off NVIDIA for now, #4790).
 2. Blocks: 240 blocks of (CHUNK_SIZE + 4)^3 at strides 0.25-64 m: CPU `sampleBlock` against
    `TerrainGpu_SampleBlock`, none over 1e-4.
 3. Geodes: the first 12 within 1.5 km hollow at the centre, their blocks exact.

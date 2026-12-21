@@ -74,6 +74,7 @@ struct SurvivalState {
     double lastHitAt = -1e9;                                  // sim time of the last hit taken (the camera shake, hit-stop)
     float lastHitStrength = 0.0f;                             // 0..1 (20 damage = 1)
     double lastDealtAt = -1e9;                                // (#1216) sim time of the last melee hit landed (the hit-stop)
+    float lastDealtDamage = 0.0f; // (#3758) damage of the last hit the player landed (the hit-stop length); runtime only, not saved
     int shocks = 0;                                           // (#1216) shocks taken (a melee wind-up sees each one)
     PoiseState poise;                                         // (#1217) from armour (combat.cpp sets its size)
     int staggers = 0;                                         // (#1217) times staggered (a melee wind-up sees each one)
@@ -145,7 +146,12 @@ bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vecto
 inline std::function<void(const Planetoid& body, const Plot& plot, int part)> gBedUseRequest;
 void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local);
 void Survival_DrawHUD();
+bool Survival_VitalsShown(); // (#575) settings.showVitals: the vitals bars hide when it is off
 const char* Survival_BiomeName();   // the biome where the player stands: "Birch grove (Forest)" ("" off-planet; #1977)
+// (#1987) The caption's biome line in parts: the variant's display name where the player stands ("Birch grove";
+// "" off-planet, or when the variant has no name of its own), and the type's name ("Forest"; "" off-planet).
+const char* Survival_VariantLabel();
+const char* Survival_BiomeTypeLabel();
 // (#1099) The felt temperature eases toward `air` (C, NaN: none) over a few seconds; the readout's cold/hot band changes only
 // 1 C past each edge (5 C, 35 C).
 void Survival_FeelTemperature(SurvivalState& s, float air, float dt);

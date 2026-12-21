@@ -31,6 +31,8 @@
 // Star (#1273, Plan 13 step 1): the light source; no terrain, appended last so saved kind numbers stay valid.
 enum class BodyKind { Asteroid, Planet, Moon, Ring, Star };
 
+struct BodyOreWeight { std::string id; int weight; };
+
 struct BodyDef {
     BodyKind kind = BodyKind::Asteroid;
     std::string name;
@@ -59,6 +61,7 @@ struct BodyDef {
     // The star's apparent orbit (stage 1, before bodies move on real orbits around it): it circles the home planet at
     // `distance` m once per `year` s, so the sun direction turns through the seasons. 0 = a fixed sun.
     float distance = 0.0f, yearSeconds = 0.0f;
+    std::vector<BodyOreWeight> ores; // #1279 profile; empty = none
 };
 
 struct SystemDef {
@@ -69,6 +72,7 @@ const char* BodyKindName(BodyKind kind);
 // Parses one definition line (no comment or blank handling). On failure returns false and sets error.
 bool ParseBodyDef(const std::string& line, BodyDef& out, std::string& error);
 std::string FormatBodyDef(const BodyDef& def);          // round-trips through ParseBodyDef
+const std::vector<BodyOreWeight>* BodyOreProfile(const std::string& bodyName); // nullptr if none
 // Logs errors with line numbers. A planet or moon line without radius= / gravity= takes them from its world file
 // (resources/data/worlds/<name>.txt, worldprofile.h, #1298); the result is the same SystemDef (and the same
 // FormatBodyDef lines for saves and joining players) as a line that gave them.

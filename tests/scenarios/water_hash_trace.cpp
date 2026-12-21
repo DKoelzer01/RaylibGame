@@ -36,7 +36,7 @@ SCENARIO("water/hash-trace") {
     s.world = ScenarioWorld::Sandbox;
     s.seed = 42;
     s.timeout = 120.0;
-    s.env = { { "FLUID_CPU", "1" }, { "RAYLIBGAME_FLUID_LOCKSTEP", "1" }, { "RAYLIBGAME_CPU_LOD", "0" }, { "RAYLIBGAME_CPU_FAR", "0" } };
+    s.env = { { "RAYLIBGAME_FLUID_LOCKSTEP", "1" }, { "RAYLIBGAME_CPU_LOD", "0" }, { "RAYLIBGAME_CPU_FAR", "0" } };
     s.step("dig", 60.0, [](ScenarioCtx& c) {
         if (c.T < 2.0) {
             c.waitingFor("2 s of play");
