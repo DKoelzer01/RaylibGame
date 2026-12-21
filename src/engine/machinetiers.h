@@ -13,7 +13,7 @@
 
 #include "plots.h"
 
-struct MachineOverclock { int speed = 2, eu = 3, cap = 0; }; // cap 0: no cap
+struct MachineOverclock { int speed = 2, eu = 4, cap = 0; }; // cap 0: no cap
 
 bool MachineTiers_Load(); // resources/data/machine_tiers.txt (once; true when read)
 int MachineTiers_Count();                          // voltage tiers

@@ -1,0 +1,43 @@
+#ifndef SHAPEPICKER_H
+#define SHAPEPICKER_H
+
+#include "playerinput.h"
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace ShapePicker {
+
+enum class Cat { All, Recent, Favourites, Structure, Walls, Trim, Windows, Posts, Roofs, Count };
+
+const char* CatName(Cat c);
+Cat CategoryOf(int shapeIndex);
+const char* TileName(int shapeIndex);
+
+void Reset();
+void Frame(const PlayerInput& in, bool buildActive, float dt);
+bool IsOpen();
+bool IsPinned();
+
+void SetCategory(Cat c);
+Cat Category();
+
+void SetSearch(const char* s);
+const char* Search();
+
+std::vector<int> Visible();
+bool ToggleFavourite(int shapeIndex);
+bool IsFavourite(int shapeIndex);
+std::vector<int> Recent();
+void NotePicked(int shapeIndex);
+std::vector<int> CycleOrder(); // Favourites (ascending) then Recent not already in it; every shape when both are empty
+int NextInCycle(int currentShape, int dir); // the shape index one step (dir +1/-1) on in CycleOrder()
+void CycleList(int dir); // the Ctrl/Alt+wheel step: sets buildTool.part; never calls NotePicked
+std::string FavouritesLine(); // "favourites 2 7\n" (ascending), "" when none: the profile's record line
+bool LoadFavouritesLine(const char* tok, FILE* f); // true if tok is "favourites" (reads the rest of the line)
+int Pick(int shapeIndex); // NotePicked(shapeIndex), then return (int)kShapes[shapeIndex]
+void Draw(); // the panel; call every frame while IsOpen(), inside an ImGui frame
+
+} // namespace ShapePicker
+
+#endif // SHAPEPICKER_H

@@ -13,8 +13,12 @@ status: reviewed
 ---
 Read by `tools/ci/perf_budgets.sh`. **Default `0`; the workflow sets `0`.**
 
-The full tier's "Perf budgets" step runs the `tag:budget` scenarios 3 times under the exclusive GPU lock and compares
-the medians with `tools/ci/perf_budgets.txt`. Over a limit by up to 20% is flagged; by more is "over". With
+The `perf` job (only on a dispatch with `perf=true`, any tier, #3568) runs the `tag:budget` scenarios 3 times under the
+exclusive GPU lock and compares the medians with the GPU vendor's limits: `tools/ci/perf_budgets.txt` for NVIDIA,
+`tools/ci/perf_budgets_<vendor>.txt` otherwise (`perf_budgets_intel.txt` is uncalibrated: no entries). The vendor comes
+from the GL renderer in each `results.json` (`stamp.gpu`), then the `GPU:` / `HEADLESS: EGL` lines in
+`PERF_BUDGETS_GPU_LOG`, then `PERF_BUDGETS_VENDOR` (the runner's environment); `PERF_BUDGETS_FILE` overrides the file.
+A vendor not known, runs on different GPUs, or a file with no entries: nothing is judged, the numbers are listed. Over a limit by up to 20% is flagged; by more is "over". With
 `PERF_BUDGETS_ENFORCE=1` "over" exits 1; with `0` it prints "would block" and exits 0. A limit of 0 is not judged.
 `docs/notes/testing.md` gives how the limits were set: the day's median x1.25 for means, x1.35 for p95 (provisional).
 

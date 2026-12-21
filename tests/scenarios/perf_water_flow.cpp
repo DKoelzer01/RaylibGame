@@ -41,7 +41,7 @@ SCENARIO("perf/water-flow") {
     s.tags = { "perf" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day", "--no-hud" };
-    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "FLUID_CPU", "1" } }; // sustained flow, same water anywhere (flow-look)
+    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; // sustained flow, same water anywhere (flow-look)
     s.timeout = 300.0;
     s.needsRender = true;
     s.record = false; // the harness then passes --fixed-dt 0.0166666667

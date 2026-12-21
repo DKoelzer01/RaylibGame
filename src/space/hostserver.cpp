@@ -7,6 +7,7 @@
 #include "textsafe.h"
 #include "tome.h"
 #include "spellhost.h"
+#include "trader.h"
 #include "focusbooks.h"
 #include "foci.h"
 #include "fluid.h"
@@ -38,6 +39,7 @@
 #include "plots.h"
 #include "machinetiers.h"
 #include "factory.h"
+#include "treeplants.h" // (#4325)
 #include "gamerng.h"
 #include "tools.h"
 #include "composed.h"
@@ -188,6 +190,7 @@ namespace {
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
+        uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
     // (#1868) The item a player really holds: its loadout's, when the inventory the server keeps for it has one; else hands ("").
@@ -625,6 +628,29 @@ namespace {
             if (it != tomeSent.end() && it->second.team == team && it->second.version == Tome_Team(team).version) continue;
             SendTomePages(conn, team);
         }
+    }
+    // (#4325) Planted trees: the whole set to a joining client (pieces of kNetTreePlantsMax, the first clears), then each
+    // change the store reports, to every joined client once a tick (a joiner hears a change twice at worst: Add and Remove are idempotent).
+    std::vector<NetTreePlant> treePlantChanges;
+    void SendTreePlantPieces(const std::vector<NetTreePlant>& all, bool clear, const std::vector<uint32_t>& conns) {
+        for (size_t at = 0; at < all.size() || (clear && at == 0); at += kNetTreePlantsMax) {
+            MsgTreePlants m; m.clear = clear && at == 0;
+            m.plants.assign(all.begin() + at, all.begin() + std::min(all.size(), at + kNetTreePlantsMax));
+            for (uint32_t c : conns) SendMsg(c, m);
+            if (all.empty()) break;
+        }
+    }
+    void SendTreePlantsAll(uint32_t conn) {
+        std::vector<NetTreePlant> all;
+        for (const auto& [body, p] : gTreePlants.All()) all.push_back({ body, p.id, p.variant, p.plantedAt, true });
+        SendTreePlantPieces(all, true, { conn });
+    }
+    void SendTreePlantChanges() {
+        if (treePlantChanges.empty()) return;
+        std::vector<uint32_t> conns;
+        for (const auto& [conn, p] : peers) if (p.joined) conns.push_back(conn);
+        SendTreePlantPieces(treePlantChanges, false, conns);
+        treePlantChanges.clear();
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -1241,6 +1267,7 @@ namespace {
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
     int skillSlots = 0, skillSlotsRefused = 0; // (#3377 tests)
     int gearBenchActs = 0, gearBenchRefused = 0; // (#3353 tests)
+    static TraderRecord gTradeStock; static bool gTradeStockLoaded = false; // (#4032) the trader the host validates against: the stand-in stock file, loaded on the first request
     int armourActs = 0, armourRefused = 0; // (#3345 tests)
     // (#920) Each player's skills, to that player, when they changed: at most every 2 s (a level-up or the join at once).
     void SendSkills() {
@@ -2139,6 +2166,7 @@ namespace {
             SendFocusBooksOf(conn, remotes[sid].inventory); // (#2595) and the programs of the foci it already holds
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
+        SendTreePlantsAll(conn); // (#4325) and the planted trees
     }
 
     // ---- Terrain edits (#329) ----
@@ -2568,9 +2596,7 @@ namespace {
             // The refund (a meteorite breaks into ore, rolled here: the authority rolls, #316).
             std::vector<std::pair<std::string, int>> give;
             if (removed.type == PartType::Meteorite) {
-                give.push_back({ "nickel_iron_ore", GameRng_Int(6, 10) });
-                if (GameRng_Int(0, 99) < 35) give.push_back({ "platinum_ore", 2 });
-                if (GameRng_Int(0, 99) < 12) give.push_back({ "iridium_ore", 1 });
+                give = Events_MeteoriteLoot(); // (#4308)
             } else {
                 give.push_back({ PartItem(removed), PartCostCount(removed.type) });
                 Structures_BreakLoot(*p, q.plot, (int)q.partIndex, removed, give); // (#1641 slice 2c) a dungeon urn or crate: its loot too
@@ -3093,6 +3119,28 @@ namespace {
                 SendChangedItems(m.conn, inv, before); // (the copy's change or removal reaches the client through the instance journal)
                 return;
             }
+            case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate, apply, answer
+                MsgTradeRequest q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Remote& rm = rit->second;
+                if (q.reqId <= rm.lastTradeReq) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, "replay" }); return; }
+                rm.lastTradeReq = q.reqId;
+                if (!gTradeStockLoaded) { gTradeStockLoaded = true; std::string err; Trader_LoadStock("resources/data/trader_stock.txt", &gTradeStock, &err); }
+                TradeDeal deal; deal.side = q.side == 0 ? "sell" : "buy"; deal.item = q.item; deal.qty = q.qty; deal.price = q.price;
+                std::map<std::string, int64_t> items;
+                for (const auto& kv : rm.inventory.all()) items[kv.first] = kv.second;
+                auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr); // the host keeps no copper
+                if (!res.ok) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.reason }); return; }
+                auto before = AllAmounts(rm.inventory); // the CraftRequest case's delta pattern
+                if (deal.side == "sell") rm.inventory.add(deal.item, (int)deal.qty);
+                else rm.inventory.remove(deal.item, (int)deal.qty);
+                if (TraderStockEntry* e = const_cast<TraderStockEntry*>(gTradeStock.Find(deal.item))) e->stock += deal.side == "sell" ? -deal.qty : deal.qty;
+                SendChangedItems(m.conn, rm.inventory, before);
+                SendMsg(m.conn, MsgTradeResult{ q.reqId, true, "" });
+                return;
+            }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
                 MsgArmourOp q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -3388,6 +3436,8 @@ bool Host_Start(uint16_t port, std::string& status) {
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
     lastSave = GetTime();
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
+    treePlantChanges.clear();
+    gTreePlants.changed = [](uint64_t body, const PlantedTree& p, bool added) { treePlantChanges.push_back({ body, p.id, p.variant, p.plantedAt, added }); }; // (#4325)
     // (#332) what a player takes from a machine reaches its inventory as the server keeps it, then its client by deltas
     gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data) { // (#1102: an amount)
         auto rit = remotes.find(to);
@@ -3624,6 +3674,7 @@ void Host_Update(Scene& world) {
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)
     SendMagic();          // (#2400) and their magic state, when it changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
+    SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -3670,6 +3721,8 @@ void Host_Stop() {
     nextSession = 1;
     remotes.clear();
     ConjuredField_SetSink(nullptr);
+    gTreePlants.changed = nullptr; // (#4325)
+    treePlantChanges.clear();
     gNetRole = NetRole::Offline;
 }
 

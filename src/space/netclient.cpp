@@ -12,6 +12,7 @@
 #include "teamquests.h"
 #include "teamstore.h"
 #include "tome.h"
+#include "treeplants.h" // (#4325)
 #include "factory.h"
 #include "dungeontraps.h"
 #include "farming.h"
@@ -28,6 +29,7 @@
 #include "hostserver.h"
 #include "cavegas.h"
 #include "net.h"
+#include "inflate_safe.h"
 #include "world.h"
 #include "inventory.h"
 #include "voxel.h"
@@ -70,6 +72,13 @@ void ApplyInventoryDelta(Inventory& inv, const MsgInventoryDelta& d) {
 
 extern const char* kGameVersion; // "<branch> <commit>" (#501)
 #include "buildcommit.h"
+
+// #3550: inflate one SyncData entry, capped at the stored size; a rejected stream leaves plain empty.
+static void SyncInflate(const std::vector<uint8_t>& buf, uint32_t storedSize, std::vector<uint8_t>& plain) {
+    plain.clear();
+    if (buf.empty()) return;
+    InflateChecked(buf.data(), (int)buf.size(), (int)std::min<uint32_t>(storedSize, 0x3FFFFFFFu), plain);
+}
 
 namespace {
     // A player's state from the server - its own message, or decoded from a snapshot (#769): the same handling either way.
@@ -133,20 +142,33 @@ namespace {
         if (status == 0 || status > 5) return;
         Status_Apply(sv.status, (StatusKind)status);
     }
+    // (#4021) The turned-aside melee caption, as the host's (animals.cpp:2359-2361); "" for none of the three.
+    static std::string HitTurnedCaption(uint8_t outcome, const std::string& name) {
+        if (outcome & 1) return "Parried! The " + name + " staggers";
+        if (outcome & 2) return "You dodge the " + name;
+        if (outcome & 4) return "You block the " + name;
+        return "";
+    }
     static void NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
         if (dm.hitFx == 0) return;
         Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
         if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
             if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
-        if (dm.hitFx != 1) return; // silent as the host for 2 and 3; never a toast (ruling 2026-12-12)
         const int ai = dm.sourceId ? Animals_FindNet(dm.sourceId) : -1;
         if (ai < 0) return;
         const auto sp = Animals_SpeciesOf(ai);
         if (sp.second.empty()) return;
-        const CreatureSpec* cs = Creature_Spec(sp.first);
-        const std::string line = cs && !cs->sayHit.empty() ? cs->sayHit : (dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you");
         DVec3 at{};
         if (Planetoid* sb = Planetoid::findNet(dm.body)) at = sb->toWorldD(dm.local); // the host's e.source place
+        if (dm.hitFx != 1) { // (#4021) turned-aside reads by caption too, as the host's (animals.cpp:2359-2361); never a toast
+            if (dm.kind == (uint8_t)DamageKind::Bite || dm.kind == (uint8_t)DamageKind::Melee) { // melee kinds (animals.cpp:2333); a thrown shot's caption names the shot, which MsgDamage cannot carry
+                const std::string line = HitTurnedCaption(dm.outcome, sp.second);
+                if (!line.empty()) Subtitles_Event(line, true, &at, Audio_GetListener());
+            }
+            return;
+        }
+        const CreatureSpec* cs = Creature_Spec(sp.first);
+        const std::string line = cs && !cs->sayHit.empty() ? cs->sayHit : (dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you");
         Subtitles_Event(sp.second + " " + line, true, &at, Audio_GetListener());
     }
     // (#3907) The victim's floating number from the server's hit: nothing when nothing was dealt or the hit was turned
@@ -354,7 +376,7 @@ namespace {
                 // Complete: check it, install it.
                 c.syncWanted[d.entry] = 0; ++c.syncEntriesDone;
                 std::vector<uint8_t> plain; // (sent DEFLATE-compressed; hashed as stored)
-                if (!buf.empty()) { int n = 0; unsigned char* u = DecompressData(buf.data(), (int)buf.size(), &n); if (u) { plain.assign(u, u + n); MemFree(u); } }
+                SyncInflate(buf, e.size, plain); // #3550: capped; a damaged stream leaves plain empty, the hash check counts it bad
                 if (Region_Hash(plain) != e.hash) ++c.syncHashBad;
                 else if (!Host_Listening()) {
                     if (Planetoid* p = Planetoid::findNet(e.body)) {
@@ -523,6 +545,10 @@ namespace {
                 while (c.castResults.size() > 64) c.castResults.pop_front();
                 return;
             }
+            case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
+                MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                c.lastTrade = t; c.trades.push_back(t); while (c.trades.size() > 8) c.trades.pop_front(); return;
+            }
             case NetMsg::SpellFx: { // (#2597) a spell's effect near us: its particles or its light (an unknown kind or code shows nothing)
                 MsgSpellFx f;
                 if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
@@ -600,6 +626,18 @@ namespace {
                 if (gNetRole == NetRole::Client && c.teamStoreTeam) { // (a host in this process has the real tome)
                     TomeState& tome = Tome_Team(c.teamStoreTeam);
                     tome.pages.clear(); tome.pages.insert(t.pages.begin(), t.pages.end()); tome.version = t.version; // (its effects come with MagicState and magicsight.cpp's Tome_ApplyEffects)
+                }
+                return;
+            }
+            case NetMsg::TreePlants: { // (#4325) the host's planted trees: a snapshot piece (clear first) or changes; a host in this process has the real store
+                MsgTreePlants t;
+                if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                ++c.treePlantMsgs;
+                if (gNetRole != NetRole::Client) return;
+                if (t.clear) gTreePlants.Clear();
+                for (const NetTreePlant& p : t.plants) {
+                    if (p.added) { gTreePlants.Remove(p.body, p.id); gTreePlants.Add(p.body, PlantedTree{ p.id, p.variant, p.plantedAt }); } // (an Add replaces)
+                    else gTreePlants.Remove(p.body, p.id);
                 }
                 return;
             }
@@ -1270,6 +1308,11 @@ void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // 
     MsgSkillSlot q; q.perk = perk; q.slot = slot;
     SendMsg(c, q);
 }
+void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty, int64_t price) { // (#4032)
+    if (c.state != NetClient::State::Joined || item.empty() || side > 1 || qty <= 0 || price <= 0) return;
+    MsgTradeRequest q; q.reqId = reqId; q.side = side; q.item = item; q.qty = qty; q.price = price;
+    SendMsg(c, q);
+}
 void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { // (#3353)
     if (c.state != NetClient::State::Joined || (op < 1 || op > 6) || item.empty()) return; // (#3353; op 6 is the bench socket (#3354))
     MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix; q.item2 = item2; q.data2 = data2;
@@ -1347,6 +1390,31 @@ TEST(NetClientStatus, TheHitByteAppliesTheStatusToOurSurvival) {
     EXPECT_FALSE(sv.status.any());
     NetClient_ApplyHitStatus(sv, 6); // past Shock: a malformed byte applies nothing
     EXPECT_FALSE(sv.status.any());
+}
+
+TEST(NetClientHitFx, TurnedHitsReadByTheHostsCaptions) {
+    EXPECT_EQ(HitTurnedCaption(1, "boar"), "Parried! The boar staggers");
+    EXPECT_EQ(HitTurnedCaption(2, "boar"), "You dodge the boar");
+    EXPECT_EQ(HitTurnedCaption(4, "boar"), "You block the boar");
+    EXPECT_EQ(HitTurnedCaption(0, "boar"), "") << "a landed hit is not one of the three";
+}
+
+// #3550: a SyncData entry inflates capped at its stored size; an over-cap result leaves plain empty.
+TEST(NetClientSync, SyncInflateCapsAtTheStoredSize) {
+    std::vector<unsigned char> raw(2048);
+    for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)(i * 3 + 11);
+    int z = 0;
+    unsigned char* comp = CompressData(raw.data(), (int)raw.size(), &z);
+    ASSERT_TRUE(comp != nullptr && z > 0);
+    const std::vector<uint8_t> buf(comp, comp + z);
+    std::vector<uint8_t> plain;
+    SyncInflate(buf, (uint32_t)raw.size(), plain);
+    EXPECT_EQ(plain, raw); // a valid stream round-trips
+    SyncInflate(buf, 16, plain);
+    EXPECT_TRUE(plain.empty()) << "over the stored-size cap";
+    SyncInflate(std::vector<uint8_t>(), 64, plain);
+    EXPECT_TRUE(plain.empty()) << "empty entry";
+    MemFree(comp);
 }
 #endif
 

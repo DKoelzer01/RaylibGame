@@ -32,6 +32,7 @@ conveyor        | Conveyor        | 999 |  60, 62, 66 | Moves items between mach
 # (#3812) tube: GUESS - stack and colour mirror conveyor; the tube conduit item (docs/notes/plans/tubes-build-steps.md step 2).
 tube | Tube | 999 | 150,150,160 | Moves item packets between machines (build part).
 cable           | Copper cable    | 999 | 184,110, 60 | Carries power between machines (build part).
+copper_cable | Copper cable | 999 | 184,110, 60 | Drawn copper cable: the wire-drawing product; the build part that carries power is cable.
 pipe            | Water pipe      | 999 |  96,116,140 | Carries water from a water pump to outlets (build part: join them face to face).
 water_outlet    | Water outlet    | 999 |  60,120,190 | Pours out the water a pump sends down its pipes (build part).
 campfire        | Campfire        |  20 | 200, 90, 40 | Burns logs and planks: bakes charcoal, fires clay.
@@ -56,6 +57,7 @@ fuel_tank       | Fuel tank       |  10 | 220,222,226 | Holds 1.5 t of rocket fu
 cockpit         | Cockpit         |   4 |  60,120,170 | Pressurised seat; a plot with one is a rocket. E to board.
 guidance_computer | Guidance computer | 4 | 40,140,90 | Steers a rocket (reaction wheels).
 landing_leg     | Landing leg     |  20 | 150,150,150 | Softens touchdowns.
+launch_pad       | Launch pad      | block | 120,122,130 | A launch pad: the rocket stands on it (#4326).
 rocket_fuel     | Rocket fuel     | 200 | 200, 80, 40 | 100 kg of fuel. Look at a rocket and press I to load it.
 # Milestone 8: ore processing, MV, HV
 ore_washer      | Ore washer      |  20 |  70,120,170 | Washes 3 crushed ore with water into 4 purified ore (the MV ore chain: twice the ingots, with a centrifuge).
@@ -74,6 +76,7 @@ mv_hull         | MV machine hull |  20 | 150,155,165 | Steel and copper casing 
 hv_hull         | HV machine hull |  20 | 175,185,200 | Aluminium and steel casing for HV machines.
 good_circuit    | Good circuit    | 200 |  60,170, 90 | MV circuit: a basic circuit on polyethylene.
 advanced_circuit | Advanced circuit | 200 | 60,200,140 | HV circuit: gold contacts on aluminium.
+overclocker | Overclocker | 200 | 240,180, 60 | Efficiency component of the overclocking research: a tuned circuit stack; its machine effect is not implemented yet.
 hydrogen        | Hydrogen cell   | 200 | 200,220,255 | From electrolysis.
 oxygen          | Oxygen cell     | 200 | 140,200,255 | From electrolysis.
 polyethylene    | Polyethylene    | 200 | 230,230,230 | Plastic sheet.
@@ -84,6 +87,7 @@ stone_pickaxe    | Stone pickaxe    | tool | 140,135,130 | Mines stone, ice and 
 stone_shovel     | Stone shovel     | tool | 150,130,110 | Digs dirt, sand, gravel and snow faster and wider than bare hands.
 stone_axe        | Stone axe        | tool | 150,120,100 | Fells trees in half the swings.
 wooden_shield    | Wooden shield    | tool | 160,115, 70 | Put it in the off-hand cell (inventory) and hold RMB to block: stops three quarters of a hit from the front, for stamina.
+steel_shield | Steel shield | tool | 125,128,140 | Forged steel shield: put it in the off-hand cell and hold RMB to block, like the wooden shield.
 # (#1220) Armour pieces (composed classes): a plate, a lining and fittings in its parts; the stats come from armour_materials.txt.
 armour_head      | Armour helm      | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Plate, lining and fittings in its parts; the anvil sets its quality.
 armour_chest     | Armour cuirass   | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Plate, lining and fittings in its parts; the anvil sets its quality.
@@ -175,6 +179,8 @@ farmland         | Farmland         | block | 86,60,38    | Old tilled-soil bloc
 grain_seeds      | Grain seeds      |   999 | 200,180,110 | Plant on farmland. From bushes and harvests.
 root_seeds       | Root seeds       |   999 | 160,110,70  | Plant on farmland. From bushes and harvests.
 flax_seeds       | Flax seeds       |   999 | 110,140,180 | Plant on farmland for fibre. From bushes and harvests.
+# Tree planting (#4325): one sapling per felled wild tree; the species is rolled at planting, not carried.
+sapling         | Sapling           |   999 |  90,150, 70 | Plant on soil to grow a tree. From felled wild trees.
 grain            | Grain            |   999 | 214,190,90  | Grind into flour (Tab).
 flour            | Flour            |   999 | 235,230,215 | Bake into bread in a campfire.
 bread            | Bread            |   999 | 200,150,80  | Food: 25.
@@ -239,6 +245,7 @@ gas_sensor         | Gas sensor         |  tool | 170,220,120 | Suit module: war
 servo_legs         | Servo legs         |  tool | 150,150,170 | Suit module: +20% walk speed, safer landings.
 grip_boots         | Grip boots         |  tool | 110,90,70   | Suit module: walk up steeper ground.
 food_pouch         | Food pouch         |  tool | 160,120,80  | Suit module: hunger 25% slower.
+pressure_seal_module | Pressure seal module | tool | 210,200,225 | Suit module: rated for vacuum (no vacuum damage).
 # Hoes (plan 2, milestone 14): till soil into farmland (RMB, a brush where you aim; #1085); iron and better till a wide patch at once.
 stone_hoe          | Stone hoe          |  tool | 150,140,120 | Tills soil into farmland where you aim (RMB).
 iron_hoe           | Iron hoe           |  tool | 175,165,155 | Tills a wide patch of farmland at once (RMB).
@@ -325,6 +332,9 @@ cactus           | Cactus           | 999 | 92,140, 72  | From desert and badlan
 rubber           | Rubber           | 200 | 66, 58, 46  | Latex from jungle trees, set. A chemical reactor makes plastic of it.
 peat             | Peat             | 999 | 72, 52, 36  | Dug from swamp ground. Burns slowly in campfires, kilns, boilers and generators.
 ancient_relic    | Ancient relic    | 20  | 196,168, 92 | A carved idol from the deepest room of a dungeon. Found nowhere else.
+# (#3859) gate repair pieces (gate_relics.txt, #3804): rare loot; kind 20 mirrors ancient_relic; names/colours GUESS.
+relic_shard | Relic shard | 20 | 205,185,120 | A fragment of an ancient idol's carving, pried from a ruin cache.
+relic_dust | Relic dust | 20 | 220,205,160 | Ground relic dust sifted from digging and hunting caches in remote places.
 dungeon_key      | Dungeon key      | 20  | 214,184, 72 | Opens the locked vault door of a dungeon, once. Lies in a chest on the floor above the vault.
 # Research (#1193, #1030): packs (labs turn them into research for the team's queue; hand-crafted slowly, the assembler
 # comes later), the labs, and the labs' research units (counted by the game, never carried).
@@ -384,7 +394,11 @@ cinnabar_ore    | Cinnabar        | 999 | 170, 35, 35 | Bright red mercury ore n
 chromite_ore    | Chromite        | 999 |  50, 45, 42 | Chromium ore, deep in basalt. An arc furnace with coke reduces it to chromium, for hard steels.
 wolframite_ore  | Wolframite      | 999 |  70, 58, 50 | Tungsten ore in deep granite veins with tin. An arc furnace with coke makes tungsten, the hardest metal.
 gold_ore        | Native gold     | 999 | 230,190, 60 | Gold in quartz veins and copper porphyries. Smelts to gold in a kiln; for circuits and alchemy.
+# (#1473, placement #4308) The magic metals' ores.
+meteoric_iron_ore | Meteoric iron ore | 999 | 105, 89, 83 | Ore of meteoric iron, dark and banded like a meteorite's crust.
+mana_steel_ore    | Mana steel ore    | 999 | 84, 84, 100 | Ore steeped in ley-line mana; smelts to mana steel.
 sulfur      | Sulfur          | 999 | 220,200, 60 | Yellow, from the sulfide ores (galena, sphalerite, acanthite, pentlandite, cinnabar) in a centrifuge. For chemistry later.
+sulfuric_acid | Sulfuric acid | 200 | 210,190, 50 | Corrosive acid: sulfur, water and oxygen in a chemical reactor. Acid-washing research needs it.
 # (#1471) Dug from the seams and crusts of salt caverns under dry ground; no recipes yet.
 salt        | Salt            | 999 | 235,228,222 | White rock salt from the seams of salt caverns. For chemistry and preserving, later.
 nitre       | Nitre           | 999 | 205,205,188 | A pale powdery crust from dry cave walls. For chemistry and preserving, later.
@@ -440,3 +454,9 @@ shield_module | Energy shield module | tool | 110,160,220 | A T5 defensive modul
 diving_suit | Diving suit | tool | 200,140,60 | A T6 pressure suit for the seafloor survey (diving gear research).
 survey_scanner | Survey scanner | tool | 140,190,150 | A T6 long-range scanner for the Survey net (survey scanner research).
 rot | Rot | 999 | 122, 100, 62 | Rotten leftovers. (#3802)
+# (#4235, #3797) Explosives: the five items behind the research unlocks. Colours, kinds, wording GUESS; no blast behaviour yet.
+gunpowder | Gunpowder | 999 | 60, 60, 62 | Black powder: sulfur, nitre and charcoal. Burns fast.
+blasting_charge | Blasting charge | 999 | 90, 80, 70 | Wrapped gunpowder for mining charges.
+dynamite | Dynamite | 999 | 170, 60, 50 | Sticks of blasting charge. Blasts a ~5 m crater.
+tnt_charge | TNT charge | 999 | 180, 90, 40 | A quarry charge: a big blast.
+detonator | Detonator | tool | 140, 140, 150 | Sets off nearby charges remotely.

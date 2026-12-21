@@ -16,4 +16,5 @@
 ^(ui|input|saves|net|audio|player|survival|quests|adventure|hazards)/ | UI/UX
 ^perf/                        | Tools
 ^harness/                     | Tools
+^balance/t0-hand-gather-cap$ | Progression
 ^food/spoilage-chest-no-refresh$ | UI/UX

@@ -2,9 +2,9 @@
 #define FLUIDKERNEL_H
 #include "envflag.h"
 
-// The fluid step on the CPU (#654): the same three passes as resources/compute/fluid_step.comp, over the same packed
-// layout, so a machine without compute shaders (a headless dedicated server, FLUID_CPU=1) simulates water as the GPU does.
-// Keep the two in step: a change to one is a change to the other.
+// The fluid step on the CPU (#654): the four passes (0 fall, 1 plan, 2 apply, 3 move; pass 3 is the column move) over the packed
+// layout the GPU step used. The GPU fluid step (resources/compute/fluid_step.comp) is removed (#4907): water is CPU only,
+// lockstep in multiplayer (decisions.md, 12-12), so there is no GPU twin to keep in step.
 //
 // Cells: uint32 = fill (bits 0-7) | flags (8-15) | target (16-23) | ground share (24-31), slot * 4096 + x + 16 y + 256 z.
 // Faces (#642): per cell P (vec4: momentum flows across +x / +y as applied, carried units) and N (two vec4: this substep's

@@ -12,6 +12,7 @@
 #include "farming.h"
 #include "audio.h"
 #include "gamerng.h"
+#include "events.h" // (#4308) Events_MeteoriteLoot
 #include "gameui.h"
 #include "hotbar.h"
 #include "inventory.h"
@@ -37,6 +38,7 @@
 #include "combat.h"     // (#2072) Combat_Drop: a cache's overflow
 #include "skills.h"     // (#3352) Skills_CombatLevel: the gear roll
 #include "playersession.h"
+#include "shapepicker.h" // (#3406) the wheel cycles Favourites + Recent
 #include "multiblock.h" // (#1429 PR 3)
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
@@ -624,11 +626,9 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
         RecheckLocal(*body, *hitPlot); // (#1429 PR 3) a structure that lost a part unforms
         if (bannerClaim) { Claims_Remove(bannerClaim); GameUI_Toast("The banner is down: the land is no longer claimed"); }
         if (removed.type == PartType::Meteorite && !terrainTool.creative) { // (#177) space rock: nickel-iron, now and then platinum or iridium ore
-            const int n = GameRng_Int(6, 10), pt = GameRng_Int(0, 99) < 35 ? 2 : 0, ir = GameRng_Int(0, 99) < 12 ? 1 : 0; // the authority rolls (#316)
-            inventory.add("nickel_iron_ore", n);
-            if (pt) inventory.add("platinum_ore", pt);
-            if (ir) inventory.add("iridium_ore", ir);
-            GameUI_Toast(TextFormat("The meteorite breaks apart: +%d nickel-iron%s%s", n, pt ? ", +2 platinum ore" : "", ir ? ", +1 iridium ore" : ""));
+            std::string what;
+            for (const auto& [item, n] : Events_MeteoriteLoot()) { inventory.add(item.c_str(), n); what += TextFormat("%s+%d %s", what.empty() ? "" : ", ", n, item.c_str()); } // the authority rolls (#316)
+            GameUI_Toast(("The meteorite breaks apart: " + what).c_str());
         } else if (!terrainTool.creative) inventory.add(PartItem(removed), PartCostCount(removed.type));
         if (std::vector<std::pair<std::string, int>> drops; Structures_BreakLoot(*body, hitPlot->id, part, removed, drops)) { // (#1641 slice 2c) a dungeon urn or crate: its loot
             std::string what;
@@ -705,10 +705,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         // The wheel picks the shape (any shape from the selected material); machines come from the hotbar.
         const bool modWheel = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT); // #227: the plain wheel scrolls the hotbar
         if (modWheel && IsShape((PartType)buildTool.part) && wheel != 0.0f) { // Ctrl/Alt + wheel: step through kShapes
-            int k = 0;
-            for (int i = 0; i < kShapeCount; ++i) if ((int)kShapes[i] == buildTool.part) k = i;
-            k = (k + (wheel > 0 ? 1 : kShapeCount - 1)) % kShapeCount;
-            buildTool.part = (int)kShapes[k];
+            ShapePicker::CycleList(wheel > 0 ? 1 : -1); // (#3406) Favourites + Recent, every shape when both are empty
         }
         if (in.hit(Act::Rotate) || in.hit(Act::Flip)) {
             if (!buildTool.orientManual) GameUI_Toast("Rotating by hand (parts face you again with the next part, or G)");
@@ -1007,6 +1004,7 @@ void BuildTool_DrawHUD() {
 
 namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
+    bool machineAimPinned = false; // (#1796 tests) the aim is pinned: MachineInteract leaves machineAim alone
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1029,6 +1027,12 @@ bool BuildTool_AimingUsable() {
     return gp && machineAim.part < (int)gp->parts.size() && GateLocked(gp->parts[machineAim.part]);
 }
 PartType BuildTool_AimedType() { return machineAim.part >= 0 ? machineAim.type : PartType::Count; }
+
+void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type) { // (#1796 tests) pin the aim on a placed part until BuildTool_TestAimClear()
+    machineAim = MachineAim{ body, plot, part, type, Int3{ 0, 0, 0 } };
+    machineAimPinned = true;
+}
+void BuildTool_TestAimClear() { machineAimPinned = false; machineAim = MachineAim{}; } // (#1796 tests) release the pinned aim
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1084,6 +1088,7 @@ void Machine_Update(Scene& world, const PlayerInput& in) {
 
 namespace {
 void MachineInteract(Scene& world, const PlayerInput& in) {
+    if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     machineAim = MachineAim{};
     farmAim = FarmAim{};
     Planetoid* body = player.nearest;
@@ -1120,6 +1125,37 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (in.hit(Act::Insert)) Farm_Plant(*body, th.local);
         if (in.hit(Act::Extract)) Farm_Harvest(*body, th.local);
         return;
+    }
+    // (#3859 slice 3) Nothing aimed at: near an end of this body's rift pair, RMB (outside build mode) or E repairs it.
+    if (machineAim.part < 0 && in.enabled && ((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) {
+        std::string missing;
+        const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
+        Vector3 start{ 0, 1, 0 }; // the body's start, as StartOf caches it in game
+        if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) start = field->findSpawnDir(body->seed);
+        switch (Structures_InteractRift(world, *body, start, me, 30.0f, inventory, missing)) {
+        case RiftRepairResult::Repaired: GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
+        case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::AlreadyRepaired: { // (#3860) A repaired gate travels to its paired end, costing one charge item.
+            RiftTravel travel;
+            switch (Structures_TravelRift(*body, start, me, 30.0f, inventory, travel)) {
+            case RiftTravelResult::Travelled: {
+                if (const auto* field = dynamic_cast<const PlanetField*>(body->field.get())) { // stand 1 m over the paired end's surface
+                    const float r = field->radius + field->elevation(travel.destDir) + 1.0f;
+                    player.position = body->toWorldD(DVec3(travel.destDir) * (double)r);
+                    player.up = body->dirToWorld(travel.destDir);
+                }
+                GameUI_Toast("The gate carries you through"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+                break;
+            }
+            case RiftTravelResult::NoCharge: GameUI_Toast("The gate needs a charge item"); Audio_Play(Sfx::Error, 0.5f); break;
+            case RiftTravelResult::NotRepaired: GameUI_Toast("The far end of the gate is not repaired"); break;
+            case RiftTravelResult::NotNear: GameUI_Toast("Already repaired"); break;
+            }
+            break;
+        }
+        case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
+        }
     }
     if (machineAim.part < 0 || !in.enabled) return;
     if (machineAim.type == PartType::MbController) { // (#1429 PR 3) the wrench (RMB, outside build mode) forms the structure around a controller; it opens nothing
@@ -1563,6 +1599,16 @@ void BuildTool_ForgetWorld() { aim = {}; BeltTool_ForgetWorld(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(BuildAim, TestAimPinsTheAimUntilCleared) { // (#1796)
+    BuildTool_TestAimClear();
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Count);
+    BuildTool_TestAim(7, 3, 2, PartType::Furnace);
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Furnace);
+    const PlayerInput in; MachineInteract(UnitTest::FieldOnlyScene(), in); // (#1796) the pin survives MachineInteract
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Furnace); // fails with Count if the guard is not the first line
+    BuildTool_TestAimClear();
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Count);
+}
 // #1578 (playtest: a ladder placed against a wall showed its edge): automatic facing turns a ladder's climbing face out of the
 // wall (its frame against the wall), and a machine's front (local +z) as before.
 TEST(BuildFacing, LadderClimbingFaceOutOfTheWallMachinesFrontAsBefore) {

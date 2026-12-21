@@ -20,6 +20,8 @@
 class Scene;
 class Planetoid;
 struct Part;
+class PlanetField;
+class Inventory;
 
 void Structures_Update(Scene& world);   // once a second is plenty; cheap when nothing is near
 void Structures_Reset();                // a new or loaded world
@@ -52,6 +54,19 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 void Structures_TestFill(Planetoid& body);          // tests: fill every waiting chest now
 int Structures_TestCheck(Planetoid& body, int& items); // tests: how many of those chests hold items (and how many)
 bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, Vector3& at, std::string& set);
+// (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
+// Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
+// BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
+enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed };
+RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv);
+// (#3859 slice 3) Interact: repairs the end of this body's rift pair within `range` m of body-local `local`
+// (Structures_RepairRift; start: the body's start, as StartOf gives it). NotNear: no end in range. `missing` (out): for MissingPieces,
+// each cost the inventory falls short of, "<item> x<count>", joined by ", ".
+RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing);
+// (#3860) Travel through a repaired gate: from the end of this body's rift pair within `range` m of body-local `local` to the OTHER end; both ends must be repaired; costs one charge item. Travelled: out = paired end, body-local.
+enum class RiftTravelResult { NotNear, NotRepaired, NoCharge, Travelled };
+struct RiftTravel { Vector3 destLocal{}, destDir{}; };
+RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, RiftTravel& out);
 // (#1171 /locate) Every site (built or not) within range of a body-local point, nearest first: on the ground there, its set's
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };

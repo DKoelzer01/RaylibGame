@@ -29,6 +29,7 @@
 #include "skills.h"
 #include "terraintool.h"
 #include "plots.h"
+#include "menus.h" // (#575) settings.showVitals
 
 #include <algorithm>
 #include <cmath>
@@ -128,6 +129,17 @@ const char* Survival_BiomeName() {
     static thread_local char label[96];
     snprintf(label, sizeof label, "%s (%s)", v, BiomeName(hereBiome));
     return label;
+}
+
+// (#1987) The parts the caption draws separately: the variant's own name ("" where Survival_BiomeName shows the
+// type alone: off-planet, or the variant named after its type), and the type's name.
+const char* Survival_VariantLabel() {
+    if (hereBiome == Biome::Count) return "";
+    const char* v = BiomeVariantName(hereVariant);
+    return (!v[0] || !strcmp(v, BiomeName(hereBiome))) ? "" : v;
+}
+const char* Survival_BiomeTypeLabel() {
+    return hereBiome == Biome::Count ? "" : BiomeName(hereBiome);
 }
 
 // (#1099) The felt temperature eases toward the air's (the sun angle, rain and the position jitter it frame to frame:
@@ -434,7 +446,10 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
     DrawText(TextFormat("%s %3.0f", label, value), x + (int)(6 * hudS), y + (int)hudS, (int)(14 * hudS), RAYWHITE);
 }
 
+bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
+
 void Survival_DrawHUD() {
+    if (!Survival_VitalsShown()) return; // (#575) the Interface tab's toggle hides the vitals bars
     hudS = GameUI_HudScale(); // (#925) the bars at the HUD's size
     const float s = hudS;
     const int x = (int)(20 * s), y = GetScreenHeight() - (int)(192 * s);
@@ -902,6 +917,14 @@ int QuestBook_TierReport(const char* path) {
 // ---- Unit tests (#1099): the temperature readout does not flicker at the cold edge ----
 #include "unit_helpers.h"
 
+TEST(Survival, VitalsHiddenByTheirSetting) {
+    EXPECT_TRUE(Survival_VitalsShown()) << "the vitals bars show by default";
+    settings.showVitals = false;
+    EXPECT_FALSE(Survival_VitalsShown()) << "the Interface tab's toggle hides the vitals bars";
+    settings.showVitals = true;
+    EXPECT_TRUE(Survival_VitalsShown());
+}
+
 TEST(Survival, TheFeltTemperatureEasesAndItsBandDoesNotFlickerAtTheEdge) {
     SurvivalState s;
     s.temperature = NAN;
@@ -943,6 +966,33 @@ TEST(Survival, HeatLevelByDepthAndHotAir) {
     EXPECT_EQ(Survival_HeatLevel(-30.0f, 40.0f), 1) << "hot surface air (over 35 C) counts as level 1";
     EXPECT_EQ(Survival_HeatLevel(10.0f, 55.0f), 2);
     EXPECT_EQ(Survival_HeatLevel(600.0f, 40.0f), 2) << "the deeper of the two";
+}
+
+// (#1987) The caption's biome line in parts: the variant's own name, the type's name, "" for both off-planet.
+TEST(Survival, VariantLabelParts) {
+    const Biome savedB = hereBiome; const int savedV = hereVariant;
+    const int birch = BiomeVariants().find("forest.birch_grove");
+    ASSERT_GE(birch, 0) << "resources/data/biomes.txt (tests run from the repo root)";
+    hereBiome = Biome::Forest; hereVariant = birch;
+    EXPECT_STREQ(Survival_VariantLabel(), "Birch grove");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "Forest");
+    hereVariant = -1; // no variant: the type alone
+    EXPECT_STREQ(Survival_VariantLabel(), "");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "Forest");
+    hereBiome = Biome::Count; hereVariant = -1; // off-planet
+    EXPECT_STREQ(Survival_VariantLabel(), "");
+    EXPECT_STREQ(Survival_BiomeTypeLabel(), "");
+    hereBiome = savedB; hereVariant = savedV;
+}
+
+// (#1987) Survival_BiomeName keeps its behaviour: "Birch grove (Forest)" on a variant.
+TEST(Survival, VariantLabelLeavesBiomeNameAlone) {
+    const Biome savedB = hereBiome; const int savedV = hereVariant;
+    const int birch = BiomeVariants().find("forest.birch_grove");
+    ASSERT_GE(birch, 0);
+    hereBiome = Biome::Forest; hereVariant = birch;
+    EXPECT_STREQ(Survival_BiomeName(), "Birch grove (Forest)");
+    hereBiome = savedB; hereVariant = savedV;
 }
 
 // (#1017) The vitals bars take their colours from the current colour vision palette, not from fixed literals.

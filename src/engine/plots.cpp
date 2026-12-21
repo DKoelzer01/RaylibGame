@@ -17,6 +17,7 @@
 #include <rlgl.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <mutex>
@@ -89,6 +90,7 @@ constexpr const char* kPartSaveNames[] = {
     "Piston", // (#3839) last type, enum order.
     "Table", "Shelf", "Bench", "Seat", // (#3775) appended
     "ValleyRoof", // (#3727) appended
+    "LaunchPad", // (#4326) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -210,6 +212,7 @@ const char* PartName(PartType t) {
         case PartType::Bed: return "bed";
         case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
         case PartType::ValleyRoof: return "valley roof"; // (#3727)
+        case PartType::LaunchPad: return "launch pad"; // (#4326)
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -325,6 +328,7 @@ const char* PartCostItem(PartType t) {
         case PartType::Shrine: return "shrine"; // (#2402) placed from the hand
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::Piston: return "piston"; // (#3839)
+        case PartType::LaunchPad: return "launch_pad"; // (#4326) placed from the hand
         case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
         case PartType::ClaimBanner: return "claim_banner"; case PartType::ClaimBanner2: return "bronze_claim_banner"; // (#343)
         case PartType::ClaimBanner3: return "steel_claim_banner"; case PartType::ClaimBanner4: return "titanium_claim_banner";
@@ -468,6 +472,7 @@ static Color PartColor(PartType t) {
         case PartType::Shrine: return { 176, 170, 200, 255 }; // (#2402) pale stone with a violet cast
         case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
         case PartType::Piston: return { 150, 152, 160, 255 }; // (#3839) steel grey
+        case PartType::LaunchPad: return { 120, 122, 130, 255 }; // (#4326) GUESS dark steel
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -551,7 +556,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
-        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: return PatMetal; // (#1275, #3839)
+        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
@@ -672,6 +677,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             break;
         case PartType::Snare: // a low trap frame: the Slab shape (#176)
         case PartType::Lever:  // (#1641 slice 2c) a low iron box on the floor, a cell wide: easy to aim at
+        case PartType::LaunchPad: // (#4326) a flat pad: one cell, the Slab shape
         case PartType::Slab: {  // the lower half of the cell
             CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 0.5f;
             out.push_back({ { 0, 0, 0 }, s });
@@ -876,6 +882,21 @@ int Plot::place(const Part& p) {
     return idx;
 }
 
+int Plot::placeFree(const Part& p, const FreeXform& x) {
+    if (!IsFreePlaceable(p.type)) return -1;
+    const int idx = place(p);
+    if (idx < 0) return -1;
+    freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
+    return idx;
+}
+
+bool Plot::freeXform(int partIndex, FreeXform& out) const {
+    auto it = freeX.find(partIndex);
+    if (it == freeX.end()) return false;
+    out = it->second;
+    return true;
+}
+
 bool Plot::remove(int idx) {
     if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
@@ -890,6 +911,7 @@ bool Plot::remove(int idx) {
     }
     parts[idx].type = PartType::Count;
     damage.erase(idx);
+    freeX.erase(idx);
     --livePartCount;
     return true;
 }
@@ -904,6 +926,7 @@ bool Plot::retype(int idx, PartType t) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i) if (!(a[i].first == b[i].first)) return false;
     parts[idx] = np;
+    if (!IsFreePlaceable(t)) freeX.erase(idx); // (#3289) a free transform belongs to the furniture it was set for
     ++version; // (#3652) before the touches: ring entries carry the new version
     for (const auto& c : b) { cells[c.first] = { idx, c.second }; markDirty(c.first); changedCells.push_back(c.first); }
     return true;
@@ -1681,7 +1704,15 @@ bool Plot::bounds(Vector3& centre, float& radius) const {
     return true;
 }
 
-bool PartsProbe_On() { return getenv("RAYLIBGAME_PARTS_PROBE") != nullptr; } // (#3564)
+// (#3564, #4862) The env flag is read once (first call) and cached: PartsProbe_On() runs per plot per frame, and getenv scans the
+// whole environment each time. Tests that flip the variable mid-process call PartsProbe_Refresh() to re-read it.
+static std::atomic<int> g_partsProbe{ -1 }; // -1 = not read yet
+void PartsProbe_Refresh() { g_partsProbe.store(getenv("RAYLIBGAME_PARTS_PROBE") != nullptr ? 1 : 0, std::memory_order_relaxed); }
+bool PartsProbe_On() {
+    int v = g_partsProbe.load(std::memory_order_relaxed);
+    if (v < 0) { PartsProbe_Refresh(); v = g_partsProbe.load(std::memory_order_relaxed); }
+    return v != 0;
+}
 
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
@@ -1744,7 +1775,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
                     Shader sh = shader;
                     material.shader = sh;
                     rlEnableShader(sh.id);
-                    if (bind) bind(sh);
+                    Translucent_BindOnce(bind, sh);
                     const int on = 1, off = 0;
                     const int loc = GetShaderLocation(sh, "translucent");
                     SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
@@ -2135,9 +2166,11 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     bool anyFrame = false; // (#1771) a written plot whose frame is not the cardinal one its origin gives: plots12 stores per-plot "frame" lines
     for (const auto& p : plots)
         if ((p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) && !FrameIsCardinal(*p)) anyFrame = true;
+    bool anyFree = false; // (#3289) furniture with a free transform: plots13 stores per-plot "free" sections
+    for (const auto& p : plots) if (!p->freeX.empty()) anyFree = true;
     for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
     const int nc = Contraption_CountFor(*this, bodyNetId); // (#3839 C1e) bodies registered on these plots
-    if (nc > 0 || anyTint || anyFrame) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
+    if (nc > 0 || anyTint || anyFrame || anyFree) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
@@ -2147,15 +2180,17 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     // save format ("run <id> belt <material> <size> <points> x y z ...").
     // plots9 (#3405): plots7 plus a "micro <n>" line after the belts and n lines "x y z <layers>" (MicroCell_Encode's text), the
     // microblock cells sorted by z, y, x. (plots8 is the free objects' of #3312.)
-    // plots12 (#1771): a "frame ex ey ez nx ny nz" line after the plot header of every written plot whose frame is not cardinal; part lines carry the tint column whenever anyTint or anyFrame.
-    fprintf(f, "%s %d\n", anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
+    // plots12 (#1771): a "frame ex ey ez nx ny nz" line after the plot header of every written plot whose frame is not cardinal; part lines carry the tint column whenever anyTint, anyFrame or anyFree.
+    // plots13 (#3289): plots11 plus a per-plot "free <n>" section after the belts lines, n lines "<part index> <ox> <oz> <yaw10>", indices sorted.
+    // plots14: both of the above (frame lines and free sections) in one save.
+    fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
-            else if (anyTint || anyFrame) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
+            else if (anyTint || anyFrame || anyFree) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
             else fprintf(f, "%d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material);
         }
         int worn = 0;
@@ -2168,6 +2203,13 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
         fprintf(f, "\n");
         fprintf(f, "belts %d\n", (int)p->belts.size());
         fputs(Conduit_SaveRuns(p->belts).c_str(), f);
+        if (anyFree) { // (#3289) the furniture's free transforms, part indices ascending
+            fprintf(f, "free %d\n", (int)p->freeX.size());
+            std::vector<int> keys;
+            for (const auto& kv : p->freeX) keys.push_back(kv.first);
+            std::sort(keys.begin(), keys.end());
+            for (int k : keys) fprintf(f, "%d %d %d %d\n", k, p->freeX.at(k).ox, p->freeX.at(k).oz, p->freeX.at(k).yaw10);
+        }
         if (anyMicro) {
             std::vector<Int3> keys;
             for (const auto& kv : p->micro) keys.push_back(kv.first);
@@ -2176,7 +2218,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
             for (const Int3& k : keys) fprintf(f, "%d %d %d %s\n", k.x, k.y, k.z, MicroCell_Encode(p->micro.at(k)).c_str());
         }
     }
-    if (nc > 0 || anyTint || anyFrame) { // plots10 (#3839 C1e)
+    if (nc > 0 || anyTint || anyFrame || anyFree) { // plots10 (#3839 C1e)
         fprintf(f, "contraptions %d\n", nc);
         Contraption_SaveFor(*this, f, bodyNetId);
     }
@@ -2186,10 +2228,12 @@ bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0 && strcmp(tag, "plots12") != 0)) return false;
-    const bool hasContraptions = strcmp(tag, "plots10") == 0 || strcmp(tag, "plots11") == 0 || strcmp(tag, "plots12") == 0; // (#3839 C1e) (#3726) plots11 reads plots10's same sections in the same order
-    const bool hasTint = strcmp(tag, "plots11") == 0 || strcmp(tag, "plots12") == 0; // (#3726) (#1771) plots12 forces the tint column for every part, as plots11 does
-    const bool hasFrame = strcmp(tag, "plots12") == 0; // (#1771)
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0 && strcmp(tag, "plots12") != 0 && strcmp(tag, "plots13") != 0 && strcmp(tag, "plots14") != 0)) return false;
+    const bool isFrameTag = strcmp(tag, "plots12") == 0 || strcmp(tag, "plots14") == 0, isFreeTag = strcmp(tag, "plots13") == 0 || strcmp(tag, "plots14") == 0;
+    const bool hasContraptions = strcmp(tag, "plots10") == 0 || strcmp(tag, "plots11") == 0 || isFrameTag || isFreeTag; // (#3839 C1e) (#3726) plots11 reads plots10's same sections in the same order
+    const bool hasTint = strcmp(tag, "plots11") == 0 || isFrameTag || isFreeTag; // (#3726) (#1771) (#3289) plots12-14 force the tint column for every part, as plots11 does
+    const bool hasFrame = isFrameTag; // (#1771)
+    const bool hasFree = isFreeTag; // (#3289)
     const bool hasMicro = strcmp(tag, "plots9") == 0 || hasContraptions; // (#3405) plots10 = plots9 + contraptions
     const bool hasBelts = strcmp(tag, "plots7") == 0 || hasMicro;   // (#1735 PR 3)
     const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
@@ -2273,6 +2317,16 @@ bool PlotSet::load(FILE* f) {
             for (ConduitRun& r : runs)
                 if ((r.kind == ConduitKind::Belt || r.kind == ConduitKind::Tube) && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
                     p->belts.push_back(std::move(r));
+        }
+        if (hasFree) { // (#3289) a free transform per line; one naming no live part is skipped, offsets clamped (a corrupt value must clamp, not wrap)
+            int nf = 0;
+            if (fscanf(f, " free %d", &nf) != 1 || nf < 0) return false;
+            for (int k = 0; k < nf; ++k) {
+                int idx = 0, ox = 0, oz = 0, yaw = 0;
+                if (fscanf(f, " %d %d %d %d", &idx, &ox, &oz, &yaw) != 4) return false;
+                if (idx < 0 || idx >= (int)p->parts.size() || p->parts[idx].type == PartType::Count) continue;
+                p->freeX[idx] = FreeXform{ (uint8_t)std::clamp(ox, 0, 15), (uint8_t)std::clamp(oz, 0, 15), (uint16_t)std::clamp(yaw, 0, 3599) };
+            }
         }
         if (hasMicro) { // (#3405) a cell a line; the parts are placed already, so no bit meets a part's shape here
             int nm = 0;
@@ -2975,6 +3029,26 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
 }
 
+// ---- Fuzz (#3526): a damaged plots block loads or is refused; it never crashes, hangs or asks for 64 MB at once ----
+#include "fuzz_util.h"
+TEST(FuzzSaves, PlotSetLoad) {
+    const std::string seeds[2] = {
+        "plots7 2\nplot 1 -51872.7500 28941.1387 -8817.6279 3 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\n4 0 2 0 1 1\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
+        "plot 2 10.0 60000.0 5.0 2 0.5\n-1\n0 1 1 1 0 0\nwear 0 0.00\nformed 0\nbelts 0\n",
+        "plots5 1\nplot 1 -51872.7500 28941.1387 -8817.6279 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 0 0.00\n" };
+    const std::string dir = UnitTest::ScratchDir();
+    Fuzz::RunFile("PlotSet::load", dir, 3000, 35263, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(seeds[rng() % 2], rng); },
+        [&](const std::string& path) {
+            FILE* f = fopen(path.c_str(), "r");
+            if (!f) return;
+            struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
+            PlotSet set;
+            if (!set.load(f)) return;
+            if (FILE* out = fopen((dir + "/out.txt").c_str(), "w")) { Close c2{ out }; set.save(out); } // what loaded can be written
+        });
+}
+
 TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_STREQ(PartSaveName(PartType::Piston), "Piston");
     EXPECT_EQ(PartFromSaveName("Piston"), PartType::Piston);
@@ -2985,8 +3059,23 @@ TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_TRUE(rec) << "no recipe piston";
 }
 
+TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
+    EXPECT_EQ((int)PartType::LaunchPad, (int)PartType::Count - 1); // (#4326)
+    EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
+    EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
+    EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
+    UnitTest::EnsureItemDB();
+    EXPECT_NE(itemDB.find("launch_pad"), nullptr) << "no item launch_pad";
+    bool rec = false;
+    for (const Recipe& r : itemDB.recipes()) rec |= (r.output == "launch_pad");
+    EXPECT_TRUE(rec) << "no recipe launch_pad";
+    std::vector<std::pair<Int3, CellShape>> cells;
+    PartCells(PartType::LaunchPad, cells); // static in this file
+    ASSERT_EQ(cells.size(), 1u);
+}
+
 TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
-    EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Count - 1); // (#3727)
+    EXPECT_EQ((int)PartType::LaunchPad, (int)PartType::Count - 1); // (#4326)
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
@@ -3188,10 +3277,13 @@ void UnsetEnv(const std::string& name) {
 TEST(PlotPartsProbe, GateFollowsEnv) {
     const char* const kName = "RAYLIBGAME_PARTS_PROBE";
     UnsetEnv(kName);
+    PartsProbe_Refresh(); // (#4862) the gate is cached; re-read after each env change
     EXPECT_FALSE(PartsProbe_On());
     SetEnv(kName, "1");
+    PartsProbe_Refresh();
     EXPECT_TRUE(PartsProbe_On());
     UnsetEnv(kName);
+    PartsProbe_Refresh();
     EXPECT_FALSE(PartsProbe_On());
 }
 
@@ -3489,5 +3581,89 @@ TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
     EXPECT_EQ(back.plots[0]->parts[0].tint, 5);
     Contraption_Disassemble(*back.plots[0], c);
     fclose(f);
+}
+
+// (#3289) Furniture carries a free sub-cell transform: a non-furniture part refuses one, a placed part round-trips
+// its offsets and yaw through the plots13 section, and a plain set still saves as plots7.
+TEST(PlotFreeDecor, FreeTransformRoundTripsAndPlainSavesKeepOldTag) {
+    EXPECT_FALSE(IsFreePlaceable(PartType::Cube));
+    EXPECT_TRUE(IsFreePlaceable(PartType::Table));
+    EXPECT_TRUE(IsFreePlaceable(PartType::Seat));
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->placeFree(Part{ PartType::Cube, { 2, 2, 2 }, 0, 0 }, FreeXform{ 5, 9, 1355 }), -1) << "only the furniture takes a free transform";
+    const int i0 = p->placeFree(Part{ PartType::Table, { 3, 3, 3 }, 0, 0 }, FreeXform{ 5, 9, 1355 });
+    ASSERT_GE(i0, 0);
+    FreeXform got = FreeXform{};
+    ASSERT_TRUE(p->freeXform(i0, got));
+    EXPECT_EQ((int)got.ox, 5);
+    EXPECT_EQ((int)got.oz, 9);
+    EXPECT_EQ((int)got.yaw10, 1355);
+    const int plain = p->place(Part{ PartType::Table, { 5, 3, 3 }, 0, 0 }); // a plain place carries no free transform
+    ASSERT_GE(plain, 0);
+    EXPECT_FALSE(p->freeXform(plain, got));
+    const int i1 = p->placeFree(Part{ PartType::Seat, { 4, 3, 3 }, 0, 0 }, FreeXform{ 99, 200, 4500 });
+    ASSERT_GE(i1, 0);
+    ASSERT_TRUE(p->freeXform(i1, got));
+    EXPECT_EQ((int)got.ox, 15) << "offsets clamp to 1/16-cell steps inside the cell";
+    EXPECT_EQ((int)got.oz, 15);
+    EXPECT_EQ((int)got.yaw10, 900) << "the yaw wraps within 0..359.9 degrees";
+    ASSERT_TRUE(p->remove(i0));
+    EXPECT_FALSE(p->freeXform(i0, got)) << "the removed part's transform goes with it";
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    rewind(f);
+    char tag[16] = {};
+    EXPECT_EQ(fscanf(f, " %15s", tag), 1);
+    EXPECT_STREQ(tag, "plots13");
+    rewind(f);
+    PlotSet back;
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    ASSERT_EQ(back.plots.size(), 1u);
+    Plot* q = back.plots[0].get();
+    ASSERT_EQ(q->parts.size(), p->parts.size());
+    ASSERT_LT(i1, (int)q->parts.size());
+    EXPECT_EQ(q->parts[i1].type, PartType::Seat);
+    ASSERT_TRUE(q->freeXform(i1, got));
+    EXPECT_EQ((int)got.ox, 15);
+    EXPECT_EQ((int)got.oz, 15);
+    EXPECT_EQ((int)got.yaw10, 900);
+    EXPECT_EQ(q->partAt({ 4, 3, 3 }), i1);
+    PlotSet flat; // a set without any free transform keeps the old tag
+    Plot* r = flat.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(r, nullptr);
+    ASSERT_GE(r->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    FILE* g = UnitTest::ScratchFile();
+    ASSERT_NE(g, nullptr);
+    flat.save(g);
+    rewind(g);
+    EXPECT_EQ(fscanf(g, " %15s", tag), 1);
+    EXPECT_STREQ(tag, "plots7");
+    fclose(g);
+}
+
+// (#3289) A corrupt free section: offsets clamp instead of wrapping, and a line naming no live part is skipped.
+TEST(PlotFreeDecor, LoadClampsCorruptOffsetsAndSkipsBadIndex) {
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "plots13 1\nplot 1 0.0000 100.0000 0.0000 1 0.0\n%d 4 3 3 0 0 0\n", (int)PartType::Seat);
+    fputs("wear 0 0.00\nformed 0\nbelts 0\nfree 2\n0 -5 99 7000\n9 1 1 100\nmicro 0\ncontraptions 0\n", f);
+    fflush(f);
+    rewind(f);
+    PlotSet set;
+    ASSERT_TRUE(set.load(f));
+    fclose(f);
+    ASSERT_EQ(set.plots.size(), 1u);
+    Plot* p = set.plots[0].get();
+    ASSERT_EQ(p->parts.size(), 1u);
+    FreeXform got = FreeXform{};
+    ASSERT_TRUE(p->freeXform(0, got));
+    EXPECT_EQ((int)got.ox, 0);
+    EXPECT_EQ((int)got.oz, 15);
+    EXPECT_EQ((int)got.yaw10, 3599);
+    EXPECT_FALSE(p->freeXform(9, got)) << "index 9 names no part";
 }
 #endif

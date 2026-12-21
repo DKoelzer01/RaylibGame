@@ -15,6 +15,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
 
 // Tuning (user, 2026-11-30, #2716): a player's next shower comes this long (world time, uniform) after their last.
 // (Was 5% world-wide per 10 game minutes, user 2026-11-15: a mean of 3.3 h, but every player's sky.)
@@ -42,6 +45,9 @@ uint32_t Events_ShowerCount();             // showers so far in this world
 void Events_ImpactTargets(int& atPlayer, int& atCentres); // where meteorites landed so far (tests)
 // Tests: a meteor comes down `dist` metres from the player on a bearing (radians): true if it landed (dry ground).
 bool Events_TestImpact(Scene& world, Planetoid& body, float dist, float bearing);
+// (#4308) What a broken meteorite gives, rolled on the game stream (the authority rolls, #316): 6-10 nickel-iron ore, 35%
+// 2 platinum ore, 12% 1 iridium ore, and (GUESS numbers) 15% 1-2 meteoric iron ore, the magic metal's world source.
+std::vector<std::pair<std::string, int>> Events_MeteoriteLoot();
 int Events_Streaks();                      // streaks drawn so far (tests)
 // (#2732) A meteor's crater and meteorite land over a few frames (the terrain folds on a worker): these finish them now
 // (before a save) and count the ones still landing (tests).

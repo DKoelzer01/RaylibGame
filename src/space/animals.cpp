@@ -962,6 +962,11 @@ void ResolveBlasts(Planetoid* here, Vector3 playerLocal) {
 
 } // namespace
 
+// (#3776) exported wrappers: the settler schedule walks on the A* search above.
+void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 from, Vector3 goal, float height, float reachUp, float reachDown, int owner, long long frame) { PathBegin(body, pf, from, goal, height, reachUp, reachDown, owner, frame); }
+bool Animals_PathStep(std::vector<Vector3>& out, long long frame) { return PathStep(out, frame); }
+int Animals_PathPlanCount() { return gPathPlans; } // tests: searches started so far
+
 // ---------------------------------------------------------------------------------------------
 
 void Animals_Reset() { Crit_Seed(0x5eed1234u); Animals_ResetCaveSpawns(); Projectiles_Reset(); animals.clear(); spawnedTiles.clear(); aimed = -1; gSearch.active = false; gSearch.body = nullptr; pendingBlasts.clear(); } // (#902: the search held the old world's body)
@@ -4738,6 +4743,21 @@ TEST(AnimalNarration, AKillIsNotANarratedToast) {
     EXPECT_EQ(GameUI_TestToastCount(), t0);
     EXPECT_TRUE(animals.empty());
     animals.clear();
+}
+
+TEST(AnimalPath, WrappersForwardToTheSearch) { // (#3776)
+    auto field = std::make_shared<PlanetField>(91u, 60.0f, false);
+    field->setSandbox(); // flat ground at 110 m
+    Planetoid body("pathwrap", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 91u, 60.0f);
+    body.field = field;
+    const int before = Animals_PathPlanCount();
+    Animals_PathBegin(body, *field, Vector3{0,110,0}, Vector3{10,110,0}, 1.8f, 0.5f, 0.5f, -1, 0);
+    std::vector<Vector3> route;
+    bool done = false;
+    for (int k = 0; k < 600 && !done; ++k) done = Animals_PathStep(route, k);
+    EXPECT_TRUE(done);
+    EXPECT_EQ(Animals_PathPlanCount(), before + 1);
+    EXPECT_FALSE(route.empty()); // 10 m route found on flat ground
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.

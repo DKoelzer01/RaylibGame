@@ -130,7 +130,7 @@ int Skills_AddXp(SkillState& s, const std::string& skill, double xp, double rate
     if (xp <= 0.0 || rate <= 0.0 || !Skills_Find(skill)) return 0;
     double& have = s.xp[skill];
     const int before = Skills_LevelOf(have);
-    have += xp * rate;
+    have += xp * rate * (double)WorldLengthFactor(); // (#4284) the preset scales every XP the world pays
     return Skills_LevelOf(have) - before;
 }
 
@@ -535,6 +535,16 @@ TEST_F(SkillsTest, EventsPayEverySkillThatCountsThemAtTheWorldRate) {
     EXPECT_NEAR(s.xp["mining"], 160.0, 1e-9) << "3 XP x 10 x the 2x world rate";
     EXPECT_EQ(Skills_Event(s, "nothing_counts_this"), 0);
     EXPECT_EQ(Skills_AddXp(s, "no_such_skill", 1000.0), 0);
+}
+
+TEST_F(SkillsTest, LengthPresetScalesXpAndFactor) {
+    World_SetLength(WorldLength::Normal);
+    { SkillState s; EXPECT_NEAR(WorldLengthFactor(), 1.0, 1e-6); Skills_AddXp(s, "mining", 100.0, 2.0); EXPECT_NEAR(s.xp["mining"], 200.0, 1e-9); }
+    World_SetLength(WorldLength::Long);
+    { SkillState s; EXPECT_NEAR(WorldLengthFactor(), 1.5, 1e-6); Skills_AddXp(s, "mining", 100.0, 2.0); EXPECT_NEAR(s.xp["mining"], 300.0, 1e-9); }
+    World_SetLength(WorldLength::Short);
+    { SkillState s; EXPECT_NEAR(WorldLengthFactor(), 0.6, 1e-6); Skills_AddXp(s, "mining", 100.0, 2.0); EXPECT_NEAR(s.xp["mining"], 120.0, 1e-5); }
+    World_SetLength(WorldLength::Normal);
 }
 
 TEST_F(SkillsTest, GroundYouFilledPaysLittleWhenDugOutAgain) {

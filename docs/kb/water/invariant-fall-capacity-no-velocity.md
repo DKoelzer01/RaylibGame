@@ -1,11 +1,11 @@
 ---
 id: water.invariant-fall-capacity-no-velocity
-title: The fall pass moves fill, not momentum: downFlux is capped by the taker's room and writes no velocity
+title: "The fall pass moves fill, not momentum: downFlux is capped by the taker's room and writes no velocity"
 kind: invariant
 area: water
 topics: [fluids, kernel, fall]
-sources: [src/engine/fluidkernel.cpp:downFlux, src/engine/fluidkernel.cpp:fall, src/engine/fluidkernel.cpp:upMove, src/engine/fluidkernel.cpp:Pass::cell, resources/compute/fluid_step.comp:downFlux, "#747", "#1168", "#680", "#4179"]
-paths: [src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp]
+sources: [src/engine/fluidkernel.cpp:downFlux, src/engine/fluidkernel.cpp:fall, src/engine/fluidkernel.cpp:upMove, src/engine/fluidkernel.cpp:Pass::cell, "#747", "#1168", "#680", "#4179"]
+paths: [src/engine/fluidkernel.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-14 f7db6968 kb-water-fixups-4179
@@ -29,7 +29,7 @@ status: draft
   keeps `F - its fall`; the per-substep push cap is kPushMax = 32 fill units.
 - The branch-free twin `downFluxVec` (fluidkernel.cpp:110) must stay bit-identical to `downFlux` (gFallVec,
   RAYLIBGAME_FLUID_FALL_VEC, default off; exhaustive test FluidKernel.FallVecDownFluxExhaustive,
-  `water.test-map-fluid-kernel-unit-tests`). The GPU twin is fluid_step.comp:139-152 (downFlux, fall): change both
-  or parity breaks (`water.recipe-kernel-change`).
+  `water.test-map-fluid-kernel-unit-tests`). The GPU twin was deleted (#4907); `downFlux` and `downFluxVec` are the only copies
+  (`water.recipe-kernel-change`).
 - The game's visible falls are a separate visual system (`water.subsystem-falls-and-mist`), driven by
   RiverNetwork::Fall, not by kernel cell state.

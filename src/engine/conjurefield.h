@@ -17,11 +17,14 @@ void ConjuredField_SetSink(ConjuredFieldSink sink);
 
 // A field of `radius` (body-local metres) at `centre` (body-local), standing `seconds` from sim time `now`. Returns its
 // id (0: refused, radius or seconds out of range, or the body has no NetId).
-uint32_t ConjuredField_Conjure(Planetoid& body, Vector3 centre, float radius, double seconds, double now);
+// `kind` is the conjured kind's mana-kind index (a Mana_Find id such as "earth"); -1 (the default) means no kind, and the
+// shell keeps its default tint (#2868). The default argument keeps every existing caller compiling unchanged.
+uint32_t ConjuredField_Conjure(Planetoid& body, Vector3 centre, float radius, double seconds, double now, int kind = -1);
 // Expires the fields due at sim time `now`; returns how many went. A field whose body is gone is dropped.
 int ConjuredField_Update(double now);
 int ConjuredField_Count();                       // fields standing
 double ConjuredField_ExpiresAt(uint32_t id);     // its sim time, -1 if no such field
+int ConjuredField_Kind(uint32_t id);                 // the field's kind, -1 if no such field (#2868)
 void ConjuredField_Clear();                      // a world change: forget the timers (the world's own fields go with it)
 
 constexpr float kConjuredFieldMaxRadius = 6.0f;      // m, a conjure's largest field (GUESS, the spell plan's 10 s field is ~2 m)

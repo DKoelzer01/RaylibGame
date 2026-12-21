@@ -14,6 +14,10 @@ bool Magic_Enabled(); // on by default (#3792); RAYLIBGAME_MAGIC=0 turns it off
 const ManaField* Magic_Field(Scene& world);
 // The field of this body if it is the one built (the start planet; any thread may read it once built), else nullptr.
 const ManaField* Magic_FieldFor(const class Planetoid& body);
+// (#2868) The conjure shell's tint for a mana kind (a Mana_Find index, e.g. Mana_Find("earth")): the kind's colour
+// from mana.txt. -1, or an index out of range (Mana not loaded yet), gives the shell's default single tint
+// (150,175,255), the one object.cpp's uploadTranslucent bakes today.
+Color Magic_ShellTint(int kind);
 // What the place adds at a body-local direction on the start planet now: height, climate, biome, wind and storms (the
 // weather is a pure function of place and world time, so clients agree), depth = m under the surface.
 ManaEnv Magic_EnvAt(Scene& world, Vector3 dir, float depth = 0.0f);

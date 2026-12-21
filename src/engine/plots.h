@@ -92,6 +92,7 @@ enum class PartType : uint8_t {
     Piston,                                                          // (#3839) piston: extends a body with rotation power (data only)
     Table, Shelf, Bench, Seat,               // (#3775) furniture (appended)
     ValleyRoof,          // (#3727) valley roof piece: one cell, a union of two roof wedges (cross gables)
+    LaunchPad,                                                         // (#4326) launch pad: one flat cell; Part::material unused (0)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -158,6 +159,8 @@ struct Part {
 };
 static_assert(sizeof(Part) == 20, "Part stays 20 bytes");
 float PartTintFactor(uint8_t tint);
+inline bool IsFreePlaceable(PartType t) { return t >= PartType::Table && t <= PartType::Seat; } // (#3289) furniture: placed at a free sub-cell transform instead of a cell
+struct FreeXform { uint8_t ox = 0; uint8_t oz = 0; uint16_t yaw10 = 0; }; // (#3289) ox/oz: 1/16-cell steps inside the origin cell, 0..15; yaw10: 0.1 degrees, 0..3599
 bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: it shades what is under it (plots.cpp)
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
@@ -198,8 +201,19 @@ struct SectionChange { uint32_t plotVersion = 0; Int3 key{ 0, 0, 0 }; };
 struct SectionCursor { uint32_t seen = 0; }; // plot version the reader last saw; 0 = fresh reader: everything (reads lost)
 struct SectionRead { size_t delivered = 0; bool lost = false; };
 
+// (#4863) A number no other Plot instance has ever had (a copy or an assignment gets a fresh one): caches keyed by a plot
+// use it, not its address, which a freed or replaced plot's successor can reuse. Runtime only.
+struct PlotSerial {
+    uint64_t v = Next();
+    PlotSerial() = default;
+    PlotSerial(const PlotSerial&) {}
+    PlotSerial& operator=(const PlotSerial&) { v = Next(); return *this; }
+    static uint64_t Next() { static uint64_t n = 0; return ++n; }
+};
+
 class Plot {
 public:
+    PlotSerial serial; // (#4863) which instance this is
     uint32_t id = 0;
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
     uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
@@ -209,6 +223,7 @@ public:
     std::vector<Part> parts;            // index = part id (removed parts have type Count)
     float fuel = 0.0f;                  // rocket fuel loaded (kg), when the plot is a rocket
     std::unordered_map<int, float> damage; // rocket parts: part index -> 0 sound .. 1 out of action (saved)
+    std::unordered_map<int, FreeXform> freeX; // (#3289) furniture: part index -> its free sub-cell transform (saved)
     float air = 0.0f;                   // rocket life support: minutes of breathable air loaded (saved)
     struct CellRef { int part; CellShape shape; };
     std::unordered_map<Int3, CellRef> cells; // occupied cell -> part index and its shape there
@@ -263,6 +278,8 @@ public:
     static void SplitBeam(const Part& beam, std::vector<Part>& out);
     bool canPlace(const Part& p) const;
     int place(const Part& p);           // part index, or -1 if blocked
+    int placeFree(const Part& p, const FreeXform& x); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
+    bool freeXform(int partIndex, FreeXform& out) const; // (#3289) the part's free transform; false when it has none
     bool remove(int partIndex);
     // (#1272) The part turned into another type with the same footprint (old saves: a removed machine becomes a chest); same index.
     bool retype(int partIndex, PartType t);
@@ -409,6 +426,7 @@ Vector3 PlotSectionCentre(Int3 key);
 constexpr float kPlotSectionRadiusM = 6.9282f; // half the diagonal of an 8 m cube
 bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius);
 
-bool PartsProbe_On(); // (#3564)
+bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
+void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 
 #endif

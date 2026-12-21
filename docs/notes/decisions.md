@@ -134,7 +134,7 @@ Rulings 2026-11-19 to 2026-11-21 (user)
   adds an LV assembler.
 - Tiered machines (#1427, part of the ladder rework): every machine gets a variant for each tier after the one it's
   introduced in, each with its own recipe (not crafted from the previous tier's machine). A tier unlocks its recipes;
-  lower-tier recipes run in higher-tier machines, overclocked x2 speed for x3 EU/t per tier step, no cap. Non-electric
+  lower-tier recipes run in higher-tier machines, overclocked x2 speed for x4 EU/t per tier step, no cap (#3676, user ruling 2026-12-11: the GregTech ratio; the shipped x3 was a #1427 leftover). Non-electric
   machines serve tiers 1-3; from LV, electric tiered successors replace them.
 - Disassembly: an assembler mode, one recipe level down (direct inputs). Yield by the item's tier vs the assembler's:
   same 50%, one above 10%, two above 1%, more 0; one below 75%, two or more below 100%. Whole parts (circuits,
@@ -238,6 +238,11 @@ Rulings 2026-11-23 (user)
   speech-to-text and text-to-speech is allowed if two threads give audio gaps; **push-to-talk is not aimed at one NPC**:
   every LLM NPC in earshot hears the line and decides whether to reply (meant for it, or it wants to), with turn-taking
   when several want to speak; **overhearing is on, with no icon or indicator**.
+  Voice chat rulings (user, 2026-12-17, #3134): the default gate is **push-to-talk**; hearing and relay radius **50 m**;
+  **mic OFF** until the player turns it on, with a visible indicator while it transmits (the player's own transmitting
+  light); **incoming voice ON** in multiplayer with a mute switch; NPCs still overhear player voice with **no icon or
+  indicator** for that (2026-12-08 unchanged). Planner ruling: **Opus (BSD-3)** approved as a dependency; ship its
+  copyright notice, and add a line to `reference-licences.md` and the third-party notices when it is vendored.
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
@@ -1261,6 +1266,8 @@ Supersedes the 2026-12-10 split in "Game scope: routes, pillars and length" (I 3
    makes the rest faster.
 4. **Length is a world-creation setting:** short, normal and long presets scale research and milestone costs (e.g.
    0.6x, 1x, 1.5x, GUESS), so the same content fits about 180-450 h.
+   *(Factors confirmed 2026-12-17 (user, #4284 (New World length preset)): short 0.6x, normal 1x, long 1.5x, applied
+   to research costs, milestone costs and worldXpRate.)*
 
 ## Planet design passes: the six new bodies (user, 2026-12-11, #3820-#3825 (one issue per body); also #1262 (Plan 13 tracking), #1280, #1282)
 Fills in the bodies "Other planets: waves and tier line-up" left open. Per body: rule breaks; signatures; exports.
@@ -1328,8 +1335,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Skill clock stays and scales with the length preset;** skill levels never gate milestones (#3671).
 - **Rebudget T0-T1:** no hand action goes past about 300 before a tool or machine alternative exists (T0 asked for 1,126
   hand-gathered items) (#3671).
-- **Overclock is the GregTech ratio** (2x speed for 4x power, as shipped); heat multiblocks get a perfect overclock per
-  coil step (#3676).
+- **Overclock is the GregTech ratio** (2x speed for 4x power per tier step, energy-neutral per craft, no cap; #3676,
+  user ruling 2026-12-11; the shipped x3 was a #1427 leftover, corrected by #3676).
+  - **#1429 heat multiblocks (design only, no code yet):** a perfect overclock per coil step: 4x speed for 4x power,
+    so energy per craft stays the same; bounded only by the existing coil tiers.
 - **Offline factories run at full rate through the summary sim** while every team member is offline; civ milestones
   still never happen offscreen (#3703).
 
@@ -1547,6 +1556,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   put a freeze on them, or the PC will show as gaming." Coordinators and subagents request `tools/slot.sh request
   <min> quiet <what>` whenever a bench or timing run needs one. They honour a slot freeze and a PC shown as gaming or
   playtest, and never take a slot during a playtest. The 15-minute hold limit and one-run-at-a-time still apply.
+- Superseded 2026-12-20: the PC left the dev setup on 12-19, so the "PC shown as gaming" condition no longer applies; see "Infrastructure split: devbox and deweyserver; the PC leaves the dev setup" below.
 
 ## All sessions run on deweyserver; the PC hands session is retired (user, 2026-12-14, #4204)
 
@@ -1564,6 +1574,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   with the user.
 - Supersedes the 2026-12-13 "hands" rule (lanes without push filed tasks on coordinator-3).
 - Same day: PR #4184 (open-water pressure shortcut) closed with the user's OK; the S0 hybrid (#4176) supersedes it.
+- Superseded 2026-12-20: the PC left the dev setup on 12-19 (no PC jobs, PC Basalt or PC CI); see "Infrastructure split: devbox and deweyserver; the PC leaves the dev setup" below.
 
 ## Planner cards, 2026-12-14 morning (user, #3671, #1695, #3406, #1020)
 
@@ -1692,6 +1703,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   tasks wait for the lane (user, 2026-12-16 ~19:25Z).
 - Local workers can always request review subagents for their batches, whatever the weekly spend brake says, until
   the tokens actually run out. Claude topic lanes stay under the hold (user, 2026-12-16 19:35Z).
+- Superseded 2026-12-20: local workers no longer run on the PC (the PC left the dev setup on 12-19) and c23-c26 are paused; see "Infrastructure split: devbox and deweyserver; the PC leaves the dev setup" and "Setup is finished; local-model lanes c23-c26 stay paused" below.
 
 ## Water option 3: authoritative coarse water + client-side particle detail (user, 2026-12-17, #4210; design note `docs/notes/water-option3-client-particles.md`, PR #4686)
 - **Direction:** the S0 hybrid (2D shallow water + S0 3D cells) stays the authoritative water: deterministic
@@ -1706,3 +1718,200 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   rules and the 12-13 seam gates still bind the coarse layer unchanged.
 - **Still open:** the budget ladder (coarser spacing vs fewer particles on weak machines) waits for the PC
   thread-sweep numbers. The stage-1 coupling prototype waits for the Water lane's S0 pass.
+
+## Ruins: ground mounds inside worn ruins (user, 2026-12-18, #3244 (building generator v2), PR #3340)
+- Ruins with wear >= 0.35 get ground mounds inside their rooms (design note section 5.4), so they read as old and buried.
+  #1637's "no terrain inside rooms" now applies to unworn buildings (wear < 0.35) only.
+- #3340 merges on the lane's review + CI; the user checks the buildings in a normal playtest. Its wear, loot and part-budget
+  values stay GUESS for tuning.
+
+## Runner: perf budgets and GPU state tracking on demand; the iGPU runner (user, 2026-12-19, #3568, PR #4789)
+- The RTX 2080 SUPER leaves CI (it hosts local models); the `gpu` label moves to an Intel UHD 630 iGPU runner (Mesa, EGL
+  on a /dev/dri render node), which is also the "budget old laptop" perf reference. The GPU water path is gone; CPU only.
+- Perf budgets run only on a dispatch with `perf=true`, at any tier (no full-tier requirement); no schedule or push runs
+  them. GPU state sampling (`gpu_state`) is on demand too; a perf run turns it on. Budgets stay report-only.
+- Limits per GPU vendor; an Intel or unknown-vendor run is never judged against the NVIDIA limits.
+
+## Water: the GPU sim path is deleted; CPU water, client-only IPBF, legacy server sim until S0 (user, 2026-12-19/20, #4907, #4176, #4921; PR #4925 for the code)
+- **12-19: the GPU water SIM path is deleted completely** (the GPU fluid step, its shaders and parity tests). Water is
+  optimised for the CPU so a headless server can run it; IPBF becomes the default particle layer. Preserved: the CPU
+  flow-readout twin, the CPU-side flowing rule (`winTicks > 0`), the steady-brick lockstep rule, `gpucompute` / `glcaps`,
+  GPU water DRAWING and GPU terrain generation. The waterhf upload stays off on a server.
+- **12-20: IPBF stays CLIENT-ONLY.** Option 3 stands (the decisions are in the 12-17 entry above, PR #4687); the headless
+  server runs S0 only once S0 ships.
+- **12-20 (06:40Z): the server keeps the legacy sim until S0.** Until S0 (#4176) replaces the legacy model in the game, a
+  headless server keeps running today's legacy CPU water sim; it switches to S0 only when S0 ships. No GPU or render
+  path on the server.
+- The KB water cards that described the GPU twin are superseded by `water.cpu-only-fluid-sim` (#4921).
+
+## CI: a daily retro, and tests that test the design (user, 2026-12-21 00:25 CST)
+- **Daily CI retro** (Tools & CI lane owns it), with a weekly roll-up: every failure of the day (PR checks on
+  staging, self-hosted runs, the nightly) is triaged as one of: a real bug (issue to the owning lane), a flaky test
+  (non-determinism), an overfit test (asserts an implementation detail, a magic number or a timing instead of the
+  behaviour) or infra. Fixes are prioritised and assigned; the result goes to the Planner.
+- **Tests must be proper tests:** deterministic, and checking the designed behaviour (decisions.md, the issue, the
+  design note), not the current output. A flaky test is fixed by removing its non-determinism, not by retries,
+  longer timeouts or looser tolerances alone.
+- **Changing a test to match behaviour that is wrong is not an acceptable outcome.** A change to an existing
+  expectation (value, tolerance, timeout, a deleted check) needs a written reason in the PR body, citing the design
+  source that shows the old expectation was wrong, and the reviewer checks that reason. Otherwise the code is fixed.
+  Quarantine (known_failures, GTEST_SKIP) is a stopgap with an owner, an open issue and an until date.
+
+## Frame-rate targets per tier (user, 2026-12-21 00:17 CST)
+- **Budget tier** (laptop with integrated graphics; measured on deweyserver's Intel UHD 630): 30-60 fps, so a
+  frame mean of 33 ms at most, 16.7 ms as the stretch goal.
+- **Mid tier** (the old minimum: 4 GB VRAM, 16 GB RAM, a 4-core/8-thread CPU; measured on devbox's RTX 2080 SUPER
+  on a pinned EPYC NUMA node): 200 fps, so a frame mean of 5 ms.
+- Judged at -O3 on the full-game perf suite (`claude-media/notes/perf/2026-12-20-fullgame-suite-v2-plan.md`).
+  Baseline 12-21 (pinned staging 141a5f4d): mid planet-view 6.8 ms, creatures-60 6.8 ms, horizon-view 18.2 ms;
+  budget planet-view 63.9 ms, horizon-view 32.9 ms, creatures-60 33.2 ms (budget means are dominated by
+  80-150 ms stalls; p50 13-18 ms).
+
+## IPBF budget ladder, timestep, 32k meaning, GPU prototype, render path (user, 2026-12-20 23:47 CST, #4210)
+From the IPBF deep investigation (`claude-media/notes/water/2026-12-20-ipbf-deep-investigation.md`): 32k moving
+particles cost ~38 ms/tick on the 4-core floor emulation against a ~5.5-5.9 ms share; the floor fits ~8-10k moving
+on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendations accepted:
+- **D1 budget ladder:** a per-machine runtime controller (T7) measures ms/step and sets the live-particle cap and the
+  spacing rung: 0.25 m by default, 0.35-0.5 m for big events (breaches) and weak machines.
+- **D2 timestep:** the client particle layer steps at dt 1/40, one step per 25 ms tick; 3 iterations is a high-tier
+  quality option. It must pass the resting gates (IpbfRestMatrix). 1 iteration stays rejected (a pool never settles).
+- **D3 the 32k ruling (12-15) now means up to 32k LIVE particles,** with the MOVING count set per machine by the
+  controller (sleeping and settled particles are cheap). Work order: T5 sparse/hashed grid (blocker for world use),
+  T2 packed AVX2 density kernel, T4 adaptive and moving sleep with a persistent sleeper grid, T1 dt 1/40.
+- **D4 GPU IPBF prototype allowed** (a new ruling: IPBF is client-only, so the 12-12 CPU-only lockstep reason no
+  longer applies to it). It comes after #5000, on its particle buffers: GPU on mid/high tiers, CPU fallback and
+  CPU default on the budget tier. It must cost less GPU frame time than the CPU time it frees (the reason the GPU
+  sim was removed was GPU contention and framerate). The authoritative water (S0, legacy sim) stays CPU-only.
+- **D5 render path:** screen-space fluid for attached/dense particles, depth-merged with the S0 mesh; additive splats
+  for detached spray and mist, classified by neighbour count; player-scale splashes stay #5000 FX.
+- IPBF does not become the authoritative 3D half (option 3 stands): S0 cells cost ~1/13 on the same drop.
+
+## Coding LoRA training stays local (user, 2026-12-13)
+
+- Any LoRA training for the local coding model runs locally, never on cloud GPUs: the RaylibGame code and agent transcripts must not leave the house. Train on the devbox GPUs (4-bit base) in a hold-server window.
+
+## The Planner and its subagents stay on Opus (user, 2026-12-12)
+
+- Design work, on purpose. Don't propose Sonnet for them as a cost fix; savings come from the coordinators' apply/review subagents and from keeping the local models fed.
+
+## Offload everything but the highest-impact decisions to the local model stack (user, 2026-12-07, #3024)
+
+- Reading, diagnosis, specs and code go to Qwen4 delegates and code_worker; Claude sessions choose work, write envelopes/design plans, review diffs and take the user's decisions. A Claude subagent replaces a delegate only after two delegate failures on the task. Similar token usage per unit of work is fine.
+
+## No Obsidian vault for now (user, 2026-12-14)
+
+- "For now; we can revisit later if I decide it." The knowledge store stays the source of truth for knowledge; rule files (CLAUDE.md, worker-rules.md, agents, lanes.json) stay in git; no Obsidian MCP. Don't build it or raise it unprompted.
+
+## Spend: fix the tracker, don't shrink the budget (user, 2026-12-15)
+
+- Don't shrink `budget_week_usd` to fit a low tracker; fix the spend measurement. Recalibrate the bound only as real weekly spend / meter fraction (12-15: $1946 / 0.89 = $2190). Lane cost comes from runner.log "cost", never runs/*.json total_cost_usd (a running total); server sessions without OTEL are added from the spend-origin transcript estimate.
+
+## Sonnet review approval as the go-ahead: goal, not yet (user, 2026-12-16)
+
+- Once local-worker reviews (`local-review.py`) are accurate, a Sonnet approval becomes the go-ahead to open the PR and merge. Today drafts stay local and the user picks which become PRs. Track true/false positives per worker and propose the switch with the numbers; don't flip it unasked.
+
+## code_worker: prefer delegates, always wait (user via duet, 2026-12-08)
+
+- Prefer Qwen4 delegates for writes. After any direct code_worker call, call `code_worker_wait` in the same turn until the job finishes; never end a turn with a job pending. When blocked, board_post to `duet-dewey`.
+- Unverified (triage open question A5): whether the ~60 s MCP client timeout on server sessions (measured 12-07) still holds; the wait/timeout numbers are not confirmed.
+
+## Spend ruling and plan (user, 2026-12-17, Planner task 614)
+
+- Pace-based throttling of lanes and subagent slots stays ON; only the hard stop at 100% of the weekly budget is off (17:32Z). Never read "remove the limit" as removing throttling (week 12-10..12-17 reached 103%).
+- (A) First-pass reviews Sonnet -> Qwen + Haiku only after a 3-day shadow trial (switch a lane at >= 90% agreement and no missed failing draft). (B) Routine subagents one model tier down. (C) The first 24 h after the weekly reset are capped at 2x pace. Review at the Thu 12-24 reset (task 671).
+- Small PRs (< ~40 lines, docs/data-only) skip the Sonnet review (Haiku gate + CI; high-impact, workflow and save/net PRs are always reviewed); one Sonnet round, fixes checked by CI + Haiku; nits capped at 5. Live in lane-runner (7cebb9c, 12-18; undo `git revert 7cebb9c`).
+- `slots_status` week_spend counts claude-* models only; filter qwen4 out of `session_usage` totals when sizing spend.
+- Superseded 2026-12-20 for Infra's own subagents: see "Infra subagents use Sonnet, Haiku for lookups" below.
+
+## R5 (local Qwen4 LoRA): training data and goals (user, 2026-12-17 and 2026-12-18)
+
+- 12-17: R5 may train on ALL delegate and code_worker history. Claude-written inputs (envelopes, specs, prompts) are context only; the trained-on output must be Qwen-written (completion-only loss). Claude text is never a training target (it is used for grading). Keep only successful outputs.
+- 12-18: adapters should cut wasted thinking and raise code quality so wall time per job drops. Prefer the most efficient verified trajectories (fewer steps and thinking tokens among passes; never keep a failed one for being short). Judge adapters on pass rate AND steps, tokens and wall time per job, not held-out loss alone. For lane/delegate data, drop turns that make unevidenced claims.
+
+## Phone/PC LLM gateway (user, 2026-12-19, board 4822; update 2026-12-20)
+
+- Extend llm-proxy (LiteLLM :8099); Open WebUI on 127.0.0.1:3000 behind `tailscale serve` on devbox; a swapper on the user's PC (:8080) to switch Basalt / llama.cpp / Strata from Open WebUI's picker (the PC serves the user's own chats only; it is not part of the dev setup); one reserved Qwen4 slot for phone chats. Local models only, no Claude subscription route (the user accepted this).
+- 12-20: bare chat was not usable. "Read + light writes": a project preset, a docs/ knowledge collection, the deweyserver MCP read tools plus board_post and lane_task_add. The gateway is a board recipient ("gateway", approved 12-20).
+
+## Infrastructure split: devbox and deweyserver; the PC leaves the dev setup (user, 2026-12-18 to 2026-12-20)
+
+- 12-18: dev and local-AI work move to devbox (EPYC, 192.168.4.50: CI runners, lanes, MCP, Planner, merge bot, code_worker, delegates, llm, Langfuse, all 3 GPUs). deweyserver (192.168.4.29) keeps the household, game servers and monitoring, with no NVIDIA GPU. devbox ~/deweyserver is the main copy for dev code; deweyserver's copy owns monitoring/.
+- 12-19: the user's PC is out of the dev setup (free for gaming, may be switched off): no PC jobs, PC Basalt or PC CI; the power governor is retired and not to be restored. This supersedes "the PC job queue stays" (12-14 entry above). PC-only checks (-O3 timing, perf, captures) run on two tiers: the devbox 2080 SUPER (mid) and the deweyserver iGPU runner (budget).
+- 12-19: do as much as possible on Basalt (Qwen4 now, Glimmer when the fork supports it) on the 5060 Ti + 3070 Ti; llama.cpp/Strata only for on-demand support models on the 2080 SUPER. RSI loop A is dropped for now (reconsider once devbox is solid). Narrow maintenance sudo on devbox is OK; sudo on deweyserver stays with the user (it touches the whole house network). Lanes: all enabled, nothing new fed (lanes-auto, lanes-idle, autoassign off) until the user says setup is finished (done 12-20, see "Setup is finished" below).
+- 12-20: CI left the 2080 SUPER deliberately, to free it for LLMs; don't propose re-enabling runners on it (only the GPU-jobs queue uses it). An AMD MI25 goes into devbox on 2026-12-22 (llama.cpp Vulkan or ROCm; not Basalt); cap its power and recheck the CP1500 B budget. An EPYC 7542 (Rome) is on order for the holidays; redo the CPU tuning (NUMA, pool workers, quiet cpuset) after the install.
+
+## Bug-hunt findings are triaged and assigned without asking (user, 2026-12-20 03:24Z)
+
+- Every batch of read-only bug-hunt findings (the user's phone/remote-control sessions) is triaged by the Planner and assigned to lanes. A Sonnet subagent reads the notes, searches duplicates, files verified bugs as issues and suspected ones as "verify first" issues, and folds evidence into existing issues; nothing is skipped silently except true nits and art calls (listed). Then lane tasks: high-value bugs p2 to the owning Claude lane; small independent ones p3, one task each, for local workers; perf items "bench first". Report issue numbers and lanes to the user.
+
+## No memory systems; durable knowledge only in versioned, synced places (user, 2026-12-20)
+
+- Claude auto-memory, Open WebUI memories and the shared MCP memory are retired: they drift between machines and a recalled one-off instruction gets treated as an absolute truth. Durable knowledge lives in git docs (CLAUDE.md files, this file, KB cards, repo READMEs, the infra repo docs). Both hosts already set autoMemoryEnabled=false and CLAUDE_CODE_DISABLE_AUTO_MEMORY=1; delegate runs too (run-one.sh, 12-20).
+- Same-day rulings go to this file or to `in-flight.md`, not to a memory.
+
+## Setup is finished; local-model lanes c23-c26 stay paused until the model is picked (user, 2026-12-20)
+
+- The devbox move is done (see "Infrastructure split" above): the feeder crons may run (lanes-auto is on), so the lanes are fed again.
+- Exception: no local-model coordinator lanes (c23-c26) until the user picks the model (they lean toward Mistral 5). Keep them paused (lanectl pause, per-lane PAUSE files) until there is a good baseline on their reasoning and tuning, because the model serving them may change (Infra's agentic eval: Qwen4 vs Mistral 5 Nano vs Glimmer, results about 12-21; per-model sampling and a Qwen4-tuned harness are open fairness gaps). Resume (`lanectl resume coordinator-23..26`) only on the user's word (12-20 12:31 CST), not on lane requests or idle wakes. History: paused 12-17 for RSI loop A, resumed 12-18.
+
+## Wolf, Plex and Frigate stay stopped (user, 2026-12-20)
+
+- They were stopped on 12-19 (restart=no) and stay stopped until the user says otherwise.
+
+## Infra subagents use Sonnet, Haiku for lookups (user, 2026-12-20)
+
+- Subagents spawned by Infra sessions use Sonnet always, and Haiku for lookups. This replaces the 12-17 "one tier down" rule (B in the spend plan above) for Infra's own Agent calls.
+
+## Lanes may add `runner-evidence` (user, 2026-12-20, 15:28 CST)
+- Topic lanes may add the `runner-evidence` label to their own PRs when the evidence is a runner run they started (or a
+  gpu_job A/B, per the 12-20 ruling). This replaces the earlier practice where only the Planner or Pilot added it.
+
+## Claude subagents replace the local route while local mode is on (user, 2026-12-20, 15:55 CST)
+- While local mode is on (Infra's evals settle the local model layout, about 12-20..12-22), topic lanes may use Claude
+  subagents in place of delegates + code_worker, as in the 12-20 bug-hunt batches: the subagent edits directly, builds
+  and tests in the sandbox and opens the PR. Slot leases, issue-per-task, review rules and CI-before-ready stay. A queued
+  delegate for the same task is cancelled first.
+- When local mode ends (the local model is serving again), running subagents finish their task and PR; every task
+  started after that goes back to the local route (local models draft, Claude reviews).
+
+## Plots split into sub-plot regions for rendering and optimisation (user, 2026-12-20, 16:52 CST, #4876)
+- Large plots are divided into sub-plot regions. A region is the unit for edits and layout apply (an edit re-sends,
+  re-applies and wakes only its region), for render meshes, and for sim and thread jobs, so an edit in one area never
+  updates the whole megabase plot. Region size, cross-border nets and the save format come from the Factory lane's design
+  read on #4876 (Planner review before any build).
+
+## RSI is local-model only (user, 2026-12-20, via Infra board 5205)
+- The RSI epic (lane task 336, #4220) stays open but moves off Claude: it is tagged `local` and only local-model
+  sessions lead its steps. Benchmarking continues as planned; the local models take the work over once the user is
+  satisfied with their quality. Claude lanes (Tools & CI included) stop RSI work and leave their state in the plan or run
+  notes for the local lead.
+
+## Lane tasks carry a workflow tag: claude, local or both (user, 2026-12-20, via Infra board 5205)
+- User: "If something is marked both, either can do it; if something is marked only 1 or the other, only what is tagged
+  can take the task as the lead." Set with `lane_task_add` / `lane_task_update(workflow=...)`; retagging an epic retags
+  its open steps.
+- Defaults: a step takes its epic's tag; tasks in the local lanes (c23-c26) are `local`; everything else is `claude`.
+  Tag `both` wherever either workflow may lead. `task_next` hands a session only its own workflow's tasks (or `both`),
+  and a session of the other workflow is refused when it sets the task in_progress.
+
+## Finished scratch branches may be deleted without asking (user, 2026-12-20, 18:26 CST)
+- The Planner may delete a scratch branch (tmp/*, debug-only, not for merge) without asking once it is done and holds
+  nothing of value: no open PR uses it, and its commits are throwaway (debug flags, probes) or already on staging. Check
+  `git log origin/staging..<branch>` first. Feature branches and anything with unmerged work still need the user's OK.
+
+## Splat renderer extensions approved (user, 2026-12-20, 19:50 CST, #3834)
+- Beyond the 12-11 scope (nebulae, corona, ring dust, comet tails, gate portals, dev-only debug views), the splat
+  renderer may also do, in this order: GPU particle FX replacing the CPU particle pool (#5000), magic and mana glow
+  volumes (#5001), far space objects as splat dust (#5002), far-forest canopy impostors (#5003, lowest; coordinate with
+  the flora impostor LOD). Each starts after the 100k/1M-splat measurement on both GPU tiers. On the budget tier keep
+  splat counts low and splats small. Splats stay out of lit-world geometry, shadows and collision.
+
+## Lane runs: long subagents in the background, active runs extend to 300 min (user, 2026-12-20, 20:59 CST)
+- Lane runs end at `timeout 180m`; a run blocked on a foreground subagent was killed mid-work and lost its summary and
+  cost record (Water lane, 12-20). Rule (Planner board 5354; user 21:05 CST: every -O3 run is backgrounded): any -O3
+  build, bench, A/B loop or capture, whatever its length, and any other subagent work expected to take over ~20 min, runs
+  in the background (`run_in_background=true` for the subagent, and for the command inside the subagent), never as a
+  foreground task. The run notes it in its task, ends, and picks up the result next run.
+- User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
+  changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
+  run still writes its runs/*.json (rc 124, partial data).

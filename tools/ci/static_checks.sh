@@ -36,8 +36,9 @@
 #  17. The slot.sh queue heartbeat's own tests (tools/slot.tests.sh, #4012): a throwaway repo (mktemp + git init)
 #      exercises the 60+ s stale-head drop and the 5-field compatibility; every FAIL is an error. Always runs (~15 s):
 #      tools/slot.sh lives outside tools/ci, so prereview's STATIC_SKIP_SELFTESTS gate would skip it when slot.sh changes.
-#  18. docs/kb card front matter of cards added or changed against BASE (#3893): closing `---`, required fields, no
-#      unquoted ": " in `title:`/`id:` values: an error; existing cards are not scanned.
+#  18. docs/kb card front matter of cards added or changed against BASE (#3893, #4729): closing `---`, required fields,
+#      the whole front matter parses as YAML (python3 -I + PyYAML; skipped with one ::warning when python3 or
+#      PyYAML is missing): an error; existing cards are not scanned. Its own tests (tools/ci/test_kb_frontmatter.sh, #4729) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16 (the test runs this script itself).
 #  19. The workflow's numbers (tools/ci/check_rule_numbers.sh, #4510): protocol.md, sessions.md, the requester checklist,
 #      the allowlist and CLAUDE.md must state the numbers in docs/rules/limits.json; a mismatch is an error, a reworded
 #      sentence the check no longer finds is a warning. Always runs (well under a second).
@@ -488,10 +489,16 @@ if [ "$st_rc" -ne 0 ]; then
 fi
 sum ""; sum "**slot tests (check 17):** $(printf '%s\n' "$st_out" | grep -c '^ok') ok, $(printf '%s\n' "$st_out" | grep -c '^FAIL') failed"
 
-# ---- 18. (#3893) docs/kb card front matter of cards changed against BASE (diff-scoped: existing cards predate the rules) ----
+# ---- 18. (#3893, #4729) docs/kb card front matter of cards changed against BASE (diff-scoped: existing cards predate the rules) ----
 if [ -n "$BASE" ]; then
     kb_fields="id title kind area topics sources paths confidence supersedes verified status"
     kb_scanned=0
+    kb_yaml=0
+    if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' >/dev/null 2>&1; then
+        kb_yaml=1
+    else
+        echo "::warning file=docs/kb::static check 18: YAML validation skipped: python3 or PyYAML is missing"
+    fi
     while IFS= read -r kb_f; do
         case "$kb_f" in */README.md|*/INDEX.md) continue ;; esac
         [ -f "$kb_f" ] || continue # deleted against BASE
@@ -509,17 +516,27 @@ if [ -n "$BASE" ]; then
                 errors=$((errors + 1))
             fi
         done
-        while IFS= read -r kb_line; do
-            kb_val=${kb_line#*: }
-            case "$kb_val" in
-                '"'*) continue ;; # quoted: fine
-                *": "*) echo "::error file=$kb_f::static check 18: $kb_f: unquoted $kb_line (a title/id value with ': ' must be quoted)"
-                        errors=$((errors + 1)) ;;
-            esac
-        done < <(printf '%s\n' "$kb_fm" | grep -E '^(title|id):')
+        if [ "$kb_yaml" = 1 ]; then
+            if ! printf '%s\n' "$kb_fm" | python3 -I -c 'import sys, yaml; yaml.safe_load(sys.stdin.read())' >/dev/null 2>&1; then
+                echo "::error file=$kb_f::static check 18: $kb_f: front matter is not valid YAML"
+                errors=$((errors + 1))
+            fi
+        fi
     done < <(git diff --name-only "$BASE" -- docs/kb | grep '\.md$')
     sum ""; sum "**kb card front matter (check 18):** $kb_scanned card(s)"
 fi
+
+# ---- 18's own tests (#4729) tools/ci/test_kb_frontmatter.sh: every FAIL is an error. ----
+# STATIC_SKIP_SELFTESTS gates it like checks 13-16: the test runs this script itself (its inner runs set
+# STATIC_SKIP_SELFTESTS=1), so with the gate on this step must be skipped or the run recurses.
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then kbt_out="ok (skipped)"; kbt_rc=0; else
+kbt_out=$("$BASH" tools/ci/test_kb_frontmatter.sh 2>&1); kbt_rc=$?
+fi
+if [ "$kbt_rc" -ne 0 ]; then
+    printf '%s\n' "$kbt_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_kb_frontmatter.sh::kb front matter test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**kb front matter tests (check 18):** $(printf '%s\n' "$kbt_out" | grep -c '^ok') ok, $(printf '%s\n' "$kbt_out" | grep -c '^FAIL') failed"
 
 # 19. the workflow's numbers agree with docs/rules/limits.json (#4510)
 if [ -f docs/rules/limits.json ]; then

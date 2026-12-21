@@ -14,6 +14,7 @@
 #include "external/glad.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <fstream>
 #include <mutex>
@@ -977,12 +978,49 @@ float TreeChanceFromForest(float forest, float biomeTrees) {
     return (0.55f * Smooth(0.48f, 0.72f, forest) + 0.015f) * biomeTrees;
 }
 
+// (#1936) A cell's three bands - tree [0, pTree), bush, stone - share one roll in [0, 1). Where trees and bushes
+// fill past 1 - pStone, scale both down proportionally so the stone band keeps its share. Pure: no planet, no RNG.
+static void ScatterBands(float& pTree, float& pBush, float pStone) {
+    if (pTree + pBush > 1.0f - pStone) { const float s = (1.0f - pStone) / (pTree + pBush); pTree *= s; pBush *= s; }
+}
+
 uint64_t PlantId(const TreeTileKey& k, int cell) {
     return ((uint64_t)k.face << 56) | ((uint64_t)(k.i & 0xFFFFFF) << 32) | ((uint64_t)(k.j & 0xFFFFFF) << 8) | (uint64_t)(cell & 0xFF);
 }
-TreeTileKey TileOfPlant(uint64_t id) { return { (int)(id >> 56), (int)((id >> 32) & 0xFFFFFF), (int)((id >> 8) & 0xFFFFFF) }; }
+constexpr int kPlantedSteps = 64; // (#4325) a planted tree's cells per tile side: ~1 m
+uint64_t PlantedId(const TreeTileKey& k, int sx, int sy) {
+    return (1ull << 63) | ((uint64_t)(k.face & 7) << 60) | ((uint64_t)(k.i & 0xFFFFF) << 40) | ((uint64_t)(k.j & 0xFFFFF) << 20) | ((uint64_t)sy << 6) | (uint64_t)sx;
+}
+TreeTileKey TileOfPlant(uint64_t id) {
+    if (IsPlantedId(id)) return { (int)((id >> 60) & 7), (int)((id >> 40) & 0xFFFFF), (int)((id >> 20) & 0xFFFFF) };
+    return { (int)(id >> 56), (int)((id >> 32) & 0xFFFFFF), (int)((id >> 8) & 0xFFFFFF) };
+}
+// The direction at the middle of a planted id's cell.
+Vector3 PlantedDir(uint64_t id, float radius) {
+    const TreeTileKey k = TileOfPlant(id);
+    const float da = 0.5f * PI / TilesPerFace(radius), dc = da / kPlantedSteps;
+    return FaceDir(k.face, -0.25f * PI + k.i * da + ((int)(id & 63) + 0.5f) * dc, -0.25f * PI + k.j * da + ((int)((id >> 6) & 63) + 0.5f) * dc);
+}
+// The edited ground under a direction: a walk down from 3 m above the generated surface to the first solid sample, interpolated
+// as the wild plants' is (BuildTile).
+bool PlantedGround(const PlanetField& f, const TerrainDeltas& edits, Vector3 dir, Vector3& ground) {
+    const float R = f.radius, e = f.elevation(dir);
+    auto dens = [&](float hh) { return f.density(Vector3Scale(dir, R + e + hh), &edits, 1.0f); };
+    float prevH = 3.0f, prevD = dens(prevH);
+    if (prevD >= ISO_LEVEL) return false;
+    for (float hh = 2.75f; hh >= -4.0f; hh -= 0.25f) {
+        const float d = dens(hh);
+        if (d >= ISO_LEVEL) {
+            const float t = (ISO_LEVEL - prevD) / std::max(d - prevD, 1e-6f);
+            ground = Vector3Scale(dir, R + e + prevH + (hh - prevH) * t);
+            return true;
+        }
+        prevH = hh; prevD = d;
+    }
+    return false;
+}
 
-void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemovals& removed, const std::vector<Vector4>& clearings, double now, uint32_t seed, const TreeTileKey& key, TreeTile& out, TreeScatterStats* st = nullptr) {
+void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemovals& removed, const std::vector<Vector4>& clearings, double now, uint32_t seed, const TreeTileKey& key, TreeTile& out, TreeScatterStats* st = nullptr, const std::vector<PlantedTree>* planted = nullptr) {
     PROFILE_SCOPE("trees: build tile"); // (#1995 phase 4) the cost of a farther tree distance
     const float R = f.radius;
     const int N = TilesPerFace(R);
@@ -1034,7 +1072,7 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             }
             const BiomeFlora flora = FloraOf(biome, vdef);
             float pTree = std::max(TreeChanceFromForest(forest, flora.trees), flora.cover), pBush = pBushBase * flora.bushes; const float pStone = pStoneBase * flora.stones;
-            if (pTree + pBush > 1.0f - pStone) { const float s = (1.0f - pStone) / (pTree + pBush); pTree *= s; pBush *= s; } // #1936: scale trees and bushes down so stones keep their share
+            ScatterBands(pTree, pBush, pStone); // #1936: dense cells scale down so stones keep their share
             if (st) { st->pTree += pTree; st->pBush += pBush; st->pStone += pStone; st->variant = plantVariant; }
             const bool tree = roll < pTree;
             const bool stone = !tree && roll >= pTree + pBush && roll < pTree + pBush + pStone;
@@ -1222,6 +1260,35 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
                 if (stone && SmallFloraClassOfVariant(v) >= kBoulderClass) out.trunks.push_back({ p, dir, vb.maxY * scale, 0.6f * vb.reach * scale });
             }
         }
+    // (#4325) Planted trees of this tile (gTreePlants' records): a medium tree of the rolled species at its cell, growing from a
+    // sapling over kRegrowTime. Not in `removed`: felling one deletes its record.
+    if (planted)
+        for (const PlantedTree& pt : *planted) {
+            if (!IsPlantedId(pt.id) || !(TileOfPlant(pt.id) == key) || pt.variant < 0 || pt.variant >= kFirstBush) continue;
+            const Vector3 dir = PlantedDir(pt.id, R);
+            Vector3 ground;
+            if (!PlantedGround(f, edits, dir, ground)) continue;
+            out.builtAt = now;
+            const double age = now - pt.plantedAt;
+            const float growth = (float)std::clamp(age / kRegrowTime, 0.15, 1.0);
+            if (growth < 1.0f) out.regrowing = true;
+            uint32_t hs = Hash((uint32_t)(pt.id ^ (pt.id >> 32)) ^ 0x4325u);
+            const float h = Unit(hs), sz = Unit(hs);
+            const float scale = (0.9f + 0.2f * sz) * WoodSpeciesInfo(SpeciesOfVariant(pt.variant)).size * growth;
+            const Vector3 p = Vector3Subtract(ground, Vector3Scale(dir, 0.15f));
+            const float e = f.elevation(dir);
+            const int vid = f.variantAt(dir, e, dir);
+            const int plantVariant = vid >= 0 && vid < (int)BiomeVariants().defs.size() ? vid : -1;
+            const PlanetField::Climate cl = f.climateAt(dir, e);
+            const float code = BiomeClimateCode(cl.temp, cl.moist, plantVariant);
+            const int form = TreeFormsOn() ? (int)(Hash(hs ^ 0x1995a5u) % (uint32_t)kTreeForms) : 0;
+            const int mesh = TreeMeshOf(pt.variant, form);
+            di->inst[mesh].insert(di->inst[mesh].end(), { p.x, p.y, p.z, scale, dir.x * code, dir.y * code, dir.z * code, h });
+            di->ids[mesh].push_back(pt.id);
+            const VariantMesh& vm = Variant(mesh);
+            out.trunks.push_back({ p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale });
+            out.plants.push_back({ pt.id, p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale, scale, pt.variant });
+        }
     for (int mesh = 0; mesh < kTreeMeshes; ++mesh)
         if (!di->inst[mesh].empty()) di->meshes.push_back((uint16_t)mesh);
     out.draw = std::move(di);
@@ -1237,6 +1304,19 @@ TreeTileKey TreeTileOf(Vector3 dir, float radius) {
     const float da = 0.5f * PI / N;
     const float a = atanf(Vector3DotProduct(dir, kU[face]) / best), b = atanf(Vector3DotProduct(dir, kV[face]) / best);
     return { face, std::clamp((int)floorf((a + 0.25f * PI) / da), 0, N - 1), std::clamp((int)floorf((b + 0.25f * PI) / da), 0, N - 1) };
+}
+
+bool PlantedLocate(const PlanetField& f, const TerrainDeltas& edits, Vector3 local, uint64_t& id, Vector3& ground) {
+    const float len = Vector3Length(local);
+    if (len < 1.0f) return false;
+    const Vector3 dir = Vector3Scale(local, 1.0f / len);
+    const TreeTileKey key = TreeTileOf(dir, f.radius);
+    const int N = TilesPerFace(f.radius);
+    const float da = 0.5f * PI / N, dc = da / kPlantedSteps;
+    const float dn = Vector3DotProduct(dir, kN[key.face]);
+    const float a = atanf(Vector3DotProduct(dir, kU[key.face]) / dn) + 0.25f * PI - key.i * da, b = atanf(Vector3DotProduct(dir, kV[key.face]) / dn) + 0.25f * PI - key.j * da;
+    id = PlantedId(key, std::clamp((int)floorf(a / dc), 0, kPlantedSteps - 1), std::clamp((int)floorf(b / dc), 0, kPlantedSteps - 1));
+    return PlantedGround(f, edits, PlantedDir(id, f.radius), ground);
 }
 
 Vector3 TreeTileCentreDir(const TreeTileKey& k, float radius) {
@@ -1256,7 +1336,7 @@ struct TreeSystem::Shared {
 
 TreeSystem::TreeSystem(std::shared_ptr<const PlanetField> f, unsigned int s)
     : shared(std::make_shared<Shared>()), field(std::move(f)), seed(s), radius(field->radius), edits(std::make_shared<TerrainDeltas>()),
-      removed(std::make_shared<PlantRemovals>()), clearings(std::make_shared<std::vector<Vector4>>()) {}
+      removed(std::make_shared<PlantRemovals>()), planted(std::make_shared<std::vector<PlantedTree>>()), clearings(std::make_shared<std::vector<Vector4>>()) {}
 
 // (#2133) A batch rebuild in flight: the tiles' instance blocks as they were when it started (shared, immutable), the
 // camera and sun then, and the sorted buffers the job fills. The main thread uploads them once `done` is set. The job
@@ -1303,16 +1383,17 @@ void TreeSystem::request(const TreeTileKey& key, TreeTile& tile, float priority)
     auto fld = field;
     auto ed = edits;
     auto rm = removed;
+    auto pl = planted;
     auto cl = clearings;
     const double now = WorldTime();
     const uint32_t sd = seed;
     JobSystem::tagNext(JobTag::Trees);
-    WorldJobs().submit(priority, [sh, fld, ed, rm, cl, now, sd, key, version] {
+    WorldJobs().submit(priority, [sh, fld, ed, rm, pl, cl, now, sd, key, version] {
         if (!sh->alive) return;
         TreeTile t;
         t.version = version;
         t.ready = true;
-        BuildTile(*fld, *ed, *rm, *cl, now, sd, key, t);
+        BuildTile(*fld, *ed, *rm, *cl, now, sd, key, t, nullptr, pl.get());
         std::lock_guard<std::mutex> lock(sh->mutex);
         sh->results.emplace_back(key, std::move(t));
     });
@@ -1363,8 +1444,33 @@ void TreeSystem::onEdits(const std::vector<Vector4>& spheres, std::shared_ptr<co
     }
 }
 
+// (#4325) The planted records of this body: a new snapshot when gTreePlants changed (a plant, a felling, a load), and the tiles
+// holding a record that was added, removed or altered are rebuilt (the old trees stay until the rebuild arrives).
+void TreeSystem::syncPlanted() {
+    if (gTreePlants.Revision() == plantedRev) return;
+    plantedRev = gTreePlants.Revision();
+    auto next = std::make_shared<std::vector<PlantedTree>>(gTreePlants.OnBody(bodyNetId));
+    std::vector<uint64_t> changedIds;
+    size_t a = 0, b = 0; // both sorted by id
+    while (a < planted->size() || b < next->size()) {
+        if (b >= next->size() || (a < planted->size() && (*planted)[a].id < (*next)[b].id)) changedIds.push_back((*planted)[a++].id);
+        else if (a >= planted->size() || (*next)[b].id < (*planted)[a].id) changedIds.push_back((*next)[b++].id);
+        else {
+            if ((*planted)[a].variant != (*next)[b].variant || (*planted)[a].plantedAt != (*next)[b].plantedAt) changedIds.push_back((*next)[b].id);
+            ++a; ++b;
+        }
+    }
+    planted = next;
+    for (uint64_t id : changedIds) {
+        auto it = tiles.find(TileOfPlant(id));
+        if (it != tiles.end()) request(it->first, it->second, 0.0f);
+    }
+}
+
 void TreeSystem::update(Planetoid& body, Vector3 camLocal) {
     fellBody = &body;
+    bodyNetId = body.netId;
+    syncPlanted();
     if (body.edits != edits) {
         // Edits replaced without onEdit (a load): rebuild every tile against them.
         edits = body.edits;
@@ -1652,9 +1758,9 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             glUniform3f(gTcCam, ctx.cameraPos.x, ctx.cameraPos.y, ctx.cameraPos.z);
             // As the terrain's (#910): last frame's depth was seen from another eye; near trees move most across the screen.
             static const float hizNear = getenv("RAYLIBGAME_HIZ_NEAR") ? (float)atof(getenv("RAYLIBGAME_HIZ_NEAR")) : 64.0f;
-            glUniform1f(gTcHizNear, hizNear);
+            glUniform1f(gTcHizNear, Taa::HiZGuard(hizNear, Vector3Distance(ctx.cameraPos, hizCam))); // (#4842)
         }
-        if (hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizFrame = SceneTarget_Frame(); }
+        if (hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizCam = ctx.cameraPos; hizFrame = SceneTarget_Frame(); }
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBuf);
         for (int slot = 0; slot < kCmds; ++slot) {
             const int mesh = slot % kTreeMeshes, lod = slot / kTreeMeshes;
@@ -1788,9 +1894,20 @@ bool TreeSystem::findPlant(uint64_t id, Plant& out) const {
 }
 
 void TreeSystem::remove(uint64_t id, double when) {
-    auto next = std::make_shared<PlantRemovals>(*removed);
-    (*next)[id] = when >= 0.0 ? when : WorldTime();
-    removed = next;
+    if (IsPlantedId(id)) {
+        // (#4325) A planted tree has no regrowth: felling it deletes its record. The snapshot follows at once, so a build
+        // already queued is redone without it.
+        if (gTreePlants.Remove(bodyNetId, id)) {
+            auto left = std::make_shared<std::vector<PlantedTree>>(*planted);
+            left->erase(std::remove_if(left->begin(), left->end(), [id](const PlantedTree& p) { return p.id == id; }), left->end());
+            planted = left;
+            plantedRev = gTreePlants.Revision();
+        }
+    } else {
+        auto next = std::make_shared<PlantRemovals>(*removed);
+        (*next)[id] = when >= 0.0 ? when : WorldTime();
+        removed = next;
+    }
     // Gone at once from the loaded tile (the next rebuild agrees), and its tile starts watching
     // for regrowth.
     auto it = tiles.find(TileOfPlant(id));
@@ -1814,7 +1931,7 @@ void TreeSystem::remove(uint64_t id, double when) {
     t.plants.erase(std::remove_if(t.plants.begin(), t.plants.end(), [id](const Plant& p) { return p.id == id; }), t.plants.end());
     t.trunks.clear();
     for (const Plant& p : t.plants) if (p.tree()) t.trunks.push_back({ p.base, p.up, p.height, p.radius });
-    t.regrowing = true;
+    if (!IsPlantedId(id)) t.regrowing = true;
     batchDirty = true;
     // A rebuild already queued was built with the old removals: it would bring the plant back (and,
     // not regrowing, keep it). Re-request so that result is dropped (stale version) for a fresh one.
@@ -1891,20 +2008,27 @@ bool TreeSystem::raycast(Vector3 o, Vector3 d, float maxDistance, PlantHit& best
     return found;
 }
 
-float TreeCanopy(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field) {
+static float TreeCanopyImpl(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field, const float* known) {
     const float lat = fabsf(dir.y);
     if (lat > 0.86f || elevation < 4.0f || elevation > 900.0f) return 0.0f;
     const float edge = std::min(Smooth(4.0f, 12.0f, elevation), 1.0f - Smooth(800.0f, 900.0f, elevation));
     // The biome's tree factor (Plan 5 B); without a field, the old latitude rule.
     BiomeFlora fl{};
     if (field) { // the variant's flora (#1978), as BuildTile (without its border dither)
-        const int vid = field->variantAt(dir, elevation);
+        const int vid = known ? field->variantAtKnown(dir, elevation, PlanetField::Climate{ known[0], known[1] }, known[2]) : field->variantAt(dir, elevation);
         const BiomeVariantTable& vt = BiomeVariants();
         fl = vid >= 0 && vid < (int)vt.defs.size() ? FloraOf(vt.defs[vid].type, &vt.defs[vid]) : FloraOf(field->biomeAt(dir, elevation));
     }
     if (field && fl.cover > 0.0f) return std::max(Smooth(0.04f, 0.3f, fl.cover), Smooth(0.04f, 0.3f, TreeChanceFromForest(Forest(Vector3Scale(dir, radius), seed), fl.trees))) * edge;
     const float trees = field ? fl.trees : (lat < 0.6f ? 1.3f - 0.3f * Smooth(0.2f, 0.4f, lat) : 1.0f - 0.55f * (lat - 0.6f) / 0.26f);
     return Smooth(0.04f, 0.3f, TreeChanceFromForest(Forest(Vector3Scale(dir, radius), seed), trees)) * edge; // forest presence
+}
+
+float TreeCanopy(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field) { return TreeCanopyImpl(dir, radius, elevation, seed, field, nullptr); }
+
+float TreeCanopy(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field, float temp, float moist, float jitter) {
+    const float known[3] = { temp, moist, jitter };
+    return TreeCanopyImpl(dir, radius, elevation, seed, field, known);
 }
 
 // (#1856 M20) Whether a clearing reaches a tile: built or not - one still building has no centre yet (its key's is used),
@@ -1961,6 +2085,22 @@ TEST(Trees, ClearingReachesATileStillBuilding) {
     EXPECT_FALSE(TreeClearingReaches(key, building, R, Vector3Scale(at, -1.0f), 20.0f)); // the far side of the planet
     TreeTile built; built.ready = true; built.centre = at;
     EXPECT_TRUE(TreeClearingReaches(key, built, R, at, 5.0f));
+}
+
+// (#1936) A dense cell scales trees and bushes down so the stone band keeps its share; a sparse cell is unchanged.
+TEST(Trees, ScatterKeepsStoneShare) {
+    float pT = 0.9f, pB = 0.3f; // dense jungle odds, pTree + pBush > 1 - pStone
+    const float pS = 0.05f;
+    ScatterBands(pT, pB, pS);
+    EXPECT_LE(pT + pB + pS, 1.0f + 1e-6f); // the bands now fit the roll
+    EXPECT_GT(pT, 0.0f); EXPECT_GT(pB, 0.0f);
+    EXPECT_NEAR(pT / pB, 3.0f, 1e-4f);     // proportional: tree:bush ratio kept
+    float sT = 0.2f, sB = 0.1f;            // sparse: unchanged
+    ScatterBands(sT, sB, pS);
+    EXPECT_FLOAT_EQ(sT, 0.2f); EXPECT_FLOAT_EQ(sB, 0.1f);
+    float bT = 0.6f, bB = 0.35f;           // boundary, exactly 1 - pStone: unchanged
+    ScatterBands(bT, bB, pS);
+    EXPECT_FLOAT_EQ(bT, 0.6f); EXPECT_FLOAT_EQ(bB, 0.35f);
 }
 
 // (#3256) Plant existence is the generated world's: a rock mined away re-seats the tile but never adds a plant.
@@ -2142,5 +2282,97 @@ TEST(Trees, EditsThatDigOutARootUndermineThePlant) {
     e.center = Vector3Subtract(base, Vector3Scale(dir, 2.5f));
     b.apply(e, f);
     EXPECT_TRUE(TreeUndermined(f, *b.finish(), p));
+}
+// (#4325 S2) A planted tree's id names its tile and 1 m cell; the tile rebuild merges the record and grows the tree from a
+// sapling (0.15) to full size over kRegrowTime; no record, no tree; a record on another tile is not drawn here.
+TEST(Trees, PlantedRecordGrowsInItsTile) {
+    PlanetField f(42u, 60000.0f, false);
+    const TerrainDeltas none;
+    const float R = f.radius;
+    Vector3 at{ 0, 0, 0 }, dirAt{ 0, 0, 0 };
+    uint64_t id = 0; Vector3 ground{};
+    bool found = false;
+    for (int i = 0; i < 360 && !found; ++i)
+        for (int j = 0; j < 180 && !found; ++j) {
+            const float a = -PI + (i + 0.5f) * (2.0f * PI / 360.0f);
+            const float b = -0.5f * PI + (j + 0.5f) * (PI / 180.0f);
+            const Vector3 d = { cosf(b) * cosf(a), sinf(b), cosf(b) * sinf(a) };
+            if (f.elevation(d) < 20.0f) continue;
+            const Vector3 p = Vector3Scale(d, R + f.elevation(d));
+            if (PlantedLocate(f, none, p, id, ground)) { at = p; dirAt = d; found = true; }
+        }
+    ASSERT_TRUE(found) << "no land with ground on this planet";
+    EXPECT_TRUE(IsPlantedId(id));
+    const TreeTileKey key = TreeTileOf(dirAt, R);
+    EXPECT_TRUE(TileOfPlant(id) == key) << "the id names the tile the spot is in";
+    EXPECT_LT(Vector3Distance(ground, at), 6.0f); // the cell's ground is within a few metres of the point
+    uint64_t again = 0; Vector3 g2{};
+    EXPECT_TRUE(PlantedLocate(f, none, ground, again, g2) && again == id) << "a point on the ground lands in the same cell";
+    const PlantRemovals noRemovals;
+    const std::vector<Vector4> noClearings;
+    const int variant = (int)WoodSpecies::Oak * kTreeClasses + 1;
+    const std::vector<PlantedTree> recs = { { id, variant, 0.0 } };
+    auto planted = [&](double now, const std::vector<PlantedTree>* r, float& scale, bool& regrowing) {
+        TreeTile t;
+        BuildTile(f, none, noRemovals, noClearings, now, 42u, key, t, nullptr, r);
+        regrowing = t.regrowing;
+        for (const Plant& p : t.plants) if (p.id == id) { scale = p.scale; return true; }
+        return false;
+    };
+    float s0 = 0, s1 = 0, s2 = 0, s3 = 0; bool r0 = false, r1 = false, r2 = false, r3 = false;
+    EXPECT_FALSE(planted(600.0, nullptr, s0, r0)) << "no record, no tree";
+    ASSERT_TRUE(planted(0.0, &recs, s0, r0));
+    ASSERT_TRUE(planted(600.0, &recs, s1, r1));
+    ASSERT_TRUE(planted(1200.0, &recs, s2, r2));
+    ASSERT_TRUE(planted(5000.0, &recs, s3, r3));
+    EXPECT_NEAR(s1 / s0, 0.5f / 0.15f, 1e-3f) << "half grown after kRegrowTime / 2";
+    EXPECT_NEAR(s2, s3, 1e-5f) << "full size from kRegrowTime on";
+    EXPECT_NEAR(s1 / s2, 0.5f, 1e-3f);
+    EXPECT_TRUE(r0 && r1) << "growing: the tile is rebuilt now and then";
+    EXPECT_FALSE(r2 || r3) << "grown: it stops";
+    Plant fullP{};
+    {
+        TreeTile t; BuildTile(f, none, noRemovals, noClearings, 5000.0, 42u, key, t, nullptr, &recs);
+        for (const Plant& p : t.plants) if (p.id == id) fullP = p;
+        EXPECT_TRUE(fullP.tree());
+        EXPECT_EQ(SpeciesOfVariant(fullP.variant), WoodSpecies::Oak);
+        EXPECT_LT(Vector3Distance(fullP.base, ground), 0.5f);
+    }
+    std::vector<PlantedTree> other = { { id ^ (1ull << 20), variant, 0.0 } }; // another tile's j: not this tile's
+    EXPECT_FALSE(planted(5000.0, &other, s0, r0));
+}
+
+// (#4325 S2) The store's revision moves with every change, so the tree system re-reads it.
+TEST(Trees, PlantStoreRevisionMoves) {
+    TreePlantStore st;
+    const uint64_t r0 = st.Revision();
+    st.Add(1, { 5, 1, 0.0 });
+    const uint64_t r1 = st.Revision();
+    EXPECT_GT(r1, r0);
+    st.Remove(1, 5);
+    EXPECT_GT(st.Revision(), r1);
+    EXPECT_FALSE(st.Remove(1, 5));
+}
+
+// (#4897) The canopy with the mesher's climate and jitter in hand is bit-identical to the one that reads them itself.
+TEST(Trees, CanopyWithKnownClimateIsBitIdentical) {
+    PlanetField f(42u, 60000.0f, false);
+    uint32_t h = 12345u;
+    auto rnd = [&h]() { h = h * 1664525u + 1013904223u; return (float)(h >> 8) / 16777216.0f; };
+    int nonZero = 0;
+    for (int i = 0; i < 4000; ++i) {
+        const Vector3 dir = Vector3Normalize({ rnd() * 2.0f - 1.0f, (rnd() * 2.0f - 1.0f) * 0.85f, rnd() * 2.0f - 1.0f });
+        const float elev = 2.0f + rnd() * 898.0f;
+        const PlanetField::Climate cl = f.climateAt(dir, elev);
+        const float j = f.biomeJitterAt(dir);
+        const float a = TreeCanopy(dir, f.radius, elev, 7u, &f);
+        const float b = TreeCanopy(dir, f.radius, elev, 7u, &f, cl.temp, cl.moist, j);
+        EXPECT_EQ(memcmp(&a, &b, sizeof a), 0) << i;
+        EXPECT_EQ(f.variantAt(dir, elev), f.variantAtKnown(dir, elev, cl, j)) << i;
+        const Vector3 u = Vector3Normalize(Vector3Add(dir, { 0.0004f, -0.0003f, 0.0002f }));
+        EXPECT_EQ(f.variantAt(dir, elev, u, cl), f.variantAt(dir, elev, u, cl, j)) << i;
+        nonZero += a > 0.0f;
+    }
+    EXPECT_GT(nonZero, 100); // the sweep reaches forests
 }
 #endif

@@ -222,6 +222,7 @@ TEST(OreFamilies, TheGamesFamiliesAreValidAndPlaceEveryNewOre) {
     EXPECT_EQ(OreFamilies_Validate(f), "");
     for (int k = 0; k < Ores_Count(); ++k) {
         const OreDef* o = Ores_Get(k);
+        if (o->id == "meteoric_iron" || o->id == "mana_steel") continue; // (#4308: mana nodes and meteorites place them, not a family; #4307 gives them chains)
         if (o->deposit > 0.0f || o->pocket > 0.0f || GemFormations_IsGemKind(k)) continue;
         bool found = false;
         for (const OreFamily& fam : f) for (const OreFamilyMember& m : fam.members) found = found || m.kind == k;
