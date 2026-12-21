@@ -489,11 +489,16 @@ struct PlotStats {
     std::map<int, std::array<long long, 8>> statusTicks;    // ticks per status, by machine kind (the bottleneck finder)
 };
 
+// (#4876 step 1) Total order for region keys (Int3 has no operator<): x, then y, then z.
+struct RegionKeyLess { bool operator()(const Int3& a, const Int3& b) const { return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z); } };
+
 struct PlotSim {
     uint64_t body = 0;
     uint32_t plot = 0, version = 0;
     bool nearPlayer = true;
     std::vector<Machine> machines;
+    // (#4876 step 1) Derived region index: rebuilt in ApplyLayout, read-only otherwise.
+    std::map<Int3, std::vector<int>, RegionKeyLess> regions;
     std::shared_ptr<const struct LayoutMsg> applied; // (#4870) the layout last applied in full, to recognise a repeat of it
     std::unordered_map<int, int> byPart;
     std::vector<Net> itemNets, powerNets;
@@ -1317,6 +1322,16 @@ template <class Map> static bool HasPendingFor(const Map& m, uint64_t body, uint
     return it != m.end() && std::get<0>(it->first) == body && std::get<1>(it->first) == plot;
 }
 
+// (#4876 step 1) A machine belongs to the region of cells[0], its origin — never a cell it merely overlaps.
+void RebuildRegions(PlotSim& ps) {
+    ps.regions.clear();
+    for (int i = 0; i < (int)ps.machines.size(); ++i) {
+        const Machine& m = ps.machines[i];
+        if (m.cells.empty()) continue;
+        ps.regions[Plot_RegionOfCell(m.cells[0])].push_back(i);
+    }
+}
+
 void ApplyLayout(const LayoutMsg& L) {
     PlotSim* ps = FindPlot(L.body, L.plot);
     if (!ps) { plots.push_back({}); ps = &plots.back(); ps->body = L.body; ps->plot = L.plot; plotIndexDirty = true; }
@@ -1463,6 +1478,7 @@ void ApplyLayout(const LayoutMsg& L) {
             if (j.recipe >= 0) for (const Stack& s : tables.recipes[j.recipe].in) refund(s);
     }
     ps->machines = std::move(next);
+    RebuildRegions(*ps); // (#4876 step 1) follows the new machine list
     ps->drills.clear(); // (#2071)
     for (size_t i = 0; i < ps->machines.size(); ++i) if (ps->machines[i].drill) ps->drills.push_back((int)i);
     // (#1429 PR 4) The formed structures: each controller's machine, parallel, tier and hatches (machine indices); the rest
@@ -7907,5 +7923,24 @@ TEST(Factory, ReadSavedJoinsLinesOver4095Chars) { // (#3469)
     ASSERT_EQ(lines.size(), 2u);
     EXPECT_EQ(lines[0], big);
     EXPECT_EQ(lines[1], "m 3 4");
+}
+
+// (#4876 step 1) The derived region index: every machine sits once, in the region of its origin cell.
+TEST(Factory, RegionsCoverEveryMachineExactlyOnce) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    ApplyLayout(OracleLayout(21, { { PartType::Chest, 0, 0 }, { PartType::Chest, 64, 0 }, { PartType::Chest, 200, 0 }, { PartType::Chest, -64, 0 } }, {}, {}));
+    PlotSim* ps = FindPlot(9, 21);
+    ASSERT_TRUE(ps);
+    ASSERT_EQ(ps->regions.size(), 4u);
+    EXPECT_EQ(ps->regions[(Int3{ 0, 0, 0 })], (std::vector<int>{ 0 }));
+    EXPECT_EQ(ps->regions[(Int3{ 1, 0, 0 })], (std::vector<int>{ 1 }));
+    EXPECT_EQ(ps->regions[(Int3{ 3, 0, 0 })], (std::vector<int>{ 2 }));
+    EXPECT_EQ(ps->regions[(Int3{ -1, 0, 0 })], (std::vector<int>{ 3 }));
+    std::vector<int> all;
+    for (const auto& kv : ps->regions) for (int i : kv.second) all.push_back(i);
+    std::sort(all.begin(), all.end());
+    EXPECT_EQ(all, (std::vector<int>{ 0, 1, 2, 3 }));
+    plots.clear(); plotIndexDirty = true;
 }
 #endif
