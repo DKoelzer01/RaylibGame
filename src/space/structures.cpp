@@ -2279,6 +2279,51 @@ TEST(Structures, RiftInteractFindsTheNearEnd) {
     repairedEnds.clear();
 }
 
+// (#3860) Travel: unrepaired refuses; repaired without charge refuses; with charge it moves to the
+// paired end, consuming exactly one.
+TEST(Structures, RiftTravelThroughRepairedGate) {
+    Ensure();
+    Planetoid body("rifttravel", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const char* savedSpawnScore = getenv("RAYLIBGAME_SPAWN_SCORE");
+    struct RestoreSpawnScore {
+        const char* value;
+        ~RestoreSpawnScore() {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_SPAWN_SCORE", value ? value : "");
+#else
+            if (value) setenv("RAYLIBGAME_SPAWN_SCORE", value, 1);
+            else unsetenv("RAYLIBGAME_SPAWN_SCORE");
+#endif
+        }
+    } restoreSpawnScore{savedSpawnScore};
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_SPAWN_SCORE", "0");
+#else
+    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+#endif
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Inventory inv;
+    RiftTravel out;
+    const Site e0 = RiftEnd(*pf, start, 0, "rifttravel");
+    const Site e1 = RiftEnd(*pf, start, 1, "rifttravel");
+    ASSERT_TRUE(e0.any);
+    ASSERT_TRUE(e1.any);
+    const Vector3 p0 = Vector3Scale(e0.dir, pf->radius + pf->elevation(e0.dir));
+    EXPECT_EQ(Structures_TravelRift(body, start, p0, 30.0f, inv, out), RiftTravelResult::NotRepaired);
+    repairedEnds["rifttravel"].insert(0);
+    repairedEnds["rifttravel"].insert(1);
+    EXPECT_EQ(Structures_TravelRift(body, start, p0, 30.0f, inv, out), RiftTravelResult::NoCharge);
+    inv.add("quartz", 3);
+    EXPECT_EQ(Structures_TravelRift(body, start, p0, 30.0f, inv, out), RiftTravelResult::Travelled);
+    EXPECT_EQ(inv.count("quartz"), 2);
+    EXPECT_LT(Vector3Distance(out.destLocal, Vector3Scale(e1.dir, pf->radius + pf->elevation(e1.dir))), 0.01f);
+    repairedEnds.clear();
+}
+
 // (#3860) gate_relics.txt "charge" lines load.
 TEST(Structures, RiftChargeListLoaded) {
     Ensure();
