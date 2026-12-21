@@ -46,11 +46,11 @@ SCENARIO("world/lod-stillcam-rate") {
 
     s.step("60 still frames", 15.0, [](ScenarioCtx& c) {
         c.camera(S.eye, S.target, S.up);
-        if (S.window == 0) S.t0 = GetTime();
+        if (S.window == 0) S.t0 = GetTime(); // wall-clock: selections per real second (10 Hz limit is wall-time based)
         c.body->lodDirty = true; // what arriving builds do every frame while streaming (deterministic here)
         if (++S.window >= 60) {
             // 10 Hz: one selection per 0.1 s of the window, plus the first (the 40 m step) and one for the window's edge.
-            const double elapsed = GetTime() - S.t0, n = (double)(LodSelectsOf(c.body->id) - S.s0);
+            const double elapsed = GetTime() - S.t0, n = (double)(LodSelectsOf(c.body->id) - S.s0); // wall-clock: selections per real second (10 Hz limit is wall-time based)
             c.metric("LOD selections in the 60-frame window", n, "selects");
             c.lt("selections per second over 60 still frames", n / std::max(elapsed, 0.5), 13.0);
             return true;
