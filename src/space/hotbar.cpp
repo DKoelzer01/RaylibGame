@@ -10,6 +10,7 @@
 #include "toolwear.h"
 #include "composed.h"
 #include "buildtool.h"
+#include "shapepicker.h" // (#3406) a slot bound to a shape applies it on select
 #include "belttool.h" // (#1695) kTubeVariant
 #include "itemicons.h"
 #include "gameui.h"
@@ -139,10 +140,12 @@ namespace {
         }
         const int m = BuildMaterialForItem(id.c_str());
         if (m >= 0) {
+            const bool slotChanged = H().selected != slot;
             take();
             buildTool.active = true;
             buildTool.material = m;
             if (!IsShape((PartType)buildTool.part)) buildTool.part = (int)PartType::Cube;
+            if (slotChanged) ShapePicker::ApplySlotShape(slot); // (#3406) the slot's bound shape, when it has one; re-selecting the slot keeps a shape chosen since
             return;
         }
         if (id == "tube") { // (#1695) the tube item arms the belt tool's tube mode: no PartType is a tube, the variant says it
@@ -472,6 +475,32 @@ TEST(Hotbar, TheHandFollowsTheSelectedSlotWhenItsStackLeaves) {
     Hotbar_Update(world, PlayerInput::None(), false);
     EXPECT_EQ(terrainTool.heldTool, "stone_pickaxe") << "a tool set with no slot change is left be";
     inventory.clear(); terrainTool.heldTool.clear();
+}
+
+// (#3406) A slot bound to a shape applies it when selected, when the selection moves to it (every path ends in Select; the test drives it with Hotbar_Press).
+TEST(Hotbar, SelectingASlotAppliesItsBoundShape) {
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Hotbar_Reset();
+    ShapePicker::Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    Hotbar_Update(world, PlayerInput::None(), false);
+    const int slot = 3, plain = 4;
+    inventory.grid()[Inventory::kGrid + slot] = InvSlot{ "stone_brick", 50 };
+    inventory.grid()[Inventory::kGrid + plain] = InvSlot{ "stone_brick", 50 };
+    ShapePicker::BindSlot(slot, "slab");
+    Hotbar_Press(plain, false);
+    buildTool.part = (int)PartType::Post;
+    Hotbar_Press(plain, false);
+    EXPECT_EQ(buildTool.part, (int)PartType::Post) << "an unbound slot leaves the shape as it was";
+    Hotbar_Press(slot, false);
+    EXPECT_TRUE(buildTool.active);
+    EXPECT_EQ(buildTool.part, (int)PartType::Slab) << "the bound slot applies its shape";
+    buildTool.part = (int)PartType::Post; // a shape chosen since (cycled or picked)
+    Hotbar_Press(slot, false);
+    EXPECT_EQ(buildTool.part, (int)PartType::Post) << "re-selecting the same slot does not override the chosen shape";
+    ShapePicker::Reset();
+    inventory.clear(); buildTool.active = false;
 }
 
 // (#1695) The tube item arms the belt tool's tube mode; the conveyor item still lays belts.
