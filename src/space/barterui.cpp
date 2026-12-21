@@ -73,7 +73,7 @@ void BarterUI_Draw() {
 
 namespace {
 void CleanSlate() {
-    inventory.remove("egg", 1000); inventory.remove("stone", 1000);
+    inventory.remove("egg", inventory.count("egg")); inventory.remove("stone", inventory.count("stone"));   // remove() is all or nothing
     Caravan_Reset(); BarterUI_ResetForTests();
     Caravan_SetVisitForTests(-10.0, 300.0, 7, 5000.0);
 }

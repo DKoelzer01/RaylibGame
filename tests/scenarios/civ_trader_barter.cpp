@@ -14,7 +14,7 @@ SCENARIO("civ/trader-barter") {
     s.world = ScenarioWorld::Sandbox;
     s.lod = 1.5;
     s.step("a visit is up and the player trades eggs for stone", 5.0, [](ScenarioCtx& c) {
-        inventory.remove("egg", 100000); inventory.remove("stone", 100000);
+        inventory.remove("egg", inventory.count("egg")); inventory.remove("stone", inventory.count("stone"));
         Caravan_Reset();
         BarterUI_ResetForTests();
         const double now = WorldTime();
@@ -51,7 +51,7 @@ SCENARIO("civ/trader-barter") {
         c.check("the visit is back", Caravan_VisitActive() && Caravan_VisitId() == 7 && Caravan_StandBody() == 1234);
         c.check("the stock is back", Caravan_StockOf("egg") == 20 && Caravan_StockOf("stone") == 15);
         c.check("the counter is back", Caravan_TradesCompleted() == 2, std::to_string(Caravan_TradesCompleted()));
-        inventory.remove("egg", 100000); inventory.remove("stone", 100000);
+        inventory.remove("egg", inventory.count("egg")); inventory.remove("stone", inventory.count("stone"));
         Caravan_Reset();
         BarterUI_ResetForTests();
         return true;
