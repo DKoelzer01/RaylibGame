@@ -6641,6 +6641,7 @@ TEST(Factory, ThePlayersStrokesForgeTheHeadAndFinishEndsIt) {
         anvil.pick = head;
         int b = 0;
         InsertInto(anvil, tables.item("iron_ingot"), 1, false, b);
+        anvil.dirty = true; anvil.asleep = false;
         TickPlot(ps, 1, made, active); // the session begins
         Factory::ForgeSessionView v;
         EXPECT_TRUE(Factory::ForgeSession(7, 96, 0, v));
