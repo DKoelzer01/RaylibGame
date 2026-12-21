@@ -1399,6 +1399,7 @@ static double gCamJumpAt = -1e9; // (#2802) GetTime() of the last camera jump (o
 // Decide which nodes to build and draw. Old nodes stay on screen until every desired node that
 // overlaps them is ready, so LOD changes never open holes; near the camera they give way a level at a time, through
 // bridge nodes (#2723). Returns how many builds it requested.
+static bool PipelineIdle();
 static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     PROFILE_FUNCTION();
     const Vector3 camLocal = p.toLocal(cameraRender);
@@ -1414,9 +1415,11 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     // results or edits arrived: the smallest node splits at lodFactor * 32 m, so 1 m is invisible.
     if (!p.lodDirty && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f) return 0;
     // (#1579, task 939) Arriving builds make it dirty every frame; a still-camera selection costs up to ~9 ms.
-    // Camera still (under 1 m), zoomed or not: re-select at most 10/s (stays dirty); never while gZoomUrgent (#1424).
+    // Camera still (under 1 m), zoomed or not: re-select at most 10/s (stays dirty) while builds are in flight; never while
+    // gZoomUrgent (#1424). Once the pipeline is idle nothing more arrives, so the last re-selection is not delayed (the
+    // view's final nodes are drawn at once: a fast headless frame rate would otherwise span many frames in the 0.1 s).
     const double nowSel = GetTime();
-    if (Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && !gZoomUrgent && nowSel - p.lodSelectedAt < 0.1) return 0;
+    if (Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && !gZoomUrgent && nowSel - p.lodSelectedAt < 0.1 && !PipelineIdle()) return 0;
     ++gLodSelects[p.id];
     p.lodSelectedAt = nowSel;
     p.lodDirty = false;
