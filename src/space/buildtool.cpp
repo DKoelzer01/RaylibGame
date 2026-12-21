@@ -1160,6 +1160,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
         }
     }
+    if (in.down(Act::Use)) printf("HOLDLOG aim part=%d type=%d en=%d hit=%d gt=%.3f gdt=%.4f ft=%.4f\n", machineAim.part, (int)machineAim.type, (int)in.enabled, (int)in.hit(Act::Use), GetTime(), GameFrameTime(), GetFrameTime());
     if (machineAim.part < 0 || !in.enabled) return;
     if (machineAim.type == PartType::MbController) { // (#1429 PR 3) the wrench (RMB, outside build mode) forms the structure around a controller; it opens nothing
         Planetoid* mb = Planetoid::find(machineAim.body);
@@ -1259,6 +1260,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (!in.down(Act::Use) || CacheOpened(q) || !CacheMissing(*cb, *cp, machineAim.part, inventory).empty()) { h.part = -1; return; }
         const bool same = h.part == machineAim.part && h.body == machineAim.body && h.plot == machineAim.plot && GetTime() - h.at < std::max(0.2, 3.0 * (double)GetFrameTime()); // (a slow frame of 0.6 s must not read as a let-go)
         if (!same) { h = { machineAim.body, machineAim.plot, machineAim.part, 0.0f, 0.0 }; Audio_Play(Sfx::Pickup, 0.35f, 0.6f); }
+        printf("HOLDLOG hold same=%d gap=%.3f t=%.3f part=%d/%d\n", (int)same, GetTime() - h.at, h.t, h.part, machineAim.part);
         h.at = GetTime();
         h.t += GameFrameTime();
         RuinCache_SetHold(h.t / kCacheHoldSeconds);
