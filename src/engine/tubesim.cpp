@@ -383,8 +383,7 @@ TEST(TubeSim, StepWaitsWhenNextLineFull) {
     lines[0].packets.push_back({ 7, 0, -1 });
     lines[0].tailPos = 32;
 
-    // line1 is full: packet at tailPos 0 with gap 32, so inserting at pos 0 would be too close (0 > 0 - 16 is false... )
-    // Actually: line1 has tailPos=0, packet gap=32. Insert at pos=0: pos <= tailPos(0), pos > tailPos - kTubeGap (0 > -16: true) -> -1
+    // line1 is full: tailPos 0, packet gap 32; inserting at pos 0 fails because 0 > tailPos - kTubeGap (0 > -16)
     lines[1].length = 32;
     lines[1].end = TubeEnd::Sink;
     lines[1].sink = 9;
@@ -472,6 +471,30 @@ TEST(TubeSim, ChooseOutRotatesRoundRobinOnTies) {
 
     lines[2].filter = { 8 };
     EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, 9), 0);
+    EXPECT_EQ(lines[0].rr, 4);
+}
+
+TEST(TubeSim, ChooseOutExcludesMoreExpensiveCandidate) {
+    std::vector<TubeLine> lines(4);
+    lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 }, { 3, -1, 0 } };
+    lines[1].length = 500; lines[1].end = TubeEnd::Sink; lines[1].sink = 9; // candidate 0: cost 500
+    lines[2].length = 100; lines[2].end = TubeEnd::Sink; lines[2].sink = 9; // candidate 1: cost 100
+    lines[3].length = 500; lines[3].end = TubeEnd::Out; lines[3].outs = { { 2, -1, 0 } }; // candidate 2: 500 + 100 = 600
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, 9), 1); // the only minimum; buggy code returns 0 (tied = [0,1,2], rr = 0)
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, 9), 1); // rr = 1, still a singleton tie
+    EXPECT_EQ(lines[0].rr, 2);
+}
+
+TEST(TubeSim, ChooseOutEqualMinimaRotateRoundRobin) {
+    std::vector<TubeLine> lines(4);
+    lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 } }; // both cost 100; rr starts at 1
+    lines[0].rr = 1;
+    lines[1].length = 100; lines[1].end = TubeEnd::Sink; lines[1].sink = 9;
+    lines[2].length = 10; lines[2].end = TubeEnd::Out; lines[2].outs = { { 3, -1, 0 } };
+    lines[3].length = 90; lines[3].end = TubeEnd::Sink; lines[3].sink = 9;
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, 9), 1); // tied = [0,1], rr = 1 -> tied[1]
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, 9), 0); // rr = 2 -> tied[0]
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, 9), 1); // rr = 3 -> tied[1]
     EXPECT_EQ(lines[0].rr, 4);
 }
 
