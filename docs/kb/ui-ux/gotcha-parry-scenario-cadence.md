@@ -13,7 +13,7 @@ status: draft
 
 A scripted combat scenario sees fewer strikes than it asked for when it ignores two mechanics:
 
-**Tap-spam degradation (combat.cpp).** Parry taps inside the repeat window count as spam: the survival fields lastParryTapAt/parrySpam (survival.h) count consecutive taps, and the effective window shrinks by ParryTapScale — the per-tap factor kRepeatTapFactor raised to the spam count, clamped at the floor kRepeatTapFloor, applied to the base window kRepeatTapWindow. A loop that taps every frame degrades to the floor quickly; per-tap assertions must space taps beyond the window or account for the degradation. The count resets once the scaled window elapses.
+**Tap-spam degradation (combat.cpp).** Parry taps inside the repeat window count as spam: the survival fields lastParryTapAt/parrySpam (survival.h) count consecutive taps (only a tap that opens a window refreshes lastParryTapAt), and the effective window shrinks by ParryTapScale — the per-tap factor kRepeatTapFactor raised to the spam count, clamped at the floor kRepeatTapFloor, applied to the base window kRepeatTapWindow. A loop that taps every frame degrades to the floor quickly; per-tap assertions must space taps beyond the window or account for the degradation. The count resets once the scaled window elapses.
 
 **Knockback (combat.cpp, engine/player.cpp).** A hit adds knockback to the victim: pendingPush gains the away direction scaled by the push plus an upward kKnockLift (combat.cpp); the player's update turns pendingPush into velocity and zeroes it (engine/player.cpp). A knocked-back player leaves the creature's reach, so later scripted strikes miss until the player is repositioned.
 
