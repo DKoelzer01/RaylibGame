@@ -17,3 +17,7 @@ float Forbidden_BurdenMul(const ForbiddenState& s);      // 1.0 at taint 0
 ForbiddenLevel Forbidden_Level(const ForbiddenState& s);
 const char* Forbidden_LevelName(ForbiddenLevel l);
 ForbiddenCosts Forbidden_Costs(int rings); // (#3799) strain and burden a cast of `rings` forbidden rings costs (GUESS values)
+
+class Scene;
+struct MagicPlayerState;
+void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, ForbiddenState& taint, const ForbiddenCastEvent& ev);
