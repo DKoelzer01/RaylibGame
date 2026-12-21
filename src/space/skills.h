@@ -85,6 +85,8 @@ double Skills_DigShare(const SkillState& s, uint64_t cell, double now);
 void Skills_OnDeath(SkillState& s, double share = 0.25);
 
 int Skills_Level(const SkillState& s, const std::string& skill);
+// (#1613) The quality ceiling (%) a Smithing level allows at the anvil: 105 at the start, 130 at level 25 (a step).
+int Skills_SmithingCap(int level);
 int Skills_CombatLevel(const SkillState& s); // the sum of the levels of every "combat" skill (an unstarted one counts 1)
 int Skills_PointsSpent(const SkillState& s, const std::string& skill);
 int Skills_PointsFree(const SkillState& s, const std::string& skill); // its level, less what its tree has spent

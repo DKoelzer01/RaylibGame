@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include "llm/aivalidate_plan.h"
+struct SiteBrief;
 // Plan-hints LLM call (#4124): building hints through Llm_Submit, the trader pattern (Trader_RequestTrade).
 // Hints never carry culture, biome, builder, kind, position, orientation, seeds or terrain: PlanHints has no such fields.
 bool Plan_LlmEnabled();  // true when env flag RAYLIBGAME_PLAN_LLM is set (EnvFlagOr, default false)
@@ -16,3 +17,7 @@ struct PlanHintsReply {
 // usedFallback true) when: flag off; !done or status != LlmStatus::Ok; Ai_ParsePlanText fails. On success:
 // Ai_ParsePlanText, then Ai_ClampPlanHints(&hints, ctx), store the hints, usedFallback false.
 PlanHintsReply Plan_RequestHints(const PlanCtx& ctx);
+
+// Seam (#4124 slice 1): map validated hints onto existing SiteBrief fields only.
+// Unset hints (empty, 0 storeys, -1 wear10, 0 budget) leave the brief unchanged.
+void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints);

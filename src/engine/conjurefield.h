@@ -25,6 +25,13 @@ int ConjuredField_Update(double now);
 int ConjuredField_Count();                       // fields standing
 double ConjuredField_ExpiresAt(uint32_t id);     // its sim time, -1 if no such field
 int ConjuredField_Kind(uint32_t id);                 // the field's kind, -1 if no such field (#2868)
+// (#2868) Kind of the nearest conjured field whose sphere overlaps the box [lo, hi] (body-local metres);
+// `bodyId` is the Planetoid::id. -1 when none overlaps.
+int ConjuredField_KindInBox(uint64_t bodyId, const Vector3& lo, const Vector3& hi);
+// (#2868) Shell tint hook, registered by the game at startup; unset: default {150,175,255}.
+using ConjuredFieldShellTint = Color (*)(int kind);
+void ConjuredField_SetShellTint(ConjuredFieldShellTint fn);
+Color ConjuredField_ShellTint(int kind); // {150,175,255,255} when none registered
 void ConjuredField_Clear();                      // a world change: forget the timers (the world's own fields go with it)
 
 constexpr float kConjuredFieldMaxRadius = 6.0f;      // m, a conjure's largest field (GUESS, the spell plan's 10 s field is ~2 m)

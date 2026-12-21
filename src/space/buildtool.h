@@ -5,10 +5,14 @@
 #include <vector>
 #include "plots.h" // Part, held by value in PartEdit (#1684)
 #include "composed.h" // AnvilStrike (#1613)
+#include "forge.h" // ForgeMove (#1613 slice 3)
 
 // (#1613) One hammer strike on an anvil by the local player: needs a smith's hammer held (terrainTool.heldTool) of the job's
 // metal tier or better, and wears it a stroke; creative and an empty anvil need none. Ok: struck (Factory::Strike queued).
 AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part);
+// (#1613 slice 3) One stroke the player chose at an anvil's forge session (forgeplay.h): the same hammer gate as a strike, the
+// stroke wears the hammer once; Factory::ForgeStroke plays it. *played says whether the session took it.
+AnvilStrike BuildTool_StrokeAnvil(uint64_t body, uint32_t plot, int part, const ForgeMove& mv, bool* played);
 // (#1613) Whether a held tool is a smith's hammer (RMB on an anvil then strikes; anything else puts a workpiece on or takes it).
 bool BuildTool_IsHammer(const std::string& held);
 // (#1613) RMB on an anvil without a hammer: `held` (an item in the inventory) puts one of it on the anvil (Put; Refused if
