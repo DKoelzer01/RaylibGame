@@ -43,8 +43,11 @@
 #      the allowlist and CLAUDE.md must state the numbers in docs/rules/limits.json; a mismatch is an error, a reworded
 #      sentence the check no longer finds is a warning. Always runs (well under a second).
 #  20. Weights-pack shell self-tests (tools/ci/test_bundle_llm_pack.sh, tools/ci/test_fetch_weights.sh, #3213): the pack-bundling cmake validation and the weights fetch script's tests; STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
+#  21. Every line of tools/ci/known_gtest_failures.txt is "Suite.Test | #<issue> | [<owner>, until <YYYY-MM-DD>] <why>" with a
+#      parseable date (#5092): else an error; a date in the past is a warning. The filter script's own tests
+#      (tools/ci/gtest_filter.tests.sh) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19 and 20). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20 and 21). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -562,6 +565,36 @@ if [ "$fw_rc" -ne 0 ]; then
     errors=$((errors + 1))
 fi
 sum ""; sum "**weights-pack self-tests (check 20):** bundle $(printf '%s\n' "$wp_out" | grep -c '^ok') ok, fetch $(printf '%s\n' "$fw_out" | grep -c '^ok') ok, $(printf '%s\n' "$wp_out" "$fw_out" | grep -c '^FAIL') failed"
+
+# ---- 21. (#5092) known gtest failures: "Suite.Test | #<issue> | [<owner>, until <date>] <why>", a parseable date ----
+# A past date is a warning (fix the test, drop the line or renew it), a malformed line an error. KNOWN_TODAY=<YYYY-MM-DD> overrides today.
+KG=tools/ci/known_gtest_failures.txt
+if [ -f "$KG" ]; then
+    today="${KNOWN_TODAY:-$(date -u +%F)}"
+    kg_out=$(tr -d '\r' < "$KG" | awk -F'|' -v today="$today" -v f="$KG" '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            t = $1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", t)
+            if (NF < 3 || t !~ /^[A-Za-z0-9_\/]+\.[A-Za-z0-9_\/]+$/ || $2 !~ /^[[:space:]]*#[0-9]+[[:space:]]*$/ || $3 !~ /^[[:space:]]*\[[^],]*, until [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\]/) {
+                printf "::error file=%s,line=%d::known gtest failure line without \"Suite.Test | #<issue> | [<owner>, until <YYYY-MM-DD>] <why>\" (#5092)\n", f, NR; bad++; next
+            }
+            d = $3; sub(/^.*until /, "", d); sub(/\].*/, "", d)
+            if (d < today) { printf "::warning file=%s,line=%d::known gtest failure expired %s: fix the test, drop the line, or renew it (#5092)\n", f, NR, d; expired++ }
+            n++
+        }
+        END { printf "known gtest failures: %d, %d expired, %d bad\n", n, expired, bad; exit bad > 0 }')
+    kg_rc=$?
+    printf '%s\n' "$kg_out" | grep -E '^::'
+    sum ""; sum "**Known gtest failures (check 21):** $(printf '%s\n' "$kg_out" | grep '^known gtest failures:' | sed 's/^known gtest failures: //')"
+    [ "$kg_rc" -ne 0 ] && errors=$((errors + 1))
+fi
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then gf_out="ok (skipped)"; gf_rc=0; else
+gf_out=$("$BASH" tools/ci/gtest_filter.tests.sh 2>&1); gf_rc=$?
+fi
+if [ "$gf_rc" -ne 0 ]; then
+    printf '%s\n' "$gf_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/gtest_filter.sh::gtest filter test /'
+    errors=$((errors + 1))
+fi
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then
