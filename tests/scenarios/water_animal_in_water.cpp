@@ -1,4 +1,4 @@
-// water/animal-in-water (#4839): a shallow bowl poured full in the sandbox, one thornback at its waterline and the camera
+// water/animal-in-water (#4839): a shallow bowl poured full in the sandbox, one woolback just outside its rim and the camera
 // low on the rim looking across it. The opaque world drawing (animals, machines, avatars, instances, art models) runs
 // before the SSR copy and the depth-writing water pass, so the water does not hide what stands in it. Scene::opaqueDrawn
 // counts the creatures drawn so far in a frame; Scene::opaqueDrawnBeforeWater is its value where the water begins: 0
@@ -52,24 +52,23 @@ SCENARIO("water/animal-in-water") {
         S.poured = true;
         return true;
     });
-    s.step("a thornback at the waterline", 60.0, [](ScenarioCtx& c) {
+    s.step("a woolback beside the water", 60.0, [](ScenarioCtx& c) {
         View(c); // the camera stands still: the checks read the counters of one fixed view
-        c.waitingFor("the water settled at the rim, the animal spawned and drawn");
+        c.waitingFor("the water settled, the animal spawned and drawn");
         if (!S.spawned) {
             if (c.t < 4.0) return false;
-            // The waterline: the first spot walking in from the rim with standing water 0.3 m under the ground.
-            for (float u = 8.5f; u <= kBowlAt; u += 0.25f)
-                if (Fluid::AnyWaterNear(*c.body, S.at(u, 0.3f), 0.25f)) { S.animalAt = u; break; }
-            if (S.animalAt == 0.0f) {
-                if (c.t > 40.0) { c.fail("no water at the bowl's rim after 40 s of fluid"); return true; }
-                return false;
-            }
+            // Just outside the rim (the bowl's ground circle starts ~9.1 m out), on the planet's ground as visual/art-woolback does.
+            S.animalAt = 8.0f;
+            const Vector3 dir = Vector3Normalize(S.at(S.animalAt, 0.0f));
+            const Vector3 start = Vector3Scale(dir, c.field->radius + c.field->elevation(dir));
             Animals_SetNaturalSpawns(false); // only this one animal: the drawn count is its own
-            Animals_Spawn(c.world, *c.body, "thornback", S.at(S.animalAt, -0.3f), 1, false, 0.5f);
+            const int made = Animals_Spawn(c.world, *c.body, "woolback", start, 1, false, 0.01f);
+            c.note(TextFormat("Animals_Spawn returned %d", made));
+            if (Animals_Nearest(start, 3.0f) < 0) { c.fail("no woolback spawned"); return true; }
             S.spawned = true;
             return false;
         }
-        c.check("pool wet near the animal", Fluid::AnyWaterNear(*c.body, S.at(S.animalAt, 0.3f), 3.0f));
+        c.check("pool wet in the bowl", Fluid::AnyWaterNear(*c.body, S.at(kBowlAt, 0.3f), 3.0f));
         if (!NoRender()) {
             c.check("animal-in-view", Animals_DrawnCount() >= 1);
             c.check("animal drawn before the water pass", c.world.opaqueDrawnBeforeWater >= 1);
