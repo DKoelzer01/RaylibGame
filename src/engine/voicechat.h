@@ -12,4 +12,13 @@ void VoiceCapture_SetEncoder(VoiceEncodeFn fn);
 void VoiceCapture_SetSendCallback(VoiceSendFn fn);
 void VoiceCapture_Feed(const float* mono48k, int n); // capture thread
 void VoiceCapture_Reset();
+// Device backend (#3134 part 2): delivers captured 48 kHz mono frames to VoiceCapture_Feed
+// on the device's own thread. The mic gate stays in the capture core; mic OFF by default.
+struct VoiceDeviceBackend {
+    bool (*open)(void** state); // open the device; *state goes to close; false = unavailable
+    void (*close)(void* state);
+};
+void VoiceDevice_SetBackend(const VoiceDeviceBackend* backend); // nullptr = none installed
+bool VoiceDevice_Start(); // open the device; idempotent; false when none installed or open fails
+void VoiceDevice_Stop();  // close the device; safe when not started
 #endif
