@@ -475,6 +475,28 @@ static float AerialHazeShare(float atmDensity, float viewScale) {
 static int SkyHazeShaderLookups(bool hazeLut) { return 1 + (hazeLut ? 4 : 0); } // skyHaze + 4 LUT uniforms
 static int SkyDomeLookups(bool skyLut) { return 15 + (skyLut ? 8 : 0); }        // 12 sun/cloud + skyPhys/skyViewLut/skyTransLut + 8 LUT extras
 
+// (#939) Tree-depth uniform locations, once per program and hot-reload generation (a reload may keep the id).
+struct TreeDepthLocs {
+    unsigned int prog = 0, gen = 0;
+    int viewProj = -1, time = -1, model = -1, fade = -1, viewPos = -1, farForest = -1, variation = -1;
+};
+template <class Lookup>
+static TreeDepthLocs& TreeDepth_Locs(Shader& ts, Lookup lookup) {
+    static TreeDepthLocs c;
+    if (c.prog != ts.id || c.gen != g_hotShaderGen) {
+        c.prog = ts.id;
+        c.gen = g_hotShaderGen;
+        c.viewProj = lookup(ts, "matViewProj");
+        c.time = lookup(ts, "time");
+        c.model = lookup(ts, "matModel");
+        c.fade = lookup(ts, "fadeEnd");
+        c.viewPos = lookup(ts, "viewPos");
+        c.farForest = lookup(ts, "farForest");
+        c.variation = lookup(ts, "treeVariationOff");
+    }
+    return c;
+}
+
 // (#939) true = the value changed since the last call (the caller must SetShaderValue), false = skip. Pure, no GL.
 template <class T>
 bool UniformGateSet(T& last, const T& v) {
@@ -750,18 +772,19 @@ void Scene::drawScene(int gamestate) {
                     rlDrawRenderBatchActive();
                     Shader& ts = treeDepth.shader;
                     rlEnableShader(ts.id);
-                    rlSetUniformMatrix(GetShaderLocation(ts, "matViewProj"), outMatrix);
+                    auto tdLocs = TreeDepth_Locs(ts, [](const Shader& s, const char* n) { return GetShaderLocation(s, n); });
+                    rlSetUniformMatrix(tdLocs.viewProj, outMatrix);
                     const float now = (float)fmod(GameClock(), 3600.0);
-                    rlSetUniform(GetShaderLocation(ts, "time"), &now, RL_SHADER_UNIFORM_FLOAT, 1);
+                    rlSetUniform(tdLocs.time, &now, RL_SHADER_UNIFORM_FLOAT, 1);
             Wind_Bind(ts, renderOrigin, 10); // the wind field (#650)
                     RenderContext tctx = shadowCtx;
                     tctx.treeShader = &ts;
-                    tctx.treeModelLoc = GetShaderLocation(ts, "matModel");
+                    tctx.treeModelLoc = tdLocs.model;
                     tctx.treeOccluderLoc = tctx.treeBarkLoc = tctx.treeLeafLoc = -1;
                     // Casters fade with the main view's distance fade (tree_depth.fs, #541): from the real camera.
-                    tctx.treeFadeLoc = GetShaderLocation(ts, "fadeEnd");
-                    rlSetUniform(GetShaderLocation(ts, "viewPos"), &camera.position, RL_SHADER_UNIFORM_VEC3, 1);
-                    { const float ff = FarForestOn(), tv = TreeVariationOff(); rlSetUniform(GetShaderLocation(ts, "farForest"), &ff, RL_SHADER_UNIFORM_FLOAT, 1); rlSetUniform(GetShaderLocation(ts, "treeVariationOff"), &tv, RL_SHADER_UNIFORM_FLOAT, 1); }
+                    tctx.treeFadeLoc = tdLocs.fade;
+                    rlSetUniform(tdLocs.viewPos, &camera.position, RL_SHADER_UNIFORM_VEC3, 1);
+                    { const float ff = FarForestOn(), tv = TreeVariationOff(); rlSetUniform(tdLocs.farForest, &ff, RL_SHADER_UNIFORM_FLOAT, 1); rlSetUniform(tdLocs.variation, &tv, RL_SHADER_UNIFORM_FLOAT, 1); }
                     for (const auto& obj : objects)
                         if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->isActive && p->trees) {
                             p->trees->setShadowSun(p->dirToLocal(shadowSun));
@@ -1658,6 +1681,25 @@ TEST(SkyLocLookups, MirrorTheSkySetupBlocks) {
     EXPECT_EQ(SkyHazeShaderLookups(true), 5);  // + skyHazeLut/Up/Sun/skyPhysTint
     EXPECT_EQ(SkyDomeLookups(false), 15);      // the unconditional dome lookups
     EXPECT_EQ(SkyDomeLookups(true), 23);       // + the 8 LUT extras
+}
+
+TEST(TreeDepthLocs, ResolvedOncePerProgramAndReResolvedOnNewId) {
+    int calls = 0;
+    Shader sh{}; sh.id = 7;
+    auto lookup = [&calls](const Shader&, const char*) { return ++calls; };
+    TreeDepthLocs& a = TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 7);
+    EXPECT_NE(a.viewProj, 0);
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 7) << "same program id: no re-query";
+    sh.id = 8; // a shader reload swaps the program
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 14) << "a new program id must re-resolve all 7";
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 14);
+    ++g_hotShaderGen; // a hot reload that keeps the same program id
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 21) << "same id, new reload generation must re-resolve all 7";
 }
 
 TEST(WaterUniformGate, UnchangedValuesSkipTheUpload) {
