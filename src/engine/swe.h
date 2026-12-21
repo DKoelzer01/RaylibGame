@@ -163,6 +163,14 @@ public:
     // all, so a grid absorbed at offset 0 into a fresh grid of its size steps on bit-identically (unit test).
     // Returns false, touching nothing, when those preconditions fail.
     bool absorb(const Grid& o, int di, int dj);
+    // (#4903, Sites slice 3) The other way round: this fresh grid takes o's columns [x0, x0 + nx()) x [y0, y0 + ny()) (all
+    // that absorb copies) and o's whole ledger. Everything of o outside them must be nothing: no depth, no source or
+    // sink, no velocity or discharge on any face of a column outside (the cut's own faces included), so no water and no
+    // momentum is lost and the kept columns step on bit-identically while their water stays clear of the cut (unit test).
+    // x0, y0 are multiples of the common tileSize; neither grid has a sponge.
+    // Returns false, touching nothing, when any of that fails.
+    bool crop(const Grid& o, int x0, int y0);
+    bool still() const;   // no depth, no source or sink, and no velocity or discharge on any face
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.
@@ -224,6 +232,9 @@ public:
 
 private:
     size_t idx(int i, int j) const { return (size_t)j * cfg.nx + i; }
+    bool stillColumn(int i, int j) const;   // no depth in the column, no velocity or discharge on its four faces
+    // absorb and crop: o's columns [si, si + w) x [sj, sj + d) with their faces, sources and tiles to (di, dj), o's ledger added
+    void copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj);
     int tileOf(int i, int j) const { return (j / cfg.tileSize) * tilesX + i / cfg.tileSize; }
     void wake(int i, int j);
     void dirtyCol(int i, int j);        // (#4908) the hash block of column (i, j) must be hashed again
