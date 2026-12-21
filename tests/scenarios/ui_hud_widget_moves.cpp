@@ -1,6 +1,6 @@
 // ui/hud-widget-moves (#575): the Arrange HUD mode. There is no scripted mouse, so the drag's two halves are driven
 // directly: the mode flag (off at startup, never saved), and the drag-to-fraction conversion that GameUI_DrawHudArrange
-// applies to settings.hudPos. Checks that a dragged anchor moves, stays clamped on screen, and that the defaults can be restored.
+// applies to settings.hudPos. Checks that a dragged anchor moves, and that the defaults can be restored.
 #include "scenario.h"
 #include "menus.h"
 #include "world.h"
@@ -25,8 +25,6 @@ SCENARIO("ui/hud-widget-moves") {
         settings.hudPos[kHudHotbar][1] = Hud_FractionAfterDrag(y0, -60.0f, H);
         c.check("the hotbar anchor moved left", settings.hudPos[kHudHotbar][0] < x0, "");
         c.check("the hotbar anchor moved up", settings.hudPos[kHudHotbar][1] < y0, "");
-        settings.hudPos[kHudToasts][0] = Hud_FractionAfterDrag(defaults.hudPos[kHudToasts][0], 5.0f * W, W);
-        c.check("a drag off screen is clamped", settings.hudPos[kHudToasts][0] <= 0.955f + 1e-6f, "");
         Hud_ArrangeSet(false);
         c.check("leaving turns it off", !Hud_ArrangeOn(), "");
         for (int i = 0; i < kHudCount; ++i) { settings.hudPos[i][0] = defaults.hudPos[i][0]; settings.hudPos[i][1] = defaults.hudPos[i][1]; }

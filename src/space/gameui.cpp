@@ -2765,8 +2765,10 @@ void GameUI_DrawHUD(Scene& world) {
     // while the minimap is on screen (a Map carried): it reads as the map's caption.
     if (Nav_MinimapShown()) {
         const Rectangle mmr = Nav_MinimapRect(); // (#575) follows the minimap wherever it is put
-        const int capRight = (int)(mmr.x + mmr.width) - 4;
-        int ly = (int)(mmr.y + mmr.height) + 30; // the minimap and its scale line end ~12 px under it
+        static const GameSettings kDef{}; // with the minimap at its default place the caption keeps its old spot (right edge w - 20, first line y 384)
+        const float defRight = kDef.hudPos[kHudMinimap][0] * w + 104.0f, defBottom = kDef.hudPos[kHudMinimap][1] * GetScreenHeight() + 104.0f;
+        const int capRight = (int)(mmr.x + mmr.width - defRight) + w - 20;
+        int ly = (int)(mmr.y + mmr.height - defBottom) + 384; // the minimap and its scale line end at ~372 by default
         const int lfs = (int)(16 * GameUI_HudScale()); auto line = [&](const char* t, Color c) { DrawText(t, capRight - MeasureText(t, lfs), ly, lfs, c); ly += lfs + 4; }; // (#891: at the scale) // right-aligned with the minimap
         bool rotate = false;
         Planetoid* ref = player.nearest ? player.nearest : player.flyReference(world, rotate);
