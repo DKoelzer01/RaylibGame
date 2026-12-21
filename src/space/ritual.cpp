@@ -320,27 +320,26 @@ void Ritual_Update(Scene& world, float dt) {
     std::string site;
     if (player.nearest && player.nearest->plots) site = Ritual_NearSite(*player.nearest->plots, player.nearest->toLocalD(player.position));
     if (!site.empty() && !PlayerInput_TextFocus() && IsKeyPressed(kRitualKey)) gWindowOpen = !gWindowOpen;
-    if (gWindowOpen) {
-        if (site.empty()) {
-            gWindowOpen = false;
-        } else {
-            gSite = site;
-            if (ImGui::Begin("Rituals", &gWindowOpen)) {
-                for (const RitualDef& r : Ritual_All()) {
-                    if (!Ritual_Unlocked(r.id)) continue;
-                    ImGui::Text("%s", r.name.c_str());
-                    for (const auto& kv : r.reagents) ImGui::Text("%s %d/%d  ", kv.first.c_str(), inventory.count(kv.first), kv.second);
-                    ImGui::Text("Strain: %.0f", Ritual_Strain(r, 0.5f));
-                    if (ImGui::Button("Start")) {
-                        std::string why;
-                        if (!Ritual_StartLocal(world, r.id, gSite, 0.5f, why) && !why.empty()) GameUI_Toast(why.c_str());
-                    }
-                }
-                if (ImGui::IsKeyPressed(ImGuiKey_Escape)) gWindowOpen = false;
-                ImGui::End();
+    if (site.empty()) gWindowOpen = false;
+    else gSite = site;
+}
+
+void Ritual_DrawWindow(Scene& world) {
+    if (!gWindowOpen) return;
+    if (ImGui::Begin("Rituals", &gWindowOpen)) {
+        for (const RitualDef& r : Ritual_All()) {
+            if (!Ritual_Unlocked(r.id)) continue;
+            ImGui::Text("%s", r.name.c_str());
+            for (const auto& kv : r.reagents) ImGui::Text("%s %d/%d  ", kv.first.c_str(), inventory.count(kv.first), kv.second);
+            ImGui::Text("Strain: %.0f", Ritual_Strain(r, 0.5f));
+            if (ImGui::Button("Start")) {
+                std::string why;
+                if (!Ritual_StartLocal(world, r.id, gSite, 0.5f, why) && !why.empty()) GameUI_Toast(why.c_str());
             }
         }
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) gWindowOpen = false;
     }
+    ImGui::End(); // also when Begin returns false (collapsed)
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -350,6 +349,7 @@ void Ritual_Update(Scene& world, float dt) {
 #include "plots.h"
 #include "weather.h"
 #include "gameui.h"
+#include <imgui_internal.h> // CurrentWindow (the Begin/End balance)
 
 // A clean slate for the StartLocal tests: the daily record, the clock, the player's magic and health, and any weather a
 // ritual or an earlier test held (a force and a ritual call both released). RAYLIBGAME_MAGIC is cleared by the same
@@ -651,5 +651,42 @@ TEST(Ritual, NearSiteFindsTheClosestCircleOrShrine) {
     EXPECT_EQ(Ritual_NearSite(set, DVec3(plot->toBody(Vector3{ 0.25f, 0.25f, 0.25f }))), "circle");
     EXPECT_EQ(Ritual_NearSite(set, DVec3(plot->toBody(Vector3{ 6.25f, 0.25f, 6.25f }))), "shrine");
     EXPECT_EQ(Ritual_NearSite(set, DVec3{ 500.0, 500.0, 500.0 }), "");
+}
+
+TEST(Ritual, WindowDrawsInsideAnImGuiFrame) {
+    Ritual_TestReset();
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\n", err)) << err;
+    // Headless ImGui context, as traderpanel.cpp's EscapeClosesPanel.
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(800.0f, 600.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.Fonts->AddFontDefault();
+
+    gWindowOpen = true; // what the ';' key sets in Ritual_Update
+    for (const bool collapsed : { false, true }) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowCollapsed(collapsed);
+        Ritual_DrawWindow(UnitTest::FieldOnlyScene());
+        EXPECT_STREQ(ImGui::GetCurrentContext()->CurrentWindow->Name, "Debug##Default") << "Begin without End, collapsed " << collapsed;
+        ImGui::Render();
+    }
+    EXPECT_TRUE(gWindowOpen);
+
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    ImGui::NewFrame();
+    ImGui::SetNextWindowCollapsed(false);
+    Ritual_DrawWindow(UnitTest::FieldOnlyScene());
+    ImGui::Render();
+    EXPECT_FALSE(gWindowOpen);
+
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(prev);
 }
 #endif
