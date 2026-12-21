@@ -19,18 +19,12 @@
     task | place anvil            | Make an anvil (6 bronze ingots) and place it
     task | get bronze_pick_head 1 | Hammer the rough head at the anvil (hold RMB on it)
     task | get bronze_pickaxe 1   | Haft the head into a bronze pickaxe (Tab)
-    milestone | settlers-housed 3 | Hamlet: 3 settlers housed | CIV
-    milestone | room-role workshop 1 | Workshop: a workshop room for a settler to work in | CIV
-    milestone | needs-met 3 2 | Fed and safe: 3 settlers' needs met for 2 days | CIV
 2 | Iron and rotation | iron_ingot      | Iron comes from a bloomery: iron ore and charcoal (logs in a campfire) make a bloom; hammer it into an ingot at the anvil. A water wheel in a stream or a windmill in the wind turns shafts; set a mechanical press on one to press blooms, ingots into plates, faster than any hammer.
     task | place bloomery         | Build a bloomery (stone and clay) and place it
     task | get iron_bloom 4       | Smelt iron blooms: iron ore and charcoal in the bloomery
     task | get iron_ingot 4       | Hammer blooms into iron ingots at the anvil
     task | place mechanical_press | Make a mechanical press and place it on a shaft
     task | do wheel_press 300     | Turn the press with a water wheel or a windmill: 5 minutes of it pressing
-    milestone | settlers-housed 6 | Village: 6 settlers housed | CIV
-    milestone | mill-fed 3 | Water and mill: the settlement fed by a mill for 3 days | CIV
-    milestone | harvest 1 | Harvest: settlers bring in a field harvest | CIV
 3 | Steam and steel  | vacuum_tube      | A boiler drives a steam engine set against it, and shafts carry its power to the machines. Bake coal into coke, burn coke in a blast furnace to turn iron into steel; glass (sand in a kiln), copper wire and a steel plate make a vacuum tube: the first circuit. The steam lab begins research.
     task | place boiler           | Place a steam boiler and feed it fuel and water
     task | place steam_engine     | Set a steam engine against the boiler: its steam turns a shaft
@@ -49,10 +43,6 @@
     milestone | deliver vacuum_tube 10   | Hand in 10 vacuum tubes at a lab
     milestone | build lab_node           | A boiler and steam engine feeding a lab that completes a node
     milestone | find coal_seam           | Survey a deep coal seam in the caves and bring back a sample
-    milestone | room-role council 1 | Council room | CIV
-    milestone | settlers-working steam | Steam settlement: a settler runs a steam machine | CIV
-    milestone | room-role kitchen 1 | Kitchen: a kitchen room, staffed | CIV
-    milestone | room-role library 1 | Library: a library room, staffed | CIV
 4 | LV electric      | electric_furnace | Basic circuits on a steel hull make your first LV machine. Power it from an LV generator (32 V; steam machines refuse it).
     task | get basic_circuit 1    | Craft a basic circuit
     task | get lv_hull 1          | Craft an LV machine hull
