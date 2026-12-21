@@ -10,6 +10,10 @@
 //                        root = the first writable of RAYLIBGAME_CAPTURE_ROOT, settings.txt capture_dir and
 //                        //DEWEYSERVER/files/claude-media/raylib-captures, else saves/captures (#2263); kept under 10 GB (RAYLIBGAME_CAPTURE_MAX_GB),
 //                        oldest captures deleted first
+//   --video <name>       (#5056) real-time capture: <dir>/capture.mp4 + frames.csv (frame,wall_s,frame_ms), the real clock (no fixed dt).
+//                        Async PBO readback, an ffmpeg child encodes (h264_nvenc on NVIDIA, h264_vaapi on a DRI render node, else libx264
+//                        -preset ultrafast; RAYLIBGAME_VIDEO_ENCODER overrides). --frames, --record-every, --record-start, --sheet (cut from the
+//                        mp4 with ffmpeg) apply. POSIX only; needs ffmpeg on PATH. Not F10 yet.
 //   --record-compare <n> diff each frame against an earlier capture (share of pixels that differ)
 //   --frames N           frames to capture (default 120)
 //   --record-every K     one frame every K rendered frames (default 1)

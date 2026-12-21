@@ -21,7 +21,7 @@ Hard rules (each has its card; read the card before relying on the rule):
    `ModelEntry` pointer is dead after the next `ArtModels_Poll`. (`art.invariant-registry-main-thread`)
 4. Sources are Blender scripts on the share, exports are LFS .glb under assets/models: a model change is a script
    change plus a re-export through `tools/art/build_model.sh`, never a hand-edited .glb and never `blender.exe`
-   called directly (the script waits out another session's quiet window). Static check 12's size, LFS and licence
+   called directly (the script waits out another session's quiet window; historical: PC era, when that was the PC's slot). Static check 12's size, LFS and licence
    rules apply. (`art.recipe-add-model`, `art.asset-storage-budgets`, `art.gotcha-blender-quiet-window`)
 5. A bad line in models.txt stops the parse there: every model after it falls back to code. Append new lines at the
    end, and never give a line to a kind of object that has no submit path (a plot part would vanish).
@@ -37,7 +37,7 @@ Hard rules (each has its card; read the card before relying on the rule):
    looked at, from the sun side. (`art.gotcha-lastcount`, `art.gotcha-shot-tolerance`, `art.test-map-scenarios`)
 9. Without the LFS bytes a model never loads: hosted CI sees pointer files. Tag an art scenario `visual`, `art`
    only, and never make a unit test or headless scenario need a loaded .glb. Nothing runs the art scenarios for
-   you: run the one for your group on this PC. (`art.gotcha-lfs-pointers`, `art.contract-ci-lfs`)
+   you: run the one for your group (a gpu-job via `gpu_job_add`, or locally; historical: PC era: "on this PC"). (`art.gotcha-lfs-pointers`, `art.contract-ci-lfs`)
 10. The art shaders, culling and `ArtDraw` are Lighting and Graphics': Art submits within the `ArtDraw` contract and
     asks for a renderer change. A BLEND material is an alpha test today: do not promise translucency.
     (`art.contract-artdraw`, `art.gotcha-blend-draws-as-mask`)

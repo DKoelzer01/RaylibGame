@@ -178,6 +178,20 @@ const char* Forge_Grade(int q) {
 
 int Forge_QuickQuality() { return 95; }
 
+int Forge_AnvilCap(int anvilTier) {
+    static const int kCaps[3] = { 118, 126 /* GUESS */, 130 /* GUESS */ }; // bronze, steel, tungsten steel
+    return kCaps[std::max(1, std::min(3, anvilTier)) - 1];
+}
+
+const ForgePattern* Forge_PatternFor(const std::string& name) {
+    const ForgePattern* best = nullptr; // the longest id that fits: "mace_head" over a shorter tail
+    for (const ForgePattern& p : Forge_AllPatterns()) {
+        const bool fits = name == p.id || (name.size() > p.id.size() + 1 && name.compare(name.size() - p.id.size(), p.id.size(), p.id) == 0 && name[name.size() - p.id.size() - 1] == '_');
+        if (fits && (!best || p.id.size() > best->id.size())) best = &p;
+    }
+    return best;
+}
+
 ForgeResult Forge_Replay(const ForgePattern& p, int heatPermille, int metalTier, int hammerTier, int anvilCap,
                          int skillCap, const std::vector<ForgeMove>& moves, ForgeState* outState) {
     ForgeResult r;
