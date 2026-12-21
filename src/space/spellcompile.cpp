@@ -441,6 +441,12 @@ std::string SpellError_Text(SpellError e) {
     return std::string(SpellError_Name(e)) + ": " + kErrorReasons[(int)e];
 }
 
+std::string Spell_ErrorLine(const std::vector<SpellIssue>& issues) {
+    for (const SpellIssue& i : issues)
+        if (!i.warning) return i.text.empty() ? SpellError_Text(i.code) : std::string(SpellError_Name(i.code)) + ": " + i.text;
+    return std::string();
+}
+
 bool Spell_Compile(const CompileInput& in, SpellPlan& out, std::vector<SpellIssue>& issues) {
     issues.clear();
     if (!in.graph || !in.focus) return false;
@@ -878,6 +884,15 @@ TEST(SpellCompile, EveryCodeHasNamedText) {
         EXPECT_EQ(t.compare(0, p.size(), p), 0);
         EXPECT_GT(t.size(), p.size());
     }
+}
+
+TEST(SpellCompile, ErrorLineNamesTheFirstErrorAndSkipsWarnings) {
+    std::vector<SpellIssue> issues = { { SpellError::Unreachable, 1, -1, true, "Not connected to Cast." } };
+    EXPECT_EQ(Spell_ErrorLine(issues), "");
+    issues.push_back({ SpellError::NoEffect, 1, -1, false, "Touch carries no effect." });
+    EXPECT_EQ(Spell_ErrorLine(issues), "NoEffect: Touch carries no effect.");
+    issues[1].text.clear();
+    EXPECT_EQ(Spell_ErrorLine(issues), "NoEffect: A carrier carries no effect.");
 }
 
 TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {

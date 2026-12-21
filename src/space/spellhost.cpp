@@ -27,12 +27,6 @@
 
 namespace {
 SpellEditResult Refuse(const char* why) { SpellEditResult r; r.error = why; return r; }
-
-// The first error of a failed compile, as the editor would word it.
-std::string FirstError(const std::vector<SpellIssue>& issues) {
-    for (const SpellIssue& i : issues) if (!i.warning) return i.text.empty() ? SpellError_Name(i.code) : i.text;
-    return "invalid";
-}
 }
 
 bool SpellHost_EnsureTables() {
@@ -56,14 +50,14 @@ SpellEditResult SpellHost_ApplyEdit(Inventory& inv, const std::string& item, uin
     if (!program.empty()) {
         SpellGraph graph;
         std::string perr;
-        if (!SpellGraph_Parse(program, graph, &perr)) return Refuse(perr.empty() ? "the spell is malformed" : perr.c_str());
+        if (!SpellGraph_Parse(program, graph, &perr)) return Refuse(("BadFormat: " + (perr.empty() ? std::string("the spell is malformed") : perr)).c_str());
         std::vector<bool> unlocked(SpellTokens_All().size());
         for (size_t t = 0; t < unlocked.size(); ++t) unlocked[t] = SpellTokens_Unlocked(team, SpellTokens_All()[t].id, allTokens);
         CompileInput in;
         in.graph = &graph; in.focus = &focus; in.unlocked = &unlocked;
         SpellPlan plan;
         std::vector<SpellIssue> issues;
-        if (!Spell_Compile(in, plan, issues)) return Refuse(FirstError(issues).c_str());
+        if (!Spell_Compile(in, plan, issues)) return Refuse(Spell_ErrorLine(issues).c_str()); // (#3698) named
         canonical = SpellGraph_Text(graph);
     }
 
@@ -445,7 +439,7 @@ TEST(SpellHost, EditRefusedWhenLocked) {
     Inventory inv; inv.add("staff", 1);
     const SpellEditResult r = SpellHost_ApplyEdit(inv, "staff", 0, 0, kChill, Spellcraft(), false, false);
     EXPECT_FALSE(r.ok);
-    EXPECT_FALSE(r.error.empty());
+    EXPECT_EQ(r.error.compare(0, 8, "Locked: "), 0) << r.error;
     EXPECT_EQ(inv.count("staff"), 1) << "nothing converted";
     EXPECT_EQ(FocusBooks_Count(), 0) << "no book made";
     EXPECT_TRUE(SpellHost_ApplyEdit(inv, "staff", 0, 0, kChill, Spellcraft(), true, false).ok) << "creative opens every token";

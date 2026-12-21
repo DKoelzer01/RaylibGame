@@ -76,6 +76,9 @@ std::string SpellError_Text(SpellError e);
 
 struct SpellIssue { SpellError code = SpellError::None; int node = -1, wire = -1; bool warning = false; std::string text; };
 
+// (#3698) The first error (not a warning) as one line, "NoEffect: Touch carries no effect."; "" when there is none.
+std::string Spell_ErrorLine(const std::vector<SpellIssue>& issues);
+
 struct CompileInput {
     const SpellGraph* graph = nullptr;
     const FocusType* focus = nullptr;
