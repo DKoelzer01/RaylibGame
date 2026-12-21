@@ -11209,7 +11209,7 @@ int main(int argc, char** argv)
             // so they never showed the frame-rate drop while moving and looking) that also lost the motion between
             // warps (choppy look at low frame rates).
             if (gameState != 1 && Hud_ArrangeOn()) Hud_ArrangeSet(false); // (#575) leaving the world (disconnect, death) ends Arrange HUD (saves the positions)
-            const bool wantLock = !bench && focused && gameState == 1&& !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || Hud_ArrangeOn());
+            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || Hud_ArrangeOn());
             if (Hud_ArrangeOn() && !cursorLocked) ShowCursor(); // (#575) Arrange HUD: the pointer drags the widgets (enterGame hides it)
             if (wantLock != cursorLocked) {
                 if (wantLock) DisableCursor(); else EnableCursor();
