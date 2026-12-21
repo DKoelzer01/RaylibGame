@@ -284,6 +284,15 @@ bool Ritual_Unlocked(const std::string& id) {
     return Tome_Unlocked(Tome_Team(team), "ritual:" + id);
 }
 
+bool Ritual_Load(const char* path) {
+    std::ifstream f(path);
+    if (!f) { printf("ritual: cannot read %s\n", path); return false; }
+    std::stringstream ss; ss << f.rdbuf();
+    std::string err;
+    if (!Ritual_LoadText(ss.str(), err)) { printf("ritual: %s\n", err.c_str()); return false; }
+    return true;
+}
+
 std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal) {
     std::string best;
     double bestSq = kRitualRange * kRitualRange; // squared metres: no sqrt per part

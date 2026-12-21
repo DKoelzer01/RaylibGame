@@ -27,6 +27,7 @@ struct RitualDef {
     std::vector<std::string> sites; // "circle", "shrine"
 };
 bool Ritual_LoadText(const std::string& text, std::string& err);
+bool Ritual_Load(const char* path = "resources/data/rituals.txt"); // reads the file, prints the error; false on failure
 const std::vector<RitualDef>& Ritual_All();
 const RitualDef* Ritual_Find(const std::string& id);
 struct RitualCheck { bool ok = false; std::string why; };
