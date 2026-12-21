@@ -1133,6 +1133,14 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     // So the shear part of the mix may both throttle the openings and keep the box's eddies as weak as the 2D side's;
     // the next step is a mix that tells the two apart (e.g. Manning-like drag on the 3D side's open water matching the 2D
     // grid's, so the Laplacian can be lowered), not a change to the seam. SWE_SCENE_DEBUG prints the levels every 10 s.
+    // Fill pass 2 (exp/fill-4176-knobs, sandbox -O1; 19 configs, never merged): lowering the full cells' mix to 1/32 or
+    // 1/64 (side and/or vertical, with or without a Manning drag matched to the 2D law) fills the room fast, but with the
+    // building's box in 2D water the room then overfills by 3-17 cm for 60-150 s (a 0.3-0.5 m step at the east windows,
+    // the 2D outside 1 cm low; the cells outside the east wall 1 m off hydrostatic at 0.1-0.3 m/s: a slot-pressure
+    // slosh). Seam step 16-31 mm (gate fails). With the whole domain 3D the same mix fills within 1-2 mm. A bulk damping
+    // of the slot (explicit head term) went unstable. Mechanism: measured, not proven. Best next hypothesis: the 1/16
+    // mix hides a seam-fed pump; find it first (per-port ledger of net inflow, free-surface vs drowned ports, and
+    // seamMomentum off), then lower the mix.
 }
 
 TEST(SweScenesAuto, H_UBendBetweenPools) {
