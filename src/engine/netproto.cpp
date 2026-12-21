@@ -1268,7 +1268,7 @@ bool NetRead(NetReader& r, MsgCaravanState& m) {
     m.seq = r.u32(); const uint8_t on = r.u8(); m.visitId = r.u32(); m.visitEnd = r.f64(); m.body = r.varu(); m.stand = r.pos();
     m.active = on == 1;
     const uint64_t n = r.varu();
-    if (on > 1 || n > kNetCaravanGoodsMax || !std::isfinite(m.visitEnd)) r.ok = false;
+    if (on > 1 || n > kNetCaravanGoodsMax || !std::isfinite(m.visitEnd) || m.visitEnd < 0.0 || m.visitEnd > 1e12 || (on == 1 && m.body == 0)) r.ok = false;
     for (uint64_t i = 0; i < n && r.ok; ++i) {
         NetCaravanGood g; g.item = r.str(64); g.stock = r.vari();
         if (g.item.empty() || g.stock < 0 || g.stock > 1000000) r.ok = false;
@@ -1958,6 +1958,9 @@ TEST(NetProto, CaravanStateRoundTrip) { // (#3781)
     MsgCaravanState noItem = a; noItem.goods[0].item.clear(); EXPECT_FALSE(RoundTrip(noItem, out));
     MsgCaravanState negStock = a; negStock.goods[1].stock = -1; EXPECT_FALSE(RoundTrip(negStock, out));
     MsgCaravanState bigStock = a; bigStock.goods[1].stock = 1000001; EXPECT_FALSE(RoundTrip(bigStock, out));
+    MsgCaravanState noBody = a; noBody.body = 0; EXPECT_FALSE(RoundTrip(noBody, out));
+    MsgCaravanState negEnd = a; negEnd.visitEnd = -5.0; EXPECT_FALSE(RoundTrip(negEnd, out));
+    MsgCaravanState hugeEnd = a; hugeEnd.visitEnd = 1e13; EXPECT_FALSE(RoundTrip(hugeEnd, out));
     MsgCaravanState nan = a; nan.visitEnd = std::nan(""); EXPECT_FALSE(RoundTrip(nan, out));
     NetWriter w; NetWrite(w, a);
     for (size_t cut = 1; cut < w.bytes.size(); ++cut) { NetReader r(w.bytes.data() + 1, cut - 1); MsgCaravanState m; EXPECT_FALSE(NetRead(r, m)) << "cut " << cut; } // truncated

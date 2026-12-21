@@ -46,6 +46,7 @@ TradeGoodsResult Caravan_Deal(int64_t* playerCopper, std::map<std::string, int64
 uint32_t Caravan_StateRev();                   // rises with every change the clients must hear (starts at 1)
 MsgCaravanState Caravan_StateMsg();            // the visit, stand and stock as they are now
 bool Caravan_ApplyMirror(const MsgCaravanState& m); // false (nothing changed) for a stale seq; true when applied
+void Caravan_ResetMirror();                    // a client forgets the mirrored visit and its seq (a join, a disconnect)
 void Caravan_ForceVisit();                     // tests/debug: a visit starts on the next Update
 void Caravan_SetVisitForTests(double start, double end, uint32_t id, double next);
 void Caravan_SetStandForTests(uint64_t bodyId, DVec3 local);

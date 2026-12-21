@@ -8,6 +8,7 @@
 #include "world.h"
 #include "worldtypes.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -146,12 +147,17 @@ MsgCaravanState Caravan_StateMsg() {
     for (const TradeGoodsEntry& e : goods.goods) { if (m.goods.size() >= kNetCaravanGoodsMax) break; m.goods.push_back({ e.item, e.stock }); }
     return m;
 }
+void Caravan_ResetMirror() {
+    mirrorSeq = 0; visitStart = -1.0; visitEnd = -1.0; visitId = 0; standBody = 0; standLocal = DVec3{}; barterOpen = false;
+    LoadStock();
+}
 bool Caravan_ApplyMirror(const MsgCaravanState& m) {
     if (m.seq <= mirrorSeq) return false;
     mirrorSeq = m.seq;
     visitId = m.visitId;
     if (!m.active) { visitStart = -1.0; visitEnd = -1.0; barterOpen = false; return true; }
-    visitStart = m.visitEnd - kCaravanVisitSeconds; visitEnd = m.visitEnd; standBody = m.body; standLocal = m.stand;
+    // (a visit lasts kCaravanVisitSeconds: an end further off than that is clamped, so a bad host cannot pin a visit open)
+    visitEnd = std::min(m.visitEnd, WorldTime() + kCaravanVisitSeconds); visitStart = visitEnd - kCaravanVisitSeconds; standBody = m.body; standLocal = m.stand;
     LoadStock(); // the prices come from our own table; the stock from the host (a good it does not name is out)
     for (TradeGoodsEntry& e : goods.goods) {
         e.stock = 0;
@@ -270,6 +276,22 @@ TEST(Caravan, MirrorGivesAClientTheHostsVisit) { // (#3781)
     EXPECT_TRUE(Caravan_ApplyMirror(gone));
     EXPECT_FALSE(Caravan_VisitActive());
     EXPECT_FALSE(Caravan_NearStand(77u, DVec3{ 5.0, 6.0, 7.0 }));
+    Caravan_Reset();
+}
+
+TEST(Caravan, MirrorResetLetsASecondHostWithALowerSeqIn) { // (#3781)
+    Caravan_Reset();
+    MsgCaravanState a; a.seq = 50; a.active = true; a.visitId = 1; a.visitEnd = WorldTime() + 100.0; a.body = 5; a.goods = { { "stone", 9 } };
+    ASSERT_TRUE(Caravan_ApplyMirror(a));
+    MsgCaravanState b = a; b.seq = 2; b.body = 6; b.goods = { { "stone", 3 } };
+    EXPECT_FALSE(Caravan_ApplyMirror(b));            // the same host: a lower seq is stale
+    Caravan_ResetMirror();                           // a disconnect or a new Welcome
+    EXPECT_FALSE(Caravan_VisitActive());
+    EXPECT_TRUE(Caravan_ApplyMirror(b));             // another host starts low
+    EXPECT_EQ(Caravan_StandBody(), 6u); EXPECT_EQ(Caravan_StockOf("stone"), 3);
+    MsgCaravanState far = b; far.seq = 3; far.visitEnd = WorldTime() + 1e9;
+    EXPECT_TRUE(Caravan_ApplyMirror(far));
+    EXPECT_LE(Caravan_VisitEnd(), WorldTime() + kCaravanVisitSeconds + 1.0); // clamped
     Caravan_Reset();
 }
 
