@@ -182,4 +182,29 @@ TEST(RecipeBook, TheMotorBlueprintUnlocksTheCheaperRecipeForTheTeamForGood) {
     EXPECT_TRUE(RecipeBook_Unlocked(*cheap)) << "the recipe does not re-lock";
     inventory.obtained = savedObtained;
 }
+
+// (#1614) The three further assembly blueprints: each item exists, its variant recipe costs fewer inputs than the base (never free),
+// and its recipe_unlocks "get" entry exists (without an entry the variant never unlocks).
+TEST(RecipeBook, ThreeMoreAssemblyBlueprintsCutTheirBaseRecipes) {
+    UnitTest::EnsureItemDB();
+    const struct { const char* out; const char* bp; } k[] = {
+        { "lv_hull", "blueprint_lv_hull" }, { "lv_pump", "blueprint_lv_pump" }, { "lv_heating_coil", "blueprint_lv_heating_coil" } };
+    for (const auto& c : k) {
+        EXPECT_NE(itemDB.find(c.bp), nullptr) << c.bp << " has no items.txt row";
+        const Recipe* base = nullptr; const Recipe* cheap = nullptr;
+        for (const Recipe& r : itemDB.recipes()) if (r.output == c.out) (r.variant.empty() ? base : cheap) = &r;
+        ASSERT_NE(base, nullptr); ASSERT_NE(cheap, nullptr) << c.out << " has no blueprint variant in recipes.txt";
+        EXPECT_EQ(cheap->variant, c.bp);
+        int bt = 0, ct = 0;
+        for (const auto& in : base->inputs) bt += in.second;
+        for (const auto& in : cheap->inputs) ct += in.second;
+        EXPECT_LT(ct, bt) << c.out << ": the variant must cost fewer inputs than the base";
+        EXPECT_GT(ct, 0) << c.out << " variant must not be free";
+        QuestBookState s; s.ownObtained = true; QuestBook_Select(&s);
+        EXPECT_FALSE(RecipeBook_Unlocked(*cheap)) << c.out << " variant unlocked without the blueprint";
+        s.obtained[c.bp] += 1.0;
+        EXPECT_TRUE(RecipeBook_Unlocked(*cheap)) << c.out << ": recipe_unlocks.txt has no \"" << c.out << "#" << c.bp << "\" entry";
+        QuestBook_Select(nullptr);
+    }
+}
 #endif

@@ -71,6 +71,7 @@
 #include <sstream>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <tuple>
@@ -1189,6 +1190,19 @@ bool Animals_StaggerNet(uint64_t netId, float seconds) { // (#3433) a joined pla
     return true;
 }
 
+void Animals_BumpCaution(Scene& world, uint64_t netId, float seconds) { // (#3799) forbidden magic: witnesses of a cast grow wary
+    (void)world; // only the flee timer rises: no scene state, no new fields, no save change
+    if (seconds <= 0.0f) return;
+    const int i = Animals_FindNet(netId);
+    if (i < 0) return;
+    animals[i].fleeTimer = std::max(animals[i].fleeTimer, seconds);
+}
+
+float Animals_FleeTimerOf(uint64_t netId) { // (#3799 tests)
+    const int i = Animals_FindNet(netId);
+    return i < 0 ? -1.0f : animals[i].fleeTimer;
+}
+
 bool Animals_Feed(int i) {
     if (i < 0 || i >= (int)animals.size()) return false;
     Animal& a = animals[i];
@@ -1696,7 +1710,13 @@ float Animals_CaveSiteLight(const Planetoid& body, Vector3 floor, Vector3 up, bo
 void Animals_CaveSpawnNow() { lastCaveSpawn = -1e9; }
 void Animals_ResetCaveSpawns() { spawnChunks.clear(); caveSpawned = 0; caveSites = 0; lastCaveSpawn = -1e9; }
 
+static bool AnimalsFrozen() { // (#4268) RAYLIBGAME_ANIMALS=0: the static-look scenarios need no animals moving
+    const char* e = getenv("RAYLIBGAME_ANIMALS");
+    return e && e[0] == '0';
+}
+
 void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
+    if (AnimalsFrozen()) return; // (#4268) frozen scene: no animals at all
     const auto t0 = std::chrono::steady_clock::now();
     simClock += dt; // the attack wind-up and the bite cooldown run on it (#165): tests step animals many times a frame
     LoadSpecies();
@@ -2984,6 +3004,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0), terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#334) a client: the server decides
             // (#3475) armour once on the sum; (#3477) the predicted total also pays the hit's XP share (the host's MsgSkillState replaces it)
             const float predicted = Damage_ApplyEvent(e.amount, e.type, e.extraAmount, e.extraType, ResistOf(a));
+            survival.lastDealtDamage = predicted; // (#3758) record the dealt damage for the hit-stop
             { float v1, v2; DamageNumbers_Split(predicted, e.amount, e.extraAmount, v1, v2); DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
             SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, false, predicted, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         } else {
@@ -2992,6 +3013,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             SkillPlay_ApplyKeystoneHit(LocalSession().skills, HeldSkillItem(), e, maxHp > 0.0f ? hpBefore / maxHp : 1.0f, hs ? hs->resist.armour : 0.0f, survival.health / 100.0f, player.airborneOrDodged(survival.dodgeInvuln > 0.0f), e.fromFront); // (#3433) the slotted keystones' conditions on the landed hit
             float dealt = 0.0f;
             const bool fell = Animals_HitEvent(h.i, e, &dealt);
+            survival.lastDealtDamage = dealt; // (#3758) record the dealt damage for the hit-stop
             DamageNumbers_FromHit(here->netId, DVec3(h.at), here->dirToWorld(up), e, dealt, e.crit, false);
             SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, fell, dealt, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         }
@@ -3817,6 +3839,22 @@ TEST(AnimalPoise, StaggerNetResistersNeedThreeParries) { // (#3686) a flagged sp
     EXPECT_TRUE(Poise_Staggered(animals[0].poise));
     ASSERT_TRUE(Animals_StaggerNet(8802, 2.0f));
     EXPECT_TRUE(Poise_Staggered(animals[1].poise));
+    animals.clear();
+}
+TEST(Animals, BumpCautionRaisesFleeTimerAndIgnoresUnknown) { // (#3799)
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0) << "species data not loaded";
+    animals.clear();
+    Animal a; a.species = thorn; a.netId = 8901; a.fleeTimer = 1.0f; animals.push_back(a);
+    Scene& world = UnitTest::FieldOnlyScene(); // passed through, never used
+    Animals_BumpCaution(world, 8901, 20.0f);
+    EXPECT_FLOAT_EQ(Animals_FleeTimerOf(8901), 20.0f);
+    Animals_BumpCaution(world, 8901, 5.0f);
+    EXPECT_FLOAT_EQ(animals[0].fleeTimer, 20.0f) << "a shorter bump never lowers it";
+    Animals_BumpCaution(world, 0x7FFF000000000000ull, 20.0f); // unknown: no-op, no crash
+    Animals_BumpCaution(world, 8901, -1.0f);                  // non-positive: no-op
+    EXPECT_FLOAT_EQ(animals[0].fleeTimer, 20.0f);
     animals.clear();
 }
 TEST(AnimalLagCompensation, AHitCountsWhereTheAnimalWasWithinTheRewind) { // (#1108)
@@ -4798,6 +4836,30 @@ TEST(AnimalPath, WrappersForwardToTheSearch) { // (#3776)
     EXPECT_TRUE(done);
     EXPECT_EQ(Animals_PathPlanCount(), before + 1);
     EXPECT_FALSE(route.empty()); // 10 m route found on flat ground
+}
+
+TEST(AnimalsStaticLook, EnvSwitchFreezesUpdate) { // (#4268)
+    auto setV = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_ANIMALS", v); // an empty value removes it
+#else
+        setenv("RAYLIBGAME_ANIMALS", v, 1);
+#endif
+    };
+    setV("0"); EXPECT_TRUE(AnimalsFrozen());
+    setV("1"); EXPECT_FALSE(AnimalsFrozen());
+    setV("");  EXPECT_FALSE(AnimalsFrozen()); // empty = unset = default
+#ifndef _WIN32
+    unsetenv("RAYLIBGAME_ANIMALS"); EXPECT_FALSE(AnimalsFrozen());
+#endif
+}
+
+// (#3758) The last hit's damage defaults to zero and round-trips an assignment.
+TEST(DealtDamage, FieldDefaultsToZero) {
+    SurvivalState sv;
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 0.0f);
+    sv.lastDealtDamage = 12.5f;
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 12.5f);
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.

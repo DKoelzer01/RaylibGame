@@ -336,6 +336,10 @@ fusion_reactor     | Fusion reactor     |    20 | 230,120,255 | IV generator (81
 mass_driver        | Mass driver        |    20 | 160,170,190 | IV: fires cargo capsules to orbit along a magnetic rail.
 cargo_capsule      | Cargo capsule      |   999 | 200,200,210 | Packed cargo for the mass driver.
 launched_capsule   | Orbital delivery   |   999 | 255,220,120 | A cargo capsule the mass driver put in orbit.
+# The Belt (#1279).
+cobalt_ore    | Cobalt ore    | 999 | 70,100,190  | Deep-blue ore of the Belt's big rocks.
+cobalt_ingot  | Cobalt ingot  | 999 | 90,130,210  | Bright cobalt metal cast from the ore.
+rock_tug      | Rock tug      | 1   | 160,170,185 | Grapples a loose boulder and pulls it where you need it.
 # Biome resources (Plan 5 B)
 crude_oil        | Crude oil        | 200 | 34, 26, 20  | From oil seeps in warm lands (scoop the black pools with a bucket). A refinery makes rocket fuel of it; a chemical reactor, plastic.
 cactus           | Cactus           | 999 | 92,140, 72  | From desert and badlands scrub. Chewy and watery (edible); splits into fibre.
@@ -527,3 +531,6 @@ tnt_charge | TNT charge | 999 | 180, 90, 40 | A quarry charge: a big blast.
 detonator | Detonator | tool | 140, 140, 150 | Sets off nearby charges remotely.
 # (#1614, Q5) Blueprints: a permanent, team-wide recipe discount; one per assembly. Obtaining it once unlocks the cheaper recipe (recipe_unlocks.txt "get"); acquisition sources are a follow-up
 blueprint_lv_motor | LV motor blueprint | 1 | 90,140,200 | The plans for a leaner LV motor. Once your team has held it, the cheaper motor recipe stays known, even if the sheet is lost.
+blueprint_lv_hull | LV hull blueprint | 1 | 90,140,200 | The plans for a leaner LV machine hull. Once your team has held it, the cheaper hull recipe stays known, even if the sheet is lost.
+blueprint_lv_pump | LV pump blueprint | 1 | 90,140,200 | The plans for a leaner LV pump. Once your team has held it, the cheaper pump recipe stays known, even if the sheet is lost.
+blueprint_lv_heating_coil | LV heating coil blueprint | 1 | 90,140,200 | The plans for a leaner LV heating coil. Once your team has held it, the cheaper heating coil recipe stays known, even if the sheet is lost.

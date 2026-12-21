@@ -21,6 +21,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "frames.h"
 #include "researchgate.h"
 #include "deltav.h"
+#include "manoeuvre.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -28,6 +29,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include <cstring>
 #include "particles.h"
 #include <map>
+#include <vector>
 #include <sstream>
 #include <fstream>
 
@@ -78,6 +80,8 @@ namespace {
     float temperature = 20.0f, maxTemperature = 20.0f;  // the leading face, degrees C
     double overheat = 0.0;                               // s the leading part has been past its limit
     bool mapView = false;
+    double plannedDvPrograde = 0.0; // (#1279) manoeuvre planner: m/s along the velocity, + prograde; UI state, not saved
+    uint64_t plannedTarget = 0; // (#1279) Planetoid id of the transfer target, 0 = none; UI state, not saved
     std::map<std::string, float> heatLimit;             // item -> degrees C it survives
     double flightTime = 0.0;
     double peakAltitude = 0.0;   // (#4312) the flight's peak altitude over the dominant body, m
@@ -855,6 +859,33 @@ bool Rocket_Exit(Scene& world) {
 void Rocket_SetThrottle(float t) { throttle = std::clamp(t, 0.0f, 1.0f); }
 void Rocket_SetAutopilot(RocketAutopilot mode, double target) { autopilot = mode; autoTarget = target; }
 
+// (#1279) Cycle the transfer target: non-vehicle, non-ring-rock bodies within 10x the dominant body's SOI,
+// nearest first; wraps, and restarts at the nearest when the current target is not among them.
+void CyclePlannedTarget(Scene& world) {
+    DVec3 p = com;
+    if (state == RocketState::OnPad) {
+        Planetoid* body = PadBody();
+        Plot* plot = PadPlot();
+        if (body && plot) CockpitCentre(*body, *plot, p);
+    }
+    Planetoid* b = Dominant(world, p);
+    if (!b) { plannedTarget = 0; return; }
+    const double soi = b->gravityRadius > 0.0f ? b->gravityRadius : b->radius * b->scale;
+    std::vector<Planetoid*> cands;
+    for (auto& obj : world.objects) {
+        auto* o = dynamic_cast<Planetoid*>(obj.get());
+        if (!o || o == b || o->vehicle || o->ringRock >= 0) continue;
+        if ((o->worldPos - b->worldPos).length() <= soi * 10.0) cands.push_back(o);
+    }
+    if (cands.empty()) { plannedTarget = 0; return; }
+    std::sort(cands.begin(), cands.end(), [b](const Planetoid* x, const Planetoid* y) {
+        return (x->worldPos - b->worldPos).length() < (y->worldPos - b->worldPos).length();
+    });
+    int idx = -1;
+    for (size_t i = 0; i < cands.size(); ++i) if (cands[i]->id == plannedTarget) { idx = (int)i; break; }
+    plannedTarget = cands[(idx + 1) % (int)cands.size()]->id;
+}
+
 void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
     gRocketIn = &in; // (the flight step and the camera read it)
     const bool input = in.enabled;
@@ -901,6 +932,13 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         if (in.down(Act::Down)) throttle = std::max(0.0f, throttle - dt * 0.6f);
         if (in.hit(Act::Brake)) throttle = 0.0f;
         if (in.hit(Act::Map)) mapView = !mapView;
+        // (#1279) manoeuvre planner keys while the orbit map is up.
+        if (mapView) {
+            if (IsKeyPressed(KEY_PAGE_UP)) plannedDvPrograde += 10.0;
+            else if (IsKeyPressed(KEY_PAGE_DOWN)) plannedDvPrograde -= 10.0;
+            else if (IsKeyPressed(KEY_BACKSPACE)) plannedDvPrograde = 0.0;
+            else if (IsKeyPressed(KEY_SEMICOLON)) CyclePlannedTarget(world);
+        }
         if (in.hit(Act::Autopilot)) { // the autopilot: to orbit, or (in orbit) down to a landing; again: manual
             if (autopilot != RocketAutopilot::Off) { autopilot = RocketAutopilot::Off; GameUI_Toast("Autopilot off: manual control"); }
             else {
@@ -1074,9 +1112,12 @@ static void DrawOrbitMap(Scene& world) {
     const double semiLatus = hl * hl / mu;
     double ra = -1.0, rp = semiLatus / (1.0 + e);
     if (e < 1.0) ra = semiLatus / (1.0 - e);
+    // (#1279) the orbit after the planned burn: a second conic, and it must fit the map extent.
+    const OrbitElements cur(mu, r, vv);
+    const OrbitElements planned = plannedDvPrograde != 0.0 ? PredictedConic(cur, plannedDvPrograde) : OrbitElements();
     // Screen layout.
     const float cx = GetScreenWidth() * 0.5f, cy = GetScreenHeight() * 0.5f, panel = GetScreenHeight() * 0.42f;
-    const double extent = std::max({ R * 1.6, rl * 1.15, e < 1.0 ? ra * 1.05 : rl * 2.0 });
+    const double extent = std::max({ R * 1.6, rl * 1.15, e < 1.0 ? ra * 1.05 : rl * 2.0, planned.ra > 0.0 ? planned.ra * 1.05 : 0.0 });
     const double s = panel / extent;
     auto toScreen = [&](double x, double y) { return Vector2{ cx + (float)(x * s), cy - (float)(y * s) }; };
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.82f));
@@ -1098,6 +1139,7 @@ static void DrawOrbitMap(Scene& world) {
         if (fabs(sp.x - cx) > panel * 1.2f || fabs(sp.y - cy) > panel * 1.2f) continue;
         DrawCircleV(sp, std::max(3.0f, (float)(o->radius * o->scale * s)), GRAY);
         DrawText(o->name.c_str(), (int)sp.x + 6, (int)sp.y - 6, 14, LIGHTGRAY);
+        if (o->id == plannedTarget) DrawCircleLines((int)sp.x, (int)sp.y, std::max(6.0f, (float)(o->radius * o->scale * s)) + 5.0f, YELLOW);
     }
     // The orbit (red inside the body: it would hit the ground there).
     const double th0 = e < 1.0 ? -PI : -acos(-1.0 / e) + 0.02, th1 = e < 1.0 ? PI : acos(-1.0 / e) - 0.02;
@@ -1109,6 +1151,27 @@ static void DrawOrbitMap(Scene& world) {
         const Vector2 sp = toScreen(rr * cos(th), rr * sin(th));
         if (i > 0 && (prev.x != 0.0f || prev.y != 0.0f)) DrawLineEx(prev, sp, 2.0f, rr < R ? Fade(Ui().bad, 0.8f) : Fade(Ui().good, 0.9f));
         prev = sp;
+    }
+    // (#1279) the planned-burn orbit: a second conic in MAGENTA with its own Pe/Ap.
+    if (plannedDvPrograde != 0.0 && planned.e < 1.0 && planned.semiLatus > 0.0) {
+        const double dW = atan2(dot(planned.P, Q), dot(planned.P, P));
+        Vector2 pprev{};
+        for (int i = 0; i <= 360; ++i) {
+            const double nu = -PI + 2.0 * PI * i / 360.0; // true anomaly from the predicted periapsis
+            const double rr = planned.semiLatus / (1.0 + planned.e * cos(nu));
+            if (rr <= 0.0 || rr > extent * 4.0) { pprev = {}; continue; }
+            const Vector2 sp = toScreen(rr * cos(nu + dW), rr * sin(nu + dW));
+            if (i > 0 && (pprev.x != 0.0f || pprev.y != 0.0f)) DrawLineEx(pprev, sp, 1.5f, Fade(MAGENTA, 0.9f));
+            pprev = sp;
+        }
+        const Vector2 ppe = toScreen(planned.rp * cos(dW), planned.rp * sin(dW));
+        DrawCircleV(ppe, 3.0f, MAGENTA);
+        DrawText(TextFormat("Pe' %.1f km", (planned.rp - R) / 1000.0), (int)ppe.x + 8, (int)ppe.y + 10, 14, MAGENTA);
+        if (planned.ra > 0.0) {
+            const Vector2 pap = toScreen(-planned.ra * cos(dW), -planned.ra * sin(dW));
+            DrawCircleV(pap, 3.0f, MAGENTA);
+            DrawText(TextFormat("Ap' %.1f km", (planned.ra - R) / 1000.0), (int)pap.x + 8, (int)pap.y + 10, 14, MAGENTA);
+        }
     }
     // Apoapsis and periapsis.
     const Vector2 pe = toScreen(rp, 0.0);
@@ -1132,6 +1195,35 @@ static void DrawOrbitMap(Scene& world) {
         double tAp = (PI - M) / n;
         if (tAp < 0) tAp += 2.0 * PI / n;
         info += TextFormat("   apoapsis in %.0f s   period %.0f min", tAp, 2.0 * PI / n / 60.0);
+    }
+    info += plannedDvPrograde != 0.0
+        ? TextFormat("   planned burn %+.0f m/s (PgUp/PgDn step, Bsp clears)", plannedDvPrograde)
+        : "   PgUp/PgDn: plan a burn";
+    // (#1279) Hohmann-style transfer toward the planned target: a YELLOW arc and the time of flight.
+    Planetoid* target = nullptr;
+    for (auto& obj : world.objects) {
+        auto* o = dynamic_cast<Planetoid*>(obj.get());
+        if (o && o != b && o->id == plannedTarget) { target = o; break; }
+    }
+    if (target) {
+        const DVec3 d = target->worldPos - b->worldPos;
+        const double r2 = d.length();
+        if (r2 > 1.0 && rl > 1.0) {
+            const HohmannResult h = HohmannTransfer(mu, rl, r2);
+            const double et = fabs(r2 - rl) / (rl + r2);        // transfer eccentricity
+            double dTh = atan2(dot(d, Q), dot(d, P)) - theta;   // current angle -> target's projected angle
+            dTh = atan2(sin(dTh), cos(dTh));                    // shortest way
+            Vector2 tprev{};
+            for (int i = 0; i <= 64; ++i) {
+                const double f = i / 64.0;
+                const double nu = (r2 >= rl ? 0.0 : PI) + PI * f;
+                const double rr = h.a * (1.0 - et * et) / (1.0 + et * cos(nu));
+                const Vector2 sp = toScreen(rr * cos(theta + dTh * f), rr * sin(theta + dTh * f));
+                if (i > 0 && (tprev.x != 0.0f || tprev.y != 0.0f)) DrawLineEx(tprev, sp, 2.0f, Fade(YELLOW, 0.85f));
+                tprev = sp;
+            }
+            info += TextFormat("   TOF %.0f min -> %s", h.tof / 60.0, target->name.c_str());
+        }
     }
     DrawText(info.c_str(), 20, GetScreenHeight() - 70, 20, RAYWHITE);
 }
