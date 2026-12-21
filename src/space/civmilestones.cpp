@@ -40,8 +40,10 @@ void CivMilestones_Update(double nowSeconds) {
     // Count beds across all bodies with plots.
     int beds = 0;
     for (Planetoid* body : Planetoid::All()) {
+        if (!body) continue;
         if (!body->plots) continue;
         for (auto& plot : body->plots->plots) {
+            if (!plot) continue;
             const std::vector<SettlementRoom> rooms = Settlement_FindRooms(*plot);
             // Count rooms per role.
             std::map<SettlementRole, int> roleCounts;
@@ -153,6 +155,22 @@ TEST(CivMilestones, ResetForcesReEvaluation) {
     CivMilestones_Reset();
     CivMilestones_Update(100.2);
     EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 1u);
+    delete body; Settlers().clear(); ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
+}
+
+TEST(CivMilestones, NullPlotAndTombstoneDoNotCrash) {
+    ASSERT_TRUE(Research_Load()); ResearchGate_SelectTeam(7); Research_Team(7).milestoneDone.clear(); Settlers().clear();
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | settlers-housed 1 | house | CIV\n", error)) << error;
+    auto* body = new Planetoid("civ", DVec3(0.0,0.0,0.0), {0,0,0}, 1.0f, 42u, 100.0f);
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->createAt(1u, {0.0f,0.0f,0.0f});
+    plot->place(Part{ PartType::Cube, {1,1,1}, 0, 0 });
+    plot->remove(plot->partAt({1,1,1}));    // tombstone: type==PartType::Count, its cells erased
+    body->plots->plots.push_back(nullptr);  // null plot entry
+    CivMilestones_Update(100.0);            // must not crash: null skipped, tombstone unreachable via cells
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 0u);
     delete body; Settlers().clear(); ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
 }
 #endif
