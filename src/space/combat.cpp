@@ -1512,7 +1512,7 @@ TEST(Combat, ParryNoWindowNoGrace) { // (#3688) a tap that opened no window (rec
     Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
     gSimTick += 2; // inside the recovery: the next tap opens no window
     Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
-    EXPECT_FALSE(sv.parrying);
+    EXPECT_NE(sv.parryStartedAt, sv.rmbDownAt); // this tap opened no window (the first tap's is still running)
     Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
     gSimTick += 22;
     Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
