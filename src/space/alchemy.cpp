@@ -105,6 +105,7 @@ bool Alchemy_LoadText(const std::string& text, std::string& error) {
                     else if (kind == "cold_resist") p.effect = PotionEffect::ColdResist;
                     else if (kind == "mining_haste") p.effect = PotionEffect::MiningHaste;
                     else if (kind == "cleanse_burden") p.effect = PotionEffect::CleanseBurden;
+                    else if (kind == "heat_resist") p.effect = PotionEffect::HeatResist;
                     else return fail("unknown effect '" + kind + "'");
                     p.amount = amount;
                     hasEffect = true;
@@ -118,9 +119,11 @@ bool Alchemy_LoadText(const std::string& text, std::string& error) {
             if (!hasEffect) return fail("potion '" + p.id + "' has no effect");
             if (p.makes < 1 || p.makes > 8) return fail("potion '" + p.id + "' makes 1-8");
             const bool timed = p.effect == PotionEffect::NightVision || p.effect == PotionEffect::WaterBreathing ||
-                               p.effect == PotionEffect::ColdResist || p.effect == PotionEffect::MiningHaste;
+                               p.effect == PotionEffect::ColdResist || p.effect == PotionEffect::MiningHaste ||
+                               p.effect == PotionEffect::HeatResist;
             if (timed && p.seconds <= 0.0f) return fail("potion '" + p.id + "' lasts no time");
             if (!timed && p.amount <= 0.0f) return fail("potion '" + p.id + "' needs an amount");
+            if (p.effect == PotionEffect::HeatResist && p.amount != 1.0f && p.amount != 2.0f) return fail("potion '" + p.id + "' needs a heat rating of 1 or 2");
             outP.push_back(p);
         } else return fail("not a set, essence or potion line");
     }
@@ -633,7 +636,7 @@ RunMember Member(RunRole role, std::vector<std::pair<std::string, int>> essence 
 TEST(Alchemy, ShippedDataLoadsAndEveryAspectHasALook) {
     LoadShipped();
     EXPECT_EQ(Alchemy_Looks().size(), Aspects_All().size()) << "a look line per aspect";
-    EXPECT_EQ(Alchemy_Potions().size(), 6u);
+    EXPECT_EQ(Alchemy_Potions().size(), 7u);
     const PotionDef* c = Alchemy_PotionOfItem("potion_cleansing");
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->effect, PotionEffect::CleanseBurden);
@@ -667,6 +670,8 @@ TEST(Alchemy, BadDataIsRefused) {
     EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2, fire 1, water 1 | effect heal 5\n", error)) << "three essences";
     EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2 | effect night_vision\n", error)) << "a timed effect needs seconds";
     EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2, life 1 | effect heal 5\n", error)) << "an aspect twice";
+    EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2 | effect heat_resist | seconds 60\n", error)) << "no heat rating";
+    EXPECT_FALSE(Alchemy_LoadText("potion a | A | brew life 2 | effect heat_resist 3 | seconds 60\n", error)) << "no such heat rating";
     EXPECT_TRUE(Alchemy_LoadText("potion a | A | brew life 2 | effect heal 5\n", error)) << error;
     EXPECT_EQ(Alchemy_Potions().size(), 1u);
     LoadShipped(); // back to the shipped tables for the other tests

@@ -41,6 +41,8 @@ SuitStats Potion_Suit(const PotionState& ps, const SuitStats& suit) {
     SuitStats s = suit;
     if (Potion_Left(ps, (int)PotionEffect::WaterBreathing) > 0.0f) s.underwater = 0.0f;
     if (Potion_Left(ps, (int)PotionEffect::ColdResist) > 0.0f) s.cold = 0.0f;
+    if (Potion_Left(ps, (int)PotionEffect::HeatResist) > 0.0f) // (#3668) a heat rating: the better of the draught and the suit, no stacking
+        for (const PotionDef& p : Alchemy_Potions()) if (p.effect == PotionEffect::HeatResist) s.heat = std::max(s.heat, (int)p.amount);
     return s;
 }
 
@@ -60,7 +62,7 @@ std::string Potion_SaveText(const PotionState& ps) {
 bool Potion_LoadLine(PotionState& ps, const char* line) {
     int e = 0; float t = 0.0f; long long d = 0;
     if (sscanf(line, "magic_potion_cleansed %lld", &d) == 1) { ps.cleansedDay = d; return true; }
-    if (sscanf(line, "magic_potion %d %f", &e, &t) == 2) { if (e >= 0 && e <= (int)PotionEffect::CleanseBurden && t > 0.0f) ps.left[e] = t; return true; }
+    if (sscanf(line, "magic_potion %d %f", &e, &t) == 2) { if (e >= 0 && e <= (int)PotionEffect::HeatResist && t > 0.0f) ps.left[e] = t; return true; }
     return false;
 }
 
@@ -166,6 +168,25 @@ TEST(Potions, HealingAndTimedEffects) {
     EXPECT_FLOAT_EQ(Potion_Suit(ps, suit).underwater, 2.0f);
     EXPECT_FLOAT_EQ(Potion_StrokeScale(ps), 1.0f) << "mining haste (120 s) gone too";
     EXPECT_GT(Potion_Left(ps, (int)PotionEffect::ColdResist), 0.0f) << "cold resistance lasts 300 s";
+}
+
+// (#3668) The magic answer to depth heat: the shipped draught stands the middle band (250-500 m) as a cooling vest does.
+TEST(Potions, TheHeatDraughtGivesAHeatRating) {
+    const PotionDef& d = Shipped("heat_resist");
+    PotionState ps; MagicPlayerState m; SurvivalState s;
+    SuitStats bare; SuitStats regulator; regulator.heat = 2;
+    EXPECT_EQ(Potion_Suit(ps, bare).heat, 0);
+    EXPECT_TRUE(Potion_Drink(d, ps, m, s, 0));
+    EXPECT_EQ(Potion_Suit(ps, bare).heat, 1);
+    EXPECT_EQ(Potion_Suit(ps, regulator).heat, 2) << "a better suit is not lowered";
+    EXPECT_FLOAT_EQ(Survival_HeatStep(0.0f, 1, Potion_Suit(ps, bare).heat, 30.0f), 0.0f) << "the middle band does no harm";
+    EXPECT_GT(Survival_HeatStep(0.0f, 2, Potion_Suit(ps, bare).heat, 30.0f), 0.0f) << "the deep band still heats";
+    PotionState back;
+    const std::string text = Potion_SaveText(ps);
+    EXPECT_TRUE(Potion_LoadLine(back, text.substr(0, text.find('\n')).c_str()));
+    EXPECT_EQ(Potion_Suit(back, bare).heat, 1) << "it survives a save";
+    Potion_Tick(ps, d.seconds + 1.0f);
+    EXPECT_EQ(Potion_Suit(ps, bare).heat, 0) << "worn off";
 }
 
 TEST(Potions, StateSavesAndLoads) {
