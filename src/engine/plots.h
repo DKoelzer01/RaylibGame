@@ -98,6 +98,8 @@ enum class PartType : uint8_t {
     Brace,   // (#3244 P4) diagonal board in a 2 x 2 (x,y) box, 1 cell deep (z), material shape
     Board,   // (#3244) thin board, 1/8 cell thick: shutter, sill, trapdoor; will convert to microblocks (#3405)
     LaunchPad,                                                         // (#4326) launch pad: one flat cell; Part::material unused (0)
+    StationHabitat, StationStorage, StationPower,                      // (#1275) sealed 1 m station module cubes (data only so far, like Cabin)
+    DockingPort,                                                       // (#1275) one cell; Part::material bit 0: 1 = open dock socket, 0 = sealed cap (marker only, no logic yet)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
