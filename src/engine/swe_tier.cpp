@@ -2131,7 +2131,7 @@ TEST(SweHybrid, RockColumnsMatchTerrainAndScaleWithColumns) {
 // (#4903) The kept probes take a block only for tiles with a probe that is not dry: a 512 x 512 domain with a 24 x 24
 // lake (4 tiles of 16) keeps 4 blocks, not a probe per column. Every kept probe is what probe() gives. A source set on a
 // dry tile changes that column's dry probe: the probe the last evaluate decided on is kept until the next evaluate
-// (the tile gets a block), and the block goes again once the source is off and the tile is dry.
+// (the tile gets a block), which drops the block again (a source without water is the column's dry probe).
 TEST(SweHybrid, ProbeBlocksOnlyForWetTiles) {
     const int n = 512, nz = 8, l0 = 100, l1 = 124;
     Terrain3 t(n, n, nz);
@@ -2177,9 +2177,10 @@ TEST(SweHybrid, ProbeBlocksOnlyForWetTiles) {
     EXPECT_FALSE(h->lastProbe(si, sj).source);
     h->evaluate();
     EXPECT_TRUE(h->lastProbe(si, sj).source);
-    EXPECT_EQ(h->probeBlocks(), 5);
+    EXPECT_EQ(h->probeBlocks(), 4) << "a source without water is its column's dry probe: no block";
     EXPECT_EQ(keptExact("source on"), 0);
     h->setSourceMm3s(si, sj, 0);
+    EXPECT_EQ(h->probeBlocks(), 5);
     EXPECT_TRUE(h->lastProbe(si, sj).source);
     h->evaluate();
     EXPECT_FALSE(h->lastProbe(si, sj).source);
