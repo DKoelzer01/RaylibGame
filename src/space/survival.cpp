@@ -2,6 +2,8 @@
 #include "uipalette.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
+#include "researchtab.h"
+#include "research.h"
 #include "net.h"
 #include "gamerng.h"
 #include "playerinput.h"
@@ -840,7 +842,7 @@ void Objectives_DrawHUD() {
     layout(true);
 }
 
-bool Survival_IsUsable(const std::string& id) { return id == "oxygen_canister" || id == "power_cell" || id == "repair_kit" || Survival_IsFood(id) || MagicDiscovery_IsPage(id) || Potion_IsPotion(id); } // (#1254) potions
+bool Survival_IsUsable(const std::string& id) { return id == "oxygen_canister" || id == "power_cell" || id == "repair_kit" || Survival_IsFood(id) || MagicDiscovery_IsPage(id) || Potion_IsPotion(id) || !ResearchNote_NodeFor(id).empty(); } // (#1254) potions (#1614) research notes
 
 // #337: using an item - the local player's (a client process asks the server instead: its inventory and vitals are the
 // server's; nothing changes here until the server's deltas come back), or a remote player's on a server (local false: no
@@ -852,6 +854,17 @@ bool Survival_UseItem(const std::string& id) {
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local) {
     if (MagicDiscovery_IsPage(id)) return local && MagicDiscovery_ReadPage(); // (#1250) the First Sight page: read it (a server's players: with the magic multiplayer step)
     if (Potion_IsPotion(id)) return local && Potion_UseLocal(id); // (#1254) drink it (a server's players: with the magic multiplayer step)
+    const std::string noteNode = ResearchNote_NodeFor(id); // (#1614) a research note names its node
+    if (!noteNode.empty()) {
+        if (!local) return false; // a server's remote player: the team grant is the UseItem case's (#1614)
+        if (inventory.count(id) <= 0) { Audio_Play(Sfx::Error, 0.4f); return false; }
+        const int take = Research_GrantNoteItem(Research_Team(ResearchTab_Team()), id);
+        if (take <= 0) { GameUI_Toast("This note teaches no more: your team has all it can from it"); Audio_Play(Sfx::Error, 0.4f); return false; }
+        inventory.remove(id, 1);
+        GameUI_Toast(("Your notes on " + Research_Find(noteNode)->name + ": " + std::to_string(take) + " research unit" + (take == 1 ? "" : "s")).c_str());
+        Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+        return true;
+    }
     if (id == "repair_kit") { // mends the most damaged part of the rocket in reach (rocket.h)
         if (local && inventory.count(id) > 0 && Rocket_UseRepairKit()) { inventory.remove(id, 1); return true; }
         return false;
@@ -1052,6 +1065,41 @@ TEST(Survival, BitterrootCuresPoisonEvenWhenFull) {
     inv.add("berries", 1);
     EXPECT_TRUE(Survival_UseItemFor("berries", s, inv, stats, false));
     EXPECT_GT(s.status.poison, 0.0f);
+}
+
+// (#1614) Every research node of the shipped table has a note item in items.txt.
+TEST(Survival, EveryResearchNodeHasANoteItem) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Research_Load());
+    int notes = 0;
+    for (const ResearchNode& n : Research_Nodes()) {
+        const std::string id = n.id + "_note";
+        EXPECT_NE(itemDB.find(id), nullptr) << id << " is missing from resources/data/items.txt";
+        ++notes;
+    }
+    EXPECT_GT(notes, 40);
+}
+
+// (#1614) Reading a note: consumes one, grants units to the team's research.
+TEST(Survival, ReadingANoteConsumesItAndGrantsItsUnits) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Research_Load());
+    World_SetLength(WorldLength::Normal);
+    Research_Reset();
+    const char* kNote = "wire_drawing_note"; // core, units 20: a note grants 2, cap 5
+    SurvivalState s; Inventory inv; const SuitStats stats{};
+    const int team = ResearchTab_Team();
+    inv.add(kNote, 2);
+    EXPECT_TRUE(Survival_UseItemFor(kNote, s, inv, stats, true));
+    EXPECT_EQ(inv.count(kNote), 1);
+    EXPECT_EQ(Research_Team(team).progress["wire_drawing"], 2);
+    EXPECT_TRUE(Survival_UseItemFor(kNote, s, inv, stats, true));
+    EXPECT_EQ(inv.count(kNote), 0);
+    EXPECT_EQ(Research_Team(team).progress["wire_drawing"], 4);
+    inv.add(kNote, 1);
+    EXPECT_FALSE(Survival_UseItemFor(kNote, s, inv, stats, false)) << "a server's remote player";
+    EXPECT_TRUE(Survival_IsUsable(kNote));
+    Research_Reset();
 }
 
 // (#1728) A "get" task counts the larger of what was obtained and what the book's machines finished, per item (a wildcard sums
