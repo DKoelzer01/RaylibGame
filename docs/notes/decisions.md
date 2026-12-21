@@ -1851,3 +1851,8 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - Defaults: a step takes its epic's tag; tasks in the local lanes (c23-c26) are `local`; everything else is `claude`.
   Tag `both` wherever either workflow may lead. `task_next` hands a session only its own workflow's tasks (or `both`),
   and a session of the other workflow is refused when it sets the task in_progress.
+
+## Finished scratch branches may be deleted without asking (user, 2026-12-20, 18:26 CST)
+- The Planner may delete a scratch branch (tmp/*, debug-only, not for merge) without asking once it is done and holds
+  nothing of value: no open PR uses it, and its commits are throwaway (debug flags, probes) or already on staging. Check
+  `git log origin/staging..<branch>` first. Feature branches and anything with unmerged work still need the user's OK.
