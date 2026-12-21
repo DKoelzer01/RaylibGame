@@ -160,15 +160,15 @@ const std::function<bool(int)> kAllKnown = [](int) { return true; };
 // (#1614, Q5) A blueprint variant (known only once its blueprint is had) is planned before the base recipe; unknown, the base is used.
 TEST(CraftPlan, ABlueprintVariantIsPreferredWhenKnown) {
     auto R = [](const char* out, int n, std::vector<std::pair<std::string, int>> in, const char* variant = "") { Recipe r; r.output = out; r.outputCount = n; r.inputs = std::move(in); r.variant = variant; return r; };
-    const std::vector<Recipe> rs = { R("wire", 1, { { "ingot", 1 } }), R("motor", 1, { { "wire", 4 } }), R("motor", 1, { { "wire", 2 } }, "blueprint_motor") };
+    const std::vector<Recipe> rs = { R("wire", 1, { { "ingot", 1 } }), R("motor", 1, { { "wire", 4 } }), R("motor", 1, { { "wire", 2 } }, "blueprint_motor"), R("pump", 1, { { "motor", 1 } }) }; // 3: a pump needs a motor
     const std::function<bool(int)> withBp = [](int) { return true; }, withoutBp = [](int k) { return k != 2; };
-    const CraftPlan a = CraftPlan_Make(rs, withBp, { { "wire", 4 } }, 1, 1), b = CraftPlan_Make(rs, withBp, { { "wire", 2 } }, 1, 1);
+    const CraftPlan a = CraftPlan_Make(rs, withBp, { { "wire", 4 } }, 3, 1), b = CraftPlan_Make(rs, withBp, { { "wire", 2 } }, 3, 1);
     ASSERT_TRUE(a.ok); ASSERT_TRUE(b.ok) << "2 wire is enough with the blueprint";
-    EXPECT_EQ(b.steps.back().recipe, 2);
-    EXPECT_EQ(a.steps.back().recipe, 2) << "the variant first even when the base could be afforded";
-    const CraftPlan c = CraftPlan_Make(rs, withoutBp, { { "wire", 4 } }, 1, 1), d = CraftPlan_Make(rs, withoutBp, { { "wire", 2 } }, 1, 1);
+    EXPECT_EQ(b.steps.front().recipe, 2);
+    EXPECT_EQ(a.steps.front().recipe, 2) << "the variant first even when the base could be afforded";
+    const CraftPlan c = CraftPlan_Make(rs, withoutBp, { { "wire", 4 } }, 3, 1), d = CraftPlan_Make(rs, withoutBp, { { "wire", 2 } }, 3, 1);
     ASSERT_TRUE(c.ok);
-    EXPECT_EQ(c.steps.back().recipe, 1) << "without the blueprint: the base";
+    EXPECT_EQ(c.steps.front().recipe, 1) << "without the blueprint: the base";
     EXPECT_FALSE(d.ok) << "2 wire is not enough for the base";
 }
 
