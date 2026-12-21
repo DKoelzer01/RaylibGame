@@ -10,6 +10,8 @@
 #include <raymath.h>
 #include <algorithm>
 #include <chrono>
+#include <deque>
+#include <utility>
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -32,6 +34,8 @@ Vector3 dir0{}, east0{}, north0{};
 float ground0 = 0.0f;
 float idleShare = 0.0f; // RAYLIBGAME_FACTORY_IDLE: the share of groups starved (idle machines: the sleeping-machines case)
 uint64_t body0 = 0; uint32_t plot0 = 0; int mac0 = -1, chest0 = -1; // the first group (the views checked at the end)
+std::deque<std::pair<double,int>> activeWin; // (#4980) (sim s, activeMachines) per frame, last ~5 s: a single tick reads 0 (phase-lock)
+double lastWorkT = -1e9; // (#4980) sim s of the last frame the first macerator worked
 }
 
 SCENARIO("perf/factory-scale") {
@@ -103,6 +107,9 @@ SCENARIO("perf/factory-scale") {
     s.step("a minute of factory ticks", kMeasure + 10.0, [flyCamera](ScenarioCtx& c) {
         Factory::Sync(c.world);
         flyCamera(c);
+        activeWin.emplace_back(c.T, Factory::Stats().activeMachines); // (#4980) sample every frame, not one tick
+        while (!activeWin.empty() && activeWin.front().first < c.T - 5.0) activeWin.pop_front();
+        if (Factory::Working(body0, plot0, mac0)) lastWorkT = c.T;
         const auto now = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         frameMs.push_back(std::chrono::duration<double, std::milli>(now - lastFrame).count());
         lastFrame = now;
@@ -118,22 +125,25 @@ SCENARIO("perf/factory-scale") {
             c.metric("flying", fly ? 1.0 : 0.0, "", false);
         }
         const FactoryStats st = Factory::Stats();
+        double winMax = 0.0; // (#4980) the most activeMachines in the last ~5 s (stays 0 when the factory never works)
+        for (const auto& p : activeWin) winMax = std::max(winMax, (double)p.second);
         c.metric("factory tick mean", st.meanTickMs, "ms");
         c.metric("factory tick p99", st.p99TickMs, "ms");
         c.metric("factory tick worst", st.worstRecentMs, "ms");
         c.metric("commands", st.cmdMs, "ms");
         c.metric("plots", st.tickOnlyMs, "ms");
         c.metric("views", st.viewMs, "ms");
-        c.metric("machines working", st.activeMachines, "", false);
+        c.metric("machines working", winMax, "", false);
         c.metric("items made in the minute", (double)(st.itemsMade - made0), "", false);
+        c.gt("items made in the minute", (double)(st.itemsMade - made0), 40000.0); // (#4980) ~65000 in a good run; a dead factory fails here
         c.gt("ticks measured", st.recentTicks, 1000.0);
-        c.gt("the fed chains work", st.activeMachines, st.machines * 0.4 * (1.0 - idleShare));
+        c.gt("the fed chains work", winMax, st.machines * 0.4 * (1.0 - idleShare));
         c.metric("idle share (starved groups)", idleShare, "", false);
         // (#1207) the near-plot views (republished only on change) still show the chest filling and the macerator working
         int sand = 0;
         for (const auto& [item, n] : Factory::ChestContents(body0, plot0, chest0)) if (item == "sand") sand += n;
         c.gt("the first chest shows the sand its conveyor brought", sand, 0.0);
-        c.check("the first macerator shows working", Factory::Working(body0, plot0, mac0));
+        c.check("the first macerator shows working", lastWorkT >= c.T - 5.0);
         c.note(TextFormat("doc target (scale 2): mean < 5 ms, p99 < 8 ms at 5000 all near; now %.2f / %.2f ms", st.meanTickMs, st.p99TickMs));
         return true;
     });
