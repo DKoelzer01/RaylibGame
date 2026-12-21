@@ -1475,6 +1475,7 @@ void Sites::shrink() {
             const Ledger l = s.h->massLedger();
             dropped.edits += l.edits; dropped.sourced += l.sourced; dropped.sunk += l.sunk; dropped.leftEdges += l.leftEdges;
             dropped.seam += l.seam; dropped.spongeIn += l.spongeIn; dropped.spongeOut += l.spongeOut;
+            dropped.evaporated += l.evaporated;
             droppedWorst = std::max(droppedWorst, s.h->worstLedgerUm());
             log.push_back(Change{ tickN, r, 0, What::Dropped });
             ++nDrop;
@@ -1535,7 +1536,7 @@ int64_t Sites::totalUm() const {
 
 int64_t Sites::massErrorUm() const {
     const Ledger& d = dropped;                             // the dropped sites held 0 um: their ledgers come to 0
-    int64_t e = -(d.edits + d.sourced - d.sunk - d.leftEdges + d.seam + d.spongeIn - d.spongeOut);
+    int64_t e = -(d.edits + d.sourced - d.sunk - d.leftEdges + d.seam + d.spongeIn - d.spongeOut - d.evaporated);
     for (const Site& s : sites) e += s.h->massErrorUm();
     return e;
 }
@@ -1546,6 +1547,7 @@ Ledger Sites::ledger() const {
         const Ledger l = s.h->massLedger();
         t.edits += l.edits; t.sourced += l.sourced; t.sunk += l.sunk; t.leftEdges += l.leftEdges;
         t.seam += l.seam; t.spongeIn += l.spongeIn; t.spongeOut += l.spongeOut;
+        t.evaporated += l.evaporated;
     }
     return t;
 }
@@ -2862,7 +2864,7 @@ TEST(SweSites, GrowsBeforeWaterReachesEdge) {
         for (int k = 0; k < 4800; ++k) {
             w.tick();
             if (w.edgeWaterUm() != 0 && wetEdge++ == 0) ADD_FAILURE() << "water on an inner site edge at tick " << k;
-            if ((w.totalUm() != tot || w.massErrorUm() != 0) && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
+            if ((w.totalUm() + w.ledger().evaporated != tot || w.massErrorUm() != 0) && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
         }
         EXPECT_EQ(w.count(), 1);
         EXPECT_GE(w.grows() - grows0, 2) << "the front keeps the site growing";
@@ -2938,7 +2940,7 @@ TEST(SweSites, TwoSitesHashFoldThenMerge) {
             w->tick();
             if (k == 40) { r.early = w->stateHash(); EXPECT_EQ(w->count(), 2) << "still apart after 1 s"; }
             if (w->edgeWaterUm() != 0 && wetEdge++ == 0) ADD_FAILURE() << "water on an inner site edge at tick " << k;
-            if ((w->totalUm() != tot || w->massErrorUm() != 0) && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
+            if ((w->totalUm() + w->ledger().evaporated != tot || w->massErrorUm() != 0) && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
         }
         r.end = w->stateHash();
         r.merges = w->merges();
@@ -2987,7 +2989,7 @@ TEST(SweSites, ThreeSitesParallelSameHash) {
                 EXPECT_EQ(w.totalUm(), tot + 4 * 800000);
                 tot = w.totalUm();
             }
-            if (k > 9 && w.totalUm() != tot && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
+            if (k > 9 && w.totalUm() + w.ledger().evaporated != tot && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
             if (w.massErrorUm() != 0 && lost++ == 0) ADD_FAILURE() << "mass ledger at tick " << k;
             if (w.edgeWaterUm() != 0 && wetEdge++ == 0) ADD_FAILURE() << "water on an inner site edge at tick " << k;
             int boxes = 0;
@@ -3140,7 +3142,7 @@ TEST(SweSites, CropRefusesToLoseAnything) {
 }
 
 // (slice 3) A site is dropped only after dropHoldTicks ticks without water or anything that makes it: a well drained by
-// its sink keeps its site while the sink is there, a drop received during the hold and 1 um put in later each start the
+// its sink keeps its site while the sink is there, a drop received during the hold and 2 mm put in later each start the
 // hold again. The ledgers stay exact and whole across the drop; a later edit makes the site again. 1, 4, 8 threads agree.
 TEST(SweSites, DropsDrySiteAfterHold) {
     const std::array<int, 2> A{ 56, 56 }, B{ 312, 56 };
@@ -3161,7 +3163,7 @@ TEST(SweSites, DropsDrySiteAfterHold) {
                 w.tick();
                 const Ledger l = w.ledger();
                 if ((w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0 ||
-                     w.totalUm() != l.edits + l.sourced - l.sunk - l.leftEdges + l.seam) && bad++ == 0)
+                     w.totalUm() != l.edits + l.sourced - l.sunk - l.leftEdges + l.seam - l.evaporated) && bad++ == 0)
                     ADD_FAILURE() << "mass or edge at tick " << w.tickNo();
             }
         };
@@ -3175,14 +3177,14 @@ TEST(SweSites, DropsDrySiteAfterHold) {
         EXPECT_EQ(w.count(), 2) << "one tick short of the hold";
         R r{};
         r.held = w.stateHash();
-        w.receiveDrop(A[0], A[1], A[0], A[1], 1);         // 1 um, due 4 ticks from now
+        w.receiveDrop(A[0], A[1], A[0], A[1], 2000);      // 2 mm (no film: it stays), due 4 ticks from now
         ticks(3);
         EXPECT_EQ(w.count(), 2) << "a pending drop keeps the site";
         EXPECT_EQ(w.totalUm(), 700000);
         ticks(5);
-        EXPECT_EQ(w.totalUm(), 700001);
+        EXPECT_EQ(w.totalUm(), 702000);
         ticks(2 * hold);
-        EXPECT_EQ(w.count(), 2) << "1 um of water keeps the site";
+        EXPECT_EQ(w.count(), 2) << "2 mm of water keep the site";
         w.setDepthUm(A[0], A[1], 0);
         ticks(hold - 1);
         EXPECT_EQ(w.count(), 2);
@@ -3231,6 +3233,64 @@ TEST(SweSites, DropsDrySiteAfterHold) {
     EXPECT_EQ(c.end, a.end);
     ExpectSameLog(a.log, b.log, "4 threads");
     ExpectSameLog(a.log, c.log, "8 threads");
+}
+
+// Films dry up (swe.h, kFilmDryUm) and their site goes with them: rain that wets an area 0.9 mm deep and is then left
+// alone dries in the windows after it, tiles asleep, and the site is dropped after its hold; a site with a well next to
+// a film loses the film and keeps the well. The gate is water + evaporated = what was put in, every tick, across the
+// drop. A site made (B, at tick 150) while the first (A) runs dries at the same ticks. 1, 4, 8 threads and the full scans agree.
+TEST(SweSites, FilmDriesAndAbandonedSiteDrops) {
+    const std::array<int, 2> W{ 312, 56 };
+    const Terrain3 t = WellWorld(384, 112, { W });
+    struct R { uint64_t mid, end; std::vector<Sites::Change> log; };
+    auto run = [&](JobSystem* js, bool cache) {
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.setJobs(js);
+        w.setGrowCache(cache);
+        w.setGrowCheck(true);
+        const int win = (int)(kFilmDryWindowUs / 25000), loss = (int)(kFilmDryUmPerS * kFilmDryWindowUs / 1000000);
+        w.receiveDrop(50, 50, 61, 61, 900);
+        R r{};
+        int bad = 0;
+        int64_t put = 0;
+        const int gone = win * (1 + (900 + loss - 1) / loss);              // the film's last window end
+        for (int k = 1; k <= gone + SiteConfig{}.dropHoldTicks + 10; ++k) {
+            if (k == 151) {
+                w.setDepthUm(W[0], W[1], 700000);
+                w.setDepthUm(W[0] + 6, W[1], 900);
+            }
+            w.tick();
+            if (k == 5) put += 144 * 900;
+            if (k == 151) put += 700900;
+            if ((w.totalUm() + w.ledger().evaporated != put || w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0)
+                ADD_FAILURE() << "mass or edge at tick " << k << ": " << w.totalUm() + w.ledger().evaporated - put;
+            if (k == 2 * win - 1) EXPECT_EQ(w.ledger().evaporated, 0) << "not in the first window";
+            if (k == 2 * win) EXPECT_EQ(w.ledger().evaporated, 145 * loss) << "both sites' films at the same tick";
+            if (k == 4 * win + 7) r.mid = w.stateHash();
+            if (k == gone - 1) EXPECT_GT(w.totalUm(), 700000);
+            if (k == gone) EXPECT_EQ(w.totalUm(), 700000) << "all films gone, the well untouched";
+            if (k == gone + SiteConfig{}.dropHoldTicks - 2) EXPECT_EQ(w.count(), 2) << "the hold runs from the last film";
+        }
+        EXPECT_EQ(w.count(), 1);
+        EXPECT_EQ(w.drops(), 1);
+        EXPECT_EQ(w.siteAt(55, 55), -1) << "the abandoned site is gone";
+        EXPECT_GE(w.siteAt(W[0], W[1]), 0);
+        EXPECT_EQ(w.ledger().evaporated, 145 * 900) << "the dropped site's part is kept";
+        EXPECT_EQ(w.worstLedgerUm(), 0);
+        EXPECT_EQ(w.growMismatches(), 0);
+        EXPECT_EQ(w.shrinkMismatches(), 0);
+        r.end = w.stateHash();
+        r.log = w.changes();
+        return r;
+    };
+    JobSystem js4(4), js8(8);
+    const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
+    std::printf("[ swe sites ] films: hash while drying %016llx, end %016llx\n", (unsigned long long)a.mid, (unsigned long long)a.end);
+    for (const R* r : { &b, &c, &d }) {
+        EXPECT_EQ(r->mid, a.mid);
+        EXPECT_EQ(r->end, a.end);
+        ExpectSameLog(a.log, r->log, r == &b ? "4 threads" : r == &c ? "8 threads" : "full scans");
+    }
 }
 
 // (slice 3) Shrinking has a hold and a band: water that comes and goes faster than the hold keeps the site as it is; once
@@ -3363,8 +3423,8 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
             for (int s = 0; s < w.count(); ++s)
                 if (w.site(s).boxCount() > 0) { ++boxTicks; break; }
             const int64_t want = tot + (k >= 8 ? 4 * 800000 : 0);
-            if ((w.totalUm() != want || w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0)
-                ADD_FAILURE() << "mass or edge at tick " << k << ": " << w.totalUm() - want;
+            if ((w.totalUm() + w.ledger().evaporated != want || w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0)
+                ADD_FAILURE() << "mass or edge at tick " << k << ": " << w.totalUm() + w.ledger().evaporated - want;
             if (k == hold + 20) r.mid = w.stateHash();
         }
         EXPECT_GT(boxTicks, 0) << "the drop's box";

@@ -935,6 +935,7 @@ int Coupled::externalFor(int i2, int j2) {
     for (size_t e = 0; e < extCol.size(); ++e)
         if (extCol[e] == col) return (int)e;
     extCol.push_back(col);
+    g.holdFilm(i2, j2);               // (#4903) a film beside the box does not dry: the box may stand against it or feed it
     return c.addExternal();
 }
 
@@ -971,6 +972,7 @@ void Coupled::substepBox(int64_t dtUs) {
     const int n2 = g.nx();
     for (size_t e = 0; e < extCol.size(); ++e) {
         int i2 = extCol[e] % n2, j2 = extCol[e] / n2;
+        g.holdFilm(i2, j2);
         // the 2D velocity coming at the box: on the column's far face (its face on the seam is the box's, not the grid's)
         const int64_t d = g.depthUm(i2, j2);
         auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
@@ -1491,6 +1493,26 @@ struct SeamScene {
 void BlockOut(Grid& g, int ox, int oy, int nx, int ny) {
     for (int j = oy; j < oy + ny; ++j)
         for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, 100000000);
+}
+
+// Films (swe.h, kFilmDryUm) round a 3D box: one inside the box (Cells has no drying rule) and one in the 2D columns beside
+// it stay as they are while the box stands, one two columns away dries. The seam's ledgers stay exact.
+TEST(SweSeam, FilmInAndBesideABoxStays) {
+    Config3 c3;
+    c3.nx = 8; c3.ny = 8; c3.nz = 3;
+    SeamScene sc(12, 12, Cfg2(32, 32, 1000), c3);
+    BlockOut(sc.g, 12, 12, 8, 8);
+    sc.s.autoPorts(true, false);
+    sc.c.setFillUm(4, 4, 0, 600);
+    sc.g.setDepthUm(11, 15, 600);
+    sc.g.setDepthUm(9, 15, 600);
+    for (int k = 0; k < 3200; ++k) sc.s.step(25000);          // 80 s
+    EXPECT_EQ(sc.c.fillUm(4, 4, 0), 600);
+    EXPECT_EQ(sc.g.depthUm(11, 15), 600);
+    EXPECT_EQ(sc.g.depthUm(9, 15), 0);
+    EXPECT_EQ(sc.g.ledger().evaporated, 600);
+    EXPECT_EQ(sc.s.massErrorUm(), 0);
+    EXPECT_EQ(sc.s.seamErrorUm(), 0);
 }
 
 // Gate (#4176 S0 vz): a deep open lake holds its level. A flat 5.2 m lake of 40 x 30 one-metre columns (five full
