@@ -220,8 +220,8 @@ the wider flows.
 
 ## 6. Prompt phase (text -> intent + layout hints)
 
-The prompt phase turns player text into a plan. The flow starts with player text going to a host-only
-Llm_Submit (llm.h: async; Llm_Pump runs on the main thread per frame; the result is Ok/Timeout/Failed/Off).
+The prompt phase turns player text into a plan. The flow starts with player text going to the interactive
+Llm_Submit, which runs on the player's client (llm.h: async; Llm_Pump runs on the main thread per frame; the result is Ok/Timeout/Failed/Off).
 The reply is grammar-constrained JSON, in staging at src/engine/llm/: AiGrammar_Compile, AiJson_Parse and
 AiSchema_Load/Validate, with a fallback field, following the Ai_ValidateTradeReply pattern. The model returns
 intent plus layout hints: room tags, sizes, form, material and features. Rules then correct every hint against
