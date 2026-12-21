@@ -39,6 +39,7 @@ struct State {
     Vector3 far{};            // bob's spot on the host, ~600 m from its player (body-local)
     double t0 = 0.0;
     bool skip = false;
+    bool aimed = false;
     bool timed = false;
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
@@ -70,17 +71,22 @@ SCENARIO("net/chest-loot") {
             if (c.clock - S.t0 > 30.0) c.fail("bob not joined 30 s after connecting");
             return false;
         }
-        S.t0 = c.clock; // (the waits below run from the join)
         Planetoid* b = Planetoid::findNet(S.body);
-        if (!c.check("bob's body on the host", b != nullptr)) return true;
-        if (!b->plots) b->plots = std::make_unique<PlotSet>();
-        S.bodyId = b->id;
-        // (~600 m east of bob along the surface, so the host's player stays far away and the chest fills only from bob)
-        const Vector3 up = Vector3Normalize(feet.toFloat());
-        Vector3 east = Vector3CrossProduct({ 0, 1, 0 }, up);
-        if (Vector3Length(east) < 0.1f) east = Vector3CrossProduct({ 1, 0, 0 }, up);
-        const Vector3 dir = Vector3Normalize(Vector3Add(feet.toFloat(), Vector3Scale(Vector3Normalize(east), 600.0f)));
-        S.far = Vector3Scale(dir, c.field->radius + c.field->elevation(dir));
+        if (!b) { c.check("bob's body on the host", false); return true; }
+        // The spot is fixed once: feet follow the teleport, so a spot taken from them each frame runs 600 m ahead of bob.
+        if (!S.aimed) {
+            S.aimed = true;
+            S.t0 = c.clock; // (the wait below runs from the join)
+            c.check("bob's body on the host", true);
+            if (!b->plots) b->plots = std::make_unique<PlotSet>();
+            S.bodyId = b->id;
+            // (~600 m east of bob along the surface, so the host's player stays far away and the chest fills only from bob)
+            const Vector3 up = Vector3Normalize(feet.toFloat());
+            Vector3 east = Vector3CrossProduct({ 0, 1, 0 }, up);
+            if (Vector3Length(east) < 0.1f) east = Vector3CrossProduct({ 1, 0, 0 }, up);
+            const Vector3 dir = Vector3Normalize(Vector3Add(feet.toFloat(), Vector3Scale(Vector3Normalize(east), 600.0f)));
+            S.far = Vector3Scale(dir, c.field->radius + c.field->elevation(dir));
+        }
         Host_TeleportPlayer(c.world, S.bob.welcome.session, S.body, DVec3(S.far), false);
         // the host keeps a centre running per player: without one at bob's spot nothing there is simulated
         c.waitingFor("the host's interest centre at bob's feet");
