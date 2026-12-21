@@ -5723,7 +5723,9 @@ VeinDeposit PlanetField::cachedDeposit(int cx, int cy, int cz, bool gem) const {
         const Vector3 dir = Vector3Scale(c, 1.0f / std::max(r, 1.0f));
         const float elev = elevation(dir, 8.0f);
         s.depth = radius + elev - r;
-        s.rock = RockName(rockTypeAt(c));
+        // (#3678 slice 2) Host rock follows the province field; province 0 keeps bed rock.
+        const uint8_t prov = Strata_RockProvince(dir, fieldSeed, s.depth);
+        s.rock = prov == 1 ? "granite" : prov == 2 ? "basalt" : prov == 3 ? "limestone" : RockName(rockTypeAt(c));
         s.biome = BiomeName(biomeAt(dir, elev));
         s.region = UndergroundRegion_Name(Underground_RegionAt(*this, c)); // (#1548) the underground region map
         return s;

@@ -257,6 +257,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
     terrainTool.holdingItem = !Hotbar_HeldFood().empty() || torchHeld || plainItem || terrainTool.heldTool == "fishing_rod"; // a torch in hand: RMB places it, not terrain (#218); a rod casts (#176)
     if (torchHeld && !piloting && in.hit(Act::Secondary)) Hotbar_PlaceTorch();
     if (plainItem && selId == "flare" && !piloting && in.hit(Act::Secondary)) Flares_ThrowFromPlayer(world); // (#2062) RMB throws it
+    if (plainItem && selId == "sapling" && !piloting && in.hit(Act::Secondary)) Hotbar_PlantSapling(); // (#4325) RMB plants it on soil
     // Eating (#202): hold right-click with food in hand for kEatSeconds (a bar under the crosshair); letting go cancels.
     UpdateEating(GameFrameTime(), !piloting && in.down(Act::Secondary));
 }
@@ -401,6 +402,16 @@ bool Hotbar_PlaceTorch() {
     if (!BuildTool_Place(*body, *pl, part, true)) return false;
     BuildTool_NotePlacedByPlayer(*body, *pl, part); // (#919) Building XP once it has stood
     Audio_Play(Sfx::Build, 0.5f, 1.3f);
+    return true;
+}
+
+bool Hotbar_PlantSapling() {
+    Planetoid* body = nullptr; Vector3 local{}, n{};
+    if (!TerrainTool_LastHit(body, local, n) || !body) { GameUI_Toast("Aim at the ground to plant the sapling"); return false; }
+    std::string why;
+    if (!TerrainTool_PlantSaplingFor(inventory, *body, local, &why)) { GameUI_Toast(why.c_str()); Audio_Play(Sfx::Error, 0.3f); return false; }
+    GameUI_Toast("Planted a sapling");
+    Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
     return true;
 }
 
