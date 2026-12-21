@@ -19,8 +19,8 @@
 //                                                           moon_survey, sounding_rocket; a ruin schematic replaces a find
 //                                                           whose feature the world lacks: step L6)
 //     milestone | core                                | text     (#3770) the tier's core research done; takes no argument
-// Every line is required; " or " separates alternatives within a line. A tier's milestone is met when all of its core nodes
-// are done and every line is (the team's research state records the lines done, in any order).
+// Every line but a CIV one is required (#3782); " or " separates alternatives within a line. A tier's milestone is met when all of its core nodes
+// are done and every non-CIV line is (the team's research state records the lines done, in any order).
 
 #include "plots.h"
 #include "research.h"
