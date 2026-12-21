@@ -59,12 +59,17 @@ int Structures_TestPlanChests(Planetoid& body, const StructurePlanResult& r); //
 int Structures_SitesBuilt();          // tests: sites built by the world placement
 int Structures_JobsPending();         // tests: sites whose ground or parts are still going in (#1791)
 double Structures_LastUpdateMs();     // tests (#1791): main-thread ms of the last Structures_Update
+int Structures_FoundationFoldDispatches(); // tests (#3319)
 // (#1641 slice 2c) A breakable prop of a dungeon room (a template part with "loot <table>") was just broken: the items its table
 // gives, rolled now (false: it was no prop). The authority calls it; the caller hands the items to the breaker.
 bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part& removed, std::vector<std::pair<std::string, int>>& out);
 void Structures_TestFill(Planetoid& body);          // tests: fill every waiting chest now
 int Structures_TestCheck(Planetoid& body, int& items); // tests: how many of those chests hold items (and how many)
 bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, Vector3& at, std::string& set);
+// (#1692) nearest undiscovered surface site within `range` m of `local`; `set` (out): set name. No Scene, no player.
+bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std::string& set);
+// (#1692) the same within 3000 m of player.nearest; for survival.cpp.
+bool Structures_ReadFragment();
 // (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
 // Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
 // BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.

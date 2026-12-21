@@ -1,5 +1,6 @@
 #include "traderpanel.h"
 #include "trader.h"
+#include "llm/aischema.h"
 #include "gameui.h"
 #include <vector>
 
@@ -61,6 +62,20 @@ static void Send(const std::string& line) {
 
 void TraderPanel_TestSend(const std::string& line) { Send(line); }
 
+// (#3212) Deal status: side word, qty, item, total, unit price. The item comes from re-parsing the
+// validated reply (TraderTradeResult has no item); a parse failure keeps the old wording.
+static std::string DealStatusText(const std::string& replyText, const TraderTradeResult& trade) {
+    const std::string legacy = "sold/bought x" + std::to_string(trade.qty) + " for " + std::to_string(trade.price * trade.qty) + " copper";
+    AiJson obj;
+    if (!Ai_ParseTradeText(replyText, &obj, nullptr)) return legacy;
+    const AiJson* deal = obj.Get("deal");
+    const AiJson* side = deal ? deal->Get("side") : nullptr;
+    const AiJson* item = deal ? deal->Get("item") : nullptr;
+    if (!deal || deal->kind != AiJson::Obj || !side || side->kind != AiJson::Str || !item || item->kind != AiJson::Str) return legacy;
+    return std::string(side->s == "sell" ? "sold" : "bought") + " " + std::to_string(trade.qty) + " " + item->s +
+           " for " + std::to_string(trade.price * trade.qty) + " copper (" + std::to_string(trade.price) + " each)";
+}
+
 // Per-frame drive: pump the talk, then settle a finished one into the display lines and the status.
 static void Step() {
     Trader_TalkPump(gTalk);
@@ -68,7 +83,7 @@ static void Step() {
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
         gLines.push_back(Trader_PartialSpeech(gTalk.reply.text));
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
-                  : gTalk.trade.ok ? "sold/bought x" + std::to_string(gTalk.trade.qty) + " for " + std::to_string(gTalk.trade.price) + " copper"
+                  : gTalk.trade.ok ? DealStatusText(gTalk.reply.text, gTalk.trade)
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
         Trader_TalkCancel(gTalk);
     }
@@ -237,5 +252,16 @@ TEST(TraderPanel, EscapeClosesPanel) {
 
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev);
+}
+
+TEST(TraderPanel, DealStatusNamesItemAndTotal) {
+    TraderTradeResult trade;
+    trade.ok = true; trade.qty = 2; trade.price = 120;
+    EXPECT_EQ(DealStatusText("offer warm\nTwo eggs for you.\nsell egg 2 120\n", trade),
+              "sold 2 egg for 240 copper (120 each)");
+    trade.qty = 3; trade.price = 100;
+    EXPECT_EQ(DealStatusText("counter wry\nEggs are cheap.\nbuy egg 3 100\n", trade),
+              "bought 3 egg for 300 copper (100 each)");
+    EXPECT_EQ(DealStatusText("hello there\n", trade), "sold/bought x3 for 300 copper");
 }
 #endif

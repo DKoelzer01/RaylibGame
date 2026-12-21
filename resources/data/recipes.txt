@@ -123,6 +123,11 @@ shrine 1           = stone 20, fibre 4
 # (#1275) the station hatch: GUESS cost; an airlock follows
 hatch 1            = iron_plate 4
 airlock 1          = hatch 1, iron_plate 2
+# (#1275) the station modules: GUESS costs
+station_habitat 1 = steel_casing 4, advanced_circuit 2, glass 2 # GUESS cost
+station_storage 1 = steel_casing 4, iron_plate 4 # GUESS cost
+station_power 1 = steel_casing 4, battery 1, advanced_circuit 2 # GUESS cost
+docking_port 1 = steel_casing 2, iron_plate 4 # GUESS cost
 # (#3839) piston: GUESS cost; steel_plate/steel_gear/copper_wire are materials.txt-generated ids
 piston 1 = steel_plate 4, steel_gear 2, copper_wire 2
 # (#1105) ladders: 4 of them climb 2 m
@@ -344,3 +349,11 @@ blasting_charge 1 = gunpowder 2, cloth 1
 dynamite 2 = blasting_charge 1, cloth 1
 tnt_charge 1 = blasting_charge 2, gunpowder 3
 detonator 1 = iron_ingot 1, gunpowder 1, any_stone 1
+# (#1614, Q5) Blueprint variants: the third token is the blueprint item; known once the team has obtained it (recipe_unlocks.txt "<output>#<blueprint>"). The base recipe stays; never free
+lv_motor 1 blueprint_lv_motor = steel_rod 2, copper_wire 2, iron_plate 1
+lv_hull 1 blueprint_lv_hull = steel_plate 4, steel_screw 4
+lv_pump 1 blueprint_lv_pump = lv_motor 1, valve 1, cable 1, steel_screw 1
+lv_heating_coil 1 blueprint_lv_heating_coil = copper_wire 6, steel_screw 1
+# --- (#5043) steel and tungsten steel anvils (costs are GUESS, scaled from the bronze anvil's 6 ingots) ---
+steel_anvil 1          = steel_ingot 8
+tungsten_steel_anvil 1 = tungstensteel_ingot 8

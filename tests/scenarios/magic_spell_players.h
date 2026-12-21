@@ -174,7 +174,7 @@ inline int Cast(ScenarioCtx& c, const std::string& what, uint32_t book, double p
     c.waitingFor("the Cast event");
     if (!NewEvent(R.seq0, false, cast)) return 0;
     if (R.castAt < 0.0) {
-        R.castAt = c.clock;
+        R.castAt = c.t; // sim seconds since the step began: c.clock freezes while the sim keeps advancing in a realTime scenario (#4825)
         c.check(what + ": a Cast event", cast.outcome == SpellCastOutcome::Cast, "outcome " + std::to_string((int)cast.outcome));
         c.near(what + ": spent is the plan's price", cast.spent, price, 0.05);
     }

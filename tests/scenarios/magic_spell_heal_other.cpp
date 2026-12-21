@@ -20,9 +20,9 @@ struct Books { uint32_t touchHeal = 0, boltHeal = 0, boltBurn = 0; double priceT
 // 1 s after the Cast: bob has `gain` more than at the request on the server, and his client heard it.
 bool Healed(ScenarioCtx& c, const std::string& what, float gain) {
     c.waitingFor(TextFormat("1 s after the Cast (bob %.1f, his client %.1f)", BobHealth(), R.bob.vitals.health));
-    if (c.clock - R.castAt < 1.0) return false;
+    if (c.t - R.castAt < 1.0) return false;
     const float now = BobHealth();
-    if (fabsf(R.bob.vitals.health - now) > 1.0f && c.clock - R.castAt < 3.0) return false;   // the next Vitals
+    if (fabsf(R.bob.vitals.health - now) > 1.0f && c.t - R.castAt < 3.0) return false;   // the next Vitals
     c.near(what + ": bob's health gained on the server", now - R.hp0, gain, 1.5);
     c.near(what + ": bob's client has the server's health", R.bob.vitals.health, now, 1.0);
     c.gt(what + ": bob heard a SpellFx", R.bob.spellFxMsgs - R.fx0, 0.5);
@@ -100,7 +100,7 @@ SCENARIO("magic/spell-heal-other") {
         if (cast < 0) return true;
         if (cast == 0) return false;
         c.waitingFor(TextFormat("the bolt to end (carriers %d, bob %.1f)", SpellCarriers_Live(), BobHealth()));
-        if (c.clock - R.castAt < 1.0 || (SpellCarriers_Live() > 0 && c.clock - R.castAt < 6.0)) return false;
+        if (c.t - R.castAt < 1.0 || (SpellCarriers_Live() > 0 && c.t - R.castAt < 6.0)) return false;
         c.check("C: the caster may not hurt bob", !SpellWorld_Hostile(c.world, kSpellLocalCaster, Bob()));
         c.gt("C: bob lost no health on the server", BobHealth() - R.hp0, -1.0);
         c.eq("C: bob's client heard no Damage", R.bob.damageTaken - R.damage0, 0);
