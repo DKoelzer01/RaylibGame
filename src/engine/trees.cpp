@@ -1001,17 +1001,6 @@ Vector3 PlantedDir(uint64_t id, float radius) {
     const float da = 0.5f * PI / TilesPerFace(radius), dc = da / kPlantedSteps;
     return FaceDir(k.face, -0.25f * PI + k.i * da + ((int)(id & 63) + 0.5f) * dc, -0.25f * PI + k.j * da + ((int)((id >> 6) & 63) + 0.5f) * dc);
 }
-// (#4325) True when a stored planted record of the body lies within minDist of `ground`: the records are the plants not yet in
-// a built tile. A record has no position, so its spot is its cell's middle direction at `radius`; `ground` is projected to the
-// same radius (the cell has no height).
-bool PlantedNearStored(uint64_t bodyId, Vector3 ground, float radius, float minDist) {
-    const float gl = Vector3Length(ground);
-    if (gl < 1.0f) return false;
-    const Vector3 at = Vector3Scale(ground, radius / gl);
-    for (const PlantedTree& p : gTreePlants.OnBody(bodyId))
-        if (Vector3Distance(Vector3Scale(PlantedDir(p.id, radius), radius), at) < minDist) return true;
-    return false;
-}
 // The edited ground under a direction: a walk down from 3 m above the generated surface to the first solid sample, interpolated
 // as the wild plants' is (BuildTile).
 bool PlantedGround(const PlanetField& f, const TerrainDeltas& edits, Vector3 dir, Vector3& ground) {
@@ -1306,6 +1295,18 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
 }
 
 } // namespace
+
+// (#4325) True when a stored planted record of the body lies within minDist of `ground`: the records are the plants not yet in
+// a built tile. A record has no position, so its spot is its cell's middle direction at `radius`; `ground` is projected to the
+// same radius (the cell has no height).
+bool PlantedNearStored(uint64_t bodyId, Vector3 ground, float radius, float minDist) {
+    const float gl = Vector3Length(ground);
+    if (gl < 1.0f) return false;
+    const Vector3 at = Vector3Scale(ground, radius / gl);
+    for (const PlantedTree& p : gTreePlants.OnBody(bodyId))
+        if (Vector3Distance(Vector3Scale(PlantedDir(p.id, radius), radius), at) < minDist) return true;
+    return false;
+}
 
 TreeTileKey TreeTileOf(Vector3 dir, float radius) {
     int face = 0;
