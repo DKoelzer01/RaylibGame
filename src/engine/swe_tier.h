@@ -157,6 +157,9 @@ public:
     // either way.
     TierDecision decide(int64_t tick, const std::vector<ColumnProbe>& probes, const std::vector<uint8_t>* changed = nullptr);
     int64_t tilesScanned() const { return nScanned; }  // (#4901) tiles decide() has scanned since set-up
+    // (#4901) the tiles' scans run on the pool (each tile writes only its own values: the same decision for any thread
+    // count); nullptr: on the calling thread
+    void setJobs(JobSystem* js) { jobs = js; }
     // Applies the decision (possibly edited by the caller) and this tick's counters.
     void commit(int64_t tick, const TierDecision& d);
     void forceTier(int t, Tier w) { tierV[t] = (uint8_t)w; } // set-up only (tests)
@@ -189,6 +192,8 @@ private:
     std::vector<int32_t> cSpd;
     bool cOk = false;      // the per-tile values are from the probes the caller passes with `changed`
     int64_t nScanned = 0;
+    std::vector<int> scanList;
+    JobSystem* jobs = nullptr;
 };
 
 // Rock voxels over the whole domain, 1 cell (cellMm) per column and layer, layer 0 at z = 0.
@@ -264,9 +269,10 @@ public:
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
     const RockColumns& terrain() const { return terr; }
     // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
-    // changed (Grid::takeChangedBlocks), tiles a box covers (every tick), tiles whose source was set, and every column
-    // after a rebuild; decide() then scans only tiles a changed probe touches. Off: every column probed and every tile
-    // scanned per evaluate, as before (tests compare the two). The decisions and the state are the same either way.
+    // changed (Grid::takeChangedBlocks), the columns of a box whose row of cells changed (Cells::takeChangedRows), tiles
+    // whose source was set, and every column after a rebuild; decide() then scans only tiles a changed probe touches.
+    // Probes and scans run per tile on the pool (setJobs). Off: every column probed and every tile scanned per evaluate,
+    // as before (tests compare the two). The decisions and the state are the same either way and for any thread count.
     void setEvalCache(bool on) { evalCache = on; probesOk = false; }
     int64_t probedColumns() const { return nProbed; }       // columns evaluate() has probed since set-up
     const std::vector<ColumnProbe>& lastProbes() const { return probes; }  // the probes the last evaluate() decided on
@@ -298,6 +304,10 @@ private:
     int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
     std::vector<ColumnProbe> probes;   // (#4901) one per column, kept across ticks (see setEvalCache)
     std::vector<uint8_t> chgBlk, reprobeT, chgT; // grid blocks changed; tiles to probe again (sources); tiles whose probes changed
+    std::vector<std::vector<uint8_t>> boxRows;   // per box: its rows of cells changed since the last evaluate
+    std::vector<int> probeList, tileBox;         // tiles to probe this evaluate; the box holding each tile (-1: none)
+    std::vector<uint8_t> probeMode;              // per tile: 0 kept, 1 every column, 2 the columns of changed box rows
+    std::vector<int32_t> probeN;                 // per tile: columns probed this evaluate
     bool probesOk = false, evalCache = true;
     int64_t nProbed = 0;
     std::vector<Box> boxes;       // disjoint, at least a tile apart, in (y0, x0) order

@@ -39,6 +39,7 @@
 #include "dvec3.h"
 #include "voxel.h"
 #include "woodspecies.h"
+#include "treeplants.h"
 
 class PlanetField;
 class Planetoid;
@@ -126,6 +127,15 @@ struct PlantHit {
     float distance;        // along the ray
 };
 using PlantRemovals = std::unordered_map<uint64_t, double>; // id -> world time it was removed
+
+// (#4325 S2) A planted tree's id: bit 63 set, then the tile (face, i, j) and a 1 m cell of it (64 x 64 steps of the tile's angle
+// span), so one tree per cell; a wild plant's id (tile + 4 m cell, bit 63 clear) never equals one. Its record (variant, planted
+// at) is in gTreePlants; the tile rebuild merges it, growth = (world time - plantedAt) / kRegrowTime.
+inline bool IsPlantedId(uint64_t id) { return (id >> 63) != 0; }
+// The planting spot for a body-local point: the planted id of its cell and the ground there (edited world, a walk down from 3 m
+// above the generated surface). False when there is no ground within reach (air, a hill built above the generated surface).
+class PlanetField;
+bool PlantedLocate(const PlanetField& f, const TerrainDeltas& edits, Vector3 local, uint64_t& id, Vector3& ground);
 
 // (#3256) An edit that removes the ground under a plant's root makes it fall. True when the generated
 // density (nullptr deltas) is solid 1 m and 4 m below the root (p.base - p.up*d, d = 1 m / 4 m) but the
@@ -224,6 +234,10 @@ private:
     std::shared_ptr<const TerrainDeltas> edits; // the body's edits as last seen (tiles built with them)
     Planetoid* fellBody = nullptr;              // (#3256) last update's body: the felled drop targets it
     std::shared_ptr<const PlantRemovals> removed; // copy-on-write, shared with tile builds
+    std::shared_ptr<const std::vector<PlantedTree>> planted; // (#4325) gTreePlants' records of this body, copy-on-write like `removed`
+    uint64_t plantedRev = ~0ull;                // gTreePlants.Revision() the snapshot was taken at
+    uint64_t bodyNetId = 0;                     // the body this system draws (set by update)
+    void syncPlanted();                         // re-read the store when it changed, rebuild the tiles whose records differ
     std::shared_ptr<const std::vector<Vector4>> clearings; // xyz centre, w radius (body-local)
 
     // Draw batches.

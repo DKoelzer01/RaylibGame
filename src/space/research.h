@@ -64,6 +64,12 @@ void Research_Merge(const ResearchState& from, ResearchState& into);
 const ResearchNode* Research_HeadFor(const ResearchState& s, int maxTier);
 std::vector<std::string> Research_AddUnits(ResearchState& s, int tier, int units);
 
+// (#1614) A research note: `units` toward the named node's progress (need not be queued). Notes contribute
+// at most 25% of a core node's units, 50% of a branch node's (floor of the preset-scaled cost, #4284), so
+// notes alone never finish a node. Returns the units applied (0: unknown or done node, units <= 0, or
+// progress at or past the cap).
+int Research_GrantNote(ResearchState& s, const std::string& node, int units);
+
 // (#1886) A change to the queue, as the research tab makes it: Add a node the team sees in full (not done, not queued; at
 // most kResearchQueueMax), Remove it, or move it Up one place. The tab applies it here offline; a joined client sends it
 // to the host (MsgResearchQueue), which applies it to the team's state with the team's tier. False: refused or no change.

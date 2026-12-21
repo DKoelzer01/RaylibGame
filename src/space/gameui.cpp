@@ -502,6 +502,7 @@ struct ContainerGrid : SlotGrid {
         LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
         me.pool = 0.0f;
         GameUI_Toast("The circle's strain breaks over you");
+        Audio_Play(Sfx::Error, 0.5f, 0.8f); // (#4024) the strain breaking carries by the failure buzz too
     }
     int64_t room(int i, const std::string& id) const override {
         if (which == 1 || id.empty()) return 0; // outputs only give
@@ -3373,5 +3374,10 @@ TEST(GameUiCraftRequest, ChestPullElseRecursive) {
     EXPECT_EQ(calls.size(), 2u);
     gCraftRequest = saved;
     inventory.clear();
+}
+
+TEST(AudioToastCues, StrainCueNameResolves) {
+    EXPECT_STREQ(Audio_SfxName(Sfx::Error), "error") << "the circle-strain cue (#4024)";
+    EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
 #endif

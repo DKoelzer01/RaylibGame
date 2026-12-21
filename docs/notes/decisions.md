@@ -1744,6 +1744,48 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   path on the server.
 - The KB water cards that described the GPU twin are superseded by `water.cpu-only-fluid-sim` (#4921).
 
+## CI: a daily retro, and tests that test the design (user, 2026-12-21 00:25 CST)
+- **Daily CI retro** (Tools & CI lane owns it), with a weekly roll-up: every failure of the day (PR checks on
+  staging, self-hosted runs, the nightly) is triaged as one of: a real bug (issue to the owning lane), a flaky test
+  (non-determinism), an overfit test (asserts an implementation detail, a magic number or a timing instead of the
+  behaviour) or infra. Fixes are prioritised and assigned; the result goes to the Planner.
+- **Tests must be proper tests:** deterministic, and checking the designed behaviour (decisions.md, the issue, the
+  design note), not the current output. A flaky test is fixed by removing its non-determinism, not by retries,
+  longer timeouts or looser tolerances alone.
+- **Changing a test to match behaviour that is wrong is not an acceptable outcome.** A change to an existing
+  expectation (value, tolerance, timeout, a deleted check) needs a written reason in the PR body, citing the design
+  source that shows the old expectation was wrong, and the reviewer checks that reason. Otherwise the code is fixed.
+  Quarantine (known_failures, GTEST_SKIP) is a stopgap with an owner, an open issue and an until date.
+
+## Frame-rate targets per tier (user, 2026-12-21 00:17 CST)
+- **Budget tier** (laptop with integrated graphics; measured on deweyserver's Intel UHD 630): 30-60 fps, so a
+  frame mean of 33 ms at most, 16.7 ms as the stretch goal.
+- **Mid tier** (the old minimum: 4 GB VRAM, 16 GB RAM, a 4-core/8-thread CPU; measured on devbox's RTX 2080 SUPER
+  on a pinned EPYC NUMA node): 200 fps, so a frame mean of 5 ms.
+- Judged at -O3 on the full-game perf suite (`claude-media/notes/perf/2026-12-20-fullgame-suite-v2-plan.md`).
+  Baseline 12-21 (pinned staging 141a5f4d): mid planet-view 6.8 ms, creatures-60 6.8 ms, horizon-view 18.2 ms;
+  budget planet-view 63.9 ms, horizon-view 32.9 ms, creatures-60 33.2 ms (budget means are dominated by
+  80-150 ms stalls; p50 13-18 ms).
+
+## IPBF budget ladder, timestep, 32k meaning, GPU prototype, render path (user, 2026-12-20 23:47 CST, #4210)
+From the IPBF deep investigation (`claude-media/notes/water/2026-12-20-ipbf-deep-investigation.md`): 32k moving
+particles cost ~38 ms/tick on the 4-core floor emulation against a ~5.5-5.9 ms share; the floor fits ~8-10k moving
+on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendations accepted:
+- **D1 budget ladder:** a per-machine runtime controller (T7) measures ms/step and sets the live-particle cap and the
+  spacing rung: 0.25 m by default, 0.35-0.5 m for big events (breaches) and weak machines.
+- **D2 timestep:** the client particle layer steps at dt 1/40, one step per 25 ms tick; 3 iterations is a high-tier
+  quality option. It must pass the resting gates (IpbfRestMatrix). 1 iteration stays rejected (a pool never settles).
+- **D3 the 32k ruling (12-15) now means up to 32k LIVE particles,** with the MOVING count set per machine by the
+  controller (sleeping and settled particles are cheap). Work order: T5 sparse/hashed grid (blocker for world use),
+  T2 packed AVX2 density kernel, T4 adaptive and moving sleep with a persistent sleeper grid, T1 dt 1/40.
+- **D4 GPU IPBF prototype allowed** (a new ruling: IPBF is client-only, so the 12-12 CPU-only lockstep reason no
+  longer applies to it). It comes after #5000, on its particle buffers: GPU on mid/high tiers, CPU fallback and
+  CPU default on the budget tier. It must cost less GPU frame time than the CPU time it frees (the reason the GPU
+  sim was removed was GPU contention and framerate). The authoritative water (S0, legacy sim) stays CPU-only.
+- **D5 render path:** screen-space fluid for attached/dense particles, depth-merged with the S0 mesh; additive splats
+  for detached spray and mist, classified by neighbour count; player-scale splashes stay #5000 FX.
+- IPBF does not become the authoritative 3D half (option 3 stands): S0 cells cost ~1/13 on the same drop.
+
 ## Coding LoRA training stays local (user, 2026-12-13)
 
 - Any LoRA training for the local coding model runs locally, never on cloud GPUs: the RaylibGame code and agent transcripts must not leave the house. Train on the devbox GPUs (4-bit base) in a hold-server window.
@@ -1831,3 +1873,45 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   delegate for the same task is cancelled first.
 - When local mode ends (the local model is serving again), running subagents finish their task and PR; every task
   started after that goes back to the local route (local models draft, Claude reviews).
+
+## Plots split into sub-plot regions for rendering and optimisation (user, 2026-12-20, 16:52 CST, #4876)
+- Large plots are divided into sub-plot regions. A region is the unit for edits and layout apply (an edit re-sends,
+  re-applies and wakes only its region), for render meshes, and for sim and thread jobs, so an edit in one area never
+  updates the whole megabase plot. Region size, cross-border nets and the save format come from the Factory lane's design
+  read on #4876 (Planner review before any build).
+
+## RSI is local-model only (user, 2026-12-20, via Infra board 5205)
+- The RSI epic (lane task 336, #4220) stays open but moves off Claude: it is tagged `local` and only local-model
+  sessions lead its steps. Benchmarking continues as planned; the local models take the work over once the user is
+  satisfied with their quality. Claude lanes (Tools & CI included) stop RSI work and leave their state in the plan or run
+  notes for the local lead.
+
+## Lane tasks carry a workflow tag: claude, local or both (user, 2026-12-20, via Infra board 5205)
+- User: "If something is marked both, either can do it; if something is marked only 1 or the other, only what is tagged
+  can take the task as the lead." Set with `lane_task_add` / `lane_task_update(workflow=...)`; retagging an epic retags
+  its open steps.
+- Defaults: a step takes its epic's tag; tasks in the local lanes (c23-c26) are `local`; everything else is `claude`.
+  Tag `both` wherever either workflow may lead. `task_next` hands a session only its own workflow's tasks (or `both`),
+  and a session of the other workflow is refused when it sets the task in_progress.
+
+## Finished scratch branches may be deleted without asking (user, 2026-12-20, 18:26 CST)
+- The Planner may delete a scratch branch (tmp/*, debug-only, not for merge) without asking once it is done and holds
+  nothing of value: no open PR uses it, and its commits are throwaway (debug flags, probes) or already on staging. Check
+  `git log origin/staging..<branch>` first. Feature branches and anything with unmerged work still need the user's OK.
+
+## Splat renderer extensions approved (user, 2026-12-20, 19:50 CST, #3834)
+- Beyond the 12-11 scope (nebulae, corona, ring dust, comet tails, gate portals, dev-only debug views), the splat
+  renderer may also do, in this order: GPU particle FX replacing the CPU particle pool (#5000), magic and mana glow
+  volumes (#5001), far space objects as splat dust (#5002), far-forest canopy impostors (#5003, lowest; coordinate with
+  the flora impostor LOD). Each starts after the 100k/1M-splat measurement on both GPU tiers. On the budget tier keep
+  splat counts low and splats small. Splats stay out of lit-world geometry, shadows and collision.
+
+## Lane runs: long subagents in the background, active runs extend to 300 min (user, 2026-12-20, 20:59 CST)
+- Lane runs end at `timeout 180m`; a run blocked on a foreground subagent was killed mid-work and lost its summary and
+  cost record (Water lane, 12-20). Rule (Planner board 5354; user 21:05 CST: every -O3 run is backgrounded): any -O3
+  build, bench, A/B loop or capture, whatever its length, and any other subagent work expected to take over ~20 min, runs
+  in the background (`run_in_background=true` for the subagent, and for the command inside the subagent), never as a
+  foreground task. The run notes it in its task, ends, and picks up the result next run.
+- User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
+  changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
+  run still writes its runs/*.json (rc 124, partial data).
