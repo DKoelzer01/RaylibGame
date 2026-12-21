@@ -8,7 +8,7 @@
 #include <string>
 
 SCENARIO("building/decor_free_place") {
-    s.tags = { "building" };
+    s.tags = { "world", "build" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 60.0;
     s.step("place, turn, move, save, reload", 30.0, [](ScenarioCtx& c) {
