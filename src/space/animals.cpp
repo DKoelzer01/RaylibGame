@@ -4790,10 +4790,19 @@ TEST(AnimalPath, WrappersForwardToTheSearch) { // (#3776)
 }
 
 TEST(AnimalsStaticLook, EnvSwitchFreezesUpdate) { // (#4268)
-    setenv("RAYLIBGAME_ANIMALS", "0", 1); EXPECT_TRUE(AnimalsFrozen());
-    setenv("RAYLIBGAME_ANIMALS", "1", 1); EXPECT_FALSE(AnimalsFrozen());
-    setenv("RAYLIBGAME_ANIMALS", "", 1);  EXPECT_FALSE(AnimalsFrozen());
-    unsetenv("RAYLIBGAME_ANIMALS");       EXPECT_FALSE(AnimalsFrozen());
+    auto setV = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_ANIMALS", v); // an empty value removes it
+#else
+        setenv("RAYLIBGAME_ANIMALS", v, 1);
+#endif
+    };
+    setV("0"); EXPECT_TRUE(AnimalsFrozen());
+    setV("1"); EXPECT_FALSE(AnimalsFrozen());
+    setV("");  EXPECT_FALSE(AnimalsFrozen()); // empty = unset = default
+#ifndef _WIN32
+    unsetenv("RAYLIBGAME_ANIMALS"); EXPECT_FALSE(AnimalsFrozen());
+#endif
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
