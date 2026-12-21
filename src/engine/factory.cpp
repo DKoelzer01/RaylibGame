@@ -3959,8 +3959,9 @@ bool Factory::ForgeFinish(uint64_t body, uint32_t plot, int part) {
     auto it = p ? p->byPart.find(part) : decltype(p->byPart.end()){};
     if (!p || it == p->byPart.end() || p->machines[it->second].type != PartType::Anvil) return false;
     Machine& m = p->machines[it->second];
-    if (!m.forgePat || !m.playing || m.quick) return false;
-    m.finish = true; m.dirty = true;
+    if (!m.forgePat || m.quick) return false;
+    m.playing = m.finish = true; // (finishing a block never worked is the player's choice too)
+    m.dirty = true;
     return true;
 }
 void Factory::Strike(uint64_t body, uint32_t plot, int part) { // (#1271 L2)
