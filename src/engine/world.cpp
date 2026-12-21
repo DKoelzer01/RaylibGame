@@ -831,6 +831,9 @@ void Planetoid::draw(const RenderContext& ctx) {
         GpuTimer_Mark("parts"); // #134: parts timed apart from the terrain after them
     }
     if (drawList.empty() || !ctx.terrainMaterial) return;
+    // #4834 (LOD pop meter): a scenario can draw a chosen list (e.g. prevDrawList) with this frame's context.
+    const std::vector<Chunk*>* list = &drawList;
+    if (gScenarioDrawTerrain) if (const std::vector<Chunk*>* chosen = gScenarioDrawTerrain(prevDrawList, ctx)) list = chosen;
     const ChunkPlacer placer(*this, ctx.renderOrigin);
     if (ctx.partShader) SubmitTranslucentGround(*this, ctx, placer);
     ChunkBatch batch(*ctx.terrainMaterial, ctx.terrainLayers, ctx.terrainLayersLoc); // bound once for all chunks
@@ -858,7 +861,7 @@ void Planetoid::draw(const RenderContext& ctx) {
             c->fadeOut = false; c->fadeT0 = -1.0;
             return true;
         }), drawList.end());
-    for (Chunk* c : drawList) {
+    for (Chunk* c : *list) {
         if (!gOcclusionSkip.empty() && gOcclusionSkip.count(c)) continue; // #134 experiment
         if (c->arena.valid()) { if (c->isActive) TerrainArena_Queue(c->arena, c->clipLocal(), c->lodFade(now)); continue; }
         if (c->fadeOut) continue; // per-chunk draws (RAYLIBGAME_ARENA=0) have no cross-fade: the new node only (#243)
@@ -1641,6 +1644,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         }
         gLodUncovered[p.id] = uncovered;
     }
+    if (gScenarioDrawTerrain) p.prevDrawList = p.drawList; // #4834: keep the outgoing list for the LOD pop meter only when a scenario hook is set (default: no copy)
     p.drawList = std::move(draw);
 
     // Clip the one-cell overlap on axes where the +neighbour is drawn at the same level (it would
@@ -4358,6 +4362,18 @@ TEST(WaterToDraw, OnlyAnActiveBodyWithAShownWaterMesh) {
     EXPECT_FALSE(body->hasWaterToDraw(ctx));
     wet.waterMesh.vaoId = 0;
     body->drawList.clear();
+}
+
+static int kPopSeen = -1;
+static const std::vector<Chunk*>* kPopHook(const std::vector<Chunk*>& prev, const RenderContext&) { kPopSeen = (int)prev.size(); return &prev; }
+TEST(LodPopHook, DefaultOffAndSettable) {
+    ASSERT_EQ(gScenarioDrawTerrain, nullptr); // off by default: drawing unchanged
+    const std::vector<Chunk*> empty;
+    RenderContext ctx{};
+    gScenarioDrawTerrain = kPopHook;
+    EXPECT_EQ(gScenarioDrawTerrain(empty, ctx), &empty);
+    EXPECT_EQ(kPopSeen, 0);
+    gScenarioDrawTerrain = nullptr;
 }
 
 TEST(World, LunaFieldCarriesItsWorldFileResources) { // (#1276) the production path: worlds/luna.txt -> field -> anorthite pockets
