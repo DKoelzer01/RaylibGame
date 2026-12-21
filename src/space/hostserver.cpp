@@ -39,6 +39,7 @@
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "dungeontraps.h"
 #include "plots.h"
+#include "decor.h" // (#3244) decor material bounds
 #include "machinetiers.h"
 #include "factory.h"
 #include "treeplants.h" // (#4325)
@@ -2579,6 +2580,13 @@ namespace {
         if (kind == ConduitKind::Tube) return ResearchGate_RecipeAllowed(team, item);
         return ResearchGate_PartAllowed(team, PartType::Conveyor);
     }
+    // (#3244) A client's part material must exist: build materials for shapes and the #3244 E1 pieces, the decor
+    // catalog for decor. Other parts use the byte for something else (machine step, multiblock), checked elsewhere.
+    bool PartMaterialInRange(const Part& p) {
+        if (IsShape(p.type) || p.type == PartType::Arch || p.type == PartType::Column || p.type == PartType::WindowFrame) return p.material < BuildMaterialCount();
+        if (p.type == PartType::Decor || p.type == PartType::DecorTall) return p.material < Decor_Count();
+        return true;
+    }
     // (#2054) A client's belt tool: lay a run (checked as the local tool checks it: open floor, ports, length; the team's
     // research; the conveyors charged) or take one up (refunded; the items riding it go back through the factory's refunds,
     // to this player). Everyone gets the edit, so every client's Plot::belts matches; the items on them resync by themselves
@@ -2751,7 +2759,7 @@ namespace {
         } else {
             Part part = ToPart(q.part);
             if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, MachineTiers_MaxStep(part.type)); // (#1427 L7a) a machine's variant step
-            if (q.part.type >= (uint8_t)PartType::Count || part.type == PartType::Meteorite || part.type == PartType::PressurePlate || part.type == PartType::GasVent || part.type == PartType::Lever || part.type == PartType::RuinCache || (IsShape(part.type) && part.material >= BuildMaterialCount())
+            if (q.part.type >= (uint8_t)PartType::Count || part.type == PartType::Meteorite || part.type == PartType::PressurePlate || part.type == PartType::GasVent || part.type == PartType::Lever || part.type == PartType::RuinCache || !PartMaterialInRange(part)
                 || (IsMultiblockPart(part.type) && !*Multiblock_PartItem(part.type, part.material))) { // (#1429) no such casing/hatch/controller
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
             }
@@ -4225,6 +4233,18 @@ TEST(HostBuild, TheTubeNetGateFollowsTheTubeItemNotTheConveyorPart) {
     team.done.insert("filters");
     EXPECT_TRUE(NetBeltGateAllowed(ConduitKind::Tube, "tube", team)) << "filters done: the team may lay tubes";
     ResearchGate_SetOn(was);
+}
+
+// (#3244) A part request's material is bounds-checked for every part that reads it as a catalog index.
+TEST(HostBuild, PartMaterialOutOfRangeIsRefused) {
+    ASSERT_GT(Decor_Count(), 0) << "the decor catalog (tests run from the repo root)";
+    for (PartType t : { PartType::Block, PartType::Arch, PartType::Column, PartType::WindowFrame, PartType::Decor, PartType::DecorTall }) {
+        const int count = (t == PartType::Decor || t == PartType::DecorTall) ? Decor_Count() : BuildMaterialCount();
+        EXPECT_TRUE(PartMaterialInRange(Part{ t, { 0, 0, 0 }, 0, (uint8_t)(count - 1) })) << (int)t;
+        EXPECT_FALSE(PartMaterialInRange(Part{ t, { 0, 0, 0 }, 0, (uint8_t)count })) << (int)t;
+        EXPECT_FALSE(PartMaterialInRange(Part{ t, { 0, 0, 0 }, 0, 200 })) << (int)t;
+    }
+    EXPECT_TRUE(PartMaterialInRange(Part{ PartType::Chest, { 0, 0, 0 }, 0, 200 })) << "a chest does not index a catalog";
 }
 
 // (#2691) An empty server pauses after idleAfter seconds and reports the paused time when a connection arrives.
