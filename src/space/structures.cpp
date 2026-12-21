@@ -2942,8 +2942,13 @@ TEST(Structures, FragmentRevealsNearestUndiscoveredSite) {
     const Vector3 local = Vector3Scale(start, pf->radius); // the spawn point
     std::string set1, set2, set3;
     const std::unordered_set<uint64_t> foundBefore = foundTiles["fragmenttest"];
+    { // (#1692 slice 2) this test is the surface reveal: mark every underground site the capped scan sees as found
+        std::vector<UndergroundSite> under;
+        UndergroundSites_Near(*pf, local, kFragmentUnderRange, under);
+        for (const UndergroundSite& u : under) underFound["fragmenttest"].insert(UnderKey(u.cx, u.cy, u.cz));
+    }
     ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set1));
-    EXPECT_EQ(foundTiles["fragmenttest"].size(), 1u);
+    ASSERT_EQ(foundTiles["fragmenttest"].size(), 1u);
     { // (#1692) nearest-ness by independent brute-force scan
         const Vector3 up = Vector3Normalize(local);
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
@@ -2975,6 +2980,7 @@ TEST(Structures, FragmentRevealsNearestUndiscoveredSite) {
     ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set3));
     EXPECT_EQ(set3, set1); // deterministic
     foundTiles["fragmenttest"].clear(); // leave no mark for later tests
+    underFound["fragmenttest"].clear();
 }
 
 // (#1692 slice 2) A fragment also reveals the nearest undiscovered underground site when it is nearer than the surface
