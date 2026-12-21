@@ -1752,7 +1752,7 @@ TEST(SweHybrid, EvaluateCostRestingLake) {
 // columns, so the roof's tiles (G1, freeboard 0.3 m) and their halo stay 3D for good, a 96 x 96 box. Once box and lake
 // sleep, a tick probes no column (a box column is probed again only when its row of cells changed) and scans no tile;
 // before, every column of the box was probed every tick. The run is the one without the caches tick for tick, and the
-// same on 4 threads. Printed, not gated: the time per evaluate with the caches, and without them on 1, 4 and 8 threads
+// same on 4 and 8 threads. Printed, not gated: the time per evaluate with the caches, and without them on 1, 4 and 8 threads
 // (probes and scans run per tile on the pool; time it in a release build, RB_RELEASE=1).
 TEST(SweHybrid, EvaluateCostRestingBox) {
     const int n = 192, nz = 32;
@@ -1774,13 +1774,15 @@ TEST(SweHybrid, EvaluateCostRestingBox) {
         return h;
     };
     JobSystem js4(4), js8(8);
-    auto h = make(true, nullptr), f = make(false, nullptr), m = make(true, &js4);
+    auto h = make(true, nullptr), f = make(false, nullptr), m = make(true, &js4), e = make(true, &js8);
     int bad = 0;
     for (int k = 0; k < 40; ++k) {
-        h->tick(); f->tick(); m->tick();
-        if ((h->stateHash() != f->stateHash() || h->stateHash() != m->stateHash()) && bad++ < 5)
-            ADD_FAILURE() << "hash differs from the run without the caches or on 4 threads at tick " << k;
+        h->tick(); f->tick(); m->tick(); e->tick();
+        if ((h->stateHash() != f->stateHash() || h->stateHash() != m->stateHash() || h->stateHash() != e->stateHash()) &&
+            bad++ < 5)
+            ADD_FAILURE() << "hash differs from the run without the caches or on 4 or 8 threads at tick " << k;
     }
+    e.reset();
     ASSERT_TRUE(h->hasBox());
     const int boxCols = (h->cells()->nx()) * (h->cells()->ny());
     const int64_t p0 = h->probedColumns(), s0 = h->mask.tilesScanned();
@@ -1890,6 +1892,96 @@ TEST(SweHybrid, EvalCacheMatchesFullEvaluate) {
             for (int k = 0; k < 900; ++k) drive(*c, k);
             EXPECT_EQ(c->stateHash(), a->stateHash()) << "tile " << ts << ": threads";
         }
+    }
+}
+
+// (#4901) A box column's probe is kept until its row of cells changes (Cells::takeChangedRows). EvaluateCostRestingBox
+// shows a box at rest is not probed; this shows a changed row is not missed. The box of EvaluateCostRestingBox, at rest,
+// gets a sink on one column under the roof for 8 ticks (its row and then its neighbours change while the tiles are not
+// marked for a full probe), then is left to rest again. Run with the caches and without them in lockstep: every tick the
+// hash and every tile's trigger bits are the run's without the caches, and every kept probe is what probe() gives now.
+// After the sink the box's columns are probed again, at first only some of its rows, and once it rests no longer. The
+// run with the caches on 4 and 8 threads ends on the same hash.
+TEST(SweHybrid, BoxRowChangeReprobed) {
+    const int n = 192, nz = 32, si = 96, sj = 96;     // the sink: the middle of the roof (64..127)
+    auto make = [&](bool cache, JobSystem* js) {
+        Terrain3 t(n, n, nz);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                for (int k = 0; k < ((i / 5) + (j / 7)) % 3; ++k) t.set(i, j, k, true);
+                if (i >= 64 && i < 128 && j >= 64 && j < 128) t.set(i, j, 4, true);
+            }
+        Config c2;
+        c2.tileSize = 16;
+        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+        h->setJobs(js);
+        h->setEvalCache(cache);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3700000 - h->bedUm(i, j)));
+        h->evaluate();
+        return h;
+    };
+    const int settle = 48, sinkOn = settle, sinkOff = settle + 8, maxTicks = 1200, restTicks = 8;
+    auto drive = [&](Hybrid& h, int k) {
+        if (k == sinkOn) h.setSourceMm3s(si, sj, -20000000);
+        if (k == sinkOff) h.setSourceMm3s(si, sj, 0);
+        h.tick();
+    };
+    auto a = make(true, nullptr), b = make(false, nullptr);
+    int bad = 0, boxCols = 0, partialTicks = 0, probedTicks = 0, quiet = 0, end = maxTicks, restAt = -1;
+    int64_t probedBefore = -1;
+    for (int k = 0; k < maxTicks && bad < 5; ++k) {
+        const int r0 = a->rebuilds();
+        const int64_t p0 = a->probedColumns();
+        drive(*a, k);
+        drive(*b, k);
+        const int64_t probed = a->probedColumns() - p0;
+        if (a->stateHash() != b->stateHash()) { ++bad; ADD_FAILURE() << "hash differs at tick " << k; }
+        for (int t = 0; t < a->mask.tileCount(); ++t)
+            if (a->mask.why(t) != b->mask.why(t) && bad++ < 5) ADD_FAILURE() << "why of tile " << t << " at tick " << k;
+        if (a->rebuilds() == r0) {   // a rebuild after the decision changes the probes; the next evaluate probes all
+            const std::vector<ColumnProbe>& P = a->lastProbes();
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const ColumnProbe q = a->probe(i, j), &p = P[(size_t)j * n + i];
+                    const bool same = p.bedUm == q.bedUm && p.lidUm == q.lidUm && p.depthUm == q.depthUm && p.uMmS == q.uMmS &&
+                                      p.vMmS == q.vMmS && p.vzMaxMmS == q.vzMaxMmS && p.airborne == q.airborne &&
+                                      p.hidden == q.hidden && p.source == q.source;
+                    if (!same && bad++ < 5) ADD_FAILURE() << "kept probe (" << i << "," << j << ") stale at tick " << k;
+                }
+        }
+        if (k == sinkOn - 1) {       // at rest before the sink
+            ASSERT_TRUE(a->hasBox());
+            ASSERT_TRUE(a->boxAt(si, sj) >= 0) << "the sink's column is in the box";
+            boxCols = a->cells()->nx() * a->cells()->ny();
+            probedBefore = probed;
+            EXPECT_EQ(a->cells()->awakeRows(), 0) << "the box sleeps before the sink";
+        }
+        if (k > sinkOn) {            // the ticks the sink is set and stopped probe its tile in full (setSourceMm3s)
+            probedTicks += probed > 0;
+            partialTicks += k != sinkOff && probed > 0 && probed < boxCols;
+            quiet = probed == 0 ? quiet + 1 : 0;
+            if (k > sinkOff && quiet == restTicks) { end = k + 1; restAt = k + 1 - restTicks; break; }
+        }
+    }
+    std::printf("[ swe hybrid ] box row change: box %d x %d, probed %lld columns the tick before the sink; after it %d ticks "
+                "probed columns (%d only some rows), at rest again from tick %d of %d; %lld columns probed, %lld without "
+                "the caches; %d rebuilds; hash %016llx\n", a->cells() ? a->cells()->nx() : 0, a->cells() ? a->cells()->ny() : 0,
+                (long long)probedBefore, probedTicks, partialTicks, restAt, end, (long long)a->probedColumns(),
+                (long long)b->probedColumns(), a->rebuilds(), (unsigned long long)a->stateHash());
+    EXPECT_EQ(bad, 0);
+    EXPECT_EQ(a->worstLedgerUm(), 0);
+    EXPECT_EQ(probedBefore, 0) << "the box at rest is not probed";
+    EXPECT_GT(probedTicks, 0) << "the changed rows are probed again";
+    EXPECT_GT(partialTicks, 0) << "only the rows that changed";
+    EXPECT_GE(restAt, 0) << "the box rests again and is no longer probed";
+    EXPECT_EQ(a->boxCount(), 1);
+    EXPECT_LT(a->probedColumns(), b->probedColumns());
+    JobSystem js4(4), js8(8);
+    for (JobSystem* js : { &js4, &js8 }) {
+        auto c = make(true, js);
+        for (int k = 0; k < end; ++k) drive(*c, k);
+        EXPECT_EQ(c->stateHash(), a->stateHash()) << js->threadCount() << " threads";
     }
 }
 
