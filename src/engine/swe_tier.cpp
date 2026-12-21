@@ -3336,10 +3336,11 @@ TEST(SweSites, ShrinksWithoutFlipFlop) {
     ExpectSameLog(a.log, c.log, "8 threads");
 }
 
-// (slice 3) Moving water: two dam breaks in one wide site and a third site that dries. The wide site shrinks on both
-// sides (x) while its water spreads, and grows north later as the front gets there; were a side to turn, it could not grow
-// within 1 s of shrinking nor shrink within the hold of growing. Exact mass, no water on an inner edge; the same state
-// and log at 1, 4 and 8 threads and with the full scans.
+// (slice 3) Moving water: two dam breaks in one wide site, and a second site that never has water. The wide site grows on
+// its y0 side early, the dry site is dropped after its hold, the wide site shrinks on both x sides while its water
+// spreads, and grows on its y1 side much later as the front gets there; exactly these changes, in this order. No side
+// turns here, so the holds between a side's turns are not exercised. Exact mass, no water on an inner edge; the same
+// state and log at 1, 4 and 8 threads and with the full scans.
 TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     const Terrain3 t(960, 160, 4);
     struct R { uint64_t mid, end; std::vector<Sites::Change> log; int64_t total; };
@@ -3365,27 +3366,19 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
             if (k == hold + 20) r.mid = w.stateHash();
         }
         EXPECT_EQ(w.drops(), 1) << "the covered site that never had water";
-        EXPECT_GE(w.shrinks(), 1);
+        EXPECT_EQ(w.shrinks(), 1);
+        EXPECT_EQ(w.grows(), 2);
         EXPECT_EQ(w.count(), 1);
         const auto& log = w.changes();
-        // per side of the wide site (the only one after the drop): the last move out and in
-        const Sites::Change* prev = nullptr;
-        int64_t grew[4] = { -1, -1, -1, -1 }, shrank[4] = { -1, -1, -1, -1 };
-        for (const auto& c : log) {
-            if (c.tick == 0) { if (c.r.x0 == 0) prev = &c; continue; }
-            if (c.what == Sites::What::Dropped) continue;
-            if (!prev) { ADD_FAILURE() << "no first rectangle"; break; }
-            const int out[4] = { prev->r.x0 - c.r.x0, c.r.x1 - prev->r.x1, prev->r.y0 - c.r.y0, c.r.y1 - prev->r.y1 };
-            for (int d = 0; d < 4; ++d) {
-                if (out[d] > 0) { grew[d] = c.tick; if (shrank[d] >= 0) EXPECT_GE(c.tick - shrank[d], 40) << "side " << d; }
-                if (out[d] < 0) {
-                    if (grew[d] >= 0) EXPECT_GE(c.tick - grew[d], hold) << "side " << d;
-                    if (shrank[d] >= 0) EXPECT_GE(c.tick - shrank[d], hold) << "side " << d;
-                    shrank[d] = c.tick;
-                }
-            }
-            prev = &c;
-        }
+        // every change after the two covers (tick 0)
+        const Sites::Change want[] = { { 12, { 0, 0, 624, 144 }, 1 },                               // grows on y0
+                                       { 400, { 752, 32, 864, 144 }, 0, Sites::What::Dropped },     // the dry site
+                                       { 411, { 144, 0, 416, 144 }, 1, Sites::What::Shrunk },       // both x sides
+                                       { 1257, { 144, 0, 416, 160 }, 1 } };                         // grows on y1
+        std::vector<Sites::Change> later;
+        for (const auto& c : log)
+            if (c.tick) later.push_back(c);
+        ExpectSameLog({ std::begin(want), std::end(want) }, later, "the expected changes");
         EXPECT_EQ(w.worstLedgerUm(), 0);
         EXPECT_GT(w.growChecks(), 0);
         EXPECT_EQ(w.growMismatches(), 0);

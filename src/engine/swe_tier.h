@@ -458,7 +458,8 @@ private:
 //   Water is exact: a film too thin to flow (Config::wetEpsUm) keeps its tiles live.
 // - Hash: one site covering the whole world hashes as its Hybrid (so every pinned single-domain hash stays); any other
 //   state folds, in site order ((y0, x0)), each site's rectangle and Hybrid hash (and its holds, when one is running): a
-//   new definition, independent of the thread count and of the order sites were made in.
+//   new definition, independent of the thread count and of the order sites were made in. Exception: the single
+//   world-covering site's running holds are not folded, so two such states that differ only in them hash the same.
 // The remaining steps:
 // - building a site's terrain from rock runs (RockColumns), not a temporary columns x layers Terrain3;
 // - splitting a site whose water separated;
