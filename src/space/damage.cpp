@@ -146,6 +146,15 @@ void Poise_Stagger(PoiseState& p, float seconds) {
     p.stagger = std::max(p.stagger, seconds); p.value = p.max; p.bonus = true; ++p.staggers;
 }
 
+void Poise_Parry(PoiseState& p, float poiseDamage, bool resist, float staggerTime) {
+    p.sinceHit = 0.0f;
+    if (p.stagger > 0.0f || p.immune > 0.0f) return; // (#3686) as Poise_Hit: mid-stagger or just out of one, nothing happens
+    if (!resist) { Poise_Stagger(p, staggerTime); return; } // a light creature: staggers outright, as #1218 did
+    p.value = std::max(0.0f, p.value - std::max(0.0f, poiseDamage)); // (#3686) a heavy: posture damage through the meter
+    if (p.unstaggerable) return;
+    if (p.value <= 1e-3f) Poise_Stagger(p, staggerTime); // broken; 1e-3 is float slack so three thirds always break
+}
+
 void Poise_Step(PoiseState& p, float dt) {
     if (dt <= 0.0f) return;
     if (p.stagger > 0.0f) { p.stagger = std::max(0.0f, p.stagger - dt); if (p.stagger <= 0.0f) { p.bonus = false; p.immune = PoiseTune::kStaggerImmune; } }
@@ -334,6 +343,29 @@ TEST(Poise, SmallCreaturesHyperArmourAndParry) {
     EXPECT_FLOAT_EQ(pa.stagger, 2.0f);
     PoiseState boss; Poise_Init(boss, 5.0f); boss.unstaggerable = true;
     EXPECT_FALSE(Poise_Hit(boss, 50.0f, true, true).staggered);
+}
+
+TEST(Poise, ParryResistWearsThenBreaks) {
+    PoiseState p; Poise_Init(p, 30.0f);
+    const float dmg = p.max * PoiseTune::kParryPoiseShare; // 10
+    for (int i = 0; i < 2; ++i) { Poise_Parry(p, dmg, true, PoiseTune::kParryStaggerTime); EXPECT_FALSE(Poise_Staggered(p)); }
+    EXPECT_NEAR(p.value, 10.0f, 1e-3f);
+    Poise_Parry(p, dmg, true, PoiseTune::kParryStaggerTime);
+    EXPECT_TRUE(Poise_Staggered(p)); EXPECT_FLOAT_EQ(p.stagger, 2.0f); EXPECT_EQ(p.staggers, 1); EXPECT_FLOAT_EQ(p.value, p.max);
+    Poise_Parry(p, dmg, true, PoiseTune::kParryStaggerTime); // mid-stagger: nothing further
+    EXPECT_EQ(p.staggers, 1); EXPECT_FLOAT_EQ(p.value, p.max);
+}
+TEST(Poise, ParryLightStaggersOutright) {
+    PoiseState p; Poise_Init(p, 30.0f);
+    Poise_Parry(p, p.max * PoiseTune::kParryPoiseShare, false, PoiseTune::kParryStaggerTime);
+    EXPECT_TRUE(Poise_Staggered(p)); EXPECT_FLOAT_EQ(p.stagger, 2.0f);
+}
+TEST(Poise, ParryUnstaggerableNeverStaggers) {
+    PoiseState p; Poise_Init(p, 30.0f); p.unstaggerable = true;
+    Poise_Parry(p, p.max, true, 2.0f);
+    EXPECT_FALSE(Poise_Staggered(p)); EXPECT_FLOAT_EQ(p.value, 0.0f); // worn, never broken
+    Poise_Parry(p, p.max, false, 2.0f);
+    EXPECT_FALSE(Poise_Staggered(p));
 }
 
 TEST(Poise, PlayerArmourBreaksOnBites) {
