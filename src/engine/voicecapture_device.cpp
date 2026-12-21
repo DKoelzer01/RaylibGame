@@ -38,6 +38,11 @@ void MaClose(void* state) {
 }
 const VoiceDeviceBackend kMiniaudioBackend = { MaOpen, MaClose };
 
+// The encoder the capture core calls: captured frames go straight to Opus (voicecodec.cpp).
+int CodecEncode(const float* pcm960, unsigned char* out, int cap) {
+    return VoiceCodec_Encode(pcm960, out, cap);
+}
+
 } // namespace
 
 void VoiceDevice_SetBackend(const VoiceDeviceBackend* backend) {
@@ -45,12 +50,14 @@ void VoiceDevice_SetBackend(const VoiceDeviceBackend* backend) {
 }
 
 bool VoiceDevice_Start() {
-    if (g_active) return true;
+    if (g_active) return true; // already started
     const VoiceDeviceBackend* backend = g_backend ? g_backend : &kMiniaudioBackend; // built-in backend
+    if (!VoiceCodec_Init()) return false; // Opus unavailable: do not open the device
     void* st = nullptr;
-    if (!backend->open(&st)) return false;
+    if (!backend->open(&st)) { VoiceCodec_Shutdown(); return false; }
     g_active = backend;
     g_state = st;
+    VoiceCapture_SetEncoder(&CodecEncode); // captured frames encode through Opus from now on
     return true;
 }
 
@@ -59,11 +66,13 @@ void VoiceDevice_Stop() {
     g_active->close(g_state);
     g_active = nullptr;
     g_state = nullptr;
+    VoiceCodec_Shutdown();
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3134 part 2a): a fake device backend feeds frames through the seam ----
 #include <gtest/gtest.h>
+#include <cstring>
 
 namespace {
 
@@ -102,6 +111,23 @@ void FakeSend(const unsigned char* opus, int len) {
     (void)opus;
     (void)len;
     ++g_sendCount;
+}
+
+struct PumpState {};
+bool PumpOpen(void** state) { *state = new PumpState(); return true; }
+void PumpClose(void* state) { delete static_cast<PumpState*>(state); }
+const VoiceDeviceBackend kPumpBackend = { PumpOpen, PumpClose }; // no feed at open
+
+unsigned char g_pkts[8][kVoiceOutCap];
+int g_lens[8];
+int g_nLens = 0;
+
+void RecordSend(const unsigned char* opus, int len) {
+    if (g_nLens < 8) {
+        memcpy(g_pkts[g_nLens], opus, (size_t)len);
+        g_lens[g_nLens] = len;
+    }
+    ++g_nLens;
 }
 
 TEST(VoiceDevice, FakeBackendOpensAndFeeds) {
@@ -194,6 +220,48 @@ TEST(VoiceDeviceMiniaudio, CallbackFeedsCore) {
     ma_device dummy;
     MaDataCallback(&dummy, nullptr, pcm, kVoiceFrameSamples);
     EXPECT_EQ(1, g_sendCount);
+}
+
+TEST(VoiceDeviceCodec, FramesEncodeToOpus) {
+    VoiceCapture_Reset();
+    g_nLens = 0;
+    VoiceDevice_SetBackend(&kPumpBackend);
+    VoiceCapture_SetSendCallback(RecordSend);
+    VoiceCapture_SetEnabled(true);
+    VoiceCapture_SetPushToTalk(true);
+    ASSERT_TRUE(VoiceDevice_Start());
+
+    float pcm[kVoiceFrameSamples];
+    for (int i = 0; i < kVoiceFrameSamples; ++i) pcm[i] = 0.2f;
+    VoiceCapture_Feed(pcm, kVoiceFrameSamples);
+    VoiceCapture_Feed(pcm, kVoiceFrameSamples);
+
+    EXPECT_EQ(2, g_nLens);
+    for (int i = 0; i < g_nLens; ++i) {
+        EXPECT_GT(g_lens[i], 0);
+        EXPECT_LE(g_lens[i], kVoiceOutCap);
+        float out[kVoiceFrameSamples];
+        EXPECT_EQ(kVoiceCodecFrame, VoiceCodec_Decode(g_pkts[i], g_lens[i], out));
+    }
+
+    VoiceDevice_Stop();
+}
+
+TEST(VoiceDeviceCodec, StopShutsCodecDown) {
+    VoiceCapture_Reset();
+    g_nLens = 0;
+    VoiceDevice_SetBackend(&kPumpBackend);
+    VoiceCapture_SetSendCallback(RecordSend);
+    VoiceCapture_SetEnabled(true);
+    VoiceCapture_SetPushToTalk(true);
+    ASSERT_TRUE(VoiceDevice_Start());
+
+    VoiceDevice_Stop();
+
+    unsigned char buf[kVoiceOutCap];
+    float pcm[kVoiceFrameSamples];
+    for (int i = 0; i < kVoiceFrameSamples; ++i) pcm[i] = 0.2f;
+    EXPECT_EQ(-1, VoiceCodec_Encode(pcm, buf, kVoiceOutCap));
 }
 
 } // namespace
