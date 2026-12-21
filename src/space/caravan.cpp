@@ -104,9 +104,11 @@ double Caravan_NextVisit() { return nextVisit; }
 uint64_t Caravan_StandBody() { return standBody; }
 DVec3 Caravan_StandPoint() { return standLocal; }
 
+bool Caravan_NearStand(uint64_t bodyId, DVec3 local) {
+    return Caravan_VisitActive() && standBody != 0 && bodyId == standBody && (local - standLocal).length() <= kCaravanNearMeters;
+}
 bool Caravan_BarterAvailable() {
-    return Caravan_VisitActive() && player.nearest && player.nearest->id == standBody
-        && (player.nearest->toLocalD(player.position) - standLocal).length() <= kCaravanNearMeters;
+    return player.nearest && Caravan_NearStand(player.nearest->id, player.nearest->toLocalD(player.position));
 }
 
 bool Caravan_RequestBarter() {
