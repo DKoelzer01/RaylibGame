@@ -632,13 +632,19 @@ namespace {
     // (#4325) Planted trees: the whole set to a joining client (pieces of kNetTreePlantsMax, the first clears), then each
     // change the store reports, to every joined client once a tick (a joiner hears a change twice at worst: Add and Remove are idempotent).
     std::vector<NetTreePlant> treePlantChanges;
-    void SendTreePlantPieces(const std::vector<NetTreePlant>& all, bool clear, const std::vector<uint32_t>& conns) {
+    std::vector<MsgTreePlants> TreePlantPieces(const std::vector<NetTreePlant>& all, bool clear) { // (#4325) pieces: at most kNetTreePlantsMax plants each
+        std::vector<MsgTreePlants> out;
         for (size_t at = 0; at < all.size() || (clear && at == 0); at += kNetTreePlantsMax) {
             MsgTreePlants m; m.clear = clear && at == 0;
             m.plants.assign(all.begin() + at, all.begin() + std::min(all.size(), at + kNetTreePlantsMax));
-            for (uint32_t c : conns) SendMsg(c, m);
+            out.push_back(std::move(m));
             if (all.empty()) break;
         }
+        return out;
+    }
+    void SendTreePlantPieces(const std::vector<NetTreePlant>& all, bool clear, const std::vector<uint32_t>& conns) {
+        for (MsgTreePlants& m : TreePlantPieces(all, clear))
+            for (uint32_t c : conns) SendMsg(c, m);
     }
     void SendTreePlantsAll(uint32_t conn) {
         std::vector<NetTreePlant> all;
@@ -4014,6 +4020,24 @@ TEST(HostServer, MachineStatesGoOutWhenTheStalledChange) {
     EXPECT_TRUE(ListOut(sent, std::vector<int>{ 3 })) << "a machine stopped stalling"; EXPECT_EQ(sent, (std::vector<int>{ 3 })) << "the list last sent is recorded";
     EXPECT_FALSE(ListOut(sent, std::vector<int>{ 3 })) << "and nothing goes out again";
     EXPECT_TRUE(ListOut(sent, std::vector<int>{})) << "and it was taken away"; EXPECT_TRUE(sent.empty());
+}
+
+// (#4325) TreePlantPieces chunks the plant list into pieces of at most kNetTreePlantsMax.
+TEST(HostServer, TreePlantPiecesChunkOverTheCap) {
+    std::vector<NetTreePlant> all; for (uint64_t i = 1; i <= kNetTreePlantsMax + 100; ++i) all.push_back({ 7, i, 2, 12.5, true }); // { body, id, variant, plantedAt, added }
+    const auto pieces = TreePlantPieces(all, true); ASSERT_EQ(pieces.size(), 2u); EXPECT_TRUE(pieces[0].clear); EXPECT_FALSE(pieces[1].clear); // clear only on the first piece
+    EXPECT_EQ(pieces[0].plants.size(), kNetTreePlantsMax); EXPECT_EQ(pieces[1].plants.size(), 100u);
+    // Walk every plant in order: total preserved, body constant, id strictly increasing.
+    uint64_t count = 0, lastId = 0; bool first = true;
+    for (const auto& p : pieces) for (const auto& q : p.plants) {
+        EXPECT_EQ(q.body, 7u);
+        if (first) { lastId = q.id; first = false; } else EXPECT_LT(lastId, q.id);
+        lastId = q.id; ++count;
+    }
+    EXPECT_EQ(count, kNetTreePlantsMax + 100);
+    const auto changes = TreePlantPieces(all, false); EXPECT_EQ(changes.size(), 2u); for (const auto& p : changes) EXPECT_FALSE(p.clear); // a change never clears
+    const auto emptySnap = TreePlantPieces({}, true); ASSERT_EQ(emptySnap.size(), 1u); EXPECT_TRUE(emptySnap[0].clear); EXPECT_TRUE(emptySnap[0].plants.empty()); // empty snapshot still clears
+    EXPECT_TRUE(TreePlantPieces({}, false).empty()); // an empty change sends nothing
 }
 
 // (#1695, #3770) Net belt gate: a tube gates on its item's recipe, not the Conveyor part. Node filters (tier 4,
