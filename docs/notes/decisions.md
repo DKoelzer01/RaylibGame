@@ -1737,6 +1737,8 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   optimised for the CPU so a headless server can run it; IPBF becomes the default particle layer. Preserved: the CPU
   flow-readout twin, the CPU-side flowing rule (`winTicks > 0`), the steady-brick lockstep rule, `gpucompute` / `glcaps`,
   GPU water DRAWING and GPU terrain generation. The waterhf upload stays off on a server.
+- Why (user, 2026-12-20 22:23 CST): mainly to avoid GPU contention and raise framerate. Any later GPU path for water
+  or IPBF has to show it costs less GPU frame time than it saves, on the mid and budget tiers.
 - **12-20: IPBF stays CLIENT-ONLY.** Option 3 stands (the decisions are in the 12-17 entry above, PR #4687); the headless
   server runs S0 only once S0 ships.
 - **12-20 (06:40Z): the server keeps the legacy sim until S0.** Until S0 (#4176) replaces the legacy model in the game, a
