@@ -17,7 +17,7 @@ double nextAt = -1.0;
 
 void CivMilestones_Update(double nowSeconds) {
     if (gNetRole == NetRole::Client) return;
-    if (nextAt - nowSeconds > 1.0) nextAt = -1.0;
+    if (nextAt - nowSeconds > 5.0) nextAt = -1.0; // (time went back)
     if (nowSeconds < nextAt) return;
     nextAt = nowSeconds + 3.0; // (a room scan floods every plot's whole bounding box: not twice a second)
 
