@@ -74,7 +74,9 @@ SCENARIO("world/structure-site-stall") {
         const int folds = Structures_FoundationFoldDispatches() - folds0;
         c.note(TextFormat("foundation passes: %d for %d built site(s)", folds, built));
         c.metric("foundation passes per built site", built > 0 ? (double)folds / (double)built : 0.0, "passes");
-        c.check("at most one foundation pass per built site", folds <= built); // (#3319): was one fold per placing frame
+        // (#3319): was one fold per placing frame. Seed 42's first site has foundations (1 pass for 1 site measured), so a pass must
+        // have run (folds counts from the set-down, where the world was idle: no earlier job's pass is in it).
+        c.check("one foundation pass per built site, at least one", folds >= 1 && folds <= built);
         c.metric("Structures_Update max", worstMs, "ms");
         // (GUESS 10: 0.9-2.2 ms measured on the sandbox, 6.1 once with another job on it; the fold on the main thread was 150-420)
         c.timingLt("Structures_Update max ms", worstMs, 10.0);
