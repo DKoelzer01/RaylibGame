@@ -23,6 +23,15 @@ out vec4 color;
 vec3 toYCoCg(vec3 c) { return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
 vec3 fromYCoCg(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
 
+// (#4829) Taa::MotionFactor, the same expressions.
+float motionFactor(mat4 m) {
+    float turn = acos(clamp((m[0][0] + m[1][1] + m[2][2] + m[3][3] - 2.0) * 0.5, -1.0, 1.0));
+    float u = length(vec3(m[2][0], m[2][1], m[3][2]));
+    float s = clamp((u - 0.1) / 0.95, 0.0, 1.0);
+    float a = clamp((turn - 0.008726646) / 0.078539816, 0.0, 1.0);
+    return 1.0 + 1.5 * max(s, a);
+}
+
 // Catmull-Rom through 5 bilinear taps (the corners' weights are dropped), as the upscale pass does.
 vec3 sampleCatmullRom(sampler2D tex, vec2 st) {
     vec2 sz = vec2(textureSize(tex, 0));
@@ -79,7 +88,7 @@ void main() {
     float clipped = 0.0;
     if (usable) {
         vec3 hy = toYCoCg(histC);
-        vec3 e = clipK * sigma + 1e-4;                   // half extent of the box around the mean
+        vec3 e = (clipK * motionFactor(reproj)) * sigma + 1e-4; // relaxed up to 2.5x when still
         vec3 v = hy - mean;
         float m = max(abs(v.x / e.x), max(abs(v.y / e.y), abs(v.z / e.z)));
         vec3 hc = m > 1.0 ? mean + v / m : hy;           // clip toward the mean, not clamp per channel: keeps the hue

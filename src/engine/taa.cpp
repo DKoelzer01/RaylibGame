@@ -129,6 +129,17 @@ float SampleWeight(float dx, float dy, float jx, float jy) {
 
 float BlendWeight(bool historyUsable) { return historyUsable ? kCurrentWeight : 1.0f; }
 
+float MotionFactor(const Matrix& m) {
+    // reproj column 2 = eye step over the current near plane; 4x4 trace = 2 + 2 cos(turn).
+    const double tr = (double)MatAt(m, 0, 0) + MatAt(m, 1, 1) + MatAt(m, 2, 2) + MatAt(m, 3, 3);
+    const double turn = std::acos(std::clamp((tr - 2.0) * 0.5, -1.0, 1.0)); // rad
+    const double ux = MatAt(m, 0, 2), uy = MatAt(m, 1, 2), uz = MatAt(m, 3, 2);
+    const double u = std::sqrt(ux * ux + uy * uy + uz * uz); // near-plane units
+    const double s = std::clamp((u - 0.1) / 0.95, 0.0, 1.0);
+    const double a = std::clamp((turn - 0.008726646) / 0.078539816, 0.0, 1.0); // 0.5 deg .. 5 deg
+    return (float)(1.0 + 1.5 * std::max(s, a));
+}
+
 } // namespace Taa
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -389,5 +400,18 @@ TEST(Taa, BlendWeightIsTheCurrentFrameAloneWithoutHistory) {
     EXPECT_FLOAT_EQ(BlendWeight(false), 1.0f);
     EXPECT_FLOAT_EQ(BlendWeight(true), kCurrentWeight);
     EXPECT_GT(kCurrentWeight, 0.0f); EXPECT_LT(kCurrentWeight, 0.5f);
+}
+
+TEST(Taa, MotionFactorIsOneWhenStillAndRelaxesWithMotion) {
+    Pose p = Yawed(10.0, 1.7, -4.0, 0.0); p.nearZ = 0.35f;
+    EXPECT_NEAR(MotionFactor(Reprojection(p, p)), 1.0f, 1e-5f);
+    Pose c = Yawed(10.02, 1.7, -4.0, 0.0); c.nearZ = 0.35f; // 2 cm: inside the ramp foot
+    EXPECT_NEAR(MotionFactor(Reprojection(p, c)), 1.0f, 1e-4f);
+    c = Yawed(10.5, 1.7, -4.0, 0.0); c.nearZ = 0.35f; // 50 cm: past the ramp
+    const float big = MotionFactor(Reprojection(p, c));
+    EXPECT_GT(big, 2.4f); EXPECT_LE(big, 2.5f);
+    c = Yawed(10.0, 1.7, -4.0, 6.0); c.nearZ = 0.35f; // 6 deg of turn
+    const float turned = MotionFactor(Reprojection(p, c));
+    EXPECT_GT(turned, 2.4f); EXPECT_LE(turned, 2.5f);
 }
 #endif
