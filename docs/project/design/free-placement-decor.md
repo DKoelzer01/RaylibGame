@@ -50,7 +50,7 @@ Multiplayer: `NetPart` (`src/engine/netproto.h`) has no free fields. It needs a 
 
 Draw: MachineSpot decor uses `SpotOf` and `SpotModel` (`src/space/machinemodels.cpp`). Shift `floorPlot` by `(ox, oz) / 16 * kCellSize` and set `yawDeg = yaw10 / 10`. Never draw free decor under the body's `localModel`, except through `SpotModel`'s `localModel(DVec3, renderOrigin)` path.
 
-Build UI: derive the offset from the hit point inside the cell. Rotation steps adjust `yaw10` by 450.
+Build UI (offline games only): the arrow keys nudge by 2/16 of a cell (Shift: 1/16), R / V turn `yaw10` by 150 (Shift: 10). Aimed at a free item they move it, else they adjust the next one. Deriving the offset from the hit point is not done.
 
 ## Overlap
 

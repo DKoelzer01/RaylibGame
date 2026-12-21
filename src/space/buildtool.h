@@ -3,7 +3,7 @@
 
 #include <string>
 #include <vector>
-#include "plots.h" // Part, held by value in PartEdit (#1684)
+#include "plots.h" // Part, held by value in PartEdit (#1684); FreeXform (#3289)
 #include "composed.h" // AnvilStrike (#1613)
 #include "forge.h" // ForgeMove (#1613 slice 3)
 
@@ -33,6 +33,16 @@ struct Vector3;
 // the ground: snapping to a nearby plot's grid or starting a new plot), LMB removes a part and
 // refunds it. Parts cost their material (bricks, planks, iron plate...). A part placed against the ground clears the
 // terrain inside its cells and fills the ground under them, so it neither floats nor sinks.
+// (#3289) Free placement of decor (IsFreePlaceable): the build keys' nudge and turn. Single player only: no net message
+// carries a free transform. dx/dz: 1/16-cell steps along the plot's x and z; dyaw: 0.1 degrees.
+struct DecorDelta { int dx = 0, dz = 0, dyaw = 0; };
+struct DecorPose { Int3 cell; FreeXform x; };
+struct PlayerInput;
+// This frame's keys: the nudge keys relative to `forward` (the plot axis away from the viewer), R/V turn; Shift: fine steps.
+DecorDelta BuildTool_DecorKeys(const PlayerInput& in, Int3 forward);
+// The pose moved by d: an offset past a cell's edge carries into the next cell, the yaw wraps into 0..3599.
+DecorPose BuildTool_DecorNudge(Int3 cell, FreeXform x, DecorDelta d);
+
 struct BuildToolState {
     bool active = false;
     int part = 0;           // PartType
@@ -41,6 +51,7 @@ struct BuildToolState {
     int autoPart = -1;          // the part the automatic facing was last reset for (another part: automatic again)
     int material = 0;       // BuildMaterial index for shapes
     int variant = 0;        // (#1427 L7a) a machine item's variant step (its Part::material)
+    DecorDelta decor;       // (#3289) what the keys added to the next decor item (another part or G: none)
     float reach = 8.0f;
 };
 extern BuildToolState& buildTool; // the local PlayerSession's (#313)
