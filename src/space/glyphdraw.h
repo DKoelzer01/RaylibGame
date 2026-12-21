@@ -2,7 +2,7 @@
 // Drawing input for drawn glyphs (#3793 step 3): stroke recorder + quick-pick state. Pure logic; no rendering.
 #include <string>
 #include <vector>
-#include "glyphs.h"         // GlyphReading, ReadGlyph
+#include "glyphs.h"         // GlyphReading, ReadGlyph, Glyphs_Unlocked
 #include "sealrecognizer.h" // Stroke, SynthesizeSeal, Vector2 (raylib)
 #include "magicsight.h"     // MagicPlayerState
 
@@ -26,3 +26,15 @@ private:
 };
 
 GlyphReading GlyphReadFromRecorder(const GlyphRecorder& recorder, int tier); // returns ReadGlyph(recorder.Strokes(), tier)
+
+struct GlyphQuickPick {
+    void Build(const MagicPlayerState& me, int tier); // items_ = Glyphs_Unlocked(me, tier); cursor_ = 0
+    void MoveNext(); // cursor_ = (cursor_ + 1) % items_.size(); no-op when empty
+    void MovePrev(); // cursor_ = (cursor_ + items_.size() - 1) % items_.size(); no-op when empty
+    int Cursor() const;
+    std::string Current() const; // "" when items_ empty
+    GlyphReading Confirm() const; // empty: GlyphReading{} (ok=false). Else ok=true, precision=kGlyphQuickPickPrecision; entry in SigilSigns() -> sigil, VerbSigns() -> verb, ModifierSigns() -> modifiers.push_back(e).
+private:
+    std::vector<std::string> items_;
+    int cursor_ = 0;
+};

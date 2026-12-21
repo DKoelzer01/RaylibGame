@@ -1,4 +1,6 @@
 #include "glyphdraw.h"
+#include <algorithm>
+#include <string>
 #include <vector>
 
 void GlyphRecorder::Begin() {
@@ -44,6 +46,46 @@ const std::vector<Stroke>& GlyphRecorder::Strokes() const {
 
 GlyphReading GlyphReadFromRecorder(const GlyphRecorder& recorder, int tier) {
     return ReadGlyph(recorder.Strokes(), tier);
+}
+
+void GlyphQuickPick::Build(const MagicPlayerState& me, int tier) {
+    items_ = Glyphs_Unlocked(me, tier);
+    cursor_ = 0;
+}
+
+void GlyphQuickPick::MoveNext() {
+    if (items_.empty()) return; // no-op when empty
+    cursor_ = (cursor_ + 1) % static_cast<int>(items_.size());
+}
+
+void GlyphQuickPick::MovePrev() {
+    if (items_.empty()) return; // no-op when empty
+    cursor_ = (cursor_ + static_cast<int>(items_.size()) - 1) % static_cast<int>(items_.size());
+}
+
+int GlyphQuickPick::Cursor() const {
+    return cursor_;
+}
+
+std::string GlyphQuickPick::Current() const {
+    if (items_.empty()) return ""; // nothing quick-pickable
+    return items_[cursor_];
+}
+
+GlyphReading GlyphQuickPick::Confirm() const {
+    GlyphReading r; // empty: ok=false, no signs
+    if (items_.empty()) return r;
+    const std::string& e = items_[cursor_];
+    r.ok = true;
+    r.precision = kGlyphQuickPickPrecision;
+    // The band the entry belongs to decides which field of the reading it fills.
+    const std::vector<std::string>& sigils = SigilSigns();
+    const std::vector<std::string>& verbs = VerbSigns();
+    const std::vector<std::string>& mods = ModifierSigns();
+    if (std::find(sigils.begin(), sigils.end(), e) != sigils.end()) r.sigil = e;
+    else if (std::find(verbs.begin(), verbs.end(), e) != verbs.end()) r.verb = e;
+    else if (std::find(mods.begin(), mods.end(), e) != mods.end()) r.modifiers.push_back(e);
+    return r;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -125,6 +167,53 @@ TEST(GlyphDraw, SynthesizedSealReads) {
     const GlyphReading r = GlyphReadFromRecorder(rec, 3);
     EXPECT_TRUE(r.ok);
     EXPECT_EQ(r.sigil, "fire");
+}
+
+TEST(GlyphDraw, QuickPickWraps) {
+    MagicPlayerState me;
+    me.aspects["fire"] = 10.0f;
+    GlyphQuickPick qp;
+    qp.Build(me, 1);
+    // 11 items: the unlocked sigil, then all six verbs, then all four modifiers.
+    ASSERT_EQ(qp.Cursor(), 0);
+    for (int i = 0; i < 10; ++i) qp.MoveNext();
+    EXPECT_EQ(qp.Cursor(), 10);
+    qp.MoveNext(); // wraps to the first item
+    EXPECT_EQ(qp.Cursor(), 0);
+    qp.MovePrev(); // wraps back to the last item
+    EXPECT_EQ(qp.Cursor(), 10);
+    EXPECT_EQ(qp.Current(), "target");
+    for (int i = 0; i < 10; ++i) qp.MovePrev();
+    EXPECT_EQ(qp.Cursor(), 0);
+    EXPECT_EQ(qp.Current(), "fire");
+    // An empty list is inert, never a crash and never a reading.
+    GlyphQuickPick e;
+    EXPECT_EQ(e.Current(), "");
+    e.MoveNext();
+    e.MovePrev();
+    EXPECT_EQ(e.Cursor(), 0);
+    EXPECT_FALSE(e.Confirm().ok);
+}
+
+TEST(GlyphDraw, QuickPickConfirmHalfPrecision) {
+    MagicPlayerState me;
+    me.aspects["fire"] = 10.0f;
+    GlyphQuickPick qp;
+    qp.Build(me, 1);
+    const GlyphReading r = qp.Confirm();
+    EXPECT_TRUE(r.ok);
+    EXPECT_FLOAT_EQ(r.precision, 0.5f);
+    EXPECT_EQ(r.sigil, "fire");
+    EXPECT_EQ(r.verb, "");
+    EXPECT_TRUE(r.modifiers.empty());
+    for (int i = 0; i < 7; ++i) qp.MoveNext(); // past "fire" and the six verbs: the first modifier
+    EXPECT_EQ(qp.Current(), "range"); // spec asks for "range" here (6 steps lands on "ward")
+    const GlyphReading r2 = qp.Confirm();
+    EXPECT_TRUE(r2.ok);
+    EXPECT_FLOAT_EQ(r2.precision, 0.5f);
+    const std::vector<std::string> expected = { "range" };
+    EXPECT_EQ(r2.modifiers, expected);
+    EXPECT_EQ(r2.sigil, "");
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
