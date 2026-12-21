@@ -1278,6 +1278,9 @@ bool NetRead(NetReader& r, MsgCaravanState& m) {
         NetCaravanGood g; g.item = r.str(64); g.stock = r.vari();
         if (g.item.empty() || g.stock < 0 || g.stock > 1000000) r.ok = false;
         m.goods.push_back(g);
+    }
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgForgeAction& m) {
     Id(w, NetMsg::ForgeAction); w.varu(m.body); w.u32(m.plot); w.vari(m.part); w.u8(m.op); w.u8(m.stroke);
     w.u8((uint8_t)m.x); w.u8((uint8_t)m.y); w.u8((uint8_t)m.dx); w.u8((uint8_t)m.dy);
