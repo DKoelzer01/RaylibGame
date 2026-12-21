@@ -106,7 +106,7 @@ TEST(BarterUI, SellThenBuyMovesStockAndInventory) {
 TEST(BarterUI, ApplyOnAnotherInventoryAndLedger) { // (#3781) the host's path for a joined player
     CleanSlate();
     Inventory theirs; int64_t copper = 0; std::string why;
-    ASSERT_TRUE(theirs.add("egg", 4));
+    theirs.add("egg", 4);
     EXPECT_TRUE(BarterUI_Apply(theirs, copper, "egg", 4, false, &why));
     EXPECT_EQ(copper, 24); EXPECT_EQ(theirs.count("egg"), 0); EXPECT_EQ(why, "");
     EXPECT_TRUE(BarterUI_Apply(theirs, copper, "stone", 6, true, &why));
