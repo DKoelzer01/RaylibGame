@@ -1949,6 +1949,9 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
 - GPU perf jobs and perf scenarios run at the minimum settings preset: every graphics quality option at its lowest or
   off (so no MSAA). The results state the settings they ran with. Per-option A/B env switches still win over the preset.
 - Every perf baseline is re-measured once #5170 lands; numbers from before and after can't be compared.
+- What the minimum may turn off (user, 2026-12-21): decorative foliage (grass) may be off. Plants the player can interact
+  with (trees, bushes, loose stones) can't be disabled, so the preset must not use a switch that hides them.
+- The flying leg of perf/horizon-view flies in real time if possible, instead of a fixed distance per frame.
 
 ## Low graphics preset: new knobs, env-first (user, 2026-12-21, 15:20 CST, #4888)
 - Option C: add the missing quality knobs (shadow map size, SSAO and contact shadows, bloom, tree distance, grass,
@@ -1958,3 +1961,20 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
 
 ## Subagent slot pool recovers one step per 10 minutes (user, 2026-12-21)
 - After a load peak the slot pool climbs back one step per 10 minutes of lower load (it was 30).
+
+## Claude subagents in every topic lane until Thursday 12-24 (user, 2026-12-21, 17:30 CST)
+- The weekly Claude limit is to be used up before Thursday 12-24 (the limit was doubled and a usage reset expires then).
+  Until 11:00 CST that day every topic lane may use Claude subagents for all new tasks, whether local mode is on or off;
+  the route is the one in "Claude subagents replace the local route while local mode is on".
+- Unchanged: an issue per task, slot leases, review rules, CI green before `ready`, and the user's OK for develop and main.
+  Afterwards new tasks go back to the local route.
+- No local delegates or code_worker jobs until then (user, 2026-12-21, about 17:40 CST): all of this work is done by
+  Claude. A lane whose task waits on a queued delegate or local job cancels it and does the task with a Claude subagent.
+  Lanes that run out of work get more.
+
+## GPU CI on AMD: a trial, then a PR / nightly / weekly split (user, 2026-12-21, #5178)
+- The game supports NVIDIA and AMD with no hard dependency on either. First a report-only trial on devbox's MI25, beside
+  the current Intel job. It waits until the card's cooling is sorted.
+- If it passes: PRs run the affected tests with drawing tests on the MI25; nightly runs smoke tests on the MI25 and the
+  regression tests that need no GPU; the weekly Thursday run is the full regression on both AMD and NVIDIA, including
+  speed and image checks.
