@@ -1750,9 +1750,13 @@ static void DrawSkills() {
     // locked or not yet (grey). Each node: its name, ranks and effect; hover for its cost, what it needs and why not.
     bool any = false;
     const int kNodeCols = 3; // (4 left names and their ranks overlapping at 1080p)
-    const float gap = fh * 0.6f, nodeW = (ImGui::GetContentRegionAvail().x - gap * (kNodeCols - 1)) / kNodeCols, nodeH = fh * 5.0f;
+    const float gap = fh * 0.6f, nodeW = (ImGui::GetContentRegionAvail().x - gap * (kNodeCols - 1)) / kNodeCols;
     for (int tier = 1; tier <= kSkillTiers; ++tier) {
         const int need = kSkillTierLevel[tier - 1];
+        float descPx = 0.0f; // (#3379) the tier's tallest wrapped description: its tiles all grow to show it whole
+        for (const PerkDef& p : Skills_Perks())
+            if (p.skill == d.id && p.tier == tier) descPx = std::max(descPx, ImGui::GetFont()->CalcTextSizeA(fh * 0.85f, FLT_MAX, nodeW - 2.0f * fh * 0.4f, p.text.c_str()).y);
+        const float nodeH = Skills_NodeHeight(fh, descPx);
         ImGui::TextColored(level >= need ? ImVec4(0.6f, 0.85f, 1.0f, 1.0f) : ImVec4(0.5f, 0.5f, 0.55f, 1.0f), "Tier %d  (level %d)%s", tier, need, level >= need ? "" : "  - locked");
         int col = 0;
         for (const PerkDef& p : Skills_Perks()) {
@@ -1776,13 +1780,14 @@ static void DrawSkills() {
             const float pad = fh * 0.4f, small = fh * 0.8f;
             dl->PushClipRect(ImVec2(a.x + 2, a.y + 2), ImVec2(b.x - 2, b.y - 2), true); // every line stays in its node
             dl->AddText(ImVec2(a.x + pad, a.y + pad), text, p.name.c_str());
-            // the effect: at most two lines (the rest in the tooltip), above the status row
+            // the effect: the whole wrapped text (#3379), above the status row
             dl->PushClipRect(ImVec2(a.x, a.y), ImVec2(b.x, b.y - pad - small * 1.15f), true);
             dl->AddText(ImGui::GetFont(), fh * 0.85f, ImVec2(a.x + pad, a.y + pad + fh * 1.25f), IM_COL32(190, 196, 206, 255), p.text.c_str(), nullptr, nodeW - 2.0f * pad);
             dl->PopClipRect();
             // the status row: what you can do (or why not: just "locked" under a locked tier, whose header says so) and the ranks
             const char* status = slotted ? "slotted" : full ? "learned" : canLearn ? "can learn" : level < perkNeed ? "locked" : why.c_str(); // (click the node: the tooltip says so)
-            const char* ranks = TextFormat("rank %d/%d", rank, p.ranks);
+            const std::string rankText = Skills_RankText(p, rank);
+            const char* ranks = rankText.c_str();
             const float rw = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, ranks).x;
             dl->PushClipRect(ImVec2(a.x, a.y), ImVec2(b.x - pad - rw - pad, b.y), true);
             dl->AddText(ImGui::GetFont(), small, ImVec2(a.x + pad, b.y - pad - small), canLearn ? IM_COL32(230, 180, 60, 255) : IM_COL32(130, 136, 146, 255), status);
@@ -1793,7 +1798,7 @@ static void DrawSkills() {
                 ImGui::BeginTooltip();
                 ImGui::TextUnformatted(p.name.c_str());
                 ImGui::TextDisabled("%s", p.text.c_str());
-                ImGui::TextDisabled("%d point%s a rank, %d rank%s", p.cost, p.cost == 1 ? "" : "s", p.ranks, p.ranks == 1 ? "" : "s");
+                ImGui::TextDisabled("%s", Skills_CostText(p).c_str());
                 ImGui::TextDisabled("kind: %s", p.kind == PerkKind::Passive ? "passive" : p.kind == PerkKind::Keystone ? "keystone" : p.kind == PerkKind::Ability ? "ability" : p.kind == PerkKind::Capstone ? "capstone" : "infinite");
                 if (canLearn) ImGui::TextColored(UiWarn(), "Click to learn a rank");
                 if (!p.needs.empty()) {
@@ -1813,7 +1818,8 @@ static void DrawSkills() {
     if (!any) ImGui::TextDisabled("%s's perks come in the next update; its XP and levels count already.", d.name.c_str());
     ImGui::Separator();
     // (#828) The Loadouts section: the two keystone loadouts (Combat and Work), each with its slotted perks and the
-    // remaining slots. For the selected skill, any Keystone with rank > 0 that is not slotted gets a Slot button.
+    // remaining slots. For the selected skill, any Keystone with rank > 0 that is not slotted gets a Slot button, on a
+    // "Can slot" line under its own loadout (#3379: listed after both, it read as a Work slot).
     ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.35f, 1.0f), "Loadouts");
     ImGui::SameLine();
     ImGui::TextDisabled("Combat level %d", Skills_CombatLevel(st));
@@ -1837,27 +1843,26 @@ static void DrawSkills() {
             }
             ImGui::EndDisabled();
         }
-    }
-    // For the selected skill, every Keystone with rank > 0 that is not slotted gets a Slot button.
-    for (const PerkDef& p : Skills_Perks()) {
-        if (p.skill != d.id || p.kind != PerkKind::Keystone) continue;
-        const int rank = st.ranks.count(p.id) ? st.ranks.at(p.id) : 0;
-        if (rank <= 0 || Skills_IsSlotted(st, p.id)) continue;
-        ImGui::Text("  %s", p.name.c_str());
-        ImGui::SameLine();
-        const std::string canSlot = Skills_CanSlot(st, p.id);
-        const std::string swapBlocked = Skills_SwapBlocked();
-        const bool disabled = !canSlot.empty() || !swapBlocked.empty();
-        ImGui::BeginDisabled(disabled);
-        if (ImGui::SmallButton(TextFormat("Slot##%s", p.id.c_str()))) {
-            if (gSkillSlotRequest) gSkillSlotRequest(p.id, true);
-            else Skills_Slot(st, p.id);
+        const std::vector<std::string> candidates = Skills_SlotCandidates(st, d.id, loadout);
+        if (!candidates.empty()) ImGui::TextDisabled("  Can slot:");
+        for (const std::string& id : candidates) {
+            const PerkDef* pd = Skills_FindPerk(id);
+            ImGui::Text("    %s", pd ? pd->name.c_str() : id.c_str());
+            ImGui::SameLine();
+            const std::string canSlot = Skills_CanSlot(st, id);
+            const std::string swapBlocked = Skills_SwapBlocked();
+            const bool disabled = !canSlot.empty() || !swapBlocked.empty();
+            ImGui::BeginDisabled(disabled);
+            if (ImGui::SmallButton(TextFormat("Slot##%s", id.c_str()))) {
+                if (gSkillSlotRequest) gSkillSlotRequest(id, true);
+                else Skills_Slot(st, id);
+            }
+            if (ImGui::IsItemHovered()) {
+                if (!canSlot.empty()) ImGui::SetTooltip("%s", canSlot.c_str());
+                else if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
+            }
+            ImGui::EndDisabled();
         }
-        if (ImGui::IsItemHovered()) {
-            if (!canSlot.empty()) ImGui::SetTooltip("%s", canSlot.c_str());
-            else if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
-        }
-        ImGui::EndDisabled();
     }
     ImGui::Separator();
     const int spent = Skills_PointsSpent(st, d.id);

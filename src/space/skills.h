@@ -128,6 +128,16 @@ bool Skills_Flag(const SkillState& s, const std::string& flag);
 // An infinite perk's bonus at `rank`: maxBonus * (1 - 0.97^rank), 0 for rank <= 0 (the table's value is the max bonus).
 double Skills_InfiniteBonus(double maxBonus, int rank);
 
+// (#3379) The Skills tab's texts and layout, pure so tests can read them.
+// "rank 2/3"; an infinite perk has no cap, so "rank N" and its current bonus ("rank 10  +3.9%").
+std::string Skills_RankText(const PerkDef& p, int rank);
+// "1 point a rank, 3 ranks"; an infinite perk: "1 point a rank, no rank cap".
+std::string Skills_CostText(const PerkDef& p);
+// The learnt, unslotted keystones of `skill` when its loadout is `l` (else none), in table order.
+std::vector<std::string> Skills_SlotCandidates(const SkillState& s, const std::string& skill, Loadout l);
+// A perk tile's height (px): name, the whole wrapped description (descPx tall), the status row; at least 5 font heights.
+float Skills_NodeHeight(float fontPx, float descPx);
+
 // The world's XP rate (Q6: 0.5, 1, 2 or 5; saved with the world as "xp_rate", new worlds take the New World screen's).
 inline float worldXpRate = 1.0f;
 
