@@ -12,7 +12,7 @@ class Scene;
 void Belts_Draw3D(Scene& world);      // before InstanceBatch_Flush
 void Belts_DrawIcons(Scene& world);   // after it: the icon decals on the items drawn this frame
 
-struct BeltDrawStats { int runs = 0, segments = 0, chevrons = 0, items = 0, icons = 0; };
+struct BeltDrawStats { int runs = 0, segments = 0, lifts = 0, chevrons = 0, items = 0, icons = 0; };
 const BeltDrawStats& Belts_LastStats(); // the last frame's (tests, captures)
 
 #endif

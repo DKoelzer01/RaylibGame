@@ -147,6 +147,7 @@ struct CreatureSpec {
     float throwDamage = 6.0f, throwMin = 5.0f, throwRange = 14.0f, throwWindUp = 0.6f, throwCooldown = 2.8f;
     // (#3252) squad=1: roles (thrower / front / flanker) and attack tokens for a group. Off (0) for every species unless its row says so.
     bool squad = false;
+    bool memory = false; // (#3268) remembers its target's last known place and searches there
     int squadTokens = 2;                       // at most this many group members in an attack (wind-up or recovery) at once
     float squadFlankCircle = 3.0f, squadFlankAttack = 0.4f; // a flanker: circle weight x, attack weights (light, heavy, feint) x
     float squadBackMargin = 2.0f;              // the thrower backs off under throwMin + this
@@ -162,6 +163,7 @@ struct CreatureSpec {
     int corrode = 0;
     // Its attack (the combat steps' timing: telegraphed wind-up, the strike, a cooldown).
     float damage = 8.0f, reach = 1.0f, windUp = 0.5f, cooldown = 1.2f, knockback = 6.0f, poise = 0.0f;
+    bool parryResist = false; // (#3686) bosses/heavies resist a parry's stagger: the parry wears their poise instead (damage.h Poise_Parry); creatures.txt parry_resist=1
     // (#3092) Scavenger moves: picker weights (0 = never; all four of circle/back/heavy/feint at 0 = the old attack code),
     float mvLight = 1.0f, mvCircle = 0.0f, mvBack = 0.0f, mvHeavy = 0.0f, mvFeint = 0.0f;
     float cunning = 0.0f; MoveTune mt; CunningTune cn; // (#3248) cunning 0..1: 0 is a beast (ignores the target's guard and weapon)
@@ -179,6 +181,7 @@ struct CreatureSpec {
     int capPerChunk = 2;       // alive at once per 64 m chunk
     float respawn = 600.0f;    // s for a chunk to refill one, after it was cleared
     bool nests = false;        // larger caves hold a nest: destroyed, the chunk stops respawning
+    bool elite = true;     // (#3355) elite=0 opts a species out of the elite roll (default: a non-passive species may spawn as an elite)
     uint32_t regions = 0;      // (#1740, #1465) region=karst,flooded: a bit per UndergroundRegion it spawns in; 0 any region
     std::vector<std::pair<std::string, int>> loot; // extra drops on top of animals.txt's
     // (#1227) A front shield: shield= of a non-blunt hit from in front (within shieldArc degrees of its facing) is stopped; blunt
@@ -207,6 +210,7 @@ inline bool Creature_HasMoves(const CreatureSpec& c) { return c.mvCircle > 0.0f 
 // difficulty -1: key@peaceful|normal|hard|easy= tokens are checked but not applied; 0/1/2/3: those for that difficulty are applied after all plain tokens
 bool Creatures_ParseLine(const std::string& line, CreatureSpec& out, std::string* error = nullptr, int difficulty = -1);
 const CreatureSpec* Creature_Spec(const std::string& speciesId); // resources/data/creatures.txt; nullptr: a plain animal
+bool Creature_CanBeElite(const CreatureSpec* cs); // (#3355) a creatures.txt species that is not Passive, not a nest species and not opted out (elite=0); nullptr: false
 const std::vector<CreatureSpec>& Creature_All();
 bool Creatures_TestAdd(const std::string& line, std::string* error = nullptr); // tests: add or replace a row
 bool Creatures_On(); // RAYLIBGAME_CREATURES=0: the old hostile/night animal code (A/B)
@@ -397,6 +401,15 @@ void Creatures_SetWeaponRules(bool on);
 bool Creatures_Habits(); // (#3281) true unless env RAYLIBGAME_HABITS is set to 0, false or off; read once, cached
 void Creatures_SetHabits(bool on); // overrides it (the gym A/B flag)
 
+// (#3268) One slot: where the last target was last seen/heard. Pack sharing is a later slice.
+struct TargetMemory {
+    uint64_t id = 0;           // percept id the memory is about (0 = none)
+    Vector3 lastSeen{};        // where it last saw that target
+    double lastSeenAt = -1.0;  // sim time (BrainInput::now) of that sighting
+    double lastHeardAt = -1.0; // sim time of the last time it heard that target
+    bool has = false;
+};
+
 constexpr uint32_t kBrainRngDefault = 0x9E3779B9u;
 struct BrainState {
     Mood mood = Mood::Idle;
@@ -405,7 +418,7 @@ struct BrainState {
     double angryUntil = -1.0;  // defensive / territorial: after a hit
     uint64_t angryAt = 0;
     MotorState motor;          // (#3091) attack timers
-    MoveKind move = MoveKind::Approach; double moveEnd = 0.0, gapUntil = -1e9, nextPick = 0.0; bool heavy = false; int strafe = 1; uint32_t rng = kBrainRngDefault; FightMemory mem;
+    MoveKind move = MoveKind::Approach; double moveEnd = 0.0, gapUntil = -1e9, nextPick = 0.0; bool heavy = false; int strafe = 1; uint32_t rng = kBrainRngDefault; FightMemory mem; TargetMemory tmem;
     Vector3 goal{};            // alert: where the noise was; flee / retreat: what it runs from
     double awakeUntil = -1.0;  // (#1227) a light sleeper: awake until (a minute after the last light near, or a hit)
     Knobs knobs; bool personaSet = false; // (#3249) from the creature's id, never saved
@@ -433,6 +446,32 @@ struct BrainOut {
 };
 
 BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt);
+
+// (#3689) The mind scheduler: a hard per-frame time budget for creature AI, round-robin over the minds, in place of the
+// distance tiers of #1650. Overload shows as reaction delay (a mind decides less often), never as a longer frame.
+// GUESS numbers, #3689; the ruling behind them is decisions.md 2026-11-23.
+namespace MindSched {
+    constexpr double kBudgetMs = 2.0;        // ms of AI time per frame
+    constexpr int kMaxActive = 200;          // most minds deciding in one frame
+    constexpr int kMaxEngaged = 30;          // most of them engaged (a target, or in combat)
+    constexpr double kDefaultMindMs = 0.05;  // ms one mind is assumed to cost before anything is measured
+}
+struct MindPlanIn {
+    int count = 0;                            // minds this frame
+    const uint8_t* engaged = nullptr;         // count flags, 0/1: engaged[k] is mind k
+    int cursor = 0;                           // round-robin start, 0 <= cursor < count
+    double budgetMs = MindSched::kBudgetMs;   // ms of AI time this frame
+    double perMindMs = MindSched::kDefaultMindMs; // the measured mean ms one mind cost last frame
+    int maxActive = MindSched::kMaxActive;
+    int maxEngaged = MindSched::kMaxEngaged;
+};
+struct MindPlanOut {
+    std::vector<int> order;   // the minds to run this frame, engaged first
+    int nextCursor = 0;       // where the next frame starts: past the last mind run
+};
+// Which minds run this frame, in run order: the engaged first, then the rest, each group from `in.cursor` round-robin;
+// at most min(in.maxActive, in.budgetMs / in.perMindMs) minds, at most in.maxEngaged of them engaged.
+void Mind_Plan(const MindPlanIn& in, MindPlanOut* out);
 
 // (#1225) A creature's throw: the launch velocity (body-local) from `from` to land on `to`, at `speed` m/s under gravity `g` along
 // -up (the flatter of the two arcs). False when out of reach at that speed (vel is then the 45-degree lob toward it).

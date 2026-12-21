@@ -517,10 +517,10 @@ std::shared_ptr<const MapWater> SampleWater(const WaterField::Snapshot& snap, ui
     auto w = std::make_shared<MapWater>();
     const float cs = WaterField::CellSize();
     for (const WaterField::Site& s : snap.sites) {
-        if (s.body != body || s.bricks.empty()) continue;
+        if (s.body != body || s.bricks->empty()) continue;
         MapWaterSite ms;
         ms.origin = s.origin; ms.e = s.e; ms.n = s.n; ms.u = s.u; ms.lo = s.lo; ms.hi = s.hi;
-        for (const auto& kv : s.bricks) {
+        for (const auto& kv : *s.bricks) {
             const int bi = (int)(kv.first >> 22) - 1024, bj = (int)((kv.first >> 11) & 2047) - 1024, bk = (int)(kv.first & 2047) - 1024;
             const WaterField::Brick& b = *kv.second;
             for (int y = 0; y < WaterField::kBrick; ++y)
@@ -573,7 +573,7 @@ bool MapFeatures_UpdateWater(const Planetoid& body, double now) {
     if (!first && now - st.at < kWaterResampleS) return landed;
     if (first) {
         bool any = false;
-        for (const auto& s : snap->sites) any |= s.body == body.id && !s.bricks.empty();
+        for (const auto& s : snap->sites) any |= s.body == body.id && !s.bricks->empty();
         if (!any) { st.seq = snap->seq; return landed; }
     }
     auto slot = std::make_shared<WaterSlot>();

@@ -1,7 +1,7 @@
 // ui/damage-numbers (#3388): the floating combat numbers. A hit on a hornhide leaves one number carrying both components
 // (a slash of 6 with 4 heat on it deals 10: the entry shows 6 and 4, extraType Heat, and the two add up to the damage dealt);
-// a crit number carries the crit flag; a number on the player carries taken. The setting only hides them: with it off the
-// spawns still count. The camera frames the hit for the last second so the recording shows the fade.
+// a crit number carries the crit flag; a number on the player carries taken. With the setting off nothing spawns (#3473). The
+// camera frames the hit for the last second so the recording shows the fade.
 #include "scenario.h"
 #include "animals.h"
 #include "combat.h"
@@ -101,7 +101,7 @@ SCENARIO("ui/damage-numbers") {
         settings.damageNumbers = false;
         const int n = DamageNumbers_Spawned();
         DamageNumbers_Spawn(0, DVec3(), Vector3{ 0, 1, 0 }, 1.0f, DamageType::Blunt, 0.0f, DamageType::Heat, false, false);
-        c.check("spawns still count with the setting off", DamageNumbers_Spawned() == n + 1);
+        c.check("with the setting off nothing spawns (#3473)", DamageNumbers_Spawned() == n);
         settings.damageNumbers = true;
         return true;
     });

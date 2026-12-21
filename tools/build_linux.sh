@@ -65,6 +65,15 @@ if [ "$GNS" = 1 ]; then
     JOBS="$JOBS" nice -n 10 bash "$REPO/tools/build_gns.sh" "$OUT/deps/gns"
     CMAKE_ARGS+=(-DENABLE_GNS=ON -DGNS_ROOT="$OUT/deps/gns/install")
 fi
+# (#3408) A build folder another checkout configured (the PC runner's instances share ci-persist slots but each has its
+# own _work path) makes cmake refuse: drop that cache and reconfigure. _deps (the raylib checkout) stays.
+if [ -f "$BUILD/CMakeCache.txt" ]; then
+    was=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$BUILD/CMakeCache.txt")
+    if [ -n "$was" ] && [ "$(cd "$was" 2> /dev/null && pwd -P)" != "$(cd "$REPO" && pwd -P)" ]; then
+        echo "build_linux: $BUILD was configured for $was, not $REPO: reconfiguring"
+        rm -rf "$BUILD/CMakeCache.txt" "$BUILD/CMakeFiles"
+    fi
+fi
 # FetchContent keeps its raylib checkout in the build folder: a re-run does not download it again.
 cmake -S "$REPO" -B "$BUILD" -G "Unix Makefiles" "${CMAKE_ARGS[@]}"
 nice -n 10 cmake --build "$BUILD" -j "$JOBS" --target game

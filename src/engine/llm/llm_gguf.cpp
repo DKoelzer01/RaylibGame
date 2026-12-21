@@ -117,6 +117,8 @@ static bool ParseImpl(const uint8_t* buf, size_t size, GgufFile* out, std::strin
             e.arrType = elemType;
             e.arrCount = count;
             const bool tok = e.key.compare(0, 15, "tokenizer.ggml.") == 0;
+            // The per-layer head_count_kv arrays (granite) ride as ints, like the tokenizer ones.
+            const bool hckv = e.key.size() >= 24 && e.key.compare(e.key.size() - 24, 24, ".attention.head_count_kv") == 0;
             if (tok && count > kGgufMaxTokArray) {
                 if (err) *err = "metadata";
                 return false;
@@ -137,7 +139,7 @@ static bool ParseImpl(const uint8_t* buf, size_t size, GgufFile* out, std::strin
                     if (err) *err = "metadata";
                     return false;
                 }
-                if (tok && (elemType == 0 || elemType == 1 || elemType == 2 || elemType == 3 ||
+                if ((tok || hckv) && (elemType == 0 || elemType == 1 || elemType == 2 || elemType == 3 ||
                             elemType == 4 || elemType == 5 || elemType == 10 || elemType == 11)) {
                     e.ints.reserve(static_cast<size_t>(count));
                     for (uint64_t k = 0; k < count; ++k) {

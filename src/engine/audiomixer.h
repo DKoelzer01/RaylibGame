@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <string>
 
-enum class AudioBus : uint8_t { Master, Effects, Creatures, Machines, Ambience, Music, UI, Count };
+enum class AudioBus : uint8_t { Master, Effects, Creatures, Machines, Ambience, Music, UI, Voice, Count };
 // Critical: alarms and creature telegraphs. They are never dropped (they steal any other voice, the oldest critical one
 // last) and they duck the music and ambience while they play.
 enum class AudioPriority : uint8_t { Low, Normal, High, Critical };

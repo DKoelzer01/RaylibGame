@@ -34,8 +34,11 @@ void DamageNumbers_Spawn(uint64_t body, const DVec3& pos, const Vector3& up, flo
 // Split(dealt, e.amount, e.extraAmount) then Spawn(.., p1, e.type, p2, e.extraType, ..)
 void DamageNumbers_FromHit(uint64_t body, const DVec3& pos, const Vector3& up, const DamageEvent& e, float dealt, bool crit, bool taken);
 
-// A hit on the local player: the number sits 1.0 m above the player, shifted 0.8 m toward the source along the ground (so it is not on the crosshair). playerPos and sourceWorld are absolute world; up is the player's world up.
-void DamageNumbers_Taken(const DVec3& playerPos, const Vector3& up, bool hasSource, const DVec3& sourceWorld, float value, DamageType type, float extra, DamageType extraType);
+// (#3473) A hit on the local player: body is the Planetoid netId the player is on, playerLocal / sourceLocal body-local (doubles:
+// a planet-scale position does not fit a float). The number sits 1.0 m above the player along the local up (= playerLocal normalised,
+// +Y when playerLocal is the zero vector), shifted 0.8 m toward the source along the ground. It keeps the body-local point and the
+// draw applies the body's pose each frame, so it turns with the planet.
+void DamageNumbers_Taken(uint64_t body, const DVec3& playerLocal, bool hasSource, const DVec3& sourceLocal, float value, DamageType type, float extra, DamageType extraType);
 
 void DamageNumbers_Split(float dealt, float amount, float extra, float& primary, float& second);
 

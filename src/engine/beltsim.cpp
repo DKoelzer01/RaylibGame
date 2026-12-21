@@ -100,7 +100,11 @@ bool MoveItems(BeltLine& L) {
 } // namespace
 
 void Belt_Step(std::vector<BeltLine>& lines, const BeltSinkFn& sink, std::vector<int>* taken) {
-    std::vector<char> changed(lines.size(), 0);
+    static thread_local std::vector<char> changed; // reused across calls; thread_local: plot worker threads call Belt_Step concurrently
+    changed.assign(lines.size(), 0);
+    bool anyAwake = false;
+    for (size_t i = 0; i < lines.size(); ++i) if (!lines[i].asleep) { anyAwake = true; break; }
+    if (!anyAwake) return; // all asleep: the old loop skipped every line, changed stayed zero and the wake pass woke nothing
     for (size_t i = 0; i < lines.size(); ++i) {
         BeltLine& L = lines[i];
         if (L.asleep) continue;
@@ -182,6 +186,7 @@ int64_t Belt_PosOf(const ConduitRun& run, CInt3 slot) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+#include "beltsync.h"
 #include <chrono>
 #include <cstdio>
 
@@ -497,5 +502,75 @@ TEST(BeltSim, Geometry) {
         const CInt3 q = Belt_PointAt(r, p);
         EXPECT_EQ(Belt_PosOf(r, { q.x / kBeltSub, q.y / kBeltSub, q.z / kBeltSub }), p);
     }
+}
+
+TEST(BeltSim, VerticalLiftCarry) {
+    ConduitRun r;
+    r.id = 7; r.kind = ConduitKind::Belt; r.material = "basic"; r.size = kBeltWidth;
+    r.points = { { 2, 0, 4 }, { 2, 8, 4 }, { 18, 8, 4 } };   // up 8 slots, then 16 along x (#3997)
+    const BeltLine l = Belt_MakeLine(r, 4);
+    EXPECT_EQ(l.length, 24 * kBeltSub);                              // (8 + 16) slots * kBeltSub
+    EXPECT_EQ(Belt_PointAt(r, 4 * kBeltSub), (CInt3{ 16, 32, 32 })); // mid-lift: 4 slots up
+    EXPECT_EQ(Belt_PosOf(r, { 2, 4, 4 }), 4 * kBeltSub);
+    EXPECT_EQ(Belt_PosOf(r, { 10, 8, 4 }), 16 * kBeltSub);
+    EXPECT_EQ(Belt_PosOf(r, { 2, 8, 5 }), -1);
+    std::vector<BeltLine> lines{ l };
+    lines[0].end = BeltEnd::Sink; lines[0].sink = 3;
+    std::vector<int> got;
+    const auto sink = [&](int, int item) { got.push_back(item); return true; };
+    EXPECT_TRUE(Belt_TryInsert(lines[0], 10, 0));
+    for (int t = 0; t < 4; ++t) Belt_Step(lines, sink);   // the tail clears kBeltGap from position 0
+    EXPECT_TRUE(Belt_TryInsert(lines[0], 11, 0));
+    for (int t = 0; t < 4; ++t) Belt_Step(lines, sink);
+    EXPECT_TRUE(Belt_TryInsert(lines[0], 12, 0));
+    for (int t = 0; t < 60; ++t) Belt_Step(lines, sink);
+    EXPECT_EQ(got, (std::vector<int>{ 10, 11, 12 }));     // FIFO up the lift and off the end
+}
+
+// (#4877) The step refactor must not change behaviour: a fixed 3-line fixture stepped 5 times.
+TEST(Belt, StepMatchesPinnedFixture) {
+    std::vector<BeltLine> lines = { Line(1, 32, 6), Line(2, 48, 4), Line(3, 32, 2) };
+    lines[0].end = BeltEnd::Sink; lines[0].sink = 0;   // sink 0 takes
+    lines[1].end = BeltEnd::Sink; lines[1].sink = 1;   // refuses
+    lines[2].end = BeltEnd::Sink; lines[2].sink = 2;   // refuses; starts asleep
+    Belt_TryInsert(lines[0], 1, 20);
+    Belt_TryInsert(lines[1], 2, 0);
+    Belt_TryInsert(lines[1], 3, 16);
+    Belt_TryInsert(lines[2], 4, 0);
+    lines[2].asleep = true;
+    int sinkCalls = 0;
+    const BeltSinkFn sink = [&](int s, int) { ++sinkCalls; return s == 0; };
+    std::vector<int> taken;
+    for (int t = 0; t < 5; ++t) Belt_Step(lines, sink, &taken);
+    EXPECT_EQ(sinkCalls, 1);                     // only line 0's front reached its end (step 3)
+    EXPECT_EQ(taken, (std::vector<int>{ 0 }));
+    EXPECT_TRUE(lines[0].items.empty());
+    EXPECT_TRUE(lines[0].asleep);                // empty since step 4
+    EXPECT_EQ(Positions(lines[1]), (std::vector<int64_t>{ 36, 20 }));
+    EXPECT_FALSE(lines[1].asleep);
+    EXPECT_EQ(Positions(lines[2]), (std::vector<int64_t>{ 0 }));
+    EXPECT_TRUE(lines[2].asleep);                // never woke: nothing feeds it
+    EXPECT_EQ(Belt_PlotChecksum(lines), 790469576u);
+}
+
+// (#4877) With every line asleep the step changes nothing: no movement, no sink call, no wake.
+TEST(Belt, AllAsleepStepReturnsUnchanged) {
+    std::vector<BeltLine> lines = { Line(1, 64, 6), Line(2, 48, 4), Line(3, 32, 2) };
+    lines[0].end = BeltEnd::Sink; lines[0].sink = 0;
+    lines[1].end = BeltEnd::Belt; lines[1].outLine = 0; lines[1].outPos = 0;
+    lines[2].end = BeltEnd::Sink; lines[2].sink = 1;
+    Belt_TryInsert(lines[0], 1, 0);
+    Belt_TryInsert(lines[1], 2, 16);
+    Belt_TryInsert(lines[2], 3, 0);
+    for (BeltLine& l : lines) l.asleep = true;
+    const uint32_t before = Belt_PlotChecksum(lines);
+    int sinkCalls = 0;
+    const BeltSinkFn sink = [&](int, int) { ++sinkCalls; return true; };
+    std::vector<int> taken;
+    Belt_Step(lines, sink, &taken);
+    EXPECT_EQ(Belt_PlotChecksum(lines), before);
+    EXPECT_EQ(sinkCalls, 0);
+    EXPECT_TRUE(taken.empty());
+    for (const BeltLine& l : lines) EXPECT_TRUE(l.asleep);
 }
 #endif

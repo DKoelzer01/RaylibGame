@@ -5,13 +5,13 @@ Three places run checks, each for what it can do safely.
 | Where | Workflow | Triggers | What |
 | --- | --- | --- | --- |
 | GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
-| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job), the GPU bit-exact check (`--test-terrain-gpu` on EGL), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh`, the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` |
-| The user's PC | none (agents and the user) | by hand, the midnight regression | rendering, visual baselines and captures, perf timing (quiet windows), the local half of the regression (`tools/regression.sh planet --only local`; the full run when asked) |
+| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`, `cpu`; the PC runner is retired, 2026-12-19) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL; `gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
+| gpu-jobs on devbox (RTX 2080 SUPER, mid tier) and deweyserver (Intel UHD 630, budget tier) | none (the `gpu_job_add` queue) | by hand | rendering, visual baselines and captures, perf timing. Replaces the retired home PC (2026-12-19); the local half of the regression (`tools/regression.sh planet --only local`) has no scheduled run there yet |
 
 Why the split: the repo is public, so hosted runners are free and safe for code from anyone (read-only token, no
 secrets, throwaway VMs). The self-hosted runner sits on the home server, so it only runs code that is already on a
-protected branch (or that the owner starts by hand). Rendering and timing need the real GPU and display and a quiet
-machine, which only the PC has.
+protected branch (or that the owner starts by hand). Rendering and timing need a real GPU and a quiet
+machine, which the hosted runners don't give; the gpu-jobs above do (historical, PC era: only the home PC had them).
 
 ## PR checks (hosted)
 
@@ -21,7 +21,7 @@ machine, which only the PC has.
   an error; a `kNetProtocol` not reserved in `tools/ci/protocol_reservations.txt` (or one marked "(unused)") is an error
   (#1480), and so is a `kSaveVersion` (`save <n>` lines, #1881) or a changed `kErosionBakeVersion` (`erosion <n>` lines,
   #2009). Check 7 (`tools/ci/reservation_clash.sh`, #2009) fails a number this branch reserves when `origin/staging`,
-  `origin/ladder` or an open PR into them reserves it for another issue. It also decides whether the builds run: a change touching only Markdown, `docs/`, root images or `.claude/`
+  `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a change touching only Markdown, `docs/`, root images or `.claude/`
   skips them.
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),
   MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root.
@@ -56,22 +56,22 @@ variable `SELF_HOSTED_ENABLED` = `true`. While it is unset, the job is skipped a
 runner). `NIGHTLY_BRANCH` (optional) picks the branch the nightly run builds, default `staging`; a schedule only
 fires from the default branch's copy of the workflow (`staging` since 2026-11-29, #2329), so the cron here is the nightly.
 
-The runners (three ephemeral GPU runners in Docker on deweyserver, all with the labels below; a job takes whichever is
-free) need: the packages of `tools/linux/Dockerfile.build` (build-essential, cmake, git,
+The runners (ephemeral runners in Docker on deweyserver, all with the labels below; a job takes whichever is
+free; historical, 2026-11: three, with NVIDIA GPUs) need: the packages of `tools/linux/Dockerfile.build` (build-essential, cmake, git,
 curl, libssl-dev, libegl1) plus ccache, the NVIDIA container runtime with `NVIDIA_VISIBLE_DEVICES=all` and
 `NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility` (the GPU step fails loudly on the null GL), and the labels
-`raylibgame-linux` and `gpu`. Builds, the erosion bake cache and ccache persist in `<runner work>/RaylibGame/ci-persist`.
+`raylibgame-linux`, `gpu` and `cpu` (historical: the retired PC runner carried `raylibgame-linux` and `cpu`; the NVIDIA runtime lines above describe the former NVIDIA runners, the `gpu` label moved to the UHD 630 iGPU runner on 2026-12-19). Builds, the erosion bake cache and ccache persist in `<runner work>/RaylibGame/ci-persist`.
 **Slots (#1410):** jobs run at once on several runners, which may share that volume, so each job claims a slot,
 `ci-persist/slotN` with its own `out/` (the build and binary) and `run/` (saves, the bake, test scratch), held by a
 `flock` for the whole job (`tools/ci/selfhosted_env.sh`); ccache is shared. A job's log starts with its runner, the
 volume's device and inode, and its slot. (Before, concurrent jobs shared one `out/` and `run/` and overwrote each
 other's binary and saves mid-run: the failures of 2026-11-21 from ~15:30 UTC, #1407, #1406.)
-After the tests, the GPU job's summary lists every `-> FAIL` line of its logs marked **known (#N)** from
+After the tests, the CPU and GPU jobs' summaries list every `-> FAIL` line of their logs marked **known (#N)** from
 `tools/ci/known_failures.txt` or **NEW** (`tools/ci/mark_failures.sh`, #1479; the runner-check skill's matching).
-**The GPU job is red only on NEW (#2120):** the scenario steps report (`continue-on-error`, shown amber) and that
+**These jobs are red only on NEW (#2120):** the scenario steps report (`continue-on-error`, shown amber) and that
 step decides: it fails when a failed scenario (the runner's `=== NAME FAIL` line, so crashes count) has no known line
 matching its result, or a scenario step broke (non-zero exit with no failed scenario listed, or ended by its own
-timeout). The build, GPU check, server and join steps still fail the job themselves. A green GPU job with amber steps
+timeout). The build, GPU check, server and join steps still fail the job themselves. A green job with amber steps
 means known failures only; read them in the summary.
 **The merge train** (#2297, user 2026-11-28; the bot's source is `tools/mergebot/`, tests in `test_mergebot.py`; `TRAIN=1`
 turns it on): a PR into a train base (`TRAIN_BASES`, default staging) merges on hosted "CI ok" alone, `runner-evidence` is
@@ -97,17 +97,18 @@ The runner has no LAN access: the server package reaches the Pterodactyl server 
 `tools/ci/deweyserver-update-server.sh` (see `docs/ci-deweyserver.md`).
 
 Three jobs, each after the one before (#1028), each on any free runner: `package` (build, `game_tests`, the server
-tarball as an artifact), `linux-gpu` (the GPU bit-exact check, the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
-whose host and client logs go into the `selfhosted-test-results` artifact) and `regression` (below; nightly or on
-request). **GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
-the GPU bit-exact check (`--test-terrain-gpu`) and the fluid CPU = GPU parity run only when a shader, the terrain
+tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
+whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; nightly or on
+request) on label `cpu`. The `linux-gpu` job (terrain bit-exact check; GPU fluid is not run, #3987) and the `perf` job (a dispatch with `perf=true` only, #3568) run on label `gpu`.
+**GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
+the GPU bit-exact check (`--test-terrain-gpu`) runs only when a shader, the terrain
 generation (voxel, noise, erosion, rivers, strata, the GPU terrain, meshing, world-gen data), fluid, render-target or
 build file changed (the affected tier gates the same way on the PR's diff from its merge base). Which scenarios and
 whether the server and join tests run depends on the tier (see "Tiers"); a schedule or a manual run on staging runs
 everything, as does a push whose base isn't in the checkout's last 50 commits. The step summary says which and why. The
 host-side fetch script takes the newest push run whose `package` job succeeded, so a failing test elsewhere in the run
 no longer holds a server build back. Each later job rebuilds incrementally first (a no-op unless another branch's run
-used the build folder in between).
+used the build folder in between). The `linux-gpu` job is skipped when the plan says there are no GPU changes (#1392).
 
 ## Tiers (#1871)
 
@@ -117,8 +118,17 @@ tier first; its summary line says which and why.
 | Tier | When | What runs |
 |---|---|---|
 | **affected** | a dispatch on a PR's branch (`runner-evidence`; `tier=auto`) | build, unit tests, the GPU check if its paths changed (`gpu_changes.sh`, diffed from the merge base), and only the scenarios `tools/ci/scenario_map.txt` maps its changed files to (a slow one only when a line names it, #2121); the server and join tests only when mapped (`SERVER`) |
-| **batch** | a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests, the fluid parity step (#2353: the world generation metrics and perf budgets run in the full tier only) |
-| **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`), the perf budgets (report-only) and the headless regression (nightly, or `regression=headless`) |
+| **batch** | a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests (the fluid parity step is dropped, #3987; #2353: the world generation metrics run in the full tier only) |
+| **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`) and the headless regression (nightly, or `regression=headless`) |
+
+**On demand only (#3568, owner 2026-12-19):** the perf budgets (the `perf` job) run only on a dispatch with `perf=true`,
+at any tier; no schedule or push runs them. They stay report-only. The GPU state sampler (`nvidia-smi` every 5 s,
+`gpu-samples.csv`, the "GPU over the job" summary, #1447) runs only on a dispatch with `gpu_state=true`, in every job;
+the perf job turns it on for itself. `tools/ci/perf_budgets.sh` picks its limits by GPU vendor: `perf_budgets.txt`
+for NVIDIA, `perf_budgets_<vendor>.txt` otherwise (`perf_budgets_intel.txt`: uncalibrated, no entries yet). The
+vendor comes from the GL renderer each `results.json` records, then the game's `GPU:` / `HEADLESS: EGL` log lines,
+then `PERF_BUDGETS_VENDOR` from the runner's environment; `PERF_BUDGETS_FILE` overrides the file. A vendor not known,
+or a file with no entries, judges nothing (the measured numbers are listed); the NVIDIA limits are never assumed.
 
 - **The map** (`tools/ci/scenario_map.txt`): `<regex on a changed path> | <targets>`; targets are scenario names,
   `tag:X`, `ALL` or `SERVER`. Every matching line adds its targets. A changed scenario file adds its own scenarios
@@ -152,7 +162,7 @@ tier first; its summary line says which and why.
 
 `tools/regression.sh` tags every test: **H** (headless) checks game state the Linux headless/EGL build computes the same
 way (simulation, fluids, building, saves, inventory and crafting, multiplayer, terrain logic); **L** (local) needs the
-Windows client on the PC: rendering and judged screenshots (`--crack-check`, torch and lamp luminance), camera and
+Windows client on a machine with a display (historical, PC era: the home PC): rendering and judged screenshots (`--crack-check`, torch and lamp luminance), camera and
 movement feel (`--test-stand`, `--test-flyfollow`, `--test-ledge`, `--test-tor`, `--test-viewmodel`), the perf benches,
 verdicts that gate on milliseconds (`--test-persist`, `--test-factory`, `--test-animals`, `--test-flow` and
 `--test-flow-sea`'s step-time gate, `--test-telescope-close`) and the menus. `tools/regression.sh planet --list` prints
@@ -163,17 +173,17 @@ than on the PC because the runner is slower, and are L until they have sim-time 
 `--test-leak` (the flag-mode fluid job runs at the machine's speed; scenarios use `RAYLIBGAME_FLUID_LOCKSTEP=1`).
 
 - `tools/regression.sh planet --only headless`: the runner's half (the `regression` job of `selfhosted.yml`, after the
-  checks; 71 tests, ~85 min on the PC, ~2.5 h on the runner, which runs at about half the PC's frame rate). It runs
+  checks; 71 tests, historical timings: ~85 min on the PC, ~2.5 h on the runner, which ran at about half the PC's frame rate). It runs
   as 4 jobs (`--shard 1/4` .. `4/4`, every 4th test; ~35-40 min each, 90 min timeout), so queued runs get a GPU
   runner in between; never on pushes.
-- `tools/regression.sh planet --only local`: the PC's half (30 tests, ~30 min instead of ~2 h).
+- `tools/regression.sh planet --only local`: the local half (30 tests; historical: ~30 min instead of ~2 h on the PC, which is retired).
 - No `--only`: every test, as before the split.
 
 The job runs in the persistent run folder (`RUNDIR`, so the seed-42 erosion bake is cached), writes a table of every test
 (verdict, seconds) to the job summary (`tools/ci/regression_summary.sh`) and uploads `regression.log` as the artifact
 `regression-headless-log-<shard>`. **Known failures** are listed in `tools/regression_known.txt` (the test's arguments and its
 issue): the summary shows new failures first, then the known ones with their issue, and names a listed test that passed
-(fixed? take its line out). The job fails only on new failures. The PC's half can use the same summary:
+(fixed? take its line out). The job fails only on new failures. The local half can use the same summary:
 `tools/regression.sh planet --only local | tee r.log; tools/ci/regression_summary.sh r.log tools/regression_known.txt`.
 Start it by hand on a branch:
 `gh workflow run selfhosted.yml -r <branch> -f regression=headless` (`-f ref=<branch>` builds another branch with this

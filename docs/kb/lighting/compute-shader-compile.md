@@ -1,6 +1,6 @@
 ---
 id: lighting.compute-shader-compile
-title: Compute shader compiles: async, the program cache, cold starts
+title: "Compute shader compiles: async, the program cache, cold starts"
 kind: subsystem
 area: lighting
 topics: [shaders, compute, startup, cache]
@@ -15,7 +15,7 @@ The game needs OpenGL 4.3 (compute shaders). Compute programs live in `resources
 
 **Program cache.** Linked program binaries are saved under `cache/shaders`, keyed by the expanded source and the driver; a binary the driver refuses (after a driver update) is deleted and the shader compiled again. `RAYLIBGAME_SHADER_CACHE` names another directory; `0`, `off` or `false` turns the cache off. `RAYLIBGAME_COLD_SHADERS=1` neither reads nor writes the cache and also adds a unique comment to each compute source so the driver's own cache misses: use it to measure a cold start. `HotShader` uses the same cache (`ProgramCache_Path`, `_Load`, `_Save`).
 
-**Cold cost.** From the notes: on the user's PC about 2.9 s for `fluid_step.comp` and 2.5 s for `terrain_density.comp`; about 37 s in total on the runner's first start. The comment in gpucompute.cpp gives ~8 s and ~5 s for the same two (machine not stated).
+**Cold cost.** From the notes: on the user's PC about 2.9 s for `fluid_step.comp` (deleted with the GPU fluid sim, #4907) and 2.5 s for `terrain_density.comp`; about 37 s in total on the runner's first start. The comment in gpucompute.cpp gives ~8 s and ~5 s for the same two (machine not stated).
 
 **Async compiles.** `ShaderAsync_Available()` is true when the driver has `GL_KHR_parallel_shader_compile` or the ARB form. `Compute_Prewarm(paths)` then starts compiles in the background while the loading screen draws; a later `ComputeProgram::load` of the same path takes the finished program. `Compute_PrewarmPending()` counts those not finished.
 - `RAYLIBGAME_ASYNC_SHADERS=0`: off.

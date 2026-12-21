@@ -58,6 +58,9 @@ std::string Host_HeldItem(uint32_t session);          // (#1868) the item the se
 // inventory and to its client). True if it fell; dealtOut: the damage done.
 struct DamageEvent;
 bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
+// (#3433) A joined player's shot on creature `creature` (an Animals_ index) by the launcher `launcher` (base damage `shotDamage`):
+// the hit, their shot perks and the XP events of the hit.
+void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, const std::string& launcher, float shotDamage);
 // (#2596) A joined player as the spell host needs it (spellworld.cpp). The pointers are into the server's copy of the player
 // and stay valid until the session list changes. held: Host_HeldItem; heldData: the record of the held copy when one copy of
 // that item in the inventory carries a record (an inscribed focus, a composed tool), else "". feet: body-local on `body`.
@@ -92,6 +95,7 @@ bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem);
 // caster (a session id; kSpellLocalCaster and up: the host's own player, who needs no message). Nothing when nobody is joined.
 struct MsgSpellFx;
 void Host_SpellFx(uint64_t caster, const MsgSpellFx& m);
+void Host_CaveGasBlast(uint64_t body, uint32_t pocketId, const Vector3& centre, float radius); // (#3907) a methane blast to the joined players on that body within 150 m
 int Host_CastRequests();     // (#2597 tests) CastRequests that reached the spell host (past NetGuard)
 int Host_CastsRefused();     // (#2597 tests) of those, refused at the request (Busy, an empty slot...)
 int Host_CastResultsSent();  // (#2597 tests) CastResult messages sent
@@ -217,6 +221,8 @@ int Host_FocusEditsRefused();                                                  /
 int Host_FocusSlotsSent();                                                     // (#2595 tests) FocusSlot messages sent
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank);       // (#1043 tests) a perk at a rank, sent at once
 bool Host_TestTeamUp(uint32_t a, uint32_t b);                                  // (#920 tests) b joins a's team
+int Host_ForgeRefused();                                                       // (#1613 tests)
+double Host_TestXpOf(uint32_t session, const std::string& skill);              // (#1613 tests) a remote's XP in a skill; -1: no such player
 int Host_TeamXpGiven();                                                        // (#920 tests) team XP shares handed out
 int Host_SkillSpends();                                                        // (#920 tests) allowed
 int Host_SkillSpendsRefused();                                                 // (#920 tests) refused
@@ -224,6 +230,8 @@ int Host_SkillSlots();                                                         /
 int Host_SkillSlotsRefused();                                                  // (#3377 tests) refused
 int Host_GearBenchActs();                                                      // (#3353 tests) bench actions allowed
 int Host_GearBenchRefused();                                                   // (#3353 tests) refused
+int Host_ArmourOps();        // (#3345 tests) armour ops allowed
+int Host_ArmourOpsRefused(); // (#3345 tests) refused
 double Host_TestSkillStat(uint32_t session, const std::string& stat);           // (#3377 tests) a stat's multiplier from the remote's skills; -1: no such player
 std::string Host_TestSlotted(uint32_t session);                                // (#3377 tests) its "keystone_slot" save lines
 bool Host_TestStationBeside(class Scene& world, uint32_t session);             // (#3377 tests) a campfire part at that remote player's feet

@@ -11,7 +11,9 @@ supersedes: []
 verified: 2026-12-04 b86e3ffe Tools and CI
 status: reviewed
 ---
-All hooks are PowerShell 5.1 scripts in `.claude/hooks/`, registered in `.claude/settings.json`. Each command there
+All hooks are PowerShell 5.1 scripts in `.claude/hooks/`, registered in `.claude/settings.json`, except the machine
+guard and the lookup gate for Bash and PowerShell calls, which only `tools/hooks/install-user-hooks.ps1` registers
+in the user's `~/.claude/settings.json` (#3742). Each command there
 looks for the script under `$CLAUDE_PROJECT_DIR`, else under the git top level, so a hook runs the copy of the
 session's own checkout (`tools-and-ci.hooks-user-level-runner` has the exception).
 
@@ -20,8 +22,8 @@ session's own checkout (`tools-and-ci.hooks-user-level-runner` has the exception
 | SessionStart (compact) | `compact-handoff.ps1` | prints `build/session-handoff.md` (cut at 20,000 characters) after a compaction (#1897) |
 | SessionStart (startup, resume, clear, compact) | `claude-md-fresh.ps1` | prints staging's CLAUDE.md when the checkout's copy is an older staging version; one line when the branch edited it (#1911) |
 | SessionStart (same) | `lookups-first.ps1` | tells the session to load the code lookups (#1958) |
-| PreToolUse (Bash, PowerShell) | `machine-guard.ps1` | slot and quiet-window guard: `tools-and-ci.machine-guard` |
-| PreToolUse (Bash, PowerShell, Grep) | `lookup-hint.ps1` | the lookup gate: `tools-and-ci.lookup-gate` |
+| PreToolUse (Bash, PowerShell) | `machine-guard.ps1` | slot and quiet-window guard: `tools-and-ci.machine-guard` (user settings only, via `tools/hooks/install-user-hooks.ps1`; #3742) |
+| PreToolUse (Bash, PowerShell, Grep) | `lookup-hint.ps1` | the lookup gate: `tools-and-ci.lookup-gate` (user settings only, via `tools/hooks/install-user-hooks.ps1`; #3742) |
 | PostToolUse and PostToolUseFailure (the deweyserver `code_*` lookups) | `lookup-hint.ps1` | logs a lookup that found nothing (telemetry only) |
 | PostToolUse (Edit, Write) | `build-check.ps1` | rebuilds after a C++ edit (below) |
 | Stop | `stop-guard.ps1` | `tools-and-ci.stop-guard` |

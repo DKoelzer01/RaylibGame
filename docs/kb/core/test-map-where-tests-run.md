@@ -1,6 +1,6 @@
 ---
 id: core.test-map-where-tests-run
-title: Where each kind of check runs: hosted CI, the runner, the sandbox, this PC
+title: "Where each kind of check runs: hosted CI, the runner, the sandbox, this PC"
 kind: test-map
 area: core
 areas: [core, tools-and-ci]
@@ -29,8 +29,8 @@ Facts to plan a test by:
 - What a runner run covers (selfhosted.yml, labels `self-hosted, linux, raylibgame-linux, gpu`): a PR's run takes only
   the scenarios `tools/ci/scenario_map.txt` maps to its changed files, minus those the null-GL shards already ran. A
   full run takes part 1 (tags fluid, frames, factory) and part 2 (craft, skills, world, caves, combat, creatures,
-  audio, net) side by side; `tag:pose`, world generation metrics and perf budgets only in the full tier (nightly,
-  integration branches). A scenario with none of those tags must be local-only (static check 5).
+  audio, net) side by side; `tag:pose` and world generation metrics only in the full tier (nightly,
+  integration branches); perf budgets only on a dispatch with `perf=true` (#3568). A scenario with none of those tags must be local-only (static check 5).
 - This is the user's home PC: a window an agent opens stays unfocused, and no real keyboard or mouse input is ever
   injected (CLAUDE.md, "The machine slot").
 - Every local batch: `timeout 900 bash -c '...'`; check it 15-45 s after starting.

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 
 // (#3352) The loot table (resources/data/loot_rarity.txt): which source drops gear, how often, with which rarity
@@ -21,6 +22,8 @@ struct State {
     int perLevelPct = 2;   // the rarity weights gain this percent per combat level above the source's floor
     int capPct = 300;      // and never more than this percent over the written weights
     int hardPct = 125;     // hard difficulty (worldDifficulty 2) multiplies the weights by this percent
+    int eliteChancePct = 250; // elite creatures multiply their source's drop chance by this percent
+    int eliteRarePct = 200; // and multiply their Rare-and-better weights by this percent
     bool loaded = false;
 };
 State st;
@@ -67,7 +70,7 @@ bool GearLoot_LoadText(const std::string& text, std::string& error) {
             if (arg.empty()) return bad("source needs an id");
             LootSource s;
             s.id = arg;
-            bool hasChance = false, hasWeights = false;
+            bool hasChance = false, hasWeights = false, hasUnique = false;
             for (size_t i = 1; i < f.size(); ++i) {
                 std::istringstream field(f[i]);
                 std::string k;
@@ -89,6 +92,12 @@ bool GearLoot_LoadText(const std::string& text, std::string& error) {
                     if (field >> extra) return bad("weights are 6 integers >= 0");
                     for (int j = 0; j < 6; ++j) s.w[j] = (double)w[j];
                     hasWeights = true;
+                } else if (k == "unique") {
+                    if (hasUnique || !(field >> v) || v < 0 || v > 100) return bad("unique is a percent 0-100");
+                    std::string extra;
+                    if (field >> extra) return bad("unique is a percent 0-100");
+                    hasUnique = true;
+                    s.uniquePct = (int)v;
                 } else if (k == "floor") {
                     if (!(field >> v) || v < 0 || v > 5) return bad("floor is 0-5");
                     std::string extra;
@@ -154,7 +163,7 @@ bool GearLoot_LoadText(const std::string& text, std::string& error) {
                 items.push_back(it);
             }
         } else if (word == "odds") {
-            // odds | per_level <pct> | cap <pct> | hard <pct>
+            // odds | per_level <pct> | cap <pct> | hard <pct> | elite_chance_mult <pct> | elite_rare_mult <pct>
             if (!arg.empty()) return bad("odds takes no argument");
             for (size_t i = 1; i < f.size(); ++i) {
                 std::istringstream field(f[i]);
@@ -176,6 +185,16 @@ bool GearLoot_LoadText(const std::string& text, std::string& error) {
                     std::string extra;
                     if (field >> extra) return bad("hard is a percent >= 0");
                     p.hardPct = (int)v;
+                } else if (k == "elite_chance_mult") {
+                    if (!(field >> v) || v < 0) return bad("elite_chance_mult is a percent >= 0");
+                    std::string extra;
+                    if (field >> extra) return bad("elite_chance_mult is a percent >= 0");
+                    p.eliteChancePct = (int)v;
+                } else if (k == "elite_rare_mult") {
+                    if (!(field >> v) || v < 0) return bad("elite_rare_mult is a percent >= 0");
+                    std::string extra;
+                    if (field >> extra) return bad("elite_rare_mult is a percent >= 0");
+                    p.eliteRarePct = (int)v;
                 } else return bad("unknown field '" + k + "'");
             }
         } else return bad("unknown line '" + word + "'");
@@ -217,13 +236,15 @@ const std::vector<LootPoolItem>& GearLoot_Pool(int tier) {
 
 void GearLoot_Weights(const LootSource& s, const LootOdds& o, double out[6]) {
     for (int i = 0; i < 6; ++i) out[i] = s.w[i];
-    for (int i = 0; i < s.floor; ++i) out[i] = 0; // the floor: nothing rarer than the source's own floor drops
+    const int floor = o.elite ? std::max(s.floor, 1) : s.floor;
+    for (int i = 0; i < floor; ++i) out[i] = 0; // the floor: nothing rarer than the source's own floor drops
     if (!s.endgame) out[5] = 0; // Ancient only from endgame sources
     // Rare and up: the player's combat level lifts them, up to the cap; hard difficulty lifts them further.
     EnsureLoaded();
     const double m = std::min(st.capPct / 100.0, 1 + st.perLevelPct / 100.0 * o.combatLevel)
                    * (o.difficulty == 2 ? st.hardPct / 100.0 : 1.0);
-    for (int i = 2; i < 6; ++i) out[i] *= m;
+    const double eliteRare = o.elite ? st.eliteRarePct / 100.0 : 1.0;
+    for (int i = 2; i < 6; ++i) out[i] *= m * eliteRare;
 }
 
 int GearLoot_PickRarity(const LootSource& s, const LootOdds& o, GearRng& rng) {
@@ -231,7 +252,8 @@ int GearLoot_PickRarity(const LootSource& s, const LootOdds& o, GearRng& rng) {
     GearLoot_Weights(s, o, w);
     double sum = 0;
     for (int i = 0; i < 6; ++i) sum += w[i];
-    if (sum <= 0) return std::clamp(s.floor, 0, 5); // nothing to draw: the floor
+    const int floor = o.elite ? std::max(s.floor, 1) : s.floor;
+    if (sum <= 0) return std::clamp(floor, 0, 5); // nothing to draw: the floor
     const double target = rng.next() * sum;
     double cumulative = 0;
     for (int i = 0; i < 6; ++i) {
@@ -251,19 +273,38 @@ uint64_t GearLoot_Seed(uint64_t worldSeed, const std::string& sourceKey, uint32_
 GearDrop GearLoot_Roll(const std::string& sourceId, int tier, uint64_t worldSeed, const std::string& sourceKey, uint32_t player, const LootOdds& odds) {
     const LootSource* src = GearLoot_Source(sourceId);
     if (!src) return {}; // unknown source: no gear
+    EnsureLoaded();
     GearSplitMix rng(GearLoot_Seed(worldSeed, sourceKey, player));
-    if (rng.next() * 100.0 >= src->chance) return {}; // (a) the source's chance: most rolls carry nothing
+    const double chance = std::min(100.0, src->chance * (odds.elite ? st.eliteChancePct / 100.0 : 1.0));
+    if (rng.next() * 100.0 >= chance) return {}; // (a) the source's chance: most rolls carry nothing
     const std::vector<LootPoolItem>& pool = GearLoot_Pool(tier);
     if (pool.empty()) return {}; // (b) this tier drops nothing yet
     const LootPoolItem& item = pool[std::min(pool.size() - 1, (size_t)(rng.next() * pool.size()))];
     const int rarity = GearLoot_PickRarity(*src, odds, rng); // (c)
     std::string data = Composed_MakeData(item.head, item.handle, item.binding);
+    if (src->uniquePct > 0 && rng.next() * 100.0 < (double)src->uniquePct) { // (#3357) a fitting unique pins the drop
+        const std::vector<std::string> kinds = Gear_KindsOf(item.cls);
+        std::vector<const GearUnique*> fit; // (#3357) all fitting uniques
+        for (const GearUnique& u : Gear_Uniques()) { // each fitting unique once, however many of its kinds match
+            bool match = false;
+            for (const std::string& k : u.kinds)
+                for (const std::string& want : kinds) if (k == want) match = true;
+            if (match) fit.push_back(&u);
+        }
+        if (!fit.empty()) {
+            const GearUnique& u = *fit[rng.next() * fit.size()];
+            std::string ud = ItemData::Set(data, "u", u.id);
+            if (rarity > 0) ud = ItemData::SetInt(ud, "r", rarity);
+            return { item.cls, ud, rarity };
+        }
+    }
     data = Gear_Roll(item.cls, data, rarity, rng); // (d)
     return { item.cls, data, rarity };
 }
 
 std::string GearLoot_Text(const GearDrop& d) {
     if (d.cls.empty()) return "";
+    const std::string uid = ItemData::Get(d.data, "u"); if (!uid.empty() && Gear_Unique(uid)) return uid;
     const size_t u = d.cls.rfind('_'); // the class name after its last '_': weapon_sword -> "sword"
     const std::string noun = u == std::string::npos ? d.cls : d.cls.substr(u + 1);
     return std::string(Gear_RarityName(d.rarity)) + " " + ItemData::Get(d.data, "h") + " " + noun;
@@ -274,7 +315,7 @@ std::string GearLoot_Text(const GearDrop& d) {
 
 namespace {
 struct LootTablesGuard { // the shipped file back after a test swaps the table through GearLoot_LoadText
-    ~LootTablesGuard() { std::string e; GearLoot_Load(); }
+    ~LootTablesGuard() { std::string e; GearLoot_Load(); Gear_LoadUniques(); }
 };
 // One source, chance 100 and the shipped rarity weights; `extra` carries the source's other fields.
 std::string Tiny(const char* extra) {
@@ -402,6 +443,50 @@ TEST(GearLoot, RarityDistribution) {
     EXPECT_EQ(hits[5], 0) << "cache_small is not endgame: it never drops Ancient";
 }
 
+TEST(GearLoot, UniqueChanceDropsThePinnedUnique) {
+    LootTablesGuard guard;
+    std::string error;
+    const std::string T = "source u | chance 100 | weights 1000 400 120 30 6 0 | unique 100\npool 0 | weapon_sword bronze - -\n";
+    auto R = [](uint64_t s) { return GearLoot_Roll("u", 0, s, "k", 0, LootOdds{}); };
+    ASSERT_TRUE(Gear_LoadUniquesText("emberbrand | weapon | dmg_pct:400,atk_speed:150,add_heat:16000 | - | A\n", "")); // exactly one fitting unique: deterministic
+    ASSERT_TRUE(GearLoot_LoadText(T, error)) << error;
+    GearDrop d = R(12345);
+    ASSERT_FALSE(d.cls.empty());
+    EXPECT_EQ(ItemData::Get(d.data, "u"), "emberbrand");
+    EXPECT_EQ(GearLoot_Text(d), "emberbrand");
+    EXPECT_EQ(d.rarity, Gear_RarityOf(d.data));
+}
+
+TEST(GearLoot, UniquePickRandomAmongFitting) {
+    LootTablesGuard guard;
+    std::string error;
+    const std::string T = "source u | chance 100 | weights 1000 400 120 30 6 0 | unique 100\npool 0 | weapon_sword bronze - -\n";
+    auto R = [](uint64_t s) { return GearLoot_Roll("u", 0, s, "k", 0, LootOdds{}); };
+    ASSERT_TRUE(Gear_LoadUniquesText("emberbrand | weapon | dmg_pct:1 | - | A\nfrostbite | weapon | dmg_pct:1 | - | B\nstormedge | weapon | dmg_pct:1 | - | C\n", ""));
+    ASSERT_TRUE(GearLoot_LoadText(T, error));
+    std::set<std::string> seen;
+    for (uint64_t seed = 1; seed <= 300; ++seed) seen.insert(ItemData::Get(R(seed).data, "u"));
+    EXPECT_EQ(seen.size(), 3u);
+}
+
+TEST(GearLoot, UniqueWithTwoMatchingKindsIsNotDoubleWeighted) {
+    LootTablesGuard guard;
+    std::string error;
+    const std::string T = "source u | chance 100 | weights 1000 400 120 30 6 0 | unique 100\npool 0 | tool_axe bronze - -\n";
+    auto R = [](uint64_t s) { return GearLoot_Roll("u", 0, s, "k", 0, LootOdds{}); };
+    ASSERT_EQ(Gear_KindsOf("tool_axe").size(), 2u); // role both: weapon + tool
+    ASSERT_TRUE(Gear_LoadUniquesText("dual | weapon,tool | dmg_pct:1 | - | A\nsingle | tool | dmg_pct:1 | - | B\n", ""));
+    ASSERT_TRUE(GearLoot_LoadText(T, error)) << error;
+    int dual = 0, single = 0;
+    for (uint64_t seed = 1; seed <= 600; ++seed) {
+        const std::string id = ItemData::Get(R(seed).data, "u");
+        if (id == "dual") ++dual; else if (id == "single") ++single;
+    }
+    EXPECT_EQ(dual + single, 600);
+    EXPECT_GT(dual, 240); // a fair pick is ~300 each; double-listing would give ~400 vs ~200
+    EXPECT_LT(dual, 360);
+}
+
 TEST(GearLoot, SeededChestRollIsExact) {
     LootTablesGuard guard;
     std::string error;
@@ -499,5 +584,75 @@ TEST(GearLoot, RollsRespectCountAndEligibility) {
             }
         }
     }
+}
+
+TEST(Elites, DropsBump) {
+    LootTablesGuard guard;
+    ASSERT_TRUE(GearLoot_Load());
+    const LootSource* src = GearLoot_Source("creature_t1");
+    ASSERT_NE(src, nullptr);
+
+    double w0[6] = {}, w1[6] = {};
+    GearLoot_Weights(*src, LootOdds{0, 1, 0}, w0);
+    GearLoot_Weights(*src, LootOdds{0, 1, 1}, w1);
+    EXPECT_EQ(w1[0], 0.0) << "an elite's floor is Uncommon: no Common";
+    EXPECT_EQ(w0[1], w1[1]) << "Uncommon unchanged";
+    for (int i = 2; i < 6; ++i) EXPECT_DOUBLE_EQ(w1[i], w0[i] * 2.0) << "Rare+ doubled";
+    EXPECT_EQ(w1[5], 0.0);
+
+    std::string error;
+    ASSERT_TRUE(GearLoot_LoadText("source f | chance 100 | weights 1000 400 120 30 6 0 | floor 0\npool 1 | weapon_sword bronze - -\nodds | elite_chance_mult 250 | elite_rare_mult 200\n", error)) << error;
+    GearLoot_Weights(*GearLoot_Source("f"), LootOdds{0, 1, 1}, w1);
+    EXPECT_EQ(w1[0], 0.0) << "floor 0 becomes 1 for elite";
+
+    // Restore the shipped table for the roll tests.
+    ASSERT_TRUE(GearLoot_Load());
+
+    int drops0 = 0, drops1 = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const std::string key = "k" + std::to_string(i);
+        if (!GearLoot_Roll("creature_t1", 1, 42, key, 1, LootOdds{0, 1, 0}).cls.empty()) ++drops0;
+        if (!GearLoot_Roll("creature_t1", 1, 42, key, 1, LootOdds{0, 1, 1}).cls.empty()) ++drops1;
+    }
+    EXPECT_GE(drops0 / 20000.0, 0.11);
+    EXPECT_LE(drops0 / 20000.0, 0.13);
+    EXPECT_GE(drops1 / 20000.0, 0.285);
+    EXPECT_LE(drops1 / 20000.0, 0.315);
+
+    int rare0 = 0, rare1 = 0;
+    for (int i = 0; i < 5000; ++i) {
+        const std::string key = "k" + std::to_string(i);
+        const GearDrop d0 = GearLoot_Roll("creature_t1", 1, 42, key, 1, LootOdds{0, 1, 0});
+        if (!d0.cls.empty() && d0.rarity >= 2) ++rare0;
+        const GearDrop d1 = GearLoot_Roll("creature_t1", 1, 42, key, 1, LootOdds{0, 1, 1});
+        if (!d1.cls.empty() && d1.rarity >= 2) ++rare1;
+    }
+    EXPECT_GE(rare1, rare0 * 1.8);
+}
+
+TEST(Elites, OddsKeysParse) {
+    LootTablesGuard guard;
+    std::string error;
+    ASSERT_TRUE(GearLoot_LoadText("source s | chance 12 | weights 1000 400 120 30 6 0\npool 1 | weapon_sword bronze - -\nodds | elite_chance_mult 400 | elite_rare_mult 300\n", error)) << error;
+    const LootSource* src = GearLoot_Source("s");
+    ASSERT_NE(src, nullptr);
+
+    // chance 12 -> 48 (elite_chance_mult 400)
+    int drops0 = 0, drops1 = 0;
+    for (int i = 0; i < 10000; ++i) {
+        const std::string key = "k" + std::to_string(i);
+        if (!GearLoot_Roll("s", 1, 42, key, 1, LootOdds{0, 1, 0}).cls.empty()) ++drops0;
+        if (!GearLoot_Roll("s", 1, 42, key, 1, LootOdds{0, 1, 1}).cls.empty()) ++drops1;
+    }
+    EXPECT_NEAR(drops0 / 10000.0, 0.12, 0.02);
+    EXPECT_NEAR(drops1 / 10000.0, 0.48, 0.02);
+
+    double w0[6] = {}, w1[6] = {};
+    GearLoot_Weights(*src, LootOdds{0, 1, 0}, w0);
+    GearLoot_Weights(*src, LootOdds{0, 1, 1}, w1);
+    for (int i = 2; i < 6; ++i) EXPECT_DOUBLE_EQ(w1[i], w0[i] * 3.0);
+
+    EXPECT_FALSE(GearLoot_LoadText("odds | elite_chance_mult x\n", error));
+    EXPECT_NE(error.find("elite_chance_mult is a percent >= 0"), std::string::npos) << error;
 }
 #endif // RAYLIBGAME_UNIT_TESTS

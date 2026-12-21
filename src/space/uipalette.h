@@ -16,10 +16,17 @@ struct UiPalette {
     Color info;   // neutral highlights (a selection, the start marker)
 };
 
+// (#1017) The HUD vitals and telegraph colours, per vision mode; Normal is exactly today's. Okabe-Ito.
+struct RolePalette {
+    Color hp; Color food; Color o2; Color pwr; Color telegraph;
+};
+
 void UiPalette_Set(ColorVision v);
 ColorVision UiPalette_Mode();
 const UiPalette& Ui();                                 // the current mode's colours
 const UiPalette& UiPaletteFor(ColorVision v);          // any mode's (tests, the settings preview)
+const RolePalette& UiRoles();                 // the current mode's
+const RolePalette& UiRolesFor(ColorVision v); // any mode's (tests)
 Color UiPalette_Lerp(float t);                         // bad (0) .. good (1), through warn: a meter's colour
 const char* ColorVisionName(ColorVision v);
 
