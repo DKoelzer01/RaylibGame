@@ -42,3 +42,5 @@ An inventory slot can carry a small text record that belongs to that one copy of
 **Tests.** Unit: `ItemData.SetGetAndRemove`, `ItemData.ValuesAreSanitizedForSavesAndProtocol`. Scenario: `tools/composed-convert` (a save and load keeps the record: head `stone`).
 
 **Do not:** build a record by string concatenation (use `Set`); compare items by id alone where the copy matters.
+
+**Per-copy rarity and affixes (#3351).** The record gains `r=<0..5>` (0 Common .. 5 Legendary) and `a=<id>:<milli>,...` (milli = value x 1000), read with `Gear_RarityOf`, `Gear_AffixesOf`, `Gear_ModsOf` (gear.h); rows in `affixes.txt` (10 columns) and `gear_tiers.txt`. Stats read live affixes through `Composed_Stats().mods` and `ArmourStatsOf`; a worn-out copy switches them off (the record keeps them). Keep an armour record under 200 characters (save tokens are read with %255s). No protocol or save bump. Bench ops that change them: `lighting.gear-bench`.

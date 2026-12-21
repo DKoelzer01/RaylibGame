@@ -47,7 +47,7 @@ std::string Net_SendFailureSummary() {
 
 // Simulated conditions (#347): shared by both builds (the stub build simply never sends).
 namespace {
-struct Held { double due = 0.0; uint64_t order = 0; uint32_t conn = 0; bool reliable = false; std::vector<uint8_t> data; };
+struct Held { double due = 0.0; uint64_t order = 0; uint32_t conn = 0; bool reliable = false; int lane = 0; std::vector<uint8_t> data; };
 NetConditions defaultCond;
 std::unordered_map<uint32_t, NetConditions> linkCond;
 std::unordered_map<uint32_t, double> lastReliableDue;   // keeps reliable messages in order per connection
@@ -74,13 +74,13 @@ void ReadEnv() {
     if (const char* s = getenv("RAYLIBGAME_NET_SEED")) c.seed = (uint32_t)strtoul(s, nullptr, 10);
     if (c.active()) Net_SetConditions(c);
 }
-bool SendNow(uint32_t conn, const void* data, uint32_t size, bool reliable); // the real transport (below)
+bool SendNow(uint32_t conn, const void* data, uint32_t size, bool reliable, int lane); // the real transport (below)
 void FlushHeld() {
     const double now = NowMs();
     while (!held.empty() && held.front().due <= now) {
         Held h = std::move(held.front());
         held.pop_front();
-        SendNow(h.conn, h.data.data(), (uint32_t)h.data.size(), h.reliable);
+        SendNow(h.conn, h.data.data(), (uint32_t)h.data.size(), h.reliable, h.lane);
     }
 }
 }
@@ -98,8 +98,17 @@ void Net_ResetTraffic() { traffic.clear(); }
 // #327's test call: the default conditions, through the seeded layer (it was GNS's global fake lag and loss: not seedable).
 void Net_SetFakeConditions(int lagMs, float lossPercent) { NetConditions c = defaultCond; c.lagMs = (float)lagMs; c.lossPct = lossPercent; Net_SetConditions(c); }
 
+// (#3702) Deliberate send limits (#1033: the buffer filled during the join sync). Rates are GUESS; tune under
+// Net_SetFakeConditions. Buffer value is #776's (kept).
+namespace netlimits {
+constexpr int32_t kSendBufferBytes = 8 * 1024 * 1024;        // 8 MiB per connection (kept from #776)
+constexpr int32_t kSendRateMinBytesPerSec = 64 * 1024;       // GUESS: 64 KiB/s floor
+constexpr int32_t kSendRateMaxBytesPerSec = 2 * 1024 * 1024; // GUESS: 2 MiB/s ceiling, above the 1 MiB/s join-sync budget
+}
+NetSendLimits Net_SendLimits() { return { netlimits::kSendBufferBytes, netlimits::kSendRateMinBytesPerSec, netlimits::kSendRateMaxBytesPerSec }; }
+
 // Applies the conditions; true when the message was handled (held or dropped) instead of sent now.
-[[maybe_unused]] static bool Net_Condition(uint32_t conn, const void* data, uint32_t size, bool reliable) {
+[[maybe_unused]] static bool Net_Condition(uint32_t conn, const void* data, uint32_t size, bool reliable, int lane) {
     ReadEnv();
     const NetConditions& c = CondFor(conn);
     if (!c.active()) return false;
@@ -112,12 +121,36 @@ void Net_SetFakeConditions(int lagMs, float lossPercent) { NetConditions c = def
     double due = NowMs() + std::max(0.0, delay);
     if (reliable) { double& last = lastReliableDue[conn]; due = std::max(due, last); last = due; }
     if (due > NowMs()) ++linkStats.delayed;
-    Held h{ due, heldOrder++, conn, reliable, std::vector<uint8_t>((const uint8_t*)data, (const uint8_t*)data + size) };
+    Held h{ due, heldOrder++, conn, reliable, lane, std::vector<uint8_t>((const uint8_t*)data, (const uint8_t*)data + size) };
     auto it = held.end();
     while (it != held.begin() && (it - 1)->due > due) --it;   // most land at the back
     held.insert(it, std::move(h));
     FlushHeld();
     return true;
+}
+
+// (#323) "steam:<digits>" names a lobby host: the Steam id to P2P-connect to; 0 for anything else (pure logic).
+uint64_t Net_ParseSteamAddress(const char* address) {
+    if (!address) return 0;
+    const std::string s(address);
+    static const std::string prefix = "steam:";
+    if (s.compare(0, prefix.size(), prefix) != 0) return 0;
+    const std::string digits = s.substr(prefix.size());
+    if (digits.empty()) return 0;
+    uint64_t id = 0;
+    for (char c : digits) {
+        if (c < '0' || c > '9') return 0;
+        id = id * 10 + (uint64_t)(c - '0');
+    }
+    return id;
+}
+
+// (#4758) The sync/bake bulk streamers go on the low-priority lane; every other message is gameplay. Pure logic.
+int Net_LaneForMsg(NetMsg m) {
+    switch (m) {
+    case NetMsg::SyncIndex: case NetMsg::SyncData: case NetMsg::BakeData: return 1;
+    default: return 0;
+    }
 }
 
 #ifdef RAYLIBGAME_GNS
@@ -147,6 +180,7 @@ void OnStatus(SteamNetConnectionStatusChangedCallback_t* info) {
         // (#1868) the server learns of it now, not at its first message: a connection that stays silent still counts against
         // the limits and times out
         if (info->m_info.m_hListenSocket != k_HSteamListenSocket_Invalid) newIncoming.push_back(info->m_hConn);
+        Net_SetLanes(info->m_hConn);
         break;
     case k_ESteamNetworkingConnectionState_ClosedByPeer:
     case k_ESteamNetworkingConnectionState_ProblemDetectedLocally:
@@ -164,6 +198,12 @@ SteamNetworkingConfigValue_t StatusOption() {
 }
 }
 
+// (#4758) Two lanes: gameplay priority 0, streaming priority 10 (larger = sent later). Strict priority, so weights NULL.
+void Net_SetLanes(uint32_t conn) {
+    const int prios[2] = { 0, 10 };
+    SteamNetworkingSockets()->ConfigureConnectionLanes(conn, 2, prios, nullptr);
+}
+
 bool Net_Available() { return true; }
 
 bool Net_Init(std::string& error) {
@@ -173,7 +213,7 @@ bool Net_Init(std::string& error) {
     ReadEnv(); // simulated conditions from the environment (#347)
     // A bigger send buffer (#776): the default 512 KB refused reliable sends outright when it filled (a join sync streams
     // megabytes), and they were lost. Senders that stream also hold back on Net_PendingBytes.
-    SteamNetworkingUtils()->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendBufferSize, 8 * 1024 * 1024);
+    SteamNetworkingUtils()->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendBufferSize, Net_SendLimits().sendBufferBytes);
     pollGroup = SteamNetworkingSockets()->CreatePollGroup();
     initialised = true;
     return true;
@@ -202,17 +242,6 @@ bool Net_Host(uint16_t port) {
     return listenSocket != k_HSteamListenSocket_Invalid;
 }
 
-uint32_t Net_Connect(const char* address) {
-    if (!initialised) return 0;
-    SteamNetworkingIPAddr addr;
-    addr.Clear();
-    if (!addr.ParseString(address)) return 0;
-    const SteamNetworkingConfigValue_t opt = StatusOption();
-    const HSteamNetConnection c = SteamNetworkingSockets()->ConnectByIPAddress(addr, 1, &opt);
-    if (c != k_HSteamNetConnection_Invalid) SteamNetworkingSockets()->SetConnectionPollGroup(c, pollGroup);
-    return c;
-}
-
 void Net_Poll() { if (initialised) { FlushHeld(); SteamNetworkingSockets()->RunCallbacks(); } }
 std::string Net_RemoteAddress(uint32_t conn) {
     SteamNetConnectionInfo_t info;
@@ -226,9 +255,20 @@ int Net_ConnectionCount() { return (int)connected.size(); }
 
 namespace {
 int reliableFailures = 0;
-bool SendNow(uint32_t conn, const void* data, uint32_t size, bool reliable) {
+bool SendNow(uint32_t conn, const void* data, uint32_t size, bool reliable, int lane) {
     if (!initialised) return false;
-    const EResult r = SteamNetworkingSockets()->SendMessageToConnection(conn, data, size, reliable ? k_nSteamNetworkingSend_Reliable : k_nSteamNetworkingSend_Unreliable, nullptr);
+    const int flags = reliable ? k_nSteamNetworkingSend_Reliable : k_nSteamNetworkingSend_Unreliable;
+    EResult r;
+    if (lane != 0) { // (#4758) SendMessageToConnection cannot carry a lane; a message can (m_idxLane)
+        SteamNetworkingMessage_t* msg = SteamNetworkingUtils()->AllocateMessage((int)size);
+        if (!msg) { Net_NoteSendRefused(conn, data, size, reliable, "InvalidParam (lane)"); return false; }
+        memcpy(msg->m_pData, data, size); msg->m_cbSize = size; msg->m_conn = conn; msg->m_nFlags = flags; msg->m_idxLane = (uint16_t)lane;
+        int64 res = 0; // SendMessages returns void and takes ownership of msg: the result is a message number, or a negative EResult
+        SteamNetworkingSockets()->SendMessages(1, &msg, &res);
+        r = res < 0 ? (EResult)(-res) : k_EResultOK;
+    } else {
+        r = SteamNetworkingSockets()->SendMessageToConnection(conn, data, size, flags, nullptr);
+    }
     if (r == k_EResultOK) return true;
     if (reliable) ++reliableFailures;
     const char* why = r == k_EResultLimitExceeded ? "LimitExceeded (the send queue is full)" : r == k_EResultNoConnection ? "NoConnection"
@@ -262,11 +302,11 @@ uint32_t Net_PendingBytes(uint32_t conn) {
     return pending + (uint32_t)std::max(0, st.m_cbPendingReliable + st.m_cbPendingUnreliable + st.m_cbSentUnackedReliable);
 }
 
-bool Net_Send(uint32_t conn, const void* data, uint32_t size, bool reliable) {
+bool Net_Send(uint32_t conn, const void* data, uint32_t size, bool reliable, int lane) {
     if (!initialised) return false;
     { NetTraffic& t = traffic[conn]; t.sentBytes += size; ++t.sentMsgs; } // (#348)
-    if (Net_Condition(conn, data, size, reliable)) return true; // held or dropped (#347)
-    return SendNow(conn, data, size, reliable);
+    if (Net_Condition(conn, data, size, reliable, lane)) return true; // held or dropped (#347)
+    return SendNow(conn, data, size, reliable, lane);
 }
 
 int Net_Receive(std::vector<NetMessage>& out, int max) {
@@ -288,7 +328,7 @@ int Net_Receive(std::vector<NetMessage>& out, int max) {
 void Net_Close(uint32_t conn) {
     if (!initialised) return;
     for (auto it = held.begin(); it != held.end();) { // what is still held goes out now, ahead of the close (#347)
-        if (it->conn == conn) { SendNow(conn, it->data.data(), (uint32_t)it->data.size(), it->reliable); it = held.erase(it); } else ++it;
+        if (it->conn == conn) { SendNow(conn, it->data.data(), (uint32_t)it->data.size(), it->reliable, it->lane); it = held.erase(it); } else ++it;
     }
     linkCond.erase(conn); lastReliableDue.erase(conn);
     connected.erase(conn);
@@ -298,12 +338,11 @@ void Net_Close(uint32_t conn) {
 
 #else // built without ENABLE_GNS: stubs
 
-namespace { bool SendNow(uint32_t, const void*, uint32_t, bool) { return false; } }
+namespace { bool SendNow(uint32_t, const void*, uint32_t, bool, int) { return false; } }
 bool Net_Available() { return false; }
 bool Net_Init(std::string& error) { error = "built without ENABLE_GNS"; return false; }
 void Net_Shutdown() {}
 bool Net_Host(uint16_t) { return false; }
-uint32_t Net_Connect(const char*) { return 0; }
 void Net_Poll() {}
 int Net_ReliableSendFailures() { return 0; }
 uint32_t Net_PendingBytes(uint32_t) { return 0; }
@@ -311,12 +350,39 @@ bool Net_QueueStatus(uint32_t, NetQueueStatus&) { return false; }
 bool Net_IsConnected(uint32_t) { return false; }
 void Net_TakeNewIncoming(std::vector<uint32_t>&) {}
 int Net_ConnectionCount() { return 0; }
-bool Net_Send(uint32_t, const void*, uint32_t, bool) { return false; }
+bool Net_Send(uint32_t, const void*, uint32_t, bool, int) { return false; }
+void Net_SetLanes(uint32_t) {}
 int Net_Receive(std::vector<NetMessage>&, int) { return 0; }
 void Net_Close(uint32_t) {}
 std::string Net_RemoteAddress(uint32_t) { return ""; }
 
 #endif
+
+// (#323 review) One Net_Connect for every build: "steam:<id>" routes to the lobby pair, an ip:port to the transport.
+// Outside the RAYLIBGAME_GNS ifdef: the dispatch is pure logic selecting the call; the GNS arm is the old body.
+uint32_t Net_Connect(const char* address) {
+    const uint64_t steamId = Net_ParseSteamAddress(address);
+    if (steamId != 0) return Net_ConnectLobby(steamId); // "steam:123": P2P to the lobby's host, not an IP
+#ifdef RAYLIBGAME_GNS
+    if (!initialised) return 0;
+    SteamNetworkingIPAddr addr;
+    addr.Clear();
+    if (!addr.ParseString(address)) return 0;
+    const SteamNetworkingConfigValue_t opt = StatusOption();
+    const HSteamNetConnection c = SteamNetworkingSockets()->ConnectByIPAddress(addr, 1, &opt);
+    if (c != k_HSteamNetConnection_Invalid) SteamNetworkingSockets()->SetConnectionPollGroup(c, pollGroup);
+    return c;
+#else
+    return 0; // built without ENABLE_GNS: the transport is stubbed
+#endif
+}
+
+// (#323 review) The lobby pair is a stub in every build: CMake forbids ENABLE_GNS next to ENABLE_STEAM, so in a
+// Steam build the whole Net_* transport above is the stub too - no Hello/Welcome could flow over a P2P socket
+// anyway - and the C API's identity, config and handle types cannot be verified without the SDK header. A later
+// slice will implement both on ISteamNetworkingSockets together with the transport.
+bool Net_HostLobby(uint64_t) { return false; }
+uint32_t Net_ConnectLobby(uint64_t) { return 0; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
@@ -333,5 +399,42 @@ TEST(Net, RefusedSendsAreCountedPerTypeAndResult) {
     EXPECT_NE(s.find(std::string("reliable ") + NetMsgName(NetMsg::Hello) + " LimitExceeded (unit): 2"), std::string::npos) << s;
     EXPECT_NE(s.find(std::string("unreliable ") + NetMsgName(NetMsg::Hello) + " NoConnection (unit): 1"), std::string::npos) << s;
     EXPECT_NE(s.find("unreliable type 250 InvalidParam (unit): 1"), std::string::npos) << s;
+}
+// (#323) "steam:<digits>" gives the id; anything else (including no prefix, bad digits, other text) gives 0.
+TEST(Net, ParseSteamAddress) {
+    EXPECT_EQ(Net_ParseSteamAddress("steam:48000012345678901"), 48000012345678901ull);
+    EXPECT_EQ(Net_ParseSteamAddress("steam:1"), 1ull);
+    EXPECT_EQ(Net_ParseSteamAddress("steam:"), 0ull);
+    EXPECT_EQ(Net_ParseSteamAddress("steam:12x3"), 0ull);
+    EXPECT_EQ(Net_ParseSteamAddress("10.0.0.1:27015"), 0ull);
+    EXPECT_EQ(Net_ParseSteamAddress("STEAM:123"), 0ull);
+    EXPECT_EQ(Net_ParseSteamAddress(nullptr), 0ull);
+}
+// (#323 review) "steam:<id>" reaches the lobby pair (stubbed here: 0), not the IP parser; a stubbed ip:port is 0 too.
+TEST(Net, SteamAddressConnectReturnsZero) {
+    EXPECT_EQ(Net_Connect("steam:123"), 0u);
+    EXPECT_EQ(Net_Connect("steam:"), 0u);
+    EXPECT_EQ(Net_Connect("10.0.0.1:27015"), 0u);
+}
+// (#3702) The send limits are deliberate: the buffer is #776's 8 MiB, the rates are pinned guesses with a floor below the ceiling.
+TEST(Net, SendLimitsAreDeliberate) {
+    const NetSendLimits l = Net_SendLimits();
+    EXPECT_EQ(l.sendBufferBytes, 8 * 1024 * 1024);
+    EXPECT_EQ(l.sendRateMinBytesPerSec, 64 * 1024);
+    EXPECT_EQ(l.sendRateMaxBytesPerSec, 2 * 1024 * 1024);
+    EXPECT_LT(l.sendRateMinBytesPerSec, l.sendRateMaxBytesPerSec);
+    EXPECT_GT(l.sendBufferBytes, 0);
+}
+// (#4758) Only the sync/bake bulk streamers are lane 1; everything else is gameplay (lane 0).
+TEST(Net, LaneForMsg) {
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncIndex), 1);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncData), 1);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::BakeData), 1);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::Hello), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::Input), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::PlayerState), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncWant), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncDone), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::BakeWant), 0);
 }
 #endif

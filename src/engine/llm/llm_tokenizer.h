@@ -11,7 +11,7 @@
 // .rbm carriage (see llm_format.h): meta strings "tokenizer.ggml.tokens" and "tokenizer.ggml.merges" hold
 // Tok_PackStrings blobs, "tokenizer.ggml.token_type" a packed array of u8 types (one byte per token), the ids are u64
 // meta "tokenizer.ggml.bos_token_id" / "eos_token_id" / "padding_token_id", plus strings "tokenizer.ggml.pre"
-// ("qwen2" or "qwen35") and "tokenizer.chat_template".
+// ("qwen2", "qwen35" or "dbrx") and "tokenizer.chat_template".
 //
 // Threading: a loaded LlmTokenizer is read-only; any function here may run on any thread (no GL, no globals).
 #include <cstdint>
@@ -30,7 +30,8 @@ struct LlmTokenizer {
     int32_t byteId[256];                                // byte value -> id of its single-byte token, -1 if absent
     std::vector<int32_t> specials;                      // ids of types 3 and 4, longest stored text first
     std::vector<std::string> raw;                       // id -> real bytes (stored form decoded; specials: their text)
-    bool marks = false;                                 // pre-tokeniser "qwen35": \p{M} counts as a letter
+    bool marks = false;                                 // set only by pre "qwen35" (\p{M} counts as a letter); false for "qwen2", "smollm", empty
+    bool digitGroups = false;                           // set only by pre "dbrx" (\p{N}{1,3}); false for "qwen2", "smollm", empty
     int32_t bos = -1, eos = -1, pad = -1;               // -1 = absent
     std::string chatTemplate;                           // tokenizer.chat_template, kept for display only
     LlmTokenizer() { for (int i = 0; i < 256; ++i) byteId[i] = -1; }
@@ -44,7 +45,7 @@ struct LlmChatMessage { std::string role; std::string content; };   // role "sys
 std::string Tok_PackStrings(const std::vector<std::string>& v);
 bool Tok_UnpackStrings(const std::string& blob, std::vector<std::string>* out);
 // Build from parts: derives idOf, rankOf, byteId, specials, raw. `types` may be empty (all 1) or the size of tokens.
-// `pre` is "qwen2" or "qwen35" (empty = "qwen2"); anything else fails. False + *err on a size mismatch or a bad pre.
+// `pre` is "qwen2", "qwen35", "dbrx" or "smollm" ("smollm" uses the qwen2 rule: marks and digitGroups false; empty = "qwen2"); anything else fails. False + *err on a size mismatch or a bad pre.
 bool Tok_FromParts(const std::vector<std::string>& tokens, const std::vector<std::string>& merges,
                    const std::vector<uint8_t>& types, const std::string& pre, int32_t bos, int32_t eos, int32_t pad,
                    LlmTokenizer* out, std::string* err);
@@ -67,8 +68,9 @@ bool Tok_NextCp(const std::string& s, size_t* pos, uint32_t* cp);
 std::string Tok_SanitizeUtf8(const std::string& s);
 // Split valid UTF-8 into pieces [start,end) byte ranges that tile the whole input, by the Qwen2 regex
 //   (?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
-// (with marks: \p{L} in both letter positions becomes [\p{L}\p{M}]). Hand-written, no std::regex.
-void Tok_PreSplit(const std::string& utf8, bool marks, std::vector<std::pair<size_t, size_t>>* pieces);
+// (with marks: \p{L} in both letter positions becomes [\p{L}\p{M}]; with digitGroups: alternative 3 is \p{N}{1,3}).
+// Hand-written, no std::regex.
+void Tok_PreSplit(const std::string& utf8, bool marks, std::vector<std::pair<size_t, size_t>>* pieces, bool digitGroups = false);
 
 // ---- encode / decode (llm_bpe.cpp) ----
 // Encode: sanitise, then (parseSpecial) cut out exact special-token texts, pre-split the rest, byte-map each piece, merge by rank.

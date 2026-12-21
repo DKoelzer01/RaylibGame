@@ -52,3 +52,7 @@ Report the `capture.gif` path (and the sheet). Don't paste images into chat.
 - Never while the user is playtesting (ask first). Never overwrite `./game.exe` (the script uses `build/check`).
 - Captures take a while (loading + frames + writing; ~1 s per 30 frames extra over SMB): run in the background and check the output 15-45 s in (CLAUDE.md).
 - If the build has no recorder yet (#375 not merged into the branch), the script falls back to the bench screenshots (`bench*.png`) and says so.
+
+## Capture gate and baseline diff (#3716)
+
+capture_stats gates every capture and diffs it against the baseline by default. The gate fails a capture on an all-black or blank frame set, a frozen run (no consecutive sampled frame changes) or a saturated single-colour frame (magenta shader error, near-white or near-black saturation). A failed gate means the capture is unusable: recapture, and do not report numbers from it. The baseline diff reports the changed-pixel fraction against the newest older capture with the same name; it never fails, but a large fraction against a known-good baseline means the scene changed unexpectedly. Thresholds are GUESS constants in tools/llm-bench/server/mcp-patches/capture_gate.py.

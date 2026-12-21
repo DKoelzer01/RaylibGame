@@ -18,7 +18,7 @@ code_find/code_body). Live state (branches, PRs, run ids, orders) stays out: iss
 ```
 ---
 id: water.fluid-step                  # <area>.<slug>, stable
-title: How a fluid step runs
+title: How a fluid step runs           # quote it when it contains ": " (title: "A: B"), static check 18
 kind: subsystem
 area: water                           # the owning area (docs/kb/INDEX.md)
 areas: [water, terrain]               # contract cards only: every owner
@@ -26,7 +26,7 @@ topics: [fluids, jobs]                # free tags (multiplayer, magic, audio, sc
 sources: [src/space/fluid.cpp:FluidSim::step, "docs/notes/architecture.md#Fluids", "#1773", "decisions.md 2026-11-21"]
 paths: [src/space/fluid.cpp]          # files whose change may make the card wrong
 confidence: code-verified             # code-verified | doc-derived | session-claim
-supersedes: []                        # ids this card replaces
+supersedes: []                        # ids this card replaces; required, keep [] when none (static check 18)
 verified: 2026-12-04 dbee6a5e extraction   # date, staging commit, who
 status: draft                         # draft | exam-checked | reviewed
 ---

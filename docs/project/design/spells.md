@@ -1,7 +1,7 @@
 # Spell grammar
 
 State: Building (features.md, 2026-12-08). Area: ui-ux.
-Flag: RAYLIBGAME_MAGIC=1 (the magic flag; off by default). Tracking: #2578 (Noita-style spell grammar), #2596 (phase 1
+Flag: the magic flag, on by default (#3792, user 2026-12-11); RAYLIBGAME_MAGIC=0 turns it off. Tracking: #2578 (Noita-style spell grammar), #2596 (phase 1
 PR F1: right-click input), #2916-#2923 (phases 3D and 4), #2782 (spell UI look 4: looks by element).
 
 Sources (condensed here on 2026-12-08; the originals stay where they are):

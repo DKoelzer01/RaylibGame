@@ -2,3 +2,6 @@
 tests/saves/** -text
 # (#2453) Art exports in Git LFS; budgets checked by tools/ci/asset_budgets.sh. Blender sources are not in the repo.
 *.glb filter=lfs diff=lfs merge=lfs -text
+
+# Prompt text files are model input: keep LF on every platform (#3104)
+resources/ai/prompts/*.txt text eol=lf

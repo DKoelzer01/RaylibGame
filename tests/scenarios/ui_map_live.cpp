@@ -30,6 +30,7 @@ bool opened = false;
 Vector3 pitDir{}, pitCentre{};
 Color pitBefore{};
 double tFlood = -1.0, nextPour = 0.0;
+double clockFlood = -1.0; // c.clock when the pour finished: the pond's refresh window is a c.clock difference in its step
 float poured = 0.0f;
 
 // A body-local direction at plot cell (u, v) (continuous cells), on the floor's top.
@@ -145,7 +146,9 @@ SCENARIO("ui/map-live") {
         return true;
     });
     s.step("the pit shows on the map", 20.0, [](ScenarioCtx& c) {
-        c.waitingFor("the pit re-sampled and drawn");
+        // The re-sample is a NavMap background job and the remesh a wall-clock job: the wait and the window are in wall
+        // time, not raw sim time (#3534: a fast-sim run raced 208 s of sim past the 15 s window in 32 s of wall).
+        c.waitingForWall("the pit re-sampled and drawn");
         const auto edits = MapFeatures_Edits(*c.body);
         float el = 0.0f, ch = 0.0f;
         if (!edits || !MapFeatures_EditedAt(*edits, pitDir, el, ch) || ch > -1.0f) return false;
@@ -154,7 +157,8 @@ SCENARIO("ui/map-live") {
         const int diff = std::max({ abs(now.r - pitBefore.r), abs(now.g - pitBefore.g), abs(now.b - pitBefore.b) });
         if (diff < 20) return false; // (the tile landed; the map re-renders within a second)
         c.metric("pit on the map after", c.T - tDug, "s");
-        c.lt("pit drawn within the refresh window (s)", c.T - tDug, 15.0);
+        // c.clock counts the lesser of sim and wall in this wall wait; the step began on the frame the pit was dug.
+        c.lt("pit drawn within the refresh window (s)", c.clock, 15.0);
         c.near("the pit's sampled depth (m)", ch, -2.5, 0.6);
         c.check("the pit is drawn darker (dug earth)", now.r + now.g + now.b < pitBefore.r + pitBefore.g + pitBefore.b,
                 TextFormat("before %d,%d,%d now %d,%d,%d", pitBefore.r, pitBefore.g, pitBefore.b, now.r, now.g, now.b));
@@ -173,9 +177,9 @@ SCENARIO("ui/map-live") {
         if (poured < 12.0f && c.t >= nextPour) {
             nextPour = c.t + 0.1;
             poured += Fluid::Pour(*c.body, Vector3Subtract(pitCentre, Vector3Scale(pitDir, 1.5f)), 1.0f);
-            if (poured >= 12.0f) tFlood = c.T;
+            if (poured >= 12.0f) { tFlood = c.T; clockFlood = c.clock; }
         }
-        c.waitingFor("the pit's water sampled and drawn");
+        c.waitingForWall("the pit's water sampled and drawn"); // the water sample is a wall-clock job, as the pit's (#3534)
         if (tFlood < 0.0) return false;
         const auto water = MapFeatures_Water(*c.body);
         float depth = 0.0f;
@@ -185,7 +189,8 @@ SCENARIO("ui/map-live") {
         Color now;
         if (!Nav_MapPixel(true, pitDir, now) || !(now.b > now.r && now.b > now.g)) return false; // drawn as water (blue)
         c.metric("pond on the map after", c.T - tFlood, "s");
-        c.lt("pond drawn within the refresh window (s)", c.T - tFlood, 25.0);
+        // A c.clock difference inside the step: wall time from the pour's completion (#3534), as the pit's window.
+        c.lt("pond drawn within the refresh window (s)", c.clock - clockFlood, 25.0);
         c.eq("its fluid is water", kind, 0);
         c.gt("its sampled depth over the pit floor (m)", depth, 0.3);
         c.check("the pond is drawn as water", true, TextFormat("%d,%d,%d", now.r, now.g, now.b));

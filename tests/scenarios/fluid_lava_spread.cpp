@@ -37,7 +37,7 @@ void Build(ScenarioDef& s, const char* kindName) {
         const double near = Fluid::VolumeIn(*c.body, S.spot, S.ax, S.ay, up, { 1.5f, 1.5f, 1.0f });
         const double all = Fluid::VolumeIn(*c.body, S.spot, S.ax, S.ay, up, { 30.0f, 30.0f, 3.0f });
         const double share = all > 0.0 ? near / all : 0.0;
-        c.note(TextFormat("%s: %.3f of %.3f m^3 within 1.5 m (share %.2f; %s)", kindName, near, all, share, Fluid::GpuMode() ? "GPU" : "CPU"));
+        c.note(TextFormat("%s: %.3f of %.3f m^3 within 1.5 m (share %.2f; %s)", kindName, near, all, share, "CPU"));
         c.metric("share within 1.5 m after 6 s", share, "", false);
         c.near("no fluid lost or made (m^3)", all, 0.3, 0.02);
         // Seed 42 on the sandbox: lava 0.96, water 0.69 (GPU and CPU alike): the limits sit between them.
@@ -49,5 +49,5 @@ void Build(ScenarioDef& s, const char* kindName) {
 }
 
 SCENARIO("fluid/lava-spread") { Build(s, "lava"); }
-SCENARIO("fluid/lava-spread-cpu") { s.env = { { "FLUID_CPU", "1" } }; Build(s, "lava"); }
+SCENARIO("fluid/lava-spread-cpu") { Build(s, "lava"); }
 SCENARIO("fluid/lava-spread-water") { Build(s, "water"); } // the reference: the same pour of water

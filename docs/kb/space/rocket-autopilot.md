@@ -36,7 +36,7 @@ under 5 m/s with 0 damage (#1276).
 **Telemetry** (`RocketTelemetry`, from `Rocket_Telemetry(world)`): altitude, groundAltitude, verticalSpeed,
 surfaceSpeed, orbitalSpeed, apoapsis (negative = escaping), periapsis, fuel, throttle, twr, body, autopilot, landings,
 lastTouchdown, damage. Its body is the strongest pull, not the frame body (`space.gotcha-telemetry-dominant`).
-The HUD writes "IN ORBIT" when the periapsis is above 35 km.
+The HUD writes "IN ORBIT" when the periapsis is above `kRocketOrbitAltitude` (rocket.h, #3693: raised off the air top so orbit is claimed above the frame up-switch, 1.05 x the altitude line, frames.cpp).
 
 Why 45 km: Terra's air ends at 35 km (`kAirTop`), so an orbit must stay above it.
 

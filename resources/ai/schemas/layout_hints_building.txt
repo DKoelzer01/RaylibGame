@@ -1,0 +1,6 @@
+# Plan hints, building kind (#4124). Output: a string; the validator only parses.
+id: layout_hints_building
+grammar: layout_hints_building_v1
+validator: layout_hints_building_v1
+fallback: "plan v1 building surface\nintent farm\n"
+eval_set: plan-building-v1

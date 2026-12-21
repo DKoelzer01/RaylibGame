@@ -41,6 +41,13 @@ shared face: both paths end in `PlanetField::densityNear`. Unit tests (suite `Vo
 and `BlocksUnderTheLowestGroundGetAGridAndTheSingleSamplesDensity`. If broken: cracks along chunk seams, the player
 standing above or below the drawn ground. A block interpolates the height from its grid while a single sample calls
 `elevation` itself, so equality holds where the tests check it, not as a general promise at kinks of the height map.
+Both tests cover only block-vs-block faces and points under the surface band, where `prepareBlock` returns false and
+the block falls back to per-sample `baseDensityLod`. At surface points where the grid IS read, the paths differ in
+three terms: (a) the block interpolates the grid height, a single sample calls `elevation(dir, fp)` exactly; (b)
+`densityNear` gets an interpolated `Column3D` from the block path but `nullptr` from a single sample, which then
+computes `terrain3DColumn` at the point itself; (c) the river term uses the interpolated `col->river`, a single sample
+`riverChannel(normalize(p))`. The footprint also differs by caller: the mesher uses `fp = max(stride, 1.0)`, a single
+`baseDensity` call `fp = 0`. So a block is not a bit-exact replacement for per-point sampling (e.g. in fluid `Classify`).
 
 Do not compute a block-local grid origin or spacing in floats: use the global index. Do not add a density term to
 only one path.

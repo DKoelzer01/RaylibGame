@@ -96,7 +96,12 @@ bool RecipeBook_Unlocked(const Recipe& r) {
     if (ResearchGate_On() && !ResearchGate_RecipeAllowed(ResearchGate_Team(), r.output)) return false; // (#1271) its research node
     if (ResearchGate_TomeBlocksRecipe(r.output)) return false; // (#1348) its tome page
     auto it = unlocks.find(r.output);
-    return it == unlocks.end() || QuestBook_Met(it->second.kind, it->second.target, it->second.n);
+    if (it != unlocks.end() && !QuestBook_Met(it->second.kind, it->second.target, it->second.n)) return false;
+    if (r.variant.empty()) return true;
+    // (#1614) a blueprint variant: its own recipe_unlocks entry "<output>#<blueprint>" (a "get <blueprint> 1": the team book's
+    // obtained map keeps it, so losing the item never re-locks the recipe). No entry = never unlocked (a blueprint is earned).
+    auto bp = unlocks.find(r.output + "#" + r.variant);
+    return bp != unlocks.end() && QuestBook_Met(bp->second.kind, bp->second.target, bp->second.n);
 }
 
 bool RecipeBook_LockedByResearch(const Recipe& r) {
@@ -138,3 +143,68 @@ bool Crafting_RequestRecursive(int index, int count) {
     gCraftRequest(index, recipes[index].output, std::min(count, 64), false, true); // (#946) one request: the server plans it whole
     return true;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+
+// (#1614, Q5) The motor blueprint: its cheaper recipe is known once the team's book has obtained the blueprint, stays known when the
+// item is gone (the obtained map keeps it), is the team's (another team's book does not have it), and is never free.
+TEST(RecipeBook, TheMotorBlueprintUnlocksTheCheaperRecipeForTheTeamForGood) {
+    UnitTest::EnsureItemDB();
+    const Recipe* base = nullptr; const Recipe* cheap = nullptr;
+    for (const Recipe& r : itemDB.recipes()) if (r.output == "lv_motor") (r.variant.empty() ? base : cheap) = &r;
+    ASSERT_NE(base, nullptr); ASSERT_NE(cheap, nullptr) << "recipes.txt has no lv_motor blueprint variant";
+    EXPECT_EQ(cheap->variant, "blueprint_lv_motor");
+    int baseWire = 0, cheapWire = 0;
+    for (const auto& in : base->inputs) if (in.first == "copper_wire") baseWire = in.second;
+    for (const auto& in : cheap->inputs) if (in.first == "copper_wire") cheapWire = in.second;
+    EXPECT_EQ(baseWire - cheapWire, 2) << "a motor with 2 fewer wire";
+    EXPECT_GT(cheapWire, 0) << "never free";
+    QuestBookState a, b; // two teams' books, as the server keeps them
+    a.ownObtained = b.ownObtained = true;
+    QuestBook_Select(&a);
+    EXPECT_FALSE(RecipeBook_Unlocked(*cheap)) << "locked without the blueprint";
+    EXPECT_TRUE(RecipeBook_Unlocked(*base)) << "the base recipe is never gated by it";
+    a.obtained["blueprint_lv_motor"] += 1.0; // TeamQuests_Obtained: what a member's pick-up adds on the server
+    EXPECT_TRUE(RecipeBook_Unlocked(*cheap)) << "unlocked once obtained";
+    EXPECT_TRUE(RecipeBook_Unlocked(*cheap)) << "stays unlocked (a team book's obtained map is never taken from)";
+    QuestBook_Select(&b);
+    EXPECT_FALSE(RecipeBook_Unlocked(*cheap)) << "another team's book has not got it";
+    // The local book reads the inventory's obtained totals: the item added, then dropped or consumed, leaves the recipe known.
+    QuestBook_Select(nullptr);
+    const auto savedObtained = inventory.obtained;
+    inventory.obtained.clear();
+    EXPECT_FALSE(RecipeBook_Unlocked(*cheap));
+    inventory.add("blueprint_lv_motor", 1);
+    EXPECT_TRUE(RecipeBook_Unlocked(*cheap));
+    EXPECT_TRUE(inventory.remove("blueprint_lv_motor", 1)) << "dropped or consumed";
+    EXPECT_EQ(inventory.count("blueprint_lv_motor"), 0);
+    EXPECT_TRUE(RecipeBook_Unlocked(*cheap)) << "the recipe does not re-lock";
+    inventory.obtained = savedObtained;
+}
+
+// (#1614) The three further assembly blueprints: each item exists, its variant recipe costs fewer inputs than the base (never free),
+// and its recipe_unlocks "get" entry exists (without an entry the variant never unlocks).
+TEST(RecipeBook, ThreeMoreAssemblyBlueprintsCutTheirBaseRecipes) {
+    UnitTest::EnsureItemDB();
+    const struct { const char* out; const char* bp; } k[] = {
+        { "lv_hull", "blueprint_lv_hull" }, { "lv_pump", "blueprint_lv_pump" }, { "lv_heating_coil", "blueprint_lv_heating_coil" } };
+    for (const auto& c : k) {
+        EXPECT_NE(itemDB.find(c.bp), nullptr) << c.bp << " has no items.txt row";
+        const Recipe* base = nullptr; const Recipe* cheap = nullptr;
+        for (const Recipe& r : itemDB.recipes()) if (r.output == c.out) (r.variant.empty() ? base : cheap) = &r;
+        ASSERT_NE(base, nullptr); ASSERT_NE(cheap, nullptr) << c.out << " has no blueprint variant in recipes.txt";
+        EXPECT_EQ(cheap->variant, c.bp);
+        int bt = 0, ct = 0;
+        for (const auto& in : base->inputs) bt += in.second;
+        for (const auto& in : cheap->inputs) ct += in.second;
+        EXPECT_LT(ct, bt) << c.out << ": the variant must cost fewer inputs than the base";
+        EXPECT_GT(ct, 0) << c.out << " variant must not be free";
+        QuestBookState s; s.ownObtained = true; QuestBook_Select(&s);
+        EXPECT_FALSE(RecipeBook_Unlocked(*cheap)) << c.out << " variant unlocked without the blueprint";
+        s.obtained[c.bp] += 1.0;
+        EXPECT_TRUE(RecipeBook_Unlocked(*cheap)) << c.out << ": recipe_unlocks.txt has no \"" << c.out << "#" << c.bp << "\" entry";
+        QuestBook_Select(nullptr);
+    }
+}
+#endif

@@ -8,7 +8,7 @@ sources: [src/engine/factory.cpp, docs/notes/testing.md]
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-13 b5066816 kb-layout-core-3893i-p1
 status: reviewed
 ---
 GoogleTest blocks at the bottom of `src/engine/factory.cpp` under `RAYLIBGAME_UNIT_TESTS`: suite `Factory`, 49 tests.
@@ -47,3 +47,9 @@ are exact; what each asserts is its name (bodies not read one by one). Full list
 **Bit-exact** (from the test names; `(unverified)` beyond that): the factory state across 1 and 4 workers and with
 sleep on or off; a client's belt replica against the plot every step. Other suites:
 `progression.test-map-unit-engine-suites`, `progression.test-map-research-magic-unit`.
+
+**Helpers reachable from the test block (2026-12-12).** The block at the bottom of `factory.cpp` can call directly: `LoadRecipes()`, `MbReset()`, `ApplyLayout(const LayoutMsg&)`, `BeltLayout(types, belts)` (returns a LayoutMsg for body 9, plot 7), `FindPlot(body, plot)`, `TickPlot(ps, 1, made, active)`, `AddItems(Stack*, n, item, count)`, `kChestSlots`, `tables.item("stone")` and the anon per-plot `StateHash(ps)`: multi-plot determinism and hash tests need no world.
+
+**Driving the real sim thread from gtest.** `LoadRecipes()`; `Factory::Start()` spawns the simulation thread (idempotent, factory.h); push a manual LayoutMsg onto the layoutQueue under `lock_guard(queueMutex)`; `Factory::WaitTicks(n)` waits; the public `InsertSlot`/`Insert`/`TakeSlot`/`Extract` move items; read the global `results` under `viewMutex`. Pattern: the existing Factory test AChestKeepsFractionsAndGivesThemBack. Limits: SimLoop processes ItemMsg kind branches inline, MachineView hides freshLeft, Sync needs a Scene&. Near plots tick every tick; far plots once a second in 20x steps, so assert ranges, not exact counts.
+
+**No unit coverage of the rebuild.** `Factory::Sync` is never called from the unit tests (its only callers are src/space/main.cpp and the gameui.cpp test helpers), so its per-plot layout rebuild block has no unit coverage (scenarios exercise it through main.cpp's loop). Tests that build a layout with the `TestChains` helper (and `FactoryView.ChestFreshnessReachesThePublishedView`, via `OracleLayout`) pass the hand-built `LayoutMsg` straight into `ApplyLayout`; the chest tests (`AChestKeepsFractionsAndGivesThemBack`, `ABrokenChestGivesBackEveryStackExactly`, `AChestKeepsAnItemsRecordAndOnlyADisassemblerTakesOne`) DO call `Factory::Start()` and push onto `layoutQueue` under `lock_guard(queueMutex)` - the pattern already documented under 'Driving the real sim thread from gtest' above. A spec that wants to test the rebuild must call an extracted pure function (e.g. a `LayoutFor`), not `Sync`.

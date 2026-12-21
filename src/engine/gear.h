@@ -1,7 +1,7 @@
 #ifndef GEAR_H
 #define GEAR_H
 
-// (#3351) Rarity and affixes of an item copy. Record keys: r=<0..5>, a=<id>:<milli>,...
+// (#3351) Rarity and affixes of an item copy. Record keys: r=<0..5>, a=<id>:<milli>,..., u=<id>.
 // See docs/project/design/gear-rarity.md.
 #include <cstdint>
 #include <map>
@@ -25,6 +25,8 @@ struct GearMods { std::map<std::string, float> v; float get(const std::string& i
 struct GearRng { virtual ~GearRng() {} virtual double next() = 0; };  // uniform [0,1)
 struct GearSplitMix : GearRng { uint64_t state; explicit GearSplitMix(uint64_t seed) : state(seed) {} double next() override; };
 struct GearLine { std::string text; unsigned rgb = 0xFFFFFF; };
+struct GearUnique { std::string id, text, setId; std::vector<std::string> kinds; std::vector<GearAffix> mods; };  // setId "-" when no set
+struct GearSetDef { std::string id; int pieces = 0; std::vector<GearAffix> bonus[3]; };  // [0]=2 pieces, [1]=3, [2]=4; empty above pieces
 
 int Gear_RarityOf(const std::string& data);
 std::vector<GearAffix> Gear_AffixesOf(const std::string& data);
@@ -45,5 +47,12 @@ GearMods Gear_ModsOf(const std::string& cls, const std::string& data);
 std::string Gear_FormatValue(const GearRow& r, int milli);
 GearLine Gear_HeaderLine(const std::string& name, const std::string& data);
 std::vector<GearLine> Gear_AffixLines(const std::string& cls, const std::string& data, bool active);
+bool Gear_LoadUniques(const char* uniques = "resources/data/uniques.txt", const char* sets = "resources/data/sets.txt");
+bool Gear_LoadUniquesText(const std::string& uniquesText, const std::string& setsText);
+const GearUnique* Gear_Unique(const std::string& id);
+const GearUnique* Gear_UniqueOf(const std::string& data); // (#3357) unique named by `u=`
+const std::vector<GearUnique>& Gear_Uniques();
+const GearSetDef* Gear_Set(const std::string& id);
+const std::vector<GearSetDef>& Gear_Sets();
 
 #endif

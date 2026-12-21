@@ -1,0 +1,8 @@
+# Town quest board: tpl|id|kind|minTier|regions|target|count|title|chance|rewardItem|rewardCount|copper.
+# chance = percent against Fnv1a64(town|region|seed|id); regions "-" = any.
+tpl|fetch_copper|fetch|1|-|copper_ore|8|Copper for the smithy|100|copper_ingot|2|40
+tpl|fetch_wood|fetch|1|-|oak_log|10|Timber for the town hall|100||0|25
+tpl|craft_ingots|craft|1|-|copper_ingot|4|Ingots for the forge|100||0|60
+tpl|ruin_clear|ruin|1|-|ruin|1|Clear the old ruin|100||0|120
+tpl|explore_poi|explore|2|-|-|1|Chart a nearby landmark|100||0|90
+tpl|escort_caravan|escort|2|forest,meadow,savanna|-|1|Escort a caravan|100||0|150

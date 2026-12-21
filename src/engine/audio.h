@@ -41,6 +41,9 @@ int Audio_Sound(const char* name);
 // piece of music) rather than the procedural fallback. 0 / false for no such sound.
 float Audio_SoundSeconds(int sound);
 bool Audio_SoundFromFile(int sound);
+// (#1003) True when the procedural dispatch (MakeProceduralLoop in audio.cpp) has a synth for this name:
+// what Audio_Sound synthesises when resources/audio has no file for it. Pure CPU: no device; works with audio off.
+bool Audio_HasProcedural(const char* name);
 // One-shots at a place (the old engine: a 2D sound with the distance's gain).
 void Audio_PlayAt(Sfx s, const DVec3& posGlobal, float volume = 1.0f, float pitch = 1.0f, const AudioAttenuation& att = {});
 void Audio_PlaySound(int sound, AudioBus bus, AudioPriority priority, float volume = 1.0f, float pitch = 1.0f);
@@ -74,6 +77,14 @@ void Audio_DebugLR(bool on);
 DVec3 Audio_DebugEmitterPos(int e);   // where the emitter was last resolved to (global)
 int Audio_DebugEmitterVoice(int e);
 bool Audio_DebugVoiceLR(int voice, float* l, float* r, bool reset = true);
+
+// ---- Generated PCM sources (#3206, v2): mono 44100 Hz float PCM pushed into a ring, played by a
+// positional voice. endOfStream: the voice ends when the ring drains (empty alone = underrun).
+int Audio_PcmSourceCreate(AudioBus bus, AudioPriority priority, const AudioAttenuation& att = {}, const DVec3* pos = nullptr, const char* caption = nullptr);
+int Audio_PcmSourcePush(int src, const float* samples, int n, bool endOfStream = false);
+void Audio_PcmSourceSetPosition(int src, const DVec3& posGlobal);
+void Audio_PcmSourceStop(int src);
+void Audio_PcmSourceDestroy(int src);
 
 // Master volume 0..1 (applies to every sound). Default 0.35: the procedural effects are loud at full.
 void Audio_SetMasterVolume(float v);

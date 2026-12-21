@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -35,6 +36,8 @@ const ResearchNode* Research_Find(const std::string& id);
 std::string Research_Validate();
 const char* Research_PackOfTier(int tier); // "steam_pack" (3) .. "rocket_pack" (7); "" outside
 
+inline std::function<std::string(int tier, int line)> gMilestoneSaveFields; // (#3770) a milestone line's trailing save fields, installed by ResearchGate_LoadMilestonesText; "" the line is unknown
+
 // A team's research.
 struct ResearchState {
     std::set<std::string> done;
@@ -60,6 +63,17 @@ void Research_Merge(const ResearchState& from, ResearchState& into);
 // and leaves the queue; the names of the nodes done are returned.
 const ResearchNode* Research_HeadFor(const ResearchState& s, int maxTier);
 std::vector<std::string> Research_AddUnits(ResearchState& s, int tier, int units);
+
+// (#1614) A research note: `units` toward the named node's progress (need not be queued). Notes contribute
+// at most 25% of a core node's units, 50% of a branch node's (floor of the preset-scaled cost, #4284), so
+// notes alone never finish a node. Returns the units applied (0: unknown or done node, units <= 0, or
+// progress at or past the cap).
+int Research_GrantNote(ResearchState& s, const std::string& node, int units);
+
+// (#1614) A research note item "<nodeId>_note" names a node; reading it grants units via Research_GrantNote (caps apply).
+std::string ResearchNote_NodeFor(const std::string& item); // the node id the item names, "" if not a note
+int ResearchNote_Units(const std::string& node);           // one note's units: 10% of the node's, at least 2; 0 if unknown
+int Research_GrantNoteItem(ResearchState& s, const std::string& item); // parse the item id and grant: units applied
 
 // (#1886) A change to the queue, as the research tab makes it: Add a node the team sees in full (not done, not queued; at
 // most kResearchQueueMax), Remove it, or move it Up one place. The tab applies it here offline; a joined client sends it

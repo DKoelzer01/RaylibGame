@@ -36,6 +36,17 @@ float SegmentToBox(const UndergroundSite& s, Vector3 a, Vector3 b) {
     }
     return UndergroundSites_BoxDistance(s, Vector3Lerp(a, b, 0.5f * (lo + hi)));
 }
+
+// (#3772) A shallow Native-era site is a ruin: the loot cache rolls its place and kind from the site's own seed.
+void RollShallowRuin(UndergroundSite& s, int cx, int cy, int cz) {
+    if (s.era != UndergroundEra::Native || kDepth.bandAt(s.depth) != DepthBand::Shallow) return;
+    s.ruin = true;
+    uint32_t r = Hash(cx, cy, cz, s.seed ^ 0x9e3779b9u);
+    s.cacheLocal = { (Unit(r) * 2.0f - 1.0f) * (kUndergroundSiteHalfLong - 2.0f),
+                     (Unit(r) * 2.0f - 1.0f) * (kUndergroundSiteHalfSide - 2.0f),
+                     -(kUndergroundSiteHalfUp - 1.0f) };
+    s.cacheKind = Unit(r) < 0.7f ? 0 : 1;
+}
 }
 
 float UndergroundSites_Chance(float depth, float toMantle) {
@@ -137,6 +148,7 @@ UndergroundSite UndergroundSites_Of(const PlanetField& pf, int cx, int cy, int c
             s.era = eraRoll < (kDepth.bandAt(s.depth) == DepthBand::Deep ? 0.6f : kDepth.bandAt(s.depth) == DepthBand::Middle ? 0.45f : 0.3f)
                         ? UndergroundEra::Native : UndergroundEra::Colony;
             s.seed = Hash(cx, cy, cz, h);
+            RollShallowRuin(s, cx, cy, cz);
             s.exists = true;
             return s;
         }
@@ -243,5 +255,66 @@ TEST(UndergroundSites, CensusByBandAndEra) {
     }
     EXPECT_GT(native, 0);
     EXPECT_LT(native, total);
+}
+
+// (#3772) The ruin flag and its loot marker follow the era, the band and the site's own seed, nothing else.
+TEST(UndergroundSites, ShallowRuinsRollFromTheSiteSeed) {
+    UndergroundSite s;
+    s.era = UndergroundEra::Native;
+    s.depth = 140.0f;
+    s.cx = 3; s.cy = -5; s.cz = 7;
+    s.seed = 12345u;
+    s.dir = { 1, 0, 0 }; s.side = { 0, 0, 1 }; s.up = { 0, 1, 0 };
+    RollShallowRuin(s, 3, -5, 7);
+    EXPECT_TRUE(s.ruin);
+    EXPECT_TRUE(s.cacheKind == 0 || s.cacheKind == 1);
+    EXPECT_LE(fabsf(s.cacheLocal.x), kUndergroundSiteHalfLong - 2.0f + 1e-3f);
+    EXPECT_LE(fabsf(s.cacheLocal.y), kUndergroundSiteHalfSide - 2.0f + 1e-3f);
+    EXPECT_FLOAT_EQ(s.cacheLocal.z, -(kUndergroundSiteHalfUp - 1.0f));
+    // The same fields roll the same marker again: the roll reads the site, never a stream it advances.
+    UndergroundSite again = s;
+    again.ruin = false; again.cacheLocal = {}; again.cacheKind = -1;
+    RollShallowRuin(again, 3, -5, 7);
+    EXPECT_TRUE(again.ruin);
+    EXPECT_EQ(again.cacheKind, s.cacheKind);
+    EXPECT_FLOAT_EQ(again.cacheLocal.x, s.cacheLocal.x);
+    EXPECT_FLOAT_EQ(again.cacheLocal.y, s.cacheLocal.y);
+    EXPECT_FLOAT_EQ(again.cacheLocal.z, s.cacheLocal.z);
+    // Only the shallow Native era is a ruin: the marker of the others is left alone.
+    UndergroundSite colony = s;
+    colony.era = UndergroundEra::Colony;
+    colony.ruin = false; colony.cacheLocal = {}; colony.cacheKind = -1;
+    RollShallowRuin(colony, 3, -5, 7);
+    EXPECT_FALSE(colony.ruin);
+    EXPECT_EQ(colony.cacheKind, -1);
+    EXPECT_FLOAT_EQ(colony.cacheLocal.x, 0.0f);
+    UndergroundSite deep = s;
+    deep.depth = 300.0f;
+    deep.ruin = false; deep.cacheLocal = {}; deep.cacheKind = -1;
+    RollShallowRuin(deep, 3, -5, 7);
+    EXPECT_FALSE(deep.ruin);
+    EXPECT_EQ(deep.cacheKind, -1);
+    EXPECT_FLOAT_EQ(deep.cacheLocal.x, 0.0f);
+}
+
+// (#3772) Over the placed sites: the ruin flag is exactly the Native era in the shallow band, and the marker stays
+// inside the room box.
+TEST(UndergroundSites, ShallowRuinsInPlacedSitesFollowTheEraAndBand) {
+    PlanetField f(42u, 32000.0f, false);
+    const Vector3 dir = Vector3Normalize({ 0.3f, 0.8f, 0.52f });
+    const Vector3 p = Vector3Scale(dir, f.radius + f.elevation(dir) - 140.0f);
+    const int x0 = (int)floorf(p.x / kCell), y0 = (int)floorf(p.y / kCell), z0 = (int)floorf(p.z / kCell);
+    for (int x = x0 - 6; x < x0 + 6; ++x)
+        for (int y = y0 - 6; y < y0 + 6; ++y)
+            for (int z = z0 - 6; z < z0 + 6; ++z) {
+                const UndergroundSite s = UndergroundSites_Of(f, x, y, z);
+                if (!s.exists) continue;
+                EXPECT_EQ(s.ruin, s.era == UndergroundEra::Native && kDepth.bandAt(s.depth) == DepthBand::Shallow);
+                if (!s.ruin) continue;
+                EXPECT_TRUE(s.cacheKind == 0 || s.cacheKind == 1);
+                EXPECT_LE(fabsf(s.cacheLocal.x), kUndergroundSiteHalfLong - 2.0f + 1e-3f);
+                EXPECT_LE(fabsf(s.cacheLocal.y), kUndergroundSiteHalfSide - 2.0f + 1e-3f);
+                EXPECT_FLOAT_EQ(s.cacheLocal.z, -(kUndergroundSiteHalfUp - 1.0f));
+            }
 }
 #endif

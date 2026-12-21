@@ -49,8 +49,9 @@ SCENARIO("visual/machine-states") {
     s.tags = { "visual", "factory", "machines" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = 90.0;
-    s.step("a millstone drawn by the test model, a crank, stone", 15.0, [](ScenarioCtx& c) {
+    // (#4794) the timeout must cover the steps' deadlines (30+20+30+30 = 110 s) plus a 20% margin for the slow iGPU runner
+    s.timeout = 140.0; // 110 s of step deadlines * 1.2 = 132 s, rounded up to 140 s
+    s.step("a millstone drawn by the test model, a crank, stone", 30.0, [](ScenarioCtx& c) {
         if (c.T < 1.0) return false;
         if (!plot) {
             terrainTool.creative = true;
@@ -84,7 +85,7 @@ SCENARIO("visual/machine-states") {
         c.grab("working");
         return true;
     });
-    s.step("let go: the look follows the status", 15.0, [](ScenarioCtx& c) {
+    s.step("let go: the look follows the status", 30.0, [](ScenarioCtx& c) {
         Factory::Sync(c.world);
         const MachineStatus st = Status();
         c.waitingFor(MachineStatusName(st));
@@ -93,7 +94,7 @@ SCENARIO("visual/machine-states") {
         c.eq(TextFormat("the look is %s", MachineLook_Name(Expected(st))), Machines_LookCount(Expected(st)), 1);
         return true;
     });
-    s.step("each look in turn", 15.0, [](ScenarioCtx& c) {
+    s.step("each look in turn", 30.0, [](ScenarioCtx& c) {
         const int l = std::min(3, (int)(c.t / 2.0)); // 2 s each: idle, working, blocked, unpowered
         Machines_TestLook(l);
         if (fmod(c.t, 2.0) > 1.0) { // (after the 0.3 s crossfade; last frame's draw)

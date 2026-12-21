@@ -13,9 +13,16 @@ case "$1" in
   create)
     title=$2; body=$3; shift 3
     args=(--title "$title" --body-file "$body")
+    # gh issue create fails outright on one unknown label ('art', 'ui-ux' did, several times): keep only labels the
+    # repo has and warn about the rest. If the label list can't be read, pass them all through as before.
+    known=$(gh label list -R "$R" -L 500 --json name --jq '.[].name' 2>/dev/null)
     while [ $# -gt 0 ]; do
       case "$1" in
-        --labels) IFS=, read -ra ls <<< "$2"; for l in "${ls[@]}"; do args+=(--label "$l"); done; shift 2 ;;
+        --labels) IFS=, read -ra ls <<< "$2"
+          for l in "${ls[@]}"; do
+            if [ -n "$known" ] && ! grep -qxF -- "$l" <<< "$known"; then echo "warning: no label '$l' in $R; dropped" >&2; continue; fi
+            args+=(--label "$l")
+          done; shift 2 ;;
         --parent) args+=(--parent "$2"); shift 2 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
       esac

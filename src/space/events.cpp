@@ -247,7 +247,12 @@ void Events_Update(Scene& world, float dt) {
     if (AboveGround(*pf, me) > 400.0f) return;                             // on the ground (or near it) only
     const double now = WorldTime();
     if (now < showerEnd && DarkAt(world, *body, me)) {
-        if (seenShower != showerId) { seenShower = showerId; GameUI_Toast("A meteor shower lights up the sky"); }
+        if (seenShower != showerId) {
+            seenShower = showerId;
+            GameUI_Toast("A meteor shower lights up the sky");
+            if (const int boom = Audio_Sound("thunder_far"); boom >= 0) // (#4024) the boom carries the shower too
+                Audio_PlaySound(boom, AudioBus::Effects, AudioPriority::Normal, 0.7f, 1.0f);
+        }
         if ((nextStreak -= dt) <= 0.0f) { // a streak high over the player, crossing the sky
             nextStreak = 0.12f + 0.35f * Rand();
             const Vector3 up = body->dirToWorld(Vector3Normalize(me));
@@ -317,3 +322,41 @@ bool Events_LoadLine(const char* tok, FILE* f) {
 bool Events_TestImpact(Scene& world, Planetoid& body, float dist, float bearing) {
     return Impact(world, body, body.toLocalOf(player.position, world.renderOrigin), dist, bearing, false); // the crater at once
 }
+
+std::vector<std::pair<std::string, int>> Events_MeteoriteLoot() {
+    std::vector<std::pair<std::string, int>> out;
+    out.push_back({ "nickel_iron_ore", GameRng_Int(6, 10) });
+    if (GameRng_Int(0, 99) < 35) out.push_back({ "platinum_ore", 2 });
+    if (GameRng_Int(0, 99) < 12) out.push_back({ "iridium_ore", 1 });
+    if (GameRng_Int(0, 99) < 15) out.push_back({ "meteoric_iron_ore", GameRng_Int(1, 2) }); // (#4308)
+    return out;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(AudioToastCues, ShowerBoomNameResolves) {
+    EXPECT_TRUE(Audio_HasProcedural("thunder_far")) << "the shower cue (#4024)";
+}
+
+TEST(MeteoriteLoot, IsSeededAndGivesMeteoricIronNowAndThenWithoutLosingNickelIron) {
+    auto run = [](uint64_t seed) {
+        GameRng_Seed(seed);
+        std::vector<std::pair<std::string, int>> all;
+        for (int i = 0; i < 400; ++i) { auto l = Events_MeteoriteLoot(); all.insert(all.end(), l.begin(), l.end()); all.push_back({ "|", 0 }); }
+        return all;
+    };
+    const auto a = run(4308), b = run(4308);
+    EXPECT_EQ(a, b) << "the same seed rolls the same loot";
+    int meteors = 0, withIron = 0, nickelFirst = 0; bool inIron = false;
+    for (const auto& [id, n] : a) {
+        if (id == "|") { ++meteors; withIron += inIron; inIron = false; continue; }
+        if (id == "meteoric_iron_ore") { inIron = true; EXPECT_GE(n, 1); EXPECT_LE(n, 2); }
+        if (id == "nickel_iron_ore") { ++nickelFirst; EXPECT_GE(n, 6); EXPECT_LE(n, 10); }
+    }
+    EXPECT_EQ(nickelFirst, meteors) << "every meteorite still gives nickel-iron";
+    EXPECT_GT(withIron, 20) << "about 15% of 400 carry meteoric iron";
+    EXPECT_LT(withIron, 120);
+    EXPECT_NE(a, run(4309)) << "another seed rolls another run";
+}
+#endif

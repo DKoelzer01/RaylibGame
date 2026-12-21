@@ -428,6 +428,26 @@ std::string SpellEditor_StepLine(const SpellPlan& p, int step, float costFactor)
     return s;
 }
 
+namespace {
+void CastTreeRows(const SpellPlan& p, int i, int depth, std::vector<CastRow>& rows) {
+    rows.push_back(CastRow{ depth, SpellPlan_NodeText(p, i), p.nodes[i].graphNode });
+    const auto& toks = SpellTokens_All();
+    for (const PlanTrigger& t : p.nodes[i].triggers) {
+        if (t.pulseTick > toks[t.token].pulseTicks || t.bounceIdx > 1) continue;   // (#2898) the later pulses and bounces repeat the first: said once
+        rows.push_back(CastRow{ depth + 1, SpellPlan_TriggerText(p, i, t), -1 });
+        for (int c : t.children) CastTreeRows(p, c, depth + 2, rows);
+    }
+}
+}
+
+std::vector<CastRow> SpellEditor_CastTree(const SpellPlan& p, int step) {
+    std::vector<CastRow> rows;
+    if (step < 0 || step >= (int)p.steps.size()) return rows;
+    const PlanStep& st = p.steps[step];
+    for (size_t k = 0; k < st.fire.size(); ++k) CastTreeRows(p, st.fire[k], 0, rows);
+    return rows;
+}
+
 std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, const FocusType& focus) {
     std::string casts = "-", depth = "-";
     if (plan) {
@@ -438,7 +458,7 @@ std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, c
     }
     return "Parts " + std::to_string(std::max(0, (int)g.nodes.size() - 1)) + "/" + std::to_string(focus.maxNodes) + ", casts " + casts + "/" +
            std::to_string(focus.maxExpanded) + ", depth " + depth + "/" + std::to_string(focus.maxDepth) + ", delay " + F("%g", focus.delayMs / 1000.0) +
-           " s, recharge " + F("%g", focus.rechargeMs / 1000.0) + " s";
+           " s, wait " + F("%g", std::max(focus.delayMs, focus.rechargeMs) / 1000.0) + " s";
 }
 
 SpellHudLine SpellEditor_HudLine(int slot, const SpellPlan* plan, int deckPos) {
@@ -698,8 +718,8 @@ TEST(SpellEditor, PlaytestSpellBuiltByEdits) {
     EXPECT_EQ(SpellEditor_AutoName(c.plan, 0), "Touch Burn");
     EXPECT_EQ(SpellEditor_MissRefundTenths(c.plan, 0), 148);
     EXPECT_EQ(SpellEditor_StepLine(c.plan, 0), "Step 1: 31.6 mana (14.8 back on a miss), 2 casts, wind-up 0.49 s, strain 0, burden 0");
-    EXPECT_EQ(SpellEditor_BudgetLine(g, &c.plan, Focus("staff")), "Parts 6/10, casts 2/12, depth 1/2, delay 0.35 s, recharge 1.2 s");
-    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand")), "Parts 6/6, casts -/4, depth -/1, delay 0.25 s, recharge 0.8 s");
+    EXPECT_EQ(SpellEditor_BudgetLine(g, &c.plan, Focus("staff")), "Parts 6/10, casts 2/12, depth 1/2, delay 0.35 s, wait 1.2 s");
+    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand")), "Parts 6/6, casts -/4, depth -/1, delay 0.25 s, wait 0.8 s");
     for (size_t i = 0; i < c.unreachable.size(); ++i) EXPECT_FALSE(c.unreachable[i]) << i;
     const SpellHudLine h = SpellEditor_HudLine(1, &c.plan, 0);
     EXPECT_EQ(h.text, "2 Touch Burn");
@@ -711,6 +731,63 @@ TEST(SpellEditor, PlaytestSpellBuiltByEdits) {
     const EditorCheck s = SpellEditor_Check(starter, Focus("wand"), nullptr);
     ASSERT_TRUE(s.ok);
     EXPECT_EQ(SpellEditor_StepLine(s.plan, 0).rfind("Step 1: 12.0 mana, 1 cast, wind-up ", 0), 0u) << SpellEditor_StepLine(s.plan, 0);
+}
+
+TEST(SpellEditor, BudgetLineShowsTheRealWait) {
+    Tables();
+    SpellGraph g = RootOnly();
+    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand")), "Parts 0/6, casts -/4, depth -/1, delay 0.25 s, wait 0.8 s");
+    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("staff")), "Parts 0/10, casts -/12, depth -/2, delay 0.35 s, wait 1.2 s");
+}
+
+TEST(SpellEditor, CastTreeListsNodesTriggersAndChildren) {
+    Tables();
+    const SpellGraph g = SpellEditor_FromProgram("g1/rt,bo,bu,oh,tw,to,bu,se,he/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,4.1-7,5.0-6,7.0-8");
+    const EditorCheck c = SpellEditor_Check(g, Focus("staff"), nullptr);
+    ASSERT_TRUE(c.ok) << (c.issues.empty() ? "" : c.issues[0].text);
+    ASSERT_EQ(c.plan.nodes.size(), 3u);
+    const std::vector<CastRow> rows = SpellEditor_CastTree(c.plan, 0);
+    ASSERT_EQ(rows.size(), 4u);
+    EXPECT_EQ(rows[0].depth, 0); EXPECT_EQ(rows[0].text, "Bolt 90 m: Burn"); EXPECT_EQ(rows[0].graphNode, 1);
+    EXPECT_EQ(rows[1].depth, 1); EXPECT_EQ(rows[1].text, "On hit"); EXPECT_EQ(rows[1].graphNode, -1);
+    EXPECT_EQ(rows[2].depth, 2); EXPECT_EQ(rows[2].text, "Touch 3.0 m: Burn"); EXPECT_EQ(rows[2].graphNode, 5);
+    EXPECT_EQ(rows[3].depth, 2); EXPECT_EQ(rows[3].text, "Self: Heal"); EXPECT_EQ(rows[3].graphNode, 7);
+    EXPECT_EQ(SpellPlan_Describe(c.plan, 0), "Bolt 90 m: Burn. On hit: Touch 3.0 m: Burn; Self: Heal.");
+}
+
+TEST(SpellEditor, CastTreeSaysARepeatingPulseOnce) {
+    Tables();
+    const SpellGraph g = SpellEditor_FromProgram("g1/rt,bo,bu,pu,br,ch/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5");
+    const EditorCheck c = SpellEditor_Check(g, Focus("staff"), nullptr);
+    ASSERT_TRUE(c.ok) << (c.issues.empty() ? "" : c.issues[0].text);
+    ASSERT_EQ(c.plan.nodes.size(), 5u);
+    ASSERT_EQ(c.plan.nodes[0].triggers.size(), 4u);
+    const std::vector<CastRow> rows = SpellEditor_CastTree(c.plan, 0);
+    ASSERT_EQ(rows.size(), 3u);
+    EXPECT_EQ(rows[0].depth, 0); EXPECT_EQ(rows[0].text, "Bolt 90 m: Burn"); EXPECT_EQ(rows[0].graphNode, 1);
+    EXPECT_EQ(rows[1].depth, 1); EXPECT_EQ(rows[1].text, "Pulse x4"); EXPECT_EQ(rows[1].graphNode, -1);
+    EXPECT_EQ(rows[2].depth, 2); EXPECT_EQ(rows[2].text, "Burst 4.0 m: Chill"); EXPECT_EQ(rows[2].graphNode, 4);
+}
+
+TEST(SpellEditor, CastTreeOfAnEmptyStepIsEmpty) {
+    Tables();
+    SpellPlan p;
+    p.steps.push_back(PlanStep());
+    EXPECT_TRUE(SpellEditor_CastTree(p, 0).empty());
+    EXPECT_TRUE(SpellEditor_CastTree(p, -1).empty());
+    EXPECT_TRUE(SpellEditor_CastTree(p, 1).empty());
+}
+
+TEST(SpellEditor, DescribeTextUnchangedByTheSharedHelpers) {
+    Tables();
+    const EditorCheck c = SpellEditor_Check(SpellEditor_FromProgram(kPlaytest), Focus("staff"), nullptr);
+    ASSERT_TRUE(c.ok);
+    EXPECT_EQ(SpellPlan_Describe(c.plan, 0), "Power Touch 3.0 m: Burn. On hit: Self: Heal.");
+    const EditorCheck s = SpellEditor_Check(SpellGraph_Starter(), Focus("wand"), nullptr);
+    ASSERT_TRUE(s.ok);
+    EXPECT_EQ(SpellPlan_Describe(s.plan, 0), "Touch 3.0 m: Burn.");
+    EXPECT_EQ(SpellPlan_Describe(c.plan, -1), "");
+    EXPECT_EQ(SpellPlan_Describe(c.plan, 1), "");
 }
 
 TEST(SpellEditor, ErrorsNameTheirNodeAndUnreachableIsDimmed) {

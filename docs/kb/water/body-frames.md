@@ -37,7 +37,7 @@ smallest SOI that holds the point. The current body is kept out to 1.03 x its SO
 the line is crossed upward at 1.05 x and downward at 0.95 x; `contact` forces Fixed. A flying rocket (a vehicle not in
 free fall) and a body with NetId 0 are never frames; a station is.
 
-**The switch.** `Frames_On()` is on only when `RAYLIBGAME_FRAMES` starts with `1`; default off
+**The switch.** `Frames_On()` is on unless `RAYLIBGAME_FRAMES` starts with `0`; on by default since F8a (#2114)
 (`water.switch-frames`). code_refs at 6d75b96e: 32 uses in 12 files (19 in src: world.cpp, player.cpp, rocket.cpp,
 gamesave.cpp, rocket_test.cpp; 13 in tests/scenarios). `Planetoid::toLocalOf(worldAbs, renderOrigin)` returns the
 body-local float position: with frames on from the double transform of `worldAbs` (the origin is not used), off from

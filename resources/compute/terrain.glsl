@@ -270,6 +270,12 @@ float elevationBase(vec3 dir, float fp) {
 #define K_BAND_ABOVE 50.0
 #define K_BOULDER_CELL 24.0
 #define K_BOULDER_MAX 5.0
+// (#4835) Stone size classes: cell size, radius min/max, cell occupancy share, hash seed (voxel.cpp kStone*).
+const float K_STONE_CELL[4] = float[4](8.0, 16.0, 32.0, 64.0);
+const float K_STONE_RMIN[4] = float[4](0.3, 0.8, 1.8, 3.2);
+const float K_STONE_RMAX[4] = float[4](0.8, 1.8, 3.2, 5.0);
+const float K_STONE_OCC[4] = float[4](0.22, 0.14, 0.09, 0.05);
+const uint K_STONE_SEED[4] = uint[4](0x510e01u, 0x9a3c27u, 0x2f7b13u, 0x6d48a9u);
 #define K_ISLAND_CELL 4000.0
 
 uniform float mantleRadius;
@@ -362,6 +368,52 @@ float rockFeature(vec3 p, float d, float surface, float fp) {
                 precise float rr = horiz * horiz + vert * vert;
                 best = max(best, (br + lump - xsqrt(rr)) * w);
             }
+    return best;
+}
+
+// (#4835) PlanetField::stoneField: metres inside the nearest stone of the four size classes (< 0 outside).
+float stoneField(vec3 p, float d, float surface, float fp) {
+    if (planetMoon != 0 || d < 1e-3) return -1e9;
+    precise float w = clamp(2.0 - xdiv(fp, 4.0), 0.0, 1.0);
+    precise float h = d - surface;
+    if (w <= 0.0 || h > 6.0 || h < -3.0) return -1e9;
+    precise float elev = surface - planetRadius;
+    if (elev < 4.0) return -1e9;
+    precise float best = -1e9;
+    vec3 dir = vec3(xdiv(p.x, d), xdiv(p.y, d), xdiv(p.z, d));
+    precise vec3 s = vec3(dir.x * planetRadius, dir.y * planetRadius, dir.z * planetRadius);
+    for (int cls = 0; cls < 4; ++cls) {
+        precise float cell = K_STONE_CELL[cls], reach = K_STONE_RMAX[cls] * 1.3;
+        int x0 = int(floor(xdiv(s.x - reach, cell))), x1 = int(floor(xdiv(s.x + reach, cell)));
+        int y0 = int(floor(xdiv(s.y - reach, cell))), y1 = int(floor(xdiv(s.y + reach, cell)));
+        int z0 = int(floor(xdiv(s.z - reach, cell))), z1 = int(floor(xdiv(s.z + reach, cell)));
+        for (int cz = z0; cz <= z1; ++cz)
+            for (int cy = y0; cy <= y1; ++cy)
+                for (int cx = x0; cx <= x1; ++cx) {
+                    uint hh = pondHash(cx, cy, cz, uint(planetRadius * 3.0) ^ K_STONE_SEED[cls]);
+                    if (pondUnit(hh) >= K_STONE_OCC[cls]) continue;
+                    precise float ux = pondUnit(hh);
+                    precise float uy = pondUnit(hh);
+                    precise float uz = pondUnit(hh);
+                    precise vec3 c = vec3((float(cx) + ux) * cell, (float(cy) + uy) * cell, (float(cz) + uz) * cell);
+                    precise float len = vlen(c);
+                    if (len < 1.0) continue;
+                    precise float il = xdiv(1.0, len);
+                    precise vec3 bdir = vec3(c.x * il, c.y * il, c.z * il);
+                    precise vec3 q = vec3(bdir.x * planetRadius, bdir.y * planetRadius, bdir.z * planetRadius);
+                    if (int(floor(xdiv(q.x, cell))) != cx || int(floor(xdiv(q.y, cell))) != cy || int(floor(xdiv(q.z, cell))) != cz) continue;
+                    precise float u = pondUnit(hh);
+                    precise float r = K_STONE_RMIN[cls] + (K_STONE_RMAX[cls] - K_STONE_RMIN[cls]) * u * u;
+                    precise float lift = r * (0.1 + 0.3 * pondUnit(hh));
+                    precise vec3 dd = vec3(bdir.x - dir.x, bdir.y - dir.y, bdir.z - dir.z);
+                    precise float horiz = vlen(dd) * planetRadius;
+                    if (horiz > r * 1.3) continue;
+                    precise float a = xdiv(horiz, r), b = xdiv(h - lift, 0.8 * r);
+                    precise float a2 = a * a, b2 = b * b;
+                    precise float val = (1.0 - a2 * a2 - b2 * b2) * r * w;
+                    best = max(best, val);
+                }
+    }
     return best;
 }
 
@@ -465,6 +517,15 @@ float caveGraphDistance(vec3 q, out float solid) {
             solid = max(solid, rr - la);
             continue;
         }
+        if (ki == 8) {                                              // (#2528) Alcove: as CaveGraphDistance (voxel.cpp)
+            if (den < 1e-6) continue;
+            precise float depth = xsqrt(den);
+            precise float along = xdiv(num, depth);
+            precise float dv = max(-U.w - hv, hv - A.w);
+            precise float cand = max(max(-along, along - depth), max(dv, abs(hs) - Bs.w));
+            m = min(m, cand);
+            continue;
+        }
         precise float bk = kCK_outline[ki];
         precise float rough = 1.0 + bk * big;
         precise float rs = swell * rough;
@@ -534,7 +595,13 @@ float caveGraphDistance(vec3 q, out float solid) {
             }
         }
         precise float lw = len - rw + intrude;
-        m = min(m, max(lw, floorCut));
+        precise float cand = max(lw, floorCut);
+        if (kSminK > 0.0) {
+            precise float sminH = clamp(0.5 + xdiv(0.5 * (cand - m), kSminK), 0.0, 1.0);
+            m = cand + sminH * (m - cand) - kSminK * sminH * (1.0 - sminH);
+        } else {
+            m = min(m, cand);
+        }
     }
     return m;
 }
@@ -592,6 +659,11 @@ float densityNear(vec3 p, float d, float surface, float fp, float cmask, float c
     if (abs(depth) < 6.0) v += DENSITY_GRADIENT * 1.5 * (1.0 - river) * fractalLimited(N_DETAIL, 2, fp, p.x, p.y * 1.3, p.z);
     if (depth < 3.0 && depth > -14.0) {
         precise float m = rockFeature(p, d, surface, fp) - 16.0 * river; // (#1438)
+        if (m > -4.0) v = max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
+    }
+    // (#4835) Stone size classes merge like the boulders; stoneField gates and fades.
+    if (depth < 3.0 && depth > -14.0) {
+        precise float m = stoneField(p, d, surface, fp);
         if (m > -4.0) v = max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
     }
     { // caves (#615 step 1: caveDistance, bit-exact with the CPU's)

@@ -4,12 +4,12 @@ title: The regression (tools/regression.sh) - headless half on the runner, local
 kind: subsystem
 area: tools-and-ci
 topics: [regression, runner, tests, shards]
-sources: [tools/regression.sh, tools/regression_known.txt, tools/regression_costs.txt, tools/ci/regression_summary.sh, .github/workflows/selfhosted.yml, .github/CI.md, docs/notes/testing.md, "#1028", "#2690", "#2694"]
+sources: [tools/regression.sh, tools/regression_known.txt, tools/regression_costs.txt, tools/ci/regression_summary.sh, .github/workflows/selfhosted.yml, .github/CI.md, docs/notes/testing.md, "#1028", "#2690", "#2694", "#3902"]
 paths: [tools/regression.sh, tools/regression_known.txt, tools/regression_costs.txt, tools/ci/regression_summary.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Tools and CI
-status: reviewed
+verified: 2026-12-12 2bb2ac99 kb-tools-ci-cards-inv
+status: draft
 ---
 `tools/regression.sh <set> [--only headless|local] [--list] [--shard I/N]` runs the old bench-flag tests
 (`--test-*`), one after another. Sets: `planet`, `eroded`, `space`, `multiplayer`, `all`. Each test line in the script
@@ -20,10 +20,14 @@ is marked for one half (#1028):
 `.github/CI.md`'s 71 and 30, and its times (about 85 min on the PC, 2.5 h on the runner; 30 min local), are older.
 
 **On the runner:** the `regression` job runs 4 shards, `tools/regression.sh $set --only headless --shard N/4`, 90 min
-limit each, for the sets in the `regression_sets` input (default `planet multiplayer`). It runs in the nightly and
-when a dispatch passes `regression=headless`. Two shards run at once in the nightly, one otherwise. A nightly shard
-that would start between 13:00 and 23:00 UTC is skipped (#2690: the day belongs to PR runs). Shards are balanced by
-`tools/regression_costs.txt` (seconds per test; 90 s when unlisted, #2694). Results: `regression_summary.sh` marks
+limit each, for the sets in the `regression_sets` input (default `planet multiplayer`). It runs on the weekly Thursday
+cron `0 5 * * 4` (#3902; selfhosted.yml:865, whose comment says "the weekly run, or regression=headless") or when a
+dispatch passes `regression=headless`. The shard step runs with `max-parallel: 2` on any schedule run and 1 otherwise
+(selfhosted.yml:870, `github.event_name == 'schedule' && 2 || 1`). A weekly shard that would start between 13:00 and
+23:00 UTC is skipped (#2690: the day belongs to PR runs) - but comment and code disagree on that window: the comment
+(selfhosted.yml:860-861) says a shard that would start after 13:00 UTC (07:00 CST) is skipped, while the step's test is
+`h >= 13 && h < 23` (selfhosted.yml:877-884, so 13:00-23:00 UTC, 07:00-17:00 CST); `tools/regression.sh` decides no
+skip, only the shard share. Shards are balanced by `tools/regression_costs.txt` (seconds per test; 90 s when unlisted, #2694). Results: `regression_summary.sh` marks
 failures against `tools/regression_known.txt` (lines `<test flags> | #<issue>`); the log is the artifact
 `regression-headless-log-N`, kept 14 days.
 

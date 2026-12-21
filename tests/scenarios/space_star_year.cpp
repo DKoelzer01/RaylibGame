@@ -1,6 +1,6 @@
 // space/star-year (#1273, Plan 13 step 1): with the star on (RAYLIBGAME_STAR=1, here set by the scenario) the sun direction
 // comes from the star's position: +X at world time 0 (today's start), +Z a quarter year later, -X at half a year, and
-// the year (bodies.txt: 86400 s) closes. Off, the scene's sun direction is left alone (the A/B switch).
+// the year (bodies.txt: 345600 s) closes. Off, the scene's sun direction is left alone (the A/B switch).
 #include "scenario.h"
 #include "starmath.h"
 #include "world.h"
@@ -8,7 +8,7 @@
 #include <cmath>
 
 namespace {
-constexpr double kYear = 86400.0;
+constexpr double kYear = 345600.0;
 bool Near(const Vector3& a, double x, double y, double z) {
     return std::fabs(a.x - x) < 1e-3 && std::fabs(a.y - y) < 1e-3 && std::fabs(a.z - z) < 1e-3;
 }

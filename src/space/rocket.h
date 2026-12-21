@@ -36,6 +36,7 @@ struct RocketStats {
     float airCapacity = 0;                // minutes of air the cockpits (10) and cabins (30) hold
     int seats = 0;                        // a cockpit 1, a cabin 4
     float twr = 0, deltaV = 0, deltaVNeeded = 0;
+    std::vector<float> stageDeltaV; // m/s per stage, bottom stage first; KSP-style, stages above assumed dropped (#1012)
     bool ready = false;
     std::vector<std::string> missing;
 };
@@ -62,6 +63,10 @@ void Rocket_DamagePart(Plot& plot, int part, float amount);
 
 enum class RocketState { None, OnPad, Flying };
 enum class RocketAutopilot { Off, Ascent, Circularize, Deorbit, Land };
+
+// #3693 (user ruling 2026-12-11): the orbit threshold -- "IN ORBIT" in the HUD and the tier-7 orbit quest use it.
+// 40 km clears the frame up-switch (1.05 x the 35 km air top = 36.75 km, frames.cpp Frames_Choose).
+inline constexpr double kRocketOrbitAltitude = 40000.0; // m above the reference body's surface
 
 struct RocketTelemetry {
     RocketState state = RocketState::None;

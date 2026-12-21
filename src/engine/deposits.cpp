@@ -1,5 +1,6 @@
 #include "deposits.h"
 #include "utils/logger.h"
+#include "plantedfault.h"
 
 #include <algorithm>
 #include <cmath>
@@ -64,6 +65,7 @@ long long Deposits_Pool(const DepositTable& t, DepthBand band, float sizeRoll, c
 int Deposits_GradeCenti(const DepositTable& t, DepthBand band) { return t.gradeCenti[BandIndex(band)]; }
 
 const DepositDrill* Deposits_Drill(const DepositTable& t, const std::string& part) {
+    if (PlantedFault("deposits-no-miner-reach") && part == "miner") return nullptr; // (#3715) planted fault: the miner's drill row is missing
     for (const DepositDrill& d : t.drills) if (d.part == part) return &d;
     return nullptr;
 }
@@ -75,6 +77,7 @@ uint64_t Deposits_Id(int cx, int cy, int cz) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <cstdlib>
 
 TEST(Deposits, ParsesPoolsGradesRareOresAndDrills) {
     const DepositTable t = Deposits_Parse(
@@ -110,5 +113,26 @@ TEST(Deposits, TheShippedTableHasEveryBandAndTheMiner) {
     const DepositTable& t = Deposits_All();
     for (int b = 0; b < 3; ++b) for (int s = 0; s < 3; ++s) EXPECT_GT(t.pool[b][s], 0) << "band " << b << " size " << s;
     EXPECT_NE(Deposits_Drill(t, "miner"), nullptr);
+}
+
+TEST(Deposits, PlantedFaultHidesTheMinerDrill) {
+    const DepositTable t = Deposits_Parse("drill miner 128 8\ndrill lv_borehole_rig 64 8\n");
+    ASSERT_NE(Deposits_Drill(t, "miner"), nullptr);
+    ASSERT_NE(Deposits_Drill(t, "lv_borehole_rig"), nullptr);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "deposits-no-miner-reach");
+#else
+    ASSERT_EQ(setenv("RAYLIBGAME_PLANT", "deposits-no-miner-reach", 1), 0);
+#endif
+    const bool minerHidden = Deposits_Drill(t, "miner") == nullptr;
+    const bool rigFound = Deposits_Drill(t, "lv_borehole_rig") != nullptr;
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_PLANT", "");
+#else
+    unsetenv("RAYLIBGAME_PLANT");
+#endif
+    EXPECT_TRUE(minerHidden);
+    EXPECT_TRUE(rigFound);
+    ASSERT_NE(Deposits_Drill(t, "miner"), nullptr); // after the plant is removed the row is back
 }
 #endif

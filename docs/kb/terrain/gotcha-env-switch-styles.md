@@ -8,7 +8,7 @@ sources: [src/engine/voxel.cpp, src/engine/world.cpp, src/space/main.cpp, "docs/
 paths: [src/engine/voxel.cpp, src/engine/world.cpp, src/space/main.cpp, src/engine/rivers.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Terrain
+verified: 2026-12-13 59939ba6 kb-cards-water-terrain-3893b
 status: reviewed
 ---
 Symptom: an A/B run shows no difference, or a test "passes" with the feature it meant to switch off still on
@@ -21,7 +21,9 @@ Cause: an unknown env name is silently ignored, and switches are read in differe
   switches (`RAYLIBGAME_FOLDS`...) default on but, once set, stay on only with `1`;
 - `EnvFlag(X)`: unset, "", "0", "false", "off" are off (`RAYLIBGAME_NO_RIVERS`, `RAYLIBGAME_BAKE_STAGE_HASH`).
 
-So `=false` does not turn off a `'0'` switch.
+So `=false` does not turn off a `'0'` switch, and neither does an EMPTY value: `getenv` returns "" for a variable set
+to the empty string, and `s[0] == '\0'` is not `'0'`, so a leading-`0` check treats empty as ON. To switch one off:
+`unsetenv` (POSIX), `_putenv(name "=")` (Windows), or `=0`. `EnvFlag("")` IS off.
 
 What to do: code_grep the exact `getenv` name before an A/B; many are read once into a `static`. Confirm in the
 run's output that the path changed (a log line, hash or count). Water's twin: `water.gotcha-env-flag-styles`.

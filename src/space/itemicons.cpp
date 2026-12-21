@@ -2,6 +2,7 @@
 #include "inventory.h"
 #include "buildtool.h"
 #include "composed.h"
+#include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -805,7 +806,7 @@ void ItemIcons_Init() {
     atlasImage = GenImageColor(kCols * kPx, rows * kPx, BLANK);
     Color* out = (Color*)atlasImage.data;
     // Paint in parallel: each icon writes only its own cell.
-    const int threads = std::max(1, std::min(8, (int)std::thread::hardware_concurrency()));
+    const int threads = std::max(1, std::min(8, CpuThreads()));
     std::vector<std::thread> pool;
     for (int t = 0; t < threads; ++t)
         pool.emplace_back([&, t] {

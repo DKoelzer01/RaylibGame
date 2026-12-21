@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "camera.h"
 #include "hotbar.h"
+#include "hostserver.h"
 #include "inventory.h"
 #include "net.h"
 #include "particles.h"
@@ -101,21 +102,34 @@ namespace {
         }
     }
 
+    // (#3907) The blast's fire, smoke and sound: the host's SetOff and a client's CaveGas_BlastSeen both show it.
+    void BlastFx(const Planetoid& body, const Vector3& centre, float radius) {
+        ParticleBurst f; f.kind = ParticleKind::Fire; f.color = { 255, 170, 60, 255 };
+        f.count = 60; f.size = 0.9f; f.life = 0.8f; f.speed = radius * 1.5f; f.spread = 1.0f;
+        Particles_Emit(body, centre, f);
+        ParticleBurst s; s.kind = ParticleKind::Smoke; s.color = { 70, 64, 58, 160 };
+        s.count = 30; s.size = 1.2f; s.life = 4.0f; s.speed = 1.5f; s.spread = 1.0f;
+        Particles_Emit(body, centre, s);
+        const DVec3 at = body.toWorldD(DVec3(centre)); // (absolute world, doubles: no render origin in the sim)
+        if (const int boom = Audio_Sound("thunder_near"); boom >= 0) Audio_PlaySoundAt(boom, at, AudioBus::Effects, AudioPriority::High, 1.0f, 1.6f);
+        else Audio_PlayAt(Sfx::Dig, at, 1.0f, 0.4f);
+    }
+
     void SetOff(Scene& world, const Planetoid& body, const CaveGasPocket& p) {
         const double now = SimTime();
         burntUntil[p.id] = now + kBurnTime;
         blasts.push_back({ nextBlastId++, &body, p.centre, p.radius, now });
         ++stats.blasts;
-        ParticleBurst f; f.kind = ParticleKind::Fire; f.color = { 255, 170, 60, 255 };
-        f.count = 60; f.size = 0.9f; f.life = 0.8f; f.speed = p.radius * 1.5f; f.spread = 1.0f;
-        Particles_Emit(body, p.centre, f);
-        ParticleBurst s; s.kind = ParticleKind::Smoke; s.color = { 70, 64, 58, 160 };
-        s.count = 30; s.size = 1.2f; s.life = 4.0f; s.speed = 1.5f; s.spread = 1.0f;
-        Particles_Emit(body, p.centre, s);
-        const DVec3 at = body.toWorldD(DVec3(p.centre)); // (absolute world, doubles: no render origin in the sim)
-        if (const int boom = Audio_Sound("thunder_near"); boom >= 0) Audio_PlaySoundAt(boom, at, AudioBus::Effects, AudioPriority::High, 1.0f, 1.6f);
-        else Audio_PlayAt(Sfx::Dig, at, 1.0f, 0.4f);
+        BlastFx(body, p.centre, p.radius);
+        Host_CaveGasBlast(body.netId, p.id, p.centre, p.radius); // (#3907) tell the joined clients (cavegas.cpp already includes hostserver.h)
     }
+}
+
+// (#3907) A blast the host set off, seen here: the same burn, count and fx; no history entry (the host keeps it).
+void CaveGas_BlastSeen(const Planetoid& body, uint32_t pocketId, const Vector3& centre, float radius) {
+    burntUntil[pocketId] = SimTime() + kBurnTime;
+    ++stats.blasts;
+    BlastFx(body, centre, radius);
 }
 
 void CaveGas_PocketsNear(const PlanetField& f, Vector3 local, float range, std::vector<CaveGasPocket>& out) {
@@ -199,7 +213,7 @@ void CaveGas_Update(Scene& world) {
     stats.pockets = (int)near.size();
 
     // Flames in methane: the authority sets the pocket off (a placed torch or campfire: the same on every peer; the local
-    // player's held torch). A client's held torch waits for a message to the host (later).
+    // player's held torch). a joined session's held torch (#3910): the host checks it itself.
     if (Net_IsAuthority()) {
         const bool torch = LocalTorchHeld();
         for (const CaveGasPocket& p : near) {
@@ -207,6 +221,21 @@ void CaveGas_Update(Scene& world) {
             bool lit = torch && CaveGas_InPocket(p, head);
             for (const Vector3& fl : flames) lit = lit || CaveGas_InPocket(p, fl);
             if (lit) SetOff(world, *body, p);
+        }
+        // (#3910) A joined session's held torch: the host checks it itself (#1868). Sessions in join order;
+        // the same ignition test at his head.
+        for (const HostPlayer& hp : Host_ListPlayers()) {
+            if (!hp.online) continue;
+            HostSpellCaster sc;
+            if (!Host_SpellCaster(hp.session, sc) || !sc.player || sc.body == 0) continue;
+            if (sc.held.empty() || !Hotbar_IsLight(sc.held)) continue;
+            const Planetoid* b = Planetoid::findNet(sc.body);
+            if (!b) continue;
+            const Vector3 sHead = Vector3Add(sc.feet, Vector3Scale(b->dirToLocal(sc.player->up), sc.player->eyeHeight));
+            std::vector<CaveGasPocket> sNear;
+            Near(b, sHead, kNearRange, sNear);
+            for (const CaveGasPocket& p : sNear)
+                if (p.kind == CaveGasKind::Methane && !Burnt(p.id) && CaveGas_InPocket(p, sHead)) SetOff(world, *b, p);
         }
     }
 
@@ -371,5 +400,19 @@ TEST(CaveGas, CarbonDioxideLiesLowAndMethaneRises) {
     EXPECT_TRUE(CaveGas_InPocket(p, { 0, 4, 0 }));
     EXPECT_TRUE(CaveGas_InPocket(p, { 0, -1.5f, 0 }));
     EXPECT_FALSE(CaveGas_InPocket(p, { 0, -2.5f, 0 }));
+}
+
+// (#3907) A blast seen from the host burns the pocket and counts.
+TEST(CaveGas, BlastSeenBurnsThePocketAndCounts) {
+    CaveGas_Reset();
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    CaveGasPocket p; p.centre = { 0, 10, 0 }; p.up = { 0, 1, 0 }; p.radius = 5.0f; p.kind = CaveGasKind::Methane;
+    CaveGas_TestAdd(body, p);
+    const uint32_t id = 0xF0000000u; // CaveGas_TestAdd's first test pocket's id
+    EXPECT_FALSE(Burnt(id));
+    const int before = CaveGas_Stats().blasts;
+    CaveGas_BlastSeen(body, id, p.centre, p.radius);
+    EXPECT_TRUE(Burnt(id));
+    EXPECT_EQ(CaveGas_Stats().blasts, before + 1);
 }
 #endif
