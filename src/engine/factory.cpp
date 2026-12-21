@@ -109,18 +109,21 @@ std::vector<std::string> altIds; // (#2072) the alternate recipes' ids, in file 
 
 struct Tables {
     std::vector<Recipe> recipes;
+    Tables() { names.reset(new std::string[kMaxCapItems]); }
     // Item ids are interned from both threads (the main thread's inserts, the simulation's loaded
-    // states) and names read on both: a new name grew the vector under a reader. Locked; names are
-    // returned by value.
+    // states) and names read on both: a new name grew the vector under a reader. Interning is locked;
+    // names are read lock-free by reference.
     int item(const std::string& n) {
         std::lock_guard<std::mutex> lock(mutex);
         auto it = itemIds.find(n);
         if (it != itemIds.end()) return it->second;
-        const int id = (int)itemNames.size();
+        const int id = nameCount.load(std::memory_order_relaxed);
         if (id < kMaxCapItems) caps[id] = StackLimit(n); // written before the id is handed out (under the lock)
         if (id < kMaxCapItems) fluids[id] = FluidName(n); // (#1254)
         itemIds[n] = id;
-        itemNames.push_back(n);
+        if (id >= kMaxCapItems) return -1; // (#4878) refuse past the fixed capacity
+        names[id] = n; // written fully BEFORE the count is published (under the lock)
+        nameCount.store(id + 1, std::memory_order_release);
         return id;
     }
     // (#1254) Fluid items (alchemy's essences): names with a registered prefix. Lock-free reads like cap().
@@ -129,7 +132,7 @@ struct Tables {
         std::lock_guard<std::mutex> lock(mutex);
         if (prefix.empty() || std::find(fluidPrefixes.begin(), fluidPrefixes.end(), prefix) != fluidPrefixes.end()) return;
         fluidPrefixes.push_back(prefix);
-        for (int id = 0; id < (int)itemNames.size() && id < kMaxCapItems; ++id) fluids[id] = FluidName(itemNames[id]);
+        for (int id = 0; id < nameCount.load(std::memory_order_relaxed) && id < kMaxCapItems; ++id) fluids[id] = FluidName(names[id]);
     }
     // Whole units of the item a slot holds (#566: the player inventory's StackLimit). Lock-free: the sim thread asks
     // per stack move, and an id's cap never changes once it is interned.
@@ -139,10 +142,13 @@ struct Tables {
         auto it = itemIds.find(n);
         return it == itemIds.end() ? -1 : it->second;
     }
-    std::string name(int id) {
-        std::lock_guard<std::mutex> lock(mutex);
-        return id >= 0 && id < (int)itemNames.size() ? itemNames[id] : std::string();
+    // (#4878) Indices are fixed at construction; a slot is written fully before nameCount is
+    // published past it, so acquire load plus slot read cannot race the writer.
+    const std::string& name(int id) {
+        const int n = nameCount.load(std::memory_order_acquire);
+        return id >= 0 && id < n ? names[id] : emptyName();
     }
+    static const std::string& emptyName() { static const std::string e; return e; }
 private:
     static constexpr int kMaxCapItems = 4096;
     int caps[kMaxCapItems] = {};
@@ -150,7 +156,9 @@ private:
     std::vector<std::string> fluidPrefixes;
     bool FluidName(const std::string& n) const { for (const std::string& p : fluidPrefixes) if (n.compare(0, p.size(), p) == 0) return true; return false; }
     std::mutex mutex;
-    std::vector<std::string> itemNames;
+    std::unique_ptr<std::string[]> names; // (#4878) fixed capacity; slot i written fully
+                                          // before nameCount is published past i
+    std::atomic<int> nameCount{0};        // published count, read lock-free
     std::unordered_map<std::string, int> itemIds;
 } tables;
 
