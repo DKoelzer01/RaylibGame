@@ -1692,6 +1692,75 @@ TEST(SweHybrid, EvaluateCostRestingLake) {
     EXPECT_EQ(h->g.stateHash(), before) << "evaluate on a resting lake changes no water";
 }
 
+// (#4901) What evaluate() costs beside a box at rest: a 192 x 192 x 32 lake 3.7 m deep with a 4 m roof over 64 x 64
+// columns, so the roof's tiles (G1, freeboard 0.3 m) and their halo stay 3D for good, a 96 x 96 box. Once box and lake
+// sleep, a tick probes no column (a box column is probed again only when its row of cells changed) and scans no tile;
+// before, every column of the box was probed every tick. The run is the one without the caches tick for tick, and the
+// same on 4 threads. Printed, not gated: the time per evaluate with the caches, and without them on 1, 4 and 8 threads
+// (probes and scans run per tile on the pool; time it in a release build, RB_RELEASE=1).
+TEST(SweHybrid, EvaluateCostRestingBox) {
+    const int n = 192, nz = 32;
+    auto make = [&](bool cache, JobSystem* js) {
+        Terrain3 t(n, n, nz);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                for (int k = 0; k < ((i / 5) + (j / 7)) % 3; ++k) t.set(i, j, k, true);
+                if (i >= 64 && i < 128 && j >= 64 && j < 128) t.set(i, j, 4, true);
+            }
+        Config c2;
+        c2.tileSize = 16;
+        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+        h->setJobs(js);
+        h->setEvalCache(cache);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3700000 - h->bedUm(i, j)));
+        h->evaluate();
+        return h;
+    };
+    JobSystem js4(4), js8(8);
+    auto h = make(true, nullptr), f = make(false, nullptr), m = make(true, &js4);
+    int bad = 0;
+    for (int k = 0; k < 40; ++k) {
+        h->tick(); f->tick(); m->tick();
+        if ((h->stateHash() != f->stateHash() || h->stateHash() != m->stateHash()) && bad++ < 5)
+            ADD_FAILURE() << "hash differs from the run without the caches or on 4 threads at tick " << k;
+    }
+    ASSERT_TRUE(h->hasBox());
+    const int boxCols = (h->cells()->nx()) * (h->cells()->ny());
+    const int64_t p0 = h->probedColumns(), s0 = h->mask.tilesScanned();
+    for (int k = 0; k < 8; ++k) {
+        h->tick(); f->tick();
+        if (h->stateHash() != f->stateHash() && bad++ < 5) ADD_FAILURE() << "hash differs at rest, tick " << k;
+    }
+    const uint64_t water = h->g.stateHash() ^ h->cells()->stateHash();
+    const int64_t probed = h->probedColumns() - p0, scanned = h->mask.tilesScanned() - s0;
+    const int reps = 40;
+    auto timeIt = [&](Hybrid& x) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < reps; ++k) x.evaluate();
+        return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / reps;
+    };
+    const double us = timeIt(*h);
+    const double full1 = timeIt(*f);
+    f->setJobs(&js4);
+    const double full4 = timeIt(*f);
+    f->setJobs(&js8);
+    const double full8 = timeIt(*f);
+    std::printf("[ swe hybrid ] evaluate beside a box at rest, %d x %d columns, %d layers, box %d x %d, %d awake rows, %d "
+                "awake tiles: 8 ticks probed %lld columns and scanned %lld tiles (the box's columns every tick before: %d); "
+                "%.1f us per call; without the caches %.1f us on 1 thread, %.1f on 4, %.1f on 8\n", n, n, nz,
+                h->cells()->nx(), h->cells()->ny(), h->cells()->awakeRows(), h->g.awakeTiles(), (long long)probed,
+                (long long)scanned, boxCols, us, full1, full4, full8);
+    EXPECT_EQ(bad, 0);
+    EXPECT_EQ(h->worstLedgerUm(), 0);
+    EXPECT_EQ(h->boxCount(), 1);
+    EXPECT_EQ(h->cells()->awakeRows(), 0) << "the box sleeps";
+    EXPECT_EQ(h->g.awakeTiles(), 0) << "the lake sleeps";
+    EXPECT_EQ(probed, 0) << "a sleeping box's columns are not probed again";
+    EXPECT_EQ(scanned, 0) << "nor its tiles scanned";
+    EXPECT_EQ(h->g.stateHash() ^ h->cells()->stateHash(), water) << "evaluate at rest changes no water";
+}
+
 // (#4901) The cross-tick caches of evaluate() (kept probes, per-tile scans) give the decisions and the state of a run
 // without them, tick for tick: a lake on stepped beds with a roof and a pillar, a drop that builds a box that later goes,
 // a source that runs under the roof and stops, a sink, a second drop; with the mask's tiles as the grid's (16) and
