@@ -24,9 +24,9 @@ SCENARIO("world/lod-stillcam-rate") {
     s.timeout = 240.0;
 
     s.step("settle, then step 40 m", 30.0, [](ScenarioCtx& c) {
-        c.camera(S.eye, S.target, S.up);
         c.waitingFor("an idle world");
         if (c.t < 1.0 || !WorldIdle()) return false;
+        const long long before = LodSelectsOf(c.body->id);
         if (!S.placed) {
             const Vector3 feet = c.body->toLocalD(player.position).toFloat();
             const Vector3 up = Vector3Normalize(feet);
@@ -35,9 +35,10 @@ SCENARIO("world/lod-stillcam-rate") {
             S.target = Vector3Add(feet, Vector3Add(Vector3Scale(out, 30.0f), Vector3Scale(out, 40.0f)));
             S.up = up;
             S.placed = true;
-            S.s0 = LodSelectsOf(c.body->id);
+            S.s0 = before; // the 40 m step's own selection and the builds it brings count in the window
             S.window = 0;
         }
+        c.camera(S.eye, S.target, S.up);
         return true;
     });
 
