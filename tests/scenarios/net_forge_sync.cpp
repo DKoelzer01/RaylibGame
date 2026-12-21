@@ -170,7 +170,7 @@ SCENARIO("net/forge-sync") {
         }
         c.waitingFor("three refusals");
         if (S.sub == 1) {
-            if (Host_ForgeRefused() - S.refused0 < 3) { if (c.clock - S.lastSent > 8.0) c.fail("fewer than three refusals within 8 s"); return false; }
+            if (Host_ForgeRefused() - S.refused0 < 3 || !Heard("isn't there any more")) { if (c.clock - S.lastSent > 8.0) c.fail("fewer than three refusals within 8 s"); return false; }
             c.check("the stroke, the Quick switch and the strike were all refused", Host_ForgeRefused() - S.refused0 == 3, std::to_string(Host_ForgeRefused() - S.refused0));
             c.check("and said so as chat", Heard("isn't there any more"));
             NetClient_SetLoadout(S.bob, "", false, 0); // bare hands
