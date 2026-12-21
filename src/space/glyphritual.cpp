@@ -235,7 +235,7 @@ TEST(GlyphRitual, StartFromGlyphAppliesStrain) {
 
 TEST(GlyphRitual, StartFromGlyphRefusedStartChargesNoStrain) {
     Teams_Reset();
-    Teams_CreateSolo(PlayerId_Local(), "glyph test");
+    // No team: the rite is not learned, so the start is refused after the glyph strain.
     LocalSession().magic = MagicPlayerState{};
     LocalSession().inventory.clear();
 #ifdef _WIN32
@@ -244,8 +244,7 @@ TEST(GlyphRitual, StartFromGlyphRefusedStartChargesNoStrain) {
     unsetenv("RAYLIBGAME_MAGIC");
 #endif
     std::string err;
-    // Needs a reagent the inventory does not hold, so the start is refused after the glyph strain.
-    ASSERT_TRUE(Ritual_LoadText("ritual grou | Grou | aspect fire | verb push | effect cure_burden 0 | reagents essence_aether 8 | strain 5 | sites circle\n", err)) << err;
+    ASSERT_TRUE(Ritual_LoadText("ritual grou | Grou | aspect fire | verb push | effect cure_burden 0 | strain 5 | sites circle\n", err)) << err;
 
     GlyphReading r;
     r.ok = true; r.sigil = "fire"; r.verb = "push"; r.precision = 0.5f;
