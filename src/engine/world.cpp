@@ -1599,7 +1599,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         }
         gLodUncovered[p.id] = uncovered;
     }
-    p.prevDrawList = p.drawList; // #4834: keep the outgoing list (LOD pop meter)
+    if (gScenarioDrawTerrain) p.prevDrawList = p.drawList; // #4834: keep the outgoing list for the LOD pop meter only when a scenario hook is set (default: no copy)
     p.drawList = std::move(draw);
 
     // Clip the one-cell overlap on axes where the +neighbour is drawn at the same level (it would
