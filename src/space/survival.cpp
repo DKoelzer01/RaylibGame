@@ -33,6 +33,7 @@
 #include "terraintool.h"
 #include "plots.h"
 #include "menus.h" // (#575) settings.showVitals
+#include <fstream>
 
 #include <algorithm>
 #include <cmath>
@@ -1200,5 +1201,22 @@ TEST(Survival, Tier0TaskTextNamesCraftableIds) {
     EXPECT_EQ(tiers[0].tasks[6].target, "fired_crucible");
     EXPECT_NE(tiers[0].tasks[6].text.find("crucible_mold"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
     EXPECT_NE(tiers[0].tasks[6].text.find("fired_crucible"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
+}
+
+// (#1614) The motor blueprint item exists, and the rare loot tables (ruin caches, dungeons) yield it.
+TEST(Survival, TheMotorBlueprintIsARareLootFind) {
+    UnitTest::EnsureItemDB();
+    ASSERT_NE(itemDB.find("blueprint_lv_motor"), nullptr) << "missing from resources/data/items.txt";
+    std::ifstream loot("resources/data/loot.txt");
+    ASSERT_TRUE(loot.is_open());
+    std::string line; bool inRare = false, inDungeon = false;
+    while (std::getline(loot, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        if (line.find("blueprint_lv_motor") == std::string::npos) continue;
+        if (line.rfind("ruin_rare", 0) == 0) inRare = true;
+        if (line.rfind("dungeon_rare", 0) == 0) inDungeon = true;
+    }
+    EXPECT_TRUE(inRare) << "blueprint_lv_motor is not in the ruin_rare loot table";
+    EXPECT_TRUE(inDungeon) << "blueprint_lv_motor is not in the dungeon_rare loot table";
 }
 #endif

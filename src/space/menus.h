@@ -94,6 +94,10 @@ int Display_MonitorHz();         // (#1624) the window's monitor's refresh rate 
 // Draw (between BeginDrawing/EndDrawing) and handle clicks. Esc is handled here too.
 MenuResult Menu_Main();
 MenuResult Menu_Pause();
+// (#575) "Arrange HUD": a runtime-only mode (never saved, off at startup) in which the HUD widgets can be dragged.
+bool Hud_ArrangeOn();
+void Hud_ArrangeSet(bool on);                    // leaving the mode saves the settings
+float Hud_FractionAfterDrag(float startFrac, float deltaPx, float screenPx); // a dragged anchor as a screen fraction, clamped to 0.005..0.955
 void Menu_ResetPause();          // back to the pause menu's first page when it opens
 bool Menu_TestSaves();           // --test-saves (#279): copy, rename and delete a scratch save with regions and bake
 void Menu_TestSettings(int tab, bool pause); // --shot-settings (#512): open the settings page on a tab (0 Graphics .. 3 Gameplay)

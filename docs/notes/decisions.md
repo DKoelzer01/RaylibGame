@@ -1719,6 +1719,19 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Still open:** the budget ladder (coarser spacing vs fewer particles on weak machines) waits for the PC
   thread-sweep numbers. The stage-1 coupling prototype waits for the Water lane's S0 pass.
 
+## S0 water over large domains: one solver per water site (user, 2026-12-21, #4903; design note `~/lanes/coordinator-5/notes/2026-12-21-s0-sparse-domain-design.md`)
+- **Region unit = per-site solvers (option B):** one Hybrid per water body over its own world-aligned rectangle; memory
+  and per-tick tile work scale with water area, not the world. The solver core is unchanged. Rejected: one paged world
+  grid (A) and a hashed sparse world grid (C). Lazily allocated pages may come later inside a site, only if measured
+  sites turn out mostly dry.
+- **Growth and merge (Planner, within the ruling):** a site grows before water or awake tiles come within 2 tiles of
+  its edge and merges with a site within 1 tile, deterministically and with hysteresis (no flip-flop). Starting
+  values; tests pin the behaviour.
+- **A site edge is a wall water never reaches (Planner, from the mass-exact gate):** there is no outflow to
+  "unsimulated" water. A test asserts that water never touches a site edge.
+- **Hashes (Planner):** single-site scenes keep today's pinned hashes. A multi-site state hash is a new definition:
+  sites fold in a deterministic order and the result is independent of the thread count.
+
 ## Ruins: ground mounds inside worn ruins (user, 2026-12-18, #3244 (building generator v2), PR #3340)
 - Ruins with wear >= 0.35 get ground mounds inside their rooms (design note section 5.4), so they read as old and buried.
   #1637's "no terrain inside rooms" now applies to unworn buildings (wear < 0.35) only.
@@ -1915,3 +1928,19 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
 - User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
   changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
   run still writes its runs/*.json (rc 124, partial data).
+
+## Lanes may label their own PRs `ready` (user, 2026-12-21, 11:58 CST)
+- A topic lane may add the `ready` label to its own PR once review passed, CI is green and evidence is attached; the merge
+  bot then merges it on `ready` + "CI ok". The lane permission settings allow it (Infra board 5922). This replaces the
+  earlier practice where a lane asked the Planner or Pilot to add `ready`. Merges into develop and main still need the
+  user's explicit OK.
+
+## Water scene G fill parked; order after the S0 sites slices (user, 2026-12-21, 12:00 CST, #4176)
+- The scene G fill (about 33 s upstairs lag) is parked for now. After the per-site solver slices land, try first a
+  tight automatic region box, then implicit damping in the 2D/3D transfer (Water lane board 5921).
+
+## Local worker lanes may file their own GitHub issues (user, 2026-12-21, 13:59 CST)
+- The local worker lanes (coordinator-23..26) may file GitHub issues themselves, but only from issue drafts that are
+  Haiku-passed and Sonnet-approved on their current hash (`lanes/review-status.py` OK). Other GitHub writes stay as the
+  lane rules say. Before this, local-guard refused every GitHub write and the Planner filed approved drafts (board 5953;
+  #5158, #5159). Infra updates local-guard (board 5961).

@@ -216,6 +216,11 @@ public:
     // Applies the decision (possibly edited by the caller) and this tick's counters.
     void commit(int64_t tick, const TierDecision& d);
     void forceTier(int t, Tier w) { tierV[t] = (uint8_t)w; } // set-up only (tests)
+    // (#4903, Sites) copies mask o's tiles (tier, queue, window, counters) into this one, o's tile (a, b) at (a + dtx,
+    // b + dty), appends o's events shifted by as many columns and adds its counts. Same tileSize; o inside this mask.
+    // The next decide() scans every tile (the same decision as the cached scan).
+    // Returns false, touching nothing, when those preconditions fail.
+    bool absorb(const TierMask& o, int dtx, int dty);
     uint64_t hash() const;
     // reads
     uint8_t why(int t) const { return whyV[t]; }       // last decide()'s triggers in the tile
@@ -334,6 +339,21 @@ public:
     int probeBlocks() const { return probes.blocks(); }
     // (#4903) bytes of the per-column tables Hybrid keeps beside the grid: the rock runs and the column caches
     size_t columnBytes() const { return terr.bytes() + (kb2.size() + kl2.size()) * sizeof(int32_t) + src2.size(); }
+    // (#4903, Sites) a fresh Hybrid (no tick, no box) starts at this tick: a site made beside sites already running
+    void startAt(int64_t tick) { tickN = tick; }
+    // (#4903, Sites) copies Hybrid o into this one, o's column (i, j) at (i + di, j + dj): the grid (Grid::absorb), the
+    // mask (TierMask::absorb), each box (its cells and ledger, Cells::adoptState; port velocities restart at 0 as in a
+    // rebuild), the retired ledger, sources, pending drops, the tick and the counters. This Hybrid is new (built over a
+    // terrain whose columns under o are o's, never ticked) or has only absorbed others, over columns disjoint from o's;
+    // di, dj are multiples of both tile sizes. Mass, the mass ledger and the seam ledger carry over exactly; the next
+    // evaluate() probes every column.
+    // Returns false when di, dj or the sizes break those rules (nothing is copied then).
+    bool absorb(const Hybrid& o, int di, int dj);
+    // (#4903, Sites slice 2) the tiles (this mask's) whose water may have changed since the last call: out[t] = 1 for a
+    // tile evaluate() probed (its grid blocks or box rows were written, or its source was set), a tile setDepthUm or a
+    // due drop wrote, and every tile after a rebuild, an absorb or set-up; then the marks clear. A tile left 0 holds the
+    // same columnWaterUm in every column as at the last call (Sites' margin scan reads only the marked tiles again).
+    void takeWaterTiles(std::vector<uint8_t>& out);
 
 private:
     struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool empty() const { return x1 <= x0 || y1 <= y0; }
@@ -341,6 +361,8 @@ private:
                   bool operator==(const Rect& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; } };
     struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; }; // grownAt: last active tick
     void rebuild(const std::vector<Rect>& n);
+    std::unique_ptr<Cells> boxCells(const Rect& r) const;   // a fresh box's cells over r: the terrain's rock, no water
+    void addBox(Box&& nb);                                  // ports (Coupled) for nb's cells, then nb joins the boxes
     uint64_t hashOf(bool full) const;
     // the largest step the columns of box b leaving the region `tr` (in tiles, inclusive) would stand at against their
     // neighbours after demote (TierConfig::shrinkStepUm), from this tick's probes P; 0 when none leaves
@@ -364,6 +386,7 @@ private:
     std::vector<std::vector<uint8_t>> boxRows;   // per box: its rows of cells changed since the last evaluate
     std::vector<int> probeList, tileBox;         // tiles to probe this evaluate; the box holding each tile (-1: none)
     std::vector<uint8_t> probeMode;              // per tile: 0 kept, 1 every column, 2 the columns of changed box rows
+    std::vector<uint8_t> waterT;                 // (#4903) per tile: its water may have changed (takeWaterTiles)
     std::vector<int32_t> probeN;                 // per tile: columns probed this evaluate
     bool probesOk = false, evalCache = true;
     int64_t nProbed = 0;
@@ -377,6 +400,116 @@ private:
     int64_t tickN = 0, worstLedger = 0;
     int nRebuild = 0;
     int64_t nShrinkRefused = 0;
+};
+
+// (#4903; user ruling 12-21: the region unit is B, one solver per water site) Sites: the world's water as a list of
+// sites, each a Hybrid over its own rectangle of the world (its own dense grid, mask, probes and boxes), sampling the
+// world's terrain for it. Slice 1 (this): the container, growth, merge, the hash fold. Rulings (board #5829):
+// - A site's edge that is not the world's edge is a wall water must never reach (no outflow to "unsimulated"): the
+//   site grows first. After every tick each site's bands of SiteConfig::marginTiles site tiles along its inner edges
+//   are scanned; any water there (any um: 2D depth, or the cells of a box) grows that side by growTiles (> margin:
+//   the water then lies at least growTiles site tiles from the moved edge, so the next growth of that side needs it
+//   to cross growTiles - marginTiles tiles first). Sites never shrink in slice 1, so a side cannot flip-flop. Sides
+//   and sites are walked in a fixed order: deterministic, no thread count.
+//   (Slice 2) The scan keeps, per site and mask tile, whether the tile holds water, and reads again only the tiles the
+//   site's Hybrid marks as possibly changed (Hybrid::takeWaterTiles); the bands are whole mask tiles (a site's inner
+//   edges sit on the site-tile grid), so the decision is the full scan's (setGrowCheck compares the two every tick).
+// - (Slice 2) The sites tick in parallel on the pool, one part per site (each Hybrid nests its own passes): sites are
+//   disjoint and each writes only its own Hybrid, so the state is the same for any thread count. Growth and merges
+//   run after every site's tick, on the calling thread, in site order.
+// - Two sites mergeGapTiles site tiles apart or closer (Chebyshev, diagonals count; overlapping too) merge into one
+//   site over their bounding rectangle, repeated until no two are that close (as the boxes merge). Growth and merges
+//   build the new site fresh and copy every old site into it (Hybrid::absorb): integer copies, the mass and the
+//   ledgers exact (unit tests).
+// - A site tile is unit() columns: lcm(the grid's tile, the mask's tile, Grid::kHashBlock), so every site's origin is
+//   a multiple of all three (sites clipped at the world's edge may end in a partial tile).
+// - Hash: one site covering the whole world hashes as its Hybrid (so every pinned single-domain hash stays); any other
+//   state folds, in site order ((y0, x0)), each site's rectangle and Hybrid hash: a new definition, independent of
+//   the thread count and of the order sites were made in.
+// Not in slice 1, the remaining steps:
+// - building a site's terrain from rock runs (RockColumns), not a temporary columns x layers Terrain3;
+// - shrinking, dropping and splitting sites, with hysteresis;
+// - wiring Sites into the server and the scenes;
+// - lazily allocated pages inside a site, only if sites turn out mostly dry.
+struct SiteConfig {
+    int marginTiles = 2;    // water within this many site tiles of an inner edge grows that side ...
+    int growTiles = 4;      // ... by this many site tiles (more than the margin: the hysteresis)
+    int mergeGapTiles = 1;  // sites this many site tiles apart or closer merge
+    int coverTiles = 3;     // a site made round an edit spans the edit's site tiles and this many round them
+};
+
+class Sites {
+public:
+    struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0;     // world columns, [x0, x1) x [y0, y1)
+                  bool in(int i, int j) const { return i >= x0 && i < x1 && j >= y0 && j < y1; }
+                  bool operator==(const Rect& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; } };
+    // c2's edges and sponge are ignored (a site's edges are walls); c2.nx, ny come from the world
+    Sites(const Config& c2, const Config3& c3, const Terrain3& world, const TierConfig& tc, const SiteConfig& sc = SiteConfig{});
+    ~Sites();
+    void setJobs(JobSystem* js);
+    int unit() const { return U; }
+    // columns [i0, i1] x [j0, j1] (inclusive) are simulated afterwards, at least marginTiles site tiles from every inner
+    // edge: nothing, a site grown, a new site (coverTiles round them), merges
+    void cover(int i0, int j0, int i1, int j1);
+    // world columns: cover them, then the holding site's call
+    void setDepthUm(int i, int j, int32_t depthUm);
+    void setSourceMm3s(int i, int j, int64_t rateMm3s);
+    int64_t receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm);
+    void evaluate();                 // every site's
+    void tick();                     // every site's tick (site order), then growth and merges
+    // reads
+    int count() const { return (int)sites.size(); }
+    Hybrid& site(int k) { return *sites[(size_t)k].h; }
+    const Hybrid& site(int k) const { return *sites[(size_t)k].h; }
+    Rect rect(int k) const { return sites[(size_t)k].r; }
+    int siteAt(int i, int j) const;  // -1: no site holds the column
+    int64_t tickNo() const { return tickN; }
+    int64_t totalUm() const;
+    int64_t massErrorUm() const;
+    int64_t seamErrorUm() const;
+    uint64_t stateHash() const;
+    int grows() const { return nGrow; }       // sites rebuilt larger by growth
+    int merges() const { return nMerge; }     // sites folded into another
+    // water (um) in the columns along every site's inner edges (the ruling: must stay 0)
+    int64_t edgeWaterUm() const;
+    struct Change { int64_t tick; Rect r; int members; };   // a site made, grown or merged at tick (log for tests)
+    const std::vector<Change>& changes() const { return log; }
+    // (slice 2) the margin scan: off reads every column of every band each tick (slice 1's scan; the same decisions)
+    void setGrowCache(bool on) { growCache = on; }
+    // tests: every tick also run the full scan and count the sides where it disagrees with the one used
+    void setGrowCheck(bool on) { growCheck = on; }
+    int64_t growMismatches() const { return nGrowMis; }
+    int64_t growChecks() const { return nGrowChk; }   // sides compared
+    int64_t scannedColumns() const { return nScanCols; }   // columns the scan used read (columnWaterUm calls)
+    int64_t fullScanColumns() const { return nFullCols; }  // columns the check's full scan read
+
+private:
+    // wetT: per mask tile of the site, 0 dry, 1 water in a column, 2 not known (read again when a band needs it)
+    struct Site { Rect r; std::unique_ptr<Hybrid> h; std::vector<uint8_t> wetT; };
+    Config c2;
+    Config3 c3;
+    TierConfig tc;
+    SiteConfig sc;
+    RockColumns world;
+    int U = 16;
+    std::vector<Site> sites;   // disjoint, more than mergeGapTiles apart, in (y0, x0) order
+    JobSystem* jobs = nullptr;
+    int64_t tickN = 0;
+    int nGrow = 0, nMerge = 0;
+    std::vector<Change> log;
+    bool growCache = true, growCheck = false;
+    int64_t nGrowMis = 0, nGrowChk = 0, nScanCols = 0, nFullCols = 0;
+    std::vector<uint8_t> marks;   // grow's scratch (Hybrid::takeWaterTiles)
+    // the inner sides (bit West..North) of site s with water in their margin band: from the cached tiles (cached) or by
+    // reading every band column
+    int wetSides(Site& s, bool cached, int64_t& cols);
+    Rect snap(int i0, int j0, int i1, int j1, int pad) const;  // the site tiles over columns, pad tiles round, clipped
+    bool inner(const Rect& r, int side) const;                // side (West..North) of r is not the world's edge
+    // the sites become the rectangles `want` (one per site, never smaller than the site, then extra new ones):
+    // clustered and merged, every changed site rebuilt fresh with its members absorbed
+    void place(std::vector<Rect> want);
+    void grow();
+    std::unique_ptr<Hybrid> make(const Rect& r) const;
 };
 
 } // namespace swe

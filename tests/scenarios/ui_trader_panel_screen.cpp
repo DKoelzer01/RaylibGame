@@ -1,5 +1,5 @@
 // trader/panel-screen: the trader talk panel (#3212) end to end on the dev-backend LLM (a fixture reply): /trade opens it, one sent line
-// settles into the display lines and the deal status ("sold/bought x2 for 120 copper", the unit price). Modelled on trader/talk-seam.
+// settles into the display lines and the deal status ("sold 2 egg for 240 copper (120 each)"). Modelled on trader/talk-seam.
 #include "scenario.h"
 #include "traderpanel.h"
 #include "commandline.h"
@@ -63,10 +63,9 @@ SCENARIO("trader/panel-screen") {
         c.check("trader line landed", TraderPanel_TestLineCount() == 2);
         c.check("no partials", TraderPanel_TestStreaming() == "");
         // egg 120 copper, band 60..180, stock 32 (resources/data/trader_stock.txt): "sell egg 2 120" succeeds. The
-        // panel passes copper/items as nullptr, so the status is the deal's own numbers (traderpanel.cpp:71).
-        // The item name is missing from the status, and "for 120 copper" is the unit price (the panel prints trade.price as is):
-        // known gaps, not fixed here.
-        c.check("deal updated the status line", TraderPanel_TestStatus().find("x2 for 120 copper") != std::string::npos, TraderPanel_TestStatus());
+        // panel passes copper/items as nullptr, so the status is the deal's own numbers. The status names the item
+        // and shows the total (price * qty) and the unit price (#3212).
+        c.check("deal updated the status line", TraderPanel_TestStatus().find("sold 2 egg for 240 copper (120 each)") != std::string::npos, TraderPanel_TestStatus());
         return true;
     });
 
