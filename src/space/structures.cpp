@@ -2896,8 +2896,34 @@ TEST(Structures, FragmentRevealsNearestUndiscoveredSite) {
     foundTiles["fragmenttest"].clear();
     const Vector3 local = Vector3Scale(start, pf->radius); // the spawn point
     std::string set1, set2, set3;
+    const std::unordered_set<uint64_t> foundBefore = foundTiles["fragmenttest"];
     ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set1));
     EXPECT_EQ(foundTiles["fragmenttest"].size(), 1u);
+    { // (#1692) nearest-ness by independent brute-force scan
+        const Vector3 up = Vector3Normalize(local);
+        const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        const Vector3 t2 = Vector3CrossProduct(t1, up);
+        const float range = 3000.0f;
+        std::unordered_set<uint64_t> seen;
+        uint64_t nearestTile = 0; float nearestD = range; bool any = false;
+        auto consider = [&](uint64_t tile, const Site& s) {
+            if (!s.any || seen.count(tile) || foundBefore.count(tile)) return;
+            const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+            const float d = Vector3Distance(p, local);
+            if (d < nearestD) { nearestD = d; nearestTile = tile; any = true; }
+        };
+        const int R = (int)ceilf(range / (kTile * 0.5f)) + 1;
+        for (int a = -R; a <= R; ++a)
+            for (int b = -R; b <= R; ++b) {
+                Vector3 centre;
+                const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, a * kTile * 0.5f / pf->radius), Vector3Scale(t2, b * kTile * 0.5f / pf->radius)))), pf->radius, &centre);
+                consider(tile, SiteOf(*pf, tile, centre, pf->radius, StartOf(*pf, body.seed), body.name));
+            }
+        for (uint64_t t : { kRingTile, kRingTile + 1, kRiftTile, kRiftTile + 1 })
+            consider(t, SiteOf(*pf, t, Vector3{ 0, 1, 0 }, pf->radius, StartOf(*pf, body.seed), body.name));
+        ASSERT_TRUE(any);
+        EXPECT_EQ(*foundTiles["fragmenttest"].begin(), nearestTile);
+    }
     ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set2)); // the revealed tile is skipped
     EXPECT_EQ(foundTiles["fragmenttest"].size(), 2u);
     foundTiles["fragmenttest"].clear();
