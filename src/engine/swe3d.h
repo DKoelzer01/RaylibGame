@@ -176,6 +176,14 @@ public:
     // um * 1e-9 m/s (T * v of each outgoing port transfer; inflow is not counted)
     int64_t externalOutMomentum(int ext, int axis) const { return exts[ext].mOut[axis]; }
     int64_t externalOutUm(int ext) const { return exts[ext].out; }   // last substep's gross outflow into it, um
+    // EXP port ledger (fill pass, never merged): per mode (0 closed, 1 down, 2 side free surface, 3 side drowned)
+    // { net in, gross in, gross out (m^3), U = sum T (H_cell - H_ext) (m^3 m, > 0: water moved against the head),
+    //   KE in, KE out (m^3 m: T u^2 / 2g) }; per port the same since the last reset.
+    const double* portLedger(int mode) const { return pled[mode]; }
+    void portLedgerOf(int port, double* o) const {
+        const Port& q = ports[port]; o[0] = q.net * 1e-6; o[1] = q.gin * 1e-6; o[2] = q.gout * 1e-6; o[3] = q.U; o[4] = q.KEin; o[5] = q.KEout; o[6] = q.mode;
+    }
+    void resetPortLedger() { for (auto& r : pled) for (double& v : r) v = 0; for (Port& q : ports) { q.net = q.gin = q.gout = 0; q.U = q.KEin = q.KEout = 0; } }
 
     // ---- Stepping ----
     int step(int64_t dtUs);           // CFL-limited substeps, as Grid::step
@@ -246,6 +254,9 @@ private:
         int i, j, k; PortDir dir; int ext;
         int64_t u = 0;       // own velocity, + into the box, 1e-9 m/s
         int64_t lastIn = 0;  // last substep's transfer, + into the box
+        uint8_t mode = 0;    // EXP ledger: 0 closed, 1 down, 2 side free surface (memory), 3 side drowned
+        int64_t dH = 0;      // EXP ledger: face head difference this substep, external - cell (reconstructed), um
+        int64_t net = 0, gin = 0, gout = 0; double U = 0, KEin = 0, KEout = 0; // EXP ledger per port (since reset)
     };
     struct External {
         int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
@@ -256,6 +267,7 @@ private:
     JobSystem* jobs = nullptr;
     int32_t cap = 0, tension = 0;
     std::vector<uint8_t> sol, sup;
+    std::vector<int32_t> dF;                 // EXP: per cell fill change of its last computed substep
     std::vector<int32_t> f, fOut;            // fill; per cell sum of raw outgoing transfers (scratch)
     std::vector<int32_t> limRem;             // per limited cell: the rounding remainder its largest face also gives
     std::vector<uint8_t> limFace;            // ... and which face that is (0 W, 1 E, 2 S, 3 N, 4 down, 5 up) (scratch)
@@ -268,6 +280,7 @@ private:
     std::vector<int64_t> mx[3], my[3], mz[3]; // face momentum fluxes (scratch)
     std::vector<int32_t> portW, portE, portS, portN, portD; // port index per boundary face, -1 = wall
     std::vector<Port> ports;
+    double pled[4][6] = {};                  // EXP port ledger by mode
     std::vector<External> exts;
     std::vector<int64_t> rowSpeed;           // per row: max of |v| + c and c * cflPermille / cflPressurePermille, um/s
     int64_t pressQ16 = 0;                    // cflPermille / cflPressurePermille, 16.16 fixed point (constructor)

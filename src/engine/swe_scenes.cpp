@@ -1023,6 +1023,21 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                         std::printf("   2D north of it: h %d v %.3f\n", h->g.depthUm(h->boxX(b) + ci, h->boxY(b) + cc.ny()),
                                     h->g.velYMmS(h->boxX(b) + ci, h->boxY(b) + cc.ny()) * 1e-3);
                 }
+                // the building's columns: room, stairwell, inside and outside a window and the door
+                for (auto [ci2, cj2] : { std::pair<int, int>{ 18, 16 }, { 21, 16 }, { 23, 13 }, { 24, 13 }, { 25, 13 },
+                                         { 16, 14 }, { 15, 14 }, { 14, 14 }, { 25, 11 }, { 25, 12 } }) {
+                    const int b = h->boxAt(ci2, cj2);
+                    if (b < 0) { std::printf("   col (%d, %d) 2D: surf %lld\n", ci2, cj2, (long long)h->g.surfaceUm(ci2, cj2)); continue; }
+                    const Cells& cc = *h->cells(b);
+                    const int li = ci2 - h->boxX(b), lj = cj2 - h->boxY(b);
+                    std::printf("   col (%d, %d):", ci2, cj2);
+                    for (int k = 0; k < cc.nz(); ++k)
+                        if (!cc.solid(li, lj, k))
+                            std::printf(" k%d f %d s%d H %lld v %.3f,%.3f,%.3f;", k, cc.fillUm(li, lj, k), (int)cc.supported(li, lj, k),
+                                        (long long)cc.headUm(li, lj, k), cc.velE9(li, lj, k, 0) * 1e-9,
+                                        cc.velE9(li, lj, k, 1) * 1e-9, cc.velE9(li, lj, k, 2) * 1e-9);
+                    std::printf("\n");
+                }
             }
         }
         static std::string lastBoxes;
@@ -1052,7 +1067,35 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                         const int64_t de = std::llabs(a.surfUm() - b2.surfUm());
                         if (de > worst) { worst = de; wi = i; wj = j; wd = dir; }
                     }
-            std::printf(" | steepest %.3f m at (%d, %d) %s\n", worst * 1e-6, wi, wj, wd ? "north" : "east");
+            std::printf(" | steepest %.3f m at (%d, %d) %s | outside %.4f m, upstairs %.4f m, ground (16, 14) %.4f m\n",
+                        worst * 1e-6, wi, wj, wd ? "north" : "east", outsideMean(), AutoLevel(*h, 18, 16) * 1e-6,
+                        AutoLevel(*h, 16, 14) * 1e-6);
+            // EXP port ledger (never merged): the last 10 s per port class, then the ports that moved the most water
+            // against the head
+            if (t % 400 == 0)
+                for (int b = 0; b < h->boxCount(); ++b) {
+                    Cells& cc = *h->cells(b);
+                    static const char* nm[4] = { "closed", "down", "free", "drowned" };
+                    std::printf("   ledger box %d [x %d..%d y %d..%d]:", b, h->boxX(b), h->boxX(b) + cc.nx() - 1, h->boxY(b),
+                                h->boxY(b) + cc.ny() - 1);
+                    for (int m = 1; m < 4; ++m) {
+                        const double* r = cc.portLedger(m);
+                        std::printf(" %s net %.3f in %.3f out %.3f U %.4f KEin %.4f KEout %.4f;", nm[m], r[0], r[1], r[2], r[3], r[4], r[5]);
+                    }
+                    std::printf("\n");
+                    std::vector<std::pair<double, int>> top;
+                    for (int q = 0; q < cc.portCount(); ++q) { double o[7]; cc.portLedgerOf(q, o); top.push_back({ -o[3], q }); }
+                    std::sort(top.begin(), top.end());
+                    for (int n = 0; n < (int)top.size() && n < 8; ++n) {
+                        double o[7]; cc.portLedgerOf(top[n].second, o);
+                        int pi, pj, pk; PortDir pd;
+                        cc.portFace(top[n].second, &pi, &pj, &pk, &pd);
+                        static const char* dn[5] = { "W", "E", "S", "N", "D" };
+                        std::printf("    port (%d, %d, k%d) %s mode %s: net %.3f in %.3f out %.3f U %.4f KEin %.4f KEout %.4f\n",
+                                    h->boxX(b) + pi, h->boxY(b) + pj, pk, dn[(int)pd], nm[(int)o[6]], o[0], o[1], o[2], o[3], o[4], o[5]);
+                    }
+                    cc.resetPortLedger();
+                }
         }
     });
     closeView((int)std::lround(runS * 40));
@@ -1098,7 +1141,24 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     // no longer changes in 240-400 s (0 changes, shortest gap 228.6 s), but the seam step is 298.2 mm (instantaneous
     // max 393.9): the inside stays low, upstairs 4.964 m against 5.138 m outside (with the cell's velocity on every side
     // face 96.9 mm, but then the hand G's door and windows stood 25.9 mm, gate 10 mm). So the step here is the inside
-    // not filling to the outside level, not a pump; still a study.
+    // not filling to the outside level, not a pump; still a study (superseded: the fill pass below measures 3.8 mm
+    // time-averaged, gate 10 mm).
+    // G fill pass (staging 5ba0070b, sandbox -O1; the gate above passes: 3.8 mm, instantaneous max 12.6, 0 box changes):
+    // the inside does reach the outside level, late. The upstairs (18, 16) stands 5.050 m at 250 s against 5.201 outside,
+    // 5.181 at 330 s, 5.192 at 390 s (outside 5.194): a lag with a time constant of about 35 s (a rough orifice estimate
+    // for the two windows and the stairwell gives a few seconds, not measured); hence the 240-400 s means 5.154 against 5.196. Hypothesis: the
+    // full cells' sideways velocity mix (passLimit `mix`, a Laplacian of 1/16 per substep) throttles the flow through
+    // the openings, rather than the tier switch or the seam; the A/B runs below point that way, but none isolates the
+    // seam or the tier switch. Measured A/Bs, each reverted:
+    // - full cells mixing sideways biharmonic as slabs do: upstairs 5.227 m against 5.195 (overshoot), the box never
+    //   shrinks (56 tiles 3D) and the deep water speckles +-5 cm; seam step 29.8 mm (gate fails).
+    // - half Laplacian + half biharmonic: upstairs 5.1941 against 5.1943 (filled by ~280 s) but a standing 0.2 m slope
+    //   off the building's north-east corner (an eddy the 2D side does not share) and the room 1.8 cm over the outside;
+    //   seam step 18.7 mm (gate fails).
+    // - only the face-normal component half biharmonic (shear kept): gate passes (7.3 mm), upstairs 5.157 (no gain).
+    // So the shear part of the mix may both throttle the openings and keep the box's eddies as weak as the 2D side's;
+    // the next step is a mix that tells the two apart (e.g. Manning-like drag on the 3D side's open water matching the 2D
+    // grid's, so the Laplacian can be lowered), not a change to the seam. SWE_SCENE_DEBUG prints the levels every 10 s.
 }
 
 TEST(SweScenesAuto, H_UBendBetweenPools) {
