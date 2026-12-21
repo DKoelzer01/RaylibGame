@@ -3336,7 +3336,7 @@ TEST(SweSites, ShrinksWithoutFlipFlop) {
     ExpectSameLog(a.log, c.log, "8 threads");
 }
 
-// (slice 3) Moving water: two dam breaks in one wide site, and a second site that never has water. The wide site grows on
+// (slice 3) Moving water: two dam breaks and a drop with a box in one wide site, and a second site that never has water. The wide site grows on
 // its y0 side early, the dry site is dropped after its hold, the wide site shrinks on both x sides while its water
 // spreads, and grows on its y1 side much later as the front gets there; exactly these changes, in this order. No side
 // turns here, so the holds between a side's turns are not exercised. Exact mass, no water on an inner edge; the same
@@ -3355,16 +3355,19 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
         Dams(w, { { 240, 72, 256, 88 }, { 304, 72, 320, 88 } }, 400000);
         EXPECT_EQ(w.count(), 2);
         const int64_t tot = w.totalUm();
-        int bad = 0;
+        int bad = 0, boxTicks = 0;
         R r{};
         for (int k = 0; k < 1600; ++k) {
             if (k == 4) w.receiveDrop(246, 78, 247, 79, 800000);
             w.tick();
+            for (int s = 0; s < w.count(); ++s)
+                if (w.site(s).boxCount() > 0) { ++boxTicks; break; }
             const int64_t want = tot + (k >= 8 ? 4 * 800000 : 0);
             if ((w.totalUm() != want || w.massErrorUm() != 0 || w.seamErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0)
                 ADD_FAILURE() << "mass or edge at tick " << k << ": " << w.totalUm() - want;
             if (k == hold + 20) r.mid = w.stateHash();
         }
+        EXPECT_GT(boxTicks, 0) << "the drop's box";
         EXPECT_EQ(w.drops(), 1) << "the covered site that never had water";
         EXPECT_EQ(w.shrinks(), 1);
         EXPECT_EQ(w.grows(), 2);
