@@ -1,4 +1,5 @@
 #include "netclient.h"
+#include "caravan.h" // (#3781) the mirror of the host's caravan
 #include "focusbooks.h"
 #include "mana.h"
 #include "spellfx.h"
@@ -114,6 +115,7 @@ namespace {
     void End(NetClient& c, NetClient::State s) {
         if (c.bake == NetClient::Bake::Fetching) BakeEnd(c, false);
         if (c.conn) Net_Close(c.conn);
+        if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) the mirrored visit goes with the connection
         c.conn = 0;
         c.state = s;
         if (gNetRole == NetRole::Client) TeamStore_ResetLocalTeam(); // (#1886) the research tab goes back to our own teams
@@ -192,6 +194,7 @@ namespace {
                 MsgWelcome w;
                 if (c.state != NetClient::State::AwaitingWelcome || !NetRead(r, w)) return;
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
+                if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) a new host's seq starts low
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
                 if (gNetRole == NetRole::Client) worldDifficulty = (int)w.settings.difficulty; // (#3306) the host's difficulty (NetRead already rejects out-of-range): AllMut and the creature rows resolve from it
@@ -555,6 +558,12 @@ namespace {
             case NetMsg::BarterResult: { // (#3781) the host's answer to a barter click
                 MsgBarterResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 c.lastBarter = t; c.barters.push_back(t); while (c.barters.size() > 8) c.barters.pop_front(); return;
+            }
+            case NetMsg::CaravanState: { // (#3781) the host's visiting caravan: a client mirrors it (a host in this process has the real one)
+                MsgCaravanState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                ++c.caravanMsgs;
+                if (gNetRole == NetRole::Client) Caravan_ApplyMirror(t);
+                return;
             }
             case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
                 MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
