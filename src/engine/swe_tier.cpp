@@ -2596,28 +2596,29 @@ TEST(SweSites, AbsorbWithBoxAtOffsetKeepsMassAndLedgers) {
     EXPECT_EQ(b.totalUm(), a->totalUm()) << "closed: the water is all still there";
 }
 
-// A dam break inside one site of a long world: the site grows before the water comes near its edge (the ruling: an
+// A dam break down a long channel: the site grows before the water comes near its edge (the ruling: an
 // inner site edge is a wall water never reaches), early (water anywhere in the margin band), never shrinks and never
 // grows the same side again before the water has crossed the new band. Mass exact every tick; the same growth and the
 // same state at 1 and 4 threads.
 TEST(SweSites, GrowsBeforeWaterReachesEdge) {
     struct R { uint64_t hash; std::vector<Sites::Change> log; };
     auto run = [](JobSystem* js) {
-        const Terrain3 t(320, 64, 4);
+        // a channel 640 m long, 32 m wide (its sides are the world's), a reservoir 0.45 m deep over its first 96 m
+        const Terrain3 t(640, 32, 4);
         Sites w(SitesGrid(), Config3{}, t, TierConfig{});
         w.setJobs(js);
-        Dams(w, { { 32, 16, 48, 48 } }, 400000);
+        Dams(w, { { 0, 0, 96, 32 } }, 450000);
         EXPECT_EQ(w.count(), 1);
-        EXPECT_TRUE(w.rect(0) == (Sites::Rect{ 0, 0, 96, 64 })) << "the dam's site tile and 3 round it, clipped";
+        EXPECT_TRUE(w.rect(0) == (Sites::Rect{ 0, 0, 144, 32 })) << "the reservoir's site tiles and 3 past them";
         const int64_t tot = w.totalUm();
         int wetEdge = 0, lost = 0;
-        for (int k = 0; k < 600; ++k) {
+        for (int k = 0; k < 2000; ++k) {
             w.tick();
             if (w.edgeWaterUm() != 0 && wetEdge++ == 0) ADD_FAILURE() << "water on an inner site edge at tick " << k;
             if ((w.totalUm() != tot || w.massErrorUm() != 0) && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
         }
         EXPECT_EQ(w.count(), 1);
-        EXPECT_GE(w.grows(), 1);
+        EXPECT_GE(w.grows(), 3) << "the front keeps the site growing";
         EXPECT_EQ(w.merges(), 0);
         EXPECT_EQ(w.site(0).worstLedgerUm(), 0);
         const auto& log = w.changes();
