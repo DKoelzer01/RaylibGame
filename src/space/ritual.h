@@ -7,7 +7,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "dvec3.h"
 
+class PlotSet;
 class Scene;
 
 enum class RitualEffect { CureBurden, Weather };
@@ -41,3 +43,7 @@ float Ritual_Strain(const RitualDef& r, float precision); // def.strain in v1
 // daily record, quest a11 count, toast. world unused in v1. why: failure reason.
 bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& site, float precision, std::string& why);
 bool Ritual_Unlocked(const std::string& id); // true when the local player's team owns a tome page listing "ritual:<id>", or no page lists it
+
+constexpr float kRitualRange = 4.0f; // m from a circle or shrine that counts as standing at it (GUESS #1259)
+void Ritual_Update(Scene& world, float dt);
+std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal); // nearest "circle"/"shrine" part within kRitualRange, "" if none
