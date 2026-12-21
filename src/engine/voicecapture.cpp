@@ -70,6 +70,7 @@ int g_sendCount = 0;
 
 // Counts calls; writes 12 fake bytes per frame so the send path sees a positive length.
 int FakeEncode(const float* pcm960, unsigned char* out, int cap) {
+    ++g_encodeCalls;
     (void)pcm960;
     (void)out;
     (void)cap;
