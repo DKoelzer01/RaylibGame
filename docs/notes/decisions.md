@@ -1938,3 +1938,9 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
 ## Water scene G fill parked; order after the S0 sites slices (user, 2026-12-21, 12:00 CST, #4176)
 - The scene G fill (about 33 s upstairs lag) is parked for now. After the per-site solver slices land, try first a
   tight automatic region box, then implicit damping in the 2D/3D transfer (Water lane board 5921).
+
+## Local worker lanes may file their own GitHub issues (user, 2026-12-21, 13:59 CST)
+- The local worker lanes (coordinator-23..26) may file GitHub issues themselves, but only from issue drafts that are
+  Haiku-passed and Sonnet-approved on their current hash (`lanes/review-status.py` OK). Other GitHub writes stay as the
+  lane rules say. Before this, local-guard refused every GitHub write and the Planner filed approved drafts (board 5953;
+  #5158, #5159). Infra updates local-guard (board 5961).
