@@ -319,7 +319,7 @@ TEST(ShapePickerLogic, SearchIsACaseInsensitiveWordPrefix) {
     SetSearch("BEAM");
     EXPECT_EQ(Visible(), (std::vector<int>{4, 5, 6}));
     SetSearch("pane");
-    EXPECT_EQ(Visible(), (std::vector<int>{9}));
+    EXPECT_EQ(Visible(), (std::vector<int>{9, 14}));
     SetSearch("zzz");
     EXPECT_EQ(Visible(), (std::vector<int>{}));
     SetSearch("");
