@@ -520,7 +520,7 @@ static Color PartColor(PartType t) {
         case PartType::Piston: return { 150, 152, 160, 255 }; // (#3839) steel grey
         case PartType::LaunchPad: return { 120, 122, 130, 255 }; // (#4326) GUESS dark steel
         case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
-        case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 120, 122, 130, 255 }; // (#1275) GUESS
+        case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 150, 165, 185, 255 }; // (#1275) GUESS
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
