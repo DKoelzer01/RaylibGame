@@ -3,6 +3,20 @@
 #include <string>
 #include <cstdlib>
 
+// (#3186) timeout(1) sends SIGTERM at the cap; a child that ignores it holds the CI step past its cap.
+// -k gives the child this many seconds to exit before timeout(1) sends SIGKILL.
+constexpr int kScenarioKillGraceSec = 10;
+
+// "timeout -k <grace> <whole seconds> <cmdline>"; cmdline unchanged when timeoutSec <= 0 (no cap).
+std::string ScenarioProc_TimeoutCmd(const std::string& cmdline, double timeoutSec) {
+    if (timeoutSec <= 0.0) return cmdline;
+    return "timeout -k " + std::to_string(kScenarioKillGraceSec) + " " + std::to_string((int)timeoutSec) + " " + cmdline;
+}
+
+// timeout(1) exit codes: 124 = SIGTERM at the cap, 137 = SIGKILL after the grace (#3186).
+// Both are a timeout (-2); any other code passes through unchanged.
+int ScenarioProc_ClassifyExit(int code) { return (code == 124 || code == 137) ? -2 : code; }
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -32,11 +46,11 @@ int ScenarioProc_Pid() { return (int)GetCurrentProcessId(); }
 #include <unistd.h>
 #include <climits>
 int ScenarioProc_Run(const std::string& cmdline, double timeoutSec) {
-    const std::string c = timeoutSec > 0.0 ? "timeout " + std::to_string((int)timeoutSec) + " " + cmdline : cmdline;
+    const std::string c = ScenarioProc_TimeoutCmd(cmdline, timeoutSec);
     const int r = std::system(c.c_str());
     if (r == -1) return -1;
     const int code = (r >> 8) & 255;
-    return code == 124 ? -2 : code;
+    return ScenarioProc_ClassifyExit(code);
 }
 std::string ScenarioProc_Exe() {
     char buf[PATH_MAX] = {};
@@ -44,4 +58,22 @@ std::string ScenarioProc_Exe() {
     return n > 0 ? std::string(buf, (size_t)n) : std::string("./game");
 }
 int ScenarioProc_Pid() { return (int)getpid(); }
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#3186) ----
+#include <gtest/gtest.h>
+
+TEST(ScenarioProc, TimeoutCmdAddsKillAfterGrace) {
+    EXPECT_EQ(ScenarioProc_TimeoutCmd("game --scenario x", 60.0), "timeout -k 10 60 game --scenario x");
+    EXPECT_EQ(ScenarioProc_TimeoutCmd("game", 0.0), "game");
+    EXPECT_EQ(ScenarioProc_TimeoutCmd("game", -1.0), "game");
+}
+
+TEST(ScenarioProc, ClassifyExitTreatsTermAndKillAsTimeout) {
+    EXPECT_EQ(ScenarioProc_ClassifyExit(124), -2);
+    EXPECT_EQ(ScenarioProc_ClassifyExit(137), -2);
+    EXPECT_EQ(ScenarioProc_ClassifyExit(0), 0);
+    EXPECT_EQ(ScenarioProc_ClassifyExit(1), 1);
+}
 #endif

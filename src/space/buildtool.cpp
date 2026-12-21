@@ -38,9 +38,11 @@
 #include "combat.h"     // (#2072) Combat_Drop: a cache's overflow
 #include "skills.h"     // (#3352) Skills_CombatLevel: the gear roll
 #include "playersession.h"
+#include "shapepicker.h" // (#3406) the wheel cycles Favourites + Recent
 #include "multiblock.h" // (#1429 PR 3)
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
+#include "forgeplay.h" // (#1613 slice 3)
 #include "toolwear.h"
 #include "foci.h"  // (#2596) Foci_Find
 #include "magic.h" // (#2596) Magic_Enabled
@@ -68,19 +70,40 @@ AnvilRmb BuildTool_AnvilRmb(uint64_t body, uint32_t plot, int part, const std::s
     return AnvilRmb::Took;
 }
 
-AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part) {
-    // (#1613) A smith's hammer in hand of the job's metal tier or better; every strike on work wears it. Creative: free.
+namespace {
+// The hammer gate of a strike or a stroke: a smith's hammer in hand of the job's metal tier or better; *wears: the hammer wears for it
+// (not creative, and a job on the anvil).
+AnvilStrike AnvilHammerGate(uint64_t body, uint32_t plot, int part, bool* wears) {
     const MachineView v = Factory::View(body, plot, part);
     std::string job = v.output.substr(0, v.output.find(' ')); // the recipe in progress, else the one picked, else its first input
     if (job.empty()) job = v.pick;
     if (job.empty()) for (const auto& s : v.inSlots) if (!s.first.empty()) { job = s.first; break; }
-    if (!terrainTool.creative && !job.empty()) {
-        const std::string& held = terrainTool.heldTool;
-        const AnvilStrike ok = Composed_AnvilStrike(held, ToolWear_HeldData(held), Forge_JobTier(job));
-        if (ok != AnvilStrike::Ok) return ok;
-        ToolWear_OnStroke(held, 1);
+    *wears = !terrainTool.creative && !job.empty();
+    if (!*wears) return AnvilStrike::Ok;
+    return Composed_AnvilStrike(terrainTool.heldTool, ToolWear_HeldData(terrainTool.heldTool), Forge_JobTier(job));
+}
+}
+
+AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part) {
+    // (#1613) A smith's hammer in hand of the job's metal tier or better; every strike on work wears it. Creative: free.
+    bool wears = false;
+    const AnvilStrike ok = AnvilHammerGate(body, plot, part, &wears);
+    if (ok != AnvilStrike::Ok) return ok;
+    if (wears) { // (#1613 slice 3) the Quick forge is a fixed number of strokes' wear
+        ToolWear_OnStroke(terrainTool.heldTool, Factory::QuickForge(body, plot, part) ? kQuickForgeWear : 1);
     }
     Factory::Strike(body, plot, part);
+    return AnvilStrike::Ok;
+}
+
+AnvilStrike BuildTool_StrokeAnvil(uint64_t body, uint32_t plot, int part, const ForgeMove& mv, bool* played) {
+    bool wears = false;
+    *played = false;
+    const AnvilStrike ok = AnvilHammerGate(body, plot, part, &wears);
+    if (ok != AnvilStrike::Ok) return ok;
+    if (!Factory::ForgeStroke(body, plot, part, mv)) return AnvilStrike::Ok; // no session, or the stroke queue is full: nothing struck
+    if (wears) ToolWear_OnStroke(terrainTool.heldTool, 1);
+    *played = true;
     return AnvilStrike::Ok;
 }
 #include <ctime>
@@ -681,10 +704,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         // The wheel picks the shape (any shape from the selected material); machines come from the hotbar.
         const bool modWheel = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT); // #227: the plain wheel scrolls the hotbar
         if (modWheel && IsShape((PartType)buildTool.part) && wheel != 0.0f) { // Ctrl/Alt + wheel: step through kShapes
-            int k = 0;
-            for (int i = 0; i < kShapeCount; ++i) if ((int)kShapes[i] == buildTool.part) k = i;
-            k = (k + (wheel > 0 ? 1 : kShapeCount - 1)) % kShapeCount;
-            buildTool.part = (int)kShapes[k];
+            ShapePicker::CycleList(wheel > 0 ? 1 : -1); // (#3406) Favourites + Recent, every shape when both are empty
         }
         if (in.hit(Act::Rotate) || in.hit(Act::Flip)) {
             if (!buildTool.orientManual) GameUI_Toast("Rotating by hand (parts face you again with the next part, or G)");
@@ -1118,7 +1138,24 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         switch (Structures_InteractRift(world, *body, start, me, 30.0f, inventory, missing)) {
         case RiftRepairResult::Repaired: GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
         case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
-        case RiftRepairResult::AlreadyRepaired: GameUI_Toast("Already repaired"); break;
+        case RiftRepairResult::AlreadyRepaired: { // (#3860) A repaired gate travels to its paired end, costing one charge item.
+            RiftTravel travel;
+            switch (Structures_TravelRift(*body, start, me, 30.0f, inventory, travel)) {
+            case RiftTravelResult::Travelled: {
+                if (const auto* field = dynamic_cast<const PlanetField*>(body->field.get())) { // stand 1 m over the paired end's surface
+                    const float r = field->radius + field->elevation(travel.destDir) + 1.0f;
+                    player.position = body->toWorldD(DVec3(travel.destDir) * (double)r);
+                    player.up = body->dirToWorld(travel.destDir);
+                }
+                GameUI_Toast("The gate carries you through"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+                break;
+            }
+            case RiftTravelResult::NoCharge: GameUI_Toast("The gate needs a charge item"); Audio_Play(Sfx::Error, 0.5f); break;
+            case RiftTravelResult::NotRepaired: GameUI_Toast("The far end of the gate is not repaired"); break;
+            case RiftTravelResult::NotNear: GameUI_Toast("Already repaired"); break;
+            }
+            break;
+        }
         case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
         case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
         }
@@ -1256,6 +1293,8 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         else Audio_Play(Sfx::Pickup, 0.4f, r == AnvilRmb::Put ? 0.8f : 1.2f);
         return;
     }
+    // (#1613 slice 3) a head's forge session is the player's to play (forgeplay.cpp): RMB is one stroke at the cursor
+    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary))) return;
     if (machineAim.type == PartType::Anvil && !buildTool.active && in.down(Act::Secondary) && BuildTool_IsHammer(terrainTool.heldTool)) { // (#1271 L2) hold RMB to hammer
         static double nextStrike = 0.0, nextHint = 0.0;
         if (GetTime() < nextStrike) return;
@@ -1557,7 +1596,8 @@ void Machine_DrawHUD() {
     if (!altLine.empty()) { DrawText(altLine.c_str(), x, ty, 16, Color{ 150, 230, 170, 255 }); ty += 20; }
     if (!depLine.empty()) { DrawText(depLine.c_str(), x, ty, 16, v.depositLeft > 0 ? Color{ 210, 200, 150, 255 } : Color{ 255, 150, 110, 255 }); ty += 20; }
     if (v.energyMax > 0) DrawText(TextFormat("charge %d / %d EU", v.energy, v.energyMax), x, ty, 16, YELLOW);
-    else DrawText(machineAim.type == PartType::Anvil ? (BuildTool_IsHammer(terrainTool.heldTool) ? "hold RMB to hammer   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge") /* (#1613) */ : chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
+    else DrawText(machineAim.type == PartType::Anvil ? (BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge") /* (#1613) */ : chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
+    if (machineAim.type == PartType::Anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part); // (#1613 slice 3) its forge grid, with a session
 }
 
 // The world is going (#902): the aim points into its bodies and plots.

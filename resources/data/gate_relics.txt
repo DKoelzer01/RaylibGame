@@ -6,3 +6,6 @@
 piece ancient_relic 1
 piece relic_shard 4
 piece relic_dust 8
+# (#3860) A gate jump consumes one of these (ruling 2026-12-11; GUESS).
+charge relic_dust
+charge quartz

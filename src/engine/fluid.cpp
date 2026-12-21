@@ -185,6 +185,7 @@ struct Brick {
     bool active = true;
     int idle = 0;
     bool changed = true;            // since the last publish
+    bool flowing = false; // (#747) planned column flow ran in this brick last tick (RAYLIBGAME_FLUID_FLOW_SPLIT): the wake edge compares against it. Runtime state: never saved.
     bool cpuLodSkip = false;       // RAYLIBGAME_CPU_LOD (#3650): skipped this tick - keeps its slot, g.processed is 0
     bool cpuFarSkip = false;  // (#3757) skipped by distance, not quiet: splits the skip counters
     int cpuFarAge = 0;        // (#3757) ticks counted while ready+active; stepped when cpuFarAge % 4 == 0
@@ -2513,12 +2514,16 @@ static void CpuTickPersistent(int n) {
         }
         slotDrift[li] = drift;
     });
+    const bool flowSplit = EnvFlag("RAYLIBGAME_FLUID_FLOW_SPLIT"); // (#747) read once per tick, like the kernel's gFlowSplit
     for (int li = 0; li < processedCount; ++li) {
         int i = list[li];
         Brick* br = cpuOwners[i];
         Site* ss = cpuOwnerSites[i];
         const uint32_t fl = g.flags[i];
         if (g.sinkOut[i] && br->sinkRelease >= 0 && br->sinkRelease < (int)ss->releases.size()) ss->releases[br->sinkRelease].sinkUnits += (double)(int32_t)g.sinkOut[i];
+        const bool nowFlow = flowSplit && (fl & (1u << 7)) != 0u;
+        const bool flowEdge = nowFlow != br->flowing;
+        br->flowing = nowFlow;
         if (fl & 1u) {
             const int drift = slotDrift[li];
             if (br->settled && drift <= kSettleDiff) br->changed = true;
@@ -2527,6 +2532,8 @@ static void CpuTickPersistent(int n) {
                 Touch(br);
                 for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->hashDirty = true; o->active = true; o->idle = 0; }
             }
+        } else if (flowEdge) { // (#747) a flowing start or stop edge wakes the neighbours once; a flowing tick does not
+            for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->active = true; o->idle = 0; }
         } else if (br->active && (br->idle += n) > kSleepSteps) {
             br->active = false;
             br->zeroFaces = true;
@@ -2899,11 +2906,15 @@ void CpuTick(int n) {
         slotDrift[li] = drift;
     });
     TickMark();
+    const bool flowSplit = EnvFlag("RAYLIBGAME_FLUID_FLOW_SPLIT"); // (#747) read once per tick, like the kernel's gFlowSplit
     for (int li = 0; li < (int)list.size(); ++li) {
         const int i = list[li];
         Brick* br = slots[i];
         const uint32_t fl = g.flags[i];
         if (g.sinkOut[i] && br->sinkRelease >= 0 && br->sinkRelease < (int)slotSite[i]->releases.size()) slotSite[i]->releases[br->sinkRelease].sinkUnits += (double)(int32_t)g.sinkOut[i]; // net, signed (#875) // #656
+        const bool nowFlow = flowSplit && (fl & (1u << 7)) != 0u;
+        const bool flowEdge = nowFlow != br->flowing;
+        br->flowing = nowFlow;
         if (fl & 1u) {
             const int drift = slotDrift[li];
             if (br->settled && drift <= kSettleDiff) br->changed = true; // a resting brick at the edge: stays asleep (#366)
@@ -2912,6 +2923,8 @@ void CpuTick(int n) {
                 Touch(br);
                 for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->hashDirty = true; o->active = true; o->idle = 0; }
             }
+        } else if (flowEdge) { // (#747) a flowing start or stop edge wakes the neighbours once; a flowing tick does not
+            for (int fc = 0; fc < 6; ++fc) if (Brick* o = br->nbr[fc]; o && RunsBeside(*o, fc)) { o->active = true; o->idle = 0; }
         } else if (br->active && (br->idle += n) > kSleepSteps) {
             br->active = false;
         }
@@ -4806,7 +4819,7 @@ std::vector<FluidSimSwitch> Fluid_SimSwitches() {
     // these desyncs silently. The FluidSimSwitchAudit companion test fails on a new unlisted read in any of the three.
     static const char* kSimSwitches[] = {
         "FLUID_ADVECT_Q", "FLUID_CARRY", "FLUID_COLUMNS", "FLUID_COL_QUARTER", "FLUID_DAMP", "FLUID_NOADVECT",
-        "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FILM_EVAP", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_GSCALE",
+        "RAYLIBGAME_CPU_FAR", "RAYLIBGAME_CPU_LOD", "RAYLIBGAME_FILM_EVAP", "RAYLIBGAME_FLUID_FLATSLEEP", "RAYLIBGAME_FLUID_FLOW_SPLIT", "RAYLIBGAME_FLUID_GSCALE",
         "RAYLIBGAME_FLUID_INIT", "RAYLIBGAME_FLUID_LEVEL", "RAYLIBGAME_FLUID_LOCKSTEP",
         "RAYLIBGAME_FLUID_NOEVAP", "RAYLIBGAME_FLUID_PRESSURE", "RAYLIBGAME_FLUID_SHARE_INT", "RAYLIBGAME_FLUID_SITE_BRICKS",
         "RAYLIBGAME_FLUID_SUBSTEP_SCALE", "RAYLIBGAME_GEN_ORIGINAL_GROUND",
