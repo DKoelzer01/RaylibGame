@@ -16,7 +16,7 @@ struct StarOrbit {
     double phase = 0.0;    // rad at time 0
 };
 
-// The year as game time: `days` days of `dayLength` seconds (Terra: 24 days of 3600 s, Plan 13 decision 2026-11-21).
+// The year as game time: `days` days of `dayLength` seconds (Terra: 96 days of 3600 s, four 24-day seasons, #3328 ruling 2026-12-09).
 double Star_YearSeconds(double days, double dayLength);
 // The star's GM that makes a circular orbit of `radius` take `period`: GM = (2 pi / T)^2 r^3.
 double Star_GMForOrbit(double radius, double period);

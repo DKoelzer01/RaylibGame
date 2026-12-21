@@ -19,3 +19,5 @@ lost_miner    | Lost miner    | 0.5 1.8 0.5 | 95,100,90   | 150,150,140 | 0.6 1.
 mineral_ooze  | Mineral ooze  | 1.0 0.55 1.0 | 110,170,120 | 90,140,100  | 0.5 0.9 | 30 | -                     | -                    | -                 | calm    | 0 0 | 0.0 0.0 | - | quad blob
 ruin_sentinel | Ruin sentinel | 0.9 1.4 0.9 | 120,115,105 | 170,130,70  | 0.15 0.3 | 60 | -                     | basic_circuit 1, iron_plate 2, scrap 2 | -        | calm    | 0 0 | 0.0 0.0 | - | quad turret
 shade         | Shade         | 0.5 1.7 0.5 | 55,45,75    | 140,120,190 | 0.8 3.2 | 12 | -                     | -                    | -                 | calm    | 0 0 | 0.0 0.0 | - | biped humanoid held:none
+# Settler (#3776 slice 1): a villager of a settlement; calm (it never bolts), never in herds, drawn by no biome.
+settler       | Settler       | 0.5 1.8 0.5 | 95,100,90   | 150,150,140 | 0.6 1.6 | 80 | -                     | -                    | -                 | calm    | 0 0 | 0.0 0.0 | - | biped humanoid

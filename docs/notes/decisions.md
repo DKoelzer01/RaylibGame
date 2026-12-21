@@ -6,7 +6,7 @@ Process (user, 2026-11-29, after the usage review: $676 API-equivalent over 11-2
 - Routine batches go to a Sonnet subagent that orchestrates code_worker (groomed easy fixes, test chunks, data
   changes); Opus sessions design and review. The coordinator's full review of the first batch (#2347-#2354) is the quality
   check; real defects found there come back here to adjust the path.
-- Session restart threshold: ~180K context (was ~250K), at a task boundary (`tools/coord/cycle_session.sh`).
+- Session restart threshold: ~180K context for topic sessions (was ~250K), at a task boundary (`tools/coord/cycle_session.sh`); subagents hand off near 120K, coordinators restart at 250K, `--autocompact 300000` is the safety net (#3584).
 - Sessions on branches older than #1911 merge origin/staging at their next task boundary (they load two CLAUDE.md copies).
 
 Player and building (2026-11-14)
@@ -112,8 +112,16 @@ Water (Plan 4, user answers)
 - Decided (2026-11-11): F2 is a sparse 3D cell simulation, Terraria-style, 1 m voxels (fill amount
   per cell; down, then sideways; a slow levelling pass for U-bends / cave pressure), surface meshed
   with marching cubes on the fill amounts. Replaces the per-column span design.
+  Lifted for deep open water only (user, 2026-12-11, #3650): an opt-in, CPU-only height-field hybrid
+  (`RAYLIBGAME_FLUID_HF=1`) may step deep calm columns as integer shallow-water columns, promoted back to 3D cells on any
+  edit. A census of how much of the CPU tick that water costs gates the kernel work. Design note:
+  `Z:\claude-media\notes\water\3650-height-field-open-water.md`.
 - Fluid cells are 0.25 m by default (user, 2026-11-17, #714); `RAYLIBGAME_FLUID_CELL=1` is the old 1 m grid (opt-in).
   A save records its cell size; sites saved at another size are dropped on load (their simulated water starts over).
+- Fluid damping and the sub-unit carry are on by default (user, 2026-12-09 and 2026-12-10, #3437, #2762): `FLUID_DAMP=0` and
+  `FLUID_CARRY=0` turn them off. The damping adds 12 /s (a GUESS, tuned on fluid/displaced, stream-draw and leak) of friction to column pairs that
+  flow against their head difference; with the carry on, 2 /s left a closed pool ringing at +-2 cm for good. A brick whose
+  columns carry a net current (>= 5 cm/s) no longer settles, even with its levels held: settling dropped the momentum.
 
 Rulings 2026-11-19 to 2026-11-21 (user)
 - Order: Plan 11 body frames (#667) is P0; the research/tech tree (#1030) follows it. Combat 5-8 (#1219-#1222) are built in
@@ -126,7 +134,7 @@ Rulings 2026-11-19 to 2026-11-21 (user)
   adds an LV assembler.
 - Tiered machines (#1427, part of the ladder rework): every machine gets a variant for each tier after the one it's
   introduced in, each with its own recipe (not crafted from the previous tier's machine). A tier unlocks its recipes;
-  lower-tier recipes run in higher-tier machines, overclocked x2 speed for x3 EU/t per tier step, no cap. Non-electric
+  lower-tier recipes run in higher-tier machines, overclocked x2 speed for x4 EU/t per tier step, no cap (#3676, user ruling 2026-12-11: the GregTech ratio; the shipped x3 was a #1427 leftover). Non-electric
   machines serve tiers 1-3; from LV, electric tiered successors replace them.
 - Disassembly: an assembler mode, one recipe level down (direct inputs). Yield by the item's tier vs the assembler's:
   same 50%, one above 10%, two above 1%, more 0; one below 75%, two or more below 100%. Whole parts (circuits,
@@ -230,6 +238,11 @@ Rulings 2026-11-23 (user)
   speech-to-text and text-to-speech is allowed if two threads give audio gaps; **push-to-talk is not aimed at one NPC**:
   every LLM NPC in earshot hears the line and decides whether to reply (meant for it, or it wants to), with turn-taking
   when several want to speak; **overhearing is on, with no icon or indicator**.
+  Voice chat rulings (user, 2026-12-17, #3134): the default gate is **push-to-talk**; hearing and relay radius **50 m**;
+  **mic OFF** until the player turns it on, with a visible indicator while it transmits (the player's own transmitting
+  light); **incoming voice ON** in multiplayer with a mute switch; NPCs still overhear player voice with **no icon or
+  indicator** for that (2026-12-08 unchanged). Planner ruling: **Opus (BSD-3)** approved as a dependency; ship its
+  copyright notice, and add a line to `reference-licences.md` and the third-party notices when it is vendored.
 - Creature lifecycle (#1740): cave creatures spawn only with a player underground, 24-64 m away, out of sight, in the
   dark (light grid near zero; before #1739: no torch within ~12 m and no sky); beyond ~96 m or an unloaded chunk they are
   removed and counted back into their home cave, which refills slowly (a few minutes each) up to its cap; only tamed,
@@ -252,9 +265,18 @@ Rulings 2026-11-23 (user)
   resistance; gem weapons split 80/20); weakness discovery after the first hit; order: armour + stats, load classes,
   gems, UI, tech modules.
 - Progression walkthrough (#1694): all 3 accepted (~7 h to the first EBF; time costs measured from one 20-min recording
-  of T1-T2 play; report-only).
+  of T1-T2 play; report-only). *(~7 h superseded 2026-12-10 by "Game scope: routes, pillars and length": first EBF at
+  about 45-50 h.)*
 - Logistics (#1695): all 5 accepted: tubes on the conduit sub-grid; storage without type limits; one logistics step per
   tier; cross-plot storage later at EV; the slowest belt sets the budget.
+- **Tubes and the storage network stay separate (user, 2026-12-12, #1695):** tubes are purely the higher-tier
+  replacement for belts, the Ender IO item conduit analogue: machine to machine, per-side in/out, filters, routing. The
+  storage network (T5) gets its own cable, **fiber optic cable**, the AE2 cable analogue without channels: it connects
+  the controller, drives, interfaces and terminals and carries no tube traffic. A tube network never becomes a storage
+  network. *(Replaces design §5's "a tube network with a controller is a storage network".)*
+- **What each logistics layer is for (user, 2026-12-12, #1695):** belts move items in bulk and also get vertical and
+  through-wall pieces (#3997), so reach is not what tubes add. Tubes add filtering and more complicated routing. The
+  storage network adds autocrafting, remote access and seamless logistics.
 - Power ladder (#1696): solar at LV, ~4x fuel values per tier, pipe-fed steam turbines at MV, the loss numbers as
   proposed. **Added: fission; liquid and gas fuels in generators/turbines; physical power plants** (heat pipes -> heat
   exchangers -> boiling -> steam -> turbines through the rotation system -> electricity; several heat/steam sources =
@@ -425,6 +447,7 @@ Rulings recorded 2026-11-27 (user, via the coordinator; dated where the ruling n
     for a line run down into the caves (amounts: Progression's table in cache_openers.txt, 2000/20000/100000 EU at
     8/32/128 EU/t, confirmed 2026-11-28). Density is confirmed: one small
     cache in most ruin sets, a vault in larger ones, deep vaults only underground.
+    *(Openers widened 2026-12-11, "Cross-route rules": one opener per route, grid power being tech's.)*
   - The flare recipe and light (#2062) and the tunnel lurker's dry-cave regions (#1740) are confirmed.
 - Fluids:
   - Fluids scale by the body's g (#1942).
@@ -529,6 +552,14 @@ the earlier playtest batches is in git history and the closed issues.
   with the terrain is invisible)". The 15 cm `kSkin` cull of sleeping bricks (#360) is gone: one 2 cm skin for all simulated water.
 - Threshold lowered (user, 2026-12-09 23:15 CST): from 1 cm to about 0.5 cm ("0.5 cm"). `FilmMinFill()` is now 5 fill units at the 0.25 m cell
   (`lround(1.275 / CellSize)`). Drawing only: the simulated cells are unchanged.
+
+## Water: thin water keeps a visibility floor (user, 2026-12-10 06:15 CST, #3446)
+- Opacity and tint follow the thickness behind each pixel, but thin water must still SHOW (the first version faded opacity to 0 with
+  thickness: a poured puddle was nearly invisible and a 40 cm bowl read as dry). Ruling: keep the soft edge (opacity fades to nothing
+  only in the last ~1 cm of thickness), every wet pixel keeps a floor of opacity (0.6, which darkens the ground under it as wet), a floor
+  of sky reflection (12%, from a still surface seen from above at 2%) and the full sun glint; the opacity ramp is 1.2 cm long instead of
+  ~20 cm, so 40 cm is clearly water. Drawing only (`resources/water.fs`: `kEdgeFade`, `kWetAlpha`, `kWetFresnel`, all GUESS values).
+  Scenario `water/film-alpha` now asserts the film changes the picture by at least 8/255 and a third of the pool's change.
 
 ## Water: a GPU-built surface for near simulated water (user, 2026-12-10 01:28 CST, #3449; design `Z:\claude-media\notes\water\2026-12-10-gpu-water-surface-design-3449.md`)
 The design's hybrid was approved with the recommended answers to its open questions. Six phases, each one PR with its test
@@ -638,6 +669,8 @@ docs/plans/magic-pass-2.md section 8, Q1-Q9: **all as recommended.**
 - Q6 three plain focus items in v1. Q7 hold P15 until #1695's tubes are designed; runes are the short hop (the plot or
   64 m, 1 Aether measure a stack). Q8 electric magic machines follow the #1427 variant rule; mana-driven ones have one
   form. Q9 the owner split as proposed.
+- *Superseded 2026-12-11 by "Magic as a full route": Q5, magic goes on by default now; Q7, sending runes wait until
+  the tubes are built, not only designed.*
 - The values marked GUESS in that plan (8 measures a jar, 4 pedestals, one call a day, 64 m, 1 measure a stack) stand as
   defaults until changed. (Step 6 of that plan, spells, was replaced by the spell grammar #2578.)
 
@@ -673,7 +706,8 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 - Tools and CI owns `playtest/` and the `pt*` files; Progression reviews the factory verbs and the scripted recipe order.
 
 ## Vision and project source of truth (user, 2026-12-08 ~01:35, relayed by the audit session; `docs/project/`)
-- The ten pillars in `docs/project/vision.md` are confirmed as the main pillars for now.
+- The ten pillars in `docs/project/vision.md` are confirmed as the main pillars for now. *(Superseded 2026-12-10 by
+  "Game scope: routes, pillars and length": exploration and civ building join as pillars.)*
 - The working title is **Ringbound**, everywhere (plan pages that say Planetoid are out of date).
 - The AI playtesters (#3086) are mainly tooling; they will likely become the backbone of humanoid brain logic.
 - One project source of truth: full text in `docs/project/` plus short `project.*` knowledge cards. The knowledge store
@@ -682,7 +716,8 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 
 ## Civilization, history and humanoid minds (user, 2026-12-08 02:42, #3146 Q1-Q6 "yes to all"; plan `Z:\claude-media\notes\research\2026-12-08-civilization-and-mind-hierarchy-plan.md`)
 - **Q1:** humanoid daily life (jobs, schedules, errands) runs on the one #3089/#3086 picker; the civilization levels
-  only weight it. No separate utility AI.
+  only weight it. No separate utility AI. *(Bent 2026-12-11 until N1 lands: settler-lite bodies run on a rules
+  schedule, see "Civ route: first slice and civ milestones".)*
 - **Q2:** today's peoples are towns descended from the colony's survivors plus bandit clans; the native civilization
   is gone (ruins, artifacts, myths). Scale (data, tuned in playtest): 10-15 towns, 40-80 hamlets and camps, 3-6
   factions, a village 1-3 km from spawn, at most 30 NPC bodies in a loaded town.
@@ -702,13 +737,15 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
   hiring residents and buying a town plot (#3188). The game recognises a settlement from what was built (#3189).
 - **Needs** are RimWorld style (beds, meals, safety, rest, mood, leaving; #3189). Towns get the player's tech and
   advance with them (#3190).
-- **Orders by talk or text** (scouting, power lines, rails; #3191); expeditions in #3192. Rail does not exist yet: a
+- **Orders by talk or text** (scouting, power lines, rails; #3191); expeditions in #3192. *(Amended 2026-12-11 by
+  "Civ arc T4-T13": work orders are the base way to guide a civ; talk or text orders sit on top.)* Rail does not exist yet: a
   railways are part of #159 (Create-style contraptions and vehicles), like the Create mod's trains: #3193, Progression
   (user, 07:15).
 - **Factory link accepted:** colonists haul to and from item nets and run early machines; colony storage joins the
   network.
 - **Research (user, 07:15):** colonists can research, from a queue the player picks or on their own, but never advance
-  a tier without the player (#3181, #1030).
+  a tier without the player (#3181, #1030). *(Superseded 2026-12-11 by "Civ route: first slice and civ milestones": a
+  civ advances only through a triggered act, never offscreen; its tier advance is a ceremony.)*
 - **Builders and blueprints (user, 07:22):** colony builders build blueprint ghosts from colony storage (#3198) and
   design new blueprints from an instruction (#3199). Town and builder designs may take a while to plan when that looks
   believable and matches the town; effort and style come from the instruction (or the surroundings), and the default
@@ -726,6 +763,8 @@ Questions the area sessions raised while reviewing their knowledge cards; the us
 - D9: the first trader may be a stand-in without a humanoid body, on a simple screen.
 - D10: at Low: CPU only, dialogue and orders on, background classes on rules by default with a switch. Final values after the Low measurements.
 - Training data (user, relayed 08:03): Qwen4 data generation starts per system as soon as that system's design is done, trader dialogue first, on spare Qwen4 capacity (the PC first).
+- Trader reply speed (user, 2026-12-13 22:10, #3104): short, warm, streamed. Replies capped at ~40-48 tokens, the model kept warm from load (no cold first token in a conversation), words streamed onto the screen as they decode, deadline ~4 s; final numbers after an -O3 measurement on the PC under a quiet slot.
+- Trained adapters (user, 2026-12-13 22:10, #3104): runtime LoRA adapter loading is built now (an adapter parameter on masked generation, a manifest entry), not an offline merge into the base, so one shared base with per-class adapters is the design from the first trader on.
 
 ## Answers to the open questions (user, 2026-12-08 13:55 UTC, PR #3150 thread)
 The user answered questions.md items 1-9 and 12-18 with "Yes to all and/or go with your suggestions", with two
@@ -814,8 +853,1065 @@ question with options; GUESS numbers in the designs are not rulings.
    step (B4) is built.
 5. No per-object motion vectors now; only if a capture shows creature or avatar trails.
 
+## Combat XP scales by damage (user, 2026-12-10 06:20 CST, #3477)
+
+Combat XP (melee and ranged share the path) scales by the damage dealt. A hit pays the fight's XP times the share of the
+creature's max health it took (overkill does not count); the kill pays the rest, so a whole fight pays about what it did
+before and chip damage on a penned animal pays almost nothing. Numbers (GUESS, `skillplay.h`): a fight pays
+`SkillPlay_MeleeXp x kFightHits (5)`, hits pay `kHitShare` (0.6) of it, the kill 0.4; the hit share paid per creature is capped
+(`Animal::xpPaid`) so a healer cannot be farmed. Melee now pays a `kill_<skill>` event too.
+
 ## Combat: armour once on a two-part hit (user, 2026-12-10, #3475)
 - A hit with a second component (added elemental damage, #3368): each component is resisted on its own type's
   resistance, the components are summed, flat armour is subtracted ONCE from the sum and the 10% floor applies to the
   total (10% of the raw sum). A single-component hit is unchanged. A block stops the same share of both components and
   its stamina cost covers the whole hit (both components), not the primary alone. Design: docs/project/design/combat-and-gear.md.
+
+## Knowledge-card proposals: staging or develop facts only (user, 2026-12-10 22:37 CST, #3642)
+- Delegates send kb_propose only for facts that hold on staging or develop. A fact true only on a feature branch stays in
+  the report (`branch <name>: re-propose after merge`); tool complaints go in "Not done / blocked". Reason: the
+  2026-12-10 review (PRs #3637-#3641) rejected 40+ branch-only proposals that had filled the 200-proposal cap.
+
+## Combat abilities: default key is the apostrophe (user, 2026-12-11 02:20 CST, #3433)
+
+Act::Ability (cast the bound ability of the held weapon family) defaults to the apostrophe key; rebindable in Settings > Keys.
+
+## Game scope: routes, pillars and length (user, 2026-12-10 06:40-06:53, #3661 (record the 2026-12-10 scope rulings); review `Z:\claude-media\notes\research\2026-12-10-cohesion-review.md` and `-5-pacing-300-500h.md`)
+- **Routes, not a spine.** Every gate gets several routes; no style is the required spine. Four tracks: tech, magic,
+  explore+combat, civ building. "Magic never gates tech" stays; tech no longer gates magic either.
+- **Mirror rule:** no style's core progression requires another style's machines.
+- **Pillars:** exploration and civ building become pillars; the in-game model stack stays a pillar (confirmed 06:50).
+  Supersedes "ten pillars confirmed" (2026-12-08).
+- **Length:** 300-500 h to complete; a phase is a few logical tiers of 50-100 h. Five phases, 300 h for now: I Hearth and
+  steam (T0-T3) 30 h, II Power (T4-T6) 40 h, III Leaving (T7-T9) 80 h, IV Worlds (T10-T13) 90 h, V Threshold (T14-T15)
+  60 h. Phases I-II and phase V's +10 h are the user's; the III-V bands are revisited once T8-T15 has design.
+  *(Re-cut 2026-12-11 by "Other planets: waves and tier line-up" and "The Vigil, phase V": phase IV is T10-T14, phase V
+  is the Vigil alone (T15, about 30-40 h), then an untiered epilogue; earlier phases shrink to fit; hours rebalanced in
+  the phase V pass.)*
+  Per-tier hours (GUESS, review r3): T0-T3 3/7/9/11, T4-T6 12/13/15, T7-T9 30/25/25, T10-T13 25/22/22/21, T14-T15 30/30.
+  *(Phase split superseded 2026-12-11 by "Pacing: phase hours, planet pools, length setting": I 30, II 40, III 60,
+  IV 135, V 35 h; the T7-T15 per-tier hours no longer hold.)*
+- **First EBF at about 45-50 h** (inside T5). Supersedes "~7 h to the first EBF" (2026-11-23, #1694 (progression
+  walkthrough)) and the walkthrough's cumulative minute budget (T0 10 ... first EBF 420 min).
+- **Multiplayer:** a team sharing progress and so dividing the hours is acceptable; targets do not scale with team size.
+- **"No grind" redefined:** hours come from building, mastering and exploring; no step asks for the same hand action
+  repeated beyond a stated count once an alternative exists (the walkthrough's flag: 300 hand-gathered items). Raising
+  hand-gather counts is never a source of hours.
+- The win condition was left open that day; answered 2026-12-11 (next entry).
+
+## Win condition: the Vigil crisis (user, 2026-12-11, #3662 (define what finishes the game))
+- **Four answers.** Completion is resolving the crisis of the Vigil relic. Any one answer resolves it: fold it away
+  (tech), seal it (magic), destroy it (combat), negotiate (civ). No style is required at the ending.
+- **Trigger:** the crisis starts when a player first reaches and touches the relic (T14). Nothing starts on a clock or
+  on reaching a tier.
+- **Fail state:** none by default. Unresolved, the crisis escalates (storms, guardian raids on bases, ley surges) up to a
+  ceiling and holds there. A world-creation setting adds a real fail state (details to design).
+- **Story: light framing.** A few authored beats (a message when the relic wakes, a short sequence at the resolution);
+  still no campaign. Amends "no story campaign" slightly.
+- **The Vigil gates the first jump** (user, later 2026-12-11): resolving the crisis, by any answer, is what opens the
+  first interstellar jump. Amends Plan 13's "the first jump ends the main ladder" (space.md).
+- Still to design (phase V, with #3663 and #3664 (design phases III-IV)): what each answer needs per track, escalation
+  and its ceiling, the fail-state setting, and how the answers fit endgame.md.
+- *(Partly superseded later 2026-12-11 by "The Vigil, phase V": the relic is on the Vigil ring world and is touched at
+  T15, not T14; the answers are seal by tech (fold field), seal by magic, reason with it (civ, through the precursor
+  AI) and kill it; the jump becomes an untiered epilogue.)*
+
+## Tier gates: milestones from any track (user, 2026-12-11, #3663 (every tier gate opens on N milestones); drafts `Z:\claude-media\notes\design\2026-12-11-keystones-phase1-draft.md` and `-phase2-draft.md`)
+- **Naming:** tier gates are **milestones**. The drafts and early comments say "keystone"; skills.md keeps "keystone"
+  for slotted skill-tree perks. The existing tiers.txt milestone lines (deliver, build, find, core research) become
+  tech-track milestones, and #3770 (milestone system) extends that code.
+- **Gate rule:** a tier opens when the team has completed N milestones of that tier, from any tracks in any mix. A
+  milestone is an authored achievement: a working build (tech), a great rite (magic), a boss, deep site or trial rank
+  (explore+combat), a settlement stage (civ). No marks currency and no graded standing measures: the review's marks
+  proposal (pacing note section 4) is superseded.
+- **N by phase:** 2 in phase I (T1-T3), 3 in phase II (T4-T6), 4 in phases III-V (T7-T15). Each track offers at least N
+  per tier, so one track alone always suffices (drafts offer N+1, for choice inside a track).
+- **What opening gives:** the tier opens for every track and the whole team; each track's own content still needs its
+  own steps (research nodes, rites, materials). When any route opens a tier, the team gets that tier's lab and pack
+  recipe so research can start.
+- **T0 is the shared tutorial, tech only** (Stone Age; building and crafting). It keeps its task-list gate. The four
+  tracks start at T1; magic's first contact moves from T3 to T1.
+- **Core research** no longer opens a tier; it gates only that tier's recipes and machines. "Tier core researched" is
+  one tech milestone.
+- **Latching:** milestones latch (done once, team-wide) in the early tiers. Later tiers may use persistent milestones
+  (a setup that must stay true), chosen per milestone when those tiers are designed. Phase II: a persistent milestone
+  latches after **30 minutes of real play time** held with the setup loaded; one persistent milestone per track at T4
+  and T5, up to two at T6; the rest latch on completion.
+- **Rollout:** a tier switches from today's gate (tasks, research, milestone parts, finds) to the milestone count only
+  when all four tracks are designed AND playable for it. Until then today's gates stay. Phase I goes first; civ has
+  nothing built, so its first slice (#3774 (civ route phase I)) unblocks it.
+- **Phase II placements:** deep caves below 500 m open at T5 (the thermal regulator recipe moves to MV parts, #3789
+  (thermal regulator recipe is T4)); rank-1 trial at T5, first lair boss at T6. Depth, outposts, hunts and
+  quests/bounties are the main explore+combat drivers; trials and bosses are one milestone each, not the spine.
+- **Supersedes in part:** the 2026-11-20 ladder rules "T0-2 task milestones; research from T3 ... milestones need
+  research, delivery, working build and find" (now one tech milestone each, toward a count) and the walkthrough
+  budgets (2026-11-23).
+
+## Civ route: first slice and civ milestones (user, 2026-12-11, #3181 (colony management), #3774; design `Z:\claude-media\notes\design\2026-12-11-civ-first-slice.md`)
+- **Settler-lite stopgap:** about 10-12 simple settler bodies on a rules schedule (sleep, eat, work, idle), host-run,
+  saved and replicated. N1 (#3167 (humanoid NPC bodies)) later replaces the body and keeps the rules. Bends the
+  2026-12-08 #3146 Q1 ruling (humanoid daily life only through the #3089/#3086 picker) until N1 lands.
+- **Arrival:** settlers are found in the world (a stranded survivor, a camp) or sent by a storyteller event (#3080
+  (event director)). Beds and needs decide whether they stay; free beds alone draw no one.
+- **Work and the triggered-act rule:** settlers live in the base and work machines. Civ milestones and civ tier
+  advancement never happen offscreen or while the player is away. Civs get their own tech and magic progression that
+  mirrors the regular one: mostly autonomous, guided by the player, who can step in by hand.
+- **Completion:** a civ milestone completes automatically while the player is present (conditions hold in a loaded
+  area with the player nearby), with no claim step. A civ's own tier or phase advance is a **ceremony**: the player
+  calls a gathering, settlers assemble in the council or main room, and it completes after a short scene.
+  Supersedes "colonists never advance a tier without the player" (2026-12-08, Colony management above).
+- **Trader v0:** a caravan on an event, a fixed goods table per tier, a barter UI (#3781). It gates no tier. The
+  economy (#3079 (village economy)) comes later. *(Timed 2026-12-11 by "Civ arc T4-T13": the economy arrives with NPC
+  towns in phase II, T4-T6. Superseded the same day by "The world: NPC towns from the start": towns and their economy
+  exist from world start; trader v0 stays, its caravans travel between towns and visit the player's base.)*
+- **Civ milestones, phase I** (counts and durations GUESS): T1 Hamlet (3 settlers housed), Workshop (a workshop room
+  with a settler working it), Fed and safe (3 settlers' needs met for 2 in-game days); T2 Village (6 housed), Water and
+  mill (fed by a mill for 3 days), Harvest (settlers bring in a field harvest; replaced Market day); T3 Council room (a
+  council room role, not a town-hall block), Steam settlement (a settler runs a steam machine), Kitchen and library
+  (both rooms present and staffed).
+- **Order:** #3181's order (N1, H3, S1 first) is resequenced: rooms (#3189), settler-lite, needs and arrival first.
+  Civ T4-T6 milestones need N1's larger towns, so **N1 is pulled forward** to follow the phase I slice.
+
+## Magic as a full route (user, 2026-12-11, #3771 (magic route through phase I))
+1. **Identity:** magic is the power of place (ley lines, weather, geology; strongest where you settle and read the
+   world). It has analogues of tech results, can be sped up at the cost of strain and burden, and leans to player
+   utility and creativity.
+2. **On by default now:** drop the `RAYLIBGAME_MAGIC` gate and fix problems from playtests. Supersedes pass 2 Q5 "on by
+   default only after the user playtests it" (2026-12-01).
+3. **T1-T3 content:** re-gate what exists (T1 magic sight, First Sight page, hand circle; T2 research table, hand
+   siphon, shrine; T3 siphon-fed circle; early aspects from sight study), plus a plain wand and starter spell at T1,
+   plus new magic tools so the magic route needs no tech. **Drawn glyphs come back** (the fantasy prototype's seal
+   recogniser, commit 9c347ef2) for rituals and runes (#3793). Supersedes "drawn-glyph magic is out of scope".
+4. **Rituals (#1259):** circle rituals first: small chalk-circle or shrine rituals at T2 (one effect, reagents,
+   strain); the infusion altar (#2397) comes at T5 as the larger, pipe-fed form.
+5. **Wards (#2409):** pipe-fed area buffs at T6 (smelting, growth, light, stasis) as a persistent milestone, with more
+   variety now and more in later tiers, tied to defence, offence, utility, mobility and quality of life.
+6. **Sending runes (#2398):** on hold until tubes (#1695 (item logistics and storage)) are built; tube work moves
+   forward in the queue. Tightens pass 2 Q7 ("hold until tubes are designed").
+7. **Power:** the magic-only route's machines are completely disconnected from tech (no electricity, no tech parts).
+   Magi-tech machines (mana to EU and back, e.g. the mana dynamo) are optional, give extra benefits, and unlock only
+   after progressing both systems.
+8. **Late magic (T7-T15):** a ley-grid arc (a planet-wide ley network) combined with spell mastery; the Vigil seal at
+   T14 draws on both. *(Detailed later 2026-12-11 in "Late magic"; the Vigil is now T15.)*
+
+## Glyphs and wards (user, 2026-12-11, #3793 (drawn glyphs for rituals and runes))
+1. Draw a new glyph freehand (mouse or stick) on the ground, a surface or a circle; once learned it can be quick-picked
+   from a list (also the gamepad and accessibility path).
+2. A composable grammar: a small vocabulary from tome pages (aspects; verbs such as bind, push, hold, draw; modifiers).
+   A ritual, rune or ward is a combination, in the spirit of the spell grammar (#2578).
+3. Precision: pass/fail first (a rough glyph works); a cleaner drawing gives a small bonus (less strain or more
+   strength); a quick-picked glyph counts as average.
+4. Circle form, sigil + rings: centre = aspect sigil, first ring = verb, outer rings = modifiers (range, strength,
+   duration, target). More rings, more power and more strain.
+5. Ink and wand: crafted inks (chalk for T1 practice and weak circles, essence-infused inks per aspect, used up per
+   glyph) make permanent circles and runes on surfaces; a wand draws quick temporary glyphs that fade, spending mana.
+6. Forbidden magic: glyphs drawn on living things (creatures, yourself, settlers) are taboo: strong effects, heavy
+   burden, and settlers or factions react.
+7. New ward kinds join smelting, growth, light and stasis: keep-out (defence), smite (offence: an aspect bolt at
+   hostiles), updraft/path (mobility), tidy and keep (QoL: gathers drops, stops spoiling, keeps weather off).
+8. Spread T3-T6: hand-charged simple forms early (keep-out and tidy at T3, path at T4); pipe-fed stronger forms with
+   smite at T5-T6; more kinds later. Wards are drawn glyph circles like rituals.
+
+## Conflicts from the rulings docs pass (user, 2026-12-11, relayed by the coordinator; PR #3800 (record the 2026-12-10/11 design rulings))
+- **Magi-tech machines (#3794 (magic-only machines and magi-tech)):** every EU-powered magic machine (distillery,
+  transmutation chamber LV/MV, mana mixer, infusion coil, mana dynamo) becomes magi-tech: it stays EU-powered behind
+  the both-routes gate. The magic-only route gets new essence and ley machines instead.
+- **Light spoilage, #3802 (light food spoilage):** simple food spoilage is added; the civ settlers' food stock needs it too. The stasis
+  and tidy-and-keep wards counter it. Supersedes "nutrition and spoilage" being out of scope for spoilage; nutrition
+  stays out.
+- **The Vigil gates the first jump:** resolving the Vigil crisis opens the first interstellar jump (see "Win
+  condition: the Vigil crisis"; space.md amended).
+- The mirror rule and the "no grind" wording in "Game scope: routes, pillars and length" are approved as written.
+
+## Glyph vocabulary (user, later 2026-12-11, #3793 (drawn glyphs for rituals and runes))
+1. **Sigils: all 17 aspects** (resources/data/aspects.txt), each unlocked once the player has studied enough of that
+   aspect (threshold GUESS): the set grows with exploration and is strongest where those aspects are local.
+2. **Verbs (first ring), six at T1-T3:** Push (move or throw), Draw (pull in or gather), Bind (hold together, attach),
+   Shape (form matter), Mend (heal or repair), Ward (protect an area). More verbs in later tiers.
+3. **Modifiers (outer rings), four at T1-T3:** Range, Strength, Duration, Target (self, touch, area). Each extra ring
+   adds strain; ring cap by tier: T1 one ring, T2 two, T3 three.
+4. **Shared with the spell grammar (#2578 (spell grammar)):** same aspects and verbs. Glyph circles are placed magic
+   (rituals, wards, runes); spells are cast magic built in the editor. Learning a glyph also teaches its spell word.
+
+## Herds spawn away from players (user, 2026-12-11, #3692 (ecology soak and no-spawn-in-perception scenario))
+- Animal herds never spawn within 80 m (GUESS) of any player, nor in view closer than that; the 300 m spawn ring stays.
+  Today herds spawn in 128 m tiles within 300 m including the player's own tile, so #3692's slice 2 changes the spawn
+  rule and its no-spawn-in-perception scenario asserts 80 m.
+
+## Phases III-IV: milestones, numbering and voltages (user, 2026-12-11, #3664 (design phases III-IV), #3665 (tier renumbering and voltages); draft `Z:\claude-media\notes\design\2026-12-11-milestones-phase3-4-draft.md`)
+The draft lists 140 milestones (5 per track per tier, N = 4); only tech T7 is playable today.
+1. **Persistent milestones:** up to 2 per track at T7-T9 and up to 3 at T10-T13; the 30-minute hold stays.
+2. **Each route has its own off-world travel** (mirror rule; rockets are tech's): magic, waystones and gates; civ, its
+   own tech or magic grows far enough to build rockets or gates; explore+combat, natural gates found in the world and
+   repaired with relics (next entry).
+3. **Numbering:** tiers.txt T8-T13 are rewritten to Plan 13's destinations: T7 Rocketry, T8 Orbit and Luna, T9 Belt,
+   T10 Tempest and fusion, T11 Ashfall, T12 Frost and Glacies, T13 Cinder; Plan 3 items (anorthite, helium-3,
+   superconductors, fusion reactor) stay where they fit. *(Superseded later 2026-12-11 by "Other planets: waves and
+   tier line-up": from T10 the tiers no longer name bodies; T10-T12 open by first-wave planets done, T13-T14 by
+   late-wave planets done.)*
+4. **One voltage per tier:** EV T9, IV T10, LuV T11, ZPM T12, UV T13; the fusion reactor moves from EV to IV (T10).
+   Supersedes space.md's list (LuV at T12, ZPM at T13). *(Amended later 2026-12-11: the voltages stay on Terra, from
+   Terra research, one per tier; they are no longer tied to destinations, so any planet order works.)*
+5. **Civ colonies required:** from T9 each civ tier needs an off-world colony, reached by the civ's own rockets or gates.
+6. **Trials and bosses:** one trial-rank milestone and one boss milestone per tier; depth, outposts, hunts, bounties and
+   the natural-gate relic hunt carry the rest.
+7. **No Vigil preparation at T13:** T13 stays about Cinder. *(Later 2026-12-11: T13-T14 are the late wave, Cinder
+   one of four bodies; still no Vigil preparation before T15.)*
+8. **Magic design session first:** spell mastery, the ley grid and waystones/gates get a dedicated design session
+   before any T7 magic content is built (questions.md). *(Held the same day: "Late magic".)*
+- Found with it: the milestone code accepts milestones only on tiers 3-8; #3770 (milestone system) widens it to 0-15.
+
+## Explore route: natural gates and relics (user, 2026-12-11, #3804 (explore route natural gates and relics))
+- **Gates, both kinds:** ancient ruin gates (left by whoever built the Vigil's prison) in deep caves, ruins and remote
+  biomes for the main bodies; natural rifts (ley-storm eyes, crystal arches) for shortcuts and side destinations.
+- **Repair:** relic pieces plus rebuilding the gate's frame from local materials (a small construction puzzle).
+- **Relic sources (all four):** biome loot tables (rare drops from biome chests, creatures, digging), ruin caches and
+  POIs (guaranteed once each), bosses and trials (the key piece), bounties and quests.
+- **Relic uses beyond gates:** lore text, study (aspects for the magic route), gear sockets for small bonuses.
+- **Use:** each gate pairs with one destination gate; a jump costs a charge (crystals or relic dust, GUESS). Everyone
+  on the team can use a repaired gate, whatever their route. A repaired gate stays repaired; the charge is the only
+  upkeep.
+- **Terra first:** short-hop rifts link distant Terra biomes from T4-T6 and teach the repair loop; off-world gates
+  from T8. Design: docs/project/design/endgame.md, "Gates and relics".
+
+## Civ arc T4-T13 (user, 2026-12-11 design session, #3181 (colony management); also on #3079, #3191)
+1. **Civ tier:** capped at the team's tier, but a pushed civ advances tech and magic at about a direct player's pace,
+   so the civ route can finish the game at the same pace (its milestones open tiers like any route).
+2. **Guidance: work orders** (RimWorld style) per job and building; settlers carry them out; the player can step in
+   hands-on any time. Work orders are the base; the talk or text orders of #3191 (orders by talk or text) sit on top.
+3. **Tech, magic or both:** each civ's culture leans one way (from its founders and the land's aspects); the player's
+   orders can steer it, and it can do both, more slowly.
+4. **Other civs:** NPC towns and factions on Terra with relations (trade, rivalry, raids, alliances); the player's civ
+   can befriend, trade with or absorb them. The history sim (#3146) seeds them later.
+5. **Colonies (required from T9):** founded by an expedition the player goes on with settlers, through the civ's
+   rockets or gates.
+6. **What a civ gives:** goods and production (surplus to team stores), services (healers, smiths, scholars: repairs,
+   research speed, burden cures), defence (guards for the base and caravans, also against the Vigil's escalation),
+   knowledge (recipes, lore, spell words from its scholars).
+7. **Raids, storyteller paced** (#3080 (event director)): scaled to the civ's wealth and defences; losses hurt
+   (buildings, settlers leaving) but one raid never wipes a settlement.
+8. **Economy (#3079 (village economy))** arrives with NPC towns in phase II (T4-T6); trader v0 (#3781) covers T1-T3.
+   *(Superseded the same day by "The world: NPC towns from the start".)*
+- Builds on the civ phase I slice (#3774) and N1 (#3167). A civ's tier advance stays a ceremony; milestones complete
+  while the player is present.
+- Confirmed the same day: work orders are the base; talk or text orders (#3191) are an extra way to create the same
+  work orders.
+
+## Late magic (user, 2026-12-11 magic session 2, #3808 (late magic: ley grid, mastery, waystones and gates, the seal))
+Answers the magic design session that "Phases III-IV" item 8 asked for.
+1. **Spell mastery: practice and trials.** Each verb and aspect has a mastery rank; use (casting, drawing glyphs,
+   rituals) fills the rank bar and a magic trial (a puzzle or duel at a shrine) confirms each new rank. Higher ranks
+   allow more rings, cut strain and unlock advanced forms. One mastery milestone per tier.
+2. **Ley grid: anchors plus attunement.** Anchor stones built on ley nodes and linked along ley lines carry mana and
+   essence across the planet (magic's power and logistics). Rituals attune the regions around anchors, boosting local
+   magic. Coverage and aspect balance set the grid's strength. #2864 (mana supply parts)'s ley-line extractors and mana
+   links must fit this grid.
+3. **Travel:** waystones are attuned stones on the grid for short hops on Terra (T4+); gates are big glyph circles that
+   open to another body when the grid is strong and the body aligns (T8+).
+4. **The seal:** a planet-scale glyph circle drawn across the grid's anchors with the relic's aspect as sigil; it needs
+   high mastery in the binding verbs and a grid strong in every aspect. (Ruled for T14; the Vigil is T15 since "The
+   Vigil, phase V".)
+5. **Magic-only machines (#3794 (magic-only machines and magi-tech)): both** glyph-driven works (glyph circles on
+   crafted stone, wood or crystal frames: a Shape circle crushes or forms, a Draw circle moves items; fed by grid mana)
+   and familiars or golems for hauling and farming.
+6. **Magic tiers** grow by materials (better inks, crystals, frames) and grid size (a region, a continent, the planet,
+   other bodies), not by voltage.
+7. **One shared world grid:** players, civs and NPC factions all build on and draw from it; its balance is shared,
+   others can disrupt it, and factions can contest nodes.
+8. **The Vigil corrupts the grid:** as it escalates it corrupts nodes (void and rot surges); a magic player defends and
+   cleanses the grid on the way to the seal.
+- Next: a build plan per piece (anchors and links first, then mastery ranks, waystones, glyph works, familiars, gates,
+  the seal).
+
+## Cross-route rules, the world, quests (user, 2026-12-11 design session, #3664 (design phases III-IV); agenda `Z:\claude-media\notes\design\2026-12-11-design-agenda.md`)
+**Natives and the Vigil**
+1. The native civilisation stays gone (the 2026-12-08 #3146 (civilization and history generation) ruling holds). The
+   civ answer to the Vigil means dealing with the Vigil itself through your civ's scholars and envoys (see "The Vigil,
+   phase V": through the precursor AI).
+
+**Cross-route rules**
+2. **Milestone credit: one owning track.** Each milestone checks only its own track's actions; one act completes one
+   milestone (#3770 (milestone system)).
+3. **Research insight from activity** (#3666 (research insight from activity)): kills, magic study and civ deeds add
+   insight up to 25% of a node's cost (GUESS), one cap shared by all research boosts.
+4. **Ruin cache openers** (#3669 (cache openers one-of-N)): one per route: grid power (tech), a charged Storm jar
+   (magic), a guardian key (explore), a settler crew with tools (civ). Supersedes the grid-power-only cache ruling
+   (2026-11-27, "Ruin caches" above).
+5. **Hazards** (#3668 (hazards need several answers)): each hazard (heat, cold, gas, dark, pressure, vacuum) gets a tech
+   module, a ward or potion (magic) and an armour lining or relic affix (explore); civs supply them through services.
+
+**The world: NPC towns from the start** (supersedes "the economy arrives with NPC towns at T4-T6", "Civ arc T4-T13"
+item 8, same day)
+6. NPC towns and their economy exist from world start, independent of the player ("being present doesn't make society
+   exist; we shape our own place in it"). Until the player builds a town they go to NPC towns to seek work.
+7. **Start:** the frontier, about a day's travel (a few km) from the nearest town, so the T0 tutorial stays solitary
+   and the town is the first trip.
+- **Town v0** (#3818 (NPC town v0 at world start), phase I): a small generated town per region placed by worldgen, 5-10
+  townsfolk on the settler-lite body and schedule (#3776), a market stall with fixed buy/sell prices per region (the
+  deterministic market of #3079 (village economy) replaces them later), a quest board with the templates below, rooms
+  from room detection (#3775). Townsfolk are other settlers, not natives. Generated from the seed; only state deltas are
+  saved.
+- **Trader v0 stays** (#3781 (trader v0)): its caravans travel between NPC towns and also visit the player's base.
+
+**Quests and bounties** (#171 (NPC settlements, traders, quest boards and bounties))
+8. Quest givers: NPC towns from the start (boards, petitions, traders); later the player's own town.
+9. Quest kinds: systemic templates (fetch, craft order, clear a ruin, escort, explore a POI) scaled by tier and region;
+   template text, model-written text optional (#3081 (world-generation text from a local model)).
+10. Rewards: paid in the towns' economy (currency and goods), plus route rewards (relic pieces, aspect study,
+    schematics, recruits).
+11. Milestone credit by quest kind: hunts and clears count for explore+combat, town petitions and deliveries for civ,
+    craft orders for none.
+
+**Other planets** (#1262 (Plan 13 tracking))
+12. Every extra body is a themed challenge with novel goals, resources and techniques, like Factorio's Space Age
+    planets (research: `Z:\claude-media\notes\design\2026-12-11-planets-research.md`). Next entry.
+13. Off-world life: full ecology on each body (herds, predators, plants), plus its lair boss (#3365 (boss lairs on
+    every body)).
+
+## Other planets: waves and tier line-up (user, 2026-12-11, #1262 (Plan 13 tracking); research `Z:\claude-media\notes\design\2026-12-11-planets-research.md`)
+- **Choice, like Factorio's inner planets:** after the space tutorial the player chooses which planet to visit first.
+  Each body breaks core rules to change the feel.
+- **Tier line-up** (final, after two same-day amendments): T8 the space tutorial (the ring and Luna); T9 the Belt;
+  T10-T12 the first wave; T13-T14 the late wave; **T15 the Vigil**; then the fold drive and the first jump as an
+  **untiered epilogue** opened by resolving the Vigil (was T15). Supersedes the one-destination-per-tier names from
+  T10 ("Phases III-IV" item 3) and the Vigil at T14.
+- **Waves:** two bodies required per wave; the rest are optional, for varied playthroughs. Doing all of them takes
+  longer but gives the biggest advantage (exports and milestones).
+  - **First wave, six bodies, all open at T10, any order:** Tempest, Ashfall, Glacies, a crystal world (#3820), a heavy
+    world (#3821), a precursor ruins world (#3822). One first-wave planet done opens T11, a second opens T12. The late
+    wave opens after two first-wave planets.
+  - **Late wave, four bodies (T13-T14):** Cinder, an ocean world (#3823), a void world (#3824), a bug jungle (#3825).
+    One late planet done opens T14, a second opens T15 (confirmed).
+- **Voltage stays on Terra:** EV..UV come from Terra research, so progression works in any planet order; planets add
+  signature machines, resources and tools that draw players by what they want. Supersedes "one voltage per tier tied to
+  destinations" for the planet tiers; Terra's voltage per tier stays.
+- **Local-only signature:** each body has a machine and an intermediate that only work there.
+- **Failure:** hazards degrade (slow down, warn first) on Luna, the Belt and the first wave; late-wave bodies may hard-stop,
+  Aquilo-style (they can cascade; mastering them is the challenge).
+- **Every body exports a tool** that changes life on Terra.
+- **Ecology:** full ecology per body; life uses the world's hazard (storm-riding fliers feeding on lightning,
+  lava-swimmers and ash grazers, heat-seeking ice predators drawn to machines).
+- **Design passes:** one per body, Luna and the Belt first. Bodies designed so far (rule breaks; signatures; exports):
+  - **Luna (T8):** no air (sealed habitats; anything that burns needs piped oxygen). Low-g shipyard, regolith sinter
+    (lunar glass and ceramics), far-side observatory (reveals the outer bodies). Export: cheap launches.
+  - **The Belt (T9):** no ground (catch, tether and anchor drifting rocks in micro-g). Rock tugs and a crusher rig (bulk
+    nickel-iron, platinum, iridium), a zero-g foundry (perfect crystals, foam metals). Exports: space elevator or
+    mass-driver line parts, precious metals, rock drops (rocks towed down as giant ore deposits).
+  - **Tempest:** a prevailing wind pushes belt items, fluids, projectiles and the player; forecastable lightning wrecks
+    ungrounded machines. Lightning capacitor bank (storm cells; fixes gases into fusion fuel), atmospheric scoop (rare
+    gases), storm-glass kiln. Exports: storm cells, fusion fuel.
+  - **Ashfall:** lava is the ore (cast metals from pumped lava; steer flows with channels); ash falls as voxel layers
+    that bury machines and clog intakes. Lava foundry, ash fertiliser works, caldera forge. Exports: cheap lava-cast
+    parts, fertile ash soil.
+  - **Glacies:** machines need heat (a heat network; cold machines slow, never dead-lock); ice shelves crack under load
+    and melt near heat. Cryo works (superconductors, cryo-fluids), ice-core drill (ancient gases, frozen life, lore).
+    Exports: cold stores against spoilage (#3802 (light food spoilage)), cryo superconductors.
+  - **Crystal world:** sound and vibration carry power and break things; strong for crystal and order magic.
+    **Heavy world:** high gravity, short jumps, heavy loads, collapses; dense ores, pressure-formed gems. **Ruins
+    world:** the Vigil's precursors' ruins; exploration and adventure, heavy on combat.
+  - **Cinder** (near the star): the day side overheats machines (bases at the terminator, underground or shaded);
+    solar flares on a warning timer knock out electronics and wards. Star-forge (the late alloys and crystals the Vigil
+    answers need), solar collector array.
+  - **Ocean world:** no land (submarines, pressure domes, trenches); tides and currents drift floating bases. Pressure
+    forge, abyssal harvest, tidal generators. **Void world** (a rogue body): no sunlight (light is a resource; void
+    magic peaks; creatures hunt by light), zones where gravity and physics warp. Void condenser, void lens. **Bug
+    jungle:** expanding hives attack bases drawn by pollution and noise; mission-style drop-ins with extraction. Bio-tech
+    from bug parts (chitin armour, acid, bio-ammo).
+  - *(The six new bodies' full passes: "Planet design passes: the six new bodies", below.)*
+- Supersedes the 2026-11-21 Plan 13 roster's tier per body (space.md): Ember and Frost are not in the waves.
+  *(Later 2026-12-11: they become postgame bodies for the star-sandbox epilogue; "Planet design passes" below.)*
+- *(Waves reframed as pools later 2026-12-11, "Pacing: phase hours, planet pools, length setting": "two required, the
+  rest optional" becomes "finish at least X = 2 of the pool"; every planet is sized as a full challenge.)*
+
+## The Vigil, phase V (user, 2026-12-11, #3662 (define what finishes the game))
+Supersedes parts of "Win condition: the Vigil crisis" (the relic's place, the answers' shapes, the T14 timing).
+1. **Two things share the name:** the Vigil is a destination, a Halo-like **ring world** housing a sentient
+   **precursor AI**, and "The Vigil", an **imprisoned ancient devourer** held there.
+2. **The relic is on the ring world.** Touching it at T15 wakes the crisis.
+3. **One way in: a precursor gate**, repaired with relics gathered across both planet waves (#3804 (natural gates and
+   relics), #3822 (precursor ruins world)). Every route goes through the same great gate.
+4. **Four equal answers:** seal by tech (a fold field, the fold drive's first use, locks the devourer outside space);
+   seal by magic (the great glyph circle across the ley grid, "Late magic"); reason with it (win the precursor AI's
+   trust through civ scholars, envoys and your deeds; the AI lets you speak with the devourer, and a deal ends the
+   crisis peacefully); kill it (fully rewarded, not a fallback).
+5. **Escalation (all answers):** it corrupts the ley grid (void and rot surges), spawns horrors (its creatures and
+   corrupted wildlife attack bases and towns), causes disasters (quakes, storms, eclipses on every settled body) and
+   pulls at the planets (gates and launches fail more as it rises). It still rises to a ceiling and holds; the world
+   setting adds a real fail state.
+6. **Phase V:** the Vigil alone (T15) is its own phase of about **30-40 h**; phase IV becomes T10-T14; earlier phases
+   shrink to fit.
+7. **After:** resolving it opens the untiered epilogue: the fold drive, the first jump, the infinite postgame.
+
+## Phase V milestones, T15 (user, 2026-12-11, #3662 (define what finishes the game))
+1. **T15 milestones are steps of an answer.** Each answer (seal by fold, seal by circle, reason via the AI, kill) has
+   its own chain of 4-5 milestones (GUESS); completing a chain resolves the crisis. Stages: arrive through the
+   precursor gate and explore the ring world, meet the AI, wake the devourer at the relic, then the chosen chain under
+   escalation.
+2. **Multiplayer: answers in parallel, first wins.** Team members can work different chains; the first completed
+   resolves the crisis; progress on the others gives partial rewards and lore.
+3. **Different postgames per answer:** fold seal, the fold drive arrives first; circle seal, the ley grid reaches the
+   stars; reason, the AI becomes an ally and guide; kill, the ring world's power is yours but the AI is lost.
+4. **Fail state (world setting on):** if escalation sits at its ceiling for a set time (GUESS: 10 h of play), the
+   devourer escapes and consumes settled bodies one by one until the player resolves it or the world ends. With the
+   setting on, the game makes a save/restore point at the moment before the crisis starts and tells the player.
+
+## Pacing: phase hours, planet pools, length setting (user, 2026-12-11, #3664 (design phases III-IV))
+Supersedes the 2026-12-10 split in "Game scope: routes, pillars and length" (I 30, II 40, III 80, IV 90, V 60 h).
+1. **Main path 300 h:** phase I (T0-T3) 30 h, II (T4-T6) 40 h, III (T7-T9: rockets, Luna, the Belt) 60 h, IV
+   (T10-T14: two planet waves plus Terra) 135 h, V (the Vigil, T15) 35 h. All GUESS for tuning.
+2. **Planets are a pool, not "required plus extras":** the player must finish at least X of each wave (X = 2 today) to
+   reach the next set. Every planet is equally a candidate, so each is sized as a full challenge (about 30 h, GUESS);
+   finishing more than X takes longer and gives more benefit.
+3. **Carry-over:** each planet's export shortens later planets by about 10-20% (GUESS), so doing more planets first
+   makes the rest faster.
+4. **Length is a world-creation setting:** short, normal and long presets scale research and milestone costs (e.g.
+   0.6x, 1x, 1.5x, GUESS), so the same content fits about 180-450 h.
+   *(Factors confirmed 2026-12-17 (user, #4284 (New World length preset)): short 0.6x, normal 1x, long 1.5x, applied
+   to research costs, milestone costs and worldXpRate.)*
+
+## Planet design passes: the six new bodies (user, 2026-12-11, #3820-#3825 (one issue per body); also #1262 (Plan 13 tracking), #1280, #1282)
+Fills in the bodies "Other planets: waves and tier line-up" left open. Per body: rule breaks; signatures; exports.
+Every body's life uses its hazard (ruled for every body). Table: space.md, "Planet waves".
+- **Crystal world** (first wave, #3820): **power through sound** (no wires; tuned vibration between crystal pylons;
+  matching frequencies is the puzzle) and **resonance** (running machines vibrate nearby crystal; too much in one place
+  shatters crystal ground and parts; layout and damping matter more than throughput). A resonance lathe (flawless tuned
+  crystals: lenses, oscillators, focus gems) and a crystal garden (living crystal for order and crystal essence).
+  Exports: tuned crystals that boost Terra's lasers, electronics and spell foci; a crystal seed that grows small
+  resonance fields on Terra.
+- **Heavy world** (first wave, #3821): **load limits** (every structure and stack has one; tall builds and heavy
+  machines need supports or collapse; short jumps, painful falls) and **crushing pressure** (a dense atmosphere; fluids
+  behave differently; hollow parts crush unless reinforced). A compression press (neutronium-dense alloys,
+  pressure-formed gems) and a gravity well generator (power from falling mass). Exports: ultra-dense alloy that makes
+  Terra's machines smaller and stronger; gravity anchors and lifts for Terra.
+- **Precursor ruins world** (first wave, #3822): **live defences** (the precursors' systems still run; building or
+  mining near active ruins draws sentries; disable sectors to settle; Helldivers-style objectives inside) and **salvage
+  only** (no ore; every material is salvaged from ruins and recycled with random outputs, Fulgora-like). A precursor
+  fabricator (restored machines that build parts no one else can: gate components, relic frames) and the archive
+  (decoding the precursors' records). Exports: precursor tech that upgrades Terra machines one quality tier; research
+  leaps and the lore that points to the Vigil.
+- **Ocean world** (late wave, #3823): rule breaks and signatures as set earlier (no land: submarines, pressure domes,
+  trenches; tides and currents; pressure forge, abyssal harvest, tidal generators). Exports: pressure-forged alloys for
+  Terra's late machines; abyssal organisms for alchemy and bio-tech.
+- **Void world** (late wave, #3824): as set earlier (no sunlight, warping zones; void condenser, void lens). Export:
+  dark matter and void essence (late alloys, void magic, light-free power).
+- **Bug jungle** (late wave, #3825): as set earlier (expanding hives drawn by pollution and noise, drop-in missions
+  with extraction; bio-tech from bug parts). Exports: bio-tech (chitin armour, acid processing, bio-ammo) and tamed bug
+  workers.
+- **Ember and Frost** (old Plan 13 roster, Tempest's moons) are in neither wave: they become **postgame bodies for the
+  star-sandbox epilogue** (#1262, #1280, #1282).
+- **Failure exceptions** (user, later 2026-12-11): the crystal world's shattering and the heavy world's collapses are
+  allowed exceptions to the first-wave "degrade, never dead-lock" rule; those two may hard-fail like the late wave.
+- **Cinder's exports** (user, later 2026-12-11): star-forged alloys (the late alloys and crystals the Vigil answers and
+  top-tier Terra machines need) and beamed solar power from the collector array to Terra.
+
+## Magic on by default (user, 2026-12-11, #3792)
+
+Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RAYLIBGAME_MAGIC` is on by default; `=0` (or `false`/`off`) turns magic off. Code: `EnvFlagOr("RAYLIBGAME_MAGIC", true)` in `src/space/magic.cpp:Magic_Enabled`.
+
+## Explore sites (user, 2026-12-11 backlog session, #3772 (explore route through phase I); agenda `Z:\claude-media\notes\design\2026-12-11-design-agenda-2.md`)
+
+- **No boss or trial before T5:** the rank-1 trial stays at T5 and the first lair boss at T6. The phase I rows that put a
+  first boss at T2 and a trial at T3 (PR #3795) get replaced with other explore milestones (#3837 (replace T2 boss / T3
+  trial rows)).
+- **Early ruins:** shallow ruins at a lower tier plus surface ruins fill T1-T2 for explorers, all built with the building
+  generator (#3563).
+- **Trials are pocket spaces:** a separate world space per team (#3364).
+- **Revisited dungeons (#1641, #1468):** hand-made templates joined into the cave graph, plus procedural generation with
+  the building generator and the model-planned structures work (#3159).
+
+## Factions, raids and standing (user, 2026-12-11 backlog session, #3672 (unify faction tables and raid designs))
+
+- **One seeded faction table:** `factions.txt` holds templates that worldgen and the history sim (#3146) fill in;
+  wildlife stays separate.
+- **One raid system:** base raids, civ raids and the Vigil's horror raids are all event types of the event director
+  (#3080) with one threat budget (#3366 folds into it).
+- **Raids start at T4** (phase I stays raid-free). Answers per route: turrets (tech), a keep-out ward (magic), settler
+  guards (civ), fighting (combat).
+- **One reputation per faction:** it moves prices, quests, alliances and absorption (#3151, #3295; #3155 and #3156 folded
+  into #3170 (law and petitions)).
+
+## Skills, grind, overclock, offline (user, 2026-12-11 backlog session, #3671, #3676, #3703)
+
+- **Skill clock stays and scales with the length preset;** skill levels never gate milestones (#3671).
+- **Rebudget T0-T1:** no hand action goes past about 300 before a tool or machine alternative exists (T0 asked for 1,126
+  hand-gathered items) (#3671).
+- **Overclock is the GregTech ratio** (2x speed for 4x power per tier step, energy-neutral per craft, no cap; #3676,
+  user ruling 2026-12-11; the shipped x3 was a #1427 leftover, corrected by #3676).
+  - **#1429 heat multiblocks (design only, no code yet):** a perfect overclock per coil step: 4x speed for 4x power,
+    so energy per craft stays the same; bounded only by the existing coil tiers.
+- **Offline factories run at full rate through the summary sim** while every team member is offline; civ milestones
+  still never happen offscreen (#3703).
+
+## Creatures (user, 2026-12-11 backlog session, #3690, #3691, #3686, #3687)
+
+- **Caves:** a cave menace director with a cap on live cave threats (#3690).
+- **Herds and islands:** island ids keep herds on reachable ground; burrowers are the exception that may cross (#3691).
+- **Bosses and heavies resist parry stagger** (#3686).
+- **Resistances:** soft cap 75%, raisable to 95% by late gear (#3687).
+
+## Gaussian splats and portals (user, 2026-12-11, #3834 (splat renderer prototype), #3835 (gsplat/Brush on deweyserver); research `Z:\claude-media\notes\research\2026-12-11-gaussian-splatting.md`)
+
+- **Prototype a small splat renderer behind a flag.** First uses: nebulae and ring dust.
+- **Training:** gsplat and Brush on deweyserver. Only MIT- or Apache-licensed code.
+- **Second use, seamless gate portals (#3804):** hybrid. A live render-to-texture view when the far side is near and
+  loaded; a baked splat snapshot when it is far or off-world.
+
+## Create-style contraptions and vehicles (user, 2026-12-11 design session, #159 (Create-style mechanical power, contraptions and vehicles))
+
+- **Contraptions assemble into a body,** as in Create: a bearing, piston, gantry or chassis lifts its connected parts off
+  the grid into one moving body (reusing the rocket plot-body path) and sets them back down when it stops. Machines on it
+  keep running.
+- **Build order after rotation (#1268-#1270, built):** C1 assembly core with pistons, bearings and gantry (#3839); C2 drill
+  rig and shaft elevator (#3840); C3 railways (#3193); C4 free-form vehicles (#3841).
+- **Tiers:** hand carts and simple boats at T1; rails and carts at T2; rovers at T3-T4; aircraft and hovercraft at
+  MV-HV; all before rockets. Contraptions: pistons and bearings at T2, the drill rig and elevator at T3 (planner default,
+  revertible).
+- **The drill rig gives the full yield** of what it digs, into its storage or onto a belt, at a rate set by RPM and stress;
+  it slows in hard rock.
+- **Magic twin:** animated constructs on the same assembly engine (levitation stones, ley-driven bearings, golem-like
+  movers, a ley line in place of rails), mana-powered (#3842). Magi-tech hybrids need both routes.
+- **Milestones:** tech-route options "a moving machine" (T2), "a rig reaches 250 m" (T3-T4), "a rail line between two
+  places" (T4); never the only way through.
+- **Planets:** planet-fit vehicles (boats and subs on the ocean world, hovercraft on Ashfall, sealed rovers on Luna,
+  tethered drones on the Belt); vehicles can travel by rocket or gate; a planet's export can be a vehicle part.
+- **Rails are Create-style:** track, stations, schedules, trains assembled as contraptions, station loaders into the item
+  and fluid networks; colonists take work orders to lay track.
+
+## Terrain restart (user, 2026-12-11 design review, #2516 (surface terrain as one model), #2070 (caves reach the mantle))
+
+- **Two plans:** the surface model and the caves stay separate plans, joined at cave mouths.
+- **Restart by audit:** an investigate delegate checks the 2026-11-29 plan against staging (stuck steps #2522, #2524,
+  the cave blocker #2025) and returns build envelopes; terrain then becomes coordinator-1's main line after its open
+  fluid, lake-test and gates tasks.
+- **Overhangs keep the 2026-11-29 ruling:** a noise field plus placed alcoves (steps 6-7).
+
+## Spell reload and cast-delay rules (user, 2026-12-11, #3695 (sum or max for focus delay and recharge))
+
+- **Reload waits max(cast delay, recharge),** as in Noita, not the sum; the spell editor shows the real wait.
+- **Two Noita loopholes closed:** a trigger's payload delay counts toward its step's wind-up, and the recharge timer
+  lives on the focus item, so swapping items can't skip it.
+- **Modifiers never cross a trigger:** each trigger starts a fresh shot state (modifier -> bolt(on_hit) -> burst leaves
+  the burst unmodified).
+
+## Multiplayer rules (user, 2026-12-11, #309 (multiplayer ADR), #3685, #3697, #323)
+
+- **Time warp is per vehicle:** a rocket in flight warps its own trip along its orbit while the world stays at 1x for
+  everyone else. Replaces proposal 6 in `docs/multiplayer.md`. Tick rates stay as built (60 Hz sim, 30 Hz player
+  snapshots).
+- **No special PvP spell caps** (#3697 closed): the existing rule stays (with PvP on, spells hurt other teams only, never
+  inside the target's own claim).
+- **Latency-fair parries, defender wins (capped):** the server timestamps inputs and widens the parry window by the
+  defender's latency, up to about 150 ms (GUESS) (#3685).
+- **Steam soon** (reverses 2026-11-18 "later"): relay, lobbies, invites and rich presence get queued now; app 480 for
+  testing; IP and dedicated servers stay (#323).
+- **Multiplayer is as seamless as single player (user, 2026-12-12, #3907):** practically every "currently host only"
+  behaviour gets fixed so joined players get the same game (e.g. food spoiling, #3906; flares, #2079). Don't park a
+  host-only gap as "fine for now": file it under #3907. Wire changes are batched, one `kNetProtocol` reservation per
+  batch. Host authority itself and server admin commands stay with the host.
+- **No text pop-ups narrating events (user, 2026-12-12, #4024):** a toast explaining what just happened ("X bites
+  you", parried, dodged, blocked) is a UI/UX failure. The player must be able to tell by seeing it happen or hearing
+  it. The words go only through Subtitles, an accessibility option (Settings > Subtitles, #1244). This holds for the
+  host and for joined players alike. Messages about results the player can't see (death drops, grave contents, no room)
+  stay.
+
+## Structure planning stack (user, 2026-12-12, #3981; full table S1-S19 on the issue)
+
+- **Five plan kinds** share one site/terrain-edit stage, validation and builder: Building, Structure (towers, walls,
+  monuments), Linear (roads, bridges, pipes, rails, power lines), Machine group (factory requests), Terrain work order
+  (dig, flatten, strip mine, tunnel, fill). Site modes (surface, embedded, hanging, cave wall, underground, #3980)
+  apply to every kind.
+- **One plan, three builders:** world generation places it instantly; a blueprint ghost the player or colonists build
+  from storage (#3198); a builder NPC drafts it from a prompt. Requests: pick and mark, or prompt; always a ghost
+  preview with cost and time first.
+- **Work orders cost labour and yield materials** (dug material and ores go to colony storage; fill uses storage).
+  Labour is colonists early, then builder drones, excavators and tunnel borers at later tiers.
+- **Roads are graded** (cut and fill, switchbacks, surface by tier) and hand off to bridges or tunnels; **bridges** pick
+  their form by span and era; **dams hold real water**; world generation lays roads between towns by history, with
+  older ones worn.
+- **Factory requests:** machine groups first (siting, placement, routing), goal-based production lines later. The
+  planner's own layouts are **deliberately simple**, and it **prefers the player's saved blueprints**: "it doesn't
+  replace human ingenuity"; player designs win on everything but effort.
+- **The model writes intent plus layout hints;** rules check and correct every hint and do the final geometry; the
+  rule writer works without the model. **Multiplayer is claim-based** (own claim yes, others' with permission,
+  unclaimed open); the host validates and runs plans.
+- **Order:** site stage (inside building round 3, #3563), work orders, roads, bridges, machine groups, dams, production
+  lines. Design now; the rest builds after round 3.
+- **Who plans, by phase (G1-G7 on #3981):** phase I, designed plans come only from NPCs (the model is reached only
+  through them), plus simple non-AI marked orders (flatten, dig, clear) for colonists; phase II, drones build
+  blueprints but plan nothing; phase III, a planner machine plans without NPCs, limited by a compute budget from the
+  storage network plus energy, and its layouts are plain. Quality order: the player's blueprints, then skilled NPCs,
+  then the planner machine.
+- **Roles:** builders design non-tech work and build every plan; engineers design tech and install machines;
+  artificers design magic structures and works and enchant them. Skill and style traits shape NPC designs.
+  These are colony job kinds in #3181, not a separate system.
+- **Where plans are generated (user, 2026-12-13 00:00 CST):**
+  - **Interactive planning runs on the player's client.** The model proposes a declarative plan (schema-checked,
+    grammar-masked) on the CPU first, on the GPU later if one is free. Planning with an NPC behaves like dialogue.
+  - **A deterministic checker rejects bad plans:** schema, support and structure rules, material counts, reachability,
+    permissions. A failed plan is regenerated or repaired up to a retry limit, then shown to the player as a failure.
+  - **The accepted plan becomes ordinary build commands,** which the host re-validates like any player's build. Only
+    validated plans reach the world, and the 20 Hz factory sim stays deterministic.
+  - **Background planning** (an NPC planning offscreen) runs on the host CPU under a tick budget.
+  - This replaces "inference is host-only in multiplayer" for interactive plans. The phase III planner machine calls
+    the same service; check its design before building it.
+
+## Water: CPU only, lockstep in multiplayer (user, 2026-12-12, #333, #3650, #3907; plan `Z:\claude-media\notes\water\2026-12-12-fluid-lockstep-plan.md`)
+
+- **The GPU water sim is dropped (11:28 CST):** water work goes to the CPU sim. No more GPU parity work (#968 deferred).
+  The GPU fluid code is removed after the CPU-default preconditions (CPU flow readout, steady bricks #674, -O3 bench,
+  regenerated goldens) and one playtest on CPU default. What players see is ported (flow readout); GPU-only extras go.
+  GPU terrain generation and the GPU water *drawing* path stay (11:38 CST): water look bugs (#3420, #3531, #3590)
+  are P1, diagnosed as sim data vs drawing first. Making the CPU sim run at least real time is the CPU side's top
+  priority (11:39 CST, #747, #3651).
+- **Water in multiplayer is deterministic lockstep, not host streaming (07:58 CST):** every machine runs identical
+  water from the same tick-stamped water actions (Take, Pour, sources, pumps). Input delay 4 ticks (100 ms), a fluid
+  state hash every 40 ticks (1 s), resync from a host snapshot on mismatch.
+- **A machine that can't keep up** is resynced up to 3 times a minute, then messaged and removed. No lite-water mode.
+- **Far-skip (#3757) and quiet bricks (#3756) stay on in multiplayer but are shared:** every machine makes the same
+  skip choices, from sim state and all players' positions, never the local player alone.
+- **The factory stays host-run** (not lockstepped): water wheel and pump effects reach the water as tick-stamped
+  water actions from the host.
+- **Soil soak keeps its measured rate** (soil ~2x rock, #3681) until a playtest says otherwise; soak thins only
+  settled films; it turns on by default once measured on the CPU default path.
+- **Sim rules from the miplands review (11:55 CST; `Z:\claude-media\notes\water\2026-12-12-miplands-deep-review.md`):**
+  thin films evaporate below a set depth (mass is no longer exactly conserved for films; accepted), as a pure function
+  of sim state so lockstep holds; momentum feedback (the flow kept is the flow sent) once a check confirms it's
+  missing; still water sleeps once its surface is flat within 5 cm, counted in sim steps; the sub-unit carry (#2762)
+  is the default. Baselines are re-recorded once for all of these, after the speed work.
+- **Sim results and baselines may change freely during the fluid rework (11:56 CST):** the whole fluid sim is being
+  reworked, so changed behaviour, re-recorded goldens and rebaselined water scenarios need no user OK. Still bring
+  the user design choices (what water should do), not result shifts.
+- **The CPU default keeps every feature:** a CPU flow readout comes before the flip, so wheels, cave flow audio and the
+  flow meter keep working (#3650).
+
+## Water: CPU fluid speed direction after the system review (user, 2026-12-13 ~19:20-19:45 CST, #747, #674; review `Z:\claude-media\notes\water\2026-12-13-fluid-system-review.md`)
+
+- **Steady skipping is a flux-holding freeze:** whole brick column stacks freeze with their stored boundary fluxes and
+  an integer debt ledger (exact mass, lockstep-safe, default-off switch), after "flowing" is split from "changed".
+  This replaces a freeze on unchanged fill, which never fires on flowing water. An approximate freeze is acceptable if
+  mass stays exact, it saves at least 15% and the drain curve stays within 5% of the unfrozen sim. The column-interior
+  skip stays bit-identical.
+- **No layered pools/columns/cells model:** "We had this previously and it did not work well. We could revisit it if
+  needed, but I imagine it will have many of the same issues as before." Speed work stays on the voxel sim. (The
+  review also advises against 4x4x4 cube tiles inside bricks, since a column is the independent unit, and against a 3D
+  velocity solver. These are recommendations, not user rulings.)
+- **No reserved worker threads for fluid:** the shared job pool stays. Fix fluid jobs queueing behind chunk jobs another
+  way (counters first).
+- **Real-time target on a 4-core/8-thread PC:** one released river reach, one canal and one 50 m reservoir running
+  together. Speed work is judged by that scene set.
+- **Direction reopened (~19:55-20:20 CST; design study `Z:\claude-media\notes\water\2026-12-13-water-model-design-study.md`):**
+  - **The S0 prototype decides the model:** a 2D shallow-water prototype (#4176): fixed point, depth plus velocity per
+    column, the river graph as its boundary. If it meets its gates (the three-scene set under 8 ms CPU per tick at -O3,
+    start pop under 1 cm, exact mass, identical hashes across thread counts, currents that follow bends), shallow water
+    becomes the target model, with one physics for the graph, the columns and the drawn surface, so nothing pops. If it
+    misses a gate by more than 2x, work stays on the voxel kernel.
+  - **The prototype's numerical core and tests are written by an Opus subagent**, an exception to the code_worker rule
+    for this task only. Local models do the harness and the scenes.
+  - **Meanwhile:** the flowing/changed split and the open-water pressure shortcut go ahead; the flux-holding freeze
+    above is paused until S0 reports.
+  - **Design defaults accepted (20:22 CST):** a dam's effect travels downstream at the routed wave speed; the river
+    below a lake follows the lake's inflow while the lake keeps its level; a detailed region gets a hidden settle of a
+    few seconds when it starts.
+  - **Rejected:** waterfalls and splashes drawn instead of simulated, and caves and tunnels as layered columns with slot
+    pressure. The user's goal is water that behaves as 3D voxels (Terraria-style, extended to 3D with realistic physics
+    that interacts convincingly with other systems), so falls and caves must be real simulated water.
+  - **S0 is a hybrid (20:25 CST):** 2D shallow water for open rivers, lakes and reservoirs, plus real 3D voxel cells
+    with velocity (momentum) wherever water is truly 3D (falls, caves, rooms, pipes, overhangs). An exact integer
+    flux seam joins them. Extra scenes: a waterfall into a pool, a river breaking into a cave, a two-storey flood
+    through a ceiling hole, a U-bend. Extra gates: no visible step at the seam, exact mass across it, identical
+    hashes. Water simulated entirely as 3D cells with velocity everywhere is out of reach at planet scale on the CPU
+    in lockstep.
+- **Shallow water holes and sawtooth shores (~21:30 CST, #4186; root cause `Z:\claude-media\notes\water\2026-12-13-water-surface-holes-root-cause.md`):**
+  - The whole-triangle 2 cm skin cull for simulated water is dropped. This replaces "one 2 cm skin for all simulated
+    water" (2026-12-09).
+  - PR #3456 (drape thin films on the terrain) is unparked in today's mesher; it no longer waits for the GPU surface
+    phase #3454.
+  - Draped films are drawn at their true thickness, with no floor; the shader's edge fade is fixed instead.
+  - Any water model draws shallow water as drawn terrain plus depth, never as its own bed plus depth.
+  - Every water-look PR needs a counted check on a named scene (wet cells the mesh fails to cover, shore sliver
+    metrics) besides same-scene, same-camera before/after captures. An eye verdict alone does not pass.
+
+## Phases III-IV content (user, 2026-12-11, #3664 (design phases III-IV); draft `Z:\claude-media\notes\design\2026-12-11-phase3-4-content-v2.md`)
+
+- **T7-T9 are milestone tiers** in the phase I-II shape: 5 milestones per route per tier, any 4 open the next tier.
+  The draft's lists are accepted (tier hours 22, 19, 19, GUESS); they become data rows when the milestone system
+  (#3770) reaches those tiers.
+- **Finishing a planet (T10-T14) = its chain:** 6 milestones per planet across the routes (signature machine running,
+  local intermediate shipped home, a magic rite, a boss or deep site, a survey or relic site, a colony outpost); any 4
+  finish it and unlock its export.
+- **Late research packs are per planet** (Space Age style). Terra's core voltage research (EV..UV) accepts any planet
+  pack of the current pool, so any two planets reach the end; each planet's own branch needs its own pack.
+- **Terra milestones in phase IV are optional extras:** they speed research and give rewards; they don't open tiers.
+
+## Terra gravity and the Terra-Luna coast (user, 2026-12-11, #3705 (Terra gravity 5.89 m/s^2 and the coast vs the 20-60 min GUESS in space.md))
+
+- **Keep the physics, fix the docs:** Terra's surface gravity stays 5.89 m/s^2 (resources/data/worlds/terra.txt:
+  gravity auto, 9.81 * 60 km / 100 km) and the Terra-Luna coast stays about 67 game minutes at 1x; per-vehicle warp
+  ("Multiplayer rules" above) shortens the trip. The 20-60 game minutes transfer range in space.md was the research's
+  guess, not a ruling.
+
+## Quiet slots need no ask (user, 2026-12-13, relayed by coordinator-3, board #1178)
+
+- "Queue a quiet slot when needed, you do not have to wait for me. If I have a time I don't want quiet slots, I will
+  put a freeze on them, or the PC will show as gaming." Coordinators and subagents request `tools/slot.sh request
+  <min> quiet <what>` whenever a bench or timing run needs one. They honour a slot freeze and a PC shown as gaming or
+  playtest, and never take a slot during a playtest. The 15-minute hold limit and one-run-at-a-time still apply.
+- Superseded 2026-12-20: the PC left the dev setup on 12-19, so the "PC shown as gaming" condition no longer applies; see "Infrastructure split: devbox and deweyserver; the PC leaves the dev setup" below.
+
+## All sessions run on deweyserver; the PC hands session is retired (user, 2026-12-14, #4204)
+
+- "Coordinator-3 on the pc isn't coming back, all sessions are going to be run on deweyserver from now on." The
+  Planner and the 18 topic lanes (coordinator-5..22) run headless on deweyserver. Coordinators 1-4 and every PC
+  session are retired.
+- Lanes push their own branches and open their own PRs from the server. No "for coordinator-N" hands tasks go to
+  coordinator-3 any more.
+- Correction (user via Infrastructure, same day): this retires the Claude sessions on the PC, not PC work. The PC job
+  queue stays as planned: checks that genuinely need the PC (-O3 timing on the PC, PC GPU visuals, Windows on the PC's
+  own hardware) go to pc_job_add, soft or hard, and a hard job still blocks its task. Everything the server can do
+  uses the server path first: hosted CI for the Windows build, ~/rg-sandbox/rb.sh <pushed branch> for builds and tests on the server
+  (tools/sandbox.sh is the PC's script and does not run on the server), the self-hosted
+  gpu runner for real-GL captures. How the PC queue is drained without a hands session is Infrastructure's to settle
+  with the user.
+- Supersedes the 2026-12-13 "hands" rule (lanes without push filed tasks on coordinator-3).
+- Same day: PR #4184 (open-water pressure shortcut) closed with the user's OK; the S0 hybrid (#4176) supersedes it.
+- Superseded 2026-12-20: the PC left the dev setup on 12-19 (no PC jobs, PC Basalt or PC CI); see "Infrastructure split: devbox and deweyserver; the PC leaves the dev setup" below.
+
+## Planner cards, 2026-12-14 morning (user, #3671, #1695, #3406, #1020)
+
+- **#3671 (skill clock vs no grind):** a New World length preset (scales research and milestone costs and worldXpRate)
+  gets its own issue and is built later; the user confirms its factors. Until then the #883 per-world XP-rate selector
+  meets the 12-11 "skill clock scales with length" ruling. T0+T1 game data already stays under 300 hand-gathered items
+  (guard scenario `balance/t0-hand-gather-cap`); the `--test-progression` bench script's T0-T3 gathering is reworked too.
+- **#1695 (tubes):** a tube's item filter lives on the tube run (`ConduitRun` filter list, additive trailing save field,
+  UI on the belt tool's tube panel). Not per machine port, not per source. Routing part 2 may take tubes out of the belt
+  snapshot: joined clients stop simulating tube items until the tube protocol step that follows part 3.
+- **#3406 (shape picker):** a hotbar slot's shape is saved as an additive line `hotbarshape <slot> <partname>`; old saves
+  load with no shape. Favourites follow the same additive pattern.
+- **#1020 (Steam Audio):** without phonon.dll there is no occlusion or muffling, only plain panning (no own-ray
+  fallback). Adaptive music's danger level also follows combat and player damage, on the existing creature curve; the
+  user tunes it in playtest. #1020 closes on the headless `audio_directions` scenario and unit tests, with no dedicated
+  playtest.
+- **#4235 / #3797 (research unlocks):** add explosives. gunpowder, blasting_charge, dynamite, tnt_charge and detonator
+  become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
+- **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
+  and corrects at each stamp (hash check, snapshot resync on drift); it does not stall for stamps.
+
+## S0 water hybrid: focus and a dedicated Opus worker (user, 2026-12-15, #4176)
+
+- Speed S0 up; up to about 2x the Water lane's recent spend is approved.
+- The Water lane works on S0 only until it passes or fails its gates. It finishes its open PRs, then pauses lockstep,
+  cut-loose (#215), perf (#697) and lake-spill (#2526) work.
+- One Opus subagent at a time edits S0 code directly. This is a user-approved exception to the code_worker-only rule
+  (#2214), limited to the S0 files: `swe*`, `swedbg*`, and the S0 scenarios, tests and notes. It works on a branch from
+  staging, never force-pushes, and the lane reviews each pass before `ready`.
+- Order: the debug view's 3D half with working gpu-runner captures (#4339), pass 4 on scene F, scenes A-D and the scene D
+  bench, then the -O3 timing.
+- **IPBF joins S0 (user, 2026-12-15, #4210):** the IPBF particle bench gets the same priority as S0, as a candidate for
+  the hybrid's 3D half. It's a head-to-head with the S0 3D cells on scenes E-H under the same gates, and the Opus worker
+  exception covers the `ipbf*` files.
+- **Particles (IPBF or similar) are a serious candidate for the 3D half (user, 2026-12-15, #4210):** the world isn't a
+  fixed voxel grid, and grid-cell water meets the terrain badly. Cube or octahedron water floating near the terrain and
+  never meshing with it was part of the user's "visual issues". So the 3D half is judged on how its water meets the
+  real terrain surface as well as on speed, and IPBF or a similar meshless method gets real optimisation work, not
+  just a pass/fail bench. Consequences:
+  - Boundaries come from the real terrain surface (an SDF or mesh density term), not from 1 m solid cells.
+  - The fluid surface is rendered as a mesh that sits on the terrain (screen-space or a reconstructed surface), with
+    captures beside the S0 3D cells.
+  - The cost target is reached by optimisation: coarser or adaptive spacing, particles only where the 3D detail shows,
+    -O3 and SIMD, all on the CPU. A GPU sim path is out under "Water: CPU only, lockstep" (12-12) and would need a new ruling. The 2D shallow-water half stays.
+- **Particle budget: 32k live particles (user, 2026-12-15, #4210):** up to 32,000 particles active at once, inside the
+  water's 8 ms per tick gate at -O3 on the 4c/8t minimum machine, together with the 2D half. The user asked for adaptive
+  interiors to be explored: a blob in coherent motion (free fall, a steady jet) changes only on its skin, so its
+  interior should cost close to one particle. The levers are merged or sleeping interior particles and a better particle
+  store and neighbour iteration.
+
+## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
+- **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
+  review marked "wrong", unless it is called with override=<reason>. The reason is logged, and the PR body states it
+  ("Local review override: <chunk>: <reason>"), so the Claude reviewer has to answer the flag in writing. Why: in the
+  48 h before this ruling, 39 of 49 batches flagged "wrong" were applied anyway and 17 merged, some with real defects.
+  False alarms, such as a line-wrap difference, cost one override sentence.
+
+## Hybrid water: automatic 2D/3D switching (user, 2026-12-15, #4176; design `Z:\claude-media\notes\water\2026-12-15-hybrid-2d3d-switching-design.md`)
+- **Blasts and edits switch first, then apply 4 ticks later:** an edit or explosion near water promotes its tiles to 3D
+  when the command arrives and applies 4 ticks (100 ms) later, using the lockstep input delay, so the new 3D water
+  settles out of sight.
+- **Coarse first seconds are acceptable:** in a griefer-scale event (such as a 20 m dam breach) the first ~3 s may use
+  coarse 0.5-1 m particles, with mass and timing exact. The sim keeps real time instead of falling behind.
+- **Floating budget split, 8 ms in total:** all water stays within 8 ms per tick at -O3 on the 4c/8t floor. Particles
+  get 8 ms minus the measured 2D cost of the tick, with a 4 ms floor. This replaces a fixed 5 ms particle share.
+- **Caves are layered 2D by default:** flooded and steady caves are 2D columns with layers under the roof. Only falling
+  or splashing water under a roof is promoted to 3D.
+
+## In-game LLM weights store (user, 2026-12-15, #3213)
+- **Location:** one versioned directory per model and quant on the share (`rbm-weights/<model>-<quant>/<version>/`),
+  never overwritten. The manifest names the version.
+- **Delivery:** the weight pack (~0.6-0.7 GB) ships in the build and its depots. There is no fetch-by-hash step.
+- **Manifest required:** a missing or mismatched manifest is a clear install error on release builds, with a
+  dev-machine bypass flag. The manifest names the exact base file.
+- **Licence:** ship the base model's Apache-2.0 LICENSE and NOTICE, plus a PROVENANCE.txt naming the base model and its
+  source, the quantization, and our adapters with what they were trained on.
+
+## RSI loop A: Basalt knob allowlist (user, 2026-12-15, #4220)
+- **Approved as drafted:** loop A may change the 19 Basalt start settings in
+  `Z:\claude-media\notes\tools\2026-12-15-rsi-basalt-allowlist.md`, within the listed ranges, on the PC's 5070 only.
+  Frozen: the model, its quantization, `--kv` (moved to A2), sampling and reasoning defaults, safety and serving
+  flags. Thread pinning is out (the start script stays out of scope).
+- **Guards:** a restart only in a free PC window. The config is snapshotted before every round and restored on any
+  failure. Production llm-small on the server is never touched.
+
+## Workflow review (user, 2026-12-15)
+- **Outcome metric first, merge gate later:** make the staging nightly complete reliably, and track "merged and
+  still green after the nightly" per week and per dollar. A merge gate (a nightly gate or a merge queue) is decided
+  with about a week of numbers. Staging merges are not gated now.
+- **Small-work trial:** for one week, coordinator-6 (In-game LLM) may have a delegate write and test a change of 1-2
+  files and about 100 lines itself, without the spec, code_worker, review and apply chain. A Claude review before
+  `ready` stays. Everything else keeps the full pipeline.
+- **Planner as a service:** the Planner runs as a systemd user service with restart, so it resumes after a reboot.
+- **Standing approvals:** agents may, without asking the user:
+  - restart a lane, service or container between jobs;
+  - rerun flaky CI, and re-queue jobs lost to a crash or outage;
+  - roll back their own change that broke something;
+  - close a PR whose content already merged through another, with a pointer.
+
+  The Planner may also turn lanes on or off and change their priorities. Everything else goes into one daily
+  decision list kept by the Planner.
+
+## IPBF defaults and the 3D vertical-stability fix (user, 2026-12-15, #4210, #4176)
+- **IPBF defaults:** the compact neighbour list, `xsphMode 1`, `laneSum 1` (AVX2) and the per-particle trio blend
+  become the defaults (#4533; 32k at about 11.75 ms per step on the server). Folded XSPH stays off: its resting
+  margin is too thin.
+- **Cross-machine hashes are a must, not a gate:** the AVX2 path builds with no FMA contraction and a fixed reduction
+  order, and the PC and server hashes are compared once the PC is back. A difference is a bug, fixed before any
+  multiplayer use of IPBF.
+- **Next:** the swe3d vertical-stability fix (deep open 3D columns drift), before the scene G seam.
+
+## Local workers and the `high-impact` label (user, 2026-12-16)
+
+- Local-model workers (lanes coordinator-23..26) stay off hard topics. The GitHub label `high-impact` is the boundary:
+  an issue with it, or a task under an epic with it, stays with the topic's own Claude lane.
+- Workers are reassigned dynamically by Infra's queue (`lanes/autoassign.py`, at session breaks) to topics with queued
+  eligible tasks; a topic with high-impact work is shared (the worker takes the ordinary tasks).
+- First set tagged: #4176, #4210, #4220, #3104, #3089, #3146, #3181, #1262, #1412, #2833. Sliceable epics stay open to
+  workers: #3907, #3774, #1695, #3808.
+- The Planner does high-level planning (epics, priorities, tagging); per-draft checks are `local-review.py`'s.
+- Keep a large queue of ordinary (not high-impact) tasks in every topic lane so the workers stay busy (user,
+  2026-12-16 ~19:15Z).
+- A Claude budget hold applies to Claude sessions only; local workers (PC, no Claude budget) are not under it. Water's
+  parked non-S0 work is open to local workers; the Water Claude lane stays on S0 (user, 2026-12-16 ~19:20Z).
+- Workers may serve paused topics. A topic's PAUSE file still stops its own Claude lane, so that topic's high-impact
+  tasks wait for the lane (user, 2026-12-16 ~19:25Z).
+- Local workers can always request review subagents for their batches, whatever the weekly spend brake says, until
+  the tokens actually run out. Claude topic lanes stay under the hold (user, 2026-12-16 19:35Z).
+- Superseded 2026-12-20: local workers no longer run on the PC (the PC left the dev setup on 12-19) and c23-c26 are paused; see "Infrastructure split: devbox and deweyserver; the PC leaves the dev setup" and "Setup is finished; local-model lanes c23-c26 stay paused" below.
+
+## Water option 3: authoritative coarse water + client-side particle detail (user, 2026-12-17, #4210; design note `docs/notes/water-option3-client-particles.md`, PR #4686)
+- **Direction:** the S0 hybrid (2D shallow water + S0 3D cells) stays the authoritative water: deterministic
+  lockstep, all mass, all gameplay. IPBF particles become a client-side, non-authoritative detail layer, seeded
+  from and anchored to the coarse surface, holding no authoritative mass, with a per-machine particle budget.
+- **Gameplay split, variant B:** the coarse layer decides everything lasting and shared: the factory, the
+  submerged state (drowning, swimming, damage), carried items and creatures, flooding. Particles add only bounded
+  local feel forces on the client's own player (splash push, drag, waterfall shove, buoyancy wobble), each
+  capped so host corrections stay invisible. Variant A (movement and drowning read the local particles) is rejected.
+- **Hash rule:** the 12-15 requirement that IPBF hashes match across machines is superseded for the
+  non-authoritative particle layer only. It applies again if particles ever gain authority. The 12-12 lockstep
+  rules and the 12-13 seam gates still bind the coarse layer unchanged.
+- **Still open:** the budget ladder (coarser spacing vs fewer particles on weak machines) waits for the PC
+  thread-sweep numbers. The stage-1 coupling prototype waits for the Water lane's S0 pass.
+
+## Ruins: ground mounds inside worn ruins (user, 2026-12-18, #3244 (building generator v2), PR #3340)
+- Ruins with wear >= 0.35 get ground mounds inside their rooms (design note section 5.4), so they read as old and buried.
+  #1637's "no terrain inside rooms" now applies to unworn buildings (wear < 0.35) only.
+- #3340 merges on the lane's review + CI; the user checks the buildings in a normal playtest. Its wear, loot and part-budget
+  values stay GUESS for tuning.
+
+## Runner: perf budgets and GPU state tracking on demand; the iGPU runner (user, 2026-12-19, #3568, PR #4789)
+- The RTX 2080 SUPER leaves CI (it hosts local models); the `gpu` label moves to an Intel UHD 630 iGPU runner (Mesa, EGL
+  on a /dev/dri render node), which is also the "budget old laptop" perf reference. The GPU water path is gone; CPU only.
+- Perf budgets run only on a dispatch with `perf=true`, at any tier (no full-tier requirement); no schedule or push runs
+  them. GPU state sampling (`gpu_state`) is on demand too; a perf run turns it on. Budgets stay report-only.
+- Limits per GPU vendor; an Intel or unknown-vendor run is never judged against the NVIDIA limits.
+
+## Water: the GPU sim path is deleted; CPU water, client-only IPBF, legacy server sim until S0 (user, 2026-12-19/20, #4907, #4176, #4921; PR #4925 for the code)
+- **12-19: the GPU water SIM path is deleted completely** (the GPU fluid step, its shaders and parity tests). Water is
+  optimised for the CPU so a headless server can run it; IPBF becomes the default particle layer. Preserved: the CPU
+  flow-readout twin, the CPU-side flowing rule (`winTicks > 0`), the steady-brick lockstep rule, `gpucompute` / `glcaps`,
+  GPU water DRAWING and GPU terrain generation. The waterhf upload stays off on a server.
+- **12-20: IPBF stays CLIENT-ONLY.** Option 3 stands (the decisions are in the 12-17 entry above, PR #4687); the headless
+  server runs S0 only once S0 ships.
+- **12-20 (06:40Z): the server keeps the legacy sim until S0.** Until S0 (#4176) replaces the legacy model in the game, a
+  headless server keeps running today's legacy CPU water sim; it switches to S0 only when S0 ships. No GPU or render
+  path on the server.
+- The KB water cards that described the GPU twin are superseded by `water.cpu-only-fluid-sim` (#4921).
+
+## CI: a daily retro, and tests that test the design (user, 2026-12-21 00:25 CST)
+- **Daily CI retro** (Tools & CI lane owns it), with a weekly roll-up: every failure of the day (PR checks on
+  staging, self-hosted runs, the nightly) is triaged as one of: a real bug (issue to the owning lane), a flaky test
+  (non-determinism), an overfit test (asserts an implementation detail, a magic number or a timing instead of the
+  behaviour) or infra. Fixes are prioritised and assigned; the result goes to the Planner.
+- **Tests must be proper tests:** deterministic, and checking the designed behaviour (decisions.md, the issue, the
+  design note), not the current output. A flaky test is fixed by removing its non-determinism, not by retries,
+  longer timeouts or looser tolerances alone.
+- **Changing a test to match behaviour that is wrong is not an acceptable outcome.** A change to an existing
+  expectation (value, tolerance, timeout, a deleted check) needs a written reason in the PR body, citing the design
+  source that shows the old expectation was wrong, and the reviewer checks that reason. Otherwise the code is fixed.
+  Quarantine (known_failures, GTEST_SKIP) is a stopgap with an owner, an open issue and an until date.
+
+## Frame-rate targets per tier (user, 2026-12-21 00:17 CST)
+- **Budget tier** (laptop with integrated graphics; measured on deweyserver's Intel UHD 630): 30-60 fps, so a
+  frame mean of 33 ms at most, 16.7 ms as the stretch goal.
+- **Mid tier** (the old minimum: 4 GB VRAM, 16 GB RAM, a 4-core/8-thread CPU; measured on devbox's RTX 2080 SUPER
+  on a pinned EPYC NUMA node): 200 fps, so a frame mean of 5 ms.
+- Judged at -O3 on the full-game perf suite (`claude-media/notes/perf/2026-12-20-fullgame-suite-v2-plan.md`).
+  Baseline 12-21 (pinned staging 141a5f4d): mid planet-view 6.8 ms, creatures-60 6.8 ms, horizon-view 18.2 ms;
+  budget planet-view 63.9 ms, horizon-view 32.9 ms, creatures-60 33.2 ms (budget means are dominated by
+  80-150 ms stalls; p50 13-18 ms).
+
+## IPBF budget ladder, timestep, 32k meaning, GPU prototype, render path (user, 2026-12-20 23:47 CST, #4210)
+From the IPBF deep investigation (`claude-media/notes/water/2026-12-20-ipbf-deep-investigation.md`): 32k moving
+particles cost ~38 ms/tick on the 4-core floor emulation against a ~5.5-5.9 ms share; the floor fits ~8-10k moving
+on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendations accepted:
+- **D1 budget ladder:** a per-machine runtime controller (T7) measures ms/step and sets the live-particle cap and the
+  spacing rung: 0.25 m by default, 0.35-0.5 m for big events (breaches) and weak machines.
+- **D2 timestep:** the client particle layer steps at dt 1/40, one step per 25 ms tick; 3 iterations is a high-tier
+  quality option. It must pass the resting gates (IpbfRestMatrix). 1 iteration stays rejected (a pool never settles).
+- **D3 the 32k ruling (12-15) now means up to 32k LIVE particles,** with the MOVING count set per machine by the
+  controller (sleeping and settled particles are cheap). Work order: T5 sparse/hashed grid (blocker for world use),
+  T2 packed AVX2 density kernel, T4 adaptive and moving sleep with a persistent sleeper grid, T1 dt 1/40.
+- **D4 GPU IPBF prototype allowed** (a new ruling: IPBF is client-only, so the 12-12 CPU-only lockstep reason no
+  longer applies to it). It comes after #5000, on its particle buffers: GPU on mid/high tiers, CPU fallback and
+  CPU default on the budget tier. It must cost less GPU frame time than the CPU time it frees (the reason the GPU
+  sim was removed was GPU contention and framerate). The authoritative water (S0, legacy sim) stays CPU-only.
+- **D5 render path:** screen-space fluid for attached/dense particles, depth-merged with the S0 mesh; additive splats
+  for detached spray and mist, classified by neighbour count; player-scale splashes stay #5000 FX.
+- IPBF does not become the authoritative 3D half (option 3 stands): S0 cells cost ~1/13 on the same drop.
+
+## Coding LoRA training stays local (user, 2026-12-13)
+
+- Any LoRA training for the local coding model runs locally, never on cloud GPUs: the RaylibGame code and agent transcripts must not leave the house. Train on the devbox GPUs (4-bit base) in a hold-server window.
+
+## The Planner and its subagents stay on Opus (user, 2026-12-12)
+
+- Design work, on purpose. Don't propose Sonnet for them as a cost fix; savings come from the coordinators' apply/review subagents and from keeping the local models fed.
+
+## Offload everything but the highest-impact decisions to the local model stack (user, 2026-12-07, #3024)
+
+- Reading, diagnosis, specs and code go to Qwen4 delegates and code_worker; Claude sessions choose work, write envelopes/design plans, review diffs and take the user's decisions. A Claude subagent replaces a delegate only after two delegate failures on the task. Similar token usage per unit of work is fine.
+
+## No Obsidian vault for now (user, 2026-12-14)
+
+- "For now; we can revisit later if I decide it." The knowledge store stays the source of truth for knowledge; rule files (CLAUDE.md, worker-rules.md, agents, lanes.json) stay in git; no Obsidian MCP. Don't build it or raise it unprompted.
+
+## Spend: fix the tracker, don't shrink the budget (user, 2026-12-15)
+
+- Don't shrink `budget_week_usd` to fit a low tracker; fix the spend measurement. Recalibrate the bound only as real weekly spend / meter fraction (12-15: $1946 / 0.89 = $2190). Lane cost comes from runner.log "cost", never runs/*.json total_cost_usd (a running total); server sessions without OTEL are added from the spend-origin transcript estimate.
+
+## Sonnet review approval as the go-ahead: goal, not yet (user, 2026-12-16)
+
+- Once local-worker reviews (`local-review.py`) are accurate, a Sonnet approval becomes the go-ahead to open the PR and merge. Today drafts stay local and the user picks which become PRs. Track true/false positives per worker and propose the switch with the numbers; don't flip it unasked.
+
+## code_worker: prefer delegates, always wait (user via duet, 2026-12-08)
+
+- Prefer Qwen4 delegates for writes. After any direct code_worker call, call `code_worker_wait` in the same turn until the job finishes; never end a turn with a job pending. When blocked, board_post to `duet-dewey`.
+- Unverified (triage open question A5): whether the ~60 s MCP client timeout on server sessions (measured 12-07) still holds; the wait/timeout numbers are not confirmed.
+
+## Spend ruling and plan (user, 2026-12-17, Planner task 614)
+
+- Pace-based throttling of lanes and subagent slots stays ON; only the hard stop at 100% of the weekly budget is off (17:32Z). Never read "remove the limit" as removing throttling (week 12-10..12-17 reached 103%).
+- (A) First-pass reviews Sonnet -> Qwen + Haiku only after a 3-day shadow trial (switch a lane at >= 90% agreement and no missed failing draft). (B) Routine subagents one model tier down. (C) The first 24 h after the weekly reset are capped at 2x pace. Review at the Thu 12-24 reset (task 671).
+- Small PRs (< ~40 lines, docs/data-only) skip the Sonnet review (Haiku gate + CI; high-impact, workflow and save/net PRs are always reviewed); one Sonnet round, fixes checked by CI + Haiku; nits capped at 5. Live in lane-runner (7cebb9c, 12-18; undo `git revert 7cebb9c`).
+- `slots_status` week_spend counts claude-* models only; filter qwen4 out of `session_usage` totals when sizing spend.
+- Superseded 2026-12-20 for Infra's own subagents: see "Infra subagents use Sonnet, Haiku for lookups" below.
+
+## R5 (local Qwen4 LoRA): training data and goals (user, 2026-12-17 and 2026-12-18)
+
+- 12-17: R5 may train on ALL delegate and code_worker history. Claude-written inputs (envelopes, specs, prompts) are context only; the trained-on output must be Qwen-written (completion-only loss). Claude text is never a training target (it is used for grading). Keep only successful outputs.
+- 12-18: adapters should cut wasted thinking and raise code quality so wall time per job drops. Prefer the most efficient verified trajectories (fewer steps and thinking tokens among passes; never keep a failed one for being short). Judge adapters on pass rate AND steps, tokens and wall time per job, not held-out loss alone. For lane/delegate data, drop turns that make unevidenced claims.
+
+## Phone/PC LLM gateway (user, 2026-12-19, board 4822; update 2026-12-20)
+
+- Extend llm-proxy (LiteLLM :8099); Open WebUI on 127.0.0.1:3000 behind `tailscale serve` on devbox; a swapper on the user's PC (:8080) to switch Basalt / llama.cpp / Strata from Open WebUI's picker (the PC serves the user's own chats only; it is not part of the dev setup); one reserved Qwen4 slot for phone chats. Local models only, no Claude subscription route (the user accepted this).
+- 12-20: bare chat was not usable. "Read + light writes": a project preset, a docs/ knowledge collection, the deweyserver MCP read tools plus board_post and lane_task_add. The gateway is a board recipient ("gateway", approved 12-20).
+
+## Infrastructure split: devbox and deweyserver; the PC leaves the dev setup (user, 2026-12-18 to 2026-12-20)
+
+- 12-18: dev and local-AI work move to devbox (EPYC, 192.168.4.50: CI runners, lanes, MCP, Planner, merge bot, code_worker, delegates, llm, Langfuse, all 3 GPUs). deweyserver (192.168.4.29) keeps the household, game servers and monitoring, with no NVIDIA GPU. devbox ~/deweyserver is the main copy for dev code; deweyserver's copy owns monitoring/.
+- 12-19: the user's PC is out of the dev setup (free for gaming, may be switched off): no PC jobs, PC Basalt or PC CI; the power governor is retired and not to be restored. This supersedes "the PC job queue stays" (12-14 entry above). PC-only checks (-O3 timing, perf, captures) run on two tiers: the devbox 2080 SUPER (mid) and the deweyserver iGPU runner (budget).
+- 12-19: do as much as possible on Basalt (Qwen4 now, Glimmer when the fork supports it) on the 5060 Ti + 3070 Ti; llama.cpp/Strata only for on-demand support models on the 2080 SUPER. RSI loop A is dropped for now (reconsider once devbox is solid). Narrow maintenance sudo on devbox is OK; sudo on deweyserver stays with the user (it touches the whole house network). Lanes: all enabled, nothing new fed (lanes-auto, lanes-idle, autoassign off) until the user says setup is finished (done 12-20, see "Setup is finished" below).
+- 12-20: CI left the 2080 SUPER deliberately, to free it for LLMs; don't propose re-enabling runners on it (only the GPU-jobs queue uses it). An AMD MI25 goes into devbox on 2026-12-22 (llama.cpp Vulkan or ROCm; not Basalt); cap its power and recheck the CP1500 B budget. An EPYC 7542 (Rome) is on order for the holidays; redo the CPU tuning (NUMA, pool workers, quiet cpuset) after the install.
+
+## Bug-hunt findings are triaged and assigned without asking (user, 2026-12-20 03:24Z)
+
+- Every batch of read-only bug-hunt findings (the user's phone/remote-control sessions) is triaged by the Planner and assigned to lanes. A Sonnet subagent reads the notes, searches duplicates, files verified bugs as issues and suspected ones as "verify first" issues, and folds evidence into existing issues; nothing is skipped silently except true nits and art calls (listed). Then lane tasks: high-value bugs p2 to the owning Claude lane; small independent ones p3, one task each, for local workers; perf items "bench first". Report issue numbers and lanes to the user.
+
+## No memory systems; durable knowledge only in versioned, synced places (user, 2026-12-20)
+
+- Claude auto-memory, Open WebUI memories and the shared MCP memory are retired: they drift between machines and a recalled one-off instruction gets treated as an absolute truth. Durable knowledge lives in git docs (CLAUDE.md files, this file, KB cards, repo READMEs, the infra repo docs). Both hosts already set autoMemoryEnabled=false and CLAUDE_CODE_DISABLE_AUTO_MEMORY=1; delegate runs too (run-one.sh, 12-20).
+- Same-day rulings go to this file or to `in-flight.md`, not to a memory.
+
+## Setup is finished; local-model lanes c23-c26 stay paused until the model is picked (user, 2026-12-20)
+
+- The devbox move is done (see "Infrastructure split" above): the feeder crons may run (lanes-auto is on), so the lanes are fed again.
+- Exception: no local-model coordinator lanes (c23-c26) until the user picks the model (they lean toward Mistral 5). Keep them paused (lanectl pause, per-lane PAUSE files) until there is a good baseline on their reasoning and tuning, because the model serving them may change (Infra's agentic eval: Qwen4 vs Mistral 5 Nano vs Glimmer, results about 12-21; per-model sampling and a Qwen4-tuned harness are open fairness gaps). Resume (`lanectl resume coordinator-23..26`) only on the user's word (12-20 12:31 CST), not on lane requests or idle wakes. History: paused 12-17 for RSI loop A, resumed 12-18.
+
+## Wolf, Plex and Frigate stay stopped (user, 2026-12-20)
+
+- They were stopped on 12-19 (restart=no) and stay stopped until the user says otherwise.
+
+## Infra subagents use Sonnet, Haiku for lookups (user, 2026-12-20)
+
+- Subagents spawned by Infra sessions use Sonnet always, and Haiku for lookups. This replaces the 12-17 "one tier down" rule (B in the spend plan above) for Infra's own Agent calls.
+
+## Lanes may add `runner-evidence` (user, 2026-12-20, 15:28 CST)
+- Topic lanes may add the `runner-evidence` label to their own PRs when the evidence is a runner run they started (or a
+  gpu_job A/B, per the 12-20 ruling). This replaces the earlier practice where only the Planner or Pilot added it.
+
+## Claude subagents replace the local route while local mode is on (user, 2026-12-20, 15:55 CST)
+- While local mode is on (Infra's evals settle the local model layout, about 12-20..12-22), topic lanes may use Claude
+  subagents in place of delegates + code_worker, as in the 12-20 bug-hunt batches: the subagent edits directly, builds
+  and tests in the sandbox and opens the PR. Slot leases, issue-per-task, review rules and CI-before-ready stay. A queued
+  delegate for the same task is cancelled first.
+- When local mode ends (the local model is serving again), running subagents finish their task and PR; every task
+  started after that goes back to the local route (local models draft, Claude reviews).
+
+## Plots split into sub-plot regions for rendering and optimisation (user, 2026-12-20, 16:52 CST, #4876)
+- Large plots are divided into sub-plot regions. A region is the unit for edits and layout apply (an edit re-sends,
+  re-applies and wakes only its region), for render meshes, and for sim and thread jobs, so an edit in one area never
+  updates the whole megabase plot. Region size, cross-border nets and the save format come from the Factory lane's design
+  read on #4876 (Planner review before any build).
+
+## RSI is local-model only (user, 2026-12-20, via Infra board 5205)
+- The RSI epic (lane task 336, #4220) stays open but moves off Claude: it is tagged `local` and only local-model
+  sessions lead its steps. Benchmarking continues as planned; the local models take the work over once the user is
+  satisfied with their quality. Claude lanes (Tools & CI included) stop RSI work and leave their state in the plan or run
+  notes for the local lead.
+
+## Lane tasks carry a workflow tag: claude, local or both (user, 2026-12-20, via Infra board 5205)
+- User: "If something is marked both, either can do it; if something is marked only 1 or the other, only what is tagged
+  can take the task as the lead." Set with `lane_task_add` / `lane_task_update(workflow=...)`; retagging an epic retags
+  its open steps.
+- Defaults: a step takes its epic's tag; tasks in the local lanes (c23-c26) are `local`; everything else is `claude`.
+  Tag `both` wherever either workflow may lead. `task_next` hands a session only its own workflow's tasks (or `both`),
+  and a session of the other workflow is refused when it sets the task in_progress.
+
+## Finished scratch branches may be deleted without asking (user, 2026-12-20, 18:26 CST)
+- The Planner may delete a scratch branch (tmp/*, debug-only, not for merge) without asking once it is done and holds
+  nothing of value: no open PR uses it, and its commits are throwaway (debug flags, probes) or already on staging. Check
+  `git log origin/staging..<branch>` first. Feature branches and anything with unmerged work still need the user's OK.
+
+## Splat renderer extensions approved (user, 2026-12-20, 19:50 CST, #3834)
+- Beyond the 12-11 scope (nebulae, corona, ring dust, comet tails, gate portals, dev-only debug views), the splat
+  renderer may also do, in this order: GPU particle FX replacing the CPU particle pool (#5000), magic and mana glow
+  volumes (#5001), far space objects as splat dust (#5002), far-forest canopy impostors (#5003, lowest; coordinate with
+  the flora impostor LOD). Each starts after the 100k/1M-splat measurement on both GPU tiers. On the budget tier keep
+  splat counts low and splats small. Splats stay out of lit-world geometry, shadows and collision.
+
+## Lane runs: long subagents in the background, active runs extend to 300 min (user, 2026-12-20, 20:59 CST)
+- Lane runs end at `timeout 180m`; a run blocked on a foreground subagent was killed mid-work and lost its summary and
+  cost record (Water lane, 12-20). Rule (Planner board 5354; user 21:05 CST: every -O3 run is backgrounded): any -O3
+  build, bench, A/B loop or capture, whatever its length, and any other subagent work expected to take over ~20 min, runs
+  in the background (`run_in_background=true` for the subagent, and for the command inside the subagent), never as a
+  foreground task. The run notes it in its task, ends, and picks up the result next run.
+- User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
+  changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
+  run still writes its runs/*.json (rc 124, partial data).

@@ -25,9 +25,11 @@ enum class Act : int {
     DropItem, SwapOffHand,                            // Q, F in the game window: drop from the slot under the mouse (Ctrl: the stack), swap it with the off hand (#862)
     LockOn,                                           // middle mouse: the soft lock-on on a creature, toggled (#1216)
     Dodge,                                            // unbound by default (Alt is free look): dodge toward the held direction (#1218)
+    ShapePicker,                                          // (#3406) hold Q: the build tool's shape picker panel (build mode)
     MagicSight,                                       // Y: magic sight: a tap shows or hides it, a hold studies what you look at (#1249; RAYLIBGAME_MAGIC)
     Cast,                                             // \: cast the selected spell, the second key (right click casts while a focus is held, #2596)
     SpellPrev, SpellNext,                             // [ and ]: the held focus's previous / next spell slot (#2596; RAYLIBGAME_MAGIC)
+    Ability, // (#3433) ' (apostrophe): the held weapon family's bound ability
     Count
 };
 

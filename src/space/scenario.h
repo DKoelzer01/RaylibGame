@@ -108,6 +108,13 @@ struct ScenarioCtx {
     // repeats: the factory in lockstep (s.env RAYLIBGAME_FACTORY_LOCKSTEP=1), the fluid with RAYLIBGAME_FLUID_LOCKSTEP=1.
     // Call it at a moment fixed by state or WaitTicks, never by the wall clock. Returns whether every check passed.
     bool hashState(const std::string& label, const std::vector<std::string>& subsystems = { "factory", "edits", "water" });
+    // (#3699) The per-region checksum table as dump lines, one per region: "region factory <body> <plot> <16 hex>"
+    // for every plot (Factory::RegionHashes, sorted by (body, plot)), then "region terrain <cx> <cy> <cz> <16 hex>"
+    // for every edited region, sorted by region key.
+    std::vector<std::string> regionChecksumLines();
+    // (#3699) The desync dump: appends "<when> <line>" for every regionChecksumLines() line to
+    // <Scenario_RunDir()>/region_checksums.txt, and notes it (or that the file could not be opened).
+    void dumpRegionChecksums(const std::string& when);
 
     // Helpers the fluid and terrain tests share.
     Vector3 spawnDirLocal() const;            // the start's direction, body-local (--spawn-dir override, else the field's)
@@ -158,6 +165,9 @@ struct ScenarioDef {
     // (#2130) The scenario looks at the screen (c.shot, a picture it reads): it draws even when the tier skips drawing
     // (RAYLIBGAME_SCENARIO_NO_RENDER=1). The visual/, light/ and perf/ areas and legacy benches count as set.
     bool needsRender = false;
+    // (#3537) checks needing the GPU fluid step: RAYLIBGAME_SCENARIO_GPU_FLUID=skip (the runner's cpu job)
+    // leaves them out of tag:/all selections; the GPU fluid step runs them.
+    bool needsGpuFluid = false;
     // (#2126) Terrain detail (--lod, the default is 2.5): 1.5 builds ~2.6x fewer chunks and runs a settle-heavy scenario
     // 20-38% faster. A coarser world than players see, so only for scenarios that check no terrain shape, lighting or
     // rendering. 0: the game's default. A --lod on the command line still wins.

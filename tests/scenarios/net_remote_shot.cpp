@@ -106,6 +106,11 @@ SCENARIO("net/remote-shot") {
             const Vector3 dir = Vector3Normalize(Vector3Add(up, Vector3Scale(side, 8.0f / c.field->radius)));
             S.at = Vector3Scale(dir, c.field->radius + c.field->elevation(dir));
             S.face = Vector3Normalize(Vector3CrossProduct(side, up)); // side-on to bob
+            // A hornhide from a previous run of this scenario is reloaded from the persistent host save
+            // (saves/scenario-net-remote-shot.sav): it wanders near S.at and can intercept this run's
+            // arrow (Animals_SegmentHit takes the nearest creature), leaving the dummy unhurt (#3535).
+            for (int i = Animals_Count() - 1; i >= 0; --i)
+                if (Animals_SpeciesOf(i).first == "hornhide") Animals_Despawn(Animals_NetId(i));
             const int before = Animals_Count();
             Animals_Spawn(c.world, *c.body, "hornhide", S.at, 1, false, 0.01f);
             if (!c.check("a hornhide for the dummy", Animals_Count() > before)) { c.fail("no dummy"); return true; }

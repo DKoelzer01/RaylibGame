@@ -8,13 +8,14 @@
 #
 # WAIT_S (default 3600): if the lock isn't free by then, the command runs without it, and the step summary says so.
 # The command inherits the lock's descriptor: it is held until the command and its children end.
+# CI_LOCK_DIR overrides the lock dir (default ${RUNNER_WORKSPACE:-/tmp}/ci-persist), so a shared mount can serve every runner.
 set -u
 mode=${1:-}; shift
 wait=3600
 if [ "${1:-}" != "--" ]; then wait=$1; shift; fi
 [ "${1:-}" = "--" ] && shift
 case "$mode" in shared) flag=-s ;; exclusive) flag=-x ;; *) echo "usage: gpu_lock.sh shared|exclusive [WAIT_S] -- cmd..." >&2; exit 2 ;; esac
-dir="${RUNNER_WORKSPACE:-/tmp}/ci-persist"
+dir="${CI_LOCK_DIR:-${RUNNER_WORKSPACE:-/tmp}/ci-persist}"
 mkdir -p "$dir"
 exec 8>> "$dir/gpu.want" 9>> "$dir/gpu.lock"
 t0=$SECONDS

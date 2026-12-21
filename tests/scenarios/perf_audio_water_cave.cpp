@@ -114,7 +114,9 @@ SCENARIO("perf/audio-water-cave") {
         site.body = c.body->id; site.e = { 1, 0, 0 }; site.n = { 0, 0, 1 }; site.u = { 0, 1, 0 };
         site.origin = Vector3Subtract(here, { 4.5f * side, 4.5f * side, 4.5f * side });
         site.lo = site.origin; site.hi = Vector3Add(site.origin, { 9 * side, 9 * side, 9 * side });
-        for (int k = 0; k < 9; ++k) for (int j = 0; j < 9; ++j) for (int i = 0; i < 9; ++i) site.bricks[BrickKey(i, j, k)] = wet;
+        auto map = std::make_shared<SiteMap>();
+        for (int k = 0; k < 9; ++k) for (int j = 0; j < 9; ++j) for (int i = 0; i < 9; ++i) (*map)[BrickKey(i, j, k)] = wet;
+        site.bricks = map;
         auto snap = std::make_shared<Snapshot>(*prev);
         snap->sites.push_back(std::move(site));
         Publish(snap, {});

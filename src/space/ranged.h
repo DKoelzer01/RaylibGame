@@ -37,7 +37,7 @@ extern uint32_t gFireSession;
 // ours). One the server never sends (refused: cooldown, ammo, reach) ends after kWait.
 struct ShotPredictor {
     static constexpr double kWait = 1.5;  // s a shot waits for the server's (GUESS: well over a round trip)
-    static constexpr double kKeep = 30.0; // s a matched one is kept for the server's end (longer than any shot's life)
+    static constexpr double kKeep = 40.0; // s a matched one is kept for the server's end (longer than any shot's life)
     struct Shot { uint32_t local = 0; uint8_t kind = 0; double at = 0.0; uint32_t server = 0; };
     std::vector<Shot> shots;
     uint32_t next = 0x80000000u; // (local ids: the high bit, never a server's id)

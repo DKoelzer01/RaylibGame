@@ -1,0 +1,25 @@
+# yards.txt (#3732): yard sets - surroundings around a building site, from a seed. Plot cells,
+# y 0 = ground, file order: gate x z | fence x0 z0 x1 z1 | path x0 z0 x1 z1 | heap x z n [material]
+# | garden x0 z0 x1 z1 | well x z | part type x y z orient [material] | tree x z (skipped)
+set forest_farmstead
+gate 0 8
+fence -8 -8 8 8
+path 0 9 0 14
+heap 5 5 6
+garden -7 -7 -4 -4
+well 6 -6
+tree -6 -6
+set desert_shrine
+part shrine 0 0 0 0
+gate 0 6
+fence -6 -6 6 6
+path 0 7 0 12
+heap -4 4 4 sandstone_brick
+well 4 -4
+set camp
+gate 0 -6
+fence -8 -6 8 2
+path 0 -7 0 -12
+part campfire 0 -2 0 0
+heap 3 -3 4
+well -6 0

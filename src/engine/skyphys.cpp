@@ -1,6 +1,7 @@
 #include "skyphys.h"
 #include "gpumem.h"
 #include "utils/logger.h"
+#include "envflag.h"
 
 #include "external/glad.h"
 #include <raylib.h>
@@ -165,18 +166,33 @@ void main()
         float tint = 0.35f, exposure = 10.0f;
     } S;
 
-    bool EnvOn() { const char* e = getenv("RAYLIBGAME_SKY_PHYS"); return !(e && e[0] == '0'); } // on by default (user, 2026-11-18); =0 off
+    bool EnvOn() { return EnvFlagOr("RAYLIBGAME_SKY_PHYS", true); } // on by default (user, 2026-11-18); #3042: "0", "false" or "off" also turn it off
 
     GLuint Program(const std::string& common, const char* body, const char* name)
     {
         const std::string fs = "#version 430\n" + common + body;
         const unsigned v = rlCompileShader(kVs, RL_VERTEX_SHADER), f = rlCompileShader(fs.c_str(), RL_FRAGMENT_SHADER);
         const unsigned p = (v && f) ? rlLoadShaderProgram(v, f) : 0;
+        glDeleteShader(v); glDeleteShader(f); // (#3043) the linked program keeps its own reference; the objects are not needed after linking
         if (!p) LOG_WARN("SkyPhys", "%s shader failed\n", name);
         return p;
     }
 
-    void MakeLut(Lut& l, int w, int h)
+    void UnloadPrograms() { // (#3043) release the programs that did link when initialization fails
+        if (S.progT) glDeleteProgram(S.progT);
+        if (S.progM) glDeleteProgram(S.progM);
+        if (S.progS) glDeleteProgram(S.progS);
+        if (S.progH) glDeleteProgram(S.progH);
+        S.progT = S.progM = S.progS = S.progH = 0;
+    }
+
+    void FreeLut(Lut& l) { // (#3043) safe on a LUT that was never made
+        if (l.fbo) glDeleteFramebuffers(1, &l.fbo);
+        if (l.tex) glDeleteTextures(1, &l.tex);
+        l.fbo = l.tex = 0;
+    }
+
+    bool MakeLut(Lut& l, int w, int h)
     {
         l.w = w; l.h = h;
         glGenTextures(1, &l.tex);
@@ -190,6 +206,13 @@ void main()
         glGenFramebuffers(1, &l.fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, l.fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l.tex, 0);
+        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) { // (#3043) defensive: the RGBA16F attachment is not renderable
+            LOG_WARN("SkyPhys", "LUT framebuffer incomplete (%d x %d, status 0x%x): physical sky off\n", w, h, status);
+            FreeLut(l); // inside the GpuMemTag scope, so the skyphys tag uncounts it
+            return false;
+        }
+        return true;
     }
 
     bool Init()
@@ -206,15 +229,13 @@ void main()
         S.progM = Program(common, kFsMultiScatter, "multi-scattering");
         S.progS = Program(common, kFsSkyView, "sky-view");
         S.progH = Program(common, kFsHaze, "haze");
-        if (!S.progT || !S.progM || !S.progS || !S.progH) return false;
+        if (!S.progT || !S.progM || !S.progS || !S.progH) { UnloadPrograms(); return false; }
         GLint prevFbo = 0;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-        MakeLut(S.trans, 256, 64);
-        MakeLut(S.multi, 32, 32);
-        MakeLut(S.sky, 192, 108);
-        MakeLut(S.haze, 64, 128); // (#819)
+        const bool luts = MakeLut(S.trans, 256, 64) && MakeLut(S.multi, 32, 32) && MakeLut(S.sky, 192, 108) && MakeLut(S.haze, 64, 128); // (#819)
         glBindTexture(GL_TEXTURE_2D, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+        if (!luts) { FreeLut(S.trans); FreeLut(S.multi); FreeLut(S.sky); FreeLut(S.haze); UnloadPrograms(); return false; } // (#3043) the existing fallback: SkyPhys_On returns false, the old analytic sky is used
         glGenVertexArrays(1, &S.vao);
         LOG_INFO("SkyPhys", "physical sky on (tint %.2f, exposure %.1f)\n", S.tint, S.exposure);
         return true;
@@ -307,3 +328,31 @@ void SkyPhys_Update(float planetRadius, float airTop, float camDist, float sunCo
     if (blend) glEnable(GL_BLEND);
     if (cull) glEnable(GL_CULL_FACE);
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+
+// #3042: the documented off values turn the physical sky off; unset keeps it on. EnvOn is in this file's
+// anonymous namespace, so the test calls it directly.
+TEST(SkyPhysEnv, TheDocumentedOffValuesTurnItOff) {
+    const char* name = "RAYLIBGAME_SKY_PHYS";
+    auto setV = [name](const char* v) {
+#ifdef _WIN32
+        _putenv_s(name, v);
+#else
+        setenv(name, v, 1);
+#endif
+    };
+    setV("0");   EXPECT_FALSE(EnvOn());
+    setV("false"); EXPECT_FALSE(EnvOn());
+    setV("off"); EXPECT_FALSE(EnvOn());
+    setV("1");   EXPECT_TRUE(EnvOn());
+    setV("");    EXPECT_TRUE(EnvOn()) << "empty: the default";
+#ifdef _WIN32
+    setV("");
+#else
+    unsetenv(name);
+#endif
+    EXPECT_TRUE(EnvOn()) << "unset: the default";
+}
+#endif // RAYLIBGAME_UNIT_TESTS

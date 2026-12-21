@@ -29,11 +29,16 @@ struct MenuResult {
 // a load from it shows the loading screen, as the player's does.
 inline MenuResult gMenuRequest;
 
+enum HudWidget { kHudHotbar = 0, kHudVitals, kHudMinimap, kHudToasts, kHudCount }; // (#575)
+
 struct GameSettings {
     float mouseSensitivity = 1.0f;  // multiplier on the default look speed
     float fov = 65.0f;              // degrees (vertical; narrow views are a motion-sickness trigger)
     float volume = 0.35f;
-    float busVolume[7] = { 1, 1, 1, 1, 1, 1, 1 }; // (#1238) per AudioBus (audiomixer.h); [0] Master is `volume`. Audio v2 only
+    float busVolume[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }; // (#1238) per AudioBus (audiomixer.h); [0] Master is `volume`. Audio v2 only
+    bool voiceMicEnabled = false;  // (#3134) voice chat: the mic is OFF until the player enables it (user decision 2026-12-17)
+    int voiceDevice = -1;          // (#3134) selected voice capture device; -1: none chosen
+    int voicePttKey = 0;           // (#3134) push-to-talk key code; 0: none bound
     int subtitles = 1;              // (#1244) sound subtitles: 0 off, 1 important (default, user decision), 2 all. Audio v2 only
     int llmMode = 0; // (#3116) in-game LLM: 0 off (default), 1 cpu, 2 gpu; step-1 stub, stored and loaded only
     bool foliage = true;
@@ -41,6 +46,8 @@ struct GameSettings {
     bool vsync = true;              // no tearing (caps at the monitor's refresh rate)
     bool showFps = false;           // the FPS counter, on every screen (#572)
     bool reduceMotion = false;      // eased walking starts/stops and a smoothed camera up (motion sickness)
+    int hitStop = 2; // (#3684) hit-stop intensity: 0 Off, 1 Low, 2 Normal (default), 3 High; scales the local view's pause on hits
+    int shakeIntensity = 2;         // (#3684) camera shake strength: 0 Off, 1 Low, 2 Normal (default), 3 High (trauma shake; Reduce motion still turns it off)
     bool holdToCast = false;        // (#2923) holding the cast key casts again each time the wait ends (accessibility; off: one cast a press)
     bool aimPreview = false;        // (#2918) a dotted arc shows where the held spell's first bolt will fly (off: nothing drawn)
     bool doubleTapDodge = true;     // (#1218) double-tapping a direction dodges
@@ -48,13 +55,19 @@ struct GameSettings {
     bool showHands = true;          // the hands and held tool (a fixed reference in view: motion sickness)
     int handBob = 0;                // 0 full, 1 reduced, 2 off
     int terrainDetail = 1;          // 0 Low, 1 Medium, 2 Balanced, 3 High, 4 Ultra: LOD factor 2 / 2.5 / 2.75 / 3 / 4 (#297, #1610)
+    int shadowQuality = 2;          // (#4881) 0 Low (no wide terrain cascade), 1 Medium, 2 High (default: old saves read High)
     int cameraSmoothing = 2;        // 0 Off, 1 Low, 2 Default, 3 High: eye smoothing strength (#168)
     bool speedVignette = false;     // darken the screen edges when moving or turning fast (#168)
     bool fireFlicker = true;        // torches and campfires flicker their light (#558: off = a steady glow)
     bool reduceFlashing = false;    // (#1162) lightning: a soft single glow, about a third as bright, no flicker
     int colorVision = 0;            // (#1432) 0 normal, 1 red-green, 2 blue-yellow: the colours that carry a meaning (uipalette.h)
     float uiScale = 0.0f;            // (#821) the interface size: 0 auto (by the screen's height), else 0.75-1.5
+    bool showHotbar = true;   // (#575) HUD widget toggles: all four default on
+    bool showVitals = true;
+    bool showMinimap = true;
+    bool showToasts = true;
     float tabWin[4] = { 0.15f, 0.15f, 0.7f, 0.7f }; // (#1080) the Tab window: x, y, width, height as fractions of the screen
+    float hudPos[kHudCount][2] = { { 0.5f, 0.93f }, { 0.0104f, 0.8222f }, { 0.92f, 0.20f }, { 0.5f, 0.70f } }; // (#575) anchor screen fractions [fx,fy]
     int keyHints = 0;                // (#827) the key hints line: 0 auto (fades after the first 2 hours played), 1 always, 2 off
     float xpRate = 1.0f;              // (#883) the last New World screen's skill XP rate (the next one's default)
     bool invertSlotWheel = false;     // (#862) the inventory's scroll wheel: false = down sends one to the other side, up pulls one in

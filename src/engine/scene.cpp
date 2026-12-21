@@ -15,6 +15,7 @@
 #include "worldtypes.h"
 #include "world.h"
 #include "scenetarget.h"
+#include "splatrender.h"
 #include "skyphys.h"
 #include "starmath.h"
 #include "terraingpu.h"
@@ -28,6 +29,11 @@
 #define SHADOW_MAP_SIZE 2048
 
 bool benchMode = false; // set by the game executables (--bench)
+
+static int gShadowQuality = 2; // (#4881) 0 Low, 1 Medium, 2 High
+void Scene_SetShadowQuality(int quality) { gShadowQuality = std::clamp(quality, 0, 2); }
+int Scene_ShadowQuality() { return gShadowQuality; }
+bool Scene_WideShadowsWanted(int quality) { return quality >= 1; }
 
 // ---------------------------------------------------------------------------------------------
 // HotShader
@@ -309,7 +315,7 @@ Scene::Scene(std::string name, bool isActive)
 
     shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-    if (const char* e = getenv("RAYLIBGAME_WIDE_SHADOWS")) wideShadows = e[0] != '0';
+    wideShadows = EnvFlagOr("RAYLIBGAME_WIDE_SHADOWS", true); // #3042: "0", "false" or "off" also turn it off
     if (const char* e = getenv("RAYLIBGAME_WIDE_EVERY")) wideEvery = std::max(1, atoi(e)); // (#1163) A/B: 4 was the old cadence
     if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
     terrainMaterial.maps[MATERIAL_MAP_HEIGHT].texture = shadowNear.depth; // a spare slot: the near cascade
@@ -439,6 +445,28 @@ void Scene::loadTerrainTextures() {
 
     terrainTexturesLoaded = true;
 }
+
+// (#3713) The biome's haze over the frame fog: colour pulled by day and air (GUESS: blend), density
+// multiplier adding the atmosphere's base haze share. Keys absent: nothing changes.
+static void ApplyBiomeHaze(Vector3* fog, float* density, const BiomeVariantDef& d, float day, float atmDensity) {
+    if (d.fogColor[0] >= 0.0f) {
+        const Vector3 tint = Vector3Lerp(*fog, { d.fogColor[0], d.fogColor[1], d.fogColor[2] }, day);
+        *fog = Vector3Lerp(*fog, tint, atmDensity);
+    }
+    if (d.fogDensity >= 0.0f)
+        *density += d.fogDensity * atmDensity / 35000.0f; // base haze scale: ~35 km to fade a third
+}
+
+// (#3713) Aerial-perspective view-distance scale (Unreal SkyAtmosphere): scales the atmosphere's haze
+// share of the frame fog, so it reads thicker from altitude. 1 = today's picture (bit-identical).
+static float AerialHazeShare(float atmDensity, float viewScale) {
+    return atmDensity * std::clamp(viewScale, 0.0f, 8.0f) / 35000.0f; // base haze scale: ~35 km to fade a third
+}
+
+// (#4854) per-frame GetShaderLocation count in the sky setup. Mirrors the haze loop and dome
+// block of Scene::drawScene; update together.
+static int SkyHazeShaderLookups(bool hazeLut) { return 1 + (hazeLut ? 4 : 0); } // skyHaze + 4 LUT uniforms
+static int SkyDomeLookups(bool skyLut) { return 15 + (skyLut ? 8 : 0); }        // 12 sun/cloud + skyPhys/skyViewLut/skyTransLut + 8 LUT extras
 
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
@@ -687,16 +715,21 @@ void Scene::drawScene(int gamestate) {
     PROFILE_SCOPE("Shadow pass");
     rlSetClipPlanes(1.0, sunDistance * 2.0);
     renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true);
+    GpuTimer_Mark("shadow:far"); // (#4879) one mark per cascade; "shadow" below is only what follows them
     renderCascade(shadowNear, shadowNearHalfExtent, snapCentre(shadowNearHalfExtent), lightSpaceNear, false);
-    if (wideShadows && shadowWide.id > 0) { // #138: the wide terrain cascade, with its own depth range, every wideEvery frames
+    GpuTimer_Mark("shadow:near");
+    if (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) { // #138: the wide terrain cascade (#4881: not on Low), with its own depth range, every wideEvery frames
         if (wideFrame++ % std::max(1, wideEvery) == 0) {
             rlSetClipPlanes(1.0, shadowWideDistance * 2.0);
             renderCascade(shadowWide, shadowWideHalfExtent, snapCentre(shadowWideHalfExtent), lightSpaceWideDrawn, false, true);
+            GpuTimer_Mark("shadow:wide");
             wideOrigin = renderOrigin;
         }
         // Render space moved with the floating origin since it was drawn: shift the lookup back to that frame's space.
         const Vector3 shift = (renderOrigin - wideOrigin).toFloat();
         lightSpaceWide = MatrixMultiply(MatrixTranslate(shift.x, shift.y, shift.z), lightSpaceWideDrawn);
+    } else {
+        wideFrame = 0; // (#4881) off (Low) or unavailable: the first frame back redraws the wide map, not up to wideEvery-1 stale ones
     }
     GpuTimer_Mark("shadow");
     KickGpu();
@@ -728,7 +761,7 @@ void Scene::drawScene(int gamestate) {
     const float shadowDepthRange = (float)(sunDistance * 2.0 - 1.0);
     SetShaderValue(s, GetShaderLocation(s, "shadowDepthRange"), &shadowDepthRange, SHADER_UNIFORM_FLOAT);
     {   // #138: the wide terrain cascade (its matrix, texel and depth range; off: wideShadowOn 0)
-        const int on = (wideShadows && shadowWide.id > 0) ? 1 : 0;
+        const int on = (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
         SetShaderValue(s, GetShaderLocation(s, "wideShadowOn"), &on, SHADER_UNIFORM_INT);
         if (on) {
             SetShaderValueMatrix(s, GetShaderLocation(s, "lightSpaceWide"), lightSpaceWide);
@@ -763,7 +796,7 @@ void Scene::drawScene(int gamestate) {
         const float glow = expf(-(s * s) / (2.0f * 0.07f * 0.07f)); // the twilight glow: the haze takes some of its warmth
         skyHorizon = Vector3Lerp(Vector3Scale({ 0.35f, 0.53f, 0.83f }, day), Vector3Scale({ 0.62f, 0.36f, 0.22f }, std::max(day, 0.35f)), 0.35f * glow); // linear horizon sky
         effFog = Vector3Add(effFog, Vector3Scale(skyHorizon, atmDensity));
-        effFogDensity += atmDensity / 35000.0f;                    // ~35 km to fade a third of the way
+        effFogDensity += AerialHazeShare(atmDensity, atmosphere.hazeViewScale); // (#3713) aerial scale on the atmosphere share
         effAmbient = Vector3Add(effAmbient, Vector3Scale(skyHorizon, 0.06f * atmDensity));
         // Moonlight (#369): a cool moonlit-sky ambient that fades in as the sun goes down (the hemisphere ambient makes it
         // come from above; fragSky keeps it out of buried ground). User 2026-11-14: the first strength (1.0) read almost as
@@ -780,6 +813,20 @@ void Scene::drawScene(int gamestate) {
         // (#1162) A lightning flash lifts the sky's ambient for a moment: a cool white, about twice the day sky's ambient at its
         // peak. The world shaders scale the ambient by the sky they see (fragSky), so caves and interiors stay dark.
         effAmbient = Vector3Add(effAmbient, Vector3Scale({ 0.055f, 0.06f, 0.075f }, std::clamp(lightning, 0.0f, 1.0f) * atmDensity));
+        // (#3713) The biome under the camera tints the haze; keys absent: today's fog.
+        if (ground) {
+            const auto* pf = dynamic_cast<const PlanetField*>(ground->field.get());
+            if (pf && !pf->moon) {
+                const Vector3 camLocal = ground->toLocal(camera.position);
+                const float dl = Vector3Length(camLocal);
+                if (dl > 1.0f) {
+                    const Vector3 upB = Vector3Scale(camLocal, 1.0f / dl);
+                    const int vid = pf->variantAt(upB, pf->elevation(upB));
+                    if (vid >= 0 && vid < (int)BiomeVariants().defs.size())
+                        ApplyBiomeHaze(&effFog, &effFogDensity, BiomeVariants().defs[vid], day, atmDensity);
+                }
+            }
+        }
         if (alt < 0.0f && IsUnderwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
     }
     SetShaderValue(s, locFogColor, &effFog, SHADER_UNIFORM_VEC3);
@@ -830,7 +877,9 @@ void Scene::drawScene(int gamestate) {
     if (atmosphere.enabled && SkyPhys_On())
         SkyPhys_Update(atmosphere.radius, atmosphere.radius + atmosphere.height, Vector3Distance(camera.position, atmosphere.centre), Vector3DotProduct(atmUp, sun));
     GpuTimer_Mark("sky:luts"); // (#2143) the sky's parts apart
+    int skyLocs = 0; // (#4854) sky uniform lookups this frame
     {   // #142: the physical haze colour on lit surfaces (skyphys_haze.glsl): its LUT (#819) on unit 15, by the air and weather.
+        PROFILE_SCOPE("sky haze uniforms"); // (#4854)
         const unsigned lut = atmosphere.enabled ? SkyPhys_HazeTexture() : 0;
         const bool underwaterFog = effFogDensity >= 0.06f;
         const float haze = lut && !underwaterFog ? atmDensity * (1.0f - 0.6f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
@@ -839,6 +888,7 @@ void Scene::drawScene(int gamestate) {
         for (HotShader* hs : { &lighting, &trees, &water, &parts, &waterSurface }) {
             Shader& sh = hs->shader;
             if (hs == &waterSurface && sh.id == 0) continue; // not loaded: its switches are off (#3451)
+            skyLocs += SkyHazeShaderLookups(lut != 0); // (#4854)
             SetShaderValue(sh, GetShaderLocation(sh, "skyHaze"), &haze, SHADER_UNIFORM_FLOAT);
             if (!lut) continue;
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeLut"), &kSkyUnit, SHADER_UNIFORM_INT);
@@ -880,56 +930,61 @@ void Scene::drawScene(int gamestate) {
         GpuTimer_Mark("sky:stars");
         if (drawSkybox) {
             // The sky (and the sun disc, also in space) blended over the stars.
-            Shader& as = atmosphereShader.shader;
-            SetShaderValue(as, GetShaderLocation(as, "sunDir"), &sun, SHADER_UNIFORM_VEC3);
-            SetShaderValue(as, GetShaderLocation(as, "upDir"), &atmUp, SHADER_UNIFORM_VEC3);
-            SetShaderValue(as, GetShaderLocation(as, "density"), &atmDensity, SHADER_UNIFORM_FLOAT);
-            const float overcast = std::clamp(weatherCloud, 0.0f, 1.0f) * std::min(1.0f, atmDensity * 3.0f);
-            SetShaderValue(as, GetShaderLocation(as, "overcast"), &overcast, SHADER_UNIFORM_FLOAT);
-            {   // Clouds: the camera in the planet's frame, and the layer's radius (none without air).
-                const Vector3 rel = Vector3Subtract(camera.position, atmosphere.centre);
-                const Vector3 camLocal = Vector3Add(Vector3Add(Vector3Scale(atmosphere.toLocalX, rel.x), Vector3Scale(atmosphere.toLocalY, rel.y)), Vector3Scale(atmosphere.toLocalZ, rel.z));
-                const float shell = atmosphere.enabled ? atmosphere.radius + atmosphere.cloudHeight : 0.0f;
-                const float cover = std::clamp(weatherCloud, 0.0f, 1.0f);
-                SetShaderValue(as, GetShaderLocation(as, "camLocal"), &camLocal, SHADER_UNIFORM_VEC3);
-                SetShaderValue(as, GetShaderLocation(as, "toLocalX"), &atmosphere.toLocalX, SHADER_UNIFORM_VEC3);
-                SetShaderValue(as, GetShaderLocation(as, "toLocalY"), &atmosphere.toLocalY, SHADER_UNIFORM_VEC3);
-                SetShaderValue(as, GetShaderLocation(as, "toLocalZ"), &atmosphere.toLocalZ, SHADER_UNIFORM_VEC3);
-                SetShaderValue(as, GetShaderLocation(as, "cloudShell"), &shell, SHADER_UNIFORM_FLOAT);
-                SetShaderValue(as, GetShaderLocation(as, "cloudDrift"), &cloudDrift, SHADER_UNIFORM_VEC3);
-                SetShaderValue(as, GetShaderLocation(as, "cloudCover"), &cover, SHADER_UNIFORM_FLOAT);
-                const float bolt[4] = { lightningDir.x, lightningDir.y, lightningDir.z, atmosphere.enabled ? std::clamp(lightning, 0.0f, 1.0f) : 0.0f }; // (#1162)
-                SetShaderValue(as, GetShaderLocation(as, "lightning"), bolt, SHADER_UNIFORM_VEC4);
-            }
-            {   // #142: the physical sky (the LUT in the dome material's emission slot, as the wide shadow map rides in the terrain's)
-                const unsigned lut = atmosphere.enabled ? SkyPhys_SkyViewTexture() : 0;
-                const float on = lut ? 1.0f : 0.0f;
-                SetShaderValue(as, GetShaderLocation(as, "skyPhys"), &on, SHADER_UNIFORM_FLOAT);
-                as.locs[SHADER_LOC_MAP_EMISSION] = GetShaderLocation(as, "skyViewLut");
-                atmosphereDome.materials[0].maps[MATERIAL_MAP_EMISSION].texture = Texture2D{ lut, 192, 108, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
-                if (lut) {
-                    const float dist = Vector3Distance(camera.position, atmosphere.centre), Rt0 = atmosphere.radius + atmosphere.height;
-                    const float vh = SkyPhys_LutHeight(atmosphere.radius, Rt0, dist), R = SkyPhys_LutR(), Rt = SkyPhys_LutRt();
-                    const float horizon[2] = { atmosphere.radius, std::max(dist, atmosphere.radius + 0.5f) }; // the real horizon (remapped to the shell's)
-                    SetShaderValue(as, GetShaderLocation(as, "skyRealHorizon"), horizon, SHADER_UNIFORM_VEC2);
-                    const float tint = SkyPhys_Tint(), expo = SkyPhys_Exposure();
-                    SetShaderValue(as, GetShaderLocation(as, "skyViewHeight"), &vh, SHADER_UNIFORM_FLOAT);
-                    SetShaderValue(as, GetShaderLocation(as, "skyR"), &R, SHADER_UNIFORM_FLOAT);
-                    SetShaderValue(as, GetShaderLocation(as, "skyRt"), &Rt, SHADER_UNIFORM_FLOAT);
-                    SetShaderValue(as, GetShaderLocation(as, "skyPhysTint"), &tint, SHADER_UNIFORM_FLOAT);
-                    SetShaderValue(as, GetShaderLocation(as, "skyPhysExposure"), &expo, SHADER_UNIFORM_FLOAT);
-                    // #142 later slices: the limb from orbit and clouds lit from the LUTs (RAYLIBGAME_SKY_LIMB=0 / RAYLIBGAME_SKY_CLOUDS_LUT=0: off)
-                    static const float extras[2] = { getenv("RAYLIBGAME_SKY_LIMB") && atoi(getenv("RAYLIBGAME_SKY_LIMB")) == 0 ? 0.0f : 1.0f,
-                                                     getenv("RAYLIBGAME_SKY_CLOUDS_LUT") && atoi(getenv("RAYLIBGAME_SKY_CLOUDS_LUT")) == 0 ? 0.0f : 1.0f };
-                    SetShaderValue(as, GetShaderLocation(as, "skyExtras"), extras, SHADER_UNIFORM_VEC2);
-                    SetShaderValue(as, GetShaderLocation(as, "skyAirTop"), &Rt0, SHADER_UNIFORM_FLOAT);
+            {   // (#4854) the dome's uniform block, timed on its own; the draw below stays outside the zone
+                PROFILE_SCOPE("sky dome uniforms");
+                Shader& as = atmosphereShader.shader;
+                SetShaderValue(as, GetShaderLocation(as, "sunDir"), &sun, SHADER_UNIFORM_VEC3);
+                SetShaderValue(as, GetShaderLocation(as, "upDir"), &atmUp, SHADER_UNIFORM_VEC3);
+                SetShaderValue(as, GetShaderLocation(as, "density"), &atmDensity, SHADER_UNIFORM_FLOAT);
+                const float overcast = std::clamp(weatherCloud, 0.0f, 1.0f) * std::min(1.0f, atmDensity * 3.0f);
+                SetShaderValue(as, GetShaderLocation(as, "overcast"), &overcast, SHADER_UNIFORM_FLOAT);
+                {   // Clouds: the camera in the planet's frame, and the layer's radius (none without air).
+                    const Vector3 rel = Vector3Subtract(camera.position, atmosphere.centre);
+                    const Vector3 camLocal = Vector3Add(Vector3Add(Vector3Scale(atmosphere.toLocalX, rel.x), Vector3Scale(atmosphere.toLocalY, rel.y)), Vector3Scale(atmosphere.toLocalZ, rel.z));
+                    const float shell = atmosphere.enabled ? atmosphere.radius + atmosphere.cloudHeight : 0.0f;
+                    const float cover = std::clamp(weatherCloud, 0.0f, 1.0f);
+                    SetShaderValue(as, GetShaderLocation(as, "camLocal"), &camLocal, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(as, GetShaderLocation(as, "toLocalX"), &atmosphere.toLocalX, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(as, GetShaderLocation(as, "toLocalY"), &atmosphere.toLocalY, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(as, GetShaderLocation(as, "toLocalZ"), &atmosphere.toLocalZ, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(as, GetShaderLocation(as, "cloudShell"), &shell, SHADER_UNIFORM_FLOAT);
+                    SetShaderValue(as, GetShaderLocation(as, "cloudDrift"), &cloudDrift, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(as, GetShaderLocation(as, "cloudCover"), &cover, SHADER_UNIFORM_FLOAT);
+                    const float bolt[4] = { lightningDir.x, lightningDir.y, lightningDir.z, atmosphere.enabled ? std::clamp(lightning, 0.0f, 1.0f) : 0.0f }; // (#1162)
+                    SetShaderValue(as, GetShaderLocation(as, "lightning"), bolt, SHADER_UNIFORM_VEC4);
                 }
-                as.locs[SHADER_LOC_MAP_OCCLUSION] = GetShaderLocation(as, "skyTransLut"); // (the transmittance LUT in the occlusion slot)
-                atmosphereDome.materials[0].maps[MATERIAL_MAP_OCCLUSION].texture = Texture2D{ lut ? SkyPhys_TransmittanceTexture() : 0u, 256, 64, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
+                {   // #142: the physical sky (the LUT in the dome material's emission slot, as the wide shadow map rides in the terrain's)
+                    const unsigned lut = atmosphere.enabled ? SkyPhys_SkyViewTexture() : 0;
+                    const float on = lut ? 1.0f : 0.0f;
+                    SetShaderValue(as, GetShaderLocation(as, "skyPhys"), &on, SHADER_UNIFORM_FLOAT);
+                    as.locs[SHADER_LOC_MAP_EMISSION] = GetShaderLocation(as, "skyViewLut");
+                    atmosphereDome.materials[0].maps[MATERIAL_MAP_EMISSION].texture = Texture2D{ lut, 192, 108, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
+                    if (lut) {
+                        const float dist = Vector3Distance(camera.position, atmosphere.centre), Rt0 = atmosphere.radius + atmosphere.height;
+                        const float vh = SkyPhys_LutHeight(atmosphere.radius, Rt0, dist), R = SkyPhys_LutR(), Rt = SkyPhys_LutRt();
+                        const float horizon[2] = { atmosphere.radius, std::max(dist, atmosphere.radius + 0.5f) }; // the real horizon (remapped to the shell's)
+                        SetShaderValue(as, GetShaderLocation(as, "skyRealHorizon"), horizon, SHADER_UNIFORM_VEC2);
+                        const float tint = SkyPhys_Tint(), expo = SkyPhys_Exposure();
+                        SetShaderValue(as, GetShaderLocation(as, "skyViewHeight"), &vh, SHADER_UNIFORM_FLOAT);
+                        SetShaderValue(as, GetShaderLocation(as, "skyR"), &R, SHADER_UNIFORM_FLOAT);
+                        SetShaderValue(as, GetShaderLocation(as, "skyRt"), &Rt, SHADER_UNIFORM_FLOAT);
+                        SetShaderValue(as, GetShaderLocation(as, "skyPhysTint"), &tint, SHADER_UNIFORM_FLOAT);
+                        SetShaderValue(as, GetShaderLocation(as, "skyPhysExposure"), &expo, SHADER_UNIFORM_FLOAT);
+                        // #142 later slices: the limb from orbit and clouds lit from the LUTs (RAYLIBGAME_SKY_LIMB=0 / RAYLIBGAME_SKY_CLOUDS_LUT=0: off)
+                        static const float extras[2] = { getenv("RAYLIBGAME_SKY_LIMB") && atoi(getenv("RAYLIBGAME_SKY_LIMB")) == 0 ? 0.0f : 1.0f,
+                                                         getenv("RAYLIBGAME_SKY_CLOUDS_LUT") && atoi(getenv("RAYLIBGAME_SKY_CLOUDS_LUT")) == 0 ? 0.0f : 1.0f };
+                        SetShaderValue(as, GetShaderLocation(as, "skyExtras"), extras, SHADER_UNIFORM_VEC2);
+                        SetShaderValue(as, GetShaderLocation(as, "skyAirTop"), &Rt0, SHADER_UNIFORM_FLOAT);
+                    }
+                    as.locs[SHADER_LOC_MAP_OCCLUSION] = GetShaderLocation(as, "skyTransLut"); // (the transmittance LUT in the occlusion slot)
+                    atmosphereDome.materials[0].maps[MATERIAL_MAP_OCCLUSION].texture = Texture2D{ lut ? SkyPhys_TransmittanceTexture() : 0u, 256, 64, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
+                    skyLocs += SkyDomeLookups(lut != 0); // (#4854)
+                }
+                atmosphereDome.materials[0].shader = as;
             }
-            atmosphereDome.materials[0].shader = as;
             DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
         }
+        Profiler_Counter("loc lookups: sky", skyLocs); // (#4854)
         rlEnableBackfaceCulling();
         rlEnableDepthMask();
         GpuTimer_Mark("sky");
@@ -1061,6 +1116,7 @@ void Scene::drawScene(int gamestate) {
             ctx.waterTexOriginLoc = GetShaderLocation(ws, "chunkTexOrigin");
             ctx.waterClipLoc = GetShaderLocation(ws, "chunkClipMax");
             ctx.waterOccluderLoc = GetShaderLocation(ws, "sunOccluder");
+            ctx.waterHandLoc = GetShaderLocation(ws, "hfMode");
         };
         prepareWater();
         if (!farBodies.empty() || farExtra) {
@@ -1222,10 +1278,19 @@ void Scene::drawScene(int gamestate) {
         // matrix; the water shader marches its reflected ray through the depth and falls back to the sky. Reverse-Z only
         // (the resolve targets exist there). RAYLIBGAME_WATER_SSR=0: off.
         {
-            static const bool ssrAllowed = !(getenv("RAYLIBGAME_WATER_SSR") && getenv("RAYLIBGAME_WATER_SSR")[0] == '0');
+            static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
             unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
             const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
             const int on = ssr ? 1 : 0;
+            // (#3446) Opacity and tint from the water's thickness (the depth copy here, else the vertex depth). Same switch as the
+            // mesher's depth floor (voxel.cpp): RAYLIBGAME_WATER_THICKNESS=0 is the old shading.
+            static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
+            const int thickOn = thicknessAllowed ? 1 : 0;
+            static const int filmDrape = EnvFlag("RAYLIBGAME_WATER_FILM_DRAPE") ? 1 : 0; // (#3420) the edge fade widens to the thickness a pixel spans
+            // (#411) Animated Voronoi caustics on the bed through clear shallow water (water.fs). Default OFF
+            // until the capture gate passes (12-13 ruling); RAYLIBGAME_WATER_CAUSTICS=1 turns them on for the A/B capture.
+            static const bool causticsAllowed = getenv("RAYLIBGAME_WATER_CAUSTICS") && getenv("RAYLIBGAME_WATER_CAUSTICS")[0] == '1';
+            const int causticsOn = causticsAllowed ? 1 : 0;
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
@@ -1239,6 +1304,9 @@ void Scene::drawScene(int gamestate) {
                 Shader& ws = *s;
                 SetShaderValue(ws, GetShaderLocation(ws, "ssrOn"), &on, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, GetShaderLocation(ws, "thickOn"), &thickOn, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, GetShaderLocation(ws, "filmDrape"), &filmDrape, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, GetShaderLocation(ws, "causticsOn"), &causticsOn, SHADER_UNIFORM_INT);
                 if (!ssr) continue;
                 const int u13 = 16, u14 = 17;
                 const float size[2] = { (float)sw, (float)sh };
@@ -1292,6 +1360,19 @@ void Scene::drawScene(int gamestate) {
         if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();
         Translucent_Flush(); // (#2581) glass and other translucent items, far to near, over everything opaque and the water
         GpuTimer_Mark("translucent");
+        if (SplatRender_Enabled()) { // (#3834) off by default: nothing below runs, no GL call, no allocation
+            static bool splatInit = false;
+            static DVec3 splatOrigin{}; // the render origin the test cloud's positions are relative to
+            if (!splatInit) {
+                splatInit = true;
+                if (SplatRender_Init()) {
+                    const Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+                    splatOrigin = renderOrigin;
+                    SplatRender_Upload(SplatTestCloud(3000, 3834, Vector3Add(camera.position, Vector3Scale(fwd, 5.0f))));
+                }
+            }
+            SplatRender_Draw(rlGetMatrixModelview(), rlGetMatrixProjection(), (renderOrigin - splatOrigin).toFloat());
+        }
         if (onDraw3DLate) onDraw3DLate();
         frameFrustumOn = false;
         frameLighting = nullptr;
@@ -1343,6 +1424,7 @@ Scene::~Scene() {
     MemFree(terrainMaterial.maps);
     MemFree(depthMaterial.maps);
     lighting.unload();
+    SplatRender_Shutdown();
     depth.unload();
     water.unload();
     waterSurface.unload();
@@ -1426,5 +1508,70 @@ TEST(RenderOriginScope, TheAtmosphereMovesWithTheOrigin) {
     }
     EXPECT_NEAR(world.atmosphere.centre.y, -80000.0f, 1.0f) << "restored after the scope";
     world.atmosphere.centre = { 0, 0, 0 };
+}
+
+TEST(BiomeFog, DefaultsKeepTheFrameFogAndKeysBlend) {
+    const Vector3 base = { 0.10f, 0.20f, 0.30f };
+    const float dens = 1.0f / 35000.0f; // the atmosphere's base haze share at sea level
+    BiomeVariantDef none;               // the struct's defaults: no fog keys given
+    Vector3 fog = base; float d = dens;
+    ApplyBiomeHaze(&fog, &d, none, 1.0f, 1.0f);
+    EXPECT_FLOAT_EQ(fog.x, base.x); EXPECT_FLOAT_EQ(fog.y, base.y); EXPECT_FLOAT_EQ(fog.z, base.z);
+    EXPECT_FLOAT_EQ(d, dens);
+    BiomeVariantDef misty;
+    misty.fogColor[0] = 0.8f; misty.fogColor[1] = 0.85f; misty.fogColor[2] = 0.9f;
+    misty.fogDensity = 2.0f;
+    fog = base; d = dens;
+    ApplyBiomeHaze(&fog, &d, misty, 1.0f, 1.0f); // full day at sea level: the fog becomes the colour
+    EXPECT_NEAR(fog.x, 0.8f, 1e-5f); EXPECT_NEAR(fog.y, 0.85f, 1e-5f); EXPECT_NEAR(fog.z, 0.9f, 1e-5f);
+    EXPECT_FLOAT_EQ(d, dens + 2.0f / 35000.0f);
+    fog = base; d = dens;
+    ApplyBiomeHaze(&fog, &d, misty, 0.0f, 1.0f); // night: the colour stays out, the density still adds
+    EXPECT_FLOAT_EQ(fog.x, base.x); EXPECT_FLOAT_EQ(fog.z, base.z);
+    EXPECT_FLOAT_EQ(d, dens + 2.0f / 35000.0f);
+    fog = base; d = dens;
+    ApplyBiomeHaze(&fog, &d, misty, 1.0f, 0.0f); // no air: nothing changes
+    EXPECT_FLOAT_EQ(fog.x, base.x); EXPECT_FLOAT_EQ(d, dens);
+}
+
+TEST(SkyArt, AerialScaleOneIsTodaysShareAndLargerIsThicker) {
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 1.0f), 1.0f / 35000.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 2.0f), 2.0f / 35000.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 0.0f), 0.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 99.0f), 8.0f / 35000.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(0.0f, 3.0f), 0.0f);
+}
+
+TEST(EnvFlagOr, UnsetOrEmptyKeepsTheDefaultAndTheOffValuesTurnItOff) {
+    const char* name = "RAYLIBGAME_UNITTEST_ENVFLAGOR";
+    auto setV = [name](const char* v) {
+#ifdef _WIN32
+        _putenv_s(name, v);
+#else
+        setenv(name, v, 1);
+#endif
+    };
+#ifndef _WIN32
+    unsetenv(name);
+    EXPECT_TRUE(EnvFlagOr(name, true)) << "unset: the default";
+#endif
+    setV(""); // empty = unset
+    EXPECT_TRUE(EnvFlagOr(name, true)) << "empty: the default";
+    EXPECT_FALSE(EnvFlagOr(name, false));
+    for (const char* v : { "0", "false", "off" }) { setV(v); EXPECT_FALSE(EnvFlagOr(name, true)) << v; }
+    for (const char* v : { "1", "ON", "01" }) { setV(v); EXPECT_TRUE(EnvFlagOr(name, true)) << v; }
+#ifdef _WIN32
+    setV("");
+#else
+    unsetenv(name);
+#endif
+}
+
+// (#4854) The sky lookup counts mirror the haze loop and the dome block.
+TEST(SkyLocLookups, MirrorTheSkySetupBlocks) {
+    EXPECT_EQ(SkyHazeShaderLookups(false), 1); // skyHaze only (no haze LUT)
+    EXPECT_EQ(SkyHazeShaderLookups(true), 5);  // + skyHazeLut/Up/Sun/skyPhysTint
+    EXPECT_EQ(SkyDomeLookups(false), 15);      // the unconditional dome lookups
+    EXPECT_EQ(SkyDomeLookups(true), 23);       // + the 8 LUT extras
 }
 #endif

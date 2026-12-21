@@ -31,8 +31,9 @@ transmute.txt #2389, the transmutation circle part and its strain #2391, chamber
 - Design or report work: #1694 (progression walkthrough: player minutes per milestone), #996 (ore chain split), #1695
   (large-scale item logistics beyond belts and chests), #1696 (power generation ladder).
 - Old cell conveyors and thin belts both exist; the ruling (decisions.md, 2026-11-23) says old conveyors auto-convert.
-  The conversion is not built: no code converts a conveyor cell to a belt (`beltsim.h` still calls it "PR 3"), so item
-  nets stay until it is.
+  The conversion is not built as far as a check on 2026-12-08 showed (no code turns a conveyor cell into a belt), but the
+  `beltsim.h` header comment "no code calls it yet (PR 3)" is stale: `factory.cpp` includes `beltsim.h` and `beltsync.h` and keeps
+  `beltRuns` and `belts` per run (#1735 PRs 3 and 4). Item nets stay until the conversion is built.
 - Bugs filed from the card review: #3001 (saved recipe index loaded unchecked), #3004 (rotary pump on an essence run
   not refused), #3005 (MbStart starts alternate rows without the alternate being chosen).
 - Essence spills do not reach the fluid sim yet (comment in `src/space/alchemy.cpp:Alchemy_Update`).

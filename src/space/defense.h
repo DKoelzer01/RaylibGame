@@ -21,6 +21,7 @@ bool Combat4_On();
 namespace DefenseTune {
 constexpr float kDodgeTime = 0.45f, kDodgeDistance = 3.0f, kDodgeInvuln = 0.2f, kDodgeStamina = 20.0f;
 constexpr double kDoubleTap = 0.25;          // s between two presses of a direction
+constexpr float kParryBaseWindow = 0.22f; // s (#3688, GUESS): class window = this x the class multiplier in resources/data/shield_classes.txt
 constexpr float kWindedTime = 1.5f, kWindedWalk = 0.7f;
 constexpr float kSprintStamina = 8.0f;       // per second sprinting on foot (guess)
 constexpr float kStaminaMax = 100.0f, kStaminaRegenPerSec = 25.0f;
@@ -31,7 +32,7 @@ struct ShieldSpec {
     const char* name;
     float stops;        // share of a blocked hit's damage
     float arcDeg;       // half-angle of the guarded arc around the level view
-    float parryWindow;  // s before a hit in which raising the shield parries it
+    float parryWindow;  // s before a hit in which raising the shield parries it (#3688: kParryBaseWindow x the class multiplier, data file)
     float raisedWalk;   // walk speed factor while it is raised
 };
 // The shield an item is (nullptr: not a shield): a buckler, a tower shield, else a shield is the round one.

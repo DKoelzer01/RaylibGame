@@ -2,6 +2,8 @@
 #include "defense.h"
 
 #include <cstdlib>
+#include <fstream>
+#include <string>
 
 bool Combat4_On() {
     static const bool on = !(getenv("RAYLIBGAME_COMBAT4") && getenv("RAYLIBGAME_COMBAT4")[0] == '0');
@@ -11,11 +13,34 @@ bool Combat4_On() {
 // The combat doc's shields (section 3, guesses).
 // (#1218 playtest 2026-11-22: "could not parry") Parry windows doubled, GUESS: raising on the wind-up's telegraph (0.4-0.6 s, plus
 // ~0.25 s to react) landed ~0.25 s before the strike, outside 0.15 s: an ordinary block every time. Was 0.22 / 0.15 / 0.10.
-static const ShieldSpec kBuckler = { "buckler", 0.55f, 45.0f, 0.45f, 1.0f };
-static const ShieldSpec kRound = { "round shield", 0.75f, 60.0f, 0.33f, 1.0f };
-static const ShieldSpec kTower = { "tower shield", 0.95f, 75.0f, 0.22f, 0.7f };
+// (#3688, GUESS) parry window = kParryBaseWindow x the multiplier in shield_classes.txt; defaults match the file:
+static ShieldSpec kBuckler = { "buckler", 0.55f, 45.0f, 0.55f, 1.0f };
+static ShieldSpec kRound = { "round shield", 0.75f, 60.0f, 0.33f, 1.0f };
+static ShieldSpec kTower = { "tower shield", 0.95f, 75.0f, 0.0f, 0.7f };
+
+static bool gShieldClassesLoaded = false;
+static void ShieldClasses_Load() {
+    if (gShieldClassesLoaded) return;
+    gShieldClassesLoaded = true;
+    std::ifstream f("resources/data/shield_classes.txt", std::ios::binary);
+    if (!f) return; // missing file: the code defaults stand
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        const size_t bar = line.find('|');
+        if (bar == std::string::npos) continue;
+        std::string name = line.substr(0, bar);
+        while (!name.empty() && (name.back() == ' ' || name.back() == '\t' || name.back() == '\r')) name.pop_back();
+        float mult = 0.0f;
+        try { mult = std::stof(line.substr(bar + 1)); } catch (...) { continue; }
+        if (name == "buckler") kBuckler.parryWindow = DefenseTune::kParryBaseWindow * mult;
+        else if (name == "round") kRound.parryWindow = DefenseTune::kParryBaseWindow * mult;
+        else if (name == "tower") kTower.parryWindow = DefenseTune::kParryBaseWindow * mult;
+    }
+}
 
 const ShieldSpec* Shield_Of(const std::string& id) {
+    ShieldClasses_Load();
     if (id.find("buckler") != std::string::npos) return &kBuckler;
     if (id.find("tower_shield") != std::string::npos) return &kTower;
     if (id.find("shield") != std::string::npos && id.find("heat_shield") == std::string::npos) return &kRound;
@@ -41,8 +66,23 @@ TEST(Defense, Shields) {
     EXPECT_EQ(Shield_Of("heat_shield_tile"), nullptr);
     ASSERT_NE(Shield_Of("wooden_shield"), nullptr);
     EXPECT_FLOAT_EQ(Shield_Of("wooden_shield")->stops, 0.75f);  // today's
-    EXPECT_FLOAT_EQ(Shield_Of("iron_buckler")->parryWindow, 0.45f);
+    EXPECT_FLOAT_EQ(Shield_Of("iron_buckler")->parryWindow, 0.55f); // (#3688) 0.22 x 2.5
     EXPECT_FLOAT_EQ(Shield_Of("steel_tower_shield")->raisedWalk, 0.7f);
+}
+
+TEST(Defense, ShieldClassData) {
+    EXPECT_FLOAT_EQ(Shield_Of("iron_buckler")->parryWindow, DefenseTune::kParryBaseWindow * 2.5f);
+    EXPECT_FLOAT_EQ(Shield_Of("wooden_shield")->parryWindow, DefenseTune::kParryBaseWindow * 1.5f);
+    EXPECT_FLOAT_EQ(Shield_Of("steel_tower_shield")->parryWindow, 0.0f); // tower: block only
+    std::ifstream f("resources/data/shield_classes.txt");
+    ASSERT_TRUE(f) << "tests run from the repo root";
+    std::string line; int found = 0;
+    while (std::getline(f, line)) {
+        if (line.rfind("buckler |", 0) == 0) { EXPECT_FLOAT_EQ(std::stof(line.substr(9)), 2.5f); ++found; }
+        else if (line.rfind("round |", 0) == 0) { EXPECT_FLOAT_EQ(std::stof(line.substr(7)), 1.5f); ++found; }
+        else if (line.rfind("tower |", 0) == 0) { EXPECT_FLOAT_EQ(std::stof(line.substr(7)), 0.0f); ++found; }
+    }
+    EXPECT_EQ(found, 3);
 }
 
 TEST(Defense, ParryWindow) {

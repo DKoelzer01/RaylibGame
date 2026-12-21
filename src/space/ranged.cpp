@@ -104,7 +104,8 @@ float DrawAmount(const std::string& launcher, float aimFor, float drawTime) { re
 
 void Land(const ProjHit& h, Planetoid* body) {
     const ProjKindSpec& spec = Proj_Kind(h.kind);
-    if (spec.recover.empty() || h.what == ProjEvent::Expire || !body) return;
+    // (#3557) An expired shot lands too: what it carries drops at its rest (the expiry point, mid-flight) and falls.
+    if (spec.recover.empty() || !body) return;
     if (Proj_Breaks(h.id, h.kind, h.recoverBonus)) { Audio_Play(Sfx::Dig, 0.25f, 2.2f); return; }
     InvSlot s;
     s.id = spec.recover == "self" ? h.item : spec.recover;
@@ -127,11 +128,13 @@ ProjNext PlayerShotEvent(const ProjHit& h) {
             const bool elite = Animals_EliteOf(h.creature) != 0;
             float maxHp = 0.0f, w = 0.0f, r = 0.0f;
             Animals_SpeciesStats(speciesId, maxHp, w, r); // (#3359) the XP tier's health
+            const float hpBefore = Animals_HealthOf(h.creature); double paid = Animals_XpPaidOf(h.creature); // (#3477) the XP is paid by the share of its health the shot took
             DamageEvent se = ShotDamage(h, body);
             ApplyShotPerks(se, h.launcher); // (#3359) the launcher's ranged perks
             float dealt = 0.0f;
             const bool fell = Animals_HitEvent(h.creature, se, &dealt);
-            SkillPlay_RangedHitXp(h.launcher, h.damage, maxHp, fell, speciesId, elite); // (#3359) the shot pays the launcher's skill
+            SkillPlay_RangedHitXp(h.launcher, h.damage, maxHp, fell, speciesId, elite, dealt, hpBefore, &paid); // (#3359) the shot pays the launcher's skill
+            if (!fell) Animals_SetXpPaid(h.creature, paid); // (a kill removed it)
             if (body) DamageNumbers_FromHit(h.body, h.pos, body->dirToWorld(Vector3Normalize(h.pos.toFloat())), se, dealt, se.crit, false);
         }
     }
@@ -669,5 +672,34 @@ TEST(Ranged, QuickDrawShortensTheDraw) {
     EXPECT_NEAR(DrawAmount("weapon_bow", 0.4f, 0.8f), 0.575f, 1e-4f);
     EXPECT_FLOAT_EQ(DrawAmount("weapon_bow", 2.0f, 0.8f), 1.0f); // (never past full)
     LocalSession().skills.ranks.erase("quick_draw");
+}
+
+#include <memory>
+#include "unit_helpers.h"
+
+TEST(Projectiles, AnExpiredShotDropsItsItemWhereItExpired) { // (#3557)
+    ProjKind k;
+    ASSERT_TRUE(Proj_KindNamed("thrown_spear", k)); // recover "self", breakChance 0: the drop is deterministic
+    EXPECT_EQ(Proj_Kind(k).recover, "self");
+    EXPECT_FLOAT_EQ(Proj_Kind(k).breakChance, 0.0f);
+    auto body = std::make_unique<Planetoid>("expire-drop", DVec3{0, 0, 0}, Vector3{0, 0, 0}, 1.0f, 42u, 1000.0f);
+    body->netId = 0x3557D1;
+    ProjHit got; bool seen = false;
+    Projectiles_Reset();
+    Projectiles_SetListener(kListener, [&](const ProjHit& h) { got = h; seen = true; return PlayerShotEvent(h); });
+    ProjSpawn s; s.body = body->netId; s.kind = k; s.pos = {0, 40000, 0}; s.vel = {10, 0, 0}; s.targets = 0; s.listener = kListener;
+    s.item = "weapon_spear";
+    Projectiles_Spawn(s);
+    for (int i = 0; i < 31; ++i) Projectiles_Step(UnitTest::FieldOnlyScene(), 1.0f); // life 30 s at 1 g (projectiles.txt): expired in flight
+    EXPECT_EQ(Projectiles_Count(), 0);
+    ASSERT_TRUE(seen);
+    EXPECT_EQ(got.what, ProjEvent::Expire);
+    std::vector<InvSlot> items;
+    EXPECT_TRUE(Combat_TakePileNear(body->name, got.rest.toFloat(), 1.0f, items)) << "the expired spear's item drops where it expired";
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_EQ(items[0].id, "weapon_spear");
+    EXPECT_EQ(items[0].centi, 100);
+    Projectiles_SetListener(kListener, PlayerShotEvent); // leave the slot as Listen() would
+    Projectiles_Reset();
 }
 #endif

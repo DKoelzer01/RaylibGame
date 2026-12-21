@@ -68,7 +68,10 @@ int LaneZ(int l) { return base.z + l * kPitch; }
 void BuildTileLedges(ScenarioDef& s, ScenarioWorld world);
 SCENARIO("build/tile-ledges") { BuildTileLedges(s, ScenarioWorld::Sandbox); }
 // On the planet, 60 km out on a spinning body (#1732's playtest): the frame carry and grounded flicker matter there.
-SCENARIO("build/tile-ledges-planet") { BuildTileLedges(s, ScenarioWorld::Planet); }
+SCENARIO("build/tile-ledges-planet") {
+    s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #1938: pinned to the old start; the scored start (#1883) moves the planet walk's ground
+    BuildTileLedges(s, ScenarioWorld::Planet);
+}
 
 void BuildTileLedges(ScenarioDef& s, ScenarioWorld world) {
     s.tags = { "world", "build", "physics" };

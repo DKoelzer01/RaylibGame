@@ -191,6 +191,13 @@ void PollPending() {
 
 bool CanInscribe(const SpellDraft& d, const EditorCheck& chk) { return chk.ok && SpellEditor_Dirty(d) && !pending.on; }
 
+// (#3698) The named one-line issue: "(x) NoEffect: Touch carries no effect."; "(!)" for a warning; the name alone when the text is empty.
+std::string IssueLine(const SpellIssue& is) {
+    std::string s = std::string(is.warning ? "(!) " : "(x) ") + SpellError_Name(is.code);
+    if (!is.text.empty()) s += ": " + is.text;
+    return s;
+}
+
 // ---- The palette (the right column, and the canvas's right-click popup): the token clicked, or -1 ----
 int Palette(const std::vector<bool>& unlocked) {
     static const TokenClass kOrder[] = { TokenClass::Carrier, TokenClass::Effect, TokenClass::Modifier, TokenClass::Trigger, TokenClass::Multi, TokenClass::Control };
@@ -599,7 +606,7 @@ void SpellTab_Draw() {
     ImGui::BeginDisabled(!CanInscribe(*draft, chk));
     if (ImGui::Button("Inscribe", ImVec2(-1.0f, 0.0f))) SendEdit(SpellEditor_ProgramText(draft->graph));
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !chk.ok && !chk.issues.empty()) ImGui::SetTooltip("%s", chk.issues[0].text.c_str());
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !chk.ok && !chk.issues.empty()) ImGui::SetTooltip("%s", IssueLine(chk.issues[0]).c_str());
     ImGui::BeginDisabled(!dirty);
     if (ImGui::Button("Revert", ImVec2(-1.0f, 0.0f))) { SpellEditor_Revert(*draft); selNode = selWire = -1; drag = Drag::None; chk = CheckOf(*draft, ft); }
     ImGui::EndDisabled();
@@ -635,12 +642,20 @@ void SpellTab_Draw() {
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             ImGui::TextWrapped("    %s", SpellPlan_Describe(chk.plan, s).c_str());
             ImGui::PopStyleColor();
+            const std::vector<CastRow> tree = SpellEditor_CastTree(chk.plan, s);
+            for (int r = 0; r < (int)tree.size(); ++r) {
+                if (tree[r].depth > 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + tree[r].depth * em);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                const bool clicked = ImGui::Selectable(TextFormat("%s##cast%d_%d", tree[r].text.c_str(), s, r));
+                ImGui::PopStyleColor();
+                if (clicked && tree[r].graphNode >= 0) CentreOn(draft->graph, tree[r].graphNode);
+            }
         }
     }
     for (int i = 0; i < (int)chk.issues.size(); ++i) {
         const SpellIssue& is = chk.issues[i];
         if (!is.warning) ImGui::PushStyleColor(ImGuiCol_Text, S::kBadWire);
-        const bool click = ImGui::Selectable(TextFormat("%s %s##issue%d", is.warning ? "(!)" : "(x)", is.text.c_str(), i));
+        const bool click = ImGui::Selectable(TextFormat("%s##issue%d", IssueLine(is).c_str(), i));
         if (!is.warning) ImGui::PopStyleColor();
         if (click) {
             const int wire = is.wire >= 0 && is.wire < (int)draft->graph.wires.size() ? is.wire : -1;
@@ -839,5 +854,15 @@ TEST(SpellTab, WheelZoomsAboutTheCursorAndPans) {
     Wheel(0.0f, -1.0f, false, false, 0.0f, 0.0f); // a sideways wheel pans right
     EXPECT_FLOAT_EQ(panX, px);
     panX = panY = 0.0f; zoom = kZoomDefault;
+}
+
+TEST(SpellTab, ABadGraphGetsANamedLine) {
+    ASSERT_TRUE(SpellHost_EnsureTables());
+    SpellGraph g; std::string e;
+    ASSERT_TRUE(SpellGraph_Parse("g1/rt,to/0.0-1", g, &e)) << e;
+    const EditorCheck c = SpellEditor_Check(g, Foci_Types()[Foci_Find("staff")], nullptr, 1000);
+    ASSERT_FALSE(c.ok);
+    ASSERT_FALSE(c.issues.empty());
+    EXPECT_EQ(IssueLine(c.issues[0]), "(x) NoEffect: Touch carries no effect.");
 }
 #endif

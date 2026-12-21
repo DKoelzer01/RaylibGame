@@ -7,6 +7,7 @@
 #include <memory>
 #include <random>
 #include <vector>
+#include <map>
 #include <mutex>
 #include <atomic>
 #include <unordered_set>
@@ -208,6 +209,7 @@ public:
     uint32_t caveEpoch = 0;       // #1055: unique per field and land (renewed by setGenParams / setSandbox): part of the cave cells' key
     bool caveBaked() const;       // #1055: whether the erosion bake is visible here (part of the cave cells' key)
     uint64_t erosionHash() const; // #1882: the bake's hash (PlanetErosion::hash), 0 without a bake (worldgen/metrics)
+    float strataHeightScale() const; // #587: metres per simulation height (PlanetErosion::heightScale), 1.0 without a bake (strata walks at final heights)
     // Before any sampling or the erosion bake: the parameters, and the elevation bounds they need (taller ranges).
     void setGenParams(const WorldGenParams& p);
     bool foliage = false;         // grows trees (planets with life); the terrain paints distant canopy
@@ -259,6 +261,12 @@ public:
     static int OreKindCount();                  // (#1466) the kinds in ores.txt
     static const char* OreKindName(int kind);   // its item ("iron_ore", ...), from ores.txt; nullptr outside it
     int oreKind(Vector3 p, float depth) const;
+    // (#4308) An extra ore source from a layer the engine can't see (the magic layer's mana_steel near mana nodes): a kind
+    // for a point `depth` m under the surface, or -1. Called from oreKind on the mesh workers: it must be thread-safe, cheap
+    // and a pure function of (this field's seed, p, depth). Never save state, never a terrain edit. Planets only.
+    using OreHook = std::function<int(const PlanetField&, Vector3 p, float depth)>;
+    OreHook oreHook;                           // copied from the default at construction; set before the field meshes
+    static void SetDefaultOreHook(OreHook h);  // what new fields get (registered once at start-up by the game layer)
     int depositNear(Vector3 p, float reach) const; // the main ore kind of a deposit within `reach` m, or -1
     // (#2071) The deposit a drill at `base` works: the one nearest the base whose shape's envelope touches the line from
     // the base `reach` m straight down. Its cell in cx/cy/cz (its id: Deposits_Id). False: none in reach (or the moon).
@@ -332,6 +340,9 @@ public:
     // A body-local direction to a good start spot: temperate latitude, flat grassland a little above
     // the sea, solid ground underfoot (no cave mouth). Deterministic for a seed.
     Vector3 findSpawnDir(unsigned int seed) const;
+    // (#1883) How good a start dir is, 0..~55 pts: flat dry land (25), fresh water near (20, up to 10 nearer), ores below
+    // (5 per tier kind: iron, copper, tin, coal). Weights are a GUESS (#2479).
+    float spawnScore(Vector3 dir) const;
     Vector3 nearestBiomeDir(Vector3 home, Biome b) const; // nearest deep patch of b (home if none)
     // Biomes (Plan 5 B): climate from latitude, height and regional noise (2-5 km patches); the biome
     // from it (Whittaker-style: temperature x moisture). biomeAt jitters the climate a little at a fine
@@ -347,12 +358,18 @@ public:
     // variantAt returns an id into BiomeVariants().defs (its .type == biomeAt's biome). CPU only: nothing on the
     // GPU path reads it yet (#1985 adds it to terrain.glsl when a variant changes the 3D density).
     float variantU(Vector3 dir) const;
+    float variantU(Vector3 dir, float j) const; // with j = biomeJitterAt(dir) (#4897)
     int variantOf(Biome type, const Climate& c, float elev, float u) const;
     int variantAt(Vector3 dir, float elev) const;
     // ...with the variant noise read at uDir (a point near dir): the flora dithers its variant borders this way (#1978).
     int variantAt(Vector3 dir, float elev, Vector3 uDir) const;
     // ...with climateAt(dir, elev) already in hand (the mesher, #2032): the same answer without computing it again.
     int variantAt(Vector3 dir, float elev, Vector3 uDir, Climate atDir) const;
+    // ...and biomeJitter at dir (j = biomeJitter.fractal(2, dir * radius), the term variantAt adds; #4897) too.
+    int variantAt(Vector3 dir, float elev, Vector3 uDir, Climate atDir, float j) const;
+    // variantAt(dir, elev) (uDir = dir) with the climate and j in hand: variantU reuses j, so no noise is read twice.
+    int variantAtKnown(Vector3 dir, float elev, Climate atDir, float j) const;
+    float biomeJitterAt(Vector3 dir) const; // the j above
     Vector3 nearestVariantDir(Vector3 home, int variant) const; // as nearestBiomeDir, for --bench-biome <type>.<id>
     Vector3 nearestDeepDir(Vector3 home, const std::function<bool(Vector3, float)>& is) const; // ...is(dir, elev) 200 m out on four sides
     // Biome landforms (Plan 5 B) added to the height before rivers carve it: desert dunes, badlands
@@ -389,7 +406,7 @@ public:
     // Rock outcrops and boulders near the surface: metres inside the nearest one (< 0 outside).
     float rockFeature(Vector3 p, float d, float surface, float footprint) const;
     // 3D terrain: metres the surface is raised (+) or carved (-) here by the 3D noise band (0 outside it).
-    struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0; // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
+    struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0; // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
     // With the height-map elevation and 3D-band column at p already known (gridSurface, from the chunk's block grid):
     // chunk meshing (#148) skips re-evaluating the height map at every vertex (~80% of the per-vertex cost).
     VoxelMaterial materialSkyHinted(Vector3 p, float base, float footprint, Vector3 normal, float& sky, const float* elevHint, const Column3D* colHint) const;
@@ -410,7 +427,7 @@ public:
     // when more than maxSegs (the GPU's cap: the block takes the CPU path). RAYLIBGAME_CAVES=1: graph tunnels instead of
     // the noise tunnels (and their #549 mouths); 0 (the default until natural mouths, step 3) keeps today's caves.
     bool blockCaveSegs(Vector3 origin, float stride, int S, float footprint, std::vector<float>& out, int maxSegs) const;
-    static constexpr int kGpuCaveSegsMax = 64;  // (#1465) a block with more cave segments takes the CPU path (was 32: ~15% of cave blocks over it)
+    static constexpr int kGpuCaveSegsMax = 256; // (#1465, #4896) a block with more cave segments takes the CPU path (was 32, then 64: 2-5% of cave blocks, ~20 ms each on the CPU). The list is an SSBO read by a loop on the count, so the cap is a cost bound, not a shader array size
     static bool CavesGraph();
     // (#615 step 3) The nearest hillside cave mouth to a direction within range (m): its axis point at the slope face and the
     // outward (downhill) direction, body-local. Tests and captures.
@@ -432,6 +449,9 @@ public:
     struct CaveEntrance { Vector3 at, out; int kind; };
     void caveSpansNear(Vector3 lo, Vector3 hi, std::vector<CaveSpan>& out) const;
     void caveEntrancesNear(Vector3 lo, Vector3 hi, std::vector<CaveEntrance>& out) const;
+    // (#1357) The passages near a body-local point that carry water, nearest first: for the cave stream emitters.
+    struct WetPassage { Vector3 at; float radius; float wetness; float dist; };
+    void wetPassagesNear(Vector3 local, float range, int most, std::vector<WetPassage>& out) const;
     Vector3 uphillAt(Vector3 dir) const; // the eroded height's gradient (body frame, m per m; zero without the bake): benches face cliffs
     float terrain3D(Vector3 p, float d, float surface, float footprint, const Column3D* col = nullptr) const;
 
@@ -601,10 +621,12 @@ struct ChunkMeshData {
     float buildMs = 0.0f;
     float sampleMs = 0.0f;                 // part of buildMs spent sampling the density field
     float priority = 0.0f;                 // as requested: < 0 edits (urgent), else distance / (1 + level) (#258 upload order)
+    uint64_t editRev = 0; // (#3679) edit-log revision when the build was requested
     // Water (#360): the snapshot the water was meshed from (newer water wins), a water-only rebuild, and the cache
     // a water-only rebuild needs (set when the chunk touches simulated water).
     uint64_t waterSeq = 0;
     bool waterOnly = false;
+    int waterHandVerts = 0; // vertices flagged as the top surface of a column the height surface draws (#3453; texcoord y + 0.125)
     std::shared_ptr<const ChunkWaterCache> waterCache;
 };
 

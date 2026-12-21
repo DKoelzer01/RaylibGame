@@ -9,7 +9,7 @@ sources: [tests/scenarios/world_surface_consistency.cpp, tests/scenarios/world_r
 paths: [tests/scenarios, src/engine/rivers.cpp, src/engine/erosion.cpp, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Terrain
+verified: 2026-12-13 59939ba6 kb-cards-water-terrain-3893b
 status: reviewed
 ---
 Scenarios; the `world/*` ones carry tags `world, water, terrain` (the runner selects them through `world`):
@@ -36,7 +36,12 @@ Scenarios; the `world/*` ones carry tags `world, water, terrain` (the runner sel
 - Water's `water/river-on-ground`: see `water.test-map-water-scenarios`.
 
 Unit tests: `ErosionBake.CacheLoadsAfterThePondTrim`, `ErosionBake.AbortStopsTheBakeAndWritesNoCache`,
-`ErosionBake.ValleyDetailFollowsTheCorridor`, `Voxel.BiomeVariantsCoverTheirShares`, suite `Strata`. `rivers.cpp` has
-no unit tests: the scenarios above are its only guard.
+`ErosionBake.ValleyDetailFollowsTheCorridor`, `Voxel.BiomeVariantsCoverTheirShares`, suite `Strata`. `rivers.cpp` has a
+unit-test block too: suite `Rivers` - `LongProfileGradesSoftReachesAndHoldsResistantBeds` and
+`LakeLevelIsTheSpillHeight` (#2526 step 5c: synthetic crater, spill switch set at runtime, lake level asserted = the
+spill height) and `LakeSpillRuleABSpillsOverTheLowRim` (#2526 step 5c A/B: the same crater's RiverNetwork built twice,
+RAYLIBGAME_LAKE_SPILL unset then set around each build; the lake level asserted at the highest fill off, at the spill
+height on). `erosion.cpp` adds suite `ErosionLakes` - `FilledCellsMatchAnIndependentPriorityFlood` (#3677),
+`DryBasinFixtureStaysDryInBakeAndReference`.
 
 Tool: `--test-rivers` (#2605, closed: it failed on staging at 0.715 m).

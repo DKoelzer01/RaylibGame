@@ -1,0 +1,21 @@
+---
+id: progression.contract-recipes-trailing-comments
+title: "recipes.txt: a trailing comment on a recipe line parses safely; items.txt has no comment stripping"
+kind: contract
+area: progression
+topics: [recipes, data, items]
+sources: [src/engine/inventory.cpp:ItemDB::load, "src/engine/inventory.cpp:TEST(ItemDBData, EveryRecipeItemResolves)", resources/data/recipes.txt, resources/data/items.txt, "#1404"]
+paths: [src/engine/inventory.cpp, resources/data/recipes.txt, resources/data/items.txt]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-16 b035575d lw23-kb-card-1404
+status: draft
+---
+
+A comment in recipes.txt is a line whose first non-space character is `#`: ItemDB::load (src/engine/inventory.cpp) trims each line and skips blank and `#` lines; there is no other comment syntax.
+
+A recipe line is `output_id count = in_id count, in_id count`. The first `=` splits it: the left side is read as two whitespace tokens (output id, count), and each comma-separated piece on the right is read as exactly two tokens (input id, int count). Tokens after those two are ignored, so a trailing `# note` after the last count is safe; a piece with count <= 0, or no second token, is silently dropped. The recipe is kept only if the output id and every input id resolve in items.txt, otherwise it is dropped with a "recipes: unknown item" warning.
+
+TEST(ItemDBData, EveryRecipeItemResolves) re-parses recipes.txt and checks only the first token of each comma-separated piece against ItemDB::find, so a trailing comment after a complete `id count` piece does not fail it. A piece that is only a comment fails: a trailing comma before `#` makes `#` the piece's first token, checked as an item id. The convention is notes on standalone `#` lines; no shipped recipes.txt line carries a trailing comment.
+
+items.txt gets no comment stripping beyond whole-line `#`: Split('|') trims each column but keeps `#` text, and the fifth column is the description taken literally, so a trailing `# ...` there becomes part of the item's description.

@@ -12,6 +12,7 @@
 #include "farming.h"
 #include "audio.h"
 #include "gamerng.h"
+#include "events.h" // (#4308) Events_MeteoriteLoot
 #include "gameui.h"
 #include "hotbar.h"
 #include "inventory.h"
@@ -37,12 +38,14 @@
 #include "combat.h"     // (#2072) Combat_Drop: a cache's overflow
 #include "skills.h"     // (#3352) Skills_CombatLevel: the gear roll
 #include "playersession.h"
+#include "shapepicker.h" // (#3406) the wheel cycles Favourites + Recent
 #include "multiblock.h" // (#1429 PR 3)
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
 #include "toolwear.h"
 #include "foci.h"  // (#2596) Foci_Find
 #include "magic.h" // (#2596) Magic_Enabled
+#include "contraption.h" // (#3839 C1) Contraption_Assemble / Contraption_Disassemble / Contraption_All
 
 bool BuildTool_IsHammer(const std::string& held) { // (#1613) a smith's hammer, worn out or not (a worn one still strikes, to say so)
     return held == "tool_hammer" || Composed_HammerTier(held, ToolWear_HeldData(held)) > 0;
@@ -475,6 +478,12 @@ static void RefreshLocalClaims() {
     Claims_SetMirror(list);
 }
 
+// (#3771) Quest a6 "Build a research table": the player's own placement, counted on the acting player's side
+// (BuildTool_Place runs where the player places), the pattern of MagicDiscovery_TookCircle.
+static void BuildTool_CountArcaneTable(const Part& part) {
+    if (part.type == PartType::ResearchTable) QuestBook_Count("arcane_table");
+}
+
 bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charge) {
     // (#1427 L7a) a machine's material is its variant's step (0 for untiered ones: the shape material the build tool last held
     // never rides along)
@@ -519,6 +528,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));
         GameUI_Toast(TextFormat("Claimed the land %.0f m across around the banner (the map shows it)", kClaimBannerAcross[ClaimBannerTier(t)]));
     }
+    BuildTool_CountArcaneTable(part);
     if (IsMachine(part.type) || IsRocketPart(part.type) || IsRotationPart(part.type)) QuestBook_NotePlaced(PartCostItem(part.type));
     if (IsMachine(part.type) && part.material > 0) QuestBook_NotePlaced(item); // (#1427) a variant counts as its base and as itself
     return true;
@@ -593,11 +603,9 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
         RecheckLocal(*body, *hitPlot); // (#1429 PR 3) a structure that lost a part unforms
         if (bannerClaim) { Claims_Remove(bannerClaim); GameUI_Toast("The banner is down: the land is no longer claimed"); }
         if (removed.type == PartType::Meteorite && !terrainTool.creative) { // (#177) space rock: nickel-iron, now and then platinum or iridium ore
-            const int n = GameRng_Int(6, 10), pt = GameRng_Int(0, 99) < 35 ? 2 : 0, ir = GameRng_Int(0, 99) < 12 ? 1 : 0; // the authority rolls (#316)
-            inventory.add("nickel_iron_ore", n);
-            if (pt) inventory.add("platinum_ore", pt);
-            if (ir) inventory.add("iridium_ore", ir);
-            GameUI_Toast(TextFormat("The meteorite breaks apart: +%d nickel-iron%s%s", n, pt ? ", +2 platinum ore" : "", ir ? ", +1 iridium ore" : ""));
+            std::string what;
+            for (const auto& [item, n] : Events_MeteoriteLoot()) { inventory.add(item.c_str(), n); what += TextFormat("%s+%d %s", what.empty() ? "" : ", ", n, item.c_str()); } // the authority rolls (#316)
+            GameUI_Toast(("The meteorite breaks apart: " + what).c_str());
         } else if (!terrainTool.creative) inventory.add(PartItem(removed), PartCostCount(removed.type));
         if (std::vector<std::pair<std::string, int>> drops; Structures_BreakLoot(*body, hitPlot->id, part, removed, drops)) { // (#1641 slice 2c) a dungeon urn or crate: its loot
             std::string what;
@@ -674,10 +682,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         // The wheel picks the shape (any shape from the selected material); machines come from the hotbar.
         const bool modWheel = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT); // #227: the plain wheel scrolls the hotbar
         if (modWheel && IsShape((PartType)buildTool.part) && wheel != 0.0f) { // Ctrl/Alt + wheel: step through kShapes
-            int k = 0;
-            for (int i = 0; i < kShapeCount; ++i) if ((int)kShapes[i] == buildTool.part) k = i;
-            k = (k + (wheel > 0 ? 1 : kShapeCount - 1)) % kShapeCount;
-            buildTool.part = (int)kShapes[k];
+            ShapePicker::CycleList(wheel > 0 ? 1 : -1); // (#3406) Favourites + Recent, every shape when both are empty
         }
         if (in.hit(Act::Rotate) || in.hit(Act::Flip)) {
             if (!buildTool.orientManual) GameUI_Toast("Rotating by hand (parts face you again with the next part, or G)");
@@ -980,6 +985,7 @@ void BuildTool_DrawHUD() {
 
 namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
+    bool machineAimPinned = false; // (#1796 tests) the aim is pinned: MachineInteract leaves machineAim alone
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1002,6 +1008,12 @@ bool BuildTool_AimingUsable() {
     return gp && machineAim.part < (int)gp->parts.size() && GateLocked(gp->parts[machineAim.part]);
 }
 PartType BuildTool_AimedType() { return machineAim.part >= 0 ? machineAim.type : PartType::Count; }
+
+void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type) { // (#1796 tests) pin the aim on a placed part until BuildTool_TestAimClear()
+    machineAim = MachineAim{ body, plot, part, type, Int3{ 0, 0, 0 } };
+    machineAimPinned = true;
+}
+void BuildTool_TestAimClear() { machineAimPinned = false; machineAim = MachineAim{}; } // (#1796 tests) release the pinned aim
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1057,6 +1069,7 @@ void Machine_Update(Scene& world, const PlayerInput& in) {
 
 namespace {
 void MachineInteract(Scene& world, const PlayerInput& in) {
+    if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     machineAim = MachineAim{};
     farmAim = FarmAim{};
     Planetoid* body = player.nearest;
@@ -1069,7 +1082,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (pl->raycast(lo, ld, best, c, f, d)) {
             const int part = pl->partAt(c);
             const PartType pt = part >= 0 ? pl->parts[part].type : PartType::Count;
-            if (part >= 0 && (IsMachine(pt) || IsRotationPart(pt) || pt == PartType::HandPump || pt == PartType::Cable || pt == PartType::Bed || GateLocked(pl->parts[part]) || pt == PartType::Lever || IsHatchType(pt) || pt == PartType::MbController || pt == PartType::RuinCache)) { // vault doors and levers (#1641); cables: their network (#570); beds (#800); shafts (#1269)
+            if (part >= 0 && (IsMachine(pt) || IsRotationPart(pt) || pt == PartType::HandPump || pt == PartType::Cable || pt == PartType::Bed || GateLocked(pl->parts[part]) || pt == PartType::Lever || IsHatchType(pt) || pt == PartType::MbController || pt == PartType::RuinCache || IsContraptionDrive(pt))) { // vault doors and levers (#1641); cables: their network (#570); beds (#800); shafts (#1269)
                 best = d;
                 machineAim = { body->id, pl->id, part, pt, c };
             }
@@ -1093,6 +1106,37 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (in.hit(Act::Insert)) Farm_Plant(*body, th.local);
         if (in.hit(Act::Extract)) Farm_Harvest(*body, th.local);
         return;
+    }
+    // (#3859 slice 3) Nothing aimed at: near an end of this body's rift pair, RMB (outside build mode) or E repairs it.
+    if (machineAim.part < 0 && in.enabled && ((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) {
+        std::string missing;
+        const Vector3 me = body->toLocalOf(player.position, world.renderOrigin);
+        Vector3 start{ 0, 1, 0 }; // the body's start, as StartOf caches it in game
+        if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) start = field->findSpawnDir(body->seed);
+        switch (Structures_InteractRift(world, *body, start, me, 30.0f, inventory, missing)) {
+        case RiftRepairResult::Repaired: GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
+        case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::AlreadyRepaired: { // (#3860) A repaired gate travels to its paired end, costing one charge item.
+            RiftTravel travel;
+            switch (Structures_TravelRift(*body, start, me, 30.0f, inventory, travel)) {
+            case RiftTravelResult::Travelled: {
+                if (const auto* field = dynamic_cast<const PlanetField*>(body->field.get())) { // stand 1 m over the paired end's surface
+                    const float r = field->radius + field->elevation(travel.destDir) + 1.0f;
+                    player.position = body->toWorldD(DVec3(travel.destDir) * (double)r);
+                    player.up = body->dirToWorld(travel.destDir);
+                }
+                GameUI_Toast("The gate carries you through"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+                break;
+            }
+            case RiftTravelResult::NoCharge: GameUI_Toast("The gate needs a charge item"); Audio_Play(Sfx::Error, 0.5f); break;
+            case RiftTravelResult::NotRepaired: GameUI_Toast("The far end of the gate is not repaired"); break;
+            case RiftTravelResult::NotNear: GameUI_Toast("Already repaired"); break;
+            }
+            break;
+        }
+        case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
+        }
     }
     if (machineAim.part < 0 || !in.enabled) return;
     if (machineAim.type == PartType::MbController) { // (#1429 PR 3) the wrench (RMB, outside build mode) forms the structure around a controller; it opens nothing
@@ -1160,6 +1204,23 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*hb, *hp, edits);
         GameUI_Toast(open ? "The hatch swings open" : "The hatch seals shut");
         Audio_Play(Sfx::Pickup, 0.4f, open ? 0.8f : 0.6f);
+        return;
+    }
+    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) assembles the body around this anchor, or releases it. Local only (#3839): no net message
+        if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
+        Planetoid* pb = Planetoid::find(machineAim.body);
+        Plot* pp = pb && pb->plots ? pb->plots->byId(machineAim.plot) : nullptr;
+        if (!pp || machineAim.part >= (int)pp->parts.size() || pp->parts[machineAim.part].type != PartType::Piston) return;
+        Contraption c;
+        bool registered = false;
+        for (const Contraption& reg : Contraption_All())
+            if (reg.netId == pb->netId && reg.plotId == pp->id && reg.anchor == machineAim.part) { c = reg; registered = true; break; }
+        if (registered) {
+            Contraption_Disassemble(*pp, c);
+            GameUI_Toast("Released");
+        } else if (Contraption_Assemble(*pp, pb->netId, machineAim.part, { 1 }, c)) {
+            GameUI_Toast(TextFormat("Assembled: %d parts", (int)c.parts.size()));
+        }
         return;
     }
     if (machineAim.type == PartType::RuinCache) { // (#2072) hold E (kCacheHoldSeconds) to open it; letting go or looking away starts over
@@ -1280,7 +1341,10 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Audio_Play(Sfx::Pickup, 0.3f, 1.0f);
         return;
     }
-    if (in.hit(Act::Insert) && (machineAim.type == PartType::SteamLab || (machineAim.type >= PartType::LvLab && machineAim.type <= PartType::HvLab)) && ResearchGate_HandIn() > 0) return; // (#1271 L6b-2) milestone deliveries and finds, at a lab
+    if (in.hit(Act::Insert) && (machineAim.type == PartType::SteamLab || (machineAim.type >= PartType::LvLab && machineAim.type <= PartType::HvLab))) {
+        if (MachineAct_Remote()) { gMachineRequest(machineAim.body, machineAim.plot, machineAim.part, kMachineActHandIn, std::string(), 0, 0, 0); return; } // (#3907) joined: the host runs it
+        if (ResearchGate_HandIn() > 0) return; // (#1271 L6b-2)
+    }
     if (in.hit(Act::Insert)) {
         // Everything in the inventory the machine might take: fuel for generators, recipe inputs,
         // anything for a chest (the simulation hands back what does not fit).
@@ -1516,6 +1580,16 @@ void BuildTool_ForgetWorld() { aim = {}; BeltTool_ForgetWorld(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(BuildAim, TestAimPinsTheAimUntilCleared) { // (#1796)
+    BuildTool_TestAimClear();
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Count);
+    BuildTool_TestAim(7, 3, 2, PartType::Furnace);
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Furnace);
+    const PlayerInput in; MachineInteract(UnitTest::FieldOnlyScene(), in); // (#1796) the pin survives MachineInteract
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Furnace); // fails with Count if the guard is not the first line
+    BuildTool_TestAimClear();
+    EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Count);
+}
 // #1578 (playtest: a ladder placed against a wall showed its edge): automatic facing turns a ladder's climbing face out of the
 // wall (its frame against the wall), and a machine's front (local +z) as before.
 TEST(BuildFacing, LadderClimbingFaceOutOfTheWallMachinesFrontAsBefore) {
@@ -1625,5 +1699,14 @@ TEST(SpellHost, FocusFilterStripsSecondaryOnlyWithAFocus) {
         const bool magic = (m & 1) != 0, build = (m & 2) != 0, takes = (m & 4) != 0, focus = (m & 8) != 0;
         EXPECT_EQ(Focus_CastsRmbRule(magic, build, takes, focus), magic && !build && !takes && focus) << m;
     }
+}
+
+TEST(BuildTool, ResearchTablePlacementCountsArcaneTableOnce) {
+    QuestBookState book;
+    QuestBook_Select(&book);
+    BuildTool_CountArcaneTable(Part{ PartType::ResearchTable, { 0, 0, 0 }, 0, 0 });
+    BuildTool_CountArcaneTable(Part{ PartType::Chest, { 0, 0, 0 }, 0, 0 });
+    QuestBook_Select(nullptr);
+    EXPECT_DOUBLE_EQ(book.counts["arcane_table"], 1.0) << "a chest is not a research table";
 }
 #endif

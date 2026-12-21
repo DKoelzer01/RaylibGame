@@ -1,0 +1,14 @@
+---
+id: space.contract-synth-rbm-engine-api
+title: "Synth_Gguf and Synth_Rbm are engine API, always compiled and reachable from scenario and tool code"
+kind: contract
+area: space
+topics: [llm, tests, engine-api]
+sources: ["src/engine/llm/llm_convert.h", "src/engine/llm/llm_synth.cpp:Synth_Rbm", "src/space/llm.cpp:WriteSyntheticWeights", "CMakeLists.txt", "#3104"]
+paths: [src/engine/llm/llm_convert.h, src/engine/llm/llm_synth.cpp, src/space/llm.cpp, CMakeLists.txt]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-15 81c9f940 kb-space-cards-3893zr
+status: draft
+---
+Synth_Gguf(seed) and Synth_Rbm(seed, out, err) are declared in src/engine/llm/llm_convert.h with no RAYLIBGAME_UNIT_TESTS guard and defined in src/engine/llm/llm_synth.cpp before that file's unit-test block, so they are always compiled into the engine library. The engine target publishes src/engine as a PUBLIC include directory and the scenario and tool code links it, so tests/scenarios (trader_talk_engine_synthetic.cpp) and tools/llm (llmrun.cpp, rbmconvert.cpp) call them directly. What is test-only: WriteSyntheticWeights, RemoveSyntheticWeights and WriteUnpatchedEngineBase are anonymous-namespace helpers inside the RAYLIBGAME_UNIT_TESTS block of src/space/llm.cpp - not exported; scenario code needing the context-length patch or the models/*.rbm writing duplicates that logic. Seed convention: 1 for the engine and model fixtures, 7 for the adapter and trainer pairs (infrastructure.test-map-synth-rbm-fixture).

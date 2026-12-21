@@ -12,10 +12,13 @@
 #include "teamquests.h"
 #include "teamstore.h"
 #include "tome.h"
+#include "treeplants.h" // (#4325)
 #include "factory.h"
+#include "dungeontraps.h"
 #include "farming.h"
 #include "claims.h"
 #include "trees.h"
+#include "flares.h"
 #ifdef _WIN32
 #include <process.h> // _getpid
 #else
@@ -25,17 +28,23 @@
 #include "survival.h"
 #include "playersession.h"
 #include "hostserver.h"
+#include "cavegas.h"
 #include "net.h"
+#include "inflate_safe.h"
 #include "world.h"
 #include "inventory.h"
 #include "voxel.h"
 #include "erosion.h"
 #include "plots.h"
 #include "buildtool.h"
+#include "belttool.h" // (#1695) kTubeWidth
 #include "multiblock.h"
 #include "player.h"
 #include "scene.h"
 #include "simclock.h"
+#include "audio.h"
+#include "subtitles.h"
+#include "creatures.h"
 #include "worldtypes.h"
 #include "world.h"
 #include <raymath.h>
@@ -64,6 +73,13 @@ void ApplyInventoryDelta(Inventory& inv, const MsgInventoryDelta& d) {
 
 extern const char* kGameVersion; // "<branch> <commit>" (#501)
 #include "buildcommit.h"
+
+// #3550: inflate one SyncData entry, capped at the stored size; a rejected stream leaves plain empty.
+static void SyncInflate(const std::vector<uint8_t>& buf, uint32_t storedSize, std::vector<uint8_t>& plain) {
+    plain.clear();
+    if (buf.empty()) return;
+    InflateChecked(buf.data(), (int)buf.size(), (int)std::min<uint32_t>(storedSize, 0x3FFFFFFFu), plain);
+}
 
 namespace {
     // A player's state from the server - its own message, or decoded from a snapshot (#769): the same handling either way.
@@ -101,6 +117,70 @@ namespace {
         c.conn = 0;
         c.state = s;
         if (gNetRole == NetRole::Client) TeamStore_ResetLocalTeam(); // (#1886) the research tab goes back to our own teams
+    }
+    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dig, 0 = silent.
+    // The actor's own session is silent (their tool predicted the sound); session 0 is the server's
+    // own edit; NewPlot/Micro have no single cell -> silent. NetPartOp: netproto.h:408.
+    static int EditCueOf(NetPartOp op, bool formed, uint32_t session, uint32_t ownSession) {
+        if (session == ownSession || session == 0) return 0;
+        switch (op) {
+            case NetPartOp::Place: case NetPartOp::BeltAdd: return 1;
+            case NetPartOp::Form: return formed ? 1 : 2;
+            case NetPartOp::Remove: case NetPartOp::BeltRemove: return 2;
+            default: return 0; // NewPlot, Micro, unknown
+        }
+    }
+    // (#3916) World centre of a plot cell: fluid.cpp:3443 pattern.
+    static DVec3 EditCellWorld(const Planetoid& p, const Plot& plot, const Int3& cell) {
+        return p.toWorldD(DVec3(plot.toBody({ (cell.x + 0.5f) * kCellSize, (cell.y + 0.5f) * kCellSize, (cell.z + 0.5f) * kCellSize })));
+    }
+    // (#3916) Audible range: 48 m from the listener.
+    static bool EditCueAudible(const DVec3& at) {
+        return Vector3Distance(at.toFloat(), Audio_GetListener().pos.toFloat()) <= 48.0f;
+    }
+    // (#4021) The status a creature's hit brings to the joined victim: the wire byte is a StatusKind (damage.h); 0 (none) or past Shock (5) applies nothing.
+    static void NetClient_ApplyHitStatus(SurvivalState& sv, uint8_t status) {
+        if (status == 0 || status > 5) return;
+        Status_Apply(sv.status, (StatusKind)status);
+    }
+    // (#4021) The turned-aside melee caption, as the host's (animals.cpp:2359-2361); "" for none of the three.
+    static std::string HitTurnedCaption(uint8_t outcome, const std::string& name) {
+        if (outcome & 1) return "Parried! The " + name + " staggers";
+        if (outcome & 2) return "You dodge the " + name;
+        if (outcome & 4) return "You block the " + name;
+        return "";
+    }
+    static void NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
+        if (dm.hitFx == 0) return;
+        Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
+        if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
+            if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
+        const int ai = dm.sourceId ? Animals_FindNet(dm.sourceId) : -1;
+        if (ai < 0) return;
+        const auto sp = Animals_SpeciesOf(ai);
+        if (sp.second.empty()) return;
+        DVec3 at{};
+        if (Planetoid* sb = Planetoid::findNet(dm.body)) at = sb->toWorldD(dm.local); // the host's e.source place
+        if (dm.hitFx != 1) { // (#4021) turned-aside reads by caption too, as the host's (animals.cpp:2359-2361); never a toast
+            if (dm.kind == (uint8_t)DamageKind::Bite || dm.kind == (uint8_t)DamageKind::Melee) { // melee kinds (animals.cpp:2333); a thrown shot's caption names the shot, which MsgDamage cannot carry
+                const std::string line = HitTurnedCaption(dm.outcome, sp.second);
+                if (!line.empty()) Subtitles_Event(line, true, &at, Audio_GetListener());
+            }
+            return;
+        }
+        const CreatureSpec* cs = Creature_Spec(sp.first);
+        const std::string line = cs && !cs->sayHit.empty() ? cs->sayHit : (dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you");
+        Subtitles_Event(sp.second + " " + line, true, &at, Audio_GetListener());
+    }
+    // (#3907) The victim's floating number from the server's hit: nothing when nothing was dealt or the hit was turned
+    // aside (parried bit 1, dodged bit 2); else Split scales dealt across the two components and Taken floats them.
+    static void DamageFeedbackNumbers(const Planetoid* pb, const DVec3& local, const MsgDamage& dm) {
+        if (!pb || dm.dealt <= 0.0f || (dm.outcome & 3) != 0) return;
+        float p1 = 0.0f, p2 = 0.0f;
+        DamageNumbers_Split(dm.dealt, dm.amount, dm.extraAmount, p1, p2);
+        DVec3 src{}; bool has = dm.hasSource;
+        if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; }
+        DamageNumbers_Taken(pb->netId, local, has, src, p1, (DamageType)dm.type, p2, (DamageType)dm.extraType);
     }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
@@ -222,6 +302,16 @@ namespace {
                 }
                 Plot* plot = p->plots ? p->plots->byId(e.plot) : nullptr;
                 if (!plot) return;
+                const int cue = EditCueOf(e.op, e.formed != 0, e.session, c.welcome.session);
+                DVec3 at{};
+                bool have = false;
+                if (cue) {
+                    if (e.op == NetPartOp::Place) { at = EditCellWorld(*p, *plot, { e.part.x, e.part.y, e.part.z }); have = true; }
+                    else if (e.op == NetPartOp::Form || e.op == NetPartOp::Remove) {
+                        if (e.partIndex < plot->parts.size()) { const Int3 o = plot->parts[e.partIndex].origin; at = EditCellWorld(*p, *plot, o); have = true; }
+                    }
+                    // Belt ops: no single cell -> silent.
+                }
                 if (e.op == NetPartOp::Place) {
                     Part part{}; part.type = (PartType)e.part.type; part.origin = { e.part.x, e.part.y, e.part.z }; part.orient = e.part.orient; part.material = e.part.material;
                     BuildTool_ApplyPart(*p, *plot, part);
@@ -233,6 +323,10 @@ namespace {
                 } else if (e.op == NetPartOp::Micro) {
                     plot->microApplyNet(e.micro);
                 } else plot->remove((int)e.partIndex);
+                // (#3916) hear it: gate the #776 join-sync replay burst (GetTime() - syncDoneAt > 1.0).
+                // Values: buildtool.cpp:825 Build 0.5/1.2; :585/:607 Dig 0.5/1.3.
+                if (have && EditCueAudible(at) && GetTime() - c.syncDoneAt > 1.0)
+                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dig, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
                 return;
             }
             case NetMsg::SyncIndex: { // (#776) a page of the join snapshot's entries; all in: say which we need
@@ -272,7 +366,7 @@ namespace {
             }
             case NetMsg::SyncData: {
                 MsgSyncData d;
-                if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || !c.syncWanted[d.entry]) return;
+                if (c.state != NetClient::State::Joined || !NetRead(r, d) || d.snapshot != c.syncSnapshot || d.entry >= c.syncIndex.size() || d.entry >= c.syncWanted.size() || !c.syncWanted[d.entry]) return; // (#3481) syncWanted is sized only once the index is complete
                 const NetSyncEntry& e = c.syncIndex[d.entry]; // (e.size: as stored; d.size: as sent, compressed)
                 std::vector<uint8_t>& buf = c.syncBuf[d.entry];
                 if (c.syncGot[d.entry] == 0 && buf.empty()) buf.assign(d.size, 0);
@@ -283,7 +377,7 @@ namespace {
                 // Complete: check it, install it.
                 c.syncWanted[d.entry] = 0; ++c.syncEntriesDone;
                 std::vector<uint8_t> plain; // (sent DEFLATE-compressed; hashed as stored)
-                if (!buf.empty()) { int n = 0; unsigned char* u = DecompressData(buf.data(), (int)buf.size(), &n); if (u) { plain.assign(u, u + n); MemFree(u); } }
+                SyncInflate(buf, e.size, plain); // #3550: capped; a damaged stream leaves plain empty, the hash check counts it bad
                 if (Region_Hash(plain) != e.hash) ++c.syncHashBad;
                 else if (!Host_Listening()) {
                     if (Planetoid* p = Planetoid::findNet(e.body)) {
@@ -319,6 +413,7 @@ namespace {
                 MsgAnimals am;
                 if (c.state != NetClient::State::Joined || !NetRead(r, am)) return;
                 ++c.animalMsgs;
+                for (const MsgAnimals::Entry& e : am.entries) c.animalFlags[e.netId] = e.flags; // (#3622) the flags a joined client decodes (net/elite-tells): recorded even when this process also hosts
                 if (!gAnimalsReplicated) return;
                 static std::vector<AnimalNet> in; in.clear();
                 for (const MsgAnimals::Entry& e : am.entries) in.push_back({ e.netId, e.species, e.body, e.pos.toFloat(), e.heading, e.state, e.health, e.age, e.flags });
@@ -338,13 +433,31 @@ namespace {
                 if (c.state != NetClient::State::Joined || !NetRead(r, dm)) return;
                 ++c.damageTaken;
                 c.lastDamage = dm.amount;
+                c.lastDamageDealt = dm.dealt; c.lastDamageType = dm.type; c.lastDamageExtraType = dm.extraType;
+                c.lastDamageExtraAmount = dm.extraAmount; c.lastDamageOutcome = dm.outcome;
+                c.lastDamageBlocked = (dm.outcome & 4) != 0;
                 if (gNetRole != NetRole::Client) return; // (a host's in-process test client: the host's own player isn't the one hit)
                 // (#337) the server's copy took the damage (its health arrives in Vitals) and the shove: here only the hit's feel
                 // (the camera shake and the hit-stop read these).
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
+                NetClient_ApplyHitStatus(sv, dm.status); // (#4021) the hit's status effect lands on our survival; the host stays the truth for health
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
-                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); if (pb) { DVec3 src{}; bool has = dm.hasSource; if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; } DamageNumbers_Taken(pb->netId, local, has, src, dm.amount, DamageType::Count, 0.0f, DamageType::Count); } }
+                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); DamageFeedbackNumbers(pb, local, dm); }
+                { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
+                return;
+            }
+            case NetMsg::CaveGasBlast: { // (#3907) a methane pocket went off on the host's body: the same burn, sound and particles here
+                MsgCaveGasBlast k;
+                if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;
+                if (gNetRole != NetRole::Client) return;
+                if (Planetoid* b = Planetoid::findNet(k.body)) CaveGas_BlastSeen(*b, k.id, k.local.toFloat(), k.radius);
+                return;
+            }
+            case NetMsg::FlareThrow: { // (#2079) the host's flare thrown on that body: the same flare here
+                MsgFlareThrow t;
+                if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                if (Planetoid* b = Planetoid::findNet(t.body)) Flares_Throw(*b, t.from, t.vel, -1.0f);
                 return;
             }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
@@ -359,7 +472,15 @@ namespace {
                 MsgMachineStates s;
                 if (c.state != NetClient::State::Joined || !NetRead(r, s)) return;
                 ++c.machineStates;
-                if (Planetoid* b = Planetoid::findNet(s.body)) Factory::SetRemoteWorking(b->id, s.plot, std::vector<int>(s.working.begin(), s.working.end()));
+                c.lastMachineStates = s;
+                if (Planetoid* b = Planetoid::findNet(s.body)) {
+                    Factory::SetRemoteWorking(b->id, s.plot, std::vector<int>(s.working.begin(), s.working.end()));
+                    std::vector<std::pair<int, std::string>> anvils; anvils.reserve(s.anvils.size()); // (#3913) the piece drawn on each anvil
+                    for (const auto& a : s.anvils) anvils.push_back({ (int)a.first, a.second });
+                    Factory::SetRemoteAnvils(b->id, s.plot, anvils);
+                    Factory::SetRemoteStalled(b->id, s.plot, std::vector<int>(s.stalled.begin(), s.stalled.end()), std::vector<int>(s.unpowered.begin(), s.unpowered.end())); // (#3914)
+                    Factory::SetRemoteWorkRates(b->id, s.plot, std::vector<int>(s.working.begin(), s.working.end()), s.rates); // (#4211)
+                }
                 return;
             }
             case NetMsg::BeltSnapshot: { // (#1735) a near plot's belts to replay from
@@ -431,6 +552,10 @@ namespace {
                 while (c.castResults.size() > 64) c.castResults.pop_front();
                 return;
             }
+            case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
+                MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                c.lastTrade = t; c.trades.push_back(t); while (c.trades.size() > 8) c.trades.pop_front(); return;
+            }
             case NetMsg::SpellFx: { // (#2597) a spell's effect near us: its particles or its light (an unknown kind or code shows nothing)
                 MsgSpellFx f;
                 if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
@@ -452,6 +577,14 @@ namespace {
                     const int kind = t >= 0 ? SpellTokens_All()[t].kind : -1;
                     SpellFx_Ring(b, at, f.a, kind >= 0 ? Mana_Kind(kind).colour : 0xFFFFFFu);
                 }
+                return;
+            }
+            case NetMsg::TrapFx: { // (#3945) dungeon trap effect near us: a falling block or dart to animate
+                MsgTrapFx k;
+                if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;
+                ++c.trapFxMsgs;
+                if (gNetRole != NetRole::Client) return;
+                DungeonTraps_NetFx(k);
                 return;
             }
             case NetMsg::Claims: { // (#343) the land claims: the map's circles and the border near another team's
@@ -503,6 +636,18 @@ namespace {
                 }
                 return;
             }
+            case NetMsg::TreePlants: { // (#4325) the host's planted trees: a snapshot piece (clear first) or changes; a host in this process has the real store
+                MsgTreePlants t;
+                if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                ++c.treePlantMsgs;
+                if (gNetRole != NetRole::Client) return;
+                if (t.clear) gTreePlants.Clear();
+                for (const NetTreePlant& p : t.plants) {
+                    if (p.added) { gTreePlants.Remove(p.body, p.id); gTreePlants.Add(p.body, PlantedTree{ p.id, p.variant, p.plantedAt }); } // (an Add replaces)
+                    else gTreePlants.Remove(p.body, p.id);
+                }
+                return;
+            }
             case NetMsg::FocusSlot: { // (#2595) one slot of a focus book as the server keeps it; a client mirrors it (a host in this process has the real table)
                 MsgFocusSlot f;
                 if (c.state != NetClient::State::Joined || !NetRead(r, f)) return;
@@ -543,6 +688,14 @@ namespace {
                 else if (!dead && sv.dead) sv.dead = false; // (respawned: the server put the player at the start; its state carries it)
                 sv.deaths = v.deaths;
                 if (((v.flags & 128) != 0) != terrainTool.creative) GameMode_SetCreative((v.flags & 128) != 0); // (#823) the server's /gamemode for us
+                return;
+            }
+            case NetMsg::ArmourWorn: { // (#3345) the server's worn armour set
+                MsgArmourWorn m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                for (int i = 0; i < kNetArmourSlots; ++i) { c.worn.id[i] = m.item[i]; c.worn.data[i] = m.data[i]; }
+                if (gNetRole != NetRole::Client) return; // (a host's in-process test client: not the host's own player)
+                for (int i = 0; i < kNetArmourSlots; ++i) { LocalSession().survival.worn.id[i] = m.item[i]; LocalSession().survival.worn.data[i] = m.data[i]; }
                 return;
             }
             case NetMsg::PlayerSnapshot: { // (#769) the states of one snapshot, each against one we acknowledged (or full)
@@ -686,8 +839,28 @@ Player::NetState NetClient_FromMsg(const MsgPlayerState& s) {
     return n;
 }
 
+static void NetClient_SendSteps(NetClient& c) {
+    // The newest kInputRedundancy steps, unreliable (a lost packet is covered by the next).
+    MsgInputs m;
+    m.action = (uint8_t)std::clamp(c.action, 0, 3); m.actionPhase = std::clamp(c.actionPhase, 0.0f, 1.0f);
+    m.ackSnap = c.snapNewest; m.ackMask = c.snapMask; // (#769)
+    for (auto it = c.history.rbegin(); it != c.history.rend() && (int)m.steps.size() < kInputRedundancy; ++it) {
+        if (!m.steps.empty() && it->tick != m.steps.back().tick - 1) break; // (consecutive only)
+        MsgInput s{ it->tick, it->in.held, it->in.pressed, it->fx, it->fy, it->fz };
+        s.fly = it->fly; s.flyBody = it->flyBody; s.flyLocal = it->flyLocal; s.fvx = it->flyVel.x; s.fvy = it->flyVel.y; s.fvz = it->flyVel.z;
+        s.aboard = it->aboard; // (#3701) a rider's seat pose, flagged
+        m.steps.push_back(s);
+    }
+    NetWriter w; NetWrite(w, m);
+    Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+}
+
 void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput& in) {
     if (c.state != NetClient::State::Joined) return;
+    // (#3701) The first on-foot step after a ride carries the exit spot's pose, so the host's copy is placed there
+    // instead of staying at the last seat pose (a snap-back of the ride's length) until the next state.
+    const bool exitPose = c.aboardLast;
+    c.aboardLast = false;
     // Reconcile first: where were we, by our own reckoning, when the server applied that input?
     if (c.haveOwn) {
         c.haveOwn = false;
@@ -731,20 +904,34 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
         step.fly = true; step.flyBody = body->netId; step.flyLocal = step.local;
         step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
     }
+    if (exitPose && body) { // (#3701) the exit spot, as a rider's pose (the fly fields carry it)
+        const Vector3 rel = self.groundVelocity(world); // (as the flyer's: surface-relative, on the body's axes)
+        step.aboard = true; step.flyBody = body->netId; step.flyLocal = step.local;
+        step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
+    }
     c.history.push_back(step);
     while (c.history.size() > 600) c.history.pop_front(); // 10 s unacknowledged: something is wrong; don't grow forever
-    // The newest kInputRedundancy steps, unreliable (a lost packet is covered by the next).
-    MsgInputs m;
-    m.action = (uint8_t)std::clamp(c.action, 0, 3); m.actionPhase = std::clamp(c.actionPhase, 0.0f, 1.0f);
-    m.ackSnap = c.snapNewest; m.ackMask = c.snapMask; // (#769)
-    for (auto it = c.history.rbegin(); it != c.history.rend() && (int)m.steps.size() < kInputRedundancy; ++it) {
-        if (!m.steps.empty() && it->tick != m.steps.back().tick - 1) break; // (consecutive only)
-        MsgInput s{ it->tick, it->in.held, it->in.pressed, it->fx, it->fy, it->fz };
-        s.fly = it->fly; s.flyBody = it->flyBody; s.flyLocal = it->flyLocal; s.fvx = it->flyVel.x; s.fvy = it->flyVel.y; s.fvz = it->flyVel.z;
-        m.steps.push_back(s);
+    NetClient_SendSteps(c);
+}
+
+// (#3701) Aboard: the craft (ship pilot seat, rocket cockpit) moves the player, so no prediction here; each step
+// sends the seat pose as the flyer's pose is sent (#1922), flagged aboard, and the host's copy rides with it.
+void NetClient_AboardStep(NetClient& c, Scene& world, Player& self, const PlayerInput& in) {
+    if (c.state != NetClient::State::Joined) return;
+    Planetoid* body = self.nearest;
+    NetPredicted step;
+    step.tick = ++c.tick; step.in = in;
+    if (body) { const Vector3 f = body->dirToLocal(self.forward); step.fx = f.x; step.fy = f.y; step.fz = f.z; }
+    if (body) {
+        step.local = body->toLocalD(self.position); // (the seat pose, where the craft carries the player)
+        step.aboard = true; step.flyBody = body->netId; step.flyLocal = step.local;
+        const Vector3 rel = self.groundVelocity(world); // (as the flyer's: surface-relative, on the body's axes)
+        step.flyVel = Vector3RotateByQuaternion(rel, QuaternionInvert(body->rotationQuat()));
     }
-    NetWriter w; NetWrite(w, m);
-    Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+    c.aboardLast = true;
+    c.history.push_back(step);
+    while (c.history.size() > 600) c.history.pop_front(); // (the same cap as NetClient_Step)
+    NetClient_SendSteps(c);
 }
 
 bool NetClient_OtherState(const NetClient& c, uint32_t session, MsgPlayerState& out) {
@@ -860,7 +1047,10 @@ bool NetClient_ApplyBeltEdit(Plot& plot, const MsgPlotEdit& e) {
     ConduitRun run;
     run.material = e.belt.material;
     for (size_t i = 0; i + 2 < e.belt.points.size(); i += 3) run.points.push_back({ e.belt.points[i], e.belt.points[i + 1], e.belt.points[i + 2] });
-    const int id = plot.addBelt(std::move(run));
+    // (#1695) Kind and size follow the material (the wire carries neither); addBelt would force Belt.
+    const ConduitMaterial* mat = Conduit_Materials().find(run.material);
+    if (mat && mat->kind == ConduitKind::Tube) { run.kind = ConduitKind::Tube; run.size = kTubeWidth; }
+    const int id = run.kind == ConduitKind::Tube ? plot.addRun(std::move(run)) : plot.addBelt(std::move(run));
     if (id == 0) return false;
     // The server's id (the same one when both plots hold the same belts: addBelt gives the next free id); kept so a
     // later BeltRemove finds it either way.
@@ -1125,9 +1315,20 @@ void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // 
     MsgSkillSlot q; q.perk = perk; q.slot = slot;
     SendMsg(c, q);
 }
-void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix) { // (#3353)
-    if (c.state != NetClient::State::Joined || (op != 1 && op != 2) || item.empty()) return;
-    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix;
+void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty, int64_t price) { // (#4032)
+    if (c.state != NetClient::State::Joined || item.empty() || side > 1 || qty <= 0 || price <= 0) return;
+    MsgTradeRequest q; q.reqId = reqId; q.side = side; q.item = item; q.qty = qty; q.price = price;
+    SendMsg(c, q);
+}
+void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { // (#3353)
+    if (c.state != NetClient::State::Joined || (op < 1 || op > 6) || item.empty()) return; // (#3353; op 6 is the bench socket (#3354))
+    MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix; q.item2 = item2; q.data2 = data2;
+    SendMsg(c, q);
+}
+void NetClient_SendArmourOp(NetClient& c, uint8_t op, uint8_t slot, const std::string& item, const std::string& data) { // (#3345)
+    if (c.state != NetClient::State::Joined || (op != 1 && op != 2) || slot >= kNetArmourSlots) return;
+    if (op == 1 && item.empty()) return;
+    MsgArmourOp q; q.op = op; q.slot = slot; q.item = item; q.data = data;
     SendMsg(c, q);
 }
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data) { // (#865; #1446 data)
@@ -1183,6 +1384,44 @@ TEST(NetClientInventory, ReplayingTheServersJournalGivesTheSameItems) {
     // A change to an item the client never heard of: nothing happens.
     ApplyInventoryDelta(client, MsgInventoryDelta{ "stone_pickaxe", -1.0, "h=nothing", {} });
     EXPECT_EQ(client.countInstances("stone_pickaxe"), 1);
+}
+
+TEST(NetClientStatus, TheHitByteAppliesTheStatusToOurSurvival) {
+    SurvivalState sv;
+    NetClient_ApplyHitStatus(sv, 4); // StatusKind::Poison
+    EXPECT_GT(sv.status.poison, 0.0f);
+    NetClient_ApplyHitStatus(sv, (uint8_t)StatusKind::Burn);
+    EXPECT_GT(sv.status.burn, 0.0f);
+    sv.status = StatusState{};
+    NetClient_ApplyHitStatus(sv, 0); // none: nothing
+    EXPECT_FALSE(sv.status.any());
+    NetClient_ApplyHitStatus(sv, 6); // past Shock: a malformed byte applies nothing
+    EXPECT_FALSE(sv.status.any());
+}
+
+TEST(NetClientHitFx, TurnedHitsReadByTheHostsCaptions) {
+    EXPECT_EQ(HitTurnedCaption(1, "boar"), "Parried! The boar staggers");
+    EXPECT_EQ(HitTurnedCaption(2, "boar"), "You dodge the boar");
+    EXPECT_EQ(HitTurnedCaption(4, "boar"), "You block the boar");
+    EXPECT_EQ(HitTurnedCaption(0, "boar"), "") << "a landed hit is not one of the three";
+}
+
+// #3550: a SyncData entry inflates capped at its stored size; an over-cap result leaves plain empty.
+TEST(NetClientSync, SyncInflateCapsAtTheStoredSize) {
+    std::vector<unsigned char> raw(2048);
+    for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)(i * 3 + 11);
+    int z = 0;
+    unsigned char* comp = CompressData(raw.data(), (int)raw.size(), &z);
+    ASSERT_TRUE(comp != nullptr && z > 0);
+    const std::vector<uint8_t> buf(comp, comp + z);
+    std::vector<uint8_t> plain;
+    SyncInflate(buf, (uint32_t)raw.size(), plain);
+    EXPECT_EQ(plain, raw); // a valid stream round-trips
+    SyncInflate(buf, 16, plain);
+    EXPECT_TRUE(plain.empty()) << "over the stored-size cap";
+    SyncInflate(std::vector<uint8_t>(), 64, plain);
+    EXPECT_TRUE(plain.empty()) << "empty entry";
+    MemFree(comp);
 }
 #endif
 
@@ -1310,5 +1549,104 @@ TEST(NetClientWelcome, JoinedClientTakesTheWelcomesDifficulty) {
     EXPECT_EQ(c.state, NetClient::State::Joined);
     EXPECT_EQ(worldDifficulty, 2);
     gNetRole = savedRole; worldDifficulty = savedDiff;
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+TEST(NetClientEditSounds, OwnSessionAndServerAreSilent) {
+    EXPECT_EQ(EditCueOf(NetPartOp::Place, false, 5, 5), 0); // own session: predicted already
+    EXPECT_EQ(EditCueOf(NetPartOp::Place, false, 0, 7), 0); // server's own edit
+}
+TEST(NetClientEditSounds, RemoteOpsMapToBuildAndDig) {
+    EXPECT_EQ(EditCueOf(NetPartOp::Place, false, 5, 7), 1);
+    EXPECT_EQ(EditCueOf(NetPartOp::BeltAdd, false, 5, 7), 1);
+    EXPECT_EQ(EditCueOf(NetPartOp::Form, true, 5, 7), 1);
+    EXPECT_EQ(EditCueOf(NetPartOp::Remove, false, 5, 7), 2);
+    EXPECT_EQ(EditCueOf(NetPartOp::BeltRemove, false, 5, 7), 2);
+    EXPECT_EQ(EditCueOf(NetPartOp::Form, false, 5, 7), 2); // unform = removal
+    EXPECT_EQ(EditCueOf(NetPartOp::NewPlot, false, 5, 7), 0);
+    EXPECT_EQ(EditCueOf(NetPartOp::Micro, false, 5, 7), 0);
+}
+TEST(NetClientEditSounds, CullBeyond48Metres) {
+    Audio_SetListener(DVec3(Vector3{0,0,0}), Vector3{0,1,0}, Vector3{0,0,1});
+    EXPECT_TRUE(EditCueAudible(DVec3(Vector3{10,0,0})));
+    EXPECT_FALSE(EditCueAudible(DVec3(Vector3{60,0,0})));
+}
+
+// (#1695) A tube-material net belt edit makes a tube run on the client's plot too (the wire carries neither kind
+// nor size).
+TEST(NetClientBelt, ATubeMaterialEditMakesATubeRunOnTheClientsPlot) {
+    Plot pl;
+    MsgPlotEdit e;
+    e.op = NetPartOp::BeltAdd; e.belt.id = 7; e.belt.material = "tube";
+    e.belt.points = { 0, 0, 56, 40, 0, 56 };
+    EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, e));
+    ASSERT_EQ(pl.belts.size(), 1u);
+    EXPECT_EQ(pl.belts[0].kind, ConduitKind::Tube);
+    EXPECT_EQ(pl.belts[0].size, kTubeWidth);
+    EXPECT_EQ(pl.belts[0].id, 7) << "the server's id, fixed up at 909";
+    MsgPlotEdit b;
+    b.op = NetPartOp::BeltAdd; b.belt.id = 8; b.belt.material = "basic";
+    b.belt.points = { 0, 0, 40, 40, 0, 40 };
+    EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, b));
+    ASSERT_EQ(pl.belts.size(), 2u);
+    EXPECT_EQ(pl.belts[1].kind, ConduitKind::Belt);
+}
+
+TEST(NetClientHitFx, TheKnockLandsInPendingPush) {
+    auto b = std::make_unique<Planetoid>("terra", DVec3{0,0,0}, Vector3{0,40,0}, 1.0f, 42u, 60000.0f);
+    const Vector3 w{1.0f,-2.0f,5.5f}; const Vector3 loc = Vector3Scale(b->dirToLocal(w), Vector3Length(w));
+    Player pl; MsgDamage dm; dm.hitFx = 1; dm.knockX = loc.x; dm.knockY = loc.y; dm.knockZ = loc.z;
+    NetClient_ApplyHitFx(pl, dm, b.get());
+    EXPECT_LT(Vector3Length(Vector3Subtract(pl.pendingPush, w)), 1e-3f);
+    Player pl2; MsgDamage dm2; NetClient_ApplyHitFx(pl2, dm2, b.get()); EXPECT_FLOAT_EQ(Vector3Length(pl2.pendingPush), 0.0f);
+    Player pl3; MsgDamage dm3; dm3.hitFx = 2; NetClient_ApplyHitFx(pl3, dm3, b.get()); EXPECT_FLOAT_EQ(Vector3Length(pl3.pendingPush), 0.0f);
+}
+
+// (#3907) The mirror records the server's hit (Offline: the client-only half returns early).
+TEST(NetClientDamage, TheMirrorRecordsTheServersHit) {
+    const NetRole saved = gNetRole; gNetRole = NetRole::Offline;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgDamage dm; dm.amount = 12.0f; dm.kind = (uint8_t)DamageKind::Bite; dm.dealt = 9.0f;
+    dm.type = (uint8_t)DamageType::Pierce; dm.extraAmount = 4.0f; dm.extraType = (uint8_t)DamageType::Cold; dm.outcome = 4; dm.hitFx = 2;
+    NetWriter wr; NetWrite(wr, dm); NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    gNetRole = saved;
+    EXPECT_EQ(c.damageTaken, 1);
+    EXPECT_FLOAT_EQ(c.lastDamageDealt, 9.0f);
+    EXPECT_EQ(c.lastDamageType, (uint8_t)DamageType::Pierce);
+    EXPECT_FLOAT_EQ(c.lastDamageExtraAmount, 4.0f);
+    EXPECT_EQ(c.lastDamageExtraType, (uint8_t)DamageType::Cold);
+    EXPECT_EQ(c.lastDamageOutcome, 4);
+    EXPECT_TRUE(c.lastDamageBlocked);
+}
+
+// (#3907) The victim's number: Split's parts when it landed; nothing when turned aside or nothing dealt.
+TEST(NetClientDamage, VictimNumbersSplitAndTurnedAsideFloatNothing) {
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    DVec3 local{ 1, 2, 3 };
+    MsgDamage dm; dm.hasSource = false; dm.dealt = 12.0f; dm.amount = 8.0f; dm.extraAmount = 4.0f; dm.outcome = 0;
+    DamageNumbers_Reset(); DamageFeedbackNumbers(&body, local, dm);
+    ASSERT_EQ(DamageNumbers_Live(), 1);
+    const DamageNumber* n = DamageNumbers_At(0); ASSERT_TRUE(n);
+    float p1 = 0.0f, p2 = 0.0f; DamageNumbers_Split(12.0f, 8.0f, 4.0f, p1, p2);
+    EXPECT_FLOAT_EQ(n->value, p1); EXPECT_FLOAT_EQ(n->extra, p2); EXPECT_TRUE(n->taken);
+    DamageNumbers_Reset(); dm.outcome = 3; DamageFeedbackNumbers(&body, local, dm); // turned aside
+    EXPECT_EQ(DamageNumbers_Live(), 0);
+    DamageNumbers_Reset(); dm.outcome = 0; dm.dealt = 0.0f; DamageFeedbackNumbers(&body, local, dm); // nothing dealt
+    EXPECT_EQ(DamageNumbers_Live(), 0);
+}
+
+// (#2079) The host's flare on a body we know: the same flare here (its own burn, the default).
+TEST(NetClientFlare, TheServersFlareThrowSpawnsAReplica) {
+    Flares_Clear();
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body.netId = 42;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgFlareThrow m; m.id = 7; m.body = 42; m.from = DVec3{ 1.0, 2.0, 3.0 }; m.vel = { 0.0f, 12.0f, 0.0f };
+    NetWriter wr; NetWrite(wr, m); NetMessage msg; msg.data = wr.bytes; OnMessage(c, msg);
+    EXPECT_EQ(Flares_Count(), 1);
+    Flares_Clear();
 }
 #endif

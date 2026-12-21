@@ -334,6 +334,7 @@ struct Compiler {
             }
         for (auto a = kinds.begin(); a != kinds.end(); ++a) for (auto b = std::next(a); b != kinds.end(); ++b) if (Mana_Cancels(*a, *b)) ++st.dissonancePairs;
         st.windupMs = std::min(2000, (350 + 80 * (st.casts - 1)) * f.windupPermille / 1000);
+        int afterMs = 0;   // (#3695) the longest payload delay of this step, in ms
 
         std::vector<int> tick(plan.nodes.size(), 0);
         for (int i = st.first; i < st.first + st.count; ++i) {
@@ -345,12 +346,13 @@ struct Compiler {
                 for (const PlanTrigger& tr : plan.nodes[pn.parent].triggers) {
                     if (std::find(tr.children.begin(), tr.children.end(), i) == tr.children.end()) continue;
                     if (tr.pulseTick > 0) base = tick[pn.parent] + std::min(tr.pulseTick, life);   // (#2898) in flight, from the launch
-                    else if (tr.token == tokAfter) base += tr.param * kSpellTenthTicks;
+                    else if (tr.token == tokAfter) { base += tr.param * kSpellTenthTicks; afterMs = std::max(afterMs, tr.param * 100); }
                 }
             }
             tick[i] = base + pn.delayTicks;
             st.lastTick = std::max(st.lastTick, tick[i] + pn.lifeTicks);
         }
+        st.windupMs = std::min(2000, st.windupMs + afterMs);   // (#3695) the payload delay is part of the wind-up, cap as before
     }
 
     bool Run() {
@@ -416,6 +418,29 @@ const char* SpellError_Name(SpellError e) {
     return names[(int)e];
 }
 
+namespace {
+// (#3698) reason per SpellError code, enum order.
+const char* const kErrorReasons[] = {
+    "", "This spell can't be read.", "This spell is too large to inscribe.", "Unknown part.",
+    "A part is not in your tome yet.", "A part's number is out of range.", "A wire leads nowhere.",
+    "Parts that cannot be wired are joined.", "That pin holds one wire.", "These parts form a loop.",
+    "Too many parts for this focus.", "Nothing is wired to Cast.", "A modifier changes nothing.",
+    "A part has nothing to cast.", "A branch has no part on its first pin.", "Echo only works inside a trigger.",
+    "A carrier carries no effect.", "A carrier carries too many effects.",
+    "Two effects cancel each other on one carrier.", "An effect does nothing through this carrier.",
+    "A trigger never happens on this carrier.", "A trigger has nothing to release.",
+    "Triggers nest too deep.", "This casts more than this focus can hold.",
+    "This spell runs longer than 14 s.", "This costs more than a full pool.", "Not connected to Cast.",
+    "A modifier has no effect on this part."
+};
+static_assert(sizeof(kErrorReasons) / sizeof(kErrorReasons[0]) == (size_t)SpellError::NoUse + 1, "reasons out of step");
+}
+
+std::string SpellError_Text(SpellError e) {
+    if (e == SpellError::None) return std::string();
+    return std::string(SpellError_Name(e)) + ": " + kErrorReasons[(int)e];
+}
+
 bool Spell_Compile(const CompileInput& in, SpellPlan& out, std::vector<SpellIssue>& issues) {
     issues.clear();
     if (!in.graph || !in.focus) return false;
@@ -459,12 +484,12 @@ std::string SpellPlan_Dump(const SpellPlan& p) {
     return s;
 }
 
-namespace {
-std::string DescribeNode(const SpellPlan& p, int i) {
+// (#3694) The words SpellPlan_Describe uses, shared with the editor's cast tree:
+std::string SpellPlan_NodeText(const SpellPlan& p, int i) {
     const PlanNode& n = p.nodes[i];
     const auto& toks = SpellTokens_All();
     std::string s;
-    if (!n.conds.empty()) s += std::string(n.conds.back().want ? "If " : "Otherwise, if not ") + (p.ifs[n.conds.back().ifId].cond == SpellCond::Hurt ? "hurt" : p.ifs[n.conds.back().ifId].cond == SpellCond::Creature ? "creature" : "?") + ": ";
+    if (!n.conds.empty()) s += std::string(n.conds.back().want ? "If " : "Otherwise, if not ") + SpellCond_Word(p.ifs[n.conds.back().ifId].cond) + ": ";
     for (int m : n.mods) s += toks[m].name + " ";
     s += toks[n.carrier].name;
     switch (toks[n.carrier].Shape()) {   // the carrier's reach, by shape (dm -> m)
@@ -476,13 +501,24 @@ std::string DescribeNode(const SpellPlan& p, int i) {
     s += ": ";
     for (size_t e = 0; e < n.effects.size(); ++e) s += (e ? " + " : "") + toks[n.effects[e]].name;
     if (n.delayTicks > 0) s += Fmt(" (+%.2f s)", n.delayTicks / 60.0);
-    for (const PlanTrigger& t : n.triggers) {
-        if (t.pulseTick > toks[t.token].pulseTicks || t.bounceIdx > 1) continue;   // (#2898) the later pulses and bounces repeat the first: said once
-        s += ". " + toks[t.token].name;
-        if (t.pulseTick > 0) s += Fmt(" x%d", toks[t.token].pulses);
-        if (t.bounceIdx > 0) s += Fmt(" x%d", n.bounces);
-        if (t.param > 0) s += Fmt(" %.1f s", t.param / 10.0);
-        s += ": ";
+    return s;
+}
+
+std::string SpellPlan_TriggerText(const SpellPlan& p, int node, const PlanTrigger& t) {
+    const auto& toks = SpellTokens_All();
+    std::string s = toks[t.token].name;
+    if (t.pulseTick > 0) s += Fmt(" x%d", toks[t.token].pulses);
+    if (t.bounceIdx > 0) s += Fmt(" x%d", p.nodes[node].bounces);
+    if (t.param > 0) s += Fmt(" %.1f s", t.param / 10.0);
+    return s;
+}
+
+namespace {
+std::string DescribeNode(const SpellPlan& p, int i) {
+    std::string s = SpellPlan_NodeText(p, i);
+    for (const PlanTrigger& t : p.nodes[i].triggers) {
+        if (t.pulseTick > SpellTokens_All()[t.token].pulseTicks || t.bounceIdx > 1) continue;   // (#2898) the later pulses and bounces repeat the first: said once
+        s += ". " + SpellPlan_TriggerText(p, i, t) + ": ";
         for (size_t c = 0; c < t.children.size(); ++c) s += (c ? "; " : "") + DescribeNode(p, t.children[c]);
     }
     return s;
@@ -606,6 +642,22 @@ TEST(SpellCompile, AfflictionCosts) {
     EXPECT_EQ(bl.plan.steps[0].burdenNodes, 0);
 }
 
+TEST(SpellCompile, TripleAndTheStateConditions) {   // (#2902)
+    LoadAll();
+    const Result t = Compile("g1/rt,tp,to,bu,to,bu,to,bu/0.0-1,1.0-2,1.1-4,1.2-6,2.0-3,4.0-5,6.0-7", "scepter");
+    ASSERT_TRUE(t.ok) << Codes(t);
+    EXPECT_EQ(t.plan.nodes.size(), 3u) << "three outputs, three touches";
+    const char* ids[] = { "ig", "iw", "id", "il" };
+    const SpellCond conds[] = { SpellCond::Ground, SpellCond::Wet, SpellCond::Dark, SpellCond::Ley };
+    for (int i = 0; i < 4; ++i) {
+        const std::string g = std::string("g1/rt,") + ids[i] + ",to,bu,se,he/0.0-1,1.0-2,2.0-3,1.1-4,4.0-5";
+        const Result r = Compile(g.c_str());
+        ASSERT_TRUE(r.ok) << ids[i] << ": " << Codes(r);
+        ASSERT_EQ(r.plan.ifs.size(), 1u) << ids[i];
+        EXPECT_EQ(r.plan.ifs[0].cond, conds[i]) << ids[i];
+    }
+}
+
 TEST(SpellCompile, IfCreaturePrices) {
     LoadAll();
     const Result r = Compile("g1/rt,ic,to,bu,se,he/0.0-1,1.0-2,2.0-3,1.1-4,4.0-5");
@@ -725,6 +777,14 @@ TEST(SpellCompile, LastTickOfANestedAfter) {
     EXPECT_EQ(r.plan.nodes[0].triggers[0].param, 10);
 }
 
+TEST(SpellCompile, PayloadDelayCountsIntoWindup) {
+    LoadAll();
+    const Result r = Compile(Graph("g1/rt,to,bu,af:10,to,bu/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5"), Focus("scepter"));
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.steps[0].casts, 2);
+    EXPECT_EQ(r.plan.steps[0].windupMs, 1559) << "(350 + 80) x 1.3 = 559 plus the after 1 s payload delay (#3695)";
+}
+
 TEST(SpellCompile, DumpIsStable) {
     LoadAll();
     const Result r = Compile(SpellGraph_Starter(), Focus("wand"));
@@ -802,6 +862,22 @@ TEST(SpellCompile, AnErrorNamesItsNode) {
     ASSERT_NE(i, nullptr);
     EXPECT_EQ(i->node, 1);
     EXPECT_EQ(i->text, "Touch carries no effect.");
+}
+
+TEST(SpellCompile, KnownBadGraphYieldsNamedText) {
+    LoadAll();
+    const Result r = Compile("g1/rt,to/0.0-1");
+    ASSERT_NE(Find(r, SpellError::NoEffect), nullptr);
+    EXPECT_EQ(SpellError_Text(SpellError::NoEffect), "NoEffect: A carrier carries no effect.");
+}
+
+TEST(SpellCompile, EveryCodeHasNamedText) {
+    EXPECT_EQ(SpellError_Text(SpellError::None), "");
+    for (int c = 1; c <= (int)SpellError::NoUse; ++c) {
+        const std::string p = std::string(SpellError_Name((SpellError)c)) + ": ", t = SpellError_Text((SpellError)c);
+        EXPECT_EQ(t.compare(0, p.size(), p), 0);
+        EXPECT_GT(t.size(), p.size());
+    }
 }
 
 TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {
@@ -931,6 +1007,22 @@ TEST(SpellCompile, BurstTakesNoOnHitAndABoltMayHeal) {
     const Result r = Compile("g1/rt,bo,he/0.0-1,1.0-2");
     ASSERT_TRUE(r.ok) << Codes(r);
     EXPECT_EQ(r.plan.steps[0].costTenths, 180);
+}
+
+TEST(SpellCompile, ModifiersDoNotCrossATrigger) {   // (#3695, user 2026-12-11) each trigger starts a fresh shot state
+    LoadAll();
+    BoltAndBurstRows rows;
+    const Result r = Compile("g1/rt,pw,rg,bo,bu,oh,br,bu/0.0-1,1.0-2,2.0-3,3.0-4,3.1-5,5.0-6,6.0-7");
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.nodes.size(), 2u);
+    EXPECT_EQ(std::string(SpellTokens_All()[r.plan.nodes[0].carrier].code), "bo");
+    EXPECT_EQ(r.plan.nodes[0].mods.size(), 2u) << "the bolt wears the modifiers";
+    EXPECT_EQ(r.plan.nodes[0].powerPermille, 1500);
+    EXPECT_EQ(r.plan.nodes[1].parent, 0);
+    EXPECT_EQ(std::string(SpellTokens_All()[r.plan.nodes[1].carrier].code), "br");
+    EXPECT_TRUE(r.plan.nodes[1].mods.empty()) << "the on_hit payload starts a fresh shot state";
+    EXPECT_EQ(r.plan.nodes[1].powerPermille, 1000);
+    EXPECT_EQ(r.plan.nodes[1].reachDm, 40) << "the burst keeps its own reach, unmodified";
 }
 
 // (#2820; decisions.md 2026-11-30, question 6) The shipped touch finds players, so Touch -> Heal on a friend is legal.

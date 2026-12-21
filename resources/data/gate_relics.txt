@@ -1,0 +1,11 @@
+# The relic pieces that repair one end of a rift gate (#3859, step 2 of #3804).
+# One line per piece: "piece <item id> <count>". The repair trigger (later slice) takes
+# them from inventory; the frame is rebuilt from local materials.
+# GUESS (ruling pending in #3859): ancient_relic is real (the #3804 key piece); relic_shard and
+# relic_dust are new ids, not in items.txt yet.
+piece ancient_relic 1
+piece relic_shard 4
+piece relic_dust 8
+# (#3860) A gate jump consumes one of these (ruling 2026-12-11; GUESS).
+charge relic_dust
+charge quartz

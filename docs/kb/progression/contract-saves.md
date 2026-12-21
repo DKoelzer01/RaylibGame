@@ -5,11 +5,11 @@ kind: contract
 area: progression
 areas: [progression, core]
 topics: [saves, factory, research]
-sources: [src/engine/factory.cpp:Factory::Save, src/engine/factory.cpp:Factory::LoadSaved, src/engine/saveversion.h:kSaveVersion, src/engine/plots.h:PartSaveName, src/engine/inventory.h:RetiredItem, src/space/research.h:ResearchState, tools/ci/protocol_reservations.txt, "#1881", "#1933", "#1302", "#1693"]
-paths: [src/engine/factory.cpp, src/engine/saveversion.h, src/engine/plots.h, src/space/research.cpp]
+sources: [src/engine/factory.cpp:Factory::Save, src/engine/factory.cpp:Factory::LoadSaved, src/engine/saveversion.h:kSaveVersion, src/engine/plots.h:PartSaveName, src/engine/inventory.h:RetiredItem, src/space/research.h:ResearchState, tools/ci/protocol_reservations.txt, "#1881", "#1933", "#1302", "#1693", "#3770"]
+paths: [src/engine/factory.cpp, src/engine/saveversion.h, src/engine/plots.h, src/space/research.cpp, src/space/researchgate.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-14 a21b7d48 kb-progression-contract-cards-3893j
 status: reviewed
 ---
 `kSaveVersion` is 14 (`src/engine/saveversion.h`). A new version is reserved first as a `save <n>` line in
@@ -31,12 +31,18 @@ changes are noted in the PR (#1693 (versioned saves with migration steps)).
 - A far plot in summary is advanced to now before it is written; mode and caps are saved (`sum`, `cap`, `ecap`; #1302).
 - Part types are saved by name through the part palette (`PartSaveName`, `PartPalette_*`), not by enum number.
 - A new optional token on the `m` line is backward compatible; a new positional field is not.
+- Save writes a `machines N` header and the load reads exactly N machine lines after it: a new per-machine line type must count into N before the header is written (the `b` belt lines did the same). Additive tokens keep kSaveVersion 14; a `b` line packs 64 items per line.
 
 **Weak point:** the main recipe is a bare index (`progression.gotcha-saved-recipe-index`); `mbjob` and `cap` write the
 index with its first output's name.
 
 **Research** is per team: `team_research <id> ... team_research_end` (`ResearchState::Text` / `FromText`), with a
-`ladder_migrated` line so the migration runs once.
+`ladder_migrated` line so the migration runs once. Each latched milestone writes one `milestone <tier> <line>` line;
+when the `gMilestoneSaveFields` hook (src/space/research.h, installed by `ResearchGate_LoadMilestonesText`, #3770) is set
+it appends ` T<tier>-<track>-<n>` plus ` latch` or ` persistent` - the milestone data line's track column (TEC, MAG, EXP
+or CIV, default TEC) and its latch flag. The fields are additive trailing text: `FromText` loads an old two-field line
+unchanged, a well-formed id wins over the fields and an unparseable id leaves the fields, and no `kSaveVersion` bump is
+needed. In play `Mark` latches a line when it completes; a `persistent` line does not latch on its first pass (#3770).
 
 **Magic** adds no factory save format: essence is a stack named `essence_<aspect>`; pipe runs' aspects and siphon and lab
 variants are recomputed by the main thread.

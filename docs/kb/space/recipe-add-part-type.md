@@ -8,7 +8,7 @@ sources: [src/engine/plots.h:PartType, src/engine/plots.cpp:kPartSaveNames, src/
 paths: [src/engine/plots.h, src/engine/plots.cpp, src/engine/netproto.h, tools/ci/protocol_reservations.txt, src/space/stationvolumes.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-13 2b63374d Space cards p2-3893-batch6
 status: reviewed
 ---
 What the Hatch and Airlock (#1275, PR #2790) touched, in the order to do it. A part type is a manual change over
@@ -22,7 +22,12 @@ several files with a protocol number: not a code_worker chunk.
    `HatchOpen`). A rocket part also needs its own term in `IsRocketPart`.
 3. **`src/engine/plots.cpp`,** every table and switch over part types: `kPartSaveNames` (a `static_assert` fails the
    build if it is missing), `PartName`, `PartCostItem` (the item that places it), and the colour, pattern and shape
-   switches further down (the hatch shares the Fence and Gate board shape).
+   switches further down (the hatch shares the Fence and Gate board shape). The cell and shape table is `PartCells`
+   (static in plots.cpp): it fills a part type's cells and `CellShape`s. A shape the build wheel offers must also be
+   listed in `kShapes` (plots.h, the wheel's order) and satisfy `IsShape` (plots.h, "structure: built from a
+   material"; extend its ranges when the new value falls outside). No resources/data file defines a piece's type,
+   cells, save name or display name: the enum and these code tables are the definition (the data files list the
+   piece's item, recipe and model, and a rocket part's mass, but never the piece itself).
 4. **`src/engine/netproto.h`:** set `kNetProtocol` to the reserved number and add a line to its history comment.
 5. **Data:** the item in `resources/data/items.txt`, its recipe in `recipes.txt` (mark a guessed cost `GUESS`); a
    rocket part also gets its mass line in `ship_parts.txt` (`space.rocket-stats`).

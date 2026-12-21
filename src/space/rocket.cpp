@@ -19,6 +19,8 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "ring.h"
 #include "factory.h"
 #include "frames.h"
+#include "researchgate.h"
+#include "deltav.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -35,7 +37,8 @@ namespace {
         return ready && (ascentAutopilot || (throttle > 0.0f && throttle * thrust > mass * surfaceGravity));
     }
     constexpr double kG0 = 9.80665;
-    constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the top matches "in orbit" (periapsis above 35 km)
+    constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the air top; "in orbit" is kRocketOrbitAltitude (40 km, rocket.h, #3693)
+    constexpr double kSoundingRocketAltitude = 20000.0; // m above the dominant body: tiers.txt tier 7 'find sounding_rocket' (#4312)
     constexpr double kMaxStep = 1.0 / 120.0;
     constexpr float kTurnAccel = 1.2f, kTurnRate = 0.7f;   // rad/s^2, rad/s (per guidance computer, capped)
 
@@ -77,6 +80,8 @@ namespace {
     bool mapView = false;
     std::map<std::string, float> heatLimit;             // item -> degrees C it survives
     double flightTime = 0.0;
+    double peakAltitude = 0.0;   // (#4312) the flight's peak altitude over the dominant body, m
+    bool soundingMarked = false; // (#4312) 'find sounding_rocket' already latched this flight
     RocketAutopilot autopilot = RocketAutopilot::Off;
     double autoTarget = 45000.0;
     int landings = 0, damage = 0;
@@ -217,6 +222,13 @@ namespace {
 
     float RocketMass(const RocketStats& s, float fuel) { return s.dryMass + fuel; }
 
+    void ScaleStageFuel(std::vector<StageSpec>& stages, float loadedFuel, float tankCapacity) {
+        // SplitStages reports each tank's capacity; the plot's fuel is ONE shared pool, not per-tank.
+        // Share each stage's capacity so the stage fuels add up to what is actually loaded.
+        const float share = tankCapacity > 0.0f ? loadedFuel / tankCapacity : 0.0f;
+        for (StageSpec& stage : stages) stage.fuel *= share;
+    }
+
     // Pad: the plot's cockpit centre in world space.
     bool CockpitCentre(const Planetoid& body, const Plot& plot, DVec3& out) {
         for (const Part& p : plot.parts)
@@ -242,6 +254,15 @@ namespace {
     // The ground body nearest a world point (not the rocket).
     Planetoid* GroundBody(Scene& world, const DVec3& p) { return NearestPlanetoid(world, (p - world.renderOrigin).toFloat()); }
 
+    // #3503: Land's scan: solid ground or the sea surface; 0.0f = nothing in range (float).
+    float ScanGroundAt(const Planetoid& body, Vector3 o, Vector3 up, float seaR) {
+        for (float s = 30.0f; s > -60.0f; s -= 0.1f) {
+            const Vector3 q = Vector3Add(o, Vector3Scale(up, s));
+            if (body.densityAt(q) >= ISO_LEVEL || (seaR > 0.0f && Vector3Length(q) < seaR)) return s;
+        }
+        return 0.0f;
+    }
+
     // Turn the vehicle plot back into a plot on `body`, upright on its grid, standing on the ground.
     void Land(Scene& world, Planetoid& body) {
         Planetoid* veh = Vehicle();
@@ -254,9 +275,9 @@ namespace {
         const DVec3 originL = body.toLocalD(originW);
         const Vector3 up = Vector3Normalize(originL.toFloat());
         const Vector3 o = originL.toFloat();
-        float groundAt = 0.0f;
-        for (float s = 30.0f; s > -60.0f; s -= 0.1f)
-            if (body.densityAt(Vector3Add(o, Vector3Scale(up, s))) >= ISO_LEVEL) { groundAt = s; break; }
+        // #3503: the sea surface counts as ground too.
+        const float seaR = body.field ? body.field->seaLevelRadius() : 0.0f;
+        float groundAt = ScanGroundAt(body, o, up, seaR);
         const Vector3 base = Vector3Add(o, Vector3Scale(up, groundAt + 0.05f - ymin * kCellSize));
         std::unique_ptr<Plot> plot = veh->plots->release(plotPtr);
         plot->origin = DVec3(base);
@@ -285,12 +306,27 @@ namespace {
         QuestBook_Count("rocket_landed");
     }
 
+    bool LaunchPadBelow(const Planetoid& body, const Plot& rocket) {
+        if (!body.plots) return false;
+        for (const std::unique_ptr<Plot>& p : body.plots->plots) {
+            for (const auto& kv : p->cells) {
+                if (p->parts[kv.second.part].type != PartType::LaunchPad) continue;
+                const Vector3 d = Vector3Subtract(p->toBody(CellCentre(kv.first)), rocket.origin.toFloat());
+                const float h = Vector3DotProduct(d, rocket.up);
+                if (h > 1.0f) continue;
+                if (Vector3Length(Vector3Subtract(d, Vector3Scale(rocket.up, h))) <= 4.0f) return true;
+            }
+        }
+        return false;
+    }
+
     // Lift off: the pad plot becomes the vehicle's.
     void Launch(Scene& world) {
         QuestBook_Count("launch");
         Planetoid* body = PadBody();
         Plot* plotPtr = PadPlot();
         if (!body || !plotPtr) return;
+        const bool fromPad = LaunchPadBelow(*body, *plotPtr);
         // Frame and mass.
         const Vector3 eW = body->dirToWorld(plotPtr->east), uW = body->dirToWorld(plotPtr->up), nW = body->dirToWorld(plotPtr->north);
         const DVec3 originW = body->toWorldD(plotPtr->origin);
@@ -327,10 +363,13 @@ namespace {
         vel = body->surfaceVelocity((com - world.renderOrigin).toFloat());
         angVel = { 0, 0, 0 };
         flightTime = 0.0;
+        peakAltitude = 0.0;
+        soundingMarked = false;
         world.objects.push_back(std::move(veh));
         state = RocketState::Flying;
         SyncVehicle(world);
         Audio_Play(Sfx::Build, 0.6f, 0.6f);
+        if (fromPad) ResearchGate_MarkBuild("rocket_on_pad"); // (#4312) lifted from a pad plot
     }
 
     // Steering toward a direction (world), as the guidance computer would.
@@ -463,6 +502,8 @@ namespace {
             if (cockpit) plot.damage[lead] = std::min(plot.damage[lead], 0.9f);
             if (plot.damage[lead] > before) {
                 GameUI_Toast(TextFormat("The %s is overheating: %.0f%% damaged (%.0f C, it takes %.0f C)", PartName(plot.parts[lead].type), plot.damage[lead] * 100.0f, temperature, limit));
+                if (const int stall = Audio_Sound("machine_stall"); stall >= 0) // (#4024) the overheat carries by a machine-trouble cue too
+                    Audio_PlaySound(stall, AudioBus::Machines, AudioPriority::Normal, 0.5f, 1.0f);
                 ++damage;
             }
             overheat = 0.0;
@@ -542,9 +583,10 @@ namespace {
         if (Frames_On()) { // (Plan 11 F5, #1457) the flight in its body frame, in doubles
             const std::vector<Planetoid*>& bodies = Planetoid::All();
             const bool moved = !rfValid || (com - rfCom).length() > 1e-6 || Vector3Distance(vel, rfVel) > 1e-4f;
-            // Launched, bounced, loaded or placed by a test: that state belongs to the step's start, but advanceBodies has
-            // already moved the bodies to its end, so converting it now puts it a step of the frame body's motion off (7.5 m
-            // entering a station's frame, rocket/station-hold). This step flies the global path; the frame state is
+            // Launched, bounced, loaded or placed by a test: that state comes from the body pose at the step's END --
+            // advanceBodies has already moved the bodies there, and Launch (which Rocket_Undock also calls) builds com/vel
+            // from that pose. Converting it against the step's start pose puts it a step of the frame body's motion off
+            // (7.5 m entering a station's frame, rocket/station-hold). This step flies the global path; the frame state is
             // seeded after it (below), at the instant the bodies are at.
             if (moved) rfValid = false;
             if (rfValid) {
@@ -619,6 +661,16 @@ namespace {
         const float w = Vector3Length(angVel);
         if (w > 1e-7f) rot = QuaternionNormalize(QuaternionMultiply(QuaternionFromAxisAngle(Vector3Scale(angVel, 1.0f / w), w * h), rot));
         flightTime += h;
+        if (stepEnd) { // (#4312) 'find sounding_rocket': the flight's peak altitude over the dominant body reaches 20 km (tiers.txt tier 7), once per flight
+            if (Planetoid* dom = Dominant(world, com)) {
+                const double alt = (com - dom->worldPos).length() - dom->radius * dom->scale;
+                if (alt > peakAltitude) peakAltitude = alt;
+                if (!soundingMarked && peakAltitude >= kSoundingRocketAltitude) {
+                    soundingMarked = true;
+                    ResearchGate_MarkFind("sounding_rocket");
+                }
+            }
+        }
         // Contacts: the rocket's bottom against the ground body below.
         if (flightTime < 1.0) return;
         static std::vector<Vector3> pts;
@@ -653,7 +705,7 @@ namespace {
             const float vn = Vector3DotProduct(vrel, gup);
             if (vn < 0.0f) vel = Vector3Subtract(vel, Vector3Scale(gup, vn * 1.3f));
             angVel = Vector3Scale(angVel, 0.5f);
-            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); GameUI_Toast("Impact: parts broken"); }
+            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); GameUI_Toast("Impact: parts broken"); Audio_Play(Sfx::Dig, 0.8f, 0.5f); } // (#4024) the impact carries by a low crunch
         }
     }
 
@@ -705,6 +757,7 @@ RocketStats Rocket_Stats(const Plot& plot, const Planetoid* body) {
     RocketStats s;
     float ispThrust = 0.0f;
     int rocketParts = 0;
+    std::vector<StagePart> stageParts;
     for (int pi = 0; pi < (int)plot.parts.size(); ++pi) {
         const Part& p = plot.parts[pi];
         if (p.type == PartType::Count) continue;
@@ -721,6 +774,7 @@ RocketStats Rocket_Stats(const Plot& plot, const Planetoid* body) {
             s.damage += dmg;
             if (dmg > 0.0f) ++s.damagedParts;
             ++rocketParts;
+            stageParts.push_back({ (float)p.origin.y, ps.mass, ps.fuel, ps.isp, ps.thrust * health, p.type == PartType::RocketEngine });
             if (p.type == PartType::RocketEngine && dmg < 1.0f) ++s.engines;
             if (p.type == PartType::FuelTank) { ++s.tanks; s.leak += 2.0f * dmg; } // 2 kg/s from a broken tank
             if (p.type == PartType::Cockpit) { ++s.cockpits; ++s.seats; s.airCapacity += 10.0f; }
@@ -730,7 +784,9 @@ RocketStats Rocket_Stats(const Plot& plot, const Planetoid* body) {
         } else {
             std::vector<std::pair<Int3, CellShape>> fp;
             Plot::Footprint(p, fp);
-            s.dryMass += (materialMass.count(item) ? materialMass[item] : 100.0f) * (float)fp.size();
+            const float dm = (materialMass.count(item) ? materialMass[item] : 100.0f) * (float)fp.size();
+            s.dryMass += dm;
+            stageParts.push_back({ (float)p.origin.y, dm });
         }
     }
     s.isp = s.thrust > 0.0f ? ispThrust / s.thrust : 0.0f;
@@ -747,6 +803,9 @@ RocketStats Rocket_Stats(const Plot& plot, const Planetoid* body) {
     s.twr = m0 > 0.0f ? s.thrust / (m0 * g) : 0.0f;
     s.deltaV = s.dryMass > 0.0f && s.isp > 0.0f ? (float)(s.isp * kG0 * log(m0 / s.dryMass)) : 0.0f;
     s.deltaVNeeded = needed;
+    std::vector<StageSpec> stages = SplitStages(stageParts);
+    ScaleStageFuel(stages, s.fuel, s.fuelCapacity);
+    s.stageDeltaV = StageDeltaVs(stages); // stages do not sum to s.deltaV: each assumes the ones above dropped
     if (s.cockpits == 0) s.missing.push_back("a cockpit");
     if (s.guidance == 0) s.missing.push_back("a guidance computer");
     if (s.engines == 0) s.missing.push_back("a rocket engine");
@@ -836,6 +895,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
     // Aboard.
     Plot* plot = CurrentPlot();
     if (!plot) { state = RocketState::None; return; }
+    bool launched = false; // (#3504) Launch ran this tick: com/vel come from the body pose at the step's end already
     if (input) {
         if (in.down(Act::Sprint)) throttle = std::min(1.0f, throttle + dt * 0.6f);
         if (in.down(Act::Down)) throttle = std::max(0.0f, throttle - dt * 0.6f);
@@ -852,13 +912,12 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         }
         if (in.hit(Act::WarpUp)) Rocket_SetWarp(warpLevel + 1);
         if (in.hit(Act::WarpDown)) Rocket_SetWarp(warpLevel - 1);
-        // Stations: K deploys the core (in orbit) or docks (near one); docked, T / Shift+T move fuel, U undocks.
-        if (in.hit(Act::Dock) && state == RocketState::Flying) { if (Station_Nearest(world, com, 400.0f)) Rocket_Dock(); else Rocket_DeployStation(); }
+        // Stations: docked, T / Shift+T move fuel, U undocks (K is handled after the flight step, below).
         if (in.hit(Act::Transfer) && Rocket_DockedAtStation()) {
             const float kg = Rocket_TransferFuel(in.down(Act::Sprint) ? -500.0f : 500.0f);
             GameUI_Toast(kg > 0.0f ? TextFormat("Took %.0f kg of fuel from the station", kg) : kg < 0.0f ? TextFormat("Gave the station %.0f kg of fuel", -kg) : "No fuel to move (or no room)");
         }
-        if (in.hit(Act::Undock) && Rocket_DockedAtStation()) Rocket_Undock();
+        if (in.hit(Act::Undock) && Rocket_DockedAtStation()) launched = Rocket_Undock();
         if (state == RocketState::OnPad && in.hit(Act::Use)) { Rocket_Exit(world); return; }
     }
     if (state == RocketState::OnPad) {
@@ -871,13 +930,16 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         if (LaunchWanted(throttle, st.ready, st.thrust, st.dryMass + st.fuel, body->surfaceGravity, ascent)) {
             if (ascent) throttle = 1.0f;
             Launch(world);
+            launched = true;
         } else if (throttle > 0.0f && !st.ready && input && in.down(Act::Sprint)) GameUI_Toast(TextFormat("Not ready: needs %s", st.missing.front().c_str()));
     }
     if (state == RocketState::Flying) {
         SyncVehicle(world); // the simulated pose again (Rocket_View drew it between steps)
-        int steps = std::max(1, (int)ceil(dt / kMaxStep));
-        const float h = dt / steps;
-        for (int i = 0; i < steps && state == RocketState::Flying; ++i) FlightStep(world, h, input, i == steps - 1);
+        if (!launched) { // (#3504) not in the tick Launch ran
+            int steps = std::max(1, (int)ceil(dt / kMaxStep));
+            const float h = dt / steps;
+            for (int i = 0; i < steps && state == RocketState::Flying; ++i) FlightStep(world, h, input, i == steps - 1);
+        }
         if (state == RocketState::Flying) {
             SyncVehicle(world);
             if (Planetoid* b = FlightBody(world)) { // render interpolation (#315)
@@ -894,11 +956,17 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
             player.velocity = vel;
         }
     }
+    // Stations: K docks (near one) or deploys the core (in orbit). (#3504) After the flight step: com/vel are at the step's
+    // end here, the instant advanceBodies and Station_Update already put the stations at (before it, a step of orbital motion apart).
+    if (input && in.hit(Act::Dock) && state == RocketState::Flying) { if (Station_Nearest(world, com, 400.0f)) Rocket_Dock(); else Rocket_DeployStation(); }
     // Warp only while coasting above the air: any burn, the air or leaving flight drops it to 1x.
     if (warpLevel > 0) {
         bool ok = state == RocketState::Flying && throttle <= 0.0f;
         if (ok) {
-            if (Planetoid* b = FlightBody(world)) {
+            // (#3504 follow-up) Altitude against Dominant (planet bodies only: station and rocket bodies are
+            // vehicles), not FlightBody: on the frame path near a station the frame body is the station, whose
+            // 6 m radius made alt ~14 m at 20 m distance and dropped warp beside the station.
+            if (Planetoid* b = Dominant(world, com)) {
                 const auto* pf = dynamic_cast<const PlanetField*>(b->field.get());
                 const double alt = (com - b->worldPos).length() - b->radius * b->scale;
                 if (pf && !pf->moon && alt < kAirTop) ok = false;
@@ -1092,10 +1160,16 @@ void Rocket_DrawHUD(Scene& world) {
         Plot* plot = body && body->plots ? body->plots->byId(aimPlot) : nullptr;
         if (!plot) return;
         const RocketStats s = Rocket_Stats(*plot, body);
-        DrawRectangle(x - 8, y - 8, w, 150 + 20 * (int)s.missing.size(), Fade(BLACK, 0.55f));
+        const int panelH = 150 + 20 * (int)s.missing.size() + (s.stageDeltaV.empty() ? 0 : 20);
+        DrawRectangle(x - 8, y - 8, w, panelH, Fade(BLACK, 0.55f));
         DrawText("ROCKET  launch check", x, y, 20, SKYBLUE); y += 26;
         DrawText(TextFormat("mass %.1f t (dry %.1f t)   thrust %.0f kN   TWR %.2f", (s.dryMass + s.fuel) / 1000.0f, s.dryMass / 1000.0f, s.thrust / 1000.0f, s.twr), x, y, 16, RAYWHITE); y += 20;
         DrawText(TextFormat("fuel %.0f / %.0f kg   delta-v %.0f m/s (orbit needs ~%.0f)", s.fuel, s.fuelCapacity, s.deltaV, s.deltaVNeeded), x, y, 16, RAYWHITE); y += 20;
+        if (!s.stageDeltaV.empty()) {
+            std::string line = "stages, bottom first: ";
+            for (size_t i = 0; i < s.stageDeltaV.size(); ++i) line += TextFormat("%s%.0f", i ? " + " : "", s.stageDeltaV[i]);
+            DrawText(TextFormat("%s m/s (each burns in turn)", line.c_str()), x, y, 16, RAYWHITE); y += 20;
+        }
         DrawText(TextFormat("%d engine(s), %d tank(s), %d landing leg(s)", s.engines, s.tanks, s.legs), x, y, 16, RAYWHITE); y += 24;
         if (s.damagedParts > 0) { DrawText(TextFormat("DAMAGE: %d part(s), %.0f%% overall%s - repair kits mend them (hotbar)", s.damagedParts, s.damage * 100.0f, s.leak > 0.0f ? ", tanks leaking" : ""), x, y, 16, ORANGE); y += 22; }
         if (s.airCapacity > 0.0f) { DrawText(TextFormat("Air: %.0f of %.0f min (oxygen canisters, I) - %d seat(s)", plot->air, s.airCapacity, s.seats), x, y, 16, plot->air > 0.0f ? RAYWHITE : ORANGE); y += 22; }
@@ -1106,14 +1180,20 @@ void Rocket_DrawHUD(Scene& world) {
     }
     if (mapView) { DrawOrbitMap(world); return; }
     const RocketTelemetry t = Rocket_Telemetry(world);
-    DrawRectangle(x - 8, y - 8, w, 190, Fade(BLACK, 0.55f));
+    float dvLeft = 0.0f; // m/s left on the current stack, KSP-style
+    if (Plot* vp = VehiclePlot()) {
+        const RocketStats st = Rocket_Stats(*vp, FlightBody(world));
+        if (st.isp > 0.0f) dvLeft = StageDeltaV(st.dryMass, t.fuel, st.isp);
+    }
+    DrawRectangle(x - 8, y - 8, w, 190 + (dvLeft > 0.0f ? 20 : 0), Fade(BLACK, 0.55f));
     DrawText(state == RocketState::OnPad ? "ROCKET  on the ground" : "ROCKET  flying", x, y, 20, SKYBLUE); y += 26;
     DrawText(TextFormat("%s: altitude %.0f m (%.0f m above ground)", t.body.c_str(), t.altitude, t.groundAltitude), x, y, 16, RAYWHITE); y += 20;
     DrawText(TextFormat("vertical %+.1f m/s   surface %.1f m/s   orbital %.0f m/s", t.verticalSpeed, t.surfaceSpeed, t.orbitalSpeed), x, y, 16, RAYWHITE); y += 20;
     if (t.apoapsis < 0) DrawText(TextFormat("escaping   periapsis %.1f km", t.periapsis / 1000.0), x, y, 16, YELLOW);
-    else DrawText(TextFormat("apoapsis %.1f km   periapsis %.1f km%s", t.apoapsis / 1000.0, t.periapsis / 1000.0, t.periapsis > 35000.0 ? "   IN ORBIT" : ""), x, y, 16, t.periapsis > 35000.0 ? GREEN : RAYWHITE);
+    else DrawText(TextFormat("apoapsis %.1f km   periapsis %.1f km%s", t.apoapsis / 1000.0, t.periapsis / 1000.0, t.periapsis > kRocketOrbitAltitude ? "   IN ORBIT" : ""), x, y, 16, t.periapsis > kRocketOrbitAltitude ? GREEN : RAYWHITE);
     y += 20;
     DrawText(TextFormat("throttle %3.0f%%   fuel %.0f kg   TWR %.2f   %.0f C   warp %.0fx", t.throttle * 100.0f, t.fuel, t.twr, temperature, Rocket_Warp()), x, y, 16, temperature > 700.0f ? ORANGE : RAYWHITE); y += 24;
+    if (dvLeft > 0.0f) { DrawText(TextFormat("delta-v left ~%.0f m/s", dvLeft), x, y, 16, RAYWHITE); y += 20; }
     DrawText("Shift / Ctrl throttle   X cut   W/S A/D Z/C steer   M map   , . warp", x, y, 14, Fade(RAYWHITE, 0.75f)); y += 18;
     if (state == RocketState::OnPad) DrawText("E leave the cockpit", x, y, 14, Fade(RAYWHITE, 0.75f));
     // (#1275) Docking aid: a station within 2 km: range to its nearest part, relative speed, closest approach if nothing
@@ -1125,7 +1205,7 @@ void Rocket_DrawHUD(Scene& world) {
             const DockAid aid = ComputeDockAid(part - com, DVec3(st->linearVelocity) - DVec3(vel), DVec3(0, 0, 0), DVec3(0, 0, 0));
             const double rel = std::sqrt(aid.closingSpeed * aid.closingSpeed + aid.lateralSpeed * aid.lateralSpeed);
             const bool ready = aid.range <= kDockRange && rel <= kDockSpeed;
-            const int by = 290 + 190; // under the flight box
+            const int by = 290 + 190 + (dvLeft > 0.0f ? 20 : 0); // under the flight box
             DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
             DrawText(TextFormat("STATION  range %.0f m   relative %.1f m/s (closing %+.1f)", aid.range, rel, aid.closingSpeed), x, by, 16, ready ? GREEN : RAYWHITE);
             DrawText(TextFormat("closest %.0f m in %.0f s   %s", aid.closestApproach, aid.timeToClosest,
@@ -1148,6 +1228,8 @@ void Rocket_Reset() {
     overheat = 0.0;
     mapView = false;
     flightTime = 0.0;
+    peakAltitude = 0.0;
+    soundingMarked = false;
     landings = damage = 0;
     lastTouchdown = 0.0f;
 }
@@ -1158,7 +1240,7 @@ void Rocket_Save(FILE* f) {
     fprintf(f, "rocket flying %.6f %.6f %.6f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %f %.3f\n", com.x, com.y, com.z, vel.x, vel.y, vel.z,
             rot.x, rot.y, rot.z, rot.w, angVel.x, angVel.y, angVel.z, comLocal.x, comLocal.y, comLocal.z, throttle, plot->fuel, flightTime);
     Planetoid* v = Vehicle();
-    v->plots->save(f);
+    v->plots->save(f, v->netId);
     Factory::Save(f, v->id); // its machines' contents
     fprintf(f, "rocket_id %llu\n", (unsigned long long)v->netId); // its own line: older builds skip it (#317)
     // (Plan 11 F7a, #2074) The frame state the flight runs on, in double: without it a load re-seeded it from the float
@@ -1454,6 +1536,8 @@ TEST(RocketReset, ClearsPerFlightState) {
     overheat = 5;
     mapView = true;
     flightTime = 77;
+    peakAltitude = 25000.0;
+    soundingMarked = true;
     landings = 2;
     damage = 4;
     lastTouchdown = 3;
@@ -1466,9 +1550,130 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(overheat, 0.0);
     EXPECT_EQ(mapView, false);
     EXPECT_EQ(flightTime, 0.0);
+    EXPECT_EQ(peakAltitude, 0.0);
+    EXPECT_FALSE(soundingMarked);
     EXPECT_EQ(landings, 0);
     EXPECT_EQ(damage, 0);
     EXPECT_EQ(lastTouchdown, 0.0f);
+}
+
+TEST(RocketPad, ScanFindsPadBelowAndMissesFar) {
+    auto scan = [](double padX, double padY, bool ownPlot) {
+        Planetoid body("padtest", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+        body.plots = std::make_unique<PlotSet>();
+        auto add = [&](DVec3 origin) {
+            auto p = std::make_unique<Plot>();
+            p->origin = origin; p->east = { 1, 0, 0 }; p->up = { 0, 1, 0 }; p->north = { 0, 0, -1 };
+            return body.plots->adopt(std::move(p));
+        };
+        Plot* rocket = add(DVec3(0.0, 1000.0, 0.0));
+        Plot* target = ownPlot ? rocket : add(DVec3(padX, padY, 0.0));
+        target->place(Part{ PartType::LaunchPad, Int3{ 0, 0, 0 }, 0 });
+        return LaunchPadBelow(body, *rocket);
+    };
+    EXPECT_TRUE(scan(0.0, 999.0, false));
+    EXPECT_TRUE(scan(0.0, 1000.0, true));
+    EXPECT_FALSE(scan(10.0, 999.0, false));
+    EXPECT_FALSE(scan(0.0, 1010.0, false));
+}
+
+TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
+    Planetoid terra("terra", DVec3(0.0, 0.0, 0.0), Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 42u, 60000.0f);
+    terra.kind = BodyKind::Planet; // Terra-like: line = 35 km air top, up-switch 36.75 km
+    const double upSwitch = 1.05 * Frames_AltitudeLine(terra);
+    EXPECT_GT(kRocketOrbitAltitude, upSwitch + 1000.0) << "orbit threshold must clear the frame up-switch by 1 km (#3693)";
+}
+
+TEST(RocketSoundingRocket, HookIdMatchesTheTier7Milestone) {
+    EXPECT_EQ(kSoundingRocketAltitude, 20000.0);
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(ResearchGate_LoadMilestones()) << "resources/data/tiers.txt (tests run from the repo root)";
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkFind("sounding_rocket");
+    const TierMilestone* m = ResearchGate_Milestone(7);
+    ASSERT_NE(m, nullptr);
+    int l = -1;
+    for (int i = 0; i < (int)m->lines.size(); ++i)
+        for (const MilestoneOption& o : m->lines[i].options)
+            if (o.kind == "find" && o.what == "sounding_rocket") l = i;
+    ASSERT_GE(l, 0) << "tiers.txt tier 7 has no 'find sounding_rocket' line";
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 7, l }), 1u) << "the flight hook latched the shipped find line";
+    ResearchGate_MarkBuild("rocket_on_pad");
+    int b = -1;
+    for (int i = 0; i < (int)m->lines.size(); ++i)
+        for (const MilestoneOption& o : m->lines[i].options)
+            if (o.kind == "build" && o.what == "rocket_on_pad") b = i;
+    ASSERT_GE(b, 0) << "tiers.txt tier 7 has no 'build rocket_on_pad' line";
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 7, b }), 1u) << "the pad launch latched the shipped build line";
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+namespace {
+    struct SeaTestField : DensityField { // rock below floorR, sea level at seaR
+        float seaR = 1000.0f, floorR = 985.0f;
+        float baseDensity(Vector3 p) const override { return Vector3Length(p) < floorR ? 1.0f : 0.0f; }
+        VoxelMaterial material(Vector3, float) const override { return VoxelMaterial::Rock; }
+        Vector3 fallbackUp(Vector3 p) const override { return Vector3Normalize(p); }
+        float maxRadius() const override { return seaR; }
+        float seaLevelRadius() const override { return seaR; }
+    };
+}
+
+TEST(RocketLandScan, StopsAtSeaSurfaceOverShallowWater) {
+    Planetoid b("seatest", DVec3(0.0, 0.0, 0.0), Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 1000.0f);
+    auto f = std::make_shared<SeaTestField>();
+    b.field = f;
+    const Vector3 o{ 0.0f, 1010.0f, 0.0f }, up{ 0.0f, 1.0f, 0.0f }; // 10 m above sea level
+    // 15 m of water: sea surface s = -10, not the seabed s ~ -25.
+    EXPECT_NEAR(ScanGroundAt(b, o, up, 1000.0f), -10.0f, 0.3f);
+    // No sea: the seabed, as before.
+    EXPECT_NEAR(ScanGroundAt(b, o, up, 0.0f), -25.0f, 0.3f);
+    // Ground above sea level wins.
+    f->floorR = 1012.0f;
+    EXPECT_NEAR(ScanGroundAt(b, o, up, 1000.0f), 2.0f, 0.3f);
+    // Deep water: 900 out of range: 0 = float.
+    f->floorR = 800.0f;
+    EXPECT_EQ(ScanGroundAt(b, o, up, 900.0f), 0.0f);
+}
+
+TEST(RocketStages, ScaleStageFuelSharesByCapacity) {
+    std::vector<StageSpec> stages = { { 0, 1500, 0 }, { 0, 500, 0 } };
+    ScaleStageFuel(stages, 1000.0f, 2000.0f);
+    EXPECT_NEAR(stages[0].fuel, 750.0f, 1e-3f);
+    EXPECT_NEAR(stages[1].fuel, 250.0f, 1e-3f);
+    stages = { { 0, 1500, 0 }, { 0, 500, 0 } };
+    ScaleStageFuel(stages, 1000.0f, 0.0f);
+    EXPECT_NEAR(stages[0].fuel, 0.0f, 1e-3f);
+    EXPECT_NEAR(stages[1].fuel, 0.0f, 1e-3f);
+}
+
+TEST(RocketStages, BenchRocketStackSplitsAndBurns) {
+    // rocket_test.cpp:52-55; ship_parts.txt: engine 600 kg, 120 kN, isp 300; tank 200 kg, 1500 kg.
+    std::vector<StagePart> parts = {
+        { 0, 600, 0, 300, 120000, true },
+        { 2, 200, 1500, 0, 0, false },
+        { 4, 200, 1500, 0, 0, false },
+        { 6, 200, 1500, 0, 0, false },
+        { 8, 200, 1500, 0, 0, false }
+    };
+    std::vector<StageSpec> stages = SplitStages(parts);
+    ASSERT_EQ(stages.size(), 1u);
+    EXPECT_NEAR(stages[0].dryMass, 1400.0f, 1.0f);
+    EXPECT_NEAR(stages[0].fuel, 6000.0f, 1.0f);
+    EXPECT_NEAR(stages[0].isp, 300.0f, 1.0f);
+    ScaleStageFuel(stages, 3000.0f, 6000.0f);
+    EXPECT_NEAR(stages[0].fuel, 3000.0f, 1.0f);
+    std::vector<float> dv = StageDeltaVs(stages);
+    ASSERT_EQ(dv.size(), 1u);
+    EXPECT_NEAR(dv[0], 3369.0f, 1.0f);
+}
+
+TEST(AudioToastCues, RocketCueNamesResolve) {
+    EXPECT_TRUE(Audio_HasProcedural("machine_stall")) << "the overheat cue (#4024)";
+    EXPECT_STREQ(Audio_SfxName(Sfx::Dig), "dig") << "the impact cue (#4024)";
+    EXPECT_LT((int)Sfx::Dig, (int)Sfx::Count);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

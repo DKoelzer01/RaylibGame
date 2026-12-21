@@ -1,0 +1,327 @@
+#ifndef SWE_TIER_H
+#define SWE_TIER_H
+
+// (#4176 l) Hybrid 2D/3D switching, slice A: the tier mask and its triggers on the existing S0 voxel cells (no
+// particles). Design: Z:\claude-media\notes\water\2026-12-15-hybrid-2d3d-switching-design.md (sections 1, 2.1, 6 S-A),
+// with the user's answers of board 2495 (promote at receipt and apply 4 ticks later; caves layered 2D by default).
+//
+// TierMask (the decision, sim state, hashed)
+// - One tier per sleep tile of tileSize x tileSize columns: D2 (shallow water, swe.h), D3 (voxel cells, swe3d.h), Sum
+//   (reserved for slice C's link and stream objects; never set here).
+// - Once per tick, after the step, decide() reads one ColumnProbe per column (from whichever side owns it) and returns
+//   the tiles to promote and demote; the caller may veto demotes or add promotes (a region that must stay one box) and
+//   then commit()s. Everything is integer and walks tiles and faces in index order: no clock, no thread count.
+// - Promote (2D -> 3D), per tile; a triggering tile also promotes its 8 neighbours (halo, "refine early"):
+//     G1 roof: a wet column with freeboard under its lid < 0.5 m (and depth >= min(0.5 m, half the headroom))
+//     G2 fall: a face where the bed steps down and the water below lies > 1 m under the upwind surface, the throw u sqrt(2 db / g) > 0.5 dx and
+//        q > 0.05 m^2/s (both tiles)
+//     (K1, K2 skip faces of bed-level sources and of columns full to their lid: a head there, not a surface)
+//     K1 slope: |d eta| / dx > 0.5 on a face of wet columns, the deeper >= 0.5 m, on 3 consecutive ticks
+//     K2 jump: flow from shallow to deep with Fr1 > 3 and dh > 0.5 m
+//     K3 speed: a column at the 2D speed cap (20 m/s)
+//     E1 event: receiveEvent() at tick T promotes, in the first decide() at or after T, every tile within the AABB dilated by the
+//        radius plus one tile that is wet or within 2 columns of wet; the edit itself is applied at T + 4 (eventDelay)
+//        by the caller. Events are never queued or capped.
+//   G and K tiles are queued (persistent) in the order geometric, kinematic, tile index; at most 16 promote per tick.
+// - Demote (3D -> 2D): every tick of a window W = 120 ticks, on every column and face of the tile: max |vz| < 0.3 m/s,
+//   no airborne or hidden water (below the bed, or not one run from it), freeboard > 1 m, slope < 0.15, Fr < 2, no
+//   supercritical (Fr > 1) flow into water > 0.2 m deeper, the tile's largest speed within 0.1 m/s of the window's
+//   start; no promote trigger and no event in the tile or its 8 neighbours; and the tile 3D for at least W ticks.
+//   The bands (0.5 / 0.15 slope, Fr 3 / 2, freeboard 0.5 / 1 m) are the hysteresis.
+// - Not here (slice A): the K1 count is in ticks (the design says substeps); the per-column |u(t) - u(t - W)| test is
+//   the tile's largest speed against the window's start; G2' and E2/E3 are slices B/C. G1 promotes because layered 2D
+//   (Preissmann slot, study 3.5, the user's default for caves) does not exist yet; with it, only falling or splashing
+//   water under a roof promotes.
+//
+// Hybrid (slice A's region on the voxel cells)
+// - A 2D grid over the whole domain, the rock as voxels (Terrain3), and any number of 3D boxes (pass n; pass l had one,
+//   the bounding rectangle of all D3 tiles). The region: the 8-connected components of the D3 tiles, each component's
+//   bounding rectangle, and rectangles that overlap or touch (closer than one tile, diagonals included) merged until
+//   none do, so at least one tile of 2D columns lies between two boxes (a port always reaches a 2D column). Each box is
+//   full height, joined by Coupled with lateral ports (its faces are the mask's boundary). Every tile inside a box is
+//   D3 (decide's demotes inside it are vetoed, 2D tiles inside it promoted). Boxes are walked in (y0, x0) order.
+// - Sources (pass n): a tile holding a running source is never D3 (its triggers and its neighbours' halos are vetoed,
+//   and a rectangle that would cover it is cut, below), so a source always pours into 2D outside the boxes. Pass l's
+//   bounding box took G's 30 m^3/s source in, and it poured into a full bottom cell under 5 m of water.
+// - Hold (pass n): a box keeps its rectangle (decide's demotes inside it vetoed) until it has been quiet for
+//   TierConfig::regionHoldTicks (10 s): not grown, and none of its tiles with a K1/K2/K3/G2 trigger or airborne water
+//   (G1, a roof, is geometry and does not count); then it shrinks to the rectangles of the tiles still D3 (or goes). Pass l's one
+//   bounding box shrank as soon as its edge tiles demoted, so tiles that only filled it followed a moving bore in and
+//   out within seconds (scene G: 7.12 s between two changes of one tile, against the 10 s flip-flop gate).
+// - Conditional shrink (G seam): a box whose hold ran out shrinks only if the columns it gives back would stand within
+//   TierConfig::shrinkStepUm (1 cm) of their neighbours; else it keeps its rectangle (checked again every tick). Pass n
+//   shrank regardless and the box grew back within seconds (scene G: 23 box changes in 240-400 s, 13 now; the
+//   flip-flop gate passes). The probe's depth is the column's volume from the bed (an underfilled cell no longer ends
+//   the run), as the 2D depth a demoted column gets (its cells' total water).
+// - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
+//   held rectangle is split there).
+// - When the region changes only the boxes whose rectangle changed are rebuilt (the others keep their cells, ports and
+//   port velocities): water of columns that leave every box goes to their 2D columns (sum of the fills, mass-weighted
+//   velocity onto the faces), the cells a new box shares with old ones are copied (fill and momentum), columns that
+//   enter are filled from their bed up with their 2D depth and velocity. Every move is one integer applied to both
+//   sides through Ledger::seam and Ledger3::ports: g.seam + the boxes' ports (with those of boxes gone, kept in a
+//   retired ledger) == 0 holds across rebuilds, and the mass of 2D + 3D never changes (a lake at rest round-trips
+//   bit-exact, unit test). Port velocities of a rebuilt box restart at 0.
+// - The 2D bed of a column is the top of the rock run from the bottom; its lid the next rock above. Beds must be
+//   multiples of the cell size (cells are flat).
+
+#include "swe3d.h"
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+class JobSystem;
+
+namespace swe {
+
+enum class Tier : uint8_t { D2 = 0, D3 = 1, Sum = 2 };
+
+// What the triggers see of one column, from the side that owns it.
+struct ColumnProbe {
+    int64_t bedUm = 0;
+    int64_t lidUm = INT64_MAX;  // floor of the first rock above the bed (cave roof, overhang, lintel); INT64_MAX: sky
+    int64_t depthUm = 0;        // water over the bed, volume per footprint (min(f, cap) per cell in 3D)
+    int32_t uMmS = 0, vMmS = 0; // depth-averaged velocity
+    int32_t vzMaxMmS = 0;       // largest |vertical speed| of the column's water (3D; 0 in 2D)
+    bool airborne = false;      // unsupported water (3D)
+    bool hidden = false;        // water a 2D column cannot hold: below the bed (a cave), or not one run from the bed
+    bool source = false;        // a bed-level source: its pile-up is a boundary condition, not a surface (no K1/K2;
+                                // a pour from height is E3, slice C)
+    int64_t surfUm() const { return bedUm + depthUm; }
+};
+
+struct TierConfig {
+    int tileSize = 16;            // columns per tile edge (the 2D sleep tile)
+    int cellMm = 1000;            // column size
+    int halo = 1;                 // tiles round a triggering tile that promote with it
+    int windowTicks = 120;        // W: demote after W steady ticks, never within W of promoting
+    int eventDelayTicks = 4;      // E1: apply at receipt + this
+    int maxPromotePerTick = 16;   // queued G/K tiles promoted per tick
+    int wetUm = 10000;            // 1 cm: thinner is a film
+    int minDepthUm = 500000;      // K1/K2 need this much water (2 particle layers)
+    // promote
+    int roofFreeboardUm = 500000;
+    int fallDropUm = 1000000;
+    int throwPermilleDx = 500;
+    int64_t fallMinQE9 = 50000000; // q > 0.05 m^2/s (depth um * mm/s = 1e-9 m^2/s)
+    int slopePermille = 500;
+    int slopeTicks = 3;
+    int jumpFrPermille = 3000;
+    int jumpDhUm = 500000;
+    int speedCapMmS = 20000;
+    // demote (hysteresis)
+    int demoteSlopePermille = 150;
+    int demoteFrPermille = 2000;
+    int demoteDhUm = 200000;
+    int demoteVzMmS = 300;
+    int demoteFreeboardUm = 1000000;
+    int demoteDuMmS = 100;
+    // (pass n, Hybrid) a box keeps its rectangle until it has been quiet this long (no growth, and no kinematic trigger,
+    // fall or airborne water in it); then it shrinks to what its tiles still need. 10 s: the flip-flop gate's span
+    int regionHoldTicks = 400;
+    // (#4176 G seam, Hybrid) a box whose hold ran out shrinks (or goes) only if the columns it gives back to 2D would
+    // stand within this of their neighbours (the S0 seam-step gate, 1 cm): each leaving column's level after demote
+    // (bed + its 3D water, columnWaterUm) against every 4-neighbour's level (2D surface, the 3D volume level of a column
+    // that stays in a box, or another leaving column's), both wet, neither a source or at its lid. Over it the box
+    // keeps its rectangle this tick (shrinkRefusals counts them). 0: off
+    int shrinkStepUm = 10000;
+};
+
+// What the triggers found in one tile this tick (decide's scratch; reads for tests and the debug view).
+enum TierWhy : uint8_t { WhyG1 = 1, WhyG2 = 2, WhyK1 = 4, WhyK2 = 8, WhyK3 = 16, WhyAir = 32, WhyEvent = 64 };
+
+struct TierDecision {
+    std::vector<int> promote, demote; // tile indices, ascending
+};
+
+class TierMask {
+public:
+    TierMask(int nx, int ny, const TierConfig& cfg);
+    const TierConfig& config() const { return cfg; }
+    int tilesX() const { return tx; }
+    int tilesY() const { return ty; }
+    int tileCount() const { return tx * ty; }
+    int tileOf(int i, int j) const { return (j / cfg.tileSize) * tx + i / cfg.tileSize; }
+    Tier tier(int t) const { return (Tier)tierV[t]; }
+    int count(Tier w) const;
+    // E1: an edit or blast over columns [i0, i1] x [j0, j1] (inclusive) with this radius in columns, received at
+    // tick. Its tiles promote in that tick's decide(); returns the tick the caller applies the edit at.
+    int64_t receiveEvent(int64_t tick, int i0, int j0, int i1, int j1, int radius);
+    // The triggers and the window over probes[j * nx + i] (all columns), at tick.
+    // (#4901) What a tile's columns and faces give (the G1, G2, K2, K3 and airborne bits, the K1 face, the per-column
+    // and per-face demote tests, the largest speed) depends only on the probes of its columns and of the columns beside
+    // its edges, so it is kept per tile. changed (one entry per tile, 1: a probe of the tile changed since the last
+    // decide) lets decide scan only the changed tiles and their 4 neighbours and reuse the rest; nullptr scans every tile
+    // (and the next call with changed scans every tile again: these probes may not be the caller's). The same decision
+    // either way.
+    TierDecision decide(int64_t tick, const std::vector<ColumnProbe>& probes, const std::vector<uint8_t>* changed = nullptr);
+    int64_t tilesScanned() const { return nScanned; }  // (#4901) tiles decide() has scanned since set-up
+    // (#4901) the tiles' scans run on the pool (each tile writes only its own values: the same decision for any thread
+    // count); nullptr: on the calling thread
+    void setJobs(JobSystem* js) { jobs = js; }
+    // Applies the decision (possibly edited by the caller) and this tick's counters.
+    void commit(int64_t tick, const TierDecision& d);
+    void forceTier(int t, Tier w) { tierV[t] = (uint8_t)w; } // set-up only (tests)
+    uint64_t hash() const;
+    // reads
+    uint8_t why(int t) const { return whyV[t]; }       // last decide()'s triggers in the tile
+    int changes(int t) const { return changesV[t]; }   // promotions + demotions since set-up
+    int64_t lastChange(int t) const { return lastChangeV[t]; }
+    int steadyTicks(int t) const { return steadyV[t]; }
+    int pending() const;                               // queued G/K tiles
+    int64_t promotions() const { return nProm; }
+    int64_t demotions() const { return nDem; }
+
+private:
+    TierConfig cfg;
+    int nx, ny, tx, ty;
+    std::vector<uint8_t> tierV, whyV, pendV;  // pend: 0 none, 1 geometric, 2 kinematic
+    std::vector<int32_t> ageV, steadyV, k1V, baseSpeedV, changesV;
+    std::vector<int64_t> lastEventV, lastChangeV;
+    // decide's scratch, applied by commit
+    std::vector<int32_t> nSteady, nK1, nBase;
+    std::vector<uint8_t> nPend;
+    std::vector<int64_t> nLastEvent;
+    struct Event { int i0, j0, i1, j1, radius; int64_t receipt, apply; };
+    std::vector<Event> events;
+    int64_t nProm = 0, nDem = 0;
+    // (#4901) per tile, from the last scan of its columns and faces: trigger bits, demote-calm, a K1 face, largest speed
+    void scanTile(int t, const std::vector<ColumnProbe>& P);
+    std::vector<uint8_t> cWhy, cCalm, cK1;
+    std::vector<int32_t> cSpd;
+    bool cOk = false;      // the per-tile values are from the probes the caller passes with `changed`
+    int64_t nScanned = 0;
+    std::vector<int> scanList;
+    JobSystem* jobs = nullptr;
+};
+
+// Rock voxels over the whole domain, 1 cell (cellMm) per column and layer, layer 0 at z = 0.
+struct Terrain3 {
+    int nx = 0, ny = 0, nz = 0;
+    std::vector<uint8_t> rock;
+    Terrain3() = default;
+    Terrain3(int nx_, int ny_, int nz_) : nx(nx_), ny(ny_), nz(nz_), rock((size_t)nx_ * ny_ * nz_, 0) {}
+    bool solid(int i, int j, int k) const { return rock[((size_t)k * ny + j) * nx + i] != 0; }
+    void set(int i, int j, int k, bool s) { rock[((size_t)k * ny + j) * nx + i] = s ? 1 : 0; }
+    int groundK(int i, int j) const;  // first open layer from the bottom (nz: all rock)
+    int lidK(int i, int j) const;     // first rock layer above groundK (nz: none)
+};
+
+// (#4903) The rock as Hybrid keeps it: each column's solid layers as maximal runs [k0, k1), ascending. Memory grows with
+// the columns and their runs (4 B per column + 8 B per run), not with nx * ny * nz as Terrain3's voxels (1 B per
+// layer). solid, groundK and lidK answer exactly as Terrain3's.
+struct RockColumns {
+    int nx = 0, ny = 0, nz = 0;
+    RockColumns() = default;
+    explicit RockColumns(const Terrain3& t);
+    bool solid(int i, int j, int k) const;
+    int groundK(int i, int j) const;  // first open layer from the bottom (nz: all rock)
+    int lidK(int i, int j) const;     // first rock layer above groundK (nz: none)
+    // column (i, j)'s runs: runs[2 r] (k0), runs[2 r + 1] (k1) for r in [first(i, j), first(i, j) + count(i, j))
+    uint32_t first(int i, int j) const { return off[(size_t)j * nx + i]; }
+    uint32_t count(int i, int j) const { const size_t q = (size_t)j * nx + i; return off[q + 1] - off[q]; }
+    size_t bytes() const { return off.size() * sizeof(uint32_t) + runs.size() * sizeof(int32_t); }
+    std::vector<uint32_t> off;        // nx * ny + 1, in runs
+    std::vector<int32_t> runs;        // k0, k1 per run
+};
+
+class Hybrid {
+public:
+    // c3 gives the 3D model's settings (nx, ny, nz are set from the box and the terrain); c2 the grid (nx, ny must
+    // match the terrain). The 2D bed is set from the terrain.
+    Hybrid(const Config& c2, const Config3& c3, const Terrain3& terr, const TierConfig& tc);
+    ~Hybrid();
+    void setJobs(JobSystem* js);
+    // set-up and sources: in the 2D column, or the column's bottom open cell while it is in the box
+    void setDepthUm(int i, int j, int32_t depthUm);   // 2D only (set-up before the first evaluate)
+    void setSourceMm3s(int i, int j, int64_t rateMm3s);
+    // E1: a block of water depthUm deep dropped over columns [i0, i1] x [j0, j1], received now and applied
+    // eventDelay ticks later (in 2D: onto the column; in 3D: into the highest open cell, falling). Returns the apply
+    // tick.
+    int64_t receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm);
+    void evaluate();   // triggers, mask and box at the current tick (tick() does it after the step)
+    void tick();       // one 25 ms tick: due edits, the step (substeps checking the ledgers), evaluate
+    // reads
+    Grid g;
+    TierMask mask;
+    int boxCount() const { return (int)boxes.size(); }
+    int boxAt(int i, int j) const;                       // the box holding column (i, j), -1: 2D
+    Cells* cells(int b = 0) { return b < (int)boxes.size() ? boxes[b].c.get() : nullptr; }
+    const Cells* cells(int b = 0) const { return b < (int)boxes.size() ? boxes[b].c.get() : nullptr; }
+    Coupled* coupled(int b = 0) { return b < (int)boxes.size() ? boxes[b].s.get() : nullptr; }
+    bool hasBox() const { return !boxes.empty(); }
+    int boxX(int b = 0) const { return b < (int)boxes.size() ? boxes[b].r.x0 : 0; }
+    int boxY(int b = 0) const { return b < (int)boxes.size() ? boxes[b].r.y0 : 0; }
+    int64_t tickNo() const { return tickN; }
+    int rebuilds() const { return nRebuild; }
+    int64_t worstLedgerUm() const { return worstLedger; }   // worst |2D mass| + |3D mass| + |seam| error, per substep
+    int64_t totalUm() const;
+    int64_t massErrorUm() const;
+    int64_t seamErrorUm() const;
+    uint64_t stateHash() const;                              // 2D, 3D, the mask and the boxes (one box: as pass l)
+    uint64_t stateHashFull() const;                          // (#4908) the same from the full walks (tests: the memos)
+    ColumnProbe probe(int i, int j) const;
+    int64_t bedUm(int i, int j) const { return bedOf((size_t)j * g.nx() + i); }
+    // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
+    // and water above a gap included): exactly the 2D depth it gets when its box gives it back (demote)
+    int64_t columnWaterUm(int i, int j) const;
+    int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
+    const RockColumns& terrain() const { return terr; }
+    // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
+    // changed (Grid::takeChangedBlocks), the columns of a box whose row of cells changed (Cells::takeChangedRows), tiles
+    // whose source was set, and every column after a rebuild; decide() then scans only tiles a changed probe touches.
+    // Probes and scans run per tile on the pool (setJobs). Off: every column probed and every tile scanned per evaluate,
+    // as before (tests compare the two). The decisions and the state are the same either way and for any thread count.
+    void setEvalCache(bool on) { evalCache = on; probesOk = false; }
+    int64_t probedColumns() const { return nProbed; }       // columns evaluate() has probed since set-up
+    const std::vector<ColumnProbe>& lastProbes() const { return probes; }  // the probes the last evaluate() decided on
+    // (#4903) bytes of the per-column tables Hybrid keeps beside the grid: the rock runs and the column caches
+    size_t columnBytes() const { return terr.bytes() + (kb2.size() + kl2.size()) * sizeof(int32_t) + src2.size(); }
+
+private:
+    struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool empty() const { return x1 <= x0 || y1 <= y0; }
+                  bool in(int i, int j) const { return i >= x0 && i < x1 && j >= y0 && j < y1; }
+                  bool operator==(const Rect& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; } };
+    struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; }; // grownAt: last active tick
+    void rebuild(const std::vector<Rect>& n);
+    uint64_t hashOf(bool full) const;
+    // the largest step the columns of box b leaving the region `tr` (in tiles, inclusive) would stand at against their
+    // neighbours after demote (TierConfig::shrinkStepUm), from this tick's probes P; 0 when none leaves
+    int64_t shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const std::vector<ColumnProbe>& P) const;
+    void applySources();
+    std::vector<Rect> regionRects(const std::vector<uint8_t>& is3, std::vector<Rect> held) const;
+    Ledger3 ledgerSum() const;    // retired + every box's
+    Config3 c3;
+    RockColumns terr;             // (#4903) runs per column, not Terrain3's nx * ny * nz voxels
+    // (#4901) per column, from the terrain at construction (it never changes): the bed's layer (groundK) and the lid's
+    // (lidK, nz: sky); and whether a source with rate > 0 sits on it (kept by setSourceMm3s). probe() reads these
+    // instead of walking the terrain's layers (a cache miss per layer) and the source list for every column. (#4903)
+    // The bed and lid in um are the layers times the cell (bedOf, lidOf), not stored: 9 B per column, not 21
+    std::vector<int32_t> kb2, kl2;
+    std::vector<uint8_t> src2;
+    int64_t bedOf(size_t q) const { return kb2[q] * ((int64_t)c3.cellMm * 1000); }
+    int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
+    std::vector<ColumnProbe> probes;   // (#4901) one per column, kept across ticks (see setEvalCache)
+    std::vector<uint8_t> chgBlk, reprobeT, chgT; // grid blocks changed; tiles to probe again (sources); tiles whose probes changed
+    std::vector<std::vector<uint8_t>> boxRows;   // per box: its rows of cells changed since the last evaluate
+    std::vector<int> probeList, tileBox;         // tiles to probe this evaluate; the box holding each tile (-1: none)
+    std::vector<uint8_t> probeMode;              // per tile: 0 kept, 1 every column, 2 the columns of changed box rows
+    std::vector<int32_t> probeN;                 // per tile: columns probed this evaluate
+    bool probesOk = false, evalCache = true;
+    int64_t nProbed = 0;
+    std::vector<Box> boxes;       // disjoint, at least a tile apart, in (y0, x0) order
+    JobSystem* jobs = nullptr;
+    Ledger3 retired;  // the 3D ledgers of boxes rebuilt or gone (new boxes start from zero)
+    struct Src { int i, j; int64_t rate; };
+    std::vector<Src> srcs;
+    struct Drop { int i0, j0, i1, j1; int32_t depth; int64_t apply; };
+    std::vector<Drop> drops;
+    int64_t tickN = 0, worstLedger = 0;
+    int nRebuild = 0;
+    int64_t nShrinkRefused = 0;
+};
+
+} // namespace swe
+
+#endif

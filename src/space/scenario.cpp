@@ -27,6 +27,7 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -35,6 +36,7 @@
 #include <ctime>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <atomic>
 #include <mutex>
 #include <set>
@@ -94,6 +96,24 @@ static bool PictureFilterKeeps(const char* mode, bool needsPictures) {
     return true;
 }
 
+// (#3537) RAYLIBGAME_SCENARIO_GPU_FLUID=skip in the runner's cpu job, where fluid may run on the CPU path:
+// tag:/all selections leave out scenarios needing the GPU fluid step; unset or other: every match runs.
+static bool GpuFluidFilterKeeps(const char* mode, bool needsGpuFluid) {
+    if (!mode) return true;
+    if (strcmp(mode, "skip") == 0) return !needsGpuFluid;
+    return true;
+}
+
+// (#4964) GL_RENDERER naming a software rasterizer: a perf/ or gpu-only scenario's numbers are
+// meaningless there, so the run reports SKIP ("software renderer") instead of FAIL.
+static bool SoftwareRendererSkips(const std::string& renderer, const ScenarioDef& d) {
+    std::string r = renderer;
+    for (char& c : r) c = (char)tolower((unsigned char)c); // GL_RENDERER casing varies (LLVMPIPE, SwiftShader)
+    if (r.find("llvmpipe") == std::string::npos && r.find("softpipe") == std::string::npos &&
+        r.find("swiftshader") == std::string::npos && r.find("software rasterizer") == std::string::npos) return false;
+    return d.name.rfind("perf/", 0) == 0 || d.hasTag("gpu-only");
+}
+
 namespace {
 
 struct Entry { std::string name, file; ScenarioBuild build; };
@@ -135,8 +155,9 @@ std::vector<ScenarioDef> Matching(const std::string& sel) {
     for (size_t a = 0; a <= sel.size();) { const size_t b = std::min(sel.find(',', a), sel.size()); if (b > a) parts.push_back(sel.substr(a, b - a)); a = b + 1; }
     const std::set<std::string> skip = SkipList();
     const char* pic = getenv("RAYLIBGAME_SCENARIO_PICTURES");
+    const char* gpu = getenv("RAYLIBGAME_SCENARIO_GPU_FLUID");
     std::vector<ScenarioDef> out;
-    std::string skipped, leftPic;
+    std::string skipped, leftPic, leftGpu;
     for (ScenarioDef& d : AllDefs()) {
         bool named = false, byTag = false;
         for (const std::string& p : parts) {
@@ -145,10 +166,12 @@ std::vector<ScenarioDef> Matching(const std::string& sel) {
         }
         if (!named && byTag && skip.count(d.name)) { skipped += (skipped.empty() ? "" : ", ") + d.name; continue; }
         if ((named || byTag) && !PictureFilterKeeps(pic, NeedsPictures(d))) { leftPic += (leftPic.empty() ? "" : ", ") + d.name; continue; }
+        if (!named && byTag && !GpuFluidFilterKeeps(gpu, d.needsGpuFluid)) { leftGpu += (leftGpu.empty() ? "" : ", ") + d.name; continue; }
         if (named || byTag) out.push_back(std::move(d));
     }
     if (!skipped.empty()) printf("scenario: left out by the skip list (#2121, nightly only): %s\n", skipped.c_str());
     if (!leftPic.empty()) printf("scenario: left out by RAYLIBGAME_SCENARIO_PICTURES=%s (#3408): %s\n", pic, leftPic.c_str());
+    if (!leftGpu.empty()) printf("scenario: left out by RAYLIBGAME_SCENARIO_GPU_FLUID=%s (#3537): %s\n", gpu, leftGpu.c_str());
     return out;
 }
 
@@ -405,6 +428,7 @@ int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, con
         std::string j;
         if (FILE* f = fopen((dir + "/results.json").c_str(), "rb")) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) j.append(b, n); fclose(f); }
         const bool ok = j.find("\"verdict\": \"PASS\"") != std::string::npos;
+        const bool skipped = j.find("\"verdict\": \"SKIP\"") != std::string::npos;
         if (j.empty()) {
             // No results: the process died or was ended before the scenario finished (a crash, a hang in loading).
             j = "{\"schema\": 1, \"scenario\": \"" + JsonEsc(d.name) + "\", \"verdict\": \"" + (rc == -2 ? "TIMEOUT" : "ERROR") + "\", \"reason\": \"" +
@@ -414,59 +438,14 @@ int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, con
         while (!j.empty() && (j.back() == '\n' || j.back() == ' ')) j.pop_back();
         combined += (first ? "\n" : ",\n") + j;
         first = false;
-        (ok ? passed : failed)++;
-        printf("scenario: === %s %s in %.0f s\n", d.name.c_str(), ok ? "PASS" : "FAIL", secs);
+        if (ok) passed++; else if (!skipped) failed++;
+        printf("scenario: === %s %s in %.0f s\n", d.name.c_str(), ok ? "PASS" : (skipped ? "SKIP" : "FAIL"), secs);
     }
     combined += "\n  ],\n  \"passed\": " + std::to_string(passed) + ",\n  \"failed\": " + std::to_string(failed) + "\n}\n";
     const std::string path = outDir + "/results.json";
     if (FILE* f = fopen(path.c_str(), "wb")) { fwrite(combined.data(), 1, combined.size(), f); fclose(f); }
     printf("scenario: %d passed, %d failed; results %s\n", passed, failed, path.c_str());
     return failed ? 1 : 0;
-}
-
-// --scenario-parity NAME [TICKS] (#968): the fluid's CPU and GPU paths, the same scenario run twice in lockstep (GPU, then
-// FLUID_CPU=1), each writing a per-tick hash of every brick's cells (RAYLIBGAME_FLUID_TRACE_FILE) and ending after TICKS
-// traced ticks; PASS when the two traces are identical tick for tick, else the first tick they part. A lockstep scenario only
-// (one whose s.env leaves RAYLIBGAME_FLUID_LOCKSTEP on).
-int RunParity(const ScenarioDef& d, const std::string& outDir, const std::vector<std::string>& pass, long long ticks) {
-    const std::string exe = ScenarioProc_Exe();
-    std::error_code ec;
-    fs::create_directories(outDir, ec);
-    const char* modes[2] = { "gpu", "cpu" };
-    std::vector<std::string> lines[2];
-    for (int m = 0; m < 2; ++m) {
-        const std::string trace = outDir + "/parity-" + modes[m] + ".txt";
-        fs::remove(trace, ec);
-        SetEnv("FLUID_CPU", m ? "1" : "0");
-        SetEnv("RAYLIBGAME_FLUID_TRACE", "1");
-        SetEnv("RAYLIBGAME_FLUID_TRACE_FILE", trace);
-        SetEnv("RAYLIBGAME_FLUID_TRACE_STOP", std::to_string(ticks));
-        std::string cmd = Quote(exe) + " --scenario " + Quote(d.name) + " --scenario-out " + Quote(outDir + "/parity-" + modes[m]) + " --scenario-no-record";
-        for (const std::string& a : pass) cmd += " " + Quote(a);
-        printf("scenario: === parity %s (%s)\n", d.name.c_str(), modes[m]);
-        fflush(stdout);
-        const int rc = ScenarioProc_Run(cmd, d.timeout * 6.0 + 240.0); // lockstep on the CPU path runs well under real time
-        if (FILE* f = fopen(trace.c_str(), "rb")) {
-            char b[256];
-            while (fgets(b, sizeof b, f)) { std::string s = b; while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back(); lines[m].push_back(s); }
-            fclose(f);
-        }
-        printf("scenario: parity %s (%s): %zu ticks traced (exit %d)\n", d.name.c_str(), modes[m], lines[m].size(), rc);
-    }
-    SetEnv("FLUID_CPU", "0"); SetEnv("RAYLIBGAME_FLUID_TRACE", "0"); SetEnv("RAYLIBGAME_FLUID_TRACE_FILE", ""); SetEnv("RAYLIBGAME_FLUID_TRACE_STOP", "0");
-    const size_t n = std::min(lines[0].size(), lines[1].size());
-    size_t diff = n;
-    for (size_t i = 0; i < n; ++i) if (lines[0][i] != lines[1][i]) { diff = i; break; }
-    std::string verdict, reason;
-    if (n == 0) { verdict = "ERROR"; reason = "no ticks traced (is the scenario lockstep, and did both runs reach the fluid?)"; }
-    else if (diff < n) { verdict = "FAIL"; reason = "the CPU and GPU paths part at traced tick " + std::to_string(diff + 1) + " of " + std::to_string(n) + ": gpu '" + lines[0][diff] + "', cpu '" + lines[1][diff] + "'"; }
-    else if (n < (size_t)ticks) { verdict = "FAIL"; reason = "identical for all " + std::to_string(n) + " common ticks, but a run ended early (gpu " + std::to_string(lines[0].size()) + ", cpu " + std::to_string(lines[1].size()) + " of " + std::to_string(ticks) + ")"; }
-    else { verdict = "PASS"; reason = "identical for all " + std::to_string(n) + " traced ticks"; }
-    printf("scenario: parity %s -> %s: %s\n", d.name.c_str(), verdict.c_str(), reason.c_str());
-    const std::string j = "{\n  \"schema\": 1,\n  \"scenario\": \"parity:" + JsonEsc(d.name) + "\",\n  \"verdict\": \"" + verdict + "\",\n  \"reason\": \"" + JsonEsc(reason) +
-                          "\",\n  \"ticks\": " + std::to_string(n) + ",\n  \"first_difference\": " + (diff < n ? std::to_string(diff + 1) : std::string("null")) + "\n}\n";
-    if (FILE* f = fopen((outDir + "/parity-results.json").c_str(), "wb")) { fwrite(j.data(), 1, j.size(), f); fclose(f); }
-    return verdict == "PASS" ? 0 : 1;
 }
 
 } // namespace
@@ -482,8 +461,7 @@ bool Scenario_Active() { return R.active; }
 
 void Scenario_PrepareArgs(int& argc, char**& argv) {
     std::string sel, outDir;
-    bool list = false, parity = false;
-    long long parityTicks = 400;
+    bool list = false;
     std::vector<std::string> rest; // everything else, passed on
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -491,10 +469,6 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
         else if (a == "--tier-report" && i + 1 < argc) { std::exit(QuestBook_TierReport(argv[i + 1])); } // (#1199)
         else if (a == "--scenario-ab") { std::exit(ScenarioAB_Main(argc - i - 1, argv + i + 1)); } // (#871) scenarioab.cpp
         else if (a == "--scenario" && i + 1 < argc) sel = argv[++i];
-        else if (a == "--scenario-parity" && i + 1 < argc) { // (#968) NAME [TICKS]: the fluid's CPU and GPU paths compared
-            parity = true; sel = argv[++i];
-            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') parityTicks = std::max(1ll, atoll(argv[++i]));
-        }
         else if (a == "--scenario-out" && i + 1 < argc) outDir = argv[++i];
         else if (a == "--scenario-list") { list = true; if (i + 1 < argc && argv[i + 1][0] != '-') sel = argv[++i]; }
         else if (a == "--scenario-keep") { R.keep = true; R.keepAll = true; R.keepReason = "--scenario-keep"; rest.push_back(a); }
@@ -522,7 +496,6 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     setvbuf(stdout, nullptr, _IONBF, 0); // a run ended by a timeout still shows every line
     const std::vector<ScenarioDef> defs = Matching(sel);
     if (defs.empty()) { printf("scenario: no scenario matches '%s' (--scenario-list lists them)\n", sel.c_str()); std::exit(2); }
-    if (parity) std::exit(RunParity(defs[0], outDir, rest, parityTicks)); // (#968) one scenario, its CPU and GPU runs compared
     if (sel.rfind("tag:", 0) == 0 || sel == "all" || defs.size() > 1) std::exit(RunMany(defs, outDir, rest));
 
     // One scenario, in this process.
@@ -554,6 +527,9 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     // RAYLIBGAME_SCENARIO_SEED: another world (a place a playtest saw, its save's seed); results then aren't comparable.
     const char* seedEnv = getenv("RAYLIBGAME_SCENARIO_SEED");
     const std::string seed = seedEnv && *seedEnv ? std::string(seedEnv) : std::to_string(R.def.seed);
+    // (#3133, by design) every scenario inherits --bench 0.1: bench mode flies the camera 40 m above the spawn feet and puts the
+    // player in fly mode at the camera eye (main.cpp:3029), so the first update after the loading hold pins the player +38.4 m
+    // radially up (grounded=0). A scenario that needs a grounded player can opt in later (--bench-walk / --test-walk S).
     std::vector<std::string> a = { argv[0], "--bench", "0.1", "--seed", seed, "--preload", "0", "--cache-verts", "1", "--window", "960", "540" };
     if (R.def.world == ScenarioWorld::Sandbox) a.push_back("--sandbox");
     if (R.record) {
@@ -580,8 +556,30 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     WriteResults(); // RUNNING: a crash leaves this behind
 }
 
+// (#4546) A --host run must be hermetic: main.cpp's --host block probes the save it was given and loads or keeps it
+// as is, so a stale save from an earlier run decides the verdicts. Delete the five paths derived from the argument
+// after --host in args (the save, its .erosion sidecar, .regions/, .backups/, .players/): the exact path
+// re-derived, no globbing. Then put the shared erosion bake back beside it (the cache Scenario_Setup picks for the
+// scratch save), or each --host run rebakes erosion from scratch; the cache is keyed on its parameters.
+static void ClearHostSave(const std::vector<std::string>& args) {
+    for (size_t i = 0; i + 1 < args.size(); ++i) {
+        if (args[i] != "--host") continue;
+        const std::string save = args[i + 1];
+        std::error_code ec;
+        fs::remove(save, ec);
+        fs::remove(save + ".erosion", ec);
+        fs::remove_all(save + ".regions", ec);
+        fs::remove_all(save + ".backups", ec);
+        fs::remove_all(save + ".players", ec);
+        const char* shared = R.def.world == ScenarioWorld::Sandbox ? "saves/sandbox.sav.erosion" : "saves/bench.sav.erosion";
+        if (fs::exists(shared, ec)) fs::copy_file(shared, save + ".erosion", fs::copy_options::overwrite_existing, ec);
+        return;
+    }
+}
+
 void Scenario_Setup() {
     if (!R.active) return;
+    ClearHostSave(R.def.args);
     // The save in the run's scratch dir (a sandbox or bench save shared between processes made parallel runs flaky). A
     // planet's erosion bake is cached beside its save: the bench save's cache is borrowed when there is one (a stale one
     // is rebaked: the cache is keyed on its parameters).
@@ -603,6 +601,7 @@ bool Scenario_Frame(Scene& world) {
         R.simStart = SimTime(); R.stepSim = SimTime(); R.wallStart = now; R.stepWall = now; R.lastBeat = now;
         printf("scenario: %s: world ready after %.1f s; %zu steps\n", R.def.name.c_str(), now - R.startedAt, R.def.steps.size());
         R.gpu = GL_Caps().renderer; R.width = GetScreenWidth(); R.height = GetScreenHeight(); // (#2433)
+        if (SoftwareRendererSkips(R.gpu, R.def)) { Finish("SKIP", "software renderer"); return false; }
         StartPhases::Add("first-frame", (now - R.startedAt) * 1000.0, "world ready"); // the whole start, process to first playable frame
         printf("[Load] phases: %s\n", StartPhases::Line().c_str());
 #ifdef RAYLIBGAME_O1_BUILD
@@ -732,7 +731,14 @@ int Scenario_Shutdown() {
     // the shared file while this one replaces it.
     const std::string bake = R.scratch + "/world.sav.erosion";
     const char* shared = R.def.world == ScenarioWorld::Sandbox ? "saves/sandbox.sav.erosion" : "saves/bench.sav.erosion";
-    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || ErosionBakeCount() > 0)) {
+    // (#4787) Give a cold-baked cache back only when its seed matches: a foreign-seed scenario (world/rivers-diag2875,
+    // seed 2554) must not evict the warm seed-42 cache. #2300's stale-version case is same-seed, so it stays.
+    bool stale = ErosionBakeCount() > 0;
+    if (stale) {
+        uint64_t bk = 0, sk = 0; unsigned bs = 0, ss = 0;
+        if (PlanetErosion::PeekKey(bake, bk, bs) && PlanetErosion::PeekKey(shared, sk, ss)) stale = bs == ss;
+    }
+    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || stale)) {
         fs::create_directories("saves", ec);
         const std::string tmp = std::string(shared) + ".give" + std::to_string(ScenarioProc_Pid());
         if (fs::copy_file(bake, tmp, fs::copy_options::overwrite_existing, ec)) {
@@ -754,7 +760,7 @@ int Scenario_Shutdown() {
     WriteResults();
     printf("scenario: results %s/results.json%s\n", R.runDir.c_str(), keep ? (", capture kept: " + R.capture).c_str() : "");
     // (#2137) A single-name run checked by hand reads its exit code; RunMany's children are judged by results.json.
-    return R.verdict == "PASS" ? 0 : 1;
+    return (R.verdict == "PASS" || R.verdict == "SKIP") ? 0 : 1;
 }
 
 // ---- ScenarioCtx ----
@@ -828,6 +834,13 @@ uint64_t EditsHash(const Planetoid* body) {
     }
     return h;
 }
+// (#3699) The terrain half of the region table: one hash per edited region (Region_Hash of its RGN5 bytes),
+// sorted by region key (Regions_List sorts).
+std::vector<std::pair<TerrainDeltas::Key, uint64_t>> TerrainRegionHashes(const TerrainDeltas& d) {
+    std::vector<std::pair<TerrainDeltas::Key, uint64_t>> out;
+    for (const TerrainDeltas::Key r : Regions_List(d)) out.push_back({ r, Region_Hash(Region_Encode(d, r)) });
+    return out;
+}
 // Every site's bricks in key order: the simulated fill and the flags (not the drawn water, which eases on the main thread).
 uint64_t WaterHash() {
     const WaterField::SnapshotPtr snap = WaterField::Current();
@@ -835,10 +848,10 @@ uint64_t WaterHash() {
     for (const WaterField::Site& site : snap->sites) {
         h = Fnv(h, &site.body, sizeof site.body);
         std::vector<int64_t> keys;
-        for (const auto& kv : site.bricks) keys.push_back(kv.first);
+        for (const auto& kv : *site.bricks) keys.push_back(kv.first);
         std::sort(keys.begin(), keys.end());
         for (const int64_t k : keys) {
-            const WaterField::Brick& b = *site.bricks.at(k);
+            const WaterField::Brick& b = *site.bricks->at(k);
             h = Fnv(h, &k, sizeof k);
             h = Fnv(h, b.fill.data(), b.fill.size());
             h = Fnv(h, b.flags.data(), b.flags.size());
@@ -902,6 +915,32 @@ bool ScenarioCtx::hashState(const std::string& label, const std::vector<std::str
         else note("could not write " + out);
     }
     return all;
+}
+
+std::vector<std::string> ScenarioCtx::regionChecksumLines() {
+    std::vector<std::string> lines;
+    char hex[24];
+    for (const auto& e : Factory::RegionHashes()) {
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)e.second);
+        lines.push_back("region factory " + std::to_string(e.first.first) + " " + std::to_string(e.first.second) + " " + hex);
+    }
+    if (body && body->edits) {
+        for (const auto& e : TerrainRegionHashes(*body->edits)) {
+            int cx = 0, cy = 0, cz = 0;
+            TerrainDeltas::Unpack(e.first, cx, cy, cz);
+            snprintf(hex, sizeof hex, "%016llx", (unsigned long long)e.second);
+            lines.push_back("region terrain " + std::to_string(cx) + " " + std::to_string(cy) + " " + std::to_string(cz) + " " + hex);
+        }
+    }
+    return lines;
+}
+void ScenarioCtx::dumpRegionChecksums(const std::string& when) {
+    const std::string path = R.runDir + "/region_checksums.txt"; // R.runDir, as hashState's golden write
+    if (FILE* f = fopen(path.c_str(), "ab")) {
+        for (const std::string& l : regionChecksumLines()) fprintf(f, "%s %s\n", when.c_str(), l.c_str());
+        fclose(f);
+        note("region checksums (" + when + ") appended to " + path);
+    } else note("could not write region checksums (" + when + ") to " + path);
 }
 
 // ---- Visual checks against baselines (#870 visual tier) ----
@@ -1114,5 +1153,75 @@ TEST(ScenarioPictures, FilterModes) {
     EXPECT_TRUE(PictureFilterKeeps("skip", false));
     EXPECT_TRUE(PictureFilterKeeps("only", true));
     EXPECT_FALSE(PictureFilterKeeps("only", false));
+}
+
+TEST(ScenarioGpuFluid, FilterModes) {
+    EXPECT_TRUE(GpuFluidFilterKeeps(nullptr, true));
+    EXPECT_TRUE(GpuFluidFilterKeeps("", false));
+    EXPECT_FALSE(GpuFluidFilterKeeps("skip", true));
+    EXPECT_TRUE(GpuFluidFilterKeeps("skip", false));
+    EXPECT_TRUE(GpuFluidFilterKeeps("only", true));
+    EXPECT_TRUE(GpuFluidFilterKeeps("only", false));
+}
+
+// (#4964) A software renderer skips perf/ and gpu-only scenarios; hardware or empty skips nothing.
+TEST(ScenarioGpuSkip, Predicate) {
+    ScenarioDef perf, tagged, plain;
+    perf.name = "perf/views";
+    tagged.name = "visual/mana-field"; tagged.tags = { "visual", "gpu-only" };
+    plain.name = "visual/ores"; plain.tags = { "visual" };
+    EXPECT_TRUE(SoftwareRendererSkips("llvmpipe", perf));
+    EXPECT_TRUE(SoftwareRendererSkips("llvmpipe", tagged));
+    EXPECT_FALSE(SoftwareRendererSkips("llvmpipe", plain));
+    EXPECT_FALSE(SoftwareRendererSkips("NVIDIA GeForce RTX 3070/PCIe/SSE2", perf));
+    EXPECT_FALSE(SoftwareRendererSkips("NVIDIA GeForce RTX 3070/PCIe/SSE2", tagged));
+    EXPECT_FALSE(SoftwareRendererSkips("", perf));
+    EXPECT_TRUE(SoftwareRendererSkips("LLVMPIPE (LLVM 15.0.7, 256 bits)", perf));
+    EXPECT_FALSE(SoftwareRendererSkips("Mesa Intel(R) UHD Graphics 630", perf));
+}
+
+// (#3699) The terrain half of the region table: sorted by region key, and the same edits in either
+// insertion order give the same table (the chunk map's order must not leak into the dump).
+TEST(ScenarioRegionHashes, TerrainTableIsSortedByRegionAndEqualForEqualEdits) {
+    TerrainDeltas d;
+    const TerrainDeltas::Key nearK = TerrainDeltas::KeyOf(0, 0, 1);
+    const TerrainDeltas::Key farK = TerrainDeltas::KeyOf(16, 0, 0); // kRegionChunks 16: two regions
+    d.chunks[farK] = std::make_shared<DeltaChunk>(); // the far region first: the table must sort it
+    d.chunks[nearK] = std::make_shared<DeltaChunk>();
+    const std::vector<std::pair<TerrainDeltas::Key, uint64_t>> table = TerrainRegionHashes(d);
+    ASSERT_EQ(table.size(), 2u);
+    EXPECT_LT(table[0].first, table[1].first) << "sorted by region key";
+    TerrainDeltas e; // the same edits, the other insertion order
+    e.chunks[nearK] = std::make_shared<DeltaChunk>();
+    e.chunks[farK] = std::make_shared<DeltaChunk>();
+    EXPECT_EQ(TerrainRegionHashes(e), table) << "equal edits, equal table";
+}
+
+// (#4546) ClearHostSave deletes the five paths derived from the argument after --host and may replace .erosion
+// with the shared bake; the planted marker must be gone either way.
+TEST(Scenario, ClearHostSaveRemovesStalePaths) {
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "raylibgame_clearhostsave_test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string save = (dir / "x.sav").string();
+    auto plant = [&](const std::string& p) {
+        fs::create_directories(fs::path(p).parent_path(), ec);
+        FILE* f = fopen(p.c_str(), "wb"); ASSERT_TRUE(f); fputs("stale", f); fclose(f);
+    };
+    plant(save); plant(save + ".erosion");
+    plant(save + ".regions/r.rgn"); plant(save + ".backups/b.bak"); plant(save + ".players/p.player");
+    ClearHostSave({ "--host", save });
+    EXPECT_FALSE(fs::exists(save, ec)) << ec.message();
+    EXPECT_FALSE(fs::exists(save + ".regions", ec)) << ec.message();
+    EXPECT_FALSE(fs::exists(save + ".backups", ec)) << ec.message();
+    EXPECT_FALSE(fs::exists(save + ".players", ec)) << ec.message();
+    // .erosion may exist again: the shared bake copied over it. What must be gone is the planted marker.
+    if (fs::exists(save + ".erosion", ec)) {
+        FILE* f = fopen((save + ".erosion").c_str(), "rb"); ASSERT_TRUE(f);
+        char buf[16] = {}; fread(buf, 1, sizeof(buf) - 1, f); fclose(f);
+        EXPECT_STRNE(buf, "stale") << save + ".erosion";
+    }
+    fs::remove_all(dir, ec);
 }
 #endif

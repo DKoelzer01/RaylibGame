@@ -54,6 +54,13 @@ private:
 
 extern ItemDB itemDB;
 
+extern int (*gFoodShelfDays)(const std::string& id); // (#3802) shelf days of food id, 0 = not food; survival.cpp assigns it at static init
+// (#3802) Ward hook: scales how fast tracked food stacks spoil. Return 1.0 = normal, 0.0 = stopped,
+// between = slower. nullptr = no ward (normal). The stasis ward (#2409) and the tidy-and-keep ward
+// (#3798) - not built yet - will assign it; Inventory::spoil and the chest food aging in factory.cpp
+// consult it.
+extern double (*gSpoilRateScale)();
+
 // What mining a voxel material yields.
 // `soil`: a living world (a planet, not a moon or an asteroid): its regolith is dirt.
 const char* ItemForMaterial(VoxelMaterial m, bool soil = false);
@@ -79,6 +86,7 @@ struct InvSlot {
     float heat = 0.0f; // #580: 1 fresh out of a furnace, kiln or crucible, cooling to 0 (Inventory::cool); merges average it by amount
     std::string data;  // (#1446) this one item's own record (itemdata.h: parts, quality, sockets, wear); "" = a plain item.
                        // A cell with data holds exactly one unit and never merges with another.
+    int64_t freshLeft = -1; // (#3802) ticks the stack stays fresh (Inventory::spoil); -1 = untracked, merges average it by amount
     bool empty() const { return centi <= 0 || id.empty(); }
     bool hasData() const { return !data.empty(); }
     double amount() const { return centi / 100.0; }
@@ -110,13 +118,16 @@ public:
     // Returns what did not fit (the grid is full); `overflowed` is set so the game can say so.
     // heat (#580): how hot what comes in is (0 cold .. 1 straight out of a furnace); stacks it joins average it by amount.
     // credit false (#1728): don't count it in `obtained` (a stack already counted when it went onto the cursor comes back in).
-    double addAmount(const std::string& id, double amount, float heat = 0.0f, bool credit = true);
+    // fresh (#3802): ticks to carry as-is (a stack that already aged somewhere); -1 (default) = compute from shelf days as today.
+    double addAmount(const std::string& id, double amount, float heat = 0.0f, bool credit = true, int64_t fresh = -1);
     // (#1728) Count what was obtained without adding it to a cell: a machine take that goes straight onto the cursor never passes
     // addAmount. Credits `obtained` exactly as addAmount / addInstance do (an item with data: one, plus the old tool id a composed
     // tool counts as); never the pickup feed or onAdded (the cursor take is not a pickup; a server credits its joined players itself).
     void noteObtained(const std::string& id, double amount, const std::string& data = std::string());
     void cool(float dt);           // hot stacks cool to nothing over kCoolSeconds (#580)
     static constexpr float kCoolSeconds = 90.0f;
+    static constexpr int64_t kTicksPerDay = 72000; // (#3802) 1200 s day at 60 Hz
+    void spoil(int64_t dtTicks); // (#3802) age tracked stacks; spent ones become rot
     void add(const std::string& id, int count) { if (count > 0) addAmount(id, count); }
     bool remove(const std::string& id, int count) { return removeAmount(id, count); }
     // Plain items only (#1446): add, remove, count and amount never touch a cell with data, so paying for a recipe or a

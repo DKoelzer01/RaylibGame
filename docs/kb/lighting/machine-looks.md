@@ -8,7 +8,7 @@ sources: [src/space/machinemodels.h:MachineLook_Of, src/space/machinemodels.h:Ma
 paths: [src/space/machinemodels.cpp, src/space/machinemodels.h, resources/data/models.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+verified: 2026-12-13 8d1bcd14 Lighting and Graphics
 status: reviewed
 ---
 Machines show their factory state through the art pipeline (#2773, src/space/machinemodels.*).
@@ -21,7 +21,7 @@ Machines show their factory state through the art pipeline (#2773, src/space/mac
 
 **Drawing.** `Machines_SubmitArt` (from `onSubmitModels`) for machines with a model; `Machines_Draw3D` (from `onDraw3D`) draws boxes and cylinders for the rest, within 32 m.
 
-**Multiplayer.** A joined client sees only working and idle; blocked and unpowered are not sent (as the header states; the protocol side belongs to UI/UX).
+**Multiplayer.** All four looks reach a joined client (#3914): the host sends `MsgMachineStates` at 2 Hz and only on change (src/space/hostserver.cpp, `StatesOut` and `ListOut`) with the working, stalled and unpowered part lists, and the client stores them with `Factory::SetRemoteWorking` and `SetRemoteStalled` (src/space/netclient.cpp, `case NetMsg::MachineStates`), which the look code reads like the host's own (the protocol side belongs to UI/UX).
 
 **Tests.** Unit `MachineLook.FromTheFactoryStatusAndItsGlow`. Scenario `visual/machine-states` (crank, gearbox, shaft and millstone: the millstone shows the working look posed by its clip; a working panel glows brighter than an unpowered one). Its tags (`visual`, `factory`, `machines`) put it on the runner too (`factory`), where it fails because `.glb` files arrive as Git LFS pointers (#2882; listed as a known failure). Judge it on the PC.
 

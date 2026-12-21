@@ -1,6 +1,7 @@
 #include "recorder.h"
 #if !(defined(RAYLIBGAME_NO_RECORDER) && RAYLIBGAME_NO_RECORDER) // (#1626) -DRAYLIBGAME_RECORDER=OFF: all of it out (recorder.h has the no-ops)
 #include "world.h"
+#include "scenetarget.h" // (#4223 B3) a recording starts: the TAA history resets
 #include "gameui.h" // (#1119) the start and stop toasts
 #include "menus.h"        // (#2263) settings.captureDir
 #include "utils/logger.h"
@@ -55,6 +56,7 @@ namespace {
     std::string dir;
     int framesWanted = 120, every = 1;
     float startDelay = 0.0f, fixedDt = 0.0f;
+    float timeDt = 0.0f; // --record-time-dt (#4176): sim seconds per recorded frame, for the sheet/GIF labels only
     bool hudFrames = true, keepRunning = false, wantGif = false, wantSheet = false, cli = false;
     bool onCue = false, cued = false; // --record-on-cue: hold the first frame until the scenario calls Recorder_Cue()
     std::string compareDir;      // --record-compare: an earlier capture to diff each frame against
@@ -317,6 +319,7 @@ namespace {
     }
     void Begin(const std::string& d) {
         if (finisher.joinable()) finisher.join(); // the last F10 recording is still being written (shares the writer queue)
+        SceneTarget_ResetHistory(); // (#4223 B3) recording starts (--record or F10): the frames before it are not history
         dir = d;
         clockStart = GetTime();
         std::error_code ec;
@@ -394,6 +397,7 @@ bool Recorder_ParseArg(int argc, char** argv, int& i) {
     if (a == "--sheet") { wantSheet = true; return true; }
     if (a == "--record-compare" && next(v)) { compareDir = v; return true; }
     if (a == "--fixed-dt" && next(v)) { fixedDt = std::max(0.0f, (float)atof(v)); return true; }
+    if (a == "--record-time-dt" && next(v)) { timeDt = std::max(0.0f, (float)atof(v)); return true; }
     return false;
 }
 
@@ -490,7 +494,8 @@ void Recorder_Capture() {
     if (!cli) { std::lock_guard<std::mutex> lk(m); if (queue.size() >= 8) { ++dropped; return; } }
     Image img = LoadImageFromScreen();
     ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
-    const float t = fixedDt > 0.0f ? (float)(captured * every) * fixedDt : (float)(GetTime() - clockStart);
+    const float dt = timeDt > 0.0f ? timeDt : fixedDt; // #4176: --record-time-dt labels frames in sim seconds
+    const float t = dt > 0.0f ? (float)(captured * every) * dt : (float)(GetTime() - clockStart);
     Job j{ img, TextFormat("%s/frame_%04d.png", dir.c_str(), captured) };
     j.frame = true; j.index = captured; j.t = t;
     if (!Push(j)) { UnloadImage(img); ++dropped; return; }
@@ -541,6 +546,14 @@ TEST(RecorderCaptureRoot, AnUnwritablePlaceFallsBack) {
     EXPECT_TRUE(fs::is_directory(fb)) << "the fallback is created";
     EXPECT_EQ(Recorder_PickCaptureRoot({}, fb), fb) << "no places: the fallback";
     fs::remove_all(base, ec);
+}
+
+TEST(SweSheetLabels, RecordTimeDtIsRecognised) {
+    char a0[] = "--record-time-dt", a1[] = "0.25";
+    char* av[] = { a0, a1 };
+    int i = 0;
+    EXPECT_TRUE(Recorder_ParseArg(2, av, i)) << "#4176: the recorder must know --record-time-dt";
+    EXPECT_EQ(i, 1);
 }
 #endif
 #endif // RAYLIBGAME_NO_RECORDER (#1626)

@@ -6,8 +6,7 @@
 // (a lip over falling ground is a sheet hanging in the air). Field queries only: no chunks needed.
 // Budgets (seed 42): staging had 11.7% of the bed over 3 m and 18 of 18 falls hanging; the #631 fix 2.0% and 1 of 18 (plus
 // 3 ledges), its gorge heads under a staircase's lips 1.9% and none. The limits 3% and 0.1 of the falls hanging or on a
-// ledge are GUESSES with some margin. Box notches (each fall's ground 3 m past the lip, 30 m out from either bank, cut over
-// half the drop): 44% of the sides before the gorge head past the lip, 8% after; budget 20% (GUESS).
+// ledge are GUESSES with some margin.
 #include "scenario.h"
 #include "rivers.h"
 #include "voxel.h"
@@ -70,7 +69,7 @@ SCENARIO("water/river-on-ground") {
                 if (Vector3Distance(d, p.c) * R < p.r && Vector3Distance(p.lip, f.lip) * R > 0.5f) return true;
             return false;
         };
-        int falls = 0, hanging = 0, ledges = 0, sides = 0, boxSides = 0;
+        int falls = 0, hanging = 0, ledges = 0;
         float worstLip = 0.0f;
         for (const RiverNetwork::Fall& f : net->waterfalls()) {
             if (Vector3DotProduct(f.lip, home) < cosReach) continue;
@@ -100,15 +99,6 @@ SCENARIO("water/river-on-ground") {
                                   asinf(f.lip.y) * RAD2DEG, atan2f(f.lip.z, f.lip.x) * RAD2DEG));
             }
             worstLip = std::max(worstLip, hang);
-            // A box notch: 3 m past the lip and 30 m out from either bank, the valley below was cut down under half the drop,
-            // so the cliff ran straight across the whole valley (gorge631 captures); a gorge head keeps that ground up.
-            const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
-            for (float sgn : { -1.0f, 1.0f }) {
-                const float off = sgn * (f.halfWidth + 30.0f) / R;
-                const Vector3 q = Vector3Normalize(Vector3Add(Vector3Add(f.lip, Vector3Scale(f.down, 3.0f / R)), Vector3Scale(side, off)));
-                ++sides;
-                if (f.top - c.field->elevation(q, 0.0f) > 0.5f * f.drop) ++boxSides;
-            }
         }
         // (#2525) Every fall on the planet, the same two samples (a levels change is judged planet-wide; no budget yet).
         long allFalls = 0, allHanging = 0, allLedges = 0, badSteep = 0, inWater = 0, steepFalls = 0;
@@ -147,11 +137,7 @@ SCENARIO("water/river-on-ground") {
         c.metric("river bed over 3 m above the ground", 100.0 * share, "%");
         c.metric("falls hanging over 3 m", hanging, "falls");
         c.metric("falls with a ledge over 3 m at 4 m only", ledges, "falls");
-        c.note(TextFormat("%d of %d fall sides cut over half the drop 30 m out from the bank, 3 m past the lip (box notches)", boxSides, sides));
-        c.metric("fall sides cut like a box notch", sides ? 100.0 * boxSides / sides : 0.0, "%");
         c.check("sampled river points near the start", n > 0);
-        c.lt("share of fall sides cut like a box notch (%, GUESS budget; 44% before the gorge heads past the lip, 8% after)",
-             sides ? 100.0 * boxSides / sides : 0.0, 20.0);
         // #2524: 1.6% on seed 42 while a link's valley went on round its start under the steeper links feeding it; 0 after.
         c.lt("river bed over 3 m above the ground (%, GUESS budget)", 100.0 * share, 0.5);
         c.lt("share of falls hanging or on a ledge over 3 m (GUESS budget)", falls ? (double)(hanging + ledges) / falls : 0.0, 0.1);

@@ -94,6 +94,7 @@ SuitStats StatsOf(const SuitState& st) { // (#337: any player's suit, not only t
         else if (e == "scanner") s.scanner = true;
         else if (e == "gas") s.gasSensor = true;
         else if (e == "hover") s.hover = true;
+        else if (e == "vacuum") s.vacuum = true; // #1275: a pressure seal module; the value is unused
     }
     if (thermal > 0) s.heat = std::max(s.heat, s.powered ? thermal : 1); // (#1472) the regulator needs suit power for its full rating
     return s;
@@ -373,5 +374,13 @@ TEST(SuitStats, HeatRatingBestModuleWinsAndTheRegulatorNeedsPower) {
     EXPECT_EQ(Suit_HeatRating(s), 2) << "a regulator with a battery pack";
     s.fitted = { "cooling_vest", "thermal_regulator", "battery_pack" };
     EXPECT_EQ(Suit_HeatRating(s), 2) << "the best wins";
+}
+
+TEST(SuitStats, SealModuleGrantsTheVacuumRating) { // (#1275)
+    SuitState s; s.worn = "basic_suit";
+    s.fitted = { "pressure_seal_module", "" };
+    EXPECT_TRUE(Suit_StatsOf(s).vacuum) << "the pressure seal module rates the basic suit for vacuum";
+    s.fitted = { "", "" };
+    EXPECT_FALSE(Suit_StatsOf(s).vacuum) << "the basic suit alone is not vacuum-rated";
 }
 #endif

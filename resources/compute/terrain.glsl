@@ -465,6 +465,15 @@ float caveGraphDistance(vec3 q, out float solid) {
             solid = max(solid, rr - la);
             continue;
         }
+        if (ki == 8) {                                              // (#2528) Alcove: as CaveGraphDistance (voxel.cpp)
+            if (den < 1e-6) continue;
+            precise float depth = xsqrt(den);
+            precise float along = xdiv(num, depth);
+            precise float dv = max(-U.w - hv, hv - A.w);
+            precise float cand = max(max(-along, along - depth), max(dv, abs(hs) - Bs.w));
+            m = min(m, cand);
+            continue;
+        }
         precise float bk = kCK_outline[ki];
         precise float rough = 1.0 + bk * big;
         precise float rs = swell * rough;
@@ -534,7 +543,13 @@ float caveGraphDistance(vec3 q, out float solid) {
             }
         }
         precise float lw = len - rw + intrude;
-        m = min(m, max(lw, floorCut));
+        precise float cand = max(lw, floorCut);
+        if (kSminK > 0.0) {
+            precise float sminH = clamp(0.5 + xdiv(0.5 * (cand - m), kSminK), 0.0, 1.0);
+            m = cand + sminH * (m - cand) - kSminK * sminH * (1.0 - sminH);
+        } else {
+            m = min(m, cand);
+        }
     }
     return m;
 }

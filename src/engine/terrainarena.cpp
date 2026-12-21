@@ -4,7 +4,9 @@
 #include "frustum.h"
 #include "gpucompute.h"
 #include "glcaps.h"
+#include "profiler.h"
 #include "utils/logger.h"
+#include "startphases.h"
 
 #include "external/glad.h"
 #include <rlgl.h>
@@ -16,6 +18,7 @@ static std::atomic<bool> gPackOnWorkers{ false };
 // #480: chunks by how many distinct materials they hold (1..16+), for sizing the palette.
 static std::atomic<long long> gPaletteUse[17];
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -195,9 +198,15 @@ namespace {
         BindAttributes();
     }
 
+    // (#2433) The "arena" start phase's detail: the sizes Init() reserves. Pure, so the unit test checks it.
+    std::string ArenaReserveDetail(int verts, int indices) {
+        return std::to_string(verts) + " vertices, " + std::to_string(indices) + " indices reserved";
+    }
+
     bool Init() {
         if (S.tried) return S.ok;
         S.tried = true;
+        const auto tArena0 = std::chrono::steady_clock::now(); // (#2433) times the arena reserve phase
         const char* env = getenv("RAYLIBGAME_ARENA");
         if (env && env[0] == '0') { LOG_INFO("Arena", "off (RAYLIBGAME_ARENA=0)\n"); return false; }
         if (rlGetVersion() != RL_OPENGL_43 || !glad_glMultiDrawElementsIndirect || !glad_glCopyBufferSubData || !Compute_Available()) {
@@ -236,6 +245,8 @@ namespace {
         S.ok = true;
         gPackOnWorkers = true;
         LOG_INFO("Arena", "terrain mesh arena: %d vertices, %d indices, GPU chunk culling\n", v0, i0);
+        StartPhases::Add("arena", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tArena0).count(),
+                         ArenaReserveDetail(v0, i0)); // (#2433) the start phase line covers the arena reserve
         return true;
     }
 
@@ -334,12 +345,20 @@ namespace {
         return true;
     }
 
+    // (#3040) A fenced staging span is retired when its copy is done, or when its fence failed or was never
+    // created (GL_WAIT_FAILED / a lost context): retire it so a dead fence cannot wedge the staging ring.
+    bool FenceRetired(GLsync fence, GLenum r) {
+        if (!fence) return true;
+        return r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED || r == GL_WAIT_FAILED;
+    }
+
     // Room for `bytes` in the ring (16-byte aligned start), or SIZE_MAX if the GPU still reads what is there.
     size_t StagingAlloc(size_t bytes) {
-        while (!St.pending.empty()) { // spans the GPU has finished copying
-            const GLenum r = glClientWaitSync(St.pending.front().fence, 0, 0);
-            if (r != GL_ALREADY_SIGNALED && r != GL_CONDITION_SATISFIED) break;
-            glDeleteSync(St.pending.front().fence);
+        while (!St.pending.empty()) { // spans the GPU has finished copying, or whose fence failed (#3040)
+            const GLsync f = St.pending.front().fence;
+            const GLenum r = f ? glClientWaitSync(f, 0, 0) : GL_INVALID_OPERATION;
+            if (!FenceRetired(f, r)) break;
+            glDeleteSync(f); // no-op for a null fence
             St.pending.pop_front();
         }
         if (bytes > St.cap / 2) return SIZE_MAX;
@@ -500,7 +519,9 @@ ArenaAlloc TerrainArena_Upload(const ChunkMeshData& d) {
         glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr)oIdx, (GLintptr)a.iFirst * sizeof(uint16_t), (GLsizeiptr)idxBytes);
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
         glBindBuffer(GL_COPY_READ_BUFFER, 0);
-        St.pending.push_back({ at, oIdx + idxBytes, glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) });
+        const GLsync f = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!f) LOG_WARN("Arena", "glFenceSync failed: the staging span retires on its first check (#3040)\n");
+        St.pending.push_back({ at, oIdx + idxBytes, f });
         ++St.staged;
     } else {
         glBindBuffer(GL_ARRAY_BUFFER, S.pos);
@@ -542,17 +563,26 @@ void TerrainArena_Free(ArenaAlloc& a) {
     a = ArenaAlloc{};
 }
 
+// (#4852) Fade-path table writes: one count per chunk write, reported once per TerrainArena_Flush.
+static long long gFadeTableWrites = 0; // main thread only (Queue/Flush are main-thread)
+static void NoteFadeTableWrite() { ++gFadeTableWrites; }
+static void ReportFadeTableWrites() {
+    if (gFadeTableWrites) { Profiler_Counter("arena fade table writes", (double)gFadeTableWrites); gFadeTableWrites = 0; }
+}
+
 void TerrainArena_Queue(ArenaAlloc& a, Vector3 clip, float fade) {
     if (!a.valid()) return;
     if (clip.x != a.clip.x || clip.y != a.clip.y || clip.z != a.clip.z || fade != a.fade) {
         const float c[4] = { clip.x, clip.y, clip.z, fade };
-        WriteTable(a.slot, c, sizeof(c), offsetof(TableEntry, clip));
+        { PROFILE_SCOPE("arena fade table writes"); WriteTable(a.slot, c, sizeof(c), offsetof(TableEntry, clip)); } // (#4852)
+        if (fade != a.fade) NoteFadeTableWrite();
         a.clip = clip; a.fade = fade;
     }
     S.queued.push_back((GLuint)a.slot);
 }
 
 int TerrainArena_Flush(unsigned int shaderId, bool positionsOnly, const ArenaBody& body, const ArenaCull& cull) {
+    ReportFadeTableWrites(); // (#4852) writes since the last flush; 0 reports nothing
     const int n = (int)S.queued.size();
     if (n == 0) return 0;
     EnsureRing(n);
@@ -744,3 +774,35 @@ bool TerrainArena_CompactForTest() {
     if (!S.ok) return false;
     return CompactArena(std::max(kV0, S.verts.used + S.verts.used / 2), std::max(kI0, S.idx.used + S.idx.used / 2));
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+// (#3040) The staging fence state machine, headless: no GL calls.
+TEST(ArenaStagingFence, DeadFenceRetiresSpan) {
+    EXPECT_TRUE(FenceRetired(nullptr, GL_INVALID_OPERATION));
+    EXPECT_TRUE(FenceRetired((GLsync)1, GL_WAIT_FAILED));
+    EXPECT_TRUE(FenceRetired((GLsync)1, GL_ALREADY_SIGNALED));
+    EXPECT_TRUE(FenceRetired((GLsync)1, GL_CONDITION_SATISFIED));
+    EXPECT_FALSE(FenceRetired((GLsync)1, GL_TIMEOUT_EXPIRED));
+}
+
+// (#2433) The arena reserve phase's detail text.
+TEST(ArenaReserveDetail, NamesTheReservedSizes) {
+    EXPECT_EQ(ArenaReserveDetail(5000000, 15000000), "5000000 vertices, 15000000 indices reserved");
+    EXPECT_EQ(ArenaReserveDetail(0, 0), "0 vertices, 0 indices reserved");
+}
+
+TEST(ArenaFadeWrites, FadeWritesCountedOncePerFlush) {
+    Profiler_Enable(true);
+    Profiler_Reset();
+    Prof::Frame(); // first Frame starts the frame clock; the second records one frame
+    NoteFadeTableWrite(); NoteFadeTableWrite(); NoteFadeTableWrite();
+    ReportFadeTableWrites(); // reports 3 and resets
+    ReportFadeTableWrites(); // nothing left: no second report, mean stays 3
+    Prof::Frame();
+    const std::string j = Profiler_SummaryJson();
+    Profiler_Enable(false);
+    Profiler_Reset();
+    EXPECT_NE(j.find("\"name\": \"arena fade table writes\", \"mean\": 3, \"max\": 3, \"last\": 3"), std::string::npos) << j;
+}
+#endif

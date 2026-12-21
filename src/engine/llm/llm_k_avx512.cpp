@@ -42,6 +42,43 @@ LLM_AVX512 float Llm_DotQ8_0_Avx512(const uint8_t* wrow, uint64_t n, const void*
     }
     return sumf;
 }
+LLM_AVX512 void Llm_DotRowsQ8_0_Avx512(const uint8_t* wrow, uint64_t n, uint64_t ntok, const void* acts, float* y,
+                                        uint64_t yStride) {
+    const LlmQ8Block* a = static_cast<const LlmQ8Block*>(acts);
+    const uint64_t nblocks = n / 32;
+    for (uint64_t t = 0; t < ntok; ++t) y[t * yStride] = 0.0f;
+    uint64_t t = 0;
+    for (; t + 8 <= ntok; t += 8) {
+        for (uint64_t b = 0; b < nblocks; ++b) {
+            const uint8_t* blk = wrow + 34 * b;
+            float wd = F16At(blk);
+            __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(blk + 2));
+            __m256i ax = _mm256_sign_epi8(x, x);
+            for (int j = 0; j < 8; ++j) {
+                const LlmQ8Block& at = a[(t + j) * nblocks + b];
+                __m256i yq = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(at.q));
+                __m256i sy = _mm256_sign_epi8(yq, x);
+                const __m256i zero = _mm256_setzero_si256();
+                int32_t isum = Hsum8(_mm256_dpbusd_epi32(zero, ax, sy));
+                y[(t + j) * yStride] += (wd * at.d) * static_cast<float>(isum);
+            }
+        }
+    }
+    for (; t < ntok; ++t) {
+        for (uint64_t b = 0; b < nblocks; ++b) {
+            const uint8_t* blk = wrow + 34 * b;
+            float wd = F16At(blk);
+            __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(blk + 2));
+            __m256i ax = _mm256_sign_epi8(x, x);
+            const LlmQ8Block& at = a[t * nblocks + b];
+            __m256i yq = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(at.q));
+            __m256i sy = _mm256_sign_epi8(yq, x);
+            const __m256i zero = _mm256_setzero_si256();
+            int32_t isum = Hsum8(_mm256_dpbusd_epi32(zero, ax, sy));
+            y[t * yStride] += (wd * at.d) * static_cast<float>(isum);
+        }
+    }
+}
 // Q6_K block (210 B): ql[128] at 0, qh[64] at 128, sc[16] int8 at 192, f16 d at 208.
 // act = LlmQ8KBlock*; bsums[g] is the sum of q[] over group g, so the -32 offset can be
 // folded into a scalar correction instead of per-lane bias.
@@ -148,6 +185,75 @@ TEST(LlmKernelAvx512, Q4_KTwin) {
         !__builtin_cpu_supports("avx512f") || !__builtin_cpu_supports("avx512bw") || !__builtin_cpu_supports("avx512vl") ||
         !__builtin_cpu_supports("avx512vnni")) GTEST_SKIP() << "no AVX-512 VNNI";
     LlmKt_CheckKernel(Llm_DotQ4_K_Avx512, 12);
+}
+TEST(LlmKernelAvx512, DotRowsQ8_0RaggedTokens) {
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma") || !__builtin_cpu_supports("f16c") ||
+        !__builtin_cpu_supports("avx512f") || !__builtin_cpu_supports("avx512bw") || !__builtin_cpu_supports("avx512vl") ||
+        !__builtin_cpu_supports("avx512vnni")) GTEST_SKIP() << "no AVX-512 VNNI";
+
+    const uint64_t ntokCases[] = {1, 3, 4, 5, 9};
+    const uint64_t nblocksCases[] = {1, 3, 5};
+
+    for (int ntokIdx = 0; ntokIdx < 5; ++ntokIdx) {
+        const uint64_t ntok = ntokCases[ntokIdx];
+        for (int nbIdx = 0; nbIdx < 3; ++nbIdx) {
+            const uint64_t nblocks = nblocksCases[nbIdx];
+            const uint64_t n = nblocks * 32;
+
+            for (uint64_t seed = 0; seed <= 3; ++seed) {
+                for (uint64_t stride : {1, 3}) {
+                    uint64_t lcg = static_cast<uint64_t>(seed) * 6364136223846793005ull + 1442695040888963407ull;
+
+                    // Build random weight row (34 bytes per block for Q8_0)
+                    std::vector<uint8_t> row(static_cast<size_t>(nblocks * 34));
+                    for (size_t i = 0; i < row.size(); ++i) {
+                        lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+                        row[i] = static_cast<uint8_t>(lcg >> 56);
+                    }
+
+                    // Overwrite f16 scale fields to keep them finite
+                    for (uint64_t b = 0; b < nblocks; ++b) {
+                        uint8_t* w = row.data() + static_cast<size_t>(b * 34);
+                        lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+                        uint16_t v = static_cast<uint16_t>(0x2000 + ((lcg >> 32) % 0x400));
+                        w[0] = static_cast<uint8_t>(v & 0xFF);
+                        w[1] = static_cast<uint8_t>(v >> 8);
+                    }
+
+                    // Build activations: ntok tokens, each with n floats in [-1, 1)
+                    std::vector<float> x(static_cast<size_t>(ntok * n));
+                    for (uint64_t i = 0; i < ntok * n; ++i) {
+                        lcg = lcg * 6364136223846793005ull + 1442695040888963407ull;
+                        x[static_cast<size_t>(i)] = static_cast<float>(static_cast<int64_t>(lcg) / 9223372036854775808.0);
+                    }
+
+                    // Quantize each token's activations
+                    std::vector<LlmQ8Block> acts(static_cast<size_t>(ntok * nblocks));
+                    for (uint64_t t = 0; t < ntok; ++t) {
+                        Llm_QuantizeQ8_0(x.data() + t * n, n, acts.data() + t * nblocks);
+                    }
+
+                    // Run both kernels
+                    std::vector<float> yScalar(static_cast<size_t>(ntok * stride), -1.0f);
+                    std::vector<float> ySimd(static_cast<size_t>(ntok * stride), -1.0f);
+
+                    Llm_DotRowsQ8_0_Scalar(row.data(), n, ntok, acts.data(), yScalar.data(), stride);
+                    Llm_DotRowsQ8_0_Avx512(row.data(), n, ntok, acts.data(), ySimd.data(), stride);
+
+                    // Compare bit-for-bit
+                    SCOPED_TRACE("ntok=" + std::to_string(ntok) + " nblocks=" + std::to_string(nblocks) +
+                                 " stride=" + std::to_string(stride) + " seed=" + std::to_string(seed));
+                    for (uint64_t t = 0; t < ntok; ++t) {
+                        uint32_t u1, u2;
+                        std::memcpy(&u1, &yScalar[t * stride], sizeof(u1));
+                        std::memcpy(&u2, &ySimd[t * stride], sizeof(u2));
+                        EXPECT_EQ(u1, u2);
+                    }
+                }
+            }
+        }
+    }
 }
 #endif
 #endif

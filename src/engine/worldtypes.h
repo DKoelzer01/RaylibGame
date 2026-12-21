@@ -60,6 +60,8 @@ public:
     // Water (#360): the snapshot its water mesh was meshed from, what a water-only rebuild needs (chunks next to
     // simulated water only), and the redraw state (world.cpp: dirty from published changes, rebuilt while drawn).
     uint64_t waterSeq = 0;
+    uint64_t builtEditRev = 0; // (#3679) edit-log revision the drawn ground was built from (0: never)
+    int waterHandVerts = 0; // (#3453) vertices of the water mesh flagged as a top surface the height surface draws (a second draw pass when > 0)
     std::shared_ptr<const ChunkWaterCache> waterCache;
     bool waterDirty = false, waterBusy = false;
     double waterBuiltAt = -1e9;
@@ -73,13 +75,22 @@ public:
     // `model` = the chunk's full model matrix (Planetoid::chunkModel: translation in double).
     void drawChunk(const RenderContext& ctx, const Matrix& model);
     void drawChunkDepth(const RenderContext& ctx, const Matrix& model);
-    void drawWater(const RenderContext& ctx, const Matrix& model);  // with ctx.batch bound to the water material
+    // With ctx.batch bound to the water material. pass 0: the water, holding back the flagged top surface (hfMode 1) when
+    // ctx.waterHandOver and the chunk lies within the height surface's range (then true: pass 1 draws what is left of it);
+    // pass 1: only that flagged surface, for the pixels nothing else claimed (#3453).
+    bool drawWater(const RenderContext& ctx, const Matrix& model, int pass = 0);
     void drawGrass(const RenderContext& ctx, const Matrix& model);  // grass shader bound (Planetoid::drawFoliage)
     void uploadTranslucent(const ChunkMeshData& data); // (#2581)
 
 private:
     void releaseMesh(bool keepWater = false);
     bool visible(const RenderContext& ctx, const Matrix& model) const;
+};
+
+// (#3564) The persistent per-plot grass-blocker state (main thread only), keyed by plot id in Planetoid::grassStates.
+struct GrassPlotState {
+    GrassCellSet cells, solid, full;
+    float radius = 0.0f; // grow-only bound over the plot's cells, metres; readers gate reach on it
 };
 
 class Planetoid : public Object {
@@ -126,6 +137,7 @@ public:
     std::vector<Chunk*> drawList;                                // what is rendered this frame
     ArenaBody hizBody{};       // #134: the chunk placement the main pass drew with, and in which scene-target frame
     long long hizBodyFrame = -1;
+    Vector3 hizCamLocal{};     // #4842: the body-local eye of that same frame (the Hi-Z guard grows with the step from it)
     int rootLevel = 0;                                           // level whose 2x2x2 nodes cover the body
     // UpdateLod skips work while nothing changed: the camera (in body space) stayed within 1 m of
     // where the node selection was last made and no chunk results or edits arrived.
@@ -169,6 +181,7 @@ public:
     std::unique_ptr<TreeSystem> trees;                   // planets with life: trees and bushes
     std::unique_ptr<FarSphere> farSphere;                // planets and moons: drawn as a sphere from far away
     std::unique_ptr<PlotSet> plots;                      // build plots (created on the first placed part)
+    std::unordered_map<uint32_t, GrassPlotState> grassStates;     // (#3564) the persistent per-plot grass blocker state, by plot id (main thread only)
     bool useFarSphere(const RenderContext& ctx) const;  // far enough (zoom included) and baked
 
     float densityAt(Vector3 local) const; // includes edits; main-thread helper (raycasts)

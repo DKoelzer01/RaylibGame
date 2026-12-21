@@ -5,7 +5,7 @@ kind: invariant
 area: water
 topics: [fluids, gravity, determinism]
 sources: [src/engine/fluid.cpp:FluidGravityScale, src/engine/fluid.cpp:SiteGRoot, src/engine/fluid.h:Fluid::GravityScale, src/engine/fluidkernel.h:FluidKernel::Grid, "#1942", "#2040", "docs/notes/decisions.md Fluids (#1942)"]
-paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp]
+paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 fa7f157d water-session

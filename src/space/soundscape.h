@@ -18,6 +18,8 @@ class Scene;
 struct AmbienceTable {
     struct Bed { std::string day, night; float volume = 0.0f; };
     Bed biome[(int)Biome::Count];
+    struct VariantBed { int variant = -1; int type = 0; std::string day, night; float volume = 0.0f; }; // (#1987)
+    std::vector<VariantBed> variant; // one per "variant-key day night volume" line, in file order
     std::string rain = "bed_rain", leaves = "bed_rain_leaves", wind = "wind";
 };
 // Parses ambience.txt; false (and the line in `error`) on a malformed line. Unknown biomes are errors too.
@@ -30,6 +32,7 @@ struct AmbienceInputs {
     float air = 1.0f;            // 0 vacuum .. 1 sea level
     float rain = 0.0f, snow = 0.0f; // 0..1
     float wind = 0.0f;           // m/s
+    int variant = -1;             // (#1987) PlanetField::variantAt at the listener's spot; -1 off a planet
     bool underwater = false;
 };
 // The target volume of every sound named by the table (pure).

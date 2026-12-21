@@ -4,18 +4,18 @@ title: The client - NetClient states, reconciliation constants, the cast gate
 kind: subsystem
 area: ui-ux
 topics: [multiplayer, client, netcode, prediction]
-sources: [src/space/netclient.h, src/space/netclient.cpp:OnMessage, "#327", "#2597"]
+sources: [src/space/netclient.h, src/space/netclient.cpp:OnMessage, "#327", "#2597", "#3701"]
 paths: [src/space/netclient.h, src/space/netclient.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe ui-ux-session
-status: reviewed
+verified: 2026-12-12 879ace52 kb-new-cards-ui-build
+status: draft
 ---
 `src/space/netclient.*` holds a joined client's connection and mirrors. `struct NetClient` has `enum State { Idle, Connecting, AwaitingWelcome, Joined, Rejected, Closed }`. Calls: `NetClient_Connect`, `NetClient_Update` (once a frame; also pump it during long loads, #1033), `NetClient_Step`, `NetClient_Disconnect`.
 
 **Lifecycle:** connect by IP, `Hello` -> `Welcome` or `Reject`, a ping every second, closed after 10 s of silence (`kClientSilentTimeout = 10.0`; the connect has `kClientConnectTimeout = 10.0`).
 
-**Movement:** the owner predicts its own player and reconciles against `PlayerState` when the error exceeds `kReconcileError = 0.05` m. Other players are drawn `kInterpDelay = 0.1` s in the past and extrapolated at most `kExtrapolate = 0.25` s.
+**Movement:** the owner predicts its own player and reconciles against `PlayerState` when the error exceeds `kReconcileError = 0.05` m. Other players are drawn `kInterpDelay = 0.1` s in the past and extrapolated at most `kExtrapolate = 0.25` s. The owner's reconcile compares `c.history.front().local` - the predicted step, body-local relative to `self.nearest` (netclient.cpp:724, :732) - against the server's `c.own.local` with no same-body check: the only body handling is `Planetoid::findNet(c.own.body)` at :700 (skipped when that body is not loaded), and nothing verifies `self.nearest` is that body (found during #3701; not measured in play - a suspect for cross-body position-correction bugs, not a confirmed defect).
 
 **Requests:** one function per client message: `NetClient_SendChat`, `NetClient_RequestEdit`, `NetClient_RequestPart`, `NetClient_Craft`, `NetClient_UseItem`, `NetClient_MachineAction`, `NetClient_SendMapPin`, `NetClient_SendResearchQueue`, `NetClient_SendFocusEdit`, `NetClient_SendTomeUnlock`, `NetClient_Cast`, `NetClient_Fire`, and so on. The server checks each and answers with state (inventory deltas, part edits), never the client's own guess.
 

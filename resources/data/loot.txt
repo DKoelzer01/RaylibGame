@@ -2,14 +2,24 @@
 # Each entry rolls once: the chance (default 1) to appear, then a count in min-max.
 # Magic items (magic_items.txt, #1250) are only known with RAYLIBGAME_MAGIC=1: otherwise they are left out, and they come last in a
 # table so the rolls before them stay the same. A First Sight page only lies in a chest near a ley line (magicdiscovery.cpp).
-ruin_common   | coal 2-6 | iron_ingot 1-4 | copper_ingot 1-3 0.7 | rope 1-3 0.6 | torch 2-5 | bread 1-3 0.5 | flax_seeds 2-4 0.4 | quartz 1-2 0.25 | iron_pickaxe 1-1 0.08 | first_sight_page 1-1 0.12 | ruin_schematic 1-1 0.25
+# (#3859) gate repair pieces (#3804): relic_shard from ruin caches, relic_dust from digging and hunting caches; weights GUESS; entries go before first_sight_page.
+ruin_common   | coal 2-6 | iron_ingot 1-4 | copper_ingot 1-3 0.7 | rope 1-3 0.6 | torch 2-5 | bread 1-3 0.5 | flax_seeds 2-4 0.4 | quartz 1-2 0.25 | iron_pickaxe 1-1 0.08 | relic_shard 1-2 0.05 | first_sight_page 1-1 0.12 | ruin_schematic 1-1 0.25
 crash_tech    | iron_plate 3-8 | copper_wire 2-6 | basic_circuit 1-3 | power_cell 1-2 0.7 | oxygen_canister 1-2 0.6 | glass 2-4 0.5 | advanced_circuit 1-1 0.15 | lamp_upgrade 1-1 0.08
 wonder_gifts  | quartz 2-5 | amethyst 1-2 0.5 | ruby 1-1 0.3 | sapphire 1-1 0.3 | emerald 1-1 0.3 | berries 2-5 0.6
 camp_supplies | rope 1-3 | torch 2-4 | bread 1-3 0.7 | fibre 3-8 | charcoal 2-6 0.6 | flax_seeds 2-4 0.4 | stone_axe 1-1 0.3 | first_sight_page 1-1 0.1
-hunter_camp   | hide 2-5 | raw_meat 2-4 | cooked_meat 1-3 0.6 | rope 1-2 0.5 | torch 1-3 0.5 | stone_pickaxe 1-1 0.2
-ruin_rare     | quartz 2-4 | amethyst 1-2 0.5 | ruby 1-1 0.3 | sapphire 1-1 0.3 | emerald 1-1 0.3 | iron_pickaxe 1-1 0.25 | power_cell 1-2 0.4 | first_sight_page 1-1 0.3 | ruin_schematic 1-1 0.5
+hunter_camp   | hide 2-5 | raw_meat 2-4 | cooked_meat 1-3 0.6 | rope 1-2 0.5 | torch 1-3 0.5 | stone_pickaxe 1-1 0.2 | relic_dust 1-2 0.08
+ruin_rare     | quartz 2-4 | amethyst 1-2 0.5 | ruby 1-1 0.3 | sapphire 1-1 0.3 | emerald 1-1 0.3 | iron_pickaxe 1-1 0.25 | power_cell 1-2 0.4 | relic_shard 1-3 0.08 | first_sight_page 1-1 0.3 | ruin_schematic 1-1 0.5
 pod_supplies  | oxygen_canister 1-3 | power_cell 1-2 | bread 2-4 | rope 1-2 0.6 | torch 2-4 0.7 | repair_kit 1-1 0.25
 hauler_cargo  | iron_plate 4-10 | basic_circuit 1-3 0.6 | power_cell 1-3 0.6 | glass 2-6 0.5 | copper_ingot 3-8 0.6
 dungeon_rare  | quartz 2-5 | amethyst 1-2 0.6 | ruby 1-1 0.35 | sapphire 1-1 0.35 | emerald 1-1 0.35 | iron_pickaxe 1-1 0.3 | power_cell 1-3 0.5 | ancient_relic 1-1 0.15 | first_sight_page 1-1 0.3 | ruin_schematic 1-1 0.5
-mine_cache    | coal 3-8 | iron_ore 2-6 0.8 | copper_ore 2-5 0.6 | torch 2-5 | rope 1-3 0.6 | iron_pickaxe 1-1 0.15 | power_cell 1-1 0.3
+mine_cache    | coal 3-8 | iron_ore 2-6 0.8 | copper_ore 2-5 0.6 | torch 2-5 | rope 1-3 0.6 | iron_pickaxe 1-1 0.15 | power_cell 1-1 0.3 | relic_dust 1-4 0.1
 dungeon_key   | dungeon_key 1-1 | coal 2-6 | iron_ingot 1-4 | copper_ingot 1-3 0.7 | rope 1-3 0.6 | torch 2-5 | bread 1-3 0.5 | flax_seeds 2-4 0.4 | quartz 1-2 0.25 | iron_pickaxe 1-1 0.08 | first_sight_page 1-1 0.12
+# (#3244 E11 C31) Decor props that break open (decor.txt break=): machine wrecks give scrap only, never a working machine. GUESS counts, Progression tunes.
+machine_scrap | iron_plate 2-5 | cable 1-4 0.7 | mechanism 1-1 0.35 | basic_circuit 1-1 0.15
+crate_loot    | rope 1-2 0.6 | torch 1-3 0.6 | bread 1-2 0.5 | iron_plate 1-3 0.5
+ruin_scraps   | coal 1-3 | rope 1-1 0.4 | torch 1-2 0.4 | iron_ingot 1-1 0.25 | copper_ingot 1-1 0.2
+# #1614 s1 (GUESS): component-ladder shortcuts in the ruin caches - low chances, so a tier's first machine stays a craft.
+# Entries roll after every existing entry of their table (FillLoot, src/space/structures.cpp), so no existing roll changes; only these new entries' own rolls shift with RAYLIBGAME_MAGIC.
+ruin_common | lv_motor 1-1 0.06 | lv_pump 1-1 0.05
+ruin_rare | lv_motor 1-1 0.1 | mv_motor 1-1 0.07 | mv_pump 1-1 0.06 | hv_motor 1-1 0.03
+crater_gifts | meteoric_iron_ore 1-1 0.35 | nickel_iron_ore 1-2 0.6 | quartz 2-4 0.5
