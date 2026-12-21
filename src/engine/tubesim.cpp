@@ -68,7 +68,8 @@ int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest) {
     if (lines[from].outs.empty()) return -1;
     if (dest < 0) return 0;
 
-    std::vector<int> tied;
+    std::vector<int64_t> costs(lines[from].outs.size(), kInf);
+    int64_t minCost = kInf;
     for (int k = 0; k < (int)lines[from].outs.size(); ++k) {
         const TubeOut& candidate = lines[from].outs[k];
         int64_t cost = kInf;
@@ -78,8 +79,11 @@ int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest) {
             const int64_t lineDist = DistanceToSink(lines, candidate.line, dest, item);
             if (lineDist < kInf) cost = (int64_t)lines[candidate.line].length + lineDist;
         }
-        if (cost < kInf) tied.push_back(k);
+        costs[k] = cost;
+        if (cost < minCost) minCost = cost;
     }
+    std::vector<int> tied;
+    if (minCost < kInf) for (int k = 0; k < (int)costs.size(); ++k) if (costs[k] == minCost) tied.push_back(k);
     return ChooseTied(tied, lines[from].rr);
 }
 
@@ -345,7 +349,6 @@ TEST(TubeSim, StepRoutesThroughJunctionByShortestPath) {
     lines[0].length = 40;
     lines[0].end = TubeEnd::Out;
     lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 } };
-    lines[0].rr = 1; // route to index 1 (shortest path)
     lines[0].packets.push_back({ 7, 0, 9 });
     lines[0].tailPos = 40;
 
@@ -440,7 +443,7 @@ TEST(TubeSim, FilterAcceptsEmptyAndListed) {
 
 TEST(TubeSim, ChooseOutTakesTheShortestPath) {
     std::vector<TubeLine> lines(3);
-    lines[0].outs = { { 1, -1, 0 }, { 2, -1, 0 } };
+    lines[0].outs = { { 2, -1, 0 }, { 1, -1, 0 } }; // index 0 costs 110 (10 + 100), index 1 costs 100
     lines[1].length = 100;
     lines[1].end = TubeEnd::Sink;
     lines[1].sink = 9;
@@ -448,7 +451,7 @@ TEST(TubeSim, ChooseOutTakesTheShortestPath) {
     lines[2].end = TubeEnd::Out;
     lines[2].outs = { { 1, -1, 0 } };
 
-    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, 9), 0);
+    EXPECT_EQ(Tube_ChooseOut(lines, 0, 7, 9), 1);
     EXPECT_EQ(lines[0].rr, 1);
 }
 
