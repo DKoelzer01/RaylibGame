@@ -1001,6 +1001,17 @@ Vector3 PlantedDir(uint64_t id, float radius) {
     const float da = 0.5f * PI / TilesPerFace(radius), dc = da / kPlantedSteps;
     return FaceDir(k.face, -0.25f * PI + k.i * da + ((int)(id & 63) + 0.5f) * dc, -0.25f * PI + k.j * da + ((int)((id >> 6) & 63) + 0.5f) * dc);
 }
+// (#4325) True when a stored planted record of the body lies within minDist of `ground`: the records are the plants not yet in
+// a built tile. A record has no position, so its spot is its cell's middle direction at `radius`; `ground` is projected to the
+// same radius (the cell has no height).
+bool PlantedNearStored(uint64_t bodyId, Vector3 ground, float radius, float minDist) {
+    const float gl = Vector3Length(ground);
+    if (gl < 1.0f) return false;
+    const Vector3 at = Vector3Scale(ground, radius / gl);
+    for (const PlantedTree& p : gTreePlants.OnBody(bodyId))
+        if (Vector3Distance(Vector3Scale(PlantedDir(p.id, radius), radius), at) < minDist) return true;
+    return false;
+}
 // The edited ground under a direction: a walk down from 3 m above the generated surface to the first solid sample, interpolated
 // as the wild plants' is (BuildTile).
 bool PlantedGround(const PlanetField& f, const TerrainDeltas& edits, Vector3 dir, Vector3& ground) {
@@ -1897,7 +1908,11 @@ void TreeSystem::remove(uint64_t id, double when) {
     if (IsPlantedId(id)) {
         // (#4325) A planted tree has no regrowth: felling it deletes its record. The snapshot follows at once, so a build
         // already queued is redone without it.
-        if (gTreePlants.Remove(bodyNetId, id)) {
+        // bodyNetId is set by update(): before the first one, the body holding the record is found in the store.
+        uint64_t owner = bodyNetId;
+        if (owner == 0)
+            for (const auto& [b, rec] : gTreePlants.All()) if (rec.id == id) { owner = b; break; }
+        if (gTreePlants.Remove(owner, id)) {
             auto left = std::make_shared<std::vector<PlantedTree>>(*planted);
             left->erase(std::remove_if(left->begin(), left->end(), [id](const PlantedTree& p) { return p.id == id; }), left->end());
             planted = left;
@@ -2340,6 +2355,42 @@ TEST(Trees, PlantedRecordGrowsInItsTile) {
     }
     std::vector<PlantedTree> other = { { id ^ (1ull << 20), variant, 0.0 } }; // another tile's j: not this tile's
     EXPECT_FALSE(planted(5000.0, &other, s0, r0));
+}
+
+// (#4325) The spacing check sees stored records, not just built tiles.
+TEST(Trees, PlantedSpacingRefusesCloseSecondPlant) {
+    PlanetField f(42u, 60000.0f, false);
+    const TerrainDeltas none;
+    const float R = f.radius;
+    uint64_t id = 0; Vector3 ground{};
+    bool found = false;
+    for (int i = 0; i < 360 && !found; ++i) {
+        const float a = -PI + (i + 0.5f) * (2.0f * PI / 360.0f);
+        const Vector3 d = { cosf(a), 0.0f, sinf(a) };
+        if (f.elevation(d) < 20.0f) continue;
+        found = PlantedLocate(f, none, Vector3Scale(d, R + f.elevation(d)), id, ground);
+    }
+    ASSERT_TRUE(found);
+    TreePlants_Reset();
+    EXPECT_FALSE(PlantedNearStored(7, ground, R, 3.0f)) << "no record, no refusal";
+    ASSERT_TRUE(gTreePlants.Add(7, { id, 1, 0.0 }));
+    EXPECT_TRUE(PlantedNearStored(7, ground, R, 3.0f)) << "the spot itself";
+    const Vector3 up = Vector3Normalize(ground);
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
+    EXPECT_TRUE(PlantedNearStored(7, Vector3Add(ground, side), R, 3.0f)) << "1 m away";
+    EXPECT_FALSE(PlantedNearStored(7, Vector3Add(ground, Vector3Scale(side, 10.0f)), R, 3.0f)) << "10 m away";
+    EXPECT_FALSE(PlantedNearStored(8, ground, R, 3.0f)) << "another body's record";
+    TreePlants_Reset();
+}
+// (#4325) Felling a planted tree before the system's first update still deletes its record.
+TEST(Trees, PlantedRemoveBeforeFirstUpdate) {
+    TreePlants_Reset();
+    const uint64_t id = (1ull << 63) | 12345ull;
+    ASSERT_TRUE(gTreePlants.Add(9, { id, 1, 0.0 }));
+    TreeSystem ts(std::make_shared<PlanetField>(42u, 60000.0f, false), 42u);
+    ts.remove(id, 0.0);
+    EXPECT_TRUE(gTreePlants.OnBody(9).empty());
+    TreePlants_Reset();
 }
 
 // (#4325 S2) The store's revision moves with every change, so the tree system re-reads it.
