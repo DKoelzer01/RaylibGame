@@ -657,6 +657,15 @@ namespace {
         SendTreePlantPieces(treePlantChanges, false, conns);
         treePlantChanges.clear();
     }
+    // (#3781) The visiting caravan: its state to a joining client, then to every joined client when Caravan_StateRev() moves
+    // (a visit starts, a deal changes the stock; the end of a visit is each client's own clock on visitEnd).
+    uint32_t caravanSentRev = 0;
+    void SendCaravanChanges() {
+        if (Caravan_StateRev() == caravanSentRev) return;
+        caravanSentRev = Caravan_StateRev();
+        const MsgCaravanState m = Caravan_StateMsg();
+        for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
+    }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
     // kMachineRange of each player go out (as part lists) twice a second when they change. Results of a player's action
@@ -2282,6 +2291,7 @@ namespace {
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
+        SendMsg(conn, Caravan_StateMsg()); // (#3781) and the visiting caravan, if any
     }
 
     // ---- Terrain edits (#329) ----
@@ -3814,6 +3824,7 @@ void Host_Update(Scene& world) {
     SendMagic();          // (#2400) and their magic state, when it changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
+    SendCaravanChanges(); // (#3781) and the caravan's visit or stock, if it changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -3862,6 +3873,7 @@ void Host_Stop() {
     ConjuredField_SetSink(nullptr);
     gTreePlants.changed = nullptr; // (#4325)
     treePlantChanges.clear();
+    caravanSentRev = 0;
     gNetRole = NetRole::Offline;
 }
 
