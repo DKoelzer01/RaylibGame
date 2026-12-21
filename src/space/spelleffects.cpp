@@ -2,6 +2,7 @@
 
 #include <string>
 #include <vector>
+#include <cstdio>
 
 namespace {
 struct Entry { std::string key; SpellEffectFn fn; };
@@ -26,11 +27,13 @@ void SpellEffects_Clear() { Registry().clear(); }
 
 #include "animals.h"
 #include "combat.h"
+#include "conjurefield.h"
 #include "hostserver.h"
 #include "mana.h"
 #include "netproto.h"
 #include "player.h"
 #include "playersession.h"
+#include "simclock.h"
 #include "spellfx.h"
 #include "spellhost.h"
 #include "spellworld.h"
@@ -100,17 +103,34 @@ void Light(SpellEffectArgs& a) {
     // (#2597) and on the clients near it (the colour comes from the token's mana kind there)
     if (a.world) SpellWorld_SendFx(a.caster->id, a.castId, kNetSpellFxLight, a.token->code, a.at, a.target.id, a.token->lightDm, tenths);
 }
+
+constexpr float kConjureRadiusM = 6.0f;    // m (GUESS: kConjuredFieldMaxRadius)
+constexpr double kConjureSeconds = 60.0;   // s (GUESS: a minute)
+
+// (#5127) Conjure: a timed mana field of the token's `kind` at `at`.
+void Conjure(SpellEffectArgs& a) {
+    if (!a.token || !a.caster) return;
+    const int kind = a.token->kind;   // the token's `kind` param, a Mana_Find index
+    if (kind < 0) { printf("spelleffects: conjure token '%s' has no mana kind; nothing conjured\n", a.token->id.c_str()); return; }
+    Planetoid* body = Planetoid::findNet(a.ctx.body);   // the caster's body NetId
+    if (!body) return;
+    ConjuredField_Conjure(*body, a.at.toFloat(), kConjureRadiusM, kConjureSeconds, SimTime(), kind);
+}
 }
 
 void SpellEffects_RegisterBuiltins() {
     SpellEffects_Register("damage", Damage);
     SpellEffects_Register("heal", Heal);
     SpellEffects_Register("light", Light);
+    SpellEffects_Register("conjure", Conjure);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
+#include <memory>
+
+#include "conjurefield.h"
 #include "mana.h"
 
 namespace {
@@ -198,6 +218,32 @@ TEST(SpellEffects, LightAddsAnFxLight) {
     SpellEffects_Run(a);
     EXPECT_EQ(SpellFx_LightCount(), 1);
     SpellFx_Clear();
+    SpellEffects_Clear();
+}
+
+TEST(SpellEffects, ConjureBuildsAFieldOfTheTokensKind) {
+    Builtins();
+    ConjuredField_Clear();
+    auto body = std::make_unique<Planetoid>("unit", DVec3{}, Vector3{}, 1.0f, 46u, 60000.0f);
+    body->netId = 464646;
+    SpellCaster c; c.id = 7;
+    SpellEffectArgs a; a.token = &Tok("conjure"); a.caster = &c;
+    a.ctx.body = 464646; a.at = DVec3{ 1.0, 2.0, 3.0 };
+    SpellEffects_Run(a);
+    EXPECT_EQ(ConjuredField_Count(), 1);
+    EXPECT_EQ(ConjuredField_KindInBox(body->id, { 1.0f, 2.0f, 3.0f }, { 1.0f, 2.0f, 3.0f }), Mana_Find("fire"));
+    ConjuredField_Clear();
+    SpellEffects_Clear();
+}
+
+TEST(SpellEffects, ConjureWithUnknownKindIsANoOp) {
+    Builtins();
+    ConjuredField_Clear();
+    SpellToken t; t.id = "conjure_x"; t.code = "cz"; t.cls = TokenClass::Effect; t.kind = -1; t.area = 1;   // the marker, no kind
+    SpellCaster c; c.id = 7;
+    SpellEffectArgs a; a.token = &t; a.caster = &c; a.ctx.body = 464646;
+    SpellEffects_Run(a);
+    EXPECT_EQ(ConjuredField_Count(), 0);
     SpellEffects_Clear();
 }
 
