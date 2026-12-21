@@ -209,45 +209,80 @@ void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
 }
 
 bool Grid::absorb(const Grid& o, int di, int dj) {
-    const int onx = o.cfg.nx, ony = o.cfg.ny, nx = cfg.nx, S = cfg.tileSize;
-    if (o.cfg.tileSize != S || di < 0 || dj < 0 || di % S || dj % S || di + onx > nx || dj + ony > cfg.ny) return false;
-    for (int j = 0; j < ony; ++j)
-        for (int i = 0; i < onx; ++i) {
-            const size_t k = idx(i + di, j + dj), a = o.idx(i, j);
+    const int S = cfg.tileSize;
+    if (o.cfg.tileSize != S || di < 0 || dj < 0 || di % S || dj % S || di + o.cfg.nx > cfg.nx || dj + o.cfg.ny > cfg.ny) return false;
+    copyFrom(o, 0, 0, o.cfg.nx, o.cfg.ny, di, dj);
+    return true;
+}
+
+bool Grid::stillColumn(int i, int j) const {
+    const size_t x = (size_t)j * (cfg.nx + 1) + i, y = idx(i, j), n = y + cfg.nx;   // west, south and north face; east: x + 1
+    return h[y] == 0 && (ux[x] | qx[x] | ux[x + 1] | qx[x + 1] | uy[y] | qy[y] | uy[n] | qy[n]) == 0;
+}
+
+bool Grid::still() const {
+    if (!sources.empty()) return false;
+    for (int j = 0; j < cfg.ny; ++j)
+        for (int i = 0; i < cfg.nx; ++i)
+            if (!stillColumn(i, j)) return false;
+    return true;
+}
+
+bool Grid::crop(const Grid& o, int x0, int y0) {
+    const int S = cfg.tileSize, x1 = x0 + cfg.nx, y1 = y0 + cfg.ny;
+    if (o.cfg.tileSize != S || x0 < 0 || y0 < 0 || x0 % S || y0 % S || x1 > o.cfg.nx || y1 > o.cfg.ny) return false;
+    for (int s = 0; s < 4; ++s)
+        if (cfg.spongeCols[s] || o.cfg.spongeCols[s]) return false;
+    auto in = [&](int i, int j) { return i >= x0 && i < x1 && j >= y0 && j < y1; };
+    for (const Source& s : o.sources)
+        if (!in((int)(s.col % o.cfg.nx), (int)(s.col / o.cfg.nx))) return false;
+    for (int j = 0; j < o.cfg.ny; ++j)
+        for (int i = 0; i < o.cfg.nx; ++i)
+            if (!in(i, j) && !o.stillColumn(i, j)) return false;
+    copyFrom(o, x0, y0, cfg.nx, cfg.ny, 0, 0);
+    return true;
+}
+
+void Grid::copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj) {
+    const int onx = o.cfg.nx, nx = cfg.nx, S = cfg.tileSize;
+    for (int j = 0; j < d; ++j)
+        for (int i = 0; i < w; ++i) {
+            const size_t k = idx(i + di, j + dj), a = o.idx(i + si, j + sj);
             b[k] = o.b[a];
             h[k] = o.h[a];
             wake(i + di, j + dj);
         }
-    for (int j = 0; j < ony; ++j)
-        for (int i = 0; i <= onx; ++i) {
-            const size_t k = (size_t)(j + dj) * (nx + 1) + i + di, a = (size_t)j * (onx + 1) + i;
+    for (int j = 0; j < d; ++j)
+        for (int i = 0; i <= w; ++i) {
+            const size_t k = (size_t)(j + dj) * (nx + 1) + i + di, a = (size_t)(j + sj) * (onx + 1) + i + si;
             ux[k] = o.ux[a]; qx[k] = o.qx[a];
         }
-    for (int j = 0; j <= ony; ++j)
-        for (int i = 0; i < onx; ++i) {
-            const size_t k = (size_t)(j + dj) * nx + i + di, a = (size_t)j * onx + i;
+    for (int j = 0; j <= d; ++j)
+        for (int i = 0; i < w; ++i) {
+            const size_t k = (size_t)(j + dj) * nx + i + di, a = (size_t)(j + sj) * onx + i + si;
             uy[k] = o.uy[a]; qy[k] = o.qy[a];
         }
-    // o's east and north edge faces are the west / south faces of the columns past it (their hash blocks)
-    for (int j = 0; j < ony; ++j) dirtyCol(std::min(onx + di, nx - 1), j + dj);
-    for (int i = 0; i < onx; ++i) dirtyCol(i + di, std::min(ony + dj, cfg.ny - 1));
+    // the copy's east and north edge faces are the west / south faces of the columns past it (their hash blocks)
+    for (int j = 0; j < d; ++j) dirtyCol(std::min(w + di, nx - 1), j + dj);
+    for (int i = 0; i < w; ++i) dirtyCol(i + di, std::min(d + dj, cfg.ny - 1));
     for (const Source& s : o.sources) {
-        const int i = (int)(s.col % onx) + di, j = (int)(s.col / onx) + dj;
-        const int64_t col = (int64_t)idx(i, j);
+        const int i = (int)(s.col % onx) - si, j = (int)(s.col / onx) - sj;
+        if (i < 0 || j < 0 || i >= w || j >= d) continue;    // crop refuses these
+        const int64_t col = (int64_t)idx(i + di, j + dj);
         auto it = std::lower_bound(sources.begin(), sources.end(), col, [](const Source& q, int64_t c) { return q.col < c; });
         if (it != sources.end() && it->col == col) *it = Source{ col, s.rateMm3s, s.accMm3Us };
         else sources.insert(it, Source{ col, s.rateMm3s, s.accMm3Us });
     }
-    for (int t = 0; t < o.tilesX * o.tilesY; ++t) {
-        const int nt = (t / o.tilesX + dj / S) * tilesX + t % o.tilesX + di / S;
-        tileSpeed[nt] = std::max(tileSpeed[nt], o.tileSpeed[t]);
-        active[nt] = 1;
-    }
+    for (int y = 0; y * S < d; ++y)
+        for (int x = 0; x * S < w; ++x) {
+            const int nt = (y + dj / S) * tilesX + x + di / S;
+            tileSpeed[nt] = std::max(tileSpeed[nt], o.tileSpeed[(y + sj / S) * o.tilesX + x + si / S]);
+            active[nt] = 1;
+        }
     led.edits += o.led.edits; led.sourced += o.led.sourced; led.sunk += o.led.sunk; led.leftEdges += o.led.leftEdges;
     led.seam += o.led.seam; led.spongeIn += o.led.spongeIn; led.spongeOut += o.led.spongeOut;
     nSub = std::max(nSub, o.nSub);
     simUs = std::max(simUs, o.simUs);
-    return true;
 }
 
 void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm) {

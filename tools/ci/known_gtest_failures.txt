@@ -1,0 +1,6 @@
+# Known failing gtests of the hosted unit-test step (#5092). A listed test is left out of the blocking run of
+# game_tests (--gtest_filter=*-A:B, built by tools/ci/gtest_filter.sh) and run by a non-blocking report step instead.
+#   <Suite.Test> | #<issue> | [<owner>, until <YYYY-MM-DD>] <reason>
+# One test per line, no '|' inside a field. The until date is checked by tools/ci/static_checks.sh (check 21): a line
+# without an issue number or a parseable date is an error, a date in the past is a warning (fix the test, drop the line
+# or renew it). Remove a line when its issue is fixed.

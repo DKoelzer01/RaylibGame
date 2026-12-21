@@ -1187,14 +1187,14 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
                 ? planTexts[k][site.plan] : StructPlan_RuleWrite(brief, site.seed);
             built = StructPlan_Build(text, brief, site.seed, out, issues);
         }
-        if (built) {
+        if (built && !out.parts.empty()) { // (#3244) no parts: the footprint maths below needs one, so fall back
             poolSet = S0;
-            poolSet.decay = 0.0f; // the plan decays with BuildSite's formula (#3159 phase A)
+            poolSet.decay = 0.0f; // BuildSite's decay step removes nothing: a plan's decay is applied inside StructPlan_Build (#3159)
             poolSet.parts = std::move(out.parts);
             for (const auto& t : out.loots) poolSet.loots.push_back({ { t.second.x, t.second.y, t.second.z }, t.first });
             poolSet.size = out.size;
             poolSet.bury = out.bury;
-            poolSet.yOffset = 0; // the build already normalised parts to a 0 corner (structplan_detail.cpp:380-391)
+            poolSet.yOffset = 0; // StructPlan_BuildDetail's Normalise step already put the parts at a 0 corner
             poolSet.guards.clear();
             poolSet.mounds = out.mounds;
             for (const auto& g : out.guards) poolSet.guards.push_back({ g.first, g.second });
@@ -2724,6 +2724,29 @@ TEST(StructurePlans, ForcedBuiltNullByDefault) {
     // (#3244 E15) The gallery hook is off for every normal build: without the gallery nothing forces a prebuilt
     // SpBuilt into BuildSite.
     EXPECT_EQ(forcedBuilt, nullptr);
+}
+
+TEST(Structures, EmptyPoolBuildFallsBackToTheLiteralSet) { // (#3244)
+    Ensure();
+    Planetoid body("emptyfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const size_t realSets = sets.size();
+    Set pool; pool.name = "Empty pool"; pool.kind = "emptytest"; pool.pool = "ruin";
+    Set literal; literal.name = "Literal"; literal.kind = "emptytest"; literal.parts = { Part{ PartType::Block, { 0, 0, 0 }, 0, 0 } };
+    sets.push_back(pool);
+    sets.push_back(literal);
+    Site site; site.any = true; site.set = (int)realSets; site.plan = -2; site.seed = 7u;
+    site.dir = pf->findSpawnDir(7u);
+    const SpBuilt empty;
+    Structures_Reset();
+    forcedBuilt = &empty;
+    const int placed = BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, kRingTile + 900, site, true);
+    forcedBuilt = nullptr;
+    EXPECT_EQ(placed, 1) << lastSkip;
+    Structures_Reset();
+    sets.resize(realSets);
 }
 
 TEST(StructuresSite, InteriorRects) {
