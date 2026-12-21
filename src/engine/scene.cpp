@@ -472,7 +472,7 @@ static int SkyDomeLookups(bool skyLut) { return 15 + (skyLut ? 8 : 0); }        
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
-    opaqueFlushBeforeWater = false; // (#4839) reset each frame
+    opaqueDrawn = 0; // (#4839) reset each frame
     PROFILE_FUNCTION();
 
     // --- Hot reload: only touches the GPU when a shader file actually changed ---
@@ -1289,9 +1289,7 @@ void Scene::drawScene(int gamestate) {
         if (onDrawOpaque3D) onDrawOpaque3D();
         InstanceBatch_Flush(*this); // anything submitted outside the callback
         ArtDraw_Flush(*this); // (#2454, #4839) the art models submitted before the shadow pass, before the water pass too
-        const bool opaqueDone = true; // sampled where the water begins
-
-        opaqueFlushBeforeWater = opaqueDone; // (#4839) test hook, read where the water begins
+        opaqueDrawnBeforeWater = opaqueDrawn; // (#4839) test hook: sampled where the SSR copy and the water begin
         // (#1164 part 3) Screen-space reflections on the water: the opaque scene so far, resolved, with this view's
         // matrix; the water shader marches its reflected ray through the depth and falls back to the sky. Reverse-Z only
         // (the resolve targets exist there). RAYLIBGAME_WATER_SSR=0: off.

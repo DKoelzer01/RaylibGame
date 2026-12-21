@@ -147,7 +147,8 @@ class Scene {
         // (#2454) Art models for this frame (ArtDraw_Submit), before the shadow pass: they cast shadows and draw after onDraw3D.
         std::function<void()> onSubmitModels;
         std::function<void(Shader&)> frameLighting;  // set during onDraw3D: binds shadow cascades + headlamp to a shader
-        bool opaqueFlushBeforeWater = false; // (#4839) test hook: opaque flushes ran before SSR/water this frame
+        int opaqueDrawn = 0;             // (#4839) test hook: opaque creatures drawn so far this frame (Animals_Draw3D adds)
+        int opaqueDrawnBeforeWater = 0;  //   the value where the SSR copy and the water pass begin: 0 if they were drawn after
         Vector3 frameSun{ 0, 1, 0 }, frameAmbient{}, frameFog{}, frameAmbientUp{}; /* frameAmbientUp: hemisphere ambient up, #130 */ float frameFogDensity = 0.0f;
         Vector3 sunFade{ 0, 0, 0 };            // 1 - the sun light's colour this frame (#276: warm and dim when low), for shadow.glsl's sunTint()
         Vector3 lightDirection{ 1, 0, 0 };     // the directional light this frame: the sun, or the moon at night (#224); the sky keeps sunDirection
