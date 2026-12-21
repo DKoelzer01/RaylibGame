@@ -2,6 +2,7 @@
 #include "uipalette.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
+#include "research.h"
 #include "net.h"
 #include "gamerng.h"
 #include "playerinput.h"
@@ -1052,6 +1053,19 @@ TEST(Survival, BitterrootCuresPoisonEvenWhenFull) {
     inv.add("berries", 1);
     EXPECT_TRUE(Survival_UseItemFor("berries", s, inv, stats, false));
     EXPECT_GT(s.status.poison, 0.0f);
+}
+
+// (#1614) Every research node of the shipped table has a note item in items.txt.
+TEST(Survival, EveryResearchNodeHasANoteItem) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Research_Load());
+    int notes = 0;
+    for (const ResearchNode& n : Research_Nodes()) {
+        const std::string id = "note_" + n.id;
+        EXPECT_NE(itemDB.find(id), nullptr) << id << " is missing from resources/data/items.txt";
+        ++notes;
+    }
+    EXPECT_GT(notes, 40);
 }
 
 // (#1728) A "get" task counts the larger of what was obtained and what the book's machines finished, per item (a wildcard sums
