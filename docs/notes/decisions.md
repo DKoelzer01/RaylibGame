@@ -1863,3 +1863,13 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   volumes (#5001), far space objects as splat dust (#5002), far-forest canopy impostors (#5003, lowest; coordinate with
   the flora impostor LOD). Each starts after the 100k/1M-splat measurement on both GPU tiers. On the budget tier keep
   splat counts low and splats small. Splats stay out of lit-world geometry, shadows and collision.
+
+## Lane runs: long subagents in the background, active runs extend to 300 min (user, 2026-12-20, 20:59 CST)
+- Lane runs end at `timeout 180m`; a run blocked on a foreground subagent was killed mid-work and lost its summary and
+  cost record (Water lane, 12-20). Rule (Planner board 5354; user 21:05 CST: every -O3 run is backgrounded): any -O3
+  build, bench, A/B loop or capture, whatever its length, and any other subagent work expected to take over ~20 min, runs
+  in the background (`run_in_background=true` for the subagent, and for the command inside the subagent), never as a
+  foreground task. The run notes it in its task, ends, and picks up the result next run.
+- User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
+  changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
+  run still writes its runs/*.json (rc 124, partial data).
