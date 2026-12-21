@@ -25,7 +25,11 @@ namespace {
 // ValleyRoof is a build piece costed in the build material (PartCostItem's default returns stone_brick), not a
 // placeable block item, so its cost item must stay a Resource.
 bool PartItemIsBlock(PartType t) {
-    return !IsShape(t) && t != PartType::ValleyRoof && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
+    // (#3244 E1) Arch, Column, WindowFrame, Decor and DecorTall are material-costed build pieces outside IsShape
+    // (they draw as their material, plots.cpp PartItem): their default cost item stone_brick must stay a Resource (#3727).
+    return !IsShape(t) && t != PartType::ValleyRoof
+        && t != PartType::Arch && t != PartType::Column && t != PartType::WindowFrame && t != PartType::Decor && t != PartType::DecorTall
+        && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
 }
 } // namespace
 
@@ -164,7 +168,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         if (eq == std::string::npos) continue;
         Recipe r;
         std::istringstream out(line.substr(0, eq));
-        out >> r.output >> r.outputCount;
+        out >> r.output >> r.outputCount >> r.variant; // (#1614) "lv_motor 1 blueprint_lv_motor = ...": a cheaper variant, known with its blueprint
         for (const std::string& in : Split(line.substr(eq + 1), ',')) {
             std::istringstream is(in);
             std::string id;
@@ -323,6 +327,10 @@ void Inventory::spoil(int64_t dtTicks) { // (#3802)
 
 double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit, int64_t freshIn) {
     if (amount <= 0.0 || id.empty()) return 0.0;
+    // (#3551) a corrupted record's count can arrive as ~2^63 / 100 (the slot-line read): count * 100
+    // must not overflow int64. Nothing legitimate is this large (the grid holds kCells stacks at most).
+    constexpr double kMaxCount = 1e15;
+    if (amount > kMaxCount) amount = kMaxCount;
     if (IsWildcardItem(id)) return amount; // a recipe tag (any_planks), never an item you hold (#269)
     heat = std::clamp(heat, 0.0f, 1.0f);
     const int64_t fdays = gFoodShelfDays ? gFoodShelfDays(id) : 0;
@@ -653,6 +661,13 @@ TEST_F(InventoryTest, OverflowReturnsWhatDidNotFit) {
     EXPECT_DOUBLE_EQ(inv.obtained["stone"], 8192.0 * Inventory::kSlots);
 }
 
+TEST_F(InventoryTest, ACorruptedHugeCountIsClampedNotOverflowed) {
+    Inventory inv;
+    const double left = inv.addAmount("stone_pickaxe", 9.23e16);
+    EXPECT_GT(left, 0.0) << "the remainder stays positive, not wrapped negative";
+    EXPECT_EQ(inv.count("stone_pickaxe"), Inventory::kSlots) << "every cell holds its one tool";
+}
+
 TEST_F(InventoryTest, WildcardsAreTagsNotItems) {
     Inventory inv;
     EXPECT_DOUBLE_EQ(inv.addAmount("any_planks", 3), 3.0);
@@ -721,25 +736,20 @@ TEST_F(InventoryTest, SortMergesTheGridAndKeepsAverageHeat) {
     EXPECT_EQ(inv.grid()[Inventory::kGrid].id, "dirt");
 }
 
-// (#1219) Weapons from recipes.txt: hafting a head makes one composed copy whose record names the head's material; every
-// weapon recipe names a head the class takes (so none crafts a plain, partless weapon). The sling and bow (#1221) are
-// plain items on purpose and are skipped by name, so a new melee weapon still has to be composed.
+// (#1219, #1723) Weapons through the assembly slots: hafting a head makes one composed copy whose record names the head's
+// material. A sword takes 2 blades and 1 handle and has no binding slot.
 TEST_F(InventoryTest, HaftingAHeadMakesAComposedWeapon) {
     ASSERT_TRUE(Composed_Load());
-    const Recipe* sword = nullptr;
-    for (const Recipe& r : itemDB.recipes()) {
-        if (r.output.rfind("weapon_", 0) != 0) continue;
-        if (r.output == "weapon_sling" || r.output == "weapon_bow") continue; // (#1221) launchers are plain items, not composed
-        std::vector<std::string> parts; for (const auto& in : r.inputs) parts.push_back(in.first);
-        const std::string d = Composed_FromParts(r.output, parts);
-        EXPECT_TRUE(Composed_Stats(r.output, d).valid) << r.output << " from " << (parts.empty() ? std::string("?") : parts[0]);
-        for (const auto& in : r.inputs) EXPECT_TRUE(itemDB.find(in.first) || IsWildcardItem(in.first)) << in.first << " is an item";
-        if (r.output == "weapon_sword" && !r.inputs.empty() && r.inputs[0].first == "bronze_blade") sword = &r;
-    }
-    ASSERT_NE(sword, nullptr) << "a bronze sword recipe";
     Inventory inv;
-    for (const auto& in : sword->inputs) inv.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second);
-    ASSERT_TRUE(inv.craft(*sword));
+    inv.add("bronze_blade", 2);
+    inv.add("wood_handle", 1);
+    AssemblySlots s;
+    s.head = "bronze_blade";
+    s.handle = "wood_handle";
+    InvSlot out;
+    AssemblyWhy why = AssemblyWhy::NoRoom;
+    EXPECT_TRUE(Composed_Assemble("weapon_sword", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::Ok);
     EXPECT_EQ(inv.countInstances("weapon_sword"), 1);
     EXPECT_EQ(inv.count("weapon_sword"), 0) << "no plain sword";
     EXPECT_EQ(inv.count("bronze_blade"), 0) << "the blades went into it";
@@ -747,64 +757,59 @@ TEST_F(InventoryTest, HaftingAHeadMakesAComposedWeapon) {
     EXPECT_GE(cell, 0) << "a bronze head, the default handle and binding";
 
     // (#1613) Forged blades carry their quality into the sword (2 blades: the average): the best go first, then plain ones.
-    ASSERT_EQ(sword->inputs[0].second, 2) << "a sword takes 2 blades";
-    auto give = [&](Inventory& v) { for (const auto& in : sword->inputs) if (in.first != "bronze_blade") v.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second); };
     Inventory forged;
-    give(forged);
+    forged.add("wood_handle", 1);
     forged.add("bronze_blade", 3);
     forged.addInstance("bronze_blade", "q=112");
     forged.addInstance("bronze_blade", "q=127");
     forged.addInstance("bronze_blade", "q=90");
     EXPECT_EQ(forged.held("bronze_blade"), 6);
-    ASSERT_TRUE(forged.craft(*sword));
+    ASSERT_TRUE(Composed_Assemble("weapon_sword", s, forged, out, &why));
     EXPECT_GE(forged.findInstance("weapon_sword", Composed_MakeData("bronze", {}, {}, 119)), 0) << "127 and 112 went first: 119";
     EXPECT_EQ(forged.countInstances("bronze_blade"), 1);
     EXPECT_EQ(forged.count("bronze_blade"), 3) << "the plain blades stay";
-    give(forged);
-    ASSERT_TRUE(forged.craft(*sword));
+    forged.add("wood_handle", 1);
+    ASSERT_TRUE(Composed_Assemble("weapon_sword", s, forged, out, &why));
     EXPECT_GE(forged.findInstance("weapon_sword", Composed_MakeData("bronze", {}, {}, 95)), 0) << "90 and a plain 100: 95";
-    give(forged);
-    ASSERT_TRUE(forged.craft(*sword));
+    forged.add("wood_handle", 1);
+    ASSERT_TRUE(Composed_Assemble("weapon_sword", s, forged, out, &why));
     EXPECT_GE(forged.findInstance("weapon_sword", Composed_MakeData("bronze")), 0) << "plain blades: 100 %";
-    give(forged);
-    EXPECT_FALSE(forged.canCraft(*sword)) << "no blades left";
+    EXPECT_FALSE(Composed_Assemble("weapon_sword", s, forged, out, &why)) << "no blades left";
+    EXPECT_EQ(why, AssemblyWhy::NotEnough);
 
     // only forged blades (no plain ones): they still count
     Inventory only;
-    give(only);
+    only.add("wood_handle", 1);
     only.addInstance("bronze_blade", "q=80");
-    EXPECT_FALSE(only.canCraft(*sword)) << "one blade is not two";
+    EXPECT_FALSE(Composed_Assemble("weapon_sword", s, only, out, &why)) << "one blade is not two";
+    EXPECT_EQ(why, AssemblyWhy::NotEnough);
     only.addInstance("bronze_blade", "q=84");
-    ASSERT_TRUE(only.craft(*sword));
+    ASSERT_TRUE(Composed_Assemble("weapon_sword", s, only, out, &why));
     EXPECT_GE(only.findInstance("weapon_sword", Composed_MakeData("bronze", {}, {}, 82)), 0) << "Crude blades make a Crude sword";
     EXPECT_EQ(only.held("bronze_blade"), 0);
 }
 
-// (#1449 T1) Tools from recipes.txt: no recipe makes an old per-material tool any more; every tool_ recipe hafts a head the
-// class takes, and the copy counts as the old tool its head makes it for tasks ("get stone_pickaxe 1", "get bronze_pickaxe 1").
+// (#1449 T1, #1723) Tools through the assembly slots: no recipe output is an old per-material tool any more, and a copy
+// assembled from slots counts as the old tool its head makes it for tasks ("get stone_pickaxe 1", "get bronze_pickaxe 1").
 TEST_F(InventoryTest, HaftingAHeadMakesAComposedToolThatCountsAsTheOldOne) {
     ASSERT_TRUE(Composed_Load());
-    std::map<std::string, int> heads; // class -> recipes
-    const Recipe* stonePick = nullptr;
     for (const Recipe& r : itemDB.recipes()) {
         std::string cls, data;
         EXPECT_FALSE(Composed_FromLegacy(r.output, cls, data)) << r.output << ": an old tool id is never made";
-        if (r.output.rfind("tool_", 0) != 0) continue;
-        std::vector<std::string> parts; for (const auto& in : r.inputs) parts.push_back(in.first);
-        const std::string d = Composed_FromParts(r.output, parts);
-        EXPECT_TRUE(Composed_Stats(r.output, d).valid) << r.output << " from " << (parts.empty() ? std::string("?") : parts[0]);
-        for (const auto& in : r.inputs) EXPECT_TRUE(itemDB.find(in.first) || IsWildcardItem(in.first)) << in.first << " is an item";
-        ++heads[r.output];
-        if (r.output == "tool_pickaxe" && !r.inputs.empty() && r.inputs[0].first == "stone_pick_head") stonePick = &r;
     }
-    EXPECT_EQ(heads["tool_pickaxe"], 5) << "stone, iron, steel, titanium, bronze";
-    EXPECT_EQ(heads["tool_hoe"], 4);
-    ASSERT_NE(stonePick, nullptr);
     Inventory inv;
     std::string added;
     inv.onAdded = [&](const std::string& id, double) { added = id; };
-    for (const auto& in : stonePick->inputs) inv.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second);
-    ASSERT_TRUE(inv.craft(*stonePick));
+    inv.add("stone_pick_head", 1);
+    inv.add("wood_handle", 2);
+    inv.add("fibre_binding", 2);
+    AssemblySlots s;
+    s.head = "stone_pick_head";
+    s.handle = "wood_handle";
+    s.binding = "fibre_binding";
+    InvSlot out;
+    AssemblyWhy why = AssemblyWhy::NoRoom;
+    ASSERT_TRUE(Composed_Assemble("tool_pickaxe", s, inv, out, &why));
     EXPECT_EQ(inv.countInstances("tool_pickaxe"), 1);
     EXPECT_GE(inv.findInstance("tool_pickaxe", Composed_MakeData("stone")), 0);
     EXPECT_DOUBLE_EQ(inv.obtainedTotal("stone_pickaxe"), 1.0) << "the tier-0 task counts it";
@@ -814,6 +819,23 @@ TEST_F(InventoryTest, HaftingAHeadMakesAComposedToolThatCountsAsTheOldOne) {
     EXPECT_EQ(Composed_LegacyId("tool_hoe", Composed_MakeData("bronze")), "") << "there was no bronze hoe";
     EXPECT_EQ(Composed_LegacyId("tool_pickaxe", Composed_MakeData("flint")), "");
     EXPECT_EQ(Composed_LegacyId("weapon_sword", Composed_MakeData("steel")), "");
+}
+
+// (#1723) The per-material composed tool and weapon recipes are gone from recipes.txt: the only tool_ outputs left are the
+// 4 titanium lines (until a rod-haft path exists), and the only weapon_ outputs are the plain sling and bow.
+TEST_F(InventoryTest, NoPerMaterialComposedRecipeLinesRemain) {
+    UnitTest::EnsureItemDB();
+    int titaniumTools = 0;
+    for (const Recipe& r : itemDB.recipes()) {
+        if (r.output.rfind("tool_", 0) == 0) {
+            ASSERT_FALSE(r.inputs.empty()) << r.output;
+            EXPECT_EQ(r.inputs[0].first.rfind("titanium_", 0), 0u) << r.output << " from " << r.inputs[0].first;
+            ++titaniumTools;
+        } else if (r.output.rfind("weapon_", 0) == 0) {
+            EXPECT_TRUE(r.output == "weapon_sling" || r.output == "weapon_bow") << r.output << " is a plain item or gone";
+        }
+    }
+    EXPECT_EQ(titaniumTools, 4);
 }
 
 TEST_F(InventoryTest, NoteObtainedCreditsLikeAddAmountAndACreditedStackDoesNotDoubleOnReturn) { // (#1728)
@@ -920,6 +942,20 @@ TEST(ItemDBPartCost, BuildMaterialStaysResource) {
     ASSERT_STREQ(item, "stone_brick") << "ValleyRoof is costed in build material 0";
     ASSERT_NE(db.find(item), nullptr);
     EXPECT_EQ(db.find(item)->kind, ItemKind::Resource) << "a build piece's cost item must not become a Block";
+}
+
+// (#3244 E1) The five material-costed decoration pieces are not placeable block items: their default cost item
+// (stone_brick) must stay a Resource, like ValleyRoof (#3727), or the chisel refund truncates to zero.
+TEST(ItemDBPartCost, DecorPiecesStayResource) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    const PartType types[] = { PartType::Arch, PartType::Column, PartType::WindowFrame, PartType::Decor, PartType::DecorTall };
+    for (const PartType t : types) {
+        const char* item = PartCostItem(t);
+        ASSERT_STREQ(item, "stone_brick") << "the default cost item of a material-costed piece";
+        ASSERT_NE(db.find(item), nullptr);
+        EXPECT_EQ(db.find(item)->kind, ItemKind::Resource) << "stone_brick must stay a Resource (#3727)";
+    }
 }
 
 TEST(ItemDBData, EveryRecipeItemResolves) {

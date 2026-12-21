@@ -181,6 +181,13 @@ namespace Factory {
     void Crank(uint64_t bodyId, uint32_t plotId, int part);
     // (#1271 L2) A player strikes an anvil with a hammer: its recipe moves on by kStrikeTicks (two strikes can wait).
     void Strike(uint64_t bodyId, uint32_t plotId, int part);
+    // (#1613) Forging: a strike on a head's recipe (or a re-forge, SetMode 1 on an anvil holding a copy and a unit of its head's
+    // material) plays one stroke of a forge session; when its strokes are done the piece's quality is Forge_Quality(pattern,
+    // the anvil's cap Forge_AnvilCap, the skill cap) - heads carry it as q, a re-forge keeps the better of old and new and resets
+    // wear. The skill cap defaults to 130 (none). An anvil set to the Quick forge (SetQuickForge) makes heads at Forge_QuickQuality() (95), capped as any, in one strike.
+    void SetSmithingSkillCap(int cap);
+    int SmithingSkillCap();
+    bool SetQuickForge(uint64_t bodyId, uint32_t plotId, int part, bool quick);
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
     void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
     // (#1271 L6c) A machine of several recipes makes only `item`'s (its first output); "" any (the first its inputs allow).

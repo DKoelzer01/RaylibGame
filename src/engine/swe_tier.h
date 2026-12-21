@@ -67,6 +67,7 @@
 
 #include "swe3d.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -135,6 +136,56 @@ struct TierDecision {
     std::vector<int> promote, demote; // tile indices, ascending
 };
 
+// (#4903) The probes Hybrid keeps across ticks (#4901) and decide() reads, per tile (tileSize columns a side): a tile
+// holds a block of its columns' probes (w x h, row-major in the tile) only while one of them differs from its column's
+// dry probe; the probe of every other column is its dry probe, derived on read and not stored. A dry probe is what a 2D
+// column without water gives: its bed and lid (the layers kb, kl times cellUm; kl == nz: sky), its source flag, and
+// zero for the rest. at() returns exactly the probe last set() (or the dry one, before any). A tile without water costs
+// 8 B (its block pointer) and 4 B (its count), not 40 B per column. set() and trim() on tile t touch only tile t: the
+// tiles can be set on the pool, one thread per tile.
+class ProbeStore {
+public:
+    struct Dry { const int32_t* kb = nullptr; const int32_t* kl = nullptr; const uint8_t* src = nullptr; int nz = 0; int64_t cellUm = 0; };
+    void reset(int nx, int ny, int tileSize);           // every tile dry, no blocks
+    void bind(const Dry& d) { dry = d; }                // where the dry probes come from (the caller's per-column tables)
+    bool sized(int nx_, int ny_, int tileSize) const { return nx == nx_ && ny == ny_ && S == tileSize && !blk.empty(); }
+    int tileOf(int i, int j) const { return (j / S) * tx + i / S; }
+    ColumnProbe dryProbe(size_t q) const {
+        ColumnProbe p;
+        p.bedUm = dry.kb[q] * dry.cellUm;
+        p.lidUm = dry.kl[q] < dry.nz ? dry.kl[q] * dry.cellUm : INT64_MAX;
+        p.source = dry.src[q] != 0;
+        return p;
+    }
+    ColumnProbe at(int i, int j) const {
+        const int t = tileOf(i, j);
+        const ColumnProbe* b = blk[(size_t)t].get();
+        if (!b) return dryProbe((size_t)j * nx + i);
+        const int x0 = (t % tx) * S, y0 = (t / tx) * S;
+        return b[(size_t)(j - y0) * std::min(S, nx - x0) + (i - x0)];
+    }
+    const ColumnProbe* block(int t) const { return blk[(size_t)t].get(); }  // nullptr: every probe of t is dry
+    // column (i, j) of tile t := p; true when it changed. The block is made (filled with the dry probes) on the first
+    // probe that is not dry
+    bool set(int t, int i, int j, const ColumnProbe& p);
+    void trim(int t);           // frees t's block when every probe in it is dry
+    void materialize(int t);    // gives t a block (of its current probes) if it has none: before its dry probes change
+    void recount(int t);        // after the dry probes of t changed: its count of probes that are not dry
+    // a test's dense field (every tile with a block)
+    void assignDense(int nx, int ny, int tileSize, const std::vector<ColumnProbe>& P);
+    size_t bytes() const;       // the blocks, their pointers and counts
+    int blocks() const;         // tiles holding a block
+private:
+    int nx = 0, ny = 0, S = 1, tx = 0, ty = 0;
+    std::vector<std::unique_ptr<ColumnProbe[]>> blk;
+    std::vector<int32_t> wet;  // per tile: probes in its block that are not dry
+    Dry dry;
+    size_t tileCols(int t) const {
+        const int x0 = (t % tx) * S, y0 = (t / tx) * S;
+        return (size_t)std::min(S, nx - x0) * std::min(S, ny - y0);
+    }
+};
+
 class TierMask {
 public:
     TierMask(int nx, int ny, const TierConfig& cfg);
@@ -156,7 +207,12 @@ public:
     // (and the next call with changed scans every tile again: these probes may not be the caller's). The same decision
     // either way.
     TierDecision decide(int64_t tick, const std::vector<ColumnProbe>& probes, const std::vector<uint8_t>* changed = nullptr);
+    // (#4903) the same over a ProbeStore with this mask's tiles (Hybrid's)
+    TierDecision decide(int64_t tick, const ProbeStore& probes, const std::vector<uint8_t>* changed = nullptr);
     int64_t tilesScanned() const { return nScanned; }  // (#4901) tiles decide() has scanned since set-up
+    // (#4901) the tiles' scans run on the pool (each tile writes only its own values: the same decision for any thread
+    // count); nullptr: on the calling thread
+    void setJobs(JobSystem* js) { jobs = js; }
     // Applies the decision (possibly edited by the caller) and this tick's counters.
     void commit(int64_t tick, const TierDecision& d);
     void forceTier(int t, Tier w) { tierV[t] = (uint8_t)w; } // set-up only (tests)
@@ -184,11 +240,13 @@ private:
     std::vector<Event> events;
     int64_t nProm = 0, nDem = 0;
     // (#4901) per tile, from the last scan of its columns and faces: trigger bits, demote-calm, a K1 face, largest speed
-    void scanTile(int t, const std::vector<ColumnProbe>& P);
+    void scanTile(int t, const ProbeStore& P);
     std::vector<uint8_t> cWhy, cCalm, cK1;
     std::vector<int32_t> cSpd;
     bool cOk = false;      // the per-tile values are from the probes the caller passes with `changed`
     int64_t nScanned = 0;
+    std::vector<int> scanList;
+    JobSystem* jobs = nullptr;
 };
 
 // Rock voxels over the whole domain, 1 cell (cellMm) per column and layer, layer 0 at z = 0.
@@ -264,12 +322,16 @@ public:
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
     const RockColumns& terrain() const { return terr; }
     // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
-    // changed (Grid::takeChangedBlocks), tiles a box covers (every tick), tiles whose source was set, and every column
-    // after a rebuild; decide() then scans only tiles a changed probe touches. Off: every column probed and every tile
-    // scanned per evaluate, as before (tests compare the two). The decisions and the state are the same either way.
+    // changed (Grid::takeChangedBlocks), the columns of a box whose row of cells changed (Cells::takeChangedRows), tiles
+    // whose source was set, and every column after a rebuild; decide() then scans only tiles a changed probe touches.
+    // Probes and scans run per tile on the pool (setJobs). Off: every column probed and every tile scanned per evaluate,
+    // as before (tests compare the two). The decisions and the state are the same either way and for any thread count.
     void setEvalCache(bool on) { evalCache = on; probesOk = false; }
     int64_t probedColumns() const { return nProbed; }       // columns evaluate() has probed since set-up
-    const std::vector<ColumnProbe>& lastProbes() const { return probes; }  // the probes the last evaluate() decided on
+    ColumnProbe lastProbe(int i, int j) const { return probes.at(i, j); }  // the probe the last evaluate() decided on
+    // (#4903) bytes of the kept probes (blocks only for tiles with a probe that is not dry) and the tiles holding one
+    size_t probeBytes() const { return probes.bytes(); }
+    int probeBlocks() const { return probes.blocks(); }
     // (#4903) bytes of the per-column tables Hybrid keeps beside the grid: the rock runs and the column caches
     size_t columnBytes() const { return terr.bytes() + (kb2.size() + kl2.size()) * sizeof(int32_t) + src2.size(); }
 
@@ -282,7 +344,7 @@ private:
     uint64_t hashOf(bool full) const;
     // the largest step the columns of box b leaving the region `tr` (in tiles, inclusive) would stand at against their
     // neighbours after demote (TierConfig::shrinkStepUm), from this tick's probes P; 0 when none leaves
-    int64_t shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const std::vector<ColumnProbe>& P) const;
+    int64_t shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const ProbeStore& P) const;
     void applySources();
     std::vector<Rect> regionRects(const std::vector<uint8_t>& is3, std::vector<Rect> held) const;
     Ledger3 ledgerSum() const;    // retired + every box's
@@ -296,8 +358,13 @@ private:
     std::vector<uint8_t> src2;
     int64_t bedOf(size_t q) const { return kb2[q] * ((int64_t)c3.cellMm * 1000); }
     int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
-    std::vector<ColumnProbe> probes;   // (#4901) one per column, kept across ticks (see setEvalCache)
+    ProbeStore probes;   // (#4901) kept across ticks (see setEvalCache); (#4903) blocks only for tiles that are not dry
+    ProbeStore::Dry dryTables() const { return ProbeStore::Dry{ kb2.data(), kl2.data(), src2.data(), terr.nz, (int64_t)c3.cellMm * 1000 }; }
     std::vector<uint8_t> chgBlk, reprobeT, chgT; // grid blocks changed; tiles to probe again (sources); tiles whose probes changed
+    std::vector<std::vector<uint8_t>> boxRows;   // per box: its rows of cells changed since the last evaluate
+    std::vector<int> probeList, tileBox;         // tiles to probe this evaluate; the box holding each tile (-1: none)
+    std::vector<uint8_t> probeMode;              // per tile: 0 kept, 1 every column, 2 the columns of changed box rows
+    std::vector<int32_t> probeN;                 // per tile: columns probed this evaluate
     bool probesOk = false, evalCache = true;
     int64_t nProbed = 0;
     std::vector<Box> boxes;       // disjoint, at least a tile apart, in (y0, x0) order
