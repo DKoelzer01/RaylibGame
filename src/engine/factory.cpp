@@ -7919,6 +7919,192 @@ TEST(Factory, ASideBeltMergesIntoAnother) {
     MbReset();
 }
 
+// (#4877) The per-loader idle flag: a loader whose last scan found nothing is skipped while its line sleeps and its source
+// is unchanged. These pin that the flag changes no outcome: the same arrival ticks as before it, and every wake source
+// (a source that gains an item, a freed sink, a side merge, a rebuild) still reaches the loader.
+namespace {
+void Poke(PlotSim& ps, int part, int item, int n) { // put items in a chest the way a player or machine would: add, then mark dirty
+    Machine& m = ps.machines[ps.byPart.at(part)];
+    AddItems(m.in.data(), kChestSlots, item, n);
+    m.dirty = true;
+}
+int InChest(PlotSim& ps, int part, int item) { return CountItems(ps.machines[ps.byPart.at(part)].in.data(), kChestSlots, item); }
+} // namespace
+
+// a) The tick each stone reaches the end chest. Pinned from the code before the flag (origin/staging), unchanged by it.
+TEST(Factory, ABeltLoaderIdleFlagKeepsTheArrivalTicks) {
+    LoadRecipes();
+    MbReset();
+    const int stone = tables.item("stone");
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kBelt1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    AddItems(ps.machines[ps.byPart.at(0)].in.data(), kChestSlots, stone, 3);
+    long long made = 0; int active = 0;
+    std::vector<int> arrive;
+    for (int t = 1; t <= 300 && arrive.size() < 3; ++t) {
+        TickPlot(ps, 1, made, active);
+        while ((int)arrive.size() < InChest(ps, 1, stone)) arrive.push_back(t);
+    }
+    EXPECT_EQ(arrive, (std::vector<int>{ 0, 0, 0 }));
+    MbReset();
+}
+
+// b) An empty source leaves its loader idle; an item that appears wakes it and is loaded and delivered.
+TEST(Factory, AnIdleBeltLoaderLoadsWhenItsSourceGainsAnItem) {
+    LoadRecipes();
+    MbReset();
+    const int stone = tables.item("stone");
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kBelt1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.beltLoads.size(), 1u);
+    ASSERT_EQ(ps.beltLoaderIdle.size(), 1u);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 50; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(ps.beltLoaderIdle[0], 1) << "nothing to load: idle";
+    EXPECT_TRUE(ps.belts[0].asleep);
+    Poke(ps, 0, stone, 2);
+    TickPlot(ps, 1, made, active);
+    EXPECT_EQ(ps.beltLoaderIdle[0], 0) << "the source changed: scanned again";
+    EXPECT_EQ(InChest(ps, 0, stone), 1) << "loaded on the next tick";
+    EXPECT_EQ(OnBelts(ps), 1);
+    for (int t = 0; t < 300; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(InChest(ps, 1, stone), 2);
+    MbReset();
+}
+
+// c) A full belt backed up on a full sink: freeing the sink lets the loader fill the line again.
+TEST(Factory, ABackedUpBeltLoadsAgainWhenItsSinkIsFreed) {
+    LoadRecipes();
+    MbReset();
+    const int stone = tables.item("stone");
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Macerator }, { kBelt1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    AddItems(ps.machines[ps.byPart.at(0)].in.data(), kChestSlots, stone, 80);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 400; ++t) TickPlot(ps, 1, made, active);
+    ASSERT_TRUE(ps.belts[0].asleep);
+    const int left = InChest(ps, 0, stone), onBelt = OnBelts(ps);
+    EXPECT_EQ(onBelt, 14) << "backed up";
+    for (int t = 0; t < 50; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(InChest(ps, 0, stone), left) << "nothing moves while it is backed up";
+    Machine& mac = ps.machines[ps.byPart.at(1)];
+    for (Stack& s : mac.in) s = Stack{};
+    mac.dirty = true; // the macerator used its input
+    for (int t = 0; t < 100; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_LT(InChest(ps, 0, stone), left) << "loading resumed";
+    EXPECT_EQ(OnBelts(ps) + InChest(ps, 0, stone) + CountItems(mac.in.data(), kSlots, stone), 80) << "nothing lost";
+    MbReset();
+}
+
+// d) The side line's loader sits idle with an empty chest while the main line sleeps; an item that appears reaches the end
+// chest through the merge, and the main line's own loader wakes again after it too.
+TEST(Factory, ASideBeltMergeWakesAnIdleLoader) {
+    LoadRecipes();
+    MbReset();
+    const int stone = tables.item("stone"), dirt = tables.item("dirt");
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest, PartType::Chest }, { kBelt2, kBelt1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.belts.size(), 2u);
+    ASSERT_EQ(ps.beltLoaderIdle.size(), ps.beltLoads.size());
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 100; ++t) TickPlot(ps, 1, made, active);
+    for (char c : ps.beltLoaderIdle) EXPECT_EQ(c, 1);
+    EXPECT_TRUE(ps.belts[0].asleep);
+    EXPECT_TRUE(ps.belts[1].asleep);
+    Poke(ps, 2, dirt, 4); // the side line's chest
+    for (int t = 0; t < 400; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(InChest(ps, 1, dirt), 4) << "merged into the main line and delivered";
+    Poke(ps, 0, stone, 4); // the main line's chest, after everything slept again
+    for (int t = 0; t < 400; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(InChest(ps, 1, stone), 4);
+    EXPECT_EQ(OnBelts(ps), 0);
+    MbReset();
+}
+
+// e) A rebuild (a changed run) clears the flags: the new loader scans at once, with no dirty source to wake it.
+TEST(Factory, ARebuildClearsTheBeltLoaderIdleFlags) {
+    LoadRecipes();
+    MbReset();
+    const int stone = tables.item("stone");
+    const LayoutMsg L = BeltLayout({ PartType::Chest, PartType::Chest }, { kBelt1 });
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(9, 7);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 20; ++t) TickPlot(*ps, 1, made, active);
+    ASSERT_EQ(ps->beltLoaderIdle.size(), 1u);
+    EXPECT_EQ(ps->beltLoaderIdle[0], 1);
+    LayoutMsg changed = L; changed.version = 2;
+    changed.belts = { BeltRun(1, { { 6, 0, 4 }, { 30, 0, 4 } }) };
+    ApplyLayout(changed);
+    ps = FindPlot(9, 7);
+    ASSERT_EQ(ps->beltLoads.size(), 1u);
+    ASSERT_EQ(ps->beltLoaderIdle.size(), 1u) << "kept in step with the loaders";
+    EXPECT_EQ(ps->beltLoaderIdle[0], 0) << "rebuilt: not idle";
+    Machine& a = ps->machines[ps->byPart.at(0)];
+    AddItems(a.in.data(), kChestSlots, stone, 1);
+    a.dirty = false; // nothing marks the source: only the cleared flag lets it load
+    TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(OnBelts(*ps), 1);
+    MbReset();
+}
+
+// f) A stack with item data is never moved by a belt: the loader goes idle on it, and still loads a plain stack that
+// is in the chest from the start or that arrives later.
+TEST(Factory, ABeltLoaderSkipsStacksWithDataAndStillLoadsPlainOnes) {
+    LoadRecipes();
+    MbReset();
+    const int stone = tables.item("stone"), dirt = tables.item("dirt");
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kBelt1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    Machine& a = ps.machines[ps.byPart.at(0)];
+    a.in[0].item = stone; a.in[0].count = 1; a.in[0].data = "record";
+    a.dirty = true;
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 50; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(OnBelts(ps), 0) << "a stack with data stays";
+    EXPECT_EQ(ps.beltLoaderIdle[0], 1);
+    Poke(ps, 0, dirt, 1); // a plain stack beside it
+    for (int t = 0; t < 300; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(InChest(ps, 1, dirt), 1) << "the plain stack arrived";
+    EXPECT_EQ(InChest(ps, 1, stone), 0);
+    EXPECT_EQ(a.in[0].count, 1) << "the data stack never left";
+    EXPECT_EQ(a.in[0].data, "record");
+    MbReset();
+}
+
+namespace {
+// The same scenario driven in chunks of `dt` ticks (dt divides 60 and 240): an empty source that gains items at chunk edges, then a long drain.
+// Returns the StateHash after every chunk.
+std::vector<uint64_t> IdleScenarioHashes(int dt) {
+    LoadRecipes();
+    MbReset();
+    const int stone = tables.item("stone");
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kBelt1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    long long made = 0; int active = 0;
+    std::vector<uint64_t> hashes;
+    for (int t = 0; t < 420; t += dt) {
+        if (t == 60 || t == 240) Poke(ps, 0, stone, 3);
+        TickPlot(ps, dt, made, active);
+        hashes.push_back(StateHash(ps));
+    }
+    EXPECT_EQ(InChest(ps, 1, stone), 6) << "dt " << dt;
+    MbReset();
+    return hashes;
+}
+} // namespace
+
+// g) A tick of dt > 1 runs the belt step dt times: the end state is the one dt single ticks give.
+// h) StateHash after dt = 1 repeated equals dt = N, at every chunk edge they share.
+TEST(Factory, BeltSubStepsMatchSingleTicksWithIdleLoaders) {
+    const std::vector<uint64_t> one = IdleScenarioHashes(1);
+    for (int dt : { 2, 3, 5, 6, 10, 12, 15 }) {
+        const std::vector<uint64_t> many = IdleScenarioHashes(dt);
+        for (size_t i = 0; i < many.size(); ++i)
+            EXPECT_EQ(many[i], one[(i + 1) * dt - 1]) << "dt " << dt << " chunk " << i;
+    }
+}
+
 // (#1735 PR 4) A client's replica, fed only what the server API gives (a snapshot when it starts watching a running plot,
 // then the recorded steps in bundles), matches the plot's belts after every bundle: loads from two chests, a side merge, a
 // macerator that backs its belt up and wakes it when it is emptied now and then. A re-layout asks for a new snapshot.
