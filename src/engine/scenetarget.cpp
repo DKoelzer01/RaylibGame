@@ -1,6 +1,7 @@
 #include "scenetarget.h"
 #include "gpumem.h"
 #include "gputimer.h" // (#4879) marks inside the post stack (no GL calls unless the timer is enabled)
+#include "profiler.h" // (#4854) uniform-location lookup counter
 #include "glcaps.h"
 #include "utils/logger.h"
 #include "envflag.h"
@@ -935,6 +936,12 @@ void SceneTarget_ClearCoverage() {
     S.coverage = true;
 }
 
+// (#4854) per-frame glGetUniformLocation count in the uniform setup: Hi-Z 4, composite base 1,
+// HDR 13, TAA 9. Mirrors the blocks below; update together.
+static int SceneTarget_PostLocLookups(bool hizOn, bool hdr, bool taaRun) {
+    return (hizOn ? 4 : 0) + 1 + (hdr ? 13 : 0) + (taaRun ? 9 : 0);
+}
+
 void SceneTarget_End() {
     if (!S.fbo) return;
     rlDrawRenderBatchActive();
@@ -957,10 +964,14 @@ void SceneTarget_End() {
     GpuTimer_Mark("post:resolve"); // (#4879) colour + depth resolve
     if (hizOn) { // #134: the pyramid for next frame's terrain cull, and the view-projection this depth was drawn with
         glUseProgram(S.hizProg);
-        const GLint locFrom = glGetUniformLocation(S.hizProg, "fromDepth"), locSrc = glGetUniformLocation(S.hizProg, "srcSize"), locDst = glGetUniformLocation(S.hizProg, "dstSize");
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, S.depthTex);
-        glUniform1i(glGetUniformLocation(S.hizProg, "depthSrc"), 0);
+        GLint locFrom, locSrc, locDst;
+        {
+            PROFILE_SCOPE("post:hiz uniforms"); // (#4854)
+            locFrom = glGetUniformLocation(S.hizProg, "fromDepth"); locSrc = glGetUniformLocation(S.hizProg, "srcSize"); locDst = glGetUniformLocation(S.hizProg, "dstSize");
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, S.depthTex);
+            glUniform1i(glGetUniformLocation(S.hizProg, "depthSrc"), 0);
+        }
         int w = S.w, h = S.h;
         for (int l = 0; l < S.hizLevels; ++l) {
             const int dw = l == 0 ? w : std::max(1, w >> 1), dh = l == 0 ? h : std::max(1, h >> 1);
@@ -1029,37 +1040,40 @@ void SceneTarget_End() {
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
-    glUseProgram(S.prog);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, S.resolveTex);
-    glUniform1i(glGetUniformLocation(S.prog, "scene"), 0);
-    if (S.hdr) {
-        static const int nanCheck = getenv("RAYLIBGAME_NAN_CHECK") && getenv("RAYLIBGAME_NAN_CHECK")[0] == '1';
-        glUniform1i(S.locTonemap, S.tonemap); glUniform1f(S.locKnee, S.knee);
-        glUniform1f(glGetUniformLocation(S.prog, "brightnessEV"), S.brightnessEV); // (#1166)
-        glUniform1i(glGetUniformLocation(S.prog, "nanDebug"), nanCheck);
-        glUniform1i(glGetUniformLocation(S.prog, "coverageOn"), S.coverage ? 1 : 0); // (#2581)
-        S.coverage = false; // (set again by next frame's translucent pass)
-        const bool bloomOn = S.bloom && S.bloomTex[0];
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, bloomOn ? S.bloomTex[0] : 0);
+    {
+        PROFILE_SCOPE("post:composite uniforms"); // (#4854)
+        glUseProgram(S.prog);
         glActiveTexture(GL_TEXTURE0);
-        glUniform1i(glGetUniformLocation(S.prog, "bloomTex"), 1);
-        glUniform1f(glGetUniformLocation(S.prog, "bloomStrength"), bloomOn ? S.bloomStrength : 0.0f);
-        glUniform1f(glGetUniformLocation(S.prog, "bloomLevels"), (float)State::kBloomLevels);
-        // Contact shadows (#137).
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, contactOn || ssaoOn ? S.depthTex : 0);
-        glActiveTexture(GL_TEXTURE0);
-        glUniform1i(glGetUniformLocation(S.prog, "depthTex"), 2);
-        glUniform1f(glGetUniformLocation(S.prog, "contactStrength"), contactOn ? S.contactStrength : 0.0f);
-        glUniform3fv(glGetUniformLocation(S.prog, "sunView"), 1, S.sunView);
-        glUniform3fv(glGetUniformLocation(S.prog, "projP"), 1, S.proj);
-        glUniform1f(glGetUniformLocation(S.prog, "ssaoStrength"), ssaoOn ? S.ssaoStrength : 0.0f); // #933
-        glUniform1f(glGetUniformLocation(S.prog, "ssaoRadius"), S.ssaoRadius);
-        glUniform1f(glGetUniformLocation(S.prog, "groundStrength"), S.groundStrength); // #137
-        static const int ssaoDbg = getenv("RAYLIBGAME_SSAO_DEBUG") ? atoi(getenv("RAYLIBGAME_SSAO_DEBUG")) : 0;
-        glUniform1i(glGetUniformLocation(S.prog, "ssaoDebug"), ssaoDbg);
+        glBindTexture(GL_TEXTURE_2D, S.resolveTex);
+        glUniform1i(glGetUniformLocation(S.prog, "scene"), 0);
+        if (S.hdr) {
+            static const int nanCheck = getenv("RAYLIBGAME_NAN_CHECK") && getenv("RAYLIBGAME_NAN_CHECK")[0] == '1';
+            glUniform1i(S.locTonemap, S.tonemap); glUniform1f(S.locKnee, S.knee);
+            glUniform1f(glGetUniformLocation(S.prog, "brightnessEV"), S.brightnessEV); // (#1166)
+            glUniform1i(glGetUniformLocation(S.prog, "nanDebug"), nanCheck);
+            glUniform1i(glGetUniformLocation(S.prog, "coverageOn"), S.coverage ? 1 : 0); // (#2581)
+            S.coverage = false; // (set again by next frame's translucent pass)
+            const bool bloomOn = S.bloom && S.bloomTex[0];
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, bloomOn ? S.bloomTex[0] : 0);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(glGetUniformLocation(S.prog, "bloomTex"), 1);
+            glUniform1f(glGetUniformLocation(S.prog, "bloomStrength"), bloomOn ? S.bloomStrength : 0.0f);
+            glUniform1f(glGetUniformLocation(S.prog, "bloomLevels"), (float)State::kBloomLevels);
+            // Contact shadows (#137).
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, contactOn || ssaoOn ? S.depthTex : 0);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(glGetUniformLocation(S.prog, "depthTex"), 2);
+            glUniform1f(glGetUniformLocation(S.prog, "contactStrength"), contactOn ? S.contactStrength : 0.0f);
+            glUniform3fv(glGetUniformLocation(S.prog, "sunView"), 1, S.sunView);
+            glUniform3fv(glGetUniformLocation(S.prog, "projP"), 1, S.proj);
+            glUniform1f(glGetUniformLocation(S.prog, "ssaoStrength"), ssaoOn ? S.ssaoStrength : 0.0f); // #933
+            glUniform1f(glGetUniformLocation(S.prog, "ssaoRadius"), S.ssaoRadius);
+            glUniform1f(glGetUniformLocation(S.prog, "groundStrength"), S.groundStrength); // #137
+            static const int ssaoDbg = getenv("RAYLIBGAME_SSAO_DEBUG") ? atoi(getenv("RAYLIBGAME_SSAO_DEBUG")) : 0;
+            glUniform1i(glGetUniformLocation(S.prog, "ssaoDebug"), ssaoDbg);
+        }
     }
     glBindVertexArray(S.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -1078,16 +1092,19 @@ void SceneTarget_End() {
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, S.taaTex[S.taaRead]);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, S.depthTex);
         glActiveTexture(GL_TEXTURE0);
-        glUniform1i(glGetUniformLocation(prog, "cur"), 0);
-        glUniform1i(glGetUniformLocation(prog, "hist"), 1);
-        glUniform1i(glGetUniformLocation(prog, "depthTex"), 2);
-        const float16 rp = MatrixToFloatV(S.taaReproj); // column-major: m[c * 4 + r]
-        glUniformMatrix4fv(glGetUniformLocation(prog, "reproj"), 1, GL_FALSE, rp.v);
-        glUniform2f(glGetUniformLocation(prog, "jitter"), S.taaJitter[0], S.taaJitter[1]);
-        glUniform1f(glGetUniformLocation(prog, "curWeight"), Taa::kCurrentWeight);
-        glUniform1f(glGetUniformLocation(prog, "clipK"), clipK);
-        glUniform1i(glGetUniformLocation(prog, "histValid"), useHistory ? 1 : 0);
-        glUniform1i(glGetUniformLocation(prog, "debugView"), debugView ? 1 : 0);
+        {
+            PROFILE_SCOPE("post:taa uniforms"); // (#4854)
+            glUniform1i(glGetUniformLocation(prog, "cur"), 0);
+            glUniform1i(glGetUniformLocation(prog, "hist"), 1);
+            glUniform1i(glGetUniformLocation(prog, "depthTex"), 2);
+            const float16 rp = MatrixToFloatV(S.taaReproj); // column-major: m[c * 4 + r]
+            glUniformMatrix4fv(glGetUniformLocation(prog, "reproj"), 1, GL_FALSE, rp.v);
+            glUniform2f(glGetUniformLocation(prog, "jitter"), S.taaJitter[0], S.taaJitter[1]);
+            glUniform1f(glGetUniformLocation(prog, "curWeight"), Taa::kCurrentWeight);
+            glUniform1f(glGetUniformLocation(prog, "clipK"), clipK);
+            glUniform1i(glGetUniformLocation(prog, "histValid"), useHistory ? 1 : 0);
+            glUniform1i(glGetUniformLocation(prog, "debugView"), debugView ? 1 : 0);
+        }
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
@@ -1119,6 +1136,7 @@ void SceneTarget_End() {
     // Back to rlgl's defaults (blend on, depth test as raylib leaves it after EndMode3D: off).
     glEnable(GL_BLEND);
     glEnable(GL_CULL_FACE);
+    Profiler_Counter("loc lookups: post", SceneTarget_PostLocLookups(hizOn, S.hdr, taaRun)); // (#4854)
 }
 
 void SceneTarget_Unload() {
@@ -1208,5 +1226,14 @@ TEST(SceneTargetTaaReset, PendingUntilAFrameConsumesIt) {
     SceneTarget_TaaFrame(cur, nullptr, Taa::Stored{}, 1.0 / 60.0);
     EXPECT_FALSE(SceneTarget_TaaResetPending());
     EXPECT_FALSE(SceneTarget_TaaHistoryValid());
+}
+
+// (#4854) The post lookup count mirrors SceneTarget_End's blocks.
+TEST(SceneTargetLocLookups, MirrorsThePostSetupBlocks) {
+    EXPECT_EQ(SceneTarget_PostLocLookups(false, false, false), 1); // composite base
+    EXPECT_EQ(SceneTarget_PostLocLookups(true, false, false), 5);  // + Hi-Z (4)
+    EXPECT_EQ(SceneTarget_PostLocLookups(false, true, false), 14); // + HDR (13)
+    EXPECT_EQ(SceneTarget_PostLocLookups(false, false, true), 10); // + TAA (9)
+    EXPECT_EQ(SceneTarget_PostLocLookups(true, true, true), 27);   // all on: ~25/frame (#4854)
 }
 #endif
