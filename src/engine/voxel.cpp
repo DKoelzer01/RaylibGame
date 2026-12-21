@@ -993,9 +993,13 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 const float lw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);
                 const float m = (lout <= 0.0f ? 1.0f : 1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
                 if (m > 0.0f) h -= (l.relief * keepR + l.detail * keepD) * m;
-                if (lout > 0.0f && lout < kStillMargin) {
+                // The baked ground can stand over the level inside the water's cells (up to 16 m, seed 42): the floor goes down
+                // to just under the level there (a bowl), and the outer margin eases the ground down to the bank.
+                if (lout <= 0.0f) { const float fl = lv - kStillFreeboard; if (h > fl) h += (fl - h) * lw; }
+                else if (lout < kStillMargin) {
                     const float lo = lv + kStillFreeboard;
                     if (h < lo) h += (lo - h) * (1.0f - Smoothstep(0.4f * kStillMargin, kStillMargin, lout)) * lw;
+                    else h += (lo - h) * (1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
                 }
             }
         }
