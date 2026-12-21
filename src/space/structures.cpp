@@ -1,5 +1,6 @@
 #include "profiler.h"
 #include "structures.h"
+#include "yards.h"
 #include "structplan.h" // (#3159) plan pools
 #include "ruincache.h" // (#2072) cache lines
 #include "cacheopeners.h"
@@ -726,6 +727,7 @@ struct DungeonPlan {
 DungeonPlan lastDungeon; // tests: the last dungeon planned (plot metres)
 bool forceDungeon = false; // tests: every ruin with a dungeon chance gets one
 bool noDungeons = false;   // tests: none (--test-structures checks the surface sets and their chests)
+bool forceYard = false;    // tests: a forced site gets its yard too (#3732; the plan and gallery tools measure the building alone)
 uint32_t lastSitePlot = 0; // tests (#1637): the plot the last site was built on
 struct DungeonArgs { float floorY = 0.0f, half = 0.0f; int stone = 0; };
 DungeonArgs lastDungeonArgs; // tests: what the last site would plan its dungeon with (built with noDungeons, then planned by hand)
@@ -1240,6 +1242,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     // (#1778) The site's ground edits (carves, the pad, the interior, the doorways) go in as one snapshot: one at a time,
     // each copied the edit map and queued its remesh (a site took 410 ms on the sandbox).
     std::vector<TerrainEdit> siteEdits;
+    std::vector<SiteCut> batter; // the hill cut back round a pool build: the yard stands on it
     // Wonders shape the ground first (#164): each carve turned with the site, from the site's centre at ground level.
     for (const auto& c : S.carves) {
         Vector3 o = c.first;
@@ -1313,7 +1316,8 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
                 return (G(i, j) * (1 - u) + G(i + 1, j) * u) * (1 - v) + (G(i, j + 1) * (1 - u) + G(i + 1, j + 1) * u) * v;
             };
             const bool turf = biome == Biome::Forest || biome == Biome::Meadow; // GUESS: the biomes whose ground is grass
-            for (const SiteCut& c : SiteBatterCuts(wallGrid, gridW, gridH, insideRects, margin, groundAt)) {
+            batter = SiteBatterCuts(wallGrid, gridW, gridH, insideRects, margin, groundAt);
+            for (const SiteCut& c : batter) {
                 const float bx0 = (mn.x + c.x0 + shift.x) * cs, bx1 = (mn.x + c.x1 + 1 + shift.x) * cs, bz0 = (mn.z + c.z + shift.z) * cs, bz1 = bz0 + cs;
                 const float sod = turf ? 0.5f : 0.0f; // (manual visual tuning: 0.25 m, one lattice step, left bare arcs where no lattice point fell in the sod)
                 box(bx0, bx1, floorY + c.yTo - sod, floorY + c.yTop, bz0, bz1);
@@ -1381,8 +1385,49 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     }
     lastDungeonArgs = { (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize, half, BiomeStone(BuildMaterialForItem("stone_brick"), biome) };
     uint32_t dh = Hash((uint64_t)site.seed ^ 0xd0d0ull);
+    bool dug = false;
     if (S.dungeon > 0.0f && DungeonsOn() && !noDungeons && (forceDungeon || Unit(dh) < S.dungeon)) // a dungeon under it (#719)
-        { PROFILE_SCOPE("st: PlanDungeon"); PlanDungeon(job, body, pf, *plot, lastDungeonArgs.floorY, lastDungeonArgs.half, site.seed, lastDungeonArgs.stone); }
+        { PROFILE_SCOPE("st: PlanDungeon"); PlanDungeon(job, body, pf, *plot, lastDungeonArgs.floorY, lastDungeonArgs.half, site.seed, lastDungeonArgs.stone); dug = lastDungeon.rooms > 0; }
+    // (#3732) A generated (pool) building's yard: its set from yards.txt, pushed out past the footprint, each part on its column's ground.
+    const char* yardName = S.pool == "camp" ? "camp" : biome == Biome::Desert ? "desert_shrine"
+        : biome == Biome::Forest || biome == Biome::Meadow ? "forest_farmstead" : ""; // GUESS: which biome's ruin gets which yard
+    if (!Yards_Count()) Yards_Load();
+    if (const YardSet* yard = !S.pool.empty() && (!force || forceYard) ? Yards_Find(yardName) : nullptr) {
+        const Int3 lo{ mn.x + shift.x, 0, mn.z + shift.z }, hi{ mx.x + shift.x, 0, mx.z + shift.z };
+        const Int3 a = TurnedCell(lo, 4 - (site.quarters & 3)), b = TurnedCell(hi, 4 - (site.quarters & 3)); // (the yard is planned unturned)
+        const YardPlan plan = Yards_Plan(Yards_Fit(*yard, { std::min(a.x, b.x), 0, std::min(a.z, b.z) }, { std::max(a.x, b.x), 0, std::max(a.z, b.z) }), site.seed);
+        const float floorY = (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize;
+        // The ground's height over the floor at (x, z) metres on the plot; false: water there.
+        auto ground = [&](float x, float z, float& y) {
+            const Vector3 P = plot->toBody({ x, floorY, z }), d = Vector3Normalize(P);
+            y = pf.radius + pf.elevation(d) - Vector3Length(P);
+            const int gx = (int)floorf(x / kCellSize) - mn.x - shift.x, gz = (int)floorf(z / kCellSize) - mn.z - shift.z;
+            for (const SiteCut& c : batter) if (gz == c.z && gx >= c.x0 && gx <= c.x1) y = std::min(y, c.yTo);
+            return !Wet(pf, d);
+        };
+        for (Part p : plan.parts) {
+            p = Turned(p, site.quarters);
+            Footprint(p, fp);
+            bool skip = fp.empty();
+            for (const auto& c : fp) {
+                const Int3 q = c.first;
+                if (q.x >= lo.x && q.x <= hi.x && q.z >= lo.z && q.z <= hi.z) skip = true; // the building's own ground
+                if (dug && q.x > hi.x && std::abs(q.z) <= 4) skip = true; // the dungeon's ramp leaves by +x
+            }
+            float y = 0.0f;
+            if (skip || !ground((fp[0].first.x + 0.5f) * kCellSize, (fp[0].first.z + 0.5f) * kCellSize, y)) continue;
+            p.origin.y += dyGround + (int)lroundf(S.bury / kCellSize) + (int)floorf(y / kCellSize + 0.5f);
+            job.parts.push_back({ p, "" });
+        }
+        for (TerrainEdit ed : plan.edits) { // the garden's till, turned like the parts
+            Vector3 o = ed.center;
+            for (int k = 0; k < (site.quarters & 3); ++k) o = { o.z, o.y, -o.x };
+            float y = 0.0f;
+            if (!ground(o.x, o.z, y)) continue;
+            ed.center = plot->toBody({ o.x, floorY + y, o.z });
+            job.edits.push_back(ed);
+        }
+    }
     const int planned = (int)job.parts.size();
     jobs.push_back(std::move(job));
     if (force) { RunJob(body, jobs.back(), 1e9); jobs.pop_back(); } // tests (forced sites): all at once
@@ -2747,6 +2792,46 @@ TEST(Structures, EmptyPoolBuildFallsBackToTheLiteralSet) { // (#3244)
     EXPECT_EQ(placed, 1) << lastSkip;
     Structures_Reset();
     sets.resize(realSets);
+}
+
+TEST(Structures, GeneratedBuildingGetsItsYard) { // (#3732)
+    Ensure();
+    Planetoid body("yardfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    Set pool; pool.name = "Yard pool"; pool.kind = "yardtest"; pool.pool = "camp";
+    sets.push_back(pool);
+    Site site; site.any = true; site.set = (int)sets.size() - 1; site.plan = -2; site.seed = 7u; site.quarters = 1;
+    site.dir = pf->findSpawnDir(7u);
+    SpBuilt building; // a 10 x 6 cell floor
+    for (int x = 0; x < 10; ++x)
+        for (int z = 0; z < 6; ++z) building.parts.push_back({ PartType::Cube, { x, 0, z }, 0, 0 });
+    building.size = { 10, 1, 6 };
+    auto build = [&](uint64_t tile) {
+        Structures_Reset();
+        body.plots.reset();
+        forcedBuilt = &building; forceYard = true;
+        const int placed = BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, tile, site, true);
+        forcedBuilt = nullptr; forceYard = false;
+        EXPECT_GE(placed, 0) << lastSkip;
+        return body.plots->byId(lastSitePlot)->parts;
+    };
+    const std::vector<Part> a = build(kRingTile + 901), b = build(kRingTile + 902);
+    // The building turned a quarter and centred: 6 x 10 cells, x -3..2, z -5..4.
+    int fences = 0, gates = 0, inside = 0;
+    for (const Part& p : a) {
+        fences += p.type == PartType::Fence;
+        gates += p.type == PartType::Gate;
+        inside += p.origin.x >= -3 && p.origin.x <= 2 && p.origin.z >= -5 && p.origin.z <= 4;
+    }
+    EXPECT_GT(fences, 20);
+    EXPECT_EQ(gates, 1);
+    EXPECT_EQ(inside, 60); // the floor and nothing else
+    ASSERT_EQ(a.size(), b.size()); // the same seed, the same yard
+    for (size_t i = 0; i < a.size(); ++i) { EXPECT_EQ((int)a[i].type, (int)b[i].type); EXPECT_TRUE(a[i].origin == b[i].origin); }
+    Structures_Reset();
+    sets.pop_back();
 }
 
 TEST(StructuresSite, InteriorRects) {

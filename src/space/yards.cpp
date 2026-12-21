@@ -80,6 +80,16 @@ const YardSet* Yards_Find(const std::string& name) {
 }
 size_t Yards_Count() { return gYards.size(); }
 
+YardSet Yards_Fit(const YardSet& set, Int3 lo, Int3 hi) {
+    auto out = [](int v, int a, int b) { return v < 0 ? v + a : v > 0 ? v + b : 0; };
+    YardSet fit = set;
+    for (YardEntry& e : fit.entries) {
+        e.x0 = out(e.x0, lo.x, hi.x); e.x1 = out(e.x1, lo.x, hi.x);
+        e.z0 = out(e.z0, lo.z, hi.z); e.z1 = out(e.z1, lo.z, hi.z);
+    }
+    return fit;
+}
+
 YardPlan Yards_Plan(const YardSet& set, uint64_t seed) {
     YardPlan plan;
     uint64_t h = seed; // no rand(), no clock: the file order and this seed alone decide the yard
