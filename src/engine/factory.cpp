@@ -6671,6 +6671,23 @@ TEST(Factory, ASteelAndATungstenSteelAnvilRaiseTheForgeCap) {
     plots.clear(); plotIndexDirty = true;
 }
 
+// (#5163) A step past the last anvil (a bad save or message) is held at tungsten steel.
+TEST(Factory, AnOutOfRangeAnvilStepHoldsTheTopForgeCap) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 97; L.version = 1;
+    L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+    L.machineStep.push_back(9);
+    ApplyLayout(L);
+    const Machine& anvil = FindPlot(7, 97)->machines[0];
+    EXPECT_EQ(anvil.anvilTier, 3);
+    EXPECT_EQ(Forge_AnvilCap(anvil.anvilTier), 130);
+    plots.clear(); plotIndexDirty = true;
+}
+
 // (#1613) Work with no pattern (a bloom into an ingot, a repair) is not forged: its output stays plain, quality 100.
 TEST(Factory, QualityStays100ForNonPatternWork) {
     LoadRecipes();
