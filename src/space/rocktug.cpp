@@ -13,10 +13,10 @@ bool IsBeltRock(const Planetoid& p) {
     return p.kind == BodyKind::Asteroid && p.orbitParent && p.ringRock < 0 && !p.vehicle && !p.freeFall;
 }
 
-void Act(Scene& world, const Planetoid& base, const DVec3& tug) {
+void Act(RockTug::Objects& objects, const Planetoid& base, const DVec3& tug) {
     Planetoid* best = nullptr;
     double bestRange = 0.0;
-    for (auto& obj : world.objects) {
+    for (auto& obj : objects) {
         auto* p = dynamic_cast<Planetoid*>(obj.get());
         if (!p || p == &base || !IsBeltRock(*p)) continue;
         if (p->captured && p->tetheredAt < 0.0) continue; // anchored: done
@@ -37,15 +37,15 @@ void Act(Scene& world, const Planetoid& base, const DVec3& tug) {
 }
 }
 
-void RockTug::Step(Scene& world) {
-    for (auto& obj : world.objects) {
+void RockTug::Step(Objects& objects) {
+    for (auto& obj : objects) {
         auto* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->plots) continue;
         for (auto& pl : body->plots->plots)
             for (const Part& part : pl->parts) {
                 if (part.type != PartType::RockTug) continue;
                 const Vector3 centre{ (part.origin.x + 1.0f) * kCellSize, (part.origin.y + 1.0f) * kCellSize, (part.origin.z + 1.0f) * kCellSize };
-                Act(world, *body, body->toWorldD(DVec3(pl->toBody(centre))));
+                Act(objects, *body, body->toWorldD(DVec3(pl->toBody(centre))));
             }
     }
 }
@@ -55,7 +55,7 @@ void RockTug::Update(Scene& world) {
     const double now = WorldTime();
     if (now >= last && now - last < 0.5) return;
     last = now;
-    Step(world);
+    Step(world.objects);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -64,10 +64,10 @@ void RockTug::Update(Scene& world) {
 #include <memory>
 
 namespace {
-Planetoid* AddBody(Scene& world, const char* name, DVec3 at, float radius) {
+Planetoid* AddBody(RockTug::Objects& objects, const char* name, DVec3 at, float radius) {
     auto b = std::make_unique<Planetoid>(name, at, std::make_shared<EmptyField>(radius), radius);
     Planetoid* p = b.get();
-    world.objects.push_back(std::move(b));
+    objects.push_back(std::move(b));
     return p;
 }
 }
@@ -75,7 +75,7 @@ Planetoid* AddBody(Scene& world, const char* name, DVec3 at, float radius) {
 // (#1279 part 4) A tug captures the rock in range (velocity match), anchors it after the tether time, and
 // leaves a rock out of range or too fast alone.
 TEST(RockTug, CapturesThenAnchors) {
-    Scene world;
+    RockTug::Objects world; // (a Scene needs a window)
     const double t0 = WorldTime();
     Planetoid* parent = AddBody(world, "tug-parent", DVec3(-1.0e6, 0.0, 0.0), 10.0f);
     parent->surfaceGravity = 9.8f; parent->gravityRadius = 10000.0f;

@@ -1,5 +1,8 @@
 #pragma once
+#include <memory>
+#include <vector>
 
+class Object;
 class Scene;
 
 // (#1279 part 4) The rock tug machine (PartType::RockTug). It tethers the nearest Belt asteroid within
@@ -9,6 +12,7 @@ class Scene;
 // vehicle or station, and not the body the tug stands on.
 namespace RockTug {
 constexpr double kTetherSeconds = 10.0; // GUESS: tethered this long before the tug anchors it
-void Step(Scene& world);                // every tug acts once
+using Objects = std::vector<std::unique_ptr<Object>>; // Scene::objects
+void Step(Objects& objects);            // every tug acts once
 void Update(Scene& world);              // once a frame: Step every half second of world time
 }
