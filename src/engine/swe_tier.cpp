@@ -460,6 +460,7 @@ Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, cons
     const size_t n = (size_t)terr.nx * terr.ny;
     kb2.assign(n, 0); kl2.assign(n, terr.nz); src2.assign(n, 0);
     reprobeT.assign((size_t)mask.tileCount(), 0);
+    waterT.assign((size_t)mask.tileCount(), 1);
     for (int j = 0; j < terr.ny; ++j)
         for (int i = 0; i < terr.nx; ++i) {
             const size_t q = (size_t)j * terr.nx + i;
@@ -486,6 +487,12 @@ int Hybrid::boxAt(int i, int j) const {
 
 void Hybrid::setDepthUm(int i, int j, int32_t depthUm) {
     if (boxAt(i, j) < 0) g.setDepthUm(i, j, depthUm);
+    if (i >= 0 && j >= 0 && i < g.nx() && j < g.ny()) waterT[(size_t)mask.tileOf(i, j)] = 1;
+}
+
+void Hybrid::takeWaterTiles(std::vector<uint8_t>& out) {
+    out.assign(waterT.begin(), waterT.end());
+    std::fill(waterT.begin(), waterT.end(), 0);
 }
 
 void Hybrid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
@@ -744,7 +751,7 @@ void Hybrid::evaluate() {
         chgT[t] = chg;
         probeN[t] = n;
     });
-    for (int t : probeList) nProbed += probeN[t];
+    for (int t : probeList) { nProbed += probeN[t]; waterT[(size_t)t] = 1; }
     std::fill(reprobeT.begin(), reprobeT.end(), 0);
     TierDecision d = mask.decide(tickN, P, evalCache ? &chgT : nullptr);
     // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
@@ -836,6 +843,7 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
     const int nx = g.nx(), ny = g.ny();
     const int64_t cap = (int64_t)c3.cellMm * 1000;
     // boxes whose rectangle stays are kept as they are (cells, ports, port velocities); the others are torn down
+    std::fill(waterT.begin(), waterT.end(), 1);   // (#4903) water moved between the grid and boxes: every tile
     std::vector<uint8_t> newKept(n.size(), 0);
     std::vector<Box> kept, gone;
     for (Box& b : boxes) {
@@ -1015,6 +1023,7 @@ bool Hybrid::absorb(const Hybrid& o, int di, int dj) {
     nProbed += o.nProbed;
     evalCache = o.evalCache;
     probesOk = false;
+    std::fill(waterT.begin(), waterT.end(), 1);
     applySources();
     return true;
 }
@@ -1026,6 +1035,7 @@ void Hybrid::tick() {
         for (int j = d.j0; j <= d.j1; ++j)
             for (int i = d.i0; i <= d.i1; ++i) {
                 if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny()) continue;
+                waterT[(size_t)mask.tileOf(i, j)] = 1;
                 const int b = boxAt(i, j);
                 if (b >= 0) {
                     Cells& c = *boxes[b].c;
@@ -1262,35 +1272,84 @@ int64_t Sites::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
 }
 
 void Sites::evaluate() {
-    for (Site& s : sites) s.h->evaluate();
+    if (jobs && sites.size() > 1) ParallelParts(*jobs, (int)sites.size(), [this](int k) { sites[(size_t)k].h->evaluate(); }, 0.0f, JobTag::Fluid);
+    else for (Site& s : sites) s.h->evaluate();
 }
 
 void Sites::tick() {
-    for (Site& s : sites) s.h->tick();
+    // (slice 2) one part per site: disjoint sites, each part writes only its own Hybrid (whose passes nest on the pool)
+    if (jobs && sites.size() > 1) ParallelParts(*jobs, (int)sites.size(), [this](int k) { sites[(size_t)k].h->tick(); }, 0.0f, JobTag::Fluid);
+    else for (Site& s : sites) s.h->tick();
     ++tickN;
     grow();
 }
 
+int Sites::wetSides(Site& s, bool cached, int64_t& cols) {
+    const Rect& r = s.r;
+    const Hybrid& h = *s.h;
+    const int m = sc.marginTiles * U, W = r.x1 - r.x0, H = r.y1 - r.y0;
+    const int S = h.mask.config().tileSize, TX = h.mask.tilesX();
+    // any water in the band [a0, a1) x [b0, b1) (site columns)
+    auto wet = [&](int a0, int b0, int a1, int b1) {
+        a0 = std::max(a0, 0); b0 = std::max(b0, 0); a1 = std::min(a1, W); b1 = std::min(b1, H);
+        const bool tiles = cached && a0 % S == 0 && b0 % S == 0 && (a1 % S == 0 || a1 == W) && (b1 % S == 0 || b1 == H);
+        if (!tiles) {                                     // every column (a band off the tile grid: none expected)
+            for (int j = b0; j < b1; ++j)
+                for (int i = a0; i < a1; ++i) {
+                    ++cols;
+                    if (h.columnWaterUm(i, j) > 0) return true;
+                }
+            return false;
+        }
+        for (int ty = b0 / S; ty * S < b1; ++ty)
+            for (int tx = a0 / S; tx * S < a1; ++tx) {
+                uint8_t& v = s.wetT[(size_t)ty * TX + tx];
+                if (v == 2) {                             // read the whole tile again
+                    v = 0;
+                    const int x1 = std::min(W, (tx + 1) * S), y1 = std::min(H, (ty + 1) * S);
+                    for (int j = ty * S; j < y1 && !v; ++j)
+                        for (int i = tx * S; i < x1 && !v; ++i) {
+                            ++cols;
+                            if (h.columnWaterUm(i, j) > 0) v = 1;
+                        }
+                }
+                if (v) return true;
+            }
+        return false;
+    };
+    int sides = 0;
+    if (inner(r, West) && wet(0, 0, m, H)) sides |= 1 << West;
+    if (inner(r, East) && wet(W - m, 0, W, H)) sides |= 1 << East;
+    if (inner(r, South) && wet(0, 0, W, m)) sides |= 1 << South;
+    if (inner(r, North) && wet(0, H - m, W, H)) sides |= 1 << North;
+    return sides;
+}
+
 void Sites::grow() {
-    const int m = sc.marginTiles * U, gr = sc.growTiles * U;
+    const int gr = sc.growTiles * U;
     std::vector<Rect> want;
     bool any = false;
-    for (const Site& s : sites) {
+    for (Site& s : sites) {
         const Rect& r = s.r;
-        const Hybrid& h = *s.h;
-        // any water in the band [a0, a1) x [b0, b1) (world columns)
-        auto wet = [&](int a0, int b0, int a1, int b1) {
-            a0 = std::max(a0, r.x0); b0 = std::max(b0, r.y0); a1 = std::min(a1, r.x1); b1 = std::min(b1, r.y1);
-            for (int j = b0; j < b1; ++j)
-                for (int i = a0; i < a1; ++i)
-                    if (h.columnWaterUm(i - r.x0, j - r.y0) > 0) return true;
-            return false;
-        };
+        // (slice 2) the tiles whose water may have changed are read again; a new site (empty wetT) reads every band tile
+        const size_t T = (size_t)s.h->mask.tileCount();
+        s.h->takeWaterTiles(marks);
+        if (s.wetT.size() != T) s.wetT.assign(T, 2);
+        for (size_t t = 0; t < T; ++t)
+            if (marks[t]) s.wetT[t] = 2;
+        const int sides = wetSides(s, growCache, nScanCols);
+        if (growCheck) {
+            int64_t c = 0;
+            const int full = wetSides(s, false, c);
+            nFullCols += c;
+            for (int d = 0; d < 4; ++d)
+                if (inner(r, d)) { ++nGrowChk; nGrowMis += ((sides ^ full) >> d) & 1; }
+        }
         Rect w = r;
-        if (inner(r, West) && wet(r.x0, r.y0, r.x0 + m, r.y1)) w.x0 = std::max(0, r.x0 - gr);
-        if (inner(r, East) && wet(r.x1 - m, r.y0, r.x1, r.y1)) w.x1 = std::min(world.nx, r.x1 + gr);
-        if (inner(r, South) && wet(r.x0, r.y0, r.x1, r.y0 + m)) w.y0 = std::max(0, r.y0 - gr);
-        if (inner(r, North) && wet(r.x0, r.y1 - m, r.x1, r.y1)) w.y1 = std::min(world.ny, r.y1 + gr);
+        if (sides & 1 << West) w.x0 = std::max(0, r.x0 - gr);
+        if (sides & 1 << East) w.x1 = std::min(world.nx, r.x1 + gr);
+        if (sides & 1 << South) w.y0 = std::max(0, r.y0 - gr);
+        if (sides & 1 << North) w.y1 = std::min(world.ny, r.y1 + gr);
         any = any || !(w == r);
         want.push_back(w);
     }
@@ -2614,6 +2673,7 @@ TEST(SweSites, GrowsBeforeWaterReachesEdge) {
         const Terrain3 t(640, 32, 4);
         Sites w(SitesGrid(), Config3{}, t, TierConfig{});
         w.setJobs(js);
+        w.setGrowCheck(true);   // (slice 2) the cached margin scan against the full one, every tick
         Dams(w, { { 0, 0, 96, 32 } }, 450000);
         EXPECT_EQ(w.count(), 1);
         EXPECT_TRUE(w.rect(0) == (Sites::Rect{ 0, 0, 128, 32 })) << "covered as the reservoir was filled: 2 site tiles past it";
@@ -2639,13 +2699,19 @@ TEST(SweSites, GrowsBeforeWaterReachesEdge) {
             if (lastEast >= 0) EXPECT_GE(log[c].tick - lastEast, 40) << "east grew again within 1 s";
             lastEast = log[c].tick;
         }
+        EXPECT_GT(w.growChecks(), 0);
+        EXPECT_EQ(w.growMismatches(), 0) << "the cached margin scan decides as the full scan";
+        EXPECT_LT(w.scannedColumns() * 4, w.fullScanColumns()) << "the cached scan reads fewer columns";
         std::printf("[ swe sites ] dam break: %d growths, final site x [%d, %d); ticks:", w.grows(), w.rect(0).x0, w.rect(0).x1);
         for (const auto& c : log) std::printf(" %lld", (long long)c.tick);
-        std::printf("\n");
+        std::printf("; hash %016llx; margin scan: %lld sides checked, %lld mismatches, columns read %lld cached vs %lld full\n",
+                    (unsigned long long)w.stateHash(), (long long)w.growChecks(), (long long)w.growMismatches(),
+                    (long long)w.scannedColumns(), (long long)w.fullScanColumns());
         return R{ w.stateHash(), log };
     };
     JobSystem js4(4);
     const R a = run(nullptr), b = run(&js4);
+    EXPECT_EQ(a.hash, 0xc15bbfe422738e0eull) << std::hex << "pinned (slice 2; growth ticks as slice 1's); got 0x" << a.hash;
     EXPECT_EQ(b.hash, a.hash) << "4 threads";
     ASSERT_EQ(b.log.size(), a.log.size());
     for (size_t c = 0; c < a.log.size(); ++c) {
@@ -2685,6 +2751,7 @@ TEST(SweSites, TwoSitesHashFoldThenMerge) {
     struct R { uint64_t early, end; int merges, count; };
     auto run = [&](JobSystem* js) {
         auto w = make(false, js);
+        w->setGrowCheck(true);
         const int64_t tot = w->totalUm();
         int wetEdge = 0, lost = 0;
         R r{};
@@ -2697,8 +2764,12 @@ TEST(SweSites, TwoSitesHashFoldThenMerge) {
         r.end = w->stateHash();
         r.merges = w->merges();
         r.count = w->count();
-        std::printf("[ swe sites ] two dams: %d growths, %d merges, %d site(s) at 20 s; hash %016llx\n", w->grows(),
-                    w->merges(), w->count(), (unsigned long long)r.end);
+        EXPECT_GT(w->growChecks(), 0);
+        EXPECT_EQ(w->growMismatches(), 0) << "the cached margin scan decides as the full scan";
+        std::printf("[ swe sites ] two dams: %d growths, %d merges, %d site(s) at 20 s; hash %016llx; margin scan: %lld sides, "
+                    "%lld mismatches, columns read %lld cached vs %lld full\n", w->grows(), w->merges(), w->count(),
+                    (unsigned long long)r.end, (long long)w->growChecks(), (long long)w->growMismatches(),
+                    (long long)w->scannedColumns(), (long long)w->fullScanColumns());
         return r;
     };
     JobSystem js4(4), js8(8);
@@ -2709,6 +2780,69 @@ TEST(SweSites, TwoSitesHashFoldThenMerge) {
         EXPECT_EQ(r->early, a.early) << "two-site hash: 1, 4, 8 threads";
         EXPECT_EQ(r->end, a.end) << "after the merge: 1, 4, 8 threads";
         EXPECT_EQ(r->merges, a.merges);
+    }
+    EXPECT_EQ(a.end, 0xb533f9edaf08e7e5ull) << std::hex << "slice 1's value (sequential sites, full margin scan); got 0x" << a.end;
+}
+
+// (slice 2) Three sites well apart tick in parallel on the pool (one part per site, each Hybrid's passes nested): the
+// state hash, the growth log and the mass are the same at 1, 4 and 8 threads, and with the full margin scan; one site
+// holds a box (a drop) so the 3D passes nest too. Mass exact every tick, no water on an inner edge.
+TEST(SweSites, ThreeSitesParallelSameHash) {
+    const Terrain3 t(768, 160, 4);
+    struct R { uint64_t early, end; std::vector<Sites::Change> log; int maxSites, maxBoxes; int64_t total; };
+    auto run = [&](JobSystem* js, bool cache) {
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.setJobs(js);
+        w.setGrowCache(cache);
+        w.setGrowCheck(true);
+        Dams(w, { { 64, 48, 80, 64 }, { 352, 48, 368, 64 }, { 640, 48, 656, 64 } }, 400000);
+        EXPECT_EQ(w.count(), 3);
+        R r{};
+        r.maxSites = w.count();
+        int64_t tot = w.totalUm();
+        int wetEdge = 0, lost = 0;
+        for (int k = 0; k < 600; ++k) {
+            if (k == 4) w.receiveDrop(358, 54, 359, 55, 800000);
+            w.tick();
+            if (k == 9) {   // the drop applied (receipt + eventDelayTicks): 4 columns of 0.8 m more
+                EXPECT_EQ(w.totalUm(), tot + 4 * 800000);
+                tot = w.totalUm();
+            }
+            if (k > 9 && w.totalUm() != tot && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
+            if (w.massErrorUm() != 0 && lost++ == 0) ADD_FAILURE() << "mass ledger at tick " << k;
+            if (w.edgeWaterUm() != 0 && wetEdge++ == 0) ADD_FAILURE() << "water on an inner site edge at tick " << k;
+            int boxes = 0;
+            for (int s = 0; s < w.count(); ++s) boxes += w.site(s).boxCount();
+            r.maxBoxes = std::max(r.maxBoxes, boxes);
+            r.maxSites = std::max(r.maxSites, w.count());
+            if (k == 40) { r.early = w.stateHash(); EXPECT_EQ(w.count(), 3) << "still apart after 1 s"; }
+        }
+        for (int s = 0; s < w.count(); ++s) EXPECT_EQ(w.site(s).worstLedgerUm(), 0);
+        EXPECT_GT(w.growChecks(), 0);
+        EXPECT_EQ(w.growMismatches(), 0);
+        r.end = w.stateHash();
+        r.log = w.changes();
+        r.total = w.totalUm();
+        std::printf("[ swe sites ] three dams (%s, %s scan): %d growths, %d merges, %d site(s) at 15 s, most boxes %d; hash "
+                    "early %016llx end %016llx; columns read %lld (full %lld)\n", js ? "pool" : "1 thread",
+                    cache ? "cached" : "full", w.grows(), w.merges(), w.count(), r.maxBoxes, (unsigned long long)r.early,
+                    (unsigned long long)r.end, (long long)w.scannedColumns(), (long long)w.fullScanColumns());
+        return r;
+    };
+    JobSystem js4(4), js8(8);
+    const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
+    EXPECT_EQ(a.maxSites, 3);
+    EXPECT_EQ(a.end, 0x373954230f814eddull) << std::hex << "pinned (slice 2); got 0x" << a.end;
+    EXPECT_GE(a.maxBoxes, 1) << "the drop made a box: the 3D passes nest in a site's part";
+    for (const R* r : { &b, &c, &d }) {
+        EXPECT_EQ(r->early, a.early) << "three-site hash";
+        EXPECT_EQ(r->end, a.end);
+        EXPECT_EQ(r->total, a.total);
+        ASSERT_EQ(r->log.size(), a.log.size());
+        for (size_t k = 0; k < a.log.size(); ++k) {
+            EXPECT_EQ(r->log[k].tick, a.log[k].tick);
+            EXPECT_TRUE(r->log[k].r == a.log[k].r);
+        }
     }
 }
 
