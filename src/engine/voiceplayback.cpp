@@ -66,6 +66,15 @@ void VoicePlaybackSource::PushPacket(int playerId, unsigned int seq, const unsig
     Player& p = players_[playerId];
     float pcm[VoiceJitterBuffer::kFrameSamples];
     if (decode_(bytes, len, pcm) != VoiceJitterBuffer::kFrameSamples) return; // undecodable: dropped
+    // Stream restart (#3134): a seq more than kVoiceRestartGap behind the newest accepted one means the remote's
+    // numbering reset; start that player's jitter buffer over instead of dropping every frame as "late".
+    if (p.hasSeq && seq < p.newestSeq && p.newestSeq - seq > kVoiceRestartGap) {
+        p.jb.Reset();
+        p.newestSeq = seq;
+    } else if (!p.hasSeq || seq > p.newestSeq) {
+        p.newestSeq = seq;
+    }
+    p.hasSeq = true;
     p.jb.Push(seq, pcm);
     p.active = true;
 }
@@ -273,6 +282,25 @@ TEST(VoicePlaybackSource, CapsFramesPerUpdate) {
     EXPECT_EQ(10, g_sink.count);
     src.Update(60.0f, DVec3{}, FakePos);
     EXPECT_EQ(20, g_sink.count);
+}
+
+TEST(VoicePlaybackSource, RestartedStreamIsAccepted) {
+    g_sink = SinkRec{};
+    VoicePlaybackSource src;
+    src.SetDecoder(FakeDecode);
+    src.SetSink(FakeSink);
+    const unsigned char bytes[64] = { 0 };
+    src.PushPacket(0, 1000, bytes, 10);
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos); // pops 1000: later seqs <= 1000 look "already played"
+    EXPECT_EQ(1, g_sink.count);
+    EXPECT_FLOAT_EQ(1.0f, g_sink.first);
+    src.PushPacket(0, 950, bytes, 10); // 50 behind: inside the window, still dropped as late
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos);
+    EXPECT_FLOAT_EQ(0.0f, g_sink.first); // underrun
+    src.PushPacket(0, 5, bytes, 10); // 995 behind: the remote restarted its numbering
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos);
+    EXPECT_EQ(3, g_sink.count);
+    EXPECT_FLOAT_EQ(1.0f, g_sink.first); // delivered, not dropped
 }
 
 TEST(VoicePlaybackSource, FreeApiUsesSharedSource) {
