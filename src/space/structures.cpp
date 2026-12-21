@@ -89,8 +89,6 @@ constexpr int kSpotTries = 4;                          // spots tried in a tile 
 constexpr float kPrecursorApart = 4000.0f; // m: min ground distance between two precursor ruin sites (#3822)
 constexpr int kPrecursorTries = 96;        // draws per site before it is left out (#3822)
 constexpr uint64_t kPrecursorTile = 8ull << 48; // (#3822) precursor tiles kPrecursorTile + k; past rift (6<<48) and ring (7<<48)
-std::mutex precursorCacheMutex; // (#3822) guards precursorCache
-std::map<std::string, std::vector<Site>> precursorCache; // (#3822) body, seed, count, start -> list; cleared by Structures_Reset (radius and gen params are not in the key)
 std::unordered_map<std::string, int> precursorCounts; // (#3822) body -> precursor sites; absent or 0 = off
 int PrecursorCount(const std::string& body) { auto it = precursorCounts.find(body); return it == precursorCounts.end() ? 0 : it->second; }
 std::unordered_map<std::string, std::unordered_set<uint64_t>> builtTiles;   // body name -> tiles decided (built or skipped)
@@ -598,6 +596,8 @@ std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int c
     }
     return out;
 }
+std::mutex precursorCacheMutex; // (#3822) guards precursorCache
+std::map<std::string, std::vector<Site>> precursorCache; // (#3822) body, seed, count, start -> list; cleared by Structures_Reset (radius and gen params are not in the key)
 // (#3822) PrecursorRuinSites, computed once per world; returns a copy.
 std::vector<Site> PrecursorSitesCached(const PlanetField& pf, Vector3 start, int count, const std::string& body) {
     std::string key = body + ":" + std::to_string((uint64_t)pf.terrainSeed()) + ":" + std::to_string(count) + ":";
