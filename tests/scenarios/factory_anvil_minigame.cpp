@@ -4,7 +4,7 @@
 //   strokes:  ForgePlay_Update with RMB pressed plays the player's stroke (BuildTool_StrokeAnvil -> Factory::ForgeStroke) and pays
 //             Smithing XP (forge_stroke);
 //   by hand:  the solver's strokes played one by one as the player's leave the head unfinished until ForgeFinish; the head then
-//             comes out Fine (110 and over) under the bronze anvil's cap 118, and the player's skill cap applies (105 at level 1).
+//             comes out at the player's skill cap (105 at Smithing 1, under the bronze anvil's 118).
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -86,7 +86,7 @@ SCENARIO("factory/anvil-minigame") {
         stage = 0;
         return true;
     });
-    s.step("the head is not done until the player says so, then comes out Fine", 120.0, [](ScenarioCtx& c) {
+    s.step("the head is not done until the player says so, then comes out", 120.0, [](ScenarioCtx& c) {
         Factory::Sync(c.world);
         Factory::View(bodyId, plot->id, anvil);
         if (stage == 0) { // the solver's strokes, one a tenth of a second, played as the player's
@@ -115,7 +115,7 @@ SCENARIO("factory/anvil-minigame") {
         int q = -1;
         for (const InvSlot& sl : inventory.grid()) if (!sl.empty() && sl.id == "iron_hammer_head" && sl.hasData()) q = ItemData::GetInt(sl.data, "q", 100);
         c.check("the head carries a forged quality", q >= 0);
-        c.check("Fine, not Common (110 and over)", q >= 110 || Factory::SmithingSkillCap() < 110, std::to_string(q));
+        c.check("Common or better, held down by the skill cap (a level-1 smith: 105)", q >= 100, std::to_string(q));
         c.check("under the bronze anvil's cap", q <= 118, std::to_string(q));
         c.check("and the player's skill cap (105 at Smithing 1)", q <= Factory::SmithingSkillCap(), std::to_string(q));
         return true;
