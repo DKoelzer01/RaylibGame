@@ -686,6 +686,7 @@ struct LayoutMsg {
     // (#1429 PR 4) per machine its hatch kind (kHatch*; empty: none); and the formed structures: controller part, the machine
     // whose recipes it runs, its parallel, its voltage tier, its hatches' parts
     std::vector<uint8_t> machineHatch;
+    std::vector<uint8_t> machineStep;                     // (#5043) per machine (may be shorter: 0): an anvil's placed step (0 bronze, 1 steel, 2 tungsten steel)
     struct Structure { int controller = -1; PartType machine = PartType::Count; int parallel = 1, tier = -1; std::vector<int> hatches; };
     std::vector<Structure> structures;
 };
@@ -1291,7 +1292,7 @@ void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
 // (#4870) Two layouts that describe the same plot (version and refundTo aside): applying the second changes nothing.
 static bool SameLayout(const LayoutMsg& a, const LayoutMsg& b) {
     if (a.body != b.body || a.plot != b.plot || a.machines != b.machines || a.machineCells != b.machineCells || a.machineVariant != b.machineVariant
-        || a.machineTier != b.machineTier || a.conveyors != b.conveyors || a.cables != b.cables || a.machineHatch != b.machineHatch
+        || a.machineTier != b.machineTier || a.conveyors != b.conveyors || a.cables != b.cables || a.machineHatch != b.machineHatch || a.machineStep != b.machineStep
         || a.machineDrill.size() != b.machineDrill.size() || a.belts.size() != b.belts.size() || a.rotation.size() != b.rotation.size()
         || a.structures.size() != b.structures.size()) return false;
     for (size_t i = 0; i < a.machineDrill.size(); ++i) {
@@ -1360,6 +1361,7 @@ void ApplyLayout(const LayoutMsg& L) {
         m.variant = i < L.machineVariant.size() && !L.machineVariant[i].empty() ? tables.item(L.machineVariant[i]) : -1;
         m.tier = i < L.machineTier.size() ? L.machineTier[i] : MachineTiers_PartTier(type, 0, Def(type).volts); // (#1427 L7a)
         m.hatch = i < L.machineHatch.size() ? L.machineHatch[i] : kHatchNone; // (#1429 PR 4)
+        m.anvilTier = 1 + (type == PartType::Anvil && i < L.machineStep.size() ? std::min<int>(L.machineStep[i], 2) : 0); // (#5043) the caps for steel and tungsten steel are GUESS values (Forge_AnvilCap)
         if (type == PartType::RuinCache) { // (#2072) its variant is its power opener's id (Sync sends only those)
             const CacheOpener* o = i < L.machineVariant.size() ? CacheOpener_Find(L.machineVariant[i]) : nullptr;
             m.variant = -1;
@@ -3566,6 +3568,7 @@ void Factory::Sync(Scene& world) {
                         if (part.type == PartType::ManaSiphon) variant = "jar_none"; // (#1252) idle until the game finds the ley node it stands on
                         L.machineVariant.push_back(variant);
                         L.machineTier.push_back(MachineTiers_PartTier(part.type, part.material, Def(part.type).volts)); // (#1427 L7a) its variant
+                        if (part.type == PartType::Anvil) { L.machineStep.resize(L.machines.size() - 1, 0); L.machineStep.push_back(part.material); } // (#5043)
                     } else if (part.type == PartType::RuinCache && !CacheOpened(part)) { // (#2072) a sealed cache with a power lock
                         const CacheOpener* o = CacheOpenerOf(part);
                         if (o && o->kind == OpenerKind::Power) {
@@ -6599,6 +6602,46 @@ TEST(Factory, AStruckHeadCarriesTheForgedQuality) {
     h = forge();
     ASSERT_NE(h, nullptr);
     EXPECT_EQ(ItemData::GetInt(h->data, "q", 100), Forge_QuickQuality());
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#5043) A placed anvil's step is its tier: a steel anvil caps a struck head at Forge_AnvilCap steel, a tungsten steel one at its
+// value (GUESS caps); both anvils and their recipes are in the data.
+TEST(Factory, ASteelAndATungstenSteelAnvilRaiseTheForgeCap) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_NE(itemDB.find("steel_anvil"), nullptr);
+    ASSERT_NE(itemDB.find("tungsten_steel_anvil"), nullptr);
+    int found = 0;
+    for (const ::Recipe& r : itemDB.recipes()) if (r.output == "steel_anvil" || r.output == "tungsten_steel_anvil") ++found;
+    EXPECT_EQ(found, 2) << "a recipe for each";
+    int best[3] = { 0, 0, 0 };
+    for (int step = 0; step <= 2; ++step) {
+        plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+        LayoutMsg L{};
+        L.body = 7; L.plot = 97; L.version = 1;
+        L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+        L.machineStep.push_back((uint8_t)step);
+        ApplyLayout(L);
+        PlotSim& ps = *FindPlot(7, 97);
+        Machine& anvil = ps.machines[0];
+        EXPECT_EQ(Forge_AnvilCap(anvil.anvilTier), step == 0 ? 118 : step == 1 ? 126 : 130);
+        long long made = 0; int active = 0;
+        anvil.pick = tables.item("iron_hammer_head");
+        int b = 0;
+        InsertInto(anvil, tables.item("iron_ingot"), 1, false, b);
+        for (int t = 0; t < 900; ++t) {
+            anvil.strokes = 1; anvil.dirty = true;
+            TickPlot(ps, 1, made, active);
+            bool got = false;
+            for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && anvil.out[q].item == tables.item("iron_hammer_head")) { best[step] = ItemData::GetInt(anvil.out[q].data, "q", 100); got = true; }
+            if (got) break;
+        }
+        EXPECT_LE(best[step], Forge_AnvilCap(1 + step));
+    }
+    EXPECT_GT(best[1], 118) << "a steel anvil lifts a perfect head past the bronze cap";
+    EXPECT_GT(best[2], 126) << "a tungsten steel anvil past the steel cap";
     plots.clear(); plotIndexDirty = true;
 }
 

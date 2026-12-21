@@ -30,6 +30,7 @@ double Caravan_NextVisit();
 uint64_t Caravan_StandBody();                  // Planetoid::id, 0 = none
 DVec3 Caravan_StandPoint();                    // body-local (first plot's Plot::origin)
 bool Caravan_BarterAvailable();
+bool Caravan_NearStand(uint64_t bodyId, DVec3 local); // a visit is up and body-local `local` on that body is within kCaravanNearMeters (the host asks it of a joined player)
 bool Caravan_RequestBarter();                  // true if it opened
 bool Caravan_BarterOpen();
 void Caravan_CloseBarter();

@@ -3,10 +3,12 @@
 #include "plots.h" // kShapes, kShapeCount, PartType, PartName
 #include "imgui.h"
 #include "buildtool.h" // extern BuildToolState& buildTool; int part
+#include "hotbar.h" // kHotbarSlots
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
 #include <cctype>
+#include <map>
 
 namespace ShapePicker {
 
@@ -14,6 +16,7 @@ namespace {
 
 std::vector<int> favourites;
 std::vector<int> recent;
+std::map<int, std::string> hotbarShapes;
 char search[64] = { 0 };
 Cat category = Cat::All;
 
@@ -21,6 +24,13 @@ bool open = false;   // the panel is showing (a quick view while the key is held
 bool pinned = false; // the panel stays open after the key is released
 float heldSec = 0.0f; // seconds the ShapePicker key has been held this press (s)
 bool wasHeld = false; // the key was held on the previous frame: detects press and release edges
+
+int ShapeIndexOfName(const char* name) {
+    for (int i = 0; i < kShapeCount; ++i) {
+        if (strcmp(PartName(kShapes[i]), name) == 0) return i;
+    }
+    return -1;
+}
 
 bool ContainsCaseInsensitive(const char* name, const char* needle) {
     if (!*needle) return true;
@@ -72,6 +82,7 @@ Cat CategoryOf(int shapeIndex) {
 void Reset() {
     favourites.clear();
     recent.clear();
+    hotbarShapes.clear();
     search[0] = 0;
     category = Cat::All;
     open = false;
@@ -194,7 +205,10 @@ int NextInCycle(int currentShape, int dir) {
 void CycleList(int dir) {
     int cur = -1;
     for (int i = 0; i < kShapeCount; ++i) if ((int)kShapes[i] == buildTool.part) cur = i;
-    buildTool.part = (int)kShapes[NextInCycle(cur, dir)];
+    const int next = NextInCycle(cur, dir);
+    buildTool.part = (int)kShapes[next];
+    const int sel = Hotbar_Selected();
+    if (!HotbarShape(sel).empty()) BindSlot(sel, TileName(next)); // (#3406) a deliberate change on a bound slot rebinds it
 }
 
 std::string FavouritesLine() {
@@ -217,6 +231,55 @@ bool LoadFavouritesLine(const char* tok, FILE* f) {
         if (end == p) break;
         if (v >= 0 && v < kShapeCount && !IsFavourite((int)v)) favourites.push_back((int)v);
         p = end;
+    }
+    return true;
+}
+
+void BindSlot(int slot, const char* partName) {
+    if (slot < 0 || slot >= kHotbarSlots || !partName || ShapeIndexOfName(partName) < 0) return;
+    hotbarShapes[slot] = partName;
+}
+
+const std::string& HotbarShape(int slot) {
+    auto it = hotbarShapes.find(slot);
+    static const std::string empty;
+    return it != hotbarShapes.end() ? it->second : empty;
+}
+
+void ApplySlotShape(int slot) {
+    int idx = ShapeIndexOfName(HotbarShape(slot).c_str());
+    if (idx >= 0) {
+        buildTool.part = (int)kShapes[idx];
+    }
+}
+
+void HotbarShapeSave(FILE* f) {
+    for (const auto& kv : hotbarShapes) {
+        fprintf(f, "hotbarshape %d %s\n", kv.first, kv.second.c_str());
+    }
+}
+
+bool LoadHotbarShapeLine(const char* tok, FILE* f) {
+    if (strcmp(tok, "hotbarshape") != 0) return false;
+    int slot = -1;
+    if (fscanf(f, " %d", &slot) != 1) { // malformed: drop the rest of the line so it is not read as tokens
+        char junk[256];
+        if (fgets(junk, sizeof(junk), f)) {
+            while (!strchr(junk, '\n') && fgets(junk, sizeof(junk), f)) {}
+        }
+        return true;
+    }
+    // Consume the rest of the line, which holds the part name (may contain spaces).
+    char line[128];
+    if (!fgets(line, sizeof(line), f)) return true;
+    char* name = line;
+    while (*name == ' ') ++name;
+    size_t len = strlen(name);
+    while (len > 0 && (name[len - 1] == '\r' || name[len - 1] == '\n' || name[len - 1] == ' ')) {
+        name[--len] = '\0';
+    }
+    if (slot >= 0 && slot < kHotbarSlots && ShapeIndexOfName(name) >= 0) {
+        hotbarShapes[slot] = name;
     }
     return true;
 }
@@ -263,10 +326,10 @@ void Draw() {
         const char* label = TileName(idx);
         if ((int)kShapes[idx] == buildTool.part) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.5f, 0.25f, 1.0f));
-            if (ImGui::SmallButton(label)) buildTool.part = Pick(idx);
+            if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); } // (#3406) picking binds too.
             ImGui::PopStyleColor();
         } else {
-            if (ImGui::SmallButton(label)) buildTool.part = Pick(idx);
+            if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); } // (#3406) picking binds too.
         }
         ImGui::SameLine();
         char lbl[32];
@@ -426,5 +489,76 @@ TEST(ShapePickerPick, PickReturnsThePartTypeAndRecordsRecent) {
     ASSERT_EQ(r.size(), 2u);
     EXPECT_EQ(r[0], 2);
     EXPECT_EQ(r[1], 7);
+}
+
+TEST(ShapePickerHotbarShape, LinesRoundTripAscending) {
+    Reset();
+    BindSlot(3, "slab");
+    BindSlot(0, "beam 1 m");
+    BindSlot(10, "slab");
+    BindSlot(1, "nonsense");
+    EXPECT_EQ(HotbarShape(10), "");
+    EXPECT_EQ(HotbarShape(1), "");
+    const char* path = "shapepicker_hotbarshape_test.tmp";
+    FILE* w = fopen(path, "wb"); ASSERT_TRUE(w);
+    HotbarShapeSave(w);
+    fclose(w);
+    FILE* r1 = fopen(path, "rb"); ASSERT_TRUE(r1);
+    char line[256];
+    bool seen0 = false, seen3 = false;
+    while (fgets(line, sizeof(line), r1)) {
+        if (strcmp(line, "hotbarshape 0 beam 1 m\n") == 0) {
+            EXPECT_FALSE(seen3) << "0 must come before 3";
+            seen0 = true;
+        } else if (strcmp(line, "hotbarshape 3 slab\n") == 0) {
+            EXPECT_TRUE(seen0) << "3 must come after 0";
+            seen3 = true;
+        }
+    }
+    EXPECT_TRUE(seen0);
+    EXPECT_TRUE(seen3);
+    fclose(r1);
+    Reset();
+    FILE* r = fopen(path, "rb"); ASSERT_TRUE(r);
+    char tok[64] = {};
+    int loaded = 0;
+    while (fscanf(r, "%63s", tok) == 1) {
+        if (LoadHotbarShapeLine(tok, r)) ++loaded;
+    }
+    EXPECT_EQ(loaded, 2);
+    EXPECT_EQ(HotbarShape(0), "beam 1 m");
+    EXPECT_EQ(HotbarShape(3), "slab");
+    EXPECT_FALSE(LoadHotbarShapeLine("favourites", stdin));
+    fclose(r);
+    remove(path);
+    Reset();
+}
+
+TEST(ShapePickerHotbarShape, CyclingOnABoundSlotRebindsIt) {
+    Reset();
+    const int sel = Hotbar_Selected();
+    ToggleFavourite(3); ToggleFavourite(7);
+    buildTool.part = (int)kShapes[3];
+    CycleList(1);
+    EXPECT_EQ(HotbarShape(sel), "") << "an unbound slot stays unbound";
+    BindSlot(sel, TileName(3));
+    buildTool.part = (int)kShapes[3];
+    CycleList(1);
+    EXPECT_EQ(HotbarShape(sel), TileName(7)) << "a bound slot follows the cycled shape";
+    Reset();
+}
+
+TEST(ShapePickerHotbarShape, ApplySetsTheBoundShapeOnly) {
+    Reset();
+    buildTool.part = (int)kShapes[0];
+    BindSlot(2, "post");
+    ApplySlotShape(2);
+    EXPECT_EQ(buildTool.part, (int)PartType::Post);
+    ApplySlotShape(5);
+    EXPECT_EQ(buildTool.part, (int)PartType::Post);
+    BindSlot(2, "slab");
+    ApplySlotShape(2);
+    EXPECT_EQ(buildTool.part, (int)PartType::Slab);
+    Reset();
 }
 #endif

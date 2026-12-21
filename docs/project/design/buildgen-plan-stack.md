@@ -10,8 +10,19 @@ The planning stack described here stands under the user's rulings S1-S19 and G1-
 docs/notes/decisions.md). Those rulings are decided: they are settled, and this design does not reopen any of
 them. Every choice below is read through them.
 
-Code facts cited in this document are from branch pilot2-3244-buildgen (PR #3340) unless a citation is marked
-staging. That applies once, here; later citations follow it.
+An update stands on top: the user's 2026-12-13 ruling on where plans are generated (docs/notes/decisions.md,
+"Structure planning stack", bullet "Where plans are generated (user, 2026-12-13 00:00 CST)"). Interactive plan
+generation runs on the player's client (PR #4030): the model proposes a declarative plan (schema-checked,
+grammar-masked) on the CPU first, on the GPU later if one is free; a deterministic checker rejects bad plans
+(schema, support and structure rules, material counts, reachability, permissions); a failed plan is regenerated
+or repaired up to a retry limit, then shown as a failure. The accepted plan becomes ordinary build commands the
+host re-validates like any player's build, so only validated plans reach the world and the 20 Hz factory sim
+stays deterministic. Background planning (an NPC planning offscreen) runs on the host CPU under a tick budget.
+This replaces "inference is host-only in multiplayer" for interactive plans; the phase III planner machine calls
+the same service. See section 4.
+
+Building generator v2 (PR #3340) is merged on staging, so the code facts cited in this document, originally read
+from branch pilot2-3244-buildgen, are on staging unless a citation is marked otherwise.
 
 ## 1. PlotPlan: one plain plan per kind
 
@@ -179,6 +190,11 @@ interface is building ghosts from colony storage (#3198).
 Skill and style traits shape the quality within a role. Skill raises the best-of-N count and the repair rate.
 Style reweights the features and forms lists (SpPick).
 
+Where plans are generated (user, 2026-12-13, PR #4030): interactive planning runs on the player's client, not
+the host; planning with an NPC behaves like dialogue. The checker, the retry limit, the host re-validation of the
+accepted plan, the tick-budgeted background planning and the phase III planner machine calling the same service
+are as described in the Preamble update.
+
 ## 5. Validation, saves, claim-based MP, verification
 
 Validation has three levels. At plan time, StructPlan_CheckPlan and SpLimits (structplan.h:45) check the plan.
@@ -204,8 +220,8 @@ the wider flows.
 
 ## 6. Prompt phase (text -> intent + layout hints)
 
-The prompt phase turns player text into a plan. The flow starts with player text going to a host-only
-Llm_Submit (llm.h: async; Llm_Pump runs on the main thread per frame; the result is Ok/Timeout/Failed/Off).
+The prompt phase turns player text into a plan. The flow starts with player text going to the interactive
+Llm_Submit, which runs on the player's client (llm.h: async; Llm_Pump runs on the main thread per frame; the result is Ok/Timeout/Failed/Off).
 The reply is grammar-constrained JSON, in staging at src/engine/llm/: AiGrammar_Compile, AiJson_Parse and
 AiSchema_Load/Validate, with a fallback field, following the Ai_ValidateTradeReply pattern. The model returns
 intent plus layout hints: room tags, sizes, form, material and features. Rules then correct every hint against
@@ -213,7 +229,9 @@ SpLimits and the style weights, and do the final geometry (S: the model writes i
 the rule writer works without the model). If the call times out, fails or is off, or the JSON is invalid,
 the fallback is RuleWriteV2.
 
-The model is called only on the host; clients never call it. The backends are RAYLIBGAME_LLM_SCRIPTED_FILE
+Per the user's 2026-12-13 ruling (PR #4030), interactive plan generation runs on the player's client (the model
+proposes a declarative plan there, checked by the deterministic checker); background planning and other
+non-interactive callers still run on the host CPU. The backends are RAYLIBGAME_LLM_SCRIPTED_FILE
 and RAYLIBGAME_LLM_DEV_BACKEND. The prerequisites are the LLM runtime coordinator-3's work (epic 156), and
 step 9 (#3126) and #3598 must come first.
 
