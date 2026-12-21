@@ -5,6 +5,7 @@
 #include "scenetarget.h"
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -19,14 +20,27 @@ bool kArmed = false;
 double kMaxPop = 0.0;
 bool kAllFinite = true;
 
+// live chunk pointers of the body: compare by pointer only, never dereference a possibly freed prevList entry
+std::unordered_set<Chunk*> LiveSet() {
+    std::unordered_set<Chunk*> s;
+    if (kBody) for (auto& kv : kBody->nodes) if (kv.second) s.insert(kv.second.get());
+    return s;
+}
+
+void ClearHook() { gScenarioDrawTerrain = nullptr; gScenarioCamera = false; }
+struct HookGuard { ~HookGuard() { ClearHook(); } }; // process-exit backstop: timeout/fail paths never return from a step
+HookGuard kHookGuard;
+
+// NOTE: water and particles are not frozen or masked; the pop numbers include their per-frame changes and are uncalibrated.
 const std::vector<Chunk*>* PopHook(const std::vector<Chunk*>& prevList, const RenderContext&) {
     if (!kBody) return nullptr;
+    const auto live = LiveSet();
     bool mine = false;
-    for (Chunk* c : prevList) if (c && kBody->nodes.count(c->key)) { mine = true; break; }
+    for (Chunk* c : prevList) if (c && live.count(c)) { mine = true; break; }
     if (!mine) return nullptr;   // not this body's list: draw as usual
     if (kMode == 0) { if (kArmed) { kSaved = prevList; kArmed = false; } return nullptr; }
     kKept.clear();               // filter freed chunks (eviction) out
-    for (Chunk* c : kSaved) if (c && kBody->nodes.count(c->key)) kKept.push_back(c);
+    for (Chunk* c : kSaved) if (c && live.count(c)) kKept.push_back(c);
     return kKept.empty() ? nullptr : &kKept;
 }
 
@@ -81,7 +95,10 @@ SCENARIO("terrain/lod-pop") {
 
     s.step("an idle world", 120.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
-        return c.T > 1.0 && WorldIdle();
+        if (!(c.T > 1.0 && WorldIdle())) return false;
+        gScenarioDrawTerrain = PopHook;
+        kArmed = true;
+        return true;
     });
 
     // A read during a step sees the LAST DRAWN frame. prevDrawList stays stale
@@ -90,9 +107,9 @@ SCENARIO("terrain/lod-pop") {
     s.step("measure the pop along the path", 300.0, [](ScenarioCtx& c) {
         kBody = c.body;
         View(c, kStop * kGap);
-        if (kPhase == 0 && kWait == 0) { kMode = 0; kArmed = true; gScenarioDrawTerrain = PopHook; }
+        gScenarioDrawTerrain = PopHook;
         auto bail = [&](const char* why) {
-            gScenarioDrawTerrain = nullptr; gScenarioCamera = false;
+            ClearHook();
             c.fail(why); return true;
         };
         switch (kPhase) {
@@ -115,11 +132,12 @@ SCENARIO("terrain/lod-pop") {
                               kStop, pop, kKept.size()));
             if (++kStop >= kStops) {
                 gScenarioCamera = false;
+                c.note("lod-pop: water and particles not masked; limits uncalibrated");
                 c.metric("max LOD pop p99.9 (4x4 patch mean /255)", kMaxPop, "");
                 c.check("all LOD pop numbers finite", kAllFinite);
                 return true;
             }
-            kPhase = 0; kWait = 0; return false;
+            kMode = 0; kArmed = true; kPhase = 0; kWait = 0; return false;
         }
     });
 }
