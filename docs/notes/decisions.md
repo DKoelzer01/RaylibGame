@@ -1856,3 +1856,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - The Planner may delete a scratch branch (tmp/*, debug-only, not for merge) without asking once it is done and holds
   nothing of value: no open PR uses it, and its commits are throwaway (debug flags, probes) or already on staging. Check
   `git log origin/staging..<branch>` first. Feature branches and anything with unmerged work still need the user's OK.
+
+## Splat renderer extensions approved (user, 2026-12-20, 19:50 CST, #3834)
+- Beyond the 12-11 scope (nebulae, corona, ring dust, comet tails, gate portals, dev-only debug views), the splat
+  renderer may also do, in this order: GPU particle FX replacing the CPU particle pool (#5000), magic and mana glow
+  volumes (#5001), far space objects as splat dust (#5002), far-forest canopy impostors (#5003, lowest; coordinate with
+  the flora impostor LOD). Each starts after the 100k/1M-splat measurement on both GPU tiers. On the budget tier keep
+  splat counts low and splats small. Splats stay out of lit-world geometry, shadows and collision.
