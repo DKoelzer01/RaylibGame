@@ -153,8 +153,7 @@ TEST(GlyphDraw, EmptyReadsNotOk) {
 
 TEST(GlyphDraw, SynthesizedSealReads) {
     std::mt19937 rng(7);
-    // SynthesizeSeal emits kGlyphMaxStrokes+? strokes; keep only what the recorder would accept so the
-    // dedupe cap does not decide the test.
+    // Feed at most kGlyphMaxStrokes strokes so the stroke cap does not decide the test.
     const std::vector<Stroke> seal = SynthesizeSeal("fire", "", {}, 0, 0.15f, Vector2{ 250.0f, 250.0f }, 100.0f, rng);
     GlyphRecorder rec;
     int kept = 0;
@@ -207,7 +206,7 @@ TEST(GlyphDraw, QuickPickConfirmHalfPrecision) {
     EXPECT_EQ(r.verb, "");
     EXPECT_TRUE(r.modifiers.empty());
     for (int i = 0; i < 7; ++i) qp.MoveNext(); // past "fire" and the six verbs: the first modifier
-    EXPECT_EQ(qp.Current(), "range"); // spec asks for "range" here (6 steps lands on "ward")
+    EXPECT_EQ(qp.Current(), "range"); // index 7 of 11: items are fire, six verbs (1..6), then modifiers starting at "range"
     const GlyphReading r2 = qp.Confirm();
     EXPECT_TRUE(r2.ok);
     EXPECT_FLOAT_EQ(r2.precision, 0.5f);
