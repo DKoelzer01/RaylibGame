@@ -845,7 +845,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             // the middle of the part's bottom face sits on the aim point.
             static Plot frame;
             frame.up = Vector3Normalize(ground);
-            aim.facing = ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V
+            aim.facing = gBuildToolNetEdit ? Vector3{} : ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V; joined: cardinal (NewPlot carries no facing, the server and clients both make the cardinal frame)
             PlotFrameFor(frame.up, aim.facing, frame.east, frame.north);
             faceToward(towardViewer(frame));
             aim.part.origin = { 0, 0, 0 };
