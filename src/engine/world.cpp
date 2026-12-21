@@ -4181,4 +4181,29 @@ TEST(BaseBlockCache, StaysBoundedAndEvictsTheLeastRecentlyUsed) {
     cache.clear();
     EXPECT_EQ(0u, cache.size());
 }
+
+// (#4886) The chunk-mesh half of the SSR resolve's gate (the height-surface tiles need the GPU fluid buffers).
+TEST(WaterToDraw, OnlyAnActiveBodyWithAShownWaterMesh) {
+    auto body = MakeBody({}, {}, 1000.0f);
+    Material material{};
+    RenderContext ctx;
+    ctx.waterMaterial = &material;
+    EXPECT_FALSE(body->hasWaterToDraw(ctx)) << "nothing listed";
+    Chunk dry, wet;
+    body->drawList = { &dry };
+    EXPECT_FALSE(body->hasWaterToDraw(ctx)) << "no water mesh";
+    wet.waterMesh.vaoId = 1; // a stand-in: no GL here, cleared again below
+    body->drawList = { &dry, &wet };
+    EXPECT_TRUE(body->hasWaterToDraw(ctx));
+    wet.fadeOut = true;
+    EXPECT_FALSE(body->hasWaterToDraw(ctx)) << "a node fading out draws no water";
+    wet.fadeOut = false;
+    body->isActive = false;
+    EXPECT_FALSE(body->hasWaterToDraw(ctx));
+    body->isActive = true;
+    ctx.waterMaterial = nullptr;
+    EXPECT_FALSE(body->hasWaterToDraw(ctx));
+    wet.waterMesh.vaoId = 0;
+    body->drawList.clear();
+}
 #endif
