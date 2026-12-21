@@ -246,11 +246,22 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         return picked;
     }
 
+    // (#575) HUD widget positions: hudpos_<name>_x|_y keys in settings.txt (screen fractions, clamped away from the edges).
+    static const char* const kHudKeyNames[kHudCount] = { "hotbar", "vitals", "minimap", "toasts" };
+    static bool HudPosApply(GameSettings& s, const char* key, float v) { // (#575) hudpos_<name>_x|_y keys; true when consumed
+        const char* ax = strrchr(key, '_');
+        if (!ax || (ax[1] != 'x' && ax[1] != 'y') || strncmp(key, "hudpos_", 7)) return false;
+        const size_t nl = (size_t)(ax - key - 7);
+        for (int i = 0; i < kHudCount; ++i) if (strlen(kHudKeyNames[i]) == nl && !strncmp(key + 7, kHudKeyNames[i], nl)) { s.hudPos[i][ax[1] == 'y'] = std::clamp(v, 0.005f, 0.955f); return true; }
+        return false;
+    }
+    static void HudPosReset(GameSettings& s) { const GameSettings d{}; for (int i = 0; i < kHudCount; ++i) { s.hudPos[i][0] = d.hudPos[i][0]; s.hudPos[i][1] = d.hudPos[i][1]; } }
+
     // The settings page (shared by both menus), in tabs (#512: one long list ran its Back button off a 720p screen).
     // Back is pinned to the bottom edge; if a tab's rows still would not fit above it, they shrink. Returns true on Back.
     enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Interface, Count };
     SettingsTab settingsTab = SettingsTab::Graphics;
-    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5, 5 };
+    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5, 6 };
     float settingsContentBottom = 0.0f; Rectangle settingsBackRect{}; // the last frame's layout (--shot-settings checks it)
     bool SettingsPage() {
         if (!gSettingsOpen) { gSettingsOpen = true; Settings_Apply(); }
@@ -330,6 +341,8 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             changed |= Toggle({ x, y, w, h }, "Show vitals bars", settings.showVitals); next();
             changed |= Toggle({ x, y, w, h }, "Show minimap", settings.showMinimap); next();
             changed |= Toggle({ x, y, w, h }, "Show toasts", settings.showToasts); next();
+            if (Button({ x, y, w, h }, "Reset positions")) { HudPosReset(settings); Settings_Save(); } // (#575)
+            next();
             break;
         }
         case SettingsTab::Keys: {
@@ -445,6 +458,7 @@ void Settings_Load() {
             if (!strncmp(key, "bind_", 5)) { Act a; if (PlayerInput_ActFromId(key + 5, a)) PlayerInput_SetBinding(a, atoi(val)); continue; } // (#821) a key binding
             if (!strcmp(key, "uiscale")) { settings.uiScale = std::clamp(v, 0.0f, 1.5f); continue; } // (#821) 0 auto
             if (!strncmp(key, "tabwin_", 7) && key[7] >= '0' && key[7] <= '3' && !key[8]) { settings.tabWin[key[7] - '0'] = std::clamp(v, 0.0f, 1.0f); continue; } // (#1080)
+            if (HudPosApply(settings, key, v)) continue; // (#575)
             if (!strcmp(key, "subtitles")) { settings.subtitles = std::clamp((int)v, 0, 2); continue; } // (#1244)
             if (!strcmp(key, "llm")) { settings.llmMode = std::clamp((int)v, 0, 2); continue; } // (#3116)
             if (!strncmp(key, "volume_", 7)) { // (#1238) a bus volume
@@ -530,6 +544,7 @@ void Settings_Save() {
     fprintf(f, "showhotbar %d\nshowvitals %d\nshowminimap %d\nshowtoasts %d\n", // (#575)
             settings.showHotbar ? 1 : 0, settings.showVitals ? 1 : 0, settings.showMinimap ? 1 : 0, settings.showToasts ? 1 : 0);
     for (int k = 0; k < 4; ++k) fprintf(f, "tabwin_%d %.4f\n", k, settings.tabWin[k]); // (#1080) the Tab window's place and size
+    for (int i = 0; i < kHudCount; ++i) fprintf(f, "hudpos_%s_x %.3f\nhudpos_%s_y %.3f\n", kHudKeyNames[i], settings.hudPos[i][0], kHudKeyNames[i], settings.hudPos[i][1]); // (#575)
     fprintf(f, "keyhints %d\n", settings.keyHints); // (#827)
     fprintf(f, "invertslotwheel %d\n", settings.invertSlotWheel ? 1 : 0); // (#862)
     fprintf(f, "doubletapdodge %d\n", settings.doubleTapDodge ? 1 : 0); // (#1218)
@@ -957,6 +972,17 @@ TEST(Menus, ShadowQualityDefaultsToHighAndLowDropsTheWideCascade) { // (#4881)
     Scene_SetShadowQuality(2);
 }
 TEST(Menus, HitStopSettingDefaultsToNormal) { EXPECT_EQ(GameSettings{}.hitStop, 2); } // (#3684)
+TEST(Menus, HudPosDefaultsAndReset) { // (#575)
+    const float want[kHudCount][2] = { { 0.5f, 0.93f }, { 0.0104f, 0.8222f }, { 0.92f, 0.20f }, { 0.5f, 0.70f } };
+    GameSettings s{}; s.hudPos[kHudToasts][0] = 0.1f; HudPosReset(s);
+    EXPECT_EQ(memcmp(s.hudPos, want, sizeof(want)), 0);
+}
+TEST(Menus, HudPosApplyClampsAndConsumes) { // (#575)
+    GameSettings s{};
+    EXPECT_TRUE(HudPosApply(s, "hudpos_hotbar_x", 2.0f)); EXPECT_FLOAT_EQ(s.hudPos[kHudHotbar][0], 0.955f);
+    EXPECT_TRUE(HudPosApply(s, "hudpos_vitals_y", -3.0f)); EXPECT_FLOAT_EQ(s.hudPos[kHudVitals][1], 0.005f);
+    EXPECT_FALSE(HudPosApply(s, "hudpos_bogus_x", 0.5f)); EXPECT_FALSE(HudPosApply(s, "hudpos_hotbar", 0.5f));
+}
 TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client's cache started a fresh world and player)
     const fs::path dir = fs::temp_directory_path() / "raylibgame_1110";
     std::error_code ec;
