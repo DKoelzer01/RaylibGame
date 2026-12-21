@@ -113,5 +113,6 @@ TEST(LlmLoraGolden, Qwen3MatchesLlamaCpp) {
     EXPECT_LT(errAdapted, 0.3f);
     EXPECT_LT(errDelta, 0.4f);
     EXPECT_NEAR(Gain(delta, goldenDelta), 1.0, 0.1) << "adapter delta is scaled differently from llama.cpp";
+    EXPECT_LT(Rms(delta, goldenDelta), 0.1) << "delta RMS vs llama.cpp: measured 0.0756, an ignored adapter gives about 0.144";
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
