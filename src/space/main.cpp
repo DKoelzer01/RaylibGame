@@ -801,6 +801,7 @@ int main(int argc, char** argv)
     bool benchDungeonTraps = false; int dungeonTrapFrame = 0; // --test-dungeon-traps (#719)
     bool benchSaveSplit = false; // --test-save-split (#346)
     bool shotGlow = false;         // --shot-glow: hot items glow in the inventory and on the hotbar (#580)
+    bool shotAnvil = false;        // --shot-anvil (#1613): the forging minigame's HUD grid at an anvil, a heated ingot half worked
     bool shotChest = false;        // --shot-chest: a filled chest open beside the inventory (#495: 50 cells, 10 wide)
     bool benchFoundation = false;  // --test-foundation: a part half in the ground clears its cell and nothing else (#210)
     bool shotPreview = false;      // --shot-preview: the build preview in the part's real shape (#197)
@@ -1220,6 +1221,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--test-save-split") benchSaveSplit = true; // #346: world + player records
         if (std::string(argv[i]) == "--shot-glow") shotGlow = true;
         if (std::string(argv[i]) == "--shot-chest") shotChest = true;
+        if (std::string(argv[i]) == "--shot-anvil") shotAnvil = true;
         if (std::string(argv[i]) == "--test-foundation") benchFoundation = true;
         if (std::string(argv[i]) == "--shot-preview") shotPreview = true;
         if (std::string(argv[i]) == "--test-inv-cursor") testInvCursor = true;
@@ -12254,6 +12256,49 @@ int main(int argc, char** argv)
                 GameUI_OpenContainer(chestBody, chestPlot, chestPart, (int)PartType::Chest);
             }
             if (f == 90) { TakeScreenshot("bench_chest.png"); printf("bench: shot: bench_chest.png\n"); shotChest = false; }
+        }
+        // --shot-anvil (#1613 slice 3): an anvil 3 m ahead with an iron ingot on it (a hammer head's pattern), the solver's first
+        // half played as the player's strokes, a hammer in the hand and the aim pinned on the anvil: the forge HUD (bench_anvil.png).
+        if (shotAnvil && gameState == 1 && !loading && WorldIdle()) {
+            static int f = 0;
+            static uint64_t anvBody = 0; static uint32_t anvPlot = 0; static int anvPart = -1, strokesAt = 0;
+            ++f;
+            if (f == 2) { Planetoid* p0 = dynamic_cast<Planetoid*>(world.objects[0].get()); if (p0) { player.flyMode = false; player.spawnOn(world, *p0, StartSpawnDir(*p0)); } }
+            if (f == 40) {
+                Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
+                const Vector3 feet = (player.position - world.renderOrigin).toFloat();
+                const Vector3 flat = Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up))));
+                TerrainHit th;
+                if (p && RaycastTerrain(world, Ray{ Vector3Add(Vector3Add(feet, Vector3Scale(flat, 3.0f)), Vector3Scale(player.up, 6.0f)), Vector3Negate(player.up) }, 200.0f, th)) {
+                    if (!p->plots) p->plots = std::make_unique<PlotSet>();
+                    Plot* plot = p->plots->plotFor(th.local, 0.0f, true);
+                    const Int3 cell = plot->cellAt(plot->toPlot(Vector3Add(th.local, Vector3Scale(plot->up, 0.1f))));
+                    if (BuildTool_Place(*p, *plot, { PartType::Anvil, cell, 0 }, false)) { anvBody = p->id; anvPlot = plot->id; anvPart = plot->partAt(cell); }
+                }
+                if (anvPart < 0) { printf("bench: shot: no anvil placed -> FAIL\n"); shotAnvil = false; }
+                else {
+                    Factory::Sync(world); Factory::View(anvBody, anvPlot, anvPart);
+                    Factory::SetPick(anvBody, anvPlot, anvPart, "iron_hammer_head");
+                    inventory.add("tool_hammer", 1); Hotbar_Bind(0, "tool_hammer"); Hotbar_Press(0, false);
+                    inventory.add("iron_ingot", 1);
+                    printf("bench: anvil: put on -> %d\n", (int)BuildTool_AnvilRmb(anvBody, anvPlot, anvPart, "iron_ingot"));
+                }
+            }
+            if (f > 40 && anvPart >= 0 && strokesAt == 0) { // the session starts a tick or two after the ingot is put on
+                Factory::Sync(world); Factory::View(anvBody, anvPlot, anvPart);
+                Factory::ForgeSessionView v;
+                if (Factory::ForgeSession(anvBody, anvPlot, anvPart, v) && v.pattern) {
+                    const std::vector<ForgeMove> plan = Forge_Solve(*v.pattern, v.metalTier);
+                    for (size_t i = 0; i < plan.size() / 2 && i < (size_t)kForgeStrokeQueue; ++i) Factory::ForgeStroke(anvBody, anvPlot, anvPart, plan[i]);
+                    strokesAt = f; printf("bench: anvil: %d of the solver's %d strokes played\n", (int)std::min(plan.size() / 2, (size_t)kForgeStrokeQueue), (int)plan.size());
+                }
+            }
+            if (strokesAt > 0 && f >= strokesAt + 60) {
+                Factory::Sync(world); Factory::View(anvBody, anvPlot, anvPart);
+                BuildTool_TestAim(anvBody, anvPlot, anvPart, PartType::Anvil);
+            }
+            if (strokesAt > 0 && f == strokesAt + 90) { TakeScreenshot("bench_anvil.png"); printf("bench: shot: bench_anvil.png\n"); shotAnvil = false; }
+            if (f > 1500 && shotAnvil) { printf("bench: anvil: no session -> FAIL\n"); shotAnvil = false; }
         }
         // --shot-inventory (#219): the inventory with long item names (cut to fit; they scroll on hover).
         // --shot-glow (#580): hot items glow in the inventory and on the hotbar: a fresh iron ingot stack (yellow-white),
