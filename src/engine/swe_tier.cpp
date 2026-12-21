@@ -73,22 +73,105 @@ int64_t TierMask::receiveEvent(int64_t tick, int i0, int j0, int i1, int j1, int
     return e.apply;
 }
 
+// ---------------- ProbeStore (#4903) ----------------
+
+void ProbeStore::reset(int nx_, int ny_, int tileSize) {
+    nx = nx_; ny = ny_; S = std::max(1, tileSize);
+    tx = (nx + S - 1) / S; ty = (ny + S - 1) / S;
+    blk.clear();
+    blk.resize((size_t)tx * ty);
+    wet.assign((size_t)tx * ty, 0);
+}
+
+bool ProbeStore::set(int t, int i, int j, const ColumnProbe& p) {
+    const size_t q = (size_t)j * nx + i;
+    std::unique_ptr<ColumnProbe[]>& b = blk[(size_t)t];
+    const int x0 = (t % tx) * S, y0 = (t / tx) * S, w = std::min(S, nx - x0);
+    const size_t k = (size_t)(j - y0) * w + (i - x0);
+    const ColumnProbe d = dryProbe(q);
+    const ColumnProbe old = b ? b[k] : d;
+    if (SameProbe(p, old)) return false;
+    if (!b) {
+        materialize(t);
+        wet[(size_t)t] = 0;
+    }
+    wet[(size_t)t] += (int32_t)!SameProbe(p, d) - (int32_t)!SameProbe(old, d);
+    b[k] = p;
+    return true;
+}
+
+void ProbeStore::trim(int t) {
+    if (blk[(size_t)t] && wet[(size_t)t] == 0) blk[(size_t)t].reset();
+}
+
+void ProbeStore::materialize(int t) {
+    if (blk.empty() || blk[(size_t)t]) return;
+    const int x0 = (t % tx) * S, y0 = (t / tx) * S, x1 = std::min(nx, x0 + S), y1 = std::min(ny, y0 + S);
+    std::unique_ptr<ColumnProbe[]> b(new ColumnProbe[tileCols(t)]);
+    size_t k = 0;
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < x1; ++i) b[k++] = dryProbe((size_t)j * nx + i);
+    blk[(size_t)t] = std::move(b);
+    wet[(size_t)t] = 0;
+}
+
+void ProbeStore::recount(int t) {
+    if (blk.empty() || !blk[(size_t)t]) return;
+    const int x0 = (t % tx) * S, y0 = (t / tx) * S, x1 = std::min(nx, x0 + S), y1 = std::min(ny, y0 + S);
+    const ColumnProbe* b = blk[(size_t)t].get();
+    int32_t n = 0;
+    size_t k = 0;
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < x1; ++i) n += !SameProbe(b[k++], dryProbe((size_t)j * nx + i));
+    wet[(size_t)t] = n;
+}
+
+void ProbeStore::assignDense(int nx_, int ny_, int tileSize, const std::vector<ColumnProbe>& P) {
+    reset(nx_, ny_, tileSize);
+    for (int t = 0; t < tx * ty; ++t) {
+        const int x0 = (t % tx) * S, y0 = (t / tx) * S, x1 = std::min(nx, x0 + S), y1 = std::min(ny, y0 + S);
+        std::unique_ptr<ColumnProbe[]> b(new ColumnProbe[tileCols(t)]);
+        size_t k = 0;
+        for (int j = y0; j < y1; ++j)
+            for (int i = x0; i < x1; ++i) b[k++] = P[(size_t)j * nx + i];
+        blk[(size_t)t] = std::move(b);
+        wet[(size_t)t] = 1;
+    }
+}
+
+size_t ProbeStore::bytes() const {
+    size_t n = blk.size() * sizeof(blk[0]) + wet.size() * sizeof(int32_t);
+    for (size_t t = 0; t < blk.size(); ++t)
+        if (blk[t]) n += tileCols((int)t) * sizeof(ColumnProbe);
+    return n;
+}
+
+int ProbeStore::blocks() const {
+    int n = 0;
+    for (const auto& b : blk) n += b != nullptr;
+    return n;
+}
+
 // (#4901) One tile's share of the column and face tests: its columns, and every face with a column in it (a face on its
 // edge counts for both tiles beside it, as it did when one walk over all faces set both). Each result is an OR (the
 // bits, the K1 face), an AND (calm) or a max (speed) over these columns and faces, so it does not depend on the order
 // or on which other tiles are scanned.
-void TierMask::scanTile(int t, const std::vector<ColumnProbe>& P) {
+void TierMask::scanTile(int t, const ProbeStore& P) {
     const int S = cfg.tileSize;
     const int64_t dxUm = (int64_t)cfg.cellMm * 1000;
     const int x0 = (t % tx) * S, y0 = (t / tx) * S, x1 = std::min(nx, x0 + S), y1 = std::min(ny, y0 + S);
     uint8_t why = 0, calm = 1, k1face = 0;
     int32_t spd = 0;
-    auto at = [&](int i, int j) -> const ColumnProbe& { return P[(size_t)j * nx + i]; };
+    const ColumnProbe* own = P.block(t);   // (#4903) this tile's block (nullptr: dry); a column beside it from the store
+    auto at = [&](int i, int j) -> ColumnProbe {
+        if (own && i >= x0 && i < x1 && j >= y0 && j < y1) return own[(size_t)(j - y0) * (x1 - x0) + (i - x0)];
+        return P.at(i, j);
+    };
 
     // ---- columns: G1, K3, and the demote conditions that are per column ----
     for (int j = y0; j < y1; ++j)
         for (int i = x0; i < x1; ++i) {
-            const ColumnProbe& p = at(i, j);
+            const ColumnProbe p = at(i, j);
             if (p.airborne) { why |= WhyAir; calm = 0; }
             if (p.hidden || p.vzMaxMmS >= cfg.demoteVzMmS) calm = 0;
             if (p.depthUm < cfg.wetUm) continue;
@@ -135,17 +218,27 @@ void TierMask::scanTile(int t, const std::vector<ColumnProbe>& P) {
         }
     };
     for (int j = y0; j < y1; ++j)                                  // x faces (i, i + 1) with i or i + 1 in the tile
-        for (int i = std::max(0, x0 - 1); i < std::min(x1, nx - 1); ++i)
-            face(at(i, j), at(i + 1, j), at(i, j).uMmS, at(i + 1, j).uMmS);
+        for (int i = std::max(0, x0 - 1); i < std::min(x1, nx - 1); ++i) {
+            const ColumnProbe a = at(i, j), b = at(i + 1, j);
+            face(a, b, a.uMmS, b.uMmS);
+        }
     for (int j = std::max(0, y0 - 1); j < std::min(y1, ny - 1); ++j) // y faces (j, j + 1) with j or j + 1 in the tile
-        for (int i = x0; i < x1; ++i)
-            face(at(i, j), at(i, j + 1), at(i, j).vMmS, at(i, j + 1).vMmS);
+        for (int i = x0; i < x1; ++i) {
+            const ColumnProbe a = at(i, j), b = at(i, j + 1);
+            face(a, b, a.vMmS, b.vMmS);
+        }
     cWhy[t] = why; cCalm[t] = calm; cK1[t] = k1face; cSpd[t] = spd;
 }
 
 TierDecision TierMask::decide(int64_t tick, const std::vector<ColumnProbe>& P, const std::vector<uint8_t>* changed) {
+    ProbeStore s;
+    s.assignDense(nx, ny, cfg.tileSize, P);
+    return decide(tick, s, changed);
+}
+
+TierDecision TierMask::decide(int64_t tick, const ProbeStore& P, const std::vector<uint8_t>* changed) {
     const int T = tx * ty, S = cfg.tileSize;
-    auto at = [&](int i, int j) -> const ColumnProbe& { return P[(size_t)j * nx + i]; };
+    auto at = [&](int i, int j) { return P.at(i, j); };
 
     // ---- columns and faces, per tile: only where a probe of the tile or of a 4-neighbour changed (#4901) ----
     scanList.clear();
@@ -378,7 +471,15 @@ void Hybrid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
         if (q.i == i && q.j == j) { q.rate = rateMm3s; found = true; }
     if (!found) srcs.push_back(Src{ i, j, rateMm3s });
     if (i >= 0 && j >= 0 && i < terr.nx && j < terr.ny) {
-        src2[(size_t)j * terr.nx + i] = rateMm3s > 0;   // one entry per column
+        const size_t q = (size_t)j * terr.nx + i;
+        if (src2[q] != (rateMm3s > 0)) {
+            // (#4903) the flag is part of the column's dry probe: a tile without a block keeps the probes it had
+            const int t = mask.tileOf(i, j);
+            probes.bind(dryTables());
+            probes.materialize(t);
+            src2[q] = rateMm3s > 0;   // one entry per column
+            probes.recount(t);
+        }
         reprobeT[mask.tileOf(i, j)] = 1;                 // (#4901) its probe's source flag
     }
     applySources();
@@ -510,7 +611,7 @@ int64_t Hybrid::columnWaterUm(int i, int j) const {
     return sum;                                       // as rebuild's step 1 moves it (the same walk)
 }
 
-int64_t Hybrid::shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const std::vector<ColumnProbe>& P) const {
+int64_t Hybrid::shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const ProbeStore& P) const {
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize;
     const int64_t wet = mask.config().wetUm;
     auto inTr = [&](int i, int j) {
@@ -520,7 +621,7 @@ int64_t Hybrid::shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const st
     };
     // a column's level after this rebuild, or -1 where it does not count (dry, a source, at its lid: a head)
     auto level = [&](int i, int j) -> int64_t {
-        const ColumnProbe& p = P[(size_t)j * nx + i];
+        const ColumnProbe p = P.at(i, j);
         if (p.source) return -1;
         int64_t s;
         if (boxAt(i, j) >= 0 && !inTr(i, j)) {            // leaving: its 2D column gets all its water
@@ -552,7 +653,8 @@ int64_t Hybrid::shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const st
 
 void Hybrid::evaluate() {
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX(), TY = mask.tilesY();
-    std::vector<ColumnProbe>& P = probes;
+    ProbeStore& P = probes;
+    P.bind(dryTables());
     // (#4901) a column's probe reads its bed, lid and source flag (constant but for setSourceMm3s, which marks the tile),
     // which box holds it (changes only in rebuild, which clears probesOk), its cells in a box (probed every tick), and
     // else the grid's depth and the discharge of its four faces: the west and south are its own block's, the east and
@@ -569,8 +671,8 @@ void Hybrid::evaluate() {
     probeList.clear();
     probeMode.assign((size_t)T, 0);
     probeN.assign((size_t)T, 0);
-    if (!evalCache || !probesOk || P.size() != (size_t)nx * ny) {
-        P.resize((size_t)nx * ny);                     // every element is overwritten: last tick's values never leak
+    if (!evalCache || !probesOk || !P.sized(nx, ny, S)) {
+        if (!P.sized(nx, ny, S)) P.reset(nx, ny, S);   // every probe is set below: last tick's values never leak
         for (int t = 0; t < T; ++t) { probeList.push_back(t); probeMode[t] = 1; }
         std::fill(chgT.begin(), chgT.end(), 1);
         probesOk = true;
@@ -611,12 +713,11 @@ void Hybrid::evaluate() {
         for (int j = y0; j < y1; ++j) {
             if (b >= 0 && !boxRows[b][j - boxes[b].r.y0]) continue;
             for (int i = x0; i < x1; ++i) {
-                const ColumnProbe np = probe(i, j);
-                ColumnProbe& op = P[(size_t)j * nx + i];
-                if (all || !SameProbe(np, op)) { op = np; chg = 1; }
+                if (P.set(t, i, j, probe(i, j)) || all) chg = 1;
             }
             n += x1 - x0;
         }
+        P.trim(t);                                            // (#4903) no block for a tile whose probes are all dry
         chgT[t] = chg;
         probeN[t] = n;
     });
@@ -1863,10 +1964,9 @@ TEST(SweHybrid, EvalCacheMatchesFullEvaluate) {
             if (a->stateHash() != b->stateHash()) { ++bad; ADD_FAILURE() << "tile " << ts << ": hash differs at tick " << k; }
             for (int t = 0; t < a->mask.tileCount(); ++t)
                 if (a->mask.why(t) != b->mask.why(t) && bad++ < 5) ADD_FAILURE() << "tile " << ts << ": why of " << t << " at " << k;
-            const std::vector<ColumnProbe>& P = a->lastProbes();
             for (int j = 0; j < 64; ++j)
                 for (int i = 0; i < 64; ++i) {
-                    const ColumnProbe q = a->probe(i, j), &p = P[(size_t)j * 64 + i];
+                    const ColumnProbe q = a->probe(i, j), p = a->lastProbe(i, j);
                     // a rebuild after the decision changes the probes; the next evaluate probes every column again
                     if (a->rebuilds() != r0) continue;
                     const bool same = p.bedUm == q.bedUm && p.lidUm == q.lidUm && p.depthUm == q.depthUm && p.uMmS == q.uMmS &&
@@ -1942,10 +2042,9 @@ TEST(SweHybrid, BoxRowChangeReprobed) {
         for (int t = 0; t < a->mask.tileCount(); ++t)
             if (a->mask.why(t) != b->mask.why(t) && bad++ < 5) ADD_FAILURE() << "why of tile " << t << " at tick " << k;
         if (a->rebuilds() == r0) {   // a rebuild after the decision changes the probes; the next evaluate probes all
-            const std::vector<ColumnProbe>& P = a->lastProbes();
             for (int j = 0; j < n; ++j)
                 for (int i = 0; i < n; ++i) {
-                    const ColumnProbe q = a->probe(i, j), &p = P[(size_t)j * n + i];
+                    const ColumnProbe q = a->probe(i, j), p = a->lastProbe(i, j);
                     const bool same = p.bedUm == q.bedUm && p.lidUm == q.lidUm && p.depthUm == q.depthUm && p.uMmS == q.uMmS &&
                                       p.vMmS == q.vMmS && p.vzMaxMmS == q.vzMaxMmS && p.airborne == q.airborne &&
                                       p.hidden == q.hidden && p.source == q.source;
@@ -2026,6 +2125,68 @@ TEST(SweHybrid, RockColumnsMatchTerrainAndScaleWithColumns) {
     std::printf("[ swe hybrid ] rock of a %d x %d x %d domain: %zu B as runs, %zu B as voxels\n", n, n, nz, br.bytes(), voxels);
     EXPECT_EQ(br.bytes(), offB + runsB);
     EXPECT_LT(br.bytes() * 5, voxels) << "the runs take under a fifth of the voxels";
+}
+
+
+// (#4903) The kept probes take a block only for tiles with a probe that is not dry: a 512 x 512 domain with a 24 x 24
+// lake (4 tiles of 16) keeps 4 blocks, not a probe per column. Every kept probe is what probe() gives. A source set on a
+// dry tile changes that column's dry probe: the probe the last evaluate decided on is kept until the next evaluate
+// (the tile gets a block), which drops the block again (a source without water is the column's dry probe).
+TEST(SweHybrid, ProbeBlocksOnlyForWetTiles) {
+    const int n = 512, nz = 8, l0 = 100, l1 = 124;
+    Terrain3 t(n, n, nz);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            t.set(i, j, 0, true);
+            if (i < l0 || i >= l1 || j < l0 || j >= l1) t.set(i, j, 1, true);   // ground at 2 m, the pit's bed at 1 m
+        }
+    Config c2;
+    c2.tileSize = 16;
+    auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+    for (int j = l0; j < l1; ++j)
+        for (int i = l0; i < l1; ++i) h->setDepthUm(i, j, 500000);
+    const int64_t m0 = h->totalUm();
+    auto keptExact = [&](const char* when) {
+        int bad = 0;
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+                if (!SameProbe(h->probe(i, j), h->lastProbe(i, j)) && bad++ < 3)
+                    ADD_FAILURE() << when << ": kept probe (" << i << "," << j << ") differs";
+        return bad;
+    };
+    const int T = (n / 16) * (n / 16);
+    const size_t dense = (size_t)n * n * sizeof(ColumnProbe), index = (size_t)T * (sizeof(void*) + sizeof(int32_t));
+    const size_t block = 256 * sizeof(ColumnProbe);
+    h->evaluate();
+    EXPECT_EQ(h->probeBlocks(), 4) << "the lake's 2 x 2 tiles";
+    EXPECT_EQ(h->probeBytes(), index + 4 * block);
+    EXPECT_EQ(keptExact("set-up"), 0);
+    for (int k = 0; k < 8; ++k) h->tick();
+    EXPECT_EQ(h->probeBlocks(), 4);
+    EXPECT_EQ(h->probeBytes(), index + 4 * block);
+    EXPECT_EQ(keptExact("at rest"), 0);
+    EXPECT_EQ(h->totalUm(), m0);
+    EXPECT_EQ(h->massErrorUm(), 0);
+    std::printf("[ swe hybrid ] kept probes of a %d x %d domain with a %d x %d lake: %zu B in %d blocks; %zu B as one "
+                "per column (%.2f B / column, %.1f before)\n", n, n, l1 - l0, l1 - l0, h->probeBytes(), h->probeBlocks(),
+                dense, (double)h->probeBytes() / ((double)n * n), (double)dense / ((double)n * n));
+    // a source on a dry tile, then off, without a step: only the flag of its probe changes
+    const int si = 400, sj = 400;
+    h->setSourceMm3s(si, sj, 1000000);
+    EXPECT_EQ(h->probeBlocks(), 5) << "the tile keeps the probes the last evaluate decided on";
+    EXPECT_FALSE(h->lastProbe(si, sj).source);
+    h->evaluate();
+    EXPECT_TRUE(h->lastProbe(si, sj).source);
+    EXPECT_EQ(h->probeBlocks(), 4) << "a source without water is its column's dry probe: no block";
+    EXPECT_EQ(keptExact("source on"), 0);
+    h->setSourceMm3s(si, sj, 0);
+    EXPECT_EQ(h->probeBlocks(), 5);
+    EXPECT_TRUE(h->lastProbe(si, sj).source);
+    h->evaluate();
+    EXPECT_FALSE(h->lastProbe(si, sj).source);
+    EXPECT_EQ(h->probeBlocks(), 4) << "dry again: no block";
+    EXPECT_EQ(h->probeBytes(), index + 4 * block);
+    EXPECT_EQ(keptExact("source off"), 0);
 }
 
 } // namespace
