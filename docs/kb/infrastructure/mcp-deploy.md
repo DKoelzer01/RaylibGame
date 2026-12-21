@@ -7,6 +7,8 @@ confidence: code-verified
 sources: ["memory #31", "deweyserver ~/mcp-stack/Dockerfile"]
 paths: []
 verified: 2026-12-04 dbee6a5e Deweyserver Infrastructure
+topics: [mcp, deploy]
+supersedes: []
 status: draft
 ---
 `~/mcp-stack/server.py`, `rglib.py`, `rgindex.py` and `rgembed.py` are copied into the image
@@ -24,3 +26,5 @@ A production change on deweyserver needs the user's OK; new read-only tools aske
 
 Do not: edit files inside the running container (read-only, and lost on rebuild); deploy without the backup; leave a
 test container running.
+
+`docker compose restart mcp` loads nothing new: server.py is baked into the image (local/deweyserver-mcp:0.6.0, `build: .`). Deploy with `docker compose config -q && docker compose build mcp && docker compose up -d mcp`, then check a new string with `docker exec mcp grep -c '<string>' /app/server.py` (2026-12-14: two announced restarts deployed nothing). The Duet bridge (duet-stack/duet.py) is a bind mount, so `docker compose restart duet` is enough; its tool list is generated: change DUET_TOOLS in both duet-stack/gen_tools.py and mcp-stack/server.py, then run gen_tools.py.

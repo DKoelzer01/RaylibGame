@@ -1,4 +1,6 @@
 #include "world.h"
+#include <cstdio>
+#include <cstdlib>
 #include "profiler.h"
 #include "mainbudget.h"
 #include "frames.h"
@@ -146,7 +148,11 @@ namespace {
     std::atomic<int> gWaterInFlight{ 0 };      // water-only rebuilds queued or running (capped: they go ahead of view builds)
     std::atomic<long long> gWaterFullBuilds{ 0 }; // full chunk builds asked for by water (a node without its water cache)
     struct WaterToken { WaterToken() { ++gWaterInFlight; } ~WaterToken() { --gWaterInFlight; } }; // held by a water job's closure (run or dropped)
-    std::unique_ptr<JobSystem> jobs;
+    // The shared pool (#4978). jobsPtr is read lock-free, written under jobsM. jobsState: 0 open, 1 closing (WorldJobs_Shutdown is
+    // joining the workers), 2 closed. Only an open state may create the pool, so a job running during the join cannot build a new one.
+    std::atomic<JobSystem*> jobsPtr{ nullptr };
+    std::atomic<int> jobsState{ 0 };
+    std::mutex jobsM;
 
     std::unordered_map<uint64_t, Planetoid*> planetoidRegistry; // main thread only
     uint64_t nextPlanetoidId = 1;
@@ -157,12 +163,39 @@ namespace {
     long buildCount = 0;
 
     JobSystem& Jobs() {
-        if (!jobs) { jobs = std::make_unique<JobSystem>(); jobs->setBackgroundFrom(kBackgroundPriority); } // ring builds are background (#296)
-        return *jobs;
+        if (JobSystem* p = jobsPtr.load(std::memory_order_acquire)) return *p;
+        std::lock_guard<std::mutex> lock(jobsM);
+        if (JobSystem* p = jobsPtr.load(std::memory_order_acquire)) return *p;
+        if (jobsState.load() != 0) { fprintf(stderr, "WorldJobs() after WorldJobs_Shutdown(): the pool is closed (#4978)\n"); std::abort(); }
+        JobSystem* np = new JobSystem();
+        np->setBackgroundFrom(kBackgroundPriority); // ring builds are background (#296)
+        jobsPtr.store(np, std::memory_order_release);
+        return *np;
     }
 }
 
 JobSystem& WorldJobs() { return Jobs(); }
+// (#4978) A worker still running a tree-tile job read the function-local static CaveCache (voxel.cpp Caves()) while exit()
+// destroyed it. The pool is constant-initialised, so it was destroyed after that static. Called at the end of main, with the
+// statics alive: queued jobs are dropped, running ones finish, the workers are joined. The state turns closing before the join and
+// jobsPtr stays set until it ends: a running job that calls WorldJobs() gets the pool being destroyed (its submits are dropped,
+// ParallelParts then runs every part on the caller) and never builds a second pool.
+void WorldJobs_Shutdown() {
+    JobSystem* p;
+    {
+        std::lock_guard<std::mutex> lock(jobsM);
+        if (jobsState.load() != 0) return; // already closing or closed
+        p = jobsPtr.load();
+        jobsState.store(p ? 1 : 2);
+    }
+    if (!p) return;
+    delete p; // joins the workers
+    std::lock_guard<std::mutex> lock(jobsM);
+    jobsPtr.store(nullptr, std::memory_order_release);
+    jobsState.store(2);
+}
+bool WorldJobs_Closed() { return jobsState.load() == 2 && jobsPtr.load() == nullptr; }
+void WorldJobs_ReopenForTests() { std::lock_guard<std::mutex> lock(jobsM); if (jobsState.load() == 2) jobsState.store(0); }
 
 // ---------------------------------------------------------------------------------------------
 // Planetoid
@@ -843,11 +876,12 @@ void Planetoid::draw(const RenderContext& ctx) {
             // (#910) Not the nodes near the camera: walking moves the eye between frames, and ground hidden from last frame's eye
             // was culled for a frame while visible from this one (grass over nothing). RAYLIBGAME_HIZ_NEAR (m, default 64).
             static const float hizNear = getenv("RAYLIBGAME_HIZ_NEAR") ? (float)atof(getenv("RAYLIBGAME_HIZ_NEAR")) : 64.0f;
-            cull.hizCam = toLocal(ctx.cameraPos); cull.hizNear = hizNear;
+            cull.hizCam = toLocal(ctx.cameraPos);
+            cull.hizNear = Taa::HiZGuard(hizNear, Vector3Distance(cull.hizCam, hizCamLocal)); // (#4842) scales with the eye step
         }
     }
     const int n = TerrainArena_Flush(ctx.terrainMaterial->shader.id, false, bodyNow, cull);
-    if (hizBodyFrame != SceneTarget_Frame()) { hizBody = bodyNow; hizBodyFrame = SceneTarget_Frame(); } // the first draw this frame
+    if (hizBodyFrame != SceneTarget_Frame()) { hizBody = bodyNow; hizCamLocal = toLocal(ctx.cameraPos); hizBodyFrame = SceneTarget_Frame(); } // the first draw this frame
     if (ctx.drawCalls) *ctx.drawCalls += n; // listed (the GPU culls some of them)
 }
 
@@ -955,6 +989,30 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
 // Node requests / results
 // ---------------------------------------------------------------------------------------------
 
+static float DistanceToBox(Vector3 p, Vector3 lo, Vector3 hi);
+// (#4900) True when every sample of the GPU block provably reads as air, so the density pass can be skipped. A sample's
+// density is ISO + G * (surface - d) plus terms that all vanish more than 15 m over the ground, except the 3D terrain band
+// (up to 50 m over the ground; zero where a column's mask is 0) and floating islands (the block's list; each lies inside a
+// ball). `surface` is interpolated from the grid's nodes, so it never exceeds their maximum. The margin (8 m) covers rounding.
+static bool BlockProvablyAir(const PlanetField& pf, const GpuBlockJob& job) {
+    if (job.grid.h.empty() || job.grid.cols.size() != job.grid.h.size()) return false;
+    const Vector3 o = job.block.origin;
+    const float ext = job.block.stride * (float)(job.block.E - 1);
+    const Vector3 lo = o, hi = { o.x + ext, o.y + ext, o.z + ext };
+    float hmax = 0.0f, mmax = 0.0f; // 0: above the sea too, so no generated water
+    for (float v : job.grid.h) hmax = std::max(hmax, v);
+    for (const auto& c : job.grid.cols) mmax = std::max(mmax, c.mask);
+    const float dmin = sqrtf(Vector3LengthSqr({ std::max({ lo.x, 0.0f, -hi.x }), std::max({ lo.y, 0.0f, -hi.y }), std::max({ lo.z, 0.0f, -hi.z }) }));
+    if (!(dmin > pf.radius + hmax + (mmax > 0.0f ? 50.0f : 15.0f) + 8.0f)) return false;
+    for (size_t i = 0; i + 12 <= job.islands.size(); i += 12) { // cell x, y, z, ok; dir xyz, waist; r, depth, 0, 0
+        const float* e = &job.islands[i];
+        const Vector3 c = { e[4] * e[7], e[5] * e[7], e[6] * e[7] };
+        const float reach = sqrtf((1.5f * e[8]) * (1.5f * e[8]) + std::max(30.0f, e[9] + 6.0f) * std::max(30.0f, e[9] + 6.0f)) + 8.0f;
+        if (!(DistanceToBox(c, lo, hi) > reach)) return false;
+    }
+    return true;
+}
+
 static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     ++gRequests;
     if (gTraceOn.load(std::memory_order_relaxed)) {
@@ -1013,13 +1071,42 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
             GpuBlockJob job;
             job.block = ChunkBlockOf(key);
             // (#1058) Counted for cost checks: blocks on the GPU, and those the cave-segment limit (kGpuCaveSegsMax) sends to the CPU path.
-            static std::atomic<int> gCaveGpuBlocks{ 0 }, gCaveCpuBlocks{ 0 };
-            static const bool caveCountReport = (atexit([] { printf("bench: cave blocks: %d on the GPU, %d over the %d-segment limit (CPU path)\n", gCaveGpuBlocks.load(), gCaveCpuBlocks.load(), PlanetField::kGpuCaveSegsMax); }), true);
+            static std::atomic<int> gCaveGpuBlocks{ 0 }, gCaveCpuBlocks{ 0 }, gCaveMaxSegs{ 0 };
+            static const bool caveCountReport = (atexit([] { printf("bench: cave blocks: %d on the GPU, %d over the %d-segment limit (CPU path), most segments in one block %d\n", gCaveGpuBlocks.load(), gCaveCpuBlocks.load(), PlanetField::kGpuCaveSegsMax, gCaveMaxSegs.load()); }), true);
             (void)caveCountReport;
             const bool prepOk = pf->prepareBlock(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.grid) &&
                                 pf->blockIslands(job.block.origin, job.block.stride, job.block.E, job.islands, 64);
             const bool caveOk = prepOk && pf->blockCaveSegs(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.caveSegs, PlanetField::kGpuCaveSegsMax);
+            if (prepOk) { const int n = (int)(job.caveSegs.size() / 24); int m = gCaveMaxSegs.load(); while (n > m && !gCaveMaxSegs.compare_exchange_weak(m, n)) {} } // (#4896) the list is filled even when over the cap
             if (caveOk) ++gCaveGpuBlocks; else if (prepOk) ++gCaveCpuBlocks;
+            // (#4900) A block far over the ground (and clear of islands, edits and water) is all air: build its mesh from a constant
+            // air block, no GPU pass. The result is kept only if it holds nothing that depends on the density values, else the
+            // normal path runs. Edit remeshes (priority < 0) keep the base block, so they always sample.
+            static const bool skipAirOn = !(getenv("RAYLIBGAME_SKIP_AIR") && getenv("RAYLIBGAME_SKIP_AIR")[0] == '0'); // A/B
+            static std::atomic<int> gAirTried{ 0 }, gAirSkipped{ 0 };
+            static const bool airReport = (atexit([] { printf("bench: uniform-air blocks (#4900): %d skipped the GPU of %d tried\n", gAirSkipped.load(), gAirTried.load()); }), true);
+            (void)airReport;
+            if (caveOk && skipAirOn && priority >= 0.0f && BlockProvablyAir(*pf, job)) {
+                ++gAirTried;
+                const float pad = 3.0f * job.block.stride + 1.0f, ext = job.block.stride * (float)(job.block.E - 1);
+                std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>> nearEdits;
+                edits->chunksIn(Vector3AddValue(job.block.origin, -pad), Vector3AddValue(job.block.origin, ext + pad), nearEdits);
+                if (nearEdits.empty()) {
+                    const size_t n = (size_t)job.block.E * job.block.E * job.block.E;
+                    const std::vector<float> air(n, ISO_LEVEL - DENSITY_GRADIENT * 8.0f);
+                    ChunkMeshData tmp = data;
+                    BuildChunkMeshFromBase(*field, *edits, tmp, air.data(), 0.0f, &job.grid);
+                    if (tmp.positions.empty() && tmp.waterPositions.empty() && tmp.transPositions.empty() && tmp.grass.empty() && tmp.indices.empty() &&
+                        tmp.waterIndices.empty() && !tmp.waterCache && !tmp.overflow) {
+                        ++gAirSkipped;
+                        TraceMark(id, key, &NodeTrace::meshed);
+                        std::lock_guard<std::mutex> lock(resultsMutex);
+                        results.push_back(std::move(tmp));
+                        ++gBuilt;
+                        return;
+                    }
+                }
+            }
             if (caveOk) { // (#615) else the CPU path
                 const float prepMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 job.keep = field;

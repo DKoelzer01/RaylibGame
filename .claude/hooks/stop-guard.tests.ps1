@@ -74,8 +74,10 @@ Check "after a tool call the count restarts (refusal 1 again)" ((Run-Hook $wt $a
 Check "a text-only turn after that keeps counting: stop 6 since the tool call is allowed" ((Run-Hook $wt $announce $null) -eq '')
 $script:tp = $null; Remove-Item $trf -ErrorAction SilentlyContinue
 Check "a real block message is allowed" ((Run-Hook $wt "Blocked on the user's OK." $null) -eq '')
-Check "a sibling checkout (RaylibGame-lod) is guarded" ((Run-Hook 'C:/Users/dewey/RaylibGame-lod' $announce $null) -match 'block')
-Run-Hook 'C:/Users/dewey/RaylibGame-lod' "Blocked." $null | Out-Null
+# hermetic: a sibling under TEMP, so the real RaylibGame/build/stop-all-work on this PC (the user's pause) cannot let it through
+$sibTmp = ((Join-Path $env:TEMP "sgsib-$sid/RaylibGame-lod") -replace '\\','/')
+Check "a sibling checkout (RaylibGame-lod) is guarded" ((Run-Hook $sibTmp $announce $null) -match 'block')
+Run-Hook $sibTmp "Blocked." $null | Out-Null
 Check "the user's own session (repo root) is not guarded" ((Run-Hook 'C:/x/RaylibGame' $announce $null) -eq '')
 Check "RAYLIBGAME_STOP_GUARD=0 turns it off" ((Run-Hook $wt $announce '0') -eq '')
 # (#2951) a fresh cw-wait file (tools/cw-wait.sh in the background) lets the session stop; a stale one does not

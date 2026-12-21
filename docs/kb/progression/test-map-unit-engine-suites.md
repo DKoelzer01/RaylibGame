@@ -25,7 +25,7 @@ suite in the sandbox: `tools/sandbox.sh '$TESTS --gtest_filter=BeltSim.*'`.
 | `RotationPlot` (5) | `rotationplot.cpp` | turned parts land on the asked cell; five millstones on one crank are too slow |
 | `RotationSources` (3) | `rotationsources.cpp` | wheel follows the flow; windmill cut-in; a far wheel uses the last minute minimum |
 | `Multiblock` (17), `MultiblockForming` (5), `MultiblockLooks` (1) | `multiblock.cpp` | parsing, ghost growth, hatches, shared walls, forming, `SavesAsPlots6AndOldSavesLoadUnformed` |
-| `MachineTiers` (3) | `machinetiers.cpp` | overclock halves the time and triples EU per step; every variant has its own recipe |
+| `MachineTiers` (3) | `machinetiers.cpp` | overclock halves the time and quadruples EU per step; every variant has its own recipe |
 | `Disassembly` (6) | `disassembly.cpp` | yields per tier gap, seeded chance rolls, `CraftThenScrapNeverGains` |
 | `Deposits` (3) | `deposits.cpp` | deposits.txt parses; ids distinct per cell and never zero |
 | `Caches` (6) | `caches.cpp` | reward roll is deterministic; rewards follow team progress |

@@ -25,6 +25,7 @@
 #include "simclock.h"
 #include "flares.h"
 #include "telescope.h"
+#include "menus.h" // (#575) settings.showHotbar
 #include "worldtypes.h"
 #include <raymath.h>
 #include <memory>
@@ -256,6 +257,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
     terrainTool.holdingItem = !Hotbar_HeldFood().empty() || torchHeld || plainItem || terrainTool.heldTool == "fishing_rod"; // a torch in hand: RMB places it, not terrain (#218); a rod casts (#176)
     if (torchHeld && !piloting && in.hit(Act::Secondary)) Hotbar_PlaceTorch();
     if (plainItem && selId == "flare" && !piloting && in.hit(Act::Secondary)) Flares_ThrowFromPlayer(world); // (#2062) RMB throws it
+    if (plainItem && selId == "sapling" && !piloting && in.hit(Act::Secondary)) Hotbar_PlantSapling(); // (#4325) RMB plants it on soil
     // Eating (#202): hold right-click with food in hand for kEatSeconds (a bar under the crosshair); letting go cancels.
     UpdateEating(GameFrameTime(), !piloting && in.down(Act::Secondary));
 }
@@ -285,7 +287,10 @@ static void DrawOffHand(int x, int y, int size, float sc) {
     DrawText(name.c_str(), x + (size - MeasureText(name.c_str(), fs)) / 2, y + size - fs - (int)(6 * sc), fs, RAYWHITE);
 }
 
+bool Hotbar_Shown() { return settings.showHotbar; } // (#575)
+
 void Hotbar_DrawHUD(bool piloting) {
+    if (!Hotbar_Shown()) return; // (#575) the Interface tab's toggle hides the hotbar and the off hand
     const float sc = GameUI_HudScale(); // (#827, #925) the HUD's size
     const int n = kHotbarSlots, size = (int)(64 * sc), gap = (int)(6 * sc);
     const int w = n * size + (n - 1) * gap;
@@ -400,9 +405,27 @@ bool Hotbar_PlaceTorch() {
     return true;
 }
 
+bool Hotbar_PlantSapling() {
+    Planetoid* body = nullptr; Vector3 local{}, n{};
+    if (!TerrainTool_LastHit(body, local, n) || !body) { GameUI_Toast("Aim at the ground to plant the sapling"); return false; }
+    std::string why;
+    if (!TerrainTool_PlantSaplingFor(inventory, *body, local, &why)) { GameUI_Toast(why.c_str()); Audio_Play(Sfx::Error, 0.3f); return false; }
+    GameUI_Toast("Planted a sapling");
+    Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1158): the hand follows the selected slot ----
 #include "unit_helpers.h"
+
+TEST(Hotbar, HiddenByItsSetting) {
+    EXPECT_TRUE(Hotbar_Shown()) << "the hotbar shows by default";
+    settings.showHotbar = false;
+    EXPECT_FALSE(Hotbar_Shown()) << "the Interface tab's toggle hides the hotbar and the off hand";
+    settings.showHotbar = true;
+    EXPECT_TRUE(Hotbar_Shown());
+}
 
 // Dirt in the selected slot, more in the grid: the slot's stack placed out (or moved away) leaves bare hands, not dirt still
 // in hand over an empty slot; a shovel moved into the slot is taken in hand; a tool a test set with no slot item stays.

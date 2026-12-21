@@ -209,7 +209,10 @@ void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests a
     else if (t == "Creative" || t == "Catalog") GameUI_ShowScreen(terrainTool.creative ? GameScreen::Catalog : GameScreen::Inventory);
     else GameUI_ShowScreen(GameScreen::Inventory); // "Suit": beside the inventory
 }
-void GameUI_Toast(const char* text) { toast = text; toastUntil = GetTime() + 2.5; ++toastCount; }
+void GameUI_Toast(const char* text) {
+    if (!settings.showToasts) return; // (#575) the Interface tab's toggle hides toasts; a suppressed toast does not count
+    toast = text; toastUntil = GetTime() + 2.5; ++toastCount;
+}
 int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
 
 static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
@@ -499,6 +502,7 @@ struct ContainerGrid : SlotGrid {
         LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
         me.pool = 0.0f;
         GameUI_Toast("The circle's strain breaks over you");
+        Audio_Play(Sfx::Error, 0.5f, 0.8f); // (#4024) the strain breaking carries by the failure buzz too
     }
     int64_t room(int i, const std::string& id) const override {
         if (which == 1 || id.empty()) return 0; // outputs only give
@@ -2843,6 +2847,16 @@ TEST(GameUIToastSeam, CountsEveryToast) {
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 2);
 }
 
+TEST(GameUIToastSeam, SuppressedToastsDoNotCount) {
+    const int t0 = GameUI_TestToastCount();
+    settings.showToasts = false;
+    GameUI_Toast("hidden");
+    EXPECT_EQ(GameUI_TestToastCount(), t0) << "a suppressed toast does not count";
+    settings.showToasts = true;
+    GameUI_Toast("shown");
+    EXPECT_EQ(GameUI_TestToastCount(), t0 + 1);
+}
+
 TEST(GameUIDepositKey, FiresOnlyWithoutBuildToolAndChestsNearby) {
     EXPECT_TRUE(DepositKeyAllowed(1, false));   // chest nearby, build mode off: Q deposits
     EXPECT_FALSE(DepositKeyAllowed(0, false));  // no chest: Q never deposits
@@ -3360,5 +3374,10 @@ TEST(GameUiCraftRequest, ChestPullElseRecursive) {
     EXPECT_EQ(calls.size(), 2u);
     gCraftRequest = saved;
     inventory.clear();
+}
+
+TEST(AudioToastCues, StrainCueNameResolves) {
+    EXPECT_STREQ(Audio_SfxName(Sfx::Error), "error") << "the circle-strain cue (#4024)";
+    EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
 #endif

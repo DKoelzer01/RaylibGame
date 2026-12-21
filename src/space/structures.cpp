@@ -91,6 +91,7 @@ std::vector<PendingLoot> pending;
 struct Breakable { std::string body; uint32_t plot; int part; Int3 origin; PartType type; std::string table; uint32_t seed; };
 std::vector<Breakable> breakables;
 std::vector<std::pair<std::string, int>> relicPieces; // (#3859) relic pieces that repair a rift end: gate_relics.txt, "piece <item> <count>"
+std::vector<std::string> chargeItems; // (#3860) items that power one gate jump: gate_relics.txt, "charge <item>"
 std::unordered_map<std::string, std::unordered_set<int>> repairedEnds; // (#3859) body name -> which ends (0/1) of that body's rift pair are repaired: the saved truth; RiftPair.repaired derives from it
 std::vector<std::pair<uint32_t, int>> testFilled; // tests: the chests Structures_Test built (plot, part)
 double lastCheck = -10.0;
@@ -154,7 +155,10 @@ void LoadRelics() {
         std::stringstream ss(line);
         std::string cmd, item;
         int n = 0;
-        if ((ss >> cmd) && cmd == "piece" && (ss >> item) && (ss >> n) && n > 0) relicPieces.push_back({ item, n });
+        if ((ss >> cmd)) {
+            if (cmd == "piece" && (ss >> item) && (ss >> n) && n > 0) relicPieces.push_back({ item, n });
+            else if (cmd == "charge" && (ss >> item)) chargeItems.push_back(item);
+        }
     }
     fclose(f);
 }
@@ -1567,6 +1571,46 @@ RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const Plan
     return RiftRepairResult::Repaired;
 }
 
+RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing) {
+    Ensure();
+    missing.clear();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return RiftRepairResult::NotNear;
+    int k = -1; float best = range;
+    for (int i = 0; i < 2; ++i) { const Site s = RiftEnd(*pf, start, i, body.name); if (!s.any) continue; const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local); if (d < best) { best = d; k = i; } }
+    if (k < 0) return RiftRepairResult::NotNear;
+    const RiftRepairResult r = Structures_RepairRift(world, body, *pf, start, k, inv);
+    if (r == RiftRepairResult::MissingPieces) {
+        int riftSet = -1;
+        for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
+        std::unordered_map<std::string, int> need;
+        if (riftSet >= 0) for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
+        bool first = true;
+        auto lack = [&](const std::string& item, int want) { const int n = want - inv.count(item); if (n > 0) { missing += std::string(first ? "" : ", ") + TextFormat("%s x%d", item.c_str(), n); first = false; } };
+        for (const auto& rp : relicPieces) lack(rp.first, rp.second);
+        for (const auto& nv : need) lack(nv.first, nv.second);
+    }
+    return r;
+}
+
+RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, RiftTravel& out) {
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return RiftTravelResult::NotNear;
+    int k = -1; float best = range;
+    for (int i = 0; i < 2; ++i) { const Site s = RiftEnd(*pf, start, i, body.name); if (!s.any) continue; const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local); if (d < best) { best = d; k = i; } }
+    if (k < 0) return RiftTravelResult::NotNear;
+    if (!RiftRepaired(body.name)) return RiftTravelResult::NotRepaired;
+    const Site dst = RiftEnd(*pf, start, 1 - k, body.name);
+    if (!dst.any) return RiftTravelResult::NotNear;
+    const auto charge = std::find_if(chargeItems.begin(), chargeItems.end(), [&inv](const std::string& c) { return inv.count(c) > 0; });
+    if (charge == chargeItems.end()) return RiftTravelResult::NoCharge;
+    inv.remove(*charge, 1);
+    out.destDir = dst.dir;
+    out.destLocal = Vector3Scale(dst.dir, pf->radius + pf->elevation(dst.dir));
+    return RiftTravelResult::Travelled;
+}
+
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out) {
     out.clear();
     Ensure();
@@ -2184,6 +2228,108 @@ TEST(Structures, RiftRepairConsumesPiecesAndSaves) {
     EXPECT_EQ(repairedEnds.size(), 1u);
     EXPECT_EQ(repairedEnds["riftfix"].size(), 2u);
     repairedEnds.clear();
+}
+
+// (#3859 slice 3) The interact path finds the near end of the pair within range, costs it and reports what is short.
+TEST(Structures, RiftInteractFindsTheNearEnd) {
+    Ensure();
+    Planetoid body("riftinteract", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    // The start is pinned so the test does not move with the spawn scorer (#1883). Restore before any assertion.
+    const char* savedSpawnScore = getenv("RAYLIBGAME_SPAWN_SCORE");
+    struct RestoreSpawnScore {
+        const char* value;
+        ~RestoreSpawnScore() {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_SPAWN_SCORE", value ? value : "");
+#else
+            if (value) setenv("RAYLIBGAME_SPAWN_SCORE", value, 1);
+            else unsetenv("RAYLIBGAME_SPAWN_SCORE");
+#endif
+        }
+    } restoreSpawnScore{savedSpawnScore};
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_SPAWN_SCORE", "0");
+#else
+    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+#endif
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene(); // BuildSite uses the Scene only for set guards; rift_arch.st has none
+    Inventory inv;
+    std::string missing;
+    const Site e0 = RiftEnd(*pf, start, 0, "riftinteract");
+    ASSERT_TRUE(e0.any);
+    const Vector3 p0 = Vector3Scale(e0.dir, pf->radius + pf->elevation(e0.dir));
+    EXPECT_EQ(Structures_InteractRift(world, body, start, Vector3Scale(start, pf->radius + pf->elevation(start)), 30.0f, inv, missing), RiftRepairResult::NotNear);
+    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::MissingPieces);
+    EXPECT_TRUE(missing.find("ancient_relic") != std::string::npos) << missing;
+    int riftSet = -1;
+    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
+    ASSERT_GE(riftSet, 0);
+    std::unordered_map<std::string, int> need;
+    for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
+    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+    for (const auto& nv : need) inv.add(nv.first, nv.second);
+    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::Repaired);
+    EXPECT_EQ(inv.count("ancient_relic"), 0); // the pieces went with it
+    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::AlreadyRepaired);
+    repairedEnds.clear();
+}
+
+// (#3860) Travel: unrepaired refuses; repaired without charge refuses; with charge it moves to the
+// paired end, consuming exactly one.
+TEST(Structures, RiftTravelThroughRepairedGate) {
+    Ensure();
+    Planetoid body("rifttravel", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const char* savedSpawnScore = getenv("RAYLIBGAME_SPAWN_SCORE");
+    struct RestoreSpawnScore {
+        const char* value;
+        ~RestoreSpawnScore() {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_SPAWN_SCORE", value ? value : "");
+#else
+            if (value) setenv("RAYLIBGAME_SPAWN_SCORE", value, 1);
+            else unsetenv("RAYLIBGAME_SPAWN_SCORE");
+#endif
+        }
+    } restoreSpawnScore{savedSpawnScore};
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_SPAWN_SCORE", "0");
+#else
+    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+#endif
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Inventory inv;
+    RiftTravel out;
+    const Site e0 = RiftEnd(*pf, start, 0, "rifttravel");
+    const Site e1 = RiftEnd(*pf, start, 1, "rifttravel");
+    ASSERT_TRUE(e0.any);
+    ASSERT_TRUE(e1.any);
+    const Vector3 p0 = Vector3Scale(e0.dir, pf->radius + pf->elevation(e0.dir));
+    EXPECT_EQ(Structures_TravelRift(body, start, p0, 30.0f, inv, out), RiftTravelResult::NotRepaired);
+    repairedEnds["rifttravel"].insert(0);
+    repairedEnds["rifttravel"].insert(1);
+    EXPECT_EQ(Structures_TravelRift(body, start, p0, 30.0f, inv, out), RiftTravelResult::NoCharge);
+    inv.add("quartz", 3);
+    EXPECT_EQ(Structures_TravelRift(body, start, p0, 30.0f, inv, out), RiftTravelResult::Travelled);
+    EXPECT_EQ(inv.count("quartz"), 2);
+    EXPECT_LT(Vector3Distance(out.destLocal, Vector3Scale(e1.dir, pf->radius + pf->elevation(e1.dir))), 0.01f);
+    repairedEnds.clear();
+}
+
+// (#3860) gate_relics.txt "charge" lines load.
+TEST(Structures, RiftChargeListLoaded) {
+    Ensure();
+    EXPECT_EQ(chargeItems.size(), 2u);
+    EXPECT_EQ(chargeItems[0], "relic_dust");
+    EXPECT_EQ(chargeItems[1], "quartz");
 }
 
 // (#3822 slice 1) The precursor ruin list comes from the seed: dry, spread out, the same on a repeat call,

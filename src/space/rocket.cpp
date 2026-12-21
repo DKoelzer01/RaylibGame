@@ -80,6 +80,8 @@ namespace {
     bool mapView = false;
     std::map<std::string, float> heatLimit;             // item -> degrees C it survives
     double flightTime = 0.0;
+    double peakAltitude = 0.0;   // (#4312) the flight's peak altitude over the dominant body, m
+    bool soundingMarked = false; // (#4312) 'find sounding_rocket' already latched this flight
     RocketAutopilot autopilot = RocketAutopilot::Off;
     double autoTarget = 45000.0;
     int landings = 0, damage = 0;
@@ -304,12 +306,27 @@ namespace {
         QuestBook_Count("rocket_landed");
     }
 
+    bool LaunchPadBelow(const Planetoid& body, const Plot& rocket) {
+        if (!body.plots) return false;
+        for (const std::unique_ptr<Plot>& p : body.plots->plots) {
+            for (const auto& kv : p->cells) {
+                if (p->parts[kv.second.part].type != PartType::LaunchPad) continue;
+                const Vector3 d = Vector3Subtract(p->toBody(CellCentre(kv.first)), rocket.origin.toFloat());
+                const float h = Vector3DotProduct(d, rocket.up);
+                if (h > 1.0f) continue;
+                if (Vector3Length(Vector3Subtract(d, Vector3Scale(rocket.up, h))) <= 4.0f) return true;
+            }
+        }
+        return false;
+    }
+
     // Lift off: the pad plot becomes the vehicle's.
     void Launch(Scene& world) {
         QuestBook_Count("launch");
         Planetoid* body = PadBody();
         Plot* plotPtr = PadPlot();
         if (!body || !plotPtr) return;
+        const bool fromPad = LaunchPadBelow(*body, *plotPtr);
         // Frame and mass.
         const Vector3 eW = body->dirToWorld(plotPtr->east), uW = body->dirToWorld(plotPtr->up), nW = body->dirToWorld(plotPtr->north);
         const DVec3 originW = body->toWorldD(plotPtr->origin);
@@ -346,10 +363,13 @@ namespace {
         vel = body->surfaceVelocity((com - world.renderOrigin).toFloat());
         angVel = { 0, 0, 0 };
         flightTime = 0.0;
+        peakAltitude = 0.0;
+        soundingMarked = false;
         world.objects.push_back(std::move(veh));
         state = RocketState::Flying;
         SyncVehicle(world);
         Audio_Play(Sfx::Build, 0.6f, 0.6f);
+        if (fromPad) ResearchGate_MarkBuild("rocket_on_pad"); // (#4312) lifted from a pad plot
     }
 
     // Steering toward a direction (world), as the guidance computer would.
@@ -482,6 +502,8 @@ namespace {
             if (cockpit) plot.damage[lead] = std::min(plot.damage[lead], 0.9f);
             if (plot.damage[lead] > before) {
                 GameUI_Toast(TextFormat("The %s is overheating: %.0f%% damaged (%.0f C, it takes %.0f C)", PartName(plot.parts[lead].type), plot.damage[lead] * 100.0f, temperature, limit));
+                if (const int stall = Audio_Sound("machine_stall"); stall >= 0) // (#4024) the overheat carries by a machine-trouble cue too
+                    Audio_PlaySound(stall, AudioBus::Machines, AudioPriority::Normal, 0.5f, 1.0f);
                 ++damage;
             }
             overheat = 0.0;
@@ -639,9 +661,15 @@ namespace {
         const float w = Vector3Length(angVel);
         if (w > 1e-7f) rot = QuaternionNormalize(QuaternionMultiply(QuaternionFromAxisAngle(Vector3Scale(angVel, 1.0f / w), w * h), rot));
         flightTime += h;
-        if (stepEnd) { // (#4312) 'find sounding_rocket': flown to 20 km and up (tiers.txt tier 7)
-            if (Planetoid* dom = Dominant(world, com))
-                if ((com - dom->worldPos).length() - dom->radius * dom->scale >= kSoundingRocketAltitude) ResearchGate_MarkFind("sounding_rocket");
+        if (stepEnd) { // (#4312) 'find sounding_rocket': the flight's peak altitude over the dominant body reaches 20 km (tiers.txt tier 7), once per flight
+            if (Planetoid* dom = Dominant(world, com)) {
+                const double alt = (com - dom->worldPos).length() - dom->radius * dom->scale;
+                if (alt > peakAltitude) peakAltitude = alt;
+                if (!soundingMarked && peakAltitude >= kSoundingRocketAltitude) {
+                    soundingMarked = true;
+                    ResearchGate_MarkFind("sounding_rocket");
+                }
+            }
         }
         // Contacts: the rocket's bottom against the ground body below.
         if (flightTime < 1.0) return;
@@ -677,7 +705,7 @@ namespace {
             const float vn = Vector3DotProduct(vrel, gup);
             if (vn < 0.0f) vel = Vector3Subtract(vel, Vector3Scale(gup, vn * 1.3f));
             angVel = Vector3Scale(angVel, 0.5f);
-            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); GameUI_Toast("Impact: parts broken"); }
+            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); GameUI_Toast("Impact: parts broken"); Audio_Play(Sfx::Dig, 0.8f, 0.5f); } // (#4024) the impact carries by a low crunch
         }
     }
 
@@ -902,7 +930,6 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         if (LaunchWanted(throttle, st.ready, st.thrust, st.dryMass + st.fuel, body->surfaceGravity, ascent)) {
             if (ascent) throttle = 1.0f;
             Launch(world);
-            ResearchGate_MarkBuild("rocket_on_pad"); // (#4312) st.ready held: an assembled, fuelled rocket left its pad
             launched = true;
         } else if (throttle > 0.0f && !st.ready && input && in.down(Act::Sprint)) GameUI_Toast(TextFormat("Not ready: needs %s", st.missing.front().c_str()));
     }
@@ -1201,6 +1228,8 @@ void Rocket_Reset() {
     overheat = 0.0;
     mapView = false;
     flightTime = 0.0;
+    peakAltitude = 0.0;
+    soundingMarked = false;
     landings = damage = 0;
     lastTouchdown = 0.0f;
 }
@@ -1507,6 +1536,8 @@ TEST(RocketReset, ClearsPerFlightState) {
     overheat = 5;
     mapView = true;
     flightTime = 77;
+    peakAltitude = 25000.0;
+    soundingMarked = true;
     landings = 2;
     damage = 4;
     lastTouchdown = 3;
@@ -1519,9 +1550,31 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(overheat, 0.0);
     EXPECT_EQ(mapView, false);
     EXPECT_EQ(flightTime, 0.0);
+    EXPECT_EQ(peakAltitude, 0.0);
+    EXPECT_FALSE(soundingMarked);
     EXPECT_EQ(landings, 0);
     EXPECT_EQ(damage, 0);
     EXPECT_EQ(lastTouchdown, 0.0f);
+}
+
+TEST(RocketPad, ScanFindsPadBelowAndMissesFar) {
+    auto scan = [](double padX, double padY, bool ownPlot) {
+        Planetoid body("padtest", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+        body.plots = std::make_unique<PlotSet>();
+        auto add = [&](DVec3 origin) {
+            auto p = std::make_unique<Plot>();
+            p->origin = origin; p->east = { 1, 0, 0 }; p->up = { 0, 1, 0 }; p->north = { 0, 0, -1 };
+            return body.plots->adopt(std::move(p));
+        };
+        Plot* rocket = add(DVec3(0.0, 1000.0, 0.0));
+        Plot* target = ownPlot ? rocket : add(DVec3(padX, padY, 0.0));
+        target->place(Part{ PartType::LaunchPad, Int3{ 0, 0, 0 }, 0 });
+        return LaunchPadBelow(body, *rocket);
+    };
+    EXPECT_TRUE(scan(0.0, 999.0, false));
+    EXPECT_TRUE(scan(0.0, 1000.0, true));
+    EXPECT_FALSE(scan(10.0, 999.0, false));
+    EXPECT_FALSE(scan(0.0, 1010.0, false));
 }
 
 TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
@@ -1615,6 +1668,12 @@ TEST(RocketStages, BenchRocketStackSplitsAndBurns) {
     std::vector<float> dv = StageDeltaVs(stages);
     ASSERT_EQ(dv.size(), 1u);
     EXPECT_NEAR(dv[0], 3369.0f, 1.0f);
+}
+
+TEST(AudioToastCues, RocketCueNamesResolve) {
+    EXPECT_TRUE(Audio_HasProcedural("machine_stall")) << "the overheat cue (#4024)";
+    EXPECT_STREQ(Audio_SfxName(Sfx::Dig), "dig") << "the impact cue (#4024)";
+    EXPECT_LT((int)Sfx::Dig, (int)Sfx::Count);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
