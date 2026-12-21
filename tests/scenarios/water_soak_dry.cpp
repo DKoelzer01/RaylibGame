@@ -2,7 +2,7 @@
 // soft ground RAYLIBGAME_SOAK samples in fluid.cpp SoaksAt) and a rock one, 5 m apart, each poured with 0.025 m^3 of water
 // and read again after 5 s and after 60 s of fluid time. Water held over a patch is the fill of an 8x8 grid of points over
 // it (a 2 m patch, step 0.25 m), as litres. With RAYLIBGAME_SOAK on a film resting on soft soil thins every dry pass, while
-// the rock's film thins only on the slow pass (#1944). Measured #3681 (sandbox, FLUID_CPU=1): at 5 s both patches hold their whole 25 L;
+// the rock's film thins only on the slow pass (#1944). Measured #3681 (sandbox, CPU kernel): at 5 s both patches hold their whole 25 L;
 // at 61 s the soil holds 11.3 L (45%) and the rock 17.8 L (71%); the soil loses about twice what the rock does, not the guessed 10x.
 // No parts and no plot cubes here: a part suppresses the soil bit (fluid.cpp:568).
 #include "scenario.h"

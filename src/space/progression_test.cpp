@@ -113,10 +113,21 @@ namespace {
             if (rc.inputs.size() == 1 && ItemMatches("any_log", rc.inputs[0].first) && inventory.count(rc.inputs[0].first) > 0) { const bool ok = inventory.craft(rc); pt.crafts += ok; return ok; }
         return false;
     }
-    // `head`: a composed tool's recipe by its head part (tool_pickaxe from iron_pick_head); a composed item makes `want` new
-    // copies (count() never sees items with records).
+    // `head`: a composed tool made by the assembly window from its head part (tool_pickaxe from iron_pick_head); a composed
+    // item makes `want` new copies (count() never sees items with records).
     bool Craft(const std::string& item, int want, const std::string& head = {}) {
         Stash();
+        // (#1723) Composed classes have no per-material recipe any more: the bench assembles them like the window does.
+        if (!head.empty() && Composed_Is(item)) {
+            for (int made = 0; made < want; ++made) {
+                inventory.add("wood_handle", 3);
+                AssemblySlots sl; sl.head = head; sl.handle = "wood_handle"; // binding empty: the class default, the same record the old recipe made
+                InvSlot out; AssemblyWhy why = AssemblyWhy::NotEnough;
+                if (!Composed_Assemble(item, sl, inventory, out, &why)) { printf("bench: progression: cannot assemble %s from %s\n", item.c_str(), head.c_str()); failed = 1; return false; }
+                ++pt.crafts;
+            }
+            return true;
+        }
         const Recipe* r = nullptr;
         for (const Recipe& rc : itemDB.recipes())
             if (rc.output == item && (head.empty() || std::any_of(rc.inputs.begin(), rc.inputs.end(), [&](const auto& in) { return in.first == head; }))) { r = &rc; break; }

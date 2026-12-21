@@ -48,6 +48,7 @@ const char* kProgram = "g1/rt,bo,bu/0.0-1,1.0-2";
 struct State {
     NetClient bob;
     double t0 = 0.0, castAt = -1.0;
+    double hitAt = -1.0;
     bool skip = false, sent = false;
     uint64_t net = 0;
     Vector3 at{}, face{}, look{};
@@ -131,6 +132,7 @@ SCENARIO("magic/spell-bolt-join") {
                 if (Animals_SpeciesOf(i).first == "hornhide") ++hornhides;
             c.eq("exactly one hornhide in the world", hornhides, 1);
             c.between("the hornhide's distance from bob (m)", Vector3Distance(S.at, f), 14.0, 16.5);
+            Animals_HitTrace(true); // (#3340 diagnostics) hits on the hornhide, in the failure text and on stderr
             S.t0 = c.clock;
         }
         Pin();
@@ -169,11 +171,25 @@ SCENARIO("magic/spell-bolt-join") {
             return false;
         }
         const int i = Idx();
-        c.waitingFor(TextFormat("1 s after the Cast (health lost %.1f, shots %d)", i >= 0 ? S.hp0 - Animals_HealthOf(i) : -1.0f, Projectiles_Count() - S.shots0));
-        if (c.clock - S.castAt < 1.0) return false;
+        const float lost = i >= 0 ? S.hp0 - Animals_HealthOf(i) : 0.0f;
+        c.waitingFor(TextFormat("the hornhide to lose health (lost %.1f, shots %d)", lost, Projectiles_Count() - S.shots0));
+        if (lost < 0.05f) {
+            if (c.clock - S.castAt > 10.0) {
+                c.fail(TextFormat("the bolt never hurt the hornhide within 10 s of the Cast (lost %.1f, shots %d, creature events %d)",
+                                  lost, Projectiles_Count() - S.shots0, Projectiles_Events(ProjEvent::Creature) - S.creatureEvents0));
+                return true;
+            }
+            return false;
+        }
+        // c.t (sim seconds), not c.clock: c.clock leaves out the sim time held by world work, but the Burn ticks in sim time, so on
+        // a loaded runner (structures building) the clock's 1 s covered the whole 4 s Burn: 24.1 lost, not 15 (#3340).
+        if (S.hitAt < 0.0) S.hitAt = c.t;
+        if (c.t - S.hitAt < 1.0) return false; // the Burn status' ticks land
         if (!c.check("the hornhide is still there", i >= 0)) return true;
         c.eq("one cast ran on the host", SpellHost_CastsRun(), S.casts0 + 1);
-        c.between("creature health lost on the host (Burn 12; the status may add a little)", S.hp0 - Animals_HealthOf(i), 12.0 - 1e-3, 16.0);
+        const std::string lostLabel = "creature health lost on the host (Burn 12; the status may add a little) [" + std::to_string(Animals_HitTraceCount()) +
+                                      " health hits (Animals_Hit, Animals_HitNetEvent): " + Animals_HitTraceLog() + "]"; // (TextFormat's buffer is short)
+        c.between(lostLabel.c_str(), S.hp0 - Animals_HealthOf(i), 12.0 - 1e-3, 16.0);
         c.eq("one creature event of the projectile core", Projectiles_Events(ProjEvent::Creature) - S.creatureEvents0, 1);
         c.gt("a shot flew on the host", S.mostShots - S.shots0, 0.5);
         c.eq("the shot is gone", Projectiles_Count(), S.shots0);

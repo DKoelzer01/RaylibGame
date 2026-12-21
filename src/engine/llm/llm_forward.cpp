@@ -881,7 +881,9 @@ TEST_F(LlmForward, TwinCloseToRef) {
         maxRefH = std::max(maxRefH, std::fabs(refH[i]));
         maxDiffH = std::max(maxDiffH, std::fabs(twinH[i] - refH[i]));
     }
-    std::printf("LLM_TWIN_HIDDEN_ERR max|diff|/max|ref| = %.6g\n", (double)(maxDiffH / maxRefH));
+    // Hidden ratio observed at 0.0268395 on the current base; bound at 0.055f (~2x, 2 sig figs).
+    constexpr float kTwinHiddenBound = 0.055f;
+    EXPECT_LT(maxDiffH / maxRefH, kTwinHiddenBound) << "observed hidden ratio " << (double)(maxDiffH / maxRefH) << " (max|diff| = " << (double)maxDiffH << ", max|ref| = " << (double)maxRefH << ")";
 }
 
 TEST_F(LlmForward, GenerateDeterministic) {

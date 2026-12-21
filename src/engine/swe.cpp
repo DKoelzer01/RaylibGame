@@ -1,5 +1,6 @@
 // (#4176) S0 shallow-water kernel: see swe.h for the model, the units and why each choice was made.
 #include "swe.h"
+#include "swe_div.h"
 
 #include "jobsystem.h"
 
@@ -91,17 +92,50 @@ Grid::Grid(const Config& c) : cfg(c) {
     b.assign(cols, 0);
     h.assign(cols, 0);
     outSum.assign(cols, 0);
-    qx.assign(fx, 0); qnx.assign(fx, 0); ux.assign(fx, 0); unx.assign(fx, 0); tx.assign(fx, 0);
-    qy.assign(fy, 0); qny.assign(fy, 0); uy.assign(fy, 0); uny.assign(fy, 0); ty.assign(fy, 0);
+    qx.assign(fx, 0); ux.assign(fx, 0); tx.assign(fx, 0);
+    qy.assign(fy, 0); uy.assign(fy, 0); ty.assign(fy, 0);
     int tiles = tilesX * tilesY;
+    slotFaces = (size_t)2 * cfg.tileSize * (cfg.tileSize + 1);
+    procSlot.assign(tiles, 0);
     active.assign(tiles, 1);                       // the first substep looks at everything
     tileSpeed.assign(tiles, 0);
     tileLeft.assign(tiles, 0);
+    tileChg.assign(tiles, 0);
+    hbX = (cfg.nx + kHashBlock - 1) / kHashBlock;
+    hbY = (cfg.ny + kHashBlock - 1) / kHashBlock;
+    blockHash.assign((size_t)hbX * hbY, 0);
+    blockDirty.assign((size_t)hbX * hbY, 1);       // no block hashed yet
+    blockChg.assign((size_t)hbX * hbY, 1);         // (#4901) nothing read yet
+    dirtyBlocks.resize((size_t)hbX * hbY);
+    for (int bl = 0; bl < hbX * hbY; ++bl) dirtyBlocks[bl] = bl;
     (void)Cbrts();                                 // build the table before any worker thread can race to it
 }
 
 void Grid::wake(int i, int j) {
     active[tileOf(i, j)] = 1;
+    dirtyCol(i, j);                                // every edit wakes what it touched (#4908: and its hash block)
+}
+
+void Grid::dirtyCol(int i, int j) {
+    const int bl = (j / kHashBlock) * hbX + i / kHashBlock;
+    if (!blockDirty[bl]) { blockDirty[bl] = 1; dirtyBlocks.push_back(bl); }
+    blockChg[bl] = 1;
+    hashOk = false;
+}
+
+void Grid::takeChangedBlocks(std::vector<uint8_t>& out) {
+    out = blockChg;
+    std::fill(blockChg.begin(), blockChg.end(), 0);
+}
+
+// A tile's state (its columns' depths, its owned faces) lies in the blocks its columns overlap: an owned face's block is
+// its column's (the east / north edge faces: the last column's), as the tile's.
+void Grid::dirtyTile(int t) {
+    const int x0 = (t % tilesX) * cfg.tileSize, y0 = (t / tilesX) * cfg.tileSize;
+    const int x1 = std::min(cfg.nx, x0 + cfg.tileSize), y1 = std::min(cfg.ny, y0 + cfg.tileSize);
+    for (int by = y0 / kHashBlock; by <= (y1 - 1) / kHashBlock; ++by)
+        for (int bx = x0 / kHashBlock; bx <= (x1 - 1) / kHashBlock; ++bx)
+            dirtyCol(bx * kHashBlock, by * kHashBlock);
 }
 
 void Grid::setBedUm(int i, int j, int32_t bedUm) {
@@ -130,9 +164,10 @@ void Grid::fillToLevelUm(int64_t surfaceUm) {
 }
 
 void Grid::clearFlow() {
-    for (auto* v : { &ux, &uy, &qx, &qy, &unx, &uny, &qnx, &qny }) std::fill(v->begin(), v->end(), 0);
+    for (auto* v : { &ux, &uy, &qx, &qy }) std::fill(v->begin(), v->end(), 0);
     std::fill(tx.begin(), tx.end(), 0); std::fill(ty.begin(), ty.end(), 0);
     std::fill(active.begin(), active.end(), 1);
+    for (int t = 0; t < tilesX * tilesY; ++t) dirtyTile(t);
 }
 
 void Grid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
@@ -173,6 +208,83 @@ void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
     tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (vE9 < 0 ? -vE9 : vE9) / 1000);
 }
 
+bool Grid::absorb(const Grid& o, int di, int dj) {
+    const int S = cfg.tileSize;
+    if (o.cfg.tileSize != S || di < 0 || dj < 0 || di % S || dj % S || di + o.cfg.nx > cfg.nx || dj + o.cfg.ny > cfg.ny) return false;
+    copyFrom(o, 0, 0, o.cfg.nx, o.cfg.ny, di, dj);
+    return true;
+}
+
+bool Grid::stillColumn(int i, int j) const {
+    const size_t x = (size_t)j * (cfg.nx + 1) + i, y = idx(i, j), n = y + cfg.nx;   // west, south and north face; east: x + 1
+    return h[y] == 0 && (ux[x] | qx[x] | ux[x + 1] | qx[x + 1] | uy[y] | qy[y] | uy[n] | qy[n]) == 0;
+}
+
+bool Grid::still() const {
+    if (!sources.empty()) return false;
+    for (int j = 0; j < cfg.ny; ++j)
+        for (int i = 0; i < cfg.nx; ++i)
+            if (!stillColumn(i, j)) return false;
+    return true;
+}
+
+bool Grid::crop(const Grid& o, int x0, int y0) {
+    const int S = cfg.tileSize, x1 = x0 + cfg.nx, y1 = y0 + cfg.ny;
+    if (o.cfg.tileSize != S || x0 < 0 || y0 < 0 || x0 % S || y0 % S || x1 > o.cfg.nx || y1 > o.cfg.ny) return false;
+    for (int s = 0; s < 4; ++s)
+        if (cfg.spongeCols[s] || o.cfg.spongeCols[s]) return false;
+    auto in = [&](int i, int j) { return i >= x0 && i < x1 && j >= y0 && j < y1; };
+    for (const Source& s : o.sources)
+        if (!in((int)(s.col % o.cfg.nx), (int)(s.col / o.cfg.nx))) return false;
+    for (int j = 0; j < o.cfg.ny; ++j)
+        for (int i = 0; i < o.cfg.nx; ++i)
+            if (!in(i, j) && !o.stillColumn(i, j)) return false;
+    copyFrom(o, x0, y0, cfg.nx, cfg.ny, 0, 0);
+    return true;
+}
+
+void Grid::copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj) {
+    const int onx = o.cfg.nx, nx = cfg.nx, S = cfg.tileSize;
+    for (int j = 0; j < d; ++j)
+        for (int i = 0; i < w; ++i) {
+            const size_t k = idx(i + di, j + dj), a = o.idx(i + si, j + sj);
+            b[k] = o.b[a];
+            h[k] = o.h[a];
+            wake(i + di, j + dj);
+        }
+    for (int j = 0; j < d; ++j)
+        for (int i = 0; i <= w; ++i) {
+            const size_t k = (size_t)(j + dj) * (nx + 1) + i + di, a = (size_t)(j + sj) * (onx + 1) + i + si;
+            ux[k] = o.ux[a]; qx[k] = o.qx[a];
+        }
+    for (int j = 0; j <= d; ++j)
+        for (int i = 0; i < w; ++i) {
+            const size_t k = (size_t)(j + dj) * nx + i + di, a = (size_t)(j + sj) * onx + i + si;
+            uy[k] = o.uy[a]; qy[k] = o.qy[a];
+        }
+    // the copy's east and north edge faces are the west / south faces of the columns past it (their hash blocks)
+    for (int j = 0; j < d; ++j) dirtyCol(std::min(w + di, nx - 1), j + dj);
+    for (int i = 0; i < w; ++i) dirtyCol(i + di, std::min(d + dj, cfg.ny - 1));
+    for (const Source& s : o.sources) {
+        const int i = (int)(s.col % onx) - si, j = (int)(s.col / onx) - sj;
+        if (i < 0 || j < 0 || i >= w || j >= d) continue;    // crop refuses these
+        const int64_t col = (int64_t)idx(i + di, j + dj);
+        auto it = std::lower_bound(sources.begin(), sources.end(), col, [](const Source& q, int64_t c) { return q.col < c; });
+        if (it != sources.end() && it->col == col) *it = Source{ col, s.rateMm3s, s.accMm3Us };
+        else sources.insert(it, Source{ col, s.rateMm3s, s.accMm3Us });
+    }
+    for (int y = 0; y * S < d; ++y)
+        for (int x = 0; x * S < w; ++x) {
+            const int nt = (y + dj / S) * tilesX + x + di / S;
+            tileSpeed[nt] = std::max(tileSpeed[nt], o.tileSpeed[(y + sj / S) * o.tilesX + x + si / S]);
+            active[nt] = 1;
+        }
+    led.edits += o.led.edits; led.sourced += o.led.sourced; led.sunk += o.led.sunk; led.leftEdges += o.led.leftEdges;
+    led.seam += o.led.seam; led.spongeIn += o.led.spongeIn; led.spongeOut += o.led.spongeOut;
+    nSub = std::max(nSub, o.nSub);
+    simUs = std::max(simUs, o.simUs);
+}
+
 void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm) {
     const size_t k = idx(i, j);
     const int64_t d = h[k], surf = (int64_t)b[k] + d, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
@@ -205,6 +317,8 @@ void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t out
     push(momX, ux[(size_t)j * sx + i], ux[(size_t)j * sx + i + 1], open(i - 1, j, West), open(i + 1, j, East));
     push(momY, uy[(size_t)j * cfg.nx + i], uy[(size_t)(j + 1) * cfg.nx + i], open(i, j - 1, South), open(i, j + 1, North));
     wake(i, j);
+    dirtyCol(std::min(i + 1, cfg.nx - 1), j);     // (#4908) the east and north faces may be in other blocks
+    dirtyCol(i, std::min(j + 1, cfg.ny - 1));
 }
 
 // ---- Reads ----
@@ -233,14 +347,72 @@ int64_t Grid::totalUm() const {
     return s;
 }
 
-uint64_t Grid::stateHash() const {
-    uint64_t x = 0xcbf29ce484222325ull; // FNV-1a over 64-bit words
-    auto mix = [&x](uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; };
-    for (int32_t d : h) mix((uint64_t)(uint32_t)d);
-    for (int64_t u : ux) mix((uint64_t)u);
-    for (int64_t u : uy) mix((uint64_t)u);
-    for (const SpongeCol& c : sponge) { mix((uint64_t)c.hRef); mix((uint64_t)c.uxRef); mix((uint64_t)c.uyRef); } // (m) none: as before
+namespace {
+// FNV-1a style over 64-bit words with an xor-shift (the mix every S0 hash uses)
+inline void HashMix(uint64_t& x, uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; }
+constexpr uint64_t kHashSeed = 0xcbf29ce484222325ull;
+constexpr int kParallelHashBlocks = 8;  // fewer dirty blocks than this are hashed on the calling thread
+} // namespace
+
+// (#4908) One block: its columns' depths, then its x faces, then its y faces, each in row order. The block owns the faces
+// a tile would (the west / south faces of its columns, the edge faces on the grid's east / north side).
+uint64_t Grid::hashBlock(int bl) const {
+    const int nx = cfg.nx, ny = cfg.ny;
+    const int x0 = (bl % hbX) * kHashBlock, y0 = (bl / hbX) * kHashBlock;
+    const int x1 = std::min(nx, x0 + kHashBlock), y1 = std::min(ny, y0 + kHashBlock);
+    const int fx1 = x1 == nx ? x1 + 1 : x1, fy1 = y1 == ny ? y1 + 1 : y1;
+    uint64_t x = kHashSeed;
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < x1; ++i) HashMix(x, (uint64_t)(uint32_t)h[idx(i, j)]);
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < fx1; ++i) HashMix(x, (uint64_t)ux[(size_t)j * (nx + 1) + i]);
+    for (int j = y0; j < fy1; ++j)
+        for (int i = x0; i < x1; ++i) HashMix(x, (uint64_t)uy[(size_t)j * nx + i]);
     return x;
+}
+
+uint64_t Grid::foldBlocks(const std::vector<uint64_t>& bh) const {
+    uint64_t x = kHashSeed;
+    for (uint64_t v : bh) HashMix(x, v);
+    for (const SpongeCol& c : sponge) { HashMix(x, (uint64_t)c.hRef); HashMix(x, (uint64_t)c.uxRef); HashMix(x, (uint64_t)c.uyRef); }
+    return x;
+}
+
+// (#4908) The hashed state changes only in the tiles a substep changed (see tileChg), in the sources' and the sponge's
+// columns and the sponge's means, and through the edits; each marks its blocks dirty (and drops the memo). Each dirty
+// block is hashed on its own, so the pool's split changes nothing; the fold is in block order on the calling thread.
+uint64_t Grid::stateHash() const {
+    if (hashOk) return hashMemo;
+    const int n = (int)dirtyBlocks.size();
+    const int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+    if (threads > 1 && n >= kParallelHashBlocks) {
+        const int parts = std::min(threads, n);
+        ParallelParts(*jobs, parts, [&](int p) {
+            const int a = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts);
+            for (int k = a; k < e; ++k) blockHash[dirtyBlocks[k]] = hashBlock(dirtyBlocks[k]);
+        }, 0.0f, JobTag::Fluid);
+    } else {
+        for (int bl : dirtyBlocks) blockHash[bl] = hashBlock(bl);
+    }
+    for (int bl : dirtyBlocks) {
+        blockDirty[bl] = 0;
+        const int w = std::min(cfg.nx - (bl % hbX) * kHashBlock, kHashBlock);
+        const int r = std::min(cfg.ny - (bl / hbX) * kHashBlock, kHashBlock);
+        const bool east = (bl % hbX) == hbX - 1, north = (bl / hbX) == hbY - 1;
+        hashWordsN += (int64_t)w * r + (int64_t)(w + (east ? 1 : 0)) * r + (int64_t)w * (r + (north ? 1 : 0));
+    }
+    hashBlocksN += n;
+    hashWordsN += 3 * (int64_t)sponge.size();
+    dirtyBlocks.clear();
+    hashMemo = foldBlocks(blockHash);
+    hashOk = true;
+    return hashMemo;
+}
+
+uint64_t Grid::stateHashFull() const {
+    std::vector<uint64_t> bh((size_t)hbX * hbY);
+    for (int bl = 0; bl < hbX * hbY; ++bl) bh[bl] = hashBlock(bl);
+    return foldBlocks(bh);
 }
 
 int Grid::awakeTiles() const {
@@ -384,12 +556,20 @@ void Grid::substep(int64_t dtUs) {
 
     const int64_t tB = prof ? NowNs() : 0;
     buildProcessedList();
+    // (#4903) a scratch slot per processed tile (see fnew); its old contents are never read (the momentum pass writes every
+    // face of its slot before the transfer pass reads it)
+    const size_t need = proc.size() * slotFaces;
+    if (need > fnew.size() || need * 4 < fnew.size()) std::vector<FaceNew>(need).swap(fnew);
+    for (size_t k = 0; k < proc.size(); ++k) procSlot[proc[k]] = (int32_t)k;
+    if (!sponge.empty()) hashOk = false;           // (#4908) its running means move every substep (see stateHash)
     if (prof) { prof->buildNs += NowNs() - tB; prof->tilesProc += (int64_t)proc.size(); ++prof->substeps; }
     forParts(0, [this](int t) { passVelocity(t); });
     forParts(1, [this](int t) { passMomentum(t); });
     forParts(2, [this](int t) { passOutflow(t); });
     forParts(3, [this](int t) { passTransfer(t); });
     forParts(4, [this](int t) { passColumns(t); });
+    for (int t : proc)                             // (#4908) the tiles whose state may have changed: their hash blocks
+        if (tileChg[t]) { tileChg[t] = 0; dirtyTile(t); }
     const int64_t tL = prof ? NowNs() : 0;
     for (int t : proc) { led.leftEdges += tileLeft[t]; tileLeft[t] = 0; }
     applySources();
@@ -411,6 +591,10 @@ void Grid::substep(int64_t dtUs) {
 // advection of the momentum pass reads it. Also resets the tile's activity.
 void Grid::passVelocity(int t) {
     SWE_TILE_BOUNDS(t);
+    // (#4908) A tile inactive before this substep and after it has the same state: inactive before means its owned
+    // faces were all zero (u and q) when it was last computed and nothing touched it since (edits, sources and the sponge
+    // set active, and mark their own blocks); inactive after means they are all zero again and no depth moved.
+    tileChg[t] = active[t];
     active[t] = 0;
     const int nx = cfg.nx, ny = cfg.ny, eps = cfg.wetEpsUm;
     auto upDepth = [&](size_t a, size_t c, int64_t u) -> int64_t { // the upwind side's depth over the face bed
@@ -427,7 +611,7 @@ void Grid::passVelocity(int t) {
             if (i == 0) { hf = h[idx(0, j)]; open = cfg.edge[West] != Edge::Wall; }
             else if (i == nx) { hf = h[idx(nx - 1, j)]; open = cfg.edge[East] != Edge::Wall; }
             else hf = upDepth(idx(i - 1, j), idx(i, j), ux[f]);
-            qx[f] = open && hf > eps ? (int64_t)(((i128)ux[f] * hf) / 1000000) : 0;
+            qx[f] = open && hf > eps ? (int64_t)DivI128((i128)ux[f] * hf, 1000000) : 0;
         }
     for (int j = y0; j < fy1; ++j)
         for (int i = x0; i < x1; ++i) {
@@ -437,7 +621,7 @@ void Grid::passVelocity(int t) {
             if (j == 0) { hf = h[idx(i, 0)]; open = cfg.edge[South] != Edge::Wall; }
             else if (j == ny) { hf = h[idx(i, ny - 1)]; open = cfg.edge[North] != Edge::Wall; }
             else hf = upDepth(idx(i, j - 1), idx(i, j), uy[f]);
-            qy[f] = open && hf > eps ? (int64_t)(((i128)uy[f] * hf) / 1000000) : 0;
+            qy[f] = open && hf > eps ? (int64_t)DivI128((i128)uy[f] * hf, 1000000) : 0;
         }
 }
 
@@ -452,6 +636,9 @@ void Grid::passMomentum(int t) {
     auto QY = [&](int i, int j) { return qy[(size_t)j * nx + i]; };
     auto UY = [&](int i, int j) { return uy[(size_t)j * nx + i]; };
     const int64_t umax = vmax * 1000000;    // mm/s -> 1e-9 m/s
+    FaceNew* const fn = slotOf(t);          // (#4903) x faces at (j - y0) * (S + 1) + i - x0, y faces after S * (S + 1)
+    const int S = cfg.tileSize;
+    FaceNew* const fnY = fn + (size_t)S * (S + 1);
     int64_t uNew = 0;                       // the velocity of the face just updated (out-parameter of update/edgeQ)
 
     // Interior face update shared by both directions (Stelling & Duinmeijer 2003, momentum-conservative upwind
@@ -462,16 +649,17 @@ void Grid::passMomentum(int t) {
         uNew = 0;
         if (std::max(hA, hC) <= eps) return 0;
         int64_t u = u0 - RoundShift(kPress * (hC - hA));                        // -g d(h*)/dx dt
-        u -= (int64_t)((adv * curDtUs) / ((i128)1000000 * cfg.cellMm * (hA + hC))); // -(q/h) du/dx dt
+        // -(q/h) du/dx dt (adv == 0 gives 0 / d = 0: skipped, d > 0 since max(hA, hC) > eps)
+        if (adv != 0) u -= (int64_t)DivI128(adv * curDtUs, (i128)1000000 * cfg.cellMm * (hA + hC));
         int64_t hup = u > 0 ? hA : hC;
         if (hup <= eps) return 0;           // nothing can leave a side with no water above the face bed
         if (n > 0 && u0 != 0) {
-            i128 ds = (i128)kFric * Abs64(u0) / ((i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
-            u = (int64_t)(((i128)u * 1000000000) / (1000000000 + ds));
+            i128 ds = DivI128((i128)kFric * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
+            u = (int64_t)DivI128((i128)u * 1000000000, 1000000000 + ds);
         }
         u = std::max(-umax, std::min(umax, u));
         uNew = u;
-        return (int64_t)(((i128)u * hup) / 1000000);
+        return (int64_t)DivI128((i128)u * hup, 1000000);
     };
     // A boundary face: d is the inside column's depth, inner the velocity of the face next to it, outwardSign -1 on
     // the west/south edges and +1 on the east/north ones. Outflow only.
@@ -484,13 +672,13 @@ void Grid::passMomentum(int t) {
             uint64_t r = ISqrt((uint64_t)cfg.edgeSlopeE6[side] * 1000000ull); // sqrt(S) * 1e6
             uint64_t c = CbrtE4(d);
             // (1/n) h^(2/3) sqrt(S) = (1e4 / n) (c 1e-4)^2 (r 1e-6) m/s = c^2 r / (10 n) in 1e-9 m/s
-            u = (int64_t)(((i128)c * c * r) / ((i128)10 * n));
+            u = (int64_t)DivI128((i128)c * c * r, (i128)10 * n);
         } else if (e == Edge::FreeOutflow || e == Edge::ManningOutflow) {
             if (inner * outwardSign > 0) u = Abs64(inner);
         }
         u = std::min(u, umax);
         uNew = outwardSign * u;
-        return outwardSign * (int64_t)(((i128)u * d) / 1000000);
+        return outwardSign * (int64_t)DivI128((i128)u * d, 1000000);
     };
 
     // x-faces
@@ -516,8 +704,7 @@ void Grid::passMomentum(int t) {
                 if (j + 1 < ny) adv += (i128)std::min<int64_t>(pN, 0) * (UX(i, j + 1) - u);
                 q = update(hW, hE, u, adv);
             }
-            unx[f] = uNew;
-            qnx[f] = q;
+            fn[(size_t)(j - y0) * (S + 1) + (i - x0)] = FaceNew{ uNew, q };
             tx[f] = (int32_t)RoundShift(kT * q);
         }
     // y-faces
@@ -541,8 +728,7 @@ void Grid::passMomentum(int t) {
                 if (i + 1 < nx) adv += (i128)std::min<int64_t>(pE, 0) * (UY(i + 1, j) - v);
                 q = update(hS, hN, v, adv);
             }
-            uny[f] = uNew;
-            qny[f] = q;
+            fnY[(size_t)(j - y0) * S + (i - x0)] = FaceNew{ uNew, q };
             ty[f] = (int32_t)RoundShift(kT * q);
         }
 }
@@ -568,18 +754,22 @@ void Grid::passTransfer(int t) {
     const size_t sx = (size_t)nx + 1;
     bool any = false;
     int64_t left = 0;
+    const int S = cfg.tileSize;
+    const FaceNew* const fn = slotOf(t);    // (#4903) the momentum pass's results for this tile's faces
+    const FaceNew* const fnY = fn + (size_t)S * (S + 1);
     auto limit = [&](int64_t& q, int64_t& u, int32_t& T, size_t giver) {
         int64_t want = outSum[giver], have = h[giver];
         if (T != 0 && want > have) {
-            T = (int32_t)(((i128)T * have) / want);
-            q = (int64_t)(((i128)q * have) / want);
-            u = (int64_t)(((i128)u * have) / want);
+            T = (int32_t)DivI128((i128)T * have, want);
+            q = (int64_t)DivI128((i128)q * have, want);
+            u = (int64_t)DivI128((i128)u * have, want);
         }
     };
     for (int j = y0; j < y1; ++j)
         for (int i = x0; i < fx1; ++i) {
             size_t f = (size_t)j * sx + i;
-            int64_t q = qnx[f], u = unx[f];
+            const FaceNew& r = fn[(size_t)(j - y0) * (S + 1) + (i - x0)];
+            int64_t q = r.q, u = r.u;
             int32_t T = tx[f];
             if (i == 0) { if (T != 0) limit(q, u, T, idx(0, j)); left += T < 0 ? -(int64_t)T : 0; }
             else if (i == nx) { if (T != 0) limit(q, u, T, idx(nx - 1, j)); left += T > 0 ? T : 0; }
@@ -592,7 +782,8 @@ void Grid::passTransfer(int t) {
     for (int j = y0; j < fy1; ++j)
         for (int i = x0; i < x1; ++i) {
             size_t f = (size_t)j * nx + i;
-            int64_t q = qny[f], u = uny[f];
+            const FaceNew& r = fnY[(size_t)(j - y0) * S + (i - x0)];
+            int64_t q = r.q, u = r.u;
             int32_t T = ty[f];
             if (j == 0) { if (T != 0) limit(q, u, T, idx(i, 0)); left += T < 0 ? -(int64_t)T : 0; }
             else if (j == ny) { if (T != 0) limit(q, u, T, idx(i, ny - 1)); left += T > 0 ? T : 0; }
@@ -631,6 +822,7 @@ void Grid::passColumns(int t) {
         }
     tileSpeed[t] = smax;
     if (changed) active[t] = 1;
+    if (active[t]) tileChg[t] = 1;                 // (#4908) see passVelocity
 }
 
 #undef SWE_TILE_BOUNDS
@@ -706,6 +898,7 @@ void Grid::applySponge() {
         if (changed) {
             const int t = tileOf(i, j);
             active[t] = 1;
+            dirtyCol(i, j);                        // (#4908)
             const int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
             tileSpeed[t] = std::max(tileSpeed[t], c + std::max(Abs64(ux[(size_t)j * sx + i]), Abs64(uy[(size_t)j * nx + i])) / 1000);
         }
@@ -734,6 +927,7 @@ void Grid::applySources() {
         int i = (int)(s.col % cfg.nx), j = (int)(s.col / cfg.nx);
         int t = tileOf(i, j);
         active[t] = 1;
+        dirtyCol(i, j);                            // (#4908)
         // keep the tile's CFL cache current (the source changed a depth after pass D)
         int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
         tileSpeed[t] = std::max(tileSpeed[t], c);
@@ -796,6 +990,113 @@ TEST(SweMath, IntegerRoots) {
         double want = std::cbrt(d * 1e-6) * 1e4;
         EXPECT_NEAR(CbrtE4(d), want, want * 0.0008 + 1.0) << d;
     }
+}
+
+// (#4904) The fast divisions of swe_div.h against the plain __int128 expressions they replace, bit for bit: edge cases,
+// the kernels' real operand extremes, and random operands of every magnitude (both fast paths and the fallbacks).
+struct SplitMix { // deterministic test noise, full 64 bits
+    uint64_t s;
+    explicit SplitMix(uint64_t seed) : s(seed) {}
+    uint64_t next() {
+        uint64_t z = (s += 0x9e3779b97f4a7c15ull);
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        return z ^ (z >> 31);
+    }
+    // a value of a random bit length in [0, maxBits] (maxBits <= 126), random sign when sign
+    __int128 bits(int maxBits, bool sign) {
+        const int b = (int)(next() % (uint64_t)(maxBits + 1));
+        unsigned __int128 v = ((unsigned __int128)next() << 64) | next();
+        v = b == 0 ? 0 : v >> (128 - b);
+        return sign && (next() & 1) ? -(__int128)v : (__int128)v;
+    }
+};
+std::string Hex128(__int128 v) {
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%s0x%016llx%016llx", v < 0 ? "-" : "", (unsigned long long)((v < 0 ? -(unsigned __int128)v : (unsigned __int128)v) >> 64),
+                  (unsigned long long)(v < 0 ? -(unsigned __int128)v : (unsigned __int128)v));
+    return buf;
+}
+int64_t OldRoundDiv(__int128 n, __int128 d) { // swe3d.cpp's RoundDiv before #4904
+    return n >= 0 ? (int64_t)((n + d / 2) / d) : -(int64_t)((-n + d / 2) / d);
+}
+
+TEST(SweDiv, DivI128MatchesInt128Division) {
+    const __int128 p63 = (__int128)1 << 63, p64 = (__int128)1 << 64, big = (__int128)1 << 126;
+    std::vector<__int128> ns = { 0, 1, -1, 2, -2, 999999, 1000000, -1000000, INT64_MAX, INT64_MIN, (__int128)INT64_MIN + 1,
+                                 (__int128)INT64_MAX - 1, p63, -p63 - 1, p63 + 1, p64, -p64, p64 - 1, big, -big, big - 1 };
+    std::vector<__int128> ds = { 1, -1, 2, -2, 3, -3, 16, 64, 1000, 1000000, 1000000000, -1000000000, INT64_MAX, INT64_MIN,
+                                 (__int128)INT64_MIN + 1, p63, -p63 - 1, p64, -p64, big, -big, 1000000000 + (__int128)INT64_MAX };
+    // the kernels' extremes: speeds to INT32_MAX mm/s (1e-9 m/s: * 1e6), depths and fills to INT32_MAX um, dt to 1 s,
+    // momenta f * v, Manning numerators 981 dt n^2 |u| with n to 65535e-4
+    const __int128 umax = (__int128)INT32_MAX * 1000000, fric = (__int128)981 * 1000000 * 65535 * 65535;
+    for (__int128 a : { umax, umax * INT32_MAX, umax * 1000000, fric * umax, fric, umax * 1000000000, (__int128)INT32_MAX * INT32_MAX })
+        for (__int128 s : { 1, -1 }) ns.push_back(a * s), ns.push_back(a * s + 1), ns.push_back(a * s - 1);
+    for (__int128 a : { (__int128)INT32_MAX, (__int128)INT32_MAX * 1000000, (__int128)2 * INT32_MAX, (__int128)1000000000 + fric * umax })
+        ds.push_back(a), ds.push_back(a - 1);
+    int64_t checked = 0;
+    auto check = [&](__int128 n, __int128 d) {
+        ++checked;
+        const __int128 want = n / d, got = DivI128(n, d);
+        if (got != want) ADD_FAILURE() << Hex128(n) << " / " << Hex128(d) << ": " << Hex128(got) << " want " << Hex128(want);
+        return got == want;
+    };
+    for (__int128 n : ns)
+        for (__int128 d : ds) check(n, d);
+    SplitMix r(4904);
+    for (int it = 0; it < 1500000; ++it) {
+        const __int128 n = r.bits(it % 3 == 0 ? 126 : 64, true);
+        __int128 d = it % 4 == 0 ? ds[r.next() % ds.size()] : r.bits(it % 3 == 1 ? 126 : 64, true);
+        if (d == 0) d = 1;
+        if (!check(n, d)) break;
+        // the kernels' shapes: a 64-bit factor times a 32-bit one over a 32-bit or constant divisor
+        const __int128 m = (__int128)(int64_t)r.next() * (int32_t)r.next();
+        const int64_t c[] = { 1000000, 1000000000, 2, 16, 64, (int64_t)(r.next() % INT32_MAX) + 1 };
+        if (!check(m, c[it % 6])) break;
+    }
+    std::printf("[ swe div ] DivI128 == __int128 division on %lld operand pairs\n", (long long)checked);
+}
+
+TEST(SweDiv, RoundDivByMatchesInt128RoundDiv) {
+    const __int128 p63 = (__int128)1 << 63;
+    // divisors: every cap = cellMm * 1000 that fits int32, small d, and arbitrary d up to 2^63 - 1
+    std::vector<uint64_t> ds = { 1, 2, 3, 5, 7, 10, 1000, 2000, 3000, 7000, 1000000, 2147483000, 2147483647ull, 4294967295ull,
+                                 4294967296ull, 4294967297ull, (1ull << 62) + 1, (1ull << 63) - 1, 1ull << 62, 1ull << 40 };
+    SplitMix r(1904);
+    for (int i = 0; i < 300; ++i) ds.push_back(1000 * (1 + r.next() % 2147483));
+    for (int i = 0; i < 300; ++i) ds.push_back(1 + r.next() % 4096);
+    for (int i = 0; i < 100; ++i) ds.push_back(1 + (r.next() >> (1 + r.next() % 63)));
+    int64_t checked = 0;
+    for (uint64_t d : ds) {
+        const RecipU63 rc(d);
+        const __int128 D = (__int128)d, lim = p63 - D / 2;
+        auto check = [&](__int128 n) {
+            ++checked;
+            const int64_t want = OldRoundDiv(n, D), got = RoundDivBy(n, rc);
+            if (got != want) ADD_FAILURE() << Hex128(n) << " / " << d << ": " << got << " want " << want;
+            return got == want;
+        };
+        auto checkX = [&](uint64_t x) { // the bare reciprocal, x < 2^63
+            ++checked;
+            if (rc.div(x) != x / d) ADD_FAILURE() << x << " / " << d << ": " << rc.div(x) << " want " << x / d;
+        };
+        // around the fast path's limit, the rounding midpoints and the multiples of d (small and near 2^63)
+        for (__int128 b : { (__int128)0, lim, p63, D / 2, D, 2 * D, (p63 - 1) / D * D, (p63 - 1) / D * D + D / 2 })
+            for (__int128 o : { -2, -1, 0, 1, 2 })
+                for (__int128 s : { 1, -1 }) check(s * (b + o));
+        for (uint64_t x : std::initializer_list<uint64_t>{ 0, 1, d - 1, d, d + 1, (uint64_t)INT64_MAX, (uint64_t)INT64_MAX - (uint64_t)INT64_MAX % d,
+                            (uint64_t)INT64_MAX - (uint64_t)INT64_MAX % d - 1 })
+            if (x <= (uint64_t)INT64_MAX) checkX(x);
+        // the kernels' operands: kG * dH * dt with heads to INT32_MAX um apart and dt to 1 s
+        for (int i = 0; i < 200; ++i) check((__int128)9810 * (int32_t)r.next() * (int64_t)(r.next() % 1000001));
+        for (int i = 0; i < 2000; ++i) {
+            check(r.bits(i % 5 == 0 ? 100 : 64, true));
+            checkX(r.next() >> (1 + r.next() % 63));
+            const uint64_t q = r.next() >> (1 + r.next() % 63), x = q / d * d;
+            checkX(x); if (x > 0) checkX(x - 1);
+        }
+    }
+    std::printf("[ swe div ] RoundDivBy == __int128 RoundDiv on %lld cases, %zu divisors\n", (long long)checked, ds.size());
 }
 
 // Gate: a lake at rest stays bit-identical over 10,000 substeps on a random bed with dry islands; it sleeps.
@@ -1048,7 +1349,8 @@ uint64_t ThreadScene(JobSystem* js, int tile, bool sleep, int* awake) {
 TEST(SweThreads, HashIndependentOfThreadsTilesAndSleep) {
     int awake = 0;
     uint64_t ref = ThreadScene(nullptr, 16, true, &awake);
-    JobSystem js(8);
+    JobSystem js(8), js4(4);
+    EXPECT_EQ(ThreadScene(&js4, 16, true, nullptr), ref) << "4 threads";
     EXPECT_EQ(ThreadScene(&js, 16, true, nullptr), ref) << "8 threads";
     EXPECT_EQ(ThreadScene(&js, 7, true, nullptr), ref) << "8 threads, 7x7 tiles";
     EXPECT_EQ(ThreadScene(nullptr, 1000, true, nullptr), ref) << "one tile";
@@ -1070,6 +1372,149 @@ TEST(SweSleep, LocalDisturbanceWakesOnlyNearbyTiles) {
     EXPECT_GT(g.awakeTiles(), 0);
     EXPECT_LE(g.awakeTiles(), 9);
     EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// (#4903) The momentum pass's scratch is kept per processed tile, not per face of the domain: on a 512 x 512 lake (1024
+// tiles of 16 x 16) every tile on the first substep, none once it sleeps, the 3 x 3 tiles round an edit's tile on the
+// next substep, and at most the 5 x 5 round it while the wave stays in the 3 x 3. The arrays still sized by the domain
+// are counted exactly; unx/uny/qnx/qny took another 32 B per face pair. The state equals the same run with sleep off
+// (every tile processed every substep) on 4 threads.
+TEST(SweSleep, MomentumScratchPerProcessedTile) {
+    constexpr int n = 512;
+    const size_t slot = (size_t)2 * 16 * 17 * sizeof(int64_t) * 2;    // a tile's x and y faces, u and q each
+    const size_t fx = (size_t)(n + 1) * n, cols = (size_t)n * n;     // x faces; the y faces are as many
+    auto run = [&](bool sleep, JobSystem* js, bool check) {
+        Config c = Cfg(n, n, 1000);
+        c.sleep = sleep;
+        Grid g(c);
+        g.setJobs(js);
+        g.fillToLevelUm(1000000);
+        g.substep(10000);
+        if (check) {
+            EXPECT_EQ(g.scratchBytes(), 1024 * slot) << "the first substep processes every tile";
+            EXPECT_EQ(g.denseBytes(), cols * 4 * 2 + 2 * fx * 4 + 4 * fx * 8 + cols * 8) << "b h, tx ty, ux uy qx qy, outSum";
+        }
+        g.substep(10000);
+        if (check) { EXPECT_EQ(g.awakeTiles(), 0); EXPECT_EQ(g.scratchBytes(), 0u) << "a lake at rest keeps none"; }
+        g.setDepthUm(20, 20, 1010000);
+        g.substep(10000);
+        if (check) EXPECT_EQ(g.scratchBytes(), 9 * slot) << "the edit's tile and its 8 neighbours";
+        size_t most = 0;
+        for (int k = 0; k < 19; ++k) {
+            g.substep(10000);
+            if (!check) continue;
+            EXPECT_GE(g.scratchBytes(), (size_t)g.processedTiles() * slot);
+            most = std::max(most, g.scratchBytes());
+        }
+        if (check) {
+            EXPECT_LE(most, 25 * slot);
+            const size_t old = 4 * fx * 8;
+            std::printf("[ swe ] momentum scratch, %d x %d lake: %zu B on the first substep, 0 at rest, at most %zu B while "
+                        "a wave is out (%d tiles awake); unx/uny/qnx/qny took %zu B always; the domain-sized arrays %zu B "
+                        "(%.1f B per column, %.1f before)\n", n, n, 1024 * slot, most, g.awakeTiles(), old,
+                        g.denseBytes(), (double)g.denseBytes() / cols, (double)(g.denseBytes() + old) / cols);
+        }
+        EXPECT_EQ(g.massErrorUm(), 0);
+        return g.stateHash();
+    };
+    JobSystem js4(4);
+    const uint64_t ref = run(true, nullptr, true);
+    EXPECT_EQ(run(false, &js4, false), ref) << "sleep off, 4 threads";
+}
+
+// (#4908) The work stateHash does per call, in hash blocks (16 x 16 columns) and words read: every block on the first
+// call, none on a lake at rest (every tile asleep, however many substeps passed), the edited column's block after an
+// edit, and while a wave spreads only the blocks of the tiles it changed (here the tiles are the blocks: at most the 3x3
+// round the edit, of 64). Every value is the full recompute's.
+TEST(SweSleep, StateHashWorkPerCall) {
+    Grid g(Cfg(128, 128, 1000));
+    g.fillToLevelUm(1000000);
+    g.substep(10000);
+    ASSERT_EQ(g.awakeTiles(), 0);
+    ASSERT_EQ(g.hashBlockCount(), 64);
+    const int64_t full = 128 * 128 + 129 * 128 + 128 * 129;    // h, ux, uy
+    int64_t words = 0;
+    auto call = [&g, &words](uint64_t* v) {
+        const int64_t w = g.hashWords(), b = g.hashBlocks();
+        *v = g.stateHash();
+        EXPECT_EQ(*v, g.stateHashFull());
+        words = g.hashWords() - w;
+        return g.hashBlocks() - b;
+    };
+    uint64_t rest = 0, v = 0;
+    EXPECT_EQ(call(&rest), 64) << "the first call hashes every block";
+    EXPECT_EQ(words, full);
+    for (int k = 0; k < 40; ++k) g.substep(10000);
+    EXPECT_EQ(g.awakeTiles(), 0);
+    EXPECT_EQ(call(&v), 0) << "asleep for 40 substeps: nothing hashed";
+    EXPECT_EQ(v, rest);
+    EXPECT_EQ(call(&v), 0) << "nothing between two calls";
+    g.setDepthUm(20, 20, 1010000);                              // +1 cm in one column
+    EXPECT_EQ(call(&v), 1) << "an edit: its block";
+    EXPECT_EQ(words, 3 * 16 * 16);
+    EXPECT_NE(v, rest);
+    int64_t most = 0;
+    for (int k = 0; k < 20; ++k) {
+        g.substep(10000);
+        const int64_t n = call(&v);
+        EXPECT_GE(n, 1) << "awake, substep " << k;
+        EXPECT_LE(n, 9) << "awake, substep " << k;
+        most = std::max(most, n);
+    }
+    std::printf("[ swe ] hash work: 64 blocks on the first call, 0 at rest, 1 after an edit, at most %lld per call while "
+                "%d tiles are awake\n", (long long)most, g.awakeTiles());
+    EXPECT_GT(g.awakeTiles(), 0);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// (#4908) Every way the hashed state changes marks its blocks: substeps over awake tiles, a source, a sink, the sponge
+// (its running means move on a lake at rest), a face velocity, clearFlow, a seam exchange and seam momentum (whose east
+// and north faces can be in the next block). Checked against the full recompute after every substep and every edit, with
+// sleep tiles smaller than a block, straddling blocks (7) and equal to them, on 1, 4 and 8 threads (12 blocks: the dirty
+// ones are hashed on the pool when there are 8 or more). The value is the same for all of them.
+TEST(SweSleep, StateHashMemoMatchesFullWalk) {
+    auto run = [](int tile, JobSystem* js) {
+        Config c = Cfg(64, 48, 1000);
+        c.tileSize = tile;
+        c.edge[East] = Edge::FreeOutflow;
+        c.spongeCols[East] = 6;
+        Grid g(c);
+        g.setJobs(js);
+        RandomBed(g, 7, 0, 300000);
+        g.fillToLevelUm(800000);
+        int bad = 0, hits = 0, part = 0;
+        auto check = [&](int k) {
+            const int64_t w = g.hashWords(), b = g.hashBlocks();
+            const uint64_t a = g.stateHash();
+            if (g.hashWords() == w) ++hits;
+            if (g.hashBlocks() - b > 0 && g.hashBlocks() - b < g.hashBlockCount()) ++part;
+            if (a != g.stateHashFull() && bad++ < 5) ADD_FAILURE() << "tile " << tile << ": cache differs at " << k;
+        };
+        for (int k = 0; k < 400; ++k) {
+            if (k == 40) g.setSourceMm3s(10, 10, 300000000);
+            if (k == 80) g.setSourceMm3s(30, 20, -200000000);
+            if (k == 120) { g.setSourceMm3s(10, 10, 0); g.setSourceMm3s(30, 20, 0); }
+            if (k == 200) g.setFaceVelE9(0, 20, 30, 50000000);
+            if (k == 250) g.clearFlow();
+            if (k == 300) g.exchangeSeamUm(5, 5, 4000);
+            if (k == 310) g.addSeamMomentum(15, 31, 4000000000ll, -3000000000ll);   // its east face in block (1, 1), north face in (0, 2)
+            if (k == 320) g.setFaceVelE9(1, 40, 10, -30000000);
+            if (k == 200 || k == 250 || k == 300 || k == 310 || k == 320) check(k);
+            g.substep(10000);
+            check(k);
+            if (k % 3 == 0) check(k);                           // twice with nothing between: the memo's value
+        }
+        EXPECT_EQ(bad, 0);
+        EXPECT_GT(hits, 0);
+        EXPECT_GT(part, 0) << "some calls hashed only some blocks";
+        EXPECT_EQ(g.massErrorUm(), 0);
+        return g.stateHash();
+    };
+    JobSystem js4(4), js8(8);
+    const uint64_t a = run(8, nullptr);
+    EXPECT_EQ(run(7, &js4), a) << "7x7 tiles, 4 threads";
+    EXPECT_EQ(run(16, &js8), a) << "16x16 tiles, 8 threads";
+    EXPECT_EQ(run(5, nullptr), a) << "5x5 tiles";
 }
 
 } // namespace

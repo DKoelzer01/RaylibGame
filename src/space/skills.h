@@ -85,6 +85,8 @@ double Skills_DigShare(const SkillState& s, uint64_t cell, double now);
 void Skills_OnDeath(SkillState& s, double share = 0.25);
 
 int Skills_Level(const SkillState& s, const std::string& skill);
+// (#1613) The quality ceiling (%) a Smithing level allows at the anvil: 105 at the start, 130 at level 25 (a step).
+int Skills_SmithingCap(int level);
 int Skills_CombatLevel(const SkillState& s); // the sum of the levels of every "combat" skill (an unstarted one counts 1)
 int Skills_PointsSpent(const SkillState& s, const std::string& skill);
 int Skills_PointsFree(const SkillState& s, const std::string& skill); // its level, less what its tree has spent
@@ -128,6 +130,15 @@ double Skills_InfiniteBonus(double maxBonus, int rank);
 
 // The world's XP rate (Q6: 0.5, 1, 2 or 5; saved with the world as "xp_rate", new worlds take the New World screen's).
 inline float worldXpRate = 1.0f;
+
+// The world length preset (#4284): short 0.6x, normal 1.0x, long 1.5x — a host world setting saved with the world
+// (like worldXpRate, #883), never client-local. The preset scales every XP the world pays (#4284).
+enum class WorldLength : int { Short = 0, Normal = 1, Long = 2 }; // (#4284)
+inline WorldLength worldLengthPreset = WorldLength::Normal;
+inline float WorldLengthFactor(WorldLength l) { return l == WorldLength::Short ? 0.6f : l == WorldLength::Long ? 1.5f : 1.0f; }
+inline float WorldLengthFactor() { return WorldLengthFactor(worldLengthPreset); }
+inline void World_SetLength(WorldLength l) { worldLengthPreset = l; } // (step 2) UI and save load
+inline WorldLength World_GetLength() { return worldLengthPreset; }
 
 // Team sharing (#920): a teammate `distance` m from the earner gets kTeamXpShare of the earner's event count n (the user's
 // answer on #167: 10%), within teamXpRange (64 m, the user's choice on #920, 2026-11-20; RAYLIBGAME_TEAM_XP_RANGE overrides it); 0 beyond.

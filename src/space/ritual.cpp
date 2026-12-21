@@ -3,8 +3,25 @@
 #include "tome.h"      // Aspects_Find: an "essence_<aspect>" reagent is that aspect's essence
 #include "inventory.h" // itemDB.find: a plain reagent must be a real item
 
+#include "burden.h"
+#include "gameui.h"
+#include "magic.h"
+#include "playerinput.h"
+#include "playerrecord.h"
+#include "playersession.h"
+#include "plots.h"
+#include "survival.h"
+#include "weather.h"
+#include "world.h"
+
+#include <imgui.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>   // sscanf (the strain field)
 #include <cstdlib>
+#ifdef _WIN32
+#include <process.h>  // _putenv_s
+#endif
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -13,6 +30,18 @@
 namespace {
     std::vector<RitualDef> gRituals;      // filled by Ritual_LoadText
     std::map<std::string, int> gSets;     // the "set <name> <value>" lines; no v1 code reads them
+    std::map<std::string, long long> gLastDay; // id -> last in-game day called; runtime only, never saved
+    constexpr float kRitualBurdenToll = 2.0f; // GUESS (#1259): burden a ritual itself adds
+    constexpr int kRitualKey = KEY_SEMICOLON; // GUESS (#1259): unbound key; R is Act::Rotate
+    bool gWindowOpen = false;
+    std::string gSite;
+
+    long long Ritual_DayNow() {
+        const Planetoid* b = player.nearest;
+        const float spin = b ? std::max({ fabsf(b->spin.x), fabsf(b->spin.y), fabsf(b->spin.z) }) : 0.0f;
+        const double dayLength = spin > 1e-6f ? 360.0 / spin : 1200.0;
+        return (long long)std::floor(WorldTime() / dayLength);
+    }
 
     std::string Trim(const std::string& s) {
         const size_t a = s.find_first_not_of(" \t\r\n");
@@ -189,8 +218,158 @@ float Ritual_Strain(const RitualDef& r, float precision) {
     return r.strain;
 }
 
+bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& site, float precision, std::string& why) {
+    (void)world;
+    why = "";
+
+    // 1. Magic gate
+    if (!Magic_Enabled()) { why = "magic is off"; return false; }
+
+    // 2. Ritual lookup
+    const RitualDef* r = Ritual_Find(id);
+    if (!r) { why = "unknown ritual"; return false; }
+    if (!Ritual_Unlocked(id)) {
+        GameUI_Toast("The circle does not know this rite yet");
+        why = "not learned yet";
+        return false;
+    }
+
+    // 3. Check start
+    std::map<std::string, int> have;
+    for (const auto& kv : r->reagents) have[kv.first] = inventory.count(kv.first);
+    const long long day = Ritual_DayNow();
+    auto it = gLastDay.find(id);
+    const long long lastDay = (it != gLastDay.end()) ? it->second : -1;
+    const RitualCheck c = Ritual_CheckStart(*r, site, true, day, lastDay, have, precision);
+    if (!c.ok) { why = c.why; return false; }
+
+    // 4. Strain (backlash consumes nothing)
+    MagicPlayerState& me = LocalSession().magic;
+    if (Strain_Add(me, Ritual_Strain(*r, precision))) {
+        LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
+        me.pool = 0.0f;
+        GameUI_Toast("The ritual's strain breaks over you");
+        why = "backlash";
+        return false;
+    }
+
+    // 5. Burden toll
+    Burden_Add(me, kRitualBurdenToll);
+
+    // 6. Consume reagents
+    for (const auto& kv : r->reagents) inventory.remove(kv.first, kv.second);
+
+    // 7. Effect
+    if (r->effect == RitualEffect::CureBurden) {
+        Burden_Cure(me, (float)r->amount);
+    } else {
+        Weather_CallRitual(r->amount, r->duration);
+    }
+
+    // 8. Daily record
+    gLastDay[id] = day;
+
+    // 9. Quest count
+    QuestBook_Count("arcane_ritual");
+
+    // 10. Toast
+    GameUI_Toast(TextFormat("%s complete", r->name.c_str()));
+
+    return true;
+}
+
+bool Ritual_Unlocked(const std::string& id) {
+    const int team = Teams_Of(PlayerId_Local());
+    if (team <= 0) return false;
+    return Tome_Unlocked(Tome_Team(team), "ritual:" + id);
+}
+
+bool Ritual_Load(const char* path) {
+    std::ifstream f(path);
+    if (!f) { printf("ritual: cannot read %s\n", path); return false; }
+    std::stringstream ss; ss << f.rdbuf();
+    std::string err;
+    if (!Ritual_LoadText(ss.str(), err)) { printf("ritual: %s\n", err.c_str()); return false; }
+    return true;
+}
+
+std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal) {
+    std::string best;
+    double bestSq = kRitualRange * kRitualRange; // squared metres: no sqrt per part
+    for (const auto& plot : plots.plots) {
+        if (!plot) continue;
+        const Vector3 p = plot->toPlot(bodyLocal);
+        for (const Part& part : plot->parts) {
+            std::string site;
+            if (part.type == PartType::TransmutationCircle) site = "circle";
+            else if (part.type == PartType::Shrine) site = "shrine";
+            else continue;
+            // GUESS: the origin corner stands for the part; plot metres.
+            const Vector3 spot = { part.origin.x * kCellSize, part.origin.y * kCellSize, part.origin.z * kCellSize };
+            const Vector3 d = Vector3Subtract(p, spot);
+            const double sq = d.x * d.x + d.y * d.y + d.z * d.z;
+            if (sq <= bestSq) { bestSq = sq; best = site; }
+        }
+    }
+    return best;
+}
+
+void Ritual_Update(Scene& world, float dt) {
+    (void)dt;
+    if (!Magic_Enabled()) { gWindowOpen = false; return; }
+    std::string site;
+    if (player.nearest && player.nearest->plots) site = Ritual_NearSite(*player.nearest->plots, player.nearest->toLocalD(player.position));
+    if (!site.empty() && !PlayerInput_TextFocus() && IsKeyPressed(kRitualKey)) gWindowOpen = !gWindowOpen;
+    if (gWindowOpen) {
+        if (site.empty()) {
+            gWindowOpen = false;
+        } else {
+            gSite = site;
+            if (ImGui::Begin("Rituals", &gWindowOpen)) {
+                for (const RitualDef& r : Ritual_All()) {
+                    if (!Ritual_Unlocked(r.id)) continue;
+                    ImGui::Text("%s", r.name.c_str());
+                    for (const auto& kv : r.reagents) ImGui::Text("%s %d/%d  ", kv.first.c_str(), inventory.count(kv.first), kv.second);
+                    ImGui::Text("Strain: %.0f", Ritual_Strain(r, 0.5f));
+                    if (ImGui::Button("Start")) {
+                        std::string why;
+                        if (!Ritual_StartLocal(world, r.id, gSite, 0.5f, why) && !why.empty()) GameUI_Toast(why.c_str());
+                    }
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape)) gWindowOpen = false;
+                ImGui::End();
+            }
+        }
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
+#include "playersession.h"
+#include "plots.h"
+#include "weather.h"
+#include "gameui.h"
+
+// A clean slate for the StartLocal tests: the daily record, the clock, the player's magic and health, and any weather a
+// ritual or an earlier test held (a force and a ritual call both released). RAYLIBGAME_MAGIC is cleared by the same
+// standard-library env calls magic.cpp's own test block uses.
+static void Ritual_TestReset() {
+    Teams_Reset(); // clears teams and the tome (Teams_Reset calls Tome_Reset)
+    const int team = Teams_CreateSolo(PlayerId_Local(), "ritual test");
+    Tome_Team(team).Grant("circle_rituals");
+    gLastDay.clear();
+    SetWorldTime(0.0);
+    LocalSession().magic = MagicPlayerState{};
+    LocalSession().survival.health = 100.0f;
+    Weather_Force(-1);
+    Weather_CallRitual(-1, 0.0f);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_MAGIC", "");
+#else
+    unsetenv("RAYLIBGAME_MAGIC");
+#endif
+}
 
 TEST(Ritual, Declarations) {
     EXPECT_TRUE(Ritual_All().empty()) << "the table is empty until a loader runs";
@@ -310,5 +489,167 @@ TEST(Ritual, StrainV1IgnoresPrecision) {
     EXPECT_FLOAT_EQ(Ritual_Strain(r, 1.5f), 12.5f);
     EXPECT_FLOAT_EQ(Ritual_Strain(r, 0.0f), 12.5f);
     EXPECT_FLOAT_EQ(Ritual_Strain(r, 99.0f), 12.5f) << "v1 returns def.strain; the [0.5, 1.5] clamp is for the later glyph step";
+}
+
+TEST(Ritual, StartLocalPurificationCuresAndCounts) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear(); // the 8 measures below are all this test's stock
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\nritual call | Call | effect weather rain 600 | reagents essence_air 8 | strain 15 | sites circle shrine | daily\n", err)) << err;
+
+    LocalSession().inventory.add("essence_aether", 8);
+    LocalSession().magic.burden = 60.0f;
+    const double quests0 = QuestBook_CountOf("arcane_ritual");
+    const int toasts0 = GameUI_TestToastCount();
+
+    std::string why;
+    EXPECT_TRUE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why)) << why;
+    EXPECT_EQ(why, "");
+    EXPECT_FLOAT_EQ(LocalSession().magic.burden, 12.0f) << "60 + 2 toll - 50 cure; a strain of 10 from 0 adds no burden";
+    EXPECT_EQ(LocalSession().inventory.count("essence_aether"), 0);
+    EXPECT_DOUBLE_EQ(QuestBook_CountOf("arcane_ritual"), quests0 + 1.0);
+    EXPECT_EQ(GameUI_TestToastCount(), toasts0 + 1);
+}
+
+TEST(Ritual, StartLocalBacklashConsumesNothing) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear(); // the 8 measures below are all this test's stock
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\nritual call | Call | effect weather rain 600 | reagents essence_air 8 | strain 15 | sites circle shrine | daily\n", err)) << err;
+
+    LocalSession().inventory.add("essence_aether", 8);
+    LocalSession().magic.strain = 95.0f;
+    const double quests0 = QuestBook_CountOf("arcane_ritual");
+
+    std::string why;
+    EXPECT_FALSE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why)) << "the strain overflows";
+    EXPECT_EQ(why, "backlash");
+    EXPECT_FLOAT_EQ(LocalSession().survival.health, 60.0f) << "Burden_BacklashHealth(100, 100): a third of the max health";
+    EXPECT_FLOAT_EQ(LocalSession().magic.strain, 50.0f);
+    EXPECT_FLOAT_EQ(LocalSession().magic.pool, 0.0f);
+    EXPECT_EQ(LocalSession().inventory.count("essence_aether"), 8) << "a backlash spends no reagent";
+    EXPECT_DOUBLE_EQ(QuestBook_CountOf("arcane_ritual"), quests0);
+}
+
+TEST(Ritual, StartLocalMissingReagents) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear(); // the test adds nothing: an earlier test's leftovers must not pay for the reagents
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\nritual call | Call | effect weather rain 600 | reagents essence_air 8 | strain 15 | sites circle shrine | daily\n", err)) << err;
+
+    EXPECT_EQ(LocalSession().inventory.count("essence_aether"), 0) << "nothing was added for this test";
+    const double quests0 = QuestBook_CountOf("arcane_ritual");
+
+    std::string why;
+    EXPECT_FALSE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why));
+    EXPECT_NE(why.find("essence_aether"), std::string::npos) << why;
+    EXPECT_FLOAT_EQ(LocalSession().survival.health, 100.0f) << "nothing happened to the player";
+    EXPECT_DOUBLE_EQ(QuestBook_CountOf("arcane_ritual"), quests0);
+}
+
+TEST(Ritual, StartLocalDailyLimit) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear(); // the 8 measures below are all this test's stock
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\nritual call | Call | effect weather rain 600 | reagents essence_air 8 | strain 15 | sites circle shrine | daily\n", err)) << err;
+
+    LocalSession().inventory.add("essence_air", 8);
+    ASSERT_EQ(LocalSession().inventory.count("essence_air"), 8) << "the 8 measures of air essence the call costs";
+
+    std::string why;
+    EXPECT_TRUE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "call", "shrine", 1.0f, why)) << why;
+    EXPECT_EQ(LocalSession().inventory.count("essence_air"), 0) << "the call spent its 8 measures";
+    Weather_Update(UnitTest::FieldOnlyScene(), 25.0f); // the call holds the weather at the player
+    EXPECT_EQ(Weather_Here().kind, WeatherKind::Rain);
+    LocalSession().inventory.add("essence_air", 8); // the stock the second call would pay from
+    EXPECT_FALSE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "call", "shrine", 1.0f, why)) << "the daily ritual ran once today";
+    EXPECT_NE(why.find("already done today"), std::string::npos) << why;
+    EXPECT_EQ(LocalSession().inventory.count("essence_air"), 8) << "the refused second call spent nothing";
+}
+
+TEST(Ritual, StartLocalGatedByMagicEnv) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear(); // the 8 measures below are all this test's stock
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\nritual call | Call | effect weather rain 600 | reagents essence_air 8 | strain 15 | sites circle shrine | daily\n", err)) << err;
+
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_MAGIC", "0"); // the C standard-library env calls, as magic.cpp's test block
+#else
+    setenv("RAYLIBGAME_MAGIC", "0", 1);
+#endif
+    LocalSession().inventory.add("essence_aether", 8);
+
+    std::string why;
+    EXPECT_FALSE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why));
+    EXPECT_EQ(why, "magic is off");
+    EXPECT_EQ(LocalSession().inventory.count("essence_aether"), 8) << "nothing was spent";
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_MAGIC", "");
+#else
+    unsetenv("RAYLIBGAME_MAGIC");
+#endif
+}
+
+TEST(Ritual, UnlockedFollowsTomePage) {
+    Ritual_TestReset();
+    Tome_Load();
+    const int team = Teams_Of(PlayerId_Local());
+    ASSERT_GT(team, 0);
+    EXPECT_TRUE(Ritual_Unlocked("purification")) << "the reset granted circle_rituals, which lists it";
+    Tome_Team(team).pages.erase("circle_rituals");
+    EXPECT_FALSE(Ritual_Unlocked("purification"));
+}
+
+TEST(Ritual, StartLocalRefusesLockedRitual) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Tome_Load();
+    std::ifstream f("resources/data/rituals.txt");
+    ASSERT_TRUE(f.is_open());
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText(text, err)) << err;
+    Tome_Team(Teams_Of(PlayerId_Local())).pages.erase("circle_rituals");
+    std::string why;
+    EXPECT_FALSE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "purification", "circle", 1.0f, why));
+    EXPECT_EQ(why, "not learned yet");
+}
+
+TEST(Ritual, UnlistedRitualIsFree) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\n", err)) << err;
+    Tome_Team(Teams_Of(PlayerId_Local())).pages.erase("circle_rituals");
+    EXPECT_TRUE(Ritual_Unlocked("puri")) << "an id on no page stays free";
+    std::string why;
+    Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why);
+    EXPECT_EQ(why.find("not learned yet"), std::string::npos) << why;
+}
+
+TEST(Ritual, NearSiteFindsTheClosestCircleOrShrine) {
+    PlotSet set;
+    Plot* plot = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(plot, nullptr);
+    ASSERT_GE(plot->place(Part{ PartType::TransmutationCircle, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(plot->place(Part{ PartType::Shrine, { 12, 0, 12 }, 0, 0 }), 0);
+
+    EXPECT_EQ(Ritual_NearSite(set, DVec3(plot->toBody(Vector3{ 0.25f, 0.25f, 0.25f }))), "circle");
+    EXPECT_EQ(Ritual_NearSite(set, DVec3(plot->toBody(Vector3{ 6.25f, 0.25f, 6.25f }))), "shrine");
+    EXPECT_EQ(Ritual_NearSite(set, DVec3{ 500.0, 500.0, 500.0 }), "");
 }
 #endif

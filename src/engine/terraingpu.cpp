@@ -73,6 +73,8 @@ namespace {
         double t0 = 0.0;
         GLuint query[2] = { 0, 0 };         // (#1924) GPU timestamps before the uploads and after the readback copy
         bool timed = false;
+        std::vector<BlockGpu> pBlocks;      // (#4899) Dispatch's packing scratch: cleared and refilled per batch, capacity kept
+        std::vector<float> pGrid, pIsl, pCav;
     };
 
     struct State {
@@ -153,8 +155,14 @@ namespace {
         }
         const PlanetField& pf = *sl.jobs.front().field;
         SetField(pf);
-        std::vector<BlockGpu> blocks;
-        std::vector<float> grid, isl, cav;
+        std::vector<BlockGpu>& blocks = sl.pBlocks;
+        std::vector<float>& grid = sl.pGrid; std::vector<float>& isl = sl.pIsl; std::vector<float>& cav = sl.pCav;
+        blocks.clear(); grid.clear(); isl.clear(); cav.clear();
+        { // (#4899) reserve once for the whole batch: no growth reallocations (and their copies) while packing
+            size_t nn = 0, ni = 0, nc = 0;
+            for (const GpuBlockJob& j : sl.jobs) { nn += j.grid.h.size(); ni += j.islands.size(); nc += j.caveSegs.size(); }
+            blocks.reserve(sl.jobs.size()); grid.reserve(nn * 8); isl.reserve(std::max<size_t>(ni, 12)); cav.reserve(std::max<size_t>(nc, 24));
+        }
         sl.outOffset.clear();
         size_t out = 0;
         int maxN = 0;

@@ -9,11 +9,14 @@
 ^(visual|light|fx|render|caves|terrain|worldgen|world|creatures|combat|gear|elites|tools|slides)/ | L&G
 ^(factory|build|machines|research|magic|skills|craft|farm|recipes)/ | Progression
 ^progression/ | Progression
+^building/ | Progression
 ^(rocket|space)/              | Space
 ^playtest/ | Tools
 ^llm/                         | UI/UX
 ^trader/                     | UI/UX
+^civ/                        | UI/UX
 ^(ui|input|saves|net|audio|player|survival|quests|adventure|hazards)/ | UI/UX
 ^perf/                        | Tools
 ^harness/                     | Tools
+^balance/t0-hand-gather-cap$ | Progression
 ^food/spoilage-chest-no-refresh$ | UI/UX

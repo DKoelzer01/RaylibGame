@@ -3,7 +3,7 @@
 // frictionless bed: the front runs at 2 sqrt(g h0), the depth at the dam is 4/9 h0 and the discharge (8/27) sqrt(g) h0^1.5
 // per metre of width. Measured in the first 3 s (the wave reflected off the reservoir's back reaches the dam at ~4.5 s).
 // PASS (as the flag): the reservoir filled over 1.5 m and the mean front speed to 10 m is 0.4-1.3 of theory.
-// fluid/dam-break-cpu (#747): the twin on the CPU kernel (FLUID_CPU=1), generous bounds (5 m within 1.0 s, 10 m within 2.5 s).
+// fluid/dam-break-cpu (#747): the twin on the CPU kernel (the only one since #4907), generous bounds (5 m within 1.0 s, 10 m within 2.5 s).
 #include "scenario.h"
 #include "fluid.h"
 #include "waterfield.h"
@@ -128,4 +128,4 @@ static void Build(ScenarioDef& s, bool cpu) {
 }
 
 SCENARIO("fluid/dam-break") { Build(s, false); }
-SCENARIO("fluid/dam-break-cpu") { s.env = { { "FLUID_CPU", "1" } }; Build(s, true); }
+SCENARIO("fluid/dam-break-cpu") { Build(s, true); }

@@ -14,7 +14,7 @@ status: draft
 Checked against staging b5be3c6c; the code is right in each case.
 
 - Bake cache magic: architecture.md and a comment in `erosion.h` say `ERO6`; the file is `ERO9`.
-- Cave segments per GPU block: architecture.md says 32 (unverified); `kGpuCaveSegsMax` is 64.
+- Cave segments per GPU block: architecture.md says 32 (unverified); `kGpuCaveSegsMax` is 256.
 - architecture.md names `PlanetField::claimPond`: no such symbol.
 - Comments in `world.cpp` mention `RGN3`; only `RGN5` is written and loaded.
 - `voxel.h`: `RAYLIBGAME_CAVES=0` "the default" (graph caves are the default); `bakeErosion` "on the main

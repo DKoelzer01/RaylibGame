@@ -57,7 +57,7 @@ void Build(ScenarioDef& s, bool water) {
         const float pub1 = (water ? Fluid::WaterAt(*c.body, S.spot, 5.0f) : Fluid::FluidAt(*c.body, S.spot, 5.0f, S.kind));
         const float sim1 = (float)SimOil(c);
         c.note(TextFormat("%d takes asked for %.3f m^3; published fluid %.3f -> %.3f m^3, the simulation's %.3f -> %.3f m^3 (%s)",
-                          S.takes, S.taken, S.pub0, pub1, S.sim0, sim1, Fluid::GpuMode() ? "GPU" : "CPU"));
+                          S.takes, S.taken, S.pub0, pub1, S.sim0, sim1, "CPU"));
         c.metric("published fluid removed", S.pub0 - pub1, "m^3", false);
         c.metric("simulated fluid removed", S.sim0 - sim1, "m^3", false);
         c.gt("the takes asked for some fluid (m^3)", S.taken, 0.05);
@@ -99,6 +99,6 @@ SCENARIO("fluid/take-burst") {
 }
 
 SCENARIO("fluid/take-kind") { Build(s, false); }
-SCENARIO("fluid/take-kind-cpu") { s.env = { { "FLUID_CPU", "1" } }; Build(s, false); }
+SCENARIO("fluid/take-kind-cpu") { Build(s, false); }
 // Water from a finite pool (#1414: buckets and pumps took nothing from one either, and the bucket or the pump made water).
 SCENARIO("fluid/take-water") { Build(s, true); }

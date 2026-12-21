@@ -12,4 +12,34 @@ void FramePacer_SetTarget(int fps); // 0: uncapped (also sets raylib's SetTarget
 int FramePacer_Target();
 void FramePacer_Wait();             // once a frame, after EndDrawing: until this frame's deadline
 
+
+// Headless fence (task 939): an EGL bench / scenario / CI run has no swap-interval throttle, so the CPU ran several frames
+// ahead and then blocked inside glFlush (KickGpu), a bimodal frame histogram (~500 frames over 100 ms next to 455 at 4-8 ms).
+// FrameFence_EndFrame() (once a frame, after EndDrawing) puts a GL fence after the frame and waits for the one before it,
+// so at most 2 frames are in flight. Only the headless EGL build does anything; RAYLIBGAME_FRAME_FENCE=0 turns it off. The
+// wait is bounded (1 s; a timeout is warned about once and the frame goes on).
+void FrameFence_EndFrame();
+
+// The pure part: a ring of fence handles with injectable GL calls (unit-tested without a GL context).
+struct FrameFenceRing {
+    using Handle = unsigned long long;                 // 0 = no fence
+    Handle (*create)(void*) = nullptr;                 // fence after the frame just submitted
+    bool (*wait)(void*, Handle) = nullptr;             // true: signalled; false: timed out or failed
+    void (*destroy)(void*, Handle) = nullptr;
+    void* user = nullptr;
+    int maxInFlight = 2;                               // frames the GPU may still hold when the next one starts
+    int timeouts = 0;                                  // waits that gave up
+
+    // Call after submitting a frame: fence it, then wait for the oldest frames until fewer than maxInFlight are left.
+    // Returns the number of waits done. A timed-out fence is dropped, so the ring never holds a stale handle.
+    int EndFrame();
+    int Pending() const { return count; }
+    void Clear();                                      // destroys the fences still held
+
+private:
+    static constexpr int kCap = 8;
+    Handle ring[kCap] = {};
+    int head = 0, count = 0;
+};
+
 #endif

@@ -221,6 +221,8 @@ int Host_FocusEditsRefused();                                                  /
 int Host_FocusSlotsSent();                                                     // (#2595 tests) FocusSlot messages sent
 bool Host_TestPerk(uint32_t session, const std::string& perk, int rank);       // (#1043 tests) a perk at a rank, sent at once
 bool Host_TestTeamUp(uint32_t a, uint32_t b);                                  // (#920 tests) b joins a's team
+int Host_ForgeRefused();                                                       // (#1613 tests)
+double Host_TestXpOf(uint32_t session, const std::string& skill);              // (#1613 tests) a remote's XP in a skill; -1: no such player
 int Host_TeamXpGiven();                                                        // (#920 tests) team XP shares handed out
 int Host_SkillSpends();                                                        // (#920 tests) allowed
 int Host_SkillSpendsRefused();                                                 // (#920 tests) refused

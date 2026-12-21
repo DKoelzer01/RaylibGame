@@ -53,7 +53,12 @@ on:
         default: ""
         type: string
       perf:
-        description: "Also run the report-only perf budgets (with tier=full (the weekly run does, user 2026-12-10 #3568, #3902))"
+        description: "Run the report-only perf budgets (on demand only: no schedule or push runs them, #3568; turns gpu_state on for that job)"
+        required: false
+        default: false
+        type: boolean
+      gpu_state:
+        description: "Sample the GPU's state (nvidia-smi every 5 s, the 'GPU over the job' summary) in every job (on demand only, #1447)"
         required: false
         default: false
         type: boolean
@@ -110,6 +115,8 @@ env:
   # (#2130) Scenarios that check no picture skip the drawing (src/engine/headless.h NoRender; the harness picks them).
   # The nightly and the weekly run still draw them all, so the draw path keeps a run under every scenario.
   RAYLIBGAME_SCENARIO_NO_RENDER: ${{ (github.event.schedule == '0 5 * * *' || github.event.schedule == '0 5 * * 4') && '0' || '1' }}
+  # (#1447) The GPU state sampler and its summary on demand only (the gpu_state input; the perf job always turns it on)
+  GPU_STATE: ${{ inputs.gpu_state && '1' || '0' }}
 
 jobs:
   # (#1871) What this run does: its tier, whether a timed run can be skipped (the branch hasn't moved), and for a PR's run
@@ -136,7 +143,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: '${{ env.REF }}' # the plan job checks out the branch: it resolves REF to the sha (#4799)
           persist-credentials: false
           fetch-depth: 300 # the merge base with the integration branch or ladder
       - name: Plan
@@ -164,8 +171,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Paths and version
         run: bash tools/ci/selfhosted_env.sh
       - name: Build the server (tools/build_linux.sh --inside, with GNS) and game_tests
@@ -228,9 +238,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -243,7 +256,7 @@ jobs:
           # (#1871) a PR's run (affected) is gated like a push, on its changes since its merge base
           EVENT: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base != '') && 'push' || github.event_name }}
           BEFORE: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base) || github.event.before }}
-          AFTER: ${{ (needs.plan.outputs.tier == 'affected' && 'HEAD') || github.sha }}
+          AFTER: ${{ (needs.plan.outputs.tier == 'affected' && 'HEAD') || needs.plan.outputs.sha }}
         # The GPU bit-exact check only for shader, terrain, fluid, render or build changes; the
         # headless scenarios and the server and join tests always run; a schedule or a manual run runs everything.
         run: bash tools/ci/gpu_changes.sh
@@ -266,14 +279,18 @@ jobs:
           mkdir -p "$RUN/join-logs"
           # (#1447) The GPU's state every 5 s for the whole job (performance state, clocks, utilisation, memory, the
           # processes on it): the runner's fluid step ran ~35x slower than the PC's, and the GPU is shared by three runners.
-          if command -v nvidia-smi > /dev/null; then
+          # On demand only (GPU_STATE): off, no nvidia-smi runs and an earlier run's samples and pid file in this slot go.
+          rm -f "$RUN/gpu-samples.csv" "$RUN/gpu-sampler.pid"
+          if [ "$GPU_STATE" != 1 ]; then
+            echo "GPU state sampling off (dispatch with gpu_state or perf to turn it on)"
+          elif command -v nvidia-smi > /dev/null; then
             nohup bash -c 'while :; do echo "$(date -u +%H:%M:%S),$(nvidia-smi --query-gpu=pstate,clocks.gr,clocks.max.gr,clocks.mem,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv,noheader,nounits 2>&1 | head -1),$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | wc -l)"; sleep 5; done' \
               > "$RUN/gpu-samples.csv" 2>&1 &
             echo $! > "$RUN/gpu-sampler.pid"
           else
             echo "no nvidia-smi in the container" > "$RUN/gpu-samples.csv"
           fi
-      - name: GPU context (EGL on the NVIDIA runtime)
+      - name: GPU context (EGL on the NVIDIA runtime or a Mesa render node)
         id: gpu
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' }}
         timeout-minutes: 15
@@ -286,7 +303,7 @@ jobs:
           set -e
           grep -E "HEADLESS|^bench: terrain gpu" terrain-gpu.log || true
           if grep -q "null GL" terrain-gpu.log; then
-            echo "::error::No GPU context (null GL): the runner container needs the NVIDIA runtime and NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility"
+            echo "::error::No GPU context (null GL): the runner container needs either the NVIDIA runtime with NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility, or a /dev/dri render node with Mesa"
             exit 1
           fi
           if [ $rc -ne 0 ] || grep -q "FAIL" terrain-gpu.log; then echo "::error::--test-terrain-gpu failed (exit $rc)"; tail -40 terrain-gpu.log; exit 1; fi
@@ -304,14 +321,14 @@ jobs:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
           RAYLIBGAME_SCENARIO_PICTURES: only
-          RAYLIBGAME_BAKE_MUST_HIT: "0" # this job has no bake warm-up; a cold bake here is slow, not a failure
+          RAYLIBGAME_BAKE_MUST_HIT: "0" # a copied warm bake can be stale (bake-version change): a cold bake here is slow, not a failure (#3519)
         run: |
           # The cpu job's two tag lists (parts 1 and 2), kept in a variable: static check 5 reads only the literal
           # `--scenario` lists. Keep in step with the "Headless scenarios" step of linux-cpu.
           full=0
           if [ "$TIER" != affected ] && [ "$WEEKLY" != 1 ] && [ "$DRAWING" != 1 ]; then echo "drawing scenarios: weekly run (Thursday) or drawing=1 only (#3902)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           if [ "$TIER" = affected ] && [ "$AFFECTED" != ALL ]; then src="$AFFECTED"
-          else full=1; src="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net"; fi
+          else full=1; src="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net,perf/preload-cap4"; fi
           if [ -z "$src" ]; then echo "drawing scenarios: none for these changes" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           sel=$("$OUT/bin/game" --scenario-list "$src" 2>/dev/null | awk '$2 == "sandbox" || $2 == "planet" {print $1}' | paste -sd, - || true)
           # The whole selection always holds drawing scenarios: none means the listing broke, not "nothing to run"
@@ -319,7 +336,10 @@ jobs:
           if [ -z "$sel" ]; then echo "drawing scenarios: none in the selection" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           plan=$(echo "$sel" | tr ',' '\n' | wc -l)
           echo "scenarios-gpudraw.log started $plan" > rc-gpudraw.txt # (#2468, #2724) as the cpu job's parts
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+          # (#3519) warm the erosion bake from the newest sibling slot's cache (never deletes; a stale copy re-bakes),
+          # and gate the launch on a quiet box like the join step (#2720) and the shard step (#4058).
+          bash "$GITHUB_WORKSPACE/tools/ci/warm_bake_cache.sh" "$(dirname "$(dirname "$RUN")")" "$RUN/saves" || true
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/gpudraw" \
             > scenarios-gpudraw.log 2>&1 && rc=0 || rc=$?
           echo "scenarios-gpudraw.log $rc $plan" > rc-gpudraw.txt
@@ -379,7 +399,7 @@ jobs:
         run: |
           bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios-extra.log" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
-        if: ${{ always() }}
+        if: ${{ always() && env.GPU_STATE == '1' }}
         run: |
           [ -f "$RUN/gpu-sampler.pid" ] && kill "$(cat "$RUN/gpu-sampler.pid")" 2> /dev/null || true
           f="$RUN/gpu-samples.csv"
@@ -431,8 +451,8 @@ jobs:
       new: ${{ steps.marks.outputs.new }}
       known: ${{ steps.marks.outputs.known }}
     env:
-      # (#1768, #1871) The slow report and twin steps (fluid parity, pose twins, perf budgets) run in the batch and full tiers;
-      # a PR's run (the affected tier) skips them.
+      # (#1768, #1871) The slow report and twin steps (pose twins, world generation metrics) run in the full tier; a PR's
+      # run (the affected tier) skips them. The perf budgets are their own job, on a dispatch with perf only (#3568).
       FULL_RUN: ${{ needs.plan.outputs.tier != 'affected' && 'true' || 'false' }}
       TIER: ${{ needs.plan.outputs.tier }}
       AFFECTED: ${{ needs.plan.outputs.scenarios }}
@@ -444,9 +464,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -472,7 +495,11 @@ jobs:
           mkdir -p "$RUN/join-logs"
           # (#1447) The GPU's state every 5 s for the whole job (performance state, clocks, utilisation, memory, the
           # processes on it): the runner's fluid step ran ~35x slower than the PC's, and the GPU is shared by three runners.
-          if command -v nvidia-smi > /dev/null; then
+          # On demand only (GPU_STATE): off, no nvidia-smi runs and an earlier run's samples and pid file in this slot go.
+          rm -f "$RUN/gpu-samples.csv" "$RUN/gpu-sampler.pid"
+          if [ "$GPU_STATE" != 1 ]; then
+            echo "GPU state sampling off (dispatch with gpu_state or perf to turn it on)"
+          elif command -v nvidia-smi > /dev/null; then
             nohup bash -c 'while :; do echo "$(date -u +%H:%M:%S),$(nvidia-smi --query-gpu=pstate,clocks.gr,clocks.max.gr,clocks.mem,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv,noheader,nounits 2>&1 | head -1),$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | wc -l)"; sleep 5; done' \
               > "$RUN/gpu-samples.csv" 2>&1 &
             echo $! > "$RUN/gpu-sampler.pid"
@@ -705,7 +732,7 @@ jobs:
         run: |
           bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-3.log" "$RUN/scenarios-4.log" "$RUN/scenarios-5.log" "$RUN/scenarios-6.log" "$RUN/scenarios-7.log" "$RUN/scenarios-8.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/join-logs" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
-        if: ${{ always() }}
+        if: ${{ always() && env.GPU_STATE == '1' }}
         run: |
           [ -f "$RUN/gpu-sampler.pid" ] && kill "$(cat "$RUN/gpu-sampler.pid")" 2> /dev/null || true
           f="$RUN/gpu-samples.csv"
@@ -749,12 +776,12 @@ jobs:
   perf:
     name: Perf budgets (report-only, server GPU)
     needs: [plan, package, linux-cpu, linux-gpu] # (#3408) after the GPU job: they share the GPU lock
-    # (#3568) the nightly or on demand only: it held the GPU 50+ min per full run. (A comment cannot sit inside the ${{ }} below:
-    # GitHub fails to parse the whole workflow and every dispatch is refused.)
+    # (#3568) On demand only, a dispatch with perf (any tier): it held the GPU 50+ min per run; no schedule (the nightly,
+    # the Thursday weekly run) or push runs it. (A comment cannot sit inside the ${{ }} below: GitHub fails to parse the
+    # whole workflow and every dispatch is refused.)
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
-      && needs.plan.outputs.tier == 'full'
-      && (github.event.schedule == '0 5 * * 4' || inputs.perf)
+      && github.event_name == 'workflow_dispatch' && inputs.perf
       && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 240
@@ -762,12 +789,16 @@ jobs:
       TIER: ${{ needs.plan.outputs.tier }}
       RAYLIBGAME_SCENARIO_SKIP_FILE: ''
       RAYLIBGAME_BAKE_MUST_HIT: '1'
+      GPU_STATE: '1' # (#1447) a perf run always samples the GPU (the budgets' note points at the summary)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -793,7 +824,11 @@ jobs:
           mkdir -p "$RUN/join-logs"
           # (#1447) The GPU's state every 5 s for the whole job (performance state, clocks, utilisation, memory, the
           # processes on it): the runner's fluid step ran ~35x slower than the PC's, and the GPU is shared by three runners.
-          if command -v nvidia-smi > /dev/null; then
+          # On demand only (GPU_STATE): off, no nvidia-smi runs and an earlier run's samples and pid file in this slot go.
+          rm -f "$RUN/gpu-samples.csv" "$RUN/gpu-sampler.pid"
+          if [ "$GPU_STATE" != 1 ]; then
+            echo "GPU state sampling off (dispatch with gpu_state or perf to turn it on)"
+          elif command -v nvidia-smi > /dev/null; then
             nohup bash -c 'while :; do echo "$(date -u +%H:%M:%S),$(nvidia-smi --query-gpu=pstate,clocks.gr,clocks.max.gr,clocks.mem,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv,noheader,nounits 2>&1 | head -1),$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | wc -l)"; sleep 5; done' \
               > "$RUN/gpu-samples.csv" 2>&1 &
             echo $! > "$RUN/gpu-sampler.pid"
@@ -816,18 +851,22 @@ jobs:
             --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
           echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Perf budgets (report-only)
-        # (#1690) The tag:budget scenes 3 times with the GPU to ourselves, the median of each metric against
-        # tools/ci/perf_budgets.txt. Report-only: continue-on-error stays until the user turns blocking on (then drop it and
-        # set PERF_BUDGETS_ENFORCE to 1: a miss over 20% fails the step, up to 20% only warns). Timing gates stay off.
-        # (#1768) Nightly and integration branches only: a PR's runner run skips it (it waited up to 30 min for the GPU).
-        # (#2353) Full tier only: a batch or bot-dispatched run skips it too (~21 min); the nightly keeps showing regressions.
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
+        # (#1690) The tag:budget scenes 3 times with the GPU to ourselves, the median of each metric against the GPU
+        # vendor's limits (tools/ci/perf_budgets.txt for NVIDIA, perf_budgets_<vendor>.txt otherwise). Report-only:
+        # continue-on-error stays until the user turns blocking on (then drop it and set PERF_BUDGETS_ENFORCE to 1: a miss
+        # over 20% fails the step, up to 20% only warns). Timing gates stay off.
+        # (#2353, #3568) The job runs only on a dispatch with perf, so the step no longer checks the tier.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 120 # (up to 30 min waiting for the lock per run, then ~2 min per scene)
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_TIMING_GATES: "0"
           PERF_BUDGETS_ENFORCE: "0"
+          # (#3568) The vendor (perf_budgets.sh): first the GL renderer each results.json records (the process that measured),
+          # then the game's "GPU: <vendor> / <renderer>" line (stderr, the lock log appended below) or "HEADLESS: EGL" line
+          # (stdout) in these logs, then PERF_BUDGETS_VENDOR from the runner's environment. Not known: nothing is judged.
+          PERF_BUDGETS_GPU_LOG: ${{ env.RUN }}/perf-budget-1.log ${{ env.RUN }}/prebake.log
         run: |
           set +e
           dirs=()
@@ -848,7 +887,7 @@ jobs:
           PERF_BUDGETS_NOTE="GPU clocks, utilisation and temperature over the job: see the 'GPU over the job' summary below (gpu-samples.csv in the results)." \
             bash "$GITHUB_WORKSPACE/tools/ci/perf_budgets.sh" "${dirs[@]}"
       - name: GPU state over the job (#1447)
-        if: ${{ always() }}
+        if: ${{ always() && env.GPU_STATE == '1' }}
         run: |
           [ -f "$RUN/gpu-sampler.pid" ] && kill "$(cat "$RUN/gpu-sampler.pid")" 2> /dev/null || true
           f="$RUN/gpu-samples.csv"
@@ -908,8 +947,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ env.LATE != '1' }}
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
+      - name: Pinned checkout sha (#4799)
+        if: ${{ env.LATE != '1' }}
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         if: ${{ env.LATE != '1' }}
         env:
@@ -1008,3 +1051,20 @@ jobs:
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             -f description="a $TIER run passed on this commit (${KNOWN:-0} known failures): the timed batch skips it" > /dev/null
           echo "self-hosted/passed on ${SHA:0:8} ($TIER run, ${KNOWN:-0} known failures)" >> "$GITHUB_STEP_SUMMARY"
+
+  sanitizer:
+    name: Nightly sanitizer (game_tests_san, #3589)
+    needs: plan
+    if: ${{ github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.sha != '' }}
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 50
+      - name: Paths and slot (tools/ci/selfhosted_env.sh)
+        run: bash tools/ci/selfhosted_env.sh
+      - name: Build and run game_tests_san (ASan+UBSan)
+        run: bash tools/ci/compile_slot.sh -- bash tools/ci/sanitizer_run.sh

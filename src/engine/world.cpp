@@ -1,4 +1,6 @@
 #include "world.h"
+#include <cstdio>
+#include <cstdlib>
 #include "profiler.h"
 #include "mainbudget.h"
 #include "frames.h"
@@ -13,6 +15,7 @@
 #include "worldtypes.h"
 #include "factory.h"
 #include "fluid.h"
+#include "fluid_render.h"
 #include "saveversion.h"
 #include "savemigrate.h"
 #include "net.h"
@@ -39,6 +42,8 @@
 #include "starmath.h"
 #include <cstring>
 #include <deque>
+#include <list>
+#include <map>
 #include <mutex>
 #include <future>
 #include <random>
@@ -69,6 +74,44 @@ namespace {
     std::mutex resultsMutex;
     std::atomic<long long> gRequests{ 0 }, gBuilt{ 0 }, gSkipped{ 0 }, gDropped{ 0 }; // streaming counters (#258)
     long long gLodFades = 0; // nodes faded out into their replacements (#243)
+    // (#4895) The unedited density block of nodes that were edit-remeshed, kept so the next stroke on the node skips
+    // the height grid, the GPU round trip and the cave/island prep. The block holds no player edits (they are added on a
+    // copy in BuildChunkMeshFromBase), so what fully determines it is the field (the world's immutable terrain) and the
+    // node: a new world/field never hits (the weak_ptr expires or points elsewhere), edits need no invalidation.
+    // Bounded LRU; entries are shared_ptrs to immutable data, so a hit is used on a worker without holding the lock.
+    class BaseBlockCache {
+    public:
+        struct Hit { std::shared_ptr<const std::vector<float>> base; std::shared_ptr<const PlanetField::BlockGrid> grid; };
+        static constexpr size_t kMax = 64; // about 12 MB at 190 KB a block
+        Hit find(const std::shared_ptr<const DensityField>& field, const NodeKey& key) {
+            std::lock_guard<std::mutex> lock(m);
+            for (auto it = lru.begin(); it != lru.end(); ++it) {
+                if (!(it->key == key) || it->field.lock() != field) continue;
+                lru.splice(lru.begin(), lru, it); // most recent first
+                ++hits;
+                return { it->base, it->grid };
+            }
+            ++misses;
+            return {};
+        }
+        // Copies the block (the batch it came from holds many blocks and is freed with the readback).
+        void put(const std::shared_ptr<const DensityField>& field, const NodeKey& key, const float* base, size_t count, std::shared_ptr<const PlanetField::BlockGrid> grid) {
+            auto copy = std::make_shared<const std::vector<float>>(base, base + count); // outside the lock
+            std::lock_guard<std::mutex> lock(m);
+            for (auto it = lru.begin(); it != lru.end(); ++it)
+                if (it->key == key && it->field.lock() == field) { lru.erase(it); break; }
+            lru.push_front({ key, field, std::move(copy), std::move(grid) });
+            while (lru.size() > kMax) lru.pop_back();
+        }
+        void clear() { std::lock_guard<std::mutex> lock(m); lru.clear(); }
+        size_t size() { std::lock_guard<std::mutex> lock(m); return lru.size(); }
+        std::atomic<long long> hits{ 0 }, misses{ 0 };
+    private:
+        struct Entry { NodeKey key; std::weak_ptr<const DensityField> field; std::shared_ptr<const std::vector<float>> base; std::shared_ptr<const PlanetField::BlockGrid> grid; };
+        std::mutex m;
+        std::list<Entry> lru;
+    };
+    BaseBlockCache gBaseBlocks;
     // RAYLIBGAME_STREAM_OLD=1: the streaming before #258/#261 (no request cap, no retention, no telescope keep, no free
     // cap, FIFO uploads), an A/B switch for --bench-fly.
     const bool gStreamOld = [] { const char* e = getenv("RAYLIBGAME_STREAM_OLD"); return e && e[0] == '1'; }();
@@ -105,7 +148,11 @@ namespace {
     std::atomic<int> gWaterInFlight{ 0 };      // water-only rebuilds queued or running (capped: they go ahead of view builds)
     std::atomic<long long> gWaterFullBuilds{ 0 }; // full chunk builds asked for by water (a node without its water cache)
     struct WaterToken { WaterToken() { ++gWaterInFlight; } ~WaterToken() { --gWaterInFlight; } }; // held by a water job's closure (run or dropped)
-    std::unique_ptr<JobSystem> jobs;
+    // The shared pool (#4978). jobsPtr is read lock-free, written under jobsM. jobsState: 0 open, 1 closing (WorldJobs_Shutdown is
+    // joining the workers), 2 closed. Only an open state may create the pool, so a job running during the join cannot build a new one.
+    std::atomic<JobSystem*> jobsPtr{ nullptr };
+    std::atomic<int> jobsState{ 0 };
+    std::mutex jobsM;
 
     std::unordered_map<uint64_t, Planetoid*> planetoidRegistry; // main thread only
     uint64_t nextPlanetoidId = 1;
@@ -116,12 +163,39 @@ namespace {
     long buildCount = 0;
 
     JobSystem& Jobs() {
-        if (!jobs) { jobs = std::make_unique<JobSystem>(); jobs->setBackgroundFrom(kBackgroundPriority); } // ring builds are background (#296)
-        return *jobs;
+        if (JobSystem* p = jobsPtr.load(std::memory_order_acquire)) return *p;
+        std::lock_guard<std::mutex> lock(jobsM);
+        if (JobSystem* p = jobsPtr.load(std::memory_order_acquire)) return *p;
+        if (jobsState.load() != 0) { fprintf(stderr, "WorldJobs() after WorldJobs_Shutdown(): the pool is closed (#4978)\n"); std::abort(); }
+        JobSystem* np = new JobSystem();
+        np->setBackgroundFrom(kBackgroundPriority); // ring builds are background (#296)
+        jobsPtr.store(np, std::memory_order_release);
+        return *np;
     }
 }
 
 JobSystem& WorldJobs() { return Jobs(); }
+// (#4978) A worker still running a tree-tile job read the function-local static CaveCache (voxel.cpp Caves()) while exit()
+// destroyed it. The pool is constant-initialised, so it was destroyed after that static. Called at the end of main, with the
+// statics alive: queued jobs are dropped, running ones finish, the workers are joined. The state turns closing before the join and
+// jobsPtr stays set until it ends: a running job that calls WorldJobs() gets the pool being destroyed (its submits are dropped,
+// ParallelParts then runs every part on the caller) and never builds a second pool.
+void WorldJobs_Shutdown() {
+    JobSystem* p;
+    {
+        std::lock_guard<std::mutex> lock(jobsM);
+        if (jobsState.load() != 0) return; // already closing or closed
+        p = jobsPtr.load();
+        jobsState.store(p ? 1 : 2);
+    }
+    if (!p) return;
+    delete p; // joins the workers
+    std::lock_guard<std::mutex> lock(jobsM);
+    jobsPtr.store(nullptr, std::memory_order_release);
+    jobsState.store(2);
+}
+bool WorldJobs_Closed() { return jobsState.load() == 2 && jobsPtr.load() == nullptr; }
+void WorldJobs_ReopenForTests() { std::lock_guard<std::mutex> lock(jobsM); if (jobsState.load() == 2) jobsState.store(0); }
 
 // ---------------------------------------------------------------------------------------------
 // Planetoid
@@ -705,7 +779,7 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
             Shader sh = shader;
             material.shader = sh;
             rlEnableShader(sh.id);
-            if (bind) bind(sh);
+            Translucent_BindOnce(bind, sh);
             SetShaderValue(sh, occluderLoc, occluder.data(), SHADER_UNIFORM_VEC4);
             const int field = 2, off = 0;
             const float t = (float)fmod(GetTime(), 3600.0), whole = 1.0f;
@@ -757,6 +831,9 @@ void Planetoid::draw(const RenderContext& ctx) {
         GpuTimer_Mark("parts"); // #134: parts timed apart from the terrain after them
     }
     if (drawList.empty() || !ctx.terrainMaterial) return;
+    // #4834 (LOD pop meter): a scenario can draw a chosen list (e.g. prevDrawList) with this frame's context.
+    const std::vector<Chunk*>* list = &drawList;
+    if (gScenarioDrawTerrain) if (const std::vector<Chunk*>* chosen = gScenarioDrawTerrain(prevDrawList, ctx)) list = chosen;
     const ChunkPlacer placer(*this, ctx.renderOrigin);
     if (ctx.partShader) SubmitTranslucentGround(*this, ctx, placer);
     ChunkBatch batch(*ctx.terrainMaterial, ctx.terrainLayers, ctx.terrainLayersLoc); // bound once for all chunks
@@ -784,7 +861,7 @@ void Planetoid::draw(const RenderContext& ctx) {
             c->fadeOut = false; c->fadeT0 = -1.0;
             return true;
         }), drawList.end());
-    for (Chunk* c : drawList) {
+    for (Chunk* c : *list) {
         if (!gOcclusionSkip.empty() && gOcclusionSkip.count(c)) continue; // #134 experiment
         if (c->arena.valid()) { if (c->isActive) TerrainArena_Queue(c->arena, c->clipLocal(), c->lodFade(now)); continue; }
         if (c->fadeOut) continue; // per-chunk draws (RAYLIBGAME_ARENA=0) have no cross-fade: the new node only (#243)
@@ -802,11 +879,12 @@ void Planetoid::draw(const RenderContext& ctx) {
             // (#910) Not the nodes near the camera: walking moves the eye between frames, and ground hidden from last frame's eye
             // was culled for a frame while visible from this one (grass over nothing). RAYLIBGAME_HIZ_NEAR (m, default 64).
             static const float hizNear = getenv("RAYLIBGAME_HIZ_NEAR") ? (float)atof(getenv("RAYLIBGAME_HIZ_NEAR")) : 64.0f;
-            cull.hizCam = toLocal(ctx.cameraPos); cull.hizNear = hizNear;
+            cull.hizCam = toLocal(ctx.cameraPos);
+            cull.hizNear = Taa::HiZGuard(hizNear, Vector3Distance(cull.hizCam, hizCamLocal)); // (#4842) scales with the eye step
         }
     }
     const int n = TerrainArena_Flush(ctx.terrainMaterial->shader.id, false, bodyNow, cull);
-    if (hizBodyFrame != SceneTarget_Frame()) { hizBody = bodyNow; hizBodyFrame = SceneTarget_Frame(); } // the first draw this frame
+    if (hizBodyFrame != SceneTarget_Frame()) { hizBody = bodyNow; hizCamLocal = toLocal(ctx.cameraPos); hizBodyFrame = SceneTarget_Frame(); } // the first draw this frame
     if (ctx.drawCalls) *ctx.drawCalls += n; // listed (the GPU culls some of them)
 }
 
@@ -914,6 +992,30 @@ void Planetoid::drawDepthOnly(const RenderContext& ctx) {
 // Node requests / results
 // ---------------------------------------------------------------------------------------------
 
+static float DistanceToBox(Vector3 p, Vector3 lo, Vector3 hi);
+// (#4900) True when every sample of the GPU block provably reads as air, so the density pass can be skipped. A sample's
+// density is ISO + G * (surface - d) plus terms that all vanish more than 15 m over the ground, except the 3D terrain band
+// (up to 50 m over the ground; zero where a column's mask is 0) and floating islands (the block's list; each lies inside a
+// ball). `surface` is interpolated from the grid's nodes, so it never exceeds their maximum. The margin (8 m) covers rounding.
+static bool BlockProvablyAir(const PlanetField& pf, const GpuBlockJob& job) {
+    if (job.grid.h.empty() || job.grid.cols.size() != job.grid.h.size()) return false;
+    const Vector3 o = job.block.origin;
+    const float ext = job.block.stride * (float)(job.block.E - 1);
+    const Vector3 lo = o, hi = { o.x + ext, o.y + ext, o.z + ext };
+    float hmax = 0.0f, mmax = 0.0f; // 0: above the sea too, so no generated water
+    for (float v : job.grid.h) hmax = std::max(hmax, v);
+    for (const auto& c : job.grid.cols) mmax = std::max(mmax, c.mask);
+    const float dmin = sqrtf(Vector3LengthSqr({ std::max({ lo.x, 0.0f, -hi.x }), std::max({ lo.y, 0.0f, -hi.y }), std::max({ lo.z, 0.0f, -hi.z }) }));
+    if (!(dmin > pf.radius + hmax + (mmax > 0.0f ? 50.0f : 15.0f) + 8.0f)) return false;
+    for (size_t i = 0; i + 12 <= job.islands.size(); i += 12) { // cell x, y, z, ok; dir xyz, waist; r, depth, 0, 0
+        const float* e = &job.islands[i];
+        const Vector3 c = { e[4] * e[7], e[5] * e[7], e[6] * e[7] };
+        const float reach = sqrtf((1.5f * e[8]) * (1.5f * e[8]) + std::max(30.0f, e[9] + 6.0f) * std::max(30.0f, e[9] + 6.0f)) + 8.0f;
+        if (!(DistanceToBox(c, lo, hi) > reach)) return false;
+    }
+    return true;
+}
+
 static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     ++gRequests;
     if (gTraceOn.load(std::memory_order_relaxed)) {
@@ -958,17 +1060,56 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
         data.editRev = rev;
         const auto* pf = gpu ? dynamic_cast<const PlanetField*>(field.get()) : nullptr;
         if (pf) {
+            // (#4895) An edited node's unedited block from an earlier stroke: straight to the mesh build.
+            const BaseBlockCache::Hit hit = gBaseBlocks.find(field, key);
+            if (hit.base) {
+                BuildChunkMeshFromBase(*field, *edits, data, hit.base->data(), 0.0f, hit.grid.get(), hit.grid);
+                TraceMark(id, key, &NodeTrace::meshed);
+                std::lock_guard<std::mutex> lock(resultsMutex);
+                results.push_back(std::move(data));
+                ++gBuilt;
+                return;
+            }
             const auto t0 = std::chrono::steady_clock::now();
             GpuBlockJob job;
             job.block = ChunkBlockOf(key);
             // (#1058) Counted for cost checks: blocks on the GPU, and those the cave-segment limit (kGpuCaveSegsMax) sends to the CPU path.
-            static std::atomic<int> gCaveGpuBlocks{ 0 }, gCaveCpuBlocks{ 0 };
-            static const bool caveCountReport = (atexit([] { printf("bench: cave blocks: %d on the GPU, %d over the %d-segment limit (CPU path)\n", gCaveGpuBlocks.load(), gCaveCpuBlocks.load(), PlanetField::kGpuCaveSegsMax); }), true);
+            static std::atomic<int> gCaveGpuBlocks{ 0 }, gCaveCpuBlocks{ 0 }, gCaveMaxSegs{ 0 };
+            static const bool caveCountReport = (atexit([] { printf("bench: cave blocks: %d on the GPU, %d over the %d-segment limit (CPU path), most segments in one block %d\n", gCaveGpuBlocks.load(), gCaveCpuBlocks.load(), PlanetField::kGpuCaveSegsMax, gCaveMaxSegs.load()); }), true);
             (void)caveCountReport;
             const bool prepOk = pf->prepareBlock(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.grid) &&
                                 pf->blockIslands(job.block.origin, job.block.stride, job.block.E, job.islands, 64);
             const bool caveOk = prepOk && pf->blockCaveSegs(job.block.origin, job.block.stride, job.block.E, job.block.footprint, job.caveSegs, PlanetField::kGpuCaveSegsMax);
+            if (prepOk) { const int n = (int)(job.caveSegs.size() / 24); int m = gCaveMaxSegs.load(); while (n > m && !gCaveMaxSegs.compare_exchange_weak(m, n)) {} } // (#4896) the list is filled even when over the cap
             if (caveOk) ++gCaveGpuBlocks; else if (prepOk) ++gCaveCpuBlocks;
+            // (#4900) A block far over the ground (and clear of islands, edits and water) is all air: build its mesh from a constant
+            // air block, no GPU pass. The result is kept only if it holds nothing that depends on the density values, else the
+            // normal path runs. Edit remeshes (priority < 0) keep the base block, so they always sample.
+            static const bool skipAirOn = !(getenv("RAYLIBGAME_SKIP_AIR") && getenv("RAYLIBGAME_SKIP_AIR")[0] == '0'); // A/B
+            static std::atomic<int> gAirTried{ 0 }, gAirSkipped{ 0 };
+            static const bool airReport = (atexit([] { printf("bench: uniform-air blocks (#4900): %d skipped the GPU of %d tried\n", gAirSkipped.load(), gAirTried.load()); }), true);
+            (void)airReport;
+            if (caveOk && skipAirOn && priority >= 0.0f && BlockProvablyAir(*pf, job)) {
+                ++gAirTried;
+                const float pad = 3.0f * job.block.stride + 1.0f, ext = job.block.stride * (float)(job.block.E - 1);
+                std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>> nearEdits;
+                edits->chunksIn(Vector3AddValue(job.block.origin, -pad), Vector3AddValue(job.block.origin, ext + pad), nearEdits);
+                if (nearEdits.empty()) {
+                    const size_t n = (size_t)job.block.E * job.block.E * job.block.E;
+                    const std::vector<float> air(n, ISO_LEVEL - DENSITY_GRADIENT * 8.0f);
+                    ChunkMeshData tmp = data;
+                    BuildChunkMeshFromBase(*field, *edits, tmp, air.data(), 0.0f, &job.grid);
+                    if (tmp.positions.empty() && tmp.waterPositions.empty() && tmp.transPositions.empty() && tmp.grass.empty() && tmp.indices.empty() &&
+                        tmp.waterIndices.empty() && !tmp.waterCache && !tmp.overflow) {
+                        ++gAirSkipped;
+                        TraceMark(id, key, &NodeTrace::meshed);
+                        std::lock_guard<std::mutex> lock(resultsMutex);
+                        results.push_back(std::move(tmp));
+                        ++gBuilt;
+                        return;
+                    }
+                }
+            }
             if (caveOk) { // (#615) else the CPU path
                 const float prepMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 job.keep = field;
@@ -977,11 +1118,12 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 job.priority = priority; // edits (negative) go ahead of background LOD builds
                 auto shared = std::make_shared<ChunkMeshData>(std::move(data));
                 auto grid = std::make_shared<const PlanetField::BlockGrid>(job.grid); // the materials read the surface from it (#148)
-                job.done = [field, edits, shared, wanted, version, priority, prepMs, token, grid](std::shared_ptr<const float> batch, size_t offset) {
+                job.done = [field, edits, shared, wanted, version, priority, prepMs, token, grid, key, E = job.block.E](std::shared_ptr<const float> batch, size_t offset) {
                     TraceMark(shared->planetoidId, shared->key, &NodeTrace::gpuDone);
                     JobSystem::tagNext(JobTag::ChunkMesh);
-                    Jobs().submit(priority, [field, edits, shared, wanted, version, prepMs, batch, offset, token, grid] {
+                    Jobs().submit(priority, [field, edits, shared, wanted, version, prepMs, batch, offset, token, grid, key, E, priority] {
                         if (wanted->load() != version) { ++gSkipped; return; }
+                        if (priority < 0.0f) gBaseBlocks.put(field, key, batch.get() + offset, (size_t)E * E * E, grid); // an edit remesh (#4895)
                         BuildChunkMeshFromBase(*field, *edits, *shared, batch.get() + offset, prepMs, grid.get(), grid);
                         TraceMark(shared->planetoidId, shared->key, &NodeTrace::meshed);
                         std::lock_guard<std::mutex> lock(resultsMutex);
@@ -1490,6 +1632,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         }
         gLodUncovered[p.id] = uncovered;
     }
+    if (gScenarioDrawTerrain) p.prevDrawList = p.drawList; // #4834: keep the outgoing list for the LOD pop meter only when a scenario hook is set (default: no copy)
     p.drawList = std::move(draw);
 
     // Clip the one-cell overlap on axes where the +neighbour is drawn at the same level (it would
@@ -1775,6 +1918,48 @@ void PlaceBodyOnOrbit(Planetoid& p) {
     p.linearVelocity = Vector3Add(parent.linearVelocity, { (float)(-s * v), 0.0f, (float)(c * v) });
 }
 
+// (#1279 part 3) A captured Belt rock moves ballistically under its orbit parent's gravity, in
+// fixed steps of kCaptureStep s (deterministic; leftover time carries in capturedAccum).
+constexpr double kCaptureStep = 0.05; // s: one integration step
+
+double CaptureMu(const Planetoid& b) { // as rocket.cpp's Mu: surface gravity times R squared, m^3/s^2
+    const double R = b.gravityRadius > 0.0f ? b.gravityRadius : (double)b.radius * b.scale;
+    return (double)b.surfaceGravity * R * R;
+}
+
+void CaptureStep(Planetoid& p, double dt) {
+    Planetoid* parent = p.orbitParent && Planetoid::find(p.orbitParentId) == p.orbitParent ? p.orbitParent : nullptr;
+    p.capturedAccum += dt;
+    while (p.capturedAccum >= kCaptureStep) {
+        p.capturedAccum -= kCaptureStep;
+        if (parent) {
+            const DVec3 rel = p.worldPos - parent->worldPos;
+            const double r = rel.length();
+            if (r > 1.0) p.linearVelocity = Vector3Add(p.linearVelocity, DVec3(rel * (-CaptureMu(*parent) / (r * r * r)) * kCaptureStep).toFloat());
+        }
+        p.worldPos = p.worldPos + DVec3(p.linearVelocity) * kCaptureStep;
+    }
+}
+
+// (#1279 part 3) Anchor a captured Belt rock: circularise it at its current radius about its orbit
+// parent, prograde in the parent's equatorial (XZ) plane as PlaceBodyOnOrbit does (the formula of
+// BeltCapture's anchor-velocity helper (chunk 1 adds it), inlined: engine does not include
+// space headers). The rock stays
+// captured: it rides the circular orbit ballistically; orbitRadius/orbitPhase stay as they are (a
+// captured rock never uses the analytic path). False when not captured, no valid orbit parent, or
+// on the parent's axis (no XZ radius).
+bool CaptureAnchor(Planetoid& p) {
+    if (!p.captured || !p.orbitParent || Planetoid::find(p.orbitParentId) != p.orbitParent) return false;
+    const Planetoid& parent = *p.orbitParent;
+    const DVec3 rel = p.worldPos - parent.worldPos;
+    const double r = rel.length(), tl = sqrt(rel.x * rel.x + rel.z * rel.z);
+    if (r <= 1.0 || tl <= 0.0) return false;
+    const double v = CaptureMu(parent) > 0.0 ? sqrt(CaptureMu(parent) / r) : 0.0; // m/s at radius r
+    p.linearVelocity = Vector3Add(parent.linearVelocity, DVec3(-rel.z * (v / tl), 0.0, rel.x * (v / tl)).toFloat());
+    p.capturedAccum = 0.0; // start the fixed steps fresh on the new circular orbit
+    return true;
+}
+
 void advanceBodies(Scene& world, float dt) {
     // Runs at the start of the frame, before the player/ship update, so riders follow this
     // frame's transform (spinning here after they moved left them one frame behind the surface).
@@ -1805,7 +1990,8 @@ void advanceBodies(Scene& world, float dt) {
             p->spinPhaseFor = p->spin;
             p->spinAngleSet = true;
         }
-        if (p->orbitParent) { PlaceBodyOnOrbit(*p); moved = true; } // parents come first in the list
+        if (p->captured) { CaptureStep(*p, (double)dt); moved = true; } // (#1279 part 3) captured: ballistic, not the analytic path
+        else if (p->orbitParent) { PlaceBodyOnOrbit(*p); moved = true; } // parents come first in the list
     }
     if (moved) world.syncRenderPositions();
     if (Star_Active()) world.sunDirection = Star_SunDirection(worldTime).toFloat(); // (#1273) light from the star's position
@@ -1890,13 +2076,23 @@ static void UpdateWater(Scene& world) {
     }
     // Water caches only for nodes on screen (#382 review: ring and cached nodes kept ~160 KB each, past 128 MB): a node
     // out of the draw list for 5 s drops it; drawn again, its next water change costs one full build.
+    // (#4867) Spread over kSweepSlices frames: a pass starts every 2 s and each frame walks 1/16 of every body's hash buckets
+    // (a one-frame walk over the ~40k-node ring was a periodic hitch). A rehash between slices can make a pass skip or repeat a
+    // few nodes; the next pass catches them.
     static double lastSweep = 0.0;
-    if (now - lastSweep > 2.0) {
-        lastSweep = now;
+    static int sweepSlice = -1; // -1: no pass running, else the next slice
+    constexpr int kSweepSlices = 16;
+    if (sweepSlice < 0 && now - lastSweep > 2.0) { lastSweep = now; sweepSlice = 0; }
+    if (sweepSlice >= 0) {
         for (auto& obj : world.objects)
-            if (auto* p = dynamic_cast<Planetoid*>(obj.get()))
-                for (auto& n : p->nodes)
-                    if (n.second->waterCache && !n.second->waterBusy && now - n.second->waterDrawnAt > 5.0) n.second->waterCache.reset();
+            if (auto* p = dynamic_cast<Planetoid*>(obj.get())) {
+                const size_t bc = p->nodes.bucket_count();
+                const size_t from = bc * (size_t)sweepSlice / kSweepSlices, to = bc * (size_t)(sweepSlice + 1) / kSweepSlices;
+                for (size_t b = from; b < to; ++b)
+                    for (auto it = p->nodes.begin(b); it != p->nodes.end(b); ++it)
+                        if (it->second->waterCache && !it->second->waterBusy && now - it->second->waterDrawnAt > 5.0) it->second->waterCache.reset();
+            }
+        if (++sweepSlice >= kSweepSlices) sweepSlice = -1;
     }
     int budget = 64; // water jobs a frame
     // In flight at once: half the workers, so streaming always has the rest (a draining pond kept hundreds a second going).
@@ -1931,6 +2127,23 @@ static void UpdateWater(Scene& world) {
         }
     }
 }
+
+// (#939) Tree update gate: true when TreeSystem::update must run this frame. frame: frames since
+// the last run (0 = never); forced: a tree-affecting event since.
+static bool TreeUpdateDue(Vector3 camLocal, const Vector3& lastCam, uint64_t frame, bool forced) {
+    if (frame == 0 || forced) return true;
+    if (frame % 10 == 0) return true; // safety net
+    return Vector3Distance(camLocal, lastCam) > 0.25f; // a cut/teleport moves it far
+}
+struct TreeGateState { Vector3 lastCam{ 0.0f, 0.0f, 0.0f }; uint64_t frame = 0; std::shared_ptr<const TerrainDeltas> lastEdits; };
+// One frame of the gate: true = run update now. A run sets frame to 1 (0 stays "never ran"); a skip counts up, so the
+// tenth call after a run runs again.
+static bool TreeGateStep(TreeGateState& g, Vector3 camLocal, bool forced) {
+    if (!TreeUpdateDue(camLocal, g.lastCam, g.frame, forced)) { ++g.frame; return false; }
+    g.frame = 1; g.lastCam = camLocal;
+    return true;
+}
+static std::unordered_map<uint64_t, TreeGateState> gTreeGates; // (#939) per body, keyed by body id
 
 void worldUpdate(Scene& world, float uploadBudgetMs) {
     PROFILE_FUNCTION();
@@ -2140,7 +2353,13 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             std::vector<Vector3> extra; // other interest centres on this body (#318)
             for (const InterestCentre& c : gInterestCentres) if (c.body == p->id) extra.push_back(c.local);
             p->trees->setInterest(std::move(extra));
-            p->trees->update(*p, p->toLocal(world.camera.position));
+            TreeGateState& g = gTreeGates[p->id]; // (#939)
+            const Vector3 camLocal = p->toLocal(world.camera.position);
+            const bool forced = g.lastEdits != p->edits; // an edit or a load swapped the body's deltas
+            if (TreeGateStep(g, camLocal, forced)) {
+                g.lastEdits = p->edits;
+                p->trees->update(*p, camLocal);
+            }
         }
 
     GpuTimer_CpuMark("w-trees");
@@ -2574,14 +2793,23 @@ static bool CopyWholeFile(const std::string& src, const std::string& dst) {
 // a run that baked (or a shared copy that is missing) puts the save's bake there. shared "" = off.
 bool SharedBake_Before(const std::string& cache, const std::string& shared) {
     std::error_code ec;
-    return !shared.empty() && !std::filesystem::exists(cache, ec) && std::filesystem::exists(shared, ec) && CopyWholeFile(shared, cache);
+    if (shared.empty()) return false;
+    // (#4894) The river network sits beside the bake (<cache>.rivers, keyed on its own): it comes along, or every new save rebuilds it.
+    if (!std::filesystem::exists(cache + ".rivers", ec) && std::filesystem::exists(shared + ".rivers", ec)) CopyWholeFile(shared + ".rivers", cache + ".rivers");
+    return !std::filesystem::exists(cache, ec) && std::filesystem::exists(shared, ec) && CopyWholeFile(shared, cache);
 }
 void SharedBake_After(const std::string& cache, const std::string& shared, bool baked) {
     std::error_code ec;
-    if (shared.empty() || !std::filesystem::exists(cache, ec) || (!baked && std::filesystem::exists(shared, ec))) return;
+    if (shared.empty()) return;
     const std::filesystem::path dir = std::filesystem::path(shared).parent_path();
-    if (!dir.empty()) std::filesystem::create_directories(dir, ec);
-    CopyWholeFile(cache, shared);
+    if (std::filesystem::exists(cache, ec) && (baked || !std::filesystem::exists(shared, ec))) {
+        if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+        CopyWholeFile(cache, shared);
+    }
+    if (std::filesystem::exists(cache + ".rivers", ec) && (baked || !std::filesystem::exists(shared + ".rivers", ec))) {
+        if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+        CopyWholeFile(cache + ".rivers", shared + ".rivers");
+    }
 }
 
 void generateWorld(Scene& world) {
@@ -2609,6 +2837,7 @@ void generateWorld(Scene& world) {
             // Planet terrain: radius is sea level, where gravity's reference surface sits too; the
             // LOD root must also cover the highest mountains.
             auto field = std::make_shared<PlanetField>(seed, radius, wp.airless);
+            field->setBodyResources(wp.resources); // (#1276) a moon places the ores its world file's resources list names (Luna: anorthite)
             const bool sandbox = gSandboxWorld && kind == BodyKind::Planet; // #662: a flat test plane (no bake, no trees)
             if (wp.newWorld) field->setGenParams(WorldGenParams_ForSave(WorldSavePath())); // #504: the New World screen's choice (defaults without one)
             if (sandbox) field->setSandbox();
@@ -2626,7 +2855,7 @@ void generateWorld(Scene& world) {
                 if (SharedBake_Before(cache, shared)) LOG_INFO("World", "the bake cache of this world from %s (#2371)\n", shared.c_str());
                 const int bakesBefore = ErosionBakeCount();
                 std::atomic<bool> baked{ false };
-                std::thread bake([&] { field->bakeErosion(cache); baked.store(true); });
+                std::thread bake([&] { field->bakeErosion(cache); field->rivers(); baked.store(true); }); // (#4894) the network is built (or loaded) here, inside the loading screen, so the shared copy below has it
                 while (!baked.load()) {
                     // A cache read (a save's own bake) is "loading"; only a real bake says it shapes the world (#505).
                     if (gWorldGenWait) gWorldGenWait(ErosionBaking() ? ErosionBakeProgress() : 0.0f, ErosionBaking() ? "Shaping the world (erosion)" : "Loading the world's terrain");
@@ -2724,6 +2953,7 @@ void BeginWorldStreaming() { generationStart = GetTime(); buildMsTotal = sampleM
 // world and its bake alive), finished results and the upload backlog (18k stayed pending at the menu after a quit).
 void World_ClearStreamingQueues() {
     TerrainGpu_ClearQueued();
+    gBaseBlocks.clear();
     { std::lock_guard<std::mutex> lock(resultsMutex); results.clear(); waterResults.clear(); }
     pendingUploads.clear();
     TerrainGpu_SetHold(false);
@@ -3751,6 +3981,11 @@ TEST(SharedBake, ANewSaveOfTheSameWorldGetsItsBake) {
     EXPECT_EQ(read(shared), "a newer bake");
     EXPECT_FALSE(SharedBake_Before(first, shared)) << "a save's own cache is never replaced";
     EXPECT_EQ(read(first), "an old bake");
+    write(second + ".rivers", "rivers 1");   // (#4894) the network follows the bake, both ways
+    SharedBake_After(second, shared, true);
+    EXPECT_EQ(read(shared + ".rivers"), "rivers 1");
+    SharedBake_Before(dir + "/third.sav.erosion", shared);
+    EXPECT_EQ(read(dir + "/third.sav.erosion.rivers"), "rivers 1") << "a new save gets the shared river network";
     EXPECT_FALSE(SharedBake_Before(dir + "/other.sav.erosion", "")) << "off (MP, scenarios)";
     int leftovers = 0;
     for (const auto& e : fs::recursive_directory_iterator(dir, ec)) leftovers += e.path().string().find(".copy") != std::string::npos;
@@ -3995,5 +4230,198 @@ TEST(GrassBlockers, StatsGetterExistsAndCountersResetToZero) {
     EXPECT_EQ(0L, s.grassBlockerRebuilds);
     EXPECT_EQ(0L, s.grassBlockerCells);
     EXPECT_EQ(0L, s.grassBlockerRemeshes);
+}
+
+// (#4895) The edit remesh's cached unedited block: a hit builds the very same mesh as the uncached path, a new edit shows
+// through it (the block holds no edits), a different field never hits, and the cache stays bounded.
+namespace {
+bool SameFloats(const std::vector<float>& a, const std::vector<float>& b) { return a.size() == b.size() && (a.empty() || !std::memcmp(a.data(), b.data(), a.size() * sizeof(float))); }
+bool SameMesh(const ChunkMeshData& a, const ChunkMeshData& b) {
+    return SameFloats(a.positions, b.positions) && SameFloats(a.normals, b.normals) && SameFloats(a.occlusion, b.occlusion) &&
+           SameFloats(a.tangents, b.tangents) && a.indices == b.indices && a.colors == b.colors && a.matIds == b.matIds;
+}
+// Every edit-lattice sample of the node's box set to v.
+std::shared_ptr<TerrainDeltas> FillDeltas(const NodeKey& key, int16_t v) {
+    auto d = std::make_shared<TerrainDeltas>();
+    std::map<TerrainDeltas::Key, std::shared_ptr<DeltaChunk>> mine;
+    const Vector3 o = key.origin();
+    const int ox = (int)lroundf(o.x / kVoxelSize), oy = (int)lroundf(o.y / kVoxelSize), oz = (int)lroundf(o.z / kVoxelSize);
+    const int n = CHUNK_SIZE << key.level;
+    auto fdiv = [](int a) { return a >= 0 ? a / kDeltaChunk : -((-a + kDeltaChunk - 1) / kDeltaChunk); };
+    for (int z = -2; z < n + 3; ++z)
+        for (int y = -2; y < n + 3; ++y)
+            for (int x = -2; x < n + 3; ++x) {
+                const int wx = ox + x, wy = oy + y, wz = oz + z, cx = fdiv(wx), cy = fdiv(wy), cz = fdiv(wz);
+                auto& c = mine[TerrainDeltas::KeyOf(cx, cy, cz)];
+                if (!c) c = std::make_shared<DeltaChunk>();
+                c->set(((wz - cz * kDeltaChunk) * kDeltaChunk + (wy - cy * kDeltaChunk)) * kDeltaChunk + (wx - cx * kDeltaChunk), v);
+            }
+    for (auto& kv : mine) d->chunks[kv.first] = kv.second;
+    return d;
+}
+}
+
+TEST(BaseBlockCache, HitBuildsTheSameMeshAsTheUncachedPathAndAnEditShowsThrough) {
+    const float R = 32000.0f;
+    auto field = std::make_shared<PlanetField>(42u, R, false);
+    const float size = kVoxelSize * (float)CHUNK_SIZE;
+    NodeKey key{ 0, 0, 0, 0 };
+    ChunkBlock b;
+    PlanetField::BlockGrid grid;
+    std::vector<float> base;
+    ChunkMeshData plain;
+    TerrainDeltas none;
+    bool found = false;
+    for (int y = (int)((R - 300.0f) / size); y <= (int)((R + 300.0f) / size) && !found; ++y) { // a node the surface crosses
+        key = { 0, 0, y, 0 };
+        b = ChunkBlockOf(key);
+        grid = {};
+        ASSERT_TRUE(field->prepareBlock(b.origin, b.stride, b.E, b.footprint, grid));
+        base.assign((size_t)b.E * b.E * b.E, 0.0f);
+        field->sampleBlock(b.origin, b.stride, b.E, b.footprint, grid, base.data());
+        plain = ChunkMeshData{};
+        plain.key = key;
+        BuildChunkMeshFromBase(*field, none, plain, base.data(), 0.0f, &grid);
+        found = !plain.indices.empty();
+    }
+    ASSERT_TRUE(found);
+
+    BaseBlockCache cache;
+    const std::shared_ptr<const DensityField> owner = field;
+    EXPECT_FALSE(cache.find(owner, key).base) << "nothing cached yet";
+    cache.put(owner, key, base.data(), base.size(), std::make_shared<const PlanetField::BlockGrid>(grid));
+    const BaseBlockCache::Hit hit = cache.find(owner, key);
+    ASSERT_TRUE(hit.base);
+    EXPECT_EQ(1, cache.hits.load());
+    EXPECT_EQ(1, cache.misses.load()) << "one miss (the first look), one hit";
+    ASSERT_TRUE(SameFloats(*hit.base, base)) << "the cached block is bit-identical";
+
+    for (int16_t v : { (int16_t)-30000, (int16_t)30000 }) { // an edit, then another: the base is unchanged, the mesh follows the deltas
+        const auto deltas = FillDeltas(key, v);
+        ChunkMeshData uncached, cached;
+        uncached.key = cached.key = key;
+        BuildChunkMeshFromBase(*field, *deltas, uncached, base.data(), 0.0f, &grid);
+        BuildChunkMeshFromBase(*field, *deltas, cached, hit.base->data(), 0.0f, hit.grid.get(), hit.grid);
+        EXPECT_TRUE(SameMesh(uncached, cached)) << "cached == uncached, bit for bit, after the edit " << v;
+        EXPECT_FALSE(SameMesh(uncached, plain)) << "the edit changed the mesh (no stale unedited mesh)";
+    }
+
+    const std::shared_ptr<const DensityField> other = std::make_shared<PlanetField>(42u, R, false); // a new world's field
+    EXPECT_FALSE(cache.find(other, key).base) << "a different field never hits";
+    EXPECT_FALSE(cache.find(owner, NodeKey{ 0, 0, key.y + 1, 0 }).base) << "a different node never hits";
+}
+
+TEST(BaseBlockCache, StaysBoundedAndEvictsTheLeastRecentlyUsed) {
+    BaseBlockCache cache;
+    const std::shared_ptr<const DensityField> field = std::make_shared<PlanetField>(42u, 32000.0f, false);
+    const float block[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
+    cache.put(field, NodeKey{ 0, 0, 0, 0 }, block, 4, nullptr);
+    for (int i = 1; i < (int)BaseBlockCache::kMax; ++i) cache.put(field, NodeKey{ 0, i, 0, 0 }, block, 4, nullptr);
+    EXPECT_EQ(BaseBlockCache::kMax, cache.size());
+    ASSERT_TRUE(cache.find(field, NodeKey{ 0, 0, 0, 0 }).base) << "touched: now the most recent";
+    cache.put(field, NodeKey{ 0, 1000, 0, 0 }, block, 4, nullptr);
+    EXPECT_EQ(BaseBlockCache::kMax, cache.size()) << "bounded";
+    EXPECT_FALSE(cache.find(field, NodeKey{ 0, 1, 0, 0 }).base) << "the least recently used went";
+    EXPECT_TRUE(cache.find(field, NodeKey{ 0, 0, 0, 0 }).base);
+    cache.clear();
+    EXPECT_EQ(0u, cache.size());
+}
+
+static int kPopSeen = -1;
+static const std::vector<Chunk*>* kPopHook(const std::vector<Chunk*>& prev, const RenderContext&) { kPopSeen = (int)prev.size(); return &prev; }
+TEST(LodPopHook, DefaultOffAndSettable) {
+    ASSERT_EQ(gScenarioDrawTerrain, nullptr); // off by default: drawing unchanged
+    const std::vector<Chunk*> empty;
+    RenderContext ctx{};
+    gScenarioDrawTerrain = kPopHook;
+    EXPECT_EQ(gScenarioDrawTerrain(empty, ctx), &empty);
+    EXPECT_EQ(kPopSeen, 0);
+    gScenarioDrawTerrain = nullptr;
+}
+
+TEST(World, LunaFieldCarriesItsWorldFileResources) { // (#1276) the production path: worlds/luna.txt -> field -> anorthite pockets
+    const auto wp = WorldProfile_For("luna", BodyKind::Moon);
+    ASSERT_TRUE(wp) << "resources/data/worlds/luna.txt unread from the repo root";
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(7u, wp->radius, wp->airless); // built the way generateWorld builds a body's field
+    f.setBodyResources(wp->resources);          // the copy generateWorld now does
+    int anor = -1;
+    for (int i = 0; i < PlanetField::OreKindCount(); ++i) if (std::string(PlanetField::OreKindName(i)) == "anorthite") anor = i;
+    ASSERT_GE(anor, 0) << "ores.txt has no anorthite row";
+    int hits = 0, wrong = 0;
+    for (int i = 0; i < 10000; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 10000.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
+        const Vector3 dir = { rr * cosf(a), y, rr * sinf(a) };
+        const int k = f.oreKind(Vector3Scale(dir, f.radius + f.elevation(dir) - 10.0f), 10.0f);
+        if (k == anor) ++hits; else if (k >= 0) ++wrong;
+    }
+    EXPECT_GT(hits, 0) << "no anorthite pocket in 10000 samples 10 m under Luna's surface";
+    EXPECT_EQ(wrong, 0) << "the moon placed an ore worlds/luna.txt does not list";
+    PlanetField::tIgnoreBake = false;
+}
+
+// (#939) TreeUpdateDue: skips while still, runs on move, force or tenth frame.
+TEST(TreesUpdateGate, SkipsWhileStillRunsOnMoveForceOrTenthFrame) {
+    // First frame always runs.
+    EXPECT_TRUE(TreeUpdateDue({1,2,3}, {1,2,3}, 0, false));
+
+    // Frames 1..9 with camera still: skip.
+    for (uint64_t f = 1; f <= 9; ++f)
+        EXPECT_FALSE(TreeUpdateDue({1,2,3}, {1,2,3}, f, false));
+
+    // Camera moved 0.5 m: runs.
+    EXPECT_TRUE(TreeUpdateDue({1.5f, 2, 3}, {1, 2, 3}, 3, false));
+
+    // Camera moved 0.1 m: skips.
+    EXPECT_FALSE(TreeUpdateDue({1.1f, 2, 3}, {1, 2, 3}, 3, false));
+
+    // Forced (edit/load): runs.
+    EXPECT_TRUE(TreeUpdateDue({1,2,3}, {1,2,3}, 3, true));
+
+    // Frame 10 safety net: runs even if still.
+    EXPECT_TRUE(TreeUpdateDue({1,2,3}, {1,2,3}, 10, false));
+
+    // The stateful gate over a still camera: runs on call 1, skips calls 2..10, runs on call 11 (every 10th frame).
+    TreeGateState g;
+    const Vector3 c{ 1, 2, 3 };
+    EXPECT_TRUE(TreeGateStep(g, c, false));
+    for (int i = 0; i < 9; ++i) EXPECT_FALSE(TreeGateStep(g, c, false)) << "call " << i + 2;
+    EXPECT_TRUE(TreeGateStep(g, c, false));
+    EXPECT_FALSE(TreeGateStep(g, c, false));
+    EXPECT_TRUE(TreeGateStep(g, Vector3{ 5, 2, 3 }, false)); // a move runs at once
+    EXPECT_FALSE(TreeGateStep(g, Vector3{ 5, 2, 3 }, false));
+    EXPECT_TRUE(TreeGateStep(g, Vector3{ 5, 2, 3 }, true));  // a forced run
+}
+
+// (#1279 part 3) A captured rock on a circular orbit stays on it under fixed-step ballistic motion.
+TEST(BeltCapture, CapturedRockMovesBallistically) {
+    auto parent = MakeBody(DVec3(0, 0, 0), { 0, 0, 0 });
+    parent->surfaceGravity = 9.8f; parent->gravityRadius = 60000.0f;
+    auto rock = MakeBody(DVec3(200000.0, 0.0, 0.0), { 0, 0, 0 }, 100.0f);
+    rock->orbitParent = parent.get(); rock->orbitParentId = parent->id; rock->orbitRadius = 200000.0;
+    rock->linearVelocity = { 0.0f, 0.0f, (float)std::sqrt(CaptureMu(*parent) / 200000.0) }; // prograde circular
+    rock->captured = true;
+    for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep); // 100 s: ~42 km along the orbit
+    EXPECT_GT((rock->worldPos - DVec3(200000.0, 0.0, 0.0)).length(), 1000.0);       // it moved
+    EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0);     // stayed circular
+}
+
+// (#1279 part 3) Anchoring sets the circular orbit speed at the current radius, perpendicular to
+// the radius vector; the anchored rock then holds that radius under CaptureStep.
+TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
+    auto parent = MakeBody(DVec3(0, 0, 0), { 0, 0, 0 });
+    parent->surfaceGravity = 9.8f; parent->gravityRadius = 60000.0f; // mu = 9.8 * 60000^2
+    auto rock = MakeBody(DVec3(200000.0, 0.0, 0.0), { 0, 0, 0 }, 100.0f);
+    rock->orbitParent = parent.get(); rock->orbitParentId = parent->id; rock->orbitRadius = 200000.0;
+    rock->linearVelocity = { 0.0f, 0.0f, 100.0f }; // too slow for a circular orbit at 200 km
+    rock->captured = false;
+    EXPECT_FALSE(CaptureAnchor(*rock)); // not captured: refuses
+    rock->captured = true;
+    EXPECT_TRUE(CaptureAnchor(*rock));
+    EXPECT_NEAR(Vector3Length(rock->linearVelocity), std::sqrt(CaptureMu(*parent) / 200000.0), 1e-3);
+    EXPECT_FLOAT_EQ(rock->linearVelocity.x, 0.0f); // perpendicular to the +x radius, prograde +z
+    EXPECT_FLOAT_EQ(rock->linearVelocity.y, 0.0f);
+    for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep);
+    EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
 }
 #endif

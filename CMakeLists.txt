@@ -154,13 +154,27 @@ if(ENABLE_TRACY)
     FetchContent_MakeAvailable(tracy)
 endif()
 
+# Opus voice codec (#3134): official tarball, pinned by hash, fetched at configure time
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(OPUS_DRED OFF CACHE BOOL "" FORCE)
+set(OPUS_DEEP_PLC OFF CACHE BOOL "" FORCE)
+set(OPUS_OSCE OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(opus
+    URL https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+    URL_HASH SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1)
+FetchContent_MakeAvailable(opus)
+target_compile_options(opus PRIVATE -w) # opus's warnings are not ours to fix (as raylib, line 115)
+
 # ---------------------------------------------------------------------------------------------
 # Engine (shared by both games) + the two game executables
 # ---------------------------------------------------------------------------------------------
 file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS src/engine/*.cpp)
 add_library(engine STATIC ${ENGINE_SOURCES})
 target_include_directories(engine PUBLIC src/engine)
-target_link_libraries(engine PUBLIC raylib imgui)
+target_link_libraries(engine PUBLIC raylib imgui opus)
 target_compile_definitions(engine PUBLIC PLATFORM_DESKTOP)
 set(LOG_LEVELS TRACE DEBUG INFO WARN ERROR FATAL)
 list(FIND LOG_LEVELS "${RAYLIBGAME_LOG_MIN}" LOG_MIN_INDEX)
