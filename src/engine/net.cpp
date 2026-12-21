@@ -258,17 +258,17 @@ int reliableFailures = 0;
 bool SendNow(uint32_t conn, const void* data, uint32_t size, bool reliable, int lane) {
     if (!initialised) return false;
     const int flags = reliable ? k_nSteamNetworkingSend_Reliable : k_nSteamNetworkingSend_Unreliable;
-    SteamNetworkingMessage_t* msg = nullptr;
     EResult r;
     if (lane != 0) { // (#4758) SendMessageToConnection cannot carry a lane; a message can (m_idxLane)
-        msg = (SteamNetworkingMessage_t*)SteamNetworkingUtils()->AllocateMessage(size);
+        SteamNetworkingMessage_t* msg = SteamNetworkingUtils()->AllocateMessage((int)size);
         if (!msg) { Net_NoteSendRefused(conn, data, size, reliable, "InvalidParam (lane)"); return false; }
         memcpy(msg->m_pData, data, size); msg->m_cbSize = size; msg->m_conn = conn; msg->m_nFlags = flags; msg->m_idxLane = (uint16_t)lane;
-        r = SteamNetworkingSockets()->SendMessages(&msg, 1);
+        int64 res = 0; // SendMessages returns void and takes ownership of msg: the result is a message number, or a negative EResult
+        SteamNetworkingSockets()->SendMessages(1, &msg, &res);
+        r = res < 0 ? (EResult)(-res) : k_EResultOK;
     } else {
         r = SteamNetworkingSockets()->SendMessageToConnection(conn, data, size, flags, nullptr);
     }
-    if (msg) msg->Release();
     if (r == k_EResultOK) return true;
     if (reliable) ++reliableFailures;
     const char* why = r == k_EResultLimitExceeded ? "LimitExceeded (the send queue is full)" : r == k_EResultNoConnection ? "NoConnection"
