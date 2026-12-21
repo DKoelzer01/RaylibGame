@@ -924,6 +924,13 @@ TEST_F(SaveTest, HotbarShapeLineIsReadAndConsumed) {
     ShapePicker::Reset();
 }
 
+TEST_F(SaveTest, OldRecordWithoutHotbarShapeLineLeavesBindingsEmpty) {
+    ShapePicker::BindSlot(4, "slab"); // a binding left from another world
+    ReadExtras("end_extras\n");
+    EXPECT_EQ(ShapePicker::HotbarShape(4), "") << "a load starts with no bindings";
+    ShapePicker::Reset();
+}
+
 // Format 13: the world's extras hold the team and no player lines; the player's record beside it brings them back.
 TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
     inventory.clear(); inventory.add("iron_ingot", 7);

@@ -205,7 +205,10 @@ int NextInCycle(int currentShape, int dir) {
 void CycleList(int dir) {
     int cur = -1;
     for (int i = 0; i < kShapeCount; ++i) if ((int)kShapes[i] == buildTool.part) cur = i;
-    buildTool.part = (int)kShapes[NextInCycle(cur, dir)];
+    const int next = NextInCycle(cur, dir);
+    buildTool.part = (int)kShapes[next];
+    const int sel = Hotbar_Selected();
+    if (!HotbarShape(sel).empty()) BindSlot(sel, TileName(next)); // (#3406) a deliberate change on a bound slot rebinds it
 }
 
 std::string FavouritesLine() {
@@ -259,7 +262,13 @@ void HotbarShapeSave(FILE* f) {
 bool LoadHotbarShapeLine(const char* tok, FILE* f) {
     if (strcmp(tok, "hotbarshape") != 0) return false;
     int slot = -1;
-    if (fscanf(f, " %d", &slot) != 1) return true;
+    if (fscanf(f, " %d", &slot) != 1) { // malformed: drop the rest of the line so it is not read as tokens
+        char junk[256];
+        if (fgets(junk, sizeof(junk), f)) {
+            while (!strchr(junk, '\n') && fgets(junk, sizeof(junk), f)) {}
+        }
+        return true;
+    }
     // Consume the rest of the line, which holds the part name (may contain spaces).
     char line[128];
     if (!fgets(line, sizeof(line), f)) return true;
@@ -522,6 +531,20 @@ TEST(ShapePickerHotbarShape, LinesRoundTripAscending) {
     EXPECT_FALSE(LoadHotbarShapeLine("favourites", stdin));
     fclose(r);
     remove(path);
+    Reset();
+}
+
+TEST(ShapePickerHotbarShape, CyclingOnABoundSlotRebindsIt) {
+    Reset();
+    const int sel = Hotbar_Selected();
+    ToggleFavourite(3); ToggleFavourite(7);
+    buildTool.part = (int)kShapes[3];
+    CycleList(1);
+    EXPECT_EQ(HotbarShape(sel), "") << "an unbound slot stays unbound";
+    BindSlot(sel, TileName(3));
+    buildTool.part = (int)kShapes[3];
+    CycleList(1);
+    EXPECT_EQ(HotbarShape(sel), TileName(7)) << "a bound slot follows the cycled shape";
     Reset();
 }
 

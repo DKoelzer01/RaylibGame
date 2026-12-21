@@ -138,11 +138,12 @@ namespace {
         }
         const int m = BuildMaterialForItem(id.c_str());
         if (m >= 0) {
+            const bool slotChanged = H().selected != slot;
             take();
             buildTool.active = true;
             buildTool.material = m;
             if (!IsShape((PartType)buildTool.part)) buildTool.part = (int)PartType::Cube;
-            ShapePicker::ApplySlotShape(slot); // (#3406) the slot's bound shape, when it has one
+            if (slotChanged) ShapePicker::ApplySlotShape(slot); // (#3406) the slot's bound shape, when it has one; re-selecting the slot keeps a shape chosen since
             return;
         }
         if (id == "tube") { // (#1695) the tube item arms the belt tool's tube mode: no PartType is a tube, the variant says it
@@ -466,7 +467,7 @@ TEST(Hotbar, TheHandFollowsTheSelectedSlotWhenItsStackLeaves) {
     inventory.clear(); terrainTool.heldTool.clear();
 }
 
-// (#3406) A slot bound to a shape applies it when selected, by number key, wheel or Hotbar_Press alike.
+// (#3406) A slot bound to a shape applies it when selected, when the selection moves to it (every path ends in Select; the test drives it with Hotbar_Press).
 TEST(Hotbar, SelectingASlotAppliesItsBoundShape) {
     UnitTest::EnsureItemDB();
     inventory.clear();
@@ -485,6 +486,9 @@ TEST(Hotbar, SelectingASlotAppliesItsBoundShape) {
     Hotbar_Press(slot, false);
     EXPECT_TRUE(buildTool.active);
     EXPECT_EQ(buildTool.part, (int)PartType::Slab) << "the bound slot applies its shape";
+    buildTool.part = (int)PartType::Post; // a shape chosen since (cycled or picked)
+    Hotbar_Press(slot, false);
+    EXPECT_EQ(buildTool.part, (int)PartType::Post) << "re-selecting the same slot does not override the chosen shape";
     ShapePicker::Reset();
     inventory.clear(); buildTool.active = false;
 }
