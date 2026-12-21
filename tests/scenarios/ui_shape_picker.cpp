@@ -22,7 +22,7 @@ constexpr uint64_t Bit(Act a) { return 1ull << (int)a; }
 }
 
 SCENARIO("ui/shape-picker") {
-    s.tags = { "world", "ui" };
+    s.tags = { "world", "ui", "visual" };
     s.world = ScenarioWorld::Sandbox;
     s.needsRender = true; // c.shot of the panel
     s.timeout = 90.0;
