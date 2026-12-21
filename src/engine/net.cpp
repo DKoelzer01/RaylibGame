@@ -145,6 +145,14 @@ uint64_t Net_ParseSteamAddress(const char* address) {
     return id;
 }
 
+// (#4758) The sync/bake bulk streamers go on the low-priority lane; every other message is gameplay. Pure logic.
+int Net_LaneForMsg(NetMsg m) {
+    switch (m) {
+    case NetMsg::SyncIndex: case NetMsg::SyncData: case NetMsg::BakeData: return 1;
+    default: return 0;
+    }
+}
+
 #ifdef RAYLIBGAME_GNS
 
 #include <steam/steamnetworkingsockets.h>
@@ -397,5 +405,17 @@ TEST(Net, SendLimitsAreDeliberate) {
     EXPECT_EQ(l.sendRateMaxBytesPerSec, 2 * 1024 * 1024);
     EXPECT_LT(l.sendRateMinBytesPerSec, l.sendRateMaxBytesPerSec);
     EXPECT_GT(l.sendBufferBytes, 0);
+}
+// (#4758) Only the sync/bake bulk streamers are lane 1; everything else is gameplay (lane 0).
+TEST(Net, LaneForMsg) {
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncIndex), 1);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncData), 1);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::BakeData), 1);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::Hello), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::Input), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::PlayerState), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncWant), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncDone), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::BakeWant), 0);
 }
 #endif

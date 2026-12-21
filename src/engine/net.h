@@ -17,6 +17,7 @@
 enum class NetRole { Offline, Host, Client };
 inline NetRole gNetRole = NetRole::Offline;
 inline bool Net_IsAuthority() { return gNetRole != NetRole::Client; }
+enum class NetMsg : uint8_t;
 
 struct NetMessage {
     uint32_t conn = 0;             // the connection it came on
@@ -38,6 +39,10 @@ bool Net_IsConnected(uint32_t conn);
 void Net_TakeNewIncoming(std::vector<uint32_t>& out);
 int Net_ConnectionCount();                             // connected now
 bool Net_Send(uint32_t conn, const void* data, uint32_t size, bool reliable);
+// (#4758) Two send lanes per connection: lane 0 gameplay, lane 1 streaming bulk. Set on GNS Connected
+// (chunk a2); a no-op without ENABLE_GNS. Pure helper: the lane a message id goes on.
+void Net_SetLanes(uint32_t conn);
+int Net_LaneForMsg(NetMsg m);
 // Bytes not yet delivered on a connection: queued, sent but not acknowledged, and held by the simulated conditions. A
 // sender that streams (the join sync, #776) holds back while this is high instead of overflowing the send buffer.
 uint32_t Net_PendingBytes(uint32_t conn);
