@@ -128,7 +128,7 @@ int FDecode(const unsigned char*, int, float* pcm) {
 }
 bool FPos(int, DVec3& out) { out = g_fake.playerPos; return true; }
 
-void Setup() {
+void InitFakes() {
     g_fake = Fake{};
     VoiceRuntime_InitForTest({ FCreate, FPush, FAim, FDestroy }, FDecode);
     VoiceRuntime_SetPositionFn(FPos);
@@ -138,7 +138,7 @@ const Vector3 kListener{ 0, 0, 0 };
 } // namespace
 
 TEST(VoiceRuntime, CreatesSourceOnFirstFrameAndPushes) {
-    Setup();
+    InitFakes();
     VoiceRuntime_OnPacket(1, 10, kPkt, 4);
     EXPECT_EQ(-1, VoiceRuntime_SourceOf(1)); // nothing delivered yet
     VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
@@ -149,7 +149,7 @@ TEST(VoiceRuntime, CreatesSourceOnFirstFrameAndPushes) {
 }
 
 TEST(VoiceRuntime, ReaimsEachUpdate) {
-    Setup();
+    InitFakes();
     VoiceRuntime_OnPacket(2, 1, kPkt, 4);
     VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
     g_fake.aims = 0;
@@ -162,7 +162,7 @@ TEST(VoiceRuntime, ReaimsEachUpdate) {
 }
 
 TEST(VoiceRuntime, FreesSourceAfterIdle) {
-    Setup();
+    InitFakes();
     VoiceRuntime_OnPacket(0, 1, kPkt, 4);
     VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
     ASSERT_GE(VoiceRuntime_SourceOf(0), 0);
@@ -179,7 +179,7 @@ TEST(VoiceRuntime, FreesSourceAfterIdle) {
 }
 
 TEST(VoiceRuntime, RetriesWhenCreateFails) {
-    Setup();
+    InitFakes();
     g_fake.failCreates = 1;
     VoiceRuntime_OnPacket(3, 1, kPkt, 4);
     VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
@@ -193,7 +193,7 @@ TEST(VoiceRuntime, RetriesWhenCreateFails) {
 }
 
 TEST(VoiceRuntime, IgnoresPlayersBeyondMax) {
-    Setup();
+    InitFakes();
     for (int id = 0; id < kVoiceMaxPlayers + 2; ++id) VoiceRuntime_OnPacket(id, 1, kPkt, 4);
     VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
     EXPECT_EQ(kVoiceMaxPlayers, g_fake.createCalls);
