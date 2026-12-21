@@ -1154,4 +1154,62 @@ TEST(ItemDBData, IvHullReplacesEvHull) {
     ASSERT_NE(fr, nullptr) << "(#3665) the fusion reactor loads";
     EXPECT_NE(fr->description.find("8192"), std::string::npos) << "(#3665) the fusion reactor is an IV (8192 V) generator";
 }
+
+// (#1279) The belt asteroids' ores= profiles and WeightedOreAt's hash: the cinder line of bodies.txt (20/40/15/10/15).
+namespace {
+std::vector<BodyOreWeight> BeltOreProfile() {
+    return { { "ice", 20 }, { "nickel_iron_ore", 40 }, { "platinum_ore", 15 }, { "iridium_ore", 10 }, { "cobalt_ore", 15 } };
+}
+}
+
+// (#1279) Same 48 m cell and same seed, twice in a row: the pick is one id (the hash is deterministic), always a profile id.
+TEST(BeltOres, WeightedOreIsDeterministicPerCell) {
+    const std::vector<BodyOreWeight> prof = BeltOreProfile();
+    std::set<std::string> allowed;
+    for (const BodyOreWeight& o : prof) allowed.insert(o.id);
+    for (int x = 0; x < 10; ++x) {
+        for (int y = 0; y < 5; ++y) {
+            const Vector3 cell = { (x + 0.5f) * 48.0f, (y + 0.5f) * 48.0f, 24.0f }; // one deposit, 48 m across
+            const std::string first = WeightedOreAt(cell, 7u, prof);
+            const std::string again = WeightedOreAt(cell, 7u, prof);
+            EXPECT_EQ(first, again) << "cell " << x << "," << y << " repeats";
+            EXPECT_TRUE(allowed.count(first) != 0) << "cell " << x << "," << y << " picked " << first;
+        }
+    }
+}
+
+// (#1279) Over 10,000 cells the picks match the profile: every ore's share is within 4 percentage points of its weight.
+TEST(BeltOres, WeightedOreSharesMatchWeights) {
+    const std::vector<BodyOreWeight> prof = BeltOreProfile();
+    std::map<std::string, int> hits;
+    for (int x = 0; x < 216; ++x) {
+        for (int y = 0; y < 47; ++y) {
+            const Vector3 cell = { (x + 0.5f) * 48.0f, (y + 0.5f) * 48.0f, 24.0f };
+            hits[WeightedOreAt(cell, 7u, prof)]++;
+        }
+    }
+    for (const BodyOreWeight& o : prof) {
+        const int count = hits[o.id];
+        EXPECT_GE(count, 1) << o.id << " never comes up";
+        EXPECT_LE(std::abs(count - o.weight * 100), 400) << o.id << " " << count << " of 10,000 cells, weight " << o.weight;
+    }
+}
+
+// (#1279) Every belt asteroid in bodies.txt carries all five ores and weights summing to 100, as WeightedOreAt assumes.
+TEST(BeltOres, BodiesFileBeltAsteroidsSumTo100) {
+    SystemDef sys;
+    ASSERT_TRUE(LoadSystemDef("resources/data/bodies.txt", sys));
+    std::set<std::string> wanted = { "ice", "nickel_iron_ore", "platinum_ore", "iridium_ore", "cobalt_ore" };
+    int withOres = 0;
+    for (const BodyDef& b : sys.bodies) {
+        if (b.ores.empty()) continue;
+        ++withOres;
+        int sum = 0;
+        std::set<std::string> ids;
+        for (const BodyOreWeight& o : b.ores) { sum += o.weight; ids.insert(o.id); }
+        EXPECT_EQ(sum, 100) << b.name << " weights sum to 100";
+        EXPECT_EQ(ids, wanted) << b.name << " carries the five belt ores";
+    }
+    EXPECT_EQ(withOres, 6) << "cinder, hollow, anvil, quarry, reach, haven";
+}
 #endif
