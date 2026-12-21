@@ -38,6 +38,7 @@ constexpr float G = 9.81f;
 bool gApplyFast = true; // (#747) apply early-outs; RAYLIBGAME_FLUID_APPLY_FAST=0 restores the old path
 bool gFlagFixup = false; // (#747 cheap win 3) flag fix-up split; RAYLIBGAME_FLUID_FLAG_FIXUP=1 turns it on
 bool gFallVec = false; // (#747) branch-free downFlux in the fall pass; RAYLIBGAME_FLUID_FALL_VEC=1 turns it on (default off)
+bool gFlowSplit = false; // (#747) planned column flow sets flag bit 7, not bit 0; RAYLIBGAME_FLUID_FLOW_SPLIT=1 turns it on (default off)
 inline uint32_t F(uint32_t c) { return c & 255u; }
 inline uint32_t FL(uint32_t c) { return (c >> 8) & 255u; }
 inline uint32_t TG(uint32_t c) { return (c >> 16) & 255u; }
@@ -706,7 +707,7 @@ struct Pass {
                 Q.y = colPair(gi, A, slot, sides[1], sides[3], 0, 1, P.y, true, 1, U.y);
                 Q.z = colPair(gi, A, slot, sides[2], sides[0], -1, 0, P.z, false, 2, U.z);
                 Q.w = colPair(gi, A, slot, sides[3], sides[1], 0, -1, P.w, false, 3, U.w);
-                if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= 1u;
+                if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= gFlowSplit ? (1u << 7) : 1u; // (#747) FLOW_SPLIT: planned flow is its own bit, not "changed"
             }
             if (!bottom && p.carry) std::fill_n(&g.carry[(size_t)4 * gi], 4, (int16_t)0); // #2762: no run, no carry
             g.faceN[(size_t)2 * gi] = bottom ? H(Q) : Vec4{}; // in half precision, as the GPU stores it (#680 GPU layout)
@@ -1041,6 +1042,7 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
     gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
     gFlagFixup = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP") != nullptr && atoi(getenv("RAYLIBGAME_FLUID_FLAG_FIXUP")) != 0; // (#747 cheap win 3) default off: the old path is the reference
     gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per substep like gApplyFast, so tests can flip it
+    gFlowSplit = EnvFlag("RAYLIBGAME_FLUID_FLOW_SPLIT"); // (#747) per substep like gFallVec, so tests can flip it
     RunPass(g, p, list, 0);
     RunPass(g, p, list, 1);
     if (p.columns && !quarter) RunPass(g, p, list, 3); // the column pairs' scaled move (#680)
@@ -1063,6 +1065,7 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
         gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
         gFlagFixup = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP") != nullptr && atoi(getenv("RAYLIBGAME_FLUID_FLAG_FIXUP")) != 0; // (#747 cheap win 3) read per group like gApplyFast
         gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per group like gApplyFast: Pass::fall reads it
+        gFlowSplit = EnvFlag("RAYLIBGAME_FLUID_FLOW_SPLIT"); // (#747) per group like gFallVec
         PhaseBarrier bar(W);
 
         // Phase layout: begin at 0 (if !fullFirst && k0 == 0), substeps start at ph=1, 5 phases each.
