@@ -1416,7 +1416,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     // (#1579, task 939) Arriving builds make it dirty every frame; a still-camera selection costs up to ~9 ms.
     // Camera still (under 1 m), zoomed or not: re-select at most 10/s (stays dirty); never while gZoomUrgent (#1424).
     const double nowSel = GetTime();
-    if (Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && !gZoomUrgent && nowSel - p.lodSelectedAt < 0.1) return 0;
+    if (lodSettings.zoom > 1.0f && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && nowSel - p.lodSelectedAt < 0.1) return 0;
     ++gLodSelects[p.id];
     p.lodSelectedAt = nowSel;
     p.lodDirty = false;
