@@ -918,7 +918,7 @@ TEST_F(SaveTest, HotbarShapeLineIsReadAndConsumed) {
     EXPECT_EQ(ShapePicker::HotbarShape(3), "beam 1 m");
     EXPECT_EQ(ShapePicker::HotbarShape(0), "slab");
     const std::string q = dir + "/hotbarshape_out.txt";
-    { FILE* w = fopen(q.c_str(), "w"); WritePlayerLines(w, t); fclose(w); }
+    { FILE* w = fopen(q.c_str(), "wb"); WritePlayerLines(w, t); fclose(w); } // "wb": Slurp reads raw bytes; text mode writes "\r\n" on Windows
     const std::string out = Slurp(q);
     EXPECT_NE(out.find("hotbarshape 0 slab\nhotbarshape 3 beam 1 m\n"), std::string::npos) << "written ascending";
     ShapePicker::Reset();
