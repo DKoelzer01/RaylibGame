@@ -225,6 +225,52 @@ TEST(VoicePlaybackSource, DecodesAndDeliversInOrder) {
     EXPECT_FLOAT_EQ(0.0f, g_sink.first);
 }
 
+TEST(VoicePlaybackSource, DropsRemoteBeyondFiftyMeters) {
+    g_sink = SinkRec{};
+    VoicePlaybackSource src;
+    src.SetDecoder(FakeDecode);
+    src.SetSink(FakeSink);
+    g_remote = DVec3{ 60.0, 0.0, 0.0 }; // 60 m: VoiceDistanceGain is 0
+    const unsigned char bytes[64] = { 0 };
+    src.PushPacket(1, 1, bytes, 10);
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos);
+    EXPECT_EQ(0, g_sink.count); // frame consumed by the tick, not delivered
+    g_remote = DVec3{ 10.0, 0.0, 0.0 }; // inside 50 m now
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos);
+    EXPECT_EQ(1, g_sink.count); // next tick is an underrun: silence is delivered
+    EXPECT_FLOAT_EQ(0.0f, g_sink.first);
+    EXPECT_EQ(1, g_sink.playerId);
+    g_remote = DVec3{ 0.0, 0.0, 0.0 };
+}
+
+TEST(VoicePlaybackSource, PacesTwentyMillisecondFrames) {
+    g_sink = SinkRec{};
+    VoicePlaybackSource src;
+    src.SetDecoder(FakeDecode);
+    src.SetSink(FakeSink);
+    const unsigned char bytes[64] = { 0 };
+    src.PushPacket(0, 1, bytes, 10);
+    src.PushPacket(0, 2, bytes, 10);
+    src.PushPacket(0, 3, bytes, 10);
+    src.Update(0.01f, DVec3{}, FakePos); // under 20 ms: nothing yet
+    EXPECT_EQ(0, g_sink.count);
+    src.Update(0.03f, DVec3{}, FakePos); // acc = 0.04 s: two ticks
+    EXPECT_EQ(2, g_sink.count);
+    src.Update(0.02f, DVec3{}, FakePos);
+    EXPECT_EQ(3, g_sink.count);
+}
+
+TEST(VoicePlaybackSource, FreeApiUsesSharedSource) {
+    g_sink = SinkRec{};
+    VoicePlayback_SetDecoder(FakeDecode);
+    VoicePlayback_SetSink(FakeSink);
+    const unsigned char bytes[64] = { 0 };
+    VoicePlayback_PushPacket(2, 1, bytes, 10);
+    VoicePlayback_Update(kVoiceFrameSeconds, DVec3{}, FakePos);
+    EXPECT_EQ(1, g_sink.count);
+    EXPECT_EQ(2, g_sink.playerId);
+}
+
 } // namespace
 #endif // RAYLIBGAME_UNIT_TESTS
 
