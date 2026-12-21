@@ -21,6 +21,10 @@ namespace {
         if (playerBuys) {
             if (copperLedger < entry->buyCopper * qty) return Refuse("not enough copper");
             if (Caravan_StockOf(item) < qty) return Refuse("not enough stock");
+            // (#3781) Inventory::add drops what does not fit: refuse first so a full inventory pays nothing.
+            // Probe on a copy: no capacity API is public, and the probe must not move the real inventory.
+            Inventory probe = inventory;
+            if (probe.addAmount(item, qty) > 0.0) return Refuse("no room");
         } else if (inventory.count(item) < qty) {
             return Refuse("you do not have that many");
         }
@@ -116,6 +120,24 @@ TEST(BarterUI, RefusalsLeaveEverything) {
     EXPECT_FALSE(BarterUI_Buy("iron_plate", 1));   untouched("the caravan does not carry it");   // tier 2
     EXPECT_FALSE(BarterUI_Sell("stone", 0));       untouched("bad quantity");
     EXPECT_FALSE(BarterUI_Buy("stone", -1));       untouched("bad quantity");
+    CleanSlate();
+}
+
+TEST(BarterUI, FullInventoryRefusesBuy) {
+    CleanSlate();
+    // Egg stacks to 8192 (StackLimit: field 3 of items.txt is the display name, not a stack limit);
+    // 60 cells x StackLimit, minus the 60 eggs sold below, fills the inventory.
+    inventory.add("egg", 60 * StackLimit("egg") - 60);
+    ASSERT_TRUE(BarterUI_Sell("egg", 1));            // 6 cp a unit -> 6 copper in the ledger
+    const int64_t copper = BarterUI_Copper();
+    const int eggs = inventory.count("egg");
+    EXPECT_FALSE(BarterUI_Buy("stone", 1));          // no cell can hold stone
+    EXPECT_EQ(BarterUI_LastReason(), "no room");
+    EXPECT_EQ(BarterUI_Copper(), copper);            // nothing moved
+    EXPECT_EQ(Caravan_TradesCompleted(), 1);         // the sell above; the refused buy adds none
+    EXPECT_EQ(Caravan_StockOf("stone"), 20);
+    EXPECT_EQ(inventory.count("stone"), 0);
+    EXPECT_EQ(inventory.count("egg"), eggs);
     CleanSlate();
 }
 #endif
