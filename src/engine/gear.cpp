@@ -78,6 +78,7 @@ std::map<std::string, int> gTiers;
 bool gLoaded = false;
 std::vector<GearUnique> gUniques;
 std::vector<GearSetDef> gSets;
+bool gUniquesLoaded = false;
 
 std::string Trim(const std::string& s) {
     size_t a = 0, b = s.size();
@@ -217,6 +218,7 @@ bool Gear_Load(const char* affixes, const char* tiers) {
 }
 
 bool Gear_LoadUniquesText(const std::string& uniquesText, const std::string& setsText) {
+    gUniquesLoaded = true;
     std::vector<GearUnique> uniques;
     std::vector<GearSetDef> sets;
     // Parse uniques lines: id | kinds | mods | set | text
@@ -281,6 +283,7 @@ bool Gear_LoadUniquesText(const std::string& uniquesText, const std::string& set
 }
 
 bool Gear_LoadUniques(const char* uniques, const char* sets) {
+    gUniquesLoaded = true;
     std::string uniquesText, setsText;
     {
         std::ifstream f(uniques, std::ios::binary);
@@ -297,16 +300,26 @@ bool Gear_LoadUniques(const char* uniques, const char* sets) {
     return Gear_LoadUniquesText(uniquesText, setsText);
 }
 
+namespace { void EnsureUniquesLoaded() { if (!gUniquesLoaded) Gear_LoadUniques(); } }
+
 const GearUnique* Gear_Unique(const std::string& id) {
+    EnsureUniquesLoaded();
     for (const GearUnique& u : gUniques) if (u.id == id) return &u;
     return nullptr;
 }
-const std::vector<GearUnique>& Gear_Uniques() { return gUniques; }
+const GearUnique* Gear_UniqueOf(const std::string& data) {
+    const std::string id = ItemData::Get(data, "u");
+    if (id.empty()) return nullptr;
+    EnsureUniquesLoaded();
+    return Gear_Unique(id);
+}
+const std::vector<GearUnique>& Gear_Uniques() { EnsureUniquesLoaded(); return gUniques; }
 const GearSetDef* Gear_Set(const std::string& id) {
+    EnsureUniquesLoaded();
     for (const GearSetDef& s : gSets) if (s.id == id) return &s;
     return nullptr;
 }
-const std::vector<GearSetDef>& Gear_Sets() { return gSets; }
+const std::vector<GearSetDef>& Gear_Sets() { EnsureUniquesLoaded(); return gSets; }
 
 const std::vector<GearRow>& Gear_Rows() { EnsureLoaded(); return gRows; }
 const GearRow* Gear_Row(const std::string& id) {
@@ -397,6 +410,9 @@ GearMods Gear_ModsOf(const std::string& cls, const std::string& data) {
         if (!row || !row->live || !Fits(cls, *row)) continue;
         mods.v[a.id] += (float)(EffectiveMilli(cls, *row, a.milli) / 1000.0);
     }
+    if (const GearUnique* u = Gear_UniqueOf(data)) { // (#3357) fixed mods, unscaled
+        for (const GearAffix& m : u->mods) mods.v[m.id] += m.milli / 1000.0f;
+    }
     return mods;
 }
 
@@ -419,6 +435,11 @@ std::string Gear_FormatValue(const GearRow& r, int milli) {
 GearLine Gear_HeaderLine(const std::string& name, const std::string& data) {
     GearLine line;
     const int rarity = Gear_RarityOf(data);
+    if (const GearUnique* u = Gear_UniqueOf(data)) { // (#3357) a unique names itself in the header
+        line.text = name + "  (" + u->id + ")";
+        line.rgb = Gear_RarityColour(rarity); // the record keeps its rarity colour
+        return line;
+    }
     if (rarity > 0) {
         line.text = name + "  (" + Gear_RarityName(rarity) + ")";
         line.rgb = Gear_RarityColour(rarity);
@@ -430,6 +451,18 @@ std::vector<GearLine> Gear_AffixLines(const std::string& cls, const std::string&
     std::vector<GearLine> lines;
     const std::vector<GearAffix> affixes = Gear_AffixesOf(data);
     const int rarity = Gear_RarityOf(data);
+    if (const GearUnique* u = Gear_UniqueOf(data)) { // (#3357) a unique shows its fixed mods, unscaled
+        for (const GearAffix& m : u->mods) {
+            const GearRow* row = Gear_Row(m.id);
+            if (!row) continue;
+            GearLine line;
+            line.text = Gear_FormatValue(*row, m.milli); // raw milli: no EffectiveMilli, no slot share
+            line.rgb = active ? Gear_RarityColour(rarity) : GearTune::kInactiveColour;
+            if (!active) line.text += " (inactive: worn out)";
+            lines.push_back(line);
+        }
+        return lines;
+    }
     for (const GearAffix& a : affixes) {
         const GearRow* row = Gear_Row(a.id);
         if (!row || !row->live || !Fits(cls, *row)) continue;
@@ -1141,5 +1174,47 @@ TEST(Gear, UniquesDefaultFilesLoad) {
         EXPECT_NEAR(m.get("atk_speed"), 0.15f, 1e-5f);
         EXPECT_NEAR(m.get("add_heat"), 16.0f, 1e-5f);
     }
+}
+
+TEST(Gear, UniqueTooltipLines) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(Gear_LoadUniques());
+    std::string d = ItemData::Set(Composed_MakeData("bronze"), "u", "emberbrand");
+    d = ItemData::SetInt(d, "r", 3);
+    GearLine line = Gear_HeaderLine("Bronze sword", d);
+    EXPECT_EQ(line.text, "Bronze sword  (emberbrand)");
+    EXPECT_EQ(line.rgb, 0xAA5ADCu); // Epic: the record keeps its rarity
+    std::vector<GearLine> lines = Gear_AffixLines("weapon_sword", d, true);
+    ASSERT_EQ(lines.size(), 3u); // emberbrand's three fixed mods, uniques.txt file order
+    EXPECT_EQ(lines[0].text, "+40% damage");
+    EXPECT_EQ(lines[1].text, "+15% attack speed");
+    EXPECT_EQ(lines[2].text, "+16 heat damage");
+    EXPECT_EQ(lines[0].rgb, 0xAA5ADCu);
+}
+
+TEST(Gear, UniqueRecordKeyRoundTrip) {
+    ASSERT_TRUE(Gear_LoadUniques());
+    std::string d = ItemData::Set(Composed_MakeData("bronze"), "u", "emberbrand");
+    d = ItemData::SetInt(d, "r", 3);
+    EXPECT_TRUE(ItemData::Valid(d));
+    EXPECT_EQ(ItemData::Get(d, "u"), "emberbrand");
+    const GearUnique* u = Gear_UniqueOf(d);
+    ASSERT_NE(u, nullptr);
+    EXPECT_EQ(Gear_RarityOf(d), 3);
+    EXPECT_TRUE(Gear_AffixesOf(d).empty());
+    EXPECT_EQ(Gear_UniqueOf(Composed_MakeData("bronze")), nullptr);
+    EXPECT_EQ(Gear_UniqueOf(ItemData::Set(Composed_MakeData("bronze"), "u", "nope")), nullptr);
+}
+
+TEST(Gear, UniqueModsReachGearModsOf) {
+    ASSERT_TRUE(Gear_LoadUniques());
+    std::string d = ItemData::Set(Composed_MakeData("bronze"), "u", "emberbrand");
+    d = ItemData::SetInt(d, "r", 3);
+    const GearMods m = Gear_ModsOf("weapon", d);
+    EXPECT_NEAR(m.get("dmg_pct"), 0.4f, 1e-4f);
+    EXPECT_NEAR(m.get("atk_speed"), 0.15f, 1e-4f);
+    EXPECT_NEAR(m.get("add_heat"), 16.0f, 1e-3f);
+    EXPECT_FLOAT_EQ(Gear_ModsOf("weapon", Composed_MakeData("bronze")).get("dmg_pct"), 0.0f);
 }
 #endif

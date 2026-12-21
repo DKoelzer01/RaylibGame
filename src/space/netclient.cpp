@@ -1,4 +1,5 @@
 #include "netclient.h"
+#include "caravan.h" // (#3781) the mirror of the host's caravan
 #include "focusbooks.h"
 #include "mana.h"
 #include "spellfx.h"
@@ -18,6 +19,7 @@
 #include "farming.h"
 #include "claims.h"
 #include "trees.h"
+#include "flares.h"
 #ifdef _WIN32
 #include <process.h> // _getpid
 #else
@@ -113,6 +115,7 @@ namespace {
     void End(NetClient& c, NetClient::State s) {
         if (c.bake == NetClient::Bake::Fetching) BakeEnd(c, false);
         if (c.conn) Net_Close(c.conn);
+        if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) the mirrored visit goes with the connection
         c.conn = 0;
         c.state = s;
         if (gNetRole == NetRole::Client) TeamStore_ResetLocalTeam(); // (#1886) the research tab goes back to our own teams
@@ -191,6 +194,7 @@ namespace {
                 MsgWelcome w;
                 if (c.state != NetClient::State::AwaitingWelcome || !NetRead(r, w)) return;
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
+                if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) a new host's seq starts low
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
                 if (gNetRole == NetRole::Client) worldDifficulty = (int)w.settings.difficulty; // (#3306) the host's difficulty (NetRead already rejects out-of-range): AllMut and the creature rows resolve from it
@@ -453,6 +457,12 @@ namespace {
                 if (Planetoid* b = Planetoid::findNet(k.body)) CaveGas_BlastSeen(*b, k.id, k.local.toFloat(), k.radius);
                 return;
             }
+            case NetMsg::FlareThrow: { // (#2079) the host's flare thrown on that body: the same flare here
+                MsgFlareThrow t;
+                if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                if (Planetoid* b = Planetoid::findNet(t.body)) Flares_Throw(*b, t.from, t.vel, -1.0f);
+                return;
+            }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
                 MsgMachineView v;
                 if (c.state != NetClient::State::Joined || !NetRead(r, v)) return;
@@ -543,6 +553,16 @@ namespace {
                 CastGate_Result(c.cast, k, GetTime());
                 c.castResults.push_back(k);
                 while (c.castResults.size() > 64) c.castResults.pop_front();
+                return;
+            }
+            case NetMsg::BarterResult: { // (#3781) the host's answer to a barter click
+                MsgBarterResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                c.lastBarter = t; c.barters.push_back(t); while (c.barters.size() > 8) c.barters.pop_front(); return;
+            }
+            case NetMsg::CaravanState: { // (#3781) the host's visiting caravan: a client mirrors it (a host in this process has the real one)
+                MsgCaravanState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                ++c.caravanMsgs;
+                if (gNetRole == NetRole::Client) Caravan_ApplyMirror(t);
                 return;
             }
             case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
@@ -1313,6 +1333,11 @@ void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::stri
     MsgTradeRequest q; q.reqId = reqId; q.side = side; q.item = item; q.qty = qty; q.price = price;
     SendMsg(c, q);
 }
+void NetClient_Barter(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty) { // (#3781)
+    if (c.state != NetClient::State::Joined || item.empty() || side > 1 || qty <= 0) return;
+    MsgBarterRequest q; q.reqId = reqId; q.side = side; q.item = item; q.qty = qty;
+    SendMsg(c, q);
+}
 void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2, const std::string& data2) { // (#3353)
     if (c.state != NetClient::State::Joined || (op < 1 || op > 6) || item.empty()) return; // (#3353; op 6 is the bench socket (#3354))
     MsgGearBench q; q.op = (uint8_t)op; q.item = item; q.data = data; q.affix = affix; q.item2 = item2; q.data2 = data2;
@@ -1652,5 +1677,17 @@ TEST(NetClientTreePlants, DoubleDeliveryIsIdempotent) {
     EXPECT_EQ(gTreePlants.Count(), 1u); EXPECT_EQ(gTreePlants.Find(7, 2), nullptr);
     EXPECT_EQ(c.treePlantMsgs, 6) << "every delivery counted";
     gNetRole = savedRole; TreePlants_Reset();
+}
+
+// (#2079) The host's flare on a body we know: the same flare here (its own burn, the default).
+TEST(NetClientFlare, TheServersFlareThrowSpawnsAReplica) {
+    Flares_Clear();
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body.netId = 42;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgFlareThrow m; m.id = 7; m.body = 42; m.from = DVec3{ 1.0, 2.0, 3.0 }; m.vel = { 0.0f, 12.0f, 0.0f };
+    NetWriter wr; NetWrite(wr, m); NetMessage msg; msg.data = wr.bytes; OnMessage(c, msg);
+    EXPECT_EQ(Flares_Count(), 1);
+    Flares_Clear();
 }
 #endif

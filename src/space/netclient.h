@@ -120,6 +120,9 @@ struct NetClient {
     std::deque<MsgCastResult> castResults;
     MsgCastResult lastCastResult; MsgSpellFx lastSpellFx;
     std::deque<MsgTradeResult> trades; // (#4032) the host's answers to our trade commands, oldest first (at most 8 kept)
+    std::deque<MsgBarterResult> barters; // (#3781) the host's answers to our barter clicks, oldest first (at most 8 kept)
+    MsgBarterResult lastBarter;
+    int caravanMsgs = 0; // (#3781) CaravanState messages heard
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
     int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
     MsgFocusSlot lastFocusSlot; // (#2597 tests) the last FocusSlot heard
@@ -260,6 +263,7 @@ void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, cons
 void NetClient_Craft(NetClient& c, int index, const std::string& output, int count, bool useChests = false, bool recursive = false); // (#338) craft on the server
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot);         // (#3377) slot or unslot a keystone, as the server checks it
+void NetClient_Barter(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty); // (#3781) a joined player's caravan barter click, to the host (side 0 buys, 1 sells)
 void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty, int64_t price); // (#4032) a joined player's accepted trade, to the host
 void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2 = "", const std::string& data2 = ""); // (#3353) salvage (op 1) or bench affix (op 2); the server answers with inventory deltas or a chat line
 void NetClient_SendArmourOp(NetClient& c, uint8_t op, uint8_t slot, const std::string& item = "", const std::string& data = ""); // (#3345)

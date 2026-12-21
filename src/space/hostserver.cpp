@@ -8,6 +8,8 @@
 #include "tome.h"
 #include "spellhost.h"
 #include "trader.h"
+#include "caravan.h" // (#3781) the visiting caravan, for BarterRequest
+#include "barterui.h"
 #include "focusbooks.h"
 #include "foci.h"
 #include "fluid.h"
@@ -48,6 +50,7 @@
 #include "footsteps.h" // (#1224) players' step noise for creature hearing
 #include "suit.h"
 #include "combat.h"
+#include "flares.h"
 #include "research.h"
 #include "teamquests.h"
 #include "teamstore.h"
@@ -190,6 +193,8 @@ namespace {
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
+        uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
+        int64_t barterCopper = 0;   // (#3781) its copper ledger with the caravan (unsaved, like the local one: no persistent copper yet, #3079)
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
@@ -668,6 +673,15 @@ namespace {
         std::vector<NetTreePlant> all;
         for (const auto& [body, p] : gTreePlants.All()) all.push_back({ body, p.id, p.variant, p.plantedAt, true });
         SendTreePlantPieces(all, true, conns);
+    }
+    // (#3781) The visiting caravan: its state to a joining client, then to every joined client when Caravan_StateRev() moves
+    // (a visit starts, a deal changes the stock; the end of a visit is each client's own clock on visitEnd).
+    uint32_t caravanSentRev = 0;
+    void SendCaravanChanges() {
+        if (Caravan_StateRev() == caravanSentRev) return;
+        caravanSentRev = Caravan_StateRev();
+        const MsgCaravanState m = Caravan_StateMsg();
+        for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -1550,6 +1564,28 @@ namespace {
         double& last = lastFire[session];
         if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
         if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
+        if (held == "flare") { // (#2079) a throw: pay one, spawn host-side, broadcast to peers on that body
+            if (rm.inventory.amount("flare") < 1.0) { refuse("no flare left"); return; }
+            const uint32_t conn = ConnOf(session);
+            const double was = rm.inventory.amount("flare");
+            rm.inventory.remove("flare", 1);
+            if (conn) SendInventoryDeltas(conn, rm.inventory, { { "flare", was } }); // before = amount prior to the change
+            last = GetTime();
+            const Vector3 vel = Vector3Scale(f.dir, kFlareThrowSpeed);
+            Flares_Throw(*b, f.pos, vel, -1.0f);
+            ++firesMade;
+            for (const auto& [pc, p] : peers) { // like SendCreatureFx (394-408)
+                if (!p.joined) continue;
+                auto ri = remotes.find(p.session); // rit (1520) is taken
+                uint64_t pb = 0; Vector3 at{}; double scale = 1.0;
+                if (ri == remotes.end() || !RemoteLocal(ri->second, pb, at, scale)) continue;
+                if (pb != f.body || Vector3Distance(f.pos.toFloat(), at) * (float)scale > kNetFxRangeM) continue;
+                MsgFlareThrow t; t.id = session; t.body = f.body; t.from = f.pos; t.vel = vel;
+                NetWriter w; NetWrite(w, t);
+                Net_Send(pc, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+            }
+            return; // before Ranged_MakeShot; no stamina cost; no pop-ups
+        }
         ProjSpawn s; std::string why;
         if (!Ranged_MakeShot(held, rm.inventory, f.item == held ? f.data : std::string(), b->netId, f.pos, f.dir, f.draw, session, s, why, &rm.skills)) { // (#3472) f.data: the client's copy of two same-id launchers
             refuse(why + " (holds '" + held + "')");
@@ -2048,12 +2084,19 @@ namespace {
         SendMsg(s.conn, m);
         ++claimListsSent;
     }
+    // (#3553) Teams online for claim decay: each online session's team, plus a listen host's own team.
+    std::vector<int> DecayOnlineTeams(const std::vector<Session>& sessions) {
+        std::vector<int> online;
+        for (const Session& s : sessions) if (s.online) online.push_back(Teams_Of(s.uuid));
+        if (!Headless() && gNetRole != NetRole::Client) // as LocalPlayer() (gamesave.cpp:97)
+            if (const int me = Teams_Of(PlayerId_Local())) online.push_back(me);
+        return online;
+    }
     // Once a second: decay (teams with a member online stay fresh), and a line to a player entering or leaving a claim.
     void StepClaims() {
         if (GetTime() < nextClaimStep) return;
         nextClaimStep = GetTime() + 1.0;
-        std::vector<int> online;
-        for (const Session& s : sessions) if (s.online) online.push_back(Teams_Of(s.uuid));
+        std::vector<int> online = DecayOnlineTeams(sessions);
         if (const int gone = Claims_Update(online, (int64_t)time(nullptr))) printf("host: %d claim(s) decayed (their teams away %d days)\n", gone, (int)(kClaimDecaySeconds / 86400));
         for (const Session& s : sessions) {
             if (!s.online) continue;
@@ -2184,6 +2227,7 @@ namespace {
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
+        SendMsg(conn, Caravan_StateMsg()); // (#3781) and the visiting caravan, if any
     }
 
     // ---- Terrain edits (#329) ----
@@ -3136,6 +3180,24 @@ namespace {
                 SendChangedItems(m.conn, inv, before); // (the copy's change or removal reaches the client through the instance journal)
                 return;
             }
+            case NetMsg::BarterRequest: { // (#3781) a caravan barter click: same checks as the local panel, on this session's inventory and ledger
+                MsgBarterRequest q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Remote& rm = rit->second;
+                auto answer = [&](bool ok, const std::string& why) { SendMsg(m.conn, MsgBarterResult{ q.reqId, ok, why, rm.barterCopper }); };
+                if (q.reqId <= rm.lastBarterReq) { answer(false, "replay"); return; }
+                rm.lastBarterReq = q.reqId;
+                Player::NetState feet; const Planetoid* body = rm.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
+                if (!body || !Caravan_NearStand(body->id, feet.local)) { answer(false, "no caravan here"); return; }
+                auto before = AllAmounts(rm.inventory);
+                std::string why;
+                if (!BarterUI_Apply(rm.inventory, rm.barterCopper, q.item, (int)q.qty, q.side == 0, &why)) { answer(false, why); return; }
+                SendChangedItems(m.conn, rm.inventory, before);
+                answer(true, "");
+                return;
+            }
             case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate, apply, answer
                 MsgTradeRequest q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -3694,6 +3756,7 @@ void Host_Update(Scene& world) {
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
+    SendCaravanChanges(); // (#3781) and the caravan's visit or stock, if it changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -3743,6 +3806,7 @@ void Host_Stop() {
     gTreePlants.changed = nullptr; // (#4325)
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
     treePlantChanges.clear();
+    caravanSentRev = 0;
     gNetRole = NetRole::Offline;
 }
 
@@ -4079,6 +4143,35 @@ TEST(HostIdle, PausesWhenEmptyAndReportsThePauseOnTheFirstConnection) {
     never.Update(0, 0.0);
     never.Update(0, 1e6);
     EXPECT_FALSE(never.Paused()) << "idle_pause_seconds = 0: never";
+}
+
+TEST(HostClaims, TheHostsOwnTeamCountsOnlineForDecay) {
+    const bool was = gHeadless;
+    const std::string me = PlayerId_Local();
+    int hostTeam = Teams_Of(me);
+    if (!hostTeam) hostTeam = Teams_CreateSolo(me, "host decay test");
+    ASSERT_GT(hostTeam, 0);
+    std::string why;
+    const int64_t made = 1000000, away = made + kClaimDecaySeconds + 1;
+    const auto make = [&](int team) { return Claims_Make(team, 3, "testbody", Vector3{}, kClaimRadius, made, why); };
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    gHeadless = true; // a dedicated server: no local player
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({}), away), 1) << "nobody online: the claim decays";
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    gHeadless = false; // a listen host: its own team is online
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({}), away), 0) << "the host's claim stays fresh";
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    Session s; s.id = 7; s.uuid = me; s.online = true;
+    gHeadless = true;
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({ s }), away), 0) << "an online session's team counts";
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    s.online = false;
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({ s }), away), 1) << "an offline session's team does not";
+    gHeadless = was;
 }
 
 // (#2734) Frames that drop sim time for 5 s in a row warn once; a second without a drop ends the run (Recovered).

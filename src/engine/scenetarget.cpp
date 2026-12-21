@@ -853,7 +853,12 @@ Matrix SceneTarget_PlainProjection() { return S.taaJittered ? S.plainProj : rlGe
 bool SceneTarget_TaaJitterOn() { return TaaOn(); }
 int SceneTarget_TaaJitter(float& jx, float& jy) { jx = S.taaJitter[0]; jy = S.taaJitter[1]; return S.taaJitterIndex; }
 int SceneTarget_TaaFrameIndex() { return S.taaIndex; }
-void SceneTarget_ResetHistory() { S.taaResetPending = true; S.taaIndex = 0; }
+void SceneTarget_ResetHistory() { // (#4223) a camera cut: teleport, respawn, load, warp, recorder start
+    S.taaResetPending = true; S.taaIndex = 0;
+    S.hizValid = false; // (#4842) last frame's pyramid belongs to the old camera: this frame's cull sees
+                        // SceneTarget_HiZFrame() == -1 and falls back to frustum-only; SceneTarget_End rebuilds
+                        // it from this frame's depth, so exactly one frame is unoccluded-culled.
+}
 bool SceneTarget_TaaHistoryValid() { return S.taaHistoryValid; }
 bool SceneTarget_TaaResetPending() { return S.taaResetPending; }
 Matrix SceneTarget_TaaReprojection() { return S.taaReproj; }
@@ -1226,6 +1231,17 @@ TEST(SceneTargetTaaReset, PendingUntilAFrameConsumesIt) {
     SceneTarget_TaaFrame(cur, nullptr, Taa::Stored{}, 1.0 / 60.0);
     EXPECT_FALSE(SceneTarget_TaaResetPending());
     EXPECT_FALSE(SceneTarget_TaaHistoryValid());
+}
+
+// (#4842) A camera cut invalidates last frame's Hi-Z pyramid: this frame's cull sees no pyramid
+// (frustum-only); SceneTarget_End rebuilds it for the next frame.
+TEST(SceneTargetHiZCut, ResetHistoryInvalidatesThePyramidForOneFrame) {
+    const bool v0 = S.hizValid, p0 = S.taaResetPending; const long long f0 = S.hizFrame; // other tests share S
+    S.hizValid = true; S.hizFrame = 7;
+    EXPECT_EQ(SceneTarget_HiZFrame(), 7);
+    SceneTarget_ResetHistory();
+    EXPECT_EQ(SceneTarget_HiZFrame(), -1);
+    S.hizValid = v0; S.hizFrame = f0; S.taaResetPending = p0; // restore
 }
 
 // (#4854) The post lookup count mirrors SceneTarget_End's blocks.

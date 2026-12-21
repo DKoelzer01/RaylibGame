@@ -42,6 +42,7 @@
 #include "multiblock.h" // (#1429 PR 3)
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
+#include "forgeplay.h" // (#1613 slice 3)
 #include "toolwear.h"
 #include "foci.h"  // (#2596) Foci_Find
 #include "magic.h" // (#2596) Magic_Enabled
@@ -69,19 +70,40 @@ AnvilRmb BuildTool_AnvilRmb(uint64_t body, uint32_t plot, int part, const std::s
     return AnvilRmb::Took;
 }
 
-AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part) {
-    // (#1613) A smith's hammer in hand of the job's metal tier or better; every strike on work wears it. Creative: free.
+namespace {
+// The hammer gate of a strike or a stroke: a smith's hammer in hand of the job's metal tier or better; *wears: the hammer wears for it
+// (not creative, and a job on the anvil).
+AnvilStrike AnvilHammerGate(uint64_t body, uint32_t plot, int part, bool* wears) {
     const MachineView v = Factory::View(body, plot, part);
     std::string job = v.output.substr(0, v.output.find(' ')); // the recipe in progress, else the one picked, else its first input
     if (job.empty()) job = v.pick;
     if (job.empty()) for (const auto& s : v.inSlots) if (!s.first.empty()) { job = s.first; break; }
-    if (!terrainTool.creative && !job.empty()) {
-        const std::string& held = terrainTool.heldTool;
-        const AnvilStrike ok = Composed_AnvilStrike(held, ToolWear_HeldData(held), Forge_JobTier(job));
-        if (ok != AnvilStrike::Ok) return ok;
-        ToolWear_OnStroke(held, 1);
+    *wears = !terrainTool.creative && !job.empty();
+    if (!*wears) return AnvilStrike::Ok;
+    return Composed_AnvilStrike(terrainTool.heldTool, ToolWear_HeldData(terrainTool.heldTool), Forge_JobTier(job));
+}
+}
+
+AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part) {
+    // (#1613) A smith's hammer in hand of the job's metal tier or better; every strike on work wears it. Creative: free.
+    bool wears = false;
+    const AnvilStrike ok = AnvilHammerGate(body, plot, part, &wears);
+    if (ok != AnvilStrike::Ok) return ok;
+    if (wears) { // (#1613 slice 3) the Quick forge is a fixed number of strokes' wear
+        ToolWear_OnStroke(terrainTool.heldTool, Factory::QuickForge(body, plot, part) ? kQuickForgeWear : 1);
     }
     Factory::Strike(body, plot, part);
+    return AnvilStrike::Ok;
+}
+
+AnvilStrike BuildTool_StrokeAnvil(uint64_t body, uint32_t plot, int part, const ForgeMove& mv, bool* played) {
+    bool wears = false;
+    *played = false;
+    const AnvilStrike ok = AnvilHammerGate(body, plot, part, &wears);
+    if (ok != AnvilStrike::Ok) return ok;
+    if (!Factory::ForgeStroke(body, plot, part, mv)) return AnvilStrike::Ok; // no session, or the stroke queue is full: nothing struck
+    if (wears) ToolWear_OnStroke(terrainTool.heldTool, 1);
+    *played = true;
     return AnvilStrike::Ok;
 }
 #include <ctime>
@@ -120,7 +142,7 @@ namespace {
 bool IsMachineItem(const std::string& id) {
     for (int t = 0; t < (int)PartType::Count; ++t) if (id == PartCostItem((PartType)t) && IsMachine((PartType)t)) return true;
     { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) return true; } // (#1427 L7a) a tiered variant
-    return false;
+    return id == "steel_anvil" || id == "tungsten_steel_anvil"; // (#5043)
 }
 
 // Foundation (#210): the terrain inside the part's cells is subtracted, exactly those boxes (a carve, as mining, but with
@@ -488,7 +510,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     // (#1427 L7a) a machine's material is its variant's step (0 for untiered ones: the shape material the build tool last held
     // never rides along)
     Part part = placed;
-    if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, MachineTiers_MaxStep(part.type));
+    if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, part.type == PartType::Anvil ? 2 : MachineTiers_MaxStep(part.type)); // (#5043) the anvil has steel (1) and tungsten steel (2) steps outside any tier family
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
     const PartType t = part.type;
@@ -1235,7 +1257,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             if (!missing.empty()) { GameUI_Toast(missing.c_str()); Audio_Play(Sfx::Error, 0.5f); return; }
         }
         if (!in.down(Act::Use) || CacheOpened(q) || !CacheMissing(*cb, *cp, machineAim.part, inventory).empty()) { h.part = -1; return; }
-        const bool same = h.part == machineAim.part && h.body == machineAim.body && h.plot == machineAim.plot && GetTime() - h.at < 0.2;
+        const bool same = h.part == machineAim.part && h.body == machineAim.body && h.plot == machineAim.plot && GetTime() - h.at < std::max(0.2, 3.0 * (double)GetFrameTime()); // (a slow frame of 0.6 s must not read as a let-go)
         if (!same) { h = { machineAim.body, machineAim.plot, machineAim.part, 0.0f, 0.0 }; Audio_Play(Sfx::Pickup, 0.35f, 0.6f); }
         h.at = GetTime();
         h.t += GameFrameTime();
@@ -1271,6 +1293,8 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         else Audio_Play(Sfx::Pickup, 0.4f, r == AnvilRmb::Put ? 0.8f : 1.2f);
         return;
     }
+    // (#1613 slice 3) a head's forge session is the player's to play (forgeplay.cpp): RMB is one stroke at the cursor
+    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary))) return;
     if (machineAim.type == PartType::Anvil && !buildTool.active && in.down(Act::Secondary) && BuildTool_IsHammer(terrainTool.heldTool)) { // (#1271 L2) hold RMB to hammer
         static double nextStrike = 0.0, nextHint = 0.0;
         if (GetTime() < nextStrike) return;
@@ -1572,7 +1596,8 @@ void Machine_DrawHUD() {
     if (!altLine.empty()) { DrawText(altLine.c_str(), x, ty, 16, Color{ 150, 230, 170, 255 }); ty += 20; }
     if (!depLine.empty()) { DrawText(depLine.c_str(), x, ty, 16, v.depositLeft > 0 ? Color{ 210, 200, 150, 255 } : Color{ 255, 150, 110, 255 }); ty += 20; }
     if (v.energyMax > 0) DrawText(TextFormat("charge %d / %d EU", v.energy, v.energyMax), x, ty, 16, YELLOW);
-    else DrawText(machineAim.type == PartType::Anvil ? (BuildTool_IsHammer(terrainTool.heldTool) ? "hold RMB to hammer   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge") /* (#1613) */ : chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
+    else DrawText(machineAim.type == PartType::Anvil ? (BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge") /* (#1613) */ : chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
+    if (machineAim.type == PartType::Anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part); // (#1613 slice 3) its forge grid, with a session
 }
 
 // The world is going (#902): the aim points into its bodies and plots.

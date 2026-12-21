@@ -70,6 +70,12 @@ Cells::Cells(const Config3& c) : cfg(c) {
     rowDirty.assign(ny, 1);                          // (#4908) no row hashed yet
     dirtyRows.resize(ny);
     for (int j = 0; j < ny; ++j) dirtyRows[j] = j;
+    rowChg.assign(ny, 1);                            // (#4901) nothing read yet
+}
+
+void Cells::takeChangedRows(std::vector<uint8_t>& out) {
+    out = rowChg;
+    std::fill(rowChg.begin(), rowChg.end(), 0);
 }
 
 bool Cells::open(int i, int j, int k) const {

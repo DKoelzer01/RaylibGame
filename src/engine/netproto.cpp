@@ -32,6 +32,10 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::TradeResult: return "trade result"; // (#4032)
         case NetMsg::FluidStamp: return "fluid stamp"; case NetMsg::FluidMismatch: return "fluid mismatch"; case NetMsg::FluidResyncWant: return "fluid resync want"; case NetMsg::FluidState: return "fluid state"; case NetMsg::FluidAction: return "fluid action"; // (#333)
         case NetMsg::TreePlants: return "tree plants"; // (#4325)
+        case NetMsg::FlareThrow: return "flare throw"; // (#2079)
+        case NetMsg::BarterRequest: return "barter request"; // (#3781)
+        case NetMsg::BarterResult: return "barter result";
+        case NetMsg::CaravanState: return "caravan state"; // (#3781)
         default: return "?";
     }
 }
@@ -705,6 +709,10 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::FluidState: { MsgFluidState m; return NetRead(r, m); } // (#333)
         case NetMsg::FluidAction: { MsgFluidAction m; return NetRead(r, m); } // (#333)
         case NetMsg::TreePlants: { MsgTreePlants m; return NetRead(r, m); } // (#4325)
+        case NetMsg::FlareThrow: { MsgFlareThrow m; return NetRead(r, m); } // (#2079)
+        case NetMsg::BarterRequest: { MsgBarterRequest m; return NetRead(r, m); } // (#3781)
+        case NetMsg::BarterResult: { MsgBarterResult m; return NetRead(r, m); }
+        case NetMsg::CaravanState: { MsgCaravanState m; return NetRead(r, m); } // (#3781)
         default: return false;
     }
 }
@@ -830,6 +838,10 @@ bool NetProto_Test() {
     }
     { MsgChat a{ 3, "hello, world" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.from == 3 && b.text == "hello, world", "chat"); samples.push_back(s); }
     { MsgTradeRequest a{ 7, 1, "egg", 2, 120 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.reqId == 7 && b.side == 1 && b.item == "egg" && b.qty == 2 && b.price == 120, "trade request"); samples.push_back(s); }
+    { MsgBarterRequest a{ 9, 1, "egg", 3 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.item == "egg" && b.qty == 3, "barter request"); samples.push_back(s); }
+    { MsgBarterResult a{ 9, true, "", 18 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.applied && b.copper == 18, "barter result"); samples.push_back(s); }
+    { MsgCaravanState a; a.seq = 3; a.active = true; a.visitId = 2; a.visitEnd = 900.5; a.body = 42; a.stand = DVec3{ 1, 2, 3 }; a.goods = { { "stone", 17 }, { "egg", 5 } }; MsgCaravanState b; std::vector<uint8_t> s;
+      check(RoundTrip(a, b, &s) && b.active && b.goods.size() == 2 && b.goods[0].item == "stone" && b.goods[0].stock == 17 && b.body == 42, "caravan state"); samples.push_back(s); }
     { MsgTradeResult a{ 7, false, "price outside band" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && !b.applied && b.reason == "price outside band", "trade result"); samples.push_back(s); }
     {
         MsgSyncIndex a, b; a.snapshot = 7; a.page = 1; a.pages = 3; a.total = 600;
@@ -1236,6 +1248,40 @@ void NetWrite(NetWriter& w, const MsgTrapFx& m) {
 bool NetRead(NetReader& r, MsgTrapFx& m) {
     m.kind = r.u8(); m.body = r.varu(); m.plot = r.varu(); m.part = (int32_t)r.vari(); m.at = r.pos(); m.top = r.f32(); m.from = r.pos(); m.to = r.pos();
     if (m.kind > 1 || m.top < 0.0f || m.top > 4.0f) r.ok = false;
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgBarterRequest& m) { Id(w, NetMsg::BarterRequest); w.u32(m.reqId); w.u8(m.side); w.str(m.item.substr(0, 64)); w.vari(m.qty); } // (#3781)
+bool NetRead(NetReader& r, MsgBarterRequest& m) {
+    m.reqId = r.u32(); m.side = r.u8(); m.item = r.str(64); m.qty = r.vari();
+    return Done(r) && !m.item.empty() && m.side <= 1 && m.qty >= 1 && m.qty <= 1000000;
+}
+void NetWrite(NetWriter& w, const MsgBarterResult& m) { Id(w, NetMsg::BarterResult); w.u32(m.reqId); w.u8(m.applied ? 1 : 0); w.str(m.reason.substr(0, 64)); w.vari(m.copper); }
+bool NetRead(NetReader& r, MsgBarterResult& m) { m.reqId = r.u32(); const uint64_t on = r.varu(); m.applied = on != 0; m.reason = r.str(64); m.copper = r.vari(); return Done(r) && on <= 1; }
+void NetWrite(NetWriter& w, const MsgCaravanState& m) { // (#3781)
+    Id(w, NetMsg::CaravanState); w.u32(m.seq); w.u8(m.active ? 1 : 0); w.u32(m.visitId); w.f64(m.visitEnd); w.varu(m.body); w.pos(m.stand);
+    const size_t n = std::min(m.goods.size(), kNetCaravanGoodsMax);
+    w.varu(n);
+    for (size_t i = 0; i < n; ++i) { w.str(m.goods[i].item.substr(0, 64)); w.vari(m.goods[i].stock); }
+}
+bool NetRead(NetReader& r, MsgCaravanState& m) {
+    m.goods.clear();
+    m.seq = r.u32(); const uint8_t on = r.u8(); m.visitId = r.u32(); m.visitEnd = r.f64(); m.body = r.varu(); m.stand = r.pos();
+    m.active = on == 1;
+    const uint64_t n = r.varu();
+    if (on > 1 || n > kNetCaravanGoodsMax || !std::isfinite(m.visitEnd) || m.visitEnd < 0.0 || m.visitEnd > 1e12 || (on == 1 && m.body == 0)) r.ok = false;
+    for (uint64_t i = 0; i < n && r.ok; ++i) {
+        NetCaravanGood g; g.item = r.str(64); g.stock = r.vari();
+        if (g.item.empty() || g.stock < 0 || g.stock > 1000000) r.ok = false;
+        m.goods.push_back(g);
+    }
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgFlareThrow& m) {
+    Id(w, NetMsg::FlareThrow); w.u32(m.id); w.varu(m.body); w.pos(m.from); w.f32(m.vel.x); w.f32(m.vel.y); w.f32(m.vel.z);
+}
+bool NetRead(NetReader& r, MsgFlareThrow& m) {
+    m.id = r.u32(); m.body = r.varu(); m.from = r.pos(); m.vel.x = r.f32(); m.vel.y = r.f32(); m.vel.z = r.f32();
+    if (!(fabs(m.vel.x) < 200.0f && fabs(m.vel.y) < 200.0f && fabs(m.vel.z) < 200.0f)) r.ok = false;
     return Done(r);
 }
 // ---- #337 survival ----
@@ -1881,6 +1927,58 @@ TEST(NetProto, TrapFxRoundTrips) {
     EXPECT_FALSE(RoundTrip(bad, b));
 }
 
+TEST(NetProto, BarterRequestAndResultRoundTrip) { // (#3781)
+    MsgBarterRequest a{ 9, 1, "egg", 3 }, b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.reqId, 9u); EXPECT_EQ(b.side, 1); EXPECT_EQ(b.item, "egg"); EXPECT_EQ(b.qty, 3);
+    MsgBarterResult ra{ 9, true, "", 18 }, rb;
+    EXPECT_TRUE(RoundTrip(ra, rb));
+    EXPECT_TRUE(rb.applied); EXPECT_EQ(rb.copper, 18);
+    MsgBarterResult rr{ 9, false, "not enough copper", 0 }, rrb;
+    EXPECT_TRUE(RoundTrip(rr, rrb));
+    EXPECT_FALSE(rrb.applied); EXPECT_EQ(rrb.reason, "not enough copper");
+    MsgBarterRequest out;
+    MsgBarterRequest side2 = a; side2.side = 2; EXPECT_FALSE(RoundTrip(side2, out));
+    MsgBarterRequest qty0 = a; qty0.qty = 0; EXPECT_FALSE(RoundTrip(qty0, out));
+    MsgBarterRequest qtyBig = a; qtyBig.qty = 1000001; EXPECT_FALSE(RoundTrip(qtyBig, out));
+    MsgBarterRequest noItem = a; noItem.item.clear(); EXPECT_FALSE(RoundTrip(noItem, out));
+}
+
+TEST(NetProto, CaravanStateRoundTrip) { // (#3781)
+    MsgCaravanState a; a.seq = 7; a.active = true; a.visitId = 3; a.visitEnd = 1234.5; a.body = 9000000000ull; a.stand = DVec3{ 10.0, -2.5, 3.25 };
+    a.goods = { { "stone", 17 }, { "egg", 0 } };
+    MsgCaravanState b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.seq, 7u); EXPECT_TRUE(b.active); EXPECT_EQ(b.visitId, 3u); EXPECT_DOUBLE_EQ(b.visitEnd, 1234.5); EXPECT_EQ(b.body, 9000000000ull);
+    EXPECT_NEAR(b.stand.x, 10.0, 0.001); EXPECT_NEAR(b.stand.y, -2.5, 0.001); EXPECT_NEAR(b.stand.z, 3.25, 0.001);
+    ASSERT_EQ(b.goods.size(), 2u); EXPECT_EQ(b.goods[0].item, "stone"); EXPECT_EQ(b.goods[0].stock, 17); EXPECT_EQ(b.goods[1].stock, 0);
+    MsgCaravanState none, nb; EXPECT_TRUE(RoundTrip(none, nb)); EXPECT_FALSE(nb.active); EXPECT_TRUE(nb.goods.empty());
+    // malformed
+    MsgCaravanState out;
+    MsgCaravanState noItem = a; noItem.goods[0].item.clear(); EXPECT_FALSE(RoundTrip(noItem, out));
+    MsgCaravanState negStock = a; negStock.goods[1].stock = -1; EXPECT_FALSE(RoundTrip(negStock, out));
+    MsgCaravanState bigStock = a; bigStock.goods[1].stock = 1000001; EXPECT_FALSE(RoundTrip(bigStock, out));
+    MsgCaravanState noBody = a; noBody.body = 0; EXPECT_FALSE(RoundTrip(noBody, out));
+    MsgCaravanState negEnd = a; negEnd.visitEnd = -5.0; EXPECT_FALSE(RoundTrip(negEnd, out));
+    MsgCaravanState hugeEnd = a; hugeEnd.visitEnd = 1e13; EXPECT_FALSE(RoundTrip(hugeEnd, out));
+    MsgCaravanState nan = a; nan.visitEnd = std::nan(""); EXPECT_FALSE(RoundTrip(nan, out));
+    NetWriter w; NetWrite(w, a);
+    for (size_t cut = 1; cut < w.bytes.size(); ++cut) { NetReader r(w.bytes.data() + 1, cut - 1); MsgCaravanState m; EXPECT_FALSE(NetRead(r, m)) << "cut " << cut; } // truncated
+    { std::vector<uint8_t> g = w.bytes; g.push_back(0); NetReader r(g.data() + 1, g.size() - 1); MsgCaravanState m; EXPECT_FALSE(NetRead(r, m)); } // trailing bytes
+    { NetWriter c; Id(c, NetMsg::CaravanState); c.u32(1); c.u8(2); c.u32(1); c.f64(1.0); c.varu(1); c.pos(DVec3{}); c.varu(0); NetReader r(c.bytes.data() + 1, c.bytes.size() - 1); MsgCaravanState m; EXPECT_FALSE(NetRead(r, m)); } // a bad flag
+    { NetWriter c; Id(c, NetMsg::CaravanState); c.u32(1); c.u8(1); c.u32(1); c.f64(1.0); c.varu(1); c.pos(DVec3{}); c.varu(kNetCaravanGoodsMax + 1); NetReader r(c.bytes.data() + 1, c.bytes.size() - 1); MsgCaravanState m; EXPECT_FALSE(NetRead(r, m)); } // a count over the cap
+}
+
+TEST(NetProto, FlareThrowRoundTrips) {
+    MsgFlareThrow a{ 7, 42, { 1.0, 2.0, 3.0 }, { 0.0f, 12.0f, 0.0f } }, b;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.id, 7u); EXPECT_EQ(b.body, 42u);
+    EXPECT_NEAR(b.from.x, 1.0, 1e-4); EXPECT_NEAR(b.from.y, 2.0, 1e-4); EXPECT_NEAR(b.from.z, 3.0, 1e-4);
+    EXPECT_NEAR(b.vel.x, 0.0f, 1e-4); EXPECT_NEAR(b.vel.y, 12.0f, 1e-4); EXPECT_NEAR(b.vel.z, 0.0f, 1e-4);
+    MsgFlareThrow bad{ 8, 42, {}, { 1e4f, 0.0f, 0.0f } };
+    EXPECT_FALSE(RoundTrip(bad, b));
+}
+
 TEST(NetProto, DamageStatusRoundTrips) {
     MsgDamage a, b; // (#4021) field by field: order-safe beside later MsgDamage fields
     a.amount = 8.0f; a.kind = 2; a.hasSource = true; a.body = 1; a.local = DVec3{ 10.0, 60000.0, -3.0 }; a.knockback = 3.0f; a.sourceId = 0x2000000000000005ull;
@@ -2425,6 +2523,7 @@ TEST(FuzzNet, MutatedRealMessagesStayBounded) {
     { MsgSyncData m; m.snapshot = 1; m.entry = 2; m.offset = 0; m.size = 300; m.bytes.assign(300, 7); NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
     { MsgGraves m; m.graves.push_back({ 1, "terra", DVec3{ 1, 2, 3 }, "a", "b", 1, 5 }); NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
     { MsgTeamState m; m.team = 1; m.name = "t"; m.members = { { "x", true, false, true, 50.0f } }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgCaravanState m; m.seq = 2; m.active = true; m.visitId = 1; m.visitEnd = 500.0; m.body = 42; m.stand = DVec3{ 1, 2, 3 }; m.goods = { { "stone", 17 }, { "egg", 5 } }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); } // (#3781)
     const int iters = Fuzz::Iterations(20000);
     const uint32_t seed = Fuzz::Seed(3527);
     int failures = 0;

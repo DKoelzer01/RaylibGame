@@ -120,6 +120,10 @@ public:
     double orbitHeight = 0.0;   // offset along the parent's axis (ring members spread above/below the equator)
     int ringNo = -1, ringRock = -1;   // a promoted ring rock (ring.h): saved with its ring, not as a body
     Vector3 linearVelocity = { 0, 0, 0 }; // m/s of the body itself (orbit), part of its surface velocity
+    // (#1279 part 3) A captured Belt rock: leaves the analytic orbit path, moves ballistically
+    // (CaptureStep, world.cpp). Not saved: a reload returns it to its analytic orbit.
+    bool captured = false;
+    double capturedAccum = 0.0;  // (captured) seconds not yet integrated, kept under one kCaptureStep
     std::shared_ptr<const DensityField> field;           // immutable, shared with workers
     // Flat (open-world) bodies: +Y up, constant gravity, LOD tiled around the camera within the
     // height band [minHeight, maxHeight] instead of a sphere of `radius`.
