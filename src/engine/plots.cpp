@@ -2788,6 +2788,22 @@ TEST(PlotSetFrame, CreateAtTakesAFacing) {
     EXPECT_NEAR(Vector3DotProduct(r->north, Vector3Normalize(Vector3{ 1, 0, -1 })), 1.0f, 1e-3f);
 }
 
+// (#1771) Joined (multiplayer) play: NewPlot carries only the anchor, so the server (plotFor(anchor, 0, true)) and the client
+// (createAt(id, anchor)) must both make the cardinal frame, the same one, whatever the player was facing.
+TEST(PlotSetFrame, JoinedNewPlotIsCardinalOnServerAndClient) {
+    const Vector3 anchor{ 30, 100, 40 };
+    PlotSet server, client;
+    Plot* s = server.plotFor(anchor, 0.0f, true); // hostserver.cpp's new-plot path
+    ASSERT_NE(s, nullptr);
+    Plot* c = client.createAt(s->id, anchor); // main.cpp's NewPlot handler
+    ASSERT_NE(c, nullptr);
+    EXPECT_NEAR(Vector3Distance(s->east, c->east), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(s->north, c->north), 0.0f, 1e-5f);
+    PlotSet facing;
+    Plot* f = facing.createAt(1, anchor, Vector3{ 1, 0, -1 }); // a single-player rotated frame is not what joined play makes
+    EXPECT_GT(Vector3Distance(s->east, f->east), 0.1f);
+}
+
 // (#1771) a plot placed facing the player reloads with the same frame and re-saves byte-identical; an old-format save (no frame line) loads cardinal.
 TEST(PlotSetFrame, FacingSurvivesSaveLoadAndOldSavesLoadCardinal) {
     // a) non-cardinal facing round-trips through plots12
