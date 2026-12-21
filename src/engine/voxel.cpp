@@ -6972,6 +6972,8 @@ TEST(Voxel, MoonOreKindSeesEveryListedOre) {
     EXPECT_GT(c, 0) << "copper_ore never picked: the pocket hash always chose index 0";
     EXPECT_EQ(wrong, 0) << "the moon placed an ore its list does not name";
     PlanetField::tIgnoreBake = false;
+}
+
 namespace {
 struct SeaOnlyField : DensityField {
     float sea = 0.0f;
