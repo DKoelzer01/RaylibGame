@@ -256,7 +256,7 @@ jobs:
           # (#1871) a PR's run (affected) is gated like a push, on its changes since its merge base
           EVENT: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base != '') && 'push' || github.event_name }}
           BEFORE: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base) || github.event.before }}
-          AFTER: ${{ (needs.plan.outputs.tier == 'affected' && 'HEAD') || github.sha }}
+          AFTER: ${{ (needs.plan.outputs.tier == 'affected' && 'HEAD') || needs.plan.outputs.sha }}
         # The GPU bit-exact check only for shader, terrain, fluid, render or build changes; the
         # headless scenarios and the server and join tests always run; a schedule or a manual run runs everything.
         run: bash tools/ci/gpu_changes.sh
