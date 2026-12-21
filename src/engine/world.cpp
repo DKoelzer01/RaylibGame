@@ -2060,6 +2060,17 @@ static std::pair<size_t, size_t> SweepSlice(size_t total, size_t& cursor, size_t
     return { begin, end };
 }
 
+// (#4867) Buckets a frame so that `slices` frames cover all of `total`.
+static size_t SweepPerFrame(size_t total, int slices) { return (total + (size_t)slices - 1) / (size_t)slices; }
+
+// (#4867) Starts a pass of `slices` frames when none is running (framesLeft 0) and the last one started over 2 s ago.
+static bool SweepStart(double now, double& lastStart, int& framesLeft, int slices) {
+    if (framesLeft > 0 || now - lastStart <= 2.0) return false;
+    lastStart = now;
+    framesLeft = slices;
+    return true;
+}
+
 static void UpdateWater(Scene& world) {
     const double now = GetTime();
     std::vector<WaterField::Dirty> dirty;
@@ -2087,15 +2098,15 @@ static void UpdateWater(Scene& world) {
     // few nodes; the next pass catches them.
     static double lastSweep = 0.0;
     constexpr int kSweepSlices = 16;
-    static int sweepLeft = -1; // frames left in the pass (-1: none)
+    static int sweepLeft = 0; // frames left in the pass (0: none)
     static std::unordered_map<uint64_t, size_t> sweepCursor; // per body: next bucket
-    if (sweepLeft < 0 && now - lastSweep > 2.0) { lastSweep = now; sweepLeft = kSweepSlices; sweepCursor.clear(); }
+    if (SweepStart(now, lastSweep, sweepLeft, kSweepSlices)) sweepCursor.clear();
     if (sweepLeft > 0) {
         for (auto& obj : world.objects)
             if (auto* p = dynamic_cast<Planetoid*>(obj.get())) {
                 const size_t bc = p->nodes.bucket_count();
                 size_t& cur = sweepCursor[p->id];
-                const auto range = SweepSlice(bc, cur, (bc + (size_t)kSweepSlices - 1) / (size_t)kSweepSlices);
+                const auto range = SweepSlice(bc, cur, SweepPerFrame(bc, kSweepSlices));
                 for (size_t b = range.first; b < range.second; ++b)
                     for (auto it = p->nodes.begin(b); it != p->nodes.end(b); ++it)
                         if (it->second->waterCache && !it->second->waterBusy && now - it->second->waterDrawnAt > 5.0) it->second->waterCache.reset();
@@ -4369,5 +4380,28 @@ TEST(WorldSweep, SweepSliceStartsAtZero) { // (#4867) first slice from a fresh c
     size_t c = 0;
     const auto r = SweepSlice(10, c, 3);
     EXPECT_EQ(r.first, 0u); EXPECT_EQ(r.second, 3u); EXPECT_EQ(c, 3u);
+}
+
+TEST(WorldSweep, PassVisitsEveryBucket) { // (#4867) 16 frames cover the table: empty, small, not divisible by 16
+    for (size_t total : { 0u, 1u, 13u, 15u, 16u, 17u, 31u, 32u, 1009u, 40009u }) {
+        std::vector<int> visits(total, 0);
+        size_t cursor = 0;
+        for (int frame = 0; frame < 16; ++frame) {
+            const auto r = SweepSlice(total, cursor, SweepPerFrame(total, 16));
+            ASSERT_LE(r.second, total);
+            for (size_t b = r.first; b < r.second; ++b) ++visits[b];
+        }
+        for (size_t b = 0; b < total; ++b) ASSERT_GE(visits[b], 1) << "total " << total << " bucket " << b;
+    }
+}
+
+TEST(WorldSweep, NextPassStartsAfterTwoSeconds) { // (#4867) a finished pass must not be the last one
+    double last = 0.0;
+    int left = 0, starts = 0;
+    for (int frame = 1; frame <= 600; ++frame) { // 10 s at 60 FPS
+        if (SweepStart(frame / 60.0, last, left, 16)) ++starts;
+        if (left > 0) --left;
+    }
+    EXPECT_EQ(starts, 4);
 }
 #endif
