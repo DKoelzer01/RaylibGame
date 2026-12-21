@@ -17,7 +17,7 @@
 namespace {
 struct State {
     Vector3 feet{}, up{ 0, 1, 0 }, out{ 0, 0, 1 }; // up: from the body's centre; out: along the ground
-    bool poured = false, spawned = false;
+    bool poured = false, spawned = false, seenInView = false, seenBeforeWater = false;
     float animalAt = 0.0f; // metres out where the animal stands
     Vector3 at(float along, float depth) const { return Vector3Add(Vector3Add(feet, Vector3Scale(out, along)), Vector3Scale(up, -depth)); }
 } S;
@@ -62,18 +62,22 @@ SCENARIO("water/animal-in-water") {
             const Vector3 dir = Vector3Normalize(S.at(S.animalAt, 0.0f));
             const Vector3 start = Vector3Scale(dir, c.field->radius + c.field->elevation(dir));
             Animals_SetNaturalSpawns(false); // only this one animal: the drawn count is its own
-            const int made = Animals_Spawn(c.world, *c.body, "woolback", start, 1, false, 0.01f);
-            c.note(TextFormat("Animals_Spawn returned %d", made));
+            Animals_Spawn(c.world, *c.body, "woolback", start, 1, false, 0.01f);
             if (Animals_Nearest(start, 3.0f) < 0) { c.fail("no woolback spawned"); return true; }
             S.spawned = true;
             return false;
         }
-        static bool once = false; if (c.t > 6.0 && !once) { once = true; const int i = Animals_Nearest(S.at(S.animalAt, 0.0f), 30.0f); fprintf(stderr, "%s\n", TextFormat("WODIAG: animal %d, drawn %d, before water %d, dist to camera %.1f, inView %d", i, Animals_DrawnCount(), c.world.opaqueDrawnBeforeWater, i < 0 ? -1.0f : Vector3Distance(c.body->toWorld(Animals_Position(i)), c.world.camera.position), i < 0 ? -1 : (int)c.world.inView(c.body->toWorld(Animals_Position(i)), 1.0f))); }
+        // The animal wanders: latch what a frame showed, judge at the end.
+        if (!NoRender()) {
+            S.seenInView |= Animals_DrawnCount() >= 1;
+            S.seenBeforeWater |= c.world.opaqueDrawnBeforeWater >= 1;
+        }
+        if (c.t <= 10.0) return false;
         c.check("pool wet in the bowl", Fluid::AnyWaterNear(*c.body, S.at(kBowlAt, 0.3f), 3.0f));
         if (!NoRender()) {
-            c.check("animal-in-view", Animals_DrawnCount() >= 1);
-            c.check("animal drawn before the water pass", c.world.opaqueDrawnBeforeWater >= 1);
+            c.check("animal-in-view", S.seenInView);
+            c.check("animal drawn before the water pass", S.seenBeforeWater);
         }
-        return c.t > 14.0;
+        return true;
     });
 }
