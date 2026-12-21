@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <set>
 
 namespace {
@@ -12,9 +13,10 @@ namespace {
     std::set<std::pair<int, int>> allies; // (team, the team it lets in)
     uint32_t nextId = 1, version = 1;
     std::vector<ClaimView> mirror;
+    int64_t loadOffset = 0, loadAnchor = 0; // (#3553) downtime seconds added to a saved lastSeen
 }
 
-void Claims_Reset() { claims.clear(); allies.clear(); mirror.clear(); nextId = 1; ++version; }
+void Claims_Reset() { claims.clear(); allies.clear(); mirror.clear(); nextId = 1; loadOffset = 0; loadAnchor = 0; ++version; }
 
 int Claims_Budget(int bodiesReached) { return 1 + 2 * std::max(0, bodiesReached); }
 
@@ -96,10 +98,12 @@ int Claims_Update(const std::vector<int>& teamsOnline, int64_t now) {
     int removed = 0;
     for (size_t i = 0; i < claims.size();) {
         Claim& c = claims[i];
+        if (loadOffset && c.lastSeen <= loadAnchor) c.lastSeen += loadOffset; // (#3553) the save's time was not hosting
         if (std::find(teamsOnline.begin(), teamsOnline.end(), c.team) != teamsOnline.end()) c.lastSeen = now;
         if (now - c.lastSeen > kClaimDecaySeconds) { claims.erase(claims.begin() + i); ++removed; continue; }
         ++i;
     }
+    loadOffset = 0; loadAnchor = 0; // (#3553) applied once, on the first update after a load
     if (removed) ++version;
     return removed;
 }
@@ -128,6 +132,11 @@ bool Claims_LoadLine(const char* tok, FILE* f) {
         ++version;
     }
     return true;
+}
+
+void Claims_LoadDone() { // (#3553) all claim lines read: lastSeen predates the downtime
+    int64_t newest = 0; for (const Claim& c : claims) newest = std::max(newest, c.lastSeen);
+    loadOffset = newest > 0 ? std::max<int64_t>(0, (int64_t)time(nullptr) - newest) : 0; loadAnchor = newest;
 }
 
 void Claims_SetMirror(const std::vector<ClaimView>& list) { mirror = list; }
@@ -256,3 +265,42 @@ void Claims_DrawBorder(Scene& world) {
         rlEnableBackfaceCulling();
     }
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "unit_helpers.h"
+
+TEST(ClaimsSave, OldLastSeenSurvivesTheOfflineGap3553) {
+    Claims_Reset();
+    std::string why;
+    ASSERT_NE(Claims_Make(1, 5, "terra", { 0, 60000, 0 }, 50.0f, 1000, why), 0u);
+
+    FILE* fw = nullptr;
+    ASSERT_NE((fw = fopen("claims_downtime_test.tmp", "w")), nullptr);
+    fprintf(fw, "claim 1 1 terra 0.0 60000.0 0.0 50.00 1000 1000 0 -1\n");
+    fclose(fw);
+    Claims_Reset();
+
+    FILE* fr = nullptr;
+    ASSERT_NE((fr = fopen("claims_downtime_test.tmp", "r")), nullptr);
+    char tok[64];
+    while (fscanf(fr, " %63s", tok) == 1) {
+        if (!Claims_LoadLine(tok, fr)) break;
+    }
+    fclose(fr);
+    remove("claims_downtime_test.tmp");
+
+    Claims_LoadDone();
+    ASSERT_EQ(Claims_OfTeam(1).size(), 1u);
+
+    const int64_t t0 = (int64_t)time(nullptr);
+
+    EXPECT_EQ(Claims_Update({}, t0 + 86400), 0);
+    EXPECT_EQ(Claims_OfTeam(1).size(), 1u);
+
+    EXPECT_EQ(Claims_Update({}, t0 + kClaimDecaySeconds + 3600), 1);
+    EXPECT_EQ(Claims_OfTeam(1).size(), 0u);
+
+    Claims_Reset();
+}
+#endif // RAYLIBGAME_UNIT_TESTS

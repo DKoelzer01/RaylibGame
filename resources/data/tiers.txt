@@ -105,6 +105,9 @@
     task | visit moon | Land on the moon
     task | get anorthite 16 | Mine anorthite on the moon (its pale rock)
     task | get helium3 2 | Separate helium-3 from moon regolith (centrifuge)
+    milestone | deliver anorthite 16 | Hand in 16 anorthite at a lab
+    milestone | build rocket_on_pad      | An assembled, fuelled rocket on its pad
+    milestone | find luna_sample         | A sample of the moon's pale rock
 9 | The Belt | - | Ring rocks hold nickel-iron, platinum and iridium; superconductors wire the EV row.
     task | get nickel_iron_ore 8 | Mine nickel-iron from ring rocks
     task | get platinum_ingot 2 | Smelt platinum from ring rocks (arc furnace)

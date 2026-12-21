@@ -156,6 +156,21 @@ public:
     // (#4176 l) The tier switch (swe_tier.h): set the velocity of one face, 1e-9 m/s (axis 0: the x face i, the west
     // face of column i; axis 1: the y face j, the south face of row j). Wakes the face's tile. Not counted anywhere.
     void setFaceVelE9(int axis, int i, int j, int64_t vE9);
+    // (#4903, Sites in swe_tier.h) Copies grid o's state into this grid, o's column (i, j) at (i + di, j + dj): beds,
+    // depths, face velocities and discharges (o's edge faces included), sources with their carried fractions, the CFL
+    // cache per tile; adds o's ledger to this one's. o lies inside this grid, both have the same tileSize, di and dj are
+    // multiples of it, neither has a sponge. Every tile stays awake (a fresh grid's are): the next substep processes them
+    // all, so a grid absorbed at offset 0 into a fresh grid of its size steps on bit-identically (unit test).
+    // Returns false, touching nothing, when those preconditions fail.
+    bool absorb(const Grid& o, int di, int dj);
+    // (#4903, Sites slice 3) The other way round: this fresh grid takes o's columns [x0, x0 + nx()) x [y0, y0 + ny()) (all
+    // that absorb copies) and o's whole ledger. Everything of o outside them must be nothing: no depth, no source or
+    // sink, no velocity or discharge on any face of a column outside (the cut's own faces included), so no water and no
+    // momentum is lost and the kept columns step on bit-identically while their water stays clear of the cut (unit test).
+    // x0, y0 are multiples of the common tileSize; neither grid has a sponge.
+    // Returns false, touching nothing, when any of that fails.
+    bool crop(const Grid& o, int x0, int y0);
+    bool still() const;   // no depth, no source or sink, and no velocity or discharge on any face
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.
@@ -183,18 +198,49 @@ public:
     int64_t massErrorUm() const {
         return totalUm() - (led.edits + led.sourced - led.sunk - led.leftEdges + led.seam + led.spongeIn - led.spongeOut);
     }
-    uint64_t stateHash() const;                     // h, qx, qy in index order: thread and tile independent
+    // (#4908) h, ux, uy hashed per block of kHashBlock x kHashBlock columns (a block owns its columns' depths and their
+    // west and south faces, plus the grid's east / north edge faces where it touches them), the block hashes folded in
+    // block order, then the sponge's running means. The blocks do not depend on tileSize or the thread count, so neither
+    // does the value. stateHash keeps each block's hash and recomputes only the blocks something changed since the
+    // last call (a substep that changed a tile, an edit, a source, the sponge), on the pool when there are many; a call
+    // with nothing changed returns the last value. stateHashFull recomputes every block (the same value). The caches
+    // make stateHash a writer: not for concurrent calls on one grid.
+    static constexpr int kHashBlock = 16;
+    uint64_t stateHash() const;
+    uint64_t stateHashFull() const;
+    int64_t hashWords() const { return hashWordsN; }   // state words stateHash has read since set-up (tests: its work)
+    int64_t hashBlocks() const { return hashBlocksN; } // blocks stateHash has recomputed since set-up
+    int hashBlockCount() const { return hbX * hbY; }
+    // (#4901) For a reader that keeps values derived from the state (Hybrid's column probes): per hash block (block
+    // order, hashBlockCount() entries), 1 where a column's depth or one of the faces the block owns (velocity or
+    // discharge) may have changed since the last call; every block before the first. Copies the flags to out and clears
+    // them. The marks are the hash caches' (every write to h, ux, uy, qx, qy marks its block), kept apart from them.
+    void takeChangedBlocks(std::vector<uint8_t>& out);
     int tileCount() const { return tilesX * tilesY; }
     int awakeTiles() const;                         // active after the last substep
     int processedTiles() const { return (int)proc.size(); } // processed in the next substep
     int64_t substeps() const { return nSub; }
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;                // max |u| + sqrt(g h), um/s, all columns (the CFL input)
+    // (#4903) bytes of the momentum pass's scratch (per processed tile, see fnew), and of the arrays sized by the domain's
+    // columns and faces (depth, bed, face velocity, discharge and transfer, the outflow sums): tests' memory evidence
+    size_t scratchBytes() const { return fnew.size() * sizeof(FaceNew); }
+    size_t denseBytes() const {
+        return (b.size() + h.size() + tx.size() + ty.size()) * sizeof(int32_t)
+             + (ux.size() + uy.size() + qx.size() + qy.size() + outSum.size()) * sizeof(int64_t);
+    }
 
 private:
     size_t idx(int i, int j) const { return (size_t)j * cfg.nx + i; }
+    bool stillColumn(int i, int j) const;   // no depth in the column, no velocity or discharge on its four faces
+    // absorb and crop: o's columns [si, si + w) x [sj, sj + d) with their faces, sources and tiles to (di, dj), o's ledger added
+    void copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj);
     int tileOf(int i, int j) const { return (j / cfg.tileSize) * tilesX + i / cfg.tileSize; }
     void wake(int i, int j);
+    void dirtyCol(int i, int j);        // (#4908) the hash block of column (i, j) must be hashed again
+    void dirtyTile(int t);              // ... every block a sleep tile's columns overlap
+    uint64_t hashBlock(int bl) const;   // one block's hash from the state
+    uint64_t foldBlocks(const std::vector<uint64_t>& bh) const; // block hashes in block order, then the sponge
     void buildProcessedList();
     template <class F> void forParts(int pass, F&& perTile);
     void passVelocity(int t);
@@ -214,7 +260,17 @@ private:
     std::vector<int32_t> b, h;
     std::vector<int64_t> ux, uy;        // face velocity, 1e-9 m/s: the momentum state
     std::vector<int64_t> qx, qy;        // face discharge h_up * u, E9 (what moved last substep; pass 0 refreshes it)
-    std::vector<int64_t> unx, uny, qnx, qny; // momentum pass results before the limiter (scratch)
+    // (#4903) the momentum pass's results before the limiter (new velocity u and discharge q of each face), kept per tile
+    // processed this substep, not per face of the domain: slot k holds proc[k]'s owned faces (x faces row by row,
+    // tileSize x (tileSize + 1), then y faces, (tileSize + 1) x tileSize). Only the tile itself writes and reads its slot,
+    // within one substep, so where the values sit changes nothing. Sized to the processed tiles (reallocated when they
+    // outgrow it or fall under a quarter of it): a sleeping domain keeps none of it, where unx/uny/qnx/qny took 32 B per
+    // column of the whole grid.
+    struct FaceNew { int64_t u, q; };
+    std::vector<FaceNew> fnew;
+    std::vector<int32_t> procSlot;      // per tile: its slot in fnew this substep (valid for the tiles in proc)
+    size_t slotFaces = 0;               // faces per slot, 2 * tileSize * (tileSize + 1)
+    FaceNew* slotOf(int t) { return fnew.data() + (size_t)procSlot[t] * slotFaces; }
     std::vector<int32_t> tx, ty;        // face transfer this substep, um (positive: toward +x / +y)
     std::vector<int64_t> outSum;        // per column: sum of raw outgoing transfers (scratch)
     std::vector<uint8_t> active;        // per tile, after the last substep
@@ -229,6 +285,18 @@ private:
     struct SpongeCol { int64_t col; int64_t rateE6; int64_t hRef, uxRef, uyRef; };
     std::vector<SpongeCol> sponge;
     bool spongeInit = false;
+    // (#4908) the hash caches. tileChg: per sleep tile, written by its own passes (the tile's state may have changed this
+    // substep: it was active before or is after); the substep turns it into dirty blocks. blockHash is valid for every
+    // block not in dirtyBlocks; hashMemo is the fold, valid while hashOk.
+    std::vector<uint8_t> tileChg;
+    int hbX = 0, hbY = 0;
+    mutable std::vector<uint64_t> blockHash;
+    mutable std::vector<uint8_t> blockDirty;
+    std::vector<uint8_t> blockChg;      // (#4901) per block: marked since the last takeChangedBlocks
+    mutable std::vector<int> dirtyBlocks;
+    mutable uint64_t hashMemo = 0;
+    mutable bool hashOk = false;
+    mutable int64_t hashWordsN = 0, hashBlocksN = 0;
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;

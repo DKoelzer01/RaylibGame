@@ -104,4 +104,13 @@ inline std::vector<float> Station_CarryPressure(const std::vector<AirRoom>& befo
     return out;
 }
 
+// (#1275) Refill: a plot carrying a StationCore refills its sealed rooms toward 1.0 atm.
+constexpr float kAirRefillPerSec = 0.05f; // atm per second toward 1.0 (GUESS, #1275)
+
+// One step of room air: supplied refills p toward 1.0 atm at kAirRefillPerSec per second; not supplied
+// leaves p unchanged (a room open to space vents at once, #2677). dt: seconds, >= 0, caller clamps it.
+inline void Station_StepRoomAir(float& p, float dt, bool supplied) {
+    if (supplied) p = std::min(1.0f, p + kAirRefillPerSec * dt);
+}
+
 #endif

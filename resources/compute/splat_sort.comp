@@ -1,0 +1,49 @@
+#version 430
+// Stable LSD radix sort of splat indices by the 32-bit keys splat_keys.comp wrote (#3834 step 3). One 8-bit digit per
+// dispatch, always ONE workgroup of 256 threads: thread t owns the contiguous chunk [t*C, (t+1)*C) of the n sources, so
+// every pass is stable (each digit's slots are handed out in thread order, then in element order inside a thread). Stability
+// is what makes the four passes compose into a full sort. idx holds two regions of n: pass k reads uSrcBase, writes uDstBase.
+layout(local_size_x = 256) in;
+layout(std430, binding = 22) readonly buffer Keys { uint keys[]; };
+layout(std430, binding = 23) buffer Idx { uint idx[]; };
+layout(std430, binding = 24) buffer Scratch { uint scr[]; }; // 256 threads x 256 digits: counts, then start slots
+uniform int uPass;    // 0 per-thread histogram, 1 scan, 2 scatter
+uniform int uDigit;   // 0..3
+uniform uint uCount;  // n
+uniform uint uSrcBase;
+uniform uint uDstBase;
+shared uint sdata[256];
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    if (uPass == 1) { // thread t scans digit t: the digit's total over all threads, then each thread's start slot
+        uint total = 0u;
+        for (uint k = 0u; k < 256u; ++k) total += scr[k * 256u + t];
+        sdata[t] = total;
+        memoryBarrierShared();
+        barrier();
+        uint run = 0u;
+        for (uint d = 0u; d < t; ++d) run += sdata[d]; // slots of all smaller digits
+        for (uint k = 0u; k < 256u; ++k) {
+            uint c = scr[k * 256u + t];
+            scr[k * 256u + t] = run;
+            run += c;
+        }
+        return;
+    }
+    uint chunk = (uCount + 255u) / 256u;
+    uint lo = min(t * chunk, uCount);
+    uint hi = min(lo + chunk, uCount);
+    uint shiftBits = uint(uDigit) * 8u;
+    if (uPass == 0) {
+        for (uint d = 0u; d < 256u; ++d) scr[t * 256u + d] = 0u;
+        for (uint i = lo; i < hi; ++i) scr[t * 256u + ((keys[idx[uSrcBase + i]] >> shiftBits) & 0xFFu)] += 1u;
+        return;
+    }
+    for (uint i = lo; i < hi; ++i) {
+        uint src = idx[uSrcBase + i];
+        uint d = (keys[src] >> shiftBits) & 0xFFu;
+        uint slot = scr[t * 256u + d];
+        scr[t * 256u + d] = slot + 1u;
+        idx[uDstBase + slot] = src;
+    }
+}

@@ -210,12 +210,11 @@ static void Build(ScenarioDef& s) {
     });
 }
 
-// The pressure pass (#1168) is on by default since #1898. The default (GPU) path; --scenario-parity fluid/u-bend runs it on
-// both kernels and compares them cell by cell (it sets FLUID_CPU itself, so this variant leaves it alone).
+// The pressure pass (#1168) is on by default since #1898. The CPU kernel is the only one since the GPU sim was removed (#4907).
 SCENARIO("fluid/u-bend") { Build(s); }
 // The CPU kernel (a headless server's path).
-SCENARIO("fluid/u-bend-cpu") { s.env = { { "FLUID_CPU", "1" } }; Build(s); }
+SCENARIO("fluid/u-bend-cpu") { Build(s); }
 // The baselines (the pass off) fail by design, so they carry their own tag, not "fluid": the runner's fluid set ran ~6 min
 // on two expected failures and its 45-min step ran out (runner 44920565503). --scenario tag:fluid-baseline runs them.
 SCENARIO("fluid/u-bend-off") { s.env = { { "RAYLIBGAME_FLUID_PRESSURE", "0" } }; Build(s); s.tags = { "fluid-baseline", "water", "physics-reference" }; }
-SCENARIO("fluid/u-bend-off-cpu") { s.env = { { "FLUID_CPU", "1" }, { "RAYLIBGAME_FLUID_PRESSURE", "0" } }; Build(s); s.tags = { "fluid-baseline", "water", "physics-reference" }; }
+SCENARIO("fluid/u-bend-off-cpu") { s.env = { { "RAYLIBGAME_FLUID_PRESSURE", "0" } }; Build(s); s.tags = { "fluid-baseline", "water", "physics-reference" }; }

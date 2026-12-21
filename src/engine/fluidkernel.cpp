@@ -38,6 +38,7 @@ constexpr float G = 9.81f;
 bool gApplyFast = true; // (#747) apply early-outs; RAYLIBGAME_FLUID_APPLY_FAST=0 restores the old path
 bool gFlagFixup = false; // (#747 cheap win 3) flag fix-up split; RAYLIBGAME_FLUID_FLAG_FIXUP=1 turns it on
 bool gFallVec = false; // (#747) branch-free downFlux in the fall pass; RAYLIBGAME_FLUID_FALL_VEC=1 turns it on (default off)
+bool gFlowSplit = false; // (#747) planned column flow sets flag bit 7, not bit 0; RAYLIBGAME_FLUID_FLOW_SPLIT=1 turns it on (default off)
 inline uint32_t F(uint32_t c) { return c & 255u; }
 inline uint32_t FL(uint32_t c) { return (c >> 8) & 255u; }
 inline uint32_t TG(uint32_t c) { return (c >> 16) & 255u; }
@@ -706,7 +707,7 @@ struct Pass {
                 Q.y = colPair(gi, A, slot, sides[1], sides[3], 0, 1, P.y, true, 1, U.y);
                 Q.z = colPair(gi, A, slot, sides[2], sides[0], -1, 0, P.z, false, 2, U.z);
                 Q.w = colPair(gi, A, slot, sides[3], sides[1], 0, -1, P.w, false, 3, U.w);
-                if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= 1u;
+                if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= gFlowSplit ? (1u << 7) : 1u; // (#747) FLOW_SPLIT: planned flow is its own bit, not "changed"
             }
             if (!bottom && p.carry) std::fill_n(&g.carry[(size_t)4 * gi], 4, (int16_t)0); // #2762: no run, no carry
             g.faceN[(size_t)2 * gi] = bottom ? H(Q) : Vec4{}; // in half precision, as the GPU stores it (#680 GPU layout)
@@ -733,7 +734,12 @@ struct Pass {
                 const int giver = cellAtRow(aGives ? gi : nb, giverRow), taker = cellAtRow(aGives ? nb : gi, takerRow);
                 if (giver < 0 || taker < 0) continue; // can't happen: the plan walked these cells
                 const uint32_t demG = g.dem[giver], demT = g.dem[taker], capG = g.cap[giver], capT = g.cap[taker];
-                const int out = (int)(demG >> 16), in = (int)(demT & 0xFFFFu), av = (int)(capG >> 16), rm = (int)(capT & 0xFFFFu);
+                const int out = (int)(demG >> 16), in = (int)(demT & 0xFFFFu), av = (int)(capG >> 16);
+                int rm = (int)(capT & 0xFFFFu);
+                // (#4166) a taker over which headRoom counted headroom claims it itself: subtract its inflow.
+                bool paUp;
+                const int up = stepZ(taker, 1, paUp);
+                if (up >= 0 && paUp) { const int upIn = (int)(g.dem[up] & 0xFFFFu); if (upIn > 0) rm = std::max(0, rm - upIn); }
                 int units = planned;
                 if (out > av) units = std::min(units, planned * av / out);
                 if (in > rm) units = std::min(units, planned * rm / in);
@@ -1036,6 +1042,7 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list) {
     gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
     gFlagFixup = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP") != nullptr && atoi(getenv("RAYLIBGAME_FLUID_FLAG_FIXUP")) != 0; // (#747 cheap win 3) default off: the old path is the reference
     gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per substep like gApplyFast, so tests can flip it
+    gFlowSplit = EnvFlag("RAYLIBGAME_FLUID_FLOW_SPLIT"); // (#747) per substep like gFallVec, so tests can flip it
     RunPass(g, p, list, 0);
     RunPass(g, p, list, 1);
     if (p.columns && !quarter) RunPass(g, p, list, 3); // the column pairs' scaled move (#680)
@@ -1058,6 +1065,7 @@ void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool ful
         gApplyFast = !(getenv("RAYLIBGAME_FLUID_APPLY_FAST") && atoi(getenv("RAYLIBGAME_FLUID_APPLY_FAST")) == 0);
         gFlagFixup = getenv("RAYLIBGAME_FLUID_FLAG_FIXUP") != nullptr && atoi(getenv("RAYLIBGAME_FLUID_FLAG_FIXUP")) != 0; // (#747 cheap win 3) read per group like gApplyFast
         gFallVec = EnvFlag("RAYLIBGAME_FLUID_FALL_VEC"); // per group like gApplyFast: Pass::fall reads it
+        gFlowSplit = EnvFlag("RAYLIBGAME_FLUID_FLOW_SPLIT"); // (#747) per group like gFallVec
         PhaseBarrier bar(W);
 
         // Phase layout: begin at 0 (if !fullFirst && k0 == 0), substeps start at ph=1, 5 phases each.
@@ -2167,6 +2175,70 @@ TEST(FluidKernel, TickFusedIsBitIdenticalToBeginSubstep) {
         ASSERT_EQ(oldg.gmask, fusedg.gmask) << tag << " gmask";
         ASSERT_EQ(oldg.gcur, fusedg.gcur) << tag << " gcur";
         ASSERT_EQ(oldg.groupsFull, fusedg.groupsFull) << tag << " groupsFull";
+    }
+}
+
+// (#747) the branch-free downFlux is bit-identical on the fused path.
+TEST(FluidKernel, TickFusedWithFallVecIsBitIdentical) {
+    auto setFallVec = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_FALL_VEC", v);
+#else
+        setenv("RAYLIBGAME_FLUID_FALL_VEC", v, 1);
+#endif
+    };
+    const std::string saved = getenv("RAYLIBGAME_FLUID_FALL_VEC") ? getenv("RAYLIBGAME_FLUID_FALL_VEC") : "0";
+
+    Params p = WaterParams();
+    p.columns = true; p.pressure = true; p.carry = true; p.advect = true; p.shareFloat = true; p.dampLin = 12.0f;
+    const std::vector<int> list = AllSlots(2);
+    auto cb = [&](int k, FluidKernel::Params& q) { q.evaporate = (k % 5) == 2; q.filmEvap = false; };
+    struct Case { int n; bool fullFirst; };
+    const Case cases[] = { { 3, false }, { 6, false }, { 3, true } };
+
+    auto sameGrid = [](const Grid& x, const Grid& y, const char* tag) {
+        for (size_t i = 0; i < x.a.size(); ++i) ASSERT_EQ(x.a[i], y.a[i]) << tag << " cell " << i;
+        ASSERT_EQ(x.b, y.b) << tag << " b";
+        ASSERT_EQ(x.pr, y.pr) << tag << " pr";
+        ASSERT_EQ(x.prN, y.prN) << tag << " prN";
+        ASSERT_EQ(x.flags, y.flags) << tag << " flags";
+        ASSERT_EQ(x.delta, y.delta) << tag << " delta";
+        ASSERT_EQ(x.carry, y.carry) << tag << " carry";
+        ASSERT_EQ(x.dem, y.dem) << tag << " dem";
+        ASSERT_EQ(x.cap, y.cap) << tag << " cap";
+        ASSERT_EQ(x.pairCode, y.pairCode) << tag << " pairCode";
+        ASSERT_EQ(x.gon, y.gon) << tag << " gon";
+        ASSERT_EQ(x.gmask, y.gmask) << tag << " gmask";
+        ASSERT_EQ(x.gcur, y.gcur) << tag << " gcur";
+        ASSERT_EQ(x.groupsFull, y.groupsFull) << tag << " groupsFull";
+    };
+
+    for (const Case& c : cases) {
+        const Grid init = DamBreak(2, true);
+
+        setFallVec("0");
+        Grid oldOff = DamBreak(2, true);
+        Params q = p;
+        if (c.fullFirst) oldOff.groupsFull = true;
+        else BeginTick(oldOff, list, 2);
+        for (int k = 0; k < c.n; ++k) { cb(k, q); Substep(oldOff, q, list); }
+
+        setFallVec("1");
+        Grid oldOn = DamBreak(2, true);
+        Params q2 = p;
+        if (c.fullFirst) oldOn.groupsFull = true;
+        else BeginTick(oldOn, list, 2);
+        for (int k = 0; k < c.n; ++k) { cb(k, q2); Substep(oldOn, q2, list); }
+
+        setFallVec("1");
+        Grid fusedOn = DamBreak(2, true);
+        TickFused(fusedOn, list, 2, c.n, c.fullFirst, p, cb);
+
+        setFallVec(saved.c_str());
+
+        EXPECT_NE(oldOn.a, init.a) << "n=" << c.n << " fullFirst=" << c.fullFirst << ": the rig is vacuous, no water moved";
+        sameGrid(oldOn, oldOff, (std::string("n=") + std::to_string(c.n) + " fullFirst=" + (c.fullFirst ? "true" : "false") + " on-vs-off").c_str());
+        sameGrid(fusedOn, oldOn, (std::string("n=") + std::to_string(c.n) + " fullFirst=" + (c.fullFirst ? "true" : "false") + " fused-on-vs-old-on").c_str());
     }
 }
 #endif

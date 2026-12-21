@@ -8,10 +8,14 @@
 #   fluid-lava-no-crust       CrustLava never crusts -> fluid/lava-water ("some lava cooled to rock")
 #   factory-pump-no-lift      the pump's intake takes nothing -> factory/rotary-pump ("one water unit (L)")
 #   saves-load-drops-machine-state  LoadSaved drops machine contents -> saves/roundtrip ("the same after a load")
+#   terrain-yield-half        TerrainTool_ScaleYield pays half -> terrain/mine-fragment-yield
+#   multiblock-item-part-unknown  Multiblock_ItemPart knows no part -> build/multiblock-tank-parts
+#   ui-status-add-noop        StatusBar_Add drops the entry -> ui/status-bar
+#   fluid-ledger-doubles-taken  GetLedger counts taken twice -> fluid/mass-ledger
 #
 #   tools/ci/planted_failures.sh GAME [OUTDIR]   GAME: the game binary ($GAME when no argument); OUTDIR default build/planted-failures
 # The verdict is each run's log line "scenario: NAME -> PASS|FAIL" (read from the log, not the exit code;
-# a single-name run exits non-zero on FAIL too); a missing verdict counts as wrong. Exit 0 only when all 12 runs match.
+# a single-name run exits non-zero on FAIL too); a missing verdict counts as wrong. Exit 0 only when all 20 runs match.
 set -uo pipefail
 game="${1:-${GAME:-}}"
 [ -n "$game" ] || { echo "planted: usage: planted_failures.sh GAME [OUTDIR]" >&2; exit 2; }
@@ -22,7 +26,11 @@ for pair in "combat-damage-half combat/armour-damage" \
             "animals-skip-lost-miner creatures/miner-turn" \
             "fluid-lava-no-crust fluid/lava-water" \
             "factory-pump-no-lift factory/rotary-pump" \
-            "saves-load-drops-machine-state saves/roundtrip"; do
+            "saves-load-drops-machine-state saves/roundtrip" \
+            "terrain-yield-half terrain/mine-fragment-yield" \
+            "multiblock-item-part-unknown build/multiblock-tank-parts" \
+            "ui-status-add-noop ui/status-bar" \
+            "fluid-ledger-doubles-taken fluid/mass-ledger"; do
     fault="${pair%% *}"; scen="${pair#* }"
     for mode in planted clean; do
         dir="$out/$scen/$mode"; log="$dir/run.log"; mkdir -p "$dir"
@@ -37,5 +45,5 @@ for pair in "combat-damage-half combat/armour-damage" \
         else echo "planted: $scen $mode: verdict '${v:-none}', want $want"; bad=$((bad + 1)); fi
     done
 done
-[ "$bad" = 0 ] || { echo "planted: $bad of 12 runs wrong" >&2; exit 1; }
-echo "planted: all 6 faults break their scenario; all 6 scenarios pass clean"
+[ "$bad" = 0 ] || { echo "planted: $bad of 20 runs wrong" >&2; exit 1; }
+echo "planted: all 10 faults break their scenario; all 10 scenarios pass clean"

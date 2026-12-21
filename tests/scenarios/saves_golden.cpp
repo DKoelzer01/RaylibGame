@@ -150,6 +150,10 @@ SCENARIO("saves/golden-load") {
             L.oldPath = WorldSavePath();
             // The goldens are in git (tests/saves/v13 on): none found is a broken run, not a pass.
             if (!c.check("tests/saves/v*/ found", !L.dirs.empty(), saves.string())) return true;
+            // The newest golden must be this build's save version: a kSaveVersion bump without a regenerated golden fails here.
+            int newest = 0;
+            for (const auto& d : L.dirs) { int v = 0; std::istringstream in(d.filename().string().substr(1)); if (in >> v) newest = std::max(newest, v); }
+            if (!c.check("the newest golden is kSaveVersion", newest == kSaveVersion, "newest v" + std::to_string(newest) + ", kSaveVersion " + std::to_string(kSaveVersion))) return true;
         }
         if (L.i >= L.dirs.size()) { SetWorldSavePath(L.oldPath.c_str()); return true; }
         const fs::path& dir = L.dirs[L.i];
@@ -178,14 +182,15 @@ SCENARIO("saves/golden-load") {
         if (!c.check(name + ": the body is there", body != nullptr)) { ++L.i; L.phase = 0; return false; }
         auto vals = [&](const std::string& key) { std::istringstream in(L.facts[key]); std::vector<double> v; double x; while (in >> x) v.push_back(x); return v; };
         const std::vector<double> pl = vals("player_local");
-        if (pl.size() == 3) {
+        if (c.check(name + ": the player_local fact has 3 values", pl.size() == 3)) {
             const DVec3 now = body->toLocalD(player.position);
             c.near(name + ": the player's spot", (now - DVec3(pl[0], pl[1], pl[2])).length(), 0.0, 0.05);
         }
         c.check(name + ": the player record loaded", GameSave_PlayerLoaded());
         c.eq(name + ": terrain strokes", (double)body->edits->strokes, std::atof(L.facts["strokes"].c_str()));
         const std::vector<double> dig = vals("dig");
-        if (dig.size() == 4) c.near(name + ": the carved pit's density", body->densityAt(Vector3{ (float)dig[0], (float)dig[1], (float)dig[2] }), dig[3], 0.01);
+        if (c.check(name + ": the dig fact has 4 values", dig.size() == 4))
+            c.near(name + ": the carved pit's density", body->densityAt(Vector3{ (float)dig[0], (float)dig[1], (float)dig[2] }), dig[3], 0.01);
         std::istringstream pf(L.facts["plot"]);
         std::string w1, w2;
         unsigned plotId = 0; int chest = -1, fire = -1;

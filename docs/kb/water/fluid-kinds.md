@@ -1,6 +1,6 @@
 ---
 id: water.fluid-kinds
-title: Fluid kinds: fluids.txt, buckets, lava and the lava-meets-water rule
+title: "Fluid kinds: fluids.txt, buckets, lava and the lava-meets-water rule"
 kind: subsystem
 area: water
 topics: [fluids, kinds, lava, bucket, data]

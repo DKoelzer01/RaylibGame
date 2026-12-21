@@ -346,6 +346,21 @@ TEST(Armour, ChitinPlateShips) {
     EXPECT_LT(m->kg, 4.5f) << "lighter than the leather plate (4.5 kg)";
 }
 
+TEST(Armour, BridgingMetalPartMaterialRows) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    const char* ids[] = {"copper", "gold", "aluminium", "brass", "invar", "electrum"};
+    for (const char* id : ids) {
+        const PartMaterial* m = Composed_Material(id);
+        ASSERT_NE(m, nullptr) << id << " has no part_materials.txt row";
+        EXPECT_GE(m->tier, 1) << id;
+        EXPECT_LE(m->tier, 4) << id << " tool tier clamps to 1..4";
+        EXPECT_GT(m->hardness, 0.0f) << id;
+        EXPECT_GT(m->toughness, 0.0f) << id;
+        EXPECT_GT(m->density, 0.0f) << id;
+    }
+}
+
 // The hide set (leather plate, fibre lining, leather fittings) keeps the numbers the data-only slice had: flat 1, 6 kg,
 // blunt .45 slash .30 pierce .35 heat .10 cold .30; against an 8 slash hit that is 8 x .7 - 1 = 4.6 (42% stopped).
 TEST(Armour, HideSetKeepsItsNumbers) {

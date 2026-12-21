@@ -98,6 +98,8 @@ mass_driver     | launched_capsule 1 | cargo_capsule 1           | 200 | 1024
 refinery        | rocket_fuel 6      | crude_oil 2               | 200 | 64
 chemical_reactor | polyethylene 2    | crude_oil 1               | 200 | 30
 chemical_reactor | polyethylene 1    | rubber 2                  | 200 | 30
+# (#4235) sulfuric_acid (T5 node): sulfur + water + oxygen.
+chemical_reactor | sulfuric_acid 2 | sulfur 1, water 2, oxygen 1 | 200 | 30
 # Research (#1193): a lab turns one of each pack up to a tier into a research unit of that tier, for its team's queued
 # node (the game takes the units out and counts them; they never reach an inventory). A lab only runs the recipe of its
 # team's queue head (its variant, set by the game). LV labs: tiers 3-4; MV: 3-5; HV: 3-7 (Rocketry packs need it).

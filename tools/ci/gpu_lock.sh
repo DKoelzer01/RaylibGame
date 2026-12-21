@@ -1,6 +1,8 @@
 #!/bin/bash
-# (#1447) One GPU (RTX 2080 SUPER) serves every runner's job: with three GL contexts time-slicing it, a trivial
-# full-screen pass measured 20 ms and the fluid readback 56 ms a tick, at full clocks and ~50% utilisation. Every GPU
+# (#1447) One GPU serves every runner's job on the machine. Historical (2026-11): that GPU was an RTX 2080 SUPER, and with
+# three GL contexts time-slicing it a trivial full-screen pass measured 20 ms and the fluid readback 56 ms a tick, at full
+# clocks and ~50% utilisation. The 2080 left CI on 2026-12-19 (docs/notes/decisions.md, #3568); the `gpu` label now sits
+# on an Intel UHD 630 iGPU runner on deweyserver, and the lock logic below is unchanged. Every GPU
 # step runs under this lock shared (they still share the GPU with each other); a timing step takes it exclusive and runs
 # alone. A waiting exclusive step closes the gate (gpu.want) so new shared steps queue behind it instead of starving it.
 #
