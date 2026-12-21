@@ -284,7 +284,7 @@ public:
     // 0..3599, negative too). Same refusals as placeFree: not free-placeable, or the footprint hits a part or a microblock bit.
     int placeDecor(PartType t, Int3 cell, int ox, int oz, int yaw10, uint8_t material = 0);
     // (#3289) Move and/or turn a free-placed part to `cell` and `x`. Same cell: kept in place, same index. Another cell: the part
-    // is removed and placed again, so its index CHANGES (re-resolve with partAt). Returns the part's index, or -1 with the plot
+    // is removed and placed again, so its index CHANGES (re-resolve with partAt) and its damage moves with it. Returns the part's index, or -1 with the plot
     // untouched when the part is not a live free-placed one or the target footprint is blocked.
     int moveDecor(int partIndex, Int3 cell, const FreeXform& x);
     bool remove(int partIndex);

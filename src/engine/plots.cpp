@@ -900,7 +900,10 @@ int Plot::moveDecor(int idx, Int3 cell, const FreeXform& x) {
     const Part old = parts[idx];
     if (old.origin == cell) { // turned or nudged inside its cell: the part stays where it is
         freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
-        ++version;
+        std::vector<std::pair<Int3, CellShape>> own;
+        Footprint(old, own);
+        ++version; // (#3652) before the touches: ring entries carry the new version
+        for (const auto& c : own) { markDirty(c.first); changedCells.push_back(c.first); } // the mesh and the net diff see the turn
         return idx;
     }
     Part np = old;
@@ -913,9 +916,13 @@ int Plot::moveDecor(int idx, Int3 cell, const FreeXform& x) {
         if (!micro.empty() && microBlocks(c.first, c.second)) return -1;
     }
     const FreeXform keep = freeX[idx];
+    const auto dit = damage.find(idx); // remove() erases the part's damage: carry it over
+    const bool hadDamage = dit != damage.end();
+    const float dmg = hadDamage ? dit->second : 0.0f;
     remove(idx);
-    const int ni = placeFree(np, x);
-    if (ni < 0) { placeFree(old, keep); return -1; } // not reached once the footprint check passed; never lose the part
+    int ni = placeFree(np, x);
+    if (ni < 0) { ni = placeFree(old, keep); if (ni >= 0 && hadDamage) damage[ni] = dmg; return -1; } // not reached once the footprint check passed; never lose the part
+    if (hadDamage) damage[ni] = dmg;
     return ni;
 }
 
@@ -3574,5 +3581,45 @@ TEST(PlotDecor, MoveRotateAndRefuse) {
     EXPECT_EQ((int)x.oz, 3);
     EXPECT_EQ((int)x.yaw10, 100);
     EXPECT_EQ(p->moveDecor(99, { 3, 1, 1 }, FreeXform{}), -1);
+}
+
+// (#3289) An in-place turn marks the part's cells changed (re-mesh, net diff); a cross-cell move keeps the part's damage.
+TEST(PlotDecor, TurnMarksCellsAndMoveKeepsDamage) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 4, 4, 0);
+    ASSERT_GE(a, 0);
+    p->changedCells.clear();
+    const auto v0 = p->version;
+    ASSERT_EQ(p->moveDecor(a, { 1, 1, 1 }, FreeXform{ 9, 10, 450 }), a);
+    EXPECT_GT(p->version, v0);
+    ASSERT_FALSE(p->changedCells.empty());
+    EXPECT_TRUE(p->changedCells.front() == (Int3{ 1, 1, 1 }));
+    p->damage[a] = 0.5f;
+    const int n = p->moveDecor(a, { 3, 1, 1 }, FreeXform{ 2, 3, 100 });
+    ASSERT_GE(n, 0);
+    ASSERT_EQ(p->damage.count(n), 1u);
+    EXPECT_FLOAT_EQ(p->damage.at(n), 0.5f);
+}
+
+// (#3289) A microblock bit in the target cell refuses placeDecor and moveDecor, and a refused move leaves the plot as it was.
+TEST(PlotDecor, MicroBitBlocksPlaceAndMove) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    ASSERT_TRUE(p->microApply(MicroEdit{ { 5 * 16, 16, 16 }, { 6 * 16, 32, 32 }, 2 }).ok); // fills the cell {5,1,1}
+    EXPECT_EQ(p->placeDecor(PartType::Table, { 5, 1, 1 }, 8, 8, 0), -1) << "a micro bit blocks placing";
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 4, 4, 900);
+    ASSERT_GE(a, 0);
+    const int live = p->partCount();
+    EXPECT_EQ(p->moveDecor(a, { 5, 1, 1 }, FreeXform{ 1, 1, 0 }), -1) << "a micro bit blocks moving";
+    EXPECT_EQ(p->partCount(), live);
+    EXPECT_EQ(p->partAt({ 1, 1, 1 }), a);
+    FreeXform x{};
+    ASSERT_TRUE(p->freeXform(a, x));
+    EXPECT_EQ((int)x.ox, 4);
+    EXPECT_EQ((int)x.oz, 4);
+    EXPECT_EQ((int)x.yaw10, 900);
 }
 #endif
