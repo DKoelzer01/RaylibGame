@@ -6,12 +6,15 @@
 #include "burden.h"
 #include "gameui.h"
 #include "magic.h"
-#include "playersession.h"
+#include "playerinput.h"
 #include "playerrecord.h"
+#include "playersession.h"
+#include "plots.h"
 #include "survival.h"
 #include "weather.h"
 #include "world.h"
 
+#include <imgui.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>   // sscanf (the strain field)
@@ -29,6 +32,9 @@ namespace {
     std::map<std::string, int> gSets;     // the "set <name> <value>" lines; no v1 code reads them
     std::map<std::string, long long> gLastDay; // id -> last in-game day called; runtime only, never saved
     constexpr float kRitualBurdenToll = 2.0f; // GUESS (#1259): burden a ritual itself adds
+    constexpr int kRitualKey = KEY_SEMICOLON; // GUESS (#1259): unbound key; R is Act::Rotate
+    bool gWindowOpen = false;
+    std::string gSite;
 
     long long Ritual_DayNow() {
         const Planetoid* b = player.nearest;
@@ -278,10 +284,70 @@ bool Ritual_Unlocked(const std::string& id) {
     return Tome_Unlocked(Tome_Team(team), "ritual:" + id);
 }
 
+bool Ritual_Load(const char* path) {
+    std::ifstream f(path);
+    if (!f) { printf("ritual: cannot read %s\n", path); return false; }
+    std::stringstream ss; ss << f.rdbuf();
+    std::string err;
+    if (!Ritual_LoadText(ss.str(), err)) { printf("ritual: %s\n", err.c_str()); return false; }
+    return true;
+}
+
+std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal) {
+    std::string best;
+    double bestSq = kRitualRange * kRitualRange; // squared metres: no sqrt per part
+    for (const auto& plot : plots.plots) {
+        if (!plot) continue;
+        const Vector3 p = plot->toPlot(bodyLocal);
+        for (const Part& part : plot->parts) {
+            std::string site;
+            if (part.type == PartType::TransmutationCircle) site = "circle";
+            else if (part.type == PartType::Shrine) site = "shrine";
+            else continue;
+            // GUESS: the origin corner stands for the part; plot metres.
+            const Vector3 spot = { part.origin.x * kCellSize, part.origin.y * kCellSize, part.origin.z * kCellSize };
+            const Vector3 d = Vector3Subtract(p, spot);
+            const double sq = d.x * d.x + d.y * d.y + d.z * d.z;
+            if (sq <= bestSq) { bestSq = sq; best = site; }
+        }
+    }
+    return best;
+}
+
+void Ritual_Update(Scene& world, float dt) {
+    (void)dt;
+    if (!Magic_Enabled()) { gWindowOpen = false; return; }
+    std::string site;
+    if (player.nearest && player.nearest->plots) site = Ritual_NearSite(*player.nearest->plots, player.nearest->toLocalD(player.position));
+    if (!site.empty() && !PlayerInput_TextFocus() && IsKeyPressed(kRitualKey)) gWindowOpen = !gWindowOpen;
+    if (gWindowOpen) {
+        if (site.empty()) {
+            gWindowOpen = false;
+        } else {
+            gSite = site;
+            if (ImGui::Begin("Rituals", &gWindowOpen)) {
+                for (const RitualDef& r : Ritual_All()) {
+                    if (!Ritual_Unlocked(r.id)) continue;
+                    ImGui::Text("%s", r.name.c_str());
+                    for (const auto& kv : r.reagents) ImGui::Text("%s %d/%d  ", kv.first.c_str(), inventory.count(kv.first), kv.second);
+                    ImGui::Text("Strain: %.0f", Ritual_Strain(r, 0.5f));
+                    if (ImGui::Button("Start")) {
+                        std::string why;
+                        if (!Ritual_StartLocal(world, r.id, gSite, 0.5f, why) && !why.empty()) GameUI_Toast(why.c_str());
+                    }
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape)) gWindowOpen = false;
+                ImGui::End();
+            }
+        }
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
 #include "playersession.h"
+#include "plots.h"
 #include "weather.h"
 #include "gameui.h"
 
@@ -573,5 +639,17 @@ TEST(Ritual, UnlistedRitualIsFree) {
     std::string why;
     Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why);
     EXPECT_EQ(why.find("not learned yet"), std::string::npos) << why;
+}
+
+TEST(Ritual, NearSiteFindsTheClosestCircleOrShrine) {
+    PlotSet set;
+    Plot* plot = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(plot, nullptr);
+    ASSERT_GE(plot->place(Part{ PartType::TransmutationCircle, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(plot->place(Part{ PartType::Shrine, { 12, 0, 12 }, 0, 0 }), 0);
+
+    EXPECT_EQ(Ritual_NearSite(set, DVec3(plot->toBody(Vector3{ 0.25f, 0.25f, 0.25f }))), "circle");
+    EXPECT_EQ(Ritual_NearSite(set, DVec3(plot->toBody(Vector3{ 6.25f, 0.25f, 6.25f }))), "shrine");
+    EXPECT_EQ(Ritual_NearSite(set, DVec3{ 500.0, 500.0, 500.0 }), "");
 }
 #endif

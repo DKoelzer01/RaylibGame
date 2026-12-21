@@ -40,7 +40,7 @@ Hard rules (each has its card; read the card before relying on the rule):
    `lighting.gotcha-ground-mark-lift`, `lighting.weather`)
 9. Scenario tags decide where a test runs, not its name, and the runner's PR tiers draw nothing unless the scenario
    needs pictures. (`lighting.test-map-where-tests-run`, `lighting.switch-no-render`)
-10. Perf claims need numbers from a -O3 build in a quiet slot; a GPU timer segment counts idle time too; scenarios
+10. Perf claims need numbers from a -O3 build on a quiet machine (`RB_RELEASE=1`/`RB_QUIET` in `~/rg-sandbox/rb.sh`, or a gpu-job; historical: PC era: "quiet slot"); a GPU timer segment counts idle time too; scenarios
     wait for `WorldIdle()`, not a fixed time. (`lighting.test-map-perf-streaming`, `lighting.gotcha-gpu-timer-idle`,
     `lighting.streaming-lod`)
 11. Every hit on a player goes through `Combat_Damage`; hits are resolved only where the shot or creature is

@@ -266,6 +266,21 @@ int Research_GrantNote(ResearchState& s, const std::string& id, int units) {
     return take;
 }
 
+std::string ResearchNote_NodeFor(const std::string& item) {
+    static const std::string kSuffix = "_note";
+    if (item.size() <= kSuffix.size() || item.compare(item.size() - kSuffix.size(), kSuffix.size(), kSuffix) != 0) return "";
+    const std::string id = item.substr(0, item.size() - kSuffix.size());
+    return Research_Find(id) ? id : std::string();
+}
+int ResearchNote_Units(const std::string& node) {
+    const ResearchNode* n = Research_Find(node);
+    return n ? std::max(2, (int)std::lround(n->units * 0.1)) : 0;
+}
+int Research_GrantNoteItem(ResearchState& s, const std::string& item) {
+    const std::string id = ResearchNote_NodeFor(item);
+    return id.empty() ? 0 : Research_GrantNote(s, id, ResearchNote_Units(id));
+}
+
 ResearchState& Research_Team(int team) { return teams[team]; }
 void Research_Reset() { teams.clear(); }
 std::string Research_TeamText(int team) { auto it = teams.find(team); return it == teams.end() ? std::string() : it->second.Text(); }
@@ -427,6 +442,22 @@ TEST(Research, NotesGrantUnitsUpToTheirFractionOfANode) {
     EXPECT_EQ(G(s, "wire_drawing", 5), 0) << "done node";
     EXPECT_EQ(G(s, "steam_assembler", 0), 0) << "zero units";
     EXPECT_TRUE(s.queue.empty());
+}
+
+// (#1614) Note ids name nodes; a note grants 10% of the node's units, up to Research_GrantNote's cap.
+TEST(Research, NoteItemsNameNodesAndGrantTheirUnits) {
+    ASSERT_TRUE(Research_Load());
+    EXPECT_EQ(ResearchNote_NodeFor("wire_drawing_note"), "wire_drawing");
+    EXPECT_EQ(ResearchNote_NodeFor("not_a_node_note"), "");
+    EXPECT_EQ(ResearchNote_Units("wire_drawing"), 2) << "10% of 20, at least 2";
+    ResearchState s;
+    EXPECT_EQ(Research_GrantNoteItem(s, "wire_drawing_note"), 2);
+    EXPECT_EQ(Research_GrantNoteItem(s, "wire_drawing_note"), 2);
+    EXPECT_EQ(Research_GrantNoteItem(s, "wire_drawing_note"), 1) << "the 25% cap of a 20-unit core node";
+    EXPECT_EQ(s.progress["wire_drawing"], 5);
+    EXPECT_EQ(Research_GrantNoteItem(s, "wire_drawing_note"), 0) << "at the cap";
+    EXPECT_FALSE(s.Done("wire_drawing")) << "notes never finish a node";
+    EXPECT_EQ(Research_GrantNoteItem(s, "not_a_note"), 0);
 }
 
 // (#1886) The queue changes the tab makes, and a host takes from a client: only what the team may queue.

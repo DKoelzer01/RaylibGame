@@ -4,6 +4,7 @@
 #include "gameobject.h"
 #include "simclock.h"
 #include "waterhf.h"
+#include "conjurefield.h"
 #include <raymath.h>
 #include <rlgl.h>
 #include "terrainlayers.h"
@@ -148,17 +149,33 @@ void Chunk::uploadWater(const ChunkMeshData& data) {
     if (waterMesh.vaoId > 0) DropCpuVertexData(waterMesh);
 }
 
+constexpr unsigned char kPatManaField = 25; // parts.fs pattern id for a mana-field shell (#2581)
+
+// (#2868) Tint of a chunk's translucent shell: the kind of the nearest conjured field overlapping the node's
+// box (body-local metres), through the hook registered at startup (Magic_ShellTint).
+static Color TranslucentShellTint(uint64_t planetoidId, const NodeKey& key) {
+    const Vector3 lo = key.origin();
+    const float s = key.size();
+    const int kind = ConjuredField_KindInBox(planetoidId, lo, { lo.x + s, lo.y + s, lo.z + s });
+    return ConjuredField_ShellTint(kind);
+}
+
+// (#2868) The shell's vertex colours: the tint's rgb on every vertex, alpha = kPatManaField. Pure (no GL).
+static void FillTranslucentColours(std::vector<unsigned char>& colors, int vertexCount, const Color& tint) {
+    colors.assign((size_t)vertexCount * 4, 0);
+    for (size_t v = 0; v < colors.size(); v += 4) { colors[v] = tint.r; colors[v + 1] = tint.g; colors[v + 2] = tint.b; colors[v + 3] = kPatManaField; }
+}
+
 // (#2581) The translucent ground's shell. Its vertex colour carries the parts shader's pattern id for a mana field in
-// alpha (parts.fs kPatManaField) and the field's tint (GUESS: one tint until the kind tints, plan PR 9).
+// alpha (parts.fs kPatManaField) and the field's tint, which comes from TranslucentShellTint per planetoid and kind.
 void Chunk::uploadTranslucent(const ChunkMeshData& data) {
     if (data.transIndices.empty()) return;
-    constexpr unsigned char kPatManaField = 25;
     transMesh.vertexCount = (int)(data.transPositions.size() / 3);
     transMesh.triangleCount = (int)(data.transIndices.size() / 3);
     transMesh.vertices = CopyToRaylib(data.transPositions);
     transMesh.normals = CopyToRaylib(data.transNormals);
-    std::vector<unsigned char> colors((size_t)transMesh.vertexCount * 4);
-    for (size_t v = 0; v < colors.size(); v += 4) { colors[v] = 150; colors[v + 1] = 175; colors[v + 2] = 255; colors[v + 3] = kPatManaField; }
+    std::vector<unsigned char> colors;
+    FillTranslucentColours(colors, transMesh.vertexCount, TranslucentShellTint(data.planetoidId, data.key));
     transMesh.colors = CopyToRaylib(colors);
     // (#2775) texcoord y = 1 on the ground (parts.vs: fragSun 0): parts.fs mode 2 fades the shell out towards the ground, so
     // its rim (where the mirrored density bends its normals into grazing, fresnel-bright fins) ends softly.
@@ -360,3 +377,24 @@ void Chunk::drawGrass(const RenderContext& ctx, const Matrix& m) {
     Foliage_Draw(grass, *ctx.grassShader, ctx.grassModelLoc, m);
     if (ctx.drawCalls) ++*ctx.drawCalls;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+#include <memory>
+static Color TestShellTint(int kind) { return { (unsigned char)(100 + kind), 7, 9, 255 }; }
+TEST(TranslucentShell, TintReachesTheVertexColours) {
+    ConjuredField_Clear();
+    ConjuredField_SetShellTint(&TestShellTint);
+    auto body = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 44u, 60000.0f);
+    body->netId = 444444;
+    ConjuredField_Conjure(*body, Vector3{ 0, 0, 0 }, 1.0f, 5.0, 0.0, 4); // kind 4 at the origin
+    const Color tint = TranslucentShellTint(body->id, NodeKey{ 0, 0, 0, 0 });
+    EXPECT_EQ(tint.r, 104); // 100 + 4: the hook saw the field's kind through the box
+    std::vector<unsigned char> colors;
+    FillTranslucentColours(colors, 2, tint);
+    ASSERT_EQ(colors.size(), 8u);
+    EXPECT_EQ(colors[0], 104); EXPECT_EQ(colors[1], 7); EXPECT_EQ(colors[2], 9); EXPECT_EQ(colors[3], 25); // 25 = kPatManaField
+    ConjuredField_SetShellTint(nullptr);
+    ConjuredField_Clear();
+}
+#endif

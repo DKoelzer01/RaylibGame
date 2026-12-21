@@ -66,16 +66,27 @@ void VoicePlaybackSource::PushPacket(int playerId, unsigned int seq, const unsig
     Player& p = players_[playerId];
     float pcm[VoiceJitterBuffer::kFrameSamples];
     if (decode_(bytes, len, pcm) != VoiceJitterBuffer::kFrameSamples) return; // undecodable: dropped
+    // Stream restart (#3134): a seq more than kVoiceRestartGap behind the newest accepted one means the remote's
+    // numbering reset; start that player's jitter buffer over instead of dropping every frame as "late".
+    if (p.hasSeq && seq < p.newestSeq && p.newestSeq - seq > kVoiceRestartGap) {
+        p.jb.Reset();
+        p.newestSeq = seq;
+    } else if (!p.hasSeq || seq > p.newestSeq) {
+        p.newestSeq = seq;
+    }
+    p.hasSeq = true;
     p.jb.Push(seq, pcm);
     p.active = true;
 }
 
 void VoicePlaybackSource::Update(float dt, const DVec3& listener, VoicePosFn getPos) {
     if (!sink_ || !getPos || dt <= 0.0f) return;
+    const int kMaxFramesPerUpdate = 10; // 200 ms of delivery per Update call; excess time is dropped (#3134)
     for (int id = 0; id < kVoiceMaxPlayers; ++id) {
         Player& p = players_[id];
         if (!p.active) continue;
         p.acc += dt;
+        if (p.acc > (float)kMaxFramesPerUpdate * kVoiceFrameSeconds) p.acc = (float)kMaxFramesPerUpdate * kVoiceFrameSeconds;
         while (p.acc >= kVoiceFrameSeconds) {
             p.acc -= kVoiceFrameSeconds;
             float frame[VoiceJitterBuffer::kFrameSamples];
@@ -105,6 +116,7 @@ void VoicePlayback_PushPacket(int playerId, unsigned int seq, const unsigned cha
 void VoicePlayback_Update(float dt, const DVec3& listener, VoicePosFn getPos) {
     g_voiceSource.Update(dt, listener, getPos);
 }
+void VoicePlayback_ResetPlayer(int playerId) { g_voiceSource.ResetPlayer(playerId); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3134 part 2a): the jitter buffer sorts, drops and underruns; the gain curve is monotone ----
@@ -258,6 +270,38 @@ TEST(VoicePlaybackSource, PacesTwentyMillisecondFrames) {
     EXPECT_EQ(2, g_sink.count);
     src.Update(0.02f, DVec3{}, FakePos);
     EXPECT_EQ(3, g_sink.count);
+}
+
+TEST(VoicePlaybackSource, CapsFramesPerUpdate) {
+    g_sink = SinkRec{};
+    VoicePlaybackSource src;
+    src.SetDecoder(FakeDecode);
+    src.SetSink(FakeSink);
+    const unsigned char bytes[64] = { 0 };
+    for (unsigned int seq = 1; seq <= 12; ++seq) src.PushPacket(0, seq, bytes, 10);
+    src.Update(60.0f, DVec3{}, FakePos);
+    EXPECT_EQ(10, g_sink.count);
+    src.Update(60.0f, DVec3{}, FakePos);
+    EXPECT_EQ(20, g_sink.count);
+}
+
+TEST(VoicePlaybackSource, RestartedStreamIsAccepted) {
+    g_sink = SinkRec{};
+    VoicePlaybackSource src;
+    src.SetDecoder(FakeDecode);
+    src.SetSink(FakeSink);
+    const unsigned char bytes[64] = { 0 };
+    src.PushPacket(0, 1000, bytes, 10);
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos); // pops 1000: later seqs <= 1000 look "already played"
+    EXPECT_EQ(1, g_sink.count);
+    EXPECT_FLOAT_EQ(1.0f, g_sink.first);
+    src.PushPacket(0, 950, bytes, 10); // 50 behind: inside the window, still dropped as late
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos);
+    EXPECT_FLOAT_EQ(0.0f, g_sink.first); // underrun
+    src.PushPacket(0, 5, bytes, 10); // 995 behind: the remote restarted its numbering
+    src.Update(kVoiceFrameSeconds, DVec3{}, FakePos);
+    EXPECT_EQ(3, g_sink.count);
+    EXPECT_FLOAT_EQ(1.0f, g_sink.first); // delivered, not dropped
 }
 
 TEST(VoicePlaybackSource, FreeApiUsesSharedSource) {

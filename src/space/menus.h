@@ -29,6 +29,8 @@ struct MenuResult {
 // a load from it shows the loading screen, as the player's does.
 inline MenuResult gMenuRequest;
 
+enum HudWidget { kHudHotbar = 0, kHudVitals, kHudMinimap, kHudToasts, kHudCount }; // (#575)
+
 struct GameSettings {
     float mouseSensitivity = 1.0f;  // multiplier on the default look speed
     float fov = 65.0f;              // degrees (vertical; narrow views are a motion-sickness trigger)
@@ -65,6 +67,7 @@ struct GameSettings {
     bool showMinimap = true;
     bool showToasts = true;
     float tabWin[4] = { 0.15f, 0.15f, 0.7f, 0.7f }; // (#1080) the Tab window: x, y, width, height as fractions of the screen
+    float hudPos[kHudCount][2] = { { 0.5f, 0.93f }, { 0.0104f, 0.8222f }, { 0.92f, 0.20f }, { 0.5f, 0.70f } }; // (#575) anchor screen fractions [fx,fy]
     int keyHints = 0;                // (#827) the key hints line: 0 auto (fades after the first 2 hours played), 1 always, 2 off
     float xpRate = 1.0f;              // (#883) the last New World screen's skill XP rate (the next one's default)
     bool invertSlotWheel = false;     // (#862) the inventory's scroll wheel: false = down sends one to the other side, up pulls one in
@@ -91,6 +94,10 @@ int Display_MonitorHz();         // (#1624) the window's monitor's refresh rate 
 // Draw (between BeginDrawing/EndDrawing) and handle clicks. Esc is handled here too.
 MenuResult Menu_Main();
 MenuResult Menu_Pause();
+// (#575) "Arrange HUD": a runtime-only mode (never saved, off at startup) in which the HUD widgets can be dragged.
+bool Hud_ArrangeOn();
+void Hud_ArrangeSet(bool on);                    // leaving the mode saves the settings
+float Hud_FractionAfterDrag(float startFrac, float deltaPx, float screenPx); // a dragged anchor as a screen fraction, clamped to 0.005..0.955
 void Menu_ResetPause();          // back to the pause menu's first page when it opens
 bool Menu_TestSaves();           // --test-saves (#279): copy, rename and delete a scratch save with regions and bake
 void Menu_TestSettings(int tab, bool pause); // --shot-settings (#512): open the settings page on a tab (0 Graphics .. 3 Gameplay)
