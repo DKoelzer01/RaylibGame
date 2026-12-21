@@ -63,3 +63,6 @@ fluid/u-bend-cpu
 fluid/mass-ledger-cpu
 fluid/take-kind-cpu
 creatures/arena-thornback-old
+
+# (#1279) the rock tug join: full tier; scenario_map.txt names it, so a change to the tug still runs it
+net/rock-tug

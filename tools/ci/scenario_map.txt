@@ -59,3 +59,5 @@ DEFAULT | tag:world
 ^src/space/storage\.(h|cpp)$ | tag:factory,tag:craft
 # Suits, stations and ships.
 ^src/space/(suit[a-z_]*|ship_parts|station|telescope)\.(h|cpp)$ | tag:frames,tag:craft
+# (#1279) the rock tug
+^(src/space/(rocktug|beltcapture)\.(h|cpp)|tests/scenarios/net_rock_tug\.cpp)$ | net/rock-tug

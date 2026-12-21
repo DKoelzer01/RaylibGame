@@ -372,3 +372,6 @@ lv_assembler     | hv_heating_coil 1  | nickel_wire 8, aluminium_plate 1, steel_
 
 # GUESS (#3667): the press flattens tunnel-lurker chitin into plates the way it presses ingots: two chitin a plate, 100 ticks like its other plate rows.
 mechanical_press | chitin_plate 1 | chitin 2 | 100 | 0
+
+# GUESS (#1279): the rock tug, from the Belt's own cobalt.
+precision_assembler | rock_tug 1 | titanium_alloy_plate 4, advanced_circuit 2, cobalt_ingot 4 | 400 | 128
