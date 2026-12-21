@@ -2177,4 +2177,68 @@ TEST(FluidKernel, TickFusedIsBitIdenticalToBeginSubstep) {
         ASSERT_EQ(oldg.groupsFull, fusedg.groupsFull) << tag << " groupsFull";
     }
 }
+
+// (#747) the branch-free downFlux is bit-identical on the fused path.
+TEST(FluidKernel, TickFusedWithFallVecIsBitIdentical) {
+    auto setFallVec = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_FALL_VEC", v);
+#else
+        setenv("RAYLIBGAME_FLUID_FALL_VEC", v, 1);
+#endif
+    };
+    const std::string saved = getenv("RAYLIBGAME_FLUID_FALL_VEC") ? getenv("RAYLIBGAME_FLUID_FALL_VEC") : "0";
+
+    Params p = WaterParams();
+    p.columns = true; p.pressure = true; p.carry = true; p.advect = true; p.shareFloat = true; p.dampLin = 12.0f;
+    const std::vector<int> list = AllSlots(2);
+    auto cb = [&](int k, FluidKernel::Params& q) { q.evaporate = (k % 5) == 2; q.filmEvap = false; };
+    struct Case { int n; bool fullFirst; };
+    const Case cases[] = { { 3, false }, { 6, false }, { 3, true } };
+
+    auto sameGrid = [](const Grid& x, const Grid& y, const char* tag) {
+        for (size_t i = 0; i < x.a.size(); ++i) ASSERT_EQ(x.a[i], y.a[i]) << tag << " cell " << i;
+        ASSERT_EQ(x.b, y.b) << tag << " b";
+        ASSERT_EQ(x.pr, y.pr) << tag << " pr";
+        ASSERT_EQ(x.prN, y.prN) << tag << " prN";
+        ASSERT_EQ(x.flags, y.flags) << tag << " flags";
+        ASSERT_EQ(x.delta, y.delta) << tag << " delta";
+        ASSERT_EQ(x.carry, y.carry) << tag << " carry";
+        ASSERT_EQ(x.dem, y.dem) << tag << " dem";
+        ASSERT_EQ(x.cap, y.cap) << tag << " cap";
+        ASSERT_EQ(x.pairCode, y.pairCode) << tag << " pairCode";
+        ASSERT_EQ(x.gon, y.gon) << tag << " gon";
+        ASSERT_EQ(x.gmask, y.gmask) << tag << " gmask";
+        ASSERT_EQ(x.gcur, y.gcur) << tag << " gcur";
+        ASSERT_EQ(x.groupsFull, y.groupsFull) << tag << " groupsFull";
+    };
+
+    for (const Case& c : cases) {
+        const Grid init = DamBreak(2, true);
+
+        setFallVec("0");
+        Grid oldOff = DamBreak(2, true);
+        Params q = p;
+        if (c.fullFirst) oldOff.groupsFull = true;
+        else BeginTick(oldOff, list, 2);
+        for (int k = 0; k < c.n; ++k) { cb(k, q); Substep(oldOff, q, list); }
+
+        setFallVec("1");
+        Grid oldOn = DamBreak(2, true);
+        Params q2 = p;
+        if (c.fullFirst) oldOn.groupsFull = true;
+        else BeginTick(oldOn, list, 2);
+        for (int k = 0; k < c.n; ++k) { cb(k, q2); Substep(oldOn, q2, list); }
+
+        setFallVec("1");
+        Grid fusedOn = DamBreak(2, true);
+        TickFused(fusedOn, list, 2, c.n, c.fullFirst, p, cb);
+
+        setFallVec(saved.c_str());
+
+        EXPECT_NE(oldOn.a, init.a) << "n=" << c.n << " fullFirst=" << c.fullFirst << ": the rig is vacuous, no water moved";
+        sameGrid(oldOn, oldOff, (std::string("n=") + std::to_string(c.n) + " fullFirst=" + (c.fullFirst ? "true" : "false") + " on-vs-off").c_str());
+        sameGrid(fusedOn, oldOn, (std::string("n=") + std::to_string(c.n) + " fullFirst=" + (c.fullFirst ? "true" : "false") + " fused-on-vs-old-on").c_str());
+    }
+}
 #endif
