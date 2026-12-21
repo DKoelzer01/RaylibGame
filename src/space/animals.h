@@ -83,6 +83,7 @@ void Animals_TestSetGroup(int index, uint64_t group, bool thrower); // (#1225 te
 int Animals_SquadBusy(uint64_t group); // (#3252 tests) the members of this group in an attack now (a thrower: throw wind-up; else wind-up through cooldown)
 void Animals_TestProvokeAll(int part = 0, int parts = 1); // (#1649 tests) creatures hurt by the local player (every parts-th from part; default all): they turn on it and chase
 float Animals_Heading(int index); // (#1717 tests) radians from east toward north in its local tangent frame
+float Animals_StuckTime(int index); // (#3692 tests) s it has tried to move without progress (0 out of range; reset past 4 s)
 void Animals_TestSetHeading(int index, float heading); // (#1717 tests) also its previous heading (no turn from the old one)
 int Animals_CaveSpawned();
 int Animals_CaveSites();
