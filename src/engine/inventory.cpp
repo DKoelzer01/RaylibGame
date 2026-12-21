@@ -327,6 +327,10 @@ void Inventory::spoil(int64_t dtTicks) { // (#3802)
 
 double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit, int64_t freshIn) {
     if (amount <= 0.0 || id.empty()) return 0.0;
+    // (#3551) a corrupted record's count can arrive as ~2^63 / 100 (the slot-line read): count * 100
+    // must not overflow int64. Nothing legitimate is this large (the grid holds kCells stacks at most).
+    constexpr double kMaxCount = 1e15;
+    if (amount > kMaxCount) amount = kMaxCount;
     if (IsWildcardItem(id)) return amount; // a recipe tag (any_planks), never an item you hold (#269)
     heat = std::clamp(heat, 0.0f, 1.0f);
     const int64_t fdays = gFoodShelfDays ? gFoodShelfDays(id) : 0;
@@ -655,6 +659,13 @@ TEST_F(InventoryTest, OverflowReturnsWhatDidNotFit) {
     EXPECT_TRUE(inv.overflowed);
     EXPECT_TRUE(inv.offHand().empty()) << "nothing goes into the off hand but by hand (#165)";
     EXPECT_DOUBLE_EQ(inv.obtained["stone"], 8192.0 * Inventory::kSlots);
+}
+
+TEST_F(InventoryTest, ACorruptedHugeCountIsClampedNotOverflowed) {
+    Inventory inv;
+    const double left = inv.addAmount("stone_pickaxe", 9.23e16);
+    EXPECT_GT(left, 0.0) << "the remainder stays positive, not wrapped negative";
+    EXPECT_EQ(inv.count("stone_pickaxe"), Inventory::kSlots) << "every cell holds its one tool";
 }
 
 TEST_F(InventoryTest, WildcardsAreTagsNotItems) {
