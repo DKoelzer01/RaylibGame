@@ -167,7 +167,7 @@ static void FillTranslucentColours(std::vector<unsigned char>& colors, int verte
 }
 
 // (#2581) The translucent ground's shell. Its vertex colour carries the parts shader's pattern id for a mana field in
-// alpha (parts.fs kPatManaField) and the field's tint (GUESS: one tint until the kind tints, plan PR 9).
+// alpha (parts.fs kPatManaField) and the field's tint, which comes from TranslucentShellTint per planetoid and kind.
 void Chunk::uploadTranslucent(const ChunkMeshData& data) {
     if (data.transIndices.empty()) return;
     transMesh.vertexCount = (int)(data.transPositions.size() / 3);
