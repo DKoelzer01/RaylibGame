@@ -534,6 +534,7 @@ struct PlotSim {
     std::vector<ConduitRun> beltRuns;
     std::vector<BeltLine> belts;
     std::vector<std::pair<int, int>> beltLoads;
+    std::vector<char> beltLoaderIdle; // (#4877) runtime only (never saved, never hashed): per beltLoads entry, 1 when the loader's last scan loaded nothing
     std::vector<std::vector<int>> beltsInto;
     std::vector<int> drills;                            // (#2071) its drills (machine indices)
     // (#1735 PR 4) MP: the belt steps done, the layout's epoch (new lines: clients need a snapshot), and, while a client
@@ -1178,7 +1179,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
     auto refund = [&](const BeltLine& line) {
         for (const BeltItem& it : line.items) { ItemOut r; r.item = it.item; r.count = 1; r.to = L.refundTo; refunds.push_back(r); }
     };
-    ps.belts.clear(); ps.beltRuns.clear(); ps.beltLoads.clear();
+    ps.belts.clear(); ps.beltRuns.clear(); ps.beltLoads.clear(); ps.beltLoaderIdle.clear();
     ps.beltEpoch = beltEpochNext++; ps.beltWakes.clear(); ps.beltRec.clear(); // (#1735 PR 4) new lines: clients need a snapshot
     std::vector<const ConduitRun*> runs;
     for (const ConduitRun& r : L.belts) if ((r.kind == ConduitKind::Belt || r.kind == ConduitKind::Tube) && r.points.size() >= 2) runs.push_back(&r);
@@ -1240,7 +1241,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
                 break;
             }
         }
-        if (const int src = machineAt(ps.beltRuns[li], pts[0], pts[1]); src >= 0) ps.beltLoads.push_back({ (int)li, src });
+        if (const int src = machineAt(ps.beltRuns[li], pts[0], pts[1]); src >= 0) { ps.beltLoads.push_back({ (int)li, src }); ps.beltLoaderIdle.push_back(0); }
     }
 }
 
@@ -2054,22 +2055,29 @@ void StepBelts(PlotSim& ps, int dt) {
     for (int t = 0; t < dt; ++t) {
         BeltSyncStep rec; // (#1735 PR 4) what a client replays: wakes, loads, takes
         if (ps.beltRecord) { rec.wakes = std::move(ps.beltWakes); ps.beltWakes.clear(); }
-        for (const auto& [li, mi] : ps.beltLoads) {
+        for (size_t k = 0; k < ps.beltLoads.size(); ++k) {
+            const auto [li, mi] = ps.beltLoads[k];
             BeltLine& line = ps.belts[li];
+            if (ps.beltLoaderIdle[k]) { // (#4877) idle: rescan when the line woke or the source changed (dirty may be set after the dirty pass)
+                if (line.asleep && !ps.machines[mi].dirty) continue;
+                ps.beltLoaderIdle[k] = 0;
+            }
             if (!Belt_HasRoom(line, 0)) continue;
             Machine& src = ps.machines[mi];
             const bool chest = src.type == PartType::Chest;
             Stack* from = chest ? src.in.data() : src.out;
             const int fromN = chest ? kChestSlots : kSlots;
+            bool loaded = false;
             for (int i = 0; i < fromN; ++i) {
                 if (from[i].count <= 0 || !Plain(from[i])) continue; // (#1446) an item with data stays (one lane of plain ids)
                 const int item = from[i].item;
                 if (Belt_TryInsert(line, item, 0)) {
-                    TakeItems(from, fromN, item, 1); src.dirty = true;
+                    TakeItems(from, fromN, item, 1); src.dirty = true; loaded = true;
                     if (ps.beltRecord) rec.loads.push_back({ li, item });
                 }
                 break;
             }
+            if (!loaded) ps.beltLoaderIdle[k] = 1; // (#4877) the scan found nothing to load
         }
         Belt_Step(ps.belts, [&ps](int sink, int item) { return sink >= 0 && sink < (int)ps.machines.size() && FeedOne(ps.machines[sink], item); },
                   ps.beltRecord ? &rec.takes : nullptr);
@@ -2445,6 +2453,8 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         if (m.itemNet >= 0 && m.itemNet < (int)ps.itemNets.size()) ps.itemNets[m.itemNet].asleep = false;
         if (mi < ps.beltsInto.size())
             for (int li : ps.beltsInto[mi]) { Belt_Wake(ps.belts[li]); if (ps.beltRecord) ps.beltWakes.push_back(li); } // (#1735 PR 4) a client replays it
+        for (size_t k = 0; k < ps.beltLoads.size(); ++k) // (#4877) the source changed; dirty is spent here (StepBelts runs after)
+            if (ps.beltLoads[k].second == (int)mi) ps.beltLoaderIdle[k] = 0;
         m.dirty = false;
     }
     // Items: each conveyor network moves items from outputs (and chests) to machines that take them.
