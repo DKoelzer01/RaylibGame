@@ -97,6 +97,7 @@ std::unordered_map<std::string, std::unordered_map<uint64_t, UndergroundSite>> u
 struct BuiltSite { std::string body; uint64_t tile = 0; Vector3 dir{}; std::string name, kind; bool found = false; };
 std::vector<BuiltSite> builtSites;
 std::unordered_map<std::string, std::unordered_set<uint64_t>> foundTiles; // body name -> tiles whose site was found (saved)
+std::unordered_map<std::string, std::unordered_set<uint64_t>> underFound; // (#1692) body name -> UnderKey cells whose underground site a fragment revealed (saved: under_found)
 std::set<std::string> foundKinds; // kinds of site found (saved): the Help tab lists only these with "Discovered only"
 struct PendingLoot { std::string body; uint32_t plot; int part; std::string table; uint32_t seed; };
 std::vector<PendingLoot> pending;
@@ -1494,7 +1495,7 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 
 int Structures_SetCount() { Ensure(); return (int)sets.size(); }
 
-void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; }
+void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; }
 
 namespace {
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
@@ -1743,6 +1744,12 @@ void Structures_Save(FILE* f) {
         for (uint64_t k : kv.second) fprintf(f, " %llu", (unsigned long long)k);
         fprintf(f, "\n");
     }
+    for (const auto& kv : underFound) { // (#1692) "under_found <body> <n> <cell key>..."; old saves have none
+        if (kv.second.empty()) continue;
+        fprintf(f, "under_found %s %zu", kv.first.c_str(), kv.second.size());
+        for (uint64_t k : kv.second) fprintf(f, " %llu", (unsigned long long)k);
+        fprintf(f, "\n");
+    }
 }
 
 bool Structures_LoadLine(const char* tok, FILE* f) {
@@ -1781,6 +1788,13 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
         char name[128]; size_t n = 0;
         if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
         auto& s = foundTiles[name];
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
+        return true;
+    }
+    if (strcmp(tok, "under_found") == 0) {
+        char name[128]; size_t n = 0;
+        if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
+        auto& s = underFound[name];
         for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
         return true;
     }
@@ -1867,6 +1881,23 @@ bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std:
         const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
         const float d = Vector3Distance(p, local);
         if (d < best) { best = d; hit = true; bestTile = t; bestDir = s.dir; bestSet = s.set; }
+    }
+    // (#1692 slice 2) The nearest undiscovered underground site: it wins when closer than the surface site, or when none is in range.
+    std::vector<UndergroundSite> under;
+    UndergroundSites_Near(*pf, local, best, under); // only those closer than the surface best
+    const UndergroundSite* bestUnder = nullptr; float underD = best;
+    for (const UndergroundSite& u : under) {
+        if (underFound[body.name].count(UnderKey(u.cx, u.cy, u.cz))) continue;
+        const float d = Vector3Distance(u.centre, local);
+        if (d < underD) { underD = d; bestUnder = &u; }
+    }
+    if (bestUnder) {
+        underFound[body.name].insert(UnderKey(bestUnder->cx, bestUnder->cy, bestUnder->cz));
+        const char* name = bestUnder->era == UndergroundEra::Colony ? "Underground mine" : "Underground ruin";
+        Nav_AddWaypoint(body.name, Vector3Normalize(bestUnder->centre), name, false);
+        GameUI_Toast(TextFormat("Found: %s (marked on the map and compass)", name));
+        set = name;
+        return true;
     }
     if (!hit) return false;
     Discover(body, bestTile, bestDir, sets[bestSet].name, sets[bestSet].kind);
@@ -2941,6 +2972,75 @@ TEST(Structures, FragmentRevealsNearestUndiscoveredSite) {
     ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set3));
     EXPECT_EQ(set3, set1); // deterministic
     foundTiles["fragmenttest"].clear(); // leave no mark for later tests
+}
+
+// (#1692 slice 2) A fragment also reveals the nearest undiscovered underground site when it is nearer than the surface
+// site (or no surface site is in range); the found cells survive the save token under_found, and a read with every
+// nearby underground site found is the surface reveal again.
+TEST(Structures, FragmentRevealsUndergroundSites) {
+    Ensure();
+    Planetoid body("undertest", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    Structures_Reset();
+    const Vector3 spawn = Vector3Scale(pf->findSpawnDir(7u), pf->radius);
+    std::vector<UndergroundSite> near;
+    UndergroundSites_Near(*pf, spawn, 3000.0f, near);
+    ASSERT_GE(near.size(), 2u) << "the test seed has underground sites round the spawn";
+    // Standing at a site's centre, that site is the nearest thing in range: it is revealed, and only it.
+    const UndergroundSite& a = near[0];
+    std::string set;
+    ASSERT_TRUE(Structures_RevealFragment(body, a.centre, 3000.0f, set));
+    EXPECT_EQ(underFound["undertest"].size(), 1u);
+    EXPECT_EQ(underFound["undertest"].count(UnderKey(a.cx, a.cy, a.cz)), 1u);
+    EXPECT_TRUE(set == "Underground mine" || set == "Underground ruin");
+    EXPECT_TRUE(foundTiles["undertest"].empty());
+    // A re-read points at the next undiscovered one, the nearest of the rest.
+    uint64_t nextKey = 0; float nextD = 3000.0f;
+    for (const UndergroundSite& u : near) {
+        if (&u == &a) continue;
+        const float d = Vector3Distance(u.centre, a.centre);
+        if (d < nextD) { nextD = d; nextKey = UnderKey(u.cx, u.cy, u.cz); }
+    }
+    std::string set2;
+    ASSERT_TRUE(Structures_RevealFragment(body, a.centre, 3000.0f, set2));
+    EXPECT_EQ(underFound["undertest"].size() + foundTiles["undertest"].size(), 2u);
+    if (nextD < 3000.0f && underFound["undertest"].size() == 2u) EXPECT_EQ(underFound["undertest"].count(nextKey), 1u);
+    // Round-trip through the save: old saves have no token (the empty set), a new one restores the ids.
+    FILE* f = tmpfile();
+    ASSERT_TRUE(f != nullptr);
+    Structures_Save(f);
+    fflush(f);
+    rewind(f);
+    const std::unordered_set<uint64_t> saved = underFound["undertest"];
+    Structures_Reset();
+    EXPECT_TRUE(underFound.empty());
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) Structures_LoadLine(tok, f);
+    fclose(f);
+    EXPECT_EQ(underFound["undertest"], saved);
+    FILE* old = tmpfile();
+    ASSERT_TRUE(old != nullptr);
+    fprintf(old, "structure_found undertest 0\n");
+    fflush(old); rewind(old);
+    Structures_Reset();
+    while (fscanf(old, " %63s", tok) == 1) Structures_LoadLine(tok, old);
+    fclose(old);
+    EXPECT_TRUE(underFound.empty()) << "an old save loads with no underground sites found";
+    // Every underground site in range found: the read is the surface behaviour (or false), never an underground site.
+    for (const UndergroundSite& u : near) underFound["undertest"].insert(UnderKey(u.cx, u.cy, u.cz));
+    const size_t underBefore = underFound["undertest"].size();
+    std::vector<UndergroundSite> all;
+    UndergroundSites_Near(*pf, spawn, 3000.0f, all);
+    for (const UndergroundSite& u : all) underFound["undertest"].insert(UnderKey(u.cx, u.cy, u.cz));
+    const size_t allBefore = underFound["undertest"].size();
+    std::string set3;
+    const bool got = Structures_RevealFragment(body, spawn, 3000.0f, set3);
+    EXPECT_EQ(underFound["undertest"].size(), allBefore);
+    EXPECT_GE(allBefore, underBefore);
+    if (got) { EXPECT_EQ(foundTiles["undertest"].size(), 1u); EXPECT_NE(set3, "Underground mine"); EXPECT_NE(set3, "Underground ruin"); }
+    Structures_Reset(); // leave no mark for later tests
 }
 
 // (#3859 step 2) The relic pieces parse from their file; the repaired ends survive a save/load
