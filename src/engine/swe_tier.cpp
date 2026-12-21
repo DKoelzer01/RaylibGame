@@ -2609,7 +2609,7 @@ TEST(SweSites, GrowsBeforeWaterReachesEdge) {
         w.setJobs(js);
         Dams(w, { { 0, 0, 96, 32 } }, 450000);
         EXPECT_EQ(w.count(), 1);
-        EXPECT_TRUE(w.rect(0) == (Sites::Rect{ 0, 0, 144, 32 })) << "the reservoir's site tiles and 3 past them";
+        EXPECT_TRUE(w.rect(0) == (Sites::Rect{ 0, 0, 128, 32 })) << "covered as the reservoir was filled: 2 site tiles past it";
         const int64_t tot = w.totalUm();
         int wetEdge = 0, lost = 0;
         for (int k = 0; k < 2000; ++k) {
