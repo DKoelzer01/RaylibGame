@@ -2089,6 +2089,13 @@ static bool TreeUpdateDue(Vector3 camLocal, const Vector3& lastCam, uint64_t fra
     return Vector3Distance(camLocal, lastCam) > 0.25f; // a cut/teleport moves it far
 }
 struct TreeGateState { Vector3 lastCam{ 0.0f, 0.0f, 0.0f }; uint64_t frame = 0; std::shared_ptr<const TerrainDeltas> lastEdits; };
+// One frame of the gate: true = run update now. A run sets frame to 1 (0 stays "never ran"); a skip counts up, so the
+// tenth call after a run runs again.
+static bool TreeGateStep(TreeGateState& g, Vector3 camLocal, bool forced) {
+    if (!TreeUpdateDue(camLocal, g.lastCam, g.frame, forced)) { ++g.frame; return false; }
+    g.frame = 1; g.lastCam = camLocal;
+    return true;
+}
 static std::unordered_map<uint64_t, TreeGateState> gTreeGates; // (#939) per body, keyed by body id
 
 void worldUpdate(Scene& world, float uploadBudgetMs) {
@@ -2302,10 +2309,10 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             TreeGateState& g = gTreeGates[p->id]; // (#939)
             const Vector3 camLocal = p->toLocal(world.camera.position);
             const bool forced = g.lastEdits != p->edits; // an edit or a load swapped the body's deltas
-            if (TreeUpdateDue(camLocal, g.lastCam, g.frame, forced)) {
-                g.frame = 0; g.lastCam = camLocal; g.lastEdits = p->edits;
+            if (TreeGateStep(g, camLocal, forced)) {
+                g.lastEdits = p->edits;
                 p->trees->update(*p, camLocal);
-            } else ++g.frame;
+            }
         }
 
     GpuTimer_CpuMark("w-trees");
@@ -4314,5 +4321,16 @@ TEST(TreesUpdateGate, SkipsWhileStillRunsOnMoveForceOrTenthFrame) {
 
     // Frame 10 safety net: runs even if still.
     EXPECT_TRUE(TreeUpdateDue({1,2,3}, {1,2,3}, 10, false));
+
+    // The stateful gate over a still camera: runs on call 1, skips calls 2..10, runs on call 11 (every 10th frame).
+    TreeGateState g;
+    const Vector3 c{ 1, 2, 3 };
+    EXPECT_TRUE(TreeGateStep(g, c, false));
+    for (int i = 0; i < 9; ++i) EXPECT_FALSE(TreeGateStep(g, c, false)) << "call " << i + 2;
+    EXPECT_TRUE(TreeGateStep(g, c, false));
+    EXPECT_FALSE(TreeGateStep(g, c, false));
+    EXPECT_TRUE(TreeGateStep(g, Vector3{ 5, 2, 3 }, false)); // a move runs at once
+    EXPECT_FALSE(TreeGateStep(g, Vector3{ 5, 2, 3 }, false));
+    EXPECT_TRUE(TreeGateStep(g, Vector3{ 5, 2, 3 }, true));  // a forced run
 }
 #endif
