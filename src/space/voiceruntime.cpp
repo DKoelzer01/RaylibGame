@@ -1,5 +1,9 @@
 // (#3134 runtime glue) See voiceruntime.h.
+// voiceplayback.h carries its own header TEST under RAYLIBGAME_UNIT_TESTS; hide the macro so it is not defined twice.
+#pragma push_macro("RAYLIBGAME_UNIT_TESTS")
+#undef RAYLIBGAME_UNIT_TESTS
 #include "voiceruntime.h"
+#pragma pop_macro("RAYLIBGAME_UNIT_TESTS")
 #include "audio.h"
 #include "voicecodec.h"
 
