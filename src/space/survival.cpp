@@ -454,7 +454,8 @@ void Survival_DrawHUD() {
     if (!Survival_VitalsShown()) return; // (#575) the Interface tab's toggle hides the vitals bars
     hudS = GameUI_HudScale(); // (#925) the bars at the HUD's size
     const float s = hudS;
-    const int x = (int)(20 * s), y = GetScreenHeight() - (int)(192 * s);
+    // (#575) the bars' top-left sits at settings.hudPos[kHudVitals] (screen fractions).
+    const int x = (int)(settings.hudPos[kHudVitals][0] * GetScreenWidth()), y = (int)(settings.hudPos[kHudVitals][1] * GetScreenHeight());
     // The oxygen and power bars grow with the suit's capacity (basic suit: 260 px).
     const int wO2 = (int)((180.0f + 80.0f * std::min(Suit_Stats().oxygen, 2.5f)) * s), wPwr = (int)((180.0f + 80.0f * std::min(Suit_Stats().power, 2.5f)) * s), w260 = (int)(260 * s);
     // Full oxygen in breathable air (#277): no O2 bar and no "BREATHABLE AIR" label; the rows close up from the bottom.
