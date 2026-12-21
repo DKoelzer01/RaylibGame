@@ -41,6 +41,11 @@ const ShieldSpec* Shield_Of(const std::string& itemId);
 // Was the block raised within the shield's parry window before `now`?
 bool Parry_InWindow(double blockStartedAt, double now, const ShieldSpec& s);
 
+// (#3688) Missed tap blocks: grace seconds left at now, 0 outside the grace (pure).
+double MissedTap_GraceLeft(double windowClosedAt, double now, double graceSeconds);
+// (#3688) The grace seconds from the grace row of shield_classes.txt (default 0.15 s, GUESS).
+double Defense_MissedTapGrace();
+
 // Double-tap detection: a press of direction dir (0 forward, 1 back, 2 left, 3 right) at `now`. Returns dir when it is the
 // second press of that direction within kDoubleTap (the pair is used up), else -1.
 struct DoubleTap {

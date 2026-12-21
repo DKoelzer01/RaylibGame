@@ -49,7 +49,8 @@ SCENARIO("visual/machine-states") {
     s.tags = { "visual", "factory", "machines" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = 90.0;
+    // (#4794) the timeout must cover the steps' deadlines (30+20+30+30 = 110 s) plus a 20% margin for the slow iGPU runner
+    s.timeout = 140.0; // 110 s of step deadlines * 1.2 = 132 s, rounded up to 140 s
     s.step("a millstone drawn by the test model, a crank, stone", 30.0, [](ScenarioCtx& c) {
         if (c.T < 1.0) return false;
         if (!plot) {
