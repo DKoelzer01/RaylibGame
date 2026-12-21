@@ -174,6 +174,8 @@ namespace {
     }
 }
 
+long long gLodSelects = 0; // (#1579, task 939) full UpdateLod selections since start
+
 JobSystem& WorldJobs() { return Jobs(); }
 // (#4978) A worker still running a tree-tile job read the function-local static CaveCache (voxel.cpp Caves()) while exit()
 // destroyed it. The pool is constant-initialised, so it was destroyed after that static. Called at the end of main, with the
@@ -1409,10 +1411,11 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     // Nothing to do while the camera (in body space) stays within 1 m of the last selection and no
     // results or edits arrived: the smallest node splits at lodFactor * 32 m, so 1 m is invisible.
     if (!p.lodDirty && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f) return 0;
-    // (#1579) Zoomed, the streaming's arriving builds made it dirty every frame, and each zoomed selection costs several ms:
-    // with the camera still (under 1 m), re-select at most 10 times a second (it stays dirty meanwhile).
+    // (#1579, task 939) Arriving builds make it dirty every frame; a still-camera selection costs up to ~9 ms.
+    // Camera still (under 1 m), zoomed or not: re-select at most 10/s (stays dirty); never while gZoomUrgent (#1424).
     const double nowSel = GetTime();
-    if (lodSettings.zoom > 1.0f && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && nowSel - p.lodSelectedAt < 0.1) return 0;
+    if (Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && !gZoomUrgent && nowSel - p.lodSelectedAt < 0.1) return 0;
+    ++gLodSelects;
     p.lodSelectedAt = nowSel;
     p.lodDirty = false;
     p.lodCamLocal = camLocal;
