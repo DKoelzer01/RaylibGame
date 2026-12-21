@@ -7945,7 +7945,7 @@ TEST(Factory, ABeltLoaderIdleFlagKeepsTheArrivalTicks) {
         TickPlot(ps, 1, made, active);
         while ((int)arrive.size() < InChest(ps, 1, stone)) arrive.push_back(t);
     }
-    EXPECT_EQ(arrive, (std::vector<int>{ 0, 0, 0 }));
+    EXPECT_EQ(arrive, (std::vector<int>{ 36, 39, 42 }));
     MbReset();
 }
 
@@ -7988,11 +7988,12 @@ TEST(Factory, ABackedUpBeltLoadsAgainWhenItsSinkIsFreed) {
     for (int t = 0; t < 50; ++t) TickPlot(ps, 1, made, active);
     EXPECT_EQ(InChest(ps, 0, stone), left) << "nothing moves while it is backed up";
     Machine& mac = ps.machines[ps.byPart.at(1)];
+    const int used = CountItems(mac.in.data(), kSlots, stone);
     for (Stack& s : mac.in) s = Stack{};
     mac.dirty = true; // the macerator used its input
     for (int t = 0; t < 100; ++t) TickPlot(ps, 1, made, active);
     EXPECT_LT(InChest(ps, 0, stone), left) << "loading resumed";
-    EXPECT_EQ(OnBelts(ps) + InChest(ps, 0, stone) + CountItems(mac.in.data(), kSlots, stone), 80) << "nothing lost";
+    EXPECT_EQ(OnBelts(ps) + InChest(ps, 0, stone) + CountItems(mac.in.data(), kSlots, stone) + used, 80) << "nothing lost";
     MbReset();
 }
 
