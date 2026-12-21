@@ -2984,6 +2984,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0), terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#334) a client: the server decides
             // (#3475) armour once on the sum; (#3477) the predicted total also pays the hit's XP share (the host's MsgSkillState replaces it)
             const float predicted = Damage_ApplyEvent(e.amount, e.type, e.extraAmount, e.extraType, ResistOf(a));
+            survival.lastDealtDamage = predicted; // (#3758) record the dealt damage for the hit-stop
             { float v1, v2; DamageNumbers_Split(predicted, e.amount, e.extraAmount, v1, v2); DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
             SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, false, predicted, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         } else {
@@ -2992,6 +2993,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             SkillPlay_ApplyKeystoneHit(LocalSession().skills, HeldSkillItem(), e, maxHp > 0.0f ? hpBefore / maxHp : 1.0f, hs ? hs->resist.armour : 0.0f, survival.health / 100.0f, player.airborneOrDodged(survival.dodgeInvuln > 0.0f), e.fromFront); // (#3433) the slotted keystones' conditions on the landed hit
             float dealt = 0.0f;
             const bool fell = Animals_HitEvent(h.i, e, &dealt);
+            survival.lastDealtDamage = dealt; // (#3758) record the dealt damage for the hit-stop
             DamageNumbers_FromHit(here->netId, DVec3(h.at), here->dirToWorld(up), e, dealt, e.crit, false);
             SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, fell, dealt, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         }
@@ -4798,6 +4800,13 @@ TEST(AnimalPath, WrappersForwardToTheSearch) { // (#3776)
     EXPECT_TRUE(done);
     EXPECT_EQ(Animals_PathPlanCount(), before + 1);
     EXPECT_FALSE(route.empty()); // 10 m route found on flat ground
+}
+// (#3758) The last hit's damage defaults to zero and round-trips an assignment.
+TEST(DealtDamage, FieldDefaultsToZero) {
+    SurvivalState sv;
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 0.0f);
+    sv.lastDealtDamage = 12.5f;
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 12.5f);
 }
 #endif
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
