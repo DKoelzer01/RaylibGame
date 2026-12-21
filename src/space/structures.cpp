@@ -1672,9 +1672,11 @@ bool structuresOn = true; // tests that count every part on the planet turn worl
 void Structures_SetEnabled(bool on) { structuresOn = on; }
 
 double lastUpdateMs = 0.0; // tests (#1791): main-thread time of the last Structures_Update
+Scene* gStructuresWorld = nullptr; // (#1692) the world Structures_Update last ran in: Structures_ReadFragment's renderOrigin
 void Structures_Update(Scene& world) {
     struct Timed { std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~Timed() { lastUpdateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } } timed;
+    gStructuresWorld = &world;
     if (!structuresOn) return;
     { PROFILE_SCOPE("st: PlaceJobs"); PlaceJobs(); } // every frame: a site's parts go down a few at a time
     if (GetTime() - lastCheck < 1.0) return;
@@ -1821,6 +1823,53 @@ bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, V
         if (d < best) { best = d; at = p; set = sets[s.set].name; found = true; }
     }
     return found;
+}
+
+// (#1692) The map fragment reveal: the nearest site (any set) within `range` m of body-local `local` that is not
+// discovered yet - the grid scan of Structures_NearestSite, skipping the tiles already found on this body. The site is
+// discovered as usual (waypoint, toast, saved); false: none undiscovered in range.
+bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std::string& set) {
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return false;
+    const Vector3 up = Vector3Normalize(local);
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, up);
+    float best = range; bool hit = false; uint64_t bestTile = 0; Vector3 bestDir{}; int bestSet = -1;
+    std::unordered_set<uint64_t> seen;
+    const int R = (int)ceilf(range / (kTile * 0.5f)) + 1; // (#1854) samples are half a tile apart: by whole tiles it saw half the range
+    for (int a = -R; a <= R; ++a)
+        for (int b = -R; b <= R; ++b) {
+            Vector3 centre;
+            const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(up, Vector3Add(Vector3Scale(t1, a * kTile * 0.5f / pf->radius), Vector3Scale(t2, b * kTile * 0.5f / pf->radius)))), pf->radius, &centre);
+            if (!seen.insert(tile).second || foundTiles[body.name].count(tile)) continue; // (#1692) one look per tile; the found ones stay hidden
+            const Site s = SiteOf(*pf, tile, centre, pf->radius, StartOf(*pf, body.seed), body.name);
+            if (!s.any) continue;
+            const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+            const float d = Vector3Distance(p, local);
+            if (d < best) { best = d; hit = true; bestTile = tile; bestDir = s.dir; bestSet = s.set; }
+        }
+    for (uint64_t t : { kRingTile, kRingTile + 1, kRiftTile, kRiftTile + 1 }) { // and the ring sites and rift ends near the start
+        if (foundTiles[body.name].count(t)) continue;
+        const Site s = SiteOf(*pf, t, Vector3{ 0, 1, 0 }, pf->radius, StartOf(*pf, body.seed), body.name);
+        if (!s.any) continue;
+        const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+        const float d = Vector3Distance(p, local);
+        if (d < best) { best = d; hit = true; bestTile = t; bestDir = s.dir; bestSet = s.set; }
+    }
+    if (!hit) return false;
+    Discover(body, bestTile, bestDir, sets[bestSet].name, sets[bestSet].kind);
+    set = sets[bestSet].name;
+    return true;
+}
+
+// (#1692) Structures_ReadFragment: the reveal within 3000 m of the player's nearest body (survival.cpp).
+bool Structures_ReadFragment() {
+    if (!gStructuresWorld || !player.nearest) return false;
+    Planetoid* body = player.nearest;
+    const Vector3 local = body->toLocalOf(player.position, gStructuresWorld->renderOrigin);
+    std::string set;
+    return Structures_RevealFragment(*body, local, 3000.0f, set);
 }
 
 RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv) {
@@ -2815,6 +2864,46 @@ TEST(Structures, NearestSiteSeesTheRiftEnd) {
     ASSERT_TRUE(Structures_NearestSite(body, local, 100.0f, at, set));
     EXPECT_EQ(set, "Rift arch");
     EXPECT_LT(Vector3Distance(at, local), 1.0f);
+}
+
+// (#1692) The fragment reveal finds the nearest undiscovered site round a point, skips the tiles already revealed,
+// and is deterministic (the same point gives the same set again).
+TEST(Structures, FragmentRevealsNearestUndiscoveredSite) {
+    Ensure();
+    Planetoid body("fragmenttest", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u; // a bare PlanetField defaults foliageSeed to 0
+    body.field = pf;
+    // The start is pinned so the test does not move with the spawn scorer (#1883). Restore before any assertion.
+    const char* savedSpawnScore = getenv("RAYLIBGAME_SPAWN_SCORE");
+    struct RestoreSpawnScore {
+        const char* value;
+        ~RestoreSpawnScore() {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_SPAWN_SCORE", value ? value : "");
+#else
+            if (value) setenv("RAYLIBGAME_SPAWN_SCORE", value, 1);
+            else unsetenv("RAYLIBGAME_SPAWN_SCORE");
+#endif
+        }
+    } restoreSpawnScore{savedSpawnScore};
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_SPAWN_SCORE", "0");
+#else
+    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+#endif
+    const Vector3 start = pf->findSpawnDir(7u);
+    foundTiles["fragmenttest"].clear();
+    const Vector3 local = Vector3Scale(start, pf->radius); // the spawn point
+    std::string set1, set2, set3;
+    ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set1));
+    EXPECT_EQ(foundTiles["fragmenttest"].size(), 1u);
+    ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set2)); // the revealed tile is skipped
+    EXPECT_EQ(foundTiles["fragmenttest"].size(), 2u);
+    foundTiles["fragmenttest"].clear();
+    ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set3));
+    EXPECT_EQ(set3, set1); // deterministic
+    foundTiles["fragmenttest"].clear(); // leave no mark for later tests
 }
 
 // (#3859 step 2) The relic pieces parse from their file; the repaired ends survive a save/load

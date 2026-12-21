@@ -4103,7 +4103,7 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
     const float upDot = std::max(0.25f, Vector3DotProduct(normal, up));
     const float slack = fp > 1.0f ? 2.0f * fp / upDot : 0.0f;
     sky = std::clamp(1.0f - (depth - 2.0f - slack) / 8.0f, 0.0f, 1.0f); // buried more than ~10 m: no sky (caves, deep pits)
-    if (moon) return depth < 2.5f + slack ? VoxelMaterial::Regolith : VoxelMaterial::Rock; // grey dust over rock (asteroid palette)
+    if (moon) return depth < 2.5f + slack ? VoxelMaterial::Regolith : (oreKind(p, depth) >= 0 ? VoxelMaterial::Ore : VoxelMaterial::Rock); // grey dust over rock; (#1276) ore pockets under the dust
     // Bare rock is its stratum's (#587): granite, basalt, sandstone, limestone, marble, or plain (soft) rock.
     auto rockHere = [&] { return RockMaterialOf(rockTypeAt(p, depth)); };
     if (depth < -15.0f) return Vector3DotProduct(normal, up) > 0.35f ? VoxelMaterial::Grass : rockHere(); // floating islands: turf on top, rock beneath
@@ -5744,8 +5744,30 @@ const char* PlanetField::OreKindName(int kind) {
 }
 int PlanetField::OreKindCount() { return Ores_Count(); }
 
+void PlanetField::setBodyResources(const std::vector<std::string>& resources) { // (#1276)
+    bodyResources = resources;
+    moonOreKinds.clear();
+    for (int i = 0; i < Ores_Count(); ++i) {
+        const OreDef* o = Ores_Get(i);
+        if (!o) continue;
+        for (const std::string& r : bodyResources) if (o->item == r) { moonOreKinds.push_back(i); break; }
+    }
+}
+
+// (#1276) Shallow pockets on a moon: only ores.txt kinds whose item the body's world file lists (Luna: anorthite).
+// Threshold GUESS: the planet's scattered-pocket noise at its base threshold; tuning may change it.
+int PlanetField::moonOreKind(Vector3 p, float depth) const {
+    if (moonOreKinds.empty()) return -1;
+    const float pocket = veins.fractal(1, p.x * 4.0f, p.y * 4.0f, p.z * 4.0f);
+    if (pocket <= 0.72f) return -1; // GUESS
+    const uint32_t h = OreHash((int)floorf(p.x / 8.0f), (int)floorf(p.y / 8.0f), (int)floorf(p.z / 8.0f), oreSeed ^ 0x5eedu);
+    const int k = moonOreKinds[std::min((int)(OreUnit(const_cast<uint32_t&>(h)) * (float)moonOreKinds.size()), (int)moonOreKinds.size() - 1)];
+    return depth >= MinDepth(k) ? k : -1;
+}
+
 int PlanetField::oreKind(Vector3 p, float depth) const {
-    if (moon || depth < kDepth.oreMin) return -1;
+    if (moon) return moonOreKind(p, depth); // (#1276) a moon's ore is what its world file's resources list names
+    if (depth < kDepth.oreMin) return -1;
     // A deposit of a vein family in its shape (#1467; every shape stays inside its own cell: centre at least 24 m from the
     // edges, kVeinReach 22 m), each point one of the family's ores
     const int cx = (int)floorf(p.x / kDepositCell), cy = (int)floorf(p.y / kDepositCell), cz = (int)floorf(p.z / kDepositCell);
@@ -6903,6 +6925,61 @@ TEST(Voxel, AlcoveSegRecordLayout) {
     EXPECT_FALSE(AlcoveSegRecord(fl, 300.0f, 260.0f, 32000.0f, s));
     EXPECT_FALSE(AlcoveSegRecord(fl, 315.0f, 299.0f, 32000.0f, s));
 }
+
+// (#1276) A moon places pockets only of ores its world file's resources list names.
+TEST(Voxel, MoonOreKindFollowsBodyResources) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField m(42u, 10000.0f, true); // a 10 km moon (Luna's size)
+    int anorthite = -1;
+    for (int i = 0; i < Ores_Count(); ++i) if (Ores_Get(i)->item == "anorthite") anorthite = i;
+    ASSERT_GE(anorthite, 0) << "ores.txt has no anorthite row (#1276)";
+    auto at = [&](int i, int n) { // a Fibonacci sphere direction (the tests above' pattern), 10 m under the surface
+        const float y = 1.0f - 2.0f * (i + 0.5f) / n, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        const Vector3 dir = { rr * det::Cosf(a), y, rr * det::Sinf(a) };
+        return Vector3Scale(dir, m.radius + m.elevation(dir) - 10.0f);
+    };
+    m.setBodyResources({ "anorthite" });
+    int hits = 0, wrong = 0;
+    for (int i = 0; i < 10000; ++i) {
+        const int k = m.oreKind(at(i, 10000), 10.0f);
+        if (k == anorthite) ++hits; else if (k >= 0) ++wrong;
+    }
+    EXPECT_GT(hits, 0) << "no anorthite pocket in 10000 samples 10 m under a 10 km moon";
+    EXPECT_EQ(wrong, 0) << "the moon placed an ore its list does not name";
+    m.setBodyResources({}); // a body whose list names no ore places nothing
+    for (int i = 0; i < 1000; ++i) EXPECT_EQ(m.oreKind(at(i, 1000), 10.0f), -1);
+    PlanetField::tIgnoreBake = false;
+}
+
+// (#1276) A moon whose resources list names two ores places both (the old (int) cast always picked kinds[0]).
+TEST(Voxel, MoonOreKindSeesEveryListedOre) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField m(42u, 10000.0f, true); // a 10 km moon (Luna's size)
+    int anor = -1, copper = -1;
+    for (int i = 0; i < Ores_Count(); ++i) {
+        const std::string it = Ores_Get(i)->item;
+        if (it == "anorthite") anor = i;
+        if (it == "copper_ore") copper = i; // ores.txt row `copper`: item copper_ore, min_depth 4
+    }
+    ASSERT_GE(anor, 0) << "ores.txt has no anorthite row";
+    ASSERT_GE(copper, 0) << "ores.txt has no copper row (item copper_ore)";
+    m.setBodyResources({ "anorthite", "copper_ore" });
+    auto at = [&](int i, int n) { // a Fibonacci sphere direction, 10 m under the surface (the test above's pattern)
+        const float y = 1.0f - 2.0f * (i + 0.5f) / n, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        const Vector3 dir = { rr * det::Cosf(a), y, rr * det::Sinf(a) };
+        return Vector3Scale(dir, m.radius + m.elevation(dir) - 10.0f);
+    };
+    int a = 0, c = 0, wrong = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const int k = m.oreKind(at(i, 20000), 10.0f);
+        if (k == anor) ++a; else if (k == copper) ++c; else if (k >= 0) ++wrong;
+    }
+    EXPECT_GT(a, 0) << "no anorthite pocket in 20000 samples";
+    EXPECT_GT(c, 0) << "copper_ore never picked: the pocket hash always chose index 0";
+    EXPECT_EQ(wrong, 0) << "the moon placed an ore its list does not name";
+    PlanetField::tIgnoreBake = false;
+}
+
 namespace {
 struct SeaOnlyField : DensityField {
     float sea = 0.0f;
