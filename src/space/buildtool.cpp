@@ -1017,6 +1017,7 @@ void BuildTool_DrawHUD() {
 namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
     bool machineAimPinned = false; // (#1796 tests) the aim is pinned: MachineInteract leaves machineAim alone
+    int partsHudDraws = 0, partsHudKinds = 0; // (#1796 tests) frames the controller's parts list drew, and its part rows in the last
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1043,8 +1044,10 @@ PartType BuildTool_AimedType() { return machineAim.part >= 0 ? machineAim.type :
 void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type) { // (#1796 tests) pin the aim on a placed part until BuildTool_TestAimClear()
     machineAim = MachineAim{ body, plot, part, type, Int3{ 0, 0, 0 } };
     machineAimPinned = true;
+    farmAim = FarmAim{}; // (a farm aim would draw its HUD instead)
 }
 void BuildTool_TestAimClear() { machineAimPinned = false; machineAim = MachineAim{}; } // (#1796 tests) release the pinned aim
+int BuildTool_TestPartsHudDraws(int& kinds) { kinds = partsHudKinds; return partsHudDraws; } // (#1796 tests)
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1465,6 +1468,7 @@ void Machine_DrawHUD() {
         int ly = y + 48, shown = 0;
         DrawText(plan.need.empty() ? "every part is in place" : "parts still to place:", x, ly, 16, Fade(RAYWHITE, 0.8f));
         ly += 20;
+        ++partsHudDraws; partsHudKinds = std::min((int)plan.need.size(), kRows);
         for (const auto& kv : plan.need) {
             if (shown++ == kRows) { DrawText(TextFormat("  and %d more kinds", (int)plan.need.size() - kRows), x, ly, 16, Fade(RAYWHITE, 0.7f)); ly += 20; break; }
             const ItemDef* d = itemDB.find(kv.first);

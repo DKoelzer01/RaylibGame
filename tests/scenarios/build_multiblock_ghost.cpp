@@ -1,5 +1,6 @@
 // build/multiblock-ghost (#1429 PR 5): a large tank's controller alone in a plot; E on it shows the structure ghost and the
-// parts list (15 bronze casings, 8 glass, a fluid in and a fluid out hatch). The parts go in where the ghost says, a layer at
+// parts list (15 bronze casings, 8 glass, a fluid in and a fluid out hatch); with the aim pinned on the controller (#1796) the
+// HUD draws that list, in the recording. The parts go in where the ghost says, a layer at
 // a time with the camera on them (the ghost shrinks as they land), the two hatch spots left empty; then I on the controller
 // ("Craft missing") crafts the two hatches through the planner: the first from a casing carried, the second from a casing
 // it crafts first (each plan sees what the one before leaves). The hatches placed, the tank validates and the ghost turns
@@ -48,7 +49,6 @@ void PressOnController(ScenarioCtx& c, Act a) {
     Machine_Update(c.world, in);
     player.flyMode = true;
 }
-// (The controller's HUD can't be recorded here: the scenario camera flies, and the machine aim works only on foot.)
 void LookAtController(ScenarioCtx& c) {
     c.camera(At(ctl.x + 0.5f, ctl.y + 1.5f, ctl.z + 4.5f), At(ctl.x + 0.5f, ctl.y + 0.5f, ctl.z + 0.5f), Up());
 }
@@ -99,6 +99,21 @@ SCENARIO("build/multiblock-ghost") {
         // (the camera back and above, the whole ghost in view, for the capture)
         c.camera(At(base.x + 4.5f, base.y + 4.0f, base.z + 7.0f), At(base.x + 1.5f, base.y + 1.2f, base.z + 1.5f), Up());
         return c.t > 2.5;
+    });
+    s.step("aimed at the controller, the HUD draws the parts list", 8.0, [](ScenarioCtx& c) {
+        static int before = 0, kinds = 0;
+        LookAtController(c);
+        if (c.t < 0.05) { // (the scenario camera flies and the machine aim works only on foot: pin it, #1796)
+            before = BuildTool_TestPartsHudDraws(kinds);
+            BuildTool_TestAim(c.body->id, plot->id, ctlPart, PartType::MbController);
+        }
+        if (c.t < 2.0) return false; // (long enough for the capture to show the panel)
+        const int draws = BuildTool_TestPartsHudDraws(kinds) - before;
+        c.check("the controller's parts list drew", draws > 0, TextFormat("%d frames", draws));
+        c.eq("part rows on the panel", kinds, 4);
+        c.grab("controller-hud");
+        BuildTool_TestAimClear(); // (before the presses below: a pinned aim ignores the camera)
+        return true;
     });
     s.step("the parts placed where the ghost says, a layer at a time, the hatch spots left", 20.0, [](ScenarioCtx& c) {
         static int layer = 0;
