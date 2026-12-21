@@ -1257,6 +1257,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             const std::string missing = CacheMissing(*cb, *cp, machineAim.part, inventory);
             if (!missing.empty()) { GameUI_Toast(missing.c_str()); Audio_Play(Sfx::Error, 0.5f); return; }
         }
+        if (in.down(Act::Use)) printf("HOLDLOG rc part=%d opened=%d missing=[%s] hpart=%d t=%.3f\n", machineAim.part, (int)CacheOpened(q), CacheMissing(*cb, *cp, machineAim.part, inventory).c_str(), h.part, h.t);
         if (!in.down(Act::Use) || CacheOpened(q) || !CacheMissing(*cb, *cp, machineAim.part, inventory).empty()) { h.part = -1; return; }
         const bool same = h.part == machineAim.part && h.body == machineAim.body && h.plot == machineAim.plot && GetTime() - h.at < std::max(0.2, 3.0 * (double)GetFrameTime()); // (a slow frame of 0.6 s must not read as a let-go)
         if (!same) { h = { machineAim.body, machineAim.plot, machineAim.part, 0.0f, 0.0 }; Audio_Play(Sfx::Pickup, 0.35f, 0.6f); }
