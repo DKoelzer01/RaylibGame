@@ -346,3 +346,6 @@ tnt_charge 1 = blasting_charge 2, gunpowder 3
 detonator 1 = iron_ingot 1, gunpowder 1, any_stone 1
 # (#1614, Q5) Blueprint variants: the third token is the blueprint item; known once the team has obtained it (recipe_unlocks.txt "<output>#<blueprint>"). The base recipe stays; never free
 lv_motor 1 blueprint_lv_motor = steel_rod 2, copper_wire 2, iron_plate 1
+lv_hull 1 blueprint_lv_hull = steel_plate 4, steel_screw 4
+lv_pump 1 blueprint_lv_pump = lv_motor 1, valve 1, cable 1, steel_screw 1
+lv_heating_coil 1 blueprint_lv_heating_coil = copper_wire 6, steel_screw 1
