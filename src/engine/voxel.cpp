@@ -5733,7 +5733,7 @@ int PlanetField::moonOreKind(Vector3 p, float depth) const {
     const float pocket = veins.fractal(1, p.x * 4.0f, p.y * 4.0f, p.z * 4.0f);
     if (pocket <= 0.72f) return -1; // GUESS
     const uint32_t h = OreHash((int)floorf(p.x / 8.0f), (int)floorf(p.y / 8.0f), (int)floorf(p.z / 8.0f), oreSeed ^ 0x5eedu);
-    const int k = kinds[(int)OreUnit(const_cast<uint32_t&>(h)) % (int)kinds.size()];
+    const int k = kinds[std::min((int)(OreUnit(const_cast<uint32_t&>(h)) * (float)kinds.size()), (int)kinds.size() - 1)]; // (#1276) OreUnit is [0,1): scale it over the list
     return depth >= MinDepth(k) ? k : -1;
 }
 
@@ -6919,6 +6919,35 @@ TEST(Voxel, MoonOreKindFollowsBodyResources) {
     EXPECT_EQ(wrong, 0) << "the moon placed an ore its list does not name";
     m.bodyResources.clear(); // a body whose list names no ore places nothing
     for (int i = 0; i < 1000; ++i) EXPECT_EQ(m.oreKind(at(i, 1000), 10.0f), -1);
+    PlanetField::tIgnoreBake = false;
+}
+
+// (#1276) A moon whose resources list names two ores places both (the old (int) cast always picked kinds[0]).
+TEST(Voxel, MoonOreKindSeesEveryListedOre) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField m(42u, 10000.0f, true); // a 10 km moon (Luna's size)
+    int anor = -1, copper = -1;
+    for (int i = 0; i < Ores_Count(); ++i) {
+        const std::string it = Ores_Get(i)->item;
+        if (it == "anorthite") anor = i;
+        if (it == "copper_ore") copper = i; // ores.txt row `copper`: item copper_ore, min_depth 4
+    }
+    ASSERT_GE(anor, 0) << "ores.txt has no anorthite row";
+    ASSERT_GE(copper, 0) << "ores.txt has no copper row (item copper_ore)";
+    m.bodyResources = { "anorthite", "copper_ore" };
+    auto at = [&](int i, int n) { // a Fibonacci sphere direction, 10 m under the surface (the test above's pattern)
+        const float y = 1.0f - 2.0f * (i + 0.5f) / n, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        const Vector3 dir = { rr * det::Cosf(a), y, rr * det::Sinf(a) };
+        return Vector3Scale(dir, m.radius + m.elevation(dir) - 10.0f);
+    };
+    int a = 0, c = 0, wrong = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const int k = m.oreKind(at(i, 20000), 10.0f);
+        if (k == anor) ++a; else if (k == copper) ++c; else if (k >= 0) ++wrong;
+    }
+    EXPECT_GT(a, 0) << "no anorthite pocket in 20000 samples";
+    EXPECT_GT(c, 0) << "copper_ore never picked: the pocket hash always chose index 0";
+    EXPECT_EQ(wrong, 0) << "the moon placed an ore its list does not name";
     PlanetField::tIgnoreBake = false;
 }
 #endif
