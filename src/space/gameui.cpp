@@ -209,7 +209,10 @@ void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests a
     else if (t == "Creative" || t == "Catalog") GameUI_ShowScreen(terrainTool.creative ? GameScreen::Catalog : GameScreen::Inventory);
     else GameUI_ShowScreen(GameScreen::Inventory); // "Suit": beside the inventory
 }
-void GameUI_Toast(const char* text) { toast = text; toastUntil = GetTime() + 2.5; ++toastCount; }
+void GameUI_Toast(const char* text) {
+    if (!settings.showToasts) return; // (#575) the Interface tab's toggle hides toasts; a suppressed toast does not count
+    toast = text; toastUntil = GetTime() + 2.5; ++toastCount;
+}
 int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
 
 static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
@@ -499,6 +502,7 @@ struct ContainerGrid : SlotGrid {
         LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
         me.pool = 0.0f;
         GameUI_Toast("The circle's strain breaks over you");
+        Audio_Play(Sfx::Error, 0.5f, 0.8f); // (#4024) the strain breaking carries by the failure buzz too
     }
     int64_t room(int i, const std::string& id) const override {
         if (which == 1 || id.empty()) return 0; // outputs only give
@@ -857,6 +861,10 @@ static void DrawCell(int i, float cw, float cell) {
     ImGui::PopID();
 }
 
+// (#3406) The Deposit key fires only with a chest nearby and the build tool inactive:
+// KEY_Q also toggles the shape picker (Act::ShapePicker); ungated, both fire at once.
+static bool DepositKeyAllowed(int nChests, bool buildActive) { return nChests > 0 && !buildActive; }
+
 // cell: a cell's size (px): 54 beside another screen; the Inventory screen sizes it to fill its area (#887).
 static void DrawGrid(float cell = 54.0f) {
     const float gap = 4.0f, bin = cell; // (#1148, #1161: the bin and the off hand at the one slot size, side by side)
@@ -895,7 +903,7 @@ static void DrawGrid(float cell = 54.0f) {
     // Deposit (button or Q): items a nearby chest already holds go into it.
     const int nChests = uiWorld ? (int)Storage_NearbyChests(*uiWorld).size() : 0;
     ImGui::BeginDisabled(nChests == 0);
-    if ((ImGui::Button("Deposit (Q)") || (nChests > 0 && PlayerInput_BindingPressed(Act::Deposit))) && uiWorld) {
+    if ((ImGui::Button("Deposit (Q)") || (DepositKeyAllowed(nChests, buildTool.active) && PlayerInput_BindingPressed(Act::Deposit))) && uiWorld) {
         const int kinds = Storage_Deposit(*uiWorld);
         GameUI_Toast(kinds > 0 ? TextFormat("Deposited %d kind%s of item into nearby chests", kinds, kinds > 1 ? "s" : "") : "Nothing here matches what the nearby chests hold");
         if (kinds > 0) Audio_Play(Sfx::Pickup, 0.5f, 0.8f);
@@ -2839,6 +2847,23 @@ TEST(GameUIToastSeam, CountsEveryToast) {
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 2);
 }
 
+TEST(GameUIToastSeam, SuppressedToastsDoNotCount) {
+    const int t0 = GameUI_TestToastCount();
+    settings.showToasts = false;
+    GameUI_Toast("hidden");
+    EXPECT_EQ(GameUI_TestToastCount(), t0) << "a suppressed toast does not count";
+    settings.showToasts = true;
+    GameUI_Toast("shown");
+    EXPECT_EQ(GameUI_TestToastCount(), t0 + 1);
+}
+
+TEST(GameUIDepositKey, FiresOnlyWithoutBuildToolAndChestsNearby) {
+    EXPECT_TRUE(DepositKeyAllowed(1, false));   // chest nearby, build mode off: Q deposits
+    EXPECT_FALSE(DepositKeyAllowed(0, false));  // no chest: Q never deposits
+    EXPECT_FALSE(DepositKeyAllowed(1, true));   // build tool active (#3406): Q is the shape picker
+    EXPECT_FALSE(DepositKeyAllowed(0, true));
+}
+
 TEST(GameUiPalette, StatusColoursFollowTheColourVisionMode) {
     UiPalette_Set(ColorVision::RedGreen);
     EXPECT_FLOAT_EQ(UiGood().x, 86.0f / 255.0f);
@@ -3349,5 +3374,10 @@ TEST(GameUiCraftRequest, ChestPullElseRecursive) {
     EXPECT_EQ(calls.size(), 2u);
     gCraftRequest = saved;
     inventory.clear();
+}
+
+TEST(AudioToastCues, StrainCueNameResolves) {
+    EXPECT_STREQ(Audio_SfxName(Sfx::Error), "error") << "the circle-strain cue (#4024)";
+    EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
 #endif

@@ -17,6 +17,7 @@
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "menus.h" // (#575) settings.showMinimap
 
 #include <raymath.h>
 #include <algorithm>
@@ -181,7 +182,7 @@ void RenderRows(MapImage& m, int y0, int y1) {
             int wk;
             if (!water && m.water && MapFeatures_WaterAt(*m.water, Vector3Scale(dir, f.radius + h), wd, wk)) { // (#1795) the simulation's water
                 if (wk == 0) c = { 0.04f, 0.16f, 0.30f };
-                else { const Color k = Fluid::KindInfo(wk).color; c = { powf(k.r / 255.0f, 2.2f) * 0.6f, powf(k.g / 255.0f, 2.2f) * 0.6f, powf(k.b / 255.0f, 2.2f) * 0.6f }; }
+                else { const Fluid::Rgba k = Fluid::KindInfo(wk).color; c = { powf(k.r / 255.0f, 2.2f) * 0.6f, powf(k.g / 255.0f, 2.2f) * 0.6f, powf(k.b / 255.0f, 2.2f) * 0.6f }; }
                 water = true;
             }
             if (!water && f.inlandWaterNear(dir, 0.0f, m.mpp)) {
@@ -588,6 +589,7 @@ void Nav_DrawHUD(Scene& world) {
         DrawLine(cx, cy, cx, cy + ch, SKYBLUE);
         DrawText(TextFormat("%03.0f", heading), cx - MeasureText("000", 14) / 2, cy + ch + 16, 14, SKYBLUE);
     }
+    if (!settings.showMinimap) return; // (#575) the Interface tab hides the minimap; its caption follows Nav_MinimapShown()
     // Minimap (with a Map): north-up image turned so the view points up; a circle.
     if (!HasMap() || !minimap.tex.id || !minimap.shown || minimapBody != h.body->name) return;
     minimapDrawnAt = GetTime();

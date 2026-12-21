@@ -19,7 +19,7 @@ The 3D scene is drawn into an offscreen framebuffer (src/engine/scenetarget.cpp)
 
 **Composite (`SceneTarget_End`).** MSAA resolve; bloom (strength 0.04, no threshold, #140); auto-exposure (log-average of a 64 x 36 grid, key 0.35, clamped to 0.35..1, so it never brightens a scene); tonemap; optional FXAA.
 
-**Other passes it owns.** Hi-Z depth pyramid for next frame's occlusion culling (#134), screen-space contact shadows (#137; `drawScene` sets at most 0.4 strength by day, 0 by moonlight), SSAO with a grounding term (0.75, #933), `SceneTarget_ClearCoverage` (alpha only, before the translucent flush), `SceneTarget_ResolveOpaque` (the water's reflection source).
+**Other passes it owns.** Hi-Z depth pyramid for next frame's occlusion culling (#134), screen-space contact shadows (#137; `drawScene` sets at most 0.4 strength by day, 0 by moonlight), SSAO with a grounding term (0.75, #933), `SceneTarget_ClearCoverage` (alpha only, before the translucent flush), `SceneTarget_ResolveOpaque` (the water's reflection source). The filter is part of that contract: `resolveTex` is linear-filtered from `Create` (#3041) because the bloom down pass and the water SSR sample it with `texture()`, while the composite and the exposure pass `texelFetch` it and `SceneTarget_ReadHdr` reads it back - they are filter-independent. `depthTex` stays point-sampled.
 
 **API.** `SceneTarget_Available`, `_Begin(clear)`, `_ApplyProjection`, `_SetContact`, `_SetHiZView`, `_HiZ`, `_ResolveOpaque`, `_ClearCoverage`, `_End`, `_SetTonemap`, `_SetBrightness` (-1..+1 EV, #1166), `_SetAntiAliasing`, `_Samples`, `_Fxaa`.
 

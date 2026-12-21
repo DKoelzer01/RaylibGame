@@ -11,8 +11,10 @@
 #include "survival.h"
 #include "recipebook.h"
 #include "disassembly.h"
+#include "skills.h"
 #include <algorithm>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -50,7 +52,7 @@ std::string Trim(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n");
     return a == std::string::npos ? std::string() : s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
 }
-const char* const kFinds[] = { "coal_seam", "crystal_sample", "vent_sample", "seafloor_survey", "moon_survey", "sounding_rocket" };
+const char* const kFinds[] = { "coal_seam", "crystal_sample", "vent_sample", "seafloor_survey", "moon_survey", "sounding_rocket", "luna_sample" };
 bool KnownFind(const std::string& f) { for (const char* k : kFinds) if (f == k) return true; return false; }
 } // namespace
 
@@ -329,7 +331,7 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l) {
     for (const MilestoneOption& o : l.options) {
         if (!s.empty()) s += " or ";
         if (o.kind == "core") s += "research the tier's core"; // (#3770)
-        else if (o.kind == "deliver") s += "deliver " + std::to_string(o.count) + " " + o.what;
+        else if (o.kind == "deliver") s += "deliver " + std::to_string(std::max(1, (int)std::lround((double)o.count * WorldLengthFactor()))) + " " + o.what; // (#4284) the count this world asks
         else if (o.kind == "build" && o.what == "throughput") s += "make " + std::to_string(o.count) + " " + o.item + " a minute for " + std::to_string(o.minutes) + " minutes";
         else s += o.kind + " " + o.what;
     }
@@ -347,8 +349,9 @@ int ResearchGate_HandIn(Inventory& inv, std::vector<std::string>* doneLines) {
         if (s.milestoneDone.count({ tier, l })) continue;
         const MilestoneLine& line = m->lines[l];
         for (const MilestoneOption& o : line.options) {
-            if (o.kind == "deliver" && o.count > 0 && inv.count(o.what) >= o.count) {
-                inv.remove(o.what, o.count);
+            const int need = std::max(1, (int)std::lround(o.count * (double)WorldLengthFactor())); // (#4284) the preset scales the delivery
+            if (o.kind == "deliver" && o.count > 0 && inv.count(o.what) >= need) {
+                inv.remove(o.what, need);
                 Mark(s, tier, l, line.text.empty() ? ResearchGate_LineLabel(line) : line.text, doneLines); ++done; break;
             }
             if (o.kind == "find") { // its sample, or (the finds step is to come) a ruin's schematic standing in
@@ -363,8 +366,8 @@ int ResearchGate_HandIn(Inventory& inv, std::vector<std::string>* doneLines) {
 
 void ResearchGate_MarkBuild(const std::string& what) {
     ResearchState& s = TeamMut();
-    for (const auto& [tier, m] : milestones) // (#3770) switched tiers mark wherever they are; unswitched keep 3-7
-        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kRequiredMilestoneTier))
+    for (const auto& [tier, m] : milestones) // (#3770) switched tiers mark wherever they are; unswitched keep 3-8
+        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier))
             for (int l = 0; l < (int)m.lines.size(); ++l)
                 for (const MilestoneOption& o : m.lines[l].options)
                     if (o.kind == "build" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
@@ -373,7 +376,7 @@ void ResearchGate_MarkBuild(const std::string& what) {
 void ResearchGate_MarkFind(const std::string& what) {
     ResearchState& s = TeamMut();
     for (const auto& [tier, m] : milestones)
-        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kRequiredMilestoneTier))
+        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier))
             for (int l = 0; l < (int)m.lines.size(); ++l)
                 for (const MilestoneOption& o : m.lines[l].options)
                     if (o.kind == "find" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
@@ -519,6 +522,23 @@ TEST(ResearchGate, ATier8MilestoneIsAllowedAndOptionalAndTier9IsNot) {
     ASSERT_TRUE(ResearchGate_LoadMilestonesText(shipped + "\n9 | Beyond | - | text\n" + milestone, error)) << error;
     EXPECT_NE(ResearchGate_ValidateMilestones().find("tier 9: a milestone"), std::string::npos);
     ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+TEST(ResearchGate, TheShippedTier8MilestoneLoadsAndValidates) {
+    ASSERT_TRUE(ResearchGate_LoadMilestones());
+    EXPECT_EQ(ResearchGate_ValidateMilestones(), "");
+    const TierMilestone* m = ResearchGate_Milestone(8);
+    ASSERT_NE(m, nullptr);
+    ASSERT_EQ(m->lines.size(), 3u);
+    ASSERT_EQ(m->lines[0].options.size(), 1u);
+    EXPECT_EQ(m->lines[0].options[0].kind, "deliver");
+    EXPECT_EQ(m->lines[0].options[0].what, "anorthite");
+    EXPECT_EQ(m->lines[0].options[0].count, 16);
+    EXPECT_EQ(m->lines[1].options[0].kind, "build");
+    EXPECT_EQ(m->lines[1].options[0].what, "rocket_on_pad");
+    EXPECT_EQ(m->lines[2].options[0].kind, "find");
+    EXPECT_EQ(m->lines[2].options[0].what, "luna_sample");
+    EXPECT_TRUE(KnownFind("luna_sample"));
 }
 
 // (#3770) A switched tier outside the old bounds takes milestone lines, and every tier's lines get the option checks.
@@ -916,6 +936,38 @@ TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsAcceptsHandIn) {
     ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 
+// (#4284) The world length preset scales a milestone's delivery cost.
+TEST(ResearchGate, LengthPresetScalesMilestoneDelivery) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    gate | milestones\n    milestone | deliver copper_ingot 20 | a deliver\n", error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    QuestBookState book;
+    QuestBook_Select(&book);
+    QuestBook_SetTier(1);
+    inventory.clear();
+    World_SetLength(WorldLength::Long); // (need 30: the table's 20 scaled by 1.5)
+    inventory.add("copper_ingot", 29);
+    EXPECT_EQ(ResearchGate_HandIn(), 0) << "one short pays nothing";
+    inventory.add("copper_ingot", 1);
+    EXPECT_EQ(ResearchGate_HandIn(), 1) << "the last ingot completes it";
+    EXPECT_EQ(inventory.count("copper_ingot"), 0) << "all 30 left the inventory";
+    Research_Team(7).milestoneDone.clear();
+    inventory.clear();
+    World_SetLength(WorldLength::Short); // (need 12: the table's 20 scaled by 0.6)
+    inventory.add("copper_ingot", 11);
+    EXPECT_EQ(ResearchGate_HandIn(), 0) << "one short pays nothing";
+    inventory.add("copper_ingot", 1);
+    EXPECT_EQ(ResearchGate_HandIn(), 1) << "the last ingot completes it";
+    EXPECT_EQ(inventory.count("copper_ingot"), 0) << "all 12 left the inventory";
+    QuestBook_Select(nullptr);
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+    inventory.clear();
+    World_SetLength(WorldLength::Normal);
+}
+
 // (#3907) The overload consumes the given inventory, not the local one, and returns the completed lines instead of toasting them.
 TEST(ResearchGate, HandInOverloadConsumesTheGivenInventoryNotTheLocalOne) {
     ASSERT_TRUE(Research_Load());
@@ -942,5 +994,21 @@ TEST(ResearchGate, HandInOverloadConsumesTheGivenInventoryNotTheLocalOne) {
     ResearchGate_SelectTeam(0);
     ResearchGate_LoadMilestones(); // (the shipped table back)
     inventory.clear();
+}
+
+// (#4284) The delivery count in the milestone label is the one this world asks for.
+TEST(ResearchGate, LengthPresetScalesDeliveryLineLabel) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    gate | milestones\n    milestone | deliver copper_ingot 20 | a deliver\n", error)) << error;
+    const TierMilestone* m = ResearchGate_Milestone(1);
+    ASSERT_TRUE(m != nullptr);
+    World_SetLength(WorldLength::Long);
+    EXPECT_EQ(ResearchGate_LineLabel(m->lines[0]), "deliver 30 copper_ingot");
+    World_SetLength(WorldLength::Short);
+    EXPECT_EQ(ResearchGate_LineLabel(m->lines[0]), "deliver 12 copper_ingot");
+    World_SetLength(WorldLength::Normal);
+    EXPECT_EQ(ResearchGate_LineLabel(m->lines[0]), "deliver 20 copper_ingot");
+    ResearchGate_LoadMilestones();
 }
 #endif

@@ -14,6 +14,7 @@
 #include "external/glad.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <fstream>
 #include <mutex>
@@ -1658,9 +1659,9 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             glUniform3f(gTcCam, ctx.cameraPos.x, ctx.cameraPos.y, ctx.cameraPos.z);
             // As the terrain's (#910): last frame's depth was seen from another eye; near trees move most across the screen.
             static const float hizNear = getenv("RAYLIBGAME_HIZ_NEAR") ? (float)atof(getenv("RAYLIBGAME_HIZ_NEAR")) : 64.0f;
-            glUniform1f(gTcHizNear, hizNear);
+            glUniform1f(gTcHizNear, Taa::HiZGuard(hizNear, Vector3Distance(ctx.cameraPos, hizCam))); // (#4842)
         }
-        if (hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizFrame = SceneTarget_Frame(); }
+        if (hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizCam = ctx.cameraPos; hizFrame = SceneTarget_Frame(); }
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBuf);
         for (int slot = 0; slot < kCmds; ++slot) {
             const int mesh = slot % kTreeMeshes, lod = slot / kTreeMeshes;
@@ -1897,20 +1898,27 @@ bool TreeSystem::raycast(Vector3 o, Vector3 d, float maxDistance, PlantHit& best
     return found;
 }
 
-float TreeCanopy(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field) {
+static float TreeCanopyImpl(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field, const float* known) {
     const float lat = fabsf(dir.y);
     if (lat > 0.86f || elevation < 4.0f || elevation > 900.0f) return 0.0f;
     const float edge = std::min(Smooth(4.0f, 12.0f, elevation), 1.0f - Smooth(800.0f, 900.0f, elevation));
     // The biome's tree factor (Plan 5 B); without a field, the old latitude rule.
     BiomeFlora fl{};
     if (field) { // the variant's flora (#1978), as BuildTile (without its border dither)
-        const int vid = field->variantAt(dir, elevation);
+        const int vid = known ? field->variantAtKnown(dir, elevation, PlanetField::Climate{ known[0], known[1] }, known[2]) : field->variantAt(dir, elevation);
         const BiomeVariantTable& vt = BiomeVariants();
         fl = vid >= 0 && vid < (int)vt.defs.size() ? FloraOf(vt.defs[vid].type, &vt.defs[vid]) : FloraOf(field->biomeAt(dir, elevation));
     }
     if (field && fl.cover > 0.0f) return std::max(Smooth(0.04f, 0.3f, fl.cover), Smooth(0.04f, 0.3f, TreeChanceFromForest(Forest(Vector3Scale(dir, radius), seed), fl.trees))) * edge;
     const float trees = field ? fl.trees : (lat < 0.6f ? 1.3f - 0.3f * Smooth(0.2f, 0.4f, lat) : 1.0f - 0.55f * (lat - 0.6f) / 0.26f);
     return Smooth(0.04f, 0.3f, TreeChanceFromForest(Forest(Vector3Scale(dir, radius), seed), trees)) * edge; // forest presence
+}
+
+float TreeCanopy(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field) { return TreeCanopyImpl(dir, radius, elevation, seed, field, nullptr); }
+
+float TreeCanopy(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field, float temp, float moist, float jitter) {
+    const float known[3] = { temp, moist, jitter };
+    return TreeCanopyImpl(dir, radius, elevation, seed, field, known);
 }
 
 // (#1856 M20) Whether a clearing reaches a tile: built or not - one still building has no centre yet (its key's is used),
@@ -2164,5 +2172,26 @@ TEST(Trees, EditsThatDigOutARootUndermineThePlant) {
     e.center = Vector3Subtract(base, Vector3Scale(dir, 2.5f));
     b.apply(e, f);
     EXPECT_TRUE(TreeUndermined(f, *b.finish(), p));
+}
+// (#4897) The canopy with the mesher's climate and jitter in hand is bit-identical to the one that reads them itself.
+TEST(Trees, CanopyWithKnownClimateIsBitIdentical) {
+    PlanetField f(42u, 60000.0f, false);
+    uint32_t h = 12345u;
+    auto rnd = [&h]() { h = h * 1664525u + 1013904223u; return (float)(h >> 8) / 16777216.0f; };
+    int nonZero = 0;
+    for (int i = 0; i < 4000; ++i) {
+        const Vector3 dir = Vector3Normalize({ rnd() * 2.0f - 1.0f, (rnd() * 2.0f - 1.0f) * 0.85f, rnd() * 2.0f - 1.0f });
+        const float elev = 2.0f + rnd() * 898.0f;
+        const PlanetField::Climate cl = f.climateAt(dir, elev);
+        const float j = f.biomeJitterAt(dir);
+        const float a = TreeCanopy(dir, f.radius, elev, 7u, &f);
+        const float b = TreeCanopy(dir, f.radius, elev, 7u, &f, cl.temp, cl.moist, j);
+        EXPECT_EQ(memcmp(&a, &b, sizeof a), 0) << i;
+        EXPECT_EQ(f.variantAt(dir, elev), f.variantAtKnown(dir, elev, cl, j)) << i;
+        const Vector3 u = Vector3Normalize(Vector3Add(dir, { 0.0004f, -0.0003f, 0.0002f }));
+        EXPECT_EQ(f.variantAt(dir, elev, u, cl), f.variantAt(dir, elev, u, cl, j)) << i;
+        nonZero += a > 0.0f;
+    }
+    EXPECT_GT(nonZero, 100); // the sweep reaches forests
 }
 #endif

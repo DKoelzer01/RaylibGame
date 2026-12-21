@@ -57,6 +57,7 @@ erosion 36 | staging         | #1990 | strata climate (caprock, karst) + skewed 
 erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input ground (was pulled down after the bake)
 erosion 38 | staging         | #3850 | the B faces' filled levels flood the stored surface h0, not the worn h
 erosion 39 | staging         | #2526 | the pond biome share is applied inside the bake, before the hash
+erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the cropping bed's index and a 0..255 strength per 50 m flow cell
 74 | staging         | #2400 | MagicState: a player's magic state (sight, pool, studies, potions) from the server to its owner
 83 | staging         | #2402 | the shrine part type in NetPart (a new PartType appended after the infusion coil)
 80 | staging         | #1222 | Fire, a joined player's throw or shot to the server; players' shot kinds (projectiles.txt rows) in CreatureFx
@@ -88,3 +89,6 @@ erosion 39 | staging         | #2526 | the pond biome share is applied inside th
 120 | mp-stall-cues-1355 | #1355 | MsgMachineStates carries each working part's work-rate percent (0..100), parallel to working (#4211 hum on clients)
 121 | mp-trade-cmd-4032 | #4032 | TradeRequest and TradeResult: a joined player's trade command to the host and its answer (NetMsg 71, 72)
 123 | fluid-stamp-wire-redo-139c | #333 | the fluid lockstep wire: FluidStamp, FluidMismatch, FluidResyncWant, FluidState, FluidAction (NetMsg 73-77; renumbered after #4233's trade messages took 71, 72) and MsgTerrainEdit.fluidTick (122 is #3340's)
+125 | rocket-launchpad-s1-redo-4326 | #4326 | LaunchPad part type in NetPart (appended before Count)
+126 | fix/4883-fluid-statehash-stall | #4883 | Fluid::StateHash value changes (per-brick cached hashes folded in key order); FluidStamp layout unchanged, host and client must run the same hash
+127 | fix/4325-treeplants-net | #4325 | TreePlants (NetMsg 78): the planted trees, a snapshot to a joining client and the changes after

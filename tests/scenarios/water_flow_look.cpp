@@ -2,7 +2,7 @@
 // through a 12 m stream (1.5 m inside) on a moderate slope into a 12 m river (6.5 m inside) on a gentler one, the two floors
 // meeting in a 0.5 m fall. This chunk builds the channel and checks the stream keeps its flow: Fluid::FlowAt across the
 // stream's middle stays well above 0 once the water has run for a while. Evaporation is off (RAYLIBGAME_FLUID_NOEVAP=1) and
-// the fluid runs on the CPU kernel (FLUID_CPU=1), the same water on any machine. The views come in a later chunk.
+// the fluid runs on the CPU kernel (the only one since #4907), the same water on any machine. The views come in a later chunk.
 #include "scenario.h"
 #include "fluid.h"
 #include "plots.h"
@@ -42,7 +42,7 @@ SCENARIO("water/flow-look") {
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day", "--record-on-cue" };
     s.timeout = 300.0;
-    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "FLUID_CPU", "1" } };
+    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } };
 
     s.step("build the channel", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");

@@ -149,7 +149,14 @@ public:
     // tick. Its tiles promote in that tick's decide(); returns the tick the caller applies the edit at.
     int64_t receiveEvent(int64_t tick, int i0, int j0, int i1, int j1, int radius);
     // The triggers and the window over probes[j * nx + i] (all columns), at tick.
-    TierDecision decide(int64_t tick, const std::vector<ColumnProbe>& probes);
+    // (#4901) What a tile's columns and faces give (the G1, G2, K2, K3 and airborne bits, the K1 face, the per-column
+    // and per-face demote tests, the largest speed) depends only on the probes of its columns and of the columns beside
+    // its edges, so it is kept per tile. changed (one entry per tile, 1: a probe of the tile changed since the last
+    // decide) lets decide scan only the changed tiles and their 4 neighbours and reuse the rest; nullptr scans every tile
+    // (and the next call with changed scans every tile again: these probes may not be the caller's). The same decision
+    // either way.
+    TierDecision decide(int64_t tick, const std::vector<ColumnProbe>& probes, const std::vector<uint8_t>* changed = nullptr);
+    int64_t tilesScanned() const { return nScanned; }  // (#4901) tiles decide() has scanned since set-up
     // Applies the decision (possibly edited by the caller) and this tick's counters.
     void commit(int64_t tick, const TierDecision& d);
     void forceTier(int t, Tier w) { tierV[t] = (uint8_t)w; } // set-up only (tests)
@@ -176,6 +183,12 @@ private:
     struct Event { int i0, j0, i1, j1, radius; int64_t receipt, apply; };
     std::vector<Event> events;
     int64_t nProm = 0, nDem = 0;
+    // (#4901) per tile, from the last scan of its columns and faces: trigger bits, demote-calm, a K1 face, largest speed
+    void scanTile(int t, const std::vector<ColumnProbe>& P);
+    std::vector<uint8_t> cWhy, cCalm, cK1;
+    std::vector<int32_t> cSpd;
+    bool cOk = false;      // the per-tile values are from the probes the caller passes with `changed`
+    int64_t nScanned = 0;
 };
 
 // Rock voxels over the whole domain, 1 cell (cellMm) per column and layer, layer 0 at z = 0.
@@ -188,6 +201,24 @@ struct Terrain3 {
     void set(int i, int j, int k, bool s) { rock[((size_t)k * ny + j) * nx + i] = s ? 1 : 0; }
     int groundK(int i, int j) const;  // first open layer from the bottom (nz: all rock)
     int lidK(int i, int j) const;     // first rock layer above groundK (nz: none)
+};
+
+// (#4903) The rock as Hybrid keeps it: each column's solid layers as maximal runs [k0, k1), ascending. Memory grows with
+// the columns and their runs (4 B per column + 8 B per run), not with nx * ny * nz as Terrain3's voxels (1 B per
+// layer). solid, groundK and lidK answer exactly as Terrain3's.
+struct RockColumns {
+    int nx = 0, ny = 0, nz = 0;
+    RockColumns() = default;
+    explicit RockColumns(const Terrain3& t);
+    bool solid(int i, int j, int k) const;
+    int groundK(int i, int j) const;  // first open layer from the bottom (nz: all rock)
+    int lidK(int i, int j) const;     // first rock layer above groundK (nz: none)
+    // column (i, j)'s runs: runs[2 r] (k0), runs[2 r + 1] (k1) for r in [first(i, j), first(i, j) + count(i, j))
+    uint32_t first(int i, int j) const { return off[(size_t)j * nx + i]; }
+    uint32_t count(int i, int j) const { const size_t q = (size_t)j * nx + i; return off[q + 1] - off[q]; }
+    size_t bytes() const { return off.size() * sizeof(uint32_t) + runs.size() * sizeof(int32_t); }
+    std::vector<uint32_t> off;        // nx * ny + 1, in runs
+    std::vector<int32_t> runs;        // k0, k1 per run
 };
 
 class Hybrid {
@@ -224,13 +255,23 @@ public:
     int64_t massErrorUm() const;
     int64_t seamErrorUm() const;
     uint64_t stateHash() const;                              // 2D, 3D, the mask and the boxes (one box: as pass l)
+    uint64_t stateHashFull() const;                          // (#4908) the same from the full walks (tests: the memos)
     ColumnProbe probe(int i, int j) const;
-    int64_t bedUm(int i, int j) const { return bed2[(size_t)j * g.nx() + i]; }
+    int64_t bedUm(int i, int j) const { return bedOf((size_t)j * g.nx() + i); }
     // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
     // and water above a gap included): exactly the 2D depth it gets when its box gives it back (demote)
     int64_t columnWaterUm(int i, int j) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
-    const Terrain3& terrain() const { return terr; }
+    const RockColumns& terrain() const { return terr; }
+    // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
+    // changed (Grid::takeChangedBlocks), tiles a box covers (every tick), tiles whose source was set, and every column
+    // after a rebuild; decide() then scans only tiles a changed probe touches. Off: every column probed and every tile
+    // scanned per evaluate, as before (tests compare the two). The decisions and the state are the same either way.
+    void setEvalCache(bool on) { evalCache = on; probesOk = false; }
+    int64_t probedColumns() const { return nProbed; }       // columns evaluate() has probed since set-up
+    const std::vector<ColumnProbe>& lastProbes() const { return probes; }  // the probes the last evaluate() decided on
+    // (#4903) bytes of the per-column tables Hybrid keeps beside the grid: the rock runs and the column caches
+    size_t columnBytes() const { return terr.bytes() + (kb2.size() + kl2.size()) * sizeof(int32_t) + src2.size(); }
 
 private:
     struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool empty() const { return x1 <= x0 || y1 <= y0; }
@@ -238,6 +279,7 @@ private:
                   bool operator==(const Rect& o) const { return x0 == o.x0 && y0 == o.y0 && x1 == o.x1 && y1 == o.y1; } };
     struct Box { Rect r; std::unique_ptr<Cells> c; std::unique_ptr<Coupled> s; int64_t grownAt = 0; }; // grownAt: last active tick
     void rebuild(const std::vector<Rect>& n);
+    uint64_t hashOf(bool full) const;
     // the largest step the columns of box b leaving the region `tr` (in tiles, inclusive) would stand at against their
     // neighbours after demote (TierConfig::shrinkStepUm), from this tick's probes P; 0 when none leaves
     int64_t shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const std::vector<ColumnProbe>& P) const;
@@ -245,8 +287,19 @@ private:
     std::vector<Rect> regionRects(const std::vector<uint8_t>& is3, std::vector<Rect> held) const;
     Ledger3 ledgerSum() const;    // retired + every box's
     Config3 c3;
-    Terrain3 terr;
-    std::vector<int64_t> bed2;
+    RockColumns terr;             // (#4903) runs per column, not Terrain3's nx * ny * nz voxels
+    // (#4901) per column, from the terrain at construction (it never changes): the bed's layer (groundK) and the lid's
+    // (lidK, nz: sky); and whether a source with rate > 0 sits on it (kept by setSourceMm3s). probe() reads these
+    // instead of walking the terrain's layers (a cache miss per layer) and the source list for every column. (#4903)
+    // The bed and lid in um are the layers times the cell (bedOf, lidOf), not stored: 9 B per column, not 21
+    std::vector<int32_t> kb2, kl2;
+    std::vector<uint8_t> src2;
+    int64_t bedOf(size_t q) const { return kb2[q] * ((int64_t)c3.cellMm * 1000); }
+    int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
+    std::vector<ColumnProbe> probes;   // (#4901) one per column, kept across ticks (see setEvalCache)
+    std::vector<uint8_t> chgBlk, reprobeT, chgT; // grid blocks changed; tiles to probe again (sources); tiles whose probes changed
+    bool probesOk = false, evalCache = true;
+    int64_t nProbed = 0;
     std::vector<Box> boxes;       // disjoint, at least a tile apart, in (y0, x0) order
     JobSystem* jobs = nullptr;
     Ledger3 retired;  // the 3D ledgers of boxes rebuilt or gone (new boxes start from zero)

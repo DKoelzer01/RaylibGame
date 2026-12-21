@@ -241,6 +241,7 @@ private:
     // (#2141) The main view's placement in the frame it was drawn (the Hi-Z pyramid's frame, next frame): model and anchor.
     Matrix hizModel{};
     DVec3 hizAnchor{};
+    Vector3 hizCam{};     // #4842: the eye of that frame, in the same space as ctx.cameraPos
     long long hizFrame = -1;
     Vector3 lastWantCam = { 1e30f, 0, 0 };    // tile set recomputed after the camera moves 16 m
     std::vector<Vector3> interest, lastInterest; // other interest centres (#318) and where they were at the last recompute
@@ -263,5 +264,8 @@ bool TreeClearingReaches(const TreeTileKey& key, const TreeTile& tile, float pla
 // and odds as the placement), for painting distant forests into the terrain.
 class PlanetField;
 float TreeCanopy(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field = nullptr); // field: by its biomes (Plan 5 B)
+// ...with the field's climateAt(dir, elevation) (temp, moist) and biomeJitterAt(dir) already in hand (the mesher, #4897):
+// the same answer, without reading those noises a second time. field must not be null.
+float TreeCanopy(Vector3 dir, float radius, float elevation, unsigned int seed, const PlanetField* field, float temp, float moist, float jitter);
 
 #endif

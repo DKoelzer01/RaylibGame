@@ -329,7 +329,7 @@ SCENARIO("perf/horizon-view") {
             double sum = 0.0; for (double v : s) sum += v;
             c.metric(tag + ": frame mean", s.empty() ? 0.0 : sum / s.size(), "ms");
             c.metric(tag + ": frame p95", s.empty() ? 0.0 : s[std::min(s.size() - 1, (size_t)(0.95 * s.size()))], "ms");
-            for (const char* pass : { "gpu:trees", "gpu:shadow", "gpu:near", "gpu:far", "gpu:grass", "gpu:terrain", "gpu:parts", "gpu:sky", "Main pass" })
+            for (const char* pass : { "gpu:trees", "gpu:shadow", "gpu:shadow:far", "gpu:shadow:near", "gpu:shadow:wide", "gpu:near", "gpu:far", "gpu:grass", "gpu:terrain", "gpu:parts", "gpu:sky", "Main pass" })
                 c.metric(tag + ": " + pass, std::max(0.0, Profiler_ZoneMeanMs(pass)), "ms");
             TerrainLoadMetrics(c, tag, h.eye, h.at);
             if (c.body->trees) {

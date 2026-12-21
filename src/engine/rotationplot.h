@@ -46,6 +46,13 @@ struct RotationPlot {
     Rotation::Result res;
     std::vector<int> crankTicks;                 // per part: ticks left turning (hand cranks)
     std::vector<int> sourceRpm;                  // (#1270) per part: water wheels and windmills, as last sampled (signed RPM)
+    // (#4873) Per layout net: running consumers on it (kept as SetRunning flips flags), so NetHasLoad is one lookup. The solve
+    // is a pure function of the nodes' sourceRpm and running flags (the rest is fixed by the layout), so Step re-solves only
+    // when one of them changed since the last solve (or Set rebuilt the layout); res then already holds the answer.
+    std::vector<int> netRunning;
+    bool inputsChanged = true;
+    bool cacheOff = false;                       // tests: solve every tick (the reference run)
+    int solves = 0, skips = 0;                   // counters: full solves done / ticks skipped as unchanged
     bool empty() const { return parts.empty(); }
     // A new layout: rebuilds the graph; cranks still held keep turning.
     void Set(std::vector<RotationPartMsg> msgs);

@@ -1,6 +1,7 @@
 #include "waterhf.h"
 #include "envflag.h"
 #include "fluid.h"
+#include "fluid_render.h"
 #include "gpucompute.h"
 #include "object.h"
 #include "waterfield.h"

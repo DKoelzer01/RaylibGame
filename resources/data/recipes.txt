@@ -59,6 +59,7 @@ fuel_tank 1       = aluminium_plate 8
 cockpit 1         = titanium_alloy_plate 4, glass 6, advanced_circuit 2
 guidance_computer 1 = advanced_circuit 3, gold_ingot 1
 landing_leg 1     = aluminium_plate 2, steel_plate 2
+launch_pad 1       = steel_casing 8, advanced_circuit 2, glass 4 # GUESS cost
 heat_shield_tile 4 = clay 4, titanium_alloy_plate 1
 # Hand tools (#1449 T1): one item per class (tool_pickaxe, ...), its head's material in its record (Composed_FromParts).
 # A head is made first (stone knapped by hand; bronze cast in the kiln and finished at the anvil; iron and steel forged at

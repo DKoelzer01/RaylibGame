@@ -73,6 +73,8 @@ constexpr uint64_t kRiftTile = 6ull << 48; // (#3804) rift-end tiles kRiftTile +
 constexpr float kRiftApart = 6000.0f; // m: min distance between ends
 constexpr int kRiftTries = 96; // draws per end before giving up
 constexpr int kSpotTries = 4;                          // spots tried in a tile before it is left empty
+constexpr float kPrecursorApart = 4000.0f; // m: min ground distance between two precursor ruin sites (#3822)
+constexpr int kPrecursorTries = 96;        // draws per site before it is left out (#3822)
 std::unordered_map<std::string, std::unordered_set<uint64_t>> builtTiles;   // body name -> tiles decided (built or skipped)
 // (#1468) The underground sites of the cells looked at this session, by body (a cell's site is a pure function of the
 // seed; finding it reads the cave graph, and a cell whose site is out of range or native is looked at again every second).
@@ -435,6 +437,35 @@ RiftPair RiftPairFor(const PlanetField& pf, Vector3 start, const std::string& bo
     return cache[key] = pair;
 }
 Site RiftEnd(const PlanetField& pf, Vector3 start, int k, const std::string& body) { return RiftPairFor(pf, start, body).ends[k]; }
+// (#3822 slice 1) The precursor ruin sites of one body, from the seed: at most `count` sites, each of a set whose kind
+// is "ruin", on dry ground fitting its footprint, at least kPrecursorApart apart and at least kSpawnKeepOut from
+// `start`. Pure: a function of the terrain seed and the start (like RiftPairFor), no cache, no save, no scene.
+// Nothing calls it yet.
+std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int count) {
+    std::vector<Site> out;
+    if (count <= 0 || sets.empty()) return out;
+    Vector3 t1, t2; TangentAxes(start, t1, t2);
+    for (int k = 0; k < count; ++k) {
+        // (#1859 L19) floats to integers through int32_t: a negative float cast straight to uint32_t is undefined.
+        uint32_t h = Hash(((uint64_t)pf.terrainSeed() << 8) ^ 0x3C27u ^ (uint64_t)(k + 1) * 0x9e3779b97f4a7c15ull);
+        Site s;
+        for (int tries = 0; tries < kPrecursorTries; ++tries) {
+            const float z = Unit(h) * 2.0f - 1.0f, phi = Unit(h) * 2.0f * PI, r = sqrtf(std::max(0.0f, 1.0f - z * z));
+            const Vector3 d = Vector3Normalize(Vector3Add(start, Vector3Add(Vector3Scale(t1, cosf(phi) * r), Vector3Scale(t2, sinf(phi) * r))));
+            if (Wet(pf, d)) continue;
+            if (GroundDistance(d, start, pf.radius) < kSpawnKeepOut) continue;
+            bool near = false;
+            for (const Site& o : out) if (GroundDistance(o.dir, d, pf.radius) < kPrecursorApart) { near = true; break; }
+            if (near) continue;
+            const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), "ruin", h);
+            if (set < 0 || !SpotOk(pf, d, sets[set], nullptr)) continue;
+            s.any = true; s.set = set; s.dir = d; s.quarters = (int)(Unit(h) * 4.0f) & 3; s.seed = h;
+            break;
+        }
+        if (s.any) out.push_back(s);
+    }
+    return out;
+}
 // The tile's site (if it has one): a set the biome there allows, chosen by weight, on a spot in the tile's middle 60%
 // that suits its footprint (up to kSpotTries spots). Nothing within kSpawnKeepOut of the start or of a ring site.
 // Ring tiles (kRingTile + k) are the ring sites.
@@ -1536,6 +1567,28 @@ RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const Plan
     return RiftRepairResult::Repaired;
 }
 
+RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing) {
+    Ensure();
+    missing.clear();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return RiftRepairResult::NotNear;
+    int k = -1; float best = range;
+    for (int i = 0; i < 2; ++i) { const Site s = RiftEnd(*pf, start, i, body.name); if (!s.any) continue; const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local); if (d < best) { best = d; k = i; } }
+    if (k < 0) return RiftRepairResult::NotNear;
+    const RiftRepairResult r = Structures_RepairRift(world, body, *pf, start, k, inv);
+    if (r == RiftRepairResult::MissingPieces) {
+        int riftSet = -1;
+        for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
+        std::unordered_map<std::string, int> need;
+        if (riftSet >= 0) for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
+        bool first = true;
+        auto lack = [&](const std::string& item, int want) { const int n = want - inv.count(item); if (n > 0) { missing += std::string(first ? "" : ", ") + TextFormat("%s x%d", item.c_str(), n); first = false; } };
+        for (const auto& rp : relicPieces) lack(rp.first, rp.second);
+        for (const auto& nv : need) lack(nv.first, nv.second);
+    }
+    return r;
+}
+
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out) {
     out.clear();
     Ensure();
@@ -2153,5 +2206,85 @@ TEST(Structures, RiftRepairConsumesPiecesAndSaves) {
     EXPECT_EQ(repairedEnds.size(), 1u);
     EXPECT_EQ(repairedEnds["riftfix"].size(), 2u);
     repairedEnds.clear();
+}
+
+// (#3859 slice 3) The interact path finds the near end of the pair within range, costs it and reports what is short.
+TEST(Structures, RiftInteractFindsTheNearEnd) {
+    Ensure();
+    Planetoid body("riftinteract", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    // The start is pinned so the test does not move with the spawn scorer (#1883). Restore before any assertion.
+    const char* savedSpawnScore = getenv("RAYLIBGAME_SPAWN_SCORE");
+    struct RestoreSpawnScore {
+        const char* value;
+        ~RestoreSpawnScore() {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_SPAWN_SCORE", value ? value : "");
+#else
+            if (value) setenv("RAYLIBGAME_SPAWN_SCORE", value, 1);
+            else unsetenv("RAYLIBGAME_SPAWN_SCORE");
+#endif
+        }
+    } restoreSpawnScore{savedSpawnScore};
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_SPAWN_SCORE", "0");
+#else
+    setenv("RAYLIBGAME_SPAWN_SCORE", "0", 1);
+#endif
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene(); // BuildSite uses the Scene only for set guards; rift_arch.st has none
+    Inventory inv;
+    std::string missing;
+    const Site e0 = RiftEnd(*pf, start, 0, "riftinteract");
+    ASSERT_TRUE(e0.any);
+    const Vector3 p0 = Vector3Scale(e0.dir, pf->radius + pf->elevation(e0.dir));
+    EXPECT_EQ(Structures_InteractRift(world, body, start, Vector3Scale(start, pf->radius + pf->elevation(start)), 30.0f, inv, missing), RiftRepairResult::NotNear);
+    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::MissingPieces);
+    EXPECT_TRUE(missing.find("ancient_relic") != std::string::npos) << missing;
+    int riftSet = -1;
+    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
+    ASSERT_GE(riftSet, 0);
+    std::unordered_map<std::string, int> need;
+    for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
+    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+    for (const auto& nv : need) inv.add(nv.first, nv.second);
+    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::Repaired);
+    EXPECT_EQ(inv.count("ancient_relic"), 0); // the pieces went with it
+    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::AlreadyRepaired);
+    repairedEnds.clear();
+}
+
+// (#3822 slice 1) The precursor ruin list comes from the seed: dry, spread out, the same on a repeat call,
+// elsewhere on another world seed.
+TEST(Structures, PrecursorRuinSitesComeFromTheSeed) {
+    Ensure();
+    PlanetField pf(7u, 60000.0f, false);
+    pf.foliageSeed = 4242u;
+    const Vector3 start = Vector3{ 1.0f, 0.0f, 0.0f }; // any start: the list is a function of it, not of the spawn
+    const std::vector<Site> a = PrecursorRuinSites(pf, start, 4);
+    ASSERT_FALSE(a.empty());
+    for (const Site& s : a) {
+        EXPECT_FALSE(Wet(pf, s.dir));
+        EXPECT_GT(GroundDistance(s.dir, start, pf.radius), kSpawnKeepOut);
+        EXPECT_EQ(sets[s.set].kind, "ruin");
+    }
+    for (size_t i = 0; i < a.size(); ++i)
+        for (size_t j = i + 1; j < a.size(); ++j)
+            EXPECT_GE(GroundDistance(a[i].dir, a[j].dir, pf.radius), kPrecursorApart);
+    const std::vector<Site> again = PrecursorRuinSites(pf, start, 4); // a repeat call: the same list
+    ASSERT_EQ(again.size(), a.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        EXPECT_EQ(Vector3Distance(again[i].dir, a[i].dir), 0.0f);
+        EXPECT_EQ(again[i].set, a[i].set);
+    }
+    PlanetField pf2(8u, 60000.0f, false); // another world seed: the list follows terrainSeed()
+    pf2.foliageSeed = 4242u;
+    const std::vector<Site> b = PrecursorRuinSites(pf2, start, 4);
+    ASSERT_FALSE(b.empty());
+    EXPECT_GT(GroundDistance(b[0].dir, a[0].dir, pf.radius), 1.0f);
+    EXPECT_TRUE(PrecursorRuinSites(pf, start, 0).empty()); // count 0: nothing
 }
 #endif

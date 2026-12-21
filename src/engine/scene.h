@@ -46,6 +46,11 @@ struct HotShader {
 };
 
 extern bool benchMode; // true in --bench runs: no input-driven camera, scripted tests
+// (#4881) Shadow quality: 0 Low, 1 Medium, 2 High (the default, and what every older save reads as). Low skips the wide terrain
+// cascade (its pass and its sampling); Medium is High until the per-map sizes follow. Clamped; RAYLIBGAME_SHADOW_QUALITY=N overrides the setting.
+void Scene_SetShadowQuality(int quality);
+int Scene_ShadowQuality();
+bool Scene_WideShadowsWanted(int quality); // the wide cascade runs at this quality
 void SetShadowCompare(unsigned int depthTexture, bool on); // shadow maps: hardware compare on/off (debug previews read raw depth)
 
 class Scene {
@@ -82,6 +87,7 @@ class Scene {
             float radius = 0.0f;          // sea level
             float height = 25000.0f;      // fades out from sea level to this altitude
             float hazeHeight = 8000.0f;   // haze (fog) lies in this layer: looking up through it, distant bodies stay clear
+            float hazeViewScale = 1.0f;    // (#3713) aerial-perspective view-distance scale: >1 reads the haze thicker from altitude; 1 = today
             Vector3 toLocalX = { 1, 0, 0 }, toLocalY = { 0, 1, 0 }, toLocalZ = { 0, 0, 1 }; // planet-local images of the world axes (clouds)
             float cloudHeight = 1500.0f;  // the cloud layer, above sea level (m)
         } atmosphere;

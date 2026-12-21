@@ -1,7 +1,9 @@
 #include "research.h"
+#include "skills.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -240,9 +242,10 @@ std::vector<std::string> Research_AddUnits(ResearchState& s, int tier, int units
             if (const ResearchNode* q = Research_Find(id); q && q->tier == tier && Research_CanStart(s, *q)) { n = q; break; }
         if (!n) break; // (nothing of that tier queued any more: the units are spent, as a lab's packs were)
         int& have = s.progress[n->id];
-        const int take = std::min(units, n->units - have);
+        const int need = std::max(1, (int)std::lround(n->units * (double)WorldLengthFactor())); // (#4284) the preset scales the node's cost
+        const int take = std::min(units, need - have);
         have += take; units -= take;
-        if (have >= n->units) {
+        if (have >= need) {
             s.progress.erase(n->id);
             s.done.insert(n->id);
             s.queue.erase(std::remove(s.queue.begin(), s.queue.end(), n->id), s.queue.end());
@@ -370,6 +373,28 @@ TEST(Research, LabsRunTheQueueHeadTheyCanAndUnitsFinishNodes) {
     EXPECT_TRUE(s.queue.empty() && s.progress.empty()) << "done: out of the queue (the extra units are spent)";
     EXPECT_TRUE(Research_AddUnits(s, 4, 3).empty()) << "units of a tier nothing queued needs change nothing";
     EXPECT_EQ(Research_HeadFor(s, 7), nullptr);
+}
+
+// (#4284) The world length preset scales a node's unit cost.
+TEST(Research, LengthPresetScalesNodeUnits) {
+    ASSERT_TRUE(Research_Load());
+    const ResearchNode* node = Research_Find("wire_drawing");
+    ASSERT_TRUE(node);
+    ASSERT_EQ(node->units, 20);
+    struct Preset { WorldLength length; int need; };
+    const Preset presets[] = { { WorldLength::Long, 30 }, { WorldLength::Normal, 20 }, { WorldLength::Short, 12 } };
+    for (const Preset& p : presets) {
+        World_SetLength(p.length);
+        const int need = p.need;
+        ResearchState s; s.queue = { "wire_drawing" };
+        EXPECT_TRUE(Research_AddUnits(s, 3, need - 1).empty());
+        EXPECT_EQ(s.progress.at("wire_drawing"), need - 1) << "one unit short pays nothing";
+        EXPECT_TRUE(s.done.empty());
+        const auto done = Research_AddUnits(s, 3, 1);
+        ASSERT_EQ(done.size(), 1u) << "the last unit finishes it";
+        EXPECT_TRUE(s.Done("wire_drawing"));
+    }
+    World_SetLength(WorldLength::Normal);
 }
 
 // (#1886) The queue changes the tab makes, and a host takes from a client: only what the team may queue.

@@ -92,6 +92,7 @@ enum class PartType : uint8_t {
     Piston,                                                          // (#3839) piston: extends a body with rotation power (data only)
     Table, Shelf, Bench, Seat,               // (#3775) furniture (appended)
     ValleyRoof,          // (#3727) valley roof piece: one cell, a union of two roof wedges (cross gables)
+    LaunchPad,                                                         // (#4326) launch pad: one flat cell; Part::material unused (0)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -200,8 +201,19 @@ struct SectionChange { uint32_t plotVersion = 0; Int3 key{ 0, 0, 0 }; };
 struct SectionCursor { uint32_t seen = 0; }; // plot version the reader last saw; 0 = fresh reader: everything (reads lost)
 struct SectionRead { size_t delivered = 0; bool lost = false; };
 
+// (#4863) A number no other Plot instance has ever had (a copy or an assignment gets a fresh one): caches keyed by a plot
+// use it, not its address, which a freed or replaced plot's successor can reuse. Runtime only.
+struct PlotSerial {
+    uint64_t v = Next();
+    PlotSerial() = default;
+    PlotSerial(const PlotSerial&) {}
+    PlotSerial& operator=(const PlotSerial&) { v = Next(); return *this; }
+    static uint64_t Next() { static uint64_t n = 0; return ++n; }
+};
+
 class Plot {
 public:
+    PlotSerial serial; // (#4863) which instance this is
     uint32_t id = 0;
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
     uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
@@ -414,6 +426,7 @@ Vector3 PlotSectionCentre(Int3 key);
 constexpr float kPlotSectionRadiusM = 6.9282f; // half the diagonal of an 8 m cube
 bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius);
 
-bool PartsProbe_On(); // (#3564)
+bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
+void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 
 #endif

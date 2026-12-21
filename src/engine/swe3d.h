@@ -114,6 +114,10 @@ struct Config3 {
     int dragPermilleS = 0;       // extra linear drag on supported water, per mille of its velocity per second (0: none;
                                  // free fall is never damped). For tests and A/Bs only; the friction law is manningE4.
     int cflPermille = 450;       // CFL number * 1000
+    int cflPressurePermille = 400; // (#4176 S0 deep water) the CFL number for the pressure wave alone (c = sqrt(g (K dx +
+                                 // head over the floor)), without |v|: the explicit 3D scheme holds a deep lake up to a
+                                 // Courant number of about 0.447 on it (5-8 m deep, 20 x 12 columns), under cflPermille.
+                                 // At or above cflPermille: no effect (the CFL as before)
     int maxSubstepUs = 25000;    // longest substep, microseconds
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
     bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled);
@@ -201,7 +205,15 @@ public:
     int64_t totalMomentum(int axis) const;
     const Ledger3& ledger() const { return led; }
     int64_t massErrorUm() const { return totalUm() - (led.edits + led.sourced - led.sunk + led.ports); }
-    uint64_t stateHash() const;       // fills, momenta and port velocities in index order
+    // (#4908) Hashed per row of cells j (its fills, then its momenta x, y, z, each layer by layer, then the velocities of
+    // the ports in that row in port order), the row hashes folded in row order. stateHash keeps each row's hash and
+    // recomputes only the rows something changed since the last call (a substep computed them, an edit, a port, a
+    // source), on the pool when there are many; with nothing changed it returns the last value. stateHashFull
+    // recomputes every row (the same value). Not for concurrent calls on one box.
+    uint64_t stateHash() const;
+    uint64_t stateHashFull() const;
+    int64_t hashWords() const { return hashWordsN; } // state words stateHash has read since set-up
+    int64_t hashRows() const { return hashRowsN; }   // rows stateHash has recomputed since set-up
     int64_t substeps() const { return nSub; }
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;
@@ -252,7 +264,11 @@ private:
     std::vector<int32_t> portW, portE, portS, portN, portD; // port index per boundary face, -1 = wall
     std::vector<Port> ports;
     std::vector<External> exts;
-    std::vector<int64_t> rowSpeed;           // per row: max |v| + c, um/s
+    std::vector<int64_t> rowSpeed;           // per row: max of |v| + c and c * cflPermille / cflPressurePermille, um/s
+    int64_t pressQ16 = 0;                    // cflPermille / cflPressurePermille, 16.16 fixed point (constructor)
+    int64_t cflSpeed(int64_t cUmS, int64_t vUmS) const {  // a cell's CFL speed from its pressure wave c and |v|
+        return std::max<int64_t>(cUmS + vUmS, (cUmS * pressQ16) >> 16);
+    }
     // Sleep (exact): a row is awake when anything in it changed, crossed a face or felt a face force in the last
     // substep it was computed, or an edit, a source or an external touched it. A substep computes the awake rows and
     // the two rows on each side (the reach of one substep's stencil); a skipped row's state and scratch are what
@@ -261,7 +277,18 @@ private:
     std::vector<uint8_t> rowAwake;
     std::vector<int64_t> rowIdleDtUs;
     std::vector<int> proc;                   // rows to compute this substep, ascending
-    void wakeRow(int j) { rowAwake[j] = 1; }
+    void wakeRow(int j) { rowAwake[j] = 1; dirtyRow(j); } // serial callers only (edits, port totals, sources)
+    // (#4908) the hash caches: rowHash is valid for every row not in dirtyRows, hashMemo (the fold) while hashOk.
+    // rowPorts: per row, its ports in port order. Serial callers only.
+    void dirtyRow(int j) { if (!rowDirty[j]) { rowDirty[j] = 1; dirtyRows.push_back(j); } hashOk = false; }
+    uint64_t hashRow(int j) const;
+    std::vector<std::vector<int>> rowPorts;
+    mutable std::vector<uint64_t> rowHash;
+    mutable std::vector<uint8_t> rowDirty;
+    mutable std::vector<int> dirtyRows;
+    mutable uint64_t hashMemo = 0;
+    mutable bool hashOk = false;
+    mutable int64_t hashWordsN = 0, hashRowsN = 0;
     struct Source { int64_t cell; int64_t rateMm3s; int64_t accMm3Us; };
     std::vector<Source> sources;
     Ledger3 led;

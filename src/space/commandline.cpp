@@ -6,6 +6,7 @@
 #include "locate.h"
 #include "navigation.h"
 #include "playersession.h"
+#include "traderpanel.h"
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
@@ -92,6 +93,7 @@ std::string CommandLine_Run(const std::string& typed) {
     }
     if (cmd == "locate" || cmd == "tp") return LocateCommand(cmd, line);
     if (cmd == "help" || cmd == "?") return "Commands: /gamemode creative|survival, /locate <feature> [n], /tp <lat> <lon> [height] | /tp <feature>, /help";
+    if (cmd == "trade") { TraderPanel_Open("Otto"); return "Talking to Otto (Esc closes)"; }
     return "Unknown command: /" + cmd + " (/help lists them)";
 }
 
@@ -158,3 +160,27 @@ int CommandLine_HistoryCount() { return (int)history.size(); }
 std::string CommandLine_HistoryLine(int k) { return k >= 0 && k < (int)history.size() ? history[k].text : std::string(); }
 
 void CommandLine_TestOpen(const char* t) { open = true; focusNext = true; snprintf(text, sizeof(text), "%s", t ? t : ""); }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "unit_helpers.h"
+#ifdef _WIN32
+// _putenv is the native MSVC name for clearing a variable; unsetenv comes from <stdlib.h> on POSIX.
+#include <stdlib.h>
+#else
+#include <unistd.h>
+#endif
+
+TEST(CommandLinePanel, TradeCommandOpensPanel) {
+#ifdef _WIN32
+    _putenv((std::string("RAYLIBGAME_TRADER_LLM") + "=").c_str());
+#else
+    unsetenv("RAYLIBGAME_TRADER_LLM");
+#endif
+    TraderPanel_Close();
+    CommandLine_Submit("/trade"); // (closes the line and runs it; the model lane is off)
+    EXPECT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_Close();
+    EXPECT_FALSE(TraderPanel_IsOpen());
+}
+#endif

@@ -30,6 +30,11 @@
 
 bool benchMode = false; // set by the game executables (--bench)
 
+static int gShadowQuality = 2; // (#4881) 0 Low, 1 Medium, 2 High
+void Scene_SetShadowQuality(int quality) { gShadowQuality = std::clamp(quality, 0, 2); }
+int Scene_ShadowQuality() { return gShadowQuality; }
+bool Scene_WideShadowsWanted(int quality) { return quality >= 1; }
+
 // ---------------------------------------------------------------------------------------------
 // HotShader
 // ---------------------------------------------------------------------------------------------
@@ -452,6 +457,12 @@ static void ApplyBiomeHaze(Vector3* fog, float* density, const BiomeVariantDef& 
         *density += d.fogDensity * atmDensity / 35000.0f; // base haze scale: ~35 km to fade a third
 }
 
+// (#3713) Aerial-perspective view-distance scale (Unreal SkyAtmosphere): scales the atmosphere's haze
+// share of the frame fog, so it reads thicker from altitude. 1 = today's picture (bit-identical).
+static float AerialHazeShare(float atmDensity, float viewScale) {
+    return atmDensity * std::clamp(viewScale, 0.0f, 8.0f) / 35000.0f; // base haze scale: ~35 km to fade a third
+}
+
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
@@ -699,16 +710,21 @@ void Scene::drawScene(int gamestate) {
     PROFILE_SCOPE("Shadow pass");
     rlSetClipPlanes(1.0, sunDistance * 2.0);
     renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true);
+    GpuTimer_Mark("shadow:far"); // (#4879) one mark per cascade; "shadow" below is only what follows them
     renderCascade(shadowNear, shadowNearHalfExtent, snapCentre(shadowNearHalfExtent), lightSpaceNear, false);
-    if (wideShadows && shadowWide.id > 0) { // #138: the wide terrain cascade, with its own depth range, every wideEvery frames
+    GpuTimer_Mark("shadow:near");
+    if (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) { // #138: the wide terrain cascade (#4881: not on Low), with its own depth range, every wideEvery frames
         if (wideFrame++ % std::max(1, wideEvery) == 0) {
             rlSetClipPlanes(1.0, shadowWideDistance * 2.0);
             renderCascade(shadowWide, shadowWideHalfExtent, snapCentre(shadowWideHalfExtent), lightSpaceWideDrawn, false, true);
+            GpuTimer_Mark("shadow:wide");
             wideOrigin = renderOrigin;
         }
         // Render space moved with the floating origin since it was drawn: shift the lookup back to that frame's space.
         const Vector3 shift = (renderOrigin - wideOrigin).toFloat();
         lightSpaceWide = MatrixMultiply(MatrixTranslate(shift.x, shift.y, shift.z), lightSpaceWideDrawn);
+    } else {
+        wideFrame = 0; // (#4881) off (Low) or unavailable: the first frame back redraws the wide map, not up to wideEvery-1 stale ones
     }
     GpuTimer_Mark("shadow");
     KickGpu();
@@ -740,7 +756,7 @@ void Scene::drawScene(int gamestate) {
     const float shadowDepthRange = (float)(sunDistance * 2.0 - 1.0);
     SetShaderValue(s, GetShaderLocation(s, "shadowDepthRange"), &shadowDepthRange, SHADER_UNIFORM_FLOAT);
     {   // #138: the wide terrain cascade (its matrix, texel and depth range; off: wideShadowOn 0)
-        const int on = (wideShadows && shadowWide.id > 0) ? 1 : 0;
+        const int on = (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
         SetShaderValue(s, GetShaderLocation(s, "wideShadowOn"), &on, SHADER_UNIFORM_INT);
         if (on) {
             SetShaderValueMatrix(s, GetShaderLocation(s, "lightSpaceWide"), lightSpaceWide);
@@ -775,7 +791,7 @@ void Scene::drawScene(int gamestate) {
         const float glow = expf(-(s * s) / (2.0f * 0.07f * 0.07f)); // the twilight glow: the haze takes some of its warmth
         skyHorizon = Vector3Lerp(Vector3Scale({ 0.35f, 0.53f, 0.83f }, day), Vector3Scale({ 0.62f, 0.36f, 0.22f }, std::max(day, 0.35f)), 0.35f * glow); // linear horizon sky
         effFog = Vector3Add(effFog, Vector3Scale(skyHorizon, atmDensity));
-        effFogDensity += atmDensity / 35000.0f;                    // ~35 km to fade a third of the way
+        effFogDensity += AerialHazeShare(atmDensity, atmosphere.hazeViewScale); // (#3713) aerial scale on the atmosphere share
         effAmbient = Vector3Add(effAmbient, Vector3Scale(skyHorizon, 0.06f * atmDensity));
         // Moonlight (#369): a cool moonlit-sky ambient that fades in as the sun goes down (the hemisphere ambient makes it
         // come from above; fragSky keeps it out of buried ground). User 2026-11-14: the first strength (1.0) read almost as
@@ -1503,6 +1519,14 @@ TEST(BiomeFog, DefaultsKeepTheFrameFogAndKeysBlend) {
     fog = base; d = dens;
     ApplyBiomeHaze(&fog, &d, misty, 1.0f, 0.0f); // no air: nothing changes
     EXPECT_FLOAT_EQ(fog.x, base.x); EXPECT_FLOAT_EQ(d, dens);
+}
+
+TEST(SkyArt, AerialScaleOneIsTodaysShareAndLargerIsThicker) {
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 1.0f), 1.0f / 35000.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 2.0f), 2.0f / 35000.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 0.0f), 0.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(1.0f, 99.0f), 8.0f / 35000.0f);
+    EXPECT_FLOAT_EQ(AerialHazeShare(0.0f, 3.0f), 0.0f);
 }
 
 TEST(EnvFlagOr, UnsetOrEmptyKeepsTheDefaultAndTheOffValuesTurnItOff) {
