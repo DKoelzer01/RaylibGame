@@ -9,6 +9,7 @@ bool TreePlantStore::Add(uint64_t bodyId, const PlantedTree& p) {
     auto& ids = bodies[bodyId];
     if (ids.count(p.id)) return false;
     ids[p.id] = p;
+    ++revision;
     if (changed) changed(bodyId, p, true);
     return true;
 }
@@ -20,6 +21,7 @@ bool TreePlantStore::Remove(uint64_t bodyId, uint64_t id) {
     auto idIt = ids.find(id);
     if (idIt == ids.end()) return false;
     if (changed) changed(bodyId, idIt->second, false);
+    ++revision;
     ids.erase(idIt);
     if (ids.empty()) bodies.erase(it);
     return true;
@@ -66,6 +68,7 @@ size_t TreePlantStore::Count() const {
 }
 
 void TreePlantStore::Clear() {
+    ++revision;
     bodies.clear();
 }
 
