@@ -70,6 +70,7 @@ size_t TreePlantStore::Count() const {
 void TreePlantStore::Clear() {
     ++revision;
     bodies.clear();
+    if (cleared) cleared();
 }
 
 TreePlantStore gTreePlants;
@@ -127,6 +128,19 @@ TEST(TreePlants, ChangeFeed) {
     EXPECT_EQ(lastBody, 5u);
     EXPECT_EQ(lastRecord.id, 42u);
     EXPECT_FALSE(lastAdded);
+}
+
+TEST(TreePlants, ClearFiresClearedHook) {
+    TreePlantStore store;
+    int clears = 0;
+    store.cleared = [&] { ++clears; };
+    store.Add(5, { 42, 1, 3.0 });
+    EXPECT_EQ(clears, 0);
+    store.Clear();
+    EXPECT_EQ(clears, 1);
+    EXPECT_EQ(store.Count(), 0u);
+    store.Clear();
+    EXPECT_EQ(clears, 2); // also on an empty store
 }
 
 TEST(TreePlants, OnBodySortedAndAll) {

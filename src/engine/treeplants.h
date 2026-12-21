@@ -23,6 +23,7 @@ public:
     uint64_t Revision() const { return revision; }              // bumped by every Add, Remove and Clear: a reader that sees it move re-reads OnBody
     void Clear();
     std::function<void(uint64_t bodyId, const PlantedTree& p, bool added)> changed; // set by Add and Remove; unset by default
+    std::function<void()> cleared; // fires in Clear(); unset by default (#4325: a load must reach joined clients)
 private:
     uint64_t revision = 0;
     std::unordered_map<uint64_t, std::unordered_map<uint64_t, PlantedTree>> bodies;

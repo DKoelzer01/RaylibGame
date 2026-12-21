@@ -140,6 +140,7 @@ public:
     std::unordered_map<NodeKey, std::unique_ptr<Chunk>> nodes;   // built or being built
     std::unordered_map<NodeKey, uint32_t> requestedVersion;      // latest request per node
     std::vector<Chunk*> drawList;                                // what is rendered this frame
+    std::vector<Chunk*> prevDrawList; // #4834: the outgoing drawList, previous LOD selection (LOD pop meter)
     ArenaBody hizBody{};       // #134: the chunk placement the main pass drew with, and in which scene-target frame
     long long hizBodyFrame = -1;
     Vector3 hizCamLocal{};     // #4842: the body-local eye of that same frame (the Hi-Z guard grows with the step from it)
@@ -205,5 +206,10 @@ public:
     static Planetoid* findNet(uint64_t netId); // by NetId (#317); nullptr if no such body is loaded
     static std::vector<Planetoid*> All();      // every body loaded (#776: the join sync walks them)
 };
+
+// #4834 (LOD pop meter): scenario-settable. Planetoid::draw calls it with the previous selection's
+// list (prevDrawList) and this frame's RenderContext; the list it returns is drawn instead of
+// drawList (nullptr: drawList as usual). Default nullptr: off, drawing unchanged.
+inline const std::vector<Chunk*>* (*gScenarioDrawTerrain)(const std::vector<Chunk*>& prevList, const RenderContext& ctx) = nullptr;
 
 #endif

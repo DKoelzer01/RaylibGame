@@ -1676,6 +1676,29 @@ TEST(NetClientDamage, VictimNumbersSplitAndTurnedAsideFloatNothing) {
     EXPECT_EQ(DamageNumbers_Live(), 0);
 }
 
+// (#4325) A joiner hears a change twice at worst (hostserver.cpp:632-633): the TreePlants apply path must leave
+// the store alone on a double delivery, so a snapshot and a change are each applied twice here.
+TEST(NetClientTreePlants, DoubleDeliveryIsIdempotent) {
+    const NetRole savedRole = gNetRole; // the apply half runs only for a client (netclient.cpp:636)
+    TreePlants_Reset(); gNetRole = NetRole::Client;
+    NetClient c; c.state = NetClient::State::Joined;
+    auto deliver = [&](MsgTreePlants t) { NetWriter wr; NetWrite(wr, t); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    MsgTreePlants snap; snap.clear = true; snap.plants = { { 7, 1, 2, 12.5, true }, { 7, 2, 0, 3.0, true } };
+    deliver(snap); ASSERT_EQ(gTreePlants.Count(), 2u);
+    deliver(snap);
+    EXPECT_EQ(gTreePlants.Count(), 2u) << "clear plus re-Add lands on the same set";
+    EXPECT_NE(gTreePlants.Find(7, 1), nullptr); EXPECT_NE(gTreePlants.Find(7, 2), nullptr);
+    EXPECT_DOUBLE_EQ(gTreePlants.Find(7, 1)->plantedAt, 12.5); // plantedAt: world s
+    MsgTreePlants delta; delta.plants = { { 7, 1, 3, 99.0, true } }; // same id, new variant: an Add replaces
+    deliver(delta); deliver(delta);
+    EXPECT_EQ(gTreePlants.Count(), 2u); EXPECT_EQ(gTreePlants.Find(7, 1)->variant, 3);
+    MsgTreePlants rm; rm.plants = { { 7, 2, 0, 0.0, false } };
+    deliver(rm); deliver(rm);
+    EXPECT_EQ(gTreePlants.Count(), 1u); EXPECT_EQ(gTreePlants.Find(7, 2), nullptr);
+    EXPECT_EQ(c.treePlantMsgs, 6) << "every delivery counted";
+    gNetRole = savedRole; TreePlants_Reset();
+}
+
 // (#2079) The host's flare on a body we know: the same flare here (its own burn, the default).
 TEST(NetClientFlare, TheServersFlareThrowSpawnsAReplica) {
     Flares_Clear();
