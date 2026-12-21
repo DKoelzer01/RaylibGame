@@ -40,6 +40,8 @@ struct State {
     std::vector<ForgeMove> plan;   // the solver's strokes for the head's pattern, the ones bob plays
     std::vector<ForgeMove> played; // as bob sent them, with the ticks the replay is given
     size_t next = 0;
+    int n0 = 0;        // the ForgeStates heard when the last stroke went out (its answer carries the tick the host stamped)
+    bool waiting = false;
     int firstQ = -1;
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
@@ -122,18 +124,21 @@ SCENARIO("net/forge-sync") {
         S.t0 = c.clock; S.lastSent = 0.0;
         return true;
     });
-    s.step("bob plays the whole plan as requests, a stroke every 0.12 s", 90.0, [](ScenarioCtx& c) {
+    s.step("bob plays the whole plan as requests, one stroke at a time", 90.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
         Tick(c);
         Reach(c);
+        if (S.waiting) { // one stroke at a time: the state the host sends after it carries the tick it stamped it with (a stroke in the same tick as the last changes nothing to send: wait 1 s, then take the last tick)
+            if (S.bob.forgeStates > S.n0) { S.played.back().tick = S.bob.lastForge.tick; S.waiting = false; }
+            else if (c.clock - S.lastSent > 1.0) { S.played.back().tick = S.bob.lastForge.tick; S.waiting = false; }
+            else return false;
+        }
         if (S.next < S.plan.size()) {
-            if (c.clock - S.lastSent < 0.12) return false;
             const ForgeMove& m = S.plan[S.next];
             NetClient_ForgeAction(S.bob, S.bodyNet, S.plotId, S.anvil, 1, (int)m.type, m.x, m.y, m.dx, m.dy);
-            ForgeMove sent = m; // (its tick is the host's: set below from the last one the host stamped)
-            S.played.push_back(sent);
-            ++S.next; S.lastSent = c.clock; S.t0 = c.clock;
+            S.played.push_back(m);
+            ++S.next; S.lastSent = c.clock; S.t0 = c.clock; S.n0 = S.bob.forgeStates; S.waiting = true;
             return false;
         }
         c.waitingFor("the host to have played the last stroke");
@@ -141,7 +146,6 @@ SCENARIO("net/forge-sync") {
         const MsgForgeState& f = S.bob.lastForge;
         c.check("the session is still bob's to finish", f.active && !f.finished);
         c.check("the host played strokes that changed the grid", f.strokes > 0, std::to_string(f.strokes));
-        for (size_t i = 0; i < S.played.size(); ++i) S.played[i].tick = (uint32_t)((uint64_t)f.tick * (i + 1) / S.played.size()); // the host stamped the last at f.tick; the others spread evenly (cooling is the only thing a tick changes)
         ForgeState off;
         const ForgeResult r = Forge_Replay(*Forge_Pattern(f.pattern), kForgeHeatFull, f.metalTier, f.metalTier, f.anvilCap, 130, S.played, &off);
         c.check("the grid bob sees is what the offline replay of his strokes gives", std::equal(f.h.begin(), f.h.end(), off.h.begin()));
