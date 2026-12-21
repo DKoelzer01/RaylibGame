@@ -52,6 +52,7 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
 
     // The glyph's strain through the ritual's own Strain call; a backlash consumes nothing.
     MagicPlayerState& me = LocalSession().magic;
+    const MagicPlayerState before = me; // restored if the start fails before it takes effect
     if (Strain_Add(me, gr.strain)) {
         LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
         me.pool = 0.0f;
@@ -63,7 +64,13 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
     // clamped to the ritual contract's [0.5, 1.5].
     const float precision = std::min(1.5f, std::max(0.5f, r.precision));
     std::string inner;
-    if (!Ritual_StartLocal(world, def->id, def->sites.front(), precision, inner)) { why = inner; return false; }
+    if (!Ritual_StartLocal(world, def->id, def->sites.front(), precision, inner)) {
+        // A refused start (magic off, not learned, reagents, daily) charges no glyph strain; the
+        // ritual's own backlash stands, it already happened.
+        if (inner != "backlash") me = before;
+        why = inner;
+        return false;
+    }
     return true;
 }
 
@@ -224,6 +231,28 @@ TEST(GlyphRitual, StartFromGlyphAppliesStrain) {
     EXPECT_TRUE(Ritual_StartFromGlyph(UnitTest::FieldOnlyScene(), r, 2, why)) << why;
     EXPECT_FLOAT_EQ(LocalSession().magic.strain, 20.0f) << "glyph strain 15 + def strain 5";
     EXPECT_FLOAT_EQ(LocalSession().magic.burden, 2.0f) << "the ritual's burden toll";
+}
+
+TEST(GlyphRitual, StartFromGlyphRefusedStartChargesNoStrain) {
+    Teams_Reset();
+    Teams_CreateSolo(PlayerId_Local(), "glyph test");
+    LocalSession().magic = MagicPlayerState{};
+    LocalSession().inventory.clear();
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_MAGIC", "");
+#else
+    unsetenv("RAYLIBGAME_MAGIC");
+#endif
+    std::string err;
+    // Needs a reagent the inventory does not hold, so the start is refused after the glyph strain.
+    ASSERT_TRUE(Ritual_LoadText("ritual grou | Grou | aspect fire | verb push | effect cure_burden 0 | reagents essence_aether 8 | strain 5 | sites circle\n", err)) << err;
+
+    GlyphReading r;
+    r.ok = true; r.sigil = "fire"; r.verb = "push"; r.precision = 0.5f;
+    std::string why;
+    EXPECT_FALSE(Ritual_StartFromGlyph(UnitTest::FieldOnlyScene(), r, 2, why));
+    EXPECT_FLOAT_EQ(LocalSession().magic.strain, 0.0f) << "a refused start charges no strain";
+    EXPECT_FLOAT_EQ(LocalSession().magic.burden, 0.0f);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
