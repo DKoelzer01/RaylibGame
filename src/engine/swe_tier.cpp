@@ -2711,6 +2711,7 @@ TEST(SweSites, GrowsBeforeWaterReachesEdge) {
     };
     JobSystem js4(4);
     const R a = run(nullptr), b = run(&js4);
+    EXPECT_EQ(a.hash, 0xc15bbfe422738e0eull) << std::hex << "pinned (slice 2; growth ticks as slice 1's); got 0x" << a.hash;
     EXPECT_EQ(b.hash, a.hash) << "4 threads";
     ASSERT_EQ(b.log.size(), a.log.size());
     for (size_t c = 0; c < a.log.size(); ++c) {
@@ -2829,6 +2830,7 @@ TEST(SweSites, ThreeSitesParallelSameHash) {
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
     EXPECT_EQ(a.maxSites, 3);
+    EXPECT_EQ(a.end, 0x373954230f814eddull) << std::hex << "pinned (slice 2); got 0x" << a.end;
     EXPECT_GE(a.maxBoxes, 1) << "the drop made a box: the 3D passes nest in a site's part";
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->early, a.early) << "three-site hash";
