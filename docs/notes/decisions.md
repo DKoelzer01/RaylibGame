@@ -1928,3 +1928,13 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
 - User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
   changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
   run still writes its runs/*.json (rc 124, partial data).
+
+## Lanes may label their own PRs `ready` (user, 2026-12-21, 11:58 CST)
+- A topic lane may add the `ready` label to its own PR once review passed, CI is green and evidence is attached; the merge
+  bot then merges it on `ready` + "CI ok". The lane permission settings allow it (Infra board 5922). This replaces the
+  earlier practice where a lane asked the Planner or Pilot to add `ready`. Merges into develop and main still need the
+  user's explicit OK.
+
+## Water scene G fill parked; order after the S0 sites slices (user, 2026-12-21, 12:00 CST, #4176)
+- The scene G fill (about 33 s upstairs lag) is parked for now. After the per-site solver slices land, try first a
+  tight automatic region box, then implicit damping in the 2D/3D transfer (Water lane board 5921).
