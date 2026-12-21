@@ -256,6 +256,7 @@ private:
     JobSystem* jobs = nullptr;
     int32_t cap = 0, tension = 0;
     std::vector<uint8_t> sol, sup;
+    std::vector<int32_t> dF;                 // EXP: per cell fill change of its last computed substep
     std::vector<int32_t> f, fOut;            // fill; per cell sum of raw outgoing transfers (scratch)
     std::vector<int32_t> limRem;             // per limited cell: the rounding remainder its largest face also gives
     std::vector<uint8_t> limFace;            // ... and which face that is (0 W, 1 E, 2 S, 3 N, 4 down, 5 up) (scratch)

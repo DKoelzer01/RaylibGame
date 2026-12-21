@@ -23,9 +23,9 @@ constexpr int kSlabMixShift = 6;     // slabs sideways: biharmonic, 1/64 of 3 (v
 // EXPERIMENT KNOBS (fill pass, never merged): SWE_X=side,vert,wall,drag,bih (mix numerators over 1024; drag mode)
 inline int XKnob(int q) {
     static const int* v = [] {
-        static int a[5] = { 64, 64, 64, 0, 0 };
+        static int a[6] = { 64, 64, 64, 0, 0, 0 };
         if (const char* s = std::getenv("SWE_X"))
-            for (int i = 0; i < 5 && *s; ++i) { a[i] = std::atoi(s); while (*s && *s != ',') ++s; if (*s) ++s; }
+            for (int i = 0; i < 6 && *s; ++i) { a[i] = std::atoi(s); while (*s && *s != ',') ++s; if (*s) ++s; }
         return a;
     }();
     return v[q];
@@ -372,6 +372,7 @@ void Cells::substep(int64_t dtUs) {
             on = rowAwake[q] != 0 || dtUs > rowIdleDtUs[q];
         if (on) proc.push_back(j);
     }
+    if (XKnob(5) > 0 && dF.size() != f.size()) dF.assign(f.size(), 0);
     for (int j : proc) dirtyRow(j);                  // (#4908) the rows this substep computes (see stateHash)
     forRows([this](int j) { passHeads(j); });
     forRows([this](int j) { passFaces(j); });
@@ -435,6 +436,9 @@ void Cells::passHeads(int j) {
             }
             else if (fc >= cap) { hs = z + cap; H[c] = hs + K * (fc - cap); }
             else { hs = z + fc; H[c] = hs; }                           // a slab with its surface open
+            // EXP knob 5: bulk damping of the slot, K * beta/1000 * (fill change last substep), full cells only
+            if (XKnob(5) > 0 && sup[c] && fc >= cap - ten[c] && !dF.empty())
+                H[c] += RoundDiv((i128)K * XKnob(5) * dF[c], 1000);
             Hs[c] = hs;
             aboveConn = fc > 0 && sup[c];
             hsAbove = hs;
@@ -882,6 +886,7 @@ void Cells::passCells(int j) {
             // dt, so only a row whose faces all push exactly nothing stays asleep at any shorter substep
             moved = moved || (ax[xw] | ax[xe] | ay[ys] | az[zd] | az[zu]) != 0 || (j == cfg.ny - 1 && ay[yn] != 0);
             int64_t fc = (int64_t)f[c] + tx[xw] - tx[xe] + ty[ys] - ty[yn] + tz[zd] - tz[zu];
+            if (!dF.empty()) dF[c] = (int32_t)(fc - f[c]);
             f[c] = (int32_t)fc;
             int64_t vabs = 0;
             for (int q = 0; q < 3; ++q) {
