@@ -1866,9 +1866,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 
 ## Lane runs: long subagents in the background, active runs extend to 300 min (user, 2026-12-20, 20:59 CST)
 - Lane runs end at `timeout 180m`; a run blocked on a foreground subagent was killed mid-work and lost its summary and
-  cost record (Water lane, 12-20). Planner rule (board 5354): subagent work expected to take over ~20 min (A/B loops,
-  -O3 builds, benches, long reviews) runs with `run_in_background=true`; the run notes the subagent in its task, ends,
-  and picks up the result next run. Never block a run on a foreground subagent.
+  cost record (Water lane, 12-20). Rule (Planner board 5354; user 21:05 CST: every -O3 run is backgrounded): any -O3
+  build, bench, A/B loop or capture, whatever its length, and any other subagent work expected to take over ~20 min, runs
+  in the background (`run_in_background=true` for the subagent, and for the command inside the subagent), never as a
+  foreground task. The run notes it in its task, ends, and picks up the result next run.
 - User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
   changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
   run still writes its runs/*.json (rc 124, partial data).
