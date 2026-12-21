@@ -1884,3 +1884,6 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   local route (delegate or code_worker) for more than 15 minutes, the lane may implement that task with a Sonnet subagent
   instead: it edits directly, builds and tests in the sandbox and opens the PR. Slot lease, issue-per-task, review rules,
   CI before ready and backgrounded -O3 runs stay. At 1.10x or above, the local route only.
+- Clarified (user, 21:50 CST): Claude subagents that drive the local route follow the usual rules. The same fallback
+  applies to them: if one waits more than 15 minutes for a code_worker slot (and the pace is below 1.10x), it may make
+  the edit itself, under the same conditions.
