@@ -1,17 +1,36 @@
 #include "glyphritual.h"
 
+#include <algorithm>
 #include <string>
 
 bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& why) {
     why = "";
     if (!r.ok) { why = r.problem; return false; }
     if (r.sigil.empty()) { why = "the glyph has no sigil at its centre"; return false; } // GUESS message
-    if (r.verb.empty()) {
-        if (tier < 2) { out = GlyphRitual{}; out.sigil = r.sigil; return true; } // practice glyph, effect stays ""
-        else { why = "a verb ring is required for a T2 circle"; return false; } // GUESS message
-    } else {
-        out = GlyphRitual{}; out.effect = r.verb; out.sigil = r.sigil; return true;
+
+    // Fail on empty verb at T2 (T1 practice path allows it)
+    if (r.verb.empty() && tier >= 2) {
+        why = "a verb ring is required for a T2 circle"; return false;
     }
+
+    // Initialize output
+    out = GlyphRitual{};
+    out.effect = r.verb; // "" for practice glyphs
+    out.sigil = r.sigil;
+
+    // Shared finish: modifier mapping, over r.modifiers in order, unknown strings ignored
+    for (const auto& m : r.modifiers) {
+        if (m == "range") out.rangeM = 4.0f; // GUESS metres
+        else if (m == "strength") out.strengthMul = 1.5f; // GUESS multiplier
+        else if (m == "duration") out.durationS = 30.0f; // GUESS seconds
+        else if (m == "target") out.target = std::min(out.target + 1, 2); // 0 self, 1 touch, 2 area, capped
+    }
+
+    // Strain: base 10 + 5 per ring GUESS; precision cut 0..1 via GlyphPrecisionBonus
+    const int rings = (r.verb.empty() ? 0 : 1) + (int)r.modifiers.size();
+    out.strain = (10.0f + 5.0f * (float)rings) * (1.0f - GlyphPrecisionBonus(r.precision));
+
+    return true;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -68,6 +87,74 @@ TEST(GlyphRitual, EmptyVerbFailsAtT2) {
     std::string why;
     EXPECT_FALSE(BindRitual(r, 2, out, why));
     EXPECT_EQ(why, "a verb ring is required for a T2 circle");
+}
+
+TEST(GlyphRitual, ModifiersMap) {
+    GlyphReading r;
+    r.ok = true; r.sigil = "water"; r.verb = "push";
+    r.modifiers = {"range", "strength", "duration"};
+    r.precision = 0.5f;
+    GlyphRitual out;
+    std::string why;
+    EXPECT_TRUE(BindRitual(r, 2, out, why));
+    EXPECT_NEAR(out.rangeM, 4.0f, 1e-4);
+    EXPECT_NEAR(out.strengthMul, 1.5f, 1e-4);
+    EXPECT_NEAR(out.durationS, 30.0f, 1e-4);
+    EXPECT_EQ(out.target, 0);
+}
+
+TEST(GlyphRitual, TargetStepsUpToArea) {
+    GlyphReading r;
+    r.ok = true; r.sigil = "fire"; r.verb = "push";
+
+    r.modifiers = {"target"};
+    GlyphRitual out1;
+    std::string why;
+    EXPECT_TRUE(BindRitual(r, 2, out1, why));
+    EXPECT_EQ(out1.target, 1);
+
+    r.modifiers = {"target", "target", "target"};
+    GlyphRitual out2;
+    EXPECT_TRUE(BindRitual(r, 2, out2, why));
+    EXPECT_EQ(out2.target, 2);
+
+    r.modifiers = {"range"};
+    GlyphRitual out3;
+    EXPECT_TRUE(BindRitual(r, 2, out3, why));
+    EXPECT_EQ(out3.target, 0);
+}
+
+TEST(GlyphRitual, StrainFormula) {
+    // (a) verb "push", modifiers {"range"}, precision 0.5 -> rings 2, bonus 0, strain 20
+    GlyphRitual outA;
+    std::string why;
+    {
+        GlyphReading r;
+        r.ok = true; r.sigil = "fire"; r.verb = "push";
+        r.modifiers = {"range"};
+        r.precision = 0.5f;
+        EXPECT_TRUE(BindRitual(r, 2, outA, why));
+        EXPECT_NEAR(outA.strain, 20.0f, 1e-4);
+    }
+    // (b) same but precision 0.75 -> bonus 0.5, strain 10
+    GlyphRitual outB;
+    {
+        GlyphReading r;
+        r.ok = true; r.sigil = "fire"; r.verb = "push";
+        r.modifiers = {"range"};
+        r.precision = 0.75f;
+        EXPECT_TRUE(BindRitual(r, 2, outB, why));
+        EXPECT_NEAR(outB.strain, 10.0f, 1e-4);
+    }
+    // (c) practice glyph verb "", tier 1, no modifiers, precision 0.5 -> rings 0, strain 10
+    GlyphRitual outC;
+    {
+        GlyphReading r;
+        r.ok = true; r.sigil = "fire"; r.verb = "";
+        r.precision = 0.5f;
+        EXPECT_TRUE(BindRitual(r, 1, outC, why));
+        EXPECT_NEAR(outC.strain, 10.0f, 1e-4);
+    }
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
