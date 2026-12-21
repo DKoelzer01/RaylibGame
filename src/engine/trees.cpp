@@ -1909,11 +1909,14 @@ void TreeSystem::remove(uint64_t id, double when) {
     if (IsPlantedId(id)) {
         // (#4325) A planted tree has no regrowth: felling it deletes its record. The snapshot follows at once, so a build
         // already queued is redone without it.
-        // bodyNetId is set by update(): before the first one, the body holding the record is found in the store.
+        // bodyNetId is set by update(): before the first one, the body holding the record is found in the store. A planted id
+        // has no body bits, so two bodies could hold the same id and the first match wins: a known limit, not handled here.
         uint64_t owner = bodyNetId;
         if (owner == 0)
             for (const auto& [b, rec] : gTreePlants.All()) if (rec.id == id) { owner = b; break; }
-        if (gTreePlants.Remove(owner, id)) {
+        if (gTreePlants.Remove(owner, id) && bodyNetId != 0) {
+            // Only once the snapshot belongs to a body: before the first update() it is the empty one, and the first update()
+            // must still read the store (plantedRev stays stale), or the body's other records stay invisible.
             auto left = std::make_shared<std::vector<PlantedTree>>(*planted);
             left->erase(std::remove_if(left->begin(), left->end(), [id](const PlantedTree& p) { return p.id == id; }), left->end());
             planted = left;
@@ -2383,14 +2386,31 @@ TEST(Trees, PlantedSpacingRefusesCloseSecondPlant) {
     EXPECT_FALSE(PlantedNearStored(8, ground, R, 3.0f)) << "another body's record";
     TreePlants_Reset();
 }
-// (#4325) Felling a planted tree before the system's first update still deletes its record.
+// Test-only access to TreeSystem's private snapshot state (the usual member-pointer trick).
+namespace {
+template <class Tag, auto M> struct TreeRob { friend constexpr auto TreeGet(Tag) { return M; } };
+struct TreePlantedTag { friend constexpr auto TreeGet(TreePlantedTag); };
+struct TreeSyncTag { friend constexpr auto TreeGet(TreeSyncTag); };
+struct TreeBodyTag { friend constexpr auto TreeGet(TreeBodyTag); };
+template struct TreeRob<TreePlantedTag, &TreeSystem::planted>;
+template struct TreeRob<TreeSyncTag, &TreeSystem::syncPlanted>;
+template struct TreeRob<TreeBodyTag, &TreeSystem::bodyNetId>;
+}
+// (#4325) Felling a planted tree before the system's first update still deletes its record, and the first update still sees
+// the body's other records.
 TEST(Trees, PlantedRemoveBeforeFirstUpdate) {
     TreePlants_Reset();
-    const uint64_t id = (1ull << 63) | 12345ull;
-    ASSERT_TRUE(gTreePlants.Add(9, { id, 1, 0.0 }));
+    const uint64_t a = (1ull << 63) | 12345ull, b = (1ull << 63) | 23456ull;
+    ASSERT_TRUE(gTreePlants.Add(9, { a, 1, 0.0 }));
+    ASSERT_TRUE(gTreePlants.Add(9, { b, 1, 0.0 }));
     TreeSystem ts(std::make_shared<PlanetField>(42u, 60000.0f, false), 42u);
-    ts.remove(id, 0.0);
-    EXPECT_TRUE(gTreePlants.OnBody(9).empty());
+    ts.remove(a, 0.0);
+    EXPECT_EQ(gTreePlants.OnBody(9).size(), 1u);
+    (ts.*TreeGet(TreeBodyTag())) = 9; // what update() does first
+    (ts.*TreeGet(TreeSyncTag()))();
+    const auto& snap = ts.*TreeGet(TreePlantedTag());
+    ASSERT_EQ(snap->size(), 1u) << "the record that stayed is read by the first update";
+    EXPECT_EQ((*snap)[0].id, b);
     TreePlants_Reset();
 }
 
