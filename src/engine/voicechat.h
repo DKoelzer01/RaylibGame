@@ -1,0 +1,24 @@
+#ifndef VOICECHAT_H
+#define VOICECHAT_H
+// (#3134 part B1) Voice capture: no Opus/device. Mic OFF by default (ruling 2026-12-17).
+typedef int (*VoiceEncodeFn)(const float* pcm960, unsigned char* out, int cap); // bytes written, or <= 0
+typedef void (*VoiceSendFn)(const unsigned char* opus, int len);
+constexpr int kVoiceFrameSamples = 960; // 48 kHz mono, 20 ms
+constexpr int kVoiceOutCap = 400;       // max encoded bytes per frame
+void VoiceCapture_SetEnabled(bool on);
+bool VoiceCapture_Enabled();
+void VoiceCapture_SetPushToTalk(bool held);
+void VoiceCapture_SetEncoder(VoiceEncodeFn fn);
+void VoiceCapture_SetSendCallback(VoiceSendFn fn);
+void VoiceCapture_Feed(const float* mono48k, int n); // capture thread
+void VoiceCapture_Reset();
+// Device backend (#3134 part 2): delivers captured 48 kHz mono frames to VoiceCapture_Feed
+// on the device's own thread. The mic gate stays in the capture core; mic OFF by default.
+struct VoiceDeviceBackend {
+    bool (*open)(void** state); // open the device; *state goes to close; false = unavailable
+    void (*close)(void* state);
+};
+void VoiceDevice_SetBackend(const VoiceDeviceBackend* backend); // nullptr = use the built-in miniaudio backend
+bool VoiceDevice_Start(); // open the device (installed backend, else miniaudio); idempotent; false when Opus or the open fails
+void VoiceDevice_Stop();  // close the device; safe when not started
+#endif

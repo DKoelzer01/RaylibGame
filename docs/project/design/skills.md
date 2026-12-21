@@ -109,6 +109,12 @@ does not exist are slice B. All numbers GUESS.
   melee hit pays `hit_<skill>` (4); a block `block` (3) and a parry `parry` (6) pay Shields; a hit taken while the flat armour
   is above 0 pays `armour_hit_<light|medium|heavy>` (4, 5, 6) by the worn set's load class (`LoadClass_Name`), so the three
   branches are one skill. Melee and ranged hits of a joined player are paid and perked by the host (see "Joined players" below); a joined player's blocks, parries and armour hits are not counted yet.
+- **By damage (user, 2026-12-10, #3477; melee and ranged alike, all numbers GUESS):** a fight pays `SkillPlay_MeleeXp x kFightHits`
+  (5). A hit pays `hit_<skill>` with n = that x `kHitShare` (0.6) x min(1, damage dealt / max health), the damage counted only
+  up to the creature's remaining health (overkill pays nothing extra); the kill pays `kill_<skill>` (melee too, 6) with n =
+  that x (1 - kHitShare). The hit share paid per creature is capped at `kHitShare` (`Animal::xpPaid`), so healing or
+  Vampiric creatures cannot be farmed; chip damage on a penned animal pays almost nothing. Host and local paths share
+  `SkillPlay_HitEvents`.
 - Scaling: `Skills_CombatXpScale(targetTier, gearTier, elite)` = 1.8^(tier-1), x3 elite, x0.1 when the target is more than 2
   tiers below the gear. The creature tier is `Creature_Tier(species, maxHealth)` (`creature_tiers.txt`, #3355; an unlisted
   species falls back to its max-health band `Skills_CreatureTier`: <=15, 30, 50, 80, above) and `Animal::elite` passes the
@@ -133,9 +139,10 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
 - Stat hooks: `<skill>_damage` on both damage parts of the hit (`ApplyShotPerks`), `firearms_poise` on its poise, `bows_draw`
   shortens the draw (`DrawAmount`, Ranged_Frame). Perks: Steady Aim, Quick Draw, Quiver Discipline (Bows); Powder Care, Ball
   Weight (Firearms); Strong Arm, Precision (Thrown).
-- Skipped for slice B (#3433), no hook yet: weak-spot damage, projectile speed and range, spread and recoil, reload speed,
-  crit chance, bleed and root chances, arrow and thrown recovery, bomb nodes, sling damage, stack size, Power Shot, Javelin Arm
-  (Polearms, thrown-spear damage), every tier 4+ node.
+- Skipped for slice B (#3433), no hook yet: weak-spot damage, projectile range, spread and recoil, reload speed (no firearm
+  item and no reload step exist), bleed and root chances, bomb nodes, sling damage, stack size, Power Shot, Javelin Arm
+  (Polearms, thrown-spear damage), every tier 4+ node. (Projectile speed, crit chance and damage, and arrow and thrown recovery
+  are built: "Cheap stat nodes" below.)
 - Test: unit `SkillsCombat.RangedSkillMapping`, `SkillsCombatData.*`, `SkillPlayRanged.*`, `Ranged.*`; scenario `skills/ranged-xp`.
 
 ## Open questions
@@ -154,4 +161,22 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
   combat level (loot odds, #3425) now grows for a joined player, since `Host_HitCreature` reads their skills.
 - Not yet for a joined player: block, parry and armour-hit XP and the shield and armour perks (`Combat_Step` does not run on the
   server), and Quick Draw (the draw is the client's).
-- Test: unit `SkillPlayJoined.*`. The net path itself needs GNS (the runner).
+- Test: unit `SkillPlayJoined.*`. The net path itself needs GNS (the runner); scenario `net/skill-melee-xp` (a joined player's melee hit raises their blades XP on their client; SKIPs without GNS).
+
+## Built: cheap stat nodes (#3433, PR 2)
+The tier 1-3 nodes of the draft whose stat already had a hook point. All numbers GUESS; stat names `<skill>_<what>`.
+- Back-hit damage: Backstab (Knives and Unarmed T1, 10 ranks, +4%), `knives_unarmed_backhit`. `SkillPlay_ApplyMeleePerks` multiplies
+  the hit when `fromBehind` (the host and the local hit share it).
+- Crit chance and damage: Vital Points (Knives T2, 5 ranks, +1% chance), Ambush (Knives T3, 5 ranks, +6% crit damage; the draft's
+  "from behind only" is dropped), Shot Placement (Firearms T3, 10 ranks, +0.5% chance). `SkillPlay_CritStatsOf` adds the stat minus 1 to
+  the copy's `CritStats` before the roll: melee in `Weapon_HitEvent` (host) and the local melee loop, ranged in `SkillPlay_ApplyShotLaunch`
+  (the shot carries it, rolled at the hit).
+- Projectile speed: Light Shafts (Bows T2, 4 ranks, +4%), `bows_speed`; scales the shot's velocity as it leaves (`Ranged_MakeShot`
+  with the shooter's `SkillState`, local or joined) and the aim arc.
+- Recovery: Arrow Saver (Bows T1, 5 ranks, +3%), Recovery (Thrown T1, 5 ranks, +4%); `ProjSpawn::recoverBonus` lowers the kind's break
+  chance (`Proj_Breaks`).
+- Stamina regen: Balanced (Armour T2, 5 ranks, +2% in medium armour), `armour_medium_stamina_regen` (`Combat_Step`). Local player only:
+  `Combat_Step` does not run for a joined player on the server.
+- No hook yet, still skipped: knockback (a hit on a creature has none; only player hits read `DamageEvent::knockback`), reload speed
+  (no reload step; no firearm item), bleed, noise, dodge, status, wear, poise nodes of the player, and the move nodes.
+- Test: unit `SkillPlayExtras.*`, `Projectiles.RecoverBonusLowersBreaks`.

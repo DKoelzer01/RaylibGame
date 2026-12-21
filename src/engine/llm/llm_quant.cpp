@@ -1,5 +1,7 @@
 #include "llm/llm_quant.h"
 
+#include "llm/llm_kernels.h"
+
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -294,8 +296,26 @@ float Llm_DotRowQ(uint32_t quant, const uint8_t* wrow, uint64_t n, const void* a
     return sumf;
 }
 
+// The same exact dot for a batch of ntok tokens: per output one float accumulator from 0.0f, the blocks ascending and
+// three roundings per block (DotQ8_0Block), so y[t*yStride] is bit-identical to Llm_DotRowQ(8, wrow, n, token t).
+void Llm_DotRowsQ8_0_Scalar(const uint8_t* wrow, uint64_t n, uint64_t ntok, const void* acts, float* y,
+                            uint64_t yStride) {
+    const LlmQ8Block* a = static_cast<const LlmQ8Block*>(acts);
+    const uint64_t nblocks = n / 32;
+    for (uint64_t t = 0; t < ntok; ++t) y[t * yStride] = 0.0f;
+    for (uint64_t b = 0; b < nblocks; ++b) {
+        const uint8_t* blk = wrow + 34 * b;
+        for (uint64_t t = 0; t < ntok; ++t) {
+            const LlmQ8Block& at = a[t * nblocks + b];
+            DotQ8_0Block(blk, at.q, at.d, &y[t * yStride]);
+        }
+    }
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+
+#include <vector>
 
 TEST(LlmQuant, F16Known) {
     EXPECT_FLOAT_EQ(Llm_F16ToF32(0x3C00), 1.0f);
@@ -474,5 +494,43 @@ TEST(LlmQuant, ZeroActivationsDotZero) {
     EXPECT_FLOAT_EQ(Llm_DotRowQ(14, row14.data(), 512, b14), 0.0f);
     EXPECT_FLOAT_EQ(Llm_DotRowQ(12, row12.data(), 512, b12), 0.0f);
     EXPECT_FLOAT_EQ(Llm_DotRowQ(99, row8.data(), 256, b8), 0.0f);   // unknown quant: 0
+}
+
+TEST(LlmQuant, DotRowsQ8_0ScalarTwin) {
+    const uint32_t kGuard = 0x5A5A5A5A;
+    for (uint64_t nblocks : {1, 2, 3, 5, 8, 17}) {
+        for (uint64_t ntok : {1, 2, 3, 4, 5, 7, 8, 9, 16}) {
+            const uint64_t n = 32 * nblocks;
+            uint64_t lcg = 3598;
+            const std::vector<uint8_t> row = MakeWeightRow(8, nblocks, &lcg);
+            std::vector<LlmQ8Block> blocks(static_cast<size_t>(ntok * nblocks));
+            for (uint64_t t = 0; t < ntok; ++t) {
+                const std::vector<float> x = MakeAct(n, &lcg);
+                Llm_QuantizeQ8_0(x.data(), n, blocks.data() + static_cast<size_t>(t * nblocks));
+            }
+            std::vector<float> y(static_cast<size_t>(ntok * 3), 0.0f);
+            for (uint64_t t = 0; t < ntok; ++t) {   // guards: only y[t*3] may be written
+                uint32_t g = kGuard;
+                std::memcpy(&y[static_cast<size_t>(t * 3 + 1)], &g, sizeof(g));
+                std::memcpy(&y[static_cast<size_t>(t * 3 + 2)], &g, sizeof(g));
+            }
+            Llm_DotRowsQ8_0_Scalar(row.data(), n, ntok, blocks.data(), y.data(), 3);
+            for (uint64_t t = 0; t < ntok; ++t) {
+                SCOPED_TRACE("nblocks=" + std::to_string(nblocks) + " ntok=" + std::to_string(ntok) +
+                             " t=" + std::to_string(t));
+                uint32_t got = 0;
+                std::memcpy(&got, &y[static_cast<size_t>(t * 3)], sizeof(got));
+                const float ref = Llm_DotRowQ(8, row.data(), n, blocks.data() + static_cast<size_t>(t * nblocks));
+                uint32_t want = 0;
+                std::memcpy(&want, &ref, sizeof(want));
+                EXPECT_EQ(got, want);
+                for (uint64_t g = 1; g <= 2; ++g) {   // the two guard floats are still untouched
+                    uint32_t guard = 0;
+                    std::memcpy(&guard, &y[static_cast<size_t>(t * 3 + g)], sizeof(guard));
+                    EXPECT_EQ(guard, kGuard);
+                }
+            }
+        }
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -48,6 +48,9 @@ void CaveGas_Reset();         // a new world: no burnt pockets, no test pockets
 // (a blast id; updated). 0 when none reaches them.
 float CaveGas_BlastDamage(Vector3 renderPos, uint32_t& lastSeen);
 
+// (#3907) A methane blast the host set off, mirrored on a client: burn the pocket, count it, show the fx.
+void CaveGas_BlastSeen(const Planetoid& body, uint32_t pocketId, const Vector3& centre, float radius);
+
 // Tests: pockets added by hand (local to `body`; ids from 0xF0000000 up); what the warning shows. (#2109: the body is given,
 // not player.nearest: under a spawn's loading screen the player isn't updated and nearest can be unset yet.)
 void CaveGas_TestAdd(const Planetoid& body, const CaveGasPocket& p);

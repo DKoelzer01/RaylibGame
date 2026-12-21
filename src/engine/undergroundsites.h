@@ -27,6 +27,9 @@ struct UndergroundSite {
     bool exists = false;
     int cx = 0, cy = 0, cz = 0;      // its cell
     uint32_t seed = 0;               // the site's own seed (the builder rolls its kind and rooms from it)
+    bool ruin = false;      // (#3772) shallow ruin: a Native-era site in the shallow band (built later, by #3563)
+    Vector3 cacheLocal{};   // (#3772) loot marker: cache place, metres from s.centre in the box frame (0 dir, 1 side, 2 up)
+    int cacheKind = 0;      // (#3772) cache kind: 0 small, 1 vault
     UndergroundEra era = UndergroundEra::Colony;
     UndergroundRegion region = UndergroundRegion::None;
     float depth = 0.0f;              // m under the ground, at the room box's centre

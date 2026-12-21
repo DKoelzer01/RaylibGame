@@ -28,7 +28,7 @@ tested). Windows self-hosters run `game.exe --server server.cfg` directly; no pa
 The server has no window and needs no X11 or Wayland. At start it looks for an OpenGL 4.3 context through EGL:
 
 1. **NVIDIA GPU in the container** (`HEADLESS: EGL 1.5 device 0 (...): NVIDIA GeForce RTX 2080 SUPER/PCIe/SSE2, OpenGL
-   4.6...` in the console): the GPU paths are on (GPU fluid, GPU terrain density).
+   4.6...` in the console): the GPU paths are on (GPU terrain density; GPU fluid is not run, #3987).
 2. **No GPU** (`HEADLESS: null GL (no GPU context: ...)`): every GL call is a stub; the fluid and terrain run on their CPU
    paths. Works in any container, costs CPU.
 

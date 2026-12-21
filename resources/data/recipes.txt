@@ -29,6 +29,8 @@ blast_furnace 1   = bronze_plate 8, any_stone 16, clay 8
 vacuum_tube 1     = glass 1, copper_wire 2, steel_plate 1
 basic_circuit 1   = vacuum_tube 2, copper_wire 4, steel_plate 1
 lv_hull 1         = steel_plate 6, steel_screw 4
+# (#3812) tube at LV: GUESS cost, per docs/notes/plans/tubes-build-steps.md step 2 open question 1.
+tube 2 = steel_plate 2, glass 1
 generator 1       = lv_hull 1, copper_wire 4, steel_plate 4
 electric_furnace 1 = lv_hull 1, lv_heating_coil 2, basic_circuit 1, cable 2
 macerator 1       = lv_hull 1, lv_motor 1, basic_circuit 2
@@ -57,11 +59,11 @@ fuel_tank 1       = aluminium_plate 8
 cockpit 1         = titanium_alloy_plate 4, glass 6, advanced_circuit 2
 guidance_computer 1 = advanced_circuit 3, gold_ingot 1
 landing_leg 1     = aluminium_plate 2, steel_plate 2
+launch_pad 1       = steel_casing 8, advanced_circuit 2, glass 4 # GUESS cost
 heat_shield_tile 4 = clay 4, titanium_alloy_plate 1
-# Hand tools (#1449 T1): one item per class (tool_pickaxe, ...), its head's material in its record (Composed_FromParts).
-# A head is made first (stone knapped by hand; bronze cast in the kiln and finished at the anvil; iron and steel forged at
-# the anvil, machine_recipes.txt; titanium filed by hand), then hafted. Each head plus its hafting costs what the old tool
-# recipe did. Stone ones come from gravel (stones turn up when digging dirt).
+# Hand tools (#1449 T1): heads only, made by hand (stone knapped from gravel; titanium filed); the per-material composed
+# recipes are gone (#1723) - tools and weapons are assembled from the slots (resources/data/assembly_slots.txt). Titanium
+# tools stay as recipes until a rod-haft path exists (a steel rod can never be a handle).
 stone_pick_head 1     = any_stone 4
 stone_shovel_head 1   = any_stone 2
 stone_axe_head 1      = any_stone 3
@@ -70,20 +72,8 @@ titanium_pick_head 1  = titanium_ingot 3
 titanium_shovel_head 1 = titanium_ingot 2
 titanium_axe_head 1   = titanium_ingot 3
 titanium_hoe_head 1   = titanium_ingot 2
-tool_pickaxe 1     = stone_pick_head 1, any_planks 2, fibre 2
-tool_shovel 1      = stone_shovel_head 1, any_planks 2, fibre 2
-tool_axe 1         = stone_axe_head 1, any_planks 2, fibre 2
-tool_hoe 1         = stone_hoe_head 1, any_planks 2, fibre 1
 wooden_shield 1    = any_planks 4, fibre 3
-tool_pickaxe 1     = iron_pick_head 1, any_planks 2
 crowbar 1          = iron_ingot 2
-tool_shovel 1      = iron_shovel_head 1, any_planks 2
-tool_axe 1         = iron_axe_head 1, any_planks 2
-tool_hoe 1         = iron_hoe_head 1, any_planks 2
-tool_pickaxe 1     = steel_pick_head 1, any_planks 2
-tool_shovel 1      = steel_shovel_head 1, any_planks 2
-tool_axe 1         = steel_axe_head 1, any_planks 2
-tool_hoe 1         = steel_hoe_head 1, any_planks 2
 tool_pickaxe 1     = titanium_pick_head 1, steel_rod 1
 tool_shovel 1      = titanium_shovel_head 1, steel_rod 1
 tool_axe 1         = titanium_axe_head 1, steel_rod 1
@@ -124,11 +114,22 @@ fibre 2            = wool 1
 fence 2            = any_planks 3
 gate 1             = any_planks 3, fibre 1
 bed 1              = any_planks 6, fibre 4
+table 1 = any_planks 6, fibre 2
+shelf 1 = any_planks 4, fibre 2
+bench 1 = any_planks 6, fibre 4
+seat 1 = any_planks 2, fibre 2
 # (#2402) the shrine: GUESS cost; the Wards tome page will gate it (magic only)
 shrine 1           = stone 20, fibre 4
 # (#1275) the station hatch: GUESS cost; an airlock follows
 hatch 1            = iron_plate 4
 airlock 1          = hatch 1, iron_plate 2
+# (#1275) the station modules: GUESS costs
+station_habitat 1 = steel_casing 4, advanced_circuit 2, glass 2 # GUESS cost
+station_storage 1 = steel_casing 4, iron_plate 4 # GUESS cost
+station_power 1 = steel_casing 4, battery 1, advanced_circuit 2 # GUESS cost
+docking_port 1 = steel_casing 2, iron_plate 4 # GUESS cost
+# (#3839) piston: GUESS cost; steel_plate/steel_gear/copper_wire are materials.txt-generated ids
+piston 1 = steel_plate 4, steel_gear 2, copper_wire 2
 # (#1105) ladders: 4 of them climb 2 m
 ladder 4           = any_planks 2
 # Claim banners (#343): one per quest tier band; placed in multiplayer, they claim 100 / 200 / 400 / 800 m across for the team.
@@ -143,13 +144,15 @@ retraining_manual 1  = cloth 2, charcoal 2, any_planks 1
 field_suit 1         = steel_plate 6, cloth 6, hide 2
 explorer_suit 1      = titanium_alloy_ingot 6, advanced_circuit 2, cloth 4
 oxygen_tank_module 1 = iron_plate 4, glass 2
+pressure_seal_module 1 = steel_plate 4, vacuum_tube 2   # GUESS (#1275)
 battery_pack 1       = power_cell 2, copper_wire 4, basic_circuit 1
 insulation_module 1  = wool 6, cloth 2
 rebreather 1         = glass 2, bronze_plate 2, cloth 1
 thruster_pack 1      = mv_hull 1, steel_plate 4, good_circuit 2
 flight_pack 1        = mv_hull 1, good_circuit 2, thruster_pack 1
 lamp_upgrade 1       = glass 2, copper_wire 2, basic_circuit 1
-thermal_regulator 1  = copper_wire 6, basic_circuit 2, cloth 2
+# (#3789) MV-era ingredients (user ruling 2026-12-11); the counts mv_hull 1, aluminium_plate 2, cloth 2 are GUESS.
+thermal_regulator 1  = mv_hull 1, aluminium_plate 2, cloth 2
 # (#2071 PR 3) The T3 heat gear (heat rating 1, the middle band): coolant lines of bronze plate stitched into cloth. GUESS: inputs.
 cooling_vest 1       = bronze_plate 4, cloth 4, glass 2
 ore_scanner 1        = basic_circuit 3, copper_wire 4, glass 1
@@ -179,6 +182,16 @@ basalt_brick 1       = basalt 2
 sandstone_brick 1    = sandstone 2
 limestone_brick 1    = limestone 2
 marble_brick 1       = marble 2
+# (#3244 E5) Building materials from other materials. GUESS (#3244), Progression to tune.
+slate 1 = basalt_brick 1
+thatch 1 = fibre 2
+mossy_stone_brick 1 = stone_brick 1
+rusted_iron_plate 1 = iron_plate 1
+vines 1 = fibre 1
+brass 1 = iron_plate 1, copper_plate 1
+composite_panel 1 = iron_plate 1, glass 1
+glow_crystal 1 = quartz_block 1
+cracked_marble 1 = marble_brick 1
 # Decoration (M22): dyes, plaster, stained glass, lamps, gem blocks.
 white_dye 2          = limestone 1
 black_dye 2          = charcoal 1
@@ -212,9 +225,9 @@ peridot_block 1      = peridot 4
 obsidian_block 1     = obsidian 4
 diamond_block 1      = diamond 4
 # Moon and ring tiers (M24).
-ev_hull 1            = titanium_alloy_plate 4, superconductor 4, iridium_ingot 1
-fusion_reactor 1     = ev_hull 1, superconductor 8, advanced_circuit 2, platinum_ingot 2
-mass_driver 1        = ev_hull 1, superconductor 12, steel_plate 8, advanced_circuit 1
+iv_hull 1            = titanium_alloy_plate 4, superconductor 4, iridium_ingot 1
+fusion_reactor 1     = iv_hull 1, superconductor 8, advanced_circuit 2, platinum_ingot 2
+mass_driver 1        = iv_hull 1, superconductor 12, steel_plate 8, advanced_circuit 1
 cargo_capsule 1      = aluminium_plate 4, iron_plate 2
 fibre 2           = cactus 1
 # Research (#1193, #1030; the doc's pack recipes): packs by hand (slow: the assembler is the real route, later) and the labs.
@@ -249,8 +262,6 @@ bloomery 1         = any_stone 16, clay 8
 bellows 1          = any_planks 6, rope 2, shaft 1
 anvil 1            = bronze_ingot 6
 clay_mould 1       = clay 2
-tool_pickaxe 1     = bronze_pick_head 1, any_planks 2
-tool_axe 1         = bronze_axe_head 1, any_planks 2
 # (#1271 L6b-2) the steam assembler (unlocked by its research node)
 steam_assembler 1  = iron_plate 4, mechanism 1, cogwheel 2, any_planks 8
 # (#1271 L6c) the LV assembler (with tier 4)
@@ -261,16 +272,12 @@ cutter 1           = lv_hull 1, lv_motor 1, steel_gear 1, basic_circuit 1
 # (#2071) the drills before the miner (the user confirmed the counts, 2026-11-28: the rods are the drill string, the plates its bit)
 borehole_rig 1     = mechanism 2, iron_rod 4, steel_plate 2, any_planks 8
 lv_borehole_rig 1  = lv_hull 1, lv_motor 1, steel_gear 2, basic_circuit 1, iron_rod 4
-# (#1219) Composed weapons: heads hafted with planks (Composed_FromParts reads the head's material). Stone heads are knapped
-# by hand; bronze, iron and steel heads come from the kiln and the anvil (machine_recipes.txt).
+# (#1219) Composed weapon heads: stone knapped by hand; bronze, iron and steel heads come from the kiln and the anvil
+# (machine_recipes.txt). The per-material composed weapon recipes are gone (#1723): weapons are assembled from the slots
+# (resources/data/assembly_slots.txt).
 stone_blade 1        = any_stone 2
 stone_spearhead 1    = any_stone 1
 stone_mace_head 1    = any_stone 3
-weapon_knife 1       = stone_blade 1, any_planks 1
-weapon_sword 1       = stone_blade 2, any_planks 1
-weapon_greatsword 1  = stone_blade 3, any_planks 2
-weapon_spear 1       = stone_spearhead 1, any_planks 3
-weapon_mace 1        = stone_mace_head 1, any_planks 2
 # (#1221) Throwing stones: rounded by hand from one stone (GUESS: 4 a stone)
 throwing_stone 4     = any_stone 1
 # (#1221) A sling, a bow and arrows (GUESS: the amounts)
@@ -279,27 +286,9 @@ weapon_bow 1         = any_planks 3, rope 2
 arrow_flint 8        = any_stone 1, any_planks 1, feather 2
 arrow_bronze 8       = bronze_blade 1, any_planks 1, feather 2
 arrow_iron 8         = iron_plate 1, any_planks 1, feather 2
-weapon_knife 1       = bronze_blade 1, any_planks 1
-weapon_sword 1       = bronze_blade 2, any_planks 1
-weapon_greatsword 1  = bronze_blade 3, any_planks 2
-weapon_spear 1       = bronze_spearhead 1, any_planks 3
-weapon_mace 1        = bronze_mace_head 1, any_planks 2
-weapon_knife 1       = iron_blade 1, any_planks 1
-weapon_sword 1       = iron_blade 2, any_planks 1
-weapon_greatsword 1  = iron_blade 3, any_planks 2
-weapon_spear 1       = iron_spearhead 1, any_planks 3
-weapon_mace 1        = iron_mace_head 1, any_planks 2
-weapon_knife 1       = steel_blade 1, any_planks 1
-weapon_sword 1       = steel_blade 2, any_planks 1
-weapon_greatsword 1  = steel_blade 3, any_planks 2
-weapon_spear 1       = steel_spearhead 1, any_planks 3
-weapon_mace 1        = steel_mace_head 1, any_planks 2
 # (#1613) The smith's hammer: a stone head by hand to start (it works bronze); better heads from the kiln and the anvil.
+# Composed per-material recipes removed (#1723): the hammer is assembled from the slots (resources/data/assembly_slots.txt).
 stone_hammer_head 1  = any_stone 2
-tool_hammer 1        = stone_hammer_head 1, any_planks 1, fibre 2
-tool_hammer 1        = bronze_hammer_head 1, any_planks 1
-tool_hammer 1        = iron_hammer_head 1, any_planks 1
-tool_hammer 1        = steel_hammer_head 1, any_planks 1
 # (#1614) The steam-age component machines (tier 3)
 lathe 1              = iron_plate 4, mechanism 1, shaft 1, any_planks 4
 wiremill 1           = iron_plate 4, mechanism 1, iron_rod 2, any_planks 4
@@ -337,3 +326,34 @@ mv_heating_coil 1    = nickel_wire 8, steel_screw 1
 hv_motor 1           = steel_rod 2, aluminium_wire 8, aluminium_plate 1
 hv_pump 1            = hv_motor 1, valve 1, cable 2, steel_screw 2
 hv_heating_coil 1    = nickel_wire 8, aluminium_plate 1, steel_screw 1
+
+# (#3790) Research-unlocked gear: the rifle (T4), the energy shield module (T5), the diving suit and the
+# survey scanner (T6). GUESS: every count and input; tier materials only (T4 steel/copper/basic circuits,
+# T5 aluminium and good circuits, T6 titanium and advanced circuits).
+rifle 1 = steel_plate 2, copper_wire 4, basic_circuit 1
+shield_module 1 = aluminium_plate 2, good_circuit 1, steel_plate 2
+diving_suit 1 = titanium_plate 2, aluminium_plate 2, glass 2
+survey_scanner 1 = advanced_circuit 2, titanium_plate 1, glass 3
+
+# GUESS (#3667): a chitin plate cut by hand from tunnel-lurker chitin: three chitin, like a leather plate takes three hide.
+chitin_plate 1 = chitin 3
+
+# GUESS (#4235): copper_cable, steel_shield, overclocker rows; sulfuric_acid is in machine_recipes.txt.
+copper_cable 4 = copper_wire 4
+steel_shield 1 = steel_plate 2, steel_fittings 1, fibre_lining 1
+overclocker 1 = basic_circuit 4, copper_wire 8, steel_plate 2
+
+# (#4235, #3797) Explosives hand recipes: the outputs the research nodes unlock. Counts GUESS.
+gunpowder 2 = sulfur 1, nitre 1, charcoal 1
+blasting_charge 1 = gunpowder 2, cloth 1
+dynamite 2 = blasting_charge 1, cloth 1
+tnt_charge 1 = blasting_charge 2, gunpowder 3
+detonator 1 = iron_ingot 1, gunpowder 1, any_stone 1
+# (#1614, Q5) Blueprint variants: the third token is the blueprint item; known once the team has obtained it (recipe_unlocks.txt "<output>#<blueprint>"). The base recipe stays; never free
+lv_motor 1 blueprint_lv_motor = steel_rod 2, copper_wire 2, iron_plate 1
+lv_hull 1 blueprint_lv_hull = steel_plate 4, steel_screw 4
+lv_pump 1 blueprint_lv_pump = lv_motor 1, valve 1, cable 1, steel_screw 1
+lv_heating_coil 1 blueprint_lv_heating_coil = copper_wire 6, steel_screw 1
+# --- (#5043) steel and tungsten steel anvils (costs are GUESS, scaled from the bronze anvil's 6 ingots) ---
+steel_anvil 1          = steel_ingot 8
+tungsten_steel_anvil 1 = tungstensteel_ingot 8

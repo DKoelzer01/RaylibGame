@@ -27,7 +27,7 @@ int Place(int x, int y, int z, const char* item) {
 }
 
 SCENARIO("visual/translucent-glass") {
-    s.tags = { "world", "build", "visual" };
+    s.tags = { "world", "build", "visual", "gpu-only" }; // (#4964) translucent pass: fill-heavy, meaningless on llvmpipe
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 60.0;

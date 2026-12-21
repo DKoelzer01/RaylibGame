@@ -18,6 +18,12 @@ Cause: assets load by relative path (`resources/...`, `assets/...`). CMakeLists.
 relative to the working directory: put the exe at the repo root"; `GAME_OUTPUT_DIR` defaults to the repo root for that
 reason.
 
+Data tables load the same way, once per process, on first use: `Conduit_Materials` (src/engine/conduit.cpp) is a
+function-local static that reads `resources/data/conduits.txt` by a working-directory-relative path, and
+`UnitTest::EnsureItemDB` (tests/unit/unit_helpers.cpp) reads `resources/data/items.txt` the same way. Started from
+another folder the conduit catalog comes back empty: its parse errors only log a warning, so every material lookup
+fails (the tube-material test in the conduit.cpp unit-test block depends on the repo root as the working directory).
+
 What to do:
 - Run `build/check/bin/game.exe` and `build/check/bin/game_tests.exe` with the **checkout root as the working
   directory** (the path to the exe is given, the cwd stays the root).

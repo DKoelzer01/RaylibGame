@@ -22,6 +22,8 @@ coke_oven       | coke 1           | coal 2                    | 600 | 0
 blast_furnace   | steel_ingot 1    | iron_ingot 1              | 600 | 0
 furnace         | iron_ingot 1     | iron_ore 1                | 200 | 8
 furnace         | iron_ingot 1     | iron_dust 1               | 100 | 8
+# GUESS (#3667): scrap is mixed old metal (tools, plates); a furnace recovers one iron ingot from two scrap.
+furnace         | iron_ingot 1     | scrap 2                   | 150 | 8
 furnace         | copper_ingot 1   | copper_dust 1             | 100 | 8
 furnace         | glass 1          | sand 4                    | 160 | 8
 macerator       | sand 2           | stone 1                   | 100 | 4
@@ -96,6 +98,8 @@ mass_driver     | launched_capsule 1 | cargo_capsule 1           | 200 | 1024
 refinery        | rocket_fuel 6      | crude_oil 2               | 200 | 64
 chemical_reactor | polyethylene 2    | crude_oil 1               | 200 | 30
 chemical_reactor | polyethylene 1    | rubber 2                  | 200 | 30
+# (#4235) sulfuric_acid (T5 node): sulfur + water + oxygen.
+chemical_reactor | sulfuric_acid 2 | sulfur 1, water 2, oxygen 1 | 200 | 30
 # Research (#1193): a lab turns one of each pack up to a tier into a research unit of that tier, for its team's queued
 # node (the game takes the units out and counts them; they never reach an inventory). A lab only runs the recipe of its
 # team's queue head (its variant, set by the game). LV labs: tiers 3-4; MV: 3-5; HV: 3-7 (Rocketry packs need it).
@@ -365,3 +369,6 @@ lv_assembler     | mv_heating_coil 1  | nickel_wire 8, steel_screw 1 | 160 | 32 
 lv_assembler     | hv_motor 1         | steel_rod 2, aluminium_wire 8, aluminium_plate 1 | 240 | 128 | HV
 lv_assembler     | hv_pump 1          | hv_motor 1, valve 1, cable 2, steel_screw 2 | 280 | 128 | HV
 lv_assembler     | hv_heating_coil 1  | nickel_wire 8, aluminium_plate 1, steel_screw 1 | 200 | 96 | HV
+
+# GUESS (#3667): the press flattens tunnel-lurker chitin into plates the way it presses ingots: two chitin a plate, 100 ticks like its other plate rows.
+mechanical_press | chitin_plate 1 | chitin 2 | 100 | 0

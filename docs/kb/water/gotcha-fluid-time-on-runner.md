@@ -13,7 +13,10 @@ status: reviewed
 ---
 Symptom: a fluid scenario is red on the deweyserver runner and green on this PC, or reads different numbers run to run.
 
-Cause: the runner's GPU fluid step is ~35x slower (#1447, per `tools/ci/known_failures.txt`). A check after "N sim
+Cause: when #1447 was filed the runner's fluid step was far slower than on this PC (#1447, then a GPU fluid step at ~150 ms a
+tick; the GPU step has since been deleted, #4907, so the fluid step is CPU only and this cause is historical; the
+CPU tick time on the runner is not re-measured here): the
+water ran at 25-70% of sim time when measured, and the speed varies between runs). A check after "N sim
 seconds" or a wall deadline sees water that has had far fewer steps than on this PC, or times out first.
 
 What to do:
@@ -24,5 +27,6 @@ What to do:
 - Never read the wall clock in a scenario: static check 11 (`tools/ci/wall_clock_check.sh`) refuses `GetTime()` and
   the like (docs/notes/testing.md).
 - Before filing a game bug, read `scenario_history(name)`.
-- Known today: `fluid/flow` "the water went to sleep" fails ~75% on the runner (#2631 (fluid/flow sleep check on the
-  runner)); `fluid/flow-meter` and `fluid/pond` are local-only (#1447).
+- Known today: `fluid/flow` "the water went to sleep" is a known failure on the runner (#2631 (fluid/flow sleep check on the
+  runner); read the current pass rate in `tools/ci/known_failures.txt`); `fluid/flow-meter` and `fluid/pond` are
+  local-only (#1447) and not lines in that file, so a red run of either is not already known.

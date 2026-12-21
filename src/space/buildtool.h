@@ -5,10 +5,14 @@
 #include <vector>
 #include "plots.h" // Part, held by value in PartEdit (#1684)
 #include "composed.h" // AnvilStrike (#1613)
+#include "forge.h" // ForgeMove (#1613 slice 3)
 
 // (#1613) One hammer strike on an anvil by the local player: needs a smith's hammer held (terrainTool.heldTool) of the job's
 // metal tier or better, and wears it a stroke; creative and an empty anvil need none. Ok: struck (Factory::Strike queued).
 AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part);
+// (#1613 slice 3) One stroke the player chose at an anvil's forge session (forgeplay.h): the same hammer gate as a strike, the
+// stroke wears the hammer once; Factory::ForgeStroke plays it. *played says whether the session took it.
+AnvilStrike BuildTool_StrokeAnvil(uint64_t body, uint32_t plot, int part, const ForgeMove& mv, bool* played);
 // (#1613) Whether a held tool is a smith's hammer (RMB on an anvil then strikes; anything else puts a workpiece on or takes it).
 bool BuildTool_IsHammer(const std::string& held);
 // (#1613) RMB on an anvil without a hammer: `held` (an item in the inventory) puts one of it on the anvil (Put; Refused if
@@ -59,6 +63,8 @@ bool BuildTool_GhostShown(uint64_t body, uint32_t plot, Int3 controllerCell); //
 // (#2072) on a part E acts on (a campfire, a ruin cache, a lever, a locked vault door): E is theirs, not the game window's
 bool BuildTool_AimingUsable();
 PartType BuildTool_AimedType();    // tests: the part type aimed at (Count: none)
+void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type); // (#1796 tests) pin the on-foot aim on a placed part until BuildTool_TestAimClear(); scenarios only
+void BuildTool_TestAimClear(); // (#1796 tests) release the pinned aim
 int BuildTool_AutoOrient(int partType, Int3 target); // (#196, #1578) the automatic facing: the part's front toward target
 int BuildTool_AimOrient();        // the aimed placement's orientation (0..23), -1 without an aim (#196 test)
 // The aimed placement for tests (#550/#551): the plot it goes into (null: a new plot at newOrigin, body-local) and its

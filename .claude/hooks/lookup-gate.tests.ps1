@@ -34,7 +34,9 @@ $cases = @(
     @('whole', 'Grep', @{ pattern = 'Foo' }),
     @('whole', 'Grep', @{ pattern = 'Foo'; path = $repo }),
     @('whole', 'Grep', @{ pattern = 'Foo'; glob = '*.txt' }),
+    @('whole', 'Bash', 'grep -rn Foo *'),
     # --- not source reads (must stay allowed)
+    @('',      'Bash', 'grep -rn "Fixes" .claude/skills/*/SKILL.md .claude/agents/*.md'),
     @('',      'Bash', 'git add src/engine/factory.cpp tests/scenarios/x.cpp && git commit -q -m "x" && git push -q origin b 2>&1 | grep -v "^remote:" | tail -1'),
     @('',      'Bash', "sed -i 's/`$/\r/' tests/scenarios/factory_gem_byproduct.cpp"),
     @('',      'Bash', 'perl -pi -e "s/a/b/" src/engine/factory.cpp'),
@@ -49,6 +51,10 @@ $cases = @(
     @('',      'Bash', 'ls -la src/engine'),
     @('',      'Bash', 'tools/quiet.sh -- tools/sandbox.sh "`$TESTS --gtest_brief=1"'),
     @('',      'Bash', 'git status --short | head -30'),
+    # false positives seen 2026-12-10 (#3584): "agent-runs" read as a -r flag; a grep of notes on the share
+    @('',      'Bash', 'git -C C:/Users/dewey/RaylibGame-p2-scale log --oneline -8 origin/staging..HEAD; ls Z:/claude-media/agent-runs/p2-scale 2>&1 | head'),
+    @('',      'Bash', 'grep -rn -i -E "foo|bar" Z:/claude-media/notes/2026-12-09-claude-md-audit.md Z:/claude-media/notes/tools-and-ci/*2026-12-10*'),
+    @('whole', 'Bash', 'ls -R | xargs grep Foo'),
     @('',      'PowerShell', 'Get-ChildItem -Recurse tools\ci | Select-String FAIL'),
     @('',      'Grep', @{ pattern = 'Foo'; path = 'build/logs' }),
     @('',      'Grep', @{ pattern = 'Foo'; glob = '*.md' }),

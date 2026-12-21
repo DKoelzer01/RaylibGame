@@ -38,7 +38,16 @@ asteroid goliath radius=330 orbit=terra,48240,20 gravity=1.6 day=5400
 asteroid bastion radius=420 orbit=terra,51820,150 gravity=1.9 day=7200
 asteroid pebble  radius=220 orbit=terra,50000,260 gravity=1.3 day=3600
 
-# The star (#1273, Plan 13 step 1). Stage 1: it circles Terra once a year (24 days of 3600 s) so the sun direction turns through
-# the seasons, with Luna eclipsing it in turn. Off unless RAYLIBGAME_STAR=1; GUESS: size and distance (angular radius 0.005 rad,
-# about the real sun's 0.0047), luminosity 1 = today's light. Last in the file: it draws no random numbers.
-star   sol  radius=1000000 distance=200000000 year=86400 luminosity=1
+# The star (#1273, Plan 13 step 1). Stage 1: it circles Terra once a year (96 days of 3600 s, #3328: four seasons of 24 days) so the sun
+# direction turns through the seasons, with Luna eclipsing it in turn. Off unless RAYLIBGAME_STAR=1; GUESS: size and distance (angular radius 0.005 rad,
+# about the real sun's 0.0047), luminosity 1 = today's light. It draws no random numbers, so its line may sit anywhere: the file order of the bodies above and below it is unchanged.
+star   sol  radius=1000000 distance=200000000 year=345600 luminosity=1
+
+# The Belt (#1279, Plan 13 step 6).
+ring   belt   radius=15 count=300 size=0.2,2 extent=2000000 thickness=400000 maxspin=3 orbit=terra,4000000,0
+asteroid cinder radius=250 orbit=terra,3500000,0   gravity=auto day=7200  ores=ice:20,nickel_iron_ore:40,platinum_ore:15,iridium_ore:10,cobalt_ore:15
+asteroid hollow radius=200 orbit=terra,3800000,60  gravity=auto day=9000  ores=ice:35,nickel_iron_ore:25,platinum_ore:10,iridium_ore:5,cobalt_ore:25
+asteroid anvil  radius=160 orbit=terra,4000000,120 gravity=auto day=10800 ores=ice:10,nickel_iron_ore:45,platinum_ore:20,iridium_ore:10,cobalt_ore:15
+asteroid quarry radius=120 orbit=terra,4150000,180 gravity=auto day=12600 ores=ice:25,nickel_iron_ore:30,platinum_ore:15,iridium_ore:10,cobalt_ore:20
+asteroid reach  radius=90  orbit=terra,4300000,240 gravity=auto day=14400 ores=ice:40,nickel_iron_ore:20,platinum_ore:10,iridium_ore:10,cobalt_ore:20
+asteroid haven  radius=60  orbit=terra,4500000,300 gravity=auto day=16200 ores=ice:30,nickel_iron_ore:25,platinum_ore:15,iridium_ore:15,cobalt_ore:15

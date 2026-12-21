@@ -4,6 +4,18 @@
 #include <algorithm>
 #include <cstdlib>
 
+namespace {
+
+// The resisted value of one component (#3475): same resistance step as Damage_Apply, but the flat armour and the
+// 10% floor are left to the caller, which subtracts armour once from the sum and floors the total.
+float Damage_ResistedPart(float amount, DamageType type, const Resistances& res) {
+    if (amount <= 0.0f) return 0.0f;
+    const int ti = std::clamp((int)type, 0, (int)DamageType::Count - 1);
+    return amount * (1.0f - std::clamp(res.r[ti], -1.0f, 1.0f)); // (#1228) below 0: a weakness (-0.5: x1.5)
+}
+
+} // namespace
+
 using namespace StatusTune;
 
 bool Combat1_On() {
@@ -43,7 +55,13 @@ float Damage_Apply(float amount, DamageType type, const Resistances& res, bool i
 }
 
 float Damage_ApplyEvent(float amount, DamageType type, float extra, DamageType extraType, const Resistances& res, bool ignoresArmour) {
-    return Damage_Apply(amount, type, res, ignoresArmour) + (extra > 0.0f ? Damage_Apply(extra, extraType, res, ignoresArmour) : 0.0f);
+    if (extra <= 0.0f) return Damage_Apply(amount, type, res, ignoresArmour);
+    // (#3475) A two-part hit: each part is resisted on its own type, the parts are summed, flat armour is subtracted
+    // once from the sum and the 10% floor applies to the total (not once per part).
+    const float rawPrimary = std::max(amount, 0.0f);
+    const float resisted = Damage_ResistedPart(amount, type, res) + Damage_ResistedPart(extra, extraType, res);
+    const float afterArmour = ignoresArmour ? resisted : resisted - std::max(0.0f, res.armour);
+    return std::max((rawPrimary + extra) * kMinDamageShare, afterArmour);
 }
 
 StatusKind Status_FromHit(DamageType type, StatusKind explicitStatus, bool heavy, bool fromBehind, bool bite) {
@@ -128,6 +146,15 @@ void Poise_Stagger(PoiseState& p, float seconds) {
     p.stagger = std::max(p.stagger, seconds); p.value = p.max; p.bonus = true; ++p.staggers;
 }
 
+void Poise_Parry(PoiseState& p, float poiseDamage, bool resist, float staggerTime) {
+    p.sinceHit = 0.0f;
+    if (!resist) { Poise_Stagger(p, staggerTime); return; } // a light creature: staggers outright on every parry, exactly as #1218 did
+    if (p.stagger > 0.0f || p.immune > 0.0f) return; // (#3686) a heavy, as Poise_Hit: mid-stagger or just out of one, nothing happens
+    p.value = std::max(0.0f, p.value - std::max(0.0f, poiseDamage)); // (#3686) a heavy: posture damage through the meter
+    if (p.unstaggerable) return;
+    if (p.value <= 1e-3f) Poise_Stagger(p, staggerTime); // broken; 1e-3 is float slack so three thirds always break
+}
+
 void Poise_Step(PoiseState& p, float dt) {
     if (dt <= 0.0f) return;
     if (p.stagger > 0.0f) { p.stagger = std::max(0.0f, p.stagger - dt); if (p.stagger <= 0.0f) { p.bonus = false; p.immune = PoiseTune::kStaggerImmune; } }
@@ -176,6 +203,35 @@ TEST(Damage, NoSecondComponentIsTheSameAsBefore) {
         EXPECT_FLOAT_EQ(Damage_ApplyEvent(c.amount, c.type, 0.0f, DamageType::Heat, c.res, c.ignoresArmour), Damage_Apply(c.amount, c.type, c.res, c.ignoresArmour));
         EXPECT_FLOAT_EQ(Damage_ApplyEvent(c.amount, c.type, 0.0f, DamageType::Heat, c.res, c.ignoresArmour), c.expect);
     }
+}
+
+// (#3475) Flat armour applies once, on the sum of the two resisted parts, not once per part.
+TEST(Damage, ArmourAppliesOnceToTheSum) {
+    Resistances res;
+    res.armour = 3.0f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(6.0f, DamageType::Slash, 1.5f, DamageType::Heat, res), 4.5f); // 6 + 1.5 - 3, armour once (was 3.15)
+    res.r[(int)DamageType::Heat] = 0.5f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(10.0f, DamageType::Slash, 4.0f, DamageType::Heat, res), 9.0f); // 10 + 2 - 3
+}
+
+// (#3475) The 10% floor applies to the total of the two parts, not once per part.
+TEST(Damage, FloorAppliesToTheTotal) {
+    Resistances res;
+    res.armour = 100.0f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(6.0f, DamageType::Slash, 1.5f, DamageType::Heat, res), 0.75f); // 10% of 7.5
+    res.armour = 5.0f;
+    res.r[(int)DamageType::Heat] = 1.0f; // immune: the second part contributes nothing
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(10.0f, DamageType::Slash, 10.0f, DamageType::Heat, res), 5.0f); // 10 + 0 - 5; base code gave 6
+}
+
+// (#3475) With no second component the result is exactly Damage_Apply: armour once, as before.
+TEST(Damage, SingleComponentWithArmourUnchanged) {
+    Resistances res;
+    res.r[(int)DamageType::Slash] = 0.5f;
+    res.armour = 3.0f;
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(20.0f, DamageType::Slash, 0.0f, DamageType::Heat, res), 7.0f);
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(20.0f, DamageType::Slash, 0.0f, DamageType::Heat, res, true), 10.0f); // ignoring armour
+    EXPECT_FLOAT_EQ(Damage_ApplyEvent(20.0f, DamageType::Slash, -1.0f, DamageType::Heat, res), 7.0f);       // no second part
 }
 
 TEST(Damage, StatusFromHit) {
@@ -287,6 +343,39 @@ TEST(Poise, SmallCreaturesHyperArmourAndParry) {
     EXPECT_FLOAT_EQ(pa.stagger, 2.0f);
     PoiseState boss; Poise_Init(boss, 5.0f); boss.unstaggerable = true;
     EXPECT_FALSE(Poise_Hit(boss, 50.0f, true, true).staggered);
+}
+
+TEST(Poise, ParryResistWearsThenBreaks) {
+    PoiseState p; Poise_Init(p, 30.0f);
+    const float dmg = p.max * PoiseTune::kParryPoiseShare; // 10
+    for (int i = 0; i < 2; ++i) { Poise_Parry(p, dmg, true, PoiseTune::kParryStaggerTime); EXPECT_FALSE(Poise_Staggered(p)); }
+    EXPECT_NEAR(p.value, 10.0f, 1e-3f);
+    Poise_Parry(p, dmg, true, PoiseTune::kParryStaggerTime);
+    EXPECT_TRUE(Poise_Staggered(p)); EXPECT_FLOAT_EQ(p.stagger, 2.0f); EXPECT_EQ(p.staggers, 1); EXPECT_FLOAT_EQ(p.value, p.max);
+    Poise_Parry(p, dmg, true, PoiseTune::kParryStaggerTime); // mid-stagger: nothing further
+    EXPECT_EQ(p.staggers, 1); EXPECT_FLOAT_EQ(p.value, p.max);
+}
+TEST(Poise, ParryLightStaggersOutright) {
+    PoiseState p; Poise_Init(p, 30.0f);
+    Poise_Parry(p, p.max * PoiseTune::kParryPoiseShare, false, PoiseTune::kParryStaggerTime);
+    EXPECT_TRUE(Poise_Staggered(p)); EXPECT_FLOAT_EQ(p.stagger, 2.0f);
+}
+TEST(Poise, ParryLightRestaggersAsBefore) { // a non-flagged creature parried mid-stagger or in the immune window: Poise_Stagger as ever
+    PoiseState p; Poise_Init(p, 30.0f);
+    Poise_Parry(p, 10.0f, false, 2.0f);
+    ASSERT_EQ(p.staggers, 1);
+    Poise_Parry(p, 10.0f, false, 3.0f); // mid-stagger
+    EXPECT_EQ(p.staggers, 2); EXPECT_FLOAT_EQ(p.stagger, 3.0f);
+    Poise_Step(p, 4.0f); EXPECT_GT(p.immune, 0.0f); // out of it: the immune window
+    Poise_Parry(p, 10.0f, false, 2.0f);
+    EXPECT_TRUE(Poise_Staggered(p)); EXPECT_EQ(p.staggers, 3);
+}
+TEST(Poise, ParryUnstaggerableNeverStaggers) {
+    PoiseState p; Poise_Init(p, 30.0f); p.unstaggerable = true;
+    Poise_Parry(p, p.max, true, 2.0f);
+    EXPECT_FALSE(Poise_Staggered(p)); EXPECT_FLOAT_EQ(p.value, 0.0f); // worn, never broken
+    Poise_Parry(p, p.max, false, 2.0f);
+    EXPECT_FALSE(Poise_Staggered(p));
 }
 
 TEST(Poise, PlayerArmourBreaksOnBites) {

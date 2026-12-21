@@ -26,6 +26,7 @@ public:
     ChunkBatch(const ChunkBatch&) = delete;
     ChunkBatch& operator=(const ChunkBatch&) = delete;
     void setUniform(int loc, const void* value, int uniformType); // the shader is already bound
+    void rebind(); // (#3453) enables the material's shader again after something else drew (the height surface's tiles)
     void draw(const Mesh& mesh, const Matrix& model);
 
 private:
@@ -53,6 +54,9 @@ struct RenderContext {
     int sunOccluderLoc = -1;              // lighting shader "sunOccluder" (a planet blocking the sun)
     Material* waterMaterial = nullptr;    // sea surface (water shader); drawn in the transparent pass
     int waterTexOriginLoc = -1, waterClipLoc = -1, waterOccluderLoc = -1;
+    int waterHandLoc = -1;                // water.fs "hfMode" (#3453)
+    bool waterHandOver = false;           // the height surface draws in this pass's order (world.cpp drawTransparent): chunk water holds its flagged top surface back
+    Shader* waterSurfaceShader = nullptr; // the height surface of near simulated water (#3451, waterhf.h); null with its switches off
     int chunkClipLoc = -1;                // lighting shader "chunkClipMax" (chunk-local overlap clipping)
     Shader* grassShader = nullptr;        // foliage: grass tufts (drawn after the opaque terrain)
     int grassModelLoc = -1, grassOccluderLoc = -1;

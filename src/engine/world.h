@@ -197,6 +197,11 @@ void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit, EditCause c
 void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t count, EditCause cause = EditCause::Unknown); // many strokes, one snapshot
 // Last revision in a body's edit log (0: none yet).
 uint64_t World_EditRevision(const Planetoid& planetoid);
+// (#3679) Test helper: draw-list nodes over one body-local point.
+struct DrawnOver { int nodes = 0, stale = 0, notReady = 0; int finestLevel = 99; };
+DrawnOver World_DrawnOver(const Planetoid& planetoid, Vector3 local, uint64_t minRev);
+// nodes: drawn chunks whose box (key.origin()..+key.size()) contains local; stale: ready with
+// builtEditRev < minRev; notReady: !ready; finestLevel: smallest key.level (99: none).
 // (#1791) A big batch folded off the main thread (a structure site's cuts took 150-420 ms): FoldTerrainEditsAsync folds
 // the strokes from the body's current snapshot on a worker; once `done`, PublishTerrainFold (main thread) swaps the
 // result in and rebuilds what it reaches, exactly as ApplyTerrainEdits would. It returns false, changing nothing, when
@@ -251,6 +256,12 @@ std::string BackupDir();
 extern bool gSandboxWorld; // --sandbox (#662): the start planet is a flat test plane (set before world generation)
 class JobSystem;
 JobSystem& WorldJobs(); // the shared worker pool (chunk builds, foliage tiles)
+bool WorldJobs_Closed();   // the pool was shut down and is gone (#4978)
+void WorldJobs_ReopenForTests(); // unit tests only: lets WorldJobs() build a pool again after a shutdown
+// Contract (#4978): WorldJobs_Shutdown() first marks the pool closing, then joins the workers. A job running during the join may
+// still call WorldJobs() and gets the pool being destroyed (its submits are dropped, ParallelParts runs every part on the caller);
+// no new pool is ever created once shutdown has begun. After it returns WorldJobs() aborts (a call then is a bug) until a test reopens.
+void WorldJobs_Shutdown(); // (#4978) drop the queued jobs and join the workers; main calls it before exit() runs the statics' destructors
 // Gravity (m/s^2, render space) summed over every body, and one body's share of it: inverse-square
 // outside a body, linear to zero at its centre inside, surfaceGravity at its radius.
 Vector3 GravityAt(Scene& world, Vector3 renderPoint);
@@ -282,5 +293,10 @@ inline std::function<void(const std::string&)> gSaveNoticeHook;
 // (#943) The last LoadWorldSave's phases (ms): the world regenerated from the seed, and the saved edits (region deltas).
 struct LoadPhases { double regenMs = 0.0, regionsMs = 0.0, plotsMs = 0.0, fluidMs = 0.0; };
 const LoadPhases& LastLoadPhases();
+
+// (#3564) Counters for the grass-blocker snapshot rebuild in SyncGrassBlockers (world.cpp): they only grow; the
+// reader zeroes them (main thread), like FluidSnapStats (fluid.h).
+struct GrassBlockerStats { long grassBlockerRebuilds = 0, grassBlockerCells = 0, grassBlockerRemeshes = 0; };
+GrassBlockerStats& GrassBlocker_Stats();
 
 #endif

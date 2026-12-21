@@ -35,3 +35,5 @@ The save format and its loader belong to the core/UI side; these are the lines L
 **In a spec:** a new persistent field needs its save line, its load path, a default for old saves, and a unit test that round-trips it.
 
 Water's save contract: `water.contract-saves`.
+
+Animals also write `animal_elite <id>` after `animal_home`, only for an elite (id 1..`Elites_Count()`, row order of `elites.txt`, never changed). `Animals_LoadLine` ignores an id above the table (elite stays 0); old saves and older builds have no line. Saved, not re-derived, because a load reseeds `Animal::rng`. Details: `lighting.elite-creatures`.

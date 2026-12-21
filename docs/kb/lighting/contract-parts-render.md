@@ -1,0 +1,14 @@
+---
+id: lighting.contract-parts-render
+title: "Contract: parts mesh texcoords (sky burial) and the translucent uniform"
+kind: contract
+area: lighting
+topics: [parts, shader, meshes]
+sources: ["src/engine/plots.cpp", "resources/parts.fs", "#933", "#934"]
+paths: [src/engine/plots.cpp, resources/parts.fs, src/engine/micromesh.h, src/engine/world.cpp]
+confidence: code-verified
+status: draft
+---
+**Sky-burial texcoords.** Part-mesh vertex texcoords are burial, not atlas coordinates: u = 1 - the face's sky share (ambient), v = 1 - the cell's sky share (sun); parts.vs reads them as fragSky = 1 - u, fragSun = 1 - v, and a mesh without them reads 0 = open (plots.cpp part build, #216; micro meshes carry the same pair from micromesh.h's per-cell sky exposure 0..1, missing = 1). (0,0) = fully open sky, the brightest case, so a dark part is not a texcoord bug on its own. The tile pattern rides in the vertex colour's alpha (PartPatternOf's id), not in the texcoords.
+
+**The `translucent` uniform.** parts.fs: `uniform int translucent;` - 0 opaque, 1 glass (plots.cpp sets it around the glass draw), 2 mana field (world.cpp SubmitTranslucentGround). Set per item before that DrawMesh, reset to 0 after; GL default 0, so unset reads as opaque. parts.fs flips the normal only when `translucent != 0 && !gl_FrontFacing`. Complements lighting.translucent-queue.

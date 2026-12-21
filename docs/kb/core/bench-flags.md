@@ -4,7 +4,7 @@ title: Legacy bench and test flags of game.exe (--bench, --test-*, --sandbox, --
 kind: subsystem
 area: core
 topics: [tests, benches, flags, main]
-sources: [src/space/main.cpp, src/space/scenario.cpp:Scenario_PrepareArgs, src/engine/world.h:gSandboxWorld, tools/regression.sh, "docs/notes/testing.md", "#662", "#556"]
+sources: [src/space/main.cpp, src/space/scenario.cpp:Scenario_PrepareArgs, src/engine/world.h:gSandboxWorld, tools/regression.sh, "docs/notes/testing.md", "#662", "#556", "#4089"]
 paths: [src/space/main.cpp, tools/regression.sh]
 confidence: code-verified
 supersedes: []
@@ -34,6 +34,10 @@ Flags verified in main.cpp:
 - Also in the big loop: `--bench-fly SPEED` (streaming, e.g. `--bench 20 --bench-fly 60`), `--bench-walk`,
   `--test-planet-walk METRES`, `--test-fluid-load SIDE_M`, `--at-save` (`--load` plus the save's own camera),
   `--cam X Y Z` (a bench camera offset), `--day`, `--port N`.
+- `--bench-fly` does not start the spawn preload: `BeginSpawnPreload` runs only behind `--preload-spawn` (main.cpp's
+  bench branch) and inside a real new-or-loaded world's enterGame (#294). A bench-fly loading screen therefore ends on
+  the play default budget with the background ring possibly still at 0% (#4089): the screen waits on foreground idle
+  (`WorldIdle()` ignores ring builds, core.job-system), not on ring completion.
 - Passed by the scenario harness (`Scenario_PrepareArgs`) and read in main.cpp: `--preload R` (the preload ring's
   radius in m, 0 = off, #294), `--cache-verts M` (the chunk cache in millions of vertices, #295), `--lod L` (terrain
   detail factor, #297), `--window W H` (at least 320 x 240; its own braceless loop). `--fixed-dt S` is the

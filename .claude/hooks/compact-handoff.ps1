@@ -17,6 +17,12 @@ $text = Get-Content -Raw -Encoding utf8 $f
 $max = 20000 # characters: a handoff is a page, not a log
 if ($text.Length -gt $max) { $text = $text.Substring(0, $max) + "`n[... cut at $max characters; read the file for the rest]" }
 $age = [int]((Get-Date) - $item.LastWriteTime).TotalMinutes
+# Lane sessions (the handoff names lane_join): lane_join's result already carries the lane's tasks and links, and the
+# handoff reloaded here was ~20K chars on every compaction. Print a pointer; the file stays one Read away.
+if ($text -match 'lane_join') {
+    Write-Output "Context was compacted. Call lane_join(lane=<your lane>, name=<your name>, session_id=<yours>) for your state; your handoff file is $f (written $age min ago) if you need it."
+    exit 0
+}
 Write-Output "Context was compacted. Your handoff file $f (written $age min ago; if it is older than the work in the summary above, the summary wins):"
 Write-Output ''
 Write-Output $text

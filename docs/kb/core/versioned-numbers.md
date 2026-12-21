@@ -12,8 +12,7 @@ supersedes: []
 verified: 2026-12-04 b86e3ffe Coordinator
 status: reviewed
 ---
-Values at b5be3c6c (they move often: read the line first):
-`kNetProtocol = 88` (netproto.h), `kSaveVersion = 14` (saveversion.h), `kErosionBakeVersion = 37` (erosion.h).
+The values live in the headers and move often - read the line first, never a card: `kNetProtocol` in src/engine/netproto.h, `kSaveVersion` in src/engine/saveversion.h, `kErosionBakeVersion` in src/engine/erosion.h. Nothing pins `kNetProtocol` to a literal: the handshake compares the constant (`h.protocol != kNetProtocol`, hostserver.cpp) and the old-protocol check uses `kNetProtocol - 1` (main.cpp), so a bump changes the constant only; the only enforcement is the reservation file plus `reservation_clash.sh`.
 
 Each new value needs a line in `tools/ci/protocol_reservations.txt`, in the same PR, before the bump:
 `<n> | <base> | #issue | what` for the protocol, `save <n> | ...`, `erosion <n> | ...`.

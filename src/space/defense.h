@@ -21,6 +21,7 @@ bool Combat4_On();
 namespace DefenseTune {
 constexpr float kDodgeTime = 0.45f, kDodgeDistance = 3.0f, kDodgeInvuln = 0.2f, kDodgeStamina = 20.0f;
 constexpr double kDoubleTap = 0.25;          // s between two presses of a direction
+constexpr float kParryBaseWindow = 0.22f; // s (#3688, GUESS): class window = this x the class multiplier in resources/data/shield_classes.txt
 constexpr float kWindedTime = 1.5f, kWindedWalk = 0.7f;
 constexpr float kSprintStamina = 8.0f;       // per second sprinting on foot (guess)
 constexpr float kStaminaMax = 100.0f, kStaminaRegenPerSec = 25.0f;
@@ -31,7 +32,7 @@ struct ShieldSpec {
     const char* name;
     float stops;        // share of a blocked hit's damage
     float arcDeg;       // half-angle of the guarded arc around the level view
-    float parryWindow;  // s before a hit in which raising the shield parries it
+    float parryWindow;  // s before a hit in which raising the shield parries it (#3688: kParryBaseWindow x the class multiplier, data file)
     float raisedWalk;   // walk speed factor while it is raised
 };
 // The shield an item is (nullptr: not a shield): a buckler, a tower shield, else a shield is the round one.
@@ -39,6 +40,11 @@ const ShieldSpec* Shield_Of(const std::string& itemId);
 
 // Was the block raised within the shield's parry window before `now`?
 bool Parry_InWindow(double blockStartedAt, double now, const ShieldSpec& s);
+
+// (#3688) Missed tap blocks: grace seconds left at now, 0 outside the grace (pure).
+double MissedTap_GraceLeft(double windowClosedAt, double now, double graceSeconds);
+// (#3688) The grace seconds from the grace row of shield_classes.txt (default 0.15 s, GUESS).
+double Defense_MissedTapGrace();
 
 // Double-tap detection: a press of direction dir (0 forward, 1 back, 2 left, 3 right) at `now`. Returns dir when it is the
 // second press of that direction within kDoubleTap (the pair is used up), else -1.

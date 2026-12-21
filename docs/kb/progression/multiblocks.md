@@ -8,7 +8,7 @@ sources: [src/engine/multiblock.h, resources/data/multiblocks.txt, src/engine/fa
 paths: [src/engine/multiblock.cpp, src/engine/multiblock.h, src/engine/factory.cpp, resources/data/multiblocks.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-13 59939ba6 delegate-p2-3893
 status: reviewed
 ---
 A multiblock is a shape of casings, hatches and one controller defined in `resources/data/multiblocks.txt` (`casing` and `hatch` part lines, then per structure `legend`, `layer`, `stretch`, `hatches <kind> min..max`, `machine`,
@@ -29,7 +29,8 @@ A multiblock is a shape of casings, hatches and one controller defined in `resou
 - A large boiler (`machine boiler`) is stepped in `RotationStep`, not `MbStep`.
 - `MbStart` takes the first recipe of the machine, in table order, whose pooled inputs and output room fit. It does not
   filter cache alternates (`progression.gotcha-multiblock-ignores-alt`, bug #3005 (MbStart starts alternate rows)).
-- A plot with a formed structure never enters the summary sim (`hasStructures` in `factory.cpp`; #1763 (formed structures in the far summary sim), open): far, it keeps the 20-tick step.
+- A plot with a formed structure enters the summary sim once measured (#1763 merged): `UpdateMode` has no `hasStructures` early return; its far nodes come from the measuring window (`progression.plot-modes-summary`).
+- `Def(MbController)` is a default `MachineDef`: a structure's recipes, power and water are its `machine`'s, named by `m.mbMachine` (set at formation, `ApplyLayout`; default `PartType::Count`). Check `Def(m.mbMachine).power`, never `Def(m.type).power` - `MbBoiler` (water), `MbElectric` (power) and the summary's `nodeEu` all read the structure's machine that way.
 
 **Data on staging:** large_tank, coke_oven_battery, large_macerator, large_boiler (#2260 (large boiler): fuel and water in by
 hatches, heat saved).

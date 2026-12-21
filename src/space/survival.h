@@ -74,6 +74,7 @@ struct SurvivalState {
     double lastHitAt = -1e9;                                  // sim time of the last hit taken (the camera shake, hit-stop)
     float lastHitStrength = 0.0f;                             // 0..1 (20 damage = 1)
     double lastDealtAt = -1e9;                                // (#1216) sim time of the last melee hit landed (the hit-stop)
+    float lastDealtDamage = 0.0f; // (#3758) damage of the last hit the player landed (the hit-stop length); runtime only, not saved
     int shocks = 0;                                           // (#1216) shocks taken (a melee wind-up sees each one)
     PoiseState poise;                                         // (#1217) from armour (combat.cpp sets its size)
     int staggers = 0;                                         // (#1217) times staggered (a melee wind-up sees each one)
@@ -84,6 +85,7 @@ struct SurvivalState {
     // landed) is the block. parryReadyAt: the next tap that can parry (a short recovery after each).
     bool rmbHeld = false, parrying = false, parryLanded = false;
     double rmbDownAt = -1e9, parryStartedAt = -1e9, parryReadyAt = 0.0;
+    double lastParryTapAt = -1e9; int parrySpam = 0; // (#3688) repeat-tap anti-spam (combat.cpp)
     float windedLeft = 0.0f;                                  // s winded left (ran out of stamina: no heavies, no dodge, slow walk)
     bool staminaEmpty = false;                                // at 0 last step (the winded state starts once per emptying)
     float dodgeInvuln = 0.0f;                                 // s of a dodge's invulnerability left
@@ -127,6 +129,7 @@ struct SuitStats; class Inventory;
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local);
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);
+int Survival_ShelfDays(const std::string& id); // (#3802) shelf days from foods.txt column 4; 0 = not food
 void Survival_OnLanding(float impactSpeed);   // fall damage
 void Survival_Respawn(Scene& world);
 // #337: the same for a given player (a server's remote players: local false - no UI, sounds, quests, rocket or ship; the weather
@@ -143,7 +146,12 @@ bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vecto
 inline std::function<void(const Planetoid& body, const Plot& plot, int part)> gBedUseRequest;
 void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local);
 void Survival_DrawHUD();
+bool Survival_VitalsShown(); // (#575) settings.showVitals: the vitals bars hide when it is off
 const char* Survival_BiomeName();   // the biome where the player stands: "Birch grove (Forest)" ("" off-planet; #1977)
+// (#1987) The caption's biome line in parts: the variant's display name where the player stands ("Birch grove";
+// "" off-planet, or when the variant has no name of its own), and the type's name ("Forest"; "" off-planet).
+const char* Survival_VariantLabel();
+const char* Survival_BiomeTypeLabel();
 // (#1099) The felt temperature eases toward `air` (C, NaN: none) over a few seconds; the readout's cold/hot band changes only
 // 1 C past each edge (5 C, 35 C).
 void Survival_FeelTemperature(SurvivalState& s, float air, float dt);
@@ -187,6 +195,8 @@ inline std::function<void(const std::string& item, int count)> gQuestReward;
 inline std::function<void(const std::string& text)> gQuestNews;
 // (#1271 L6b-2) Whether a tier may close beyond its tasks (the research milestone of tiers 3-7); unset: tasks alone.
 inline std::function<bool(int tier)> gQuestTierGate;
+// (#3770) Whether a tier gates on its milestone count instead of its tasks; unset: tasks gate it, as today.
+inline std::function<bool(int tier)> gQuestTierOnMilestones;
 void QuestBook_Update();
 void QuestBook_NotePlaced(const std::string& item);
 void QuestBook_NoteMade(const std::string& item, double n = 1.0); // (#1728) a machine of this book finished n of item

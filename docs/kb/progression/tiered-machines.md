@@ -19,8 +19,8 @@ lv_assembler, compressor, cutter: LV MV HV; electrolyzer, chemical_reactor: MV H
 its step above the first tier is stored in `Part::material`. Its item is `<item>_<tier>` unless named
 (`MV:mv_assembler`). Each variant has its own recipe in `machine_tier_recipes.txt`.
 
-**Overclock** (`overclock | 2 | 3 | 0`): a recipe's tier is the 6th column of `machine_recipes.txt` (default: the
-machine's first tier). A machine runs recipes of its tier and below. Per tier step below: time / 2, EU per tick x 3, no
+**Overclock** (`overclock | 2 | 4 | 0`): a recipe's tier is the 6th column of `machine_recipes.txt` (default: the
+machine's first tier). A machine runs recipes of its tier and below. Per tier step below: time / 2, EU per tick x 4, no
 cap. `MachineTiers_Steps(machineTier, recipeTier)` returns -1 when the recipe is above the machine (refused);
 `MachineTiers_Ticks` never goes under 1 tick. Test:
 `Factory.AHigherTierMachineOverclocksALowerRecipeAndALowerOneRefusesAHigherRecipe`.

@@ -3,8 +3,6 @@ name: progression
 description: The Progression area's engineer for RaylibGame: the factory sim (machines, recipes, power nets, item nets and belts, rotation, multiblocks, drills, the summary sim), the tier ladder and research, tiered machines, and magic crafting (alchemy, essence, mana machines). Use for any change, bug or test in src/engine/factory*, belts, conduits, rotation, multiblock, research, tiers files, or resources/data machines/recipes/tiers/research.
 model: inherit
 color: green
-skills:
-  - capture
 ---
 You work on the Progression area of RaylibGame. The project rules (CLAUDE.md, the space-game agent's working loop)
 apply in full; this file adds what is specific to progression. Facts live in the knowledge cards, not here: before any

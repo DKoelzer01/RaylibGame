@@ -2,27 +2,32 @@
 
 Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you're testing.
 
-- **Where tests run (user, 2026-11-19, #1016; details in `.github/CI.md`).** Run each check where it belongs; this PC is
-  only for what can't run elsewhere or has to be validated here:
+- **Where tests run (user, 2026-11-19, #1016; details in `.github/CI.md`).** Run each check where it belongs. The home PC
+  left the dev setup on 2026-12-19 (decisions.md, "Infrastructure split"): there are no PC jobs and no PC slot; GPU work goes
+  to gpu-jobs (below). The tiers below are written that way; "this PC" in older entries is historical (PC era):
   - **GitHub-hosted CI, every PR (required check "CI ok"):** the Windows build (w64devkit), the Linux server build,
     game_tests, static checks (NetMsg ids / kNetProtocol, bake-version reminder). Don't rebuild and rerun unit tests
     locally just to check a PR: push and read CI. Never ask for a merge while "CI ok" is red or pending.
   - **Self-hosted on deweyserver (GPU, isolated from the LAN):** `--test-terrain-gpu` bit-exactness, headless scenarios
     (fluids, craft, skills, world), the multiplayer server and join tests, the Linux server package, and the headless
-    half of the regression (`tools/regression.sh planet --only headless`, #1028; nightly, or add `-f regression=headless`).
-    Runs on pushes to staging/develop and nightly; for your own branch, dispatch it: `gh workflow run
-    selfhosted.yml -r <branch>` (a newer dispatch on the branch cancels the older run, #2117, so batch your changes). Use it instead of running those tests here.
+    half of the regression (`tools/regression.sh planet --only headless`, #1028; the weekly run, or add `-f regression=headless`).
+    Runs on pushes to staging/develop, nightly (05:00 UTC daily) and the weekly run (Thursday 05:00 UTC, cron 0 5 * * 4, #3902: the nightly
+    plus the regression shards, the drawing scenarios and the pose twins); the perf budgets only on demand (`-f perf=true`, any
+    tier), the GPU state sampler only with `-f gpu_state=true` (#3568); for your own branch, dispatch it: `gh workflow run
+    selfhosted.yml -r <branch>` (a newer dispatch on the branch cancels the older run, #2117, so batch your changes). Use it instead of running those tests locally.
     Three ephemeral runners (raylibgame-runner@1-3, 4 CPU/10 GB each) share one `ci-persist` volume; each job takes a
     flock'd slot (`ci-persist/slotN`) with its own out/ and run/ (#1411: shared dirs made join tests stall each other).
     The GPU gate (#1394) runs the GPU checks only when shader, terrain, fluid, render or build files change. Static
     checks also enforce scenario placement (check 5) and the renderOrigin ratchet (check 4) (#1420, #1423).
-    The runner is slower than this PC: fluid ticks lag sim time there, so fluid scenarios measure in fluid time, not
+    The runner is slower than the old PC was (historical: PC era): fluid ticks lag sim time there, so fluid scenarios measure in fluid time, not
     sim seconds (#1431); a cold shader cache costs ~37 s on it (#1047). Superseded runs may be cancelled (user's standing
     OK, 2026-11-21); a PR whose evidence is a new runner scenario waits for that run's result before merging (#1165).
-  - **This PC only:** what needs the Windows client with a real display/GPU or the user's machine: rendering, lighting,
-    UI and any visual change (captures/screenshots), camera and movement feel, performance and timing (quiet windows),
-    the local half of the regression (`tools/regression.sh planet --only local`), playtest builds, and final validation
-    of anything the user will see.
+  - **GPU jobs (`gpu_job_add`, MCP; `gpu_queue` shows the queue):** what needs a real display/GPU: rendering, lighting,
+    UI and any visual change (captures/screenshots), performance and timing, the local half of the regression
+    (`tools/regression.sh planet --only local`). Pick the tier: devbox RTX 2080 SUPER = `mid`, deweyserver UHD 630 =
+    `budget`; timing is only comparable within one tier. (Historical: PC era: this tier was "this PC only", with
+    quiet windows and the machine slot.) Camera and movement feel and a release build the user will see are still the
+    user's own check on their machine; they are not a pipeline step.
   - Read CI with REST (`gh api repos/DKoelzer01/RaylibGame/commits/<sha>/check-runs`, `gh run view <id> --log-failed`);
     wait with a deadline, never an open-ended poll loop.
 - Light tests per change: the scripted benches for the feature touched and its neighbours
@@ -41,7 +46,7 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   audio and uploads run as in play. A scenario that reads the screen sets `s.needsRender = true` (visual/, light/, perf/ and
   legacy benches count as set); `c.shot` fails under no-render. Water remeshes are wall-clock paced, so a water-mesh check
   sees fewer rebuilds per sim second there (water/diagonal-corner keeps drawing for that, #1773).
-- **Hidden bench window (#3100):** with `RAYLIBGAME_BENCH_HIDDEN=1`, a bench or scenario run creates its window hidden (`FLAG_WINDOW_HIDDEN`, read with `EnvFlag` in src/space/main.cpp) instead of only unfocused, so an AI playtester on the user's PC sees no window; unset, empty, `0`, `false` or `off` = off, and with it off nothing changes.
+- **Hidden bench window (#3100):** with `RAYLIBGAME_BENCH_HIDDEN=1`, a bench or scenario run creates its window hidden (`FLAG_WINDOW_HIDDEN`, read with `EnvFlag` in src/space/main.cpp) instead of only unfocused, so an AI playtester sees no window (written for the user's PC, historical: PC era; harmless elsewhere); unset, empty, `0`, `false` or `off` = off, and with it off nothing changes.
 - **Deadlines are sim time, minus wall-clock work (#2119, #2335):** no-render runs the sim up to 40x wall time, a loaded
   machine slower than it. A step's deadline (and the run's timeout) doesn't count the frames while the world streams or
   builds or a loading screen runs, for every step. A step that waits on other wall-clock work (real sockets, the factory's
@@ -53,7 +58,7 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
 - **Profiler (#871):** without Tracy, `PROFILE_SCOPE` records into a per-thread ring (~20 ns a zone on, ~1 ns off); scenarios
   turn it on (`RAYLIBGAME_PROFILE=1` for any run) and results.json gets its summary (zones p50/p95/p99, frame histogram, hitches
   over 20 ms with their top zones, gputimer's cpu:/gpu: passes, counters, peak commit/VRAM). A/B timing:
-  `game.exe --scenario-ab perf/planet-view --ab-a K=V --ab-b K=V --ab-runs 3` (interleaved; quiet window only). Perf policy: the
+  `game.exe --scenario-ab perf/planet-view --ab-a K=V --ab-b K=V --ab-runs 3` (interleaved; only where nobody else compiles or runs: `RB_QUIET`/`RB_CPUSET` in `~/rg-sandbox/rb.sh`, or a gpu-job). Perf policy: the
   report always shows the numbers and fails only on +15% mean frame time or a new hitch over 30 ms against recent passes.
   In play (not a scenario), `RAYLIBGAME_PROFILE=1` writes the session's summary on quit to saves/logs/profile-<date-time>.txt and
   .json (#886): zones, GPU passes, the frame histogram, and every hitch with its game time, top zones and what was going on.
@@ -63,8 +68,10 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   too, splitting a GPU span over update code by name (GL_TIME_ELAPSED does not count GPU idle: a CPU-only span reads ~0).
 - **Perf budgets (#1690):** four reference scenes tagged `budget` (`perf/planet-view`, `perf/creatures-60`, `perf/water-shore`,
   `perf/factory-base`: 5 s warm-up, ~20 s on a fixed camera path; metrics "frame mean", "frame p95" and the scene's own cost).
-  The runner's "Perf budgets" step runs them 3 times under `gpu_lock.sh exclusive` and `tools/ci/perf_budgets.sh` judges the
-  medians against `tools/ci/perf_budgets.txt` (runner-only limits: today's median x1.25 for means, x1.35 for p95; 0 = not judged
+  The runner's "Perf budgets" step (a dispatch with `perf=true` only, #3568) runs them 3 times under `gpu_lock.sh exclusive` and
+  `tools/ci/perf_budgets.sh` judges the medians against the GPU vendor's file: `tools/ci/perf_budgets.txt` for NVIDIA,
+  `perf_budgets_<vendor>.txt` otherwise (`perf_budgets_intel.txt` uncalibrated; vendor not known: nothing judged; overrides
+  `PERF_BUDGETS_VENDOR`, `PERF_BUDGETS_FILE`) (runner-only limits: today's median x1.25 for means, x1.35 for p95; 0 = not judged
   yet). Up to 20% over a limit only flags (a warning); more than 20% over blocks once `PERF_BUDGETS_ENFORCE=1` (user ruling
   2026-11-23: the first week is report-only, and the step is `continue-on-error`). A lock timeout reports "not judged". A PR may
   raise a limit in the same diff with a reason. Not done yet: rerunning only the failing scene before failing.
@@ -92,7 +99,7 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   the PRs are merge-ready (user, 2026-11-14), never between fix rounds; re-check failures with targeted runs
   first. It is split (#1028): each test is tagged headless or local (`tools/regression.sh planet --list`);
   `--only headless` runs on the deweyserver runner (nightly, or `gh workflow run selfhosted.yml -r <branch> -f
-  regression=headless`), `--only local` (rendering, camera feel, perf and ms gates, menus) is what this PC runs. Erosion is the default terrain (#362, user 2026-11-15; `RAYLIBGAME_EROSION=0` = the old noise terrain for A/B): the first bench on a seed bakes ~80 s, cached with its save after that.
+  regression=headless`), `--only local` (rendering, camera feel, perf and ms gates, menus) is the half that needs a GPU (the PC ran it before 2026-12-19; historical: PC era; a gpu-job on devbox 2080 `mid` is the replacement). Erosion is the default terrain (#362, user 2026-11-15; `RAYLIBGAME_EROSION=0` = the old noise terrain for A/B): the first bench on a seed bakes ~80 s, cached with its save after that.
   Minor targeted tests are fine any time.
 - Known flaky: `--test-progression` (power chain, #372), `--test-animals` flee distance (#373). Re-run before
   treating a failure as a regression.
@@ -164,7 +171,105 @@ Every line a session reads stays in its context and is re-read on each later tur
   session vs subagent and model, calls and mean context, the context-size spread, and tool-result tokens by tool and by
   shell command type, weighted by how long they stay in context. About 1.5 min for a week.
 - deweyserver MCP lookups (#1875, #1878, #1879; code in `~/mcp-stack/rglib.py`, jobs in `~/mcp-stack/rgindex.py`, the
-  `rgindex` container): `code_find` / `code_refs` / `code_outline` / `code_grep` over shallow clones of staging, ladder
-  and develop with a universal-ctags index (refreshed every 15 min; answers name the indexed commit);
+  `rgindex` container): `code_find` / `code_refs` / `code_outline` / `code_grep` over shallow clones of staging and develop (the `ladder` branch was merged and retired 2026-11-29, #2381) with a universal-ctags index (refreshed every 15 min; answers name the indexed commit);
   `issue_search` (SQLite FTS5 over every issue, refreshed every 15 min); `runner_digest(hours)`, also posted to the
   board daily at 11:00 UTC; `morning_data(since)` for the morning report.
+
+## CI, sandbox and agent tools
+
+- `tools/ci/quarantine_list.sh [--names]` (#2328): prints the quarantined scenarios from `tools/ci/nightly_scenarios.txt` as known-failure lines; `--names` prints only the names.
+- `tools/ci/bisect_scenario.sh <scenario> <good> <bad> [extra game args]` (#1871): binary search over the first-parent commits in `<good>..<bad>`, each built and run in the deweyserver sandbox; `--dry` prints the commits and steps; a commit whose build fails is skipped.
+- Self-hosted CI CPU/GPU split (#3414, `.github/CI.md`): `package`, `linux-cpu` (headless scenarios in two 45-min steps, #1367) and the regression job run on label `cpu`; `linux-gpu` (terrain bit-exactness, fluid parity) and `perf` (full tier only) run on label `gpu`; `linux-gpu` is skipped when the plan has no GPU changes (#1392).
+- GNS-skip hazard (#3435): the sandbox and code_worker builds have no GameNetworkingSockets, so a `net/*` scenario prints "SKIP: not listening" and passes: `tests_pass` on a net scenario proves nothing. Evidence for one: a hosted CI null-GL shard, a selfhosted.yml run, or a local GNS build (`tools/build_gns.sh`, `-DENABLE_GNS=ON`; card ui-ux.gotcha-net-scenario-skip-without-gns).
+- Planted-failure check (#3715): `tools/ci/planted_failures.sh GAME [OUTDIR]` runs each guarded scenario twice - clean (must PASS) and with `RAYLIBGAME_PLANT=<fault>` set (must FAIL; a scenario that still passes with its fault planted guards nothing, #3435). Faults are one-line `PlantedFault(...)` branches (`src/engine/plantedfault.h`, cold call sites only). `tools/ci/test_planted_failures.sh` tests the script with stub games. Ten guarded scenarios: combat/armour-damage, factory/drill-deposit, creatures/miner-turn, fluid/lava-water, factory/rotary-pump, saves/roundtrip, terrain/mine-fragment-yield, build/multiblock-tank-parts, ui/status-bar, fluid/mass-ledger. Runner wiring (a periodic selfhosted.yml step) is not done yet.
+- `tools/cw-wait.sh [--minutes N] <job-id>...` (#2951, default 60): waits for code_worker jobs, polling every 30 s; run it with run_in_background. Exit 0 all done, 1 deadline, 2 usage.
+- `tools/delegate.sh <envelope.md> [name]` (docs/delegates/protocol.md): runs one delegate on a Qwen4 (`DELEGATE_MODEL=auto|pc|server`, #3108); the run folder holds out/REPORT.md and delegate.log; run it with run_in_background.
+- Nightly sanitizer (#3589): `tools/ci/sanitizer_run.sh` configures and builds `game_tests_san` (the ASan+UBSan unit-test target of #3526) in `build/ci-san` (override: `SAN_BUILD_DIR`) and runs it with `ASAN_OPTIONS`/`UBSAN_OPTIONS` set to `halt_on_error=1:print_stacktrace=1`, printing the exit code as a one-line summary and exiting non-zero when the suite fails. The `sanitizer` job of `.github/workflows/selfhosted.yml` runs it on the `cpu` runner label on the scheduled runs only (the nightly and weekly crons: `github.event_name == 'schedule'`), never on push or dispatch, and does not gate the `passed` job.
+
+## Testing and machine detail (moved from CLAUDE.md, #3584)
+
+- **Where tests run (#1016, `.github/CI.md`):** hosted CI ("CI ok", every PR: Windows + Linux builds, game_tests, static
+  checks) - don't rerun unit tests locally to check a PR; the **deweyserver runner** (`gh workflow run selfhosted.yml -r
+  <branch>`: GPU bit-exactness, headless scenarios, server/join tests, the headless regression half); **gpu-jobs**
+  (`gpu_job_add`: devbox 2080 `mid`, deweyserver UHD 630 `budget`) for rendering, UI, timing and the local regression
+  half (the PC did these before 2026-12-19; historical: PC era). Read CI with REST, wait with a deadline.
+- Runner results: the deweyserver MCP `ci_summary(run|branch)` (failures tagged known/NEW, no log download) and
+  `scenario_history(name)` (recent results, pass rate); the `runner-check` skill starts or waits for a run. Known
+  failures are listed in `tools/ci/known_failures.txt` with their issues: don't re-diagnose those.
+- Skills: `capture` (record and look), `runner-check`, `new-worktree`, `file-issue`; coordinator: `merge-pr`,
+  `playtest-build`, `morning-report`.
+- **Every test batch has a hard 15-minute limit** (`timeout 900 bash -c '...'`, per-test timeouts inside, every wait
+  loop with its own deadline). Check each run 15-45 s after starting it.
+- Light tests per change: the benches/scenarios for the feature and its neighbours. New tests are scenarios
+  (`tests/scenarios/`, `SCENARIO("area/name")`), not flags. Unit tests: GoogleTest blocks under `RAYLIBGAME_UNIT_TESTS`.
+- **Record what you verify (#478):** visual or on-screen behaviour changes get a short capture (the `capture` skill);
+  look at the contact sheet yourself before claiming the fix; report the capture path.
+- **The camera shows what a test tests**, and follows it. **Sim benches use `--sandbox`.** A bench camera inside terrain
+  looks like a rendering bug (#1428); #1442 flags it. Fix benches, not features (jump, turn, lift the camera).
+- **A green exit code is not a pass (#3224):** a sandbox run once returned 0 with a test failing. Before pushing or
+  labelling, check the log for `FAILED` (and the PASSED count against the tests that ran), not only the exit code.
+- Full regression (`tools/regression.sh planet`): ONE run, after all fixes are in and PRs are merge-ready; never between fix rounds.
+- Perf numbers are invalid while another session compiles or runs: time on a quiet machine (`RB_QUIET=<load>` and
+  `RB_CPUSET` in `~/rg-sandbox/rb.sh`, or a gpu-job) and record the tier. (Historical: PC era: this was a quiet slot on the
+  PC, requested without asking the user (user, 2026-12-13), guarded by the slot freeze and the PC showing as gaming or
+  playtest; superseded 2026-12-20, decisions.md "Quiet slots need no ask".)
+
+### The machine slot (historical: PC era), disk, notes on the share, sandbox
+
+- **Slot detail (historical: PC era; no slot is needed now, GPU work goes to gpu-jobs):** `tools/slot.sh status` shows the holder and the queue; batch your runs into one request. A slot guards
+  only session against session, not against the user: a run whose windows open unfocused needs no ask; still ask during a playtest, and before anything that takes focus or sends input (user, 2026-12-10, #3584).
+  Playtest builds and the runner stay -O3 (only agent and sandbox builds are -O1, #1758).
+
+- **Disk (#2065, user 2026-11-30; written for the PC's C: drive, historical: PC era; on the Linux hosts watch free space
+  under the lane's `build/` the same way):** C: filled with run output under `build/` (one bench run was 9.6 GB). Keep captures and bench
+  output on the share (`Z:\claude-media\...`, the recorder already writes there); a scratch run folder under `build/` older
+  than 2 days is moved to `claude-media/agent-runs/<checkout>/` by `tools/coord/disk_sweep.sh [--do] [--pressure]`
+  (also removes `build/gns`, `build/o3` unused for 7 days, old logs, merged clean worktrees). The coordinator runs it when C:
+  has under 20 GB free; delete your own scratch folders when a run is judged.
+- **Notes of note live on the share (user, 2026-11-30):** findings, plans, reviews, audits and design write-ups go to
+  `Z:\claude-media\notes\<area>\<YYYY-MM-DD>-<name>.md` (`media_list`/`media_get` read them; link the file from its issue
+  or PR), not only in a worktree's `build/` folder: deleting a worktree loses what is left there. Handoff files stay in
+  `build/` (the restart reads them), but anything the next session or the user should still find in a week is also copied
+  to the share. Decisions for `docs/notes/` stay in the repo.
+- Prefer the self-hosted runner for headless checks (below); GPU/display checks go to gpu-jobs (`gpu_job_add`).
+- **Build sandbox** (no slot needed): `tools/sandbox.sh` runs `$HOME/rg-sandbox/rb.sh` locally when it exists, otherwise ssh's to `devbox` (#5172). `~/rg-sandbox/rb.sh <pushed-branch> -- '<command>'` (push your branch first) builds it (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g. `'$TESTS --gtest_brief=1'`, `'$GAME --seed 42 --bench 1 --test-terrain-gpu'`, `'$GAME --seed 42 --bench 1 --cave-stats 400'` (cave tools need `--bench 1` to create the world). Use it for compile/unit/headless loops. (`tools/sandbox.sh` is the older wrapper; the house rule since 12-14 is rb.sh.)
+
+
+### Build gotchas
+
+- New worktree: copy the gitignored `CMakeUserPresets.json` in; configure with `-DGAME_OUTPUT_DIR=<worktree>/build/check/bin`;
+  if the first configure fails reading `a.exe` (antivirus scan), rerun it. (The `new-worktree` skill does this.)
+- No python. Source files are CRLF: use the Edit tool for multi-line edits (`perl -0`/sed multi-line edits silently fail).
+- Read build output for **warnings** in files you touched (#1378); `-Werror=format` fails the build since #1382.
+- An env switch with a typo silently runs the default path: grep the exact `getenv`/`EnvFlag` name before an A/B.
+  `EnvFlag()` treats unset, "", "0", "false", "off" as off.
+- Gotcha: some of main.cpp's argv loops (the early ones and the one-line ones) are a braceless `for (...) if (...)`; a new
+  `if` before such a body steals it. The main flag loop is braced.
+
+### Moved from CLAUDE.md (#4983)
+
+- Shell PATH: `export PATH="/c/Program Files/CMake/bin:/c/raylib/w64devkit/bin:$PATH"`.
+- Agent build: `cmake --build build/check -j 4` -> `build/check/bin/game.exe` (configure it with `cmake --preset agent`, which
+  sets `build/check`, `RAYLIBGAME_FAST_BUILD=ON` and `GAME_OUTPUT_DIR`; CMakePresets.json has no agent build preset); re-run
+  `cmake build/check` after adding a .cpp. Agent and sandbox builds are -O1 (`-DRAYLIBGAME_FAST_BUILD=ON`); timing or perf
+  numbers need -O3 (`=OFF`). The PostToolUse hook (`.claude/hooks/build-check.ps1`) rebuilds after each C++ edit and reports
+  errors and warnings in the edited file.
+- Don't overwrite the user's root `./game.exe` (their playtest build; a new build dir needs `-DGAME_OUTPUT_DIR=<dir>/bin`) or
+  close it while they playtest. New worktree: the `new-worktree` skill (copies the gitignored `CMakeUserPresets.json`,
+  configures `build/check`).
+- **Slot rules in full (historical: PC era; the slot is retired for agents):** `tools/slot.sh request <minutes> [quiet] <what>` (in the background; it returns "GO"), run, then
+  `tools/slot.sh free` (a hook refuses runs without it). At most 15 minutes a hold, one run at a time, subagents included
+  (`SLOT_PARALLEL=1` for a host+client run). `quiet` = nobody else compiles or runs (timing, A/B); `tools/slot.sh wait-quiet`
+  waits for someone's quiet window to end. No slot during a playtest.
+- **Home PC (user, 2026-11-30), the list (historical: PC era; the PC left the dev setup 2026-12-19):** game windows open unfocused; no real keyboard or mouse input into the desktop
+  (no computer-use tools, SendKeys or SendInput; scenario input is synthetic); helper processes start hidden (`-WindowStyle
+  Hidden`). Unfocused runs need no ask (user, 2026-12-10, #3584); ask during a playtest and before anything that takes focus
+  or sends input. A window that steals focus is an incident (`incidents.md`).
+- **Keep output out of context (#1874, #2213):** run builds, tests and sandbox jobs through `tools/quiet.sh -- <cmd>`; read
+  CI and logs through `gh_ci_summary`, `ci_summary`, `runner_digest`, `summarize_log(path=...)` or `tools/summarize_log.sh
+  <file> [focus]`. Look code up with deweyserver `code_find`, `code_refs`, `code_outline`, `code_grep`, then Read only the
+  lines you need (your own branch: grep your work tree). Run `tools/ci/prereview.sh` before labelling a PR `ready`.
+- **Test batches:** every batch has a hard 15-minute limit (`timeout 900 bash -c '...'`, every wait loop with its own
+  deadline). Check each run 15-45 s after starting it. Gate every run on the build's exit code and check the log for `FAILED`
+  too (#3224). New tests are scenarios (`tests/scenarios/`, `SCENARIO("area/name")`), not flags. Visual changes get a short
+  capture (the `capture` skill); look at the contact sheet yourself before claiming the fix (#478). Sim benches use `--sandbox`.

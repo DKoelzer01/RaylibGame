@@ -13,6 +13,11 @@ const UiPalette kPalettes[] = {
     { { 86, 180, 233, 255 }, { 213, 94, 0, 255 }, { 240, 228, 66, 255 }, { 230, 230, 230, 255 } },  // RedGreen
     { { 0, 158, 115, 255 }, { 204, 121, 167, 255 }, { 240, 240, 240, 255 }, { 0, 114, 178, 255 } }, // BlueYellow
 };
+const RolePalette kRoles[] = {
+    { { 230, 70, 70, 255 }, { 120, 200, 90, 255 }, { 90, 200, 255, 255 }, { 250, 210, 70, 255 }, { 255, 60, 40, 255 } },   // Normal: today's colours
+    { { 213, 94, 0, 255 }, { 86, 180, 233, 255 }, { 230, 230, 230, 255 }, { 240, 228, 66, 255 }, { 213, 94, 0, 255 } },    // RedGreen: hp,telegraph=bad; food=good; o2=info; pwr=warn
+    { { 204, 121, 167, 255 }, { 0, 158, 115, 255 }, { 240, 240, 240, 255 }, { 0, 114, 178, 255 }, { 204, 121, 167, 255 } }, // BlueYellow: hp,telegraph=bad; food=good; o2=warn; pwr=info
+};
 // RAYLIBGAME_COLOR_VISION=0/1/2 overrides the setting (benches and captures don't read settings.txt).
 int EnvMode() { static const int m = [] { const char* e = getenv("RAYLIBGAME_COLOR_VISION"); return e && *e ? atoi(e) : -1; }(); return m; }
 ColorVision gMode = EnvMode() >= 0 ? (ColorVision)EnvMode() : ColorVision::Normal;
@@ -25,6 +30,8 @@ void UiPalette_Set(ColorVision v) {
 ColorVision UiPalette_Mode() { return gMode; }
 const UiPalette& UiPaletteFor(ColorVision v) { return kPalettes[(int)v >= 0 && v < ColorVision::Count ? (int)v : 0]; }
 const UiPalette& Ui() { return UiPaletteFor(gMode); }
+const RolePalette& UiRolesFor(ColorVision v) { return kRoles[(int)v >= 0 && v < ColorVision::Count ? (int)v : 0]; }
+const RolePalette& UiRoles() { return UiRolesFor(gMode); }
 Color UiPalette_Lerp(float t) {
     t = std::clamp(t, 0.0f, 1.0f);
     const UiPalette& p = Ui();

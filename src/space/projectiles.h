@@ -52,7 +52,7 @@ const ProjKindSpec& Proj_Kind(ProjKind k);    // an unknown kind: the first row
 bool Proj_KindNamed(const std::string& id, ProjKind& out);
 int Proj_KindCount();
 // Whether shot `id` of `kind` breaks where it stops instead of landing (a roll from its id: the same on every run).
-bool Proj_Breaks(uint32_t id, ProjKind kind);
+bool Proj_Breaks(uint32_t id, ProjKind kind, float recoverBonus = 0.0f); // (#3433) breaks when Roll(id) < max(0, breakChance - recoverBonus)
 // One projectiles.txt line (tests); false with a reason.
 bool Proj_ParseKind(const std::string& line, ProjKindSpec& out, std::string* error = nullptr);
 
@@ -83,6 +83,7 @@ struct ProjSpawn {
     float addedAmount = 0.0f;
     DamageType addedType = DamageType::Heat;
     float critChance = 0.0f, critBonus = 0.0f; // (#3356) the launcher copy's crit stats, rolled when the shot hits
+    float recoverBonus = 0.0f; // (#3433) added to the chance this shot is recovered (the shooter's recover perk); 0: the kind row's own
     std::string launcher; // (#3359) the held launcher item that fired it ("": none); the ranged skill's key
     std::string item, itemData; // what was thrown (a recoverable kind lands as this; data: a composed weapon's record)
 };
@@ -110,6 +111,7 @@ struct ProjHit {
     float addedAmount = 0.0f;
     DamageType addedType = DamageType::Heat;
     float critChance = 0.0f, critBonus = 0.0f; // (#3356) the launcher copy's crit stats, rolled when the shot hits
+    float recoverBonus = 0.0f; // (#3433) added to the chance this shot is recovered (the shooter's recover perk); 0: the kind row's own
     std::string launcher; // (#3359) the held launcher item that fired it ("": none); the ranged skill's key
     bool authoritative = true;
     std::string item, itemData;

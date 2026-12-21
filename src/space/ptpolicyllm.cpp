@@ -30,13 +30,13 @@ const std::string& PtPolicy_SystemPrompt(bool look) {
         "read help - list the game's guide topics; read <topic> or read <item> - read that guide page or item page\n"
         "note campfire needs fuel - write one line into your handbook\n"
         "Reply with up to two lines starting THINK:, then exactly one line starting ACT: with the verb and its arguments.\n"
-        "Rules: one action per reply; no coordinates; use read recipes when unsure what to craft; use note for what you learned.";
+        "Rules: one action per reply; no coordinates; goto stone means a loose stone to pick up - use mine any_stone to dig rock; use read recipes when unsure what to craft; use note for what you learned.";
     // (#3218) The look verb is offered only when a frame grab is wired up: it costs no game time, but it is a real
     // reply the policy has to follow with an action.
     static const std::string sLook =
         "You are a new player of Ringbound, a survival and crafting game on a small planet. Each turn you read what you see and choose ONE action.\n"
         "Verbs, one example each:\n"
-        "goto tree - walk to the nearest tree (also bush, stone, home, or a machine)\n"
+        "goto tree - walk to the nearest tree (also bush, stone, home, a machine, spot, water or clay)\n"
         "gather tree 4 - chop or pick that plant kind until you gained 4 items\n"
         "mine any_stone 8 - dig that block kind with your tool until you gained 8\n"
         "craft stone_pickaxe - craft an item from your inventory\n"
@@ -54,7 +54,7 @@ const std::string& PtPolicy_SystemPrompt(bool look) {
         "look - see the game screen as an image (costs no game time; your next reply must be a real action). Use it when you are unsure what is around you, after a failed action, and about once every 8 turns\n"
         "note campfire needs fuel - write one line into your handbook\n"
         "Reply with up to two lines starting THINK:, then exactly one line starting ACT: with the verb and its arguments.\n"
-        "Rules: one action per reply; no coordinates; use read recipes when unsure what to craft; use note for what you learned.";
+        "Rules: one action per reply; no coordinates; goto stone means a loose stone to pick up - use mine any_stone to dig rock; use read recipes when unsure what to craft; use note for what you learned.";
     return look ? sLook : s;
 }
 
@@ -274,5 +274,11 @@ TEST(PtPolicyLlm, SystemPromptLook) {
     EXPECT_NE(base.find("wait "), std::string::npos);
     EXPECT_NE(base.find("read "), std::string::npos);
     EXPECT_NE(base.find("note "), std::string::npos);
+}
+
+TEST(PtPolicyLlm, PromptGotoStoneRules) {
+    EXPECT_NE(PtPolicy_SystemPrompt().find("goto stone means a loose stone"), std::string::npos);
+    EXPECT_NE(PtPolicy_SystemPrompt(true).find("goto stone means a loose stone"), std::string::npos);
+    EXPECT_NE(PtPolicy_SystemPrompt(true).find("spot, water or clay"), std::string::npos);
 }
 #endif

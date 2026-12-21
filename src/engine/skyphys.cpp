@@ -1,6 +1,7 @@
 #include "skyphys.h"
 #include "gpumem.h"
 #include "utils/logger.h"
+#include "envflag.h"
 
 #include "external/glad.h"
 #include <raylib.h>
@@ -165,18 +166,33 @@ void main()
         float tint = 0.35f, exposure = 10.0f;
     } S;
 
-    bool EnvOn() { const char* e = getenv("RAYLIBGAME_SKY_PHYS"); return !(e && e[0] == '0'); } // on by default (user, 2026-11-18); =0 off
+    bool EnvOn() { return EnvFlagOr("RAYLIBGAME_SKY_PHYS", true); } // on by default (user, 2026-11-18); #3042: "0", "false" or "off" also turn it off
 
     GLuint Program(const std::string& common, const char* body, const char* name)
     {
         const std::string fs = "#version 430\n" + common + body;
         const unsigned v = rlCompileShader(kVs, RL_VERTEX_SHADER), f = rlCompileShader(fs.c_str(), RL_FRAGMENT_SHADER);
         const unsigned p = (v && f) ? rlLoadShaderProgram(v, f) : 0;
+        glDeleteShader(v); glDeleteShader(f); // (#3043) the linked program keeps its own reference; the objects are not needed after linking
         if (!p) LOG_WARN("SkyPhys", "%s shader failed\n", name);
         return p;
     }
 
-    void MakeLut(Lut& l, int w, int h)
+    void UnloadPrograms() { // (#3043) release the programs that did link when initialization fails
+        if (S.progT) glDeleteProgram(S.progT);
+        if (S.progM) glDeleteProgram(S.progM);
+        if (S.progS) glDeleteProgram(S.progS);
+        if (S.progH) glDeleteProgram(S.progH);
+        S.progT = S.progM = S.progS = S.progH = 0;
+    }
+
+    void FreeLut(Lut& l) { // (#3043) safe on a LUT that was never made
+        if (l.fbo) glDeleteFramebuffers(1, &l.fbo);
+        if (l.tex) glDeleteTextures(1, &l.tex);
+        l.fbo = l.tex = 0;
+    }
+
+    bool MakeLut(Lut& l, int w, int h)
     {
         l.w = w; l.h = h;
         glGenTextures(1, &l.tex);
@@ -190,6 +206,13 @@ void main()
         glGenFramebuffers(1, &l.fbo);
         glBindFramebuffer(GL_FRAMEBUFFER, l.fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l.tex, 0);
+        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) { // (#3043) defensive: the RGBA16F attachment is not renderable
+            LOG_WARN("SkyPhys", "LUT framebuffer incomplete (%d x %d, status 0x%x): physical sky off\n", w, h, status);
+            FreeLut(l); // inside the GpuMemTag scope, so the skyphys tag uncounts it
+            return false;
+        }
+        return true;
     }
 
     bool Init()
@@ -206,15 +229,13 @@ void main()
         S.progM = Program(common, kFsMultiScatter, "multi-scattering");
         S.progS = Program(common, kFsSkyView, "sky-view");
         S.progH = Program(common, kFsHaze, "haze");
-        if (!S.progT || !S.progM || !S.progS || !S.progH) return false;
+        if (!S.progT || !S.progM || !S.progS || !S.progH) { UnloadPrograms(); return false; }
         GLint prevFbo = 0;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-        MakeLut(S.trans, 256, 64);
-        MakeLut(S.multi, 32, 32);
-        MakeLut(S.sky, 192, 108);
-        MakeLut(S.haze, 64, 128); // (#819)
+        const bool luts = MakeLut(S.trans, 256, 64) && MakeLut(S.multi, 32, 32) && MakeLut(S.sky, 192, 108) && MakeLut(S.haze, 64, 128); // (#819)
         glBindTexture(GL_TEXTURE_2D, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+        if (!luts) { FreeLut(S.trans); FreeLut(S.multi); FreeLut(S.sky); FreeLut(S.haze); UnloadPrograms(); return false; } // (#3043) the existing fallback: SkyPhys_On returns false, the old analytic sky is used
         glGenVertexArrays(1, &S.vao);
         LOG_INFO("SkyPhys", "physical sky on (tint %.2f, exposure %.1f)\n", S.tint, S.exposure);
         return true;
@@ -233,6 +254,16 @@ void main()
         if (lm >= 0) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, S.multi.tex); glUniform1i(lm, 1); }
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
+}
+
+// #4828: the tuned sun-elevation adapt of resources/skyphys.glsl:109 (SkyPhysSky's `adapt`, #897/#142) as branchless
+// C++, identical for every s in [-1, 1] (each smoothstep clamps, so the product equals the shader's s < 0.087 branch).
+// The seam for #4828's exposure part: unit tests pin it, later slices feed it to the haze LUT pass and the tone map.
+float SkyPhys_ExposureAdapt(float s)
+{
+    const auto ss = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
+    const auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
+    return mix(3.5f, 1.0f, ss(-0.05f, 0.087f, s)) * mix(1.0f / 3.5f, 1.0f, ss(-0.2f, -0.05f, s)) * mix(1.0f, 0.7f, ss(0.087f, 0.3f, s));
 }
 
 bool SkyPhys_On()
@@ -307,3 +338,62 @@ void SkyPhys_Update(float planetRadius, float airTop, float camDist, float sunCo
     if (blend) glEnable(GL_BLEND);
     if (cull) glEnable(GL_CULL_FACE);
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+
+// #3042: the documented off values turn the physical sky off; unset keeps it on. EnvOn is in this file's
+// anonymous namespace, so the test calls it directly.
+TEST(SkyPhysEnv, TheDocumentedOffValuesTurnItOff) {
+    const char* name = "RAYLIBGAME_SKY_PHYS";
+    auto setV = [name](const char* v) {
+#ifdef _WIN32
+        _putenv_s(name, v);
+#else
+        setenv(name, v, 1);
+#endif
+    };
+    setV("0");   EXPECT_FALSE(EnvOn());
+    setV("false"); EXPECT_FALSE(EnvOn());
+    setV("off"); EXPECT_FALSE(EnvOn());
+    setV("1");   EXPECT_TRUE(EnvOn());
+    setV("");    EXPECT_TRUE(EnvOn()) << "empty: the default";
+#ifdef _WIN32
+    setV("");
+#else
+    unsetenv(name);
+#endif
+    EXPECT_TRUE(EnvOn()) << "unset: the default";
+}
+
+TEST(SkyPhysExposure, ClosedFormMatchesTheTunedCurve) {
+    // chain transcribes resources/skyphys.glsl:109 verbatim (SkyPhysSky's `adapt`, #897/#142).
+    auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
+    auto smoothstep = [](float edge0, float edge1, float x) {
+        float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+    auto chain = [&](float s) -> float {
+        if (s < 0.087f) {
+            return mix(3.5f, 1.0f, smoothstep(-0.05f, 0.087f, s))
+                 * mix(1.0f / 3.5f, 1.0f, smoothstep(-0.2f, -0.05f, s));
+        } else {
+            return 1.0f
+                 * mix(1.0f, 0.7f, smoothstep(0.087f, 0.3f, s));
+        }
+    };
+
+    // 101 sample points from -1.0 to 1.0 in steps of 0.02.
+    for (int i = 0; i <= 100; ++i) {
+        float s = -1.0f + i * 0.02f;
+        EXPECT_NEAR(SkyPhys_ExposureAdapt(s), chain(s), 1e-4f) << "s=" << s;
+    }
+
+    // Anchor values at key transitions.
+    EXPECT_NEAR(SkyPhys_ExposureAdapt(-0.2f), 1.0f, 1e-4f);
+    EXPECT_NEAR(SkyPhys_ExposureAdapt(-0.05f), 3.5f, 1e-4f);
+    EXPECT_NEAR(SkyPhys_ExposureAdapt(0.087f), 1.0f, 1e-4f);
+    EXPECT_NEAR(SkyPhys_ExposureAdapt(0.3f), 0.7f, 1e-4f);
+    EXPECT_NEAR(SkyPhys_ExposureAdapt(1.0f), 0.7f, 1e-4f);
+}
+#endif // RAYLIBGAME_UNIT_TESTS

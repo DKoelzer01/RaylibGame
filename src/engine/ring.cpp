@@ -231,7 +231,7 @@ void RingSystem::update(Scene& world, const std::vector<DVec3>& foci) {
         if (!body) { it = promoted.erase(it); continue; }
         double d = 1e300;
         for (const DVec3& f : foci) d = std::min(d, (body->worldPos - f).length());
-        if (d > 1.6 * PromoteReach(rocks[rock]) && !(body->plots && body->plots->partCount() > 0)) {
+        if (d > 1.6 * PromoteReach(rocks[rock]) && !(body->plots && body->plots->hasContent())) {
             it = promoted.erase(it);
             demote(world, rock, body);
         } else ++it;
@@ -295,7 +295,7 @@ void RingSystem::promote(Scene& world, int rock) {
 
 void RingSystem::demote(Scene& world, int rock, Planetoid* body) {
     // Keep what the visit changed.
-    if ((body->edits && body->edits->strokes > 0) || (body->plots && body->plots->partCount() > 0) || !body->dirtyRegions.empty()) {
+    if ((body->edits && body->edits->strokes > 0) || (body->plots && body->plots->hasContent()) || !body->dirtyRegions.empty()) {
         RingRockState& s = dormant[rock];
         s.edits = body->edits;
         s.dirtyRegions = std::move(body->dirtyRegions);
@@ -467,12 +467,12 @@ void RingSystem::save(FILE* f, const std::string& dir) {
     std::vector<Item> items;
     for (auto& kv : promoted) {
         Planetoid* b = Planetoid::find(kv.second);
-        if (b && ((b->edits && b->edits->strokes > 0) || (b->plots && b->plots->partCount() > 0))) items.push_back({ kv.first, b->edits.get(), b->plots.get(), b, nullptr });
+        if (b && ((b->edits && b->edits->strokes > 0) || (b->plots && b->plots->hasContent()))) items.push_back({ kv.first, b->edits.get(), b->plots.get(), b, nullptr });
     }
     for (auto& kv : dormant) items.push_back({ kv.first, kv.second.edits.get(), kv.second.plots.get(), nullptr, &kv.second });
     for (const Item& it : items) {
         fprintf(f, "ringrock %d %d strokes %zu\n", ringNo, it.rock, it.edits ? it.edits->strokes : (size_t)0);
-        if (it.plots) it.plots->save(f); else fprintf(f, "plots2 0\n");
+        if (it.plots) it.plots->save(f, it.body ? it.body->netId : NetId_Make(NetKind::RingRock, ((uint64_t)NetId_NameHash(name.c_str()) << 32) | (uint32_t)it.rock)); else fprintf(f, "plots2 0\n");
         // Machine contents (a rock with a plot stays a voxel body, so usually from the simulation;
         // one loaded dormant and never visited keeps its saved lines).
         if (it.body) Factory::Save(f, it.body->id);
