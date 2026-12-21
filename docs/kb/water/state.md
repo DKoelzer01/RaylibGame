@@ -14,7 +14,8 @@ status: reviewed
 Open at 2026-12-04 (issue states read 2026-12-04; the list ages, check `issue_get`):
 
 **Simulation**
-- #968 (CPU and GPU diverge on a released reach), P1: parity is informational, not a gate.
+- #968 (CPU and GPU diverge on a released reach): moot - the GPU sim was deleted (ruling 2026-12-12, #4907); the
+  issue is deferred, to close.
 - #1504 (wide river dig never settles, ~7x step cost), P1.
 - #2205 (dam bench fails on staging): pool at 1.68 H over the crest; the weir passes about half the expected discharge;
   cause unknown.
