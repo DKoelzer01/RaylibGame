@@ -3,6 +3,8 @@
 #include "framepacer.h"
 
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <thread>
 
@@ -66,3 +68,124 @@ void FramePacer_Wait() {
     if (now < gNext) SleepUntil(gNext);
     gNext += period;
 }
+
+int FrameFenceRing::EndFrame() {
+    if (!create || !wait || !destroy) return 0;
+    const int cap = maxInFlight < 1 ? 1 : (maxInFlight > kCap ? kCap : maxInFlight);
+    if (count == kCap) { destroy(user, ring[head]); head = (head + 1) % kCap; --count; } // cannot happen below; never overflow
+    const Handle h = create(user);
+    if (h) { ring[(head + count) % kCap] = h; ++count; }
+    int waits = 0;
+    while (count >= cap) {
+        const Handle old = ring[head];
+        head = (head + 1) % kCap; --count;
+        if (!wait(user, old)) ++timeouts;
+        destroy(user, old);
+        ++waits;
+    }
+    return waits;
+}
+
+void FrameFenceRing::Clear() {
+    while (count > 0) { destroy(user, ring[head]); head = (head + 1) % kCap; --count; }
+}
+
+#if RAYLIBGAME_HEADLESS_PLATFORM
+// The EGL backend only (Linux, src/platform/rcore_headless.c). GL entry points are declared by hand, as in scene.cpp.
+extern "C" {
+    int RaylibHeadless_GLMode(void); // 1 = a real EGL context, 2 = the null GL
+    extern void* (*glad_glFenceSync)(unsigned, unsigned);
+    extern unsigned (*glad_glClientWaitSync)(void*, unsigned, unsigned long long);
+    extern void (*glad_glDeleteSync)(void*);
+}
+namespace {
+FrameFenceRing::Handle GlCreate(void*) { return (FrameFenceRing::Handle)(uintptr_t)glad_glFenceSync(0x9117 /*GL_SYNC_GPU_COMMANDS_COMPLETE*/, 0); }
+bool GlWait(void*, FrameFenceRing::Handle h) {
+    // GL_SYNC_FLUSH_COMMANDS_BIT: the fence's own commands are flushed; 1 s bound. ALREADY_SIGNALED 0x911A, CONDITION_SATISFIED 0x911C.
+    const unsigned r = glad_glClientWaitSync((void*)(uintptr_t)h, 0x1, 1000000000ULL);
+    if (r == 0x911A || r == 0x911C) return true;
+    static bool warned = false;
+    if (!warned) { warned = true; fprintf(stderr, "frame fence: wait %s (result 0x%x); continuing without it\n", r == 0x911B ? "timed out after 1 s" : "failed", r); }
+    return false;
+}
+void GlDestroy(void*, FrameFenceRing::Handle h) { glad_glDeleteSync((void*)(uintptr_t)h); }
+} // namespace
+#endif
+
+void FrameFence_EndFrame() {
+#if RAYLIBGAME_HEADLESS_PLATFORM
+    static const bool on = [] {
+        const char* v = std::getenv("RAYLIBGAME_FRAME_FENCE");
+        if (v && *v == '0') return false;
+        return RaylibHeadless_GLMode() == 1 && glad_glFenceSync && glad_glClientWaitSync && glad_glDeleteSync;
+    }();
+    if (!on) return;
+    static FrameFenceRing ring = [] { FrameFenceRing r; r.create = GlCreate; r.wait = GlWait; r.destroy = GlDestroy; return r; }();
+    ring.EndFrame();
+#endif
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include <vector>
+
+namespace {
+struct FakeGl {
+    std::vector<std::pair<char, unsigned long long>> log; // 'c' create, 'w' wait, 'd' destroy
+    unsigned long long next = 1;
+    bool timeout = false;
+};
+FrameFenceRing MakeRing(FakeGl& g, int depth) {
+    FrameFenceRing r;
+    r.user = &g;
+    r.maxInFlight = depth;
+    r.create = [](void* u) { auto& f = *static_cast<FakeGl*>(u); f.log.push_back({'c', f.next}); return f.next++; };
+    r.wait = [](void* u, FrameFenceRing::Handle h) { auto& f = *static_cast<FakeGl*>(u); f.log.push_back({'w', h}); return !f.timeout; };
+    r.destroy = [](void* u, FrameFenceRing::Handle h) { static_cast<FakeGl*>(u)->log.push_back({'d', h}); };
+    return r;
+}
+} // namespace
+
+TEST(FrameFenceRing, WaitsOnFrameNBeforeFrameNPlus2) {
+    FakeGl g; FrameFenceRing r = MakeRing(g, 2);
+    EXPECT_EQ(r.EndFrame(), 0); // frame 1 submitted: nothing to wait for
+    EXPECT_EQ(r.Pending(), 1);
+    EXPECT_EQ(r.EndFrame(), 1); // frame 2 submitted: wait on frame 1 before frame 3 starts
+    ASSERT_EQ(g.log.size(), 4u);
+    EXPECT_EQ(g.log[2], (std::pair<char, unsigned long long>{'w', 1}));
+    EXPECT_EQ(g.log[3], (std::pair<char, unsigned long long>{'d', 1}));
+    EXPECT_EQ(r.Pending(), 1);
+    r.EndFrame(); r.EndFrame();
+    EXPECT_EQ(r.Pending(), 1);
+    EXPECT_EQ(r.timeouts, 0);
+}
+
+TEST(FrameFenceRing, EveryCreatedFenceIsDestroyedOnce) {
+    FakeGl g; FrameFenceRing r = MakeRing(g, 2);
+    for (int i = 0; i < 20; ++i) r.EndFrame();
+    r.Clear();
+    int c = 0, d = 0;
+    for (auto& e : g.log) { c += e.first == 'c'; d += e.first == 'd'; }
+    EXPECT_EQ(c, 20); EXPECT_EQ(d, 20); EXPECT_EQ(r.Pending(), 0);
+}
+
+TEST(FrameFenceRing, TimeoutIsCountedAndDropsTheFence) {
+    FakeGl g; g.timeout = true; FrameFenceRing r = MakeRing(g, 2);
+    for (int i = 0; i < 5; ++i) r.EndFrame();
+    EXPECT_EQ(r.timeouts, 4);
+    EXPECT_EQ(r.Pending(), 1); // no stale handle kept
+}
+
+TEST(FrameFenceRing, DepthIsClampedAndMissingCallsAreSafe) {
+    FakeGl g; FrameFenceRing r = MakeRing(g, 0); // < 1 behaves as 1: wait on every frame's own fence
+    EXPECT_EQ(r.EndFrame(), 1);
+    EXPECT_EQ(r.Pending(), 0);
+    FrameFenceRing none;
+    EXPECT_EQ(none.EndFrame(), 0);
+    FakeGl g3; FrameFenceRing r3 = MakeRing(g3, 3);
+    r3.EndFrame(); r3.EndFrame();
+    EXPECT_EQ(r3.Pending(), 2);
+    EXPECT_EQ(r3.EndFrame(), 1);
+    EXPECT_EQ(r3.Pending(), 2);
+}
+#endif

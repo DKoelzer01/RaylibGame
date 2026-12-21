@@ -1,7 +1,7 @@
 #ifndef GEAR_H
 #define GEAR_H
 
-// (#3351) Rarity and affixes of an item copy. Record keys: r=<0..5>, a=<id>:<milli>,...
+// (#3351) Rarity and affixes of an item copy. Record keys: r=<0..5>, a=<id>:<milli>,..., u=<id>.
 // See docs/project/design/gear-rarity.md.
 #include <cstdint>
 #include <map>
@@ -50,6 +50,7 @@ std::vector<GearLine> Gear_AffixLines(const std::string& cls, const std::string&
 bool Gear_LoadUniques(const char* uniques = "resources/data/uniques.txt", const char* sets = "resources/data/sets.txt");
 bool Gear_LoadUniquesText(const std::string& uniquesText, const std::string& setsText);
 const GearUnique* Gear_Unique(const std::string& id);
+const GearUnique* Gear_UniqueOf(const std::string& data); // (#3357) unique named by `u=`
 const std::vector<GearUnique>& Gear_Uniques();
 const GearSetDef* Gear_Set(const std::string& id);
 const std::vector<GearSetDef>& Gear_Sets();
