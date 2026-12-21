@@ -1876,3 +1876,11 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
   changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
   run still writes its runs/*.json (rc 124, partial data).
+
+## Lane cap 8 for a day; Sonnet subagents when the local route stalls (user, 2026-12-20, 21:48 CST)
+- The concurrent lane-run cap is 8 for one day (until 2026-12-21 21:48 CST), then back to the normal formula; 9 lanes were
+  waiting for a seat. Planner compares spend with work landed after the day.
+- When the week's spending pace is below 1.10x (slots_status `week_ratio` < 1.10) and a lane's task has waited on the
+  local route (delegate or code_worker) for more than 15 minutes, the lane may implement that task with a Sonnet subagent
+  instead: it edits directly, builds and tests in the sandbox and opens the PR. Slot lease, issue-per-task, review rules,
+  CI before ready and backgrounded -O3 runs stay. At 1.10x or above, the local route only.
