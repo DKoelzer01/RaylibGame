@@ -130,7 +130,10 @@ SCENARIO("factory/anvil-workpiece") {
         }
         if (c.t < at + 0.5) return false;
         int q = -1;
+        std::string seen;
+        for (const InvSlot& sl : inventory.grid()) if (!sl.empty() && sl.id.find("iron_") == 0) seen += sl.id + "[" + sl.data + "] ";
         for (const InvSlot& sl : inventory.grid()) if (!sl.empty() && sl.id == "iron_hammer_head" && sl.hasData()) q = ItemData::GetInt(sl.data, "q", 100);
+        c.note("strikes " + std::to_string(headStrikes) + ", inventory: " + seen);
         c.check("the head carries a forged quality", q >= 0);
         c.check("Fine, not Common (110 and over)", q >= 110, std::to_string(q));
         c.check("under the bronze anvil's cap", q <= 118, std::to_string(q));

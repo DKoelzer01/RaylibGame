@@ -6508,20 +6508,24 @@ TEST(Factory, AStruckHeadCarriesTheForgedQuality) {
     PlotSim& ps = *FindPlot(7, 98);
     Machine& anvil = ps.machines[0];
     long long made = 0; int active = 0;
+    int strokesPlayed = 0;
     auto forge = [&]() -> const Stack* {
         for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{};
+        strokesPlayed = 0;
         anvil.pick = tables.item("iron_hammer_head");
         int b = 0;
         InsertInto(anvil, tables.item("iron_ingot"), 1, false, b);
         for (int t = 0; t < 900; ++t) {
             anvil.strokes = 1; anvil.dirty = true;
             TickPlot(ps, 1, made, active);
+            ++strokesPlayed;
             for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && anvil.out[q].item == tables.item("iron_hammer_head")) return &anvil.out[q];
         }
         return nullptr;
     };
     const Stack* h = forge();
     ASSERT_NE(h, nullptr);
+    EXPECT_GE(strokesPlayed, 20) << "a head takes as many strikes as its pattern has strokes";
     EXPECT_GE(ItemData::GetInt(h->data, "q", 100), 110) << "Fine, not Common";
     EXPECT_LE(ItemData::GetInt(h->data, "q", 100), 118);
     EXPECT_EQ(anvil.quality, 100) << "used once";
