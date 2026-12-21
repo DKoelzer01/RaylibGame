@@ -168,7 +168,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         if (eq == std::string::npos) continue;
         Recipe r;
         std::istringstream out(line.substr(0, eq));
-        out >> r.output >> r.outputCount;
+        out >> r.output >> r.outputCount >> r.variant; // (#1614) "lv_motor 1 blueprint_lv_motor = ...": a cheaper variant, known with its blueprint
         for (const std::string& in : Split(line.substr(eq + 1), ',')) {
             std::istringstream is(in);
             std::string id;
