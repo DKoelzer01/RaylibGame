@@ -1837,3 +1837,39 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   re-applies and wakes only its region), for render meshes, and for sim and thread jobs, so an edit in one area never
   updates the whole megabase plot. Region size, cross-border nets and the save format come from the Factory lane's design
   read on #4876 (Planner review before any build).
+
+## RSI is local-model only (user, 2026-12-20, via Infra board 5205)
+- The RSI epic (lane task 336, #4220) stays open but moves off Claude: it is tagged `local` and only local-model
+  sessions lead its steps. Benchmarking continues as planned; the local models take the work over once the user is
+  satisfied with their quality. Claude lanes (Tools & CI included) stop RSI work and leave their state in the plan or run
+  notes for the local lead.
+
+## Lane tasks carry a workflow tag: claude, local or both (user, 2026-12-20, via Infra board 5205)
+- User: "If something is marked both, either can do it; if something is marked only 1 or the other, only what is tagged
+  can take the task as the lead." Set with `lane_task_add` / `lane_task_update(workflow=...)`; retagging an epic retags
+  its open steps.
+- Defaults: a step takes its epic's tag; tasks in the local lanes (c23-c26) are `local`; everything else is `claude`.
+  Tag `both` wherever either workflow may lead. `task_next` hands a session only its own workflow's tasks (or `both`),
+  and a session of the other workflow is refused when it sets the task in_progress.
+
+## Finished scratch branches may be deleted without asking (user, 2026-12-20, 18:26 CST)
+- The Planner may delete a scratch branch (tmp/*, debug-only, not for merge) without asking once it is done and holds
+  nothing of value: no open PR uses it, and its commits are throwaway (debug flags, probes) or already on staging. Check
+  `git log origin/staging..<branch>` first. Feature branches and anything with unmerged work still need the user's OK.
+
+## Splat renderer extensions approved (user, 2026-12-20, 19:50 CST, #3834)
+- Beyond the 12-11 scope (nebulae, corona, ring dust, comet tails, gate portals, dev-only debug views), the splat
+  renderer may also do, in this order: GPU particle FX replacing the CPU particle pool (#5000), magic and mana glow
+  volumes (#5001), far space objects as splat dust (#5002), far-forest canopy impostors (#5003, lowest; coordinate with
+  the flora impostor LOD). Each starts after the 100k/1M-splat measurement on both GPU tiers. On the budget tier keep
+  splat counts low and splats small. Splats stay out of lit-world geometry, shadows and collision.
+
+## Lane runs: long subagents in the background, active runs extend to 300 min (user, 2026-12-20, 20:59 CST)
+- Lane runs end at `timeout 180m`; a run blocked on a foreground subagent was killed mid-work and lost its summary and
+  cost record (Water lane, 12-20). Rule (Planner board 5354; user 21:05 CST: every -O3 run is backgrounded): any -O3
+  build, bench, A/B loop or capture, whatever its length, and any other subagent work expected to take over ~20 min, runs
+  in the background (`run_in_background=true` for the subagent, and for the command inside the subagent), never as a
+  foreground task. The run notes it in its task, ends, and picks up the result next run.
+- User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
+  changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
+  run still writes its runs/*.json (rc 124, partial data).

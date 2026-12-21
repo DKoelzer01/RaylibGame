@@ -280,7 +280,10 @@ void Projectiles_Step(Scene& world, float dt) {
         Planetoid* body = Planetoid::findNet(p.s.body);
         const ProjKindSpec& spec = Proj_Kind(p.s.kind);
         bool gone = !body;
-        if (!gone && gClock - p.born > spec.life) { Tell(p, ProjEvent::Expire, p.s.pos, p.s.pos, p.s.pos); gone = true; }
+        // (#3557) Weaker pull -> longer life: stretched by the same gravity factor as below, never shrunk.
+        const float gScale = body ? Fluid::GravityScale(*body) * spec.gravity * p.s.gravityScale : 0.0f;
+        const float life = spec.life * std::max(1.0f, 1.0f / std::max(gScale, 0.05f));
+        if (!gone && gClock - p.born > life) { Tell(p, ProjEvent::Expire, p.s.pos, p.s.pos, p.s.pos); gone = true; }
         if (!gone) {
             const Vector3 up = Vector3Normalize(p.s.pos.toFloat());
             const float g = 9.81f * Fluid::GravityScale(*body) * spec.gravity * p.s.gravityScale;
@@ -613,6 +616,15 @@ TEST(Projectiles, KindsComeFromTheDataFileWithTheCreatureShotsFirst) {
     EXPECT_FALSE(Proj_KindNamed("no_such_kind", k));
 }
 
+TEST(Projectiles, ThrownSpearsAndArrowsLiveThirtySeconds) {
+    for (const char* id : { "thrown_spear", "arrow_flint", "arrow_bronze", "arrow_iron" }) {
+        ProjKind k;
+        ASSERT_TRUE(Proj_KindNamed(id, k)) << id;
+        EXPECT_FLOAT_EQ(Proj_Kind(k).life, 30.0f) << id;
+        EXPECT_EQ(Proj_Kind(k).recover, "self") << id;
+    }
+}
+
 TEST(Projectiles, SpellBoltRowsHaveTheBoltLook) { // (#2711)
     ProjKind k;
     for (const char* id : { "spell_bolt", "spell_bolt_fire", "spell_bolt_frost", "spell_bolt_life", "spell_bolt_storm", "spell_bolt_shard", "spell_bolt_rot" }) {
@@ -732,5 +744,44 @@ TEST(Projectiles, PreviewShotUnknownBodyIsEmpty) {
     s.body = 0xDEADBEEFull;
     DVec3 out[8];
     EXPECT_EQ(Proj_PreviewShot(s, out, 8), 0);
+}
+#include <memory>
+#include "unit_helpers.h"
+
+TEST(Projectiles, AnExpiredShotCarriesItsPositionAndLifeScalesWithGravity) { // (#3557)
+    ProjKind k;
+    ASSERT_TRUE(Proj_KindNamed("thrown_stone", k));
+    ASSERT_FLOAT_EQ(Proj_Kind(k).life, 8.0f) << "projectiles.txt: thrown_stone's life (s)";
+    ProjHit got; bool seen = false;
+    Projectiles_SetListener(9, [&](const ProjHit& h) { got = h; seen = true; return ProjNext::Stop; });
+    Projectiles_Reset();
+    // 1 g: the body is its own home planet (FluidGravityScale: home == &b -> exactly 1).
+    auto body = std::make_unique<Planetoid>("unit-expire-1g", DVec3{0, 0, 0}, Vector3{0, 0, 0}, 1.0f, 42u, 1000.0f);
+    body->kind = BodyKind::Planet; body->netId = 0x3557A1;
+    ProjSpawn s; s.body = body->netId; s.kind = k; s.pos = {0, 4000, 0}; s.vel = {10, 0, 0}; s.targets = 0; s.listener = 9;
+    Projectiles_Spawn(s);
+    EXPECT_EQ(Projectiles_Count(), 1);
+    for (int i = 0; i < 7; ++i) Projectiles_Step(UnitTest::FieldOnlyScene(), 1.0f); // 7 s of an 8 s life
+    EXPECT_EQ(Projectiles_Count(), 1); EXPECT_FALSE(seen);
+    for (int i = 0; i < 2; ++i) Projectiles_Step(UnitTest::FieldOnlyScene(), 1.0f);
+    EXPECT_EQ(Projectiles_Count(), 0) << "expired by 9 s";
+    ASSERT_TRUE(seen);
+    EXPECT_EQ(got.what, ProjEvent::Expire);
+    EXPECT_EQ(got.rest.x, got.pos.x); EXPECT_EQ(got.rest.y, got.pos.y); EXPECT_EQ(got.rest.z, got.pos.z);
+    EXPECT_GT(got.pos.y, 3000.0) << "expired in flight, far above the 1 km body";
+    body.reset(); // unregisters before the next phase: it must not be picked as the home planet
+    // 1/4 g: home at 8, body at 2 -> FluidGravityScale 0.25 -> life x4 = 32 s: still flying at 9 s.
+    auto home = std::make_unique<Planetoid>("unit-expire-home", DVec3{0, 0, 0}, Vector3{0, 0, 0}, 1.0f, 42u, 1000.0f);
+    home->kind = BodyKind::Planet; home->netId = 0x3557B1; home->surfaceGravity = 8.0f;
+    auto low = std::make_unique<Planetoid>("unit-expire-low", DVec3{0, 0, 0}, Vector3{0, 0, 0}, 1.0f, 42u, 1000.0f);
+    low->netId = 0x3557B2; low->surfaceGravity = 2.0f;
+    ProjSpawn t; t.body = low->netId; t.kind = k; t.pos = {0, 4000, 0}; t.vel = {10, 0, 0}; t.targets = 0; t.listener = 9;
+    Projectiles_Spawn(t);
+    seen = false;
+    for (int i = 0; i < 9; ++i) Projectiles_Step(UnitTest::FieldOnlyScene(), 1.0f);
+    EXPECT_EQ(Projectiles_Count(), 1) << "0.25 g outlives the 8 s row life (32 s scaled)";
+    EXPECT_FALSE(seen);
+    Projectiles_SetListener(9, nullptr);
+    Projectiles_Reset();
 }
 #endif

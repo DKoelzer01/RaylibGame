@@ -14,7 +14,8 @@ status: reviewed
 Answers of the area owner. "Unknown" means nobody knows yet: do not write a spec that assumes an answer.
 
 **Answered**
-- Frames default: off on staging until F8a merges (approved by the user; waits for the coordinator). Which systems
+- Frames default: on by default on staging (PR #4310); escape `RAYLIBGAME_FRAMES=0` turns frames off for one
+  playtest. The default-on must not reach develop until the user has played with it. Which systems
   still read render-origin floats with frames on: not listed anywhere; F8b (#2113) and the renderOrigin ratchet
   (static check 4) are the count.
 - CPU against GPU: moot since the GPU sim was deleted (12-19, #4907); the CPU kernel is the only one

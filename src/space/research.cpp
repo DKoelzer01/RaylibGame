@@ -255,6 +255,17 @@ std::vector<std::string> Research_AddUnits(ResearchState& s, int tier, int units
     return done;
 }
 
+int Research_GrantNote(ResearchState& s, const std::string& id, int units) {
+    const ResearchNode* n = Research_Find(id);
+    if (!n || s.Done(id) || units <= 0) return 0;
+    const int need = std::max(1, (int)std::lround(n->units * (double)WorldLengthFactor())); // (#4284) preset-scaled cost
+    const int cap = (int)(need * (n->core ? 0.25 : 0.5)); // (#1614 Q6) notes contribute at most this fraction
+    int& have = s.progress[id];
+    const int take = std::min(units, std::max(0, cap - have));
+    have += take;
+    return take;
+}
+
 ResearchState& Research_Team(int team) { return teams[team]; }
 void Research_Reset() { teams.clear(); }
 std::string Research_TeamText(int team) { auto it = teams.find(team); return it == teams.end() ? std::string() : it->second.Text(); }
@@ -395,6 +406,27 @@ TEST(Research, LengthPresetScalesNodeUnits) {
         EXPECT_TRUE(s.Done("wire_drawing"));
     }
     World_SetLength(WorldLength::Normal);
+}
+
+TEST(Research, NotesGrantUnitsUpToTheirFractionOfANode) {
+    ASSERT_TRUE(Research_Load());
+    ResearchState s;
+    auto G = Research_GrantNote;
+    // branch "steam_assembler" (tier 3, units 30)
+    EXPECT_EQ(G(s, "steam_assembler", 999), 15);
+    EXPECT_EQ(s.progress.at("steam_assembler"), 15);
+    EXPECT_FALSE(s.Done("steam_assembler")) << "notes never finish a node";
+    EXPECT_EQ(G(s, "steam_assembler", 5), 0) << "at the cap";
+    // core "wire_drawing" (tier 3, units 20)
+    EXPECT_EQ(G(s, "wire_drawing", 999), 5) << "25% of 20";
+    EXPECT_EQ(s.progress.at("wire_drawing"), 5);
+    s.progress["steam_assembler"] = 20;
+    EXPECT_EQ(G(s, "steam_assembler", 10), 0) << "progress past the cap";
+    EXPECT_EQ(G(s, "no_such_node", 5), 0);
+    s.done.insert("wire_drawing");
+    EXPECT_EQ(G(s, "wire_drawing", 5), 0) << "done node";
+    EXPECT_EQ(G(s, "steam_assembler", 0), 0) << "zero units";
+    EXPECT_TRUE(s.queue.empty());
 }
 
 // (#1886) The queue changes the tab makes, and a host takes from a client: only what the team may queue.

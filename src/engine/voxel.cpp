@@ -225,8 +225,12 @@ struct PlanetField::GridNodeCache {
     Shard& shardOf(const Key& k) { return shards[Hash()(k) >> 58]; }
 };
 
+static PlanetField::OreHook& DefaultOreHook() { static PlanetField::OreHook h; return h; }
+void PlanetField::SetDefaultOreHook(OreHook h) { DefaultOreHook() = std::move(h); }
+
 PlanetField::PlanetField(unsigned int seed, float radius_, bool moon_)
     : radius(radius_), mantleRadius(radius_ * (1.0f - 0.015f)), moon(moon_) {
+    if (!moon_) oreHook = DefaultOreHook();
     oreSeed = seed ^ 0x0e5e0e5u;
     riverSeed = seed;
     riverState = std::make_shared<RiverState>();
@@ -5768,6 +5772,7 @@ int PlanetField::oreKind(Vector3 p, float depth) const {
                 if (const int k = CrystalCaveGemAt(caves, p, veins.fractal(2, p.x * 6.0f + 211.0f, p.y * 6.0f, p.z * 6.0f), quartz, amethyst); k >= 0) return k;
         }
     }
+    if (oreHook) if (const int k = oreHook(*this, p, depth); k >= 0) return k; // (#4308) the magic layer's mana_steel
     // Scattered pockets of the common ores and coal, more of them near the surface.
     const float pocket = veins.fractal(1, p.x * 4.0f, p.y * 4.0f, p.z * 4.0f);
     const float threshold = 0.72f + kDepth.pocketFadeThreshold * std::clamp((depth - kDepth.pocketFadeStart) / kDepth.pocketFadeSpan, 0.0f, 1.0f) - 0.08f * (gen.resources - 1.0f); // #504: richer, more pockets
