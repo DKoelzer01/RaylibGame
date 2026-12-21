@@ -135,7 +135,7 @@ def get_session_area(cwd, transcript=''):
     return ''
 
 
-def _remaining(floor=0.0):
+def _remaining():
     return _deadline[0] - time.monotonic() if _deadline[0] else BUDGET
 
 
@@ -336,8 +336,8 @@ def decide(hook, env, now=None):
         size = os.path.getsize(transcript)
         if n > 0 and size > off:
             with open(transcript, 'rb') as fh:
-                fh.seek(off)
-                buf = fh.read(size - off).decode('utf-8', errors='replace')
+                fh.seek(max(off, size - TAIL_BYTES))  # only the tail, however much the transcript grew
+                buf = fh.read(size - fh.tell()).decode('utf-8', errors='replace')
             if re.search(r'"type"\s*:\s*"tool_use"', buf):
                 n = 0
     if n >= CAP:
