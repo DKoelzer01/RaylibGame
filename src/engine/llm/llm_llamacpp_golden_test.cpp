@@ -68,7 +68,7 @@ TEST(LlmLlamaCppGolden, Qwen3TwinLogitsMatch) {
 
     std::vector<int32_t> tokens(tokenBytes.size() / sizeof(int32_t));
     std::vector<float> golden(goldenBytes.size() / sizeof(float));
-    ASSERT_GE(tokens.size(), 2u);
+    ASSERT_GE(tokens.size(), 3u);
     ASSERT_EQ(golden.size(), static_cast<size_t>(model.vocab));
     std::memcpy(tokens.data(), tokenBytes.data(), tokens.size() * sizeof(int32_t));
     std::memcpy(golden.data(), goldenBytes.data(), golden.size() * sizeof(float));
