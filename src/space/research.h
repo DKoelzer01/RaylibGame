@@ -70,7 +70,7 @@ std::vector<std::string> Research_AddUnits(ResearchState& s, int tier, int units
 // progress at or past the cap).
 int Research_GrantNote(ResearchState& s, const std::string& node, int units);
 
-// (#1614) A research note item "note_<nodeId>" names a node; reading it grants units via Research_GrantNote (caps apply).
+// (#1614) A research note item "<nodeId>_note" names a node; reading it grants units via Research_GrantNote (caps apply).
 std::string ResearchNote_NodeFor(const std::string& item); // the node id the item names, "" if not a note
 int ResearchNote_Units(const std::string& node);           // one note's units: 10% of the node's, at least 2; 0 if unknown
 int Research_GrantNoteItem(ResearchState& s, const std::string& item); // parse the item id and grant: units applied

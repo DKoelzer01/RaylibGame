@@ -267,8 +267,9 @@ int Research_GrantNote(ResearchState& s, const std::string& id, int units) {
 }
 
 std::string ResearchNote_NodeFor(const std::string& item) {
-    if (item.rfind("note_", 0) != 0) return "";
-    const std::string id = item.substr(5);
+    static const std::string kSuffix = "_note";
+    if (item.size() <= kSuffix.size() || item.compare(item.size() - kSuffix.size(), kSuffix.size(), kSuffix) != 0) return "";
+    const std::string id = item.substr(0, item.size() - kSuffix.size());
     return Research_Find(id) ? id : std::string();
 }
 int ResearchNote_Units(const std::string& node) {
@@ -446,15 +447,15 @@ TEST(Research, NotesGrantUnitsUpToTheirFractionOfANode) {
 // (#1614) Note ids name nodes; a note grants 10% of the node's units, up to Research_GrantNote's cap.
 TEST(Research, NoteItemsNameNodesAndGrantTheirUnits) {
     ASSERT_TRUE(Research_Load());
-    EXPECT_EQ(ResearchNote_NodeFor("note_wire_drawing"), "wire_drawing");
-    EXPECT_EQ(ResearchNote_NodeFor("note_not_a_node"), "");
+    EXPECT_EQ(ResearchNote_NodeFor("wire_drawing_note"), "wire_drawing");
+    EXPECT_EQ(ResearchNote_NodeFor("not_a_node_note"), "");
     EXPECT_EQ(ResearchNote_Units("wire_drawing"), 2) << "10% of 20, at least 2";
     ResearchState s;
-    EXPECT_EQ(Research_GrantNoteItem(s, "note_wire_drawing"), 2);
-    EXPECT_EQ(Research_GrantNoteItem(s, "note_wire_drawing"), 2);
-    EXPECT_EQ(Research_GrantNoteItem(s, "note_wire_drawing"), 1) << "the 25% cap of a 20-unit core node";
+    EXPECT_EQ(Research_GrantNoteItem(s, "wire_drawing_note"), 2);
+    EXPECT_EQ(Research_GrantNoteItem(s, "wire_drawing_note"), 2);
+    EXPECT_EQ(Research_GrantNoteItem(s, "wire_drawing_note"), 1) << "the 25% cap of a 20-unit core node";
     EXPECT_EQ(s.progress["wire_drawing"], 5);
-    EXPECT_EQ(Research_GrantNoteItem(s, "note_wire_drawing"), 0) << "at the cap";
+    EXPECT_EQ(Research_GrantNoteItem(s, "wire_drawing_note"), 0) << "at the cap";
     EXPECT_FALSE(s.Done("wire_drawing")) << "notes never finish a node";
     EXPECT_EQ(Research_GrantNoteItem(s, "not_a_note"), 0);
 }

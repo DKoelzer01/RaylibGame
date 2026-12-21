@@ -1073,7 +1073,7 @@ TEST(Survival, EveryResearchNodeHasANoteItem) {
     ASSERT_TRUE(Research_Load());
     int notes = 0;
     for (const ResearchNode& n : Research_Nodes()) {
-        const std::string id = "note_" + n.id;
+        const std::string id = n.id + "_note";
         EXPECT_NE(itemDB.find(id), nullptr) << id << " is missing from resources/data/items.txt";
         ++notes;
     }
@@ -1086,7 +1086,7 @@ TEST(Survival, ReadingANoteConsumesItAndGrantsItsUnits) {
     ASSERT_TRUE(Research_Load());
     World_SetLength(WorldLength::Normal);
     Research_Reset();
-    const char* kNote = "note_wire_drawing"; // core, units 20: a note grants 2, cap 5
+    const char* kNote = "wire_drawing_note"; // core, units 20: a note grants 2, cap 5
     SurvivalState s; Inventory inv; const SuitStats stats{};
     const int team = ResearchTab_Team();
     inv.add(kNote, 2);
