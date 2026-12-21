@@ -71,6 +71,7 @@
 #include <sstream>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <tuple>
@@ -1696,7 +1697,13 @@ float Animals_CaveSiteLight(const Planetoid& body, Vector3 floor, Vector3 up, bo
 void Animals_CaveSpawnNow() { lastCaveSpawn = -1e9; }
 void Animals_ResetCaveSpawns() { spawnChunks.clear(); caveSpawned = 0; caveSites = 0; lastCaveSpawn = -1e9; }
 
+static bool AnimalsFrozen() { // (#4268) RAYLIBGAME_ANIMALS=0: the static-look scenarios need no animals moving
+    const char* e = getenv("RAYLIBGAME_ANIMALS");
+    return e && e[0] == '0';
+}
+
 void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
+    if (AnimalsFrozen()) return; // (#4268) frozen scene: no animals at all
     const auto t0 = std::chrono::steady_clock::now();
     simClock += dt; // the attack wind-up and the bite cooldown run on it (#165): tests step animals many times a frame
     LoadSpecies();
@@ -4801,6 +4808,23 @@ TEST(AnimalPath, WrappersForwardToTheSearch) { // (#3776)
     EXPECT_EQ(Animals_PathPlanCount(), before + 1);
     EXPECT_FALSE(route.empty()); // 10 m route found on flat ground
 }
+
+TEST(AnimalsStaticLook, EnvSwitchFreezesUpdate) { // (#4268)
+    auto setV = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_ANIMALS", v); // an empty value removes it
+#else
+        setenv("RAYLIBGAME_ANIMALS", v, 1);
+#endif
+    };
+    setV("0"); EXPECT_TRUE(AnimalsFrozen());
+    setV("1"); EXPECT_FALSE(AnimalsFrozen());
+    setV("");  EXPECT_FALSE(AnimalsFrozen()); // empty = unset = default
+#ifndef _WIN32
+    unsetenv("RAYLIBGAME_ANIMALS"); EXPECT_FALSE(AnimalsFrozen());
+#endif
+}
+
 // (#3758) The last hit's damage defaults to zero and round-trips an assignment.
 TEST(DealtDamage, FieldDefaultsToZero) {
     SurvivalState sv;
