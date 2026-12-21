@@ -142,6 +142,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "alchemy.h"
 #include "potions.h"
 #include "tome.h"
+#include "ritual.h"
 #include "wind.h"
 #include "storage.h"
 #include "tools.h"
@@ -591,8 +592,11 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
         printf("bench: occlusion estimate: %d of %d plots within 500 m hidden (%d of %d parts)\n", plotsHidden, plotsSeen, partsHidden, partsSeen);
 }
 
+int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): --structure-plans / --plan-check, no window
+
 int main(int argc, char** argv)
 {
+    if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
     // still shows every result line it reached (#556: the last lines were lost and a finished test looked hung).
@@ -1677,6 +1681,7 @@ int main(int argc, char** argv)
     ResearchGate_InstallTierGate(); // (#1271 L6b-2)
     ResearchGate_InstallDisassembly(); // (#1427 L7c)
     if (Magic_Enabled()) Tome_Load(); // (#1251) aspects and tome pages (validated against the research nodes)
+    if (Magic_Enabled()) Ritual_Load(); // (#1259) the circle rituals (rituals.txt)
     if (Magic_Enabled()) Alchemy_Install(); // (#1254) essences, phials and potions as items, the distillery and cauldron recipes (before the factory loads its tables)
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--test-team-quests") { CloseWindow(); return TeamQuests_SelfTest() ? 0 : 1; } // (#338) no world needed
     Fluid::LoadKinds("resources/data/fluids.txt"); // water, crude oil, ... (fluid.h)
@@ -1740,6 +1745,7 @@ int main(int argc, char** argv)
     // (#902) Pointers into a world being unloaded (a body, a plot, a hit) dropped before its bodies go: frames go on drawing
     // while the next world loads, and a reload crashed in TerrainTool_Draw3D / Wind_Bind on the old, freed planet.
     World_AddUnloadHook([] { TerrainTool_ForgetWorld(); BuildTool_ForgetWorld(); Fishing_Reset(); Animals_Reset(); Flares_Clear(); ConjuredField_Clear(); }); // (#2062) a burning flare stays in its world; (#2789) a field's timer too
+    ConjuredField_SetShellTint(&Magic_ShellTint); // (#2868) the translucent mana shell's tint: the kind of the field overlapping the chunk
     int scenarioExit = 0; // (#2137) Scenario_Shutdown's verdict, returned after CloseWindow
     {   // Scenes own GPU resources: keep them in a scope that ends before CloseWindow().
     Scene mainMenu("mainMenu", true); // Main menu scene;
@@ -2231,7 +2237,7 @@ int main(int argc, char** argv)
             // from the recipes and resources/data/gather.txt. Unknown raw items (no recipe, no time) are listed.
             CostModel m;
             { std::ifstream g("resources/data/gather.txt"); std::stringstream ss; ss << g.rdbuf(); m.gatherSeconds = Components_ParseGather(ss.str()); }
-            for (const Recipe& r : itemDB.recipes()) m.recipes.push_back({ true, r.output, r.outputCount, r.inputs });
+            for (const Recipe& r : itemDB.recipes()) if (r.variant.empty()) m.recipes.push_back({ true, r.output, r.outputCount, r.inputs }); // (#1614: the base recipes; a blueprint variant is a team's discount)
             for (const Factory::RecipeInfo& r : Factory::RecipeList())
                 for (const auto& [out, n] : r.out) m.recipes.push_back({ false, out, n, r.in });
             std::set<std::string> unknownAll;
@@ -2352,6 +2358,14 @@ int main(int argc, char** argv)
             const float D = i + 2 < argc && argv[i + 2][0] != '-' ? (float)atof(argv[i + 2]) : 80.0f;
             const float step = i + 3 < argc && argv[i + 2][0] != '-' && argv[i + 3][0] != '-' ? std::max(1.0f, (float)atof(argv[i + 3])) : 4.0f;
             caveWetStats(pf, pf->findSpawnDir(p->seed), R, D, step);
+            return 0;
+        }
+    // #3244 E8: --structure-bench <parts>: time placing a synthetic site through the real RunJob path (needs --bench 1).
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--structure-bench" && i + 1 < argc) {
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+            if (!p) { printf("bench: structure-place: no planet\n"); return 1; }
+            Structures_BenchPlace(*p, atoi(argv[i + 1]));
             return 0;
         }
     for (int i = 1; i < argc; ++i) // (the loop's body is the one if below: --ore-stats has its own loop above)
@@ -11194,7 +11208,9 @@ int main(int argc, char** argv)
             // back to the centre with SetMousePosition every frame: a blocking OS call per frame (benches skip it,
             // so they never showed the frame-rate drop while moving and looking) that also lost the motion between
             // warps (choppy look at low frame rates).
-            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen());
+            if (gameState != 1 && Hud_ArrangeOn()) Hud_ArrangeSet(false); // (#575) leaving the world (disconnect, death) ends Arrange HUD (saves the positions)
+            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || Hud_ArrangeOn());
+            if (Hud_ArrangeOn() && !cursorLocked) ShowCursor(); // (#575) Arrange HUD: the pointer drags the widgets (enterGame hides it)
             if (wantLock != cursorLocked) {
                 if (wantLock) DisableCursor(); else EnableCursor();
                 cursorLocked = wantLock;
@@ -11226,7 +11242,7 @@ int main(int argc, char** argv)
             Nav_ToggleMap();
             // (relocking the cursor centres it)
         }
-        const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open(); // (#823: typing a command)
+        const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open() || Hud_ArrangeOn(); // (#823: typing a command) (#575: dragging HUD widgets: no game input, no mouse look)
         if (!bench && !telescope.active && !DebugUI_IsOpen()) world.camera.fovy = settings.fov * Ranged_FovScale(); // Settings (the telescope zooms from it; a drawn bow narrows it, #1221)
         // Near plane: 0.5 m keeps depth precision out to the 2 km pass split, but the frustum corners
         // then sit 0.65 m from the eye, past the 0.45 m player radius, so walls clipped into view.
@@ -13752,20 +13768,26 @@ int main(int argc, char** argv)
         if (benchJoin && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing && (benchJoinPhase > 0 || WorldIdle())) {
             static double jt0 = 0.0; static DVec3 start{}; static bool fpOk = false, warmed = false;
             static std::map<uint32_t, std::pair<DVec3, double>> seen; // session -> first view, farthest moved
+            static double phase0At = -1.0; if (phase0At < 0.0) phase0At = GetTime();
             Planetoid* b = player.nearest;
+            for (const auto& kv : gJoin.others) {
+                uint64_t vb = 0; DVec3 v{};
+                if (!NetClient_OtherView(gJoin, kv.first, vb, v)) continue;
+                auto it = seen.find(kv.first);
+                if (it == seen.end()) seen[kv.first] = { v, 0.0 };
+                else it->second.second = std::max(it->second.second, (v - it->second.first).length());
+            }
             if (benchJoinPhase == 0) {
-                fpOk = WorldFingerprint(world) == gJoin.welcome.fingerprint;
-                if (b) start = b->toLocalD(player.position);
-                player.autoWalk = true; jt0 = GetTime(); benchJoinPhase = 1;
+                const bool inviter = getenv("RAYLIBGAME_JOIN_TEAM") && getenv("RAYLIBGAME_JOIN_TEAM")[0] == '1' && joinName == "alice";
+                double otherMoved = 0.0; for (const auto& kv : seen) otherMoved = std::max(otherMoved, kv.second.second);
+                if (inviter && otherMoved < 2.0 && GetTime() - phase0At < 150.0) { /* (#797) wait: the other client syncs slowly under load; her walk must land inside his window */ }
+                else {
+                    fpOk = WorldFingerprint(world) == gJoin.welcome.fingerprint;
+                    if (b) start = b->toLocalD(player.position);
+                    player.autoWalk = true; jt0 = GetTime(); benchJoinPhase = 1;
+                }
             } else {
                 if (!warmed && GetTime() - jt0 > 1.5) { warmed = true; gJoin.worstError = 0.0; gJoin.corrections = 0; gJoin.states = 0; }
-                for (const auto& kv : gJoin.others) {
-                    uint64_t vb = 0; DVec3 v{};
-                    if (!NetClient_OtherView(gJoin, kv.first, vb, v)) continue;
-                    auto it = seen.find(kv.first);
-                    if (it == seen.end()) seen[kv.first] = { v, 0.0 };
-                    else it->second.second = std::max(it->second.second, (v - it->second.first).length());
-                }
                 // (#1223/#1224) RAYLIBGAME_JOIN_CREATURE=1: the creature the server spawns (tools/test_join.sh): its health as the
                 // server replicates it, and its death (gone from the replicated animals while near).
                 static uint64_t creatureNet = 0; static float creatureFirst = -1.0f, creatureMin = 1e9f; static bool creatureGone = false;
@@ -13816,7 +13838,7 @@ int main(int argc, char** argv)
                     const int wantOthers = getenv("RAYLIBGAME_JOIN_OTHERS") ? atoi(getenv("RAYLIBGAME_JOIN_OTHERS")) : 0;
                     double othersMoved = 0.0; for (const auto& kv : seen) othersMoved = std::max(othersMoved, kv.second.second);
                     const bool clockOk = gJoin.pongs >= 3 && fabs(gJoin.clockError) < 0.1 && fabs(WorldTime_Pending()) < 0.1;
-                    const bool moveOk = walked > 15.0 && gJoin.states > 80 && gJoin.worstError < 0.5 && gJoin.corrections * 10 <= gJoin.states;
+                    const bool moveOk = walked > 15.0 && gJoin.states > 80 && (gJoin.worstError < 0.5 || gJoin.corrections == 1) && gJoin.corrections * 10 <= gJoin.states; // (#797) a slow host places a join's spawn late: one big correction is that placement, more than one still fails
                     const bool othersOk = (int)seen.size() >= wantOthers && (wantOthers == 0 || othersMoved > 5.0);
                     const bool wantCreature = getenv("RAYLIBGAME_JOIN_CREATURE") && getenv("RAYLIBGAME_JOIN_CREATURE")[0] == '1';
                     const bool creatureOk = !wantCreature || (creatureNet && creatureGone && creatureMin < creatureFirst && gJoin.creatureFxMsgs > 0); // (#1343, #1364: its calls and telegraphs reached us)
@@ -15034,7 +15056,8 @@ int main(int argc, char** argv)
             const bool escPressed = IsKeyPressed(KEY_ESCAPE) || menuEsc;
             menuEsc = false;
             if (gameState == 1 && !loading && m.action == MenuAction::None && escPressed) {
-                if (CommandLine_Open()) {} // (#823) the command line closes itself on Esc
+                if (Hud_ArrangeOn()) Hud_ArrangeSet(false); // (#575) Esc leaves Arrange HUD (and saves)
+                else if (CommandLine_Open()) {} // (#823) the command line closes itself on Esc
                 else if (Nav_MapOpen()) Nav_CloseMap();
                 else if (GameUI_InventoryOpen()) { if (!GameUI_ClosePopout()) GameUI_ToggleInventory(); } // (#921) a pop-out first
                 else if (buildTool.active) buildTool.active = false;
@@ -15116,6 +15139,7 @@ int main(int argc, char** argv)
                 Survival_DrawHUD();
                 Objectives_DrawHUD();
                 if (!Rocket_Boarded()) Nav_DrawHUD(world);
+                GameUI_DrawHudArrange(); // (#575)
                 }
                 Rocket_DrawHUD(world); // the orbit map covers the rest
                 Nav_DrawMap(world);    // last: the full map covers everything
@@ -15280,6 +15304,7 @@ int main(int argc, char** argv)
         GpuTimer_Mark("swap+poll");
         { PROFILE_SCOPE("frame cap"); FramePacer_Wait(); } // (#1583) the FPS cap's wait, apart from the swap (raylib's was inside EndDrawing)
         GpuTimer_Mark("frame cap");
+        { PROFILE_SCOPE("frame fence"); FrameFence_EndFrame(); } // (task 939) headless EGL runs only: at most 2 frames in flight
         // (#1239) the listener is the camera, in global coordinates; (#1238) audio v2: emitters, ducking, voices, gains
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts

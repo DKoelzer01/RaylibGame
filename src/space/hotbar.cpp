@@ -66,6 +66,8 @@ namespace {
         if (step) *step = 0;
         { PartType mt; int mm = 0; if (Multiblock_ItemPart(id, mt, mm)) { if (step) *step = mm; return mt; } } // (#1429) a multiblock part: its list index is the step
         { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) { if (step) *step = vs; return vt; } } // (#1427 L7a) a machine variant
+        if (id == "steel_anvil") { if (step) *step = 1; return PartType::Anvil; } // (#5043) the anvil's variants: in no machine_tiers family, so exact items (step = the forge's anvil tier - 1)
+        if (id == "tungsten_steel_anvil") { if (step) *step = 2; return PartType::Anvil; }
         for (int t = 0; t < (int)PartType::Count; ++t)
             if (IsShape((PartType)t)) continue; else
             if (id == PartCostItem((PartType)t)) return (PartType)t;
@@ -294,7 +296,9 @@ void Hotbar_DrawHUD(bool piloting) {
     const float sc = GameUI_HudScale(); // (#827, #925) the HUD's size
     const int n = kHotbarSlots, size = (int)(64 * sc), gap = (int)(6 * sc);
     const int w = n * size + (n - 1) * gap;
-    const int x0 = (GetScreenWidth() - w) / 2, y0 = GetScreenHeight() - size - (int)(44 * sc);
+    // (#575) the strip's centre sits at settings.hudPos[kHudHotbar] (screen fractions).
+    const int x0 = (int)(settings.hudPos[kHudHotbar][0] * GetScreenWidth() - w * 0.5f);
+    const int y0 = (int)(settings.hudPos[kHudHotbar][1] * GetScreenHeight() - size * 0.5f);
     DrawOffHand(x0 - size - (int)(18 * sc), y0, size, sc); // (#827) the off hand, left of the hotbar
     for (int i = 0; i < n; ++i) {
         const int x = x0 + i * (size + gap);
@@ -418,6 +422,14 @@ bool Hotbar_PlantSapling() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1158): the hand follows the selected slot ----
 #include "unit_helpers.h"
+
+TEST(Hotbar, TheSteelAnvilItemsPlaceAnAnvilOfTheirStep) { // (#5043)
+    int step = -1;
+    EXPECT_EQ(PartForItem("steel_anvil", &step), PartType::Anvil); EXPECT_EQ(step, 1);
+    EXPECT_EQ(PartForItem("tungsten_steel_anvil", &step), PartType::Anvil); EXPECT_EQ(step, 2);
+    EXPECT_EQ(PartForItem("anvil", &step), PartType::Anvil); EXPECT_EQ(step, 0);
+    EXPECT_STREQ(PartItem(Part{ PartType::Anvil, { 0, 0, 0 }, 0, 2 }), "tungsten_steel_anvil") << "it refunds its own item";
+}
 
 TEST(Hotbar, HiddenByItsSetting) {
     EXPECT_TRUE(Hotbar_Shown()) << "the hotbar shows by default";

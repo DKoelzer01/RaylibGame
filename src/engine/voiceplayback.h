@@ -46,6 +46,7 @@ using VoicePosFn = bool (*)(int playerId, DVec3& outPos); // false: player gone,
 
 constexpr int kVoiceMaxPlayers = 8;         // valid ids 0..7; others ignored
 constexpr float kVoiceFrameSeconds = 0.02f; // one 20 ms frame per this much simulated time
+constexpr unsigned int kVoiceRestartGap = 100; // a seq further behind the newest than this is a stream restart
 
 class VoicePlaybackSource { // new class
 public:
@@ -65,6 +66,8 @@ private:
         DVec3 pos{};
         float acc = 0.0f;
         bool active = false;
+        unsigned int newestSeq = 0; // highest seq accepted; valid once hasSeq
+        bool hasSeq = false;
     };
     Player players_[kVoiceMaxPlayers];
     VoiceDecodeFn decode_ = nullptr;

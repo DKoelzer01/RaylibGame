@@ -92,3 +92,5 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 125 | rocket-launchpad-s1-redo-4326 | #4326 | LaunchPad part type in NetPart (appended before Count)
 126 | fix/4883-fluid-statehash-stall | #4883 | Fluid::StateHash value changes (per-brick cached hashes folded in key order); FluidStamp layout unchanged, host and client must run the same hash
 127 | fix/4325-treeplants-net | #4325 | TreePlants (NetMsg 78): the planted trees, a snapshot to a joining client and the changes after
+129 | pilot2-3244-buildgen | #3244 | building generator part types Slab2..Board in NetPart
+130 | flares-net-build-2079-r2 | #2079 | FlareThrow: a host's thrown flare to clients on its body (NetMsg 79; 129 is #3244's; was 128)

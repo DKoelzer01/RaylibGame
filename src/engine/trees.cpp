@@ -1296,6 +1296,18 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
 
 } // namespace
 
+// (#4325) True when a stored planted record of the body lies within minDist of `ground`: the records are the plants not yet in
+// a built tile. A record has no position, so its spot is its cell's middle direction at `radius`; `ground` is projected to the
+// same radius (the cell has no height).
+bool PlantedNearStored(uint64_t bodyId, Vector3 ground, float radius, float minDist) {
+    const float gl = Vector3Length(ground);
+    if (gl < 1.0f) return false;
+    const Vector3 at = Vector3Scale(ground, radius / gl);
+    for (const PlantedTree& p : gTreePlants.OnBody(bodyId))
+        if (Vector3Distance(Vector3Scale(PlantedDir(p.id, radius), radius), at) < minDist) return true;
+    return false;
+}
+
 TreeTileKey TreeTileOf(Vector3 dir, float radius) {
     int face = 0;
     float best = -1.0f;
@@ -1897,7 +1909,14 @@ void TreeSystem::remove(uint64_t id, double when) {
     if (IsPlantedId(id)) {
         // (#4325) A planted tree has no regrowth: felling it deletes its record. The snapshot follows at once, so a build
         // already queued is redone without it.
-        if (gTreePlants.Remove(bodyNetId, id)) {
+        // bodyNetId is set by update(): before the first one, the body holding the record is found in the store. A planted id
+        // has no body bits, so two bodies could hold the same id and the first match wins: a known limit, not handled here.
+        uint64_t owner = bodyNetId;
+        if (owner == 0)
+            for (const auto& [b, rec] : gTreePlants.All()) if (rec.id == id) { owner = b; break; }
+        if (gTreePlants.Remove(owner, id) && bodyNetId != 0) {
+            // Only once the snapshot belongs to a body: before the first update() it is the empty one, and the first update()
+            // must still read the store (plantedRev stays stale), or the body's other records stay invisible.
             auto left = std::make_shared<std::vector<PlantedTree>>(*planted);
             left->erase(std::remove_if(left->begin(), left->end(), [id](const PlantedTree& p) { return p.id == id; }), left->end());
             planted = left;
@@ -2340,6 +2359,59 @@ TEST(Trees, PlantedRecordGrowsInItsTile) {
     }
     std::vector<PlantedTree> other = { { id ^ (1ull << 20), variant, 0.0 } }; // another tile's j: not this tile's
     EXPECT_FALSE(planted(5000.0, &other, s0, r0));
+}
+
+// (#4325) The spacing check sees stored records, not just built tiles.
+TEST(Trees, PlantedSpacingRefusesCloseSecondPlant) {
+    PlanetField f(42u, 60000.0f, false);
+    const TerrainDeltas none;
+    const float R = f.radius;
+    uint64_t id = 0; Vector3 ground{};
+    bool found = false;
+    for (int i = 0; i < 360 && !found; ++i) {
+        const float a = -PI + (i + 0.5f) * (2.0f * PI / 360.0f);
+        const Vector3 d = { cosf(a), 0.0f, sinf(a) };
+        if (f.elevation(d) < 20.0f) continue;
+        found = PlantedLocate(f, none, Vector3Scale(d, R + f.elevation(d)), id, ground);
+    }
+    ASSERT_TRUE(found);
+    TreePlants_Reset();
+    EXPECT_FALSE(PlantedNearStored(7, ground, R, 3.0f)) << "no record, no refusal";
+    ASSERT_TRUE(gTreePlants.Add(7, { id, 1, 0.0 }));
+    EXPECT_TRUE(PlantedNearStored(7, ground, R, 3.0f)) << "the spot itself";
+    const Vector3 up = Vector3Normalize(ground);
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
+    EXPECT_TRUE(PlantedNearStored(7, Vector3Add(ground, side), R, 3.0f)) << "1 m away";
+    EXPECT_FALSE(PlantedNearStored(7, Vector3Add(ground, Vector3Scale(side, 10.0f)), R, 3.0f)) << "10 m away";
+    EXPECT_FALSE(PlantedNearStored(8, ground, R, 3.0f)) << "another body's record";
+    TreePlants_Reset();
+}
+// Test-only access to TreeSystem's private snapshot state (the usual member-pointer trick).
+namespace {
+template <class Tag, auto M> struct TreeRob { friend constexpr auto TreeGet(Tag) { return M; } };
+struct TreePlantedTag { friend constexpr auto TreeGet(TreePlantedTag); };
+struct TreeSyncTag { friend constexpr auto TreeGet(TreeSyncTag); };
+struct TreeBodyTag { friend constexpr auto TreeGet(TreeBodyTag); };
+template struct TreeRob<TreePlantedTag, &TreeSystem::planted>;
+template struct TreeRob<TreeSyncTag, &TreeSystem::syncPlanted>;
+template struct TreeRob<TreeBodyTag, &TreeSystem::bodyNetId>;
+}
+// (#4325) Felling a planted tree before the system's first update still deletes its record, and the first update still sees
+// the body's other records.
+TEST(Trees, PlantedRemoveBeforeFirstUpdate) {
+    TreePlants_Reset();
+    const uint64_t a = (1ull << 63) | 12345ull, b = (1ull << 63) | 23456ull;
+    ASSERT_TRUE(gTreePlants.Add(9, { a, 1, 0.0 }));
+    ASSERT_TRUE(gTreePlants.Add(9, { b, 1, 0.0 }));
+    TreeSystem ts(std::make_shared<PlanetField>(42u, 60000.0f, false), 42u);
+    ts.remove(a, 0.0);
+    EXPECT_EQ(gTreePlants.OnBody(9).size(), 1u);
+    (ts.*TreeGet(TreeBodyTag())) = 9; // what update() does first
+    (ts.*TreeGet(TreeSyncTag()))();
+    const auto& snap = ts.*TreeGet(TreePlantedTag());
+    ASSERT_EQ(snap->size(), 1u) << "the record that stayed is read by the first update";
+    EXPECT_EQ((*snap)[0].id, b);
+    TreePlants_Reset();
 }
 
 // (#4325 S2) The store's revision moves with every change, so the tree system re-reads it.

@@ -70,6 +70,11 @@ std::vector<std::string> Research_AddUnits(ResearchState& s, int tier, int units
 // progress at or past the cap).
 int Research_GrantNote(ResearchState& s, const std::string& node, int units);
 
+// (#1614) A research note item "<nodeId>_note" names a node; reading it grants units via Research_GrantNote (caps apply).
+std::string ResearchNote_NodeFor(const std::string& item); // the node id the item names, "" if not a note
+int ResearchNote_Units(const std::string& node);           // one note's units: 10% of the node's, at least 2; 0 if unknown
+int Research_GrantNoteItem(ResearchState& s, const std::string& item); // parse the item id and grant: units applied
+
 // (#1886) A change to the queue, as the research tab makes it: Add a node the team sees in full (not done, not queued; at
 // most kResearchQueueMax), Remove it, or move it Up one place. The tab applies it here offline; a joined client sends it
 // to the host (MsgResearchQueue), which applies it to the team's state with the team's tier. False: refused or no change.
