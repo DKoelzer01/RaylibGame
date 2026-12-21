@@ -11236,7 +11236,7 @@ int main(int argc, char** argv)
         if (!bench && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
         if (gameState == 1 && !loading) TraderPanel_Update(world); // (#3212) the trader panel's per-frame step; no !bench gate: scenarios may run it
         GlyphUI_Update(world, gameState == 1 && !loading && !survival.dead && !ship.piloted && !Rocket_Boarded() && !GameUI_InventoryOpen() && !Nav_MapOpen() && !DebugUI_IsOpen() && !CommandLine_Open()); // (#3793)
-        if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
+        if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open() && !GlyphUI_IsOpen()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
             else if (onFoot && PlayerInput_BindingPressed(Act::Use) && !GameUI_InventoryOpen() && !Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController() && Caravan_RequestBarter()) {} // (#3781) E beside a visiting caravan opens its barter, as RMB does
@@ -11246,7 +11246,7 @@ int main(int argc, char** argv)
             // (relocking the cursor centres it)
         }
         // M: the map (aboard a rocket M is its orbit map).
-        if ((!bench || gScenarioInput) && gameState == 1 && !loading && PlayerInput_BindingPressed(Act::Map) && !Rocket_Boarded() && !GameUI_InventoryOpen() && !DebugUI_IsOpen()) {
+        if ((!bench || gScenarioInput) && gameState == 1 && !loading && PlayerInput_BindingPressed(Act::Map) && !Rocket_Boarded() && !GameUI_InventoryOpen() && !DebugUI_IsOpen() && !GlyphUI_IsOpen()) {
             Nav_ToggleMap();
             // (relocking the cursor centres it)
         }

@@ -8,6 +8,7 @@
 #include "glyphdraw.h"      // GlyphRecorder, kGlyphDrawKeyDefault
 #include "glyphritual.h"    // Ritual_StartFromGlyph
 #include "magic.h"          // Magic_Enabled
+#include "net.h"            // Net_IsAuthority
 #include "playerinput.h"    // PlayerInput_TextFocus, PlayerInput_KeyName
 #include "playersession.h"  // LocalSession
 #include "plots.h"
@@ -85,6 +86,7 @@ void GlyphUI_Update(Scene& world, bool playable) {
     if (!playable || !Magic_Enabled()) { if (gOpen) GlyphUI_Close(); return; }
     if (PlayerInput_TextFocus() || !IsKeyPressed(kGlyphDrawKeyDefault)) return;
     if (gOpen) GlyphUI_Close();
+    else if (!Net_IsAuthority()) GameUI_Toast("Glyphs do not answer on a server yet");
     else if (AtCircle()) gOpen = true;
     else GameUI_Toast("Stand at a transmutation circle or a shrine to draw a glyph");
 }
