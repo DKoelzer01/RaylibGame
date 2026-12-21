@@ -210,7 +210,13 @@ TEST(GlyphRitual, StartFromGlyphFailsOnBadReading) {
     EXPECT_EQ(why, "the seal is smudged past reading");
 }
 
+// Empties the global ritual table when a test ends, so Ritual.Declarations still sees it empty.
+struct RitualTableGuard {
+    ~RitualTableGuard() { std::string e; Ritual_LoadText("", e); }
+};
+
 TEST(GlyphRitual, StartFromGlyphAppliesStrain) {
+    RitualTableGuard tableGuard;
     // A clean slate as ritual.cpp's StartLocal tests use: a team (Ritual_Unlocked needs one),
     // fresh magic, an empty inventory, magic on.
     Teams_Reset();
@@ -234,6 +240,7 @@ TEST(GlyphRitual, StartFromGlyphAppliesStrain) {
 }
 
 TEST(GlyphRitual, StartFromGlyphRefusedStartChargesNoStrain) {
+    RitualTableGuard tableGuard;
     Teams_Reset();
     // No team: the rite is not learned, so the start is refused after the glyph strain.
     LocalSession().magic = MagicPlayerState{};
