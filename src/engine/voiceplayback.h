@@ -46,7 +46,7 @@ using VoicePosFn = bool (*)(int playerId, DVec3& outPos); // false: player gone,
 
 constexpr int kVoiceMaxPlayers = 8;         // valid ids 0..7; others ignored
 constexpr float kVoiceFrameSeconds = 0.02f; // one 20 ms frame per this much simulated time
-constexpr unsigned int kVoiceRestartGap = 4294967295u; // a seq further behind the newest than this is a stream restart
+constexpr unsigned int kVoiceRestartGap = 100; // a seq further behind the newest than this is a stream restart
 
 class VoicePlaybackSource { // new class
 public:
