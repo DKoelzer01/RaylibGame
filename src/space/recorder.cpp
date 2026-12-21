@@ -328,6 +328,8 @@ namespace {
         VideoMeta meta[VideoCapture::kVideoRingSlots];
         int w = 0, h = 0;
         bool opened = false, failed = false;
+        bool stopEarly = false; // the window stayed resized: end the capture (FinishVideo drains only frames really read)
+        VideoCapture::VideoSizeMismatchGate gate;
         FILE* csv = nullptr;
         std::string mp4, csvPath, encoder;
         int delivered = 0, dropped = 0;
@@ -373,7 +375,15 @@ namespace {
     void VideoCaptureFrame() {
         if (vid.failed) return;
         if (!vid.opened && !VideoOpen()) { vid.failed = true; captured = framesWanted; return; }
-        if (GetRenderWidth() != vid.w || GetRenderHeight() != vid.h) { ++vid.dropped; return; } // resized mid-capture: frames would not fit the encoder
+        if (GetRenderWidth() != vid.w || GetRenderHeight() != vid.h) { // resized mid-capture: frames would not fit the encoder
+            ++vid.dropped;
+            if (vid.gate.Mismatch()) {
+                LOG_ERROR("Recorder", "--video: window size changed from %dx%d to %dx%d; ending the capture", vid.w, vid.h, GetRenderWidth(), GetRenderHeight());
+                vid.stopEarly = true;
+            }
+            return;
+        }
+        vid.gate.Match();
         rlDrawRenderBatchActive();
         const int slot = VideoCapture::VideoSlotWrite(captured);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, vid.pbo[slot]);
@@ -403,7 +413,7 @@ namespace {
                    vid.csvPath.c_str(), sheet.c_str(), vid.encoder.c_str(), vid.dropped);
             fflush(stdout);
         }
-        vid.opened = false; vid.failed = false; vid.delivered = vid.dropped = 0;
+        vid.opened = false; vid.failed = false; vid.stopEarly = false; vid.gate.Match(); vid.delivered = vid.dropped = 0;
     }
 
     // (#1119) a capture folder as the player knows it: "<date>/<HHMMSS>" (the last two parts of the path)
@@ -606,7 +616,7 @@ void Recorder_Capture() {
     if (!cli) { std::lock_guard<std::mutex> lk(m); if (queue.size() >= 8) { ++dropped; return; } }
     if (videoMode) { // (#5056) async PBO readback, the real clock
         VideoCaptureFrame();
-        if (captured >= framesWanted) End(false);
+        if (captured >= framesWanted || vid.stopEarly) End(false);
         return;
     }
     Image img = LoadImageFromScreen();

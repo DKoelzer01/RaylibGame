@@ -168,6 +168,14 @@ TEST(VideoCapture, RingSlotMath) {
     for (int n = 2; n < 30; ++n) EXPECT_NE(VideoSlotReady(n), VideoSlotWrite(n)) << "never map the slot being written";
 }
 
+TEST(VideoCapture, SizeMismatchGate) {
+    VideoSizeMismatchGate g;
+    for (int i = 0; i < VideoSizeMismatchGate::kMax - 1; ++i) EXPECT_FALSE(g.Mismatch());
+    g.Match(); // the size came back: the run starts over
+    for (int i = 0; i < VideoSizeMismatchGate::kMax - 1; ++i) EXPECT_FALSE(g.Mismatch());
+    EXPECT_TRUE(g.Mismatch());
+}
+
 TEST(VideoCapture, PickEncoder) {
     EXPECT_EQ(VideoPickEncoder("", true, true), "h264_nvenc");
     EXPECT_EQ(VideoPickEncoder("", false, true), "h264_vaapi");

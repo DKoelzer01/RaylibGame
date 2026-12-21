@@ -19,6 +19,15 @@ inline int VideoSlotWrite(int n) { return n % kVideoRingSlots; } // the slot fra
 // The slot to map when frame n has just been issued: that of frame n-2, or -1 while fewer than 2 frames are in flight.
 inline int VideoSlotReady(int n) { return n >= kVideoRingSlots - 1 ? (n - (kVideoRingSlots - 1)) % kVideoRingSlots : -1; }
 
+// A window resize mid-capture makes frames not fit the encoder, so they are skipped. Count them in a row; Mismatch() returns true
+// once the run is long enough (kMax) that the capture should end instead of waiting for a size that may never come back.
+struct VideoSizeMismatchGate {
+    static constexpr int kMax = 120; // about 2 s at 60 fps
+    int run = 0;
+    void Match() { run = 0; }
+    bool Mismatch() { return ++run >= kMax; }
+};
+
 // Encoder: an explicit choice (RAYLIBGAME_VIDEO_ENCODER: h264_nvenc, hevc_nvenc, h264_vaapi, libx264) wins; else NVIDIA
 // (/dev/nvidiactl) gets h264_nvenc, Intel/AMD (a DRI render node) h264_vaapi, anything else libx264.
 std::string VideoPickEncoder(const std::string& requested, bool hasNvidia, bool hasRenderNode);
