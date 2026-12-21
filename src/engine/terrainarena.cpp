@@ -12,6 +12,8 @@
 #include <rlgl.h>
 #include <raymath.h>
 #include <atomic>
+#include <utility>
+#include <vector>
 
 // Set once the arena is up: the mesh workers then pack the attributes themselves (TerrainArena_Pack), off the main thread (#302).
 static std::atomic<bool> gPackOnWorkers{ false };
@@ -301,6 +303,17 @@ namespace {
         }
         return S.slotCount++;
     }
+    // (#939) Coalesced cull-table upload: the byte range of the table written since the last flush.
+    // TerrainArena_Flush uploads that range with ONE glBufferSubData instead of one per chunk.
+    struct DirtyRange {
+        long long lo = -1, hi = -1; // [lo, hi) in bytes; lo == -1: nothing dirty
+        void Mark(long long a, long long b) { // mark bytes [a, b)
+            if (a >= b) return;
+            if (lo < 0 || a < lo) lo = a;
+            if (hi < b) hi = b;
+        }
+        void Take(long long& outLo, long long& outHi) { outLo = lo; outHi = hi; lo = hi = -1; }
+    };
     void WriteTable(int slot, const void* data, size_t bytes, size_t offset = 0) {
         glBindBuffer(GL_COPY_WRITE_BUFFER, S.table);
         glBufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr)(slot * sizeof(TableEntry) + offset), (GLsizeiptr)bytes, data);
@@ -804,5 +817,27 @@ TEST(ArenaFadeWrites, FadeWritesCountedOncePerFlush) {
     Profiler_Enable(false);
     Profiler_Reset();
     EXPECT_NE(j.find("\"name\": \"arena fade table writes\", \"mean\": 3, \"max\": 3, \"last\": 3"), std::string::npos) << j;
+}
+
+// (#939) Writes merge into one range covering every written entry; Take clears it.
+TEST(ArenaTableDirty, TakenRangeCoversEveryWrittenEntry) {
+    DirtyRange d;
+    constexpr long long E = (long long)sizeof(TableEntry); // 64 bytes per slot
+    std::vector<std::pair<long long, long long>> written;
+    auto mark = [&](int slot, size_t off, size_t bytes) {
+        d.Mark(slot * E + (long long)off, slot * E + (long long)off + (long long)bytes);
+        written.push_back({ slot * E + (long long)off, slot * E + (long long)off + (long long)bytes });
+    };
+    mark(5, offsetof(TableEntry, clip), 4 * sizeof(float));         // Queue's fade write
+    mark(2, 0, sizeof(TableEntry));                                  // Upload's whole-entry write
+    mark(400, offsetof(TableEntry, iFirst), 2 * sizeof(GLuint));     // Compact's rewrite
+    long long lo, hi;
+    d.Take(lo, hi);
+    for (const auto& w : written) { EXPECT_LE(lo, w.first); EXPECT_GE(hi, w.second); }
+    EXPECT_EQ(lo, 2 * E);
+    EXPECT_EQ(hi, 400 * E + (long long)offsetof(TableEntry, iFirst) + 2 * (long long)sizeof(GLuint));
+    d.Take(lo, hi); // cleared: a second take is empty
+    EXPECT_EQ(lo, -1);
+    EXPECT_EQ(hi, -1);
 }
 #endif
