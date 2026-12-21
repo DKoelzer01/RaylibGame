@@ -261,6 +261,12 @@ public:
     static int OreKindCount();                  // (#1466) the kinds in ores.txt
     static const char* OreKindName(int kind);   // its item ("iron_ore", ...), from ores.txt; nullptr outside it
     int oreKind(Vector3 p, float depth) const;
+    // (#4308) An extra ore source from a layer the engine can't see (the magic layer's mana_steel near mana nodes): a kind
+    // for a point `depth` m under the surface, or -1. Called from oreKind on the mesh workers: it must be thread-safe, cheap
+    // and a pure function of (this field's seed, p, depth). Never save state, never a terrain edit. Planets only.
+    using OreHook = std::function<int(const PlanetField&, Vector3 p, float depth)>;
+    OreHook oreHook;                           // copied from the default at construction; set before the field meshes
+    static void SetDefaultOreHook(OreHook h);  // what new fields get (registered once at start-up by the game layer)
     int depositNear(Vector3 p, float reach) const; // the main ore kind of a deposit within `reach` m, or -1
     // (#2071) The deposit a drill at `base` works: the one nearest the base whose shape's envelope touches the line from
     // the base `reach` m straight down. Its cell in cx/cy/cz (its id: Deposits_Id). False: none in reach (or the moon).
