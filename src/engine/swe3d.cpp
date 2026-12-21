@@ -1032,6 +1032,8 @@ void Coupled::substepBox(int64_t dtUs) {
         const int64_t hx = XKnob(8) > 0 && seamDv.size() == 2 * extCol.size() ? seamDv[2 * e] : 0;
         const int64_t hy = XKnob(8) > 0 && seamDv.size() == 2 * extCol.size() ? seamDv[2 * e + 1] : 0;
         c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx - hx, vy - hy);
+        if (vFarX.size() != extCol.size()) { vFarX.assign(extCol.size(), 0); vFarY.assign(extCol.size(), 0); }
+        vFarX[e] = vx; vFarY[e] = vy;
     }
     if (XKnob(8) > 0 && seamDv.size() != 2 * extCol.size()) seamDv.assign(2 * extCol.size(), 0);
     c.substep(dtUs);
@@ -1043,21 +1045,30 @@ void Coupled::substepBox(int64_t dtUs) {
         const bool sm = c.config().seamMomentum && XKnob(6) == 0;   // EXP knob 7: 1 = seam momentum off
         const int64_t mX = sm ? c.externalOutMomentum((int)e, 0) : 0, mY = sm ? c.externalOutMomentum((int)e, 1) : 0;
         const int64_t out = c.externalOutUm((int)e);
+        int64_t v1x = 0, v1y = 0;
         if (XKnob(8) == 0) {
             if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
             continue;
         }
         const int i2 = extCol[e] % n2, j2 = extCol[e] / n2;
-        auto farV = [&]() {
-            const int64_t d = g.depthUm(i2, j2);
-            auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
-            const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
-            const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
-            return std::pair<int64_t, int64_t>(vx, vy);
-        };
-        const auto v0 = farV();
-        if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(i2, j2, mX, mY, out);
-        const auto v1 = farV();
+        if (mX != 0 || mY != 0 || out != 0) {
+            // what Grid::addSeamMomentum adds to the column's far face (the face read for the free ports' v_ref):
+            // (M - out u) / (d * open faces on that axis), u ~ the far face's velocity read before the substep
+            const int64_t d = g.depthUm(i2, j2), surf = g.surfaceUm(i2, j2), bk = g.bedUm(i2, j2);
+            auto open = [&](int ni, int nj, Side side) {
+                if (ni < 0 || nj < 0 || ni >= g.nx() || nj >= g.ny()) return g.config().edge[side] != Edge::Wall;
+                return std::max<int64_t>(bk, g.bedUm(ni, nj)) < surf;
+            };
+            auto du = [&](int64_t mom, int64_t u, bool oLo, bool oHi, bool farLo, bool farHi) -> int64_t {
+                if ((!oLo && !oHi) || d <= g.config().wetEpsUm || !(farLo ? oLo : farHi ? oHi : false)) return 0;
+                const i128 dd = (i128)d * (oLo && oHi ? 2 : 1);
+                return (int64_t)(((i128)mom - (i128)out * u) / dd);
+            };
+            v1x = du(mX, vFarX[e], open(i2 - 1, j2, West), open(i2 + 1, j2, East), i2 < ox, i2 >= ox + c.nx());
+            v1y = du(mY, vFarY[e], open(i2, j2 - 1, South), open(i2, j2 + 1, North), j2 < oy, j2 >= oy + c.ny());
+            g.addSeamMomentum(i2, j2, mX, mY, out);
+        } else v1x = v1y = 0;
+        const std::pair<int64_t, int64_t> v0(0, 0), v1(v1x, v1y);
         if (XKnob(8) == 1) { seamDv[2 * e] = v1.first - v0.first; seamDv[2 * e + 1] = v1.second - v0.second; }
         else {
             const int64_t keep = std::max<int64_t>(0, (int64_t)XKnob(9) * 100000 - dtUs);   // tau us
