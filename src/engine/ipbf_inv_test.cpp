@@ -317,6 +317,7 @@ TEST(IpbfInv, NbrSearch) {
 namespace {
 struct PackLut { alignas(32) int p[256][8]; PackLut() { for (int m = 0; m < 256; ++m) { int c = 0; for (int b = 0; b < 8; ++b) if (m >> b & 1) p[m][c++] = b; for (; c < 8; ++c) p[m][c] = 0; } } };
 const PackLut& Lut() { static PackLut l; return l; }
+__attribute__((target("avx2"))) float hs(__m256 v) { alignas(32) float a[8]; _mm256_store_ps(a, v); return ((a[0] + a[4]) + (a[2] + a[6])) + ((a[1] + a[5]) + (a[3] + a[7])); }
 __attribute__((target("avx2,popcnt"))) LaneSums PackedAvx2(const float* sx, const float* sy, const float* sz, Vec3 xi, int self,
                                                            const int* runs, int nr, uint32_t* outK, float* outC) {
     const __m256 X = _mm256_set1_ps(xi.x), Y = _mm256_set1_ps(xi.y), Z = _mm256_set1_ps(xi.z), H2 = _mm256_set1_ps(kRadius * kRadius);
@@ -358,7 +359,6 @@ __attribute__((target("avx2,popcnt"))) LaneSums PackedAvx2(const float* sx, cons
         gy = _mm256_sub_ps(gy, _mm256_mul_ps(_mm256_and_ps(valid, _mm256_loadu_ps(pdy + q)), c));
         gz = _mm256_sub_ps(gz, _mm256_mul_ps(_mm256_and_ps(valid, _mm256_loadu_ps(pdz + q)), c));
     }
-    auto hs = [](__m256 v) { alignas(32) float a[8]; _mm256_store_ps(a, v); return ((a[0] + a[4]) + (a[2] + a[6])) + ((a[1] + a[5]) + (a[3] + a[7])); };
     return { hs(rl), Vec3{ hs(gx), hs(gy), hs(gz) }, cnt };
 }
 } // namespace
