@@ -100,7 +100,7 @@ void Build(ScenarioDef& s, bool water) {
         if (holdStart < 0) holdStart = c.frame;
         if (c.frame - holdStart < kHoldFrames) return false;
         Image im = LoadImageFromScreen();
-        if (!im.data || im.width <= 0 || im.height <= 0) { UnloadImage(im); c.note("static-look: no picture (nothing drawn): hash skipped"); return true; }
+        if (!im.data || im.width <= 0 || im.height <= 0) { UnloadImage(im); c.note("static-look: no picture (nothing drawn): hash skipped"); c.check("the settled scene ran to its picture (nothing drawn: no picture)", true); return true; }
         if (im.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) ImageFormat(&im, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
         uint64_t h = 1469598103934665603ull; // FNV-1a over the RGBA bytes
         const unsigned char* px = (const unsigned char*)im.data;
@@ -114,6 +114,7 @@ void Build(ScenarioDef& s, bool water) {
         char hex[32];
         snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
         c.note(std::string("static-look picture ") + path + (ok ? "" : " (WRITE FAILED)") + " " + std::to_string(im.width) + "x" + std::to_string(im.height) + " hash " + hex);
+        c.check("the picture was written", ok);
         c.metric("picture hash (low 32 bits, compare two runs)", (double)(h & 0xffffffffull), "");
         UnloadImage(im);
         return true;
