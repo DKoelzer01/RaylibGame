@@ -2031,12 +2031,19 @@ namespace {
         SendMsg(s.conn, m);
         ++claimListsSent;
     }
+    // (#3553) Teams online for claim decay: each online session's team, plus a listen host's own team.
+    std::vector<int> DecayOnlineTeams(const std::vector<Session>& sessions) {
+        std::vector<int> online;
+        for (const Session& s : sessions) if (s.online) online.push_back(Teams_Of(s.uuid));
+        if (!Headless() && gNetRole != NetRole::Client) // as LocalPlayer() (gamesave.cpp:97)
+            if (const int me = Teams_Of(PlayerId_Local())) online.push_back(me);
+        return online;
+    }
     // Once a second: decay (teams with a member online stay fresh), and a line to a player entering or leaving a claim.
     void StepClaims() {
         if (GetTime() < nextClaimStep) return;
         nextClaimStep = GetTime() + 1.0;
-        std::vector<int> online;
-        for (const Session& s : sessions) if (s.online) online.push_back(Teams_Of(s.uuid));
+        std::vector<int> online = DecayOnlineTeams(sessions);
         if (const int gone = Claims_Update(online, (int64_t)time(nullptr))) printf("host: %d claim(s) decayed (their teams away %d days)\n", gone, (int)(kClaimDecaySeconds / 86400));
         for (const Session& s : sessions) {
             if (!s.online) continue;
@@ -4041,6 +4048,35 @@ TEST(HostIdle, PausesWhenEmptyAndReportsThePauseOnTheFirstConnection) {
     never.Update(0, 0.0);
     never.Update(0, 1e6);
     EXPECT_FALSE(never.Paused()) << "idle_pause_seconds = 0: never";
+}
+
+TEST(HostClaims, TheHostsOwnTeamCountsOnlineForDecay) {
+    const bool was = gHeadless;
+    const std::string me = PlayerId_Local();
+    int hostTeam = Teams_Of(me);
+    if (!hostTeam) hostTeam = Teams_CreateSolo(me, "host decay test");
+    ASSERT_GT(hostTeam, 0);
+    std::string why;
+    const int64_t made = 1000000, away = made + kClaimDecaySeconds + 1;
+    const auto make = [&](int team) { return Claims_Make(team, 3, "testbody", Vector3{}, kClaimRadius, made, why); };
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    gHeadless = true; // a dedicated server: no local player
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({}), away), 1) << "nobody online: the claim decays";
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    gHeadless = false; // a listen host: its own team is online
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({}), away), 0) << "the host's claim stays fresh";
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    Session s; s.id = 7; s.uuid = me; s.online = true;
+    gHeadless = true;
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({ s }), away), 0) << "an online session's team counts";
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    s.online = false;
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({ s }), away), 1) << "an offline session's team does not";
+    gHeadless = was;
 }
 
 // (#2734) Frames that drop sim time for 5 s in a row warn once; a second without a drop ends the run (Recovered).
