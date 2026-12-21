@@ -72,10 +72,12 @@ void VoicePlaybackSource::PushPacket(int playerId, unsigned int seq, const unsig
 
 void VoicePlaybackSource::Update(float dt, const DVec3& listener, VoicePosFn getPos) {
     if (!sink_ || !getPos || dt <= 0.0f) return;
+    const int kMaxFramesPerUpdate = 10; // 200 ms of delivery per Update call; excess time is dropped (#3134)
     for (int id = 0; id < kVoiceMaxPlayers; ++id) {
         Player& p = players_[id];
         if (!p.active) continue;
         p.acc += dt;
+        if (p.acc > (float)kMaxFramesPerUpdate * kVoiceFrameSeconds) p.acc = (float)kMaxFramesPerUpdate * kVoiceFrameSeconds;
         while (p.acc >= kVoiceFrameSeconds) {
             p.acc -= kVoiceFrameSeconds;
             float frame[VoiceJitterBuffer::kFrameSamples];
@@ -258,6 +260,19 @@ TEST(VoicePlaybackSource, PacesTwentyMillisecondFrames) {
     EXPECT_EQ(2, g_sink.count);
     src.Update(0.02f, DVec3{}, FakePos);
     EXPECT_EQ(3, g_sink.count);
+}
+
+TEST(VoicePlaybackSource, CapsFramesPerUpdate) {
+    g_sink = SinkRec{};
+    VoicePlaybackSource src;
+    src.SetDecoder(FakeDecode);
+    src.SetSink(FakeSink);
+    const unsigned char bytes[64] = { 0 };
+    for (unsigned int seq = 1; seq <= 12; ++seq) src.PushPacket(0, seq, bytes, 10);
+    src.Update(60.0f, DVec3{}, FakePos);
+    EXPECT_EQ(10, g_sink.count);
+    src.Update(60.0f, DVec3{}, FakePos);
+    EXPECT_EQ(20, g_sink.count);
 }
 
 TEST(VoicePlaybackSource, FreeApiUsesSharedSource) {
