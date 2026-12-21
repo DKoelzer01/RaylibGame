@@ -12289,8 +12289,8 @@ int main(int argc, char** argv)
                 Factory::ForgeSessionView v;
                 if (Factory::ForgeSession(anvBody, anvPlot, anvPart, v) && v.pattern) {
                     const std::vector<ForgeMove> plan = Forge_Solve(*v.pattern, v.metalTier);
-                    for (size_t i = 0; i < plan.size() / 2 && i < (size_t)kForgeStrokeQueue; ++i) Factory::ForgeStroke(anvBody, anvPlot, anvPart, plan[i]);
-                    strokesAt = f; printf("bench: anvil: %d of the solver's %d strokes played\n", (int)std::min(plan.size() / 2, (size_t)kForgeStrokeQueue), (int)plan.size());
+                    for (size_t i = 0; i < plan.size() / 2 && i < (size_t)Factory::kForgeStrokeQueue; ++i) Factory::ForgeStroke(anvBody, anvPlot, anvPart, plan[i]);
+                    strokesAt = f; printf("bench: anvil: %d of the solver's %d strokes played\n", (int)std::min(plan.size() / 2, (size_t)Factory::kForgeStrokeQueue), (int)plan.size());
                 }
             }
             if (strokesAt > 0 && f >= strokesAt + 60) {
