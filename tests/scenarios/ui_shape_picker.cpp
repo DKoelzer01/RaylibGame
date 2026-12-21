@@ -73,8 +73,13 @@ SCENARIO("ui/shape-picker") {
         return true;
     });
 
-    s.step("release, then close", 10.0, [](ScenarioCtx& c) {
+    s.step("release the key", 10.0, [](ScenarioCtx& c) {
         gFakeHeld &= ~Bit(Act::ShapePicker); // before Close(): a held key reopens the panel every frame
+        return true;
+    });
+
+    s.step("close", 10.0, [](ScenarioCtx& c) {
+        // (a short hold pins the panel on release; Close() shuts a pinned panel too)
         ShapePicker::Close();
         c.check("the panel is closed", !ShapePicker::IsOpen());
         return true;
