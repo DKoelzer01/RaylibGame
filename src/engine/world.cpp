@@ -130,6 +130,21 @@ namespace {
     constexpr size_t kUploadBacklogCap = 4096; // results waiting for upload past which no new GPU batches go out (#387)
     double gUploadMaxMs = 0.0, gUploadLoopMs = 0.0, gWaterUpdMs = 0.0; // the [jobs] line: the slowest upload, the loop total, the slowest UpdateWater (#509)
     std::vector<ChunkMeshData> waterResults;   // water-only rebuilds (#360), filled by workers (resultsMutex)
+    // (task 939) Idle bookkeeping: how many foreground entries (priority < kBackgroundPriority) wait in results (under
+    // resultsMutex) and in pendingUploads (main thread), so PipelineIdle needs no scan. The scans stay as the verifier.
+    int gFgResults = 0, gFgUploads = 0;
+    void PushResult(ChunkMeshData&& r) { if (r.priority < kBackgroundPriority) ++gFgResults; results.push_back(std::move(r)); } // resultsMutex held
+    // A node's contribution to Planetoid::lodPendingFg (what AnyLodPending tests).
+    constexpr int LodPendingOf(bool ready, bool background) { return !ready && !background ? 1 : 0; }
+    // Verify the counters against the scans every frame: RAYLIBGAME_IDLE_VERIFY=1 (aborts on a mismatch), and in builds
+    // without NDEBUG by default (prints and aborts too).
+    const bool gIdleVerify = [] { const char* e = getenv("RAYLIBGAME_IDLE_VERIFY"); if (e) return e[0] == '1';
+#ifndef NDEBUG
+        return true;
+#else
+        return false;
+#endif
+    }();
     // (#2723) The traced node (World_TraceNode): one atomic test on the hot path while no trace runs.
     std::atomic<bool> gTraceOn{ false };
     std::mutex gTraceM;
@@ -1028,12 +1043,14 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
         chunk->key = key;
         chunk->parent = &p;
         p.nodes.emplace(key, std::move(chunk));
+        p.lodPendingFg += LodPendingOf(false, false); // a new node: not ready, not background yet
     }
     std::shared_ptr<const DensityField> field = p.field;
     std::shared_ptr<const TerrainDeltas> edits = p.edits;
     const uint64_t rev = p.editLog.revision();
     const uint64_t id = p.id;
     Chunk& node = *p.nodes.at(key);
+    p.lodPendingFg += LodPendingOf(node.ready, priority >= kBackgroundPriority) - LodPendingOf(node.ready, node.background);
     node.background = priority >= kBackgroundPriority;
     std::shared_ptr<std::atomic<uint32_t>> wanted = node.wanted;
     wanted->store(version);
@@ -1063,7 +1080,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 BuildChunkMeshFromBase(*field, *edits, data, hit.base->data(), 0.0f, hit.grid.get(), hit.grid);
                 TraceMark(id, key, &NodeTrace::meshed);
                 std::lock_guard<std::mutex> lock(resultsMutex);
-                results.push_back(std::move(data));
+                PushResult(std::move(data));
                 ++gBuilt;
                 return;
             }
@@ -1101,7 +1118,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                         ++gAirSkipped;
                         TraceMark(id, key, &NodeTrace::meshed);
                         std::lock_guard<std::mutex> lock(resultsMutex);
-                        results.push_back(std::move(tmp));
+                        PushResult(std::move(tmp));
                         ++gBuilt;
                         return;
                     }
@@ -1124,7 +1141,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                         BuildChunkMeshFromBase(*field, *edits, *shared, batch.get() + offset, prepMs, grid.get(), grid);
                         TraceMark(shared->planetoidId, shared->key, &NodeTrace::meshed);
                         std::lock_guard<std::mutex> lock(resultsMutex);
-                        results.push_back(std::move(*shared));
+                        PushResult(std::move(*shared));
                         ++gBuilt;
                     });
                 };
@@ -1140,7 +1157,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
             if (id == gTraceBody && key == gTraceKey) gTrace.cpuPath = true;
         }
         std::lock_guard<std::mutex> lock(resultsMutex);
-        results.push_back(std::move(data));
+        PushResult(std::move(data));
         ++gBuilt;
     });
 }
@@ -1672,6 +1689,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         if (c->ready && !gStreamOld) { cached.push_back({ c->lastWanted, it->first }); cachedVerts += vertsOf(*c); ++it; continue; }
         if (frees >= kMaxFrees) { p.lodDirty = true; p.lastFreeSweep = -1e9; ++it; continue; } // the rest next frame
         p.requestedVersion.erase(it->first);
+        p.lodPendingFg -= LodPendingOf(c->ready, c->background);
         it = p.nodes.erase(it);
         ++frees;
     }
@@ -1697,6 +1715,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
             cachedVerts -= vertsOf(*it->second);
             arenaUsed -= vertsOf(*it->second);
             p.requestedVersion.erase(it->first);
+            p.lodPendingFg -= LodPendingOf(it->second->ready, it->second->background);
             p.nodes.erase(it);
             --cachedCount;
             ++frees;
@@ -1847,7 +1866,9 @@ static void IntegrateResult(const ChunkMeshData& r) {
     buildCount++;
     if (r.overflow) LOG_ERROR("World", "Node L%d (%d,%d,%d) exceeds 65535 vertices; skipped\n", r.key.level, r.key.x, r.key.y, r.key.z);
     const bool wasReady = it->second->ready;
+    p->lodPendingFg -= LodPendingOf(it->second->ready, it->second->background);
     it->second->setMesh(r);
+    p->lodPendingFg += LodPendingOf(it->second->ready, it->second->background);
     if (!r.waterOnly) it->second->builtEditRev = r.editRev; // water-only results don't rebuild ground
     TraceMark(r.planetoidId, r.key, &NodeTrace::uploaded);
     if (!wasReady && it->second->inRing)
@@ -1860,20 +1881,39 @@ static void IntegrateResult(const ChunkMeshData& r) {
 // Idle for the view: no view or edit build alive, no other foreground job (tree tiles, water classification, the
 // far-sphere bake, minimap rows: #296 review), and none of their results waiting for upload. The preload ring's
 // background builds do not count (#296): loading screens and scripted tests would wait seconds for the ring.
-static bool PipelineIdle() {
-    if (gForegroundBuilds.load() != 0) return false; // a result is pushed before its build's token is released
-    if (!Jobs().foregroundIdle()) return false;
-    std::lock_guard<std::mutex> lock(resultsMutex);
-    for (const ChunkMeshData& r : results) if (r.priority < kBackgroundPriority) return false;
-    for (const ChunkMeshData& r : pendingUploads) if (r.priority < kBackgroundPriority) return false;
-    return true;
+// The full scans (the verifier for the counters, task 939); resultsMutex must be held for the first.
+static bool FgResultsOrUploadsScan() {
+    for (const ChunkMeshData& r : results) if (r.priority < kBackgroundPriority) return true;
+    for (const ChunkMeshData& r : pendingUploads) if (r.priority < kBackgroundPriority) return true;
+    return false;
 }
-
-static bool AnyLodPending(Scene& world) {
+static bool AnyLodPendingScan(Scene& world) {
     for (auto& obj : world.objects)
         if (auto* p = dynamic_cast<Planetoid*>(obj.get()))
             for (auto& n : p->nodes) if (!n.second->ready && !n.second->background) return true;
     return false;
+}
+static void IdleVerifyFail(const char* what, long long counter, long long scan, const char* site) {
+    fprintf(stderr, "IDLE VERIFY MISMATCH (%s) at %s: counter %lld, scan %lld\n", what, site, counter, scan);
+    LOG_ERROR("World", "idle verify mismatch (%s) at %s: counter %lld, scan %lld\n", what, site, counter, scan);
+    abort();
+}
+
+static bool PipelineIdle(const char* site = "PipelineIdle") {
+    if (gForegroundBuilds.load() != 0) return false; // a result is pushed before its build's token is released
+    if (!Jobs().foregroundIdle()) return false;
+    std::lock_guard<std::mutex> lock(resultsMutex);
+    const bool pending = gFgResults > 0 || gFgUploads > 0;
+    if (gIdleVerify && pending != FgResultsOrUploadsScan()) IdleVerifyFail("results/uploads", pending, !pending, site);
+    return !pending;
+}
+
+static bool AnyLodPending(Scene& world, const char* site = "AnyLodPending") {
+    bool any = false;
+    for (auto& obj : world.objects)
+        if (auto* p = dynamic_cast<Planetoid*>(obj.get())) any = any || p->lodPendingFg > 0;
+    if (gIdleVerify && any != AnyLodPendingScan(world)) IdleVerifyFail("lod nodes", any, !any, site);
+    return any;
 }
 
 void SetLodZoom(Scene& world, float zoom, Vector3 dir, float halfAngle) {
@@ -2136,8 +2176,9 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     const auto tUploads = std::chrono::steady_clock::now(); // (#2437) the "terrain uploads" budget: the pick and the uploads
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
-        for (ChunkMeshData& r : results) pendingUploads.push_back(std::move(r));
+        for (ChunkMeshData& r : results) { if (r.priority < kBackgroundPriority) ++gFgUploads; pendingUploads.push_back(std::move(r)); }
         results.clear();
+        gFgResults = 0;
     }
 
     // Uploads nearest first (#258): edits, then by the distance from the camera now (the queue was FIFO, so near
@@ -2188,6 +2229,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     // Out of the backlog: swap-remove, highest index first so the indices still to remove stay valid.
     std::sort(done.begin(), done.end(), std::greater<size_t>());
     for (size_t idx : done) {
+        if (pendingUploads[idx].priority < kBackgroundPriority) --gFgUploads;
         if (idx + 1 != pendingUploads.size()) pendingUploads[idx] = std::move(pendingUploads.back());
         pendingUploads.pop_back();
     }
@@ -2341,8 +2383,8 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     }
 
     PROFILE_SCOPE("world idle checks");
-    if (gZoomUrgent && !AnyLodPending(world)) gZoomUrgent = false; // (#1424) the zoomed (or unzoomed) view is in: budget again
-    if (generationStart >= 0.0 && PipelineIdle() && !AnyLodPending(world)) {
+    if (gZoomUrgent && !AnyLodPending(world, "worldUpdate zoom")) gZoomUrgent = false; // (#1424) the zoomed (or unzoomed) view is in: budget again
+    if (generationStart >= 0.0 && PipelineIdle("worldUpdate ready") && !AnyLodPending(world, "worldUpdate ready")) {
         stats.lastGenerationSeconds = (float)(GetTime() - generationStart);
         LOG_INFO("World", "ready in %.2f s (%d meshes drawn, %d nodes, avg build %.2f ms on %d threads)\n",
                     stats.lastGenerationSeconds, stats.chunks, stats.nodes, stats.avgBuildMs, stats.workerThreads);
@@ -2884,8 +2926,9 @@ void BeginWorldStreaming() { generationStart = GetTime(); buildMsTotal = sampleM
 void World_ClearStreamingQueues() {
     TerrainGpu_ClearQueued();
     gBaseBlocks.clear();
-    { std::lock_guard<std::mutex> lock(resultsMutex); results.clear(); waterResults.clear(); }
+    { std::lock_guard<std::mutex> lock(resultsMutex); results.clear(); waterResults.clear(); gFgResults = 0; }
     pendingUploads.clear();
+    gFgUploads = 0;
     TerrainGpu_SetHold(false);
 }
 
@@ -3689,6 +3732,26 @@ std::unique_ptr<Planetoid> MakeBody(DVec3 pos, Vector3 rot, float radius = 60000
     return b;
 }
 double Dist(const DVec3& a, const DVec3& b) { return (a - b).length(); }
+}
+
+// (task 939) The node counter's per-node term: only a node that is neither built nor a preload-ring build counts.
+TEST(WorldIdleCounters, LodPendingTermMatchesTheAnyLodPendingPredicate) {
+    EXPECT_EQ(LodPendingOf(false, false), 1);
+    EXPECT_EQ(LodPendingOf(false, true), 0);
+    EXPECT_EQ(LodPendingOf(true, false), 0);
+    EXPECT_EQ(LodPendingOf(true, true), 0);
+    // A request, a ring->view re-request, the arrival and the free keep the sum equal to the scan.
+    int sum = 0; bool ready = false, bg = false;
+    sum += LodPendingOf(ready, bg);                                  // created by a view request
+    EXPECT_EQ(sum, 1);
+    sum += LodPendingOf(ready, true) - LodPendingOf(ready, bg); bg = true; // re-requested by the ring
+    EXPECT_EQ(sum, 0);
+    sum += LodPendingOf(ready, false) - LodPendingOf(ready, bg); bg = false; // the view wants it again
+    EXPECT_EQ(sum, 1);
+    sum -= LodPendingOf(ready, bg); ready = true; sum += LodPendingOf(ready, bg); // the result arrives
+    EXPECT_EQ(sum, 0);
+    sum -= LodPendingOf(ready, bg);                                  // freed
+    EXPECT_EQ(sum, 0);
 }
 
 // local -> world -> local is exact to micrometres 60 km from the centre, the body 100 km from the origin, at any angle.

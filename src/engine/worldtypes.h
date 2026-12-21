@@ -134,6 +134,7 @@ public:
     // LOD state (main thread only).
     std::unordered_map<NodeKey, std::unique_ptr<Chunk>> nodes;   // built or being built
     std::unordered_map<NodeKey, uint32_t> requestedVersion;      // latest request per node
+    int lodPendingFg = 0;                                        // (task 939) nodes not ready and not background: what AnyLodPending tests; kept at world.cpp's node request/arrival/erase sites
     std::vector<Chunk*> drawList;                                // what is rendered this frame
     ArenaBody hizBody{};       // #134: the chunk placement the main pass drew with, and in which scene-target frame
     long long hizBodyFrame = -1;
