@@ -304,12 +304,27 @@ namespace {
         QuestBook_Count("rocket_landed");
     }
 
+    bool LaunchPadBelow(const Planetoid& body, const Plot& rocket) {
+        if (!body.plots) return false;
+        for (const std::unique_ptr<Plot>& p : body.plots->plots) {
+            for (const auto& kv : p->cells) {
+                if (p->parts[kv.second.part].type != PartType::LaunchPad) continue;
+                const Vector3 d = Vector3Subtract(p->toBody(CellCentre(kv.first)), rocket.origin.toFloat());
+                const float h = Vector3DotProduct(d, rocket.up);
+                if (h > 1.0f) continue;
+                if (Vector3Length(Vector3Subtract(d, Vector3Scale(rocket.up, h))) <= 4.0f) return true;
+            }
+        }
+        return false;
+    }
+
     // Lift off: the pad plot becomes the vehicle's.
     void Launch(Scene& world) {
         QuestBook_Count("launch");
         Planetoid* body = PadBody();
         Plot* plotPtr = PadPlot();
         if (!body || !plotPtr) return;
+        const bool fromPad = LaunchPadBelow(*body, *plotPtr);
         // Frame and mass.
         const Vector3 eW = body->dirToWorld(plotPtr->east), uW = body->dirToWorld(plotPtr->up), nW = body->dirToWorld(plotPtr->north);
         const DVec3 originW = body->toWorldD(plotPtr->origin);
@@ -350,6 +365,7 @@ namespace {
         state = RocketState::Flying;
         SyncVehicle(world);
         Audio_Play(Sfx::Build, 0.6f, 0.6f);
+        if (fromPad) ResearchGate_MarkBuild("rocket_on_pad"); // (#4312) lifted from a pad plot
     }
 
     // Steering toward a direction (world), as the guidance computer would.
@@ -904,7 +920,6 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         if (LaunchWanted(throttle, st.ready, st.thrust, st.dryMass + st.fuel, body->surfaceGravity, ascent)) {
             if (ascent) throttle = 1.0f;
             Launch(world);
-            ResearchGate_MarkBuild("rocket_on_pad"); // (#4312) st.ready held: an assembled, fuelled rocket left its pad
             launched = true;
         } else if (throttle > 0.0f && !st.ready && input && in.down(Act::Sprint)) GameUI_Toast(TextFormat("Not ready: needs %s", st.missing.front().c_str()));
     }
@@ -1524,6 +1539,26 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(landings, 0);
     EXPECT_EQ(damage, 0);
     EXPECT_EQ(lastTouchdown, 0.0f);
+}
+
+TEST(RocketPad, ScanFindsPadBelowAndMissesFar) {
+    auto scan = [](double padX, double padY, bool ownPlot) {
+        Planetoid body("padtest", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+        body.plots = std::make_unique<PlotSet>();
+        auto add = [&](DVec3 origin) {
+            auto p = std::make_unique<Plot>();
+            p->origin = origin; p->east = { 1, 0, 0 }; p->up = { 0, 1, 0 }; p->north = { 0, 0, -1 };
+            return body.plots->adopt(std::move(p));
+        };
+        Plot* rocket = add(DVec3(0.0, 1000.0, 0.0));
+        Plot* target = ownPlot ? rocket : add(DVec3(padX, padY, 0.0));
+        target->place(Part{ PartType::LaunchPad, Int3{ 0, 0, 0 }, 0 });
+        return LaunchPadBelow(body, *rocket);
+    };
+    EXPECT_TRUE(scan(0.0, 999.0, false));
+    EXPECT_TRUE(scan(0.0, 1000.0, true));
+    EXPECT_FALSE(scan(10.0, 999.0, false));
+    EXPECT_FALSE(scan(0.0, 1010.0, false));
 }
 
 TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
