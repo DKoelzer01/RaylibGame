@@ -764,6 +764,10 @@ std::vector<Factory::MachineKey> watchMany;                        // (#332) a s
 std::map<Factory::MachineKey, MachineView> watchManyViews;
 std::vector<Vector3> nearPoints;                                    // (#332) main thread: a server's players
 bool cameraNear = true;                                              // (#1302) main thread: the camera makes plots near (not on a dedicated server)
+namespace { // (#1613 slice 4) a joined client's copy of the host's forge session (the one anvil it watches)
+std::mutex remoteForgeMutex;
+std::map<std::tuple<uint64_t, uint32_t, int>, Factory::ForgeSessionView> remoteForge;
+}
 bool remoteMode = false;                                            // (#332) a client: views from the server
 std::map<Factory::MachineKey, MachineView> remoteViews;
 std::unordered_set<uint64_t> remoteWorking;
@@ -3250,7 +3254,7 @@ void SimLoop() {
                 if (im.kind == 11) { if (p) p->rot.Hold(im.part); continue; } // (#1269) a player turns a hand crank
                 if (im.kind == 14) { if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; if (im.count < 0) { sm.pick = im.item; if (sm.recipe >= 0 && sm.pick >= 0 && (tables.recipes[sm.recipe].out.empty() || tables.recipes[sm.recipe].out[0].item != sm.pick)) { sm.recipe = -1; sm.progress = 0; } } else { sm.mode = (uint8_t)std::clamp(im.count, 0, 1); sm.recipe = -1; sm.progress = 0; sm.disSlot = -1; sm.disTicks = 0; } sm.dirty = true; } continue; } // (#1271 L6c) an assembler's mode (count 0/1), or a machine's recipe pick (count -1: item, -1 any)
                 if (im.kind == 13) { // (#1271 L2) a strike on an anvil: its work, up to two strikes ahead
-                    if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; sm.strike = std::min(sm.strike + kStrikeTicks, 2 * kStrikeTicks); sm.strokes = std::min(sm.strokes + 1, 2); if (im.count > 0) sm.forgeCap = std::clamp(im.count, 75, 130); /* (#1613 slice 4) a joined smith's own cap */ sm.dirty = true; }
+                    if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; sm.strike = std::min(sm.strike + kStrikeTicks, 2 * kStrikeTicks); sm.strokes = std::min(sm.strokes + 1, 2); sm.forgeCap = im.count > 0 ? std::clamp(im.count, 75, 130) : 0; /* (#1613 slice 4) the striker's own cap (0: the local one) */ sm.dirty = true; }
                     continue;
                 }
                 if (im.kind == 12) { if (p) p->rot.SetSourceRpm(im.part, im.count); continue; } // (#1270) a water wheel's or windmill's sampled speed
@@ -3643,7 +3647,7 @@ MachineView Factory::View(uint64_t body, uint32_t plot, int part) {
     std::lock_guard<std::mutex> v(viewMutex);
     const auto key = std::make_tuple(body, plot, part);
     if (remoteMode) { // (#332) a client: the server's view (asked for when the key changes)
-        if (watchKey != key) { watchKey = key; if (gFactoryRemoteWatch) gFactoryRemoteWatch(body, plot, part); }
+        if (watchKey != key) { watchKey = key; { std::lock_guard<std::mutex> fl(remoteForgeMutex); remoteForge.clear(); } if (gFactoryRemoteWatch) gFactoryRemoteWatch(body, plot, part); }
         auto it = remoteViews.find(key); return it == remoteViews.end() ? MachineView{} : it->second;
     }
     if (watchKey != key) { watchKey = key; return MachineView{}; } // filled from the next tick on
@@ -3927,13 +3931,10 @@ bool Factory::SetQuickForge(uint64_t body, uint32_t plot, int part, bool quick) 
     m.quick = quick; m.dirty = true;
     return true;
 }
-namespace { // (#1613 slice 4) a joined client's copy of the host's forge sessions, by anvil (set from ForgeState)
-std::mutex remoteForgeMutex;
-std::map<std::tuple<uint64_t, uint32_t, int>, Factory::ForgeSessionView> remoteForge;
-}
 void Factory::SetRemoteForge(uint64_t body, uint32_t plot, int part, const ForgeSessionView* v) {
     std::lock_guard<std::mutex> l(remoteForgeMutex);
-    if (v && v->pattern) remoteForge[std::make_tuple(body, plot, part)] = *v; else remoteForge.erase(std::make_tuple(body, plot, part));
+    remoteForge.clear(); // the host sends the one anvil we watch: an older session is a ghost
+    if (v && v->pattern) remoteForge[std::make_tuple(body, plot, part)] = *v;
 }
 bool Factory::QuickForge(uint64_t body, uint32_t plot, int part) { // under the normal lock: the strike path's wear needs a sure answer
     if (remoteMode) { ForgeSessionView v; return ForgeSession(body, plot, part, v) && v.quick; }
@@ -3982,7 +3983,7 @@ bool Factory::ForgeStroke(uint64_t body, uint32_t plot, int part, ForgeMove mv, 
     Machine& m = p->machines[it->second];
     if (!m.forgePat || m.quick || m.finish || (int)m.playMoves.size() >= kForgeStrokeQueue || m.forgeMoves >= kForgeMaxMoves) return false;
     m.playing = true; ++m.forgeMoves;
-    if (skillCap > 0) m.forgeCap = std::clamp(skillCap, 75, 130);
+    m.forgeCap = skillCap > 0 ? std::clamp(skillCap, 75, 130) : 0; // each request sets the cap (0: the local one), so no earlier toucher's cap lingers
     mv.tick = (uint32_t)std::max<long long>(0, tickCount.load() - m.forgeT0);
     m.playMoves.push_back(mv); m.dirty = true;
     return true;
@@ -3996,7 +3997,7 @@ bool Factory::ForgeFinish(uint64_t body, uint32_t plot, int part, int skillCap) 
     Machine& m = p->machines[it->second];
     if (!m.forgePat || m.quick) return false;
     m.playing = m.finish = true; // (finishing a block never worked is the player's choice too)
-    if (skillCap > 0) m.forgeCap = std::clamp(skillCap, 75, 130);
+    m.forgeCap = skillCap > 0 ? std::clamp(skillCap, 75, 130) : 0; // (as ForgeStroke)
     m.dirty = true;
     return true;
 }
@@ -4467,6 +4468,7 @@ float Factory::WorkRate(uint64_t body, uint32_t plot, int part) {
 void Factory::SetRemote(bool remote) {
     std::lock_guard<std::mutex> v(viewMutex);
     remoteMode = remote;
+    { std::lock_guard<std::mutex> fl(remoteForgeMutex); remoteForge.clear(); }
     remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
     remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear(); remoteWorkRatesByPlot.clear();
 }
@@ -6794,6 +6796,16 @@ TEST(Factory, AJoinedSmithsCapScoresHisPieceAndTheStrokeCountIsCapped) {
     EXPECT_GE(own, 110) << "no request cap: the host's own (130), the anvil's 118 on top";
     EXPECT_EQ(low, 80) << "a request cap of 80 holds the same strokes to 80";
     EXPECT_EQ(Factory::SmithingSkillCap(), 130) << "and never moves the host's own";
+    { // a request with cap 0 (the host's own player) takes the cap back: the last toucher's does not linger
+        for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{};
+        anvil.pick = head; int b = 0; InsertInto(anvil, tables.item("iron_ingot"), 1, false, b); anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active);
+        for (size_t i = 0; i < plan.size(); ++i) { EXPECT_TRUE(Factory::ForgeStroke(7, 97, 0, plan[i], i == 0 ? 80 : 0)); TickPlot(ps, 1, made, active); }
+        EXPECT_TRUE(Factory::ForgeFinish(7, 97, 0));
+        for (int t = 0; t < 5; ++t) TickPlot(ps, 1, made, active);
+        int q2 = -1;
+        for (int q = 0; q < kSlots; ++q) if (anvil.out[q].count > 0 && anvil.out[q].item == head) q2 = ItemData::GetInt(anvil.out[q].data, "q", 100);
+        EXPECT_EQ(q2, own) << "a joined smith's one stroke does not hold the host's own finish to his cap";
+    }
     // the stroke count: a no-op stroke (a Reheat) still counts, so a session ends its strokes at kForgeMaxMoves
     { int b = 0; for (int q = 0; q < kSlots; ++q) anvil.out[q] = Stack{}; anvil.pick = head; InsertInto(anvil, tables.item("iron_ingot"), 1, false, b); anvil.dirty = true; anvil.asleep = false; TickPlot(ps, 1, made, active); }
     int accepted = 0;

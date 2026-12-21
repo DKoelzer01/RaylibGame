@@ -1093,7 +1093,7 @@ namespace {
             if (job.empty()) job = v.pick;
             if (job.empty()) for (const auto& sl : v.inSlots) if (!sl.first.empty()) { job = sl.first; break; }
             held = HeldItem(session);
-            for (const InvSlot& sl : rit->second.inventory.grid()) if (!held.empty() && !sl.empty() && sl.id == held) { heldData = sl.data; break; }
+            heldData = RemoteHeldData(session, held); // the held copy's record, as the shots and spells read it
         }
         std::string claimOut;
         const char* why = ForgeRefusal(isAnvil, dist, claimWhy, rit->second.creative, job, held, heldData, &claimOut);
@@ -1799,6 +1799,7 @@ namespace {
         ForgetSync(conn);      // (#776) its join sync, if it was still running
         deltas.erase(conn);    // (#769) its snapshot bases
         animalsSent.erase(conn); // (#334) the animals it was sent
+        forgeSent.erase(session); machineWatch.erase(session); // (#1613) a rejoin watches afresh and is sent the anvil's session again
         peers.erase(it);
         Net_Close(conn);
         // (#346) their record written, and the player gone from the world until they come back (unless the session is
@@ -3999,6 +4000,8 @@ bool Host_TestTeamUp(uint32_t a, uint32_t b) {
     return team != 0 && Teams_Of(sb->uuid) == team;
 }
 int Host_TeamXpGiven() { return teamXpGiven; }
+int Host_ForgeRefused() { return forgeRefused; } // (#1613 tests) forge requests the host refused or dropped
+double Host_TestXpOf(uint32_t session, const std::string& skill) { auto it = remotes.find(session); if (it == remotes.end()) return -1.0; auto x = it->second.skills.xp.find(skill); return x == it->second.skills.xp.end() ? 0.0 : x->second; } // (#1613 tests)
 int Host_SkillSpends() { return skillSpends; }
 int Host_SkillSpendsRefused() { return skillSpendsRefused; }
 // (#3377 tests)

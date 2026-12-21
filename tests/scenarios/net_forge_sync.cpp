@@ -43,6 +43,8 @@ struct State {
     int n0 = 0;        // the ForgeStates heard when the last stroke went out (its answer carries the tick the host stamped)
     bool waiting = false;
     int firstQ = -1;
+    double xp0 = 0.0; int refused0 = 0, strokesBefore = 0;
+    int sub = 0;
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
@@ -121,7 +123,7 @@ SCENARIO("net/forge-sync") {
         S.plan = Forge_Solve(*pat, f.metalTier);
         c.note("the solver's plan is " + std::to_string(S.plan.size()) + " strokes");
         c.check("a plan to play", !S.plan.empty());
-        S.t0 = c.clock; S.lastSent = 0.0;
+        S.t0 = c.clock; S.lastSent = 0.0; S.xp0 = Host_TestXpOf(Bob(), "smithing");
         return true;
     });
     s.step("bob plays the whole plan as requests, one stroke at a time", 90.0, [](ScenarioCtx& c) {
@@ -150,16 +152,70 @@ SCENARIO("net/forge-sync") {
         const ForgeResult r = Forge_Replay(*Forge_Pattern(f.pattern), kForgeHeatFull, f.metalTier, f.metalTier, f.anvilCap, 130, S.played, &off);
         c.check("the grid bob sees is what the offline replay of his strokes gives", std::equal(f.h.begin(), f.h.end(), off.h.begin()));
         c.eq("and the host's stroke count is the replay's", (int)f.strokes, off.strokes);
+        c.check("the accepted strokes paid Smithing XP", Host_TestXpOf(Bob(), "smithing") > S.xp0, std::to_string(Host_TestXpOf(Bob(), "smithing")));
+        S.strokesBefore = (int)f.strokes; S.xp0 = Host_TestXpOf(Bob(), "smithing"); S.refused0 = Host_ForgeRefused();
         c.note("offline replay: q " + std::to_string(r.q) + ", " + std::to_string(r.strokes) + " strokes");
         return true;
     });
-    s.step("the host refuses a stroke at a part that is no anvil", 10.0, [](ScenarioCtx& c) {
+    s.step("the host refuses a stroke, the Quick forge switch and a Quick strike at a part that is no anvil, and a stroke from bare hands", 30.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
         Tick(c);
-        if (S.t0 >= 0.0) { Reach(c); NetClient_ForgeAction(S.bob, S.bodyNet, S.plotId, 9999, 1, 1, 5, 4, 1, 0); S.t0 = -1.0; S.lastSent = c.clock; }
-        c.waitingFor("the host's refusal as chat");
-        if (!Heard("isn't there any more")) { if (c.clock - S.lastSent > 5.0) c.fail("no refusal within 5 s"); return false; }
+        Reach(c);
+        if (S.sub == 0) {
+            NetClient_ForgeAction(S.bob, S.bodyNet, S.plotId, 9999, 1, 1, 5, 4, 1, 0);
+            NetClient_ForgeAction(S.bob, S.bodyNet, S.plotId, 9999, 3);
+            NetClient_ForgeAction(S.bob, S.bodyNet, S.plotId, 9999, 5);
+            S.sub = 1; S.lastSent = c.clock; return false;
+        }
+        c.waitingFor("three refusals");
+        if (S.sub == 1) {
+            if (Host_ForgeRefused() - S.refused0 < 3) { if (c.clock - S.lastSent > 8.0) c.fail("fewer than three refusals within 8 s"); return false; }
+            c.check("the stroke, the Quick switch and the strike were all refused", Host_ForgeRefused() - S.refused0 == 3, std::to_string(Host_ForgeRefused() - S.refused0));
+            c.check("and said so as chat", Heard("isn't there any more"));
+            NetClient_SetLoadout(S.bob, "", false, 0); // bare hands
+            S.sub = 2; return false;
+        }
+        if (S.sub == 2) {
+            if (!Host_HeldItem(Bob()).empty()) return false;
+            NetClient_ForgeAction(S.bob, S.bodyNet, S.plotId, S.anvil, 1, 1, 5, 4, 1, 0);
+            S.sub = 3; S.lastSent = c.clock; return false;
+        }
+        if (S.sub == 3) {
+            if (!Heard("smith's hammer in hand")) { if (c.clock - S.lastSent > 8.0) c.fail("no refusal for the bare hands within 8 s"); return false; }
+            c.check("a stroke without the hammer was refused too", Host_ForgeRefused() - S.refused0 == 4, std::to_string(Host_ForgeRefused() - S.refused0));
+            c.check("none of the refused requests paid XP", Host_TestXpOf(Bob(), "smithing") == S.xp0);
+            NetClient_SetLoadout(S.bob, "tool_hammer", false, 0);
+            S.sub = 0;
+            return true;
+        }
+        return false;
+    });
+    s.step("bob leaves and rejoins: the host sends him the anvil's session again", 60.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        Tick(c);
+        if (S.sub == 0) { if (Host_HeldItem(Bob()) != "tool_hammer") return false; NetClient_Disconnect(S.bob); S.bob = NetClient{}; S.watched = false; S.t0 = c.clock; S.sub = 1; return false; }
+        if (S.sub == 1) {
+            if (c.clock - S.t0 < 1.0) return false;
+            const std::string addr = TextFormat("127.0.0.1:%d", kPort);
+            NetClient_Connect(S.bob, addr.c_str(), "bob");
+            S.t0 = c.clock; S.sub = 2; return false;
+        }
+        c.waitingFor(TextFormat("bob %s", NetClient_StateName(S.bob.state)));
+        if (!Joined(S.bob)) { if (c.clock - S.t0 > 30.0) c.fail("bob not rejoined after 30 s"); return false; }
+        if (S.sub == 2) {
+            Host_TestPutPlayerAt(c.world, Bob(), Bob());
+            if (Host_ItemCount(Bob(), "tool_hammer") == 0) Host_TestGiveInstance(Bob(), "tool_hammer", Composed_MakeData("bronze"));
+            NetClient_SetLoadout(S.bob, "tool_hammer", false, 0);
+            S.sub = 3; S.t0 = c.clock; return false;
+        }
+        if (Host_HeldItem(Bob()) != "tool_hammer") return false;
+        if (!S.watched || c.clock - S.t0 > 1.0) { Reach(c); NetClient_MachineAction(S.bob, S.bodyNet, S.plotId, S.anvil, 6, std::string(), 0, 0, 0); S.watched = true; S.t0 = c.clock; }
+        c.waitingFor("the session again from the host");
+        if (!S.bob.lastForge.active) return false;
+        c.eq("the same grid state: his strokes so far", (int)S.bob.lastForge.strokes, S.strokesBefore);
+        S.t0 = c.clock;
         return true;
     });
     s.step("bob calls it done: the head comes out at the offline replay's quality, held to his cap of 105", 40.0, [](ScenarioCtx& c) {
