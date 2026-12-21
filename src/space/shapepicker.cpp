@@ -24,6 +24,7 @@ bool open = false;   // the panel is showing (a quick view while the key is held
 bool pinned = false; // the panel stays open after the key is released
 float heldSec = 0.0f; // seconds the ShapePicker key has been held this press (s)
 bool wasHeld = false; // the key was held on the previous frame: detects press and release edges
+int focus = -1;
 
 int ShapeIndexOfName(const char* name) {
     for (int i = 0; i < kShapeCount; ++i) {
@@ -87,6 +88,7 @@ void Reset() {
     category = Cat::All;
     open = false;
     pinned = false;
+    focus = -1;
     heldSec = 0.0f;
     wasHeld = false;
 }
@@ -105,6 +107,7 @@ void Frame(const PlayerInput& in, bool buildActive, float dt) {
             // First frame of a new press: start from a clean view of every shape.
             SetSearch("");
             SetCategory(Cat::All);
+            focus = -1;
         }
         if (held) {
             open = true; // the quick view while held; stays open when pinned
@@ -131,8 +134,11 @@ void SetCategory(Cat c) { category = c; }
 Cat Category() { return category; }
 
 void SetSearch(const char* s) {
-    std::strncpy(search, s ? s : "", sizeof(search) - 1);
-    search[sizeof(search) - 1] = 0;
+    if (strcmp(search, s ? s : "") != 0) {
+        std::strncpy(search, s ? s : "", sizeof(search) - 1);
+        search[sizeof(search) - 1] = 0;
+        focus = -1;
+    }
 }
 const char* Search() { return search; }
 std::vector<int> Visible() {
@@ -286,6 +292,37 @@ bool LoadHotbarShapeLine(const char* tok, FILE* f) {
 
 int Pick(int shapeIndex) { NotePicked(shapeIndex); return (int)kShapes[shapeIndex]; }
 
+int Focus() {
+    int n = (int)Visible().size();
+    if (n == 0 || focus < 0) return -1;
+    return std::min(focus, n - 1);
+}
+
+void MoveFocus(int step) {
+    int n = (int)Visible().size();
+    if (n == 0) {
+        focus = -1;
+    } else if (focus < 0) {
+        focus = step < 0 ? n - 1 : 0;
+    } else {
+        focus = ((focus + step) % n + n) % n;
+    }
+}
+
+int PickFocused() {
+    std::vector<int> vis = Visible();
+    if (vis.empty()) return -1;
+    int f = Focus();
+    int picked = Pick(vis[f >= 0 ? f : 0]);
+    buildTool.part = picked;
+    return picked;
+}
+
+void Close() {
+    open = false;
+    pinned = false;
+}
+
 void Draw() {
     if (!IsOpen()) return;
 
@@ -315,9 +352,19 @@ void Draw() {
         synced = true;
     }
     ImGui::InputTextWithHint("##shapesearch", "search shapes", buf, sizeof(buf));
+    const bool searchActive = ImGui::IsItemActive();
     SetSearch(buf);
-    if (ImGui::IsKeyPressed(ImGuiKey_Enter) && !Visible().empty())
-        buildTool.part = Pick(Visible().front());
+    if (ImGui::IsKeyPressed(ImGuiKey_Enter) && !Visible().empty()) {
+        if (searchActive) buildTool.part = Pick(Visible().front());
+        else PickFocused();
+    }
+    if (!searchActive) {
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) MoveFocus(-1);
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) MoveFocus(1);
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) MoveFocus(-6);
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) MoveFocus(6);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) Close();
 
     // Tiles, 6 per row
     auto vis = Visible();
@@ -329,7 +376,13 @@ void Draw() {
             if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); } // (#3406) picking binds too.
             ImGui::PopStyleColor();
         } else {
-            if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); } // (#3406) picking binds too.
+            if (n == Focus()) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.35f, 0.6f, 1.0f));
+                if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); }
+                ImGui::PopStyleColor();
+            } else {
+                if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); }
+            }
         }
         ImGui::SameLine();
         char lbl[32];
@@ -489,6 +542,46 @@ TEST(ShapePickerPick, PickReturnsThePartTypeAndRecordsRecent) {
     ASSERT_EQ(r.size(), 2u);
     EXPECT_EQ(r[0], 2);
     EXPECT_EQ(r[1], 7);
+}
+
+TEST(ShapePickerFocus, MoveFocusWrapsAndClamps) {
+    Reset();
+    EXPECT_EQ(Focus(), -1);
+    MoveFocus(1);
+    EXPECT_EQ(Focus(), 0);
+    MoveFocus(2);
+    EXPECT_EQ(Focus(), 2);
+    SetSearch("pane");
+    MoveFocus(1);
+    EXPECT_EQ(Focus(), 0);
+    MoveFocus(-1);
+    EXPECT_EQ(Focus(), 1);
+    SetSearch("zzz");
+    EXPECT_EQ(Focus(), -1);
+}
+
+TEST(ShapePickerFocus, EnterPicksTheFocusedTile) {
+    Reset();
+    buildTool.part = (int)PartType::Cube;
+    SetSearch("pane");
+    MoveFocus(1);
+    EXPECT_EQ(PickFocused(), (int)kShapes[9]);
+    EXPECT_EQ(buildTool.part, (int)kShapes[9]);
+    EXPECT_EQ(Recent().front(), 9);
+    Reset();
+    EXPECT_EQ(PickFocused(), (int)kShapes[0]);
+    SetSearch("zzz");
+    EXPECT_EQ(PickFocused(), -1);
+}
+
+TEST(ShapePickerFocus, CloseShutsAPinnedPanel) {
+    Reset();
+    PlayerInput in; in.hold(Act::ShapePicker);
+    Frame(in, true, 0.05f); Frame(PlayerInput(), true, 0.05f);
+    EXPECT_TRUE(IsPinned());
+    Close();
+    EXPECT_FALSE(IsOpen());
+    EXPECT_FALSE(IsPinned());
 }
 
 TEST(ShapePickerHotbarShape, LinesRoundTripAscending) {
