@@ -4,6 +4,7 @@
 #include "frustum.h"
 #include "gpucompute.h"
 #include "glcaps.h"
+#include "profiler.h"
 #include "utils/logger.h"
 #include "startphases.h"
 
@@ -562,17 +563,26 @@ void TerrainArena_Free(ArenaAlloc& a) {
     a = ArenaAlloc{};
 }
 
+// (#4852) Fade-path table writes: one count per chunk write, reported once per TerrainArena_Flush.
+static long long gFadeTableWrites = 0; // main thread only (Queue/Flush are main-thread)
+static void NoteFadeTableWrite() { ++gFadeTableWrites; }
+static void ReportFadeTableWrites() {
+    if (gFadeTableWrites) { Profiler_Counter("arena fade table writes", (double)gFadeTableWrites); gFadeTableWrites = 0; }
+}
+
 void TerrainArena_Queue(ArenaAlloc& a, Vector3 clip, float fade) {
     if (!a.valid()) return;
     if (clip.x != a.clip.x || clip.y != a.clip.y || clip.z != a.clip.z || fade != a.fade) {
         const float c[4] = { clip.x, clip.y, clip.z, fade };
-        WriteTable(a.slot, c, sizeof(c), offsetof(TableEntry, clip));
+        { PROFILE_SCOPE("arena fade table writes"); WriteTable(a.slot, c, sizeof(c), offsetof(TableEntry, clip)); } // (#4852)
+        if (fade != a.fade) NoteFadeTableWrite();
         a.clip = clip; a.fade = fade;
     }
     S.queued.push_back((GLuint)a.slot);
 }
 
 int TerrainArena_Flush(unsigned int shaderId, bool positionsOnly, const ArenaBody& body, const ArenaCull& cull) {
+    ReportFadeTableWrites(); // (#4852) writes since the last flush; 0 reports nothing
     const int n = (int)S.queued.size();
     if (n == 0) return 0;
     EnsureRing(n);
@@ -780,5 +790,19 @@ TEST(ArenaStagingFence, DeadFenceRetiresSpan) {
 TEST(ArenaReserveDetail, NamesTheReservedSizes) {
     EXPECT_EQ(ArenaReserveDetail(5000000, 15000000), "5000000 vertices, 15000000 indices reserved");
     EXPECT_EQ(ArenaReserveDetail(0, 0), "0 vertices, 0 indices reserved");
+}
+
+TEST(ArenaFadeWrites, FadeWritesCountedOncePerFlush) {
+    Profiler_Enable(true);
+    Profiler_Reset();
+    Prof::Frame(); // first Frame starts the frame clock; the second records one frame
+    NoteFadeTableWrite(); NoteFadeTableWrite(); NoteFadeTableWrite();
+    ReportFadeTableWrites(); // reports 3 and resets
+    ReportFadeTableWrites(); // nothing left: no second report, mean stays 3
+    Prof::Frame();
+    const std::string j = Profiler_SummaryJson();
+    Profiler_Enable(false);
+    Profiler_Reset();
+    EXPECT_NE(j.find("\"name\": \"arena fade table writes\", \"mean\": 3, \"max\": 3, \"last\": 3"), std::string::npos) << j;
 }
 #endif
