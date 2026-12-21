@@ -59,5 +59,10 @@ int ResearchLabs_Update(Scene& world, double now, bool force) {
     return added;
 }
 
+void ResearchInsight_Local(double units) {
+    if (gNetRole == NetRole::Client) return; // (the server's)
+    for (const std::string& name : Research_AddInsight(Research_Team(ResearchTab_Team()), units)) GameUI_Toast(TextFormat("Research done: %s", name.c_str()));
+}
+
 int ResearchLabs_UnitsCounted() { return unitsCounted; }
 void ResearchLabs_Reset() { nextAt = 0.0; unitsCounted = 0; }

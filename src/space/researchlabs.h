@@ -10,3 +10,6 @@ class Scene;
 int ResearchLabs_Update(Scene& world, double now, bool force = false); // units counted this call
 int ResearchLabs_UnitsCounted();                                         // (tests) since the reset
 void ResearchLabs_Reset();
+
+// (#3666) Activity insight for the local player's team (a kill, a magic study); nothing on a joined client.
+void ResearchInsight_Local(double units);

@@ -18,6 +18,13 @@ std::string Trim(const std::string& s) {
     if (a == std::string::npos) return "";
     return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
 }
+int NeedUnits(const ResearchNode& n) { return std::max(1, (int)std::lround(n.units * (double)WorldLengthFactor())); } // (#4284) the preset scales the node's cost
+void Finish(ResearchState& s, const std::string& id) {
+    s.progress.erase(id);
+    s.boosted.erase(id);
+    s.done.insert(id);
+    s.queue.erase(std::remove(s.queue.begin(), s.queue.end(), id), s.queue.end());
+}
 std::vector<std::string> Words(const std::string& s) {
     std::vector<std::string> out;
     std::istringstream in(s);
@@ -144,6 +151,7 @@ std::string ResearchState::Text() const {
     if (!done.empty()) { s += "done"; for (const std::string& d : done) s += " " + d; s += "\n"; }
     if (!queue.empty()) { s += "queue"; for (const std::string& q : queue) s += " " + q; s += "\n"; }
     for (const auto& [id, units] : progress) if (units > 0) s += "progress " + id + " " + std::to_string(units) + "\n";
+    for (const auto& [id, units] : boosted) if (units > 0) s += "boosted " + id + " " + std::to_string(units) + "\n"; // (#3666)
     if (insight > 0.0) { char b[64]; snprintf(b, sizeof b, "insight %.3f\n", insight); s += b; }
     for (const auto& [tier, line] : milestoneDone) { // (#1271) lines met; (#3770) trailing fields via gMilestoneSaveFields (""/unset: old form)
         s += "milestone " + std::to_string(tier) + " " + std::to_string(line);
@@ -164,6 +172,7 @@ bool ResearchState::FromText(const std::string& text) {
         if (key == "done") { for (std::string w; ls >> w;) done.insert(w); any = true; }
         else if (key == "queue") { for (std::string w; ls >> w;) queue.push_back(w); any = true; }
         else if (key == "progress") { std::string id; int u = 0; if (ls >> id >> u && u > 0) { progress[id] = u; any = true; } }
+        else if (key == "boosted") { std::string id; int u = 0; if (ls >> id >> u && u > 0) { boosted[id] = u; any = true; } }
         else if (key == "insight") { ls >> insight; any = true; }
         else if (key == "milestone") { // (#1271) (#3770)
             int t = 0, l = 0;
@@ -223,6 +232,8 @@ void Research_Merge(const ResearchState& from, ResearchState& into) {
     }
     for (auto it = into.progress.begin(); it != into.progress.end();) it = into.done.count(it->first) ? into.progress.erase(it) : std::next(it);
     into.queue.erase(std::remove_if(into.queue.begin(), into.queue.end(), [&](const std::string& q) { return into.done.count(q) > 0; }), into.queue.end());
+    for (const auto& [id, units] : from.boosted) { int& u = into.boosted[id]; u = std::max(u, units); } // (#3666)
+    for (auto it = into.boosted.begin(); it != into.boosted.end();) it = into.done.count(it->first) ? into.boosted.erase(it) : std::next(it);
     into.insight = std::max(into.insight, from.insight);
 }
 
@@ -242,15 +253,43 @@ std::vector<std::string> Research_AddUnits(ResearchState& s, int tier, int units
             if (const ResearchNode* q = Research_Find(id); q && q->tier == tier && Research_CanStart(s, *q)) { n = q; break; }
         if (!n) break; // (nothing of that tier queued any more: the units are spent, as a lab's packs were)
         int& have = s.progress[n->id];
-        const int need = std::max(1, (int)std::lround(n->units * (double)WorldLengthFactor())); // (#4284) the preset scales the node's cost
+        const int need = NeedUnits(*n);
         const int take = std::min(units, need - have);
         have += take; units -= take;
         if (have >= need) {
-            s.progress.erase(n->id);
-            s.done.insert(n->id);
-            s.queue.erase(std::remove(s.queue.begin(), s.queue.end(), n->id), s.queue.end());
+            Finish(s, n->id);
             done.push_back(n->name);
         }
+    }
+    return done;
+}
+
+int Research_Boost(ResearchState& s, const std::string& id, int units) {
+    const ResearchNode* n = Research_Find(id);
+    if (!n || s.Done(id) || units <= 0) return 0;
+    const int need = NeedUnits(*n);
+    const auto it = s.boosted.find(id);
+    const int had = it == s.boosted.end() ? 0 : it->second;
+    const auto at = s.progress.find(id);
+    const int have = at == s.progress.end() ? 0 : at->second;
+    const int take = std::min({ units, (int)(need * kResearchBoostShare) - had, need - have });
+    if (take <= 0) return 0;
+    s.boosted[id] = had + take;
+    s.progress[id] = have + take;
+    if (have + take >= need) Finish(s, id);
+    return take;
+}
+
+std::vector<std::string> Research_AddInsight(ResearchState& s, double units) {
+    std::vector<std::string> done;
+    if (!(units > 0.0)) return done;
+    s.insight = std::min(kInsightPoolMax, s.insight + units);
+    const std::vector<std::string> queued = s.queue; // (a node done leaves s.queue)
+    for (const std::string& id : queued) {
+        const ResearchNode* n = Research_Find(id);
+        if (!n || !Research_CanStart(s, *n)) continue;
+        s.insight -= Research_Boost(s, id, (int)s.insight);
+        if (s.Done(id)) done.push_back(n->name);
     }
     return done;
 }
@@ -258,7 +297,7 @@ std::vector<std::string> Research_AddUnits(ResearchState& s, int tier, int units
 int Research_GrantNote(ResearchState& s, const std::string& id, int units) {
     const ResearchNode* n = Research_Find(id);
     if (!n || s.Done(id) || units <= 0) return 0;
-    const int need = std::max(1, (int)std::lround(n->units * (double)WorldLengthFactor())); // (#4284) preset-scaled cost
+    const int need = NeedUnits(*n);
     const int cap = (int)(need * (n->core ? 0.25 : 0.5)); // (#1614 Q6) notes contribute at most this fraction
     int& have = s.progress[id];
     const int take = std::min(units, std::max(0, cap - have));
@@ -442,6 +481,41 @@ TEST(Research, NotesGrantUnitsUpToTheirFractionOfANode) {
     EXPECT_EQ(G(s, "wire_drawing", 5), 0) << "done node";
     EXPECT_EQ(G(s, "steam_assembler", 0), 0) << "zero units";
     EXPECT_TRUE(s.queue.empty());
+}
+
+// (#3666) One cap for all boosts: insight and a cache boost together give a node at most 25% of its units.
+TEST(Research, BoostsAndInsightShareOneCapPerNode) {
+    ASSERT_TRUE(Research_Load());
+    ResearchState s;
+    s.queue = { "wire_drawing" }; // tier 3, 20 units: the cap is 5
+    EXPECT_EQ(Research_Boost(s, "wire_drawing", 3), 3);
+    EXPECT_TRUE(Research_AddInsight(s, 4.5).empty());
+    EXPECT_EQ(s.progress.at("wire_drawing"), 5) << "3 from the boost, 2 from insight";
+    EXPECT_DOUBLE_EQ(s.insight, 2.5) << "the rest stays in the pool";
+    EXPECT_EQ(Research_Boost(s, "wire_drawing", 5), 0) << "at the cap";
+    ResearchState back;
+    ASSERT_TRUE(back.FromText(s.Text()));
+    EXPECT_EQ(back.boosted, s.boosted) << "the cap survives a save";
+    EXPECT_EQ(Research_Boost(back, "wire_drawing", 5), 0);
+    Research_AddInsight(s, 1000.0);
+    EXPECT_DOUBLE_EQ(s.insight, kInsightPoolMax) << "the pool is bounded";
+    s.queue.push_back("steam_power");
+    Research_AddInsight(s, 1.0);
+    EXPECT_EQ(s.progress.at("steam_power"), 5) << "the next queued node takes its share";
+    EXPECT_FALSE(s.Done("steam_power") || s.Done("wire_drawing"));
+    // Labs are exempt from the cap, and a boost can give a node its last units.
+    s.queue = { "wire_drawing" };
+    Research_AddUnits(s, 3, 15);
+    EXPECT_TRUE(s.Done("wire_drawing"));
+    EXPECT_EQ(s.boosted.count("wire_drawing"), 0u) << "a done node keeps no ledger";
+    s.queue = { "electricity" }; // 40 units, needs steam_power and wire_drawing: not startable
+    s.insight = 0.0;
+    Research_AddInsight(s, 2.0);
+    EXPECT_EQ(s.progress.count("electricity"), 0u);
+    s.done.insert("steam_power");
+    s.progress["electricity"] = 38;
+    EXPECT_EQ(Research_AddInsight(s, 1.0).size(), 1u);
+    EXPECT_TRUE(s.Done("electricity"));
 }
 
 // (#1614) Note ids name nodes; a note grants 10% of the node's units, up to Research_GrantNote's cap.
