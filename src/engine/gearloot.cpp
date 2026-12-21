@@ -285,9 +285,12 @@ GearDrop GearLoot_Roll(const std::string& sourceId, int tier, uint64_t worldSeed
     if (src->uniquePct > 0 && rng.next() * 100.0 < (double)src->uniquePct) { // (#3357) a fitting unique pins the drop
         const std::vector<std::string> kinds = Gear_KindsOf(item.cls);
         std::vector<const GearUnique*> fit; // (#3357) all fitting uniques
-        for (const GearUnique& u : Gear_Uniques())
+        for (const GearUnique& u : Gear_Uniques()) { // each fitting unique once, however many of its kinds match
+            bool match = false;
             for (const std::string& k : u.kinds)
-                for (const std::string& want : kinds) if (k == want) { fit.push_back(&u); break; }
+                for (const std::string& want : kinds) if (k == want) match = true;
+            if (match) fit.push_back(&u);
+        }
         if (!fit.empty()) {
             const GearUnique& u = *fit[rng.next() * fit.size()];
             std::string ud = ItemData::Set(data, "u", u.id);
@@ -464,6 +467,24 @@ TEST(GearLoot, UniquePickRandomAmongFitting) {
     std::set<std::string> seen;
     for (uint64_t seed = 1; seed <= 300; ++seed) seen.insert(ItemData::Get(R(seed).data, "u"));
     EXPECT_EQ(seen.size(), 3u);
+}
+
+TEST(GearLoot, UniqueWithTwoMatchingKindsIsNotDoubleWeighted) {
+    LootTablesGuard guard;
+    std::string error;
+    const std::string T = "source u | chance 100 | weights 1000 400 120 30 6 0 | unique 100\npool 0 | tool_axe bronze - -\n";
+    auto R = [](uint64_t s) { return GearLoot_Roll("u", 0, s, "k", 0, LootOdds{}); };
+    ASSERT_EQ(Gear_KindsOf("tool_axe").size(), 2u); // role both: weapon + tool
+    ASSERT_TRUE(Gear_LoadUniquesText("dual | weapon,tool | dmg_pct:1 | - | A\nsingle | tool | dmg_pct:1 | - | B\n", ""));
+    ASSERT_TRUE(GearLoot_LoadText(T, error)) << error;
+    int dual = 0, single = 0;
+    for (uint64_t seed = 1; seed <= 600; ++seed) {
+        const std::string id = ItemData::Get(R(seed).data, "u");
+        if (id == "dual") ++dual; else if (id == "single") ++single;
+    }
+    EXPECT_EQ(dual + single, 600);
+    EXPECT_GT(dual, 240); // a fair pick is ~300 each; double-listing would give ~400 vs ~200
+    EXPECT_LT(dual, 360);
 }
 
 TEST(GearLoot, SeededChestRollIsExact) {
