@@ -11136,7 +11136,7 @@ int main(int argc, char** argv)
                     }
                 }
             }
-            if (t > benchWarmup + benchSeconds) {
+            if (t > benchWarmup + benchSeconds && !shotAnvil) { // (--shot-anvil waits for its own end)
                 double avgMs = 1000.0 * benchSeconds / (double)benchFrames;
                 const char* line = TextFormat("bench: %ld frames in %.1fs | avg %.1f FPS | avg %.2f ms | worst %.2f ms | world update %.2f ms, draw %.2f ms (CPU)\n",
                     benchFrames, benchSeconds, 1000.0 / avgMs, avgMs, benchMaxFrame * 1000.0, benchUpdateMs / std::max(1L, benchTimedFrames), benchDrawMs / std::max(1L, benchTimedFrames));
