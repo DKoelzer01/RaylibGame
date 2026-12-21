@@ -48,6 +48,7 @@
 #include "footsteps.h" // (#1224) players' step noise for creature hearing
 #include "suit.h"
 #include "combat.h"
+#include "flares.h"
 #include "research.h"
 #include "teamquests.h"
 #include "teamstore.h"
@@ -1533,6 +1534,28 @@ namespace {
         double& last = lastFire[session];
         if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
         if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
+        if (held == "flare") { // (#2079) a throw: pay one, spawn host-side, broadcast to peers on that body
+            if (rm.inventory.amount("flare") < 1.0) { refuse("no flare left"); return; }
+            const uint32_t conn = ConnOf(session);
+            const double was = rm.inventory.amount("flare");
+            rm.inventory.remove("flare", 1);
+            if (conn) SendInventoryDeltas(conn, rm.inventory, { { "flare", was } }); // before = amount prior to the change
+            last = GetTime();
+            const Vector3 vel = Vector3Scale(f.dir, kFlareThrowSpeed);
+            Flares_Throw(*b, f.pos, vel, -1.0f);
+            ++firesMade;
+            for (const auto& [pc, p] : peers) { // like SendCreatureFx (394-408)
+                if (!p.joined) continue;
+                auto ri = remotes.find(p.session); // rit (1520) is taken
+                uint64_t pb = 0; Vector3 at{}; double scale = 1.0;
+                if (ri == remotes.end() || !RemoteLocal(ri->second, pb, at, scale)) continue;
+                if (pb != f.body || Vector3Distance(f.pos.toFloat(), at) * (float)scale > kNetFxRangeM) continue;
+                MsgFlareThrow t; t.id = session; t.body = f.body; t.from = f.pos; t.vel = vel;
+                NetWriter w; NetWrite(w, t);
+                Net_Send(pc, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+            }
+            return; // before Ranged_MakeShot; no stamina cost; no pop-ups
+        }
         ProjSpawn s; std::string why;
         if (!Ranged_MakeShot(held, rm.inventory, f.item == held ? f.data : std::string(), b->netId, f.pos, f.dir, f.draw, session, s, why, &rm.skills)) { // (#3472) f.data: the client's copy of two same-id launchers
             refuse(why + " (holds '" + held + "')");
