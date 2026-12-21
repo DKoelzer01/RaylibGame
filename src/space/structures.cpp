@@ -2998,8 +2998,10 @@ TEST(Structures, FragmentRevealsUndergroundSites) {
     EXPECT_TRUE(foundTiles["undertest"].empty());
     // A re-read points at the next undiscovered one, the nearest of the rest.
     uint64_t nextKey = 0; float nextD = 3000.0f;
-    for (const UndergroundSite& u : near) {
-        if (&u == &a) continue;
+    std::vector<UndergroundSite> aroundA;
+    UndergroundSites_Near(*pf, a.centre, 3000.0f, aroundA); // the reveal's own candidates (round a, not round the spawn)
+    for (const UndergroundSite& u : aroundA) {
+        if (UnderKey(u.cx, u.cy, u.cz) == UnderKey(a.cx, a.cy, a.cz)) continue;
         const float d = Vector3Distance(u.centre, a.centre);
         if (d < nextD) { nextD = d; nextKey = UnderKey(u.cx, u.cy, u.cz); }
     }
