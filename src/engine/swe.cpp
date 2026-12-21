@@ -208,6 +208,47 @@ void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
     tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (vE9 < 0 ? -vE9 : vE9) / 1000);
 }
 
+void Grid::absorb(const Grid& o, int di, int dj) {
+    const int onx = o.cfg.nx, ony = o.cfg.ny, nx = cfg.nx, S = cfg.tileSize;
+    if (o.cfg.tileSize != S || di < 0 || dj < 0 || di % S || dj % S || di + onx > nx || dj + ony > cfg.ny) return;
+    for (int j = 0; j < ony; ++j)
+        for (int i = 0; i < onx; ++i) {
+            const size_t k = idx(i + di, j + dj), a = o.idx(i, j);
+            b[k] = o.b[a];
+            h[k] = o.h[a];
+            wake(i + di, j + dj);
+        }
+    for (int j = 0; j < ony; ++j)
+        for (int i = 0; i <= onx; ++i) {
+            const size_t k = (size_t)(j + dj) * (nx + 1) + i + di, a = (size_t)j * (onx + 1) + i;
+            ux[k] = o.ux[a]; qx[k] = o.qx[a];
+        }
+    for (int j = 0; j <= ony; ++j)
+        for (int i = 0; i < onx; ++i) {
+            const size_t k = (size_t)(j + dj) * nx + i + di, a = (size_t)j * onx + i;
+            uy[k] = o.uy[a]; qy[k] = o.qy[a];
+        }
+    // o's east and north edge faces are the west / south faces of the columns past it (their hash blocks)
+    for (int j = 0; j < ony; ++j) dirtyCol(std::min(onx + di, nx - 1), j + dj);
+    for (int i = 0; i < onx; ++i) dirtyCol(i + di, std::min(ony + dj, cfg.ny - 1));
+    for (const Source& s : o.sources) {
+        const int i = (int)(s.col % onx) + di, j = (int)(s.col / onx) + dj;
+        const int64_t col = (int64_t)idx(i, j);
+        auto it = std::lower_bound(sources.begin(), sources.end(), col, [](const Source& q, int64_t c) { return q.col < c; });
+        if (it != sources.end() && it->col == col) *it = Source{ col, s.rateMm3s, s.accMm3Us };
+        else sources.insert(it, Source{ col, s.rateMm3s, s.accMm3Us });
+    }
+    for (int t = 0; t < o.tilesX * o.tilesY; ++t) {
+        const int nt = (t / o.tilesX + dj / S) * tilesX + t % o.tilesX + di / S;
+        tileSpeed[nt] = std::max(tileSpeed[nt], o.tileSpeed[t]);
+        active[nt] = 1;
+    }
+    led.edits += o.led.edits; led.sourced += o.led.sourced; led.sunk += o.led.sunk; led.leftEdges += o.led.leftEdges;
+    led.seam += o.led.seam; led.spongeIn += o.led.spongeIn; led.spongeOut += o.led.spongeOut;
+    nSub = std::max(nSub, o.nSub);
+    simUs = std::max(simUs, o.simUs);
+}
+
 void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm) {
     const size_t k = idx(i, j);
     const int64_t d = h[k], surf = (int64_t)b[k] + d, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;

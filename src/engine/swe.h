@@ -156,6 +156,12 @@ public:
     // (#4176 l) The tier switch (swe_tier.h): set the velocity of one face, 1e-9 m/s (axis 0: the x face i, the west
     // face of column i; axis 1: the y face j, the south face of row j). Wakes the face's tile. Not counted anywhere.
     void setFaceVelE9(int axis, int i, int j, int64_t vE9);
+    // (#4903, Sites in swe_tier.h) Copies grid o's state into this grid, o's column (i, j) at (i + di, j + dj): beds,
+    // depths, face velocities and discharges (o's edge faces included), sources with their carried fractions, the CFL
+    // cache per tile; adds o's ledger to this one's. o lies inside this grid, both have the same tileSize, di and dj are
+    // multiples of it, neither has a sponge. Every tile stays awake (a fresh grid's are): the next substep processes them
+    // all, so a grid absorbed at offset 0 into a fresh grid of its size steps on bit-identically (unit test).
+    void absorb(const Grid& o, int di, int dj);
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.
