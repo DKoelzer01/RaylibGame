@@ -1,11 +1,42 @@
 // (#3134 part 2a) Voice capture device seam: Start/Stop around an injectable backend.
 #include "voicechat.h"
+#include "voicecodec.h"
+#include <external/miniaudio.h> // raylib 5.5 bundles miniaudio (raudio.c compiles it into libraylib.a); declarations only, no MINIAUDIO_IMPLEMENTATION.
 
 namespace {
 
 const VoiceDeviceBackend* g_backend = nullptr; // the backend the next Start opens; nullptr = none installed
 const VoiceDeviceBackend* g_active = nullptr;  // the backend the current Start opened; nullptr = not started
 void* g_state = nullptr;                       // the state open handed out, given back to close
+
+void MaDataCallback(ma_device* device, void* output, const void* input, ma_uint32 frameCount) {
+    (void)device; (void)output;
+    // Runs on miniaudio's device thread: VoiceCapture_Feed is atomics-only, safe here.
+    VoiceCapture_Feed(static_cast<const float*>(input), (int)frameCount);
+}
+ma_device_config MiniaudioConfig() {
+    ma_device_config cfg = ma_device_config_init(ma_device_type_capture);
+    cfg.sampleRate = (ma_uint32)kVoiceCodecRate; // 48000 Hz
+    cfg.capture.format = ma_format_f32;
+    cfg.capture.channels = 1; // mono
+    cfg.dataCallback = MaDataCallback;
+    return cfg;
+}
+struct MaCapture { ma_device device; };
+bool MaOpen(void** state) {
+    auto* mc = new MaCapture();
+    const ma_device_config cfg = MiniaudioConfig();
+    if (ma_device_init(nullptr, &cfg, &mc->device) != MA_SUCCESS) { delete mc; return false; }
+    if (ma_device_start(&mc->device) != MA_SUCCESS) { ma_device_uninit(&mc->device); delete mc; return false; }
+    *state = mc;
+    return true;
+}
+void MaClose(void* state) {
+    auto* mc = static_cast<MaCapture*>(state);
+    ma_device_uninit(&mc->device); // stops the device, joins its thread
+    delete mc;
+}
+const VoiceDeviceBackend kMiniaudioBackend = { MaOpen, MaClose };
 
 } // namespace
 
@@ -15,10 +46,10 @@ void VoiceDevice_SetBackend(const VoiceDeviceBackend* backend) {
 
 bool VoiceDevice_Start() {
     if (g_active) return true;
-    if (!g_backend) return false;
+    const VoiceDeviceBackend* backend = g_backend ? g_backend : &kMiniaudioBackend; // built-in backend
     void* st = nullptr;
-    if (!g_backend->open(&st)) return false;
-    g_active = g_backend;
+    if (!backend->open(&st)) return false;
+    g_active = backend;
     g_state = st;
     return true;
 }
@@ -140,6 +171,29 @@ TEST(VoiceDevice, StopWithoutStartIsSafe) {
     // Never started: Stop must not close anything.
     VoiceDevice_Stop();
     EXPECT_EQ(0, g_closeCount);
+}
+
+TEST(VoiceDeviceMiniaudio, ConfigIs48kMonoCapture) {
+    ma_device_config cfg = MiniaudioConfig();
+    EXPECT_EQ(ma_device_type_capture, cfg.deviceType);
+    EXPECT_FLOAT_EQ(48000.0f, cfg.sampleRate);
+    EXPECT_EQ(ma_format_f32, cfg.capture.format);
+    EXPECT_EQ(1u, cfg.capture.channels);
+    EXPECT_NE(nullptr, cfg.dataCallback);
+}
+
+TEST(VoiceDeviceMiniaudio, CallbackFeedsCore) {
+    VoiceCapture_Reset();
+    g_sendCount = 0;
+    VoiceCapture_SetEncoder(FakeEncode);
+    VoiceCapture_SetSendCallback(FakeSend);
+    VoiceCapture_SetEnabled(true);
+    VoiceCapture_SetPushToTalk(true);
+    float pcm[kVoiceFrameSamples];
+    for (int i = 0; i < kVoiceFrameSamples; ++i) pcm[i] = 0.5f;
+    ma_device dummy;
+    MaDataCallback(&dummy, nullptr, pcm, kVoiceFrameSamples);
+    EXPECT_EQ(1, g_sendCount);
 }
 
 } // namespace
