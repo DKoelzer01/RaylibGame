@@ -2612,22 +2612,25 @@ TEST(SweSites, GrowsBeforeWaterReachesEdge) {
         EXPECT_TRUE(w.rect(0) == (Sites::Rect{ 0, 0, 128, 32 })) << "covered as the reservoir was filled: 2 site tiles past it";
         const int64_t tot = w.totalUm();
         int wetEdge = 0, lost = 0;
-        for (int k = 0; k < 2000; ++k) {
+        const int grows0 = w.grows();   // the covers while the reservoir was filled (tick 0)
+        for (int k = 0; k < 4800; ++k) {
             w.tick();
             if (w.edgeWaterUm() != 0 && wetEdge++ == 0) ADD_FAILURE() << "water on an inner site edge at tick " << k;
             if ((w.totalUm() != tot || w.massErrorUm() != 0) && lost++ == 0) ADD_FAILURE() << "mass at tick " << k;
         }
         EXPECT_EQ(w.count(), 1);
-        EXPECT_GE(w.grows(), 3) << "the front keeps the site growing";
+        EXPECT_GE(w.grows() - grows0, 2) << "the front keeps the site growing";
         EXPECT_EQ(w.merges(), 0);
         EXPECT_EQ(w.site(0).worstLedgerUm(), 0);
         const auto& log = w.changes();
+        int64_t lastEast = -1;
         for (size_t c = 1; c < log.size(); ++c) {
             const Sites::Rect &p = log[c - 1].r, &q = log[c].r;
             EXPECT_TRUE(q.x0 <= p.x0 && q.y0 <= p.y0 && q.x1 >= p.x1 && q.y1 >= p.y1) << "a site only grows";
-            if (q.x1 > p.x1) {   // the east side grew again: the water crossed growTiles - marginTiles site tiles first
-                EXPECT_GE(log[c].tick - log[c - 1].tick, 20) << "east grew again within 0.5 s";
-            }
+            if (log[c].tick == 0 || q.x1 <= p.x1) continue;
+            // the east side grew again: the front crossed growTiles - marginTiles site tiles (32 m) first
+            if (lastEast >= 0) EXPECT_GE(log[c].tick - lastEast, 40) << "east grew again within 1 s";
+            lastEast = log[c].tick;
         }
         std::printf("[ swe sites ] dam break: %d growths, final site x [%d, %d); ticks:", w.grows(), w.rect(0).x0, w.rect(0).x1);
         for (const auto& c : log) std::printf(" %lld", (long long)c.tick);
