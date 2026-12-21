@@ -82,7 +82,7 @@ void Cam(ScenarioCtx& c, bool water) {
 }
 
 void Build(ScenarioDef& s, bool water) {
-    s.tags = { "render", "world", "planet" };
+    s.tags = { "render", "world", "planet", "bakes" }; // "bakes": RAYLIBGAME_WIND=0 changes the erosion bake key, so a cold bake is expected (#2434)
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
     s.record = false; // the recorder costs frame time and the runner takes a fixed 1/60 s step either way
