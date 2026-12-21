@@ -39,6 +39,7 @@
 #include "plots.h"
 #include "machinetiers.h"
 #include "factory.h"
+#include "treeplants.h" // (#4325)
 #include "gamerng.h"
 #include "tools.h"
 #include "composed.h"
@@ -627,6 +628,29 @@ namespace {
             if (it != tomeSent.end() && it->second.team == team && it->second.version == Tome_Team(team).version) continue;
             SendTomePages(conn, team);
         }
+    }
+    // (#4325) Planted trees: the whole set to a joining client (pieces of kNetTreePlantsMax, the first clears), then each
+    // change the store reports, to every joined client once a tick (a joiner hears a change twice at worst: Add and Remove are idempotent).
+    std::vector<NetTreePlant> treePlantChanges;
+    void SendTreePlantPieces(const std::vector<NetTreePlant>& all, bool clear, const std::vector<uint32_t>& conns) {
+        for (size_t at = 0; at < all.size() || (clear && at == 0); at += kNetTreePlantsMax) {
+            MsgTreePlants m; m.clear = clear && at == 0;
+            m.plants.assign(all.begin() + at, all.begin() + std::min(all.size(), at + kNetTreePlantsMax));
+            for (uint32_t c : conns) SendMsg(c, m);
+            if (all.empty()) break;
+        }
+    }
+    void SendTreePlantsAll(uint32_t conn) {
+        std::vector<NetTreePlant> all;
+        for (const auto& [body, p] : gTreePlants.All()) all.push_back({ body, p.id, p.variant, p.plantedAt, true });
+        SendTreePlantPieces(all, true, { conn });
+    }
+    void SendTreePlantChanges() {
+        if (treePlantChanges.empty()) return;
+        std::vector<uint32_t> conns;
+        for (const auto& [conn, p] : peers) if (p.joined) conns.push_back(conn);
+        SendTreePlantPieces(treePlantChanges, false, conns);
+        treePlantChanges.clear();
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -2142,6 +2166,7 @@ namespace {
             SendFocusBooksOf(conn, remotes[sid].inventory); // (#2595) and the programs of the foci it already holds
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
+        SendTreePlantsAll(conn); // (#4325) and the planted trees
     }
 
     // ---- Terrain edits (#329) ----
@@ -2571,9 +2596,7 @@ namespace {
             // The refund (a meteorite breaks into ore, rolled here: the authority rolls, #316).
             std::vector<std::pair<std::string, int>> give;
             if (removed.type == PartType::Meteorite) {
-                give.push_back({ "nickel_iron_ore", GameRng_Int(6, 10) });
-                if (GameRng_Int(0, 99) < 35) give.push_back({ "platinum_ore", 2 });
-                if (GameRng_Int(0, 99) < 12) give.push_back({ "iridium_ore", 1 });
+                give = Events_MeteoriteLoot(); // (#4308)
             } else {
                 give.push_back({ PartItem(removed), PartCostCount(removed.type) });
                 Structures_BreakLoot(*p, q.plot, (int)q.partIndex, removed, give); // (#1641 slice 2c) a dungeon urn or crate: its loot too
@@ -3413,6 +3436,8 @@ bool Host_Start(uint16_t port, std::string& status) {
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
     lastSave = GetTime();
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
+    treePlantChanges.clear();
+    gTreePlants.changed = [](uint64_t body, const PlantedTree& p, bool added) { treePlantChanges.push_back({ body, p.id, p.variant, p.plantedAt, added }); }; // (#4325)
     // (#332) what a player takes from a machine reaches its inventory as the server keeps it, then its client by deltas
     gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data) { // (#1102: an amount)
         auto rit = remotes.find(to);
@@ -3649,6 +3674,7 @@ void Host_Update(Scene& world) {
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)
     SendMagic();          // (#2400) and their magic state, when it changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
+    SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -3695,6 +3721,8 @@ void Host_Stop() {
     nextSession = 1;
     remotes.clear();
     ConjuredField_SetSink(nullptr);
+    gTreePlants.changed = nullptr; // (#4325)
+    treePlantChanges.clear();
     gNetRole = NetRole::Offline;
 }
 

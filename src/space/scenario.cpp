@@ -26,6 +26,7 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -97,8 +98,10 @@ static bool GpuFluidFilterKeeps(const char* mode, bool needsGpuFluid) {
 // (#4964) GL_RENDERER naming a software rasterizer: a perf/ or gpu-only scenario's numbers are
 // meaningless there, so the run reports SKIP ("software renderer") instead of FAIL.
 static bool SoftwareRendererSkips(const std::string& renderer, const ScenarioDef& d) {
-    if (renderer.find("llvmpipe") == std::string::npos && renderer.find("softpipe") == std::string::npos &&
-        renderer.find("SwiftShader") == std::string::npos && renderer.find("Software Rasterizer") == std::string::npos) return false;
+    std::string r = renderer;
+    for (char& c : r) c = (char)tolower((unsigned char)c); // GL_RENDERER casing varies (LLVMPIPE, SwiftShader)
+    if (r.find("llvmpipe") == std::string::npos && r.find("softpipe") == std::string::npos &&
+        r.find("swiftshader") == std::string::npos && r.find("software rasterizer") == std::string::npos) return false;
     return d.name.rfind("perf/", 0) == 0 || d.hasTag("gpu-only");
 }
 
@@ -1159,6 +1162,8 @@ TEST(ScenarioGpuSkip, Predicate) {
     EXPECT_FALSE(SoftwareRendererSkips("NVIDIA GeForce RTX 3070/PCIe/SSE2", perf));
     EXPECT_FALSE(SoftwareRendererSkips("NVIDIA GeForce RTX 3070/PCIe/SSE2", tagged));
     EXPECT_FALSE(SoftwareRendererSkips("", perf));
+    EXPECT_TRUE(SoftwareRendererSkips("LLVMPIPE (LLVM 15.0.7, 256 bits)", perf));
+    EXPECT_FALSE(SoftwareRendererSkips("Mesa Intel(R) UHD Graphics 630", perf));
 }
 
 // (#3699) The terrain half of the region table: sorted by region key, and the same edits in either

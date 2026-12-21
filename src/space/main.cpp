@@ -105,6 +105,7 @@
 #include "cavegas.h"
 #include "playerrecord.h"
 #include "commandline.h"
+#include "traderpanel.h"
 #include "locate.h"
 #include "research.h"
 #include "researchtab.h"
@@ -288,7 +289,7 @@ static void RaylibToLog(int level, const char* text, va_list args) {
     const LogLevel l = level <= LOG_DEBUG ? LogLevel::Trace : level == LOG_INFO ? LogLevel::Debug : level == LOG_WARNING ? LogLevel::Info
                                                                                                                       : LogLevel::Error;
     Log_Write(l, "raylib", "%s%s", level == LOG_FATAL ? "FATAL: " : "", msg);
-    if (level == LOG_FATAL) Log_Flush(); // (#2264) raylib calls exit(1) next
+    if (level == LOG_FATAL) Log_Flush(); // (#2264) raylib calls exit(1) next; that bypasses WorldJobs_Shutdown() (#4978): workers may still run during exit()
 }
 static void RaylibLogLevel() {
     const LogLevel l = Log_Level();
@@ -1460,6 +1461,7 @@ int main(int argc, char** argv)
         stats("total", 0, (int)r.ms.size());
         printf("bench: cpu-fluid: awake / LOD skipped / far skipped: %.1f / %.1f / %.1f bricks per tick\n", r.awakeMean, r.lodSkippedMean, r.farSkippedMean);
         printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        WorldJobs_Shutdown(); // (#4978) workers joined before exit() runs the statics
         return r.massOk ? 0 : 1;
     }
     // (#747) --bench-fluid-cpu-asleep: the asleep-scene CPU bench - a 324-brick lake born asleep, one poured ripple (STILL=0) or none (STILL=1), the per-tick scan cost when almost every brick sleeps. Headless; exits before the game starts; 0 when every repeat conserved its water, 1 when it did not.
@@ -1484,6 +1486,7 @@ int main(int argc, char** argv)
         stats("total", 0, (int)r.ms.size());
         printf("bench: cpu-fluid-asleep: awake bricks per tick: %.1f\n", r.awakeMean);
         printf("bench: cpu-fluid-asleep: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        WorldJobs_Shutdown(); // (#4978) workers joined before exit() runs the statics
         return r.massOk ? 0 : 1;
     }
     // (#747) --bench-fluid-cpu-canal / --bench-fluid-cpu-river [TICKS] [REPEATS] [STRUCTURES]: the steady-flow
@@ -1498,6 +1501,7 @@ int main(int argc, char** argv)
         printf("bench: cpu-fluid: awake bricks per tick: %.1f\n", r.awakeMean);
         printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3 (%lld -> %lld units): %s\n", r.volumeStart, r.volumeEnd, r.unitsStart, r.unitsEnd, r.massOk ? "conserved" : "CHANGED");
         if (!r.massOk && r.firstChangedTick >= 0) printf("bench: cpu-fluid: units total first moved at tick %lld\n", r.firstChangedTick);
+        WorldJobs_Shutdown(); // (#4978) workers joined before exit() runs the statics
         return r.massOk ? 0 : 1;
     }
     // (#472) --bench-fluid-publish [BRICKS_PER_SIDE] [TICKS]: the publish section's wall ms per tick on one big
@@ -1518,6 +1522,7 @@ int main(int argc, char** argv)
         stats("publish", r.big.ms);
         printf("  64 sites of 4x4 bricks (%d), one changed brick in one site per tick:\n", r.many.bricks);
         stats("publish", r.many.ms);
+        WorldJobs_Shutdown(); // (#4978) workers joined before exit() runs the statics
         return 0;
     }
     const bool bench = benchSeconds > 0.0;
@@ -11218,6 +11223,7 @@ int main(int argc, char** argv)
         // A scenario's scripted presses (gScenarioInput, gFakePressed) reach the window keys like the player's.
         CommandLine_SetWorld(gameState == 1 ? &world : nullptr); // (#1584) scenarios run commands too: they are benches, which never open the line
         if (!bench && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
+        if (gameState == 1 && !loading) TraderPanel_Update(world); // (#3212) the trader panel's per-frame step; no !bench gate: scenarios may run it
         if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
@@ -15241,6 +15247,7 @@ int main(int argc, char** argv)
                 GameUI_Draw(world);
                 if (gameState == 1) ShapePicker::Draw(); // (#3406)
                 if (gameState == 1) CommandLine_Draw(); // (#823)
+                if (gameState == 1) TraderPanel_Draw(); // (#3212) the trader panel, inside the ImGui frame
                 BugReport_Draw();
                 BugReport_Update();
                 rlImGuiEnd();
@@ -15317,6 +15324,7 @@ int main(int argc, char** argv)
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
+    WorldJobs_Shutdown(); // (#4978) the workers joined while the statics they read (the cave cache) are alive
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();
     if (serverMode) ServerExit(0); // Linux: ends here (an open stdin would hang exit(), #792); Windows: returns

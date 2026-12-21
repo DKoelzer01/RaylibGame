@@ -19,6 +19,8 @@ src/engine/rotationparts.cpp
 src/engine/rotationparts.h
 src/engine/rotationplot.cpp
 src/engine/rotationplot.h
+src/engine/tubesim.cpp
+src/engine/tubesim.h
 src/engine/signalsim.cpp
 src/engine/signalsim.h
 src/engine/wirenet.cpp

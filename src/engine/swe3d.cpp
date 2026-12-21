@@ -44,6 +44,8 @@ Cells::Cells(const Config3& c) : cfg(c) {
     cfg.nx = std::max(1, cfg.nx); cfg.ny = std::max(1, cfg.ny); cfg.nz = std::max(1, cfg.nz);
     cfg.cellMm = std::max(1, cfg.cellMm);
     cfg.slotK = std::max(1, cfg.slotK);
+    cfg.cflPressurePermille = std::max(1, cfg.cflPressurePermille);
+    pressQ16 = ((int64_t)cfg.cflPermille << 16) / cfg.cflPressurePermille;
     cap = cfg.cellMm * 1000;
     tension = (int32_t)((int64_t)cap * std::max(0, std::min(999, cfg.tensionPermille)) / 1000);
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
@@ -108,7 +110,7 @@ void Cells::setFillUm(int i, int j, int k, int32_t fillUm) {
     for (auto& v : p) v[c] = 0;
     // keep the row's CFL cache at or above what this fill can need (the next substep recomputes it exactly)
     int64_t d = fillUm >= cap ? (int64_t)cfg.slotK * cap + fillUm : fillUm;
-    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), 0));
 }
 
 void Cells::setVelE9(int i, int j, int k, int axis, int64_t vE9) {
@@ -129,7 +131,7 @@ void Cells::exchangeTierUm(int i, int j, int k, int64_t deltaUm) {
     f[c] = (int32_t)nf;
     wakeRow(j);
     int64_t d = nf >= cap ? (int64_t)cfg.slotK * cap + nf : nf;      // as setFillUm: the CFL cache sees the fill
-    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+    rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), 0));
 }
 
 void Cells::adoptState(const Cells& o, int di, int dj) {
@@ -144,7 +146,7 @@ void Cells::adoptState(const Cells& o, int di, int dj) {
                 wakeRow(nj);
                 int64_t d = f[c] >= cap ? (int64_t)cfg.slotK * cap + f[c] : f[c];
                 int64_t v = f[c] > 0 ? std::max({ std::llabs(p[0][c] / f[c]), std::llabs(p[1][c] / f[c]), std::llabs(p[2][c] / f[c]) }) : 0;
-                rowSpeed[nj] = std::max<int64_t>(rowSpeed[nj], (int64_t)ISqrt((uint64_t)(9810000ll * d)) + v / 1000);
+                rowSpeed[nj] = std::max<int64_t>(rowSpeed[nj], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), v / 1000));
             }
     led = o.led;
 }
@@ -825,7 +827,7 @@ void Cells::passLimit(int j) {
 void Cells::passCells(int j) {
     const int nx = cfg.nx, nz = cfg.nz;
     const int64_t K = cfg.slotK, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
-    int64_t smax = 0;
+    int64_t smax = 0, cmax = 0;                     // max |v| + c; max c (its own CFL number: cflSpeed)
     bool moved = false;                              // anything in this row changed or crossed a face (sleep)
     for (int k = 0; k < nz; ++k)
         for (int i = 0; i < nx; ++i) {
@@ -851,11 +853,12 @@ void Cells::passCells(int j) {
             }
             if (fc > 0) {
                 int64_t d = !sup[c] ? 0 : fc >= cap - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
-                int64_t s = (int64_t)ISqrt((uint64_t)(9810000ll * d)) + vabs / 1000; // um/s
-                smax = std::max(smax, s);
+                const int64_t cw = (int64_t)ISqrt((uint64_t)(9810000ll * d)); // um/s
+                smax = std::max(smax, cw + vabs / 1000);
+                cmax = std::max(cmax, cw);
             }
         }
-    rowSpeed[j] = smax;
+    rowSpeed[j] = std::max(smax, cflSpeed(cmax, 0));
     rowAwake[j] = moved ? 1 : 0;
     if (!moved) rowIdleDtUs[j] = curDtUs;
 }
@@ -913,7 +916,7 @@ void Cells::applySources() {
         int j = (int)((c / cfg.nx) % cfg.ny);
         wakeRow(j);
         int64_t dd = d >= cap ? (int64_t)cfg.slotK * cap + d : d;
-        rowSpeed[j] = std::max<int64_t>(rowSpeed[j], (int64_t)ISqrt((uint64_t)(9810000ll * dd)));
+        rowSpeed[j] = std::max<int64_t>(rowSpeed[j], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * dd)), 0));
     }
 }
 
@@ -1057,6 +1060,13 @@ int64_t SurfaceOf(const Cells& c, int i, int j) {
         if (!c.solid(i, j, k) && c.fillUm(i, j, k) > 0)
             return c.floorUm(k) + std::min(c.fillUm(i, j, k), c.capUm());
     return -1;
+}
+
+// |v| of a cell's water, m/s.
+double Speed3(const Cells& c, int i, int j, int k) {
+    double v2 = 0;
+    for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+    return std::sqrt(v2);
 }
 
 // Gate: a lake at rest in caves (overhangs, capped tunnels with their slot overfill, closed pockets) stays
@@ -1563,7 +1573,7 @@ TEST(Swe3Deep, TenMetreLakeHoldsLevel) {
     for (int j = 0; j < 12; ++j)
         for (int i = 0; i < 2; ++i) c.setFillUm(i, j, 10, c.fillUm(i, j, 10) + 50000);
     const double mean0 = (lvl + 50000 / 10) * 1e-6;
-    double worstMean = 0, worstCol = 0, vz = 0;
+    double worstMean = 0, worstCol = 0, vz = 0, v = 0, vEarly = 0, vLate = 0;
     int64_t minLim = INT64_MAX, mass = 0;
     for (int s = 1; s <= 120 * 40; ++s) {
         minLim = std::min<int64_t>(minLim, c.cflLimitUs());
@@ -1571,27 +1581,92 @@ TEST(Swe3Deep, TenMetreLakeHoldsLevel) {
         mass = std::max<int64_t>(mass, std::llabs(c.massErrorUm()));
         if (s % 40) continue;
         double mean = 0;
-        worstCol = 0; vz = 0;
+        worstCol = 0; vz = 0; v = 0;
         for (int j = 0; j < 12; ++j)
             for (int i = 0; i < 20; ++i) {
                 int64_t col = 0;
                 for (int k = 0; k < 12; ++k) {
                     col += std::min<int64_t>(c.fillUm(i, j, k), cap);
                     if (c.fillUm(i, j, k) > 0) vz = std::max(vz, std::fabs(c.velE9(i, j, k, 2) * 1e-9));
+                    if (c.fillUm(i, j, k) >= 10000) v = std::max(v, Speed3(c, i, j, k)); // not films
                 }
                 mean += col * 1e-6 / 240;
                 worstCol = std::max(worstCol, std::fabs(col * 1e-6 - mean0));
             }
         worstMean = std::max(worstMean, std::fabs(mean - mean0));
+        (s <= 60 * 40 ? vEarly : vLate) = std::max(s <= 60 * 40 ? vEarly : vLate, v);
     }
     std::printf("[ swe3 ] 10.2 m lake, 120 s at step(25000) (CFL limit at least %lld us): mean level off by at most %.3f mm, "
-                "worst column at the end %.3f mm, |vz| at the end %.5f m/s\n", (long long)minLim, worstMean * 1e3,
-                worstCol * 1e3, vz);
+                "worst column at the end %.3f mm, |vz| at the end %.5f m/s; max |v| (cells of 1 cm or more, every second) %.5f m/s "
+                "over the first 60 s, %.5f m/s over the last 60 s, %.5f m/s at the end\n", (long long)minLim, worstMean * 1e3,
+                worstCol * 1e3, vz, vEarly, vLate, v);
     EXPECT_GE(minLim, 12500) << "the default substep: 25 ms in two";
     EXPECT_LT(worstMean, 0.001);
     EXPECT_LT(worstCol, 0.001);
     EXPECT_LT(vz, 0.01);
+    EXPECT_LT(vEarly, 0.5) << "no blow-up (before the suction fix: the 40 m/s speed cap within 1 s)";
+    EXPECT_LE(vLate, vEarly) << "no growing oscillation";
+    EXPECT_LT(v, 0.01);
     EXPECT_EQ(mass, 0);
+}
+
+// Gate (#4176 S0 deep water): a lake stepped at the CFL's own limit (each substep as long as cflLimitUs() allows) settles
+// at any depth. 20 x 12 columns, a bump on two rows of columns, 60 s; |v| at the end under 1 cm/s, mass exact. The
+// explicit scheme holds a deep lake up to about 0.447 (a Courant number on the pressure wave c = sqrt(g (K dx + D)),
+// sandbox -O1 bisection at 5-8 m: stable at 19.06 ms, not at 19.22 ms at 6.2 m), so with the CFL number 0.45 on |v| + c
+// alone the limit sat on the edge: 5-8 m lakes kept or grew their seiche (|v| at 60 s 0.088 m/s at 6.2 m from a 5 cm
+// bump, 0.043-0.047 m/s at 8.2 and 10.2 m from 50 cm). The pressure wave's own CFL number (cflPressurePermille 400)
+// keeps it under the edge (0.0004-0.0027 m/s). Step(25000) still takes two substeps at any of these depths (the limit
+// stays over 12.5 ms up to D + K dx of about 104 m), so the default substep and every existing hash are unchanged.
+// Also the hash on 1, 4 and 8 threads (20 s).
+struct AtLimitResult { double v; int64_t mass, minLim; uint64_t hash; };
+AtLimitResult LakeAtCflLimit(int64_t lvl, int64_t bump, int seconds, JobSystem* js = nullptr) {
+    const int nz = (int)(lvl / 1000000) + 2;
+    Cells c(C3(20, 12, nz));
+    c.setJobs(js);
+    c.fillToLevelUm(lvl);
+    const int64_t cap = c.capUm();
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 2; ++i) {
+            int64_t left = bump;
+            for (int k = 0; k < nz && left > 0; ++k) {
+                if (c.fillUm(i, j, k) >= cap) continue;
+                const int64_t add = std::min<int64_t>(left, cap - c.fillUm(i, j, k));
+                c.setFillUm(i, j, k, (int32_t)(c.fillUm(i, j, k) + add));
+                left -= add;
+            }
+        }
+    AtLimitResult r{ 0, 0, INT64_MAX, 0 };
+    for (int64_t t = 0; t < seconds * 1000000ll;) {
+        const int64_t d = c.cflLimitUs();
+        r.minLim = std::min(r.minLim, d);
+        c.substep(d);
+        t += d;
+        r.mass = std::max<int64_t>(r.mass, std::llabs(c.massErrorUm()));
+    }
+    for (int k = 0; k < nz; ++k)
+        for (int j = 0; j < 12; ++j)
+            for (int i = 0; i < 20; ++i)
+                if (c.fillUm(i, j, k) >= 10000) r.v = std::max(r.v, Speed3(c, i, j, k));
+    r.hash = c.stateHash();
+    return r;
+}
+
+TEST(Swe3Deep, LakeAtCflLimitSettles) {
+    struct Case { int64_t lvl, bump; };
+    for (Case cs : { Case{ 5200000, 50000 }, Case{ 6200000, 50000 }, Case{ 6200000, 500000 }, Case{ 8200000, 500000 },
+                     Case{ 10200000, 500000 } }) {
+        const AtLimitResult r = LakeAtCflLimit(cs.lvl, cs.bump, 60);
+        std::printf("[ swe3 ] lake %.1f m, %.2f m bump, 60 s at the CFL limit (substeps from %lld us): |v| at the end %.4f m/s\n",
+                    cs.lvl * 1e-6, cs.bump * 1e-6, (long long)r.minLim, r.v);
+        EXPECT_LT(r.v, 0.01) << cs.lvl << " " << cs.bump;
+        EXPECT_GE(r.minLim, 12500) << "step(25000) stays at two substeps";
+        EXPECT_EQ(r.mass, 0);
+    }
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = LakeAtCflLimit(10200000, 500000, 20).hash;
+    EXPECT_EQ(LakeAtCflLimit(10200000, 500000, 20, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(LakeAtCflLimit(10200000, 500000, 20, &js8).hash, h1) << "8 threads";
 }
 
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every

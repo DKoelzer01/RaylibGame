@@ -686,6 +686,34 @@ TEST(Composed, AssembleFromSlots) { // (#1723) plain parts: the copy's record is
     EXPECT_EQ(inv.countInstances("tool_pickaxe"), 1);
 }
 
+TEST(Composed, AssembleHammerFromMetalHeads) { // (#1723) every metal head assembles a hammer
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    struct Case { const char* head; const char* material; };
+    const Case cases[] = {
+        {"bronze_hammer_head", "bronze"},
+        {"iron_hammer_head", "iron"},
+        {"steel_hammer_head", "steel"},
+    };
+    for (const Case& c : cases) {
+        Inventory inv;
+        inv.add(c.head, 1); inv.add("wood_handle", 1); inv.add("leather_binding", 2);
+        AssemblySlots s; s.head = c.head; s.handle = "wood_handle"; s.binding = "leather_binding";
+        InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+        ASSERT_TRUE(Composed_Assemble("tool_hammer", s, inv, out, &why)) << c.head; // row: 1 head, 1 handle, 2 bindings
+        EXPECT_EQ(why, AssemblyWhy::Ok) << c.head;
+        EXPECT_EQ(out.id, "tool_hammer") << c.head;
+        EXPECT_EQ(ItemData::Get(out.data, "h"), std::string(c.material)) << c.head;
+        EXPECT_EQ(ItemData::Get(out.data, "g"), std::string("wood")) << c.head;
+        EXPECT_EQ(ItemData::Get(out.data, "b"), std::string("leather")) << c.head; // the held binding, not the class default
+        EXPECT_EQ(ItemData::GetInt(out.data, "q", 0), 0) << c.head; // plain head: quality 100 not stored
+        EXPECT_EQ(inv.count(c.head), 0) << c.head;
+        EXPECT_EQ(inv.count("wood_handle"), 0) << c.head;
+        EXPECT_EQ(inv.count("leather_binding"), 0) << c.head;
+        EXPECT_EQ(inv.countInstances("tool_hammer"), 1) << c.head;
+    }
+}
+
 TEST(Composed, AssembleCarriesForgedHeadQuality) { // (#1613) the forged head's q carries into the copy
     UnitTest::EnsureItemDB();
     Composed_Load();

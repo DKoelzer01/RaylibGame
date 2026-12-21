@@ -2,6 +2,8 @@
 #define SHAPEPICKER_H
 
 #include "playerinput.h"
+#include <cstdio>
+#include <string>
 #include <vector>
 
 namespace ShapePicker {
@@ -28,6 +30,11 @@ bool ToggleFavourite(int shapeIndex);
 bool IsFavourite(int shapeIndex);
 std::vector<int> Recent();
 void NotePicked(int shapeIndex);
+std::vector<int> CycleOrder(); // Favourites (ascending) then Recent not already in it; every shape when both are empty
+int NextInCycle(int currentShape, int dir); // the shape index one step (dir +1/-1) on in CycleOrder()
+void CycleList(int dir); // the Ctrl/Alt+wheel step: sets buildTool.part; never calls NotePicked
+std::string FavouritesLine(); // "favourites 2 7\n" (ascending), "" when none: the profile's record line
+bool LoadFavouritesLine(const char* tok, FILE* f); // true if tok is "favourites" (reads the rest of the line)
 int Pick(int shapeIndex); // NotePicked(shapeIndex), then return (int)kShapes[shapeIndex]
 void Draw(); // the panel; call every frame while IsOpen(), inside an ImGui frame
 
