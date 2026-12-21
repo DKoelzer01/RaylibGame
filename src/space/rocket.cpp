@@ -29,6 +29,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include <cstring>
 #include "particles.h"
 #include <map>
+#include <vector>
 #include <sstream>
 #include <fstream>
 
@@ -80,6 +81,7 @@ namespace {
     double overheat = 0.0;                               // s the leading part has been past its limit
     bool mapView = false;
     double plannedDvPrograde = 0.0; // (#1279) manoeuvre planner: m/s along the velocity, + prograde; UI state, not saved
+    uint64_t plannedTarget = 0; // (#1279) Planetoid id of the transfer target, 0 = none; UI state, not saved
     std::map<std::string, float> heatLimit;             // item -> degrees C it survives
     double flightTime = 0.0;
     RocketAutopilot autopilot = RocketAutopilot::Off;
@@ -831,6 +833,33 @@ bool Rocket_Exit(Scene& world) {
 void Rocket_SetThrottle(float t) { throttle = std::clamp(t, 0.0f, 1.0f); }
 void Rocket_SetAutopilot(RocketAutopilot mode, double target) { autopilot = mode; autoTarget = target; }
 
+// (#1279) Cycle the transfer target: non-vehicle, non-ring-rock bodies within 10x the dominant body's SOI,
+// nearest first; wraps, and restarts at the nearest when the current target is not among them.
+void CyclePlannedTarget(Scene& world) {
+    DVec3 p = com;
+    if (state == RocketState::OnPad) {
+        Planetoid* body = PadBody();
+        Plot* plot = PadPlot();
+        if (body && plot) CockpitCentre(*body, *plot, p);
+    }
+    Planetoid* b = Dominant(world, p);
+    if (!b) { plannedTarget = 0; return; }
+    const double soi = b->gravityRadius > 0.0f ? b->gravityRadius : b->radius * b->scale;
+    std::vector<Planetoid*> cands;
+    for (auto& obj : world.objects) {
+        auto* o = dynamic_cast<Planetoid*>(obj.get());
+        if (!o || o == b || o->vehicle || o->ringRock >= 0) continue;
+        if ((o->worldPos - b->worldPos).length() <= soi * 10.0) cands.push_back(o);
+    }
+    if (cands.empty()) { plannedTarget = 0; return; }
+    std::sort(cands.begin(), cands.end(), [b](const Planetoid* x, const Planetoid* y) {
+        return (x->worldPos - b->worldPos).length() < (y->worldPos - b->worldPos).length();
+    });
+    int idx = -1;
+    for (size_t i = 0; i < cands.size(); ++i) if (cands[i]->id == plannedTarget) { idx = (int)i; break; }
+    plannedTarget = cands[(idx + 1) % (int)cands.size()]->id;
+}
+
 void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
     gRocketIn = &in; // (the flight step and the camera read it)
     const bool input = in.enabled;
@@ -882,6 +911,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
             if (IsKeyPressed(KEY_PAGE_UP)) plannedDvPrograde += 10.0;
             else if (IsKeyPressed(KEY_PAGE_DOWN)) plannedDvPrograde -= 10.0;
             else if (IsKeyPressed(KEY_BACKSPACE)) plannedDvPrograde = 0.0;
+            else if (IsKeyPressed(KEY_SEMICOLON)) CyclePlannedTarget(world);
         }
         if (in.hit(Act::Autopilot)) { // the autopilot: to orbit, or (in orbit) down to a landing; again: manual
             if (autopilot != RocketAutopilot::Off) { autopilot = RocketAutopilot::Off; GameUI_Toast("Autopilot off: manual control"); }
@@ -1084,6 +1114,7 @@ static void DrawOrbitMap(Scene& world) {
         if (fabs(sp.x - cx) > panel * 1.2f || fabs(sp.y - cy) > panel * 1.2f) continue;
         DrawCircleV(sp, std::max(3.0f, (float)(o->radius * o->scale * s)), GRAY);
         DrawText(o->name.c_str(), (int)sp.x + 6, (int)sp.y - 6, 14, LIGHTGRAY);
+        if (o->id == plannedTarget) DrawCircleLines((int)sp.x, (int)sp.y, std::max(6.0f, (float)(o->radius * o->scale * s)) + 5.0f, YELLOW);
     }
     // The orbit (red inside the body: it would hit the ground there).
     const double th0 = e < 1.0 ? -PI : -acos(-1.0 / e) + 0.02, th1 = e < 1.0 ? PI : acos(-1.0 / e) - 0.02;
@@ -1143,6 +1174,32 @@ static void DrawOrbitMap(Scene& world) {
     info += plannedDvPrograde != 0.0
         ? TextFormat("   planned burn %+.0f m/s (PgUp/PgDn step, Bsp clears)", plannedDvPrograde)
         : "   PgUp/PgDn: plan a burn";
+    // (#1279) Hohmann-style transfer toward the planned target: a YELLOW arc and the time of flight.
+    Planetoid* target = nullptr;
+    for (auto& obj : world.objects) {
+        auto* o = dynamic_cast<Planetoid*>(obj.get());
+        if (o && o != b && o->id == plannedTarget) { target = o; break; }
+    }
+    if (target) {
+        const DVec3 d = target->worldPos - b->worldPos;
+        const double r2 = d.length();
+        if (r2 > 1.0 && rl > 1.0) {
+            const HohmannResult h = HohmannTransfer(mu, rl, r2);
+            const double et = fabs(r2 - rl) / (rl + r2);        // transfer eccentricity
+            double dTh = atan2(dot(d, Q), dot(d, P)) - theta;   // current angle -> target's projected angle
+            dTh = atan2(sin(dTh), cos(dTh));                    // shortest way
+            Vector2 tprev{};
+            for (int i = 0; i <= 64; ++i) {
+                const double f = i / 64.0;
+                const double nu = (r2 >= rl ? 0.0 : PI) + PI * f;
+                const double rr = h.a * (1.0 - et * et) / (1.0 + et * cos(nu));
+                const Vector2 sp = toScreen(rr * cos(theta + dTh * f), rr * sin(theta + dTh * f));
+                if (i > 0 && (tprev.x != 0.0f || tprev.y != 0.0f)) DrawLineEx(tprev, sp, 2.0f, Fade(YELLOW, 0.85f));
+                tprev = sp;
+            }
+            info += TextFormat("   TOF %.0f min -> %s", h.tof / 60.0, target->name.c_str());
+        }
+    }
     DrawText(info.c_str(), 20, GetScreenHeight() - 70, 20, RAYWHITE);
 }
 
