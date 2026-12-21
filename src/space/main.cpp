@@ -2237,7 +2237,7 @@ int main(int argc, char** argv)
             // from the recipes and resources/data/gather.txt. Unknown raw items (no recipe, no time) are listed.
             CostModel m;
             { std::ifstream g("resources/data/gather.txt"); std::stringstream ss; ss << g.rdbuf(); m.gatherSeconds = Components_ParseGather(ss.str()); }
-            for (const Recipe& r : itemDB.recipes()) m.recipes.push_back({ true, r.output, r.outputCount, r.inputs });
+            for (const Recipe& r : itemDB.recipes()) if (r.variant.empty()) m.recipes.push_back({ true, r.output, r.outputCount, r.inputs }); // (#1614: the base recipes; a blueprint variant is a team's discount)
             for (const Factory::RecipeInfo& r : Factory::RecipeList())
                 for (const auto& [out, n] : r.out) m.recipes.push_back({ false, out, n, r.in });
             std::set<std::string> unknownAll;
