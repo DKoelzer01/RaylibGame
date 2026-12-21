@@ -525,3 +525,5 @@ blasting_charge | Blasting charge | 999 | 90, 80, 70 | Wrapped gunpowder for min
 dynamite | Dynamite | 999 | 170, 60, 50 | Sticks of blasting charge. Blasts a ~5 m crater.
 tnt_charge | TNT charge | 999 | 180, 90, 40 | A quarry charge: a big blast.
 detonator | Detonator | tool | 140, 140, 150 | Sets off nearby charges remotely.
+# (#1614, Q5) Blueprints: a permanent, team-wide recipe discount; one per assembly. Obtaining it once unlocks the cheaper recipe (recipe_unlocks.txt "get"); acquisition sources are a follow-up
+blueprint_lv_motor | LV motor blueprint | 1 | 90,140,200 | The plans for a leaner LV motor. Once your team has held it, the cheaper motor recipe stays known, even if the sheet is lost.
