@@ -694,6 +694,9 @@ namespace {
     long long lastChestViews = 0;
     std::map<std::pair<uint32_t, Factory::MachineKey>, uint64_t> chestViewSent; // (session, chest) -> hash of what it was sent
     bool ClaimBlocks(uint32_t session, const Planetoid* b, Vector3 local, bool count = true); // (#343, below)
+    struct ForgeSent { std::vector<uint8_t> bytes; };   // (#1613) the forge state last sent to a session (the first send always goes)
+    std::map<uint32_t, ForgeSent> forgeSent;
+    void SendForgeState(uint32_t conn, uint32_t session, Planetoid& b, uint32_t plotId, int part); // (below)
     std::string ClaimRefusal(const Planetoid* b, Vector3 local);
     std::vector<std::pair<Planetoid*, std::pair<Plot*, int>>> ChestsNear(uint32_t session, const Remote& r) { // (#343: not another team's claimed chests)
         std::vector<std::pair<Planetoid*, std::pair<Plot*, int>>> out;
@@ -1110,8 +1113,6 @@ namespace {
         }
     }
     // The forge session of the anvil a player watches, sent when it changes (and at once when the watch moves to an anvil).
-    struct ForgeSent { std::vector<uint8_t> bytes; };
-    std::map<uint32_t, ForgeSent> forgeSent;
     void SendForgeState(uint32_t conn, uint32_t session, Planetoid& b, uint32_t plotId, int part) {
         MsgForgeState m; m.body = b.netId; m.plot = plotId; m.part = part;
         Factory::ForgeSessionView v;
