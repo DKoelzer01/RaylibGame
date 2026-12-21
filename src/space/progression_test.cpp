@@ -50,6 +50,10 @@ namespace {
     std::vector<PendingGive> pendingGives; // deliveries waiting for the factory to take a machine in (#372)
     int frameNo = 0, placedFrame = -100; // test frames; the last Place()
     void FlushGives();
+    // (#5162) What a machine does not take of an insert comes back on a later Factory::Sync. The bench sends its inserts
+    // tagged with the machine (`to`, 1 + its index in sentTo), so those returns reach Returned() and fail the run.
+    std::vector<std::string> sentTo;
+    bool refused = false;
     Planetoid* body = nullptr;
     const PlanetField* field = nullptr;
     Plot* plot = nullptr;
@@ -306,6 +310,18 @@ namespace {
         placedFrame = frameNo;
         return true;
     }
+    void Send(const std::string& machine, const std::string& item, int count) {
+        if (!inventory.remove(item, count)) return;
+        size_t i = std::find(sentTo.begin(), sentTo.end(), machine) - sentTo.begin();
+        if (i == sentTo.size()) sentTo.push_back(machine);
+        Factory::Insert(body->id, plot->id, parts[machine], item, count, uint32_t(i + 1));
+    }
+    void Returned(uint32_t to, const std::string& item, double amount, float heat) {
+        inventory.addAmount(item, amount, heat, true); // as Sync does with an untagged return
+        if (to == 0 || to > sentTo.size()) return;
+        printf("bench: progression: %s refused %g of %s\n", sentTo[to - 1].c_str(), amount, item.c_str());
+        refused = true;
+    }
     void Give(const std::string& machine, const std::string& item, int count) {
         if (item.rfind("any_", 0) == 0) { // a wildcard: the real items carried, the most plentiful first
             std::vector<std::pair<int, std::string>> have;  // (fuel slots hold one kind: the biggest pile fuels best)
@@ -327,7 +343,7 @@ namespace {
         // refunded to the inventory, and the step then waited on a machine with nothing in it (#372; found by the
         // lighting session). The layout goes over with the next frame's Factory::Sync: deliveries within 3 frames of a Place() wait.
         if (frameNo - placedFrame < 3) { pendingGives.push_back({ machine, item, count }); return; }
-        if (inventory.remove(item, count)) Factory::Insert(body->id, plot->id, parts[machine], item, count);
+        Send(machine, item, count);
     }
     void FlushGives() {
         if (pendingGives.empty() || frameNo - placedFrame < 3) return;
@@ -336,7 +352,7 @@ namespace {
         for (const PendingGive& g : pendingGives) {
             if (frameNo - placedFrame < 3) { again.push_back(g); continue; }
             const int c = std::min(g.count, inventory.count(g.item));
-            if (c > 0 && inventory.remove(g.item, c)) Factory::Insert(body->id, plot->id, parts[g.machine], g.item, c);
+            if (c > 0) Send(g.machine, g.item, c);
         }
         pendingGives.swap(again);
     }
@@ -919,6 +935,8 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
         field = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
         if (!field || !body->trees) { printf("bench: --test-progression needs the planet\n"); return -1; }
         inventory.clear();
+        sentTo.clear(); refused = false;
+        gFactoryDeliver = [](uint32_t to, const std::string& item, double amount, float heat, const std::string&) { Returned(to, item, amount, heat); };
         QuestBook_SetTier(0);
         Factory::SetSpeed(60);
         home = body->toLocalOf(player.position, world.renderOrigin);
@@ -951,7 +969,7 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
         if (now > seen) { pt.gathered += now - seen; pt.gatherS += (now - seen) * s; }
         seen = now;
     }
-    if (stepDone) {
+    if (stepDone && !refused) {
         printf("bench: progression: [%5.1f s] %s (quest tier %d; player %.1f min: %d gathered, %d crafts, %d placed)\n", GetTime() - testStart, steps[current].name.c_str(), QuestBook_Tier(),
                pt.seconds() / 60.0, pt.gathered, pt.crafts, pt.places);
         ptByTier[QuestBook_Tier()] = pt; // the cumulative total when this step finished: the last step of a tier wins
@@ -979,7 +997,7 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
                    GetTime() - testStart, QuestBook_Tier(), ok ? "PASS" : "FAIL");
             return ok ? 1 : -1;
         }
-    } else if (GetTime() - stepStart > 120.0 || failed) {
+    } else if (GetTime() - stepStart > 120.0 || failed || refused) {
         printf("bench: progression: FAIL at \"%s\" (logs %d, copper %d/%d ore/ingot, tin %d/%d, iron %d/%d, coal %d, bronze %d, steel %d/%d)\n", steps[current].name.c_str(),
                inventory.count("any_log"), inventory.count("copper_ore"), inventory.count("copper_ingot"), inventory.count("tin_ore"), inventory.count("tin_ingot"),
                inventory.count("iron_ore"), inventory.count("iron_ingot"), inventory.count("coal"), inventory.count("bronze_ingot"), inventory.count("steel_ingot"), inventory.count("steel_plate"));
