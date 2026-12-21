@@ -4,7 +4,9 @@
 // A planted tree is an overlay record (#3256, trees.h:10-15), keyed by its stable plant id
 // (trees.cpp:986) within a body.
 
+#include <cstdio>
 #include <functional>
+#include <string>
 #include <utility>
 #include <vector>
 #include <cstdint>
@@ -24,4 +26,7 @@ private:
     std::unordered_map<uint64_t, std::unordered_map<uint64_t, PlantedTree>> bodies;
 };
 extern TreePlantStore gTreePlants; // defined in treeplants.cpp
+void TreePlants_Save(FILE* f, const std::function<std::string(uint64_t)>& nameOf);
+bool TreePlants_LoadLine(const char* tok, FILE* f, const std::function<uint64_t(const char*)>& idOf);
+void TreePlants_Reset(); // gTreePlants.Clear()
 #endif

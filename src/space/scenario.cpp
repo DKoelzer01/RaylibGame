@@ -26,6 +26,7 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -92,6 +93,16 @@ static bool GpuFluidFilterKeeps(const char* mode, bool needsGpuFluid) {
     if (!mode) return true;
     if (strcmp(mode, "skip") == 0) return !needsGpuFluid;
     return true;
+}
+
+// (#4964) GL_RENDERER naming a software rasterizer: a perf/ or gpu-only scenario's numbers are
+// meaningless there, so the run reports SKIP ("software renderer") instead of FAIL.
+static bool SoftwareRendererSkips(const std::string& renderer, const ScenarioDef& d) {
+    std::string r = renderer;
+    for (char& c : r) c = (char)tolower((unsigned char)c); // GL_RENDERER casing varies (LLVMPIPE, SwiftShader)
+    if (r.find("llvmpipe") == std::string::npos && r.find("softpipe") == std::string::npos &&
+        r.find("swiftshader") == std::string::npos && r.find("software rasterizer") == std::string::npos) return false;
+    return d.name.rfind("perf/", 0) == 0 || d.hasTag("gpu-only");
 }
 
 namespace {
@@ -408,6 +419,7 @@ int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, con
         std::string j;
         if (FILE* f = fopen((dir + "/results.json").c_str(), "rb")) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) j.append(b, n); fclose(f); }
         const bool ok = j.find("\"verdict\": \"PASS\"") != std::string::npos;
+        const bool skipped = j.find("\"verdict\": \"SKIP\"") != std::string::npos;
         if (j.empty()) {
             // No results: the process died or was ended before the scenario finished (a crash, a hang in loading).
             j = "{\"schema\": 1, \"scenario\": \"" + JsonEsc(d.name) + "\", \"verdict\": \"" + (rc == -2 ? "TIMEOUT" : "ERROR") + "\", \"reason\": \"" +
@@ -417,8 +429,8 @@ int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, con
         while (!j.empty() && (j.back() == '\n' || j.back() == ' ')) j.pop_back();
         combined += (first ? "\n" : ",\n") + j;
         first = false;
-        (ok ? passed : failed)++;
-        printf("scenario: === %s %s in %.0f s\n", d.name.c_str(), ok ? "PASS" : "FAIL", secs);
+        if (ok) passed++; else if (!skipped) failed++;
+        printf("scenario: === %s %s in %.0f s\n", d.name.c_str(), ok ? "PASS" : (skipped ? "SKIP" : "FAIL"), secs);
     }
     combined += "\n  ],\n  \"passed\": " + std::to_string(passed) + ",\n  \"failed\": " + std::to_string(failed) + "\n}\n";
     const std::string path = outDir + "/results.json";
@@ -580,6 +592,7 @@ bool Scenario_Frame(Scene& world) {
         R.simStart = SimTime(); R.stepSim = SimTime(); R.wallStart = now; R.stepWall = now; R.lastBeat = now;
         printf("scenario: %s: world ready after %.1f s; %zu steps\n", R.def.name.c_str(), now - R.startedAt, R.def.steps.size());
         R.gpu = GL_Caps().renderer; R.width = GetScreenWidth(); R.height = GetScreenHeight(); // (#2433)
+        if (SoftwareRendererSkips(R.gpu, R.def)) { Finish("SKIP", "software renderer"); return false; }
         StartPhases::Add("first-frame", (now - R.startedAt) * 1000.0, "world ready"); // the whole start, process to first playable frame
         printf("[Load] phases: %s\n", StartPhases::Line().c_str());
 #ifdef RAYLIBGAME_O1_BUILD
@@ -738,7 +751,7 @@ int Scenario_Shutdown() {
     WriteResults();
     printf("scenario: results %s/results.json%s\n", R.runDir.c_str(), keep ? (", capture kept: " + R.capture).c_str() : "");
     // (#2137) A single-name run checked by hand reads its exit code; RunMany's children are judged by results.json.
-    return R.verdict == "PASS" ? 0 : 1;
+    return (R.verdict == "PASS" || R.verdict == "SKIP") ? 0 : 1;
 }
 
 // ---- ScenarioCtx ----
@@ -1135,6 +1148,22 @@ TEST(ScenarioGpuFluid, FilterModes) {
     EXPECT_TRUE(GpuFluidFilterKeeps("skip", false));
     EXPECT_TRUE(GpuFluidFilterKeeps("only", true));
     EXPECT_TRUE(GpuFluidFilterKeeps("only", false));
+}
+
+// (#4964) A software renderer skips perf/ and gpu-only scenarios; hardware or empty skips nothing.
+TEST(ScenarioGpuSkip, Predicate) {
+    ScenarioDef perf, tagged, plain;
+    perf.name = "perf/views";
+    tagged.name = "visual/mana-field"; tagged.tags = { "visual", "gpu-only" };
+    plain.name = "visual/ores"; plain.tags = { "visual" };
+    EXPECT_TRUE(SoftwareRendererSkips("llvmpipe", perf));
+    EXPECT_TRUE(SoftwareRendererSkips("llvmpipe", tagged));
+    EXPECT_FALSE(SoftwareRendererSkips("llvmpipe", plain));
+    EXPECT_FALSE(SoftwareRendererSkips("NVIDIA GeForce RTX 3070/PCIe/SSE2", perf));
+    EXPECT_FALSE(SoftwareRendererSkips("NVIDIA GeForce RTX 3070/PCIe/SSE2", tagged));
+    EXPECT_FALSE(SoftwareRendererSkips("", perf));
+    EXPECT_TRUE(SoftwareRendererSkips("LLVMPIPE (LLVM 15.0.7, 256 bits)", perf));
+    EXPECT_FALSE(SoftwareRendererSkips("Mesa Intel(R) UHD Graphics 630", perf));
 }
 
 // (#3699) The terrain half of the region table: sorted by region key, and the same edits in either

@@ -196,6 +196,11 @@ public:
     int64_t hashWords() const { return hashWordsN; }   // state words stateHash has read since set-up (tests: its work)
     int64_t hashBlocks() const { return hashBlocksN; } // blocks stateHash has recomputed since set-up
     int hashBlockCount() const { return hbX * hbY; }
+    // (#4901) For a reader that keeps values derived from the state (Hybrid's column probes): per hash block (block
+    // order, hashBlockCount() entries), 1 where a column's depth or one of the faces the block owns (velocity or
+    // discharge) may have changed since the last call; every block before the first. Copies the flags to out and clears
+    // them. The marks are the hash caches' (every write to h, ux, uy, qx, qy marks its block), kept apart from them.
+    void takeChangedBlocks(std::vector<uint8_t>& out);
     int tileCount() const { return tilesX * tilesY; }
     int awakeTiles() const;                         // active after the last substep
     int processedTiles() const { return (int)proc.size(); } // processed in the next substep
@@ -252,6 +257,7 @@ private:
     int hbX = 0, hbY = 0;
     mutable std::vector<uint64_t> blockHash;
     mutable std::vector<uint8_t> blockDirty;
+    std::vector<uint8_t> blockChg;      // (#4901) per block: marked since the last takeChangedBlocks
     mutable std::vector<int> dirtyBlocks;
     mutable uint64_t hashMemo = 0;
     mutable bool hashOk = false;

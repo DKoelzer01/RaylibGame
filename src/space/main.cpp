@@ -105,6 +105,7 @@
 #include "cavegas.h"
 #include "playerrecord.h"
 #include "commandline.h"
+#include "traderpanel.h"
 #include "locate.h"
 #include "research.h"
 #include "researchtab.h"
@@ -491,7 +492,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         if (start->trees) start->trees->addClearing(start->toLocal(feet), 14.0f);
     }
     // The starting kit by difficulty (a save restores its own inventory and difficulty).
-    if (reset) { worldDifficulty = settings.difficulty; worldXpRate = settings.xpRate; } // (xp: #883)
+    if (reset) { worldDifficulty = settings.difficulty; worldXpRate = settings.xpRate; World_SetLength(WorldLength::Normal); } // (xp: #883) (#4284) a new world starts at Normal
     if (inventory.count("telescope") == 0) inventory.add("telescope", 1);
     if (inventory.count("map") == 0 && worldDifficulty != 2) inventory.add("map", 1); // hard: find your own way
     if (reset && worldDifficulty == 0) inventory.add("berries", 6);
@@ -11207,6 +11208,7 @@ int main(int argc, char** argv)
         // A scenario's scripted presses (gScenarioInput, gFakePressed) reach the window keys like the player's.
         CommandLine_SetWorld(gameState == 1 ? &world : nullptr); // (#1584) scenarios run commands too: they are benches, which never open the line
         if (!bench && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
+        if (gameState == 1 && !loading) TraderPanel_Update(world); // (#3212) the trader panel's per-frame step; no !bench gate: scenarios may run it
         if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
@@ -14992,6 +14994,7 @@ int main(int argc, char** argv)
                 SetWorldSavePath(save.c_str());
                 NewWorld_Apply(nw);
                 settings.difficulty = nw.difficulty; settings.xpRate = nw.xpRate; Settings_Save();
+                World_SetLength(nw.length);
                 gameState = 0; // (the menu again if it fails: the Host page says why)
                 hostSave(hostNewWorldReq, save, nw.seed != 0 ? nw.seed : worldGen.seed, true);
             } else if (gameState == 3 && hostNewWorldPending && nw.kind == NewWorldChoice::Cancel) {
@@ -15011,6 +15014,7 @@ int main(int argc, char** argv)
                         PlanetErosion_ResetAbort(); gameState = 0; worldFresh = false; LOG_INFO("World", "the first bake was cancelled (#2279): back to the title screen\n");
                     } else {
                         StartNewWorld(world, true, !bench);
+                        World_SetLength(nw.length); // (#4284) the screen's pick, applied after the reset above
                     }
                 }
                 if (!cancelled) {
@@ -15228,6 +15232,7 @@ int main(int argc, char** argv)
                 GameUI_Draw(world);
                 if (gameState == 1) ShapePicker::Draw(); // (#3406)
                 if (gameState == 1) CommandLine_Draw(); // (#823)
+                if (gameState == 1) TraderPanel_Draw(); // (#3212) the trader panel, inside the ImGui frame
                 BugReport_Draw();
                 BugReport_Update();
                 rlImGuiEnd();

@@ -6489,7 +6489,7 @@ TEST(Factory, EveryOreKindHasARecipeThatTakesIt) {
     ASSERT_GE(Ores_Count(), 6);
     for (int k = 0; k < Ores_Count(); ++k) {
         const std::string item = Ores_Get(k)->item;
-        if (Ores_Get(k)->id == "meteoric_iron" || Ores_Get(k)->id == "mana_steel") continue; // (#4308 places them; #4307 gives them chains)
+        if (Ores_Get(k)->id == "meteoric_iron" || Ores_Get(k)->id == "mana_steel") continue; // (#4308: mana nodes and meteorites place them, not a family; #4307 gives them chains)
         bool used = false;
         for (const auto& r : tables.recipes) for (const Stack& s : r.in) used = used || (s.item >= 0 && tables.name(s.item) == item);
         for (const ::Recipe& r : itemDB.recipes()) for (const auto& in : r.inputs) used = used || ItemMatches(in.first, item);
@@ -6682,11 +6682,11 @@ TEST(Factory, AnAssemblerSetToDisassembleGivesBackPartsAtItsTiersYield) {
     const int wires = CountItems(M(1).out, kSlots, wire), tubes = CountItems(M(1).out, kSlots, tube);
     EXPECT_GT(wires, 0); EXPECT_LT(wires, 12) << "12 wires went in: rolled at 50% each, never all";
     EXPECT_LE(tubes, 6);
-    // MV: 75% (one tier below), overclocked one step: half the time at 3x the EU a tick (48 on one 32 EU/t generator: 2/3 speed)
+    // MV: 75% (one tier below), overclocked one step: half the time at 4x the EU a tick (64 on one 32 EU/t generator: half speed)
     EXPECT_EQ(InsertInto(M(2), circuit, 4, false, b), 0);
     M(2).dirty = true;
-    for (int t = 0; t < 4 * ticks; ++t) TickPlot(*ps, 1, made, active);
-    EXPECT_EQ(CountItems(M(2).in.data(), kSlots, circuit), 0) << "MV: four taken apart in 4 x 160 x 1/2 x 3/2 = 480 ticks";
+    for (int t = 0; t < 8 * ticks; ++t) TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(CountItems(M(2).in.data(), kSlots, circuit), 0) << "MV: four taken apart in 4 x 160 x 1/2 x 2 = 640 ticks";
     EXPECT_EQ(CountItems(M(2).out, kSlots, steel), 3) << "4 x 75% = 3 plates";
     plots.clear(); plotIndexDirty = true;
 }
@@ -6715,7 +6715,7 @@ TEST(Factory, DisassemblyJobRestartsWhenTheSlotsItemChanges) {
     EXPECT_EQ(m1.disTicks, 200);
     plots.clear(); plotIndexDirty = true;
 }
-// (#1427 L7a) Tiers: an MV macerator runs the LV iron recipe overclocked one step (half the time, three times the EU a
+// (#1427 L7a) Tiers: an MV macerator runs the LV iron recipe overclocked one step (half the time, four times the EU a
 // tick); a recipe a tier above a machine never starts in it.
 TEST(Factory, AHigherTierMachineOverclocksALowerRecipeAndALowerOneRefusesAHigherRecipe) {
     LoadRecipes();
@@ -6734,7 +6734,7 @@ TEST(Factory, AHigherTierMachineOverclocksALowerRecipeAndALowerOneRefusesAHigher
     ASSERT_NE(iron, nullptr);
     EXPECT_EQ(iron->tier, 0) << "no tier column: the macerator's first, LV";
     EXPECT_EQ(TicksOf(mv, *iron), iron->ticks / 2);
-    EXPECT_EQ(EuOf(mv, *iron), iron->eu * 3);
+    EXPECT_EQ(EuOf(mv, *iron), iron->eu * 4);
     EXPECT_EQ(TicksOf(lv, *iron), iron->ticks);
     int b = 0;
     InsertInto(gen, tables.item("coal"), 32, true, b);
