@@ -322,6 +322,7 @@ namespace {
     // (#939) Write the shadow, mark the dirty range; Flush uploads the range with ONE glBufferSubData
     // before the cull dispatch (in-use SSBO writes stall Mesa/UHD 630).
     void WriteTable(int slot, const void* data, size_t bytes, size_t offset = 0) {
+        if (slot < 0 || slot >= (int)S.shadow.size()) return; // arena shut down (stale handle): nothing to write
         const long long base = (long long)slot * (long long)sizeof(TableEntry);
         memcpy((char*)&S.shadow[slot] + offset, data, bytes);
         S.tableDirty.Mark(base + (long long)offset, base + (long long)offset + (long long)bytes);
