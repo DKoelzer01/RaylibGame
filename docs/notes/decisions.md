@@ -1744,6 +1744,19 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   path on the server.
 - The KB water cards that described the GPU twin are superseded by `water.cpu-only-fluid-sim` (#4921).
 
+## CI: a daily retro, and tests that test the design (user, 2026-12-21 00:25 CST)
+- **Daily CI retro** (Tools & CI lane owns it), with a weekly roll-up: every failure of the day (PR checks on
+  staging, self-hosted runs, the nightly) is triaged as one of: a real bug (issue to the owning lane), a flaky test
+  (non-determinism), an overfit test (asserts an implementation detail, a magic number or a timing instead of the
+  behaviour) or infra. Fixes are prioritised and assigned; the result goes to the Planner.
+- **Tests must be proper tests:** deterministic, and checking the designed behaviour (decisions.md, the issue, the
+  design note), not the current output. A flaky test is fixed by removing its non-determinism, not by retries,
+  longer timeouts or looser tolerances alone.
+- **Changing a test to match behaviour that is wrong is not an acceptable outcome.** A change to an existing
+  expectation (value, tolerance, timeout, a deleted check) needs a written reason in the PR body, citing the design
+  source that shows the old expectation was wrong, and the reviewer checks that reason. Otherwise the code is fixed.
+  Quarantine (known_failures, GTEST_SKIP) is a stopgap with an owner, an open issue and an until date.
+
 ## Frame-rate targets per tier (user, 2026-12-21 00:17 CST)
 - **Budget tier** (laptop with integrated graphics; measured on deweyserver's Intel UHD 630): 30-60 fps, so a
   frame mean of 33 ms at most, 16.7 ms as the stretch goal.
