@@ -331,7 +331,7 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l) {
     for (const MilestoneOption& o : l.options) {
         if (!s.empty()) s += " or ";
         if (o.kind == "core") s += "research the tier's core"; // (#3770)
-        else if (o.kind == "deliver") s += "deliver " + std::to_string(o.count) + " " + o.what;
+        else if (o.kind == "deliver") s += "deliver " + std::to_string(std::max(1, (int)std::lround((double)o.count * WorldLengthFactor()))) + " " + o.what; // (#4284) the count this world asks
         else if (o.kind == "build" && o.what == "throughput") s += "make " + std::to_string(o.count) + " " + o.item + " a minute for " + std::to_string(o.minutes) + " minutes";
         else s += o.kind + " " + o.what;
     }
@@ -994,5 +994,21 @@ TEST(ResearchGate, HandInOverloadConsumesTheGivenInventoryNotTheLocalOne) {
     ResearchGate_SelectTeam(0);
     ResearchGate_LoadMilestones(); // (the shipped table back)
     inventory.clear();
+}
+
+// (#4284) The delivery count in the milestone label is the one this world asks for.
+TEST(ResearchGate, LengthPresetScalesDeliveryLineLabel) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n    gate | milestones\n    milestone | deliver copper_ingot 20 | a deliver\n", error)) << error;
+    const TierMilestone* m = ResearchGate_Milestone(1);
+    ASSERT_TRUE(m != nullptr);
+    World_SetLength(WorldLength::Long);
+    EXPECT_EQ(ResearchGate_LineLabel(m->lines[0]), "deliver 30 copper_ingot");
+    World_SetLength(WorldLength::Short);
+    EXPECT_EQ(ResearchGate_LineLabel(m->lines[0]), "deliver 12 copper_ingot");
+    World_SetLength(WorldLength::Normal);
+    EXPECT_EQ(ResearchGate_LineLabel(m->lines[0]), "deliver 20 copper_ingot");
+    ResearchGate_LoadMilestones();
 }
 #endif

@@ -7,7 +7,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "dvec3.h"
 
+class PlotSet;
 class Scene;
 
 enum class RitualEffect { CureBurden, Weather };
@@ -25,6 +27,7 @@ struct RitualDef {
     std::vector<std::string> sites; // "circle", "shrine"
 };
 bool Ritual_LoadText(const std::string& text, std::string& err);
+bool Ritual_Load(const char* path = "resources/data/rituals.txt"); // reads the file, prints the error; false on failure
 const std::vector<RitualDef>& Ritual_All();
 const RitualDef* Ritual_Find(const std::string& id);
 struct RitualCheck { bool ok = false; std::string why; };
@@ -40,3 +43,8 @@ float Ritual_Strain(const RitualDef& r, float precision); // def.strain in v1
 // Starting a ritual (#1259 step 3): gate, check, strain (backlash consumes nothing), toll, reagents, effect,
 // daily record, quest a11 count, toast. world unused in v1. why: failure reason.
 bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& site, float precision, std::string& why);
+bool Ritual_Unlocked(const std::string& id); // true when the local player's team owns a tome page listing "ritual:<id>", or no page lists it
+
+constexpr float kRitualRange = 4.0f; // m from a circle or shrine that counts as standing at it (GUESS #1259)
+void Ritual_Update(Scene& world, float dt);
+std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal); // nearest "circle"/"shrine" part within kRitualRange, "" if none

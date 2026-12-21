@@ -31,6 +31,7 @@
 #include "terraintool.h"
 #include "navigation.h"
 #include "farming.h"
+#include "treeplants.h"
 #include "animals.h"
 #include "flares.h"
 #include "particles.h"
@@ -40,6 +41,7 @@
 #include "toolwear.h"
 #include "playersession.h"
 #include "skills.h"
+#include "shapepicker.h" // (#3406)
 #include "magic.h"      // (#1249) Magic_Enabled
 #include "magicsight.h"
 #include "potions.h" // (#1254)
@@ -139,6 +141,8 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         ToolWear_Save(f);
         QuestBook_SavePins(f); // (#825) the player's pinned quests
         fputs(Skills_SaveText(LocalSession().skills).c_str(), f); // (#883) XP and perks
+        fputs(ShapePicker::FavouritesLine().c_str(), f); // (#3406) the build shape picker's favourites
+        ShapePicker::HotbarShapeSave(f); // (#3406) the shapes bound to hotbar slots
         if (Magic_Enabled() || LocalSession().magic.sight) fputs(MagicSight_SaveText(LocalSession().magic).c_str(), f); // (#1249)
         if (Magic_Enabled()) fputs(Potion_SaveText(Potion_Local()).c_str(), f); // (#1254) potions running, the cleansing draught's day
     } else {
@@ -180,6 +184,8 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (Suit_LoadLine(tok, f)) return true;
         if (ToolWear_LoadLine(tok, f)) return true;
         if (QuestBook_LoadPinLine(tok, f)) return true; // (#825)
+        if (ShapePicker::LoadFavouritesLine(tok, f)) return true; // (#3406)
+        if (ShapePicker::LoadHotbarShapeLine(tok, f)) return true; // (#3406)
         if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
             char rest[256] = {};
             if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(LocalSession().skills, (std::string(tok) + rest).c_str());
@@ -448,6 +454,7 @@ void GameSave_Register() {
         NetId_Save(f); // first: loads allocate ids for lines from older saves after it (#317)
         GameRng_Save(f); // the gameplay RNG continues where it was (#316)
         Farm_Save(f);
+        TreePlants_Save(f, [](uint64_t bodyId) { Planetoid* b = Planetoid::findNet(bodyId); return b ? b->name : std::string(); }); // (#4325) by body name, like the Farm key
         Animals_Save(f);
         Structures_Save(f); // #164
         Trapping_Save(f);   // #176
@@ -507,6 +514,7 @@ void GameSave_Register() {
         Nav_Reset();
         QuestBook_Reset();
         Farm_Reset();
+        TreePlants_Reset(); // (#4325) plant lines bring them back
         Animals_Reset();
         Flares_Clear(); // (#2062) flares are not saved: none survive into the loaded world
         Fishing_Reset(); // (#902) a line cast in the old world held its body
@@ -518,6 +526,7 @@ void GameSave_Register() {
         Suit_Reset();
         survival.worn = ArmourWorn{}; // (#1220) the record's armour_worn line puts it back
         ToolWear_Reset();
+        ShapePicker::Reset(); // (#3406) the record's favourites line puts them back
         LocalSession().skills = SkillState{}; // (#883)
         LocalSession().magic = MagicPlayerState{}; Potion_Local() = PotionState{}; // (#1249)
         RecipeBook_Reset();
@@ -549,6 +558,7 @@ void GameSave_Register() {
             if (Teams_LoadLine(tok, f, me)) continue;
             if (QuestBook_LoadLine(tok, f)) continue;
             if (Farm_LoadLine(tok, f)) continue;
+            if (TreePlants_LoadLine(tok, f, [](const char* name) { for (Planetoid* b : Planetoid::All()) if (b->name == name) return b->netId; return (uint64_t)0; })) continue; // (#4325) bodies exist before the extras are read
             if (Animals_LoadLine(tok, f)) continue;
             if (Structures_LoadLine(tok, f)) continue;
             if (Trapping_LoadLine(tok, f)) continue;
@@ -566,6 +576,7 @@ void GameSave_Register() {
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
         }
+        Claims_LoadDone(); // (#3553) shift lastSeen by the offline gap
         if (!local) return; // a server: it has no player of its own (the records are its clients')
 
         // The player's record: ours; else (a world made on another PC, opened here) its owner's, which we continue as.
@@ -717,6 +728,7 @@ bool GameSave_TestSplit(Scene& world) {
 // ---- Unit tests (#869): the player record and the world file's extras (format 13); the migration chain and refusals (#1693) ----
 // The world file's own header and bodies need a Scene (GL); --test-save-split covers those. These cover what the hooks
 // read and write, which is where the player and the teams live.
+#include <memory>
 #include "unit_helpers.h"
 
 namespace {
@@ -886,6 +898,39 @@ TEST_F(SaveTest, TeamLinesRoundTrip) {
     EXPECT_EQ(r.quests, "quest 2\nside_done e0f\n");
 }
 
+// (#3406) The local record's "hotbarshape <slot> <part name>" line: the name is the rest of the line (it holds spaces), an old
+// record without it binds nothing, and the write puts it back.
+TEST_F(SaveTest, HotbarShapeLineIsReadAndConsumed) {
+    ShapePicker::Reset();
+    const std::string p = dir + "/hotbarshape.txt";
+    Spit(p, "hotbarshape 3 beam 1 m\nhotbarshape 0 slab\nsentinel_token 1\n");
+    RecordTarget t = LocalTarget();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64] = {};
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_STREQ(tok, "sentinel_token") << "the name's spaces were consumed with the line";
+    fclose(f);
+    EXPECT_EQ(ShapePicker::HotbarShape(3), "beam 1 m");
+    EXPECT_EQ(ShapePicker::HotbarShape(0), "slab");
+    const std::string q = dir + "/hotbarshape_out.txt";
+    { FILE* w = fopen(q.c_str(), "wb"); WritePlayerLines(w, t); fclose(w); } // "wb": Slurp reads raw bytes; text mode writes "\r\n" on Windows
+    const std::string out = Slurp(q);
+    EXPECT_NE(out.find("hotbarshape 0 slab\nhotbarshape 3 beam 1 m\n"), std::string::npos) << "written ascending";
+    ShapePicker::Reset();
+}
+
+TEST_F(SaveTest, OldRecordWithoutHotbarShapeLineLeavesBindingsEmpty) {
+    ShapePicker::BindSlot(4, "slab"); // a binding left from another world
+    ReadExtras("end_extras\n");
+    EXPECT_EQ(ShapePicker::HotbarShape(4), "") << "a load starts with no bindings";
+    ShapePicker::Reset();
+}
+
 // Format 13: the world's extras hold the team and no player lines; the player's record beside it brings them back.
 TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
     inventory.clear(); inventory.add("iron_ingot", 7);
@@ -930,6 +975,24 @@ TEST_F(SaveTest, DifficultyRoundTripsForEveryDifficulty) {
     ReadExtras("difficulty -4\nend_extras\n");
     EXPECT_EQ(worldDifficulty, 0);
     worldDifficulty = saved;
+}
+
+// (#4284) Every world length saves under its own number and loads back unchanged; an out-of-range number clamps to 0..2.
+TEST_F(SaveTest, WorldLengthRoundTripsForEveryPreset) {
+    const WorldLength saved = World_GetLength();
+    for (int v = 0; v <= 2; ++v) {
+        World_SetLength((WorldLength)v);
+        const std::string w = WriteExtras();
+        EXPECT_EQ(Lines(w, ("world_length " + std::to_string(v)).c_str()), 1) << "world_length " << v;
+        World_SetLength(WorldLength::Normal);
+        ReadExtras(w);
+        EXPECT_EQ((int)World_GetLength(), v);
+    }
+    ReadExtras("world_length 9\nend_extras\n");
+    EXPECT_EQ(World_GetLength(), WorldLength::Long);
+    ReadExtras("world_length -4\nend_extras\n");
+    EXPECT_EQ(World_GetLength(), WorldLength::Short);
+    World_SetLength(saved);
 }
 
 TEST(Survival, DifficultyScalesOnEasy) { // (#3278)
@@ -1129,5 +1192,30 @@ TEST_F(SaveTest, CaravanRoundTrip) {
     EXPECT_DOUBLE_EQ(Caravan_VisitEnd(), 300.0);
     EXPECT_EQ(Caravan_StockOf("stone"), 17);
     Caravan_Reset();
+}
+
+TEST(TreePlants, HooksRoundTrip) { // (#4325) the hooks carry the plant lines
+    UnitTest::EnsureItemDB();
+    const std::string oldPath = WorldSavePath();
+    SetWorldSavePath((UnitTest::ScratchDir() + "/plant_world.sav").c_str());
+    GameSave_Register();
+    Teams_Reset();
+    auto body = std::make_unique<Planetoid>("plantunit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body->netId = NetId_Make(NetKind::Body, 3);
+    TreePlants_Reset();
+    gTreePlants.Add(body->netId, { 7, 2, 12.5 });
+    const std::string p = UnitTest::ScratchDir() + "/plant_extras.txt";
+    { FILE* f = fopen(p.c_str(), "w"); ASSERT_NE(f, nullptr); saveExtrasHook(f); fprintf(f, "end_extras\n"); fclose(f); }
+    const std::string text = Slurp(p);
+    EXPECT_NE(text.find("plant plantunit 7 2 12.5000"), std::string::npos);
+    TreePlants_Reset();
+    { FILE* f = fopen(p.c_str(), "r"); ASSERT_NE(f, nullptr); loadExtrasHook(f); fclose(f); }
+    const PlantedTree* got = gTreePlants.Find(body->netId, 7);
+    ASSERT_NE(got, nullptr);
+    EXPECT_EQ(got->variant, 2);
+    EXPECT_DOUBLE_EQ(got->plantedAt, 12.5);
+    TreePlants_Reset();
+    SetWorldSavePath(oldPath.c_str());
+    Teams_Reset();
 }
 #endif

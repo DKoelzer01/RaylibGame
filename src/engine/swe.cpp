@@ -92,9 +92,11 @@ Grid::Grid(const Config& c) : cfg(c) {
     b.assign(cols, 0);
     h.assign(cols, 0);
     outSum.assign(cols, 0);
-    qx.assign(fx, 0); qnx.assign(fx, 0); ux.assign(fx, 0); unx.assign(fx, 0); tx.assign(fx, 0);
-    qy.assign(fy, 0); qny.assign(fy, 0); uy.assign(fy, 0); uny.assign(fy, 0); ty.assign(fy, 0);
+    qx.assign(fx, 0); ux.assign(fx, 0); tx.assign(fx, 0);
+    qy.assign(fy, 0); uy.assign(fy, 0); ty.assign(fy, 0);
     int tiles = tilesX * tilesY;
+    slotFaces = (size_t)2 * cfg.tileSize * (cfg.tileSize + 1);
+    procSlot.assign(tiles, 0);
     active.assign(tiles, 1);                       // the first substep looks at everything
     tileSpeed.assign(tiles, 0);
     tileLeft.assign(tiles, 0);
@@ -103,6 +105,7 @@ Grid::Grid(const Config& c) : cfg(c) {
     hbY = (cfg.ny + kHashBlock - 1) / kHashBlock;
     blockHash.assign((size_t)hbX * hbY, 0);
     blockDirty.assign((size_t)hbX * hbY, 1);       // no block hashed yet
+    blockChg.assign((size_t)hbX * hbY, 1);         // (#4901) nothing read yet
     dirtyBlocks.resize((size_t)hbX * hbY);
     for (int bl = 0; bl < hbX * hbY; ++bl) dirtyBlocks[bl] = bl;
     (void)Cbrts();                                 // build the table before any worker thread can race to it
@@ -116,7 +119,13 @@ void Grid::wake(int i, int j) {
 void Grid::dirtyCol(int i, int j) {
     const int bl = (j / kHashBlock) * hbX + i / kHashBlock;
     if (!blockDirty[bl]) { blockDirty[bl] = 1; dirtyBlocks.push_back(bl); }
+    blockChg[bl] = 1;
     hashOk = false;
+}
+
+void Grid::takeChangedBlocks(std::vector<uint8_t>& out) {
+    out = blockChg;
+    std::fill(blockChg.begin(), blockChg.end(), 0);
 }
 
 // A tile's state (its columns' depths, its owned faces) lies in the blocks its columns overlap: an owned face's block is
@@ -155,7 +164,7 @@ void Grid::fillToLevelUm(int64_t surfaceUm) {
 }
 
 void Grid::clearFlow() {
-    for (auto* v : { &ux, &uy, &qx, &qy, &unx, &uny, &qnx, &qny }) std::fill(v->begin(), v->end(), 0);
+    for (auto* v : { &ux, &uy, &qx, &qy }) std::fill(v->begin(), v->end(), 0);
     std::fill(tx.begin(), tx.end(), 0); std::fill(ty.begin(), ty.end(), 0);
     std::fill(active.begin(), active.end(), 1);
     for (int t = 0; t < tilesX * tilesY; ++t) dirtyTile(t);
@@ -197,6 +206,83 @@ void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
     }
     int t = tileOf(std::min(i, cfg.nx - 1), std::min(j, cfg.ny - 1)); // the CFL cache sees the new speed at once
     tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (vE9 < 0 ? -vE9 : vE9) / 1000);
+}
+
+bool Grid::absorb(const Grid& o, int di, int dj) {
+    const int S = cfg.tileSize;
+    if (o.cfg.tileSize != S || di < 0 || dj < 0 || di % S || dj % S || di + o.cfg.nx > cfg.nx || dj + o.cfg.ny > cfg.ny) return false;
+    copyFrom(o, 0, 0, o.cfg.nx, o.cfg.ny, di, dj);
+    return true;
+}
+
+bool Grid::stillColumn(int i, int j) const {
+    const size_t x = (size_t)j * (cfg.nx + 1) + i, y = idx(i, j), n = y + cfg.nx;   // west, south and north face; east: x + 1
+    return h[y] == 0 && (ux[x] | qx[x] | ux[x + 1] | qx[x + 1] | uy[y] | qy[y] | uy[n] | qy[n]) == 0;
+}
+
+bool Grid::still() const {
+    if (!sources.empty()) return false;
+    for (int j = 0; j < cfg.ny; ++j)
+        for (int i = 0; i < cfg.nx; ++i)
+            if (!stillColumn(i, j)) return false;
+    return true;
+}
+
+bool Grid::crop(const Grid& o, int x0, int y0) {
+    const int S = cfg.tileSize, x1 = x0 + cfg.nx, y1 = y0 + cfg.ny;
+    if (o.cfg.tileSize != S || x0 < 0 || y0 < 0 || x0 % S || y0 % S || x1 > o.cfg.nx || y1 > o.cfg.ny) return false;
+    for (int s = 0; s < 4; ++s)
+        if (cfg.spongeCols[s] || o.cfg.spongeCols[s]) return false;
+    auto in = [&](int i, int j) { return i >= x0 && i < x1 && j >= y0 && j < y1; };
+    for (const Source& s : o.sources)
+        if (!in((int)(s.col % o.cfg.nx), (int)(s.col / o.cfg.nx))) return false;
+    for (int j = 0; j < o.cfg.ny; ++j)
+        for (int i = 0; i < o.cfg.nx; ++i)
+            if (!in(i, j) && !o.stillColumn(i, j)) return false;
+    copyFrom(o, x0, y0, cfg.nx, cfg.ny, 0, 0);
+    return true;
+}
+
+void Grid::copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj) {
+    const int onx = o.cfg.nx, nx = cfg.nx, S = cfg.tileSize;
+    for (int j = 0; j < d; ++j)
+        for (int i = 0; i < w; ++i) {
+            const size_t k = idx(i + di, j + dj), a = o.idx(i + si, j + sj);
+            b[k] = o.b[a];
+            h[k] = o.h[a];
+            wake(i + di, j + dj);
+        }
+    for (int j = 0; j < d; ++j)
+        for (int i = 0; i <= w; ++i) {
+            const size_t k = (size_t)(j + dj) * (nx + 1) + i + di, a = (size_t)(j + sj) * (onx + 1) + i + si;
+            ux[k] = o.ux[a]; qx[k] = o.qx[a];
+        }
+    for (int j = 0; j <= d; ++j)
+        for (int i = 0; i < w; ++i) {
+            const size_t k = (size_t)(j + dj) * nx + i + di, a = (size_t)(j + sj) * onx + i + si;
+            uy[k] = o.uy[a]; qy[k] = o.qy[a];
+        }
+    // the copy's east and north edge faces are the west / south faces of the columns past it (their hash blocks)
+    for (int j = 0; j < d; ++j) dirtyCol(std::min(w + di, nx - 1), j + dj);
+    for (int i = 0; i < w; ++i) dirtyCol(i + di, std::min(d + dj, cfg.ny - 1));
+    for (const Source& s : o.sources) {
+        const int i = (int)(s.col % onx) - si, j = (int)(s.col / onx) - sj;
+        if (i < 0 || j < 0 || i >= w || j >= d) continue;    // crop refuses these
+        const int64_t col = (int64_t)idx(i + di, j + dj);
+        auto it = std::lower_bound(sources.begin(), sources.end(), col, [](const Source& q, int64_t c) { return q.col < c; });
+        if (it != sources.end() && it->col == col) *it = Source{ col, s.rateMm3s, s.accMm3Us };
+        else sources.insert(it, Source{ col, s.rateMm3s, s.accMm3Us });
+    }
+    for (int y = 0; y * S < d; ++y)
+        for (int x = 0; x * S < w; ++x) {
+            const int nt = (y + dj / S) * tilesX + x + di / S;
+            tileSpeed[nt] = std::max(tileSpeed[nt], o.tileSpeed[(y + sj / S) * o.tilesX + x + si / S]);
+            active[nt] = 1;
+        }
+    led.edits += o.led.edits; led.sourced += o.led.sourced; led.sunk += o.led.sunk; led.leftEdges += o.led.leftEdges;
+    led.seam += o.led.seam; led.spongeIn += o.led.spongeIn; led.spongeOut += o.led.spongeOut;
+    nSub = std::max(nSub, o.nSub);
+    simUs = std::max(simUs, o.simUs);
 }
 
 void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm) {
@@ -470,6 +556,11 @@ void Grid::substep(int64_t dtUs) {
 
     const int64_t tB = prof ? NowNs() : 0;
     buildProcessedList();
+    // (#4903) a scratch slot per processed tile (see fnew); its old contents are never read (the momentum pass writes every
+    // face of its slot before the transfer pass reads it)
+    const size_t need = proc.size() * slotFaces;
+    if (need > fnew.size() || need * 4 < fnew.size()) std::vector<FaceNew>(need).swap(fnew);
+    for (size_t k = 0; k < proc.size(); ++k) procSlot[proc[k]] = (int32_t)k;
     if (!sponge.empty()) hashOk = false;           // (#4908) its running means move every substep (see stateHash)
     if (prof) { prof->buildNs += NowNs() - tB; prof->tilesProc += (int64_t)proc.size(); ++prof->substeps; }
     forParts(0, [this](int t) { passVelocity(t); });
@@ -545,6 +636,9 @@ void Grid::passMomentum(int t) {
     auto QY = [&](int i, int j) { return qy[(size_t)j * nx + i]; };
     auto UY = [&](int i, int j) { return uy[(size_t)j * nx + i]; };
     const int64_t umax = vmax * 1000000;    // mm/s -> 1e-9 m/s
+    FaceNew* const fn = slotOf(t);          // (#4903) x faces at (j - y0) * (S + 1) + i - x0, y faces after S * (S + 1)
+    const int S = cfg.tileSize;
+    FaceNew* const fnY = fn + (size_t)S * (S + 1);
     int64_t uNew = 0;                       // the velocity of the face just updated (out-parameter of update/edgeQ)
 
     // Interior face update shared by both directions (Stelling & Duinmeijer 2003, momentum-conservative upwind
@@ -610,8 +704,7 @@ void Grid::passMomentum(int t) {
                 if (j + 1 < ny) adv += (i128)std::min<int64_t>(pN, 0) * (UX(i, j + 1) - u);
                 q = update(hW, hE, u, adv);
             }
-            unx[f] = uNew;
-            qnx[f] = q;
+            fn[(size_t)(j - y0) * (S + 1) + (i - x0)] = FaceNew{ uNew, q };
             tx[f] = (int32_t)RoundShift(kT * q);
         }
     // y-faces
@@ -635,8 +728,7 @@ void Grid::passMomentum(int t) {
                 if (i + 1 < nx) adv += (i128)std::min<int64_t>(pE, 0) * (UY(i + 1, j) - v);
                 q = update(hS, hN, v, adv);
             }
-            uny[f] = uNew;
-            qny[f] = q;
+            fnY[(size_t)(j - y0) * S + (i - x0)] = FaceNew{ uNew, q };
             ty[f] = (int32_t)RoundShift(kT * q);
         }
 }
@@ -662,6 +754,9 @@ void Grid::passTransfer(int t) {
     const size_t sx = (size_t)nx + 1;
     bool any = false;
     int64_t left = 0;
+    const int S = cfg.tileSize;
+    const FaceNew* const fn = slotOf(t);    // (#4903) the momentum pass's results for this tile's faces
+    const FaceNew* const fnY = fn + (size_t)S * (S + 1);
     auto limit = [&](int64_t& q, int64_t& u, int32_t& T, size_t giver) {
         int64_t want = outSum[giver], have = h[giver];
         if (T != 0 && want > have) {
@@ -673,7 +768,8 @@ void Grid::passTransfer(int t) {
     for (int j = y0; j < y1; ++j)
         for (int i = x0; i < fx1; ++i) {
             size_t f = (size_t)j * sx + i;
-            int64_t q = qnx[f], u = unx[f];
+            const FaceNew& r = fn[(size_t)(j - y0) * (S + 1) + (i - x0)];
+            int64_t q = r.q, u = r.u;
             int32_t T = tx[f];
             if (i == 0) { if (T != 0) limit(q, u, T, idx(0, j)); left += T < 0 ? -(int64_t)T : 0; }
             else if (i == nx) { if (T != 0) limit(q, u, T, idx(nx - 1, j)); left += T > 0 ? T : 0; }
@@ -686,7 +782,8 @@ void Grid::passTransfer(int t) {
     for (int j = y0; j < fy1; ++j)
         for (int i = x0; i < x1; ++i) {
             size_t f = (size_t)j * nx + i;
-            int64_t q = qny[f], u = uny[f];
+            const FaceNew& r = fnY[(size_t)(j - y0) * S + (i - x0)];
+            int64_t q = r.q, u = r.u;
             int32_t T = ty[f];
             if (j == 0) { if (T != 0) limit(q, u, T, idx(i, 0)); left += T < 0 ? -(int64_t)T : 0; }
             else if (j == ny) { if (T != 0) limit(q, u, T, idx(i, ny - 1)); left += T > 0 ? T : 0; }
@@ -1275,6 +1372,54 @@ TEST(SweSleep, LocalDisturbanceWakesOnlyNearbyTiles) {
     EXPECT_GT(g.awakeTiles(), 0);
     EXPECT_LE(g.awakeTiles(), 9);
     EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// (#4903) The momentum pass's scratch is kept per processed tile, not per face of the domain: on a 512 x 512 lake (1024
+// tiles of 16 x 16) every tile on the first substep, none once it sleeps, the 3 x 3 tiles round an edit's tile on the
+// next substep, and at most the 5 x 5 round it while the wave stays in the 3 x 3. The arrays still sized by the domain
+// are counted exactly; unx/uny/qnx/qny took another 32 B per face pair. The state equals the same run with sleep off
+// (every tile processed every substep) on 4 threads.
+TEST(SweSleep, MomentumScratchPerProcessedTile) {
+    constexpr int n = 512;
+    const size_t slot = (size_t)2 * 16 * 17 * sizeof(int64_t) * 2;    // a tile's x and y faces, u and q each
+    const size_t fx = (size_t)(n + 1) * n, cols = (size_t)n * n;     // x faces; the y faces are as many
+    auto run = [&](bool sleep, JobSystem* js, bool check) {
+        Config c = Cfg(n, n, 1000);
+        c.sleep = sleep;
+        Grid g(c);
+        g.setJobs(js);
+        g.fillToLevelUm(1000000);
+        g.substep(10000);
+        if (check) {
+            EXPECT_EQ(g.scratchBytes(), 1024 * slot) << "the first substep processes every tile";
+            EXPECT_EQ(g.denseBytes(), cols * 4 * 2 + 2 * fx * 4 + 4 * fx * 8 + cols * 8) << "b h, tx ty, ux uy qx qy, outSum";
+        }
+        g.substep(10000);
+        if (check) { EXPECT_EQ(g.awakeTiles(), 0); EXPECT_EQ(g.scratchBytes(), 0u) << "a lake at rest keeps none"; }
+        g.setDepthUm(20, 20, 1010000);
+        g.substep(10000);
+        if (check) EXPECT_EQ(g.scratchBytes(), 9 * slot) << "the edit's tile and its 8 neighbours";
+        size_t most = 0;
+        for (int k = 0; k < 19; ++k) {
+            g.substep(10000);
+            if (!check) continue;
+            EXPECT_GE(g.scratchBytes(), (size_t)g.processedTiles() * slot);
+            most = std::max(most, g.scratchBytes());
+        }
+        if (check) {
+            EXPECT_LE(most, 25 * slot);
+            const size_t old = 4 * fx * 8;
+            std::printf("[ swe ] momentum scratch, %d x %d lake: %zu B on the first substep, 0 at rest, at most %zu B while "
+                        "a wave is out (%d tiles awake); unx/uny/qnx/qny took %zu B always; the domain-sized arrays %zu B "
+                        "(%.1f B per column, %.1f before)\n", n, n, 1024 * slot, most, g.awakeTiles(), old,
+                        g.denseBytes(), (double)g.denseBytes() / cols, (double)(g.denseBytes() + old) / cols);
+        }
+        EXPECT_EQ(g.massErrorUm(), 0);
+        return g.stateHash();
+    };
+    JobSystem js4(4);
+    const uint64_t ref = run(true, nullptr, true);
+    EXPECT_EQ(run(false, &js4, false), ref) << "sleep off, 4 threads";
 }
 
 // (#4908) The work stateHash does per call, in hash blocks (16 x 16 columns) and words read: every block on the first

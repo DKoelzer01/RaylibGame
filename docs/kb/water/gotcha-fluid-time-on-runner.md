@@ -13,7 +13,9 @@ status: reviewed
 ---
 Symptom: a fluid scenario is red on the deweyserver runner and green on this PC, or reads different numbers run to run.
 
-Cause: the runner's GPU fluid step is far slower than on this PC (#1447 (runner GPU fluid step ~150 ms a tick): the
+Cause: when #1447 was filed the runner's fluid step was far slower than on this PC (#1447, then a GPU fluid step at ~150 ms a
+tick; the GPU step has since been deleted, #4907, so the fluid step is CPU only and this cause is historical; the
+CPU tick time on the runner is not re-measured here): the
 water ran at 25-70% of sim time when measured, and the speed varies between runs). A check after "N sim
 seconds" or a wall deadline sees water that has had far fewer steps than on this PC, or times out first.
 

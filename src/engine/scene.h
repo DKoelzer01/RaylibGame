@@ -46,6 +46,11 @@ struct HotShader {
 };
 
 extern bool benchMode; // true in --bench runs: no input-driven camera, scripted tests
+// (#4881) Shadow quality: 0 Low, 1 Medium, 2 High (the default, and what every older save reads as). Low skips the wide terrain
+// cascade (its pass and its sampling); Medium is High until the per-map sizes follow. Clamped; RAYLIBGAME_SHADOW_QUALITY=N overrides the setting.
+void Scene_SetShadowQuality(int quality);
+int Scene_ShadowQuality();
+bool Scene_WideShadowsWanted(int quality); // the wide cascade runs at this quality
 void SetShadowCompare(unsigned int depthTexture, bool on); // shadow maps: hardware compare on/off (debug previews read raw depth)
 
 class Scene {

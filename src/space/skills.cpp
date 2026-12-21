@@ -246,6 +246,8 @@ void Skills_OnDeath(SkillState& s, double share) {
 
 int Skills_Level(const SkillState& s, const std::string& skill) { auto it = s.xp.find(skill); return Skills_LevelOf(it == s.xp.end() ? 0.0 : it->second); }
 
+int Skills_SmithingCap(int level) { return level >= 25 ? 130 : 105; } // (#1613) the quality ceiling (%) at a Smithing level
+
 int Skills_CombatLevel(const SkillState& s) {
     int n = 0;
     for (const SkillDef& d : Skills_All()) if (d.group == "combat") n += Skills_Level(s, d.id);
@@ -707,7 +709,8 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         for (const auto& [stat, per] : p.effects) EXPECT_TRUE(kRead.count(stat)) << p.id << ": " << stat << " is read nowhere";
         for (const std::string& q : p.needs) { const PerkDef* n = Skills_FindPerk(q); if (n) EXPECT_EQ(n->skill, p.skill) << p.id << " needs " << q << " of another skill"; }
     }
-    for (const SkillDef& s : Skills_All()) EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks";
+    for (const SkillDef& s : Skills_All())
+        if (s.id != "smithing") EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks"; // (#1613) smithing's tree is #3361
 }
 
 TEST(SkillsCombatData, NineTreesLoad) { // (#3358)
@@ -800,7 +803,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 16u);
+    EXPECT_EQ(Skills_All().size(), 17u); // (#1613) smithing is the 17th skill
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
@@ -809,6 +812,27 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_NEAR(s.xp["excavation"], 2490.75, 1e-3) << "both old skills' XP pours into the new one";
     EXPECT_EQ(s.ranks["quick_pick"], 2);
     EXPECT_EQ(s.ranks["quick_spade"], 1);
+}
+
+TEST(Skills, SmithingLevelRaisesTheCapTo130At25) { // (#1613)
+    EXPECT_EQ(Skills_SmithingCap(1), 105);
+    EXPECT_EQ(Skills_SmithingCap(24), 105);
+    EXPECT_EQ(Skills_SmithingCap(25), 130);
+    EXPECT_EQ(Skills_SmithingCap(50), 130) << "the cap holds at 130";
+}
+
+TEST(Skills, ForgeStrokeXpLevelsSmithing) { // (#1613) a stroke pays the table's smithing XP
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const SkillDef* d = Skills_Find("smithing");
+    ASSERT_NE(d, nullptr);
+    ASSERT_TRUE(d->xp.count("forge_stroke") > 0);
+    World_SetLength(WorldLength::Normal);
+    SkillState s;
+    const double need = Skills_XpForLevel(2);
+    EXPECT_EQ(Skills_Event(s, "forge_stroke", need / d->xp.at("forge_stroke")), 1);
+    EXPECT_EQ(Skills_Level(s, "smithing"), 2);
+    EXPECT_NEAR(s.xp["smithing"], need, 1e-6);
+    World_SetLength(WorldLength::Normal);
 }
 
 TEST(SkillsData, TheNewTreesStackRankByRank) { // (#919) about +10% a rank, added across perks (then times the suit's)

@@ -225,8 +225,12 @@ struct PlanetField::GridNodeCache {
     Shard& shardOf(const Key& k) { return shards[Hash()(k) >> 58]; }
 };
 
+static PlanetField::OreHook& DefaultOreHook() { static PlanetField::OreHook h; return h; }
+void PlanetField::SetDefaultOreHook(OreHook h) { DefaultOreHook() = std::move(h); }
+
 PlanetField::PlanetField(unsigned int seed, float radius_, bool moon_)
     : radius(radius_), mantleRadius(radius_ * (1.0f - 0.015f)), moon(moon_) {
+    if (!moon_) oreHook = DefaultOreHook();
     oreSeed = seed ^ 0x0e5e0e5u;
     riverSeed = seed;
     riverState = std::make_shared<RiverState>();
@@ -1359,6 +1363,11 @@ float PlanetField::baseDensityLod(Vector3 p, float fp) const {
 namespace {
     constexpr float kBoulderCell = 24.0f;  // m: at most one boulder per cell
     constexpr float kBoulderMax = 5.0f;    // m: largest boulder radius
+    constexpr float kStoneCell[4] = { 8.0f, 16.0f, 32.0f, 64.0f };
+    constexpr float kStoneRMin[4] = { 0.3f, 0.8f, 1.8f, 3.2f };
+    constexpr float kStoneRMax[4] = { 0.8f, 1.8f, 3.2f, 5.0f };
+    constexpr float kStoneOcc[4] = { 0.22f, 0.14f, 0.09f, 0.05f };  // share of the class's cells owning a stone
+    constexpr uint32_t kStoneSeed[4] = { 0x510e01u, 0x9a3c27u, 0x2f7b13u, 0x6d48a9u };
     struct Boulder { bool exists; Vector3 dir; float r, lift; };
 }
 
@@ -1430,6 +1439,45 @@ float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) cons
                 const float lump = 0.25f * b.r * rocks.fractal(2, p.x * 1.7f, p.y * 1.7f, p.z * 1.7f);
                 best = std::max(best, (b.r + lump - sqrtf(horiz * horiz + vert * vert)) * w);
             }
+    return best;
+}
+
+// (#4835) Four stone size classes; cell ownership as the boulders; superellipsoid from multiplications only; no Newton drop.
+float PlanetField::stoneField(Vector3 p, float d, float surface, float fp) const {
+    if (moon || d < 1e-3f) return -1e9f;
+    const float w = std::clamp(2.0f - fp / 4.0f, 0.0f, 1.0f);
+    const float h = d - surface;                      // metres above the height-map ground
+    if (w <= 0.0f || h > 6.0f || h < -3.0f) return -1e9f;
+    const float elev = surface - radius;
+    if (elev < 4.0f) return -1e9f;                    // sea, beaches, shallows
+    float best = -1e9f;
+    const Vector3 dir = { p.x / d, p.y / d, p.z / d };
+    const Vector3 s = Vector3Scale(dir, radius);
+    for (int cls = 0; cls < 4; ++cls) {
+        const float cell = kStoneCell[cls], reach = kStoneRMax[cls] * 1.3f;
+        const int x0 = (int)floorf((s.x - reach) / cell), x1 = (int)floorf((s.x + reach) / cell);
+        const int y0 = (int)floorf((s.y - reach) / cell), y1 = (int)floorf((s.y + reach) / cell);
+        const int z0 = (int)floorf((s.z - reach) / cell), z1 = (int)floorf((s.z + reach) / cell);
+        for (int cz = z0; cz <= z1; ++cz)
+            for (int cy = y0; cy <= y1; ++cy)
+                for (int cx = x0; cx <= x1; ++cx) {
+                    uint32_t hh = PondHash(cx, cy, cz, (uint32_t)(radius * 3.0f) ^ kStoneSeed[cls]);
+                    if (PondUnit(hh) >= kStoneOcc[cls]) continue;
+                    const Vector3 c = { (cx + PondUnit(hh)) * cell, (cy + PondUnit(hh)) * cell, (cz + PondUnit(hh)) * cell };
+                    const float len = Vector3Length(c); if (len < 1.0f) continue;
+                    const Vector3 bdir = Vector3Scale(c, 1.0f / len);
+                    const Vector3 q = Vector3Scale(bdir, radius);
+                    if ((int)floorf(q.x / cell) != cx || (int)floorf(q.y / cell) != cy || (int)floorf(q.z / cell) != cz) continue;
+                    const float u = PondUnit(hh);
+                    const float r = kStoneRMin[cls] + (kStoneRMax[cls] - kStoneRMin[cls]) * u * u;
+                    const float lift = r * (0.1f + 0.3f * PondUnit(hh));   // h-space anchor as 1422; no Newton drop
+                    const float horiz = Vector3Distance(dir, bdir) * radius;
+                    if (horiz > r * 1.3f) continue;
+                    const float a = horiz / r, b = (h - lift) / (0.8f * r);
+                    const float a2 = a * a, b2 = b * b;
+                    best = std::max(best, (1.0f - a2 * a2 - b2 * b2) * r * w);   // a^4 + b^4; never powf/expf
+                }
+    }
     return best;
 }
 
@@ -3596,6 +3644,11 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
         const float m = rockFeature(p, d, surface, fp) - 16.0f * river; // (#1438) none in a channel
         if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
     }
+    // (#4835) Stone size classes merge like the boulders; stoneField gates and fades.
+    if (depth < 3.0f && depth > -14.0f) {
+        const float m = stoneField(p, d, surface, fp);
+        if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
+    }
     // Caves (#615 step 1: one shared caveDistance, bit-exact with terrain.glsl's): carved where under the meshing reach.
     {
         float solid = -1e9f;
@@ -4099,7 +4152,7 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
     const float upDot = std::max(0.25f, Vector3DotProduct(normal, up));
     const float slack = fp > 1.0f ? 2.0f * fp / upDot : 0.0f;
     sky = std::clamp(1.0f - (depth - 2.0f - slack) / 8.0f, 0.0f, 1.0f); // buried more than ~10 m: no sky (caves, deep pits)
-    if (moon) return depth < 2.5f + slack ? VoxelMaterial::Regolith : VoxelMaterial::Rock; // grey dust over rock (asteroid palette)
+    if (moon) return depth < 2.5f + slack ? VoxelMaterial::Regolith : (oreKind(p, depth) >= 0 ? VoxelMaterial::Ore : VoxelMaterial::Rock); // grey dust over rock; (#1276) ore pockets under the dust
     // Bare rock is its stratum's (#587): granite, basalt, sandstone, limestone, marble, or plain (soft) rock.
     auto rockHere = [&] { return RockMaterialOf(rockTypeAt(p, depth)); };
     if (depth < -15.0f) return Vector3DotProduct(normal, up) > 0.35f ? VoxelMaterial::Grass : rockHere(); // floating islands: turf on top, rock beneath
@@ -4521,6 +4574,7 @@ void WaterTriangleProbe_Take(std::vector<Vector3>& out) {
 }
 // RAYLIBGAME_WATER_COARSE=0: sample every water density point (no coarse-first skipping), for A/B.
 static const bool kWaterCoarse = [] { const char* e = getenv("RAYLIBGAME_WATER_COARSE"); return !(e && e[0] == '0'); }();
+static std::atomic<int> gWaterCoarseForce{ -1 }; // tests only: 0 = never coarse-first, 1 = force coarse-first on (whatever RAYLIBGAME_WATER_COARSE says), -1 = follow RAYLIBGAME_WATER_COARSE
 static long long NowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const float* dens, const PlanetField::BlockGrid* grid,
                            const ChunkWaterGen& gen, WaterField::ChunkSampler& sim) {
@@ -4569,10 +4623,14 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
     std::vector<Vector3> wv;
     std::vector<int> wi;
     std::vector<int> cache((size_t)S * S * S * 3);
-    // Coarse-first sampling (#381), level-0 chunks only: the coarse lattice lines and, per axis, the blocks a sample lies in
+    // Coarse-first sampling (#381), level-0 chunks or generated water only (#4898): the coarse lattice lines and, per axis, the blocks a sample lies in
     // (one between two coarse lines, two on a shared line), the corner lines of the first and its fraction between them
     // (0 or 1 on a shared line, where the blocks agree).
-    const bool coarse = kWaterCoarse && S >= 4 && out.key.level == 0;
+    // (#4898, user 2026-12-20) Also at any level when only generated water is here (kinds == 0): its density is the smooth
+    // sea/river level, so a block skipped as one-sided is off the exact surface by under a block; the simulated columns
+    // (1 m, kinds != 0) still need level 0 (#381 review). Revert: `|| kinds == 0` off.
+    const int force = gWaterCoarseForce.load();
+    const bool coarse = (force < 0 ? kWaterCoarse : force > 0) && S >= 4 && (out.key.level == 0 || kinds == 0);
     std::vector<int> cc, A0, A1, Lo, Hi, work;
     std::vector<float> T;
     std::vector<char> mixed, done; // per block: holds a surface (1) or was taken in (2); per sample: exact
@@ -5714,7 +5772,9 @@ VeinDeposit PlanetField::cachedDeposit(int cx, int cy, int cz, bool gem) const {
         const Vector3 dir = Vector3Scale(c, 1.0f / std::max(r, 1.0f));
         const float elev = elevation(dir, 8.0f);
         s.depth = radius + elev - r;
-        s.rock = RockName(rockTypeAt(c));
+        // (#3678 slice 2) Host rock follows the province field; province 0 keeps bed rock.
+        const uint8_t prov = Strata_RockProvince(dir, fieldSeed, s.depth);
+        s.rock = prov == 1 ? "granite" : prov == 2 ? "basalt" : prov == 3 ? "limestone" : RockName(rockTypeAt(c));
         s.biome = BiomeName(biomeAt(dir, elev));
         s.region = UndergroundRegion_Name(Underground_RegionAt(*this, c)); // (#1548) the underground region map
         return s;
@@ -5733,8 +5793,30 @@ const char* PlanetField::OreKindName(int kind) {
 }
 int PlanetField::OreKindCount() { return Ores_Count(); }
 
+void PlanetField::setBodyResources(const std::vector<std::string>& resources) { // (#1276)
+    bodyResources = resources;
+    moonOreKinds.clear();
+    for (int i = 0; i < Ores_Count(); ++i) {
+        const OreDef* o = Ores_Get(i);
+        if (!o) continue;
+        for (const std::string& r : bodyResources) if (o->item == r) { moonOreKinds.push_back(i); break; }
+    }
+}
+
+// (#1276) Shallow pockets on a moon: only ores.txt kinds whose item the body's world file lists (Luna: anorthite).
+// Threshold GUESS: the planet's scattered-pocket noise at its base threshold; tuning may change it.
+int PlanetField::moonOreKind(Vector3 p, float depth) const {
+    if (moonOreKinds.empty()) return -1;
+    const float pocket = veins.fractal(1, p.x * 4.0f, p.y * 4.0f, p.z * 4.0f);
+    if (pocket <= 0.72f) return -1; // GUESS
+    const uint32_t h = OreHash((int)floorf(p.x / 8.0f), (int)floorf(p.y / 8.0f), (int)floorf(p.z / 8.0f), oreSeed ^ 0x5eedu);
+    const int k = moonOreKinds[std::min((int)(OreUnit(const_cast<uint32_t&>(h)) * (float)moonOreKinds.size()), (int)moonOreKinds.size() - 1)];
+    return depth >= MinDepth(k) ? k : -1;
+}
+
 int PlanetField::oreKind(Vector3 p, float depth) const {
-    if (moon || depth < kDepth.oreMin) return -1;
+    if (moon) return moonOreKind(p, depth); // (#1276) a moon's ore is what its world file's resources list names
+    if (depth < kDepth.oreMin) return -1;
     // A deposit of a vein family in its shape (#1467; every shape stays inside its own cell: centre at least 24 m from the
     // edges, kVeinReach 22 m), each point one of the family's ores
     const int cx = (int)floorf(p.x / kDepositCell), cy = (int)floorf(p.y / kDepositCell), cz = (int)floorf(p.z / kDepositCell);
@@ -5763,6 +5845,7 @@ int PlanetField::oreKind(Vector3 p, float depth) const {
                 if (const int k = CrystalCaveGemAt(caves, p, veins.fractal(2, p.x * 6.0f + 211.0f, p.y * 6.0f, p.z * 6.0f), quartz, amethyst); k >= 0) return k;
         }
     }
+    if (oreHook) if (const int k = oreHook(*this, p, depth); k >= 0) return k; // (#4308) the magic layer's mana_steel
     // Scattered pockets of the common ores and coal, more of them near the surface.
     const float pocket = veins.fractal(1, p.x * 4.0f, p.y * 4.0f, p.z * 4.0f);
     const float threshold = 0.72f + kDepth.pocketFadeThreshold * std::clamp((depth - kDepth.pocketFadeStart) / kDepth.pocketFadeSpan, 0.0f, 1.0f) - 0.08f * (gen.resources - 1.0f); // #504: richer, more pockets
@@ -6089,7 +6172,7 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
                bits(expf(-x * 3.0f)), bits(powf(x * 7.0f, 0.45f)), bits(logf(x * 1000.0f)), bits(asinf(x - 0.5f)));
     }
     printf("terrain probe hash %016llx\n", (unsigned long long)h);
-    constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (sandbox)
+    constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (sandbox) (#4835)
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
 }
 
@@ -6890,5 +6973,265 @@ TEST(Voxel, AlcoveSegRecordLayout) {
     EXPECT_LT(std::abs(Vector3DotProduct(Vector3Scale(ab, 1.0f / depth), up)), 1e-3f);
     EXPECT_FALSE(AlcoveSegRecord(fl, 300.0f, 260.0f, 32000.0f, s));
     EXPECT_FALSE(AlcoveSegRecord(fl, 315.0f, 299.0f, 32000.0f, s));
+}
+
+// (#1276) A moon places pockets only of ores its world file's resources list names.
+TEST(Voxel, MoonOreKindFollowsBodyResources) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField m(42u, 10000.0f, true); // a 10 km moon (Luna's size)
+    int anorthite = -1;
+    for (int i = 0; i < Ores_Count(); ++i) if (Ores_Get(i)->item == "anorthite") anorthite = i;
+    ASSERT_GE(anorthite, 0) << "ores.txt has no anorthite row (#1276)";
+    auto at = [&](int i, int n) { // a Fibonacci sphere direction (the tests above' pattern), 10 m under the surface
+        const float y = 1.0f - 2.0f * (i + 0.5f) / n, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        const Vector3 dir = { rr * det::Cosf(a), y, rr * det::Sinf(a) };
+        return Vector3Scale(dir, m.radius + m.elevation(dir) - 10.0f);
+    };
+    m.setBodyResources({ "anorthite" });
+    int hits = 0, wrong = 0;
+    for (int i = 0; i < 10000; ++i) {
+        const int k = m.oreKind(at(i, 10000), 10.0f);
+        if (k == anorthite) ++hits; else if (k >= 0) ++wrong;
+    }
+    EXPECT_GT(hits, 0) << "no anorthite pocket in 10000 samples 10 m under a 10 km moon";
+    EXPECT_EQ(wrong, 0) << "the moon placed an ore its list does not name";
+    m.setBodyResources({}); // a body whose list names no ore places nothing
+    for (int i = 0; i < 1000; ++i) EXPECT_EQ(m.oreKind(at(i, 1000), 10.0f), -1);
+    PlanetField::tIgnoreBake = false;
+}
+
+// (#1276) A moon whose resources list names two ores places both (the old (int) cast always picked kinds[0]).
+TEST(Voxel, MoonOreKindSeesEveryListedOre) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField m(42u, 10000.0f, true); // a 10 km moon (Luna's size)
+    int anor = -1, copper = -1;
+    for (int i = 0; i < Ores_Count(); ++i) {
+        const std::string it = Ores_Get(i)->item;
+        if (it == "anorthite") anor = i;
+        if (it == "copper_ore") copper = i; // ores.txt row `copper`: item copper_ore, min_depth 4
+    }
+    ASSERT_GE(anor, 0) << "ores.txt has no anorthite row";
+    ASSERT_GE(copper, 0) << "ores.txt has no copper row (item copper_ore)";
+    m.setBodyResources({ "anorthite", "copper_ore" });
+    auto at = [&](int i, int n) { // a Fibonacci sphere direction, 10 m under the surface (the test above's pattern)
+        const float y = 1.0f - 2.0f * (i + 0.5f) / n, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        const Vector3 dir = { rr * det::Cosf(a), y, rr * det::Sinf(a) };
+        return Vector3Scale(dir, m.radius + m.elevation(dir) - 10.0f);
+    };
+    int a = 0, c = 0, wrong = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const int k = m.oreKind(at(i, 20000), 10.0f);
+        if (k == anor) ++a; else if (k == copper) ++c; else if (k >= 0) ++wrong;
+    }
+    EXPECT_GT(a, 0) << "no anorthite pocket in 20000 samples";
+    EXPECT_GT(c, 0) << "copper_ore never picked: the pocket hash always chose index 0";
+    EXPECT_EQ(wrong, 0) << "the moon placed an ore its list does not name";
+    PlanetField::tIgnoreBake = false;
+}
+
+namespace {
+struct SeaOnlyField : DensityField {
+    float sea = 0.0f;
+    float baseDensity(Vector3) const override { return 0.0f; }
+    VoxelMaterial material(Vector3, float) const override { return VoxelMaterial::Rock; }
+    Vector3 fallbackUp(Vector3 p) const override { return Vector3Normalize(p); }
+    float maxRadius() const override { return 1e6f; }
+    float seaLevelRadius() const override { return sea; }
+};
+// Distance from p to triangle abc (Ericson, Real-Time Collision Detection 5.1.5).
+float PointTriDist(Vector3 p, Vector3 a, Vector3 b, Vector3 c) {
+    const Vector3 ab = Vector3Subtract(b, a), ac = Vector3Subtract(c, a), ap = Vector3Subtract(p, a);
+    auto dot = [](Vector3 u, Vector3 v) { return Vector3DotProduct(u, v); };
+    auto done = [&](Vector3 q) { return Vector3Distance(p, q); };
+    const float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return done(a);
+    const Vector3 bp = Vector3Subtract(p, b);
+    const float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return done(b);
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) return done(Vector3Add(a, Vector3Scale(ab, d1 / (d1 - d3))));
+    const Vector3 cp = Vector3Subtract(p, c);
+    const float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return done(c);
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) return done(Vector3Add(a, Vector3Scale(ac, d2 / (d2 - d6))));
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) return done(Vector3Add(b, Vector3Scale(Vector3Subtract(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)))));
+    const float den = 1.0f / (va + vb + vc);
+    return done(Vector3Add(a, Vector3Add(Vector3Scale(ab, vb * den), Vector3Scale(ac, vc * den))));
+}
+// One-sided distance: the largest distance from a vertex of `from` to the triangles of `to` (body-local metres).
+float OneSidedHausdorff(const ChunkMeshData& from, const ChunkMeshData& to) {
+    float worst = 0.0f;
+    const size_t nt = to.waterIndices.size() / 3;
+    auto P = [](const ChunkMeshData& m, size_t v) { return Vector3{ m.waterPositions[v * 3], m.waterPositions[v * 3 + 1], m.waterPositions[v * 3 + 2] }; };
+    for (size_t v = 0; v < from.waterPositions.size() / 3; ++v) {
+        const Vector3 p = P(from, v);
+        float best = 1e30f;
+        for (size_t t = 0; t < nt; ++t)
+            best = std::min(best, PointTriDist(p, P(to, to.waterIndices[t * 3]), P(to, to.waterIndices[t * 3 + 1]), P(to, to.waterIndices[t * 3 + 2])));
+        worst = std::max(worst, best);
+    }
+    return worst;
+}
+}
+
+// (#4898) Coarse-first sampling of generated water at any level: its surface stays within one sample of the exact one, both ways,
+// on a sloping shore, on a one-block step in the ground, over a narrow channel, and over walls one or two samples thick (the water is cut where the ground rises
+// through it; the step and the channel are not linear, so the bound can fail), with fewer exact density samples taken.
+TEST(Voxel, CoarseFirstGeneratedWaterStaysWithinOneBlockOfTheExact) {
+    long long before[6], after[6];
+    for (int shape = 0; shape < 5; ++shape) for (int level : { 1, 2, 3, 5 }) {
+        NodeKey key{}; key.level = level;
+        const float size = key.size(), stride = key.stride();
+        key.x = (int)floorf(1000.0f / size); key.y = 0; key.z = 0;
+        SeaOnlyField field;
+        field.sea = (key.x + 0.5f) * size; // the sea's sphere runs through the chunk's middle
+        const int S = CHUNK_SIZE + 2;
+        ChunkWaterCache cache;
+        cache.gen.seaSpan = true;
+        cache.dens.resize((size_t)S * S * S);
+        const Vector3 o = key.origin();
+        for (int z = 0; z < S; ++z) for (int y = 0; y < S; ++y) for (int x = 0; x < S; ++x) {
+            const Vector3 p = { o.x + x * stride, o.y + y * stride, o.z + z * stride };
+            const float zr = z * stride - 0.5f * size; // along z, from the chunk's middle
+            float ground = field.sea + 0.2f * zr; // shape 0: rises 0.2 m a metre along z: the shore runs across the middle
+            if (shape == 1) ground = field.sea + (zr < 0.0f ? -2.0f * stride : 2.0f * stride); // a step of 4 blocks at the middle
+            if (shape == 3) ground = field.sea + 0.2f * zr + (z == 9 ? 3.0f * stride : 0.0f); // a one-sample wall across the slope, narrower than a block
+            if (shape == 4) ground = field.sea + 0.2f * zr + (z >= 9 && z <= 10 && x > 4 && x < 14 ? 3.0f * stride : 0.0f); // a short two-sample wall across part of the slope
+            if (shape == 2) ground = field.sea + 0.2f * zr - (fabsf(zr) < 1.5f * stride ? 3.0f * stride : 0.0f); // a channel 3 blocks wide, 3 deep, in the slope
+            cache.dens[((size_t)z * S + y) * S + x] = ISO_LEVEL + DENSITY_GRADIENT * (ground - Vector3Length(p));
+        }
+        ChunkMeshData exact, coarse;
+        exact.key = coarse.key = key;
+        gWaterCoarseForce = 0;
+        ChunkWaterPhases(before);
+        BuildChunkWater(field, cache, exact);
+        ChunkWaterPhases(after);
+        const long long exactSamples = after[4] - before[4];
+        gWaterCoarseForce = 1;
+        ChunkWaterPhases(before);
+        BuildChunkWater(field, cache, coarse);
+        ChunkWaterPhases(after);
+        const long long coarseSamples = after[4] - before[4];
+        gWaterCoarseForce = -1;
+        ASSERT_FALSE(exact.waterIndices.empty()) << "shape " << shape << " level " << level << ": no water to compare";
+        ASSERT_FALSE(coarse.waterIndices.empty()) << "shape " << shape << " level " << level << ": coarse-first dropped all the water";
+        const float h = std::max(OneSidedHausdorff(exact, coarse), OneSidedHausdorff(coarse, exact));
+        EXPECT_LE(h, stride) << "shape " << shape << " level " << level << ": the coarse-first surface is " << h << " m from the exact one";
+        EXPECT_LT(coarseSamples, exactSamples) << "shape " << shape << " level " << level << ": coarse-first saved no density samples";
+        printf("[coarse-water] shape %d level %d stride %.2f m: Hausdorff %.4f m, exact samples %lld -> %lld, tris %zu -> %zu\n", shape, level, stride, h,
+               exactSamples, coarseSamples, exact.waterIndices.size() / 3, coarse.waterIndices.size() / 3);
+    }
+}
+
+TEST(Voxel, StoneClassesAreDeterministic) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f1(42u, 32000.0f, false);
+    PlanetField f2(42u, 32000.0f, false);
+    auto bits = [](float v) { uint32_t u; memcpy(&u, &v, sizeof u); return u; };
+    static const int kDirs[4][3] = { { 1, 0, 0 }, { 2, 1, 3 }, { -3, 1, 2 }, { 1, -2, -2 } };
+    for (const auto& dv : kDirs) {
+        const Vector3 dir = Vector3Normalize({ (float)dv[0], (float)dv[1], (float)dv[2] });
+        const float surf = f1.radius + f1.elevation(dir);
+        const Vector3 p = Vector3Scale(dir, surf + 0.5f);
+        for (float offset : { -1.0f, 0.5f, 2.0f }) {
+            const float sample = surf + offset;
+            const float a = f1.stoneField(p, sample, surf, 1.0f);
+            const float b = f2.stoneField(p, sample, surf, 1.0f);
+            EXPECT_EQ(bits(a), bits(b));
+        }
+        EXPECT_EQ(bits(f1.stoneField(p, surf + 10.0f, surf, 1.0f)), bits(-1e9f));
+        EXPECT_EQ(bits(f1.stoneField(p, surf - 10.0f, surf, 1.0f)), bits(-1e9f));
+        EXPECT_EQ(bits(f2.stoneField(p, surf + 10.0f, surf, 1.0f)), bits(-1e9f));
+        EXPECT_EQ(bits(f2.stoneField(p, surf - 10.0f, surf, 1.0f)), bits(-1e9f));
+    }
+    // (#4835 review) A constructed hit: replay the stone hash to find a cell that owns a stone, the same
+    // scan StoneTermFadesWithFootprintAndStaysNearSurface uses, and check a sample inside that stone is
+    // solid. Cell ownership (a stone is generated only from the cell holding its surface projection)
+    // prunes generation; it is not observable through PlanetField::stoneField: any sample within a
+    // stone's horizontal reach has the owner cell inside its scan box, so an ownership assert needs a
+    // production-code change. Hence the test name.
+    {
+        PlanetField g(7u, 300.0f, false);
+        bool solid = false;
+        for (int cz = -40; cz <= 40 && !solid; ++cz)
+            for (int cy = -40; cy <= 40 && !solid; ++cy)
+                for (int cx = -40; cx <= 40 && !solid; ++cx)
+                    for (int cls = 0; cls < 4 && !solid; ++cls) {
+                        uint32_t hh = PondHash(cx, cy, cz, (uint32_t)(g.radius * 3.0f) ^ kStoneSeed[cls]);
+                        if (PondUnit(hh) >= kStoneOcc[cls]) continue;
+                        const Vector3 c = { (cx + PondUnit(hh)) * kStoneCell[cls], (cy + PondUnit(hh)) * kStoneCell[cls], (cz + PondUnit(hh)) * kStoneCell[cls] };
+                        const float len = Vector3Length(c); if (len < 1.0f) continue;
+                        const Vector3 bdir = Vector3Scale(c, 1.0f / len);
+                        const Vector3 q = Vector3Scale(bdir, g.radius);
+                        if ((int)floorf(q.x / kStoneCell[cls]) != cx || (int)floorf(q.y / kStoneCell[cls]) != cy || (int)floorf(q.z / kStoneCell[cls]) != cz) continue;
+                        const float u = PondUnit(hh);
+                        const float r = kStoneRMin[cls] + (kStoneRMax[cls] - kStoneRMin[cls]) * u * u;
+                        const float lift = r * (0.1f + 0.3f * PondUnit(hh));
+                        const float surface = g.radius + 10.0f;
+                        const float d = surface + lift;
+                        const Vector3 p = Vector3Scale(bdir, surface + lift);
+                        EXPECT_GT(g.stoneField(p, d, surface, 1.0f), -1e9f) << "cls " << cls << " cell " << cx << "," << cy << "," << cz;
+                        solid = true;
+                    }
+        EXPECT_TRUE(solid);
+    }
+    PlanetField::tIgnoreBake = false;
+}
+
+TEST(Voxel, StoneTermFadesWithFootprintAndStaysNearSurface) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 32000.0f, false);
+    {
+        static const int kDirs[2][3] = { { 2, 1, 3 }, { -3, 1, 2 } };
+        for (const auto& dv : kDirs) {
+            const Vector3 dir = Vector3Normalize({ (float)dv[0], (float)dv[1], (float)dv[2] });
+            const float surf = f.radius + f.elevation(dir);
+            const Vector3 p = Vector3Scale(dir, surf + 0.5f);
+            const float d = surf + 0.5f;
+            EXPECT_FLOAT_EQ(f.stoneField(p, d, surf, 8.0f), -1e9f) << "footprint 8 m";
+            EXPECT_FLOAT_EQ(f.stoneField(p, d, surf, 20.0f), -1e9f) << "footprint 20 m";
+        }
+    }
+    {
+        static const int kDirs[2][3] = { { 2, 1, 3 }, { -3, 1, 2 } };
+        for (const auto& dv : kDirs) {
+            const Vector3 dir = Vector3Normalize({ (float)dv[0], (float)dv[1], (float)dv[2] });
+            const float surf = f.radius + f.elevation(dir);
+            for (float offset : { -25.0f, -20.0f }) {
+                const Vector3 p = Vector3Scale(dir, surf + offset);
+                const float d = surf + offset;
+                EXPECT_FLOAT_EQ(f.stoneField(p, d, surf, 1.0f), -1e9f) << "offset " << offset << " m";
+            }
+        }
+    }
+    {
+        PlanetField g(7u, 300.0f, false);
+        bool found = false;
+        for (int cz = -40; cz <= 40 && !found; ++cz)
+            for (int cy = -40; cy <= 40 && !found; ++cy)
+                for (int cx = -40; cx <= 40 && !found; ++cx)
+                    for (int cls = 0; cls < 4 && !found; ++cls) {
+                        uint32_t hh = PondHash(cx, cy, cz, (uint32_t)(g.radius * 3.0f) ^ kStoneSeed[cls]);
+                        if (PondUnit(hh) >= kStoneOcc[cls]) continue;
+                        const Vector3 c = { (cx + PondUnit(hh)) * kStoneCell[cls], (cy + PondUnit(hh)) * kStoneCell[cls], (cz + PondUnit(hh)) * kStoneCell[cls] };
+                        const float len = Vector3Length(c); if (len < 1.0f) continue;
+                        const Vector3 bdir = Vector3Scale(c, 1.0f / len);
+                        const Vector3 q = Vector3Scale(bdir, g.radius);
+                        if ((int)floorf(q.x / kStoneCell[cls]) != cx || (int)floorf(q.y / kStoneCell[cls]) != cy || (int)floorf(q.z / kStoneCell[cls]) != cz) continue;
+                        const float u = PondUnit(hh);
+                        const float r = kStoneRMin[cls] + (kStoneRMax[cls] - kStoneRMin[cls]) * u * u;
+                        const float lift = r * (0.1f + 0.3f * PondUnit(hh));
+                        const float surface = g.radius + 10.0f;
+                        const float d = surface + lift;
+                        const Vector3 p = Vector3Scale(bdir, surface + lift);
+                        const float m = g.stoneField(p, d, surface, 1.0f);
+                        EXPECT_GT(m, 0.0f) << "stone cls " << cls << " at " << cx << "," << cy << "," << cz;
+                        found = true;
+                    }
+        EXPECT_TRUE(found);
+    }
+    PlanetField::tIgnoreBake = false;
 }
 #endif

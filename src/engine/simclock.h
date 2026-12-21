@@ -9,7 +9,9 @@
 // block as many times as it returns (at most kSimMaxSteps: a hitch drops the rest, as the old 0.1 s frame clamp did) and
 // calls SimClock_EndStep after each step. SimTime() is the sum of the steps run: gameplay timers (cooldowns, AI and spawn
 // intervals, respawn delays) read it, never the wall clock. SimAlpha() is how far the frame is into the next step (0..1):
-// the camera interpolates the player between the last two steps by it. Benches, streaming and UI timing keep GetTime().
+// the camera interpolates the player between the last two steps by it. Benches, streaming and UI timing keep
+// GetTime(), except the phase-2 budgets of the --test-fall and --test-two-players benches in src/space/main.cpp,
+// which use SimTime() so a loaded shard cannot fail them (#4058).
 constexpr int kSimHz = 60;
 constexpr int kSimMaxSteps = 6;
 inline double gSimAccum = 0.0;   // frame time not yet stepped (s)

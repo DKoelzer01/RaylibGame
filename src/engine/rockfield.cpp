@@ -2,6 +2,9 @@
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include "strata.h"
+#include "voxel.h"
+#include "oreveins.h"
+#include <raymath.h>
 #include <algorithm>
 #include <cmath>
 
@@ -39,5 +42,32 @@ TEST(RockField, ProvinceRegionSizes) {
         EXPECT_GT(counts[k], 0) << "province " << k << " never appears in 4000 directions: not a province field";
     }
     EXPECT_LT(std::max(counts[0], std::max(counts[1], std::max(counts[2], counts[3]))), 3400) << "one province covers more than 85% of the planet: these must be regions";
+}
+TEST(RockField, DepositHostFollowsProvince) {
+    // (#3678 slice 2) The family hosts the province rock at the centre.
+    PlanetField f(42u, 32000.0f, false);
+    const unsigned int seed = f.terrainSeed();
+    const int n = 4000;
+    int checked = 0;
+    for (int i = 0; i < n; ++i) {
+        const Vector3 dir = SphereDir(i, n);
+        const float surf = f.radius + f.elevation(dir);
+        for (float depth = 50.0f; depth <= 400.0f; depth += 50.0f) { // mantle ~480 m down
+            const Vector3 q = Vector3Scale(dir, surf - depth);
+            const VeinDeposit d = f.depositOf((int)floorf(q.x / kVeinCell), (int)floorf(q.y / kVeinCell), (int)floorf(q.z / kVeinCell));
+            if (!d.exists || d.family < 0) continue;
+            const float cd = Vector3Length(d.centre);
+            const Vector3 cdir = Vector3Scale(d.centre, 1.0f / cd);
+            const uint8_t prov = Strata_RockProvince(cdir, seed, f.radius + f.elevation(cdir) - cd);
+            if (prov == 0) continue; // province 0: bed rock
+            const char* rock = prov == 1 ? "granite" : prov == 2 ? "basalt" : "limestone";
+            const auto& fams = OreFamilies_All();
+            ASSERT_LT(d.family, (int)fams.size());
+            EXPECT_TRUE(OreFamilies_Hosts(fams[d.family], rock))
+                << "province " << (int)prov << ": family " << fams[d.family].id << " does not host " << rock;
+            ++checked;
+        }
+    }
+    EXPECT_GT(checked, 50) << "too few checked";
 }
 #endif

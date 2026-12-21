@@ -1,6 +1,6 @@
 # Gear loot (#3352, design/gear-rarity.md "Sources and odds"). Every number below is a GUESS: none of them is a
 # ruling. The four line kinds:
-#   source <id> | chance <pct of rolls that carry gear> | weights c u r e m a | floor <min rarity 0-5> | endgame <0|1>
+#   source <id> | chance <pct of rolls that carry gear> | weights c u r e m a | floor <min rarity 0-5> | endgame <0|1> | unique <0-100>
 #     (weights are Common Uncommon Rare Epic Mythic Ancient; floor zeroes every weight below it; Ancient drops only
 #     where endgame is 1)
 #   creature <species> | source <id> | tier <n>
@@ -10,7 +10,7 @@
 #     difficulty; elite creatures multiply their drop chance and Rare-and-better weights by the elite multipliers)
 source cache_small | chance 25 | weights 1000 400 120 30 6 0
 source cache_vault | chance 60 | weights 600 500 250 80 15 0 | floor 1
-source cache_deep_vault | chance 100 | weights 300 400 400 200 50 10 | floor 2 | endgame 1
+source cache_deep_vault | chance 100 | weights 300 400 400 200 50 10 | floor 2 | endgame 1 | unique 5
 source creature_t1 | chance 12 | weights 1000 400 120 30 6 0
 source creature_t2 | chance 18 | weights 800 450 180 50 10 0
 creature cave_scavenger | source creature_t1 | tier 1

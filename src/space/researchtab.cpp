@@ -5,6 +5,7 @@
 #include "playerrecord.h"
 #include "research.h"
 #include "researchgate.h"
+#include "skills.h"
 #include "survival.h"
 #include "teamstore.h"
 #include "tome.h"          // (#1251) tome pages per team
@@ -157,8 +158,9 @@ void ResearchTab_Draw() {
             // The text stays inside its box (a long name is cut there; the tooltip has it all); queued shows as the box's colour.
             dl->PushClipRect(ImVec2(p.x + 4, p.y), ImVec2(q.x - 6, q.y), true);
             dl->AddText(ImGui::GetFont(), fh, ImVec2(p.x + 8, p.y + fh * 0.3f), sight == ResearchSight::NameOnly ? IM_COL32(140, 140, 150, 255) : IM_COL32(235, 235, 235, 255), Fit(n.name, fh, bw - 16.0f).c_str()); // (cut at a word, #1195 review)
+            const int shownUnits = std::max(1, (int)std::lround((double)n.units * WorldLengthFactor())); // (#4284) the cost this world pays
             if (sight == ResearchSight::Full) {
-                const int units = n.units, have = st.progress.count(n.id) ? st.progress.at(n.id) : 0;
+                const int units = shownUnits, have = st.progress.count(n.id) ? st.progress.at(n.id) : 0;
                 const char* sub = done ? "done" : have ? TextFormat("%d / %d units, %.0f s each", have, units, n.unitSeconds) : TextFormat("%d units, %.0f s each", units, n.unitSeconds);
                 dl->AddText(ImGui::GetFont(), fh * 0.8f, ImVec2(p.x + 8, p.y + fh * 1.7f), IM_COL32(170, 170, 170, 255), sub);
             } else dl->AddText(ImGui::GetFont(), fh * 0.8f, ImVec2(p.x + 8, p.y + fh * 1.7f), IM_COL32(110, 110, 120, 255), "next tier");
@@ -168,7 +170,7 @@ void ResearchTab_Draw() {
                 ImGui::Text("%s  (tier %d, %s)", n.name.c_str(), n.tier, n.core ? "core: part of the milestone" : n.line.c_str());
                 if (sight == ResearchSight::Full) {
                     std::string packs; for (const std::string& k : n.packs) packs += (packs.empty() ? "" : ", ") + k;
-                    ImGui::Text("Cost: %d units, each %s and %.0f s in a lab", n.units, packs.c_str(), n.unitSeconds);
+                    ImGui::Text("Cost: %d units, each %s and %.0f s in a lab", shownUnits, packs.c_str(), n.unitSeconds);
                     std::string needs; for (const std::string& d : n.needs) { const ResearchNode* r = Research_Find(d); needs += (needs.empty() ? "" : ", ") + (r ? r->name : d); }
                     ImGui::Text("Needs: %s", needs.empty() ? "-" : needs.c_str());
                     if (!n.tome.empty()) { // (#1251) the magic cross link: the team's tome page, or a hint before magic is found
