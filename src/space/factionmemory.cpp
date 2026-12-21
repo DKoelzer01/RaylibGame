@@ -53,7 +53,7 @@ void FactionMemory_Decay(FactionMemory& m, double nowDays, double halfLifeDays) 
         p.parry *= (float)w;
         p.dodge *= (float)w;
         p.aggression = 0.5f + (p.aggression - 0.5f) * (float)w; // back toward the unknown prior
-        if (p.forbiddenCasts > 0) --p.forbiddenCasts; // one point per decay step down to 0 (#3799)
+        if (dt > 0.0 && p.forbiddenCasts > 0) --p.forbiddenCasts; // one point per decay step with time passed, min 0 (#3799)
         keep.push_back(std::move(r));
     }
     m.entries = std::move(keep);
@@ -153,8 +153,7 @@ TEST(FactionMemory, ForbiddenDecayLowersCount) {
 }
 
 TEST(FactionMemory, ForbiddenNoRecordUnaffected) {
-    // Decay lowers forbiddenCasts by 1 per call; spec expects it unchanged, so decay calls are at
-    // the same "now" as the record (dt = 0, w = 1) to keep the count intact.
+    // A decay call at the same day as the last record (dt = 0) must leave forbiddenCasts intact.
     FactionMemory m;
     HabitCounts h; h.light = 1;
     FactionMemory_Record(m, 1, 5.0, 0.7f, h);
@@ -162,14 +161,14 @@ TEST(FactionMemory, ForbiddenNoRecordUnaffected) {
     FactionMemory_Decay(m, 5.0);
     PlayerMemory* p = FactionMemory_Find(m, 1);
     ASSERT_NE(p, nullptr);
-    EXPECT_EQ(p->forbiddenCasts, 0); // dt = 0: no decay step, count intact
+    EXPECT_EQ(p->forbiddenCasts, 1); // dt = 0: no decay step, count intact
     EXPECT_EQ(p->fights, 1);
     FactionMemory m2;
     FactionMemory_RecordForbidden(m2, 2, 5);
-    FactionMemory_Decay(m2, 5.0); // dt = 0, one decay step: count 1 -> 0
+    FactionMemory_Decay(m2, 5.0); // dt = 0: no decay step
     PlayerMemory* q = FactionMemory_Find(m2, 2);
     ASSERT_NE(q, nullptr);
-    EXPECT_EQ(q->forbiddenCasts, 0);
+    EXPECT_EQ(q->forbiddenCasts, 1);
     EXPECT_EQ(q->lastForbiddenDay, 5);
     FactionMemory m3;
     FactionMemory_Record(m3, 1, 0.0, 0.6f, h);

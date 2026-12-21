@@ -35,7 +35,7 @@ void FactionMemory_Record(FactionMemory& m, uint64_t playerId, double nowDays, f
 // lastForbiddenDay = day, lastSeenDays = day. Creates the entry when absent. (#3799)
 void FactionMemory_RecordForbidden(FactionMemory& m, uint64_t playerId, int day);
 // Exponential decay: habits *= w, aggression moves w of the way to 0.5, w = 0.5^(max(0, nowDays-lastSeenDays)/halfLifeDays);
-// fights unchanged; forbiddenCasts loses 1 per decay step, min 0; records with w < kFactionMemDecayFloor are dropped.
+// fights unchanged; forbiddenCasts loses 1 per decay step with nowDays > lastSeenDays, min 0; records with w < kFactionMemDecayFloor are dropped.
 // Not idempotent (lastSeenDays is not advanced): call once per load/step, not every frame.
 void FactionMemory_Decay(FactionMemory& m, double nowDays, double halfLifeDays = kFactionMemHalfLifeDays);
 #endif
