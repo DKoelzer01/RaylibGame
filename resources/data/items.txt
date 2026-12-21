@@ -336,6 +336,10 @@ fusion_reactor     | Fusion reactor     |    20 | 230,120,255 | IV generator (81
 mass_driver        | Mass driver        |    20 | 160,170,190 | IV: fires cargo capsules to orbit along a magnetic rail.
 cargo_capsule      | Cargo capsule      |   999 | 200,200,210 | Packed cargo for the mass driver.
 launched_capsule   | Orbital delivery   |   999 | 255,220,120 | A cargo capsule the mass driver put in orbit.
+# The Belt (#1279).
+cobalt_ore    | Cobalt ore    | 999 | 70,100,190  | Deep-blue ore of the Belt's big rocks.
+cobalt_ingot  | Cobalt ingot  | 999 | 90,130,210  | Bright cobalt metal cast from the ore.
+rock_tug      | Rock tug      | 1   | 160,170,185 | Grapples a loose boulder and pulls it where you need it.
 # Biome resources (Plan 5 B)
 crude_oil        | Crude oil        | 200 | 34, 26, 20  | From oil seeps in warm lands (scoop the black pools with a bucket). A refinery makes rocket fuel of it; a chemical reactor, plastic.
 cactus           | Cactus           | 999 | 92,140, 72  | From desert and badlands scrub. Chewy and watery (edible); splits into fibre.
