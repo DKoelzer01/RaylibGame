@@ -99,6 +99,10 @@ static Shader ShaderFromProgram(unsigned id) {
     return s;
 }
 
+// (#939) Bumped on every successful hot reload: GL may hand a new program the id of an unloaded one, so caches keyed by
+// program id (WaterLocsFor) also compare this.
+static unsigned g_hotShaderGen = 0;
+
 bool HotShader::reloadIfChanged(bool force) {
     // Two file stats per shader cost ~20 us each on Windows: 20 a frame was ~0.35 ms of the main
     // thread. Look at most twice a second (each shader keeps its own clock).
@@ -141,6 +145,7 @@ bool HotShader::reloadIfChanged(bool force) {
     }
     unload();
     shader = s;
+    ++g_hotShaderGen;
     TraceLog(LOG_WARNING, "Shader loaded: %s (id %u)", fsPath.c_str(), shader.id);
     return true;
 }
@@ -479,7 +484,7 @@ bool UniformGateSet(T& last, const T& v) {
 // (#939) Uniform locations per water program (water.shader, waterSurface.shader), keyed by program id:
 // a reload hands in a new program, so the stale entry is refetched. Pattern of BiomeTint_Bind.
 struct WaterLocs {
-    unsigned int prog = 0;
+    unsigned int prog = 0, gen = 0;
     int viewPos = -1, sunDir = -1, skyColor = -1, fogColor = -1, fogDensity = -1, time = -1;
     int ssrOn = -1, farCalm = -1, thickOn = -1, filmDrape = -1, causticsOn = -1;
     int ssrColor = -1, ssrDepth = -1, ssrSize = -1, ssrViewProj = -1;
@@ -488,11 +493,16 @@ struct WaterLocs {
 };
 static WaterLocs g_waterLocs[2];
 static WaterLocs& WaterLocsFor(Shader& s) {
-    for (WaterLocs& w : g_waterLocs) if (w.prog == s.id) return w;
+    for (WaterLocs& w : g_waterLocs) if (w.prog == s.id && w.gen == g_hotShaderGen) return w;
+    // A miss: a new program, or the same id after a hot reload (stale locations and stale switch values: refetch, re-set).
+    WaterLocs* slot = nullptr;
+    for (WaterLocs& w : g_waterLocs) if (w.prog == s.id) slot = &w;
     static int next = 0;
-    WaterLocs& w = g_waterLocs[next++ % 2];
+    if (!slot) slot = &g_waterLocs[next++ % 2];
+    WaterLocs& w = *slot;
     w = WaterLocs{};
     w.prog = s.id;
+    w.gen = g_hotShaderGen;
     w.viewPos = GetShaderLocation(s, "viewPos");
     w.sunDir = GetShaderLocation(s, "sunDir");
     w.skyColor = GetShaderLocation(s, "skyColor");
