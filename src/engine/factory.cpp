@@ -6608,6 +6608,7 @@ TEST(Factory, AStruckHeadCarriesTheForgedQuality) {
 // (#5043) A placed anvil's step is its tier: a steel anvil caps a struck head at Forge_AnvilCap steel, a tungsten steel one at its
 // value (GUESS caps); both anvils and their recipes are in the data.
 TEST(Factory, ASteelAndATungstenSteelAnvilRaiseTheForgeCap) {
+    UnitTest::EnsureItemDB();
     LoadRecipes();
     ASSERT_TRUE(Composed_Load());
     ASSERT_NE(itemDB.find("steel_anvil"), nullptr);
