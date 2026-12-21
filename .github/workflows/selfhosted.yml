@@ -256,7 +256,7 @@ jobs:
           # (#1871) a PR's run (affected) is gated like a push, on its changes since its merge base
           EVENT: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base != '') && 'push' || github.event_name }}
           BEFORE: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base) || github.event.before }}
-          AFTER: ${{ (needs.plan.outputs.tier == 'affected' && 'HEAD') || github.sha }}
+          AFTER: ${{ (needs.plan.outputs.tier == 'affected' && 'HEAD') || needs.plan.outputs.sha }}
         # The GPU bit-exact check only for shader, terrain, fluid, render or build changes; the
         # headless scenarios and the server and join tests always run; a schedule or a manual run runs everything.
         run: bash tools/ci/gpu_changes.sh
@@ -1051,3 +1051,20 @@ jobs:
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             -f description="a $TIER run passed on this commit (${KNOWN:-0} known failures): the timed batch skips it" > /dev/null
           echo "self-hosted/passed on ${SHA:0:8} ($TIER run, ${KNOWN:-0} known failures)" >> "$GITHUB_STEP_SUMMARY"
+
+  sanitizer:
+    name: Nightly sanitizer (game_tests_san, #3589)
+    needs: plan
+    if: ${{ github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.sha != '' }}
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 50
+      - name: Paths and slot (tools/ci/selfhosted_env.sh)
+        run: bash tools/ci/selfhosted_env.sh
+      - name: Build and run game_tests_san (ASan+UBSan)
+        run: bash tools/ci/compile_slot.sh -- bash tools/ci/sanitizer_run.sh

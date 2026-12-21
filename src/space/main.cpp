@@ -105,6 +105,7 @@
 #include "cavegas.h"
 #include "playerrecord.h"
 #include "commandline.h"
+#include "traderpanel.h"
 #include "locate.h"
 #include "research.h"
 #include "researchtab.h"
@@ -141,6 +142,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "alchemy.h"
 #include "potions.h"
 #include "tome.h"
+#include "ritual.h"
 #include "wind.h"
 #include "storage.h"
 #include "tools.h"
@@ -288,7 +290,7 @@ static void RaylibToLog(int level, const char* text, va_list args) {
     const LogLevel l = level <= LOG_DEBUG ? LogLevel::Trace : level == LOG_INFO ? LogLevel::Debug : level == LOG_WARNING ? LogLevel::Info
                                                                                                                       : LogLevel::Error;
     Log_Write(l, "raylib", "%s%s", level == LOG_FATAL ? "FATAL: " : "", msg);
-    if (level == LOG_FATAL) Log_Flush(); // (#2264) raylib calls exit(1) next
+    if (level == LOG_FATAL) Log_Flush(); // (#2264) raylib calls exit(1) next; that bypasses WorldJobs_Shutdown() (#4978): workers may still run during exit()
 }
 static void RaylibLogLevel() {
     const LogLevel l = Log_Level();
@@ -590,8 +592,11 @@ static void OcclusionScan(Scene& world, bool print, std::unordered_set<const Chu
         printf("bench: occlusion estimate: %d of %d plots within 500 m hidden (%d of %d parts)\n", plotsHidden, plotsSeen, partsHidden, partsSeen);
 }
 
+int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): --structure-plans / --plan-check, no window
+
 int main(int argc, char** argv)
 {
+    if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
     // still shows every result line it reached (#556: the last lines were lost and a finished test looked hung).
@@ -1457,6 +1462,7 @@ int main(int argc, char** argv)
         stats("total", 0, (int)r.ms.size());
         printf("bench: cpu-fluid: awake / LOD skipped / far skipped: %.1f / %.1f / %.1f bricks per tick\n", r.awakeMean, r.lodSkippedMean, r.farSkippedMean);
         printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        WorldJobs_Shutdown(); // (#4978) workers joined before exit() runs the statics
         return r.massOk ? 0 : 1;
     }
     // (#747) --bench-fluid-cpu-asleep: the asleep-scene CPU bench - a 324-brick lake born asleep, one poured ripple (STILL=0) or none (STILL=1), the per-tick scan cost when almost every brick sleeps. Headless; exits before the game starts; 0 when every repeat conserved its water, 1 when it did not.
@@ -1481,6 +1487,7 @@ int main(int argc, char** argv)
         stats("total", 0, (int)r.ms.size());
         printf("bench: cpu-fluid-asleep: awake bricks per tick: %.1f\n", r.awakeMean);
         printf("bench: cpu-fluid-asleep: water %.3f m^3 -> %.3f m^3: %s\n", r.volumeStart, r.volumeEnd, r.massOk ? "conserved" : "CHANGED");
+        WorldJobs_Shutdown(); // (#4978) workers joined before exit() runs the statics
         return r.massOk ? 0 : 1;
     }
     // (#747) --bench-fluid-cpu-canal / --bench-fluid-cpu-river [TICKS] [REPEATS] [STRUCTURES]: the steady-flow
@@ -1495,6 +1502,7 @@ int main(int argc, char** argv)
         printf("bench: cpu-fluid: awake bricks per tick: %.1f\n", r.awakeMean);
         printf("bench: cpu-fluid: water %.3f m^3 -> %.3f m^3 (%lld -> %lld units): %s\n", r.volumeStart, r.volumeEnd, r.unitsStart, r.unitsEnd, r.massOk ? "conserved" : "CHANGED");
         if (!r.massOk && r.firstChangedTick >= 0) printf("bench: cpu-fluid: units total first moved at tick %lld\n", r.firstChangedTick);
+        WorldJobs_Shutdown(); // (#4978) workers joined before exit() runs the statics
         return r.massOk ? 0 : 1;
     }
     // (#472) --bench-fluid-publish [BRICKS_PER_SIDE] [TICKS]: the publish section's wall ms per tick on one big
@@ -1515,6 +1523,7 @@ int main(int argc, char** argv)
         stats("publish", r.big.ms);
         printf("  64 sites of 4x4 bricks (%d), one changed brick in one site per tick:\n", r.many.bricks);
         stats("publish", r.many.ms);
+        WorldJobs_Shutdown(); // (#4978) workers joined before exit() runs the statics
         return 0;
     }
     const bool bench = benchSeconds > 0.0;
@@ -1672,6 +1681,7 @@ int main(int argc, char** argv)
     ResearchGate_InstallTierGate(); // (#1271 L6b-2)
     ResearchGate_InstallDisassembly(); // (#1427 L7c)
     if (Magic_Enabled()) Tome_Load(); // (#1251) aspects and tome pages (validated against the research nodes)
+    if (Magic_Enabled()) Ritual_Load(); // (#1259) the circle rituals (rituals.txt)
     if (Magic_Enabled()) Alchemy_Install(); // (#1254) essences, phials and potions as items, the distillery and cauldron recipes (before the factory loads its tables)
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--test-team-quests") { CloseWindow(); return TeamQuests_SelfTest() ? 0 : 1; } // (#338) no world needed
     Fluid::LoadKinds("resources/data/fluids.txt"); // water, crude oil, ... (fluid.h)
@@ -1735,6 +1745,7 @@ int main(int argc, char** argv)
     // (#902) Pointers into a world being unloaded (a body, a plot, a hit) dropped before its bodies go: frames go on drawing
     // while the next world loads, and a reload crashed in TerrainTool_Draw3D / Wind_Bind on the old, freed planet.
     World_AddUnloadHook([] { TerrainTool_ForgetWorld(); BuildTool_ForgetWorld(); Fishing_Reset(); Animals_Reset(); Flares_Clear(); ConjuredField_Clear(); }); // (#2062) a burning flare stays in its world; (#2789) a field's timer too
+    ConjuredField_SetShellTint(&Magic_ShellTint); // (#2868) the translucent mana shell's tint: the kind of the field overlapping the chunk
     int scenarioExit = 0; // (#2137) Scenario_Shutdown's verdict, returned after CloseWindow
     {   // Scenes own GPU resources: keep them in a scope that ends before CloseWindow().
     Scene mainMenu("mainMenu", true); // Main menu scene;
@@ -2347,6 +2358,14 @@ int main(int argc, char** argv)
             const float D = i + 2 < argc && argv[i + 2][0] != '-' ? (float)atof(argv[i + 2]) : 80.0f;
             const float step = i + 3 < argc && argv[i + 2][0] != '-' && argv[i + 3][0] != '-' ? std::max(1.0f, (float)atof(argv[i + 3])) : 4.0f;
             caveWetStats(pf, pf->findSpawnDir(p->seed), R, D, step);
+            return 0;
+        }
+    // #3244 E8: --structure-bench <parts>: time placing a synthetic site through the real RunJob path (needs --bench 1).
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--structure-bench" && i + 1 < argc) {
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+            if (!p) { printf("bench: structure-place: no planet\n"); return 1; }
+            Structures_BenchPlace(*p, atoi(argv[i + 1]));
             return 0;
         }
     for (int i = 1; i < argc; ++i) // (the loop's body is the one if below: --ore-stats has its own loop above)
@@ -11207,6 +11226,7 @@ int main(int argc, char** argv)
         // A scenario's scripted presses (gScenarioInput, gFakePressed) reach the window keys like the player's.
         CommandLine_SetWorld(gameState == 1 ? &world : nullptr); // (#1584) scenarios run commands too: they are benches, which never open the line
         if (!bench && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
+        if (gameState == 1 && !loading) TraderPanel_Update(world); // (#3212) the trader panel's per-frame step; no !bench gate: scenarios may run it
         if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
@@ -15230,6 +15250,7 @@ int main(int argc, char** argv)
                 GameUI_Draw(world);
                 if (gameState == 1) ShapePicker::Draw(); // (#3406)
                 if (gameState == 1) CommandLine_Draw(); // (#823)
+                if (gameState == 1) TraderPanel_Draw(); // (#3212) the trader panel, inside the ImGui frame
                 BugReport_Draw();
                 BugReport_Update();
                 rlImGuiEnd();
@@ -15306,6 +15327,7 @@ int main(int argc, char** argv)
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
+    WorldJobs_Shutdown(); // (#4978) the workers joined while the statics they read (the cave cache) are alive
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();
     if (serverMode) ServerExit(0); // Linux: ends here (an open stdin would hang exit(), #792); Windows: returns

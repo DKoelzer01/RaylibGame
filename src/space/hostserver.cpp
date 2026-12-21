@@ -39,6 +39,7 @@
 #include "plots.h"
 #include "machinetiers.h"
 #include "factory.h"
+#include "treeplants.h" // (#4325)
 #include "gamerng.h"
 #include "tools.h"
 #include "composed.h"
@@ -47,6 +48,7 @@
 #include "footsteps.h" // (#1224) players' step noise for creature hearing
 #include "suit.h"
 #include "combat.h"
+#include "flares.h"
 #include "research.h"
 #include "teamquests.h"
 #include "teamstore.h"
@@ -627,6 +629,29 @@ namespace {
             if (it != tomeSent.end() && it->second.team == team && it->second.version == Tome_Team(team).version) continue;
             SendTomePages(conn, team);
         }
+    }
+    // (#4325) Planted trees: the whole set to a joining client (pieces of kNetTreePlantsMax, the first clears), then each
+    // change the store reports, to every joined client once a tick (a joiner hears a change twice at worst: Add and Remove are idempotent).
+    std::vector<NetTreePlant> treePlantChanges;
+    void SendTreePlantPieces(const std::vector<NetTreePlant>& all, bool clear, const std::vector<uint32_t>& conns) {
+        for (size_t at = 0; at < all.size() || (clear && at == 0); at += kNetTreePlantsMax) {
+            MsgTreePlants m; m.clear = clear && at == 0;
+            m.plants.assign(all.begin() + at, all.begin() + std::min(all.size(), at + kNetTreePlantsMax));
+            for (uint32_t c : conns) SendMsg(c, m);
+            if (all.empty()) break;
+        }
+    }
+    void SendTreePlantsAll(uint32_t conn) {
+        std::vector<NetTreePlant> all;
+        for (const auto& [body, p] : gTreePlants.All()) all.push_back({ body, p.id, p.variant, p.plantedAt, true });
+        SendTreePlantPieces(all, true, { conn });
+    }
+    void SendTreePlantChanges() {
+        if (treePlantChanges.empty()) return;
+        std::vector<uint32_t> conns;
+        for (const auto& [conn, p] : peers) if (p.joined) conns.push_back(conn);
+        SendTreePlantPieces(treePlantChanges, false, conns);
+        treePlantChanges.clear();
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -1509,6 +1534,28 @@ namespace {
         double& last = lastFire[session];
         if (GetTime() - last < Ranged_Cooldown(held) * 0.8) { refuse("cooldown"); return; } // (some slack: packets bunch up)
         if (rm.survival.stamina < Ranged_StaminaCost(held)) { refuse(TextFormat("stamina %.0f", rm.survival.stamina)); return; }
+        if (held == "flare") { // (#2079) a throw: pay one, spawn host-side, broadcast to peers on that body
+            if (rm.inventory.amount("flare") < 1.0) { refuse("no flare left"); return; }
+            const uint32_t conn = ConnOf(session);
+            const double was = rm.inventory.amount("flare");
+            rm.inventory.remove("flare", 1);
+            if (conn) SendInventoryDeltas(conn, rm.inventory, { { "flare", was } }); // before = amount prior to the change
+            last = GetTime();
+            const Vector3 vel = Vector3Scale(f.dir, kFlareThrowSpeed);
+            Flares_Throw(*b, f.pos, vel, -1.0f);
+            ++firesMade;
+            for (const auto& [pc, p] : peers) { // like SendCreatureFx (394-408)
+                if (!p.joined) continue;
+                auto ri = remotes.find(p.session); // rit (1520) is taken
+                uint64_t pb = 0; Vector3 at{}; double scale = 1.0;
+                if (ri == remotes.end() || !RemoteLocal(ri->second, pb, at, scale)) continue;
+                if (pb != f.body || Vector3Distance(f.pos.toFloat(), at) * (float)scale > kNetFxRangeM) continue;
+                MsgFlareThrow t; t.id = session; t.body = f.body; t.from = f.pos; t.vel = vel;
+                NetWriter w; NetWrite(w, t);
+                Net_Send(pc, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+            }
+            return; // before Ranged_MakeShot; no stamina cost; no pop-ups
+        }
         ProjSpawn s; std::string why;
         if (!Ranged_MakeShot(held, rm.inventory, f.item == held ? f.data : std::string(), b->netId, f.pos, f.dir, f.draw, session, s, why, &rm.skills)) { // (#3472) f.data: the client's copy of two same-id launchers
             refuse(why + " (holds '" + held + "')");
@@ -2007,12 +2054,19 @@ namespace {
         SendMsg(s.conn, m);
         ++claimListsSent;
     }
+    // (#3553) Teams online for claim decay: each online session's team, plus a listen host's own team.
+    std::vector<int> DecayOnlineTeams(const std::vector<Session>& sessions) {
+        std::vector<int> online;
+        for (const Session& s : sessions) if (s.online) online.push_back(Teams_Of(s.uuid));
+        if (!Headless() && gNetRole != NetRole::Client) // as LocalPlayer() (gamesave.cpp:97)
+            if (const int me = Teams_Of(PlayerId_Local())) online.push_back(me);
+        return online;
+    }
     // Once a second: decay (teams with a member online stay fresh), and a line to a player entering or leaving a claim.
     void StepClaims() {
         if (GetTime() < nextClaimStep) return;
         nextClaimStep = GetTime() + 1.0;
-        std::vector<int> online;
-        for (const Session& s : sessions) if (s.online) online.push_back(Teams_Of(s.uuid));
+        std::vector<int> online = DecayOnlineTeams(sessions);
         if (const int gone = Claims_Update(online, (int64_t)time(nullptr))) printf("host: %d claim(s) decayed (their teams away %d days)\n", gone, (int)(kClaimDecaySeconds / 86400));
         for (const Session& s : sessions) {
             if (!s.online) continue;
@@ -2142,6 +2196,7 @@ namespace {
             SendFocusBooksOf(conn, remotes[sid].inventory); // (#2595) and the programs of the foci it already holds
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
+        SendTreePlantsAll(conn); // (#4325) and the planted trees
     }
 
     // ---- Terrain edits (#329) ----
@@ -2571,9 +2626,7 @@ namespace {
             // The refund (a meteorite breaks into ore, rolled here: the authority rolls, #316).
             std::vector<std::pair<std::string, int>> give;
             if (removed.type == PartType::Meteorite) {
-                give.push_back({ "nickel_iron_ore", GameRng_Int(6, 10) });
-                if (GameRng_Int(0, 99) < 35) give.push_back({ "platinum_ore", 2 });
-                if (GameRng_Int(0, 99) < 12) give.push_back({ "iridium_ore", 1 });
+                give = Events_MeteoriteLoot(); // (#4308)
             } else {
                 give.push_back({ PartItem(removed), PartCostCount(removed.type) });
                 Structures_BreakLoot(*p, q.plot, (int)q.partIndex, removed, give); // (#1641 slice 2c) a dungeon urn or crate: its loot too
@@ -3413,6 +3466,8 @@ bool Host_Start(uint16_t port, std::string& status) {
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
     lastSave = GetTime();
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
+    treePlantChanges.clear();
+    gTreePlants.changed = [](uint64_t body, const PlantedTree& p, bool added) { treePlantChanges.push_back({ body, p.id, p.variant, p.plantedAt, added }); }; // (#4325)
     // (#332) what a player takes from a machine reaches its inventory as the server keeps it, then its client by deltas
     gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data) { // (#1102: an amount)
         auto rit = remotes.find(to);
@@ -3649,6 +3704,7 @@ void Host_Update(Scene& world) {
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)
     SendMagic();          // (#2400) and their magic state, when it changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
+    SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -3695,6 +3751,8 @@ void Host_Stop() {
     nextSession = 1;
     remotes.clear();
     ConjuredField_SetSink(nullptr);
+    gTreePlants.changed = nullptr; // (#4325)
+    treePlantChanges.clear();
     gNetRole = NetRole::Offline;
 }
 
@@ -4013,6 +4071,35 @@ TEST(HostIdle, PausesWhenEmptyAndReportsThePauseOnTheFirstConnection) {
     never.Update(0, 0.0);
     never.Update(0, 1e6);
     EXPECT_FALSE(never.Paused()) << "idle_pause_seconds = 0: never";
+}
+
+TEST(HostClaims, TheHostsOwnTeamCountsOnlineForDecay) {
+    const bool was = gHeadless;
+    const std::string me = PlayerId_Local();
+    int hostTeam = Teams_Of(me);
+    if (!hostTeam) hostTeam = Teams_CreateSolo(me, "host decay test");
+    ASSERT_GT(hostTeam, 0);
+    std::string why;
+    const int64_t made = 1000000, away = made + kClaimDecaySeconds + 1;
+    const auto make = [&](int team) { return Claims_Make(team, 3, "testbody", Vector3{}, kClaimRadius, made, why); };
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    gHeadless = true; // a dedicated server: no local player
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({}), away), 1) << "nobody online: the claim decays";
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    gHeadless = false; // a listen host: its own team is online
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({}), away), 0) << "the host's claim stays fresh";
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    Session s; s.id = 7; s.uuid = me; s.online = true;
+    gHeadless = true;
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({ s }), away), 0) << "an online session's team counts";
+    Claims_Reset();
+    ASSERT_NE(make(hostTeam), 0u);
+    s.online = false;
+    EXPECT_EQ(Claims_Update(DecayOnlineTeams({ s }), away), 1) << "an offline session's team does not";
+    gHeadless = was;
 }
 
 // (#2734) Frames that drop sim time for 5 s in a row warn once; a second without a drop ends the run (Recovered).

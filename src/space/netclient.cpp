@@ -12,11 +12,13 @@
 #include "teamquests.h"
 #include "teamstore.h"
 #include "tome.h"
+#include "treeplants.h" // (#4325)
 #include "factory.h"
 #include "dungeontraps.h"
 #include "farming.h"
 #include "claims.h"
 #include "trees.h"
+#include "flares.h"
 #ifdef _WIN32
 #include <process.h> // _getpid
 #else
@@ -452,6 +454,12 @@ namespace {
                 if (Planetoid* b = Planetoid::findNet(k.body)) CaveGas_BlastSeen(*b, k.id, k.local.toFloat(), k.radius);
                 return;
             }
+            case NetMsg::FlareThrow: { // (#2079) the host's flare thrown on that body: the same flare here
+                MsgFlareThrow t;
+                if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                if (Planetoid* b = Planetoid::findNet(t.body)) Flares_Throw(*b, t.from, t.vel, -1.0f);
+                return;
+            }
             case NetMsg::MachineView: { // (#332) the machine we watch, as the server simulates it (its screen, the look-at panel)
                 MsgMachineView v;
                 if (c.state != NetClient::State::Joined || !NetRead(r, v)) return;
@@ -625,6 +633,18 @@ namespace {
                 if (gNetRole == NetRole::Client && c.teamStoreTeam) { // (a host in this process has the real tome)
                     TomeState& tome = Tome_Team(c.teamStoreTeam);
                     tome.pages.clear(); tome.pages.insert(t.pages.begin(), t.pages.end()); tome.version = t.version; // (its effects come with MagicState and magicsight.cpp's Tome_ApplyEffects)
+                }
+                return;
+            }
+            case NetMsg::TreePlants: { // (#4325) the host's planted trees: a snapshot piece (clear first) or changes; a host in this process has the real store
+                MsgTreePlants t;
+                if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                ++c.treePlantMsgs;
+                if (gNetRole != NetRole::Client) return;
+                if (t.clear) gTreePlants.Clear();
+                for (const NetTreePlant& p : t.plants) {
+                    if (p.added) { gTreePlants.Remove(p.body, p.id); gTreePlants.Add(p.body, PlantedTree{ p.id, p.variant, p.plantedAt }); } // (an Add replaces)
+                    else gTreePlants.Remove(p.body, p.id);
                 }
                 return;
             }
@@ -1616,5 +1636,17 @@ TEST(NetClientDamage, VictimNumbersSplitAndTurnedAsideFloatNothing) {
     EXPECT_EQ(DamageNumbers_Live(), 0);
     DamageNumbers_Reset(); dm.outcome = 0; dm.dealt = 0.0f; DamageFeedbackNumbers(&body, local, dm); // nothing dealt
     EXPECT_EQ(DamageNumbers_Live(), 0);
+}
+
+// (#2079) The host's flare on a body we know: the same flare here (its own burn, the default).
+TEST(NetClientFlare, TheServersFlareThrowSpawnsAReplica) {
+    Flares_Clear();
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body.netId = 42;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgFlareThrow m; m.id = 7; m.body = 42; m.from = DVec3{ 1.0, 2.0, 3.0 }; m.vel = { 0.0f, 12.0f, 0.0f };
+    NetWriter wr; NetWrite(wr, m); NetMessage msg; msg.data = wr.bytes; OnMessage(c, msg);
+    EXPECT_EQ(Flares_Count(), 1);
+    Flares_Clear();
 }
 #endif

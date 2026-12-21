@@ -70,6 +70,7 @@ int g_sendCount = 0;
 
 // Counts calls; writes 12 fake bytes per frame so the send path sees a positive length.
 int FakeEncode(const float* pcm960, unsigned char* out, int cap) {
+    ++g_encodeCalls;
     (void)pcm960;
     (void)out;
     (void)cap;
@@ -106,6 +107,7 @@ TEST(VoiceCapture, GateClosedNoPackets) {
     VoiceCapture_SetPushToTalk(true);
     VoiceCapture_Feed(pcm, kVoiceFrameSamples);
     EXPECT_EQ(1, g_sendCount);
+    EXPECT_EQ(1, g_encodeCalls);
 }
 
 TEST(VoiceCapture, FramePace20ms) {
@@ -122,10 +124,12 @@ TEST(VoiceCapture, FramePace20ms) {
     // Four full 20 ms frames: four packets, one per frame.
     for (int i = 0; i < 4; ++i) VoiceCapture_Feed(pcm, kVoiceFrameSamples);
     EXPECT_EQ(4, g_sendCount);
+    EXPECT_EQ(4, g_encodeCalls);
 
     // A partial frame (500 samples) does not complete a packet: still four.
     VoiceCapture_Feed(pcm, 500);
     EXPECT_EQ(4, g_sendCount);
+    EXPECT_EQ(4, g_encodeCalls);
 }
 
 TEST(VoiceCapture, ReleaseResetsPartialFrame) {
@@ -142,12 +146,14 @@ TEST(VoiceCapture, ReleaseResetsPartialFrame) {
     // Half a frame while holding: no packet yet.
     VoiceCapture_Feed(pcm, 500);
     EXPECT_EQ(0, g_sendCount);
+    EXPECT_EQ(0, g_encodeCalls);
 
     // Release then press again: the half frame is dropped, so the next full frame is the first packet.
     VoiceCapture_SetPushToTalk(false);
     VoiceCapture_SetPushToTalk(true);
     VoiceCapture_Feed(pcm, kVoiceFrameSamples);
     EXPECT_EQ(1, g_sendCount);
+    EXPECT_EQ(1, g_encodeCalls);
 }
 
 TEST(VoiceCapture, DisabledByDefault) {
@@ -164,6 +170,7 @@ TEST(VoiceCapture, DisabledByDefault) {
     VoiceCapture_SetPushToTalk(true);
     for (int i = 0; i < 10; ++i) VoiceCapture_Feed(pcm, kVoiceFrameSamples);
     EXPECT_EQ(0, g_sendCount);
+    EXPECT_EQ(0, g_encodeCalls);
 }
 
 } // namespace

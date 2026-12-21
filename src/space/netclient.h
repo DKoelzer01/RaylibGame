@@ -125,6 +125,7 @@ struct NetClient {
     MsgFocusSlot lastFocusSlot; // (#2597 tests) the last FocusSlot heard
     std::set<uint32_t> focusBooksHeard; // (#3050 tests) every book id a FocusSlot has named
     int focusSlotMsgs = 0; // (#2595) FocusSlot heard: a focus book's slot as the server keeps it (mirrored into FocusBooks)
+    int treePlantMsgs = 0; // (#4325) TreePlants messages heard
     int tomePageMsgs = 0; uint32_t tomeVersion = 0; std::vector<std::string> tomePages; // (#2592) TomePages heard, and the team's set as the server last sent it (an older version is ignored)
     double worstError = 0.0, lastError = 0.0;    // m: the prediction against the server at the acknowledged input
     double respawnGraceUntil = -1.0;             // (#828) dead, or just respawned: the server moved us (not a miss); errors are not counted

@@ -41,6 +41,7 @@
 #include "toolwear.h"
 #include "playersession.h"
 #include "skills.h"
+#include "shapepicker.h" // (#3406)
 #include "magic.h"      // (#1249) Magic_Enabled
 #include "magicsight.h"
 #include "potions.h" // (#1254)
@@ -140,6 +141,7 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         ToolWear_Save(f);
         QuestBook_SavePins(f); // (#825) the player's pinned quests
         fputs(Skills_SaveText(LocalSession().skills).c_str(), f); // (#883) XP and perks
+        fputs(ShapePicker::FavouritesLine().c_str(), f); // (#3406) the build shape picker's favourites
         if (Magic_Enabled() || LocalSession().magic.sight) fputs(MagicSight_SaveText(LocalSession().magic).c_str(), f); // (#1249)
         if (Magic_Enabled()) fputs(Potion_SaveText(Potion_Local()).c_str(), f); // (#1254) potions running, the cleansing draught's day
     } else {
@@ -181,6 +183,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (Suit_LoadLine(tok, f)) return true;
         if (ToolWear_LoadLine(tok, f)) return true;
         if (QuestBook_LoadPinLine(tok, f)) return true; // (#825)
+        if (ShapePicker::LoadFavouritesLine(tok, f)) return true; // (#3406)
         if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
             char rest[256] = {};
             if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(LocalSession().skills, (std::string(tok) + rest).c_str());
@@ -521,6 +524,7 @@ void GameSave_Register() {
         Suit_Reset();
         survival.worn = ArmourWorn{}; // (#1220) the record's armour_worn line puts it back
         ToolWear_Reset();
+        ShapePicker::Reset(); // (#3406) the record's favourites line puts them back
         LocalSession().skills = SkillState{}; // (#883)
         LocalSession().magic = MagicPlayerState{}; Potion_Local() = PotionState{}; // (#1249)
         RecipeBook_Reset();
@@ -570,6 +574,7 @@ void GameSave_Register() {
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
         }
+        Claims_LoadDone(); // (#3553) shift lastSeen by the offline gap
         if (!local) return; // a server: it has no player of its own (the records are its clients')
 
         // The player's record: ours; else (a world made on another PC, opened here) its owner's, which we continue as.

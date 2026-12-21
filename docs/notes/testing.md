@@ -181,6 +181,7 @@ Every line a session reads stays in its context and is re-read on each later tur
 - Planted-failure check (#3715): `tools/ci/planted_failures.sh GAME [OUTDIR]` runs each guarded scenario twice - clean (must PASS) and with `RAYLIBGAME_PLANT=<fault>` set (must FAIL; a scenario that still passes with its fault planted guards nothing, #3435). Faults are one-line `PlantedFault(...)` branches (`src/engine/plantedfault.h`, cold call sites only). `tools/ci/test_planted_failures.sh` tests the script with stub games. Ten guarded scenarios: combat/armour-damage, factory/drill-deposit, creatures/miner-turn, fluid/lava-water, factory/rotary-pump, saves/roundtrip, terrain/mine-fragment-yield, build/multiblock-tank-parts, ui/status-bar, fluid/mass-ledger. Runner wiring (a periodic selfhosted.yml step) is not done yet.
 - `tools/cw-wait.sh [--minutes N] <job-id>...` (#2951, default 60): waits for code_worker jobs, polling every 30 s; run it with run_in_background. Exit 0 all done, 1 deadline, 2 usage.
 - `tools/delegate.sh <envelope.md> [name]` (docs/delegates/protocol.md): runs one delegate on a Qwen4 (`DELEGATE_MODEL=auto|pc|server`, #3108); the run folder holds out/REPORT.md and delegate.log; run it with run_in_background.
+- Nightly sanitizer (#3589): `tools/ci/sanitizer_run.sh` configures and builds `game_tests_san` (the ASan+UBSan unit-test target of #3526) in `build/ci-san` (override: `SAN_BUILD_DIR`) and runs it with `ASAN_OPTIONS`/`UBSAN_OPTIONS` set to `halt_on_error=1:print_stacktrace=1`, printing the exit code as a one-line summary and exiting non-zero when the suite fails. The `sanitizer` job of `.github/workflows/selfhosted.yml` runs it on the `cpu` runner label on the scheduled runs only (the nightly and weekly crons: `github.event_name == 'schedule'`), never on push or dispatch, and does not gate the `passed` job.
 
 ## Testing and machine detail (moved from CLAUDE.md, #3584)
 
@@ -241,3 +242,31 @@ Every line a session reads stays in its context and is re-read on each later tur
   `EnvFlag()` treats unset, "", "0", "false", "off" as off.
 - Gotcha: some of main.cpp's argv loops (the early ones and the one-line ones) are a braceless `for (...) if (...)`; a new
   `if` before such a body steals it. The main flag loop is braced.
+
+### Moved from CLAUDE.md (#4983)
+
+- Shell PATH: `export PATH="/c/Program Files/CMake/bin:/c/raylib/w64devkit/bin:$PATH"`.
+- Agent build: `cmake --build build/check -j 4` -> `build/check/bin/game.exe` (configure it with `cmake --preset agent`, which
+  sets `build/check`, `RAYLIBGAME_FAST_BUILD=ON` and `GAME_OUTPUT_DIR`; CMakePresets.json has no agent build preset); re-run
+  `cmake build/check` after adding a .cpp. Agent and sandbox builds are -O1 (`-DRAYLIBGAME_FAST_BUILD=ON`); timing or perf
+  numbers need -O3 (`=OFF`). The PostToolUse hook (`.claude/hooks/build-check.ps1`) rebuilds after each C++ edit and reports
+  errors and warnings in the edited file.
+- Don't overwrite the user's root `./game.exe` (their playtest build; a new build dir needs `-DGAME_OUTPUT_DIR=<dir>/bin`) or
+  close it while they playtest. New worktree: the `new-worktree` skill (copies the gitignored `CMakeUserPresets.json`,
+  configures `build/check`).
+- **Slot rules in full:** `tools/slot.sh request <minutes> [quiet] <what>` (in the background; it returns "GO"), run, then
+  `tools/slot.sh free` (a hook refuses runs without it). At most 15 minutes a hold, one run at a time, subagents included
+  (`SLOT_PARALLEL=1` for a host+client run). `quiet` = nobody else compiles or runs (timing, A/B); `tools/slot.sh wait-quiet`
+  waits for someone's quiet window to end. No slot during a playtest.
+- **Home PC (user, 2026-11-30), the list:** game windows open unfocused; no real keyboard or mouse input into the desktop
+  (no computer-use tools, SendKeys or SendInput; scenario input is synthetic); helper processes start hidden (`-WindowStyle
+  Hidden`). Unfocused runs need no ask (user, 2026-12-10, #3584); ask during a playtest and before anything that takes focus
+  or sends input. A window that steals focus is an incident (`incidents.md`).
+- **Keep output out of context (#1874, #2213):** run builds, tests and sandbox jobs through `tools/quiet.sh -- <cmd>`; read
+  CI and logs through `gh_ci_summary`, `ci_summary`, `runner_digest`, `summarize_log(path=...)` or `tools/summarize_log.sh
+  <file> [focus]`. Look code up with deweyserver `code_find`, `code_refs`, `code_outline`, `code_grep`, then Read only the
+  lines you need (your own branch: grep your work tree). Run `tools/ci/prereview.sh` before labelling a PR `ready`.
+- **Test batches:** every batch has a hard 15-minute limit (`timeout 900 bash -c '...'`, every wait loop with its own
+  deadline). Check each run 15-45 s after starting it. Gate every run on the build's exit code and check the log for `FAILED`
+  too (#3224). New tests are scenarios (`tests/scenarios/`, `SCENARIO("area/name")`), not flags. Visual changes get a short
+  capture (the `capture` skill); look at the contact sheet yourself before claiming the fix (#478). Sim benches use `--sandbox`.
