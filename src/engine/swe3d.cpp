@@ -20,6 +20,16 @@ constexpr int64_t kFilmUm = 1000;    // donors thinner than 1 mm round their tra
                                      // droplet whose transfer is under half a micrometre never moves)
 constexpr int kFullMixShift = 4;     // full supported neighbours exchange 1/16 of their velocity difference per substep
 constexpr int kSlabMixShift = 6;     // slabs sideways: biharmonic, 1/64 of 3 (vb - vc) - (va - vd) (passLimit)
+// EXPERIMENT KNOBS (fill pass, never merged): SWE_X=side,vert,wall,drag,bih (mix numerators over 1024; drag mode)
+inline int XKnob(int q) {
+    static const int* v = [] {
+        static int a[5] = { 64, 64, 64, 0, 0 };
+        if (const char* s = std::getenv("SWE_X"))
+            for (int i = 0; i < 5 && *s; ++i) { a[i] = std::atoi(s); while (*s && *s != ',') ++s; if (*s) ++s; }
+        return a;
+    }();
+    return v[q];
+}
 
 // n / d rounded half away from zero (d > 0): mirror symmetric, so a mirrored scene gives a mirrored state.
 inline int64_t RoundDiv(i128 n, i128 d) {
@@ -686,10 +696,20 @@ void Cells::passImpulse(int j) {
             // 2D law (R = depth); a full 1 m pipe cell walled on four sides R = 0.25 m. Water away from walls and free
             // fall feel none. ds = g dt n^2 |v| / R^(4/3) * 1e9; |v| is the old speed (um/s, max over the axes).
             int64_t ds = 0;
+            int64_t colD = 0;                       // EXP drag mode 1: the floor's friction spread over the column
+            if (XKnob(3) == 1 && kFric > 0 && sup[c]) {
+                int k0 = k;
+                while (k0 > 0 && !sol[idx(i, j, k0 - 1)] && sup[idx(i, j, k0 - 1)] && f[idx(i, j, k0 - 1)] > 0) --k0;
+                const bool floored = k0 == 0 ? portD[(size_t)j * nx + i] < 0 : sol[idx(i, j, k0 - 1)] != 0;
+                int k1 = k;
+                while (k1 + 1 < nz && !sol[idx(i, j, k1 + 1)] && sup[idx(i, j, k1 + 1)] && f[idx(i, j, k1 + 1)] > 0) ++k1;
+                if (floored && k1 > k0)
+                    for (int q = k0; q <= k1; ++q) colD += std::min<int64_t>(f[idx(i, j, q)], cap);
+            }
             if (kFric > 0 && sup[c]) {
                 const int64_t wet = std::min<int64_t>(fc, cap);
                 int64_t aw = 0;                                          // wetted wall area, um over the footprint
-                aw += wall(2, i, j, k, -1) ? cap : 0;
+                aw += wall(2, i, j, k, -1) && colD == 0 ? cap : 0;
                 aw += fc >= cap && wall(2, i, j, k, +1) ? cap : 0;
                 for (int a = 0; a < 2; ++a) aw += (wall(a, i, j, k, -1) ? wet : 0) + (wall(a, i, j, k, +1) ? wet : 0);
                 int64_t sp = 0;
@@ -698,6 +718,7 @@ void Cells::passImpulse(int j) {
                     const int64_t r = std::max<int64_t>(1, (int64_t)DivI128((i128)wet * cap, aw)); // hydraulic radius, um
                     ds = (int64_t)DivI128((i128)kFric * dt * sp, (i128)r * CbrtE4(r) * 1000);
                 }
+                if (colD > 0 && sp > 0) ds += (int64_t)DivI128((i128)kFric * dt * sp, (i128)colD * CbrtE4(colD) * 1000);
             }
             for (int a = 0; a < 3; ++a) {
                 int64_t v = Clamp64(p[a][c] + fc * dv[a], -fc * vmax, fc * vmax);
@@ -781,8 +802,23 @@ void Cells::passLimit(int j) {
         const int64_t fb = f[b], fc = f[c];
         if (fb >= cap - ten[b] && fc >= cap - ten[c]) {
             const int64_t w = std::min(fb, fc);
-            for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+            const int num = sideways ? XKnob(0) : XKnob(1);
+            if (num == 64) {
+                for (int q = 0; q < 3; ++q)
+                    m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+            } else {
+                for (int q = 0; q < 3; ++q)
+                    m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w * num, 1024);
+            }
+            // EXP: biharmonic share on top (num/1024 of 3 (vb - vc) - (va - vd)), sideways only
+            if (sideways && XKnob(4) > 0) {
+                const bool ha = wetSup(a, 1), hd = wetSup(d, 1);
+                for (int q = 0; q < 3; ++q) {
+                    const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
+                    const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
+                    m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w * XKnob(4), 1024);
+                }
+            }
             return;
         }
         if (!sideways || fb < 1 || fc < 1) return;
@@ -792,7 +828,7 @@ void Cells::passLimit(int j) {
         // biharmonic there, scene G's seiche pumped its east windows to a 14 mm standing step (5.3 mm with this).
         if ((!ha && (a == SIZE_MAX || sol[a])) || (!hd && (d == SIZE_MAX || sol[d]))) {
             for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w * XKnob(2), 1024);
             return;
         }
         for (int q = 0; q < 3; ++q) {
