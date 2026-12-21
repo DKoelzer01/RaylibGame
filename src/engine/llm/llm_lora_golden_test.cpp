@@ -1,0 +1,81 @@
+// LoRA adapter golden test (#3124): the twin forward with a .rba applied against llama.cpp --lora on the same model.
+// Files and how they were made: tests/golden/llamacpp_lora/PROVENANCE.txt. The adapter is SYNTHETIC (random values).
+// Needs Qwen3-0.6B-Q8_0.gguf (RAYLIBGAME_QWEN3_GGUF, else $HOME/models/); skipped when the file is absent.
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "llm/llm_adapter.h"
+#include "llm/llm_convert.h"
+#include "llm/llm_format.h"
+#include "llm/llm_model.h"
+
+namespace {
+
+float MaxAbsDiff(const std::vector<float>& a, const std::vector<float>& b) {
+    float mx = 0.0f;
+    for (size_t i = 0; i < a.size(); ++i) mx = std::max(mx, std::fabs(a[i] - b[i]));
+    return mx;
+}
+
+}  // namespace
+
+TEST(LlmLoraGolden, Qwen3MatchesLlamaCpp) {
+    std::string modelPath;
+    if (const char* env = std::getenv("RAYLIBGAME_QWEN3_GGUF")) modelPath = env;
+    else if (const char* home = std::getenv("HOME")) modelPath = std::string(home) + "/models/Qwen3-0.6B-Q8_0.gguf";
+    std::error_code ec;
+    if (modelPath.empty() || !std::filesystem::is_regular_file(modelPath, ec)) GTEST_SKIP() << "model absent: " << modelPath;
+
+    const std::string dir = "tests/golden/llamacpp_lora/";
+    std::string err;
+    std::vector<uint8_t> rba, tokenBytes, goldenBytes, rbm;
+    ASSERT_TRUE(Rbm_ReadFile((dir + "synthetic-lora-qwen3-0.6b-r4.rba").c_str(), &rba, &err)) << err;
+    ASSERT_TRUE(Rbm_ReadFile((dir + "llamacpp-Qwen3-0.6B-Q8_0-tokens.bin").c_str(), &tokenBytes, &err)) << err;
+    ASSERT_TRUE(Rbm_ReadFile((dir + "llamacpp-Qwen3-0.6B-Q8_0.bin").c_str(), &goldenBytes, &err)) << err;
+    {
+        std::vector<uint8_t> gguf;
+        ASSERT_TRUE(Rbm_ReadFile(modelPath.c_str(), &gguf, &err)) << err;
+        ASSERT_TRUE(Rbm_ConvertGguf(gguf.data(), gguf.size(), &rbm, &err)) << err;
+    }
+
+    RbmFile baseFile, adapterFile;
+    LlmModel model;
+    LlmAdapter adapter;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), false, &baseFile, &err)) << err;
+    ASSERT_TRUE(Llm_ModelLoad(baseFile, &model, &err)) << err;
+    ASSERT_TRUE(Rbm_Parse(rba.data(), rba.size(), true, &adapterFile, &err)) << err;
+    ASSERT_TRUE(Llm_AdapterLoad(adapterFile, model, Llm_ModelHash(baseFile), &adapter, &err)) << err;
+
+    std::vector<int32_t> tokens(tokenBytes.size() / sizeof(int32_t));
+    std::vector<float> golden(goldenBytes.size() / sizeof(float));
+    ASSERT_FALSE(tokens.empty());
+    ASSERT_EQ(golden.size(), static_cast<size_t>(model.vocab));
+    std::memcpy(tokens.data(), tokenBytes.data(), tokens.size() * sizeof(int32_t));
+    std::memcpy(golden.data(), goldenBytes.data(), golden.size() * sizeof(float));
+
+    std::vector<float> plain, adapted;
+    ASSERT_TRUE(Llm_ForwardSeqNoCache(model, kLlmPathTwin, tokens, &plain, nullptr, nullptr));
+    ASSERT_TRUE(Llm_ForwardSeqNoCache(model, kLlmPathTwin, tokens, &adapted, nullptr, &adapter));
+    ASSERT_EQ(plain.size(), golden.size());
+    ASSERT_EQ(adapted.size(), golden.size());
+
+    const float err_adapted = MaxAbsDiff(adapted, golden);
+    const float err_plain = MaxAbsDiff(plain, golden);
+    const float effect = MaxAbsDiff(adapted, plain);
+    std::printf("LlmLoraGolden max abs: adapted-vs-llama.cpp %.6f, plain-vs-llama.cpp %.6f, adapter effect %.6f\n",
+                err_adapted, err_plain, effect);
+
+    EXPECT_GT(effect, 0.5f) << "adapter had too little effect on the logits";
+    EXPECT_LT(err_adapted, 100.0f);
+}
+#endif  // RAYLIBGAME_UNIT_TESTS
