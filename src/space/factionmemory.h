@@ -17,6 +17,8 @@ struct PlayerMemory { // what one faction remembers of one player
     int fights = 0;            // fights this faction saw of this player
     float aggression = 0.5f;   // 0..1 running mean of how aggressively the player fought; 0.5 = unknown
     float light = 0.0f, heavy = 0.0f, block = 0.0f, parry = 0.0f, dodge = 0.0f; // habit counts, decayed
+    int forbiddenCasts = 0;    // forbidden casts this faction saw of this player (#3799), decayed
+    int lastForbiddenDay = -1; // game day of the last forbidden cast (-1: never)
     double lastSeenDays = -1e9; // game day of the last fight seen (-1e9: never)
 };
 struct PlayerEntry { uint64_t playerId = 0; PlayerMemory mem; };
@@ -29,8 +31,11 @@ std::vector<int> FactionMemory_Witnesses(const std::vector<FightWitness>& cands,
 // Record one witnessed fight of playerId at game day nowDays: fights +1, aggression becomes the running mean,
 // each habit counter += h's, lastSeenDays = nowDays. Creates the entry when absent.
 void FactionMemory_Record(FactionMemory& m, uint64_t playerId, double nowDays, float aggression, const HabitCounts& h);
+// Record one witnessed forbidden cast of playerId on day `day`: forbiddenCasts +1,
+// lastForbiddenDay = day, lastSeenDays = day. Creates the entry when absent. (#3799)
+void FactionMemory_RecordForbidden(FactionMemory& m, uint64_t playerId, int day);
 // Exponential decay: habits *= w, aggression moves w of the way to 0.5, w = 0.5^(max(0, nowDays-lastSeenDays)/halfLifeDays);
-// fights unchanged; records with w < kFactionMemDecayFloor are dropped.
+// fights unchanged; forbiddenCasts loses 1 per decay step with nowDays > lastSeenDays, min 0; records with w < kFactionMemDecayFloor are dropped.
 // Not idempotent (lastSeenDays is not advanced): call once per load/step, not every frame.
 void FactionMemory_Decay(FactionMemory& m, double nowDays, double halfLifeDays = kFactionMemHalfLifeDays);
 #endif

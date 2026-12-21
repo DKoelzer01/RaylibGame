@@ -4,6 +4,7 @@
 #include "llm/aigrammar.h"
 #include "llm/aijson.h"
 #include "llm/aischema.h"
+#include "llm/llm_adapter.h"
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
 #include "llm/llm_gdfa.h"
@@ -44,7 +45,7 @@ void Usage() {
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
-    std::fprintf(stderr, "       llmrun decbench <model.rbm> <schemaId> [--tokens N=128] [--prompt-tokens N=300] [--mask dfa|off] [--runs N=3] [--ctx <json>] [--threads N=1] [--prefill tokens|batched|both]\n");
+    std::fprintf(stderr, "       llmrun decbench <model.rbm> <schemaId> [--tokens N=128] [--prompt-tokens N=300] [--mask dfa|off] [--runs N=3] [--ctx <json>] [--threads N=1] [--adapter <a.rba>] [--prefill tokens|batched|both]\n");
     std::fprintf(stderr, "       llmrun serve-bench <model.rbm> [--requests N=2] [--max-new N=8] [--prompt-tokens N=32]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
@@ -288,7 +289,7 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
 
 int DecBench(const std::string& path, const std::string& schemaId, size_t tokens,
              size_t promptTokens, const std::string& mask, size_t runs, const std::string& ctxJson, size_t threads,
-             const std::string& prefillMode) {
+             const std::string& prefillMode, const std::string* adapterPath) {
     // Model load, same as Gen().
     std::vector<uint8_t> data;
     std::string err;
@@ -310,6 +311,16 @@ int DecBench(const std::string& path, const std::string& schemaId, size_t tokens
     if (!Llm_ModelLoad(f, &model, &err)) {
         std::fprintf(stderr, "llmrun: %s\n", err.c_str());
         return 1;
+    }
+    RbmFile af;
+    LlmAdapter adapter;
+    const LlmAdapter* ad = nullptr;
+    if (adapterPath != nullptr) {
+        std::vector<uint8_t> adata;
+        if (!Rbm_ReadFile(adapterPath->c_str(), &adata, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+        if (!Rbm_Parse(adata.data(), adata.size(), true, &af, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+        if (!Llm_AdapterLoad(af, model, Llm_ModelHash(f), &adapter, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+        ad = &adapter;
     }
     const LlmPath lp = kLlmPathTwin;
     LlmPool pool;
@@ -370,13 +381,13 @@ int DecBench(const std::string& path, const std::string& schemaId, size_t tokens
         // An empty prompt skips the batched call (it returns false on T == 0).
         const auto prefillBegin = std::chrono::steady_clock::now();
         if (prefillMode == "batched") {
-            if (!ids.empty() && !Llm_ForwardPrefill(model, lp, &kv, ids, &logits, nullptr, nullptr, pp)) {
+            if (!ids.empty() && !Llm_ForwardPrefill(model, lp, &kv, ids, &logits, ad, nullptr, pp)) {
                 std::fprintf(stderr, "llmrun: prefill failed\n");
                 return 1;
             }
         } else {
             for (int32_t id : ids) {
-                if (!Llm_ForwardToken(model, lp, &kv, id, &logits, nullptr, nullptr, nullptr, pp)) {
+                if (!Llm_ForwardToken(model, lp, &kv, id, &logits, nullptr, ad, nullptr, pp)) {
                     std::fprintf(stderr, "llmrun: forward failed\n");
                     return 1;
                 }
@@ -393,7 +404,7 @@ int DecBench(const std::string& path, const std::string& schemaId, size_t tokens
             Llm_KvInit(model, &kvB);
             std::vector<float> logitsB;
             const auto batchedBegin = std::chrono::steady_clock::now();
-            if (!ids.empty() && !Llm_ForwardPrefill(model, lp, &kvB, ids, &logitsB, nullptr, nullptr, pp)) {
+            if (!ids.empty() && !Llm_ForwardPrefill(model, lp, &kvB, ids, &logitsB, ad, nullptr, pp)) {
                 std::fprintf(stderr, "llmrun: prefill failed\n");
                 return 1;
             }
@@ -439,7 +450,7 @@ int DecBench(const std::string& path, const std::string& schemaId, size_t tokens
                 firstTokenMs = prefillMs + firstStepMs;
             }
             maskMs.push_back(std::chrono::duration<double, std::milli>(pickEnd - maskBegin).count());
-            if (!Llm_ForwardToken(model, lp, &kv, next, &logits, nullptr, nullptr, nullptr, pp)) {
+            if (!Llm_ForwardToken(model, lp, &kv, next, &logits, nullptr, ad, nullptr, pp)) {
                 std::fprintf(stderr, "llmrun: forward failed\n");
                 return 1;
             }
@@ -1521,6 +1532,7 @@ int main(int argc, char** argv) {
         size_t threads = 1;
         std::string prefillMode = "tokens";
         std::string ctxJson = kDefaultCtx;
+        std::string adapterStore; const std::string* adapterPath = nullptr;
 
         int i = 4;
         while (i < argc) {
@@ -1557,6 +1569,11 @@ int main(int argc, char** argv) {
                 prefillMode = argv[i + 1];
                 if (prefillMode != "tokens" && prefillMode != "batched" && prefillMode != "both") { Usage(); return 2; }
                 i += 2;
+            } else if (arg == "--adapter") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                adapterStore = argv[i + 1];
+                adapterPath = &adapterStore;
+                i += 2;
             } else if (arg.find("--") == 0) {
                 Usage();
                 return 2;
@@ -1566,7 +1583,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        return DecBench(argv[2], argv[3], tokens, promptTokens, mask, runs, ctxJson, threads, prefillMode);
+        return DecBench(argv[2], argv[3], tokens, promptTokens, mask, runs, ctxJson, threads, prefillMode, adapterPath);
     }
     if (cmd == "serve-bench") {
         if (argc < 3) { Usage(); return 2; }
