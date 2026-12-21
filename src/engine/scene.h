@@ -139,6 +139,7 @@ class Scene {
         float lightning = 0.0f;          // (#1162) a lightning flash now, 0..1 (set by the game): lights the sky and clouds
         Vector3 lightningDir = { 0, 1, 0 }; //   toward lightningDir (world, unit) and lifts the open-sky ambient briefly
         Vector3 cloudDrift = { 0, 0, 0 }; // weather: how far the wind has carried the clouds (planet-local m)
+        std::function<void()> onDrawOpaque3D; // (#4839) opaque world drawing + its flushes, run before the SSR copy and the water pass
         std::function<void()> onDraw3D;  // extra world-space drawing at the end of the main pass
         // (#2581) After the translucent flush, same lighting: what writes no depth and must not be painted over by glass
         // in front of it (particles).
@@ -146,6 +147,7 @@ class Scene {
         // (#2454) Art models for this frame (ArtDraw_Submit), before the shadow pass: they cast shadows and draw after onDraw3D.
         std::function<void()> onSubmitModels;
         std::function<void(Shader&)> frameLighting;  // set during onDraw3D: binds shadow cascades + headlamp to a shader
+        bool opaqueFlushBeforeWater = false; // (#4839) test hook: opaque flushes ran before SSR/water this frame
         Vector3 frameSun{ 0, 1, 0 }, frameAmbient{}, frameFog{}, frameAmbientUp{}; /* frameAmbientUp: hemisphere ambient up, #130 */ float frameFogDensity = 0.0f;
         Vector3 sunFade{ 0, 0, 0 };            // 1 - the sun light's colour this frame (#276: warm and dim when low), for shadow.glsl's sunTint()
         Vector3 lightDirection{ 1, 0, 0 };     // the directional light this frame: the sun, or the moon at night (#224); the sky keeps sunDirection
