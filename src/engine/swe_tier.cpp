@@ -1016,6 +1016,7 @@ bool Hybrid::absorb(const Hybrid& o, int di, int dj) {
     evalCache = o.evalCache;
     probesOk = false;
     applySources();
+    return true;
 }
 
 void Hybrid::tick() {
