@@ -74,6 +74,7 @@ class Classify(unittest.TestCase):
 
 
 class HookProcess(unittest.TestCase):
+    g = g
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
         self.tmp = os.path.join(self.td.name, 'tmp')
@@ -86,7 +87,8 @@ class HookProcess(unittest.TestCase):
 
     def run_hook(self, msg, cwd=None, sid='s1', env_extra=None, transcript=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith('RAYLIBGAME_') and k != 'CLAUDE_LOCAL'}
-        env['TMPDIR'] = self.tmp
+        env['TEMP'] = self.tmp
+        env['TMPDIR'] = os.path.join(self.td.name, 'decoy-tmp')
         env['RAYLIBGAME_STOP_ALL_FILE'] = os.path.join(self.td.name, 'none', 'stop-all-work')
         env.update(env_extra or {})
         hook = {'cwd': cwd or self.cwd, 'session_id': sid, 'last_assistant_message': msg}
@@ -159,6 +161,86 @@ class HookProcess(unittest.TestCase):
         with open(tr, 'w') as f:
             f.write(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': "Next: go"}]}}) + '\n')
         self.assertEqual(self.run_hook('', transcript=tr)['decision'], 'block')
+
+    def _tr(self, *objs):
+        tr = os.path.join(self.td.name, 't.jsonl')
+        with open(tr, 'w') as f:
+            for o in objs:
+                f.write(json.dumps(o) + '\n')
+        return tr
+
+    def test_tool_use_resets_cap(self):
+        tr = self._tr({'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'hi'}]}})
+        for _ in range(5):
+            self.assertEqual(self.run_hook('Next: x', transcript=tr)['decision'], 'block')
+        with open(tr, 'a') as f:
+            f.write(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash'}]}}) + '\n')
+        self.assertEqual(self.run_hook('Next: x', transcript=tr)['decision'], 'block')  # count was reset, not capped
+        self.assertEqual(open(os.path.join(self.tmp, 'stop-guard-s1.count')).read().split()[0], '1')
+
+    def test_state_file_uses_temp_not_tmpdir(self):
+        self.run_hook('Next: x')
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, 'stop-guard-s1.count')))
+
+    def test_stop_all_work_for_lane_paths(self):
+        lane = os.path.join(self.td.name, 'lanes', 'coordinator-22')
+        wt = os.path.join(lane, 'wt', 'task')
+        os.makedirs(wt)
+        os.makedirs(os.path.join(lane, 'repo', 'build'))
+        env = {'RAYLIBGAME_STOP_ALL_FILE': ''}
+        self.assertEqual(self.run_hook('Next: x', cwd=wt, env_extra=env)['decision'], 'block')
+        open(os.path.join(lane, 'repo', 'build', 'stop-all-work'), 'w').close()
+        self.assertIsNone(self.run_hook('Next: x', cwd=wt, env_extra=env))
+        self.assertIsNone(self.run_hook('Next: x', cwd=os.path.join(lane, 'repo'), env_extra=env))
+
+    def test_worktree_with_git_file(self):
+        wt = os.path.join(self.td.name, 'lanes', 'l', 'wt', 'task')
+        os.makedirs(wt)
+        with open(os.path.join(wt, '.git'), 'w') as f:
+            f.write('gitdir: /nonexistent\n')
+        os.makedirs(os.path.join(wt, 'docs/queues'))
+        with open(os.path.join(wt, 'docs/queues/x.txt'), 'w') as f:
+            f.write('#7 item\n')
+        os.makedirs(os.path.join(wt, 'build'))
+        with open(os.path.join(wt, 'build/session-area.txt'), 'w') as f:
+            f.write('x\n')
+        out = self.run_hook('Done.', cwd=wt, env_extra={'RAYLIBGAME_STOP_GUARD_OPEN': '7'})
+        self.assertIn('#7 item', out['reason'])  # git show fails, the working copy is read
+
+    def test_gh_absent_or_failing_fails_open(self):
+        os.makedirs(os.path.join(self.cwd, 'docs/queues'))
+        with open(os.path.join(self.cwd, 'build/session-area.txt'), 'w') as f:
+            f.write('lighting\n')
+        with open(os.path.join(self.cwd, 'docs/queues/lighting.txt'), 'w') as f:
+            f.write('#7 do the light\n')
+        empty = os.path.join(self.td.name, 'emptybin')
+        os.makedirs(empty)
+        self.assertIsNone(self.run_hook('Done.', env_extra={'PATH': empty}))  # no gh, no git
+        fake = os.path.join(self.td.name, 'failbin')
+        os.makedirs(fake)
+        g = os.path.join(fake, 'gh')
+        with open(g, 'w') as f:
+            f.write('#!/bin/sh\nexit 1\n')
+        os.chmod(g, 0o755)
+        self.assertIsNone(self.run_hook('Done.', sid='s2', env_extra={'PATH': fake + os.pathsep + os.environ['PATH']}))
+
+    def test_budget_cutoffs(self):
+        g = self.g
+        g._deadline[0] = time.monotonic() - 1
+        self.assertEqual(g._gh(['version']), '')  # out of budget: no call
+        self.assertEqual(g.get_queue_text(self.cwd, 'nope'), '')
+        g._deadline[0] = time.monotonic() + 8
+        self.assertLessEqual(g._remaining(), 8)
+        g._deadline[0] = 0.0
+
+    def test_transcript_tail_only(self):
+        tr = os.path.join(self.td.name, 'big.jsonl')
+        with open(tr, 'w') as f:
+            f.write(json.dumps({'type': 'assistant', 'message': {'content': 'Next: old'}}) + '\n')
+            f.write(('x' * 1000 + '\n') * 1200)
+            f.write(json.dumps({'type': 'assistant', 'message': {'content': 'All done.'}}) + '\n')
+        self.assertEqual(self.g._last_text_from_transcript(tr), 'All done.')
+        self.assertIsNone(self.run_hook('', transcript=tr))
 
     def test_fail_open_on_bad_input(self):
         for data in ('', 'garbage', '[]'):

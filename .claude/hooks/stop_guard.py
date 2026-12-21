@@ -7,8 +7,9 @@ Allowed stops, in order: CLAUDE_LOCAL=1; RAYLIBGAME_STOP_GUARD=0; <main checkout
 session; build/restart-requested in the cwd; a fresh (< 3 min) $TMP/cw-wait-<session>.txt; then the queue check (an open,
 unblocked item in docs/queues/<area>.txt refuses) and the announce-phrase check; cap of 5 refusals with no tool call between.
 Differences from the .ps1: (1) a Linux lane checkout (/lanes/<name>/repo or /lanes/<name>/wt/<task>) also counts as a topic
-session (LANE_RE); (2) no stand-down for the Windows user-level runner; (3) TEMP is tempfile.gettempdir() ($TMPDIR);
-(4) the same gh lookups (issue state, run status) as the .ps1, run with a timeout, and fail open.
+session (LANE_RE); (2) no stand-down for the Windows user-level runner; (3) TEMP is $TEMP or /tmp (the rule of tools/cw-wait.sh), not $TMPDIR;
+(4) the same gh lookups (issue state, run status) as the .ps1, all inside one 8 s budget (the hook timeout is 10 s), failing open;
+(5) a lane checkout's stop-all-work file is <lane>/repo/build/stop-all-work.
 Test hooks (same names as the .ps1 tests): RAYLIBGAME_STOP_ALL_FILE, RAYLIBGAME_STOP_GUARD_OPEN, RAYLIBGAME_STOP_GUARD_LIVE.
 """
 import datetime
@@ -17,11 +18,13 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 
 REPO = 'DKoelzer01/RaylibGame'
 CAP = 5
+TAIL_BYTES = 512 * 1024
+BUDGET = 8.0  # seconds for all git/gh calls together; the hook timeout is 10 s
+_deadline = [0.0]
 LANE_RE = r'/lanes/[^/]+/(repo|wt)(/|$)'  # difference (1): Linux lane checkouts are topic sessions
 
 # ---- classifier (stop-guard-classify.ps1) ----
@@ -132,13 +135,19 @@ def get_session_area(cwd, transcript=''):
     return ''
 
 
+def _remaining(floor=0.0):
+    return _deadline[0] - time.monotonic() if _deadline[0] else BUDGET
+
+
 def get_queue_text(cwd, area):
     """The queue file from origin/staging, else the working copy."""
     try:
-        r = subprocess.run(['git', '-C', cwd, 'show', 'origin/staging:docs/queues/%s.txt' % area], capture_output=True,
-                           text=True, timeout=5)
-        if r.returncode == 0 and r.stdout:
-            return r.stdout
+        left = _remaining()
+        if left > 0.2:
+            r = subprocess.run(['git', '-C', cwd, 'show', 'origin/staging:docs/queues/%s.txt' % area], capture_output=True,
+                               text=True, timeout=min(5, left))
+            if r.returncode == 0 and r.stdout:
+                return r.stdout
     except Exception:
         pass
     f = os.path.join(cwd, 'docs', 'queues', '%s.txt' % area)
@@ -187,7 +196,10 @@ def get_valid_blocks(lines, is_live, today=None):
 
 def _gh(args):
     try:
-        r = subprocess.run(['gh'] + args, capture_output=True, text=True, timeout=5)
+        left = _remaining()
+        if left <= 0.2:
+            return ''
+        r = subprocess.run(['gh'] + args, capture_output=True, text=True, timeout=min(5, left))
         return r.stdout.strip() if r.returncode == 0 else ''
     except Exception:
         return ''
@@ -197,7 +209,12 @@ def _gh(args):
 def _last_text_from_transcript(path):
     last = ''
     with open(path, 'rb') as fh:
+        fh.seek(0, 2)
+        size = fh.tell()
+        fh.seek(max(0, size - TAIL_BYTES))
         lines = fh.read().decode('utf-8', errors='replace').splitlines()[-40:]
+        if size > TAIL_BYTES:
+            lines = lines[1:]  # the first line is probably cut
     for line in lines:
         try:
             o = json.loads(line)
@@ -225,6 +242,7 @@ def decide(hook, env, now=None):
     """Return the JSON block string to print, or '' to allow the stop."""
     if env.get('CLAUDE_LOCAL') == '1' or env.get('RAYLIBGAME_STOP_GUARD') == '0':
         return ''
+    _deadline[0] = time.monotonic() + BUDGET
     cwd = str(hook.get('cwd') or '').replace('\\', '/')
     stop_all = env.get('RAYLIBGAME_STOP_ALL_FILE')
     if not stop_all:
@@ -235,6 +253,10 @@ def decide(hook, env, now=None):
             m = re.match(r'^(.*)/RaylibGame-[^/]+(/|$)', cwd, re.I)
             if m:
                 stop_all = m.group(1) + '/RaylibGame/build/stop-all-work'
+            else:
+                m = re.match(r'^(.*/lanes/[^/]+)/(repo|wt)(/|$)', cwd)
+                if m:
+                    stop_all = m.group(1) + '/repo/build/stop-all-work'
     if stop_all and os.path.exists(stop_all):
         return ''
     if not (re.search(r'/\.claude/worktrees/', cwd, re.I) or re.search(r'/RaylibGame-[^/]+(/|$)', cwd, re.I)
@@ -247,7 +269,7 @@ def decide(hook, env, now=None):
     if not text and transcript and os.path.isfile(transcript):
         text = _last_text_from_transcript(transcript)
 
-    tmp = tempfile.gettempdir()
+    tmp = env.get('TEMP') or '/tmp'
     sid = re.sub(r'[^A-Za-z0-9_-]', '', str(hook.get('session_id') or ''))
     state = os.path.join(tmp, 'stop-guard-%s.count' % sid)
     log = os.path.join(tmp, 'stop-guard.log')
@@ -263,14 +285,13 @@ def decide(hook, env, now=None):
     try:
         area = get_session_area(cwd, transcript)
         if area:
-            t0 = time.monotonic()
             skip = []
             skip_file = os.path.join(cwd, 'build', 'session-blocked.txt')
             if os.path.isfile(skip_file):
                 def is_live(kind, id_):
                     if env.get('RAYLIBGAME_STOP_GUARD_LIVE'):
                         return id_ in env['RAYLIBGAME_STOP_GUARD_LIVE'].split(',')
-                    if time.monotonic() - t0 > 4:
+                    if _remaining() < 4:
                         return True  # out of budget: believe the line
                     if kind == 'run':
                         s = _gh(['run', 'view', id_, '--repo', REPO, '--json', 'status', '--jq', '.status'])
@@ -282,7 +303,7 @@ def decide(hook, env, now=None):
             def is_open(n):
                 if env.get('RAYLIBGAME_STOP_GUARD_OPEN'):
                     return n in env['RAYLIBGAME_STOP_GUARD_OPEN'].split(',')
-                if time.monotonic() - t0 > 6:
+                if _remaining() < 2:
                     return False
                 out = _gh(['issue', 'view', n, '--repo', REPO, '--json', 'state,labels'])
                 if not out:
