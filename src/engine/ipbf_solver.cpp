@@ -453,7 +453,10 @@ void Solver::step() {
     lap(&StepProf::msReorder);
     const int n = count();
     const float dt = cfg_.dt;
-    x0_ = x_;
+    // (#4905) x0_, y_, rho_, c_, cp_, gs_ are written per particle inside the guess pass below (no serial copy and
+    // assign passes); here they are only sized, which is free once the step count is steady
+    x0_.resize(n);
+    y_.resize(n);
     // (pass i) the loaded particles (extra iterations) by the last step's density; the sleepers
     if (deepOn) {
         deep_.assign(n, 0);
@@ -476,7 +479,14 @@ void Solver::step() {
     // it stays calm (a sleeper fell asleep under sleepV, far below blendV0 / epsV0, so an awake twin's targets are 1 too)
     // and wakes with the full calm damping. The weights are per particle: the Morton permutation and the compaction carry them.
     auto calmW = [&](int i) { return blendOn ? calmW_[i] : 0.f; };
+    const float g2 = dot(cfg_.gravity, cfg_.gravity), gl = std::sqrt(g2);
+    const Vec3 up = gl > 0.f ? cfg_.gravity * (-1.f / gl) : Vec3{ 0, 0, 1 };
+    if (!cellSleep) rho_.resize(n);
+    c_.resize(n);
+    cp_.resize(n);
+    gs_.resize(n);
     forParts(n, [&](int i) {
+        x0_[i] = x_[i];
         if (blendOn) {
             const float sp = std::sqrt(dot(v_[i], v_[i]));
             const bool fast = cfg_.blendFastV > 0.f && sp > cfg_.blendFastV; // (pass 3b) real flow drops the weights fast
@@ -487,25 +497,22 @@ void Solver::step() {
                 calmE_[i] += std::clamp(epsTarget(sp) - calmE_[i], -downE, cfg_.epsRateUp);
             }
         }
-        if (isAsleep(i)) { v_[i] = Vec3{ 0, 0, 0 }; return; }
-        v_[i] = v_[i] + cfg_.gravity * dt;
-        x_[i] = project(x_[i] + v_[i] * dt);
-    });
-    y_ = x_;
-    if (warm) { // (pass i) the warm start: the iterate begins where the last step's solve moved the particle off its guess
-        const float g2 = dot(cfg_.gravity, cfg_.gravity), gl = std::sqrt(g2);
-        const Vec3 up = gl > 0.f ? cfg_.gravity * (-1.f / gl) : Vec3{ 0, 0, 1 };
-        forParts(n, [&](int i) {
-            if (isAsleep(i)) return;
+        if (isAsleep(i)) v_[i] = Vec3{ 0, 0, 0 };
+        else {
+            v_[i] = v_[i] + cfg_.gravity * dt;
+            x_[i] = project(x_[i] + v_[i] * dt);
+        }
+        y_[i] = x_[i];
+        if (warm && !isAsleep(i)) { // (pass i) the warm start: the iterate begins where the last step's solve moved the particle off its guess
             Vec3 c = corr_[i];
             if (cfg_.warmStart == 2) c = up * std::clamp(dot(c, up), 0.f, gl * dt * dt);
             x_[i] = project(y_[i] + c);
-        });
-    }
-    if (!cellSleep) rho_.assign(n, 0.f); // (2.8a) else every non-deep particle overwrites its own
-    c_.assign(n, 0.f);
-    cp_.assign(n, 1.f);
-    gs_.assign(n, Vec3{ 0, 0, 0 });
+        }
+        if (!cellSleep) rho_[i] = 0.f; // (2.8a) else every non-deep particle overwrites its own
+        c_[i] = 0.f;
+        cp_[i] = 1.f;
+        gs_[i] = Vec3{ 0, 0, 0 };
+    });
     xn_.resize(n);
     const bool damp = cfg_.paperDamp || settleOn || blendOn;
     if (damp) xs_.resize(n);
@@ -811,10 +818,17 @@ void Solver::step() {
     if (damp && sleepOn)
         for (int i = 0; i < n; ++i)
             if (asleep_[i]) xs_[i] = x_[i];
-    if (warm) forParts(n, [&](int i) { corr_[i] = x_[i] - y_[i]; });
     // velocities; the last iteration's correction is damped out of them
+    // (#4905) the warm start's correction and the open face's first leaver per part (below) ride on this pass: nothing
+    // between here and the compaction moves x_ (the XSPH and the sleep passes write v_ and the counters)
     const float inv = 1.f / dt;
-    forParts(n, [&](int i) {
+    const float xOpen = (float)dom_.nx;
+    leaveFirst_.assign(n > 0 ? partCount(n) : 0, n);
+    forRanges(n, [&](int part, int lo, int hi) {
+      int firstOut = n;
+      for (int i = lo; i < hi; ++i) {
+        if (warm) corr_[i] = x_[i] - y_[i];
+        if (firstOut == n && x_[i].x >= xOpen) firstOut = i;
         Vec3 v = (x_[i] - x0_[i]) * inv - (x_[i] - xn_[i]) * (cfg_.lastDamp * inv);
         if (isAsleep(i)) v = Vec3{ 0, 0, 0 };
         if (damp) { // Diaz 2025 eq. 16-18
@@ -828,6 +842,8 @@ void Solver::step() {
             }
         }
         v_[i] = v;
+      }
+      leaveFirst_[part] = firstOut;
     });
     lap(&StepProf::msVelocity);
     // (pass e) the damping pass (XSPH, Jacobi: reads v_, writes vn_), on the final positions
@@ -937,16 +953,8 @@ void Solver::step() {
     // the open east face: particles past it leave (stable compaction)
     // (#4906) the first leaver per part, found in parallel: nothing leaving skips the serial pass, and the serial pass
     // starts at the first leaver (the particles before it stay where they are)
-    const float xOpen = (float)dom_.nx;
     int first = n;
-    if (n > 0) {
-        leaveFirst_.assign(partCount(n), n);
-        forRanges(n, [&](int p, int a, int e) {
-            for (int i = a; i < e; ++i)
-                if (x_[i].x >= xOpen) { leaveFirst_[p] = i; break; }
-        });
-        for (int v : leaveFirst_) first = std::min(first, v);
-    }
+    for (int v : leaveFirst_) first = std::min(first, v);
     int w = first;
     for (int i = first; i < n; ++i) {
         if (x_[i].x >= xOpen) { ++removed_; continue; }
