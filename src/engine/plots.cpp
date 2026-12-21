@@ -890,6 +890,35 @@ int Plot::placeFree(const Part& p, const FreeXform& x) {
     return idx;
 }
 
+int Plot::placeDecor(PartType t, Int3 cell, int ox, int oz, int yaw10, uint8_t material) {
+    const int yaw = ((yaw10 % 3600) + 3600) % 3600;
+    return placeFree(Part{ t, cell, 0, material }, FreeXform{ (uint8_t)std::clamp(ox, 0, 15), (uint8_t)std::clamp(oz, 0, 15), (uint16_t)yaw });
+}
+
+int Plot::moveDecor(int idx, Int3 cell, const FreeXform& x) {
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count || !freeX.count(idx)) return -1;
+    const Part old = parts[idx];
+    if (old.origin == cell) { // turned or nudged inside its cell: the part stays where it is
+        freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
+        ++version;
+        return idx;
+    }
+    Part np = old;
+    np.origin = cell;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Footprint(np, fp);
+    for (const auto& c : fp) { // the part's own cells do not block its move
+        auto it = cells.find(c.first);
+        if (it != cells.end() && it->second.part != idx) return -1;
+        if (!micro.empty() && microBlocks(c.first, c.second)) return -1;
+    }
+    const FreeXform keep = freeX[idx];
+    remove(idx);
+    const int ni = placeFree(np, x);
+    if (ni < 0) { placeFree(old, keep); return -1; } // not reached once the footprint check passed; never lose the part
+    return ni;
+}
+
 bool Plot::freeXform(int partIndex, FreeXform& out) const {
     auto it = freeX.find(partIndex);
     if (it == freeX.end()) return false;
@@ -3495,5 +3524,55 @@ TEST(PlotFreeDecor, LoadClampsCorruptOffsetsAndSkipsBadIndex) {
     EXPECT_EQ((int)got.oz, 15);
     EXPECT_EQ((int)got.yaw10, 3599);
     EXPECT_FALSE(p->freeXform(9, got)) << "index 9 names no part";
+}
+
+// (#3289) placeDecor: type check, offset clamp, yaw wrap (negative too), footprint refusal.
+TEST(PlotDecor, PlaceAtFreePosition) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->placeDecor(PartType::Cube, { 1, 1, 1 }, 3, 3, 100), -1) << "a cube is not decor";
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 7, 2, 1234);
+    ASSERT_GE(a, 0);
+    FreeXform x{};
+    ASSERT_TRUE(p->freeXform(a, x));
+    EXPECT_EQ((int)x.ox, 7);
+    EXPECT_EQ((int)x.oz, 2);
+    EXPECT_EQ((int)x.yaw10, 1234);
+    EXPECT_EQ(p->placeDecor(PartType::Seat, { 1, 1, 1 }, 0, 0, 0), -1) << "the cell is taken";
+    const int b = p->placeDecor(PartType::Seat, { 2, 1, 1 }, -4, 40, -100);
+    ASSERT_GE(b, 0);
+    ASSERT_TRUE(p->freeXform(b, x));
+    EXPECT_EQ((int)x.ox, 0);
+    EXPECT_EQ((int)x.oz, 15);
+    EXPECT_EQ((int)x.yaw10, 3500) << "-10 degrees wraps to 350";
+    ASSERT_GE(p->placeDecor(PartType::Table, { 3, 1, 1 }, 0, 0, 7200), 0);
+}
+
+// (#3289) moveDecor: in-place turn keeps the index, a cross-cell move re-places it, a blocked or non-decor target refuses.
+TEST(PlotDecor, MoveRotateAndRefuse) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 4, 4, 0);
+    const int wall = p->place(Part{ PartType::Cube, { 5, 1, 1 }, 0, 0 });
+    ASSERT_GE(a, 0);
+    ASSERT_GE(wall, 0);
+    FreeXform x{};
+    EXPECT_EQ(p->moveDecor(a, { 1, 1, 1 }, FreeXform{ 9, 10, 450 }), a) << "turning in place keeps the index";
+    ASSERT_TRUE(p->freeXform(a, x));
+    EXPECT_EQ((int)x.ox, 9);
+    EXPECT_EQ((int)x.yaw10, 450);
+    EXPECT_EQ(p->moveDecor(a, { 5, 1, 1 }, FreeXform{ 0, 0, 0 }), -1) << "a cell holding a part refuses";
+    EXPECT_EQ(p->partAt({ 1, 1, 1 }), a) << "a refused move leaves the item where it was";
+    EXPECT_EQ(p->moveDecor(wall, { 6, 1, 1 }, FreeXform{}), -1) << "a plain part is no decor";
+    const int n = p->moveDecor(a, { 3, 1, 1 }, FreeXform{ 2, 3, 3700 });
+    ASSERT_GE(n, 0);
+    EXPECT_EQ(p->partAt({ 3, 1, 1 }), n);
+    EXPECT_EQ(p->partAt({ 1, 1, 1 }), -1);
+    ASSERT_TRUE(p->freeXform(n, x));
+    EXPECT_EQ((int)x.oz, 3);
+    EXPECT_EQ((int)x.yaw10, 100);
+    EXPECT_EQ(p->moveDecor(99, { 3, 1, 1 }, FreeXform{}), -1);
 }
 #endif
