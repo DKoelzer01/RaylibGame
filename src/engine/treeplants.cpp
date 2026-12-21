@@ -1,4 +1,7 @@
 #include "treeplants.h"
+#include <cstdio>
+#include <cstring>
+#include <string>
 #include <unordered_map>
 #include <algorithm>
 
@@ -6,6 +9,7 @@ bool TreePlantStore::Add(uint64_t bodyId, const PlantedTree& p) {
     auto& ids = bodies[bodyId];
     if (ids.count(p.id)) return false;
     ids[p.id] = p;
+    ++revision;
     if (changed) changed(bodyId, p, true);
     return true;
 }
@@ -17,6 +21,7 @@ bool TreePlantStore::Remove(uint64_t bodyId, uint64_t id) {
     auto idIt = ids.find(id);
     if (idIt == ids.end()) return false;
     if (changed) changed(bodyId, idIt->second, false);
+    ++revision;
     ids.erase(idIt);
     if (ids.empty()) bodies.erase(it);
     return true;
@@ -63,10 +68,32 @@ size_t TreePlantStore::Count() const {
 }
 
 void TreePlantStore::Clear() {
+    ++revision;
     bodies.clear();
+    if (cleared) cleared();
 }
 
 TreePlantStore gTreePlants;
+
+void TreePlants_Save(FILE* f, const std::function<std::string(uint64_t)>& nameOf) {
+    for (const auto& kv : gTreePlants.All()) {
+        const std::string name = nameOf(kv.first);
+        if (name.empty()) continue; // unnamed body: not saved
+        fprintf(f, "plant %s %llu %d %.4f\n", name.c_str(), (unsigned long long)kv.second.id, kv.second.variant, kv.second.plantedAt);
+    }
+}
+bool TreePlants_LoadLine(const char* tok, FILE* f, const std::function<uint64_t(const char*)>& idOf) {
+    if (strcmp(tok, "plant") != 0) return false;
+    char name[256] = {};
+    unsigned long long id = 0; int variant = 0; double at = 0.0;
+    if (fscanf(f, " %255s %llu %d %lf", name, &id, &variant, &at) == 4) {
+        const uint64_t bodyId = idOf(name);
+        if (bodyId != 0) gTreePlants.Add(bodyId, { id, variant, at });
+    }
+    int ch; while ((ch = fgetc(f)) != EOF && ch != '\n') {} // consume the whole line: leftovers must not reach the token loop
+    return true;
+}
+void TreePlants_Reset() { gTreePlants.Clear(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -103,6 +130,19 @@ TEST(TreePlants, ChangeFeed) {
     EXPECT_FALSE(lastAdded);
 }
 
+TEST(TreePlants, ClearFiresClearedHook) {
+    TreePlantStore store;
+    int clears = 0;
+    store.cleared = [&] { ++clears; };
+    store.Add(5, { 42, 1, 3.0 });
+    EXPECT_EQ(clears, 0);
+    store.Clear();
+    EXPECT_EQ(clears, 1);
+    EXPECT_EQ(store.Count(), 0u);
+    store.Clear();
+    EXPECT_EQ(clears, 2); // also on an empty store
+}
+
 TEST(TreePlants, OnBodySortedAndAll) {
     TreePlantStore store;
     store.Add(2, { 10, 0, 1.0 });
@@ -125,5 +165,64 @@ TEST(TreePlants, OnBodySortedAndAll) {
     EXPECT_EQ(store.Count(), 5u);
     store.Clear();
     EXPECT_EQ(store.Count(), 0u);
+}
+
+TEST(TreePlants, SaveRoundTrip) {
+    TreePlants_Reset();
+    auto nameOf = [](uint64_t bodyId) -> std::string {
+        if (bodyId == 101) return "alpha";
+        if (bodyId == 202) return "beta";
+        return "";
+    };
+    auto idOf = [](const char* name) -> uint64_t {
+        if (strcmp(name, "alpha") == 0) return 101;
+        if (strcmp(name, "beta") == 0) return 202;
+        return 0;
+    };
+    EXPECT_TRUE(gTreePlants.Add(101, { 7, 2, 12.5 }));
+    EXPECT_TRUE(gTreePlants.Add(202, { 7, 0, 3.25 }));
+    EXPECT_TRUE(gTreePlants.Add(303, { 9, 1, 1.0 })); // unnamed body: must not survive the round trip
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    TreePlants_Save(f, nameOf);
+    fflush(f);
+    rewind(f);
+    TreePlants_Reset();
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) TreePlants_LoadLine(tok, f, idOf);
+    fclose(f);
+    auto all = gTreePlants.All(); // sorted by (bodyId, id)
+    ASSERT_EQ(all.size(), 2u);
+    EXPECT_EQ(all[0].first, 101u); EXPECT_EQ(all[0].second.id, 7u);
+    EXPECT_EQ(all[0].second.variant, 2); EXPECT_DOUBLE_EQ(all[0].second.plantedAt, 12.5);
+    EXPECT_EQ(all[1].first, 202u); EXPECT_EQ(all[1].second.id, 7u);
+    EXPECT_EQ(all[1].second.variant, 0); EXPECT_DOUBLE_EQ(all[1].second.plantedAt, 3.25);
+    EXPECT_EQ(gTreePlants.Find(303, 9), nullptr); // 303 stays out
+    EXPECT_NE(gTreePlants.Find(101, 7), gTreePlants.Find(202, 7)); // same id on two bodies stays separate
+    TreePlants_Reset();
+}
+
+TEST(TreePlants, LoadSkipsUnknownAndMalformed) {
+    TreePlants_Reset();
+    auto idOf = [](const char* name) -> uint64_t {
+        if (strcmp(name, "alpha") == 0) return 101;
+        return 0;
+    };
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    fputs("plant beta 1 0 1.0\nplant alpha 2 x 3.0\nplant alpha 3 1 -4.5\n", f);
+    rewind(f);
+    int consumed = 0;
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) if (TreePlants_LoadLine(tok, f, idOf)) ++consumed;
+    fclose(f);
+    EXPECT_EQ(consumed, 3);
+    EXPECT_EQ(gTreePlants.Count(), 1u);
+    const PlantedTree* p = gTreePlants.Find(101, 3);
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->variant, 1);
+    EXPECT_DOUBLE_EQ(p->plantedAt, -4.5);
+    EXPECT_EQ(gTreePlants.Find(101, 2), nullptr); // malformed fields: not added
+    TreePlants_Reset();
 }
 #endif

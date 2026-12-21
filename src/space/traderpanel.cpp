@@ -1,5 +1,6 @@
 #include "traderpanel.h"
 #include "trader.h"
+#include "llm/aischema.h"
 #include "gameui.h"
 #include <vector>
 
@@ -17,18 +18,18 @@ static std::vector<std::string> gLines; // display lines: what was said, what th
 static size_t gLastLineCount = 0;       // history line count at the last Draw
 static std::string gStatus;             // the last deal or refusal, drawn under the lines
 static bool gOpen = false;
-static bool gLoaded = false;
+static bool gStockLoaded = false;
 static bool gFocus = false;             // chunk 2: the panel has the keyboard
 
 void TraderPanel_Open(const std::string& traderName) {
     if (gOpen) return;
-    if (!gLoaded) {
-        // Once per process: a failed load or another trader's name leaves the panel shut and gLoaded false, so the next Open retries with its own name.
+    if (!gStockLoaded) {
+        // The stock file is loaded once per process and cached in gRecord; the name check below runs on every Open.
         std::string err;
-        const bool ok = Trader_LoadStock("resources/data/trader_stock.txt", &gRecord, &err);
-        if (!ok || gRecord.name != traderName) return;
-        gLoaded = true;
+        if (!Trader_LoadStock("resources/data/trader_stock.txt", &gRecord, &err)) return;
+        gStockLoaded = true;
     }
+    if (gRecord.name != traderName) return; // unknown trader name: the panel stays shut, in any test order
     gOpen = gFocus = true;
     gInput[0] = '\0';
     gLines.clear();
@@ -61,6 +62,20 @@ static void Send(const std::string& line) {
 
 void TraderPanel_TestSend(const std::string& line) { Send(line); }
 
+// (#3212) Deal status: side word, qty, item, total, unit price. The item comes from re-parsing the
+// validated reply (TraderTradeResult has no item); a parse failure keeps the old wording.
+static std::string DealStatusText(const std::string& replyText, const TraderTradeResult& trade) {
+    const std::string legacy = "sold/bought x" + std::to_string(trade.qty) + " for " + std::to_string(trade.price * trade.qty) + " copper";
+    AiJson obj;
+    if (!Ai_ParseTradeText(replyText, &obj, nullptr)) return legacy;
+    const AiJson* deal = obj.Get("deal");
+    const AiJson* side = deal ? deal->Get("side") : nullptr;
+    const AiJson* item = deal ? deal->Get("item") : nullptr;
+    if (!deal || deal->kind != AiJson::Obj || !side || side->kind != AiJson::Str || !item || item->kind != AiJson::Str) return legacy;
+    return std::string(side->s == "sell" ? "sold" : "bought") + " " + std::to_string(trade.qty) + " " + item->s +
+           " for " + std::to_string(trade.price * trade.qty) + " copper (" + std::to_string(trade.price) + " each)";
+}
+
 // Per-frame drive: pump the talk, then settle a finished one into the display lines and the status.
 static void Step() {
     Trader_TalkPump(gTalk);
@@ -68,7 +83,7 @@ static void Step() {
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
         gLines.push_back(Trader_PartialSpeech(gTalk.reply.text));
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
-                  : gTalk.trade.ok ? "sold/bought x" + std::to_string(gTalk.trade.qty) + " for " + std::to_string(gTalk.trade.price) + " copper"
+                  : gTalk.trade.ok ? DealStatusText(gTalk.reply.text, gTalk.trade)
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
         Trader_TalkCancel(gTalk);
     }
@@ -173,6 +188,17 @@ TEST(TraderPanel, FailedOpenLeavesPanelShut) {
     TraderPanel_Close();
 }
 
+TEST(TraderPanel, NameCheckRunsAfterFirstLoad) {
+    // (#3212) The name check must not be skipped once the stock file is cached.
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");                  // first load: caches the stock
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    TraderPanel_Close();
+    TraderPanel_Open("NoSuchTrader");          // stock cached, name still checked
+    EXPECT_FALSE(TraderPanel_IsOpen());
+    TraderPanel_Close();
+}
+
 TEST(TraderPanel, FallbackLineWhenLlmOff) {
     TraderPanelUnsetLlmEnv();
     TraderPanel_Open("Otto");
@@ -226,5 +252,16 @@ TEST(TraderPanel, EscapeClosesPanel) {
 
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev);
+}
+
+TEST(TraderPanel, DealStatusNamesItemAndTotal) {
+    TraderTradeResult trade;
+    trade.ok = true; trade.qty = 2; trade.price = 120;
+    EXPECT_EQ(DealStatusText("offer warm\nTwo eggs for you.\nsell egg 2 120\n", trade),
+              "sold 2 egg for 240 copper (120 each)");
+    trade.qty = 3; trade.price = 100;
+    EXPECT_EQ(DealStatusText("counter wry\nEggs are cheap.\nbuy egg 3 100\n", trade),
+              "bought 3 egg for 300 copper (100 each)");
+    EXPECT_EQ(DealStatusText("hello there\n", trade), "sold/bought x3 for 300 copper");
 }
 #endif

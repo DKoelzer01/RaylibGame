@@ -24,7 +24,7 @@ int HostTeam() { const int t = Teams_Of(PlayerId_Local()); return t ? t : Teams_
 // The bolt has ended and 1 s has passed since the Cast.
 bool BoltOver(ScenarioCtx& c) {
     c.waitingFor(TextFormat("the bolt to end (carriers %d, bob %.1f, his client %.1f)", SpellCarriers_Live(), BobHealth(), R.bob.vitals.health));
-    return c.clock - R.castAt >= 1.0 && (SpellCarriers_Live() == 0 || c.clock - R.castAt >= 6.0);
+    return c.t - R.castAt >= 1.0 && (SpellCarriers_Live() == 0 || c.t - R.castAt >= 6.0);
 }
 // A cast at bob that must not hurt him: the bolt ended at him all the same.
 void Unhurt(ScenarioCtx& c, const std::string& what) {
@@ -132,7 +132,7 @@ SCENARIO("magic/spell-pvp") {
         if (cast < 0) return true;
         if (cast == 0 || !BoltOver(c)) return false;
         const float now = BobHealth();
-        if (fabsf(R.bob.vitals.health - now) > 1.5f && c.clock - R.castAt < 3.0) return false;   // the next Vitals
+        if (fabsf(R.bob.vitals.health - now) > 1.5f && c.t - R.castAt < 3.0) return false;   // the next Vitals
         c.check("hit: the caster may hurt bob", SpellWorld_Hostile(c.world, kSpellLocalCaster, Bob()));
         c.eq("hit: the bolt ended at a player", Projectiles_Events(ProjEvent::Player) - R.playerEvents0, 1);
         c.between("hit: health bob lost on the server (Burn 12; the burn status may add a little)", R.hp0 - now, 12.0 - 1e-3, 17.0);

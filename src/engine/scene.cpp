@@ -99,6 +99,10 @@ static Shader ShaderFromProgram(unsigned id) {
     return s;
 }
 
+// (#939) Bumped on every successful hot reload: GL may hand a new program the id of an unloaded one, so caches keyed by
+// program id (WaterLocsFor) also compare this.
+static unsigned g_hotShaderGen = 0;
+
 bool HotShader::reloadIfChanged(bool force) {
     // Two file stats per shader cost ~20 us each on Windows: 20 a frame was ~0.35 ms of the main
     // thread. Look at most twice a second (each shader keeps its own clock).
@@ -141,6 +145,7 @@ bool HotShader::reloadIfChanged(bool force) {
     }
     unload();
     shader = s;
+    ++g_hotShaderGen;
     TraceLog(LOG_WARNING, "Shader loaded: %s (id %u)", fsPath.c_str(), shader.id);
     return true;
 }
@@ -176,6 +181,8 @@ extern "C" {
     extern PfnStencilOp glad_glStencilOp;
     typedef void (*PfnGetIntegerv)(unsigned int, int*);
     extern PfnGetIntegerv glad_glGetIntegerv;
+    typedef void (*PfnDepthFunc)(unsigned int);
+    extern PfnDepthFunc glad_glDepthFunc;
 }
 // Hand the queued commands to the GPU now (pass boundaries): without this the driver held the whole frame
 // until the swap, so the GPU only started once the CPU had finished submitting, and CPU and GPU ran one
@@ -463,6 +470,85 @@ static float AerialHazeShare(float atmDensity, float viewScale) {
     return atmDensity * std::clamp(viewScale, 0.0f, 8.0f) / 35000.0f; // base haze scale: ~35 km to fade a third
 }
 
+// (#4854) per-frame GetShaderLocation count in the sky setup. Mirrors the haze loop and dome
+// block of Scene::drawScene; update together.
+static int SkyHazeShaderLookups(bool hazeLut) { return 1 + (hazeLut ? 4 : 0); } // skyHaze + 4 LUT uniforms
+static int SkyDomeLookups(bool skyLut) { return 15 + (skyLut ? 8 : 0); }        // 12 sun/cloud + skyPhys/skyViewLut/skyTransLut + 8 LUT extras
+
+// (#939) Tree-depth uniform locations, once per program and hot-reload generation (a reload may keep the id).
+struct TreeDepthLocs {
+    unsigned int prog = 0, gen = 0;
+    int viewProj = -1, time = -1, model = -1, fade = -1, viewPos = -1, farForest = -1, variation = -1;
+};
+template <class Lookup>
+static TreeDepthLocs& TreeDepth_Locs(Shader& ts, Lookup lookup) {
+    static TreeDepthLocs c;
+    if (c.prog != ts.id || c.gen != g_hotShaderGen) {
+        c.prog = ts.id;
+        c.gen = g_hotShaderGen;
+        c.viewProj = lookup(ts, "matViewProj");
+        c.time = lookup(ts, "time");
+        c.model = lookup(ts, "matModel");
+        c.fade = lookup(ts, "fadeEnd");
+        c.viewPos = lookup(ts, "viewPos");
+        c.farForest = lookup(ts, "farForest");
+        c.variation = lookup(ts, "treeVariationOff");
+    }
+    return c;
+}
+
+// (#939) true = the value changed since the last call (the caller must SetShaderValue), false = skip. Pure, no GL.
+template <class T>
+bool UniformGateSet(T& last, const T& v) {
+    if (last == v) return false;
+    last = v;
+    return true;
+}
+
+// (#939) Uniform locations per water program (water.shader, waterSurface.shader), keyed by program id:
+// a reload hands in a new program, so the stale entry is refetched. Pattern of BiomeTint_Bind.
+struct WaterLocs {
+    unsigned int prog = 0, gen = 0;
+    int viewPos = -1, sunDir = -1, skyColor = -1, fogColor = -1, fogDensity = -1, time = -1;
+    int ssrOn = -1, farCalm = -1, thickOn = -1, filmDrape = -1, causticsOn = -1;
+    int ssrColor = -1, ssrDepth = -1, ssrSize = -1, ssrViewProj = -1;
+    int texOrigin = -1, clipMax = -1, sunOccluder = -1, hfMode = -1;
+    int vSsrOn = -1, vFarCalm = -1, vThickOn = -1, vFilmDrape = -1, vCausticsOn = -1; // -1 sentinel: the switches are 0/1
+};
+static WaterLocs g_waterLocs[2];
+static WaterLocs& WaterLocsFor(Shader& s) {
+    for (WaterLocs& w : g_waterLocs) if (w.prog == s.id && w.gen == g_hotShaderGen) return w;
+    // A miss: a new program, or the same id after a hot reload (stale locations and stale switch values: refetch, re-set).
+    WaterLocs* slot = nullptr;
+    for (WaterLocs& w : g_waterLocs) if (w.prog == s.id) slot = &w;
+    static int next = 0;
+    if (!slot) slot = &g_waterLocs[next++ % 2];
+    WaterLocs& w = *slot;
+    w = WaterLocs{};
+    w.prog = s.id;
+    w.gen = g_hotShaderGen;
+    w.viewPos = GetShaderLocation(s, "viewPos");
+    w.sunDir = GetShaderLocation(s, "sunDir");
+    w.skyColor = GetShaderLocation(s, "skyColor");
+    w.fogColor = GetShaderLocation(s, "fogColor");
+    w.fogDensity = GetShaderLocation(s, "fogDensity");
+    w.time = GetShaderLocation(s, "time");
+    w.ssrOn = GetShaderLocation(s, "ssrOn");
+    w.farCalm = GetShaderLocation(s, "farCalm");
+    w.thickOn = GetShaderLocation(s, "thickOn");
+    w.filmDrape = GetShaderLocation(s, "filmDrape");
+    w.causticsOn = GetShaderLocation(s, "causticsOn");
+    w.ssrColor = GetShaderLocation(s, "ssrColor");
+    w.ssrDepth = GetShaderLocation(s, "ssrDepth");
+    w.ssrSize = GetShaderLocation(s, "ssrSize");
+    w.ssrViewProj = GetShaderLocation(s, "ssrViewProj");
+    w.texOrigin = GetShaderLocation(s, "chunkTexOrigin");
+    w.clipMax = GetShaderLocation(s, "chunkClipMax");
+    w.sunOccluder = GetShaderLocation(s, "sunOccluder");
+    w.hfMode = GetShaderLocation(s, "hfMode");
+    return w;
+}
+
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
@@ -677,24 +763,28 @@ void Scene::drawScene(int gamestate) {
                 shadowCtx.cullAxisRadius = halfExtent * 1.4143f; // the ortho box's corners
                 for (const auto& obj : objects) obj->drawDepthOnly(shadowCtx);
                 for (const auto& obj : rootObject.children) obj->drawDepthOnly(shadowCtx);
+                // (#4881) the cascade's time by caster: terrain and parts here, trees below, art in the cascade's own mark.
+                // Splits the GPU time too with RAYLIBGAME_GPU_FINE=1.
+                GpuTimer_CpuMark(wide ? "shadow:wide:terrain+parts" : probe ? "shadow:far:terrain+parts" : "shadow:near:terrain+parts");
                 // Trees and bushes: the instanced tree vertex shader (same sway) with the depth-only
                 // fragment shader.
                 if (treeDepth.shader.id > 0 && foliageEnabled && !wide) { // (the wide cascade: terrain and parts only, #138)
                     rlDrawRenderBatchActive();
                     Shader& ts = treeDepth.shader;
                     rlEnableShader(ts.id);
-                    rlSetUniformMatrix(GetShaderLocation(ts, "matViewProj"), outMatrix);
+                    auto tdLocs = TreeDepth_Locs(ts, [](const Shader& s, const char* n) { return GetShaderLocation(s, n); });
+                    rlSetUniformMatrix(tdLocs.viewProj, outMatrix);
                     const float now = (float)fmod(GameClock(), 3600.0);
-                    rlSetUniform(GetShaderLocation(ts, "time"), &now, RL_SHADER_UNIFORM_FLOAT, 1);
+                    rlSetUniform(tdLocs.time, &now, RL_SHADER_UNIFORM_FLOAT, 1);
             Wind_Bind(ts, renderOrigin, 10); // the wind field (#650)
                     RenderContext tctx = shadowCtx;
                     tctx.treeShader = &ts;
-                    tctx.treeModelLoc = GetShaderLocation(ts, "matModel");
+                    tctx.treeModelLoc = tdLocs.model;
                     tctx.treeOccluderLoc = tctx.treeBarkLoc = tctx.treeLeafLoc = -1;
                     // Casters fade with the main view's distance fade (tree_depth.fs, #541): from the real camera.
-                    tctx.treeFadeLoc = GetShaderLocation(ts, "fadeEnd");
-                    rlSetUniform(GetShaderLocation(ts, "viewPos"), &camera.position, RL_SHADER_UNIFORM_VEC3, 1);
-                    { const float ff = FarForestOn(), tv = TreeVariationOff(); rlSetUniform(GetShaderLocation(ts, "farForest"), &ff, RL_SHADER_UNIFORM_FLOAT, 1); rlSetUniform(GetShaderLocation(ts, "treeVariationOff"), &tv, RL_SHADER_UNIFORM_FLOAT, 1); }
+                    tctx.treeFadeLoc = tdLocs.fade;
+                    rlSetUniform(tdLocs.viewPos, &camera.position, RL_SHADER_UNIFORM_VEC3, 1);
+                    { const float ff = FarForestOn(), tv = TreeVariationOff(); rlSetUniform(tdLocs.farForest, &ff, RL_SHADER_UNIFORM_FLOAT, 1); rlSetUniform(tdLocs.variation, &tv, RL_SHADER_UNIFORM_FLOAT, 1); }
                     for (const auto& obj : objects)
                         if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->isActive && p->trees) {
                             p->trees->setShadowSun(p->dirToLocal(shadowSun));
@@ -702,6 +792,7 @@ void Scene::drawScene(int gamestate) {
                         }
                     rlDisableShader();
                 }
+                if (!wide) GpuTimer_CpuMark(probe ? "shadow:far:trees" : "shadow:near:trees"); // (#4881)
                 if (!wide) ArtDraw_DrawDepth(outMatrix); // (#2454) art models, as the trees: the near cascades only
             EndMode3D();
         EndTextureMode();
@@ -875,7 +966,9 @@ void Scene::drawScene(int gamestate) {
     if (atmosphere.enabled && SkyPhys_On())
         SkyPhys_Update(atmosphere.radius, atmosphere.radius + atmosphere.height, Vector3Distance(camera.position, atmosphere.centre), Vector3DotProduct(atmUp, sun));
     GpuTimer_Mark("sky:luts"); // (#2143) the sky's parts apart
+    int skyLocs = 0; // (#4854) sky uniform lookups this frame
     {   // #142: the physical haze colour on lit surfaces (skyphys_haze.glsl): its LUT (#819) on unit 15, by the air and weather.
+        PROFILE_SCOPE("sky haze uniforms"); // (#4854)
         const unsigned lut = atmosphere.enabled ? SkyPhys_HazeTexture() : 0;
         const bool underwaterFog = effFogDensity >= 0.06f;
         const float haze = lut && !underwaterFog ? atmDensity * (1.0f - 0.6f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
@@ -884,6 +977,7 @@ void Scene::drawScene(int gamestate) {
         for (HotShader* hs : { &lighting, &trees, &water, &parts, &waterSurface }) {
             Shader& sh = hs->shader;
             if (hs == &waterSurface && sh.id == 0) continue; // not loaded: its switches are off (#3451)
+            skyLocs += SkyHazeShaderLookups(lut != 0); // (#4854)
             SetShaderValue(sh, GetShaderLocation(sh, "skyHaze"), &haze, SHADER_UNIFORM_FLOAT);
             if (!lut) continue;
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeLut"), &kSkyUnit, SHADER_UNIFORM_INT);
@@ -923,58 +1017,68 @@ void Scene::drawScene(int gamestate) {
         rlDisableDepthMask();
         if (drawSkybox) DrawModel(skybox, (Vector3){0, 0, 0}, 1.0f, WHITE); // skybox.vs strips translation and scales the cube
         GpuTimer_Mark("sky:stars");
-        if (drawSkybox) {
+        // (#4884) RAYLIBGAME_SKY_AFTER_OPAQUE=1 (A/B, default off): the dome is drawn after the opaque pass (before the SSR
+        // resolve), where the depth test rejects it behind terrain, instead of over the whole screen first.
+        static const bool skyAfterOpaque = EnvFlag("RAYLIBGAME_SKY_AFTER_OPAQUE");
+        const bool skyLate = skyAfterOpaque && revZ && drawSkybox;
+        auto drawDome = [&]() {
             // The sky (and the sun disc, also in space) blended over the stars.
-            Shader& as = atmosphereShader.shader;
-            SetShaderValue(as, GetShaderLocation(as, "sunDir"), &sun, SHADER_UNIFORM_VEC3);
-            SetShaderValue(as, GetShaderLocation(as, "upDir"), &atmUp, SHADER_UNIFORM_VEC3);
-            SetShaderValue(as, GetShaderLocation(as, "density"), &atmDensity, SHADER_UNIFORM_FLOAT);
-            const float overcast = std::clamp(weatherCloud, 0.0f, 1.0f) * std::min(1.0f, atmDensity * 3.0f);
-            SetShaderValue(as, GetShaderLocation(as, "overcast"), &overcast, SHADER_UNIFORM_FLOAT);
-            {   // Clouds: the camera in the planet's frame, and the layer's radius (none without air).
-                const Vector3 rel = Vector3Subtract(camera.position, atmosphere.centre);
-                const Vector3 camLocal = Vector3Add(Vector3Add(Vector3Scale(atmosphere.toLocalX, rel.x), Vector3Scale(atmosphere.toLocalY, rel.y)), Vector3Scale(atmosphere.toLocalZ, rel.z));
-                const float shell = atmosphere.enabled ? atmosphere.radius + atmosphere.cloudHeight : 0.0f;
-                const float cover = std::clamp(weatherCloud, 0.0f, 1.0f);
-                SetShaderValue(as, GetShaderLocation(as, "camLocal"), &camLocal, SHADER_UNIFORM_VEC3);
-                SetShaderValue(as, GetShaderLocation(as, "toLocalX"), &atmosphere.toLocalX, SHADER_UNIFORM_VEC3);
-                SetShaderValue(as, GetShaderLocation(as, "toLocalY"), &atmosphere.toLocalY, SHADER_UNIFORM_VEC3);
-                SetShaderValue(as, GetShaderLocation(as, "toLocalZ"), &atmosphere.toLocalZ, SHADER_UNIFORM_VEC3);
-                SetShaderValue(as, GetShaderLocation(as, "cloudShell"), &shell, SHADER_UNIFORM_FLOAT);
-                SetShaderValue(as, GetShaderLocation(as, "cloudDrift"), &cloudDrift, SHADER_UNIFORM_VEC3);
-                SetShaderValue(as, GetShaderLocation(as, "cloudCover"), &cover, SHADER_UNIFORM_FLOAT);
-                const float bolt[4] = { lightningDir.x, lightningDir.y, lightningDir.z, atmosphere.enabled ? std::clamp(lightning, 0.0f, 1.0f) : 0.0f }; // (#1162)
-                SetShaderValue(as, GetShaderLocation(as, "lightning"), bolt, SHADER_UNIFORM_VEC4);
-            }
-            {   // #142: the physical sky (the LUT in the dome material's emission slot, as the wide shadow map rides in the terrain's)
-                const unsigned lut = atmosphere.enabled ? SkyPhys_SkyViewTexture() : 0;
-                const float on = lut ? 1.0f : 0.0f;
-                SetShaderValue(as, GetShaderLocation(as, "skyPhys"), &on, SHADER_UNIFORM_FLOAT);
-                as.locs[SHADER_LOC_MAP_EMISSION] = GetShaderLocation(as, "skyViewLut");
-                atmosphereDome.materials[0].maps[MATERIAL_MAP_EMISSION].texture = Texture2D{ lut, 192, 108, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
-                if (lut) {
-                    const float dist = Vector3Distance(camera.position, atmosphere.centre), Rt0 = atmosphere.radius + atmosphere.height;
-                    const float vh = SkyPhys_LutHeight(atmosphere.radius, Rt0, dist), R = SkyPhys_LutR(), Rt = SkyPhys_LutRt();
-                    const float horizon[2] = { atmosphere.radius, std::max(dist, atmosphere.radius + 0.5f) }; // the real horizon (remapped to the shell's)
-                    SetShaderValue(as, GetShaderLocation(as, "skyRealHorizon"), horizon, SHADER_UNIFORM_VEC2);
-                    const float tint = SkyPhys_Tint(), expo = SkyPhys_Exposure();
-                    SetShaderValue(as, GetShaderLocation(as, "skyViewHeight"), &vh, SHADER_UNIFORM_FLOAT);
-                    SetShaderValue(as, GetShaderLocation(as, "skyR"), &R, SHADER_UNIFORM_FLOAT);
-                    SetShaderValue(as, GetShaderLocation(as, "skyRt"), &Rt, SHADER_UNIFORM_FLOAT);
-                    SetShaderValue(as, GetShaderLocation(as, "skyPhysTint"), &tint, SHADER_UNIFORM_FLOAT);
-                    SetShaderValue(as, GetShaderLocation(as, "skyPhysExposure"), &expo, SHADER_UNIFORM_FLOAT);
-                    // #142 later slices: the limb from orbit and clouds lit from the LUTs (RAYLIBGAME_SKY_LIMB=0 / RAYLIBGAME_SKY_CLOUDS_LUT=0: off)
-                    static const float extras[2] = { getenv("RAYLIBGAME_SKY_LIMB") && atoi(getenv("RAYLIBGAME_SKY_LIMB")) == 0 ? 0.0f : 1.0f,
-                                                     getenv("RAYLIBGAME_SKY_CLOUDS_LUT") && atoi(getenv("RAYLIBGAME_SKY_CLOUDS_LUT")) == 0 ? 0.0f : 1.0f };
-                    SetShaderValue(as, GetShaderLocation(as, "skyExtras"), extras, SHADER_UNIFORM_VEC2);
-                    SetShaderValue(as, GetShaderLocation(as, "skyAirTop"), &Rt0, SHADER_UNIFORM_FLOAT);
+            {   // (#4854) the dome's uniform block, timed on its own; the draw below stays outside the zone
+                PROFILE_SCOPE("sky dome uniforms");
+                Shader& as = atmosphereShader.shader;
+                SetShaderValue(as, GetShaderLocation(as, "sunDir"), &sun, SHADER_UNIFORM_VEC3);
+                SetShaderValue(as, GetShaderLocation(as, "upDir"), &atmUp, SHADER_UNIFORM_VEC3);
+                SetShaderValue(as, GetShaderLocation(as, "density"), &atmDensity, SHADER_UNIFORM_FLOAT);
+                const float overcast = std::clamp(weatherCloud, 0.0f, 1.0f) * std::min(1.0f, atmDensity * 3.0f);
+                SetShaderValue(as, GetShaderLocation(as, "overcast"), &overcast, SHADER_UNIFORM_FLOAT);
+                {   // Clouds: the camera in the planet's frame, and the layer's radius (none without air).
+                    const Vector3 rel = Vector3Subtract(camera.position, atmosphere.centre);
+                    const Vector3 camLocal = Vector3Add(Vector3Add(Vector3Scale(atmosphere.toLocalX, rel.x), Vector3Scale(atmosphere.toLocalY, rel.y)), Vector3Scale(atmosphere.toLocalZ, rel.z));
+                    const float shell = atmosphere.enabled ? atmosphere.radius + atmosphere.cloudHeight : 0.0f;
+                    const float cover = std::clamp(weatherCloud, 0.0f, 1.0f);
+                    SetShaderValue(as, GetShaderLocation(as, "camLocal"), &camLocal, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(as, GetShaderLocation(as, "toLocalX"), &atmosphere.toLocalX, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(as, GetShaderLocation(as, "toLocalY"), &atmosphere.toLocalY, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(as, GetShaderLocation(as, "toLocalZ"), &atmosphere.toLocalZ, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(as, GetShaderLocation(as, "cloudShell"), &shell, SHADER_UNIFORM_FLOAT);
+                    SetShaderValue(as, GetShaderLocation(as, "cloudDrift"), &cloudDrift, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(as, GetShaderLocation(as, "cloudCover"), &cover, SHADER_UNIFORM_FLOAT);
+                    const float bolt[4] = { lightningDir.x, lightningDir.y, lightningDir.z, atmosphere.enabled ? std::clamp(lightning, 0.0f, 1.0f) : 0.0f }; // (#1162)
+                    SetShaderValue(as, GetShaderLocation(as, "lightning"), bolt, SHADER_UNIFORM_VEC4);
                 }
-                as.locs[SHADER_LOC_MAP_OCCLUSION] = GetShaderLocation(as, "skyTransLut"); // (the transmittance LUT in the occlusion slot)
-                atmosphereDome.materials[0].maps[MATERIAL_MAP_OCCLUSION].texture = Texture2D{ lut ? SkyPhys_TransmittanceTexture() : 0u, 256, 64, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
+                {   // #142: the physical sky (the LUT in the dome material's emission slot, as the wide shadow map rides in the terrain's)
+                    const unsigned lut = atmosphere.enabled ? SkyPhys_SkyViewTexture() : 0;
+                    const float on = lut ? 1.0f : 0.0f;
+                    SetShaderValue(as, GetShaderLocation(as, "skyPhys"), &on, SHADER_UNIFORM_FLOAT);
+                    as.locs[SHADER_LOC_MAP_EMISSION] = GetShaderLocation(as, "skyViewLut");
+                    atmosphereDome.materials[0].maps[MATERIAL_MAP_EMISSION].texture = Texture2D{ lut, 192, 108, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
+                    if (lut) {
+                        const float dist = Vector3Distance(camera.position, atmosphere.centre), Rt0 = atmosphere.radius + atmosphere.height;
+                        const float vh = SkyPhys_LutHeight(atmosphere.radius, Rt0, dist), R = SkyPhys_LutR(), Rt = SkyPhys_LutRt();
+                        const float horizon[2] = { atmosphere.radius, std::max(dist, atmosphere.radius + 0.5f) }; // the real horizon (remapped to the shell's)
+                        SetShaderValue(as, GetShaderLocation(as, "skyRealHorizon"), horizon, SHADER_UNIFORM_VEC2);
+                        const float tint = SkyPhys_Tint(), expo = SkyPhys_Exposure();
+                        SetShaderValue(as, GetShaderLocation(as, "skyViewHeight"), &vh, SHADER_UNIFORM_FLOAT);
+                        SetShaderValue(as, GetShaderLocation(as, "skyR"), &R, SHADER_UNIFORM_FLOAT);
+                        SetShaderValue(as, GetShaderLocation(as, "skyRt"), &Rt, SHADER_UNIFORM_FLOAT);
+                        SetShaderValue(as, GetShaderLocation(as, "skyPhysTint"), &tint, SHADER_UNIFORM_FLOAT);
+                        SetShaderValue(as, GetShaderLocation(as, "skyPhysExposure"), &expo, SHADER_UNIFORM_FLOAT);
+                        // #142 later slices: the limb from orbit and clouds lit from the LUTs (RAYLIBGAME_SKY_LIMB=0 / RAYLIBGAME_SKY_CLOUDS_LUT=0: off)
+                        static const float extras[2] = { getenv("RAYLIBGAME_SKY_LIMB") && atoi(getenv("RAYLIBGAME_SKY_LIMB")) == 0 ? 0.0f : 1.0f,
+                                                         getenv("RAYLIBGAME_SKY_CLOUDS_LUT") && atoi(getenv("RAYLIBGAME_SKY_CLOUDS_LUT")) == 0 ? 0.0f : 1.0f };
+                        SetShaderValue(as, GetShaderLocation(as, "skyExtras"), extras, SHADER_UNIFORM_VEC2);
+                        SetShaderValue(as, GetShaderLocation(as, "skyAirTop"), &Rt0, SHADER_UNIFORM_FLOAT);
+                    }
+                    as.locs[SHADER_LOC_MAP_OCCLUSION] = GetShaderLocation(as, "skyTransLut"); // (the transmittance LUT in the occlusion slot)
+                    atmosphereDome.materials[0].maps[MATERIAL_MAP_OCCLUSION].texture = Texture2D{ lut ? SkyPhys_TransmittanceTexture() : 0u, 256, 64, 1, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 };
+                    skyLocs += SkyDomeLookups(lut != 0); // (#4854)
+                }
+                atmosphereDome.materials[0].shader = as;
             }
-            atmosphereDome.materials[0].shader = as;
             DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
-        }
+        };
+        if (drawSkybox && !skyLate) drawDome();
+        if (!skyLate) Profiler_Counter("loc lookups: sky", skyLocs); // (#4854; with the late dome it counts at the late draw)
         rlEnableBackfaceCulling();
         rlEnableDepthMask();
         GpuTimer_Mark("sky");
@@ -1093,20 +1197,22 @@ void Scene::drawScene(int gamestate) {
             // The height surface's program (#3451: water.fs with its own vertex stage) gets the same; not loaded: skipped.
             for (Shader* s : { &ws, &waterSurface.shader }) {
                 if (s->id == 0) continue;
-                SetShaderValue(*s, GetShaderLocation(*s, "viewPos"), &camera.position, SHADER_UNIFORM_VEC3);
-                SetShaderValue(*s, GetShaderLocation(*s, "sunDir"), &lightDirection, SHADER_UNIFORM_VEC3);
-                SetShaderValue(*s, GetShaderLocation(*s, "skyColor"), &skyHorizon, SHADER_UNIFORM_VEC3);
-                SetShaderValue(*s, GetShaderLocation(*s, "fogColor"), &effFog, SHADER_UNIFORM_VEC3);
-                SetShaderValue(*s, GetShaderLocation(*s, "fogDensity"), &effFogDensity, SHADER_UNIFORM_FLOAT);
-                SetShaderValue(*s, GetShaderLocation(*s, "time"), &now, SHADER_UNIFORM_FLOAT);
+                WaterLocs& L = WaterLocsFor(*s);
+                SetShaderValue(*s, L.viewPos, &camera.position, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, L.sunDir, &lightDirection, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, L.skyColor, &skyHorizon, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, L.fogColor, &effFog, SHADER_UNIFORM_VEC3);
+                SetShaderValue(*s, L.fogDensity, &effFogDensity, SHADER_UNIFORM_FLOAT);
+                SetShaderValue(*s, L.time, &now, SHADER_UNIFORM_FLOAT);
             }
             ctx.waterSurfaceShader = waterSurface.shader.id ? &waterSurface.shader : nullptr;
             waterMaterial.shader = ws;
             ctx.waterMaterial = &waterMaterial;
-            ctx.waterTexOriginLoc = GetShaderLocation(ws, "chunkTexOrigin");
-            ctx.waterClipLoc = GetShaderLocation(ws, "chunkClipMax");
-            ctx.waterOccluderLoc = GetShaderLocation(ws, "sunOccluder");
-            ctx.waterHandLoc = GetShaderLocation(ws, "hfMode");
+            const WaterLocs& Lw = WaterLocsFor(ws);
+            ctx.waterTexOriginLoc = Lw.texOrigin;
+            ctx.waterClipLoc = Lw.clipMax;
+            ctx.waterOccluderLoc = Lw.sunOccluder;
+            ctx.waterHandLoc = Lw.hfMode;
         };
         prepareWater();
         if (!farBodies.empty() || farExtra) {
@@ -1263,6 +1369,20 @@ void Scene::drawScene(int gamestate) {
         }
         GpuTimer_Mark("grass");
         KickGpu();
+        if (skyLate) {   // (#4884) reverse-Z: the dome sits at depth 0, so GEQUAL keeps it to the pixels nothing opaque covered
+            int prevFunc = 0x0201; // GL_LESS, only if the query is missing
+            if (glad_glGetIntegerv) glad_glGetIntegerv(0x0B74, &prevFunc); // GL_DEPTH_FUNC
+            glad_glDepthFunc(0x0206); // GL_GEQUAL
+            rlDisableBackfaceCulling();
+            rlDisableDepthMask();
+            drawDome();
+            rlEnableBackfaceCulling();
+            rlEnableDepthMask();
+            glad_glDepthFunc((unsigned int)prevFunc);
+            Profiler_Counter("loc lookups: sky", skyLocs);
+            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky still measures it
+            KickGpu();
+        }
 
         // (#1164 part 3) Screen-space reflections on the water: the opaque scene so far, resolved, with this view's
         // matrix; the water shader marches its reflected ray through the depth and falls back to the sky. Reverse-Z only
@@ -1292,18 +1412,19 @@ void Scene::drawScene(int gamestate) {
             for (Shader* s : { &water.shader, &waterSurface.shader }) { // the height surface's program too, when loaded (#3451)
                 if (s->id == 0) continue;
                 Shader& ws = *s;
-                SetShaderValue(ws, GetShaderLocation(ws, "ssrOn"), &on, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "farCalm"), &farCalm, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "thickOn"), &thickOn, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "filmDrape"), &filmDrape, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "causticsOn"), &causticsOn, SHADER_UNIFORM_INT);
+                WaterLocs& L = WaterLocsFor(ws);
+                if (UniformGateSet(L.vSsrOn, on)) SetShaderValue(ws, L.ssrOn, &on, SHADER_UNIFORM_INT);
+                if (UniformGateSet(L.vFarCalm, farCalm)) SetShaderValue(ws, L.farCalm, &farCalm, SHADER_UNIFORM_INT);
+                if (UniformGateSet(L.vThickOn, thickOn)) SetShaderValue(ws, L.thickOn, &thickOn, SHADER_UNIFORM_INT);
+                if (UniformGateSet(L.vFilmDrape, filmDrape)) SetShaderValue(ws, L.filmDrape, &filmDrape, SHADER_UNIFORM_INT);
+                if (UniformGateSet(L.vCausticsOn, causticsOn)) SetShaderValue(ws, L.causticsOn, &causticsOn, SHADER_UNIFORM_INT);
                 if (!ssr) continue;
                 const int u13 = 16, u14 = 17;
                 const float size[2] = { (float)sw, (float)sh };
-                SetShaderValue(ws, GetShaderLocation(ws, "ssrColor"), &u13, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "ssrDepth"), &u14, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "ssrSize"), size, SHADER_UNIFORM_VEC2);
-                SetShaderValueMatrix(ws, GetShaderLocation(ws, "ssrViewProj"), MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
+                SetShaderValue(ws, L.ssrColor, &u13, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, L.ssrDepth, &u14, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, L.ssrSize, size, SHADER_UNIFORM_VEC2);
+                SetShaderValueMatrix(ws, L.ssrViewProj, MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
             }
         }
         // Transparent pass (sea surfaces) after everything opaque. Depth writes stay on: where LOD
@@ -1577,5 +1698,45 @@ TEST(ShadowCascadeClip, NearKeepsTodaysValuesFarGetsItsOwn) {
     world.shadowFarDistance = 2000.0f;
     EXPECT_FLOAT_EQ(world.sunDistance, 500.0f);
     EXPECT_FLOAT_EQ(world.shadowFarDistance, 2000.0f);
+}
+
+// (#4854) The sky lookup counts mirror the haze loop and the dome block.
+TEST(SkyLocLookups, MirrorTheSkySetupBlocks) {
+    EXPECT_EQ(SkyHazeShaderLookups(false), 1); // skyHaze only (no haze LUT)
+    EXPECT_EQ(SkyHazeShaderLookups(true), 5);  // + skyHazeLut/Up/Sun/skyPhysTint
+    EXPECT_EQ(SkyDomeLookups(false), 15);      // the unconditional dome lookups
+    EXPECT_EQ(SkyDomeLookups(true), 23);       // + the 8 LUT extras
+}
+
+TEST(TreeDepthLocs, ResolvedOncePerProgramAndReResolvedOnNewId) {
+    int calls = 0;
+    Shader sh{}; sh.id = 7;
+    auto lookup = [&calls](const Shader&, const char*) { return ++calls; };
+    TreeDepthLocs& a = TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 7);
+    EXPECT_NE(a.viewProj, 0);
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 7) << "same program id: no re-query";
+    sh.id = 8; // a shader reload swaps the program
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 14) << "a new program id must re-resolve all 7";
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 14);
+    ++g_hotShaderGen; // a hot reload that keeps the same program id
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 21) << "same id, new reload generation must re-resolve all 7";
+}
+
+TEST(WaterUniformGate, UnchangedValuesSkipTheUpload) {
+    int i = -1; // the sentinel WaterLocs uses; the switches are 0/1, never -1
+    EXPECT_TRUE(UniformGateSet(i, 1));
+    EXPECT_FALSE(UniformGateSet(i, 1)); // unchanged: skip
+    EXPECT_TRUE(UniformGateSet(i, 0));  // changed: upload
+    EXPECT_EQ(i, 0);
+    float f = -1.0f;
+    EXPECT_TRUE(UniformGateSet(f, 0.5f));
+    EXPECT_FALSE(UniformGateSet(f, 0.5f));
+    EXPECT_TRUE(UniformGateSet(f, 0.25f));
+    EXPECT_FLOAT_EQ(f, 0.25f);
 }
 #endif

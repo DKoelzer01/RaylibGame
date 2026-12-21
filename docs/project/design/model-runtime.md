@@ -118,12 +118,12 @@ All step issues open on 2026-12-08. code_grep on staging 770d59b8 finds no `llm.
 | 1 | `llm.h` API, dev llama.cpp backend, settings stub, weights detection, scripted fallback | #3116 | UI/UX with core, S | 0, #3101 | open |
 | 2 | `.rbm` format, GGUF reader, rbmconvert, llmrun skeleton | #3117 | core, M | 0 | open |
 | 3 | Tokenizer | #3118 | core, M | 2 | open |
-| 4 | f32 reference and scalar twin forward pass, greedy decode | #3119 | core, M | 2, 3 | open |
+| 4 | f32 reference and scalar twin forward pass, greedy decode | #3119 | core, M | 2, 3 | Forward pass landed (PR #3243); goldens open (see "Step 4 status") |
 | 5 | AVX2 and AVX-512/VNNI kernels, row-chunk pool; llama.cpp comparison (baseline, not a gate) | #3120 | core, M | 4 | kernels, dispatch, pool, `llmrun bench` in review (see "Step 5 status") |
 | 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | compiler, masks, sampler and the masked decode loop in review (see "Step 6 status") |
-| 7a | Scheduler, queue, deadlines, cancellation, heartbeat | #3122 | core, S | 5 | open |
-| 7b | Two-segment KV with shared persona prefixes (Q8) | #3123 | core, S | 7a | open |
-| 8 | LoRA adapters, `.rba` format | #3124 | core, S | 5 | open |
+| 7a | Scheduler, queue, deadlines, cancellation, heartbeat | #3122 | core, S | 5 | Landed; llm_sched.cpp, tests LlmSchedTest.* (priority order, chunked prompts, cancel, deadlines, heartbeat, KV budget) |
+| 7b | Two-segment KV with shared persona prefixes (Q8) | #3123 | core, S | 7a | Landed; llm_prefix_cache.cpp (LlmPrefixCache.*) and shared prefixes in llm_sched.cpp (LlmSchedTest.SharedPrefixCountedOnce, SharedPrefixMatchesFresh) |
+| 8 | LoRA adapters, `.rba` format | #3124 | core, S | 5 | Landed; .rba format and adapters in llm_adapter.cpp / llm_lora.cpp (LlmLora.RbaRoundTrip, LlmLora.AddMatchesManual, LlmLora.AbsentAdapterLeavesYUnchanged) |
 | 7c | Batching across sequences and adapters | #3125 | core, S | 7b, 8 | open |
 | 7d | Responsiveness (live prefill, prewarm, clause streaming, talk-over cancel, addressee gate) | #3140 | core with UI/UX, M | 7a, 7b, 1 | open |
 | 9 | Bespoke backend behind `llm.h`; one trader NPC behind a flag, with #3105 | #3126 | UI/UX with core, M | 1, 6, 7b, 8, #3105 | open |
@@ -209,6 +209,12 @@ threads, so the whole forward pass is about 1.5x the matvec time and the pool wo
 a row): game frame p50 4.9 ms alone vs 4.8-5.4, p95 5.6-5.8 vs 5.9-7.3, p99 6.7-6.9 vs 6.6-9.0 with the runtime busy; the runtime itself loses 15-25% of its idle speed.
 Against the 0.3 s p50 / 1 s p95 first-token targets the current path misses by an order of magnitude on any prompt over ~10 tokens; the levers are batched prefill, the
 shared prefix cache (#3123), the pool in the forward pass and the 0.6B tier.
+
+## Step 4 status (#3119)
+Forward step 4 is implemented, PR #3243. Code in src/engine/llm/llm_forward.cpp: `Llm_ForwardToken`,
+`Llm_ForwardPrefill`, `Llm_ForwardSeqNoCache`, `Llm_ForwardRows`/`Llm_ForwardRowsRef`, greedy `Llm_Generate`;
+tests `LlmForward.*` (shapes both paths, determinism, `TwinCloseToRef`, generate determinism and stop id,
+no-cache equals cache). Still open: the two goldens vs llama.cpp (reference data needed; a Planner question is open).
 
 ## Open questions
 - #3087 / #3103 U1: whether to ask Anthropic for written permission to train on Claude outputs. Listed as open in the

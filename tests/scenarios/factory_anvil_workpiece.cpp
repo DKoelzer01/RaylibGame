@@ -5,10 +5,13 @@
 //   put on:  an iron bloom leaves the inventory and shows as the anvil's workpiece;
 //   off:     empty-handed, it comes back;
 //   forged:  on again, struck until it is an iron ingot: the finished piece is the workpiece, and RMB takes the ingot.
+//   graded:  (the forge session) that ingot put on as a hammer head's metal and struck until the head is done: each strike plays
+//            a stroke of its pattern, and the head taken off carries Forge_Quality's q (Fine at the bronze anvil, not Common).
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
 #include "inventory.h"
+#include "itemdata.h"
 #include "plots.h"
 #include "terraintool.h"
 #include "world.h"
@@ -22,13 +25,14 @@ int anvil = -1;
 int stage = 0;
 double at = 0.0;
 int strikes = 0;
+int headStrikes = 0;
 }
 
 SCENARIO("factory/anvil-workpiece") {
     s.tags = { "factory" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = 90.0;
+    s.timeout = 200.0;
     s.step("an anvil, and a bloom and a log in the inventory", 10.0, [](ScenarioCtx& c) {
         if (c.T < 1.0) return false;
         terrainTool.creative = false;
@@ -104,6 +108,33 @@ SCENARIO("factory/anvil-workpiece") {
         c.eq("the ingot is in the inventory", (int)inventory.count("iron_ingot"), 1);
         const std::string w = Factory::Workpiece(bodyId, plot->id, anvil);
         c.check("the anvil is bare", w.empty(), w);
+        stage = 0;
+        return true;
+    });
+    s.step("a struck head comes out Fine, not Common", 90.0, [](ScenarioCtx& c) {
+        Factory::Sync(c.world);
+        Factory::View(bodyId, plot->id, anvil);
+        if (stage == 0) {
+            if (c.t < 0.5) return false;
+            Factory::SetPick(bodyId, plot->id, anvil, "iron_hammer_head"); // (an ingot has several jobs: the head's)
+            c.check("the ingot is put on", BuildTool_AnvilRmb(bodyId, plot->id, anvil, "iron_ingot") == AnvilRmb::Put);
+            stage = 1; at = c.t; return false;
+        }
+        if (stage == 1) { // strikes as fast as the queue takes them (two ahead) until the head is the workpiece
+            if (Factory::Workpiece(bodyId, plot->id, anvil) == "iron_hammer_head") {
+                c.note("struck " + std::to_string(headStrikes) + " times");
+                c.check("taken off", BuildTool_AnvilRmb(bodyId, plot->id, anvil, "") == AnvilRmb::Took);
+                stage = 2; at = c.t; return false;
+            }
+            if (c.t > at + 0.25) { Factory::Strike(bodyId, plot->id, anvil); ++headStrikes; at = c.t; }
+            return false;
+        }
+        if (c.t < at + 0.5) return false;
+        int q = -1;
+        for (const InvSlot& sl : inventory.grid()) if (!sl.empty() && sl.id == "iron_hammer_head" && sl.hasData()) q = ItemData::GetInt(sl.data, "q", 100);
+        c.check("the head carries a forged quality", q >= 0);
+        c.check("Fine, not Common (110 and over)", q >= 110, std::to_string(q));
+        c.check("under the bronze anvil's cap", q <= 118, std::to_string(q));
         return true;
     });
 }

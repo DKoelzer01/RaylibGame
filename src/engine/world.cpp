@@ -1,4 +1,6 @@
 #include "world.h"
+#include <cstdio>
+#include <cstdlib>
 #include "profiler.h"
 #include "mainbudget.h"
 #include "frames.h"
@@ -146,7 +148,11 @@ namespace {
     std::atomic<int> gWaterInFlight{ 0 };      // water-only rebuilds queued or running (capped: they go ahead of view builds)
     std::atomic<long long> gWaterFullBuilds{ 0 }; // full chunk builds asked for by water (a node without its water cache)
     struct WaterToken { WaterToken() { ++gWaterInFlight; } ~WaterToken() { --gWaterInFlight; } }; // held by a water job's closure (run or dropped)
-    std::unique_ptr<JobSystem> jobs;
+    // The shared pool (#4978). jobsPtr is read lock-free, written under jobsM. jobsState: 0 open, 1 closing (WorldJobs_Shutdown is
+    // joining the workers), 2 closed. Only an open state may create the pool, so a job running during the join cannot build a new one.
+    std::atomic<JobSystem*> jobsPtr{ nullptr };
+    std::atomic<int> jobsState{ 0 };
+    std::mutex jobsM;
 
     std::unordered_map<uint64_t, Planetoid*> planetoidRegistry; // main thread only
     uint64_t nextPlanetoidId = 1;
@@ -157,12 +163,39 @@ namespace {
     long buildCount = 0;
 
     JobSystem& Jobs() {
-        if (!jobs) { jobs = std::make_unique<JobSystem>(); jobs->setBackgroundFrom(kBackgroundPriority); } // ring builds are background (#296)
-        return *jobs;
+        if (JobSystem* p = jobsPtr.load(std::memory_order_acquire)) return *p;
+        std::lock_guard<std::mutex> lock(jobsM);
+        if (JobSystem* p = jobsPtr.load(std::memory_order_acquire)) return *p;
+        if (jobsState.load() != 0) { fprintf(stderr, "WorldJobs() after WorldJobs_Shutdown(): the pool is closed (#4978)\n"); std::abort(); }
+        JobSystem* np = new JobSystem();
+        np->setBackgroundFrom(kBackgroundPriority); // ring builds are background (#296)
+        jobsPtr.store(np, std::memory_order_release);
+        return *np;
     }
 }
 
 JobSystem& WorldJobs() { return Jobs(); }
+// (#4978) A worker still running a tree-tile job read the function-local static CaveCache (voxel.cpp Caves()) while exit()
+// destroyed it. The pool is constant-initialised, so it was destroyed after that static. Called at the end of main, with the
+// statics alive: queued jobs are dropped, running ones finish, the workers are joined. The state turns closing before the join and
+// jobsPtr stays set until it ends: a running job that calls WorldJobs() gets the pool being destroyed (its submits are dropped,
+// ParallelParts then runs every part on the caller) and never builds a second pool.
+void WorldJobs_Shutdown() {
+    JobSystem* p;
+    {
+        std::lock_guard<std::mutex> lock(jobsM);
+        if (jobsState.load() != 0) return; // already closing or closed
+        p = jobsPtr.load();
+        jobsState.store(p ? 1 : 2);
+    }
+    if (!p) return;
+    delete p; // joins the workers
+    std::lock_guard<std::mutex> lock(jobsM);
+    jobsPtr.store(nullptr, std::memory_order_release);
+    jobsState.store(2);
+}
+bool WorldJobs_Closed() { return jobsState.load() == 2 && jobsPtr.load() == nullptr; }
+void WorldJobs_ReopenForTests() { std::lock_guard<std::mutex> lock(jobsM); if (jobsState.load() == 2) jobsState.store(0); }
 
 // ---------------------------------------------------------------------------------------------
 // Planetoid
@@ -1881,6 +1914,48 @@ void PlaceBodyOnOrbit(Planetoid& p) {
     p.linearVelocity = Vector3Add(parent.linearVelocity, { (float)(-s * v), 0.0f, (float)(c * v) });
 }
 
+// (#1279 part 3) A captured Belt rock moves ballistically under its orbit parent's gravity, in
+// fixed steps of kCaptureStep s (deterministic; leftover time carries in capturedAccum).
+constexpr double kCaptureStep = 0.05; // s: one integration step
+
+double CaptureMu(const Planetoid& b) { // as rocket.cpp's Mu: surface gravity times R squared, m^3/s^2
+    const double R = b.gravityRadius > 0.0f ? b.gravityRadius : (double)b.radius * b.scale;
+    return (double)b.surfaceGravity * R * R;
+}
+
+void CaptureStep(Planetoid& p, double dt) {
+    Planetoid* parent = p.orbitParent && Planetoid::find(p.orbitParentId) == p.orbitParent ? p.orbitParent : nullptr;
+    p.capturedAccum += dt;
+    while (p.capturedAccum >= kCaptureStep) {
+        p.capturedAccum -= kCaptureStep;
+        if (parent) {
+            const DVec3 rel = p.worldPos - parent->worldPos;
+            const double r = rel.length();
+            if (r > 1.0) p.linearVelocity = Vector3Add(p.linearVelocity, DVec3(rel * (-CaptureMu(*parent) / (r * r * r)) * kCaptureStep).toFloat());
+        }
+        p.worldPos = p.worldPos + DVec3(p.linearVelocity) * kCaptureStep;
+    }
+}
+
+// (#1279 part 3) Anchor a captured Belt rock: circularise it at its current radius about its orbit
+// parent, prograde in the parent's equatorial (XZ) plane as PlaceBodyOnOrbit does (the formula of
+// BeltCapture's anchor-velocity helper (chunk 1 adds it), inlined: engine does not include
+// space headers). The rock stays
+// captured: it rides the circular orbit ballistically; orbitRadius/orbitPhase stay as they are (a
+// captured rock never uses the analytic path). False when not captured, no valid orbit parent, or
+// on the parent's axis (no XZ radius).
+bool CaptureAnchor(Planetoid& p) {
+    if (!p.captured || !p.orbitParent || Planetoid::find(p.orbitParentId) != p.orbitParent) return false;
+    const Planetoid& parent = *p.orbitParent;
+    const DVec3 rel = p.worldPos - parent.worldPos;
+    const double r = rel.length(), tl = sqrt(rel.x * rel.x + rel.z * rel.z);
+    if (r <= 1.0 || tl <= 0.0) return false;
+    const double v = CaptureMu(parent) > 0.0 ? sqrt(CaptureMu(parent) / r) : 0.0; // m/s at radius r
+    p.linearVelocity = Vector3Add(parent.linearVelocity, DVec3(-rel.z * (v / tl), 0.0, rel.x * (v / tl)).toFloat());
+    p.capturedAccum = 0.0; // start the fixed steps fresh on the new circular orbit
+    return true;
+}
+
 void advanceBodies(Scene& world, float dt) {
     // Runs at the start of the frame, before the player/ship update, so riders follow this
     // frame's transform (spinning here after they moved left them one frame behind the surface).
@@ -1911,7 +1986,8 @@ void advanceBodies(Scene& world, float dt) {
             p->spinPhaseFor = p->spin;
             p->spinAngleSet = true;
         }
-        if (p->orbitParent) { PlaceBodyOnOrbit(*p); moved = true; } // parents come first in the list
+        if (p->captured) { CaptureStep(*p, (double)dt); moved = true; } // (#1279 part 3) captured: ballistic, not the analytic path
+        else if (p->orbitParent) { PlaceBodyOnOrbit(*p); moved = true; } // parents come first in the list
     }
     if (moved) world.syncRenderPositions();
     if (Star_Active()) world.sunDirection = Star_SunDirection(worldTime).toFloat(); // (#1273) light from the star's position
@@ -2047,6 +2123,23 @@ static void UpdateWater(Scene& world) {
         }
     }
 }
+
+// (#939) Tree update gate: true when TreeSystem::update must run this frame. frame: frames since
+// the last run (0 = never); forced: a tree-affecting event since.
+static bool TreeUpdateDue(Vector3 camLocal, const Vector3& lastCam, uint64_t frame, bool forced) {
+    if (frame == 0 || forced) return true;
+    if (frame % 10 == 0) return true; // safety net
+    return Vector3Distance(camLocal, lastCam) > 0.25f; // a cut/teleport moves it far
+}
+struct TreeGateState { Vector3 lastCam{ 0.0f, 0.0f, 0.0f }; uint64_t frame = 0; std::shared_ptr<const TerrainDeltas> lastEdits; };
+// One frame of the gate: true = run update now. A run sets frame to 1 (0 stays "never ran"); a skip counts up, so the
+// tenth call after a run runs again.
+static bool TreeGateStep(TreeGateState& g, Vector3 camLocal, bool forced) {
+    if (!TreeUpdateDue(camLocal, g.lastCam, g.frame, forced)) { ++g.frame; return false; }
+    g.frame = 1; g.lastCam = camLocal;
+    return true;
+}
+static std::unordered_map<uint64_t, TreeGateState> gTreeGates; // (#939) per body, keyed by body id
 
 void worldUpdate(Scene& world, float uploadBudgetMs) {
     PROFILE_FUNCTION();
@@ -2256,7 +2349,13 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             std::vector<Vector3> extra; // other interest centres on this body (#318)
             for (const InterestCentre& c : gInterestCentres) if (c.body == p->id) extra.push_back(c.local);
             p->trees->setInterest(std::move(extra));
-            p->trees->update(*p, p->toLocal(world.camera.position));
+            TreeGateState& g = gTreeGates[p->id]; // (#939)
+            const Vector3 camLocal = p->toLocal(world.camera.position);
+            const bool forced = g.lastEdits != p->edits; // an edit or a load swapped the body's deltas
+            if (TreeGateStep(g, camLocal, forced)) {
+                g.lastEdits = p->edits;
+                p->trees->update(*p, camLocal);
+            }
         }
 
     GpuTimer_CpuMark("w-trees");
@@ -2734,6 +2833,7 @@ void generateWorld(Scene& world) {
             // Planet terrain: radius is sea level, where gravity's reference surface sits too; the
             // LOD root must also cover the highest mountains.
             auto field = std::make_shared<PlanetField>(seed, radius, wp.airless);
+            field->setBodyResources(wp.resources); // (#1276) a moon places the ores its world file's resources list names (Luna: anorthite)
             const bool sandbox = gSandboxWorld && kind == BodyKind::Planet; // #662: a flat test plane (no bake, no trees)
             if (wp.newWorld) field->setGenParams(WorldGenParams_ForSave(WorldSavePath())); // #504: the New World screen's choice (defaults without one)
             if (sandbox) field->setSandbox();
@@ -4221,5 +4321,91 @@ TEST(BaseBlockCache, StaysBoundedAndEvictsTheLeastRecentlyUsed) {
     EXPECT_TRUE(cache.find(field, NodeKey{ 0, 0, 0, 0 }).base);
     cache.clear();
     EXPECT_EQ(0u, cache.size());
+}
+
+TEST(World, LunaFieldCarriesItsWorldFileResources) { // (#1276) the production path: worlds/luna.txt -> field -> anorthite pockets
+    const auto wp = WorldProfile_For("luna", BodyKind::Moon);
+    ASSERT_TRUE(wp) << "resources/data/worlds/luna.txt unread from the repo root";
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(7u, wp->radius, wp->airless); // built the way generateWorld builds a body's field
+    f.setBodyResources(wp->resources);          // the copy generateWorld now does
+    int anor = -1;
+    for (int i = 0; i < PlanetField::OreKindCount(); ++i) if (std::string(PlanetField::OreKindName(i)) == "anorthite") anor = i;
+    ASSERT_GE(anor, 0) << "ores.txt has no anorthite row";
+    int hits = 0, wrong = 0;
+    for (int i = 0; i < 10000; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 10000.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
+        const Vector3 dir = { rr * cosf(a), y, rr * sinf(a) };
+        const int k = f.oreKind(Vector3Scale(dir, f.radius + f.elevation(dir) - 10.0f), 10.0f);
+        if (k == anor) ++hits; else if (k >= 0) ++wrong;
+    }
+    EXPECT_GT(hits, 0) << "no anorthite pocket in 10000 samples 10 m under Luna's surface";
+    EXPECT_EQ(wrong, 0) << "the moon placed an ore worlds/luna.txt does not list";
+    PlanetField::tIgnoreBake = false;
+}
+
+// (#939) TreeUpdateDue: skips while still, runs on move, force or tenth frame.
+TEST(TreesUpdateGate, SkipsWhileStillRunsOnMoveForceOrTenthFrame) {
+    // First frame always runs.
+    EXPECT_TRUE(TreeUpdateDue({1,2,3}, {1,2,3}, 0, false));
+
+    // Frames 1..9 with camera still: skip.
+    for (uint64_t f = 1; f <= 9; ++f)
+        EXPECT_FALSE(TreeUpdateDue({1,2,3}, {1,2,3}, f, false));
+
+    // Camera moved 0.5 m: runs.
+    EXPECT_TRUE(TreeUpdateDue({1.5f, 2, 3}, {1, 2, 3}, 3, false));
+
+    // Camera moved 0.1 m: skips.
+    EXPECT_FALSE(TreeUpdateDue({1.1f, 2, 3}, {1, 2, 3}, 3, false));
+
+    // Forced (edit/load): runs.
+    EXPECT_TRUE(TreeUpdateDue({1,2,3}, {1,2,3}, 3, true));
+
+    // Frame 10 safety net: runs even if still.
+    EXPECT_TRUE(TreeUpdateDue({1,2,3}, {1,2,3}, 10, false));
+
+    // The stateful gate over a still camera: runs on call 1, skips calls 2..10, runs on call 11 (every 10th frame).
+    TreeGateState g;
+    const Vector3 c{ 1, 2, 3 };
+    EXPECT_TRUE(TreeGateStep(g, c, false));
+    for (int i = 0; i < 9; ++i) EXPECT_FALSE(TreeGateStep(g, c, false)) << "call " << i + 2;
+    EXPECT_TRUE(TreeGateStep(g, c, false));
+    EXPECT_FALSE(TreeGateStep(g, c, false));
+    EXPECT_TRUE(TreeGateStep(g, Vector3{ 5, 2, 3 }, false)); // a move runs at once
+    EXPECT_FALSE(TreeGateStep(g, Vector3{ 5, 2, 3 }, false));
+    EXPECT_TRUE(TreeGateStep(g, Vector3{ 5, 2, 3 }, true));  // a forced run
+}
+
+// (#1279 part 3) A captured rock on a circular orbit stays on it under fixed-step ballistic motion.
+TEST(BeltCapture, CapturedRockMovesBallistically) {
+    auto parent = MakeBody(DVec3(0, 0, 0), { 0, 0, 0 });
+    parent->surfaceGravity = 9.8f; parent->gravityRadius = 60000.0f;
+    auto rock = MakeBody(DVec3(200000.0, 0.0, 0.0), { 0, 0, 0 }, 100.0f);
+    rock->orbitParent = parent.get(); rock->orbitParentId = parent->id; rock->orbitRadius = 200000.0;
+    rock->linearVelocity = { 0.0f, 0.0f, (float)std::sqrt(CaptureMu(*parent) / 200000.0) }; // prograde circular
+    rock->captured = true;
+    for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep); // 100 s: ~42 km along the orbit
+    EXPECT_GT((rock->worldPos - DVec3(200000.0, 0.0, 0.0)).length(), 1000.0);       // it moved
+    EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0);     // stayed circular
+}
+
+// (#1279 part 3) Anchoring sets the circular orbit speed at the current radius, perpendicular to
+// the radius vector; the anchored rock then holds that radius under CaptureStep.
+TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
+    auto parent = MakeBody(DVec3(0, 0, 0), { 0, 0, 0 });
+    parent->surfaceGravity = 9.8f; parent->gravityRadius = 60000.0f; // mu = 9.8 * 60000^2
+    auto rock = MakeBody(DVec3(200000.0, 0.0, 0.0), { 0, 0, 0 }, 100.0f);
+    rock->orbitParent = parent.get(); rock->orbitParentId = parent->id; rock->orbitRadius = 200000.0;
+    rock->linearVelocity = { 0.0f, 0.0f, 100.0f }; // too slow for a circular orbit at 200 km
+    rock->captured = false;
+    EXPECT_FALSE(CaptureAnchor(*rock)); // not captured: refuses
+    rock->captured = true;
+    EXPECT_TRUE(CaptureAnchor(*rock));
+    EXPECT_NEAR(Vector3Length(rock->linearVelocity), std::sqrt(CaptureMu(*parent) / 200000.0), 1e-3);
+    EXPECT_FLOAT_EQ(rock->linearVelocity.x, 0.0f); // perpendicular to the +x radius, prograde +z
+    EXPECT_FLOAT_EQ(rock->linearVelocity.y, 0.0f);
+    for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep);
+    EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
 }
 #endif

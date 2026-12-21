@@ -26,6 +26,9 @@ class Inventory;
 void Structures_Update(Scene& world);   // once a second is plenty; cheap when nothing is near
 void Structures_Reset();                // a new or loaded world
 void Structures_SetEnabled(bool on);    // tests: off, no sites are built (--test-build counts every part on the planet)
+// Bench (#3244 E8): place nParts synthetic parts (50% Block, 30% Slab2, 20% Slope2) on a fresh plot near the spawn
+// through the real site path (RunJob, one call per simulated frame); prints one "bench: structure-place ..." line.
+void Structures_BenchPlace(Planetoid& body, int nParts);
 void Structures_Save(FILE* f);
 bool Structures_LoadLine(const char* tok, FILE* f);
 int Structures_SetCount();              // sets loaded (tests)
@@ -45,15 +48,28 @@ bool Structures_TestDungeon(Scene& world, Planetoid& body, Vector3 nearLocal, Ve
 // inside its walls with no part in them (-1: not built) and how many of those are solid ground.
 struct StructureInterior { std::string set, skip; int cells = 0, solid = 0; }; // skip: why it wasn't built (cells -1)
 std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid& body, Vector3 nearLocal);
+// Tests (#3159): up to maxPlans pool-set plans (planned_ruin, planned_camp) built forced round a point; per plan:
+// parts placed, interior cells that are solid ground, chests filled, validator issues ("V3: ...").
+struct StructurePlanResult { std::string set; int plan = -1; int parts = 0; int groundInside = 0; uint32_t plot = 0; std::vector<int> chests; Vector3 centerLocal{}; float halfSpan = 0.0f; bool hasDoor = false; Vector3 doorLocal{}, doorOut{}; float doorDist = 7.0f; bool hasWindow = false; Vector3 windowLocal{}, windowOut{}; std::vector<std::string> issues; }; // (#3244 part 11) halfSpan: half the longer horizontal side of the parts' bounds, m; hasDoor/hasWindow: the first door arch / ground-floor window exists; doorLocal/windowLocal: a body-local point, doorOut/windowOut: the unit outward direction, doorDist: clear metres in front of that door (2..6) for the camera
+std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& body, Vector3 nearLocal, int maxPlans);
+// Tests (#3244 E15): up to n v2 buildings round a point (one per kind, cultures cycling), each built with
+// StructPlan_BuildV2 and forced into BuildSite; per building the fields of Structures_TestPlans except chests.
+std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoid& body, Vector3 nearLocal, int n);
+int Structures_TestPlanChests(Planetoid& body, const StructurePlanResult& r); // chests of r holding items now (the fill is queued to the factory thread: call a few ticks after TestPlans)
 int Structures_SitesBuilt();          // tests: sites built by the world placement
 int Structures_JobsPending();         // tests: sites whose ground or parts are still going in (#1791)
 double Structures_LastUpdateMs();     // tests (#1791): main-thread ms of the last Structures_Update
+int Structures_FoundationFoldDispatches(); // tests (#3319)
 // (#1641 slice 2c) A breakable prop of a dungeon room (a template part with "loot <table>") was just broken: the items its table
 // gives, rolled now (false: it was no prop). The authority calls it; the caller hands the items to the breaker.
 bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part& removed, std::vector<std::pair<std::string, int>>& out);
 void Structures_TestFill(Planetoid& body);          // tests: fill every waiting chest now
 int Structures_TestCheck(Planetoid& body, int& items); // tests: how many of those chests hold items (and how many)
 bool Structures_NearestSite(const Planetoid& body, Vector3 local, float range, Vector3& at, std::string& set);
+// (#1692) nearest undiscovered surface site within `range` m of `local`; `set` (out): set name. No Scene, no player.
+bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std::string& set);
+// (#1692) the same within 3000 m of player.nearest; for survival.cpp.
+bool Structures_ReadFragment();
 // (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
 // Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
 // BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
@@ -63,6 +79,10 @@ RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const Plan
 // (Structures_RepairRift; start: the body's start, as StartOf gives it). NotNear: no end in range. `missing` (out): for MissingPieces,
 // each cost the inventory falls short of, "<item> x<count>", joined by ", ".
 RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing);
+// (#3860) Travel through a repaired gate: from the end of this body's rift pair within `range` m of body-local `local` to the OTHER end; both ends must be repaired; costs one charge item. Travelled: out = paired end, body-local.
+enum class RiftTravelResult { NotNear, NotRepaired, NoCharge, Travelled };
+struct RiftTravel { Vector3 destLocal{}, destDir{}; };
+RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, RiftTravel& out);
 // (#1171 /locate) Every site (built or not) within range of a body-local point, nearest first: on the ground there, its set's
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };
