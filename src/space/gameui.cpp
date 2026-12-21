@@ -1,4 +1,5 @@
 #include "gameui.h"
+#include "barterui.h"
 #include "lightlevel.h"
 #include "claims.h"
 #include "machineact.h"
@@ -2371,6 +2372,7 @@ void GameUI_Draw(Scene& world) {
     uiWorld = &world;
     RecipeBook_Update(); // new recipes: a toast
     RunCraftQueue(); // (#824) queued crafts, window open or not
+    BarterUI_Draw(); // (#3781) the caravan's barter window, open or not
     if (!inventoryOpen) { SlotRules_Cancel(); ReturnCursorStack(); binned = InvSlot{}; container.open = false; tabWindowJustOpened = true; return; } // a stack still held goes back in (#192); (#1080) placed again when it opens
     if (cursorStack.empty()) cursorCredited = false; // (#1728)
     if (cursorStack.heat > 0.0f) cursorStack.heat = std::max(0.0f, cursorStack.heat - GameFrameTime() / Inventory::kCoolSeconds); // held, it cools as in a cell (#580)
