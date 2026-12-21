@@ -311,4 +311,101 @@ TEST(IpbfInv, NbrSearch) {
                         (double)lst.size() / n, tw * 1e6 / n);
         }
 }
+// ---- density kernel micro-prototype: today's DensityLanesAvx2 vs a left-packed AVX2 walk (sqrt/div only on kept pairs) ----
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+namespace {
+struct PackLut { alignas(32) int p[256][8]; PackLut() { for (int m = 0; m < 256; ++m) { int c = 0; for (int b = 0; b < 8; ++b) if (m >> b & 1) p[m][c++] = b; for (; c < 8; ++c) p[m][c] = 0; } } };
+const PackLut& Lut() { static PackLut l; return l; }
+__attribute__((target("avx2,popcnt"))) LaneSums PackedAvx2(const float* sx, const float* sy, const float* sz, Vec3 xi, int self,
+                                                           const int* runs, int nr, uint32_t* outK, float* outC) {
+    const __m256 X = _mm256_set1_ps(xi.x), Y = _mm256_set1_ps(xi.y), Z = _mm256_set1_ps(xi.z), H2 = _mm256_set1_ps(kRadius * kRadius);
+    const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), selfV = _mm256_set1_epi32(self);
+    alignas(32) float pdx[256 + 8], pdy[256 + 8], pdz[256 + 8], pr2[256 + 8];
+    int cnt = 0;
+    const PackLut& L = Lut();
+    for (int r = 0; r < nr; ++r) {
+        const int k0 = runs[2 * r], k1 = runs[2 * r + 1];
+        const __m256i end = _mm256_set1_epi32(k1);
+        for (int k = k0; k < k1; k += 8) {
+            const __m256i idx = _mm256_add_epi32(_mm256_set1_epi32(k), lane);
+            const __m256i ok = _mm256_andnot_si256(_mm256_cmpeq_epi32(idx, selfV), _mm256_cmpgt_epi32(end, idx));
+            const __m256 dx = _mm256_sub_ps(_mm256_loadu_ps(sx + k), X), dy = _mm256_sub_ps(_mm256_loadu_ps(sy + k), Y), dz = _mm256_sub_ps(_mm256_loadu_ps(sz + k), Z);
+            const __m256 r2 = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(dx, dx), _mm256_mul_ps(dy, dy)), _mm256_mul_ps(dz, dz));
+            const int m = _mm256_movemask_ps(_mm256_and_ps(_mm256_castsi256_ps(ok), _mm256_cmp_ps(r2, H2, _CMP_LT_OQ)));
+            if (!m) continue;
+            const __m256i perm = _mm256_load_si256((const __m256i*)L.p[m]);
+            _mm256_storeu_si256((__m256i*)(outK + cnt), _mm256_permutevar8x32_epi32(idx, perm));
+            _mm256_storeu_ps(pdx + cnt, _mm256_permutevar8x32_ps(dx, perm));
+            _mm256_storeu_ps(pdy + cnt, _mm256_permutevar8x32_ps(dy, perm));
+            _mm256_storeu_ps(pdz + cnt, _mm256_permutevar8x32_ps(dz, perm));
+            _mm256_storeu_ps(pr2 + cnt, _mm256_permutevar8x32_ps(r2, perm));
+            cnt += _mm_popcnt_u32((unsigned)m);
+            if (cnt > 248) break; // prototype guard
+        }
+    }
+    __m256 rl = _mm256_setzero_ps(), gx = rl, gy = rl, gz = rl;
+    const __m256 H = _mm256_set1_ps(kRadius), P6 = _mm256_set1_ps(kPoly6Coef * kMass), SP = _mm256_set1_ps(kSpikyCoef), tiny = _mm256_set1_ps(1e-12f);
+    for (int q = 0; q < cnt; q += 8) {
+        const __m256 valid = _mm256_castsi256_ps(_mm256_cmpgt_epi32(_mm256_set1_epi32(cnt - q), lane));
+        const __m256 r2 = _mm256_and_ps(valid, _mm256_loadu_ps(pr2 + q));
+        const __m256 t = _mm256_sub_ps(H2, r2), w = _mm256_mul_ps(_mm256_mul_ps(_mm256_mul_ps(P6, t), t), t);
+        rl = _mm256_add_ps(rl, _mm256_and_ps(valid, w));
+        const __m256 rr = _mm256_sqrt_ps(_mm256_max_ps(r2, tiny)), hr = _mm256_sub_ps(H, rr);
+        const __m256 c = _mm256_and_ps(_mm256_and_ps(valid, _mm256_cmp_ps(r2, _mm256_setzero_ps(), _CMP_GT_OQ)), _mm256_div_ps(_mm256_mul_ps(_mm256_mul_ps(SP, hr), hr), rr));
+        _mm256_storeu_ps(outC + q, c);
+        gx = _mm256_sub_ps(gx, _mm256_mul_ps(_mm256_and_ps(valid, _mm256_loadu_ps(pdx + q)), c));
+        gy = _mm256_sub_ps(gy, _mm256_mul_ps(_mm256_and_ps(valid, _mm256_loadu_ps(pdy + q)), c));
+        gz = _mm256_sub_ps(gz, _mm256_mul_ps(_mm256_and_ps(valid, _mm256_loadu_ps(pdz + q)), c));
+    }
+    auto hs = [](__m256 v) { alignas(32) float a[8]; _mm256_store_ps(a, v); return ((a[0] + a[4]) + (a[2] + a[6])) + ((a[1] + a[5]) + (a[3] + a[7])); };
+    return { hs(rl), Vec3{ hs(gx), hs(gy), hs(gz) }, cnt };
+}
+} // namespace
+
+TEST(IpbfInv, DensityKernel) {
+    if (!LanesAvx2Supported()) GTEST_SKIP();
+    Solver s = MakeScene("blob", EnvI("INV_NB_N", 32000), SolverConfig{}, false);
+    auto jsw = std::make_unique<JobSystem>(3);
+    s.setJobs(jsw.get());
+    for (int t = 0; t < 60; ++t) s.step();
+    s.setJobs(nullptr);
+    CellGrid g;
+    g.build(s.positions(), kRadius);
+    const int n = s.count();
+    std::vector<int> runs((size_t)n * 18), nrs(n);
+    for (int t = 0; t < n; ++t) { // the 9 x-runs of the 27-cell stencil, as Grid::ForEachRun gives them
+        const int cx = (int)((g.sx[t] - g.lo.x) / g.cell), cy = (int)((g.sy[t] - g.lo.y) / g.cell), cz = (int)((g.sz[t] - g.lo.z) / g.cell);
+        const int x0 = std::max(0, cx - 1), x1 = std::min(g.nx - 1, cx + 1);
+        int nr = 0;
+        for (int z = std::max(0, cz - 1); z <= std::min(g.nz - 1, cz + 1); ++z)
+            for (int y = std::max(0, cy - 1); y <= std::min(g.ny - 1, cy + 1); ++y) {
+                const int row = (z * g.ny + y) * g.nx, k0 = g.offs[row + x0], k1 = g.offs[row + x1 + 1];
+                if (k0 < k1) { runs[(size_t)t * 18 + 2 * nr] = k0; runs[(size_t)t * 18 + 2 * nr + 1] = k1; ++nr; }
+            }
+        nrs[t] = nr;
+    }
+    std::vector<uint32_t> ok(300);
+    std::vector<float> oc(300);
+    using Clock = std::chrono::steady_clock;
+    for (int rep = 0; rep < 5; ++rep)
+        for (int which = 0; which < 3; ++which) {
+            double rs = 0;
+            int64_t nb = 0;
+            const auto t0 = Clock::now();
+            for (int t = 0; t < n; ++t) {
+                const Vec3 xi{ g.sx[t], g.sy[t], g.sz[t] };
+                const LaneSums ls = which == 0 ? DensityLanesAvx2(g.sx.data(), g.sy.data(), g.sz.data(), xi, t, &runs[(size_t)t * 18], nrs[t], ok.data(), oc.data())
+                                  : which == 1 ? DensityLanesScalar(g.sx.data(), g.sy.data(), g.sz.data(), xi, t, &runs[(size_t)t * 18], nrs[t], ok.data(), oc.data())
+                                               : PackedAvx2(g.sx.data(), g.sy.data(), g.sz.data(), xi, t, &runs[(size_t)t * 18], nrs[t], ok.data(), oc.data());
+                rs += ls.rho + ls.g.x * 1e-9;
+                nb += ls.count;
+            }
+            const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+            std::printf("INVDK n=%d kernel=%s rep=%d ms=%.3f ns_per_p=%.1f nb_per_p=%.2f rhosum=%.6e\n", n,
+                        which == 0 ? "lanes_avx2" : which == 1 ? "lanes_scalar" : "packed_avx2", rep, ms, ms * 1e6 / n, (double)nb / n, rs);
+        }
+}
+#endif
+
 #endif
