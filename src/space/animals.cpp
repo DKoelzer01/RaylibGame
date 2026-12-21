@@ -2381,9 +2381,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                         bool parryHeld = false; // (#3686) the parry was resisted: the creature holds
                         if (r.parried) { // (#1218) a parry staggers the attacker (2 s, #1217)
                             if (a.poise.max <= 0.0f) Poise_Init(a.poise, Poise_CreatureMax(s.health));
-                            const bool idle = !Poise_Staggered(a.poise) && a.poise.immune <= 0.0f;
+                            const int staggers0 = a.poise.staggers;
                             Poise_Parry(a.poise, a.poise.max * PoiseTune::kParryPoiseShare, cs && cs->parryResist, PoiseTune::kParryStaggerTime); // (#3686) bosses/heavies resist: three parries break them
-                            parryHeld = idle && cs && cs->parryResist && !Poise_Staggered(a.poise);
+                            parryHeld = cs && cs->parryResist && a.poise.staggers == staggers0; // (#3686) no fresh stagger from this parry (worn, or mid-stagger/immune): it holds
                         }
                         Audio_Play(Sfx::Error, 0.7f, r.blocked ? 0.9f : 0.5f);
                         if (r.parried || r.dodged || r.blocked) { // (#4024) what it met you reads by caption from the creature, not by toast
@@ -3804,6 +3804,20 @@ bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why
 #include "unit_helpers.h"
 TEST(AnimalPoise, StaggerNetUnknownReturnsFalse) { // (#3433) an unknown netId staggers nothing
     EXPECT_FALSE(Animals_StaggerNet(0x7FFF000000000000ull, 2.0f));
+}
+TEST(AnimalPoise, StaggerNetResistersNeedThreeParries) { // (#3686) a flagged species survives two parries, staggers on the third; a plain one staggers on the first
+    LoadSpecies();
+    const int miner = SpeciesIndex("lost_miner"), thorn = SpeciesIndex("thornback");
+    if (miner < 0 || thorn < 0 || !Creature_Spec("lost_miner")) GTEST_SKIP() << "species data not loaded";
+    ASSERT_TRUE(Creature_Spec("lost_miner")->parryResist);
+    animals.clear();
+    for (int k = 0; k < 2; ++k) { Animal a; a.species = k ? thorn : miner; a.health = 100.0f; a.netId = 8801 + k; animals.push_back(a); }
+    for (int k = 0; k < 2; ++k) { ASSERT_TRUE(Animals_StaggerNet(8801, 2.0f)); EXPECT_FALSE(Poise_Staggered(animals[0].poise)); }
+    ASSERT_TRUE(Animals_StaggerNet(8801, 2.0f));
+    EXPECT_TRUE(Poise_Staggered(animals[0].poise));
+    ASSERT_TRUE(Animals_StaggerNet(8802, 2.0f));
+    EXPECT_TRUE(Poise_Staggered(animals[1].poise));
+    animals.clear();
 }
 TEST(AnimalLagCompensation, AHitCountsWhereTheAnimalWasWithinTheRewind) { // (#1108)
     // A deer fleeing at 6 m/s along x, its trail a sample every sim step (60 Hz) for 0.3 s; the hunter stands at x = -4.4,

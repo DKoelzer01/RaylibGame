@@ -148,8 +148,8 @@ void Poise_Stagger(PoiseState& p, float seconds) {
 
 void Poise_Parry(PoiseState& p, float poiseDamage, bool resist, float staggerTime) {
     p.sinceHit = 0.0f;
-    if (p.stagger > 0.0f || p.immune > 0.0f) return; // (#3686) as Poise_Hit: mid-stagger or just out of one, nothing happens
-    if (!resist) { Poise_Stagger(p, staggerTime); return; } // a light creature: staggers outright, as #1218 did
+    if (!resist) { Poise_Stagger(p, staggerTime); return; } // a light creature: staggers outright on every parry, exactly as #1218 did
+    if (p.stagger > 0.0f || p.immune > 0.0f) return; // (#3686) a heavy, as Poise_Hit: mid-stagger or just out of one, nothing happens
     p.value = std::max(0.0f, p.value - std::max(0.0f, poiseDamage)); // (#3686) a heavy: posture damage through the meter
     if (p.unstaggerable) return;
     if (p.value <= 1e-3f) Poise_Stagger(p, staggerTime); // broken; 1e-3 is float slack so three thirds always break
@@ -359,6 +359,16 @@ TEST(Poise, ParryLightStaggersOutright) {
     PoiseState p; Poise_Init(p, 30.0f);
     Poise_Parry(p, p.max * PoiseTune::kParryPoiseShare, false, PoiseTune::kParryStaggerTime);
     EXPECT_TRUE(Poise_Staggered(p)); EXPECT_FLOAT_EQ(p.stagger, 2.0f);
+}
+TEST(Poise, ParryLightRestaggersAsBefore) { // a non-flagged creature parried mid-stagger or in the immune window: Poise_Stagger as ever
+    PoiseState p; Poise_Init(p, 30.0f);
+    Poise_Parry(p, 10.0f, false, 2.0f);
+    ASSERT_EQ(p.staggers, 1);
+    Poise_Parry(p, 10.0f, false, 3.0f); // mid-stagger
+    EXPECT_EQ(p.staggers, 2); EXPECT_FLOAT_EQ(p.stagger, 3.0f);
+    Poise_Step(p, 4.0f); EXPECT_GT(p.immune, 0.0f); // out of it: the immune window
+    Poise_Parry(p, 10.0f, false, 2.0f);
+    EXPECT_TRUE(Poise_Staggered(p)); EXPECT_EQ(p.staggers, 3);
 }
 TEST(Poise, ParryUnstaggerableNeverStaggers) {
     PoiseState p; Poise_Init(p, 30.0f); p.unstaggerable = true;
