@@ -26,12 +26,12 @@ export ASAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
 export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
 
 # (#3589) Skip known-failing gtests: the gtest-style Suite.Name lines of
-# tools/ci/known_failures.txt (comments and scenario/log lines are skipped)
-# plus the #5044 test, so the ASan suite is not red on tracked failures.
+# tools/ci/known_failures.txt (comments and scenario/log lines are skipped), so
+# the ASan suite is not red on tracked failures.
 KNOWN_FILE="tools/ci/known_failures.txt"
-EXCLUDE=("Projectiles.AnExpiredShotDropsItsItemWhereItExpired")  # #5044
+EXCLUDE=()
 if [ -f "$KNOWN_FILE" ]; then
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue ;; esac
     pat="${line%%|*}"
     pat="${pat#"${pat%%[![:space:]]*}"}"
@@ -41,8 +41,11 @@ if [ -f "$KNOWN_FILE" ]; then
     fi
   done < "$KNOWN_FILE"
 fi
-mapfile -t EXCLUDE < <(printf '%s\n' "${EXCLUDE[@]}" | awk '!seen[$0]++')
-FILTER="-$(IFS=:; echo "${EXCLUDE[*]}")"
+FILTER="*"
+if [ "${#EXCLUDE[@]}" -gt 0 ]; then
+  mapfile -t EXCLUDE < <(printf '%s\n' "${EXCLUDE[@]}" | awk '!seen[$0]++')
+  FILTER="*-$(IFS=:; echo "${EXCLUDE[*]}")"
+fi
 echo "sanitizer: excluding ${#EXCLUDE[@]} known gtest(s): $FILTER"
 
 rc=0
