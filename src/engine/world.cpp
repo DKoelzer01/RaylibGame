@@ -2050,6 +2050,16 @@ static void RequestWater(Planetoid& p, Chunk& c, float priority) {
     });
 }
 
+// (#4867) Pure slice [begin, end) of [0, total): <= perFrame entries from cursor; cursor wraps to 0 at total, clamps by modulo on shrink; total==0 -> {0, 0}; perFrame==0 -> 1.
+static std::pair<size_t, size_t> SweepSlice(size_t total, size_t& cursor, size_t perFrame) {
+    if (total == 0) { cursor = 0; return { 0, 0 }; }
+    if (perFrame == 0) perFrame = 1;
+    const size_t begin = cursor % total;
+    const size_t end = std::min(total, begin + perFrame);
+    cursor = (end >= total) ? 0 : end;
+    return { begin, end };
+}
+
 static void UpdateWater(Scene& world) {
     const double now = GetTime();
     std::vector<WaterField::Dirty> dirty;
@@ -2076,19 +2086,21 @@ static void UpdateWater(Scene& world) {
     // (a one-frame walk over the ~40k-node ring was a periodic hitch). A rehash between slices can make a pass skip or repeat a
     // few nodes; the next pass catches them.
     static double lastSweep = 0.0;
-    static int sweepSlice = -1; // -1: no pass running, else the next slice
     constexpr int kSweepSlices = 16;
-    if (sweepSlice < 0 && now - lastSweep > 2.0) { lastSweep = now; sweepSlice = 0; }
-    if (sweepSlice >= 0) {
+    static int sweepLeft = -1; // frames left in the pass (-1: none)
+    static std::unordered_map<uint64_t, size_t> sweepCursor; // per body: next bucket
+    if (sweepLeft < 0 && now - lastSweep > 2.0) { lastSweep = now; sweepLeft = kSweepSlices; sweepCursor.clear(); }
+    if (sweepLeft > 0) {
         for (auto& obj : world.objects)
             if (auto* p = dynamic_cast<Planetoid*>(obj.get())) {
                 const size_t bc = p->nodes.bucket_count();
-                const size_t from = bc * (size_t)sweepSlice / kSweepSlices, to = bc * (size_t)(sweepSlice + 1) / kSweepSlices;
-                for (size_t b = from; b < to; ++b)
+                size_t& cur = sweepCursor[p->id];
+                const auto range = SweepSlice(bc, cur, (bc + (size_t)kSweepSlices - 1) / (size_t)kSweepSlices);
+                for (size_t b = range.first; b < range.second; ++b)
                     for (auto it = p->nodes.begin(b); it != p->nodes.end(b); ++it)
                         if (it->second->waterCache && !it->second->waterBusy && now - it->second->waterDrawnAt > 5.0) it->second->waterCache.reset();
             }
-        if (++sweepSlice >= kSweepSlices) sweepSlice = -1;
+        --sweepLeft;
     }
     int budget = 64; // water jobs a frame
     // In flight at once: half the workers, so streaming always has the rest (a draining pond kept hundreds a second going).
@@ -4351,5 +4363,11 @@ TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
     EXPECT_FLOAT_EQ(rock->linearVelocity.y, 0.0f);
     for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep);
     EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
+}
+
+TEST(WorldSweep, SweepSliceStartsAtZero) { // (#4867) first slice from a fresh cursor
+    size_t c = 0;
+    const auto r = SweepSlice(10, c, 3);
+    EXPECT_EQ(r.first, 0u); EXPECT_EQ(r.second, 3u); EXPECT_EQ(c, 3u);
 }
 #endif
