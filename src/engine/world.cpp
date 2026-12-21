@@ -2124,6 +2124,23 @@ static void UpdateWater(Scene& world) {
     }
 }
 
+// (#939) Tree update gate: true when TreeSystem::update must run this frame. frame: frames since
+// the last run (0 = never); forced: a tree-affecting event since.
+static bool TreeUpdateDue(Vector3 camLocal, const Vector3& lastCam, uint64_t frame, bool forced) {
+    if (frame == 0 || forced) return true;
+    if (frame % 10 == 0) return true; // safety net
+    return Vector3Distance(camLocal, lastCam) > 0.25f; // a cut/teleport moves it far
+}
+struct TreeGateState { Vector3 lastCam{ 0.0f, 0.0f, 0.0f }; uint64_t frame = 0; std::shared_ptr<const TerrainDeltas> lastEdits; };
+// One frame of the gate: true = run update now. A run sets frame to 1 (0 stays "never ran"); a skip counts up, so the
+// tenth call after a run runs again.
+static bool TreeGateStep(TreeGateState& g, Vector3 camLocal, bool forced) {
+    if (!TreeUpdateDue(camLocal, g.lastCam, g.frame, forced)) { ++g.frame; return false; }
+    g.frame = 1; g.lastCam = camLocal;
+    return true;
+}
+static std::unordered_map<uint64_t, TreeGateState> gTreeGates; // (#939) per body, keyed by body id
+
 void worldUpdate(Scene& world, float uploadBudgetMs) {
     PROFILE_FUNCTION();
     GpuTimer_CpuMark("w-before");
@@ -2332,7 +2349,13 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
             std::vector<Vector3> extra; // other interest centres on this body (#318)
             for (const InterestCentre& c : gInterestCentres) if (c.body == p->id) extra.push_back(c.local);
             p->trees->setInterest(std::move(extra));
-            p->trees->update(*p, p->toLocal(world.camera.position));
+            TreeGateState& g = gTreeGates[p->id]; // (#939)
+            const Vector3 camLocal = p->toLocal(world.camera.position);
+            const bool forced = g.lastEdits != p->edits; // an edit or a load swapped the body's deltas
+            if (TreeGateStep(g, camLocal, forced)) {
+                g.lastEdits = p->edits;
+                p->trees->update(*p, camLocal);
+            }
         }
 
     GpuTimer_CpuMark("w-trees");
@@ -4319,6 +4342,39 @@ TEST(World, LunaFieldCarriesItsWorldFileResources) { // (#1276) the production p
     EXPECT_GT(hits, 0) << "no anorthite pocket in 10000 samples 10 m under Luna's surface";
     EXPECT_EQ(wrong, 0) << "the moon placed an ore worlds/luna.txt does not list";
     PlanetField::tIgnoreBake = false;
+}
+
+// (#939) TreeUpdateDue: skips while still, runs on move, force or tenth frame.
+TEST(TreesUpdateGate, SkipsWhileStillRunsOnMoveForceOrTenthFrame) {
+    // First frame always runs.
+    EXPECT_TRUE(TreeUpdateDue({1,2,3}, {1,2,3}, 0, false));
+
+    // Frames 1..9 with camera still: skip.
+    for (uint64_t f = 1; f <= 9; ++f)
+        EXPECT_FALSE(TreeUpdateDue({1,2,3}, {1,2,3}, f, false));
+
+    // Camera moved 0.5 m: runs.
+    EXPECT_TRUE(TreeUpdateDue({1.5f, 2, 3}, {1, 2, 3}, 3, false));
+
+    // Camera moved 0.1 m: skips.
+    EXPECT_FALSE(TreeUpdateDue({1.1f, 2, 3}, {1, 2, 3}, 3, false));
+
+    // Forced (edit/load): runs.
+    EXPECT_TRUE(TreeUpdateDue({1,2,3}, {1,2,3}, 3, true));
+
+    // Frame 10 safety net: runs even if still.
+    EXPECT_TRUE(TreeUpdateDue({1,2,3}, {1,2,3}, 10, false));
+
+    // The stateful gate over a still camera: runs on call 1, skips calls 2..10, runs on call 11 (every 10th frame).
+    TreeGateState g;
+    const Vector3 c{ 1, 2, 3 };
+    EXPECT_TRUE(TreeGateStep(g, c, false));
+    for (int i = 0; i < 9; ++i) EXPECT_FALSE(TreeGateStep(g, c, false)) << "call " << i + 2;
+    EXPECT_TRUE(TreeGateStep(g, c, false));
+    EXPECT_FALSE(TreeGateStep(g, c, false));
+    EXPECT_TRUE(TreeGateStep(g, Vector3{ 5, 2, 3 }, false)); // a move runs at once
+    EXPECT_FALSE(TreeGateStep(g, Vector3{ 5, 2, 3 }, false));
+    EXPECT_TRUE(TreeGateStep(g, Vector3{ 5, 2, 3 }, true));  // a forced run
 }
 
 // (#1279 part 3) A captured rock on a circular orbit stays on it under fixed-step ballistic motion.
