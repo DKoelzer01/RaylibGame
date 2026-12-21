@@ -18,7 +18,7 @@ struct VoiceDeviceBackend {
     bool (*open)(void** state); // open the device; *state goes to close; false = unavailable
     void (*close)(void* state);
 };
-void VoiceDevice_SetBackend(const VoiceDeviceBackend* backend); // nullptr = none installed
-bool VoiceDevice_Start(); // open the device; idempotent; false when none installed or open fails
+void VoiceDevice_SetBackend(const VoiceDeviceBackend* backend); // nullptr = use the built-in miniaudio backend
+bool VoiceDevice_Start(); // open the device (installed backend, else miniaudio); idempotent; false when Opus or the open fails
 void VoiceDevice_Stop();  // close the device; safe when not started
 #endif

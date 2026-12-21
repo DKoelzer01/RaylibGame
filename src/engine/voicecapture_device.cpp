@@ -202,7 +202,7 @@ TEST(VoiceDevice, StopWithoutStartIsSafe) {
 TEST(VoiceDeviceMiniaudio, ConfigIs48kMonoCapture) {
     ma_device_config cfg = MiniaudioConfig();
     EXPECT_EQ(ma_device_type_capture, cfg.deviceType);
-    EXPECT_FLOAT_EQ(48000.0f, cfg.sampleRate);
+    EXPECT_EQ(48000u, cfg.sampleRate);
     EXPECT_EQ(ma_format_f32, cfg.capture.format);
     EXPECT_EQ(1u, cfg.capture.channels);
     EXPECT_NE(nullptr, cfg.dataCallback);
