@@ -3,3 +3,5 @@
 buckler | 2.5
 round | 1.5
 tower | 0.0
+# (#3688, GUESS) missed-tap block grace, s after the parry window closes
+grace | 0.15

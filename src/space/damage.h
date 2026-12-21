@@ -85,6 +85,7 @@ constexpr float kSmallSize = 0.7f;                              // m: a creature
 constexpr float kPlayerStaggerTime = 0.6f, kPlayerStaggerSlow = 0.3f; // a player's stagger: walk speed x0.3
 constexpr float kAttackPoisePerDamage = 2.5f;                   // a creature's attack: poise damage per point of damage (8 -> 20, a strong bite)
 constexpr float kStaggerImmune = 1.5f;                          // (#1218, GUESS) s after a stagger in which hits don't wear poise: no stunlock
+constexpr float kParryPoiseShare = 1.0f / 3.0f; // (#3686, GUESS) parry poise damage on a resisting creature: this share of its poise max; three parries break a heavy
 }
 
 struct PoiseState {
@@ -104,6 +105,7 @@ void Poise_Init(PoiseState& p, float max);
 // broke the poise now. hyper: a wind-up with hyper-armour (worn, never broken).
 PoiseHit Poise_Hit(PoiseState& p, float poiseDamage, bool heavy, bool small, bool hyper = false, float staggerTime = PoiseTune::kStaggerTime);
 void Poise_Stagger(PoiseState& p, float seconds); // a parry (#1218): staggered outright
+void Poise_Parry(PoiseState& p, float poiseDamage, bool resist, float staggerTime); // (#3686) resist: wears the meter, staggers when it breaks; !resist: Poise_Stagger
 void Poise_Step(PoiseState& p, float dt);
 inline bool Poise_Staggered(const PoiseState& p) { return p.stagger > 0.0f; }
 float Poise_CreatureMax(float health); // 5 + 0.4 x health (a hornhide, 40: 21)

@@ -108,6 +108,11 @@ bool IsCut(const Pose& p, const Pose& c, double dt) {
     return d0 * d0 + d1 * d1 + d2 * d2 > 50.0 * 50.0 || dot < 0.5 /* cos 60 degrees */ || dt > 0.25;
 }
 
+float HiZGuard(float base, float eyeStep) {
+    if (!(eyeStep > 0.0f)) return base; // also NaN
+    return std::max(base, 24.0f * eyeStep);
+}
+
 bool ReprojectNdc(const Matrix& m, float x, float y, float d, float& px, float& py) {
     const double c[4] = { x, y, d, 1.0 };
     double r[4];
@@ -320,6 +325,15 @@ TEST(Taa, CutsAreTeleportsTurnsAndLongGaps) {
     EXPECT_TRUE(IsCut(a, Yawed(80.0, 0, 0, 0.0), 1.0 / 60.0)) << "moved 80 m in a frame";
     EXPECT_TRUE(IsCut(a, Yawed(0, 0, 0, 90.0), 1.0 / 60.0)) << "turned 90 degrees in a frame";
     EXPECT_TRUE(IsCut(a, a, 0.5)) << "a half-second frame gap";
+}
+
+TEST(Taa, HiZGuardGrowsWithTheEyeStep) {
+    EXPECT_FLOAT_EQ(HiZGuard(64.0f, 0.0f), 64.0f);
+    EXPECT_FLOAT_EQ(HiZGuard(64.0f, 0.1f), 64.0f) << "walking: unchanged";
+    EXPECT_FLOAT_EQ(HiZGuard(64.0f, 2.0f), 64.0f) << "2 m/frame: 48 < 64";
+    EXPECT_FLOAT_EQ(HiZGuard(64.0f, 10.0f), 240.0f) << "600 m/s at 60 fps";
+    EXPECT_GT(HiZGuard(64.0f, 5000.0f), 1e5f) << "a teleport disables the test";
+    EXPECT_FLOAT_EQ(HiZGuard(64.0f, std::nanf("")), 64.0f);
 }
 
 TEST(Taa, StoredOnNoBodyRoundTripsInTheWorldFrame) {

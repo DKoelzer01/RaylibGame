@@ -12,7 +12,7 @@
 #   3. A new `gh project` command in tools/ (forbidden by CLAUDE.md: it burns the shared GraphQL budget): an error.
 #   4. renderOrigin (the drawing-only floating origin, Plan 11 #1412) used more in a file than tools/ci/render_origin_baseline.txt
 #      records, or in a new file: a warning (simulation reads body-local doubles). --render-origin-baseline rewrites it.
-#   5. Every scenario lands in exactly one of the two runner scenario steps (or carries a local-only tag): else an error.
+#   5. Every scenario lands in exactly one of the workflow's four `--scenario tag:...` lists (or carries a local-only tag): else an error.
 #   6. kNetProtocol (src/engine/netproto.h) is reserved in tools/ci/protocol_reservations.txt (#1480): else an error, so
 #      two branches can't ship the same number for different wire formats.
 #   7. The integer simulation files (tools/ci/sim_integer_files.txt) use no float, double or libm (#1015): else an error.
@@ -36,8 +36,18 @@
 #  17. The slot.sh queue heartbeat's own tests (tools/slot.tests.sh, #4012): a throwaway repo (mktemp + git init)
 #      exercises the 60+ s stale-head drop and the 5-field compatibility; every FAIL is an error. Always runs (~15 s):
 #      tools/slot.sh lives outside tools/ci, so prereview's STATIC_SKIP_SELFTESTS gate would skip it when slot.sh changes.
+#  18. docs/kb card front matter of cards added or changed against BASE (#3893, #4729): closing `---`, required fields,
+#      the whole front matter parses as YAML (python3 -I + PyYAML; skipped with one ::warning when python3 or
+#      PyYAML is missing): an error; existing cards are not scanned. Its own tests (tools/ci/test_kb_frontmatter.sh, #4729) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16 (the test runs this script itself).
+#  19. The workflow's numbers (tools/ci/check_rule_numbers.sh, #4510): protocol.md, sessions.md, the requester checklist,
+#      the allowlist and CLAUDE.md must state the numbers in docs/rules/limits.json; a mismatch is an error, a reworded
+#      sentence the check no longer finds is a warning. Always runs (well under a second).
+#  20. Weights-pack shell self-tests (tools/ci/test_bundle_llm_pack.sh, tools/ci/test_fetch_weights.sh, #3213): the pack-bundling cmake validation and the weights fetch script's tests; STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
+#  21. Every line of tools/ci/known_gtest_failures.txt is "Suite.Test | #<issue> | [<owner>, until <YYYY-MM-DD>] <why>" with a
+#      parseable date (#5092): else an error; a date in the past is a warning. The filter script's own tests
+#      (tools/ci/gtest_filter.tests.sh) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16 and 17). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20 and 21). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -199,9 +209,10 @@ if [ -f "$RO_BASE" ]; then
     fi
 fi
 
-# 5. (#1367) Every scenario runs on the self-hosted runner exactly once: its tags match one of the workflow's two
-#    `--scenario tag:...` lists (parts 1 and 2 of the headless scenarios), not both - unless it carries a local-only tag
-#    (rendering, timing and looks belong on the PC). A new tag in neither list would silently never run there: an error.
+# 5. (#1367) Every scenario runs on the self-hosted runner exactly once: its tags match one of the workflow's four
+#    `--scenario tag:...` lists (parts 1 and 2 of the headless scenarios, the pose twins, worldgen), not more than one -
+#    unless it carries a local-only tag (rendering, timing and looks belong on the PC). A new tag in no list would
+#    silently never run there: an error.
 LOCAL_ONLY_TAGS="perf visual fx light local" # local: needs the PC's real-time rates (fluid tests the runner can't keep up with, #1447)
 WF=.github/workflows/selfhosted.yml
 part1=$(grep -o -- '--scenario tag:[a-z0-9_,:-]*' "$WF" | sed -n 1p | sed 's/--scenario //; s/tag://g; s/,/ /g')
@@ -480,6 +491,110 @@ if [ "$st_rc" -ne 0 ]; then
     errors=$((errors + 1))
 fi
 sum ""; sum "**slot tests (check 17):** $(printf '%s\n' "$st_out" | grep -c '^ok') ok, $(printf '%s\n' "$st_out" | grep -c '^FAIL') failed"
+
+# ---- 18. (#3893, #4729) docs/kb card front matter of cards changed against BASE (diff-scoped: existing cards predate the rules) ----
+if [ -n "$BASE" ]; then
+    kb_fields="id title kind area topics sources paths confidence supersedes verified status"
+    kb_scanned=0
+    kb_yaml=0
+    if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' >/dev/null 2>&1; then
+        kb_yaml=1
+    else
+        echo "::warning file=docs/kb::static check 18: YAML validation skipped: python3 or PyYAML is missing"
+    fi
+    while IFS= read -r kb_f; do
+        case "$kb_f" in */README.md|*/INDEX.md) continue ;; esac
+        [ -f "$kb_f" ] || continue # deleted against BASE
+        [ "$(head -n1 "$kb_f")" = "---" ] || continue
+        kb_scanned=$((kb_scanned + 1))
+        kb_end=$(awk 'NR > 1 && $0 == "---" { print NR; exit }' "$kb_f")
+        if [ -z "$kb_end" ]; then
+            echo "::error file=$kb_f::static check 18: $kb_f: front matter has no closing ---"
+            errors=$((errors + 1)); continue
+        fi
+        kb_fm=$(sed -n "2,$((kb_end - 1))p" "$kb_f")
+        for kb_field in $kb_fields; do
+            if ! printf '%s\n' "$kb_fm" | grep -q "^$kb_field:"; then
+                echo "::error file=$kb_f::static check 18: $kb_f: front matter is missing '$kb_field:'"
+                errors=$((errors + 1))
+            fi
+        done
+        if [ "$kb_yaml" = 1 ]; then
+            if ! printf '%s\n' "$kb_fm" | python3 -I -c 'import sys, yaml; yaml.safe_load(sys.stdin.read())' >/dev/null 2>&1; then
+                echo "::error file=$kb_f::static check 18: $kb_f: front matter is not valid YAML"
+                errors=$((errors + 1))
+            fi
+        fi
+    done < <(git diff --name-only "$BASE" -- docs/kb | grep '\.md$')
+    sum ""; sum "**kb card front matter (check 18):** $kb_scanned card(s)"
+fi
+
+# ---- 18's own tests (#4729) tools/ci/test_kb_frontmatter.sh: every FAIL is an error. ----
+# STATIC_SKIP_SELFTESTS gates it like checks 13-16: the test runs this script itself (its inner runs set
+# STATIC_SKIP_SELFTESTS=1), so with the gate on this step must be skipped or the run recurses.
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then kbt_out="ok (skipped)"; kbt_rc=0; else
+kbt_out=$("$BASH" tools/ci/test_kb_frontmatter.sh 2>&1); kbt_rc=$?
+fi
+if [ "$kbt_rc" -ne 0 ]; then
+    printf '%s\n' "$kbt_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_kb_frontmatter.sh::kb front matter test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**kb front matter tests (check 18):** $(printf '%s\n' "$kbt_out" | grep -c '^ok') ok, $(printf '%s\n' "$kbt_out" | grep -c '^FAIL') failed"
+
+# 19. the workflow's numbers agree with docs/rules/limits.json (#4510)
+if [ -f docs/rules/limits.json ]; then
+    rn_out=$("$BASH" tools/ci/check_rule_numbers.sh . 2>&1); rn_rc=$?
+    printf '%s\n' "$rn_out" | grep -E '^::(error|warning)' || true
+    [ "$rn_rc" -ne 0 ] && errors=$((errors + 1))
+    sum ""; sum "**Rule numbers (check 19):** $(printf '%s\n' "$rn_out" | tail -1)"
+fi
+
+# ---- 20. (#3213) weights-pack self-tests (bundle, fetch): errors fail the job ----
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then wp_out="ok (skipped)"; wp_rc=0; else
+wp_out=$("$BASH" tools/ci/test_bundle_llm_pack.sh 2>&1); wp_rc=$?
+fi
+if [ "$wp_rc" -ne 0 ]; then
+    printf '%s\n' "$wp_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_bundle_llm_pack.sh::bundle test /'
+    errors=$((errors + 1))
+fi
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then fw_out="ok (skipped)"; fw_rc=0; else
+fw_out=$("$BASH" tools/ci/test_fetch_weights.sh 2>&1); fw_rc=$?
+fi
+if [ "$fw_rc" -ne 0 ]; then
+    printf '%s\n' "$fw_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_fetch_weights.sh::fetch test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**weights-pack self-tests (check 20):** bundle $(printf '%s\n' "$wp_out" | grep -c '^ok') ok, fetch $(printf '%s\n' "$fw_out" | grep -c '^ok') ok, $(printf '%s\n' "$wp_out" "$fw_out" | grep -c '^FAIL') failed"
+
+# ---- 21. (#5092) known gtest failures: "Suite.Test | #<issue> | [<owner>, until <date>] <why>", a parseable date ----
+# A past date is a warning (fix the test, drop the line or renew it), a malformed line an error. KNOWN_TODAY=<YYYY-MM-DD> overrides today.
+KG=tools/ci/known_gtest_failures.txt
+if [ -f "$KG" ]; then
+    today="${KNOWN_TODAY:-$(date -u +%F)}"
+    kg_out=$(tr -d '\r' < "$KG" | awk -F'|' -v today="$today" -v f="$KG" '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            t = $1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", t)
+            if (NF < 3 || t !~ /^[A-Za-z0-9_\/]+\.[A-Za-z0-9_\/]+$/ || $2 !~ /^[[:space:]]*#[0-9]+[[:space:]]*$/ || $3 !~ /^[[:space:]]*\[[^],]*, until [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\]/) {
+                printf "::error file=%s,line=%d::known gtest failure line without \"Suite.Test | #<issue> | [<owner>, until <YYYY-MM-DD>] <why>\" (#5092)\n", f, NR; bad++; next
+            }
+            d = $3; sub(/^.*until /, "", d); sub(/\].*/, "", d)
+            if (d < today) { printf "::warning file=%s,line=%d::known gtest failure expired %s: fix the test, drop the line, or renew it (#5092)\n", f, NR, d; expired++ }
+            n++
+        }
+        END { printf "known gtest failures: %d, %d expired, %d bad\n", n, expired, bad; exit bad > 0 }')
+    kg_rc=$?
+    printf '%s\n' "$kg_out" | grep -E '^::'
+    sum ""; sum "**Known gtest failures (check 21):** $(printf '%s\n' "$kg_out" | grep '^known gtest failures:' | sed 's/^known gtest failures: //')"
+    [ "$kg_rc" -ne 0 ] && errors=$((errors + 1))
+fi
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then gf_out="ok (skipped)"; gf_rc=0; else
+gf_out=$("$BASH" tools/ci/gtest_filter.tests.sh 2>&1); gf_rc=$?
+fi
+if [ "$gf_rc" -ne 0 ]; then
+    printf '%s\n' "$gf_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/gtest_filter.sh::gtest filter test /'
+    errors=$((errors + 1))
+fi
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

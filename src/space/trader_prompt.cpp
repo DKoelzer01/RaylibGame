@@ -92,6 +92,14 @@ std::string Trader_BuildTurn(const TraderPromptCtx& ctx, const std::string& play
     return out;
 }
 
+// #3598: the fixed leading text, resolved exactly like Trader_BuildSystem does (file first, inline fallback);
+// the warm-up thread in llm.cpp pre-builds its KV prefix entry with LlmEngineWarmPrefix.
+std::string Trader_SharedPrefixText() {
+    std::string fixed = TraderPrompt_LoadSystemText();
+    if (fixed.empty()) fixed = kTraderSystemFixed;
+    return fixed;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 

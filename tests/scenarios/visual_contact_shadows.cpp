@@ -54,7 +54,7 @@ void Measure(ScenarioCtx& c, float s, const char* name) {
 }
 
 SCENARIO("visual/contact-shadows") {
-    s.tags = { "visual", "shadows" };
+    s.tags = { "visual", "shadows", "gpu-only" }; // (#4964) SSAO + contact-shadow march: fill-heavy, meaningless on llvmpipe
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 90.0;

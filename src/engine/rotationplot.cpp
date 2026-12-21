@@ -79,6 +79,15 @@ bool RotationPlot_Describe(const Part& part, int partIndex, RotationPartMsg& out
                 const Cell n = Neighbour(c, FaceOf(axis, s));
                 if (!in.count({ n.x, n.y, n.z })) ports.push_back({ c, FaceOf(axis, s) });
             }
+        if (part.type == PartType::Millstone || part.type == PartType::SteamLab || part.type == PartType::SteamAssembler)
+            for (const Cell& c : cells) // (#3016) a side shaft port: also across the axis, on the four sides
+                for (int a = 0; a < 3; ++a) {
+                    if (a == axis) continue;
+                    for (int s : { -1, 1 }) {
+                        const Cell n = Neighbour(c, FaceOf(a, s));
+                        if (!in.count({ n.x, n.y, n.z })) ports.push_back({ c, FaceOf(a, s) });
+                    }
+                }
         if (part.type == PartType::SteamEngine) out.geom = MakeSource(cells, axis, ports, Rotation::kSteamEngine, 0); // (#1271 L3) its speed from its boiler's steam
         else if (part.type == PartType::Motor) out.geom = MakeSource(cells, axis, ports, Rotation::kMotor, 0); // its speed from the EU it gets
         else out.geom = MakeConsumer(cells, axis, ports, RotationPlot_Consumer(part.type), false);
@@ -106,7 +115,12 @@ void RotationPlot::Set(std::vector<RotationPartMsg> msgs) {
     for (size_t i = 0; i < parts.size(); ++i)
         if (auto it = sampled.find(parts[i].part); it != sampled.end() && RotationPlot_FedSource(parts[i].type)) sourceRpm[i] = it->second;
     res = Result{};
+    netRunning.assign(layout.nets.size(), 0);
+    for (size_t v = 0; v < pg.graph.nodes.size() && v < layout.netOf.size(); ++v)
+        if (pg.graph.nodes[v].kind == NodeKind::Consumer && pg.graph.nodes[v].running) ++netRunning[layout.netOf[v]];
     Rotation::Step(pg.graph, layout, res);
+    ++solves;
+    inputsChanged = false;
 }
 
 namespace {
@@ -122,7 +136,11 @@ void RotationPlot::SetRunning(int part, bool running) {
     auto it = byPart.find(part);
     if (it == byPart.end()) return;
     Node& n = pg.graph.nodes[NodeOf(*this, it->second)];
-    if (n.kind == NodeKind::Consumer) n.running = running;
+    if (n.kind != NodeKind::Consumer || n.running == running) return;
+    n.running = running;
+    inputsChanged = true;
+    const int node = NodeOf(*this, it->second);
+    if (node < (int)layout.netOf.size()) netRunning[layout.netOf[node]] += running ? 1 : -1;
 }
 
 bool RotationPlot::NetHasLoad(int part) const {
@@ -130,11 +148,7 @@ bool RotationPlot::NetHasLoad(int part) const {
     if (it == byPart.end()) return false;
     const int n = NodeOf(*this, it->second);
     if (n >= (int)layout.netOf.size()) return false;
-    for (int v : layout.nets[layout.netOf[n]].nodes) {
-        const Node& node = pg.graph.nodes[v];
-        if (node.kind == NodeKind::Consumer && node.running) return true;
-    }
-    return false;
+    return netRunning[layout.netOf[n]] > 0;
 }
 
 void RotationPlot::SetSourceRpm(int part, int rpm) {
@@ -149,14 +163,20 @@ void RotationPlot::SetSourceRpm(int part, int rpm) {
 void RotationPlot::Step(int dt) {
     for (size_t i = 0; i < parts.size(); ++i) {
         if (RotationPlot_FedSource(parts[i].type)) { // (#1270) as the main thread sampled it (#1271 L3: or the factory set it: steam engines, motors)
-            pg.graph.nodes[NodeOf(*this, (int)i)].sourceRpm = sourceRpm[i];
+            int& cur = pg.graph.nodes[NodeOf(*this, (int)i)].sourceRpm;
+            if (cur != sourceRpm[i]) { cur = sourceRpm[i]; inputsChanged = true; }
             continue;
         }
         if (parts[i].type != PartType::HandCrank) continue;
-        pg.graph.nodes[NodeOf(*this, (int)i)].sourceRpm = crankTicks[i] > 0 ? parts[i].axisSign * kHandCrank.rpm : 0;
+        int& cur = pg.graph.nodes[NodeOf(*this, (int)i)].sourceRpm;
+        const int want = crankTicks[i] > 0 ? parts[i].axisSign * kHandCrank.rpm : 0;
+        if (cur != want) { cur = want; inputsChanged = true; }
         crankTicks[i] = std::max(0, crankTicks[i] - dt);
     }
+    if (!inputsChanged && !cacheOff) { ++skips; return; }
     Rotation::Step(pg.graph, layout, res);
+    ++solves;
+    inputsChanged = false;
 }
 
 int64_t RotationPlot::SpeedMilli(int part) const {
@@ -230,7 +250,7 @@ TEST(RotationPlot, PartsLieOnTheirTurnedAxis) {
     const RotationPartMsg mill = Describe(PartType::Millstone, { 0, 0, 0 });
     EXPECT_EQ(mill.geom.axis, 1);
     EXPECT_EQ(mill.geom.cells.size(), 8u);
-    EXPECT_EQ(mill.geom.ports.size(), 8u) << "four cells on top (+y), four underneath (-y)";
+    EXPECT_EQ(mill.geom.ports.size(), 24u) << "four cells on top (+y), four underneath (-y), sixteen across the four sides (#3016)";
     EXPECT_EQ(Describe(PartType::Press, { 0, 0, 0 }).geom.axis, 0);
     RotationPartMsg none;
     EXPECT_FALSE(RotationPlot_Describe(Part{ PartType::Cube, { 0, 0, 0 }, 0 }, 0, none));
@@ -289,6 +309,27 @@ TEST(RotationPlot, FiveMillstonesOnOneCrankAreTooSlow) {
     EXPECT_EQ(rp.ProgressPermille(0), 666);
 }
 
+TEST(RotationPlot, ASideShaftDrivesAYAxisMachine) {
+    // The millstone, steam lab and steam assembler turn about y, yet a shaft along x joins them through their side ports (#3016).
+    for (PartType t : { PartType::Millstone, PartType::SteamLab, PartType::SteamAssembler }) {
+        RotationPlot rp;
+        std::vector<RotationPartMsg> msgs = {
+            Describe(t, { 0, 0, 0 }, 0, 10),
+            Describe(PartType::Shaft, { 2, 0, 0 }, OrientFor({ 1, 0, 0 }), 11),
+            Describe(PartType::HandCrank, { 3, 0, 0 }, OrientFor({ 1, 0, 0 }), 12),
+        };
+        rp.Set(msgs);
+        rp.SetRunning(10, true);
+        rp.Hold(12);
+        rp.Step(1);
+        EXPECT_EQ(std::abs(rp.SpeedMilli(10)), 32000) << "(int)t";
+        EXPECT_EQ(rp.StatusOf(10), Status::Running) << "(int)t";
+        ASSERT_NE(rp.NetOf(11), nullptr) << "(int)t";
+        EXPECT_EQ(rp.NetOf(11)->capacity, 256) << "(int)t" << "8 SU/RPM x 32 RPM";
+        EXPECT_EQ(rp.NetOf(11)->demandMilli, 4 * 32000) << "(int)t" << "4 SU/RPM x 32000 milli-RPM";
+    }
+}
+
 TEST(RotationPlot, AWaterWheelAndAWindmillTurnAtTheirSampledSpeed) {
     std::vector<RotationPartMsg> msgs = {
         Describe(PartType::WaterWheel, { 0, 0, 0 }, 0, 1),  // 3 x 3 cells in z = 0, its hub at (1, 1, 0)
@@ -318,5 +359,46 @@ TEST(RotationPlot, AWaterWheelAndAWindmillTurnAtTheirSampledSpeed) {
     rp.SetSourceRpm(2, 30);                              // a shaft is no source: ignored
     rp.Step(1);
     EXPECT_EQ(rp.SpeedMilli(2), Rotation::kWaterWheel.rpm * 1000);
+}
+
+// (#4873) The cached Step (skip when no source speed or running flag changed) gives the full solve's answer every tick.
+TEST(RotationPlot, CachedStepMatchesAFullSolveEveryTickAndSkipsUnchangedOnes) {
+    const int up = OrientFor({ 0, 1, 0 });
+    auto layout = [&](int millstones) {
+        std::vector<RotationPartMsg> msgs;
+        for (int k = 0; k < millstones; ++k) msgs.push_back(Describe(PartType::Millstone, { 0, 2 * k, 0 }, 0, k));
+        msgs.push_back(Describe(PartType::HandCrank, { 0, 2 * millstones, 0 }, up, 9));
+        msgs.push_back(Describe(PartType::WaterWheel, { 20, 20, 0 }, 0, 20));  // a separate fed net: wheel hub at (21, 21, 0)
+        msgs.push_back(Describe(PartType::Shaft, { 21, 21, 1 }, 0, 21));
+        return msgs;
+    };
+    RotationPlot cached, full;
+    full.cacheOff = true;
+    cached.Set(layout(3)); full.Set(layout(3));
+    for (int tick = 0; tick < 40; ++tick) {
+        for (RotationPlot* rp : { &cached, &full }) {
+            if (tick == 3) rp->SetSourceRpm(20, 12);                  // a fed source starts turning
+            if (tick == 10) rp->SetSourceRpm(20, 20);                 // and changes speed (ticks 4-9 and 11-29 hold it)
+            if (tick == 30) rp->SetSourceRpm(20, 0);                  // then stops
+            if (tick == 5 || tick == 6) rp->Hold(9);                  // the crank starts, then runs out
+            if (tick >= 2 && tick < 12) rp->SetRunning(0, true);      // a wake: one millstone gets work
+            if (tick == 8) rp->SetRunning(1, true);                   // a second: the net slows
+            if (tick == 15) rp->SetRunning(0, false);                 // and goes idle again
+            if (tick == 20) { rp->Set(layout(4)); rp->Hold(9); }      // carry-over: a Set while a crank hold is active keeps the crank turning, and the new layout must be re-solved; topology change (a fourth millstone) while held
+            if (tick == 22) rp->SetRunning(3, true);
+            rp->Step(1);
+        }
+        EXPECT_EQ(cached.Hash(), full.Hash()) << "tick " << tick;
+        EXPECT_EQ(cached.res.speedMilli, full.res.speedMilli) << "tick " << tick;
+        EXPECT_EQ(cached.res.nominalMilli, full.res.nominalMilli) << "tick " << tick;
+        for (int part : { 0, 1, 2, 3, 9, 21 }) {
+            EXPECT_EQ(cached.NetHasLoad(part), full.NetHasLoad(part)) << "tick " << tick << " part " << part;
+            EXPECT_EQ(cached.StatusOf(part), full.StatusOf(part)) << "tick " << tick << " part " << part;
+        }
+    }
+    EXPECT_EQ(full.skips, 0);
+    EXPECT_GT(cached.skips, 20) << "most ticks change nothing";
+    EXPECT_LT(cached.solves, full.solves);
+    EXPECT_EQ(cached.solves + cached.skips, full.solves) << "every tick is either a solve or a skip";
 }
 #endif

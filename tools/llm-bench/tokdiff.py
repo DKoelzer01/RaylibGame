@@ -117,10 +117,14 @@ def load_tokenizer(path, llmrun_bin="llmrun"):
     else:
         json_path = path
     try:
+        import tokenizers
         from tokenizers import Tokenizer
     except ImportError:
         raise SystemExit("the Python 'tokenizers' package is not installed here: install it on deweyserver (pip install tokenizers), or run where the model files are.")
     tok = Tokenizer.from_file(json_path)
+    # #4680: tokenizers 1.0 removed Tokenizer.encode; tokdiff needs the <0.23 API (pinned in requirements.txt).
+    if not hasattr(tok, "encode"):
+        raise SystemExit("the installed python 'tokenizers' " + str(getattr(tokenizers, "__version__", "?")) + " is too new for tokdiff.py: Tokenizer.encode was removed in tokenizers 1.0. Install a supported version: pip install 'tokenizers<0.23' (pinned in tools/llm-bench/requirements.txt).")
     encode = lambda s: tok.encode(s).ids
     label = path
     return (label, encode)

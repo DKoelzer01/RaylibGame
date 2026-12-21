@@ -5,6 +5,8 @@ main
 assets/noise
 assets/models/planetoid
 log.txt
+# the game's previous log, written to the working dir when a scenario test runs (#2981)
+log.prev.txt
 *.o
 *.d
 bench.txt

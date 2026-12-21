@@ -4,6 +4,7 @@
 #include <map>
 #include <string>
 #include <vector>
+class Scene;
 // Stand-in trader (#3212): data record and pure trade logic. No GL. Money is int64 copper.
 // Price band per item: lo = max(1, price/2), hi = price + price/2.
 struct TraderStockEntry {
@@ -46,6 +47,14 @@ struct TraderTradeResult {
     int64_t price = 0;
     int64_t qty = 0;
 };
+// (#4032) One deal of an accepted trade. side "sell": the trader sells (the player pays price*qty copper,
+// gets qty of item, stock -= qty). "buy": the trader buys (the player hands over qty of item, gets
+// price*qty copper, stock += qty).
+struct TradeDeal { std::string side; std::string item; int64_t qty = 0; int64_t price = 0; };
+// (#4032) Every deal-level check Trader_ApplyTrade makes, in one place, with no mutation. Same reasons,
+// in the same order, with the same strings as the checks they replace. A null pointer skips that check.
+TraderTradeResult Trader_ValidateDeal(const TraderRecord& trader, const TradeDeal& deal,
+                                      const std::map<std::string, int64_t>* playerItems, int64_t* playerCopper);
 // Parses replyText (3-line trade text) via Ai_ParseTradeText ("llm/aischema.h"), applies the deal:
 // sell: copper -= price*qty, items[item] += qty, stock -= qty. buy: items[item] -= qty (erase at 0),
 // copper += price*qty, stock += qty. Reject, no state change, reason: parse fails or no deal
@@ -97,3 +106,29 @@ TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playe
 
 // The SPEECH line of a partial wire2 reply: text after the first '\n' up to the next '\n' or end; "" if no second line yet.
 std::string Trader_PartialSpeech(const std::string& partial);
+
+// Async talk seam (#3104): Begin submits, Pump drives (calls Llm_Pump itself), Cancel drops.
+// A trade applies only through validation.
+enum class TraderTalkState { Idle, Waiting, Streaming, Done, Failed };
+struct TraderTalk {
+    TraderTalkState state = TraderTalkState::Idle;
+    unsigned id = 0;              // LlmRequestId
+    double deadlineSec = 0.0;     // absolute steady_clock seconds, begin + 4.0
+    std::string partial;          // whole filtered reply so far; engine backend only
+    TraderReply reply;            // final or fallback; valid on Done and Failed
+    TraderTradeResult trade;      // valid on Done when !reply.usedFallback
+    TraderRecord* trader = nullptr;
+    int64_t* copper = nullptr;
+    std::map<std::string, int64_t>* items = nullptr;
+    Trader_Conversation* conv = nullptr;
+    std::string sentTurn;
+};
+void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& line,
+                      Trader_Conversation* conv, int64_t* copper,
+                      std::map<std::string, int64_t>* items, const Scene* world = nullptr);
+void Trader_TalkPump(TraderTalk& t);
+void Trader_TalkCancel(TraderTalk& t);
+bool Trader_TalkBusy(const TraderTalk& t);
+std::string Trader_TalkSpeech(const TraderTalk& t);
+// Test-only override of the TalkBegin wall deadline (s); default 4.0.
+void Trader_TalkSetDeadlineForTests(double seconds);

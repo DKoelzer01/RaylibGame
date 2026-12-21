@@ -6,6 +6,7 @@
 // (uint8, r in the low byte). GL 4.3 has no 8-bit storage types, so the bytes are unpacked by hand.
 // Binding 21 is free: 0-15 are the compute passes' buffers, 20 is art.vs's Joints.
 layout(std430, binding = 21) readonly buffer Splats { uint words[]; };
+layout(std430, binding = 23) readonly buffer Sorted { uint idx[]; }; // (#3834 step 3) draw order: splat_sort.comp's output, identity when compute is off
 
 uniform mat4 uView;
 uniform mat4 uProj;
@@ -21,7 +22,7 @@ void main()
 {
     // No vertex attributes: the quad comes from the vertex id (GL_TRIANGLE_STRIP, 4 vertices).
     vec2 corner = vec2(float(gl_VertexID & 1) * 2.0 - 1.0, float(gl_VertexID >> 1) * 2.0 - 1.0);
-    int base = gl_InstanceID * 8;
+    int base = int(idx[gl_InstanceID]) * 8; // the sorted splat behind this instance
     vec3 center = vec3(f(base, 0), f(base, 1), f(base, 2)) - uRenderOrigin;
     vec2 scale = vec2(f(base, 3), f(base, 4));
     uint qw8 = words[base + 6];

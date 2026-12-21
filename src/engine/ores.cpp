@@ -147,4 +147,26 @@ TEST(Ores, DepositAndPocketRollsMatchTheOldRules) {
         ASSERT_EQ(Ores_PocketKind(r), OldPocketKind(r)) << r;
     }
 }
+
+TEST(Ores, TheMagicMetalsHoldTheirOreRows) {
+    std::vector<int> indices;
+    for (int k = 0; k < Ores_Count(); ++k) {
+        const char* id = Ores_Get(k)->id.c_str();
+        if (std::string(id) == "meteoric_iron" || std::string(id) == "mana_steel")
+            indices.push_back(k);
+    }
+    ASSERT_EQ((int)indices.size(), 2) << "meteoric_iron and mana_steel rows missing";
+
+    for (int idx : indices) {
+        const OreDef* o = Ores_Get(idx);
+        if (o->id == "meteoric_iron") {
+            EXPECT_EQ(o->item, "meteoric_iron_ore") << "meteoric_iron item";
+        } else {
+            EXPECT_EQ(o->item, "mana_steel_ore") << "mana_steel item";
+        }
+        EXPECT_EQ(o->deposit, 0.0f) << o->id << " deposit";
+        EXPECT_EQ(o->pocket, 0.0f) << o->id << " pocket";
+        EXPECT_GT(idx, 22) << o->id << " must be appended after the first 23 kinds (gems)";
+    }
+}
 #endif
