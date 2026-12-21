@@ -5,7 +5,13 @@
 static OpusEncoder* g_enc = nullptr;
 static OpusDecoder* g_dec = nullptr;
 
+#ifdef RAYLIBGAME_UNIT_TESTS
+static int g_shutdownCalls = 0;
+int VoiceCodec_TestShutdownCount() { return g_shutdownCalls; }
+#endif
+
 bool VoiceCodec_Init() {
+    VoiceCodec_Shutdown(); // a repeated Init must destroy the previous codec, not leak it
     int err = OPUS_OK;
     g_enc = opus_encoder_create(kVoiceCodecRate, 1, OPUS_APPLICATION_AUDIO, &err);
     if (err != OPUS_OK) return false;
@@ -20,6 +26,9 @@ bool VoiceCodec_Init() {
 }
 
 void VoiceCodec_Shutdown() {
+#ifdef RAYLIBGAME_UNIT_TESTS
+    ++g_shutdownCalls;
+#endif
     if (g_enc) opus_encoder_destroy(g_enc);
     g_enc = nullptr;
     if (g_dec) opus_decoder_destroy(g_dec);
@@ -86,5 +95,20 @@ TEST(VoiceCodec, SilenceRoundtrip) {
     for (int i = 0; i < kVoiceCodecFrame; ++i)
         EXPECT_LT(std::fabs(out[i]), 0.01f);
     VoiceCodec_Shutdown();
+}
+
+TEST(VoiceCodec, RepeatedInitShutdownsFirst) {
+    g_shutdownCalls = 0;
+    ASSERT_TRUE(VoiceCodec_Init());
+    const int afterFirst = VoiceCodec_TestShutdownCount();
+    ASSERT_TRUE(VoiceCodec_Init()); // repeated Init must shut the first codec down first
+    EXPECT_EQ(afterFirst + 1, VoiceCodec_TestShutdownCount());
+    // The codec still works after the repeated Init.
+    float pcm[kVoiceCodecFrame];
+    for (int i = 0; i < kVoiceCodecFrame; ++i) pcm[i] = 0.1f;
+    unsigned char buf[400];
+    ASSERT_GT(VoiceCodec_Encode(pcm, buf, 400), 0);
+    VoiceCodec_Shutdown();
+    EXPECT_EQ(afterFirst + 2, VoiceCodec_TestShutdownCount());
 }
 #endif
