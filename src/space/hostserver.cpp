@@ -1980,6 +1980,7 @@ namespace {
         if (emptied) {
             if (emptied == from) { TeamQuests_Merge(from, team); Research_Merge(Research_Team(from), Research_Team(team)); teamStoreNow.insert(team); } // (#3467) a joiner who was alone brings their research
             TeamQuests_Forget(emptied); TeamStore_Forget(emptied); // (#3467) the id is reused: nothing of it stays
+            questContributor.erase(emptied); questBookSent.erase(emptied); teamStoreSent.erase(emptied); teamStoreSentAt.erase(emptied);
             Claims_MoveTeam(emptied, team);
         } // (#343) its claims go with them
         if (Teams_Of(s.uuid) == team) TeamQuests_CarryPlayer(s.uuid, team); // (#1886)
