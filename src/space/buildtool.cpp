@@ -1149,11 +1149,9 @@ bool BuildTool_GhostShown(uint64_t body, uint32_t plot, Int3 controllerCell) {
     const StructureGhost g{ body, plot, controllerCell };
     return (wrenchGhostOn && wrenchGhost == g) || std::find(ghostsOn.begin(), ghostsOn.end(), g) != ghostsOn.end();
 }
-// (#5558) The alternates E picks for the aimed part: its own, or a formed controller's structure machine's. A joined client
-// gets none for a controller: the host takes machine actions on machine parts only.
+// (#5558) The alternates E picks for the aimed part: its own, or a formed controller's structure machine's.
 static std::vector<std::string> TeamAltsForAim() {
     if (machineAim.type != PartType::MbController) return TeamAltsFor(machineAim.type);
-    if (MachineAct_Remote()) return {};
     const Planetoid* b = Planetoid::find(machineAim.body);
     const Plot* p = b && b->plots ? b->plots->byId(machineAim.plot) : nullptr;
     if (!p || machineAim.part >= (int)p->parts.size() || !std::binary_search(p->formed.begin(), p->formed.end(), machineAim.part)) return {};
