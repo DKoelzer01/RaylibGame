@@ -395,7 +395,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     g_lastEngineRunUsedPool = (pool != nullptr);
     std::vector<int32_t> all;
-    if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &all, err)) return false;
+    if (!Llm_PromptIds(em.tok, req, &all, err)) return false;
     if (all.empty()) { *err = "empty prompt"; return false; }
     // The system-message prefix is built once per (model, adapter, tokens) on this worker thread and reused by
     // later requests; the map lives under g_engineMu, no new locking.
@@ -454,6 +454,10 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
 }
 
 } // namespace
+
+bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<int32_t>* ids, std::string* err) {
+    return Tok_ChatML(tok, EngineChatMessages(req.persona, req.messages), true, ids, err);
+}
 
 // Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
 void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }

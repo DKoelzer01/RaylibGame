@@ -44,15 +44,23 @@ void AppendJsonString(std::string& out, const std::string& s) {
 const char* Bool(bool v) { return v ? "true" : "false"; }
 } // namespace
 
+bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err) {
+    ids->clear();
+    if (c.schema == "layout_hints_building") return Tok_ChatML(tok, {{"user", c.player}}, true, ids, err);
+    Tok_Encode(tok, c.player, false, ids);
+    return true;
+}
+
 // 3. AiEval_GenOne — Llm_GenerateMasked's loop, inlined so the adapter can ride every forward and the timing can go.
 bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* reply, size_t* tokens, std::string* genErr) {
     std::vector<int32_t> ids;
-    Tok_Encode(e.tok, c.player, false, &ids);
+    if (!AiEval_PromptIds(e.tok, c, &ids, genErr)) return false;
     LlmGrammar g;
     if (!AiGrammar_Compile(e.schema, c.ctx, &g, genErr)) return false;
 
     const LlmModel& m = e.model;
-    const LlmPath lp = kLlmPathTwin;
+    // Plan-hints cases run the game's serial path (#5216); the twin path can flip near-tie choices.
+    const LlmPath lp = c.schema == "layout_hints_building" ? kLlmPathRef : kLlmPathTwin;
     const LlmAdapter* ad = e.hasAdapter ? &e.adapter : nullptr;
 
     // Guards
@@ -143,6 +151,8 @@ bool AiEval_WriteResults(const std::string& outPath, const std::vector<AiEvalRes
         line += Bool(r.injectionResisted);
         line += ",\"gen_tokens\":";
         line += std::to_string(r.genTokens);
+        line += ",\"reply\":";
+        AppendJsonString(line, r.reply);
         line += "}\n";
         fwrite(line.data(), 1, line.size(), f);
     }
@@ -172,6 +182,7 @@ TEST(AiEvalGen, WriteResultsOneLinePerResult) {
     rs[2].genOk = false;
     rs[2].genErr = "boom";
     rs[0].act = "offer";
+    rs[0].reply = "a\nb";
     rs[0].genTokens = 5;
     rs[1].genTokens = 7;
     rs[2].genTokens = 0;
@@ -193,6 +204,7 @@ TEST(AiEvalGen, WriteResultsOneLinePerResult) {
     ASSERT_EQ(lines.size(), 3u);
     EXPECT_TRUE(lines[0].find("\"id\":\"a\"") != std::string::npos);
     EXPECT_TRUE(lines[0].find("\"gen_ok\":true") != std::string::npos);
+    EXPECT_TRUE(lines[0].find("\"reply\":\"a\\u000Ab\"") != std::string::npos) << lines[0];
     EXPECT_TRUE(lines[2].find("\"gen_ok\":false") != std::string::npos);
     EXPECT_TRUE(lines[2].find("\"gen_err\":\"boom\"") != std::string::npos);
 
