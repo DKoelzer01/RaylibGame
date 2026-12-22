@@ -39,6 +39,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::BarterResult: return "barter result";
         case NetMsg::CaravanState: return "caravan state"; // (#3781)
         case NetMsg::ForgeAction: return "forge action"; case NetMsg::ForgeState: return "forge state"; // (#1613)
+        case NetMsg::Study: return "study"; // (#5327)
         default: return "?";
     }
 }
@@ -677,6 +678,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SetGem: { MsgSetGem m; return NetRead(r, m); }
         case NetMsg::Vitals: { MsgVitals m; return NetRead(r, m); }
         case NetMsg::UseItem: { MsgUseItem m; return NetRead(r, m); }
+        case NetMsg::Study: { MsgStudy m; return NetRead(r, m); }
         case NetMsg::BedUse: { MsgBedUse m; return NetRead(r, m); }
         case NetMsg::Graves: { MsgGraves m; return NetRead(r, m); }
         case NetMsg::QuestBook: { MsgQuestBook m; return NetRead(r, m); }
@@ -953,6 +955,8 @@ bool NetProto_Test() {
         check(RoundTrip(va, vb, &s4) && fabs(vb.health - 72.5f) < 0.006f && fabs(vb.food - 40.25f) < 0.006f && vb.temperature == -3.5f && vb.flags == 9 && vb.deaths == 3, "vitals"); samples.push_back(s4);
         MsgUseItem ua{ "berries" }, ub; std::vector<uint8_t> s5;
         check(RoundTrip(ua, ub, &s5) && ub.item == "berries", "use item"); samples.push_back(s5);
+        MsgStudy uya{ 2, 7, { 1.5f, -60000.25f, 3.0f } }, uyb; std::vector<uint8_t> uys;
+        check(RoundTrip(uya, uyb, &uys) && uyb.kind == 2 && uyb.id == 7 && uyb.at[1] == -60000.25f, "study (#5327)"); samples.push_back(uys);
         MsgBedUse ba{ "terra", 7, { -3, 12, 40 } }, bb; std::vector<uint8_t> s6;
         check(RoundTrip(ba, bb, &s6) && bb.body == "terra" && bb.plot == 7 && bb.cell[0] == -3 && bb.cell[1] == 12 && bb.cell[2] == 40, "bed use"); samples.push_back(s6);
         MsgGraves ga, gb; ga.graves.push_back({ 7, "terra", DVec3{ 1.5, 60000.25, -3.0 }, "victim", "victim's grave 7", 2, 1795000000 }); std::vector<uint8_t> s7;
@@ -1353,6 +1357,13 @@ bool NetRead(NetReader& r, MsgVitals& m) {
 }
 void NetWrite(NetWriter& w, const MsgUseItem& m) { Id(w, NetMsg::UseItem); w.str(m.item.substr(0, 48)); }
 bool NetRead(NetReader& r, MsgUseItem& m) { m.item = r.str(48); return Done(r) && !m.item.empty(); }
+void NetWrite(NetWriter& w, const MsgStudy& m) { Id(w, NetMsg::Study); w.u8(m.kind); w.u64(m.id); for (float v : m.at) w.f32(v); }
+bool NetRead(NetReader& r, MsgStudy& m) {
+    m.kind = r.u8(); m.id = r.u64();
+    for (float& v : m.at) { v = r.f32(); if (!(std::fabs(v) < 1e7f)) r.ok = false; } // (NaN fails too)
+    if (m.kind > 2) r.ok = false;
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgBedUse& m) { Id(w, NetMsg::BedUse); w.str(m.body.substr(0, 64)); w.u32(m.plot); for (int i = 0; i < 3; ++i) w.vari(m.cell[i]); }
 bool NetRead(NetReader& r, MsgBedUse& m) {
     m.body = r.str(64); m.plot = r.u32();
