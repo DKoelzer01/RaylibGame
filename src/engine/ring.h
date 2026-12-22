@@ -116,6 +116,9 @@ private:
     std::vector<int> instCount;
 };
 
+// (#1279) Promoted rocks (rock -> body id) that count toward the promotion cap: all but the captured ones.
+int RingSlotsUsed(const std::unordered_map<int, uint64_t>& promoted);
+
 // Gravity of ring rocks (and hand-placed huge ones): low, growing slowly with size (the asteroid
 // rule would give a 1 km rock nearly Earth gravity).
 float RingRockGravity(float radius);

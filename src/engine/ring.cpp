@@ -225,6 +225,15 @@ int RingSystem::nearestRock(DVec3 w, double* distance) const {
     return best;
 }
 
+int RingSlotsUsed(const std::unordered_map<int, uint64_t>& promoted) {
+    int n = 0;
+    for (const auto& kv : promoted) {
+        const Planetoid* body = Planetoid::find(kv.second);
+        if (!body || !body->captured) ++n;
+    }
+    return n;
+}
+
 static double PromoteReach(const RingRock& r) { return std::max(250.0, 14.0 * r.radius) + r.radius; }
 
 void RingSystem::update(Scene& world, const std::vector<DVec3>& foci) {
@@ -245,8 +254,10 @@ void RingSystem::update(Scene& world, const std::vector<DVec3>& foci) {
         } else ++it;
     }
     // Promote rocks near each focus, nearest first, up to kMaxPromoted per focus (#318: every player gets the rocks
-    // around them, however many are already up around the others).
+    // around them, however many are already up around the others). A captured rock
+    // is never demoted, so it takes no slot (#1279).
     const int cap = kMaxPromoted * (int)foci.size();
+    int used = RingSlotsUsed(promoted);
     for (const DVec3& focus : foci) {
         const DVec3 rel = focus - parent->worldPos;
         const double ang = atan2(rel.z, rel.x);
@@ -260,9 +271,11 @@ void RingSystem::update(Scene& world, const std::vector<DVec3>& foci) {
         std::sort(want.begin(), want.end());
         int mine = 0; // this focus's rocks, counting those already up
         for (const auto& w : want) {
-            if (mine >= kMaxPromoted || (int)promoted.size() >= cap) break;
+            const Planetoid* body = promotedBody(w.second);
+            if (body && body->captured) continue;
+            if (mine >= kMaxPromoted || used >= cap) break;
             ++mine;
-            if (!promoted.count(w.second)) promote(world, w.second);
+            if (!promoted.count(w.second)) { promote(world, w.second); ++used; }
         }
     }
 }
@@ -522,3 +535,18 @@ int RingSystem::clearLane(double orbitR, double h, double bodyRadius) {
     bins.clear(); // rebuilt without them
     return n;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(RingSystem, CapturedRocksTakeNoPromotionSlot) {
+    std::vector<std::unique_ptr<Planetoid>> bodies;
+    std::unordered_map<int, uint64_t> promoted;
+    for (int i = 0; i < 17; ++i) {
+        bodies.push_back(std::make_unique<Planetoid>("unit", DVec3(i * 100.0, 0.0, 0.0), Vector3{ 0, 0, 0 }, 1.0f, 42u, 10.0f));
+        bodies.back()->captured = i < 16;
+        promoted[i] = bodies.back()->id;
+    }
+    EXPECT_EQ(RingSlotsUsed(promoted), 1);
+}
+#endif

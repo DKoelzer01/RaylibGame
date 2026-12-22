@@ -689,12 +689,13 @@ namespace {
     // client had not built yet); a joining client gets it at once.
     std::vector<std::pair<uint64_t, bool>> rockTugSent;
     long long rockTugSentAt = 0;
+    bool rockTugForce = false; // a player joined: send even if unchanged
     void SendRockTugs(Scene& world) {
         const MsgRockTugState m = RockTug::State(world.objects);
         std::vector<std::pair<uint64_t, bool>> now;
         for (const NetTugRock& k : m.rocks) now.push_back({ k.id, k.tethered });
-        if (now == rockTugSent && (now.empty() || SimTick() - rockTugSentAt < 60)) return;
-        rockTugSent = now; rockTugSentAt = SimTick();
+        if (!rockTugForce && now == rockTugSent && (now.empty() || SimTick() - rockTugSentAt < 60)) return;
+        rockTugSent = now; rockTugSentAt = SimTick(); rockTugForce = false;
         for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
@@ -2323,7 +2324,7 @@ namespace {
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
         SendMsg(conn, Caravan_StateMsg()); // (#3781) and the visiting caravan, if any
-        rockTugSent.clear(); // (#1279) the next tick sends the held rocks to everyone, the new player too
+        rockTugForce = true; // (#1279) the next tick sends the held rocks to everyone, the new player too
     }
 
     // ---- Terrain edits (#329) ----
@@ -3917,7 +3918,7 @@ void Host_Stop() {
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
     treePlantChanges.clear();
     caravanSentRev = 0;
-    rockTugSent.clear();
+    rockTugSent.clear(); rockTugForce = false;
     gNetRole = NetRole::Offline;
 }
 
