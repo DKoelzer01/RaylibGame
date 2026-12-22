@@ -4,7 +4,7 @@ title: The cave graph
 kind: subsystem
 area: terrain
 topics: [caves, underground, density, gpu]
-sources: [src/engine/voxel.cpp:CaveCell, src/engine/voxel.cpp:CaveGraphDistance, src/engine/voxel.h:PlanetField, src/engine/cavekinds.h, src/engine/underground.cpp, "docs/notes/architecture.md#Caves", "#615", "#1022", "#1465", "#2070", "#1076", "#1357"]
+sources: [src/engine/voxel.cpp:CaveCell, src/engine/voxel.cpp:CaveGraphDistance, src/engine/voxel.h:PlanetField, src/engine/cavekinds.h, src/engine/underground.cpp, "docs/notes/architecture.md#Caves", "#615", "#1022", "#1465", "#2070", "#1076", "#1357", src/engine/voxel.cpp:GatherCaveSegs]
 paths: [src/engine/voxel.cpp, src/engine/voxel.h, src/engine/cavekinds.h, resources/compute/terrain.glsl, resources/compute/terrain_density.comp]
 confidence: code-verified
 supersedes: [terrain.gotcha-cave-segment-cap]
@@ -24,7 +24,7 @@ gathers segments from cells within `kCaveCellReach` = 3.
 The depth names used by gameplay (shallow 25-250 m, middle 250-500 m, deep 500 m and below) are the user's ruling,
 held in the depth table (`src/engine/underground.cpp`, unit test `DepthTable.BandsAndTheirOrder`).
 
-**Kinds**: passage, mouth, solid, chamber, cavern, sheet, geode, fissure (`terrain.cave-kinds`). Shares such as
+**Kinds**: passage, mouth, solid, chamber, cavern, sheet, geode, fissure, alcove (`terrain.cave-kinds`). Shares such as
 `kCavernShare` 0.006, `kSheetShare` 0.03, `kFissureShare` 0.6 are GUESSes.
 
 **Carving.** `PlanetField::caveDistance(...)` returns the distance to the nearest cave wall; `densityNear` carves
@@ -47,3 +47,7 @@ the cap; nothing fails, streaming just gets slower (#1060, #2199). Measure with 
 Rules: `terrain.invariant-cave-rng-order`. Floating rock is fixed at the source (the carve), never by a
 connected-component pass (`terrain.deadend-floating-rock`). Structures (mineshafts, dungeons) are box
 carves saved as terrain edits; they do not touch the density function (#1468).
+
+**Adding a per-block emit in `GatherCaveSegs`** (`src/engine/voxel.cpp`): the geode block comes last and starts with
+`if (!geodes || f.moon) return;`. Code placed after that line is silently skipped with `RAYLIBGAME_GEODES=0` or on a
+moon. Put a new emit between the band loop and the geode block, as the alcove emit is (#2528).

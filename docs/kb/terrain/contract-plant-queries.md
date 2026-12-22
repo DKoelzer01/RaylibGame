@@ -1,10 +1,10 @@
 ---
 id: terrain.contract-plant-queries
-title: Plants: body-local positions for plantsNear, and what TerrainTool_PlantDrops drops
+title: "Plants: body-local positions for plantsNear, and what TerrainTool_PlantDrops drops"
 kind: contract
 area: terrain
 topics: [plants, trees, coordinates]
-sources: ["src/engine/trees.h:Plant", "src/engine/trees.cpp:TreeSystem::plantsNear", "src/engine/terraintool.cpp:TerrainTool_PlantDrops", "src/engine/world.cpp:Planetoid::toLocalOf"]
+sources: ["src/engine/trees.h:Plant", "src/engine/trees.cpp:TreeSystem::plantsNear", "src/engine/terraintool.cpp:TerrainTool_PlantDrops", "src/engine/world.cpp:Planetoid::toLocalOf", "src/engine/terraintool.cpp:TEST(PlantDrops, FelledWildTreeDropsExactlyOneSapling)"]
 paths: [src/engine/trees.h, src/engine/trees.cpp, src/engine/terraintool.cpp, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
@@ -21,3 +21,8 @@ SpeciesOfVariant(variant)).log`, e.g. oak_log) plus rubber in jungle variants; a
 fibre; a desert cactus drops cactus (as read 2026-12-08; re-read the function before relying on a row).
 Playtest automation must gather by real input: hold `Act::Primary` through `gFakeHeld` with `gScenarioInput = true`;
 `TerrainTool_HarvestNearest` cheats and is not for it.
+
+**Unit-testing `TerrainTool_PlantDrops`** needs no worldgen: a `Planetoid` over `std::make_shared<EmptyField>(1.0f)`, a
+`Plant` with a zero `base`, and `UnitTest::EnsureItemDB()`. The field is not a `PlanetField`, so the biome stays Forest.
+Pattern: `TEST(PlantDrops, FelledWildTreeDropsExactlyOneSapling)` (terraintool.cpp): a medium oak gives 3 logs and 1
+sapling.

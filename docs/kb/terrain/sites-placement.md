@@ -4,7 +4,7 @@ title: "Site placement: the surface site layer (structures.cpp) and the undergro
 kind: subsystem
 area: terrain
 topics: [sites, worldgen, exploration, ruin]
-sources: [src/space/structures.cpp, src/engine/undergroundsites.cpp, src/engine/depthtable.h, "#3772", "#1468", src/space/structures.cpp:RiftPairFor, src/space/structures.cpp:SiteOf]
+sources: [src/space/structures.cpp, src/engine/undergroundsites.cpp, src/engine/depthtable.h, "#3772", "#1468", src/space/structures.cpp:RiftPairFor, src/space/structures.cpp:SiteOf, src/space/structures.cpp:StartOf, "#3859"]
 paths: [src/space/structures.cpp, src/space/structures.h, src/engine/undergroundsites.cpp, src/engine/undergroundsites.h, src/engine/depthtable.h]
 confidence: code-verified
 supersedes: []
@@ -31,3 +31,13 @@ ring sites once the player is within `kRingFar + kBuildRange` of the start. So w
 **Underground layer (src/engine/undergroundsites.h/.cpp, #1468/#1465).** "This file only places": UndergroundSites_Of per kUndergroundSiteCell cell is a pure function of the seed (Hash with kSalt), anchored on cave-graph passages; UndergroundSites_Chance per depth band (kDepth/DepthBand, src/engine/depthtable.h); era Colony/Native rolled per band. Only Colony sites are built (BuildUnderground -> BuildMineshaft); Native sites are placed but never built ("native: a later step"). Since #3772 slice 1: shallow-band Native sites are shallow ruins - RollShallowRuin sets s.ruin and a loot marker (cacheLocal, cacheKind 0 small / 1 vault); the chamber is built later by #3563 (ruling 2026-12-11, decisions.md "Explore sites").
 
 Tests: the RAYLIBGAME_UNIT_TESTS block in undergroundsites.cpp.
+
+**Tile ids.** Natural tiles are `(face << 48) | ...`; reserved ranges come after: `kRiftTile` (6<<48), `kRingTile`
+(7<<48), `kPrecursorTile` (8<<48), and underground cells use bit 63 (`kUnderTile`). `SiteOf` dispatches the reserved
+ranges before the per-tile hash. A new seed-derived site kind follows `RiftPairFor`: pure in
+`PlanetField::terrainSeed()` and the start (not `foliageSeed`), cached, with its own range if `SiteOf` must reach it.
+
+**Trap: `StartOf` is cached for the life of the process**, keyed by (body seed, `foliageSeed`), and `Structures_Reset`
+does not clear it, while `findSpawnDir` reads `RAYLIBGAME_SPAWN_SCORE` on every call. A test that pins its start under
+`RAYLIBGAME_SPAWN_SCORE=0` must pass `start` in (`Structures_RepairRift`, `Structures_InteractRift` take it) or use a
+key no unpinned test uses (#3859).

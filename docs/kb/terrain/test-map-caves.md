@@ -4,7 +4,7 @@ title: Cave tests and what each asserts
 kind: test-map
 area: terrain
 topics: [caves, tests, scenarios]
-sources: [tests/scenarios/caves_islands.cpp, tests/scenarios/caves_block_cost.cpp, tests/scenarios/caves_chunk_build.cpp, tests/scenarios/caves_walk_to_mantle.cpp, tests/scenarios/caves_connector_view.cpp, tests/scenarios/caves_sinkhole.cpp, tests/scenarios/caves_fissure_view.cpp, src/engine/voxel.cpp, tools/ci/nightly_scenarios.txt, src/space/caveislands.cpp:ChamberSplitFor]
+sources: [tests/scenarios/caves_islands.cpp, tests/scenarios/caves_block_cost.cpp, tests/scenarios/caves_chunk_build.cpp, tests/scenarios/caves_walk_to_mantle.cpp, tests/scenarios/caves_connector_view.cpp, tests/scenarios/caves_sinkhole.cpp, tests/scenarios/caves_fissure_view.cpp, src/engine/voxel.cpp, tools/ci/nightly_scenarios.txt, src/space/caveislands.cpp:ChamberSplitFor, src/space/caveislands.cpp:CaveIslands_Measure, src/space/scenario.cpp:Record, src/space/main.cpp, "#3591"]
 paths: [tests/scenarios, src/engine/voxel.cpp, tools/ci/nightly_scenarios.txt]
 confidence: code-verified
 supersedes: []
@@ -38,6 +38,15 @@ Unit tests, suite `Voxel` in `src/engine/voxel.cpp`: `CaveBandsByDepth`, `CaveBa
 `ChamberCellsCanHaveAnEntrance`, `CaveQueriesAtTheCentreReturnNothing`. Also `CaveKinds.*` and
 `DepthTable.BandsAndTheirOrder`.
 
-Tools: `--cave-stats R [D]`, `--cave-islands`, `--test-caves` (`terrain.gotcha-slow-terrain-tools`).
+Tools: `--cave-stats R [D]`, `--cave-islands`, `--test-caves` (`terrain.gotcha-slow-terrain-tools`). `--cave-stats`
+samples each column from 14 m over the surface down to D m (default 80): without D it sees the shallow network only, and
+it gives no per-band figures.
+
+**A `caves/islands` budget failure** (#3591):
+- It is not load: `CaveIslands_Measure` samples `baseDensity` on a fixed grid, rooms on worker threads, and sums them in
+  listed order, so the thread count cannot change a volume. Look for a generation or room-sample change (a deadline or
+  timeout is a different failure).
+- The measured numbers are already in the run's log, pass or fail: each `scenario: check floating rock ...` line ends in
+  `<per room> m^3 (<total> in <rooms>)`. Recalibrating `kPerChamber` / `kPerCavern` / `kPerSheet` needs no new run.
 
 Timing metrics are not gates: compare them yourself, at -O3, on the same chunk set.
