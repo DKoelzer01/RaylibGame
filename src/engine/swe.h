@@ -103,7 +103,7 @@ constexpr int64_t kFilmDryWindowUs = 10000000; // GUESS: the time a film must be
 
 // (#5434) The bed of a column blocked out under a 3D box: a wall for the 2D faces around it, so it must stand over any water
 // beside it. 2 km (beds are int32 um: 2147 m at most), which is also the highest real bed the tier switch hands the grid.
-constexpr int32_t kBlockedBedUm = 2000000000;
+constexpr int32_t kBlockedBedUm = 100000000;
 
 struct Config {
     int nx = 0, ny = 0;          // columns along x and y
