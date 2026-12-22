@@ -1,11 +1,22 @@
 // (#3134 runtime glue) See voiceruntime.h.
-// voiceplayback.h carries its own header TEST under RAYLIBGAME_UNIT_TESTS; hide the macro so it is not defined twice.
-#pragma push_macro("RAYLIBGAME_UNIT_TESTS")
-#undef RAYLIBGAME_UNIT_TESTS
 #include "voiceruntime.h"
-#pragma pop_macro("RAYLIBGAME_UNIT_TESTS")
 #include "audio.h"
 #include "voicecodec.h"
+
+int VoiceResample(VoiceResampler& r, const float* in, int n, float* out) {
+    constexpr int kStep = 160, kUnit = 147; // 48000 / 44100 = 160 / 147; integer phase, so no drift
+    if (n <= 0) return 0;
+    int m = 0;
+    for (; r.pos <= (n - 1) * kUnit; r.pos += kStep) {
+        const int i = r.pos < 0 ? -1 : r.pos / kUnit;
+        const float a = i < 0 ? r.prev : in[i];
+        const float b = i + 1 < n ? in[i + 1] : a;
+        out[m++] = a + (b - a) * ((float)(r.pos - i * kUnit) / (float)kUnit);
+    }
+    r.pos -= n * kUnit;
+    r.prev = in[n - 1];
+    return m;
+}
 
 namespace {
 
@@ -13,6 +24,9 @@ struct Slot {
     bool talking = false; // a packet arrived within kVoiceIdleSeconds
     float idle = 0.0f;
     int src = -1;
+    VoiceResampler resampler;
+    bool refused = false;    // the last push wrote nothing
+    float refusedFor = 0.0f; // time spent in that state
 };
 
 Slot g_slots[kVoiceMaxPlayers];
@@ -23,7 +37,7 @@ bool g_codecOwned = false;
 int RealCreate(const DVec3& pos) {
     return Audio_PcmSourceCreate(AudioBus::Voice, AudioPriority::Critical, AudioAttenuation{}, &pos);
 }
-void RealPush(int src, const float* s, int n) { Audio_PcmSourcePush(src, s, n); }
+int RealPush(int src, const float* s, int n) { return Audio_PcmSourcePush(src, s, n); }
 void RealSetPos(int src, const DVec3& p) { Audio_PcmSourceSetPosition(src, p); }
 void RealDestroy(int src) { Audio_PcmSourceDestroy(src); }
 
@@ -42,7 +56,24 @@ void Sink(int playerId, const float* pcm, int n, const DVec3& pos) {
     Slot& s = g_slots[playerId];
     if (!s.talking || !g_api.create) return;
     if (s.src < 0) s.src = g_api.create(pos); // -1 (out of earshot): retry on the next delivered frame
-    if (s.src >= 0) g_api.push(s.src, pcm, n);
+    if (s.src < 0 || n > kVoiceCodecFrame) return;
+    float out[kVoiceCodecFrame];
+    const int m = VoiceResample(s.resampler, pcm, n, out);
+    s.refused = g_api.push(s.src, out, m) == 0;
+    if (!s.refused) s.refusedFor = 0.0f;
+}
+
+// Frees a dead source; the sink creates a new one on the next delivered frame. Time per call is capped so that one
+// long frame cannot condemn a source on its own.
+void CheckDead(Slot& s, float dt) {
+    if (s.src < 0 || !s.refused) return;
+    s.refusedFor += dt < kVoiceDeadSeconds * 0.5f ? dt : kVoiceDeadSeconds * 0.5f;
+    if (s.refusedFor < kVoiceDeadSeconds) return;
+    if (g_api.destroy) g_api.destroy(s.src);
+    s.src = -1;
+    s.resampler = VoiceResampler{};
+    s.refused = false;
+    s.refusedFor = 0.0f;
 }
 
 void SetApiReal() {
@@ -103,6 +134,7 @@ void VoiceRuntime_Update(float dt, Vector3 listenerPos) {
         if (!s.talking) continue;
         s.idle += dt;
         if (s.idle >= kVoiceIdleSeconds) { FreeSlot(id); continue; }
+        CheckDead(s, dt);
         DVec3 pos;
         if (s.src >= 0 && g_posFn && g_posFn(id, pos) && g_api.setPosition) g_api.setPosition(s.src, pos);
     }
@@ -116,6 +148,7 @@ namespace {
 struct Fake {
     int nextId = 5, createCalls = 0, failCreates = 0, pushed = 0, destroyed = 0, aims = 0;
     int lastAimSrc = -1;
+    int deadSrc = -1, refuseNext = 0, lastPushN = 0; // deadSrc refuses every push; refuseNext: a full ring
     DVec3 lastAim{};
     DVec3 playerPos{3, 0, 0};
 };
@@ -126,7 +159,13 @@ int FCreate(const DVec3&) {
     if (g_fake.failCreates > 0) { --g_fake.failCreates; return -1; }
     return g_fake.nextId++;
 }
-void FPush(int, const float*, int n) { g_fake.pushed += n; }
+int FPush(int src, const float*, int n) {
+    if (src == g_fake.deadSrc) return 0;
+    if (g_fake.refuseNext > 0) { --g_fake.refuseNext; return 0; }
+    g_fake.lastPushN = n;
+    g_fake.pushed += n;
+    return n;
+}
 void FAim(int src, const DVec3& p) { ++g_fake.aims; g_fake.lastAimSrc = src; g_fake.lastAim = p; }
 void FDestroy(int) { ++g_fake.destroyed; }
 int FDecode(const unsigned char*, int, float* pcm) {
@@ -136,6 +175,7 @@ int FDecode(const unsigned char*, int, float* pcm) {
 bool FPos(int, DVec3& out) { out = g_fake.playerPos; return true; }
 
 void InitFakes() {
+    VoiceRuntime_Shutdown(); // clears the shared VoicePlayback state left by any earlier test
     g_fake = Fake{};
     VoiceRuntime_InitForTest({ FCreate, FPush, FAim, FDestroy }, FDecode);
     VoiceRuntime_SetPositionFn(FPos);
@@ -153,7 +193,7 @@ TEST(VoiceRuntime, CreatesSourceOnFirstFrameAndPushes) {
     VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
     EXPECT_EQ(5, VoiceRuntime_SourceOf(1));
     EXPECT_EQ(1, g_fake.createCalls);
-    EXPECT_EQ(960, g_fake.pushed);
+    EXPECT_EQ(882, g_fake.pushed);
     VoiceRuntime_Shutdown();
 }
 
@@ -197,7 +237,7 @@ TEST(VoiceRuntime, RetriesWhenCreateFails) {
     VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
     EXPECT_GE(VoiceRuntime_SourceOf(3), 0);
     EXPECT_EQ(2, g_fake.createCalls);
-    EXPECT_EQ(960, g_fake.pushed);
+    EXPECT_EQ(882, g_fake.pushed);
     VoiceRuntime_Shutdown();
 }
 
@@ -220,5 +260,57 @@ TEST(VoiceRuntime, ShutdownClearsSharedPlayback) {
     VoicePlayback_Update(kVoiceFrameSeconds, DVec3{}, FPos);
     EXPECT_EQ(0, g_leftover);
     VoicePlayback_SetSink(nullptr);
+}
+
+TEST(VoiceRuntime, ResamplesEachFrameTo882SamplesContinuously) {
+    VoiceResampler r;
+    float in[kVoiceCodecFrame], out[kVoiceCodecFrame];
+    int total = 0;
+    for (int f = 0; f < 4; ++f) { // a ramp across frames: any seam would break out == input position
+        for (int i = 0; i < kVoiceCodecFrame; ++i) in[i] = (float)(f * kVoiceCodecFrame + i);
+        ASSERT_EQ(882, VoiceResample(r, in, kVoiceCodecFrame, out));
+        for (int k = 0; k < 882; ++k, ++total) ASSERT_NEAR(total * 160.0 / 147.0, out[k], 0.01);
+    }
+}
+
+TEST(VoiceRuntime, ResamplerKeepsPhaseAcrossUnevenChunks) {
+    VoiceResampler r;
+    const int sizes[] = { 1, 100, 7, 1, 333, 12, 960, 2 };
+    float in[kVoiceCodecFrame], out[kVoiceCodecFrame];
+    int fed = 0, total = 0;
+    for (int n : sizes) {
+        for (int i = 0; i < n; ++i) in[i] = (float)(fed + i);
+        fed += n;
+        const int m = VoiceResample(r, in, n, out);
+        ASSERT_LE(m, n);
+        for (int k = 0; k < m; ++k, ++total) ASSERT_NEAR(total * 160.0 / 147.0, out[k], 0.01);
+    }
+    EXPECT_EQ((fed - 1) * 147 / 160 + 1, total);
+}
+
+TEST(VoiceRuntime, RecreatesDeadSource) {
+    InitFakes();
+    VoiceRuntime_OnPacket(1, 1, kPkt, 4);
+    VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
+    ASSERT_EQ(5, VoiceRuntime_SourceOf(1));
+    g_fake.deadSrc = 5;
+    for (int i = 0; i < 10; ++i) VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
+    EXPECT_EQ(1, g_fake.destroyed);
+    EXPECT_EQ(6, VoiceRuntime_SourceOf(1));
+    EXPECT_EQ(882, g_fake.lastPushN);
+    EXPECT_GT(g_fake.pushed, 882);
+    VoiceRuntime_Shutdown();
+}
+
+TEST(VoiceRuntime, KeepsSourceWhenRingIsBrieflyFull) {
+    InitFakes();
+    VoiceRuntime_OnPacket(1, 1, kPkt, 4);
+    VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
+    g_fake.refuseNext = 10; // a whole catch-up burst in one long frame
+    VoiceRuntime_Update(1.0f, kListener);
+    for (int i = 0; i < 10; ++i) VoiceRuntime_Update(kVoiceFrameSeconds, kListener);
+    EXPECT_EQ(0, g_fake.destroyed);
+    EXPECT_EQ(5, VoiceRuntime_SourceOf(1));
+    VoiceRuntime_Shutdown();
 }
 #endif // RAYLIBGAME_UNIT_TESTS
