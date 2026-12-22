@@ -1,6 +1,6 @@
 ---
 id: progression.invariant-skills-stat
-title: Skills_Stat: base 1.0, additive capped effects, floor 0.1; Skills_Flag reads stat > 1.0
+title: "Skills_Stat: base 1.0, additive capped effects, floor 0.1; Skills_Flag reads stat > 1.0"
 kind: invariant
 area: progression
 topics: [skills, perks]
