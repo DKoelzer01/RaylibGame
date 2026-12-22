@@ -1222,6 +1222,11 @@ void Animals_BumpCaution(Scene& world, uint64_t netId, float seconds) { // (#379
     animals[i].fleeTimer = std::max(animals[i].fleeTimer, seconds);
 }
 
+int Animals_FactionOf(uint64_t netId) { // (#3799)
+    const int i = Animals_FindNet(netId);
+    return i < 0 ? -1 : AnimalFaction(animals[i]);
+}
+
 float Animals_FleeTimerOf(uint64_t netId) { // (#3799 tests)
     const int i = Animals_FindNet(netId);
     return i < 0 ? -1.0f : animals[i].fleeTimer;
