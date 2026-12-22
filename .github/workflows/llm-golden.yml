@@ -1,5 +1,6 @@
 # (#3119) Nightly: the llama.cpp golden tests on the real Qwen3-0.6B Q8_0 weights (hosted CI and the sandbox skip them
-# for lack of the weights). Its own workflow, so it cannot delay a job of the other workflows' runs or turn them red.
+# for lack of the weights). Its own workflow, so its failures cannot turn another workflow's run red. It can delay them: it
+# shares the [self-hosted, linux, raylibgame-linux, cpu] runners and the compile slots with them for up to 105 min.
 # The same trusted triggers as selfhosted.yml: never pull_request. No secret and no token beyond checkout's read access.
 name: LLM golden (real weights)
 
