@@ -1,0 +1,255 @@
+#version 430
+// (#5064) The GPU twin of Ipbf::Solver's default step (ipbf_solver.cpp), prototype: client-only, visual, no mass.
+// One program, one pass per dispatch (uPass); src/engine/ipbf_gpu.cpp drives it. The terrain is a heightfield (z up,
+// window-local metres). Not bit-compatible with the CPU path: the order inside a grid cell is the atomics'.
+// Left out: solid cells, the open east face, sleep, the wall edge/corner ghost correction.
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) buffer B0 { vec4 P[]; };        // xyz position, w calm weight (blend)
+layout(std430, binding = 1) buffer B1 { vec4 V[]; };        // xyz velocity, w calm weight (regulariser)
+layout(std430, binding = 2) buffer B2 { vec4 X0[]; };       // xyz position at the step's start, w density
+layout(std430, binding = 3) buffer B3 { vec4 Pn[]; };
+layout(std430, binding = 4) buffer B4 { vec4 Vn[]; };
+layout(std430, binding = 5) buffer B5 { vec4 X0n[]; };
+layout(std430, binding = 6) buffer B6 { vec4 Y[]; };        // the inertial guess
+layout(std430, binding = 7) buffer B7 { vec4 G[]; };        // own constraint's gradient, w = C
+layout(std430, binding = 8) buffer B8 { vec4 Xs[]; };       // the paper's damped solve x*
+layout(std430, binding = 9) buffer B9 { uint cellCount[]; };
+layout(std430, binding = 10) buffer B10 { uint cellStart[]; };
+layout(std430, binding = 11) buffer B11 { uint blockSum[]; };
+layout(std430, binding = 12) buffer B12 { uint cellOf[]; };
+layout(std430, binding = 13) readonly buffer B13 { float hgt[]; };
+layout(std430, binding = 14) readonly buffer B14 { vec2 wallTab[]; }; // x density, y d rho / d d
+layout(std430, binding = 15) buffer B15 { uint stat[]; };   // 0 max |v|^2 (float bits), 1 over 5 cm/s, 2 NaN resets, 3 sum z * 256
+
+uniform int uPass, uCount, uLast;
+uniform ivec3 uCells;        // grid cells, 0.5 m
+uniform vec3 uSize;          // the window, m
+uniform ivec2 uHfN;          // heightfield samples
+uniform float uHfCell, uDt, uRhoRest, uHRef;
+
+const float H = 0.5, H2 = 0.25, MASS = 1000.0 * 0.25 * 0.25 * 0.25;
+const float PI = 3.14159265358979323846;
+const float POLY6 = 315.0 / (64.0 * PI * H2 * H2 * H2 * H2 * H);
+const float SPIKY = -45.0 / (PI * H2 * H2 * H2);
+const float EPS = 1e-3;
+// SolverConfig's defaults
+const float LM = 0.1, EPSREL = 3.0, MAXSTEP = 0.125, XSPH = 0.5, CLAMPSOFT = 0.02;
+const float SETTLE_XSPH = 1.3, SETTLE_EPSREL = 6.0, SETTLE_STAR = 0.6, DAMPBETA = 60.0;
+const float BLEND_UP = 1.0 / 30.0, BLEND_DOWN = 1.0 / 240.0, BLEND_V0 = 0.1, BLEND_V1 = 0.4;
+const float EPS_UP = 1.0 / 30.0, EPS_DOWN = 1.0 / 120.0, EPS_V0 = 0.4, EPS_V1 = 1.0;
+const float FAST_V = 3.5, FAST_RATE = 1.0 / 5.0;
+const vec3 GRAVITY = vec3(0.0, 0.0, -9.81);
+const uint BLOCK = 256u;
+
+bool bad(vec3 v) { return any(isnan(v)) || any(isinf(v)); }
+float kernelW(float r2) { if (r2 >= H2) return 0.0; float t = H2 - r2; return POLY6 * t * t * t; }
+vec3 gradW(vec3 d, float r2) {
+    if (r2 <= 0.0 || r2 >= H2) return vec3(0.0);
+    float r = sqrt(r2), t = H - r;
+    return d * (SPIKY * t * t / r);
+}
+
+float terrain(vec2 q, out vec2 grad) {
+    vec2 u = clamp(q / uHfCell, vec2(0.0), vec2(uHfN - 1));
+    ivec2 i = min(ivec2(u), uHfN - 2);
+    vec2 f = u - vec2(i);
+    int k = i.y * uHfN.x + i.x;
+    float a = hgt[k], b = hgt[k + 1], c = hgt[k + uHfN.x], d = hgt[k + uHfN.x + 1];
+    grad = vec2((b - a) * (1.0 - f.y) + (d - c) * f.y, (c - a) * (1.0 - f.x) + (d - b) * f.x) / uHfCell;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float terrainSdf(vec3 p, out vec3 n) {
+    vec2 g;
+    float h = terrain(p.xy, g);
+    n = normalize(vec3(-g, 1.0));
+    return (p.z - h) * n.z;
+}
+vec3 project(vec3 p) {
+    p = clamp(p, vec3(EPS), uSize - EPS);
+    vec3 n;
+    float d = terrainSdf(p, n);
+    if (d < EPS) p += n * (EPS - d);
+    return p;
+}
+vec2 wallRho(float d) {
+    float u = max(d, 0.0) / H * 256.0;
+    int t = min(int(u), 255);
+    return mix(wallTab[t], wallTab[t + 1], u - float(t));
+}
+// the density the window's faces and the terrain add at p, and its gradient
+float wallDensity(vec3 p, out vec3 grad) {
+    float rho = 0.0;
+    grad = vec3(0.0);
+    for (int a = 0; a < 3; ++a) {
+        if (p[a] < H) { vec2 w = wallRho(p[a]); rho += w.x; grad[a] += w.y; }
+        if (uSize[a] - p[a] < H) { vec2 w = wallRho(uSize[a] - p[a]); rho += w.x; grad[a] -= w.y; }
+    }
+    vec3 n;
+    float d = terrainSdf(p, n);
+    if (d < H) { vec2 w = wallRho(d); rho += w.x; grad += n * w.y; }
+    return rho;
+}
+
+ivec3 cell3(vec3 p) { return clamp(ivec3(floor(p / H)), ivec3(0), uCells - 1); }
+uint cellIndex(ivec3 c) { return uint((c.z * uCells.y + c.y) * uCells.x + c.x); }
+// the 9 x-runs of the stencil: particles of three cells in a row are contiguous after the sort
+#define FOR_NEIGHBOURS(pos, k)                                                                              \
+    ivec3 c0 = cell3(pos);                                                                                  \
+    for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy)                                       \
+        if (c0.y + dy >= 0 && c0.y + dy < uCells.y && c0.z + dz >= 0 && c0.z + dz < uCells.z)               \
+            for (uint k = cellStart[cellIndex(ivec3(max(c0.x - 1, 0), c0.y + dy, c0.z + dz))],              \
+                      ke = cellStart[cellIndex(ivec3(min(c0.x + 1, uCells.x - 1), c0.y + dy, c0.z + dz))]   \
+                         + cellCount[cellIndex(ivec3(min(c0.x + 1, uCells.x - 1), c0.y + dy, c0.z + dz))];  \
+                 k < ke; ++k)
+
+float smooth01(float v0, float v1, float sp) { return smoothstep(0.0, 1.0, clamp((v1 - sp) / (v1 - v0), 0.0, 1.0)); }
+
+vec3 solveStep(float h0, float h1, float h2, float xy, float xz, float yz, vec3 gg, float dl) {
+    if (gg == vec3(0.0)) return vec3(0.0);
+    float a = h0 + dl, b = h1 + dl, c = h2 + dl;
+    float A = b * c - yz * yz, B = xz * yz - xy * c, C = xy * yz - b * xz;
+    float det = a * A + xy * B + xz * C;
+    if (!(abs(det) > 0.0)) return vec3(0.0);
+    float D = a * c - xz * xz, E = xy * xz - a * yz, F = a * b - xy * xy;
+    vec3 st = vec3(A * gg.x + B * gg.y + C * gg.z, B * gg.x + D * gg.y + E * gg.z, C * gg.x + E * gg.y + F * gg.z) / det;
+    float l2 = dot(st, st);
+    if (l2 > MAXSTEP * MAXSTEP) st *= MAXSTEP / sqrt(l2);
+    return st;
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    uint cells = uint(uCells.x * uCells.y * uCells.z);
+    uint blocks = (cells + BLOCK - 1u) / BLOCK;
+    uint n = uint(uCount);
+    float gradScale = MASS / uRhoRest;
+
+    if (uPass == 0) { // clear the grid and the stats
+        if (id < cells) cellCount[id] = 0u;
+        if (id < 4u) stat[id] = 0u;
+    } else if (uPass == 1) { // weights, the inertial guess, the cell histogram
+        if (id >= n) return;
+        vec3 x = P[id].xyz, v = V[id].xyz;
+        float w = P[id].w, we = V[id].w;
+        if (bad(x)) { x = 0.5 * uSize; x.z = uSize.z - H; v = vec3(0.0); atomicAdd(stat[2], 1u); }
+        if (bad(v)) { v = vec3(0.0); atomicAdd(stat[2], 1u); }
+        float sp = length(v);
+        bool fast = sp > FAST_V;
+        w += clamp(smooth01(BLEND_V0, BLEND_V1, sp) - w, -(fast ? FAST_RATE : BLEND_DOWN), BLEND_UP);
+        we += clamp(smooth01(EPS_V0, EPS_V1, sp) - we, -(fast ? max(FAST_RATE, EPS_DOWN) : EPS_DOWN), EPS_UP);
+        X0[id] = vec4(x, X0[id].w);
+        v += GRAVITY * uDt;
+        x = project(x + v * uDt);
+        P[id] = vec4(x, w);
+        V[id] = vec4(v, we);
+        uint c = cellIndex(cell3(x));
+        cellOf[id] = c;
+        atomicAdd(cellCount[c], 1u);
+    } else if (uPass == 2) { // per block of cells: its total
+        if (id >= blocks) return;
+        uint s = 0u;
+        for (uint c = id * BLOCK, e = min(c + BLOCK, cells); c < e; ++c) s += cellCount[c];
+        blockSum[id] = s;
+    } else if (uPass == 3) { // one invocation: exclusive prefix over the blocks
+        if (id != 0u) return;
+        uint s = 0u;
+        for (uint b = 0u; b < blocks; ++b) { uint t = blockSum[b]; blockSum[b] = s; s += t; }
+    } else if (uPass == 4) { // per block: the cells' starts; the counts restart as scatter cursors
+        if (id >= blocks) return;
+        uint s = blockSum[id];
+        for (uint c = id * BLOCK, e = min(c + BLOCK, cells); c < e; ++c) {
+            cellStart[c] = s;
+            s += cellCount[c];
+            cellCount[c] = 0u;
+        }
+    } else if (uPass == 5) { // scatter the state into cell order
+        if (id >= n) return;
+        uint c = cellOf[id];
+        uint s = cellStart[c] + atomicAdd(cellCount[c], 1u);
+        Pn[s] = P[id];
+        Vn[s] = V[id];
+        X0n[s] = X0[id];
+        Y[s] = P[id];
+    } else if (uPass == 6) { // density, constraint, own gradient (the driver has swapped the sorted copies in)
+        if (id >= n) return;
+        vec3 x = P[id].xyz;
+        float rho = MASS * kernelW(0.0);
+        vec3 g = vec3(0.0);
+        FOR_NEIGHBOURS(x, k) {
+            if (k == id) continue;
+            vec3 d = P[k].xyz - x;
+            float r2 = dot(d, d);
+            if (r2 > H2) continue;
+            rho += MASS * kernelW(r2);
+            g -= gradW(d, r2);
+        }
+        vec3 gw;
+        rho += wallDensity(x, gw);
+        float xc = rho / uRhoRest - 1.0;
+        float C = xc <= 0.0 ? 0.0 : xc < 2.0 * CLAMPSOFT ? xc * xc / (4.0 * CLAMPSOFT) : xc - CLAMPSOFT;
+        X0[id].w = rho;
+        G[id] = vec4(g * gradScale + gw / uRhoRest, C);
+    } else if (uPass == 7) { // one local Gauss-Newton step (Jacobi: P -> Pn); the last iteration also x*
+        if (id >= n) return;
+        vec3 x = P[id].xyz;
+        float h0 = 0.0, h1 = 0.0, h2 = 0.0, xy = 0.0, xz = 0.0, yz = 0.0;
+        vec3 g = vec3(0.0);
+#define ROW(a, c) { vec3 r_ = (a); h0 += r_.x * r_.x; h1 += r_.y * r_.y; h2 += r_.z * r_.z; \
+                    xy += r_.x * r_.y; xz += r_.x * r_.z; yz += r_.y * r_.z; g += r_ * (c); }
+#define DC(c) ((c) >= CLAMPSOFT ? 1.0 : sqrt((c) / CLAMPSOFT))
+        float Ci = G[id].w;
+        if (Ci > 0.0) ROW(G[id].xyz * DC(Ci), Ci)
+        FOR_NEIGHBOURS(x, k) {
+            float cj = G[k].w;
+            if (k == id || !(cj > 0.0)) continue;
+            vec3 d = P[k].xyz - x;
+            float r2 = dot(d, d);
+            if (r2 > H2) continue;
+            ROW(gradW(d, r2) * (-gradScale * DC(cj)), cj)
+        }
+        float wc = P[id].w, we = V[id].w;
+        float epsRel = mix(EPSREL, SETTLE_EPSREL, we);
+        float dl = LM * (h0 + h1 + h2) / 3.0 + epsRel * uHRef / 3.0 + 1e-12;
+        vec3 st = solveStep(h0, h1, h2, xy, xz, yz, g, dl);
+        vec3 xn = st == vec3(0.0) ? x : project(x - st);
+        if (bad(xn)) { xn = x; atomicAdd(stat[2], 1u); }
+        Pn[id] = vec4(xn, wc);
+        if (uLast == 1) {
+            vec3 xs = xn;
+            if (wc > 0.0) {
+                float kStar = wc * SETTLE_STAR * uHRef;
+                vec3 ss = solveStep(h0, h1, h2, xy, xz, yz, g + (x - Y[id].xyz) * kStar, dl + kStar);
+                xs = ss == vec3(0.0) ? x : project(x - ss);
+            }
+            Xs[id] = vec4(xs, 0.0);
+        }
+    } else if (uPass == 8) { // velocity, with the paper's damping (eq. 16-18)
+        if (id >= n) return;
+        vec3 x = P[id].xyz, x0 = X0[id].xyz;
+        vec3 v = (x - x0) / uDt;
+        float dist = length(Xs[id].xyz - x), lim = DAMPBETA * H;
+        vec3 vs = (Xs[id].xyz - x0) / uDt;
+        float v2 = dot(v, v), vs2 = dot(vs, vs);
+        if (dist < lim && vs2 < v2 && v2 > 0.0) v *= sqrt(max(0.0, 1.0 - (1.0 - dist / lim) * (v2 - vs2) / v2));
+        if (bad(v)) { v = vec3(0.0); atomicAdd(stat[2], 1u); }
+        V[id] = vec4(v, V[id].w);
+    } else if (uPass == 9) { // XSPH (V -> Vn)
+        if (id >= n) return;
+        vec3 x = P[id].xyz, v = V[id].xyz, dv = vec3(0.0);
+        FOR_NEIGHBOURS(x, k) {
+            if (k == id) continue;
+            vec3 d = P[k].xyz - x;
+            float r2 = dot(d, d);
+            if (r2 > H2) continue;
+            dv += (V[k].xyz - v) * (kernelW(r2) * MASS / max(X0[k].w, 1e-3 * uRhoRest));
+        }
+        Vn[id] = vec4(v + dv * mix(XSPH, SETTLE_XSPH, P[id].w), V[id].w);
+    } else if (uPass == 10) { // stats
+        if (id >= n) return;
+        float s2 = dot(V[id].xyz, V[id].xyz);
+        atomicMax(stat[0], floatBitsToUint(s2));
+        if (s2 >= 0.05 * 0.05) atomicAdd(stat[1], 1u);
+        atomicAdd(stat[3], uint(P[id].z * 256.0));
+    }
+}

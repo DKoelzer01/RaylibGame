@@ -119,6 +119,7 @@
 #include "beltmodels.h" // (#2053)
 #include "belttool.h"   // (#2054) gBeltToolNetEdit
 #include "gpucompute.h"
+#include "ipbf_gpu.h"
 #include "terraingpu.h"
 #include "erosion.h"
 #ifdef _WIN32
@@ -2436,6 +2437,19 @@ int main(int argc, char** argv)
             caveWetStats(pf, home, R, D, 2.0f); // (#1951)
             printf("bench: cave stats: density hash %016llx\n", (unsigned long long)hash);
             return 0;
+        }
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--ipbf-gpu-bench") {
+            // (#5064) GPU particle water prototype: 32k on the terrain near the start (RAYLIBGAME_GPU_WATER=1; ipbf_gpu.h)
+            Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
+            const auto* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
+            if (!pf) { printf("bench: gpu water: no planet -> FAIL\n"); return 1; }
+            const Vector3 home = pf->findSpawnDir(p->seed);
+            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
+            const auto ground = [&](float x, float y) {
+                return pf->elevation(Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(t1, x / pf->radius), Vector3Scale(t2, y / pf->radius)))));
+            };
+            return Ipbf::GpuWater_Bench(ground, i + 1 < argc && argv[i + 1][0] != '-' ? (float)atof(argv[i + 1]) : 20.0f);
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--test-terrain-gpu") {
