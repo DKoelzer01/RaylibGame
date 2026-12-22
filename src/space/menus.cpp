@@ -14,6 +14,7 @@
 #include "combat.h" // (#1218) gDoubleTapDodge
 #include "subtitles.h"
 #include "uipalette.h"
+#include "uicues.h"
 #include "foliage.h"
 #include "world.h"
 #include "headless.h"
@@ -73,7 +74,11 @@ namespace {
         if (hover) DrawRectangleRoundedLinesEx(r, 0.18f, 6, 2.0f, Fade(SKYBLUE, 0.8f));
         const int fs = (int)(r.height * 0.45f);
         DrawText(label, (int)(r.x + (r.width - MeasureText(label, fs)) * 0.5f), (int)(r.y + (r.height - fs) * 0.5f), fs, enabled ? kText : Fade(kText, 0.4f));
-        return hover && IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
+        static UiHover arrival; // (#5256)
+        if (hover && arrival.update(((uint64_t)(uint16_t)r.x << 16) | (uint16_t)r.y, GetTime())) UiCue_Play(UiCue::Hover);
+        const bool clicked = hover && IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
+        if (clicked) UiCue_Play(UiCue::Click);
+        return clicked;
     }
     // A slider row: label, bar, value text. Returns true while it changed.
     bool Slider(Rectangle r, const char* label, float& v, float lo, float hi, const char* fmt) {
@@ -88,7 +93,9 @@ namespace {
         const Rectangle hit = { bar.x - 10, r.y, bar.width + 20, r.height };
         if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(GetMousePosition(), hit)) {
             const float nf = std::clamp((GetMousePosition().x - bar.x) / bar.width, 0.0f, 1.0f);
-            v = lo + nf * (hi - lo);
+            const float nv = lo + nf * (hi - lo);
+            if (nv != v) UiCue_Play(UiCue::Slider); // (#5256) while it moves, not while it is held
+            v = nv;
             return true;
         }
         return false;
@@ -127,6 +134,7 @@ namespace {
         const char* text = editing ? TextFormat("%s_", typed) : cap == 0 ? "Uncapped" : TextFormat("%d fps", cap);
         const int bfs = (int)(box.height * 0.5f);
         DrawText(text, (int)(box.x + (box.width - MeasureText(text, bfs)) * 0.5f), (int)(box.y + (box.height - bfs) * 0.5f), bfs, kText);
+        if (cap != before) UiCue_Play(UiCue::Slider); // (#5256)
         return cap != before;
     }
     bool Toggle(Rectangle r, const char* label, bool& v) {

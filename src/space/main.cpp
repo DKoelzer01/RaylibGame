@@ -173,6 +173,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "playersounds.h"
 #include "remoteactions.h"
 #include "soundscape.h"
+#include "uisounds.h"
 #include "watercaves.h"
 #include "machinesounds.h"
 #include "music.h"
@@ -11760,6 +11761,7 @@ int main(int argc, char** argv)
                     const std::string line = m.from == 0 ? m.text : (who != gJoin.roster.end() ? who->second : std::string("?")) + ": " + m.text;
                     if (!(m.from == 0 && RuinCache_TakeHostLine(m.text))) GameUI_Toast(line.c_str()); // (#2072) a cache's result: its panel, not toasts
                     printf("chat: %s\n", line.c_str());
+                    UiCue_Play(UiCue_ForChat(m.from, gJoin.welcome.session, m.text)); // (#5256) others' words, invites
                     if (benchNetClaims && m.from == 0) benchChatHeard.push_back(m.text);
                     if (benchJoin && m.from != gJoin.welcome.session && m.text == "test_join ready") benchJoinPeerReady = true; // (#2708)
                     if (m.from == 0 && m.text.rfind("Quest:", 0) == 0) ++gQuestNewsHeard; // (#338) the server's team news
@@ -15417,6 +15419,7 @@ int main(int argc, char** argv)
         if (!gHeadless) WaterCaves_Update(world, GetFrameTime()); // (#1242) rivers, flowing water, cave drips, mouth wind, rumble
         if (!gHeadless) MachineSounds_Update(world, GetFrameTime()); // (#1243) hums, stall and done cues, the factory bed
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
+        if (!gHeadless) UiSounds_Update(world, gameState == 1 && !loading, gameState == 0 || gameState == 3 || (loading && entryLoad)); // (#5256) window, level, quest, research, discovery
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
         }
