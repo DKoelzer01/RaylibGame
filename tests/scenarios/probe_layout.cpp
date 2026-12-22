@@ -71,6 +71,7 @@ SCENARIO("probe/layout") {
         if (G.step == 2) {
             if (c.frame - G.frame < 300) return false;
             auto t = std::chrono::steady_clock::now();
+            if (const char* sp = getenv("PROBE_SAVEPATH")) SetWorldSavePath(sp);
             const bool saved = SaveWorld(c.world);
             fprintf(stderr, "PROBE CASE save ok=%d ms=%.1f\n", saved, Ms(t));
             t = std::chrono::steady_clock::now();
