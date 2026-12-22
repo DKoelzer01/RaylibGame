@@ -17,6 +17,9 @@ endif()
 option(RAYLIBGAME_FAST_BUILD "Compile at -O1 (agent and sandbox builds; not for playtests or timing)" OFF)
 if(RAYLIBGAME_FAST_BUILD AND NOT MSVC)
     add_compile_options(-O1)
+    add_compile_options(-g -fsanitize=address -fsanitize-recover=address -fno-omit-frame-pointer) # TMP #4978 ASan
+    add_link_options(-fsanitize=address)
+    add_compile_definitions(_GLIBCXX_ASSERTIONS) # TMP #4978
     add_compile_definitions(RAYLIBGAME_O1_BUILD=1) # (#2433) results.json's stamp and timing metrics say "not valid: -O1"
 endif()
 
