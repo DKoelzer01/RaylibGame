@@ -168,6 +168,9 @@ Int3 DriveCell(const Plot& own, int drive) {
     return { o.x + off(0), o.y + off(3), o.z + off(6) };
 }
 
+// A loaded record can name an index the plot does not have.
+bool HasDriveSlot(const Plot& own, int drive) { return drive >= 0 && drive < (int)own.parts.size(); }
+
 // The point of the bearing's axis the body turns about, in plot metres.
 Vector3 Pivot(const Plot& own, int drive) {
     const Int3 c = DriveCell(own, drive);
@@ -305,6 +308,7 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
     std::vector<char> ignore(own.parts.size(), 0);
     for (int i : parts) ignore[i] = 1;
     c.state = state;
+    if (state == kContraptionTurning) c.progress = 0; // the angle counts from the lift: a loaded record's may be stale
     bool blocked;
     if (state == kContraptionTurning) {
         blocked = BlockedTurn(world, c, parent, own, own, parts, ignore, 0, 0, kBearingStep);
@@ -486,6 +490,7 @@ void Contraption_PutBack(Scene& world) {
         Plot* own = parent && parent->plots ? parent->plots->byId(c.plotId) : nullptr;
         Planetoid* v = own ? BodyOf(world, c.vehicleNetId) : nullptr;
         if (!v || !v->plots || v->plots->plots.empty()) continue;
+        if (c.state == kContraptionTurning && !HasDriveSlot(*own, c.anchor)) continue;
         const int was = c.progress;
         c.progress = c.state == kContraptionRetracting ? kPistonStroke : 0;
         Pose(world, c, *parent, *own, *v);
@@ -508,7 +513,8 @@ void Contraption_UpdateWorld(Scene& world) {
         Planetoid* parent = BodyOf(world, c.netId);
         Plot* own = parent && parent->plots ? parent->plots->byId(c.plotId) : nullptr;
         if (!own) { ++i; continue; } // not loaded: hold
-        const bool alive = c.anchor >= 0 && c.anchor < (int)own->parts.size() && IsContraptionDrive(own->parts[c.anchor].type);
+        if (c.state == kContraptionTurning && !HasDriveSlot(*own, c.anchor)) { ++i; continue; } // no axis to turn about: hold
+        const bool alive = HasDriveSlot(*own, c.anchor) && IsContraptionDrive(own->parts[c.anchor].type);
         if (c.state == kContraptionIdle) {
             if (!alive) { gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i); continue; }
             const bool powered = DrivePowered(*own, c.anchor);
@@ -579,7 +585,7 @@ bool Contraption_LoadLine(const std::string& line) {
     double extension = 0.0;
     int n = 0;
     if (!(is >> nid >> pid >> c.anchor >> c.axis >> c.dir >> extension >> n)) return false;
-    if (n < 0 || n > 4096) return false;
+    if (c.anchor < 0 || n < 0 || n > 4096) return false;
     if (c.dir != 1 && c.dir != -1) return false; // an old-format line must not parse
     if (c.axis < 0 || c.axis > 2) return false;
     c.netId = nid;
@@ -632,7 +638,7 @@ void Contraption_LoadDone(Scene& world) {
             if (c.vehicleNetId != v->netId) continue;
             const Planetoid* parent = BodyOf(world, c.netId);
             const Plot* own = parent && parent->plots ? parent->plots->byId(c.plotId) : nullptr;
-            if (own) Pose(world, c, *parent, *own, *v);
+            if (own && (c.state != kContraptionTurning || HasDriveSlot(*own, c.anchor))) Pose(world, c, *parent, *own, *v);
         }
         world.objects.push_back(std::move(v));
     }
@@ -910,7 +916,7 @@ namespace {
 // The rig with a bearing facing up: an arm cube above it (1) and one further out along x (2), a chest beyond (3), and the
 // shaft that powers it beside the bearing (4).
 struct TurnRig : Rig {
-    TurnRig() {
+    explicit TurnRig(float height = 60.0f) : Rig(height) {
         plot->north = { 0, 0, -1 }; // as a real plot (up x east): a turning body's pose needs a right-handed frame
         plot->remove(0); plot->remove(1); plot->remove(2);
         plot->parts.clear();
@@ -1077,6 +1083,97 @@ TEST(Contraption, BearingStopsAtAPartInItsSweepAndRefusesFreePlacedParts) {
     const char* why = nullptr;
     EXPECT_FALSE(r.assemble(&why));
     EXPECT_TRUE(why);
+}
+
+namespace {
+// (#3839 b) Lift, put `block` where a quarter turn would take the arm, and expect the turn to hold short of it; `clear`
+// takes it away and the turn goes on.
+void ExpectHeldMidTurn(TurnRig& r, const std::function<void()>& block, const std::function<void()>& clear) {
+    ASSERT_TRUE(r.assemble());
+    r.run(1);
+    ASSERT_EQ(r.record().state, kContraptionTurning);
+    block();
+    r.run(600);
+    const int held = r.record().progress;
+    EXPECT_GT(held, 0);
+    EXPECT_LT(held, kQuarterTurn);
+    r.run(50);
+    EXPECT_EQ(r.record().progress, held);
+    clear();
+    r.run(5);
+    EXPECT_GT(r.record().progress, held);
+}
+// The cell the chest reaches a quarter turn on.
+Int3 AQuarterOn(const TurnRig& r) {
+    const Int3 d = TurnCell({ 2, 1, 0 }, 1, 1);
+    return { r.hub.x + d.x, r.hub.y + d.y, r.hub.z + d.z };
+}
+} // namespace
+
+TEST(Contraption, BearingHoldsForThePlayerMidTurn) {
+    TurnRig r;
+    const Int3 c = AQuarterOn(r);
+    const Vector3 feet = { (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize - 0.5f, (c.z + 0.5f) * kCellSize };
+    ExpectHeldMidTurn(r, [&] { player.position = r.body->toWorldD(DVec3(r.plot->toBody(feet))); },
+                      [&] { player.position = DVec3(0.0, -5000.0, 0.0); });
+}
+
+TEST(Contraption, BearingHoldsForMicroblocksMidTurn) {
+    TurnRig r;
+    const Int3 c = AQuarterOn(r);
+    ExpectHeldMidTurn(r, [&] { r.plot->micro[c]; }, [&] { r.plot->micro.erase(c); });
+}
+
+TEST(Contraption, BearingHoldsForAnotherPlotMidTurn) {
+    TurnRig r;
+    Plot* other = r.body->plots->createAt(8u, r.plot->origin.toFloat());
+    other->origin = r.plot->origin;
+    other->east = r.plot->east; other->up = r.plot->up; other->north = r.plot->north;
+    const Int3 c = AQuarterOn(r);
+    int wall = -1;
+    ExpectHeldMidTurn(r, [&] { wall = other->place({ PartType::Cube, c, 0, 0 }); }, [&] { other->remove(wall); });
+}
+
+TEST(Contraption, BearingHoldsForTerrainMidTurn) {
+    TurnRig r(0.9f);
+    // The plot stands on its side: the arm starts level and a quarter turn would take it 1.5 m down, into the ground.
+    r.plot->up = { 1, 0, 0 }; r.plot->east = { 0, 0, -1 }; r.plot->north = { 0, 1, 0 };
+    ASSERT_TRUE(r.assemble());
+    r.run(600);
+    ASSERT_EQ(r.record().state, kContraptionTurning);
+    const int held = r.record().progress;
+    EXPECT_GT(held, 0);
+    EXPECT_LT(held, kQuarterTurn);
+    r.run(50);
+    EXPECT_EQ(r.record().progress, held);
+}
+
+TEST(Contraption, LoadedAnchorAndStaleAngleAreNotTrusted) {
+    TurnRig r;
+    EXPECT_FALSE(Contraption_LoadLine("contraption 900 7 -1 1 1 0.000000 0 0 0 0 0"));
+    EXPECT_TRUE(Contraption_All().empty());
+    // An idle record that names no part is dropped without a read past the parts.
+    ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 999999 1 1 0.000000 0 0 0 0 0"));
+    r.run(1);
+    EXPECT_TRUE(Contraption_All().empty());
+    // An idle bearing with a stale angle starts from 0.
+    ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 0 1 1 0.500000 0 0 1024 0 0"));
+    r.run(1);
+    EXPECT_EQ(r.record().state, kContraptionTurning);
+    EXPECT_EQ(r.record().progress, kBearingStep);
+    // A turning record that names no part holds: the body stays, hosted or not.
+    const uint64_t vid = r.record().vehicleNetId;
+    Contraption_Reset();
+    ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 999999 1 1 0.000000 1 1 3 400 0 " + std::to_string(vid)));
+    r.run(10);
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Host;
+    Contraption_PutBack(r.world);
+    gNetRole = was;
+    ASSERT_EQ(Contraption_All().size(), 1u);
+    EXPECT_EQ(r.record().state, kContraptionTurning);
+    EXPECT_EQ(r.record().progress, 400);
+    EXPECT_EQ(r.world.objects.size(), 2u);
 }
 
 TEST(Contraption, HostingPutsATurnedBodyBackWhereItWasLifted) {
