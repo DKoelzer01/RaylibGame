@@ -1,6 +1,6 @@
 ---
 id: space.gotcha-layfoundation-carves-only
-title: BuildTool_LayFoundation carves the ground under a part but never adds it: parts on cut pads or slopes float
+title: "BuildTool_LayFoundation carves the ground under a part but never adds it: parts on cut pads or slopes float"
 kind: gotcha
 area: space
 topics: [build-tool, terrain, foundation, plots]

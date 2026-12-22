@@ -1,6 +1,6 @@
 ---
 id: space.contract-rocket-teststate
-title: Rocket_TestSetState leaves the rocket coasting: throttle 0, autopilot Off, needs Flying
+title: "Rocket_TestSetState leaves the rocket coasting: throttle 0, autopilot Off, needs Flying"
 kind: contract
 area: space
 topics: [rocket, scenarios, warp]
