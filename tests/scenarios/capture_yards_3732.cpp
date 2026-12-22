@@ -34,8 +34,8 @@ void Build(ScenarioDef& s, const char* set, std::vector<Biome> biomes) {
     s.record = false; // (the capture job's own --record)
     s.needsRender = true;
     s.step("list the sites", 60.0, [set, biomes](ScenarioCtx& c) {
-        c.waitingFor("1 s of play and an idle world");
-        if (c.T < 1.0 || !WorldIdle() || !player.nearest) return false;
+        c.waitingFor("1 s of play");
+        if (c.T < 1.0 || !player.nearest) return false;
         std::vector<SiteInfo> all;
         Structures_SitesNear(*c.body, c.body->toLocalD(player.position).toFloat(), 6000.0f, all);
         for (const SiteInfo& si : all) {
