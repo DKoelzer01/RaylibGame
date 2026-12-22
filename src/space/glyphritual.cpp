@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <string>
 
+#include "net.h"           // Net_IsAuthority, gNetRole
 #include "scene.h"         // Scene
 #include "ritual.h"        // Ritual_All, Ritual_StartLocal
 #include "burden.h"        // Strain_Add, Burden_BacklashHealth
@@ -41,6 +42,9 @@ bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& 
 }
 
 bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::string& why) {
+    // The start path below changes the local player's magic, reagents and the weather, which a joined client
+    // does not own (the server does), and there is no request for it yet.
+    if (!Net_IsAuthority()) { why = "glyphs do not answer on a server yet"; return false; }
     GlyphRitual gr;
     if (!BindRitual(r, tier, gr, why)) return false;
 
@@ -212,6 +216,19 @@ TEST(GlyphRitual, StartFromGlyphFailsOnBadReading) {
     std::string why;
     EXPECT_FALSE(Ritual_StartFromGlyph(UnitTest::FieldOnlyScene(), r, 1, why));
     EXPECT_EQ(why, "the seal is smudged past reading");
+}
+
+TEST(GlyphRitual, StartFromGlyphRefusedOnJoinedClient) {
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Client;
+    LocalSession().magic = MagicPlayerState{};
+    GlyphReading r;
+    r.ok = true; r.sigil = "fire"; r.verb = "push"; r.precision = 0.5f;
+    std::string why;
+    EXPECT_FALSE(Ritual_StartFromGlyph(UnitTest::FieldOnlyScene(), r, 2, why));
+    gNetRole = was;
+    EXPECT_EQ(why, "glyphs do not answer on a server yet");
+    EXPECT_FLOAT_EQ(LocalSession().magic.strain, 0.0f);
 }
 
 // Empties the global ritual table when a test ends, so Ritual.Declarations still sees it empty.

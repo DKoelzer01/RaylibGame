@@ -241,6 +241,17 @@ namespace {
         return (int)r < 0 || (int)r > 5 ? std::string() : std::string(lines[(int)r]);
     }
 
+    // (#3698) As DeckRefusalLine, but an Invalid spell names the compile error: the same program and tome compile here.
+    std::string CastRefusalLine(DeckReason r, int focusType, const std::string& program, const TomeState& team, bool allTokens) {
+        if (r == DeckReason::Invalid) {
+            std::vector<SpellIssue> issues;
+            SpellPlans_Get(focusType, program, team, allTokens, &issues);
+            const std::string line = Spell_ErrorLine(issues);
+            if (!line.empty()) return line;
+        }
+        return DeckRefusalLine(r);
+    }
+
     // (#2597, spec 5.2) A joined client's cast: nothing is predicted. The press sends a CastRequest through the client's gate
     // (NetClient_Cast: one request a cast, however long the key is held) and starts the wind-up bar; the server's CastResults
     // drive the bar and the same toasts the offline game shows. The held focus and its programs come from the client's copy of
@@ -267,8 +278,9 @@ namespace {
             castSlot = MagicSight_CycleSlot(castSlot, in.hit(Act::SpellNext) ? 1 : -1, 6, filled);
         }
         const bool press = MagicSight_CastPress(in.hit(Act::Cast), in.down(Act::Cast), settings.holdToCast) || (Focus_CastsRmb() && MagicSight_CastPress(in.hit(Act::Secondary), in.down(Act::Secondary), settings.holdToCast));
-        if (press && type >= 0) {
-            if (program(castSlot).empty()) GameUI_Toast(kEmptySlotLine);
+        if (press) {
+            if (type < 0) GameUI_Toast(kNoFocusLine); // (#3698) as the offline game says it
+            else if (program(castSlot).empty()) GameUI_Toast(kEmptySlotLine);
             else {
                 const int aimed = Animals_AimedIndex();
                 const uint32_t seq = NetClient_Cast(c, book, castSlot, aimed >= 0 ? Animals_NetId(aimed) : 0);
@@ -286,7 +298,10 @@ namespace {
                     GameUI_Toast((m.flags & kNetCastBurden) ? kNoManaBurdenLine : kNoManaLine);
                     break;
                 case NetCastOutcome::Refused: {
-                    const std::string line = DeckRefusalLine((DeckReason)m.reason);
+                    const int sentType = gClientDeck.seq != 0 && m.seq == gClientDeck.seq ? Foci_Find(gClientDeck.item) : -1;
+                    const std::string line = CastRefusalLine((DeckReason)m.reason, sentType,
+                        sentType >= 0 ? Focus_Program(Foci_Types()[sentType], gClientDeck.book, gClientDeck.slot) : std::string(),
+                        Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
                     if (!line.empty()) GameUI_Toast(line.c_str());
                     break;
                 }
@@ -325,7 +340,9 @@ namespace {
             const int aimed = Animals_AimedIndex();
             const uint64_t hint = aimed >= 0 ? Animals_NetId(aimed) : 0;
             const SpellCastAnswer a = SpellHost_Request(world, SimTick(), kSpellLocalCaster, castSlot, hint);
-            const std::string line = DeckRefusalLine(a.reason);
+            const InvSlot& held = LocalSession().inventory.grid()[Inventory::kGrid + LocalSession().hotbar.selected];
+            const std::string line = CastRefusalLine(a.reason, Foci_Find(held.id), SpellHost_ProgramOf(&world, kSpellLocalCaster, castSlot),
+                Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
             if (!line.empty()) GameUI_Toast(line.c_str());
         }
         // What the host reports: a reset starts the count again, so a lower last seq means start over.
@@ -341,7 +358,7 @@ namespace {
             switch (e.outcome) {
                 case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case SpellCastOutcome::Fizzled: GameUI_Toast(kFizzledLine); BurdenSymptoms_Shoo(); break;
-                case SpellCastOutcome::NoMana: GameUI_Toast(kNoManaLine); break;
+                case SpellCastOutcome::NoMana: GameUI_Toast(e.burdenOnly ? kNoManaBurdenLine : kNoManaLine); break;
                 case SpellCastOutcome::Interrupted: GameUI_Toast(kInterruptedLine); break;
                 case SpellCastOutcome::NoFocus: GameUI_Toast(kNoFocusLine); break;
             }
@@ -765,5 +782,20 @@ TEST(MagicSight, EveryDeckRefusalHasNamedText) {
         EXPECT_GT(s.size(), p.size());
     }
     EXPECT_EQ(DeckRefusalLine(DeckReason::None), "");
+}
+
+TEST(MagicSight, AnInvalidSpellNamesItsCompileError) {
+    ASSERT_TRUE(SpellHost_EnsureTables());
+    ASSERT_TRUE(Tome_Load());
+    SpellPlans_Clear();
+    const TomeState none;
+    const int wand = Foci_Find("wand");
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, wand, "g1/rt,to/0.0-1", none, false), "NoEffect: Touch carries no effect.");
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, wand, "g1/rt,to,ch/0.0-1,1.0-2", none, false), "Locked: Chill is not in your tome yet.");
+    // Nothing to name (no program, or it compiles): the deck's own line; other reasons are unchanged.
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, -1, "", none, false), DeckRefusalLine(DeckReason::Invalid));
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, wand, "g1/rt,to,bu/0.0-1,1.0-2", none, false), DeckRefusalLine(DeckReason::Invalid));
+    EXPECT_EQ(CastRefusalLine(DeckReason::Busy, wand, "g1/rt,to/0.0-1", none, false), DeckRefusalLine(DeckReason::Busy));
+    SpellPlans_Clear();
 }
 #endif
