@@ -36,6 +36,13 @@ namespace {
         { "space_vent",       kFx, kHigh,     0.8f, Sfx::Count, 0.0f, 1.0f },
     };
     static_assert(sizeof(kCues) / sizeof(kCues[0]) == (size_t)SpaceCue::Count, "one row per SpaceCue");
+
+    // The engine loop's levels, in SpaceEngine's order: volume just above zero throttle, what full throttle adds, pitch.
+    struct Engine { float low, range, pitch; };
+    const Engine kEngines[] = {
+        { 0.25f,  0.55f,  1.0f }, // rocket (GUESS)
+        { 0.125f, 0.275f, 1.6f }, // ship (GUESS)
+    };
 }
 
 const char* SpaceSound_Name(SpaceCue c) { return (int)c < (int)SpaceCue::Count ? kCues[(int)c].name : "?"; }
@@ -56,10 +63,8 @@ void SpaceSound_PlayAt(SpaceCue c, const DVec3& posGlobal) {
 
 SpaceEngineMix SpaceSound_EngineMix(SpaceEngine engine, float level) {
     if (!(level > 0.0f)) return {};
-    level = std::min(level, 1.0f);
-    const float volume = 0.25f + 0.55f * level; // GUESS
-    if (engine == SpaceEngine::Ship) return { true, volume * 0.5f, 1.6f }; // GUESS
-    return { true, volume, 1.0f };
+    const Engine& q = kEngines[(int)engine];
+    return { true, q.low + q.range * std::min(level, 1.0f), q.pitch };
 }
 
 void SpaceSound_Engines(float rocketLevel, float shipLevel) {

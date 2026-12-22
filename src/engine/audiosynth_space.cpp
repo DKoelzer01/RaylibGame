@@ -120,6 +120,14 @@ TEST(AudioSynthSpace, EverySoundIsBoundedShortAndRepeats) {
     EXPECT_FALSE(AudioSynth_Space("space_nope", 7u, none));
 }
 
+// A ramp is as far as a signal gets from looping: only the crossfade brings its end back to its start.
+TEST(AudioSynthSpace, LoopJoinsItsEndToItsStart) {
+    std::vector<float> a;
+    Loop(a, 1.0f, 0.25f, [](float t) { return t; });
+    ASSERT_EQ(a.size(), (size_t)44100);
+    EXPECT_NEAR(a.front(), a.back(), 0.001f);
+}
+
 TEST(AudioSynthSpace, TheEngineLoopsWithoutASeam) {
     std::vector<float> a;
     ASSERT_TRUE(AudioSynth_Space("space_engine", 7u, a));
