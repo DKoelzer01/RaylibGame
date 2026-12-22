@@ -5,16 +5,15 @@
 #include "forgehud.h"
 #include "gameui.h"
 #include "machineact.h"
-#include "navigation.h"
 #include "net.h"
 #include "playersession.h"
 #include "skills.h"
 #include "terraintool.h"
+#include "navigation.h"
 #include <raylib.h>
 #include <algorithm>
-#include <string>
 #include <tuple>
-#include <vector>
+#include <string>
 
 void ForgePlay_Step(ForgePlayState& s, int dx, int dy) {
     s.cx = std::clamp(s.cx + dx, 0, kForgeW - 1);
@@ -111,20 +110,19 @@ void ForgePlay_Draw(uint64_t body, uint32_t plot, int part) {
         if (x == state.cx && y == state.cy) DrawRectangleLinesEx(Rectangle{ (float)px, (float)py, (float)cell - 1, (float)cell - 1 }, 2.0f, YELLOW);
     }
     const char* dir = state.dx > 0 ? "east" : state.dx < 0 ? "west" : state.dy > 0 ? "south" : "north";
-    // The two text lines under the grid are collected here, not drawn: each is wrapped to the panel. (The lambda shadows
-    // raylib's DrawText on purpose, so the calls below read as before: #5358 edits one of them.)
-    struct Row { std::string text; int size; Color colour; };
-    std::vector<Row> rows;
-    const auto DrawText = [&](const char* text, int, int, int size, Color colour) {
-        for (std::string& r : ForgeHud_Wrap(text, panelW - 2 * kForgeHudPad, [size](const std::string& t) { return MeasureText(t.c_str(), size); }))
-            rows.push_back({ std::move(r), size, colour });
+    // The two text lines under the grid, each wrapped to the panel, one under the other. (The lambda shadows raylib's
+    // DrawText on purpose, so the calls below read as before: #5358 edits one of them. Their y is not used.)
+    int textY = y0 + h + 8;
+    const auto DrawText = [&](const char* text, int x, int, int size, Color colour) {
+        for (const std::string& r : ForgeHud_Wrap(text, panelW - 2 * kForgeHudPad, [size](const std::string& t) { return MeasureText(t.c_str(), size); })) {
+            ::DrawText(r.c_str(), x, textY, size, colour);
+            textY += size + 4;
+        }
     };
     DrawText(v.quick ? TextFormat("QUICK FORGE: one strike makes it at %d%% (Insert: off)", Forge_QuickQuality())
                      : TextFormat("stroke: %s%s%s   strokes %d   waste %d", ForgePlay_StrokeName(state.stroke), state.stroke == ForgeStroke::Draw ? " to the " : "", state.stroke == ForgeStroke::Draw ? dir : "", v.state.strokes, v.state.waste),
              x0, y0 + h + 8, 16, RAYWHITE);
     DrawText("numpad 8 4 6 2 cursor   RMB stroke   PgUp/PgDn stroke type   End done   Insert quick forge", x0, y0 + h + 32, 12, Fade(RAYWHITE, 0.7f));
-    int y = y0 + h + 8;
-    for (const Row& r : rows) { ::DrawText(r.text.c_str(), x0, y, r.size, r.colour); y += r.size + 4; }
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
