@@ -103,3 +103,4 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 141 | feat/voice-transport-3134 | #3134 | VoiceChat (NetMsg 87): one Opus voice frame, unreliable, relayed by the host to players within 50 m (137, 138, 140 are other open PRs')
 144 | feat/tree-farm-4325 | #4325 | the TreeFarm part type in NetPart (was 140 before staging passed it; 137, 138, 142, 143 are other open branches')
 147 | feat/creature-hit-wire-3907 | #3907 | MsgDamage gains a trailing shot byte (which creature shot hit) and hitFx 4 (a strike that missed): a joined player's captions (was 143; 145 and 146 are other branches')
+149 | fix/dig-tier-2788 | #2788 | MsgTerrainEdit carries maxTier, a spell dig's pickaxe tier limit (148 is #5384's)

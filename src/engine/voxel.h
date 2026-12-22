@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <random>
 #include <vector>
 #include <map>
@@ -125,6 +126,8 @@ struct TerrainEdit {
     // dirty-chunk, tree and fluid bounds use it.
     bool box = false;
     Vector3 half{ 0, 0, 0 }, ax{ 1, 0, 0 }, ay{ 0, 1, 0 }, az{ 0, 0, 1 };
+    // (#2788) carve: ground needing a higher pickaxe tier than this stays (a spell's dig); 0: no limit.
+    uint8_t maxTier = 0;
 };
 #include "terraindeltas.h"
 
@@ -139,6 +142,8 @@ public:
     virtual VoxelMaterial material(Vector3 p, float base) const = 0;
     // Used when the gradient vanishes (e.g. deep inside a flat region).
     virtual Vector3 fallbackUp(Vector3 p) const = 0;
+    // (#2788) The item an Ore point holds, which sets its pickaxe tier (nullptr: the ore material's own tier). Thread-safe.
+    virtual const char* oreItem(Vector3) const { return nullptr; }
     // False where player edits have no effect (a planet's mantle).
     virtual bool editable(Vector3) const { return true; }
     // Upper bound on the surface's distance from the local origin (LOD root size, spawn raycasts).
@@ -189,6 +194,11 @@ public:
     VoxelMaterial material(Vector3 p, float base) const override;
     Vector3 fallbackUp(Vector3 p) const override;
     float maxRadius() const override { return radius; }
+    // (#2788) What OreKindAtBody needs; set by the Planetoid that owns this field, before any worker reads it.
+    unsigned int oreSeed = 0;
+    std::string bodyName;
+    bool metalRich = false; // a ring rock: none of its ores needs more than the ore material's own tier
+    const char* oreItem(Vector3 p) const override;
 
 private:
     PlanetoidField(std::mt19937 rng, float radius);
@@ -386,6 +396,7 @@ public:
     void baseDensityBlock(Vector3 origin, float stride, int S, float footprint, float* out) const override;
     VoxelMaterial material(Vector3 p, float base) const override { return materialLod(p, base, 0.0f, fallbackUp(p)); }
     VoxelMaterial materialLod(Vector3 p, float base, float footprint, Vector3 normal) const override {
+    const char* oreItem(Vector3 p) const override; // (#2788)
         float sky;
         return materialSky(p, base, footprint, normal, sky);
     }

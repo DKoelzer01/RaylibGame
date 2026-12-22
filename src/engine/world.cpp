@@ -214,6 +214,8 @@ Planetoid::Planetoid(std::string name, DVec3 wp, Vector3 rotation, float scale, 
     // Smallest level whose 2x2x2 root nodes (coords -1..0) cover the body plus room for added material.
     while (kVoxelSize * (float)(CHUNK_SIZE << rootLevel) < radius + 24.0f) rootLevel++;
     planetoidRegistry[id] = this;
+    auto small = std::const_pointer_cast<DensityField>(field); // (#2788) no worker has the field yet
+    if (auto* pf = dynamic_cast<PlanetoidField*>(small.get())) { pf->oreSeed = seed_; pf->bodyName = name; }
 }
 
 Planetoid::~Planetoid() { planetoidRegistry.erase(id); }
