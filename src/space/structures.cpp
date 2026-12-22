@@ -1213,6 +1213,38 @@ void PlanDungeon(BuildJob& job, Planetoid& body, const PlanetField& pf, const Pl
 
 // Build one site (its tile id for the discovery record; world for its guards, null: none): -1 if the spot doesn't
 // suit (water, too steep, someone's plot nearby), else the parts placed.
+// (#3861) Player work a site is not built into: a claim over its ground, a player's parts, belts or microblocks within
+// 40 m, or ground dug or filled within the site's reach (its footprint and the 8 m a building's ground is cut back).
+// nullptr: the place is free.
+const char* SiteTaken(Planetoid& body, Vector3 ground, const Set& S) {
+    const float half = 0.5f * kCellSize * std::max(S.size.x, S.size.z);
+    float reach = half * 1.415f + 8.0f;
+    for (const auto& c : S.carves) reach = std::max(reach, Vector3Length(c.first) * kCellSize + c.second);
+    Vector3 t1, t2; TangentAxes(Vector3Normalize(ground), t1, t2);
+    for (int k = 0; k < 5; ++k) { // the middle and four corners
+        const float u = k == 0 ? 0.0f : (k & 1 ? half : -half), v = k == 0 ? 0.0f : (k < 3 ? half : -half);
+        if (Claims_At(body.name, Vector3Add(ground, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v))))) return "a claim";
+    }
+    if (body.plots) {
+        if (body.plots->plotFor(ground, 40.0f, false)) return "a build nearby";
+        for (const auto& p : body.plots->plots) // plotFor passes over plots with no parts
+            if ((!p->belts.empty() || !p->micro.empty()) && Vector3Distance(p->toBody({ 0, 0, 0 }), ground) < 40.0f) return "a build nearby";
+    }
+    if (!body.edits) return nullptr;
+    std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>> near;
+    body.edits->chunksIn(Vector3AddValue(ground, -reach), Vector3AddValue(ground, reach), near);
+    for (const auto& [key, chunk] : near) {
+        int cx, cy, cz;
+        TerrainDeltas::Unpack(key, cx, cy, cz);
+        for (int i = 0; i < DeltaChunk::kN; ++i) {
+            if (!chunk->get(i)) continue;
+            const Vector3 at = { (float)(cx * kDeltaChunk + i % kDeltaChunk), (float)(cy * kDeltaChunk + i / kDeltaChunk % kDeltaChunk), (float)(cz * kDeltaChunk + i / (kDeltaChunk * kDeltaChunk)) };
+            if (Vector3Distance(Vector3Scale(at, kVoxelSize), ground) < reach) return "dug or levelled ground";
+        }
+    }
+    return nullptr;
+}
+
 int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t tile, const Site& site, bool force) {
     const Set& S0 = sets[site.set];
     const float e = pf.elevation(site.dir);
@@ -1279,8 +1311,8 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     }
     (void)hi; // (the footprint's rise is SpotOk's)
     if (const char* why = ""; !force && !SpotOk(pf, site.dir, S.size, &why)) { lastSkip = why; return -1; }
+    if (const char* why = force ? nullptr : SiteTaken(body, ground, S)) { lastSkip = why; return -1; }
     if (!body.plots) body.plots = std::make_unique<PlotSet>();
-    if (!force && body.plots->plotFor(ground, 40.0f, false)) { lastSkip = "a build nearby"; return -1; }
     Plot* plot = body.plots->plotFor(ground, 0.0f, true);
     if (plot) lastSitePlot = plot->id;
     if (!plot) return -1;
@@ -1578,11 +1610,6 @@ int Structures_ChestSetCount() { // gates (#3861) and rift ends (#3804) hold no 
 void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; std::lock_guard<std::mutex> lock(precursorCacheMutex); precursorCache.clear(); }
 
 namespace {
-// (#3861) The one gate is not built under a player's build or claim. Asked before the tile is marked done, so it is
-// built once the place is free again (there is no second gate to draw).
-bool GateTaken(Planetoid& body, Vector3 ground) {
-    return (body.plots && body.plots->plotFor(ground, 40.0f, false)) || Claims_At(body.name, ground);
-}
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
 // ring sites near the start, built once each.
 void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
@@ -1602,7 +1629,9 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
         if (!site.any) { done.insert(tile); return; }
         const Vector3 ground = Vector3Scale(site.dir, pf->radius + pf->elevation(site.dir));
         if (Vector3Distance(ground, me) > kBuildRange) return; // not yet
-        if (tile == kGateTile && GateTaken(body, ground)) return; // (#3861) asked again at the next check
+        // (#3861) The gate and the rift ends have no second spot: on a taken place they wait, their tile not marked done.
+        const bool only = tile == kGateTile || tile == kRiftTile || tile == kRiftTile + 1;
+        if (only && SiteTaken(body, ground, sets[site.set])) return;
         done.insert(tile);
         PROFILE_SCOPE("st: BuildSite");
         if (BuildSite(&world, body, *pf, tile, site, false) >= 0) ++sitesBuilt;
@@ -3639,6 +3668,35 @@ TEST(Structures, GateWaitsForAFreePlace) {
     RuinGateInfo info;
     ASSERT_TRUE(Structures_TestRuinGate(body, false, info));
     EXPECT_TRUE(info.built) << lastSkip;
+    Structures_Reset();
+}
+
+// (#3861) A site is not built into a claim or dug ground; the same spot builds when free.
+TEST(Structures, SiteKeepsOffPlayerWork) {
+    Ensure();
+    Planetoid body("terra", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Site g = GateSite(*pf, StartOf(*pf, body.seed), body.name); // a spot that suits a site
+    ASSERT_TRUE(g.any);
+    const Vector3 ground = Vector3Scale(g.dir, pf->radius + pf->elevation(g.dir));
+    Vector3 t1, t2; TangentAxes(g.dir, t1, t2);
+    Scene& world = UnitTest::FieldOnlyScene();
+    auto build = [&] { return BuildSite(&world, body, *pf, kRingTile + 900, g, false); };
+    Structures_Reset();
+    Claims_Reset();
+    std::string why;
+    ASSERT_NE(Claims_Make(1, 1, body.name, ground, 30.0f, 0, why), 0u) << why;
+    EXPECT_LT(build(), 0);
+    EXPECT_STREQ(lastSkip, "a claim");
+    Claims_Reset();
+    ApplyTerrainEdit(body, TerrainEdit{ Vector3Add(ground, Vector3Scale(t1, 6.0f)), 1.0f, 0.0f }, EditCause::Test); // dug, no parts
+    EXPECT_LT(build(), 0);
+    EXPECT_STREQ(lastSkip, "dug or levelled ground");
+    body.edits.reset();
+    ApplyTerrainEdit(body, TerrainEdit{ Vector3Add(ground, Vector3Scale(t1, 60.0f)), 1.0f, 0.0f }, EditCause::Test); // dug well away
+    EXPECT_GT(build(), 0) << lastSkip;
     Structures_Reset();
 }
 
