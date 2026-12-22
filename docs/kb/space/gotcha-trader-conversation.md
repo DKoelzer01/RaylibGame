@@ -20,3 +20,8 @@ in a stored turn is the fence.
 
 Tests: in trader.cpp's `RAYLIBGAME_UNIT_TESTS` block (`Trader_BuildRequest` is in an anonymous namespace). Fake a model
 reply with `SetDevBackend(cmd)` / `ClearDevBackend()`; a failing command takes the fallback path.
+
+A settled trade has no item: `TraderTradeResult` holds ok, reason, price and qty, so code that needs the item name
+re-parses the reply with `Ai_ParseTradeText` (`traderpanel.cpp:DealStatusText`). `RAYLIBGAME_LLM_SCRIPTED_FILE` answers one
+line per call, never a valid 3-line trade reply: a test that needs an accepted deal uses the dev backend
+(`tests/scenarios/ui_trader_panel_screen.cpp`).

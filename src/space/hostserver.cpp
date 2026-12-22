@@ -1258,7 +1258,8 @@ namespace {
         std::string claimOut;
         const char* why = ForgeRefusal(isAnvil, dist, claimWhy, rit->second.creative, job, held, heldData, &claimOut);
         if (why) { ++forgeRefused; SendMsg(conn, MsgChat{ 0, claimOut.empty() ? std::string(why) : claimOut }); return; }
-        const int cap = Skills_SmithingCap(Skills_Level(rit->second.skills, "smithing")); // the player's own, as the server counts it
+        const Factory::Smith cap{ Skills_SmithingCapOf(rit->second.skills), Skills_ForgePercent(rit->second.skills, "forge_repair"),
+                                  Skills_ForgePercent(rit->second.skills, "forge_save") }; // the player's own, as the server counts them
         ++forgeActions;
         switch (a.op) {
             case 1: { // one stroke: the queue, the session's stroke count and a finished session refuse it (silently: a held key)
