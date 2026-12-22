@@ -3012,7 +3012,7 @@ TEST(Structures, EnteringARuinNeedsNoBuiltSites) {
     auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
     pf->foliageSeed = 4242u; // a bare PlanetField defaults foliageSeed to 0
     body.field = pf;
-    const Site ruin = RingSite(*pf, pf->findSpawnDir(7u), 1);
+    const Site ruin = RingSite(*pf, StartOf(*pf, body.seed), 1); // the start Structures_EntryAt uses: cached, so not always a fresh findSpawnDir
     ASSERT_TRUE(ruin.any);
     const float ground = pf->radius + pf->elevation(ruin.dir);
     EXPECT_EQ(Structures_EntryAt(body, Vector3Scale(ruin.dir, ground)), SiteEntry::Ruin);
