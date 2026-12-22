@@ -18,13 +18,8 @@ bool Plan_BuildRequest(const PlanCtx& ctx, const std::string& size, const std::s
         return std::find(v.begin(), v.end(), w) != v.end();
     };
     // size and purpose go into the unfenced prompt, so ctx membership is not enough: same rule as the grammar's ids.
-    auto id = [](const std::string& w) {
-        return !w.empty() && std::all_of(w.begin(), w.end(), [](char c) {
-            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
-        });
-    };
-    if (!has(ctx.sizes, size) || !has(ctx.purposes, purpose) || !id(size) || !id(purpose)) {
-        if (err) *err = "size or purpose not in ctx or not [A-Za-z0-9_-]+";
+    if (!has(ctx.sizes, size) || !has(ctx.purposes, purpose) || !Ai_PlanWordOk(size) || !Ai_PlanWordOk(purpose)) {
+        if (err) *err = "size or purpose not in ctx or not a plan id";
         return false;
     }
     AiJson vocab;
@@ -51,7 +46,7 @@ bool Plan_BuildRequest(const PlanCtx& ctx, const std::string& size, const std::s
     if (!AiSchema_Load("layout_hints_building", &schema, err)) return false;
     if (!AiGrammar_Text(schema, vocab, &request.grammar, err)) return false;
     request.messages.push_back({"user", Ai_PlanPrompt(size, purpose, ctx.maxStoreys, ctx.sizeBudget)});
-    request.prefenced = true;  // eval sends the sentence raw; only the checked ids and integers are in it
+    request.prefenced = true;  // the eval sends the sentence unfenced; only the checked ids and integers are in it
     request.maxTokens = 128;
     *out = request;
     return true;
@@ -117,6 +112,7 @@ void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints) {
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
 #include "llm/aieval.h"
+#include "llm/aievalgen.h"
 #include "llm/llm_grammar.h"
 #include <fstream>
 #include <sstream>
@@ -264,6 +260,47 @@ TEST(PlanRequest, EvalCasesGetEvalPromptAndGrammar) {
     EXPECT_GT(cases, 0);
 }
 
+// The eval's prompt ids equal the ids the game's engine backend builds from the game's request, for every case (#5216).
+TEST(PlanRequest, EvalPromptIdsEqualGame) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    std::ifstream in("resources/ai/evals/plan-building-v1.jsonl");
+    ASSERT_TRUE(in.good());
+    int cases = 0;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        AiEvalCase c;
+        ASSERT_TRUE(AiEval_ParseCase(line, &c, &err)) << err;
+        SCOPED_TRACE(c.id);
+        PlanCtx ctx;
+        for (const AiJson& e : c.ctx.Get("purposes")->arr) ctx.purposes.push_back(e.s);
+        for (const AiJson& e : c.ctx.Get("sizes")->arr) ctx.sizes.push_back(e.s);
+        ctx.maxStoreys = static_cast<int>(c.ctx.Get("maxStoreys")->n);
+        ctx.sizeBudget = static_cast<int>(c.ctx.Get("sizeBudget")->n);
+        std::istringstream words(c.player);  // "Plan a SIZE PURPOSE building, ..."
+        std::string plan, a, size, purpose;
+        words >> plan >> a >> size >> purpose;
+
+        LlmRequest request;
+        ASSERT_TRUE(Plan_BuildRequest(ctx, size, purpose, &request, &err)) << err;
+        std::vector<int32_t> game, eval, raw;
+        ASSERT_TRUE(Llm_PromptIds(tok, request, &game, &err)) << err;
+        ASSERT_TRUE(AiEval_PromptIds(tok, c, &eval, &err)) << err;
+        EXPECT_EQ(eval, game);
+        Tok_Encode(tok, c.player, false, &raw);
+        EXPECT_NE(eval, raw);
+        EXPECT_EQ(static_cast<uint32_t>(request.maxTokens), kAiEvalMaxNew);
+        ++cases;
+    }
+    EXPECT_GT(cases, 0);
+}
+
 TEST(PlanRequest, WordOutsideCtxFallsBack) {
     LlmRequest request;
     std::string err;
@@ -288,6 +325,18 @@ TEST(PlanRequest, HostileWordInCtxFallsBack) {
     EXPECT_FALSE(Plan_BuildRequest(ctx, "small", hostile, &request, &err));
     EXPECT_FALSE(Plan_BuildRequest(ctx, hostile, "farm", &request, &err));
     EXPECT_FALSE(err.empty());
+    EXPECT_TRUE(request.messages.empty());
+}
+
+// #5236: a ctx id the reply parser would reject sends no request.
+TEST(PlanRequest, IdTheParserRejectsFallsBack) {
+    PlanCtx ctx = MakeCtx();
+    ctx.purposes.push_back("dry-dock");
+    ctx.sizes.push_back("9x");
+    LlmRequest request;
+    std::string err;
+    EXPECT_FALSE(Plan_BuildRequest(ctx, "small", "dry-dock", &request, &err));
+    EXPECT_FALSE(Plan_BuildRequest(ctx, "9x", "farm", &request, &err));
     EXPECT_TRUE(request.messages.empty());
 }
 #endif  // RAYLIBGAME_UNIT_TESTS

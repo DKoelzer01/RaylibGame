@@ -8,6 +8,7 @@
 #include "playerinput.h"
 #include "instancebatch.h"
 #include "audio.h"
+#include "playercues.h"
 #include "combat.h"
 #include "damagenumbers.h"
 #include "melee.h"
@@ -37,6 +38,9 @@
 #include "gearloot.h" // (#3352) creature gear drops
 #include "creaturetier.h" // (#3355) Creature_LootTier: the loot tier an elite falls back to
 #include "skills.h"   // (#3352) Skills_CombatLevel
+#include "research.h"     // (#3666) kInsightPerKillTier
+#include "researchlabs.h" // (#3666) a kill gives research insight
+#include "researchtab.h"  // (#3666) its test: the local team
 #include "plantedfault.h"
 #include "headless.h"
 #include "net.h"
@@ -742,17 +746,38 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (cs) FxEvent(a, *cs, CreatureEvent::Death, BodyIdOf(a.body), a.pos.toFloat());
     if (!dropsTo && !toGround) QuestBook_Count("slain"); // (a server's kill isn't its own player's quest)
     if (!dropsTo && !toGround && s.night) QuestBook_Count("stalker");
+    if (!toGround && !a.noDrops) { // (#3666) a player's kill: research insight by the creature's tier
+        const int tier = Creature_Tier(s.id, s.health);
+        if (!dropsTo && a.hitLocal) ResearchInsight_Local(tier * kInsightPerKillTier);
+        else if (dropsTo && player != 0 && gAnimalKillInsight) gAnimalKillInsight(player, tier);
+    }
     std::vector<std::pair<std::string, int>> all = s.drops;
     if (a.noDrops) all.clear(); // (#3355) a splitting piece drops nothing
     if (cs && !a.noDrops) all.insert(all.end(), cs->loot.begin(), cs->loot.end()); // (#1223) the creature's extra loot
     if (cs && !a.noDrops) { uint32_t r = a.rng ^ 0x9e3779b9u; for (const CreatureSpec::Rare& rr : cs->rare) { const float roll = Rand01(r); if (roll < rr.chance && (!rr.magicOnly || Magic_Enabled())) all.push_back({ rr.item, rr.n }); } } // (#1227) sometimes
     if (cs && cs->split && !a.noDrops) all.push_back({ OozeOre(animals[i]), a.generation == 0 ? 3 : 1 }); // (#1226) the ore an ooze ate
+    // (#5294) plain loot into the local bag; what does not fit lies where the animal fell
+    const auto takeOrDrop = [&a](InvSlot st, int n) {
+        if (const double left = inventory.addAmount(st.id, n, st.heat, true, st.freshLeft); left > 0.0) { // (#3802) stolen food keeps its age
+            st.centi = (int64_t)llround(left * 100.0);
+            Combat_DropFor(a.body, a.pos, st, "");
+        }
+    };
     for (const auto& d : all) {
         const int n = std::max(1, (int)lroundf(d.second * (0.4f + 0.6f * a.age) * (a.elite ? 1.5f : 1.0f))); // (#3355) an elite drops its normal loot x1.5 (GUESS)
         if (!itemDB.find(d.first)) continue;
         if (toGround) { InvSlot st; st.id = d.first; st.centi = (int64_t)n * 100; Combat_DropFor(a.body, a.pos, st, ""); continue; }
         if (dropsTo) { dropsTo->push_back({ d.first, n }); continue; }
-        inventory.add(d.first, n);
+        takeOrDrop(InvSlot{ d.first, 0 }, n);
+    }
+    if (a.elite && !a.noDrops) { // (#3669) an elite's own drop (elites.txt elite_drop): one, not scaled by age
+        uint32_t r = a.rng ^ 0x3669a5c3u;
+        for (const auto& [item, pct] : Elites_Drops()) {
+            if (Rand01(r) * 100.0f >= pct) continue;
+            if (toGround) { InvSlot st; st.id = item; st.centi = 100; Combat_DropFor(a.body, a.pos, st, ""); }
+            else if (dropsTo) dropsTo->push_back({ item, 1 });
+            else inventory.add(item, 1);
+        }
     }
     // (#3352) gear drop roll
     std::string gsrc;
@@ -798,7 +823,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             continue;
         }
         if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
-        inventory.addAmount(st.id, n, st.heat, true, st.freshLeft); // (#3802) stolen food keeps its age
+        takeOrDrop(st, n);
     }
     // (#4024) The fall reads by its death caption (subtitles.txt creature_death*) and the pickup feed (#208): no toast.
     // (#3355 PR B) Splitting: the elite bursts into pieces that scatter around it. A piece is elite 0 and never splits again.
@@ -993,6 +1018,10 @@ void ResolveBlasts(Planetoid* here, Vector3 playerLocal) {
 void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 from, Vector3 goal, float height, float reachUp, float reachDown, int owner, long long frame) { PathBegin(body, pf, from, goal, height, reachUp, reachDown, owner, frame); }
 bool Animals_PathStep(std::vector<Vector3>& out, long long frame) { return PathStep(out, frame); }
 int Animals_PathPlanCount() { return gPathPlans; } // tests: searches started so far
+int Animals_Frame() { return frameNo; }
+bool Animals_PathBusy(long long frame) { return gSearch.active && frame - gSearch.lastFrame <= 30; } // older ones are dropped, as in the update
+bool Animals_PathHeldBy(const Planetoid& body, int owner) { return gSearch.active && gSearch.owner == owner && gSearch.body == &body; }
+void Animals_PathCancel(int owner) { if (gSearch.owner == owner) { gSearch.active = false; gSearch.body = nullptr; } }
 
 // ---------------------------------------------------------------------------------------------
 
@@ -1185,7 +1214,7 @@ bool Animals_Hit(int i, float damage) {
     a.fleeFrom = a.pos.toFloat(); a.fleeFromPlayer = true; // refined to the player's position in the update
     a.state = State::Flee;
     }
-    Audio_Play(Sfx::Dig, 0.5f, 1.6f);
+    PlayerCue_Play(PlayerCue::HitMelee);
     if (a.health <= 0.0f) { Kill(i); return true; }
     return false;
 }
@@ -2455,7 +2484,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 a.windUpAt = simClock; a.windUpHeading = a.heading; // (#1227) it faces this way until the strike
                 if (cs && bo.windUp > 0.0f) a.windLen = bo.windUp; // (#3092) the running wind-up of this move (a heavy one is longer)
                 if (cs) FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, curPos);
-                if (atPlayer && tg->session == 0) { Audio_Play(Sfx::Error, bo.heavy ? 0.8f : 0.5f, bo.heavy ? 0.2f : 0.35f); // (#3092) a heavy blow: louder, lower
+                if (atPlayer && tg->session == 0) { PlayerCue_Play(bo.heavy ? PlayerCue::WindupHeavy : PlayerCue::Windup); // (#3092) a heavy blow: louder, lower
                 const DVec3 at = body->toWorldD(DVec3(a.pos)); // (#1635) a caption, not a toast: "<name> raises its pick", with its direction
                 Subtitles_Event(s.name + " " + (cs && bo.heavy ? "raises its weapon high" : cs && !cs->sayWindup.empty() ? cs->sayWindup : std::string(s.night ? "lunges" : "lowers its head")), true, &at, Audio_GetListener()); } // (a remote player sees the wind-up in the animal's flags)
             }
@@ -2514,7 +2543,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             Poise_Parry(a.poise, a.poise.max * PoiseTune::kParryPoiseShare, cs && cs->parryResist, PoiseTune::kParryStaggerTime); // (#3686) bosses/heavies resist: three parries break them
                             parryHeld = cs && cs->parryResist && a.poise.staggers == staggers0; // (#3686) no fresh stagger from this parry (worn, or mid-stagger/immune): it holds
                         }
-                        Audio_Play(Sfx::Error, 0.7f, r.blocked ? 0.9f : 0.5f);
+                        PlayerCue_PlayHit(r.parried, r.dodged, r.blocked);
                         if (r.parried || r.dodged || r.blocked) { // (#4024) what it met you reads by caption from the creature, not by toast
                             const DVec3 atBlock = body->toWorldD(DVec3(a.pos));
                             Subtitles_Event(r.parried ? TextFormat(parryHeld ? "Parried! The %s holds" : "Parried! The %s staggers", s.name.c_str()) : r.dodged ? TextFormat("You dodge the %s", s.name.c_str()) : TextFormat("You block the %s", s.name.c_str()), true, &atBlock, Audio_GetListener());
@@ -3035,6 +3064,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             survival.stamina = std::max(0.0f, survival.stamina - d->stamina * survival.staminaScale);
             survival.staminaUsedAt = now;
             if (Ability_Start(gAbility, *d, now)) {
+                PlayerCue_Play(PlayerCue::Ability);
                 gMelee = MeleeState{}; // the window starts its swing now
                 if (d->kind == "heavy") gAbility.activeUntil = now + w.windUp + w.hit + w.recovery; // (#3433) heavy: this swing's length is its window
                 if (d->kind == "wave" && d->params.size() >= 2) { // (#3433) seismic_slam: a stagger wave around you
@@ -3060,7 +3090,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     const float swingCost = (Skills_Flag(LocalSession().skills, "free_melee_stamina") && Skills_WeaponSkill(HeldSkillItem()) == "knives_unarmed") ? 0.0f : o.cost; // (#3433) Brawler: unarmed swings free
     if (swingCost > 0.0f) { survival.stamina = std::max(0.0f, survival.stamina - swingCost * survival.staminaScale * Weapon_StaminaScale(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()) * (float)SkillPlay_MeleeStat(HeldSkillItem(), "stamina")); survival.staminaUsedAt = now; }
     if (o.tired) GameUI_Toast("Too tired to swing");
-    if (o.started) { hitLatch = true; ++terrainTool.swings; Audio_Play(Sfx::Dig, 0.25f, 1.9f); }
+    if (o.started) { hitLatch = true; ++terrainTool.swings; PlayerCue_Play(PlayerCue::Swing); }
     if (!o.sweeping) return;
 
     // The hit window: the blade from this step's start angle to its end, against every creature on this body.
@@ -3254,7 +3284,7 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
                 ++terrainTool.swings;
                 if (gAnimalsReplicated) { if (gAnimalHitRequest) gAnimalHitRequest(animals[aimed].netId, 0, terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); } // (#334) a client: the server decides
                 else Animals_Hit(aimed, t.type == ToolType::Hands ? 2.0f : 3.0f + 3.0f * t.tier);
-                if (SwingCueIsClientPredicted(gAnimalsReplicated)) Audio_Play(Sfx::Dig, 0.5f, 1.6f); // (#3916) the attacker's own cue
+                if (SwingCueIsClientPredicted(gAnimalsReplicated)) PlayerCue_Play(PlayerCue::HitMelee); // (#3916) the attacker's own cue
             }
         } else if (in.hit(Act::Insert) && gAnimalsReplicated) {
             if (gAnimalUseRequest) gAnimalUseRequest(a.netId, 1); // (#334) a client: the server feeds it from our inventory
@@ -3663,7 +3693,7 @@ void Animals_Draw3D(Scene& world) {
         const Species& s = species[a.species];
         const Vector3 base = v.base, f = v.f, u = v.u, r = v.r;
         const float k = v.k;
-        ++drawnLast;
+        ++drawnLast; ++world.opaqueDrawn; // (#4839) the scene's per-frame count, read where the water begins
         if (a.elite) { // (#3355 PR C) the visible tell: a name tag over the head near the view's centre, and a rising puff close by
             const Vector3 head = body->toWorld(Vector3Add(a.pos.toFloat(), Vector3Scale(Vector3Normalize(a.pos.toFloat()), s.size.y * k * 1.25f + 0.5f)));
             const Vector3 toA = Vector3Subtract(head, world.camera.position);
@@ -4235,6 +4265,36 @@ TEST(AnimalElite, SplittingLeavesPieces) {
     Kill(0, &drops3, false, 0, 0, &gear3);
     EXPECT_EQ((int)animals.size(), 0);
     animals.clear();
+}
+
+// (#3669) An elite's own drop goes into a joined hitter's list; a plain creature gives none.
+TEST(AnimalElite, GuardianKeyDrop) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    std::string error;
+    ASSERT_TRUE(Elites_LoadText("elite frenzied | Frenzied | 1 2 3\nelite_drop guardian_key | pct 100\n", error)) << error;
+    for (int elite : { 1, 0 }) {
+        animals.clear();
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.netId = 8100 + elite;
+        animals.push_back(a);
+        Animals_TestMakeElite(0, elite);
+        std::vector<std::pair<std::string, int>> drops;
+        std::vector<InvSlot> gear;
+        Kill(0, &drops, false, 7, 0, &gear);
+        int keys = 0;
+        for (const auto& [item, n] : drops) if (item == "guardian_key") keys += n;
+        EXPECT_EQ(keys, elite) << "elite " << elite;
+    }
+    EXPECT_FALSE(Elites_LoadText("elite_drop guardian_key | pct 101\n", error));
+    animals.clear();
+    ASSERT_TRUE(Elites_Load());
+    ASSERT_EQ(Elites_Drops().size(), 1u);
+    EXPECT_EQ(Elites_Drops()[0].first, "guardian_key");
 }
 
 // (#3474) The last hitter is remembered, and a death by effect or blast credits their drops.
@@ -4859,6 +4919,34 @@ TEST(AnimalThief, LocalKillKeepsStolenFoodsFreshness) {
     Combat_Reset();
 }
 
+// (#3666) A player's kill gives research insight: the local player's to their team, a joined player's through the host's hook.
+TEST(AnimalInsight, APlayersKillGivesResearchInsight) {
+    Combat_Reset(); Research_Reset();
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    auto put = [&](bool mine) {
+        Animal a;
+        a.species = thorn; a.body = "earth"; a.pos = DVec3(10, 20, 30); a.netId = 9400; a.hitLocal = mine;
+        animals.push_back(a);
+    };
+    const double want = Creature_Tier(species[thorn].id, species[thorn].health) * kInsightPerKillTier;
+    const int team = ResearchTab_Team();
+    put(false); Kill(0);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, 0.0) << "nobody hit it: no insight";
+    put(true); Kill(0);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "nothing queued: it waits in the pool";
+    uint32_t got = 0;
+    gAnimalKillInsight = [&](uint32_t session, int) { got = session; };
+    std::vector<std::pair<std::string, int>> drops;
+    put(false); Kill(0, &drops, false, 7);
+    EXPECT_EQ(got, 7u);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "a joined player's kill is not the host player's";
+    gAnimalKillInsight = nullptr;
+    animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
+}
+
 // (#3555) A thief killed locally with a full inventory: the record never merges into a plain stack (as the gear above,
 // it would lie on the ground; with no player body here it is simply not added, and the grid keeps what it had).
 TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
@@ -4887,6 +4975,65 @@ TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
     for (const InvSlot& s : inventory.grid()) if (s.centi != 50) ++changed;
     EXPECT_EQ(changed, 0) << "the stolen unit merged into a plain stack";
     EXPECT_EQ(inventory.findInstance("stone", "unit-record-2"), -1);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#5294) A thief killed locally with a full inventory: its plain stolen stack stays in the world as a pile.
+TEST(AnimalThief, FullInventoryLeavesPlainLootInAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    for (InvSlot& s : inventory.grid()) { s.id = "stone"; s.centi = 100; s.data = "unit-filler"; } // nothing merges, nothing is free
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.health = 45.0f;
+    a.netId = 9305;
+    a.rng = 12345;
+    a.carried.push_back(InvSlot{ "stone", 300 });
+    animals.push_back(a);
+    Kill(0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("earth", Vector3{ 10, 20, 30 }, 1.0f, pile));
+    int64_t stone = 0;
+    for (const InvSlot& s : pile) if (s.id == "stone") stone += s.centi;
+    EXPECT_EQ(stone, 300);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#5294) A local kill with a full inventory: the species' own loot stays in the world as a pile too.
+TEST(AnimalKill, FullInventoryLeavesSpeciesLootInAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    for (InvSlot& s : inventory.grid()) { s.id = "stone"; s.centi = 100; s.data = "unit-filler"; } // nothing merges, nothing is free
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.netId = 9306;
+    a.rng = 12345;
+    animals.push_back(a);
+    Kill(0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("earth", Vector3{ 10, 20, 30 }, 1.0f, pile));
+    bool meat = false, hide = false;
+    for (const InvSlot& s : pile) { meat |= s.id == "raw_meat"; hide |= s.id == "hide"; }
+    EXPECT_TRUE(meat);
+    EXPECT_TRUE(hide);
     animals.clear();
     inventory.clear();
     Combat_Reset();

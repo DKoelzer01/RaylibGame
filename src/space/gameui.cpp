@@ -1748,6 +1748,14 @@ static void DrawSkills() {
     std::string earns;
     for (const auto& [ev, x] : d.xp) earns += TextFormat("%s%s %g", earns.empty() ? "" : ", ", ev.c_str(), x);
     ImGui::TextDisabled("XP from: %s", earns.empty() ? "nothing yet" : earns.c_str());
+    for (const SynergyDef& y : Skills_Synergies()) { // (#3362) the synergy perks this skill is half of
+        if (y.skill[0] != d.id && y.skill[1] != d.id) continue;
+        const bool on = Skills_SynergyActive(st, y);
+        std::string need; // each half: its level against the level needed
+        for (const std::string& id : y.skill) { const SkillDef* sd = Skills_Find(id); need += TextFormat("%s%s %d/%d", need.empty() ? "" : ", ", sd ? sd->name.c_str() : id.c_str(), Skills_Level(st, id), y.level); }
+        ImGui::TextColored(on ? UiGood() : ImVec4(0.6f, 0.6f, 0.65f, 1.0f), "Synergy: %s (%s; %s)", y.name.c_str(), on ? "active" : "locked", need.c_str());
+        ImGui::TextDisabled("  %s", y.text.c_str());
+    }
     ImGui::Separator();
     // (#828) The perk tree as nodes, a row per tier (the plan's grid): learned (green), can learn now (amber: click it),
     // locked or not yet (grey). Each node: its name, ranks and effect; hover for its cost, what it needs and why not.
@@ -2302,6 +2310,8 @@ static void DrawStats() {
     std::vector<std::string> stats;
     for (const PerkDef& p : Skills_Perks())
         for (const auto& [stat, per] : p.effects) if (std::find(stats.begin(), stats.end(), stat) == stats.end()) stats.push_back(stat);
+    for (const SynergyDef& y : Skills_Synergies()) // (#3362)
+        for (const auto& [stat, v] : y.effects) if (std::find(stats.begin(), stats.end(), stat) == stats.end()) stats.push_back(stat);
     int shown = 0;
     for (const std::string& stat : stats) {
         const double m = Skills_Stat(st, stat);
@@ -2310,6 +2320,8 @@ static void DrawStats() {
         for (const auto& [id, r] : st.ranks)
             if (const PerkDef* p = Skills_FindPerk(id); p && r > 0)
                 for (const auto& [s2, per] : p->effects) if (s2 == stat) from += (from.empty() ? "" : ", ") + p->name + (p->ranks > 1 ? TextFormat(" %d", r) : "");
+        for (const SynergyDef& y : Skills_Synergies()) // (#3362)
+            for (const auto& [s2, v] : y.effects) if (s2 == stat && Skills_SynergyActive(st, y)) from += (from.empty() ? "" : ", ") + y.name;
         ImGui::Text("%s x%.2f", PerkStatName(stat), m);
         ImGui::SameLine(); ImGui::TextDisabled("(%s)", from.c_str());
         ++shown;

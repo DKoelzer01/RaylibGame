@@ -38,7 +38,7 @@ class PlanetField;
 
 enum class ScenarioWorld { Sandbox, Planet };
 
-struct ScenarioCheck { std::string name, op, expected, detail; double value = 0.0; bool pass = false; };
+struct ScenarioCheck { std::string name, op, expected, detail; double value = 0.0; bool pass = false; bool recorded = false; }; // recorded: a shot that became its baseline, compared with nothing (#4997)
 // (#2187) The verdict reason for failed checks: "<n> of <m> checks failed: <name>; <name>; <name> and N more". It names
 // the failed checks so a known-failure line (tools/ci/known_failures*.txt) can match one check, not the whole scenario.
 std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks);
@@ -81,7 +81,7 @@ struct ScenarioCtx {
     // Visual checks (#870 visual tier): grab the screen now as NAME.png (in the run's shots/ folder) and compare it with the
     // baseline on the share (Scenario_BaselineDir()/<scenario>/NAME.png), both shrunk to 320x180: the check fails when more
     // than tolerancePct % of the pixels differ by more than 24 of 255 in any channel. No baseline yet, or
-    // RAYLIBGAME_BASELINE_UPDATE=1: the shot becomes the baseline (the check passes, noted). On a failure the shot and a
+    // RAYLIBGAME_BASELINE_UPDATE=1: the shot becomes the baseline (the check passes, "recorded, not compared"). On a failure the shot and a
     // difference image stay in shots/ and the recording is kept.
     bool shot(const std::string& name, double tolerancePct = 3.0);
     // (#2451) The same for an image the scenario composed (a contact sheet of several views): saved as shots/NAME.png and
@@ -214,7 +214,7 @@ inline void (*gScenarioDraw2D)() = nullptr;
 // (#5165) Called inside the frame once the 3D view (and hands) is on screen, before any HUD: where a scenario reads a picture
 // without the HUD. A step runs before BeginDrawing, where the back buffer is not this frame's. The callee clears it.
 inline void (*gScenarioGrabScene)() = nullptr;
-std::string Scenario_BaselineDir(); // RAYLIBGAME_BASELINES, default //DEWEYSERVER/files/claude-media/raylib-baselines
+std::string Scenario_BaselineDir(); // RAYLIBGAME_BASELINES, default //DEWEYSERVER/files/claude-media/raylib-baselines, else <results>/baselines
 std::string Scenario_RunDir();      // (#1693) this run's folder (results.json, shots/): where saves/golden-write puts golden-v<N>/
 
 #endif
