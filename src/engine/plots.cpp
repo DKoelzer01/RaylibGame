@@ -4031,8 +4031,13 @@ TEST(PlotFarIncremental, SectionsBakeTheSameSurfaceAsTheWholePlot) {
     PlotSet set;
     Plot* p = set.createAt(1, Vector3{ 1.0f, 1.0f, 1.0f });
     ASSERT_NE(p, nullptr);
+    int border = -1; // the row cell just past the section border, with a neighbour in the first section
     for (int x = 10; x < 22; ++x)
-        for (int y = 0; y < 3; ++y) ASSERT_GE(p->place({ PartType::Cube, { x, y, 3 }, 0, 0 }), 0);
+        for (int y = 0; y < 3; ++y) {
+            const int part = p->place({ PartType::Cube, { x, y, 3 }, 0, 0 });
+            ASSERT_GE(part, 0);
+            if (x == 16 && y == 1) border = part;
+        }
     auto area = [](const FarMeshData& d) {
         double sum = 0.0;
         for (size_t i = 0; i + 8 < d.pos.size(); i += 9) {
@@ -4063,11 +4068,10 @@ TEST(PlotFarIncremental, SectionsBakeTheSameSurfaceAsTheWholePlot) {
         EXPECT_NEAR(a, b, 1e-3) << when;
     };
     check("first");
-    const int i = p->place({ PartType::Cube, { 16, 3, 3 }, 0, 0 }); // the first cell of the next section
-    ASSERT_GE(i, 0);
+    ASSERT_TRUE(p->remove(border));
+    check("removed on a border"); // (15,1,3)'s +x face shows: its section must be re-read
+    ASSERT_GE(p->place({ PartType::Cube, { 16, 1, 3 }, 0, 0 }), 0);
     check("placed on a border");
-    ASSERT_TRUE(p->remove(i));
-    check("removed");
 }
 
 // (#3652) A fresh cursor (seen 0) reads lost without visiting; an interior place after it delivers just its own
