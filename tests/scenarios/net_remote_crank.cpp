@@ -108,10 +108,10 @@ SCENARIO("net/remote-crank") {
     s.step("he cranks: the host's shaft turns and his view says so", 15.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         Update();
-        if (GetTime() - S.sent >= 0.1) { // wall-clock: the client's send rate
+        if (GetTime() - S.sent >= kCrankSendEvery) { // wall-clock: the client's send rate
             Host_TestPutPlayerAt(c.world, S.bob.welcome.session, S.bob.welcome.session);
             Send(S.crank, kMachineActCrank);
-            S.sent = GetTime();
+            S.sent = GetTime(); // wall-clock: the send rate's last send
         }
         const float host = Factory::RotationAt(c.body->id, S.plotId, S.shaft).rpm;
         const MsgMachineView& v = S.bob.lastMachineView;
