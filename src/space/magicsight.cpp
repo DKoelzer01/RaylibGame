@@ -61,6 +61,10 @@ std::string MagicSight_SaveText(const MagicPlayerState& s) {
         snprintf(buf, sizeof buf, "magic_burden %.3f %.3f %d\n", s.strain, s.burden, s.wardingCharm ? 1 : 0);
         out += buf;
     }
+    if (s.forbidden.taint > 0.0f) { // (#3799)
+        snprintf(buf, sizeof buf, "magic_taint %.3f\n", s.forbidden.taint);
+        out += buf;
+    }
     for (const auto& [id, v] : s.aspects) { // (#1251)
         if (v <= 0.0f || id.empty() || id.find_first_of(" \t\r\n") != std::string::npos) continue;
         snprintf(buf, sizeof buf, "magic_aspect %s %.3f\n", id.c_str(), v);
@@ -93,6 +97,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
         s.strain = std::clamp(st, 0.0f, 100.0f); s.burden = std::clamp(bu, 0.0f, 100.0f); s.wardingCharm = n != 0;
         return true;
     }
+    if (float t = 0.0f; sscanf(line, "magic_taint %f", &t) == 1) { s.forbidden.taint = std::clamp(t, 0.0f, 100.0f); return true; } // (#3799)
     if (sscanf(line, "magic_aspect %159s %f", type, &pool) == 2) { if (pool > 0.0f) s.aspects[type] = pool; return true; } // (#1251)
     return false;
 }
@@ -100,6 +105,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 // ---- The game: the local player's key, studies, pool, look and HUD ----
 
 #include "magic.h"
+#include "manafield.h"
 #include "animals.h"
 #include "envflag.h"
 #include "gameui.h"
@@ -390,6 +396,12 @@ int MagicSight_CycleSlot(int slot, int dir, int slots, const bool* filled) {
     return slot;
 }
 
+float MagicSight_Flow(const ManaField& f, Vector3 local) {
+    float flow = 0.0f;
+    if (Vector3Length(local) > 1.0f) for (int k = 0; k < kManaBases; ++k) flow = std::max(flow, f.lineFlow(k, Vector3Normalize(local)));
+    return flow;
+}
+
 // (#2923) Does the cast key press count: the key went down this frame (`hit`), or, with hold-to-cast, it is still held (`down`).
 bool MagicSight_CastPress(bool hit, bool down, bool holdToCast) { return hit || (holdToCast && down); }
 
@@ -409,12 +421,10 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
     // The pool refills, faster on a ley line.
     if (const ManaField* f = Magic_Field(world)) {
         float flow = 0.0f;
-        if (Planetoid* p = StartPlanet(world); p && player.nearest == p) {
-            const Vector3 local = p->toLocalOf(player.position, world.renderOrigin);
-            if (Vector3Length(local) > 1.0f) for (int k = 0; k < kManaBases; ++k) flow = std::max(flow, f->lineFlow(k, Vector3Normalize(local)));
-        }
+        if (Planetoid* p = StartPlanet(world); p && player.nearest == p) flow = MagicSight_Flow(*f, p->toLocalOf(player.position, world.renderOrigin));
         MagicSight_Regen(s, dt * Burden_RegenFactor(s.burden), flow); // (#1255) Unsettled and up: 10% slower
         Strain_Drain(s, dt, false);
+        Forbidden_Tick(s.forbidden, dt); // (#3799) taint fades like strain: this player's, the server's state replaces a joined client's
     }
     // The key: a tap toggles the overlay, a hold studies what the crosshair is on (only while the sight is shown).
     const bool down = in.down(Act::MagicSight);
@@ -562,6 +572,7 @@ void MagicSight_DrawHUD(Scene& world) {
 // ---- Unit tests (#1249): range, the pool's reserve, learning and showing, studies, the record's lines ----
 #include <gtest/gtest.h>
 #include <sstream>
+#include "unit_helpers.h"
 
 TEST(MagicSight, ShownOnlyWhenKnownAndHoldsTenPercent) {
     MagicPlayerState s;
@@ -625,6 +636,41 @@ TEST(MagicSight, TheRecordKeepsItThroughSaveAndLoad) {
     MagicPlayerState c;
     EXPECT_TRUE(MagicSight_LoadLine(c, "magic_sight 0 1 0 0"));
     EXPECT_FALSE(c.shown) << "never shown without the sight";
+}
+
+TEST(MagicSight, TheRecordKeepsForbiddenTaint) { // (#3799)
+    MagicPlayerState a;
+    EXPECT_EQ(MagicSight_SaveText(a).find("magic_taint"), std::string::npos) << "no taint, no line";
+    a.forbidden.taint = 37.5f;
+    MagicPlayerState b;
+    std::istringstream in(MagicSight_SaveText(a));
+    for (std::string line; std::getline(in, line);) EXPECT_TRUE(MagicSight_LoadLine(b, line.c_str())) << line;
+    EXPECT_NEAR(b.forbidden.taint, 37.5f, 1e-3f);
+    MagicPlayerState old; // a record from before taint: its lines leave it at 0
+    EXPECT_TRUE(MagicSight_LoadLine(old, "magic_pool 50.000 100.000"));
+    EXPECT_FLOAT_EQ(old.forbidden.taint, 0.0f);
+    EXPECT_TRUE(MagicSight_LoadLine(old, "magic_taint 900"));
+    EXPECT_FLOAT_EQ(old.forbidden.taint, 100.0f);
+}
+
+TEST(MagicSight, UpdateFadesForbiddenTaint) { // (#3799)
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false); // outlives the mana field built from it
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("taint", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const auto nearest = player.nearest;
+    player.nearest = nullptr;
+    MagicPlayerState& s = LocalSession().magic;
+    const MagicPlayerState before = s;
+    s = MagicPlayerState{};
+    s.forbidden.taint = 50.0f;
+    MagicSight_Update(world, 18.0f, PlayerInput::None()); // a full bar fades in 1800 s
+    EXPECT_NEAR(s.forbidden.taint, 49.0f, 1e-3f);
+    s = before;
+    player.nearest = nearest;
+    world.objects.clear();
 }
 
 TEST(MagicSightCast, CycleSlotSkipsEmptySlotsAndWraps) {

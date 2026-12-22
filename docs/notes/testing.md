@@ -36,6 +36,8 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   never defines it). `cmake --build build/check --target game_tests` then `ctest --test-dir build/check -j 4` (or
   `build/check/bin/game_tests.exe` from the repo root); the suite stays under 30 s. Re-run `cmake build/check` after adding
   the first test block to a file. No window or GL in them (`UnitTest::FieldOnlyScene()` for code that reads only renderOrigin).
+  `IpbfBench.Cost32k`, `IpbfBench.Sleep32k` and `IpbfSleep.RestMatrixLarge` time 1 round; `RAYLIBGAME_IPBF_TIMING_ROUNDS=5`
+  restores the best of 5 (set it before quoting their ms or ratios).
 - **Scenarios (Tier 2, #870):** one file per scenario in `tests/scenarios/` (`SCENARIO("area/name") { s.step(...); }`, see
   src/space/scenario.h). `game.exe --scenario NAME` (or `tag:fluid`, `all`, `a,b`; `--scenario-list`) runs with fixed dt, lockstep
   fluids, seed 42, a scratch save dir, a heartbeat every 5 s and a low-res recording (deleted on PASS, kept on FAIL); results go

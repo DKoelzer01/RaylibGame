@@ -16,7 +16,7 @@ bool Step13to14(std::vector<std::string>& lines, MigrateContext&) {
         if (lines[i].rfind("camera ", 0) == 0) { lines.insert(lines.begin() + (long)i + 1, PartPalette_V13Line()); return true; }
     return false; // (no header camera line: not a world file this reader knows)
 }
-// 14 -> 15 is #164's (periodic water sources, reserved in protocol_reservations.txt): nothing in a 14 file to rewrite.
+// 14 -> 15 (#164): a periodic source's spring line may end " p <period> <on> <phase>". A 14 file has none: nothing to rewrite.
 // 15 -> 16 (#3839): a contraption line without the move fields loads as an idle drive: nothing to rewrite.
 bool StepNothing(std::vector<std::string>&, MigrateContext&) { return true; }
 const SaveMigration kWorldStepTable[] = { { 13, "part types by name (a part_palette line)", Step13to14 },

@@ -131,6 +131,7 @@ struct StatKind {
 struct FactoryStatsView {
     StatWindow window = StatWindow::Minute;                        // the one shown (a longer one not filled yet falls back)
     double coveredMinutes = 0;                                     // how much of it has data
+    long long tick = 0;                                            // (#5118) the factory tick the figures are from (rolled once a second)
     int plots = 0, estimatedPlots = 0;                             // (#1261) plots in the summary sim (their figures are estimates)
     std::vector<StatLine> items;                                   // by item name
     std::vector<StatKind> kinds;                                   // by PartType
@@ -159,7 +160,8 @@ namespace Factory {
     bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out);
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
-    // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot. Waits for the tick.
+    // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot, as of
+    // the last whole second of factory time (#5118: empty until the first; never waits for the sim thread).
     FactoryStatsView StatsView(StatWindow window, bool onePlot = false, uint64_t bodyId = 0, uint32_t plotId = 0);
     // Player item transfers (queued for the next tick).
     void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it) // fresh (#3802): ticks the sending stack carries, -1 = untracked
