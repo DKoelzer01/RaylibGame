@@ -211,6 +211,7 @@ jobs:
         run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
       - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
         if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: game-tests-xml-windows
@@ -306,6 +307,7 @@ jobs:
         run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
       - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
         if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: game-tests-xml-linux
