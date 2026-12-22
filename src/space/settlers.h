@@ -11,11 +11,14 @@ struct SettlerGoals { std::vector<Vector3> bed, table, work; };
 // The point is the centre of that part's cell in body space: plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize,
 // (c.z + 0.5f) * kCellSize }), c the part's cell. In plot.parts order.
 SettlerGoals Settler_Goals(const Plot& plot);
-// The first of the body's plots that holds a bed, else nullptr: the player's base (#3778). GUESS: plots carry no saved
-// player-built marker, and worldgen ruins and meteorite sites place no bed.
+// The player's base on this body (#3778): of the plots a player founded (PlotSet::playerPlots), the one with the most
+// beds; on a tie, or with no beds, the one founded first. nullptr when a player founded none. Host only (clients have no
+// founding numbers).
 const Plot* Settler_BasePlot(const Planetoid& body);
-// The goals of that plot (the body's first plot when none has a bed), cached on the address of `body` and rebuilt when
-// the chosen plot or its cells.size() changes. Empty vectors when the body has no plot.
+// Whether player plot `a` makes a better base than `b`, by that rule (also across bodies).
+bool Settler_BetterBase(const Plot& a, const Plot& b);
+// The goals of the base plot, cached on the address of `body` and rebuilt when the chosen plot or its cells.size()
+// changes. Empty vectors when the body has no base.
 const SettlerGoals& Settler_GoalsFor(const Planetoid& body);
 // Drops that cache (another world may reuse a body's address); references Settler_GoalsFor returned are then invalid.
 void Settler_GoalsReset();

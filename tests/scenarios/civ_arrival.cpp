@@ -47,6 +47,7 @@ SCENARIO("civ/arrival") {
         const Vector3 ground = Vector3Scale(d, c.field->radius + c.field->elevation(d) + 0.05f);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         Plot* plot = c.body->plots->plotFor(ground, 0.0f, true);
+        PlotSet::MarkFounded(*plot); // the player's base
         plot->place(Part{ PartType::Bed, { 0, 0, 0 }, 0, 0 }); // a bed in the open: no room, so nobody is housed
         for (int i = 0; i < 10; ++i) Arrival_HostTick(c.world, 1.0f);
         c.eq("a free bed and no due timer add nobody", (double)Settlers().size(), 1);

@@ -43,25 +43,35 @@ void Settler_GoalsReset() {
     baseCache.clear();
 }
 
+static int BedCount(const Plot& plot) {
+    int n = 0;
+    for (const Part& part : plot.parts) n += part.type == PartType::Bed;
+    return n;
+}
+
+bool Settler_BetterBase(const Plot& a, const Plot& b) {
+    const int na = BedCount(a), nb = BedCount(b);
+    if (na != nb) return na > nb;
+    return a.founded != b.founded ? a.founded < b.founded : a.id < b.id;
+}
+
 const Plot* Settler_BasePlot(const Planetoid& body) {
     if (!body.plots) return nullptr;
     uint64_t key = 1469598103934665603ull;
-    for (const auto& p : body.plots->plots) key = (key ^ (p->serial.v << 32 | p->version)) * 1099511628211ull;
+    for (const auto& p : body.plots->plots) // founded and microblocks change without a version bump
+        for (const uint64_t v : { p->serial.v << 32 | p->version, (uint64_t)p->founded << 32 | p->microVersion })
+            key = (key ^ v) * 1099511628211ull;
     const auto hit = baseCache.find(&body);
     if (hit != baseCache.end() && hit->second.first == key) return hit->second.second;
     const Plot* base = nullptr;
-    for (const auto& p : body.plots->plots) {
-        for (const Part& part : p->parts)
-            if (part.type == PartType::Bed) { base = p.get(); break; }
-        if (base) break;
-    }
+    for (const Plot* p : body.plots->playerPlots())
+        if (!base || Settler_BetterBase(*p, *base)) base = p;
     baseCache[&body] = { key, base };
     return base;
 }
 
 const SettlerGoals& Settler_GoalsFor(const Planetoid& body) {
     const Plot* plot = Settler_BasePlot(body);
-    if (!plot && body.plots && !body.plots->plots.empty()) plot = body.plots->plots.front().get();
     const std::pair<uint64_t, size_t> key = plot ? std::pair<uint64_t, size_t>{ plot->serial.v, plot->cells.size() } : std::pair<uint64_t, size_t>{};
     const auto hit = cache.find(&body);
     if (hit != cache.end() && cacheKeys[&body] == key) return hit->second;
