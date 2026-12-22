@@ -47,12 +47,6 @@ void MagicSight_Regen(MagicPlayerState& s, float dt, float flow) {
     s.pool = std::min(s.poolMax, s.pool + rate * std::max(0.0f, dt));
 }
 
-float MagicSight_Flow(const ManaField& f, Vector3 local) {
-    float flow = 0.0f;
-    if (Vector3Length(local) > 1.0f) for (int k = 0; k < kManaBases; ++k) flow = std::max(flow, f.lineFlow(k, Vector3Normalize(local)));
-    return flow;
-}
-
 std::string MagicSight_SaveText(const MagicPlayerState& s) {
     std::string out;
     char buf[200];
@@ -111,6 +105,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 // ---- The game: the local player's key, studies, pool, look and HUD ----
 
 #include "magic.h"
+#include "manafield.h"
 #include "animals.h"
 #include "envflag.h"
 #include "gameui.h"
@@ -399,6 +394,12 @@ int MagicSight_CycleSlot(int slot, int dir, int slots, const bool* filled) {
         if (filled[i]) return i;
     }
     return slot;
+}
+
+float MagicSight_Flow(const ManaField& f, Vector3 local) {
+    float flow = 0.0f;
+    if (Vector3Length(local) > 1.0f) for (int k = 0; k < kManaBases; ++k) flow = std::max(flow, f.lineFlow(k, Vector3Normalize(local)));
+    return flow;
 }
 
 // (#2923) Does the cast key press count: the key went down this frame (`hit`), or, with hold-to-cast, it is still held (`down`).
