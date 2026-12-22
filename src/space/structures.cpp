@@ -2976,6 +2976,34 @@ TEST(Structures, NearestSiteSeesTheRiftEnd) {
     EXPECT_LT(Vector3Distance(at, local), 1.0f);
 }
 
+// (#3822) The site scans see an UNBUILT precursor site: its tile is reserved, so no grid sample returns it.
+TEST(Structures, SiteScansSeeUnbuiltPrecursorSites) {
+    Ensure();
+    Planetoid body("precscan", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    precursorCounts["precscan"] = 1;
+    const Site site = SiteOf(*pf, kPrecursorTile, Vector3{ 0, 1, 0 }, pf->radius, StartOf(*pf, body.seed), body.name);
+    const Vector3 local = Vector3Scale(site.dir, pf->radius + pf->elevation(site.dir));
+    Vector3 at{};
+    std::string set, revealed;
+    const bool nearest = Structures_NearestSite(body, local, 100.0f, at, set);
+    std::vector<SiteInfo> near;
+    Structures_SitesNear(body, local, 100.0f, near);
+    const bool hit = Structures_RevealFragment(body, local, 100.0f, revealed);
+    const size_t marked = foundTiles["precscan"].count(kPrecursorTile);
+    precursorCounts.erase("precscan"); // leave no mark for later tests
+    foundTiles.erase("precscan");
+    ASSERT_TRUE(site.any);
+    EXPECT_TRUE(nearest);
+    EXPECT_LT(Vector3Distance(at, local), 1.0f);
+    ASSERT_EQ(near.size(), 1u);
+    EXPECT_LT(near[0].distance, 1.0f);
+    EXPECT_TRUE(hit);
+    EXPECT_EQ(marked, 1u);
+}
+
 // (#1692) The fragment reveal finds the nearest undiscovered site round a point, skips the tiles already revealed,
 // and is deterministic (the same point gives the same set again).
 TEST(Structures, FragmentRevealsNearestUndiscoveredSite) {
