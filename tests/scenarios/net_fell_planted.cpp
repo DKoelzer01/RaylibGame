@@ -35,7 +35,7 @@ void UpdateAll() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetCli
 
 SCENARIO("net/fell-planted") {
     s.tags = { "multiplayer", "net" };
-    s.world = ScenarioWorld::Sandbox;
+    s.world = ScenarioWorld::Planet;
     s.args = { "--host", "saves/scenario-net-fell-planted.sav", "--port", std::to_string(kPort), "--day" };
     s.timeout = 120.0;
     s.realTime = true;
@@ -46,6 +46,8 @@ SCENARIO("net/fell-planted") {
             c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
             S.skip = true; return true;
         }
+        c.waitingFor("the body's trees");
+        if (!c.body->trees) return false;
         if (S.bob.state == NetClient::State::Idle) {
             const std::string addr = TextFormat("127.0.0.1:%d", kPort);
             NetClient_Connect(S.bob, addr.c_str(), "bob");
