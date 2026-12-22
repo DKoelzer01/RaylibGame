@@ -7041,13 +7041,16 @@ TEST(Voxel, AlcoveBlockSamplesEqualTheSingleSamples) {
                     const Vector3 p = Vector3Add(Vector3Add(Vector3Scale(up, f.radius + fl.top + h), Vector3Scale(side, u * W)), Vector3Scale(tg, along));
                     if (f.radius + f.elevation(Vector3Normalize(p)) - Vector3Length(p) < 3.0f) continue;
                     PlanetField::BlockGrid g;
-                    if (!f.prepareBlock(p, 1.0f, 1, 1.0f, g)) continue;
+                    float elev = 0.0f;
+                    PlanetField::Column3D col;
+                    // In the ground by the block's height lattice too: at a fall it is metres off the exact height.
+                    if (!f.prepareBlock(p, 1.0f, 1, 1.0f, g) || !f.gridSurface(g, p, elev, col) || f.radius + elev - Vector3Length(p) < 3.0f) continue;
                     float block = 0.0f;
                     f.sampleBlock(p, 1.0f, 1, 1.0f, g, &block);
                     if (block >= ISO_LEVEL) continue;
                     ++carved;
                     const float point = f.density(p, nullptr);
-                    if (point >= ISO_LEVEL) { ++differ; if (differ < 4) printf("alcove: block %.3f point %.3f at %.1f %.1f %.1f\n", block, point, p.x, p.y, p.z); }
+                    if (point >= ISO_LEVEL) { ++differ; if (differ < 4) printf("alcove: block %.3f point %.3f at %.1f %.1f %.1f (depth %.1f, lattice %.1f)\n", block, point, p.x, p.y, p.z, f.radius + f.elevation(Vector3Normalize(p)) - Vector3Length(p), f.radius + elev - Vector3Length(p)); }
                 }
     }
     printf("alcove: %d falls, %d carved block samples, %d solid as single samples\n", falls, carved, differ);
