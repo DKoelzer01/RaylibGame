@@ -1887,7 +1887,10 @@ int main(int argc, char** argv)
                 NetClient_Update(gJoin);
                 waitFrame();
             }
-            if (gJoin.state == NetClient::State::Rejected && gJoin.reject.reason == NetReject::Starting) {
+            const bool starting = gJoin.state == NetClient::State::Rejected && gJoin.reject.reason == NetReject::Starting;
+            // after a "starting" answer an unanswered attempt is retried too (a loaded server); other refusals are not
+            const bool unanswered = startingSince >= 0.0 && gJoin.state != NetClient::State::Joined && gJoin.state != NetClient::State::Rejected;
+            if (starting || unanswered) {
                 if (startingSince < 0.0) { startingSince = GetTime(); printf("join: server is starting, trying again every 3 s\n"); }
                 const double again = GetTime() + 3.0;
                 while (GetTime() < again && !WindowShouldClose() && !cancelled) waitFrame();
@@ -1900,7 +1903,7 @@ int main(int argc, char** argv)
         if (cancelled && gJoin.state == NetClient::State::Joined) cancelled = false; // (the Welcome came in the same frame: joined after all)
         if (gJoin.state != NetClient::State::Joined) {
             const std::string why = cancelled ? std::string(kJoinCancelled)
-                                  : gJoin.state == NetClient::State::Rejected && gJoin.reject.reason == NetReject::Starting ? std::string("the server is still starting: try again in a few minutes")
+                                  : startingSince >= 0.0 && (gJoin.state != NetClient::State::Rejected || gJoin.reject.reason == NetReject::Starting) ? std::string("the server is still starting: try again in a few minutes")
                                   : gJoin.state == NetClient::State::Rejected ? std::string(NetRejectText(gJoin.reject.reason)) + (gJoin.reject.detail.empty() ? "" : " (" + gJoin.reject.detail + ")")
                                   : std::string("no answer from ") + addr;
             printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());

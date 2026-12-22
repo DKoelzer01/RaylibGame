@@ -1,7 +1,8 @@
 #!/bin/bash
 # A join before the dedicated server's fingerprint warm-up ends (#2824): the warm-up is held (test hook
 # RAYLIBGAME_FINGERPRINT_HOLD) until the server has answered the early client 3 times, or that client gave up. It is answered "server is starting", retries and joins; the server answers
-# it again and again during the warm-up (its main thread isn't held); a wrong version is told so, not "starting".
+# it again and again during the warm-up (its main thread isn't held); its second attempt is left unanswered
+# (RAYLIBGAME_TEST_STARTING_SILENT) and the client retries past that too; a wrong version is told so, not "starting".
 # A sandbox world. Needs a GNS build: EXE (default build/gns/bin/game.exe). PORT (27998). Capped at 6 minutes.
 # Prints "=== test_server_starting: PASS|FAIL" and exits 0 on PASS.
 set -u
@@ -21,7 +22,7 @@ EOF
 cd "$here"
 log="$tmp/server.out"
 ( until [ -f "$tmp/stop" ]; do sleep 1; done; echo stop ) |
-    RAYLIBGAME_FINGERPRINT_HOLD="$win/release" timeout 360 "$exe" --server "$win/server.cfg" --sandbox > "$log" 2>&1 &
+    RAYLIBGAME_FINGERPRINT_HOLD="$win/release" RAYLIBGAME_TEST_STARTING_SILENT=1 timeout 360 "$exe" --server "$win/server.cfg" --sandbox > "$log" 2>&1 &
 sp=$!
 trap 'touch "$tmp/stop"' EXIT
 SECONDS=0
@@ -39,6 +40,7 @@ ok=1
 need() { if grep -q "$1" "$2"; then echo "  ok: $3"; else echo "  MISSING: $3"; ok=0; fi; }
 need "could not join .*different game version" "$tmp/oldver.log" "a wrong version is told so during the warm-up"
 need "join: server is starting, trying again" "$tmp/early.log" "the early client is told the server is starting, and retries"
+need "test: a Hello left unanswered" "$log" "one early attempt went unanswered (the client must retry past it)"
 need "^join: joined" "$tmp/early.log" "the early client joins after the warm-up"
 # The server's main thread answered while the warm-up ran: refusals before the line that ends it.
 n=$(sed -n '/fingerprint.s samples took/q;p' "$log" | grep -c "refused connection [0-9]*: server is starting")
