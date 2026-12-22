@@ -29,7 +29,8 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `game_tests` and `tools/test_server.sh` on the null GL.
 - **Null-GL scenarios 1/8 .. 8/8** (#1960): the sandbox-world scenarios that pass without a GPU
   (`tools/ci/nogl_scenarios.sh`: world `sandbox`, minus the perf/visual/light/fx/local tags and
-  `tools/ci/nogl_exclude.txt`), in 8 parallel shards with the Linux job's game (passed through the cache). A scenario
+  `tools/ci/nogl_exclude.txt`), in 8 parallel shards with the Linux job's game (the `nogl-bin` artifact, kept 3 days; a
+  shard that cannot download it fails with "artifact expired: re-run all jobs"). A scenario
   that fails here every time but passes on the GPU runner (`scenario_history`) needs the GPU path: add it to the
   exclude list. (#2123) A tracked flake goes in `tools/ci/known_failures.txt` with its note ending
   "(nogl only)" (#2469: one list; the format and 7-day expiry are static check 8's, and the runner ignores those lines): a
@@ -145,7 +146,7 @@ or a file with no entries, judges nothing (the measured numbers are listed); the
   REF=refs/heads/x bash tools/ci/ci_plan.sh --dry`.
 - **The batched run's range:** its summary names the commits it covers since the last batch. When it is red,
   `tools/ci/bisect_scenario.sh <scenario> <last green> <red>` bisects the first-parent commits (the PR merges) in the
-  deweyserver build sandbox, about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
+  build sandbox (`~/rg-sandbox/rb.sh`: here if executable, else over ssh on devbox), about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
 - **The cron fires from `staging`** (the default branch since 2026-11-29, #2329; see "The nightly trigger" below), so
   the timed batch runs by itself (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
   (`-f tier=scheduled` skips it when staging's tip already has a passing run).

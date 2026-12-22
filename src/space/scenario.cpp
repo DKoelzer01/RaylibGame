@@ -227,6 +227,7 @@ struct Run {
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
     std::string budgets; // (#2437) the main-thread budget scopes (MainBudget_SummaryJson), taken when it finished
     std::string gpu; // (#2433) the renderer string, read on the main thread when the world is ready (results are written from the watchdog too)
+    std::string spawn; // results.json "spawn": the start's body-local direction and world seed; "" without a planet
     int width = 0, height = 0;
     int loadTimeouts = 0; // (#2436) loading screens that ended on their timeout, not on readiness
     bool loadTimeoutsJudged = false;
@@ -253,6 +254,7 @@ std::string ResultsJson() {
     j += "  \"seed\": " + std::to_string(R.def.seed) + ",\n";
     j += "  \"world\": \"" + std::string(R.def.world == ScenarioWorld::Sandbox ? "sandbox" : "planet") + "\",\n";
     j += "  \"args\": \"" + JsonEsc(R.args) + "\",\n";
+    if (!R.spawn.empty()) j += "  \"spawn\": " + R.spawn + ",\n";
     j += "  \"wall_seconds\": " + Num(R.wallStart > 0.0 ? Wall() - R.wallStart : 0.0) + ",\n";
     j += "  \"sim_seconds\": " + Num(R.simStart >= 0.0 ? SimTime() - R.simStart : 0.0) + ",\n";
     j += "  \"load_seconds\": " + Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + ",\n";
@@ -646,6 +648,11 @@ bool Scenario_Frame(Scene& world) {
     c.clock = c.t - R.stepHeld;
     c.frame = R.frames++;
     c.stepIndex = R.step;
+    if (R.spawn.empty() && c.field) { // a moved start changes what a perf run measures: the report compares it
+        const Vector3 d = c.spawnDirLocal();
+        R.spawn = "{\"world_seed\": " + std::to_string(c.body->seed) + ", \"dir\": [" + Num(d.x) + ", " + Num(d.y) + ", " + Num(d.z) + "]}";
+        printf("scenario: %s: spawn %s\n", R.def.name.c_str(), R.spawn.c_str());
+    }
     if (R.def.needsWorld && (!c.body || (!c.field && R.def.needsPlanetField))) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
     if (R.def.legacyDrives) { // a legacy bench drives: never hold it; its shots are compared when the game ends
         if (now - R.wallStart > R.def.timeout) Finish("TIMEOUT", "the legacy bench (" + R.args + ") ran past the scenario's " + Num(R.def.timeout) + " s");
