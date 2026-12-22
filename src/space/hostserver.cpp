@@ -568,6 +568,17 @@ namespace {
         for (const Session& s : sessions) if (s.id == session) return Teams_Of(s.uuid);
         return 0;
     }
+    // (#5124) Which of these recipes the session's team has unlocked (its quests, and #1271 its research): the one
+    // unlock check of both craft paths. No team: none (fail closed).
+    std::vector<char> CraftUnlockedFor(uint32_t session, const Recipe* recipes, size_t count) {
+        std::vector<char> unlocked(count, 0);
+        const int team = TeamOfSession(session);
+        if (!team) return unlocked;
+        QuestBook_Select(&TeamQuests_Book(team)); ResearchGate_SelectTeam(team);
+        for (size_t k = 0; k < count; ++k) unlocked[k] = RecipeBook_Unlocked(recipes[k]);
+        QuestBook_Select(nullptr); ResearchGate_SelectTeam(0);
+        return unlocked;
+    }
     void TeamEvent(uint32_t session, const char* kind, const std::string& what, double n = 1.0) {
         const int team = TeamOfSession(session);
         if (!team) return;
@@ -3374,11 +3385,7 @@ namespace {
                 const auto& recipes = itemDB.recipes();
                 if (q.recipe >= recipes.size() || recipes[q.recipe].output != q.output) { SendMsg(m.conn, MsgChat{ 0, "Can't craft that here (unknown recipe)" }); return; }
                 const Recipe& rc = recipes[q.recipe];
-                bool unlocked = true;
-                if (const int team = TeamOfSession(it->second.session)) {
-                    QuestBookState& book = TeamQuests_Book(team);
-                    QuestBook_Select(&book); ResearchGate_SelectTeam(team); unlocked = RecipeBook_Unlocked(rc); QuestBook_Select(nullptr); ResearchGate_SelectTeam(0); // (#1271) its team's research too
-                }
+                bool unlocked = CraftUnlockedFor(it->second.session, &rc, 1)[0];
                 if (rit->second.creative) unlocked = true; // (#823) creative: every recipe, free
                 if (!unlocked) { SendMsg(m.conn, MsgChat{ 0, "Your team hasn't unlocked " + rc.output + " yet" }); return; }
                 Inventory& inv = rit->second.inventory;
@@ -3387,11 +3394,9 @@ namespace {
                     // (#946) Recursive crafting (#928) planned here, whole: the player's known recipes as the server sees them
                     // (unlocked for its team, every ingredient held once by this inventory), its carried items; then the
                     // steps in order, intermediates first. A step that fails stops the rest (what was made stays).
-                    const int team = TeamOfSession(it->second.session);
-                    if (team) { QuestBook_Select(&TeamQuests_Book(team)); ResearchGate_SelectTeam(team); }
-                    std::vector<char> knownK(recipes.size(), 0);
+                    std::vector<char> knownK = CraftUnlockedFor(it->second.session, recipes.data(), recipes.size());
                     for (size_t k = 0; k < recipes.size(); ++k) {
-                        bool ok = !team || RecipeBook_Unlocked(recipes[k]);
+                        bool ok = knownK[k];
                         for (const auto& [in, n] : recipes[k].inputs) {
                             bool held = inv.obtainedTotal(in) > 0.0 || inv.count(in) > 0;
                             if (!held) for (const ItemDef& d : itemDB.items()) if (ItemMatches(in, d.id) && (inv.obtainedTotal(d.id) > 0.0 || inv.count(d.id) > 0)) { held = true; break; }
@@ -3399,7 +3404,6 @@ namespace {
                         }
                         knownK[k] = ok;
                     }
-                    if (team) { QuestBook_Select(nullptr); ResearchGate_SelectTeam(0); }
                     knownK[q.recipe] = 1; // (the target itself: unlocked, checked above)
                     std::set<std::string> machineMade;
                     for (const auto& ri : Factory::RecipeList()) for (const auto& o : ri.out) machineMade.insert(o.first);
@@ -4727,5 +4731,42 @@ TEST(HostFluidFoci, JoinedSessionsFeetInFixedOrder) {
 
     remotes.erase(idA); remotes.erase(idB);
     sessions.pop_back(); sessions.pop_back(); sessions.pop_back();
+}
+// (#5124) A session with no team crafts nothing, direct or recursive; the same session with a team does both.
+TEST(HostCraft, ATeamlessSessionCraftsNothingOnEitherPath) {
+    UnitTest::EnsureItemDB();
+    const auto& recipes = itemDB.recipes();
+    const uint32_t id = 0xF5124u, conn = 0xF5124u;
+    Session s; s.id = id; s.name = "unit-craft"; s.online = true; sessions.push_back(s); // no uuid: no team
+    for (const char u : CraftUnlockedFor(id, recipes.data(), recipes.size())) ASSERT_FALSE(u) << "no team: nothing is known";
+    const std::string uuid = PlayerId_FromName("unit-craft");
+    Teams_Join(uuid, "unit-craft", 0);
+    sessions.back().uuid = uuid;
+    const std::vector<char> teamed = CraftUnlockedFor(id, recipes.data(), recipes.size());
+    size_t k = 0;
+    const auto plain = [](const Recipe& rc) { for (const auto& in : rc.inputs) if (!itemDB.find(in.first)) return false; return !rc.inputs.empty(); };
+    while (k < recipes.size() && !(teamed[k] && plain(recipes[k]))) ++k;
+    ASSERT_LT(k, recipes.size()) << "a recipe a new team has unlocked";
+    const Recipe& rc = recipes[k];
+
+    peers[conn].session = id; peers[conn].joined = true;
+    Remote& rm = remotes[id];
+    for (const auto& [in, n] : rc.inputs) rm.inventory.add(in, 2 * n);
+    const int before = rm.inventory.count(rc.output);
+    const auto ask = [&](bool recursive) {
+        MsgCraftRequest q; q.recipe = (uint32_t)k; q.output = rc.output; q.count = 1; q.recursive = recursive;
+        NetWriter w; NetWrite(w, q);
+        OnMessage(UnitTest::FieldOnlyScene(), NetMessage{ conn, w.bytes });
+    };
+    sessions.back().uuid.clear();
+    ask(false); ask(true);
+    EXPECT_EQ(rm.inventory.count(rc.output), before) << "teamless: both refused";
+    sessions.back().uuid = uuid;
+    ask(false);
+    const int direct = rm.inventory.count(rc.output);
+    EXPECT_GT(direct, before) << "teamed: direct crafts";
+    ask(true);
+    EXPECT_GT(rm.inventory.count(rc.output), direct) << "teamed: recursive crafts";
+    peers.erase(conn); remotes.erase(id); sessions.pop_back();
 }
 #endif
