@@ -35,3 +35,10 @@ sapphire    | sapphire        | 0.03, 0.08, 0.55  | crystals    | 20        | 0 
 peridot     | peridot         | 0.35, 0.55, 0.05  | crystals    | 20        | 0       | 20   | 0      | 0.02
 obsidian    | obsidian        | 0.02, 0.02, 0.03  | nodules     | 4         | 0       | 21   | 0      | 0.04
 diamond     | diamond         | 0.80, 0.85, 0.90  | crystals    | 150       | 0       | 22   | 0      | 0.005
+# (#1473, placement #4308) The magic metals: no deposit or pocket share and no family (mana nodes and meteorites place
+# them), so the family test exempts them. Their recipe chain: machine_recipes.txt (#4307).
+meteoric_iron | meteoric_iron_ore | 0.59, 0.58, 0.65 | speckle    | 60 | 0 | 23 | 0
+mana_steel    | mana_steel_ore    | 0.47, 0.55, 0.78 | crystals | 80 | 0 | 24 | 0
+# (#1276, GUESS tuning) Anorthite on airless moons: shallow pockets only where the world file's resources list names it
+# (Luna). Shares 0: the planet's rolls are unchanged; a moon picks from its listed ores in PlanetField.
+anorthite   | anorthite    | 0.73, 0.72, 0.66  | speckle     | 4         | 0       | 25   | 0

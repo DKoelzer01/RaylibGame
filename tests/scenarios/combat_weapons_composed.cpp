@@ -1,5 +1,5 @@
-// combat/weapons-composed (#1219, combat 5): a composed weapon from the real recipes, in hand, against the training dummy.
-//   craft:  two bronze blades and planks hafted at the grid (recipes.txt) make one weapon_sword whose record names a bronze
+// combat/weapons-composed (#1219, combat 5): a composed weapon assembled from slots (#1723), in hand, against the training dummy.
+//   craft:  two bronze blades and a wood handle assembled at the grid make one weapon_sword whose record names a bronze
 //           head (the assembly hook, #1501); no plain sword.
 //   hold:   it in the selected hotbar cell; the held copy's record is what ToolOf and the damage read (gToolDataOf).
 //   hit:    a light tap at a hornhide held 1.3 m ahead with its back to the player: one hit, damage (3 + 3 x bronze's
@@ -66,11 +66,10 @@ SCENARIO("combat/weapons-composed") {
         return true;
     });
     s.step("haft two bronze blades into a sword", 5.0, [](ScenarioCtx& c) {
-        const Recipe* sword = nullptr;
-        for (const Recipe& r : itemDB.recipes()) if (r.output == "weapon_sword" && !r.inputs.empty() && r.inputs[0].first == "bronze_blade") sword = &r;
-        if (!c.check("a bronze sword recipe", sword != nullptr)) { c.fail("no recipe"); return true; }
-        for (const auto& in : sword->inputs) inventory.add(ItemMatches(in.first, "oak_planks") ? "oak_planks" : in.first, in.second);
-        c.check("crafted", inventory.craft(*sword));
+        inventory.add("bronze_blade", 2); inventory.add("wood_handle", 1);
+        AssemblySlots sl; sl.head = "bronze_blade"; sl.handle = "wood_handle";
+        InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+        if (!c.check("assembled from slots", Composed_Assemble("weapon_sword", sl, inventory, out, &why))) { c.fail("no sword"); return true; }
         c.eq("composed swords", inventory.countInstances("weapon_sword"), 1);
         c.eq("plain swords", (int)inventory.count("weapon_sword"), 0);
         S.cell = SwordCell();

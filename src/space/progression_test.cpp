@@ -113,10 +113,21 @@ namespace {
             if (rc.inputs.size() == 1 && ItemMatches("any_log", rc.inputs[0].first) && inventory.count(rc.inputs[0].first) > 0) { const bool ok = inventory.craft(rc); pt.crafts += ok; return ok; }
         return false;
     }
-    // `head`: a composed tool's recipe by its head part (tool_pickaxe from iron_pick_head); a composed item makes `want` new
-    // copies (count() never sees items with records).
+    // `head`: a composed tool made by the assembly window from its head part (tool_pickaxe from iron_pick_head); a composed
+    // item makes `want` new copies (count() never sees items with records).
     bool Craft(const std::string& item, int want, const std::string& head = {}) {
         Stash();
+        // (#1723) Composed classes have no per-material recipe any more: the bench assembles them like the window does.
+        if (!head.empty() && Composed_Is(item)) {
+            for (int made = 0; made < want; ++made) {
+                inventory.add("wood_handle", 3);
+                AssemblySlots sl; sl.head = head; sl.handle = "wood_handle"; // binding empty: the class default, the same record the old recipe made
+                InvSlot out; AssemblyWhy why = AssemblyWhy::NotEnough;
+                if (!Composed_Assemble(item, sl, inventory, out, &why)) { printf("bench: progression: cannot assemble %s from %s\n", item.c_str(), head.c_str()); failed = 1; return false; }
+                ++pt.crafts;
+            }
+            return true;
+        }
         const Recipe* r = nullptr;
         for (const Recipe& rc : itemDB.recipes())
             if (rc.output == item && (head.empty() || std::any_of(rc.inputs.begin(), rc.inputs.end(), [&](const auto& in) { return in.first == head; }))) { r = &rc; break; }
@@ -369,11 +380,10 @@ namespace {
     void Build() {
         steps.clear();
         auto add = [](const std::string& n, std::function<bool()> f) { steps.push_back({ n, std::move(f) }); };
-        // Tier 0: wood, dirt, stone; clay, a crucible, a campfire to fire it.
+        // Tier 0: wood, stone; clay, a crucible, a campfire to fire it.
         // (#1271 L6b-3) the fibre for every rope first: once 340 logs are felled the bushes near home ran out
         add("harvest bushes for 70 fibre", [] { while (inventory.count("fibre") < 70) if (!TerrainTool_HarvestNearest(*body, home, false)) { printf("bench: progression: no bush left near home (fibre %d)\n", inventory.count("fibre")); return false; } return true; });
         add("chop trees for 340 logs", [] { while (inventory.count("any_log") < 340) if (!TerrainTool_HarvestNearest(*body, home, true)) return false; return true; });
-        add("dig 84 dirt", [] { return DigFor("dirt", 84, 1.0f); });
         add("harvest bushes for fibre, pick up loose stones; craft and hold a stone pickaxe", [] {
             while (inventory.count("fibre") < 2) if (!TerrainTool_HarvestNearest(*body, home, false)) return false;
             while (inventory.count("stone") < 4) if (!TerrainTool_HarvestNearest(*body, home, false, true)) return false;
@@ -381,13 +391,6 @@ namespace {
         });
         add("dig 90 stone (any rock, #587)", [] { return DigFor("any_stone", 90, 5.0f); });
         add("dig 44 clay (#206: found, not crafted); craft a crucible mould and a campfire", [] { return DigClay(44) && Craft("crucible_mold", 1) && Craft("campfire", 1); });
-        add("place the campfire and fire the crucible", [] {
-            static bool started = false;
-            if (!started) { started = true; if (!Place("campfire", PartType::Campfire, { 0, 0, 0 })) return false; return false; }
-            static bool fed = false;
-            if (!fed) { fed = true; Give("campfire", "crucible_mold", 1); Give("campfire", "any_log", 1); }
-            return Collect("campfire", "fired_crucible", 1);
-        });
         // Tier 1: eat; a kiln; ores; ingots; bronze.
         add("harvest bushes for berries and eat them", [] {
             while (inventory.count("berries") < 1) if (!TerrainTool_HarvestNearest(*body, home, false)) return false;
@@ -395,7 +398,16 @@ namespace {
             return Survival_UseItem("berries") && QuestBook_CountOf("eat") >= 1.0;
         });
         add("find ore veins", [] { FindOre(); return true; });
-        add("mine 80 copper, 12 tin, 200 iron ore and 140 coal", [] { return MineOre("copper_ore", 80) && MineOre("tin_ore", 12) && MineOre("iron_ore", 200) && MineOre("coal", 140); });
+        add("mine 80 copper and 12 tin", [] { return MineOre("copper_ore", 80) && MineOre("tin_ore", 12); });
+        add("mine 33 coal for the campfire charcoal", [] { return MineOre("coal", 33); });
+        // (#4678) fired after the coal is mined, with coal as the fuel: a leftover log in the fuel slot would refuse the charcoal step's coal
+        add("place the campfire and fire the crucible", [] {
+            static bool started = false;
+            if (!started) { started = true; if (!Place("campfire", PartType::Campfire, { 0, 0, 0 })) return false; return false; }
+            static bool fed = false;
+            if (!fed) { fed = true; Give("campfire", "crucible_mold", 1); Give("campfire", "coal", 1); }
+            return Collect("campfire", "fired_crucible", 1);
+        });
         add("craft and place a kiln", [] { return Craft("kiln", 1) && Place("kiln", PartType::Kiln, { 3, 0, 0 }); });
         add("smelt copper", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "copper_ore", 80); Give("kiln", "any_log", 16); } return Collect("kiln", "copper_ingot", 80); });
         add("smelt tin", [] { static bool fed = false; if (!fed) { fed = true; Give("kiln", "tin_ore", 12); Give("kiln", "any_log", 3); } return Collect("kiln", "tin_ingot", 12); });
@@ -450,6 +462,7 @@ namespace {
             return Collect("campfire", "charcoal", 198);
         });
         add("craft and place a bloomery", [] { return Craft("bloomery", 1) && Place("bloomery", PartType::Bloomery, { 3, 0, 12 }); });
+        add("mine 200 iron ore for the bloomery", [] { return MineOre("iron_ore", 200); });
         add("smelt 198 iron blooms", [] { static bool fed = false; if (!fed) { fed = true; Give("bloomery", "iron_ore", 198); Give("bloomery", "charcoal", 198); } return Collect("bloomery", "iron_bloom", 198); }); // 2 ore stay for the electric furnace
         add("hammer 16 blooms into iron at the anvil", [] {
             static bool fed = false;
@@ -480,6 +493,7 @@ namespace {
             return Craft("steam_lab", 1) && Craft("shaft", 1) && PlaceO("labshaft", PartType::Shaft, { 9, 1, 12 }, { 0, 1, 0 }) && Place("steam_lab", PartType::SteamLab, { 9, 2, 12 });
         });
         add("press 40 iron plates for steam packs", [] { static bool fed = false; if (!fed) { fed = true; Give("press", "iron_ingot", 40); } return Collect("press", "iron_plate", 40); });
+        add("mine 22 coal for the steam packs", [] { return MineOre("coal", 22); });
         add("craft 20 steam packs; the steam lab researches steam power", [] {
             static bool fed = false;
             ResearchState& rs = Research_Team(ResearchTab_Team());
@@ -498,6 +512,7 @@ namespace {
             Give("boiler", "any_log", 12);
             return true;
         });
+        add("mine 23 coal for the wire-drawing steam packs", [] { return MineOre("coal", 23); });
         add("the steam lab on the steam engine researches wire drawing (tier 3's working build)", [] {
             static bool fed = false;
             ResearchState& rs = Research_Team(ResearchTab_Team());
@@ -514,6 +529,7 @@ namespace {
         add("craft and place a coke oven and a blast furnace", [] {
             return Craft("coke_oven", 1) && Craft("blast_furnace", 1) && Place("coke_oven", PartType::CokeOven, { 9, 0, 0 }) && Place("blast_furnace", PartType::BlastFurnace, { 12, 0, 0 });
         });
+        add("mine 62 coal for the coke oven", [] { return MineOre("coal", 62); });
         add("bake 28 coke", [] { static bool fed = false; if (!fed) { fed = true; Give("coke_oven", "coal", 56); } return Collect("coke_oven", "coke", 28); });
         add("make 110 steel", [] { static bool fed = false; if (!fed) { fed = true; Give("blast_furnace", "iron_ingot", 110); Give("blast_furnace", "coke", 28); } return Collect("blast_furnace", "steel_ingot", 110); });
         add("press 96 steel plates (14 ingots stay for rods and screws, #1614)", [] { static bool fed = false; if (!fed) { fed = true; Give("press", "steel_ingot", 96); } return Collect("press", "steel_plate", 96); });

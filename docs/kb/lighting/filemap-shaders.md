@@ -1,6 +1,6 @@
 ---
 id: lighting.filemap-shaders
-title: File map: shaders and what includes what
+title: "File map: shaders and what includes what"
 kind: filemap
 area: lighting
 topics: [shaders, glsl, files]
@@ -38,7 +38,7 @@ World shaders are in `resources/` (`#version 330`); compute shaders in `resource
 | `atmosphere.fs` | skyphys | sky dome |
 | `depth.vs` / `depth.fs`, `trees.vs` / `tree_depth.fs` | wind (trees.vs) | shadow pass |
 
-Compute shaders with includes: `terrain_density.comp`, `fluid_step.comp`, `terrain_test.comp`, `half_test.comp`.
+Compute shaders with includes: `terrain_density.comp`, `terrain_test.comp` (`fluid_step.comp` and `half_test.comp` went with the GPU fluid sim, #4907).
 
 Also: far-sphere (`farsphere`), ring (`ring_rocks`, `ring_band`), `ward`, `waterfall` shaders, each a `HotShader` (farsphere in scene.h, the rest in their own .cpp); `particles.vs`, `instanced.vs`, `parts.vs`, `water.vs`, `lighting.vs` have no includes. The skybox uses plain `LoadShader`.
 

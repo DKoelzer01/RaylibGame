@@ -305,6 +305,7 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "feintgap") ok = num(c.feintGap);
         else if (k == "knock") ok = num(c.knockback);
         else if (k == "poise") ok = num(c.poise);
+        else if (k == "parry_resist") c.parryResist = v == "1" || v == "yes";
         else if (k == "bite") c.bite = v == "1" || v == "yes";
         else if (k == "type") {
             ok = false;
@@ -1513,6 +1514,18 @@ TEST(Creatures, ParseAndRejects) {
     EXPECT_FALSE(Creatures_ParseLine("x | beast | speed=3", c, &err));     // unknown key
     EXPECT_FALSE(Creatures_ParseLine("x | beast | aggro=angry", c, &err)); // bad value
     EXPECT_FALSE(Creatures_ParseLine("x", c, &err));                       // no faction
+}
+
+TEST(Creatures, ParryResistKey) { // (#3686)
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("heavy | beast | damage=8 parry_resist=yes", c, &err)) << err;
+    EXPECT_TRUE(c.parryResist);
+    ASSERT_TRUE(Creatures_ParseLine("light | beast | damage=8", c, &err)) << err;
+    EXPECT_FALSE(c.parryResist);
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    const CreatureSpec* m = Creature_Spec("lost_miner"); ASSERT_NE(m, nullptr); EXPECT_TRUE(m->parryResist);
+    const CreatureSpec* s = Creature_Spec("ruin_sentinel"); ASSERT_NE(s, nullptr); EXPECT_TRUE(s->parryResist);
+    const CreatureSpec* t = Creature_Spec("thornback"); ASSERT_NE(t, nullptr); EXPECT_FALSE(t->parryResist);
 }
 
 TEST(Creatures, MindKeyParse) {

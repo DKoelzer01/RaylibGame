@@ -30,6 +30,13 @@ bool IpbfStudyOn() {
     return e != nullptr && e[0] != '0';
 }
 
+// Timing rounds of IpbfBench.Cost32k, IpbfBench.Sleep32k and IpbfSleep.RestMatrixLarge: 1 by default (CI budget), the
+// best of RAYLIBGAME_IPBF_TIMING_ROUNDS=N (1-20; the recorded numbers used 5) for measuring.
+int IpbfTimingRounds() {
+    const char* e = std::getenv("RAYLIBGAME_IPBF_TIMING_ROUNDS");
+    return e != nullptr ? std::clamp(std::atoi(e), 1, 20) : 1;
+}
+
 // a lattice of kSpacing filling [x0, x1) x [y0, y1) x [z0, z1) at rest
 void Fill(Solver& s, float x0, float x1, float y0, float y1, float z0, float z1) {
     for (float z = z0 + kSpacing / 2; z < z1; z += kSpacing)
@@ -615,6 +622,31 @@ TEST(IpbfSolver, ParticleCountConserved) {
     EXPECT_GT(e.s.added(), 3840 + 900);
 }
 
+// (#4906) the parallel leaver scan before the compaction: particles pushed through scene E's open east face (above
+// xMaxOpenAboveZ) leave on some steps, and the hash, the count and removed() are the same on 1 and 4 threads (steps
+// with nothing leaving skip the serial pass).
+TEST(IpbfSolver, CompactionLeaversOneFour) {
+    JobSystem js4(4);
+    auto run = [](JobSystem* js, uint64_t* h, int64_t* removed, int* cnt) {
+        SceneE e;
+        e.s.setJobs(js);
+        for (int t = 0; t < 300; ++t) {
+            if (t % 25 == 0) // 3 particles just inside the open face, moving out
+                for (int q = 0; q < 3; ++q) e.s.add(Vec3{ 7.9f, 3.f + q, 12.f }, Vec3{ 6.f, 0.f, 0.f });
+            e.step();
+            ASSERT_EQ(e.s.added() - e.s.removed(), (int64_t)e.s.count()) << "step " << t;
+        }
+        *h = e.s.hash(); *removed = e.s.removed(); *cnt = e.s.count();
+    };
+    uint64_t h1 = 0, h4 = 0; int64_t r1 = 0, r4 = 0; int c1 = 0, c4 = 0;
+    run(nullptr, &h1, &r1, &c1);
+    run(&js4, &h4, &r4, &c4);
+    EXPECT_GT(r1, 0) << "the pushed particles must leave";
+    EXPECT_EQ(h4, h1);
+    EXPECT_EQ(r4, r1);
+    EXPECT_EQ(c4, c1);
+}
+
 TEST(IpbfSolver, HashOneFourEight) {
     JobSystem js4(4), js8(8);
     auto run = [](JobSystem* js) {
@@ -631,6 +663,29 @@ TEST(IpbfSolver, HashOneFourEight) {
     EXPECT_EQ(h8, h1);
     EXPECT_EQ(h1, 0xf30fd87404d13569ull) << "(pass 3b) pinned: XSPH list + AVX2 lanes + the trio blend with its own eps weight, calmInit, blend down 1/240, fast fall over 3.5 m/s at 1/5, settle 1.3/0.6; was 90f4c0c99eefd140 (pass 3, no fast fall), 1e0c7d81d89e8453, before that 54aef0bb85546a65 "
                                             "(LegacyConfig, still pinned in NbrCacheMatchesBaseHash)";
+}
+
+// (#4905) A pass submits at most threadCount() helper jobs (the old split submitted threads * 4 + 3), and the hash is the
+// same as the 1-thread run's. Counts, not milliseconds.
+TEST(IpbfSolver, ForkJoinSubmitsAtMostThreadCount) {
+    JobSystem js4(4);
+    auto run = [](JobSystem* js, int64_t* joins, int64_t* submits) {
+        Solver s(Tank(4, 2, 3));
+        s.setJobs(js);
+        Fill(s, 0, 1.5f, 0, 2, 0, 2);
+        for (int t = 0; t < 20; ++t) s.step();
+        *joins = s.forkJoins();
+        *submits = s.jobSubmits();
+        return s.hash();
+    };
+    int64_t j1, s1, j4, s4;
+    const uint64_t h1 = run(nullptr, &j1, &s1), h4 = run(&js4, &j4, &s4);
+    EXPECT_EQ(h4, h1);
+    EXPECT_EQ(s1, 0);
+    EXPECT_GT(j4, 0);
+    EXPECT_LE(s4, j4 * (int64_t)js4.threadCount());
+    std::printf("[ ipbf ] 20 steps on 4 threads: %lld fork-joins, %lld job submits (old split: %lld)\n", (long long)j4, (long long)s4,
+                (long long)(j4 * (4 * js4.threadCount() + 3)));
 }
 
 // (pass g) The neighbour cache (Gauss-Newton reads the density pass's list) must not change results: the dam break's hash
@@ -943,12 +998,17 @@ TEST(IpbfSceneE, DynamicsStudy) {
 TEST(IpbfSceneE, BlendDynamicsStudy) { // (pass k)
     if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
-    SolverConfig b;
-    b.blendRate = 1.f / 30;
-    SceneEDyn("blend 0.1-0.4, 1/30", b, &js4);
+    // (#4537) blendRate 1/30 is the default: the A/B varies blend off vs on.
+    SolverConfig bOff;
+    bOff.blendRate = 0.f;
+    SceneEDyn("blend off (blendRate 0)", bOff, &js4);
+    SceneEDyn("blend on (default 1/30)", SolverConfig{}, &js4);
+    // paper damping alone: ApplyDampingTrio (ipbf_solver.h:310) with blend off; the default blend
+    // stays on under the trio otherwise.
     SolverConfig pd;
-    pd.paperDamp = true; pd.dampStarRel = 0.3f;
-    SceneEDyn("paper damping alone 0.3", pd, &js4);
+    ApplyDampingTrio(pd);
+    pd.blendRate = 0.f;
+    SceneEDyn("trio damping, no blend (0.3)", pd, &js4);
 }
 
 // (cost pass) Report only (board 2519/2929, the blend-default check): scene E for 90 s, the outflow over 60-90 s against
@@ -965,13 +1025,19 @@ TEST(IpbfSceneE, BlendOutflow90s) {
 TEST(IpbfSceneE, CostKnobsDynamics) {
     if (!IpbfStudyOn()) GTEST_SKIP() << "report-only study: set RAYLIBGAME_IPBF_STUDY=1";
     JobSystem js4(4);
-    SolverConfig f;
-    f.search = 3; f.xsphMode = 2; f.laneSum = 1;
-    SolverConfig l = f;
-    l.xsphMode = 1;
+    // (#4537) search 3, xsphMode 1, laneSum 1 are the defaults: vary one knob at a time from
+    // SolverConfig{}, with LegacyConfig() (this file :53, pre-#4210) as the baseline.
+    SceneEDyn("pre-#4210 baseline (legacy)", LegacyConfig(), &js4);
     SceneEDyn("defaults", SolverConfig{}, &js4);
-    SceneEDyn("search 3 + xsph list + lanes", l, &js4);
-    SceneEDyn("search 3 + xsph fused + lanes", f, &js4);
+    SolverConfig s0 = SolverConfig{};
+    s0.search = 0;
+    SceneEDyn("search 0 (grid walk)", s0, &js4);
+    SolverConfig l0 = SolverConfig{};
+    l0.laneSum = 0;
+    SceneEDyn("laneSum 0 (sequential sum)", l0, &js4);
+    SolverConfig x2 = SolverConfig{};
+    x2.xsphMode = 2;
+    SceneEDyn("xsphMode 2 (fused XSPH)", x2, &js4);
 }
 
 // (defaults) scene E 21 s (HeadToHead's end state) on LegacyConfig: pass i's hash 436a04f9e0bd186d (the sorted runs, search 3 and the grid-walk XSPH must not
@@ -1262,9 +1328,9 @@ TEST(IpbfSolver, RestingBoxAtRestCostKnobs) {
         }
 }
 
-// The cost pass's bench: the 32k blob 1 s after its drop, 4 threads, per variant the best of 5 interleaved rounds of 10
-// steps from one copied state; ms per 1/60 s step and per 25 ms tick (1.5 steps), the phases of the best round. Report
-// only (time it in a -O3 build). Search 1/2/3 end on one hash; the AVX2 and twin lanes on one hash.
+// The cost pass's bench: the 32k blob 1 s after its drop, 4 threads, per variant the best of IpbfTimingRounds()
+// interleaved rounds of 10 steps from one copied state; ms per 1/60 s step and per 25 ms tick (1.5 steps), the phases of
+// the best round. Report only (time it in a -O3 build). Search 1/2/3 end on one hash; the AVX2 and twin lanes on one hash.
 TEST(IpbfBench, Cost32k) {
     JobSystem js4(4);
     struct V { const char* what; int search, xsph, lanes; };
@@ -1273,7 +1339,8 @@ TEST(IpbfBench, Cost32k) {
                      { "s3 + xsph fused (2)", 3, 2, 0 }, { "s3 + lanes AVX2", 3, 0, 1 },
                      { "s3 + fused + lanes AVX2", 3, 2, 1 }, { "s3 + fused + lanes twin", 3, 2, 2 },
                      { "s3 + xsph list + lanes AVX2 (defaults)", 3, 1, 1 } };
-    constexpr int nv = 9, steps = 10, rounds = 5;
+    constexpr int nv = 9, steps = 10;
+    const int rounds = IpbfTimingRounds();
     Solver warm = MakeBlob32k();
     warm.setJobs(&js4);
     for (int t = 0; t < 60; ++t) warm.step();
@@ -1366,6 +1433,45 @@ TEST(IpbfSleep, RestingBoxAtRest) {
             if (d[2] >= 3) EXPECT_GT(r.asleep, r.n / 4) << w << ": the interior sleeps";
             if (d[2] >= 3 && walls) EXPECT_GT(r.deep, 0) << w << ": some sleepers skip the density walk";
         }
+}
+
+// (#4902) The boundary verdict of a sleep cell is memoised per cell for the solver's life: with the sleep off it is never
+// asked; with it on over a terrain SDF it is evaluated at most once per cell, and later steps only look it up. The hash
+// is the same on 1 and 4 threads (the existing pins cover the values: the cache returns what the evaluation did).
+TEST(IpbfSleep, BoundaryVerdictCached) {
+    JobSystem js4(4);
+    int64_t sdfCalls = 0;
+    auto run = [&](JobSystem* js, bool sleepOn, int64_t* looks, int64_t* evals, int64_t* evalsMid, int64_t* looksMid) {
+        Domain d = Tank(4, 4, 4);
+        d.sdf = [&sdfCalls, js](Vec3 p, Vec3* n) { (void)js; *n = Vec3{ 0, 0, 1 }; return p.z - 0.5f; };
+        SolverConfig c;
+        if (sleepOn) ApplyCellSleep(c, true);
+        Solver s(d, c);
+        s.setJobs(js);
+        Fill(s, 0, 4, 0, 4, 0.5f, 2.5f);
+        for (int t = 0; t < 100; ++t) s.step();
+        *evalsMid = s.boundaryEvals();
+        *looksMid = s.boundaryLookups();
+        for (int t = 0; t < 100; ++t) s.step();
+        *looks = s.boundaryLookups();
+        *evals = s.boundaryEvals();
+        return s.hash();
+    };
+    int64_t l0, e0, em0, lm0;
+    run(nullptr, false, &l0, &e0, &em0, &lm0);
+    EXPECT_EQ(l0, 0) << "sleep off: the cell verdict is never asked";
+    int64_t l1, e1, em1, lm1, l4, e4, em4, lm4;
+    const uint64_t h1 = run(nullptr, true, &l1, &e1, &em1, &lm1);
+    const uint64_t h4 = run(&js4, true, &l4, &e4, &em4, &lm4);
+    std::printf("[ ipbf sleep ] boundary verdict: %lld lookups, %lld evaluations in 200 steps (%lld / %lld by step 100)\n",
+                (long long)l1, (long long)e1, (long long)lm1, (long long)em1);
+    EXPECT_EQ(h4, h1);
+    const int64_t cells = 8 * 8 * 8;
+    EXPECT_LE(e1, cells + 2 * 8 * 8 * 3) << "at most one evaluation per in-domain cell";
+    EXPECT_LE(e4, 2 * e1) << "4 threads: two parts may both evaluate a cell before either stores, never more";
+    EXPECT_GT(l1, 8 * e1) << "most lookups hit the cache";
+    EXPECT_LT(100 * (e1 - em1), l1 - lm1) << "in the second 100 steps under 1% of the lookups evaluate";
+    EXPECT_GT(l1 - lm1, 0);
 }
 
 // Thread-count independence with the sleep on: the dam break (nothing sleeps in its 2 s: the defaults' pinned hash must
@@ -1490,8 +1596,8 @@ TEST(IpbfSleep, WakeMatchesFullSolve) {
 // (2.8a finding) IpbfSleep.PoolBoilKnobs (which default knob keeps a 2 m deep pool from resting; report only, no gate)
 // ran on a173815f and was then dropped from the suite (CI runs game_tests unfiltered).
 
-// The sleep's cost, 4 threads, per scene the best of 5 interleaved rounds of 10 steps from one copied state: the same
-// build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
+// The sleep's cost, 4 threads, per scene the best of IpbfTimingRounds() interleaved rounds of 10 steps from one copied
+// state: the same build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
 // are relative only). Scenes on the DEFAULTS (since the rest fix #4588 they settle), each settled 8 s with the sleep on: a
 // 13 x 13 m pool 3 m deep (32,448 particles), an 8 x 8 m pool 8 m deep (32,768); and the 32k blob 1 s after its drop (the
 // impact: the sleep's overhead).
@@ -1523,7 +1629,7 @@ TEST(IpbfBench, Sleep32k) {
         double best[3] = { 1e30, 1e30, 1e30 };
         StepProf bp[3];
         int asl[3] = {}, deep[3] = {};
-        for (int round = 0; round < 5; ++round)
+        for (int round = 0, rounds = IpbfTimingRounds(); round < rounds; ++round)
             for (int v = 0; v < 3; ++v) {
                 Solver s = sc.warm;
                 s.setSleepKnobs(vs[v].mode, vs[v].steps, vs[v].walls);
@@ -1837,10 +1943,10 @@ TEST(IpbfRestMatrix, Small) { RestMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }
 TEST(IpbfRestMatrix, Large) { RestMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
 // (pass 4, #4210) The resting-gate matrix with the cell sleep on (ApplyCellSleep, walls calm) on the rest-fix defaults:
 // the same 7 pools and the same gates (no particle over 5 cm/s in the last second, compression under 20%, exact count),
-// plus the sleepers at 8 s; then from that state (copied, 4 threads) the cost with the sleep off and on, the best of 5
-// interleaved rounds of 10 steps (report only: -O1 ratios).
+// plus the sleepers at 8 s; then from that state (copied, 4 threads) the cost with the sleep off and on, the best of
+// `rounds` interleaved rounds of 10 steps (report only: -O1 ratios).
 namespace {
-void SleepMatrix(const std::vector<std::array<int, 3>>& pools) {
+void SleepMatrix(const std::vector<std::array<int, 3>>& pools, int rounds) {
     JobSystem js4(4);
     for (const auto& d : pools) {
         Solver s(Tank(d[0], d[1], d[2] + 1), CellSleep());
@@ -1857,7 +1963,7 @@ void SleepMatrix(const std::vector<std::array<int, 3>>& pools) {
         const int asleep = s.sleeping(), deep = s.deepSleeping();
         s.setJobs(nullptr);
         double best[2] = { 1e30, 1e30 };
-        for (int round = 0; round < 5; ++round)
+        for (int round = 0; round < rounds; ++round)
             for (int v = 0; v < 2; ++v) {
                 Solver c = s;
                 c.setSleepKnobs(v ? 1 : 0, v ? 30 : 0, true);
@@ -1886,8 +1992,8 @@ void SleepMatrix(const std::vector<std::array<int, 3>>& pools) {
 //   4x4x5   1.0 cm/s 13.0%   4548 of  5120 (88.8%)  x2.33      13x13x3  1.0 cm/s  8.5%  29540 of 32448 (91.0%)  x3.86
 //   8x8x2   1.5 cm/s  8.1%   6488 of  8192 (79.2%)  x1.48      8x8x8    1.9 cm/s 13.9%  30105 of 32768 (91.9%)  x3.92
 //   8x8x3   0.9 cm/s  9.0%  11140 of 12288 (90.7%)  x2.88
-TEST(IpbfSleep, RestMatrixSmall) { SleepMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
-TEST(IpbfSleep, RestMatrixLarge) { SleepMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
+TEST(IpbfSleep, RestMatrixSmall) { SleepMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }, 5); }
+TEST(IpbfSleep, RestMatrixLarge) { SleepMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }, IpbfTimingRounds()); }
 
 // Measured (sandbox -O1, load 5-12): the blob spreads into a 1.13 m sheet over the 20 x 20 m floor. 0-14 s
 // (impact, spread, slosh) at most 388 of 32000 asleep, the sleep costs 1-8% per second; it settles at ~15 s (max 7 cm/s),

@@ -54,6 +54,7 @@ void SceneTarget_SetBrightness(float ev); // (#1166) Settings > Brightness: stop
 // ignored), its projection jittered, and SceneTarget_End resolves it against the history (resources/post/taa.fs). Not the default.
 void SceneTarget_SetAntiAliasing(int samples, bool fxaa, bool taa = false);
 void SceneTarget_ForceAntiAliasing(int samples, bool fxaa, bool taa = false);
+void SceneTarget_InEffect(int& samples, bool& fxaa, bool& taa, float& scale, int& tonemap); // (#5170) the scene's, for the start-up settings line
 int SceneTarget_Samples();
 bool SceneTarget_Fxaa();
 // (#3383, #1924) Render scale: the 3D scene is drawn at round(output x scale) per side (0.25..1) and the last pass upscales it
@@ -72,7 +73,7 @@ Matrix SceneTarget_PlainProjection();
 bool SceneTarget_TaaJitterOn();
 int SceneTarget_TaaJitter(float& jx, float& jy);    // the last applied offset in render pixels; returns its frame index (-1: none yet)
 int SceneTarget_TaaFrameIndex();                    // frames ended since the last reset (the Halton index)
-void SceneTarget_ResetHistory();                    // the next frame has no history: teleport, respawn, load, warp, recorder start
+void SceneTarget_ResetHistory();                    // no history next frame and the Hi-Z pyramid is invalid for this frame: teleport, respawn, load, warp, recorder start (#4223, #4842)
 bool SceneTarget_TaaHistoryValid();                 // this frame's reprojection maps onto a previous frame
 bool SceneTarget_TaaResetPending();                   // (#4223 B3) a reset was asked for and no frame consumed it yet
 Matrix SceneTarget_TaaReprojection();               // this frame's un-jittered clip -> the previous frame's (valid with the flag)

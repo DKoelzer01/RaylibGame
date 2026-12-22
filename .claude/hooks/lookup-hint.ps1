@@ -80,8 +80,19 @@ function Get-SourceRead([string]$tool, $in, [string]$cwd) {
             # relative arguments that exist (a log file, build/, another dir), else where it runs
             $targets = @($first -split '\s+' | Where-Object { $_ -and $_ -notmatch '^-' } | Select-Object -Skip 1 | ForEach-Object {
                 $a = $_ -replace '^/([a-zA-Z])/', '$1:/'
-                if ($a -match '^([A-Za-z]:|[\\/]|~)') { $a }
-                else { $full = if ($dir) { Join-Path $dir $a } else { $a }; if (Test-Path -LiteralPath $full) { $full } } })
+                $abs = $a -match '^([A-Za-z]:|[\\/]|~)'
+                $full = if ($abs) { $a } elseif ($dir) { Join-Path $dir $a } else { $a }
+                if ($full -match '[*?]') {
+                    # a glob (.claude/skills/*/SKILL.md) names what it searches: its matches, each a checkout or a source
+                    # dir (grep -r x * reaches src/) only if it is one; LiteralPath never matches a glob (#3462)
+                    foreach ($m in @(Resolve-Path -Path $full -ErrorAction SilentlyContinue)) {
+                        $mp = $m.ProviderPath
+                        if ((Split-Path -Leaf $mp) -in @('src', 'tests', 'resources') -and (Test-RepoDir (Split-Path -Parent $mp))) { Split-Path -Parent $mp }
+                        else { $mp }
+                    }
+                }
+                elseif ($abs) { $a }
+                elseif (Test-Path -LiteralPath $full) { $full } })
             if ($targets.Count -eq 0) { $targets = @($dir) }
             foreach ($d in $targets) { if (Test-RepoDir $d) { return @{ text = ''; whole = $true } } }
         }

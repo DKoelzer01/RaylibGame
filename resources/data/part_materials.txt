@@ -19,8 +19,8 @@ bronze     | Bronze   | 205,150,75  | 2    | 2.0      | 16        | 8.8     | 1 
 iron       | Iron     | 175,170,175 | 2    | 2.0      | 16        | 7.9     | 0       | 1.0
 steel      | Steel    | 125,128,140 | 3    | 3.0      | 36        | 7.8     | 2       | 1.0
 titanium   | Titanium | 205,180,215 | 4    | 4.0      | 80        | 4.5     | 2       | 1.0
-# (#1473) The vein families' metals as head materials (no head recipes yet: the chains and the ladder tiers come after the
-# playtest). GUESS, from the real metals: lead and zinc soft (a poor head, a heavy mace); nickel and silver iron-like
+# (#1473) The vein families' metals as head materials (forged at the anvil, machine_recipes.txt; lead and brass have no
+# head: worse than a stone / steel head; invar and electrum wait for a ruling). GUESS, from the real metals: lead and zinc soft (a poor head, a heavy mace); nickel and silver iron-like
 # (silver takes gems well); chromium hard; tungsten the hardest and heaviest.
 lead       | Lead     | 110,110,130 | 1    | 0.6      | 6         | 11.3    | 0       | 0.9
 zinc       | Zinc     | 180,190,195 | 1    | 1.0      | 8         | 7.1     | 0       | 1.0
@@ -28,3 +28,12 @@ nickel     | Nickel   | 200,200,150 | 2    | 2.2      | 18        | 8.9     | 0 
 silver     | Silver   | 215,220,225 | 2    | 1.6      | 12        | 10.5    | 2       | 1.0
 chromium   | Chromium | 205,210,220 | 3    | 3.5      | 28        | 7.2     | 1       | 1.0
 tungsten   | Tungsten | 95,95,105   | 4    | 4.5      | 60        | 19.3    | 1       | 1.0
+# Bridging metals (#1473): materials that exist but had no head row; tool tiers capped at 4
+# (#1614 machine tiers are not tool tiers). Densities are real g/cm3; hardness and toughness sit
+# between the neighbouring tool tiers (bronze 2.0/16, steel 3.0/36, titanium 4.0/80).
+copper | Copper | 185,110,70 | 1 | 1.4 | 12 | 8.9 | 0 | 1.0
+gold | Gold | 215,190,80 | 1 | 1.2 | 10 | 19.3 | 1 | 1.0
+aluminium | Aluminium | 200,205,210 | 3 | 2.4 | 20 | 2.7 | 0 | 1.0
+brass | Brass | 200,170,80 | 3 | 2.4 | 24 | 8.4 | 0 | 1.0
+invar | Invar | 190,192,188 | 4 | 3.2 | 32 | 8.1 | 0 | 1.0
+electrum | Electrum | 220,195,95 | 4 | 2.8 | 36 | 14.0 | 1 | 1.0

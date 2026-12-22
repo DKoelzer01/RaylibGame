@@ -30,7 +30,8 @@ quarantine).
 
 **Before review:** `prereview.sh`.
 
-**Perf:** `perf_budgets.sh` and `perf_budgets.txt` (runner limits, report-only: `PERF_BUDGETS_ENFORCE` is `0` in
+**Perf:** `perf_budgets.sh`, `perf_budgets.txt` (NVIDIA runner limits) and `perf_budgets_intel.txt` (Intel, uncalibrated;
+the file is picked by GPU vendor, #3568) (report-only: `PERF_BUDGETS_ENFORCE` is `0` in
 the workflow; a limit of 0 is not judged), `perf_baseline_pc.txt` (read by `tools/perf_check.sh`, the PC's check,
 which needs a quiet slot and an `-O3` build).
 

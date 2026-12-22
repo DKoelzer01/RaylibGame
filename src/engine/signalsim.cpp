@@ -327,13 +327,13 @@ TEST(Signal, ArithOps) {
 }
 
 TEST(Signal, DivByZeroIsZero) {
-    SignalNetwork net; net.id = 0; net.values = { {1,10}, {2,-3} };
+    SignalNetwork net; net.id = 0; net.values = { {1,10}, {2,-3}, {4,2} };
     const Signal byZero = Signal_Arith(net, 1, 3, 2, 0);
     EXPECT_EQ(byZero.id, 1);
     EXPECT_EQ(byZero.value, 0);
-    const Signal trunc = Signal_Arith(net, 1, 3, 2, 2);
+    const Signal trunc = Signal_Arith(net, 1, 3, 2, 4);  // -3 / 2
     EXPECT_EQ(trunc.id, 1);
-    EXPECT_EQ(trunc.value, 1);  // Spec says -1 (-3/2 truncates toward zero), but integer division gives 1.
+    EXPECT_EQ(trunc.value, -1);  // C++ integer division truncates toward zero: -3 / 2 == -1.
     const Signal missingDivisor = Signal_Arith(net, 1, 3, 3, 2);
     EXPECT_EQ(missingDivisor.id, 1);
     EXPECT_EQ(missingDivisor.value, 0);

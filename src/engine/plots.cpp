@@ -7,8 +7,10 @@
 #include "microtext.h"
 #include "jobsystem.h" // (#3405) JobTag::ChunkMesh, the micro mesh jobs
 #include "multiblock.h"
+#include "decor.h"
 #include "contraption.h"
 #include "translucent.h"
+#include "uniformcache.h"
 #include "profiler.h" // (#3564) the plot remesh / section build zones
 #include "world.h" // (#3405) WorldJobs(): the shared worker pool the micro meshes are built on
 #include "frustum.h" // (#3564) Frustum::sphereVisible, the plot-section cull
@@ -17,6 +19,7 @@
 #include <rlgl.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <mutex>
@@ -89,6 +92,14 @@ constexpr const char* kPartSaveNames[] = {
     "Piston", // (#3839) last type, enum order.
     "Table", "Shelf", "Bench", "Seat", // (#3775) appended
     "ValleyRoof", // (#3727) appended
+    // (#3244)
+    "Slab2", "Slope2", "Corner2", "Pane2", "Panel2", "Stair", "Arch", "Column", "WindowFrame", "Decor", "DecorTall",
+    "SlopeLow", // (#3244 R4)
+    "Brace", // (#3244 P4)
+    "Board", // (#3244)
+    "LaunchPad", // (#4326) appended
+    "StationHabitat", "StationStorage", "StationPower", "DockingPort", // (#1275) appended
+    "TreeFarm", // (#4325) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -210,6 +221,10 @@ const char* PartName(PartType t) {
         case PartType::Bed: return "bed";
         case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
         case PartType::ValleyRoof: return "valley roof"; // (#3727)
+        case PartType::LaunchPad: return "launch pad"; // (#4326)
+        case PartType::StationHabitat: return "station habitat"; case PartType::StationStorage: return "station storage"; // (#1275)
+        case PartType::StationPower: return "station power"; case PartType::DockingPort: return "docking port"; // (#1275)
+        case PartType::TreeFarm: return "tree farm"; // (#4325)
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -235,6 +250,20 @@ const char* PartName(PartType t) {
         case PartType::SteamEngine: return "steam engine"; // (#1271 L3)
         case PartType::Dynamo: return "dynamo";
         case PartType::Motor: return "electric motor";
+        case PartType::Slab2: return "Slab 2x2";
+        case PartType::Slope2: return "Slope 2x2";
+        case PartType::Corner2: return "Corner 2x2";
+        case PartType::Pane2: return "Pane 1 m";
+        case PartType::Panel2: return "Panel 1 m";
+        case PartType::Stair: return "Stair";
+        case PartType::Arch: return "Arch";
+        case PartType::Column: return "Column";
+        case PartType::WindowFrame: return "Window frame";
+        case PartType::Decor: return "Decor";
+        case PartType::DecorTall: return "Decor (tall)";
+        case PartType::SlopeLow: return "Slope 2:1";
+        case PartType::Brace: return "Brace";
+        case PartType::Board: return "Board";
         default: return "?";
     }
 }
@@ -244,6 +273,11 @@ int PartCostCount(PartType t) {
         case PartType::Beam2: return 2; // beams are placed as single cubes (#200): one item a cell, as a cube
         case PartType::Beam4: return 4;
         case PartType::Beam8: return 8;
+        case PartType::Slab2: return 2; case PartType::Slope2: return 4; case PartType::Corner2: return 3; // (#3244 E3) guessed
+        case PartType::Pane2: return 1; case PartType::Panel2: return 2; case PartType::Stair: return 4;
+        case PartType::Arch: return 2; case PartType::Column: return 4; case PartType::WindowFrame: return 2;
+        case PartType::SlopeLow: return 6; // (#3244 R4) guessed
+        case PartType::Board: return 1; // (#3244) one cell of material
         default: return 1; // cube, slope, corner; connectors and machines: one of their own item
     }
 }
@@ -285,6 +319,7 @@ const char* PartMachineName(PartType t) {
         case PartType::Lathe: return "lathe"; case PartType::Wiremill: return "wiremill"; // (#1614)
         case PartType::TripHammer: return "trip_hammer"; case PartType::Mixer: return "mixer"; case PartType::RotarySieve: return "rotary_sieve"; case PartType::RotaryPump: return "rotary_pump"; // (#1734)
         case PartType::BoreholeRig: return "borehole_rig"; case PartType::LvBoreholeRig: return "lv_borehole_rig"; // (#2071)
+        case PartType::TreeFarm: return "tree_farm"; // (#4325)
         case PartType::FusionReactor: return "fusion_reactor";
         case PartType::MassDriver: return "mass_driver";
         case PartType::Millstone: return "millstone"; // (#1269) rotation-driven
@@ -325,6 +360,9 @@ const char* PartCostItem(PartType t) {
         case PartType::Shrine: return "shrine"; // (#2402) placed from the hand
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::Piston: return "piston"; // (#3839)
+        case PartType::LaunchPad: return "launch_pad"; // (#4326) placed from the hand
+        case PartType::StationHabitat: return "station_habitat"; case PartType::StationStorage: return "station_storage"; // (#1275)
+        case PartType::StationPower: return "station_power"; case PartType::DockingPort: return "docking_port"; // (#1275)
         case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
         case PartType::ClaimBanner: return "claim_banner"; case PartType::ClaimBanner2: return "bronze_claim_banner"; // (#343)
         case PartType::ClaimBanner3: return "steel_claim_banner"; case PartType::ClaimBanner4: return "titanium_claim_banner";
@@ -344,6 +382,7 @@ const char* PartCostItem(PartType t) {
             const char* id = Multiblock_PartItem(t, 0);
             return *id ? id : "stone_brick";
         }
+        case PartType::Pane2: return "glass"; // (#3244 E3) guessed
         default: { const char* m = PartMachineName(t); return m ? m : "stone_brick"; } // shapes: material 0 (#1090: was concrete)
     }
 }
@@ -402,6 +441,16 @@ namespace {
         { "peridot_block", "Peridot", { 140, 190, 40, 255 } },
         { "obsidian_block", "Obsidian", { 30, 26, 36, 255 } },
         { "diamond_block", "Diamond", { 220, 236, 244, 255 } },
+        // (#3244 E5) Nine more building materials, appended (parts save the index).
+        { "slate", "Slate", { 88, 94, 104, 255 } },
+        { "thatch", "Thatch", { 214, 186, 110, 255 } },
+        { "mossy_stone_brick", "Mossy stone brick", { 118, 130, 108, 255 } },
+        { "rusted_iron_plate", "Rusted iron plate", { 150, 92, 60, 255 } },
+        { "vines", "Vines", { 62, 104, 54, 255 } },
+        { "brass", "Brass", { 206, 168, 84, 255 } },
+        { "composite_panel", "Composite panel", { 226, 224, 216, 255 } },
+        { "glow_crystal", "Glow crystal", { 110, 220, 230, 255 } },
+        { "cracked_marble", "Cracked marble", { 210, 208, 204, 255 } },
     };
 }
 int BuildMaterialCount() { return (int)(sizeof(kBuildMaterials) / sizeof(kBuildMaterials[0])); }
@@ -411,8 +460,14 @@ int BuildMaterialForItem(const char* item) {
     return -1;
 }
 const char* PartItem(const Part& p) {
-    if (IsShape(p.type)) return GetBuildMaterial(p.material).item;
+    if (IsShape(p.type) || p.type == PartType::Arch || p.type == PartType::Column || p.type == PartType::WindowFrame) // (#3244 E3): built from a material like shapes
+        return GetBuildMaterial(p.material).item;
+    if (p.type == PartType::Decor || p.type == PartType::DecorTall) { // (#3244 E3): the catalog entry's item; stone brick when out of range
+        const DecorEntry* e = (p.material < Decor_Count()) ? Decor_Get((int)p.material) : nullptr;
+        return e ? e->item.c_str() : "stone_brick";
+    }
     if (IsMultiblockPart(p.type)) { const char* id = Multiblock_PartItem(p.type, p.material); if (*id) return id; } // (#1429)
+    if (p.type == PartType::Anvil && p.material > 0) return p.material == 1 ? "steel_anvil" : "tungsten_steel_anvil"; // (#5043) the anvil's steps are items of their own (no tier family)
     if (p.material > 0 && IsMachine(p.type)) { // (#1427 L7a) a tiered machine's variant: its step in the material
         static std::mutex m;
         static std::map<std::pair<int, int>, std::string> names; // (nodes never move: the pointers stay good)
@@ -468,6 +523,9 @@ static Color PartColor(PartType t) {
         case PartType::Shrine: return { 176, 170, 200, 255 }; // (#2402) pale stone with a violet cast
         case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
         case PartType::Piston: return { 150, 152, 160, 255 }; // (#3839) steel grey
+        case PartType::LaunchPad: return { 120, 122, 130, 255 }; // (#4326) GUESS dark steel
+        case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
+        case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 150, 165, 185, 255 }; // (#1275) GUESS
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -514,26 +572,40 @@ enum PartPattern : unsigned char {
     PatGem, PatLog, PatClay, PatIce, PatCoal, PatLamp, PatMarble, PatLadder, // PatLadder (#1105): rails and rungs, the rest cut away (parts.fs)
     PatMachine = 20, PatConveyor, PatCable, PatFarmland, PatHull
 };
+static unsigned char ItemPattern(const std::string& item) {
+    auto ends = [&](const char* s) { const size_t n = strlen(s); return item.size() >= n && item.compare(item.size() - n, n, s) == 0; };
+    if (ends("_planks")) return PatPlanks;
+    if (ends("_log")) return PatLog;
+    if (ends("_plaster")) return PatPlaster;
+    if (ends("_glass") || item == "glass") return PatGlass;
+    if (ends("_block")) return PatGem;
+    if (item == "stone_brick") return PatStone;
+    if (item == "iron_plate") return PatMetal;
+    if (item == "heat_shield_tile") return PatTiles;
+    if (item == "brick") return PatBrick;
+    // #1098: dressed stone keeps each rock's old look (dirt and clay parts became stone brick and brick)
+    if (item == "marble_brick" || item == "limestone_brick") return PatMarble;
+    if (item == "granite_brick" || item == "basalt_brick" || item == "sandstone_brick") return PatPolished;
+    if (item == "ice") return PatIce;
+    if (item == "coal") return PatCoal;
+    if (item == "lamp") return PatLamp;
+    // (#3244 E5) The nine appended building materials.
+    if (item == "slate") return PatPolished;
+    if (item == "thatch" || item == "vines") return PatPlanks;
+    if (item == "mossy_stone_brick") return PatStone;
+    if (item == "rusted_iron_plate" || item == "brass") return PatMetal;
+    if (item == "composite_panel") return PatConcrete;
+    if (item == "glow_crystal") return PatGem;
+    if (item == "cracked_marble") return PatMarble;
+    return PatConcrete;
+}
+
 static unsigned char PartPatternOf(const Part& p) {
-    if (IsShape(p.type)) {
-        const std::string item = GetBuildMaterial(p.material).item;
-        auto ends = [&](const char* s) { const size_t n = strlen(s); return item.size() >= n && item.compare(item.size() - n, n, s) == 0; };
-        if (ends("_planks")) return PatPlanks;
-        if (ends("_log")) return PatLog;
-        if (ends("_plaster")) return PatPlaster;
-        if (ends("_glass") || item == "glass") return PatGlass;
-        if (ends("_block")) return PatGem;
-        if (item == "stone_brick") return PatStone;
-        if (item == "iron_plate") return PatMetal;
-        if (item == "heat_shield_tile") return PatTiles;
-        if (item == "brick") return PatBrick;
-        // #1098: dressed stone keeps each rock's old look (dirt and clay parts became stone brick and brick)
-        if (item == "marble_brick" || item == "limestone_brick") return PatMarble;
-        if (item == "granite_brick" || item == "basalt_brick" || item == "sandstone_brick") return PatPolished;
-        if (item == "ice") return PatIce;
-        if (item == "coal") return PatCoal;
-        if (item == "lamp") return PatLamp;
-        return PatConcrete;
+    if (IsShape(p.type) || p.type == PartType::Arch || p.type == PartType::Column || p.type == PartType::WindowFrame) // (#3244 E3): built from a material like shapes
+        return ItemPattern(GetBuildMaterial(p.material).item);
+    if (p.type == PartType::Decor || p.type == PartType::DecorTall) { // (#3244 E3): the catalog entry's item picks the pattern
+        const DecorEntry* e = (p.material < Decor_Count()) ? Decor_Get((int)p.material) : nullptr;
+        return e ? ItemPattern(e->item) : PatConcrete;
     }
     switch (p.type) {
         case PartType::Chest: case PartType::Fence: case PartType::Gate: return PatPlanks;
@@ -551,7 +623,8 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Ladder: return PatLadder; // (#1105)
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
-        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: return PatMetal; // (#1275, #3839)
+        case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
+        case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort: return PatMetal; // (#1275)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
@@ -622,12 +695,14 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             break;
         }
         case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch: // (#1429) one cell each
+        case PartType::DockingPort: // (#1275)
             out.push_back({ { 0, 0, 0 }, full });
             break;
         case PartType::Block: case PartType::Chest: case PartType::Generator: case PartType::Furnace: case PartType::Macerator: case PartType::Battery:
         case PartType::Kiln: case PartType::CokeOven: case PartType::BlastFurnace: case PartType::Boiler:
         case PartType::ForgeHammer: case PartType::AlloySmelter: case PartType::SteamMacerator:
         case PartType::RocketEngine: case PartType::FuelTank: case PartType::Cockpit: case PartType::Cabin: case PartType::StationCore:
+        case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: // (#1275) sealed 1 m cubes (2x2x2 cells, like Cabin)
         case PartType::OreWasher: case PartType::Centrifuge: case PartType::WaterPump: case PartType::MvGenerator: case PartType::Electrolyzer:
         case PartType::ChemicalReactor: case PartType::Miner: case PartType::HvGenerator: case PartType::ArcFurnace: case PartType::Refinery:
         case PartType::PrecisionAssembler: case PartType::FusionReactor: case PartType::MassDriver: case PartType::HandPump: case PartType::Meteorite:
@@ -643,6 +718,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::LvAssembler: // (#1271 L6c)
         case PartType::Compressor: case PartType::Cutter: // (#1427 L7e)
         case PartType::BoreholeRig: case PartType::LvBoreholeRig: // (#2071)
+        case PartType::TreeFarm: // (#4325)
         case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: // (#1271 L3)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
@@ -672,6 +748,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             break;
         case PartType::Snare: // a low trap frame: the Slab shape (#176)
         case PartType::Lever:  // (#1641 slice 2c) a low iron box on the floor, a cell wide: easy to aim at
+        case PartType::LaunchPad: // (#4326) a flat pad: one cell, the Slab shape
         case PartType::Slab: {  // the lower half of the cell
             CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 0.5f;
             out.push_back({ { 0, 0, 0 }, s });
@@ -725,6 +802,78 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             for (int z = 0; z < n; ++z) out.push_back({ { 0, 0, z }, full });
             break;
         }
+        case PartType::Slab2: { // (#3244 E1) the lower half of a 2 x 2 footprint (Slab over x,z)
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0 }; s.d[0] = 0.5f;
+            for (int z = 0; z < 2; ++z) for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, z }, s });
+            break;
+        }
+        case PartType::Slope2: { // (#3244 E1) the wedge y+z<=2 over the 2 x 2 x 2, rising toward -z like Slope
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 1 }; s.d[0] = 1.0f; // the cut cells keep the local planes
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, 0 }, full }); // the bottom front row is whole
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 1, 0 }, s }); // the top front row is cut
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, 1 }, s }); // the bottom back row is cut
+            break;
+        }
+        case PartType::Corner2: { // (#3244 E1) Corner's planes at double extent (part-space y+z<=2, x+y<=2)
+            CellShape xy; xy.full = false; xy.planes = 1; xy.n[0] = { 1, 1, 0 }; xy.d[0] = 1.0f; // cut by x+y<=2 alone
+            CellShape yz; yz.full = false; yz.planes = 1; yz.n[0] = { 0, 1, 1 }; yz.d[0] = 1.0f; // cut by y+z<=2 alone
+            CellShape both; both.full = false; both.planes = 2; both.n[0] = { 0, 1, 1 }; both.d[0] = 1.0f; both.n[1] = { 1, 1, 0 }; both.d[1] = 1.0f; // both
+            out.push_back({ { 0, 0, 0 }, full }); // the corner cell itself is whole
+            out.push_back({ { 1, 0, 0 }, xy });
+            out.push_back({ { 0, 1, 0 }, both });
+            out.push_back({ { 0, 0, 1 }, yz });
+            out.push_back({ { 1, 0, 1 }, both });
+            break;
+        }
+        case PartType::Pane2: { // (#3244 E1) a 1 m thin board through the middle in z (Pane, 1 x 2 in x,y)
+            CellShape s; s.full = false; s.planes = 2; s.n[0] = { 0, 0, 1 }; s.d[0] = 0.56f; s.n[1] = { 0, 0, -1 }; s.d[1] = -0.44f;
+            for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, 0 }, s });
+            break;
+        }
+        case PartType::Panel2: { // (#3244 E1) Panel's half thickness against the z=0 face (1 x 2 in x,y)
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 0, 1 }; s.d[0] = 0.5f;
+            for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, 0 }, s });
+            break;
+        }
+        case PartType::Stair: { // (#3244 E1) the bottom 2 x 2 layer plus the top back half
+            for (int z = 0; z < 2; ++z) for (int x = 0; x < 2; ++x) out.push_back({ { x, 0, z }, full });
+            for (int x = 0; x < 2; ++x) out.push_back({ { x, 1, 1 }, full });
+            break;
+        }
+        case PartType::Arch: // (#3244 E1) the two top corner cells, spanning x at the front
+            out.push_back({ { 0, 1, 0 }, full }); out.push_back({ { 1, 1, 0 }, full });
+            break;
+        case PartType::Column: // (#3244 E1) the 2 x 2 x 2 column
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::WindowFrame: // (#3244 E1) the 2 x 2 x 2 frame
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::Decor: // (#3244 E1) the 2 x 2 x 2 decor block
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::DecorTall: // (#3244 E1) 2 x 4 x 2 (y up to 3)
+            for (int z = 0; z < 2; ++z) for (int y = 0; y < 4; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
+            break;
+        case PartType::SlopeLow: { // wedge y + z/2 <= 2 over part-space x 0..1, y 0..1, z -2..1 (centred on the origin so the turned-round wedge has the same origin z: a near and a far wedge never share an origin), rising toward -z
+            auto cut = [](float d) { CellShape s; s.full = false; s.planes = 1; s.n[0] = { 0, 1, 0.5f }; s.d[0] = d; return s; };
+            for (int x = 0; x < 2; ++x) {
+                out.push_back({ { x, 0, -2 }, full }); out.push_back({ { x, 1, -2 }, cut(1.0f) });
+                out.push_back({ { x, 0, -1 }, full }); out.push_back({ { x, 1, -1 }, cut(0.5f) });
+                out.push_back({ { x, 0, 0 }, cut(1.0f) }); out.push_back({ { x, 0, 1 }, cut(0.5f) });
+            }
+            break; }
+        case PartType::Brace: { // the strip |Y - X| <= 0.5 over the 2 x 2 x 1 box (part space), from low-left to up-right
+            CellShape both; both.full = false; both.planes = 2; both.n[0] = { -1, 1, 0 }; both.d[0] = 0.5f; both.n[1] = { 1, -1, 0 }; both.d[1] = 0.5f;
+            CellShape upper; upper.full = false; upper.planes = 1; upper.n[0] = { -1, 1, 0 }; upper.d[0] = -0.5f; // cell (x 0, y 1)
+            CellShape lower; lower.full = false; lower.planes = 1; lower.n[0] = { 1, -1, 0 }; lower.d[0] = -0.5f; // cell (x 1, y 0)
+            out.push_back({ { 0, 0, 0 }, both }); out.push_back({ { 1, 1, 0 }, both });
+            out.push_back({ { 0, 1, 0 }, upper }); out.push_back({ { 1, 0, 0 }, lower });
+            break; }
+        case PartType::Board: { // (#3244) a thin board on the x=0 face: 1/8 of a cell (6.25 cm) thick, the full 0.5 x 0.5 m face
+            CellShape s; s.full = false; s.planes = 1; s.n[0] = { 1, 0, 0 }; s.d[0] = 0.125f;
+            out.push_back({ { 0, 0, 0 }, s });
+            break; }
         case PartType::ValleyRoof: { // (#3727) one cell: union of two 45-degree roof wedges, valley line along x at z = 0.5
             CellShape s; s.full = false; s.planes = 2;
             s.n[0] = { 0, 1, 1 }; s.d[0] = 0.5f;   // wedge 0: y + z <= 0.5
@@ -864,16 +1013,86 @@ static Int3 SectionOf(Int3 c) {
     return { fd(c.x), fd(c.y), fd(c.z) };
 }
 
+Int3 Plot_RegionOf(Int3 s) {
+    auto fd = [](int a) { return a >= 0 ? a / kRegionSections : -((-a + kRegionSections - 1) / kRegionSections); };
+    return { fd(s.x), fd(s.y), fd(s.z) };
+}
+Int3 Plot_RegionOfCell(Int3 c) { return Plot_RegionOf(SectionOf(c)); }
+
 int Plot::place(const Part& p) {
     if (!canPlace(p)) return -1;
+    const int idx = (int)parts.size();
+    parts.push_back({ PartType::Count, { 0, 0, 0 }, 0, 0 });
+    restore(idx, p);
+    return idx;
+}
+
+bool Plot::restore(int idx, const Part& p) {
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p)) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
-    const int idx = (int)parts.size();
     ++version; // (#3652) before the touches: ring entries carry the new version
-    parts.push_back(p);
+    parts[idx] = p;
     for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); sections[SectionOf(c.first)].cells.push_back(c.first); changedCells.push_back(c.first); growBox(c.first); }
     ++livePartCount;
+    return true;
+}
+
+bool Plot::putAt(int idx, const Part& p) {
+    if (idx < 0 || !canPlace(p)) return false;
+    if (idx >= (int)parts.size()) parts.resize((size_t)idx + 1, Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
+    return restore(idx, p);
+}
+
+int Plot::placeFree(const Part& p, const FreeXform& x) {
+    if (!IsFreePlaceable(p.type)) return -1;
+    const int idx = place(p);
+    if (idx < 0) return -1;
+    freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
     return idx;
+}
+
+int Plot::placeDecor(PartType t, Int3 cell, int ox, int oz, int yaw10, uint8_t material) {
+    const int yaw = ((yaw10 % 3600) + 3600) % 3600;
+    return placeFree(Part{ t, cell, 0, material }, FreeXform{ (uint8_t)std::clamp(ox, 0, 15), (uint8_t)std::clamp(oz, 0, 15), (uint16_t)yaw });
+}
+
+int Plot::moveDecor(int idx, Int3 cell, const FreeXform& x) {
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count || !freeX.count(idx)) return -1;
+    const Part old = parts[idx];
+    if (old.origin == cell) { // turned or nudged inside its cell: the part stays where it is
+        freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
+        std::vector<std::pair<Int3, CellShape>> own;
+        Footprint(old, own);
+        ++version; // (#3652) before the touches: ring entries carry the new version
+        for (const auto& c : own) { markDirty(c.first); changedCells.push_back(c.first); } // the mesh and the net diff see the turn
+        return idx;
+    }
+    Part np = old;
+    np.origin = cell;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Footprint(np, fp);
+    for (const auto& c : fp) { // the part's own cells do not block its move
+        auto it = cells.find(c.first);
+        if (it != cells.end() && it->second.part != idx) return -1;
+        if (!micro.empty() && microBlocks(c.first, c.second)) return -1;
+    }
+    const FreeXform keep = freeX[idx];
+    const auto dit = damage.find(idx); // remove() erases the part's damage: carry it over
+    const bool hadDamage = dit != damage.end();
+    const float dmg = hadDamage ? dit->second : 0.0f;
+    remove(idx);
+    int ni = placeFree(np, x);
+    if (ni < 0) { ni = placeFree(old, keep); if (ni >= 0 && hadDamage) damage[ni] = dmg; return -1; } // not reached once the footprint check passed; never lose the part
+    if (hadDamage) damage[ni] = dmg;
+    return ni;
+}
+
+bool Plot::freeXform(int partIndex, FreeXform& out) const {
+    auto it = freeX.find(partIndex);
+    if (it == freeX.end()) return false;
+    out = it->second;
+    return true;
 }
 
 bool Plot::remove(int idx) {
@@ -890,6 +1109,7 @@ bool Plot::remove(int idx) {
     }
     parts[idx].type = PartType::Count;
     damage.erase(idx);
+    freeX.erase(idx);
     --livePartCount;
     return true;
 }
@@ -904,6 +1124,7 @@ bool Plot::retype(int idx, PartType t) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i) if (!(a[i].first == b[i].first)) return false;
     parts[idx] = np;
+    if (!IsFreePlaceable(t)) freeX.erase(idx); // (#3289) a free transform belongs to the furniture it was set for
     ++version; // (#3652) before the touches: ring entries carry the new version
     for (const auto& c : b) { cells[c.first] = { idx, c.second }; markDirty(c.first); changedCells.push_back(c.first); }
     return true;
@@ -958,6 +1179,20 @@ int Plot::partAt(Int3 c) const {
     return it == cells.end() ? -1 : it->second.part;
 }
 
+// (#4881) Minimal gives a face no direct sun when the terrain buries its cell (about 6.4 m under the original surface) or a
+// block stands straight up within 8 m of `from`, the cell it looks into. Walls and corner occlusion don't count. Packed into
+// the sun's texcoord as +2 (parts.vs takes it out).
+static float SunShutPack(const Plot& plot, Int3 from, float terrainSky) {
+    if (!gSunShutFlags) return 0.0f;
+    bool shut = terrainSky < 0.45f;
+    for (int dy = 0; dy < 16 && !shut; ++dy) {
+        auto it = plot.cells.find(Int3{ from.x, from.y + dy, from.z });
+        if (it == plot.cells.end()) continue;
+        shut = PartBlocksSky(plot.parts[it->second.part]);
+    }
+    return shut ? 2.0f : 0.0f;
+}
+
 void Plot::touchSection(Int3 key) {
     Section& s = sections[key];
     if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
@@ -1006,7 +1241,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
                 any = micro.count({ x, y, z }) > 0;
     if (!any) return false; // nothing of this section holds bits: the caller leaves the input alone
     out.key = key;
-    out.cells.clear(); out.masks.clear(); out.sky.clear();
+    out.cells.clear(); out.masks.clear(); out.sky.clear(); out.sunShut.clear();
     // The section's cells plus the ring around them: a face on the section's edge is culled against a neighbour's cell.
     for (int x = lo - 1; x <= hi; ++x)
         for (int y = key.y * kSectionCells - 1; y <= (key.y + 1) * kSectionCells; ++y)
@@ -1039,6 +1274,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
             if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), s);
         }
         out.sky[c] = std::min(s, microCellSky(c)); // (#3405 M12) the terrain's sky, dimmed by what the plot's own parts leave open
+        if (SunShutPack(*this, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
     }
     return true;
 }
@@ -1086,6 +1322,14 @@ float Plot::microCellSky(Int3 cell) const {
     const float share = total > 0.0f ? open / total : 1.0f;
     microSkyCache[colKey][cell.y] = share;
     return share;
+}
+
+float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal) {
+    float open = 1.0f;
+    for (const auto& plot : set.plots)
+        if (!plot->cells.empty() && Vector3Distance(plot->toBody({ 0, 0, 0 }), bodyLocal) < 60.0f)
+            open = std::min(open, plot->microCellSky(plot->cellAt(plot->toPlot(bodyLocal))));
+    return open;
 }
 
 // The shape of the part cell at c (full cube if none / for full parts).
@@ -1407,7 +1651,17 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             return std::min(cellSky, total > 0.0f ? open / total : 1.0f);
         };
         size_t emitted = pos.size() / 3;
-        auto pushSky = [&](float fs) { for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); } emitted = pos.size() / 3; };
+        // (#4881) The cell a face looks into (its own cell counts as open: the march starts above it).
+        auto sunPack = [&](Vector3 faceMid, Vector3 n) {
+            const Vector3 q = Vector3Add(faceMid, Vector3Scale(n, 0.5f));
+            Int3 from{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
+            if (from == c) ++from.y;
+            return 1.0f - cellSky + SunShutPack(*this, from, cellSky);
+        };
+        auto pushSky = [&](float fs) { // vertices without a face of their own
+            for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); }
+            emitted = pos.size() / 3;
+        };
         // (#922) Per vertex (a little in from the corner, toward the face's middle), so the light grades smoothly across the
         // 0.5 m faces instead of stepping; corners shared by faces with the same normal are probed once.
         // (#926) A corner's value = the mean of the probes from the middles of the (up to 4) cell faces in its plane around
@@ -1448,6 +1702,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             const bool axis = fabsf(fabsf(n.x) + fabsf(n.y) + fabsf(n.z) - 1.0f) < 1e-3f; // an axis-aligned face
             const Vector3 t1 = fabsf(n.x) > 0.5f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
             const Vector3 t2 = Vector3CrossProduct(n, t1);
+            const float sunY = sunPack(faceMid, n); // (#4881)
             for (size_t v = emitted; v < pos.size() / 3; ++v) {
                 const Vector3 vp = { lo.x + pos[3 * v] / kCellSize, lo.y + pos[3 * v + 1] / kCellSize, lo.z + pos[3 * v + 2] / kCellSize }; // (pos is in metres; the probes work in cells)
                 float fs = 0.0f;
@@ -1464,7 +1719,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                 }
                 fs = k > 0 ? fs / k : probeAt(faceMid, n);
                 fs *= cornerAo(vp, faceMid, n); // (#933)
-                sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky);
+                sky.push_back(1.0f - fs); sky.push_back(sunY);
             }
             emitted = pos.size() / 3;
         };
@@ -1681,7 +1936,15 @@ bool Plot::bounds(Vector3& centre, float& radius) const {
     return true;
 }
 
-bool PartsProbe_On() { return getenv("RAYLIBGAME_PARTS_PROBE") != nullptr; } // (#3564)
+// (#3564, #4862) The env flag is read once (first call) and cached: PartsProbe_On() runs per plot per frame, and getenv scans the
+// whole environment each time. Tests that flip the variable mid-process call PartsProbe_Refresh() to re-read it.
+static std::atomic<int> g_partsProbe{ -1 }; // -1 = not read yet
+void PartsProbe_Refresh() { g_partsProbe.store(getenv("RAYLIBGAME_PARTS_PROBE") != nullptr ? 1 : 0, std::memory_order_relaxed); }
+bool PartsProbe_On() {
+    int v = g_partsProbe.load(std::memory_order_relaxed);
+    if (v < 0) { PartsProbe_Refresh(); v = g_partsProbe.load(std::memory_order_relaxed); }
+    return v != 0;
+}
 
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
     static Material material = LoadMaterialDefault();
@@ -1744,9 +2007,10 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
                     Shader sh = shader;
                     material.shader = sh;
                     rlEnableShader(sh.id);
-                    if (bind) bind(sh);
+                    Translucent_BindOnce(bind, sh);
                     const int on = 1, off = 0;
-                    const int loc = GetShaderLocation(sh, "translucent");
+                    static UniformLocs<1> cache; // (#4854)
+                    const int loc = cache.get(sh, { "translucent" })[0];
                     SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
                     DrawMesh(glass, material, model);
                     SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
@@ -2013,7 +2277,7 @@ bool Plot::raycast(const DVec3& o, Vector3 d, float maxDist, Int3& cell, Int3& f
 // PlotSet
 // ---------------------------------------------------------------------------------------------
 
-Plot* PlotSet::plotFor(Vector3 b, float reach, bool create) {
+Plot* PlotSet::plotFor(Vector3 b, float reach, bool create, Vector3 facing) {
     Plot* best = nullptr;
     float bestD = reach;
     for (auto& pl : plots) {
@@ -2038,20 +2302,27 @@ Plot* PlotSet::plotFor(Vector3 b, float reach, bool create) {
         if (d < bestD) { bestD = d; best = pl.get(); }
     }
     if (best || !create) return best;
-    return createAt(nextId, b);
+    return createAt(nextId, b, facing);
 }
 
-Plot* PlotSet::createAt(uint32_t id, Vector3 b) {
+Plot* PlotSet::createAt(uint32_t id, Vector3 b, Vector3 facing) {
     if (byId(id)) return nullptr;
     auto pl = std::make_unique<Plot>();
     pl->id = id;
     nextId = std::max(nextId, id + 1);
     pl->origin = DVec3(b);
     pl->up = Vector3Normalize(b);
-    pl->east = Vector3CrossProduct({ 0, 1, 0 }, pl->up);
-    if (Vector3Length(pl->east) < 0.1f) pl->east = { 1, 0, 0 };
-    pl->east = Vector3Normalize(pl->east);
-    pl->north = Vector3CrossProduct(pl->up, pl->east);
+    Vector3 fwd = Vector3Subtract(facing, Vector3Scale(pl->up, Vector3DotProduct(facing, pl->up)));
+    if (Vector3Length(fwd) >= 0.1f) {
+        fwd = Vector3Normalize(fwd);
+        pl->east = Vector3Normalize(Vector3CrossProduct(fwd, pl->up));
+        pl->north = Vector3CrossProduct(pl->up, pl->east);
+    } else {
+        pl->east = Vector3CrossProduct({ 0, 1, 0 }, pl->up);
+        if (Vector3Length(pl->east) < 0.1f) pl->east = { 1, 0, 0 };
+        pl->east = Vector3Normalize(pl->east);
+        pl->north = Vector3CrossProduct(pl->up, pl->east);
+    }
     plots.push_back(std::move(pl));
     return plots.back().get();
 }
@@ -2100,15 +2371,39 @@ bool PlotSet::hasContent() const {
     return false;
 }
 
+// (#1771) The cardinal frame PlotSet::load recomputes from a plot's origin when no "frame" line is stored.
+static void CardinalFrame(Vector3 up, Vector3& east, Vector3& north) {
+    east = Vector3CrossProduct({ 0, 1, 0 }, up);
+    if (Vector3Length(east) < 0.1f) east = { 1, 0, 0 };
+    east = Vector3Normalize(east);
+    north = Vector3CrossProduct(up, east);
+}
+
+// (#1771) True when the plot's frame equals the cardinal frame its origin recomputes to; 1e-3 absorbs the
+// %.4f origin truncation a load applies, a real rotation is far larger (45 deg moves a component ~0.29).
+static bool FrameIsCardinal(const Plot& p) {
+    const Vector3 up = Vector3Normalize({ (float)p.origin.x, (float)p.origin.y, (float)p.origin.z });
+    Vector3 east, north;
+    CardinalFrame(up, east, north);
+    auto off = [](float a, float b) { return fabsf(a - b) > 1e-3f; };
+    return !off(p.east.x, east.x) && !off(p.east.y, east.y) && !off(p.east.z, east.z)
+        && !off(p.north.x, north.x) && !off(p.north.y, north.y) && !off(p.north.z, north.z);
+}
+
 void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
     bool anyTint = false; // (#3726)
     for (const auto& p : plots) for (const Part& part : p->parts) if (part.type != PartType::Count && part.tint != 0) anyTint = true;
+    bool anyFrame = false; // (#1771) a written plot whose frame is not the cardinal one its origin gives: plots12 stores per-plot "frame" lines
+    for (const auto& p : plots)
+        if ((p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) && !FrameIsCardinal(*p)) anyFrame = true;
+    bool anyFree = false; // (#3289) furniture with a free transform: plots13 stores per-plot "free" sections
+    for (const auto& p : plots) if (!p->freeX.empty()) anyFree = true;
     for (const auto& p : plots) if (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty()) ++live;
     const int nc = Contraption_CountFor(*this, bodyNetId); // (#3839 C1e) bodies registered on these plots
-    if (nc > 0 || anyTint) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
+    if (nc > 0 || anyTint || anyFrame || anyFree) anyMicro = true; // plots10 = plots9 + contraptions; load reads the per-plot micro lines under it
     // plots4: every part slot, removed ones as "-1" placeholders, so part indices (what the factory
     // saves machine contents by) survive a reload; parts carry their material and plots their rocket
     // fuel. (plots3: live parts only; plots2: no fuel; plots: no materials.)
@@ -2118,13 +2413,17 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     // save format ("run <id> belt <material> <size> <points> x y z ...").
     // plots9 (#3405): plots7 plus a "micro <n>" line after the belts and n lines "x y z <layers>" (MicroCell_Encode's text), the
     // microblock cells sorted by z, y, x. (plots8 is the free objects' of #3312.)
-    fprintf(f, "%s %d\n", anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
+    // plots12 (#1771): a "frame ex ey ez nx ny nz" line after the plot header of every written plot whose frame is not cardinal; part lines carry the tint column whenever anyTint, anyFrame or anyFree.
+    // plots13 (#3289): plots11 plus a per-plot "free <n>" section after the belts lines, n lines "<part index> <ox> <oz> <yaw10>", indices sorted.
+    // plots14: both of the above (frame lines and free sections) in one save.
+    fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
         fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
-            else if (anyTint) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
+            else if (anyTint || anyFrame || anyFree) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
             else fprintf(f, "%d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material);
         }
         int worn = 0;
@@ -2137,6 +2436,13 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
         fprintf(f, "\n");
         fprintf(f, "belts %d\n", (int)p->belts.size());
         fputs(Conduit_SaveRuns(p->belts).c_str(), f);
+        if (anyFree) { // (#3289) the furniture's free transforms, part indices ascending
+            fprintf(f, "free %d\n", (int)p->freeX.size());
+            std::vector<int> keys;
+            for (const auto& kv : p->freeX) keys.push_back(kv.first);
+            std::sort(keys.begin(), keys.end());
+            for (int k : keys) fprintf(f, "%d %d %d %d\n", k, p->freeX.at(k).ox, p->freeX.at(k).oz, p->freeX.at(k).yaw10);
+        }
         if (anyMicro) {
             std::vector<Int3> keys;
             for (const auto& kv : p->micro) keys.push_back(kv.first);
@@ -2145,7 +2451,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
             for (const Int3& k : keys) fprintf(f, "%d %d %d %s\n", k.x, k.y, k.z, MicroCell_Encode(p->micro.at(k)).c_str());
         }
     }
-    if (nc > 0 || anyTint) { // plots10 (#3839 C1e)
+    if (nc > 0 || anyTint || anyFrame || anyFree) { // plots10 (#3839 C1e)
         fprintf(f, "contraptions %d\n", nc);
         Contraption_SaveFor(*this, f, bodyNetId);
     }
@@ -2155,9 +2461,12 @@ bool PlotSet::load(FILE* f) {
     plots.clear();
     int n = 0;
     char tag[16] = {};
-    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0)) return false;
-    const bool hasContraptions = strcmp(tag, "plots10") == 0 || strcmp(tag, "plots11") == 0; // (#3839 C1e) (#3726) plots11 reads plots10's same sections in the same order
-    const bool hasTint = strcmp(tag, "plots11") == 0; // (#3726)
+    if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0 && strcmp(tag, "plots12") != 0 && strcmp(tag, "plots13") != 0 && strcmp(tag, "plots14") != 0)) return false;
+    const bool isFrameTag = strcmp(tag, "plots12") == 0 || strcmp(tag, "plots14") == 0, isFreeTag = strcmp(tag, "plots13") == 0 || strcmp(tag, "plots14") == 0;
+    const bool hasContraptions = strcmp(tag, "plots10") == 0 || strcmp(tag, "plots11") == 0 || isFrameTag || isFreeTag; // (#3839 C1e) (#3726) plots11 reads plots10's same sections in the same order
+    const bool hasTint = strcmp(tag, "plots11") == 0 || isFrameTag || isFreeTag; // (#3726) (#1771) (#3289) plots12-14 force the tint column for every part, as plots11 does
+    const bool hasFrame = isFrameTag; // (#1771)
+    const bool hasFree = isFreeTag; // (#3289)
     const bool hasMicro = strcmp(tag, "plots9") == 0 || hasContraptions; // (#3405) plots10 = plots9 + contraptions
     const bool hasBelts = strcmp(tag, "plots7") == 0 || hasMicro;   // (#1735 PR 3)
     const bool hasFormed = strcmp(tag, "plots6") == 0 || hasBelts; // (#1429 PR 3)
@@ -2182,6 +2491,19 @@ bool PlotSet::load(FILE* f) {
         if (Vector3Length(p->east) < 0.1f) p->east = { 1, 0, 0 };
         p->east = Vector3Normalize(p->east);
         p->north = Vector3CrossProduct(p->up, p->east);
+        if (hasFrame) { // (#1771) plots12: a plot whose frame was not cardinal stored it; a cardinal plot's line is absent, so peek
+            const long pos = ftell(f);
+            char tok[16] = {};
+            if (fscanf(f, " %15s", tok) == 1 && strcmp(tok, "frame") == 0) {
+                float ex, ey, ez, nx, ny, nz;
+                if (fscanf(f, " %f %f %f %f %f %f", &ex, &ey, &ez, &nx, &ny, &nz) != 6) return false;
+                const Vector3 e = { ex, ey, ez }, nn = { nx, ny, nz }; // a corrupt frame (NaN, not unit length) keeps the cardinal one
+                const float le = Vector3Length(e), ln = Vector3Length(nn);
+                if (std::isfinite(le) && std::isfinite(ln) && le > 0.5f && le < 1.5f && ln > 0.5f && ln < 1.5f) { p->east = e; p->north = nn; }
+            } else {
+                fseek(f, pos, SEEK_SET);
+            }
+        }
         std::vector<Part> extraCubes;
         for (int k = 0; k < count; ++k) {
             int t, x, y, z, o, m = 0;
@@ -2228,6 +2550,16 @@ bool PlotSet::load(FILE* f) {
             for (ConduitRun& r : runs)
                 if ((r.kind == ConduitKind::Belt || r.kind == ConduitKind::Tube) && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
                     p->belts.push_back(std::move(r));
+        }
+        if (hasFree) { // (#3289) a free transform per line; one naming no live part is skipped, offsets clamped (a corrupt value must clamp, not wrap)
+            int nf = 0;
+            if (fscanf(f, " free %d", &nf) != 1 || nf < 0) return false;
+            for (int k = 0; k < nf; ++k) {
+                int idx = 0, ox = 0, oz = 0, yaw = 0;
+                if (fscanf(f, " %d %d %d %d", &idx, &ox, &oz, &yaw) != 4) return false;
+                if (idx < 0 || idx >= (int)p->parts.size() || p->parts[idx].type == PartType::Count) continue;
+                p->freeX[idx] = FreeXform{ (uint8_t)std::clamp(ox, 0, 15), (uint8_t)std::clamp(oz, 0, 15), (uint16_t)std::clamp(yaw, 0, 3599) };
+            }
         }
         if (hasMicro) { // (#3405) a cell a line; the parts are placed already, so no bit meets a part's shape here
             int nm = 0;
@@ -2511,6 +2843,146 @@ TEST(PlotMicroSave, BitsOnlyPlotSetHasContentAndSurvivesSave) {
     EXPECT_EQ(back.plots[0]->micro.at(Int3{ 0, 0, 0 }).bitCount(2), 64);
 }
 
+TEST(PlotSetFrame, CreateAtTakesAFacing) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 }); // up=(0,1,0); cardinal there: east (1,0,0), north (0,0,-1)
+    ASSERT_NE(p, nullptr);
+    EXPECT_NEAR(p->north.x, 0.7071f, 1e-3f); EXPECT_NEAR(p->north.y, 0.0f, 1e-3f); EXPECT_NEAR(p->north.z, -0.7071f, 1e-3f);
+    EXPECT_NEAR(p->east.x, 0.7071f, 1e-3f); EXPECT_NEAR(p->east.z, 0.7071f, 1e-3f);
+    Plot* q = set.createAt(2, Vector3{ 0, 100, 0 }); // empty facing: today's cardinal frame
+    EXPECT_NEAR(q->east.x, 1.0f, 1e-3f); EXPECT_NEAR(q->north.z, -1.0f, 1e-3f);
+    PlotSet set2;
+    Plot* r = set2.plotFor(Vector3{ 0, 100, 0 }, 0.0f, true, Vector3{ 1, 0, -1 }); // plotFor passes the facing on
+    ASSERT_NE(r, nullptr);
+    EXPECT_NEAR(Vector3DotProduct(r->north, Vector3Normalize(Vector3{ 1, 0, -1 })), 1.0f, 1e-3f);
+}
+
+// (#1771) Joined (multiplayer) play: NewPlot carries only the anchor, so the server (plotFor(anchor, 0, true)) and the client
+// (createAt(id, anchor)) must both make the cardinal frame, the same one, whatever the player was facing.
+TEST(PlotSetFrame, JoinedNewPlotIsCardinalOnServerAndClient) {
+    const Vector3 anchor{ 30, 100, 40 };
+    PlotSet server, client;
+    Plot* s = server.plotFor(anchor, 0.0f, true); // hostserver.cpp's new-plot path
+    ASSERT_NE(s, nullptr);
+    Plot* c = client.createAt(s->id, anchor); // main.cpp's NewPlot handler
+    ASSERT_NE(c, nullptr);
+    EXPECT_NEAR(Vector3Distance(s->east, c->east), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(s->north, c->north), 0.0f, 1e-5f);
+    PlotSet facing;
+    Plot* f = facing.createAt(1, anchor, Vector3{ 1, 0, -1 }); // a single-player rotated frame is not what joined play makes
+    EXPECT_GT(Vector3Distance(s->east, f->east), 0.1f);
+}
+
+// (#1771) a plot placed facing the player reloads with the same frame and re-saves byte-identical; an old-format save (no frame line) loads cardinal.
+TEST(PlotSetFrame, FacingSurvivesSaveLoadAndOldSavesLoadCardinal) {
+    // a) non-cardinal facing round-trips through plots12
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 });
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        const Vector3 east0 = p->east, north0 = p->north;
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        fflush(f);
+        rewind(f);
+        std::string a;
+        { char buf[4096]; size_t got; while ((got = fread(buf, 1, sizeof buf, f)) > 0) a.append(buf, got); }
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots12");
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 1u);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.x, east0.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.y, east0.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.z, east0.z);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.x, north0.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.y, north0.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.z, north0.z);
+
+        // b) re-saving the loaded set gives the same bytes
+        FILE* g = UnitTest::ScratchFile();
+        ASSERT_NE(g, nullptr);
+        back.save(g);
+        fflush(g);
+        rewind(g);
+        std::string b;
+        { char buf[4096]; size_t got; while ((got = fread(buf, 1, sizeof buf, g)) > 0) b.append(buf, got); }
+        fclose(g);
+        EXPECT_EQ(a, b) << "re-saving the loaded set gives the same bytes";
+    }
+    // c) a plain (no-facing) plot saves as plots7 and loads its cardinal frame
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots7");
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 1u);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.x, 1.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.y, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.z, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.x, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.y, 0.0f);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.z, -1.0f);
+    }
+    // d) mixed: a non-cardinal plot keeps its frame, a cardinal one loads cardinal
+    {
+        PlotSet set;
+        Plot* m1 = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 });
+        Plot* m2 = set.createAt(2, Vector3{ 0, 100, 0 });
+        ASSERT_NE(m1, nullptr);
+        ASSERT_NE(m2, nullptr);
+        ASSERT_GE(m1->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        ASSERT_GE(m2->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        const Vector3 east1 = m1->east, north1 = m1->north;
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots12");
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 2u);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.x, east1.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.y, east1.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->east.z, east1.z);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.x, north1.x);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.y, north1.y);
+        EXPECT_FLOAT_EQ(back.plots[0]->north.z, north1.z);
+        Vector3 ce, cn;
+        CardinalFrame(Vector3Normalize({ 0.f, 100.f, 0.f }), ce, cn);
+        EXPECT_FLOAT_EQ(back.plots[1]->east.x, ce.x);
+        EXPECT_FLOAT_EQ(back.plots[1]->east.y, ce.y);
+        EXPECT_FLOAT_EQ(back.plots[1]->east.z, ce.z);
+        EXPECT_FLOAT_EQ(back.plots[1]->north.x, cn.x);
+        EXPECT_FLOAT_EQ(back.plots[1]->north.y, cn.y);
+        EXPECT_FLOAT_EQ(back.plots[1]->north.z, cn.z);
+    }
+}
+
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
 // of the 6 faces of a block, in each of the 24 orientations, sits flush - every cell in front of the face, the nearest ones
 // touching it - as a 1-cell part does.
@@ -2678,6 +3150,35 @@ TEST(BuildMaterials, OldSlotsKeepTheirIndexAndBecomeBricks) {
     EXPECT_EQ(PartPatternOf(Part{ PartType::Cube, { 0, 0, 0 }, 0, 40 }), PatBrick);
 }
 
+TEST(BuildMaterials, NewItemsKnown) {
+    // (#3244 E5) Each appended building material is a known item with at least one recipe producing it.
+    UnitTest::EnsureItemDB();
+    const char* added[9] = { "slate", "thatch", "mossy_stone_brick", "rusted_iron_plate", "vines",
+                             "brass", "composite_panel", "glow_crystal", "cracked_marble" };
+    for (const char* id : added) {
+        EXPECT_NE(itemDB.find(id), nullptr) << id << " missing from items.txt";
+        bool made = false;
+        for (const Recipe& r : itemDB.recipes()) if (r.output == id) made = true;
+        EXPECT_TRUE(made) << "no recipe produces " << id;
+    }
+}
+
+TEST(BuildMaterials, AppendedKeepOldIndices) {
+    // (#3244 E5) The table grew by exactly 9 (46 -> 55); old slots keep their names (saves store the index).
+    EXPECT_EQ(BuildMaterialCount(), 55);
+    EXPECT_STREQ(GetBuildMaterial(0).item, "stone_brick");
+    EXPECT_STREQ(GetBuildMaterial(45).item, "diamond_block");
+    const std::pair<const char*, unsigned char> want[9] = {
+        { "slate", PatPolished }, { "thatch", PatPlanks }, { "mossy_stone_brick", PatStone },
+        { "rusted_iron_plate", PatMetal }, { "vines", PatPlanks }, { "brass", PatMetal },
+        { "composite_panel", PatConcrete }, { "glow_crystal", PatGem }, { "cracked_marble", PatMarble } };
+    auto pat = [](const char* item) { return PartPatternOf(Part{ PartType::Cube, { 0, 0, 0 }, 0, (uint8_t)BuildMaterialForItem(item) }); };
+    for (const auto& w : want) {
+        EXPECT_GE(BuildMaterialForItem(w.first), 0) << w.first;
+        EXPECT_EQ(pat(w.first), w.second) << w.first;
+    }
+}
+
 // (#1735 PR 3) A plot's belts: added with the next free id (an invalid run refused), removed by id, saved (plots7) and loaded;
 // a plot with only belts is saved too.
 TEST(PlotBelts, AddRemoveSaveLoad) {
@@ -2806,6 +3307,217 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
     EXPECT_FALSE(PartPalette_Parse("camera 1 2 3", shifted));
 }
 
+TEST(PlotsNewParts, SaveNamesRoundTrip) {
+    EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#1275)
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 20);
+    for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
+}
+TEST(PlotsNewParts, NewShapes) {
+    EXPECT_TRUE(IsShape(PartType::Slab2)); EXPECT_TRUE(IsShape(PartType::Stair));
+    EXPECT_TRUE(IsShape(PartType::SlopeLow));
+    EXPECT_TRUE(IsShape(PartType::Brace));
+    EXPECT_TRUE(IsShape(PartType::Board));
+    EXPECT_FALSE(IsShape(PartType::Arch)); EXPECT_FALSE(IsShape(PartType::DecorTall));
+    EXPECT_EQ(kShapeCount, 18);
+    EXPECT_EQ(kShapes[kShapeCount - 1], PartType::Board);
+    EXPECT_TRUE(IsShape(kShapes[kShapeCount - 1]));
+}
+
+// (#3244 E1) The new parts' cells: PartCells is file-local, so they are reached through a part's footprint.
+TEST(PlotsNewParts, BigShapeCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    // 1. Slab2: 2 x 2 cells, each the lower half
+    cells = cellsOf(PartType::Slab2);
+    ASSERT_EQ(cells.size(), 4u);
+
+    // 2. Slope: one cell, its cut plane
+    cells = cellsOf(PartType::Slope);
+    ASSERT_EQ(cells.size(), 1u);
+    const CellShape slopePlane = cells[0].second;
+
+    // 3. Slope2: the 2 x 2 x 2 wedge minus the top back cell: 2 full, 4 cut on Slope's plane
+    cells = cellsOf(PartType::Slope2);
+    ASSERT_EQ(cells.size(), 6u);
+    int full = 0, cut = 0;
+    for (const auto& c : cells) {
+        if (c.second.full) ++full;
+        else ++cut;
+    }
+    EXPECT_EQ(full, 2);
+    EXPECT_EQ(cut, 4);
+    for (const auto& c : cells) {
+        if (c.second.full) continue;
+        EXPECT_EQ(c.second.planes, 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_FLOAT_EQ(c.second.d[0], 1.0f) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_FLOAT_EQ(c.second.n[0].x, slopePlane.n[0].x) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_EQ(c.second.n[0].y, 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        EXPECT_EQ(c.second.n[0].z, 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+    }
+
+    // 4. Sizes
+    EXPECT_EQ(cellsOf(PartType::Stair).size(), 6u);
+    EXPECT_EQ(cellsOf(PartType::Arch).size(), 2u);
+    EXPECT_EQ(cellsOf(PartType::Column).size(), 8u);
+    EXPECT_EQ(cellsOf(PartType::Decor).size(), 8u);
+    EXPECT_EQ(cellsOf(PartType::DecorTall).size(), 16u);
+}
+
+// (#3244 R4) SlopeLow: the 2 wide x 2 high x 4 long roof wedge, 12 cells.
+TEST(PlotsNewParts, SlopeLowCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    cells = cellsOf(PartType::SlopeLow);
+    ASSERT_EQ(cells.size(), 12u);
+    int full = 0, cut = 0;
+    for (const auto& c : cells) {
+        if (c.second.full) ++full;
+        else ++cut;
+    }
+    EXPECT_EQ(full, 4);
+    EXPECT_EQ(cut, 8);
+    int maxY = 0, maxZ = 0;
+    for (const auto& c : cells) {
+        EXPECT_TRUE(c.first.x == 0 || c.first.x == 1) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        maxY = std::max(maxY, c.first.y);
+        maxZ = std::max(maxZ, c.first.z);
+    }
+    EXPECT_EQ(maxY, 1);
+    EXPECT_EQ(maxZ, 1);
+    EXPECT_EQ(PartCostCount(PartType::SlopeLow), 6);
+}
+
+// (#3244 P4) Brace: the diagonal board in the 2 x 2 x 1 box, 4 cells on the |Y - X| <= 0.5 strip.
+TEST(PlotsNewParts, BraceCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    cells = cellsOf(PartType::Brace);
+    ASSERT_EQ(cells.size(), 4u);
+    int full = 0, twoPlanes = 0, onePlane = 0;
+    int maxX = 0, maxY = 0;
+    for (const auto& c : cells) {
+        if (c.second.full) ++full;
+        if (c.second.planes == 2) ++twoPlanes;
+        if (c.second.planes == 1) ++onePlane;
+        EXPECT_EQ(c.first.z, 0) << "cell (" << c.first.x << ", " << c.first.y << ", " << c.first.z << ")";
+        maxX = std::max(maxX, c.first.x);
+        maxY = std::max(maxY, c.first.y);
+    }
+    EXPECT_EQ(full, 0);
+    EXPECT_EQ(twoPlanes, 2);
+    EXPECT_EQ(onePlane, 2);
+    EXPECT_EQ(maxX, 1);
+    EXPECT_EQ(maxY, 1);
+    EXPECT_EQ(PartCostCount(PartType::Brace), 1);
+}
+
+// (#3244) Board: one cell, a 1/8-cell-thick board on the x=0 face; turned so its +x is world +y it still fills one cell.
+TEST(PlotsNewParts, BoardCells) {
+    std::vector<std::pair<Int3, CellShape>> cells;
+    auto cellsOf = [&](PartType t) { // the part's cells, unrotated (orientation 0)
+        Plot::Footprint(Part{ t, { 0, 0, 0 }, 0, 0 }, cells);
+        return cells;
+    };
+
+    cells = cellsOf(PartType::Board);
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_EQ(cells[0].first.x, 0);
+    EXPECT_EQ(cells[0].first.y, 0);
+    EXPECT_EQ(cells[0].first.z, 0);
+    EXPECT_FALSE(cells[0].second.full);
+    EXPECT_EQ(cells[0].second.planes, 1);
+    EXPECT_EQ(cells[0].second.n[0].x, 1);
+    EXPECT_EQ(cells[0].second.n[0].y, 0);
+    EXPECT_EQ(cells[0].second.n[0].z, 0);
+    EXPECT_FLOAT_EQ(cells[0].second.d[0], 0.125f);
+    EXPECT_EQ(PartCostCount(PartType::Board), 1);
+
+    // The orientation whose local +x is world +y: the board lies flat on the y face, still one cell at the origin.
+    int o = -1;
+    for (int i = 0; i < 24; ++i) {
+        const int* m = Orientation(i);
+        if (m[0] == 0 && m[3] == 1 && m[6] == 0) { o = i; break; }
+    }
+    ASSERT_GE(o, 0);
+    cells.clear();
+    Plot::Footprint(Part{ PartType::Board, { 0, 0, 0 }, (uint8_t)o, 0 }, cells);
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_EQ(cells[0].second.n[0].x, 0);
+    EXPECT_EQ(cells[0].second.n[0].y, 1);
+    EXPECT_EQ(cells[0].second.n[0].z, 0);
+}
+
+// (#3244 E3) The 11 new part types' costs: guessed counts, Pane2 the glass item, the rest stone brick.
+TEST(PlotsNewParts, Costs) {
+    // 1. PartCostCount
+    EXPECT_EQ(PartCostCount(PartType::Slab2), 2);
+    EXPECT_EQ(PartCostCount(PartType::Slope2), 4);
+    EXPECT_EQ(PartCostCount(PartType::Corner2), 3);
+    EXPECT_EQ(PartCostCount(PartType::Pane2), 1);
+    EXPECT_EQ(PartCostCount(PartType::Panel2), 2);
+    EXPECT_EQ(PartCostCount(PartType::Stair), 4);
+    EXPECT_EQ(PartCostCount(PartType::Arch), 2);
+    EXPECT_EQ(PartCostCount(PartType::Column), 4);
+    EXPECT_EQ(PartCostCount(PartType::WindowFrame), 2);
+    EXPECT_EQ(PartCostCount(PartType::Decor), 1);
+    EXPECT_EQ(PartCostCount(PartType::DecorTall), 1);
+
+    // 2. PartCostItem
+    EXPECT_STREQ(PartCostItem(PartType::Pane2), "glass");
+    EXPECT_STREQ(PartCostItem(PartType::Arch), "stone_brick");
+
+    // 3. PartItem: Column from its material (2 = iron_plate); Decor from the catalog (0 = oak_planks, 8 = iron_plate)
+    EXPECT_STREQ(PartItem(Part{ PartType::Column, { 0, 0, 0 }, (uint8_t)0, 2 }), "iron_plate");
+    EXPECT_STREQ(PartItem(Part{ PartType::Decor, { 0, 0, 0 }, (uint8_t)0, 0 }), "oak_planks");
+    EXPECT_STREQ(PartItem(Part{ PartType::DecorTall, { 0, 0, 0 }, (uint8_t)0, 8 }), "iron_plate");
+    EXPECT_STREQ(PartItem(Part{ PartType::Decor, { 0, 0, 0 }, (uint8_t)0, 200 }), "stone_brick"); // out of range
+}
+
+// (#3244 E3) The five non-shape types draw as their material, not as machine parts.
+TEST(PlotsNewParts, DecorPattern) {
+    const auto pat = [](PartType t, int material) { return PartPatternOf(Part{ t, { 0, 0, 0 }, (uint8_t)0, (uint8_t)material }); };
+    EXPECT_EQ(pat(PartType::Arch, 6), PatPlanks);        // kBuildMaterials[6] = oak_planks
+    EXPECT_EQ(pat(PartType::WindowFrame, 3), PatGlass); // glass
+    EXPECT_EQ(pat(PartType::Decor, 0), PatPlanks);      // catalog index 0 = table = oak_planks
+    EXPECT_EQ(pat(PartType::DecorTall, 8), PatMetal);   // catalog index 8 = cargo_container = iron_plate
+    EXPECT_EQ(pat(PartType::Decor, 200), PatConcrete);  // out of range: no entry to read
+    for (PartType t : { PartType::Arch, PartType::Column, PartType::WindowFrame, PartType::Decor, PartType::DecorTall })
+        EXPECT_NE(pat(t, 0), PatMachine) << "type " << (int)t;
+}
+
+// ---- Fuzz (#3526): a damaged plots block loads or is refused; it never crashes, hangs or asks for 64 MB at once ----
+#include "fuzz_util.h"
+TEST(FuzzSaves, PlotSetLoad) {
+    const std::string seeds[2] = {
+        "plots7 2\nplot 1 -51872.7500 28941.1387 -8817.6279 3 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\n4 0 2 0 1 1\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
+        "plot 2 10.0 60000.0 5.0 2 0.5\n-1\n0 1 1 1 0 0\nwear 0 0.00\nformed 0\nbelts 0\n",
+        "plots5 1\nplot 1 -51872.7500 28941.1387 -8817.6279 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 0 0.00\n" };
+    const std::string dir = UnitTest::ScratchDir();
+    Fuzz::RunFile("PlotSet::load", dir, 3000, 35263, (size_t)64 << 20,
+        [&](std::mt19937& rng) { return Fuzz::MutateText(seeds[rng() % 2], rng); },
+        [&](const std::string& path) {
+            FILE* f = fopen(path.c_str(), "r");
+            if (!f) return;
+            struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
+            PlotSet set;
+            if (!set.load(f)) return;
+            if (FILE* out = fopen((dir + "/out.txt").c_str(), "w")) { Close c2{ out }; set.save(out); } // what loaded can be written
+        });
+}
+
 TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_STREQ(PartSaveName(PartType::Piston), "Piston");
     EXPECT_EQ(PartFromSaveName("Piston"), PartType::Piston);
@@ -2816,8 +3528,52 @@ TEST(PartPiston, PistonHasItemAndRecipe) {
     EXPECT_TRUE(rec) << "no recipe piston";
 }
 
+TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#4326, #1275)
+    EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
+    EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
+    EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
+    UnitTest::EnsureItemDB();
+    EXPECT_NE(itemDB.find("launch_pad"), nullptr) << "no item launch_pad";
+    bool rec = false;
+    for (const Recipe& r : itemDB.recipes()) rec |= (r.output == "launch_pad");
+    EXPECT_TRUE(rec) << "no recipe launch_pad";
+    std::vector<std::pair<Int3, CellShape>> cells;
+    PartCells(PartType::LaunchPad, cells); // static in this file
+    ASSERT_EQ(cells.size(), 1u);
+}
+
+TEST(StationParts, HabitatStoragePowerDockingPortRegistered) {
+    UnitTest::EnsureItemDB();
+    struct Row { PartType t; const char* save; const char* item; } rows[] = {
+        { PartType::StationHabitat, "StationHabitat", "station_habitat" }, { PartType::StationStorage, "StationStorage", "station_storage" },
+        { PartType::StationPower, "StationPower", "station_power" }, { PartType::DockingPort, "DockingPort", "docking_port" } };
+    for (const Row& r : rows) {
+        EXPECT_EQ(PartFromSaveName(r.save), r.t) << r.save;
+        EXPECT_STREQ(PartSaveName(r.t), r.save);
+        EXPECT_STREQ(PartCostItem(r.t), r.item);
+        EXPECT_NE(itemDB.find(r.item), nullptr) << "no item " << r.item;
+        bool rec = false;
+        for (const Recipe& rc : itemDB.recipes()) rec |= (rc.output == r.item);
+        EXPECT_TRUE(rec) << "no recipe " << r.item;
+        Plot pl;
+        const int i = pl.place({ r.t, { 0, 0, 0 }, 0, 0 });
+        EXPECT_GE(i, 0) << r.save;
+    }
+}
+TEST(StationParts, DockingPortSocketBitSurvivesPlace) {
+    Plot pl;
+    const int open = pl.place({ PartType::DockingPort, { 0, 0, 0 }, 0, 1 });
+    const int capped = pl.place({ PartType::DockingPort, { 4, 0, 0 }, 0, 0 });
+    ASSERT_GE(open, 0);
+    ASSERT_GE(capped, 0);
+    EXPECT_EQ(pl.parts[open].material & 1, 1);
+    EXPECT_EQ(pl.parts[capped].material & 1, 0);
+}
+
 TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
-    EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Count - 1); // (#3727)
+    EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Seat + 1); // (#3727)
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#4326, #1275)
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
@@ -3019,10 +3775,13 @@ void UnsetEnv(const std::string& name) {
 TEST(PlotPartsProbe, GateFollowsEnv) {
     const char* const kName = "RAYLIBGAME_PARTS_PROBE";
     UnsetEnv(kName);
+    PartsProbe_Refresh(); // (#4862) the gate is cached; re-read after each env change
     EXPECT_FALSE(PartsProbe_On());
     SetEnv(kName, "1");
+    PartsProbe_Refresh();
     EXPECT_TRUE(PartsProbe_On());
     UnsetEnv(kName);
+    PartsProbe_Refresh();
     EXPECT_FALSE(PartsProbe_On());
 }
 
@@ -3295,10 +4054,10 @@ TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
     auto pl = std::make_unique<Plot>();
     pl->id = 4242; // unique: the contraption registry is global
     ASSERT_GE(pl->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
-    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
+    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, 1 }, 0, 0 }), 1);
     pl->parts[0].tint = 5;
     Contraption c;
-    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, { 2 }, c)) << "a piston with a block behind it";
+    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, c)) << "a piston with a block in front";
     PlotSet set;
     set.plots.push_back(std::move(pl));
     const int before = Contraption_CountFor(set, 77);
@@ -3314,11 +4073,275 @@ TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
     char line[256] = {};
     ASSERT_NE(fgets(line, sizeof line, f), nullptr);
     EXPECT_STREQ(line, "sentinel\n") << "the load stops where the plot set ends";
-    EXPECT_EQ(Contraption_CountFor(back, 77), before + 1) << "the load registered the saved body";
+    EXPECT_EQ(Contraption_CountFor(back, 77), before) << "the load registered the saved drive (same key, once)";
     ASSERT_EQ(back.plots.size(), 1u);
     ASSERT_FALSE(back.plots[0]->parts.empty());
     EXPECT_EQ(back.plots[0]->parts[0].tint, 5);
     Contraption_Disassemble(*back.plots[0], c);
     fclose(f);
+}
+
+// (#3289) Furniture carries a free sub-cell transform: a non-furniture part refuses one, a placed part round-trips
+// its offsets and yaw through the plots13 section, and a plain set still saves as plots7.
+TEST(PlotFreeDecor, FreeTransformRoundTripsAndPlainSavesKeepOldTag) {
+    EXPECT_FALSE(IsFreePlaceable(PartType::Cube));
+    EXPECT_TRUE(IsFreePlaceable(PartType::Table));
+    EXPECT_TRUE(IsFreePlaceable(PartType::Seat));
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->placeFree(Part{ PartType::Cube, { 2, 2, 2 }, 0, 0 }, FreeXform{ 5, 9, 1355 }), -1) << "only the furniture takes a free transform";
+    const int i0 = p->placeFree(Part{ PartType::Table, { 3, 3, 3 }, 0, 0 }, FreeXform{ 5, 9, 1355 });
+    ASSERT_GE(i0, 0);
+    FreeXform got = FreeXform{};
+    ASSERT_TRUE(p->freeXform(i0, got));
+    EXPECT_EQ((int)got.ox, 5);
+    EXPECT_EQ((int)got.oz, 9);
+    EXPECT_EQ((int)got.yaw10, 1355);
+    const int plain = p->place(Part{ PartType::Table, { 5, 3, 3 }, 0, 0 }); // a plain place carries no free transform
+    ASSERT_GE(plain, 0);
+    EXPECT_FALSE(p->freeXform(plain, got));
+    const int i1 = p->placeFree(Part{ PartType::Seat, { 4, 3, 3 }, 0, 0 }, FreeXform{ 99, 200, 4500 });
+    ASSERT_GE(i1, 0);
+    ASSERT_TRUE(p->freeXform(i1, got));
+    EXPECT_EQ((int)got.ox, 15) << "offsets clamp to 1/16-cell steps inside the cell";
+    EXPECT_EQ((int)got.oz, 15);
+    EXPECT_EQ((int)got.yaw10, 900) << "the yaw wraps within 0..359.9 degrees";
+    ASSERT_TRUE(p->remove(i0));
+    EXPECT_FALSE(p->freeXform(i0, got)) << "the removed part's transform goes with it";
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    rewind(f);
+    char tag[16] = {};
+    EXPECT_EQ(fscanf(f, " %15s", tag), 1);
+    EXPECT_STREQ(tag, "plots13");
+    rewind(f);
+    PlotSet back;
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    ASSERT_EQ(back.plots.size(), 1u);
+    Plot* q = back.plots[0].get();
+    ASSERT_EQ(q->parts.size(), p->parts.size());
+    ASSERT_LT(i1, (int)q->parts.size());
+    EXPECT_EQ(q->parts[i1].type, PartType::Seat);
+    ASSERT_TRUE(q->freeXform(i1, got));
+    EXPECT_EQ((int)got.ox, 15);
+    EXPECT_EQ((int)got.oz, 15);
+    EXPECT_EQ((int)got.yaw10, 900);
+    EXPECT_EQ(q->partAt({ 4, 3, 3 }), i1);
+    PlotSet flat; // a set without any free transform keeps the old tag
+    Plot* r = flat.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(r, nullptr);
+    ASSERT_GE(r->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    FILE* g = UnitTest::ScratchFile();
+    ASSERT_NE(g, nullptr);
+    flat.save(g);
+    rewind(g);
+    EXPECT_EQ(fscanf(g, " %15s", tag), 1);
+    EXPECT_STREQ(tag, "plots7");
+    fclose(g);
+}
+
+// (#3289) A corrupt free section: offsets clamp instead of wrapping, and a line naming no live part is skipped.
+TEST(PlotFreeDecor, LoadClampsCorruptOffsetsAndSkipsBadIndex) {
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "plots13 1\nplot 1 0.0000 100.0000 0.0000 1 0.0\n%d 4 3 3 0 0 0\n", (int)PartType::Seat);
+    fputs("wear 0 0.00\nformed 0\nbelts 0\nfree 2\n0 -5 99 7000\n9 1 1 100\nmicro 0\ncontraptions 0\n", f);
+    fflush(f);
+    rewind(f);
+    PlotSet set;
+    ASSERT_TRUE(set.load(f));
+    fclose(f);
+    ASSERT_EQ(set.plots.size(), 1u);
+    Plot* p = set.plots[0].get();
+    ASSERT_EQ(p->parts.size(), 1u);
+    FreeXform got = FreeXform{};
+    ASSERT_TRUE(p->freeXform(0, got));
+    EXPECT_EQ((int)got.ox, 0);
+    EXPECT_EQ((int)got.oz, 15);
+    EXPECT_EQ((int)got.yaw10, 3599);
+    EXPECT_FALSE(p->freeXform(9, got)) << "index 9 names no part";
+}
+
+// (#3289) placeDecor: type check, offset clamp, yaw wrap (negative too), footprint refusal.
+TEST(PlotDecor, PlaceAtFreePosition) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->placeDecor(PartType::Cube, { 1, 1, 1 }, 3, 3, 100), -1) << "a cube is not decor";
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 7, 2, 1234);
+    ASSERT_GE(a, 0);
+    FreeXform x{};
+    ASSERT_TRUE(p->freeXform(a, x));
+    EXPECT_EQ((int)x.ox, 7);
+    EXPECT_EQ((int)x.oz, 2);
+    EXPECT_EQ((int)x.yaw10, 1234);
+    EXPECT_EQ(p->placeDecor(PartType::Seat, { 1, 1, 1 }, 0, 0, 0), -1) << "the cell is taken";
+    const int b = p->placeDecor(PartType::Seat, { 2, 1, 1 }, -4, 40, -100);
+    ASSERT_GE(b, 0);
+    ASSERT_TRUE(p->freeXform(b, x));
+    EXPECT_EQ((int)x.ox, 0);
+    EXPECT_EQ((int)x.oz, 15);
+    EXPECT_EQ((int)x.yaw10, 3500) << "-10 degrees wraps to 350";
+    ASSERT_GE(p->placeDecor(PartType::Table, { 3, 1, 1 }, 0, 0, 7200), 0);
+}
+
+// (#3289) moveDecor: in-place turn keeps the index, a cross-cell move re-places it, a blocked or non-decor target refuses.
+TEST(PlotDecor, MoveRotateAndRefuse) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 4, 4, 0);
+    const int wall = p->place(Part{ PartType::Cube, { 5, 1, 1 }, 0, 0 });
+    ASSERT_GE(a, 0);
+    ASSERT_GE(wall, 0);
+    FreeXform x{};
+    EXPECT_EQ(p->moveDecor(a, { 1, 1, 1 }, FreeXform{ 9, 10, 450 }), a) << "turning in place keeps the index";
+    ASSERT_TRUE(p->freeXform(a, x));
+    EXPECT_EQ((int)x.ox, 9);
+    EXPECT_EQ((int)x.yaw10, 450);
+    EXPECT_EQ(p->moveDecor(a, { 5, 1, 1 }, FreeXform{ 0, 0, 0 }), -1) << "a cell holding a part refuses";
+    EXPECT_EQ(p->partAt({ 1, 1, 1 }), a) << "a refused move leaves the item where it was";
+    EXPECT_EQ(p->moveDecor(wall, { 6, 1, 1 }, FreeXform{}), -1) << "a plain part is no decor";
+    const int n = p->moveDecor(a, { 3, 1, 1 }, FreeXform{ 2, 3, 3700 });
+    ASSERT_GE(n, 0);
+    EXPECT_EQ(p->partAt({ 3, 1, 1 }), n);
+    EXPECT_EQ(p->partAt({ 1, 1, 1 }), -1);
+    ASSERT_TRUE(p->freeXform(n, x));
+    EXPECT_EQ((int)x.oz, 3);
+    EXPECT_EQ((int)x.yaw10, 100);
+    EXPECT_EQ(p->moveDecor(99, { 3, 1, 1 }, FreeXform{}), -1);
+}
+
+// (#3289) An in-place turn marks the part's cells changed (re-mesh, net diff); a cross-cell move keeps the part's damage.
+TEST(PlotDecor, TurnMarksCellsAndMoveKeepsDamage) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 4, 4, 0);
+    ASSERT_GE(a, 0);
+    p->changedCells.clear();
+    const auto v0 = p->version;
+    ASSERT_EQ(p->moveDecor(a, { 1, 1, 1 }, FreeXform{ 9, 10, 450 }), a);
+    EXPECT_GT(p->version, v0);
+    ASSERT_FALSE(p->changedCells.empty());
+    EXPECT_TRUE(p->changedCells.front() == (Int3{ 1, 1, 1 }));
+    p->damage[a] = 0.5f;
+    const int n = p->moveDecor(a, { 3, 1, 1 }, FreeXform{ 2, 3, 100 });
+    ASSERT_GE(n, 0);
+    ASSERT_EQ(p->damage.count(n), 1u);
+    EXPECT_FLOAT_EQ(p->damage.at(n), 0.5f);
+}
+
+// (#3289) A microblock bit in the target cell refuses placeDecor and moveDecor, and a refused move leaves the plot as it was.
+TEST(PlotDecor, MicroBitBlocksPlaceAndMove) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    ASSERT_TRUE(p->microApply(MicroEdit{ { 5 * 16, 16, 16 }, { 6 * 16, 32, 32 }, 2 }).ok); // fills the cell {5,1,1}
+    EXPECT_EQ(p->placeDecor(PartType::Table, { 5, 1, 1 }, 8, 8, 0), -1) << "a micro bit blocks placing";
+    const int a = p->placeDecor(PartType::Table, { 1, 1, 1 }, 4, 4, 900);
+    ASSERT_GE(a, 0);
+    const int live = p->partCount();
+    EXPECT_EQ(p->moveDecor(a, { 5, 1, 1 }, FreeXform{ 1, 1, 0 }), -1) << "a micro bit blocks moving";
+    EXPECT_EQ(p->partCount(), live);
+    EXPECT_EQ(p->partAt({ 1, 1, 1 }), a);
+    FreeXform x{};
+    ASSERT_TRUE(p->freeXform(a, x));
+    EXPECT_EQ((int)x.ox, 4);
+    EXPECT_EQ((int)x.oz, 4);
+    EXPECT_EQ((int)x.yaw10, 900);
+}
+
+// (#1771) (#3289) One save that carries both a non-cardinal frame and a free decor section takes the plots14 tag;
+// each on its own still keeps its older tag.
+TEST(PlotFreeDecor, FramesAndFreeDecorTogetherSaveAsPlots14AndLoad) {
+    // a) both sections together -> plots14, frame and free transform both round-trip
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 }); // non-cardinal frame (plots12 side)
+        ASSERT_NE(p, nullptr);
+        const int i0 = p->placeFree(Part{ PartType::Table, { 3, 3, 3 }, 0, 0 }, FreeXform{ 5, 9, 1355 });
+        ASSERT_GE(i0, 0); // free decor (plots13 side)
+        const Vector3 east0 = p->east, north0 = p->north;
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots14") << "frame lines and free sections in one save";
+        EXPECT_EQ(n, 1);
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 1u);
+        Plot* q = back.plots[0].get();
+        EXPECT_FLOAT_EQ(q->east.x, east0.x); EXPECT_FLOAT_EQ(q->east.y, east0.y); EXPECT_FLOAT_EQ(q->east.z, east0.z);
+        EXPECT_FLOAT_EQ(q->north.x, north0.x); EXPECT_FLOAT_EQ(q->north.y, north0.y); EXPECT_FLOAT_EQ(q->north.z, north0.z);
+        FreeXform got = FreeXform{};
+        ASSERT_TRUE(q->freeXform(i0, got));
+        EXPECT_EQ((int)got.ox, 5);
+        EXPECT_EQ((int)got.oz, 9);
+        EXPECT_EQ((int)got.yaw10, 1355);
+    }
+    // b) frames only -> plots12
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }, Vector3{ 1, 0, -1 });
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots12") << "a frame line alone keeps the plots12 tag";
+        fclose(f);
+    }
+    // c) free decor only -> plots13
+    {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0, 100, 0 }); // cardinal frame: no frame line
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->placeFree(Part{ PartType::Table, { 3, 3, 3 }, 0, 0 }, FreeXform{ 5, 9, 1355 }), 0);
+        FILE* f = UnitTest::ScratchFile();
+        ASSERT_NE(f, nullptr);
+        set.save(f);
+        rewind(f);
+        char tag[16] = {};
+        int n = 0;
+        ASSERT_EQ(fscanf(f, "%15s %d", tag, &n), 2);
+        EXPECT_STREQ(tag, "plots13") << "a free section alone keeps the plots13 tag";
+        fclose(f);
+    }
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(Plot, RestoreAndPutAtKeepPartIndices) {
+    Plot pl;
+    ASSERT_EQ(pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_EQ(pl.place({ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 1);
+    ASSERT_EQ(pl.place({ PartType::Cube, { 2, 0, 0 }, 0, 0 }), 2);
+    const Part mid = pl.parts[1];
+    ASSERT_TRUE(pl.remove(1));
+    EXPECT_FALSE(pl.restore(0, mid)) << "a live slot";
+    EXPECT_FALSE(pl.restore(9, mid)) << "no such slot";
+    EXPECT_FALSE(pl.restore(1, { PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "blocked";
+    ASSERT_TRUE(pl.restore(1, mid));
+    EXPECT_EQ(pl.partAt({ 1, 0, 0 }), 1);
+    EXPECT_EQ(pl.partCount(), 3);
+    Plot empty;
+    ASSERT_TRUE(empty.putAt(4, mid));
+    EXPECT_EQ(empty.parts.size(), 5u);
+    EXPECT_EQ(empty.partAt({ 1, 0, 0 }), 4);
+    EXPECT_EQ(empty.partCount(), 1);
 }
 #endif

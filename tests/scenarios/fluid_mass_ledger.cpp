@@ -4,7 +4,7 @@
 // (RAYLIBGAME_FLUID_NOEVAP=1). Twice a second the simulation's volume (Fluid::GetStats().volume) is compared with the CPU
 // ledger (Fluid::GetLedger: poured - taken - dried): their difference may drift by at most 0.5% of what was poured. Samples
 // within 1 s of a pour or a take are skipped (the ledger counts a command when it is applied, the stats when its bricks are
-// next published). The -cpu twin runs the CPU kernel; "volume at the end" in both is the CPU/GPU parity scalar.
+// next published). The -cpu twin runs the CPU kernel; "volume at the end" in both is the parity scalar (the GPU sim was removed, #4907).
 // Not in the ledger: the kernels' own source refills and sink intake (no sources or sinks here).
 #include "scenario.h"
 #include "fluid.h"
@@ -106,7 +106,7 @@ void Build(ScenarioDef& s) {
 }
 
 SCENARIO("fluid/mass-ledger") { s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; Build(s); }
-SCENARIO("fluid/mass-ledger-cpu") { s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "FLUID_CPU", "1" } }; Build(s); }
-// At Luna's fluid gravity (#1942: 0.98 / 5.886): the scaled kernels keep the ledger too, and (--scenario-parity) the GPU
-// and the CPU agree bit for bit with k != 1.
+SCENARIO("fluid/mass-ledger-cpu") { s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; Build(s); }
+// At Luna's fluid gravity (#1942: 0.98 / 5.886): the scaled kernel keeps the ledger too (the GPU/CPU --scenario-parity
+// comparison went with the GPU sim, #4907).
 SCENARIO("fluid/mass-ledger-luna") { s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "RAYLIBGAME_FLUID_GSCALE", "0.16650" } }; Build(s); }

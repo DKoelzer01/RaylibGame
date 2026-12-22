@@ -1,4 +1,5 @@
 #include "combat.h"
+#include "playercues.h"
 #include "damagenumbers.h"
 #include "fluid.h" // Fluid::BucketKind
 #include "playersession.h"
@@ -96,8 +97,9 @@ void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills) {
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry) {
     const double now = SimTime();
     const bool held = rmbBlocks && (rmbDown || testHoldBlock) && sv.stamina > 0.0f && !sv.dead;
-    // (#3688) a tap within kRepeatTapWindow of the previous one degrades the next parry window (anti-spam).
-    if (held && !sv.rmbHeld) { sv.parrySpam = (now - sv.lastParryTapAt <= kRepeatTapWindow) ? sv.parrySpam + 1 : 0; sv.lastParryTapAt = now; }
+    // (#3688) a tap within kRepeatTapWindow of the previous one degrades the next parry window (anti-spam). Only a tap
+    // that opens a window refreshes lastParryTapAt (below), so taps that cannot parry do not extend the spam run.
+    if (held && !sv.rmbHeld) sv.parrySpam = (now - sv.lastParryTapAt <= kRepeatTapWindow) ? sv.parrySpam + 1 : 0;
     if (Combat4_On()) { const ShieldSpec& sh = ShieldFor(offHandId); sv.shieldStops = sh.stops; sv.shieldArcDeg = sh.arcDeg; sv.shieldParryWindow = (IsTowerShield(offHandId) ? 0.0f : sh.parryWindow) * ParryTapScale(sv.parrySpam); sv.shieldStops = std::min(1.0f, sv.shieldStops + (float)(Skills_Stat(skills, "shields_block") - 1.0)); sv.shieldParryWindow *= (float)Skills_Stat(skills, "shields_parry_window"); }
     // (#1776, user) An RMB tap parries, a hold blocks. The press (or the shield coming into the hand with RMB down) opens
     // the shield's parry window, whether or not RMB stays down; held past the window, or past a parry that landed, it is
@@ -106,15 +108,18 @@ void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std:
     if (held && !sv.rmbHeld) {
         sv.rmbDownAt = now;
         if (Combat4_On() && sv.shieldParryWindow > 0.0f && !Skills_Flag(skills, "no_parry") && now >= sv.parryReadyAt) { // (#3433) keystone drawback
-            sv.parryStartedAt = now; sv.parryLanded = false;
+            sv.parryStartedAt = now; sv.parryLanded = false; sv.lastParryTapAt = now;
             sv.parryReadyAt = now + sv.shieldParryWindow + kParryRecovery;
             if (announceParry) StatusBar_Add("parry", sv.shieldParryWindow, "PARRY", GOLD); // (#1776, #1777) the window, draining
         }
     }
     sv.rmbHeld = held;
     sv.parrying = Combat4_On() && !sv.parryLanded && !sv.dead && now - sv.parryStartedAt <= sv.shieldParryWindow + 1e-6;
+    // (#3688) A missed tap that opened a window still blocks for a short grace after it closed (GUESS, data), even once released.
+    const double tapClosedAt = sv.rmbDownAt + (double)sv.shieldParryWindow;
+    const bool missedTap = Combat4_On() && sv.parryStartedAt == sv.rmbDownAt && !sv.parryLanded && !sv.dead && MissedTap_GraceLeft(tapClosedAt, now, Defense_MissedTapGrace()) > 0.0;
     const bool wasBlocking = sv.blocking;
-    sv.blocking = held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6) && !Skills_Flag(skills, "no_block"); // (#3433) keystone drawback
+    sv.blocking = ((held && (!Combat4_On() || sv.parryLanded || now - sv.rmbDownAt > sv.shieldParryWindow + 1e-6)) || missedTap) && !Skills_Flag(skills, "no_block"); // (#3433) keystone drawback
     if (sv.blocking && !wasBlocking) sv.blockStartedAt = now;
     // Stamina comes back a second after the last spend. (#3433: the worn set's regen perk)
     if (SimTime() - sv.staminaUsedAt >= DefenseTune::kStaminaRegenDelay) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + DefenseTune::kStaminaRegenPerSec * dt * (float)Skills_Stat(skills, "armour_" + std::string(LoadClass_Name(sv.loadClass)) + "_stamina_regen"));
@@ -418,7 +423,7 @@ static void PickUpGraves(PlayerSession& s) {
 bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory& inv, const std::string& who, bool dead, bool local) {
     if (body.empty() || dead) return false;
     const int64_t now = WallNow();
-    bool moved = false;
+    bool moved = false, fromGrave = false; // (#5252: a grave's cue, not a dropped pile's)
     for (size_t gi = 0; gi < graves.size();) {
         Grave& g = graves[gi];
         const bool near = g.body == body && (g.local - me).length() <= kGraveReach;
@@ -455,6 +460,7 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
             if (rest < it.amount()) moved = true;
             if (rest > 0.0) left.push_back(InvSlot{ it.id, (int64_t)llround(rest * 100.0) });
         }
+        if (!g.dropped && (left.empty() || g.items.size() != left.size())) fromGrave = true;
         if (left.empty()) {
             if (!g.dropped && local) {
                 Nav_RemoveWaypoint(g.body, g.name);
@@ -473,6 +479,7 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
         if (g.dropped) g.armed = false; // again after walking away
         ++gi;
     }
+    if (fromGrave && moved && local) PlayerCue_Play(PlayerCue::GravePickup);
     return moved;
 }
 
@@ -691,7 +698,8 @@ bool Combat_HitStop(const PlayerSession& s, bool reduceMotion) {
     const double t = SimTime() - s.survival.lastHitAt, dealt = SimTime() - s.survival.lastDealtAt; // (#1216)
     const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
     // (#3684) Hit landed: held weapon's damage and mass; hit taken: strength (20 damage = 1, survival.h:75).
-    const float durDealt = HitStopSeconds(Weapon_BaseDamage(h.id, h.data), HeldMassKg(s), settings.hitStop);
+    const float rec = s.survival.lastDealtDamage; // (#3758) the damage actually dealt (0: resisted); negative: none recorded
+    const float durDealt = HitStopSeconds(rec >= 0.0f ? rec : Weapon_BaseDamage(h.id, h.data), HeldMassKg(s), settings.hitStop);
     const float durTaken = HitStopSeconds(s.survival.lastHitStrength * 20.0f, 0.0f, settings.hitStop);
     return (t >= 0.0 && t < durTaken && s.survival.lastHitStrength > 0.0f) || (dealt >= 0.0 && dealt < durDealt);
 }
@@ -1463,6 +1471,59 @@ TEST(Combat, ParryRepeatTap) { // each tap within 1 s degrades the window x0.6, 
     gSimTick = saved;
 }
 
+TEST(Combat, ParryMissedTapGrace) { // (#3688) a tap whose window closed unparried still blocks for the grace, released or not
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState sk;
+    SurvivalState sv;
+    const long long saved = gSimTick;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_TRUE(sv.parrying);
+    EXPECT_FALSE(sv.blocking);
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false); // released: nothing parried it
+    EXPECT_FALSE(sv.blocking); // released inside the window: no block
+    gSimTick += 22; // +0.3667 s: past the 0.33 s window, inside the 0.15 s grace
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    EXPECT_TRUE(sv.blocking);
+    EXPECT_FALSE(sv.parrying);
+    gSimTick += 8; // +0.5 s in all: the grace passed
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    EXPECT_FALSE(sv.blocking);
+    gSimTick = saved;
+}
+
+TEST(Combat, ParryRepeatTapChain) { // (#3688) taps just under the repeat window apart still parry, with the degraded window
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState sk;
+    SurvivalState sv;
+    const long long saved = gSimTick;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_TRUE(sv.parrying);
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    gSimTick += 50; // +0.833 s: inside the 1.0 s repeat window, past the recovery
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_EQ(sv.parrySpam, 1);
+    EXPECT_TRUE(sv.parrying); // a repeat still opens a window
+    EXPECT_NEAR(sv.shieldParryWindow, 0.33f * 0.6f, 1e-5f);
+    gSimTick = saved;
+}
+
+TEST(Combat, ParryNoWindowNoGrace) { // (#3688) a tap that opened no window (recovery) gets no missed-tap grace
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState sk;
+    SurvivalState sv;
+    const long long saved = gSimTick;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    gSimTick += 2; // inside the recovery: the next tap opens no window
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, true, SimDt(), false);
+    EXPECT_NE(sv.parryStartedAt, sv.rmbDownAt); // this tap opened no window (the first tap's is still running)
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    gSimTick += 22;
+    Combat_BlockStepFor(sv, sk, "wooden_shield", true, false, SimDt(), false);
+    EXPECT_FALSE(sv.blocking);
+    gSimTick = saved;
+}
+
 TEST(Combat, ParryTowerBlockedOnly) { // the tower's window is 0 (data file): no parry, the hold is a block
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
     SkillState sk;
@@ -1700,6 +1761,24 @@ TEST(Combat, HitStopLongerPause) { // (#3684) heavy weapon pause outlives the ol
     EXPECT_FALSE(Combat_HitStop(s, false)); // empty hands: 77 ms, over
     s.inventory.grid()[Inventory::kGrid + s.hotbar.selected] = InvSlot{ "iron_hammer", 1 };
     EXPECT_TRUE(Combat_HitStop(s, false));  // hammer: 2.0 kg (Mace poise 20); 111 ms, still in
+    settings.hitStop = saved;
+}
+
+TEST(Combat, HitStopUsesRecordedDealtDamage) {
+    UnitTest::EnsureItemDB();
+    const int saved = settings.hitStop;
+    settings.hitStop = 2; // Normal
+    PlayerSession s; // empty hands: bare-hands damage 2.0, mass 0.5 kg -> 40 + 4 + 7.5 = 51.5 ms
+    s.survival.lastDealtAt = SimTime() - 0.08; // 80 ms ago
+    s.survival.lastDealtDamage = -1.0f;
+    EXPECT_FALSE(Combat_HitStop(s, false)); // nothing recorded: fallback ends at 51.5 ms, 80 ms elapsed, over
+    s.survival.lastDealtDamage = 40.0f; // a crit: 40 + 80 + 7.5 = 127.5 ms
+    EXPECT_TRUE(Combat_HitStop(s, false)); // 80 ms < 127.5 ms: the recorded damage lengthens the pause
+    s.survival.lastDealtAt = SimTime() - 0.049; // 49 ms ago: between a 0-damage pause (47.5 ms) and the fallback (51.5 ms)
+    s.survival.lastDealtDamage = -1.0f;
+    EXPECT_TRUE(Combat_HitStop(s, false));  // nothing recorded: the weapon's base damage
+    s.survival.lastDealtDamage = 0.0f;
+    EXPECT_FALSE(Combat_HitStop(s, false)); // fully resisted: 0 damage, not the base damage
     settings.hitStop = saved;
 }
 

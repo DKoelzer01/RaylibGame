@@ -1,0 +1,23 @@
+# Trader v0 goods table (#3781): id | flat buy price in copper | units carried.
+tier 1
+goods stone 4 20
+goods dirt 4 20
+goods sand 4 18
+goods gravel 4 18
+goods egg 12 16
+goods roots 8 16
+goods bitterroot 10 12
+
+tier 2
+goods iron_plate 40 10
+goods stone_pickaxe 32 8
+goods iron_pickaxe 96 6
+goods wooden_shield 44 8
+
+tier 3
+goods glass 20 12
+goods rope 16 12
+goods basic_circuit 60 8
+goods good_circuit 120 6
+goods advanced_circuit 240 5
+goods chitin_plate 80 6

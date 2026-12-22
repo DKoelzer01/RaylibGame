@@ -4,18 +4,23 @@
 #include "frustum.h"
 #include "gpucompute.h"
 #include "glcaps.h"
+#include "profiler.h"
 #include "utils/logger.h"
+#include "startphases.h"
 
 #include "external/glad.h"
 #include <rlgl.h>
 #include <raymath.h>
 #include <atomic>
+#include <utility>
+#include <vector>
 
 // Set once the arena is up: the mesh workers then pack the attributes themselves (TerrainArena_Pack), off the main thread (#302).
 static std::atomic<bool> gPackOnWorkers{ false };
 // #480: chunks by how many distinct materials they hold (1..16+), for sizing the palette.
 static std::atomic<long long> gPaletteUse[17];
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -36,7 +41,7 @@ namespace {
 
     // Positions in their own stream (the shadow passes read only them); everything else interleaved.
     // The packed vertex (#302, #480: 28 B with the position, was 64): an octahedral normal (2 x snorm16); the material code
-    // (bits 0-11: the triangle's three palette slots, 12-13: which corner this is; the chunk's palette, in its table entry,
+    // (bits 0-11: the triangle's three palette slots, 12-13: which corner this is, 14: under ground (#4881); the chunk's palette, in its table entry,
     // names each slot's material: up to 16 of 256 per chunk); canopy, the climate (bit fields), ore kind and sky as unorm16;
     // ambient occlusion (#132) as unorm16.
     struct Attr { int16_t nrm[2]; uint16_t code, occ; uint16_t tan[4]; };
@@ -80,6 +85,18 @@ namespace {
         void grow(int newCap) { const int u = used; release(cap, newCap - cap); used = u; cap = newCap; }
     };
 
+    // (#939) Coalesced cull-table upload: the byte range of the table written since the last flush.
+    // TerrainArena_Flush uploads that range with ONE glBufferSubData instead of one per chunk.
+    struct DirtyRange {
+        long long lo = -1, hi = -1; // [lo, hi) in bytes; lo == -1: nothing dirty
+        void Mark(long long a, long long b) { // mark bytes [a, b)
+            if (a >= b) return;
+            if (lo < 0 || a < lo) lo = a;
+            if (hi < b) hi = b;
+        }
+        void Take(long long& outLo, long long& outHi) { outLo = lo; outHi = hi; lo = hi = -1; }
+    };
+
     struct State {
         bool tried = false, ok = false;
         GLuint vao = 0, vaoDepth = 0, pos = 0, attr = 0, ibo = 0;
@@ -92,6 +109,8 @@ namespace {
         GLint cpCount = -1, cpBase = -1;
         Ranges verts, idx;
         int tableCap = 0;
+        std::vector<TableEntry> shadow; // CPU copy of S.table
+        DirtyRange tableDirty;
         // (#1603) Each slot's ranges, as the arena placed them (compaction moves them; Free releases by these)
         struct SlotRec { int vFirst = -1, vCount = 0, iFirst = -1, iCount = 0; };
         std::vector<SlotRec> slotRec;
@@ -195,9 +214,15 @@ namespace {
         BindAttributes();
     }
 
+    // (#2433) The "arena" start phase's detail: the sizes Init() reserves. Pure, so the unit test checks it.
+    std::string ArenaReserveDetail(int verts, int indices) {
+        return std::to_string(verts) + " vertices, " + std::to_string(indices) + " indices reserved";
+    }
+
     bool Init() {
         if (S.tried) return S.ok;
         S.tried = true;
+        const auto tArena0 = std::chrono::steady_clock::now(); // (#2433) times the arena reserve phase
         const char* env = getenv("RAYLIBGAME_ARENA");
         if (env && env[0] == '0') { LOG_INFO("Arena", "off (RAYLIBGAME_ARENA=0)\n"); return false; }
         if (rlGetVersion() != RL_OPENGL_43 || !glad_glMultiDrawElementsIndirect || !glad_glCopyBufferSubData || !Compute_Available()) {
@@ -230,12 +255,15 @@ namespace {
         S.idx.grow(i0);
         S.tableCap = 4096;
         S.table = Regrow(0, 0, (size_t)S.tableCap * sizeof(TableEntry));
+        S.shadow.resize(S.tableCap);
         glGenVertexArrays(1, &S.vao);
         glGenVertexArrays(1, &S.vaoDepth);
         EnsureRing(1); // creates the ring buffers and binds the VAOs
         S.ok = true;
         gPackOnWorkers = true;
         LOG_INFO("Arena", "terrain mesh arena: %d vertices, %d indices, GPU chunk culling\n", v0, i0);
+        StartPhases::Add("arena", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tArena0).count(),
+                         ArenaReserveDetail(v0, i0)); // (#2433) the start phase line covers the arena reserve
         return true;
     }
 
@@ -287,12 +315,24 @@ namespace {
             const int newCap = S.tableCap * 2;
             S.table = Regrow(S.table, (size_t)S.tableCap * sizeof(TableEntry), (size_t)newCap * sizeof(TableEntry));
             S.tableCap = newCap;
+            S.shadow.resize(newCap);
         }
         return S.slotCount++;
     }
+    // (#939) Write the shadow, mark the dirty range; Flush uploads the range with ONE glBufferSubData
+    // before the cull dispatch (in-use SSBO writes stall Mesa/UHD 630).
     void WriteTable(int slot, const void* data, size_t bytes, size_t offset = 0) {
+        if (slot < 0 || slot >= (int)S.shadow.size()) return; // arena shut down (stale handle): nothing to write
+        const long long base = (long long)slot * (long long)sizeof(TableEntry);
+        memcpy((char*)&S.shadow[slot] + offset, data, bytes);
+        S.tableDirty.Mark(base + (long long)offset, base + (long long)offset + (long long)bytes);
+    }
+    void FlushTableDirty() {
+        long long lo = 0, hi = 0;
+        S.tableDirty.Take(lo, hi);
+        if (lo < 0) return;
         glBindBuffer(GL_COPY_WRITE_BUFFER, S.table);
-        glBufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr)(slot * sizeof(TableEntry) + offset), (GLsizeiptr)bytes, data);
+        glBufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr)lo, (GLsizeiptr)(hi - lo), (const char*)S.shadow.data() + lo);
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
     }
 }
@@ -438,7 +478,9 @@ void TerrainArena_Pack(const ChunkMeshData& d, ArenaPacked& out) {
             o.tan[0] = (uint16_t)(variant * 1024 + canopy); o.tan[1] = packed;
             o.tan[2] = un16(d.tangents[i * 4 + 2]); o.tan[3] = un16(d.tangents[i * 4 + 3]);
         } else { o.tan[0] = o.tan[1] = o.tan[2] = 0; o.tan[3] = 65535; }
-        o.occ = d.occlusion.size() >= (size_t)nv0 ? un16(d.occlusion[i]) : 0;
+        float occ = d.occlusion.size() >= (size_t)nv0 ? d.occlusion[i] : 0.0f;
+        if (occ >= 2.0f) { occ -= 2.0f; o.code |= 0x4000; } // (#4881) under ground (voxel.cpp): bit 14
+        o.occ = un16(occ);
     };
     for (int i = 0; i < nv0; ++i) fill(v[i], i);
     if (split) {
@@ -452,7 +494,7 @@ void TerrainArena_Pack(const ChunkMeshData& d, ArenaPacked& out) {
             const uint16_t tri = (uint16_t)(slot[c[0]] | slot[c[1]] << 4 | slot[c[2]] << 8);
             for (int k = 0; k < 3; ++k) {
                 fill(v[next], c[k]);
-                v[next].code = (uint16_t)(tri | k << 12);
+                v[next].code = (uint16_t)(tri | k << 12 | (v[next].code & 0x4000));
                 memcpy(&out.positions[(size_t)next * 3], &d.positions[(size_t)c[k] * 3], 3 * sizeof(float));
                 out.indices[t + k] = (unsigned short)next;
                 ++next;
@@ -552,17 +594,27 @@ void TerrainArena_Free(ArenaAlloc& a) {
     a = ArenaAlloc{};
 }
 
+// (#4852) Fade-path table writes: one count per chunk write, reported once per TerrainArena_Flush.
+static long long gFadeTableWrites = 0; // main thread only (Queue/Flush are main-thread)
+static void NoteFadeTableWrite() { ++gFadeTableWrites; }
+static void ReportFadeTableWrites() {
+    if (gFadeTableWrites) { Profiler_Counter("arena fade table writes", (double)gFadeTableWrites); gFadeTableWrites = 0; }
+}
+
 void TerrainArena_Queue(ArenaAlloc& a, Vector3 clip, float fade) {
     if (!a.valid()) return;
     if (clip.x != a.clip.x || clip.y != a.clip.y || clip.z != a.clip.z || fade != a.fade) {
         const float c[4] = { clip.x, clip.y, clip.z, fade };
         WriteTable(a.slot, c, sizeof(c), offsetof(TableEntry, clip));
+        if (fade != a.fade) NoteFadeTableWrite();
         a.clip = clip; a.fade = fade;
     }
     S.queued.push_back((GLuint)a.slot);
 }
 
 int TerrainArena_Flush(unsigned int shaderId, bool positionsOnly, const ArenaBody& body, const ArenaCull& cull) {
+    ReportFadeTableWrites(); // (#4852) writes since the last flush; 0 reports nothing
+    { PROFILE_SCOPE("arena fade table writes"); FlushTableDirty(); } // (#939) #4852 zone now times it
     const int n = (int)S.queued.size();
     if (n == 0) return 0;
     EnsureRing(n);
@@ -764,5 +816,64 @@ TEST(ArenaStagingFence, DeadFenceRetiresSpan) {
     EXPECT_TRUE(FenceRetired((GLsync)1, GL_ALREADY_SIGNALED));
     EXPECT_TRUE(FenceRetired((GLsync)1, GL_CONDITION_SATISFIED));
     EXPECT_FALSE(FenceRetired((GLsync)1, GL_TIMEOUT_EXPIRED));
+}
+
+// (#2433) The arena reserve phase's detail text.
+TEST(ArenaReserveDetail, NamesTheReservedSizes) {
+    EXPECT_EQ(ArenaReserveDetail(5000000, 15000000), "5000000 vertices, 15000000 indices reserved");
+    EXPECT_EQ(ArenaReserveDetail(0, 0), "0 vertices, 0 indices reserved");
+}
+
+TEST(ArenaFadeWrites, FadeWritesCountedOncePerFlush) {
+    Profiler_Enable(true);
+    Profiler_Reset();
+    Prof::Frame(); // first Frame starts the frame clock; the second records one frame
+    NoteFadeTableWrite(); NoteFadeTableWrite(); NoteFadeTableWrite();
+    ReportFadeTableWrites(); // reports 3 and resets
+    ReportFadeTableWrites(); // nothing left: no second report, mean stays 3
+    Prof::Frame();
+    const std::string j = Profiler_SummaryJson();
+    Profiler_Enable(false);
+    Profiler_Reset();
+    EXPECT_NE(j.find("\"name\": \"arena fade table writes\", \"mean\": 3, \"max\": 3, \"last\": 3"), std::string::npos) << j;
+}
+
+// (#939) Writes merge into one range covering every written entry; Take clears it.
+TEST(ArenaTableDirty, TakenRangeCoversEveryWrittenEntry) {
+    DirtyRange d;
+    constexpr long long E = (long long)sizeof(TableEntry); // 64 bytes per slot
+    std::vector<std::pair<long long, long long>> written;
+    auto mark = [&](int slot, size_t off, size_t bytes) {
+        d.Mark(slot * E + (long long)off, slot * E + (long long)off + (long long)bytes);
+        written.push_back({ slot * E + (long long)off, slot * E + (long long)off + (long long)bytes });
+    };
+    mark(5, offsetof(TableEntry, clip), 4 * sizeof(float));         // Queue's fade write
+    mark(2, 0, sizeof(TableEntry));                                  // Upload's whole-entry write
+    mark(400, offsetof(TableEntry, iFirst), 2 * sizeof(GLuint));     // Compact's rewrite
+    long long lo, hi;
+    d.Take(lo, hi);
+    for (const auto& w : written) { EXPECT_LE(lo, w.first); EXPECT_GE(hi, w.second); }
+    EXPECT_EQ(lo, 2 * E);
+    EXPECT_EQ(hi, 400 * E + (long long)offsetof(TableEntry, iFirst) + 2 * (long long)sizeof(GLuint));
+    d.Take(lo, hi); // cleared: a second take is empty
+    EXPECT_EQ(lo, -1);
+    EXPECT_EQ(hi, -1);
+}
+
+TEST(ArenaTableShadow, WriteTableMarksCoalescedRange) {
+    S.shadow.assign(8, TableEntry{});
+    S.tableDirty = DirtyRange{};
+    const float c[4] = { 1.0f, 2.0f, 3.0f, 0.5f };
+    WriteTable(5, c, sizeof(c), offsetof(TableEntry, clip));
+    TableEntry e{}; e.iCount = 7;
+    WriteTable(2, &e, sizeof(e));
+    long long lo, hi;
+    S.tableDirty.Take(lo, hi);
+    EXPECT_EQ(lo, 128); // slot 2 * 64
+    EXPECT_EQ(hi, 352); // slot 5 * 64 + offsetof(clip) 16 + 16 bytes
+    EXPECT_FLOAT_EQ(S.shadow[5].clip[3], 0.5f);
+    EXPECT_EQ(S.shadow[2].iCount, 7u);
+    S.shadow.clear();
+    S.tableDirty = DirtyRange{};
 }
 #endif

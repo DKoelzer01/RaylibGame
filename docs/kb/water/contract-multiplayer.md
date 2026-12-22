@@ -1,6 +1,6 @@
 ---
 id: water.contract-multiplayer
-title: Water and multiplayer: fluids are not replicated
+title: "Water and multiplayer: fluids are not replicated"
 kind: contract
 area: water
 areas: [water, ui-ux]
@@ -18,9 +18,8 @@ take or a dam on one machine is not sent as fluid state. Multiplayer fluid is #3
 server), open, Backlog.
 
 **What exists for it:**
-- The CPU kernel (#654) so a headless server (no compute shaders) can step water: `Fluid::Update` falls back to it when
-  `GpuInit()` fails.
-- The parity requirement (`water.cpu-gpu-parity`), so a GPU client and a CPU server could agree; not exact yet (#968).
+- The CPU kernel (#654), the only water kernel since the GPU sim was deleted (#4907), so a headless server steps the
+  same water as every client (`water.cpu-only-fluid-sim`).
 - Terrain edits are replicated by the netcode, and each side's `ApplyTerrainEdits` calls `Fluid::OnTerrainEdit`.
 
 **What each side can rely on:**

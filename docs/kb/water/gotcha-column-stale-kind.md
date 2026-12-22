@@ -5,7 +5,7 @@ kind: gotcha
 area: water
 topics: [fluids, kinds, lava, column-flow]
 sources: [src/engine/fluidkernel.cpp:Pass::colApply, src/engine/fluidkernel.cpp:Pass::kindFor, src/engine/fluid.cpp:CrustLava, "#2291", "PR #2292"]
-paths: [src/engine/fluidkernel.cpp, resources/compute/fluid_step.comp, src/engine/fluid.cpp]
+paths: [src/engine/fluidkernel.cpp, src/engine/fluid.cpp]
 confidence: doc-derived
 supersedes: [water.deadend-lava-spread-limit]
 verified: 2026-12-04 fa7f157d water-session

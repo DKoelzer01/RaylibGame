@@ -1,4 +1,5 @@
 #include "gameui.h"
+#include "barterui.h"
 #include "lightlevel.h"
 #include "claims.h"
 #include "machineact.h"
@@ -15,6 +16,7 @@
 #include "toolwear.h"
 #include "gearbenchplay.h"
 #include "composed.h"
+#include "assemblywin.h"
 #include "questtree.h"
 #include "researchtab.h"
 #include "tometab.h" // (#1251)
@@ -208,7 +210,10 @@ void GameUI_ShowTab(const char* tab) { // (the older tab names, from the tests a
     else if (t == "Creative" || t == "Catalog") GameUI_ShowScreen(terrainTool.creative ? GameScreen::Catalog : GameScreen::Inventory);
     else GameUI_ShowScreen(GameScreen::Inventory); // "Suit": beside the inventory
 }
-void GameUI_Toast(const char* text) { toast = text; toastUntil = GetTime() + 2.5; ++toastCount; }
+void GameUI_Toast(const char* text) {
+    if (!settings.showToasts) return; // (#575) the Interface tab's toggle hides toasts; a suppressed toast does not count
+    toast = text; toastUntil = GetTime() + 2.5; ++toastCount;
+}
 int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
 
 static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
@@ -487,6 +492,7 @@ struct ContainerGrid : SlotGrid {
     // from the strain), and a backlash does what a spell's does. `n` is the count taken, 0 = the whole slot. The chambers cost none.
     void chargeCircleStrain(int i, int n) const {
         if (container.type != PartType::TransmutationCircle || which != 1 || !Magic_Enabled()) return;
+        if (MachineAct_Remote()) return; // (#5327) a joined client's strain is the server's: it charges the take the factory performs
         const InvSlot s = at(i);
         if (s.empty()) return;
         const int have = (int)(s.centi / 100);
@@ -498,6 +504,7 @@ struct ContainerGrid : SlotGrid {
         LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
         me.pool = 0.0f;
         GameUI_Toast("The circle's strain breaks over you");
+        Audio_Play(Sfx::Error, 0.5f, 0.8f); // (#4024) the strain breaking carries by the failure buzz too
     }
     int64_t room(int i, const std::string& id) const override {
         if (which == 1 || id.empty()) return 0; // outputs only give
@@ -856,6 +863,10 @@ static void DrawCell(int i, float cw, float cell) {
     ImGui::PopID();
 }
 
+// (#3406) The Deposit key fires only with a chest nearby and the build tool inactive:
+// KEY_Q also toggles the shape picker (Act::ShapePicker); ungated, both fire at once.
+static bool DepositKeyAllowed(int nChests, bool buildActive) { return nChests > 0 && !buildActive; }
+
 // cell: a cell's size (px): 54 beside another screen; the Inventory screen sizes it to fill its area (#887).
 static void DrawGrid(float cell = 54.0f) {
     const float gap = 4.0f, bin = cell; // (#1148, #1161: the bin and the off hand at the one slot size, side by side)
@@ -894,7 +905,7 @@ static void DrawGrid(float cell = 54.0f) {
     // Deposit (button or Q): items a nearby chest already holds go into it.
     const int nChests = uiWorld ? (int)Storage_NearbyChests(*uiWorld).size() : 0;
     ImGui::BeginDisabled(nChests == 0);
-    if ((ImGui::Button("Deposit (Q)") || (nChests > 0 && PlayerInput_BindingPressed(Act::Deposit))) && uiWorld) {
+    if ((ImGui::Button("Deposit (Q)") || (DepositKeyAllowed(nChests, buildTool.active) && PlayerInput_BindingPressed(Act::Deposit))) && uiWorld) {
         const int kinds = Storage_Deposit(*uiWorld);
         GameUI_Toast(kinds > 0 ? TextFormat("Deposited %d kind%s of item into nearby chests", kinds, kinds > 1 ? "s" : "") : "Nothing here matches what the nearby chests hold");
         if (kinds > 0) Audio_Play(Sfx::Pickup, 0.5f, 0.8f);
@@ -948,7 +959,11 @@ namespace {
     bool recipePageOpen = false, recipePageShown = false, recipePageReopen = false;
     ImVec2 recipeAnchorMin{}, recipeAnchorMax{};
     float recipePageH = 0.0f;
-    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; } recipeTest; // (unit tests: where things were drawn)
+    bool assemblyWinOpen = false; // (#1723 s3) the assembly window is open (a composed recipe was clicked)
+    AssemblyWin assemblyWin;
+    int assemblyRecipe = -1; // (#1723 s3) the recipe the window was opened for
+    ImVec2 assemblyAnchorMin{}, assemblyAnchorMax{}; // (#1723 s3) the cell it is anchored to
+    struct { ImVec2 firstCell{}; int firstRecipe = -1; ImVec2 pageMin{}, pageMax{}, craft1{}; ImVec2 composedCell{}; int composedRecipe = -1; ImVec2 assembleBtn{}; } recipeTest; // (unit tests: where things were drawn)
 }
 
 // The queue runs whether the window is open or not (GameUI_Draw calls it every frame).
@@ -1089,10 +1104,22 @@ static void DrawCrafting() {
         const ItemDef* out = itemDB.find(r.output);
         ImGui::PushID((int)i);
         const ImVec2 p = ImGui::GetCursorScreenPos(), qd(p.x + cell, p.y + cell);
-        if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !locked && !OpenIfAlt(r.output)) { selectedRecipe = (int)i; recipePageOpen = true; }
+        if (ImGui::InvisibleButton("recipe", ImVec2(cell, cell)) && !locked && !OpenIfAlt(r.output)) {
+            selectedRecipe = (int)i;
+            if (Composed_Is(r.output)) { // (#1723 s3) a composed output opens the assembly window beside the cell, not the page
+                recipePageOpen = false; assemblyWinOpen = true; assemblyRecipe = (int)i;
+                assemblyWin.cls = r.output; assemblyAnchorMin = p; assemblyAnchorMax = qd;
+            } else { recipePageOpen = true; assemblyWinOpen = false; }
+        }
         const bool hover = ImGui::IsItemHovered(), sel = recipePageOpen && selectedRecipe == (int)i;
-        if (ImGui::IsItemVisible()) cellsDrawn.push_back({ p, qd, (int)i });
+        if (ImGui::IsItemVisible()) {
+            cellsDrawn.push_back({ p, qd, (int)i });
+            if (recipeTest.composedRecipe < 0 && Composed_Is(r.output)) { // (#1723 s3) the first composed cell the test can click
+                recipeTest.composedCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.composedRecipe = (int)i;
+            }
+        }
         if (sel) { recipeAnchorMin = p; recipeAnchorMax = qd; } // (follows the cell as the grid scrolls)
+        if (assemblyWinOpen && assemblyRecipe == (int)i) { assemblyAnchorMin = p; assemblyAnchorMax = qd; } // (#1723 s3) follows the cell
         if (shown == 1) { recipeTest.firstCell = ImVec2((p.x + qd.x) * 0.5f, (p.y + qd.y) * 0.5f); recipeTest.firstRecipe = (int)i; }
         dl->AddRectFilled(p, qd, can ? IM_COL32(34, 40, 36, 230) : IM_COL32(30, 31, 34, 200), 4.0f);
         DrawItemIcon(dl, ImVec2(p.x + 4, p.y + 2), cell - 8, r.output, !can);
@@ -1212,6 +1239,13 @@ static void DrawCrafting() {
         if (ImGui::Button(creative ? "x20" : TextFormat("All (%d)", most))) queueN(creative ? 20 : most);
         planTip(most);
         ImGui::EndDisabled();
+        if (Composed_Is(r.output)) { // (#1723 s3) the page of a composed output offers the assembly window
+            if (ImGui::SmallButton("Assemble")) {
+                assemblyWinOpen = true; assemblyRecipe = selectedRecipe; assemblyWin.cls = r.output;
+                assemblyAnchorMin = recipeAnchorMin; assemblyAnchorMax = recipeAnchorMax;
+            }
+            { const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(); recipeTest.assembleBtn = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f); }
+        }
         if (!can) {
             if (!plan1.machineOnly.empty()) { // (#928) what a machine must make first: hand crafting can't
                 std::string names;
@@ -1242,6 +1276,17 @@ static void DrawCrafting() {
       recipeTest.pageMin = ImGui::GetWindowPos();
       recipeTest.pageMax = ImVec2(recipeTest.pageMin.x + ImGui::GetWindowWidth(), recipeTest.pageMin.y + recipePageH);
       ImGui::EndPopup();
+    }
+    // (#1723 s3) the assembly window beside its cell: the page's anchor math, then s2's module draws it.
+    if (assemblyWinOpen) {
+        const ImVec2 dsz = ImGui::GetIO().DisplaySize;
+        const float m = 8.0f, w = ImGui::GetFontSize() * 24.0f; // (an estimate: the flip test only)
+        const float colRight = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
+        float x = assemblyAnchorMax.x + m;
+        if (x + w > colRight) x = assemblyAnchorMin.x - m - w;
+        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - 260.0f));
+        ImGui::SetNextWindowPos(ImVec2(std::max(m, x), y), ImGuiCond_Always);
+        AssemblyWin_Draw(assemblyWin);
     }
     // The queue: what's being crafted, next first.
     ImGui::BeginChild("craftqueue", ImVec2(0.0f, 0.0f), true);
@@ -2328,6 +2373,7 @@ void GameUI_Draw(Scene& world) {
     uiWorld = &world;
     RecipeBook_Update(); // new recipes: a toast
     RunCraftQueue(); // (#824) queued crafts, window open or not
+    BarterUI_Draw(); // (#3781) the caravan's barter window, open or not
     if (!inventoryOpen) { SlotRules_Cancel(); ReturnCursorStack(); binned = InvSlot{}; container.open = false; tabWindowJustOpened = true; return; } // a stack still held goes back in (#192); (#1080) placed again when it opens
     if (cursorStack.empty()) cursorCredited = false; // (#1728)
     if (cursorStack.heat > 0.0f) cursorStack.heat = std::max(0.0f, cursorStack.heat - GameFrameTime() / Inventory::kCoolSeconds); // held, it cools as in a cell (#580)
@@ -2615,6 +2661,60 @@ static void DrawTierBanner() {
     DrawText(text.c_str(), (w - std::min(MeasureText(text.c_str(), fsText), tw)) / 2, ty, fsText, Fade(Color{ 200, 206, 216, 255 }, alpha));
 }
 
+// (#575) The toast, centred on x and with its top at y of settings.hudPos[kHudToasts] (the default is the old fixed spot).
+static void DrawHudToast() {
+    if (GetTime() >= toastUntil) return;
+    const int fs = (int)(20 * GameUI_HudScale()); // (#891: at the scale, above the hotbar)
+    DrawText(toast.c_str(), (int)(settings.hudPos[kHudToasts][0] * GetScreenWidth()) - MeasureText(toast.c_str(), fs) / 2, (int)(settings.hudPos[kHudToasts][1] * GetScreenHeight()), fs, YELLOW);
+}
+
+// (#575) Arrange HUD: the box of each shown widget at the current positions and HUD scale (the minimap's own when it is up).
+static Rectangle HudWidgetRect(int wd) {
+    const float sc = GameUI_HudScale(), W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
+    const float fx = settings.hudPos[wd][0] * W, fy = settings.hudPos[wd][1] * H;
+    switch (wd) {
+    case kHudHotbar: { const float size = (float)(int)(64 * sc), w = kHotbarSlots * size + (kHotbarSlots - 1) * (float)(int)(6 * sc); return { fx - w * 0.5f, fy - size * 0.5f, w, size }; }
+    case kHudVitals: return { fx, fy, 260.0f * sc, 110.0f * sc };
+    case kHudMinimap: { const Rectangle r = Nav_MinimapRect(); return r.width > 0.0f ? r : Rectangle{ fx - 104.0f, fy - 104.0f, 208.0f, 208.0f }; }
+    default: { const int fs = (int)(20 * sc); return { fx - MeasureText("Toast", fs) * 0.5f, fy, (float)MeasureText("Toast", fs), (float)fs }; }
+    }
+}
+
+void GameUI_DrawHudArrange() {
+    if (!Hud_ArrangeOn()) return;
+    static int dragging = -1; static Vector2 grabAt{}, startFrac{};
+    const bool shown[kHudCount] = { settings.showHotbar, settings.showVitals, settings.showMinimap, settings.showToasts };
+    const float W = (float)GetScreenWidth(), H = (float)GetScreenHeight(), sc = GameUI_HudScale();
+    const Vector2 m = GetMousePosition();
+    const int fs = (int)(24 * sc);
+    const char* done = "Done (Esc)";
+    const Rectangle doneR = { W * 0.5f - (MeasureText(done, fs) + 24) * 0.5f, 12.0f, (float)(MeasureText(done, fs) + 24), fs + 12.0f };
+    const bool onDone = CheckCollisionPointRec(m, doneR);
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (onDone) { Hud_ArrangeSet(false); dragging = -1; return; }
+        for (int i = kHudCount - 1; i >= 0 && dragging < 0; --i)
+            if (shown[i] && CheckCollisionPointRec(m, HudWidgetRect(i))) { dragging = i; grabAt = m; startFrac = { settings.hudPos[i][0], settings.hudPos[i][1] }; }
+    }
+    if (dragging >= 0) {
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            settings.hudPos[dragging][0] = Hud_FractionAfterDrag(startFrac.x, m.x - grabAt.x, W);
+            settings.hudPos[dragging][1] = Hud_FractionAfterDrag(startFrac.y, m.y - grabAt.y, H);
+        } else { dragging = -1; Settings_Save(); }
+    }
+    static const char* const names[kHudCount] = { "Hotbar", "Vitals", "Minimap", "Toasts" };
+    for (int i = 0; i < kHudCount; ++i) {
+        if (!shown[i]) continue;
+        const Rectangle r = HudWidgetRect(i);
+        const Color c = dragging == i ? Color{ 255, 220, 90, 255 } : Color{ 120, 200, 255, 255 };
+        DrawRectangleRec(r, Fade(c, 0.12f)); DrawRectangleLinesEx(r, 2.0f, c);
+        DrawRectangle((int)(r.x + r.width * 0.5f) - 5, (int)(r.y + r.height * 0.5f) - 5, 10, 10, c); // the handle
+        DrawText(names[i], (int)r.x + 4, (int)r.y - (int)(16 * sc) - 2, (int)(16 * sc), c);
+    }
+    if (shown[kHudToasts] && GetTime() >= toastUntil) { const int tfs = (int)(20 * sc); DrawText("Toast", (int)(settings.hudPos[kHudToasts][0] * W) - MeasureText("Toast", tfs) / 2, (int)(settings.hudPos[kHudToasts][1] * H), tfs, Fade(YELLOW, 0.6f)); }
+    DrawRectangleRec(doneR, Fade(onDone ? SKYBLUE : DARKGRAY, 0.85f)); DrawRectangleLinesEx(doneR, 2.0f, RAYWHITE);
+    DrawText(done, (int)doneR.x + 12, (int)doneR.y + 6, fs, RAYWHITE);
+}
+
 void GameUI_DrawHUD(Scene& world) {
     DrawTeamStrip();
     DrawTierBanner(); // (#226)
@@ -2654,7 +2754,7 @@ void GameUI_DrawHUD(Scene& world) {
     StatusBar_Draw(); // (#1777) status effects, left edge (also while piloting)
     if (ship.piloted) {
         DrawText(TextFormat("SHIP  %.0f m/s", relSpeed(ship.velocity)), w - 220, 70, 20, SKYBLUE);
-        if (GetTime() < toastUntil) { const int fs = (int)(20 * GameUI_HudScale()); DrawText(toast.c_str(), (GetScreenWidth() - MeasureText(toast.c_str(), fs)) / 2, (int)(GetScreenHeight() * 0.70f), fs, YELLOW); } // (#891: at the scale, above the hotbar)
+        DrawHudToast();
         return;
     }
     // Jetpack fuel bar (top right): only with a jetpack (a thruster pack and suit power, #217).
@@ -2667,8 +2767,12 @@ void GameUI_DrawHUD(Scene& world) {
     // are in; world kilometres out in space), then speed and gravity, then the biome and the weather. (#932, the user) Only
     // while the minimap is on screen (a Map carried): it reads as the map's caption.
     if (Nav_MinimapShown()) {
-        int ly = 384; // the minimap and its scale line end at ~372
-        const int lfs = (int)(16 * GameUI_HudScale()); auto line = [&](const char* t, Color c) { DrawText(t, w - 20 - MeasureText(t, lfs), ly, lfs, c); ly += lfs + 4; }; // (#891: at the scale) // right-aligned with the minimap
+        const Rectangle mmr = Nav_MinimapRect(); // (#575) follows the minimap wherever it is put
+        static const GameSettings kDef{}; // with the minimap at its default place the caption keeps its old spot (right edge w - 20, first line y 384)
+        const float defRight = kDef.hudPos[kHudMinimap][0] * w + 104.0f, defBottom = kDef.hudPos[kHudMinimap][1] * GetScreenHeight() + 104.0f;
+        const int capRight = (int)(mmr.x + mmr.width - defRight) + w - 20;
+        int ly = (int)(mmr.y + mmr.height - defBottom) + 384; // the minimap and its scale line end at ~372 by default
+        const int lfs = (int)(16 * GameUI_HudScale()); auto line = [&](const char* t, Color c) { DrawText(t, capRight - MeasureText(t, lfs), ly, lfs, c); ly += lfs + 4; }; // (#891: at the scale) // right-aligned with the minimap
         bool rotate = false;
         Planetoid* ref = player.nearest ? player.nearest : player.flyReference(world, rotate);
         const DVec3 local = ref ? ref->toLocalD(player.position) : DVec3{};
@@ -2683,9 +2787,22 @@ void GameUI_DrawHUD(Scene& world) {
         }
         const char* mode = player.flyMode && terrainTool.creative ? "FLY (F)" : player.grounded ? "WALK" : player.hovering ? "HOVER (H)" : player.gravity >= 0.5f ? "AIR" : "SPACE"; // (#932: fly is creative only)
         line(TextFormat("%s   g %.1f   %.1f m/s", mode, player.gravity, Vector3Length(player.groundVelocity(world))), RAYWHITE);
-        const char* biome = Survival_BiomeName();
-        const bool weather = Weather_Here().kind != WeatherKind::Clear && biome[0];
-        if (biome[0]) { line(weather ? TextFormat("%s   %s", biome, Weather_Name(Weather_Here().kind)) : biome, Fade(RAYWHITE, 0.8f)); }
+        // (#1987) The variant's name at the caption size, its type in parentheses in smaller text behind it; the
+        // weather, when it is on, gets its own line.
+        const char* variant = Survival_VariantLabel();
+        const char* btype = Survival_BiomeTypeLabel();
+        const bool weather = Weather_Here().kind != WeatherKind::Clear && (variant[0] || btype[0]);
+        if (variant[0] && btype[0]) {
+            const int sfs = (int)(12 * GameUI_HudScale());
+            const std::string paren = std::string(" (") + btype + ")";
+            const int vw = MeasureText(variant, lfs), x = capRight - vw - 6 - MeasureText(paren.c_str(), sfs);
+            DrawText(variant, x, ly, lfs, Fade(RAYWHITE, 0.8f));
+            DrawText(paren.c_str(), x + vw + 6, ly + (lfs - sfs), sfs, Fade(RAYWHITE, 0.8f)); // bottom-aligned with the caption size
+            ly += lfs + 4;
+            if (weather) line(Weather_Name(Weather_Here().kind), Fade(RAYWHITE, 0.8f)); // (own line only beside a variant)
+        } else if (btype[0]) { // no variant: the type and the weather share the line, as before
+            line(weather ? TextFormat("%s   %s", btype, Weather_Name(Weather_Here().kind)) : btype, Fade(RAYWHITE, 0.8f));
+        }
         if (terrainTool.creative && player.nearest && LightLevel_On()) { // (#1739) the light grid at head height (creative: a debugging readout)
             const Vector3 feet = player.nearest->toLocalOf(player.position, world.renderOrigin);
             const LightCell l = LightLevel_At(*player.nearest, Vector3Add(feet, Vector3Scale(Vector3Normalize(feet), 1.5f)));
@@ -2694,7 +2811,7 @@ void GameUI_DrawHUD(Scene& world) {
         if (player.jetpackAccel > 0.0f) // only with a jetpack: nothing else uses them (#531)
             line(TextFormat("dampeners %s (B)", player.dampeners ? "on" : "off"), player.dampeners ? RAYWHITE : ORANGE);
     }
-    if (GetTime() < toastUntil) { const int fs = (int)(20 * GameUI_HudScale()); DrawText(toast.c_str(), (GetScreenWidth() - MeasureText(toast.c_str(), fs)) / 2, (int)(GetScreenHeight() * 0.70f), fs, YELLOW); } // (#891: at the scale, above the hotbar)
+    DrawHudToast();
 }
 
 // (#824) the crafting queue from outside (tests; later, e.g. a recipe's "craft" from the database pop-up, #826)
@@ -2745,6 +2862,7 @@ std::vector<std::string> GameUI_QueueToHold(const std::vector<std::pair<std::str
 int GameUI_CraftQueueLength() { int n = 0; for (const QueuedCraft& c : craftQueue) n += c.left; return n; }
 void GameUI_SelectRecipe(int recipe) { selectedRecipe = recipe; recipePageOpen = recipe >= 0; } // (#921: its page open)
 bool GameUI_ClosePopout() { // (#921) Esc: a pop-out closes before the window does
+    if (inventoryOpen && assemblyWinOpen && screen == GameScreen::Crafting) { assemblyWinOpen = false; return true; } // (#1723 s3) Esc closes the assembly window first
     if (inventoryOpen && recipePageOpen && screen == GameScreen::Crafting) { recipePageOpen = false; return true; }
     return inventoryOpen && screen == GameScreen::Quests && QuestTree_ClosePopout();
 }
@@ -2788,6 +2906,23 @@ TEST(GameUIToastSeam, CountsEveryToast) {
     GameUI_Toast("one");
     GameUI_Toast("two");
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 2);
+}
+
+TEST(GameUIToastSeam, SuppressedToastsDoNotCount) {
+    const int t0 = GameUI_TestToastCount();
+    settings.showToasts = false;
+    GameUI_Toast("hidden");
+    EXPECT_EQ(GameUI_TestToastCount(), t0) << "a suppressed toast does not count";
+    settings.showToasts = true;
+    GameUI_Toast("shown");
+    EXPECT_EQ(GameUI_TestToastCount(), t0 + 1);
+}
+
+TEST(GameUIDepositKey, FiresOnlyWithoutBuildToolAndChestsNearby) {
+    EXPECT_TRUE(DepositKeyAllowed(1, false));   // chest nearby, build mode off: Q deposits
+    EXPECT_FALSE(DepositKeyAllowed(0, false));  // no chest: Q never deposits
+    EXPECT_FALSE(DepositKeyAllowed(1, true));   // build tool active (#3406): Q is the shape picker
+    EXPECT_FALSE(DepositKeyAllowed(0, true));
 }
 
 TEST(GameUiPalette, StatusColoursFollowTheColourVisionMode) {
@@ -3300,5 +3435,10 @@ TEST(GameUiCraftRequest, ChestPullElseRecursive) {
     EXPECT_EQ(calls.size(), 2u);
     gCraftRequest = saved;
     inventory.clear();
+}
+
+TEST(AudioToastCues, StrainCueNameResolves) {
+    EXPECT_STREQ(Audio_SfxName(Sfx::Error), "error") << "the circle-strain cue (#4024)";
+    EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
 #endif

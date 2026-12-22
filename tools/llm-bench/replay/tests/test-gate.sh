@@ -49,8 +49,14 @@ cand_row true 103 52
 run
 expect keep-default keep 0
 
+# T band: 2% below baseline is kept, just past it rolls back (#4220 boundary).
 base_row 100 50
-cand_row true 101.9 50
+cand_row true 98 50
+run
+expect keep-t-boundary keep 0
+
+base_row 100 50
+cand_row true 97.9 50
 run
 expect rollback-t rollback 0
 
@@ -59,18 +65,25 @@ cand_row false 200 60
 run
 expect rollback-g rollback 0
 
-base_row 100 50 5
-cand_row true 105 50
+# The noise floor no longer widens or narrows the band.
+base_row 100 50 9
+cand_row true 98 50
 run
-expect keep-floor5 keep 0
+expect keep-floor-ignored keep 0
 
-base_row 100 50 5
-cand_row true 104 50
+base_row 100 50 9
+cand_row true 97 50
 run
-expect rollback-floor5 rollback 0
+expect rollback-floor-ignored rollback 0
+
+# Q tolerance: one below is kept, two below rolls back.
+base_row 100 50
+cand_row true 100 49
+run
+expect keep-q-minus1 keep 0
 
 base_row 100 50
-cand_row true 200 49.9
+cand_row true 200 48
 run
 expect rollback-q rollback 0
 
@@ -103,6 +116,50 @@ base_row 100 50
 cand_row true 102 50
 run
 expect keep-boundary keep 0
+
+# Env overrides.
+base_row 100 50
+cand_row true 95 50
+RSI_T_TOL_PCT=5 run
+expect keep-env-t keep 0
+base_row 100 50
+cand_row true 100 48
+RSI_Q_TOL=2 run
+expect keep-env-q keep 0
+base_row 100 50
+cand_row true 100 50
+RSI_T_TOL_PCT=abc run
+expect err-env '' 2
+
+# Keep reason reports the deltas.
+base_row 100 50
+cand_row true 105 51
+run
+cases=$((cases + 1))
+if printf '%s' "$out" | awk 'NR==2' | grep -q 'T delta +5.00% Q delta +1'; then printf 'ok keep-delta-line\n'; else printf 'FAIL keep-delta-line: %s\n' "$out"; fails=$((fails + 1)); fi
+
+# Run 7 of loop A (#4220): baseline T 274.15, Q 7. Q tolerance is 1, T tolerance 2%.
+base_row 274.15 7
+cand_row true 273.6 7
+run
+expect run7-r1-keep keep 0
+cand_row true 275.8 6
+run
+expect run7-r3-keep keep 0
+cand_row true 280.0 6
+run
+expect run7-r4-keep keep 0
+cand_row true 280.0 5
+run
+expect run7-r2-rollback-q rollback 0
+cand_row true 265.9 7
+run
+expect run7-t-minus3-rollback rollback 0
+# Exactly -2% keeps: the gate is c*100 >= b*(100-p).
+base_row 100 7
+cand_row true 98 7
+run
+expect t-exactly-minus2-keep keep 0
 
 printf 'test-gate: %d cases, %d failures\n' "$cases" "$fails"
 exit "$fails"

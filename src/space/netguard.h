@@ -13,7 +13,7 @@
 #include <string>
 #include "netproto.h"
 
-constexpr int kGuardKinds = 80; // message kinds the table holds (#2592: grown from 64 to 72; #2597: to 80, the cast messages end at 64)
+constexpr int kGuardKinds = 104; // message kinds the table holds (#3781: to 96, the barter messages end at 81; #2592: grown from 64 to 72; #2597: to 80, the cast messages end at 64; #4032: to 88, the trade messages end at 72; #333: the fluid messages end at 77; #5327: to 104, Study is 88)
 static_assert((int)NetMsg::Count <= kGuardKinds - 8, "NetGuard's table needs head-room: grow kGuardKinds");
 
 struct NetGuard {
@@ -28,7 +28,8 @@ enum class GuardVerdict { Accept, Drop, Kick };
 constexpr size_t kGuardMaxBytes = 4096; // no client message is near this (inputs ~200 bytes, chat 256 + header)
 
 // One message from a client: `kind` its id, `bytes` its size, `wellFormed` whether its reader accepted it. `why` says what
-// was wrong (for the log) when it isn't Accept.
+// was wrong (for the log) when it isn't Accept. `now` is when the message arrived, not when it is processed (#5403): a
+// stalled host takes a backlog at once, which by processing time would look like a flood.
 GuardVerdict NetGuard_Admit(NetGuard& g, NetMsg kind, size_t bytes, bool wellFormed, double now, std::string& why);
 // Something wrong found later (an impossible input, ...): a violation, Kick when past the limit.
 GuardVerdict NetGuard_Violation(NetGuard& g, double now);

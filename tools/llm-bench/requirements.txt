@@ -1,0 +1,3 @@
+# Python dependencies for tools/llm-bench scripts (#4680).
+# tokdiff.py needs the tokenizers <0.23 API (Tokenizer.encode); tokenizers 1.0 removed it.
+tokenizers<0.23

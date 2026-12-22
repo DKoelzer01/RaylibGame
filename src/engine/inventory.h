@@ -29,6 +29,7 @@ struct Recipe {
     std::string output;
     int outputCount = 1;
     std::vector<std::pair<std::string, int>> inputs;
+    std::string variant; // (#1614) a blueprint variant: the blueprint item id (3rd token of the recipes.txt output); empty = the base recipe
     bool formShape = false; // (#1614) made by the form table (forms.txt): a component shape, raw material to disassembly
 };
 
@@ -67,6 +68,8 @@ const char* ItemForMaterial(VoxelMaterial m, bool soil = false);
 bool HasSoil(const class Planetoid& p);
 // Which ore a vein holds at a body-local point (deposits ~48 m across), from the body's seed.
 const char* OreKindAt(Vector3 local, unsigned int seed);
+// (#2788) The same for a named small body: its bodies.txt ores= profile if it has one, else OreKindAt.
+const char* OreKindAtBody(Vector3 local, unsigned int seed, const std::string& bodyName);
 // The ore at a body-local point: planets from their deposits and pockets (PlanetField::oreKind),
 // other bodies by the old 48 m deposit hash (OreKindAt).
 const char* OreKindOf(const class Planetoid& body, Vector3 local);

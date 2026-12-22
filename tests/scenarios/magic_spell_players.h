@@ -67,8 +67,8 @@ inline float BobHealth() { const SurvivalState* s = BobSurvival(); return s ? s-
 inline bool Join(ScenarioCtx& c, int port) {
     c.waitingFor("an idle world");
     if (c.T < 1.0 || !WorldIdle()) return false;
-    if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-        c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+    if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+        Scenario_NotListening(c);
         R.skip = true; return true;
     }
     if (R.bob.state == NetClient::State::Idle) {
@@ -174,7 +174,7 @@ inline int Cast(ScenarioCtx& c, const std::string& what, uint32_t book, double p
     c.waitingFor("the Cast event");
     if (!NewEvent(R.seq0, false, cast)) return 0;
     if (R.castAt < 0.0) {
-        R.castAt = c.clock;
+        R.castAt = c.t; // sim seconds since the step began: c.clock freezes while the sim keeps advancing in a realTime scenario (#4825)
         c.check(what + ": a Cast event", cast.outcome == SpellCastOutcome::Cast, "outcome " + std::to_string((int)cast.outcome));
         c.near(what + ": spent is the plan's price", cast.spent, price, 0.05);
     }

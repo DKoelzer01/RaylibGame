@@ -19,7 +19,9 @@
 // twentieth of the cost, never more output than the full simulation.
 
 #include "voxel.h" // Int3
+#include "forge.h" // (#1613) ForgeState, ForgeMove
 #include "beltsync.h" // (#1735 PR 4) BeltSyncSnapshot, BeltSyncStep
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -105,7 +107,7 @@ struct FactoryStats {
 };
 
 // (#3564) layout-sync counter: only grows; reader zeroes it (main thread).
-struct FactoryLayoutStats { long layoutPartsScanned = 0; };
+struct FactoryLayoutStats { long layoutPartsScanned = 0; long layoutApplies = 0, layoutNoOps = 0; /* (#4870) layouts applied in full / recognised as a repeat */ };
 FactoryLayoutStats& Factory_LayoutStats();
 
 // (#1199) Production statistics (the Statistics screen, and the oracle the summary sim is checked against). Per item: made and
@@ -129,6 +131,7 @@ struct StatKind {
 struct FactoryStatsView {
     StatWindow window = StatWindow::Minute;                        // the one shown (a longer one not filled yet falls back)
     double coveredMinutes = 0;                                     // how much of it has data
+    long long tick = 0;                                            // (#5118) the factory tick the figures are from (rolled once a second)
     int plots = 0, estimatedPlots = 0;                             // (#1261) plots in the summary sim (their figures are estimates)
     std::vector<StatLine> items;                                   // by item name
     std::vector<StatKind> kinds;                                   // by PartType
@@ -151,9 +154,14 @@ namespace Factory {
     // (#1613) The workpiece on an anvil of a near plot, drawn on it (any number of calls a frame): the finished piece, else
     // the last one put on; "" when bare (on a joined client until its host sends the plot's list, #3913).
     std::string Workpiece(uint64_t bodyId, uint32_t plotId, int part);
+    // (#5123) The forge grid of an anvil's running session, drawn as voxels on its face (any number of calls a frame); false
+    // with none. A joined client has only the anvil it watches (the host's ForgeState).
+    using ForgeHeights = std::array<uint8_t, kForgeW * kForgeH>;
+    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out);
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
-    // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot. Waits for the tick.
+    // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot, as of
+    // the last whole second of factory time (#5118: empty until the first; never waits for the sim thread).
     FactoryStatsView StatsView(StatWindow window, bool onePlot = false, uint64_t bodyId = 0, uint32_t plotId = 0);
     // Player item transfers (queued for the next tick).
     void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it) // fresh (#3802): ticks the sending stack carries, -1 = untracked
@@ -180,7 +188,27 @@ namespace Factory {
     // (#1269) A player turns a hand crank: it turns for 0.3 s after the last call (call it each frame RMB is held).
     void Crank(uint64_t bodyId, uint32_t plotId, int part);
     // (#1271 L2) A player strikes an anvil with a hammer: its recipe moves on by kStrikeTicks (two strikes can wait).
-    void Strike(uint64_t bodyId, uint32_t plotId, int part);
+    void Strike(uint64_t bodyId, uint32_t plotId, int part, int skillCap = 0); // skillCap > 0 (a joined smith's, from the host): that cap scores a Quick forge's piece, not the local one
+    // (#1613) Forging: a strike on a head's recipe (or a re-forge, SetMode 1 on an anvil holding a copy and a unit of its head's
+    // material) plays one stroke of a forge session; when its strokes are done the piece's quality is Forge_Quality(pattern,
+    // the anvil's cap Forge_AnvilCap, the skill cap) - heads carry it as q, a re-forge keeps the better of old and new and resets
+    // wear. The skill cap defaults to 130 (none). An anvil set to the Quick forge (SetQuickForge) makes heads at Forge_QuickQuality() (95), capped as any, in one strike.
+    void SetSmithingSkillCap(int cap);
+    int SmithingSkillCap();
+    bool SetQuickForge(uint64_t bodyId, uint32_t plotId, int part, bool quick);
+    // (#1613 slice 3) The player's own strokes (the forge UI, forgeplay.h) instead of the solver's. ForgeSession: the session an
+    // anvil has (false: none yet, or the sim is busy with no earlier view; pattern points into the game's pattern list). ForgeStroke queues one stroke (its tick is stamped
+    // here); the first one makes the session the player's. ForgeFinish: the player calls the piece done, and the next tick scores it.
+    struct ForgeSessionView { const ForgePattern* pattern = nullptr; ForgeState state; int anvilCap = 0, metalTier = 1; bool quick = false, finished = false; };
+    bool ForgeSession(uint64_t bodyId, uint32_t plotId, int part, ForgeSessionView& out, bool wait = false); // wait: block for the sim (the host's sync), not a try-lock
+    // (#1613 slice 4) skillCap > 0: the host's replay of a joined player's request, scored at that player's cap, not the local one.
+    // At most kForgeMaxMoves strokes a session (Forge_Replay's own limit). On a joined client both return false (it asks the host).
+    bool ForgeStroke(uint64_t bodyId, uint32_t plotId, int part, ForgeMove mv, int skillCap = 0);
+    bool ForgeFinish(uint64_t bodyId, uint32_t plotId, int part, int skillCap = 0);
+    constexpr int kForgeMaxMoves = 4096;
+    void SetRemoteForge(uint64_t bodyId, uint32_t plotId, int part, const ForgeSessionView* v); // a joined client: the host's session for that anvil (nullptr: none)
+    constexpr int kForgeStrokeQueue = 64; // strokes ForgeStroke holds between two ticks
+    bool QuickForge(uint64_t bodyId, uint32_t plotId, int part); // a session on this anvil is set to the Quick forge (a sure read, unlike ForgeSession's try-lock)
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
     void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
     // (#1271 L6c) A machine of several recipes makes only `item`'s (its first output); "" any (the first its inputs allow).
@@ -269,6 +297,8 @@ namespace Factory {
     // (#3839 C1b) The listed parts' machine state moves between plots without refund (a contraption carries them);
     // the destination places them by the same part indices. Ids and indices only, never a world pose.
     void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts);
+    // (#3839) Forget a plot that no longer exists (a landed contraption's moving plot), after the queued machine moves.
+    void DropPlot(uint64_t body, uint32_t plot);
 
     // ---- Multiplayer (#332): the server simulates, clients see views ----
     // Server: more machines to publish a full view of each tick (the ones its players have open), as View does for one.
@@ -328,6 +358,9 @@ namespace Factory {
 inline std::function<void(std::vector<Factory::RecipeInfo>& out)> gFactoryExtraRecipes;
 // Server: results for a player (Extract / TakeSlot / Take / leftovers with `to`) go here instead of this game's inventory.
 inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record)
+// (#5327) Server: a player (`to`) hand-took `count` of a transmutation circle's output (TakeSlot / TakeSlotToCursor), called
+// from Factory::Sync for each take the sim performed.
+inline std::function<void(uint32_t to, const std::string& item, int count)> gFactoryCircleTaken;
 // (#1728) A machine finished a recipe (called from Factory::Sync on the main thread, once per finished output stack, in plot order;
 // never for the far summary sim's production): quests count it for the plot's owner without anyone taking the item.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, const std::string& item, int count)> gFactoryMade;

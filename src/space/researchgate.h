@@ -19,8 +19,8 @@
 //                                                           moon_survey, sounding_rocket; a ruin schematic replaces a find
 //                                                           whose feature the world lacks: step L6)
 //     milestone | core                                | text     (#3770) the tier's core research done; takes no argument
-// Every line is required; " or " separates alternatives within a line. A tier's milestone is met when all of its core nodes
-// are done and every line is (the team's research state records the lines done, in any order).
+// Every line but a CIV one is required (#3782); " or " separates alternatives within a line. A tier's milestone is met when all of its core nodes
+// are done and every non-CIV line is (the team's research state records the lines done, in any order).
 
 #include "plots.h"
 #include "research.h"
@@ -70,12 +70,13 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
 bool ResearchGate_LoadMilestones(const char* path = "resources/data/tiers.txt");
 void ResearchGate_InstallTierGate(); // (#1271 L6b-2) the game: tiers 3-7 close on their milestone too (gQuestTierGate)
 void ResearchGate_InstallDisassembly(); // (#1427 L7c) the game: items' ladder tiers and food excluded, for the disassembly index (before the factory loads)
-const TierMilestone* ResearchGate_Milestone(int tier); // nullptr: none (tiers 0-2 end on tasks)
+const TierMilestone* ResearchGate_Milestone(int tier); // nullptr: none (tiers 0-2 end on tasks; 1-2 may hold CIV lines)
 // (#3770) The tier's switch, from tiers.txt: a "gate | milestones" line indented under the tier (default "gate | tasks").
 bool ResearchGate_TierGatesOnMilestones(int tier);
 int ResearchGate_MilestoneNeed(int tier);
 // Checks: tiers 3-7 each have a milestone with at least one delivery, one build and one find; known build kinds and find
-// ids; counts, rates and windows over zero; no milestone outside tiers 3-7. The problems, one a line ("" none).
+// ids; counts, rates and windows over zero; no milestone outside tiers 3-8,
+// except switched tiers and all-CIV tiers below 3. The problems, one a line ("" none).
 std::string ResearchGate_ValidateMilestones();
 std::string ResearchGate_LineLabel(const MilestoneLine& l);   // (#1271 L6b-2) "deliver 50 steel_plate" when a line has no text
 // (#1271 L6b-2) At a lab: hand in what the team's current milestone (its tier, 3-7) still wants and the inventory holds -
@@ -87,8 +88,14 @@ int ResearchGate_HandIn(Inventory& inv, std::vector<std::string>* doneLines = nu
 // (#1271 L6b-2) A working build happened (lab_node: a lab on a steam engine's shaft completed a node; rocket_on_pad): every
 // milestone line of tiers 3-7 with that build is marked done.
 void ResearchGate_MarkBuild(const std::string& what);
+// (#3782) A civ milestone happened: every line of tiers 1-8 whose option matches the kind, its what, a count at least
+// count and a window at least days is marked done (the settled defaults: no what, no counts).
+void ResearchGate_MarkCiv(const std::string& kind, const std::string& what = "", int count = 0, int days = 0);
+// (#4312) A find happened outside a lab hand-in (the rocket flight reached its altitude): every milestone line of
+// tiers 3-7 with that find id is marked done, like ResearchGate_MarkBuild.
+void ResearchGate_MarkFind(const std::string& what);
 // (#1271 L6b-2) A throughput target: over the last `minutes` per-minute buckets of what machines made, the mean at least
 // perMinute and no minute under 80% of it (decided).
 bool ResearchGate_ThroughputMet(const std::vector<float>& perMinuteOldestFirst, int perMinute, int minutes);
 bool ResearchGate_CoreDone(const ResearchState& s, int tier);     // every core node of the tier done
-bool ResearchGate_MilestoneMet(const ResearchState& s, int tier); // (#3770) tasks tier: core done and every line done; a milestones-switched tier: N of its lines (ResearchGate_MilestoneNeed)
+bool ResearchGate_MilestoneMet(const ResearchState& s, int tier); // (#3770) tasks tier: core done and every non-CIV line done; a milestones-switched tier: N of its lines (ResearchGate_MilestoneNeed)

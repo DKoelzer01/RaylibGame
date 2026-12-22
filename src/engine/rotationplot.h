@@ -8,7 +8,8 @@
 //
 // Local axes (before the part's orientation): shafts, cogs, the gearbox, the hand crank and the stress gauge turn about
 // their local z (a beam's length); the millstone about its local y (a vertical stone); the saw and the press about their
-// local x. A machine takes rotation through every outer face of its cells along that axis.
+// local x. A machine takes rotation through every outer face of its cells along that axis; the millstone, steam lab and
+// steam assembler (#3016) also take rotation through every outer face across their axis (a side shaft port).
 
 #include "plots.h"
 #include "rotationparts.h"
@@ -45,6 +46,13 @@ struct RotationPlot {
     Rotation::Result res;
     std::vector<int> crankTicks;                 // per part: ticks left turning (hand cranks)
     std::vector<int> sourceRpm;                  // (#1270) per part: water wheels and windmills, as last sampled (signed RPM)
+    // (#4873) Per layout net: running consumers on it (kept as SetRunning flips flags), so NetHasLoad is one lookup. The solve
+    // is a pure function of the nodes' sourceRpm and running flags (the rest is fixed by the layout), so Step re-solves only
+    // when one of them changed since the last solve (or Set rebuilt the layout); res then already holds the answer.
+    std::vector<int> netRunning;
+    bool inputsChanged = true;
+    bool cacheOff = false;                       // tests: solve every tick (the reference run)
+    int solves = 0, skips = 0;                   // counters: full solves done / ticks skipped as unchanged
     bool empty() const { return parts.empty(); }
     // A new layout: rebuilds the graph; cranks still held keep turning.
     void Set(std::vector<RotationPartMsg> msgs);

@@ -109,63 +109,21 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
     const int64_t qty = static_cast<int64_t>(qtyJson->n);
     const int64_t price = static_cast<int64_t>(priceJson->n);
 
+    const TradeDeal deal{ side, item, qty, price };
+    const TraderTradeResult valid = Trader_ValidateDeal(trader, deal, playerItems, playerCopper);
+    if (!valid.ok) {
+        return valid;
+    }
+
     TraderStockEntry* entry = nullptr;
     for (TraderStockEntry& e : trader.stock) {
-        if (e.item == item) { entry = &e; break; }
-    }
-    if (!entry) {
-        result.reason = "item not in stock";
-        return result;
-    }
-    if (side != "sell" && side != "buy") {
-        result.reason = "bad deal";
-        return result;
-    }
-    if (qty <= 0 || price <= 0) {
-        result.reason = "bad deal";
-        return result;
+        if (e.item == deal.item) { entry = &e; break; }
     }
 
-    const int64_t total = price * qty;
-    if (side == "sell") {
-        if (qty > entry->stock) {
-            result.reason = "not enough stock";
-            return result;
-        }
-        if (price < entry->priceCopper / 2 || price > entry->priceCopper + entry->priceCopper / 2) {
-            result.reason = "price outside band";
-            return result;
-        }
-        if (playerCopper && total > *playerCopper) {
-            result.reason = "not enough copper";
-            return result;
-        }
-    }
-
-    if (side == "buy") {
-        // A buy pays the player: without the player's item map we cannot
-        // check they hold the item, so nothing may move.
-        if (!playerItems) {
-            result.reason = "player items unknown";
-            return result;
-        }
-        auto it = playerItems->find(item);
-        if (it == playerItems->end() || it->second < qty) {
-            result.reason = "player lacks item";
-            return result;
-        }
-    }
-
-    // Buy pays the player: the same lo..hi band caps the payout, checked before any mutation.
-    if (side == "buy" &&
-        (price < entry->priceCopper / 2 || price > entry->priceCopper + entry->priceCopper / 2)) {
-        result.reason = "price outside band";
-        return result;
-    }
-
+    // The parse guarantees the deal-level checks passed, so no need to repeat them here.
     if (playerCopper) {
-        if (side == "sell") *playerCopper -= total;
-        else *playerCopper += total;
+        if (side == "sell") *playerCopper -= deal.price * deal.qty;
+        else *playerCopper += deal.price * deal.qty;
     }
     if (playerItems) {
         auto it = playerItems->find(item);
@@ -182,6 +140,68 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
     result.ok = true;
     result.price = price;
     result.qty = qty;
+    return result;
+}
+
+TraderTradeResult Trader_ValidateDeal(const TraderRecord& trader, const TradeDeal& deal,
+                                      const std::map<std::string, int64_t>* playerItems, int64_t* playerCopper) {
+    TraderTradeResult result;
+
+    const TraderStockEntry* entry = nullptr;
+    for (const TraderStockEntry& e : trader.stock) {
+        if (e.item == deal.item) { entry = &e; break; }
+    }
+    if (!entry) {
+        result.reason = "item not in stock";
+        return result;
+    }
+    if (deal.side != "sell" && deal.side != "buy") {
+        result.reason = "bad deal";
+        return result;
+    }
+    if (deal.qty <= 0 || deal.price <= 0) {
+        result.reason = "bad deal";
+        return result;
+    }
+
+    const int64_t total = deal.price * deal.qty;
+    if (deal.side == "sell") {
+        if (deal.qty > entry->stock) {
+            result.reason = "not enough stock";
+            return result;
+        }
+        if (deal.price < entry->priceCopper / 2 || deal.price > entry->priceCopper + entry->priceCopper / 2) {
+            result.reason = "price outside band";
+            return result;
+        }
+        if (playerCopper && total > *playerCopper) {
+            result.reason = "not enough copper";
+            return result;
+        }
+    }
+
+    if (deal.side == "buy") {
+        // A buy pays the player: without the player's item map we cannot
+        // check they hold the item, so nothing may move.
+        if (!playerItems) {
+            result.reason = "player items unknown";
+            return result;
+        }
+        auto it = playerItems->find(deal.item);
+        if (it == playerItems->end() || it->second < deal.qty) {
+            result.reason = "player lacks item";
+            return result;
+        }
+    }
+
+    // Buy pays the player: the same lo..hi band caps the payout, checked before any mutation.
+    if (deal.side == "buy" &&
+        (deal.price < entry->priceCopper / 2 || deal.price > entry->priceCopper + entry->priceCopper / 2)) {
+        result.reason = "price outside band";
+        return result;
+    }
+
+    result.ok = true;
     return result;
 }
 
@@ -989,6 +1009,82 @@ TEST(TraderConverse, TimeoutFallsBack) {
 #else
     RunRefusalCase("sleep 5");
 #endif
+}
+
+TEST(TraderDeal, ValidateMatchesApplyTradeOnEveryRefusal) {
+    const struct {
+        const char* text;
+        std::string side;
+        std::string item;
+        int64_t qty;
+        int64_t price;
+        int64_t copper;
+        std::map<std::string, int64_t> items;
+        const char* reason;
+    } cases[] = {
+        { "offer warm\nTwo eggs for you.\nsell egg 2 120\n", "sell", "egg", 2, 120, 1000, { {"egg", 0} }, "" },
+        { "counter wry\nEggs for me.\nbuy egg 2 120\n", "buy", "egg", 2, 120, 0, { {"egg", 5} }, "" },
+        { "inform warm\nJust looking.\n-\n", "sell", "egg", 0, 0, 1000, {}, "no deal" },
+        { "offer warm\nToo many eggs.\nsell egg 40 120\n", "sell", "egg", 40, 120, 1000, { {"egg", 0} }, "not enough stock" },
+        { "offer warm\nEggs cost more.\nsell egg 1 300\n", "sell", "egg", 1, 300, 1000, { {"egg", 0} }, "price outside band" },
+        { "offer warm\nEggs cost less.\nsell egg 1 30\n", "sell", "egg", 1, 30, 1000, { {"egg", 0} }, "price outside band" },
+        { "counter wry\nNo shears.\nbuy shears 5 180\n", "buy", "shears", 5, 180, 1000, {}, "player lacks item" },
+        { "counter wry\nEggs cost more.\nbuy egg 3 300\n", "buy", "egg", 3, 300, 0, { {"egg", 5} }, "price outside band" },
+        { "offer warm\nOnly a few.\nsell egg 2 120\n", "sell", "egg", 2, 120, 100, { {"egg", 0} }, "not enough copper" },
+        { "offer warm\nNo grain.\nsell grain 1 10\n", "sell", "grain", 1, 10, 1000, { {"egg", 0} }, "item not in stock" },
+        { "offer warm\nWeird.\nsell egg 0 0\n", "x", "egg", 0, 0, 1000, { {"egg", 0} }, "bad deal line" }
+    };
+
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.text);
+
+        TraderRecord validateTrader = MakeRecord();
+        int64_t validateCopper = c.copper;
+        const TradeDeal deal{ c.side, c.item, c.qty, c.price };
+        const TraderTradeResult validateResult = Trader_ValidateDeal(validateTrader, deal, &c.items, &validateCopper);
+
+        TraderRecord applyTrader = MakeRecord();
+        int64_t applyCopper = c.copper;
+        std::map<std::string, int64_t> applyItems = c.items;
+        const TraderTradeResult applyResult = Trader_ApplyTrade(applyTrader, &applyCopper, &applyItems, c.text);
+
+        if (c.reason && (std::string(c.reason) == "no deal" || std::string(c.reason) == "bad deal line")) {
+            ASSERT_FALSE(applyResult.ok) << c.text;
+            EXPECT_EQ(applyResult.reason, c.reason) << c.text;
+            continue;
+        }
+
+        EXPECT_EQ(applyResult.ok, validateResult.ok) << c.text;
+        EXPECT_EQ(applyResult.reason, validateResult.reason) << c.text;
+
+        if (c.reason[0] == '\0') {
+            EXPECT_TRUE(applyResult.ok) << c.text;
+        } else {
+            ASSERT_FALSE(applyResult.ok) << c.text;
+            EXPECT_EQ(applyResult.reason, c.reason) << c.text;
+        }
+    }
+}
+
+TEST(TraderDeal, NullCopperSkipsTheCopperCheck) {
+    const TraderRecord trader = MakeRecord();  // egg: price 120, band lo 60 hi 180, stock 32
+    const TradeDeal deal{ "sell", "egg", 2, 120 };
+
+    {
+        int64_t copper = 100;
+        TraderTradeResult res = Trader_ValidateDeal(trader, deal, nullptr, &copper);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.reason, "not enough copper");
+        EXPECT_EQ(copper, 100);
+    }
+
+    {
+        int64_t copper = 100;
+        TraderTradeResult res = Trader_ValidateDeal(trader, deal, nullptr, nullptr);
+        EXPECT_TRUE(res.ok) << res.reason;
+        EXPECT_EQ(res.reason, "");
+        EXPECT_EQ(copper, 100);
+    }
 }
 
 TEST(TraderConverse, UsesConversationHistory) {

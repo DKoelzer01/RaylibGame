@@ -31,6 +31,10 @@ RSI_STATE="${RSI_STATE:-${HOME}/rsi-loop-a/$(date -u +%F)}"
 RSI_MAX_ROUNDS="${RSI_MAX_ROUNDS:-20}"
 RSI_MAX_HOURS="${RSI_MAX_HOURS:-6}"
 
+# Per-run id (date + start epoch + pid) so round caps and summary count only this run.
+RSI_RUN_ID="${RSI_RUN_ID:-$(date -u +%F)-$(date -u +%s)-$$}"
+export RSI_RUN_ID
+
 # Resolve sibling scripts, allowing callers to override individual scripts.
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 CONFIG_SPACE=${RSI_CONFIG_SPACE:-$SCRIPT_DIR/config_space.sh}

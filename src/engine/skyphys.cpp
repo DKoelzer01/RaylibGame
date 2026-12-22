@@ -1,5 +1,6 @@
 #include "skyphys.h"
 #include "gpumem.h"
+#include "startphases.h"
 #include "utils/logger.h"
 #include "envflag.h"
 
@@ -171,6 +172,7 @@ void main()
     GLuint Program(const std::string& common, const char* body, const char* name)
     {
         const std::string fs = "#version 430\n" + common + body;
+        const StartPhases::Timed timed("shaders-raster-cold", "raster compiles"); // (#2433)
         const unsigned v = rlCompileShader(kVs, RL_VERTEX_SHADER), f = rlCompileShader(fs.c_str(), RL_FRAGMENT_SHADER);
         const unsigned p = (v && f) ? rlLoadShaderProgram(v, f) : 0;
         glDeleteShader(v); glDeleteShader(f); // (#3043) the linked program keeps its own reference; the objects are not needed after linking
@@ -254,6 +256,16 @@ void main()
         if (lm >= 0) { glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, S.multi.tex); glUniform1i(lm, 1); }
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
+}
+
+// #4828: the tuned sun-elevation adapt of resources/skyphys.glsl:109 (SkyPhysSky's `adapt`, #897/#142) as branchless
+// C++, identical for every s in [-1, 1] (each smoothstep clamps, so the product equals the shader's s < 0.087 branch).
+// The seam for #4828's exposure part: unit tests pin it, later slices feed it to the haze LUT pass and the tone map.
+float SkyPhys_ExposureAdapt(float s)
+{
+    const auto ss = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
+    const auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
+    return mix(3.5f, 1.0f, ss(-0.05f, 0.087f, s)) * mix(1.0f / 3.5f, 1.0f, ss(-0.2f, -0.05f, s)) * mix(1.0f, 0.7f, ss(0.087f, 0.3f, s));
 }
 
 bool SkyPhys_On()
@@ -354,5 +366,36 @@ TEST(SkyPhysEnv, TheDocumentedOffValuesTurnItOff) {
     unsetenv(name);
 #endif
     EXPECT_TRUE(EnvOn()) << "unset: the default";
+}
+
+TEST(SkyPhysExposure, ClosedFormMatchesTheTunedCurve) {
+    // chain transcribes resources/skyphys.glsl:109 verbatim (SkyPhysSky's `adapt`, #897/#142).
+    auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
+    auto smoothstep = [](float edge0, float edge1, float x) {
+        float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+    auto chain = [&](float s) -> float {
+        if (s < 0.087f) {
+            return mix(3.5f, 1.0f, smoothstep(-0.05f, 0.087f, s))
+                 * mix(1.0f / 3.5f, 1.0f, smoothstep(-0.2f, -0.05f, s));
+        } else {
+            return 1.0f
+                 * mix(1.0f, 0.7f, smoothstep(0.087f, 0.3f, s));
+        }
+    };
+
+    // 101 sample points from -1.0 to 1.0 in steps of 0.02.
+    for (int i = 0; i <= 100; ++i) {
+        float s = -1.0f + i * 0.02f;
+        EXPECT_NEAR(SkyPhys_ExposureAdapt(s), chain(s), 1e-4f) << "s=" << s;
+    }
+
+    // Anchor values at key transitions.
+    EXPECT_NEAR(SkyPhys_ExposureAdapt(-0.2f), 1.0f, 1e-4f);
+    EXPECT_NEAR(SkyPhys_ExposureAdapt(-0.05f), 3.5f, 1e-4f);
+    EXPECT_NEAR(SkyPhys_ExposureAdapt(0.087f), 1.0f, 1e-4f);
+    EXPECT_NEAR(SkyPhys_ExposureAdapt(0.3f), 0.7f, 1e-4f);
+    EXPECT_NEAR(SkyPhys_ExposureAdapt(1.0f), 0.7f, 1e-4f);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

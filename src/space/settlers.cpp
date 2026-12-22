@@ -6,6 +6,7 @@
 // True when the part type belongs in one of the three goal lists.
 static bool IsGoalPart(PartType t) {
     return t == PartType::Bed
+        || t == PartType::Table || t == PartType::Bench
         || t == PartType::Cauldron || t == PartType::Campfire
         || t == PartType::Anvil || t == PartType::Kiln || t == PartType::Bloomery || t == PartType::ForgeHammer;
 }
@@ -13,8 +14,8 @@ static bool IsGoalPart(PartType t) {
 // Which goal list a part type goes into.
 static std::vector<Vector3>& GoalList(SettlerGoals& g, PartType t) {
     if (t == PartType::Bed) return g.bed;
-    if (t == PartType::Anvil || t == PartType::Kiln || t == PartType::Bloomery || t == PartType::ForgeHammer) return g.work;
-    return g.table; // Cauldron, Campfire: no Table part type exists yet
+    if (t == PartType::Bench || t == PartType::Anvil || t == PartType::Kiln || t == PartType::Bloomery || t == PartType::ForgeHammer) return g.work;
+    return g.table; // Table, Cauldron, Campfire (#3775: Table exists, src/engine/plots.h:90)
 }
 
 SettlerGoals Settler_Goals(const Plot& plot) {
@@ -30,9 +31,16 @@ SettlerGoals Settler_Goals(const Plot& plot) {
     return goals;
 }
 
+// Settler_GoalsFor's cache: a body's goals and the cell count they were built from.
+static std::unordered_map<const Planetoid*, SettlerGoals> cache;
+static std::unordered_map<const Planetoid*, size_t> cacheCellCounts;
+
+void Settler_GoalsReset() {
+    cache.clear();
+    cacheCellCounts.clear();
+}
+
 const SettlerGoals& Settler_GoalsFor(const Planetoid& body) {
-    static std::unordered_map<const Planetoid*, SettlerGoals> cache;
-    static std::unordered_map<const Planetoid*, size_t> cacheCellCounts;
     const Plot* plot = body.plots && !body.plots->plots.empty() ? body.plots->plots.front().get() : nullptr;
     const size_t cells = plot ? plot->cells.size() : 0;
     const auto hit = cache.find(&body);
@@ -57,6 +65,17 @@ TEST(SettlerGoals, OnePointPerBedKitchenAndWorkshopPart) {
     EXPECT_EQ(g.table.size(), 1u);
     EXPECT_EQ(g.work.size(), 1u);
     EXPECT_FLOAT_EQ(Vector3Distance(g.bed[0], g.bed[1]), kCellSize);
+}
+
+TEST(SettlerGoals, TableAndBenchMapToTableAndWork) {
+    Plot p;
+    p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    ASSERT_GE(p.place(Part{ PartType::Table, { 8, 1, 1 }, 0, 0 }), 0);
+    ASSERT_GE(p.place(Part{ PartType::Bench, { 10, 1, 1 }, 0, 0 }), 0); // one cell each (src/engine/plots.cpp:574)
+    const SettlerGoals g = Settler_Goals(p);
+    EXPECT_EQ(g.table.size(), 1u); // the Table only: the Bench is a work point
+    EXPECT_EQ(g.work.size(), 1u);
+    EXPECT_EQ(g.bed.size(), 0u);
 }
 
 TEST(SettlerGoals, AnEmptyPlotGivesNoGoals) {

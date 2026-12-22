@@ -20,3 +20,8 @@ diving_suit T6, survey_scanner T6).
 **What to do:** when adding or renaming a recipe, grep `research.txt` for `unlocks recipe:<id>` and confirm the id exists in
 `items.txt`/`materials.txt` and `recipes.txt`. The only test that can catch a missing item is
 `ItemDBData.EveryRecipeItemResolves`, and only when a recipe line references it.
+
+#4234 added the recipes/research-unlocks-resolve scenario (`tests/scenarios/recipes_research_unlocks_resolve.cpp`): it parses
+every `unlocks recipe:<id>` token in `resources/data/research.txt` and fails unless each id is an output of a `recipes.txt` or
+`machine_recipes.txt` row, or is listed in the file's `kKnownGaps` allowlist; it also fails when a listed id starts resolving,
+so the allowlist must be updated in the same change that adds the row.
