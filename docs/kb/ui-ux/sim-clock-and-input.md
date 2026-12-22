@@ -1,6 +1,6 @@
 ---
 id: ui-ux.sim-clock-and-input
-title: Fixed 60 Hz sim steps, PlayerInput and PlayerSession (and the two rules: PlayerInput only, sim time only)
+title: "Fixed 60 Hz sim steps, PlayerInput and PlayerSession (and the two rules: PlayerInput only, sim time only)"
 kind: subsystem
 area: ui-ux
 topics: [multiplayer, input, sim, determinism]
