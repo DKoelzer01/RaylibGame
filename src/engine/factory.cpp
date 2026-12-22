@@ -6772,6 +6772,98 @@ TEST(Factory, AStruckHeadCarriesTheForgedQuality) {
     plots.clear(); plotIndexDirty = true;
 }
 
+// (#1473) Every part material with an ingot has all eight head parts: an item, an anvil recipe from its ingot, a haftable
+// copy (disassembly: the test below). A new metal row fails here until it gets heads or joins the list of the ones left out.
+TEST(Factory, EveryHeadMetalHasItsHeadsAndAnvilRecipes) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    // lead and brass: no better than a stone / steel head; invar and electrum: no ruling; bronze is cast and titanium hand made
+    const std::set<std::string> leftOut = { "lead", "brass", "invar", "electrum", "bronze", "titanium" };
+    const std::pair<const char*, const char*> parts[] = {
+        { "pick_head", "tool_pickaxe" }, { "shovel_head", "tool_shovel" }, { "axe_head", "tool_axe" }, { "hoe_head", "tool_hoe" },
+        { "blade", "weapon_sword" }, { "spearhead", "weapon_spear" }, { "mace_head", "weapon_mace" }, { "hammer_head", "tool_hammer" } };
+    int metals = 0;
+    for (const std::string& m : Composed_MaterialIds()) {
+        const std::string ingot = m + "_ingot";
+        if (leftOut.count(m) || !itemDB.find(ingot.c_str())) continue;
+        ++metals;
+        // silver is a tier 2 tool that forges like bronze
+        EXPECT_EQ(Forge_MetalTier(m), m == "silver" ? Forge_MetalTier("bronze") : Composed_Material(m)->tier) << m;
+        for (const auto& [part, cls] : parts) {
+            const std::string head = m + "_" + part;
+            ASSERT_NE(itemDB.find(head.c_str()), nullptr) << head;
+            int found = 0;
+            for (const auto& r : tables.recipes)
+                if (r.machine == PartType::Anvil && !r.out.empty() && r.out[0].item == tables.item(head.c_str()) && !r.in.empty() && r.in[0].item == tables.item(ingot.c_str())) ++found;
+            EXPECT_EQ(found, 1) << head;
+            EXPECT_NE(Composed_FromParts(cls, { head }), "") << head;
+        }
+    }
+    EXPECT_EQ(metals, 10) << "iron, steel and the eight of #1473";
+}
+
+// (#5324) Every composed tool and weapon of every head metal, made with its class's head count (assembly_slots.txt), gives
+// back no more of any metal than its heads cost (no handle or binding item is metal: the default ones are never paid for).
+TEST(Factory, DisassemblyNeverReturnsMoreMetalThanTheItemTook) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Disassembly_Load());
+    std::map<std::string, int> heads; // class -> head parts one copy takes
+    std::ifstream slots("resources/data/assembly_slots.txt");
+    for (std::string line; std::getline(slots, line);) {
+        std::istringstream in(line);
+        std::string cls, bar, part; int n = 0;
+        if (in >> cls >> bar >> part >> bar >> n && cls[0] != '#') heads[cls] = n;
+    }
+    ASSERT_EQ(heads.size(), 10u);
+    // The ingots of `metal` one head takes: forged at the anvil, cast in the kiln (bronze) or made by hand (titanium); -1: no recipe
+    auto headCost = [&](const std::string& metal, const std::string& part) {
+        const std::string head = metal + "_" + part;
+        const int ingot = tables.item((metal + "_ingot").c_str());
+        for (const auto& r : tables.recipes) {
+            if (r.out.empty()) continue;
+            const std::string out = tables.name(r.out[0].item);
+            if (out != head && out != "rough_" + head) continue;
+            for (const auto& in : r.in) if (in.item == ingot) return (int)in.count;
+        }
+        std::ifstream hand("resources/data/recipes.txt");
+        for (std::string line; std::getline(hand, line);) {
+            std::istringstream in(line);
+            std::string out, n, eq, item; int count = 0;
+            if (in >> out >> n >> eq >> item >> count && out == head && item == metal + "_ingot") return count;
+        }
+        return -1;
+    };
+    const char* metals[] = { "bronze", "iron", "steel", "titanium", "copper", "zinc", "gold", "nickel", "silver", "chromium", "aluminium", "tungsten" };
+    for (const std::string m : metals) {
+        for (const auto& [cls, count] : heads) {
+            const ComposedClass* c = Composed_Class(cls);
+            ASSERT_NE(c, nullptr) << cls;
+            std::string part = c->headPart;
+            std::replace(part.begin(), part.end(), ' ', '_');
+            int cost = headCost(m, part);
+            // No recipe (titanium weapons, bronze shovel and hoe: found only): bounded by what the iron one costs
+            if (cost < 0) cost = headCost("iron", part);
+            ASSERT_GT(cost, 0) << m << " " << part;
+            const std::string data = Composed_FromParts(cls, { m + "_" + part });
+            ASSERT_NE(data, "") << m << " " << cls;
+            DisassemblyEntry e;
+            ASSERT_TRUE(Disassembly_Composed(cls, data, e)) << m << " " << cls;
+            int back = 0;
+            for (const DisassemblyPart& p : e.parts) {
+                const bool ingot = p.item.size() > 6 && p.item.compare(p.item.size() - 6, 6, "_ingot") == 0;
+                if (!ingot) continue;
+                EXPECT_EQ(p.item, m + "_ingot") << m << " " << cls << ": a metal that was never put in";
+                back += p.count;
+            }
+            EXPECT_GT(back, 0) << m << " " << cls;
+            EXPECT_LE(back, cost * count) << m << " " << cls << ": disassembly must not make ingots";
+        }
+    }
+}
+
 // (#5043) A placed anvil's step is its tier: a steel anvil caps a struck head at Forge_AnvilCap steel, a tungsten steel one at its
 // value (GUESS caps); both anvils and their recipes are in the data.
 TEST(Factory, ASteelAndATungstenSteelAnvilRaiseTheForgeCap) {
