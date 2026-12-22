@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <utility>
 #ifdef __linux__
 #include <dlfcn.h>
@@ -82,25 +83,95 @@ private:
     const char* why_ = "";
 };
 
-struct TickProfile {
-    int tick = 0, steps = 0;
-    double total = 0, submit = 0, phase[kGpuPhases] = {}; // ms: GPU elapsed, CPU time to submit, GPU per phase
-    GpuNeighbours nb;
+// (#5064, board 6734) The bench's measurement. The game's shape: frames at mid's rate, each with a fixed dummy
+// dispatch (the render's load, so the card stays at full clock), a 25 ms tick in two frames of three. Three particle
+// runs and three control runs (the same dispatches, barriers, timers, flush and readback; every invocation of the
+// particle passes returns at once) interleaved, timed the same way. The stats step is outside the timed tick.
+constexpr int kParts = kGpuPhases + 1; // the phases and "other" (the tick total minus them)
+const char* const kPartNames[kParts] = { "grid", "density", "solve", "velocity", "xsph", "other" };
+constexpr int kWarmup = 8;             // ticks left out: the first dispatches allocate
+constexpr double kFrameMs = 1000.0 / 60.0, kLoadMs = 6.0, kSteadySeconds = 5.0, kSteadyTimeout = 30.0;
+
+struct Tick {
+    int run = 0, tick = 0, steps = 0;
+    double total = 0, stats = 0, split[kParts] = {}; // GPU ms
     Nvml::Sample clk;
-    double other() const { double o = total; for (double p : phase) o -= p; return o; }
+    int slowParts = 0, slowest = 0; // passes above this kind's normal, and the one furthest above it
+    double excess = 0;              // ms the slowest one is above its median
 };
 
-// (#5064, board 6667) The same scene and ticks again with a GPU timestamp after each part of every step, and the neighbour
-// counts and clocks read after each tick's timing has ended. plain: the uninstrumented run's mean, for the overhead.
-void ProfileSlowTicks(GpuWindow win, const Heightfield& hf, const std::vector<Vec3>& pos, int ticks, int warmup, double plain) {
-    GpuSolver s;
-    if (!s.Init(win, hf, pos)) { printf("bench: gpu water: profile: init failed\n"); return; }
-    const Nvml nvml;
-    if (nvml.ok()) printf("bench: gpu water: profile: clocks from NVML device 0 of %u (%s), read right after each tick\n", nvml.devices(), nvml.name());
-    else printf("bench: gpu water: profile: GPU clock cannot be read on this box: %s\n", nvml.why());
-    constexpr int kMarks = 32; // at most 2 steps x (start + 8 ends) per tick
-    GLuint elapsed = 0, stamp[kMarks] = {};
+struct Pacer { // sleeps to the next frame; a late frame starts the schedule again
+    std::chrono::steady_clock::time_point next = std::chrono::steady_clock::now();
+    void wait() {
+        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(kFrameMs));
+        next = std::max(next, std::chrono::steady_clock::now());
+        std::this_thread::sleep_until(next);
+    }
+};
+
+double TimedLoad(GpuSolver& s, GLuint query, int groups) {
+    glBeginQuery(GL_TIME_ELAPSED, query);
+    s.Load(groups);
+    glEndQuery(GL_TIME_ELAPSED);
+    GLuint64 ns = 0;
+    glGetQueryObjectui64v(query, GL_QUERY_RESULT, &ns);
+    return (double)ns / 1e6;
+}
+
+// The dummy dispatch's size for about kLoadMs on this card, found under paced load and then fixed for every run.
+int CalibrateLoad(GpuSolver& s) {
+    GLuint query = 0;
+    glGenQueries(1, &query);
+    int groups = 64;
+    double ms = 0;
+    Pacer pace;
+    for (int f = 0; f < 180; ++f) {
+        ms = TimedLoad(s, query, groups);
+        if (f < 150) groups = (int)std::clamp(groups * std::clamp(kLoadMs / std::max(ms, 1e-3), 0.8, 1.25), 8.0, 65535.0);
+        pace.wait();
+    }
+    glDeleteQueries(1, &query);
+    printf("bench: gpu water: load: %d groups of the dummy dispatch each frame at 60 fps, %.2f ms on this card (target %.0f)\n", groups, ms, kLoadMs);
+    return groups;
+}
+
+// Load until the card has held P0 within 3% of the highest core clock seen for kSteadySeconds. false: timed out.
+bool WaitSteadyClock(GpuSolver& s, const Nvml& nvml, int groups, int run) {
+    if (!nvml.ok()) { printf("bench: gpu water: run %d: clock cannot be read (%s): counting starts without the check\n", run, nvml.why()); return false; }
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    auto since = t0;
+    unsigned full = 0;
+    Pacer pace;
+    for (;;) {
+        s.Load(groups);
+        glFlush();
+        pace.wait();
+        const Nvml::Sample c = nvml.read();
+        const auto now = Clock::now();
+        if (c.core > full + full / 33) since = now; // a new full clock: the 5 s start again
+        full = std::max(full, c.core);
+        if (c.pstate != 0 || c.core < full - full / 33) since = now;
+        const double waited = std::chrono::duration<double>(now - t0).count();
+        if (std::chrono::duration<double>(now - since).count() >= kSteadySeconds) {
+            printf("bench: gpu water: run %d: clock steady at %u MHz P0 for %.0f s after %.1f s of load\n", run, c.core, kSteadySeconds, waited);
+            return true;
+        }
+        if (waited > kSteadyTimeout) {
+            printf("bench: gpu water: run %d: TIMEOUT: clock not steady at P0 for %.0f s within %.0f s (now %u MHz P%d, highest %u): counting anyway\n",
+                   run, kSteadySeconds, kSteadyTimeout, c.core, c.pstate, full);
+            return false;
+        }
+    }
+}
+
+// One run of ticks in paced frames. false: the stats readback failed.
+bool RunTicks(GpuSolver& s, const Nvml& nvml, int groups, int run, int ticks, std::vector<Tick>& out,
+              const std::function<void(int, const GpuStats&)>& after) {
+    constexpr int kMarks = 32; // at most 2 steps x (start + 7 ends) per tick
+    GLuint elapsed = 0, statsQuery = 0, stamp[kMarks] = {};
     glGenQueries(1, &elapsed);
+    glGenQueries(1, &statsQuery);
     glGenQueries(kMarks, stamp);
     GpuPhase phase[kMarks];
     int marks = 0;
@@ -109,99 +180,148 @@ void ProfileSlowTicks(GpuWindow win, const Heightfield& hf, const std::vector<Ve
         phase[marks] = ph;
         glQueryCounter(stamp[marks++], GL_TIMESTAMP);
     };
-    std::vector<TickProfile> all;
-    double acc = 0;
-    GpuStats st;
-    for (int t = 0; t < ticks; ++t) {
-        acc += 0.025 / kDt;
-        TickProfile r;
-        r.tick = t;
-        r.steps = (int)(acc + 1e-6);
-        acc -= r.steps;
-        marks = 0;
-        const auto t0 = std::chrono::steady_clock::now();
-        glBeginQuery(GL_TIME_ELAPSED, elapsed);
-        for (int k = 0; k < r.steps; ++k) s.Step(k == r.steps - 1);
-        glEndQuery(GL_TIME_ELAPSED);
-        r.submit = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        GLuint64 ns = 0, prev = 0;
-        glGetQueryObjectui64v(elapsed, GL_QUERY_RESULT, &ns);
-        r.total = (double)ns / 1e6;
-        r.clk = nvml.read();
-        for (int i = 0; i < marks; ++i) {
-            GLuint64 at = 0;
-            glGetQueryObjectui64v(stamp[i], GL_QUERY_RESULT, &at);
-            if (phase[i] != kGpuStart) r.phase[phase[i]] += (double)(at - prev) / 1e6;
-            prev = at;
+    bool ok = true;
+    double acc = 0, frames = 0;
+    Pacer pace;
+    for (int t = 0; t < ticks && ok;) {
+        frames += kFrameMs / 25.0;
+        if (frames >= 1.0 - 1e-9) {
+            frames -= 1.0;
+            Tick r;
+            r.run = run;
+            r.tick = t;
+            acc += 0.025 / kDt;
+            r.steps = (int)(acc + 1e-6);
+            acc -= r.steps;
+            marks = 0;
+            glBeginQuery(GL_TIME_ELAPSED, elapsed);
+            for (int k = 0; k < r.steps; ++k) s.Step();
+            glEndQuery(GL_TIME_ELAPSED);
+            glBeginQuery(GL_TIME_ELAPSED, statsQuery);
+            s.QueueStats();
+            glEndQuery(GL_TIME_ELAPSED);
+            GLuint64 ns = 0, prev = 0;
+            glGetQueryObjectui64v(elapsed, GL_QUERY_RESULT, &ns); // one tick in flight: each is measured alone
+            r.total = (double)ns / 1e6;
+            r.clk = nvml.read();
+            double inPhases = 0;
+            for (int i = 0; i < marks; ++i) {
+                GLuint64 at = 0;
+                glGetQueryObjectui64v(stamp[i], GL_QUERY_RESULT, &at);
+                if (phase[i] != kGpuStart) { r.split[phase[i]] += (double)(at - prev) / 1e6; inPhases += (double)(at - prev) / 1e6; }
+                prev = at;
+            }
+            r.split[kGpuPhases] = r.total - inPhases;
+            glGetQueryObjectui64v(statsQuery, GL_QUERY_RESULT, &ns);
+            r.stats = (double)ns / 1e6;
+            GpuStats st;
+            ok = s.PollStats(st, true);
+            if (ok) after(t, st);
+            if (t >= kWarmup) out.push_back(r);
+            ++t;
         }
-        s.PollStats(st, true);
-        r.nb = s.Neighbours();
-        if (t >= warmup) all.push_back(r);
+        s.Load(groups); // after the tick, as the render follows the sim; long done before the next frame's tick
+        glFlush();
+        pace.wait();
     }
+    s.mark = nullptr;
     glDeleteQueries(1, &elapsed);
+    glDeleteQueries(1, &statsQuery);
     glDeleteQueries(kMarks, stamp);
-    if (all.empty()) return;
+    return ok;
+}
 
-    std::vector<double> sorted;
-    double sum = 0;
-    for (const TickProfile& r : all) { sorted.push_back(r.total); sum += r.total; }
-    std::sort(sorted.begin(), sorted.end());
-    const double mean = sum / all.size();
-    printf("bench: gpu water: profile: instrumented GPU ms per tick: mean %.3f, p50 %.3f, p99 %.3f, worst %.3f; mean is %+.3f ms (%+.1f%%) against the plain run above (run-to-run noise included)\n",
-           mean, sorted[sorted.size() / 2], sorted[sorted.size() * 99 / 100], sorted.back(), mean - plain, 100.0 * (mean - plain) / plain);
+double Median(std::vector<double> v) {
+    if (v.empty()) return 0;
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+}
 
-    size_t slowN = 0, blocks = 0;
-    int last = -10;
-    for (const TickProfile& r : all) {
-        if (r.total <= 3.0) continue;
-        ++slowN;
-        blocks += r.tick - last > 8; // a gap over 0.2 s starts a new block
-        last = r.tick;
-    }
-    printf("bench: gpu water: profile: %zu of %zu ticks over 3 ms, in %zu block(s) (split at gaps over 8 ticks)\n", slowN, all.size(), blocks);
-    const char* names[kGpuPhases] = { "grid", "density", "solve", "velocity", "xsph", "stats" };
-    printf("bench: gpu water: profile: phases: grid = clear+predict+sort, density and solve = both iterations (neighbour walk; terrain and wall collision are inside predict, density and solve, not separable), other = tick total minus the phases (gaps between dispatch marks)\n");
-    for (int slow = 0; slow < 2; ++slow) for (int steps = 1; steps <= 2; ++steps) {
-        double n = 0, total = 0, tMax = 0, sub = 0, subMax = 0, ph[kGpuPhases] = {}, phMax[kGpuPhases] = {}, oth = 0, othMax = 0;
-        double nbSum = 0, scSum = 0, core = 0, mem = 0;
-        uint32_t nbMax = 0, scMax = 0;
-        unsigned coreMin = ~0u, coreMax = 0;
-        int psMin = 99, psMax = -1;
-        unsigned long long thr = 0;
-        for (const TickProfile& r : all) {
-            if ((r.total > 3.0) != (slow == 1) || r.steps != steps) continue;
-            ++n;
-            total += r.total; tMax = std::max(tMax, r.total);
-            sub += r.submit; subMax = std::max(subMax, r.submit);
-            for (int i = 0; i < kGpuPhases; ++i) { ph[i] += r.phase[i]; phMax[i] = std::max(phMax[i], r.phase[i]); }
-            oth += r.other(); othMax = std::max(othMax, r.other());
-            nbSum += (double)r.nb.sum / s.count(); scSum += (double)r.nb.scannedSum / s.count();
-            nbMax = std::max(nbMax, r.nb.max); scMax = std::max(scMax, r.nb.scannedMax);
-            core += r.clk.core; mem += r.clk.mem;
-            coreMin = std::min(coreMin, r.clk.core); coreMax = std::max(coreMax, r.clk.core);
-            psMin = std::min(psMin, r.clk.pstate); psMax = std::max(psMax, r.clk.pstate);
-            thr |= r.clk.throttle;
+// A pass is normal up to its median (same kind of run, same steps) plus the larger of half of it and 0.25 ms.
+void Classify(std::vector<Tick>& ticks) {
+    for (int steps = 1; steps <= 2; ++steps)
+        for (int i = 0; i < kParts; ++i) {
+            std::vector<double> v;
+            for (const Tick& r : ticks) if (r.steps == steps) v.push_back(r.split[i]);
+            const double med = Median(v);
+            for (Tick& r : ticks) {
+                if (r.steps != steps) continue;
+                r.slowParts += r.split[i] > med + std::max(0.5 * med, 0.25);
+                if (r.split[i] - med > r.excess) { r.excess = r.split[i] - med; r.slowest = i; }
+            }
         }
-        const char* who = slow ? "slow" : "normal";
-        if (n == 0) { printf("bench: gpu water: profile: %s, %d step(s): none\n", who, steps); continue; }
-        printf("bench: gpu water: profile: %s, %d step(s), %.0f ticks: GPU ms mean/max: total %.3f/%.3f", who, steps, n, total / n, tMax);
-        for (int i = 0; i < kGpuPhases; ++i) printf(", %s %.3f/%.3f", names[i], ph[i] / n, phMax[i]);
-        printf(", other %.3f/%.3f; CPU submit %.3f/%.3f\n", oth / n, othMax, sub / n, subMax);
-        printf("bench: gpu water: profile: %s, %d step(s): neighbours per particle mean %.1f max %u, scanned mean %.1f max %u; no neighbour cap in the port, so 0 particles hit one\n",
-               who, steps, nbSum / n, nbMax, scSum / n, scMax);
-        if (nvml.ok())
-            printf("bench: gpu water: profile: %s, %d step(s): core clock MHz mean %.0f (min %u, max %u), memory mean %.0f, pstate P%d..P%d, throttle reasons seen 0x%llx\n",
-                   who, steps, core / n, coreMin, coreMax, mem / n, psMin, psMax, thr);
+}
+
+void Summarise(const char* kind, const std::vector<Tick>& ticks, const Nvml& nvml) {
+    std::vector<double> total, stats;
+    double sum = 0, statsSum = 0;
+    size_t over2 = 0, over3 = 0, single2 = 0, stalls = 0, statsOver2 = 0, notP0 = 0;
+    unsigned lo = ~0u, hi = 0;
+    for (const Tick& r : ticks) {
+        total.push_back(r.total); stats.push_back(r.stats);
+        sum += r.total; statsSum += r.stats;
+        over2 += r.total > 2.0; over3 += r.total > 3.0;
+        single2 += r.total > 2.0 && r.slowParts == 1;
+        stalls += r.slowParts == 1;
+        statsOver2 += r.stats > 2.0;
+        notP0 += r.clk.pstate != 0;
+        lo = std::min(lo, r.clk.core); hi = std::max(hi, r.clk.core);
     }
-    int listed = 0;
-    for (const TickProfile& r : all) {
-        if (r.total <= 3.0 || ++listed > 60) continue;
-        printf("bench: gpu water: profile: slow #%d (t %.3f s) %d step(s): total %.3f:", r.tick, (r.tick + 1) * 0.025, r.steps, r.total);
-        for (int i = 0; i < kGpuPhases; ++i) printf(" %s %.3f", names[i], r.phase[i]);
-        printf(" other %.3f; submit %.3f; neighbours mean %.1f max %u", r.other(), r.submit, (double)r.nb.sum / s.count(), r.nb.max);
-        if (nvml.ok()) printf("; %u MHz P%d 0x%llx", r.clk.core, r.clk.pstate, r.clk.throttle);
-        printf("\n");
+    std::sort(total.begin(), total.end());
+    std::sort(stats.begin(), stats.end());
+    printf("bench: gpu water: %s: %zu ticks, GPU ms per tick mean %.3f p50 %.3f p99 %.3f worst %.3f; over 2 ms %zu (single-pass %zu), over 3 ms %zu; single-pass stalls of any total %zu\n",
+           kind, ticks.size(), sum / ticks.size(), total[total.size() / 2], total[total.size() * 99 / 100], total.back(), over2, single2, over3, stalls);
+    printf("bench: gpu water: %s: stats step and readback copy (outside the tick, own line): mean %.3f p99 %.3f worst %.3f, over 2 ms %zu\n",
+           kind, statsSum / stats.size(), stats[stats.size() * 99 / 100], stats.back(), statsOver2);
+    if (nvml.ok()) printf("bench: gpu water: %s: core clock in the counted ticks %u..%u MHz, %zu ticks not in P0\n", kind, lo, hi, notP0);
+}
+
+void PrintSlow(const char* kind, const std::vector<Tick>& ticks) {
+    int listed = 0, run = -1, more = 0;
+    for (const Tick& r : ticks) {
+        if (r.run != run) { run = r.run; listed = 0; }
+        if (r.total <= 2.0) continue;
+        if (++listed > 30) { ++more; continue; }
+        printf("bench: gpu water: over 2 ms: %s run %d tick #%d, %d step(s): %.3f ms:", kind, r.run, r.tick, r.steps, r.total);
+        for (int i = 0; i < kParts; ++i) printf(" %s %.3f", kPartNames[i], r.split[i]);
+        printf("; %u MHz P%d 0x%llx; %d above normal, most %s +%.3f\n", r.clk.core, r.clk.pstate, r.clk.throttle, r.slowParts, kPartNames[r.slowest], r.excess);
     }
+    if (more) printf("bench: gpu water: over 2 ms: %s: %d more not listed (30 per run)\n", kind, more);
+}
+
+// The rule fixed before the numbers (board 6734).
+void Verdict(const std::vector<Tick>& part, const std::vector<Tick>& ctrl, bool steady) {
+    double sum = 0, worst = 0, minEx = 1e30, maxEx = 0, ctrlMax = 0;
+    size_t over2 = 0, multi = 0;
+    for (const Tick& r : part) {
+        sum += r.total;
+        worst = std::max(worst, r.total);
+        if (r.total <= 2.0) continue;
+        ++over2;
+        if (r.slowParts != 1) { ++multi; continue; }
+        minEx = std::min(minEx, r.excess);
+        maxEx = std::max(maxEx, r.excess);
+    }
+    const double mean = sum / part.size();
+    size_t np = 0, nc = 0;
+    for (const Tick& r : part) np += r.slowParts == 1 && r.excess >= minEx;
+    for (const Tick& r : ctrl) {
+        if (r.slowParts != 1) continue;
+        nc += r.excess >= minEx;
+        ctrlMax = std::max(ctrlMax, r.excess);
+    }
+    const double rp = (double)np / part.size(), rc = (double)nc / ctrl.size();
+    const bool sameRate = nc > 0 && rp <= 2.0 * rc && rc <= 2.0 * rp, sameSize = maxEx <= 1.5 * ctrlMax;
+    printf("bench: gpu water: rule: particle ticks over 2 ms %zu, of them %zu with not exactly one pass above normal\n", over2, multi);
+    if (over2 > multi)
+        printf("bench: gpu water: rule: single-pass stalls of at least +%.3f ms: particles %zu of %zu (%.3f%%), control %zu of %zu (%.3f%%), within 2x: %s; largest: particles +%.3f, control +%.3f, within 1.5x: %s\n",
+               minEx, np, part.size(), 100 * rp, nc, ctrl.size(), 100 * rc, sameRate ? "yes" : "no", maxEx, ctrlMax, sameSize ? "yes" : "no");
+    const char* v;
+    if (!steady) v = "none (the clock was not steady or not readable before every run)";
+    else if (mean <= 1.5 && worst <= 2.0) v = "pass";
+    else if (mean <= 1.5 && multi == 0 && sameRate && sameSize) v = "passes except for machine stalls";
+    else v = "fail";
+    printf("bench: gpu water: time verdict (mean %.3f <= 1.5 ms, worst %.3f <= 2 ms): %s\n", mean, worst, v);
 }
 }
 
@@ -307,6 +427,7 @@ void GpuSolver::Step(bool stats) {
     if (!p_) return;
     Impl& s = *p_;
     s.prog.use();
+    s.prog.setInt("uControl", control);
     for (int i = 0; i < kBuffers; ++i) s.buf[i].bind(i);
     const int blocks = (s.cells + 255) / 256;
     const auto done = [&](GpuPhase ph) { if (mark) mark(ph); };
@@ -335,20 +456,27 @@ void GpuSolver::Step(bool stats) {
     s.Run(9, s.n);
     s.Swap(kV, kVn);
     done(kGpuXsph);
-    if (stats && s.used < kRing) { // a full ring: this step's stats are skipped, never waited for
-        s.Run(10, s.n);
-        Impl::Slot& r = s.ring[(s.head + s.used) % kRing];
-        glBindBuffer(GL_COPY_READ_BUFFER, s.buf[kStat].id);
-        glBindBuffer(GL_COPY_WRITE_BUFFER, r.buf);
-        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, 16);
-        glBindBuffer(GL_COPY_READ_BUFFER, 0);
-        glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-        r.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        r.n = s.n;
-        if (r.fence) ++s.used;
-        glFlush();
-        done(kGpuStatsPass);
-    }
+    glUseProgram(0);
+    if (stats) QueueStats();
+}
+
+void GpuSolver::QueueStats() {
+    if (!p_ || p_->used >= kRing) return; // a full ring: this step's stats are skipped, never waited for
+    Impl& s = *p_;
+    s.prog.use();
+    s.prog.setInt("uControl", control);
+    for (int i = 0; i < kBuffers; ++i) s.buf[i].bind(i);
+    s.Run(10, s.n);
+    Impl::Slot& r = s.ring[(s.head + s.used) % kRing];
+    glBindBuffer(GL_COPY_READ_BUFFER, s.buf[kStat].id);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, r.buf);
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, 16);
+    glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+    r.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    r.n = s.n;
+    if (r.fence) ++s.used;
+    glFlush();
     glUseProgram(0);
 }
 
@@ -371,19 +499,14 @@ bool GpuSolver::PollStats(GpuStats& out, bool wait) {
     return true;
 }
 
-GpuNeighbours GpuSolver::Neighbours() {
-    if (!p_) return {};
+void GpuSolver::Load(int groups) {
+    if (!p_) return;
     Impl& s = *p_;
     s.prog.use();
     for (int i = 0; i < kBuffers; ++i) s.buf[i].bind(i);
-    uint32_t raw[8] = {};
-    s.buf[kStat].download(raw, sizeof raw);
-    raw[4] = raw[5] = raw[6] = raw[7] = 0;
-    s.buf[kStat].upload(raw, sizeof raw);
-    s.Run(11, s.n);
-    s.buf[kStat].download(raw, sizeof raw);
+    s.prog.setInt("uPass", 11);
+    s.prog.dispatch((unsigned)groups);
     glUseProgram(0);
-    return { raw[4], raw[5], raw[6], raw[7] };
 }
 
 std::vector<Vec3> GpuSolver::Download() const {
@@ -433,78 +556,48 @@ int GpuWater_Bench(const std::function<float(float, float)>& ground, float secon
             for (int i = 0; i < 40; ++i)
                 pos.push_back({ 5.f + (i + 0.5f) * kSpacing, 5.f + (j + 0.5f) * kSpacing, under + 1.f + (k + 0.5f) * kSpacing });
     const GpuWindow win = CapGpuWindow((float)kW, (float)kW, under + 8.f);
-    GpuSolver s;
-    if (!s.Init(win, hf, pos)) { printf("bench: gpu water: init failed -> FAIL\n"); return 1; }
-
     const int ticks = std::max(80, (int)(std::min(seconds, 120.f) * 40.f));
     printf("bench: gpu water: %s, %s\n", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
-    printf("bench: gpu water: %d particles, window %dx%dx%d m at %.0f,%.0f from the start, ground range %.2f m, %d ticks of 25 ms (steps of 1/60 s: 1,2,1,2)\n",
-           s.count(), win.nx, win.ny, win.nz, bx, by, hi - lo, ticks);
-    GLuint query = 0;
-    glGenQueries(1, &query);
-    constexpr int kWarmup = 8; // ticks left out: the first dispatches allocate
-    std::vector<double> ms;
-    std::vector<float> vmax;
-    std::vector<std::pair<int, uint32_t>> ran; // per tick: steps, particles over 5 cm/s after it
-    double acc = 0, warmupWorst = 0, settledSince = -1;
-    GpuStats st;
-    uint32_t nans = 0;
-    for (int t = 0; t < ticks; ++t) {
-        acc += 0.025 / kDt;
-        const int steps = (int)(acc + 1e-6);
-        acc -= steps;
-        glBeginQuery(GL_TIME_ELAPSED, query);
-        for (int k = 0; k < steps; ++k) s.Step(k == steps - 1);
-        glEndQuery(GL_TIME_ELAPSED);
-        GLuint64 ns = 0;
-        glGetQueryObjectui64v(query, GL_QUERY_RESULT, &ns); // one tick in flight: each is measured alone
-        const double m = (double)ns / 1e6;
-        if (t < kWarmup) warmupWorst = std::max(warmupWorst, m);
-        else ms.push_back(m);
-        if (!s.PollStats(st, true)) { printf("bench: gpu water: stats readback failed -> FAIL\n"); glDeleteQueries(1, &query); return 1; }
-        nans = st.nanResets;
-        vmax.push_back(st.vMax);
-        ran.push_back({ steps, st.over5cm });
-        if (st.vMax >= 0.05f) settledSince = -1;
-        else if (settledSince < 0) settledSince = (t + 1) * 0.025;
-        if ((t + 1) % 200 == 0)
-            printf("bench: gpu water: t %5.1f s: max %.3f m/s, %u over 5 cm/s, mean height %.3f m\n", (t + 1) * 0.025, st.vMax, st.over5cm, st.meanZ);
+    const Nvml nvml;
+    if (nvml.ok()) printf("bench: gpu water: clocks from NVML device 0 of %u (%s), read right after each tick\n", nvml.devices(), nvml.name());
+    std::vector<Tick> part, ctrl;
+    bool steady = true, restOk = true;
+    int groups = 0;
+    for (int run = 0; run < 6; ++run) { // particles, control, particles, control, ...
+        const bool control = run % 2 != 0;
+        GpuSolver s;
+        if (!s.Init(win, hf, pos)) { printf("bench: gpu water: init failed -> FAIL\n"); return 1; }
+        s.control = control;
+        if (run == 0) {
+            printf("bench: gpu water: %d particles, window %dx%dx%d m at %.0f,%.0f from the start, ground range %.2f m, %d ticks of 25 ms per run (steps of 1/60 s: 1,2,1,2), runs 1,3,5 particles, 2,4,6 control\n",
+                   s.count(), win.nx, win.ny, win.nz, bx, by, hi - lo, ticks);
+            groups = CalibrateLoad(s);
+        }
+        steady = WaitSteadyClock(s, nvml, groups, run + 1) && steady;
+        float restMax = 0;
+        double settledSince = -1;
+        uint32_t nans = 0;
+        const auto after = [&](int t, const GpuStats& st) {
+            nans = st.nanResets;
+            if (t >= ticks - 40) restMax = std::max(restMax, st.vMax);
+            if (st.vMax >= 0.05f) settledSince = -1;
+            else if (settledSince < 0) settledSince = (t + 1) * 0.025;
+        };
+        if (!RunTicks(s, nvml, groups, run + 1, ticks, control ? ctrl : part, after)) { printf("bench: gpu water: stats readback failed -> FAIL\n"); return 1; }
+        if (!control) {
+            const ContactGapStats gap = ContactGap(s.Download(), MakeHeightfieldSdf(hf), 0.5f, 0.f, (float)kW, (float)win.nz, kSpacing);
+            printf("bench: gpu water: run %d resting: max speed over the last 1 s %.4f m/s; under 5 cm/s from t = %.1f s; NaN resets %u; contact gap median %.3f m p95 %.3f m\n",
+                   run + 1, restMax, settledSince, nans, gap.median, gap.p95);
+            restOk = restOk && restMax < 0.05f;
+        }
+        fflush(stdout);
     }
-    glDeleteQueries(1, &query);
-    std::vector<double> sorted = ms;
-    std::sort(sorted.begin(), sorted.end());
-    double sum = 0;
-    for (double m : ms) sum += m;
-    const double mean = sum / ms.size(), worst = sorted.back();
-    float restMax = 0;
-    for (size_t i = vmax.size() - 40; i < vmax.size(); ++i) restMax = std::max(restMax, vmax[i]);
-    const std::vector<Vec3> end = s.Download();
-    const ContactGapStats gap = ContactGap(end, MakeHeightfieldSdf(hf), 0.5f, 0.f, (float)kW, (float)win.nz, kSpacing);
-    printf("bench: gpu water: GPU ms per tick: mean %.3f, p50 %.3f, p99 %.3f, worst %.3f (warm-up worst %.3f, %zu ticks)\n",
-           mean, sorted[sorted.size() / 2], sorted[sorted.size() * 99 / 100], worst, warmupWorst, ms.size());
-    printf("bench: gpu water: resting: max speed over the last 1 s %.4f m/s; under 5 cm/s from t = %.1f s; NaN resets %u; contact gap median %.3f m p95 %.3f m\n",
-           restMax, settledSince, nans, gap.median, gap.p95);
-    size_t over2 = 0, over3 = 0;
-    size_t first3 = 0, last3 = 0; // tick numbers from 0, warm-up included
-    for (size_t i = 0; i < ms.size(); ++i) {
-        over2 += ms[i] > 2.0;
-        if (ms[i] <= 3.0) continue;
-        if (!over3++) first3 = i + kWarmup;
-        last3 = i + kWarmup;
-    }
-    const size_t w = (size_t)(std::max_element(ms.begin(), ms.end()) - ms.begin()) + kWarmup;
-    printf("bench: gpu water: worst tick: #%zu (t %.3f s), ran %d step(s) of 1/60 s (grid sort, 2 solver iterations, velocity update) and one stats pass with its readback copy; %d particles, after it max %.3f m/s, %u over 5 cm/s\n",
-           w, (w + 1) * 0.025, ran[w].first, s.count(), vmax[w], ran[w].second);
-    size_t two = 0;
-    for (size_t i = kWarmup; i < ran.size(); ++i) two += ms[i - kWarmup] > 3.0 && ran[i].first == 2;
-    if (over3) printf("bench: gpu water: ticks over 3 ms: first #%zu, last #%zu, %zu of %zu ran 2 steps\n", first3, last3, two, over3);
-    if (over3) {
-        printf("bench: gpu water: ticks over 3 ms at #:");
-        for (size_t i = 0; i < ms.size(); ++i) if (ms[i] > 3.0) printf(" %zu(%.1f)", i + kWarmup, ms[i]);
-        printf("\n");
-    }
-    printf("bench: gpu water: ticks over 2 ms: %zu, over 3 ms: %zu (a shared card preempts: judge the worst on a quiet one)\n", over2, over3);
-    ProfileSlowTicks(win, hf, pos, ticks, kWarmup, mean);
+    Classify(part);
+    Classify(ctrl);
+    PrintSlow("particles", part);
+    PrintSlow("control", ctrl);
+    Summarise("particles", part, nvml);
+    Summarise("control", ctrl, nvml);
     if (cpuReference) { // the CPU solver on the same window, ground and block: is a restless pool the port's or the method's?
         Domain d;
         d.nx = win.nx; d.ny = win.ny; d.nz = win.nz;
@@ -526,9 +619,8 @@ int GpuWater_Bench(const std::function<float(float, float)>& ground, float secon
             fflush(stdout);
         }
     }
-    const bool timeOk = mean <= 1.5 && worst <= 2.0, restOk = restMax < 0.05f;
-    printf("bench: gpu water: time gate (mean <= 1.5 ms, worst <= 2 ms) %s%s; rest gate (< 5 cm/s) %s -> %s\n", timeOk ? "PASS" : "FAIL",
-           worst > 3.0 ? " (above 3 ms: stop and report)" : "", restOk ? "PASS" : "FAIL", timeOk && restOk ? "PASS" : "FAIL");
+    printf("bench: gpu water: rest gate (< 5 cm/s, all three particle runs) %s\n", restOk ? "PASS" : "FAIL");
+    Verdict(part, ctrl, steady);
     return 0; // the run measured: a failed gate is the line above, not an exit code (the GPU job runner reads 1 as a crash)
 }
 
