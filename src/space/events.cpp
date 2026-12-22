@@ -8,6 +8,7 @@
 #include "player.h"
 #include "plots.h"
 #include "scene.h"
+#include "subtitles.h"
 #include "trees.h"
 #include "voxel.h"
 #include "world.h"
@@ -142,7 +143,9 @@ namespace {
         const float near = player.nearest == &body ? Vector3Distance(ground, body.toLocalOf(player.position, world.renderOrigin)) : 1e9f;
         if (near < 2000.0f) {
             Audio_Play(Sfx::Dig, std::clamp(1.4f - near / 250.0f, 0.3f, 1.0f), 0.35f);
-            GameUI_Toast(TextFormat("A meteor came down %.0f m away", near));
+            const DVec3 atCrater = body.toWorldD(DVec3(ground));
+            Subtitles_Event("A meteor came down", true, &atCrater, Audio_GetListener()); // (#4024)
+            if (GameUI_InventoryOpen()) GameUI_Toast(TextFormat("A meteor came down %.0f m away", near)); // no captions over a window
         }
         // A last streak, down onto it.
         const Vector3 g = body.toWorld(ground);
@@ -239,7 +242,7 @@ static void SimulateShowers(Scene& world) {
 void Events_Update(Scene& world, float dt) {
     if (!landings.empty()) { PROFILE_SCOPE("events: landings"); AdvanceLandings(false); } // (#2732) craters folded on a worker
     if (Net_IsAuthority()) SimulateShowers(world);
-    // The viewer's part (cosmetic, per client): the toast and streaks, where this player's sky is dark.
+    // The viewer's part (cosmetic, per client): the caption and streaks, where this player's sky is dark.
     Planetoid* body = player.nearest;
     const auto* pf = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
     if (!pf || player.flyMode) return;
@@ -249,9 +252,11 @@ void Events_Update(Scene& world, float dt) {
     if (now < showerEnd && DarkAt(world, *body, me)) {
         if (seenShower != showerId) {
             seenShower = showerId;
-            GameUI_Toast("A meteor shower lights up the sky");
+            Subtitles_Event("A meteor shower lights up the sky", true, nullptr, Audio_GetListener()); // (#4024) the whole sky: no direction
+            if (GameUI_InventoryOpen()) GameUI_Toast("A meteor shower lights up the sky"); // no captions over a window
             if (const int boom = Audio_Sound("thunder_far"); boom >= 0) // (#4024) the boom carries the shower too
                 Audio_PlaySound(boom, AudioBus::Effects, AudioPriority::Normal, 0.7f, 1.0f);
+            else Audio_Play(Sfx::Dig, 0.7f, 0.2f); // (#4024) the old engine has no thunder: a deep boom
         }
         if ((nextStreak -= dt) <= 0.0f) { // a streak high over the player, crossing the sky
             nextStreak = 0.12f + 0.35f * Rand();
