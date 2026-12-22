@@ -1,15 +1,18 @@
-// net/rock-tug (#1279 part 4): a joined player places the rock tug; the host's tug tethers a Belt rock in range and
-// then anchors it. The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes) and one
-// in-process client, "tugger", joins. The sandbox has no Belt, so the server makes one by hand: a distant parent with
-// gravity and a 10 m asteroid on a still orbit about it, 80 m above the client. The client places the tug
-// (NetPartOp Place); the server charges and places it, and the host's tug captures the rock (velocity match) and,
-// RockTug::kTetherSeconds later, anchors it on a circular orbit (CaptureAnchor).
+// net/rock-tug (#1279 part 4): a joined player places the rock tug; the host's tug tethers a ring rock in range and
+// then anchors it, and the client is told of the held rock. The game hosts (--host; needs a GameNetworkingSockets
+// build, else one SKIP check passes) and one in-process client, "tugger", joins. The sandbox has no Belt, so the server
+// makes a one-rock ring by hand (a distant parent with weak gravity, so the rock drifts at ~3 m/s) 80 m above the
+// client. The client shares this process's world, so what it does with the message is the unit test's
+// (RockTug.AClientMirrorsTheHostsHeldRocks); here it only has to receive it.
 #include "scenario.h"
 #include "factory.h"
 #include "hostserver.h"
 #include "netclient.h"
 #include "player.h"
 #include "plots.h"
+#include "ring.h"
+#include "bodies.h"
+#include "netid.h"
 #include "rocktug.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -35,7 +38,7 @@ struct State {
     std::unique_ptr<Player> p;
     long long stepped = 0;
     double t0 = 0.0;
-    uint64_t parentId = 0, rockId = 0;
+    uint64_t parentId = 0, rockId = 0, rockNet = 0;
     bool skip = false;
 } S;
 
@@ -95,11 +98,16 @@ SCENARIO("net/rock-tug") {
         const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(dir, c.field->radius), Vector3Scale(east, 3.0f)));
         const Vector3 ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f);
         const DVec3 above = b->toWorldD(DVec3(Vector3Add(ground, Vector3Scale(at, 80.0f))));
-        Planetoid* parent = AddBody(c.world, "tug-parent", above + DVec3(-1.0e6, 0.0, 0.0), 10.0f);
-        parent->surfaceGravity = 9.8f; parent->gravityRadius = 10000.0f; // ~31 m/s circular at 1e6 m
-        Planetoid* rock = AddBody(c.world, "tug-rock", above, 10.0f);
-        rock->orbitParent = parent; rock->orbitParentId = parent->id;
-        rock->orbitRadius = 1.0e6; rock->orbitPhase = 0.0; rock->orbitRate = 0.0; // held still at parent + (1e6, 0, 0)
+        Planetoid* parent = AddBody(c.world, "tug-parent", DVec3{}, 10.0f);
+        parent->surfaceGravity = 0.1f; parent->gravityRadius = 10000.0f; // ~3 m/s circular at 1e6 m
+        BodyDef def; def.name = "tugbelt"; def.count = 1; def.radius = 10.0f; def.sizeMin = def.sizeMax = 1.0f;
+        def.extent = 0.0f; def.thickness = 0.0f; def.orbitAltitude = 1.0e6f - 10.0f; def.maxSpinDegPerSec = 0.0f;
+        Rings().push_back(std::make_unique<RingSystem>(def, *parent, 1u, (int)Rings().size()));
+        RingSystem& ring = *Rings().back();
+        parent->worldPos = above - (ring.rockPosition(0) - parent->worldPos); // the rock starts 80 m above the client
+        Planetoid* rock = ring.ensurePromoted(c.world, 0);
+        if (!rock) { c.fail("the ring rock was not built"); return true; }
+        S.rockNet = rock->netId;
         S.parentId = parent->id; S.rockId = rock->id;
         c.check("the client is given a rock tug", Host_Give(S.cl.welcome.session, "rock_tug", 1));
         NetClient_RequestPart(S.cl, *b, nullptr, ground, Part{ PartType::RockTug, Int3{ 0, 0, 0 }, 0 }, false, -1);
@@ -117,6 +125,7 @@ SCENARIO("net/rock-tug") {
         if (c.body->plots) for (auto& pl : c.body->plots->plots) for (const Part& part : pl->parts) placed = placed || part.type == PartType::RockTug;
         c.check("the server placed the client's tug", placed);
         c.check("the rock is tethered, not yet anchored", rock->tetheredAt >= 0.0);
+        c.check("the rock is a ring rock", rock->ringRock == 0);
         c.near("velocity matched to the tug's body", Vector3Distance(rock->linearVelocity, c.body->linearVelocity), 0.0, 0.1);
         return true;
     });
@@ -126,11 +135,16 @@ SCENARIO("net/rock-tug") {
         Planetoid* rock = Planetoid::find(S.rockId);
         Planetoid* parent = Planetoid::find(S.parentId);
         if (!rock || !parent) { c.fail("the rock is gone"); return true; }
-        c.waitingFor("the anchor");
+        c.waitingFor("the anchor, and the client told of it");
         if (rock->tetheredAt >= 0.0) return false;
-        const double v = std::sqrt(9.8 * 1.0e8 / (rock->worldPos - parent->worldPos).length());
+        const NetTugRock* told = nullptr;
+        for (const NetTugRock& k : S.cl.lastRockTug.rocks) if (k.id == S.rockNet && !k.tethered) told = &k;
+        if (!told) return false;
+        c.check("the client hears of the anchored rock", S.cl.rockTugMsgs > 0);
+        const double v = std::sqrt(0.1 * 1.0e8 / (rock->worldPos - parent->worldPos).length());
         c.near("anchored at circular speed", Vector3Length(rock->linearVelocity), v, 0.5);
         const uint64_t rockId = S.rockId, parentId = S.parentId; // (not left in the world for the closing save)
+        Rings().pop_back(); // the hand-made ring, before its bodies
         auto& objs = c.world.objects;
         objs.erase(std::remove_if(objs.begin(), objs.end(), [&](const auto& o) {
             const auto* p = dynamic_cast<const Planetoid*>(o.get());

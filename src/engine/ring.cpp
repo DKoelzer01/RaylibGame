@@ -204,6 +204,13 @@ Planetoid* RingSystem::promotedBody(int rock) const {
     return it == promoted.end() ? nullptr : Planetoid::find(it->second);
 }
 
+Planetoid* RingSystem::ensurePromoted(Scene& world, int rock) {
+    if (Planetoid::find(parentId) != parent || rock < 0 || rock >= (int)rocks.size() || rocks[rock].radius <= 0.0f) return nullptr;
+    if (Planetoid* body = promotedBody(rock)) return body;
+    promote(world, rock);
+    return promotedBody(rock);
+}
+
 int RingSystem::nearestRock(DVec3 w, double* distance) const {
     if (bins.empty()) return -1;
     const DVec3 rel = w - parent->worldPos;
@@ -224,14 +231,15 @@ void RingSystem::update(Scene& world, const std::vector<DVec3>& foci) {
     if (Planetoid::find(parentId) != parent) return;
     if (foci.empty()) return;
     if (bins.empty() || fabs(WorldTime() - binnedAt) > kRebinSeconds) rebin();
-    // Demote rocks left behind by every focus (not those with a build plot: its machines need the body).
+    // Demote rocks left behind by every focus (not those with a build plot: its machines need the body; nor a captured
+    // rock (#1279): it has left the orbit its instance would draw on).
     for (auto it = promoted.begin(); it != promoted.end();) {
         Planetoid* body = Planetoid::find(it->second);
         const int rock = it->first;
         if (!body) { it = promoted.erase(it); continue; }
         double d = 1e300;
         for (const DVec3& f : foci) d = std::min(d, (body->worldPos - f).length());
-        if (d > 1.6 * PromoteReach(rocks[rock]) && !(body->plots && body->plots->hasContent())) {
+        if (d > 1.6 * PromoteReach(rocks[rock]) && !(body->plots && body->plots->hasContent()) && !body->captured) {
             it = promoted.erase(it);
             demote(world, rock, body);
         } else ++it;

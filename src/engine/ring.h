@@ -76,6 +76,8 @@ public:
     bool bandRange(Scene& world, double& dmin, double& dmax) const;
 
     DVec3 rockPosition(int index) const; // world space, now
+    // (#1279) The voxel body of a rock, promoting it now if needed (a client mirroring a captured rock); null if no such rock.
+    Planetoid* ensurePromoted(Scene& world, int rock);
     // The parent body while it is loaded (else null): frames read it for a demoted rock's pose (Plan 11 F6, #1698).
     const Planetoid* parentBody() const;
     int promotedCount() const { return (int)promoted.size(); }

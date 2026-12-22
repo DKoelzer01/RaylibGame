@@ -123,6 +123,7 @@ struct NetClient {
     std::deque<MsgBarterResult> barters; // (#3781) the host's answers to our barter clicks, oldest first (at most 8 kept)
     MsgBarterResult lastBarter;
     int caravanMsgs = 0; // (#3781) CaravanState messages heard
+    int rockTugMsgs = 0; MsgRockTugState lastRockTug;  // (#1279) the host's held rocks
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
     int forgeStates = 0; MsgForgeState lastForge; // (#1613) the host's forge sessions heard (counted), and the latest
     int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
