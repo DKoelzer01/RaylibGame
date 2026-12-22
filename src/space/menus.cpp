@@ -416,13 +416,15 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             changed |= Toggle({ x, y, w, h }, "Voice chat: microphone", settings.voiceMicEnabled); next();
             static bool waiting = false; // for the next key or button, as on the Keys tab (Back is not drawn meanwhile)
             const bool waited = waiting;
-            if (Button({ x, y, w, h }, waiting ? "press a key... (Esc keeps the old one)" : TextFormat("Push to talk: %s", PlayerInput_KeyName(settings.voicePttKey)))) waiting = true;
+            if (Button({ x, y, w, h }, waiting ? "press a key... (Esc or click keeps the old one)" : TextFormat("Push to talk: %s", PlayerInput_KeyName(settings.voicePttKey)))) waiting = true;
             next();
             if (waited) { // (not the frame of the click that started it)
                 const bool esc = IsKeyPressed(KEY_ESCAPE);
                 const int code = esc ? -1 : PlayerInput_PressedCode();
-                if (code > 0) { settings.voicePttKey = code; changed = true; }
-                if (esc || code > 0) waiting = false;
+                const bool bind = Menu_VoiceKeyAllowed(code);
+                if (bind) { settings.voicePttKey = code; changed = true; }
+                // A left click cancels, on its release: cancelled on the press, the release on this row would re-arm it.
+                if (esc || bind || IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) waiting = false;
                 settingsContentBottom = y;
                 if (changed) { Settings_Apply(); Settings_Save(); }
                 return false;
@@ -482,7 +484,7 @@ void Settings_Load() {
             if (HudPosApply(settings, key, v)) continue; // (#575)
             if (!strcmp(key, "subtitles")) { settings.subtitles = std::clamp((int)v, 0, 2); continue; } // (#1244)
             if (!strcmp(key, "voicemic")) { settings.voiceMicEnabled = v != 0.0f; continue; } // (#3134)
-            if (!strcmp(key, "voicepttkey")) { settings.voicePttKey = std::max(0, (int)v); continue; } // (#3134)
+            if (!strcmp(key, "voicepttkey")) { settings.voicePttKey = Menu_VoiceKeyAllowed((int)v) ? (int)v : 0; continue; } // (#3134)
             if (!strcmp(key, "voicein")) { settings.voiceIncoming = v != 0.0f; continue; } // (#3134)
             if (!strcmp(key, "llm")) { settings.llmMode = std::clamp((int)v, 0, 2); continue; } // (#3116)
             if (!strncmp(key, "volume_", 7)) { // (#1238) a bus volume
@@ -991,6 +993,7 @@ MenuResult Menu_Main() {
 }
 
 bool Menu_SettingsOpen() { return gSettingsOpen; }
+bool Menu_VoiceKeyAllowed(int code) { return code > 0 && code != kMouseBinding + MOUSE_BUTTON_LEFT; }
 void Menu_ResetPause() { pausePage = Page::Main; }
 bool Hud_ArrangeOn() { return gHudArrange; }
 void Hud_ArrangeSet(bool on) { const bool was = gHudArrange; gHudArrange = on; if (was && !on) Settings_Save(); }
@@ -1060,6 +1063,11 @@ TEST(Settings, TheFoliageOptionHidesOnlyGrass) { // (#5170) trees, bushes and st
 }
 TEST(Settings, GrassIsOnByDefault) { EXPECT_TRUE(GameSettings{}.grass); } // (#5170)
 TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }
+TEST(Menus, PushToTalkIsNeverTheLeftMouseButton) { // (#3134)
+    EXPECT_FALSE(Menu_VoiceKeyAllowed(kMouseBinding + MOUSE_BUTTON_LEFT));
+    EXPECT_FALSE(Menu_VoiceKeyAllowed(0)); EXPECT_FALSE(Menu_VoiceKeyAllowed(-1));
+    EXPECT_TRUE(Menu_VoiceKeyAllowed(KEY_LEFT_ALT)); EXPECT_TRUE(Menu_VoiceKeyAllowed(kMouseBinding + MOUSE_BUTTON_SIDE));
+}
 TEST(Menus, LlmModeIsOffByDefault) { EXPECT_EQ(GameSettings{}.llmMode, 0); }
 TEST(Menus, HudWidgetTogglesDefaultToOn) { EXPECT_TRUE(GameSettings{}.showHotbar); EXPECT_TRUE(GameSettings{}.showVitals); EXPECT_TRUE(GameSettings{}.showMinimap); EXPECT_TRUE(GameSettings{}.showToasts); } // (#575)
 TEST(Menus, ShadowQualityDefaultsToHighAndLowDropsTheWideCascade) { // (#4881)

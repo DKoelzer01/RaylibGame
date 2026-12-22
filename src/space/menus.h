@@ -106,6 +106,7 @@ MenuResult Menu_Pause();
 bool Hud_ArrangeOn();
 void Hud_ArrangeSet(bool on);                    // leaving the mode saves the settings
 float Hud_FractionAfterDrag(float startFrac, float deltaPx, float screenPx); // a dragged anchor as a screen fraction, clamped to 0.005..0.955
+bool Menu_VoiceKeyAllowed(int code); // what push-to-talk may be bound to: not the left mouse button (every click would transmit)
 bool Menu_SettingsOpen();        // the settings page is up (nothing drawn beside it takes clicks)
 void Menu_ResetPause();          // back to the pause menu's first page when it opens
 bool Menu_TestSaves();           // --test-saves (#279): copy, rename and delete a scratch save with regions and bake
