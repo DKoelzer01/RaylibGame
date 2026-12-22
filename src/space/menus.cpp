@@ -298,7 +298,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // (#4881) Shadow quality: Low turns the wide terrain cascade off (the shadow pass costs 7-17 ms on an iGPU). Medium is High for now.
             static const char* shadowQ[] = { "Low", "Medium", "High" };
             changed |= Choice({ x, y, w, h }, "Shadow quality", shadowQ, 3, settings.shadowQuality); next();
-            changed |= Toggle({ x, y, w, h }, "Foliage", settings.foliage); next();
+            changed |= Toggle({ x, y, w, h }, "Grass", settings.foliage); next();
             changed |= Toggle({ x, y, w, h }, "VSync (no tearing)", settings.vsync); next();
             changed |= Toggle({ x, y, w, h }, "Show FPS", settings.showFps); next(); // on every screen (#572)
             changed |= FrameCapRow({ x, y, w, h }, settings.fpsCap); next(); // (#1624) 0 = uncapped
@@ -1018,7 +1018,7 @@ MenuResult Menu_Pause() {
 TEST(Settings, TheMinimumPresetIsEveryQualityOptionAtItsLowest) { // (#5170)
     GameSettings s; s.terrainDetail = 4; s.shadowQuality = 2; s.antiAliasing = 4; s.renderScale = 50; s.fov = 90.0f; s.volume = 0.7f; s.vsync = false;
     Settings_FillMin(s);
-    EXPECT_EQ(s.terrainDetail, 0); EXPECT_LT(s.shadowQuality, 2); EXPECT_EQ(s.antiAliasing, 0);
+    EXPECT_EQ(s.terrainDetail, 0); EXPECT_EQ(s.shadowQuality, 0); EXPECT_EQ(s.antiAliasing, 0);
     EXPECT_EQ(s.renderScale, 100); EXPECT_EQ(s.cameraSmoothing, 0); EXPECT_FALSE(s.grass);
     EXPECT_TRUE(s.foliage); // the player's option is left alone
     EXPECT_EQ(s.fov, 90.0f); EXPECT_EQ(s.volume, 0.7f); EXPECT_FALSE(s.vsync); // not quality options
