@@ -8,7 +8,7 @@ sources: [src/engine/machinetiers.h, resources/data/machine_tiers.txt, resources
 paths: [src/engine/machinetiers.cpp, src/engine/machinetiers.h, src/engine/disassembly.cpp, resources/data/machine_tiers.txt, resources/data/disassembly.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 ce0e85ca kb-batch-11
 status: reviewed
 ---
 **Tiers** (`resources/data/machine_tiers.txt`): `tier | name | volts | colour`, numbered from 0 in file order: LV 32 V,
@@ -33,5 +33,10 @@ hand or assembler recipe's direct inputs; a composed tool gives its parts' raw m
 against the assembler's (`yield | 0 | 1 | 10 | 50 | 75 | 100`): 3+ above 0%, 2 above 1%, 1 above 10%, same 50%, 1 below
 75%, 2+ below 100%. Raw inputs come back as fractions carried in the machine; components are a chance per unit. Apart
 from chests it is the only machine that accepts an item with data.
+
+**The job follows the item.** A disassembly job belongs to the item id and record in its slot: if either changes (a belt
+swap), it restarts on the new item (`DisassembleStep`). The save keeps only the slot and progress; ticks and EU are
+recomputed after a load, and the loaded job adopts the slot's current item. Tests:
+`Factory.DisassemblyJobRestartsWhenTheSlotsItemChanges`, `Factory.DisassemblyJobRestartsWhenTheSlotsItemRecordChanges` (#3489).
 
 **Do not** add a new part type for a tier: add a variant line. Scenarios: `factory/tiers-ui`, `factory/disassembly`.
