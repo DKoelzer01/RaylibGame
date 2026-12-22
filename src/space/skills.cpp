@@ -689,7 +689,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     // perk that does nothing. (#3433) the last group is the keystone hooks.
     static const std::set<std::string> kRead = { "rock_speed", "ore_speed", "rock_radius", "ore_yield", "stone_yield", "gem_sense", "pick_wear",
         "soil_speed", "soil_radius", "shovel_wear", "chop_speed", "log_yield", "axe_wear", "fibre_yield", "stone_find", "crop_yield", "seed_yield",
-        "break_speed", "walk_speed", "fall_safe", "hunger", "cold",
+        "break_speed", "walk_speed", "fall_safe", "hunger", "cold", "breed_speed", "animal_yield",
         "blades_damage", "blades_stamina", "blades_speed", "blades_arc", "blades_poise",
         "blunt_damage", "blunt_poise", "blunt_stamina", "blunt_speed",
         "polearms_damage", "polearms_reach", "polearms_arc", "polearms_poise",
