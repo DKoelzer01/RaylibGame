@@ -23,6 +23,10 @@ per step (#1857): `ready` and (ascent autopilot, or throttle > 0 and throttle x 
 - starts `vel` at the body's `surfaceVelocity` (the spin is kept) and counts quest event "launch" (first line of `Launch`, so every undock
   counts too: `space.gotcha-launch-event-undock`).
 
+Trap: `PlotSet::plotFor` adds a part placed within reach to an existing plot, so a ground pad built by a rocket can be in
+the rocket's own plot. Launch releases the WHOLE plot into the vehicle, so those pad parts fly with it; there is no plot
+split. A rule about "a pad under the rocket" must scan the rocket's own plot too (`LaunchPadBelow` does).
+
 **A step.** `Rocket_Update` splits `dt` into `ceil(dt / kMaxStep)` substeps, `kMaxStep = 1/120 s`. `FlightStep(world,
 h, input, stepEnd)` is semi-implicit Euler:
 - steering: `kTurnAccel = 1.2 rad/s^2`, top rate `kTurnRate = 0.7 rad/s` per working guidance computer (counted up to 2);

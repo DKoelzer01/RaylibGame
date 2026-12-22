@@ -1,6 +1,6 @@
 ---
 id: ui-ux.subsystem-part-aim-gestures
-title: How a placed part is aimed and gestured: MachineInteract's aim filter and per-type gesture precedents
+title: "How a placed part is aimed and gestured: MachineInteract's aim filter and per-type gesture precedents"
 kind: subsystem
 area: ui-ux
 topics: [buildtool, machines, input]
@@ -19,3 +19,6 @@ status: draft
 **Host authority.** Machine gestures cross the wire through `gMachineRequest` (MsgMachineAction, src/space/machineact.h). A new action code must fit `kNetMachineActionMax` (src/engine/netproto.h): machineact.h's static_assert says "widen kNetMachineActionMax (netproto.h) for the new machine action".
 
 **Headless scenarios drive gestures with synthetic input**: tests/scenarios/build_multiblock_tank_parts.cpp points the camera at the part (`MachineInteract` aims with `player.aimRay`, the eye and view, and only on foot), `Hotbar_Bind`s the wrench, then presses `Act::Secondary` once through a synthetic PlayerInput into `Machine_Update` (ui-ux.scenario-synthetic-input).
+
+Interactions with things that are not plot parts (rift ends, #3859) must be handled in `MachineInteract` before its
+`if (machineAim.part < 0 || !in.enabled) return;`; the rift block just above that line is the precedent.

@@ -1,6 +1,6 @@
 ---
 id: ui-ux.contract-craft-request-entry
-title: Crafting request entry points: Crafting_Request pulls from nearby chests; Crafting_RequestRecursive plans whole
+title: "Crafting request entry points: Crafting_Request pulls from nearby chests; Crafting_RequestRecursive plans whole"
 kind: contract
 area: ui-ux
 topics: ["multiplayer", "crafting", "ui"]
@@ -31,3 +31,8 @@ neither needs a protocol change.
 items plus nearby chests (`Factory::ChestContents`), so a joined UI path gated on it must use
 `Crafting_Request` (the chest pull); a path that only sends `Crafting_RequestRecursive` cannot see the
 chests and the server still says the items are missing.
+
+Reading the refusal: bare "Missing items for X" = the recursive plan failed, or inventory plus nearby chests could not
+cover the shortfall at request time (nothing crafted). "... (the chests near you didn't have enough)" = the chest takes
+were issued but the craft did not complete within 3 s. `ChestsNear` covers Chest parts on the player's nearest body within
+`kChestRange` (10 m) of the host-side player's feet, skipping claimed ones of other teams.

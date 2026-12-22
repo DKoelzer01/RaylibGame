@@ -19,8 +19,8 @@ the dock aid; room-based station air; Hatch and Airlock parts (`kNetProtocol` 88
 `RAYLIBGAME_STAR`; landing on Luna by autopilot.
 
 **Open, in queue order (`docs/queues/space.txt`; its notes are older than the code):**
-- #1275 (Plan 13 step 3: stations v2), In progress. Left: gradual pressure and breaches, the pressure-seal suit
-  module, part damage on stations, a station thruster, modules and dock ports.
+- #1275 (Plan 13 step 3: stations v2), In progress. Left: gradual pressure and breaches, part damage on stations, a station thruster, modules and dock ports.
+  Now in: the pressure-seal suit module.
 - #1276 (Plan 13 step 4: Luna as a real destination), In progress. Left: regolith and helium-3, lander parts,
   low-gravity mining, and the tier 8 entries (`space.contract-progression-tiers`).
 - #1278 (Plan 13 step 5: per-body erosion bake and region saves), Backlog; waits on Terrain.

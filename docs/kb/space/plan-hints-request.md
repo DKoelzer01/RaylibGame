@@ -1,0 +1,18 @@
+---
+id: space.plan-hints-request
+title: "Plan hints: request and clamp exist, nothing consumes them"
+kind: subsystem
+area: space
+topics: [llm, building]
+sources: ["src/space/planhints.cpp:Plan_RequestHints", "src/engine/llm/aivalidate_plan.cpp:Ai_ClampPlanHints", "src/engine/llm/aigrammar.cpp:AiGrammar_PlanHintsText", "#4124"]
+paths: [src/space/planhints.cpp, src/space/planhints.h, src/engine/llm/aivalidate_plan.cpp, src/engine/llm/aivalidate_plan.h]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-22 1bfc52a7 kb-review
+status: draft
+---
+`Plan_RequestHints(ctx, size, purpose)` (src/space/planhints.cpp) is behind `RAYLIBGAME_PLAN_LLM` (default off) and has no
+caller outside its own tests. The reply is parsed by `Ai_ParsePlanText` and clamped by `Ai_ClampPlanHints`: strings outside
+`PlanCtx`'s vocabularies are dropped, storeys 1..maxStoreys, wear10 -1..9, budget 0..sizeBudget, facts only for ctx slots,
+cut to 60 characters. Unset: empty string, storeys 0, wear10 -1, budget 0. The grammar is `layout_hints_building_v1` (see
+`core.gotcha-aischema-plan-hints-local`).

@@ -35,8 +35,9 @@ nobody compares it.
 
 **Limits.** Stations and the flying rocket's own body are not drawn (both are `vehicle`,
 `space.gotcha-vehicle-flag`), so the map is no help for a rendezvous: the dock aid on the HUD is
-(`space.stations`). There is no manoeuvre planner; it is planned with the Belt (#1279, Plan 13 step 6: the Belt and
-the manoeuvre planner).
+(`space.stations`). The planner's keys are raw `IsKeyPressed` in `Rocket_Update`'s `if (mapView)` block: PgUp/PgDn +/-10 m/s prograde,
+Backspace clears, `;` cycles the target. `-`/`=` (zoom) and Tab (inventory, which opens even over the map) are taken;
+check playerinput.cpp before adding a key.
 
 Why its own plane: an orbit seen edge-on is a line; in its plane the periapsis and apoapsis read directly.
 

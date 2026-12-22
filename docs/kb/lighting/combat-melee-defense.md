@@ -4,8 +4,8 @@ title: Melee phases, weapon classes, parry, dodge and shields
 kind: subsystem
 area: lighting
 topics: [combat, melee, parry, stamina, weapons]
-sources: [src/space/combat.cpp:Combat_DamageFor, src/space/melee.h:Melee_Step, src/space/melee.h:Weapon_ClassOf, src/space/melee.h:Weapon_BaseDamage, src/space/defense.h:Parry_InWindow, src/space/defense.h:Shield_Of, "#1216", "#1218", "#1776", "docs/notes/decisions.md Rulings 2026-11-24 Combat"]
-paths: [src/space/melee.cpp, src/space/melee.h, src/space/defense.cpp, src/space/defense.h, src/space/animals.cpp]
+sources: [src/space/combat.cpp:Combat_DamageFor, src/space/melee.h:Melee_Step, src/space/melee.h:Weapon_ClassOf, src/space/melee.h:Weapon_BaseDamage, src/space/defense.h:Parry_InWindow, src/space/defense.h:Shield_Of, "#1216", "#1218", "#1776", "docs/notes/decisions.md Rulings 2026-11-24 Combat", "resources/data/shield_classes.txt"]
+paths: [src/space/melee.cpp, src/space/melee.h, src/space/defense.cpp, src/space/defense.h, src/space/animals.cpp, resources/data/shield_classes.txt]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 eff4e2e0 Lighting and Graphics
@@ -20,7 +20,7 @@ status: reviewed
 
 **Defence (defense.h, #1218).**
 - Stamina 100; sprinting costs 8/s. Dodge: 0.45 s, 3 m, 0.2 s invulnerable, 20 stamina, on the ground only. Out of stamina: winded 1.5 s (no heavies, no dodge, walk x0.7).
-- Shields (`Shield_Of`): buckler 55 % within +-45 degrees, parry 220 ms; round (any other shield item) 75 %, +-60, 150 ms; tower 95 %, +-75, 100 ms, walk x0.7.
+- Shields (`Shield_Of`): buckler stops 55 % within +-45 degrees; round (any other shield item) 75 %, +-60; tower 95 %, +-75, walk x0.7. Parry window = `DefenseTune::kParryBaseWindow` (0.22 s) x the multiplier in `resources/data/shield_classes.txt` (buckler 2.5, round 1.5, tower 0: block only; a `grace` row sets the missed-tap grace); stops, arc and raised walk are constants in defense.cpp. A block costs 1.5 stamina per health point stopped (`kBlockCostPerDamage`, combat.cpp). All GUESS.
 - Parry (ruling 2026-11-24, #1776): an RMB tap parries, holding blocks. The test is in `Combat_DamageFor`: the tap's window (the shield's) must overlap the attack's live span `[t - hitWindow, t]`, facing it (`lighting.combat-damage`); `Parry_InWindow(blockStartedAt, now, shield)` is the plain window helper. A parried hit does no damage and costs no stamina; a parried melee attacker staggers 2 s. The window shows as a draining bar (`StatusBar_Active("parry")`).
 - `DoubleTap` detects the dodge input.
 

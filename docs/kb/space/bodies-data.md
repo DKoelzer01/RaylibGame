@@ -1,6 +1,6 @@
 ---
 id: space.bodies-data
-title: bodies.txt and world files: how the system is defined
+title: "bodies.txt and world files: how the system is defined"
 kind: subsystem
 area: space
 topics: [bodies, data, worldprofile, planet, moon, ring, star]
@@ -23,6 +23,10 @@ earlier line or is a ring. On any error it returns false and leaves `out` unchan
 the system already loaded, or with none loaded falls back to `LegacySystemDef`. A star passes the parent check, but
 `generateWorld` finds no body for it. `FormatBodyDef` writes a line back.
 
+`ParseBodyDef` is the only function every body line passes: `LoadSystemDef` calls it, and the save load calls it directly
+(world.cpp, the `bodies` block), skipping `LoadSystemDef`. Per-body side data (`gOreProfiles` for `ores=`) is registered
+there. Its item-id check is skipped while `itemDB` is empty, because unit tests load bodies.txt without items.
+
 **World files.** A planet or moon line without `radius=` / `gravity=` takes them from
 `WorldProfile_For(name, kind)`: `resources/data/worlds/<name>.txt` over the kind's default. A radius is required from
 one of the two. Keys: radius, gravity, terrain (earthlike | airless), newworld, erosion, foliage, palette, air, sky,
@@ -37,7 +41,8 @@ radius) m/s^2.
 - `moon luna`: orbit 500,000 m above Terra, phase 30 degrees, day 86,400 s; 10 km, 0.98 m/s^2, airless, no creatures.
 - `ring rock`: 60,000 rocks 50,000 m above Terra, size 0.1-1 x radius 25 m, extent 3,000 m, thickness 60 m.
 - asteroids `goliath` (330 m), `bastion` (420 m), `pebble` (220 m) on orbits near the ring.
-- `star sol`: radius 1,000,000 m, distance 200,000,000 m, year 86,400 s (size and distance are GUESS).
+- `star sol`: radius 1,000,000 m, distance 200,000,000 m, year 345,600 s (96 game days of 3600 s, four 24-day
+  seasons, #3328; size and distance are GUESS).
 
 The old asteroid start system is `resources/data/bodies_asteroids.txt` (`space.switch-bodies-file`).
 

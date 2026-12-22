@@ -5,7 +5,7 @@ kind: subsystem
 area: space
 topics: [rocket, parts, data, checklist]
 sources: [src/space/rocket.cpp:Rocket_Stats, src/space/rocket.cpp:Load, src/engine/plots.h:IsRocketPart, resources/data/ship_parts.txt, src/space/rocket.h:RocketStats]
-paths: [src/space/rocket.cpp, resources/data/ship_parts.txt, src/engine/plots.h]
+paths: [src/space/rocket.cpp, resources/data/ship_parts.txt, src/engine/plots.h, src/space/deltav.h]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 1223afdc Space
@@ -42,3 +42,10 @@ Why data: balance changes (mass, thrust, heat limits) are edits to `ship_parts.t
 
 Do not: add a part type to the file without the `PartType` and `IsRocketPart` entry; a line with fewer than 5 columns
 is not read as a part.
+
+**Stages are display only.** No decoupler part or separation physics exists. Fuel is one pool per plot (`Plot::fuel`, kg),
+not per tank. `Rocket_Stats` splits the stack into stages (`SplitStages`) and shares the loaded fuel by tank capacity
+(`ScaleStageFuel`) only to fill `RocketStats::stageDeltaV`. Per-stage fuel in flight would need new per-tank state.
+
+**Stack axis.** A rocket stacks along the plot's +Y (`Part::origin.y`), engines at the bottom; `plot.parts` order is build
+order, so sort by `origin.y`. `FlightStep` thrusts along the rocket's `Up()`.

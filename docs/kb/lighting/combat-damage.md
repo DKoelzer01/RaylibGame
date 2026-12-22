@@ -1,6 +1,6 @@
 ---
 id: lighting.combat-damage
-title: Combat core: DamageEvent, the one entry for player hits, types, status, poise
+title: "Combat core: DamageEvent, the one entry for player hits, types, status, poise"
 kind: subsystem
 area: lighting
 topics: [combat, damage, status, poise]

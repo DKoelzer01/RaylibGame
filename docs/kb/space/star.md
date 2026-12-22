@@ -1,6 +1,6 @@
 ---
 id: space.star
-title: The star (stage 1): sun direction and eclipses from a body
+title: "The star (stage 1): sun direction and eclipses from a body"
 kind: subsystem
 area: space
 topics: [star, sun, eclipse, lighting]
@@ -19,8 +19,9 @@ scene". The star counts as configured only when distance > 0 and year > 0.
 the sun direction comes from the old day/night code and nothing here runs.
 
 **Stage 1 model.** Terra stays at the origin; the star circles it. `Star_Position(t)` and `Star_SunDirection(t)` give
-the star's place and the unit direction to it; the direction is +X at t = 0 and turns once per `year` (86,400 s in
-the data). `advanceBodies` writes it to `world.sunDirection` each step.
+the star's place and the unit direction to it; the direction is +X at t = 0 and turns once per `year` (`year=345600` s on the
+`star sol` line = 96 game days of 3600 s, four 24-day seasons, #3328, ruling 2026-12-09; guard
+`TEST(WorldProfile, SolYearIsNinetySixDays)`). `advanceBodies` writes it to `world.sunDirection` each step.
 
 **Eclipses.** `Scene::sunEclipse` (scene.h, default 1.0) is the share of the star's disc left uncovered at the
 camera. scene.cpp computes it with `Star_VisibilityMany(eye, starPos, Star_Radius(), occluders, n)` and multiplies the

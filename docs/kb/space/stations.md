@@ -1,6 +1,6 @@
 ---
 id: space.stations
-title: Stations: deploy, the orbit on rails, docking and fuel
+title: "Stations: deploy, the orbit on rails, docking and fuel"
 kind: subsystem
 area: space
 topics: [station, orbit, docking, kepler]
@@ -14,6 +14,9 @@ status: reviewed
 **Founding.** `Rocket_DeployStation()` needs a `PartType::StationCore` aboard and a bound orbit with periapsis of at
 least 30 km. It calls `Station_Create(Scene&, Planetoid& parent, DVec3 pos, Vector3 vel, Quaternion rot, float extent)`
 with extent 6.0 m. Spare fuel, up to 1,500 kg, stays in the core. Quest event "station".
+`Station_Create` makes a body with an empty `PlotSet`. `Rocket_DeployStation` moves the StationCore off the rocket into a
+new plot at origin {0,0,0}, so a freshly deployed station's first plot holds only the core; later modules need not leave
+it alone. Scenarios calling `Station_Create` directly get no core.
 
 **The body.** A `Planetoid` named "station" on an `EmptyField`, `netId = NetId_Allocate(NetKind::Station)`,
 `freeFall = true`. `Station_Create` returns nullptr when the state is not a bound orbit (energy >= 0, radius under
