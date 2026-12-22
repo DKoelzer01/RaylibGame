@@ -893,18 +893,38 @@ TEST(StructRelief, BalconyDeckTouchesTheWall) { // (#3979) a deck a cell off the
     EXPECT_EQ(loose, 0) << "of " << decks << " balcony decks";
 }
 
-TEST(StructRelief, NoGreenPiecesUnderWindows) { // (#3979) the planter lumps read as stray green corner pieces
+TEST(StructRelief, MedievalSillsArePlain) { // (#3979) no window box (winbox) under a medieval window
     const BuildingStyle& st = *StructStyle_Get("medieval"); // the shipped style
-    const int greenM = BuildMaterialForItem("green_plaster"), vinesM = BuildMaterialForItem("vines");
-    int green = 0;
+    const int oakM = BuildMaterialForItem("oak_planks");
+    int windows = 0, boxes = 0;
     for (unsigned seed = 0; seed < 30; ++seed) {
         SpMass m;
         SpBuilt out;
         ASSERT_TRUE(SpShellWithRelief(st, "cottage", 1, seed, m, out));
-        for (const Part& part : out.parts)
-            if (part.type == PartType::Corner && (part.material == (uint8_t)greenM || part.material == (uint8_t)vinesM)) ++green;
+        std::set<std::array<int, 3>> slabs; // cells of the oak trim Slabs a window box stands on
+        std::vector<std::pair<Int3, CellShape>> fp;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type != PartType::Slab || out.roles[i] != SpRole::Trim || out.parts[i].material != (uint8_t)oakM) continue;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) slabs.insert({ c.first.x, c.first.y, c.first.z });
+        }
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type != PartType::Pane2 || out.roles[i] != SpRole::Window) continue;
+            Plot::Footprint(out.parts[i], fp);
+            int yb = fp[0].first.y, yt = yb;
+            for (const auto& c : fp) { yb = std::min(yb, c.first.y); yt = std::max(yt, c.first.y); }
+            if (yt >= st.storeyCells) continue; // window boxes are a ground-floor relief
+            ++windows;
+            for (const auto& c : fp) {
+                const Int3 a = c.first;
+                if (a.y != yb) continue;
+                boxes += (int)(slabs.count({ a.x + 1, yb - 1, a.z }) + slabs.count({ a.x - 1, yb - 1, a.z })
+                             + slabs.count({ a.x, yb - 1, a.z + 1 }) + slabs.count({ a.x, yb - 1, a.z - 1 }));
+            }
+        }
     }
-    EXPECT_EQ(green, 0);
+    EXPECT_GT(windows, 0);
+    EXPECT_EQ(boxes, 0) << "window box cells under " << windows << " windows";
 }
 
 TEST(StructRelief, WindowBoxes) {
