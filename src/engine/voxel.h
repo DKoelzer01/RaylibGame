@@ -365,10 +365,11 @@ public:
     // the variant axis and across its gates, and a fade to 0 towards the border of its type's climate window (inside the
     // window only). Single-box types only (meadow, desert, badlands, savanna); 0 for the others.
     float variantWeight(int variant, Vector3 dir, float elev) const;
-    // (#1980) The metres the variants' landforms add to the baked ground of height h here: faded out near the coast and by
-    // the bake's water (wetness and log10 drainage area, PlanetErosion::fieldsAt). land() adds it only on baked ground,
-    // never to the bake's input; the GPU reads it through the CPU's height grid (terrain.glsl has no baked ground).
-    float landformHeight(Vector3 dir, float h, float footprint, float wetness, float drainage) const;
+    // (#1980) The metres (>= 0) the variants' landforms add to the baked ground of height h here, faded out near the
+    // coast; land() multiplies it by LandformShoreFade(PlanetErosion::shoreAt) and adds it only on baked ground, never to
+    // the bake's input; the GPU reads it through the CPU's height grid (terrain.glsl has no baked ground).
+    float landformHeight(Vector3 dir, float h, float footprint) const;
+    static float LandformShoreFade(float rings); // 0 within a flow cell of water, 1 from kShoreRings
     float variantU(Vector3 dir, float j) const; // with j = biomeJitterAt(dir) (#4897)
     int variantOf(Biome type, const Climate& c, float elev, float u) const;
     int variantAt(Vector3 dir, float elev) const;

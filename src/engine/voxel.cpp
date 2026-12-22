@@ -477,7 +477,9 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
         }
         { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
         // (#1980) The variant's own landform: in h, not l.relief, so the rivers' levels stand on it too.
-        if (!tBakeInput && LandformsOn()) h += landformHeight(dir, h, fp, eroded->wetnessAt(dir), eroded->drainageAt(dir));
+        // Never below 0, so no ground beside water drops under it; faded by water only where there is some to add.
+        if (!tBakeInput && LandformsOn())
+            if (const float lf = landformHeight(dir, h, fp); lf > 0.0f) h += lf * LandformShoreFade(eroded->shoreAt(dir));
         { // inside the elevation bound (less its 65 m allowance): the bake and the faces can lift formations (#593)
             const float top = maxElevation - 65.0f, knee = top - 200.0f;
             if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
@@ -3991,12 +3993,12 @@ float PlanetField::variantWeight(int variant, Vector3 dir, float elev) const {
     return inType * sum;
 }
 
-float PlanetField::landformHeight(Vector3 dir, float h, float fp, float wetness, float drainage) const {
+float PlanetField::LandformShoreFade(float rings) { return Smoothstep(1.0f, (float)PlanetErosion::kShoreRings, rings); }
+
+float PlanetField::landformHeight(Vector3 dir, float h, float fp) const {
     const BiomeVariantTable& t = BiomeVariants();
     if (moon || t.landforms.empty()) return 0.0f;
-    // Flat at the sea, round lakes and ponds (their levels and shores are fitted on the bake's ground: 0 from about 90 m
-    // out) and along streams (from 10^5.8 m^2 drained), so the valleys between the hills are the bake's own.
-    const float dry = Smoothstep(4.0f, 40.0f, h) * (1.0f - Smoothstep(0.0f, 0.4f, wetness)) * (1.0f - Smoothstep(5.0f, 5.8f, drainage));
+    const float dry = Smoothstep(4.0f, 40.0f, h); // flat at the sea
     if (dry <= 0.0f) return 0.0f;
     float sum = 0.0f;
     for (int id : t.landforms) {
@@ -4004,10 +4006,10 @@ float PlanetField::landformHeight(Vector3 dir, float h, float fp, float wetness,
         if (w <= 0.0f) continue;
         const BiomeVariantDef& d = t.defs[id];
         const float k = radius / d.landWave;
-        // Downs: broad rounded crests, narrower coombes. Zero mean is not needed; the range is -0.6..0.4 of the height.
+        // Downs: rounded hills and coombes, 0..the height above the bake's ground (below it would leave water on a levee).
         const float n = landformNoise.fractalLimited(2, fp / d.landWave, dir.x * k, dir.y * k, dir.z * k);
         const float u = std::clamp(0.5f + 0.7f * n, 0.0f, 1.0f);
-        sum += w * d.landHeight * (u * (2.0f - u) - 0.6f);
+        sum += w * d.landHeight * (u * u * (3.0f - 2.0f * u));
     }
     return sum * dry;
 }
@@ -6409,7 +6411,8 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
 }
 
 // (#1980) The variant landforms: the parser, the smooth weight (no step across variant or type borders, none outside the
-// type), the height's bound and its fade by water, and what one column costs beside land().
+// type), the height's bound and its fade by water, and what one column costs beside land() (without the baked column's shore lookup,
+// made only where the term is above 0).
 TEST(Voxel, LandformDownsAreSmoothBoundedAndDry) {
     PlanetField::tIgnoreBake = true;
     PlanetField f(42u, 60000.0f, false);
@@ -6445,7 +6448,7 @@ TEST(Voxel, LandformDownsAreSmoothBoundedAndDry) {
     }
     ASSERT_GT(in.size(), 100u);
     // 2 m steps along great circles from meadow places: across band and type borders the weight and the height move little.
-    float maxDw = 0.0f, maxDh = 0.0f, lowest = 0.0f, highest = 0.0f;
+    float maxDw = 0.0f, maxDh = 0.0f, maxFine = 0.0f, lowest = 0.0f, highest = 0.0f;
     bool full = false, none = false;
     for (int s = 0; s < 40; ++s) {
         const Vector3 a = in[(size_t)s * in.size() / 40];
@@ -6453,24 +6456,41 @@ TEST(Voxel, LandformDownsAreSmoothBoundedAndDry) {
         float pw = 0.0f, ph = 0.0f;
         for (int i = 0; i < 1000; ++i) {
             const Vector3 d = Vector3Normalize(Vector3Add(a, Vector3Scale(side, 2.0f * i / f.radius)));
-            const float w = f.variantWeight(downs, d, kElev), h = f.landformHeight(d, kElev, 0.0f, 0.0f, 4.7f);
+            const float w = f.variantWeight(downs, d, kElev), h = f.landformHeight(d, kElev, 0.0f);
             if (i) { maxDw = std::max(maxDw, fabsf(w - pw)); maxDh = std::max(maxDh, fabsf(h - ph)); }
             full = full || w > 0.95f; none = none || w == 0.0f;
             lowest = std::min(lowest, h); highest = std::max(highest, h);
             pw = w; ph = h;
         }
+        // The same path at 0.25 m: a slope's largest step shrinks with the spacing, a jump's would not.
+        for (int i = 0; i < 8000; ++i) {
+            const float h = f.landformHeight(Vector3Normalize(Vector3Add(a, Vector3Scale(side, 0.25f * i / f.radius))), kElev, 0.0f);
+            if (i) maxFine = std::max(maxFine, fabsf(h - ph));
+            ph = h;
+        }
     }
-    printf("landform: %zu of %d places, max step per 2 m: weight %.3f, height %.2f m; height %.1f..%.1f m\n", in.size(), N, maxDw, maxDh, lowest, highest);
+    printf("landform: %zu of %d places, max step per 2 m: weight %.3f, height %.2f m, per 0.25 m %.3f m; height %.1f..%.1f m\n", in.size(), N, maxDw, maxDh, maxFine, lowest, highest);
     EXPECT_TRUE(full); EXPECT_TRUE(none);
     EXPECT_LT(maxDw, 0.1f);
-    EXPECT_LT(maxDh, 1.2f); // 2 m steps: about 30 deg at the steepest (measured 1.02 m)
-    EXPECT_GE(lowest, -0.6f * def.landHeight); EXPECT_LE(highest, 0.4f * def.landHeight);
+    EXPECT_LT(maxDh, 1.2f); // 2 m steps: about 30 deg at the steepest
+    EXPECT_LT(maxFine, 0.2f);
+    EXPECT_GE(lowest, 0.0f); EXPECT_LE(highest, def.landHeight); // never below the bake's ground: no levee beside water
     EXPECT_GT(highest - lowest, 0.4f * def.landHeight);
-    for (size_t i = 0; i < std::min<size_t>(in.size(), 200); ++i) {
-        EXPECT_EQ(f.landformHeight(in[i], 2.0f, 0.0f, 0.0f, 4.7f), 0.0f);    // coast
-        EXPECT_EQ(f.landformHeight(in[i], kElev, 0.0f, 0.5f, 4.7f), 0.0f);   // by a lake or pond
-        EXPECT_EQ(f.landformHeight(in[i], kElev, 0.0f, 0.0f, 6.0f), 0.0f);   // on a stream
+    for (size_t i = 0; i < std::min<size_t>(in.size(), 200); ++i)
+        EXPECT_EQ(f.landformHeight(in[i], 2.0f, 0.0f), 0.0f); // coast
+    // The water fade, walked away from a stream as shoreAt gives it (one ring per 50 m cell, smooth between centres),
+    // under the tallest ground there can be: flat by the water, whole past the rings, no steeper than 25 deg.
+    float prev = 0.0f, shoreStep = 0.0f;
+    for (int i = 0; i <= 1200; ++i) {
+        const float x = 0.25f * i / 50.0f, c = floorf(x), fr = x - c;
+        const float v = def.landHeight * PlanetField::LandformShoreFade(c + fr * fr * (3.0f - 2.0f * fr));
+        if (x <= 1.0f) EXPECT_EQ(v, 0.0f);
+        if (x >= PlanetErosion::kShoreRings) EXPECT_EQ(v, def.landHeight);
+        if (i) { EXPECT_GE(v, prev); shoreStep = std::max(shoreStep, v - prev); }
+        prev = v;
     }
+    printf("landform water fade: max step per 0.25 m %.3f m\n", shoreStep);
+    EXPECT_LT(shoreStep, 0.25f * 0.47f); // tan 25 deg
     // Cost per column over the whole sphere and inside the downs, beside the bake-free land() (printed, not gated).
     float sink = 0.0f;
     auto ns = [&](int n, auto&& fn) {
@@ -6481,8 +6501,8 @@ TEST(Voxel, LandformDownsAreSmoothBoundedAndDry) {
     auto any = [&](int i) { const float y = 1.0f - 2.0f * (i + 0.5f) / N, r = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
                             return Vector3{ cosf(a) * r, y, sinf(a) * r }; };
     const double landNs = ns(N, [&](int i) { return f.profileLandHeight(any(i), 1.0f); });
-    const double allNs = ns(N, [&](int i) { return f.landformHeight(any(i), kElev, 1.0f, 0.0f, 4.7f); });
-    const double inNs = ns(N, [&](int i) { return f.landformHeight(in[(size_t)i % in.size()], kElev, 1.0f, 0.0f, 4.7f); });
+    const double allNs = ns(N, [&](int i) { return f.landformHeight(any(i), kElev, 1.0f); });
+    const double inNs = ns(N, [&](int i) { return f.landformHeight(in[(size_t)i % in.size()], kElev, 1.0f); });
     printf("landform cost per column: land() without bake %.0f ns; landform, whole sphere %.0f ns, inside the downs %.0f ns (%.0f)\n", landNs, allNs, inNs, sink);
     PlanetField::tIgnoreBake = false;
 }

@@ -1080,12 +1080,13 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
         if (const char* e = getenv("RAYLIBGAME_CLIFF_FIELD"); !e || e[0] != '0') computeCliffBands(strata, T);
     }
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash routed: flow %016llx, %d filled\n", (unsigned long long)HashBits(flow), (int)filled.size());
-    computeWet(); // #1989
     if (pondKeep) { // #2526: the biome pond share is applied here, before the hash: saved ponds and hash agree (#2300)
         std::vector<Pond> kept;
         for (const Pond& q : pondList) if (pondKeep(q)) kept.push_back(q);
         pondList.swap(kept);
     }
+    computeWet();   // #1989
+    computeShore(); // #1980
     computeHash();
     buildSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
     {   // #605: where the time went (wall seconds; the faces' parts are summed over the faces = thread seconds)
@@ -1154,7 +1155,44 @@ float PlanetErosion::flowArea(int g) const {
 
 float PlanetErosion::drainOf(int g) const { const float a = flowArea(g); return a > 0.0f ? 0.30103f * det::Log2f(a) : 4.7f; }
 
-float PlanetErosion::wetnessAt(Vector3 dv) const { return flow.empty() ? 0.0f : flowBilinear(dv, &PlanetErosion::wetOf); }
+float PlanetErosion::shoreAt(Vector3 dv) const {
+    if (shore.empty()) return (float)kShoreRings;
+    const int f = FaceOf(dv);
+    Vector3 nrm, t1, t2; FaceAxes(f, nrm, t1, t2);
+    const float s = Vector3DotProduct(dv, nrm), duf = 2.0f / nf;
+    const float x = (Vector3DotProduct(dv, t1) / s + 1.0f) / duf - 0.5f, y = (Vector3DotProduct(dv, t2) / s + 1.0f) / duf - 0.5f;
+    const int i0 = (int)floorf(x), j0 = (int)floorf(y);
+    float fx = x - i0, fy = y - j0;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    auto L = [&](int i, int j) { // past a face edge: the neighbour face's cell there (flowBilinear's clamp steps at edges)
+        if (i >= 0 && j >= 0 && i < nf && j < nf) return (float)shore[(size_t)(f * nf + j) * nf + i];
+        const float u = -1.0f + (i + 0.5f) * duf, v = -1.0f + (j + 0.5f) * duf;
+        return (float)shore[flowCellOf(Vector3Normalize(Vector3Add(nrm, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v)))))];
+    };
+    return (1 - fy) * ((1 - fx) * L(i0, j0) + fx * L(i0 + 1, j0)) + fy * ((1 - fx) * L(i0, j0 + 1) + fx * L(i0 + 1, j0 + 1));
+}
+
+void PlanetErosion::computeShore() {
+    // (#1980) Rings (8 neighbours) from every stream cell (10^5.75 m^2 drained and up), filled cell and pond, capped at
+    // kShoreRings. Integer, in cell order: deterministic, and the same after a cache load.
+    shore.clear();
+    if (flow.empty()) return;
+    shore.assign(flow.size(), (uint8_t)kShoreRings);
+    std::vector<int> ring, next;
+    auto seed = [&](int g) { if (g >= 0 && g < (int)shore.size() && shore[g]) { shore[g] = 0; ring.push_back(g); } };
+    for (int g = 0; g < (int)flow.size(); ++g) if (flow[g] >> 4 >= 3) seed(g);
+    for (const auto& fc : filled) seed(fc.first);
+    for (const Pond& q : pondList) seed(flowCellOf(q.dir));
+    int nb[8];
+    for (int step = 1; step < kShoreRings && !ring.empty(); ++step) {
+        next.clear();
+        for (int g : ring) {
+            flowNeighbours(g, nb);
+            for (int o : nb) if (o >= 0 && shore[o] > step) { shore[o] = (uint8_t)step; next.push_back(o); }
+        }
+        ring.swap(next);
+    }
+}
 
 float PlanetErosion::drainageAt(Vector3 dv) const {
     // Bilinear over the 4 nearest flow cells of dir's face, in log10 area, so masks built on it are continuous (the
@@ -1777,6 +1815,7 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
     computeHash();
     if (hashValue != hv) { n = 0; coarse.clear(); fine.clear(); cut.clear(); cliff.clear(); fe = 0; return fail("the hash (damaged, or the hash covers state the file doesn't hold)"); }
     computeWet(); // #1989 (derived, not saved)
+    computeShore(); // #1980 (derived too)
     return true;
 }
 
@@ -2104,6 +2143,17 @@ TEST(ErosionBake, FieldsForTheBiomeAndTheirCache) {
     int wet = 0;
     for (const auto& fc : b.filledCells()) wet += b.fieldsAt(b.flowDir(fc.first)).wetness > 0.6f;
     EXPECT_EQ(wet, (int)b.filledCells().size()) << "a filled cell's wetness fell under 0.6";
+    // (#1980) The landforms' shore rings: 0 at filled cells, reached the cap somewhere, inside 0..cap between cells.
+    int dryShore = 0, farCount = 0;
+    for (const auto& fc : b.filledCells()) dryShore += b.shoreAt(b.flowDir(fc.first)) < 0.5f;
+    EXPECT_EQ(dryShore, (int)b.filledCells().size());
+    for (int i = 0; i < 2000; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 2000, r = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
+        const float s = b.shoreAt({ cosf(a) * r, y, sinf(a) * r });
+        ASSERT_GE(s, 0.0f); ASSERT_LE(s, (float)PlanetErosion::kShoreRings);
+        farCount += s >= PlanetErosion::kShoreRings;
+    }
+    EXPECT_GT(farCount, 0);
 
     const std::string path = ::testing::TempDir() + "test-1989.erosion";
     ASSERT_TRUE(b.save(path));

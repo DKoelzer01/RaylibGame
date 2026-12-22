@@ -139,7 +139,10 @@ public:
     //   erosion   m the bake removed from the input there (+; deposited -), 100 m cells
     struct BakeFields { float drainage = 4.7f, wetness = 0.0f, slope = 0.0f, erosion = 0.0f; };
     BakeFields fieldsAt(Vector3 dir) const;
-    float wetnessAt(Vector3 dir) const; // fieldsAt().wetness alone (0 without a flow grid)
+    // (#1980) How far water is, in flow cells: 0 at a stream (10^5.75 m^2 and up), lake or pond cell, kShoreRings from
+    // that many cells out (and without a flow grid); smooth between cell centres, across face edges too.
+    static constexpr int kShoreRings = 4;
+    float shoreAt(Vector3 dir) const;
 
 private:
     std::vector<uint8_t> flow;                       // per cell: receiver direction (low 4 bits, 15: none) | area class << 4
@@ -147,6 +150,8 @@ private:
     std::vector<int16_t> cut;                        // #1989: per coarse cell, input - baked height, 0.1 m (ERO9)
     std::vector<uint8_t> wet;                        // #1989: per flow cell, 255 filled .. 0 at 3 cells out (derived: computeWet)
     void computeWet();
+    std::vector<uint8_t> shore;                      // #1980: per flow cell, rings from water (derived: computeShore)
+    void computeShore();
     std::vector<CliffBand> cliff; // #2527 (ERO10): per flow cell (derived: computeCliffBands)
     void computeCliffBands(const StrataFn& strata, int threads);
     float flowBilinear(Vector3 dir, float (PlanetErosion::*cell)(int) const) const; // drainageAt's sampling, any per-cell value
