@@ -2,8 +2,8 @@
 #define UISOUNDS_H
 
 // (#5256) The interface sounds that follow from state rather than from one call (the game window, a level, a quest task,
-// a research line) and the discovery sting for places (a body first walked on, the first ruin, the first dungeon). Watched
-// once a frame, so joined players' server-sent progress needs no hooks of its own.
+// a research line) and the discovery sting (a body first walked on, the first ruin, the first dungeon, the first magic
+// find). Watched once a frame, so joined players' server-sent progress needs no hooks of its own.
 
 #include "uicues.h"
 
@@ -22,6 +22,7 @@ struct UiSoundSample {
     int skillLevels = 0;             // the sum over every skill
     int tier = 0, tasksDone = 0;     // the quest book
     int team = 0, milestones = 0;    // the research team and its met milestone lines
+    bool magicFound = false;         // the player has found magic (a joined player's flag comes from the server)
 };
 
 // The decisions, pure: the cues one sample raises after the last. Progress is taken as the baseline, silently, for
@@ -32,6 +33,7 @@ struct UiSoundTracker {
     bool known = false;
     double settledAt = 0.0;
     UiSoundSample last;
+    bool foundMagic = false;         // set by the update that saw the first magic find: the discovery sting
     void update(const UiSoundSample& s, double now, std::vector<UiCue>& out);
 };
 

@@ -18,6 +18,7 @@
 #include <raymath.h>
 
 void UiSoundTracker::update(const UiSoundSample& s, double now, std::vector<UiCue>& out) {
+    foundMagic = false;
     if (s.entering) { known = false; return; }
     if (!s.inWorld) return;
     if (!known) { known = true; settledAt = now + kSettleSeconds; last = s; return; }
@@ -26,8 +27,9 @@ void UiSoundTracker::update(const UiSoundSample& s, double now, std::vector<UiCu
     if (now >= settledAt) {
         if (s.skillLevels > last.skillLevels) out.push_back(UiCue::LevelUp);
         // A tier reached has its own fanfare; another team's book or research is not news.
-        if (s.tier == last.tier && s.tasksDone > last.tasksDone) out.push_back(UiCue::QuestTask);
+        if (s.team == last.team && s.tier == last.tier && s.tasksDone > last.tasksDone) out.push_back(UiCue::QuestTask);
         if (s.team == last.team && s.milestones > last.milestones) out.push_back(UiCue::Research);
+        foundMagic = s.magicFound && !last.magicFound;
     }
     last = s;
 }
@@ -60,12 +62,14 @@ void UiSounds_Update(Scene& world, bool inWorld, bool entering) {
         s.tasksDone = (int)book.tasksDone.size();
         s.team = ResearchTab_Team();
         s.milestones = (int)Research_Team(s.team).milestoneDone.size();
+        s.magicFound = LocalSession().magic.found;
     }
     const double now = GetTime();
     static std::vector<UiCue> cues;
     cues.clear();
     tracker.update(s, now, cues);
     for (UiCue c : cues) UiCue_Play(c);
+    if (tracker.foundMagic) Music_Event(MusicEvent::Discovery);
 
     // Discovery: a body first walked on (not the start one), the first ruin, the first dungeon.
     const Player& p = LocalSession().player;
@@ -128,9 +132,14 @@ TEST(UiSounds, ProgressSoundsAfterTheStateHasSettledAndOnce) {
     EXPECT_EQ(Cues(t, s, 6.0), std::vector<UiCue>{ UiCue::QuestTask });
     s.milestones = 3;
     EXPECT_EQ(Cues(t, s, 7.0), std::vector<UiCue>{ UiCue::Research });
+    s.magicFound = true;
+    EXPECT_TRUE(Cues(t, s, 7.5).empty());
+    EXPECT_TRUE(t.foundMagic);
+    Cues(t, s, 7.6);
+    EXPECT_FALSE(t.foundMagic);
     s.tier = 1; s.tasksDone = 6; // the tier's fanfare speaks for its last task
     EXPECT_TRUE(Cues(t, s, 8.0).empty());
-    s.team = 2; s.milestones = 9; // another team's research
+    s.team = 2; s.milestones = 9; s.tasksDone = 7; // another team's research and book
     EXPECT_TRUE(Cues(t, s, 9.0).empty());
 }
 
@@ -141,8 +150,9 @@ TEST(UiSounds, EnteringAWorldForgetsTheBaseline) {
     Cues(t, s, 0.0);
     s.inWorld = false; s.entering = true;
     Cues(t, s, 10.0);
-    s.inWorld = true; s.entering = false; s.skillLevels = 30; s.tasksDone = 8;
+    s.inWorld = true; s.entering = false; s.skillLevels = 30; s.tasksDone = 8; s.magicFound = true;
     EXPECT_TRUE(Cues(t, s, 20.0).empty());
+    EXPECT_FALSE(t.foundMagic); // a save that had found magic
 }
 
 TEST(UiSounds, PauseOrLoadingHoldsTheLastSample) {
