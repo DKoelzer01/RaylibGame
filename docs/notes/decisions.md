@@ -2000,6 +2000,11 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   regression tests that need no GPU; the weekly Thursday run is the full regression on both AMD and NVIDIA, including
   speed and image checks.
 
+## Synergy perks, guardian key, night hunters (user, 2026-12-21, 20:36 CST, #3362, #3669)
+- #3362: three data-only synergy perks first, each on when both skills are 30+: Phalanx (polearms + shields),
+  Juggernaut (blunt + armour), Skirmisher (knives + thrown). Riposte would come next. Numbers are GUESS.
+- #3669: the guardian key drops from rare elites and dungeon bosses.
+
 ## Audio #1987: starting choices, to be judged in a listening playtest (user, 2026-12-21)
 - (1) Low oxygen: a two-tone at 25%, every 10 s; critical below 10%.
 - (2) No low-stamina breathing sound until there is a CC0 recording.
