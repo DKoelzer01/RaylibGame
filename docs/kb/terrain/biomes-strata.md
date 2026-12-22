@@ -48,6 +48,6 @@ Ore, deposits and gems are queries on a 96 m grid (CPU-only material); geodes an
 CPU/GPU parity (`terrain.decisions-worldgen`).
 
 What not to do: do not renumber `VoxelMaterial`: append (placed materials are stored by id in region files and
-palettes; the same rule as part types in CLAUDE.md). `Biome` has no ruling and its ids were not traced into saves:
-append there too, and ask before reordering. `strataColumn`
+palettes; the same rule as part types in CLAUDE.md). Append new `Biome` ids at the end too, and ask
+before reordering. `strataColumn`
 has three readers that must agree (#1990): change them together.

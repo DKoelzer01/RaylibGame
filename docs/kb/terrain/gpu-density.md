@@ -4,7 +4,7 @@ title: The GPU density path
 kind: subsystem
 area: terrain
 topics: [gpu, density, compute, determinism]
-sources: [src/engine/terraingpu.cpp, src/engine/terraingpu.h:GpuBlockJob, resources/compute/terrain_density.comp, resources/compute/terrain.glsl, src/engine/voxel.h:kGpuCaveSegsMax, src/engine/world.cpp:RequestNode, "#238", src/engine/terrainarena.cpp, "#3040"]
+sources: [src/engine/terraingpu.cpp, src/engine/terraingpu.h:GpuBlockJob, resources/compute/terrain_density.comp, resources/compute/terrain.glsl, src/engine/voxel.h:kGpuCaveSegsMax, src/engine/world.cpp:RequestNode, "PR #179", src/engine/terrainarena.cpp, "#3040"]
 paths: [src/engine/terraingpu.cpp, src/engine/terraingpu.h, resources/compute/terrain_density.comp, resources/compute/terrain.glsl, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: [terrain.switch-gpu-terrain]
@@ -25,7 +25,7 @@ is generated from `src/engine/cavekinds.h` at shader load (`terrain.cave-kinds`)
 Batching (`src/engine/terraingpu.cpp`): `TerrainGpu_Submit` queues jobs; `TerrainGpu_Pump` (main thread, each frame)
 launches batches of up to 32 blocks (`kMaxBlocks`), 2 batches in flight (`kSlots`), background blocks 8 a batch while
 throttled, and reads results back through a ring of persistent mapped buffers. Uniforms are set on every dispatch (a
-cache keyed on the field's pointer went stale when an address was reused, #238).
+cache keyed on the field's pointer went stale when an address was reused, PR #179 review).
 
 Self-check: the first block of each field's first batch is compared with CPU `sampleBlock` by `memcmp` (the same
 bits, no tolerance). On any difference the log says "GPU density differs from the CPU on this driver: density blocks

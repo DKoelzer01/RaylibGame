@@ -34,9 +34,9 @@ in `terrain.glsl`. The GPU never repeats the random choices: per block the CPU s
 
 **Trap: over 256 segments a block leaves the GPU path.** `blockCaveSegs` then fails and `RequestNode` builds the whole
 chunk on the CPU, 10-30x slower per block with any segment (the -O3 `caves/block-cost` table on #2070,
-2026-11-28; the largest count seen then was 30 segments). A feature that adds segments, or a kind with a large
-reach (chambers are listed by blocks hundreds of metres away), raises the per-block cost and the share of blocks over
-the cap; nothing fails, streaming just gets slower (#1060, #2199). Measure with `caves/block-cost` and
+2026-11-28). A feature that adds segments, or a kind with a large
+reach, raises the per-block cost and the share of blocks over
+the cap; nothing fails, streaming just gets slower (#1060). Measure with `caves/block-cost` and
 `caves/chunk-build` before and after. Do not raise the cap without checking the shader's loop cost.
 
 **Queries for gameplay**: `nearestCaveMouth` (kind -1 any, 0 hillside, 1 karst sink, 2 resurgence, 3 chamber centre), `caveMouthsList`, `faultFissuresNear`, `caveLinksNear`, `shaftsNear`, `caveSpansNear`, `caveEntrancesNear`, `wetPassagesNear` (#1357: the water-carrying passages near a point, nearest first, for the cave stream emitters). Cave segments carry NO per-segment wet or river flag — nothing in generation marks a karst river passage (#1052) or a wet column — so `wetPassagesNear` derives wetness read-only: a kind 1 (karst sink) or kind 2 (resurgence) entrance within 60 m of the passage's axis point, else `caveWetColumn(dir, elevation(dir))` over 0.3 (#1226's rule, `src/space/animals.cpp`). It never changes generation.

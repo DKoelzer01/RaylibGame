@@ -18,9 +18,7 @@ result through `heightAt(dir, footprint)`.
 **When.** `src/engine/world.cpp:generateWorld` starts `field->bakeErosion(cache)` on a thread for each body whose
 profile has erosion and is not airless (`gErosionPrototype && wp.erosion && !wp.airless && field->gen.erosion`) while the main thread draws the loading screen
 (`gWorldGenWait`: "Shaping the world (erosion)" for a real bake, "Loading the world's terrain" for a cache read). A
-bake takes minutes: seed 42 on the sandbox 143-155 s, a joining client's own bake 284 s (#2261), over 3 minutes on
-the user's laptop (#1914), 25 minutes and more on a loaded runner. A cache load took 0.4 s on the sandbox. (The
-Terrain session's measurements of 2026-11-28, bake version 36; not re-measured since.)
+bake takes minutes: a joining client's own bake 284 s (#2261), over 3 minutes on the user's laptop (#1914).
 
 **Invariant: the field is finished before workers see it.** `bakeErosion` runs once, on that one thread (the comment
 in `voxel.h` saying "on the main thread" is stale), and `generateWorld` assigns `p->field` only after the thread has

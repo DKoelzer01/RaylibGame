@@ -29,8 +29,9 @@ Scenarios, all tagged `caves` (planet world, the harness's default seed). "Night
   3 m or more of rock over the roof.
 - Views (nightly): `caves/cavern-view`, `caves/chamber-view` (within 3 km), `caves/geode-view` (1.5 km),
   `caves/crystal-view` (6 km); the last two also assert a hollow centre and a gem-ore lining.
-- Biome cave views: `caves/ice-view`, `ice-forms-view`, `fungal-view`, `salt-view`, `vent-view` (the region's
-  passage exists and its material covers a set share of ray hits); `caves/mineshaft-view` (structures),
+- Biome cave views: `caves/ice-view`, `fungal-view`, `salt-view`, `vent-view` (the region's
+  passage exists and its material covers a set share of ray hits); `caves/ice-forms-view` (formations in Frozen
+  passages: solid, ice, nine in ten or more hanging from rock); `caves/mineshaft-view` (structures),
   `caves/gem-eye-scan` (gems, suit).
 
 Unit tests, suite `Voxel` in `src/engine/voxel.cpp`: `CaveBandsByDepth`, `CaveBandNetworksKeepToTheirDepths`,

@@ -22,7 +22,7 @@ How it is kept:
   `sinf/cosf/powf/expf` (#1967);
 - parallel passes must not depend on the order threads finish (`RAYLIBGAME_BAKE_THREADS` must not change the hash);
 - per-cell scratch in a pool lambda (e.g. the `int nb[8]` that `flowNeighbours` writes) is declared inside the lambda:
-  one shared array is a data race that made a derived grid differ between identical bakes (#2527), and a field that is
+  one shared array is a data race (the first #2527 attempt failed on it, PR #4779), and a field that is
   not hashed yet will not show in the bake hash;
 - no value read through a per-thread cache may feed the result. `CachedColumn` (`src/engine/voxel.cpp`) keeps the
   strata column of the first point asked in each 16 m cell, per thread: in the river-profile work (#2525) the bed
