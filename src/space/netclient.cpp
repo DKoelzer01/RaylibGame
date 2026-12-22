@@ -21,6 +21,7 @@
 #include "trees.h"
 #include "flares.h"
 #include "ritual.h"  // (#5443) a done weather call is applied here too
+#include "spellsounds.h"
 #include "weather.h" // (#5443)
 #ifdef _WIN32
 #include <process.h> // _getpid
@@ -654,10 +655,13 @@ namespace {
                 MsgRitualResult m;
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
                 ++c.ritualResults; c.lastRitual = m;
+                if (m.glyph) { c.glyphPending = false; c.lastGlyph = m; }
                 c.chat.push_back(MsgChat{ 0, m.text }); if (c.chat.size() > 64) c.chat.pop_front();
                 // The weather override is per process: the caller's sky follows the call as the host's does.
                 const RitualDef* d = m.done && gNetRole == NetRole::Client ? Ritual_Find(m.id) : nullptr;
                 if (d && d->effect == RitualEffect::Weather) Weather_CallRitual(d->amount, d->duration);
+                if (gNetRole == NetRole::Client) // (#5254) the caller's own start or refusal cue
+                    SpellSounds_Cue(m.done ? "ritual_start" : "ritual_refuse", m.done ? Sfx::Craft : Sfx::Error, m.done ? 0.7f : 0.5f);
                 return;
             }
             case NetMsg::SpellFx: { // (#2597) a spell's effect near us: its particles or its light (an unknown kind or code shows nothing)
@@ -1438,6 +1442,12 @@ void NetClient_Study(NetClient& c, const MsgStudy& m) {
 }
 void NetClient_Ritual(NetClient& c, const std::string& id) {
     if (c.state == NetClient::State::Joined && !id.empty()) SendMsg(c, MsgRitualRequest{ id });
+}
+bool NetClient_CastGlyph(NetClient& c, const MsgGlyphCast& m) {
+    if (c.state != NetClient::State::Joined || (c.glyphPending && GetTime() - c.glyphSentAt < 10.0)) return false;
+    c.glyphPending = true; c.glyphSentAt = GetTime();
+    SendMsg(c, m);
+    return true;
 }
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]) { // (#800)
     if (c.state != NetClient::State::Joined || body.empty()) return;
