@@ -59,7 +59,7 @@ SCENARIO("visual/colour-cues") {
             const Vector3 up = Vector3Normalize(feet0);
             const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up)), north = Vector3CrossProduct(up, east);
             const char* kinds[3] = { "thornback", "plains_runner", "woolback" };
-            const Vector3 off[3] = { Vector3Scale(east, 9.0f), Vector3Scale(north, 9.0f), Vector3Scale(east, -9.0f) };
+            const Vector3 off[3] = { Vector3Scale(east, 45.0f), Vector3Scale(north, 60.0f), Vector3Scale(east, -45.0f) }; // (1.5 m a minimap pixel: clear of the arrow)
             for (int i = 0; i < 3; ++i) {
                 const Vector3 d = Vector3Normalize(Vector3Add(feet0, off[i]));
                 c.check(TextFormat("a %s spawned", kinds[i]), Animals_Spawn(c.world, *c.body, kinds[i], Vector3Scale(d, c.field->radius + c.field->elevation(d)), 1, false, 0.01f) > 0);
@@ -97,7 +97,7 @@ SCENARIO("visual/colour-cues") {
             const Vector3 feet = c.body->toLocalD(player.position).toFloat();
             plot = c.body->plots->plotFor(feet, 0.0f, true);
             base = plot->cellAt(plot->toPlot(feet));
-            base.x += 2; base.y += 1;
+            base.x += 2; // (the floor on the ground's own row, its top below the eye)
             const int mat = std::max(0, BuildMaterialForItem("stone_brick"));
             int placed = 0;
             for (int x = 0; x < 5; ++x)
@@ -108,13 +108,28 @@ SCENARIO("visual/colour-cues") {
             Blueprint_SetActive(0);
             c.check("the team blueprint is the active one", Blueprint_Active() && Blueprint_Active()->name == "below");
         }
-        c.camera(At(base.x - 1.0f, base.y + 6.0f, base.z + 0.5f), At(base.x + 2.5f, base.y + 1.0f, base.z + 0.5f), plot->up);
-        buildTool.active = true; // (the game's own update, flying, turns it off each frame)
+        // On foot (c.camera flies, and the game's own update turns the build tool off for a flying player before the frame
+        // draws, so the preview would not be in the shot), as visual/translucent-glass does it.
+        const Vector3 feet = At(base.x - 1.5f, base.y, base.z + 0.5f), at = At(base.x + 1.5f, base.y + 1.0f, base.z + 0.5f);
+        static bool stood = false;
+        if (c.t < 0.05) stood = false;
+        if (!stood) {
+            stood = true;
+            player.flyMode = false;
+            player.position = c.world.renderOrigin + DVec3(c.body->toWorld(feet));
+            player.velocity = c.body->surfaceVelocity(c.body->toWorld(feet));
+            player.nearest = c.body;
+        }
+        player.applyToCamera(c.world);
+        player.forward = Vector3Normalize(Vector3Subtract(c.body->toWorld(at), c.world.camera.position));
+        player.applyToCamera(c.world);
+        buildTool.active = true;
         BuildTool_Update(c.world, PlayerInput::None(), true);
         if (c.t < 1.0) return false;
         Vector3 no{}; Int3 o{};
         const Plot* ap = BuildTool_AimPlacement(&no, &o);
         c.check("aimed at the floor", ap == plot);
+        c.check("build mode is on", buildTool.active);
         c.check("nothing of the blueprint fits there", ap && Blueprint_Active() && !Blueprint_Fits(*ap, *Blueprint_Active(), o));
         c.shot(Shot("cues_blueprint"), 100.0);
         buildTool.active = false;
