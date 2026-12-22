@@ -106,6 +106,7 @@ void CivMilestones_Reset() { nextAt = -1.0; Settlement_ResetRooms(); }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "world.h"
+#include "jobsystem.h"
 #include "simclock.h"
 #include <chrono>
 #include <memory>
