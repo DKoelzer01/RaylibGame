@@ -60,16 +60,11 @@ static bool NextULL(char*& p, unsigned long long& out) { // next decimal token; 
     p = end; out = v; return true;
 }
 // A malformed line is rejected whole: nothing enters the registry until every field parsed.
-// fgets consumed the line, so the caller's token loop always advances to the next line.
+// The line is consumed through its newline, so the caller's token loop always advances to the next line.
 bool Settlements_LoadLine(FILE* f, const char* tok) {
     if (strcmp(tok, "settlement") != 0) return false;
     std::string rest; // (#3189) the whole line: one id per settler, so it has no fixed bound
-    char chunk[4096];
-    while (fgets(chunk, sizeof chunk, f)) {
-        rest += chunk;
-        if (rest.back() == '\n') break;
-    }
-    if (rest.empty()) return true; // no fields at all: malformed, nothing committed
+    for (int c; (c = fgetc(f)) != EOF && c != '\n';) rest += (char)c; // byte-wise: a stray NUL cannot hide the newline
     char* p = rest.data();
     unsigned long long netId = 0, foodU = 0, count = 0, v = 0;
     if (!NextULL(p, netId) || !NextULL(p, foodU) || !NextULL(p, count) || foodU > 2147483647u) return true;
@@ -79,7 +74,8 @@ bool Settlements_LoadLine(FILE* f, const char* tok) {
         ids.push_back(v);
     }
     while (*p == ' ' || *p == '\t') ++p;
-    if (*p != '\0' && *p != '\n' && *p != '\r') return true; // trailing junk: malformed
+    if (*p == '\r') ++p;
+    if (p != rest.data() + rest.size()) return true; // trailing junk or an embedded NUL: malformed
     Settlement& s = gSettlements[netId];
     s.food = (int)foodU; // the save writes food >= 0; the registry never holds food below zero
     s.settlers.clear();
@@ -292,6 +288,21 @@ TEST(Settlements, MalformedSettlementLineRejected) {
     EXPECT_EQ(lines, 2); // both lines consumed whole, the loop reached the next one
     EXPECT_EQ(Settlements_Food(55), 0); // rejected: no partial state
     EXPECT_EQ(Settlements_Food(56), 0);
+    Settlements_Reset();
+}
+
+TEST(Settlements, NulByteInLineRejectedWithoutSwallowingTheNext) { // (#3189)
+    Settlements_Reset();
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    static const char data[] = "\0 57 1 0\n 58 2 0\0 x\n 59 3 0\n";
+    ASSERT_EQ(fwrite(data, 1, sizeof data - 1, f), sizeof data - 1);
+    rewind(f);
+    for (int i = 0; i < 3; ++i) EXPECT_TRUE(Settlements_LoadLine(f, "settlement"));
+    fclose(f);
+    EXPECT_EQ(Settlements_Food(57), 0);
+    EXPECT_EQ(Settlements_Food(58), 0);
+    EXPECT_EQ(Settlements_Food(59), 3); // the line after the NULs loads
     Settlements_Reset();
 }
 #endif
