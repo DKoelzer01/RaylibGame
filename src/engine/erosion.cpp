@@ -1477,12 +1477,12 @@ PlanetErosion::BandTaps PlanetErosion::bandTaps(Vector3 dv) const {
              { (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy } };
 }
 
-float PlanetErosion::bandStrength(Vector3 dir, int bed) const {
-    if (cliff.empty() || nf <= 0) return 0.0f;
+float PlanetErosion::bandStrength(Vector3 dir, int bed, float other) const {
+    if (cliff.empty() || nf <= 0) return other;
     const BandTaps t = bandTaps(dir);
     float sum = 0.0f;
     for (int k = 0; k < 4; ++k)
-        if (cliff[t.g[k]].bed == (uint16_t)bed) sum += t.w[k] * (cliff[t.g[k]].strength / 255.0f);
+        sum += t.w[k] * (cliff[t.g[k]].bed == (uint16_t)bed ? cliff[t.g[k]].strength / 255.0f : other);
     return sum;
 }
 
