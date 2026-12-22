@@ -104,9 +104,9 @@ SCENARIO("visual/colour-cues") {
                 for (int z = -2; z <= 2; ++z) placed += plot->place({ PartType::Cube, { base.x + x, base.y, base.z + z }, 0, (uint8_t)mat }) >= 0;
             c.eq("floor cells placed", placed, 25);
             terrainTool.creative = true;
-            Blueprint_ApplyTeamText(1, "blueprint\nname below\nparts 1\ncube 0 -1 0 0 0\nblueprint_end\n");
+            Blueprint_ApplyTeamText(1, "blueprint\nname below\nparts 1\nCube 0 -1 0 0 0\nblueprint_end\n");
             Blueprint_SetActive(0);
-            c.check("the blueprint is active", Blueprint_Active() != nullptr);
+            c.check("the team blueprint is the active one", Blueprint_Active() && Blueprint_Active()->name == "below");
         }
         c.camera(At(base.x - 1.0f, base.y + 6.0f, base.z + 0.5f), At(base.x + 2.5f, base.y + 1.0f, base.z + 0.5f), plot->up);
         buildTool.active = true; // (the game's own update, flying, turns it off each frame)
