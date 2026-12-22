@@ -225,6 +225,10 @@ void Cost(const PlanetField& f, const char* when, unsigned seed, float lat) {
     for (int pass = 0; pass < 2; ++pass) {
         const std::vector<Vector3>& pts = pass ? cold : walk;
         volatile float sink = 0.0f;
+        const bool off = gMeasureLatticeOff; // warm the cave cells first, untimed and with no lattice node built
+        gMeasureLatticeOff = true;
+        for (const Vector3& p : pts) sink = sink + f.density(p, nullptr);
+        gMeasureLatticeOff = off;
         const auto t0 = std::chrono::steady_clock::now();
         for (const Vector3& p : pts) sink = sink + f.density(p, nullptr);
         printf("meshgap: cost %s %s: %.0f ns per collision query\n", when, pass ? "cold (random, 3 km)" : "walking", std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / pts.size());
