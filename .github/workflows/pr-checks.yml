@@ -229,6 +229,17 @@ jobs:
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game.exe
+      # (#5593) The playtest exe for tools/playtest_zip.py: staging pushes only, after every step passed; no extra build.
+      - name: Upload game.exe for a playtest zip
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-exe-windows
+          path: build/ci/bin/game.exe
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   linux:
     name: Linux build + unit tests (headless server, GNS)
