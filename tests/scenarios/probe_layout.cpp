@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <array>
+#include <vector>
 
 namespace {
 struct P { int step = 0; long frame = 0; uint64_t body = 0; uint32_t plot0 = 0; } G;
@@ -29,6 +31,7 @@ SCENARIO("probe/layout") {
             const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, dir)), north = Vector3CrossProduct(dir, east);
             if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
             int placed = 0;
+            std::vector<std::pair<uint32_t, std::array<int, 3>>> seeds;
             for (int pi = 0; pi < plots; ++pi) {
                 const float ex = ((pi % side) - (side - 1) * 0.5f) * 80.0f, nz = ((pi / side) - (side - 1) * 0.5f) * 80.0f;
                 const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(dir, c.field->radius), Vector3Add(Vector3Scale(east, ex), Vector3Scale(north, nz))));
@@ -42,12 +45,14 @@ SCENARIO("probe/layout") {
                     const int e = plot->place({ PartType::Chest, { bx + 9, 0, bz }, 0 });
                     for (int x = 0; x < 8; ++x) plot->place({ PartType::Cable, { bx + x, 0, bz - 1 }, 0 });
                     for (int x = 3; x < 11; ++x) plot->place({ PartType::Conveyor, { bx + x, 0, bz + 2 }, 0 });
+                    seeds.push_back({ plot->id, { a, b, d } });
                     placed += (a >= 0) + (b >= 0) + (d >= 0) + (e >= 0);
                 }
             }
             c.camera(Vector3Scale(dir, c.field->radius + c.field->elevation(dir) + 120.0f), Vector3Scale(dir, c.field->radius), north);
             fprintf(stderr, "PROBE CASE first N=%d per=%d plots=%d placed=%d\n", target, per, plots, placed);
             Factory::Sync(c.world);
+            if (getenv("PROBE_SEED")) for (auto& [pid, m] : seeds) { Factory::Seed(c.body->id, pid, m[0], "coal", 64); Factory::Seed(c.body->id, pid, m[1], "stone", 64); Factory::Seed(c.body->id, pid, m[2], "stone", 64); }
             G.step = 1; G.frame = c.frame;
             return false;
         }
