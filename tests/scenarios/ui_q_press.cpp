@@ -7,29 +7,31 @@
 #include "hotbar.h"
 #include "inventory.h"
 #include "player.h"
-#include "playerinput.h"
 #include "playersession.h"
 #include "plots.h"
 #include "terraintool.h"
 #include "world.h"
+#include <raylib.h>
 #include <raymath.h>
 
 namespace {
 int stoneCell = -1, dirtCell = -1, frame0 = 0;
-constexpr uint64_t Bit(Act a) { return 1ull << (int)a; }
 int CellOf(const char* id) {
     for (int i = 0; i < Inventory::kGrid; ++i)
         if (inventory.grid()[i].id == id) return i;
     return -1;
 }
-// A real Q press is both actions at once.
-void PressQ(ScenarioCtx& c) { gFakePressed |= Bit(Act::Deposit) | Bit(Act::DropItem); frame0 = c.frame; }
+// The Q key itself, through raylib's key state (gFakePressed is cleared before the game window draws). One press is both
+// Act::Deposit and Act::DropItem by their default bindings.
+constexpr unsigned kKeyUp = 1, kKeyDown = 2; // rcore.c's INPUT_KEY_UP and INPUT_KEY_DOWN
+void Key(unsigned type) { PlayAutomationEvent({ 0, type, { KEY_Q, 0, 0, 0 } }); }
+void PressQ(ScenarioCtx& c) { Key(kKeyDown); frame0 = c.frame; }
 } // namespace
 
 SCENARIO("ui/q-press") {
     s.tags = { "world", "ui" };
     s.world = ScenarioWorld::Sandbox;
-    s.needsRender = true; // the game window reads the keys as it draws
+    s.needsRender = true; // the game window reads the key as it draws
     s.args = { "--day" };
     s.timeout = 90.0;
 
@@ -67,7 +69,7 @@ SCENARIO("ui/q-press") {
     });
 
     s.step("it drops one dirt and deposits nothing", 10.0, [](ScenarioCtx& c) {
-        if (c.frame - frame0 < 3) return false;
+        if (c.frame - frame0 < 3) { Key(kKeyUp); return false; }
         c.eq("dirt left after one drop", inventory.count("dirt"), 9);
         c.eq("stone stays with the player", inventory.count("stone"), 10);
         GameUI_TestHover(-1);
@@ -82,7 +84,7 @@ SCENARIO("ui/q-press") {
     });
 
     s.step("it deposits", 10.0, [](ScenarioCtx& c) {
-        if (c.frame - frame0 < 3) return false;
+        if (c.frame - frame0 < 3) { Key(kKeyUp); return false; }
         c.eq("stone went into the chest", inventory.count("stone"), 0);
         c.eq("no further dirt dropped", inventory.count("dirt"), 9);
         GameUI_ToggleInventory();
