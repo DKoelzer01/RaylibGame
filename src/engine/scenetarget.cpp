@@ -1187,16 +1187,20 @@ void SceneTarget_ForceAntiAliasing(int samples, bool fxaa, bool taa) { S.aaForce
 int SceneTarget_Samples() { return S.samples > 1 ? S.samples : 0; }
 bool SceneTarget_Fxaa() { return S.fxaa; }
 // (#5170) Also before the target exists (the first draw makes it): then what Init will take. Needs the GL context.
-void SceneTarget_InEffect(int& samples, bool& fxaa, bool& taa, float& scale) {
+void SceneTarget_InEffect(int& samples, bool& fxaa, bool& taa, float& scale, int& tonemap) {
     samples = S.samples;
     if (!S.tried) {
         GLint window = 0; glGetIntegerv(GL_SAMPLES, &window);
         samples = S.aaSamples >= 0 ? S.aaSamples : window;
         if (const char* e = getenv("RAYLIBGAME_MSAA_SAMPLES")) samples = atoi(e);
+        GLint maxS = 0; glGetIntegerv(GL_MAX_SAMPLES, &maxS);
+        samples = std::clamp(samples, 0, std::max(1, (int)maxS));
     }
     if (samples <= 1 || S.taaMode) samples = 0;
     fxaa = S.fxaa; taa = S.taaMode;
     scale = S.tried ? EffectiveScale() : RequestedScale();
+    const char* t = S.tried ? nullptr : getenv("RAYLIBGAME_TONEMAP"); // Init reads it
+    tonemap = t ? TonemapModeFromName(t) : S.tonemap;
 }
 
 // (#3383) Render scale. The target follows at the next Begin (its size no longer matches). --render-scale makes later Set

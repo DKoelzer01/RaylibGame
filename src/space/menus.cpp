@@ -627,12 +627,12 @@ void Settings_ApplyGraphics() {
 
 // Read back from what draws, so a bench (no settings.txt), the env overrides and the command line's flags show as they are.
 void Settings_PrintInEffect() {
-    int samples = 0; bool fxaa = false, taa = false; float scale = 1.0f;
-    SceneTarget_InEffect(samples, fxaa, taa, scale);
+    int samples = 0; bool fxaa = false, taa = false; float scale = 1.0f; int tonemap = 0;
+    SceneTarget_InEffect(samples, fxaa, taa, scale, tonemap);
     printf("settings: preset=%s terrain_lod=%g preload=%g far_cheap_from=%g shadow_quality=%d foliage=%d grass=%d msaa_samples=%d fxaa=%d taa=%d render_scale=%d%% camera_smoothing=%g tonemap=%d\n",
            Settings_MinPreset() ? "min" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowQuality(),
            foliageEnabled ? 1 : 0, grassEnabled ? 1 : 0, samples, fxaa ? 1 : 0, taa ? 1 : 0, (int)lroundf(scale * 100.0f),
-           player.eyeSmoothing ? player.eyeSmoothScale : 0.0f, SceneTarget_Tonemap());
+           player.eyeSmoothing ? player.eyeSmoothScale : 0.0f, tonemap);
     fflush(stdout);
 }
 
