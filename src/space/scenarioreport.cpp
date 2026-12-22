@@ -108,7 +108,39 @@ std::string FileUrl(const std::string& path) {
     return "file:///" + (p.size() > 1 && p[1] == ':' ? p : fs::absolute(p).generic_string());
 }
 
-struct HistRun { std::string when, verdict, build; std::map<std::string, double> metrics; };
+// Where a run started ("spawn" in results.json and the history); has = false for runs that didn't record it.
+struct Spawn { bool has = false; double seed = 0.0, dir[3] = {}; };
+Spawn SpawnOf(const J& run) {
+    const J& v = run["spawn"];
+    const J& d = v["dir"];
+    Spawn s;
+    if (d.a.size() != 3) return s;
+    s.has = true; s.seed = v.num("world_seed");
+    for (int i = 0; i < 3; ++i) s.dir[i] = d.a[i].n;
+    return s;
+}
+std::string SpawnText(const Spawn& s) {
+    char b[128]; snprintf(b, sizeof b, "seed %.0f dir %.5f,%.5f,%.5f", s.seed, s.dir[0], s.dir[1], s.dir[2]);
+    return b;
+}
+std::string SpawnJson(const Spawn& s) {
+    char b[160]; snprintf(b, sizeof b, "{\"world_seed\": %.0f, \"dir\": [%.9g, %.9g, %.9g]}", s.seed, s.dir[0], s.dir[1], s.dir[2]);
+    return b;
+}
+// "" when nothing to flag: no position on either side, or all the same (within 1e-5 of a unit direction, centimetres on a
+// planet of a few km). Else what moved, against the first baseline run that started elsewhere.
+std::string SpawnMoved(const Spawn& now, const std::vector<Spawn>& base) {
+    if (!now.has) return "";
+    for (const Spawn& b : base) {
+        if (!b.has) continue;
+        bool same = b.seed == now.seed;
+        for (int i = 0; i < 3; ++i) same = same && std::fabs(b.dir[i] - now.dir[i]) <= 1e-5;
+        if (!same) return "spawn moved: now " + SpawnText(now) + ", baseline " + SpawnText(b);
+    }
+    return "";
+}
+
+struct HistRun { std::string when, verdict, build; std::map<std::string, double> metrics; Spawn spawn; };
 
 } // namespace
 
@@ -164,7 +196,7 @@ int ScenarioReport_Main(int argc, char** argv) {
             while (fgets(line, sizeof line, f)) {
                 J h;
                 if (!ParseJson(line, h) || h.k != J::Obj) continue;
-                HistRun r{ h.str("when"), h.str("verdict"), h.str("build"), {} };
+                HistRun r{ h.str("when"), h.str("verdict"), h.str("build"), {}, SpawnOf(h) };
                 for (const auto& kv : h["metrics"].o) if (kv.second.k == J::Num) r.metrics[kv.first] = kv.second.n;
                 past[h.str("scenario")].push_back(r);
             }
@@ -177,7 +209,7 @@ int ScenarioReport_Main(int argc, char** argv) {
     // Pass rates over the last 20 runs, this one included.
     auto rate = [&](const std::string& name, const std::string& verdict, int& n) {
         std::vector<HistRun> v = past[name];
-        v.push_back({ when, verdict, "", {} });
+        v.push_back({ when, verdict, "", {}, {} });
         if (v.size() > 20) v.erase(v.begin(), v.end() - 20);
         int pass = 0; for (const HistRun& r : v) pass += r.verdict == "PASS";
         n = (int)v.size();
@@ -193,6 +225,13 @@ int ScenarioReport_Main(int argc, char** argv) {
         std::sort(vals.begin(), vals.end());
         base = vals[vals.size() / 2];
         return true;
+    };
+    // The run's start against the starts of the passing runs its baselines come from: flagged, never failed.
+    auto moved = [&](const J& r) {
+        std::vector<Spawn> base;
+        const auto& v = past[r.str("scenario")];
+        for (auto it = v.rbegin(); it != v.rend() && base.size() < 10; ++it) if (it->verdict == "PASS") base.push_back(it->spawn);
+        return SpawnMoved(SpawnOf(r), base);
     };
 
     std::vector<const J*> failed, passed;
@@ -237,6 +276,14 @@ int ScenarioReport_Main(int argc, char** argv) {
         if (over30 > 0.0 && baseline(r.str("scenario"), "frames over 30 ms", base) && base == 0.0)
             perfFails.push_back({ &r, Fmt(over30) + " frames over 30 ms; the baseline had none" });
     }
+    std::string movedCards;
+    for (const J& r : runs) {
+        const std::string m = moved(r);
+        if (m.empty()) continue;
+        movedCards += "<div class=card><b class=warn>SPAWN MOVED</b> <b>" + Html(r.str("scenario")) + "</b><p>" + Html(m) + "</p></div>";
+        printf("report: WARNING %s: %s (its baseline comparison is not like for like)\n", r.str("scenario").c_str(), m.c_str());
+    }
+    if (!movedCards.empty()) h += "<h2>Start position differs from the baseline</h2><p class=warn>Perf changes below for these may come from the place, not the code.</p>" + movedCards;
     h += "<h2>Failures</h2>";
     if (failed.empty() && perfFails.empty()) h += "<p class=ok>None.</p>";
     for (const auto& pf : perfFails)
@@ -263,11 +310,12 @@ int ScenarioReport_Main(int argc, char** argv) {
         if (prof.k == J::Obj) {
             if (prof["frame"].k == J::Obj) { ms.push_back({ "frame p50", { prof["frame"].num("p50_ms"), "ms" } }); ms.push_back({ "frame p99", { prof["frame"].num("p99_ms"), "ms" } }); }
         }
+        const bool elsewhere = !moved(r).empty();
         for (const auto& m : ms) {
             double base = 0.0;
             const bool has = baseline(r.str("scenario"), m.first, base);
             const double pct = has && base != 0.0 ? 100.0 * (m.second.first - base) / std::fabs(base) : 0.0;
-            h += "<tr><td>" + Html(r.str("scenario")) + "</td><td>" + Html(m.first) + "</td><td>" + Fmt(m.second.first) + " " + Html(m.second.second) + "</td><td>" +
+            h += "<tr><td>" + Html(r.str("scenario")) + (elsewhere ? " <span class=warn>(spawn moved)</span>" : "") + "</td><td>" + Html(m.first) + "</td><td>" + Fmt(m.second.first) + " " + Html(m.second.second) + "</td><td>" +
                  (has ? Fmt(base) : "<span class=muted>none yet</span>") + "</td><td class=" + (!has ? "muted>-" : std::fabs(pct) >= 15.0 ? "warn>" + Fmt(pct) + "%" : "muted>" + Fmt(pct) + "%") + "</td></tr>";
             ++perfRows;
         }
@@ -306,7 +354,8 @@ int ScenarioReport_Main(int argc, char** argv) {
                 if (prof.k == J::Obj && prof["frame"].k == J::Obj) {
                     line += std::string(first ? "" : ", ") + "\"frame p50\": " + Fmt(prof["frame"].num("p50_ms")) + ", \"frame p99\": " + Fmt(prof["frame"].num("p99_ms"));
                 }
-                line += "}}\n";
+                const Spawn sp = SpawnOf(r);
+                line += "}" + (sp.has ? ", \"spawn\": " + SpawnJson(sp) : std::string()) + "}\n";
                 fputs(line.c_str(), f);
             }
             fclose(f);
@@ -315,3 +364,26 @@ int ScenarioReport_Main(int argc, char** argv) {
     printf("report: %zu runs (%zu failed) -> %s%s\n", runs.size(), failed.size(), out.c_str(), useHistory ? (" (history " + history + ")").c_str() : "");
     return failed.empty() && perfFails.empty() ? 0 : 1;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(ScenarioReportSpawn, FlagsOnlyAStartThatDiffersFromARecordedOne) {
+    J run;
+    ASSERT_TRUE(ParseJson("{\"spawn\": {\"world_seed\": 42, \"dir\": [0.6, 0.8, 0]}}", run));
+    const Spawn now = SpawnOf(run);
+    ASSERT_TRUE(now.has);
+    J back;
+    ASSERT_TRUE(ParseJson("{\"spawn\": " + SpawnJson(now) + "}", back));
+    const Spawn old; // a history line from before positions were recorded
+    EXPECT_EQ(SpawnMoved(now, { old, SpawnOf(back) }), "");
+    EXPECT_EQ(SpawnMoved(now, { old }), "");
+    EXPECT_EQ(SpawnMoved(now, {}), "");
+    Spawn elsewhere = now, otherSeed = now;
+    elsewhere.dir[0] += 0.001;
+    otherSeed.seed = 43;
+    EXPECT_EQ(SpawnMoved(old, { now }), "");
+    EXPECT_NE(SpawnMoved(now, { old, elsewhere }).find("spawn moved"), std::string::npos);
+    EXPECT_NE(SpawnMoved(now, { otherSeed }).find("seed 43"), std::string::npos);
+}
+#endif

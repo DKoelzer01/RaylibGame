@@ -21,7 +21,7 @@ page insight         | Insight              | latin Perspicientia   | branch war
 # Spellcraft (#2595, the spell grammar #2578): "spell:<token>" unlocks a part of the spell graph. root, touch, self and burn are on
 # no page, so a wand's starter always casts. Costs are a GUESS.
 page spellcraft      | Spellcraft           | latin Ars Texendi     | branch spellcraft | cost order 4 fire 2 life 2       | needs first_sight  | unlocks spell:heal recipe:wand | text A spell is parts wired together in a focus.
-page cold_and_light  | Cold and Light       | latin Gelu et Lux     | branch spellcraft | cost light 4 water 4             | needs spellcraft   | unlocks spell:chill spell:light | text Two more effects.
+page cold_and_light  | Cold and Light       | latin Gelu et Lux     | branch spellcraft | cost light 4 water 4             | needs spellcraft   | unlocks spell:chill spell:light spell:conjure | text Three more effects.
 page shaping         | Shaping              | latin Formatio        | branch spellcraft | cost order 6 motion 4            | needs spellcraft   | unlocks spell:power spell:range | text Parts that change the carrier after them.
 page bound_moments   | Bound Moments        | latin Momenta Ligata  | branch spellcraft | cost motion 6 crystal 4          | needs shaping      | unlocks spell:on_hit spell:after | text A carrier can release a second spell.
 page weaving         | Weaving              | latin Textura         | branch spellcraft | cost order 8 air 4               | needs bound_moments | unlocks spell:twin spell:triple spell:repeat | text Cast twice or three times, or again and again.

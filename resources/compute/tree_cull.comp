@@ -44,6 +44,7 @@ bool hizOccluded(vec3 c, float r) {
     if (lo.x >= hi.x || lo.y >= hi.y) return false;
     vec2 p0 = (lo * 0.5 + 0.5) * hizSize, p1 = (hi * 0.5 + 0.5) * hizSize;
     vec2 px = p1 - p0;
+    p0 -= 0.5; p1 += 0.5; // (#4855) the depth was drawn with the TAA jitter (up to half a pixel); this box is projected without it: a texel more each side
     int level = int(clamp(ceil(log2(max(max(px.x, px.y) * 0.5, 1.0))), 0.0, float(hizLevels - 1)));
     ivec2 size = textureSize(hizTex, level);
     float cell = exp2(float(level));

@@ -27,7 +27,24 @@ uint64_t Mix(uint64_t x) {
     x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ull; x ^= x >> 33;
     return x;
 }
+// The opener's own lock or item is there.
+bool Has(const CacheOpener& o, const Planetoid& body, const Plot& plot, int part, const Inventory& inv) {
+    return o.kind == OpenerKind::Power ? CacheOpener_Charge(body, plot, part) >= 1.0f : inv.count(o.item) > 0;
+}
+std::vector<const CacheOpener*> AlsoHere() { // the other routes' openers this world has
+    std::vector<const CacheOpener*> out;
+    for (const CacheOpener* o : CacheOpeners_Also()) if (!o->magic || Magic_Enabled()) out.push_back(o);
+    return out;
+}
 } // namespace
+
+const CacheOpener* CacheOpenerUsable(const Planetoid& body, const Plot& plot, int part, const Inventory& inv) {
+    if (part < 0 || part >= (int)plot.parts.size()) return nullptr;
+    const CacheOpener* own = CacheOpenerOf(plot.parts[part]);
+    if (own && Has(*own, body, plot, part, inv)) return own;
+    for (const CacheOpener* o : AlsoHere()) if (Has(*o, body, plot, part, inv)) return o;
+    return nullptr;
+}
 
 const char* CacheKindName(CacheKind k) {
     switch (k) {
@@ -39,19 +56,18 @@ const char* CacheKindName(CacheKind k) {
 
 std::string CacheMissing(const Planetoid& body, const Plot& plot, int part, const Inventory& inv) {
     if (part < 0 || part >= (int)plot.parts.size()) return "";
+    if (CacheOpenerUsable(body, plot, part, inv)) return "";
     const CacheOpener* o = CacheOpenerOf(plot.parts[part]);
     if (!o) return "Sealed: nothing opens it"; // an empty or broken cache_openers.txt (logged at load)
-    switch (o->kind) {
-    case OpenerKind::Power: {
+    std::string need;
+    if (o->kind == OpenerKind::Power) {
         const float charge = CacheOpener_Charge(body, plot, part);
-        if (charge >= 1.0f) return "";
-        if (charge > 0.0f) return TextFormat("Charging %d%%: %s", (int)(charge * 100.0f), CacheOpener_NeedText(*o).c_str());
-        return "Sealed: its lock " + CacheOpener_NeedText(*o);
-    }
-    case OpenerKind::Tool:
-    case OpenerKind::Part: return inv.count(o->item) > 0 ? "" : "Sealed: it " + CacheOpener_NeedText(*o);
-    }
-    return "";
+        need = charge > 0.0f ? TextFormat("Charging %d%%: ", (int)(charge * 100.0f)) : "Sealed: its lock ";
+    } else need = "Sealed: it ";
+    need += CacheOpener_NeedText(*o);
+    for (const CacheOpener* a : AlsoHere())
+        if (a != o) need += "; or " + CacheOpener_NeedText(*a).substr(6); // (without its "needs ")
+    return need;
 }
 
 uint64_t CacheId(const Planetoid& body, const Plot& plot, const Part& p) {
@@ -93,7 +109,7 @@ CacheTeam CacheTeamOf(int team) {
 
 bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team, std::vector<CacheRoll>& rolls,
                 std::vector<std::pair<std::string, int>>& overflow, std::vector<PartEdit>* edits, std::string* why,
-                CacheGear* gear) {
+                CacheGear* gear, std::vector<CacheGear>* others) {
     auto no = [&](const std::string& w) { if (why) *why = w; return false; };
     if (part < 0 || part >= (int)plot.parts.size() || plot.parts[part].type != PartType::RuinCache) return no("");
     const Part p = plot.parts[part];
@@ -101,9 +117,12 @@ bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team,
     const CacheKind kind = CacheKindOf(p);
     const std::string missing = CacheMissing(body, plot, part, inv);
     if (!missing.empty()) return no(missing);
-    if (const CacheOpener* o = CacheOpenerOf(p)) { // a tool is kept
+    if (const CacheOpener* o = CacheOpenerUsable(body, plot, part, inv)) { // a tool is kept
         if (o->kind == OpenerKind::Power) CacheOpener_Spend(body, plot, part); // the lock's charge, emptied
-        else if (o->kind == OpenerKind::Part) inv.remove(o->item, 1);
+        else if (o->kind == OpenerKind::Part) {
+            inv.remove(o->item, 1);
+            if (!o->leaves.empty() && inv.addAmount(o->leaves, 1) > 0.0) overflow.push_back({ o->leaves, 1 });
+        }
     }
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
     // (#1468) The band is the cache's depth under the ground over it: a mineshaft's or a vault's cache in the middle or
@@ -115,24 +134,34 @@ bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team,
         if (r > 1.0f) band = Caches_BandAtDepth(pf->radius + pf->elevation(Vector3Scale(at, 1.0f / r)) - r);
     }
     rolls = Caches_Roll(pf ? (uint64_t)pf->foliageSeed : 0, CacheId(body, plot, p), kind, band, CacheTeamOf(team));
-    if (gear) { // (#3352) one gear drop for the opener: the kind names the source, the team's tier lifts it in the deep band
-        const std::string source = kind == CacheKind::Small ? "cache_small" : kind == CacheKind::Vault ? "cache_vault" : "cache_deep_vault";
-        const int tier = CacheTeamOf(team).tier + (band >= 2 ? 1 : 0);
-        const std::string key = "cache:" + std::to_string(CacheId(body, plot, p));
-        const GearDrop d = GearLoot_Roll(source, tier, pf ? (uint64_t)pf->foliageSeed : 0, key, gear->player,
-                                         LootOdds{ gear->combatLevel, worldDifficulty });
+    // (#3352) one gear drop each for the opener and (#3421) the players near: the kind names the source, the opening
+    // team's tier lifts it in the deep band
+    const std::string source = kind == CacheKind::Small ? "cache_small" : kind == CacheKind::Vault ? "cache_vault" : "cache_deep_vault";
+    const int tier = CacheTeamOf(team).tier + (band >= 2 ? 1 : 0);
+    const std::string key = "cache:" + std::to_string(CacheId(body, plot, p));
+    auto rollFor = [&](CacheGear& g) {
+        const GearDrop d = GearLoot_Roll(source, tier, pf ? (uint64_t)pf->foliageSeed : 0, key, g.player,
+                                         LootOdds{ g.combatLevel, worldDifficulty });
         if (!d.cls.empty()) {
             InvSlot s;
             s.id = d.cls;
             s.centi = 100; // one unit
             s.data = d.data;
-            gear->found.push_back(s);
+            g.found.push_back(s);
+        }
+        return d;
+    };
+    if (gear) {
+        const GearDrop d = rollFor(*gear);
+        if (!d.cls.empty()) {
             CacheRoll g;
             g.kind = CacheReward::Gear;
             g.text = GearLoot_Text(d);
             rolls.push_back(g);
         }
     }
+    if (others)
+        for (CacheGear& g : *others) rollFor(g);
     for (const CacheRoll& r : rolls) {
         if (r.kind != CacheReward::Parts) continue; // blueprints: with the team-library slice; alts and boosts: ApplyTeam
         for (const auto& [item, n] : r.items) {
