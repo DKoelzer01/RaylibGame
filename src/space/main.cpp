@@ -115,6 +115,7 @@
 #include "researchlabs.h"
 #include "events.h"
 #include "caravan.h"
+#include "settlements.h"
 #include "machinemodels.h"
 #include "artsubmit.h"
 #include "beltmodels.h" // (#2053)
@@ -459,6 +460,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Claims_Reset(); // (#343)
         Events_Reset();
         Caravan_Reset(); // #3781 caravan visits
+        Settlements_Reset(); // (#3189)
         Particles_Clear();
         SpellFx_Clear(); // (#2703) its lights hold their body
         SpellHost_Reset(); // (#2596) decks and spells in flight belong to the old world
