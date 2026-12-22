@@ -23,6 +23,7 @@ for seed in "$@"; do
     dir="$out/monkey-$seed"
     rm -rf "$dir"
     mkdir -p "$dir"
+    start=$SECONDS
     RAYLIBGAME_MONKEY_SEED="$seed" RAYLIBGAME_MONKEY_TURNS="$turns" RAYLIBGAME_PLAYTEST_OUT="$dir/report" \
         timeout -k 10 "$limit" "$EXE" --scenario playtest/monkey --scenario-no-record --scenario-out "$dir/scenario" \
         > "$dir/run.log" 2>&1
@@ -32,7 +33,8 @@ for seed in "$@"; do
         echo "monkey-soak: seed $seed pass"
         continue
     fi
-    if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then kind=timeout
+    # 137 is also any other SIGKILL (out of memory): a timeout only once the cap has passed
+    if [ "$rc" = 124 ] || { [ "$rc" = 137 ] && [ $((SECONDS - start)) -ge "$limit" ]; }; then kind=timeout
     elif grep -q '^scenario: playtest/monkey -> ' "$dir/run.log"; then kind=fail
     else kind=crash
     fi

@@ -479,7 +479,7 @@ jobs:
           # The game reads resources/ and assets/ from the working directory; saves/ (the erosion bake cache) persists here.
           ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
-          rm -rf "$RUN/scenarios" "$RUN/join-logs"
+          rm -rf "$RUN/scenarios" "$RUN/join-logs" "$RUN/monkey"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
           rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
