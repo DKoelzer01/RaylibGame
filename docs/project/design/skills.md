@@ -149,10 +149,18 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
 
 ## Built: Cooking (#3361)
 - XP (GUESS): 5 per food a campfire finishes, to the player who started the cook (user, 2026-12-22): who put the food on
-  a fire that had nobody's, or who set a stopped one going. Belt-fed food and charcoal pay nothing. Host-counted.
+  a fire that had nobody's, or who set a stopped one going. Relighting pays only the hand-loaded food; food taken back
+  stops counting. Belt-fed food and charcoal pay nothing. Host-counted.
 - Tiers 1-3 (GUESS): campfire cook speed +10% x3 and +25% (same fuel); cooked food you eat fills +10% x3 and +25%.
 - The cook is not saved: food still on the fire at a load pays no XP. A plot in the far summary sim pays none either.
 - Not built: upper tiers, keystones.
+
+## Built: upper tiers for the gathering, movement and building trees (#3361 slice 1)
+Excavation, Woodcutting, Foraging, Farming, Building, Athletics and Survival have tier 4 and tier 5 passives (15 ranks of 1%;
+wear, hunger and cold 10 ranks of 2%) and infinite perks (max 10-20%), only on stats the game already reads. All numbers
+GUESS. No keystones, abilities or capstones; no save or protocol change.
+- Joined players: hunger, cold and fall_safe perks do not act for them (survival.cpp reads them for the local player only).
+- Test: unit `SkillsData.TheOldTreesReachTheUpperTiers`.
 
 ## Open questions
 - All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).

@@ -3510,8 +3510,9 @@ void SimLoop() {
                     if (added > 0) {
                         if (hadFood == 0 || m.cookLeft == 0) { StartCook(m, im.to); m.cookLeft = 0; }
                         m.cookLeft += added;
-                    } else if (relit && food > 0) { StartCook(m, im.to); m.cookLeft = food; }
-                    m.cookLeft = std::min(m.cookLeft, food); // (taken off: no longer theirs to be paid for)
+                    } else if (relit && food > 0) StartCook(m, im.to); // the cook and speed only: cookLeft stays the hand-loaded count
+                    if (food < hadFood) m.cookLeft -= hadFood - food; // taken back: no longer to be paid for (belt food does not replace it)
+                    m.cookLeft = std::clamp(m.cookLeft, 0, food);
                 }
             }
             const auto t1 = clk::now(); // (#1207) commands done
@@ -7663,6 +7664,31 @@ TEST(Factory, TheMagicMetalsHaveAChainFromOreToIngot) {
     }
 }
 
+// (#1473, #1734) Brass, solder and electrum: the mixer stirs the two metal dusts into alloy dust at the kiln row's yield,
+// and the kiln or furnace smelts the dust 1:1.
+TEST(Factory, TheKilnAlloysHaveAMixerDustRoute) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    auto has = [](PartType machine, const std::map<std::string, int>& in, const std::string& out, int outCount) {
+        for (const auto& r : tables.recipes) {
+            if (r.machine != machine || r.out.size() != 1) continue;
+            std::map<std::string, int> got;
+            for (const Stack& i : r.in) if (i.item >= 0) got[tables.name(i.item)] += i.count;
+            if (got == in && r.out[0].item >= 0 && tables.name(r.out[0].item) == out && r.out[0].count == outCount) return true;
+        }
+        return false;
+    };
+    const struct { std::string alloy, a; int na; std::string b; int nb; } alloys[] = {
+        { "brass", "copper", 3, "zinc", 1 }, { "solder", "tin", 1, "lead", 1 }, { "electrum", "gold", 1, "silver", 1 } };
+    for (const auto& m : alloys) {
+        const std::string dust = m.alloy + "_dust", ingot = m.alloy + "_ingot";
+        EXPECT_TRUE(has(PartType::Kiln, { { m.a + "_ingot", m.na }, { m.b + "_ingot", m.nb } }, ingot, m.na + m.nb)) << ingot;
+        EXPECT_TRUE(has(PartType::Mixer, { { m.a + "_dust", m.na }, { m.b + "_dust", m.nb } }, dust, m.na + m.nb)) << dust;
+        EXPECT_TRUE(has(PartType::Kiln, { { dust, 1 } }, ingot, 1)) << dust;
+        EXPECT_TRUE(has(PartType::Furnace, { { dust, 1 } }, ingot, 1)) << dust;
+    }
+}
+
 TEST(Factory, ScrapSmeltsIntoAnIronIngot) {
     UnitTest::EnsureItemDB();
     LoadRecipes();
@@ -9483,5 +9509,50 @@ TEST(Factory, CampfireCookBelongsToWhoStartedIt) {
     plots.clear(); plotIndexDirty = true;
     std::lock_guard<std::mutex> l(cookSpeedMutex);
     cookSpeeds.clear();
+}
+
+// (#3361) Belt-fed food stays nobody's: relighting does not claim it, and hand-loaded food taken back is not replaced by it.
+TEST(Factory, CampfireBeltFoodPaysNobody) {
+    LoadRecipes();
+    Factory::Start();
+    {
+        LayoutMsg L{};
+        L.body = 14; L.plot = 1; L.version = 1;
+        std::vector<Int3> cells;
+        for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ dx, dy, dz });
+        L.machines.push_back({ 0, PartType::Campfire }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        std::lock_guard<std::mutex> q(queueMutex);
+        layoutQueue.push_back(L);
+    }
+    Factory::WaitTicks(2);
+    const auto belt = [](int count) {
+        std::lock_guard<std::mutex> lock(simMutex);
+        PlotSim* p = FindPlot(14, 1);
+        int buckets = 0;
+        InsertInto(p->machines[p->byPart.at(0)], tables.item("raw_meat"), count, false, buckets, -1);
+    };
+    const auto expect = [](int food, int left) {
+        std::lock_guard<std::mutex> lock(simMutex);
+        const Machine& m = FindPlot(14, 1)->machines[FindPlot(14, 1)->byPart.at(0)];
+        EXPECT_EQ(CookableCount(m), food);
+        EXPECT_EQ(m.cookLeft, left);
+    };
+    belt(2);
+    Factory::SetFire(14, 1, 0, false, 5);
+    Factory::SetFire(14, 1, 0, true, 5); // relit over belt food
+    Factory::WaitTicks(2);
+    expect(2, 0);
+    Factory::Insert(14, 1, 0, "raw_meat", 3, 5);
+    Factory::WaitTicks(2);
+    expect(5, 3);
+    Factory::TakeSlotToCursor(14, 1, 0, 0, 0, 3, 5); // the loader takes theirs back
+    Factory::WaitTicks(2);
+    expect(2, 0);
+    Factory::Stop();
+    {
+        std::lock_guard<std::mutex> v(viewMutex);
+        results.clear(); cursorResults.clear();
+    }
+    plots.clear(); plotIndexDirty = true;
 }
 #endif
