@@ -219,10 +219,10 @@ TEST(Waterworks, PumpReachesItsPipeNetworksOnly) {
     Plot* pl = body->plots->createAt(1, { 0, 40, 0 });
     ASSERT_NE(pl, nullptr);
     const auto put = [&](PartType t, int x, int z) { ASSERT_GE(pl->place({ t, { x, 0, z }, 0, 0 }), 0); };
-    put(PartType::HandPump, 0, 0);
-    put(PartType::Pipe, 1, 0); put(PartType::Pipe, 2, 0); put(PartType::Outlet, 3, 0); // one network, its outlet
-    put(PartType::Pipe, 4, 0); put(PartType::Outlet, 5, 0);                             // past the outlet: not joined
-    put(PartType::Pipe, 0, 1); put(PartType::Outlet, 0, 2);                             // a second network at the pump
+    put(PartType::HandPump, 0, 0); // 2 x 2 x 2 cells: x and z 0..1
+    put(PartType::Pipe, 2, 0); put(PartType::Pipe, 3, 0); put(PartType::Outlet, 4, 0); // one network, its outlet
+    put(PartType::Pipe, 5, 0); put(PartType::Outlet, 6, 0);                             // past the outlet: not joined
+    put(PartType::Pipe, 0, 2); put(PartType::Outlet, 0, 3);                             // a second network at the pump
     put(PartType::Outlet, -1, 0);                                                       // against the pump itself
     world.objects.push_back(std::move(body));
     accum = 0.0;
