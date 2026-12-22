@@ -16,6 +16,7 @@
 #include "world.h"
 #include "scenetarget.h"
 #include "splatrender.h"
+#include "skycube.h"
 #include "skyphys.h"
 #include "starmath.h"
 #include "terraingpu.h"
@@ -283,7 +284,9 @@ namespace {
         if (gSkyRefs++ == 0) {
             GpuMemTag gm_("sky"); // VRAM accounting (#302)
             Image img = LoadImage("resources/skybox.png");
-            gSkyCube = LoadTextureCubemap(img, CUBEMAP_LAYOUT_AUTO_DETECT);
+            Image strip = CubeStripFromCross(img); // (#5307) not raylib's cross path: it uploads past its buffer
+            gSkyCube = LoadTextureCubemap(strip, CUBEMAP_LAYOUT_LINE_VERTICAL);
+            UnloadImage(strip);
             UnloadImage(img);
         }
         return gSkyCube;

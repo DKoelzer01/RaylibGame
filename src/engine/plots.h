@@ -442,6 +442,12 @@ Vector3 PlotSectionCentre(Int3 key);
 constexpr float kPlotSectionRadiusM = 6.9282f; // half the diagonal of an 8 m cube
 bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius);
 
+// (#4876 step 1) Sub-plot regions: a region is a kRegionSections^3 group of sections (4x4x4 = 64 cells = 32 m).
+// Region keys are Int3 on the section grid, floor-divided by kRegionSections (negatives down). Derived data only.
+constexpr int kRegionSections = 4;   // sections per region edge
+Int3 Plot_RegionOf(Int3 sectionKey); // region of a section key: floor-divide each axis by kRegionSections
+Int3 Plot_RegionOfCell(Int3 cell);   // region of a cell: Plot_RegionOf of its section (kSectionCells = 16)
+
 bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
 void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process
 

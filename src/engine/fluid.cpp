@@ -125,7 +125,7 @@ const int kSettleDiff = std::max(4, (int)lroundf(0.016f * 255.0f / WaterField::C
 constexpr int kSettleOutliers = 16; // cells of a brick (of 4096) that may swing more and still let it sleep (#855)
 // A brick with its levels held is steady flow (kept running) only with a net current of at least this (cm/s, #680); below it,
 // at rest. RAYLIBGAME_STEADY_NET=0: any GPU change counts as flow (the old rule), for A/B.
-constexpr int kFlatSleepSteps = 120; // #2762: a flat surface this many sim steps sleeps the brick (2 s, as kSleepSteps; a GUESS)
+constexpr int kFlatSleepSteps = 120; // #2762: a flat surface this many sim steps sleeps the brick (~1 s, as kSleepSteps; a GUESS)
 const int kFlatDiff = std::max(4, (int)lroundf(0.05f * 255.0f / WaterField::CellSize())); // 5 cm in fill units (51 at 0.25 m cells)
 // (#333 step 2) Lockstep pins the gate to the default: a differing RAYLIBGAME_STEADY_NET would settle bricks
 // a tick apart and no handshake compares the two.
@@ -327,7 +327,10 @@ struct Site {
         const Vector3 d = Vector3Scale(Vector3Subtract(local, origin), 1.0f / WaterField::CellSize());
         ci = (int)floorf(Vector3DotProduct(d, e)); cj = (int)floorf(Vector3DotProduct(d, n)); ck = (int)floorf(Vector3DotProduct(d, u));
     }
-    bool inRange(int bi, int bj, int bk) const { const int r = SiteBricks(); return abs(bi) <= r && abs(bj) <= r && abs(bk) <= r; }
+    // Comparisons only: the indices may be any int read from a save (#3552).
+    bool inRange(int bi, int bj, int bk) const { const int r = SiteBricks(); return bi >= -r && bi <= r && bj >= -r && bj <= r && bk >= -r && bk <= r; }
+    int cellLimit() const { return SiteBricks() * B; } // cells -limit .. limit + B - 1 lie in bricks that are inRange
+    bool cellInRange(int ci, int cj, int ck) const { const int l = cellLimit(), h = l + B - 1; return ci >= -l && ci <= h && cj >= -l && cj <= h && ck >= -l && ck <= h; }
     Brick* find(int bi, int bj, int bk) const { auto it = bricks.find(Key(bi, bj, bk)); return it == bricks.end() ? nullptr : it->second.get(); }
     // Allocates (unclassified, queued) if missing and in range; nullptr if out of range or full.
     Brick* ensure(int bi, int bj, int bk) {
@@ -3858,7 +3861,7 @@ void UpdateRiverFlow() {
 // and the water's own cells stay untouched. Host-side, from the published snapshot: the CPU and GPU kernels don't know it
 // (no parity surface). At most kCrustPerPass cells a pass keeps the chunk rebuilds flat.
 // Scheduled by fluid ticks, not the wall clock (#3625): a fast or slow run, CI and lockstep then crust the same number of
-// times per simulated second (every kCrustEveryTicks = 20 ticks = 0.5 s at the nominal 20 Hz).
+// times per simulated second (every kCrustEveryTicks = 20 ticks = 0.5 s at the nominal 40 Hz).
 static long long gCrustTicks = 0; // fluid ticks run so far (advanced in Update by the ticks each step covers)
 static void CrustLava() {
     constexpr long long kCrustEveryTicks = 20;
@@ -4617,10 +4620,14 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
                     s->releases.push_back(r);
                 } else break; // #3549: same as the springs loop
             }
+        // Cell coordinates from the file (#3552): a spring outside the site can never run; a release keeps its index (springs
+        // refer to it), so its centre is pulled into cellInRange's bounds (-l .. l + B - 1).
+        s->springs.erase(std::remove_if(s->springs.begin(), s->springs.end(), [&](const Site::Spring& sp) { return !s->cellInRange(sp.ci, sp.cj, sp.ck); }), s->springs.end());
+        for (Site::Release& r : s->releases) { const int l = s->cellLimit(), h = l + B - 1; r.ci = std::clamp(r.ci, -l, h); r.cj = std::clamp(r.cj, -l, h); }
         for (size_t j = 0; j < nb; ++j) {
             int bi, bj, bk;
             if (fscanf(f, " %d %d %d", &bi, &bj, &bk) != 3) return;
-            Brick* b = s->ensure(bi, bj, bk);
+            Brick* b = s->inRange(bi, bj, bk) ? s->ensure(bi, bj, bk) : nullptr; // out of range: its cells are read and dropped (#3552)
             int i = 0;
             while (i < B3) {
                 int v, run;
@@ -6221,6 +6228,34 @@ TEST(FuzzSaves, FluidLoad) {
             struct Close { FILE* f; ~Close() { fclose(f); } } closer{ f };
             Fluid::Load(f, 999);
         });
+}
+
+// #3552: integer-limit coordinates in a save are dropped before any arithmetic on them (the sanitizer build sees overflow).
+TEST(FluidSave, OutOfRangeCoordinatesAreSkippedOnLoad) {
+    const int edge = SiteBricks() * B + B - 1;
+    FILE* f = std::tmpfile();
+    ASSERT_NE(f, nullptr);
+    fprintf(f, "water 1 cell %.4f\nsite 1 2 3 1 0 0 0 1 0 0 3\n"
+               "springs 3\n2147483647 0 0 0 0.5 1.0 r -1\n0 -2147483648 0 0 0.5 1.0 r -1\n1 2 3 0 0.5 1.0 r 0\n"
+               "releases 2\n2147483647 -2147483648 3.0 1 2 3 0 -1 0 q 1.5 2 0.5 u 1 b 0\n"
+               "%d %d 3.0 1 2 3 0 -1 0 q 1.5 2 0.5 u 1 b 0\n" // the last in-range brick's cells past cellLimit() stay put
+               "2147483647 0 0\n5*4096\n-2147483648 -2147483648 -2147483648\n5*4096\n0 0 0\n7*4096\n", WaterField::CellSize(), edge, edge - 1);
+    rewind(f);
+    const size_t before = sites.size();
+    Fluid::Load(f, 999);
+    fclose(f);
+    ASSERT_EQ(sites.size(), before + 1);
+    const Site& s = *sites.back();
+    EXPECT_EQ(s.bricks.size(), 1u);
+    const Brick* b = s.find(0, 0, 0);
+    EXPECT_TRUE(b && b->fill[0] == 7) << "the good brick after the skipped ones still reads";
+    EXPECT_EQ(s.springs.size(), 1u);
+    ASSERT_EQ(s.releases.size(), 2u);
+    EXPECT_EQ(s.releases[0].ci, edge);
+    EXPECT_EQ(s.releases[0].cj, -s.cellLimit());
+    EXPECT_EQ(s.releases[1].ci, edge);
+    EXPECT_EQ(s.releases[1].cj, edge - 1);
+    sites.pop_back();
 }
 
 TEST(FluidPublish, UntouchedSiteSharesItsBrickMapWithThePreviousSnapshot) {
