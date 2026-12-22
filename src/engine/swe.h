@@ -108,8 +108,8 @@ constexpr int32_t kFilmDryUm = 5000;           // GUESS: a column under this dep
 constexpr int32_t kFilmDryUmPerS = 10;         // GUESS: what a film loses, um per second (1 mm in 100 s, 5 mm in 500 s)
 // (#5365) 1 um/s (Planner, 12-22), window measured at substeps of 25 and 6.25 ms on flat ground, 1 and 5 mm/m (SweFilm.FedSheet-
 // StaysStoppedSheetDries, SweFilm.TrickleArrives). Too low and a stopped sheet does not dry: 1 L/s for 600 s on flat ground is
-// dry in 1030 s at 1 and not in 1200 s at 0.5. Too high and a fed one dries: 1 L/min for an hour on
-// flat ground loses nothing at 1, 66-68% of its water at 2 (on the slopes nothing at either).
+// dry in 1030 s at 1, in 1150 s at 0.7, and not in 1200 s (the test's limit) at 0.5. Too high and a
+// fed one dries: 1 L/min for an hour on flat ground loses nothing at 1, 66-68% of its water at 2 (on the slopes nothing at either).
 constexpr int32_t kFilmFedUmPerS = 1;          // GUESS: a flow through a face that feeds a film, um of the column per second
 constexpr int64_t kFilmDryWindowUs = 10000000; // GUESS: the time a film must be left alone first, and the step of the loss
 
