@@ -53,16 +53,17 @@
 //   that window it was fed or part of a flow: water moved through one of its faces (a transfer of 1 um or more), an edit,
 //   a source or sink, the seam or the sponge touched it, or a 3D box stands beside it (holdFilm). It also keeps its water
 //   while a 4-neighbour that is not a film stands against it (its surface over this column's bed), so the columns beside a
-//   lake or a puddle deeper than kFilmDryUm never dry; and while a wet 4-neighbour was fed, so the rim of a trickle stays.
+//   lake or a puddle of kFilmDryUm or more never dry; and while a wet 4-neighbour was fed, so the rim of a trickle stays.
 // - Why a velocity does not count as a flow: a sheet spreading on flat ground stalls 2 to 5 mm deep, where a face's
 //   transfer per substep rounds to 0 um. Its faces keep a velocity for ever (and its tiles stay awake) but move nothing.
 // - The rule reads only sim state (depths, beds, the marks of the window) per column, not tiles, sleep or threads, so
 //   those change nothing (unit test). Each window's end reads the columns of every tile with water, asleep or not. A loss
 //   where the column or a neighbour is deep enough to flow (over wetEpsUm) wakes the tile, since it may start a flow; a
 //   thinner film dries with its tile asleep. All of it is counted in Ledger::evaporated.
-// - Limits: a column at the rim of a wide fed sheet with no water moving in it or beside it for a whole window dries, so a small source on
-//   flat ground ends in a sheet of limited size, not in none. A shore so flat that more than one column of it is under
-//   kFilmDryUm dries beyond the first, and the lake feeds it again: such a lake slowly loses water.
+// - Limits: a column of a fed sheet dries if, for a whole window, less than 1 um a substep moves in it and in its
+//   neighbours. 1 L/min on flat ground loses nothing in an hour (measured); a longer or wider sheet may. A shore so flat
+//   that more than one column of it is under kFilmDryUm dries beyond the first, and the lake feeds it again: such a lake
+//   slowly loses water (#5347).
 // - The marks and the window's clock are sim state outside stateHash: a difference in them shows in the depths, so in
 //   the hash, by the end of the window. (Hashed, a lake at rest would change its hash when its marks clear.)
 //
