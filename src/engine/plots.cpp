@@ -1291,6 +1291,14 @@ float Plot::microCellSky(Int3 cell) const {
     return share;
 }
 
+float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal) {
+    float open = 1.0f;
+    for (const auto& plot : set.plots)
+        if (!plot->cells.empty() && Vector3Distance(plot->toBody({ 0, 0, 0 }), bodyLocal) < 60.0f)
+            open = std::min(open, plot->microCellSky(plot->cellAt(plot->toPlot(bodyLocal))));
+    return open;
+}
+
 // The shape of the part cell at c (full cube if none / for full parts).
 static bool CellShapeAt(const Plot& plot, Int3 c, CellShape& shape) {
     auto it = plot.cells.find(c);

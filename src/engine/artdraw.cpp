@@ -31,6 +31,7 @@ struct Inst {
     std::shared_ptr<const art::ArtModel> model;
     Matrix toRender;
     ArtTint tint;
+    float sunShut = 0.0f;          // (#4881) Scene_SunShutAt, lit pass
     int globalBase = -1;           // posed: its node globals in globalPool; -1: the rest pose's (GpuModel::restGlobals)
     std::vector<int> skinBase;     // per skin, its first joint matrix in jointPool
 };
@@ -160,6 +161,7 @@ void BindTexture(int unit, unsigned id) {
 int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, float flatLight = -1.0f) {
     const Frustum f = Frustum::fromViewProj(viewProj);
     const int locModel = GetShaderLocation(sh, "matModel");
+    const int locSunShut = GetShaderLocation(sh, "sunShut"); // (#4881) lit only
     rlSetUniformMatrix(GetShaderLocation(sh, "matViewProj"), viewProj);
     const int locBase = GetShaderLocation(sh, "baseColor"), locEmissive = GetShaderLocation(sh, "emissive");
     const int locMR = GetShaderLocation(sh, "metalRough"), locMaps = GetShaderLocation(sh, "maps");
@@ -184,6 +186,7 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
         GpuModel& g = *Gpu(in.model);
         if (!Visible(f, g, in.toRender)) continue;
         ++drawn;
+        if (locSunShut >= 0) glUniform1f(locSunShut, in.sunShut);
         const art::ArtModel& m = *in.model;
         for (size_t ni = 0; ni < m.nodes.size(); ++ni) {
             const art::Node& node = m.nodes[ni];
@@ -236,6 +239,7 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
 
 void Add(Batch& b, const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint, const art::Pose* pose) {
     Inst in{ model, toRender, tint };
+    in.sunShut = Scene_SunShutAt({ toRender.m12, toRender.m13, toRender.m14 }); // (#4881)
     const art::ArtModel& m = *model;
     if (pose && pose->local.size() != m.nodes.size()) pose = nullptr; // a pose from before a reload: the rest pose
     if (pose || !m.skins.empty()) {

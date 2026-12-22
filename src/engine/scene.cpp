@@ -7,6 +7,8 @@
 #include "gpumem.h"
 #include "headless.h"
 #include "ores.h"
+#include "particles.h"
+#include "plots.h"
 #include "terrainmaterial.h"
 #include "gputimer.h"
 #include "gpucompute.h"
@@ -34,6 +36,21 @@ static int gShadowQuality = 2; // (#4881) 0 Low, 1 Medium, 2 High
 void Scene_SetShadowQuality(int quality) { gShadowQuality = std::clamp(quality, 0, 2); }
 int Scene_ShadowQuality() { return gShadowQuality; }
 bool Scene_WideShadowsWanted(int quality) { return quality >= 1; }
+
+static bool gShadowsMinimal = getenv("RAYLIBGAME_SHADOWS_MINIMAL") && getenv("RAYLIBGAME_SHADOWS_MINIMAL")[0] == '1';
+void Scene_SetShadowsMinimal(bool on) { gShadowsMinimal = on; }
+bool Scene_ShadowsMinimal() { return gShadowsMinimal; }
+static Scene* gSunScene = nullptr; // the scene being drawn
+float Scene_SunShutAt(Vector3 renderPos) {
+    if (!gShadowsMinimal || !gSunScene) return 0.0f;
+    const Planetoid* p = NearestPlanetoid(*gSunScene, renderPos);
+    if (!p || (p->kind != BodyKind::Planet && p->kind != BodyKind::Moon)) return 0.0f;
+    Vector3 local = p->toLocal(renderPos + gSunScene->renderOrigin.toFloat());
+    local = Vector3Add(local, Vector3Scale(Vector3Normalize(local), 1.25f)); // over a creature's feet or a machine
+    float open = Particles_SkyAt(*p, local); // the terrain's sky (caves, pits), cached
+    if (p->plots) open = std::min(open, Plots_SkyOpen(*p->plots, local)); // built roofs
+    return 1.0f - std::clamp(open, 0.0f, 1.0f);
+}
 
 // ---------------------------------------------------------------------------------------------
 // HotShader
@@ -722,6 +739,7 @@ void Scene::drawScene(int gamestate) {
     if (NoRender()) return;
 
     // (#2454) The frame's art models, placed before the shadow pass so they cast shadows (artdraw.h).
+    gSunScene = this;
     ArtDraw_BeginFrame();
     if (onSubmitModels) onSubmitModels();
 
@@ -797,7 +815,7 @@ void Scene::drawScene(int gamestate) {
             EndMode3D();
         EndTextureMode();
     };
-    {
+    if (!gShadowsMinimal) {
     PROFILE_SCOPE("Shadow pass");
     rlSetClipPlanes(1.0, sunDistance * 2.0);
     renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true);
@@ -823,7 +841,7 @@ void Scene::drawScene(int gamestate) {
     // submission, and that idle time read as ~0.7 ms of "sky" (factory-scale). Its own name keeps it off the next pass.
     GpuTimer_Mark("kick-idle");
     rlSetClipPlanes(defaultNear, defaultFar);
-    }
+    } else wideFrame = 0; // (#4881) Minimal: no cascades; back on, the wide map is redrawn at once
 
     // --- Per-frame lighting uniforms ---
     PROFILE_SCOPE("Main pass");
@@ -847,7 +865,9 @@ void Scene::drawScene(int gamestate) {
     const float shadowDepthRange = (float)(sunDistance * 2.0 - 1.0);
     SetShaderValue(s, GetShaderLocation(s, "shadowDepthRange"), &shadowDepthRange, SHADER_UNIFORM_FLOAT);
     {   // #138: the wide terrain cascade (its matrix, texel and depth range; off: wideShadowOn 0)
-        const int on = (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
+        const int res = gShadowsMinimal ? -1 : SHADOW_MAP_SIZE; // (#4881) -1: no maps, the sun gated by the sky terms
+        SetShaderValue(s, locShadowRes, &res, SHADER_UNIFORM_INT);
+        const int on = (!gShadowsMinimal && wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
         SetShaderValue(s, GetShaderLocation(s, "wideShadowOn"), &on, SHADER_UNIFORM_INT);
         if (on) {
             SetShaderValueMatrix(s, GetShaderLocation(s, "lightSpaceWide"), lightSpaceWide);
@@ -1150,7 +1170,7 @@ void Scene::drawScene(int gamestate) {
             rlSetUniform(GetShaderLocation(sh, "shadowTexel"), texels, RL_SHADER_UNIFORM_VEC2, 1);
             const float depthRange = (float)(sunDistance * 2.0 - 1.0);
             rlSetUniform(GetShaderLocation(sh, "shadowDepthRange"), &depthRange, RL_SHADER_UNIFORM_FLOAT, 1);
-            const int res = shadowMap.depth.width;
+            const int res = gShadowsMinimal ? -1 : shadowMap.depth.width;
             rlSetUniform(GetShaderLocation(sh, "shadowMapResolution"), &res, RL_SHADER_UNIFORM_INT, 1);
             float lamp[4] = { 0, 0, 0, 0 }, target[4] = { 0, 0, 0, 0 };
             if (lights.size() > 1 && lights[1].enabled && lights[1].type == LIGHT_SPOT) {
@@ -1484,6 +1504,7 @@ void Scene::drawScene(int gamestate) {
         if (onDraw3DLate) onDraw3DLate();
         frameFrustumOn = false;
         frameLighting = nullptr;
+        gSunScene = nullptr; // (#4881)
     EndMode3D();
     GpuTimer_Mark("draw3d");
     if (revZ) SceneTarget_End(); // resolve, auto-exposure, tonemap to the window (#131)

@@ -1,17 +1,47 @@
-// render/shadow-quality-compare (#4881): one fixed camera and sun, the Shadow quality setting at High and then at Low in the
-// same run, a grab of each (run with RAYLIBGAME_SLIDE_SHOTS=DIR, --no-hud --native-window: DIR gets
-// render_shadow-quality-compare-high.png and -low.png) so the capture job can lay them side by side. Low drops the wide
-// terrain cascade: far shadows go, the near ones stay. The recording is kept for a person to judge.
+// render/shadow-quality-compare (#4881): fixed cameras and sun, each view grabbed at two Shadow quality levels in the same
+// run (run with RAYLIBGAME_SLIDE_SHOTS=DIR, --no-hud --native-window: DIR gets render_shadow-quality-compare-<name>.png).
+// "high" / "low" / "minimal": the far view (Low drops the wide terrain cascade; Minimal, not in the menu yet, has no sun
+// shadow maps at all). "cave-high" / "cave-minimal": inside a cave under the start by day. "room-high" / "room-minimal":
+// inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide). Minimal
+// must not sunlight the cave or the room. The recording is kept for a person to judge.
 #include "scenario.h"
+#include "animals.h"
+#include "plots.h"
 #include "scene.h"
+#include "voxel.h"
 #include "world.h"
 #include <raymath.h>
+#include <algorithm>
 #include <memory>
 
 namespace {
-struct ShadowCmpState { Vector3 home{}, eye{}, target{}; } S;
+struct View { Vector3 eye{}, target{}, up{}; };
+struct ShadowCmpState { Vector3 home{}; View far, cave, room; bool haveCave = false; } S;
 
-void ShadowCmpCamera(ScenarioCtx& c) { c.camera(S.eye, S.target, S.home); }
+void Level(int quality, bool minimal) { Scene_SetShadowQuality(quality); Scene_SetShadowsMinimal(minimal); }
+
+// A roofed stone room, 5 x 5 m inside and ~3 m high with a doorway, 14 m from the start; a furnace and a hornhide in it.
+void BuildRoom(ScenarioCtx& c, Vector3 spot) {
+    if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+    Plot* plot = c.body->plots->plotFor(spot, 0.0f, true);
+    const Int3 b = plot->cellAt(plot->toPlot(spot));
+    auto put = [&](PartType t, int x, int y, int z) { return plot->place(Part{ t, { b.x + x, b.y + y, b.z + z }, 0, 0 }); };
+    for (int x = -6; x <= 5; ++x)
+        for (int z = -6; z <= 5; ++z) {
+            put(PartType::Cube, x, 7, z);
+            if (x < 0 && x > -6 && z > -6 && z < 5) put(PartType::Cube, x, 0, z);
+            if (x != -6 && x != 5 && z != -6 && z != 5) continue;
+            for (int y = -3; y < 7; ++y)
+                if (!(z == 5 && x >= -1 && x <= 0 && y >= 0 && y < 5)) put(PartType::Cube, x, y, z); // the doorway
+        }
+    c.check("furnace placed", put(PartType::Furnace, -4, 1, -5) >= 0);
+    auto At = [&](float x, float y, float z) { return plot->toBody({ (b.x + x) * kCellSize, (b.y + y) * kCellSize, (b.z + z) * kCellSize }); };
+    S.room = { At(3.5f, 4.5f, 4.0f), At(-2.0f, 1.0f, -5.0f), Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))) };
+    const int before = Animals_Count();
+    Animals_Spawn(c.world, *c.body, "hornhide", At(2.0f, 1.0f, -3.0f), 1, false, 0.01f); // drops from above: pinned inside below
+    if (c.check("hornhide spawned", Animals_Count() > before))
+        Animals_TestPin(Animals_Count() - 1, At(2.0f, 1.0f, -3.0f), Vector3Normalize(Vector3Subtract(At(0, 0, 0), At(1, 0, 0))));
+}
 }
 
 SCENARIO("render/shadow-quality-compare") {
@@ -19,44 +49,65 @@ SCENARIO("render/shadow-quality-compare") {
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
     s.args = { "--sun-elev", "25" }; // a low sun: long shadows, so the wide cascade has something to show
-    s.timeout = 240.0;
+    s.timeout = 400.0;
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
-    s.step("locate", 1.0, [](ScenarioCtx& c) {
-        S.home = c.field->findSpawnDir(c.body->seed);
+    s.step("locate", 30.0, [](ScenarioCtx& c) {
+        const PlanetField& f = *c.field;
+        S.home = f.findSpawnDir(c.body->seed);
         const Vector3 ax = Vector3Normalize(Vector3CrossProduct(S.home, { 0, 1, 0 }));
         const Vector3 ay = Vector3CrossProduct(ax, S.home);
-        const float r0 = c.field->radius + c.field->elevation(S.home);
+        const float r0 = f.radius + f.elevation(S.home);
         auto Pt = [&](float x, float y, float h) {
-            return Vector3Scale(Vector3Normalize(Vector3Add(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ax, x)), Vector3Scale(ay, y))), r0 + h);
+            return Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ax, x)), Vector3Scale(ay, y))), r0 + h);
         };
-        S.eye = Pt(0, 0, 25.0f); // 25 m up looking out: near and far ground both in frame
-        S.target = Pt(250, 0, 0.0f);
+        S.far = { Pt(0, 0, 25.0f), Pt(250, 0, 0.0f), S.home }; // 25 m up looking out: near and far ground both in frame
+        // The widest cave passage 15-80 m down near the start.
+        std::vector<PlanetField::CaveSpan> spans;
+        const Vector3 under = Vector3Scale(S.home, r0 - 50.0f);
+        f.caveSpansNear(Vector3SubtractValue(under, 400.0f), Vector3AddValue(under, 400.0f), spans);
+        float best = 0.0f;
+        for (const auto& sp : spans) {
+            const Vector3 m = Vector3Scale(Vector3Add(sp.a, sp.b), 0.5f);
+            const float depth = f.radius + f.elevation(Vector3Normalize(m)) - Vector3Length(m), r = std::min(sp.ra, sp.rb);
+            if (sp.kind != 0 || r <= best || depth < 15.0f || depth > 80.0f || f.baseDensity(m) >= ISO_LEVEL) continue;
+            best = r; S.haveCave = true;
+            const Vector3 along = Vector3Normalize(Vector3Subtract(sp.b, sp.a));
+            S.cave = { m, Vector3Add(m, Vector3Scale(along, 20.0f)), Vector3Normalize(m) };
+        }
+        c.check("a cave passage near the start", S.haveCave);
+        const float x = 14.0f, h = f.elevation(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ay, x))));
+        BuildRoom(c, Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ay, x))), f.radius + h));
         return true;
     });
 
-    // One view per quality: the camera is set every frame of both steps, the sun is the scenario's fixed --sun-elev.
-    auto AddView = [&s](const char* label, int quality) {
+    // One view: the camera and the level are set every frame of both steps, the sun is the scenario's fixed --sun-elev.
+    auto AddView = [&s](const char* label, const View* view, int quality, bool minimal) {
         const std::string name = label;
         auto idleAt = std::make_shared<double>(-1.0);
-        s.step(name + ": settle", 60.0, [quality, idleAt](ScenarioCtx& c) {
-            Scene_SetShadowQuality(quality);
-            ShadowCmpCamera(c);
+        s.step(name + ": settle", 60.0, [view, quality, minimal, idleAt](ScenarioCtx& c) {
+            Level(quality, minimal);
+            c.camera(view->eye, view->target, view->up);
             c.waitingFor("the view's terrain built (an idle world), then 2 s");
             if (*idleAt < 0 && c.t > 1.0 && WorldIdle()) *idleAt = c.t;
             return *idleAt >= 0 && c.t > *idleAt + 2.0;
         });
-        s.step(name + ": grab", 30.0, [quality, name](ScenarioCtx& c) {
-            Scene_SetShadowQuality(quality);
-            ShadowCmpCamera(c);
-            c.check("shadow quality is " + name, Scene_ShadowQuality() == quality);
+        s.step(name + ": grab", 30.0, [view, quality, minimal, name](ScenarioCtx& c) {
+            Level(quality, minimal);
+            c.camera(view->eye, view->target, view->up);
+            c.check(name + ": the level is set", Scene_ShadowQuality() == quality && Scene_ShadowsMinimal() == minimal);
             c.grab(name);
-            c.keepCapture("shadow quality High vs Low, a look for a person to judge");
+            c.keepCapture("shadow quality levels side by side, a look for a person to judge");
             return true;
         });
     };
-    AddView("high", 2);
-    AddView("low", 0);
+    AddView("high", &S.far, 2, false);
+    AddView("low", &S.far, 0, false);
+    AddView("minimal", &S.far, 0, true);
+    AddView("room-high", &S.room, 2, false);
+    AddView("room-minimal", &S.room, 0, true);
+    AddView("cave-high", &S.cave, 2, false);
+    AddView("cave-minimal", &S.cave, 0, true);
 
-    s.step("restore", 1.0, [](ScenarioCtx&) { Scene_SetShadowQuality(2); return true; });
+    s.step("restore", 1.0, [](ScenarioCtx&) { Level(2, false); return true; });
 }

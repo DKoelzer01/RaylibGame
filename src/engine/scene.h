@@ -51,6 +51,11 @@ extern bool benchMode; // true in --bench runs: no input-driven camera, scripted
 void Scene_SetShadowQuality(int quality);
 int Scene_ShadowQuality();
 bool Scene_WideShadowsWanted(int quality); // the wide cascade runs at this quality
+// (#4881) "Minimal", below Low (not in the menu yet): no sun shadow maps at all; the shaders gate the sun by the sky terms
+// instead (shadow.glsl sunGate). RAYLIBGAME_SHADOWS_MINIMAL=1 starts in it.
+void Scene_SetShadowsMinimal(bool on);
+bool Scene_ShadowsMinimal();
+float Scene_SunShutAt(Vector3 renderPos); // Minimal, while a scene draws: how roofed or buried the point is (0 open .. 1); else 0
 void SetShadowCompare(unsigned int depthTexture, bool on); // shadow maps: hardware compare on/off (debug previews read raw depth)
 
 class Scene {

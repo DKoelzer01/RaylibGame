@@ -432,6 +432,9 @@ private:
     std::shared_ptr<FarJobState> farJobs; // (#3564 B) like Plot::microJobs
 };
 
+// (#4881) The open share (0..1) of the sky over a body-local point under the plots' own blocks (Plot::microCellSky).
+float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal);
+
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
 struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
 PlotStats& Plot_Stats();

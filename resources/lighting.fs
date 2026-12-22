@@ -512,6 +512,8 @@ void main()
             // the occluding rock lies beyond the shadow map), and the planet itself (the night side,
             // at any distance): no sun if the ray toward it enters the occluder sphere, or starts inside.
             shadow = shadowFactor(fragPosition, geomNormal, l) * fragSky;
+            // (#4881) Minimal: cave mouths (sky <= ~0.6) and built roofs (their share is in fragOcclusion, #908) stay dark
+            shadow *= sunGate(fragSky, 0.55, 0.85) * sunGate(1.0 - fragOcclusion, 0.1, 0.5);
             if (sunOccluder.w > 0.0) {
                 vec3 oc = fragPosition - sunOccluder.xyz;
                 float b = dot(oc, l), c = dot(oc, oc) - sunOccluder.w * sunOccluder.w;
