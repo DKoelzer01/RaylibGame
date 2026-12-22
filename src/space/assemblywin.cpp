@@ -191,6 +191,10 @@ bool AssemblyWin_SubCraft(const std::string& partId) {
 }
 
 bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, AssemblyWhy* why) {
+    // (#5530) The slots outlive a change of class (another cell, "same again"), and a class without a binding slot
+    // shows no row to clear one with: drop it here.
+    const WinSlotDef* def = SlotDefOf(w.cls);
+    if (def && def->bindingCount <= 0) w.slots.binding.clear();
     if (!Composed_Assemble(w.cls, w.slots, inv, out, why)) return false;
     w.last = w.slots;
     w.hasLast = true;
