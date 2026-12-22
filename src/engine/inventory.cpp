@@ -972,6 +972,21 @@ TEST(ItemDBPartCost, DecorPiecesStayResource) {
     }
 }
 
+TEST(ItemDBData, NoItemIdIsDefinedTwice) { // (#5354) two `piston` lines: the later one silently replaced the first
+    std::set<std::string> ids;
+    for (const char* path : { "resources/data/items.txt", "resources/data/magic_items.txt" }) {
+        std::ifstream file(path);
+        ASSERT_TRUE(file) << path;
+        std::string line;
+        while (std::getline(file, line)) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#' || line.find('|') == std::string::npos) continue;
+            const std::string id = Split(line, '|')[0];
+            EXPECT_TRUE(ids.insert(id).second) << id << " defined again in " << path;
+        }
+    }
+}
+
 TEST(ItemDBData, EveryRecipeItemResolves) {
     ItemDB db;
     ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));

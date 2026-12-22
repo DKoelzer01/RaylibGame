@@ -1,6 +1,6 @@
 ---
 id: ui-ux.gotcha-sendrate-limits-are-guesses
-title: The kSendRate*/kSendBufferBytes limits in net.cpp are our own GUESS constants, not GNS option names
+title: GNS send rates are left at their defaults (128 KiB/s to 1 MiB/s); only the send buffer is set
 kind: gotcha
 area: ui-ux
 topics: ["multiplayer", "netcode", "transport"]
@@ -8,13 +8,15 @@ sources: ["src/engine/net.cpp", "src/engine/net.h:NetSendLimits", "#3702"]
 paths: ["src/engine/net.cpp", "src/engine/net.h"]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 8d1bcd14 UI/UX
+verified: 2026-12-22 762c257a Multiplayer
 status: draft
 ---
 
-The `kSendBufferBytes`, `kSendRateMinBytesPerSec` and `kSendRateMaxBytesPerSec` constants (the
-`netlimits` namespace, src/engine/net.cpp, #3702) are **our own deliberate guesses, not
-GameNetworkingSockets option names** — each carries a GUESS comment (the rate ceiling sits above the
-join-sync budget). `Net_SendLimits()` (src/engine/net.h) hands them out; the GNS arm applies the buffer
-one. A unit test in net.cpp pins the values, so changing one is a deliberate edit with a test update.
-Searching the GNS headers for these names finds nothing.
+
+`net.cpp` sets one GNS send limit, `SendBufferSize` (`netlimits::kSendBufferBytes`, 8 MiB, handed out by
+`Net_SendLimits()`). It sets no send rates (#3702 removed two constants that were never applied), so GNS 1.4.1's
+defaults hold: `SendRateMin` 128 KiB/s, `SendRateMax` 1 MiB/s. `Net.SendRatesAreTheGnsDefaults` (GNS builds only)
+reads them back.
+
+The 1 MiB/s maximum equals the join sync's default budget (`SyncRate()` in src/space/hostserver.cpp, 1024 kB/s,
+`RAYLIBGAME_SYNC_KBPS`). Raising that budget alone would hit the GNS maximum; `SendRateMax` would need raising too.
