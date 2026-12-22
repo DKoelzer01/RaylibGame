@@ -112,6 +112,7 @@ SCENARIO("net/magic-state") {
         c.near("bob's pool", S.bob.magic.pool, 62.5, 0.5);
         c.eq("three studies of the storm node", Studied(S.bob), 3);
         S.sentAfterFirst = Host_MagicStatesSent();
+        AskRitual(c, "purification"); // (#5443) before any circle stands
         S.t0 = c.clock;
         return true;
     });
@@ -149,7 +150,6 @@ SCENARIO("net/magic-state") {
         if (!c.check("bob is in the world on the host", Host_PlayerLocal(c.world, S.bob.welcome.session, body, local))) return true;
         if (!c.check("on the scenario's body", Planetoid::findNet(body) == c.body)) return true;
         S.bodyNet = body;
-        AskRitual(c, "purification"); // (#5443) no circle yet
         terrainTool.creative = true;
         const Vector3 up = Vector3Normalize(local.toFloat());
         const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
