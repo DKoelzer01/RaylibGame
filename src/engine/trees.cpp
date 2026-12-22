@@ -1,3 +1,7 @@
+#include <atomic>
+#include <thread>
+#include <chrono>
+#include <cstdio>
 #include "trees.h"
 #include "biomevariants.h"
 #include "envflag.h"
@@ -1420,6 +1424,8 @@ bool TreeUndermined(const PlanetField& f, const TerrainDeltas& edits, const Plan
     return false;
 }
 
+// #2833 TEST HOOK (scratch branch only, never merged): while armed, a tree job sleeps 8 s before BuildTile.
+std::atomic<int> gHookArmed{ 0 }, gHookHeld{ 0 }, gHookQuits{ 0 }, gHookStaleDone{ 0 };
 void TreeSystem::request(const TreeTileKey& key, TreeTile& tile, float priority) {
     const uint32_t version = ++tile.version;
     tile.pending = true;
@@ -1434,10 +1440,14 @@ void TreeSystem::request(const TreeTileKey& key, TreeTile& tile, float priority)
     JobSystem::tagNext(JobTag::Trees);
     WorldJobs().submit(priority, [sh, fld, ed, rm, pl, cl, now, sd, key, version] {
         if (!sh->alive) return;
+        const int hookQuits = gHookQuits.load();
+        const bool hooked = gHookArmed.load() != 0;
+        if (hooked) { ++gHookHeld; std::this_thread::sleep_for(std::chrono::seconds(8)); }
         TreeTile t;
         t.version = version;
         t.ready = true;
         BuildTile(*fld, *ed, *rm, *cl, now, sd, key, t, nullptr, pl.get());
+        if (hooked && gHookQuits.load() != hookQuits) printf("hook: tree job built after %d quit(s) to the menu (#%d, system alive %d)\n", gHookQuits.load() - hookQuits, ++gHookStaleDone, (int)sh->alive.load());
         std::lock_guard<std::mutex> lock(sh->mutex);
         sh->results.emplace_back(key, std::move(t));
     });

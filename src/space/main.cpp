@@ -320,6 +320,8 @@ static void FrameHeartbeat(int gameState) {
 }
 
 
+#include <atomic>
+extern std::atomic<int> gHookArmed, gHookHeld, gHookQuits, gHookStaleDone; // #2833 test hook
 int gameState = 0; // 0: Main Menu, 1: Game, 2: Pause Menu, 3: New World screen (#504)
 
 // Where to start on the first body: planets pick temperate grassland (world direction, from the
@@ -3392,6 +3394,33 @@ int main(int argc, char** argv)
         // keeps every keyboard key from the game this frame: typing "/gm" opened the map
         PlayerInput_SetTextFocus(GameUI_TextInputActive() || CommandLine_Open());
         if (Recorder_Finished()) break; // a --record capture is complete
+        // #2833 TEST HOOK: --join, quit while tree jobs are held, join again, quit, New Game, quit, New Game, play.
+        if (const char* cyc = getenv("RAYLIBGAME_MENUCYCLE")) {
+            static int step = 0; static double since = 0.0;
+            const double now = GetTime();
+            const bool inGame = gameState == 1;
+            if (pendingMenu.action == MenuAction::None) {
+                if ((step == 0 || step == 2 || step == 4) && inGame) {
+                    gHookArmed = 1;
+                    static int logged = -1;
+                    if (logged != step) { logged = step; since = now; gHookHeld = 0; printf("hook: step %d in the world (joined %d), tree jobs armed\n", step, (int)!joinAddr.empty()); }
+                    if (gHookHeld.load() >= 2) {
+                        printf("hook: quitting with %d tree jobs held, %d jobs running, %zu queued, loading %d\n", gHookHeld.load(), WorldJobs().running(), WorldJobs().queued(), (int)loading);
+                        gHookArmed = 0; ++gHookQuits; pendingMenu.action = MenuAction::SaveAndQuit; ++step;
+                    } else if (now - since > 180.0) { printf("hook: no tree jobs within 180 s -> FAIL\n"); windowKeepAlive = false; }
+                } else if (step == 1 && gameState == 0) {
+                    printf("hook: at the menu, teardown took %.0f ms, %d jobs still running; joining again\n", lastQuitMs, WorldJobs().running());
+                    pendingMenu.action = MenuAction::JoinGame; pendingMenu.address = cyc; pendingMenu.name = "again"; step = 2;
+                } else if (step == 5 && gameState == 0) {
+                    printf("hook: at the menu, teardown took %.0f ms, %d jobs still running; joining after the new world\n", lastQuitMs, WorldJobs().running());
+                    pendingMenu.action = MenuAction::JoinGame; pendingMenu.address = cyc; pendingMenu.name = "third"; step = 6;
+                } else if (step == 3 && gameState == 0) {
+                    printf("hook: at the menu, teardown took %.0f ms, %d jobs still running; New Game\n", lastQuitMs, WorldJobs().running());
+                    pendingMenu.action = MenuAction::NewGame; ++step;
+                } else if (step == 6 && inGame && !loading) { step = 7; since = now; printf("hook: last new world is in\n"); }
+                else if (step == 7 && now - since > 30.0) { printf("hook: PASS: %d quits, %d held jobs built after a quit\n", gHookQuits.load(), gHookStaleDone.load()); windowKeepAlive = false; }
+            }
+        }
         if (playNewSeconds > 0.0) {
             const double now = GetTime();
             if (playStep == 0 && gameState == 0 && now > 10.0) { pendingMenu.action = MenuAction::NewGame; playStep = 1; }
@@ -14991,7 +15020,7 @@ int main(int argc, char** argv)
             // The New World screen's choice from last frame (#504). --test-menus creates with its own seed after a moment.
             NewWorldChoice nw = pendingNewWorld;
             pendingNewWorld = NewWorldChoice{};
-            if (gameState == 3 && (benchMenus || playNewSeconds > 0.0 || (benchMpMenu && hostNewWorldPending)) && nw.kind == NewWorldChoice::None) { // --play-new (#387) too
+            if (gameState == 3 && (getenv("RAYLIBGAME_MENUCYCLE") || benchMenus || playNewSeconds > 0.0 || (benchMpMenu && hostNewWorldPending)) && nw.kind == NewWorldChoice::None) { // --play-new (#387) too
                 ++newWorldFrames;
                 if (newWorldFrames == 15 && benchMenus) { TakeScreenshot("bench_menu_newworld.png"); printf("bench: menus: New Game -> the New World screen (#504): yes\n"); }
                 if (newWorldFrames == 20) { nw.kind = NewWorldChoice::Create; nw.seed = benchMpMenu ? 4242u : worldGen.seed; } // (--test-mp-menu with RAYLIBGAME_MPMENU_NEW: a chosen seed, #1147)
