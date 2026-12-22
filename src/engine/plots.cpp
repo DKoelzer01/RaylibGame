@@ -1937,7 +1937,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
     Vector3 boundsCentre{}; float boundsRadius = 0.0f;
     const bool hasBounds = bounds(boundsCentre, boundsRadius);
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
-    const bool plotSeen = !hasBounds || PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius);
+    const bool plotSeen = !hasBounds || PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius + kFreeReachM);
     const double probeSubmit0 = probeOn ? GetTime() : 0.0; // (#3564)
     {
         PROFILE_SCOPE("plot draw sections");
@@ -1945,7 +1945,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
             if (!kv.second.mesh.vaoId && !kv.second.glass.vaoId) continue;
             // (#3564) The section's sphere in plot metres through the plot's model: the same point its mesh matrix gives.
             const Vector3 centre = Vector3Transform(PlotSectionCentre(kv.first), plotModel);
-            if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM)) continue;
+            if (!plotSeen || !PlotSphereInFrustum(fr, centre, kPlotSectionRadiusM + kFreeReachM)) continue;
             // (#3564 B) The section's tile already drawn by its far mesh: the opaque sections of that tile are skipped this
             // frame. The glass submission below stays: glass keeps its translucent path at any distance.
             const bool tileFar = !farSkipTiles.empty() && farSkipTiles.count(PlotSectionTile(*this, kv.first)) != 0;
@@ -2030,9 +2030,9 @@ void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& 
     Vector3 boundsCentre{}; float boundsRadius = 0.0f;
     const bool hasBounds = bounds(boundsCentre, boundsRadius);
     const Frustum* fr = (ctx.frustum && frustumCullingEnabled) ? ctx.frustum : nullptr;
-    if (hasBounds && !PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius)) return;
+    if (hasBounds && !PlotSphereInFrustum(fr, Vector3Transform(boundsCentre, plotModel), boundsRadius + kFreeReachM)) return;
     const auto casts = [&plotModel, fr](Int3 key) {
-        return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM);
+        return PlotSphereInFrustum(fr, Vector3Transform(PlotSectionCentre(key), plotModel), kPlotSectionRadiusM + kFreeReachM);
     };
     for (auto& kv : sections) { // (#2581) the opaque mesh only: glass casts no sun shadow (GUESS on #2479)
         // (#3564 B) The section's tile draws its far mesh in the shadow pass (PlotSet::farDepth), so its own sections

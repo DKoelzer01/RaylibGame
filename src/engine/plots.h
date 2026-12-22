@@ -449,6 +449,8 @@ PlotStats& Plot_Stats();
 // passes run per section. A null frustum culls nothing.
 Vector3 PlotSectionCentre(Int3 key);
 constexpr float kPlotSectionRadiusM = 6.9282f; // half the diagonal of an 8 m cube
+// (#3289) A free-moved cube is shifted by up to 15/16 cell in x and in z, so the draw culls pad their spheres by this.
+constexpr float kFreeReachM = 1.4143f * 15.0f / 16.0f * kCellSize; // m
 bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius);
 
 // (#4876 step 1) Sub-plot regions: a region is a kRegionSections^3 group of sections (4x4x4 = 64 cells = 32 m).

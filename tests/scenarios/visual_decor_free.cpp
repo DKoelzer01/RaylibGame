@@ -47,7 +47,7 @@ SCENARIO("visual/decor-free") {
         c.shot("decor_free_grid", 100.0);
         const FreeXform to[4] = { { 0, 0, 450 }, { 0, 0, 200 }, { 8, 0, 0 }, { 6, 4, 1200 } };
         bool moved = true;
-        for (int i = 0; i < 4; ++i) moved &= plot->moveDecor(item[i], { 1 + i, 1, i == 1 ? 1 : 2 }, to[i]) >= 0;
+        for (int i = 0; i < 4; ++i) moved &= plot->moveDecor(item[i], { 1 + i, 1, 2 }, to[i]) >= 0;
         c.check("furniture moved", moved);
         return true;
     });
