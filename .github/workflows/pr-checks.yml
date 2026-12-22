@@ -8,7 +8,7 @@ on:
     branches: [staging, develop, main]
   push:
     branches: [staging, develop]
-  # Until 2026-12-24 11:00 CST pull requests skip the Windows job (see "Windows on this run?" below); pushes to staging and
+  # Until 2026-12-24 11:00 CST pull requests into staging skip the Windows job (see "Windows on this run?" below); pushes to staging and
   # this nightly (static + Windows only, the default branch = staging) cover it. It keeps running after that date.
   schedule:
     - cron: "17 4 * * *"
@@ -20,7 +20,8 @@ permissions:
 concurrency:
   # The nightly has its own group: it must not cancel, or be cancelled by, a push run on the same ref.
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Only a newer pull request run cancels an older one: a running push run finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # w64devkit = the shipping Windows toolchain (the user's C:/raylib/w64devkit is 2.0.0, GCC 14.2.0).
@@ -78,19 +79,20 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "build jobs: $code"
-      # Temporary: the hosted Windows job comes off pull requests until 2026-12-24 11:00 CST (epoch 1798131600), then comes
+      # Temporary: the hosted Windows job comes off pull requests into staging until 2026-12-24 11:00 CST (epoch 1798131600), then comes
       # back by itself (new runs only). Anything unexpected leaves windows_off=false, so Windows runs.
-      - name: Windows on this run? (pull requests skip it until 2026-12-24 11:00 CST)
+      - name: Windows on this run? (pull requests into staging skip it until 2026-12-24 11:00 CST)
         id: windows
         env:
           EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           off=false
           now="$(date +%s)" || now=""
-          if [ "$EVENT" = pull_request ] && [[ "$now" =~ ^[0-9]+$ ]] && [ "$now" -lt 1798131600 ]; then off=true; fi
+          if [ "$EVENT" = pull_request ] && [ "$BASE_REF" = staging ] && [[ "$now" =~ ^[0-9]+$ ]] && [ "$now" -lt 1798131600 ]; then off=true; fi
           echo "windows_off=$off" >> "$GITHUB_OUTPUT"
           echo "windows_off: $off"
-          if [ "$off" = true ]; then echo "Windows build + unit tests skipped on this pull request (until 2026-12-24 11:00 CST); it runs on the push to staging and nightly." >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ "$off" = true ]; then echo "Windows build + unit tests skipped on this pull request into staging (until 2026-12-24 11:00 CST); it runs on the push to staging and nightly." >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Static checks (NetMsg ids, kNetProtocol, kErosionBakeVersion, gh project)
         env:
           BASE: ${{ steps.base.outputs.base }}

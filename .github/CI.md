@@ -35,12 +35,13 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   "(nogl only)" (#2469: one list; the format and 7-day expiry are static check 8's, and the runner ignores those lines): a
   shard fails only on a failure that no such line matches, and its summary
   marks each one "known (#N)" or NEW.
-- **Windows off pull requests until Thu 2026-12-24 11:00 CST** (epoch 1798131600): a PR run started before then skips
-  the Windows job. It still runs on pushes to `staging` / `develop` (a newer push cancels an older run) and nightly at
+- **Windows off pull requests into `staging` until Thu 2026-12-24 11:00 CST** (epoch 1798131600): such a PR run
+  started before then skips the Windows job; PRs into `develop` / `main` keep it. It still runs on pushes to `staging` /
+  `develop` (a running push run finishes: only a newer PR run cancels an older one) and nightly at
   04:17 UTC on `staging` (check name `CI ok (nightly)`, not a full green). After that time new PR runs include it again
   with no edit; the nightly keeps running until someone removes its `schedule`. A red push or nightly run shows as a
   failed run in Actions and on the commit; it blocks no PR.
-- **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped where a skip is expected (docs-only; Windows on a PR before 2026-12-24; Linux and the shards on the nightly). **Make this the required check** (branch protection on
+- **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped where a skip is expected (docs-only; Windows on a PR into `staging` before 2026-12-24; Linux and the shards on the nightly). **Make this the required check** (branch protection on
   `staging` and `develop`: "Require status checks to pass", check name `CI ok`). It is reported on every PR,
   also when the builds are skipped, so docs-only PRs are not left waiting.
 
@@ -48,7 +49,8 @@ Caches (actions/cache, 10 GB per repo, least recently used goes first): ccache p
 branch's, which the push runs keep warm), the toolchain downloads, the raylib / googletest sources
 (`tools/ci/fetch_deps.sh`, keyed on the tags in CMakeLists.txt) and the GameNetworkingSockets install (keyed on
 `tools/build_gns.sh`). A cold run builds GNS (protobuf) once per OS; later runs only compile what changed.
-`concurrency` cancels a PR's older run when it is pushed again (and a pushed branch's older run on the next push).
+`concurrency` cancels a PR's older run when it is pushed again. Push runs are not cancelled once running; a newer push
+replaces only a run still waiting in the queue (GitHub keeps one pending run per group).
 
 Timings (PR #1024, 2026-11-20): cold (nothing cached) Windows ~11.5 min (GNS 3.3 min + build 7.4 min), Linux ~5.5 min
 (GNS 1.5 min + build 2.8 min); warm (all cached, nothing to recompile) Windows 35 s, Linux 51 s. A PR touching a few
@@ -161,7 +163,7 @@ or a file with no entries, judges nothing (the measured numbers are listed); the
   Two dispatches on one branch in the same class also cancel each other, so don't start a second run on a branch
   whose run you still need (e.g. an `extra_scenarios` run beside a PR's evidence run). `timed` runs never cancel:
   a duplicate queues and its plan step skips a commit that already has a passing run. The 4-h cron leaves out 04:30, beside the
-  05:00 nightly. Hosted PR checks cancel per PR (or per pushed branch) the same way.
+  05:00 nightly. Hosted PR checks cancel a running run only per PR.
 
 ## The regression, split (#1028)
 
