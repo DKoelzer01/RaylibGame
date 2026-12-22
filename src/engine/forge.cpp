@@ -66,9 +66,9 @@ int Forge_MetalTier(const std::string& itemOrMaterial) {
     std::string s = itemOrMaterial;
     if (s.compare(0, 6, "rough_") == 0) s = s.substr(6);
     const std::string m = s.substr(0, s.find('_'));
-    // (#1473) the other head metals: their part_materials.txt tier
-    if (m == "copper" || m == "tin" || m == "bronze" || m == "zinc" || m == "gold") return 1;
-    if (m == "iron" || m == "nickel" || m == "silver") return 2;
+    // (#1473) the other head metals: their part_materials.txt tier; silver forges like bronze (the kiln smelts it before iron)
+    if (m == "copper" || m == "tin" || m == "bronze" || m == "zinc" || m == "gold" || m == "silver") return 1;
+    if (m == "iron" || m == "nickel") return 2;
     if (m == "steel" || m == "chromium" || m == "aluminium") return 3;
     if (m == "titanium" || m == "tungsten") return 4;
     return 0;
