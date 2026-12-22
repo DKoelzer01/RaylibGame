@@ -6,8 +6,10 @@ uniform float windOn;
 uniform vec3 windOrigin;  // render space
 uniform vec3 windE1;      // render-space tangent axes over the body's scale (dot gives body metres)
 uniform vec3 windE2;
+uniform vec2 windMeanU;   // (#4858) unit mean wind along e1/e2 (0 when the mean is nil), precomputed per frame
+uniform vec3 windAxis1;   // (#4858) windE1 * |mean|, windE2 * |mean|: the swing scale folded in once per frame
+uniform vec3 windAxis2;
 uniform vec2 windShift;   // metres the air has moved along e1/e2 (wrapped to the period)
-uniform vec2 windMean;    // mean wind along e1/e2 (m/s): weather, daily cycle and storms in
 uniform float windStorm;  // 0 calm .. 1 storm
 uniform float windPeriod; // the texture's span (m)
 uniform float windOld;    // (#888 A/B) 1: the pre-#888 swings (RAYLIBGAME_WIND_888=0)
@@ -24,10 +26,7 @@ vec4 windAt(vec3 p)
     float burst = smoothstep(thr, thr + 0.1, s.g);
     float factor = windOld > 0.5 ? max(0.15, 1.0 + 0.8 * waves + 1.0 * burst) : max(0.15, 1.0 + 0.5 * waves + 0.8 * burst); // (#888, as wind.cpp)
     float swing = 0.35 * (s.b * 2.0 - 1.0);
-    float ms = length(windMean);
-    if (ms < 1e-4) return vec4(0.0, 0.0, 0.0, burst);
-    vec2 d = windMean / ms;
-    vec2 dr = vec2(d.x * cos(swing) - d.y * sin(swing), d.x * sin(swing) + d.y * cos(swing));
-    vec3 dir = normalize(windE1) * dr.x + normalize(windE2) * dr.y;
-    return vec4(dir * ms * factor, burst);
+    vec2 dr = vec2(windMeanU.x * cos(swing) - windMeanU.y * sin(swing), windMeanU.x * sin(swing) + windMeanU.y * cos(swing));
+    vec3 dir = windAxis1 * dr.x + windAxis2 * dr.y;
+    return vec4(dir * factor, burst);
 }

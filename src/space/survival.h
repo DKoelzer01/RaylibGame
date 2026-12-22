@@ -74,7 +74,7 @@ struct SurvivalState {
     double lastHitAt = -1e9;                                  // sim time of the last hit taken (the camera shake, hit-stop)
     float lastHitStrength = 0.0f;                             // 0..1 (20 damage = 1)
     double lastDealtAt = -1e9;                                // (#1216) sim time of the last melee hit landed (the hit-stop)
-    float lastDealtDamage = 0.0f; // (#3758) damage of the last hit the player landed (the hit-stop length); runtime only, not saved
+    float lastDealtDamage = -1.0f; // (#3758) damage of the last hit the player landed (the hit-stop length); -1: none recorded, 0: fully resisted; runtime only, not saved
     int shocks = 0;                                           // (#1216) shocks taken (a melee wind-up sees each one)
     PoiseState poise;                                         // (#1217) from armour (combat.cpp sets its size)
     int staggers = 0;                                         // (#1217) times staggered (a melee wind-up sees each one)
@@ -125,7 +125,10 @@ bool Survival_IsUsable(const std::string& id);
 bool Survival_UseItem(const std::string& id);
 // #337: a client process's item use goes to the server (set by the join); a server applies one for a remote player.
 inline std::function<void(const std::string& id)> gSurvivalUseRequest;
-struct SuitStats; class Inventory;
+struct SuitStats; class Inventory; struct ResearchState;
+// (#1614) Reads one held research note into `team`'s research: the units granted (the note is consumed), 0 when not held,
+// not a note, or the node takes no more from notes (nothing consumed). No UI: local play and the server share it.
+int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team);
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local);
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);
