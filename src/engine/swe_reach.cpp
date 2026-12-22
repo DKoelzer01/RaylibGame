@@ -602,11 +602,13 @@ HybridBenchScene HybridReach(const ReachField& f) {
     return s;
 }
 
-// The reach with a fall into it: a walled 4 m wide flume, its floor 6 m above the river, ending at the north bank of
-// the wet channel at column 3 nx / 4; 8 m^3/s in at its head, 0.7 m of water in it at the start.
+// The reach with a fall into it: a walled 4 m wide L-shaped flume, its floor 6 m above the river. Its last leg runs 14 m
+// south to the north bank of the wet channel at columns 3 nx / 4 ..; its first leg comes 20 m from the west, so that the
+// source (8 m^3/s) is not in the lip's tile column (Hybrid keeps a running source's tile column in 2D). 0.7 m of water
+// in it at the start.
 HybridBenchScene HybridFall(const ReachField& f) {
     ReachField g = f;
-    const int i0 = f.nx * 3 / 4, len = 14;
+    const int i0 = f.nx * 3 / 4, len = 14, west = 20;
     int jb = 0;
     while (jb < f.ny && f.levelUm[(size_t)jb * f.nx + i0] == ReachField::kDryLevel) ++jb;
     if (jb >= f.ny || jb < len + 1) {
@@ -614,16 +616,25 @@ HybridBenchScene HybridFall(const ReachField& f) {
         return HybridReach(f);
     }
     const int lipM = (int)std::ceil(f.levelUm[(size_t)jb * f.nx + i0] * 1e-6) + 6;
+    auto flume = [&](int i, int j) {
+        return j >= jb - len && j < jb && i < i0 + 4 && (i >= i0 || (i >= i0 - west && j < jb - len + 4));
+    };
     for (int j = jb - len - 1; j < jb; ++j)
-        for (int i = i0 - 1; i <= i0 + 4; ++i) {
+        for (int i = i0 - west - 1; i <= i0 + 4; ++i) {
             const size_t k = (size_t)j * f.nx + i;
-            const bool wall = j < jb - len || i < i0 || i >= i0 + 4;
-            g.bedUm[k] = (lipM + (wall ? 3 : 0)) * 1000000;
-            g.levelUm[k] = wall ? ReachField::kDryLevel : lipM * 1000000 + 700000;
+            if (flume(i, j)) {
+                g.bedUm[k] = lipM * 1000000;
+                g.levelUm[k] = lipM * 1000000 + 700000;
+                continue;
+            }
+            bool wall = false;
+            for (int b = -1; b <= 1; ++b)
+                for (int a = -1; a <= 1; ++a) wall = wall || flume(i + a, j + b);
+            if (wall) { g.bedUm[k] = (lipM + 3) * 1000000; g.levelUm[k] = ReachField::kDryLevel; }
         }
     HybridBenchScene s = HybridReach(g);
     s.name = "fall";
-    for (int i = i0; i < i0 + 4; ++i) s.h->setSourceMm3s(i, jb - len, 2000000000ll);
+    for (int j = jb - len; j < jb - len + 4; ++j) s.h->setSourceMm3s(i0 - west, j, 2000000000ll);
     return s;
 }
 
