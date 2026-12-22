@@ -1,6 +1,6 @@
-// magic/glyph-forbidden (#3799): the same drawn glyph cast twice at a transmutation circle. On an empty circle it is
-// an ordinary ritual; with a creature standing in the circle it is forbidden magic: taint, the quest count, the
-// creature flees and its faction remembers the caster.
+// magic/glyph-forbidden (#3799): the same drawn glyph cast three times at a transmutation circle. On an empty circle,
+// or with a creature just out of reach, it is an ordinary ritual; with a creature on the circle it is forbidden magic:
+// taint, the quest count, the creature flees and its faction remembers the caster.
 #include "scenario.h"
 #include "animals.h"
 #include "buildtool.h"
@@ -81,13 +81,37 @@ SCENARIO("magic/glyph-forbidden") {
         st.mark = c.frame;
         return true;
     });
+    s.step("cast beside a creature just out of reach", 10.0, [](ScenarioCtx& c) {
+        if (c.frame - st.mark < 5) return false;
+        // 1.9 m from the centre towards the origin corner: within 1.5 m of the corner, outside it of the centre.
+        const Plot& plot = *c.body->plots->plots[0];
+        const Vector3 centre = plot.toPlot(st.spot.toFloat());
+        const float side = 1.9f / sqrtf(2.0f);
+        const Vector3 beside = plot.toBody(Vector3{ centre.x - side, centre.y, centre.z - side });
+        c.check("the control animal is spawned",
+                Animals_Spawn(c.world, *c.body, "thornback", beside, 1, false, 0.01f) == 1);
+        if (Animals_Count() < 1) return true;
+        const Vector3 p = plot.toPlot(Animals_Position(0));
+        c.gt("control, m across from the centre", sqrtf((p.x - centre.x) * (p.x - centre.x) + (p.z - centre.z) * (p.z - centre.z)), 1.5);
+        LocalSession().magic = MagicPlayerState{};
+        LocalSession().magic.burden = 60.0f;
+        DrawAndCast();
+        c.lt("the ritual cured burden beside it", LocalSession().magic.burden, 60.0);
+        c.check("no taint beside it", LocalSession().magic.forbidden.taint == 0.0f);
+        c.check("no forbidden cast counted beside it", QuestBook_CountOf("forbidden_cast") == st.casts);
+        st.mark = c.frame;
+        return true;
+    });
     s.step("cast on a creature in the circle", 10.0, [](ScenarioCtx& c) {
         if (c.frame - st.mark < 5) return false;
         c.check("an animal is spawned",
                 Animals_Spawn(c.world, *c.body, "thornback", st.spot.toFloat(), 1, false, 0.01f) == 1);
-        if (Animals_Count() < 1) return true;
-        const uint64_t id = Animals_NetId(0);
-        c.lt("m from the circle", Vector3Distance(Animals_Position(0), st.spot.toFloat()), 1.5);
+        if (Animals_Count() < 2) return true;
+        const uint64_t id = Animals_NetId(1);
+        const Plot& plot = *c.body->plots->plots[0];
+        const Vector3 p = plot.toPlot(Animals_Position(1)), centre = plot.toPlot(st.spot.toFloat());
+        c.lt("m across from the centre", sqrtf((p.x - centre.x) * (p.x - centre.x) + (p.z - centre.z) * (p.z - centre.z)), 0.1);
+        LocalSession().magic = MagicPlayerState{};
         LocalSession().magic.burden = 60.0f;
         DrawAndCast();
         c.gt("taint", LocalSession().magic.forbidden.taint, 0.0);

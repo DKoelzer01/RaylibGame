@@ -50,6 +50,6 @@ void Ritual_Update(Scene& world, float dt);   // the ';' key; per frame, outside
 void Ritual_DrawWindow(Scene& world);          // the open window; inside the ImGui frame
 bool Ritual_IsOpen();                         // the cursor is free and game input is off
 void Ritual_Close();
-// The nearest "circle"/"shrine" part within kRitualRange, "" if none. spot (#3799): where that part stands, body-local.
+// The nearest "circle"/"shrine" part within kRitualRange, "" if none. spot (#3799): that part's centre, body-local.
 std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal, DVec3* spot = nullptr);
 long long Ritual_GameDay(); // the in-game day the daily rituals count by

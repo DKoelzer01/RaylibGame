@@ -18,7 +18,7 @@
 #include "world.h"          // player, Planetoid
 
 namespace {
-constexpr float kGlyphFootprintM = 1.5f; // GUESS (#3799): a creature this near the circle has the glyph drawn on it
+constexpr float kGlyphFootprintM = 1.5f; // GUESS (#3799): a creature this near the circle's centre has the glyph drawn on it
 
 // (#3799) A glyph cast at a circle or shrine with a creature standing in it is drawn on a living thing: forbidden.
 // Everyone on the body within the witness radius saw it. Settlers and the caster's own body are not judged yet.
@@ -28,13 +28,17 @@ void ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, int rings) {
     DVec3 spot;
     if (Ritual_NearSite(*body->plots, body->toLocalD(player.position), &spot).empty()) return;
     const Vector3 at = spot.toFloat();
+    const Vector3 up = Vector3Normalize(at);
     ForbiddenCastEvent ev;
     bool onLiving = false;
     for (int i = 0; i < Animals_Count(); ++i) {
         if (Animals_Body(i) != body->name) continue;
-        const float d = Vector3Distance(Animals_Position(i), at);
-        if (d <= kGlyphFootprintM) onLiving = true;
-        if (d <= kFactionMemWitnessRadius) ev.witnessCreatures.push_back(Animals_NetId(i));
+        const Vector3 to = Vector3Subtract(Animals_Position(i), at);
+        const float rise = Vector3DotProduct(to, up);
+        const float across = Vector3Length(Vector3Subtract(to, Vector3Scale(up, rise)));
+        // The height limit keeps out a creature in a cave below or flying above.
+        if (across <= kGlyphFootprintM && fabsf(rise) <= kGlyphFootprintM) onLiving = true;
+        if (Vector3Length(to) <= kFactionMemWitnessRadius) ev.witnessCreatures.push_back(Animals_NetId(i));
     }
     if (!onLiving) return;
     ev.casterId = LocalSession().netId;
