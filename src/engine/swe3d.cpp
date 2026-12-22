@@ -27,11 +27,7 @@ inline int64_t RoundDiv(i128 n, i128 d) {
 }
 // n / d rounded away from zero (d > 0)
 inline int64_t CeilDiv(i128 n, i128 d) { return n >= 0 ? (int64_t)DivI128(n + d - 1, d) : -(int64_t)DivI128(-n + d - 1, d); }
-// A transfer of a donor with water fraction wet / cap at speed u for dt
-inline int32_t TransferUm(int64_t u, int64_t dt, int64_t wet, i128 den) {
-    i128 n = (i128)u * dt * wet;
-    return (int32_t)(wet < kFilmUm ? CeilDiv(n, den) : RoundDiv(n, den));
-}
+constexpr int kRemBits = 15;         // (#5365) a face's remainder is kept in 2^-15 um, at most half a micrometre either way
 inline int64_t Clamp64(int64_t v, int64_t lo, int64_t hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 // Inward sign of a port: +1 when "into the box" is the +axis direction.
@@ -58,6 +54,8 @@ Cells::Cells(const Config3& c) : cfg(c) {
         mx[a].assign(fx, 0); my[a].assign(fy, 0); mz[a].assign(fz, 0);
     }
     tx.assign(fx, 0); ty.assign(fy, 0); tz.assign(fz, 0);
+    rx.assign(fx, 0); ry.assign(fy, 0); rz.assign(fz, 0);
+    rowRem.assign(ny, 0);
     ax.assign(fx, 0); ay.assign(fy, 0); az.assign(fz, 0);
     portW.assign((size_t)ny * nz, -1); portE.assign((size_t)ny * nz, -1);
     portS.assign((size_t)nx * nz, -1); portN.assign((size_t)nx * nz, -1);
@@ -95,8 +93,13 @@ int Cells::portAt(int axis, int i, int j, int k) const {
     return -1;
 }
 
+void Cells::forgetRemainders(int i, int j, int k) {
+    rx[fxi(i, j, k)] = rx[fxi(i + 1, j, k)] = ry[fyi(i, j, k)] = ry[fyi(i, j + 1, k)] = rz[fzi(i, j, k)] = rz[fzi(i, j, k + 1)] = 0;
+}
+
 void Cells::setSolid(int i, int j, int k, bool s) {
     size_t c = idx(i, j, k);
+    forgetRemainders(i, j, k);
     if (s) {
         led.edits -= f[c];
         f[c] = 0;
@@ -120,6 +123,7 @@ bool Cells::setShareUm(int i, int j, int k, int32_t shareUm) {
     if (share.empty()) share.assign(sol.size(), 0);
     nShares += (shareUm != 0) - (share[c] != 0);
     share[c] = shareUm;
+    forgetRemainders(i, j, k);
     led.edits -= f[c];
     f[c] = 0;
     for (auto& v : p) v[c] = 0;
@@ -177,6 +181,13 @@ void Cells::adoptState(const Cells& o, int di, int dj) {
                 int64_t d = f[c] >= capAt(c) ? (int64_t)cfg.slotK * cap + f[c] : f[c];
                 int64_t v = f[c] > 0 ? std::max({ std::llabs(p[0][c] / f[c]), std::llabs(p[1][c] / f[c]), std::llabs(p[2][c] / f[c]) }) : 0;
                 rowSpeed[nj] = std::max<int64_t>(rowSpeed[nj], cflSpeed((int64_t)ISqrt((uint64_t)(9810000ll * d)), v / 1000));
+                // (#5365) the remainder of a face stays when the cells on both its sides came along
+                auto both = [&](int bi, int bj, int bk) {
+                    return bi >= 0 && bj >= 0 && bk >= 0 && !o.sol[o.idx(bi, bj, bk)] && open(bi + di, bj + dj, bk);
+                };
+                if (both(i - 1, j, k)) rx[fxi(ni, nj, k)] = o.rx[o.fxi(i, j, k)];
+                if (both(i, j - 1, k)) ry[fyi(ni, nj, k)] = o.ry[o.fyi(i, j, k)];
+                if (both(i, j, k - 1)) rz[fzi(ni, nj, k)] = o.rz[o.fzi(i, j, k)];
             }
     led = o.led;
 }
@@ -474,7 +485,22 @@ void Cells::passHeads(int j) {
 void Cells::passFaces(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
-    const i128 tDen = (i128)kE9 * cap;
+    const int64_t tDen = kE9 * cap, remUnit = tDen >> kRemBits;
+
+    // The transfer of a donor with water fraction wet / cap at speed u for dt, whole um. (#5365) What the rounding leaves
+    // over is the face's remainder: `rem` before this substep, `left` after it (0 unless a transfer sets it: a closed
+    // face, one at rest and a film's, which rounds up, keep none). |rem| <= 1/2 um, so T never runs against u.
+    int64_t rem = 0, left = 0;
+    bool remMoved = false;
+    auto transfer = [&](int64_t u, int64_t wet) -> int32_t {
+        i128 n = (i128)u * dt * wet;
+        if (wet < kFilmUm) return (int32_t)CeilDiv(n, tDen);
+        n += (i128)rem * remUnit;
+        const int64_t t = RoundDiv(n, tDen);
+        left = (int64_t)(n - (i128)t * tDen) / remUnit;
+        return (int32_t)t;
+    };
+    auto keep = [&](int16_t& r) { if (r != left) { r = (int16_t)left; remMoved = true; } };
 
     // An interior face between open cells b (behind) and c (ahead) along axis a with force acc: the donor is the side
     // the mass-weighted mean velocity (plus the force) comes from; it sends its water at its own velocity plus the force.
@@ -501,7 +527,7 @@ void Cells::passFaces(int j) {
         }
         if (wet == 0) return;
         u = Clamp64(u, -vmax, vmax);
-        T = TransferUm(u, dt, wet, tDen);
+        T = transfer(u, wet);
     };
     // Water in the air: unsupported, over a cell that is falling too or less than half full (not a slab resting on
     // water that dipped under its suction limit for a moment: that one still flows sideways)
@@ -528,7 +554,7 @@ void Cells::passFaces(int j) {
         int64_t u = 0, wet = 0;
         if (vm > 0 && fb > 0) { u = p[a][b] / fb + acc; if (u > 0) wet = wb; }
         else if (vm < 0 && fc > 0) { u = p[a][c] / fc + acc; if (u < 0) wet = wc; }
-        if (wet != 0) T = TransferUm(Clamp64(u, -vmax, vmax), dt, wet, tDen);
+        if (wet != 0) T = transfer(Clamp64(u, -vmax, vmax), wet);
     };
     auto side = [&](size_t b, size_t c, int a, int k, int32_t& T, int64_t& A) {
         if (nShares > 0 && (share[b] | share[c]) != 0) shareFace(b, c, a, k, T, A);
@@ -612,11 +638,11 @@ void Cells::passFaces(int j) {
         // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.
         if (wetIn > 0 && cOut > 0) {
             int64_t sp = std::min(cOut, vmax);
-            T = -s * TransferUm(sp, dt, wetIn, tDen);
+            T = transfer(-s * sp, wetIn);
             pt.u = -sp;
         } else if (wetOut > 0 && cIn > 0) {
             int64_t sp = std::min(cIn, vmax);
-            T = s * TransferUm(sp, dt, wetOut, tDen);
+            T = transfer(s * sp, wetOut);
             pt.u = sp;
         } else {
             pt.u = 0;
@@ -629,17 +655,20 @@ void Cells::passFaces(int j) {
             size_t fi = fxi(i, j, k);
             int32_t& T = tx[fi];
             int64_t& A = ax[fi];
+            rem = rx[fi]; left = 0;
             if (i == 0 || i == nx) {
                 int pi = portAt(0, i, j, k);
                 size_t ci = idx(i == 0 ? 0 : nx - 1, j, k);
                 if (pi >= 0 && !sol[ci] && shareAt(ci) == 0) port(pi, ci, k, T, A);
                 else { T = 0; A = 0; }
+                keep(rx[fi]);
                 continue;
             }
             size_t b = idx(i - 1, j, k), c = idx(i, j, k);
             if (sol[b] || sol[c]) { T = 0; A = 0; continue; }
             side(b, c, 0, k, T, A);
-            if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0;       // falling water falls in its column (see the header)
+            if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0, left = 0; // falling water falls in its column (see the header)
+            keep(rx[fi]);
         }
         // y faces owned by row j: its south face, and the north boundary for the last row
         for (int jj = j; jj <= (j == ny - 1 ? ny : j); ++jj)
@@ -647,17 +676,20 @@ void Cells::passFaces(int j) {
                 size_t fi = fyi(i, jj, k);
                 int32_t& T = ty[fi];
                 int64_t& A = ay[fi];
+                rem = ry[fi]; left = 0;
                 if (jj == 0 || jj == ny) {
                     int pi = portAt(1, i, jj, k);
                     size_t ci = idx(i, jj == 0 ? 0 : ny - 1, k);
                     if (pi >= 0 && !sol[ci] && shareAt(ci) == 0) port(pi, ci, k, T, A);
                     else { T = 0; A = 0; }
+                    keep(ry[fi]);
                     continue;
                 }
                 size_t b = idx(i, jj - 1, k), c = idx(i, jj, k);
                 if (sol[b] || sol[c]) { T = 0; A = 0; continue; }
                 side(b, c, 1, k, T, A);
-                if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0;
+                if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0, left = 0;
+                keep(ry[fi]);
             }
     }
     // z faces of row j (k = 0 is the box floor or a Down port; k = nz the box ceiling, a wall)
@@ -666,11 +698,13 @@ void Cells::passFaces(int j) {
             size_t fi = fzi(i, j, k);
             int32_t& T = tz[fi];
             int64_t& A = az[fi];
+            rem = rz[fi]; left = 0;
             if (k == 0 || k == nz) {
                 int pi = k == 0 ? portAt(2, i, j, 0) : -1;
                 size_t ci = idx(i, j, 0);
                 if (pi >= 0 && !sol[ci]) port(pi, ci, 0, T, A);
                 else { T = 0; A = 0; }
+                keep(rz[fi]);
                 continue;
             }
             size_t b = idx(i, j, k - 1), t = idx(i, j, k);
@@ -679,11 +713,13 @@ void Cells::passFaces(int j) {
             // supported water in a partial cell lies on the cell's floor: it cannot rise through the cell's roof until
             // the cell is full (it rises by filling). Donor-cell would otherwise spray a rising slab's water into the
             // empty cell above, where it fell back and pulled the slab down with it (#4176: the U-bend circulation).
-            if (T > 0 && sup[b] && f[b] < capAt(b) && !(f[t] > 0 && sup[t])) T = 0;
+            if ((T > 0 || (T == 0 && left > 0)) && sup[b] && f[b] < capAt(b) && !(f[t] > 0 && sup[t])) T = 0, left = 0;
+            keep(rz[fi]);
             // a partial slab lies on its cell's floor: with nothing above it, this face's neighbourhood holds no water
             // and pushes on nothing (the surface of a lake at rest)
             if (f[t] == 0 && f[b] < capAt(b)) A = 0;
         }
+    rowRem[j] = remMoved ? 1 : 0;
 }
 
 // Serial: what each external would give through its ports, for its limiter (ports in index order).
@@ -815,14 +851,14 @@ void Cells::passImpulse(int j) {
 void Cells::passLimit(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     // giverCell: the donor cell index or SIZE_MAX for an external (pi: its port)
-    auto limit = [&](int32_t& T, int64_t* m, size_t behind, size_t ahead, int pi, int a) {
+    auto limit = [&](int32_t& T, int16_t& left, int64_t* m, size_t behind, size_t ahead, int pi, int a) {
         for (int q = 0; q < 3; ++q) m[q] = 0;
         if (T == 0) return;
         size_t g = T > 0 ? behind : ahead;
         if (g == SIZE_MAX) {                                   // the external gives
             const Port& pt = ports[pi];
             const External& e = exts[pt.ext];
-            if (e.give > e.avail) T = (int32_t)DivI128((i128)T * e.avail, e.give);
+            if (e.give > e.avail) { T = (int32_t)DivI128((i128)T * e.avail, e.give); left = 0; }
             m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
             return;
         }
@@ -832,6 +868,7 @@ void Cells::passLimit(int j) {
             int32_t r = limRem[g] != 0 && limFace[g] == 2 * a + (pos ? 1 : 0) ? limRem[g] : 0;
             T = (int32_t)DivI128((i128)T * have, want);
             T += pos ? r : -r;
+            left = 0;                                          // (#5365) it gave all it held: nothing is owed
         }
         if (have > 0)
             for (int q = 0; q < 3; ++q) m[q] = (int64_t)DivI128((i128)T * pN[q][g], have);
@@ -894,7 +931,7 @@ void Cells::passLimit(int j) {
         for (int i = 0; i <= nx; ++i) {
             size_t fi = fxi(i, j, k);
             size_t b = i > 0 ? idx(i - 1, j, k) : SIZE_MAX, c = i < nx ? idx(i, j, k) : SIZE_MAX;
-            limit(tx[fi], m, b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
+            limit(tx[fi], rx[fi], m, b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
             mix(m, b, c, true, i > 1 ? b - sx : SIZE_MAX, i + 1 < nx ? c + sx : SIZE_MAX);
             for (int q = 0; q < 3; ++q) mx[q][fi] = m[q];
         }
@@ -902,7 +939,7 @@ void Cells::passLimit(int j) {
             for (int i = 0; i < nx; ++i) {
                 size_t fi = fyi(i, jj, k);
                 size_t b = jj > 0 ? idx(i, jj - 1, k) : SIZE_MAX, c = jj < ny ? idx(i, jj, k) : SIZE_MAX;
-                limit(ty[fi], m, b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
+                limit(ty[fi], ry[fi], m, b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
                 mix(m, b, c, true, jj > 1 ? b - sy : SIZE_MAX, jj + 1 < ny ? c + sy : SIZE_MAX);
                 for (int q = 0; q < 3; ++q) my[q][fi] = m[q];
             }
@@ -911,7 +948,7 @@ void Cells::passLimit(int j) {
         for (int i = 0; i < nx; ++i) {
             size_t fi = fzi(i, j, k);
             size_t b = k > 0 ? idx(i, j, k - 1) : SIZE_MAX, c = k < nz ? idx(i, j, k) : SIZE_MAX;
-            limit(tz[fi], m, b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
+            limit(tz[fi], rz[fi], m, b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
             mix(m, b, c, false, SIZE_MAX, SIZE_MAX);
             for (int q = 0; q < 3; ++q) mz[q][fi] = m[q];
         }
@@ -922,7 +959,8 @@ void Cells::passCells(int j) {
     const int nx = cfg.nx, nz = cfg.nz;
     const int64_t K = cfg.slotK, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     int64_t smax = 0, cmax = 0;                     // max |v| + c; max c (its own CFL number: cflSpeed)
-    bool moved = false;                              // anything in this row changed or crossed a face (sleep)
+    bool moved = rowRem[j] != 0;                     // anything in this row changed or crossed a face (sleep); a remainder
+                                                     // that changed counts: it will be a transfer
     for (int k = 0; k < nz; ++k)
         for (int i = 0; i < nx; ++i) {
             size_t c = idx(i, j, k);

@@ -39,6 +39,12 @@
 //   and fills never go negative. Cells may overfill (that is the slot). A limited cell gives exactly what it holds:
 //   each face floor(T * have / want), its largest face also the remainder (else a 1 um droplet moving down and
 //   sideways truncated both to 0 and hung in the air at the speed cap for ever).
+// - What rounding a transfer leaves over stays with the face (at most half a um, in 2^-15 um) and joins its next transfer
+//   (#5365), port faces too; dropped every substep, a flow under 1/2 um a substep never moved, and water stood still 3 mm
+//   (25 ms substeps) to 13 mm (3.125 ms) over a sill. It is a memory of flow, not water: no ledger counts it. A face at rest,
+//   closed (rock, a share or a roof put there, falling water sideways), limited or of a film under 1 mm keeps none, and a
+//   box built by the tier switch starts with none except on faces whose two cells were 3D before (adoptState). Sim state
+//   outside stateHash: a difference in it shows in the fills. A row whose remainders change is awake.
 // - Falling (unsupported) water moves only vertically: it keeps its horizontal momentum and delivers it where it lands.
 //   Donor-cell sideways transfers smeared a waterfall's jet into a few mm of spray over every column it passed (#4176
 //   scene E: 12% of the pool's outflow left through the box's side ports above the pool).
@@ -269,6 +275,7 @@ private:
     int32_t capAt(size_t c) const { return cap - shareAt(c); }
     uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
     template <class F> void forRows(F&& perRow);
+    void forgetRemainders(int i, int j, int k); // (#5365) of the cell's six faces
     void passHeads(int j);
     void passFaces(int j);
     void passImpulse(int j);
@@ -305,6 +312,8 @@ private:
     std::vector<int64_t> p[3];               // momentum
     std::vector<int64_t> pN[3];              // momentum after this substep's forces (scratch)
     std::vector<int32_t> tx, ty, tz;         // face transfers, um
+    std::vector<int16_t> rx, ry, rz;         // (#5365) per face: what rounding its transfers has left over, 2^-15 um
+    std::vector<uint8_t> rowRem;             // per row: one of them changed this substep (scratch)
     std::vector<int64_t> ax, ay, az;         // face forces, velocity change this substep (scratch)
     std::vector<int64_t> mx[3], my[3], mz[3]; // face momentum fluxes (scratch)
     std::vector<int32_t> portW, portE, portS, portN, portD; // port index per boundary face, -1 = wall

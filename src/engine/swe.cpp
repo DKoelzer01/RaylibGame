@@ -29,6 +29,7 @@ inline int64_t RoundShift(i128 v) {
     return v >= 0 ? (int64_t)((v + kHalf) >> kScale) : -(int64_t)((-v + kHalf) >> kScale);
 }
 inline int64_t Abs64(int64_t v) { return v < 0 ? -v : v; }
+constexpr int kRemBits = 15;                     // (#5365) a face's remainder: 2^-15 um, at most half a micrometre either way
 
 uint64_t ICbrt(uint64_t x) { // floor(cbrt(x)), integer Newton from above
     if (x < 8) return x ? 1 : 0;
@@ -95,6 +96,7 @@ Grid::Grid(const Config& c) : cfg(c) {
     fed.assign(cols, 0);
     qx.assign(fx, 0); ux.assign(fx, 0); tx.assign(fx, 0);
     qy.assign(fy, 0); uy.assign(fy, 0); ty.assign(fy, 0);
+    rx.assign(fx, 0); ry.assign(fy, 0);
     int tiles = tilesX * tilesY;
     slotFaces = (size_t)2 * cfg.tileSize * (cfg.tileSize + 1);
     procSlot.assign(tiles, 0);
@@ -142,6 +144,8 @@ void Grid::dirtyTile(int t) {
 
 void Grid::setBedUm(int i, int j, int32_t bedUm) {
     b[idx(i, j)] = bedUm;
+    const size_t x = (size_t)j * (cfg.nx + 1) + i, y = idx(i, j);
+    rx[x] = rx[x + 1] = ry[y] = ry[y + cfg.nx] = 0;    // (#5365) other faces now: nothing is left over from before
     wake(i, j);
 }
 
@@ -168,6 +172,7 @@ void Grid::fillToLevelUm(int64_t surfaceUm) {
 void Grid::clearFlow() {
     for (auto* v : { &ux, &uy, &qx, &qy }) std::fill(v->begin(), v->end(), 0);
     std::fill(tx.begin(), tx.end(), 0); std::fill(ty.begin(), ty.end(), 0);
+    std::fill(rx.begin(), rx.end(), 0); std::fill(ry.begin(), ry.end(), 0);
     std::fill(active.begin(), active.end(), 1);
     for (int t = 0; t < tilesX * tilesY; ++t) dirtyTile(t);
 }
@@ -200,10 +205,12 @@ void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
     if (axis == 0) {
         if (i < 0 || i > cfg.nx || j < 0 || j >= cfg.ny) return;
         ux[(size_t)j * (cfg.nx + 1) + i] = vE9;
+        rx[(size_t)j * (cfg.nx + 1) + i] = 0;
         wake(std::min(i, cfg.nx - 1), j);
     } else {
         if (i < 0 || i >= cfg.nx || j < 0 || j > cfg.ny) return;
         uy[(size_t)j * cfg.nx + i] = vE9;
+        ry[(size_t)j * cfg.nx + i] = 0;
         wake(i, std::min(j, cfg.ny - 1));
     }
     int t = tileOf(std::min(i, cfg.nx - 1), std::min(j, cfg.ny - 1)); // the CFL cache sees the new speed at once
@@ -258,12 +265,12 @@ void Grid::copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj)
     for (int j = 0; j < d; ++j)
         for (int i = 0; i <= w; ++i) {
             const size_t k = (size_t)(j + dj) * (nx + 1) + i + di, a = (size_t)(j + sj) * (onx + 1) + i + si;
-            ux[k] = o.ux[a]; qx[k] = o.qx[a];
+            ux[k] = o.ux[a]; qx[k] = o.qx[a]; rx[k] = o.rx[a];
         }
     for (int j = 0; j <= d; ++j)
         for (int i = 0; i < w; ++i) {
             const size_t k = (size_t)(j + dj) * nx + i + di, a = (size_t)(j + sj) * onx + i + si;
-            uy[k] = o.uy[a]; qy[k] = o.qy[a];
+            uy[k] = o.uy[a]; qy[k] = o.qy[a]; ry[k] = o.ry[a];
         }
     // the copy's east and north edge faces are the west / south faces of the columns past it (their hash blocks)
     for (int j = 0; j < d; ++j) dirtyCol(std::min(w + di, nx - 1), j + dj);
@@ -687,6 +694,17 @@ void Grid::passMomentum(int t) {
         return outwardSign * (int64_t)DivI128((i128)u * d, 1000000);
     };
 
+    // (#5365) q's transfer in whole um; what the rounding leaves over stays in r for the face's next substep. A face
+    // that carries nothing forgets it. |r| <= 1/2 um, so a transfer never runs against q.
+    auto whole = [&](int64_t q, int16_t& r) -> int32_t {
+        if (q == 0) { r = 0; return 0; }
+        const i128 v = kT * q + (i128)r * ((i128)1 << (kScale - kRemBits));
+        const int64_t T = RoundShift(v);
+        const i128 e = v - (i128)T * ((i128)1 << kScale);
+        r = (int16_t)(e >= 0 ? (int64_t)(e >> (kScale - kRemBits)) : -(int64_t)(-e >> (kScale - kRemBits)));
+        return (int32_t)T;
+    };
+
     // x-faces
     for (int j = y0; j < y1; ++j)
         for (int i = x0; i < fx1; ++i) {
@@ -711,7 +729,7 @@ void Grid::passMomentum(int t) {
                 q = update(hW, hE, u, adv);
             }
             fn[(size_t)(j - y0) * (S + 1) + (i - x0)] = FaceNew{ uNew, q };
-            tx[f] = (int32_t)RoundShift(kT * q);
+            tx[f] = whole(q, rx[f]);
         }
     // y-faces
     for (int j = y0; j < fy1; ++j)
@@ -735,7 +753,7 @@ void Grid::passMomentum(int t) {
                 q = update(hS, hN, v, adv);
             }
             fnY[(size_t)(j - y0) * S + (i - x0)] = FaceNew{ uNew, q };
-            ty[f] = (int32_t)RoundShift(kT * q);
+            ty[f] = whole(q, ry[f]);
         }
 }
 
@@ -753,7 +771,8 @@ void Grid::passOutflow(int t) {
 }
 
 // Pass C: the limiter. A face's transfer is scaled by its giver's ratio (holds / wants to give) when the giver would
-// go negative; the discharge is scaled the same way so momentum stays consistent with what moved.
+// go negative; the discharge is scaled the same way so momentum stays consistent with what moved. A limited face forgets
+// its remainder (#5365): its giver has no water left to owe.
 void Grid::passTransfer(int t) {
     SWE_TILE_BOUNDS(t);
     const int nx = cfg.nx, ny = cfg.ny;
@@ -763,12 +782,13 @@ void Grid::passTransfer(int t) {
     const int S = cfg.tileSize;
     const FaceNew* const fn = slotOf(t);    // (#4903) the momentum pass's results for this tile's faces
     const FaceNew* const fnY = fn + (size_t)S * (S + 1);
-    auto limit = [&](int64_t& q, int64_t& u, int32_t& T, size_t giver) {
+    auto limit = [&](int64_t& q, int64_t& u, int32_t& T, int16_t& r, size_t giver) {
         int64_t want = outSum[giver], have = h[giver];
         if (T != 0 && want > have) {
             T = (int32_t)DivI128((i128)T * have, want);
             q = (int64_t)DivI128((i128)q * have, want);
             u = (int64_t)DivI128((i128)u * have, want);
+            r = 0;
         }
     };
     for (int j = y0; j < y1; ++j)
@@ -777,9 +797,9 @@ void Grid::passTransfer(int t) {
             const FaceNew& r = fn[(size_t)(j - y0) * (S + 1) + (i - x0)];
             int64_t q = r.q, u = r.u;
             int32_t T = tx[f];
-            if (i == 0) { if (T != 0) limit(q, u, T, idx(0, j)); left += T < 0 ? -(int64_t)T : 0; }
-            else if (i == nx) { if (T != 0) limit(q, u, T, idx(nx - 1, j)); left += T > 0 ? T : 0; }
-            else if (T != 0) limit(q, u, T, T > 0 ? idx(i - 1, j) : idx(i, j));
+            if (i == 0) { if (T != 0) limit(q, u, T, rx[f], idx(0, j)); left += T < 0 ? -(int64_t)T : 0; }
+            else if (i == nx) { if (T != 0) limit(q, u, T, rx[f], idx(nx - 1, j)); left += T > 0 ? T : 0; }
+            else if (T != 0) limit(q, u, T, rx[f], T > 0 ? idx(i - 1, j) : idx(i, j));
             qx[f] = q;
             ux[f] = u;
             tx[f] = T;
@@ -791,9 +811,9 @@ void Grid::passTransfer(int t) {
             const FaceNew& r = fnY[(size_t)(j - y0) * S + (i - x0)];
             int64_t q = r.q, u = r.u;
             int32_t T = ty[f];
-            if (j == 0) { if (T != 0) limit(q, u, T, idx(i, 0)); left += T < 0 ? -(int64_t)T : 0; }
-            else if (j == ny) { if (T != 0) limit(q, u, T, idx(i, ny - 1)); left += T > 0 ? T : 0; }
-            else if (T != 0) limit(q, u, T, T > 0 ? idx(i, j - 1) : idx(i, j));
+            if (j == 0) { if (T != 0) limit(q, u, T, ry[f], idx(i, 0)); left += T < 0 ? -(int64_t)T : 0; }
+            else if (j == ny) { if (T != 0) limit(q, u, T, ry[f], idx(i, ny - 1)); left += T > 0 ? T : 0; }
+            else if (T != 0) limit(q, u, T, ry[f], T > 0 ? idx(i, j - 1) : idx(i, j));
             qy[f] = q;
             uy[f] = u;
             ty[f] = T;
@@ -1562,7 +1582,7 @@ TEST(SweSleep, MomentumScratchPerProcessedTile) {
         g.substep(10000);
         if (check) {
             EXPECT_EQ(g.scratchBytes(), 1024 * slot) << "the first substep processes every tile";
-            EXPECT_EQ(g.denseBytes(), cols * 4 * 2 + 2 * fx * 4 + 4 * fx * 8 + cols * 8) << "b h, tx ty, ux uy qx qy, outSum";
+            EXPECT_EQ(g.denseBytes(), cols * 4 * 2 + 2 * fx * 4 + 2 * fx * 2 + 4 * fx * 8 + cols * 8) << "b h, tx ty, rx ry, ux uy qx qy, outSum";
         }
         g.substep(10000);
         if (check) { EXPECT_EQ(g.awakeTiles(), 0); EXPECT_EQ(g.scratchBytes(), 0u) << "a lake at rest keeps none"; }

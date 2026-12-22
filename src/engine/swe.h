@@ -23,6 +23,11 @@
 // - Continuity: each face moves one integer depth T (micrometres of the column it leaves), subtracted from one column
 //   and added to the other in the same pass: mass is exact. A per-column positivity limiter scales a column's outgoing
 //   faces so it never gives more than it holds (depth never goes negative, no clamping that would create water).
+//   What rounding T to whole um leaves over stays with the face (at most half a um, in 2^-15 um) and joins its next
+//   transfer (#5365). Dropped every substep, any flow under 1/2 um a substep never moved: water stood still 1.8 mm over a
+//   sill at 25 ms substeps and 4.8 mm at 3.125 ms. It is a memory of flow, not water: no ledger counts it. A face
+//   that carries nothing, a limited face and an edited one (bed, velocity) forget it, so sleeping tiles hold none.
+//   Sim state outside stateHash, as the films' marks: a difference in it shows in the depths. absorb and crop copy it.
 // - Wet/dry: a face whose deeper reconstructed side is not above wetEpsUm carries nothing.
 //
 // Fixed point (no float anywhere in the state or the step: results do not depend on compiler, -O level or FTZ)
@@ -252,7 +257,7 @@ public:
     // columns and faces (depth, bed, face velocity, discharge and transfer, the outflow sums): tests' memory evidence
     size_t scratchBytes() const { return fnew.size() * sizeof(FaceNew); }
     size_t denseBytes() const {
-        return (b.size() + h.size() + tx.size() + ty.size()) * sizeof(int32_t)
+        return (b.size() + h.size() + tx.size() + ty.size()) * sizeof(int32_t) + (rx.size() + ry.size()) * sizeof(int16_t)
              + (ux.size() + uy.size() + qx.size() + qy.size() + outSum.size()) * sizeof(int64_t);
     }
 
@@ -300,6 +305,7 @@ private:
     size_t slotFaces = 0;               // faces per slot, 2 * tileSize * (tileSize + 1)
     FaceNew* slotOf(int t) { return fnew.data() + (size_t)procSlot[t] * slotFaces; }
     std::vector<int32_t> tx, ty;        // face transfer this substep, um (positive: toward +x / +y)
+    std::vector<int16_t> rx, ry;        // (#5365) per face: what rounding its transfers has left over, 2^-15 um
     std::vector<int64_t> outSum;        // per column: sum of raw outgoing transfers (scratch)
     std::vector<uint8_t> active;        // per tile, after the last substep
     std::vector<int64_t> tileSpeed;     // per tile: max |u| + c, um/s (cache for the CFL count)
