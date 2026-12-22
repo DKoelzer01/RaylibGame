@@ -16,6 +16,7 @@
 #include "netclient.h"
 #include "commandline.h"
 #include "player.h"
+#include "plots.h"
 #include "world.h"
 #include <raymath.h>
 #include <cmath>
@@ -73,6 +74,15 @@ static void BuildRide(ScenarioDef& s) {
         const Vector3 pole = fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
         S.east = Vector3Normalize(Vector3CrossProduct(pole, S.up));
         S.start = b->toLocalD(S.p->position); // (the spawn's feet, body-local: the ride starts here)
+        // (#5538) The host takes a rider's pose only from a craft it knows: a flyable one with its seat where the ride starts.
+        const DVec3 seat = S.start + S.up * 5.0;
+        Plot* plot = b->plots ? b->plots->plotFor(seat, 0.0f, true) : nullptr;
+        if (!plot) { c.fail("no plot for the craft"); return true; }
+        const Vector3 at = plot->toPlot(seat);
+        const Int3 o{ (int)floorf(at.x / kCellSize) - 1, (int)floorf(at.y / kCellSize) - 1, (int)floorf(at.z / kCellSize) - 1 };
+        c.check("the craft is built", plot->place(Part{ PartType::Cockpit, o, 0, 0 }) >= 0 &&
+                plot->place(Part{ PartType::Guidance, { o.x + 4, o.y, o.z }, 0, 0 }) >= 0 &&
+                plot->place(Part{ PartType::RocketEngine, { o.x - 4, o.y, o.z }, 0, 0 }) >= 0);
         S.correctionsAtStart = S.cl.corrections;
         S.stepped = SimTick();
         return true;

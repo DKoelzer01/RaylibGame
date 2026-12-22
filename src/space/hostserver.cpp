@@ -42,6 +42,7 @@
 #include "machineact.h" // (#1684) the dungeon action codes
 #include "dungeontraps.h"
 #include "plots.h"
+#include "rocket.h" // (#5538) AboardAllowed: what counts as a craft
 #include "decor.h" // (#3244) decor material bounds
 #include "machinetiers.h"
 #include "factory.h"
@@ -168,6 +169,11 @@ namespace {
         Player::NetState rest{};
         bool restValid = false;
         int restSpawns = 0;
+        // (#5538) The ride the host accepted (AboardAllowed): on until a step without `aboard`, or a respawn.
+        bool riding = false, rideFlies = false; // rideFlies: the craft can leave its pad, so its poses aren't bounded
+        int rideSpawns = 0;
+        uint64_t rideBody = 0; DVec3 rideAt{};
+        std::vector<std::pair<uint64_t, DVec3>> rideEnds; // where flights ended: the host never sees a craft land
         long long restTick = 0;
         std::deque<MsgInput> inputs;
         uint32_t lastApplied = 0;   // the client tick of the last input stepped (the owner replays the ones after)
@@ -278,6 +284,47 @@ namespace {
         p.flyMode = true;
         return true;
     }
+    // (#5538) May this player's pose be taken as a rider's? The host simulates no craft: it knows the rocket plots as built,
+    // and where this player's own flights ended. So boarding is checked (player and seat pose near such a craft), and a
+    // craft that can't fly (no engine or guidance) stays bounded to it; a flying one's poses can't be checked here.
+    constexpr double kBoardReach = 10.0;   // m, the player to the craft: the cockpit aim reaches 7, the seat sits above
+    constexpr double kSeatReach = 4.0;     // m, the pose to the craft's cells (the seat; the spot stepped off to)
+    constexpr double kRideEndReach = 20.0; // m, around where a flight ended (the exit spot is beside the rocket)
+    bool AboardAllowed(Player& p, Remote& r, const MsgInput& m) {
+        if (r.creative) return true; // (it may fly there anyway, #1922)
+        Planetoid* b = Planetoid::findNet(m.flyBody);
+        if (!b) return false;
+        const bool riding = r.riding && r.rideSpawns == p.spawns;
+        bool ok = riding && r.rideFlies, flies = ok;
+        DVec3 feet;
+        if (!ok && p.bodyLocal(feet) == b) {
+            for (const auto& [body, at] : r.rideEnds)
+                if (body == m.flyBody && (m.flyLocal - at).length() * b->scale <= kRideEndReach && (feet - at).length() * b->scale <= kRideEndReach) ok = flies = true;
+            if (!ok && b->plots) for (const auto& pl : b->plots->plots) {
+                if (std::none_of(pl->parts.begin(), pl->parts.end(), [](const Part& q) { return q.type == PartType::Cockpit; })) continue;
+                double seat = 1e30, stand = 1e30;
+                for (const auto& [c, ref] : pl->cells) {
+                    const DVec3 cell(pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }));
+                    seat = std::min(seat, (m.flyLocal - cell).length() * b->scale);
+                    stand = std::min(stand, (feet - cell).length() * b->scale);
+                }
+                if (seat > kSeatReach || stand > kBoardReach) continue;
+                const RocketStats st = Rocket_Stats(*pl, b);
+                ok = true; flies = flies || (st.engines > 0 && st.guidance > 0);
+            }
+        }
+        if (!ok) return false;
+        r.riding = true; r.rideFlies = flies; r.rideSpawns = p.spawns; r.rideBody = m.flyBody; r.rideAt = m.flyLocal;
+        return true;
+    }
+    // A step without `aboard`: the ride is over. A flown craft is now wherever the last pose put it.
+    void EndRide(Remote& r) {
+        if (r.riding && r.rideFlies) {
+            r.rideEnds.emplace_back(r.rideBody, r.rideAt);
+            if (r.rideEnds.size() > 8) r.rideEnds.erase(r.rideEnds.begin());
+        }
+        r.riding = false;
+    }
     // (#3701) A rider's step: a player aboard a craft (ship pilot seat, rocket cockpit) is moved by the craft, so the
     // host's copy takes the seat pose the client sends (the fly pose fields, #1922) instead of stepping from the spot
     // it boarded at: the exit then reconciles at the exit spot, not a snap-back of the ride's length.
@@ -357,7 +404,8 @@ namespace {
                     r.player.statusSpeed = 1.0f; // (#3433) status effects set statusSpeed locally; a remote has none
                     Combat_MoveStepFor(r.survival, r.player, r.skills, offHand, SimDt(), in);
                 }
-                if (!r.survival.dead && !(m.aboard && RiderPoseTo(world, r.player, m)) && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#3701: a rider's seat pose, above; #1922: a flyer's pose)
+                if (!m.aboard) EndRide(r);
+                if (!r.survival.dead && !(m.aboard && AboardAllowed(r.player, r, m) && RiderPoseTo(world, r.player, m)) && !(r.creative && m.fly && FlyPoseTo(world, r.player, m))) { // (#3701: a rider's seat pose, above; #1922: a flyer's pose)
                     // (#1922) Only the client flies: a step it didn't fly isn't flown here either (here fly mode flies
                     // world.camera), and its F or double jump can't start flight here; the client's next step says it flies.
                     const bool flyAllowed = r.player.flyAllowed;
