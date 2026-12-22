@@ -58,7 +58,8 @@ float Growth(ScenarioCtx& c, Vector3 at) {
     Farm_Crop(*c.body, at, crop, growth);
     return growth;
 }
-void Grind() { Factory::WaitTicks(200); } // a millstone craft is 100 ticks
+// A craft is 100 ticks at full speed; these windmills turn the stones at about half.
+void Grind() { Factory::WaitTicks(600); }
 void Fresh() { SettlerSched_Reset(); Settlements_Reset(); SettlementFood_Reset(); Arrival_Reset(); }
 }
 
@@ -113,12 +114,15 @@ SCENARIO("civ/food-own") {
     s.step("the settlement takes its own and says so", 60.0, [](ScenarioCtx& c) {
         c.waitingForWall("the factory thread");
         const uint64_t net = c.body->netId, body = c.body->id;
+        Factory::Sync(c.world);
         MachineAct_Insert(body, base->id, handMill, "grain", 2);              // the player's hand
         Factory::Insert(body, base->id, autoMill, "grain", 2);                // as a machine feeds it
         Factory::Insert(body, other->id, otherMill, "grain", 2);
         Grind();
-        const bool ground = Ground(body, *base, autoMill) && Ground(body, *base, handMill) && Ground(body, *other, otherMill);
-        if (!c.check("all three mills have flour", ground)) return true;
+        const bool autoGround = c.check("the machine-fed mill has flour", Ground(body, *base, autoMill));
+        const bool handGround = c.check("the hand-fed mill has flour", Ground(body, *base, handMill));
+        const bool otherGround = c.check("the mill on the other plot has flour", Ground(body, *other, otherMill));
+        if (!autoGround || !handGround || !otherGround) return true;
 
         SettlementFood_Serve(net);
         const int toasts = GameUI_TestToastCount();
