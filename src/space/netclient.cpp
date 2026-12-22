@@ -21,6 +21,7 @@
 #include "trees.h"
 #include "flares.h"
 #include "ritual.h"  // (#5443) a done weather call is applied here too
+#include "spellsounds.h"
 #include "weather.h" // (#5443)
 #ifdef _WIN32
 #include <process.h> // _getpid
@@ -621,6 +622,8 @@ namespace {
                 // The weather override is per process: the caller's sky follows the call as the host's does.
                 const RitualDef* d = m.done && gNetRole == NetRole::Client ? Ritual_Find(m.id) : nullptr;
                 if (d && d->effect == RitualEffect::Weather) Weather_CallRitual(d->amount, d->duration);
+                if (gNetRole == NetRole::Client) // (#5254) the caller's own start or refusal cue
+                    SpellSounds_Cue(m.done ? "ritual_start" : "ritual_refuse", m.done ? Sfx::Craft : Sfx::Error, m.done ? 0.7f : 0.5f);
                 return;
             }
             case NetMsg::SpellFx: { // (#2597) a spell's effect near us: its particles or its light (an unknown kind or code shows nothing)
