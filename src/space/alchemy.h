@@ -33,7 +33,7 @@ struct AlchemySettings {
     int distillTicks = 100, distillEu = 4, brewTicks = 300;
 };
 struct EssenceLook { std::string aspect, text; float glow = 0.5f; };
-enum class PotionEffect : uint8_t { Heal, NightVision, WaterBreathing, ColdResist, MiningHaste, CleanseBurden };
+enum class PotionEffect : uint8_t { Heal, NightVision, WaterBreathing, ColdResist, MiningHaste, CleanseBurden, HeatResist };
 struct PotionDef {
     std::string id, name, text;                          // id without the "potion_" of its item
     std::vector<std::pair<std::string, int>> brew;       // aspect, measures (one or two)
