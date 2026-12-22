@@ -491,7 +491,8 @@ void Cells::passFaces(int j) {
 
     // The transfer of a donor with water fraction wet / cap at speed u for dt, whole um. (#5365) What the rounding leaves
     // over is the face's remainder: `rem` before this substep, `left` after it (0 unless a transfer sets it: a closed
-    // face, one at rest and a film's, which rounds up, keep none). |rem| <= 1/2 um, so T never runs against u.
+    // face, one at rest and a film's, which rounds up, keep none; but a sideways face of falling water whose T is already
+    // 0 keeps it). |rem| <= 1/2 um, so T never runs against u.
     int64_t rem = 0, left = 0;
     bool remMoved = false;
     auto transfer = [&](int64_t u, int64_t wet) -> int32_t {
@@ -2291,7 +2292,8 @@ TEST(Swe3Share, SillDrainsAtAnySubstep) {
 }
 
 // (#5365) An edited face starts without a remainder: a bed height, rock or a share set beside it (so also a column that goes
-// from the 2D grid to 3D cells or back: its bed is set, and a new box has none).
+// from the 2D grid to 3D cells or back: its bed is set, and a new box has none). Not covered: the share setSolid(false)
+// drops in the cell above leaves that cell's other faces their remainder (at most half a um).
 TEST(Swe3Share, ClosedFacesForgetTheirRemainder) {
     Grid g(Cfg2(6, 1, 1000));
     Cells c(C3(6, 1, 3)), d(C3(6, 1, 3));

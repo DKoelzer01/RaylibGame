@@ -43,8 +43,10 @@
 //   (#5365), port faces too; dropped every substep, a flow under 1/2 um a substep never moved, and water stood still 3 mm
 //   (25 ms substeps) to 13 mm (3.125 ms) over a sill. It is a memory of flow, not water: no ledger counts it. A face at rest,
 //   closed (rock, a share or a roof put there, falling water sideways), limited or of a film under 1 mm keeps none, and a
-//   box built by the tier switch starts with none except on faces whose two cells were 3D before (adoptState). Sim state
-//   outside stateHash: a difference in it shows in the fills. A row whose remainders change is awake.
+//   box built by the tier switch starts with none except on faces whose two cells were 3D before (adoptState). Two
+//   exceptions, at most half a um and the same on every run: a sideways face of falling water whose transfer already
+//   rounds to 0 keeps what was left over, and setSolid(false) drops the share above without forgetting that cell's faces.
+//   Sim state outside stateHash: a difference in it shows in the fills. A row whose remainders change is awake.
 // - Falling (unsupported) water moves only vertically: it keeps its horizontal momentum and delivers it where it lands.
 //   Donor-cell sideways transfers smeared a waterfall's jet into a few mm of spray over every column it passed (#4176
 //   scene E: 12% of the pool's outflow left through the box's side ports above the pool).

@@ -2344,8 +2344,8 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
                 (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
     EXPECT_EQ(b, a) << "4 threads";
     EXPECT_EQ(c, a) << "8 threads";
-    // pinned: the state before the caches (staging adc690696, Linux -O1), under #4908's per-block / per-row hash; the
-    // serial hash of the same state was 0x63a56a41bf8d30f5
+    // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder), so
+    // it guards against later changes of the state; the first pin was the state before the caches (staging adc690696).
     EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (#5365: faces keep a remainder); got 0x" << a;
 }
 
