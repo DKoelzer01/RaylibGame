@@ -38,7 +38,7 @@ Airlock parts are doors. See `space.stations`, `space.station-air`.
 
 **Entry points per sim step** (`src/space/main.cpp`, in this order): `advanceBodies(world, dt x Rocket_Warp())`, then
 `Station_Update(world)` (only while a world is running, `simState == 1`), then `Rocket_Update(world, input, dt x
-Rocket_Warp())` aboard or `Rocket_Update(world, input, dt)` on foot; per frame `Rocket_View` (chase
+Rocket_Warp())` aboard or `Rocket_Update(world, input, dt)` on foot (not called at all while piloting a ship, `ship.piloted`); per frame `Rocket_View` (chase
 camera, interpolation) and `Rocket_DrawHUD`. Saves: `Rocket_Save` then `Station_Save` from `GameSave_Register`
 (`space.contract-saves`).
 
