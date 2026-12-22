@@ -1,6 +1,6 @@
 ---
 id: terrain.deadend-floating-rock
-title: Floating rock in caves: three approaches ruled out
+title: "Floating rock in caves: three approaches ruled out"
 kind: deadend
 area: terrain
 topics: [caves, floating-rock, determinism]
