@@ -60,7 +60,7 @@
 //   those change nothing (unit test). Each window's end reads the columns of every tile with water, asleep or not. A loss
 //   where the column or a neighbour is deep enough to flow (over wetEpsUm) wakes the tile, since it may start a flow; a
 //   thinner film dries with its tile asleep. All of it is counted in Ledger::evaporated.
-// - Limits: a column at the rim of a wide fed sheet that gets no water for a whole window dries, so a small source on
+// - Limits: a column at the rim of a wide fed sheet with no water moving in it or beside it for a whole window dries, so a small source on
 //   flat ground ends in a sheet of limited size, not in none. A shore so flat that more than one column of it is under
 //   kFilmDryUm dries beyond the first, and the lake feeds it again: such a lake slowly loses water.
 // - The marks and the window's clock are sim state outside stateHash: a difference in them shows in the depths, so in
