@@ -53,7 +53,7 @@ void Contents(ScenarioCtx& c, const std::string& when) {
 }
 }
 SCENARIO("contraption/piston") {
-    s.tags = { "world", "build", "factory", "saves" };
+    s.tags = { "world", "build" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 180.0;
