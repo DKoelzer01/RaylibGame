@@ -40,6 +40,7 @@ struct State {
     long long stepped = 0;
     int correctionsAtStart = 0;
     bool skip = false;
+    Plot* craft = nullptr;                // (#5538) on its pad in the host's world
     Vector3 up{}, east{};                 // body-local
     DVec3 start{};                        // body-local: the spawn's feet (where the ride starts)
     int ride = 0, exitN = 0;              // steps sent so far: the ride's, the exit's (one a frame, as a game does)
@@ -81,6 +82,7 @@ static void BuildRide(ScenarioDef& s) {
         if (!plot) { c.fail("no plot for the craft"); return true; }
         const Vector3 at = plot->toPlot(seat);
         const Int3 o{ (int)floorf(at.x / kCellSize) - 1, (int)floorf(at.y / kCellSize) - 1, (int)floorf(at.z / kCellSize) - 1 };
+        S.craft = plot;
         c.check("the craft is built", plot->place(Part{ PartType::Cockpit, o, 0, 0 }) >= 0 &&
                 plot->place(Part{ PartType::Guidance, { o.x + 4, o.y, o.z }, 0, 0 }) >= 0 &&
                 plot->place(Part{ PartType::RocketEngine, { o.x - 4, o.y, o.z }, 0, 0 }) >= 0);
@@ -120,6 +122,8 @@ static void BuildRide(ScenarioDef& s) {
         c.lt("the host's rider is at the client's at the end of the ride (m)", off, 0.05);
         c.gt("the host's rider rode the craft (m from the ride's start; 20 m ridden)", moved, 18.0);
         c.lt("corrections during the ride", S.cl.corrections - S.correctionsAtStart, 0.5);
+        // (#5538) The craft flew off: the exit below starts at rest in world space, and drifts back through the pad.
+        for (int i = 0; i < (int)S.craft->parts.size(); ++i) S.craft->remove(i);
         return true;
     });
     s.step("the rest gap: 30 ticks, no steps", 30.0, [](ScenarioCtx& c) {
