@@ -60,19 +60,21 @@ SCENARIO("world/ruin-gate") {
         c.check("travel does nothing at it", Structures_TravelRift(*c.body, S.g.start, S.g.at, 30.0f, inv, travel) == RiftTravelResult::NotNear);
         return true;
     });
-    s.step("the player walks up: built and found", 150.0, [](ScenarioCtx& c) {
+    // Fly there first and let the ground stream, then drop to foot: sites build round a player on foot only, and a
+    // teleport (placeAt) 6 km out ran a loading screen into its timeout on a loaded machine.
+    s.step("flown to 30 m from it", 120.0, [](ScenarioCtx& c) {
         if (!S.any) return true;
-        static bool placed = false;
-        if (!placed) { // on foot 30 m from it: sites build round a player on foot only
-            const Vector3 up = Vector3Normalize(S.g.at);
-            const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
-            player.flyMode = false;
-            player.placeAt(c.world, *c.body, c.body->toWorld(Above(c, Vector3Add(S.g.at, Vector3Scale(side, 30.0f)), 1.0f)));
-            placed = true;
-        }
-        c.waitingFor("the gate built and found");
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(S.g.at), { 0, 1, 0 }));
+        c.camera(Above(c, Vector3Add(S.g.at, Vector3Scale(side, 30.0f)), 1.8f), S.g.at, Vector3Normalize(S.g.at));
+        c.waitingFor("the ground there built (an idle world)");
+        return c.t > 2.0 && WorldIdle();
+    });
+    s.step("on foot: built and found", 150.0, [](ScenarioCtx& c) {
+        if (!S.any) return true;
+        player.flyMode = false;
         RuinGateInfo g;
         Structures_TestRuinGate(*c.body, false, g);
+        c.waitingFor(TextFormat("the gate built %d, found %d, jobs %d", g.built ? 1 : 0, g.found ? 1 : 0, Structures_JobsPending()));
         if (!g.built || !g.found || Structures_JobsPending() > 0 || !WorldIdle()) return false;
         Vector3 n{}, a{};
         c.check("the gate stands on its plot", Face(c, n, a));
