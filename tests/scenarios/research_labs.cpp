@@ -112,7 +112,7 @@ SCENARIO("research/labs") {
         Claims_Reset();
         std::string why;
         const Vector3 at = plot->toBody({ 4 * kCellSize, 0.0f, 0.0f });
-        if (!c.check("another team claims the labs' plot", Claims_Make(kOtherTeam, 1, c.body->name, at, kClaimRadius, (int64_t)time(nullptr), why) != 0, why)) return true;
+        if (!c.check("another team claims the labs' plot", Claims_Make(kOtherTeam, 1, c.body->name, at, kClaimRadius, (int64_t)time(nullptr), why) != 0, why)) return true; // wall-clock: the claim's lastSeen stamp, not a wait
         Team() = ResearchState{};
         Team().queue = { "t3_small" };
         Research_Team(kOtherTeam) = ResearchState{};
