@@ -1,6 +1,6 @@
 ---
 id: progression.contract-machine-action
-title: MachineAction: how a joined client's machine gesture runs on the host, and how to add one
+title: "MachineAction: how a joined client's machine gesture runs on the host, and how to add one"
 kind: contract
 area: progression
 areas: [progression, ui-ux]

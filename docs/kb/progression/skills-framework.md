@@ -1,6 +1,6 @@
 ---
 id: progression.skills-framework
-title: Skills framework: XP curve, six tiers, keystone loadouts, legacy migration, swap range
+title: "Skills framework: XP curve, six tiers, keystone loadouts, legacy migration, swap range"
 kind: subsystem
 area: progression
 topics: [skills, keystones, saves, multiplayer]

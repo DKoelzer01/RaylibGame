@@ -1,6 +1,6 @@
 ---
 id: progression.contract-conduit-end-at-port
-title: Conduit_EndAtPort: a tube docks like a belt; cables and pipes use pipe-end geometry
+title: "Conduit_EndAtPort: a tube docks like a belt; cables and pipes use pipe-end geometry"
 kind: contract
 area: progression
 topics: [conduit, tubes, ports]

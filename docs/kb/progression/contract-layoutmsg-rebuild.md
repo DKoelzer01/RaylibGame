@@ -1,6 +1,6 @@
 ---
 id: progression.contract-layoutmsg-rebuild
-title: The LayoutMsg rebuild contract in Factory::Sync: order, triggers, cacheable per-part state
+title: "The LayoutMsg rebuild contract in Factory::Sync: order, triggers, cacheable per-part state"
 kind: contract
 area: progression
 topics: [factory, layout, determinism]

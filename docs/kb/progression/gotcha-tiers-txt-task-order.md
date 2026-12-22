@@ -1,6 +1,6 @@
 ---
 id: progression.gotcha-tiers-txt-task-order
-title: tiers.txt tier-0 task order is pinned by a scenario: never add, remove or reorder task lines
+title: "tiers.txt tier-0 task order is pinned by a scenario: never add, remove or reorder task lines"
 kind: gotcha
 area: progression
 topics: [tiers, quest-book, scenarios, tests]

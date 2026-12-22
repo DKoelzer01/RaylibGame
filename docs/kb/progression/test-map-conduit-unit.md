@@ -1,6 +1,6 @@
 ---
 id: progression.test-map-conduit-unit
-title: Conduit unit tests: suite Conduit in conduit.cpp
+title: "Conduit unit tests: suite Conduit in conduit.cpp"
 kind: test-map
 area: progression
 topics: [conduit, tests]
