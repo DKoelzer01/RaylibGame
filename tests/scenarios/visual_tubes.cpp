@@ -5,6 +5,7 @@
 #include "belttool.h"
 #include "buildtool.h"
 #include "factory.h"
+#include "hotbar.h"
 #include "inventory.h"
 #include "plots.h"
 #include "terraintool.h"
@@ -71,14 +72,20 @@ SCENARIO("visual/tubes") {
         c.shot("tube_and_belt");
         return true;
     });
-    s.step("the tube item armed: HUD", 10.0, [](ScenarioCtx& c) {
-        Look(c);
-        // every frame: the game's own update, flying, turns build mode off
-        buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
-        if (c.t < 2.0) return false;
+    s.step("the tube item armed: HUD", 15.0, [](ScenarioCtx& c) {
+        // On foot: flying turns build mode off, so stand the player where the camera was and take the tube item in hand.
+        static bool armed = false;
+        if (!armed) {
+            armed = true;
+            c.camera(plot->toBody({ 2.8f, 1.8f, 4.2f }), plot->toBody({ 2.5f, 0.0f, 1.4f }), plot->up);
+            player.flyMode = false;
+            inventory.add("tube", 20);
+            Hotbar_Bind(0, "tube");
+            Hotbar_Press(0, false);
+        }
+        if (c.t < 3.0) return false;
         c.check("the tube tool is armed", BeltTool_On());
         c.shot("tube_hud");
-        buildTool.active = false; buildTool.variant = 0;
         return true;
     });
 }
