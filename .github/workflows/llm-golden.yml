@@ -1,0 +1,59 @@
+# (#3119) Nightly: the llama.cpp golden tests on the real Qwen3-0.6B Q8_0 weights (hosted CI and the sandbox skip them
+# for lack of the weights). Its own workflow, so it cannot delay a job of the other workflows' runs or turn them red.
+# The same trusted triggers as selfhosted.yml: never pull_request. No secret and no token beyond checkout's read access.
+name: LLM golden (real weights)
+
+on:
+  schedule:
+    - cron: "30 11 * * *" # 11:30 UTC, after the self-hosted nightly (05:00 UTC); runs the default branch (staging)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  golden:
+    name: Golden tests (Qwen3-0.6B Q8_0)
+    if: ${{ vars.SELF_HOSTED_ENABLED == 'true' && github.repository == 'DKoelzer01/RaylibGame' }}
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
+    # The step caps add up to 95 (build 60 + weights 20 + tests 15); the rest is for checkout and paths. The build cap
+    # stays above compile_slot.sh's 45 min slot wait.
+    timeout-minutes: 105
+    env:
+      REF: ${{ github.ref }} # tools/ci/selfhosted_env.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Paths and version
+        run: bash tools/ci/selfhosted_env.sh
+      - name: Build game_tests
+        timeout-minutes: 60
+        # The same two commands as the self-hosted package job, so a shared build slot keeps one configuration.
+        run: |
+          bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS"
+          bash tools/ci/compile_slot.sh -- cmake --build "$OUT/build" -j "$BUILD_JOBS" --target game_tests
+      - name: Weights (pinned revision and SHA-256, cached on the runner)
+        timeout-minutes: 20
+        run: bash tools/ci/llm_golden.sh fetch "$RUNNER_WORKSPACE/ci-persist/llm-models"
+      - name: Golden tests
+        timeout-minutes: 15
+        run: bash tools/ci/llm_golden.sh run "$OUT/bin/game_tests" "$RUNNER_WORKSPACE/ci-persist/llm-models/Qwen3-0.6B-Q8_0.gguf"
+
+  # A skipped job leaves a run that looks fine: this one goes red unless the golden job ran and passed.
+  verdict:
+    name: Golden ran and passed
+    needs: golden
+    if: ${{ always() && github.repository == 'DKoelzer01/RaylibGame' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          RESULT: ${{ needs.golden.result }}
+        run: |
+          echo "golden job: $RESULT"
+          [ "$RESULT" = success ]
