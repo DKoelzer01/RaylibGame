@@ -4,8 +4,8 @@ title: Plants: body-local positions for plantsNear, and what TerrainTool_PlantDr
 kind: contract
 area: terrain
 topics: [plants, trees, coordinates]
-sources: ["src/engine/trees.h:Plant", "src/engine/trees.cpp:TreeSystem::plantsNear", "src/engine/terraintool.cpp:TerrainTool_PlantDrops", "src/engine/world.cpp:Planetoid::toLocalOf"]
-paths: [src/engine/trees.h, src/engine/trees.cpp, src/engine/terraintool.cpp, src/engine/world.cpp]
+sources: ["src/engine/trees.h:Plant", "src/engine/trees.cpp:TreeSystem::plantsNear", "src/engine/terraintool.cpp:TerrainTool_PlantDrops", "src/engine/world.cpp:Planetoid::toLocalOf", src/engine/treeplants.h:PlantedTree, src/engine/trees.cpp:PlantedNearStored]
+paths: [src/engine/trees.h, src/engine/trees.cpp, src/engine/terraintool.cpp, src/engine/world.cpp, src/engine/treeplants.h]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-10 92d03199 kb-review
@@ -21,3 +21,6 @@ SpeciesOfVariant(variant)).log`, e.g. oak_log) plus rubber in jungle variants; a
 fibre; a desert cactus drops cactus (as read 2026-12-08; re-read the function before relying on a row).
 Playtest automation must gather by real input: hold `Act::Primary` through `gFakeHeld` with `gScenarioInput = true`;
 `TerrainTool_HarvestNearest` cheats and is not for it.
+
+A stored planted tree (`PlantedTree`, treeplants.h) is `{id, variant, plantedAt}` with no position. The direction
+comes from the id (`PlantedDir`, trees.cpp); spacing checks against stored trees go through `PlantedNearStored`.

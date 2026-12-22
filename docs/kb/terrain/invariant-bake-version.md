@@ -4,8 +4,8 @@ title: A changed bake result needs a new kErosionBakeVersion
 kind: invariant
 area: terrain
 topics: [erosion, cache, ci]
-sources: [src/engine/erosion.h:kErosionBakeVersion, src/engine/erosion.cpp:ErosionParamsKey, tools/ci/static_checks.sh, tools/ci/protocol_reservations.txt, "#2009"]
-paths: [src/engine/erosion.h, src/engine/erosion.cpp, tools/ci/protocol_reservations.txt]
+sources: [src/engine/erosion.h:kErosionBakeVersion, src/engine/erosion.cpp:ErosionParamsKey, tools/ci/static_checks.sh, tools/ci/protocol_reservations.txt, "#2009", src/engine/voxel.cpp:PlanetField::testBakeInputHeight]
+paths: [src/engine/erosion.h, src/engine/erosion.cpp, tools/ci/protocol_reservations.txt, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 b86e3ffe Terrain
@@ -27,3 +27,6 @@ If broken: old caches load as valid and show the old world; host and client hold
 Of two open PRs that bump, the second to merge takes staging in and keeps its own number, both reservation lines
 and the history comment. A bump costs every runner scenario one cold bake (`terrain.gotcha-stale-bake-cache`); an
 A/B switch mixes a marker into the key instead.
+
+A term added only to `PlanetField::densityNear` (and `terrain.glsl`) is not a bake input: the bake reads `land().h`
+under `tBakeInput`, so it needs no bump. It can still move the density golden (`terrain.test-map-gpu-check`).

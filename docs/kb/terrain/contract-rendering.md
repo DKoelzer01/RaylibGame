@@ -5,7 +5,7 @@ kind: contract
 area: terrain
 areas: [terrain, lighting]
 topics: [contract, rendering, meshing, materials, arena]
-sources: [src/engine/terrainarena.h, src/engine/terrainarena.cpp:kPaletteSlots, src/engine/voxel.h:ChunkMeshData, src/engine/voxel.h:ArenaPacked, src/engine/voxel.cpp:AddLodSkirts, "#480", "#1603", "#243", "#134", "#910"]
+sources: [src/engine/terrainarena.h, src/engine/terrainarena.cpp:kPaletteSlots, src/engine/voxel.h:ChunkMeshData, src/engine/voxel.h:ArenaPacked, src/engine/voxel.cpp:AddLodSkirts, "#480", "#1603", "#243", "#134", "#910", src/engine/terrainarena.cpp:TerrainArena_Flush, src/engine/terrainarena.cpp:TerrainArena_Queue, "#939", "#4852"]
 paths: [src/engine/terrainarena.h, src/engine/terrainarena.cpp, src/engine/voxel.h, src/engine/voxel.cpp, resources/compute/chunk_cull.comp]
 confidence: code-verified
 supersedes: []
@@ -41,3 +41,8 @@ never changes geometry (a missing chunk is a culling question first, `terrain.go
   session.
 - Append to `VoxelMaterial`; ids are stored in saves and palettes.
 - Collision never reads the mesh.
+
+**The chunk table** (#939, #4852): table writes (`WriteTable`: upload, `_Queue` on a clip or fade change, compaction) go
+to a CPU shadow; `TerrainArena_Flush` uploads the dirty range with one `glBufferSubData` before the cull dispatch,
+which is the table's only GPU reader. During an LOD cross-fade every fading chunk rewrites its entry each frame: the
+profiler counter "arena fade table writes" counts them.
