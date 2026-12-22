@@ -65,10 +65,12 @@ SpellEditResult SpellHost_ApplyEdit(Inventory& inv, const std::string& item, uin
     if (book == 0) {
         if (inv.count(item) < 1) return Refuse("you do not hold that focus");
         const uint32_t fresh = FocusBooks_New();
+        if (fresh == 0) return Refuse("the spell cannot be stored");   // the book table is full
         if (focus.id == "wand") FocusBooks_Set(fresh, 0, SpellGraph_Text(SpellGraph_Starter()));   // what the plain wand cast
-        if (!inv.removeAmount(item, 1)) return Refuse("you do not hold that focus");
-        if (inv.addInstance(item, Focus_Record(fresh)) < 0) {
-            inv.addAmount(item, 1);                        // no free cell for the inscribed copy: the plain one comes back
+        const std::vector<InvSlot> before = inv.grid();
+        if (!inv.removeAmount(item, 1) || inv.addInstance(item, Focus_Record(fresh)) < 0) {
+            inv.grid() = before;       // no free cell for the inscribed copy: the plain one goes back to its own cell (#3586)
+            FocusBooks_Remove(fresh);
             return Refuse("no room in your pack");
         }
         r.book = fresh; r.converted = true;
@@ -451,6 +453,33 @@ TEST(SpellHost, EditRefusedWhileWinding) {
     Inventory inv; inv.add("wand", 1);
     EXPECT_FALSE(SpellHost_ApplyEdit(inv, "wand", 0, 1, kHeal, Spellcraft(), false, true).ok);
     EXPECT_EQ(inv.count("wand"), 1);
+}
+
+TEST(SpellHost, FailedConversionLeavesNoBookAndKeepsTheCopy) {
+    Fresh();
+    Inventory inv;
+    for (InvSlot& s : inv.grid()) { s.id = "stone"; s.centi = 100; }
+    InvSlot& hand = inv.grid()[Inventory::kOffHand];    // no other cell is free, and nothing is added to the off hand
+    hand.id = "staff";
+    const SpellEditResult r = SpellHost_ApplyEdit(inv, "staff", 0, 0, kBurn, Spellcraft(), false, false);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "no room in your pack");
+    EXPECT_EQ(FocusBooks_Count(), 0) << "the new book is freed";
+    EXPECT_EQ(inv.offHand().id, "staff") << "the plain copy is back";
+    EXPECT_EQ(inv.count("staff"), 1);
+    FocusBooks_Clear();
+}
+
+TEST(SpellHost, FullBookTableRefusesBeforeConverting) {
+    Fresh();
+    while (FocusBooks_New() != 0) {}
+    Inventory inv; inv.add("wand", 1);
+    inv.obtained.clear();
+    const SpellEditResult r = SpellHost_ApplyEdit(inv, "wand", 0, 1, kHeal, Spellcraft(), false, false);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(inv.count("wand"), 1);
+    EXPECT_TRUE(inv.obtained.empty()) << "the wand was never taken out and put back";
+    FocusBooks_Clear();
 }
 
 // ---- The cast host (F1, #2596): a rigged caster 7 and a fake world; every call passes world = nullptr ----

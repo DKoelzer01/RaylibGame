@@ -43,7 +43,7 @@ SCENARIO("net/join-late-spawn") {
     s.step("bob joins, and the server places him", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { c.check("SKIP: not listening (a build without GameNetworkingSockets)", true); S.skip = true; return true; }
+        if (!Host_Listening()) { Scenario_NotListening(c); S.skip = true; return true; }
         if (S.bob.state == NetClient::State::Idle) { NetClient_Connect(S.bob, TextFormat("127.0.0.1:%d", kPort), "bob"); S.t0 = c.clock; }
         RealTime(); NetClient_Update(S.bob);
         c.waitingFor(TextFormat("bob joined (%s)", NetClient_StateName(S.bob.state)));
