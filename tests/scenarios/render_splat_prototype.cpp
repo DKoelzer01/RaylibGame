@@ -1,5 +1,5 @@
 // render/splat-prototype (#3834 steps 2-3): with RAYLIBGAME_SPLATS=1 the scene uploads a seeded test cloud (RAYLIBGAME_SPLAT_COUNT, default 3000) ahead of the
-// camera to one SSBO and draws it as unsorted instanced quads after the translucent pass. Checks the flag is read, and that the
+// camera to one SSBO and draws it as additive instanced quads after the translucent pass. Checks the flag is read, and that the
 // frame drew all of them (SplatRender_LastCount) and sorted them unless RAYLIBGAME_SPLAT_SORT=0. A headless run draws nothing, so the draw checks are skipped there.
 #include "scenario.h"
 #include "gpucompute.h"
