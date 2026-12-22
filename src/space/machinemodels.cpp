@@ -83,6 +83,19 @@ void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
     p.cube({ 0.0f, f.h + 0.05f, 0.0f }, { !strcmp(shape, "head") ? 0.42f : 0.36f, 0.10f, 0.12f }, c);
 }
 
+int voxelsLastFrame = 0;
+
+void DrawForgeVoxels(const std::array<uint8_t, kForgeW * kForgeH>& h, const std::string& item, const Frame& f, const Painter& p) {
+    Color c = kSteel;
+    WorkpieceLook(item, &c);
+    const float s = kForgeVoxelM * 0.94f; // a seam between voxels
+    for (const Vector3& at : Machines_ForgeVoxels(h, f.front, f.h)) {
+        const int layer = (int)((at.y - f.h) / kForgeVoxelM);
+        p.cube(at, { s, s, s }, c, layer % 2 ? 1.0f : 0.82f); // alternate layers shaded, so the heights read
+        ++voxelsLastFrame;
+    }
+}
+
 void Chimney(const Painter& p, const Frame& f, float x, float z, float r, float h, Color c) {
     p.cyl({ x, f.h, z }, r, r * 1.15f, h, c);
     p.cyl({ x, f.h + h, z }, r * 1.2f, r * 1.2f, 0.06f, kDarkSteel);
@@ -831,6 +844,19 @@ static void SubmitAdapters(const Planetoid& body, const Plot& plot, const Machin
     }
 }
 
+std::vector<Vector3> Machines_ForgeVoxels(const std::array<uint8_t, kForgeW * kForgeH>& h, Vector3 front, float top) {
+    std::vector<Vector3> out;
+    const Vector3 right = { -front.z, 0.0f, front.x }; // the viewer's right, looking at the front
+    for (int y = 0; y < kForgeH; ++y)
+        for (int x = 0; x < kForgeW; ++x) {
+            const float a = (x - (kForgeW - 1) * 0.5f) * kForgeVoxelM, b = (y - (kForgeH - 1) * 0.5f) * kForgeVoxelM;
+            for (int z = 0; z < h[y * kForgeW + x]; ++z)
+                out.push_back({ right.x * a + front.x * b, top + (z + 0.5f) * kForgeVoxelM, right.z * a + front.z * b });
+        }
+    return out;
+}
+int Machines_VoxelsDrawn() { return voxelsLastFrame; }
+
 static int workpiecesLastFrame = 0;
 int Machines_WorkpiecesDrawn() { return workpiecesLastFrame; }
 
@@ -839,6 +865,8 @@ int Machines_WorkpiecesDrawn() { return workpiecesLastFrame; }
 // (DrawWorkpiece) draws a shape with no model.
 static void SubmitWorkpiece(const Planetoid& body, const Plot& plot, const MachineSpot& s, const art::ArtModel& anvil,
                             const art::ModelEntry& anvilEntry, const DVec3& renderOrigin) {
+    Factory::ForgeHeights grid;
+    if (Factory::ForgeGrid(body.id, plot.id, s.part, grid)) return; // (#5123) a session: Machines_Draw3D draws its voxels
     Color c;
     const char* shape = WorkpieceLook(Factory::Workpiece(body.id, plot.id, s.part), &c);
     if (!shape) return;
@@ -1096,6 +1124,7 @@ void Machines_Draw3D(Scene& world) {
     rlDrawRenderBatchActive();
     rlDisableBackfaceCulling(); // the plot frame (east, up, north) is left-handed: mirrored winding
     drawnLastFrame = 0;
+    voxelsLastFrame = 0;
     const Vector3 sun = Vector3Normalize(world.sunDirection);
     std::vector<std::pair<Int3, CellShape>> fp;
     struct Pending { float d2; Planetoid* body; Plot* plot; const MachineSpot* spot; Vector3 e, u, n; float light; };
@@ -1154,7 +1183,9 @@ void Machines_Draw3D(Scene& world) {
             if (art) f.h = art->bounds.max.y * entry->scale + entry->offset.y;
             const std::string item = Factory::Workpiece(q.body->id, q.plot->id, s.part);
             const char* shape = WorkpieceLook(item, nullptr);
-            if (!(art && shape && art::ArtModelFor(std::string("workpiece:") + shape))) DrawWorkpiece(item, f, pp); // (#2577) else its .glb
+            Factory::ForgeHeights grid;
+            if (Factory::ForgeGrid(q.body->id, q.plot->id, s.part, grid)) DrawForgeVoxels(grid, item, f, pp); // (#5123) being forged
+            else if (!(art && shape && art::ArtModelFor(std::string("workpiece:") + shape))) DrawWorkpiece(item, f, pp); // (#2577) else its .glb
         }
         IB_SetBuried(0.0f);
         ++drawnLastFrame;
@@ -1258,6 +1289,33 @@ bool Machines_TestStack() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+TEST(ForgeVoxels, CountAndShapeFollowTheGrid) { // (#5123)
+    ForgeState s = Forge_Start(1, kForgeHeatFull);
+    const Vector3 south = { 0, 0, -1 };
+    auto at = [](const std::vector<Vector3>& v, float x, float y, float z) {
+        return std::any_of(v.begin(), v.end(), [&](const Vector3& p) { return fabsf(p.x - x) < 1e-4f && fabsf(p.y - y) < 1e-4f && fabsf(p.z - z) < 1e-4f; });
+    };
+    auto cell = [](int x, int y, int z) { return Vector3{ (x - 5.5f) * kForgeVoxelM, 0.5f + (z + 0.5f) * kForgeVoxelM, (3.5f - y) * kForgeVoxelM }; }; // seen facing north
+    auto matches = [&](const std::vector<Vector3>& v) {
+        size_t units = 0;
+        for (int y = 0; y < kForgeH; ++y) for (int x = 0; x < kForgeW; ++x)
+            for (int z = 0; z < s.h[y * kForgeW + x]; ++z, ++units) { const Vector3 p = cell(x, y, z); if (!at(v, p.x, p.y, p.z)) return false; }
+        return units == v.size();
+    };
+    std::vector<Vector3> v = Machines_ForgeVoxels(s.h, south, 0.5f);
+    EXPECT_EQ(v.size(), 36u) << "a 4 x 3 block, 3 high";
+    EXPECT_TRUE(matches(v));
+    ASSERT_TRUE(Forge_Apply(s, ForgeMove{ ForgeStroke::Punch, 4, 2, 0, 0, 0 }, 0, 1, 1));
+    v = Machines_ForgeVoxels(s.h, south, 0.5f);
+    EXPECT_EQ(v.size(), 35u) << "a punch takes one unit out";
+    EXPECT_TRUE(matches(v));
+    ForgeState one{};
+    one.h[0] = 1; // the north-west cell, on an anvil facing east
+    const std::vector<Vector3> e = Machines_ForgeVoxels(one.h, { 1, 0, 0 }, 0.0f);
+    ASSERT_EQ(e.size(), 1u);
+    EXPECT_NEAR(e[0].x, -3.5f * kForgeVoxelM, 1e-4f) << "row 0 is away from the front";
+    EXPECT_NEAR(e[0].z, -5.5f * kForgeVoxelM, 1e-4f) << "column 0 is the viewer's left";
+}
 TEST(MachineLook, FromTheFactoryStatusAndItsGlow) { // (#2773)
     EXPECT_EQ(MachineLook_Of(true, false, false), MachineLook::Working);
     EXPECT_EQ(MachineLook_Of(false, false, false), MachineLook::Idle);

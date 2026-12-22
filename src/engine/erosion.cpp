@@ -3,6 +3,7 @@
 #include "utils/logger.h"
 #include "profiler.h"
 #include "envflag.h"
+#include "compress_safe.h"
 #include "inflate_safe.h"
 #include <raymath.h>
 #include <algorithm>
@@ -1510,7 +1511,7 @@ void WritePieces(FILE* f, const std::vector<unsigned char>& raw) {
     for (int k = 0; k < kPieces; ++k) {
         const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
         len[k] = (int)(b - a);
-        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressData(raw.data() + a, len[k], &cs[k]); });
+        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressSafe(raw.data() + a, len[k], &cs[k]); });
     }
     for (auto& t : pool) t.join();
     for (int k = 0; k < kPieces; ++k) {
@@ -1570,7 +1571,7 @@ bool PlanetErosion::save(const std::string& path) const {
         for (int k = 0; k < kPieces; ++k) {
             const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
             rawLen[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (rawLen[k] > 0) comp[k] = CompressData(raw.data() + a, rawLen[k], &compSize[k]); });
+            pool.emplace_back([&, k, a] { if (rawLen[k] > 0) comp[k] = CompressSafe(raw.data() + a, rawLen[k], &compSize[k]); });
         }
         for (auto& t : pool) t.join();
     }
@@ -1605,7 +1606,7 @@ bool PlanetErosion::save(const std::string& path) const {
         for (int k = 0; k < kPieces; ++k) {
             const size_t a = std::min(flow.size(), per * k), b = std::min(flow.size(), per * (k + 1));
             flen[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (flen[k] > 0) fc[k] = CompressData(flow.data() + a, flen[k], &fcs[k]); });
+            pool.emplace_back([&, k, a] { if (flen[k] > 0) fc[k] = CompressSafe(flow.data() + a, flen[k], &fcs[k]); });
         }
         for (auto& t : pool) t.join();
         for (int k = 0; k < kPieces; ++k) {

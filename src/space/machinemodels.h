@@ -1,10 +1,13 @@
 #ifndef MACHINEMODELS_H
 #define MACHINEMODELS_H
 
+#include "forge.h"
 #include <raylib.h>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 enum class PartType : uint8_t;
 
@@ -19,6 +22,12 @@ void Machines_Draw3D(Scene& world);
 void Machines_SubmitArt(Scene& world); // (#2452) machines drawn by a .glb (models.txt "part:<item>"): from Scene::onSubmitModels
 int Machines_AdaptersDrawn(); // (#2558) adapters (models.txt "attach") submitted last frame, for tests
 int Machines_WorkpiecesDrawn(); // (#2577) anvil workpieces drawn by a .glb ("workpiece:<shape>") last frame, for tests
+// (#5123) The voxel workpiece: one cube per height unit of an anvil's forge grid, on its face (frame metres, centre on the
+// floor's centre; `front` the anvil's facing, unit and horizontal; `top` the face's height). Grid x runs along the face
+// (left to right seen from the front), grid y (north row first) towards the front.
+constexpr float kForgeVoxelM = 0.035f; // GUESS: 12 x 8 cells are 0.42 x 0.28 m on the 0.48 m long face
+std::vector<Vector3> Machines_ForgeVoxels(const std::array<uint8_t, kForgeW * kForgeH>& h, Vector3 front, float top);
+int Machines_VoxelsDrawn(); // (#5123) workpiece voxels drawn last frame, for tests
 int Machines_PortsDrawn();    // (#2559) conduit mini-ports (models.txt "port:belt") submitted last frame, for tests
 int Machines_ShaftPortsDrawn(); // (#2749) shaft bearings (models.txt "port:shaft") submitted last frame, for tests
 void Machines_ArtChanged();            // (#2465) a .glb loaded or went: rebuild the spot lists (other parts get one only while a model draws them)

@@ -1,6 +1,7 @@
 #include "hostserver.h"
 #include "headless.h"
 #include "conjurefield.h"
+#include "compress_safe.h"
 #include "researchgate.h"
 #include "netinterest.h"
 #include "netguard.h"
@@ -2606,6 +2607,11 @@ namespace {
         if (kind == ConduitKind::Tube) return ResearchGate_RecipeAllowed(team, item);
         return ResearchGate_PartAllowed(team, PartType::Conveyor);
     }
+    // (#3466) A new plot's part (plot id 0) sits on its anchor, where reach and claims are checked: its origin
+    // must be the plot's first cell. In an existing plot the checks use the part's own cell.
+    bool PartOriginAllowed(uint32_t plotId, const Part& p) {
+        return plotId != 0 || (p.origin.x == 0 && p.origin.y == 0 && p.origin.z == 0);
+    }
     // (#3244) A client's part material must exist: build materials for shapes and the #3244 E1 pieces, the decor
     // catalog for decor. Other parts use the byte for something else (machine step, multiblock), checked elsewhere.
     bool PartMaterialInRange(const Part& p) {
@@ -2789,6 +2795,7 @@ namespace {
                 || (IsMultiblockPart(part.type) && !*Multiblock_PartItem(part.type, part.material))) { // (#1429) no such casing/hatch/controller
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
             }
+            if (!PartOriginAllowed(q.plot, part)) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
             Plot* plot = nullptr;
             Vector3 anchor{ q.anchor[0], q.anchor[1], q.anchor[2] };
             if (q.plot) {
@@ -3049,7 +3056,7 @@ namespace {
                 SyncItem& s = job.items[job.order[job.cur]];
                 if (!s.packed) { // its turn: compress it now (a few ms for a busy region)
                     int z = 0;
-                    unsigned char* c = s.bytes.empty() ? nullptr : CompressData(s.bytes.data(), (int)s.bytes.size(), &z);
+                    unsigned char* c = s.bytes.empty() ? nullptr : CompressSafe(s.bytes.data(), (int)s.bytes.size(), &z);
                     if (c) { s.bytes.assign(c, c + z); MemFree(c); }
                     s.packed = true;
                 }
@@ -3189,7 +3196,18 @@ namespace {
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end() || rit->second.survival.dead) return;
                 std::map<std::string, double> before{ { u.item, rit->second.inventory.amount(u.item) } };
-                if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false)) {
+                if (const std::string node = ResearchNote_NodeFor(u.item); !node.empty()) { // (#1614) their team's research
+                    const int team = TeamOfSession(it->second.session);
+                    const bool held = rit->second.inventory.count(u.item) > 0;
+                    const int take = team ? Survival_ReadNoteFor(u.item, rit->second.inventory, Research_Team(team)) : 0;
+                    if (take > 0) {
+                        SendInventoryDeltas(m.conn, rit->second.inventory, before);
+                        teamStoreNow.insert(team);
+                        SendMsg(m.conn, MsgChat{ 0, "Your notes on " + Research_Find(node)->name + ": " + std::to_string(take) + " research unit" + (take == 1 ? "" : "s") });
+                    }
+                    else SendMsg(m.conn, MsgChat{ 0, team && held ? "This note teaches no more: your team has all it can from it" : "Can't use " + u.item + " now" });
+                }
+                else if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false)) {
                     SendInventoryDeltas(m.conn, rit->second.inventory, before);
                     if (Survival_FoodValue(u.item) > 0.0f) { TeamEvent(it->second.session, "count", "eat"); RemoteXp(it->second.session, "eat"); } // (#338) "do eat" tasks
                 }
@@ -4289,6 +4307,17 @@ TEST(HostBuild, PartMaterialOutOfRangeIsRefused) {
         EXPECT_FALSE(PartMaterialInRange(Part{ t, { 0, 0, 0 }, 0, 200 })) << (int)t;
     }
     EXPECT_TRUE(PartMaterialInRange(Part{ PartType::Chest, { 0, 0, 0 }, 0, 200 })) << "a chest does not index a catalog";
+}
+
+// (#3466) A part for a new plot is refused away from the anchor cell; reach and claims are only checked there.
+TEST(HostBuild, ANewPlotPartOnItsAnchorCellIsAccepted) {
+    EXPECT_TRUE(PartOriginAllowed(0, Part{ PartType::Block, { 0, 0, 0 }, 0, 0 }));
+    EXPECT_TRUE(PartOriginAllowed(7, Part{ PartType::Block, { 200, -3, 5 }, 0, 0 })) << "an existing plot: any cell, checked where it is";
+}
+
+TEST(HostBuild, ANewPlotPartAwayFromItsAnchorIsRefused) {
+    for (Int3 o : { Int3{ 200, 0, 0 }, Int3{ 0, 1, 0 }, Int3{ 0, 0, -1 } })
+        EXPECT_FALSE(PartOriginAllowed(0, Part{ PartType::ClaimBanner, o, 0, 0 })) << o.x << "," << o.y << "," << o.z;
 }
 
 // (#2691) An empty server pauses after idleAfter seconds and reports the paused time when a connection arrives.
