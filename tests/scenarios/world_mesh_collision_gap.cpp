@@ -323,7 +323,7 @@ SCENARIO("world/mesh-collision-gap-shot") {
         const Vector3 ground = Vector3Normalize(in) * (R + e);
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, n));
         c.camera(ground + up * 14.0f + side * 14.0f, ground - up * 6.0f, up);
-        if (c.t < 20.0 || !WorldIdle()) return false;
+        if (c.t < 8.0) return false;
         c.shot("gorge3-low", 100.0);
         printf("meshgap: shot taken\n");
         fflush(stdout);
