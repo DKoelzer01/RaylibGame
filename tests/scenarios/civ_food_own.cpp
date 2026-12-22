@@ -16,6 +16,7 @@
 #include "settlementfood.h"
 #include "settlements.h"
 #include "settlerarrival.h"
+#include "settlerbody.h"
 #include "settlersched.h"
 #include "terraintool.h"
 #include "world.h"
