@@ -15,6 +15,8 @@ water              all         Water flowing
 bed_waterfall      all         Waterfall roaring
 bed_rumble         all         Deep rumbling
 drip               all         Water dripping
+spell_impact_*     all         Spell strikes
+essence_fizzle     all         Essence fizzles
 creature_telegraph* important  Creature about to attack
 creature_alert*    all         Creature alerted
 creature_hurt*     all         Creature hurt

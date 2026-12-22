@@ -520,7 +520,9 @@ void Alchemy_Update(Scene& world, double now) {
         // puddle that fizzles comes back once that works. Nothing reaches the fluid simulation, so water near an outlet is safe.
         ParticleBurst pb; pb.kind = ParticleKind::Spark; pb.color = { 215, 195, 255, 255 }; pb.count = std::min(40, 8 + 4 * n); pb.size = 0.07f; pb.life = 0.8f; pb.speed = 1.6f; pb.spread = 0.9f;
         Particles_Emit(*sp.body, at, pb);
-        Audio_PlayAt(Sfx::Dig, sp.body->toWorldD(DVec3{ at.x, at.y, at.z }), 0.25f, 2.2f); // a short high hiss (no fizzle sound of its own yet)
+        const DVec3 spot = sp.body->toWorldD(DVec3{ at.x, at.y, at.z });
+        if (const int s = Audio_Sound("essence_fizzle"); s >= 0) Audio_PlaySoundAt(s, spot, AudioBus::Machines, AudioPriority::Low, 0.6f); // (#5254)
+        else Audio_PlayAt(Sfx::Dig, spot, 0.25f, 2.2f); // the old engine: a short high hiss
     }
 }
 

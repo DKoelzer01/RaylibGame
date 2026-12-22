@@ -1,4 +1,5 @@
 #include "potions.h"
+#include "spellsounds.h"
 
 #include "alchemy.h"
 #include "burden.h"
@@ -95,7 +96,7 @@ bool Potion_UseLocal(const std::string& item) {
     inventory.remove(item, 1);
     inventory.add("phial", 1); // the empty phial comes back
     GameUI_Toast(TextFormat("%s: %s", p->name.c_str(), p->text.c_str()));
-    Audio_Play(Sfx::Pickup, 0.5f, 0.7f);
+    SpellSounds_Cue("potion_drink", Sfx::Pickup, 0.5f, 0.7f); // (#5254)
     return true;
 }
 

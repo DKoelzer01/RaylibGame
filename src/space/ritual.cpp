@@ -1,4 +1,5 @@
 #include "ritual.h"
+#include "spellsounds.h"
 
 #include "tome.h"      // Aspects_Find: an "essence_<aspect>" reagent is that aspect's essence
 #include "inventory.h" // itemDB.find: a plain reagent must be a real item
@@ -231,6 +232,7 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
     if (!Ritual_Unlocked(id)) {
         GameUI_Toast("The circle does not know this rite yet");
         why = "not learned yet";
+        SpellSounds_Cue("ritual_refuse", Sfx::Error, 0.5f); // (#5254)
         return false;
     }
 
@@ -241,7 +243,7 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
     auto it = gLastDay.find(id);
     const long long lastDay = (it != gLastDay.end()) ? it->second : -1;
     const RitualCheck c = Ritual_CheckStart(*r, site, true, day, lastDay, have, precision);
-    if (!c.ok) { why = c.why; return false; }
+    if (!c.ok) { why = c.why; SpellSounds_Cue("ritual_refuse", Sfx::Error, 0.5f); return false; }
 
     // 4. Strain (backlash consumes nothing)
     MagicPlayerState& me = LocalSession().magic;
@@ -250,6 +252,7 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
         me.pool = 0.0f;
         GameUI_Toast("The ritual's strain breaks over you");
         why = "backlash";
+        SpellSounds_Cue("ritual_refuse", Sfx::Error, 0.5f);
         return false;
     }
 
@@ -272,7 +275,8 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
     // 9. Quest count
     QuestBook_Count("arcane_ritual");
 
-    // 10. Toast
+    // 10. Sound and toast
+    SpellSounds_Cue("ritual_start", Sfx::Craft, 0.7f); // (#5254)
     GameUI_Toast(TextFormat("%s complete", r->name.c_str()));
 
     return true;
