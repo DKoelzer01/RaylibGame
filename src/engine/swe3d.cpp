@@ -40,6 +40,8 @@ inline int AxisOf(PortDir d) { return d == PortDir::West || d == PortDir::East ?
 
 } // namespace
 
+int gNoStepFriction = 0;   // TEMPORARY A/B
+
 Cells::Cells(const Config3& c) : cfg(c) {
     cfg.nx = std::max(1, cfg.nx); cfg.ny = std::max(1, cfg.ny); cfg.nz = std::max(1, cfg.nz);
     cfg.cellMm = std::max(1, cfg.cellMm);
@@ -769,7 +771,7 @@ void Cells::passImpulse(int j) {
                 int64_t aw = 0;                                          // wetted wall area, um over the footprint
                 aw += wall(2, i, j, k, -1) ? cap : 0;
                 aw += fc >= cc && wall(2, i, j, k, +1) ? cap : 0;
-                for (int a = 0; a < 2; ++a) aw += (wall(a, i, j, k, -1) ? wet : wet - opn[2 * a]) + (wall(a, i, j, k, +1) ? wet : wet - opn[2 * a + 1]);
+                for (int a = 0; a < 2; ++a) aw += (wall(a, i, j, k, -1) ? (gNoStepFriction ? 0 : wet) : gNoStepFriction ? 0 : wet - opn[2 * a]) + (wall(a, i, j, k, +1) ? (gNoStepFriction ? 0 : wet) : gNoStepFriction ? 0 : wet - opn[2 * a + 1]);
                 int64_t sp = 0;
                 for (int a = 0; a < 3; ++a) sp = std::max<int64_t>(sp, (p[a][c] < 0 ? -p[a][c] : p[a][c]) / fc / 1000);
                 if (aw > 0 && sp > 0) {
@@ -1114,7 +1116,10 @@ uint64_t Coupled::stateHash() const {
 // ---- Unit tests (#4176 b, c): the 3D cell gates and the seam gates ----
 // Analytic references (free fall, Torricelli, levels) are evaluated in double here: only the kernels are integer.
 #include <gtest/gtest.h>
+#include <atomic>
 #include <cmath>
+#include <string>
+#include <thread>
 #include <cstdio>
 
 namespace {
@@ -2137,6 +2142,107 @@ TEST(Swe3Share, StreamOnASlopeBesideTheGrid) {
         EXPECT_NEAR(out, 1.0, 0.05) << "what goes in comes out";
         EXPECT_EQ(c.massErrorUm(), 0);
     }
+}
+
+TEST(Swe3Diag3, LakeCurves) {
+    struct Case { int bed; int64_t lvl, bump; int perm; std::string out; };
+    std::vector<Case> cs = { { 0, 10200000, 500000, 400, {} }, { 1, 8200000, 500000, 400, {} }, { 2, 8200000, 500000, 400, {} }, { 2, 10200000, 500000, 400, {} } };
+    for (int64_t lvl : { 6200000ll, 8200000ll, 10200000ll }) for (int64_t b : { 300000ll, 500000ll, 700000ll }) for (int perm : { 400, 370, 340, 300 }) cs.push_back({ 3, lvl, b, perm, {} });
+    std::atomic<int> next{ 0 };
+    auto work = [&] {
+        for (int q; (q = next.fetch_add(1)) < (int)cs.size();) {
+            Case& cc = cs[q];
+            Config3 cfg = C3(20, 12, (int)(cc.lvl / 1000000) + 3);
+            if (cc.bed < 3) cfg.nz -= 1;
+            cfg.cflPressurePermille = cc.perm;
+            Cells c(cfg);
+            if (cc.bed < 3) LakeBed(c, (Bed3)cc.bed);
+            c.fillToLevelUm(cc.lvl); Bump(c, cc.bump);
+            char b[256];
+            std::snprintf(b, sizeof b, "[ d3 ] %-14s %4.1f m bump %.1f perm %d:", cc.bed < 3 ? kBed3[cc.bed] : "NO shares", cc.lvl * 1e-6, cc.bump * 1e-6, cc.perm);
+            cc.out = b;
+            int64_t t = 0;
+            for (int T : { 20, 40, 60, 120, 240 }) {
+                if (cc.bed == 3 && T > 120) break;
+                while (t < T * 1000000ll) { const int64_t d = c.cflLimitUs(); c.substep(d); t += d; }
+                double top = 0, edge = 0, rest = 0, thin = 0, mt = 0, md = 0;
+                int kt = 0; for (int k = 0; k < c.nz(); ++k) if (c.fillUm(5, 6, k) >= 10000) kt = k;
+                for (int k = 0; k < c.nz(); ++k) for (int j = 0; j < 12; ++j) for (int i = 0; i < 20; ++i) {
+                    if (c.solid(i, j, k) || c.fillUm(i, j, k) < 10000) continue;
+                    const double v = Speed3(c, i, j, k);
+                    const bool e = i == 0 || j == 0 || i == 19 || j == 11;
+                    if (k == kt) { top = std::max(top, v); if (e) edge = std::max(edge, v); mt += v * v; } else { rest = std::max(rest, v); md += v * v; }
+                    if (c.shareUm(i, j, k) > 0) thin = std::max(thin, v);
+                }
+                std::snprintf(b, sizeof b, " | %d s: top layer %.4f (its rim %.4f) deep %.4f thin %.4f, rms top %.4f", T, top, edge, rest, thin, std::sqrt(mt / 240)); cc.out += b;
+            }
+        }
+    };
+    std::vector<std::thread> pool;
+    for (int q = 0; q < 6; ++q) pool.emplace_back(work);
+    for (auto& t : pool) t.join();
+    for (const Case& c : cs) std::printf("%s\n", c.out.c_str());
+}
+
+TEST(Swe3Diag3, SillUntilStill) {
+    Cells c(C3(12, 3, 3)), w(C3(12, 3, 3));                    // w: the same pond, the sill a whole cell high and 0.9 m of water over... no share at all
+    Config c2; c2.nx = 12; c2.ny = 3; c2.cellMm = 1000; c2.manningE4 = 300;
+    Grid g(c2);
+    for (int j = 0; j < 3; ++j) {
+        c.setShareUm(6, j, 0, 600000); g.setBedUm(6, j, 600000); w.setSolid(6, j, 0, true);
+        for (int i = 0; i < 6; ++i) { c.setFillUm(i, j, 0, 900000); g.setDepthUm(i, j, 900000); w.setFillUm(i, j, 0, 1000000); w.setFillUm(i, j, 1, 300000); }
+    }
+    int64_t last = -1, still = 0; 
+    for (int s = 1; s <= 7200 && still < 600; ++s) {
+        for (int n = 0; n < 40; ++n) { c.step(25000); g.step(25000); w.step(25000); }
+        int64_t b3 = 0, b2 = 0, bw = 0;
+        for (int j = 0; j < 3; ++j) for (int i = 0; i < 6; ++i) { b3 += c.fillUm(i, j, 0); b2 += g.depthUm(i, j); bw += w.fillUm(i, j, 0) + w.fillUm(i, j, 1); }
+        still = b3 == last ? still + 1 : 0; last = b3;
+        if (s % 300 && s != 120 && still != 600) continue;
+        std::printf("[ d3 ] sill t %4d s: over the sill: share %.3f mm, 2D %.3f mm, whole-cell sill (no share) %.3f mm; crest %d um u %.4f, pond cell u %.5f, transfers in %d out %d um a substep, still for %lld s, awake rows %d\n", s,
+                    b3 / 18e3 - 600, b2 / 18e3 - 600, bw / 18e3 - 1000, c.fillUm(6, 1, 0), c.velE9(6, 1, 0, 0) * 1e-9, c.velE9(5, 1, 0, 0) * 1e-9, c.transferXUm(6, 1, 0), c.transferXUm(7, 1, 0), (long long)still, c.awakeRows());
+    }
+}
+
+TEST(Swe3Diag3, StreamCause) {
+    const int nx = 80;
+    for (int fr : { 300, 0 }) for (int ny : { 4, 12 }) for (int off : { 0, 1 }) for (int kind : { 0, 1 }) {   // kind 1: a flat floor, no steps
+        if (ny == 12 && off) continue;
+        if (fr == 0) continue;
+        gNoStepFriction = off;
+        for (int inv : { 40, 10 }) {
+            if (kind && inv != 40) continue;
+            const int nz = kind ? 2 : nx / inv + 3;
+            Cells c(C3(nx, ny, nz));
+            Config c2; c2.nx = nx; c2.ny = ny; c2.cellMm = 1000; c2.manningE4 = 300;
+            Grid g(c2);
+            std::vector<int> cls(nx, 0);
+            int64_t zp = -1;
+            for (int i = nx - 1; i >= 0; --i) {
+                const int64_t z = kind ? 0 : SnapBedUm((int64_t)(nx - 1 - i) * 1000000 / inv, 1000000);
+                if (zp >= 0 && z / 1000000 != zp / 1000000) for (int q = -1; q <= 2; ++q) if (i + q >= 0 && i + q < nx) cls[i + q] = 1;
+                zp = z;
+                for (int j = 0; j < ny; ++j) { ShareBed(c, i, j, z); g.setBedUm(i, j, (int32_t)z); }
+            }
+            auto bedK = [&](int i) { int k = 0; while (c.solid(i, 0, k)) ++k; return k; };
+            for (int j = 0; j < ny; ++j) {
+                c.setSourceMm3s(0, j, bedK(0), 250000000); g.setSourceMm3s(0, j, 250000000);
+                c.setSourceMm3s(nx - 1, j, bedK(nx - 1), -2000000000); g.setSourceMm3s(nx - 1, j, -2000000000);
+            }
+            double d3[2] = {}, d2[2] = {}; int n[2] = {};
+            for (int t = 0; t < 120 * 40; ++t) {
+                c.step(25000); g.step(25000);
+                if (t < 80 * 40 || t % 10) continue;
+                for (int j = ny / 2 - 1; j <= ny / 2; ++j) for (int i = 20; i < 60; ++i) {
+                    double q = 0; for (int k = 0; k < nz; ++k) q += c.fillUm(i, j, k) * 1e-6;
+                    d3[cls[i]] += q; d2[cls[i]] += g.depthUm(i, j) * 1e-6; ++n[cls[i]];
+                }
+            }
+            std::printf("[ d3 ] stream %s, %2d wide, side/step friction %s: within a cell layer 3D %.4f 2D %.4f (%+.0f%%); at layer crossings 3D %.4f 2D %.4f (%+.0f%%, %d%% of columns)\n",
+                        kind ? "flat  " : inv == 40 ? "1:40  " : "1:10  ", ny, off ? "off" : "on ", d3[0] / n[0], d2[0] / n[0], 100 * (d3[0] / d2[0] - 1), n[1] ? d3[1] / n[1] : 0, n[1] ? d2[1] / n[1] : 0, n[1] ? 100 * (d3[1] / d2[1] - 1) : 0, 100 * n[1] / (n[0] + n[1]));
+        }
+    }
+    gNoStepFriction = 0;
 }
 
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every
