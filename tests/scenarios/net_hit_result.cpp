@@ -45,6 +45,7 @@ struct State {
     float hp0 = 0.0f, bitten = 0.0f;
     std::string sword; // its record: a bronze copy with an added-heat affix
     DamageEvent blow; // (#3685) the held parryable hit
+    DVec3 from;       // its source, body-local (the planet turns between strikes)
     double struckAt = 0.0;
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
@@ -53,6 +54,7 @@ uint32_t Bob() { return S.bob.welcome.session; }
 // (#3685) The same parryable blow on bob, from 2 m in front of him: held, so not known yet.
 void Strike(ScenarioCtx& c) {
     S.struckAt = SimTime();
+    S.blow.source = c.body->toWorldD(S.from);
     const RemoteHit rh = gAnimalDamageRemote(Bob(), S.blow);
     c.check("a parryable hit is held", !rh.known);
 }
@@ -192,7 +194,7 @@ SCENARIO("net/hit-result") {
         const Vector3 fwd = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(eye.toFloat()), Vector3{ 0, 0, 1 }));
         c.check("bob faces the blow", Host_TestLook(Bob(), fwd));
         S.blow.amount = 6.0f; S.blow.hasSource = true;
-        S.blow.source = c.body->toWorldD(eye + Vector3Scale(fwd, 2.0f));
+        S.from = eye + Vector3Scale(fwd, 2.0f);
         Host_TestSetPing(150);
         Strike(c);
         return true;
