@@ -252,7 +252,7 @@ mechanical_press 1 = mechanism 1, iron_plate 2, any_planks 4
 water_wheel 1      = any_planks 24, shaft 2
 windmill 1         = any_planks 12, rope 8, shaft 1
 # --- (#1271 L3) Steam on rotation, and the bridge to LV ---
-steam_engine 1     = iron_plate 4, piston 2, valve 1, mechanism 1
+steam_engine 1     = iron_plate 4, bronze_piston 2, valve 1, mechanism 1
 dynamo 1           = iron_plate 4, copper_wire 8, shaft 1
 electric_motor 1   = lv_motor 1, shaft 1, iron_plate 2, basic_circuit 1
 # (#1271 L6) the first lab, on a shaft: the tier 2 milestone hands over its recipe (once gating is on)
@@ -267,7 +267,7 @@ steam_assembler 1  = iron_plate 4, mechanism 1, cogwheel 2, any_planks 8
 # (#1271 L6c) the LV assembler (with tier 4)
 lv_assembler 1     = lv_hull 1, lv_motor 1, basic_circuit 2, copper_wire 4
 # (#1427 L7e) the LV successors of the press and the saw
-compressor 1       = lv_hull 1, lv_motor 1, piston 1, basic_circuit 1
+compressor 1       = lv_hull 1, lv_motor 1, bronze_piston 1, basic_circuit 1
 cutter 1           = lv_hull 1, lv_motor 1, steel_gear 1, basic_circuit 1
 # (#2071) the drills before the miner (the user confirmed the counts, 2026-11-28: the rods are the drill string, the plates its bit)
 borehole_rig 1     = mechanism 2, iron_rod 4, steel_plate 2, any_planks 8
@@ -299,7 +299,7 @@ rotary_sieve 1       = mechanism 1, iron_rod 4, any_planks 6
 rotary_pump 1        = mechanism 1, valve 1, pipe 2, any_planks 4
 # (#1614 PR 3) Steam-age assemblies (bronze and iron: the steam engine comes before the blast furnace's steel and zinc)
 mechanism 1          = cogwheel 2, iron_rod 1, iron_screw 2
-piston 1             = bronze_plate 1, iron_rod 2, iron_spring 1
+bronze_piston 1      = bronze_plate 1, iron_rod 2, iron_spring 1
 valve 1              = bronze_plate 1, iron_spring 1, iron_screw 2
 # (#1614 PR 5) LV assemblies. GUESS counts. Copper coils at LV (nickel reaches the player at MV, from the ore line)
 lv_motor 1           = steel_rod 2, copper_wire 4, iron_plate 1
