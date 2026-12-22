@@ -2012,10 +2012,7 @@ SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local) {
     std::vector<SiteInfo> near;
     Structures_SitesNear(body, local, 80.0f, near); // from the seed: a joined client has no built-site list
     for (const SiteInfo& s : near) {
-        const Vector3 dir = Vector3Normalize(s.at);
-        // Not GroundDistance: its float acos of a dot near 1 reads about 21 m for one direction on a 60 km body.
-        const float ground = atan2f(Vector3Length(Vector3CrossProduct(dir, up)), Vector3DotProduct(dir, up)) * pf->radius;
-        const SiteEntry e = Structures_EntryFor(s.kind == "ruin", s.dungeon, ground, depth);
+        const SiteEntry e = Structures_EntryFor(s.kind == "ruin", s.dungeon, GroundDistance(Vector3Normalize(s.at), up, pf->radius), depth);
         if (e != SiteEntry::None) return e;
     }
     return SiteEntry::None;
