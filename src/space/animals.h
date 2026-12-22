@@ -170,6 +170,10 @@ class Inventory;
 struct InvSlot; // (#3474) the kill credit's gear list, by const reference only
 struct RemoteHit { bool known = false, parried = false, dodged = false, blocked = false; float dealt = 0.0f; }; // (#3290) what the server's copy of the player made of a bite (known=false: the host could not tell)
 inline std::function<RemoteHit(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote;
+// (#3907) A host: a creature's strike at a joined player missed (from `source`, world space): its client captions it.
+inline std::function<void(uint32_t session, uint64_t creature, const DVec3& source)> gAnimalMissRemote;
+// (#3907) The caption of a creature's shot that reached a player (shot: 1 stone, 2 spear, 3 dart), the host's and a joined client's.
+const char* Animals_ShotCaption(uint8_t shot, bool parried, bool dodged, bool blocked);
 // (#3474) A host: a creature fell to an effect (burn, bleed, poison, a blast) of a joined player's hit: its drops go to that session.
 inline std::function<bool(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear)> gAnimalKillCredit;
 // (#3421) A host: a joined player's own gear roll as a contributor to a kill (no drops, no quest count); false: they left.

@@ -96,6 +96,7 @@ struct NetClient {
     int playerShotsHeard = 0;                    // (#1222) players' shots among them (kinds past the creature rows)
     int damageTaken = 0; float lastDamage = 0.0f; bool lastDamageBlocked = false; // (#334) hits on our player from the server
     float lastDamageDealt = 0.0f; uint8_t lastDamageType = 0, lastDamageExtraType = 0; float lastDamageExtraAmount = 0.0f; uint8_t lastDamageOutcome = 0; // (#3907) the server's roll of the last hit
+    uint8_t lastDamageShot = 0; int missesHeard = 0; // (#3907) the shot that hit; creature strikes that missed us
     MsgVitals vitals; int vitalsMsgs = 0;        // (#337) our player's survival as the server last said
     MsgTeamState team; int teamMsgs = 0;      // (#604) our team as the server last said (members, health, an invite waiting)
     int gravesMsgs = 0, lastGraves = 0;          // (#804) Graves lists heard, and the size of the last
