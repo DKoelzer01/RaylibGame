@@ -14,6 +14,8 @@ endif()
 # self-hosted runner keep the Release -O3. Timing on the PC needs a -O3 build. Appended after the Release flags: the
 # last -O wins. Floating-point results don't change with -O (no -ffast-math; -ffp-contract=off stays), so the CPU
 # terrain stays bit-exact with the GPU shader (--test-terrain-gpu).
+add_compile_options(-fsanitize=address -g -fno-omit-frame-pointer) # temporary (#5307), never merge
+add_link_options(-fsanitize=address)
 option(RAYLIBGAME_FAST_BUILD "Compile at -O1 (agent and sandbox builds; not for playtests or timing)" OFF)
 if(RAYLIBGAME_FAST_BUILD AND NOT MSVC)
     add_compile_options(-O1)
