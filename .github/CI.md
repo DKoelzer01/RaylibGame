@@ -4,8 +4,8 @@ Three places run checks, each for what it can do safely.
 
 | Where | Workflow | Triggers | What |
 | --- | --- | --- | --- |
-| GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
-| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`, `cpu`; the PC runner is retired, 2026-12-19) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL; `gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
+| GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, nightly 04:17 UTC (static + Windows only), manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
+| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`, `cpu`; the PC runner is retired, 2026-12-19) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only self-hosted schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL; `gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
 | gpu-jobs on devbox (RTX 2080 SUPER, mid tier) and deweyserver (Intel UHD 630, budget tier) | none (the `gpu_job_add` queue) | by hand | rendering, visual baselines and captures, perf timing. Replaces the retired home PC (2026-12-19); the local half of the regression (`tools/regression.sh planet --only local`) has no scheduled run there yet |
 
 Why the split: the repo is public, so hosted runners are free and safe for code from anyone (read-only token, no
@@ -35,7 +35,13 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   "(nogl only)" (#2469: one list; the format and 7-day expiry are static check 8's, and the runner ignores those lines): a
   shard fails only on a failure that no such line matches, and its summary
   marks each one "known (#N)" or NEW.
-- **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped. **Make this the required check** (branch protection on
+- **Windows off pull requests into `staging` until Thu 2026-12-24 11:00 CST** (epoch 1798131600): such a PR run
+  started before then skips the Windows job; PRs into `develop` / `main` keep it. It still runs on pushes to `staging` /
+  `develop` (a running push run finishes: only a newer PR run cancels an older one) and nightly at
+  04:17 UTC on `staging` (check name `CI ok (nightly)`, not a full green). After that time new PR runs include it again
+  with no edit; the nightly keeps running until someone removes its `schedule`. A red push or nightly run shows as a
+  failed run in Actions and on the commit; it blocks no PR.
+- **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped where a skip is expected (docs-only; Windows on a PR into `staging` before 2026-12-24; Linux and the shards on the nightly). **Make this the required check** (branch protection on
   `staging` and `develop`: "Require status checks to pass", check name `CI ok`). It is reported on every PR,
   also when the builds are skipped, so docs-only PRs are not left waiting.
 
@@ -43,7 +49,8 @@ Caches (actions/cache, 10 GB per repo, least recently used goes first): ccache p
 branch's, which the push runs keep warm), the toolchain downloads, the raylib / googletest sources
 (`tools/ci/fetch_deps.sh`, keyed on the tags in CMakeLists.txt) and the GameNetworkingSockets install (keyed on
 `tools/build_gns.sh`). A cold run builds GNS (protobuf) once per OS; later runs only compile what changed.
-`concurrency` cancels a PR's older run when it is pushed again (and a pushed branch's older run on the next push).
+`concurrency` cancels a PR's older run when it is pushed again. Push runs are not cancelled once running; a newer push
+replaces only a run still waiting in the queue (GitHub keeps one pending run per group).
 
 Timings (PR #1024, 2026-11-20): cold (nothing cached) Windows ~11.5 min (GNS 3.3 min + build 7.4 min), Linux ~5.5 min
 (GNS 1.5 min + build 2.8 min); warm (all cached, nothing to recompile) Windows 35 s, Linux 51 s. A PR touching a few
@@ -138,7 +145,7 @@ or a file with no entries, judges nothing (the measured numbers are listed); the
   REF=refs/heads/x bash tools/ci/ci_plan.sh --dry`.
 - **The batched run's range:** its summary names the commits it covers since the last batch. When it is red,
   `tools/ci/bisect_scenario.sh <scenario> <last green> <red>` bisects the first-parent commits (the PR merges) in the
-  deweyserver build sandbox, about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
+  build sandbox (`~/rg-sandbox/rb.sh`: here if executable, else over ssh on devbox), about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
 - **The cron fires from `staging`** (the default branch since 2026-11-29, #2329; see "The nightly trigger" below), so
   the timed batch runs by itself (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
   (`-f tier=scheduled` skips it when staging's tip already has a passing run).
@@ -156,7 +163,7 @@ or a file with no entries, judges nothing (the measured numbers are listed); the
   Two dispatches on one branch in the same class also cancel each other, so don't start a second run on a branch
   whose run you still need (e.g. an `extra_scenarios` run beside a PR's evidence run). `timed` runs never cancel:
   a duplicate queues and its plan step skips a commit that already has a passing run. The 4-h cron leaves out 04:30, beside the
-  05:00 nightly. Hosted PR checks cancel per PR (or per pushed branch) the same way.
+  05:00 nightly. Hosted PR checks cancel a running run only per PR.
 
 ## The regression, split (#1028)
 
