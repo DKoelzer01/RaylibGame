@@ -7,6 +7,7 @@
 #include <raylib.h>
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 class Planetoid;
 struct TerrainEdit;
@@ -25,9 +26,11 @@ int ConjuredField_Update(double now);
 int ConjuredField_Count();                       // fields standing
 double ConjuredField_ExpiresAt(uint32_t id);     // its sim time, -1 if no such field
 int ConjuredField_Kind(uint32_t id);                 // the field's kind, -1 if no such field (#2868)
-// (#2868) Kind of the nearest conjured field whose sphere overlaps the box [lo, hi] (body-local metres);
-// `bodyId` is the Planetoid::id. -1 when none overlaps.
-int ConjuredField_KindInBox(uint64_t bodyId, const Vector3& lo, const Vector3& hi);
+// (#2868) The conjured fields whose sphere overlaps the box [lo, hi] (body-local metres); `bodyId` is the Planetoid::id.
+struct ConjuredFieldSphere { Vector3 centre; float radius; int kind; };
+std::vector<ConjuredFieldSphere> ConjuredField_InBox(uint64_t bodyId, const Vector3& lo, const Vector3& hi);
+// Index of the sphere whose surface is nearest to p (a shell vertex lies on its own field's surface); -1 for no spheres.
+int ConjuredField_NearestSurface(const std::vector<ConjuredFieldSphere>& spheres, const Vector3& p);
 // (#2868) Shell tint hook, registered by the game at startup; unset: default {150,175,255}.
 using ConjuredFieldShellTint = Color (*)(int kind);
 void ConjuredField_SetShellTint(ConjuredFieldShellTint fn);

@@ -321,6 +321,7 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
 
     auto moving = std::make_unique<Plot>();
     SetMovingAxes(*moving);
+    moving->founded = own.founded; // (#5422) the same base
     for (int i : parts) { // indices kept: machine contents, wear and furniture follow by index
         moving->putAt(i, own.parts[i]);
         if (auto it = own.damage.find(i); it != own.damage.end()) moving->damage[i] = it->second;
@@ -377,12 +378,18 @@ bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planeto
     }
     if (!putBack && (turning ? BlockedTurn(world, c, parent, own, moving, c.parts, {}, v.netId, c.progress, c.progress)
                              : Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.axis, Offset(c, c.progress), c.dir))) return false;
+    const bool append = gContraptionWatched && gContraptionWatched(); // (#5426) new indices: the clients' copies append
+    std::vector<int> at;
     for (int i : c.parts) {
-        own.restore(i, Landed(c, own, moving, i));
-        if (auto it = moving.damage.find(i); it != moving.damage.end()) own.damage[i] = it->second;
-        if (auto it = moving.freeX.find(i); it != moving.freeX.end()) own.freeX[i] = it->second;
+        int to = i;
+        if (append) to = own.place(Landed(c, own, moving, i));
+        else own.restore(i, Landed(c, own, moving, i));
+        at.push_back(to);
+        if (auto it = moving.damage.find(i); it != moving.damage.end()) own.damage[to] = it->second;
+        if (auto it = moving.freeX.find(i); it != moving.freeX.end()) own.freeX[to] = it->second;
     }
-    Factory::MoveMachines(v.id, moving.id, parent.id, own.id, c.parts);
+    Factory::MoveMachines(v.id, moving.id, parent.id, own.id, c.parts, at);
+    if (append) gContraptionRestored(parent, own, at);
     Factory::DropPlot(v.id, moving.id);
     world.objects.erase(std::remove_if(world.objects.begin(), world.objects.end(), [&](const auto& o) { return o.get() == &v; }), world.objects.end());
     c.parts.clear();

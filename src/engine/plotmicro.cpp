@@ -903,6 +903,28 @@ TEST(MicroSky, RoofDarkens) {
     EXPECT_EQ(p.microProbeCount, 2) << "and leaves the cache untouched";
 }
 
+// (#4881) Minimal's sun gate shuts a cell with a block straight up, not one beside a wall (which only dims its sky share).
+TEST(MicroSky, SunShutUnderARoofNotBesideAWall) {
+    gSkyProbes = true;
+    struct Restore { bool was = gSunShutFlags; ~Restore() { gSunShutFlags = was; } } restore;
+    gSunShutFlags = true;
+    Plot p;
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 32, 0, 32 }, { 33, 1, 33 } }).ok); // one bit of cell (2,0,2)
+    for (int y = 0; y < 6; ++y)
+        for (int z = 0; z < 5; ++z) ASSERT_GE(p.place(Part{ PartType::Cube, { 3, y, z }, 0, 0 }), 0);
+    MicroSectionInput in;
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    EXPECT_LT((in.sky[{ 2, 0, 2 }]), 1.0f) << "the wall hides part of the sky";
+    EXPECT_EQ(in.sunShut.count({ 2, 0, 2 }), 0u) << "but not the sun";
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 2, 4, 2 }, 0, 0 }), 0);
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    EXPECT_EQ(in.sunShut.count({ 2, 0, 2 }), 1u);
+    MicroSectionMesh mesh;
+    MicroSection_Mesh(in, mesh);
+    ASSERT_FALSE(mesh.sky.empty());
+    EXPECT_FLOAT_EQ(mesh.sky[1], mesh.sky[0] + 2.0f) << "the sun's texcoord carries the flag";
+}
+
 // (#3405 M14) collideCells meets the micro bits: a sphere rests on a 2-bit sill, passes beside a rod whose face is out of
 // reach, and an empty plot hits nothing.
 TEST(PlotMicroCollide, SphereRestsOnSill) {
