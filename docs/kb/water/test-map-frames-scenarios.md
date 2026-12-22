@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-22 031bbbcc kb-factcheck-water5-3893
 status: reviewed
 ---
-All are planet-world scenarios, selected by `tag:frames`. "Nightly list" (tools/ci/nightly_scenarios.txt): tag selections
+All are planet-world scenarios (self-hosted runner only: the hosted null-GL shards run sandbox scenarios), selected by `tag:frames`. "Nightly list" (tools/ci/nightly_scenarios.txt): tag selections
 run them in the full tier only. Since F8a (#2114) frames are on by default, so the
 base scenarios run the frames path too; each `-pose` twin still sets `RAYLIBGAME_FRAMES=1` explicitly and replaces
 the tags with `pose` alone; CI's `tag:pose` step runs them only in the full tier, on the Thursday schedule or with `pose=1`.
