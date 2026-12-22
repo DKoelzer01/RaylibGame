@@ -121,6 +121,8 @@ SCENARIO("net/chest-loot") {
         if (S.skip) return true;
         UpdateAll();
         if (!S.timed) { S.timed = true; S.t0 = c.clock; } // (the 25 s timer starts once: reset every frame it never fires)
+        // (bob sends the host no player states, and left alone his body there drifts out of the loot range: hold it at the spot)
+        Host_TeleportPlayer(c.world, S.bob.welcome.session, S.body, DVec3(S.far), false);
         c.waitingFor("coal in the chest at bob's feet");
         int coal = 0;
         for (const auto& kv : Factory::ChestContents(S.bodyId, S.plot, S.part)) if (kv.first == "coal") coal += kv.second;
