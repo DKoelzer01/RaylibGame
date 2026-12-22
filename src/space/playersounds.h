@@ -31,7 +31,7 @@ struct PlayerSoundTracker {
     float stroke = 0.0f;            // m swum or climbed since the last stroke's sound
     double nextJump = 0.0;
     double nextHurt[6] = {};        // suffocate, vacuum, starve, poison, burn, bleed
-    double nextAlarm = 0.0;         // low oxygen; 0 again once refilled
+    double nextAlarm = 0.0;         // low oxygen; 0 again once refilled above the re-arm level
     void update(const PlayerSoundSample& s, double now, std::vector<PlayerCue>& out);
 };
 
