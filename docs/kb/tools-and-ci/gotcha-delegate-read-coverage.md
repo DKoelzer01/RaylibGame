@@ -1,6 +1,6 @@
 ---
 id: tools-and-ci.gotcha-delegate-read-coverage
-title: Dot-directory files (.claude/) are invisible to every delegate read tool
+title: "Dot-directory files (.claude/) are invisible to every delegate read tool"
 kind: gotcha
 area: tools-and-ci
 topics: [delegates, specs, read-tools]
