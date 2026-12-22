@@ -1557,17 +1557,23 @@ namespace {
         std::map<std::string, double> before;
         for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
         std::string got;
-        for (const auto& [item, n] : drops) { rm.inventory.add(item, n); got += TextFormat(" +%d %s", n, item.c_str()); }
+        std::vector<InvSlot> spill; // (#5294) what did not fit, a thief's returned goods among it
+        for (const auto& [item, n] : drops) {
+            if (const double left = rm.inventory.addAmount(item, n); left > 0.0) spill.push_back(InvSlot{ item, (int64_t)llround(left * 100.0) });
+            got += TextFormat(" +%d %s", n, item.c_str());
+        }
         for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
         // (#3352) Gear goes in after the deltas: the instance journal tells the client; adding earlier would double-count.
+        const auto setDown = [&](const InvSlot& s) {
+            std::string who; for (const Session& x : sessions) if (x.id == session) who = x.name;
+            Player::NetState at; // (#3474) the anchored feet, as OnFire and DropItems use (a remote's world position lags the turning planet, #856)
+            const Planetoid* b = hostWorld && rm.player.netState(*hostWorld, at) ? Planetoid::findNet(at.body) : nullptr;
+            if (!b || !DropOverflowGear(b->name, at.local, who, s))
+                if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
+        };
         for (const InvSlot& s : gear)
-            if (rm.inventory.addInstance(s.id, s.data) < 0) {
-                std::string who; for (const Session& x : sessions) if (x.id == session) who = x.name;
-                Player::NetState at; // (#3474) the anchored feet, as OnFire and DropItems use (a remote's world position lags the turning planet, #856)
-                const Planetoid* b = hostWorld && rm.player.netState(*hostWorld, at) ? Planetoid::findNet(at.body) : nullptr;
-                if (!b || !DropOverflowGear(b->name, at.local, who, s))
-                    if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
-            }
+            if (rm.inventory.addInstance(s.id, s.data) < 0) setDown(s);
+        for (const InvSlot& s : spill) setDown(s);
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
         return true;
     }
@@ -4463,6 +4469,28 @@ TEST(HostLoot, NoSpotMeansNoPileNoCrash) {
     InvSlot g; g.id = "sword"; g.centi = 100; g.data = "x=1";
     CreditKill(id, 1, {}, { g });
     EXPECT_TRUE(Combat_GraveList().empty());
+    remotes.erase(id); sessions.pop_back();
+    Combat_Reset();
+}
+
+// (#5294) A plain drop that does not fit (a thief's returned goods) lies in the player's own pile, not lost.
+TEST(HostLoot, AFullBagSetsPlainDropsDown) {
+    Combat_Reset();
+    const uint32_t id = 0xF5294;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Planetoid body("unit5294", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    body.netId = 0xF5294;
+    Scene* const prevWorld = hostWorld;
+    hostWorld = &UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id]; r.player.nearest = &body; r.player.position = DVec3{ 0, 21, 0 };
+    for (auto& c : r.inventory.grid()) { c = InvSlot{ "stone", 100 }; c.data = "unit-filler"; } // nothing merges, nothing is free
+    EXPECT_TRUE(CreditKill(id, 1, { { "stone", 3 } }, {}));
+    std::vector<InvSlot> pile;
+    EXPECT_TRUE(Combat_TakePileNear("unit5294", body.toLocalD(r.player.position).toFloat(), 1.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, "stone");
+    EXPECT_EQ(pile[0].centi, 300);
+    hostWorld = prevWorld;
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
 }

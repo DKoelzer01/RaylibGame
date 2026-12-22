@@ -775,7 +775,10 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             continue;
         }
         if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
-        inventory.add(st.id, n);
+        if (const double left = inventory.addAmount(st.id, n); left > 0.0) { // (#5294) no room: it lies where the thief fell
+            InvSlot rest = st; rest.centi = (int64_t)llround(left * 100.0);
+            Combat_DropFor(a.body, a.pos, rest, "");
+        }
     }
     // (#4024) The fall reads by its death caption (subtitles.txt creature_death*) and the pickup feed (#208): no toast.
     // (#3355 PR B) Splitting: the elite bursts into pieces that scatter around it. A piece is elite 0 and never splits again.
@@ -4683,6 +4686,36 @@ TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
     for (const InvSlot& s : inventory.grid()) if (s.centi != 50) ++changed;
     EXPECT_EQ(changed, 0) << "the stolen unit merged into a plain stack";
     EXPECT_EQ(inventory.findInstance("stone", "unit-record-2"), -1);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#5294) A thief killed locally with a full inventory: its plain stolen stack stays in the world as a pile.
+TEST(AnimalThief, FullInventoryLeavesPlainLootInAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    for (InvSlot& s : inventory.grid()) { s.id = "stone"; s.centi = 100; s.data = "unit-filler"; } // nothing merges, nothing is free
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.health = 45.0f;
+    a.netId = 9305;
+    a.rng = 12345;
+    a.carried.push_back(InvSlot{ "stone", 300 });
+    animals.push_back(a);
+    Kill(0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("earth", Vector3{ 10, 20, 30 }, 1.0f, pile));
+    int64_t stone = 0;
+    for (const InvSlot& s : pile) if (s.id == "stone") stone += s.centi;
+    EXPECT_EQ(stone, 300);
     animals.clear();
     inventory.clear();
     Combat_Reset();
