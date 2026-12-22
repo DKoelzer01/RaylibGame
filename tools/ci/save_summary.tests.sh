@@ -89,4 +89,22 @@ run_summary mixed && {
     expect_text mixed 'scenario: k' 'scenario: k -> FAIL: still RUNNING'
 }
 
+# (#2433) host_load is the 6th column, after reason; empty when null or missing.
+mkdir -p "$tmp/load/run/scenarios"
+i=0
+for stamp in '"host_load": 3.25, "cores": 8' '"host_load": null, "cores": 8' '"cores": 8'; do
+    i=$((i + 1))
+    mkdir -p "$tmp/load/run/scenarios/s$i"
+    printf '{\n  "scenario": "s%s",\n  "verdict": "PASS",\n  "reason": "r",\n  "stamp": {%s},\n}\n' "$i" "$stamp" \
+        > "$tmp/load/run/scenarios/s$i/results.json"
+done
+run_summary load && {
+    got=$(sort "$tmp/load/ws/ci-persist/summaries/42/cpu/scenarios.tsv" | awk -F'\t' '{ printf "%s,%s,%d,%s,%s;", $1, $2, NF, $5, $6 }')
+    want='s1,PASS,6,r,3.25;s2,PASS,6,r,;s3,PASS,6,r,;'
+    if [ "$got" != "$want" ]; then
+        echo "case load: scenarios.tsv '$got', wanted '$want'"
+        fail=1
+    fi
+}
+
 exit $fail

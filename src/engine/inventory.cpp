@@ -92,7 +92,7 @@ bool ItemDB::loadExtraText(const std::string& text) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else LOG_WARN("Items", "recipes: unknown item in '%s'\n", rl.c_str());
+        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", rl.c_str()); rejectedList.push_back(rl); }
     }
     // Placeable parts named here are blocks, as load() makes them (#1858 M16: the same parts skipped, or stone and nickel-iron
     // ore from the world-only parts became blocks stacking to 256).
@@ -106,6 +106,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
     itemList.clear();
     byId.clear();
     recipeList.clear();
+    rejectedList.clear();
 
     std::ifstream items(itemsPath);
     if (!items) { LOG_ERROR("Items", "Cannot open %s\n", itemsPath); return false; }
@@ -179,7 +180,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str());
+        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str()); rejectedList.push_back(line); }
     }
     // (#1614) The form table's hand recipes (forms.txt): every metal's plates, rods, wire, gears, screws and springs by hand,
     // where recipes.txt has no recipe for that output
@@ -588,16 +589,28 @@ const char* WeightedOreAt(Vector3 local, unsigned int seed, const std::vector<Bo
     return profile.back().id.c_str(); // weights sum to 100: unreachable
 }
 
-const char* OreKindOf(const Planetoid& body, Vector3 local) {
-    if (const auto* pf = dynamic_cast<const PlanetField*>(body.field.get())) {
-        const float d = Vector3Length(local);
-        if (d > 1.0f) {
-            const float depth = pf->radius + pf->elevation(Vector3Scale(local, 1.0f / d)) - d;
-            const int k = pf->oreKind(local, depth);
-            if (k >= 0) return PlanetField::OreKindName(k);
-        }
-        return "iron_ore"; // (ore material where oreKind finds none: only at a different detail level)
+const char* OreKindAtBody(Vector3 local, unsigned int seed, const std::string& bodyName) {
+    if (const std::vector<BodyOreWeight>* prof = BodyOreProfile(bodyName); prof && !prof->empty())
+        return WeightedOreAt(local, seed, *prof); // #1279
+    return OreKindAt(local, seed);
+}
+
+const char* PlanetField::oreItem(Vector3 p) const {
+    const float d = Vector3Length(p);
+    if (d > 1.0f) {
+        const float depth = radius + elevation(Vector3Scale(p, 1.0f / d)) - d;
+        const int k = oreKind(p, depth);
+        if (k >= 0) return OreKindName(k);
     }
+    return "iron_ore"; // (ore material where oreKind finds none: only at a different detail level)
+}
+
+const char* PlanetoidField::oreItem(Vector3 p) const {
+    return metalRich ? nullptr : OreKindAtBody(p, oreSeed, bodyName);
+}
+
+const char* OreKindOf(const Planetoid& body, Vector3 local) {
+    if (const auto* pf = dynamic_cast<const PlanetField*>(body.field.get())) return pf->oreItem(local);
     if (body.ringRock >= 0) {
         // Ring rocks (M24): metal-rich - nickel-iron most, then iron, platinum, a little iridium and copper
         // (deposits ~48 m across, as on asteroids).
@@ -607,9 +620,7 @@ const char* OreKindOf(const Planetoid& body, Vector3 local) {
         const unsigned r = h % 100;
         return r < 45 ? "nickel_iron_ore" : r < 65 ? "iron_ore" : r < 80 ? "platinum_ore" : r < 86 ? "iridium_ore" : "copper_ore";
     }
-    if (const std::vector<BodyOreWeight>* prof = BodyOreProfile(body.name); prof && !prof->empty())
-        return WeightedOreAt(local, body.seed, *prof); // #1279
-    return OreKindAt(local, body.seed);
+    return OreKindAtBody(local, body.seed, body.name);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
