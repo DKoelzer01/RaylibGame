@@ -42,9 +42,10 @@ Moved from CLAUDE.md (#3584). CLAUDE.md keeps the summary: every code edit goes 
     model is down or art-mode is on (jobs fail then), a one-line fix to code_worker's own output or to docs, or a hook or PowerShell script change whose tests run only on the PC (`hook-tests`),
     or a pure keep-both merge-conflict join while merging staging into a branch (`merge-join`, user 2026-12-13): keep
     both sides as they are, with no other change, under a code slot. A conflict that needs new code goes back to a
-    delegate. CI tests the result.
+    delegate. CI tests the result,
+    or, until Thu 2026-12-24 11:00 CST only, work done by a Claude subagent while there are no local delegates or code_worker jobs (`claude-only`; decisions.md, "Claude subagents in every topic lane until Thursday 12-24"; guard exception approved by the user 2026-12-21, 18:16 CST): the guard refuses the keyword from that instant on, and the PR body lists the hand-edited files.
     Say so in the PR body: "manual edit: <file>, <why code_worker couldn't>".
-    Hook-enforced (#3612): `.claude/hooks/edit-guard.ps1` refuses edits under src/, tests/, resources/, tools/ unless `build/manual-edit.txt` (gitignored) has a first line naming one of: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join. Off: RAYLIBGAME_EDIT_GUARD=0.
+    Hook-enforced (#3612): `.claude/hooks/edit-guard.ps1` refuses edits under src/, tests/, resources/, tools/ unless `build/manual-edit.txt` (gitignored) has a first line naming one of: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join, claude-only (until Thu 2026-12-24 11:00 CST). Off: RAYLIBGAME_EDIT_GUARD=0.
   - **Issues:** if code_worker keeps failing for a reason that isn't your spec (model, tool, server), file an issue
     (area Tools and CI), tell the coordinator, and fall back to manual edits for that task only.
   - Architecture, high-level design, planning and the final review stay with Claude sessions; delegates draft specs,
