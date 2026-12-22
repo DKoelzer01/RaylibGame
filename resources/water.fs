@@ -65,9 +65,14 @@ uniform sampler2D ssrColor;
 uniform sampler2D ssrDepth;
 uniform vec2 ssrSize;
 uniform mat4 ssrViewProj;
+// (#4861) The ray stops after this many sky samples in a row: a ray off the water that has risen over everything into open sky
+// rarely meets geometry again, and near water reaches the sky within a few steps. Missed: something with a wide sky gap under
+// it on screen (a high deck or a floating build), which then reflects the sky. GUESS; 28 turns the early out off.
+const int kSsrSkyExit = 8;
 vec4 ssrTrace(vec3 origin, vec3 dir) {
     float stepLen = 0.6;
     vec3 pos = origin + dir * 0.3;
+    int sky = 0;
     for (int i = 0; i < 28; ++i) {
         pos += dir * stepLen;
         stepLen *= 1.15;
@@ -77,7 +82,11 @@ vec4 ssrTrace(vec3 origin, vec3 dir) {
         vec2 uv = ndc.xy * 0.5 + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
         float dS = texture(ssrDepth, uv).r;
-        if (dS <= 0.0) continue;                                   // nothing drawn there (reverse-Z: far = 0)
+        if (dS <= 0.0) {                                           // nothing drawn there (reverse-Z: far = 0)
+            if (++sky >= kSsrSkyExit) break;                       // (#4861)
+            continue;
+        }
+        sky = 0;
         float wS = ndc.z * clip.w / dS;                            // the scene's view distance there (depth = near / w)
         float behind = clip.w - wS;
         if (behind > 0.0 && behind < max(1.0, 2.0 * stepLen)) {
