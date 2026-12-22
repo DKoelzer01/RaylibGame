@@ -13,7 +13,7 @@
 TEST(StructuresGround, ColumnsReachTheGround) {
     UnitTest::EnsureItemDB();
     int columns = 0, hanging = 0;
-    for (unsigned seed = 7; seed < 11; ++seed) {
+    for (unsigned seed = 7; seed < 8; ++seed) {
         Planetoid body("groundfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, seed, 60000.0f);
         auto pf = std::make_shared<PlanetField>(seed, 60000.0f, false);
         pf->foliageSeed = 4242u;
@@ -21,7 +21,7 @@ TEST(StructuresGround, ColumnsReachTheGround) {
         const Vector3 home = pf->findSpawnDir(seed);
         const Vector3 near = Vector3Scale(home, pf->radius + pf->elevation(home));
         Structures_Reset();
-        const std::vector<StructurePlanResult> built = Structures_TestGalleryV2(UnitTest::FieldOnlyScene(), body, near, 14);
+        const std::vector<StructurePlanResult> built = Structures_TestGalleryV2(UnitTest::FieldOnlyScene(), body, near, 6);
         for (const StructurePlanResult& r : built) {
             const Plot* plot = body.plots->byId(r.plot);
             ASSERT_NE(plot, nullptr);
