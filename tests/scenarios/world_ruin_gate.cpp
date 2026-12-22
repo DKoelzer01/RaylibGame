@@ -2,6 +2,7 @@
 // place; it is dry, far from the start, clear of the rift ends and every other site; repair and travel do nothing at it.
 // Then the player stands near it (the site builds and is found), and it is pictured near and from a distance.
 #include "scenario.h"
+#include "claims.h"
 #include "inventory.h"
 #include "player.h"
 #include "plots.h"
@@ -83,9 +84,11 @@ SCENARIO("world/ruin-gate") {
         RuinGateInfo g;
         Structures_TestRuinGate(*c.body, false, g);
         const Vector3 me = c.body->toLocalD(player.position).toFloat();
-        c.waitingFor(TextFormat("the gate built %d, found %d, jobs %d; %.0f m from it, fly %d, grounded %d, health %.0f, alt %.1f", g.built ? 1 : 0, g.found ? 1 : 0, Structures_JobsPending(),
+        const bool plot = c.body->plots && c.body->plots->plotFor(S.g.at, 40.0f, false);
+        c.waitingFor(TextFormat("the gate built %d, found %d, jobs %d; %.0f m from it, fly %d, grounded %d, health %.0f, alt %.1f, last skip '%s', plot within 40 m %d, claimed %d", g.built ? 1 : 0, g.found ? 1 : 0, Structures_JobsPending(),
                                 Vector3Distance(me, S.g.at), player.flyMode ? 1 : 0, player.grounded ? 1 : 0, survival.health,
-                                Vector3Length(me) - c.field->radius - c.field->elevation(Vector3Normalize(me))));
+                                Vector3Length(me) - c.field->radius - c.field->elevation(Vector3Normalize(me)),
+                                Structures_LastSkip(), plot ? 1 : 0, Claims_At(c.body->name, S.g.at) ? 1 : 0));
         if (!g.built || !g.found || Structures_JobsPending() > 0 || !WorldIdle()) return false;
         Vector3 n{}, a{};
         c.check("the gate stands on its plot", Face(c, n, a));
