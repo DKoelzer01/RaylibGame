@@ -296,7 +296,9 @@ bool Ritual_Load(const char* path) {
     return true;
 }
 
-std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal) {
+long long Ritual_GameDay() { return Ritual_DayNow(); }
+
+std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal, DVec3* at) {
     std::string best;
     double bestSq = kRitualRange * kRitualRange; // squared metres: no sqrt per part
     for (const auto& plot : plots.plots) {
@@ -311,7 +313,17 @@ std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal) {
             const Vector3 spot = { part.origin.x * kCellSize, part.origin.y * kCellSize, part.origin.z * kCellSize };
             const Vector3 d = Vector3Subtract(p, spot);
             const double sq = d.x * d.x + d.y * d.y + d.z * d.z;
-            if (sq <= bestSq) { bestSq = sq; best = site; }
+            if (sq <= bestSq) {
+                bestSq = sq;
+                best = site;
+                if (at) { // the middle of the part's cells (the range above is still measured from the origin corner)
+                    std::vector<std::pair<Int3, CellShape>> cells;
+                    Plot::Footprint(part, cells);
+                    Vector3 sum = { 0.0f, 0.0f, 0.0f };
+                    for (const auto& c : cells) sum = Vector3Add(sum, Vector3{ c.first.x + 0.5f, c.first.y + 0.5f, c.first.z + 0.5f });
+                    *at = DVec3(plot->toBody(Vector3Scale(sum, kCellSize / (float)cells.size())));
+                }
+            }
         }
     }
     return best;
