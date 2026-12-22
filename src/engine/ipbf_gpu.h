@@ -21,6 +21,10 @@ struct GpuWindow { int nx = 2, ny = 2, nz = 2; };
 GpuWindow CapGpuWindow(float x, float y, float z);
 
 struct GpuStats { float vMax = 0, meanZ = 0; uint32_t over5cm = 0, nanResets = 0; };
+// within the kernel radius (max, sum), and scanned in the 3 x 3 x 3 stencil (max, sum). The port has no neighbour cap.
+struct GpuNeighbours { uint32_t max = 0, sum = 0, scannedMax = 0, scannedSum = 0; };
+// the parts of a step that Step marks the end of (kGpuStart: its beginning)
+enum GpuPhase { kGpuStart = -1, kGpuGrid, kGpuDensity, kGpuSolve, kGpuVelocity, kGpuXsph, kGpuStatsPass, kGpuPhases };
 
 class GpuSolver {
 public:
@@ -33,6 +37,8 @@ public:
     bool PollStats(GpuStats& out, bool wait = false); // the oldest queued readback that is ready (never stalls unless wait)
     std::vector<Vec3> Download() const; // stalls: tests and the bench only
     int count() const;
+    std::function<void(GpuPhase)> mark; // bench only: called between dispatches (a timestamp query)
+    GpuNeighbours Neighbours();         // stalls, bench only: counted over the last Step's grid
 
 private:
     struct Impl;
