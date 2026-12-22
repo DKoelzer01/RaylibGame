@@ -24,7 +24,7 @@ void Look(ScenarioCtx& c, float dir) { c.camera(At(-3.0f * dir, 0.0f, 4.0f), At(
 SCENARIO("magic/conjure-tint") {
     s.tags = { "magic", "terrain", "visual", "gpu-only" };
     s.world = ScenarioWorld::Sandbox;
-    s.args = { "--day" };
+    s.args = { "--day", "--no-hud" }; // no HUD: the target label's orange text would count
     s.needsRender = true;
     s.timeout = 90.0;
 
