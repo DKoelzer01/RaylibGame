@@ -6236,7 +6236,7 @@ TEST(Voxel, S0BedHeightsMatchOneGoldenOnEveryPlatform) {
     PlanetField::tIgnoreBake = false;
     printf("S0 bed probe: 4096 columns, %.3f to %.3f m\n", lo, hi);
     EXPECT_GT(hi - lo, 100.0f) << "the patches should span real relief";
-    constexpr uint64_t kGolden = 0ull; // Linux GCC (sandbox)
+    constexpr uint64_t kGolden = 0x385533238a7ecab8ull; // Linux GCC (sandbox)
     EXPECT_EQ(h, kGolden) << std::hex << "(#5334) one CI leg only: the platforms' ground differs (compare the probe lines), so a client cannot make S0's beds itself; both: a deliberate terrain change, update the constant. got 0x" << h;
 }
 
