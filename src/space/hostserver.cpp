@@ -45,6 +45,7 @@
 #include "decor.h" // (#3244) decor material bounds
 #include "machinetiers.h"
 #include "factory.h"
+#include "settlementfood.h" // (#3780) SettlementFood_HandInsert
 #include "treeplants.h" // (#4325)
 #include "gamerng.h"
 #include "tools.h"
@@ -1126,6 +1127,7 @@ namespace {
         const PartType type = plot->parts[a.part].type;
         const auto before = AllAmounts(inv);
         ++machineActions;
+        if (a.action == 1 || a.action == 2 || a.action == 8) SettlementFood_HandInsert(b->id, plot->id, a.part); // (#3780)
         switch (a.action) {
             case 1: case 3: case 8: { // one item into the machine (or its fuel slot; 8: one storage slot of a chest, #862)
                 if (!a.data.empty()) { // (#1446 2b) exactly that item with its record: a chest slot, or a machine (the factory refuses all

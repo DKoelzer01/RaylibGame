@@ -305,6 +305,17 @@ TEST(Settlements, EatDecrementsStockAndResetsHunger) {
     EXPECT_EQ(Settlements_Food(550002), 0);
 }
 
+TEST(Settlements, UnfedOnlyAfterADayWithoutAMealWithAnEmptyStock) { // (#3780)
+    BodyRig rig("unfed", 550012);
+    Settlements_Register(rig.world, 550012, 1001);
+    Settlements_Tick(rig.world, 600.0);
+    EXPECT_FALSE(Settlements_Unfed(550012, 1001)); // the stock is empty, but half a day since a meal
+    Settlements_Tick(rig.world, 700.0);
+    EXPECT_TRUE(Settlements_Unfed(550012, 1001));
+    Settlements_AddFood(rig.world, 550012, 1);
+    EXPECT_FALSE(Settlements_Unfed(550012, 1001)); // food is waiting
+}
+
 TEST(Settlements, SaveLoadRoundTrip) {
     Scene& world = UnitTest::FieldOnlyScene();
     Settlements_Reset();

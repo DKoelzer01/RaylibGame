@@ -66,6 +66,8 @@ SCENARIO("civ/mill-feeds") {
         if (!c.check("millstone, shafts and windmill placed", ok)) return true;
         millstone = plot->partAt({ 0, 0, 0 });
         Bedroom(*plot, 16, 0);
+        PlotSet::MarkFounded(*plot); // the base plot
+        for (const int z : { -3, 4 }) plot->place(Part{ PartType::Cube, { -14, 0, z }, 0, 0 }); // corner posts: the field is inside the plot
         RotationSources_SetWindOverride(true, 0.0f); // calm: the unturned mill first
 
         const Vector3 up = Vector3Normalize(ground);

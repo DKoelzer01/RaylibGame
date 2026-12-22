@@ -1,8 +1,10 @@
 #ifndef SETTLEMENTFOOD_H
 #define SETTLEMENTFOOD_H
-// Settlement food chain (#3780): for each millstone of a served body, ripe grain within reach is harvested and resown,
-// ground two at a time (a batch goes only into a mill with empty inputs), and the flour goes into the settlement's food stock (1 flour = 1 meal). Any millstone counts,
-// hand-cranked too. Keyed by body netId; main thread; the host or single player only.
+// Settlement food chain (#3780): on a served body, only the settlers' base plot (Settler_BasePlot) is used. Ripe grain
+// inside that plot's bounds is harvested and resown, ground two at a time in its millstones (a batch goes only into a mill
+// with empty inputs), and the flour goes into the settlement's food stock (1 flour = 1 meal). Any millstone there counts,
+// hand-cranked too. A millstone a player put something into by hand is left alone until it has been emptied. The player
+// is told what was taken, at most once a day. Keyed by body netId; main thread; the host or single player only.
 #include <cstdint>
 #include <cstdio>
 
@@ -12,6 +14,8 @@ enum class SettlementFedBy { None, Mill };
 
 // The settlement on this body takes food from its mills (call with Settlements_Register; saved with the grain pool).
 void SettlementFood_Serve(uint64_t body);
+// A player's hand put something into that machine (factory keys). Only millstones are remembered.
+void SettlementFood_HandInsert(uint64_t factoryBody, uint32_t plot, int part);
 void SettlementFood_Tick(Scene& world, double dt);   // acts at most every few seconds of dt
 SettlementFedBy SettlementFood_FedBy(uint64_t body); // Mill: a mill delivered flour within the last day
 int SettlementFood_Grain(uint64_t body);             // grain waiting to be ground (0 for an unserved body)

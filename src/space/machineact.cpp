@@ -2,6 +2,7 @@
 #include "factory.h"
 #include "inventory.h"
 #include "playersession.h"
+#include "settlementfood.h" // (#3780) settlers leave a hand-fed millstone alone
 #include <raylib.h>
 #include <algorithm>
 #include <vector>
@@ -10,6 +11,7 @@
 bool MachineAct_Remote() { return (bool)gMachineRequest; }
 
 void MachineAct_Insert(uint64_t body, uint32_t plot, int part, const std::string& item, int count, bool fuel, int centi, const std::string& data, int64_t fresh) {
+    if (!gMachineRequest) SettlementFood_HandInsert(body, plot, part); // (a client's goes through the host)
     if (!data.empty()) { // (#1446 2b) one item with its record (never fuel)
         if (gMachineRequest) { inventory.addInstance(item, data); if (gMachineInsertData) gMachineInsertData(body, plot, part, 1, item, 0, data); return; }
         Factory::Insert(body, plot, part, item, 1, 0, 0, data);
@@ -26,6 +28,7 @@ void MachineAct_Insert(uint64_t body, uint32_t plot, int part, const std::string
 }
 
 void MachineAct_InsertSlot(uint64_t body, uint32_t plot, int part, const std::string& item, int count, int slot, int centi, const std::string& data, int64_t fresh) {
+    if (!gMachineRequest) SettlementFood_HandInsert(body, plot, part);
     if (!data.empty()) { // (#1446 2b) one item with its record into that chest slot
         if (gMachineRequest) { inventory.addInstance(item, data); if (gMachineInsertData) gMachineInsertData(body, plot, part, 8, item, slot, data); return; }
         Factory::InsertSlot(body, plot, part, item, 1, slot, 0, 0, data);

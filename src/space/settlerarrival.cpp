@@ -308,10 +308,10 @@ TEST(SettlerArrivalRules, AJoinMakesTheBodysMillsServeTheSettlement) { // (#3780
     const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
     EXPECT_EQ(FoodSaveLines(), "");
     ASSERT_TRUE(Arrival_Recruit(rig.world, id));
-    EXPECT_EQ(FoodSaveLines(), "settlefood 550100 0 -1.0 0\n");
+    EXPECT_EQ(FoodSaveLines(), "settlefood 550100 0 -1.0 0 0 0 0 0.0\n");
     SettlementFood_Reset();
     ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
-    EXPECT_EQ(FoodSaveLines(), "settlefood 550100 0 -1.0 0\n");
+    EXPECT_EQ(FoodSaveLines(), "settlefood 550100 0 -1.0 0 0 0 0 0.0\n");
 }
 
 TEST(SettlerArrivalRules, LeavingForLackOfFoodSaysSo) { // (#3780)
