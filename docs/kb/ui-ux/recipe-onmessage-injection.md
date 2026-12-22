@@ -1,6 +1,6 @@
 ---
 id: ui-ux.recipe-onmessage-injection
-title: Recipe: unit-test netclient OnMessage headless — gNetRole defaults to Offline, no role setup
+title: "Recipe: unit-test netclient OnMessage headless — gNetRole defaults to Offline, no role setup"
 kind: recipe
 area: ui-ux
 topics: ["multiplayer", "testing", "netclient"]
