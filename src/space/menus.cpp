@@ -464,6 +464,8 @@ void Settings_Load() {
             if (!strncmp(key, "tabwin_", 7) && key[7] >= '0' && key[7] <= '3' && !key[8]) { settings.tabWin[key[7] - '0'] = std::clamp(v, 0.0f, 1.0f); continue; } // (#1080)
             if (HudPosApply(settings, key, v)) continue; // (#575)
             if (!strcmp(key, "subtitles")) { settings.subtitles = std::clamp((int)v, 0, 2); continue; } // (#1244)
+            if (!strcmp(key, "voicemic")) { settings.voiceMicEnabled = v != 0.0f; continue; } // (#3134)
+            if (!strcmp(key, "voicepttkey")) { settings.voicePttKey = std::max(0, (int)v); continue; } // (#3134)
             if (!strcmp(key, "llm")) { settings.llmMode = std::clamp((int)v, 0, 2); continue; } // (#3116)
             if (!strncmp(key, "volume_", 7)) { // (#1238) a bus volume
                 for (int b = 1; b < (int)AudioBus::Count; ++b) if (!strcmp(key + 7, AudioBus_Key((AudioBus)b))) settings.busVolume[b] = std::clamp(v, 0.0f, 1.0f);
@@ -541,6 +543,7 @@ void Settings_Save() {
     fprintf(f, "brightness %.2f\n", settings.brightness); // (#1166)
     fprintf(f, "fireflicker %d\n", settings.fireFlicker ? 1 : 0);
     fprintf(f, "reduceflashing %d\n", settings.reduceFlashing ? 1 : 0);
+    fprintf(f, "voicemic %d\nvoicepttkey %d\n", settings.voiceMicEnabled ? 1 : 0, settings.voicePttKey); // (#3134)
     fprintf(f, "holdtocast %d\n", settings.holdToCast ? 1 : 0); // (#2923)
     fprintf(f, "aimpreview %d\n", settings.aimPreview ? 1 : 0); // (#2918)
     fprintf(f, "colorvision %d\n", settings.colorVision); // (#1432)
