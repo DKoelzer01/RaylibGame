@@ -1,0 +1,27 @@
+---
+id: space.gotcha-trader-conversation
+title: "Trader conversation: deal stays none, how a player line is cleaned, and where tests go"
+kind: gotcha
+area: space
+topics: [llm, trader, testing]
+sources: ["src/space/trader.cpp:Trader_Conversation_AddTurn", "src/space/trader.cpp:Trader_SanitizePlayerLine", "src/engine/textsafe.cpp:TextSafe_Sanitize", "#3104"]
+paths: [src/space/trader.cpp, src/space/trader.h, src/engine/textsafe.cpp]
+confidence: code-verified
+supersedes: []
+verified: 2026-12-22 24aa82a6 kb-factcheck
+status: draft
+---
+`Trader_Conversation.deal` starts "none" and nothing writes it, so in game every turn is built with "deal: none".
+`Trader_Conversation_AddTurn` keeps the last 3 turns and caps `round` at 3. A fallback reply records no turn.
+
+Player line: `TextSafe_Sanitize` with `TextKind::Prompt` (drops invalid UTF-8 and control/format marks, TAB/LF/CR become
+spaces, 512 bytes), then `Trader_SanitizePlayerLine` removes every « and » and collapses spaces, so the only guillemet pair
+in a stored turn is the fence.
+
+Tests: in trader.cpp's `RAYLIBGAME_UNIT_TESTS` block (`Trader_BuildRequest` is in an anonymous namespace). Fake a model
+reply with `SetDevBackend(cmd)` / `ClearDevBackend()`; a failing command takes the fallback path.
+
+A settled trade has no item: `TraderTradeResult` holds ok, reason, price and qty, so code that needs the item name
+re-parses the reply with `Ai_ParseTradeText` (`traderpanel.cpp:DealStatusText`). `RAYLIBGAME_LLM_SCRIPTED_FILE` answers one
+line per call, never a valid 3-line trade reply: a test that needs an accepted deal uses the dev backend
+(`tests/scenarios/ui_trader_panel_screen.cpp`).

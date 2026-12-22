@@ -75,11 +75,11 @@ const char* Forbidden_LevelName(ForbiddenLevel l) {
     return "";
 }
 
-void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, const ForbiddenCastEvent& ev) {
+void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, const ForbiddenCastEvent& ev, bool localQuest) {
     const ForbiddenCosts costs = Forbidden_Costs(ev.rings);
     const float mul = Forbidden_BurdenMul(caster.forbidden); // taint before the record
     Forbidden_Record(caster.forbidden, kTaintPerRing * (float)ev.rings);
-    QuestBook_Count("forbidden_cast", 1);
+    if (localQuest) QuestBook_Count("forbidden_cast", 1);
     Strain_Add(caster, costs.strain * mul);
     Burden_Add(caster, costs.burden * mul);
     std::vector<int> factions; // one record per faction, however many of its creatures saw it

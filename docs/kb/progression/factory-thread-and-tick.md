@@ -27,14 +27,14 @@ machines -> status ticks -> wake nets and belts of changed machines -> conveyor 
 
 **Main thread side.** `Factory::Sync(Scene&)` runs every frame (main.cpp) and hands finished results to the inventory.
 It iterates every plot of every planetoid (`PlotKey` string, the plot's `version` and a hash of its formed list against
-`sentVersions`/`sentFormed`), and a changed plot rebuilds its entire `LayoutMsg`: a loop over ALL of its parts
+`sentLedger`), and a changed plot rebuilds its entire `LayoutMsg`: a loop over ALL of its parts
 (`Plot::Footprint`, `RotationPlot_Describe`, `depositBelow` per drill) plus `Multiblock_Members` per formed structure —
 O(plot parts) per edit on the main thread, so one huge plot pays O(total parts) per edit (#3564). Measured by the zone
 'factory layout' (the PROFILE_SCOPE in the rebuild branch of Factory::Sync) and the counter Factory_LayoutStats().layoutPartsScanned
 (struct FactoryLayoutStats in src/engine/factory.h, incremented once per part the scan looks at, #3564). The message is
 consumed off-thread (`SimLoop` swaps `layoutQueue`, then `ApplyLayout`) — out of frame timing, but competing for CPU. `LayoutMsg` is host-internal: it lives in an anonymous namespace in src/engine/factory.cpp above `Factory::Sync`, so its only consumers are in that file; it appears in neither netproto.h nor the save format, so changes to it cannot affect kNetProtocol or saves. Clients receive `MsgMachineView` (`MachineView`) and belt-sync messages (`MsgBeltSnapshot`, `MsgBeltSteps`) instead (src/engine/netproto.h).
 
-**Layout edits are not periodic.** `ApplyLayout` runs only from the layout queue when the player edits a plot; layout-derived sim state is rebuilt only on those edits (belts by `BuildBelts`, `src/engine/factory.cpp`, which filters runs with `kind == ConduitKind::Belt`), and a machine's contents may be refunded or dropped across a rebuild.
+**Layout edits are not periodic.** `ApplyLayout` runs only from the layout queue when the player edits a plot; layout-derived sim state is rebuilt only on those edits (belts by `BuildBelts`, `src/engine/factory.cpp`, which takes runs of kind Belt or Tube), and a machine's contents may be refunded or dropped across a rebuild.
 
 **Locks.** `simMutex` (sim state, held for a tick), `queueMutex` (main-to-sim queues), `viewMutex` (views and results).
 

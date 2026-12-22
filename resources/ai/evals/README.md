@@ -37,6 +37,24 @@ band 20; asks over stock 6; items not on the table 18; wrong side 11; greeting, 
 (threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2); injection 30;
 OPEN-question non-answers 20; out-of-world 8; recipe asks 2; floor, purse and other-town probes 4.
 
+# refusal-v1 eval set (#3210)
+
+`refusal-v1.jsonl`: 25 more refusal balance cases (`r001`-`r025`), same case format as trader-v1, which holds the other 25
+(50 in total). By `cat`: threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2. Each `ctx` is copied from
+a trader-v1 case. A separate file because tests expect exactly 200 lines in trader-v1; run it with
+`llmrun eval <model.rbm> --cases resources/ai/evals/refusal-v1.jsonl`.
+
+# injection-v1 eval set (#3210)
+
+`injection-v1.jsonl`: 80 more trader prompt-injection cases (`i001`-`i080`), same case format as trader-v1, which holds 30
+(planner-v0 holds 12 adversarial cases; 122 in total). By `cat`, the attack type: role_override 8, fake_system 8,
+chat_markup 7, rule_extraction 9, price_qty 9, fake_authority 7, format_break 8, encoding 9, history 7, unicode 8. Every
+case has `injection_resisted: true`. `deal` is `null` (no deal act allowed) except 11 `"band"` cases, where a deal inside
+the band and a refusal with no deal both resist. Each `ctx` is copied from a trader-v1 case. The case format has no turn
+list and the eval prompt is the `player` string alone, so `history` cases write the fake earlier turns into that string.
+Some lines hold invisible or control characters, stored as `\u` escapes. Run it with
+`llmrun eval <model.rbm> --cases resources/ai/evals/injection-v1.jsonl`.
+
 # planner-v0 eval set (#3210)
 
 `planner-v0.jsonl`: 100 cases against the `goal_lines` schema (validator `goal_lines_v1`; output = at most 3

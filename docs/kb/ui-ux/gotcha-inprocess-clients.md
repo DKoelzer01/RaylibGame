@@ -17,5 +17,6 @@ status: reviewed
 - `TerrainEdit` and `PlotEdit` only count (`if (Host_Listening()) return;`); sync entries are hash-checked, not installed;
 - everything behind `gNetRole == NetRole::Client` is skipped: world time, vitals, plants, team quests, team store, focus-book mirror, SpellFx drawing.
 - Machine views and `Claims_SetMirror` are applied anyway.
+- `FlareThrow` has no role check (`netclient.cpp:OnMessage`): an in-process client within range spawns a second flare in the host's world, so `Flares_Count` rises by the host's flare plus one per such client.
 
 **Do:** assert host state with `Host_Test*` / `Host_ItemCount`, client state from `NetClient` fields. What a client applies or draws needs two processes (`tools/test_join.sh`) or a playtest.
