@@ -900,6 +900,26 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
             const DVec3 d = c.history.front().local - c.own.local;
             c.lastError = d.length();
             if (GetTime() >= c.respawnGraceUntil) c.worstError = std::max(c.worstError, c.lastError); // (#828: not around a death's respawn)
+            if (c.lastError > kBigCorrection && !c.bigCorrectionLogged) { // (#797)
+                c.bigCorrectionLogged = true;
+                const DVec3 mine = c.history.front().local;
+                // The predicted step nearest to where the host has us: a host copy that is only late or early matches one.
+                uint32_t nearTick = c.history.front().tick; double nearDist = c.lastError;
+                for (const NetPredicted& h : c.history) {
+                    const double e = (h.local - c.own.local).length();
+                    if (e < nearDist) { nearDist = e; nearTick = h.tick; }
+                }
+                printf("join: big correction (#797): %.3f m at ackInput %u (server tick %u, client tick %u, %zu unacked, body %llu, flags %u, respawn grace %d)\n",
+                       c.lastError, c.own.ackInput, c.own.tick, c.tick, c.history.size() - 1, (unsigned long long)c.own.body,
+                       (unsigned)c.own.flags, (int)(GetTime() < c.respawnGraceUntil));
+                printf("join: big correction (#797): predicted %.3f %.3f %.3f, host %.3f %.3f %.3f; nearest unacked prediction to host: tick %u at %.3f m\n",
+                       mine.x, mine.y, mine.z, c.own.local.x, c.own.local.y, c.own.local.z, nearTick, nearDist);
+                printf("join: big correction (#797): previous ack %u (server tick %u): predicted %.3f %.3f %.3f, host %.3f %.3f %.3f\n",
+                       c.prevAckInput, c.prevAckTick, c.prevAckPredicted.x, c.prevAckPredicted.y, c.prevAckPredicted.z,
+                       c.prevAckHost.x, c.prevAckHost.y, c.prevAckHost.z);
+                fflush(stdout);
+            }
+            c.prevAckInput = c.own.ackInput; c.prevAckTick = c.own.tick; c.prevAckHost = c.own.local; c.prevAckPredicted = c.history.front().local;
             c.history.pop_front(); // acknowledged
             if (c.lastError > kReconcileError) {
                 ++c.corrections;
