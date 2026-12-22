@@ -41,18 +41,20 @@ struct Stat {
     }
 };
 
-// Signed distance from a drawn point to the collision surface along u (unit, toward the air). Positive: the point is
-// inside the collision ground (collision stands proud of the drawn surface). Negative: the drawn surface is proud.
-float Gap(const PlanetField& f, Vector3 p, Vector3 u, float cap) {
-    auto solid = [&](float t) { return f.density(Vector3Add(p, Vector3Scale(u, t)), nullptr) >= ISO_LEVEL; };
-    const bool s0 = solid(0.0f);
+// Distance from a drawn point to the nearest collision surface along any of the lines u[0..n) (both ways). Positive: the
+// point is inside the collision ground (rock is solid beyond what is drawn). Negative: the drawn surface stands proud.
+float Gap(const PlanetField& f, Vector3 p, const Vector3* u, int n, float cap) {
+    const bool s0 = f.density(p, nullptr) >= ISO_LEVEL;
     const float sg = s0 ? 1.0f : -1.0f;
     float lo = 0.0f;
     for (float t = 0.1f; t <= cap; t += 0.1f) {
-        if (solid(sg * t) != s0) {
-            float hi = t;
-            for (int i = 0; i < 6; ++i) { const float m = 0.5f * (lo + hi); (solid(sg * m) == s0 ? lo : hi) = m; }
-            return sg * hi;
+        for (int k = 0; k < 2 * n; ++k) {
+            const Vector3 d = u[k / 2] * (k & 1 ? -1.0f : 1.0f);
+            auto solid = [&](float x) { return f.density(p + d * x, nullptr) >= ISO_LEVEL; };
+            if (solid(t) == s0) continue;
+            float a = lo, b = t;
+            for (int i = 0; i < 6; ++i) { const float m = 0.5f * (a + b); (solid(m) == s0 ? a : b) = m; }
+            return sg * b;
         }
         lo = t;
     }
@@ -139,46 +141,28 @@ void Site(const PlanetField& f, const char* name, Vector3 mid) {
         std::vector<Sample> wall, walk;
         for (size_t i = 0; i < used; ++i) { Mesh(f, ranked[i].second, variant, m); collect(m, wall, walk); }
         Stat wn, wh, wv, gv;
-        // What the far-off points are: how deep under the point ground, the lattice height against the exact one, footprint.
-        int far = 0, deep = 0, shown = 0;
-        std::vector<float> latErr, fpErr, depths;
-        for (size_t i = 0; i < wall.size(); i += std::max<size_t>(1, wall.size() / kMaxSamples)) {
-            const Sample& s = wall[i];
-            const float d = Vector3Length(s.p);
-            const Vector3 up = s.p * (1.0f / d);
-            const float e0 = f.elevation(up, 0.0f), depth = e0 - (d - R);
-            const bool isFar = fabsf(Gap(f, s.p, s.n, 8.0f)) >= 8.0f;
-            depths.push_back(depth);
-            deep += depth > 20.0f;
-            latErr.push_back(fabsf(f.elevation(up, 1.0f) - e0));
-            if (!isFar) continue;
-            ++far;
-            fpErr.push_back(depth);
-            if (variant == 0 && shown++ < 8) {
-                PlanetField::BlockGrid g;
-                const float size1 = (float)CHUNK_SIZE;
-                const NodeKey key{ 0, (int)floorf(s.p.x / size1), (int)floorf(s.p.y / size1), (int)floorf(s.p.z / size1) };
-                const ChunkBlock b = ChunkBlockOf(key);
-                float lat = 0.0f; PlanetField::Column3D col;
-                const bool ok = f.prepareBlock(b.origin, b.stride, b.E, b.footprint, g) && f.gridSurface(g, s.p, lat, col);
-                printf("meshgap: %s FAR depth %.1f alt %.1f exact %.1f exact-fp1 %.1f lattice %.1f (%d) up.n %.2f density along n at 0/0.5/2/8 m: %.2f %.2f %.2f %.2f\n",
-                       name, depth, d - R, e0, f.elevation(up, 1.0f), lat, (int)ok, Vector3DotProduct(up, s.n),
-                       f.density(s.p, nullptr), f.density(s.p + s.n * 0.5f, nullptr), f.density(s.p + s.n * 2.0f, nullptr), f.density(s.p + s.n * 8.0f, nullptr));
-            }
-        }
-        auto q = [](std::vector<float>& v, float at) { if (v.empty()) return 0.0f; std::sort(v.begin(), v.end()); return v[(size_t)(at * (v.size() - 1))]; };
-        printf("meshgap: %s %s wall points: depth under ground p5/50/95 %.1f %.1f %.1f, %d over 20 m deep | %d of %zu without collision surface in 8 m, their depth p5/50/95 %.1f %.1f %.1f | |elev fp1 - fp0| p50 %.3f p99 %.2f\n",
-               name, tag[variant], q(depths, 0.05f), q(depths, 0.5f), q(depths, 0.95f), deep, far, depths.size(), q(fpErr, 0.05f), q(fpErr, 0.5f), q(fpErr, 0.95f), q(latErr, 0.5f), q(latErr, 0.99f));
+        std::vector<float> farDepth;
         for (size_t i = 0; i < wall.size(); i += std::max<size_t>(1, wall.size() / kMaxSamples)) {
             const Sample& s = wall[i];
             const Vector3 up = Vector3Normalize(s.p);
             const Vector3 flat = Vector3Normalize(s.n - up * Vector3DotProduct(s.n, up));
-            wn.add(Gap(f, s.p, s.n, 8.0f), 8.0f);
-            wh.add(Gap(f, s.p, flat, 8.0f), 8.0f);
-            wv.add(Gap(f, s.p, up, 16.0f), 16.0f);
+            const Vector3 side = Vector3CrossProduct(up, flat);
+            const Vector3 any[7] = { s.n, flat, side, up, Vector3Normalize(flat + up), Vector3Normalize(flat - up), Vector3Normalize(flat + side) };
+            const float g = Gap(f, s.p, any, 7, 8.0f);
+            wn.add(g, 8.0f);
+            wh.add(Gap(f, s.p, &flat, 1, 8.0f), 8.0f);
+            wv.add(Gap(f, s.p, &up, 1, 16.0f), 16.0f);
+            if (fabsf(g) >= 8.0f) farDepth.push_back(f.elevation(up, 0.0f) - (Vector3Length(s.p) - R));
         }
-        for (size_t i = 0; i < walk.size(); i += std::max<size_t>(1, walk.size() / kMaxSamples)) gv.add(Gap(f, walk[i].p, Vector3Normalize(walk[i].p), 16.0f), 16.0f);
-        wn.print(name, tag[variant], "wall normal");
+        for (size_t i = 0; i < walk.size(); i += std::max<size_t>(1, walk.size() / kMaxSamples)) {
+            const Vector3 up = Vector3Normalize(walk[i].p);
+            gv.add(Gap(f, walk[i].p, &up, 1, 16.0f), 16.0f);
+        }
+        std::sort(farDepth.begin(), farDepth.end());
+        if (!farDepth.empty())
+            printf("meshgap: %s %s %zu wall points with no collision surface within 8 m in any direction; depth under the point ground min/median/max %.1f %.1f %.1f\n",
+                   name, tag[variant], farDepth.size(), farDepth.front(), farDepth[farDepth.size() / 2], farDepth.back());
+        wn.print(name, tag[variant], "wall nearest");
         wh.print(name, tag[variant], "wall horizontal");
         wv.print(name, tag[variant], "wall vertical");
         gv.print(name, tag[variant], "walkable vertical");
