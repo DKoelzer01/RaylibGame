@@ -1863,7 +1863,10 @@ TEST(Swe3Deep, StudyDrop5478) {
     k3.slotK = env("SWE_ST_K", 50); k3.cflPressurePermille = env("SWE_ST_CFL", 400);
     Cells c(k3);
     c.fillToLevelUm(m * 1000000ll + 200000);
-    for (int j = 6; j < 10; ++j) for (int i = 6; i < 10; ++i) c.setFillUm(i, j, m, 1000000);
+    for (int j = 6; j < 10; ++j) for (int i = 6; i < 10; ++i) { if (env("SWE_ST_FALL", 0)) c.setFillUm(i, j, nz - 1, 800000); else c.setFillUm(i, j, m, 1000000); }
+    if (const int u = env("SWE_ST_U", 0))     // a seiche: u mm/s sideways, half a wave along x
+        for (int k = 0; k <= m; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i)
+            c.setVelE9(i, j, k, 0, (int64_t)(u * 1e6 * std::sin(M_PI * (i + 0.5) / nx)));
     const int64_t cap = c.capUm();
     double worstD = 0; int uns = 0; double early = 0; int64_t sub = 0;
     for (int s = 1; s <= env("SWE_ST_S", 60) * 40; ++s) {

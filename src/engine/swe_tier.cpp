@@ -3614,21 +3614,24 @@ TEST(SweHybrid, SyntheticDeepDropStudy) {
     h.receiveDrop(10, 10, 13, 13, 800000);
     for (int s = 1; s <= 60 * 40; ++s) {
         h.tick();
-        if (s % 200 && s != 40) continue;
-        double v3 = 0, ke = 0, v2 = 0; int ck = -1, cols = 0;
+        if (s % 100 && s != 40) continue;
+        double v3 = 0, ke = 0, v2 = 0, under = 0, over = 0; int ck = -1, cols = 0, uns = 0, ci = 0, cj = 0;
         for (int b = 0; b < h.boxCount(); ++b) {
             const Cells& c = *h.cells(b);
             cols += c.nx() * c.ny();
             for (int k = 0; k < c.nz(); ++k) for (int j = 0; j < c.ny(); ++j) for (int i = 0; i < c.nx(); ++i) {
                 if (c.fillUm(i, j, k) < 10000) continue;
+                if (k + 1 < c.nz() && c.fillUm(i, j, k + 1) > 0) under = std::max(under, 1 - c.fillUm(i, j, k) * 1e-6);
+                over = std::max(over, c.fillUm(i, j, k) * 1e-6 - 1); uns += !c.supported(i, j, k);
                 double q = 0;
                 for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; q += v * v; }
                 ke += 0.5 * q * c.fillUm(i, j, k) * 1e-6;
-                if (std::sqrt(q) > v3) { v3 = std::sqrt(q); ck = k; }
+                if (std::sqrt(q) > v3) { v3 = std::sqrt(q); ck = k; ci = i; cj = j; }
             }
         }
         for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) if (h.boxAt(i, j) < 0) v2 = std::max(v2, h.g.speedMmS(i, j) * 1e-3);
-        std::printf("DEEP m=%d cfl=%d t=%d boxes=%d cols=%d v3=%.4f at_k=%d ke=%.4f v2=%.3f\n", m, k3.cflPressurePermille, s / 40, h.boxCount(), cols, v3, ck, ke, v2);
+        std::printf("DEEP m=%d cfl=%d t=%d boxes=%d cols=%d v3=%.4f at=%d,%d,%d ke=%.4f v2=%.3f under=%.4f over=%.4f unsup=%d\n", m, k3.cflPressurePermille, s / 40, h.boxCount(), cols, v3, ci, cj, ck, ke, v2, under, over, uns);
+        if (v3 > 30 && s > 400) break;
         std::fflush(stdout);
     }
     EXPECT_EQ(h.massErrorUm(), 0);
