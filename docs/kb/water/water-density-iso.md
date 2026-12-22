@@ -16,7 +16,8 @@ when >= `ISO_LEVEL`:
 - simulated (`ChunkSampler::density`): surface and sample height in site cells, times `CellSize()`; a cell's surface is
   `cell + (ground share + drawn fill) / 255` (`openSurface`: films are lifted or left out, full cells pass upward); a dry column reads as a surface half a cell under the sample;
 - generated (`MeshChunkWater`): `level - |p|`, level = sea radius + `WaterSurface::Reader::drawLevel`; dry =
-  `ISO_LEVEL - DENSITY_GRADIENT`, also for wet samples under the original ground (#1590).
+  `ISO_LEVEL - DENSITY_GRADIENT`, also for wet generated samples where the original ground stands more than `max(1 m, 2 strides)` above
+  the sample (#1590).
 
 `density` returns false where no published brick covers the point, and for water in a `generatedColumn` (held at the
 generated level, #1091); the mesher then uses the generated value.

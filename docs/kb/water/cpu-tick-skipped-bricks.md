@@ -17,9 +17,9 @@ Two switches skip bricks in the CPU tick: `RAYLIBGAME_CPU_LOD` (#3650, `LodQuiet
 
 **What skipping means:**
 - A skipped brick stays in `s->bricks` with its slot and packed cells, but is left out of the tick's list and has `g.processed = 0` (persistent path) or `skip[slot] = 1` (old path). It must never be `processed = 1` while out of the list: pass 3 would add a taker delta into a non-list slot and `BeginTick` clears `g.delta` for all slots, losing water.
-- The kernel treats `processed = 0` as sleeping: `colPair` plans no flow into it (`sleepNb`) and, where `wakesNeighbour` is true (a spill at least `minSpread` deep, or two wet runs whose surfaces differ by `wakeUnits` or more with `minSpread` of depth), raises a face wake flag in the processed brick's slot. The unpack loop then sets `active = true; idle = 0` on the skipped brick, so it stops being quiet next tick. Skipping is self-healing.
+- The kernel treats `processed = 0` as sleeping: `colPair` plans no flow into it (`sleepNb`) and, where `wakesNeighbour` is true (a spill at least `minSpread` deep, or A's run and the neighbour's column (wet, or a dry floor) with surfaces `wakeUnits` or more apart above the higher bed and `minSpread` of depth over that bed), raises a face wake flag in the processed brick's slot. The unpack loop then sets `active = true; idle = 0` on the skipped brick, so it stops being quiet next tick. Skipping is self-healing.
 - Its idle still ages (`idle += n` toward `kSleepSteps` = 120); it is not frozen.
 - Old-path "ring" slots (packed past the list) are never unpacked: unpack would be an identity, so a skip may do the same. The inactive-brick faces/carry clear covers only the slots before them (listed and skipped).
-- `Brick::steady` cannot be a quiet criterion: since #674 the publish path sets it on CPU water (never in lockstep) (`water.invariant-cpu-settle-net-current`), and a steady brick keeps ticking and never accumulates idle. Use changed + idle.
+- `Brick::steady` cannot be a quiet criterion: since #674 the publish path sets it on CPU water (never in lockstep) (`water.invariant-cpu-settle-net-current`), and `steady` does not keep a brick awake: the idle count and flat sleep do not check it. Use changed + idle.
 
 **Not:** do not design a skip that expects idle to stop aging, and do not mark a skipped brick processed.

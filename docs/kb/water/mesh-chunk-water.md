@@ -39,7 +39,8 @@ the current snapshot.
    - `waterDepth` (texcoord): x = depth in m (simulated: column depth, counted up to 8 m; the 0.3 m floor applies
      only with thickness shading off - `thicknessShading` static in voxel.cpp, on unless `RAYLIBGAME_WATER_THICKNESS=0`,
      `depth = std::max(thicknessShading ? 0.0f : 0.3f, sim.depthBelow(bp, kind))`, #3446; generated: signed, at least
-     -2; a simulated sea or lake vertex is no shallower than that), y = kind, + 0.25 for an undisturbed generated vertex,
+     -2; a simulated water (kind 0) vertex in a chunk that also has generated water is floored at its height above sea
+     level minus the original ground, #382), y = kind, + 0.25 for an undisturbed generated vertex,
      + 0.125 for a top surface handed to the height surface (#3453), + 16 for no sun in Minimal (#4881);
    - `waterFlow` (colour, 8 bits each): rgb = direction * 0.5 + 0.5, a = speed / 4 m/s. Simulated: the solver's
      published column flow (`ChunkSampler::simFlow`), else Manning down the slope (n = 0.03, at most 4 m/s) - the

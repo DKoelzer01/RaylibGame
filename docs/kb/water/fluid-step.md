@@ -47,8 +47,9 @@ directly. Where a comment in fluid.cpp still says "GPU mode", read it as removed
 **Flow watch.** `CpuFlowResolve` skips a watched cell that has no slot (`Site::cell` fails or `cpuSlot < 0`). `Fluid::StateHash` hashes each brick's fill, flags, target, shut and `check`, plus sim state (`active`, `settled`, `idle`, carry, faces and more: `BrickHash`); a write to any hashed field must set `hashDirty`.
 
 **Sleep.** A brick sleeps when it saw no change for more than `kSleepSteps` = 120 kernel substeps: **about 1 s** (the counter adds 3 a tick). It sleeps as `settled` when, over a `kSettleSteps` = 180-step (3 s)
-window, no cell moved more than `kSettleDiff` (1.6 cm = 16 units at 0.25 m; `SettleDrift` lets a few outlier cells swing more), its volume held and it carried no net current. A surface flat for `kFlatSleepSteps` also sleeps it (`FlatSleepDue`, on by default; `water.invariant-flat-sleep-gates`). Edits, commands and
-moving neighbours wake it (`Touch`). `steady` (stable levels, net current over `kSteadyNet`, keeps running) is not
+window, no cell moved more than `kSettleDiff` (1.6 cm = 16 units at 0.25 m; `SettleDrift` lets a few outlier cells swing more), its volume held and it carried no net current. A surface flat for `kFlatSleepSteps` also sleeps it (`FlatSleepDue`, on by default; `water.invariant-flat-sleep-gates`). Commands wake it (`Touch`), an edit
+reclassifies it (`Classify` sets it active), and a changed neighbour or a neighbour's face request sets
+`active = true; idle = 0`. `steady` (stable levels, net current over `kSteadyNet`, keeps running) is not
 a GPU thing: since #674 the guard is `!lockstep`; lockstep pins `kSteadyNet` to its default
 (`water.invariant-cpu-settle-net-current`). With persistent slots on (`RAYLIBGAME_CPU_SLOTS`, off by default) sleeping bricks give their slot back after
 `kSlotKeepTicks` = 80 ticks (2 s); the default `CpuTick` rebuilds slots every tick.
