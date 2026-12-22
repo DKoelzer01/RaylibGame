@@ -7,6 +7,7 @@
 #include "factory.h"
 #include "hotbar.h"
 #include "inventory.h"
+#include "player.h"
 #include "plots.h"
 #include "terraintool.h"
 #include "world.h"
