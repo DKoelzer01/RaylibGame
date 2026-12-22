@@ -6179,7 +6179,7 @@ TEST(Factory, SaveWritesEveryTagInTheSameBytes) {
     Machine& m = ps->machines[ps->byPart.at(1)];
     m.recipe = r; m.progress = 11; m.energy = 12; m.fuelEU = 13;
     m.out[2] = { coal, 3 };
-    m.out[5] = { pickaxe, 1, 0, "w=9" };
+    m.out[3] = { pickaxe, 1, 0, "w=9" };
     m.fuel = { coal, 6 };
     m.water = 14; m.heat = 15; m.fire = 2; m.alt = 0; m.mode = 1; m.pick = dirt;
     m.disSlot = 1; m.disRng = 4000000000u;
