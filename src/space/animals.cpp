@@ -748,12 +748,19 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (cs && !a.noDrops) all.insert(all.end(), cs->loot.begin(), cs->loot.end()); // (#1223) the creature's extra loot
     if (cs && !a.noDrops) { uint32_t r = a.rng ^ 0x9e3779b9u; for (const CreatureSpec::Rare& rr : cs->rare) { const float roll = Rand01(r); if (roll < rr.chance && (!rr.magicOnly || Magic_Enabled())) all.push_back({ rr.item, rr.n }); } } // (#1227) sometimes
     if (cs && cs->split && !a.noDrops) all.push_back({ OozeOre(animals[i]), a.generation == 0 ? 3 : 1 }); // (#1226) the ore an ooze ate
+    // (#5294) plain loot into the local bag; what does not fit lies where the animal fell
+    const auto takeOrDrop = [&a](InvSlot st, int n) {
+        if (const double left = inventory.addAmount(st.id, n); left > 0.0) {
+            st.centi = (int64_t)llround(left * 100.0);
+            Combat_DropFor(a.body, a.pos, st, "");
+        }
+    };
     for (const auto& d : all) {
         const int n = std::max(1, (int)lroundf(d.second * (0.4f + 0.6f * a.age) * (a.elite ? 1.5f : 1.0f))); // (#3355) an elite drops its normal loot x1.5 (GUESS)
         if (!itemDB.find(d.first)) continue;
         if (toGround) { InvSlot st; st.id = d.first; st.centi = (int64_t)n * 100; Combat_DropFor(a.body, a.pos, st, ""); continue; }
         if (dropsTo) { dropsTo->push_back({ d.first, n }); continue; }
-        inventory.add(d.first, n);
+        takeOrDrop(InvSlot{ d.first, 0 }, n);
     }
     if (a.elite && !a.noDrops) { // (#3669) an elite's own drop (elites.txt elite_drop): one, not scaled by age
         uint32_t r = a.rng ^ 0x3669a5c3u;
@@ -808,7 +815,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             continue;
         }
         if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
-        inventory.add(st.id, n);
+        takeOrDrop(st, n);
     }
     // (#4024) The fall reads by its death caption (subtitles.txt creature_death*) and the pickup feed (#208): no toast.
     // (#3355 PR B) Splitting: the elite bursts into pieces that scatter around it. A piece is elite 0 and never splits again.
@@ -4900,6 +4907,65 @@ TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
     for (const InvSlot& s : inventory.grid()) if (s.centi != 50) ++changed;
     EXPECT_EQ(changed, 0) << "the stolen unit merged into a plain stack";
     EXPECT_EQ(inventory.findInstance("stone", "unit-record-2"), -1);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#5294) A thief killed locally with a full inventory: its plain stolen stack stays in the world as a pile.
+TEST(AnimalThief, FullInventoryLeavesPlainLootInAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    for (InvSlot& s : inventory.grid()) { s.id = "stone"; s.centi = 100; s.data = "unit-filler"; } // nothing merges, nothing is free
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.health = 45.0f;
+    a.netId = 9305;
+    a.rng = 12345;
+    a.carried.push_back(InvSlot{ "stone", 300 });
+    animals.push_back(a);
+    Kill(0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("earth", Vector3{ 10, 20, 30 }, 1.0f, pile));
+    int64_t stone = 0;
+    for (const InvSlot& s : pile) if (s.id == "stone") stone += s.centi;
+    EXPECT_EQ(stone, 300);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#5294) A local kill with a full inventory: the species' own loot stays in the world as a pile too.
+TEST(AnimalKill, FullInventoryLeavesSpeciesLootInAPile) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    for (InvSlot& s : inventory.grid()) { s.id = "stone"; s.centi = 100; s.data = "unit-filler"; } // nothing merges, nothing is free
+    Animal a;
+    a.species = thorn;
+    a.body = "earth";
+    a.pos = DVec3(10, 20, 30);
+    a.netId = 9306;
+    a.rng = 12345;
+    animals.push_back(a);
+    Kill(0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("earth", Vector3{ 10, 20, 30 }, 1.0f, pile));
+    bool meat = false, hide = false;
+    for (const InvSlot& s : pile) { meat |= s.id == "raw_meat"; hide |= s.id == "hide"; }
+    EXPECT_TRUE(meat);
+    EXPECT_TRUE(hide);
     animals.clear();
     inventory.clear();
     Combat_Reset();
