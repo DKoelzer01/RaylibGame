@@ -2181,6 +2181,8 @@ static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines
     }
 }
 
+static std::atomic<long long> gFlowUs{0}, gFlowN{0}; // PROBE
+struct ProbeFlow { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); ~ProbeFlow() { gFlowUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t).count(); ++gFlowN; } };
 void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     gCount = &ps.stats; // (#1199) BurnFuel counts into this plot
     MbDemand(ps); // (#1429 PR 4) what the energy hatches ask
@@ -2239,7 +2241,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (net.flowKey == flowKey) { reach = net.flowReach; srcFlow = net.flowSrc; } // (#4866) nothing changed: same answer
             else {
             ++net.flowSolves;
-            reach = Conduit_MaxFlow(ps.powerGraph, sources, sinks, dt, &srcFlow);
+            { ProbeFlow pf; reach = Conduit_MaxFlow(ps.powerGraph, sources, sinks, dt, &srcFlow); }
             long long want = 0, got = 0;
             for (size_t i = 0; i < sinks.size(); ++i) { want += sinks[i].amount; got += reach[i]; }
             if (got < want) {
@@ -2255,7 +2257,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                     long long ask = 0, gave = 0;
                     for (size_t i = 0; i < sinks.size(); ++i) { scaled[i].amount = sinks[i].amount * mid / 1024; ask += scaled[i].amount; }
                     std::vector<int64_t> f;
-                    const std::vector<int64_t> r = Conduit_MaxFlow(ps.powerGraph, sources, scaled, dt, &f);
+                    ProbeFlow pf; const std::vector<int64_t> r = Conduit_MaxFlow(ps.powerGraph, sources, scaled, dt, &f);
                     for (int64_t v : r) gave += v;
                     if (gave >= ask) { lo = mid; bestFlow = f; bestReach = r; } else hi = mid - 1;
                 }
@@ -3489,6 +3491,7 @@ void SimLoop() {
                 if (const int step = StepOf(ps, i, t)) jobs.push_back({ &ps, step });
             }
             GrantDeposits(); // (#2071) serial: the shared pools
+            gFlowUs = 0; gFlowN = 0;
             TickPlots(jobs, workerCount, made, active);
             gCount = nullptr;
             if ((t + 1) % kTicksPerSecond == 0) { for (PlotSim& ps : plots) RollStats(ps.stats); ++statSeconds; } // (#1199) a second of factory time
@@ -3540,8 +3543,8 @@ void SimLoop() {
                 static int after = 0; static float worstAfter = 0.0f;
                 if (!layouts.empty()) {
                     double load = 0.0; if (FILE* lf = fopen("/proc/loadavg", "r")) { if (fscanf(lf, "%lf", &load) != 1) load = -1; fclose(lf); }
-                    fprintf(stderr, "PROBE tick layouts=%zu machines=%d total=%.1f cmd=%.1f plots=%.1f views=%.1f apply=%.1f same=%.1f mach=%.1f refund=%.1f region=%.1f nets=%.1f belts=%.1f rot=%.1f copy=%.1f load=%.0f\n",
-                            layouts.size(), machines, cmdMs + tickMs + viewMs, cmdMs, tickMs, viewMs, pApply, gPS[0], gPS[1], gPS[2], gPS[3], gPS[4], gPS[5], gPS[6], gPS[7], load);
+                    fprintf(stderr, "PROBE tick layouts=%zu machines=%d total=%.1f cmd=%.1f plots=%.1f views=%.1f apply=%.1f same=%.1f mach=%.1f refund=%.1f region=%.1f nets=%.1f belts=%.1f rot=%.1f copy=%.1f load=%.0f flow=%.1f flows=%lld\n",
+                            layouts.size(), machines, cmdMs + tickMs + viewMs, cmdMs, tickMs, viewMs, pApply, gPS[0], gPS[1], gPS[2], gPS[3], gPS[4], gPS[5], gPS[6], gPS[7], load, gFlowUs / 1000.0, gFlowN.load());
                     after = 40; worstAfter = 0.0f;
                 } else if (after > 0) {
                     worstAfter = std::max(worstAfter, cmdMs + tickMs + viewMs);
