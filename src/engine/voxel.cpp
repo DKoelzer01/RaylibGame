@@ -7257,10 +7257,13 @@ TEST(Voxel, StrataColumnCacheIgnoresQueryOrder) {
 }
 
 // MEASUREMENT (temporary, #3678): cliff faces marked by the slope rule against the baked field.
+struct PeekTag3678 { friend const PlanetErosion* (PlanetField::*Peek3678(PeekTag3678))() const; };
+template<const PlanetErosion* (PlanetField::*M)() const> struct PeekImpl3678 { friend const PlanetErosion* (PlanetField::*Peek3678(PeekTag3678))() const { return M; } };
+template struct PeekImpl3678<&PlanetField::erosion>;
 TEST(Voxel, TmpCliffFieldCount3678) {
     PlanetField f(42u, 32000.0f, false);
     f.bakeErosion("");
-    const PlanetErosion* e = f.erosion();
+    const PlanetErosion* e = (f.*Peek3678(PeekTag3678{}))();
     ASSERT_TRUE(e && e->hasCliffField());
     long long n = 0, oldN = 0, newN = 0, both = 0;
     double oldSum = 0, newSum = 0;
