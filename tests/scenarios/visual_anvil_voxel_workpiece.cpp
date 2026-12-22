@@ -146,7 +146,7 @@ SCENARIO("visual/anvil-voxel-workpiece") {
             struck = GetTime(); at = c.t;
             return false;
         }
-        if (c.t < at + 1.0) return false;
+        if (c.t < at + 0.3) return false;
         c.check("under working heat", v.state.heat < kForgeWorkingHeat, TextFormat("heat %d", v.state.heat));
         c.eq("the cold stroke moved nothing", v.state.strokes, strokes0);
         c.eq("sparks from the cold stroke", Machines_ForgeSparksEmitted() - sparks0, 0);
@@ -166,7 +166,7 @@ SCENARIO("visual/anvil-voxel-workpiece") {
             if (Factory::ForgeStroke(bodyId, plot->id, anvil, mv)) { phase = 1; at = c.t; }
             return false;
         }
-        if (c.t < at + 1.0) return false;
+        if (c.t < at + 0.3) return false;
         const Color hot = Machines_VoxelColourDrawn();
         c.check("the hot colour differs from the cold one", hot.r > coldTint.r + 40, TextFormat("cold %d,%d,%d hot %d,%d,%d", coldTint.r, coldTint.g, coldTint.b, hot.r, hot.g, hot.b));
         c.eq("a Reheat throws no sparks", Machines_ForgeSparksEmitted() - sparks0, 0);
@@ -182,7 +182,7 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         if (!c.check("the session", Factory::ForgeSession(bodyId, plot->id, anvil, v))) return true;
         if (phase == 0) {
             ForgeMove mv{};
-            if (c.t < at + 1.0) return false;
+            if (c.t < at + 0.3) return false;
             if (!c.check("a stroke moves metal here", MovingStroke(v, mv))) return true;
             sparks0 = Machines_ForgeSparksEmitted(); strokes0 = v.state.strokes;
             c.check("the stroke is taken", Factory::ForgeStroke(bodyId, plot->id, anvil, mv));
