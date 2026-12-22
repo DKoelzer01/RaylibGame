@@ -832,6 +832,8 @@ TEST(PipeTankNet, ClosedLoopZeroDriftThroughSaveAndRebuild) {
     ConduitRun a = MakeRun(4, 0, 8), b = MakeRun(4, 8, 16), c = MakeRun(4, 16, 24);
     a.id = 1; b.id = 2; c.id = 3;
     const std::vector<ConduitRun> full = {a, b, c}, cut = {a, c};
+    ASSERT_EQ(PipeTankNet_Build(full).size(), 1u);
+    ASSERT_EQ(PipeTankNet_Build(cut).size(), 2u); // so the rebuilds below really split and merge
     std::vector<PipeTankNetwork> nets = PipeTankNet_Build(full);
     int64_t world = 100000; // fill units
     const int64_t total = world * kPipeTankCellUnitMl;
