@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-22 1d40db8b kb-factcheck-3893-g1
 status: draft
 ---
-Within one pass (`RunPass`, or a `TickFused` phase; fluidkernel.cpp) slots run concurrently. Bit-determinism rests on: (a) cross-slot writes inside a pass are atomic and order-free: `__atomic_fetch_add/sub/or` on `g.delta`, `g.dem`, `g.cap`, `g.flux`, and the wake bits `askAbove` ORs into a neighbour slot's `g.flags`; (b) cross-slot reads (`inC`, `faceN`, `faceP`, `delta`, `dem`, `cap`) see data written by the host or an earlier pass, fenced by the per-pass barrier; (c) a slot's cells all run on one thread, so per-slot state (`outC`, `gmask` via `markWet`, `sinkOut`, `pairCode`, `carry`) needs no atomics.
+Within one pass (`RunPass`, or a `TickFused` phase; fluidkernel.cpp) slots run concurrently. Bit-determinism rests on: (a) cross-slot writes inside a pass are atomic and order-free: `__atomic_fetch_add/sub/or` on `g.delta`, `g.dem`, `g.cap`, `g.flux`. Known gap: `askAbove` ORs a wake bit atomically into another slot's `g.flags`, but in the same pass (pass 1) the owning slot writes that word with plain `|=`, so a bit can be lost (found by reading, not reproduced); (b) cross-slot reads (`inC`, `faceN`, `faceP`, `delta`, `dem`, `cap`) see data written by the host or an earlier pass, fenced by the per-pass barrier; (c) a slot's cells all run on one thread, so per-slot state (`outC`, `gmask` via `markWet`, `sinkOut`, `pairCode`, `carry`) needs no atomics.
 
 Pass structure: pass 0 reads `g.a` writes `g.b`; passes 1/2/3 read `g.b` write `g.a`; `Substep` order fall(0) -> plan(1) -> [move-columns(3), only when `p.columns && !quarter`] -> apply(2).
 
