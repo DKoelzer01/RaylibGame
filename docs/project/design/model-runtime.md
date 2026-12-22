@@ -118,12 +118,12 @@ All step issues open on 2026-12-08. code_grep on staging 770d59b8 finds no `llm.
 | 1 | `llm.h` API, dev llama.cpp backend, settings stub, weights detection, scripted fallback | #3116 | UI/UX with core, S | 0, #3101 | open |
 | 2 | `.rbm` format, GGUF reader, rbmconvert, llmrun skeleton | #3117 | core, M | 0 | open |
 | 3 | Tokenizer | #3118 | core, M | 2 | open |
-| 4 | f32 reference and scalar twin forward pass, greedy decode | #3119 | core, M | 2, 3 | Forward pass landed (PR #3243); goldens open (see "Step 4 status") |
+| 4 | f32 reference and scalar twin forward pass, greedy decode | #3119 | core, M | 2, 3 | Forward pass landed (PR #3243); both goldens landed (see "Step 4 status") |
 | 5 | AVX2 and AVX-512/VNNI kernels, row-chunk pool; llama.cpp comparison (baseline, not a gate) | #3120 | core, M | 4 | kernels, dispatch, pool, `llmrun bench` in review (see "Step 5 status") |
-| 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | compiler, masks, sampler and the masked decode loop in review (see "Step 6 status") |
+| 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | Landed; compiler, masks and sampler (PR #3326), masked decode loop (PR #3370), DFA mask (PR #3390) (see "Step 6 status") |
 | 7a | Scheduler, queue, deadlines, cancellation, heartbeat | #3122 | core, S | 5 | Landed; llm_sched.cpp, tests LlmSchedTest.* (priority order, chunked prompts, cancel, deadlines, heartbeat, KV budget) |
 | 7b | Two-segment KV with shared persona prefixes (Q8) | #3123 | core, S | 7a | Landed; llm_prefix_cache.cpp (LlmPrefixCache.*) and shared prefixes in llm_sched.cpp (LlmSchedTest.SharedPrefixCountedOnce, SharedPrefixMatchesFresh) |
-| 8 | LoRA adapters, `.rba` format | #3124 | core, S | 5 | Landed; .rba format and adapters in llm_adapter.cpp / llm_lora.cpp (LlmLora.RbaRoundTrip, LlmLora.AddMatchesManual, LlmLora.AbsentAdapterLeavesYUnchanged) |
+| 8 | LoRA adapters, `.rba` format | #3124 | core, S | 5 | Landed; .rba format and adapters in llm_adapter.cpp / llm_lora.cpp (LlmLora.RbaRoundTrip, LlmLora.AddMatchesManual, LlmLora.AbsentAdapterLeavesYUnchanged); golden vs llama.cpp on a synthetic adapter (LlmLoraGolden.Qwen3MatchesLlamaCpp, see "Step 4 status") |
 | 7c | Batching across sequences and adapters | #3125 | core, S | 7b, 8 | open |
 | 7d | Responsiveness (live prefill, prewarm, clause streaming, talk-over cancel, addressee gate) | #3140 | core with UI/UX, M | 7a, 7b, 1 | open |
 | 9 | Bespoke backend behind `llm.h`; one trader NPC behind a flag, with #3105 | #3126 | UI/UX with core, M | 1, 6, 7b, 8, #3105 | open |
@@ -214,7 +214,7 @@ shared prefix cache (#3123), the pool in the forward pass and the 0.6B tier.
 Forward step 4 is implemented, PR #3243. Code in src/engine/llm/llm_forward.cpp: `Llm_ForwardToken`,
 `Llm_ForwardPrefill`, `Llm_ForwardSeqNoCache`, `Llm_ForwardRows`/`Llm_ForwardRowsRef`, greedy `Llm_Generate`;
 tests `LlmForward.*` (shapes both paths, determinism, `TwinCloseToRef`, generate determinism and stop id,
-no-cache equals cache). Still open: the two goldens vs llama.cpp (reference data needed; a Planner question is open).
+no-cache equals cache). Both goldens vs llama.cpp have landed (ruling 2026-12-21): the golden model is Qwen3-0.6B (replaces the 0.8 B in the issue) and the per-layer comparison was dropped on purpose; the tests compare last-token logits for one 4-token prompt. Base model: LlmLlamaCppGolden.Qwen3TwinLogitsMatch (src/engine/llm/llm_llamacpp_golden_test.cpp, PR #5171) against fixtures in tests/golden/llamacpp/ (PR #5138). Adapter: LlmLoraGolden.Qwen3MatchesLlamaCpp (llm_lora_golden_test.cpp, PR #5169) against tests/golden/llamacpp_lora/ (PR #5140), whose adapter is SYNTHETIC. Both tests SKIP without the weights (RAYLIBGAME_QWEN3_GGUF, or ~/models/Qwen3-0.6B-Q8_0.gguf), so hosted CI does not run them; a nightly self-hosted job is planned but not built. A longer-prompt fixture is follow-up #5175.
 
 ## Open questions
 - #3087 / #3103 U1: whether to ask Anthropic for written permission to train on Claude outputs. Listed as open in the

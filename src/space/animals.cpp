@@ -4854,10 +4854,10 @@ TEST(AnimalsStaticLook, EnvSwitchFreezesUpdate) { // (#4268)
 #endif
 }
 
-// (#3758) The last hit's damage defaults to zero and round-trips an assignment.
+// (#3758) The last hit's damage defaults to -1 (none recorded) and round-trips an assignment.
 TEST(DealtDamage, FieldDefaultsToZero) {
     SurvivalState sv;
-    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 0.0f);
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, -1.0f);
     sv.lastDealtDamage = 12.5f;
     EXPECT_FLOAT_EQ(sv.lastDealtDamage, 12.5f);
 }

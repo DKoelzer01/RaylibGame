@@ -1759,7 +1759,7 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
         char name[128]; size_t n = 0;
         if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
         auto& s = builtTiles[name];
-        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) != 1) break; s.insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_site") == 0) {
@@ -1772,7 +1772,7 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
     }
     if (strcmp(tok, "structure_kinds") == 0) {
         size_t n = 0; char k[32];
-        if (fscanf(f, " %zu", &n) == 1) for (size_t i = 0; i < n; ++i) if (fscanf(f, " %31s", k) == 1) foundKinds.insert(k);
+        if (fscanf(f, " %zu", &n) == 1) for (size_t i = 0; i < n; ++i) { if (fscanf(f, " %31s", k) != 1) break; foundKinds.insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_rifts") == 0) { // (#3859) "structure_rifts <body> <n> <k>..."; the slice-1 form "<n> <k>..." (never shipped) loads as body ""
@@ -1783,14 +1783,14 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
         for (int i = 0; first[i]; ++i) if (!isdigit((unsigned char)first[i])) { allDigits = false; break; }
         if (allDigits) { n = (size_t)strtoull(first, nullptr, 10); body = ""; }
         else { body = first; if (fscanf(f, " %zu", &n) != 1) return true; }
-        for (size_t i = 0; i < n; ++i) { int k = -1; if (fscanf(f, " %d", &k) == 1 && (k == 0 || k == 1)) repairedEnds[body].insert(k); }
+        for (size_t i = 0; i < n; ++i) { int k = -1; if (fscanf(f, " %d", &k) != 1) break; if (k == 0 || k == 1) repairedEnds[body].insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_found") == 0) {
         char name[128]; size_t n = 0;
         if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
         auto& s = foundTiles[name];
-        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) != 1) break; s.insert(k); }
         return true;
     }
     if (strcmp(tok, "under_found") == 0) {
@@ -3093,6 +3093,26 @@ TEST(Structures, FragmentRevealsUndergroundSites) {
     Structures_Reset(); // leave no mark for later tests
 }
 
+// (#5166) A corrupt huge count with a truncated list stops at the first failed read instead of spinning the load.
+TEST(Structures, TruncatedCountedLinesLoadPromptly) {
+    Structures_Reset();
+    FILE* f = tmpfile();
+    ASSERT_TRUE(f != nullptr);
+    fputs("structure_tiles cut 18446744073709551615 11\n"
+          "structure_found cut 18446744073709551615 22\n"
+          "structure_rifts cut 18446744073709551615 1\n"
+          "structure_kinds 18446744073709551615 ruin\n", f); // kinds last: any word reads as a kind
+    rewind(f);
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) Structures_LoadLine(tok, f);
+    fclose(f);
+    EXPECT_EQ(builtTiles["cut"], (std::unordered_set<uint64_t>{ 11u }));
+    EXPECT_EQ(foundTiles["cut"], (std::unordered_set<uint64_t>{ 22u }));
+    EXPECT_EQ(repairedEnds["cut"].size(), 1u);
+    EXPECT_EQ(foundKinds.count("ruin"), 1u);
+    Structures_Reset(); // leave no mark for later tests
+}
+
 // (#3859 step 2) The relic pieces parse from their file; the repaired ends survive a save/load
 // round-trip and RiftPair.repaired derives from both ends (GUESS: one end is not fixed).
 TEST(Structures, RiftRepairStateSavesAndLoads) {
@@ -3404,5 +3424,20 @@ TEST(Structures, MeteorCraterSetLoads) { // (#164)
     bool gifts = false;
     for (const Loot& L : s.loots) if (L.table == "crater_gifts") gifts = true;
     EXPECT_TRUE(gifts);
+}
+
+TEST(Structures, GeyserSetLoads) { // (#164)
+    Set s;
+    ASSERT_TRUE(LoadSet("resources/structures/geyser.st", s));
+    EXPECT_EQ(s.kind, "wonder");
+    EXPECT_EQ(s.biomes, (std::decay_t<decltype(s.biomes)>{ 8, 9, 10 })); // Taiga, Tundra, Alpine
+    EXPECT_FLOAT_EQ(s.weight, 0.3f);
+    EXPECT_EQ(s.carves.size(), 2u);
+    int rim = 0;
+    for (const Part& p : s.parts) if (p.type == PartType::Block) ++rim;
+    EXPECT_EQ(rim, 20); // a closed 6 x 6 ring of blocks
+    ASSERT_EQ(s.loots.size(), 1u);
+    EXPECT_EQ(s.loots[0].table, "wonder_gifts");
+    EXPECT_EQ(s.yOffset, -8); // the chest at the vent's bottom, 4 m down
 }
 #endif
