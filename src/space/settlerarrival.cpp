@@ -43,16 +43,36 @@ static bool CellTaken(const Plot& plot, Int3 c) {
     return false;
 }
 
-// Where an arrival stands: a bed of the base plot, else on top of its first part's column.
+// A cell a settler can stand in: clear up to their head (1.8 m), on the plot's ground level or on something.
+static bool CanStand(const Plot& plot, Int3 c) {
+    for (int h = 0; h < 4; ++h)
+        if (CellTaken(plot, { c.x, c.y + h, c.z })) return false;
+    return c.y == 0 || CellTaken(plot, { c.x, c.y - 1, c.z });
+}
+
+// The settler position (the feet) for a cell: the middle of its bottom face, 1 cm up so it counts as that cell.
+static DVec3 FeetIn(const Plot& plot, Int3 c) {
+    return DVec3(plot.toBody({ (c.x + 0.5f) * kCellSize, c.y * kCellSize + 0.01f, (c.z + 0.5f) * kCellSize }));
+}
+
+// Where an arrival stands: on the floor beside a bed of the base plot, else beside its first part. Not in the bed's own
+// cell: route finding sees a settler there as walled in. With no free floor within 4 m, on top of that cell's column.
 static DVec3 BasePoint(const Planetoid& body) {
-    const SettlerGoals& goals = Settler_GoalsFor(body);
-    if (!goals.bed.empty()) return DVec3(goals.bed.front());
     const Plot& plot = *Settler_BasePlot(body); // IsBase: there is one
+    const SettlerGoals& goals = Settler_GoalsFor(body);
     Int3 c{ 0, 0, 0 };
-    for (const Part& part : plot.parts)
-        if (part.type != PartType::Count) { c = part.origin; break; }
+    if (!goals.bed.empty()) c = plot.cellAt(plot.toPlot(goals.bed.front()));
+    else
+        for (const Part& part : plot.parts)
+            if (part.type != PartType::Count) { c = part.origin; break; }
+    for (int r = 0; r <= 8; ++r) // nearest ring of cells first
+        for (int dx = -r; dx <= r; ++dx)
+            for (int dz = -r; dz <= r; ++dz) {
+                const Int3 at{ c.x + dx, c.y, c.z + dz };
+                if ((abs(dx) == r || abs(dz) == r) && CanStand(plot, at)) return FeetIn(plot, at);
+            }
     while (CellTaken(plot, c)) ++c.y;
-    return DVec3(plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }));
+    return FeetIn(plot, c);
 }
 
 static void Join(Scene& world, const Planetoid& body, uint64_t netId) {
@@ -448,7 +468,7 @@ TEST(SettlerArrivalRules, ARefusedAskStillTakesTheKeyPress) {
     EXPECT_TRUE(Settlers()[0].waiting);
 }
 
-TEST(SettlerArrivalRules, AnArrivalStandsAboveMicroblocksAndBelts) {
+TEST(SettlerArrivalRules, AnArrivalStandsClearOfMicroblocksAndBelts) {
     for (const bool belt : { false, true }) {
         ArrivalRig rig(false);
         Plot* plot = rig.body->plots->found({ 0.0f, 100.0f, 0.0f });
@@ -456,7 +476,9 @@ TEST(SettlerArrivalRules, AnArrivalStandsAboveMicroblocksAndBelts) {
         else ASSERT_TRUE(plot->microApply(MicroEdit{ { 0, 0, 0 }, { 16, 16, 16 }, 1, true }).changed);
         ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
         const Vector3 at = Settlers().back().pos.toFloat();
-        EXPECT_EQ(plot->cellAt(plot->toPlot(at)).y, 1) << (belt ? "belt" : "micro");
+        const Int3 c = plot->cellAt(plot->toPlot(at));
+        EXPECT_EQ(c.y, 0) << (belt ? "belt" : "micro");
+        EXPECT_TRUE(c.x != 0 || c.z != 0) << (belt ? "belt" : "micro"); // cell (0, 0, 0) holds it
     }
 }
 

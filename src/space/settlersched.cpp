@@ -157,12 +157,18 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
 
         // Move along path
         if (sc.walking && !sc.path.empty()) {
+            // Route points lie on the terrain and the settler is held at walkRadius (kept: following the route's height would
+            // sink one into a built floor, which is not terrain). So only the distance along the ground counts.
+            const auto along = [&](Vector3 p) {
+                const Vector3 d = Vector3Subtract(p, from);
+                return Vector3Subtract(d, Vector3Scale(up, Vector3DotProduct(d, up)));
+            };
             // Pop route points within 0.25f of from
-            while (!sc.path.empty() && Vector3Distance(sc.path.front(), from) < 0.25f)
+            while (!sc.path.empty() && Vector3Length(along(sc.path.front())) < 0.25f)
                 sc.path.erase(sc.path.begin());
             if (!sc.path.empty()) {
                 Vector3 next = sc.path.front();
-                Vector3 dir = Vector3Subtract(next, from);
+                Vector3 dir = along(next);
                 float dist = Vector3Length(dir);
                 if (dist > 1e-4f) {
                     float speed = kSettlerWalkSpeed;
