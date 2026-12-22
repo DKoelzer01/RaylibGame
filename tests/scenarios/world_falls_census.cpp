@@ -51,9 +51,9 @@ void Census(const PlanetField& f) {
             float ra = 0, rb = 0;
             const float fa = Strata_FaultValue(Vector3Scale(A, R), seed, &ra), fb = Strata_FaultValue(Vector3Scale(B, R), seed, &rb);
             const float ca = f.canyonFault(A.x * R, A.y * R, A.z * R), cb = f.canyonFault(B.x * R, B.y * R, B.z * R);
-            snprintf(buf, sizeof buf, "CP,%d,%d,%.6f,%.6f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f,%.0f,%d,%.2f,%.2f,%.6f,%.6f,%.2f,%.2f,%.2f\n",
+            snprintf(buf, sizeof buf, "CP,%d,%d,%.6f,%.6f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f,%.0f,%d,%.2f,%.2f,%.6f,%.6f,%.2f,%.2f,%.2f,%.2f\n",
                      k, p.down, asinf(A.y) * RAD2DEG, atan2f(A.z, A.x) * RAD2DEG, len(k), p.la, p.lb, p.wa * 2, p.wb * 2, p.da, p.fallT, p.q,
-                     (int)p.inLake, hardAt(column(A), bed), hardAt(column(B), bed), ra >= 0.5f ? fa : 0.0f, rb >= 0.5f ? fb : 0.0f, ca, cb, p.poolR);
+                     (int)p.inLake, hardAt(column(A), bed), hardAt(column(B), bed), ra >= 0.5f ? fa : 0.0f, rb >= 0.5f ? fb : 0.0f, ca, cb, p.poolR, hardAt(column(B), p.lb - p.db));
             rows[k] = buf;
             if (p.fallT < 0.0f) continue;
             const float drop = p.la - p.lb, half = p.wa + (p.wb - p.wa) * p.fallT, depth = p.da + (p.db - p.da) * p.fallT;
