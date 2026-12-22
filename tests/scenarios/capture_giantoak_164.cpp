@@ -11,7 +11,7 @@ namespace {
 constexpr long kHold = 30; // sim frames per view (= --record-every)
 constexpr int kViews = 6;
 const Vector3 kSpot{ 13361.75f, -32776.33f, -48964.46f }; // the site on capture/giantoak-164
-double readyAt = -1.0;
+double readyAt = -1.0, firstAt = -1.0;
 long cueFrame = -1;
 
 void View(ScenarioCtx& c, int i) {
@@ -48,8 +48,10 @@ SCENARIO("capture/giantoak") {
     s.step("six views, one recorded frame each", 500.0, [](ScenarioCtx& c) {
         if (cueFrame < 0) {
             View(c, 0);
-            if (readyAt < 0.0 || !WorldIdle()) { readyAt = c.T; c.waitingFor("the view to settle"); return false; }
-            if (c.T - readyAt < 3.0) return false;
+            if (firstAt < 0.0) firstAt = c.T;
+            if (readyAt < 0.0 || !WorldIdle()) readyAt = c.T;
+            // The world may never stay idle for 3 s (jobs 1157/1158): after 60 s the view is taken as it is.
+            if (c.T - readyAt < 3.0 && c.T - firstAt < 60.0) { c.waitingFor("the view to settle"); return false; }
             cueFrame = c.frame;
             c.cue();
             return false;
