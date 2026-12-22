@@ -610,7 +610,7 @@ bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, c
 
 bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv*>& kvs, const std::vector<int32_t>& tokens,
                         const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
-                        std::vector<std::vector<float>>* logitsOut) {
+                        std::vector<std::vector<float>>* logitsOut, LlmPool* pool) {
     if (!logitsOut) return false;
     const size_t R = kvs.size();
     if (R == 0 || tokens.size() != R || adapterIds.size() != R) return false;
@@ -626,7 +626,7 @@ bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv
         const LlmAdapter* ad = nullptr;
         if (id != 0) ad = adapters[id - 1];
         // A failed row leaves its logits empty (never resized); later rows still run.
-        if (!Llm_ForwardToken(m, path, kvs[r], tokens[r], &(*logitsOut)[r], nullptr, ad)) allOk = false;
+        if (!Llm_ForwardToken(m, path, kvs[r], tokens[r], &(*logitsOut)[r], nullptr, ad, nullptr, pool)) allOk = false;
     }
     return allOk;
 }
@@ -667,6 +667,22 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
     return true;
 }
 
+int32_t Llm_MaskedPick(const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
+                       const std::vector<float>& logits, std::vector<int>* set, std::vector<uint8_t>* allowed,
+                       std::vector<double>* maskMs) {
+    const auto maskBegin = std::chrono::steady_clock::now();
+    GMask_Compute(g, trie, *set, allowed);
+    const auto maskEnd = std::chrono::steady_clock::now();
+    if (maskMs != nullptr) maskMs->push_back(std::chrono::duration<double, std::milli>(maskEnd - maskBegin).count());
+    allowed->resize(logits.size(), 0);
+    const int32_t next = Samp_Pick(sampler, logits.data(), static_cast<int>(logits.size()), allowed->data());
+    if (next < 0 || next == tok.eos) return next;
+    std::vector<int> nxt;
+    if (!GMask_Advance(g, tok, *set, next, &nxt)) return -1;
+    set->swap(nxt);
+    return next;
+}
+
 bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
                         const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
                         std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool,
@@ -703,22 +719,12 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
     std::vector<uint8_t> allowed;
     for (uint32_t i = 0; i < maxNew; ++i) {
         if (cancel != nullptr && cancel->load()) return false;  // cancelled: *finished stays false; out keeps any tokens appended so far (empty only if none yet)
-        const auto maskBegin = std::chrono::steady_clock::now();
-        GMask_Compute(g, trie, set, &allowed);
-        const auto maskEnd = std::chrono::steady_clock::now();
-        if (maskMs != nullptr) {
-            maskMs->push_back(std::chrono::duration<double, std::milli>(maskEnd - maskBegin).count());
-        }
-        allowed.resize(logits.size(), 0);
-        const int32_t next = Samp_Pick(sampler, logits.data(), static_cast<int>(logits.size()), allowed.data());
+        const int32_t next = Llm_MaskedPick(tok, trie, g, sampler, logits, &set, &allowed, maskMs);
         if (next < 0) return false;
         if (next == tok.eos) {
             if (finished != nullptr) *finished = true;
             break;
         }
-        std::vector<int> nxt;
-        if (!GMask_Advance(g, tok, set, next, &nxt)) return false;
-        set.swap(nxt);
         out->push_back(next);
         if (onToken != nullptr) (*onToken)(static_cast<uint32_t>(next));
         if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position

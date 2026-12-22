@@ -8,10 +8,10 @@ sources: [src/space/rocket.cpp:Launch, src/space/station.cpp:Station_Create, src
 paths: [src/space/rocket.cpp, src/space/station.cpp, src/engine/netid.h, src/space/gamesave.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 dd25b264 coordinator-15 fact-check
 status: reviewed
 ---
-`enum class NetKind { None, Body, RingRock, Animal, Vehicle, Station, Player }`. Bodies and ring rocks get ids that
+`enum class NetKind { None, Body, RingRock, Animal, Vehicle, Station, Player, Settler }`. Bodies and ring rocks get ids that
 can be computed again (creation index; name hash + rock index). A flying rocket (`NetKind::Vehicle`) and a station
 (`NetKind::Station`) get theirs from `NetId_Allocate`, a per-world counter that never reuses a number.
 

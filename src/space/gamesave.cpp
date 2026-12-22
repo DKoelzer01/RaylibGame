@@ -11,6 +11,7 @@
 #include "caravan.h"
 #include "settlements.h"
 #include "settlersched.h" // (#3776) SettlerSched_Reset
+#include "settlerbody.h" // (#5270) Settlers_Save / Settlers_LoadLine
 #include "gamerng.h"
 #include "headless.h"
 #include "menus.h"
@@ -467,6 +468,7 @@ void GameSave_Register() {
         Events_Save(f);     // #177
         Caravan_Save(f);   // #3781 caravan visit
         Settlements_Save(f); // (#3189) food stock and settler ids
+        Settlers_Save(f);    // (#5270) the settlers and the arrival state
         TownQuests_Save(f);  // #3818 town quest board
         Rocket_Save(f);
         Contraption_SaveBodies(f); // (#3839) lifted bodies: their plots and machine contents
@@ -544,7 +546,7 @@ void GameSave_Register() {
         TownQuests_Reset(); // #3818
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
         Settlements_Reset(); // (#3189) settlement lines bring them back
-        SettlerSched_Reset(); // (#3776) settlers are not saved yet: none survive into the loaded world
+        SettlerSched_Reset(); // (#3776) settler lines bring them back (#5270)
         survival.hasBed = false; // #800: the record's bed line sets it
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
@@ -575,6 +577,7 @@ void GameSave_Register() {
             if (Events_LoadLine(tok, f)) continue;
             if (Caravan_LoadLine(tok, f)) continue; // #3781
             if (Settlements_LoadLine(f, tok)) continue; // (#3189)
+            if (Settlers_LoadLine(f, tok)) continue; // (#5270)
             if (TownQuests_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
             if (Contraption_LoadBodyLine(tok, f)) continue; // (#3839)
@@ -585,6 +588,8 @@ void GameSave_Register() {
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
         }
+        // (#5270) a record whose settler is gone would get hungry and eat the stock
+        Settlements_DropOrphans([](uint64_t id) { return std::any_of(Settlers().begin(), Settlers().end(), [&](const Settler& s) { return s.netId == id; }); });
         Claims_LoadDone(); // (#3553) shift lastSeen by the offline gap
         if (!local) return; // a server: it has no player of its own (the records are its clients')
 
@@ -1083,6 +1088,7 @@ const char* const kFuzzExtras =
     "ghost terra 1 9 0 0 0 0 0\n"
     "claim 1 1 terra 10 60000 5 24 1795740722 1795740722 3 0\nclaim_ally 1 2\n"
     "events_meteor 0 -1.000 -1.000 0 0\nevents_meteor_next 120.5\n"
+    "settlement 288230376151711745 3 1 504403158265495554\nsettler 504403158265495554 0 1.5 60000.25 -3.5 0.5 terra\nsettler_arrival 1800 1\n"
     "rocket flying 0 70000 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0.5 10 30\nplots7 1\nplot 1 0 0 0 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
     "machines 1\nm 1 0 -1 0 0 0 2 iron_ingot 40 copper_ingot 7 0\nrocket_id 288230376151711745\nrocket_frame 72057594037927936 F 1 2 3 4 5 6\n"
     "station terra 70000 0 0 0 950 0 0 0 0 12\nplots5 1\nplot 1 0 0 0 1 0.0\n9 0 0 0 0 0\nwear 0 0.00\nmachines 0\nstation_id 360287970189639681\n"
@@ -1206,17 +1212,63 @@ TEST_F(SaveTest, CaravanRoundTrip) {
 TEST_F(SaveTest, SettlementRoundTrip) { // (#3189) the hooks carry the settlement lines
     Settlements_Reset();
     Scene& world = UnitTest::FieldOnlyScene();
-    Settlements_Register(world, 550010, 1001);
+    SettlerSched_Reset();
+    const uint64_t id = Settler_SpawnAt("terra", DVec3{ 0, 1, 0 }, false); // (#5270) a record without its settler is dropped on load
+    Settlements_Register(world, 550010, id);
     Settlements_AddFood(world, 550010, 6);
     const std::string text = WriteExtras();
-    EXPECT_NE(text.find("settlement 550010 6 1 1001"), std::string::npos);
+    EXPECT_NE(text.find("settlement 550010 6 1 " + std::to_string(id)), std::string::npos);
     Settlements_Reset();
+    SettlerSched_Reset();
     ReadExtras(text);
     EXPECT_EQ(Settlements_Food(550010), 6);
-    EXPECT_DOUBLE_EQ(Settlements_Mood(550010, 1001), 1.0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550010, id), 1.0);
     ReadExtras("end_extras\n"); // a save without the line: the old world's settlements are gone
     EXPECT_EQ(Settlements_Food(550010), 0);
-    EXPECT_DOUBLE_EQ(Settlements_Mood(550010, 1001), 0.0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550010, id), 0.0);
+}
+
+TEST_F(SaveTest, SettlerRoundTrip) { // (#5270)
+    SettlerSched_Reset();
+    Settlements_Reset();
+    NetId_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const uint64_t id = Settler_SpawnAt("New Terra", DVec3{ 60000.125, -2.5, 3.0625 }, true);
+    Settlers()[0].heading = 1.25f;
+    Settlements_Register(world, 550012, id);
+    Settlements_Register(world, 550012, NetId_Make(NetKind::Settler, 999)); // no such settler
+    Settlements_AddFood(world, 550012, 3);
+    Settlers_Arrival() = { 1800.5, true };
+    const std::string text = WriteExtras();
+    SettlerSched_Reset();
+    Settlements_Reset();
+    NetId_Reset();
+    EXPECT_FALSE(Settlers_Arrival().survivorPlaced);
+    ReadExtras(text);
+    ASSERT_EQ(Settlers().size(), 1u);
+    const Settler& s = Settlers()[0];
+    EXPECT_EQ(s.netId, id);
+    EXPECT_EQ(s.body, "New Terra");
+    EXPECT_TRUE(s.waiting);
+    EXPECT_DOUBLE_EQ(s.pos.x, 60000.125);
+    EXPECT_DOUBLE_EQ(s.pos.y, -2.5);
+    EXPECT_DOUBLE_EQ(s.pos.z, 3.0625);
+    EXPECT_FLOAT_EQ(s.heading, 1.25f);
+    EXPECT_DOUBLE_EQ(Settlers_Arrival().nextTime, 1800.5);
+    EXPECT_TRUE(Settlers_Arrival().survivorPlaced);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550012, id), 1.0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550012, NetId_Make(NetKind::Settler, 999)), 0.0); // the orphan is dropped
+    EXPECT_EQ(Settlements_Food(550012), 3);
+    EXPECT_GT(NetId_Allocate(NetKind::Settler), id);
+    // The settler line alone keeps later ids higher.
+    NetId_Reset();
+    ReadExtras("settler " + std::to_string(id) + " 0 1 2 3 0 terra\nsettler 5 0 1 2 3 0 terra\nsettler broken\nend_extras\n");
+    ASSERT_EQ(Settlers().size(), 1u); // a wrong id kind and a short line add nothing
+    EXPECT_GT(NetId_Allocate(NetKind::Settler), id);
+    ReadExtras("end_extras\n"); // a save without settler lines loads empty
+    EXPECT_TRUE(Settlers().empty());
+    EXPECT_LT(Settlers_Arrival().nextTime, 0.0);
+    Settlements_Reset();
 }
 
 TEST(TreePlants, HooksRoundTrip) { // (#4325) the hooks carry the plant lines
