@@ -317,6 +317,9 @@ std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal) {
     return best;
 }
 
+bool Ritual_IsOpen() { return gWindowOpen; }
+void Ritual_Close() { gWindowOpen = false; }
+
 void Ritual_Update(Scene& world, float dt) {
     (void)dt;
     if (!Magic_Enabled()) { gWindowOpen = false; return; }
@@ -418,6 +421,10 @@ TEST(Ritual, ShippedTableParses) {
 
 TEST(Ritual, LoaderRejectsBadText) {
     ASSERT_TRUE(Tome_Load());
+    std::ifstream f("resources/data/rituals.txt"); // load it here: a gtest shard may not run ShippedTableParses first
+    const std::string shipped((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string loadErr;
+    ASSERT_TRUE(Ritual_LoadText(shipped, loadErr)) << loadErr;
     struct { const char* text; const char* contains; } cases[] = {
         { "ritual bad | Bad | effect frobnicate 5 | strain 1 | sites circle\n", "bad" },
         { "ritual bad | Bad | effect weather hurricane 10 | strain 1 | sites circle\n", "bad" },
@@ -691,6 +698,10 @@ TEST(Ritual, WindowDrawsInsideAnImGuiFrame) {
     io.Fonts->AddFontDefault();
 
     gWindowOpen = true; // what the ';' key sets in Ritual_Update
+    EXPECT_TRUE(Ritual_IsOpen());
+    Ritual_Close();
+    EXPECT_FALSE(Ritual_IsOpen()) << "main.cpp's Esc chain closes the window with this";
+    gWindowOpen = true;
     for (const bool collapsed : { false, true }) {
         ImGui::NewFrame();
         ImGui::SetNextWindowCollapsed(collapsed);
