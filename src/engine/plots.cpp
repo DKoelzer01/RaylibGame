@@ -2271,6 +2271,19 @@ Plot* PlotSet::plotFor(Vector3 b, float reach, bool create) {
     return createAt(nextId, b);
 }
 
+Plot* PlotSet::found(Vector3 b) {
+    Plot* pl = createAt(nextId, b);
+    pl->playerFounded = true;
+    return pl;
+}
+
+std::vector<const Plot*> PlotSet::playerPlots() const {
+    std::vector<const Plot*> out;
+    for (const auto& p : plots) if (p->playerFounded) out.push_back(p.get());
+    std::sort(out.begin(), out.end(), [](const Plot* a, const Plot* b) { return a->id < b->id; });
+    return out;
+}
+
 Plot* PlotSet::createAt(uint32_t id, Vector3 b) {
     if (byId(id)) return nullptr;
     auto pl = std::make_unique<Plot>();
@@ -2330,7 +2343,7 @@ bool PlotSet::hasContent() const {
     return false;
 }
 
-void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
+void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
@@ -2355,7 +2368,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     fprintf(f, "%s %d\n", anyFree ? "plots13" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
-        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f%s\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel, founded && p->playerFounded ? " 1" : ""); // (#5422) v17
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
             else if (anyTint || anyFree) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
@@ -2418,6 +2431,8 @@ bool PlotSet::load(FILE* f) {
         p->id = id;
         p->origin = DVec3(ox, oy, oz);
         p->fuel = fuel;
+        char rest[16] = {}; // (#5422) the rest of the header line: " 1" on a player's plot (a v16 file got it from its migration)
+        if (fgets(rest, sizeof rest, f)) p->playerFounded = atoi(rest) == 1;
         const Vector3 ob = { (float)ox, (float)oy, (float)oz };
         p->up = Vector3Normalize(ob);
         p->east = Vector3CrossProduct({ 0, 1, 0 }, p->up);
@@ -2703,6 +2718,33 @@ std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
 // ---- Unit tests (#1098): stone buildings need bricks; loose ground and raw stone are terrain only ----
 #include "unit_helpers.h"
 #include "inventory.h"
+
+// (#5422) The founded mark: found() sets it, createAt (generators, clients) doesn't; it survives a save; the join blob's form
+// leaves it out; playerPlots is in id order.
+TEST(PlotFounded, OnlyFoundedPlotsKeepTheMarkThroughASave) {
+    PlotSet set;
+    Plot* ruin = set.createAt(5, Vector3{ 0.0f, 100.0f, 0.0f }); // as a generator does (plotFor with create)
+    Plot* later = set.found(Vector3{ 100.0f, 0.0f, 0.0f });
+    Plot* first = set.createAt(2, Vector3{ 0.0f, 0.0f, 100.0f });
+    first->playerFounded = true;
+    for (Plot* p : { ruin, later, first }) ASSERT_GE(p->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_EQ(set.playerPlots(), (std::vector<const Plot*>{ first, later }));
+    for (const bool founded : { true, false }) {
+        FILE* f = tmpfile();
+        ASSERT_NE(f, nullptr);
+        set.save(f, 0, founded);
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 3u);
+        EXPECT_FALSE(back.byId(5)->playerFounded);
+        EXPECT_EQ(back.byId(5)->partCount(), 1);
+        EXPECT_EQ(back.byId(2)->playerFounded, founded);
+        EXPECT_EQ(back.byId(later->id)->playerFounded, founded);
+        EXPECT_EQ(back.byId(later->id)->partCount(), 1);
+    }
+}
 
 // (#3405) The micro LOD bands: the near mesh up to 48 m, the far one to 128 m, nothing past it.
 TEST(PlotMicroLod, MicroLodForSwitchesAtTheBandEdges) {

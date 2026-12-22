@@ -1,7 +1,9 @@
 #include "savemigrate.h"
 #include "saveversion.h"
 #include "plots.h"
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 
 namespace {
@@ -19,9 +21,43 @@ bool Step13to14(std::vector<std::string>& lines, MigrateContext&) {
 // 14 -> 15 (#164): a periodic source's spring line may end " p <period> <on> <phase>". A 14 file has none: nothing to rewrite.
 // 15 -> 16 (#3839): a contraption line without the move fields loads as an idle drive: nothing to rewrite.
 bool StepNothing(std::vector<std::string>&, MigrateContext&) { return true; }
+// 16 -> 17 (#5422): a player's plot header line ends " 1". A 16 file doesn't say who started a plot, so every plot is the
+// player's except those known to be generated: one holding a ruin cache or a meteorite (no player can place either), or one
+// anchored on a recorded structure site. A claim banner makes any plot the player's.
+bool Step16to17(std::vector<std::string>& lines, MigrateContext&) {
+    std::vector<PartType> palette;
+    std::vector<Vector3> sites; // structure_site directions from the body's centre
+    for (const std::string& l : lines) {
+        float x = 0, y = 0, z = 0;
+        if (l.rfind("part_palette ", 0) == 0) PartPalette_Parse(l, palette);
+        else if (sscanf(l.c_str(), "structure_site %*s %*u %f %f %f", &x, &y, &z) == 3) sites.push_back({ x, y, z });
+    }
+    for (size_t i = 0; i < lines.size(); ++i) {
+        unsigned id = 0;
+        double x = 0, y = 0, z = 0;
+        int count = 0, end = 0;
+        float fuel = 0;
+        if (sscanf(lines[i].c_str(), "plot %u %lf %lf %lf %d %f %n", &id, &x, &y, &z, &count, &fuel, &end) != 6 || end != (int)lines[i].size()) continue;
+        bool generated = false, banner = false;
+        for (int k = 0; k < count && i + 1 + k < lines.size(); ++k) {
+            const PartType t = PartPalette_MapWith(palette, atoi(lines[i + 1 + k].c_str())); // a dead slot is -1: no type
+            generated = generated || t == PartType::RuinCache || t == PartType::Meteorite;
+            banner = banner || (t < PartType::Count && ClaimBannerTier(t) >= 0);
+        }
+        const double r = sqrt(x * x + y * y + z * z);
+        if (r > 1.0)
+            for (const Vector3& s : sites) {
+                const double dx = x / r - s.x, dy = y / r - s.y, dz = z / r - s.z;
+                generated = generated || sqrt(dx * dx + dy * dy + dz * dz) * r < 1.0; // within 1 m of the site's centre
+            }
+        if (banner || !generated) lines[i] += " 1";
+    }
+    return true;
+}
 const SaveMigration kWorldStepTable[] = { { 13, "part types by name (a part_palette line)", Step13to14 },
                                           { 14, "periodic water sources (nothing to rewrite)", StepNothing },
-                                          { 15, "moving contraptions (nothing to rewrite)", StepNothing } };
+                                          { 15, "moving contraptions (nothing to rewrite)", StepNothing },
+                                          { 16, "which plots a player founded", Step16to17 } };
 const SaveMigration* const kWorldSteps = kWorldStepTable;
 constexpr int kWorldStepCount = (int)std::size(kWorldStepTable);
 
@@ -148,6 +184,28 @@ TEST(SaveReadLines, StripsCarriageReturnsOnEveryLineIncludingTheLast) {
         ASSERT_TRUE(ok);
         EXPECT_EQ(lines, (std::vector<std::string>{}));
     }
+}
+
+// (#5422) 16 -> 17: every plot is the player's but the generated ones; a claim banner makes one the player's again.
+TEST(SaveMigrate16, MarksThePlayersPlotsAndLeavesGeneratedOnes) {
+    const auto num = [](PartType t) { return std::to_string((int)t); };
+    const std::string cube = num(PartType::Cube) + " 0 0 0 0 0";
+    std::vector<std::string> lines = { "RAYLIBGAME_SAVE 16", PartPalette_Line(), "structure_site terra 7 0.0000000 1.0000000 0.0000000 ruin An old ruin",
+        "plots7 5",
+        "plot 1 100.0000 0.0000 0.0000 2 0.0", "-1", cube,                                             // a player's
+        "plot 2 0.0000 0.0000 100.0000 1 0.0", num(PartType::RuinCache) + " 0 0 0 0 0",                // a ruin's cache
+        "plot 3 0.0000 0.0000 -100.0000 1 0.0", num(PartType::Meteorite) + " 0 0 0 0 0",               // a meteorite
+        "plot 4 0.0000 60000.0000 0.0000 1 0.0", cube,                                                 // on the structure site
+        "plot 5 -100.0000 0.0000 0.0000 2 0.0", num(PartType::RuinCache) + " 0 0 0 0 0", num(PartType::ClaimBanner) + " 1 0 0 0 0" };
+    MigrateContext ctx;
+    std::string error;
+    ASSERT_TRUE(Save_Migrate(16, lines, ctx, error)) << error;
+    const auto header = [&](const char* start) { for (const std::string& l : lines) if (l.rfind(start, 0) == 0) return l; return std::string(); };
+    EXPECT_EQ(header("plot 1 "), "plot 1 100.0000 0.0000 0.0000 2 0.0 1");
+    EXPECT_EQ(header("plot 2 "), "plot 2 0.0000 0.0000 100.0000 1 0.0");
+    EXPECT_EQ(header("plot 3 "), "plot 3 0.0000 0.0000 -100.0000 1 0.0");
+    EXPECT_EQ(header("plot 4 "), "plot 4 0.0000 60000.0000 0.0000 1 0.0");
+    EXPECT_EQ(header("plot 5 "), "plot 5 -100.0000 0.0000 0.0000 2 0.0 1");
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -235,6 +235,7 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
 
     auto moving = std::make_unique<Plot>();
     SetMovingAxes(*moving);
+    moving->playerFounded = own.playerFounded; // (#5422)
     for (int i : parts) { // indices kept: machine contents, wear and furniture follow by index
         moving->putAt(i, own.parts[i]);
         if (auto it = own.damage.find(i); it != own.damage.end()) moving->damage[i] = it->second;

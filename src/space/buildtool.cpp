@@ -557,6 +557,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     RecheckLocal(body, plot); // (#1429 PR 3) a part in a structure's air cell, or in the way
     if (claim) {
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));
+        plot.playerFounded = true; // (#5422) a banner claims a generated plot too
         GameUI_Toast(TextFormat("Claimed the land %.0f m across around the banner (the map shows it)", kClaimBannerAcross[ClaimBannerTier(t)]));
     }
     BuildTool_CountArcaneTable(part);
@@ -866,7 +867,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         Plot* target = aim.plot;
         if (!target) {
             if (!body->plots) body->plots = std::make_unique<PlotSet>();
-            target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
+            target = body->plots->found(aim.newOrigin);
         }
         std::string missing;
         // (#1018) What can't be paid for stays as ghosts, built from the inventory when you come by; placing the same
@@ -887,7 +888,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         Plot* target = aim.plot;
         if (!target) {
             if (!body->plots) body->plots = std::make_unique<PlotSet>();
-            target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
+            target = body->plots->found(aim.newOrigin);
         }
         if (BuildTool_Place(*body, *target, aim.part, true)) { Audio_Play(Sfx::Build, 0.5f, 1.2f); BuildTool_NotePlacedByPlayer(*body, *target, aim.part); }
     } // LMB on a part: UpdateBreak (a short hold)

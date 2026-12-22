@@ -224,6 +224,7 @@ class Plot {
 public:
     PlotSerial serial; // (#4863) which instance this is
     uint32_t id = 0;
+    bool playerFounded = false;         // (#5422) a player started this plot (or claimed it with a banner); generated plots stay false. Saved
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
     uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
     DVec3 origin;                       // body-local, the corner of cell (0,0,0)
@@ -423,11 +424,18 @@ public:
     // A new plot anchored at a body-local point (up = radial), with this id (multiplayer, #330: a client makes the plot
     // the server made, the same frame from the same float origin). nullptr if the id is taken.
     Plot* createAt(uint32_t id, Vector3 bodyLocal);
+    // (#5422) A new plot a player founds at a body-local point: createAt with the next id, marked playerFounded.
+    Plot* found(Vector3 bodyLocal);
+    // (#5422) The players' plots of this body in ascending id: creation order, except that a plot moved between bodies
+    // (adopt) takes a new id. The server's ids are the clients'; a client's plots don't carry the flag.
+    std::vector<const Plot*> playerPlots() const;
     Plot* adopt(std::unique_ptr<Plot> plot);          // move a plot in (from another body), with a fresh id
     std::unique_ptr<Plot> release(Plot* plot);        // take one out
     int partCount() const;
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
-    void save(FILE* f, uint64_t bodyNetId = 0) const; // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan
+    // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan.
+    // founded (#5422): write the playerFounded mark; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
+    void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true) const;
     bool load(FILE* f);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:

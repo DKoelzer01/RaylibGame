@@ -1487,6 +1487,7 @@ bool Rocket_DeployStation() {
     plot->east = { 1, 0, 0 };
     plot->up = { 0, 1, 0 };
     plot->north = { 0, 0, -1 };
+    plot->playerFounded = true; // (#5422) the player founds the station
     Part np = part;
     np.origin = { 0, 0, 0 };
     plot->place(np);
