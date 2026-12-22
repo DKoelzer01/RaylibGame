@@ -8,6 +8,7 @@ layout(location = 1) in vec3 vertexNormal;
 layout(location = 2) in vec4 vertexColor;      // r: leaf (1) / bark (0), g: shade variation
 layout(location = 10) in vec4 instPosScale;    // anchor-relative body-local position, scale
 layout(location = 11) in vec4 instUpHash;      // body-local up, hash in [0, 1)
+layout(location = 12) in vec4 instWind;        // (#4858) treeWind(), written by tree_cull.comp
 
 uniform mat4 matModel;     // anchor -> render space
 uniform mat4 matViewProj;
@@ -15,7 +16,9 @@ uniform float time;
 uniform vec3 viewPos;     // the main camera (also in the depth passes, so shadows match)
 uniform float farForest;  // #745: 1 = far trees grow and darken a little so distant forests read (RAYLIBGAME_FAR_FOREST)
 uniform float treeVariationOff; // #1979: 1 = every tree of a variant alike (RAYLIBGAME_TREE_VARIATION=0, A/B)
+uniform float windInstance; // (#4858) 1: instWind holds this instance's wind (culled draws)
 #include "wind.glsl"
+#include "treewind.glsl"
 
 out vec3 fragPosition;
 out vec3 fragNormal;
@@ -59,25 +62,12 @@ void main()
     float far = farForest * smoothstep(300.0, 1400.0, length(root - viewPos));
     s *= 1.0 + 0.7 * far; // (stronger, user 2026-11-19: +70% by 1.4 km)
     vec3 v = vertexPosition * vec3(sxz, sy, sxz);
-    // Wind on leaves: a sway growing with height. With the wind field (#650) it grows with the local wind, and strong
-    // wind (storms, bursts) leans the whole tree downwind, more toward the top, swaying with the gusts. No damage.
+    // The wind (treewind.glsl) is per tree; the vertex only bends it by height.
     float leaf = vertexColor.r;
-    vec3 sway;
-    if (windOn > 0.5) {
-        vec4 w = windAt(root);
-        vec3 wl = transpose(mat3(matModel)) * w.xyz; // render -> body-local directions
-        wl -= up * dot(wl, up);
-        float speed = length(wl);
-        vec3 wdir = speed > 1e-3 ? wl / speed : t0;
-        // (#1083) Fixed sway rates (a rate growing with the speed sped the cycle up in wind and jerked the phase at every
-        // gust); the wind sets only the size, capped so storms stay subtle.
-        float amp = min(0.02 + 0.004 * speed, 0.06);
-        sway = (t0 * sin(time * 0.9 + h * 30.0) + b0 * sin(time * 0.7 + h * 17.0)) * amp * max(v.y, 0.0) * leaf;
-        float lean = 0.05 * clamp((speed - 8.0) / 12.0, 0.0, 1.2) * (1.0 + 0.35 * sin(time * 1.2 + h * 9.0));
-        sway += wdir * lean * max(v.y, 0.0) * max(v.y, 0.0);
-    } else {
-        sway = (t0 * sin(time * 0.9 + h * 30.0) + b0 * sin(time * 0.7 + h * 17.0)) * 0.04 * max(v.y, 0.0) * leaf;
-    }
+    vec4 wind = instWind;
+    if (windInstance < 0.5) wind = treeWind(root, up, t0, b0, h, mat3(matModel));
+    float y = max(v.y, 0.0);
+    vec3 sway = (t0 * wind.x + b0 * wind.y) * y * leaf + (t0 * wind.z + b0 * wind.w) * y * y;
     vec3 local = instPosScale.xyz + (t * v.x + up * v.y + b * v.z + leanDir * max(v.y, 0.0)) * s + sway * s;
     vec3 vn = vertexNormal / vec3(sxz, sy, sxz); // the scale's inverse-transpose (the small lean shear is left out)
     vec3 n = t * vn.x + up * vn.y + b * vn.z;

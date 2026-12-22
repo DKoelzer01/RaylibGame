@@ -7,7 +7,7 @@
 layout(local_size_x = 64) in;
 
 layout(std430, binding = 0) readonly buffer In { vec4 inst[]; };      // 2 vec4 per instance: pos + scale, up + hash
-layout(std430, binding = 1) writeonly buffer Out { vec4 outInst[]; };
+layout(std430, binding = 1) writeonly buffer Out { vec4 outInst[]; };   // 3 vec4 per instance: the two above, then treeWind()
 struct Cmd { uint count; uint instanceCount; uint first; uint baseInstance; };
 layout(std430, binding = 2) buffer Cmds { Cmd cmds[]; };
 
@@ -26,6 +26,11 @@ uniform mat4 prevViewProj;
 uniform mat4 prevModel;
 uniform vec3 camPos;     // render space
 uniform float hizNear;   // instances whose sphere comes this close to the camera are never Hi-Z culled (walking parallax)
+// (#4858) The wind, once per visible tree instead of once per vertex.
+uniform float time;
+uniform int windInstance;
+#include "../wind.glsl"
+#include "../treewind.glsl"
 
 // The sphere's box, projected with last frame's view, lies wholly on last frame's screen and its nearest point is
 // farther than the farthest depth drawn over its rectangle. The same test as chunk_cull.comp's (#910, #1532 notes there).
@@ -66,6 +71,14 @@ void main() {
         if (dot(planes[k].xyz, c) + planes[k].w < -r) return;
     if (hizOn == 1 && distance(c, camPos) - r > hizNear && hizOccluded((prevModel * vec4(ps.xyz, 1.0)).xyz, r)) return;
     uint o = atomicAdd(cmds[cmdIndex].instanceCount, 1u);
-    outInst[2u * o] = ps;
-    outInst[2u * o + 1u] = inst[2u * i + 1u];
+    vec4 uh = inst[2u * i + 1u];
+    outInst[3u * o] = ps;
+    outInst[3u * o + 1u] = uh;
+    vec4 wind = vec4(0.0);
+    if (windInstance == 1) {
+        vec3 up = normalize(uh.xyz); // the tree's frame as trees.vs builds it
+        vec3 t0 = normalize(cross(up, abs(up.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+        wind = treeWind(c, up, t0, cross(up, t0), uh.w, mat3(model));
+    }
+    outInst[3u * o + 2u] = wind;
 }

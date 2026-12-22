@@ -69,6 +69,7 @@ struct RenderContext {
     std::function<void(Shader&)> bindSunLighting; // binds the shadow cascades + headlamp uniforms to an enabled shader (parts, foliage)
     Shader* treeShader = nullptr;         // foliage: trees and bushes
     int treeModelLoc = -1, treeOccluderLoc = -1, treeFadeLoc = -1, treeBarkLoc = -1, treeLeafLoc = -1;
+    float treeTime = 0.0f;                // (#4858) treeShader's "time", for the wind tree_cull.comp works out
     // Shadow pass: the light box's column (render space): chunks farther than this from the axis are skipped
     // before their model matrix is worked out (radius < 0: no pre-cull).
     Vector3 cullAxisPoint{}, cullAxisDir{}; float cullAxisRadius = -1.0f;

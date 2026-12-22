@@ -20,7 +20,7 @@ vec4 windAt(vec3 p)
     if (windOn < 0.5) return vec4(0.0);
     vec3 r = p - windOrigin;
     vec2 uv = (vec2(dot(r, windE1), dot(r, windE2)) - windShift) / windPeriod;
-    vec3 s = texture(windTex, uv).rgb;
+    vec3 s = textureLod(windTex, uv, 0.0).rgb;
     float waves = s.r * 2.0 - 1.0;
     float thr = 0.80 - 0.14 * windStorm;
     float burst = smoothstep(thr, thr + 0.1, s.g);

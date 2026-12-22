@@ -10,7 +10,7 @@
 //    minus the distance the air has travelled, so gust fronts roll downwind across the grass. Two parts: rolling waves
 //    (~60 m fronts with ~15 m puffs) and rare burst cells that briefly flatten the grass (more often in storms), plus
 //    a few degrees of direction swing.
-//  - The CPU (Wind_At) and the shaders (Wind_Bind: grass.vs, trees.vs) read the same texture data and formula.
+//  - The CPU (Wind_At) and the shaders (Wind_Bind: grass.vs, trees.vs, tree_cull.comp) read the same texture data and formula.
 //  - Gameplay extras on the CPU only: terrain exposure (ridges more, hollows and lee less) and a log height profile.
 //  - RAYLIBGAME_WIND=0: off (the old regular sway).
 

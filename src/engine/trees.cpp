@@ -11,6 +11,7 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include "gpucompute.h"
+#include "wind.h"
 #include "external/glad.h"
 #include <algorithm>
 #include <cmath>
@@ -1684,7 +1685,8 @@ void TreeSystem::finishBatch() {
     // (#2133) The buffers and their VAOs live as long as the system: a rebuild refills them in place (orphaned, grown by
     // half when too small) instead of deleting and re-creating up to ~1,700 GL objects, ~3.8 ms a rebuild at 2 km.
     constexpr int stride = 8 * (int)sizeof(float);
-    auto makeVao = [](unsigned int buffer, const VariantMesh& m) {
+    constexpr int culledStride = 12 * (int)sizeof(float); // (#4858) tree_cull.comp appends the instance's wind
+    auto makeVao = [](unsigned int buffer, const VariantMesh& m, int stride) {
         const unsigned int va = rlLoadVertexArray();
         rlEnableVertexArray(va);
         rlEnableVertexBuffer(m.vboPos); rlSetVertexAttribute(0, 3, RL_FLOAT, false, 0, 0); rlEnableVertexAttribute(0);
@@ -1693,12 +1695,13 @@ void TreeSystem::finishBatch() {
         rlEnableVertexBuffer(buffer);
         rlSetVertexAttribute(10, 4, RL_FLOAT, false, stride, 0); rlEnableVertexAttribute(10); rlSetVertexAttributeDivisor(10, 1);
         rlSetVertexAttribute(11, 4, RL_FLOAT, false, stride, 4 * sizeof(float)); rlEnableVertexAttribute(11); rlSetVertexAttributeDivisor(11, 1);
+        if (stride == culledStride) { rlSetVertexAttribute(12, 4, RL_FLOAT, false, stride, 8 * sizeof(float)); rlEnableVertexAttribute(12); rlSetVertexAttributeDivisor(12, 1); }
         rlDisableVertexArray();
         rlDisableVertexBuffer();
         return va;
     };
     // Room for n instances in `buffer` (made on first use), then the data if any. True when the buffer is new.
-    auto fill = [](unsigned int& buffer, int& capacity, const float* data, int n) {
+    auto fill = [](unsigned int& buffer, int& capacity, const float* data, int n, int stride) {
         const bool made = !buffer;
         if (made) glGenBuffers(1, &buffer);
         glBindBuffer(GL_ARRAY_BUFFER, buffer);
@@ -1719,9 +1722,9 @@ void TreeSystem::finishBatch() {
                 if (!n) continue; // the buffer keeps its old contents; nothing draws it
                 if (s == 0) drawnInstances += n;
                 const VariantMesh& m = Variant(mesh, lod);
-                if (fill(vbo[s][slot], capacity[s][slot], buf[s][lod].data(), n)) vao[s][slot] = makeVao(vbo[s][slot], m);
+                if (fill(vbo[s][slot], capacity[s][slot], buf[s][lod].data(), n, stride)) vao[s][slot] = makeVao(vbo[s][slot], m, stride);
                 // #292: room for the visible instances of this slot (the set's cull writes them, #5144), and a VAO on it.
-                if (fill(culledVbo[s][slot], culledCapacity[s][slot], nullptr, n)) culledVao[s][slot] = makeVao(culledVbo[s][slot], m);
+                if (fill(culledVbo[s][slot], culledCapacity[s][slot], nullptr, n, culledStride)) culledVao[s][slot] = makeVao(culledVbo[s][slot], m, culledStride);
             }
     }
 }
@@ -1731,6 +1734,7 @@ namespace {
     ComputeProgram gTreeCull;
     int gTreeCullState = 0; // 0 untried, 1 ok, -1 unavailable
     GLint gTcN = -1, gTcCmd = -1, gTcModel = -1, gTcRadius = -1, gTcPlanes = -1;
+    GLint gTcTime = -1, gTcWind = -1; // (#4858)
     GLint gTcHizOn = -1, gTcHizTex = -1, gTcHizSize = -1, gTcHizLevels = -1, gTcPrevVP = -1, gTcPrevModel = -1, gTcCam = -1, gTcHizNear = -1; // (#2141)
     bool TreeCullReady() {
         if (gTreeCullState == 0) {
@@ -1740,6 +1744,7 @@ namespace {
                 const GLuint p = gTreeCull.id;
                 gTcN = glGetUniformLocation(p, "n"); gTcCmd = glGetUniformLocation(p, "cmdIndex"); gTcModel = glGetUniformLocation(p, "model");
                 gTcRadius = glGetUniformLocation(p, "radius"); gTcPlanes = glGetUniformLocation(p, "planes");
+                gTcTime = glGetUniformLocation(p, "time"); gTcWind = glGetUniformLocation(p, "windInstance");
                 gTcHizOn = glGetUniformLocation(p, "hizOn"); gTcHizTex = glGetUniformLocation(p, "hizTex");
                 gTcHizSize = glGetUniformLocation(p, "hizSize"); gTcHizLevels = glGetUniformLocation(p, "hizLevels");
                 gTcPrevVP = glGetUniformLocation(p, "prevViewProj"); gTcPrevModel = glGetUniformLocation(p, "prevModel");
@@ -1764,6 +1769,8 @@ int TreeSystem::visibleInstances() const {
 // (#5144) The shadow caster sets cull on the GPU too, against their cascade's light frustum: casters outside its box or
 // past its clip planes were clipped after their vertex work. RAYLIBGAME_TREE_SHADOW_CULL=0: unculled (A/B).
 static bool TreeShadowCullOn() { static const bool on = EnvFlagOr("RAYLIBGAME_TREE_SHADOW_CULL", true); return on; }
+// (#4858) tree_cull.comp works out each visible tree's wind once, not trees.vs once per vertex. =0: per vertex (A/B).
+static bool TreeWindInstanceOn() { static const bool on = EnvFlagOr("RAYLIBGAME_TREE_WIND_INSTANCE", true); return on; }
 
 void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyLod, int set) {
     set = std::clamp(set, 0, kTreeSets - 1);
@@ -1797,6 +1804,11 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         glUseProgram(gTreeCull.id);
         glUniformMatrix4fv(gTcModel, 1, GL_FALSE, MatrixToFloat(model));
+        glUniform1i(gTcWind, TreeWindInstanceOn() ? 1 : 0);
+        if (TreeWindInstanceOn()) { // (#4858) the draw shader's clock and wind: every pass gets the same values
+            glUniform1f(gTcTime, ctx.treeTime);
+            Wind_Bind(Shader{ gTreeCull.id, nullptr }, ctx.renderOrigin, 10);
+        }
         glUniform4fv(gTcPlanes, 6, (const float*)ctx.frustum->planes);
         // (#2141) Occlusion against last frame's Hi-Z pyramid (the terrain's, #134), with the placement these instances had
         // in that frame: the model then, moved by how far the anchor has moved since (a batch upload re-anchors them).
@@ -1872,6 +1884,12 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             const float kind = v < kFirstBush ? (float)(int)WoodSpeciesInfo(SpeciesOfVariant(v)).texture : IsStoneVariant(v) ? 6.0f : 5.0f; // BarkTexture 0-4
             if (kindLoc >= 0) glUniform1f(kindLoc, kind);
             if (offLoc >= 0) glUniform1f(offLoc, texOff);
+        }
+        {   // (#4858) only the culled buffer carries the wind
+            static unsigned int prog = 0;
+            static GLint windLoc = -1;
+            if (prog != ctx.treeShader->id) { prog = ctx.treeShader->id; windLoc = glGetUniformLocation(prog, "windInstance"); }
+            if (windLoc >= 0) glUniform1f(windLoc, gpuCull && culledVao[set][slot] && TreeWindInstanceOn() ? 1.0f : 0.0f);
         }
         if (gpuCull && culledVao[set][slot]) {
             glBindVertexArray(culledVao[set][slot]);

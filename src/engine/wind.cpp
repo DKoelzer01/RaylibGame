@@ -225,6 +225,15 @@ TEST(WindShaders, WindAtUsesCpuPrecomputedAxes) { // (#4858)
     EXPECT_NE(gl.find("windAxis2"), std::string::npos);
 }
 
+TEST(WindShaders, TreeWindSharedByCullAndVertex) { // (#4858) one formula for the culled and unculled draws
+    for (const char* path : { "resources/trees.vs", "resources/compute/tree_cull.comp" }) {
+        std::ifstream f(path);
+        const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        EXPECT_NE(src.find("treewind.glsl\""), std::string::npos) << path;
+        EXPECT_NE(src.find("treeWind("), std::string::npos) << path;
+    }
+}
+
 #include <cstring>
 TEST(WindVertexHoist, InstanceConstantsComputedOnce) { // (#4858) per-instance constants computed once
     auto count = [](const std::string& s, const std::string& n) {

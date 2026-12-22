@@ -819,6 +819,7 @@ void Scene::drawScene(int gamestate) {
                     RenderContext tctx = shadowCtx;
                     tctx.treeShader = &ts;
                     tctx.treeModelLoc = tdLocs.model;
+                    tctx.treeTime = now;
                     tctx.treeOccluderLoc = tctx.treeBarkLoc = tctx.treeLeafLoc = -1;
                     // Casters fade with the main view's distance fade (tree_depth.fs, #541): from the real camera.
                     tctx.treeFadeLoc = tdLocs.fade;
@@ -1310,6 +1311,7 @@ void Scene::drawScene(int gamestate) {
             RenderContext tctx = ctx;
             tctx.treeShader = &ts;
             tctx.treeModelLoc = GetShaderLocation(ts, "matModel");
+            tctx.treeTime = now;
             tctx.treeOccluderLoc = GetShaderLocation(ts, "sunOccluder");
             tctx.treeFadeLoc = GetShaderLocation(ts, "fadeEnd");
             tctx.treeBarkLoc = GetShaderLocation(ts, "barkTint");

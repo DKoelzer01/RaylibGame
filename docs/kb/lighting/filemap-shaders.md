@@ -22,6 +22,7 @@ World shaders are in `resources/` (`#version 330`); compute shaders in `resource
 | `skyphys.glsl` | sky scattering lookups for the dome |
 | `biometint.glsl` | biome colour tint |
 | `wind.glsl` | wind sway for vertex shaders |
+| `treewind.glsl` | per-tree sway (trees.vs and compute/tree_cull.comp) |
 
 **Who includes what.**
 | shader | includes | draws |
