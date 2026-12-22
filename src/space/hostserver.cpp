@@ -1268,9 +1268,10 @@ namespace {
             PlantDrops drops = TerrainTool_PlantDrops(*b, pl);
             TerrainTool_ScalePlantDrops(drops, pl, StatsOf(rm)); // (#920) the player's Woodcutting and Foraging perks
             for (const auto& [item, n] : drops.items) rm.inventory.add(item, n);
-            b->trees->remove(a.plant);
+            const double when = WorldTime();
+            b->trees->remove(a.plant, when);
             plantsSeen[b->id] = b->trees->removalsShared(); // (sent here, with who felled it)
-            SendPlants(0, b->netId, session, { { a.plant, b->trees->removals().at(a.plant) } });
+            SendPlants(0, b->netId, session, { { a.plant, when } }); // (#5337) not read back: a planted id never enters removals
             ++plantsFelled;
             if (pl.tree()) { RemoteXp(session, "chop", (double)hits); RemoteXp(session, "tree_felled"); } // (#920) Woodcutting; Foraging
             else RemoteXp(session, pl.stone() ? "loose_stone" : "bush");
