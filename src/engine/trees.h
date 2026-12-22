@@ -264,10 +264,11 @@ private:
     int count[kTreeSets][2 * kTreeMeshes] = {};
     int capacity[kTreeSets][2 * kTreeMeshes] = {}; // (#2133) instances each vbo has room for (kept between rebuilds)
     Vector3 shadowSunLocal = { 0, 0, 0 };     // (0: unknown, the caster sets use distance from the camera)
-    // Main-view GPU culling (#292): per slot of set 0, the visible instances (compacted) and its VAO; one command buffer.
-    unsigned int culledVao[2 * kTreeMeshes] = {}, culledVbo[2 * kTreeMeshes] = {};
-    unsigned int cmdBuf[2] = {}; int cmdCur = 0; // indirect commands, one buffer per cull (alternating); cmdCur = the last written
-    int culledCapacity[2 * kTreeMeshes] = {};
+    // GPU culling (#292): per set and slot, the visible instances (compacted) and its VAO. Set 0 culls against the view
+    // (and Hi-Z), sets 1-2 against their shadow cascade's light frustum (#5144).
+    unsigned int culledVao[kTreeSets][2 * kTreeMeshes] = {}, culledVbo[kTreeSets][2 * kTreeMeshes] = {};
+    unsigned int cmdBuf[kTreeSets][2] = {}; int cmdCur[kTreeSets] = {}; // indirect commands, per set one buffer per cull (alternating); cmdCur = the last written
+    int culledCapacity[kTreeSets][2 * kTreeMeshes] = {};
     // (#2141) The main view's placement in the frame it was drawn (the Hi-Z pyramid's frame, next frame): model and anchor.
     Matrix hizModel{};
     DVec3 hizAnchor{};
