@@ -18,13 +18,8 @@ bool Plan_BuildRequest(const PlanCtx& ctx, const std::string& size, const std::s
         return std::find(v.begin(), v.end(), w) != v.end();
     };
     // size and purpose go into the unfenced prompt, so ctx membership is not enough: same rule as the grammar's ids.
-    auto id = [](const std::string& w) {
-        return !w.empty() && std::all_of(w.begin(), w.end(), [](char c) {
-            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
-        });
-    };
-    if (!has(ctx.sizes, size) || !has(ctx.purposes, purpose) || !id(size) || !id(purpose)) {
-        if (err) *err = "size or purpose not in ctx or not [A-Za-z0-9_-]+";
+    if (!has(ctx.sizes, size) || !has(ctx.purposes, purpose) || !Ai_PlanWordOk(size) || !Ai_PlanWordOk(purpose)) {
+        if (err) *err = "size or purpose not in ctx or not a plan id";
         return false;
     }
     AiJson vocab;
@@ -288,6 +283,18 @@ TEST(PlanRequest, HostileWordInCtxFallsBack) {
     EXPECT_FALSE(Plan_BuildRequest(ctx, "small", hostile, &request, &err));
     EXPECT_FALSE(Plan_BuildRequest(ctx, hostile, "farm", &request, &err));
     EXPECT_FALSE(err.empty());
+    EXPECT_TRUE(request.messages.empty());
+}
+
+// #5236: a ctx id the reply parser would reject sends no request.
+TEST(PlanRequest, IdTheParserRejectsFallsBack) {
+    PlanCtx ctx = MakeCtx();
+    ctx.purposes.push_back("dry-dock");
+    ctx.sizes.push_back("9x");
+    LlmRequest request;
+    std::string err;
+    EXPECT_FALSE(Plan_BuildRequest(ctx, "small", "dry-dock", &request, &err));
+    EXPECT_FALSE(Plan_BuildRequest(ctx, "9x", "farm", &request, &err));
     EXPECT_TRUE(request.messages.empty());
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
