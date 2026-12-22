@@ -3308,6 +3308,19 @@ TEST(Structures, ProbeRiftClientAndTurnedPost) {
     }
     Structures_Reset();
     body.plots.reset();
+    {
+        auto dump = [](const char* what, const Part& p) { printf("PROBE %s: type %d origin %d %d %d orient %d material %d\n", what, (int)p.type, p.origin.x, p.origin.y, p.origin.z, p.orient, p.material); };
+        BuildSite(&world, body, *pf, kRiftTile, end, false);
+        RunJob(body, jobs.back(), 1e9);
+        jobs.clear();
+        for (const Part& p : body.plots->plots[0]->parts) dump("fallen", p);
+        Planetoid model("riftmodel", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+        model.field = pf;
+        BuildSite(&world, model, *pf, kRiftTile, end, true);
+        for (const Part& p : model.plots->plots[0]->parts) dump("whole", p);
+        Structures_Reset();
+        body.plots.reset();
+    }
     Inventory inv;
     for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
     inv.add("quartz_block", 99);
