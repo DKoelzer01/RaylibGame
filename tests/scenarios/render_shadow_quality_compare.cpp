@@ -5,7 +5,8 @@
 // inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide).
 // "shaft-high" / "shaft-minimal": down a 3 x 3 m shaft dug 10 m deep. Water is poured in the cave, the room's floorless half
 // and the shaft. "shaftparts-*": a hornhide on a block ledge 8 m down that shaft. "roofedge-*": blocks and micro blocks from
-// under an open-sided roof out into the open. "wallparts-*": blocks and micro blocks touching and 2.5 m out from a plain 5 m
+// under an open-sided roof out into the open. "roofedge-low-*": the same, tipped up to show the
+// roof, with the sun 15 degrees up behind the camera, shining in under it. "wallparts-*": blocks and micro blocks touching and 2.5 m out from a plain 5 m
 // wall, no roof, the sun on their side of it. "forest-noon-*" / "forest-dusk-*": the densest old-growth patch near the start with the sun 70 and 4 degrees
 // up (the other views: 25). Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
 #include "scenario.h"
@@ -24,7 +25,14 @@
 
 namespace {
 struct View { Vector3 eye{}, target{}, up{}; };
-struct ShadowCmpState { Vector3 home{}; View far, cave, room, shaft, forest, shaftParts, roofEdge, wallParts; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false; } S;
+struct ShadowCmpState { Vector3 home{}; View far, cave, room, shaft, forest, shaftParts, roofEdge, roofLow, wallParts; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false;
+    struct Pinned { int i = -1; Vector3 pos{}, face{}; } roomHorn, shaftHorn; } S;
+
+// The creatures of the room and shaft views, put back every frame: settling to the terrain takes them off a block floor and
+// out of the frame.
+void PinCreatures() {
+    for (const auto* p : { &S.roomHorn, &S.shaftHorn }) Animals_TestPin(p->i, p->pos, p->face); // i < 0 is ignored
+}
 
 void Level(int quality, bool minimal) { Scene_SetShadowQuality(quality); Scene_SetShadowsMinimal(minimal); }
 
@@ -79,9 +87,10 @@ void BuildRoom(ScenarioCtx& c, Vector3 spot) {
     S.room = { At(3.5f, 4.5f, 4.0f), At(-2.0f, 1.0f, -5.0f), Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))) };
     S.roomWater = At(2.5f, 1.5f, 1.5f); // over the floorless half
     const int before = Animals_Count();
-    Animals_Spawn(c.world, *c.body, "hornhide", At(2.0f, 1.0f, -3.0f), 1, false, 0.01f); // drops from above: pinned inside below
+    const Vector3 stand = At(-2.0f, 1.0f, -1.5f); // on the stone floor, in the view
+    Animals_Spawn(c.world, *c.body, "hornhide", stand, 1, false, 0.01f); // drops from above: pinned inside by PinCreatures
     if (c.check("hornhide spawned", Animals_Count() > before))
-        Animals_TestPin(Animals_Count() - 1, At(2.0f, 1.0f, -3.0f), Vector3Normalize(Vector3Subtract(At(0, 0, 0), At(1, 0, 0))));
+        S.roomHorn = { Animals_Count() - 1, stand, Vector3Normalize(Vector3Subtract(At(0, 0, 0), At(1, 0, 0))) };
 }
 
 // A ledge of blocks 8 m down the shaft with a hornhide on it: deep enough that the sun maps shade it and that Minimal's gate
@@ -97,7 +106,7 @@ void BuildShaftLedge(ScenarioCtx& c, Vector3 spot, Vector3 forward) {
     const Vector3 top = plot->toBody({ (b.x + 0.5f) * kCellSize, (b.y + 1) * kCellSize, (b.z + 0.5f) * kCellSize });
     const int before = Animals_Count();
     Animals_Spawn(c.world, *c.body, "hornhide", top, 1, false, 0.01f);
-    if (c.check("hornhide spawned in the shaft", Animals_Count() > before)) Animals_TestPin(Animals_Count() - 1, top, forward);
+    if (c.check("hornhide spawned in the shaft", Animals_Count() > before)) S.shaftHorn = { Animals_Count() - 1, top, forward };
 }
 
 // An open-sided roof over one end of a strip of floor, with blocks and micro blocks on the strip on both sides of its edge.
@@ -120,6 +129,7 @@ void BuildRoofEdge(ScenarioCtx& c, Vector3 spot) {
     c.check("roof edge placed", placed > 0);
     auto At = [&](float x, float y, float z) { return plot->toBody({ (b.x + x) * kCellSize, (b.y + y) * kCellSize, (b.z + z) * kCellSize }); };
     S.roofEdge = { At(3.0f, 6.0f, 11.0f), At(-1.0f, 2.0f, 0.0f), Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))) };
+    S.roofLow = { S.roofEdge.eye, At(-1.0f, 4.5f, 0.0f), S.roofEdge.up }; // tipped up: the roof itself in frame
 }
 
 // A plain wall 6 m long and 5 m high on a strip of floor, no roof: blocks (left) and micro blocks (right) touching it, and
@@ -176,7 +186,8 @@ SCENARIO("render/shadow-quality-compare") {
             best = r; S.haveCave = true;
             const Vector3 along = Vector3Normalize(Vector3Subtract(sp.b, sp.a));
             S.caveWater = Vector3Add(m, Vector3Scale(along, 5.0f));
-            S.cave = { m, Vector3Subtract(Vector3Add(m, Vector3Scale(along, 8.0f)), Vector3Scale(Vector3Normalize(m), 2.0f)), Vector3Normalize(m) };
+            // Looking down the passage at the floor under the pour, where the water comes to rest.
+            S.cave = { m, Vector3Subtract(S.caveWater, Vector3Scale(Vector3Normalize(m), r)), Vector3Normalize(m) };
         }
         c.check("a cave passage near the start", S.haveCave);
         const float x = 14.0f, h = f.elevation(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ay, x))));
@@ -190,7 +201,7 @@ SCENARIO("render/shadow-quality-compare") {
         e.radius = Vector3Length(e.half);
         ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
         S.shaftWater = Pt(0.0f, -14.0f, top - 8.5f);
-        S.shaft = { Pt(-3.0f, -14.0f, top + 2.0f), Pt(1.0f, -14.0f, top - 8.0f), S.home };
+        S.shaft = { Pt(-1.2f, -14.0f, top + 2.5f), Pt(1.0f, -14.0f, top - 8.0f), S.home }; // over the opening, past the rim's grass
         BuildShaftLedge(c, Pt(0.5f, -14.0f, top - 8.25f), Vector3Negate(ax));
         S.shaftParts = { Pt(-1.2f, -14.0f, top + 4.0f), Pt(0.4f, -14.0f, top - 8.0f), S.home };
         const Vector3 eave = Pt(-14.0f, 0.0f, 0.0f);
@@ -218,6 +229,7 @@ SCENARIO("render/shadow-quality-compare") {
         s.step(name + ": settle", 150.0, [view, quality, minimal, elev, sideways, idleAt](ScenarioCtx& c) {
             Level(quality, minimal);
             Sun(c, *view, elev, sideways);
+            PinCreatures();
             c.camera(view->eye, view->target, view->up);
             c.waitingFor("the view's terrain built (an idle world), then 2 s");
             if (*idleAt < 0 && c.t > 1.0 && (WorldIdle() || c.t > 90.0)) *idleAt = c.t; // a forest may keep streaming
@@ -226,6 +238,7 @@ SCENARIO("render/shadow-quality-compare") {
         s.step(name + ": grab", 30.0, [view, quality, minimal, elev, sideways, name](ScenarioCtx& c) {
             Level(quality, minimal);
             Sun(c, *view, elev, sideways);
+            PinCreatures();
             c.camera(view->eye, view->target, view->up);
             c.check(name + ": the level is set", Scene_ShadowQuality() == quality && Scene_ShadowsMinimal() == minimal);
             c.grab(name);
@@ -242,6 +255,8 @@ SCENARIO("render/shadow-quality-compare") {
     AddView("shaftparts-minimal", &S.shaftParts, 0, true);
     AddView("roofedge-high", &S.roofEdge, 2, false, 70.0f);
     AddView("roofedge-minimal", &S.roofEdge, 0, true, 70.0f);
+    AddView("roofedge-low-high", &S.roofLow, 2, false, 165.0f); // over 90: behind the camera (15 degrees up)
+    AddView("roofedge-low-minimal", &S.roofLow, 0, true, 165.0f);
     AddView("wallparts-high", &S.wallParts, 2, false, 135.0f); // over 90: behind the camera (45 degrees up), away from the wall
     AddView("wallparts-minimal", &S.wallParts, 0, true, 135.0f);
     AddView("cave-high", &S.cave, 2, false);
