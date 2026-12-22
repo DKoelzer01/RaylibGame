@@ -183,6 +183,8 @@ extern "C" {
     extern PfnGetIntegerv glad_glGetIntegerv;
     typedef void (*PfnDepthFunc)(unsigned int);
     extern PfnDepthFunc glad_glDepthFunc;
+    typedef void (*PfnDepthRange)(double, double);
+    extern PfnDepthRange glad_glDepthRange; // (#4884) the late sky dome
 }
 // Hand the queued commands to the GPU now (pass boundaries): without this the driver held the whole frame
 // until the swap, so the GPU only started once the CPU had finished submitting, and CPU and GPU ran one
