@@ -150,7 +150,7 @@ SCENARIO("net/team-store") {
         c.lt("s from dave's join to his store (it comes with the join, not the 5 s resend)", c.t - S.daveJoinedAt, 1.0);
         S.carolStoresBefore = S.carol.teamStores;
         NetClient_SendChat(S.bob, "/team invite carol");
-        S.invited = true; S.t0 = c.t;
+        S.invited = true; S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("carol joins bob's team: the new team's store, with her old research merged in", 15.0, [](ScenarioCtx& c) {

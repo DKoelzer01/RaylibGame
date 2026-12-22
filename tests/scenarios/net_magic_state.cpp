@@ -96,7 +96,7 @@ SCENARIO("net/magic-state") {
         c.near("bob's pool", S.bob.magic.pool, 62.5, 0.5);
         c.eq("three studies of the storm node", Studied(S.bob), 3);
         S.sentAfterFirst = Host_MagicStatesSent();
-        S.t0 = c.clock;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("an unchanged state is not sent again", 6.0, [](ScenarioCtx& c) {
@@ -175,7 +175,7 @@ SCENARIO("net/magic-state") {
         S.strainBefore = Strain(id);
         // One dirt, then the whole slot twice, all in one tick: two dirt are taken and two are charged.
         for (int count : { 1, 0, 0 }) NetClient_MachineAction(S.bob, S.bodyNet, S.plotId, S.circle, 5, "", count, slot, 1);
-        S.t0 = c.clock;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("the takes strain bob once for what was taken", 15.0, [](ScenarioCtx& c) {
