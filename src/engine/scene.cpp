@@ -7,6 +7,7 @@
 #include "wind.h"
 #include "gpumem.h"
 #include "headless.h"
+#include "instancebatch.h"
 #include "ores.h"
 #include "particles.h"
 #include "plots.h"
@@ -589,6 +590,7 @@ static WaterLocs& WaterLocsFor(Shader& s) {
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
+    opaqueDrawn = 0; // (#4839) reset each frame
     PROFILE_FUNCTION();
     ++gUniformFrame; // (#4854) per-item uniform locations are fetched afresh each frame
 
@@ -1256,6 +1258,32 @@ void Scene::drawScene(int gamestate) {
             ctx.waterHandLoc = Lw.hfMode;
         };
         prepareWater();
+        static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
+        // The water's copy of the opaque scene as drawn so far (colour and depth, with this view's matrix): resolves it, binds it
+        // and sets ssrOn for both water programs, off when `want` is false or there is no copy.
+        auto bindWaterCopy = [&](bool want) {
+            unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
+            const bool ssr = want && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
+            const int on = ssr ? 1 : 0;
+            if (ssr) {
+                rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
+                rlActiveTextureSlot(17); rlEnableTexture(sd);
+                rlActiveTextureSlot(0);
+            }
+            for (Shader* s : { &water.shader, &waterSurface.shader }) { // the height surface's program too, when loaded (#3451)
+                if (s->id == 0) continue;
+                Shader& ws = *s;
+                WaterLocs& L = WaterLocsFor(ws);
+                if (UniformGateSet(L.vSsrOn, on)) SetShaderValue(ws, L.ssrOn, &on, SHADER_UNIFORM_INT);
+                if (!ssr) continue;
+                const int u13 = 16, u14 = 17;
+                const float size[2] = { (float)sw, (float)sh };
+                SetShaderValue(ws, L.ssrColor, &u13, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, L.ssrDepth, &u14, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, L.ssrSize, size, SHADER_UNIFORM_VEC2);
+                SetShaderValueMatrix(ws, L.ssrViewProj, MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
+            }
+        };
         if (!farBodies.empty() || farExtra) {
             if (!revZ) {
                 EndMode3D();
@@ -1265,6 +1293,16 @@ void Scene::drawScene(int gamestate) {
             const Frustum farFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
             ctx.frustum = &farFrustum;
             for (Object* o : farBodies) o->draw(ctx);
+            // (#5415) The far sea reads its thickness from the depth copy: copy this frame's far terrain first. The texture left
+            // from the last frame is normally its end-of-frame depth resolve (Hi-Z, on by default), which holds the sea's own
+            // depth: stale by a frame, so the sea over a shallow bed changed from frame to frame. Only when a far body will draw
+            // water (drawTransparent's early returns): the resolve is two full-size blits.
+            const bool farSea = std::any_of(farBodies.begin(), farBodies.end(), [&](const Object* o) {
+                const Planetoid* p = dynamic_cast<const Planetoid*>(o);
+                return p && p->isActive && !p->useFarSphere(ctx)
+                    && std::any_of(p->drawList.begin(), p->drawList.end(), [](const Chunk* c) { return c->waterMesh.vaoId != 0 && !c->fadeOut; });
+            });
+            if (farSea) bindWaterCopy(ssrAllowed && revZ);
             BeginWaterStencil(); // the sea too (a planet seen from orbit is a far body)
             rlDisableBackfaceCulling();
             for (Object* o : farBodies) o->drawTransparent(ctx);
@@ -1412,9 +1450,26 @@ void Scene::drawScene(int gamestate) {
         }
         GpuTimer_Mark("grass");
         KickGpu();
+        // Extra drawing (animals, machine details, particles) gets the frame's lighting: sun shadows and the headlamp
+        // binder, sun, ambient and fog (InstanceBatch uses them).
+        frameLighting = setFoliageLighting;
+        frameSun = lightDirection; frameAmbient = effAmbient; frameFog = effFog; frameFogDensity = effFogDensity; frameAmbientUp = hemiUp;
+        frameFogShell = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z, atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
+        frameFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection())); // (#2140) this pass's planes
+        // A/B switch: RAYLIBGAME_FRAME_CULL=0 draws these paths as before (distance cuts only).
+        static const bool frameCull = [] { const char* e = getenv("RAYLIBGAME_FRAME_CULL"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_FRAME_CULL"); }();
+        frameFrustumOn = frameCull;
+        // (#4839) The opaque world drawing (animals, machines, avatars, crops: submitted and flushed) runs before the SSR copy and
+        // the depth-writing water pass, or the water surface hides what stands in it. onDraw3D keeps the translucent rest.
+        if (onDrawOpaque3D) onDrawOpaque3D();
+        InstanceBatch_Flush(*this); // anything submitted outside the callback
+        ArtDraw_Flush(*this); // (#2454, #4839) the art models submitted before the shadow pass, before the water pass too
+        opaqueDrawnBeforeWater = opaqueDrawn; // (#4839) test hook: sampled where the SSR copy and the water begin
         // (#4884) The dome is a cube a few metres from the camera (skybox.vs), so the late draw pins its depth to the far
         // plane (0 in reverse-Z) with the depth range: GEQUAL then keeps it to the pixels nothing opaque wrote depth to.
         if (skyLate) {
+            rlDrawRenderBatchActive(); // (#4839) batched opaque geometry writes its depth before the dome tests it
+            GpuTimer_Mark("3d:flush");  // (#4839) the flushes above are not charged to "sky"
             int prevFunc = 0x0201; // GL_LESS, only if the query is missing
             if (glad_glGetIntegerv) glad_glGetIntegerv(0x0B74, &prevFunc); // GL_DEPTH_FUNC
             glad_glDepthFunc(0x0206); // GL_GEQUAL
@@ -1439,10 +1494,6 @@ void Scene::drawScene(int gamestate) {
         // matrix; the water shader marches its reflected ray through the depth and falls back to the sky. Reverse-Z only
         // (the resolve targets exist there). RAYLIBGAME_WATER_SSR=0: off.
         {
-            static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
-            unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
-            const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
-            const int on = ssr ? 1 : 0;
             // (#3446) Opacity and tint from the water's thickness (the depth copy here, else the vertex depth). Same switch as the
             // mesher's depth floor (voxel.cpp): RAYLIBGAME_WATER_THICKNESS=0 is the old shading.
             static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
@@ -1455,27 +1506,15 @@ void Scene::drawScene(int gamestate) {
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
-            if (ssr) {
-                rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
-                rlActiveTextureSlot(17); rlEnableTexture(sd);
-                rlActiveTextureSlot(0);
-            }
+            bindWaterCopy(ssrAllowed && revZ);
             for (Shader* s : { &water.shader, &waterSurface.shader }) { // the height surface's program too, when loaded (#3451)
                 if (s->id == 0) continue;
                 Shader& ws = *s;
                 WaterLocs& L = WaterLocsFor(ws);
-                if (UniformGateSet(L.vSsrOn, on)) SetShaderValue(ws, L.ssrOn, &on, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFarCalm, farCalm)) SetShaderValue(ws, L.farCalm, &farCalm, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vThickOn, thickOn)) SetShaderValue(ws, L.thickOn, &thickOn, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFilmDrape, filmDrape)) SetShaderValue(ws, L.filmDrape, &filmDrape, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vCausticsOn, causticsOn)) SetShaderValue(ws, L.causticsOn, &causticsOn, SHADER_UNIFORM_INT);
-                if (!ssr) continue;
-                const int u13 = 16, u14 = 17;
-                const float size[2] = { (float)sw, (float)sh };
-                SetShaderValue(ws, L.ssrColor, &u13, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, L.ssrDepth, &u14, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, L.ssrSize, size, SHADER_UNIFORM_VEC2);
-                SetShaderValueMatrix(ws, L.ssrViewProj, MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
             }
         }
         // Transparent pass (sea surfaces) after everything opaque. Depth writes stay on: where LOD
@@ -1506,17 +1545,7 @@ void Scene::drawScene(int gamestate) {
             }
         }
         GpuTimer_Mark("water");
-        // Extra drawing (animals, machine details, particles) gets the frame's lighting: sun shadows and the headlamp
-        // binder, sun, ambient and fog (InstanceBatch uses them).
-        frameLighting = setFoliageLighting;
-        frameSun = lightDirection; frameAmbient = effAmbient; frameFog = effFog; frameFogDensity = effFogDensity; frameAmbientUp = hemiUp;
-        frameFogShell = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z, atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
-        frameFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection())); // (#2140) this pass's planes
-        // A/B switch: RAYLIBGAME_FRAME_CULL=0 draws these paths as before (distance cuts only).
-        static const bool frameCull = [] { const char* e = getenv("RAYLIBGAME_FRAME_CULL"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_FRAME_CULL"); }();
-        frameFrustumOn = frameCull;
         if (onDraw3D) onDraw3D();
-        ArtDraw_Flush(*this); // (#2454) the art models submitted before the shadow pass, with the same lighting
         // (#2581 PR 2) alpha = translucent coverage, for the composite's AO. A/B: RAYLIBGAME_TRANSLUCENT_COVERAGE=0.
         static const bool coverage = [] { const char* e = getenv("RAYLIBGAME_TRANSLUCENT_COVERAGE"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_TRANSLUCENT_COVERAGE"); }();
         if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();

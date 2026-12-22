@@ -170,6 +170,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "avatar.h"
 #include "damagenumbers.h" // (#3388)
 #include "footsteps.h"
+#include "playersounds.h"
 #include "remoteactions.h"
 #include "soundscape.h"
 #include "watercaves.h"
@@ -2045,7 +2046,8 @@ int main(int argc, char** argv)
     int loadFrames = 0;
     int seenSpawns = 0;
     // GPU timer marks between the groups (no-ops unless timing; the culling audit's per-path costs).
-    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world); swedbg::Draw3D(world);
+    world.onDrawOpaque3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); GpuTimer_Mark("3d:instances"); }; // (#4839) before the water pass
+    world.onDraw3D = [&world] { Belts_DrawIcons(world); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world); swedbg::Draw3D(world);
         if (player.nearest) Blueprint_DrawGhosts(*player.nearest, world.renderOrigin, player.nearest->toLocal(world.camera.position)); }; // (#1018) blueprint ghosts
     // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
     // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).
@@ -15421,6 +15423,7 @@ int main(int argc, char** argv)
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts
         if (!gHeadless) Footsteps_Update(world, player, gAvatars, GetFrameTime()); // (#1240) steps, landings, their noise
+        if (!gHeadless) PlayerSounds_Update(world, player, survival, !loading && !ship.piloted && !Rocket_Boarded(), loading && entryLoad); // (#5252) jump, jetpack, strokes, damage, death
         if (!gHeadless) RemoteActionSounds_Update(gAvatars, GetTime()); // (#3916) remote players' swing cues
         if (!gHeadless) Soundscape_Update(world, GetFrameTime()); // (#1241) ambience beds, rain, wind, the suit's muffle
         if (!gHeadless) WaterCaves_Update(world, GetFrameTime()); // (#1242) rivers, flowing water, cave drips, mouth wind, rumble

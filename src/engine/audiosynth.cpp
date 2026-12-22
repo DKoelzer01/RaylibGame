@@ -1,4 +1,5 @@
 #include "audiosynth.h"
+#include "audiosynth_space.h"
 
 #include <algorithm>
 #include <cmath>
@@ -223,6 +224,7 @@ namespace {
 }
 
 bool AudioSynth_Machine(const std::string& name, unsigned seed, std::vector<float>& out) {
+    if (name.rfind("space_", 0) == 0) return AudioSynth_Space(name, seed, out); // (#5257)
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> n(-1.0f, 1.0f), u(0.0f, 1.0f);
     float lp = 0.0f, lp2 = 0.0f, pop = 0.0f, grain = 0.0f, clank = 0.0f, clankT = 1.0f, clankF = 0.0f;
