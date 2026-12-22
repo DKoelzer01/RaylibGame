@@ -11604,7 +11604,9 @@ int main(int argc, char** argv)
             GpuTimer_Mark("w-sim-pre");                          // (benches: the fluid's own share below)
             {
             MAIN_BUDGET("fluids", 1.0);
-            Fluid::Update(world, simDt);                         // flowing water: commands in, a step job, meshes up
+            Fluid::Focus localFocus;                             // (#3757) this machine's player, for the far-skip
+            if (player.nearest) localFocus = { player.nearest->id, player.nearest->toLocalD(player.position) };
+            Fluid::Update(world, simDt, player.nearest ? &localFocus : nullptr); // flowing water: commands in, a step job, meshes up
             GpuTimer_Mark("fluid");                              // its GPU step dispatches and readback (#642 perf)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }

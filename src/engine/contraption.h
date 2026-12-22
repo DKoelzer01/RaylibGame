@@ -36,6 +36,7 @@ constexpr int kQuarterTurn = kContraptionUnit; // a bearing's progress units per
 constexpr int kFullTurn = 4 * kQuarterTurn;
 // GUESS (#3839): a quarter turn in about 4.3 s (~21 degrees a second), untuned.
 constexpr int kBearingStep = 4;                // units per sim tick; divides kQuarterTurn
+constexpr int kPistonRetryTicks = 15; // a refused or blocked lift is tried again this many sim ticks later (4 a second)
 
 // (#3839) What the drive would lift with the piston `progress` units out: the parts connected to the cell in front of it
 // (1 + progress / 1024 cells along a piston's facing; the next cell for a bearing), all three axes, never through the drive. False with the reason in `why`
@@ -57,6 +58,7 @@ struct Contraption {
     int team = 0;           // (slice c) claims
     uint64_t vehicleNetId = 0; // while moving: the body carrying the parts
     const char* said = nullptr; // runtime only: the last refusal told to the player
+    int wait = 0;               // runtime only: ticks until a refused lift is tried again
     double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres (a piston's)
 };
 
