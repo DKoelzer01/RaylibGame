@@ -3169,7 +3169,9 @@ void Animals_LockOnView(Scene& world, float dt) {
     const int i = gLockNet ? IndexOfNet(gLockNet) : -1;
     Planetoid* here = player.nearest;
     if (i < 0 || !here || player.flyMode) { gLockPrevNet = 0; return; }
-    const Vector3 to = Vector3Subtract(here->toWorld(AnimalCentre(animals[i])), world.camera.position);
+    // (#1712) The creature where it is drawn, from the eye as drawn: the last step's position against a camera between steps
+    // (or last frame's) made the bearing, and so the view, shake with the frame time.
+    const Vector3 to = Vector3Subtract(DrawnCentre(world, *here, animals[i]), world.camera.position);
     // (#1216 playtest: "does not lock to the enemy hard enough when strafing sideways") The ease alone trails a target whose
     // bearing keeps turning (strafing at 5 m/s, 3 m away: ~1.7 rad/s x 0.12 s = ~11 degrees behind). First the view turns
     // with the bearing's own change since last frame, then the ease takes out what is left of the offset.
