@@ -485,6 +485,12 @@ namespace {
         }
     }
 
+    // (#4024) A flight event reads by caption; captions are not drawn over an open window, so a toast too.
+    void Report(const char* caption, const char* toast = nullptr) {
+        Subtitles_Event(caption, true, nullptr, Audio_GetListener());
+        if (GameUI_InventoryOpen()) GameUI_Toast(toast ? toast : caption);
+    }
+
     // The part on the leading face (furthest along the airflow) burns away if it stays past its heat
     // limit; heat shield tiles (and the rocket parts' own alloys) survive a re-entry, wood does not.
     void Heat(Plot& plot, Vector3 into, float h) {
@@ -508,9 +514,9 @@ namespace {
             Rocket_DamagePart(plot, lead, 0.25f);
             if (cockpit) plot.damage[lead] = std::min(plot.damage[lead], 0.9f);
             if (plot.damage[lead] > before) {
-                Subtitles_Event(TextFormat("The %s is overheating", PartName(plot.parts[lead].type)), true, nullptr, Audio_GetListener()); // (#4024) the numbers: the HUD's temperature
-                if (const int stall = Audio_Sound("machine_stall"); stall >= 0) // (#4024) the overheat carries by a machine-trouble cue too
-                    Audio_PlaySound(stall, AudioBus::Machines, AudioPriority::Normal, 0.5f, 1.0f);
+                Report(TextFormat("The %s is overheating", PartName(plot.parts[lead].type)), // (#4024) the numbers: the HUD's temperature
+                       TextFormat("The %s is overheating: %.0f%% damaged (%.0f C, it takes %.0f C)", PartName(plot.parts[lead].type), plot.damage[lead] * 100.0f, temperature, limit));
+                Audio_PlayOn(Sfx::Error, AudioBus::Machines, AudioPriority::Normal, 0.6f, 0.5f); // (#4024) a low buzz, either engine, no caption of its own
                 ++damage;
             }
             overheat = 0.0;
@@ -702,17 +708,17 @@ namespace {
         const float safe = 4.0f + 1.5f * std::min(4, st.legs);
         lastTouchdown = speed;
         if (tilt < 35.0f || speed < 3.0f) {
-            if (speed > 2.5f * safe) { Damage(*plot, true); Subtitles_Event("Crash landing: legs and engines broken", true, nullptr, Audio_GetListener()); }
-            else if (speed > safe) { Damage(*plot, false); Subtitles_Event("Hard landing: landing legs broken", true, nullptr, Audio_GetListener()); }
-            else Subtitles_Event("Touchdown", true, nullptr, Audio_GetListener());
-            Audio_Play(Sfx::Build, 0.6f, 0.5f);
+            // (#4024) Three sounds, so a crash, a hard landing and a clean one tell apart with subtitles off.
+            if (speed > 2.5f * safe) { Damage(*plot, true); Report("Crash landing: legs and engines broken"); Audio_Play(Sfx::Dig, 1.0f, 0.25f); }
+            else if (speed > safe) { Damage(*plot, false); Report("Hard landing: landing legs broken"); Audio_Play(Sfx::Dig, 0.9f, 0.8f); }
+            else { Report("Touchdown", TextFormat("Touchdown at %.1f m/s", speed)); Audio_Play(Sfx::Build, 0.6f, 0.5f); }
             Land(world, *ground);
         } else {
             // Toppling or sideways: bounce off and keep going.
             const float vn = Vector3DotProduct(vrel, gup);
             if (vn < 0.0f) vel = Vector3Subtract(vel, Vector3Scale(gup, vn * 1.3f));
             angVel = Vector3Scale(angVel, 0.5f);
-            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); Subtitles_Event("Impact: parts broken", true, nullptr, Audio_GetListener()); Audio_Play(Sfx::Dig, 0.8f, 0.5f); } // (#4024) the impact carries by a low crunch
+            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); Report("Impact: parts broken"); Audio_Play(Sfx::Dig, 0.8f, 0.5f); } // (#4024) the impact carries by a low crunch
         }
     }
 
@@ -1773,6 +1779,7 @@ TEST(AudioToastCues, OverheatIsACaptionNotAToast) { // (#4024)
     const SubtitleLevel lvl = Subtitles_Level();
     Subtitles_SetLevel(SubtitleLevel::Important);
     temperature = 5000.0f;
+    leadLimit = 1e9f; // Heat() must set it
     const int t0 = GameUI_TestToastCount();
     Heat(plot, Vector3{ 0.0f, 1.0f, 0.0f }, 2.0f);
     EXPECT_EQ(GameUI_TestToastCount(), t0);
@@ -1785,7 +1792,7 @@ TEST(AudioToastCues, OverheatIsACaptionNotAToast) { // (#4024)
 }
 
 TEST(AudioToastCues, RocketCueNamesResolve) {
-    EXPECT_TRUE(Audio_HasProcedural("machine_stall")) << "the overheat cue (#4024)";
+    EXPECT_STREQ(Audio_SfxName(Sfx::Error), "error") << "the overheat cue (#4024)";
     EXPECT_STREQ(Audio_SfxName(Sfx::Dig), "dig") << "the impact cue (#4024)";
     EXPECT_LT((int)Sfx::Dig, (int)Sfx::Count);
 }
