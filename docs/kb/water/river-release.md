@@ -1,6 +1,6 @@
 ---
 id: water.river-release
-title: Released river reaches: how a dam or a dig turns river water into simulated water
+title: "Released river reaches: how a dam or a dig turns river water into simulated water"
 kind: subsystem
 area: water
 topics: [rivers, dams, springs]

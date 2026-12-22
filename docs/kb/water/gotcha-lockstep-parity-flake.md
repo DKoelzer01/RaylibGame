@@ -8,7 +8,7 @@ sources: ["#3427", "#3417", "#3418", "PR #3422", "src/engine/fluid.h:DrawnCurren
 paths: [src/engine/fluid.cpp, src/engine/voxel.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-10 92d03199 kb-review (unverified: flake status after #3440)
+verified: "2026-12-10 92d03199 kb-review (unverified: flake status after #3440)"
 status: draft
 ---
 

@@ -1,6 +1,6 @@
 ---
 id: water.switch-fluid-cpu
-title: FLUID_CPU: run the fluid step on the CPU kernel
+title: "FLUID_CPU: run the fluid step on the CPU kernel"
 kind: switch
 area: water
 topics: [fluids, env, parity]

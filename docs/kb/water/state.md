@@ -1,6 +1,6 @@
 ---
 id: water.state
-title: Where water and body frames stand: open problems and known failures
+title: "Where water and body frames stand: open problems and known failures"
 kind: state
 area: water
 topics: [status, open-problems]
