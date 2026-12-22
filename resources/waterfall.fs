@@ -11,6 +11,7 @@ uniform vec3 ambient;
 uniform vec3 fogColor;
 uniform float fogDensity;
 uniform vec3 viewPos;
+uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the whole distance)
 
 out vec4 finalColor;
 
@@ -55,7 +56,15 @@ void main() {
     col *= ambient + vec3(light);
     col = clamp(col, 0.0, 1.2);
     float dist = length(viewPos - fragPosition);
-    float fogF = 1.0 - exp(-dist * fogDensity);
+    float fogDist = dist; // (#4844) only the part of the view ray inside the air
+    if (fogShell.w > 0.0) {
+        vec3 rd = (fragPosition - viewPos) / max(dist, 1e-3);
+        vec3 oc = viewPos - fogShell.xyz;
+        float b = dot(oc, rd), cc = dot(oc, oc) - fogShell.w * fogShell.w, disc = b * b - cc;
+        float t0 = disc > 0.0 ? -b - sqrt(disc) : 0.0, t1 = disc > 0.0 ? -b + sqrt(disc) : 0.0;
+        fogDist = max(0.0, min(t1, fogDist) - max(t0, 0.0));
+    }
+    float fogF = 1.0 - exp(-fogDist * fogDensity);
     col = mix(col, fogColor, clamp(fogF, 0.0, 1.0));
     finalColor = vec4(col, alpha * fragColor.g); // g: fades in from the far range (#612)
 }
