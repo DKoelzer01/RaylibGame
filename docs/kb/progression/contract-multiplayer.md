@@ -1,6 +1,6 @@
 ---
 id: progression.contract-multiplayer
-title: The factory in multiplayer: who owns what, what goes on the wire
+title: "The factory in multiplayer: who owns what, what goes on the wire"
 kind: contract
 area: progression
 areas: [progression, ui-ux]

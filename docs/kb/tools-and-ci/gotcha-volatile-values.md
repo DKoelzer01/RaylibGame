@@ -7,6 +7,7 @@ topics: [kb, cards, protocol]
 sources: [docs/notes/sessions.md, src/space/researchgate.h]
 paths: [docs/notes/sessions.md, src/space/researchgate.h]
 confidence: code-verified
+supersedes: []
 verified: 2026-12-12 aa99a59b Tools and CI
 status: draft
 ---
