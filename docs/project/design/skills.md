@@ -34,7 +34,9 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
   Level 99 opens the skill's signature capstone and a cosmetic mark.
 - Past 99: each level gives a point for infinite perks with greatly diminished returns: bonus = max x (1 - 0.97^n)
   (GUESS), several per skill; the XP cost also doubles every 7 levels.
-- Synergy perks need two skills at 30+ (e.g. spear and shield).
+- Synergy perks need two skills at 30+ (e.g. spear and shield). Built (#3362): Phalanx (Polearms + Shields), Juggernaut
+  (Blunt + Armour), Skirmisher (Knives and Unarmed + Thrown), `synergy` rows in skills.txt, no point cost, numbers GUESS.
+  Riposte would come next.
 - Abilities cost stamina (or power) and have a cooldown; one per held weapon, bound from the family's learned abilities.
 - Respec: the craftable item (2026-11-18), refunding points inside one skill.
 
@@ -144,6 +146,13 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
   (Polearms, thrown-spear damage), every tier 4+ node. (Projectile speed, crit chance and damage, and arrow and thrown recovery
   are built: "Cheap stat nodes" below.)
 - Test: unit `SkillsCombat.RangedSkillMapping`, `SkillsCombatData.*`, `SkillPlayRanged.*`, `Ranged.*`; scenario `skills/ranged-xp`.
+
+## Built: upper tiers for the gathering, movement and building trees (#3361 slice 1)
+Excavation, Woodcutting, Foraging, Farming, Building, Athletics and Survival have tier 4 and tier 5 passives (15 ranks of 1%;
+wear, hunger and cold 10 ranks of 2%) and infinite perks (max 10-20%), only on stats the game already reads. All numbers
+GUESS. No keystones, abilities or capstones; no save or protocol change.
+- Joined players: hunger, cold and fall_safe perks do not act for them (survival.cpp reads them for the local player only).
+- Test: unit `SkillsData.TheOldTreesReachTheUpperTiers`.
 
 ## Open questions
 - All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).

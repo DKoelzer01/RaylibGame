@@ -1,6 +1,6 @@
 // craft/tools-from-scratch (#1723): a new survival player, holding only gathered materials (and, for the metal tools, the
-// head made at the anvil), makes a stone pickaxe, axe and sword, then a bronze pickaxe and an iron axe. No handle or binding
-// is given. Each tool goes the Crafting screen's way: the shape's cell (drawn when one of its recipes is known) opens the
+// head made at the anvil), knaps every stone head and makes all ten stone tools and weapons, then a bronze pickaxe, an
+// iron axe, a steel pickaxe and a steel sword. No handle or binding is given. Each tool goes the Crafting screen's way: the shape's cell (drawn when one of its recipes is known) opens the
 // assembly window, whose part buttons craft a missing part and put it in its slot, then Assemble.
 #include "scenario.h"
 #include "assemblywin.h"
@@ -37,13 +37,24 @@ bool Press(ScenarioCtx& c, AssemblyWin& w, AssemblyPartSlot slot, const std::str
     }
     return c.check("the window lists " + part, false);
 }
+// The player's handles and bindings: what the class still lacks comes from the recipe list first (a slot's button only
+// fills while one is held, and Assemble needs the slot's full count).
+bool HaftParts(ScenarioCtx& c, const std::string& part, int need) {
+    while (inventory.count(part) > 0 && inventory.count(part) < need)
+        if (!Hand(c, part)) return false;
+    return true;
+}
 void Make(ScenarioCtx& c, const std::string& cls, const std::string& material, const std::string& head, bool binding) {
     if (!c.check("the Crafting screen shows a cell for " + cls, CellShown(cls))) return;
+    std::string headPart;
+    int heads = 0, handles = 0, bindings = 0;
+    if (!c.check(cls + " has assembly slots", AssemblyWin_SlotDef(cls, headPart, heads, handles, bindings))) return;
     AssemblyWin w;
     w.cls = cls;
     if (!Press(c, w, AssemblyPartSlot::Head, head)) return;
-    if (!Press(c, w, AssemblyPartSlot::Handle, "wood_handle")) return;
-    if (binding && !Press(c, w, AssemblyPartSlot::Binding, "fibre_binding")) return;
+    if (!HaftParts(c, "wood_handle", handles) || !Press(c, w, AssemblyPartSlot::Handle, "wood_handle")) return;
+    if (binding && bindings > 0 &&
+        (!HaftParts(c, "fibre_binding", bindings) || !Press(c, w, AssemblyPartSlot::Binding, "fibre_binding"))) return;
     InvSlot out;
     AssemblyWhy why = AssemblyWhy::NoRoom;
     const bool made = AssemblyWin_Assemble(w, inventory, out, &why);
@@ -61,31 +72,41 @@ SCENARIO("craft/tools-from-scratch") {
         terrainTool.creative = false;
         inventory.clear();
         GameUI_ShowScreen(GameScreen::Crafting);
-        inventory.add("stone", 12);
-        inventory.add("oak_log", 3);
-        inventory.add("fibre", 8);
-        Hand(c, "oak_planks", 3);
-        Hand(c, "stone_pick_head");
-        Hand(c, "stone_axe_head");
-        Hand(c, "stone_blade"); // one blade: the sword takes two, the second comes out of the next stone
-        Hand(c, "stone_blade");
+        inventory.add("stone", 40);
+        inventory.add("oak_log", 8);
+        inventory.add("fibre", 20);
+        Hand(c, "oak_planks", 8);
+        // Every stone head is knapped by hand. Six blades: one for the knife, two for the sword, three for the greatsword.
+        for (const char* head : { "stone_pick_head", "stone_shovel_head", "stone_axe_head", "stone_hoe_head",
+                                  "stone_hammer_head", "stone_spearhead", "stone_mace_head" })
+            Hand(c, head);
+        Hand(c, "stone_blade", 6);
         return true;
     });
-    s.step("stone pickaxe, axe and sword", 10.0, [](ScenarioCtx& c) {
+    s.step("every stone tool and weapon", 10.0, [](ScenarioCtx& c) {
         if (c.t < 0.5) return false;
         Make(c, "tool_pickaxe", "stone", "stone_pick_head", true);
+        Make(c, "tool_shovel", "stone", "stone_shovel_head", true);
         Make(c, "tool_axe", "stone", "stone_axe_head", true);
+        Make(c, "tool_hoe", "stone", "stone_hoe_head", true);
+        Make(c, "tool_hammer", "stone", "stone_hammer_head", true); // the anvil's first hammer
+        Make(c, "weapon_knife", "stone", "stone_blade", false);
         Make(c, "weapon_sword", "stone", "stone_blade", false);
+        Make(c, "weapon_greatsword", "stone", "stone_blade", false);
+        Make(c, "weapon_spear", "stone", "stone_spearhead", false);
+        Make(c, "weapon_mace", "stone", "stone_mace_head", false);
         return true;
     });
-    s.step("a bronze pickaxe and an iron axe", 10.0, [](ScenarioCtx& c) {
+    s.step("bronze, iron and steel tools from their anvil heads", 10.0, [](ScenarioCtx& c) {
         if (c.t < 0.5) return false;
         inventory.add("bronze_pick_head", 1); // cast and finished at the kiln and anvil
-        inventory.add("iron_axe_head", 1);    // forged at the anvil
-        // A slot's button only fills while one is held, so a second handle comes from the recipe list.
-        Hand(c, "wood_handle", 2);
+        inventory.add("iron_axe_head", 1);    // forged at the anvil, as are the steel ones
+        inventory.add("steel_pick_head", 1);
+        inventory.add("steel_blade", 2);
         Make(c, "tool_pickaxe", "bronze", "bronze_pick_head", false);
         Make(c, "tool_axe", "iron", "iron_axe_head", false);
+        Make(c, "tool_pickaxe", "steel", "steel_pick_head", false);
+        Make(c, "weapon_sword", "steel", "steel_blade", false);
         GameUI_ToggleInventory();
         return true;
     });

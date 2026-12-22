@@ -2,6 +2,8 @@
 #include "imgui.h"
 #include "inventory.h"
 #include "recipebook.h"
+#include <algorithm>
+#include <cfloat>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -215,7 +217,8 @@ std::string AssemblyWin_WhyText(AssemblyWhy why) {
 static std::string note;
 
 void AssemblyWin_Draw(AssemblyWin& w) {
-    if (!ImGui::Begin("Assemble", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
+    if (!ImGui::Begin("Assemble", nullptr, flags)) {
         ImGui::End();
         return;
     }
@@ -232,6 +235,14 @@ void AssemblyWin_Draw(AssemblyWin& w) {
     const char* name[3] = { "Head", "Handle", "Binding" };
     int counts[3] = { headCount, handleCount, bindingCount };
 
+    // (#5530) The part rows scroll in their own child, as tall as they are up to what the screen leaves beside the title
+    // bar and the footer (Same again, Assemble, the note), so Assemble is on screen at any interface size.
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float footer = 2.0f * ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing();
+    const float chrome = ImGui::GetFrameHeight() + 2.0f * st.WindowPadding.y + st.ItemSpacing.y;
+    const float room = std::max(3.0f * ImGui::GetFrameHeightWithSpacing(), ImGui::GetIO().DisplaySize.y - 16.0f - chrome - footer);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, room));
+    ImGui::BeginChild("parts", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY);
     for (int s = 0; s < 3; ++s) {
         if (kind[s] == AssemblyPartSlot::Binding && bindingCount <= 0) continue;
 
@@ -262,6 +273,8 @@ void AssemblyWin_Draw(AssemblyWin& w) {
             }
         }
     }
+
+    ImGui::EndChild();
 
     if (!w.hasLast) ImGui::BeginDisabled();
     if (ImGui::Button("Same again")) AssemblyWin_SameAgain(w);

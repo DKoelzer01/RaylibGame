@@ -30,6 +30,10 @@ generators burn fuel into EU at their voltage, batteries give or take, consumers
   resets `itemNet`/`powerNet`). A machine cut off from its cables therefore draws nothing: `MbTakePower` hands an energy
   hatch's `received` to its controller, and a stale value would keep powering the multiblock
   (`Factory.AnEnergyHatchCutFromItsCablesStopsTheStructureItFed`).
+- **Work rate (#1356):** `JobEu(m)` (factory.cpp) is the EU per tick the current job needs: an energy hatch's demand, a
+  disassembly's or the running recipe's EU, -1 for an `MbController` or when nothing draws. A working EU machine with
+  `received < JobEu` publishes `received * 100 / JobEu` percent, which the main thread reads with `Factory::WorkRate`;
+  never read `PlotSim` from the main thread.
 - Steam: a boiler makes steam (EU per tick at full heat, `kHeatMax` 400 ticks to heat) for engines touching it; a dynamo
   turns rotation into EU, a motor EU into rotation (`machines.txt` power words `steam`, `engine`, `dynamo`, `motor`).
 
