@@ -256,7 +256,8 @@ void ReportFilmRule(ScenarioCtx& c) {
     c.gt("some of them were in sleeping bricks (else this checks nothing about asleep)", gFilm.qualSleep, 0);
     c.gt("film cells over 0.5 cm are water, awake or asleep (share)", gFilm.qual ? (float)gFilm.qualIn / gFilm.qual : 0.0f, 0.9f);
     c.gt("... in sleeping bricks (share)", gFilm.qualSleep ? (float)gFilm.qualSleepIn / gFilm.qualSleep : 0.0f, 0.9f);
-    c.check("isolated cells under 0.5 cm are not water (at most 10%)", gFilm.thin == 0 || gFilm.thinIn * 10 <= gFilm.thin);
+    c.gt("isolated cells under 0.5 cm were sampled (else the next check checks nothing)", gFilm.thin, 0);
+    c.check("isolated cells under 0.5 cm are not water (at most 10%)", gFilm.thinIn * 10 <= gFilm.thin);
 }
 
 void Build(ScenarioDef& s, bool axis) {
