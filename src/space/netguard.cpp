@@ -20,6 +20,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::SyncWant: return { 0.2, 3 };     // (#776) once a join (its bitmask: 4096 bytes is 32k entries)
         case NetMsg::AnimalHit: return { 10, 20 };    // (#334; a swing cooldown is checked behind this)
         case NetMsg::UseItem: return { 4, 8 };        // (#337: eating, a canister, a cell)
+        case NetMsg::Study: return { 1, 3 };          // (#5327: one per 3 s hold; the server's own cooldown is behind this)
         case NetMsg::BedUse: return { 2, 4 };         // (#800: a right-click on a bed)
         case NetMsg::CraftRequest: return { 4, 10 };  // (#338: a click, or a few)
         case NetMsg::MachineAction: return { 8, 20 };  // (#332: clicks in a machine screen, I / O, watch on open and close)

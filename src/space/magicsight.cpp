@@ -351,29 +351,30 @@ namespace {
     }
 
     // What the crosshair is on, within the sight's range: an animal, a node's glow, or rock.
-    bool StudyTarget(Scene& world, const MagicPlayerState& s, std::string& type, std::string& name) {
+    // `claim`: what a joined client sends the server for it (#5327).
+    bool StudyTarget(Scene& world, const MagicPlayerState& s, std::string& type, std::string& name, MsgStudy& claim) {
         const float range = MagicSight_Range(s);
         const int a = Animals_AimedIndex();
         if (a >= 0) {
             const auto [id, display] = Animals_SpeciesOf(a);
-            if (!id.empty()) { type = "creature:" + id; name = display.empty() ? id : display; return true; }
+            if (!id.empty()) { type = "creature:" + id; name = display.empty() ? id : display; claim = { 0, Animals_NetId(a), {} }; return true; }
         }
         ManaNode node; float d = 0.0f;
         if (Magic_SightNodeAhead(world, range, node, d) && node.kind >= 0) {
             type = "node:" + Mana_Kind(node.kind).id;
             name = Mana_Kind(node.kind).name + " node";
+            claim = { 1, node.id, { node.dir.x, node.dir.y, node.dir.z } };
             return true;
         }
         Planetoid* body = nullptr; Vector3 local{}, normal{};
         if (TerrainTool_LastHit(body, local, normal) && body && body == StartPlanet(world)) {
             const auto* pf = dynamic_cast<const PlanetField*>(body->field.get());
             const Vector3 eye = body->toLocal(world.camera.position);
-            const float r = Vector3Length(local);
-            if (pf && r > 1.0f && Vector3Distance(eye, local) <= range) {
-                const char* rock = pf->stoneKind(Vector3Scale(local, (r - 0.5f) / r)); // just inside the face
-                if (rock && rock[0]) {
-                    type = std::string("rock:") + rock;
-                    name = rock;
+            if (pf && Vector3Distance(eye, local) <= range) {
+                type = MagicSight_RockType(*pf, local);
+                if (!type.empty()) {
+                    claim = { 2, 0, { local.x, local.y, local.z } };
+                    name = type.substr(5);
                     if (!name.empty()) name[0] = (char)toupper((unsigned char)name[0]);
                     return true;
                 }
@@ -381,6 +382,13 @@ namespace {
         }
         return false;
     }
+}
+
+std::string MagicSight_RockType(const PlanetField& pf, Vector3 local) {
+    const float r = Vector3Length(local);
+    if (r <= 1.0f) return "";
+    const char* rock = pf.stoneKind(Vector3Scale(local, (r - 0.5f) / r)); // just inside the face
+    return rock && rock[0] ? std::string("rock:") + rock : std::string();
 }
 
 int MagicSight_CastSlot() { return castSlot; }
@@ -432,14 +440,22 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
         held += dt;
         if (held >= kSightTapSeconds && s.shown && !studiedThisHold) {
             std::string type, name;
-            if (StudyTarget(world, s, type, name)) {
+            MsgStudy claim;
+            if (StudyTarget(world, s, type, name, claim)) {
                 if (type != target) { target = type; targetName = name; progress = 0.0f; }
                 progress += dt;
                 if (progress >= kStudySeconds) {
-                    const float v = MagicSight_Study(s, target);
-                    QuestBook_Count("arcane_study"); // (#1250) the Arcane line
-                    QuestBook_AtLeast("arcane_kinds", MagicDiscovery_NodeKindsStudied(s));
-                    Tome_GrantStudy(s, target, v); // (#1251) its aspects
+                    // (#5327) A joined client only asks: the server counts it, and its MagicState brings the result. The copy is for the toast.
+                    const bool joined = gNetRole == NetRole::Client && gNetClient;
+                    MagicPlayerState copy = joined ? s : MagicPlayerState{};
+                    MagicPlayerState& to = joined ? copy : s;
+                    const float v = MagicSight_Study(to, target);
+                    if (joined) NetClient_Study(*gNetClient, claim);
+                    else {
+                        QuestBook_Count("arcane_study"); // (#1250) the Arcane line
+                        QuestBook_AtLeast("arcane_kinds", MagicDiscovery_NodeKindsStudied(s));
+                    }
+                    Tome_GrantStudy(to, target, v); // (#1251) its aspects
                     std::string gained;
                     if (const auto* asp = Aspects_Of(target))
                         for (const auto& [id, n] : *asp) { const AspectDef* a = Aspects_Find(id); gained += TextFormat("%s+%.1f %s", gained.empty() ? "" : ", ", v * n, a ? a->name.c_str() : id.c_str()); }
