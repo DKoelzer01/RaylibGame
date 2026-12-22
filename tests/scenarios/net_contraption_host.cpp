@@ -167,7 +167,7 @@ SCENARIO("net/contraption-host-filled") {
         }
         if (!Synced(c, S.bob)) return false;
         c.eq("the load is still lifted", LiftedBodies(c), 1);
-        const Plot* p = PlotOf(c); // what bob was sent: every slot, the lifted ones empty
+        const Plot* p = PlotOf(c); // bob's copy is built from the host plot, not the synced blob: every slot, the lifted ones empty
         for (int i = 0; i < (int)p->parts.size(); ++i)
             if (p->parts[i].type != PartType::Count) F.copy.putAt(i, p->parts[i]);
         F.copy.parts.resize(p->parts.size(), Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
