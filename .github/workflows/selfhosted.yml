@@ -720,6 +720,12 @@ jobs:
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 300 -- \
             bash "$GITHUB_WORKSPACE/tools/monkey_soak.sh" "$RUN/monkey" || rc=$?
           cat "$RUN/monkey/report.md" >> "$GITHUB_STEP_SUMMARY" || true
+          seeds=$(grep -c '^- seed ' "$RUN/monkey/report.md" 2> /dev/null || true)
+          if [ "${seeds:-0}" -lt 3 ]; then
+            note="monkey soak did not run or is incomplete (exit $rc)"
+            echo "::warning::$note"
+            echo "$note" >> "$GITHUB_STEP_SUMMARY"
+          fi
           for f in "$RUN"/monkey/monkey-*/finding.md; do
             [ -f "$f" ] || continue
             echo "::warning title=Monkey soak (#4182)::$(head -1 "$f")"
