@@ -1480,6 +1480,9 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
     uint8_t rs = 0;
     for (uint8_t i = 0; i <= (uint8_t)Rotation::Status::Jammed; ++i) if (std::strcmp(v.rotStatus, Rotation::StatusName((Rotation::Status)i)) == 0) rs = (uint8_t)(i + 1);
     w.boolean(v.rotation); w.f32(v.rpm); w.u8(rs); w.vari(v.speedPercent); w.vari(v.stressPercent);
+    uint8_t jam = 0; // (#1311) Rotation::Jam
+    for (uint8_t i = 1; i <= (uint8_t)Rotation::Jam::Direction; ++i) if (std::strcmp(v.rotJam, Rotation::JamName((Rotation::Jam)i)) == 0) jam = i;
+    w.u8(jam); w.vari(v.capacity); w.vari(v.demand);
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
@@ -1518,8 +1521,12 @@ bool NetRead(NetReader& r, MsgMachineView& m) {
     const uint8_t rs = r.u8();
     const int64_t speed = r.vari(), stress = r.vari();
     if (rs > (uint8_t)Rotation::Status::Jammed + 1 || v.rpm < 0.0f || speed < 0 || speed > 100 || stress < 0 || stress > 9999) r.ok = false;
+    const uint8_t jam = r.u8(); // (#1311)
+    const int64_t capacity = r.vari(), demand = r.vari();
+    if (jam > (uint8_t)Rotation::Jam::Direction || capacity < 0 || capacity > INT32_MAX || demand < 0 || demand > INT32_MAX) r.ok = false;
     v.rotStatus = rs && r.ok ? Rotation::StatusName((Rotation::Status)(rs - 1)) : "";
     v.speedPercent = (int)speed; v.stressPercent = (int)stress;
+    v.rotJam = Rotation::JamName((Rotation::Jam)(r.ok ? jam : 0)); v.capacity = (int)capacity; v.demand = (int)demand;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgMachineStates& m) {
@@ -2562,6 +2569,15 @@ TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
     EXPECT_TRUE(RoundTrip(plain, plainBack));
     EXPECT_FALSE(plainBack.view.rotation);
     EXPECT_STREQ(plainBack.view.rotStatus, "");
+
+    a.view.rotJam = "geared too far"; a.view.capacity = 256; a.view.demand = 384; // (#1311)
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_STREQ(b.view.rotJam, "geared too far");
+    EXPECT_EQ(b.view.capacity, 256);
+    EXPECT_EQ(b.view.demand, 384);
+    a.view.demand = -1;
+    EXPECT_FALSE(RoundTrip(a, b)) << "a negative SU is refused";
+    a.view.demand = 384;
 
     a.view.stressPercent = 10000;
     EXPECT_FALSE(RoundTrip(a, b)) << "stress above what Rotation::StressPercent returns is refused";

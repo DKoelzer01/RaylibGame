@@ -766,6 +766,7 @@ namespace {
     long long lastMachineViews = 0, lastMachineStates = 0;
     int machineActions = 0, machineActionsRefused = 0;
     struct MachineWatch { Factory::MachineKey key{ 0, 0, -1 }; bool on = false; };
+    std::map<uint32_t, double> crankRefuseAfter; // (#1311) session -> when a refused crank may say so again
     std::map<uint32_t, MachineWatch> machineWatch;                                    // session -> its open machine
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<int>> machineStatesSent; // (session, (body, plot)) -> parts
     std::map<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>, std::vector<std::pair<int, std::string>>> machineAnvilsSent; // (#3913) (session, (body, plot)) -> the anvil list last sent
@@ -1116,15 +1117,28 @@ namespace {
             OnCacheAction(conn, session, rit->second, *b, *plot, a.part);
             return;
         }
+        if (a.action == kMachineActCrank) { // (#1311) a hand crank is no machine; repeated while held
+            if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || plot->parts[a.part].type != PartType::HandCrank) return;
+            const Int3 o = plot->parts[a.part].origin;
+            const Vector3 at = plot->toBody({ (o.x + 0.5f) * kCellSize, (o.y + 0.5f) * kCellSize, (o.z + 0.5f) * kCellSize });
+            std::string why;
+            if (ClaimBlocks(session, b, at)) why = ClaimRefusal(b, at);
+            else if (Vector3Distance(at, ReachFeet(rit->second.player, b)) > kMachineReach) why = "That crank is out of reach";
+            if (why.empty()) Factory::Crank(b->id, plot->id, a.part);
+            else if (GetTime() >= crankRefuseAfter[session]) { refuse(why.c_str()); crankRefuseAfter[session] = GetTime() + 3.0; } // (not ten lines a second)
+            return;
+        }
+        // (#1311) a client aiming at a shaft, cog, crank or gauge watches it (6, 7) for its speed and load
+        const bool shaftWatch = plot && a.part >= 0 && a.part < (int)plot->parts.size() && IsRotationPart(plot->parts[a.part].type) && !IsMachine(plot->parts[a.part].type) && (a.action == 6 || a.action == 7);
         // (#2181) a client aiming at a sealed cache watches it (6, 7) for its lock's charge: the factory simulates its lock
         const bool cacheWatch = plot && a.part >= 0 && a.part < (int)plot->parts.size() && plot->parts[a.part].type == PartType::RuinCache && (a.action == 6 || a.action == 7);
-        if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || !(IsMachine(plot->parts[a.part].type) || cacheWatch)) { refuse("That machine isn't there any more"); return; }
+        if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || !(IsMachine(plot->parts[a.part].type) || cacheWatch || shaftWatch)) { refuse("That machine isn't there any more"); return; }
         const Factory::MachineKey key{ b->id, plot->id, a.part };
         if (a.action == 7) { machineWatch[session].on = false; return; }
         // Reach: the machine's origin cell from the player (body-local)
         const Int3 c = plot->parts[a.part].origin;
         const Vector3 at = plot->toBody({ (c.x + 1.0f) * kCellSize, (c.y + 1.0f) * kCellSize, (c.z + 1.0f) * kCellSize });
-        if (ClaimBlocks(session, b, at)) { const std::string why = ClaimRefusal(b, at); refuse(why.c_str()); return; } // (#343) no opening another team's chests and machines
+        if (ClaimBlocks(session, b, at)) { if (!shaftWatch) { const std::string why = ClaimRefusal(b, at); refuse(why.c_str()); } return; } // (#343) no opening another team's chests and machines
         if (Vector3Distance(at, ReachFeet(rit->second.player, b)) > kMachineReach) { if (a.action != 6) refuse("That machine is out of reach"); return; }
         if (a.action == 6) { // (#1613) a watch moved to another machine: its forge state goes out again at once
             const MachineWatch& old = machineWatch[session];

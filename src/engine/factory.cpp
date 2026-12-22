@@ -3078,8 +3078,20 @@ int AnvilPiece(const Machine& m) {
 
 void FillView(const PlotSim& ps, int part, MachineView& v) {
     v = MachineView{};
+    auto rotationLine = [&]() { // (#1269)
+        v.rotation = true;
+        v.rpm = (float)std::abs(ps.rot.SpeedMilli(part)) / 1000.0f;
+        v.rotStatus = Rotation::StatusName(ps.rot.StatusOf(part));
+        if (const Rotation::NetResult* n = ps.rot.NetOf(part)) {
+            v.speedPercent = n->ratio / 10; v.stressPercent = Rotation::StressPercent(*n);
+            v.rotJam = Rotation::JamName(n->jam); v.capacity = (int)n->capacity; v.demand = (int)(n->demandMilli / 1000);
+        }
+    };
     auto it = ps.byPart.find(part);
-    if (it == ps.byPart.end()) return;
+    if (it == ps.byPart.end()) { // (#1311) a shaft, cog, crank or gauge is no machine: its view is the rotation line alone
+        if (ps.rot.Has(part)) { v.valid = true; rotationLine(); }
+        return;
+    }
     const Machine& m = ps.machines[it->second];
     v.valid = true;
     v.status = m.status;
@@ -3121,12 +3133,7 @@ void FillView(const PlotSim& ps, int part, MachineView& v) {
     v.output = list(m.out, kSlots);
     for (int i = 0; i < InSlots(m); ++i) { v.inSlots.push_back({ !Empty(m.in[i]) ? tables.name(m.in[i].item) : std::string(), m.in[i].count }); v.inCenti.push_back(m.in[i].centi); v.inData.push_back(m.in[i].data); v.inFresh.push_back(m.in[i].freshLeft); } // (#1102; #1446 data; #3906 fresh)
     if (m.type != PartType::Chest) for (int i = 0; i < kSlots; ++i) { v.outSlots.push_back({ m.out[i].count > 0 ? tables.name(m.out[i].item) : std::string(), m.out[i].count }); v.outData.push_back(m.out[i].count > 0 ? m.out[i].data : std::string()); } // (#1446 2c)
-    if (Def(m.type).power == Power::Rotation) { // (#1269)
-        v.rotation = true;
-        v.rpm = (float)std::abs(ps.rot.SpeedMilli(part)) / 1000.0f;
-        v.rotStatus = Rotation::StatusName(ps.rot.StatusOf(part));
-        if (const Rotation::NetResult* n = ps.rot.NetOf(part)) { v.speedPercent = n->ratio / 10; v.stressPercent = Rotation::StressPercent(*n); }
-    }
+    if (Def(m.type).power == Power::Rotation) rotationLine();
 }
 
 // (#5118) Sim thread, under simMutex: a copy of the production statistics as of this tick. It only reads the plots.
@@ -4170,6 +4177,17 @@ RotationView Factory::RotationAt(uint64_t body, uint32_t plot, int part) {
         v.demand = (int)(p.net.demandMilli / 1000);
         break;
     }
+    return v;
+}
+RotationView Factory::RotationLookAt(uint64_t body, uint32_t plot, int part) { // (#1311)
+    if (!Remote()) return RotationAt(body, plot, part);
+    const MachineView m = View(body, plot, part);
+    RotationView v;
+    if (!m.valid || !m.rotation) return v;
+    v.valid = true;
+    v.rpm = m.rpm; v.status = m.rotStatus; v.jam = m.rotJam;
+    v.stressPercent = m.stressPercent; v.speedPercent = m.speedPercent;
+    v.capacity = m.capacity; v.demand = m.demand;
     return v;
 }
 void Factory::RotationSpeeds(uint64_t body, uint32_t plot, std::vector<std::pair<int, float>>& out) {
@@ -6295,6 +6313,39 @@ TEST(Factory, ACachesLockChargesAtItsCapAndVoltage) {
     EXPECT_FLOAT_EQ(Factory::CacheCharged(9, 4, 1), 0.0f) << "spent at once (the sim empties it next tick)";
     { std::lock_guard<std::mutex> q(queueMutex); itemQueue.clear(); }
     plots.clear(); plotIndexDirty = true;
+}
+
+// (#1311) A shaft is no machine: a watched one's view carries its rotation line, and a joined client's look-at reads it.
+TEST(Factory, AJoinedClientReadsAShaftsSpeedFromTheHostsView) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    LayoutMsg a = OracleLayout(7, {}, {}, {});
+    const PartType types[2] = { PartType::HandCrank, PartType::Shaft };
+    for (int i = 0; i < 2; ++i) {
+        Part pt; pt.type = types[i]; pt.origin = { i, 3, 0 };
+        pt.rotation = RotationPlot_OrientFor({ 1, 0, 0 });
+        RotationPartMsg rm;
+        ASSERT_TRUE(RotationPlot_Describe(pt, i, rm));
+        a.rotation.push_back(rm);
+    }
+    ApplyLayout(a);
+    PlotSim& ps = *FindPlot(9, 7);
+    long long made = 0; int active = 0;
+    ps.rot.Hold(0);
+    TickPlot(ps, 1, made, active);
+    MachineView v;
+    FillView(ps, 1, v);
+    ASSERT_TRUE(v.valid && v.rotation);
+    plots.clear(); plotIndexDirty = true;
+    Factory::SetRemote(true);
+    EXPECT_FALSE(Factory::RotationLookAt(9, 7, 1).valid) << "no view yet";
+    Factory::SetRemoteView({ 9, 7, 1 }, v);
+    const RotationView rv = Factory::RotationLookAt(9, 7, 1);
+    EXPECT_TRUE(rv.valid);
+    EXPECT_FLOAT_EQ(rv.rpm, v.rpm);
+    EXPECT_GT(rv.rpm, 0.0f);
+    EXPECT_STREQ(rv.status, v.rotStatus);
+    Factory::SetRemote(false);
 }
 
 // (#2181) A joined client simulates none of the host's plots: the cache's view carries its lock (energy of energyMax EU)

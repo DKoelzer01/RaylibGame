@@ -51,6 +51,9 @@ constexpr int kMachineActPhial = 17;
 constexpr int kMachineActToggleHatch = 18;
 // (#3770/#3907) A milestone hand-in at a lab: the host runs it on the requester's inventory and team and sends the completed lines back as chat.
 constexpr int kMachineActHandIn = 19;
+// (#1311) A hand crank held: the host keeps it turning (the client repeats it while RMB is down). 20 is contraption sync's (#3839).
+constexpr int kMachineActCrank = 21;
+static_assert(kMachineActCrank <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
 // MsgMachineAction's reader refuses an action above kNetMachineActionMax (netproto.h): widen it with a new action.
 static_assert(kMachineActHandIn <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
 static_assert(kMachineActPhial == kMachineActPickRecipe + 1 && kMachineActToggleHatch == kMachineActPhial + 1 && kMachineActHandIn == kMachineActToggleHatch + 1, "machine action codes must not overlap");
