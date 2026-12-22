@@ -12,6 +12,7 @@
 #include "shrine.h"
 #include "subtitles.h"
 #include "world.h"
+#include "worldtypes.h"
 
 #include <raylib.h>
 #include <raymath.h>
@@ -107,6 +108,12 @@ namespace {
     BurdenShade gShade;
     uint64_t gShadeId = 0; // the shade's animal net id (0: none out)
 
+    // (#4024) The shade's coming and going read by caption, not by toast.
+    void ShadeCaption(ShadeAct act, const DVec3* at) {
+        if (act == ShadeAct::Warn) Subtitles_Event("A cold presence draws near", true, at, Audio_GetListener());
+        else if (act == ShadeAct::Dismiss) Subtitles_Event("The cold presence fades", true, at, Audio_GetListener());
+    }
+
     // The shade on the game side: a host or a single player runs it (a client's animals are the server's).
     void ShadeUpdate(Scene& world, float dt) {
         if (gNetRole == NetRole::Client) return;
@@ -119,18 +126,23 @@ namespace {
         }
         switch (Shade_Update(gShade, LocalSession().magic.burden, day, dist, dt, LocalQuiet())) {
             case ShadeAct::Warn:
-                GameUI_Toast("Your burden draws something to you. A shade is coming.");
-                Subtitles_Event("A cold presence draws near", true, nullptr, Audio_GetListener());
+                ShadeCaption(ShadeAct::Warn, nullptr);
                 break;
             case ShadeAct::Summon:
                 gShadeId = Animals_SpawnHaunt(world, "shade", kShadeDist);
                 if (!gShadeId) Shade_Gone(gShade); // no ground round the player: today's is spent (GUESS: not retried)
                 break;
-            case ShadeAct::Dismiss:
+            case ShadeAct::Dismiss: {
+                const int i = Animals_FindNet(gShadeId);
+                DVec3 at{};
+                const Planetoid* body = nullptr; // (its own body: the player may have left it)
+                if (i >= 0) for (const Planetoid* p : Planetoid::All()) if (p->name == Animals_Body(i)) body = p;
+                if (body) at = body->toWorldD(DVec3(Animals_Position(i)));
+                ShadeCaption(ShadeAct::Dismiss, body ? &at : nullptr);
                 Animals_Despawn(gShadeId);
                 gShadeId = 0;
-                GameUI_Toast("The shade loses you and fades.");
                 break;
+            }
             case ShadeAct::None: break;
         }
     }
@@ -315,5 +327,19 @@ TEST(BurdenSymptoms, WispFadesInAndStaysNearTheShoulder) {
         float r, u, f; Wisp_Offset(w, r, u, f);
         EXPECT_LT(std::fabs(r) + std::fabs(u) + std::fabs(f), 3.0f);
     }
+}
+
+TEST(BurdenShade, ComingAndGoingAreCaptionsNotToasts) { // (#4024)
+    const SubtitleLevel lvl = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    const int t0 = GameUI_TestToastCount();
+    ShadeCaption(ShadeAct::Warn, nullptr);
+    ShadeCaption(ShadeAct::Dismiss, nullptr);
+    EXPECT_EQ(GameUI_TestToastCount(), t0);
+    float ang = 0.0f;
+    bool dir = false;
+    EXPECT_TRUE(Subtitles_DebugLine("A cold presence draws near", &ang, &dir));
+    EXPECT_TRUE(Subtitles_DebugLine("The cold presence fades", &ang, &dir));
+    Subtitles_SetLevel(lvl);
 }
 #endif

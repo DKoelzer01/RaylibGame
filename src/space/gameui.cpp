@@ -8,6 +8,7 @@
 #include "inventory.h"
 #include "player.h"
 #include "audio.h"
+#include "subtitles.h"
 #include "terraintool.h"
 #include "animals.h"
 #include "weather.h"
@@ -502,7 +503,7 @@ struct ContainerGrid : SlotGrid {
         if (!Strain_Add(me, strain)) return;
         LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
         me.pool = 0.0f;
-        GameUI_Toast("The circle's strain breaks over you");
+        Subtitles_Event("The circle's strain breaks over you", true, nullptr, Audio_GetListener()); // (#4024) caption, not toast
         Audio_Play(Sfx::Error, 0.5f, 0.8f); // (#4024) the strain breaking carries by the failure buzz too
     }
     int64_t room(int i, const std::string& id) const override {
@@ -3434,6 +3435,29 @@ TEST(GameUiCraftRequest, ChestPullElseRecursive) {
     EXPECT_EQ(calls.size(), 2u);
     gCraftRequest = saved;
     inventory.clear();
+}
+
+TEST(AudioToastCues, CircleBacklashIsACaptionNotAToast) { // (#4024)
+    UnitTest::EnsureItemDB();
+    const MagicPlayerState magic = LocalSession().magic;
+    const float health = LocalSession().survival.health;
+    const Container saved = container;
+    const SubtitleLevel lvl = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    LocalSession().magic.strain = 100.0f;
+    container.type = PartType::TransmutationCircle;
+    ContainerGrid out(1);
+    out.slots = { { "iron_ingot", 1 } };
+    const int t0 = GameUI_TestToastCount();
+    out.chargeCircleStrain(0, 0);
+    EXPECT_EQ(GameUI_TestToastCount(), t0);
+    float ang = 0.0f;
+    bool dir = false;
+    EXPECT_TRUE(Subtitles_DebugLine("The circle's strain breaks over you", &ang, &dir));
+    container = saved;
+    LocalSession().magic = magic;
+    LocalSession().survival.health = health;
+    Subtitles_SetLevel(lvl);
 }
 
 TEST(AudioToastCues, StrainCueNameResolves) {
