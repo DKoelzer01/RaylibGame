@@ -296,7 +296,7 @@ namespace Factory {
     void MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot);
     // (#3839 C1b) The listed parts' machine state moves between plots without refund (a contraption carries them);
     // the destination places them by the same part indices. Ids and indices only, never a world pose.
-    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts);
+    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts, const std::vector<int>& toParts = {});
     // (#3839) Forget a plot that no longer exists (a landed contraption's moving plot), after the queued machine moves.
     void DropPlot(uint64_t body, uint32_t plot);
 
