@@ -1630,6 +1630,7 @@ namespace {
         m.dealt = dr.dealt; m.type = (uint8_t)e.type; m.extraType = (uint8_t)e.extraType; m.extraAmount = e.extraAmount;
         m.outcome = (dr.parried ? 1 : 0) | (dr.dodged ? 2 : 0) | (dr.blocked ? 4 : 0); // 1 parried, 2 dodged, 4 blocked
         m.hitFx = (dr.parried || dr.dodged) ? 3 : (dr.blocked ? 2 : 1);
+        m.shot = e.shot; // (#3907) which shot, for the victim's caption
         const float len = Vector3Length(pushDelta);
         if (len > 0.0f) { const Vector3 d = body.dirToLocal(pushDelta); m.knockX = d.x * len; m.knockY = d.y * len; m.knockZ = d.z * len; } // dirToLocal normalises: rescale to keep the shove's length
         return m;
@@ -1708,6 +1709,14 @@ namespace {
             SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
             ++animalBites;
             return rh;
+        };
+        if (!gAnimalMissRemote) gAnimalMissRemote = [](uint32_t session, uint64_t creature, const DVec3& source) { // (#3907) hitFx 4: a caption only
+            auto rit = remotes.find(session);
+            const uint32_t conn = ConnOf(session);
+            if (rit == remotes.end() || !conn || !rit->second.player.nearest) return;
+            const Planetoid& body = *rit->second.player.nearest;
+            MsgDamage m; m.hitFx = 4; m.kind = (uint8_t)DamageKind::Melee; m.sourceId = creature; m.hasSource = true; m.body = body.netId; m.local = body.toLocalD(source);
+            SendMsg(conn, m);
         };
         if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return CreditKill(session, netId, drops, gear); }; // (#3474)
         if (!gAnimalGearCredit) gAnimalGearCredit = [](uint32_t session, const InvSlot& s) { return GiveGear(session, s); }; // (#3421)
@@ -4162,6 +4171,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    gInterestCentres.clear(); // the remote players' positions go with their sessions
     ConjuredField_SetSink(nullptr);
     gTreePlants.changed = nullptr; // (#4325)
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
@@ -4407,6 +4417,11 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include "itemdata.h" // (#3472) a copy's record in the tests below
+TEST(HostServer, StoppingClearsTheInterestCentres) {
+    gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
+    Host_Stop();
+    EXPECT_TRUE(gInterestCentres.empty());
+}
 // (#1906) git abbreviates the same commit to 7 digits in a shallow clone and 8+ in a big one: the join compares by prefix.
 TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
     EXPECT_EQ(Build_CommitOf("playtest-20261124b e5f5f13"), "e5f5f13");
@@ -5003,6 +5018,8 @@ TEST(HostDamage, FeedbackCarriesDealtTypeOutcome) {
     EXPECT_EQ(m.extraType, (uint8_t)DamageType::Cold);
     EXPECT_EQ(m.outcome, 4) << "blocked bit";
     EXPECT_EQ(m.hitFx, 2) << "blocked";
+    EXPECT_EQ(m.shot, 0);
+    e.shot = 3; EXPECT_EQ(Host_DamageMsgFeedback(e, dr, body, Vector3{ 0, 0, 0 }).shot, 3) << "(#3907) the shot is named"; e.shot = 0;
     EXPECT_FLOAT_EQ(Vector3Length(Vector3{ m.knockX, m.knockY, m.knockZ }), 0.0f) << "no shove: no knock";
     DamageResult dr2; dr2.dealt = 12.0f; dr2.parried = true; dr2.dodged = true;
     m = Host_DamageMsgFeedback(e, dr2, body, Vector3{ 0, 0, 3 });

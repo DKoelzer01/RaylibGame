@@ -1248,18 +1248,18 @@ void NetWrite(NetWriter& w, const MsgDamage& m) {
     w.f32(m.amount); w.u8(m.kind); w.boolean(m.hasSource); w.varu(m.body); w.pos(m.local); w.f32(m.knockback); w.varu(m.sourceId);
     w.f32(m.dealt); w.u8(m.type); w.u8(m.extraType); w.f32(m.extraAmount); w.u8(m.outcome);
     w.f32(m.knockX); w.f32(m.knockY); w.f32(m.knockZ); w.u8(m.hitFx);
-    w.u8(m.status);
+    w.u8(m.status); w.u8(m.shot);
 }
 bool NetRead(NetReader& r, MsgDamage& m) {
     m.amount = r.f32(); m.kind = r.u8(); m.hasSource = r.boolean(); m.body = r.varu(); m.local = r.pos(); m.knockback = r.f32(); m.sourceId = r.varu();
     m.dealt = r.f32(); m.type = r.u8(); m.extraType = r.u8(); m.extraAmount = r.f32(); m.outcome = r.u8();
     m.knockX = r.f32(); m.knockY = r.f32(); m.knockZ = r.f32(); m.hitFx = r.u8();
-    m.status = r.u8();
+    m.status = r.u8(); m.shot = r.u8();
     if (!(m.amount >= 0.0f && m.amount < 1000.0f) || !(m.knockback >= 0.0f && m.knockback < 100.0f)
         || !(m.dealt >= 0.0f && m.dealt < 1000.0f) || !(m.extraAmount >= 0.0f && m.extraAmount < 1000.0f)
         || m.type > 6 || m.extraType > 6 || m.outcome > 7
         || !(m.knockX > -100.0f && m.knockX < 100.0f) || !(m.knockY > -100.0f && m.knockY < 100.0f)
-        || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 3 || m.status > 5) r.ok = false;
+        || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 4 || m.status > 5 || m.shot > 3) r.ok = false;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgTrapFx& m) {
@@ -2615,8 +2615,22 @@ TEST(NetProto, DamageKnockAndHitFxRoundTrip) { // (#3907)
     e.amount = 4.0f; e.knockX = 150.0f;
     EXPECT_FALSE(RoundTrip(e, f)) << "a 150 m/s shove is refused";
     MsgDamage g, h;
-    g.amount = 4.0f; g.hitFx = 4;
-    EXPECT_FALSE(RoundTrip(g, h)) << "hit kind 4 is refused";
+    g.amount = 4.0f; g.hitFx = 5;
+    EXPECT_FALSE(RoundTrip(g, h)) << "hit kind 5 is refused";
+}
+
+TEST(NetProto, DamageShotAndMissRoundTrip) { // (#3907)
+    MsgDamage a, b;
+    a.amount = 6.0f; a.hitFx = 1; a.shot = 3; // a dart
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ((int)b.shot, 3);
+    MsgDamage miss, m2;
+    miss.hitFx = 4; miss.sourceId = 5;
+    EXPECT_TRUE(RoundTrip(miss, m2));
+    EXPECT_EQ((int)m2.hitFx, 4);
+    EXPECT_EQ((int)m2.shot, 0);
+    a.shot = 4; // no such shot
+    EXPECT_FALSE(RoundTrip(a, b));
 }
 
 // ---- Fuzz (#3526): a message of a few hundred bytes never makes a reader throw or ask for 16 MB at once ----

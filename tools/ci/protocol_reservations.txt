@@ -102,4 +102,5 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 139 | ui/rpm-line-3949 | #3949 | MsgMachineView carries the rotation line: rotation, rpm, rotStatus, speedPercent, stressPercent (137 is #1279's, 138 #3391's)
 141 | feat/voice-transport-3134 | #3134 | VoiceChat (NetMsg 87): one Opus voice frame, unreliable, relayed by the host to players within 50 m (137, 138, 140 are other open PRs')
 144 | feat/tree-farm-4325 | #4325 | the TreeFarm part type in NetPart (was 140 before staging passed it; 137, 138, 142, 143 are other open branches')
-146 | magic/client-magic-rest-5327 | #5327 | Study (NetMsg 88): a joined player's magic-sight study, checked and counted by the server (was 142 before staging passed it)
+147 | feat/creature-hit-wire-3907 | #3907 | MsgDamage gains a trailing shot byte (which creature shot hit) and hitFx 4 (a strike that missed): a joined player's captions (was 143; 145 and 146 are other branches')
+149 | magic/client-magic-rest-5327 | #5327 | Study (NetMsg 88): a joined player's magic-sight study, checked and counted by the server (was 142, then 146, before staging passed it; 148 is another branch's)
