@@ -40,8 +40,6 @@ inline int AxisOf(PortDir d) { return d == PortDir::West || d == PortDir::East ?
 
 } // namespace
 
-int gShareOpenWeight = 0;   // TEMPORARY A/B (#5334): 1 = the design's force weight (open heights), 0 = wet heights
-
 Cells::Cells(const Config3& c) : cfg(c) {
     cfg.nx = std::max(1, cfg.nx); cfg.ny = std::max(1, cfg.ny); cfg.nz = std::max(1, cfg.nz);
     cfg.cellMm = std::max(1, cfg.cellMm);
@@ -741,15 +739,12 @@ void Cells::passImpulse(int j) {
             int64_t opn[4] = { wet, wet, wet, wet };                // open to the west, east, south, north face
             if (nShares > 0) {
                 for (int q = 0; q < 4; ++q) opn[q] = openTo(c, wet, q / 2, i, j, k, (q & 1) ? 1 : -1);
-                int64_t fw[4] = { opn[0], opn[1], opn[2], opn[3] };
-                if (gShareOpenWeight)
-                    for (int q = 0; q < 4; ++q)
-                        if (opn[q] != wet && opn[q] > 0) {
-                            const size_t nb = q == 0 ? c - 1 : q == 1 ? c + 1 : q == 2 ? c - nx : c + nx;
-                            fw[q] = (int64_t)((i128)wet * (cap - share[nb]) / cc);
-                        }
-                if (opn[0] != wet || opn[1] != wet) dv[0] = RoundDiv((i128)ax[xw] * fw[0] + (i128)ax[xe] * fw[1], 2 * wet);
-                if (opn[2] != wet || opn[3] != wet) dv[1] = RoundDiv((i128)ay[ys] * fw[2] + (i128)ay[yn] * fw[3], 2 * wet);
+                // a face's force counts by its open height over the cell's (none for water wholly under the step). By wet
+                // heights instead, water behind a sill ran over it at a lower rate (Swe3Share.SillHoldsWaterBack: 24 mm
+                // left over the sill after 120 s, 17 mm so, 8 mm in the 2D grid).
+                auto part = [&](int q, size_t n) -> int64_t { return opn[q] == wet ? cc : opn[q] > 0 ? cap - share[n] : 0; };
+                if (opn[0] != wet || opn[1] != wet) dv[0] = RoundDiv((i128)ax[xw] * part(0, c - 1) + (i128)ax[xe] * part(1, c + 1), 2 * cc);
+                if (opn[2] != wet || opn[3] != wet) dv[1] = RoundDiv((i128)ay[ys] * part(2, c - nx) + (i128)ay[yn] * part(3, c + nx), 2 * cc);
             }
             const bool underWater = k + 1 < nz && !sol[idx(i, j, k + 1)] && f[idx(i, j, k + 1)] > 0 && sup[idx(i, j, k + 1)];
             if (!sup[c]) {
@@ -1119,10 +1114,7 @@ uint64_t Coupled::stateHash() const {
 // ---- Unit tests (#4176 b, c): the 3D cell gates and the seam gates ----
 // Analytic references (free fall, Torricelli, levels) are evaluated in double here: only the kernels are integer.
 #include <gtest/gtest.h>
-#include <atomic>
 #include <cmath>
-#include <string>
-#include <thread>
 #include <cstdio>
 
 namespace {
@@ -2106,7 +2098,7 @@ TEST(Swe3Share, SillHoldsWaterBack) {
 
 // Measured for the seam slice, not a gate on the depth: a stream on a slope in 3D cells with shares beside the 2D grid on the
 // same (snapped) bed. 80 x 4 columns, 0.25 m^2/s per metre of width; mean depth and speed over the middle 40 columns.
-void DiagStream() {
+TEST(Swe3Share, StreamOnASlopeBesideTheGrid) {
     const int nx = 80, ny = 4;
     for (int inv : { 40, 20, 10 }) {
         const int nz = nx / inv + 3;
@@ -2146,132 +2138,6 @@ void DiagStream() {
         EXPECT_EQ(c.massErrorUm(), 0);
     }
 }
-TEST(Swe3Share, StreamOnASlopeBesideTheGrid) { DiagStream(); }
-
-void DiagSill() {
-
-    Cells c(C3(12, 3, 3));
-    Config c2; c2.nx = 12; c2.ny = 3; c2.cellMm = 1000; c2.manningE4 = 300;
-    Grid g(c2);
-    for (int j = 0; j < 3; ++j) {
-        c.setShareUm(6, j, 0, 600000); g.setBedUm(6, j, 600000);
-        for (int i = 0; i < 6; ++i) { c.setFillUm(i, j, 0, 900000); g.setDepthUm(i, j, 900000); }
-    }
-    for (int s = 1; s <= 600; ++s) {
-        for (int n = 0; n < 40; ++n) { c.step(25000); g.step(25000); }
-        if (s != 5 && s != 10 && s != 20 && s != 40 && s != 80 && s % 120) continue;
-        double b3 = 0, b2 = 0, p3 = 0, p2 = 0;
-        for (int j = 0; j < 3; ++j) for (int i = 0; i < 12; ++i) {
-            if (i < 6) { b3 += c.fillUm(i, j, 0) / 18e6; b2 += g.depthUm(i, j) / 18e6; }
-            if (i > 6) { p3 += c.fillUm(i, j, 0) / 15e6; p2 += g.depthUm(i, j) / 15e6; }
-        }
-        std::printf("[ diag ] sill t %4d s: behind 3D %.4f 2D %.4f; crest 3D %.4f (u %.4f) 2D %.4f; past 3D %.4f 2D %.4f; weir (critical flow) %.4f\n", s, b3, b2,
-                    c.fillUm(6, 1, 0) * 1e-6, c.velE9(6, 1, 0, 0) * 1e-9, g.depthUm(6, 1) * 1e-6, p3, p2, 0.6 + std::pow(1 / std::sqrt(0.3) + 1.705 * s / 12, -2));
-    }
-}
-
-TEST(Swe3ShareDiag2, SeicheOrRoller) {
-    struct Case { int bed; int64_t lvl; };
-    for (Case cs : { Case{ 0, 10200000 }, Case{ 2, 8200000 }, Case{ 3, 10200000 }, Case{ 3, 8200000 } }) {
-        const int nz = (int)(cs.lvl / 1000000) + 2, top = nz - 2;
-        Cells c(C3(20, 12, nz));
-        if (cs.bed < 3) LakeBed(c, (Bed3)cs.bed);
-        c.fillToLevelUm(cs.lvl);
-        Bump(c, 500000);
-        Config c2; c2.nx = 20; c2.ny = 12; c2.cellMm = 1000; c2.manningE4 = 300;
-        Grid g(c2);
-        for (int j = 0; j < 12; ++j) for (int i = 0; i < 20; ++i) {
-            int k = 0; while (c.solid(i, j, k)) ++k;
-            g.setBedUm(i, j, (int32_t)c.cellFloorUm(i, j, k));
-            g.setDepthUm(i, j, (int32_t)(cs.lvl + (i >= 18 ? 500000 : 0) - g.bedUm(i, j)));
-        }
-        int64_t t = 0, tg = 0;
-        for (int T : { 20, 40, 60, 80, 120 }) {
-            // over the last 6 s: at the middle section the mean and the swing of u in the top, a middle and the lowest layer, the
-            // depth mean, and the swing of the level at the west wall; then the 2D grid's swing of u and its largest speed
-            double lo[4] = { 9, 9, 9, 9 }, hi[4] = { -9, -9, -9, -9 }, sum[4] = {}, zl = 99, zh = 0, gl = 9, gh = -9, gm = 0; int n = 0, turns = 0; double last = 0;
-            while (t < T * 1000000ll) {
-                const int64_t d = c.cflLimitUs(); c.substep(d); t += d;
-                if (t < (T - 6) * 1000000ll) continue;
-                double w = 0, m = 0; int kb = 0; while (c.solid(10, 6, kb)) ++kb;
-                for (int k = kb; k <= top; ++k) { m += c.momentum(10, 6, k, 0) * 1e-15; w += c.fillUm(10, 6, k) * 1e-6; }
-                const double u[4] = { c.velE9(10, 6, top, 0) * 1e-9, c.velE9(10, 6, (top + kb) / 2, 0) * 1e-9, c.velE9(10, 6, kb, 0) * 1e-9, m / w };
-                for (int q = 0; q < 4; ++q) { lo[q] = std::min(lo[q], u[q]); hi[q] = std::max(hi[q], u[q]); sum[q] += u[q]; }
-                if (n && last * u[3] < 0) ++turns;
-                last = u[3]; ++n;
-                const double z = ColumnUm(c, 0, 6) * 1e-6; zl = std::min(zl, z); zh = std::max(zh, z);
-            }
-            while (tg < T * 1000000ll) {
-                g.step(25000); tg += 25000;
-                if (tg < (T - 6) * 1000000ll) continue;
-                const double u = g.velXMmS(10, 6) * 1e-3; gl = std::min(gl, u); gh = std::max(gh, u);
-                for (int j = 0; j < 12; ++j) for (int i = 0; i < 20; ++i) gm = std::max(gm, g.speedMmS(i, j) * 1e-3);
-            }
-            std::printf("[ diag2 ] %-14s %4.1f m t %3d: mean u top %+.4f mid %+.4f low %+.4f column %+.4f; swing top %.4f mid %.4f low %.4f column %.4f, %d turns in 6 s, west level swing %.2f cm | 2D: u swing %.4f, max |v| %.4f\n",
-                        cs.bed < 3 ? kBed3[cs.bed] : "NO shares", cs.lvl * 1e-6, T, sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], hi[3] - lo[3], turns, (zh - zl) * 100, gh - gl, gm);
-        }
-    }
-}
-
-// TEMPORARY diagnosis (#5334): |v| over time in the lakes at the CFL's limit; the sill's level over time.
-TEST(Swe3ShareDiag, LakeSpeedOverTime) {
-    struct Case { int bed; int64_t lvl; int perm; int64_t fixedUs; std::string out; };   // bed 3: no shares, flat floor
-    std::vector<Case> cs;
-    for (auto [bed, lvl] : { std::pair<int, int64_t>{ 0, 10200000 }, { 1, 8200000 }, { 2, 8200000 }, { 2, 10200000 } })
-        for (int perm : { 400, 370, 340, 300, 0 }) cs.push_back({ bed, lvl, perm ? perm : 400, perm ? 0 : 12500, {} });
-    for (auto [bed, lvl] : { std::pair<int, int64_t>{ 1, 6200000 }, { 1, 10200000 }, { 3, 8200000 }, { 3, 10200000 } }) cs.push_back({ bed, lvl, 400, 0, {} });
-    std::atomic<int> next{ 0 };
-    auto work = [&] {
-        for (int q; (q = next.fetch_add(1)) < (int)cs.size();) {
-            Case& cc = cs[q];
-            Config3 cfg = C3(20, 12, (int)(cc.lvl / 1000000) + 2);
-            cfg.cflPressurePermille = cc.perm;
-            Cells c(cfg);
-            if (cc.bed < 3) LakeBed(c, (Bed3)cc.bed);
-            c.fillToLevelUm(cc.lvl);
-            Bump(c, 500000);
-            char b[256];
-            std::snprintf(b, sizeof b, "[ diag ] %-14s %4.1f m perm %d fixed %5lld:", cc.bed < 3 ? kBed3[cc.bed] : "NO shares", cc.lvl * 1e-6, cc.perm, (long long)cc.fixedUs);
-            cc.out = b;
-            int64_t t = 0, n = 0, n0 = 0;
-            double peak = 0; int pk = -1, pi = 0, pj = 0, pa = 0, pthin = 0;
-            for (int T : { 10, 20, 30, 40, 50, 60, 80, 100, 120, 160, 200, 240 }) {
-                peak = 0;
-                while (t < T * 1000000ll) {
-                    const int64_t d = cc.fixedUs ? cc.fixedUs : c.cflLimitUs();
-                    c.substep(d); t += d; ++n;
-                    if (t < (T - 5) * 1000000ll) continue;                // the peak over the last 5 s of the interval
-                    for (int k = 0; k < c.nz(); ++k) for (int j = 0; j < 12; ++j) for (int i = 0; i < 20; ++i)
-                        if (c.fillUm(i, j, k) >= 10000)
-                            for (int a = 0; a < 3; ++a) {
-                                const double v = std::fabs(c.velE9(i, j, k, a) * 1e-9);
-                                if (v > peak) { peak = v; pk = k; pi = i; pj = j; pa = a; pthin = c.shareUm(i, j, k); }
-                            }
-                }
-                if (T == 60) n0 = n;
-                std::snprintf(b, sizeof b, " %d:%.4f", T, peak); cc.out += b;
-            }
-            std::snprintf(b, sizeof b, " | last peak axis %d at (%d,%d,%d) share %d; substeps in 60 s %lld", pa, pi, pj, pk, pthin, (long long)n0);
-            cc.out += b;
-        }
-    };
-    std::vector<std::thread> pool;
-    for (int q = 0; q < 6; ++q) pool.emplace_back(work);
-    for (auto& t : pool) t.join();
-    for (const Case& c : cs) std::printf("%s\n", c.out.c_str());
-}
-
-TEST(Swe3ShareDiag2, SillAndStreamDesignWeight) {
-    for (int w : { 0, 1 }) {
-        gShareOpenWeight = w;
-        std::printf("[ diag2 ] force weight: %s\n", w ? "open heights (design)" : "wet heights (built)");
-        DiagSill();
-        DiagStream();
-    }
-    gShareOpenWeight = 0;
-}
-
-TEST(Swe3ShareDiag, SillOverTime) { DiagSill(); }
 
 // Gate: a lake at rest across the seam (2D lake on a random bed, 3D caves with capped cells, lateral ports on every
 // side) stays bit-identical on both sides, and not one micrometre crosses the seam.

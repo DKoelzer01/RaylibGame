@@ -59,7 +59,7 @@
 //   limit (at most cc / 2), heads. A share of 0 gives the formulas above exactly, and so the same bits.
 // - A side face between cells of different share is open from the higher floor up, zb = max(zf_b, zf_c): the force is
 //   -g (max(H_b, zb) - max(H_c, zb)) / dx and the transfer's wet height is the donor's water over zb. A cell feels the
-//   face with the part of its water that is over zb. The step under zb is a wall for the lower cell: water wholly under
+//   face by the face's open height over its own. The step under zb is a wall for the lower cell: water wholly under
 //   it neither crosses nor is pushed, its momentum into the step is dropped, and the step's wet side counts as wall in
 //   the friction. With all water at one level every such force is exactly zero: still an exact fixed point.
 // - Vertical faces keep the distance dx (heads carry the difference) and a thin cell gives up through its roof by its
