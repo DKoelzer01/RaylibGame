@@ -9,7 +9,7 @@ sources: [src/space/scenario.cpp:Finish, src/space/scenario.cpp:RunMany, src/spa
 paths: [src/space/scenario.cpp, tools/ci/mark_failures.sh, tools/ci/nogl_scenarios.sh, tools/ci/save_summary.sh, tools/ci/ci_plan.sh]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Tools and CI
+verified: 2026-12-22 6dab590d kb-tools-batch2
 status: reviewed
 ---
 The harness (`src/space/scenario.cpp`, owned by ui-ux) and the CI scripts (tools-and-ci) meet in text.
@@ -19,12 +19,15 @@ The harness (`src/space/scenario.cpp`, owned by ui-ux) and the CI scripts (tools
   `scenario: NAME -> VERDICT[: reason] (N checks, F failed; S s sim, W s wall)`. Every reader matches
   `scenario: NAME -> FAIL|TIMEOUT|ERROR`.
 - A selection that starts `tag:`, is `all`, or matches more than one scenario goes through `scenario.cpp:RunMany`:
-  one child process each, `scenario: === NAME` before it and `scenario: === NAME PASS|FAIL in T s` after it.
-  `mark_failures.sh --verdict` reads the FAIL form.
+  one child process each, `scenario: === NAME` before it and `scenario: === NAME PASS|SKIP|FAIL in T s` after it
+  (T: whole seconds of process wall time, loading included). `mark_failures.sh --verdict` reads the FAIL form. The
+  children inherit stdout, so one log holds every line. A child that crashes or is ended before `Finish` leaves only
+  the `===` line, no result line. W is the line's last number: the self-hosted parts step ranks its slowest scenarios
+  by it (`selfhosted.yml`, #4058).
 - A `results.json` per scenario under `--scenario-out DIR`, one key per line, with at least `scenario`, `verdict`,
   `reason`, `wall_seconds`, `started`; `verdict` reads `RUNNING` until the scenario ends. `RunMany` adds a combined
   file with a `"runs": [` array; a child that left no file is recorded as TIMEOUT or ERROR.
-- Exit code: non-zero when any selected scenario did not PASS (#2137); 2 when no scenario
+- Exit code: non-zero when any selected scenario ends neither PASS nor SKIP (#2137); 2 when no scenario
   matches; the watchdog ends a hung run with exit 3.
 - Flags: `--scenario <name|tag:X|all|comma list>`, `--scenario-out`, `--scenario-no-record`, `--scenario-keep`,
   `--scenario-parity NAME [TICKS]`, and `--scenario-list [sel]`, which prints
