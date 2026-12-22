@@ -80,21 +80,30 @@ namespace { PotionState local; }
 PotionState& Potion_Local() { return local; }
 bool Potion_IsPotion(const std::string& item) { return Magic_Enabled() && Alchemy_PotionOfItem(item) != nullptr; }
 
-long long Potion_Day() {
-    const Planetoid* b = player.nearest;
+long long Potion_DayOn(const Planetoid* b) {
     const float spin = b ? std::max({ fabsf(b->spin.x), fabsf(b->spin.y), fabsf(b->spin.z) }) : 0.0f;
     const double dayLength = spin > 1e-6f ? 360.0 / spin : 1200.0;
     return (long long)std::floor(WorldTime() / dayLength);
 }
+long long Potion_Day() { return Potion_DayOn(player.nearest); }
+
+bool Potion_DrinkFrom(const std::string& item, Inventory& inv, PotionState& ps, MagicPlayerState& magic, SurvivalState& survival, long long day, std::string& msg) {
+    const PotionDef* p = Alchemy_PotionOfItem(item);
+    if (!p || inv.count(item) <= 0) { msg = "You have none"; return false; }
+    if (!Potion_Drink(*p, ps, magic, survival, day, &msg)) return false;
+    inv.remove(item, 1);
+    inv.add("phial", 1); // the empty phial comes back
+    msg = p->name + ": " + p->text;
+    return true;
+}
 
 bool Potion_UseLocal(const std::string& item) {
-    const PotionDef* p = Alchemy_PotionOfItem(item);
-    if (!p || inventory.count(item) <= 0) return false;
-    std::string why;
-    if (!Potion_Drink(*p, local, LocalSession().magic, survival, Potion_Day(), &why)) { GameUI_Toast(why.c_str()); Audio_Play(Sfx::Error, 0.4f); return false; }
-    inventory.remove(item, 1);
-    inventory.add("phial", 1); // the empty phial comes back
-    GameUI_Toast(TextFormat("%s: %s", p->name.c_str(), p->text.c_str()));
+    std::string msg;
+    if (!Potion_DrinkFrom(item, inventory, local, LocalSession().magic, survival, Potion_Day(), msg)) {
+        if (inventory.count(item) > 0) { GameUI_Toast(msg.c_str()); Audio_Play(Sfx::Error, 0.4f); }
+        return false;
+    }
+    GameUI_Toast(msg.c_str());
     Audio_Play(Sfx::Pickup, 0.5f, 0.7f);
     return true;
 }
@@ -121,6 +130,23 @@ const PotionDef& Shipped(const char* id) {
     if (!p) { static PotionDef none; ADD_FAILURE() << "no potion " << id; return none; }
     return *p;
 }
+}
+
+TEST(Potions, DrinkingConsumesAnOwnedPotionOnly) {
+    Shipped("healing");
+    Inventory inv; PotionState ps; MagicPlayerState m; SurvivalState s; std::string msg;
+    s.health = 10.0f;
+    EXPECT_FALSE(Potion_DrinkFrom("potion_healing", inv, ps, m, s, 0, msg)) << "none held";
+    EXPECT_FLOAT_EQ(s.health, 10.0f);
+    inv.add("potion_healing", 1);
+    EXPECT_TRUE(Potion_DrinkFrom("potion_healing", inv, ps, m, s, 0, msg));
+    EXPECT_GT(s.health, 10.0f);
+    EXPECT_EQ(inv.count("potion_healing"), 0);
+    EXPECT_EQ(inv.count("phial"), 1);
+    s.health = 100.0f;
+    inv.add("potion_healing", 1);
+    EXPECT_FALSE(Potion_DrinkFrom("potion_healing", inv, ps, m, s, 0, msg)) << "not hurt";
+    EXPECT_EQ(inv.count("potion_healing"), 1) << "a refused drink consumes nothing";
 }
 
 TEST(Potions, TheCleansingDraughtWorksOnceADay) {

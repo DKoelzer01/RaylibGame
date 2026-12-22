@@ -61,6 +61,7 @@ bool hizOccluded(vec3 o, float side) {
     if (lo.x >= hi.x || lo.y >= hi.y) return false;
     vec2 p0 = (lo * 0.5 + 0.5) * hizSize, p1 = (hi * 0.5 + 0.5) * hizSize; // the rectangle in level-0 pixels
     vec2 px = p1 - p0;
+    p0 -= 0.5; p1 += 0.5; // (#4855) the depth was drawn with the TAA jitter (up to half a pixel); this box is projected without it: a texel more each side
     // A level where the rectangle spans at most 2 texels (so at most 3 x 3 cover it): coarser levels' texels reach far past
     // the box (often into the sky over a ridge, depth 0), and nothing was ever culled.
     int level = int(clamp(ceil(log2(max(max(px.x, px.y) * 0.5, 1.0))), 0.0, float(hizLevels - 1)));

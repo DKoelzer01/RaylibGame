@@ -3,6 +3,7 @@
 #include "machinetiers.h"
 #include "machineact.h"
 #include "buildtool.h"
+#include "settlementrooms.h"
 #include "belttool.h"
 #include "translucent.h"
 #include "researchgate.h"
@@ -11,6 +12,7 @@
 #include "survival.h"
 #include "farming.h"
 #include "audio.h"
+#include "spacesounds.h"
 #include "gamerng.h"
 #include "events.h" // (#4308) Events_MeteoriteLoot
 #include "gameui.h"
@@ -42,6 +44,7 @@
 #include "multiblock.h" // (#1429 PR 3)
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
+#include "forgehud.h"
 #include "forgeplay.h" // (#1613 slice 3)
 #include "toolwear.h"
 #include "foci.h"  // (#2596) Foci_Find
@@ -134,14 +137,40 @@ namespace {
         Planetoid* body = nullptr;
         Plot* plot = nullptr;           // existing plot to place into (null: start a new one)
         Vector3 newOrigin{};            // body-local, for a new plot
+        Vector3 facing{};
         Part part{};
         bool canPlace = false;
         Plot* removePlot = nullptr;
         int removePart = -1;
+        bool isFree = false;            // (#3289) the placement takes `free`
+        FreeXform free{};
     } aim;
+    DecorHold decorHold;            // (#3289) see DecorHold
 
     // A throwaway plot frame for previewing a new plot's first part.
     Plot preview;
+
+    float viewYaw = 0.0f;                      // (#1771) R/V turns the next new plot's frame about up
+    constexpr float kPlotYawStep = 0.2617994f; // 15 degrees in rad
+    // (#1771) ld (body-local view dir) on the tangent plane at up, turned about up by viewYaw;
+    // empty when the view is near-vertical (createAt keeps the cardinal frame).
+    Vector3 ViewFacing(const Vector3& ld, const Vector3& up) {
+        const Vector3 fwd = Vector3Subtract(ld, Vector3Scale(up, Vector3DotProduct(ld, up)));
+        if (Vector3Length(fwd) < 0.1f) return {};
+        const Vector3 f = Vector3Normalize(fwd);
+        return Vector3Normalize(Vector3Add(Vector3Scale(f, cosf(viewYaw)), Vector3Scale(Vector3CrossProduct(up, f), sinf(viewYaw))));
+    }
+    // (#1771) The frame PlotSet::createAt builds from a facing (plots.cpp:1890-1899).
+    void PlotFrameFor(const Vector3& up, const Vector3& facing, Vector3& east, Vector3& north) {
+        const Vector3 fwd = Vector3Subtract(facing, Vector3Scale(up, Vector3DotProduct(facing, up)));
+        if (Vector3Length(fwd) >= 0.1f) east = Vector3Normalize(Vector3CrossProduct(fwd, up));
+        else {
+            east = Vector3CrossProduct({ 0, 1, 0 }, up);
+            if (Vector3Length(east) < 0.1f) east = { 1, 0, 0 };
+            east = Vector3Normalize(east);
+        }
+        north = Vector3CrossProduct(up, east);
+    }
 
     Vector3 PlotDir(const Plot& p, Int3 v) {
         return Vector3Add(Vector3Add(Vector3Scale(p.east, (float)v.x), Vector3Scale(p.up, (float)v.y)), Vector3Scale(p.north, (float)v.z));
@@ -520,6 +549,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     // never rides along)
     Part part = placed;
     if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, part.type == PartType::Anvil ? 2 : MachineTiers_MaxStep(part.type)); // (#5043) the anvil has steel (1) and tungsten steel (2) steps outside any tier family
+    if (part.type == PartType::DockingPort) part.material = 1; // (#1275) placed as an open socket: the held shape material must not seal it
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
     const PartType t = part.type;
@@ -557,6 +587,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     RecheckLocal(body, plot); // (#1429 PR 3) a part in a structure's air cell, or in the way
     if (claim) {
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));
+        PlotSet::MarkFounded(plot); // (#5422) a banner claims a generated plot too
         GameUI_Toast(TextFormat("Claimed the land %.0f m across around the banner (the map shows it)", kClaimBannerAcross[ClaimBannerTier(t)]));
     }
     BuildTool_CountArcaneTable(part);
@@ -580,6 +611,45 @@ namespace {
 float BuildTool_BreakProgress() { return breakAiming && breakHeld > 0.0f ? std::min(1.0f, breakHeld / BreakHold()) : 0.0f; }
 float BuildTool_BreakHold() { return BreakHold(); }
 bool BuildTool_AimingPart() { return breakAiming; }
+
+static int FloorDiv16(int v) { return v >= 0 ? v / 16 : -((15 - v) / 16); }
+
+DecorDelta BuildTool_DecorKeys(const PlayerInput& in, Int3 forward) {
+    const bool fine = in.down(Act::Sprint);
+    const int step = fine ? 1 : 2, turn = fine ? 10 : 150; // 1/16 or 1/8 of a cell; 1 or 15 degrees
+    const int f = (int)in.hit(Act::NudgeForward) - (int)in.hit(Act::NudgeBack), r = (int)in.hit(Act::NudgeRight) - (int)in.hit(Act::NudgeLeft);
+    // (east, up, north) is a left-handed frame: the viewer's right of forward (x, z) is (z, -x).
+    return { step * (f * forward.x + r * forward.z), step * (f * forward.z - r * forward.x), turn * ((int)in.hit(Act::Rotate) - (int)in.hit(Act::Flip)) };
+}
+
+DecorPose BuildTool_DecorNudge(Int3 cell, FreeXform x, DecorDelta d) {
+    const int px = x.ox + d.dx, pz = x.oz + d.dz, cx = FloorDiv16(px), cz = FloorDiv16(pz);
+    const int yaw = ((x.yaw10 + d.dyaw) % 3600 + 3600) % 3600;
+    return { { cell.x + cx, cell.y, cell.z + cz }, { (uint8_t)(px - cx * 16), (uint8_t)(pz - cz * 16), (uint16_t)yaw } };
+}
+
+bool BuildTool_SetPlacedFree(Plot& plot, const Part& placed, const FreeXform& x) {
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(placed, fp);
+    const int at = fp.empty() ? -1 : plot.partAt(fp[0].first);
+    if (at < 0) return false;
+    plot.freeX[at] = x;
+    return true;
+}
+
+Plot* BuildTool_DecorHeld(const DecorHold& hold, const PlotSet& set, Vector3 eye, Vector3 look) {
+    constexpr float kStep = 0.3f, kTurnCos = 0.9994f; // metres; about 2 degrees
+    if (Vector3Distance(eye, hold.eye) > kStep || Vector3DotProduct(look, hold.look) < kTurnCos) return nullptr;
+    FreeXform x{};
+    for (const auto& pl : set.plots)
+        if (pl.get() == hold.plot) return pl->freeXform(hold.part, x) ? pl.get() : nullptr;
+    return nullptr;
+}
+
+// (#3289) The build keys place the selected part freely: decor, in an offline game, no blueprint up.
+static bool DecorFreeMode() {
+    return IsFreePlaceable((PartType)buildTool.part) && gNetRole == NetRole::Offline && !gBuildToolNetEdit && !Blueprint_Active();
+}
 
 int BuildTool_AutoOrient(int partType, Int3 target) {
     const PartType type = (PartType)partType;
@@ -616,6 +686,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (part < 0) { breakHeld = 0.0f; breakPart = -1; return; }
     breakAiming = true;
     if (!gPrimaryLatch.allows(in.down(Act::Primary))) { breakHeld = std::min(breakHeld, 0.0f); breakPart = -1; return; } // (#895: not after a break, until pressed again)
+    if (const Contraption* drive = Contraption_Find(body->netId, hitPlot->id, part); drive && drive->state != kContraptionIdle) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast("The drive is holding a moving load"); return; } // (#3839)
     if (PartUnbreakable(hitPlot->parts[part])) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast(GateLocked(hitPlot->parts[part]) ? "Locked: it needs a dungeon key" : hitPlot->parts[part].type == PartType::Lever ? "The lever will not come loose" : "The portcullis is too heavy to break: look for a lever"); return; } // (#1641) a vault door, a portcullis or a lever: not broken
     if (hitPlot != breakPlot || part != breakPart) { breakPlot = hitPlot; breakPart = part; breakHeld = std::max(breakHeld, 0.0f); }
     breakHeld += GameFrameTime();
@@ -702,9 +773,11 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (in.hit(Act::BuildMode)) {
         buildTool.active = !buildTool.active;
         buildTool.orientManual = false; // parts face you again (#196)
+        buildTool.decor = {};
+        decorHold = {};
         GameUI_Toast(buildTool.active ? "Build mode: Ctrl+wheel shape, parts face you (R/V rotate by hand), RMB place, hold LMB remove, B save blueprint, N blueprints (G to leave)" : "Build mode off");
     }
-    if (buildTool.part != buildTool.autoPart) { buildTool.autoPart = buildTool.part; buildTool.orientManual = false; } // another part: automatic facing
+    if (buildTool.part != buildTool.autoPart) { buildTool.autoPart = buildTool.part; buildTool.orientManual = false; buildTool.decor = {}; decorHold = {}; } // another part: automatic facing
     aim = Aim{};
     if (!buildTool.active) return;
     if (BeltTool_On()) return; // (#2054) the conveyor lays belts: BeltTool_Update aimed and placed
@@ -715,11 +788,12 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         if (modWheel && IsShape((PartType)buildTool.part) && wheel != 0.0f) { // Ctrl/Alt + wheel: step through kShapes
             ShapePicker::CycleList(wheel > 0 ? 1 : -1); // (#3406) Favourites + Recent, every shape when both are empty
         }
-        if (in.hit(Act::Rotate) || in.hit(Act::Flip)) {
+        if (!DecorFreeMode() && (in.hit(Act::Rotate) || in.hit(Act::Flip))) { // (#3289) on free decor R/V turn its yaw instead
             if (!buildTool.orientManual) GameUI_Toast("Rotating by hand (parts face you again with the next part, or G)");
             buildTool.orientManual = true; // the orientation sticks from now on (#196); it starts from the automatic one shown
             buildTool.autoPart = buildTool.part;
             buildTool.orient = RotateOrientation(buildTool.orient, in.hit(Act::Rotate) ? 1 : 0);
+            viewYaw += (in.hit(Act::Rotate) ? kPlotYawStep : -kPlotYawStep);
         }
     }
     Planetoid* body = player.nearest;
@@ -790,6 +864,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         const float vx = Vector3DotProduct(ld, pl.east), vz = Vector3DotProduct(ld, pl.north);
         return fabsf(vx) > fabsf(vz) ? Int3{ vx > 0.0f ? -1 : 1, 0, 0 } : Int3{ 0, 0, vz > 0.0f ? -1 : 1 };
     };
+    static Plot frame; // the frame of a plot not started yet
     if (hitPlot && (!terrain || bestPart <= th.distance)) {
         aim.plot = hitPlot;
         faceToward(hitFace.y == 0 ? hitFace : towardViewer(*hitPlot));
@@ -828,12 +903,9 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             // A new plot (#550): its grid starts at the aim, so the part grew from its corner there. Move the plot's
             // origin back along its east and north axes (as PlotSet::plotFor will set them) by half the footprint, so
             // the middle of the part's bottom face sits on the aim point.
-            static Plot frame;
             frame.up = Vector3Normalize(ground);
-            frame.east = Vector3CrossProduct({ 0, 1, 0 }, frame.up);
-            if (Vector3Length(frame.east) < 0.1f) frame.east = { 1, 0, 0 };
-            frame.east = Vector3Normalize(frame.east);
-            frame.north = Vector3CrossProduct(frame.up, frame.east);
+            aim.facing = gBuildToolNetEdit ? Vector3{} : ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V; joined: cardinal (NewPlot carries no facing, the server and clients both make the cardinal frame)
+            PlotFrameFor(frame.up, aim.facing, frame.east, frame.north);
             faceToward(towardViewer(frame));
             aim.part.origin = { 0, 0, 0 };
             fp.clear();
@@ -850,6 +922,38 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     } else {
         return;
     }
+    if (DecorFreeMode()) { // (#3289)
+        const Vector3 eye{ (float)lo.x, (float)lo.y, (float)lo.z };
+        if (Plot* held = body->plots ? BuildTool_DecorHeld(decorHold, *body->plots, eye, ld) : nullptr) {
+            aim.removePlot = held; // the keys and the highlight stay on the item just moved
+            aim.removePart = decorHold.part;
+        } else decorHold = {};
+        const Int3 back = towardViewer(aim.removePlot ? *aim.removePlot : aim.plot ? *aim.plot : frame), forward{ -back.x, 0, -back.z };
+        const DecorDelta d = BuildTool_DecorKeys(in, forward);
+        FreeXform x{};
+        if (aim.removePlot && aim.removePart >= 0 && aim.removePlot->freeXform(aim.removePart, x)) { // aimed at free decor: the keys move it
+            if (d.dx || d.dz || d.dyaw) {
+                const Int3 from = aim.removePlot->parts[aim.removePart].origin;
+                const DecorPose to = BuildTool_DecorNudge(from, x, d);
+                const int moved = aim.removePlot->moveDecor(aim.removePart, to.cell, to.x);
+                if (moved < 0) Audio_Play(Sfx::Error, 0.5f);
+                else {
+                    aim.removePart = moved;
+                    if (!(to.cell == from)) {
+                        decorHold = { aim.removePlot, moved, eye, ld };
+                        BuildTool_LayFoundation(*body, *aim.removePlot, aim.removePlot->parts[moved]);
+                        RecheckLocal(*body, *aim.removePlot);
+                    }
+                }
+            }
+        } else { buildTool.decor.dx += d.dx; buildTool.decor.dz += d.dz; buildTool.decor.dyaw = (buildTool.decor.dyaw + d.dyaw) % 3600; }
+        const int* m = Orientation(aim.part.orient); // the yaw starts from the part's facing (its front, +z)
+        const int facing = ((int)lroundf(atan2f((float)m[2], (float)m[8]) * RAD2DEG * 10.0f) + 3600) % 3600;
+        const DecorPose pose = BuildTool_DecorNudge(aim.part.origin, FreeXform{ 0, 0, (uint16_t)facing }, buildTool.decor);
+        aim.part.origin = pose.cell;
+        aim.free = pose.x;
+        aim.isFree = true;
+    }
     if (aim.plot) aim.canPlace = aim.plot->canPlace(aim.part);
     else aim.canPlace = true;
 
@@ -865,7 +969,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         Plot* target = aim.plot;
         if (!target) {
             if (!body->plots) body->plots = std::make_unique<PlotSet>();
-            target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
+            target = body->plots->found(aim.newOrigin, aim.facing);
         }
         std::string missing;
         // (#1018) What can't be paid for stays as ghosts, built from the inventory when you come by; placing the same
@@ -879,22 +983,28 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         }
         GameUI_Toast(missing.empty() ? TextFormat("Placed %d parts of %s", n, bp->name.c_str())
                                      : TextFormat("Placed %d parts; the rest are ghosts, built when you come by with %s (place again to cancel)", n, missing.c_str()));
-        if (n > 0) Audio_Play(Sfx::Build, 0.5f, 1.0f);
+        if (n > 0) { Audio_Play(Sfx::Build, 0.5f, 1.0f); viewYaw = 0.0f; }
         return;
     }
     if (in.hit(Act::Secondary) && aim.canPlace) {
         Plot* target = aim.plot;
         if (!target) {
             if (!body->plots) body->plots = std::make_unique<PlotSet>();
-            target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
+            target = body->plots->found(aim.newOrigin, aim.facing);
         }
-        if (BuildTool_Place(*body, *target, aim.part, true)) { Audio_Play(Sfx::Build, 0.5f, 1.2f); BuildTool_NotePlacedByPlayer(*body, *target, aim.part); }
+        if (BuildTool_Place(*body, *target, aim.part, true)) {
+            if (aim.isFree) BuildTool_SetPlacedFree(*target, aim.part, aim.free); // (#3289)
+            Audio_Play(Sfx::Build, 0.5f, 1.2f);
+            BuildTool_NotePlacedByPlayer(*body, *target, aim.part);
+            viewYaw = 0.0f;
+        }
     } // LMB on a part: UpdateBreak (a short hold)
 }
 
 void BuildTool_Draw3D(Scene& world) {
     DrawStructureGhosts(world); // (#1429 PR 5) in build mode or out: the parts go in with the build tool
     BeltTool_Draw3D(world);     // (#2054) the conveyor in build mode: the belts laid and the run being dragged
+    if (buildTool.active) Settlement_DrawRoomOutlines(world); // (#3775) aimed at anything or not, conveyor or not
     if (BeltTool_On()) return;
     if (!buildTool.active || !aim.body) return;
     Planetoid& body = *aim.body;
@@ -902,10 +1012,7 @@ void BuildTool_Draw3D(Scene& world) {
     if (!frame) {
         preview.origin = DVec3(aim.newOrigin);
         preview.up = Vector3Normalize(aim.newOrigin);
-        preview.east = Vector3CrossProduct({ 0, 1, 0 }, preview.up);
-        if (Vector3Length(preview.east) < 0.1f) preview.east = { 1, 0, 0 };
-        preview.east = Vector3Normalize(preview.east);
-        preview.north = Vector3CrossProduct(preview.up, preview.east);
+        PlotFrameFor(preview.up, aim.facing, preview.east, preview.north); // (#1771) the ghost's frame matches the plot to be made
         frame = &preview;
     }
     auto box = [&](const Plot& p, Int3 c, Color col) {
@@ -932,10 +1039,13 @@ void BuildTool_Draw3D(Scene& world) {
     // (#2581) In the translucent queue, sorted with the glass: drawn here, before the glass, a ghost in front of a glass
     // wall was painted over by it. The queue culls each pass (the far faces, then the near ones), blends premultiplied
     // and draws the lines in the front pass only. RAYLIBGAME_TRANSLUCENT=0: drawn here, both sides at once, as before.
-    auto ghost = [&](const Plot& p, const std::vector<std::pair<Int3, CellShape>>& cells, Color fill, Color edge, bool cross) {
+    auto ghost = [&](const Plot& p, const std::vector<std::pair<Int3, CellShape>>& cells, Color fill, Color edge, bool cross, const FreeXform* pose = nullptr) {
         const Matrix model = p.cellModel(body, world.renderOrigin);
         const bool queued = Translucent_Enabled();
-        auto draw = [model, cells, fill, edge, cross, queued]() {
+        const bool turned = pose != nullptr; // (#3289) free decor: shifted by ox/oz, turned by yaw10 about its cell's centre
+        const Vector2 shift = turned ? Vector2{ pose->ox * kCellSize / 16.0f, pose->oz * kCellSize / 16.0f } : Vector2{ 0, 0 };
+        const float yaw = turned ? pose->yaw10 * 0.1f * DEG2RAD : 0.0f, sn = sinf(yaw), cs = cosf(yaw);
+        auto draw = [model, cells, fill, edge, cross, queued, turned, shift, sn, cs]() {
             const bool lines = !queued || Translucent_FrontPass();
             auto pm = [queued](Color c) { return queued ? Color{ (unsigned char)(c.r * c.a / 255), (unsigned char)(c.g * c.a / 255), (unsigned char)(c.b * c.a / 255), c.a } : c; };
             const Color f = pm(fill), e = pm(edge);
@@ -950,8 +1060,15 @@ void BuildTool_Draw3D(Scene& world) {
                 const Vector3 lo = { (float)c.first.x, (float)c.first.y, (float)c.first.z };
                 auto toPlot = [&](Vector3 v) { // cell units -> plot metres, grown about the cell centre
                     const Vector3 g = Vector3Add(Vector3Scale(Vector3Subtract(v, { 0.5f, 0.5f, 0.5f }), kGrow), { 0.5f, 0.5f, 0.5f });
-                    return Vector3Scale(Vector3Add(lo, g), kCellSize);
+                    const Vector3 w = Vector3Scale(Vector3Add(lo, g), kCellSize);
+                    if (!turned) return w;
+                    const float px = (lo.x + 0.5f) * kCellSize, pz = (lo.z + 0.5f) * kCellSize, x = w.x - px, z = w.z - pz;
+                    return Vector3{ px + x * cs + z * sn + shift.x, w.y, pz - x * sn + z * cs + shift.y };
                 };
+                if (turned && lines) { // a line from the top's middle out past the front, so the turn reads on a square box
+                    const Vector3 top = toPlot({ 0.5f, 1.0f, 0.5f });
+                    DrawLine3D(top, Vector3Add(top, Vector3{ sn * 0.75f * kCellSize, 0.0f, cs * 0.75f * kCellSize }), e);
+                }
                 for (const auto& poly : faces) {
                     for (size_t i = 1; i + 1 < poly.size(); ++i) DrawTriangle3D(toPlot(poly[0]), toPlot(poly[i]), toPlot(poly[i + 1]), f);
                     if (!lines) continue;
@@ -976,10 +1093,11 @@ void BuildTool_Draw3D(Scene& world) {
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(aim.part, fp);
     if (Blueprint_Active()) Blueprint_DrawGhost(body, *frame, aim.part.origin, true, world.renderOrigin); // the whole blueprint instead of one part
-    else ghost(*frame, fp, aim.canPlace ? Fade(Ui().good, 0.28f) : Fade(Ui().bad, 0.30f), aim.canPlace ? Ui().good : Ui().bad, !aim.canPlace);
+    else ghost(*frame, fp, aim.canPlace ? Fade(Ui().good, 0.28f) : Fade(Ui().bad, 0.30f), aim.canPlace ? Ui().good : Ui().bad, !aim.canPlace, aim.isFree ? &aim.free : nullptr);
     if (aim.removePlot && aim.removePart >= 0) {
         Plot::Footprint(aim.removePlot->parts[aim.removePart], fp);
         for (const auto& c : fp) box(*aim.removePlot, c.first, Fade(ORANGE, 0.7f));
+        if (FreeXform x{}; DecorFreeMode() && aim.removePlot->freeXform(aim.removePart, x)) ghost(*aim.removePlot, fp, Fade(ORANGE, 0.15f), ORANGE, false, &x); // (#3289) where it stands
     }
 }
 
@@ -1005,6 +1123,9 @@ void BuildTool_DrawHUD() {
     const char* label = IsShape(t) ? TextFormat("%s %s", GetBuildMaterial(buildTool.material).name, PartName(t)) : PartName(t);
     const char* line = TextFormat("BUILD  %s  (%d %s, have %d)", label, PartCostCount(t), item, inventory.count(item));
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, SKYBLUE);
+    if (IsFreePlaceable(t)) // (#3289)
+        DrawText(DecorFreeMode() ? TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip)))
+                                 : "Free placement is single player only, without a blueprint", 10, GetScreenHeight() - 54, 20, Fade(RAYWHITE, 0.7f));
     DrawText(IsShape(t) ? "Ctrl+wheel shape   wheel hotbar   R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar"
                         : "R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar",
              10, GetScreenHeight() - 30, 20, Fade(RAYWHITE, 0.7f));
@@ -1017,6 +1138,7 @@ void BuildTool_DrawHUD() {
 namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
     bool machineAimPinned = false; // (#1796 tests) the aim is pinned: MachineInteract leaves machineAim alone
+    int partsHudDraws = 0, partsHudKinds = 0; // (#1796 tests) frames the controller's parts list drew, and its part rows in the last
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1043,8 +1165,10 @@ PartType BuildTool_AimedType() { return machineAim.part >= 0 ? machineAim.type :
 void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type) { // (#1796 tests) pin the aim on a placed part until BuildTool_TestAimClear()
     machineAim = MachineAim{ body, plot, part, type, Int3{ 0, 0, 0 } };
     machineAimPinned = true;
+    farmAim = FarmAim{}; // (a farm aim would draw its HUD instead)
 }
 void BuildTool_TestAimClear() { machineAimPinned = false; machineAim = MachineAim{}; } // (#1796 tests) release the pinned aim
+int BuildTool_TestPartsHudDraws(int& kinds) { kinds = partsHudKinds; return partsHudDraws; } // (#1796 tests)
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1084,6 +1208,7 @@ PlayerInput Focus_StripRmb(const PlayerInput& in, bool casts) { PlayerInput out 
 PlayerInput Focus_FilterRmb(const PlayerInput& in) { return Focus_StripRmb(in, Focus_CastsRmb()); }
 
 void Machine_Update(Scene& world, const PlayerInput& in) {
+    if (!gContraptionNotice) gContraptionNotice = [](const char* text) { GameUI_Toast(text); }; // (#3839)
     MachineInteract(world, in);
     // (#1429 PR 5) The wrench's ghost: the controller last aimed at with the wrench held, until the wrench is put away.
     if (Hotbar_Slot(Hotbar_Selected()) != "wrench") wrenchGhostOn = false;
@@ -1103,6 +1228,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
     if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     machineAim = MachineAim{};
     farmAim = FarmAim{};
+    Machines_ClearForgeCursor(); // (#5123) set again below while a session's anvil is aimed
     Planetoid* body = player.nearest;
     if (!body || player.flyMode) return;
     Vector3 dir, ld; DVec3 lo;
@@ -1234,24 +1360,28 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (open == -2) { GameUI_Toast("Interlocked: the other door of the lock is open"); Audio_Play(Sfx::Error, 0.5f); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*hb, *hp, edits);
         GameUI_Toast(open ? "The hatch swings open" : "The hatch seals shut");
-        Audio_Play(Sfx::Pickup, 0.4f, open ? 0.8f : 0.6f);
+        SpaceSound_Play(open ? SpaceCue::HatchOpen : SpaceCue::HatchShut);
         return;
     }
-    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) assembles the body around this anchor, or releases it. Local only (#3839): no net message
+    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) registers it as a drive, or releases it. Local only until slice (c)
         if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
         Planetoid* pb = Planetoid::find(machineAim.body);
         Plot* pp = pb && pb->plots ? pb->plots->byId(machineAim.plot) : nullptr;
         if (!pp || machineAim.part >= (int)pp->parts.size() || pp->parts[machineAim.part].type != PartType::Piston) return;
-        Contraption c;
-        bool registered = false;
-        for (const Contraption& reg : Contraption_All())
-            if (reg.netId == pb->netId && reg.plotId == pp->id && reg.anchor == machineAim.part) { c = reg; registered = true; break; }
-        if (registered) {
+        if (const Contraption* reg = Contraption_Find(pb->netId, pp->id, machineAim.part)) {
+            if (reg->state != kContraptionIdle) { GameUI_Toast("The drive is holding a moving load"); return; }
+            if (reg->progress != 0) { GameUI_Toast("The drive is extended: cut its power and let it come back first"); return; }
+            Contraption c = *reg;
             Contraption_Disassemble(*pp, c);
             GameUI_Toast("Released");
-        } else if (Contraption_Assemble(*pp, pb->netId, machineAim.part, { 1 }, c)) {
-            GameUI_Toast(TextFormat("Assembled: %d parts", (int)c.parts.size()));
+            return;
         }
+        if (gNetRole != NetRole::Offline) { GameUI_Toast("Moving contraptions don't work in multiplayer yet"); return; }
+        if (pb->vehicle || pb->ringRock >= 0) { GameUI_Toast("The ground here is too loose for a drive"); return; }
+        Contraption c;
+        const char* why = nullptr;
+        if (Contraption_Assemble(*pp, pb->netId, machineAim.part, c, &why)) GameUI_Toast("Drive engaged: power moves the load");
+        else GameUI_Toast(why ? why : "Nothing to move");
         return;
     }
     if (machineAim.type == PartType::RuinCache) { // (#2072) hold E (kCacheHoldSeconds) to open it; letting go or looking away starts over
@@ -1306,7 +1436,8 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         return;
     }
     // (#1613 slice 3) a head's forge session is the player's to play (forgeplay.cpp): RMB is one stroke at the cursor
-    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary))) return;
+    const ForgeAimRay forgeAim{ lo, ld }; // (#5123)
+    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary), &forgeAim)) return;
     if (machineAim.type == PartType::Anvil && !buildTool.active && in.down(Act::Secondary) && BuildTool_IsHammer(terrainTool.heldTool)) { // (#1271 L2) hold RMB to hammer
         static double nextStrike = 0.0, nextHint = 0.0;
         if (GetTime() < nextStrike) return;
@@ -1468,6 +1599,7 @@ void Machine_DrawHUD() {
         int ly = y + 48, shown = 0;
         DrawText(plan.need.empty() ? "every part is in place" : "parts still to place:", x, ly, 16, Fade(RAYWHITE, 0.8f));
         ly += 20;
+        ++partsHudDraws; partsHudKinds = std::min((int)plan.need.size(), kRows);
         for (const auto& kv : plan.need) {
             if (shown++ == kRows) { DrawText(TextFormat("  and %d more kinds", (int)plan.need.size() - kRows), x, ly, 16, Fade(RAYWHITE, 0.7f)); ly += 20; break; }
             const ItemDef* d = itemDB.find(kv.first);
@@ -1493,12 +1625,8 @@ void Machine_DrawHUD() {
         if (!cp || machineAim.part >= (int)cp->parts.size()) return;
         const Part& q = cp->parts[machineAim.part];
         const std::string missing = CacheMissing(*cb, *cp, machineAim.part, inventory);
-        std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing : "hold E to open it";
-        // (#3669) say what the hold will spend
-        if (const CacheOpener* use = CacheOpened(q) ? nullptr : CacheOpenerUsable(*cb, *cp, machineAim.part, inventory); use && use->kind == OpenerKind::Part) {
-            const ItemDef* d = itemDB.find(use->item);
-            what += " (uses up: " + (d ? d->name : use->item) + ")";
-        }
+        const std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing
+                                                : CacheReadyText(*cb, *cp, machineAim.part, inventory); // (#3669) what the hold spends
         // A power need is long ("... (a battery bank or a cable); or ..."): each other opener and then a parenthesis on a
         // line of its own, and the panel kept on screen (at 960 px it ran off the right edge).
         std::vector<std::string> lines;
@@ -1591,7 +1719,11 @@ void Machine_DrawHUD() {
     }
     // (#2071) a drill: what is left of the deposit it works
     const std::string depLine = v.depositLeft >= 0 ? TextFormat("deposit: %lld units left", v.depositLeft) : "";
-    const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1) + (altLine.empty() ? 0 : 1) + (depLine.empty() ? 0 : 1);
+    // The anvil's key hint is wider than the panel: wrapped, so the forge panel can keep off the whole readout.
+    const bool anvil = machineAim.type == PartType::Anvil;
+    const std::vector<std::string> hint = !anvil ? std::vector<std::string>{} : ForgeHud_Wrap(BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge" /* (#1613) */, w - 16, [](const std::string& t) { return MeasureText(t.c_str(), 16); });
+    const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1) + (altLine.empty() ? 0 : 1) + (depLine.empty() ? 0 : 1) + (anvil ? (int)hint.size() - 1 : 0);
+    float bottom = (float)(y + 66 + 20 * lines); // of the whole readout
     DrawRectangle(x - 8, y - 6, w, 72 + 20 * lines, Fade(BLACK, 0.55f));
     DrawText(TextFormat("%s: %s", PartName(machineAim.type), v.valid ? MachineStatusName(v.status) : "..."), x, y, 20, SKYBLUE);
     if (v.duration > 0) {
@@ -1601,6 +1733,7 @@ void Machine_DrawHUD() {
     int ty = y + 40;
     if (v.rotation) { // (#1269) the shaft it runs on
         DrawRectangle(x - 8, y + 66 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
+        bottom += 22;
         DrawText(TextFormat("%.1f RPM (%s), stress %d%% - running at %d%%", v.rpm, v.rotStatus, v.stressPercent, v.speedPercent), x, y + 68 + 20 * lines, 16,
                  v.stressPercent > 100 ? Color{ 255, 190, 70, 255 } : RAYWHITE);
     }
@@ -1610,6 +1743,7 @@ void Machine_DrawHUD() {
         if (!note.empty()) {
             const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0);
             DrawRectangle(x - 8, ny - 2, w, 22, Fade(BLACK, 0.55f));
+            bottom += 22;
             DrawText(note.c_str(), x, ny, 16, Color{ 255, 190, 70, 255 });
         }
     }
@@ -1619,15 +1753,76 @@ void Machine_DrawHUD() {
     if (!altLine.empty()) { DrawText(altLine.c_str(), x, ty, 16, Color{ 150, 230, 170, 255 }); ty += 20; }
     if (!depLine.empty()) { DrawText(depLine.c_str(), x, ty, 16, v.depositLeft > 0 ? Color{ 210, 200, 150, 255 } : Color{ 255, 150, 110, 255 }); ty += 20; }
     if (v.energyMax > 0) DrawText(TextFormat("charge %d / %d EU", v.energy, v.energyMax), x, ty, 16, YELLOW);
-    else DrawText(machineAim.type == PartType::Anvil ? (BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge") /* (#1613) */ : chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
-    if (machineAim.type == PartType::Anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part); // (#1613 slice 3) its forge grid, with a session
+    else if (anvil) { for (const std::string& l : hint) { DrawText(l.c_str(), x, ty, 16, Fade(RAYWHITE, 0.7f)); ty += 20; } }
+    else DrawText(chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
+    if (anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part, Rectangle{ (float)(x - 8), (float)(y - 6), (float)w, bottom - (y - 6) }); // (#1613 slice 3) its forge grid, with a session
 }
 
 // The world is going (#902): the aim points into its bodies and plots.
-void BuildTool_ForgetWorld() { aim = {}; BeltTool_ForgetWorld(); }
+void BuildTool_ForgetWorld() { aim = {}; decorHold = {}; BeltTool_ForgetWorld(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+// (#3289) The build keys on free decor: camera-relative nudges, 15 / 1 degree turns, carry into cells, yaw wrap.
+TEST(BuildDecor, KeysToFreeTransform) {
+    PlayerInput in;
+    in.press(Act::NudgeRight); in.press(Act::Rotate);
+    DecorDelta d = BuildTool_DecorKeys(in, Int3{ 0, 0, 1 });
+    EXPECT_EQ(d.dx, 2); EXPECT_EQ(d.dz, 0); EXPECT_EQ(d.dyaw, 150);
+    in = PlayerInput{};
+    in.hold(Act::Sprint); in.press(Act::NudgeForward); in.press(Act::NudgeRight); in.press(Act::Flip);
+    d = BuildTool_DecorKeys(in, Int3{ 1, 0, 0 });
+    EXPECT_EQ(d.dx, 1); EXPECT_EQ(d.dz, -1); EXPECT_EQ(d.dyaw, -10);
+    const DecorPose p = BuildTool_DecorNudge({ 4, 2, 4 }, FreeXform{ 15, 0, 3590 }, DecorDelta{ 2, -1, 20 });
+    EXPECT_EQ(p.cell.x, 5); EXPECT_EQ(p.cell.y, 2); EXPECT_EQ(p.cell.z, 3);
+    EXPECT_EQ((int)p.x.ox, 1); EXPECT_EQ((int)p.x.oz, 15); EXPECT_EQ((int)p.x.yaw10, 10);
+    const DecorPose q = BuildTool_DecorNudge({ 0, 0, 0 }, FreeXform{ 0, 0, 0 }, DecorDelta{ -33, 32, -150 });
+    EXPECT_EQ(q.cell.x, -3); EXPECT_EQ(q.cell.z, 2);
+    EXPECT_EQ((int)q.x.ox, 15); EXPECT_EQ((int)q.x.oz, 0); EXPECT_EQ((int)q.x.yaw10, 3450);
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::NudgeLeft), KEY_LEFT);
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::NudgeRight), KEY_RIGHT);
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::NudgeForward), KEY_UP);
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::NudgeBack), KEY_DOWN);
+}
+// (#3289) A turned one-cell part's origin is not its cell: the transform lands on the part placed, not on the neighbour.
+TEST(BuildDecor, PlacedTransformGoesToThePartInEveryFacing) {
+    int o = 0, offOrigin = 0;
+    for (int k = 0; k < 4; ++k, o = RotateOrientation(o, 1)) {
+        PlotSet set;
+        Plot* plot = set.createAt(1, Vector3{ 0, 100, 0 });
+        ASSERT_NE(plot, nullptr);
+        const Int3 cell{ 4, 0, 4 };
+        Part seat{ PartType::Seat, { 0, 0, 0 }, (uint8_t)o };
+        seat.origin = Plot::SingleCellOrigin(seat, cell);
+        int neighbour = -1;
+        if (!(seat.origin == cell)) { neighbour = plot->place({ PartType::Table, seat.origin, 0 }); ASSERT_GE(neighbour, 0); ++offOrigin; }
+        const int at = plot->place(seat);
+        ASSERT_GE(at, 0);
+        ASSERT_TRUE(BuildTool_SetPlacedFree(*plot, seat, FreeXform{ 3, 5, 450 }));
+        FreeXform x{};
+        ASSERT_TRUE(plot->freeXform(at, x)) << "facing " << k;
+        EXPECT_EQ((int)x.ox, 3); EXPECT_EQ((int)x.oz, 5); EXPECT_EQ((int)x.yaw10, 450);
+        if (neighbour >= 0) EXPECT_FALSE(plot->freeXform(neighbour, x)) << "facing " << k;
+    }
+    EXPECT_EQ(offOrigin, 3);
+}
+// (#3289) An item nudged out of the aimed cell stays the keys' target until the view moves or it is gone.
+TEST(BuildDecor, MovedItemStaysHeldWhileTheViewStaysPut) {
+    PlotSet set;
+    Plot* plot = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(plot, nullptr);
+    const int at = plot->placeDecor(PartType::Table, { 1, 0, 1 }, 14, 0, 0);
+    ASSERT_GE(at, 0);
+    const int moved = plot->moveDecor(at, { 2, 0, 1 }, FreeXform{ 0, 0, 0 });
+    ASSERT_GE(moved, 0);
+    const Vector3 eye{ 0, 102, 0 }, look{ 0, 0, 1 };
+    const DecorHold hold{ plot, moved, eye, look };
+    EXPECT_EQ(BuildTool_DecorHeld(hold, set, eye, look), plot);
+    EXPECT_EQ(BuildTool_DecorHeld(hold, set, eye, { 0.1f, 0, 0.995f }), nullptr);
+    EXPECT_EQ(BuildTool_DecorHeld(hold, set, { 1, 102, 0 }, look), nullptr);
+    ASSERT_TRUE(plot->remove(moved));
+    EXPECT_EQ(BuildTool_DecorHeld(hold, set, eye, look), nullptr);
+}
 TEST(BuildAim, TestAimPinsTheAimUntilCleared) { // (#1796)
     BuildTool_TestAimClear();
     EXPECT_EQ((int)BuildTool_AimedType(), (int)PartType::Count);

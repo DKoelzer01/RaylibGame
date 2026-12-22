@@ -23,9 +23,12 @@ status: reviewed
 | `.claude/hooks/lookup-gate.tests.ps1` | what the lookup gate denies and allows | no |
 | `tools/mergebot/test_mergebot.py` | the bot's decisions | no: the PC has no Python; it runs on deweyserver |
 | `tools/coord/cycle_session.tests.sh`, `blocked_alert.tests.sh` | the coordination scripts | no |
+| `tools/llm-bench/test_*.py`, `tools/llm-bench/bin/test_*.py` | the llm-bench Python tools | no: run from the repo root, `python3 tools/llm-bench/test_embedder_ab.py [Class.test_name ...]` |
 | `tools/testrun.sh selftest` | testrun's exit codes | no |
 | scenario `harness/exit-code` | a failed single-name scenario exits non-zero (#2137) | yes: null-GL shard 1, forced to fail |
 | unit tests `ScenarioVerdict.FailedChecksAreNamed`, `Scenario.ReplaceFileOverwrites` (in `src/space/scenario.cpp`) | the harness's result line and file replace | yes: `game_tests` |
+
+For llm-bench, the directory name has a hyphen, so `python3 -m unittest tools.llm-bench...` does not work: run the file.
 
 "No caller found": searched `.github/`, `tools/ci/*.sh`, `tools/*.sh` and `.claude/skills`. Run these by hand.
 

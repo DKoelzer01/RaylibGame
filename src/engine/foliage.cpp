@@ -14,6 +14,7 @@
 #include <cstdint>
 
 bool foliageEnabled = true;
+bool grassEnabled = true;
 
 namespace {
     // Small, fast integer hash (lowbias32) -> [0, 1).

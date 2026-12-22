@@ -17,3 +17,5 @@ AttnTestFdR (llm_train.cpp) is the gradient-check helper: given lossAt(h) it ret
 - The loss is linear in dhOut, so the draw amplitude scales the analytic gradient and fdR by the same factor.
 - Checks are plain EXPECT_NEAR(analytic, fdR, 5e-3 * (1 + |fdR|)), and the failure message names position, slot, index and prints both the analytic value and fdR. AttnSeqFiniteDiff skips an entry when both sides are negligible (< 1e-6) — a two-sided guard.
 - If the summed loss were clamped, it would flatten and fdR would read 0; the both-negligible skip would then pass small analytic values without comparing them.
+
+End-to-end check (unit test LlmTrain.BackwardFiniteDiffEndToEnd): no double forward replica is needed there. Perturb an adapter weight by h = 2e-3, re-run the float Llm_TrainForward, average the cross-entropy over the trained positions in double from the cache logits (max-shifted log-sum-exp), restore the weight, and compare with EXPECT_NEAR at 1e-2 * (1 + |fd|). The tighter attention checks above use the double replica and Richardson.

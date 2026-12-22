@@ -125,7 +125,10 @@ bool Survival_IsUsable(const std::string& id);
 bool Survival_UseItem(const std::string& id);
 // #337: a client process's item use goes to the server (set by the join); a server applies one for a remote player.
 inline std::function<void(const std::string& id)> gSurvivalUseRequest;
-struct SuitStats; class Inventory;
+struct SuitStats; class Inventory; struct ResearchState;
+// (#1614) Reads one held research note into `team`'s research: the units granted (the note is consumed), 0 when not held,
+// not a note, or the node takes no more from notes (nothing consumed). No UI: local play and the server share it.
+int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team);
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local);
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);
@@ -147,6 +150,7 @@ inline std::function<void(const Planetoid& body, const Plot& plot, int part)> gB
 void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local);
 void Survival_DrawHUD();
 bool Survival_VitalsShown(); // (#575) settings.showVitals: the vitals bars hide when it is off
+SuitStats Survival_HudSuit(); // (#5294) the suit with potion effects, as the HUD shows it
 const char* Survival_BiomeName();   // the biome where the player stands: "Birch grove (Forest)" ("" off-planet; #1977)
 // (#1987) The caption's biome line in parts: the variant's display name where the player stands ("Birch grove";
 // "" off-planet, or when the variant has no name of its own), and the type's name ("Forest"; "" off-planet).
