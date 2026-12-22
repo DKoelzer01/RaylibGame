@@ -1099,8 +1099,14 @@ void Coupled::autoPorts(bool lateral, bool down) {
 
 void Coupled::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
+    readHeads();
     g.substep(dtUs);
     substepBox(dtUs);
+}
+
+void Coupled::readHeads() {
+    extHead.resize(extCol.size());
+    for (size_t e = 0; e < extCol.size(); ++e) extHead[e] = g.surfaceUm(extCol[e] % g.nx(), extCol[e] / g.nx());
 }
 
 void Coupled::substepBox(int64_t dtUs) {
@@ -1114,7 +1120,7 @@ void Coupled::substepBox(int64_t dtUs) {
         auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
         const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
         const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
-        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx, vy);
+        c.setExternal((int)e, extHead[e], g.bedUm(i2, j2), d, vx, vy);
     }
     c.substep(dtUs);
     for (size_t e = 0; e < extCol.size(); ++e) {
