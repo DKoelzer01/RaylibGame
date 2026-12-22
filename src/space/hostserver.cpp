@@ -3148,7 +3148,7 @@ namespace {
         it.bytes = std::move(plain);
         return it;
     }
-    void StartSync(Scene& world, uint32_t conn, uint32_t session, bool terrainOnly = false) {
+    void StartSync(Scene& world, uint32_t conn, uint32_t session, bool terrainOnly) {
         SyncJob job;
         job.snapshot = nextSnapshot++; job.session = session; job.started = job.lastAt = GetTime();
         std::vector<std::pair<uint64_t, std::shared_ptr<const TerrainDeltas>>> snaps;
