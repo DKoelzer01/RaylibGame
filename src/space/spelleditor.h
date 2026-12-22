@@ -67,6 +67,9 @@ bool SpellEditor_Connect(SpellGraph& g, int from, int pin, int to);
 bool SpellEditor_SetParam(SpellGraph& g, int node, int value);   // clamped to the token's range
 // Nodes without a position (x < 0) get one: the root at (1, 4), the others in columns by their distance from the root.
 void SpellEditor_Layout(SpellGraph& g);
+// (#3698) Ready-made spells the editor can load into a draft; all fit a wand. The first needs no tome page.
+struct SpellTemplate { const char* name; const char* program; };
+const std::vector<SpellTemplate>& SpellEditor_Templates();
 // A slot's program as a graph to edit: parsed and laid out; "" or unreadable text: the root alone.
 SpellGraph SpellEditor_FromProgram(const std::string& program);
 // What Inscribe sends: the canonical text; "" for the root alone (an empty slot).

@@ -30,10 +30,17 @@ struct AudioEnclosure {
     float hitFraction = 0.0f;     // rays that hit something (1: a closed cave or room; ~0.5: open ground)
     float meanDistance = 0.0f;    // their mean length (m)
     float absorption[3] = { 0, 0, 0 }; // the hit surfaces' mean absorption per band
+    float elongation = 1.0f;      // the hit points' length over width (about 1: a room; 2 and more: a long narrow bore)
 };
 // Reverb from it: decay times per band (RT60, s; Eyring's formula with the mean hit distance as the mean free path and
 // escaping rays counted as absorbed) and a wet level 0..1 (little in the open, most in a closed cave).
 void AudioReverbFromEnclosure(const AudioEnclosure& e, float rt60[3], float& wet);
+
+// (#1020) The DIY path's fixed reverb presets, picked from an enclosure by its open sky and shape.
+enum class AudioReverbPreset : uint8_t { Open, Cave, Tunnel, Count };
+struct AudioReverbParams { float rt60[3]; float wet; }; // decay times per band (RT60, s) and wet level 0..1
+const AudioReverbParams& AudioReverbParamsOf(AudioReverbPreset p);
+AudioReverbPreset AudioReverbPresetFromEnclosure(const AudioEnclosure& e);
 
 struct AudioScene {
     struct Body {

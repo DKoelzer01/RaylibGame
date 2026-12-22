@@ -58,6 +58,11 @@ inline bool IsStoneVariant(int v) { return v >= kFirstStone && v < kTreeVariants
 inline int BushVariant(int kind, int cls) { return kFirstBush + kind * kSmallFloraClasses + cls; }
 inline int BushKindOfVariant(int v) { return (v - kFirstBush) / kSmallFloraClasses; }   // bushes only
 inline int SmallFloraClassOfVariant(int v) { return (v - kFirstBush) % kSmallFloraClasses; } // bushes and stones: 0 small .. 3 extra large
+// (#164) Giant trees: a planted record's variant only (PlantedTree::variant), never a mesh or a Plant::variant. Drawn as the
+// species' extra large mesh scaled by trees.txt `giant`, full grown at once. The base is far above kTreeVariants so that
+// appending a species or a bush kind never renumbers a saved giant.
+constexpr int kGiantVariantBase = 1000;
+inline bool IsGiantVariant(int v) { return v >= kGiantVariantBase && v < kGiantVariantBase + kWoodSpecies; }
 constexpr int kBoulderClass = 3;             // a stone of this class blocks the way (a trunk to collide with) and takes hits to break
 // (#1995) Each variant comes as kTreeForms seeded meshes (its own branching), so a stand of one species and size is not
 // made of clones. Tiles and draws key on the mesh (TreeMeshOf); plants, logs and picking keep the variant.
@@ -77,6 +82,7 @@ struct WoodSpeciesDef {
     Vector3 bark{ 1, 1, 1 }, leaf{ 1, 1, 1 };
     BarkTexture texture = BarkTexture::Furrows;
     float size = 1.0f;               // scale multiplier over the biome's (birch slender 0.85, kapok emergent)
+    float giant = 2.0f;              // (#164) a giant's scale over the extra large tree (GUESS)
 };
 const WoodSpeciesDef& WoodSpeciesInfo(WoodSpecies s);
 // trees.txt's text over the defaults (`out` holds them on entry); false with a message naming the line on an error.
@@ -138,6 +144,13 @@ class PlanetField;
 bool PlantedLocate(const PlanetField& f, const TerrainDeltas& edits, Vector3 local, uint64_t& id, Vector3& ground);
 // (#4325) True when a stored planted record of body bodyId is within minDist of `ground` (records not yet in a built tile).
 bool PlantedNearStored(uint64_t bodyId, Vector3 ground, float radius, float minDist);
+
+// (#164) Plants a giant tree at a body-local point of body bodyId (a site's natural wonder): a gTreePlants record, so it is
+// saved and synced like a sapling. Clearings (addClearing) never remove planted records, so a site may call this before or
+// after its clearing; felling it, or digging out its root (TreeUndermined), removes it for good. The spot snaps to a ~1 m
+// cell. False when there is no ground there or another planted tree holds the cell; true again for the same giant.
+// Call on the host / in single player only: joined clients get the record from the server.
+bool Trees_PlantGiant(uint64_t bodyId, const PlanetField& f, const TerrainDeltas& edits, Vector3 local, WoodSpecies species);
 
 // (#3256) An edit that removes the ground under a plant's root makes it fall. True when the generated
 // density (nullptr deltas) is solid 1 m and 4 m below the root (p.base - p.up*d, d = 1 m / 4 m) but the
@@ -251,15 +264,18 @@ private:
     int count[kTreeSets][2 * kTreeMeshes] = {};
     int capacity[kTreeSets][2 * kTreeMeshes] = {}; // (#2133) instances each vbo has room for (kept between rebuilds)
     Vector3 shadowSunLocal = { 0, 0, 0 };     // (0: unknown, the caster sets use distance from the camera)
-    // Main-view GPU culling (#292): per slot of set 0, the visible instances (compacted) and its VAO; one command buffer.
-    unsigned int culledVao[2 * kTreeMeshes] = {}, culledVbo[2 * kTreeMeshes] = {}, cmdBuf = 0;
-    int culledCapacity[2 * kTreeMeshes] = {};
+    // GPU culling (#292): per set and slot, the visible instances (compacted) and its VAO. Set 0 culls against the view
+    // (and Hi-Z), sets 1-2 against their shadow cascade's light frustum (#5144).
+    unsigned int culledVao[kTreeSets][2 * kTreeMeshes] = {}, culledVbo[kTreeSets][2 * kTreeMeshes] = {};
+    unsigned int cmdBuf[kTreeSets][2] = {}; int cmdCur[kTreeSets] = {}; // indirect commands, per set one buffer per cull (alternating); cmdCur = the last written
+    int culledCapacity[kTreeSets][2 * kTreeMeshes] = {};
     // (#2141) The main view's placement in the frame it was drawn (the Hi-Z pyramid's frame, next frame): model and anchor.
     Matrix hizModel{};
     DVec3 hizAnchor{};
     Vector3 hizCam{};     // #4842: the eye of that frame, in the same space as ctx.cameraPos
     long long hizFrame = -1;
     Vector3 lastWantCam = { 1e30f, 0, 0 };    // tile set recomputed after the camera moves 16 m
+    double lastGrowScan = -1e30;               // world time of the last walk for tiles with saplings to rebuild
     std::vector<Vector3> interest, lastInterest; // other interest centres (#318) and where they were at the last recompute
     int drawnInstances = 0;
 

@@ -23,6 +23,7 @@
 #include "startphases.h"
 #include "picturemetrics.h"
 #include "scenetarget.h"
+#include "net.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -68,6 +69,14 @@ std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks) {
     if (failed > 0) r += ": " + names;
     if (failed > kNamed) r += " and " + std::to_string(failed - kNamed) + " more";
     return r;
+}
+
+const char* Scenario_NotListeningFailure(bool netAvailable) {
+    return netAvailable ? "the host is not listening on a build with GameNetworkingSockets (network init failed, or its port is taken)" : nullptr;
+}
+void Scenario_NotListening(ScenarioCtx& c) {
+    if (const char* why = Scenario_NotListeningFailure(Net_Available())) c.fail(why);
+    else c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
 }
 
 // (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
@@ -218,6 +227,7 @@ struct Run {
     std::string profile; // (#871) the profiler's summary, taken when the scenario finished
     std::string budgets; // (#2437) the main-thread budget scopes (MainBudget_SummaryJson), taken when it finished
     std::string gpu; // (#2433) the renderer string, read on the main thread when the world is ready (results are written from the watchdog too)
+    std::string spawn; // results.json "spawn": the start's body-local direction and world seed; "" without a planet
     int width = 0, height = 0;
     int loadTimeouts = 0; // (#2436) loading screens that ended on their timeout, not on readiness
     bool loadTimeoutsJudged = false;
@@ -244,6 +254,7 @@ std::string ResultsJson() {
     j += "  \"seed\": " + std::to_string(R.def.seed) + ",\n";
     j += "  \"world\": \"" + std::string(R.def.world == ScenarioWorld::Sandbox ? "sandbox" : "planet") + "\",\n";
     j += "  \"args\": \"" + JsonEsc(R.args) + "\",\n";
+    if (!R.spawn.empty()) j += "  \"spawn\": " + R.spawn + ",\n";
     j += "  \"wall_seconds\": " + Num(R.wallStart > 0.0 ? Wall() - R.wallStart : 0.0) + ",\n";
     j += "  \"sim_seconds\": " + Num(R.simStart >= 0.0 ? SimTime() - R.simStart : 0.0) + ",\n";
     j += "  \"load_seconds\": " + Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + ",\n";
@@ -547,6 +558,14 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     WriteResults(); // RUNNING: a crash leaves this behind
 }
 
+// (#5165) A scenario that sets a bake parameter in its environment bakes a cache for itself only: giving it back would
+// make the next default scenario bake from cold.
+static bool OwnBakeEnv(const std::vector<std::pair<std::string, std::string>>& vars) {
+    for (const auto& kv : vars)
+        if (kv.first == "RAYLIBGAME_WIND" || kv.first.rfind("RAYLIBGAME_EROSION_", 0) == 0) return true;
+    return false;
+}
+
 // (#4546) A --host run must be hermetic: main.cpp's --host block probes the save it was given and loads or keeps it
 // as is, so a stale save from an earlier run decides the verdicts. Delete the five paths derived from the argument
 // after --host in args (the save, its .erosion sidecar, .regions/, .backups/, .players/): the exact path
@@ -629,6 +648,11 @@ bool Scenario_Frame(Scene& world) {
     c.clock = c.t - R.stepHeld;
     c.frame = R.frames++;
     c.stepIndex = R.step;
+    if (R.spawn.empty() && c.field) { // a moved start changes what a perf run measures: the report compares it
+        const Vector3 d = c.spawnDirLocal();
+        R.spawn = "{\"world_seed\": " + std::to_string(c.body->seed) + ", \"dir\": [" + Num(d.x) + ", " + Num(d.y) + ", " + Num(d.z) + "]}";
+        printf("scenario: %s: spawn %s\n", R.def.name.c_str(), R.spawn.c_str());
+    }
     if (R.def.needsWorld && (!c.body || (!c.field && R.def.needsPlanetField))) { Finish("ERROR", c.body ? "no planet field (body 0)" : "no body 0"); return false; }
     if (R.def.legacyDrives) { // a legacy bench drives: never hold it; its shots are compared when the game ends
         if (now - R.wallStart > R.def.timeout) Finish("TIMEOUT", "the legacy bench (" + R.args + ") ran past the scenario's " + Num(R.def.timeout) + " s");
@@ -729,7 +753,7 @@ int Scenario_Shutdown() {
         uint64_t bk = 0, sk = 0; unsigned bs = 0, ss = 0;
         if (PlanetErosion::PeekKey(bake, bk, bs) && PlanetErosion::PeekKey(shared, sk, ss)) stale = bs == ss;
     }
-    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || stale)) {
+    if (!OwnBakeEnv(R.def.env) && fs::exists(bake, ec) && (!fs::exists(shared, ec) || stale)) {
         fs::create_directories("saves", ec);
         const std::string tmp = std::string(shared) + ".give" + std::to_string(ScenarioProc_Pid());
         if (fs::copy_file(bake, tmp, fs::copy_options::overwrite_existing, ec)) {
@@ -1112,6 +1136,11 @@ TEST(ScenarioVerdict, FailedChecksAreNamed) {
               "5 of 5 checks failed: a; b; c and 2 more");
     EXPECT_EQ(FailedChecksReason({ check("a", true) }), "0 of 1 checks failed");
 }
+TEST(ScenarioVerdict, AHostNotListeningIsASkipOnlyWithoutGns) {
+    EXPECT_EQ(Scenario_NotListeningFailure(false), nullptr) << "no GameNetworkingSockets: a skip";
+    ASSERT_NE(Scenario_NotListeningFailure(true), nullptr) << "with it: the host failed to start";
+    EXPECT_NE(std::string(Scenario_NotListeningFailure(true)).find("not listening"), std::string::npos);
+}
 // (#2461) A baseline update replaces the old file (copy_file's overwrite_existing failed with "File exists" on MinGW).
 TEST(Scenario, ReplaceFileOverwrites) {
     std::error_code ec;
@@ -1209,5 +1238,12 @@ TEST(Scenario, ClearHostSaveRemovesStalePaths) {
         EXPECT_STRNE(buf, "stale") << save + ".erosion";
     }
     fs::remove_all(dir, ec);
+}
+
+TEST(Scenario, OwnBakeEnvKeepsItsBakeToItself) { // (#5165)
+    EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_ANIMALS", "0" }, { "RAYLIBGAME_WIND", "0" } }));
+    EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_EROSION_K", "2" } }));
+    EXPECT_FALSE(OwnBakeEnv({ { "RAYLIBGAME_WEATHER_FORCE", "0" }, { "RAYLIBGAME_EROSION", "1" } }));
+    EXPECT_FALSE(OwnBakeEnv({}));
 }
 #endif
