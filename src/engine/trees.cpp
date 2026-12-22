@@ -1493,6 +1493,14 @@ void TreeSystem::syncPlanted() {
     }
 }
 
+// The regrowing-tile walk visits every loaded tile (~3,500), so it runs once a second of world time; a tile it looks
+// for only comes due every 20 s. A clock that went back (a load) scans at once.
+static bool TreeGrowScanDue(double now, double& lastScan) {
+    if (now >= lastScan && now - lastScan < 1.0) return false;
+    lastScan = now;
+    return true;
+}
+
 void TreeSystem::update(Planetoid& body, Vector3 camLocal) {
     fellBody = &body;
     bodyNetId = body.netId;
@@ -1513,8 +1521,9 @@ void TreeSystem::update(Planetoid& body, Vector3 camLocal) {
         shared->results.clear();
     }
     // Saplings grow: rebuild their tiles every 20 s of world time.
-    for (auto& kv : tiles)
-        if (kv.second.ready && kv.second.regrowing && !kv.second.pending && WorldTime() - kv.second.builtAt > 20.0) request(kv.first, kv.second, 500.0f);
+    if (TreeGrowScanDue(WorldTime(), lastGrowScan))
+        for (auto& kv : tiles)
+            if (kv.second.ready && kv.second.regrowing && !kv.second.pending && WorldTime() - kv.second.builtAt > 20.0) request(kv.first, kv.second, 500.0f);
     // Tiles near the camera (arc distance on the sphere), nothing from high above.
     const float camR = Vector3Length(camLocal);
     const Vector3 camDir = Vector3Scale(camLocal, 1.0f / std::max(camR, 1.0f));
@@ -2117,6 +2126,16 @@ void TreeSystem::speciesCounts(Vector3 local, float range, int out[(int)WoodSpec
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 // (#1856 M20) A clearing reaches a tile still building (no centre yet: its key's is used), not only built ones.
+TEST(Trees, GrowScanRunsOncePerWorldSecond) {
+    double last = -1e30;
+    int scans = 0;
+    for (int frame = 0; frame < 600; ++frame) scans += TreeGrowScanDue(100.0 + frame / 60.0, last) ? 1 : 0; // 10 s at 60 fps
+    EXPECT_GE(scans, 9); // (frame times do not land exactly on whole seconds)
+    EXPECT_LE(scans, 10);
+    EXPECT_TRUE(TreeGrowScanDue(5.0, last)); // the clock went back (a load)
+    EXPECT_FALSE(TreeGrowScanDue(5.5, last));
+}
+
 TEST(Trees, ClearingReachesATileStillBuilding) {
     const float R = 60000.0f;
     const TreeTileKey key{ 0, 5, 5 };
