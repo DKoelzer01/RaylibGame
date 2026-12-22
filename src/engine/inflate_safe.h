@@ -14,8 +14,8 @@ extern "C" int stbi_zlib_decode_noheader_buffer(char* obuffer, int olen, const c
 // The most one stream may inflate to: what raylib's DecompressData allowed, so no stored data is larger.
 inline constexpr int kInflateMax = 64 << 20;
 
-// The size fields of one stored piece, checked before anything is allocated from them. CompressData's output is at most
-// its sdefl_bound(), which is under this.
+// The size fields of one stored piece, checked before anything is allocated from them. CompressData grows
+// incompressible data by far less than this.
 inline bool PieceSizesSane(int rawLen, int compSize) {
     return rawLen >= 0 && rawLen <= kInflateMax && compSize >= 0 && compSize <= rawLen + rawLen / 8 + 1024;
 }

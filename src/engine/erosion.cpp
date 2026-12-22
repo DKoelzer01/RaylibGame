@@ -2336,6 +2336,7 @@ TEST(ErosionBake, ValleyDetailFollowsTheCorridor) {
 TEST(InflateSafe, RoundTripsCompressDataOutput) {
     for (int size : { 1, 100, 65536, 3 << 20, 40 << 20 }) {
         for (int kind = 0; kind < 3; ++kind) { // one byte repeated, a repeating pattern, noise (incompressible)
+            if (kind == 2 && size > 65536) continue; // raylib 5.5 CompressData overruns its own buffer on MBs of noise (sdefl_flush)
             std::vector<unsigned char> raw((size_t)size);
             std::mt19937 rng((unsigned)size);
             for (size_t i = 0; i < raw.size(); ++i) raw[i] = kind == 0 ? 7 : kind == 1 ? (unsigned char)((i * 7) ^ (i >> 5)) : (unsigned char)rng();
@@ -2353,34 +2354,6 @@ TEST(InflateSafe, RoundTripsCompressDataOutput) {
             }
             MemFree(c);
         }
-    }
-}
-
-// TEMP bench, removed in the next commit.
-TEST(InflateBench, Temp) {
-    for (int kind = 0; kind < 3; ++kind) {
-        std::vector<unsigned char> raw(8 << 20);
-        std::mt19937 rng(1);
-        int h = 0;
-        for (size_t i = 0; i < raw.size(); ++i) { // smooth deltas (the erosion grids), a repeating pattern, mostly zeros
-            if (kind == 0) { h = (int)(rng() % 9) - 4; raw[i] = i < raw.size() / 2 ? (unsigned char)h : (h < 0 ? 255 : 0); }
-            else raw[i] = kind == 1 ? (unsigned char)((i * 7) ^ (i >> 5)) : (rng() % 50 == 0 ? (unsigned char)rng() : 0);
-        }
-        int cs = 0;
-        unsigned char* c = CompressData(raw.data(), (int)raw.size(), &cs);
-        double best[2] = { 1e9, 1e9 };
-        for (int it = 0; it < 15; ++it) {
-            double t0 = GetTime(); auto a = std::chrono::steady_clock::now();
-            int got = 0; unsigned char* d = DecompressData(c, cs, &got);
-            auto b = std::chrono::steady_clock::now();
-            std::vector<unsigned char> out; const int got2 = InflateChecked(c, cs, (int)raw.size(), out);
-            auto e = std::chrono::steady_clock::now();
-            (void)t0; ASSERT_EQ(got, (int)raw.size()); ASSERT_EQ(got2, got); MemFree(d);
-            best[0] = std::min(best[0], std::chrono::duration<double, std::milli>(b - a).count());
-            best[1] = std::min(best[1], std::chrono::duration<double, std::milli>(e - b).count());
-        }
-        printf("BENCH kind %d comp %d: DecompressData %.2f ms, InflateChecked %.2f ms\n", kind, cs, best[0], best[1]);
-        MemFree(c);
     }
 }
 
