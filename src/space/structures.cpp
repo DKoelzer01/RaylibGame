@@ -688,20 +688,15 @@ void AddBlock(std::unordered_map<std::string, int>& out, const Part& p) {
     if (IsShape(p.type) && p.material < BuildMaterialCount()) ++out[GetBuildMaterial(p.material).item];
 }
 
-// (#3859) Is `p` there already: the same type and material filling the same cells the same way (a player's block turned
-// another way counts), on the plot or still waiting in the site's build job.
+// (#3859) Is `p` there already: the same type and material in the same cells, on the plot or still waiting in the site's
+// build job. Orientation does not count: a post the player puts back stands in the corner their facing gave it.
 bool RiftPartStands(const Plot& plot, uint64_t body, const Part& p) {
     std::vector<std::pair<Int3, CellShape>> want, have;
     Plot::Footprint(p, want);
     auto same = [&](const Part& q) {
         if (q.type != p.type || q.material != p.material) return false;
         Plot::Footprint(q, have);
-        return std::equal(want.begin(), want.end(), have.begin(), have.end(), [](const auto& a, const auto& b) {
-            if (!(a.first == b.first) || a.second.full != b.second.full || a.second.planes != b.second.planes || a.second.unioned != b.second.unioned) return false;
-            for (int i = 0; i < a.second.planes; ++i)
-                if (a.second.d[i] != b.second.d[i] || Vector3Distance(a.second.n[i], b.second.n[i]) > 0.001f) return false;
-            return true;
-        });
+        return std::equal(want.begin(), want.end(), have.begin(), have.end(), [](const auto& a, const auto& b) { return a.first == b.first; });
     };
     if (std::any_of(plot.parts.begin(), plot.parts.end(), same)) return true;
     for (const BuildJob& j : jobs)
@@ -3267,6 +3262,76 @@ TEST(Structures, RiftRepairChargesOnlyMissingBlocks) {
         for (const auto& rp : relicPieces) EXPECT_EQ(inv.count(rp.first), 0);
         EXPECT_EQ(plot.partCount(), (int)sets[end.set].parts.size());
     }
+    Structures_Reset();
+}
+
+// (#3859) A post put back in any orientation (the build tool turns it by where the player stands) stands: it is not
+// charged and does not refuse the repair. Another material or shape in that cell still refuses.
+TEST(Structures, RiftRepairAcceptsAPostInAnyOrientation) {
+    Ensure();
+    Planetoid body("riftposts", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Site end = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(end.any);
+    ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
+    RunJob(body, jobs.back(), 1e9);
+    jobs.clear();
+    Plot& plot = *body.plots->plots[0];
+    Part top = plot.parts[0];
+    for (const Part& p : plot.parts) if (p.origin.y > top.origin.y) top = p;
+    ASSERT_EQ(top.type, PartType::Post);
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(top, fp);
+    Int3 cell = fp[0].first;
+    ++cell.y; // the post's first missing cell
+    auto in = [&](Part p, int orient) {
+        p.orient = (uint8_t)orient;
+        p.origin = Plot::SingleCellOrigin(p, cell);
+        return p;
+    };
+    auto whole = RiftNeed(world, body, *pf, 0, end);
+    for (int o = 0; o < 24; ++o) {
+        const int put = plot.place(in(top, o));
+        ASSERT_GE(put, 0) << "orientation " << o;
+        auto need = RiftNeed(world, body, *pf, 0, end);
+        EXPECT_EQ(need["quartz_block"], whole["quartz_block"] - 1) << "orientation " << o;
+        EXPECT_EQ(need["amethyst_block"], whole["amethyst_block"]) << "orientation " << o;
+        ASSERT_TRUE(plot.remove(put));
+    }
+    Inventory inv;
+    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+    inv.add("quartz_block", whole["quartz_block"] - 1); // exactly what is still missing with one post back
+    inv.add("amethyst_block", whole["amethyst_block"]);
+    Part stone = top, cube = top;
+    stone.material = (uint8_t)BuildMaterialForItem("stone_brick");
+    cube.type = PartType::Cube;
+    for (const Part& wrong : { stone, cube }) {
+        const int put = plot.place(in(wrong, 0));
+        ASSERT_GE(put, 0);
+        inv.add("quartz_block", 1); // enough for the whole arch: the refusal is the blocked cell
+        EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::BuildFailed);
+        inv.remove("quartz_block", 1);
+        ASSERT_TRUE(plot.remove(put));
+    }
+    // another corner than the arch's own post
+    int turned = 0;
+    std::vector<std::pair<Int3, CellShape>> own, other;
+    Plot::Footprint(in(top, top.orient), own);
+    for (; turned < 24; ++turned) {
+        Plot::Footprint(in(top, turned), other);
+        if (Vector3Distance(other[0].second.n[0], own[0].second.n[0]) > 0.5f) break;
+    }
+    ASSERT_LT(turned, 24);
+    ASSERT_GE(plot.place(in(top, turned)), 0);
+    ASSERT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::Repaired);
+    EXPECT_EQ(inv.count("quartz_block"), 0);
+    EXPECT_EQ(inv.count("amethyst_block"), 0);
+    EXPECT_EQ(plot.partCount(), (int)sets[end.set].parts.size());
     Structures_Reset();
 }
 
