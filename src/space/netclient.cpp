@@ -44,6 +44,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "audio.h"
+#include "ambience.h"
 #include "subtitles.h"
 #include "creatures.h"
 #include "worldtypes.h"
@@ -448,6 +449,8 @@ namespace {
                     c.resyncing = false;
                     c.chat.push_back(MsgChat{ 0, c.resyncDiffered ? "resync: " + std::to_string(c.resyncDiffered) + " terrain regions differed (saves/desync_dump.txt)"
                                                                   : std::string("resync: the terrain matches the server's") });
+                    // Oil-seep basins are cut on this side only (ambience.cpp): a refetched region lost its basin, so the seeps re-check.
+                    if (c.resyncDiffered && !Host_Listening()) Ambience_Reset();
                 }
                 std::vector<NetMessage> held;
                 held.swap(c.syncQueue);
@@ -1204,7 +1207,8 @@ bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t tal
 }
 
 void NetClient_Resync(NetClient& c) {
-    if (c.state != NetClient::State::Joined || c.syncing || (c.resyncAsked && GetTime() - c.resyncAskedAt < 10.0)) return;
+    if (c.state != NetClient::State::Joined) return;
+    if (c.syncing || (c.resyncAsked && GetTime() - c.resyncAskedAt < 10.0)) { c.chat.push_back(MsgChat{ 0, "resync: already running, try again shortly" }); return; }
     c.resyncAsked = true; c.resyncAskedAt = GetTime();
     SendMsg(c, MsgResync{});
 }

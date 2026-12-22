@@ -3836,7 +3836,8 @@ namespace {
             }
             case NetMsg::Resync: { // (#3699) the terrain's region hashes again; the reply marks where its live edits start to wait
                 MsgResync q;
-                if (!it->second.joined || !NetRead(r, q) || syncs.count(m.conn)) return;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                if (syncs.count(m.conn)) { SendMsg(m.conn, MsgChat{ 0, "resync: the server is still sending the last sync" }); return; }
                 StartSync(world, m.conn, it->second.session, true);
                 SendMsg(m.conn, MsgResync{});
                 return;
