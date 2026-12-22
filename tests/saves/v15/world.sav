@@ -32,10 +32,10 @@ difficulty 1
 xp_rate 1
 world_length 1
 ladder 1
-owner c13fc7c9-a3b7-4383-be4f-83360c74895b
+owner 5753e2fe-395b-4512-8a6c-444318f702ec
 team 1 000000 player's_team
-team_member 1 c13fc7c9-a3b7-4383-be4f-83360c74895b
-team_owner 1 c13fc7c9-a3b7-4383-be4f-83360c74895b
+team_member 1 5753e2fe-395b-4512-8a6c-444318f702ec
+team_owner 1 5753e2fe-395b-4512-8a6c-444318f702ec
 team_quests 1
 quest 0
 obtained map 1.00
