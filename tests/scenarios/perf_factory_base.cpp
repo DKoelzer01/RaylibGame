@@ -11,7 +11,7 @@
 
 namespace {
 constexpr int kGroups = 75, kPerRow = 10;
-struct St { BudgetFrames frames; Vector3 dir{}, east{}, north{}; float ground = 0.0f; double t0 = 0.0; int placed = 0; } S;
+struct St { BudgetFrames frames; Vector3 dir{}, east{}, north{}; float ground = 0.0f; double t0 = 0.0; int placed = 0; int maxActive = 0; } S;
 void Orbit(ScenarioCtx& c, double t) {
     const float a = (float)(t * 0.15);
     const Vector3 centre = Vector3Add(Vector3Scale(S.dir, S.ground), Vector3Add(Vector3Scale(S.east, 50.0f), Vector3Scale(S.north, 15.0f)));
@@ -65,6 +65,10 @@ SCENARIO("perf/factory-base") {
     });
     s.step("measure", kBudgetMeasure + 10.0, [](ScenarioCtx& c) {
         Factory::Sync(c.world);
+        // (#4980) the chains are phase-locked: activeMachines is 0 for exactly one tick in every 101, so a single
+        // mid-window read can catch that tick. Sample every frame and check the maximum (PR #5037, perf/factory-scale).
+        const FactoryStats live = Factory::Stats();
+        if (live.activeMachines > S.maxActive) S.maxActive = live.activeMachines;
         Orbit(c, c.T - S.t0);
         S.frames.frame();
         c.waitingFor("the timed window");
@@ -73,8 +77,8 @@ SCENARIO("perf/factory-base") {
         const FactoryStats st = Factory::Stats();
         c.metric("factory tick mean", st.meanTickMs, "ms");
         c.metric("factory tick p99", st.p99TickMs, "ms");
-        c.metric("machines working", st.activeMachines, "", false);
-        c.gt("the fed chains work", st.activeMachines, st.machines * 0.4);
+        c.metric("machines working", (double)S.maxActive, "", false);
+        c.gt("the fed chains work", (double)S.maxActive, st.machines * 0.4);
         return true;
     });
 }

@@ -53,6 +53,7 @@ namespace {
     std::atomic<float> transTarget[kMaxVoices][3];
     std::atomic<uint32_t> resultSeq[kMaxVoices];
     std::atomic<bool> simOn{ false };
+    std::atomic<bool> occlusionBypass{ false }; // (#1020, tests)
 
     IPLScene simScene = nullptr;
     IPLSimulator simulator = nullptr;
@@ -326,7 +327,7 @@ void Process(VoiceFx* v, const float* mono, float* left, float* right, const Par
     for (int b = 0; b < 3; ++b) { dp.airAbsorption[b] = p.air[b]; dp.transmission[b] = 1.0f; }
     dp.directivity = 1.0f;
     dp.occlusion = 1.0f;
-    if (simOn.load(std::memory_order_relaxed)) { // (#1293)
+    if (Occluding()) { // (#1293)
         const int i = v->index;
         const uint32_t seq = resultSeq[i].load(std::memory_order_acquire);
         const bool haveNew = seq != v->seenSeq;
@@ -467,6 +468,8 @@ void StopSimulation() {
 }
 
 bool Simulating() { return simOn.load(std::memory_order_relaxed); }
+bool Occluding() { return Simulating() && !occlusionBypass.load(std::memory_order_relaxed); }
+void DebugBypassOcclusion(bool on) { occlusionBypass.store(on); }
 
 void SetSimInputs(std::shared_ptr<const AudioScene> scene, const DVec3& listener, const float ahead[3], const float up[3],
                   const SimVoice (&voices)[kMaxVoices]) {

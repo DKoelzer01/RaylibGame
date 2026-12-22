@@ -33,6 +33,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -571,7 +572,6 @@ Site RiftEnd(const PlanetField& pf, Vector3 start, int k, const std::string& bod
 // (#3822 slice 1) The precursor ruin sites of one body, from the seed: at most `count` sites, each of a set whose kind
 // is "ruin", on dry ground fitting its footprint, at least kPrecursorApart apart and at least kSpawnKeepOut from
 // `start`. Pure: a function of the terrain seed and the start (like RiftPairFor), no cache, no save, no scene.
-// Nothing calls it yet.
 std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int count) {
     std::vector<Site> out;
     if (count <= 0 || sets.empty()) return out;
@@ -597,14 +597,26 @@ std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int c
     }
     return out;
 }
+std::mutex precursorCacheMutex; // (#3822) guards precursorCache
+std::map<std::string, std::vector<Site>> precursorCache; // (#3822) body, seed, caveEpoch (the field and its land: radius, gen params), count, start -> list; cleared by Structures_Reset
+// (#3822) PrecursorRuinSites, computed once per field and land; returns a copy.
+std::vector<Site> PrecursorSitesCached(const PlanetField& pf, Vector3 start, int count, const std::string& body) {
+    std::string key = body + ":" + std::to_string((uint64_t)pf.terrainSeed()) + ":" + std::to_string(pf.caveEpoch) + ":" + std::to_string(count) + ":";
+    key.append(reinterpret_cast<const char*>(&start), sizeof start);
+    std::lock_guard<std::mutex> lock(precursorCacheMutex);
+    const auto it = precursorCache.find(key);
+    if (it != precursorCache.end()) return it->second;
+    return precursorCache.emplace(key, PrecursorRuinSites(pf, start, count)).first->second;
+}
 // The tile's site (if it has one): a set the biome there allows, chosen by weight, on a spot in the tile's middle 60%
 // that suits its footprint (up to kSpotTries spots). Nothing within kSpawnKeepOut of the start or of a ring site.
 // Ring tiles (kRingTile + k) are the ring sites.
 Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radius, Vector3 start, const std::string& body) {
     if (tile >= kPrecursorTile) { // (#3822) precursor ruin sites: the k-th of the body's seed-pure list
         const int k = (int)(tile - kPrecursorTile);
-        if (k >= PrecursorCount(body)) return Site{};
-        const std::vector<Site> list = PrecursorRuinSites(pf, start, PrecursorCount(body));
+        const int n = PrecursorCount(body);
+        if (k >= n) return Site{};
+        const std::vector<Site> list = PrecursorSitesCached(pf, start, n, body);
         return k < (int)list.size() ? list[k] : Site{};
     }
     if (tile >= kRingTile) return RingSite(pf, start, (int)(tile - kRingTile));
@@ -1550,7 +1562,7 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 
 int Structures_SetCount() { Ensure(); return (int)sets.size(); }
 
-void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; }
+void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; std::lock_guard<std::mutex> lock(precursorCacheMutex); precursorCache.clear(); }
 
 namespace {
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
@@ -1595,7 +1607,7 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
 // ground's axes (a client derives them from the plot's origin), so the chest and torches stand turned to the walls.
 // Native sites are a later step: they are left unbuilt. All sizes are GUESSES. RAYLIBGAME_MINESHAFTS=0 turns them off.
 bool MinesOn() { static const bool on = !(getenv("RAYLIBGAME_MINESHAFTS") && atoi(getenv("RAYLIBGAME_MINESHAFTS")) == 0); return on; }
-constexpr uint64_t kUnderTile = 1ull << 63; // builtTiles keys of underground cells (surface tiles stay under 8 << 48)
+constexpr uint64_t kUnderTile = 1ull << 63; // builtTiles keys of underground cells (surface tiles stay below kPrecursorTile, 8 << 48)
 uint64_t UnderKey(int cx, int cy, int cz) {
     return kUnderTile | ((uint64_t)(cx + (1 << 19)) << 40) | ((uint64_t)(cy + (1 << 19)) << 20) | (uint64_t)(cz + (1 << 19));
 }
@@ -1812,7 +1824,7 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
         char name[128]; size_t n = 0;
         if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
         auto& s = builtTiles[name];
-        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) != 1) break; s.insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_site") == 0) {
@@ -1825,7 +1837,7 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
     }
     if (strcmp(tok, "structure_kinds") == 0) {
         size_t n = 0; char k[32];
-        if (fscanf(f, " %zu", &n) == 1) for (size_t i = 0; i < n; ++i) if (fscanf(f, " %31s", k) == 1) foundKinds.insert(k);
+        if (fscanf(f, " %zu", &n) == 1) for (size_t i = 0; i < n; ++i) { if (fscanf(f, " %31s", k) != 1) break; foundKinds.insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_rifts") == 0) { // (#3859) "structure_rifts <body> <n> <k>..."; the slice-1 form "<n> <k>..." (never shipped) loads as body ""
@@ -1836,14 +1848,14 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
         for (int i = 0; first[i]; ++i) if (!isdigit((unsigned char)first[i])) { allDigits = false; break; }
         if (allDigits) { n = (size_t)strtoull(first, nullptr, 10); body = ""; }
         else { body = first; if (fscanf(f, " %zu", &n) != 1) return true; }
-        for (size_t i = 0; i < n; ++i) { int k = -1; if (fscanf(f, " %d", &k) == 1 && (k == 0 || k == 1)) repairedEnds[body].insert(k); }
+        for (size_t i = 0; i < n; ++i) { int k = -1; if (fscanf(f, " %d", &k) != 1) break; if (k == 0 || k == 1) repairedEnds[body].insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_found") == 0) {
         char name[128]; size_t n = 0;
         if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
         auto& s = foundTiles[name];
-        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) != 1) break; s.insert(k); }
         return true;
     }
     if (strcmp(tok, "under_found") == 0) {
@@ -3282,6 +3294,26 @@ TEST(Structures, FragmentRevealsUndergroundSites) {
     Structures_Reset(); // leave no mark for later tests
 }
 
+// (#5166) A corrupt huge count with a truncated list stops at the first failed read instead of spinning the load.
+TEST(Structures, TruncatedCountedLinesLoadPromptly) {
+    Structures_Reset();
+    FILE* f = tmpfile();
+    ASSERT_TRUE(f != nullptr);
+    fputs("structure_tiles cut 18446744073709551615 11\n"
+          "structure_found cut 18446744073709551615 22\n"
+          "structure_rifts cut 18446744073709551615 1\n"
+          "structure_kinds 18446744073709551615 ruin\n", f); // kinds last: any word reads as a kind
+    rewind(f);
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) Structures_LoadLine(tok, f);
+    fclose(f);
+    EXPECT_EQ(builtTiles["cut"], (std::unordered_set<uint64_t>{ 11u }));
+    EXPECT_EQ(foundTiles["cut"], (std::unordered_set<uint64_t>{ 22u }));
+    EXPECT_EQ(repairedEnds["cut"].size(), 1u);
+    EXPECT_EQ(foundKinds.count("ruin"), 1u);
+    Structures_Reset(); // leave no mark for later tests
+}
+
 // (#3859 step 2) The relic pieces parse from their file; the repaired ends survive a save/load
 // round-trip and RiftPair.repaired derives from both ends (GUESS: one end is not fixed).
 TEST(Structures, RiftRepairStateSavesAndLoads) {
@@ -3551,6 +3583,33 @@ TEST(Structures, PrecursorTilesDispatch) {
     precursorCounts.erase("prec-test");
 }
 
+// (#3822) The cached list equals a fresh one, follows the start, the field and its gen params; Structures_Reset drops it.
+TEST(Structures, PrecursorCacheClearedByReset) {
+    Ensure();
+    Structures_Reset();
+    PlanetField pf(7u, 60000.0f, false), other(7u, 40000.0f, false); // same seed, another radius
+    const Vector3 start = Vector3{ 1, 0, 0 }, start2 = Vector3{ 0, 1, 0 };
+    const auto same = [](const std::vector<Site>& a, const std::vector<Site>& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Site& x, const Site& y) {
+            return x.set == y.set && x.seed == y.seed && Vector3Distance(x.dir, y.dir) == 0.0f;
+        });
+    };
+    const std::vector<Site> first = PrecursorRuinSites(pf, start, 4), second = PrecursorRuinSites(other, start, 4);
+    ASSERT_FALSE(same(first, second));
+    EXPECT_TRUE(same(PrecursorSitesCached(pf, start, 4, "cache-test"), first));
+    EXPECT_TRUE(same(PrecursorSitesCached(pf, start2, 4, "cache-test"), PrecursorRuinSites(pf, start2, 4)));
+    EXPECT_TRUE(same(PrecursorSitesCached(other, start, 4, "cache-test"), second)); // another field: not the first's list
+    WorldGenParams gen;
+    gen.ocean = 0.5f; gen.mountains = 2.0f;
+    pf.setGenParams(gen); // the same field, new land
+    const std::vector<Site> changed = PrecursorRuinSites(pf, start, 4);
+    ASSERT_FALSE(same(first, changed));
+    EXPECT_TRUE(same(PrecursorSitesCached(pf, start, 4, "cache-test"), changed));
+    EXPECT_FALSE(precursorCache.empty());
+    Structures_Reset();
+    EXPECT_TRUE(precursorCache.empty());
+}
+
 TEST(Structures, PrecursorDefaultOffByteIdentical) {
     EXPECT_EQ(PrecursorCount("terra"), 0);
     Ensure();
@@ -3593,5 +3652,20 @@ TEST(Structures, MeteorCraterSetLoads) { // (#164)
     bool gifts = false;
     for (const Loot& L : s.loots) if (L.table == "crater_gifts") gifts = true;
     EXPECT_TRUE(gifts);
+}
+
+TEST(Structures, GeyserSetLoads) { // (#164)
+    Set s;
+    ASSERT_TRUE(LoadSet("resources/structures/geyser.st", s));
+    EXPECT_EQ(s.kind, "wonder");
+    EXPECT_EQ(s.biomes, (std::decay_t<decltype(s.biomes)>{ 8, 9, 10 })); // Taiga, Tundra, Alpine
+    EXPECT_FLOAT_EQ(s.weight, 0.3f);
+    EXPECT_EQ(s.carves.size(), 2u);
+    int rim = 0;
+    for (const Part& p : s.parts) if (p.type == PartType::Block) ++rim;
+    EXPECT_EQ(rim, 20); // a closed 6 x 6 ring of blocks
+    ASSERT_EQ(s.loots.size(), 1u);
+    EXPECT_EQ(s.loots[0].table, "wonder_gifts");
+    EXPECT_EQ(s.yOffset, -8); // the chest at the vent's bottom, 4 m down
 }
 #endif
