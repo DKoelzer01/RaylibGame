@@ -71,6 +71,8 @@ SCENARIO("net/inv-interest") {
             if (!b) return false;
             const DVec3 far = b->toLocalD(player.position) * -1.0; // the antipode of the host's spawn
             Combat_TestAddGrave(b->name, far, 0, "alice");
+            Caravan_Reset(); // loads the stock table (the harness world has had no visit)
+            c.check("the caravan carries goods", !Caravan_Goods().empty());
             Caravan_SetVisitForTests(WorldTime() - 5.0, WorldTime() + 600.0, 7, WorldTime() + 4000.0);
             Caravan_SetStandForTests(b->id, far);
             S.far = far;
