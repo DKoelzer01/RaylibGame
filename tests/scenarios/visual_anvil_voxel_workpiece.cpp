@@ -97,14 +97,16 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         Factory::View(bodyId, plot->id, anvil);
         Factory::ForgeSessionView v;
         if (!c.check("the session", Factory::ForgeSession(bodyId, plot->id, anvil, v))) return true;
-        // the crosshair from the camera onto the face's middle
+        // the crosshair from the camera onto the face, off its middle (the cursor starts there)
         const Vector3 eye = plot->toBody({ 0.25f, 1.05f, -0.25f });
-        const ForgeAimRay ray{ DVec3(eye), Vector3Normalize(Vector3Subtract(plot->toBody({ 0.25f, 0.5f, 0.25f }), eye)) };
+        const ForgeAimRay ray{ DVec3(eye), Vector3Normalize(Vector3Subtract(plot->toBody({ 0.35f, 0.5f, 0.25f }), eye)) };
         int x = -1, y = -1;
         const bool hit = Machines_ForgeAim(*plot, anvil, v.state.h, ray.origin, ray.dir, x, y);
         ForgePlay_Update(bodyId, plot->id, anvil, true, false, false, &ray);
         if (c.t < at + 1.0) return false;
-        c.check("the ray picks a cell", hit && x >= 0 && y >= 0);
+        c.check("the ray picks a cell off the default", hit && (x != kForgeW / 2 || y != kForgeH / 2));
+        c.eq("the cursor's column is the aimed one", ForgePlay_State().cx, x);
+        c.eq("the cursor's row is the aimed one", ForgePlay_State().cy, y);
         c.check("marks drawn", Machines_ForgeMarksDrawn() > 4);
         c.shot("anvil_voxels_aimed", 100.0);
         BuildTool_TestAimClear();

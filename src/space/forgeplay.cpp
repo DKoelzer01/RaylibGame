@@ -30,6 +30,14 @@ void ForgePlay_Aim(ForgePlayState& s, int x, int y) {
     else { s.dx = 0; s.dy = dy > 0 ? 1 : -1; }
     s.cx = x; s.cy = y;
 }
+void ForgePlay_AimRay(ForgePlayState& s, const ForgeAimRay& ray, int x, int y) {
+    constexpr float kMoveM = 0.01f, kTurn = 0.002f; // GUESS: what a resting player's ray may wander (metres, radians)
+    const Vector3 d = { ray.dir.x - s.ray.dir.x, ray.dir.y - s.ray.dir.y, ray.dir.z - s.ray.dir.z };
+    const double ox = ray.origin.x - s.ray.origin.x, oy = ray.origin.y - s.ray.origin.y, oz = ray.origin.z - s.ray.origin.z;
+    if (d.x * d.x + d.y * d.y + d.z * d.z < kTurn * kTurn && ox * ox + oy * oy + oz * oz < kMoveM * kMoveM) return;
+    s.ray = ray; // only when it moved, so a slow sweep adds up
+    ForgePlay_Aim(s, x, y);
+}
 void ForgePlay_CycleStroke(ForgePlayState& s, int by) {
     constexpr int n = kForgeStrokeKinds;
     s.stroke = (ForgeStroke)((((int)s.stroke + by) % n + n) % n);
@@ -52,6 +60,8 @@ ForgePlayState state;
 std::tuple<uint64_t, uint32_t, int> stateFor{ 0, 0, -1 };
 }
 
+const ForgePlayState& ForgePlay_State() { return state; }
+
 bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown, const ForgeAimRay* aim) {
     Factory::SetSmithingSkillCap(ForgePlay_SkillCap(Skills_Level(LocalSession().skills, "smithing")));
     Factory::ForgeSessionView v;
@@ -71,7 +81,7 @@ bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, b
         Planetoid* b = Planetoid::find(body);
         const Plot* p = b && b->plots ? b->plots->byId(plot) : nullptr;
         if (p) Machines_ForgeAim(*p, part, v.state.h, aim->origin, aim->dir, x, y);
-        ForgePlay_Aim(state, x, y);
+        ForgePlay_AimRay(state, *aim, x, y);
     }
     if (IsKeyPressed(KEY_KP_8)) ForgePlay_Step(state, 0, -1);
     if (IsKeyPressed(KEY_KP_2)) ForgePlay_Step(state, 0, 1);
@@ -157,6 +167,21 @@ TEST(ForgePlay, TheAimMovesTheCursorOnlyWhenItsCellChanges) { // (#5123)
     EXPECT_EQ(s.cy, 4) << "back on the cell: it follows again";
     EXPECT_EQ(s.dx, 0);
     EXPECT_EQ(s.dy, -1);
+}
+TEST(ForgePlay, ARestingRayKeepsTheNumpadCursorWhenItsCellChanges) { // (#5123)
+    ForgePlayState s;
+    ForgeAimRay ray{ DVec3(Vector3{ 0, 1, 0 }), { 0, -1, 0 } };
+    ForgePlay_AimRay(s, ray, 2, 4);
+    EXPECT_EQ(s.cx, 2);
+    ForgePlay_Step(s, 1, 0);
+    ray.dir.x = 0.001f;
+    ForgePlay_AimRay(s, ray, 2, 3); // the column was struck down: the same ray now picks the one behind
+    EXPECT_EQ(s.cx, 3);
+    EXPECT_EQ(s.cy, 4);
+    ray.dir.x = 0.01f;
+    ForgePlay_AimRay(s, ray, 2, 3);
+    EXPECT_EQ(s.cx, 2) << "the crosshair moved: it picks again";
+    EXPECT_EQ(s.cy, 3);
 }
 TEST(ForgePlay, StrokesCycleBothWays) {
     ForgePlayState s;
