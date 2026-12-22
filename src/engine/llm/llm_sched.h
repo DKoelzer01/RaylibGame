@@ -39,6 +39,9 @@ struct LlmSchedOptions {
     uint32_t maxActive = 4;
     double heartbeatSec = 10.0;
     size_t kvBudgetBytes = 512u << 20;  // total own-KV bytes of all active requests; 512 MiB default
+    // Optional thread pool for the forward passes (kLlmPathTwin only, same tokens as serial); null = serial. Not owned:
+    // it must outlive even a detached worker, and no other thread may run jobs on it while the scheduler steps.
+    LlmPool* pool = nullptr;
 };
 
 // Counters of the most recent scheduler step.

@@ -74,6 +74,8 @@
 #include "shrine.h"    // (#5327) a joined player's night cure
 #include "transmute.h" // (#5327) and hand-take strain
 #include "ritual.h"    // (#5443) a joined player's ritual
+#include "glyphritual.h" // (#5443) and glyph
+#include "glyphui.h"     // (#5443) kGlyphCircleTier
 #include "playerrecord.h"
 #include "inventory.h"
 #include "farming.h"
@@ -203,6 +205,7 @@ namespace {
         bool magicSynced = false;    // (#2400) false: none sent yet (send at the join)
         double magicSentAt = -1e9;
         double studiedAt = -1e9;     // (#5327) wall time of the last study counted
+        bool badGlyphLogged = false; // (#5443) its first unreadable glyph cast is logged, the rest only refused
         ShrineNight shrineNight;     // (#5327) the night so far for its shrine cure (not saved, as the local one isn't)
         double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
@@ -1606,17 +1609,55 @@ namespace {
     // (#5443) A joined player's ritual, judged and run as the host's own: the client names it, and the site, the reagents,
     // the gates and the day are read from the server's copy of the player. Weather is this process's (the caller's client
     // applies it from the answer). why: the refusal.
-    bool Host_Ritual(uint32_t session, Remote& r, const std::string& id, std::string& why) {
+    // The circle or shrine a joined player stands at ("" none), its body and their spot on it.
+    std::string RemoteSite(const Remote& r, const Planetoid*& b, Vector3& local) {
+        uint64_t body = 0; double scale = 1.0;
+        b = RemoteLocal(r, body, local, scale) ? Planetoid::findNet(body) : nullptr;
+        return b && b->plots ? Ritual_NearSite(*b->plots, DVec3(local)) : std::string();
+    }
+    // asSite (#5443): a glyph starts its rite as that rite's first site, as the host's own glyph does.
+    bool Host_Ritual(uint32_t session, Remote& r, const std::string& id, std::string& why, float precision = kRitualPrecision, const std::string& asSite = "") {
         if (r.survival.dead) { why = "you are dead"; return false; }
         if (Magic_Enabled() && Tome_Pages().empty()) Tome_Load(); // (no pages would read as every ritual being free)
-        uint64_t body = 0; Vector3 local{}; double scale = 1.0;
-        const Planetoid* b = RemoteLocal(r, body, local, scale) ? Planetoid::findNet(body) : nullptr;
-        const std::string site = b && b->plots ? Ritual_NearSite(*b->plots, DVec3(local)) : std::string();
+        const Planetoid* b = nullptr; Vector3 local{};
+        const std::string site = RemoteSite(r, b, local);
         if (site.empty()) { why = "stand at a transmutation circle or a shrine"; return false; }
         const RitualCaster by{ r.magic, r.survival.health, r.inventory, TeamOfSession(session), Potion_DayOn(b) };
-        const bool done = Ritual_Perform(by, id, site, kRitualPrecision, why);
+        const bool done = Ritual_Perform(by, id, asSite.empty() ? site : asSite, precision, why);
         if (done || why == "backlash") r.magicSentAt = -1e9;
         if (done) TeamEvent(session, "count", "arcane_ritual");
+        return done;
+    }
+    // (#5443) A joined player's glyph, judged here: the reading (and so the precision) is the server's own, then the
+    // host's rules on the server's copy of the player. def: the rite it named, if any (before: its reagents as they
+    // were). text: the line to show the caster.
+    bool Host_Glyph(Scene& world, uint32_t session, Remote& r, const MsgGlyphCast& m, const RitualDef*& def,
+                    std::map<std::string, double>& before, std::string& text) {
+        const Planetoid* b = nullptr; Vector3 local{};
+        std::string why;
+        bool done = false;
+        GlyphReading g;
+        if (r.survival.dead) why = "you are dead";
+        else if (!Magic_Enabled()) why = "magic is off";
+        else if (RemoteSite(r, b, local).empty()) why = "stand at a transmutation circle or a shrine";
+        else {
+            g = Glyph_ReadCast(m, r.magic, kGlyphCircleTier);
+            const GlyphStart start = [&](const RitualDef& d, float precision, std::string& inner) {
+                def = &d;
+                for (const auto& kv : d.reagents) before[kv.first] = r.inventory.amount(kv.first);
+                return Host_Ritual(session, r, d.id, inner, precision, d.sites.front());
+            };
+            done = Glyph_Perform(r.magic, r.survival.health, g, kGlyphCircleTier, start, why);
+        }
+        if (done || why == "backlash") r.magicSentAt = -1e9;
+        text = done ? def->name + " complete" : why == "backlash" ? std::string("The ritual's strain breaks over you")
+                                                                 : (def ? def->name : std::string("Glyph")) + ": " + why;
+        // Forbidden magic is this caster's (#3799), never the host's.
+        if (done && Glyph_ReportIfDrawnOnLiving(world, r.magic, *b, DVec3(local), NetId_Make(NetKind::Player, session), Potion_DayOn(b),
+                                                (g.verb.empty() ? 0 : 1) + (int)g.modifiers.size(), false)) {
+            TeamEvent(session, "count", "forbidden_cast");
+            text += ". The glyph bites into living flesh";
+        }
         return done;
     }
     // (#920) XP for a remote player's event (skills.txt's xp lines), at the world's rate; creative earns none. Sent with the
@@ -3365,7 +3406,9 @@ namespace {
         if (NetPeek(m.data) == NetMsg::Input) it->second.inGame = true; // (#1033)
         { // (#349) size, kind, form and rate first: a bad message is dropped; a client that keeps sending them is kicked
             std::string why;
-            const GuardVerdict v = NetGuard_Admit(it->second.guard, NetPeek(m.data), m.data.size(), NetWellFormed(m.data), arrived, why);
+            // (#5443) A glyph cast past its own bounds is answered below, not counted towards a kick.
+            const bool wellFormed = NetPeek(m.data) == NetMsg::GlyphCast || NetWellFormed(m.data);
+            const GuardVerdict v = NetGuard_Admit(it->second.guard, NetPeek(m.data), m.data.size(), wellFormed, arrived, why);
             if (v != GuardVerdict::Accept) {
                 // (#1107) the first drops are logged: a player's request lost here was silent ("can't interact")
                 if (guardDropped < 20) printf("host: dropped a %s from session %u (%zu bytes): %s\n", NetMsgName(NetPeek(m.data)), it->second.session, m.data.size(), why.c_str());
@@ -3481,6 +3524,25 @@ namespace {
                 if (done) SendInventoryDeltas(m.conn, rit->second.inventory, before);
                 const std::string name = def ? def->name : q.id;
                 SendMsg(m.conn, MsgRitualResult{ done, q.id, done ? name + " complete" : why == "backlash" ? std::string("The ritual's strain breaks over you") : name + ": " + why });
+                return;
+            }
+            case NetMsg::GlyphCast: { // (#5443) a drawn or picked glyph; handled at once, so one at a time
+                if (!it->second.joined || !hostWorld) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                MsgGlyphCast q;
+                if (!NetRead(r, q)) {
+                    if (!rit->second.badGlyphLogged) printf("host: refused a bad glyph cast from session %u (%zu bytes)\n", it->second.session, m.data.size());
+                    rit->second.badGlyphLogged = true;
+                    SendMsg(m.conn, MsgRitualResult{ false, "", "Glyph: that drawing cannot be read", true });
+                    return;
+                }
+                const RitualDef* def = nullptr;
+                std::map<std::string, double> before;
+                std::string text;
+                const bool done = Host_Glyph(*hostWorld, it->second.session, rit->second, q, def, before, text);
+                if (done) SendInventoryDeltas(m.conn, rit->second.inventory, before);
+                SendMsg(m.conn, MsgRitualResult{ done, def ? def->id : std::string(), text, true });
                 return;
             }
             case NetMsg::Study: { // (#5327) a finished study with the magic sight
