@@ -7238,7 +7238,6 @@ TEST(Voxel, StoneTermFadesWithFootprintAndStaysNearSurface) {
     }
     PlanetField::tIgnoreBake = false;
 }
-#endif
 
 // #3678: two points of one 16 m cell read the same column whichever asks first (each thread has its own cache).
 TEST(Voxel, StrataColumnCacheIgnoresQueryOrder) {
@@ -7287,3 +7286,4 @@ TEST(Voxel, TmpCliffFieldCount3678) {
     }
     printf("CLIFF3678 land %lld, face > 0.5 m: slope %lld field %lld both %lld; summed |face| m: slope %.0f field %.0f\n", n, oldN, newN, both, oldSum, newSum);
 }
+#endif
