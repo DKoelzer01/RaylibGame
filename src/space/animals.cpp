@@ -219,6 +219,7 @@ struct Animal {
     Vector3 clingFloor{};
     uint64_t group = 0;          // (#1225) its group (the first member's net id; 0: alone)
     double lastDecideAt = -1.0;  // (#1650) simClock of its last brain decision (AI tiers); -1: none yet
+    int turnFrame = 0;           // (#5278) the update (frameNo) the mind plan last gave it a turn
     double roofCheckAt = 0.0;    // (#1650) a ceiling clinger's next look for a ceiling (simClock)
     BrainOut lastBo;             // (#1650) that decision, reused until the next
     bool thrower = false;        // (#1225) the group's thrower: keeps its distance and throws
@@ -256,9 +257,7 @@ std::vector<Animal> animals;
 // slice 2 distance tiers (15 / 60 / 96 m) are gone: over budget a mind decides later, so the frame stays inside
 // MindSched::kBudgetMs and the cost shows as reaction delay, never as frame time.
 inline bool AiTiersOn() { static const bool on = !(getenv("RAYLIBGAME_AI_TIERS") && getenv("RAYLIBGAME_AI_TIERS")[0] == '0'); return on; }
-int gMindCursor = 0;       // (#3689) where the next update's round-robin starts
 double gMindMeanMs = 0.0;  // (#3689) ms one mind cost last update: this plan's price per mind
-int gMindEngagedCursor = 0;    // (#5278) the engaged minds' own round-robin start
 double gMindIdleCredit = 0.0;  // (#5278) the saved-up fraction of a non-engaged turn
 // (#5278) The clock that prices a decision, in ms; tests put a counting one here.
 double SteadyMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -269,6 +268,9 @@ bool Mind_Engaged(const Animal& a) {
     return a.brain.target != 0 || a.brain.mood == Mood::Attack || Motor_Winding(a.brain.motor) || a.hurtPending || a.lastDecideAt < 0.0;
 }
 long long gAiReused = 0; // decisions reused (tests)
+// (#1649, #5278) How often a creature is simulated at `dist` m from the nearest interest centre: every Nth update.
+int Mind_TierStride(float dist) { return dist > 80.0f ? 4 : dist > 40.0f ? 2 : 1; }
+bool Mind_Due(int i, float dist, int frame) { return dist <= 300.0f && (frame + i) % Mind_TierStride(dist) == 0; }
 // (#1650) Who is near whom: the creatures in 40 m cells (body-local), so perceiving others looks at the 27 cells around a
 // creature instead of every creature (that scan was O(n^2) a frame). Rebuilt once an update, and again after a removal
 // shifted the indices (gAiGridDirty).
@@ -1956,28 +1958,36 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     double accDecide = 0.0;
     struct DecideTimer { double& acc; double t0 = gMindClockMs(); ~DecideTimer() { acc += gMindClockMs() - t0; } };
     struct AccTimer { double& acc; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); ~AccTimer() { acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } };
-    // (#3689) This frame's mind plan: engaged first, then the rest, round-robin from last frame's cursor, cut when the
+    // (#3689) This frame's mind plan: engaged first, then the rest, longest without a turn first, cut when the
     // budget MindSched::kBudgetMs of AI time is spent, priced at what a mind cost last update.
     std::vector<uint8_t> mindDecide(animals.size(), 1); // RAYLIBGAME_AI_TIERS=0: every mind every update, as before #1650
     int mindsPlanned = (int)animals.size(), mindsEngaged = 0, mindsRan = 0;
     if (AiTiersOn() && !animals.empty()) {
-        std::vector<uint8_t> eng(animals.size(), 0);
-        for (size_t k = 0; k < animals.size(); ++k) { eng[k] = Mind_Engaged(animals[k]) ? 1 : 0; if (eng[k]) ++mindsEngaged; }
+        // (#5278) Only creatures with a brain that are simulated this update can take a turn: a turn given to one the
+        // distance tiers skip is lost, and a plain animal never decides (so it would read as engaged for ever).
+        std::vector<int> due;
+        for (size_t k = 0; k < animals.size(); ++k) {
+            const Animal& a = animals[k];
+            if (!Creature_Spec(species[a.species].id)) continue;
+            auto bit = bodies.find(a.body);
+            Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
+            if (body && dynamic_cast<const PlanetField*>(body->field.get()) && Mind_Due((int)k, nearestCentre(body, a.pos.toFloat()), frameNo)) due.push_back((int)k);
+        }
+        // Longest without a turn first: a cursor over indices can cycle past minds whose tier frames it never meets.
+        std::stable_sort(due.begin(), due.end(), [](int x, int y) { return animals[x].turnFrame < animals[y].turnFrame; });
+        std::vector<uint8_t> eng(due.size(), 0);
+        for (size_t k = 0; k < due.size(); ++k) { eng[k] = Mind_Engaged(animals[due[k]]) ? 1 : 0; if (eng[k]) ++mindsEngaged; }
         MindPlanIn pin;
-        pin.count = (int)animals.size();
+        pin.count = (int)due.size();
         pin.engaged = eng.data();
-        pin.cursor = gMindCursor;
-        pin.engagedCursor = gMindEngagedCursor;
         pin.idleCredit = gMindIdleCredit;
         pin.perMindMs = gMindMeanMs > 0.0 ? gMindMeanMs : MindSched::kDefaultMindMs;
         MindPlanOut pout;
         Mind_Plan(pin, &pout);
-        gMindCursor = pout.nextCursor;
-        gMindEngagedCursor = pout.nextEngagedCursor;
         gMindIdleCredit = pout.nextIdleCredit;
         mindsPlanned = (int)pout.order.size();
         std::fill(mindDecide.begin(), mindDecide.end(), 0);
-        for (int m : pout.order) mindDecide[m] = 1;
+        for (int m : pout.order) { mindDecide[due[m]] = 1; animals[due[m]].turnFrame = frameNo; }
     }
     for (size_t i = 0; i < animals.size(); ++i) {
         Animal& a = animals[i];
@@ -2010,8 +2020,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         if (dist > 300.0f) continue;
         ++simulatedNow; a.simFrame = frameNo;
         float step = dt;
-        if (dist > 80.0f) { if ((frameNo + (int)i) % 4) continue; step = dt * 4.0f; }
-        else if (dist > 40.0f) { if ((frameNo + (int)i) % 2) continue; step = dt * 2.0f; } // (#1649) 40-80 m: every other update
+        if (!Mind_Due((int)i, dist, frameNo)) continue; // (#1649) 40-80 m: every other update; past 80 m: every fourth
+        step = dt * (float)Mind_TierStride(dist);
         if (Combat1_On() && a.status.any()) { // (#1215) burn, bleed and poison over time (creatures on land: no water to douse)
             a.health -= Status_Step(a.status, step, false, ResistOf(a)); // (#1223: a creature's own resistances)
             if (a.health <= 0.0f) { const uint32_t hitSession = a.hitSession; KillBy((int)i, hitSession); --i; continue; }
@@ -4788,6 +4798,49 @@ TEST(Creatures, MindPriceCountsOnlyDecidingMinds) { // (#5278) many creatures re
     EXPECT_EQ(gAiReused - reused1, 18) << "the plan recovers: the budget pays for two again";
     gMindClockMs = SteadyMs;
     gMindMeanMs = 0.0;
+    gInterestCentres = savedCentres;
+    naturalSpawns = savedSpawns; threatsOn = savedThreats;
+    animals.clear();
+    world.objects.clear();
+}
+TEST(Creatures, MindTurnsReachDistantCreatures) { // (#5278) one mind a frame, far creatures on every 4th update
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_NE(Creature_Spec("thornback"), nullptr);
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("turns", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const bool savedSpawns = naturalSpawns, savedThreats = threatsOn;
+    naturalSpawns = threatsOn = false;
+    const auto savedCentres = gInterestCentres;
+    gInterestCentres = { { body->id, Vector3{ 0.0f, 101.0f, 0.0f } } };
+    static double ticks; // every timed decision costs 50 ms: one mind per update
+    ticks = 0.0;
+    gMindClockMs = [] { return ticks += 50.0; };
+    // Creatures 0 and 1 are `near` or far, the other 10 the opposite; the first `fighting` are hit before every update.
+    auto run = [&](bool firstFar, bool restFar, int fighting) {
+        animals.clear();
+        for (int k = 0; k < 12; ++k) {
+            const bool far = k < fighting ? firstFar : restFar;
+            Animal a; a.species = thorn; a.body = "turns"; a.pos = DVec3(k, far ? 201.0 : 101.0, 0.0); a.health = 45.0f; a.netId = 9600 + k;
+            a.lastDecideAt = 0.0; a.settleIn = 1e9f;
+            animals.push_back(a);
+        }
+        gMindMeanMs = 50.0; gMindIdleCredit = 0.0;
+        for (int f = 0; f < 400; ++f) {
+            for (int k = 0; k < fighting; ++k) animals[k].hurtPending = true;
+            Animals_Update(world, 1.0f / 60.0f, 1.0f / 60.0f, false);
+        }
+        EXPECT_EQ(animals.size(), 12u);
+        for (size_t k = 0; k < animals.size(); ++k) EXPECT_GT(animals[k].lastDecideAt, 0.0) << "mind " << k;
+    };
+    run(false, true, 2); // a near fight, far idle creatures
+    run(true, false, 1); // one far fighter, near idle creatures
+    gMindClockMs = SteadyMs;
+    gMindMeanMs = 0.0; gMindIdleCredit = 0.0;
     gInterestCentres = savedCentres;
     naturalSpawns = savedSpawns; threatsOn = savedThreats;
     animals.clear();

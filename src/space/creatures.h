@@ -455,7 +455,7 @@ namespace MindSched {
     constexpr int kMaxActive = 200;          // most minds deciding in one frame
     constexpr int kMaxEngaged = 30;          // most of them engaged (a target, or in combat)
     constexpr double kDefaultMindMs = 0.05;  // ms one mind is assumed to cost before anything is measured
-    constexpr double kIdleShare = 0.25;      // (#5278) GUESS: share of the turns kept for non-engaged minds while any are engaged
+    constexpr double kIdleShare = 0.2;       // (#5278) GUESS: share of the turns kept for non-engaged minds while any are engaged; one in five, coprime with the 2 and 4 update distance tiers
 }
 struct MindPlanIn {
     int count = 0;                            // minds this frame

@@ -1468,7 +1468,7 @@ void Mind_Plan(const MindPlanIn& in, MindPlanOut* out) {
     if (engagedCount > 0 && idleCount > 0) {
         const double credit = in.idleCredit + active * MindSched::kIdleShare;
         out->nextIdleCredit = credit - (int)credit;
-        reserved = std::min((int)credit, idleCount);
+        reserved = std::min((int)credit, idleCount); // (kIdleShare 0.2 sums to exactly 1.0 after five)
     }
     // Up to `want` minds of one group, round-robin from `from`; `next` moves past the last one taken.
     auto take = [&](bool engaged, int want, int from, int& next) {
@@ -3848,7 +3848,7 @@ TEST(Creatures, MindPlanOneMindSharesTurnsFairly) { // (#5278) idle minds still 
     in.count = 6;
     in.engaged = eng;
     in.perMindMs = 50.0;
-    for (int f = 0; f < 64; ++f) {
+    for (int f = 0; f < 80; ++f) {
         MindPlanOut out;
         Mind_Plan(in, &out);
         ASSERT_EQ((int)out.order.size(), 1);
@@ -3857,8 +3857,8 @@ TEST(Creatures, MindPlanOneMindSharesTurnsFairly) { // (#5278) idle minds still 
         in.engagedCursor = out.nextEngagedCursor;
         in.idleCredit = out.nextIdleCredit;
     }
-    EXPECT_EQ(runs[0], 24);
-    EXPECT_EQ(runs[5], 24);
+    EXPECT_EQ(runs[0], 32);
+    EXPECT_EQ(runs[5], 32);
     for (int m = 1; m < 5; ++m) EXPECT_EQ(runs[m], 4) << "mind " << m;
 }
 
