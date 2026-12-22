@@ -73,6 +73,13 @@ SCENARIO("world/ruin-gate") {
     s.step("on foot: built and found", 150.0, [](ScenarioCtx& c) {
         if (!S.any) return true;
         player.flyMode = false;
+        // Put down there on the first frame: only switching flight off left the player drifting up and away from the gate.
+        static bool put = false;
+        if (!put) {
+            put = true;
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(S.g.at), { 0, 1, 0 }));
+            player.placeAt(c.world, *c.body, c.body->toWorld(Above(c, Vector3Add(S.g.at, Vector3Scale(side, 30.0f)), 1.0f)));
+        }
         RuinGateInfo g;
         Structures_TestRuinGate(*c.body, false, g);
         const Vector3 me = c.body->toLocalD(player.position).toFloat();
