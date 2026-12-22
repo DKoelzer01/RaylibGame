@@ -122,10 +122,14 @@ SCENARIO("contraption/bearing") {
             if (!c.check("one drive after the load", Contraption_All().size() == 1)) return true;
             c.eq("still turning", Contraption_All()[0].state, kContraptionTurning);
             c.eq("at the same angle", Contraption_All()[0].progress, held);
-            // Power off at once: a slow world can simulate past the quarter turn, and a powered bearing starts the next.
-            c.check("power off", PlotOf(c)->remove(R.shaft));
             R.loaded = true;
             return false;
+        }
+        // Power off on the first frame after the load (the load destroyed this frame's c.body): a slow world can simulate
+        // past the quarter turn, and a powered bearing starts the next.
+        if (R.shaft >= 0) {
+            c.check("power off", PlotOf(c)->remove(R.shaft));
+            R.shaft = -1;
         }
         c.waitingFor("an idle world after the load");
         if (c.t < 1.0 || !WorldIdle()) return false;
