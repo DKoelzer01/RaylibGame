@@ -1283,6 +1283,13 @@ bool Animals_Feed(int i) {
     return false;
 }
 
+const char* Animals_ShotCaption(uint8_t shot, bool parried, bool dodged, bool blocked) {
+    const bool dart = shot == (uint8_t)ProjKind::Dart + 1;
+    if (parried) return dart ? "You parry a dart" : "You parry a thrown stone";
+    if (dart) return dodged ? "You dodge a dart" : blocked ? "Your shield takes a dart" : "A dart hits you!";
+    return dodged ? "You dodge a thrown stone" : blocked ? "Your shield takes a thrown stone" : shot == (uint8_t)ProjKind::Spear + 1 ? "A spear hits you!" : "A thrown stone hits you!";
+}
+
 // ---- (#1225) Thrown projectiles and humanoid creatures ----
 // A creature's throw (a rock or spear) flies on a ballistic arc under the planet's pull (~9.8 m/s^2 along the local down),
 // hits the first player whose body it passes within 0.45 m of (through Combat_Damage: a raised shield facing it blocks; a
@@ -1297,6 +1304,7 @@ DamageEvent ProjectileDamage(const ProjHit& h, const DVec3& from) {
     e.kind = DamageKind::Projectile; e.type = h.kind != ProjKind::Stone ? DamageType::Pierce : DamageType::Blunt;
     e.parryable = true; e.hasSource = true; e.source = from; // (#1776) a parry turns it (no damage, no stagger)
     e.knockback = 2.0f; e.sourceId = h.owner;
+    e.shot = (uint8_t)((uint8_t)h.kind + 1); // (#3907)
     if (h.addedAmount > 0.0f) { e.extraAmount = h.addedAmount * Difficulty_ThreatScale(); e.extraType = h.addedType; } // (#3386) a shot that carries added damage hits a player with it too
     return e;
 }
@@ -1311,9 +1319,8 @@ ProjNext CreatureShotEvent(const ProjHit& h) {
         const DamageEvent e = ProjectileDamage(h, from);
         if (h.session == 0) {
             const DamageResult r = Combat_Damage(LocalSession(), e);
-            const bool dart = h.kind == ProjKind::Dart;
             // (#4024) The hit on you reads by caption from where the shot came, not by toast.
-            Subtitles_Event(r.parried ? (dart ? "You parry a dart" : "You parry a thrown stone") : dart ? (r.dodged ? "You dodge a dart" : r.blocked ? "Your shield takes a dart" : "A dart hits you!") : r.dodged ? "You dodge a thrown stone" : r.blocked ? "Your shield takes a thrown stone" : h.kind == ProjKind::Spear ? "A spear hits you!" : "A thrown stone hits you!", true, &from, Audio_GetListener());
+            Subtitles_Event(Animals_ShotCaption(e.shot, r.parried, r.dodged, r.blocked), true, &from, Audio_GetListener());
         } else if (gAnimalDamageRemote) gAnimalDamageRemote(h.session, e);
         ++projectileHits;
     }
@@ -2519,6 +2526,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     }
                     if (a.elite && leechDealt > 0.0f) a.health = std::min(s.health, a.health + Elite_Leech(a.elite, leechDealt, s.health, a.leeched)); // (#3355) Vampiric heals half of what it dealt, at most 25% of max health a fight
                 } else if (atPlayer && tg->session == 0) { const DVec3 at = body->toWorldD(DVec3(a.pos)); Subtitles_Event(s.name + " misses", false, &at, Audio_GetListener()); } // (#1635)
+                else if (atPlayer && gAnimalMissRemote) gAnimalMissRemote(tg->session, a.netId, body->toWorldD(DVec3(a.pos))); // (#3907) a joined player: the same caption, on its client
             }
         } else if (a.fleeTimer > 0.0f) {
             a.fleeTimer -= step;
@@ -3999,6 +4007,7 @@ TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {
     EXPECT_EQ(ProjectileDamage(spear, {}).type, DamageType::Pierce);
     EXPECT_EQ(ProjectileDamage(dart, {}).type, DamageType::Pierce);
     EXPECT_EQ(ProjectileDamage(dart, {}).kind, DamageKind::Projectile);
+    EXPECT_EQ(ProjectileDamage(dart, {}).shot, 3) << "(#3907) the shot is named";
 }
 // (#3355) The elite roll survives a save/load: the id is written, read back and kept within the table.
 TEST(AnimalElite, SaveRoundTrip) {

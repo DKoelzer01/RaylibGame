@@ -413,6 +413,13 @@ namespace {
         body = b->netId; local = b->toLocalD(r.player.position).toFloat(); scale = b->scale;
         return true;
     }
+    // (#4545) The player's feet on body b for a reach check, as its last step left them (body-local); far away when it isn't on
+    // b. Not b->toLocalD(position): messages are handled before StepRemotes, and the planet has turned under that world
+    // position since (~105 m/s at terra's equator), so a slow frame refused a player standing in reach.
+    Vector3 ReachFeet(const Player& p, const Planetoid* b) {
+        DVec3 local;
+        return b && p.bodyLocal(local) == b ? local.toFloat() : Vector3{ 1e30f, 0, 0 };
+    }
     // (#3134) A voice frame to the other joined players on the speaker's body within kNetVoiceRangeM, unreliable.
     void RelayVoice(const MsgVoiceChat& v) {
         auto sit = remotes.find(v.from);
@@ -780,7 +787,7 @@ namespace {
         std::vector<std::pair<Planetoid*, std::pair<Plot*, int>>> out;
         Planetoid* b = r.player.nearest;
         if (!b || !b->plots) return out;
-        const Vector3 me = b->toLocalD(r.player.position).toFloat();
+        const Vector3 me = ReachFeet(r.player, b);
         for (auto& pl : b->plots->plots)
             for (int k = 0; k < (int)pl->parts.size(); ++k) {
                 if (pl->parts[k].type != PartType::Chest) continue;
@@ -978,7 +985,7 @@ namespace {
         if (hatch ? !IsHatchType(pt.type) : vault ? !GateLocked(pt) : (pt.type != PartType::Lever || pt.material != 0)) { if (!vault) refuse("The lever is already down"); return; } // (a locked door that is open by now: nothing to say)
         const Int3 c = pt.origin;
         const Vector3 at = plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
-        if (rm.player.nearest != &b || Vector3Distance(at, b.toLocalD(rm.player.position).toFloat()) > kMachineReach) { refuse("That is out of reach"); return; }
+        if (Vector3Distance(at, ReachFeet(rm.player, &b)) > kMachineReach) { refuse("That is out of reach"); return; }
         std::vector<PartEdit> edits;
         const auto before = AllAmounts(rm.inventory);
         if (hatch) {
@@ -1001,7 +1008,7 @@ namespace {
         auto refuse = [&](const std::string& why) { ++machineActionsRefused; if (!why.empty()) SendMsg(conn, MsgChat{ 0, why }); };
         const Part pt = plot.parts[part]; // a copy: opening re-places the part (plot.parts changes under a reference)
         const Vector3 at = plot.toBody({ (pt.origin.x + 0.5f) * kCellSize, (pt.origin.y + 0.5f) * kCellSize, (pt.origin.z + 0.5f) * kCellSize });
-        if (rm.player.nearest != &b || Vector3Distance(at, b.toLocalD(rm.player.position).toFloat()) > kCacheReach) { refuse("That is out of reach"); return; }
+        if (Vector3Distance(at, ReachFeet(rm.player, &b)) > kCacheReach) { refuse("That is out of reach"); return; }
         const auto before = AllAmounts(rm.inventory);
         std::vector<CacheRoll> rolls;
         std::vector<std::pair<std::string, int>> overflow;
@@ -1050,7 +1057,7 @@ namespace {
         const Int3 c = plot->parts[a.part].origin;
         const Vector3 at = plot->toBody({ (c.x + 1.0f) * kCellSize, (c.y + 1.0f) * kCellSize, (c.z + 1.0f) * kCellSize });
         if (ClaimBlocks(session, b, at)) { const std::string why = ClaimRefusal(b, at); refuse(why.c_str()); return; } // (#343) no opening another team's chests and machines
-        if (rit->second.player.nearest != b || Vector3Distance(at, b->toLocalD(rit->second.player.position).toFloat()) > kMachineReach) { if (a.action != 6) refuse("That machine is out of reach"); return; }
+        if (Vector3Distance(at, ReachFeet(rit->second.player, b)) > kMachineReach) { if (a.action != 6) refuse("That machine is out of reach"); return; }
         if (a.action == 6) { // (#1613) a watch moved to another machine: its forge state goes out again at once
             const MachineWatch& old = machineWatch[session];
             if (!old.on || old.key != key) forgeSent.erase(session);
@@ -1166,8 +1173,9 @@ namespace {
             const Int3 c = plot->parts[a.part].origin;
             const Vector3 at = plot->toBody({ (c.x + 1.0f) * kCellSize, (c.y + 1.0f) * kCellSize, (c.z + 1.0f) * kCellSize });
             if (ClaimBlocks(session, b, at)) claimWhy = ClaimRefusal(b, at);
-            nearBody = rit->second.player.nearest == b;
-            dist = nearBody ? Vector3Distance(at, b->toLocalD(rit->second.player.position).toFloat()) : 1e9f;
+            const Vector3 feet = ReachFeet(rit->second.player, b);
+            nearBody = feet.x < 1e30f;
+            dist = nearBody ? Vector3Distance(at, feet) : 1e9f;
             const MachineView v = Factory::View(b->id, plot->id, a.part);
             job = v.output.substr(0, v.output.find(' ')); // the job the anvil works on, as the player's own gate reads it (buildtool.cpp)
             if (job.empty()) job = v.pick;
@@ -1274,7 +1282,7 @@ namespace {
         if (rit == remotes.end() || rit->second.survival.dead || !b) return;
         Remote& rm = rit->second;
         auto refuse = [&](const char* why) { ++plantsRefused; if (why) SendMsg(conn, MsgChat{ 0, why }); };
-        const Vector3 me = rm.player.nearest == b ? b->toLocalD(rm.player.position).toFloat() : Vector3{ 1e30f, 0, 0 };
+        const Vector3 me = ReachFeet(rm.player, b);
         const auto before = AllAmounts(rm.inventory);
         if (a.action == 1) { // fell a plant
             Plant pl;
@@ -1520,6 +1528,7 @@ namespace {
         m.dealt = dr.dealt; m.type = (uint8_t)e.type; m.extraType = (uint8_t)e.extraType; m.extraAmount = e.extraAmount;
         m.outcome = (dr.parried ? 1 : 0) | (dr.dodged ? 2 : 0) | (dr.blocked ? 4 : 0); // 1 parried, 2 dodged, 4 blocked
         m.hitFx = (dr.parried || dr.dodged) ? 3 : (dr.blocked ? 2 : 1);
+        m.shot = e.shot; // (#3907) which shot, for the victim's caption
         const float len = Vector3Length(pushDelta);
         if (len > 0.0f) { const Vector3 d = body.dirToLocal(pushDelta); m.knockX = d.x * len; m.knockY = d.y * len; m.knockZ = d.z * len; } // dirToLocal normalises: rescale to keep the shove's length
         return m;
@@ -1598,6 +1607,14 @@ namespace {
             SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
             ++animalBites;
             return rh;
+        };
+        if (!gAnimalMissRemote) gAnimalMissRemote = [](uint32_t session, uint64_t creature, const DVec3& source) { // (#3907) hitFx 4: a caption only
+            auto rit = remotes.find(session);
+            const uint32_t conn = ConnOf(session);
+            if (rit == remotes.end() || !conn || !rit->second.player.nearest) return;
+            const Planetoid& body = *rit->second.player.nearest;
+            MsgDamage m; m.hitFx = 4; m.kind = (uint8_t)DamageKind::Melee; m.sourceId = creature; m.hasSource = true; m.body = body.netId; m.local = body.toLocalD(source);
+            SendMsg(conn, m);
         };
         if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return CreditKill(session, netId, drops, gear); }; // (#3474)
         if (!gAnimalGearCredit) gAnimalGearCredit = [](uint32_t session, const InvSlot& s) { return GiveGear(session, s); }; // (#3421)
@@ -3547,7 +3564,7 @@ namespace {
                     const Vector3 bl = plot->toBody({ (b.cell[0] + 1.0f) * kCellSize, b.cell[1] * kCellSize, (b.cell[2] + 1.0f) * kCellSize });
                     const DVec3 at = body->toWorldD(DVec3{ bl.x, bl.y, bl.z });
                     if (ClaimBlocks(it->second.session, body, bl)) { SendMsg(m.conn, MsgChat{ 0, ClaimRefusal(body, bl) + ": not your bed" }); return; } // (#343)
-                    ok = (at - rit->second.player.position).length() <= 8.0
+                    ok = (at - body->toWorldD(DVec3(ReachFeet(rit->second.player, body)))).length() <= 8.0
                       && Survival_SetBedFor(rit->second.survival, *body, *plot, part, false);
                 }
                 SendMsg(m.conn, MsgChat{ 0, ok ? "Spawn set: you will wake at this bed" : "That bed is out of reach" });
@@ -4014,6 +4031,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    gInterestCentres.clear(); // the remote players' positions go with their sessions
     ConjuredField_SetSink(nullptr);
     gTreePlants.changed = nullptr; // (#4325)
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
@@ -4259,6 +4277,11 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include "itemdata.h" // (#3472) a copy's record in the tests below
+TEST(HostServer, StoppingClearsTheInterestCentres) {
+    gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
+    Host_Stop();
+    EXPECT_TRUE(gInterestCentres.empty());
+}
 // (#1906) git abbreviates the same commit to 7 digits in a shallow clone and 8+ in a big one: the join compares by prefix.
 TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
     EXPECT_EQ(Build_CommitOf("playtest-20261124b e5f5f13"), "e5f5f13");
@@ -4759,6 +4782,8 @@ TEST(HostDamage, FeedbackCarriesDealtTypeOutcome) {
     EXPECT_EQ(m.extraType, (uint8_t)DamageType::Cold);
     EXPECT_EQ(m.outcome, 4) << "blocked bit";
     EXPECT_EQ(m.hitFx, 2) << "blocked";
+    EXPECT_EQ(m.shot, 0);
+    e.shot = 3; EXPECT_EQ(Host_DamageMsgFeedback(e, dr, body, Vector3{ 0, 0, 0 }).shot, 3) << "(#3907) the shot is named"; e.shot = 0;
     EXPECT_FLOAT_EQ(Vector3Length(Vector3{ m.knockX, m.knockY, m.knockZ }), 0.0f) << "no shove: no knock";
     DamageResult dr2; dr2.dealt = 12.0f; dr2.parried = true; dr2.dodged = true;
     m = Host_DamageMsgFeedback(e, dr2, body, Vector3{ 0, 0, 3 });
@@ -4898,6 +4923,26 @@ TEST(HostMelee, TheHitCooldownIsPerCreature) {
     remotes.erase(id); sessions.pop_back();
     Animals_Despawn(7134331); Animals_Despawn(7134332);
     lastAnimalHit.erase({ id, 7134331ULL }); lastAnimalHit.erase({ id, 7134332ULL });
+}
+
+// (#4545) A reach check uses the feet the last step left on the body, not the world position the planet has turned from.
+TEST(HostReach, AStaleWorldPositionDoesNotPutAPlayerOutOfReach) {
+    Planetoid body("reach4545", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    body.netId = 454501;
+    Plot plot;
+    Part lever{}; lever.type = PartType::Lever;
+    plot.parts.push_back(lever);
+    const Vector3 at = plot.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize });
+    Remote rm;
+    Player::NetState feet;
+    feet.body = body.netId; feet.local = DVec3(at) + DVec3{ 1, 0, 0 };
+    ASSERT_TRUE(rm.player.applyNetState(UnitTest::FieldOnlyScene(), feet));
+    rm.player.position = body.toWorldD(DVec3(at) + DVec3{ 100, 0, 0 }); // a second of rotation later
+    MsgMachineAction a; a.action = kMachineActPullLever; a.part = 0;
+    const int done0 = machineActions, refused0 = machineActionsRefused;
+    OnDungeonAction(0, rm, body, plot, a);
+    EXPECT_EQ(machineActionsRefused, refused0);
+    EXPECT_EQ(machineActions, done0 + 1);
 }
 
 // (#3924) Joined sessions' feet in Host_ListPlayers order; offline sessions and sessions with no body are left out.
