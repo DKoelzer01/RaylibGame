@@ -754,7 +754,7 @@ jobs:
           parts=${RAYLIBGAME_CI_SCENARIO_PARTS:-2}
           [[ "$parts" =~ ^[1-8]$ ]] || parts=2
           bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- true
-          # an empty share (the listing broke) draws nothing: red, "no progress"
+          # an empty share (the listing broke) draws nothing: red
           printf '%s\n' ${share[@]+"${share[@]}"} | sed '/^$/d' |
             bash "$GITHUB_WORKSPACE/tools/ci/drawn_run.sh" $(($(date -u +%s) / 604800)) "$parts" -- \
               bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 600 -- "$OUT/bin/game"

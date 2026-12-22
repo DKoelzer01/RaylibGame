@@ -49,8 +49,9 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   The nightly (not the weekly run, not a dispatch) then draws a seventh of the other scenarios, the pose twins and
   worldgen ones included, in a step of their own (25 min cap), chosen by the name's `cksum` modulo 7 against the UTC
   weekday (`tools/ci/drawn_share.sh`; #3902). `tools/ci/drawn_run.sh` runs it in chunks of 4, in an order rotated by
-  week, starts none after 19 min, ends all at 22 and lists the names not drawn in the job summary; only a scenario
-  failure, a broken chunk or nothing drawn turns it red. `worldgen/metrics-8` is never in it (longer than the step).
+  week, starts none after 19 min, ends all at 22 and lists the names not drawn in the job summary; a scenario
+  failure, a broken chunk, a hang (a chunk ended after 10 min or more with no verdict) or under half of the share drawn
+  turns it red. `worldgen/metrics-8` is never in it (longer than the step).
   That step and the headless step end their game processes at a time limit (`tools/ci/step_timeout.sh`).
 - **Hidden bench window (#3100):** with `RAYLIBGAME_BENCH_HIDDEN=1`, a bench or scenario run creates its window hidden (`FLAG_WINDOW_HIDDEN`, read with `EnvFlag` in src/space/main.cpp) instead of only unfocused, so an AI playtester sees no window (written for the user's PC, historical: PC era; harmless elsewhere); unset, empty, `0`, `false` or `off` = off, and with it off nothing changes.
 - **Deadlines are sim time, minus wall-clock work (#2119, #2335):** no-render runs the sim up to 40x wall time, a loaded

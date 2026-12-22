@@ -5,8 +5,9 @@
 #
 #   tools/ci/drawn_run.sh WEEK PARTS -- game command...   (--scenario and --scenario-out are appended)
 #
-# Writes scenarios-drawn-C.log and rc-drawnC.txt per chunk for tools/ci/mark_failures.sh. Exit 1 only for a failed or
-# broken chunk, or when nothing was drawn (rc-drawn0.txt); the time limit alone is not a failure.
+# Writes scenarios-drawn-C.log and rc-drawnC.txt per chunk for tools/ci/mark_failures.sh. Exit 1 for a failed or broken
+# chunk, for a chunk the limit ended after 10 min or more with no verdict (a hang), or when fewer than half of the share
+# printed a verdict (rc-drawn0.txt).
 set -u
 week=${1:?usage: drawn_run.sh WEEK PARTS -- cmd...}; parts=${2:?}; shift 2
 [ "${1:-}" = "--" ] && shift
@@ -24,7 +25,7 @@ fi
 echo "drawn share, week $week: $n scenarios: ${order[*]:-none}" | tee -a "$sum"
 claims=$(mktemp -d)
 worker() {
-    local c sel plan rc bad=0
+    local c sel plan rc give bad=0
     for ((c = 1; (c - 1) * size < n; c++)); do
         [ $SECONDS -lt "$stop" ] || break
         mkdir "$claims/$c" 2> /dev/null || continue # another worker's
@@ -32,11 +33,13 @@ worker() {
         sel=$(IFS=,; echo "${plan[*]}")
         echo "scenarios-drawn-$c.log started ${#plan[@]}" > rc-drawn$c.txt
         # "tag:none" (no scenario has it) makes a chunk of one name a list run too, with its "=== NAME FAIL" line
-        bash "$here/step_timeout.sh" $((limit - SECONDS)) -- "$@" --scenario "tag:none,$sel" --scenario-no-record \
+        give=$((limit - SECONDS))
+        bash "$here/step_timeout.sh" $give -- "$@" --scenario "tag:none,$sel" --scenario-no-record \
             --scenario-out "$PWD/scenarios/drawn-$c" > scenarios-drawn-$c.log 2>&1
         rc=$?
-        if [ $rc -eq 124 ]; then
-            # ended by the limit: the scenario it was in is undrawn, not hung (mark_failures counts a RUNNING results.json)
+        # ended by the limit: the scenario it was in is undrawn, not hung (mark_failures counts a RUNNING results.json);
+        # but a chunk that had 10 min and printed no verdict keeps its 124 and RUNNING file: a hang
+        if [ $rc -eq 124 ] && { [ $give -lt 600 ] || grep -qE '^scenario: === [^ ]+ (PASS|FAIL|SKIP) in ' scenarios-drawn-$c.log; }; then
             grep -rlF '"verdict": "RUNNING"' "scenarios/drawn-$c" 2> /dev/null |
                 while IFS= read -r f; do mv "$f" "${f%.json}.cut.json"; done
             rc=0
@@ -61,10 +64,10 @@ if [ ${#undrawn[@]} -gt 0 ]; then
     echo "drawn share, NOT drawn (${#undrawn[@]}): ${undrawn[*]}" | tee -a "$sum"
     echo "::warning::drawn share: ${#undrawn[@]} of $n scenarios not drawn"
 fi
-if [ $((n - ${#undrawn[@]})) -eq 0 ]; then
-    echo "drawn share: no progress" > scenarios-drawn-0.log
+if [ "$n" -eq 0 ] || [ $((2 * (n - ${#undrawn[@]}))) -lt "$n" ]; then
+    echo "drawn share: under half drawn" > scenarios-drawn-0.log
     echo "scenarios-drawn-0.log 1 $n" > rc-drawn0.txt
-    echo "::error::drawn share: no scenario was drawn"
+    echo "::error::drawn share: $((n - ${#undrawn[@]})) of $n scenarios drawn, under half"
     bad=1
 fi
 exit $bad
