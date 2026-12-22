@@ -65,8 +65,12 @@ bool CacheOpeners_Parse(const std::string& text, std::string* error) {
             } else if (kind == "tool" || kind == "part") {
                 o.kind = kind == "tool" ? OpenerKind::Tool : OpenerKind::Part;
                 if (!(ls >> o.item)) return bad(kind + " <item>");
-                if (std::string word; ls >> word && (word != "leaves" || o.kind != OpenerKind::Part || !(ls >> o.leaves)))
-                    return bad("part <item> [leaves <item>]");
+                for (std::string word; ls >> word;) {
+                    const bool ok = o.kind == OpenerKind::Part &&
+                        ((word == "leaves" && (ls >> o.leaves)) ||
+                         (word == "count" && (ls >> o.count[0] >> o.count[1] >> o.count[2]) && o.count[0] > 0 && o.count[1] > 0 && o.count[2] > 0));
+                    if (!ok) return bad(kind + " <item>; part takes [leaves <item>] [count <small> <vault> <deep_vault>]");
+                }
             } else return bad("an opener is power, tool or part, not " + kind);
             C.openers.push_back(o);
         } else if (cmd == "also") {
@@ -116,11 +120,16 @@ std::vector<const CacheOpener*> CacheOpeners_Also() {
     return out;
 }
 
-std::string CacheOpener_NeedText(const CacheOpener& o) {
+int CacheOpener_Count(const CacheOpener& o, const Part& p) {
+    const int k = p.material & 3; // the kind, as in CacheOpenerOf
+    return o.count[k > 2 ? 0 : k];
+}
+
+std::string CacheOpener_NeedText(const CacheOpener& o, int n) {
     switch (o.kind) {
     case OpenerKind::Power: return "needs " + Thousands(o.eu) + " EU at " + std::to_string(o.minVolts) + " V or more (a battery bank or a cable)";
     case OpenerKind::Tool: return "needs " + WithArticle(ItemName(o.item)) + " (kept)";
-    case OpenerKind::Part: return "needs " + WithArticle(ItemName(o.item)) + " (used up)";
+    case OpenerKind::Part: return "needs " + (n > 1 ? std::to_string(n) + " x " + ItemName(o.item) : WithArticle(ItemName(o.item))) + " (used up)";
     }
     return "";
 }
@@ -192,6 +201,14 @@ TEST_F(CacheOpenersTest, AlsoOpenersAreTakenByEveryCache) {
     EXPECT_FALSE(CacheOpeners_Parse("also nothing\n", &err));
     EXPECT_FALSE(CacheOpeners_Parse("opener 1 p power 2000 8 8\nalso p\n", &err)); // a lock is one cache's own
     EXPECT_FALSE(CacheOpeners_Parse("opener 1 a tool crowbar leaves stone\n", &err));
+    EXPECT_FALSE(CacheOpeners_Parse("opener 1 a part zz_jar count 1 0 4\n", &err));
+    EXPECT_FALSE(CacheOpeners_Parse("opener 1 a part zz_jar count 1 2\n", &err));
+    ASSERT_TRUE(CacheOpeners_Parse("opener 1 a part zz_jar leaves zz_empty count 1 2 4\n", &err)) << err;
+    const CacheOpener& jar = *CacheOpener_ByIndex(1);
+    EXPECT_EQ(CacheOpener_Count(jar, CachePart(0, 0)), 1);
+    EXPECT_EQ(CacheOpener_Count(jar, CachePart(1, 0)), 2);
+    EXPECT_EQ(CacheOpener_Count(jar, CachePart(2, 0)), 4);
+    EXPECT_EQ(CacheOpener_NeedText(jar, 4), "needs 4 x zz_jar (used up)");
 }
 
 TEST_F(CacheOpenersTest, TheGamesFileLoads) {
@@ -201,7 +218,8 @@ TEST_F(CacheOpenersTest, TheGamesFileLoads) {
     std::string err;
     ASSERT_TRUE(CacheOpeners_Parse(ss.str(), &err)) << err;
     for (int k = 0; k < 3; ++k) EXPECT_NE(CacheOpenerOf(CachePart(k, 0)), nullptr) << "kind " << k << " has no default";
-    ASSERT_EQ(CacheOpeners_Also().size(), 1u); // (#3669) magic's Storm jar; the guardian key and the settler crew aren't built
+    ASSERT_EQ(CacheOpeners_Also().size(), 2u); // (#3669) magic's Storm jar and explore's guardian key; the settler crew isn't built
     EXPECT_EQ(CacheOpeners_Also()[0]->item, "jar_storm");
+    EXPECT_EQ(CacheOpeners_Also()[1]->item, "guardian_key");
 }
 #endif
