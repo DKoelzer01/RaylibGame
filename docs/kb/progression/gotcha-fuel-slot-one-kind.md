@@ -1,22 +1,25 @@
 ---
 id: progression.gotcha-fuel-slot-one-kind
-title: A fuel slot holds one kind; a refused Factory::Insert comes back later
+title: A fuel slot holds one kind; a refused insert comes back to the inventory a tick later
 kind: gotcha
 area: progression
-topics: [factory, fuel, tests]
-sources: [src/engine/factory.cpp:InsertInto, src/engine/factory.cpp:BurnFuel, src/engine/factory.h:Insert, resources/data/machines.txt, "#2869"]
-paths: [src/engine/factory.cpp, resources/data/machines.txt]
+topics: [factory, fuel, inventory, tests]
+sources: [src/engine/factory.cpp:InsertInto, src/engine/factory.cpp:BurnFuel, src/engine/factory.cpp:Sync, src/engine/factory.h:Insert, src/space/progression_test.cpp:Give, resources/data/machines.txt, "#2869", "#5546"]
+paths: [src/engine/factory.cpp, src/space/progression_test.cpp, resources/data/machines.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 42c3d624 kb-review-set-B
+verified: 2026-12-22 ce0e85ca kb-batch-11
 status: draft
 ---
-**Symptom.** A test or bench feeds coal to a machine and the machine later stops with NoFuel.
+**One kind.** `InsertInto` puts fuel in the fuel slot only when the slot is empty or already holds that item. A fuel that
+is also a recipe input (logs in a campfire) goes to the inputs when the slot holds something else (unless sent to the fuel slot, Shift+click); a fuel that is not is
+refused.
 
-**Cause.** `InsertInto` keeps one kind of fuel in the fuel slot. A second kind that is not a recipe input of the machine is
-refused. An item that is both fuel and input (a log in a campfire) skips a fuel slot holding something else and goes to
-the inputs. `Factory::Insert` returns nothing and is processed on the sim thread; the refused count goes back through
-`Factory::Sync` to the sender (the local inventory when `to` is 0), so nothing is lost but nothing reports it.
+**Refused is not lost.** `Factory::Insert` returns nothing and is applied on the sim thread. What the machine refuses
+comes back through `Factory::Sync` into the inventory (with `to` 0), so a test sees it only as a count that went back up,
+and the step waiting on the machine runs out of fuel.
 
-**What to do.** Feed the same fuel kind or empty the slot first; to detect a refusal, compare the inventory count after
-a later `Sync`. Burn times are the `fuel <item> <ticks>` lines of `machines.txt` (no line: 200 ticks).
+**Burn time** is the `fuel <item> <ticks>` line in `machines.txt`; an item with no line burns 200 ticks. Leftover fuel of
+one kind (a log after a short recipe) blocks the next step's coal: feed the same kind or empty the slot first.
+
+**One gap.** `Factory::InsertFuel` to a machine the sim does not know is not refunded (#5546).

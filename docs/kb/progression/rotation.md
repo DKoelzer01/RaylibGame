@@ -8,7 +8,7 @@ sources: [src/engine/rotation.h, src/engine/rotationplot.h, src/engine/rotations
 paths: [src/engine/rotation.cpp, src/engine/rotation.h, src/engine/rotationparts.cpp, src/engine/rotationplot.cpp, src/engine/rotationsources.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 42c3d624 kb-review-set-B
+verified: 2026-12-22 ce0e85ca kb-batch-11
 status: reviewed
 ---
 Mechanical power in the style of Create, solved per plot each tick (`RotationStep`, before power nets).
@@ -30,9 +30,9 @@ sampled on the main thread twice a second (`rotationsources.*`) and handed over 
 `Factory::SetSourceRpm`. A dynamo makes `kDynamoEuPerTick` 32 EU per tick; a motor takes `kMotorEuPerTick` 16; a steam
 engine takes `kEngineSteamPerTick` 8.
 
-A machine's shaft ports are not saved or sent: `RotationPlot_Describe` derives them from its footprint (every outer face
-along its axis; millstone, steam lab and steam assembler also every outer face across it, #3016). Changing which faces
-port needs no save or protocol change.
+**Ports are derived, not saved.** `RotationPlot_Describe` computes a machine's shaft ports from its footprint cells each
+time the layout is described: every outer face along its axis, plus every outer face across it for the millstone, steam
+lab and steam assembler (#3016). Changing which faces a machine ports on needs no save or protocol change.
 
 **Machines on shafts** (`machines.txt` power `rotation`): millstone, mechanical_saw, mechanical_press, lathe, wiremill,
 trip_hammer, mixer, rotary_sieve, rotary_pump, borehole_rig, steam_lab, bellows, steam_assembler.

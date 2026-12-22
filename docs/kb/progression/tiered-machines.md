@@ -8,7 +8,7 @@ sources: [src/engine/machinetiers.h, resources/data/machine_tiers.txt, resources
 paths: [src/engine/machinetiers.cpp, src/engine/machinetiers.h, src/engine/disassembly.cpp, resources/data/machine_tiers.txt, resources/data/disassembly.txt, src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 42c3d624 kb-review-3893, kb-review-set-D
+verified: 2026-12-22 ce0e85ca kb-batch-11
 status: reviewed
 ---
 **Tiers** (`resources/data/machine_tiers.txt`): `tier | name | volts | colour`, numbered from 0 in file order: LV 32 V,
@@ -38,10 +38,12 @@ against the assembler's (`yield | 0 | 1 | 10 | 50 | 75 | 100`): 3+ above 0%, 2 a
 75%, 2+ below 100%. Raw inputs come back as fractions carried in the machine; components are a chance per unit. Apart
 from chests, only it and the anvil (a composed copy) accept an item with data.
 
-**Disassembly jobs.** A job belongs to the item and record it started on: if the slot's item or record changes (a belt
-swap), `DisassembleStep` drops the progress and starts on the new one. The save's `dis` token holds only slot and
-progress; ticks, EU and the item are taken from the slot again after a load.
 **In unit tests,** `Disassembly_Build` loads the shipped `disassembly.txt` by itself, so its exclusions apply to a
 hand-built recipe list too: a `_pack` item is never taken apart.
+
+**The job follows the item.** A disassembly job belongs to the item id and record in its slot: if either changes (a belt
+swap), it restarts on the new item (`DisassembleStep`). The save keeps only the slot and progress; ticks and EU are
+recomputed after a load, and the loaded job adopts the slot's current item. Tests:
+`Factory.DisassemblyJobRestartsWhenTheSlotsItemChanges`, `Factory.DisassemblyJobRestartsWhenTheSlotsItemRecordChanges` (#3489).
 
 **Do not** add a new part type for a tier: add a variant line. Scenarios: `factory/tiers-ui`, `factory/disassembly`.

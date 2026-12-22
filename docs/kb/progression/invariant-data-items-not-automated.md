@@ -8,7 +8,7 @@ sources: [src/engine/factory.cpp:TickPlot, "#1446", "#1498", "#1462", "decisions
 paths: [src/engine/factory.cpp, src/engine/inventory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 42c3d624 kb-review-set-B
+verified: 2026-12-22 ce0e85ca kb-batch-11
 status: reviewed
 ---
 An item with its own data (a composed tool, a forged item with quality: saved as `name|record`) can sit in a chest, but
@@ -23,7 +23,8 @@ The first copy a machine makes of a composed item carries the machine's own qual
 
 **Refunds keep the record.** Every path in `factory.cpp` that hands a stack or a command item back must copy `.data` into
 `ItemOut.data`, or the item returns plain: the layout refund (`ApplyLayout`'s `refund` lambda), the refusal of an item with
-data, and the command for a machine that is gone (kinds 0 and 9, #3471). Guard:
+data, and the command for an unknown plot or part (kinds 0 and 9, #3471). A stack's `centi` goes back too. Belt-line refunds
+carry no record. Guard:
 `Factory.ARecordItemRefundedFromAnUnknownMachineKeepsItsRecord`.
 
 **History:** #1498 (conveyors could copy an item with data out of a chest): the item net moved the name and count and

@@ -41,4 +41,5 @@ in `Part::material`. Inserting or reordering those lines in `multiblocks.txt` ch
 
 **Do not** trust `multiblock.h`'s "no game code calls it yet" comment, and do not let a job consume inputs it has not
 claimed. Tests: `Factory.AFormedStructureRunsParallelRecipesFromItsPooledHatches`,
-`Factory.StructuresSharingAnInputHatchStartInTurn`, `Factory.AStructureReservesItsOutputsRoomAtTheStart`.
+`Factory.StructuresSharingAnInputHatchStartInTurn`, `Factory.AStructureReservesItsOutputsRoomAtTheStart`,
+`Factory.AStructureRunsItsChosenAlternateOnlyWhenChosen`.
