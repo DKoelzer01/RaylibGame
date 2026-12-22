@@ -8,6 +8,7 @@
 #include "burden.h"        // Strain_Add, Burden_BacklashHealth
 #include "playersession.h" // LocalSession
 #include "survival.h"      // survival.health
+#include "net.h"           // Net_IsAuthority
 
 bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& why) {
     why = "";
@@ -49,6 +50,9 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
         if (d.aspect == gr.sigil && d.verb == gr.effect) { def = &d; break; }
     }
     if (!def) { why = "no rite answers this glyph yet"; return false; }
+
+    // (#5327) A joined client's rituals are refused (as in Ritual_StartLocal): no glyph strain or backlash before that.
+    if (!Net_IsAuthority()) { why = "rituals do not answer on a server yet"; return false; }
 
     // The glyph's strain through the ritual's own Strain call; a backlash consumes nothing.
     MagicPlayerState& me = LocalSession().magic;

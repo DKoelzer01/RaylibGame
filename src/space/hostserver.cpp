@@ -4754,10 +4754,10 @@ TEST(HostMagic, FindShrineAndCircleStrainAreTheServers) {
     ASSERT_TRUE(remotes.empty());
     ASSERT_TRUE(Transmute_Load());
     UnitTest::EnsureItemDB();
-    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    static const auto field = std::make_shared<PlanetField>(7u, 47000.0f, false); // start-planet size: a small one has no ley node
     Scene& world = UnitTest::FieldOnlyScene();
     world.objects.clear();
-    auto* body = new Planetoid("events", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    auto* body = new Planetoid("events", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 47000.0f);
     body->field = field;
     body->plots = std::make_unique<PlotSet>();
     world.objects.push_back(std::unique_ptr<Object>(body));
@@ -4765,13 +4765,13 @@ TEST(HostMagic, FindShrineAndCircleStrainAreTheServers) {
     const uint32_t id = 0xF5328u;
     Remote& r = remotes[id];
     r.player.nearest = body;
-    r.player.position = DVec3(0.0, 300.0, 0.0); // far above the ground: no node under it
+    r.player.position = DVec3(0.0, 60000.0, 0.0); // far above the ground: no node under it
     Host_RemoteMagicEvents(world, id, r, 0.0f);
     EXPECT_FALSE(r.magic.found);
     const ManaField* mana = Magic_Field(world);
     ASSERT_NE(mana, nullptr);
     std::vector<ManaNode> nodes;
-    mana->nodesNear({ 0.0f, 1.0f, 0.0f }, 1000.0f, nodes);
+    mana->nodesNear({ 0.0f, 1.0f, 0.0f }, 6000.0f, nodes);
     ASSERT_FALSE(nodes.empty());
     const Vector3 n = nodes[0].dir;
     const float ground = field->radius + field->elevation(n, 2.0f) + 1.0f;
@@ -4785,7 +4785,7 @@ TEST(HostMagic, FindShrineAndCircleStrainAreTheServers) {
     EXPECT_EQ(r.inventory.count(kFirstSightPage), itemKnown ? 1 : 0) << "the page comes once";
 
     // A night in a shrine's ward.
-    Plot* plot = body->plots->createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    Plot* plot = body->plots->createAt(1, Vector3{ 0.0f, 47000.0f, 0.0f });
     ASSERT_NE(plot, nullptr);
     ASSERT_GE(plot->place(Part{ PartType::Shrine, { 0, 0, 0 }, 0, 0 }), 0);
     r.player.position = DVec3(plot->toBody(Vector3{ 0.5f, 0.75f, 0.5f }));
