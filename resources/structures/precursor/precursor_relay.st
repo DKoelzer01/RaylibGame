@@ -1,4 +1,4 @@
-# A precursor relay (#3822): a walled plate deck round a dead mast, two sentinels still on watch. 7 x 7 m.
+# A precursor relay (#3822): a walled yard round a dead mast, two sentinels still on watch. 7 x 7 m.
 # Only precursor ruin sites use the sets in this folder (never the surface pool). Numbers GUESS (playtest).
 # Commands: see ../ruined_watchtower.st; "guard <species> <n> [radius m]": set down round the site when it is built.
 name Precursor relay
