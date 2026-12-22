@@ -2511,12 +2511,12 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             }
             if (!r.chance.empty()) { for (auto it = carry.begin(); it != carry.end();) it = it->second == 0 ? carry.erase(it) : std::next(it); m.chanceCarry = std::move(carry); }
             for (const auto& [id, n] : lucky) { made += n; ps.stats.items[id].made.add(n); if (ps.completed.size() < 4096) ps.completed.emplace_back(id, n); }
-            // (#3361) Bar Saver: a forged head may keep one unit of its first input (the roll as the gem's: replays agree)
+            // (#3361) Bar Saver: a forged head may keep one unit of its first input, never the only one (a free head would disassemble into metal); the roll as the gem's: replays agree
             const uint32_t roll = (uint32_t)(ps.plot * 2654435761u) ^ (uint32_t)(m.part * 40503u) ^ (uint32_t)(tickCount.load() * 2246822519u);
             const bool saved = m.forgePat && (int)((roll >> 7) % 100) < (m.forgeCap > 0 ? m.smithSave : gSmithSave.load());
             m.quality = 100; // (#1446 2c) used
             ForgeReset(m); // (#1613) its session is over
-            for (const Stack& s : r.in) TakeItems(m.in.data(), kSlots, s.item, s.count - (saved && &s == &r.in.front() ? 1 : 0)); // consumed now, at the end (#193)
+            for (const Stack& s : r.in) TakeItems(m.in.data(), kSlots, s.item, s.count - (saved && s.count > 1 && &s == &r.in.front() ? 1 : 0)); // consumed now, at the end (#193)
             std::copy(trial, trial + kSlots, m.out);
             for (const Stack& s : r.out) { made += s.count; ps.stats.items[s.item].made.add(s.count); if (ps.completed.size() < 4096) ps.completed.emplace_back(s.item, s.count); } // (#1199; #1728 completed: counts for the owner's quests)
             for (const Stack& s : r.in) ps.stats.items[s.item].used.add(s.count);
@@ -7081,8 +7081,9 @@ TEST(Factory, SmithingPerksRepairMoreAndSaveMetal) {
     Factory::SetSmithingPerks(0, 0);
 
     anvil.in[0] = Stack{};
-    const int head = tables.item("iron_hammer_head"), ingot = tables.item("iron_ingot");
-    const std::vector<ForgeMove> plan = Forge_Solve(*Forge_PatternFor("iron_hammer_head"), Forge_MetalTier("iron_ingot"));
+    const int head = tables.item("iron_pick_head"), ingot = tables.item("iron_ingot");
+    const std::vector<ForgeMove> plan = Forge_Solve(*Forge_PatternFor("iron_pick_head"), Forge_MetalTier("iron_ingot"));
+    auto headsOut = [&]() { int n = 0; for (int q = 0; q < kSlots; ++q) if (anvil.out[q].item == head) n += anvil.out[q].count; return n; }; // (a forged head carries its quality)
     auto metalLeft = [&](Factory::Smith smith) -> int { // ingots left after one head forged from a stack of 8
         for (int q = 0; q < kSlots; ++q) { anvil.in[q] = Stack{}; anvil.out[q] = Stack{}; }
         anvil.pick = head; int b = 0;
@@ -7091,8 +7092,8 @@ TEST(Factory, SmithingPerksRepairMoreAndSaveMetal) {
         TickPlot(ps, 1, made, active);
         for (const ForgeMove& mv : plan) { EXPECT_TRUE(Factory::ForgeStroke(7, 94, 0, mv, smith)); TickPlot(ps, 1, made, active); }
         EXPECT_TRUE(Factory::ForgeFinish(7, 94, 0, smith));
-        for (int t = 0; t < 5 && CountItems(anvil.out, kSlots, head) == 0; ++t) TickPlot(ps, 1, made, active);
-        EXPECT_EQ(CountItems(anvil.out, kSlots, head), 1);
+        for (int t = 0; t < 5 && headsOut() == 0; ++t) TickPlot(ps, 1, made, active);
+        EXPECT_EQ(headsOut(), 1);
         return CountItems(anvil.in.data(), InSlots(anvil), ingot);
     };
     const int plain = metalLeft({});
