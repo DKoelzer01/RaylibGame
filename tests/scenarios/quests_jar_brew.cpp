@@ -77,7 +77,7 @@ SCENARIO("magic/quest-jar-brew") {
         return true;
     });
     s.step("the cauldron brews a draught; a7 and a8 done", 90.0, [](ScenarioCtx& c) {
-        if (!c.check("a siphon stood", plot != nullptr)) return true;
+        if (!plot) { c.check("a siphon stood", false); return true; }
         if (cauldron < 0) {
             if (!c.check("cauldron placed", BuildTool_Place(*c.body, *plot, { PartType::Cauldron, { 4, 0, 0 }, 0 }, false))) return true;
             cauldron = plot->partAt({ 4, 0, 0 });
