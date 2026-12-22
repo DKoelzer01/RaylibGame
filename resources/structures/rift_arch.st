@@ -1,5 +1,6 @@
 # A natural rift: a crystal arch (#3804). Two quartz posts, a quartz lintel across their tops,
 # an amethyst heart between them. Placed as a pair by RiftPairFor; PickSet never picks it.
+# It is built fallen (BuildSite, #3859): only the posts' two lowest cells; the repair places the rest.
 name Rift arch
 kind rift
 biomes any

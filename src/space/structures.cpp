@@ -1237,7 +1237,16 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     if (const char* why = ""; !force && !SpotOk(pf, site.dir, S.size, &why)) { lastSkip = why; return -1; }
     if (!body.plots) body.plots = std::make_unique<PlotSet>();
     if (!force && body.plots->plotFor(ground, 40.0f, false)) { lastSkip = "a build nearby"; return -1; }
-    Plot* plot = body.plots->plotFor(ground, 0.0f, true);
+    // (#3859) A rift end stands fallen (the posts' stumps) until repaired; the repair (forced) completes the arch on the
+    // plot the fallen one made (its origin is the site's ground point), with the ground already shaped.
+    const bool rift = tile == kRiftTile || tile == kRiftTile + 1;
+    const bool fallen = rift && !force && !repairedEnds[body.name].count((int)(tile - kRiftTile));
+    Plot* plot = nullptr;
+    if (rift && force)
+        for (auto& p : body.plots->plots)
+            if (Vector3Distance(p->origin.toFloat(), ground) < 0.5f) { plot = p.get(); break; }
+    const bool again = plot != nullptr;
+    if (!plot) plot = body.plots->plotFor(ground, 0.0f, true);
     if (plot) lastSitePlot = plot->id;
     if (!plot) return -1;
     const Biome biome = pf.biomeAt(site.dir, e);
@@ -1369,10 +1378,12 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     // job shapes the ground first, folded on a worker (#1791).
     BuildJob job;
     job.body = body.id; job.plot = plot->id; job.seed = site.seed;
-    job.edits = std::move(siteEdits); // (a dungeon's cuts go after them)
+    if (!again) job.edits = std::move(siteEdits); // (a dungeon's cuts go after them)
     uint32_t h = site.seed ^ 0xdecaf;
     const float topY = (float)std::max(1, S.size.y);
     for (Part p : parts) {
+        // (#3859) fallen: the lintel, the posts' tops and the amethyst heart are missing (GUESS which)
+        if (fallen && (p.origin.y >= 2 || p.material == (uint8_t)BuildMaterialForItem("amethyst_block"))) continue;
         const bool chest = p.type == PartType::Chest;
         const float rise = (p.origin.y + 0.5f) / topY;
         // (#3244 E11 C31) A wreck or crate that breaks open for its table is placed whole: it never decays away first.
@@ -1401,7 +1412,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     if (body.trees) body.trees->addClearing(ground, half * 1.42f + 2.0f);
     // Guards (#164: "guard <species> <n> [radius]"): ordinary animals set down round the site, saved like any other.
     if (world) for (const Set::Guard& g : S.guards) Animals_Spawn(*world, body, g.species, ground, g.count, false, g.radius);
-    builtSites.push_back({ body.name, tile, site.dir, S.name, S.kind, false });
+    if (!again) builtSites.push_back({ body.name, tile, site.dir, S.name, S.kind, false });
     return force ? lastPlaced : planned;
 }
 
@@ -2720,6 +2731,15 @@ int Structures_SitesBuilt() { return sitesBuilt; }
 int Structures_JobsPending() { return (int)jobs.size(); }
 double Structures_LastUpdateMs() { return lastUpdateMs; }
 int Structures_FoundationFoldDispatches() { return foundationPasses; } // (#3319) tests
+bool Structures_TestRiftEnd(const Planetoid& body, int k, Vector3& at, Vector3& start) {
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || k < 0 || k > 1) return false;
+    start = pf->findSpawnDir(body.seed); // as MachineInteract takes it
+    const Site s = RiftEnd(*pf, start, k, body.name);
+    if (s.any) at = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+    return s.any;
+}
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
@@ -2911,6 +2931,36 @@ TEST(Structures, RiftArchSetLoads) {
     for (const Part& p : s.parts) { if (p.material == (uint8_t)quartz) ++q; else if (p.material == (uint8_t)amethyst) ++am; }
     EXPECT_GT(q, 0);
     EXPECT_GT(am, 0);
+}
+
+// (#3859) A rift end is built fallen; the repair completes the arch on the same plot, each part once.
+TEST(Structures, RiftRepairCompletesTheFallenArch) {
+    Ensure();
+    Planetoid body("riftfallen", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Site end = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(end.any);
+    const size_t whole = sets[end.set].parts.size();
+    ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
+    ASSERT_EQ(jobs.size(), 1u);
+    RunJob(body, jobs.back(), 1e9);
+    jobs.clear();
+    ASSERT_EQ(body.plots->plots.size(), 1u);
+    EXPECT_EQ(body.plots->plots[0]->parts.size(), 4u); // two stumps, two high
+    Inventory inv;
+    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+    inv.add("quartz_block", 99);
+    inv.add("amethyst_block", 99);
+    ASSERT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::Repaired);
+    ASSERT_EQ(body.plots->plots.size(), 1u); // no second arch beside the first
+    EXPECT_EQ(body.plots->plots[0]->parts.size(), whole);
+    EXPECT_EQ(builtSites.size(), 1u);
+    Structures_Reset();
 }
 
 // (#3804 step 2) The rift pair comes from the seed: both ends exist, far apart, the same on a repeat call,
