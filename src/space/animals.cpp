@@ -3687,7 +3687,7 @@ void Animals_Draw3D(Scene& world) {
         const Species& s = species[a.species];
         const Vector3 base = v.base, f = v.f, u = v.u, r = v.r;
         const float k = v.k;
-        ++drawnLast;
+        ++drawnLast; ++world.opaqueDrawn; // (#4839) the scene's per-frame count, read where the water begins
         if (a.elite) { // (#3355 PR C) the visible tell: a name tag over the head near the view's centre, and a rising puff close by
             const Vector3 head = body->toWorld(Vector3Add(a.pos.toFloat(), Vector3Scale(Vector3Normalize(a.pos.toFloat()), s.size.y * k * 1.25f + 0.5f)));
             const Vector3 toA = Vector3Subtract(head, world.camera.position);

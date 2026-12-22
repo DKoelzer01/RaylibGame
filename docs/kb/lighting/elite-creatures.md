@@ -1,6 +1,6 @@
 ---
 id: lighting.elite-creatures
-title: Elite creatures (#3355): data, roll, effects, tell, net, drops
+title: "Elite creatures (#3355): data, roll, effects, tell, net, drops"
 kind: subsystem
 area: lighting
 topics: [creatures, elites, loot, multiplayer, saves]
@@ -17,7 +17,7 @@ status: draft
 
 **Save.** `animal_elite <id>` after `animal_home`, only when elite != 0; ids above `Elites_Count()` load as 0, older builds skip the line. Saved because the load reseeds rng. Ordinary cave creatures are skipped when `CaveLifecycleOn` (they re-roll from their new netId). Test `AnimalElite.SaveRoundTrip`.
 
-**Effects** (server side; `elitefx.*`, `eliteshield.*`, hooks in animals.cpp): `Elite_Spec` gives `Animals_Update` a `CreatureSpec` view (Frenzied cooldown/wind-up, Tracker senses); `Elite_SpeedMul`; `Elite_TakenMul` and `EliteShield_Absorb` at the end of `TypedAmount`; Venomous = Poison at the strike (`extra_poison_s` is not wired); Vampiric heals via `Elite_Leech` from the dealt value; Splitting pieces are copies made in `Kill` (elite 0, generation 1, noDrops, dmgScale 0.6); Volatile queues a `Blast` in `Kill`, resolved by `ResolveBlasts` at the top of `Animals_Update`. TRAP: `gAnimalTargets` lists joined players only; the local player is `playerLocal`.
+**Effects** (server side; `elitefx.*`, `eliteshield.*`, hooks in animals.cpp): `Elite_Spec` gives `Animals_Update` a `CreatureSpec` view (Frenzied cooldown/wind-up, Tracker senses); `Elite_SpeedMul`; `Elite_TakenMul` and `EliteShield_Absorb` at the end of `TypedAmount`; Venomous = Poison at the strike (`extra_poison_s` is not wired); Vampiric heals via `Elite_Leech` from the dealt value; Splitting pieces are copies made in `Kill` (elite 0, generation 1, noDrops, dmgScale 0.6); Volatile queues a `Blast` in `Kill`, resolved by `ResolveBlasts` at the top of `Animals_Update`. A Volatile blast is damage only (heat plus burn) to creatures and players in the radius; it never edits terrain (cave-gas blasts are specified the same way, src/space/cavegas.h), so a terrain-changing explosion would be new code. TRAP: `gAnimalTargets` lists joined players only; the local player is `playerLocal`.
 
 **Tell and net.** `DrawEliteAura` (two pulsing wire cubes), 35 % shade tint for code models, `ArtTint` on the first 4 materials for .glb, name tag built in `Animals_Draw3D` into `gEliteTags`. Net: `AnimalNet.flags` bit 8 = elite, bits 16/32/64 = id-1 (`Elite_NetBits` / `Elite_FromNetBits`), no protocol bump.
 

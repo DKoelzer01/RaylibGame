@@ -7,6 +7,7 @@
 #include "wind.h"
 #include "gpumem.h"
 #include "headless.h"
+#include "instancebatch.h"
 #include "ores.h"
 #include "particles.h"
 #include "plots.h"
@@ -589,6 +590,7 @@ static WaterLocs& WaterLocsFor(Shader& s) {
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
+    opaqueDrawn = 0; // (#4839) reset each frame
     PROFILE_FUNCTION();
     ++gUniformFrame; // (#4854) per-item uniform locations are fetched afresh each frame
 
@@ -1448,9 +1450,26 @@ void Scene::drawScene(int gamestate) {
         }
         GpuTimer_Mark("grass");
         KickGpu();
+        // Extra drawing (animals, machine details, particles) gets the frame's lighting: sun shadows and the headlamp
+        // binder, sun, ambient and fog (InstanceBatch uses them).
+        frameLighting = setFoliageLighting;
+        frameSun = lightDirection; frameAmbient = effAmbient; frameFog = effFog; frameFogDensity = effFogDensity; frameAmbientUp = hemiUp;
+        frameFogShell = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z, atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
+        frameFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection())); // (#2140) this pass's planes
+        // A/B switch: RAYLIBGAME_FRAME_CULL=0 draws these paths as before (distance cuts only).
+        static const bool frameCull = [] { const char* e = getenv("RAYLIBGAME_FRAME_CULL"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_FRAME_CULL"); }();
+        frameFrustumOn = frameCull;
+        // (#4839) The opaque world drawing (animals, machines, avatars, crops: submitted and flushed) runs before the SSR copy and
+        // the depth-writing water pass, or the water surface hides what stands in it. onDraw3D keeps the translucent rest.
+        if (onDrawOpaque3D) onDrawOpaque3D();
+        InstanceBatch_Flush(*this); // anything submitted outside the callback
+        ArtDraw_Flush(*this); // (#2454, #4839) the art models submitted before the shadow pass, before the water pass too
+        opaqueDrawnBeforeWater = opaqueDrawn; // (#4839) test hook: sampled where the SSR copy and the water begin
         // (#4884) The dome is a cube a few metres from the camera (skybox.vs), so the late draw pins its depth to the far
         // plane (0 in reverse-Z) with the depth range: GEQUAL then keeps it to the pixels nothing opaque wrote depth to.
         if (skyLate) {
+            rlDrawRenderBatchActive(); // (#4839) batched opaque geometry writes its depth before the dome tests it
+            GpuTimer_Mark("3d:flush");  // (#4839) the flushes above are not charged to "sky"
             int prevFunc = 0x0201; // GL_LESS, only if the query is missing
             if (glad_glGetIntegerv) glad_glGetIntegerv(0x0B74, &prevFunc); // GL_DEPTH_FUNC
             glad_glDepthFunc(0x0206); // GL_GEQUAL
@@ -1526,17 +1545,7 @@ void Scene::drawScene(int gamestate) {
             }
         }
         GpuTimer_Mark("water");
-        // Extra drawing (animals, machine details, particles) gets the frame's lighting: sun shadows and the headlamp
-        // binder, sun, ambient and fog (InstanceBatch uses them).
-        frameLighting = setFoliageLighting;
-        frameSun = lightDirection; frameAmbient = effAmbient; frameFog = effFog; frameFogDensity = effFogDensity; frameAmbientUp = hemiUp;
-        frameFogShell = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z, atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
-        frameFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection())); // (#2140) this pass's planes
-        // A/B switch: RAYLIBGAME_FRAME_CULL=0 draws these paths as before (distance cuts only).
-        static const bool frameCull = [] { const char* e = getenv("RAYLIBGAME_FRAME_CULL"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_FRAME_CULL"); }();
-        frameFrustumOn = frameCull;
         if (onDraw3D) onDraw3D();
-        ArtDraw_Flush(*this); // (#2454) the art models submitted before the shadow pass, with the same lighting
         // (#2581 PR 2) alpha = translucent coverage, for the composite's AO. A/B: RAYLIBGAME_TRANSLUCENT_COVERAGE=0.
         static const bool coverage = [] { const char* e = getenv("RAYLIBGAME_TRANSLUCENT_COVERAGE"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_TRANSLUCENT_COVERAGE"); }();
         if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();
