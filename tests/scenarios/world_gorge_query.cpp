@@ -211,6 +211,9 @@ SCENARIO("world/gorge-shot") {
 // written to /tmp/retreat-falls.txt. Both runs (on first, then off) measure cross-sections at those same places.
 #include "erosion.h"
 namespace {
+const std::vector<std::vector<float>> kSites = {
+//SITES
+};
 struct Wall { bool found = false; float x = 0, height = 0, angle = 0; };
 // From the river line outward: the first 6 m rise within 6 m (a face of 45 degrees or more), its height (the run steeper than
 // 45 degrees) and its steepest 2 m.
@@ -255,20 +258,24 @@ SCENARIO("world/retreat-query") {
             const float cell = ero->fineCell();
             printf("retreat: %zu records, %zu cells lowered (%.2f km2), cut m p50 %.1f p90 %.1f max %.1f, distance behind line m p50 %.0f p90 %.0f max %.0f\n",
                    ero->retreatCells().size(), cut.size(), cut.size() * cell * cell * 1e-6f, pc(cut, 0.5f), pc(cut, 0.9f), pc(cut, 1.0f), pc(dist, 0.5f), pc(dist, 0.9f), pc(dist, 1.0f));
-            std::vector<RiverNetwork::Fall> pick;
-            for (const auto& f : falls) {
-                if (f.drop < 3.0f || f.halfWidth < 1.5f) continue;
-                if (ero->retreatAt(f.lip, f.top + 10.0f, 1.0f).share < 0.5f) continue;
-                bool far = true;
-                for (const auto& p : pick) far &= Vector3Distance(p.lip, f.lip) * R > 600.0f;
-                if (far) pick.push_back(f);
+        }
+        if (!on) {
+            std::vector<RiverNetwork::Fall> pick, big;
+            const float ref[3][2] = { { -12.32605f, 7.49674f }, { -71.99355f, 139.10808f }, { 12.51559f, -1.12695f } }; // world/gorge-rank2's three
+            for (const auto& r : ref) {
+                const Vector3 want{ cosf(r[0] * DEG2RAD) * cosf(r[1] * DEG2RAD), sinf(r[0] * DEG2RAD), cosf(r[0] * DEG2RAD) * sinf(r[1] * DEG2RAD) };
+                const RiverNetwork::Fall* best = nullptr;
+                for (const auto& f : falls) if (!best || Vector3Distance(f.lip, want) < Vector3Distance(best->lip, want)) best = &f;
+                if (best) pick.push_back(*best);
             }
-            printf("retreat: %zu falls 600 m apart with a retreat at the lip\n", pick.size());
-            if (pick.size() > 20) { std::vector<RiverNetwork::Fall> t; for (int i = 0; i < 20; ++i) t.push_back(pick[i * pick.size() / 20]); pick.swap(t); }
-            if (FILE* o = fopen("/tmp/retreat-falls.txt", "w")) {
-                for (const auto& f : pick) fprintf(o, "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", f.lip.x, f.lip.y, f.lip.z, f.down.x, f.down.y, f.down.z, f.top, f.drop, f.halfWidth);
-                fclose(o);
-            }
+            for (const auto& f : falls) if (f.drop >= 8.0f && f.drop <= 60.0f && f.halfWidth >= 1.5f && f.halfWidth <= 15.0f) big.push_back(f);
+            for (int i = 0; i < 17 && !big.empty(); ++i) pick.push_back(big[i * big.size() / 17]);
+            for (const auto& f : pick) printf("retreat: FALL { %.9gf, %.9gf, %.9gf, %.9gf, %.9gf, %.9gf, %.9gf, %.9gf, %.9gf },\n", f.lip.x, f.lip.y, f.lip.z, f.down.x, f.down.y, f.down.z, f.top, f.drop, f.halfWidth);
+            printf("retreat: %zu falls of 8-60 m on rivers 3-30 m wide\n", big.size());
+        }
+        if (FILE* o = fopen("/tmp/retreat-falls.txt", "w")) {
+            for (const auto& k : kSites) fprintf(o, "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8]);
+            fclose(o);
         }
         FILE* in = fopen("/tmp/retreat-falls.txt", "r");
         if (!c.check("the fall list", in != nullptr)) return true;
