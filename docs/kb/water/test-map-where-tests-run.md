@@ -29,7 +29,8 @@ A scenario's world and tags decide where it runs.
   `-playtest`, `water/river-trench`, `water/river-dry`. Planet with tags water plus visual or light:
   `water/shore-dig`, `water/beach`. Tag `fluid-baseline`: `fluid/u-bend-off`, `-cpu`. `perf/water-shore` (tags perf,
   budget; limits in `perf_budgets.txt`).
-- **Parity** (batch and full tiers, informational): `--scenario-parity fluid/flow 400` and `fluid/u-bend 400`.
+- **Parity:** gone - the GPU sim and `--scenario-parity` were deleted (#4907, `water.cpu-only-fluid-sim`); the hash
+  trace compares two CPU runs (`water.recipe-fluid-trace-ab`).
 - Runner steps set `RAYLIBGAME_TIMING_GATES=0`: `timingLt` checks are judged on this PC only.
 
 **Known failures** (`known_failures.txt`; do not re-diagnose): `fluid/flow` "the water went to sleep" (#2631 (fluid/flow sleep check));
