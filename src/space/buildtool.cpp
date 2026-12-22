@@ -1292,6 +1292,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             break;
         }
         case RiftRepairResult::BuildFailed: GameUI_Toast("Repair failed"); Audio_Play(Sfx::Error, 0.5f); break;
+        case RiftRepairResult::HostOnly: Audio_Play(Sfx::Error, 0.5f); break; // (#4024) heard, no pop-up
         case RiftRepairResult::NotNear: break; // not at an end: the existing return below handles the press
         }
     }
