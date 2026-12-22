@@ -161,7 +161,7 @@ struct StructStyleGridOverride {
 int SpUnit(const StructPlan& p); // cells per bu of p's culture's style; 2 if none
 PartType SpUnitPart(int u);      // u == 1 -> PartType::Cube, else PartType::Block
 void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out); // (#3244 E9) appends roof parts (role Roof) on each volume
-void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D1) 1-cell Slope eaves (role Roof) outside the pitched roofs
+void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D1) eaves (role Roof), overhang cells deep, outside the pitched roofs
 void StructPlan_VergesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 P6) slope rows carried one cell past the gable ends
 void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D4) chimney / smokestack from p.features (role Column)
 // (#3244 P0) Relief infrastructure: the steps, plinths and posts around a building, run between props and wear.
@@ -186,3 +186,7 @@ bool StructKind_SizeEnabled(const std::string& sizeClass);  // from the enabled_
 // Building wear (#3244 E2 C6); loaded by structstyle.cpp.
 float StructWear_Durability(const std::string& material, const std::string& culture);
 void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed);
+
+// Shade variants (#3726, structplan_shade.cpp): the tint of a part by role, and the pass that sets it on a built shell.
+uint8_t StructShade_Tint(SpRole role, bool shaded, bool midCluster); // shaded: base, corner, opening, eaves or roof edge
+void StructPlan_Shade(SpBuilt& out, unsigned seed);
