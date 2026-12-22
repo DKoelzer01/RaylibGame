@@ -1281,10 +1281,13 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         std::string why;
         CacheGear gear; // (#3352) the gear drop: the local player (0), rolled with this player's combat level
         gear.combatLevel = Skills_CombatLevel(LocalSession().skills);
-        if (!Cache_Open(*cb, *cp, machineAim.part, inventory, LocalTeam(), rolls, overflow, &edits, &why, &gear)) { if (!why.empty()) GameUI_Toast(why.c_str()); return; }
+        std::vector<CacheGear> others; // (#3421) a host: the joined players near the cache roll too
+        if (gNetRole == NetRole::Host) others = Host_CacheNearby(*cb, cp->toBody({ (q.origin.x + 0.5f) * kCellSize, (q.origin.y + 0.5f) * kCellSize, (q.origin.z + 0.5f) * kCellSize }), 0);
+        if (!Cache_Open(*cb, *cp, machineAim.part, inventory, LocalTeam(), rolls, overflow, &edits, &why, &gear, &others)) { if (!why.empty()) GameUI_Toast(why.c_str()); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*cb, *cp, edits); // everyone sees it opened
         for (const auto& [item, n] : overflow) Combat_Drop(LocalSession(), InvSlot{ item, (int64_t)n * 100 });
         for (const InvSlot& s : gear.found) if (inventory.addInstance(s.id, s.data) < 0) Combat_Drop(LocalSession(), s); // (#3352) a full bag drops it at the player
+        Host_CacheDeliver(others); // (#3421)
         std::vector<std::string> lines;
         for (const CacheRoll& r : rolls) lines.push_back(r.text);
         RuinCache_ShowResult(CacheKindOf(q), lines);
