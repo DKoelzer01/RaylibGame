@@ -1,7 +1,7 @@
 // net/magic-state (#2400): the host keeps each player's magic state (sight, the Aether pool, studies, potions) and sends it
 // to its owner, whole, when it changes and with the join; it is saved in the player's record and comes back at a rejoin.
 // The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes) with RAYLIBGAME_MAGIC=1. bob joins;
-// the host gives his remote player sight, a full pool and three studies of a storm node: his client hears them within
+// the host gives his remote player sight, a full pool of 62.5 (its maximum too, so no refill) and three studies of a storm node: his client hears them within
 // 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). An unchanged
 // state is not sent again. bob leaves and joins again: the record brings the same state back with the join.
 #include "scenario.h"
@@ -60,7 +60,7 @@ SCENARIO("net/magic-state") {
             return false;
         }
         c.check("the server's host-side text for a fresh player is the default pool", Host_TestMagicText(S.bob.welcome.session).find("magic_pool") != std::string::npos);
-        c.check("the host gave bob sight, a pool and studies", Host_TestMagic(S.bob.welcome.session, 100.0f, 3) /* (#5300) a full pool: a lower one refills and is sent again */);
+        c.check("the host gave bob sight, a pool and studies", Host_TestMagic(S.bob.welcome.session, 62.5f, 3));
         S.gaveAt = c.clock;
         return true;
     });
@@ -73,7 +73,7 @@ SCENARIO("net/magic-state") {
             return false;
         }
         c.lt("s from the host's change to bob's state (sent within a second)", c.clock - S.gaveAt, 3.0);
-        c.near("bob's pool", S.bob.magic.pool, 100.0, 0.1);
+        c.near("bob's pool", S.bob.magic.pool, 62.5, 0.1);
         c.eq("three studies of the storm node", Studied(S.bob), 3);
         S.sentAfterFirst = Host_MagicStatesSent();
         S.t0 = c.clock;
@@ -100,7 +100,7 @@ SCENARIO("net/magic-state") {
             return false;
         }
         c.check("sight came back", S.bob2.magic.sight);
-        c.near("the pool came back", S.bob2.magic.pool, 100.0, 0.1);
+        c.near("the pool came back", S.bob2.magic.pool, 62.5, 0.1);
         c.eq("the studies came back", Studied(S.bob2), 3);
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob2);
