@@ -58,6 +58,14 @@ int ForgePlay_SkillCap(int smithingLevel) { return Skills_SmithingCap(smithingLe
 namespace {
 ForgePlayState state;
 std::tuple<uint64_t, uint32_t, int> stateFor{ 0, 0, -1 };
+struct ForgeSeen { std::tuple<uint64_t, uint32_t, int> key{}; int strokes = 0; double at = -1e9; };
+// (#5123) Is there a new stroke to show: the same anvil, watched without a break, its count up. After a gap (looked away, a
+// loading screen) it is a first look. frameS: the last frame's time, so a slow frame is no gap.
+bool SawStroke(ForgeSeen& s, const std::tuple<uint64_t, uint32_t, int>& key, int strokes, double now, double frameS) {
+    const bool struck = key == s.key && strokes > s.strokes && now - s.at < std::max(0.5, 3.0 * frameS); // GUESS
+    s = { key, strokes, now };
+    return struck;
+}
 }
 
 const ForgePlayState& ForgePlay_State() { return state; }
@@ -75,12 +83,11 @@ bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, b
         return false;
     }
     {   // (#5123) a stroke that moved metal since the last look (ours, a tick or a round trip after the click): sparks at the cursor
-        static std::tuple<uint64_t, uint32_t, int> seen{}; static int seenStrokes = 0;
-        const auto key = std::make_tuple(body, plot, part);
+        static ForgeSeen seen;
+        const bool struck = SawStroke(seen, key, v.state.strokes, GetTime(), GetFrameTime());
         Planetoid* b = Planetoid::find(body);
         const Plot* p = b && b->plots ? b->plots->byId(plot) : nullptr;
-        if (p && key == seen && v.state.strokes > seenStrokes) Machines_ForgeStrike(*b, *p, part, v.state.h, state.cx, state.cy);
-        seen = key; seenStrokes = v.state.strokes;
+        if (p && struck) Machines_ForgeStrike(*b, *p, part, v.state.h, state.cx, state.cy);
     }
     if (v.quick) return false; // the old hold-RMB strike does it
     if (!hammerHeld) return false;
@@ -190,6 +197,15 @@ TEST(ForgePlay, ARestingRayKeepsTheNumpadCursorWhenItsCellChanges) { // (#5123)
     ForgePlay_AimRay(s, ray, 2, 3);
     EXPECT_EQ(s.cx, 2) << "the crosshair moved: it picks again";
     EXPECT_EQ(s.cy, 3);
+}
+TEST(ForgePlay, AStrokeShowsOnlyWhileTheAnvilIsWatched) { // (#5123)
+    ForgeSeen s;
+    const auto anvil = std::make_tuple(uint64_t{ 1 }, uint32_t{ 2 }, 3);
+    EXPECT_FALSE(SawStroke(s, anvil, 4, 10.0, 0.016)) << "a first look";
+    EXPECT_TRUE(SawStroke(s, anvil, 5, 10.1, 0.016));
+    EXPECT_FALSE(SawStroke(s, anvil, 5, 10.2, 0.016)) << "no new stroke";
+    EXPECT_FALSE(SawStroke(s, anvil, 9, 30.0, 0.016)) << "looked away and back";
+    EXPECT_TRUE(SawStroke(s, anvil, 10, 31.0, 0.6)) << "a slow frame is no gap";
 }
 TEST(ForgePlay, StrokesCycleBothWays) {
     ForgePlayState s;

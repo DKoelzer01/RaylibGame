@@ -25,6 +25,7 @@ uint64_t bodyId = 0;
 int anvil = -1;
 size_t half = 0, next = 0;
 double at = 0.0, struck = 0.0; // struck: wall seconds of the last probe (the factory cools by its own 20 Hz ticks)
+uint32_t tick0 = 0;           // the session's tick before the cold stroke
 int phase = 0, sparks0 = 0, strokes0 = 0;
 Factory::ForgeHeights grid0{};
 Color coldTint{};
@@ -131,7 +132,7 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         return true;
     });
     s.step("cold: under working heat a stroke moves nothing and throws no sparks", 900.0, [](ScenarioCtx& c) {
-        c.waitingFor("the piece to cool");
+        c.waitingForWall("the piece to cool, then the cold stroke");
         Factory::Sync(c.world);
         Factory::View(bodyId, plot->id, anvil);
         Factory::ForgeSessionView v;
@@ -139,20 +140,21 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         ForgePlay_Update(bodyId, plot->id, anvil, true, false, false, &aimRay);
         if (phase == 0) { // the heat is the last stroke's: probe the empty corner (moves nothing) until it reads cold
             if (v.state.heat >= kForgeWorkingHeat) {
-                if (GetTime() < struck + 2.0) return false;
+                if (GetTime() < struck + 2.0) return false; // wall-clock: paces the probes, the factory cools on its own 20 Hz thread
                 ForgeMove probe{}; probe.type = ForgeStroke::Flatten;
                 Factory::ForgeStroke(bodyId, plot->id, anvil, probe);
-                struck = GetTime();
+                struck = GetTime(); // wall-clock: as above
                 return false;
             }
+            if (GetTime() < struck + 0.5) return false; // wall-clock: ticks past the last probe, so the stroke's tick is a later one
             ForgeMove mv{};
             if (!c.check("a stroke that would move metal when hot", MovingStroke(v, mv))) return true;
-            sparks0 = Machines_ForgeSparksEmitted(); strokes0 = v.state.strokes; grid0 = v.state.h;
-            Factory::ForgeStroke(bodyId, plot->id, anvil, mv);
-            phase = 1; at = c.t;
+            sparks0 = Machines_ForgeSparksEmitted(); strokes0 = v.state.strokes; grid0 = v.state.h; tick0 = v.state.tick;
+            if (!c.check("the cold stroke is taken", Factory::ForgeStroke(bodyId, plot->id, anvil, mv))) return true;
+            phase = 1;
             return false;
         }
-        if (c.t < at + 0.5) return false;
+        if (v.state.tick == tick0) return false; // the factory has not played it yet
         c.check("under working heat", v.state.heat < kForgeWorkingHeat, TextFormat("heat %d", v.state.heat));
         c.eq("the cold stroke counted nothing", v.state.strokes, strokes0);
         c.check("the cold stroke moved nothing", v.state.h == grid0);
@@ -187,6 +189,7 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         Factory::View(bodyId, plot->id, anvil);
         Factory::ForgeSessionView v;
         if (!Factory::ForgeSession(bodyId, plot->id, anvil, v)) return false;
+        ForgePlay_Update(bodyId, plot->id, anvil, true, false, false, &aimRay); // every frame: a gap is a first look
         if (phase == 0) {
             ForgeMove mv{};
             if (c.t < at + 0.3) return false;
@@ -196,7 +199,6 @@ SCENARIO("visual/anvil-voxel-workpiece") {
             phase = 1;
             return false;
         }
-        ForgePlay_Update(bodyId, plot->id, anvil, true, false, false, &aimRay);
         if (phase == 1) { if (Machines_ForgeSparksEmitted() > sparks0) { phase = 2; at = c.t; } return false; }
         if (c.t < at + 0.08) return false; // the sparks have left the metal
         c.eq("one more stroke", v.state.strokes, strokes0 + 1);
