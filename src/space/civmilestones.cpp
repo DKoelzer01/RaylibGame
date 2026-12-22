@@ -78,8 +78,9 @@ void CivMilestones_Update(double nowSeconds) {
         if (!body->plots) continue;
         for (auto& plot : body->plots->plots) {
             if (!plot) continue;
-            // The flood fill covers the plot's whole bounding box (a large ruin: a stall of hundreds of ms, which
-            // restarts a held E, #4761), so it runs only where it can matter: a door and enough furniture.
+            // The flood fill covers the plot's whole bounding box, so it runs only where it can matter: a door and
+            // enough furniture. A stall restarts a held E (#4761). One scan of a hollow box, -O1 unit build on a
+            // loaded machine (not a release figure; DISABLED_ScanTiming): 64x32x64 400 ms, 128x32x128 2000 ms.
             bool hasDoor = false;
             int furniture[kRoleCount] = {};
             for (const Part& pt : plot->parts) {
@@ -115,6 +116,7 @@ void CivMilestones_Reset() { nextAt = -1.0; scans.clear(); }
 #include <gtest/gtest.h>
 #include "world.h"
 #include "simclock.h"
+#include <chrono>
 #include <memory>
 
 namespace {
@@ -230,5 +232,28 @@ TEST(CivMilestones, NullPlotAndTombstoneDoNotCrash) {
     CivMilestones_Update(100.0);            // must not crash: null skipped, tombstone unreachable via cells
     EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 0u);
     delete body; Settlers().clear(); ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
+}
+
+// Run with --gtest_also_run_disabled_tests: prints what one scan of a large plot takes, and a reused one.
+TEST(CivMilestones, DISABLED_ScanTiming) {
+    // 12x6x12 is a typical house (budget: under 1 ms a frame on the main thread).
+    for (const Int3 size : { Int3{12, 6, 12}, Int3{32, 16, 32}, Int3{32, 32, 32}, Int3{64, 32, 64}, Int3{128, 32, 128} }) {
+        PlotSet set;
+        Plot* plot = set.createAt(1u, {0.0f,0.0f,0.0f});
+        BuildShell(*plot, size.x, size.y, size.z);
+        AddGateDoor(*plot);
+        plot->place(Part{ PartType::Bench, {2,2,2}, 0, 0 });
+        CivMilestones_Reset();
+        const auto t0 = std::chrono::steady_clock::now();
+        const PlotScan first = ScanPlot(*plot);
+        const auto t1 = std::chrono::steady_clock::now();
+        const PlotScan again = ScanPlot(*plot);
+        const auto t2 = std::chrono::steady_clock::now();
+        EXPECT_EQ(first.roles[kRoleWorkshop], 1);
+        EXPECT_EQ(again.roles[kRoleWorkshop], 1);
+        printf("ScanTiming %dx%dx%d%s, %d parts: scan %.3f ms, reused %.4f ms\n", size.x, size.y, size.z, size.x == 12 ? " (house)" : "", plot->partCount(),
+               std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(t2 - t1).count());
+    }
+    CivMilestones_Reset();
 }
 #endif
