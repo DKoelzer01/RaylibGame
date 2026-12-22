@@ -69,6 +69,7 @@ bool FocusBooks_Mirror(uint32_t book, int slot, const std::string& canonical) {
     return true;
 }
 
+void FocusBooks_Remove(uint32_t book) { Books().erase(book); Misses().erase(book); }
 void FocusBooks_Clear() { Books().clear(); Misses().clear(); NextId() = 1; }
 int FocusBooks_Count() { return (int)Books().size(); }
 std::vector<uint32_t> FocusBooks_Referenced(const std::string& text) {

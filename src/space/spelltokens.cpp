@@ -138,6 +138,7 @@ bool SpellTokens_LoadText(const std::string& text, std::string& error) {
                 if (t.status < 0) { error = at + "unknown status '" + r + "'"; return false; }
             } else if (kw == "heal" && c == TokenClass::Effect) t.heal = atoi(r.c_str());
             else if (kw == "light" && c == TokenClass::Effect) { std::istringstream ls(r); ls >> t.lightDm >> t.lightTenths; }
+            else if (kw == "conjure" && c == TokenClass::Effect) t.area = 1;   // (#5127) conjure marker; radius and life are constants in spelleffects.cpp (Effect tokens never read area)
             else if (kw == "factor" && c == TokenClass::Modifier) { t.factor = atoi(r.c_str()); hasFactor = true; }
             else if (kw == "power" && c == TokenClass::Modifier) t.powerMul = atoi(r.c_str());
             else if (kw == "pulse" && c == TokenClass::Trigger) {   // (#2898) pulse <times> <ticks apart>
@@ -223,6 +224,7 @@ bool SpellToken::Is(const char* key) const {
     if (k == "heal") return heal > 0;
     if (k == "light") return lightDm > 0;
     if (k == "status") return status != 0;
+    if (k == "conjure") return cls == TokenClass::Effect && area > 0;   // (#5127)
     return false;
 }
 
@@ -253,12 +255,13 @@ void LoadShipped() {
     ASSERT_TRUE(SpellTokens_Load());
 }
 const SpellToken& Tok(const char* id) { return SpellTokens_All()[SpellTokens_Find(id)]; }
+struct ShippedTokensAfter { ~ShippedTokensAfter() { EXPECT_TRUE(SpellTokens_Load()); } };   // later tests see the shipped table
 }
 
 TEST(SpellTokens, LoadsTheShippedTable) {
     LoadShipped();
     EXPECT_EQ(SpellTokens_Validate(), "");
-    EXPECT_EQ(SpellTokens_All().size(), 39u);   // (#2898, #2899, #2901) with orb, on_end, pulse, split, and the 3B modifiers
+    EXPECT_EQ(SpellTokens_All().size(), 40u);   // (#2898, #2899, #2901) with orb, on_end, pulse, split, and the 3B modifiers (#5127) with conjure
     EXPECT_EQ(Tok("burn").kind, Mana_Find("fire"));
     EXPECT_EQ(Tok("burn").damage, 12);
     ASSERT_EQ(Tok("on_hit").carriers.size(), 3u);
@@ -266,6 +269,23 @@ TEST(SpellTokens, LoadsTheShippedTable) {
     EXPECT_EQ(Tok("on_hit").carriers[1], SpellTokens_Find("bolt")) << "(#2767) a bolt's hit releases a payload too";
     EXPECT_EQ(Tok("on_hit").carriers[2], SpellTokens_Find("orb"));
     EXPECT_EQ(SpellTokens_Find("bolt"), 19) << "appended: the tokens before it keep their indices";
+}
+
+TEST(SpellTokens, ConjureTokenShipped) {
+    LoadShipped();
+    ASSERT_GE(SpellTokens_Find("conjure"), 0);
+    EXPECT_EQ(SpellTokens_Find("conjure"), (int)SpellTokens_All().size() - 1) << "appended: earlier tokens keep their indices";
+    const SpellToken& cj = Tok("conjure");
+    EXPECT_EQ(cj.cls, TokenClass::Effect);
+    EXPECT_EQ(cj.code, "cj");
+    EXPECT_EQ(cj.cost, 40);
+    EXPECT_EQ(cj.kind, Mana_Find("fire"));
+    EXPECT_TRUE(cj.Is("conjure"));
+    EXPECT_FALSE(cj.Is("damage"));
+    EXPECT_FALSE(Tok("burn").Is("conjure")) << "an effect without the conjure marker";
+    std::string err;
+    EXPECT_FALSE(SpellTokens_LoadText("token c | cz | carrier | C | cost 10 | finds point | area 3 | conjure\n", err)) << "'conjure' is an effect key only";
+    LoadShipped();
 }
 
 TEST(SpellTokens, PhaseThreeRows) {
@@ -426,6 +446,7 @@ TEST(SpellTokens, RejectsTwoRoots) {
 TEST(SpellTokens, CarrierKeysParse) {
     ASSERT_TRUE(Mana_Load());
     ASSERT_TRUE(SpellTokens_Load());
+    ShippedTokensAfter reload;
     const std::string shipped = "token root | rt | root | Root\n";
     std::string text = shipped +
         "token bolt | bo | carrier | Bolt | cost 40 | reach 900 | speed 300 | flies spell_bolt | finds creature player point\n"
