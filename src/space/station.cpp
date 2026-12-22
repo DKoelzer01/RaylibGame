@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -131,6 +132,51 @@ namespace {
         }
         return pa;
     }
+
+    // (#1275) One plot's say on a ship at `ship` (plot space, m).
+    DockPortCheck PlotDockPort(const Plot& plot, Vector3 ship, double range) {
+        bool core = false; // only the station's own plot: a docked rocket's plot brings its ports with it
+        for (const Part& p : plot.parts) if (p.type == PartType::StationCore) { core = true; break; }
+        if (!core) return DockPortCheck::NoPorts;
+        DockPortCheck out = DockPortCheck::NoPorts;
+        std::vector<std::pair<Int3, CellShape>> fp;
+        for (int i = 0; i < (int)plot.parts.size(); ++i) {
+            const Part& p = plot.parts[i];
+            if (p.type != PartType::DockingPort) continue;
+            out = DockPortCheck::Refused;
+            const auto d = plot.damage.find(i);
+            if (!(p.material & 1) || (d != plot.damage.end() && d->second >= 1.0f)) continue;
+            Plot::Footprint(p, fp);
+            const Int3 cell = fp[0].first;
+            const Vector3 to = Vector3Subtract(ship, { (cell.x + 0.5f) * kCellSize, (cell.y + 0.5f) * kCellSize, (cell.z + 0.5f) * kCellSize });
+            const int* m = Orientation(p.orient);
+            const Vector3 face = { (float)m[2], (float)m[5], (float)m[8] }; // the part's local +z
+            if (Vector3Length(to) <= range && Vector3DotProduct(to, face) > 0.0f) return DockPortCheck::Open;
+        }
+        return out;
+    }
+
+    // (#1275) The modules among `rooms` (Station_FindRooms of `plot`).
+    std::vector<StationModule> FindModules(const Plot& plot, const std::vector<AirRoom>& rooms) {
+        std::vector<StationModule> out;
+        for (const AirRoom& r : rooms) {
+            std::unordered_set<int> parts; // the parts around the room
+            for (const Int3& c : r.members)
+                for (const Int3& n : { Int3{ c.x + 1, c.y, c.z }, Int3{ c.x - 1, c.y, c.z }, Int3{ c.x, c.y + 1, c.z }, Int3{ c.x, c.y - 1, c.z }, Int3{ c.x, c.y, c.z + 1 }, Int3{ c.x, c.y, c.z - 1 } })
+                    if (const int i = plot.partAt(n); i >= 0) parts.insert(i);
+            StationModule m;
+            m.volume = r.volume;
+            for (int i : parts) {
+                if (const auto d = plot.damage.find(i); d != plot.damage.end() && d->second >= 1.0f) continue;
+                const PartType t = plot.parts[i].type;
+                m.habitats += t == PartType::StationHabitat;
+                m.storages += t == PartType::StationStorage;
+                m.powers += t == PartType::StationPower;
+            }
+            if (m.habitats + m.storages + m.powers > 0) out.push_back(m);
+        }
+        return out;
+    }
 }
 
 Planetoid* Station_Create(Scene& world, Planetoid& parent, DVec3 pos, Vector3 vel, Quaternion rot, float extent) {
@@ -193,6 +239,31 @@ bool Station_Pressurised(Planetoid& body, DVec3 worldPos) {
         }
     }
     return false;
+}
+
+DockPortCheck Station_DockPort(Planetoid& body, DVec3 ship, double range) {
+    DockPortCheck out = DockPortCheck::NoPorts;
+    if (!body.plots) return out;
+    const DVec3 local = body.toLocalD(ship);
+    for (const auto& plot : body.plots->plots) {
+        const DockPortCheck c = PlotDockPort(*plot, plot->toPlot(local), range);
+        if (c == DockPortCheck::Open) return c;
+        if (c == DockPortCheck::Refused) out = c;
+    }
+    return out;
+}
+
+std::vector<StationModule> Station_Modules(Planetoid& body) {
+    std::vector<StationModule> out;
+    if (!body.plots) return out;
+    for (Station& s : stations) {
+        if (s.body != body.id) continue;
+        for (auto& plot : body.plots->plots) {
+            const std::vector<StationModule> m = FindModules(*plot, EnsureAir(s, *plot).rooms);
+            out.insert(out.end(), m.begin(), m.end());
+        }
+    }
+    return out;
 }
 
 bool Station_Is(const Planetoid& body) { for (const Station& s : stations) if (s.body == body.id) return true; return false; }
@@ -360,6 +431,92 @@ TEST(StationAirStep, EnsureAirScansRoomsAndCore) {
     ASSERT_GE(p.place(Part{ PartType::StationCore, { 1, 1, 1 }, 0, 0 }), 0); // 2x2x2 core inside the room
     PlotAir& again = EnsureAir(s, p); // version bumped: rescanned
     EXPECT_TRUE(again.hasCore);
+}
+
+namespace {
+// A station core plot with one docking port at cell (4,0,0), and the port's cell centre.
+void CoreAndPort(Plot& p, uint8_t orient, uint8_t material) {
+    ASSERT_GE(p.place(Part{ PartType::StationCore, { 0, 0, 0 }, 0, 0 }), 0);
+    Part port{ PartType::DockingPort, { 0, 0, 0 }, orient, material };
+    port.origin = Plot::SingleCellOrigin(port, { 4, 0, 0 });
+    ASSERT_GE(p.place(port), 0);
+}
+const Vector3 kPortAt{ 4.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize };
+Vector3 FromPort(float x, float y, float z) { return Vector3Add(kPortAt, { x, y, z }); }
+}
+
+TEST(StationDockPort, OpenPortTakesAShipInFrontWithinRange) {
+    Plot p;
+    CoreAndPort(p, 0, 1);
+    EXPECT_EQ(PlotDockPort(p, FromPort(0, 0, 10), 40.0), DockPortCheck::Open);
+    EXPECT_EQ(PlotDockPort(p, FromPort(0, 0, -10), 40.0), DockPortCheck::Refused); // behind it
+    EXPECT_EQ(PlotDockPort(p, FromPort(0, 0, 50), 40.0), DockPortCheck::Refused);  // too far
+}
+
+TEST(StationDockPort, FacingFollowsOrient) {
+    Plot p;
+    CoreAndPort(p, (uint8_t)RotateOrientation(0, 1), 1); // +z turned to +x
+    EXPECT_EQ(PlotDockPort(p, FromPort(10, 0, 0), 40.0), DockPortCheck::Open);
+    EXPECT_EQ(PlotDockPort(p, FromPort(-10, 0, 0), 40.0), DockPortCheck::Refused);
+}
+
+TEST(StationDockPort, SealedOrDestroyedPortRefuses) {
+    Plot sealed;
+    CoreAndPort(sealed, 0, 0);
+    EXPECT_EQ(PlotDockPort(sealed, FromPort(0, 0, 10), 40.0), DockPortCheck::Refused);
+    Plot broken;
+    CoreAndPort(broken, 0, 1);
+    broken.damage[broken.partAt({ 4, 0, 0 })] = 1.0f;
+    EXPECT_EQ(PlotDockPort(broken, FromPort(0, 0, 10), 40.0), DockPortCheck::Refused);
+}
+
+TEST(StationDockPort, NoPortsOrNoCoreKeepsThePlainRules) {
+    Plot bare;
+    ASSERT_GE(bare.place(Part{ PartType::StationCore, { 0, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(PlotDockPort(bare, FromPort(0, 0, 10), 40.0), DockPortCheck::NoPorts);
+    Plot ship; // a docked rocket's plot: its port is not the station's
+    ASSERT_GE(ship.place(Part{ PartType::DockingPort, { 4, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(PlotDockPort(ship, FromPort(0, 0, 10), 40.0), DockPortCheck::NoPorts);
+}
+
+TEST(StationModules, HatchSeparatesModules) {
+    Plot p; // a 9 x 2 x 2 cell corridor: storage at one end, power at the other, a hatch across the middle
+    ASSERT_GE(p.place(Part{ PartType::StationStorage, { -1, 1, 1 }, 0, 0 }), 0);
+    ASSERT_GE(p.place(Part{ PartType::StationPower, { 10, 1, 1 }, 0, 0 }), 0);
+    const int hatch = p.place(Part{ PartType::Hatch, { 5, 1, 1 }, 0, 0 });
+    ASSERT_GE(hatch, 0);
+    for (int z = 0; z < 4; ++z)
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 11; ++x)
+                if (x == 0 || y == 0 || z == 0 || x == 10 || y == 3 || z == 3) p.place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
+    std::vector<StationModule> m = FindModules(p, Station_FindRooms(p));
+    ASSERT_EQ(m.size(), 2u);
+    EXPECT_EQ(m[0].storages + m[1].storages, 1);
+    EXPECT_EQ(m[0].powers + m[1].powers, 1);
+    EXPECT_EQ(m[0].storages + m[0].powers, 1);
+    p.parts[hatch].material = 1; // open: one room holding both
+    m = FindModules(p, Station_FindRooms(p));
+    ASSERT_EQ(m.size(), 1u);
+    EXPECT_EQ(m[0].storages, 1);
+    EXPECT_EQ(m[0].powers, 1);
+}
+
+TEST(StationModules, HabitatCountsOnceAndPlainRoomIsNoModule) {
+    Plot p;
+    auto shell = [&] {
+        for (int z = 0; z < 5; ++z)
+            for (int y = 0; y < 5; ++y)
+                for (int x = 0; x < 5; ++x)
+                    if (x == 0 || y == 0 || z == 0 || x == 4 || y == 4 || z == 4) p.place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
+    };
+    shell();
+    EXPECT_TRUE(FindModules(p, Station_FindRooms(p)).empty());
+    p = Plot();
+    ASSERT_GE(p.place(Part{ PartType::StationHabitat, { 0, 1, 1 }, 0, 0 }), 0); // in the wall, several cells on the room
+    shell();
+    const std::vector<StationModule> m = FindModules(p, Station_FindRooms(p));
+    ASSERT_EQ(m.size(), 1u);
+    EXPECT_EQ(m[0].habitats, 1);
 }
 
 TEST(DockAid, HeadOnApproach) {
