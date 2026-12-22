@@ -1,6 +1,6 @@
 ---
 id: water.body-frames
-title: Plan 11 body frames: Fixed and Centred frames, in doubles, behind a switch
+title: "Plan 11 body frames: Fixed and Centred frames, in doubles, behind a switch"
 kind: subsystem
 area: water
 topics: [frames, physics, plan-11, doubles]
@@ -8,7 +8,7 @@ sources: [src/engine/frames.h, src/engine/frames.cpp:Frames_On, src/engine/frame
 paths: [src/engine/frames.h, src/engine/frames.cpp, src/engine/world.cpp, src/engine/player.cpp, src/space/rocket.cpp, src/space/gamesave.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 dd25b264 kbpilot fact-check
 status: reviewed
 ---
 **Goal (#667).** Physics runs in the frame of the body a thing is near, never in the global frame. The global frame is
@@ -38,8 +38,8 @@ the line is crossed upward at 1.05 x and downward at 0.95 x; `contact` forces Fi
 free fall) and a body with NetId 0 are never frames; a station is.
 
 **The switch.** `Frames_On()` is on unless `RAYLIBGAME_FRAMES` starts with `0`; on by default since F8a (#2114)
-(`water.switch-frames`). code_refs at 6d75b96e: 32 uses in 12 files (19 in src: world.cpp, player.cpp, rocket.cpp,
-gamesave.cpp, rocket_test.cpp; 13 in tests/scenarios). `Planetoid::toLocalOf(worldAbs, renderOrigin)` returns the
+(`water.switch-frames`). It is read in world.cpp, player.cpp, rocket.cpp,
+gamesave.cpp, rocket_test.cpp and frames scenarios (`code_refs`). `Planetoid::toLocalOf(worldAbs, renderOrigin)` returns the
 body-local float position: with frames on from the double transform of `worldAbs` (the origin is not used), off from
 the float render-space path.
 
@@ -47,11 +47,10 @@ the float render-space path.
 the player has a frame body and is not in fly mode. The line is applied on load only with frames on; otherwise
 `player_body`'s spot stands.
 
-**Where it stands (issues read 2026-12-04):** F1 #1143, F3 #1277, F5 #1457, F7a #2074 closed; F4 cameras #1412, F8b
-#2113 (delete the pre-frames paths) and the rendering track #1703 (Lighting and Graphics) open. On by default (F8a) was
-approved by the user 2026-11-27 (#667 comment) but is not in staging at 6d75b96e.
+**Where it stands (issues read 2026-12-22):** F1 #1143, F3 #1277, F5 #1457, F7a #2074, F8a #2114 closed; F4 cameras #1412, F8b
+#2113 (delete the pre-frames paths) and the rendering track #1703 (Lighting and Graphics) open. On by default (F8a) is in staging.
 
 **Tests.** `water.test-map`.
 
 Do not: refer to a body by pointer or runtime `id` in a frame (NetId only); put the render origin into simulation
-code (static check 4, the renderOrigin ratchet: docs/notes/testing.md); assume frames are on.
+code (static check 4, the renderOrigin ratchet: docs/notes/testing.md); assume frames are on (`RAYLIBGAME_FRAMES=0` turns them off).
