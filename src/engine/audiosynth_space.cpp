@@ -20,6 +20,19 @@ namespace {
         }
         if (peak > 1e-6f) for (float& v : out) v *= 0.7f / peak;
     }
+    // `seconds` of f(t) that loops without a seam: the run-on past the end is crossfaded into the head (equal power: it is
+    // noise), peak 0.7.
+    template <typename F>
+    void Loop(std::vector<float>& out, float seconds, float xfade, F f) {
+        const int len = (int)(seconds * kRate), x = (int)(xfade * kRate);
+        out.resize(len + x);
+        for (int i = 0; i < len + x; ++i) out[i] = f((float)i / kRate);
+        for (int i = 0; i < x; ++i) { const float w = (float)i / x; out[i] = out[i] * sqrtf(w) + out[len + i] * sqrtf(1.0f - w); }
+        out.resize(len);
+        float peak = 0.0f;
+        for (float v : out) peak = std::max(peak, fabsf(v));
+        if (peak > 1e-6f) for (float& v : out) v *= 0.7f / peak;
+    }
     // A sine struck at t = 0, dying at `decay` per second; silent before.
     float Ping(float t, float f, float decay) {
         return t < 0.0f ? 0.0f : sinf(kTau * f * t) * expf(-t * decay) * std::min(1.0f, t * 400.0f);
@@ -39,7 +52,13 @@ bool AudioSynth_Space(const std::string& name, unsigned seed, std::vector<float>
     float lp = 0.0f, lp2 = 0.0f;
     const auto low = [&](float k) { lp += (n(rng) - lp) * k; return lp; };   // low-passed noise (rumble)
     const auto high = [&](float k) { const float x = n(rng); lp2 += (x - lp2) * k; return x - lp2; }; // high-passed (hiss)
-    if (name == "space_board") {          // a hatch thuds shut, then the latch
+    if (name == "space_engine") {         // a burning engine: a deep, uneven rumble under a hiss (all noise, so pitch can move)
+        float deep = 0.0f;
+        Loop(out, 4.0f, 0.5f, [&](float t) {
+            deep += (low(0.02f) - deep) * 0.05f;
+            return deep * 9.0f * (0.85f + 0.15f * sinf(kTau * 7.0f * t)) + high(0.3f) * 0.15f;
+        });
+    } else if (name == "space_board") {          // a hatch thuds shut, then the latch
         Shot(out, 0.55f, [&](float t) { return Ping(t, 90.0f, 14.0f) + low(0.2f) * expf(-t * 25.0f) + 0.4f * Ping(t - 0.22f, 620.0f, 30.0f); });
     } else if (name == "space_exit") {    // the latch, then the hatch swings
         Shot(out, 0.55f, [&](float t) { return 0.4f * Ping(t, 620.0f, 30.0f) + Ping(t - 0.18f, 110.0f, 12.0f) + high(0.3f) * 0.15f * Swell(t, 0.5f); });
@@ -99,5 +118,18 @@ TEST(AudioSynthSpace, EverySoundIsBoundedShortAndRepeats) {
     }
     std::vector<float> none;
     EXPECT_FALSE(AudioSynth_Space("space_nope", 7u, none));
+}
+
+TEST(AudioSynthSpace, TheEngineLoopsWithoutASeam) {
+    std::vector<float> a;
+    ASSERT_TRUE(AudioSynth_Space("space_engine", 7u, a));
+    ASSERT_EQ(a.size(), (size_t)(4 * 44100));
+    float peak = 0.0f, step = 0.0f;
+    for (size_t i = 0; i < a.size(); ++i) {
+        peak = std::max(peak, fabsf(a[i]));
+        if (i) step = std::max(step, fabsf(a[i] - a[i - 1]));
+    }
+    EXPECT_NEAR(peak, 0.7f, 1e-4f);
+    EXPECT_LE(fabsf(a.front() - a.back()), step);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
