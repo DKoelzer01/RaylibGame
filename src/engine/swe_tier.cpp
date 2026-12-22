@@ -3609,7 +3609,8 @@ TEST(SweHybrid, SyntheticDeepDropStudy) {
     Terrain3 t(n, n, m + 4);
     Config c2; c2.tileSize = 4;
     TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;
-    Hybrid h(c2, Config3{}, t, tc);
+    Config3 k3; if (const char* q = std::getenv("SWE_DEEP_CFL")) k3.cflPressurePermille = std::atoi(q);
+    Hybrid h(c2, k3, t, tc);
     for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) h.setDepthUm(i, j, m * 1000000 + 200000);
     h.evaluate();
     h.receiveDrop(10, 10, 13, 13, 800000);
@@ -3629,7 +3630,7 @@ TEST(SweHybrid, SyntheticDeepDropStudy) {
             }
         }
         for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) if (h.boxAt(i, j) < 0) v2 = std::max(v2, h.g.speedMmS(i, j) * 1e-3);
-        std::printf("DEEP m=%d t=%d boxes=%d cols=%d v3=%.4f at_k=%d ke=%.4f v2=%.3f\n", m, s / 40, h.boxCount(), cols, v3, ck, ke, v2);
+        std::printf("DEEP m=%d cfl=%d t=%d boxes=%d cols=%d v3=%.4f at_k=%d ke=%.4f v2=%.3f\n", m, k3.cflPressurePermille, s / 40, h.boxCount(), cols, v3, ck, ke, v2);
         std::fflush(stdout);
     }
     EXPECT_EQ(h.massErrorUm(), 0);
