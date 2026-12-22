@@ -1373,6 +1373,9 @@ void NetClient_UseItem(NetClient& c, const std::string& item) {
     if (c.state != NetClient::State::Joined || item.empty()) return;
     SendMsg(c, MsgUseItem{ item });
 }
+void NetClient_Study(NetClient& c, const MsgStudy& m) {
+    if (c.state == NetClient::State::Joined) SendMsg(c, m);
+}
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]) { // (#800)
     if (c.state != NetClient::State::Joined || body.empty()) return;
     MsgBedUse b; b.body = body; b.plot = plot;

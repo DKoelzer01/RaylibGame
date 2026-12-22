@@ -50,6 +50,7 @@ int ScenarioProc_Run(const std::string& cmdline, double timeoutSec);
 static double WallFactor() { static const double f = getenv("RAYLIBGAME_SCENARIO_WALL_X") ? std::max(1.0, atof(getenv("RAYLIBGAME_SCENARIO_WALL_X"))) : 4.0; return f; }
 std::string ScenarioProc_Exe();
 int ScenarioProc_Pid();
+double ScenarioProc_HostLoad();
 int ScenarioReport_Main(int argc, char** argv); // scenarioreport.cpp
 int ScenarioAB_Main(int argc, char** argv);     // scenarioab.cpp (#871)
 
@@ -229,6 +230,7 @@ struct Run {
     std::string gpu; // (#2433) the renderer string, read on the main thread when the world is ready (results are written from the watchdog too)
     std::string spawn; // results.json "spawn": the start's body-local direction and world seed; "" without a planet
     int width = 0, height = 0;
+    double hostLoad = -1.0; // (#2433) busy cores on the machine as the run started; -1: unknown
     int loadTimeouts = 0; // (#2436) loading screens that ended on their timeout, not on readiness
     bool loadTimeoutsJudged = false;
     bool coldBakeJudged = false; // (#2434)
@@ -268,10 +270,11 @@ std::string ResultsJson() {
 #else
         const bool o1 = false;
 #endif
-        const char* quiet = getenv("RAYLIBGAME_QUIET_SLOT"); // set by tools/slot.sh's quiet holder; unset = not known to be quiet
+        const char* quiet = getenv("RAYLIBGAME_QUIET_SLOT"); // set by tools/perf_check.sh under its own quiet slot; unset = not known to be quiet
         j += "  \"stamp\": {\"opt\": \"" + std::string(o1 ? "-O1" : "-O3") + "\", \"timing_valid\": " + (o1 ? "false" : "true") +
              ", \"host\": \"" + JsonEsc(host ? host : "") + "\", \"gpu\": \"" + JsonEsc(R.gpu) + "\", \"resolution\": \"" +
              std::to_string(R.width) + "x" + std::to_string(R.height) + "\", \"quiet_slot\": " + (quiet && quiet[0] == '1' ? "true" : "false") +
+             ", \"host_load\": " + (R.hostLoad < 0.0 ? std::string("null") : Num(R.hostLoad)) +
              ", \"cores\": " + std::to_string(std::thread::hardware_concurrency()) + ", \"commit\": \"" + JsonEsc(kGameVersion) + "\"},\n";
     }
     j += "  \"steps\": [";
@@ -589,6 +592,7 @@ static void ClearHostSave(const std::vector<std::string>& args) {
 
 void Scenario_Setup() {
     if (!R.active) return;
+    R.hostLoad = ScenarioProc_HostLoad(); // (#2433) before the world start loads the machine itself
     ClearHostSave(R.def.args);
     // The save in the run's scratch dir (a sandbox or bench save shared between processes made parallel runs flaky). A
     // planet's erosion bake is cached beside its save: the bench save's cache is borrowed when there is one (a stale one
