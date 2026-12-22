@@ -1,6 +1,6 @@
 ---
 id: art.switch-baseline-update
-title: RAYLIBGAME_BASELINE_UPDATE and RAYLIBGAME_BASELINES: the shot baselines art scenarios compare with
+title: "RAYLIBGAME_BASELINE_UPDATE and RAYLIBGAME_BASELINES: the shot baselines art scenarios compare with"
 kind: switch
 area: art
 topics: [env, scenarios, baselines, shots]
