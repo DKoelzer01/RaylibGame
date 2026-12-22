@@ -6322,8 +6322,7 @@ TEST(Factory, AJoinedClientReadsAShaftsSpeedFromTheHostsView) {
     LayoutMsg a = OracleLayout(7, {}, {}, {});
     const PartType types[2] = { PartType::HandCrank, PartType::Shaft };
     for (int i = 0; i < 2; ++i) {
-        Part pt; pt.type = types[i]; pt.origin = { i, 3, 0 };
-        pt.rotation = RotationPlot_OrientFor({ 1, 0, 0 });
+        Part pt{ types[i], { i, 3, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }) };
         RotationPartMsg rm;
         ASSERT_TRUE(RotationPlot_Describe(pt, i, rm));
         a.rotation.push_back(rm);
