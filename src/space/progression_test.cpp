@@ -124,6 +124,7 @@ namespace {
         // (#1723) Composed classes have no per-material recipe any more: the bench assembles them like the window does.
         if (!head.empty() && Composed_Is(item)) {
             for (int made = 0; made < want; ++made) {
+                if (inventory.count(head) == 0 && !Craft(head, 1)) return false; // head first (a forged one is already held)
                 inventory.add("wood_handle", 3);
                 AssemblySlots sl; sl.head = head; sl.handle = "wood_handle"; // binding empty: the class default, the same record the old recipe made
                 InvSlot out; AssemblyWhy why = AssemblyWhy::NotEnough;
