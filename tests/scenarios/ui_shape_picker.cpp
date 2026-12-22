@@ -5,6 +5,7 @@
 // functions they call (MoveFocus, PickFocused, Close); the key wiring in Draw() is covered by reading, not here.
 #include "scenario.h"
 #include "buildtool.h"
+#include "inventory.h"
 #include "player.h"
 #include "playerinput.h"
 #include "playersession.h"
@@ -32,6 +33,11 @@ SCENARIO("ui/shape-picker") {
     s.step("hold the picker key in build mode", 10.0, [](ScenarioCtx& c) {
         ShapePicker::Reset();
         LocalSession().player.flyMode = false;
+        // capture-only: carry some build materials so the picker has something to list
+        inventory.add("oak_planks", 64);
+        inventory.add("glass", 32);
+        inventory.add("iron_plate", 16);
+        inventory.add("stone_brick", 8);
         gScenarioInput = true; // scripted holds reach the picker as the player's
         buildTool.active = true;
         buildTool.part = (int)PartType::Cube;
