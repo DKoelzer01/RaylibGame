@@ -8,6 +8,9 @@ machine_click      all         Stalled machine clicking
 machine_done       all         Machine finished a batch
 hum_*              all         Machine humming
 factory_bed        all         Factory working
+loop_belt          all         Conveyor running
+loop_pipe          all         Water running in a pipe
+loop_cable         all         Cable buzzing
 thunder_near       all         Thunder cracks
 thunder_far        all         Distant thunder
 step_*             all         Footsteps
