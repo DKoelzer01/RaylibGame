@@ -20,7 +20,7 @@ namespace {
     St st = St::Idle;
     Planetoid* bodyP = nullptr;
     Vector3 bobber{}, castFrom{};   // body-local
-    float wait = 0.0f, biteLeft = 0.0f, fishClock = 0.0f;
+    float biteWait = 0.0f, biteLeft = 0.0f, fishClock = 0.0f;
     uint32_t rng = 0x2545F491u;
     float Rand() { rng = rng * 1664525u + 1013904223u; return (rng >> 8) * (1.0f / 16777216.0f); }
 
@@ -48,7 +48,7 @@ namespace {
     void Cast(Planetoid& b, Vector3 water, Vector3 from) {
         bodyP = &b; bobber = water; castFrom = from;
         st = St::Waiting;
-        wait = 4.0f + 8.0f * Rand();
+        biteWait = 4.0f + 8.0f * Rand();
         Splash(b, water, 4);
         Audio_Play(Sfx::Pickup, 0.4f, 0.6f);
         GameUI_Toast("Cast: wait for a bite, then RMB");
@@ -75,14 +75,14 @@ namespace {
 
     void Tick(float dt) {
         fishClock += dt;
-        if (st == St::Waiting && (wait -= dt) <= 0.0f) {
+        if (st == St::Waiting && (biteWait -= dt) <= 0.0f) {
             st = St::Bite; biteLeft = 1.5f;
             if (bodyP) Splash(*bodyP, bobber, 6);
             Audio_Play(Sfx::Error, 0.35f, 1.6f);
             GameUI_Toast("Bite! RMB now"); // (the instruction stays on screen)
             BobberCaption("Something bites");
         } else if (st == St::Bite && (biteLeft -= dt) <= 0.0f) {
-            st = St::Waiting; wait = 3.0f + 5.0f * Rand();
+            st = St::Waiting; biteWait = 3.0f + 5.0f * Rand();
             BobberCaption("It got away");
         }
     }
@@ -158,7 +158,7 @@ TEST(Fishing, BiteIsCaptionedAndGotAwayIsNotAToast) {
     Fishing_Reset();
     float ang = 0.0f;
     bool dir = false;
-    st = St::Waiting; wait = 0.0f;
+    st = St::Waiting; biteWait = 0.0f;
     const int t0 = GameUI_TestToastCount();
     Tick(0.1f);
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 1) << "only the RMB instruction";
