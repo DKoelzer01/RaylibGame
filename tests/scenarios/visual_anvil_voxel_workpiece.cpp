@@ -1,10 +1,12 @@
 // visual/anvil-voxel-workpiece (#5123): the forging workpiece drawn as voxels on the anvil, from the forge grid. In the
 // sandbox by day: an iron ingot put on with a hammer head picked starts a session; the voxels drawn are as many as the
 // grid's height units (36 at the start). Then half of the solver's strokes are played as the player's: the grid has
-// changed and the voxels drawn still follow it. Shots: anvil_voxels_start, anvil_voxels_worked.
+// changed and the voxels drawn still follow it. Last, a crosshair ray picks a cell and the cursor and target outline are
+// drawn. Shots: anvil_voxels_start, anvil_voxels_worked, anvil_voxels_aimed.
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
+#include "forgeplay.h"
 #include "inventory.h"
 #include "machinemodels.h"
 #include "plots.h"
@@ -85,6 +87,29 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         c.check("the drawn grid is the session's", Factory::ForgeGrid(bodyId, plot->id, anvil, drawn) && drawn == v.state.h);
         c.eq("voxels drawn: the grid's units", Machines_VoxelsDrawn(), Units(v.state.h));
         c.shot("anvil_voxels_worked", 100.0);
+        BuildTool_TestAim(bodyId, plot->id, anvil, PartType::Anvil); // keeps the real aim from clearing the cursor
+        at = c.t;
+        return true;
+    });
+    s.step("aimed: the cursor's cell and the target's outline", 20.0, [](ScenarioCtx& c) {
+        c.waitingFor("the marks");
+        Factory::Sync(c.world);
+        Factory::View(bodyId, plot->id, anvil);
+        Factory::ForgeSessionView v;
+        if (!c.check("the session", Factory::ForgeSession(bodyId, plot->id, anvil, v))) return true;
+        // the crosshair from the camera onto the face, off its middle (the cursor starts there)
+        const Vector3 eye = plot->toBody({ 0.25f, 1.05f, -0.25f });
+        const ForgeAimRay ray{ DVec3(eye), Vector3Normalize(Vector3Subtract(plot->toBody({ 0.35f, 0.5f, 0.25f }), eye)) };
+        int x = -1, y = -1;
+        const bool hit = Machines_ForgeAim(*plot, anvil, v.state.h, ray.origin, ray.dir, x, y);
+        ForgePlay_Update(bodyId, plot->id, anvil, true, false, false, &ray);
+        if (c.t < at + 1.0) return false;
+        c.check("the ray picks a cell off the default", hit && (x != kForgeW / 2 || y != kForgeH / 2));
+        c.eq("the cursor's column is the aimed one", ForgePlay_State().cx, x);
+        c.eq("the cursor's row is the aimed one", ForgePlay_State().cy, y);
+        c.check("marks drawn", Machines_ForgeMarksDrawn() > 4);
+        c.shot("anvil_voxels_aimed", 100.0);
+        BuildTool_TestAimClear();
         return true;
     });
 }
