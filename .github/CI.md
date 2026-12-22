@@ -16,11 +16,13 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
 ## PR checks (hosted)
 
 - **Static checks** (seconds, `tools/ci/static_checks.sh`): NetMsg ids unique and 1..255; a PR that adds, removes or
-  renumbers a NetMsg or bumps `kNetProtocol` says so in the job summary (a NetMsg change without a bump is a warning);
+  renumbers a NetMsg or changes the network protocol says so in the job summary; a NetMsg change without an added
+  `src/engine/protocol/<issue>-<slug>.txt` is an error (#5619; a removed protocol file is a warning), as are a badly
+  named protocol file, a `kNetProtocol` literal and a protocol number line in the reservation file;
   erosion bake code changed without a `kErosionBakeVersion` bump is a warning; a new `gh project` command in `tools/` is
-  an error; a `kNetProtocol` not reserved in `tools/ci/protocol_reservations.txt` (or one marked "(unused)") is an error
-  (#1480), and so is a `kSaveVersion` (`save <n>` lines, #1881) or a changed `kErosionBakeVersion` (`erosion <n>` lines,
-  #2009). Check 7 (`tools/ci/reservation_clash.sh`, #2009) fails a number this branch reserves when `origin/staging`,
+  an error; so are a `kSaveVersion` (`save <n>` lines, #1881) or a changed `kErosionBakeVersion` (`erosion <n>` lines,
+  #2009) not reserved in `tools/ci/protocol_reservations.txt` (or marked "(unused)"). Check 22 runs the generated
+  protocol's own tests. Check 7 (`tools/ci/reservation_clash.sh`, #2009) fails a number this branch reserves when `origin/staging`,
   `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a PR touching only Markdown, `docs/`, root images or `.claude/`
   skips them. Every push builds: the run of a docs-only push may have replaced queued runs for code merges.
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),

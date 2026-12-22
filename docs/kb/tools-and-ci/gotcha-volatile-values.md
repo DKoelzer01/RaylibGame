@@ -16,9 +16,8 @@ source file and line where the value lives and tells the reader to read it there
 one merge cycle; a citation does not.
 
 **Verified sources on staging:**
-- `docs/notes/sessions.md:166` - the kNetProtocol bullet: the current number is read from `src/engine/netproto.h`
-  (the bullet says to read it there, never from the notes), and the next number is reserved in
-  `tools/ci/protocol_reservations.txt` before it is used.
+- `docs/notes/sessions.md` - the kNetProtocol bullet: the current value is generated from `src/engine/protocol/` and
+  printed by `tools/ci/net_protocol.sh`, never copied into notes.
 - `src/space/researchgate.h:56` - the tier milestone constants `kFirstMilestoneTier`, `kLastMilestoneTier` and
   `kRequiredMilestoneTier` live there (the path is `src/space/`, not `src/engine/`). A card that needs a tier bound
   cites this line; it does not restate the numbers.

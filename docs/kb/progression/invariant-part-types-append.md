@@ -16,7 +16,7 @@ count).
 
 **Why, as of staging:**
 - The network sends the enum **number**: `NetPart{uint8_t type, ...}` (`src/engine/netproto.h`). Every new type takes
-  a `kNetProtocol` number (`tools/ci/protocol_reservations.txt`).
+  a protocol file (`src/engine/protocol/`, `core.versioned-numbers`).
 - `IsMachine`, `IsRotationPart`, `IsMultiblockPart`, `IsRocketPart` are **enum ranges** (`t >= PartType::TripHammer &&
   t <= PartType::InfusionCoil`). A type inserted inside a range silently becomes a machine.
 - Saves do not depend on the order: since `kSaveVersion` 14 a `part_palette` line maps saved numbers to names
