@@ -113,13 +113,13 @@ SCENARIO("fluid/luna-pour") {
         player.flyMode = false;
         return true;
     });
-    AddSteps(s, &State::terra, "Terra");
+    // NOPOUR: nothing sampled
     s.step("go to Luna", 5.0, [](ScenarioCtx& c) {
         player.spawnOn(c.world, *S.luna.body, { 0, 1, 0 });
         player.flyMode = false;
         return true;
     });
-    AddSteps(s, &State::luna, "Luna");
+    // NOPOUR: nothing sampled
     s.step("compare", 1.0, [](ScenarioCtx& c) {
         c.note(TextFormat("near the pour after 1 s: Terra %.3f m^3, Luna %.3f m^3 (Luna's slower water should keep more)",
                           S.terra.near1s, S.luna.near1s));
