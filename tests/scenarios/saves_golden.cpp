@@ -173,6 +173,14 @@ SCENARIO("saves/golden-load") {
             const bool loaded = LoadWorldSave(c.world);
             c.check(name + ": loads", loaded, LastLoadError());
             if (!loaded) { ++L.i; return false; }
+            // The record's spot is read here, as the load left it (#164): from the next frame on the scenario's fly camera
+            // places the player, and it carries from one load to the next, adding a float rounding step each time (a few cm
+            // by the third golden): that measured the order of the goldens, not the record.
+            std::istringstream in(L.facts["player_local"]);
+            DVec3 want{};
+            Planetoid* b = Body(c);
+            if (c.check(name + ": the player_local fact has 3 values", (bool)(in >> want.x >> want.y >> want.z)) && b)
+                c.near(name + ": the player's spot", (b->toLocalD(player.position) - want).length(), 0.0, 0.05);
             L.phase = 1; L.f0 = c.frame;
             return false;
         }
@@ -182,11 +190,6 @@ SCENARIO("saves/golden-load") {
         Planetoid* body = Body(c);
         if (!c.check(name + ": the body is there", body != nullptr)) { ++L.i; L.phase = 0; return false; }
         auto vals = [&](const std::string& key) { std::istringstream in(L.facts[key]); std::vector<double> v; double x; while (in >> x) v.push_back(x); return v; };
-        const std::vector<double> pl = vals("player_local");
-        if (c.check(name + ": the player_local fact has 3 values", pl.size() == 3)) {
-            const DVec3 now = body->toLocalD(player.position);
-            c.near(name + ": the player's spot", (now - DVec3(pl[0], pl[1], pl[2])).length(), 0.0, 0.05);
-        }
         c.check(name + ": the player record loaded", GameSave_PlayerLoaded());
         c.eq(name + ": terrain strokes", (double)body->edits->strokes, std::atof(L.facts["strokes"].c_str()));
         const std::vector<double> dig = vals("dig");
