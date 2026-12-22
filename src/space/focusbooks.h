@@ -27,6 +27,7 @@ const std::string& FocusBooks_Get(uint32_t book, int slot);   // "" for an empty
 bool FocusBooks_Set(uint32_t book, int slot, const std::string& canonical);
 // A client mirror: creates the book with that id when it is missing (the server's ids are the truth) and sets the slot.
 bool FocusBooks_Mirror(uint32_t book, int slot, const std::string& canonical);
+void FocusBooks_Remove(uint32_t book);                        // frees a book no item has named; its id is not reused
 void FocusBooks_Clear();
 int FocusBooks_Count();
 // (#2922) One sweep: a book in referenced has its misses cleared; any other book gains a miss, and one that reaches kFocusBookGraceSweeps is erased (its id appended to *dropped when given). Returns how many were dropped.

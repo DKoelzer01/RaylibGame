@@ -125,6 +125,8 @@ int TerrainTool_HitsToFell(const Plant& plant, const ToolSpec& tool);
 // Set while joined (#335): a plant that comes down is a request (body, plant id); the server removes it for everyone and
 // credits the drops (deltas), and its removal comes back (TerrainTool_PlantRemoved).
 inline std::function<void(Planetoid& p, uint64_t plantId)> gPlantRequest;
+// (#5305) Set by the game while joined: planting the sapling in hand at a body-local ground point is a request to the server.
+inline std::function<void(Planetoid& p, Vector3 localGround)> gSaplingRequest;
 // The server's removal of a plant (#335): gone here too, at its time (regrowth runs on the shared clock); `mine`: this
 // client felled it (the toast and the sound of its drops).
 void TerrainTool_PlantRemoved(Planetoid& p, uint64_t plantId, double when, bool mine);
