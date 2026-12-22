@@ -1166,6 +1166,7 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
                 ConduitEdge e; e.a = m.powerNodes[0]; e.b = m.powerNodes[k]; e.runId = 0; e.capacity = 1LL << 40; e.length = 0;
                 ps.powerGraph.edges.push_back(e);
             }
+        Conduit_IndexNetworks(ps.powerGraph); // (#5439) with the inside-machine edges
     }
     // A network runs at the highest voltage of its generators and batteries (lower machines refuse it).
     for (Net& net : ps.powerNets) {
@@ -5051,6 +5052,32 @@ TEST(Factory, ALayoutRepeatedByANonFactoryEditWakesAndRebuildsNothing) {
     EXPECT_EQ(edited.netsAfter, edited.netsData) << "the item networks were not rebuilt";
     EXPECT_EQ(edited.made, plain.made) << "the same output as the factory that never saw an edit";
     EXPECT_EQ(edited.hash, plain.hash) << "every machine and network ends the same";
+    workerPool.stopAll();
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#5439) A large one-plot factory: the first solve after a layout hands each cable network's own edges to the max-flow,
+// not the whole plot's once per network. Work counted, not timed (a loaded CI server).
+TEST(Factory, ALargePlotSolvesEachCableNetworkOnItsOwnEdges) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<std::array<int, 4>> parts;
+    ApplyLayout(TestChains(1, 200, parts));
+    PlotSim& ps = *FindPlot(7, 1);
+    for (const auto& g : parts) {
+        int buckets = 0;
+        InsertInto(ps.machines[ps.byPart.at(g[0])], tables.item("coal"), 16, false, buckets);
+        InsertInto(ps.machines[ps.byPart.at(g[1])], tables.item("stone"), 24, false, buckets);
+        InsertInto(ps.machines[ps.byPart.at(g[2])], tables.item("stone"), 24, false, buckets);
+    }
+    ASSERT_GE(ps.powerNets.size(), 200u);
+    long long made = 0; int active = 0;
+    std::vector<PlotJob> jobs{ { &ps, 1 } };
+    const int64_t before = Conduit_FlowWork();
+    TickPlots(jobs, 1, made, active);
+    const int64_t work = Conduit_FlowWork() - before;
+    EXPECT_GT(work, 0) << "the cables were solved";
+    EXPECT_LE(work, 11 * (int64_t)ps.powerGraph.edges.size()) << "at most 11 solves (a shortfall's halving) of each network's own edges";
     workerPool.stopAll();
     plots.clear(); plotIndexDirty = true;
 }
