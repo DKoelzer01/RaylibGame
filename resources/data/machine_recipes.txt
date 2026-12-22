@@ -33,7 +33,6 @@ macerator       | sand 2, amethyst 0.25%, quartz 0.5% | granite 1   | 100 | 4
 macerator       | sand 2, ruby 0.25%                  | marble 1    | 100 | 4
 macerator       | sand 2, sapphire 0.25%              | basalt 1    | 100 | 4
 macerator       | sand 2, emerald 0.25%               | limestone 1 | 100 | 4
-macerator       | gravel 2         | concrete 1                | 100 | 4
 # Milestone 8. Ore processing (#996, ladder L4): the LV macerator alone gives x1.5 (2 ore -> 3 crushed, smelted 1:1); the MV
 # chain (washer: 3 crushed -> 4 purified; centrifuge: dust + byproduct; dust smelted 1:1) gives x2 plus the byproducts.
 macerator       | iron_crushed 3     | iron_ore 2                | 150 | 8
