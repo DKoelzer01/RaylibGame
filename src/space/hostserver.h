@@ -57,6 +57,11 @@ std::string Host_HeldItem(uint32_t session);          // (#1868) the item the se
 // Animals_HitNetEvent, and when it falls the kill is credited to that session (its team's count, the drops into its
 // inventory and to its client). True if it fell; dealtOut: the damage done.
 struct DamageEvent;
+// (#3421) A ruin cache's other players: everyone alive within kCacheShareRadius of `at` (body-local) but the opener (0 =
+// the host's own player), with their combat level, for Cache_Open; then their copies delivered (a full bag: at their feet).
+struct CacheGear;
+std::vector<CacheGear> Host_CacheNearby(const Planetoid& body, Vector3 at, uint32_t opener);
+void Host_CacheDeliver(const std::vector<CacheGear>& shares);
 bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
 // (#3433) A joined player's shot on creature `creature` (an Animals_ index) by the launcher `launcher` (base damage `shotDamage`):
 // the hit, their shot perks and the XP events of the hit.
