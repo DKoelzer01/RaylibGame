@@ -7256,37 +7256,4 @@ TEST(Voxel, StrataColumnCacheIgnoresQueryOrder) {
         for (float v : o) EXPECT_EQ(v, centre);
 }
 
-// MEASUREMENT (temporary, #3678): cliff faces marked by the slope rule against the baked field.
-struct PeekTag3678 { friend const PlanetErosion* (PlanetField::*Peek3678(PeekTag3678))() const; };
-template<const PlanetErosion* (PlanetField::*M)() const> struct PeekImpl3678 { friend const PlanetErosion* (PlanetField::*Peek3678(PeekTag3678))() const { return M; } };
-template struct PeekImpl3678<&PlanetField::erosion>;
-TEST(Voxel, TmpCliffFieldCount3678) {
-    PlanetField f(42u, 32000.0f, false);
-    f.bakeErosion("");
-    const PlanetErosion* e = (f.*Peek3678(PeekTag3678{}))();
-    ASSERT_TRUE(e && e->hasCliffField());
-    long long n = 0, oldN = 0, newN = 0, both = 0;
-    double oldSum = 0, newSum = 0;
-    for (int i = 0; i < 2000000; ++i) {
-        const float z = 1.0f - 2.0f * (i + 0.5f) / 2000000.0f, r = sqrtf(1.0f - z * z), a = 2.39996323f * (float)i;
-        const Vector3 dir = { r * cosf(a), r * sinf(a), z };
-        const PlanetErosion::Slope sl = e->slopeAt(dir, 1.0f);
-        if (sl.h < 2.0f) continue;
-        ++n;
-        const Vector3 s = Vector3Scale(dir, f.radius);
-        const StrataColumn& c = CachedColumn(f, s);
-        const float scale = e->heightScale > 0.0f ? e->heightScale : 1.0f, hs = sl.h / scale;
-        float was = 0.0f;
-        const float u = std::clamp((Vector3Length(sl.grad) - 0.6f) / 0.6f, 0.0f, 1.0f);
-        if (u > 0.0f && c.province != 1 && Strata_RockAt(c, hs, f.terrainSeed()) != RockType::Soft) {
-            const StrataBed b = Strata_BedAt(c, hs, f.terrainSeed());
-            const float t = std::clamp((b.frac - 0.25f) / 0.5f, 0.0f, 1.0f);
-            was = fabsf(t * t * (3 - 2 * t) - b.frac) * b.thick * scale * u * u * (3 - 2 * u);
-        }
-        const float now = fabsf(f.cliffFace(s, sl.h, sl.grad, 1.0f));
-        oldN += was > 0.5f; newN += now > 0.5f; both += was > 0.5f && now > 0.5f;
-        oldSum += was; newSum += now;
-    }
-    printf("CLIFF3678 land %lld, face > 0.5 m: slope %lld field %lld both %lld; summed |face| m: slope %.0f field %.0f\n", n, oldN, newN, both, oldSum, newSum);
-}
 #endif
