@@ -9,6 +9,7 @@
 #include "claims.h"
 #include "events.h"
 #include "caravan.h"
+#include "settlersched.h" // (#3776) SettlerSched_Reset
 #include "gamerng.h"
 #include "headless.h"
 #include "menus.h"
@@ -538,6 +539,7 @@ void GameSave_Register() {
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
         TownQuests_Reset(); // #3818
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
+        SettlerSched_Reset(); // (#3776) settlers are not saved yet: none survive into the loaded world
         survival.hasBed = false; // #800: the record's bed line sets it
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal

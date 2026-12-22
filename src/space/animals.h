@@ -105,6 +105,9 @@ void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 fro
 bool Animals_PathStep(std::vector<Vector3>& out, long long frame);
 int Animals_PathPlanCount(); // searches started so far (tests)
 int Animals_Frame();         // Animals_Update's counter: the `frame` of a search that shares the planner
+bool Animals_PathBusy(long long frame); // a search is in flight and was stepped in the last 30 frames
+bool Animals_PathHeldBy(const Planetoid& body, int owner); // the search in flight is still this owner's, on this body
+void Animals_PathCancel(int owner);     // drop the search in flight if it is this owner's
 uint64_t Animals_NetId(int index);                              // its stable id (netid.h, #317)
 int Animals_SimulatedCount();                                   // simulated in the last update: near an interest centre (#318)
 int Animals_SimulatedNear(const Planetoid& body, Vector3 local, float range); // of those, within range of a body-local point

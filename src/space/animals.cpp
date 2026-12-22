@@ -969,6 +969,9 @@ void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 fro
 bool Animals_PathStep(std::vector<Vector3>& out, long long frame) { return PathStep(out, frame); }
 int Animals_PathPlanCount() { return gPathPlans; } // tests: searches started so far
 int Animals_Frame() { return frameNo; }
+bool Animals_PathBusy(long long frame) { return gSearch.active && frame - gSearch.lastFrame <= 30; } // older ones are dropped, as in the update
+bool Animals_PathHeldBy(const Planetoid& body, int owner) { return gSearch.active && gSearch.owner == owner && gSearch.body == &body; }
+void Animals_PathCancel(int owner) { if (gSearch.owner == owner) { gSearch.active = false; gSearch.body = nullptr; } }
 
 // ---------------------------------------------------------------------------------------------
 
