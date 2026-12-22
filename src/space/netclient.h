@@ -104,6 +104,7 @@ struct NetClient {
     MsgVitals vitals; int vitalsMsgs = 0;        // (#337) our player's survival as the server last said
     MsgTeamState team; int teamMsgs = 0;      // (#604) our team as the server last said (members, health, an invite waiting)
     int gravesMsgs = 0, lastGraves = 0;          // (#804) Graves lists heard, and the size of the last
+    int graveEntries = 0;                        // (#3700) graves in all those lists together (tests: what the host sent)
     int questBooks = 0, questTeam = 0;          // (#338) team quest books heard, and our team
     int teamStores = 0, teamStoreTeam = 0;      // (#1886) team progression stores heard, and the team of the last one
     std::string teamStoreText;                  // ...and its text
@@ -128,6 +129,7 @@ struct NetClient {
     std::deque<MsgBarterResult> barters; // (#3781) the host's answers to our barter clicks, oldest first (at most 8 kept)
     MsgBarterResult lastBarter;
     int caravanMsgs = 0; // (#3781) CaravanState messages heard
+    MsgCaravanState lastCaravan; // (#3700) the last one, as sent
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
     int ritualResults = 0; MsgRitualResult lastRitual; // (#5443) the server's ritual answers heard, and the latest
     bool glyphPending = false; double glyphSentAt = 0.0; MsgRitualResult lastGlyph; // (#5443) one glyph cast in flight; its latest answer

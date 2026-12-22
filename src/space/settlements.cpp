@@ -42,7 +42,26 @@ std::vector<uint64_t> Settlements_TakeLeavers(uint64_t body) {
     if (it != gSettlements.end()) out.swap(it->second.leavers);
     return out;
 }
-void Settlements_Reset() { gSettlements.clear(); }
+void Settlements_Remove(uint64_t body, uint64_t settlerId) {
+    auto it = gSettlements.find(body);
+    if (it == gSettlements.end()) return;
+    it->second.settlers.erase(settlerId);
+    std::vector<uint64_t>& l = it->second.leavers;
+    l.erase(std::remove(l.begin(), l.end(), settlerId), l.end());
+}
+void Settlements_DropOrphans(const std::function<bool(uint64_t)>& exists) {
+    for (auto& e : gSettlements) {
+        Settlement& s = e.second;
+        for (auto it = s.settlers.begin(); it != s.settlers.end();) it = exists(it->first) ? std::next(it) : s.settlers.erase(it);
+        s.leavers.erase(std::remove_if(s.leavers.begin(), s.leavers.end(), [&](uint64_t id) { return !exists(id); }), s.leavers.end());
+    }
+}
+// (#5270) BodyHasBedroom's last answer per plot, reused while the plot is unchanged; keyed by the plot instance's serial.
+namespace {
+struct BedroomScan { uint32_t version = 0; uint64_t farVersion = 0; bool bedroom = false; };
+std::map<uint64_t, BedroomScan> gBedroomScans;
+}
+void Settlements_Reset() { gSettlements.clear(); gBedroomScans.clear(); }
 
 void Settlements_Save(FILE* f) {
     for (const auto& e : gSettlements) {
@@ -91,14 +110,31 @@ static double BodyDayLengthSeconds(const Planetoid& body) {
     return spin > 1e-6f ? 360.0 / (double)spin : 1200.0;
 }
 
+static bool PlotHasBedroom(const Plot& plot) {
+    // The room scan floods the plot's whole bounding box (#4761): only where there is a door and a bed.
+    bool door = false, bed = false;
+    for (const Part& p : plot.parts) {
+        door = door || p.type == PartType::Gate || IsHatchType(p.type);
+        bed = bed || p.type == PartType::Bed;
+    }
+    if (!door || !bed) return false;
+    // Damage can change without a version bump and unseals a wall, so a damaged plot is never cached.
+    const bool sound = plot.damage.empty();
+    const auto it = gBedroomScans.find(plot.serial.v);
+    if (sound && it != gBedroomScans.end() && it->second.version == plot.version && it->second.farVersion == plot.farVersion) return it->second.bedroom;
+    bool found = false;
+    for (const SettlementRoom& r : Settlement_FindRooms(plot))
+        if (r.role == kRoleBedroom && r.furniture[kRoleBedroom] >= 1) { found = true; break; }
+    if (sound) gBedroomScans[plot.serial.v] = { plot.version, plot.farVersion, found };
+    else gBedroomScans.erase(plot.serial.v);
+    return found;
+}
+
 // v0 housed: any plot of the body holds a bedroom-role room with at least one bed.
 static bool BodyHasBedroom(const Planetoid& body) {
     if (!body.plots) return false;
-    for (const auto& pl : body.plots->plots) {
-        if (!pl) continue;
-        for (const SettlementRoom& r : Settlement_FindRooms(*pl))
-            if (r.role == kRoleBedroom && r.furniture[kRoleBedroom] >= 1) return true;
-    }
+    for (const auto& pl : body.plots->plots)
+        if (pl && PlotHasBedroom(*pl)) return true;
     return false;
 }
 
@@ -204,6 +240,43 @@ TEST(Settlements, HousedFromBedroomRooms) {
     const NeedsEnv env = Settlements_Env(550001, 1001);
     EXPECT_TRUE(env.bedMet);
     EXPECT_TRUE(env.restMet); // v0: rest equals the bed
+}
+
+TEST(Settlements, BedroomScanFollowsPlotEditsAndDamage) { // (#5270) the cached answer never goes stale
+    BodyRig rig("cached", 550009);
+    Settlements_Register(rig.world, 550009, 1001);
+    BuildShell(rig.plot(), 7, 7, 7);
+    AddGateDoor(rig.plot());
+    ASSERT_GE(rig.plot().place(Part{ PartType::Bed, { 1, 1, 1 }, 0, 0 }), 0);
+    const auto housed = [&] { Settlements_Tick(rig.world, 1.0); return Settlements_Env(550009, 1001).bedMet; };
+    EXPECT_TRUE(housed());
+    EXPECT_TRUE(housed()); // from the cache
+    const int wall = rig.plot().partAt({ 3, 6, 3 });
+    rig.plot().damage[wall] = 1.0f; // no version bump
+    EXPECT_FALSE(housed());
+    rig.plot().damage.clear();
+    EXPECT_TRUE(housed());
+    ASSERT_TRUE(rig.plot().remove(wall));
+    EXPECT_FALSE(housed());
+    ASSERT_GE(rig.plot().place(Part{ PartType::Cube, { 3, 6, 3 }, 0, 0 }), 0);
+    EXPECT_TRUE(housed());
+}
+
+TEST(Settlements, RemoveAndDropOrphans) { // (#5270)
+    Settlements_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    Settlements_Register(world, 550011, 1001);
+    Settlements_Register(world, 550011, 1002);
+    Settlements_Register(world, 550011, 1003);
+    Settlements_AddFood(world, 550011, 2);
+    Settlements_Remove(550011, 1001);
+    Settlements_Remove(999, 1001); // unknown body: nothing
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550011, 1001), 0.0);
+    Settlements_DropOrphans([](uint64_t id) { return id == 1003; });
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550011, 1002), 0.0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550011, 1003), 1.0);
+    EXPECT_EQ(Settlements_Food(550011), 2);
+    Settlements_Reset();
 }
 
 TEST(Settlements, EatDecrementsStockAndResetsHunger) {

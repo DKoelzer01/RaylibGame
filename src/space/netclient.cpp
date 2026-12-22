@@ -46,6 +46,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "audio.h"
+#include "playercues.h"
 #include "subtitles.h"
 #include "creatures.h"
 #include "worldtypes.h"
@@ -166,7 +167,7 @@ namespace {
     static std::string NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
         if (dm.hitFx == 0) return "";
         if (dm.hitFx != 4) { // (#3907) a miss is a caption only
-            Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
+            PlayerCue_PlayHit((dm.outcome & 1) != 0, (dm.outcome & 2) != 0, (dm.outcome & 4) != 0); // as the host's (animals.cpp)
             if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
                 if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
         }
@@ -603,6 +604,7 @@ namespace {
             case NetMsg::CaravanState: { // (#3781) the host's visiting caravan: a client mirrors it (a host in this process has the real one)
                 MsgCaravanState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 ++c.caravanMsgs;
+                c.lastCaravan = t;
                 if (gNetRole == NetRole::Client) Caravan_ApplyMirror(t);
                 return;
             }
@@ -729,6 +731,7 @@ namespace {
                 std::vector<GraveInfo> list;
                 for (const auto& e : g.graves) { GraveInfo gi{ e.id, e.body, e.local, e.owner, e.name, e.style, e.diedAt }; gi.dropped = e.dropped; gi.items = e.items; list.push_back(std::move(gi)); }
                 c.lastGraves = (int)list.size();
+                c.graveEntries += c.lastGraves;
                 if (gNetRole == NetRole::Client) Combat_SetGraveMirror(list, c.name); // (a host in this process has the real list)
                 return;
             }
@@ -1267,7 +1270,7 @@ std::vector<uint8_t> Plots_Blob(const PlotSet& plots) {
     std::vector<uint8_t> out;
     FILE* f = fopen(kTemp, "w");
     if (!f) return out;
-    plots.save(f);
+    plots.save(f, 0, false); // (#5422) without the founded mark: only the host reads it, and the blob's format stays
     fclose(f);
     if ((f = fopen(kTemp, "rb"))) {
         uint8_t buf[4096];
