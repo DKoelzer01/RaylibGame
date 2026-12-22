@@ -416,6 +416,7 @@ void Draw() {
         }
         if (n % 6 != 5) ImGui::SameLine();
     }
+    if (vis.size() % 6 != 0) ImGui::NewLine(); // end a partial last row, or the separator below starts beside its last tile
 
     // (#3406 item 9) the carried build materials: what the player can build with now
     {
