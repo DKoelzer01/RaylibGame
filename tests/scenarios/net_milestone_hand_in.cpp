@@ -58,7 +58,7 @@ SCENARIO("net/milestone-hand-in") {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         if (!Host_Listening()) {
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.bob.state == NetClient::State::Idle) {

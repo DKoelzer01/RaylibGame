@@ -162,6 +162,7 @@ TEST(Yards, YardsTxtParses) {
 }
 
 TEST(Yards, PlanIsSeededAndStable) {
+    ASSERT_TRUE(Yards_Load("resources/data/yards.txt")); // a gtest shard may not run YardsTxtParses first
     const YardSet* f = Yards_Find("forest_farmstead");
     ASSERT_NE(f, nullptr);
     const YardPlan a = Yards_Plan(*f, 7), b = Yards_Plan(*f, 7);
