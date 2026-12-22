@@ -4,13 +4,16 @@
 #include "audio.h"
 #include "steamaudio.h"
 #include <raymath.h>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
 namespace {
 constexpr int kN[] = { 0, 8, 12, 16, 32 };
 constexpr double kWarm = 3.0, kMeasure = 15.0;
-struct Mix { int e[AudioMixer::kVoices] = {}; int phase = 0; double start = -1.0; bool measuring = false; } M;
+// Wall clock throughout: the audio device runs in real time whatever the game's frame rate.
+double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); } // wall-clock: audio runs in real time
+struct Mix { double first = -1.0; int e[AudioMixer::kVoices] = {}; int phase = 0; double start = -1.0; bool measuring = false; } M;
 
 void Place() {
     const AudioListener& l = Audio_GetListener();
@@ -28,16 +31,18 @@ void Line(int n, const char* what, const AudioCost& c) {
 
 SCENARIO("audio/mixcost") {
     s.tags = { "perf" };
-    s.world = ScenarioWorld::Planet;
+    s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = 600.0;
+    s.timeout = 800.0;
     s.record = false;
 
-    s.step("settle", 60.0, [](ScenarioCtx& c) {
-        c.waitingFor("an idle world (30 s at most)");
-        return c.T >= 30.0 || (c.T >= 2.0 && WorldIdle());
+    s.step("settle", 2000.0, [](ScenarioCtx& c) {
+        if (M.first < 0.0) M.first = Now();
+        c.waitingFor("an idle world (60 s at most)");
+        const double t = Now() - M.first;
+        return t >= 60.0 || (t >= 5.0 && WorldIdle());
     });
-    s.step("phases", 200.0, [](ScenarioCtx& c) {
+    s.step("phases", 2000.0, [](ScenarioCtx& c) {
         if (M.start < 0.0) {
             if (!c.check("audio device open", Audio_Active())) { c.fail("no audio device"); return true; }
             std::printf("MIXCOST backend: %s\n", Audio_SpatialBackend());
@@ -47,16 +52,17 @@ SCENARIO("audio/mixcost") {
                 Audio_EmitterSetPlaying(M.e[i], true);
             }
             Audio_MeasureHrtfNearest(kN[0]);
-            M.start = c.T;
+            M.start = Now();
         }
         Place();
         c.waitingFor("the timed phases");
         const int n = kN[M.phase];
         if (!M.measuring) {
-            if (c.T - M.start >= kWarm) { Audio_MeasureStart(); M.measuring = true; M.start = c.T; }
+            if (Now() - M.start >= kWarm) { Audio_MeasureStart(); M.measuring = true; M.start = Now(); }
             return false;
         }
-        if (c.T - M.start < kMeasure) return false;
+        const double elapsed = Now() - M.start;
+        if (elapsed < kMeasure) return false;
         const AudioMeasureReport r = Audio_MeasureStop();
         const double periodUs = r.frameRate > 0 ? r.periodFrames / r.frameRate * 1e6 : 0.0;
         std::printf("MIXCOST N=%d voices=%d hrtf=%d period_frames=%.0f rate_hz=%.0f period_us=%.0f mixer_core_pct=%.2f\n",
@@ -65,15 +71,15 @@ SCENARIO("audio/mixcost") {
         Line(n, "update_wall_per_frame", r.update);
         Line(n, "update_cpu_per_frame", r.updateCpu);
         Line(n, "setworld_wall_per_frame", r.world);
-        std::printf("MIXCOST N=%d update_calls_per_s=%.1f update_core_pct=%.3f\n", n, r.update.n / kMeasure,
-                    r.updateCpu.meanUs * r.updateCpu.n / (kMeasure * 1e4));
+        std::printf("MIXCOST N=%d update_calls_per_s=%.1f update_core_pct=%.3f\n", n, r.update.n / elapsed,
+                    r.updateCpu.meanUs * r.updateCpu.n / (elapsed * 1e4));
         const SteamAudio::SimStats sim = SteamAudio::GetSimStats();
         std::printf("MIXCOST N=%d sim_thread last_ms=%.2f max_ms=%.2f sources=%d ticks=%lld\n", n, sim.lastMs, sim.maxMs, sim.sources, sim.ticks);
         std::fflush(stdout);
         c.check("32 voices playing", r.voices == AudioMixer::kVoices, std::to_string(r.voices));
         c.metric("mixer core %, N=" + std::to_string(n), r.mixCorePct, "%", false);
         M.measuring = false;
-        M.start = c.T;
+        M.start = Now();
         if (++M.phase < (int)(sizeof kN / sizeof *kN)) { Audio_MeasureHrtfNearest(kN[M.phase]); return false; }
         for (int e : M.e) Audio_EmitterDestroy(e);
         return true;
