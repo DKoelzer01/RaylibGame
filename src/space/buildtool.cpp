@@ -135,6 +135,7 @@ namespace {
         Planetoid* body = nullptr;
         Plot* plot = nullptr;           // existing plot to place into (null: start a new one)
         Vector3 newOrigin{};            // body-local, for a new plot
+        Vector3 facing{};
         Part part{};
         bool canPlace = false;
         Plot* removePlot = nullptr;
@@ -143,6 +144,28 @@ namespace {
 
     // A throwaway plot frame for previewing a new plot's first part.
     Plot preview;
+
+    float viewYaw = 0.0f;                      // (#1771) R/V turns the next new plot's frame about up
+    constexpr float kPlotYawStep = 0.2617994f; // 15 degrees in rad
+    // (#1771) ld (body-local view dir) on the tangent plane at up, turned about up by viewYaw;
+    // empty when the view is near-vertical (createAt keeps the cardinal frame).
+    Vector3 ViewFacing(const Vector3& ld, const Vector3& up) {
+        const Vector3 fwd = Vector3Subtract(ld, Vector3Scale(up, Vector3DotProduct(ld, up)));
+        if (Vector3Length(fwd) < 0.1f) return {};
+        const Vector3 f = Vector3Normalize(fwd);
+        return Vector3Normalize(Vector3Add(Vector3Scale(f, cosf(viewYaw)), Vector3Scale(Vector3CrossProduct(up, f), sinf(viewYaw))));
+    }
+    // (#1771) The frame PlotSet::createAt builds from a facing (plots.cpp:1890-1899).
+    void PlotFrameFor(const Vector3& up, const Vector3& facing, Vector3& east, Vector3& north) {
+        const Vector3 fwd = Vector3Subtract(facing, Vector3Scale(up, Vector3DotProduct(facing, up)));
+        if (Vector3Length(fwd) >= 0.1f) east = Vector3Normalize(Vector3CrossProduct(fwd, up));
+        else {
+            east = Vector3CrossProduct({ 0, 1, 0 }, up);
+            if (Vector3Length(east) < 0.1f) east = { 1, 0, 0 };
+            east = Vector3Normalize(east);
+        }
+        north = Vector3CrossProduct(up, east);
+    }
 
     Vector3 PlotDir(const Plot& p, Int3 v) {
         return Vector3Add(Vector3Add(Vector3Scale(p.east, (float)v.x), Vector3Scale(p.up, (float)v.y)), Vector3Scale(p.north, (float)v.z));
@@ -722,6 +745,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             buildTool.orientManual = true; // the orientation sticks from now on (#196); it starts from the automatic one shown
             buildTool.autoPart = buildTool.part;
             buildTool.orient = RotateOrientation(buildTool.orient, in.hit(Act::Rotate) ? 1 : 0);
+            viewYaw += (in.hit(Act::Rotate) ? kPlotYawStep : -kPlotYawStep);
         }
     }
     Planetoid* body = player.nearest;
@@ -832,10 +856,8 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             // the middle of the part's bottom face sits on the aim point.
             static Plot frame;
             frame.up = Vector3Normalize(ground);
-            frame.east = Vector3CrossProduct({ 0, 1, 0 }, frame.up);
-            if (Vector3Length(frame.east) < 0.1f) frame.east = { 1, 0, 0 };
-            frame.east = Vector3Normalize(frame.east);
-            frame.north = Vector3CrossProduct(frame.up, frame.east);
+            aim.facing = gBuildToolNetEdit ? Vector3{} : ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V; joined: cardinal (NewPlot carries no facing, the server and clients both make the cardinal frame)
+            PlotFrameFor(frame.up, aim.facing, frame.east, frame.north);
             faceToward(towardViewer(frame));
             aim.part.origin = { 0, 0, 0 };
             fp.clear();
@@ -867,7 +889,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         Plot* target = aim.plot;
         if (!target) {
             if (!body->plots) body->plots = std::make_unique<PlotSet>();
-            target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
+            target = body->plots->plotFor(aim.newOrigin, 0.0f, true, aim.facing);
         }
         std::string missing;
         // (#1018) What can't be paid for stays as ghosts, built from the inventory when you come by; placing the same
@@ -881,16 +903,16 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         }
         GameUI_Toast(missing.empty() ? TextFormat("Placed %d parts of %s", n, bp->name.c_str())
                                      : TextFormat("Placed %d parts; the rest are ghosts, built when you come by with %s (place again to cancel)", n, missing.c_str()));
-        if (n > 0) Audio_Play(Sfx::Build, 0.5f, 1.0f);
+        if (n > 0) { Audio_Play(Sfx::Build, 0.5f, 1.0f); viewYaw = 0.0f; }
         return;
     }
     if (in.hit(Act::Secondary) && aim.canPlace) {
         Plot* target = aim.plot;
         if (!target) {
             if (!body->plots) body->plots = std::make_unique<PlotSet>();
-            target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
+            target = body->plots->plotFor(aim.newOrigin, 0.0f, true, aim.facing);
         }
-        if (BuildTool_Place(*body, *target, aim.part, true)) { Audio_Play(Sfx::Build, 0.5f, 1.2f); BuildTool_NotePlacedByPlayer(*body, *target, aim.part); }
+        if (BuildTool_Place(*body, *target, aim.part, true)) { Audio_Play(Sfx::Build, 0.5f, 1.2f); BuildTool_NotePlacedByPlayer(*body, *target, aim.part); viewYaw = 0.0f; }
     } // LMB on a part: UpdateBreak (a short hold)
 }
 
@@ -905,10 +927,7 @@ void BuildTool_Draw3D(Scene& world) {
     if (!frame) {
         preview.origin = DVec3(aim.newOrigin);
         preview.up = Vector3Normalize(aim.newOrigin);
-        preview.east = Vector3CrossProduct({ 0, 1, 0 }, preview.up);
-        if (Vector3Length(preview.east) < 0.1f) preview.east = { 1, 0, 0 };
-        preview.east = Vector3Normalize(preview.east);
-        preview.north = Vector3CrossProduct(preview.up, preview.east);
+        PlotFrameFor(preview.up, aim.facing, preview.east, preview.north); // (#1771) the ghost's frame matches the plot to be made
         frame = &preview;
     }
     auto box = [&](const Plot& p, Int3 c, Color col) {
