@@ -26,7 +26,8 @@ Natural herd spawning (src/space/animals.cpp) is a different path from cave spaw
   src/space/animals.cpp:HerdSpawnClearOfPlayers keeps every herd member 80 m (3D) clear of every player on the body
   (the herd centre must be 80 m plus the 18 m spread away, then SpawnHerds drops any member still nearer, as on a slope;
   #3692, kHerdSpawnMinPlayerDistM, double math); hostile herds are skipped within 500 m of the world start (src/space/animals.cpp:StartDir),
-  and a tile is never used over sea or above the tree line at elevation 900 m.
+  and a tile is never used over sea or above the tree line at elevation 900 m. `Animals_Spawn` itself only scatters (default spread 18, each animal 4-18 m from the point given)
+  and does not enforce the distance; a scenario checks animals with `Animals_DistanceToPlayer`.
 - Night hunters (dusk_stalker) appear 85-95 m from a player after dark, never within 80 m of any player
   (src/space/animals.cpp:NightHunterSpotOk, #3692); their hunt range (creatures.txt range=, 100 m) must exceed the ring.
   All three are GUESS.
