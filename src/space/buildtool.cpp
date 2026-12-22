@@ -1490,12 +1490,8 @@ void Machine_DrawHUD() {
         if (!cp || machineAim.part >= (int)cp->parts.size()) return;
         const Part& q = cp->parts[machineAim.part];
         const std::string missing = CacheMissing(*cb, *cp, machineAim.part, inventory);
-        std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing : "hold E to open it";
-        // (#3669) say what the hold will spend
-        if (const CacheOpener* use = CacheOpened(q) ? nullptr : CacheOpenerUsable(*cb, *cp, machineAim.part, inventory); use && use->kind == OpenerKind::Part) {
-            const ItemDef* d = itemDB.find(use->item);
-            what += " (uses up: " + (d ? d->name : use->item) + ")";
-        }
+        const std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing
+                                                : CacheReadyText(*cb, *cp, machineAim.part, inventory); // (#3669) what the hold spends
         // A power need is long ("... (a battery bank or a cable); or ..."): each other opener and then a parenthesis on a
         // line of its own, and the panel kept on screen (at 960 px it ran off the right edge).
         std::vector<std::string> lines;

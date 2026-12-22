@@ -29,7 +29,8 @@ uint64_t Mix(uint64_t x) {
 }
 // The opener's own lock or item is there.
 bool Has(const CacheOpener& o, const Planetoid& body, const Plot& plot, int part, const Inventory& inv) {
-    return o.kind == OpenerKind::Power ? CacheOpener_Charge(body, plot, part) >= 1.0f : inv.count(o.item) > 0;
+    if (o.kind == OpenerKind::Power) return CacheOpener_Charge(body, plot, part) >= 1.0f;
+    return inv.count(o.item) >= (o.kind == OpenerKind::Part ? CacheOpener_Count(o, plot.parts[part]) : 1);
 }
 std::vector<const CacheOpener*> AlsoHere() { // the other routes' openers this world has
     std::vector<const CacheOpener*> out;
@@ -64,10 +65,22 @@ std::string CacheMissing(const Planetoid& body, const Plot& plot, int part, cons
         const float charge = CacheOpener_Charge(body, plot, part);
         need = charge > 0.0f ? TextFormat("Charging %d%%: ", (int)(charge * 100.0f)) : "Sealed: its lock ";
     } else need = "Sealed: it ";
-    need += CacheOpener_NeedText(*o);
+    need += CacheOpener_NeedText(*o, CacheOpener_Count(*o, plot.parts[part]));
     for (const CacheOpener* a : AlsoHere())
-        if (a != o) need += "; or " + CacheOpener_NeedText(*a).substr(6); // (without its "needs ")
+        if (a != o) need += "; or " + CacheOpener_NeedText(*a, CacheOpener_Count(*a, plot.parts[part])).substr(6); // (without its "needs ")
     return need;
+}
+
+std::string CacheReadyText(const Planetoid& body, const Plot& plot, int part, const Inventory& inv) {
+    const CacheOpener* use = CacheOpenerUsable(body, plot, part, inv);
+    std::string text = "hold E to open it";
+    if (!use || use->kind != OpenerKind::Part) return text;
+    const CacheOpener* own = CacheOpenerOf(plot.parts[part]);
+    if (own && own->kind == OpenerKind::Power)
+        if (const float charge = CacheOpener_Charge(body, plot, part); charge > 0.0f) text = TextFormat("Charging %d%%: hold E to open it now", (int)(charge * 100.0f));
+    const ItemDef* d = itemDB.find(use->item);
+    const int n = CacheOpener_Count(*use, plot.parts[part]);
+    return text + " (uses up: " + (n > 1 ? std::to_string(n) + " x " : "") + (d ? d->name : use->item) + ")";
 }
 
 uint64_t CacheId(const Planetoid& body, const Plot& plot, const Part& p) {
@@ -120,8 +133,10 @@ bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team,
     if (const CacheOpener* o = CacheOpenerUsable(body, plot, part, inv)) { // a tool is kept
         if (o->kind == OpenerKind::Power) CacheOpener_Spend(body, plot, part); // the lock's charge, emptied
         else if (o->kind == OpenerKind::Part) {
-            inv.remove(o->item, 1);
-            if (!o->leaves.empty() && inv.addAmount(o->leaves, 1) > 0.0) overflow.push_back({ o->leaves, 1 });
+            const int n = CacheOpener_Count(*o, p);
+            inv.remove(o->item, n);
+            if (!o->leaves.empty())
+                if (const double left = inv.addAmount(o->leaves, n); left > 0.0) overflow.push_back({ o->leaves, (int)ceil(left) });
         }
     }
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());

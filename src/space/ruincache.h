@@ -31,6 +31,8 @@ std::string CacheMissing(const Planetoid& body, const Plot& plot, int part, cons
 // What opening would use now: its own opener when that is there (a jar is never spent on a charged lock), else the first
 // `also` opener in `inv`; null while it can't open.
 const CacheOpener* CacheOpenerUsable(const Planetoid& body, const Plot& plot, int part, const Inventory& inv);
+// The prompt's line while it can open: what the hold spends, and a part-charged lock's "Charging 40%: ".
+std::string CacheReadyText(const Planetoid& body, const Plot& plot, int part, const Inventory& inv);
 
 // The cache's id: the world's seed and where the cache is on its body (a ruin is built in the same place on every peer).
 uint64_t CacheId(const Planetoid& body, const Plot& plot, const Part& p);
