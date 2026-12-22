@@ -60,7 +60,9 @@ SCENARIO("net/late-join-lag") {
     s.realTime = true; // (#1972) joins over real sockets
     s.step("edits, then bob joins and walks", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
-        if (c.T < 1.0 || !WorldIdle()) return false;
+        // Only before bob connects (#4796): once he has, every frame updates and steps him. A frame skipped here while the
+        // world was busy still ran a sim step (fixed 1/60 s), so StepBob then sent them all at once and the guard kicked him.
+        if (S.bob.state == NetClient::State::Idle && (c.T < 1.0 || !WorldIdle())) return false;
         if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
             Scenario_NotListening(c);
             S.skip = true; return true;
