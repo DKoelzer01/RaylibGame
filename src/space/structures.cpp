@@ -597,10 +597,10 @@ std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int c
     return out;
 }
 std::mutex precursorCacheMutex; // (#3822) guards precursorCache
-std::map<std::string, std::vector<Site>> precursorCache; // (#3822) body, seed, count, start -> list; cleared by Structures_Reset (radius and gen params are not in the key)
-// (#3822) PrecursorRuinSites, computed once per world; returns a copy.
+std::map<std::string, std::vector<Site>> precursorCache; // (#3822) body, seed, caveEpoch (the field and its land: radius, gen params), count, start -> list; cleared by Structures_Reset
+// (#3822) PrecursorRuinSites, computed once per field and land; returns a copy.
 std::vector<Site> PrecursorSitesCached(const PlanetField& pf, Vector3 start, int count, const std::string& body) {
-    std::string key = body + ":" + std::to_string((uint64_t)pf.terrainSeed()) + ":" + std::to_string(count) + ":";
+    std::string key = body + ":" + std::to_string((uint64_t)pf.terrainSeed()) + ":" + std::to_string(pf.caveEpoch) + ":" + std::to_string(count) + ":";
     key.append(reinterpret_cast<const char*>(&start), sizeof start);
     std::lock_guard<std::mutex> lock(precursorCacheMutex);
     const auto it = precursorCache.find(key);
@@ -3374,11 +3374,11 @@ TEST(Structures, PrecursorTilesDispatch) {
     precursorCounts.erase("prec-test");
 }
 
-// (#3822) The cached list equals a fresh one, is keyed by start, and Structures_Reset drops it (radius is not in the key).
+// (#3822) The cached list equals a fresh one, follows the start, the field and its gen params; Structures_Reset drops it.
 TEST(Structures, PrecursorCacheClearedByReset) {
     Ensure();
     Structures_Reset();
-    PlanetField pf(7u, 60000.0f, false), other(7u, 40000.0f, false); // same seed, another radius: same key
+    PlanetField pf(7u, 60000.0f, false), other(7u, 40000.0f, false); // same seed, another radius
     const Vector3 start = Vector3{ 1, 0, 0 }, start2 = Vector3{ 0, 1, 0 };
     const auto same = [](const std::vector<Site>& a, const std::vector<Site>& b) {
         return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Site& x, const Site& y) {
@@ -3389,10 +3389,16 @@ TEST(Structures, PrecursorCacheClearedByReset) {
     ASSERT_FALSE(same(first, second));
     EXPECT_TRUE(same(PrecursorSitesCached(pf, start, 4, "cache-test"), first));
     EXPECT_TRUE(same(PrecursorSitesCached(pf, start2, 4, "cache-test"), PrecursorRuinSites(pf, start2, 4)));
-    EXPECT_TRUE(same(PrecursorSitesCached(other, start, 4, "cache-test"), first)); // a hit until the reset
+    EXPECT_TRUE(same(PrecursorSitesCached(other, start, 4, "cache-test"), second)); // another field: not the first's list
+    WorldGenParams gen;
+    gen.ocean = 0.5f; gen.mountains = 2.0f;
+    pf.setGenParams(gen); // the same field, new land
+    const std::vector<Site> changed = PrecursorRuinSites(pf, start, 4);
+    ASSERT_FALSE(same(first, changed));
+    EXPECT_TRUE(same(PrecursorSitesCached(pf, start, 4, "cache-test"), changed));
+    EXPECT_FALSE(precursorCache.empty());
     Structures_Reset();
-    EXPECT_TRUE(same(PrecursorSitesCached(other, start, 4, "cache-test"), second));
-    Structures_Reset(); // leave nothing for later tests
+    EXPECT_TRUE(precursorCache.empty());
 }
 
 TEST(Structures, PrecursorDefaultOffByteIdentical) {
