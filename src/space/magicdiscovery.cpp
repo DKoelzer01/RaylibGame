@@ -302,4 +302,29 @@ TEST(MagicDiscovery, NearLineFindsLinesAndNotEmptyGround) {
     EXPECT_GT(checked, 50) << "most of the ground is away from every line";
     EXPECT_EQ(far, checked) << "away from every line is never near one";
 }
+
+// (#5573) The 4 m limit holds on a 60 km body, where a float acos of the dot reads 0 or 21 m and nothing between.
+TEST(MagicDiscovery, OnNodeDistanceHoldsOn60kmBody) {
+    ASSERT_TRUE(Mana_Load());
+    const PlanetField pf(7u, 60000.0f, false);
+    ManaFieldParams p; p.seed = 42; p.radius = pf.radius;
+    const ManaField f(p);
+    std::vector<ManaNode> nodes;
+    f.nodesNear(Vector3Normalize({ 1.0f, 0.2f, 0.3f }), 6000.0f, nodes);
+    ASSERT_FALSE(nodes.empty());
+    const Vector3 node = nodes[0].dir;
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(node, { 0.0f, 1.0f, 0.0f })), t2 = Vector3CrossProduct(node, t1);
+    int missedInside = 0, foundOutside = 0;
+    for (int bearing = 0; bearing < 16; ++bearing)
+        for (int metres = 0; metres <= 16; ++metres) {
+            if (metres > 3 && metres < 6) continue; // clear of the limit itself
+            const float a = bearing * PI / 8.0f, r = metres / pf.radius;
+            const Vector3 d = Vector3Normalize(Vector3Add(node, Vector3Add(Vector3Scale(t1, cosf(a) * r), Vector3Scale(t2, sinf(a) * r))));
+            const bool on = MagicDiscovery_OnNode(f, pf, Vector3Scale(d, pf.radius + pf.elevation(d, 2.0f)));
+            if (metres <= 3 && !on) ++missedInside;
+            if (metres >= 6 && on) ++foundOutside;
+        }
+    EXPECT_EQ(missedInside, 0);
+    EXPECT_EQ(foundOutside, 0);
+}
 #endif
