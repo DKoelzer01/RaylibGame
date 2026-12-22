@@ -15,7 +15,7 @@ status: draft
 
 **Setup.** Stack-allocate a `QuestBookState`, call `QuestBook_Select(&book)` (passing nullptr restores the local book), then `QuestBook_SetTier(n)`; then call `QuestBook_Update()`.
 
-**Side lines.** `QuestBook_Update` ends with `QuestTree_Update`. A fresh book has `ownObtained` false, so `get` tasks read the global inventory's totals; set `book.ownObtained = true` to keep them on the book. A side node it meets (a `tier` task can be met right after `QuestBook_SetTier`) pays into the global inventory unless `gQuestReward` is set.
+**Side lines.** `QuestBook_Update` ends with `QuestTree_Update`. A fresh book has `ownObtained` false, so `get` tasks read the global inventory's totals; set `book.ownObtained = true` to keep them on the book. `QuestBook_SetTier(n)` only sets the tier; that unlocks side nodes requiring `tier n` or lower (once any required nodes are done). An unlocked node whose task is already met completes during the update and pays its reward into the global inventory unless `gQuestReward` is set.
 
 **The trap: side effects.** A tier advance (to a tier that exists) fires `GameUI_TierBanner`, `Audio_Play(Sfx::Fanfare)`, `Music_Event(Achievement)` and, with `player.nearest` set, a `ParticleBurst` (the else branch of the update); with `gQuestNews` set it takes the server-news path instead. Set `gQuestNews` (an inline `std::function` in survival.h) to a no-op lambda before the update and restore it afterwards, along with `QuestBook_Select(nullptr)`.
 

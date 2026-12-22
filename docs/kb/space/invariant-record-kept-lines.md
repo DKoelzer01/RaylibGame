@@ -1,6 +1,6 @@
 ---
 id: space.invariant-record-kept-lines
-title: Unknown player-record lines are kept as text and written back
+title: Unknown lines in a remote player's record are kept and written back
 kind: invariant
 area: space
 topics: [saves, multiplayer, records]

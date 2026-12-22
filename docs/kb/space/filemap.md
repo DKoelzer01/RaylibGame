@@ -44,5 +44,5 @@ files).
 (Art's views of this area's parts).
 
 **CI lists:** `tools/ci/scenario_owners.txt` (`^(rocket|space)/ | Space`), `tools/ci/scenario_map.txt` (a change to
-`rocket*`, `orbit*`, `world`, `frames` runs `tag:frames,tag:world`; `station`, `ship_parts`, `suit*` run `tag:frames,tag:craft`), `tools/ci/nightly_scenarios.txt`.
+`rocket*`, `orbit*`, `world`, `frames` runs `tag:frames,tag:world`; `station`, `telescope`, `suit*` run `tag:frames,tag:craft`; `resources/data/ship_parts.txt` runs `space/luna-lander,tag:world`), `tools/ci/nightly_scenarios.txt`.
 `docs/queues/space.txt` is the retired queue (2026-12-08); what is next is in `docs/project/roadmap.md`.
