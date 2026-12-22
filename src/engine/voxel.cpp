@@ -3104,19 +3104,25 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                             out.insert(out.end(), s, s + 24);
                     }
                 });
-                // Dev river patch: a recess under an undercut fall's lip (the same record, its top lowered under a 1 m cap).
+                // Dev river patch: under an undercut fall the recess follows the lip, one record per stretch of it that has
+                // water passing (the pool is below), its roof 1 m under the lip.
                 if (const DevRiver* dev = f.devRiver())
                     for (const DevRiver::Fall& df : dev->falls) {
-                        if (df.face != DevRiver::Face::Undercut || df.top - df.foot < 5.0f) continue;
-                        if (Vector3Distance(mid, Vector3Scale(df.centre, ml)) >= pad) continue;
-                        RiverNetwork::Fall fl;
-                        fl.lip = df.centre;
-                        fl.down = df.down;
-                        fl.top = df.top - 1.8f; // the record's floor-to-roof: from roofBase (1 m under the lip) down
-                        fl.drop = fl.top - df.foot;
-                        fl.halfWidth = 0.35f * (df.uMax - df.uMin);
-                        float s[24];
-                        if (AlcoveSegRecord(fl, df.top - 1.0f, df.foot - 2.0f, f.radius, s)) out.insert(out.end(), s, s + 24);
+                        if (df.face != DevRiver::Face::Undercut || df.top - df.foot < 5.0f || df.poolDepth <= 0.0f) continue;
+                        if (Vector3Distance(mid, Vector3Scale(df.centre, ml)) >= pad + df.uMax - df.uMin) continue;
+                        for (size_t k = 1; k < df.lip.size(); ++k) {
+                            const Vector3 a = df.lip[k - 1].dir, b = df.lip[k].dir;
+                            RiverNetwork::Fall fl;
+                            fl.lip = Vector3Normalize(Vector3Add(a, b));
+                            const Vector3 along = Vector3Scale(Vector3Subtract(b, a), f.radius);
+                            if (df.lip[k - 1].crest > 0.2f && df.lip[k].crest > 0.2f) continue; // dry rock: it stands out
+                            fl.down = Vector3Normalize(Vector3CrossProduct(fl.lip, along));
+                            fl.top = df.top - 1.8f;
+                            fl.drop = fl.top - df.foot;
+                            fl.halfWidth = 0.4f * Vector3Length(along);
+                            float s[24];
+                            if (AlcoveSegRecord(fl, df.top - 1.0f, df.foot - 2.0f, f.radius, s)) out.insert(out.end(), s, s + 24);
+                        }
                     }
             }
         }
@@ -6109,6 +6115,47 @@ RockType PlanetField::rockTypeAt(Vector3 p, float depth) const {
     return Strata_RockAtDepth(CachedColumn(*this, p, d), p, (d - radius) / scale, depth, scale, fieldSeed);
 }
 
+// Dev prototype (design 2026-12-22 step 0, "one cliff picture with sub-beds"): RAYLIBGAME_DEV_SUBBEDS=<median m>, off by
+// default. Invented sub-beds inside a resistant bed, one face and ledge per resistant sub-bed instead of one per bed.
+// Separate from Strata_*: the bake calls those and its key does not know this switch. All values here are GUESSES.
+static float DevSubBedMedian() {
+    static const float m = [] { const char* e = getenv("RAYLIBGAME_DEV_SUBBEDS"); return e && e[0] ? std::max(0.0f, strtof(e, nullptr)) : 0.0f; }();
+    return m;
+}
+static float DevHash(int a, int b, int c) {
+    uint32_t h = (uint32_t)a * 73856093u ^ (uint32_t)b * 19349663u ^ (uint32_t)c * 83492791u;
+    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+    return (h & 0xffffff) / 16777216.0f;
+}
+// Smooth 0..1 noise with cells of `cell` m: a bed changes along its outcrop.
+static float DevNoise(Vector3 p, float cell, int salt) {
+    const float x = p.x / cell, y = p.y / cell, z = p.z / cell;
+    const int i = (int)floorf(x), j = (int)floorf(y), k = (int)floorf(z);
+    auto fade = [](float t) { return t * t * (3.0f - 2.0f * t); };
+    const float fx = fade(x - i), fy = fade(y - j), fz = fade(z - k);
+    auto at = [&](int a, int b, int c) { return DevHash(i + a + salt, j + b, k + c); };
+    auto lx = [&](int b, int c) { return at(0, b, c) + (at(1, b, c) - at(0, b, c)) * fx; };
+    const float a = lx(0, 0) + (lx(1, 0) - lx(0, 0)) * fy, b = lx(0, 1) + (lx(1, 1) - lx(0, 1)) * fy;
+    return a + (b - a) * fz;
+}
+// The height change (simulation heights) at height pos inside bed b of thickness b.thick, at s (body-local m).
+static float DevSubBedFace(int bed, float pos, float thick, float scale, Vector3 s, unsigned seed) {
+    const float median = DevSubBedMedian() / scale;
+    float z = 0.0f;
+    for (int i = 0; i < 64; ++i) {
+        const float th = std::min(thick - z, median * (0.4f + 1.8f * DevHash(bed, i, (int)seed) * DevHash(i, bed, (int)seed + 1) + 0.35f * DevNoise(s, 2500.0f, i * 17 + bed)));
+        if (pos < z + th || z + th >= thick) {
+            const float frac = std::clamp((pos - z) / std::max(th, 0.01f), 0.0f, 1.0f);
+            const float hard = 0.7f * DevHash(bed, i, (int)seed + 2) + 0.6f * DevNoise(s, 3000.0f, bed * 31 + i) - 0.15f;
+            const float strength = std::clamp((hard - 0.35f) / 0.3f, 0.0f, 1.0f);
+            const float face = Smoothstep(0.3f, 0.7f, frac);
+            return (face - frac) * th * strength;
+        }
+        z += th;
+    }
+    return 0.0f;
+}
+
 float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     // Plan 9 step 5 (#588): the bake's 50 m grid spreads a resistant layer's outcrop over a cell or two, never sheer.
     // Where the bake left the ground steep and the layer here is resistant, its height range is redistributed into one
@@ -6128,6 +6175,8 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     const float hs = h / scale;
     if (Strata_RockAt(c, hs, fieldSeed) == RockType::Soft) return 0.0f;
     const StrataBed b = Strata_BedAt(c, hs, fieldSeed); // (#2064: the bed's own thickness, not one per column)
+    if (DevSubBedMedian() > 0.0f)
+        return DevSubBedFace(b.index, b.frac * b.thick, b.thick, scale, s, fieldSeed) * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f);
     const float face = Smoothstep(0.25f, 0.75f, b.frac);
     return (face - b.frac) * b.thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f);
 }

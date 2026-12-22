@@ -45,6 +45,7 @@ SCENARIO("world/devriver-ground") {
             for (int i = -40; i <= 40; ++i)
                 for (int j = -40; j <= 40; ++j) add(Vector3Normalize(up + e * (1.5f * i / f.radius) + n * (1.5f * j / f.radius)));
         }
+        printf("devriver: bake hash %016llx\n", (unsigned long long)f.erosionHash());
         printf("devriver: ground hash %016llx over %ld samples (%ld wet)\n", (unsigned long long)h, samples, wet);
         fflush(stdout);
         c.gt("samples", (double)samples, 4000.0);

@@ -1324,7 +1324,7 @@ x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x 
 x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x 0.00 0.00 0.00 0.00 0.00 0.00 x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x
 x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x
 x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x
-view eye1 67.5174787 128.3766194 6.46 67.5564420 128.3817290 4.26
-view eye2 68.3139780 128.2948572 7.92 68.3245930 128.1822660 5.72
-view high 67.3147375 128.3052813 204.26 67.5564420 128.3817290 4.26
-view plan 67.5564420 128.3829797 264.26 67.5564420 128.3817290 4.26
+view eye-third 73.9430721 127.7436445 20.09 73.9665220 127.6727070 18.59
+view eye-twothirds 70.6068352 126.2644215 11.00 70.6303940 126.2057420 9.50
+view high 72.0480971 127.4468146 213.21 72.2787930 127.7024000 13.21
+view plan 72.2787930 127.7039686 273.21 72.2787930 127.7024000 13.21

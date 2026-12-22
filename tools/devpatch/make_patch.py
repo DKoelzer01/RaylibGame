@@ -10,6 +10,7 @@ Census column A only (today's rock data): the invented per-bed hardness, sub-bed
 here (seeded joint spacing, tier shares), labelled GUESS. Hanging side valleys are not tested for.
 """
 import argparse
+import csv
 import math
 import random
 import sys
@@ -36,6 +37,7 @@ class Net:
                                   faultA=v[13], faultB=v[14], canA=v[15], canB=v[16], poolR=v[17], hardFoot=v[18])
             elif f[0] == "CF" and len(f) >= 16:
                 self.cf[int(f[1])] = dict(drop=float(f[4]), contrast=float(f[7]), lipRock=f[8], footRock=f[9])
+        self.sites = None
         if not self.cp or not self.radius:
             sys.exit("no census rows in " + path)
         self.up = {}
@@ -80,9 +82,24 @@ class Net:
     def slope(self, k, s, window=500.0):
         return max(0.0, self.level(k, s - window / 2) - self.level(k, s + window / 2)) / window
 
+    def load_sites(self, path):
+        """The census's cause sites (sites_A_seed*.csv, or a counterfactual re-solve with the same columns)."""
+        self.sites = {}
+        for row in csv.DictReader(open(path)):
+            drop = float(row.get("extra_drop_m") or row["drop_above_graded_m"])
+            if row["causes"] == "canyon_head":  # reported apart, outside the headline (design r3)
+                continue
+            self.sites[int(row["link"])] = dict(why=row["causes"], drop=drop, t=None)
+
     # The stored cause of a drop on link k and how far it exceeds the graded profile fitted over 200 m above and below.
     def cause(self, k):
         p = self.cp[k]
+        if self.sites is not None:
+            c = self.sites.get(k)
+            if not c or c["drop"] < FALL_MIN or p["q"] < FALL_AREA:
+                return None
+            contrast = max(self.cf.get(k, {}).get("contrast", 0.0), p["hardA"] - p["hardFoot"])
+            return dict(c, contrast=contrast, t=p["fallT"] if p["fallT"] >= 0 else 0.5)
         if p["q"] < FALL_AREA or p["lake"]:
             return None
         t = p["fallT"] if p["fallT"] >= 0 else 0.5
@@ -162,7 +179,7 @@ def make_fall(net, k, t, top, drop, cause, rng, out, rocks=True):
     width = 2 * half * rng.uniform(1.15, 1.6)
     hard = max(p["hardA"], 0.1)
     contrast = cause.get("contrast", 0.4)
-    if cause.get("why") == "fault":
+    if "fault" in cause.get("why", ""):
         face, slope = "slide", rng.uniform(50, 68)
     elif contrast >= 0.45 and drop >= 6:
         face, slope = "undercut", 85
@@ -238,12 +255,12 @@ def smooth_levels(net, ids, sites):
     return node
 
 
-def build(net, outlet, variant, kind, seed):
+def build(net, outlet, variant, kind, seed, coastal=True):
     ids = net.basin(outlet)
     inbasin = set(ids)
     rng = random.Random(seed * 100003 + outlet)
     sites = {k: c for k in ids for c in [net.cause(k)] if c}
-    coast = (40.0, 1.6) if (variant == "b" and kind == "lowland") else None
+    coast = (40.0, 1.6) if (variant == "b" and kind == "lowland" and coastal) else None
 
     def shore(h):
         if not coast or h <= 0 or h >= coast[0]:
@@ -375,22 +392,40 @@ def grid(net, ids, la, coast, cell=50.0, reach=300.0):
     return out
 
 
-def views(net, info, levels):
-    """Four fixed cameras on the biggest fall (and a second one): two at eye level, one 200 m up, one plan."""
-    if not info:
-        return []  # main() passes a stretch of the main stem when there is no fall
-    order = sorted(info, key=lambda f: -f["drop"] * math.sqrt(f["q"]))
+def views(net, outlet, info):
+    """Cameras by a rule fixed before rendering: eye level at 1/3 and 2/3 of the trunk (from its source), at the largest
+    fall, then 200 m over it and straight down on it. No fall: the last two on the trunk's middle. The scenario moves an
+    eye camera round its subject until it can see it (RAYLIBGAME_DEVPATCH_PICK)."""
+    trunk = [outlet]
+    while net.up.get(trunk[-1]):
+        trunk.append(max(net.up[trunk[-1]], key=lambda i: net.cp[i]["q"]))
+    trunk.reverse()  # source to outlet
+    total = sum(net.cp[k]["len"] for k in trunk)
+
+    def site(share):
+        s = 0.0
+        for k in trunk:
+            s += net.cp[k]["len"]
+            if s >= share * total:
+                break
+        geo = Geo(net, *net.a(k))
+        fe, fn = geo.vec(net.a(k), net.b(k))
+        norm = math.hypot(fe, fn) or 1.0
+        return dict(k=k, pos=net.a(k), dir=(fe / norm, fn / norm), half=net.cp[k]["wa"], run=10.0, top=net.cp[k]["la"], drop=0.0, q=net.cp[k]["q"])
+
+    big = max(info, key=lambda f: f["drop"] * math.sqrt(f["q"])) if info else None
+    spots = [("eye-third", site(1 / 3)), ("eye-twothirds", site(2 / 3))]
+    if big:
+        spots.append(("eye-fall", big))
     out = []
-    for i, f in enumerate([order[0], order[min(1, len(order) - 1)]]):
+    for name, f in spots:
         geo = Geo(net, *f["pos"])
         fe, fn = f["dir"]
-        dist = f["run"] + max(18.0, 2.2 * f["drop"])
-        side = (0.5 if i == 0 else -0.8) * f["half"]
-        eye = geo.off(*f["pos"], fe * dist + fn * side, fn * dist - fe * side)
-        foot = f["top"] - f["drop"]
-        eyeAlt = max(foot, net.level(f["k"], f["pos"] and net.cp[f["k"]]["len"] * 0.5 + dist)) + 2.2
-        out.append("view eye%d %.7f %.7f %.2f %.7f %.7f %.2f" % (i + 1, eye[0], eye[1], eyeAlt, f["pos"][0], f["pos"][1], foot + 0.45 * f["drop"]))
-    f = order[0]
+        dist = f["run"] + max(22.0, 2.2 * f["drop"])
+        eye = geo.off(*f["pos"], fe * dist, fn * dist)
+        aim = f["top"] - 0.55 * f["drop"]
+        out.append("view %s %.7f %.7f %.2f %.7f %.7f %.2f" % (name, eye[0], eye[1], f["top"] - f["drop"] + 2.0, f["pos"][0], f["pos"][1], aim + 0.5))
+    f = big or site(0.5)
     geo = Geo(net, *f["pos"])
     fe, fn = f["dir"]
     eye = geo.off(*f["pos"], fe * 230 + fn * 110, fn * 230 - fe * 110)
@@ -430,9 +465,13 @@ def main():
     ap.add_argument("--variant", choices=["a", "b"], default="a")
     ap.add_argument("--outlet", type=int)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--sites", help="the census's cause sites csv")
+    ap.add_argument("--nocoast", action="store_true")
     ap.add_argument("--out")
     args = ap.parse_args()
     net = Net(args.census)
+    if args.sites:
+        net.load_sites(args.sites)
     if args.basins:
         for kind in AREA:
             c = candidates(net, kind)
@@ -444,32 +483,13 @@ def main():
         return
     if args.demo:
         out, info = demo(net, args.seed)
-        out += views(net, info, None)
+        out += views(net, info[0]["k"], info)
     else:
         outlet = args.outlet if args.outlet is not None else pick(candidates(net, args.kind))["outlet"]
-        out, info = build(net, outlet, args.variant, args.kind, args.seed)
-        # The cameras are the same for today, a and b: placed from both variants, each eye at the higher of the two.
-        other = build(net, outlet, "b" if args.variant == "a" else "a", args.kind, args.seed)[1]
-        if not info:  # no fall (lowland): the main stem 600 m and 1.5 km above the outlet
-            info, other = [], []
-            for back in (600.0, 1500.0):
-                k, s = outlet, 0.0
-                while s < back and net.up.get(k):
-                    k = max(net.up[k], key=lambda i: net.cp[i]["q"])
-                    s += net.cp[k]["len"]
-                geo = Geo(net, *net.a(k))
-                fe, fn = geo.vec(net.a(k), net.b(k))
-                norm = math.hypot(fe, fn) or 1.0
-                site = dict(k=k, pos=net.a(k), dir=(fe / norm, fn / norm), half=net.cp[k]["wa"], run=20.0, q=net.cp[k]["q"], drop=0.0, top=net.cp[k]["la"])
-                info.append(site)
-                other.append(site)
-        va, vb = views(net, info, None), views(net, other, None)
-        if args.variant == "b":
-            va, vb = vb, va
-        for x, y in zip(va, vb if len(vb) == len(va) else va):
-            fx, fy = x.split(), y.split()
-            fx[4] = "%.2f" % max(float(fx[4]), float(fy[4]))
-            out.append(" ".join(fx))
+        out, info = build(net, outlet, args.variant, args.kind, args.seed, not args.nocoast)
+        out += views(net, outlet, info)
+        if not info:
+            print("this basin has no caused fall")
     open(args.out, "w").write("\n".join(out) + "\n")
     print("wrote", args.out, "falls", len(info), [round(f["drop"], 1) for f in info])
 

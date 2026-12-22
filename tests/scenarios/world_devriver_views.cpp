@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <memory>
+#include <string>
 
 namespace {
 std::unique_ptr<DevRiver> gViews;
@@ -19,6 +21,70 @@ double gStart = -1.0, gIdleSince = -1.0;
 Vector3 Dir(float latDeg, float lonDeg) {
     const float la = latDeg * DEG2RAD, lo = lonDeg * DEG2RAD;
     return { cosf(la) * cosf(lo), sinf(la), cosf(la) * sinf(lo) };
+}
+
+float Ground(const PlanetField& f, Vector3 p) { return f.elevation(Vector3Normalize(p), 0.0f); }
+// Is the ray from eye to target over the ground, the last few metres at the subject not counted?
+bool Sees(const PlanetField& f, Vector3 eye, Vector3 at) {
+    const float len = Vector3Distance(eye, at);
+    for (float x = 1.0f; x < len - std::max(4.0f, 0.04f * len); x += std::max(1.0f, len / 300.0f)) {
+        const Vector3 q = Vector3Lerp(eye, at, x / len);
+        if (Ground(f, q) + 0.2f > Vector3Length(q) - f.radius) return false;
+    }
+    return true;
+}
+// RAYLIBGAME_DEVPATCH_PICK=1: the file's cameras are only the rule's starting points; an eye camera is moved round its
+// subject (and stood on the ground or water there) until it sees it, a high one raised. The result goes to views.txt.
+void Pick(ScenarioCtx& c, DevRiver& d) {
+    const PlanetField& f = *c.field;
+    const float R = f.radius;
+    std::string dir = std::getenv("RAYLIBGAME_SLIDE_SHOTS") ? std::getenv("RAYLIBGAME_SLIDE_SHOTS") : ".";
+    FILE* out = std::fopen((dir + "/views.txt").c_str(), "w");
+    for (DevRiver::View& v : d.views) {
+        const Vector3 n = Dir(v.atLat, v.atLon), east = Vector3Normalize(Vector3CrossProduct(n, Vector3{ 0, 1, 0 })), north = Vector3CrossProduct(east, n);
+        const Vector3 at = n * (R + v.atAlt), off = Vector3Subtract(Dir(v.eyeLat, v.eyeLon), n) * R;
+        const float e0 = Vector3DotProduct(off, east), n0 = Vector3DotProduct(off, north);
+        const float dist = std::sqrt(e0 * e0 + n0 * n0), bearing = std::atan2(n0, e0);
+        const bool eyeLevel = v.name.rfind("eye", 0) == 0;
+        bool clear = false;
+        Vector3 eye = Dir(v.eyeLat, v.eyeLon) * (R + v.eyeAlt);
+        for (float m : { 1.0f, 1.4f, 0.7f, 2.0f })
+            for (float turn : { 0.0f, 25.0f, -25.0f, 50.0f, -50.0f, 80.0f, -80.0f, 120.0f, -120.0f, 180.0f }) {
+                if (clear || !eyeLevel) break;
+                const float a = bearing + turn * DEG2RAD;
+                const Vector3 q = Vector3Normalize(n * R + east * (std::cos(a) * dist * m) + north * (std::sin(a) * dist * m));
+                float h = f.elevation(q, 0.0f);
+                const float w = f.waterElevation(q, 0.0f);
+                if (w != PlanetField::kNoWater) h = std::max(h, w);
+                eye = q * (R + h + 1.8f);
+                clear = Sees(f, eye, at);
+            }
+        for (int up = 0; !eyeLevel && !clear && up < 12; ++up) {
+            clear = Sees(f, eye, at);
+            if (!clear) eye = Vector3Normalize(eye) * (Vector3Length(eye) + 25.0f);
+        }
+        const Vector3 u = Vector3Normalize(eye);
+        v.eyeLat = std::asin(u.y) * RAD2DEG;
+        v.eyeLon = std::atan2(u.z, u.x) * RAD2DEG;
+        v.eyeAlt = Vector3Length(eye) - R;
+        printf("devriver: camera %s %s\n", v.name.c_str(), clear ? "sees its subject" : "BLOCKED");
+        if (out) std::fprintf(out, "view %s %.7f %.7f %.2f %.7f %.7f %.2f\n", v.name.c_str(), v.eyeLat, v.eyeLon, v.eyeAlt, v.atLat, v.atLon, v.atAlt);
+    }
+    if (out) std::fclose(out);
+}
+// The caption (which variant, which census column) written onto the saved picture.
+void Caption(const std::string& name) {
+    const char* dir = std::getenv("RAYLIBGAME_SLIDE_SHOTS");
+    const char* text = std::getenv("RAYLIBGAME_DEVPATCH_CAPTION");
+    if (!dir || !text) return;
+    const std::string file = std::string(dir) + "/world_devriver-views-" + name + ".png";
+    Image im = LoadImage(file.c_str());
+    if (!im.data) return;
+    const std::string label = std::string(text) + "  |  " + name;
+    ImageDrawRectangle(&im, 0, 0, MeasureText(label.c_str(), 20) + 16, 30, BLACK);
+    ImageDrawText(&im, label.c_str(), 8, 5, 20, WHITE);
+    ExportImage(im, file.c_str());
+    UnloadImage(im);
 }
 }
 
@@ -41,6 +107,11 @@ SCENARIO("world/devriver-views") {
         c.check("it has cameras", gViews && !gViews->views.empty());
         return true;
     });
+    s.step("pick", 200.0, [](ScenarioCtx& c) {
+        const char* pick = std::getenv("RAYLIBGAME_DEVPATCH_PICK");
+        if (gViews && pick && pick[0] == '1') Pick(c, *gViews);
+        return true;
+    });
     s.step("shoot", 800.0, [](ScenarioCtx& c) {
         if (!gViews || gAt >= gViews->views.size()) return true;
         const DevRiver::View& v = gViews->views[gAt];
@@ -61,6 +132,8 @@ SCENARIO("world/devriver-views") {
         const bool settled = t > 8.0 && gIdleSince >= 0.0 && c.wall - gIdleSince > 2.0;
         if (!settled && t < 60.0) return false;
         c.grab(v.name);
+        Caption(v.name);
+        printf("devriver: camera %s in this variant: %s\n", v.name.c_str(), Sees(*c.field, eye, at) ? "clear" : "BLOCKED");
         printf("devriver: shot %s after %.0f s%s\n", v.name.c_str(), t, settled ? "" : " (world not idle)");
         fflush(stdout);
         ++gAt;
