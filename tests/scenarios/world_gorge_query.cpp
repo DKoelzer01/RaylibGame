@@ -331,6 +331,18 @@ SCENARIO("world/gorge-why") {
             for (const auto& x : net->waterfalls()) if (Vector3Distance(x.lip, want) < best) { best = Vector3Distance(x.lip, want); f = x; }
             const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
             printf("why: REF%d top %.1f drop %.1f river half %.1f\n", k + 1, f.top, f.drop, f.halfWidth);
+            // Off vs on over what the capture camera sees: 20 m above the lip to 160 m below, 80 m each side, every 2 m.
+            int n = 0, one = 0, five = 0; float most = 0, mostS = 0, mostX = 0, near = 1e9f;
+            for (float s2 = -20; s2 <= 160; s2 += 2)
+                for (float x = -80; x <= 80; x += 2, ++n) {
+                    const Vector3 d = Vector3Normalize(f.lip + f.down * (s2 / R) + side * (x / R));
+                    gGorgeWalls = false; const float a = c.field->elevation(d, 0.0f);
+                    gGorgeWalls = true; const float dz = fabsf(c.field->elevation(d, 0.0f) - a);
+                    one += dz > 1.0f; five += dz > 5.0f;
+                    if (dz > 1.0f) near = std::min(near, s2);
+                    if (dz > most) { most = dz; mostS = s2; mostX = x; }
+                }
+            printf("why: AREA REF%d of %d points %d over 1 m, %d over 5 m, most %.1f m at s %.0f x %.0f, nearest s with 1 m %.0f\n", k + 1, n, one, five, most, mostS, mostX, near);
             for (float x = -60; x <= 60; x += 5) {
                 const Vector3 d = Vector3Normalize(f.lip + f.down * (12.0f / R) + side * (x / R));
                 gGorgeWalls = true;
