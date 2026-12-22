@@ -58,7 +58,7 @@ def _search_targets(first, cwd):
                 targets.append(parent if os.path.basename(m).lower() in SOURCE_DIRS and is_repo_dir(parent) else m)
         elif absolute:
             targets.append(a)
-        elif os.path.exists(full):
+        elif os.path.exists(os.path.expanduser(full)):  # ~ stays in full after cd ~/x
             targets.append(full)
     return targets or [cwd]
 

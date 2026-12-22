@@ -208,7 +208,17 @@ jobs:
           key: ccache-windows-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+      - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-tests-xml-windows
+          path: build/ci/game_tests.xml
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 3
       - name: Known failing unit tests (report only, #5092)
         continue-on-error: true
         run: |
@@ -294,7 +304,17 @@ jobs:
           key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+        run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+      - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-tests-xml-linux
+          path: build/ci/game_tests.xml
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 3
       - name: Known failing unit tests (report only, #5092)
         continue-on-error: true
         run: |
@@ -323,11 +343,16 @@ jobs:
           cp build/ci/bin/game build/nogl-bin/
           ldd build/ci/bin/game | awk '$3 ~ /^\// && $3 !~ /^\/(lib|usr)\// {print $3}' | xargs -r -I{} cp {} build/nogl-bin/
           ls -la build/nogl-bin
+          tar -C build -cf build/nogl-bin.tar nogl-bin # an artifact drops the executable bit, a tar keeps it
+      # No run attempt in the name: "re-run all jobs" overwrites it, and a re-run of failed shards alone still finds it.
       - name: Save the game for the scenario shards
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: build/nogl-bin
-          key: nogl-bin-${{ github.run_id }}-${{ github.run_attempt }}
+          name: nogl-bin
+          path: build/nogl-bin.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
 
   # (#1960) The sandbox-world scenarios that pass without a GPU (tools/ci/nogl_scenarios.sh, ~61 of them, ~28 min one
   # after another), in parallel shards on hosted runners: coverage on every PR with no self-hosted runner time. (#2123)
@@ -348,14 +373,20 @@ jobs:
           persist-credentials: false
       - name: Packages
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libegl1
-      - name: Restore the game
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # (#2217) A re-run of failed jobs skips the build that passed: an earlier attempt's artifact (same commit) serves.
+      - name: Download the game
+        id: game
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: build/nogl-bin
-          key: nogl-bin-${{ github.run_id }}-${{ github.run_attempt }}
-          # (#2217) A re-run of failed jobs skips the build that passed: an earlier attempt's binary (same commit) serves.
-          restore-keys: nogl-bin-${{ github.run_id }}-
-          fail-on-cache-miss: true
+          name: nogl-bin
+          path: build
+      - name: The game artifact is missing
+        if: ${{ failure() && steps.game.outcome == 'failure' }}
+        run: |
+          echo "::error::artifact expired: re-run all jobs (nogl-bin is kept 3 days; for any other cause see the download step's log)"
+          exit 1
+      - name: Unpack the game
+        run: tar -C build -xf build/nogl-bin.tar
       - name: Scenarios (null GL, sandbox world)
         timeout-minutes: 16
         run: LD_LIBRARY_PATH="$PWD/build/nogl-bin" bash tools/ci/nogl_scenarios.sh "$PWD/build/nogl-bin/game" ${{ matrix.shard }} 8 build/nogl-out
@@ -365,6 +396,7 @@ jobs:
         with:
           name: nogl-scenarios-${{ matrix.shard }}
           path: build/nogl-out
+          overwrite: true
           retention-days: 5
 
   ok:

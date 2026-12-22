@@ -20,4 +20,10 @@ ForbiddenCosts Forbidden_Costs(int rings); // (#3799) strain and burden a cast o
 
 class Scene;
 struct MagicPlayerState;
-void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, ForbiddenState& taint, const ForbiddenCastEvent& ev);
+struct FactionMemory;
+// One forbidden cast: the caster's taint (MagicPlayerState::forbidden), strain and burden, the quest count, and for each
+// witness creature its flee timer and its faction's memory of the caster (once per faction per cast).
+void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, const ForbiddenCastEvent& ev);
+// What the faction (an index into Factions()) remembers; nullptr: nothing. Not saved: dropped when the world unloads.
+FactionMemory* ForbiddenMagic_FactionMemoryOf(int factionIdx);
+void ForbiddenMagic_ForgetFactions();
