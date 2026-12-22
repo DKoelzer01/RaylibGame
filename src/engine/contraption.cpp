@@ -347,7 +347,7 @@ bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out
 bool Contraption_Disassemble(Plot& pl, Contraption& c) {
     (void)pl;
     for (size_t i = 0; i < gContraptions.size(); ++i)
-        if (Key(gContraptions[i]) == Key(c) && gContraptions[i].state == kContraptionIdle) { gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i); return true; }
+        if (Key(gContraptions[i]) == Key(c) && gContraptions[i].state == kContraptionIdle && gContraptions[i].progress == 0) { gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i); return true; }
     return false;
 }
 
@@ -381,10 +381,20 @@ void Contraption_PutBack(Scene& world) {
 
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId) {
     for (const Contraption& c : gContraptions)
-        if (c.netId == netId && c.plotId == plotId && c.state != kContraptionIdle) return false;
+        if (c.netId == netId && c.plotId == plotId && (c.state != kContraptionIdle || c.progress != 0)) return false;
     for (size_t i = gContraptions.size(); i-- > 0;)
         if (gContraptions[i].netId == netId && gContraptions[i].plotId == plotId) gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i);
     return true;
+}
+
+void Contraption_Pose(Scene& world) {
+    for (const Contraption& c : gContraptions) {
+        if (c.state == kContraptionIdle) continue;
+        const Planetoid* parent = BodyOf(world, c.netId);
+        const Plot* own = parent && parent->plots ? parent->plots->byId(c.plotId) : nullptr;
+        Planetoid* v = own ? BodyOf(world, c.vehicleNetId) : nullptr;
+        if (v) Pose(world, c, *parent, *own, *v);
+    }
 }
 
 void Contraption_UpdateWorld(Scene& world) {
@@ -502,17 +512,27 @@ bool Contraption_LoadBodyLine(const char* tok, FILE* f) {
 }
 
 void Contraption_LoadDone(Scene& world) {
+    // A damaged save: a moving record keeps only the indices its body really holds; with none (or no body) it is idle
+    // again, and a body no record names is dropped.
+    for (Contraption& c : gContraptions) {
+        if (c.state == kContraptionIdle) continue;
+        const Plot* moving = nullptr;
+        for (const auto& v : gPendingBodies)
+            if (v->netId == c.vehicleNetId) moving = v->plots->plots[0].get();
+        std::sort(c.parts.begin(), c.parts.end());
+        c.parts.erase(std::unique(c.parts.begin(), c.parts.end()), c.parts.end());
+        c.parts.erase(std::remove_if(c.parts.begin(), c.parts.end(), [&](int i) {
+            return !moving || i >= (int)moving->parts.size() || moving->parts[i].type == PartType::Count;
+        }), c.parts.end());
+        if (c.parts.empty()) c.state = kContraptionIdle, c.progress = 0, c.vehicleNetId = 0;
+    }
     for (auto& v : gPendingBodies) {
+        if (std::none_of(gContraptions.begin(), gContraptions.end(), [&](const Contraption& c) { return c.vehicleNetId == v->netId; })) continue;
         v->parent = &world.rootObject;
-        for (const Contraption& c : gContraptions) {
-            if (c.vehicleNetId != v->netId) continue;
-            const Planetoid* parent = BodyOf(world, c.netId);
-            const Plot* own = parent && parent->plots ? parent->plots->byId(c.plotId) : nullptr;
-            if (own) Pose(world, c, *parent, *own, *v);
-        }
         world.objects.push_back(std::move(v));
     }
     gPendingBodies.clear();
+    Contraption_Pose(world);
     Contraption_PutBack(world); // a load into a hosted game
 }
 
@@ -520,6 +540,7 @@ void Contraption_LoadDone(Scene& world) {
 #include <string>
 #include "rotationplot.h"
 #include "unit_helpers.h"
+#include "world.h"
 
 namespace {
 constexpr uint64_t kBody = 900;
@@ -753,9 +774,63 @@ TEST(Contraption, APlotWithALiftedLoadCannotLeave) {
     EXPECT_EQ(Contraption_All().size(), 1u);
     r.run(200);
     EXPECT_TRUE(Contraption_ReleasePlot(kBody, 8u)) << "another plot";
+    EXPECT_FALSE(Contraption_ReleasePlot(kBody, 7u)) << "extended: the load would be stranded";
+    Contraption c = r.record();
+    EXPECT_FALSE(Contraption_Disassemble(*r.plot, c)) << "nor is the drive released";
+    r.plot->remove(2); // power off: it comes back
+    r.run(100);
     EXPECT_EQ(Contraption_All().size(), 1u);
     EXPECT_TRUE(Contraption_ReleasePlot(kBody, 7u));
     EXPECT_TRUE(Contraption_All().empty()) << "the idle drive is dropped with its plot";
+}
+
+TEST(Contraption, ALiftedBodyIsPosedOnASpinningParentBeforeTheStep) {
+    Rig r;
+    ASSERT_TRUE(r.assemble());
+    r.body->spin = { 0.0f, 30.0f, 0.0f };
+    r.run(30);
+    const Planetoid* v = Planetoid::findNet(r.record().vehicleNetId);
+    ASSERT_NE(v, nullptr);
+    const DVec3 local = r.plot->origin + DVec3(r.plot->east) * ((double)r.record().progress / kContraptionUnit * kCellSize);
+    const DVec3 was = v->worldPos;
+    advanceBodies(r.world, 1.0f);
+    Contraption_Pose(r.world); // what main.cpp does before the player and the drives step
+    EXPECT_LT((v->worldPos - r.body->toWorldD(local)).length(), 1e-3);
+    EXPECT_GT((v->worldPos - was).length(), 1.0) << "the parent did turn";
+}
+
+TEST(Contraption, ADamagedSaveDropsBadIndicesAndIdlesARecordWithNoBody) {
+    Rig r;
+    ASSERT_TRUE(r.assemble());
+    r.run(30);
+    const uint64_t vid = r.record().vehicleNetId;
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    Contraption_SaveBodies(f);
+    fflush(f);
+    rewind(f);
+    for (const bool body : { true, false }) {
+        Contraption_Reset();
+        r.world.objects.resize(1);
+        if (body) {
+            char tok[64] = {};
+            ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+            ASSERT_TRUE(Contraption_LoadBodyLine(tok, f));
+        }
+        // parts: a dead slot (0), the cube (1), the cube again and one past the end
+        ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 0 0 1 0.1 4 0 1 1 99 1 200 0 " + std::to_string(vid)));
+        Contraption_LoadDone(r.world);
+        if (body) {
+            EXPECT_EQ(r.record().parts, (std::vector<int>{ 1 }));
+            r.run(300);
+            EXPECT_TRUE(r.cubeAt(3));
+        } else {
+            EXPECT_EQ(r.record().state, kContraptionIdle);
+            EXPECT_TRUE(r.record().parts.empty());
+            EXPECT_EQ(r.record().vehicleNetId, 0u);
+        }
+    }
+    fclose(f);
 }
 
 TEST(Contraption, TwoRunsMatchTickForTick) {

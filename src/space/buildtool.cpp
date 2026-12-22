@@ -1246,6 +1246,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (!pp || machineAim.part >= (int)pp->parts.size() || pp->parts[machineAim.part].type != PartType::Piston) return;
         if (const Contraption* reg = Contraption_Find(pb->netId, pp->id, machineAim.part)) {
             if (reg->state != kContraptionIdle) { GameUI_Toast("The drive is holding a moving load"); return; }
+            if (reg->progress != 0) { GameUI_Toast("The drive is extended: cut its power and let it come back first"); return; }
             Contraption c = *reg;
             Contraption_Disassemble(*pp, c);
             GameUI_Toast("Released");

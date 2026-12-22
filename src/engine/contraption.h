@@ -57,7 +57,8 @@ struct Contraption {
 // (#3839) Register the piston at `anchor` as a drive. False, with the reason in `why`, when what stands in front of it
 // cannot be moved. Registering an already registered drive returns it.
 bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out, const char** why = nullptr);
-// (#3839) Drop an idle drive's record. False when there is none or it is moving.
+// (#3839) Drop an idle, retracted drive's record. False when there is none, it is moving or it is extended (releasing it
+// there would strand the load).
 bool Contraption_Disassemble(Plot& pl, Contraption& c);
 const Contraption* Contraption_Find(uint64_t netId, uint32_t plotId, int anchor);
 const std::vector<Contraption>& Contraption_All(); // in key order (netId, plot, drive)
@@ -65,12 +66,15 @@ void Contraption_Reset();                          // a new world or load
 // (#3839) One sim tick: every drive in key order lifts, moves (stopping while something is in the way: terrain, parts,
 // other bodies, the player) or lands. Main thread only.
 void Contraption_UpdateWorld(Scene& world);
+// (#3839) Every lifted body put where its parent has turned to. Main calls it each sim step once the bodies and stations
+// have moved, before the player or a drive looks at them.
+void Contraption_Pose(Scene& world);
 // (#3839) Offline only until slice (c): while hosting or joined, put every lifted body back where it was lifted, without
 // moving it (a body whose cells were filled meanwhile stays lifted and is retried). Nothing otherwise. The host calls it
 // before a joining client is sent anything; UpdateWorld and a load call it too.
 void Contraption_PutBack(Scene& world);
-// (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load; otherwise
-// its idle drives are dropped (their keys name a plot that is gone) and true.
+// (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load or is
+// extended; otherwise its drives are dropped (their keys name a plot that is gone) and true.
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);
 // (#3839) Where the player is told why a drive will not lift (set by the game; unset in tests).
 inline std::function<void(const char*)> gContraptionNotice;
