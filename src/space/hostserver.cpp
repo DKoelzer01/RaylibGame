@@ -1,6 +1,7 @@
 #include "hostserver.h"
 #include "headless.h"
 #include "conjurefield.h"
+#include "compress_safe.h"
 #include "researchgate.h"
 #include "netinterest.h"
 #include "netguard.h"
@@ -3022,7 +3023,7 @@ namespace {
                 SyncItem& s = job.items[job.order[job.cur]];
                 if (!s.packed) { // its turn: compress it now (a few ms for a busy region)
                     int z = 0;
-                    unsigned char* c = s.bytes.empty() ? nullptr : CompressData(s.bytes.data(), (int)s.bytes.size(), &z);
+                    unsigned char* c = s.bytes.empty() ? nullptr : CompressSafe(s.bytes.data(), (int)s.bytes.size(), &z);
                     if (c) { s.bytes.assign(c, c + z); MemFree(c); }
                     s.packed = true;
                 }
