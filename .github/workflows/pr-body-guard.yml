@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# (#5201) One run per PR: a newer event (a push or a text edit) cancels the older run, which no longer needs a runner.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   guard:
     name: No closing keywords

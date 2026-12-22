@@ -1,12 +1,14 @@
 #include "caravan.h"
 #include "gamerng.h"
 #include "net.h"
+#include "netproto.h"
 #include "player.h"
 #include "plots.h"
 #include "scene.h"
 #include "world.h"
 #include "worldtypes.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -18,6 +20,7 @@ namespace {
     DVec3 standLocal{};
     bool barterOpen = false, force = false;
     int64_t tradesDone = 0;
+    uint32_t stateRev = 1, mirrorSeq = 0; // (#3781) the host's change counter; the last seq a client applied
     TradeGoodsTable goods;
 
     // What the caravan carries: a fresh table of the tier 1 goods (a trader that comes by foot carries the cheap stuff).
@@ -48,14 +51,14 @@ void Caravan_Update(Scene& world, float dt) {
     standBody = b->id; standLocal = b->plots->plots.front()->origin;
     LoadStock();
     nextVisit = now + VisitGap();
-    force = false;
+    force = false; ++stateRev;
     printf("caravan: visit %u stands on %s until world time %.0f (next in %.0f min)\n", visitId, b->name.c_str(), visitEnd, (nextVisit - now) / 60.0);
 }
 
 void Caravan_Reset() {
     nextVisit = -1.0; visitStart = -1.0; visitEnd = -1.0; visitId = 0;
     standBody = 0; standLocal = DVec3{};
-    barterOpen = false; force = false; tradesDone = 0;
+    barterOpen = false; force = false; tradesDone = 0; stateRev = 1; mirrorSeq = 0;
     LoadStock();
 }
 
@@ -104,9 +107,11 @@ double Caravan_NextVisit() { return nextVisit; }
 uint64_t Caravan_StandBody() { return standBody; }
 DVec3 Caravan_StandPoint() { return standLocal; }
 
+bool Caravan_NearStand(uint64_t bodyId, DVec3 local) {
+    return Caravan_VisitActive() && standBody != 0 && bodyId == standBody && (local - standLocal).length() <= kCaravanNearMeters;
+}
 bool Caravan_BarterAvailable() {
-    return Caravan_VisitActive() && player.nearest && player.nearest->id == standBody
-        && (player.nearest->toLocalD(player.position) - standLocal).length() <= kCaravanNearMeters;
+    return player.nearest && Caravan_NearStand(player.nearest->id, player.nearest->toLocalD(player.position));
 }
 
 bool Caravan_RequestBarter() {
@@ -129,10 +134,37 @@ TradeGoodsResult Caravan_Deal(int64_t* playerCopper, std::map<std::string, int64
     TradeGoodsResult r;
     if (!Caravan_VisitActive()) { r.reason = "no caravan here"; return r; }
     r = TradeGoods_Apply(goods, playerCopper, playerItems, side, item, qty);
-    if (r.ok) ++tradesDone;
+    if (r.ok) { ++tradesDone; ++stateRev; }
     return r;
 }
 
+uint32_t Caravan_StateRev() { return stateRev; }
+MsgCaravanState Caravan_StateMsg() {
+    MsgCaravanState m;
+    m.seq = stateRev; m.active = Caravan_VisitActive() && standBody != 0; m.visitId = visitId;
+    if (!m.active) return m; // no visit: nothing else to say
+    m.visitEnd = visitEnd; m.body = standBody; m.stand = standLocal;
+    for (const TradeGoodsEntry& e : goods.goods) { if (m.goods.size() >= kNetCaravanGoodsMax) break; m.goods.push_back({ e.item, e.stock }); }
+    return m;
+}
+void Caravan_ResetMirror() {
+    mirrorSeq = 0; visitStart = -1.0; visitEnd = -1.0; visitId = 0; standBody = 0; standLocal = DVec3{}; barterOpen = false;
+    LoadStock();
+}
+bool Caravan_ApplyMirror(const MsgCaravanState& m) {
+    if (m.seq <= mirrorSeq) return false;
+    mirrorSeq = m.seq;
+    visitId = m.visitId;
+    if (!m.active) { visitStart = -1.0; visitEnd = -1.0; barterOpen = false; return true; }
+    // (a visit lasts kCaravanVisitSeconds: an end further off than that is clamped, so a bad host cannot pin a visit open)
+    visitEnd = std::min(m.visitEnd, WorldTime() + kCaravanVisitSeconds); visitStart = visitEnd - kCaravanVisitSeconds; standBody = m.body; standLocal = m.stand;
+    LoadStock(); // the prices come from our own table; the stock from the host (a good it does not name is out)
+    for (TradeGoodsEntry& e : goods.goods) {
+        e.stock = 0;
+        for (const NetCaravanGood& g : m.goods) if (g.item == e.item) { e.stock = g.stock; break; }
+    }
+    return true;
+}
 void Caravan_ForceVisit() { force = true; }
 void Caravan_SetVisitForTests(double start, double end, uint32_t id, double next) {
     visitStart = start; visitEnd = end; visitId = id; nextVisit = next;
@@ -209,6 +241,64 @@ TEST(Caravan, BarterSeam) {
     EXPECT_FALSE(Caravan_RequestBarter());
     player.position = savedPos;
     player.nearest = saved;
+    Caravan_Reset();
+}
+
+TEST(Caravan, MirrorGivesAClientTheHostsVisit) { // (#3781)
+    Caravan_Reset();
+    Caravan_SetVisitForTests(WorldTime() - 5.0, WorldTime() + 300.0, 4, WorldTime() + 4000.0);
+    Caravan_SetStandForTests(77u, DVec3{ 5.0, 6.0, 7.0 });
+    int64_t copper = 100; std::map<std::string, int64_t> items;
+    const uint32_t rev0 = Caravan_StateRev();
+    ASSERT_TRUE(Caravan_Deal(&copper, &items, "sell", "stone", 3).ok);
+    EXPECT_GT(Caravan_StateRev(), rev0);                      // a deal is a change the clients hear
+    const MsgCaravanState msg = Caravan_StateMsg();
+    EXPECT_TRUE(msg.active); EXPECT_EQ(msg.body, 77u); EXPECT_EQ(msg.visitId, 4u);
+    Caravan_Reset();                                           // the "client": nothing yet
+    EXPECT_FALSE(Caravan_VisitActive());
+    EXPECT_TRUE(Caravan_ApplyMirror(msg));
+    EXPECT_TRUE(Caravan_VisitActive());
+    EXPECT_EQ(Caravan_VisitId(), 4u);
+    EXPECT_EQ(Caravan_StandBody(), 77u);
+    EXPECT_DOUBLE_EQ(Caravan_StandPoint().y, 6.0);
+    EXPECT_EQ(Caravan_StockOf("stone"), 17);
+    EXPECT_TRUE(Caravan_NearStand(77u, DVec3{ 5.0, 6.0, 12.0 }));
+    EXPECT_FALSE(Caravan_NearStand(77u, DVec3{ 5.0, 6.0, 40.0 }));
+    EXPECT_FALSE(Caravan_NearStand(78u, DVec3{ 5.0, 6.0, 7.0 }));
+    EXPECT_FALSE(Caravan_ApplyMirror(msg));                    // the same seq again: nothing changes
+    MsgCaravanState older = msg; older.seq = msg.seq - 1; older.goods[0].stock = 1;
+    EXPECT_FALSE(Caravan_ApplyMirror(older));                  // a late older state is ignored
+    EXPECT_EQ(Caravan_StockOf("stone"), 17);
+    MsgCaravanState newer = msg; ++newer.seq; for (NetCaravanGood& g : newer.goods) if (g.item == "stone") g.stock = 16;
+    EXPECT_TRUE(Caravan_ApplyMirror(newer));
+    EXPECT_EQ(Caravan_StockOf("stone"), 16);
+    MsgCaravanState gone; gone.seq = newer.seq + 1; gone.active = false;
+    EXPECT_TRUE(Caravan_ApplyMirror(gone));
+    EXPECT_FALSE(Caravan_VisitActive());
+    EXPECT_FALSE(Caravan_NearStand(77u, DVec3{ 5.0, 6.0, 7.0 }));
+    Caravan_Reset();
+}
+
+TEST(Caravan, MirrorResetLetsASecondHostWithALowerSeqIn) { // (#3781)
+    Caravan_Reset();
+    MsgCaravanState a; a.seq = 50; a.active = true; a.visitId = 1; a.visitEnd = WorldTime() + 100.0; a.body = 5; a.goods = { { "stone", 9 } };
+    ASSERT_TRUE(Caravan_ApplyMirror(a));
+    MsgCaravanState b = a; b.seq = 2; b.body = 6; b.goods = { { "stone", 3 } };
+    EXPECT_FALSE(Caravan_ApplyMirror(b));            // the same host: a lower seq is stale
+    Caravan_ResetMirror();                           // a disconnect or a new Welcome
+    EXPECT_FALSE(Caravan_VisitActive());
+    EXPECT_TRUE(Caravan_ApplyMirror(b));             // another host starts low
+    EXPECT_EQ(Caravan_StandBody(), 6u); EXPECT_EQ(Caravan_StockOf("stone"), 3);
+    MsgCaravanState far = b; far.seq = 3; far.visitEnd = WorldTime() + 1e9;
+    EXPECT_TRUE(Caravan_ApplyMirror(far));
+    EXPECT_LE(Caravan_VisitEnd(), WorldTime() + kCaravanVisitSeconds + 1.0); // clamped
+    Caravan_Reset();
+}
+
+TEST(Caravan, NoVisitSendsAnInactiveState) { // (#3781)
+    Caravan_Reset();
+    const MsgCaravanState m = Caravan_StateMsg();
+    EXPECT_FALSE(m.active); EXPECT_TRUE(m.goods.empty());
     Caravan_Reset();
 }
 

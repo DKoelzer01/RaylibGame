@@ -47,7 +47,7 @@ std::string Net_SendFailureSummary() {
 
 // Simulated conditions (#347): shared by both builds (the stub build simply never sends).
 namespace {
-struct Held { double due = 0.0; uint64_t order = 0; uint32_t conn = 0; bool reliable = false; std::vector<uint8_t> data; };
+struct Held { double due = 0.0; uint64_t order = 0; uint32_t conn = 0; bool reliable = false; int lane = 0; std::vector<uint8_t> data; };
 NetConditions defaultCond;
 std::unordered_map<uint32_t, NetConditions> linkCond;
 std::unordered_map<uint32_t, double> lastReliableDue;   // keeps reliable messages in order per connection
@@ -74,13 +74,13 @@ void ReadEnv() {
     if (const char* s = getenv("RAYLIBGAME_NET_SEED")) c.seed = (uint32_t)strtoul(s, nullptr, 10);
     if (c.active()) Net_SetConditions(c);
 }
-bool SendNow(uint32_t conn, const void* data, uint32_t size, bool reliable); // the real transport (below)
+bool SendNow(uint32_t conn, const void* data, uint32_t size, bool reliable, int lane); // the real transport (below)
 void FlushHeld() {
     const double now = NowMs();
     while (!held.empty() && held.front().due <= now) {
         Held h = std::move(held.front());
         held.pop_front();
-        SendNow(h.conn, h.data.data(), (uint32_t)h.data.size(), h.reliable);
+        SendNow(h.conn, h.data.data(), (uint32_t)h.data.size(), h.reliable, h.lane);
     }
 }
 }
@@ -98,17 +98,15 @@ void Net_ResetTraffic() { traffic.clear(); }
 // #327's test call: the default conditions, through the seeded layer (it was GNS's global fake lag and loss: not seedable).
 void Net_SetFakeConditions(int lagMs, float lossPercent) { NetConditions c = defaultCond; c.lagMs = (float)lagMs; c.lossPct = lossPercent; Net_SetConditions(c); }
 
-// (#3702) Deliberate send limits (#1033: the buffer filled during the join sync). Rates are GUESS; tune under
-// Net_SetFakeConditions. Buffer value is #776's (kept).
+// (#3702) The one send limit we set: the buffer (#776's value; #1033: it filled during the join sync). The send rates are
+// left at the GNS defaults (1.4.1: 128 KiB/s min, 1 MiB/s max; Net.SendRatesAreTheGnsDefaults reads them back).
 namespace netlimits {
-constexpr int32_t kSendBufferBytes = 8 * 1024 * 1024;        // 8 MiB per connection (kept from #776)
-constexpr int32_t kSendRateMinBytesPerSec = 64 * 1024;       // GUESS: 64 KiB/s floor
-constexpr int32_t kSendRateMaxBytesPerSec = 2 * 1024 * 1024; // GUESS: 2 MiB/s ceiling, above the 1 MiB/s join-sync budget
+constexpr int32_t kSendBufferBytes = 8 * 1024 * 1024; // 8 MiB per connection
 }
-NetSendLimits Net_SendLimits() { return { netlimits::kSendBufferBytes, netlimits::kSendRateMinBytesPerSec, netlimits::kSendRateMaxBytesPerSec }; }
+NetSendLimits Net_SendLimits() { return { netlimits::kSendBufferBytes }; }
 
 // Applies the conditions; true when the message was handled (held or dropped) instead of sent now.
-[[maybe_unused]] static bool Net_Condition(uint32_t conn, const void* data, uint32_t size, bool reliable) {
+[[maybe_unused]] static bool Net_Condition(uint32_t conn, const void* data, uint32_t size, bool reliable, int lane) {
     ReadEnv();
     const NetConditions& c = CondFor(conn);
     if (!c.active()) return false;
@@ -121,7 +119,7 @@ NetSendLimits Net_SendLimits() { return { netlimits::kSendBufferBytes, netlimits
     double due = NowMs() + std::max(0.0, delay);
     if (reliable) { double& last = lastReliableDue[conn]; due = std::max(due, last); last = due; }
     if (due > NowMs()) ++linkStats.delayed;
-    Held h{ due, heldOrder++, conn, reliable, std::vector<uint8_t>((const uint8_t*)data, (const uint8_t*)data + size) };
+    Held h{ due, heldOrder++, conn, reliable, lane, std::vector<uint8_t>((const uint8_t*)data, (const uint8_t*)data + size) };
     auto it = held.end();
     while (it != held.begin() && (it - 1)->due > due) --it;   // most land at the back
     held.insert(it, std::move(h));
@@ -143,6 +141,15 @@ uint64_t Net_ParseSteamAddress(const char* address) {
         id = id * 10 + (uint64_t)(c - '0');
     }
     return id;
+}
+
+// (#4758) The sync/bake bulk streamers go on the low-priority lane; every other message is gameplay. Pure logic.
+// SyncDone shares the data's lane: only one lane is ordered, and it must not arrive before the last SyncData.
+int Net_LaneForMsg(NetMsg m) {
+    switch (m) {
+    case NetMsg::SyncIndex: case NetMsg::SyncData: case NetMsg::SyncDone: case NetMsg::BakeData: return 1;
+    default: return 0;
+    }
 }
 
 #ifdef RAYLIBGAME_GNS
@@ -172,6 +179,7 @@ void OnStatus(SteamNetConnectionStatusChangedCallback_t* info) {
         // (#1868) the server learns of it now, not at its first message: a connection that stays silent still counts against
         // the limits and times out
         if (info->m_info.m_hListenSocket != k_HSteamListenSocket_Invalid) newIncoming.push_back(info->m_hConn);
+        Net_SetLanes(info->m_hConn);
         break;
     case k_ESteamNetworkingConnectionState_ClosedByPeer:
     case k_ESteamNetworkingConnectionState_ProblemDetectedLocally:
@@ -187,6 +195,12 @@ SteamNetworkingConfigValue_t StatusOption() {
     opt.SetPtr(k_ESteamNetworkingConfig_Callback_ConnectionStatusChanged, (void*)OnStatus);
     return opt;
 }
+}
+
+// (#4758) Two lanes: gameplay priority 0, streaming priority 10 (larger = sent later). Strict priority, so weights NULL.
+void Net_SetLanes(uint32_t conn) {
+    const int prios[2] = { 0, 10 };
+    SteamNetworkingSockets()->ConfigureConnectionLanes(conn, 2, prios, nullptr);
 }
 
 bool Net_Available() { return true; }
@@ -240,9 +254,20 @@ int Net_ConnectionCount() { return (int)connected.size(); }
 
 namespace {
 int reliableFailures = 0;
-bool SendNow(uint32_t conn, const void* data, uint32_t size, bool reliable) {
+bool SendNow(uint32_t conn, const void* data, uint32_t size, bool reliable, int lane) {
     if (!initialised) return false;
-    const EResult r = SteamNetworkingSockets()->SendMessageToConnection(conn, data, size, reliable ? k_nSteamNetworkingSend_Reliable : k_nSteamNetworkingSend_Unreliable, nullptr);
+    const int flags = reliable ? k_nSteamNetworkingSend_Reliable : k_nSteamNetworkingSend_Unreliable;
+    EResult r;
+    if (lane != 0) { // (#4758) SendMessageToConnection cannot carry a lane; a message can (m_idxLane)
+        SteamNetworkingMessage_t* msg = SteamNetworkingUtils()->AllocateMessage((int)size);
+        if (!msg) { Net_NoteSendRefused(conn, data, size, reliable, "InvalidParam (lane)"); return false; }
+        memcpy(msg->m_pData, data, size); msg->m_cbSize = size; msg->m_conn = conn; msg->m_nFlags = flags; msg->m_idxLane = (uint16_t)lane;
+        int64 res = 0; // SendMessages returns void and takes ownership of msg: the result is a message number, or a negative EResult
+        SteamNetworkingSockets()->SendMessages(1, &msg, &res);
+        r = res < 0 ? (EResult)(-res) : k_EResultOK;
+    } else {
+        r = SteamNetworkingSockets()->SendMessageToConnection(conn, data, size, flags, nullptr);
+    }
     if (r == k_EResultOK) return true;
     if (reliable) ++reliableFailures;
     const char* why = r == k_EResultLimitExceeded ? "LimitExceeded (the send queue is full)" : r == k_EResultNoConnection ? "NoConnection"
@@ -276,11 +301,11 @@ uint32_t Net_PendingBytes(uint32_t conn) {
     return pending + (uint32_t)std::max(0, st.m_cbPendingReliable + st.m_cbPendingUnreliable + st.m_cbSentUnackedReliable);
 }
 
-bool Net_Send(uint32_t conn, const void* data, uint32_t size, bool reliable) {
+bool Net_Send(uint32_t conn, const void* data, uint32_t size, bool reliable, int lane) {
     if (!initialised) return false;
     { NetTraffic& t = traffic[conn]; t.sentBytes += size; ++t.sentMsgs; } // (#348)
-    if (Net_Condition(conn, data, size, reliable)) return true; // held or dropped (#347)
-    return SendNow(conn, data, size, reliable);
+    if (Net_Condition(conn, data, size, reliable, lane)) return true; // held or dropped (#347)
+    return SendNow(conn, data, size, reliable, lane);
 }
 
 int Net_Receive(std::vector<NetMessage>& out, int max) {
@@ -302,7 +327,7 @@ int Net_Receive(std::vector<NetMessage>& out, int max) {
 void Net_Close(uint32_t conn) {
     if (!initialised) return;
     for (auto it = held.begin(); it != held.end();) { // what is still held goes out now, ahead of the close (#347)
-        if (it->conn == conn) { SendNow(conn, it->data.data(), (uint32_t)it->data.size(), it->reliable); it = held.erase(it); } else ++it;
+        if (it->conn == conn) { SendNow(conn, it->data.data(), (uint32_t)it->data.size(), it->reliable, it->lane); it = held.erase(it); } else ++it;
     }
     linkCond.erase(conn); lastReliableDue.erase(conn);
     connected.erase(conn);
@@ -312,7 +337,7 @@ void Net_Close(uint32_t conn) {
 
 #else // built without ENABLE_GNS: stubs
 
-namespace { bool SendNow(uint32_t, const void*, uint32_t, bool) { return false; } }
+namespace { bool SendNow(uint32_t, const void*, uint32_t, bool, int) { return false; } }
 bool Net_Available() { return false; }
 bool Net_Init(std::string& error) { error = "built without ENABLE_GNS"; return false; }
 void Net_Shutdown() {}
@@ -324,7 +349,8 @@ bool Net_QueueStatus(uint32_t, NetQueueStatus&) { return false; }
 bool Net_IsConnected(uint32_t) { return false; }
 void Net_TakeNewIncoming(std::vector<uint32_t>&) {}
 int Net_ConnectionCount() { return 0; }
-bool Net_Send(uint32_t, const void*, uint32_t, bool) { return false; }
+bool Net_Send(uint32_t, const void*, uint32_t, bool, int) { return false; }
+void Net_SetLanes(uint32_t) {}
 int Net_Receive(std::vector<NetMessage>&, int) { return 0; }
 void Net_Close(uint32_t) {}
 std::string Net_RemoteAddress(uint32_t) { return ""; }
@@ -389,13 +415,81 @@ TEST(Net, SteamAddressConnectReturnsZero) {
     EXPECT_EQ(Net_Connect("steam:"), 0u);
     EXPECT_EQ(Net_Connect("10.0.0.1:27015"), 0u);
 }
-// (#3702) The send limits are deliberate: the buffer is #776's 8 MiB, the rates are pinned guesses with a floor below the ceiling.
-TEST(Net, SendLimitsAreDeliberate) {
-    const NetSendLimits l = Net_SendLimits();
-    EXPECT_EQ(l.sendBufferBytes, 8 * 1024 * 1024);
-    EXPECT_EQ(l.sendRateMinBytesPerSec, 64 * 1024);
-    EXPECT_EQ(l.sendRateMaxBytesPerSec, 2 * 1024 * 1024);
-    EXPECT_LT(l.sendRateMinBytesPerSec, l.sendRateMaxBytesPerSec);
-    EXPECT_GT(l.sendBufferBytes, 0);
+// (#3702) The send buffer is deliberate: #776's 8 MiB.
+TEST(Net, SendLimitsAreDeliberate) { EXPECT_EQ(Net_SendLimits().sendBufferBytes, 8 * 1024 * 1024); }
+// (#4758) Only the sync/bake bulk streamers are lane 1; everything else is gameplay (lane 0).
+TEST(Net, LaneForMsg) {
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncIndex), 1);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncData), 1);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::BakeData), 1);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::Hello), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::Input), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::PlayerState), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncWant), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncDone), 1);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::BakeWant), 0);
 }
+#ifdef RAYLIBGAME_GNS
+#include <thread>
+// (#3702) We set no send rates, so these are GNS's own. A failure means a GNS change (or a new override) moved them: the
+// 1 MiB/s maximum equals the join sync's default budget (hostserver.cpp SyncRate).
+TEST(Net, SendRatesAreTheGnsDefaults) {
+    std::string error;
+    ASSERT_TRUE(Net_Init(error)) << error;
+    const auto read = [](ESteamNetworkingConfigValue name) {
+        int32 value = 0;
+        size_t size = sizeof value;
+        ESteamNetworkingConfigDataType type{};
+        EXPECT_GT(SteamNetworkingUtils()->GetConfigValue(name, k_ESteamNetworkingConfig_Global, 0, &type, &value, &size), 0);
+        return value;
+    };
+    EXPECT_EQ(read(k_ESteamNetworkingConfig_SendRateMin), 128 * 1024);
+    EXPECT_EQ(read(k_ESteamNetworkingConfig_SendRateMax), 1024 * 1024);
+    EXPECT_EQ(read(k_ESteamNetworkingConfig_SendBufferSize), Net_SendLimits().sendBufferBytes);
+    Net_Shutdown();
+}
+// (#4758) Over GNS loopback with 10% packet loss: each lane delivers in its own send order, so SyncDone arrives after
+// every SyncData. Nothing is asserted about the order between lanes: there is none.
+TEST(Net, EachLaneStaysOrderedUnderLoss) {
+    std::string error;
+    ASSERT_TRUE(Net_Init(error)) << error;
+    ASSERT_TRUE(Net_Host(27987));
+    const uint32_t client = Net_Connect("127.0.0.1:27987");
+    ASSERT_NE(client, 0u);
+    const auto wait = [](const auto& done) {
+        const double until = NowMs() + 30000.0;
+        while (!done() && NowMs() < until) { Net_Poll(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        return done();
+    };
+    std::vector<uint32_t> incoming;
+    ASSERT_TRUE(wait([&] { Net_TakeNewIncoming(incoming); return !incoming.empty() && Net_IsConnected(client); }));
+    const uint32_t server = incoming.front();
+    SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Send, 10.0f);
+    constexpr int kData = 40;
+    for (int i = 0; i <= kData; ++i) { // SyncData..., then SyncDone; a gameplay message beside each
+        const NetMsg bulk = i < kData ? NetMsg::SyncData : NetMsg::SyncDone;
+        std::vector<uint8_t> data(1000, 0);
+        data[0] = (uint8_t)bulk; data[1] = (uint8_t)i;
+        EXPECT_TRUE(Net_Send(server, data.data(), (uint32_t)data.size(), true, Net_LaneForMsg(bulk)));
+        const uint8_t play[2] = { (uint8_t)NetMsg::Chat, (uint8_t)i };
+        EXPECT_TRUE(Net_Send(server, play, sizeof play, true, Net_LaneForMsg(NetMsg::Chat)));
+    }
+    std::vector<int> bulkSeen, playSeen;
+    const bool all = wait([&] {
+        std::vector<NetMessage> in;
+        Net_Receive(in, 256);
+        for (const NetMessage& m : in)
+            if (m.conn == client && m.data.size() >= 2) (m.data[0] == (uint8_t)NetMsg::Chat ? playSeen : bulkSeen).push_back(m.data[1]);
+        return bulkSeen.size() > kData && playSeen.size() > kData;
+    });
+    SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Send, 0.0f);
+    Net_Close(client); Net_Close(server);
+    Net_Shutdown();
+    ASSERT_TRUE(all) << bulkSeen.size() << " bulk, " << playSeen.size() << " gameplay";
+    std::vector<int> sent(kData + 1);
+    for (int i = 0; i <= kData; ++i) sent[i] = i;
+    EXPECT_EQ(bulkSeen, sent);
+    EXPECT_EQ(playSeen, sent);
+}
+#endif
 #endif

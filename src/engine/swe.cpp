@@ -92,9 +92,12 @@ Grid::Grid(const Config& c) : cfg(c) {
     b.assign(cols, 0);
     h.assign(cols, 0);
     outSum.assign(cols, 0);
-    qx.assign(fx, 0); qnx.assign(fx, 0); ux.assign(fx, 0); unx.assign(fx, 0); tx.assign(fx, 0);
-    qy.assign(fy, 0); qny.assign(fy, 0); uy.assign(fy, 0); uny.assign(fy, 0); ty.assign(fy, 0);
+    fed.assign(cols, 0);
+    qx.assign(fx, 0); ux.assign(fx, 0); tx.assign(fx, 0);
+    qy.assign(fy, 0); uy.assign(fy, 0); ty.assign(fy, 0);
     int tiles = tilesX * tilesY;
+    slotFaces = (size_t)2 * cfg.tileSize * (cfg.tileSize + 1);
+    procSlot.assign(tiles, 0);
     active.assign(tiles, 1);                       // the first substep looks at everything
     tileSpeed.assign(tiles, 0);
     tileLeft.assign(tiles, 0);
@@ -111,6 +114,7 @@ Grid::Grid(const Config& c) : cfg(c) {
 
 void Grid::wake(int i, int j) {
     active[tileOf(i, j)] = 1;
+    fed[idx(i, j)] = 1;                            // (#4903) and is no film left alone
     dirtyCol(i, j);                                // every edit wakes what it touched (#4908: and its hash block)
 }
 
@@ -162,7 +166,7 @@ void Grid::fillToLevelUm(int64_t surfaceUm) {
 }
 
 void Grid::clearFlow() {
-    for (auto* v : { &ux, &uy, &qx, &qy, &unx, &uny, &qnx, &qny }) std::fill(v->begin(), v->end(), 0);
+    for (auto* v : { &ux, &uy, &qx, &qy }) std::fill(v->begin(), v->end(), 0);
     std::fill(tx.begin(), tx.end(), 0); std::fill(ty.begin(), ty.end(), 0);
     std::fill(active.begin(), active.end(), 1);
     for (int t = 0; t < tilesX * tilesY; ++t) dirtyTile(t);
@@ -204,6 +208,86 @@ void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
     }
     int t = tileOf(std::min(i, cfg.nx - 1), std::min(j, cfg.ny - 1)); // the CFL cache sees the new speed at once
     tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (vE9 < 0 ? -vE9 : vE9) / 1000);
+}
+
+bool Grid::absorb(const Grid& o, int di, int dj) {
+    const int S = cfg.tileSize;
+    if (o.cfg.tileSize != S || di < 0 || dj < 0 || di % S || dj % S || di + o.cfg.nx > cfg.nx || dj + o.cfg.ny > cfg.ny) return false;
+    copyFrom(o, 0, 0, o.cfg.nx, o.cfg.ny, di, dj);
+    return true;
+}
+
+bool Grid::stillColumn(int i, int j) const {
+    const size_t x = (size_t)j * (cfg.nx + 1) + i, y = idx(i, j), n = y + cfg.nx;   // west, south and north face; east: x + 1
+    return h[y] == 0 && (ux[x] | qx[x] | ux[x + 1] | qx[x + 1] | uy[y] | qy[y] | uy[n] | qy[n]) == 0;
+}
+
+bool Grid::still() const {
+    if (!sources.empty()) return false;
+    for (int j = 0; j < cfg.ny; ++j)
+        for (int i = 0; i < cfg.nx; ++i)
+            if (!stillColumn(i, j)) return false;
+    return true;
+}
+
+bool Grid::crop(const Grid& o, int x0, int y0) {
+    const int S = cfg.tileSize, x1 = x0 + cfg.nx, y1 = y0 + cfg.ny;
+    if (o.cfg.tileSize != S || x0 < 0 || y0 < 0 || x0 % S || y0 % S || x1 > o.cfg.nx || y1 > o.cfg.ny) return false;
+    for (int s = 0; s < 4; ++s)
+        if (cfg.spongeCols[s] || o.cfg.spongeCols[s]) return false;
+    auto in = [&](int i, int j) { return i >= x0 && i < x1 && j >= y0 && j < y1; };
+    for (const Source& s : o.sources)
+        if (!in((int)(s.col % o.cfg.nx), (int)(s.col / o.cfg.nx))) return false;
+    for (int j = 0; j < o.cfg.ny; ++j)
+        for (int i = 0; i < o.cfg.nx; ++i)
+            if (!in(i, j) && !o.stillColumn(i, j)) return false;
+    copyFrom(o, x0, y0, cfg.nx, cfg.ny, 0, 0);
+    return true;
+}
+
+void Grid::copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj) {
+    const int onx = o.cfg.nx, nx = cfg.nx, S = cfg.tileSize;
+    for (int j = 0; j < d; ++j)
+        for (int i = 0; i < w; ++i) {
+            const size_t k = idx(i + di, j + dj), a = o.idx(i + si, j + sj);
+            b[k] = o.b[a];
+            h[k] = o.h[a];
+            wake(i + di, j + dj);
+            fed[k] = o.fed[a];                     // (#4903) a copy feeds nothing
+        }
+    for (int j = 0; j < d; ++j)
+        for (int i = 0; i <= w; ++i) {
+            const size_t k = (size_t)(j + dj) * (nx + 1) + i + di, a = (size_t)(j + sj) * (onx + 1) + i + si;
+            ux[k] = o.ux[a]; qx[k] = o.qx[a];
+        }
+    for (int j = 0; j <= d; ++j)
+        for (int i = 0; i < w; ++i) {
+            const size_t k = (size_t)(j + dj) * nx + i + di, a = (size_t)(j + sj) * onx + i + si;
+            uy[k] = o.uy[a]; qy[k] = o.qy[a];
+        }
+    // the copy's east and north edge faces are the west / south faces of the columns past it (their hash blocks)
+    for (int j = 0; j < d; ++j) dirtyCol(std::min(w + di, nx - 1), j + dj);
+    for (int i = 0; i < w; ++i) dirtyCol(i + di, std::min(d + dj, cfg.ny - 1));
+    for (const Source& s : o.sources) {
+        const int i = (int)(s.col % onx) - si, j = (int)(s.col / onx) - sj;
+        if (i < 0 || j < 0 || i >= w || j >= d) continue;    // crop refuses these
+        const int64_t col = (int64_t)idx(i + di, j + dj);
+        auto it = std::lower_bound(sources.begin(), sources.end(), col, [](const Source& q, int64_t c) { return q.col < c; });
+        if (it != sources.end() && it->col == col) *it = Source{ col, s.rateMm3s, s.accMm3Us };
+        else sources.insert(it, Source{ col, s.rateMm3s, s.accMm3Us });
+    }
+    for (int y = 0; y * S < d; ++y)
+        for (int x = 0; x * S < w; ++x) {
+            const int nt = (y + dj / S) * tilesX + x + di / S;
+            tileSpeed[nt] = std::max(tileSpeed[nt], o.tileSpeed[(y + sj / S) * o.tilesX + x + si / S]);
+            active[nt] = 1;
+        }
+    led.edits += o.led.edits; led.sourced += o.led.sourced; led.sunk += o.led.sunk; led.leftEdges += o.led.leftEdges;
+    led.seam += o.led.seam; led.spongeIn += o.led.spongeIn; led.spongeOut += o.led.spongeOut;
+    led.evaporated += o.led.evaporated;
+    filmUs = std::max(filmUs, o.filmUs);           // (#4903) the same in all of Sites' grids (startFilmClock)
+    nSub = std::max(nSub, o.nSub);
+    simUs = std::max(simUs, o.simUs);
 }
 
 void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm) {
@@ -477,6 +561,11 @@ void Grid::substep(int64_t dtUs) {
 
     const int64_t tB = prof ? NowNs() : 0;
     buildProcessedList();
+    // (#4903) a scratch slot per processed tile (see fnew); its old contents are never read (the momentum pass writes every
+    // face of its slot before the transfer pass reads it)
+    const size_t need = proc.size() * slotFaces;
+    if (need > fnew.size() || need * 4 < fnew.size()) std::vector<FaceNew>(need).swap(fnew);
+    for (size_t k = 0; k < proc.size(); ++k) procSlot[proc[k]] = (int32_t)k;
     if (!sponge.empty()) hashOk = false;           // (#4908) its running means move every substep (see stateHash)
     if (prof) { prof->buildNs += NowNs() - tB; prof->tilesProc += (int64_t)proc.size(); ++prof->substeps; }
     forParts(0, [this](int t) { passVelocity(t); });
@@ -490,6 +579,7 @@ void Grid::substep(int64_t dtUs) {
     for (int t : proc) { led.leftEdges += tileLeft[t]; tileLeft[t] = 0; }
     applySources();
     applySponge();
+    dryFilms();
     if (prof) prof->ledgerNs += NowNs() - tL;
     ++nSub;
     simUs += dtUs;
@@ -552,6 +642,9 @@ void Grid::passMomentum(int t) {
     auto QY = [&](int i, int j) { return qy[(size_t)j * nx + i]; };
     auto UY = [&](int i, int j) { return uy[(size_t)j * nx + i]; };
     const int64_t umax = vmax * 1000000;    // mm/s -> 1e-9 m/s
+    FaceNew* const fn = slotOf(t);          // (#4903) x faces at (j - y0) * (S + 1) + i - x0, y faces after S * (S + 1)
+    const int S = cfg.tileSize;
+    FaceNew* const fnY = fn + (size_t)S * (S + 1);
     int64_t uNew = 0;                       // the velocity of the face just updated (out-parameter of update/edgeQ)
 
     // Interior face update shared by both directions (Stelling & Duinmeijer 2003, momentum-conservative upwind
@@ -617,8 +710,7 @@ void Grid::passMomentum(int t) {
                 if (j + 1 < ny) adv += (i128)std::min<int64_t>(pN, 0) * (UX(i, j + 1) - u);
                 q = update(hW, hE, u, adv);
             }
-            unx[f] = uNew;
-            qnx[f] = q;
+            fn[(size_t)(j - y0) * (S + 1) + (i - x0)] = FaceNew{ uNew, q };
             tx[f] = (int32_t)RoundShift(kT * q);
         }
     // y-faces
@@ -642,8 +734,7 @@ void Grid::passMomentum(int t) {
                 if (i + 1 < nx) adv += (i128)std::min<int64_t>(pE, 0) * (UY(i + 1, j) - v);
                 q = update(hS, hN, v, adv);
             }
-            uny[f] = uNew;
-            qny[f] = q;
+            fnY[(size_t)(j - y0) * S + (i - x0)] = FaceNew{ uNew, q };
             ty[f] = (int32_t)RoundShift(kT * q);
         }
 }
@@ -669,6 +760,9 @@ void Grid::passTransfer(int t) {
     const size_t sx = (size_t)nx + 1;
     bool any = false;
     int64_t left = 0;
+    const int S = cfg.tileSize;
+    const FaceNew* const fn = slotOf(t);    // (#4903) the momentum pass's results for this tile's faces
+    const FaceNew* const fnY = fn + (size_t)S * (S + 1);
     auto limit = [&](int64_t& q, int64_t& u, int32_t& T, size_t giver) {
         int64_t want = outSum[giver], have = h[giver];
         if (T != 0 && want > have) {
@@ -680,7 +774,8 @@ void Grid::passTransfer(int t) {
     for (int j = y0; j < y1; ++j)
         for (int i = x0; i < fx1; ++i) {
             size_t f = (size_t)j * sx + i;
-            int64_t q = qnx[f], u = unx[f];
+            const FaceNew& r = fn[(size_t)(j - y0) * (S + 1) + (i - x0)];
+            int64_t q = r.q, u = r.u;
             int32_t T = tx[f];
             if (i == 0) { if (T != 0) limit(q, u, T, idx(0, j)); left += T < 0 ? -(int64_t)T : 0; }
             else if (i == nx) { if (T != 0) limit(q, u, T, idx(nx - 1, j)); left += T > 0 ? T : 0; }
@@ -693,7 +788,8 @@ void Grid::passTransfer(int t) {
     for (int j = y0; j < fy1; ++j)
         for (int i = x0; i < x1; ++i) {
             size_t f = (size_t)j * nx + i;
-            int64_t q = qny[f], u = uny[f];
+            const FaceNew& r = fnY[(size_t)(j - y0) * S + (i - x0)];
+            int64_t q = r.q, u = r.u;
             int32_t T = ty[f];
             if (j == 0) { if (T != 0) limit(q, u, T, idx(i, 0)); left += T < 0 ? -(int64_t)T : 0; }
             else if (j == ny) { if (T != 0) limit(q, u, T, idx(i, ny - 1)); left += T > 0 ? T : 0; }
@@ -705,6 +801,11 @@ void Grid::passTransfer(int t) {
         }
     tileLeft[t] = left;
     if (any) active[t] = 1;
+}
+
+int64_t Grid::colSpeed(size_t k, int i, int j) const {
+    const int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * h[k]));                      // sqrt(g h), um/s
+    return c + std::max(Abs64(ux[(size_t)j * (cfg.nx + 1) + i]), Abs64(uy[k])) / 1000;   // um/s
 }
 
 // Pass D: continuity per column (sum of its four faces' transfers), the tile's activity and its CFL speed.
@@ -724,11 +825,10 @@ void Grid::passColumns(int t) {
             // CFL speed from the column's depth and the faces it owns (west, south): a function of what this tile
             // writes only, so the cache is the same whichever tiles sleep.
             int64_t d = h[k];
-            if (d > 0) {
-                int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));            // sqrt(g h), um/s
-                int64_t um = std::max(Abs64(ux[(size_t)j * sx + i]), Abs64(uy[(size_t)j * nx + i])) / 1000; // um/s
-                smax = std::max(smax, c + um);
-            }
+            if (d > 0) smax = std::max(smax, colSpeed(k, i, j));
+            // (#4903) water moved through the column (see dryFilms). Not its velocity: a stalled sheet keeps one that moves
+            // nothing. A skipped tile's columns moved none
+            if ((tx[(size_t)j * sx + i] | tx[(size_t)j * sx + i + 1] | ty[k] | ty[k + nx]) != 0) fed[k] = 1;
         }
     tileSpeed[t] = smax;
     if (changed) active[t] = 1;
@@ -786,6 +886,7 @@ void Grid::applySponge() {
         const int64_t fQ = (int64_t)std::min<i128>((i128)1 << 32, (((i128)s.rateE6 * dt) << 32) / (i128)1000000000000ll);
         const size_t k = (size_t)s.col;
         const int i = (int)(s.col % nx), j = (int)(s.col / nx);
+        fed[k] = 1;                                // (#4903) the reach beyond the edge feeds it
         bool changed = false;
         int64_t d = h[k];
         int64_t dh = MulQ32(s.hRef - d * 65536, fQ) / 65536;
@@ -837,11 +938,81 @@ void Grid::applySources() {
         int i = (int)(s.col % cfg.nx), j = (int)(s.col / cfg.nx);
         int t = tileOf(i, j);
         active[t] = 1;
+        fed[(size_t)s.col] = 1;                    // (#4903)
         dirtyCol(i, j);                            // (#4908)
         // keep the tile's CFL cache current (the source changed a depth after pass D)
         int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
         tileSpeed[t] = std::max(tileSpeed[t], c);
     }
+}
+
+// (#4903) Films dry up: see swe.h. At a window's end, over the tiles with water (tileSpeed 0: none, asleep or not): first
+// which columns dry, from the depths before any of them does, then the loss. Each part writes only its own tiles'
+// columns, so the split over the pool changes nothing; the ledger and the hash marks follow in tile order. A dry tile's
+// marks stay as they are: water reaches a column only by ways that mark it.
+void Grid::dryFilms() {
+    filmUs += curDtUs;
+    if (filmUs < kFilmDryWindowUs) return;
+    filmUs %= kFilmDryWindowUs;
+    if (!cfg.dryFilms) return;
+    constexpr int kSerialTiles = 8;
+    constexpr int32_t loss = (int32_t)(kFilmDryUmPerS * kFilmDryWindowUs / 1000000);
+    constexpr int32_t film = kFilmDryUm;
+    const int32_t eps = cfg.wetEpsUm;
+    const int nx = cfg.nx, ny = cfg.ny, S = cfg.tileSize;
+    std::vector<int> wet;
+    for (int t = 0; t < tilesX * tilesY; ++t)
+        if (tileSpeed[t] > 0) wet.push_back(t);
+    std::vector<int64_t> lost(wet.size(), 0);
+    auto each = [&](auto&& perTile) {                             // perTile(index in wet)
+        const int n = (int)wet.size(), threads = jobs ? (int)jobs->threadCount() + 1 : 1;
+        if (threads <= 1 || n < kSerialTiles) { for (int k = 0; k < n; ++k) perTile(k); return; }
+        const int parts = std::min(threads, n);
+        ParallelParts(*jobs, parts, [&](int p) {
+            for (int k = (int)((int64_t)n * p / parts), e = (int)((int64_t)n * (p + 1) / parts); k < e; ++k) perTile(k);
+        }, 0.0f, JobTag::Fluid);
+    };
+    auto columns = [&](int t, auto&& f) {                         // f(column index, i, j)
+        const int x0 = (t % tilesX) * S, y0 = (t / tilesX) * S, x1 = std::min(nx, x0 + S), y1 = std::min(ny, y0 + S);
+        for (int j = y0; j < y1; ++j)
+            for (int i = x0; i < x1; ++i) f(idx(i, j), i, j);
+    };
+    std::vector<std::vector<size_t>> dry(wet.size());             // per wet tile: its columns that dry
+    std::vector<uint8_t> flows(wet.size(), 0);                    // ... and whether that may start a flow
+    each([&](int w) {
+        columns(wet[(size_t)w], [&](size_t k, int i, int j) {
+            if (h[k] <= 0 || h[k] >= film || fed[k]) return;
+            bool kept = false, deep = h[k] > eps;
+            auto side = [&](size_t n) {
+                kept |= (h[n] >= film && (int64_t)b[n] + h[n] > b[k]) || (h[n] > 0 && fed[n]);
+                deep |= h[n] > eps;
+            };
+            if (i > 0) side(k - 1);
+            if (i + 1 < nx) side(k + 1);
+            if (j > 0) side(k - nx);
+            if (j + 1 < ny) side(k + nx);
+            if (kept) return;
+            dry[(size_t)w].push_back(k);
+            if (deep) flows[(size_t)w] = 1;
+        });
+    });
+    each([&](int w) {
+        const int t = wet[(size_t)w];
+        columns(t, [&](size_t k, int, int) { fed[k] = 0; });
+        if (dry[(size_t)w].empty()) return;
+        int64_t sum = 0, smax = 0;
+        for (size_t k : dry[(size_t)w]) {
+            const int32_t d = std::min(loss, h[k]);
+            h[k] -= d;
+            sum += d;
+        }
+        columns(t, [&](size_t k, int i, int j) { if (h[k] > 0) smax = std::max(smax, colSpeed(k, i, j)); });
+        lost[(size_t)w] = sum;
+        tileSpeed[t] = smax;                       // as pass D would find it (the tile may sleep on ...)
+        if (flows[(size_t)w]) active[t] = 1;       // ... unless water deep enough to flow stood in or beside a column that lost some
+    });
+    for (size_t w = 0; w < wet.size(); ++w)
+        if (lost[w] > 0) { led.evaporated += lost[w]; dirtyTile(wet[w]); }
 }
 
 } // namespace swe
@@ -850,6 +1021,7 @@ void Grid::applySources() {
 // ---- Unit tests (#4176): the S0 gates of the design study 7.2 that the core alone can answer ----
 // Analytic references (Stoker, Ritter, Manning, sqrt(g h)) are evaluated in double here: only the kernel is integer.
 #include <gtest/gtest.h>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -1089,7 +1261,7 @@ TEST(SweMass, ExactClosedLongRun) {
         for (int i = 0; i < 32; ++i) g.setDepthUm(i, j, r.range(0, 3000000));
     int64_t v0 = g.totalUm();
     for (int k = 0; k < 4000; ++k) g.step(25000);   // 100 s of sloshing
-    EXPECT_EQ(g.totalUm(), v0);
+    EXPECT_EQ(g.totalUm() + g.ledger().evaporated, v0);
     EXPECT_EQ(g.massErrorUm(), 0);
 }
 
@@ -1282,6 +1454,260 @@ TEST(SweSleep, LocalDisturbanceWakesOnlyNearbyTiles) {
     EXPECT_GT(g.awakeTiles(), 0);
     EXPECT_LE(g.awakeTiles(), 9);
     EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// ---- Films dry up (#4903, kFilmDryUm) ----
+constexpr int kFilmWindowTicks = (int)(kFilmDryWindowUs / 25000);
+constexpr int32_t kFilmLossUm = (int32_t)(kFilmDryUmPerS * kFilmDryWindowUs / 1000000);
+
+// A film left alone keeps its water through the window it was put in, then loses kFilmLossUm a window until it is gone,
+// all of it in the ledger. Films deep enough to flow (over wetEpsUm) sit in one-column hollows here, so nothing moves.
+// kFilmDryUm (and more) is no film, and water that is none and stands against a film keeps it: a puddle's rim and a
+// lake's shore (one column wide) stay to the micrometre; a film above the lake's level goes.
+TEST(SweFilm, DriesAtTheSetRateNotAtAShore) {
+    Grid g(Cfg(64, 48, 1000));
+    for (int j = 0; j < 48; ++j)
+        for (int i = 32; i < 64; ++i) g.setBedUm(i, j, i < 48 ? 0 : i == 48 ? 997000 : 2000000);  // a lake bed, its shore, a bank
+    for (int j = 0; j < 48; ++j)
+        for (int i = 32; i < 49; ++i) g.setDepthUm(i, j, (int32_t)(1000000 - g.bedUm(i, j)));     // the lake: 3 mm over its shore
+    for (int j = 0; j < 48; ++j) g.setBedUm(31, j, 3000000);                                      // a wall west of it
+    const int F[5] = { 1, 100, 999, 2550, kFilmDryUm - 1 };
+    for (int f = 0; f < 5; ++f) { g.setBedUm(3 + 5 * f, 5, -F[f]); g.setDepthUm(3 + 5 * f, 5, F[f]); }
+    g.setDepthUm(55, 20, 700);                    // on the bank, over the lake's level
+    g.setBedUm(5, 20, 300 - kFilmDryUm);
+    g.setDepthUm(5, 20, kFilmDryUm);              // a puddle exactly deep enough: no film
+    for (int d : { -1, 1 }) { g.setDepthUm(5 + d, 20, 300); g.setDepthUm(5, 20 + d, 300); }      // its rim, at its level
+    g.setDepthUm(7, 20, 300);                     // one further: a film beside a film
+    const int64_t v0 = g.totalUm();
+    int asleep = 0;
+    const int windows = kFilmDryUm / kFilmLossUm + 3;
+    for (int w = 1; w <= windows; ++w) {
+        for (int k = 0; k < kFilmWindowTicks; ++k) { if (k == kFilmWindowTicks - 1) asleep += g.awakeTiles() == 0; g.step(25000); }
+        const int32_t loss = (w - 1) * kFilmLossUm;
+        for (int f = 0; f < 5; ++f) ASSERT_EQ(g.depthUm(3 + 5 * f, 5), std::max(0, F[f] - loss)) << "window " << w;
+        ASSERT_EQ(g.depthUm(55, 20), std::max(0, 700 - loss));
+        ASSERT_EQ(g.depthUm(7, 20), std::max(0, 300 - loss));
+        ASSERT_EQ(g.depthUm(5, 20), kFilmDryUm);
+        for (int d : { -1, 1 }) { ASSERT_EQ(g.depthUm(5 + d, 20), 300); ASSERT_EQ(g.depthUm(5, 20 + d), 300); }
+        for (int j = 0; j < 48; ++j) ASSERT_EQ(g.depthUm(48, j), 3000) << "the shore";
+        for (int j = 0; j < 48; ++j) ASSERT_EQ(g.depthUm(40, j), 1000000);
+        ASSERT_EQ(g.totalUm() + g.ledger().evaporated, v0);
+        ASSERT_EQ(g.massErrorUm(), 0);
+        ASSERT_EQ(g.stateHash(), g.stateHashFull());
+    }
+    EXPECT_EQ(asleep, windows) << "a loss that wakes a tile does not keep it awake";
+    EXPECT_EQ(g.ledger().evaporated, 1 + 100 + 999 + 2550 + kFilmDryUm - 1 + 700 + 300);
+}
+
+// A film no deeper than wetEpsUm, with nothing deeper beside it, dries with its tile asleep: the loss wakes nothing.
+TEST(SweFilm, ThinFilmsDryAsleep) {
+    Grid g(Cfg(64, 48, 1000));
+    const int F[4] = { 1, 100, 550, g.config().wetEpsUm };
+    for (int f = 0; f < 4; ++f) g.setDepthUm(3 + 5 * f, 5, F[f]);
+    const int windows = g.config().wetEpsUm / kFilmLossUm + 2;
+    for (int w = 1; w <= windows; ++w) {
+        for (int k = 0; k < kFilmWindowTicks; ++k) g.step(25000);     // the last one takes the loss
+        ASSERT_EQ(g.awakeTiles(), 0) << "window " << w;
+        for (int f = 0; f < 4; ++f) ASSERT_EQ(g.depthUm(3 + 5 * f, 5), std::max(0, F[f] - (w - 1) * kFilmLossUm)) << "window " << w;
+    }
+    EXPECT_EQ(g.totalUm(), 0);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// A sheet spreading from a small source on a flat bed or a 1 mm/m slope: nothing dries in the 1 to 10 minutes it is
+// fed, whatever the sheet's depth. Once the source stops it stalls (its transfer per substep rounds to 0 um) and dries completely.
+TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
+    struct S { int64_t rate; int secs, slopeUm; };
+    for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 600, 0 }, S{ 16667, 600, 1000 }, S{ 1000000, 60, 1000 } }) {
+        constexpr int n = 64;
+        Grid g(Cfg(n, n, 1000));
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * s.slopeUm);
+        const int si = s.slopeUm ? 12 : n / 2;
+        g.setSourceMm3s(si, n / 2, s.rate);
+        int firstDry = -1;
+        for (int k = 0; k < s.secs * 40; ++k) {
+            g.step(25000);
+            if (firstDry < 0 && g.ledger().evaporated > 0) firstDry = k;
+        }
+        int films = 0;
+        for (int k = 0; k < n * n; ++k) films += g.depthUm(k % n, k / n) > 0 && g.depthUm(k % n, k / n) < kFilmDryUm;
+        EXPECT_GT(films, 0) << "the sheet has film columns";
+        EXPECT_EQ(firstDry, -1) << "dried while fed: " << g.ledger().evaporated << " of " << g.ledger().sourced << " um";
+        g.setSourceMm3s(si, n / 2, 0);
+        int k = 0;
+        for (; k < 48000 && g.totalUm() > 0; ++k) { g.step(25000); ASSERT_EQ(g.massErrorUm(), 0); }
+        std::printf("[ swe film ] source %lld mm3/s for %d s on %d um/m: %d film columns, none dried; dry %d s after it stopped\n",
+                    (long long)s.rate, s.secs, s.slopeUm, films, k / 40);
+        EXPECT_EQ(g.totalUm(), 0);
+        EXPECT_EQ(g.ledger().evaporated, g.ledger().sourced);
+        for (int q = 0; q < 2; ++q) g.step(25000);
+        EXPECT_TRUE(g.still()) << "no water and no velocity left";
+        EXPECT_EQ(g.awakeTiles(), 0);
+    }
+}
+
+// A lake's shore keeps the lake's water where one column of it is under kFilmDryUm (a 6 mm/m bank). A flatter bank has more
+// than one, and the outer ones dry: the known limit (swe.h), printed.
+TEST(SweFilm, LakeOnAGentleShore) {
+    for (int slope : { 6000, 1000 }) {
+        Grid g(Cfg(64, 8, 1000));
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 64; ++i) g.setBedUm(i, j, i < 32 ? 0 : 490000 + (i - 31) * slope);
+        g.fillToLevelUm(500000);
+        const int64_t v0 = g.totalUm();
+        for (int k = 0; k < 600 * 40; ++k) g.step(25000);
+        std::printf("[ swe film ] lake 32 m wide, shore at %d um/m, 600 s: %lld of %lld um dried\n", slope, (long long)g.ledger().evaporated, (long long)v0);
+        EXPECT_EQ(g.massErrorUm(), 0);
+        if (slope == 6000) EXPECT_EQ(g.ledger().evaporated, 0);
+    }
+}
+
+// The window tick reads every wet column, asleep or not: its time on a 1024 x 1024 lake at rest (printed, not asserted;
+// the number that counts is the -O3 build's), beside a tick of the sleeping lake. Nothing of the lake dries.
+TEST(SweFilm, WindowTickOnALargeLake) {
+    for (int threads : { 1, 4, 8 }) {
+        std::unique_ptr<JobSystem> js(threads > 1 ? new JobSystem(threads) : nullptr);
+        Grid g(Cfg(1024, 1024, 1000));
+        g.setJobs(js.get());
+        g.fillToLevelUm(2000000);
+        g.substep(25000);                                     // all asleep after this one
+        double asleep = 1e9, sum = 0, worst = 0;
+        for (int w = 0; w < 10; ++w) {
+            auto ms = [&](int64_t clockUs) {
+                g.startFilmClock(clockUs);
+                const auto t0 = std::chrono::steady_clock::now();
+                g.step(25000);
+                return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            };
+            asleep = std::min(asleep, ms(0));
+            const double t = ms(kFilmDryWindowUs - 25000);
+            sum += t;
+            worst = std::max(worst, t);
+        }
+        std::printf("[ swe film ] window tick, 1024 x 1024 lake asleep, %d threads: mean %.2f ms, worst %.2f ms; other ticks %.3f ms\n",
+                    threads, sum / 10, worst, asleep);
+        EXPECT_EQ(g.ledger().evaporated, 0);
+        EXPECT_EQ(g.awakeTiles(), 0);
+    }
+}
+
+// Where a spread sheet stalls, with drying off: the depth kFilmDryUm must cover. Flat ground and a 1 mm/m slope; the source
+// runs, stops, and the water is left until 10 s pass without a change. (Longer runs are in kFilmDryUm's comment.)
+TEST(SweFilm, SpreadSheetsStallUnderTheFilmDepth) {
+    struct S { int64_t rate; int secs, slopeUm; };
+    for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 300, 0 }, S{ 10000000, 30, 0 }, S{ 1000000, 60, 1000 } }) {
+        constexpr int n = 64;
+        Config c = Cfg(n, n, 1000);
+        c.dryFilms = false;
+        Grid g(c);
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * s.slopeUm);
+        const int si = s.slopeUm ? 12 : n / 2;
+        g.setSourceMm3s(si, n / 2, s.rate);
+        for (int k = 0; k < s.secs * 40; ++k) g.step(25000);
+        g.setSourceMm3s(si, n / 2, 0);
+        std::vector<int32_t> was((size_t)n * n, -1), now((size_t)n * n);
+        int t = 0;
+        for (; t < 1200 && was != now; t += 10) {
+            was = now;
+            for (int k = 0; k < 400; ++k) g.step(25000);
+            for (int k = 0; k < n * n; ++k) now[(size_t)k] = g.depthUm(k % n, k / n);
+        }
+        EXPECT_EQ(was, now) << "stalled";
+        int32_t deepest = 0;
+        int wet = 0;
+        for (int k = 0; k < n * n; ++k) {
+            deepest = std::max(deepest, now[(size_t)k]);
+            wet += now[(size_t)k] > 0;
+            if (k % n == 0 || k % n == n - 1 || k / n == 0 || k / n == n - 1) ASSERT_EQ(now[(size_t)k], 0) << "it met a wall";
+        }
+        std::printf("[ swe film ] %lld mm3/s for %d s on %d um/m: stalled within %d s, up to %d um deep on %d columns, %d tiles awake\n",
+                    (long long)s.rate, s.secs, s.slopeUm, t, deepest, wet, g.awakeTiles());
+        EXPECT_GT(deepest, g.config().wetEpsUm) << "deep enough to flow, and does not";
+        EXPECT_LT(deepest, kFilmDryUm);
+    }
+}
+
+// Drying beside moving water is the same for 1, 4 and 8 threads, any tile size and with sleep off.
+TEST(SweFilm, HashIndependentOfThreadsTilesAndSleep) {
+    struct R { uint64_t hash; int64_t dried; int awake; };
+    auto run = [](JobSystem* js, int tile, bool sleep) {
+        Config c = Cfg(96, 80, 1000);
+        c.tileSize = tile; c.sleep = sleep;
+        c.edge[South] = Edge::FreeOutflow;
+        Grid g(c);
+        g.setJobs(js);
+        RandomBed(g, 21, 0, 400000);
+        for (int j = 0; j < 80; ++j)
+            for (int i = 0; i < 96; ++i) if (i < 30 && j > 20) g.setDepthUm(i, j, std::max(0, 500000 - g.bedUm(i, j)));
+        Lcg r(4);
+        for (int j = 0; j < 80; ++j)
+            for (int i = 50; i < 96; ++i) if (r.next() % 3 == 0) g.setDepthUm(i, j, r.range(1, kFilmDryUm + 500));
+        g.setSourceMm3s(5, 70, 100000000);
+        g.setSourceMm3s(60, 40, 16667);
+        for (int k = 0; k < 3000; ++k) {
+            g.step(25000);
+            if (g.massErrorUm() != 0) { ADD_FAILURE() << "mass at tick " << k; break; }
+        }
+        return R{ g.stateHash(), g.ledger().evaporated, g.awakeTiles() };
+    };
+    JobSystem js4(4), js8(8);
+    const R a = run(nullptr, 16, true);
+    EXPECT_GT(a.dried, 0);
+    int n = 0;
+    for (const R& b : { run(&js4, 16, true), run(&js8, 16, true), run(&js8, 7, true), run(nullptr, 1000, true), run(&js8, 16, false) }) {
+        EXPECT_EQ(b.hash, a.hash) << "variant " << n;
+        EXPECT_EQ(b.dried, a.dried) << "variant " << n++;
+    }
+    std::printf("[ swe film ] threads, tiles, sleep: hash %016llx, %lld um dried, %d tiles awake at the end\n",
+                (unsigned long long)a.hash, (long long)a.dried, a.awake);
+}
+
+// (#4903) The momentum pass's scratch is kept per processed tile, not per face of the domain: on a 512 x 512 lake (1024
+// tiles of 16 x 16) every tile on the first substep, none once it sleeps, the 3 x 3 tiles round an edit's tile on the
+// next substep, and at most the 5 x 5 round it while the wave stays in the 3 x 3. The arrays still sized by the domain
+// are counted exactly; unx/uny/qnx/qny took another 32 B per face pair. The state equals the same run with sleep off
+// (every tile processed every substep) on 4 threads.
+TEST(SweSleep, MomentumScratchPerProcessedTile) {
+    constexpr int n = 512;
+    const size_t slot = (size_t)2 * 16 * 17 * sizeof(int64_t) * 2;    // a tile's x and y faces, u and q each
+    const size_t fx = (size_t)(n + 1) * n, cols = (size_t)n * n;     // x faces; the y faces are as many
+    auto run = [&](bool sleep, JobSystem* js, bool check) {
+        Config c = Cfg(n, n, 1000);
+        c.sleep = sleep;
+        Grid g(c);
+        g.setJobs(js);
+        g.fillToLevelUm(1000000);
+        g.substep(10000);
+        if (check) {
+            EXPECT_EQ(g.scratchBytes(), 1024 * slot) << "the first substep processes every tile";
+            EXPECT_EQ(g.denseBytes(), cols * 4 * 2 + 2 * fx * 4 + 4 * fx * 8 + cols * 8) << "b h, tx ty, ux uy qx qy, outSum";
+        }
+        g.substep(10000);
+        if (check) { EXPECT_EQ(g.awakeTiles(), 0); EXPECT_EQ(g.scratchBytes(), 0u) << "a lake at rest keeps none"; }
+        g.setDepthUm(20, 20, 1010000);
+        g.substep(10000);
+        if (check) EXPECT_EQ(g.scratchBytes(), 9 * slot) << "the edit's tile and its 8 neighbours";
+        size_t most = 0;
+        for (int k = 0; k < 19; ++k) {
+            g.substep(10000);
+            if (!check) continue;
+            EXPECT_GE(g.scratchBytes(), (size_t)g.processedTiles() * slot);
+            most = std::max(most, g.scratchBytes());
+        }
+        if (check) {
+            EXPECT_LE(most, 25 * slot);
+            const size_t old = 4 * fx * 8;
+            std::printf("[ swe ] momentum scratch, %d x %d lake: %zu B on the first substep, 0 at rest, at most %zu B while "
+                        "a wave is out (%d tiles awake); unx/uny/qnx/qny took %zu B always; the domain-sized arrays %zu B "
+                        "(%.1f B per column, %.1f before)\n", n, n, 1024 * slot, most, g.awakeTiles(), old,
+                        g.denseBytes(), (double)g.denseBytes() / cols, (double)(g.denseBytes() + old) / cols);
+        }
+        EXPECT_EQ(g.massErrorUm(), 0);
+        return g.stateHash();
+    };
+    JobSystem js4(4);
+    const uint64_t ref = run(true, nullptr, true);
+    EXPECT_EQ(run(false, &js4, false), ref) << "sleep off, 4 threads";
 }
 
 // (#4908) The work stateHash does per call, in hash blocks (16 x 16 columns) and words read: every block on the first

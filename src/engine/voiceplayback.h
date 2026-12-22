@@ -46,6 +46,7 @@ using VoicePosFn = bool (*)(int playerId, DVec3& outPos); // false: player gone,
 
 constexpr int kVoiceMaxPlayers = 8;         // valid ids 0..7; others ignored
 constexpr float kVoiceFrameSeconds = 0.02f; // one 20 ms frame per this much simulated time
+constexpr unsigned int kVoiceRestartGap = 100; // a seq further behind the newest than this is a stream restart
 
 class VoicePlaybackSource { // new class
 public:
@@ -65,6 +66,8 @@ private:
         DVec3 pos{};
         float acc = 0.0f;
         bool active = false;
+        unsigned int newestSeq = 0; // highest seq accepted; valid once hasSeq
+        bool hasSeq = false;
     };
     Player players_[kVoiceMaxPlayers];
     VoiceDecodeFn decode_ = nullptr;
@@ -76,16 +79,6 @@ void VoicePlayback_SetDecoder(VoiceDecodeFn fn);
 void VoicePlayback_SetSink(VoiceSinkFn fn);
 void VoicePlayback_PushPacket(int playerId, unsigned int seq, const unsigned char* bytes, int len);
 void VoicePlayback_Update(float dt, const DVec3& listener, VoicePosFn getPos);
-
-#ifdef RAYLIBGAME_UNIT_TESTS
-// Compile-level check (#3134 part 2b); behaviour is tested in voiceplayback.cpp.
-#include <gtest/gtest.h>
-TEST(VoicePlaybackSourceHeader, DeclaresPlaybackSource) {
-    EXPECT_EQ(8, kVoiceMaxPlayers);
-    EXPECT_FLOAT_EQ(0.02f, kVoiceFrameSeconds);
-    VoicePlaybackSource src;
-    EXPECT_NE(nullptr, (const void*)&src);
-}
-#endif // RAYLIBGAME_UNIT_TESTS
+void VoicePlayback_ResetPlayer(int playerId);
 
 #endif

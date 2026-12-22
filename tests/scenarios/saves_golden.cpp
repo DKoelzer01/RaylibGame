@@ -1,7 +1,7 @@
 // saves/golden-write and saves/golden-load (#1693): golden saves, one per save version, kept in git under tests/saves/v<N>/.
 //
 // golden-write builds a small known world (seed 42, the sandbox plane): a plot with a chest holding known items and a campfire
-// holding coal, a carved pit in the ground, the player at a known spot; saves it and copies the save (the world file, the
+// holding coal, a piston holding a filled chest mid-move (#3839), a carved pit in the ground, the player at a known spot; saves it and copies the save (the world file, the
 // player records, the region files; not the backups or the erosion cache) into <run dir>/golden-v<kSaveVersion>/ together with
 // facts.txt (what it built, read back by golden-load). The command that produces a new one:
 //   $GAME --seed 42 --scenario saves/golden-write --scenario-out <dir>   ->  <dir>/saves/golden-write/golden-v13/
@@ -10,10 +10,12 @@
 // golden-load loads every tests/saves/v*/ through the migration chain (a copy beside the run's save: the load never touches
 // the committed files) and checks facts.txt against the loaded world. No directory yet: it notes so and passes.
 #include "scenario.h"
+#include "contraption.h"
 #include "factory.h"
 #include "gamesave.h"
 #include "player.h"
 #include "plots.h"
+#include "rotationplot.h"
 #include "saveversion.h"
 #include "world.h"
 #include <raymath.h>
@@ -63,13 +65,22 @@ void CopySave(const fs::path& from, const fs::path& to) {
     }
 }
 
-struct Built { uint32_t plotId = 0; int chest = -1, fire = -1; Vector3 dig{}; } B;
+struct Built { uint32_t plotId = 0; int chest = -1, fire = -1, piston = -1, carried = -1; Vector3 dig{}; } B;
+
+// (#3839) The chest a moving drive carries: on the moving body's one plot, under its old part index.
+std::vector<std::pair<std::string, int>> CarriedChest(int part) {
+    if (Contraption_All().size() != 1) return {};
+    const Planetoid* v = Planetoid::findNet(Contraption_All()[0].vehicleNetId);
+    if (!v || !v->plots || v->plots->plots.empty()) return {};
+    return Factory::ChestContents(v->id, v->plots->plots[0]->id, part);
+}
 }
 
 SCENARIO("saves/golden-write") {
     s.tags = { "saves", "local" }; // (a producer, not a gate: run on the sandbox when a save version is bumped)
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 90.0;
+    s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #164: as golden-load, or the recorded player spot is off what the load finds
     s.step("build the known world", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
@@ -86,6 +97,18 @@ SCENARIO("saves/golden-write") {
         Factory::Insert(c.body->id, B.plotId, B.chest, "iron_ingot", 40);
         Factory::Insert(c.body->id, B.plotId, B.chest, "copper_ingot", 7);
         Factory::InsertFuel(c.body->id, B.plotId, B.fire, "coal", 3);
+        // (#3839) A piston facing +x with a filled chest, and a cube that holds the load mid-move.
+        B.piston = plot->place({ PartType::Piston, { 0, 2, 8 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+        B.carried = plot->place(RotationPlot_PartAt(PartType::Chest, { 1, 2, 8 }, 0));
+        if (!c.check("piston and its chest placed", B.piston >= 0 && B.carried >= 0)) return true;
+        std::vector<std::pair<Int3, CellShape>> cells;
+        Plot::Footprint(plot->parts[B.carried], cells);
+        int front = 1;
+        for (const auto& cell : cells) front = std::max(front, cell.first.x);
+        c.check("the holding cube placed", plot->place({ PartType::Cube, { front + 2, 2, 8 }, 0, 0 }) >= 0);
+        Factory::Sync(c.world);
+        Factory::WaitTicks(3);
+        Factory::Insert(c.body->id, B.plotId, B.carried, "gold_ingot", 12);
         Factory::WaitTicks(5);
         // A pit 12 m along the ground from the start.
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(dir, { 0.0f, 1.0f, 0.0f }));
@@ -96,9 +119,23 @@ SCENARIO("saves/golden-write") {
         c.camera(Vector3Add(B.dig, Vector3Scale(dir, 6.0f)), B.dig, dir);
         return true;
     });
+    s.step("the powered piston takes its chest", 30.0, [](ScenarioCtx& c) {
+        c.waitingFor("the chest to be held mid-move");
+        Plot* plot = c.body->plots->byId(B.plotId);
+        if (Contraption_All().empty()) {
+            Contraption drive;
+            const char* why = nullptr;
+            if (!c.check("the drive registers", Contraption_Assemble(*plot, c.body->netId, B.piston, drive, &why), why ? why : "")) return true;
+            c.check("the shaft placed", plot->place({ PartType::Shaft, { 0, 2, 7 }, 0, 0 }) >= 0);
+        }
+        if (c.t < 4.0) return false;
+        const Contraption& r = Contraption_All()[0];
+        c.check("held mid-move", r.state == kContraptionExtending && r.progress > 0 && r.progress < kPistonStroke);
+        return true;
+    });
     s.step("save and copy the save directory", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("the terrain edit applied");
-        if (c.T < 1.0) return false;
+        if (c.t < 1.0) return false;
         Factory::Sync(c.world);
         Factory::WaitTicks(3);
         const bool saved = SaveWorld(c.world);
@@ -116,6 +153,9 @@ SCENARIO("saves/golden-write") {
         f << "plot " << B.plotId << " chest " << B.chest << " fire " << B.fire << "\n";
         for (const auto& [item, n] : Factory::ChestContents(c.body->id, B.plotId, B.chest)) f << "chest_item " << item << " " << n << "\n";
         f << "fire_coal " << FuelOf(c, c.body->id, B.plotId, B.fire) << "\n";
+        const Contraption& r = Contraption_All()[0];
+        f << "drive " << r.state << " " << r.progress << " " << B.carried << "\n";
+        for (const auto& [item, n] : CarriedChest(B.carried)) f << "drive_chest " << item << " " << n << "\n";
         std::ofstream(out / "facts.txt") << f.str();
         c.note("golden save written to " + out.string());
         c.check("the copy holds the world file", fs::exists(out / "world.sav"));
@@ -150,6 +190,10 @@ SCENARIO("saves/golden-load") {
             L.oldPath = WorldSavePath();
             // The goldens are in git (tests/saves/v13 on): none found is a broken run, not a pass.
             if (!c.check("tests/saves/v*/ found", !L.dirs.empty(), saves.string())) return true;
+            // The newest golden must be this build's save version: a kSaveVersion bump without a regenerated golden fails here.
+            int newest = 0;
+            for (const auto& d : L.dirs) { int v = 0; std::istringstream in(d.filename().string().substr(1)); if (in >> v) newest = std::max(newest, v); }
+            if (!c.check("the newest golden is kSaveVersion", newest == kSaveVersion, "newest v" + std::to_string(newest) + ", kSaveVersion " + std::to_string(kSaveVersion))) return true;
         }
         if (L.i >= L.dirs.size()) { SetWorldSavePath(L.oldPath.c_str()); return true; }
         const fs::path& dir = L.dirs[L.i];
@@ -168,6 +212,14 @@ SCENARIO("saves/golden-load") {
             const bool loaded = LoadWorldSave(c.world);
             c.check(name + ": loads", loaded, LastLoadError());
             if (!loaded) { ++L.i; return false; }
+            // The record's spot is read here, as the load left it (#164): from the next frame on the scenario's fly camera
+            // places the player, and it carries from one load to the next, adding a float rounding step each time (a few cm
+            // by the third golden): that measured the order of the goldens, not the record.
+            std::istringstream in(L.facts["player_local"]);
+            DVec3 want{};
+            Planetoid* b = Body(c);
+            if (c.check(name + ": the player_local fact has 3 values", (bool)(in >> want.x >> want.y >> want.z)) && b)
+                c.near(name + ": the player's spot", (b->toLocalD(player.position) - want).length(), 0.0, 0.05);
             L.phase = 1; L.f0 = c.frame;
             return false;
         }
@@ -177,15 +229,11 @@ SCENARIO("saves/golden-load") {
         Planetoid* body = Body(c);
         if (!c.check(name + ": the body is there", body != nullptr)) { ++L.i; L.phase = 0; return false; }
         auto vals = [&](const std::string& key) { std::istringstream in(L.facts[key]); std::vector<double> v; double x; while (in >> x) v.push_back(x); return v; };
-        const std::vector<double> pl = vals("player_local");
-        if (pl.size() == 3) {
-            const DVec3 now = body->toLocalD(player.position);
-            c.near(name + ": the player's spot", (now - DVec3(pl[0], pl[1], pl[2])).length(), 0.0, 0.05);
-        }
         c.check(name + ": the player record loaded", GameSave_PlayerLoaded());
         c.eq(name + ": terrain strokes", (double)body->edits->strokes, std::atof(L.facts["strokes"].c_str()));
         const std::vector<double> dig = vals("dig");
-        if (dig.size() == 4) c.near(name + ": the carved pit's density", body->densityAt(Vector3{ (float)dig[0], (float)dig[1], (float)dig[2] }), dig[3], 0.01);
+        if (c.check(name + ": the dig fact has 4 values", dig.size() == 4))
+            c.near(name + ": the carved pit's density", body->densityAt(Vector3{ (float)dig[0], (float)dig[1], (float)dig[2] }), dig[3], 0.01);
         std::istringstream pf(L.facts["plot"]);
         std::string w1, w2;
         unsigned plotId = 0; int chest = -1, fire = -1;
@@ -194,17 +242,29 @@ SCENARIO("saves/golden-load") {
         // The chest holds what was put in: every chest_item fact (several lines: read the file again).
         std::ifstream in(L.copy / "facts.txt");
         std::string line;
-        std::map<std::string, int> want;
+        std::map<std::string, int> want, wantCarried;
         while (std::getline(in, line)) {
             std::istringstream ls(line);
             std::string key, item;
             int n = 0;
-            if ((ls >> key >> item >> n) && key == "chest_item") want[item] = n;
+            if (!(ls >> key >> item >> n)) continue;
+            if (key == "chest_item") want[item] = n;
+            if (key == "drive_chest") wantCarried[item] = n;
         }
         std::map<std::string, int> got;
         for (const auto& [item, n] : Factory::ChestContents(body->id, plotId, chest)) got[item] += n;
         c.check(name + ": the chest's items", got == want, std::to_string(got.size()) + " kinds, wanted " + std::to_string(want.size()));
         c.eq(name + ": the campfire's coal", FuelOf(c, body->id, plotId, fire), std::atof(L.facts["fire_coal"].c_str()));
+        if (L.facts.count("drive")) { // (#3839, from v16) a drive saved mid-move with a filled chest
+            const std::vector<double> d = vals("drive");
+            if (c.check(name + ": one drive", d.size() == 3 && Contraption_All().size() == 1)) {
+                c.eq(name + ": the drive's state", Contraption_All()[0].state, d[0]);
+                c.eq(name + ": the drive's progress", Contraption_All()[0].progress, d[1]);
+                std::map<std::string, int> carried;
+                for (const auto& [item, n] : CarriedChest((int)d[2])) carried[item] += n;
+                c.check(name + ": the carried chest's items", carried == wantCarried && !carried.empty(), std::to_string(carried.size()) + " kinds, wanted " + std::to_string(wantCarried.size()));
+            }
+        }
         ++L.i; L.phase = 0;
         return false;
     });

@@ -14,6 +14,7 @@ namespace {
 struct Field {
     uint32_t id = 0;
     uint64_t body = 0;   // NetId: the body may go (a world change) while the field stands
+    uint64_t bodyId = 0;
     Vector3 centre{};
     float radius = 0.0f;
     double expiresAt = 0.0;
@@ -22,6 +23,7 @@ struct Field {
 std::vector<Field> gFields;
 uint32_t gNextId = 1;
 ConjuredFieldSink gSink;
+ConjuredFieldShellTint gShellTint = nullptr;
 
 // The budget's apply: resolve the body by NetId (it may be gone while the edit waited), apply, then the sink.
 void ApplyDeferred(uint64_t netId, const TerrainEdit& e) {
@@ -48,7 +50,7 @@ uint32_t ConjuredField_Conjure(Planetoid& body, Vector3 centre, float radius, do
     e.fill = true; e.center = centre; e.radius = radius; e.paint = (int)VoxelMaterial::ManaField;
     Apply(body, e);
     const uint32_t id = gNextId++;
-    gFields.push_back(Field{ id, body.netId, centre, radius, now + seconds, kind });
+    gFields.push_back(Field{ id, body.netId, body.id, centre, radius, now + seconds, kind });
     return id;
 }
 
@@ -91,6 +93,25 @@ int ConjuredField_Kind(uint32_t id) {
     return -1;
 }
 
+void ConjuredField_SetShellTint(ConjuredFieldShellTint fn) { gShellTint = fn; }
+
+Color ConjuredField_ShellTint(int kind) {
+    if (gShellTint) return gShellTint(kind);
+    return { 150, 175, 255, 255 }; // the shell's default tint (#2868)
+}
+
+int ConjuredField_KindInBox(uint64_t bodyId, const Vector3& lo, const Vector3& hi) {
+    int best = -1;
+    float bestDist = 0.0f;
+    for (const Field& f : gFields) {
+        if (f.bodyId != bodyId) continue;
+        const Vector3 c = { std::clamp(f.centre.x, lo.x, hi.x), std::clamp(f.centre.y, lo.y, hi.y), std::clamp(f.centre.z, lo.z, hi.z) };
+        const float d = Vector3Distance(c, f.centre);
+        if (d <= f.radius && (best < 0 || d < bestDist)) { best = f.kind; bestDist = d; }
+    }
+    return best;
+}
+
 void ConjuredField_Clear() { gFields.clear(); SpellEditBudget::Clear(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -126,6 +147,44 @@ TEST(ConjuredField, ConjurePassesItsKindToTheField) {
     const uint32_t idNoKind = ConjuredField_Conjure(*body, Vector3{0,0,0}, 1.0f, 5.0, 0.0);
     EXPECT_EQ(ConjuredField_Kind(idNoKind), -1);
     EXPECT_EQ(ConjuredField_Kind(999999), -1);
+    ConjuredField_Clear();
+}
+
+static Color TestShellTint(int kind) { return { (unsigned char)(100 + kind), 7, 9, 255 }; }
+
+TEST(ConjuredField, KindInBoxFindsTheNearestOverlappingKind) {
+    ConjuredField_Clear();
+    auto bodyA = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 44u, 60000.0f);
+    bodyA->netId = 454545;
+    ConjuredField_Conjure(*bodyA, Vector3{0,0,0}, 1.0f, 5.0, 0.0, 2);
+    ConjuredField_Conjure(*bodyA, Vector3{0.8f,0,0}, 1.0f, 5.0, 0.0, 9);
+    auto bodyB = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 45u, 60000.0f);
+    bodyB->netId = 454546;
+    ConjuredField_Conjure(*bodyB, Vector3{0,0,0}, 1.0f, 5.0, 0.0, 7);
+
+    EXPECT_EQ(ConjuredField_KindInBox(bodyA->id, Vector3{-0.5f,-0.5f,-0.5f}, Vector3{0.5f,0.5f,0.5f}), 2);
+    EXPECT_EQ(ConjuredField_KindInBox(bodyA->id, Vector3{0.9f,-0.1f,-0.1f}, Vector3{1.1f,0.1f,0.1f}), 9);
+    EXPECT_EQ(ConjuredField_KindInBox(bodyA->id, Vector3{3,-1,-1}, Vector3{4,1,1}), -1);
+    EXPECT_EQ(ConjuredField_KindInBox(bodyB->id, Vector3{-0.5f,-0.5f,-0.5f}, Vector3{0.5f,0.5f,0.5f}), 7);
+    ConjuredField_Clear();
+}
+
+TEST(ConjuredField, ShellTintHookReturnsTheRegisteredTintOrTheDefault) {
+    ConjuredField_SetShellTint(nullptr);
+    Color def = ConjuredField_ShellTint(3);
+    EXPECT_EQ(def.r, 150);
+    EXPECT_EQ(def.g, 175);
+    EXPECT_EQ(def.b, 255);
+    EXPECT_EQ(def.a, 255);
+
+    ConjuredField_SetShellTint(&TestShellTint);
+    Color c = ConjuredField_ShellTint(4);
+    EXPECT_EQ(c.r, 104);
+    EXPECT_EQ(c.g, 7);
+    EXPECT_EQ(c.b, 9);
+    EXPECT_EQ(c.a, 255);
+
+    ConjuredField_SetShellTint(nullptr);
     ConjuredField_Clear();
 }
 #endif

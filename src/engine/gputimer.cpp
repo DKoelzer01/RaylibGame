@@ -23,6 +23,12 @@ extern "C" {
     extern PfnEndQuery glad_glEndQuery;
     extern PfnGetQueryObjectiv glad_glGetQueryObjectiv;
     extern PfnGetQueryObjectui64v glad_glGetQueryObjectui64v;
+    typedef void (*PfnGetIntegerv)(unsigned int, int*);
+    typedef void (*PfnBindVertexArray)(unsigned int);
+    typedef void (*PfnUseProgram)(unsigned int);
+    extern PfnGetIntegerv glad_glGetIntegerv;
+    extern PfnBindVertexArray glad_glBindVertexArray;
+    extern PfnUseProgram glad_glUseProgram;
 }
 
 // Each segment between two marks is a GL_TIME_ELAPSED query: the GPU time the commands in it took to
@@ -30,7 +36,8 @@ extern "C" {
 // queued work showed up as "swap+poll" - 2.5 ms that glFinish proved was draw work, not presenting.)
 namespace {
     constexpr unsigned int kTimeElapsed = 0x88BF, kResult = 0x8866, kResultAvailable = 0x8867;
-    constexpr int kFrames = 4, kMarks = 48; // room for the CPU marks too in fine mode (#2142)
+    constexpr unsigned int kVertexArrayBinding = 0x85B5, kCurrentProgram = 0x8B8D;
+    constexpr int kFrames = 16, kMarks = 64; // room for the CPU marks too in fine mode (#2142) (#5038) 16 frames: a GPU-bound iGPU with no swap throttle runs the CPU 4+ frames ahead; 4 slots dropped every result (#4881) 64: fine mode with the per-caster shadow marks passed 48
     struct Slot { unsigned int q[kMarks + 1] = {}; const char* name[kMarks + 1] = {}; int used = 0; bool pending = false, tailEnded = false; }; // tailEnded: the segment after the last mark was closed by the next frame (#180)
     Slot slots[kFrames];
     int cur = -1;
@@ -39,6 +46,7 @@ namespace {
     std::vector<Sum> sums;
     long frames = 0;
     double totalMs = 0.0;
+    long waitedFrames = 0; // (#5038) frames whose results were not ready when their slot came round again: read with a wait
     std::vector<Sum> cpuSums;
     long cpuFrames = 0;
     std::chrono::steady_clock::time_point cpuLast;
@@ -46,6 +54,17 @@ namespace {
     void AddTo(std::vector<Sum>& v, const char* name, double ms) {
         for (Sum& x : v) if (strcmp(x.name, name) == 0) { x.ms += ms; return; }
         v.push_back({ name, ms });
+    }
+
+    // (#5165) raylib's batch flush unbinds the VAO and the program, even for an empty batch. A mark can sit between a
+    // pass's bind and its next draw (SceneTarget_End), so both are put back.
+    void FlushKeepingBindings() {
+        int vao = 0, program = 0;
+        glad_glGetIntegerv(kVertexArrayBinding, &vao);
+        glad_glGetIntegerv(kCurrentProgram, &program);
+        rlDrawRenderBatchActive();
+        glad_glBindVertexArray((unsigned int)vao);
+        glad_glUseProgram((unsigned int)program);
     }
 
     bool Ready() { return glad_glGenQueries && glad_glBeginQuery && glad_glEndQuery && glad_glGetQueryObjectiv && glad_glGetQueryObjectui64v; }
@@ -56,10 +75,9 @@ namespace {
         if (s.used < 1) return;
         int avail = 0;
         glad_glGetQueryObjectiv(s.q[s.used - 1], kResultAvailable, &avail);
-        if (!avail) return; // dropped rather than waited for
+        if (!avail) ++waitedFrames; // (#5038) not dropped: the kResult reads below wait for the GPU
         double frame = 0.0;
         const int last = s.tailEnded ? s.used : s.used - 1; // the "(between frames)" tail too, when the next frame closed it (#180)
-        if (s.tailEnded) { int tailAvail = 0; glad_glGetQueryObjectiv(s.q[s.used], kResultAvailable, &tailAvail); if (!tailAvail) return; }
         for (int i = 0; i <= last; ++i) {
             uint64_t ns = 0;
             glad_glGetQueryObjectui64v(s.q[i], kResult, &ns);
@@ -118,7 +136,7 @@ static void GpuSegment(const char* name) {
     if (!enabled || cur < 0 || !open) return;
     Slot& s = slots[cur];
     if (s.used >= kMarks) return;
-    rlDrawRenderBatchActive(); // raylib's batched draws belong to the pass that made them
+    FlushKeepingBindings(); // raylib's batched draws belong to the pass that made them
     glad_glEndQuery(kTimeElapsed);
     s.name[s.used] = name;          // this segment ends at the mark: charged to its name
     ++s.used;
@@ -131,6 +149,7 @@ void GpuTimer_Print() {
     printf("bench: gpu per frame (avg of %ld):", frames);
     for (const Sum& x : sums) printf(" %s %.2f", x.name, x.ms / frames);
     printf(" | total %.2f ms\n", totalMs / frames);
+    if (waitedFrames > 0) printf("bench: gpu: waited for the timer results of %ld of %ld frames (#5038)\n", waitedFrames, frames);
 }
 
 namespace {
@@ -193,7 +212,7 @@ void GpuTimer_LogAndReset(const char* tag) {
     snprintf(buf, sizeof(buf), " | total %.2f ms\n", cpuFrames ? total / cpuFrames : 0.0); c += buf;
     LOG_INFO("Perf", "%s", g.c_str());
     LOG_INFO("Perf", "%s", c.c_str());
-    sums.clear(); frames = 0; totalMs = 0.0;
+    sums.clear(); frames = 0; totalMs = 0.0; waitedFrames = 0;
     cpuSums.clear(); cpuFrames = 0;
 }
 void GpuTimer_SetSlowReport(double ms, int limit) { slowMs = ms; slowLimit = limit; slowPrinted = 0; }

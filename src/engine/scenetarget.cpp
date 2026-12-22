@@ -678,8 +678,7 @@ void main() {
     bool ClipControlSupported() { return GL_Caps().clipControl; } // 4.5 or ARB_clip_control (glcaps, #286)
 
     // (#3383) RAYLIBGAME_RENDER_SCALE wins over the setting; "50" and "0.5" both mean half (a value over 1 is a percent).
-    float EffectiveScale() {
-        if (!S.upProgRs) return 1.0f; // the upscale shader failed: no scaling
+    float RequestedScale() {
         static const float env = [] {
             const char* v = getenv("RAYLIBGAME_RENDER_SCALE");
             if (!v || !v[0]) return 0.0f;
@@ -688,6 +687,7 @@ void main() {
         }();
         return std::clamp(env > 0.0f ? env : S.scale, 0.25f, 1.0f);
     }
+    float EffectiveScale() { return S.upProgRs ? RequestedScale() : 1.0f; } // the upscale shader failed: no scaling
     // The scene's size for an output of ow x oh. 1: the output's own size, untouched.
     void ScaledSize(int ow, int oh, int& w, int& h) {
         const float sc = EffectiveScale();
@@ -853,7 +853,12 @@ Matrix SceneTarget_PlainProjection() { return S.taaJittered ? S.plainProj : rlGe
 bool SceneTarget_TaaJitterOn() { return TaaOn(); }
 int SceneTarget_TaaJitter(float& jx, float& jy) { jx = S.taaJitter[0]; jy = S.taaJitter[1]; return S.taaJitterIndex; }
 int SceneTarget_TaaFrameIndex() { return S.taaIndex; }
-void SceneTarget_ResetHistory() { S.taaResetPending = true; S.taaIndex = 0; }
+void SceneTarget_ResetHistory() { // (#4223) a camera cut: teleport, respawn, load, warp, recorder start
+    S.taaResetPending = true; S.taaIndex = 0;
+    S.hizValid = false; // (#4842) last frame's pyramid belongs to the old camera: this frame's cull sees
+                        // SceneTarget_HiZFrame() == -1 and falls back to frustum-only; SceneTarget_End rebuilds
+                        // it from this frame's depth, so exactly one frame is unoccluded-culled.
+}
 bool SceneTarget_TaaHistoryValid() { return S.taaHistoryValid; }
 bool SceneTarget_TaaResetPending() { return S.taaResetPending; }
 Matrix SceneTarget_TaaReprojection() { return S.taaReproj; }
@@ -1181,6 +1186,22 @@ void SceneTarget_SetAntiAliasing(int samples, bool fxaa, bool taa) {
 void SceneTarget_ForceAntiAliasing(int samples, bool fxaa, bool taa) { S.aaForced = false; SceneTarget_SetAntiAliasing(samples, fxaa, taa); S.aaForced = true; }
 int SceneTarget_Samples() { return S.samples > 1 ? S.samples : 0; }
 bool SceneTarget_Fxaa() { return S.fxaa; }
+// (#5170) Also before the target exists (the first draw makes it): then what Init will take. Needs the GL context.
+void SceneTarget_InEffect(int& samples, bool& fxaa, bool& taa, float& scale, int& tonemap) {
+    samples = S.samples;
+    if (!S.tried) {
+        GLint window = 0; glGetIntegerv(GL_SAMPLES, &window);
+        samples = S.aaSamples >= 0 ? S.aaSamples : window;
+        if (const char* e = getenv("RAYLIBGAME_MSAA_SAMPLES")) samples = atoi(e);
+        GLint maxS = 0; glGetIntegerv(GL_MAX_SAMPLES, &maxS);
+        samples = std::clamp(samples, 0, std::max(1, (int)maxS));
+    }
+    if (samples <= 1 || S.taaMode) samples = 0;
+    fxaa = S.fxaa; taa = S.taaMode;
+    scale = S.tried ? EffectiveScale() : RequestedScale();
+    const char* t = S.tried ? nullptr : getenv("RAYLIBGAME_TONEMAP"); // Init reads it
+    tonemap = t ? TonemapModeFromName(t) : S.tonemap;
+}
 
 // (#3383) Render scale. The target follows at the next Begin (its size no longer matches). --render-scale makes later Set
 // calls no-ops (benches, captures); RAYLIBGAME_RENDER_SCALE wins over both (EffectiveScale).
@@ -1226,6 +1247,17 @@ TEST(SceneTargetTaaReset, PendingUntilAFrameConsumesIt) {
     SceneTarget_TaaFrame(cur, nullptr, Taa::Stored{}, 1.0 / 60.0);
     EXPECT_FALSE(SceneTarget_TaaResetPending());
     EXPECT_FALSE(SceneTarget_TaaHistoryValid());
+}
+
+// (#4842) A camera cut invalidates last frame's Hi-Z pyramid: this frame's cull sees no pyramid
+// (frustum-only); SceneTarget_End rebuilds it for the next frame.
+TEST(SceneTargetHiZCut, ResetHistoryInvalidatesThePyramidForOneFrame) {
+    const bool v0 = S.hizValid, p0 = S.taaResetPending; const long long f0 = S.hizFrame; // other tests share S
+    S.hizValid = true; S.hizFrame = 7;
+    EXPECT_EQ(SceneTarget_HiZFrame(), 7);
+    SceneTarget_ResetHistory();
+    EXPECT_EQ(SceneTarget_HiZFrame(), -1);
+    S.hizValid = v0; S.hizFrame = f0; S.taaResetPending = p0; // restore
 }
 
 // (#4854) The post lookup count mirrors SceneTarget_End's blocks.

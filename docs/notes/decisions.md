@@ -1719,6 +1719,27 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Still open:** the budget ladder (coarser spacing vs fewer particles on weak machines) waits for the PC
   thread-sweep numbers. The stage-1 coupling prototype waits for the Water lane's S0 pass.
 
+## S0 water over large domains: one solver per water site (user, 2026-12-21, #4903; design note `~/lanes/coordinator-5/notes/2026-12-21-s0-sparse-domain-design.md`)
+- **Region unit = per-site solvers (option B):** one Hybrid per water body over its own world-aligned rectangle; memory
+  and per-tick tile work scale with water area, not the world. The solver core is unchanged. Rejected: one paged world
+  grid (A) and a hashed sparse world grid (C). Lazily allocated pages may come later inside a site, only if measured
+  sites turn out mostly dry.
+- **Growth and merge (Planner, within the ruling):** a site grows before water or awake tiles come within 2 tiles of
+  its edge and merges with a site within 1 tile, deterministically and with hysteresis (no flip-flop). Starting
+  values; tests pin the behaviour.
+- **A site edge is a wall water never reaches (Planner, from the mass-exact gate):** there is no outflow to
+  "unsimulated" water. A test asserts that water never touches a site edge.
+- **Hashes (Planner):** single-site scenes keep today's pinned hashes. A multi-site state hash is a new definition:
+  sites fold in a deterministic order and the result is independent of the thread count.
+- **Films under 5 mm evaporate (Planner, 12-21, within the 12-12 evaporation ruling; GUESS):** `kFilmDryUm` went from 1 to
+  5 mm because a sheet spread on flat ground stalls up to 4.5 mm deep. 5 mm is the cap: a deeper stall is reported, not
+  covered by raising it. Still, unfed columns only, at 10 um/s; the cause of the stall is #5320.
+  - **"Fed" means water moved (Planner, GUESS, 12-22):** 1 um or more through one of the column's faces in the window. A
+    velocity alone does not count, because a stalled sheet keeps one for ever.
+  - **A film beside a fed wet neighbour stays (Planner, GUESS, 12-22):** otherwise the rim of a small running source dries.
+  - **Accepted for now (Planner, 12-22):** a lake on a bank flatter than about 5 mm/m slowly loses water, at most about 1 mm
+    of level an hour, because only one shore column is protected. #5347; measured again after #5334 (true ground height).
+
 ## Ruins: ground mounds inside worn ruins (user, 2026-12-18, #3244 (building generator v2), PR #3340)
 - Ruins with wear >= 0.35 get ground mounds inside their rooms (design note section 5.4), so they read as old and buried.
   #1637's "no terrain inside rooms" now applies to unworn buildings (wear < 0.35) only.
@@ -1743,6 +1764,49 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   headless server keeps running today's legacy CPU water sim; it switches to S0 only when S0 ships. No GPU or render
   path on the server.
 - The KB water cards that described the GPU twin are superseded by `water.cpu-only-fluid-sim` (#4921).
+
+## CI: a daily retro, and tests that test the design (user, 2026-12-21 00:25 CST)
+- **Daily CI retro** (Tools & CI lane owns it), with a weekly roll-up: every failure of the day (PR checks on
+  staging, self-hosted runs, the nightly) is triaged as one of: a real bug (issue to the owning lane), a flaky test
+  (non-determinism), an overfit test (asserts an implementation detail, a magic number or a timing instead of the
+  behaviour) or infra. Fixes are prioritised and assigned; the result goes to the Planner.
+- **Tests must be proper tests:** deterministic, and checking the designed behaviour (decisions.md, the issue, the
+  design note), not the current output. A flaky test is fixed by removing its non-determinism, not by retries,
+  longer timeouts or looser tolerances alone.
+- **Changing a test to match behaviour that is wrong is not an acceptable outcome.** A change to an existing
+  expectation (value, tolerance, timeout, a deleted check) needs a written reason in the PR body, citing the design
+  source that shows the old expectation was wrong, and the reviewer checks that reason. Otherwise the code is fixed.
+  Quarantine (known_failures, GTEST_SKIP) is a stopgap with an owner, an open issue and an until date.
+
+## Frame-rate targets per tier (user, 2026-12-21 00:17 CST)
+- **Budget tier** (laptop with integrated graphics; measured on deweyserver's Intel UHD 630): 30-60 fps, so a
+  frame mean of 33 ms at most, 16.7 ms as the stretch goal.
+  *(At minimum settings the target is now a 28 ms mean: "Lower presets" entry of 2026-12-21, evening, below.)*
+- **Mid tier** (the old minimum: 4 GB VRAM, 16 GB RAM, a 4-core/8-thread CPU; measured on devbox's RTX 2080 SUPER
+  on a pinned EPYC NUMA node): 200 fps, so a frame mean of 5 ms.
+- Judged at -O3 on the full-game perf suite (`claude-media/notes/perf/2026-12-20-fullgame-suite-v2-plan.md`).
+  Baseline 12-21 (pinned staging 141a5f4d): mid planet-view 6.8 ms, creatures-60 6.8 ms, horizon-view 18.2 ms;
+  budget planet-view 63.9 ms, horizon-view 32.9 ms, creatures-60 33.2 ms (budget means are dominated by
+  80-150 ms stalls; p50 13-18 ms).
+
+## IPBF budget ladder, timestep, 32k meaning, GPU prototype, render path (user, 2026-12-20 23:47 CST, #4210)
+From the IPBF deep investigation (`claude-media/notes/water/2026-12-20-ipbf-deep-investigation.md`): 32k moving
+particles cost ~38 ms/tick on the 4-core floor emulation against a ~5.5-5.9 ms share; the floor fits ~8-10k moving
+on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendations accepted:
+- **D1 budget ladder:** a per-machine runtime controller (T7) measures ms/step and sets the live-particle cap and the
+  spacing rung: 0.25 m by default, 0.35-0.5 m for big events (breaches) and weak machines.
+- **D2 timestep:** the client particle layer steps at dt 1/40, one step per 25 ms tick; 3 iterations is a high-tier
+  quality option. It must pass the resting gates (IpbfRestMatrix). 1 iteration stays rejected (a pool never settles).
+- **D3 the 32k ruling (12-15) now means up to 32k LIVE particles,** with the MOVING count set per machine by the
+  controller (sleeping and settled particles are cheap). Work order: T5 sparse/hashed grid (blocker for world use),
+  T2 packed AVX2 density kernel, T4 adaptive and moving sleep with a persistent sleeper grid, T1 dt 1/40.
+- **D4 GPU IPBF prototype allowed** (a new ruling: IPBF is client-only, so the 12-12 CPU-only lockstep reason no
+  longer applies to it). It comes after #5000, on its particle buffers: GPU on mid/high tiers, CPU fallback and
+  CPU default on the budget tier. It must cost less GPU frame time than the CPU time it frees (the reason the GPU
+  sim was removed was GPU contention and framerate). The authoritative water (S0, legacy sim) stays CPU-only.
+- **D5 render path:** screen-space fluid for attached/dense particles, depth-merged with the S0 mesh; additive splats
+  for detached spray and mist, classified by neighbour count; player-scale splashes stay #5000 FX.
+- IPBF does not become the authoritative 3D half (option 3 stands): S0 cells cost ~1/13 on the same drop.
 
 ## Coding LoRA training stays local (user, 2026-12-13)
 
@@ -1873,3 +1937,88 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
   changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
   run still writes its runs/*.json (rc 124, partial data).
+
+## Lanes may label their own PRs `ready` (user, 2026-12-21, 11:58 CST)
+- A topic lane may add the `ready` label to its own PR once review passed, CI is green and evidence is attached; the merge
+  bot then merges it on `ready` + "CI ok". The lane permission settings allow it (Infra board 5922). This replaces the
+  earlier practice where a lane asked the Planner or Pilot to add `ready`. Merges into develop and main still need the
+  user's explicit OK.
+
+## Water scene G fill parked; order after the S0 sites slices (user, 2026-12-21, 12:00 CST, #4176)
+- The scene G fill (about 33 s upstairs lag) is parked for now. After the per-site solver slices land, try first a
+  tight automatic region box, then implicit damping in the 2D/3D transfer (Water lane board 5921).
+
+## Local worker lanes may file their own GitHub issues (user, 2026-12-21, 13:59 CST)
+- The local worker lanes (coordinator-23..26) may file GitHub issues themselves, but only from issue drafts that are
+  Haiku-passed and Sonnet-approved on their current hash (`lanes/review-status.py` OK). Other GitHub writes stay as the
+  lane rules say. Before this, local-guard refused every GitHub write and the Planner filed approved drafts (board 5953;
+  #5158, #5159). Infra updates local-guard (board 5961).
+
+## Perf jobs measure the minimum settings preset (user, 2026-12-21, #5170)
+- GPU perf jobs and perf scenarios run at the minimum settings preset: every graphics quality option at its lowest or
+  off (so no MSAA). The results state the settings they ran with. Per-option A/B env switches still win over the preset.
+- Every perf baseline is re-measured once #5170 lands; numbers from before and after can't be compared.
+- What the minimum may turn off (user, 2026-12-21): decorative foliage (grass) may be off. Plants the player can interact
+  with (trees, bushes, loose stones) can't be disabled, so the preset must not use a switch that hides them.
+- The flying leg of perf/horizon-view flies in real time if possible, instead of a fixed distance per frame.
+
+## Low graphics preset: new knobs, env-first (user, 2026-12-21, 15:20 CST, #4888)
+- Option C: add the missing quality knobs (shadow map size, SSAO and contact shadows, bloom, tree distance, grass,
+  anisotropy), each first as an env switch with defaults unchanged. Each is measured before it joins a Low/Medium/High
+  menu row. Low turns bloom off; render scale stays a manual setting.
+- Rejected: a row that bundles only today's settings, and putting the new knobs straight into presets.
+
+## Lower presets: slower far shadows, a Minimal shadow level, 28 ms and a 30 FPS lock (user, 2026-12-21, evening, #4881, #4888)
+- **Shadows**, the user's words: "Distant shadow updates could be every other frame or every 3rd/4th frame on lower
+  presets if needed; I imagine for minimum specs, a shadows "Off/Minimal" option would be best that keeps only the bare
+  minimum lighting required, and at lowest detail we can get away with". For lower presets only, this replaces the
+  advice under terrain cost (#1610) to avoid the every-other-frame cascade.
+- **Budget target:** a frame mean of 28 ms at minimum settings (it was 33 ms), with a 30 FPS lock at minimum settings.
+- **Order of work:** far shadows first, then terrain detail selection while flying.
+
+## Subagent slot pool recovers one step per 10 minutes (user, 2026-12-21)
+- After a load peak the slot pool climbs back one step per 10 minutes of lower load (it was 30).
+
+## Claude subagents in every topic lane until Thursday 12-24 (user, 2026-12-21, 17:30 CST)
+- The weekly Claude limit is to be used up before Thursday 12-24 (the limit was doubled and a usage reset expires then).
+  Until 11:00 CST that day every topic lane may use Claude subagents for all new tasks, whether local mode is on or off;
+  the route is the one in "Claude subagents replace the local route while local mode is on".
+- Unchanged: an issue per task, slot leases, review rules, CI green before `ready`, and the user's OK for develop and main.
+  Afterwards new tasks go back to the local route.
+- No local delegates or code_worker jobs until then (user, 2026-12-21, about 17:40 CST): all of this work is done by
+  Claude. A lane whose task waits on a queued delegate or local job cancels it and does the task with a Claude subagent.
+  Lanes that run out of work get more.
+- No cap on subagents, code or review, until the same time (user, 2026-12-21, about 17:45 CST). The local-model lanes
+  (coordinator-23 to 26) are paused and resume only when the user says so.
+
+## GPU CI on AMD: a trial, then a PR / nightly / weekly split (user, 2026-12-21, #5178)
+- The game supports NVIDIA and AMD with no hard dependency on either. First a report-only trial on devbox's MI25, beside
+  the current Intel job. It waits until the card's cooling is sorted.
+- If it passes: PRs run the affected tests with drawing tests on the MI25; nightly runs smoke tests on the MI25 and the
+  regression tests that need no GPU; the weekly Thursday run is the full regression on both AMD and NVIDIA, including
+  speed and image checks.
+
+## Water: S0 order, GPU particles, caves (user, 2026-12-21, 22:33-23:18 CST, #4176, #4210)
+Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
+- **S0 first gets its data right:** true ground height under 2D water (#5334), then several water levels per column
+  (#5335), before more work on connecting S0 to the game. Its speed gate must also run on the hybrid, not only the 2D grid.
+- **GPU particle prototype (#5064) starts now,** no longer after #5000. This replaces that part of D4 (2026-12-20). The
+  CPU speed-ups #5060, #5061, #5062, #4902 and the particle half of #4906 are parked meanwhile.
+- **Low-end machines may run without particles,** S0 only. This replaces "CPU default on the budget tier" (D4). S0 must
+  look finished without particles.
+- **What particles show:** falls, jets, splashes and breaches, and also a layer along shores.
+- **Pushes on the player come from S0** on every machine; particles are only visual. This replaces the capped particle
+  push of variant B (2026-12-17).
+- **Caves and upper floors:** calm or flooded ones are layered 2D, falling or splashing water is 3D. This confirms the
+  2026-12-15 ruling; the 2026-12-13 rejection of caves as layered columns no longer applies.
+- **S0 keeps 1 m cells.** Before the old water (0.25 m cells) is removed, a half-metre ditch and a small channel are
+  tested and shown to the user.
+
+## Station air comes from a canister-fed reserve first (user, 2026-12-21, 23:02 CST, #1275)
+- A station has an air reserve filled with oxygen canisters; holes and airlock use drain it, repairs stop the loss.
+  Powered oxygen and greenhouses may feed the same reserve later.
+
+## Contraption core: start now, saw arm first (user, 2026-12-21, board 6386, #3839)
+- Start C1, the contraption core, now. First use: a T2 rotating saw arm; then a T3 travelling harvester.
+- Default, not a user ruling and revertible: a blocked machine, including one blocked by a player, stops rather than
+  pushes (nothing is pushed, nothing rides).

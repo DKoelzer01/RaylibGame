@@ -3,8 +3,8 @@
 
 // Flowing water (Plan 4): a sparse 3D cellular simulation, Terraria-style, with 0.25 m cells (WaterField::CellSize(); 1 m is the
 // RAYLIBGAME_FLUID_CELL=1 opt-in) - the changing part of the one voxel water field (#360, waterfield.h).
-// Water is CPU only, lockstep in multiplayer (decisions.md, 12-12); the GPU fluid sim is being removed (#4907), so do not
-// keep a GPU twin in step.
+// Water is CPU only, lockstep in multiplayer (decisions.md, 12-12); the GPU fluid sim is removed (#4907): there is no
+// GPU twin to keep in step.
 //
 // Generated water (the sea, rivers, lakes, ponds: PlanetField::waterSourceAt) is computed on demand and never stored.
 // The simulation starts where a terrain edit (or a bucket, a pump, a spring) opens space next to water, and keeps every
@@ -139,6 +139,13 @@ namespace Fluid {
     // rests (equilibrium); where the rim is lower than the head the overflow runs off as a stream.
     // Saved with the site. A source within 2 cells of an existing one replaces it.
     void AddSource(Planetoid& body, Vector3 local, int kind, float rate, float head);
+    // A periodic source (#164, geysers): a source that runs for the first onTicks of every periodTicks fluid ticks (one
+    // tick = 25 ms of simulation, 40 = 1 s) and rests for the others; offsetTicks is where in the cycle it starts. The
+    // schedule is a tick count kept in the source and saved with the site (no wall clock), so lockstep peers that register
+    // it on the same tick agree. Registering it again within 2 cells with the same periodTicks keeps its place in the
+    // cycle (safe to call every session); onTicks 0 switches it off. Ignored if periodTicks < 1, onTicks is outside
+    // [0, periodTicks] or offsetTicks < 0.
+    void AddPeriodicSource(Planetoid& body, Vector3 local, int kind, float rate, float head, int periodTicks, int onTicks, int offsetTicks = 0);
     int SourceCount();
 
     // Saves: per body, after the factory block.
@@ -166,7 +173,7 @@ namespace Fluid {
             uint32_t cpuMask[4]; std::array<uint64_t, 64> soil;
             std::vector<LostCell> lost; std::vector<int16_t> carry; std::vector<int32_t> press; std::vector<FaceFlow> faces;
         };
-        struct Spring { int ci, cj, ck, kind, rel; float perStep, head, acc, scale; };
+        struct Spring { int ci, cj, ck, kind, rel; float perStep, head, acc, scale; int period, on, phase; };
         struct Release { int ci, cj, piece, upPiece, peakBlocked; float r, natQ, share; Vector3 centre, down; double sinkUnits; };
         struct Site { uint64_t body; int index; Vector3 origin, e, n, u; std::vector<Brick> bricks; std::vector<Spring> springs; std::vector<Release> releases; };
         uint64_t body; long long stepCount; std::vector<Site> sites; std::vector<std::pair<int, float>> riverCur, riverSet;

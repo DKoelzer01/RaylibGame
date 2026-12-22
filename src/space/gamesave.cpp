@@ -47,6 +47,7 @@
 #include "potions.h" // (#1254)
 #include "recipebook.h"
 #include "station.h"
+#include "contraption.h"
 #include "saveversion.h"
 #include "savemigrate.h"
 
@@ -142,6 +143,7 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         QuestBook_SavePins(f); // (#825) the player's pinned quests
         fputs(Skills_SaveText(LocalSession().skills).c_str(), f); // (#883) XP and perks
         fputs(ShapePicker::FavouritesLine().c_str(), f); // (#3406) the build shape picker's favourites
+        ShapePicker::HotbarShapeSave(f); // (#3406) the shapes bound to hotbar slots
         if (Magic_Enabled() || LocalSession().magic.sight) fputs(MagicSight_SaveText(LocalSession().magic).c_str(), f); // (#1249)
         if (Magic_Enabled()) fputs(Potion_SaveText(Potion_Local()).c_str(), f); // (#1254) potions running, the cleansing draught's day
     } else {
@@ -184,6 +186,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (ToolWear_LoadLine(tok, f)) return true;
         if (QuestBook_LoadPinLine(tok, f)) return true; // (#825)
         if (ShapePicker::LoadFavouritesLine(tok, f)) return true; // (#3406)
+        if (ShapePicker::LoadHotbarShapeLine(tok, f)) return true; // (#3406)
         if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
             char rest[256] = {};
             if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(LocalSession().skills, (std::string(tok) + rest).c_str());
@@ -463,6 +466,7 @@ void GameSave_Register() {
         Caravan_Save(f);   // #3781 caravan visit
         TownQuests_Save(f);  // #3818 town quest board
         Rocket_Save(f);
+        Contraption_SaveBodies(f); // (#3839) lifted bodies: their plots and machine contents
         Station_Save(f);
         fprintf(f, "difficulty %d\n", worldDifficulty);
         fprintf(f, "xp_rate %g\n", worldXpRate); // (#883)
@@ -567,6 +571,7 @@ void GameSave_Register() {
             if (Caravan_LoadLine(tok, f)) continue; // #3781
             if (TownQuests_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
+            if (Contraption_LoadBodyLine(tok, f)) continue; // (#3839)
             if (Station_LoadLine(tok, f)) continue;
             if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers
             if (strcmp(tok, "xp_rate") == 0) { float x = 1.0f; if (fscanf(f, " %f", &x) == 1) worldXpRate = std::clamp(x, 0.5f, 5.0f); continue; } // (#883)
@@ -574,6 +579,7 @@ void GameSave_Register() {
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
         }
+        Claims_LoadDone(); // (#3553) shift lastSeen by the offline gap
         if (!local) return; // a server: it has no player of its own (the records are its clients')
 
         // The player's record: ours; else (a world made on another PC, opened here) its owner's, which we continue as.
@@ -893,6 +899,39 @@ TEST_F(SaveTest, TeamLinesRoundTrip) {
     EXPECT_EQ(Teams_OwnerOf(t), a);
     EXPECT_EQ(Teams_Owner(), a);
     EXPECT_EQ(r.quests, "quest 2\nside_done e0f\n");
+}
+
+// (#3406) The local record's "hotbarshape <slot> <part name>" line: the name is the rest of the line (it holds spaces), an old
+// record without it binds nothing, and the write puts it back.
+TEST_F(SaveTest, HotbarShapeLineIsReadAndConsumed) {
+    ShapePicker::Reset();
+    const std::string p = dir + "/hotbarshape.txt";
+    Spit(p, "hotbarshape 3 beam 1 m\nhotbarshape 0 slab\nsentinel_token 1\n");
+    RecordTarget t = LocalTarget();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64] = {};
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    EXPECT_STREQ(tok, "sentinel_token") << "the name's spaces were consumed with the line";
+    fclose(f);
+    EXPECT_EQ(ShapePicker::HotbarShape(3), "beam 1 m");
+    EXPECT_EQ(ShapePicker::HotbarShape(0), "slab");
+    const std::string q = dir + "/hotbarshape_out.txt";
+    { FILE* w = fopen(q.c_str(), "wb"); WritePlayerLines(w, t); fclose(w); } // "wb": Slurp reads raw bytes; text mode writes "\r\n" on Windows
+    const std::string out = Slurp(q);
+    EXPECT_NE(out.find("hotbarshape 0 slab\nhotbarshape 3 beam 1 m\n"), std::string::npos) << "written ascending";
+    ShapePicker::Reset();
+}
+
+TEST_F(SaveTest, OldRecordWithoutHotbarShapeLineLeavesBindingsEmpty) {
+    ShapePicker::BindSlot(4, "slab"); // a binding left from another world
+    ReadExtras("end_extras\n");
+    EXPECT_EQ(ShapePicker::HotbarShape(4), "") << "a load starts with no bindings";
+    ShapePicker::Reset();
 }
 
 // Format 13: the world's extras hold the team and no player lines; the player's record beside it brings them back.

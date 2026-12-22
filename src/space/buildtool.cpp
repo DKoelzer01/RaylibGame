@@ -42,6 +42,7 @@
 #include "multiblock.h" // (#1429 PR 3)
 #include "composed.h"   // (#1613) the smith's hammer an anvil needs
 #include "forge.h"
+#include "forgeplay.h" // (#1613 slice 3)
 #include "toolwear.h"
 #include "foci.h"  // (#2596) Foci_Find
 #include "magic.h" // (#2596) Magic_Enabled
@@ -69,19 +70,49 @@ AnvilRmb BuildTool_AnvilRmb(uint64_t body, uint32_t plot, int part, const std::s
     return AnvilRmb::Took;
 }
 
-AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part) {
-    // (#1613) A smith's hammer in hand of the job's metal tier or better; every strike on work wears it. Creative: free.
+namespace {
+// The hammer gate of a strike or a stroke: a smith's hammer in hand of the job's metal tier or better; *wears: the hammer wears for it
+// (not creative, and a job on the anvil).
+AnvilStrike AnvilHammerGate(uint64_t body, uint32_t plot, int part, bool* wears) {
     const MachineView v = Factory::View(body, plot, part);
     std::string job = v.output.substr(0, v.output.find(' ')); // the recipe in progress, else the one picked, else its first input
     if (job.empty()) job = v.pick;
     if (job.empty()) for (const auto& s : v.inSlots) if (!s.first.empty()) { job = s.first; break; }
-    if (!terrainTool.creative && !job.empty()) {
-        const std::string& held = terrainTool.heldTool;
-        const AnvilStrike ok = Composed_AnvilStrike(held, ToolWear_HeldData(held), Forge_JobTier(job));
-        if (ok != AnvilStrike::Ok) return ok;
-        ToolWear_OnStroke(held, 1);
+    *wears = !terrainTool.creative && !job.empty();
+    if (!*wears) return AnvilStrike::Ok;
+    return Composed_AnvilStrike(terrainTool.heldTool, ToolWear_HeldData(terrainTool.heldTool), Forge_JobTier(job));
+}
+}
+
+AnvilStrike BuildTool_StrikeAnvil(uint64_t body, uint32_t plot, int part) {
+    // (#1613) A smith's hammer in hand of the job's metal tier or better; every strike on work wears it. Creative: free.
+    bool wears = false;
+    const AnvilStrike ok = AnvilHammerGate(body, plot, part, &wears);
+    if (ok != AnvilStrike::Ok) return ok;
+    if (wears) { // (#1613 slice 3) the Quick forge is a fixed number of strokes' wear
+        ToolWear_OnStroke(terrainTool.heldTool, Factory::QuickForge(body, plot, part) ? kQuickForgeWear : 1);
     }
+    if (gForgeRequest && Factory::Remote()) { gForgeRequest(body, plot, part, 5, 0, 0, 0, 0, 0); return AnvilStrike::Ok; } // (#1613 slice 4) joined: the host strikes, at our Smithing level
     Factory::Strike(body, plot, part);
+    return AnvilStrike::Ok;
+}
+
+AnvilStrike BuildTool_StrokeAnvil(uint64_t body, uint32_t plot, int part, const ForgeMove& mv, bool* played) {
+    bool wears = false;
+    *played = false;
+    const AnvilStrike ok = AnvilHammerGate(body, plot, part, &wears);
+    if (ok != AnvilStrike::Ok) return ok;
+    if (gForgeRequest && Factory::Remote()) { // (#1613 slice 4) joined: the host replays the stroke (the session we last heard of must exist); the hammer wears here as ever
+        Factory::ForgeSessionView sv;
+        if (!Factory::ForgeSession(body, plot, part, sv) || sv.finished) return AnvilStrike::Ok;
+        gForgeRequest(body, plot, part, 1, (int)mv.type, mv.x, mv.y, mv.dx, mv.dy);
+        if (wears) ToolWear_OnStroke(terrainTool.heldTool, 1);
+        *played = true;
+        return AnvilStrike::Ok;
+    }
+    if (!Factory::ForgeStroke(body, plot, part, mv)) return AnvilStrike::Ok; // no session, or the stroke queue is full: nothing struck
+    if (wears) ToolWear_OnStroke(terrainTool.heldTool, 1);
+    *played = true;
     return AnvilStrike::Ok;
 }
 #include <ctime>
@@ -120,7 +151,7 @@ namespace {
 bool IsMachineItem(const std::string& id) {
     for (int t = 0; t < (int)PartType::Count; ++t) if (id == PartCostItem((PartType)t) && IsMachine((PartType)t)) return true;
     { PartType vt; int vs = 0; if (MachineTiers_ItemPart(id, vt, vs)) return true; } // (#1427 L7a) a tiered variant
-    return false;
+    return id == "steel_anvil" || id == "tungsten_steel_anvil"; // (#5043)
 }
 
 // Foundation (#210): the terrain inside the part's cells is subtracted, exactly those boxes (a carve, as mining, but with
@@ -488,7 +519,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     // (#1427 L7a) a machine's material is its variant's step (0 for untiered ones: the shape material the build tool last held
     // never rides along)
     Part part = placed;
-    if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, MachineTiers_MaxStep(part.type));
+    if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, part.type == PartType::Anvil ? 2 : MachineTiers_MaxStep(part.type)); // (#5043) the anvil has steel (1) and tungsten steel (2) steps outside any tier family
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
     const PartType t = part.type;
@@ -585,6 +616,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (part < 0) { breakHeld = 0.0f; breakPart = -1; return; }
     breakAiming = true;
     if (!gPrimaryLatch.allows(in.down(Act::Primary))) { breakHeld = std::min(breakHeld, 0.0f); breakPart = -1; return; } // (#895: not after a break, until pressed again)
+    if (const Contraption* drive = Contraption_Find(body->netId, hitPlot->id, part); drive && drive->state != kContraptionIdle) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast("The drive is holding a moving load"); return; } // (#3839)
     if (PartUnbreakable(hitPlot->parts[part])) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast(GateLocked(hitPlot->parts[part]) ? "Locked: it needs a dungeon key" : hitPlot->parts[part].type == PartType::Lever ? "The lever will not come loose" : "The portcullis is too heavy to break: look for a lever"); return; } // (#1641) a vault door, a portcullis or a lever: not broken
     if (hitPlot != breakPlot || part != breakPart) { breakPlot = hitPlot; breakPart = part; breakHeld = std::max(breakHeld, 0.0f); }
     breakHeld += GameFrameTime();
@@ -1053,6 +1085,7 @@ PlayerInput Focus_StripRmb(const PlayerInput& in, bool casts) { PlayerInput out 
 PlayerInput Focus_FilterRmb(const PlayerInput& in) { return Focus_StripRmb(in, Focus_CastsRmb()); }
 
 void Machine_Update(Scene& world, const PlayerInput& in) {
+    if (!gContraptionNotice) gContraptionNotice = [](const char* text) { GameUI_Toast(text); }; // (#3839)
     MachineInteract(world, in);
     // (#1429 PR 5) The wrench's ghost: the controller last aimed at with the wrench held, until the wrench is put away.
     if (Hotbar_Slot(Hotbar_Selected()) != "wrench") wrenchGhostOn = false;
@@ -1072,6 +1105,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
     if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     machineAim = MachineAim{};
     farmAim = FarmAim{};
+    Machines_ClearForgeCursor(); // (#5123) set again below while a session's anvil is aimed
     Planetoid* body = player.nearest;
     if (!body || player.flyMode) return;
     Vector3 dir, ld; DVec3 lo;
@@ -1206,21 +1240,25 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Audio_Play(Sfx::Pickup, 0.4f, open ? 0.8f : 0.6f);
         return;
     }
-    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) assembles the body around this anchor, or releases it. Local only (#3839): no net message
+    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) registers it as a drive, or releases it. Local only until slice (c)
         if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
         Planetoid* pb = Planetoid::find(machineAim.body);
         Plot* pp = pb && pb->plots ? pb->plots->byId(machineAim.plot) : nullptr;
         if (!pp || machineAim.part >= (int)pp->parts.size() || pp->parts[machineAim.part].type != PartType::Piston) return;
-        Contraption c;
-        bool registered = false;
-        for (const Contraption& reg : Contraption_All())
-            if (reg.netId == pb->netId && reg.plotId == pp->id && reg.anchor == machineAim.part) { c = reg; registered = true; break; }
-        if (registered) {
+        if (const Contraption* reg = Contraption_Find(pb->netId, pp->id, machineAim.part)) {
+            if (reg->state != kContraptionIdle) { GameUI_Toast("The drive is holding a moving load"); return; }
+            if (reg->progress != 0) { GameUI_Toast("The drive is extended: cut its power and let it come back first"); return; }
+            Contraption c = *reg;
             Contraption_Disassemble(*pp, c);
             GameUI_Toast("Released");
-        } else if (Contraption_Assemble(*pp, pb->netId, machineAim.part, { 1 }, c)) {
-            GameUI_Toast(TextFormat("Assembled: %d parts", (int)c.parts.size()));
+            return;
         }
+        if (gNetRole != NetRole::Offline) { GameUI_Toast("Moving contraptions don't work in multiplayer yet"); return; }
+        if (pb->vehicle || pb->ringRock >= 0) { GameUI_Toast("The ground here is too loose for a drive"); return; }
+        Contraption c;
+        const char* why = nullptr;
+        if (Contraption_Assemble(*pp, pb->netId, machineAim.part, c, &why)) GameUI_Toast("Drive engaged: power moves the load");
+        else GameUI_Toast(why ? why : "Nothing to move");
         return;
     }
     if (machineAim.type == PartType::RuinCache) { // (#2072) hold E (kCacheHoldSeconds) to open it; letting go or looking away starts over
@@ -1235,7 +1273,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             if (!missing.empty()) { GameUI_Toast(missing.c_str()); Audio_Play(Sfx::Error, 0.5f); return; }
         }
         if (!in.down(Act::Use) || CacheOpened(q) || !CacheMissing(*cb, *cp, machineAim.part, inventory).empty()) { h.part = -1; return; }
-        const bool same = h.part == machineAim.part && h.body == machineAim.body && h.plot == machineAim.plot && GetTime() - h.at < 0.2;
+        const bool same = h.part == machineAim.part && h.body == machineAim.body && h.plot == machineAim.plot && GetTime() - h.at < std::max(0.2, 3.0 * (double)GetFrameTime()); // (a slow frame of 0.6 s must not read as a let-go)
         if (!same) { h = { machineAim.body, machineAim.plot, machineAim.part, 0.0f, 0.0 }; Audio_Play(Sfx::Pickup, 0.35f, 0.6f); }
         h.at = GetTime();
         h.t += GameFrameTime();
@@ -1250,10 +1288,13 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         std::string why;
         CacheGear gear; // (#3352) the gear drop: the local player (0), rolled with this player's combat level
         gear.combatLevel = Skills_CombatLevel(LocalSession().skills);
-        if (!Cache_Open(*cb, *cp, machineAim.part, inventory, LocalTeam(), rolls, overflow, &edits, &why, &gear)) { if (!why.empty()) GameUI_Toast(why.c_str()); return; }
+        std::vector<CacheGear> others; // (#3421) a host: the joined players near the cache roll too
+        if (gNetRole == NetRole::Host) others = Host_CacheNearby(*cb, cp->toBody({ (q.origin.x + 0.5f) * kCellSize, (q.origin.y + 0.5f) * kCellSize, (q.origin.z + 0.5f) * kCellSize }), 0);
+        if (!Cache_Open(*cb, *cp, machineAim.part, inventory, LocalTeam(), rolls, overflow, &edits, &why, &gear, &others)) { if (!why.empty()) GameUI_Toast(why.c_str()); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*cb, *cp, edits); // everyone sees it opened
         for (const auto& [item, n] : overflow) Combat_Drop(LocalSession(), InvSlot{ item, (int64_t)n * 100 });
         for (const InvSlot& s : gear.found) if (inventory.addInstance(s.id, s.data) < 0) Combat_Drop(LocalSession(), s); // (#3352) a full bag drops it at the player
+        Host_CacheDeliver(others); // (#3421)
         std::vector<std::string> lines;
         for (const CacheRoll& r : rolls) lines.push_back(r.text);
         RuinCache_ShowResult(CacheKindOf(q), lines);
@@ -1271,6 +1312,9 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         else Audio_Play(Sfx::Pickup, 0.4f, r == AnvilRmb::Put ? 0.8f : 1.2f);
         return;
     }
+    // (#1613 slice 3) a head's forge session is the player's to play (forgeplay.cpp): RMB is one stroke at the cursor
+    const ForgeAimRay forgeAim{ lo, ld }; // (#5123)
+    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary), &forgeAim)) return;
     if (machineAim.type == PartType::Anvil && !buildTool.active && in.down(Act::Secondary) && BuildTool_IsHammer(terrainTool.heldTool)) { // (#1271 L2) hold RMB to hammer
         static double nextStrike = 0.0, nextHint = 0.0;
         if (GetTime() < nextStrike) return;
@@ -1457,11 +1501,22 @@ void Machine_DrawHUD() {
         if (!cp || machineAim.part >= (int)cp->parts.size()) return;
         const Part& q = cp->parts[machineAim.part];
         const std::string missing = CacheMissing(*cb, *cp, machineAim.part, inventory);
-        const std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing : "hold E to open it";
-        // A power need is long ("... (a battery bank or a cable)"): its parenthesis on a second line, and the panel kept on
-        // screen (at 960 px it ran off the right edge).
-        std::vector<std::string> lines{ what };
-        if (const size_t paren = what.find(" ("); paren != std::string::npos) lines = { what.substr(0, paren), what.substr(paren + 1) };
+        std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing : "hold E to open it";
+        // (#3669) say what the hold will spend
+        if (const CacheOpener* use = CacheOpened(q) ? nullptr : CacheOpenerUsable(*cb, *cp, machineAim.part, inventory); use && use->kind == OpenerKind::Part) {
+            const ItemDef* d = itemDB.find(use->item);
+            what += " (uses up: " + (d ? d->name : use->item) + ")";
+        }
+        // A power need is long ("... (a battery bank or a cable); or ..."): each other opener and then a parenthesis on a
+        // line of its own, and the panel kept on screen (at 960 px it ran off the right edge).
+        std::vector<std::string> lines;
+        for (size_t from = 0; from < what.size();) {
+            const size_t semi = std::min(what.find("; ", from), what.size());
+            const std::string piece = what.substr(from, semi - from);
+            if (const size_t paren = piece.find(" ("); paren != std::string::npos) lines.insert(lines.end(), { piece.substr(0, paren), piece.substr(paren + 1) });
+            else lines.push_back(piece);
+            from = semi + 2;
+        }
         int w = std::max(300, MeasureText(CacheKindName(CacheKindOf(q)), 20));
         for (const std::string& l : lines) w = std::max(w, MeasureText(l.c_str(), 16));
         const int y = GetScreenHeight() / 2 + 40, h = 32 + 20 * (int)lines.size();
@@ -1572,7 +1627,8 @@ void Machine_DrawHUD() {
     if (!altLine.empty()) { DrawText(altLine.c_str(), x, ty, 16, Color{ 150, 230, 170, 255 }); ty += 20; }
     if (!depLine.empty()) { DrawText(depLine.c_str(), x, ty, 16, v.depositLeft > 0 ? Color{ 210, 200, 150, 255 } : Color{ 255, 150, 110, 255 }); ty += 20; }
     if (v.energyMax > 0) DrawText(TextFormat("charge %d / %d EU", v.energy, v.energyMax), x, ty, 16, YELLOW);
-    else DrawText(machineAim.type == PartType::Anvil ? (BuildTool_IsHammer(terrainTool.heldTool) ? "hold RMB to hammer   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge") /* (#1613) */ : chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
+    else DrawText(machineAim.type == PartType::Anvil ? (BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge") /* (#1613) */ : chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
+    if (machineAim.type == PartType::Anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part); // (#1613 slice 3) its forge grid, with a session
 }
 
 // The world is going (#902): the aim points into its bodies and plots.

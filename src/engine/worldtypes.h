@@ -120,6 +120,10 @@ public:
     double orbitHeight = 0.0;   // offset along the parent's axis (ring members spread above/below the equator)
     int ringNo = -1, ringRock = -1;   // a promoted ring rock (ring.h): saved with its ring, not as a body
     Vector3 linearVelocity = { 0, 0, 0 }; // m/s of the body itself (orbit), part of its surface velocity
+    // (#1279 part 3) A captured Belt rock: leaves the analytic orbit path, moves ballistically
+    // (CaptureStep, world.cpp). Not saved: a reload returns it to its analytic orbit.
+    bool captured = false;
+    double capturedAccum = 0.0;  // (captured) seconds not yet integrated, kept under one kCaptureStep
     std::shared_ptr<const DensityField> field;           // immutable, shared with workers
     // Flat (open-world) bodies: +Y up, constant gravity, LOD tiled around the camera within the
     // height band [minHeight, maxHeight] instead of a sphere of `radius`.
@@ -135,6 +139,7 @@ public:
     std::unordered_map<NodeKey, std::unique_ptr<Chunk>> nodes;   // built or being built
     std::unordered_map<NodeKey, uint32_t> requestedVersion;      // latest request per node
     std::vector<Chunk*> drawList;                                // what is rendered this frame
+    std::vector<Chunk*> prevDrawList; // #4834: the outgoing drawList, previous LOD selection (LOD pop meter)
     ArenaBody hizBody{};       // #134: the chunk placement the main pass drew with, and in which scene-target frame
     long long hizBodyFrame = -1;
     Vector3 hizCamLocal{};     // #4842: the body-local eye of that same frame (the Hi-Z guard grows with the step from it)
@@ -152,6 +157,7 @@ public:
     // A body with no terrain that carries a build plot (rocket.h): no gravity, never meshed.
     Planetoid(std::string name, DVec3 worldPos, std::shared_ptr<const EmptyField> empty, float radius);
     bool vehicle = false;                                // a flying rocket: saved by the rocket code, not as a body
+    bool contraption = false;                            // (#3839) a vehicle carrying a lifted contraption: the player collides with it
     bool freeFall = false;                               // moved by other code on a free orbit (stations): its frame falls with gravity (Plan 11 F5)
     DVec3 freeFallAcc{};                                 // (freeFall) its acceleration, set by the code that moves it (stations: their Kepler orbit)
     virtual ~Planetoid();
@@ -200,5 +206,10 @@ public:
     static Planetoid* findNet(uint64_t netId); // by NetId (#317); nullptr if no such body is loaded
     static std::vector<Planetoid*> All();      // every body loaded (#776: the join sync walks them)
 };
+
+// #4834 (LOD pop meter): scenario-settable. Planetoid::draw calls it with the previous selection's
+// list (prevDrawList) and this frame's RenderContext; the list it returns is drawn instead of
+// drawList (nullptr: drawList as usual). Default nullptr: off, drawing unchanged.
+inline const std::vector<Chunk*>* (*gScenarioDrawTerrain)(const std::vector<Chunk*>& prevList, const RenderContext& ctx) = nullptr;
 
 #endif

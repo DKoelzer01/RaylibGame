@@ -219,6 +219,10 @@ seat | Seat | block | 158,112,66 | A seat: two seats around a table outvote the 
 shrine           | Shrine           |    5 | 176,170,200 | Place it and stand within 16 m: burden symptoms pause there, and each night spent in its ward removes 10 burden. (Magic: RAYLIBGAME_MAGIC)
 hatch            | Hatch            | block | 150,156,164 | A station door, 1 m square. Place it in a wall opening; right-click to open or shut it. Shut, it holds the room's air; open, you walk through and the air goes with you.
 airlock          | Airlock          | block | 196,150,70  | A station door with an interlock: it will not open while another airlock within 3 m is open. Put two 1 m apart and you cannot open both at once.
+station_habitat | Station habitat | block | 170,178,188 | A station module: a sealed 1 m cube of habitat space.
+station_storage | Station storage | block | 165,125,75 | A station module: a sealed 1 m cube of cargo space.
+station_power | Station power | block | 210,180,60 | A station module: a sealed 1 m cube of power equipment.
+docking_port | Docking port | block | 150,165,185 | A docking port: the one-cell interface a station docks through.
 piston | Piston | block | 150,152,160 | A steel piston; will extend a body with rotation power.
 ladder           | Ladder           | block | 160,115,70  | Place it against a wall or down a shaft: walk into it and hold W to climb, S to climb down, Space to push off.
 claim_banner          | Claim banner          | 5 | 190, 70, 60 | Place it (multiplayer) to claim the land 100 m across for your team: other teams can't build, dig or open anything there. Break it to unclaim.
@@ -278,6 +282,16 @@ basalt_brick       | Basalt brick      |   999 | 62,62,68    | Dressed basalt (2
 sandstone_brick    | Sandstone brick   |   999 | 212,182,132 | Dressed sandstone (2 sandstone). Build any shape with it.
 limestone_brick    | Limestone brick   |   999 | 206,202,186 | Dressed limestone (2 limestone). Build any shape with it.
 marble_brick       | Marble brick      |   999 | 236,234,230 | Dressed marble (2 marble). Build any shape with it.
+# (#3244 E5) Nine more building materials, appended.
+slate | Slate | 999 | 88,94,104 | Dark blue-grey split stone. Build any shape with it.
+thatch | Thatch | 999 | 214,186,110 | Dried plant fibre: a roofing thatch. Build any shape with it.
+mossy_stone_brick | Mossy stone brick | 999 | 118,130,108 | A stone brick grown over with moss. Build any shape with it.
+rusted_iron_plate | Rusted iron plate | 999 | 150,92,60 | Weathered iron plate. Build any shape with it.
+vines | Vines | 999 | 62,104,54 | Climbing plants, cut in lengths. Build any shape with them.
+brass | Brass | 999 | 206,168,84 | Warm gold-toned alloy plate. Build any shape with it.
+composite_panel | Composite panel | 999 | 226,224,216 | Layered iron and glass panel. Build any shape with it.
+glow_crystal | Glow crystal | 999 | 110,220,230 | A crystal that holds a soft light. Build any shape with it.
+cracked_marble | Cracked marble | 999 | 210,208,204 | Fractured marble, still pale. Build any shape with it.
 # Decoration (plan 3, M22): gems from rock, dyes from plants and minerals, and what they make.
 quartz             | Quartz             |   999 | 240,236,244 | A clear crystal from pegmatite dikes and crystal-lined vugs. Glass and lamps; polish into quartz blocks.
 amethyst           | Amethyst           |   999 | 150,100,200 | A violet gem lining vugs in limestone, sandstone and basalt. Polish into amethyst blocks; a purple dye.
@@ -326,6 +340,10 @@ fusion_reactor     | Fusion reactor     |    20 | 230,120,255 | IV generator (81
 mass_driver        | Mass driver        |    20 | 160,170,190 | IV: fires cargo capsules to orbit along a magnetic rail.
 cargo_capsule      | Cargo capsule      |   999 | 200,200,210 | Packed cargo for the mass driver.
 launched_capsule   | Orbital delivery   |   999 | 255,220,120 | A cargo capsule the mass driver put in orbit.
+# The Belt (#1279).
+cobalt_ore    | Cobalt ore    | 999 | 70,100,190  | Deep-blue ore of the Belt's big rocks.
+cobalt_ingot  | Cobalt ingot  | 999 | 90,130,210  | Bright cobalt metal cast from the ore.
+rock_tug      | Rock tug      | 1   | 160,170,185 | Grapples a loose boulder and pulls it where you need it.
 # Biome resources (Plan 5 B)
 crude_oil        | Crude oil        | 200 | 34, 26, 20  | From oil seeps in warm lands (scoop the black pools with a bucket). A refinery makes rocket fuel of it; a chemical reactor, plastic.
 cactus           | Cactus           | 999 | 92,140, 72  | From desert and badlands scrub. Chewy and watery (edible); splits into fibre.
@@ -351,6 +369,61 @@ research_t4     | Research (tier 4)   | 999 | 200,200,220 | A lab's research uni
 research_t5     | Research (tier 5)   | 999 | 200,200,220 | A lab's research unit (counted for your team's queue).
 research_t6     | Research (tier 6)   | 999 | 200,200,220 | A lab's research unit (counted for your team's queue).
 research_t7     | Research (tier 7)   | 999 | 200,200,220 | A lab's research unit (counted for your team's queue).
+# (#1614) Research notes: one per node of research.txt; reading one (Use) grants research units toward that node
+# (Research_GrantNote's caps: notes never finish a node). No source yet: they arrive with loot and caches.
+steam_power_note | Note: Boiler and steam engine | 999 | 214,196,160 | A researcher's notes on Boiler and steam engine: read them (Use) to add research units toward that node. Notes never finish a node.
+steelmaking_note | Note: Coke oven and blast furnace | 999 | 214,196,160 | A researcher's notes on Coke oven and blast furnace: read them (Use) to add research units toward that node. Notes never finish a node.
+wire_drawing_note | Note: Wire drawing | 999 | 214,196,160 | A researcher's notes on Wire drawing: read them (Use) to add research units toward that node. Notes never finish a node.
+vacuum_tube_note | Note: Vacuum tube | 999 | 214,196,160 | A researcher's notes on Vacuum tube: read them (Use) to add research units toward that node. Notes never finish a node.
+electricity_note | Note: Electricity (the dynamo) | 999 | 214,196,160 | A researcher's notes on Electricity (the dynamo): read them (Use) to add research units toward that node. Notes never finish a node.
+gunpowder_note | Note: Gunpowder and muskets | 999 | 214,196,160 | A researcher's notes on Gunpowder and muskets: read them (Use) to add research units toward that node. Notes never finish a node.
+blasting_powder_note | Note: Black-powder blasting charge | 999 | 214,196,160 | A researcher's notes on Black-powder blasting charge: read them (Use) to add research units toward that node. Notes never finish a node.
+chutes_note | Note: Chutes and mechanical sorting | 999 | 214,196,160 | A researcher's notes on Chutes and mechanical sorting: read them (Use) to add research units toward that node. Notes never finish a node.
+steam_assembler_note | Note: The steam assembler | 999 | 214,196,160 | A researcher's notes on The steam assembler: read them (Use) to add research units toward that node. Notes never finish a node.
+resonance_tuning_note | Note: Resonance tuning | 999 | 214,196,160 | A researcher's notes on Resonance tuning: read them (Use) to add research units toward that node. Notes never finish a node.
+steel_armour_note | Note: Steel armour and shields | 999 | 214,196,160 | A researcher's notes on Steel armour and shields: read them (Use) to add research units toward that node. Notes never finish a node.
+basic_circuits_note | Note: Basic circuits | 999 | 214,196,160 | A researcher's notes on Basic circuits: read them (Use) to add research units toward that node. Notes never finish a node.
+electric_furnace_note | Note: Electric furnace | 999 | 214,196,160 | A researcher's notes on Electric furnace: read them (Use) to add research units toward that node. Notes never finish a node.
+lv_power_note | Note: LV hull and generator | 999 | 214,196,160 | A researcher's notes on LV hull and generator: read them (Use) to add research units toward that node. Notes never finish a node.
+batteries_note | Note: Batteries | 999 | 214,196,160 | A researcher's notes on Batteries: read them (Use) to add research units toward that node. Notes never finish a node.
+basic_macerator_note | Note: Basic macerator x1.5 | 999 | 214,196,160 | A researcher's notes on Basic macerator x1.5: read them (Use) to add research units toward that node. Notes never finish a node.
+rifles_note | Note: Rifles and repeaters | 999 | 214,196,160 | A researcher's notes on Rifles and repeaters: read them (Use) to add research units toward that node. Notes never finish a node.
+dynamite_note | Note: Dynamite (~5 m) | 999 | 214,196,160 | A researcher's notes on Dynamite (~5 m): read them (Use) to add research units toward that node. Notes never finish a node.
+filters_note | Note: Filters and splitters | 999 | 214,196,160 | A researcher's notes on Filters and splitters: read them (Use) to add research units toward that node. Notes never finish a node.
+overclocking_1_note | Note: Overclocking I | 999 | 214,196,160 | A researcher's notes on Overclocking I: read them (Use) to add research units toward that node. Notes never finish a node.
+mana_dynamo_note | Note: Mana dynamo and scholar's ward | 999 | 214,196,160 | A researcher's notes on Mana dynamo and scholar's ward: read them (Use) to add research units toward that node. Notes never finish a node.
+sulfuric_acid_note | Note: Sulfuric acid | 999 | 214,196,160 | A researcher's notes on Sulfuric acid: read them (Use) to add research units toward that node. Notes never finish a node.
+acid_washing_note | Note: Acid ore washing | 999 | 214,196,160 | A researcher's notes on Acid ore washing: read them (Use) to add research units toward that node. Notes never finish a node.
+centrifuge_note | Note: Centrifuge (gold) | 999 | 214,196,160 | A researcher's notes on Centrifuge (gold): read them (Use) to add research units toward that node. Notes never finish a node.
+electrolysis_note | Note: Electrolysis | 999 | 214,196,160 | A researcher's notes on Electrolysis: read them (Use) to add research units toward that node. Notes never finish a node.
+aluminium_note | Note: Aluminium | 999 | 214,196,160 | A researcher's notes on Aluminium: read them (Use) to add research units toward that node. Notes never finish a node.
+mv_power_note | Note: MV transformer and batteries | 999 | 214,196,160 | A researcher's notes on MV transformer and batteries: read them (Use) to add research units toward that node. Notes never finish a node.
+energy_shield_note | Note: Energy shield module | 999 | 214,196,160 | A researcher's notes on Energy shield module: read them (Use) to add research units toward that node. Notes never finish a node.
+tnt_charge_note | Note: TNT quarry charge and detonator | 999 | 214,196,160 | A researcher's notes on TNT quarry charge and detonator: read them (Use) to add research units toward that node. Notes never finish a node.
+drones_note | Note: Drones | 999 | 214,196,160 | A researcher's notes on Drones: read them (Use) to add research units toward that node. Notes never finish a node.
+alchemy_note | Note: Alchemy and insight runes | 999 | 214,196,160 | A researcher's notes on Alchemy and insight runes: read them (Use) to add research units toward that node. Notes never finish a node.
+transmutation_chamber_note | Note: Transmutation chambers (LV and MV) | 999 | 214,196,160 | A researcher's notes on Transmutation chambers (LV and MV): read them (Use) to add research units toward that node. Notes never finish a node.
+lab_speed_1_note | Note: Lab speed I (a faster lab) | 999 | 214,196,160 | A researcher's notes on Lab speed I (a faster lab): read them (Use) to add research units toward that node. Notes never finish a node.
+advanced_circuits_note | Note: Good and advanced circuits | 999 | 214,196,160 | A researcher's notes on Good and advanced circuits: read them (Use) to add research units toward that node. Notes never finish a node.
+arc_furnace_note | Note: Arc furnace | 999 | 214,196,160 | A researcher's notes on Arc furnace: read them (Use) to add research units toward that node. Notes never finish a node.
+titanium_note | Note: Titanium | 999 | 214,196,160 | A researcher's notes on Titanium: read them (Use) to add research units toward that node. Notes never finish a node.
+titanium_alloy_note | Note: Titanium alloy | 999 | 214,196,160 | A researcher's notes on Titanium alloy: read them (Use) to add research units toward that node. Notes never finish a node.
+hv_power_note | Note: HV generator | 999 | 214,196,160 | A researcher's notes on HV generator: read them (Use) to add research units toward that node. Notes never finish a node.
+diving_gear_note | Note: Diving gear | 999 | 214,196,160 | A researcher's notes on Diving gear: read them (Use) to add research units toward that node. Notes never finish a node.
+titanium_armour_note | Note: Titanium armour | 999 | 214,196,160 | A researcher's notes on Titanium armour: read them (Use) to add research units toward that node. Notes never finish a node.
+overclocking_2_note | Note: Overclocking II | 999 | 214,196,160 | A researcher's notes on Overclocking II: read them (Use) to add research units toward that node. Notes never finish a node.
+sending_runes_note | Note: Sending runes | 999 | 214,196,160 | A researcher's notes on Sending runes: read them (Use) to add research units toward that node. Notes never finish a node.
+lab_speed_2_note | Note: Lab speed II (a faster lab) | 999 | 214,196,160 | A researcher's notes on Lab speed II (a faster lab): read them (Use) to add research units toward that node. Notes never finish a node.
+survey_scanner_note | Note: Long-range survey scanner | 999 | 214,196,160 | A researcher's notes on Long-range survey scanner: read them (Use) to add research units toward that node. Notes never finish a node.
+sounding_rocket_note | Note: Sounding rocket | 999 | 214,196,160 | A researcher's notes on Sounding rocket: read them (Use) to add research units toward that node. Notes never finish a node.
+rocket_engine_note | Note: Rocket engine | 999 | 214,196,160 | A researcher's notes on Rocket engine: read them (Use) to add research units toward that node. Notes never finish a node.
+rocket_fuel_note | Note: Fuel tanks and rocket fuel | 999 | 214,196,160 | A researcher's notes on Fuel tanks and rocket fuel: read them (Use) to add research units toward that node. Notes never finish a node.
+flight_computer_note | Note: Flight computer | 999 | 214,196,160 | A researcher's notes on Flight computer: read them (Use) to add research units toward that node. Notes never finish a node.
+life_support_note | Note: Cockpit and life support | 999 | 214,196,160 | A researcher's notes on Cockpit and life support: read them (Use) to add research units toward that node. Notes never finish a node.
+launch_pad_note | Note: Launch pad | 999 | 214,196,160 | A researcher's notes on Launch pad: read them (Use) to add research units toward that node. Notes never finish a node.
+solid_boosters_note | Note: Solid rocket boosters | 999 | 214,196,160 | A researcher's notes on Solid rocket boosters: read them (Use) to add research units toward that node. Notes never finish a node.
+telescope_upgrade_note | Note: Telescope upgrade | 999 | 214,196,160 | A researcher's notes on Telescope upgrade: read them (Use) to add research units toward that node. Notes never finish a node.
+pad_automation_note | Note: Pad automation | 999 | 214,196,160 | A researcher's notes on Pad automation: read them (Use) to add research units toward that node. Notes never finish a node.
 shaft            | Shaft            | 256 | 150,112, 70 | Mechanical power: carries rotation end to end along its axis. Lay a line of them from a crank to the machines.
 cogwheel         | Cogwheel         | 256 | 160,120, 76 | A shaft with a small cog: meshes with a cog beside it (turning the other way) and drives a large cogwheel set diagonally at half speed.
 large_cogwheel   | Large cogwheel   | 256 | 150,108, 66 | A big cog: driven diagonally by a small cogwheel, it turns at half the speed.
@@ -413,9 +486,10 @@ rotary_pump      | Rotary pump      | 20  | 120,110, 96 | Mechanical power: lift
 # (#2071) Drills on a deposit's finite pool (deposits.txt): the shallow ones before the miner
 borehole_rig     | Borehole rig     | 20  | 140,110, 72 | Mechanical power: a derrick that bores into the ore deposit below it (reach 32 m), one ore every 4 s at 32 RPM, until the deposit runs out. Needs 16 RPM.
 lv_borehole_rig  | LV borehole rig  | 20  | 150,150,158 | LV (32 V, 16 EU/t): bores into the ore deposit below it (reach 64 m), one ore every 2 s, until the deposit runs out.
+tree_farm        | Tree farm         |  20  |  90,130, 80 | LV (32 V, 16 EU/t): grows a sapling into 2 oak logs and a new sapling, every 2 minutes.
 # (#1614 PR 3) Assemblies of the steam age: made by hand (Tab) or in the steam assembler, built into the machines
 mechanism        | Mechanism        | 64  | 150,120, 80 | A small gear train: wooden cogwheels on an iron rod, pinned with screws. The heart of the press, the lathe and the steam engine.
-piston           | Piston           | 64  | 190,140, 70 | A bronze piston on iron rods with a return spring. Steam engines need two.
+bronze_piston    | Bronze piston    | 64  | 190,140, 70 | A bronze piston on iron rods with a return spring. Steam engines need two.
 valve            | Valve            | 64  | 185,135, 75 | A bronze valve with a spring: lets steam through and holds it back. Boilers and steam engines need one.
 # (#1614 PR 5) LV assemblies (by hand with Tab, or in the LV assembler), built into the LV machines
 lv_motor         | LV motor         | 64  | 120,125,135 | A small electric motor: steel rods, a copper winding, an iron frame. Anything electric that moves has one.
@@ -460,3 +534,76 @@ blasting_charge | Blasting charge | 999 | 90, 80, 70 | Wrapped gunpowder for min
 dynamite | Dynamite | 999 | 170, 60, 50 | Sticks of blasting charge. Blasts a ~5 m crater.
 tnt_charge | TNT charge | 999 | 180, 90, 40 | A quarry charge: a big blast.
 detonator | Detonator | tool | 140, 140, 150 | Sets off nearby charges remotely.
+# (#1614, Q5) Blueprints: a permanent, team-wide recipe discount; one per assembly. Obtaining it once unlocks the cheaper recipe (recipe_unlocks.txt "get"); acquisition sources are a follow-up
+blueprint_lv_motor | LV motor blueprint | 1 | 90,140,200 | The plans for a leaner LV motor. Once your team has held it, the cheaper motor recipe stays known, even if the sheet is lost.
+blueprint_lv_hull | LV hull blueprint | 1 | 90,140,200 | The plans for a leaner LV machine hull. Once your team has held it, the cheaper hull recipe stays known, even if the sheet is lost.
+blueprint_lv_pump | LV pump blueprint | 1 | 90,140,200 | The plans for a leaner LV pump. Once your team has held it, the cheaper pump recipe stays known, even if the sheet is lost.
+blueprint_lv_heating_coil | LV heating coil blueprint | 1 | 90,140,200 | The plans for a leaner LV heating coil. Once your team has held it, the cheaper heating coil recipe stays known, even if the sheet is lost.
+# --- (#5043) steel and tungsten steel anvils: their forge quality caps are GUESS values (Forge_AnvilCap) ---
+steel_anvil          | Steel anvil          | 20  | 150,155,165 | A steel anvil: the forge's quality cap is higher than the bronze anvil's (a GUESS value). Works like the anvil: hold RMB to hammer.
+tungsten_steel_anvil | Tungsten steel anvil | 20  | 120,125,140 | A tungsten steel anvil: the highest forge quality cap (a GUESS value). Works like the anvil: hold RMB to hammer.
+# (#1473) Heads of the vein families' metals and the bridging metals, forged at an anvil. Lead and brass have none (worse than a stone / steel head).
+copper_pick_head      | Copper pick head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+copper_shovel_head    | Copper shovel head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a shovel.
+copper_axe_head       | Copper axe head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into an axe.
+copper_hoe_head       | Copper hoe head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a hoe.
+copper_blade          | Copper blade | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+copper_spearhead      | Copper spearhead | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+copper_mace_head      | Copper mace head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a mace.
+copper_hammer_head    | Copper hammer head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a hammer.
+zinc_pick_head        | Zinc pick head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+zinc_shovel_head      | Zinc shovel head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into a shovel.
+zinc_axe_head         | Zinc axe head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into an axe.
+zinc_hoe_head         | Zinc hoe head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into a hoe.
+zinc_blade            | Zinc blade | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+zinc_spearhead        | Zinc spearhead | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+zinc_mace_head        | Zinc mace head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into a mace.
+zinc_hammer_head      | Zinc hammer head | 64 | 180,190,195 | Forged at an anvil. Haft it (Tab) into a hammer.
+gold_pick_head        | Gold pick head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+gold_shovel_head      | Gold shovel head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into a shovel.
+gold_axe_head         | Gold axe head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into an axe.
+gold_hoe_head         | Gold hoe head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into a hoe.
+gold_blade            | Gold blade | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+gold_spearhead        | Gold spearhead | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+gold_mace_head        | Gold mace head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into a mace.
+gold_hammer_head      | Gold hammer head | 64 | 215,190,80 | Forged at an anvil. Haft it (Tab) into a hammer.
+nickel_pick_head      | Nickel pick head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+nickel_shovel_head    | Nickel shovel head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into a shovel.
+nickel_axe_head       | Nickel axe head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into an axe.
+nickel_hoe_head       | Nickel hoe head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into a hoe.
+nickel_blade          | Nickel blade | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+nickel_spearhead      | Nickel spearhead | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+nickel_mace_head      | Nickel mace head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into a mace.
+nickel_hammer_head    | Nickel hammer head | 64 | 200,200,150 | Forged at an anvil. Haft it (Tab) into a hammer.
+silver_pick_head      | Silver pick head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+silver_shovel_head    | Silver shovel head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into a shovel.
+silver_axe_head       | Silver axe head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into an axe.
+silver_hoe_head       | Silver hoe head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into a hoe.
+silver_blade          | Silver blade | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+silver_spearhead      | Silver spearhead | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+silver_mace_head      | Silver mace head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into a mace.
+silver_hammer_head    | Silver hammer head | 64 | 215,220,225 | Forged at an anvil. Haft it (Tab) into a hammer.
+chromium_pick_head    | Chromium pick head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+chromium_shovel_head  | Chromium shovel head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into a shovel.
+chromium_axe_head     | Chromium axe head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into an axe.
+chromium_hoe_head     | Chromium hoe head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into a hoe.
+chromium_blade        | Chromium blade | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+chromium_spearhead    | Chromium spearhead | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+chromium_mace_head    | Chromium mace head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into a mace.
+chromium_hammer_head  | Chromium hammer head | 64 | 205,210,220 | Forged at an anvil. Haft it (Tab) into a hammer.
+aluminium_pick_head   | Aluminium pick head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+aluminium_shovel_head | Aluminium shovel head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into a shovel.
+aluminium_axe_head    | Aluminium axe head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into an axe.
+aluminium_hoe_head    | Aluminium hoe head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into a hoe.
+aluminium_blade       | Aluminium blade | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+aluminium_spearhead   | Aluminium spearhead | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+aluminium_mace_head   | Aluminium mace head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into a mace.
+aluminium_hammer_head | Aluminium hammer head | 64 | 200,205,210 | Forged at an anvil. Haft it (Tab) into a hammer.
+tungsten_pick_head    | Tungsten pick head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a pickaxe.
+tungsten_shovel_head  | Tungsten shovel head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a shovel.
+tungsten_axe_head     | Tungsten axe head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into an axe.
+tungsten_hoe_head     | Tungsten hoe head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a hoe.
+tungsten_blade        | Tungsten blade | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab): one makes a knife, two a sword, three a greatsword.
+tungsten_spearhead    | Tungsten spearhead | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) on planks into a spear.
+tungsten_mace_head    | Tungsten mace head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a mace.
+tungsten_hammer_head  | Tungsten hammer head | 64 | 95,95,105 | Forged at an anvil. Haft it (Tab) into a hammer.

@@ -6,12 +6,16 @@
 #include "burden.h"
 #include "gameui.h"
 #include "magic.h"
-#include "playersession.h"
+#include "net.h"       // Net_IsAuthority, gNetRole
+#include "playerinput.h"
 #include "playerrecord.h"
+#include "playersession.h"
+#include "plots.h"
 #include "survival.h"
 #include "weather.h"
 #include "world.h"
 
+#include <imgui.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>   // sscanf (the strain field)
@@ -29,6 +33,9 @@ namespace {
     std::map<std::string, int> gSets;     // the "set <name> <value>" lines; no v1 code reads them
     std::map<std::string, long long> gLastDay; // id -> last in-game day called; runtime only, never saved
     constexpr float kRitualBurdenToll = 2.0f; // GUESS (#1259): burden a ritual itself adds
+    constexpr int kRitualKey = KEY_SEMICOLON; // GUESS (#1259): unbound key; R is Act::Rotate
+    bool gWindowOpen = false;
+    std::string gSite;
 
     long long Ritual_DayNow() {
         const Planetoid* b = player.nearest;
@@ -218,6 +225,8 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
 
     // 1. Magic gate
     if (!Magic_Enabled()) { why = "magic is off"; return false; }
+    // Reagents, strain, burden and weather below are the server's on a joined client, and there is no request for it yet.
+    if (!Net_IsAuthority()) { why = "rituals do not answer on a server yet"; return false; }
 
     // 2. Ritual lookup
     const RitualDef* r = Ritual_Find(id);
@@ -278,12 +287,75 @@ bool Ritual_Unlocked(const std::string& id) {
     return Tome_Unlocked(Tome_Team(team), "ritual:" + id);
 }
 
+bool Ritual_Load(const char* path) {
+    std::ifstream f(path);
+    if (!f) { printf("ritual: cannot read %s\n", path); return false; }
+    std::stringstream ss; ss << f.rdbuf();
+    std::string err;
+    if (!Ritual_LoadText(ss.str(), err)) { printf("ritual: %s\n", err.c_str()); return false; }
+    return true;
+}
+
+std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal) {
+    std::string best;
+    double bestSq = kRitualRange * kRitualRange; // squared metres: no sqrt per part
+    for (const auto& plot : plots.plots) {
+        if (!plot) continue;
+        const Vector3 p = plot->toPlot(bodyLocal);
+        for (const Part& part : plot->parts) {
+            std::string site;
+            if (part.type == PartType::TransmutationCircle) site = "circle";
+            else if (part.type == PartType::Shrine) site = "shrine";
+            else continue;
+            // GUESS: the origin corner stands for the part; plot metres.
+            const Vector3 spot = { part.origin.x * kCellSize, part.origin.y * kCellSize, part.origin.z * kCellSize };
+            const Vector3 d = Vector3Subtract(p, spot);
+            const double sq = d.x * d.x + d.y * d.y + d.z * d.z;
+            if (sq <= bestSq) { bestSq = sq; best = site; }
+        }
+    }
+    return best;
+}
+
+bool Ritual_IsOpen() { return gWindowOpen; }
+void Ritual_Close() { gWindowOpen = false; }
+
+void Ritual_Update(Scene& world, float dt) {
+    (void)dt;
+    if (!Magic_Enabled()) { gWindowOpen = false; return; }
+    std::string site;
+    if (player.nearest && player.nearest->plots) site = Ritual_NearSite(*player.nearest->plots, player.nearest->toLocalD(player.position));
+    if (!site.empty() && !PlayerInput_TextFocus() && IsKeyPressed(kRitualKey)) gWindowOpen = !gWindowOpen;
+    if (site.empty()) gWindowOpen = false;
+    else gSite = site;
+}
+
+void Ritual_DrawWindow(Scene& world) {
+    if (!gWindowOpen) return;
+    if (ImGui::Begin("Rituals", &gWindowOpen)) {
+        for (const RitualDef& r : Ritual_All()) {
+            if (!Ritual_Unlocked(r.id)) continue;
+            ImGui::Text("%s", r.name.c_str());
+            for (const auto& kv : r.reagents) ImGui::Text("%s %d/%d  ", kv.first.c_str(), inventory.count(kv.first), kv.second);
+            ImGui::Text("Strain: %.0f", Ritual_Strain(r, 0.5f));
+            if (ImGui::Button("Start")) {
+                std::string why;
+                if (!Ritual_StartLocal(world, r.id, gSite, 0.5f, why) && !why.empty()) GameUI_Toast(why.c_str());
+            }
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) gWindowOpen = false;
+    }
+    ImGui::End(); // also when Begin returns false (collapsed)
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
 #include "playersession.h"
+#include "plots.h"
 #include "weather.h"
 #include "gameui.h"
+#include <imgui_internal.h> // CurrentWindow (the Begin/End balance)
 
 // A clean slate for the StartLocal tests: the daily record, the clock, the player's magic and health, and any weather a
 // ritual or an earlier test held (a force and a ritual call both released). RAYLIBGAME_MAGIC is cleared by the same
@@ -349,6 +421,10 @@ TEST(Ritual, ShippedTableParses) {
 
 TEST(Ritual, LoaderRejectsBadText) {
     ASSERT_TRUE(Tome_Load());
+    std::ifstream f("resources/data/rituals.txt"); // load it here: a gtest shard may not run ShippedTableParses first
+    const std::string shipped((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string loadErr;
+    ASSERT_TRUE(Ritual_LoadText(shipped, loadErr)) << loadErr;
     struct { const char* text; const char* contains; } cases[] = {
         { "ritual bad | Bad | effect frobnicate 5 | strain 1 | sites circle\n", "bad" },
         { "ritual bad | Bad | effect weather hurricane 10 | strain 1 | sites circle\n", "bad" },
@@ -445,6 +521,24 @@ TEST(Ritual, StartLocalPurificationCuresAndCounts) {
     EXPECT_EQ(LocalSession().inventory.count("essence_aether"), 0);
     EXPECT_DOUBLE_EQ(QuestBook_CountOf("arcane_ritual"), quests0 + 1.0);
     EXPECT_EQ(GameUI_TestToastCount(), toasts0 + 1);
+}
+
+TEST(Ritual, StartLocalRefusedOnJoinedClient) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\n", err)) << err;
+    LocalSession().inventory.add("essence_aether", 8);
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Client;
+    std::string why;
+    EXPECT_FALSE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why));
+    gNetRole = was;
+    EXPECT_EQ(why, "rituals do not answer on a server yet");
+    EXPECT_EQ(LocalSession().inventory.count("essence_aether"), 8);
+    EXPECT_FLOAT_EQ(LocalSession().magic.strain, 0.0f);
 }
 
 TEST(Ritual, StartLocalBacklashConsumesNothing) {
@@ -573,5 +667,58 @@ TEST(Ritual, UnlistedRitualIsFree) {
     std::string why;
     Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why);
     EXPECT_EQ(why.find("not learned yet"), std::string::npos) << why;
+}
+
+TEST(Ritual, NearSiteFindsTheClosestCircleOrShrine) {
+    PlotSet set;
+    Plot* plot = set.createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(plot, nullptr);
+    ASSERT_GE(plot->place(Part{ PartType::TransmutationCircle, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(plot->place(Part{ PartType::Shrine, { 12, 0, 12 }, 0, 0 }), 0);
+
+    EXPECT_EQ(Ritual_NearSite(set, DVec3(plot->toBody(Vector3{ 0.25f, 0.25f, 0.25f }))), "circle");
+    EXPECT_EQ(Ritual_NearSite(set, DVec3(plot->toBody(Vector3{ 6.25f, 0.25f, 6.25f }))), "shrine");
+    EXPECT_EQ(Ritual_NearSite(set, DVec3{ 500.0, 500.0, 500.0 }), "");
+}
+
+TEST(Ritual, WindowDrawsInsideAnImGuiFrame) {
+    Ritual_TestReset();
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\n", err)) << err;
+    // Headless ImGui context, as traderpanel.cpp's EscapeClosesPanel.
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(800.0f, 600.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.Fonts->AddFontDefault();
+
+    gWindowOpen = true; // what the ';' key sets in Ritual_Update
+    EXPECT_TRUE(Ritual_IsOpen());
+    Ritual_Close();
+    EXPECT_FALSE(Ritual_IsOpen()) << "main.cpp's Esc chain closes the window with this";
+    gWindowOpen = true;
+    for (const bool collapsed : { false, true }) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowCollapsed(collapsed);
+        Ritual_DrawWindow(UnitTest::FieldOnlyScene());
+        EXPECT_STREQ(ImGui::GetCurrentContext()->CurrentWindow->Name, "Debug##Default") << "Begin without End, collapsed " << collapsed;
+        ImGui::Render();
+    }
+    EXPECT_TRUE(gWindowOpen);
+
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    ImGui::NewFrame();
+    ImGui::SetNextWindowCollapsed(false);
+    Ritual_DrawWindow(UnitTest::FieldOnlyScene());
+    ImGui::Render();
+    EXPECT_FALSE(gWindowOpen);
+
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(prev);
 }
 #endif

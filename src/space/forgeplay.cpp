@@ -1,0 +1,200 @@
+#include "forgeplay.h"
+#include "buildtool.h"
+#include "composed.h"
+#include "factory.h"
+#include "gameui.h"
+#include "machineact.h"
+#include "machinemodels.h"
+#include "net.h"
+#include "playersession.h"
+#include "plots.h"
+#include "world.h"
+#include "skills.h"
+#include "terraintool.h"
+#include <raylib.h>
+#include <algorithm>
+#include <cstdlib>
+#include <tuple>
+
+void ForgePlay_Step(ForgePlayState& s, int dx, int dy) {
+    s.cx = std::clamp(s.cx + dx, 0, kForgeW - 1);
+    s.cy = std::clamp(s.cy + dy, 0, kForgeH - 1);
+    if (dx != 0 || dy != 0) { s.dx = dx; s.dy = dy; }
+}
+void ForgePlay_Aim(ForgePlayState& s, int x, int y) {
+    if (x == s.ax && y == s.ay) return;
+    s.ax = x; s.ay = y;
+    if (x < 0 || y < 0 || (x == s.cx && y == s.cy)) return;
+    const int dx = x - s.cx, dy = y - s.cy;
+    if (std::abs(dx) >= std::abs(dy)) { s.dx = dx > 0 ? 1 : -1; s.dy = 0; }
+    else { s.dx = 0; s.dy = dy > 0 ? 1 : -1; }
+    s.cx = x; s.cy = y;
+}
+void ForgePlay_AimRay(ForgePlayState& s, const ForgeAimRay& ray, int x, int y) {
+    constexpr float kMoveM = 0.01f, kTurn = 0.002f; // GUESS: what a resting player's ray may wander (metres, radians)
+    const Vector3 d = { ray.dir.x - s.ray.dir.x, ray.dir.y - s.ray.dir.y, ray.dir.z - s.ray.dir.z };
+    const double ox = ray.origin.x - s.ray.origin.x, oy = ray.origin.y - s.ray.origin.y, oz = ray.origin.z - s.ray.origin.z;
+    if (d.x * d.x + d.y * d.y + d.z * d.z < kTurn * kTurn && ox * ox + oy * oy + oz * oz < kMoveM * kMoveM) return;
+    s.ray = ray; // only when it moved, so a slow sweep adds up
+    ForgePlay_Aim(s, x, y);
+}
+void ForgePlay_CycleStroke(ForgePlayState& s, int by) {
+    constexpr int n = kForgeStrokeKinds;
+    s.stroke = (ForgeStroke)((((int)s.stroke + by) % n + n) % n);
+}
+ForgeMove ForgePlay_MakeMove(const ForgePlayState& s) {
+    ForgeMove m{};
+    m.type = s.stroke; m.x = (int8_t)s.cx; m.y = (int8_t)s.cy;
+    if (s.stroke == ForgeStroke::Draw) { m.dx = (int8_t)s.dx; m.dy = (int8_t)s.dy; }
+    return m;
+}
+const char* ForgePlay_StrokeName(ForgeStroke t) {
+    switch (t) { case ForgeStroke::Flatten: return "Flatten"; case ForgeStroke::Draw: return "Draw"; case ForgeStroke::Upset: return "Upset";
+                 case ForgeStroke::Punch: return "Punch"; case ForgeStroke::Reheat: return "Reheat"; }
+    return "?";
+}
+int ForgePlay_SkillCap(int smithingLevel) { return Skills_SmithingCap(smithingLevel); }
+
+namespace {
+ForgePlayState state;
+std::tuple<uint64_t, uint32_t, int> stateFor{ 0, 0, -1 };
+}
+
+const ForgePlayState& ForgePlay_State() { return state; }
+
+bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown, const ForgeAimRay* aim) {
+    Factory::SetSmithingSkillCap(ForgePlay_SkillCap(Skills_Level(LocalSession().skills, "smithing")));
+    Factory::ForgeSessionView v;
+    if (!Factory::ForgeSession(body, plot, part, v)) return false;
+    const auto key = std::make_tuple(body, plot, part);
+    if (key != stateFor) { state = ForgePlayState{}; stateFor = key; }
+    if (IsKeyPressed(KEY_INSERT)) {
+        if (gForgeRequest && Factory::Remote()) gForgeRequest(body, plot, part, v.quick ? 4 : 3, 0, 0, 0, 0, 0); // (#1613 slice 4) joined: the host switches it (the HUD follows its state)
+        else Factory::SetQuickForge(body, plot, part, !v.quick);
+        GameUI_Toast(v.quick ? "Quick forge off: strike it yourself" : TextFormat("Quick forge on: one strike makes it at %d%%", Forge_QuickQuality()));
+        return false;
+    }
+    if (v.quick) return false; // the old hold-RMB strike does it
+    if (!hammerHeld) return false;
+    if (aim) { // (#5123) the crosshair picks the cell
+        int x = -1, y = -1;
+        Planetoid* b = Planetoid::find(body);
+        const Plot* p = b && b->plots ? b->plots->byId(plot) : nullptr;
+        if (p) Machines_ForgeAim(*p, part, v.state.h, aim->origin, aim->dir, x, y);
+        ForgePlay_AimRay(state, *aim, x, y);
+    }
+    if (IsKeyPressed(KEY_KP_8)) ForgePlay_Step(state, 0, -1);
+    if (IsKeyPressed(KEY_KP_2)) ForgePlay_Step(state, 0, 1);
+    if (IsKeyPressed(KEY_KP_4)) ForgePlay_Step(state, -1, 0);
+    if (IsKeyPressed(KEY_KP_6)) ForgePlay_Step(state, 1, 0);
+    if (IsKeyPressed(KEY_PAGE_UP)) ForgePlay_CycleStroke(state, -1);
+    if (IsKeyPressed(KEY_PAGE_DOWN)) ForgePlay_CycleStroke(state, 1);
+    if (v.pattern) Machines_SetForgeCursor(body, plot, part, state.cx, state.cy, v.pattern->h); // (#5123) its marks on the workpiece
+    if (IsKeyPressed(KEY_END)) {
+        if (gForgeRequest && Factory::Remote()) { if (!v.finished) { gForgeRequest(body, plot, part, 2, 0, 0, 0, 0, 0); GameUI_Toast("The piece is done"); } } // (#1613 slice 4) joined: the host scores it
+        else if (Factory::ForgeFinish(body, plot, part)) GameUI_Toast("The piece is done");
+    }
+    if (rmbPressed) {
+        bool played = false;
+        const AnvilStrike r = BuildTool_StrokeAnvil(body, plot, part, ForgePlay_MakeMove(state), &played);
+        if (r == AnvilStrike::NoHammer) GameUI_Toast("Hammering needs a smith's hammer in hand (craft one: Tab)");
+        else if (r == AnvilStrike::TooWeak) GameUI_Toast("This metal needs a better hammer");
+        else if (played && gSkillEvent && !Factory::Remote()) gSkillEvent("forge_stroke", 1.0, Vector3{}); // Smithing XP, per stroke
+    }
+    return rmbDown || rmbPressed; // the click is the stroke's, not the old hold-RMB strike's (#1716)
+}
+
+void ForgePlay_Draw(uint64_t body, uint32_t plot, int part) {
+    Factory::ForgeSessionView v;
+    if (!Factory::ForgeSession(body, plot, part, v) || !v.pattern) return;
+    constexpr int cell = kHudCell;
+    const int w = kForgeW * cell, h = kForgeH * cell;
+    const int x0 = GetScreenWidth() - w - kHudRightMargin, y0 = GetScreenHeight() / 2 - h / 2;
+    DrawRectangle(x0 - 12, y0 - kHudTop, w + 24, h + kHudBelow, Fade(BLACK, 0.6f));
+    const int cap = std::min(v.anvilCap, Factory::SmithingSkillCap());
+    const int q = Forge_Quality(v.state, *v.pattern, v.anvilCap, Factory::SmithingSkillCap());
+    DrawText(TextFormat("Forging: %s   now %d%% %s (cap %d%%)", v.pattern->id.c_str(), q, Forge_Grade(q), cap), x0, y0 - 50, 16, SKYBLUE);
+    const float heat = v.state.heat / (float)kForgeHeatFull;
+    DrawRectangle(x0, y0 - 26, w, 8, Fade(RAYWHITE, 0.2f));
+    DrawRectangle(x0, y0 - 26, (int)(w * heat), 8, v.state.heat < kForgeWorkingHeat ? Color{ 120, 130, 160, 255 } : Color{ 255, (unsigned char)(120 + 100 * heat), 40, 255 });
+    DrawRectangle(x0 + w * kForgeWorkingHeat / kForgeHeatFull - 1, y0 - 28, 2, 12, RAYWHITE); // under it nothing moves: Reheat
+    for (int y = 0; y < kForgeH; ++y) for (int x = 0; x < kForgeW; ++x) {
+        const int i = y * kForgeW + x, cur = v.state.h[i], want = v.pattern->h[i];
+        const int px = x0 + x * cell, py = y0 + y * cell;
+        DrawRectangle(px, py, cell - 1, cell - 1, Color{ (unsigned char)(40 + 60 * cur), (unsigned char)(30 + 35 * cur), (unsigned char)(25 + 20 * cur), 255 });
+        if (want > 0 || cur > 0) DrawText(TextFormat("%d", cur), px + 8, py + 4, 18, cur == want ? Color{ 150, 240, 150, 255 } : cur > want ? Color{ 255, 150, 110, 255 } : RAYWHITE);
+        if (want > 0) DrawRectangleLines(px + 1, py + 1, cell - 3, cell - 3, cur == want ? Color{ 90, 200, 90, 255 } : Color{ 200, 200, 120, 160 });
+        if (x == state.cx && y == state.cy) DrawRectangleLinesEx(Rectangle{ (float)px, (float)py, (float)cell - 1, (float)cell - 1 }, 2.0f, YELLOW);
+    }
+    const char* dir = state.dx > 0 ? "east" : state.dx < 0 ? "west" : state.dy > 0 ? "south" : "north";
+    DrawText(v.quick ? TextFormat("QUICK FORGE: one strike makes it at %d%% (Insert: off)", Forge_QuickQuality())
+                     : TextFormat("stroke: %s%s%s   strokes %d   waste %d", ForgePlay_StrokeName(state.stroke), state.stroke == ForgeStroke::Draw ? " to the " : "", state.stroke == ForgeStroke::Draw ? dir : "", v.state.strokes, v.state.waste),
+             x0, y0 + h + 8, 16, RAYWHITE);
+    DrawText("aim / numpad 8462 cursor   RMB stroke   PgUp/PgDn stroke type   End done   Insert quick forge", x0, y0 + h + 32, 12, Fade(RAYWHITE, 0.7f));
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+TEST(ForgePlay, TheCursorStaysOnTheGridAndAimsADraw) {
+    ForgePlayState s;
+    for (int i = 0; i < 20; ++i) ForgePlay_Step(s, 1, 0);
+    EXPECT_EQ(s.cx, kForgeW - 1);
+    ForgePlay_Step(s, 0, -1);
+    EXPECT_EQ(s.dy, -1);
+    EXPECT_EQ(s.dx, 0) << "a Draw goes the way the cursor last moved";
+    for (int i = 0; i < 20; ++i) ForgePlay_Step(s, -1, 0);
+    EXPECT_EQ(s.cx, 0);
+    ForgeMove m = ForgePlay_MakeMove(s);
+    EXPECT_EQ(m.type, ForgeStroke::Draw);
+    EXPECT_EQ(m.x, 0);
+    EXPECT_EQ(m.dx, -1);
+    s.stroke = ForgeStroke::Punch;
+    m = ForgePlay_MakeMove(s);
+    EXPECT_EQ(m.dx, 0) << "only a Draw has a direction";
+}
+TEST(ForgePlay, TheAimMovesTheCursorOnlyWhenItsCellChanges) { // (#5123)
+    ForgePlayState s;
+    ForgePlay_Aim(s, 2, 4);
+    EXPECT_EQ(s.cx, 2);
+    EXPECT_EQ(s.cy, 4);
+    EXPECT_EQ(s.dx, -1) << "a Draw goes the way the cursor moved";
+    ForgePlay_Step(s, 0, 1);
+    ForgePlay_Aim(s, 2, 4);
+    EXPECT_EQ(s.cy, 5) << "the numpad holds while the aim rests";
+    ForgePlay_Aim(s, -1, -1);
+    EXPECT_EQ(s.cx, 2) << "a miss leaves the cursor";
+    ForgePlay_Aim(s, 2, 4);
+    EXPECT_EQ(s.cy, 4) << "back on the cell: it follows again";
+    EXPECT_EQ(s.dx, 0);
+    EXPECT_EQ(s.dy, -1);
+}
+TEST(ForgePlay, ARestingRayKeepsTheNumpadCursorWhenItsCellChanges) { // (#5123)
+    ForgePlayState s;
+    ForgeAimRay ray{ DVec3(Vector3{ 0, 1, 0 }), { 0, -1, 0 } };
+    ForgePlay_AimRay(s, ray, 2, 4);
+    EXPECT_EQ(s.cx, 2);
+    ForgePlay_Step(s, 1, 0);
+    ray.dir.x = 0.001f;
+    ForgePlay_AimRay(s, ray, 2, 3); // the column was struck down: the same ray now picks the one behind
+    EXPECT_EQ(s.cx, 3);
+    EXPECT_EQ(s.cy, 4);
+    ray.dir.x = 0.01f;
+    ForgePlay_AimRay(s, ray, 2, 3);
+    EXPECT_EQ(s.cx, 2) << "the crosshair moved: it picks again";
+    EXPECT_EQ(s.cy, 3);
+}
+TEST(ForgePlay, StrokesCycleBothWays) {
+    ForgePlayState s;
+    ForgePlay_CycleStroke(s, 1);
+    EXPECT_EQ(s.stroke, ForgeStroke::Upset);
+    ForgePlay_CycleStroke(s, 3);
+    EXPECT_EQ(s.stroke, ForgeStroke::Flatten);
+    ForgePlay_CycleStroke(s, -1);
+    EXPECT_EQ(s.stroke, ForgeStroke::Reheat);
+}
+TEST(ForgePlay, TheSmithingLevelSetsTheCap) {
+    EXPECT_EQ(ForgePlay_SkillCap(1), 105);
+    EXPECT_EQ(ForgePlay_SkillCap(25), 130);
+    EXPECT_EQ(Forge_AnvilCap(1), 118) << "the bronze anvil";
+}
+#endif

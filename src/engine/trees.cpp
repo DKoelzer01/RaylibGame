@@ -60,6 +60,8 @@ bool WoodSpecies_Parse(const std::string& text, WoodSpeciesDef out[kWoodSpecies]
             if (!rgb(ls, out[cur].leaf)) return fail("leaf takes three numbers >= 0");
         } else if (key == "size") {
             if (!(ls >> out[cur].size) || out[cur].size <= 0.0f) return fail("size takes a number > 0");
+        } else if (key == "giant") {
+            if (!(ls >> out[cur].giant) || out[cur].giant <= 0.0f) return fail("giant takes a number > 0");
         } else if (key == "texture") {
             static const char* kTex[(int)BarkTexture::Count] = { "furrows", "birch", "plates", "rings", "smooth" };
             std::string t;
@@ -105,6 +107,7 @@ struct VariantMesh {
     unsigned int vboPos = 0, vboNrm = 0, vboCol = 0;
     int vertexCount = 0;
     float boundRadius = 0.0f;         // max vertex distance from the base (m at scale 1): the GPU view cull (#292)
+    float windReach = 0.0f;           // (#5144) as boundRadius, but over every shape and wind lean trees.vs can give it
 };
 VariantMesh gVariants[2][kTreeMeshes]; // [0] full, [1] far (a few prisms)
 unsigned char gStoneFlag = 0; // set while building the loose-stone mesh: its vertices draw grey (colour b)
@@ -872,6 +875,20 @@ static const VariantBounds& BoundsOf(int v) {
     return b[std::clamp(v, 0, kTreeVariants - 1)];
 }
 
+// (#5144) The farthest trees.vs can put any of the mesh's vertices from its base (m at scale 1), at any wind: the shadow
+// cull's sphere. Stretch 1.2 up and 1.08 across, variation lean 0.07 per m of height, leaf flutter 0.06 on both axes, and
+// the storm lean 0.05 x 1.2 (clamp) x 1.35 (gust sway) per m of height squared. Change with trees.vs.
+float WindReach(const VariantMesh& m) {
+    float reach = 0.0f;
+    for (size_t k = 0; k + 2 < m.pos.size(); k += 3) {
+        const float up = 1.2f * std::max(m.pos[k + 1], 0.0f);
+        const float flutter = m.col[k / 3 * 4] / 255.0f * 0.06f * sqrtf(2.0f);
+        const float across = 1.08f * std::hypot(m.pos[k], m.pos[k + 2]) + (0.07f + flutter) * up + 0.05f * 1.2f * 1.35f * up * up;
+        reach = std::max(reach, std::hypot(across, 1.2f * m.pos[k + 1]));
+    }
+    return reach;
+}
+
 void EnsureVariantGpu() {
     for (int lod = 0; lod < 2; ++lod)
         for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
@@ -882,6 +899,7 @@ void EnsureVariantGpu() {
             m.vboNrm = rlLoadVertexBuffer(m.nrm.data(), (int)(m.nrm.size() * sizeof(float)), false);
             m.vboCol = rlLoadVertexBuffer(m.col.data(), (int)m.col.size(), false);
             for (size_t k = 0; k + 2 < m.pos.size(); k += 3) m.boundRadius = std::max(m.boundRadius, sqrtf(m.pos[k] * m.pos[k] + m.pos[k + 1] * m.pos[k + 1] + m.pos[k + 2] * m.pos[k + 2]));
+            m.windReach = WindReach(m);
         }
 }
 
@@ -1261,20 +1279,24 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             }
         }
     // (#4325) Planted trees of this tile (gTreePlants' records): a medium tree of the rolled species at its cell, growing from a
-    // sapling over kRegrowTime. Not in `removed`: felling one deletes its record.
+    // sapling over kRegrowTime. Not in `removed`: felling one deletes its record. `clearings` are not applied to them.
+    // (#164) A giant record (IsGiantVariant) is the species' extra large tree scaled up, full grown at once.
     if (planted)
         for (const PlantedTree& pt : *planted) {
-            if (!IsPlantedId(pt.id) || !(TileOfPlant(pt.id) == key) || pt.variant < 0 || pt.variant >= kFirstBush) continue;
+            const bool giant = IsGiantVariant(pt.variant);
+            const int v = giant ? (pt.variant - kGiantVariantBase) * kTreeClasses + kTreeClasses - 1 : pt.variant;
+            if (!IsPlantedId(pt.id) || !(TileOfPlant(pt.id) == key) || v < 0 || v >= kFirstBush) continue;
             const Vector3 dir = PlantedDir(pt.id, R);
             Vector3 ground;
             if (!PlantedGround(f, edits, dir, ground)) continue;
             out.builtAt = now;
             const double age = now - pt.plantedAt;
-            const float growth = (float)std::clamp(age / kRegrowTime, 0.15, 1.0);
+            const float growth = giant ? 1.0f : (float)std::clamp(age / kRegrowTime, 0.15, 1.0);
             if (growth < 1.0f) out.regrowing = true;
             uint32_t hs = Hash((uint32_t)(pt.id ^ (pt.id >> 32)) ^ 0x4325u);
             const float h = Unit(hs), sz = Unit(hs);
-            const float scale = (0.9f + 0.2f * sz) * WoodSpeciesInfo(SpeciesOfVariant(pt.variant)).size * growth;
+            const WoodSpeciesDef& def = WoodSpeciesInfo(SpeciesOfVariant(v));
+            const float scale = (0.9f + 0.2f * sz) * def.size * (giant ? def.giant : 1.0f) * growth;
             const Vector3 p = Vector3Subtract(ground, Vector3Scale(dir, 0.15f));
             const float e = f.elevation(dir);
             const int vid = f.variantAt(dir, e, dir);
@@ -1282,12 +1304,12 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             const PlanetField::Climate cl = f.climateAt(dir, e);
             const float code = BiomeClimateCode(cl.temp, cl.moist, plantVariant);
             const int form = TreeFormsOn() ? (int)(Hash(hs ^ 0x1995a5u) % (uint32_t)kTreeForms) : 0;
-            const int mesh = TreeMeshOf(pt.variant, form);
+            const int mesh = TreeMeshOf(v, form);
             di->inst[mesh].insert(di->inst[mesh].end(), { p.x, p.y, p.z, scale, dir.x * code, dir.y * code, dir.z * code, h });
             di->ids[mesh].push_back(pt.id);
             const VariantMesh& vm = Variant(mesh);
             out.trunks.push_back({ p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale });
-            out.plants.push_back({ pt.id, p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale, scale, pt.variant });
+            out.plants.push_back({ pt.id, p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale, scale, v });
         }
     for (int mesh = 0; mesh < kTreeMeshes; ++mesh)
         if (!di->inst[mesh].empty()) di->meshes.push_back((uint16_t)mesh);
@@ -1295,6 +1317,18 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
 }
 
 } // namespace
+
+// (#4325) True when a stored planted record of the body lies within minDist of `ground`: the records are the plants not yet in
+// a built tile. A record has no position, so its spot is its cell's middle direction at `radius`; `ground` is projected to the
+// same radius (the cell has no height).
+bool PlantedNearStored(uint64_t bodyId, Vector3 ground, float radius, float minDist) {
+    const float gl = Vector3Length(ground);
+    if (gl < 1.0f) return false;
+    const Vector3 at = Vector3Scale(ground, radius / gl);
+    for (const PlantedTree& p : gTreePlants.OnBody(bodyId))
+        if (Vector3Distance(Vector3Scale(PlantedDir(p.id, radius), radius), at) < minDist) return true;
+    return false;
+}
 
 TreeTileKey TreeTileOf(Vector3 dir, float radius) {
     int face = 0;
@@ -1317,6 +1351,14 @@ bool PlantedLocate(const PlanetField& f, const TerrainDeltas& edits, Vector3 loc
     const float a = atanf(Vector3DotProduct(dir, kU[key.face]) / dn) + 0.25f * PI - key.i * da, b = atanf(Vector3DotProduct(dir, kV[key.face]) / dn) + 0.25f * PI - key.j * da;
     id = PlantedId(key, std::clamp((int)floorf(a / dc), 0, kPlantedSteps - 1), std::clamp((int)floorf(b / dc), 0, kPlantedSteps - 1));
     return PlantedGround(f, edits, PlantedDir(id, f.radius), ground);
+}
+
+bool Trees_PlantGiant(uint64_t bodyId, const PlanetField& f, const TerrainDeltas& edits, Vector3 local, WoodSpecies species) {
+    uint64_t id = 0; Vector3 ground{};
+    if ((int)species < 0 || (int)species >= kWoodSpecies || !PlantedLocate(f, edits, local, id, ground)) return false;
+    const int variant = kGiantVariantBase + (int)species;
+    if (const PlantedTree* have = gTreePlants.Find(bodyId, id)) return have->variant == variant;
+    return gTreePlants.Add(bodyId, { id, variant, WorldTime() });
 }
 
 Vector3 TreeTileCentreDir(const TreeTileKey& k, float radius) {
@@ -1357,11 +1399,13 @@ TreeSystem::~TreeSystem() {
             if (vao[s][slot]) rlUnloadVertexArray(vao[s][slot]);
             if (vbo[s][slot]) rlUnloadVertexBuffer(vbo[s][slot]);
         }
-    for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) {
-        if (culledVao[slot]) rlUnloadVertexArray(culledVao[slot]);
-        if (culledVbo[slot]) rlUnloadVertexBuffer(culledVbo[slot]);
+    for (int s = 0; s < kTreeSets; ++s) {
+        for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) {
+            if (culledVao[s][slot]) rlUnloadVertexArray(culledVao[s][slot]);
+            if (culledVbo[s][slot]) rlUnloadVertexBuffer(culledVbo[s][slot]);
+        }
+        for (unsigned int& b : cmdBuf[s]) if (b) glDeleteBuffers(1, &b);
     }
-    if (cmdBuf) glDeleteBuffers(1, &cmdBuf);
 }
 
 // (#3256) An edit that removes the ground under a plant's root makes it fall. True when the generated
@@ -1467,6 +1511,14 @@ void TreeSystem::syncPlanted() {
     }
 }
 
+// The regrowing-tile walk visits every loaded tile (~3,500), so it runs once a second of world time; a tile it looks
+// for only comes due every 20 s. A clock that went back (a load) scans at once.
+static bool TreeGrowScanDue(double now, double& lastScan) {
+    if (now >= lastScan && now - lastScan < 1.0) return false;
+    lastScan = now;
+    return true;
+}
+
 void TreeSystem::update(Planetoid& body, Vector3 camLocal) {
     fellBody = &body;
     bodyNetId = body.netId;
@@ -1487,8 +1539,9 @@ void TreeSystem::update(Planetoid& body, Vector3 camLocal) {
         shared->results.clear();
     }
     // Saplings grow: rebuild their tiles every 20 s of world time.
-    for (auto& kv : tiles)
-        if (kv.second.ready && kv.second.regrowing && !kv.second.pending && WorldTime() - kv.second.builtAt > 20.0) request(kv.first, kv.second, 500.0f);
+    if (TreeGrowScanDue(WorldTime(), lastGrowScan))
+        for (auto& kv : tiles)
+            if (kv.second.ready && kv.second.regrowing && !kv.second.pending && WorldTime() - kv.second.builtAt > 20.0) request(kv.first, kv.second, 500.0f);
     // Tiles near the camera (arc distance on the sphere), nothing from high above.
     const float camR = Vector3Length(camLocal);
     const Vector3 camDir = Vector3Scale(camLocal, 1.0f / std::max(camR, 1.0f));
@@ -1667,8 +1720,8 @@ void TreeSystem::finishBatch() {
                 if (s == 0) drawnInstances += n;
                 const VariantMesh& m = Variant(mesh, lod);
                 if (fill(vbo[s][slot], capacity[s][slot], buf[s][lod].data(), n)) vao[s][slot] = makeVao(vbo[s][slot], m);
-                // #292: room for the visible instances of this slot (the view cull writes them), and a VAO on it.
-                if (s == 0 && fill(culledVbo[slot], culledCapacity[slot], nullptr, n)) culledVao[slot] = makeVao(culledVbo[slot], m);
+                // #292: room for the visible instances of this slot (the set's cull writes them, #5144), and a VAO on it.
+                if (fill(culledVbo[s][slot], culledCapacity[s][slot], nullptr, n)) culledVao[s][slot] = makeVao(culledVbo[s][slot], m);
             }
     }
 }
@@ -1698,15 +1751,19 @@ namespace {
 }
 
 int TreeSystem::visibleInstances() const {
-    if (!cmdBuf) return -1;
+    if (!cmdBuf[0][cmdCur[0]]) return -1;
     GLuint cmds[2 * kTreeMeshes][4];
-    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf[0][cmdCur[0]]); // the slot the view's last cull wrote
     glGetBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, sizeof(cmds), cmds);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     int n = 0;
     for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) if (count[0][slot]) n += (int)cmds[slot][1];
     return n;
 }
+
+// (#5144) The shadow caster sets cull on the GPU too, against their cascade's light frustum: casters outside its box or
+// past its clip planes were clipped after their vertex work. RAYLIBGAME_TREE_SHADOW_CULL=0: unculled (A/B).
+static bool TreeShadowCullOn() { static const bool on = EnvFlagOr("RAYLIBGAME_TREE_SHADOW_CULL", true); return on; }
 
 void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyLod, int set) {
     set = std::clamp(set, 0, kTreeSets - 1);
@@ -1717,7 +1774,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
     const float occluder[4] = { c.x, c.y, c.z, std::max(0.0f, body.radius - 60.0f) * body.scale };
     rlSetUniform(ctx.treeOccluderLoc, occluder, RL_SHADER_UNIFORM_VEC4, 1);
     // #292: the main view culls on the GPU first (all slots), then draws each slot's visible instances indirectly.
-    const bool gpuCull = set == 0 && ctx.frustum && TreeCullReady();
+    const bool gpuCull = ctx.frustum && TreeCullReady() && (set == 0 || TreeShadowCullOn());
     if (gpuCull) {
         constexpr int kCmds = 2 * kTreeMeshes;
         GLuint cmds[kCmds][4];
@@ -1726,9 +1783,17 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             cmds[slot][0] = (GLuint)Variant(mesh, lod).vertexCount; cmds[slot][1] = 0; cmds[slot][2] = 0; cmds[slot][3] = 0;
         }
         GpuMemTag gm728_("trees"); // VRAM accounting (#302)
-        if (!cmdBuf) { glGenBuffers(1, &cmdBuf); glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf); glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(cmds), nullptr, GL_DYNAMIC_DRAW); }
-        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);
-        glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, sizeof(cmds), cmds);
+        // Two indirect buffers, one per cull: the previous cull's draws may still be queued reading the other, so writing
+        // the zeroed commands (and the compute's counts) here never waits on them (Mesa stalled on the single buffer).
+        cmdCur[set] ^= 1;
+        unsigned int& cmd = cmdBuf[set][cmdCur[set]];
+        if (!cmd) glGenBuffers(1, &cmd);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmd);
+        {
+            PROFILE_SCOPE("trees: indirect cmds");
+            glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(cmds), nullptr, GL_DYNAMIC_DRAW); // orphan, as the batch buffers
+            glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, sizeof(cmds), cmds);
+        }
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         glUseProgram(gTreeCull.id);
         glUniformMatrix4fv(gTcModel, 1, GL_FALSE, MatrixToFloat(model));
@@ -1738,7 +1803,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
         // RAYLIBGAME_TREE_HIZ=0: off (A/Bs).
         static const bool hizAllowed = !(getenv("RAYLIBGAME_TREE_HIZ") && !EnvFlag("RAYLIBGAME_TREE_HIZ"));
         unsigned hizTex = 0; int hizW = 0, hizH = 0, hizLevels = 0; Matrix hizVP{};
-        const bool hiz = hizAllowed && hizFrame >= 0 && SceneTarget_HiZFrame() == hizFrame && SceneTarget_HiZ(hizTex, hizW, hizH, hizLevels, hizVP);
+        const bool hiz = set == 0 && hizAllowed && hizFrame >= 0 && SceneTarget_HiZFrame() == hizFrame && SceneTarget_HiZ(hizTex, hizW, hizH, hizLevels, hizVP);
         glUniform1i(gTcHizOn, hiz ? 1 : 0);
         constexpr int kHizUnit = 31; // its own unit: 7 (the terrain cull's) holds the near shadow cascade the tree draw samples
         if (hiz) {
@@ -1760,20 +1825,23 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             static const float hizNear = getenv("RAYLIBGAME_HIZ_NEAR") ? (float)atof(getenv("RAYLIBGAME_HIZ_NEAR")) : 64.0f;
             glUniform1f(gTcHizNear, Taa::HiZGuard(hizNear, Vector3Distance(ctx.cameraPos, hizCam))); // (#4842)
         }
-        if (hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizCam = ctx.cameraPos; hizFrame = SceneTarget_Frame(); }
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBuf);
+        if (set == 0 && hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizCam = ctx.cameraPos; hizFrame = SceneTarget_Frame(); }
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBuf[set][cmdCur[set]]);
         for (int slot = 0; slot < kCmds; ++slot) {
             const int mesh = slot % kTreeMeshes, lod = slot / kTreeMeshes;
-            if (!count[0][slot] || !culledVbo[slot] || (onlyLod >= 0 && lod != onlyLod)) continue;
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, vbo[0][slot]);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, culledVbo[slot]);
-            glUniform1ui(gTcN, (GLuint)count[0][slot]);
+            if (!count[set][slot] || !culledVbo[set][slot] || (onlyLod >= 0 && lod != onlyLod)) continue;
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, vbo[set][slot]);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, culledVbo[set][slot]);
+            glUniform1ui(gTcN, (GLuint)count[set][slot]);
             glUniform1ui(gTcCmd, (GLuint)slot);
             // #745: the far-forest boost grows far trees up to 1.7x in trees.vs; pad the bound to match (RAYLIBGAME_FAR_FOREST=0: off).
             static const float farPad = [] { const char* e = getenv("RAYLIBGAME_FAR_FOREST"); return e && e[0] == '0' ? 1.0f : 1.7f; }(); // on by default (user, 2026-11-19); up to 1.7x
             constexpr float kVariationPad = 1.25f; // #1979: trees.vs stretches a tree up to 1.2x and leans it 4 degrees
-            glUniform1f(gTcRadius, Variant(mesh, lod).boundRadius * farPad * kVariationPad);
-            glDispatchCompute((GLuint)((count[0][slot] + 63) / 64), 1, 1);
+            const VariantMesh& vm = Variant(mesh, lod);
+            // (#5144) A shadow caster's sphere also holds the storm lean, or a leaning tree's shadow vanishes.
+            const float reach = vm.boundRadius * kVariationPad;
+            glUniform1f(gTcRadius, (set == 0 ? reach : std::max(reach, vm.windReach)) * farPad);
+            glDispatchCompute((GLuint)((count[set][slot] + 63) / 64), 1, 1);
         }
         glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
         if (hiz) { glActiveTexture(GL_TEXTURE0 + kHizUnit); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0); }
@@ -1805,9 +1873,9 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             if (kindLoc >= 0) glUniform1f(kindLoc, kind);
             if (offLoc >= 0) glUniform1f(offLoc, texOff);
         }
-        if (gpuCull && culledVao[slot]) {
-            glBindVertexArray(culledVao[slot]);
-            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);
+        if (gpuCull && culledVao[set][slot]) {
+            glBindVertexArray(culledVao[set][slot]);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf[set][cmdCur[set]]);
             glDrawArraysIndirect(GL_TRIANGLES, (const void*)(size_t)(slot * 4 * sizeof(GLuint)));
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
             glBindVertexArray(0);
@@ -1897,7 +1965,14 @@ void TreeSystem::remove(uint64_t id, double when) {
     if (IsPlantedId(id)) {
         // (#4325) A planted tree has no regrowth: felling it deletes its record. The snapshot follows at once, so a build
         // already queued is redone without it.
-        if (gTreePlants.Remove(bodyNetId, id)) {
+        // bodyNetId is set by update(): before the first one, the body holding the record is found in the store. A planted id
+        // has no body bits, so two bodies could hold the same id and the first match wins: a known limit, not handled here.
+        uint64_t owner = bodyNetId;
+        if (owner == 0)
+            for (const auto& [b, rec] : gTreePlants.All()) if (rec.id == id) { owner = b; break; }
+        if (gTreePlants.Remove(owner, id) && bodyNetId != 0) {
+            // Only once the snapshot belongs to a body: before the first update() it is the empty one, and the first update()
+            // must still read the store (plantedRev stays stale), or the body's other records stay invisible.
             auto left = std::make_shared<std::vector<PlantedTree>>(*planted);
             left->erase(std::remove_if(left->begin(), left->end(), [id](const PlantedTree& p) { return p.id == id; }), left->end());
             planted = left;
@@ -2076,6 +2151,16 @@ void TreeSystem::speciesCounts(Vector3 local, float range, int out[(int)WoodSpec
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 // (#1856 M20) A clearing reaches a tile still building (no centre yet: its key's is used), not only built ones.
+TEST(Trees, GrowScanRunsOncePerWorldSecond) {
+    double last = -1e30;
+    int scans = 0;
+    for (int frame = 0; frame < 600; ++frame) scans += TreeGrowScanDue(100.0 + frame / 60.0, last) ? 1 : 0; // 10 s at 60 fps
+    EXPECT_GE(scans, 9); // (frame times do not land exactly on whole seconds)
+    EXPECT_LE(scans, 10);
+    EXPECT_TRUE(TreeGrowScanDue(5.0, last)); // the clock went back (a load)
+    EXPECT_FALSE(TreeGrowScanDue(5.5, last));
+}
+
 TEST(Trees, ClearingReachesATileStillBuilding) {
     const float R = 60000.0f;
     const TreeTileKey key{ 0, 5, 5 };
@@ -2250,7 +2335,10 @@ TEST(Trees, SpeciesDataFile) {
     EXPECT_FALSE(WoodSpecies_Parse("species oak\n  bark 1 1\n", d, &err));      // two numbers
     EXPECT_FALSE(WoodSpecies_Parse("species oak\n  texture bumpy\n", d, &err));
     EXPECT_FALSE(WoodSpecies_Parse("species oak\n  size 1 2\n", d, &err));      // extra
+    EXPECT_FALSE(WoodSpecies_Parse("species oak\n  giant 0\n", d, &err));
     EXPECT_NE(err.find("trees.txt:2"), std::string::npos) << err;
+    EXPECT_TRUE(WoodSpecies_Parse("species oak\n  giant 3\n", d, &err)) << err;
+    EXPECT_EQ(d[(int)WoodSpecies::Oak].giant, 3.0f);
 }
 
 // (#3256) An edit that removes the ground under a plant's root makes it fall: TreeUndermined is false
@@ -2342,6 +2430,101 @@ TEST(Trees, PlantedRecordGrowsInItsTile) {
     EXPECT_FALSE(planted(5000.0, &other, s0, r0));
 }
 
+// (#164) A giant is stored as an ordinary planted record, stands full grown at its species' scale times `giant`, and a
+// clearing over it removes the wild plants but not it.
+TEST(Trees, GiantStandsFullGrownInsideAClearing) {
+    PlanetField f(42u, 60000.0f, false);
+    const TerrainDeltas none;
+    const float R = f.radius;
+    Vector3 at{}, ground{};
+    uint64_t id = 0;
+    bool found = false;
+    for (int i = 0; i < 360 && !found; ++i) {
+        const float a = -PI + (i + 0.5f) * (2.0f * PI / 360.0f);
+        const Vector3 d = { cosf(a), 0.0f, sinf(a) };
+        if (f.elevation(d) < 20.0f) continue;
+        at = Vector3Scale(d, R + f.elevation(d));
+        found = PlantedLocate(f, none, at, id, ground);
+    }
+    ASSERT_TRUE(found);
+    TreePlants_Reset();
+    EXPECT_FALSE(Trees_PlantGiant(7, f, none, Vector3{ 0, 0, 0 }, WoodSpecies::Oak));
+    ASSERT_TRUE(Trees_PlantGiant(7, f, none, at, WoodSpecies::Oak));
+    EXPECT_TRUE(Trees_PlantGiant(7, f, none, at, WoodSpecies::Oak)) << "the same giant again";
+    EXPECT_FALSE(Trees_PlantGiant(7, f, none, at, WoodSpecies::Pine)) << "the cell is taken";
+    ASSERT_EQ(gTreePlants.Count(), 1u);
+    const std::vector<PlantedTree> recs = gTreePlants.OnBody(7);
+    EXPECT_EQ(recs[0].id, id);
+    EXPECT_TRUE(IsGiantVariant(recs[0].variant));
+    const std::vector<Vector4> clearing = { { ground.x, ground.y, ground.z, 200.0f } };
+    TreeTile t;
+    BuildTile(f, none, PlantRemovals{}, clearing, recs[0].plantedAt, 42u, TreeTileOf(Vector3Normalize(at), R), t, nullptr, &recs);
+    ASSERT_EQ(t.plants.size(), 1u) << "the clearing took every wild plant and left the giant";
+    const Plant& p = t.plants[0];
+    EXPECT_EQ(p.id, id);
+    EXPECT_EQ(p.variant, (int)WoodSpecies::Oak * kTreeClasses + kTreeClasses - 1);
+    const WoodSpeciesDef& oak = WoodSpeciesInfo(WoodSpecies::Oak);
+    EXPECT_GE(p.scale, 0.9f * oak.size * oak.giant);
+    EXPECT_LE(p.scale, 1.1f * oak.size * oak.giant);
+    EXPECT_FALSE(t.regrowing) << "full grown at once";
+    ASSERT_EQ(t.trunks.size(), 1u);
+    printf("giant oak: height %.1f m, trunk radius %.2f m, %.0f chop size\n", p.height, p.radius, p.chopSize());
+    TreePlants_Reset();
+}
+
+// (#4325) The spacing check sees stored records, not just built tiles.
+TEST(Trees, PlantedSpacingRefusesCloseSecondPlant) {
+    PlanetField f(42u, 60000.0f, false);
+    const TerrainDeltas none;
+    const float R = f.radius;
+    uint64_t id = 0; Vector3 ground{};
+    bool found = false;
+    for (int i = 0; i < 360 && !found; ++i) {
+        const float a = -PI + (i + 0.5f) * (2.0f * PI / 360.0f);
+        const Vector3 d = { cosf(a), 0.0f, sinf(a) };
+        if (f.elevation(d) < 20.0f) continue;
+        found = PlantedLocate(f, none, Vector3Scale(d, R + f.elevation(d)), id, ground);
+    }
+    ASSERT_TRUE(found);
+    TreePlants_Reset();
+    EXPECT_FALSE(PlantedNearStored(7, ground, R, 3.0f)) << "no record, no refusal";
+    ASSERT_TRUE(gTreePlants.Add(7, { id, 1, 0.0 }));
+    EXPECT_TRUE(PlantedNearStored(7, ground, R, 3.0f)) << "the spot itself";
+    const Vector3 up = Vector3Normalize(ground);
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
+    EXPECT_TRUE(PlantedNearStored(7, Vector3Add(ground, side), R, 3.0f)) << "1 m away";
+    EXPECT_FALSE(PlantedNearStored(7, Vector3Add(ground, Vector3Scale(side, 10.0f)), R, 3.0f)) << "10 m away";
+    EXPECT_FALSE(PlantedNearStored(8, ground, R, 3.0f)) << "another body's record";
+    TreePlants_Reset();
+}
+// Test-only access to TreeSystem's private snapshot state (the usual member-pointer trick).
+namespace {
+template <class Tag, auto M> struct TreeRob { friend constexpr auto TreeGet(Tag) { return M; } };
+struct TreePlantedTag { friend constexpr auto TreeGet(TreePlantedTag); };
+struct TreeSyncTag { friend constexpr auto TreeGet(TreeSyncTag); };
+struct TreeBodyTag { friend constexpr auto TreeGet(TreeBodyTag); };
+template struct TreeRob<TreePlantedTag, &TreeSystem::planted>;
+template struct TreeRob<TreeSyncTag, &TreeSystem::syncPlanted>;
+template struct TreeRob<TreeBodyTag, &TreeSystem::bodyNetId>;
+}
+// (#4325) Felling a planted tree before the system's first update still deletes its record, and the first update still sees
+// the body's other records.
+TEST(Trees, PlantedRemoveBeforeFirstUpdate) {
+    TreePlants_Reset();
+    const uint64_t a = (1ull << 63) | 12345ull, b = (1ull << 63) | 23456ull;
+    ASSERT_TRUE(gTreePlants.Add(9, { a, 1, 0.0 }));
+    ASSERT_TRUE(gTreePlants.Add(9, { b, 1, 0.0 }));
+    TreeSystem ts(std::make_shared<PlanetField>(42u, 60000.0f, false), 42u);
+    ts.remove(a, 0.0);
+    EXPECT_EQ(gTreePlants.OnBody(9).size(), 1u);
+    (ts.*TreeGet(TreeBodyTag())) = 9; // what update() does first
+    (ts.*TreeGet(TreeSyncTag()))();
+    const auto& snap = ts.*TreeGet(TreePlantedTag());
+    ASSERT_EQ(snap->size(), 1u) << "the record that stayed is read by the first update";
+    EXPECT_EQ((*snap)[0].id, b);
+    TreePlants_Reset();
+}
+
 // (#4325 S2) The store's revision moves with every change, so the tree system re-reads it.
 TEST(Trees, PlantStoreRevisionMoves) {
     TreePlantStore st;
@@ -2352,6 +2535,37 @@ TEST(Trees, PlantStoreRevisionMoves) {
     st.Remove(1, 5);
     EXPECT_GT(st.Revision(), r1);
     EXPECT_FALSE(st.Remove(1, 5));
+}
+
+// (#5144) Every mesh's shadow cull sphere holds its vertices as trees.vs moves them (mirrored here) in any wind.
+TEST(Trees, WindReachHoldsTheLeaningTree) {
+    std::mt19937 rng(5144u);
+    std::uniform_real_distribution<float> u(0.0f, 1.0f);
+    float tallest = 0.0f, radius = 0.0f, reach = 0.0f;
+    for (int lod = 0; lod < 2; ++lod)
+        for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
+            const VariantMesh& m = Variant(mesh, lod);
+            const float bound = WindReach(m);
+            float worst = 0.0f, r = 0.0f, h = 0.0f;
+            for (size_t k = 0; k + 2 < m.pos.size(); k += 3) {
+                const Vector3 p = { m.pos[k], m.pos[k + 1], m.pos[k + 2] };
+                r = std::max(r, Vector3Length(p)); h = std::max(h, p.y);
+                const float sy = u(rng) < 0.5f ? 1.2f : 0.85f + 0.35f * u(rng), sxz = 0.92f + 0.16f * u(rng);
+                const Vector3 v = { p.x * sxz, p.y * sy, p.z * sxz };
+                const float y = std::max(v.y, 0.0f), leaf = m.col[k / 3 * 4] / 255.0f;
+                const float time = 3600.0f * u(rng), id = u(rng), speed = 80.0f * u(rng);
+                const float la = 2.0f * PI * u(rng), wa = u(rng) < 0.5f ? atan2f(v.z, v.x) : 2.0f * PI * u(rng);
+                const float amp = std::min(0.02f + 0.004f * speed, 0.06f);
+                const float lean = 0.05f * std::clamp((speed - 8.0f) / 12.0f, 0.0f, 1.2f) * (1.0f + 0.35f * sinf(time * 1.2f + id * 9.0f));
+                const Vector3 q = { v.x + 0.07f * cosf(la) * y + sinf(time * 0.9f + id * 30.0f) * amp * y * leaf + cosf(wa) * lean * y * y,
+                                    v.y,
+                                    v.z + 0.07f * sinf(la) * y + sinf(time * 0.7f + id * 17.0f) * amp * y * leaf + sinf(wa) * lean * y * y };
+                worst = std::max(worst, Vector3Length(q));
+            }
+            EXPECT_LE(worst, bound * 1.0001f) << "mesh " << mesh << " lod " << lod;
+            if (h > tallest) { tallest = h; radius = r; reach = bound; }
+        }
+    printf("tallest tree mesh %.2f m: bound radius %.2f m, view pad %.2f m, wind reach %.2f m\n", tallest, radius, radius * 1.25f, reach);
 }
 
 // (#4897) The canopy with the mesher's climate and jitter in hand is bit-identical to the one that reads them itself.

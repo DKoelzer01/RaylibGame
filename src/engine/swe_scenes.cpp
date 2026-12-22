@@ -1023,6 +1023,21 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                         std::printf("   2D north of it: h %d v %.3f\n", h->g.depthUm(h->boxX(b) + ci, h->boxY(b) + cc.ny()),
                                     h->g.velYMmS(h->boxX(b) + ci, h->boxY(b) + cc.ny()) * 1e-3);
                 }
+                // the building's columns: room, stairwell, inside and outside a window and the door
+                for (auto [ci2, cj2] : { std::pair<int, int>{ 18, 16 }, { 21, 16 }, { 23, 13 }, { 24, 13 }, { 25, 13 },
+                                         { 16, 14 }, { 15, 14 }, { 14, 14 }, { 25, 11 }, { 25, 12 } }) {
+                    const int b = h->boxAt(ci2, cj2);
+                    if (b < 0) { std::printf("   col (%d, %d) 2D: surf %lld\n", ci2, cj2, (long long)h->g.surfaceUm(ci2, cj2)); continue; }
+                    const Cells& cc = *h->cells(b);
+                    const int li = ci2 - h->boxX(b), lj = cj2 - h->boxY(b);
+                    std::printf("   col (%d, %d):", ci2, cj2);
+                    for (int k = 0; k < cc.nz(); ++k)
+                        if (!cc.solid(li, lj, k))
+                            std::printf(" k%d f %d s%d H %lld v %.3f,%.3f,%.3f;", k, cc.fillUm(li, lj, k), (int)cc.supported(li, lj, k),
+                                        (long long)cc.headUm(li, lj, k), cc.velE9(li, lj, k, 0) * 1e-9,
+                                        cc.velE9(li, lj, k, 1) * 1e-9, cc.velE9(li, lj, k, 2) * 1e-9);
+                    std::printf("\n");
+                }
             }
         }
         static std::string lastBoxes;
@@ -1052,7 +1067,9 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
                         const int64_t de = std::llabs(a.surfUm() - b2.surfUm());
                         if (de > worst) { worst = de; wi = i; wj = j; wd = dir; }
                     }
-            std::printf(" | steepest %.3f m at (%d, %d) %s\n", worst * 1e-6, wi, wj, wd ? "north" : "east");
+            std::printf(" | steepest %.3f m at (%d, %d) %s | outside %.4f m, upstairs %.4f m, ground (16, 14) %.4f m\n",
+                        worst * 1e-6, wi, wj, wd ? "north" : "east", outsideMean(), AutoLevel(*h, 18, 16) * 1e-6,
+                        AutoLevel(*h, 16, 14) * 1e-6);
         }
     });
     closeView((int)std::lround(runS * 40));
@@ -1098,7 +1115,32 @@ TEST(SweScenesAuto, G_TwoStoreyFloodStudy) {
     // no longer changes in 240-400 s (0 changes, shortest gap 228.6 s), but the seam step is 298.2 mm (instantaneous
     // max 393.9): the inside stays low, upstairs 4.964 m against 5.138 m outside (with the cell's velocity on every side
     // face 96.9 mm, but then the hand G's door and windows stood 25.9 mm, gate 10 mm). So the step here is the inside
-    // not filling to the outside level, not a pump; still a study.
+    // not filling to the outside level, not a pump; still a study (superseded: the fill pass below measures 3.8 mm
+    // time-averaged, gate 10 mm).
+    // G fill pass (staging 5ba0070b, sandbox -O1; the gate above passes: 3.8 mm, instantaneous max 12.6, 0 box changes):
+    // the inside does reach the outside level, late. The upstairs (18, 16) stands 5.050 m at 250 s against 5.201 outside,
+    // 5.181 at 330 s, 5.192 at 390 s (outside 5.194): a lag with a time constant of about 35 s (a rough orifice estimate
+    // for the two windows and the stairwell gives a few seconds, not measured); hence the 240-400 s means 5.154 against 5.196. Hypothesis: the
+    // full cells' sideways velocity mix (passLimit `mix`, a Laplacian of 1/16 per substep) throttles the flow through
+    // the openings, rather than the tier switch or the seam; the A/B runs below point that way, but none isolates the
+    // seam or the tier switch. Measured A/Bs, each reverted:
+    // - full cells mixing sideways biharmonic as slabs do: upstairs 5.227 m against 5.195 (overshoot), the box never
+    //   shrinks (56 tiles 3D) and the deep water speckles +-5 cm; seam step 29.8 mm (gate fails).
+    // - half Laplacian + half biharmonic: upstairs 5.1941 against 5.1943 (filled by ~280 s) but a standing 0.2 m slope
+    //   off the building's north-east corner (an eddy the 2D side does not share) and the room 1.8 cm over the outside;
+    //   seam step 18.7 mm (gate fails).
+    // - only the face-normal component half biharmonic (shear kept): gate passes (7.3 mm), upstairs 5.157 (no gain).
+    // So the shear part of the mix may both throttle the openings and keep the box's eddies as weak as the 2D side's;
+    // the next step is a mix that tells the two apart (e.g. Manning-like drag on the 3D side's open water matching the 2D
+    // grid's, so the Laplacian can be lowered), not a change to the seam. SWE_SCENE_DEBUG prints the levels every 10 s.
+    // Fill pass 2 (exp/fill-4176-knobs, sandbox -O1; 19 configs, never merged): lowering the full cells' mix to 1/32 or
+    // 1/64 (side and/or vertical, with or without a Manning drag matched to the 2D law) fills the room fast, but with the
+    // building's box in 2D water the room then overfills by 3-17 cm for 60-150 s (a 0.3-0.5 m step at the east windows,
+    // the 2D outside 1 cm low; the cells outside the east wall 1 m off hydrostatic at 0.1-0.3 m/s: a slot-pressure
+    // slosh). Seam step 16-31 mm (gate fails). With the whole domain 3D the same mix fills within 1-2 mm. A bulk damping
+    // of the slot (explicit head term) went unstable. Mechanism: measured, not proven. Best next hypothesis: the 1/16
+    // mix hides a seam-fed pump; find it first (per-port ledger of net inflow, free-surface vs drowned ports, and
+    // seamMomentum off), then lower the mix.
 }
 
 TEST(SweScenesAuto, H_UBendBetweenPools) {
