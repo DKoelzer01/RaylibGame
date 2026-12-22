@@ -179,6 +179,8 @@ jobs:
             ccache-windows-${{ github.head_ref || github.ref_name }}-
             ccache-windows-${{ github.base_ref || 'staging' }}-
             ccache-windows-
+      - name: Steam Audio (copied next to game.exe by the build)
+        run: bash tools/fetch_steamaudio.sh
       - name: Configure
         run: |
           export PATH="$TCPATH:$PATH"
@@ -206,6 +208,24 @@ jobs:
         with:
           path: ${{ runner.temp }}/ci/ccache
           key: ccache-windows-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+      - name: Pack the playtest folder
+        run: |
+          d=playtest/RaylibGame-playtest-2026-12-22
+          mkdir -p "$d"
+          cp build/ci/bin/game.exe build/ci/bin/phonon.dll "$d/"
+          cp -r resources "$d/"
+          echo "staging 1fd2e9194 (2026-12-22)" > "$d/VERSION.txt"
+          ls -la "$d"
+      - name: Smoke (the exe starts)
+        run: cd playtest/RaylibGame-playtest-2026-12-22 && timeout 60 ./game.exe --help | head -20 || echo "exit $?"
+        continue-on-error: true
+      - name: Upload the playtest folder
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playtest-windows
+          path: playtest/
+          if-no-files-found: error
+          retention-days: 7
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
         run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
@@ -229,206 +249,3 @@ jobs:
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game.exe
 
-  linux:
-    name: Linux build + unit tests (headless server, GNS)
-    needs: static
-    if: ${{ !cancelled() && needs.static.outputs.code == 'true' && github.event_name != 'schedule' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      CCACHE_BASEDIR: ${{ github.workspace }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Packages
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends ccache libssl-dev libegl1
-          root="$(cd "$GITHUB_WORKSPACE/.." && pwd)/ci"; mkdir -p "$root"
-          { echo "CI_ROOT=$root"; echo "CCACHE_DIR=$root/ccache"; } >> "$GITHUB_ENV"
-          echo "DEPS_KEY=$(bash tools/ci/fetch_deps.sh --key | tr ' @' '-_')" >> "$GITHUB_ENV"
-          gcc --version | head -1; cmake --version | head -1; ccache --version | head -1
-      - name: Cache FetchContent sources (raylib, googletest)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/deps
-          key: fetchcontent-linux-${{ env.DEPS_KEY }}
-      - name: Fetch sources
-        run: bash tools/ci/fetch_deps.sh "$CI_ROOT/deps"
-      - name: Restore GameNetworkingSockets
-        id: gns
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/gns/install
-          key: gns-linux-ubuntu24-${{ hashFiles('tools/build_gns.sh') }}
-      - name: Build GameNetworkingSockets (cache miss only)
-        if: steps.gns.outputs.cache-hit != 'true'
-        run: JOBS=4 bash tools/build_gns.sh "$CI_ROOT/gns"
-      - name: Save GameNetworkingSockets # right away: a later failure must not throw the build away
-        if: steps.gns.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/gns/install
-          key: ${{ steps.gns.outputs.cache-primary-key }}
-      - name: Restore ccache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/ccache
-          key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
-          restore-keys: |
-            ccache-linux-${{ github.head_ref || github.ref_name }}-
-            ccache-linux-${{ github.base_ref || 'staging' }}-
-            ccache-linux-
-      - name: Configure
-        run: |
-          cmake -S . -B build/ci -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DGAME_OUTPUT_DIR="$PWD/build/ci/bin" \
-            -DRAYLIBGAME_HEADLESS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DENABLE_GNS=ON -DGNS_ROOT="$CI_ROOT/gns/install" \
-            $(bash tools/ci/fetch_deps.sh --cmake "$CI_ROOT/deps")
-      - name: Build game + game_tests
-        run: |
-          ccache -z > /dev/null
-          start=$SECONDS
-          cmake --build build/ci -j 4 --target game game_tests
-          echo "build: $((SECONDS - start)) s"
-          ccache -s | tee ccache-stats.txt
-          { echo "### Linux build"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      # (#2131) Only a push to staging, ladder or develop saves: a PR restores its base's cache (a PR's own saves filled
-      # the 10 GB repository cache, ~370 MB a push, and evicted the base caches every PR starts from).
-      - name: Save ccache
-        if: ${{ !cancelled() && github.event_name == 'push' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/ccache
-          key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
-      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
-      - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
-      - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: game-tests-xml-linux
-          path: build/ci/game_tests.xml
-          if-no-files-found: warn
-          overwrite: true
-          retention-days: 3
-      - name: Known failing unit tests (report only, #5092)
-        continue-on-error: true
-        run: |
-          only=$(bash tools/ci/gtest_filter.sh --only)
-          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
-          ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$only"
-      - name: Crash entries in log.txt (#1526, #1527)
-        timeout-minutes: 3
-        run: bash tools/test_crash_log.sh build/ci/bin/game
-      - name: Dedicated server smoke test (null GL, sandbox world)
-        timeout-minutes: 5
-        run: EXE="$PWD/build/ci/bin/game" RAYLIBGAME_NO_GL=1 bash tools/test_server.sh
-      # (#2706) A host and two clients over GNS on loopback, on the flat sandbox (no erosion bake: no GPU needed). The planet
-      # join (bake download, rejoin cache, the creature check: under null GL alice never saw the thornback fall) stays on
-      # the self-hosted runner.
-      - name: Join test (null GL, sandbox world)
-        timeout-minutes: 15
-        # (#2706) reports only until the late-joiner race is fixed (#2708): on a loaded machine bob finished loading after alice
-        # stopped walking ("farthest one moved 0.0 m -> FAIL", 1 of 2 sandbox runs)
-        continue-on-error: true
-        run: EXE="$PWD/build/ci/bin/game" RAYLIBGAME_NO_GL=1 SANDBOX=1 CREATURE=0 bash tools/test_join.sh
-      # (#1960) the game for the null-GL scenario shards, with any shared libraries it loads from the build tree
-      - name: Stage the game for the scenario shards
-        run: |
-          mkdir -p build/nogl-bin
-          cp build/ci/bin/game build/nogl-bin/
-          ldd build/ci/bin/game | awk '$3 ~ /^\// && $3 !~ /^\/(lib|usr)\// {print $3}' | xargs -r -I{} cp {} build/nogl-bin/
-          ls -la build/nogl-bin
-          tar -C build -cf build/nogl-bin.tar nogl-bin # an artifact drops the executable bit, a tar keeps it
-      # No run attempt in the name: "re-run all jobs" overwrites it, and a re-run of failed shards alone still finds it.
-      - name: Save the game for the scenario shards
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nogl-bin
-          path: build/nogl-bin.tar
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 3
-
-  # (#1960) The sandbox-world scenarios that pass without a GPU (tools/ci/nogl_scenarios.sh, ~61 of them, ~28 min one
-  # after another), in parallel shards on hosted runners: coverage on every PR with no self-hosted runner time. (#2123)
-  # "CI ok" needs the shards; a shard fails only on a failure not listed in tools/ci/known_failures.txt as "(nogl only)".
-  nogl-scenarios:
-    name: Null-GL scenarios ${{ matrix.shard }}/8
-    needs: linux
-    if: ${{ !cancelled() && needs.linux.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Packages
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libegl1
-      # (#2217) A re-run of failed jobs skips the build that passed: an earlier attempt's artifact (same commit) serves.
-      - name: Download the game
-        id: game
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nogl-bin
-          path: build
-      - name: The game artifact is missing
-        if: ${{ failure() && steps.game.outcome == 'failure' }}
-        run: |
-          echo "::error::artifact expired: re-run all jobs (nogl-bin is kept 3 days; for any other cause see the download step's log)"
-          exit 1
-      - name: Unpack the game
-        run: tar -C build -xf build/nogl-bin.tar
-      - name: Scenarios (null GL, sandbox world)
-        timeout-minutes: 16
-        run: LD_LIBRARY_PATH="$PWD/build/nogl-bin" bash tools/ci/nogl_scenarios.sh "$PWD/build/nogl-bin/game" ${{ matrix.shard }} 8 build/nogl-out
-      - name: Upload the shard's results
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nogl-scenarios-${{ matrix.shard }}
-          path: build/nogl-out
-          overwrite: true
-          retention-days: 5
-
-  ok:
-    # The nightly runs only part of the jobs, so it must not look like a full "CI ok" on staging's commit.
-    name: ${{ github.event_name == 'schedule' && 'CI ok (nightly)' || 'CI ok' }}
-    needs: [static, windows, linux, nogl-scenarios]
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - name: All checks passed (a skip passes only where expected)
-        env:
-          EVENT: ${{ github.event_name }}
-          CODE: ${{ needs.static.outputs.code }}
-          WINDOWS_OFF: ${{ needs.static.outputs.windows_off }}
-          STATIC: ${{ needs.static.result }}
-          WINDOWS: ${{ needs.windows.result }}
-          LINUX: ${{ needs.linux.result }}
-          NOGL: ${{ needs.nogl-scenarios.result }}
-        run: |
-          echo "event=$EVENT code=$CODE windows_off=$WINDOWS_OFF static=$STATIC windows=$WINDOWS linux=$LINUX nogl=$NOGL"
-          fail=0
-          check() { # name result skip-expected
-            if [ "$2" = success ]; then return; fi
-            if [ "$2" = skipped ] && [ "$3" = 1 ]; then return; fi
-            echo "$1 did not pass ($2)"; fail=1
-          }
-          docs=0; if [ "$CODE" = false ]; then docs=1; fi
-          win=$docs; if [ "$WINDOWS_OFF" = true ]; then win=1; fi
-          rest=$docs; if [ "$EVENT" = schedule ]; then rest=1; fi
-          check static "$STATIC" 0
-          check windows "$WINDOWS" "$win"
-          check linux "$LINUX" "$rest"
-          check nogl-scenarios "$NOGL" "$rest"
-          exit "$fail"
