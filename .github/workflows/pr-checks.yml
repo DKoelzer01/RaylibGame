@@ -45,9 +45,14 @@ env:
     for ((i = 0; i < n; i++)); do
       # LFS files stay pointers, as in the checkout: no model downloads (LFS bandwidth quota)
       GIT_LFS_SKIP_SMUDGE=1 git checkout-index -a --prefix="$out/$i/" || exit 1
-      mkdir -p "$out/$i/build"
+      mkdir -p "$out/$i/build" "$out/$i.tmp"
       # the XML path is relative: Git bash must not rewrite it
-      (cd "$out/$i" || exit 1
+      (tmp="$PWD/$out/$i.tmp"
+        cd "$out/$i" || exit 1
+        # own temp folder: tests write fixed names under temp_directory_path() and gtest's TempDir()
+        export TMPDIR="$tmp"
+        # Windows: a native exe reads TMP/TEMP, as a Windows path
+        if command -v cygpath >/dev/null; then win="$(cygpath -w "$tmp")"; export TMPDIR="$win" TMP="$win" TEMP="$win"; fi
         start=$SECONDS
         GTEST_TOTAL_SHARDS=$n GTEST_SHARD_INDEX=$i timeout 1500 "$exe" --gtest_brief=1 \
           --gtest_filter="$filter" --gtest_output="xml:../$i.xml"
@@ -68,7 +73,16 @@ env:
       c=$(grep -o -m1 '<testsuites tests="[0-9]*"' "$out/$i.xml" | grep -o '[0-9]*')
       got=$((got + ${c:-0}))
       echo "shard $i: exit $rc, tests ${c:-unknown (no XML report)}, $(cat "$out/$i.time") s"
+      # skipped tests by name: a file missing from the copy turns a test into a skip, which the count does not show
+      sed -n 's/.*<testcase name="\([^"]*\)".* result="skipped".* classname="\([^"]*\)".*/\2.\1/p' "$out/$i.xml" | tr -d '\r' > "$out/$i.skipped"
+      echo "shard $i: $(grep -c . "$out/$i.skipped") skipped"
+      sed 's/^/  SKIPPED /' "$out/$i.skipped"
     done
+    echo "skipped tests in all shards: $(cat "$out"/*.skipped | grep -c .)"
+    cat "$out"/*.skipped | LC_ALL=C sort | sed 's/^/  SKIPPED /'
+    # the unsharded --gtest_brief=1 log names no skipped test, only these file:line sites: diff these against it
+    echo "skip sites:"
+    cat "$out"/*.log | tr -d '\r' | grep ': Skipped$' | LC_ALL=C sort
     echo "tests: $got run in $n shards, $want listed"
     if [ "$got" != "$want" ] || [ "$want" = 0 ]; then echo "::error::shard test count $got != listed $want"; fail=1; fi
     exit $fail
