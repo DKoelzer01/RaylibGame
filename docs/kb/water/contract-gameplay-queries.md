@@ -21,11 +21,11 @@ Pump intakes take water through `Fluid::Take` (`src/space/waterworks.cpp`; the f
 **Water promises:**
 - All of `Fluid::` is main-thread, except `GeneratedWaterValid(uint64_t body, Vector3 local)`. Positions are
   body-local.
-- Queries answer from the last published step and never wait for a running step: `Wet`, `Simulated`, `SurfaceAbove`, `WaterAt` /
+- Queries never wait for a running step and answer from the last published step (except `FlowAt`, whose value `CpuFlowRead` updates inside the running step): `Wet`, `Simulated`, `SurfaceAbove`, `WaterAt` /
   `FluidAt` (m^3 within a radius), `AnyWaterNear`, `PressureAt`, `FlowAt` (a discharge vector in m^3/s, not a speed; rotationsources divides it by kWheelDipArea).
 - `float Take(body, local, m3, radius = 1.5f, kind = 0)` returns the volume that **will** be taken (may be less than
   asked; reserved against other takes, #1677). `float Pour(body, local, m3, kind = 0)` returns the `m3` queued, or 0 on
-  a body without a planet field; it is placed at the next step (what finds no room is dropped, `PourDropped`).
+  a body without a planet field; it is placed at the next step, or, if the brick at the point is not yet classified (e.g. the first pour on dry ground), that step creates the brick if missing and re-queues the pour for a later step (what finds no room is dropped, `PourDropped`).
 - `AddSource(body, local, kind, rate m^3/s, head m)`: a spring that fills to its head, then rests; one within 2 cells
   replaces the old one.
 - `GetLedger()`: poured, taken, takenFree, spring, dried, displaced (m^3, #1885).

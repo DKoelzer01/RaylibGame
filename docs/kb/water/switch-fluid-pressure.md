@@ -14,7 +14,8 @@ status: reviewed
 `RAYLIBGAME_FLUID_PRESSURE`, `EnvFlagOr(..., true)`: **on by default** since #1898 (the user chose "Option A pressure
 pass"). Full cells carry the head of the free surface they connect to, so water climbs the far leg of a U-bend and a
 flooded cave rises to its feed level. CPU only (the GPU kernel was removed, #4907); heads are kept per brick between
-ticks (`Brick::press`).
+ticks (`Brick::press`) on the default path; with `RAYLIBGAME_CPU_SLOTS` they stay in the slot grid until the slot is
+released.
 
 `=0` turns it off. `fluid/u-bend-off` and `fluid/u-bend-off-cpu` run that way as baselines and **fail by design** (the
 pits stand ~1.77 m apart, want under 0.15 m): they are in `tools/ci/known_failures.txt`, do not "fix" them.
