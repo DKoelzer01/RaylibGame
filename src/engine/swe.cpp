@@ -1495,12 +1495,27 @@ TEST(SweFilm, DriesAtTheSetRateNotAtAShore) {
         ASSERT_EQ(g.massErrorUm(), 0);
         ASSERT_EQ(g.stateHash(), g.stateHashFull());
     }
-    EXPECT_EQ(asleep, windows) << "drying keeps no tile awake";
+    EXPECT_EQ(asleep, windows) << "a loss that wakes a tile does not keep it awake";
     EXPECT_EQ(g.ledger().evaporated, 1 + 100 + 999 + 2550 + kFilmDryUm - 1 + 700 + 300);
 }
 
-// A sheet spreading from a small source on a flat bed or a 1 mm/m slope: nothing dries while it is fed, whatever the sheet's
-// depth. Once the source stops it stalls (its transfer per substep rounds to 0 um) and dries completely.
+// A film no deeper than wetEpsUm, with nothing deeper beside it, dries with its tile asleep: the loss wakes nothing.
+TEST(SweFilm, ThinFilmsDryAsleep) {
+    Grid g(Cfg(64, 48, 1000));
+    const int F[4] = { 1, 100, 550, g.config().wetEpsUm };
+    for (int f = 0; f < 4; ++f) g.setDepthUm(3 + 5 * f, 5, F[f]);
+    const int windows = g.config().wetEpsUm / kFilmLossUm + 2;
+    for (int w = 1; w <= windows; ++w) {
+        for (int k = 0; k < kFilmWindowTicks; ++k) g.step(25000);     // the last one takes the loss
+        ASSERT_EQ(g.awakeTiles(), 0) << "window " << w;
+        for (int f = 0; f < 4; ++f) ASSERT_EQ(g.depthUm(3 + 5 * f, 5), std::max(0, F[f] - (w - 1) * kFilmLossUm)) << "window " << w;
+    }
+    EXPECT_EQ(g.totalUm(), 0);
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// A sheet spreading from a small source on a flat bed or a 1 mm/m slope: nothing dries in the 1 to 10 minutes it is
+// fed, whatever the sheet's depth. Once the source stops it stalls (its transfer per substep rounds to 0 um) and dries completely.
 TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
     struct S { int64_t rate; int secs, slopeUm; };
     for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 600, 0 }, S{ 16667, 600, 1000 }, S{ 1000000, 60, 1000 } }) {
