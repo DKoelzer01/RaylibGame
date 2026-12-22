@@ -109,8 +109,8 @@ SCENARIO("magic/glyph-forbidden") {
         if (Animals_Count() < 2) return true;
         const uint64_t id = Animals_NetId(1);
         const Plot& plot = *c.body->plots->plots[0];
-        const Vector3 p = plot.toPlot(Animals_Position(1)), centre = plot.toPlot(st.spot.toFloat());
-        c.lt("m across from the centre", sqrtf((p.x - centre.x) * (p.x - centre.x) + (p.z - centre.z) * (p.z - centre.z)), 0.1);
+        const Vector3 on = plot.toPlot(Animals_Position(1)), centre = plot.toPlot(st.spot.toFloat());
+        c.lt("m across from the centre", sqrtf((on.x - centre.x) * (on.x - centre.x) + (on.z - centre.z) * (on.z - centre.z)), 0.1);
         LocalSession().magic = MagicPlayerState{};
         LocalSession().magic.burden = 60.0f;
         DrawAndCast();
