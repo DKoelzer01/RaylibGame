@@ -1291,7 +1291,8 @@ static void DrawCrafting() {
         // (#5530) Kept whole on screen: its height from the last frame (every head material is a row, so it is tall).
         const ImGuiWindow* aw = ImGui::FindWindowByName("Assemble");
         const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - (aw ? aw->Size.y : 260.0f) - m));
-        ImGui::SetNextWindowPos(ImVec2(std::max(m, x), y), ImGuiCond_Always);
+        x = std::clamp(x, m, std::max(m, dsz.x - (aw ? aw->Size.x : w) - m));
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
         AssemblyWin_Draw(assemblyWin);
     }
     // The queue: what's being crafted, next first.
@@ -3463,9 +3464,13 @@ TEST(AudioToastCues, StrainCueNameResolves) {
     EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
 // ---- Unit tests (#1723): a new survival player clicks a tool's cell and assembles it with the window's own buttons ----
-TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) {
+static void ClickAssembleAStonePickaxe(float uiScale) { // at 1280 x 720; `uiScale` is the Interface size setting
     UnitTest::EnsureItemDB(); Composed_Load();
     HeadlessImGui ui;
+    const float uiScale0 = settings.uiScale;
+    settings.uiScale = uiScale * (2.0f * 720.0f / 1080.0f) / (GameUI_Scale() / (settings.uiScale > 0.0f ? settings.uiScale : 1.0f));
+    ImGui::GetStyle().ScaleAllSizes(GameUI_Scale()); // as GameUI_ApplyStyleScale does in the game at 720 p
+    ImGui::GetStyle().FontScaleMain = GameUI_Scale();
     const bool creative0 = terrainTool.creative;
     const Inventory inv0 = inventory;
     terrainTool.creative = false;
@@ -3499,19 +3504,39 @@ TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) {
     {
         const ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
         ASSERT_NE(w, nullptr);
-        EXPECT_LE(w->Pos.y + w->Size.y, 720.0f) << "the whole window is on screen: y " << w->Pos.y << " h " << w->Size.y;
+        EXPECT_GE(w->Pos.x, 0.0f);
         EXPECT_GE(w->Pos.y, 0.0f);
-        EXPECT_EQ(w->ScrollMax.y, 0.0f) << "no row is scrolled away: h " << w->Size.y;
+        EXPECT_LE(w->Pos.x + w->Size.x, 1280.0f) << "x " << w->Pos.x << " w " << w->Size.x;
+        EXPECT_LE(w->Pos.y + w->Size.y, 720.0f) << "the whole window is on screen: y " << w->Pos.y << " h " << w->Size.y;
+        EXPECT_EQ(w->ScrollMax.y, 0.0f) << "only the part rows scroll, never Assemble: h " << w->Size.y;
     }
-    // The window's button with that label: found by sweeping the mouse down its left edge, then clicked.
+    // The button with that label: part buttons are in the window's scrolling child (turned with the mouse wheel), the
+    // footer's in the window itself. Found by sweeping the mouse down the left edge, then clicked.
     auto press = [&](const char* label) {
         ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
         if (!w) return false;
-        const ImGuiID id = w->GetID(label);
-        for (float y = w->Pos.y; y < std::min(w->Pos.y + w->Size.y, 720.0f); y += 4.0f) {
-            const ImVec2 m(w->Pos.x + ImGui::GetStyle().WindowPadding.x + 4.0f, y);
-            frame(m, false); frame(m, false);
-            if (ImGui::GetCurrentContext()->HoveredId == id) { click(m); frame(away, false); return true; }
+        ImGuiWindow* parts = nullptr;
+        for (ImGuiWindow* c : ImGui::GetCurrentContext()->Windows)
+            if (c->ParentWindow == w) parts = c;
+        if (!parts) return false;
+        auto sweep = [&](ImGuiWindow* in) {
+            const ImGuiID id = in->GetID(label);
+            const float pad = in == w ? ImGui::GetStyle().WindowPadding.x : 0.0f;
+            for (float y = in->Pos.y; y < std::min(in->Pos.y + in->Size.y, 720.0f); y += 4.0f) {
+                const ImVec2 m(in->Pos.x + pad + 4.0f, y);
+                frame(m, false); frame(m, false);
+                if (ImGui::GetCurrentContext()->HoveredId == id) { click(m); frame(away, false); return true; }
+            }
+            return false;
+        };
+        if (sweep(w)) return true;
+        const ImVec2 over(parts->Pos.x + 4.0f, parts->Pos.y + 4.0f);
+        auto wheel = [&](float by) { frame(over, false); ImGui::GetIO().AddMouseWheelEvent(0.0f, by); frame(over, false); frame(over, false); };
+        wheel(100.0f); // back to the top
+        for (int k = 0; k < 40; ++k) {
+            if (sweep(parts)) return true;
+            if (parts->Scroll.y >= parts->ScrollMax.y) break;
+            wheel(-1.0f);
         }
         return false;
     };
@@ -3527,5 +3552,8 @@ TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) {
     assemblyWinOpen = false; assemblyWin = AssemblyWin{}; recipeTest.composedRecipe = -1; selectedRecipe = -1;
     GameUI_ToggleInventory();
     inventory = inv0; terrainTool.creative = creative0;
+    settings.uiScale = uiScale0;
 }
+TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) { ClickAssembleAStonePickaxe(1.0f); }
+TEST(GameUiAssembly, TheSameClicksAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f); }
 #endif
