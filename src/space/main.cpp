@@ -1755,7 +1755,7 @@ int main(int argc, char** argv)
     // (#902) Pointers into a world being unloaded (a body, a plot, a hit) dropped before its bodies go: frames go on drawing
     // while the next world loads, and a reload crashed in TerrainTool_Draw3D / Wind_Bind on the old, freed planet.
     World_AddUnloadHook([] { TerrainTool_ForgetWorld(); BuildTool_ForgetWorld(); Fishing_Reset(); Animals_Reset(); Flares_Clear(); ConjuredField_Clear(); }); // (#2062) a burning flare stays in its world; (#2789) a field's timer too
-    ConjuredField_SetShellTint(&Magic_ShellTint); // (#2868) the translucent mana shell's tint: the kind of the field overlapping the chunk
+    ConjuredField_SetShellTint(&Magic_ShellTint); // (#2868) the translucent mana shell's tint: the kind of each conjured field overlapping the chunk (a mixed chunk: per vertex)
     int scenarioExit = 0; // (#2137) Scenario_Shutdown's verdict, returned after CloseWindow
     {   // Scenes own GPU resources: keep them in a scope that ends before CloseWindow().
     Scene mainMenu("mainMenu", true); // Main menu scene;
