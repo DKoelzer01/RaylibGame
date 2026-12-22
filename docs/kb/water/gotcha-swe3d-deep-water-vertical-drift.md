@@ -1,30 +1,27 @@
 ---
 id: water.gotcha-swe3d-deep-water-vertical-drift
-title: "Deep-water vertical drift in swe3d was a passFaces bug, fixed by PR #4535; the follow-up gates"
+title: "Deep water in swe3d: what was fixed and which gates hold it"
 kind: gotcha
 area: water
 topics: [swe, swe3d, seam, gates]
-sources: [src/engine/swe3d.h, src/engine/swe3d.cpp, src/engine/swe_scenes.cpp, src/engine/swe_tier.cpp]
-paths: [src/engine/swe3d.h, src/engine/swe3d.cpp, src/engine/swe_scenes.cpp, src/engine/swe_tier.cpp]
-confidence: session-claim
+sources: [src/engine/swe3d.cpp:passFaces, src/engine/swe3d.h:cflPressurePermille, src/engine/swe_tier.cpp, src/engine/swe_scenes.cpp, "#4535", "#4993", "#4176"]
+paths: [src/engine/swe3d.h, src/engine/swe3d.cpp, src/engine/swe_tier.cpp, src/engine/swe_scenes.cpp]
+confidence: code-verified
 supersedes: []
-verified: 2026-12-15 a68711f1
+verified: 2026-12-22 24aa82a6 kbw-factcheck
 status: draft
 ---
+Symptom that was: a deep all-3D lake pumped itself up. Cause (fixed, PR #4535): in `passFaces` (src/engine/swe3d.cpp)
+supported water moving down through its cell's floor was scaled by the donor's fill fraction, so thin surface slabs
+(about 0.2 m) sank slower than the lake rose. Gate: `Swe3Deep.LakeHoldsLevel`.
 
-# Deep-water vertical drift in swe3d was a passFaces bug, fixed by PR #4535; the follow-up gates
-
-The vertical instability of deep open 3D columns was a bug in `passFaces` in src/engine/swe3d.cpp: the supported
-downward transfer was scaled by the donor's fill fraction, so thin surface slabs (about 0.2 m) pumped themselves.
-It is fixed by PR #4535. The gate `Swe3Deep.LakeHoldsLevel` (added by PR #4535, in the swe tests) asserts that an
-all-3D lake holds its level.
-
-Once open after that fix, now gated:
-- A lake held as a 3D box across a 2D/3D seam: `SweHybrid.SeamLakeHoldsLevel` (swe_tier.cpp).
-- A 10 m all-3D lake at the default substep: `Swe3Deep.TenMetreLakeHoldsLevel` (swe3d.cpp).
+Also held by gates:
+- Deep lakes: `Swe3Deep.TenMetreLakeHoldsLevel`; the pressure wave's own CFL number
+  `Config3::cflPressurePermille` (#4993, `Swe3Deep.LakeAtCflLimitSettles`).
+- Seam pump into a held 3D box: a drowned side port takes inflow at the cell's velocity
+  (`SweHybrid.SeamLakeHoldsLevel`).
+- A level at a cell top across the seam: `SweHybrid.SeamPortToggle`.
 - Scene G's time-averaged seam step: `SweScenes.G_TwoStoreyFlood` and `SweScenesAuto.G_TwoStoreyFloodStudy`
   (swe_scenes.cpp).
 
-Not re-checked since 2026-12-15: a disturbed water level exactly on a layer boundary grew slowly.
-
-Do not loosen these gates: water.gotcha-swe-gates-live-in-code.
+Do not loosen gates: `water.gotcha-swe-gates-live-in-code`.

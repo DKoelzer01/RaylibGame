@@ -38,6 +38,9 @@
 #include "gearloot.h" // (#3352) creature gear drops
 #include "creaturetier.h" // (#3355) Creature_LootTier: the loot tier an elite falls back to
 #include "skills.h"   // (#3352) Skills_CombatLevel
+#include "research.h"     // (#3666) kInsightPerKillTier
+#include "researchlabs.h" // (#3666) a kill gives research insight
+#include "researchtab.h"  // (#3666) its test: the local team
 #include "plantedfault.h"
 #include "headless.h"
 #include "net.h"
@@ -743,6 +746,11 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (cs) FxEvent(a, *cs, CreatureEvent::Death, BodyIdOf(a.body), a.pos.toFloat());
     if (!dropsTo && !toGround) QuestBook_Count("slain"); // (a server's kill isn't its own player's quest)
     if (!dropsTo && !toGround && s.night) QuestBook_Count("stalker");
+    if (!toGround && !a.noDrops) { // (#3666) a player's kill: research insight by the creature's tier
+        const int tier = Creature_Tier(s.id, s.health);
+        if (!dropsTo && a.hitLocal) ResearchInsight_Local(tier * kInsightPerKillTier);
+        else if (dropsTo && player != 0 && gAnimalKillInsight) gAnimalKillInsight(player, tier);
+    }
     std::vector<std::pair<std::string, int>> all = s.drops;
     if (a.noDrops) all.clear(); // (#3355) a splitting piece drops nothing
     if (cs && !a.noDrops) all.insert(all.end(), cs->loot.begin(), cs->loot.end()); // (#1223) the creature's extra loot
@@ -4877,6 +4885,34 @@ TEST(AnimalThief, LocalKillKeepsTheRecordAndHeat) {
     animals.clear();
     inventory.clear();
     Combat_Reset();
+}
+
+// (#3666) A player's kill gives research insight: the local player's to their team, a joined player's through the host's hook.
+TEST(AnimalInsight, APlayersKillGivesResearchInsight) {
+    Combat_Reset(); Research_Reset();
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    auto put = [&](bool mine) {
+        Animal a;
+        a.species = thorn; a.body = "earth"; a.pos = DVec3(10, 20, 30); a.netId = 9400; a.hitLocal = mine;
+        animals.push_back(a);
+    };
+    const double want = Creature_Tier(species[thorn].id, species[thorn].health) * kInsightPerKillTier;
+    const int team = ResearchTab_Team();
+    put(false); Kill(0);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, 0.0) << "nobody hit it: no insight";
+    put(true); Kill(0);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "nothing queued: it waits in the pool";
+    uint32_t got = 0;
+    gAnimalKillInsight = [&](uint32_t session, int) { got = session; };
+    std::vector<std::pair<std::string, int>> drops;
+    put(false); Kill(0, &drops, false, 7);
+    EXPECT_EQ(got, 7u);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "a joined player's kill is not the host player's";
+    gAnimalKillInsight = nullptr;
+    animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
 }
 
 // (#3555) A thief killed locally with a full inventory: the record never merges into a plain stack (as the gear above,
