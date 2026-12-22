@@ -1,6 +1,7 @@
 #include "trees.h"
 #include "biomevariants.h"
 #include "envflag.h"
+#include "farshadow.h"
 #include "gpumem.h"
 #include "jobsystem.h"
 #include "profiler.h"
@@ -1906,6 +1907,7 @@ bool TreeSystem::findPlant(uint64_t id, Plant& out) const {
 }
 
 void TreeSystem::remove(uint64_t id, double when) {
+    FarShadow_CastersChanged(); // (#4881) felled
     if (IsPlantedId(id)) {
         // (#4325) A planted tree has no regrowth: felling it deletes its record. The snapshot follows at once, so a build
         // already queued is redone without it.

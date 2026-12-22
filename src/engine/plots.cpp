@@ -1,6 +1,7 @@
 #include "plots.h"
 #include "micromesh.h" // (#3405) MicroSectionInput, the input of a section's micro mesh
 #include "glcaps.h"
+#include "farshadow.h"
 #include "gpumem.h"
 #include "worldtypes.h"
 #include "machinetiers.h"
@@ -1156,6 +1157,7 @@ int Plot::partAt(Int3 c) const {
 }
 
 void Plot::touchSection(Int3 key) {
+    FarShadow_CastersChanged(); // (#4881) built or taken down
     Section& s = sections[key];
     if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
     if (s.version != version) { // (#3652) one ring entry per section per version bump
