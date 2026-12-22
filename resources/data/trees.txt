@@ -6,6 +6,7 @@
 #     leaf    <r g b>       multiplier on the climate leaf colour, after the biome's tint (biomes.txt `tint`)
 #     texture <name>        bark texture: furrows birch plates rings smooth
 #     size    <n>           scale multiplier over the biome's (default 1)
+#     giant   <n>           a giant site tree's (#164) scale over the extra large tree (default 2, a GUESS)
 # Missing keys keep the code's defaults (every tint 1, furrows, size 1, log oak_log). Biomes pick species with
 # biomes.txt `species`. The phase-2 values (acacia on) are GUESSes for the playtest; the new species drop existing logs
 # (their own log items can come later).

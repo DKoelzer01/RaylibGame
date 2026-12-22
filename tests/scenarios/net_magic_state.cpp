@@ -3,7 +3,7 @@
 // The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes) with RAYLIBGAME_MAGIC=1. bob joins;
 // the host gives his remote player sight, a pool of 62.5 and three studies of a storm node: his client hears them within
 // 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). An unchanged
-// state is not sent again. bob leaves and joins again: the record brings the same state back with the join.
+// state (the pool refilling on its own included) is not sent again. bob leaves and joins again: the record brings the same state back with the join.
 #include "scenario.h"
 #include "hostserver.h"
 #include "netclient.h"
@@ -44,8 +44,8 @@ SCENARIO("net/magic-state") {
     s.step("bob joins", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         c.check("magic is on", Magic_Enabled());
@@ -72,8 +72,8 @@ SCENARIO("net/magic-state") {
             if (c.clock - S.gaveAt > 10.0) c.fail("bob didn't hear his magic state within 10 s");
             return false;
         }
-        c.lt("s from the host's change to bob's state (sent within a second)", c.clock - S.gaveAt, 3.0);
-        c.near("bob's pool", S.bob.magic.pool, 62.5, 0.1);
+        c.lt("s from the host's change to bob's state (sent within a second)", c.clock, 3.0); // (#3539) the host's change was the last step's last frame: this step's clock is the wait (a stamp from that step is on another clock)
+        c.near("bob's pool", S.bob.magic.pool, 62.5, 0.5);
         c.eq("three studies of the storm node", Studied(S.bob), 3);
         S.sentAfterFirst = Host_MagicStatesSent();
         S.t0 = c.clock;
@@ -100,7 +100,7 @@ SCENARIO("net/magic-state") {
             return false;
         }
         c.check("sight came back", S.bob2.magic.sight);
-        c.near("the pool came back", S.bob2.magic.pool, 62.5, 0.1);
+        c.between("the pool came back, refilled a little by the server meanwhile", S.bob2.magic.pool, 62.5, 99.0);
         c.eq("the studies came back", Studied(S.bob2), 3);
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob2);
