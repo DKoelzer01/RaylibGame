@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <atomic>
+#include <cstdlib>
 #include <unordered_set>
 
 #include "SimplexNoise.h"
@@ -98,6 +99,9 @@ inline bool gGullies = true; // erosion-filter gullies on the baked height (#357
 inline bool gCliffFaces = true; // one face per steep resistant layer (#588, Plan 9 step 5); RAYLIBGAME_CLIFF_FACES=0 for A/B
 inline bool gTerrainAO = true; // per-vertex ambient occlusion in chunk meshing (#132); RAYLIBGAME_AO=0 for A/B
 inline bool gSkyProbes = true; // sky light under overhangs from short rays (#369); RAYLIBGAME_SKY_PROBES=0 for A/B
+// (#4881) Water and part meshing probes Minimal's sun flags only once Minimal has been asked for (RAYLIBGAME_SHADOWS_MINIMAL=1
+// or Scene_SetShadowsMinimal), so the other shadow levels don't pay for them. A mesh built before that has none until remeshed.
+inline std::atomic<bool> gSunShutFlags{ std::getenv("RAYLIBGAME_SHADOWS_MINIMAL") && std::getenv("RAYLIBGAME_SHADOWS_MINIMAL")[0] == '1' };
 class PlanetErosion;
 const char* BiomeName(Biome b);
 const char* VoxelMaterialName(VoxelMaterial m);
@@ -499,6 +503,7 @@ public:
     void bakeErosion(const std::string& cachePath); // loads the bake from cachePath when it matches, else bakes and saves it
     float profileLandHeight(Vector3 dir, float footprint) const; // land(dir, fp).h, for --profile-density
     float testBroadLand(Vector3 dir, float footprint) const { return broadLand(land(dir, footprint), dir, footprint); } // (#1856 M11 tests) rivers' smooth land
+    bool testPondExists(int cx, int cy, int cz) const { return pondOfCell(cx, cy, cz).exists; } // (#2526 5c) the noise ponds without a bake
     // #2526: RAYLIBGAME_STILL_WATER=0 gives ponds as before (A/B)
     static bool StillWater();
     float testBakeInputHeight(Vector3 dir, float footprint) const { tBakeInput = true; const float h = land(dir, footprint).h; tBakeInput = false; return h; } // (#1905 tests) the erosion bake's input

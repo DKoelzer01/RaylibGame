@@ -2,14 +2,24 @@
 // to its owner, whole, when it changes and with the join; it is saved in the player's record and comes back at a rejoin.
 // The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes) with RAYLIBGAME_MAGIC=1. bob joins;
 // the host gives his remote player sight, a pool of 62.5 and three studies of a storm node: his client hears them within
-// 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). An unchanged
-// state is not sent again. bob leaves and joins again: the record brings the same state back with the join.
+// 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). bob then drinks
+// a potion and studies the rock at his feet over the wire (#5327): the server applies both, and finds magic for him when he
+// holds a resonant crystal. He takes a transmutation circle's dirt, straining once for what the factory took. An unchanged
+// state (the pool refilling on its own included) is not sent again. bob leaves and joins again: the record brings the same state back with the join.
 #include "scenario.h"
 #include "hostserver.h"
 #include "netclient.h"
 #include "net.h"
 #include "magic.h"
+#include "alchemy.h"
+#include "potions.h"
 #include "world.h"
+#include "buildtool.h"
+#include "factory.h"
+#include "plots.h"
+#include "terraintool.h"
+#include "transmute.h"
+#include <raymath.h>
 #include <algorithm>
 #include <string>
 #include <thread>
@@ -27,8 +37,18 @@ struct State {
     NetClient bob, bob2;
     double t0 = 0.0, gaveAt = -1.0;
     int sentAfterFirst = 0;
+    uint64_t bodyNet = 0;
+    uint32_t plotId = 0;
+    int circle = -1, dirtBefore = 0;
+    float strainBefore = 0.0f, strainPeak = 0.0f; // the most seen above strainBefore
+    bool fed = false;
     bool skip = false, left = false;
 } S;
+float Strain(uint32_t session) {
+    const std::string text = Host_TestMagicText(session);
+    const size_t at = text.find("magic_burden "); // "magic_burden <strain> <burden> <charm>", absent at 0
+    return at == std::string::npos ? 0.0f : std::stof(text.substr(at + 13));
+}
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); for (NetClient* n : { &S.bob, &S.bob2 }) if (n->state != NetClient::State::Idle) NetClient_Update(*n); }
 int Studied(const NetClient& n) { const auto it = n.magic.studied.find("node:storm"); return it == n.magic.studied.end() ? 0 : it->second; }
@@ -44,8 +64,8 @@ SCENARIO("net/magic-state") {
     s.step("bob joins", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         c.check("magic is on", Magic_Enabled());
@@ -72,11 +92,11 @@ SCENARIO("net/magic-state") {
             if (c.clock - S.gaveAt > 10.0) c.fail("bob didn't hear his magic state within 10 s");
             return false;
         }
-        c.lt("s from the host's change to bob's state (sent within a second)", c.clock - S.gaveAt, 3.0);
-        c.near("bob's pool", S.bob.magic.pool, 62.5, 0.1);
+        c.lt("s from the host's change to bob's state (sent within a second)", c.clock, 3.0); // (#3539) the host's change was the last step's last frame: this step's clock is the wait (a stamp from that step is on another clock)
+        c.near("bob's pool", S.bob.magic.pool, 62.5, 0.5);
         c.eq("three studies of the storm node", Studied(S.bob), 3);
         S.sentAfterFirst = Host_MagicStatesSent();
-        S.t0 = c.clock;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("an unchanged state is not sent again", 6.0, [](ScenarioCtx& c) {
@@ -85,8 +105,97 @@ SCENARIO("net/magic-state") {
         c.waitingFor("3 s of quiet");
         if (c.clock - S.t0 < 3.0) return false;
         c.eq("no further MagicState sent", Host_MagicStatesSent(), S.sentAfterFirst);
+        const uint32_t id = S.bob.welcome.session;
+        c.check("bob has an own state", S.bob.haveOwn);
+        c.check("the host gave bob a night-eye draught", Host_TestGive(id, "potion_night_vision", 1));
+        NetClient_UseItem(S.bob, "potion_night_vision"); // (#5327)
+        c.check("the host gave bob a resonant crystal (a first find, #5327)", Host_TestGive(id, "resonant_crystal", 1));
+        const Vector3 feet = S.bob.own.local.toFloat();
+        NetClient_Study(S.bob, MsgStudy{ 2, 0, { feet.x, feet.y, feet.z } });
+        S.t0 = 0.0; // (the next step's clock starts at 0)
+        return true;
+    });
+    s.step("bob's drink and study are the server's", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        int rocks = 0;
+        for (const auto& [type, n] : S.bob.magic.studied) if (type.rfind("rock:", 0) == 0) rocks += n;
+        const float night = Potion_Left(S.bob.potions, (int)PotionEffect::NightVision);
+        c.waitingFor(TextFormat("rock studies %d, night vision %.1f s", rocks, night));
+        if (!(rocks == 1 && night > 0.0f && S.bob.magic.found)) {
+            if (c.clock - S.t0 > 10.0) c.fail("the drink or the study didn't come back within 10 s");
+            return false;
+        }
+        const std::string text = Host_TestMagicText(S.bob.welcome.session);
+        c.check("the server keeps the study", text.find("magic_studied rock:") != std::string::npos);
+        c.check("the server's potion timer runs", text.find("magic_potion 1 ") != std::string::npos);
+        uint64_t body = 0; DVec3 local; // a transmutation circle 3 m east of him
+        if (!c.check("bob is in the world on the host", Host_PlayerLocal(c.world, S.bob.welcome.session, body, local))) return true;
+        if (!c.check("on the scenario's body", Planetoid::findNet(body) == c.body)) return true;
+        S.bodyNet = body;
+        terrainTool.creative = true;
+        const Vector3 up = Vector3Normalize(local.toFloat());
+        const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
+        const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(up, Vector3Length(local.toFloat())), Vector3Scale(east, 3.0f)));
+        if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+        Plot* plot = c.body->plots->plotFor(Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f), 0.0f, true);
+        if (!c.check("a transmutation circle placed", BuildTool_Place(*c.body, *plot, { PartType::TransmutationCircle, { 0, 0, 0 }, 0 }, false))) return true;
+        S.plotId = plot->id;
+        S.circle = plot->partAt({ 0, 0, 0 });
+        S.t0 = c.clock;
+        return true;
+    });
+    s.step("the circle makes two dirt", 40.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        Factory::Sync(c.world);
+        Factory::WaitTicks(1); // (the sim takes a layout only on a granted tick)
+        const Factory::MachineKey key{ c.body->id, S.plotId, S.circle };
+        c.waitingFor("the factory to know the circle");
+        if (!S.fed) {
+            const std::vector<Factory::FluidSlots> known = Factory::ReadFluids({ key });
+            if (known.empty() || !known[0].valid) return false;
+            Factory::FluidMove aether; aether.hasTo = true; aether.to = key; aether.toWhich = 0; aether.item = "essence_aether"; aether.count = 4; aether.cap = 16;
+            if (Factory::MoveFluids({ aether })[0] != 4) return false;
+            Factory::SetSpeed(20);
+            Factory::SetPick(c.body->id, S.plotId, S.circle, "dirt");
+            Factory::Insert(c.body->id, S.plotId, S.circle, "stone", 10);
+            S.fed = true;
+        }
+        const MachineView v = Factory::View(c.body->id, S.plotId, S.circle);
+        int slot = -1, dirt = 0;
+        for (size_t i = 0; i < v.outSlots.size(); ++i) if (v.outSlots[i].first == "dirt") { slot = (int)i; dirt = v.outSlots[i].second; }
+        c.waitingFor(TextFormat("two dirt in the circle (%d)", dirt));
+        if (dirt < 2) return false;
+        Factory::SetSpeed(1);
+        // The host's one local watch moves elsewhere, as with a listen host's open screen: the charge must not read it.
+        Factory::View(c.body->id, S.plotId, -1);
+        const uint32_t id = S.bob.welcome.session;
+        S.dirtBefore = Host_ItemCount(id, "dirt");
+        S.strainBefore = Strain(id);
+        // One dirt, then the whole slot twice, all in one tick: two dirt are taken and two are charged.
+        for (int count : { 1, 0, 0 }) NetClient_MachineAction(S.bob, S.bodyNet, S.plotId, S.circle, 5, "", count, slot, 1);
+        S.t0 = 0.0; // (the next step's clock starts at 0)
+        return true;
+    });
+    s.step("the takes strain bob once for what was taken", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        Factory::Sync(c.world);
+        const uint32_t id = S.bob.welcome.session;
+        // Strain drains by sim time, which runs on while world work holds the step clock: judge the peak, not the end value.
+        S.strainPeak = std::max(S.strainPeak, Strain(id) - S.strainBefore);
+        const int got = Host_ItemCount(id, "dirt") - S.dirtBefore;
+        c.waitingFor(TextFormat("two dirt with bob (%d)", got));
+        if (got < 2 || c.clock - S.t0 < 0.5) {
+            if (c.clock - S.t0 > 10.0) c.fail("the dirt didn't arrive within 10 s");
+            return false;
+        }
+        const float want = Transmute_HandStrain("dirt", 2);
+        c.eq("two dirt, no more", got, 2);
+        c.between("strain of two dirt, once (less a little drain)", S.strainPeak, want - 1.5, want + 0.01);
         NetClient_Disconnect(S.bob);
-        S.left = true; S.t0 = c.clock;
+        S.left = true; S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("bob joins again: the record brings his state back with the join", 40.0, [](ScenarioCtx& c) {
@@ -100,8 +209,10 @@ SCENARIO("net/magic-state") {
             return false;
         }
         c.check("sight came back", S.bob2.magic.sight);
-        c.near("the pool came back", S.bob2.magic.pool, 62.5, 0.1);
+        c.check("the found flag came back", S.bob2.magic.found);
+        c.between("the pool came back, refilled a little by the server meanwhile", S.bob2.magic.pool, 62.5, 99.0);
         c.eq("the studies came back", Studied(S.bob2), 3);
+        c.check("the potion timer came back", Potion_Left(S.bob2.potions, (int)PotionEffect::NightVision) > 0.0f);
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob2);
         return true;
