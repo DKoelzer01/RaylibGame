@@ -23,12 +23,10 @@ double (*gSpoilRateScale)() = nullptr; // (#3802) see inventory.h
 namespace {
 // A placeable part's item stacks as a block (256). Not shapes, the lever, or the parts only the world places (#812): a
 // meteorite and dungeon traps name the material they break into (nickel-iron ore, stone), which must stay a resource.
-// ValleyRoof is a build piece costed in the build material (PartCostItem's default returns stone_brick), not a
-// placeable block item, so its cost item must stay a Resource.
 bool PartItemIsBlock(PartType t) {
     // (#3244 E1) Arch, Column, WindowFrame, Decor and DecorTall are material-costed build pieces outside IsShape
     // (they draw as their material, plots.cpp PartItem): their default cost item stone_brick must stay a Resource (#3727).
-    return !IsShape(t) && t != PartType::ValleyRoof
+    return !IsShape(t)
         && t != PartType::Arch && t != PartType::Column && t != PartType::WindowFrame && t != PartType::Decor && t != PartType::DecorTall
         && t != PartType::Meteorite && t != PartType::PressurePlate && t != PartType::GasVent && t != PartType::Lever && t != PartType::RuinCache;
 }
@@ -92,7 +90,7 @@ bool ItemDB::loadExtraText(const std::string& text) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else LOG_WARN("Items", "recipes: unknown item in '%s'\n", rl.c_str());
+        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", rl.c_str()); rejectedList.push_back(rl); }
     }
     // Placeable parts named here are blocks, as load() makes them (#1858 M16: the same parts skipped, or stone and nickel-iron
     // ore from the world-only parts became blocks stacking to 256).
@@ -106,6 +104,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
     itemList.clear();
     byId.clear();
     recipeList.clear();
+    rejectedList.clear();
 
     std::ifstream items(itemsPath);
     if (!items) { LOG_ERROR("Items", "Cannot open %s\n", itemsPath); return false; }
@@ -179,7 +178,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str());
+        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str()); rejectedList.push_back(line); }
     }
     // (#1614) The form table's hand recipes (forms.txt): every metal's plates, rods, wire, gears, screws and springs by hand,
     // where recipes.txt has no recipe for that output
