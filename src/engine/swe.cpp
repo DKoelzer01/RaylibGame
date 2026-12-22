@@ -1585,17 +1585,17 @@ TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
     }
 }
 
-// (#5365) 1 L/min for an hour: on flat ground all of it stays; on a slope it runs 51 m to an open edge, and arrives. Nothing of it
-// dries on its way, at 25 ms and at 6.25 ms a substep.
+// (#5365) 1 L/min for an hour: on flat ground all of it stays; on a slope it runs 20 m to an open edge, and arrives. Nothing of it
+// dries on its way, at 25 ms and at 6.25 ms a substep. (51 m take over an hour: the film it lays down first holds the water.)
 TEST(SweFilm, TrickleArrives) {
     struct R { int slope; int64_t dt, dried, sourced, out, lastIn, lastOut, massError; int firstOut; };
     auto run = [](int slope, int64_t dt) {
-        constexpr int n = 64;
+        constexpr int n = 32;
         Config c = Cfg(n, n, 1000);
         if (slope) c.edge[East] = Edge::FreeOutflow;
         Grid g(c);
         for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * slope);
-        g.setSourceMm3s(slope ? 12 : n / 2, n / 2, 16667);
+        g.setSourceMm3s(slope ? n - 21 : n / 2, n / 2, 16667);
         R r{ slope, dt, 0, 0, 0, 0, 0, 0, -1 };
         const int perS = (int)(1000000 / dt);
         for (int s = 1; s <= 3600; ++s) {
