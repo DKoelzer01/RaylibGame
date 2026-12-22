@@ -85,6 +85,10 @@ int Audio_PcmSourcePush(int src, const float* samples, int n, bool endOfStream =
 void Audio_PcmSourceSetPosition(int src, const DVec3& posGlobal);
 void Audio_PcmSourceStop(int src);
 void Audio_PcmSourceDestroy(int src);
+// Underruns since Create: blocks of AudioPcmRing::kUnderrunBlock (256) output samples with missing PCM, the same on
+// both mixer paths (Steam Audio renders a block ahead, so it may count one earlier). Waiting for the first push
+// counts; silence after endOfStream does not. 0 for a bad or destroyed handle; Stop resets it.
+uint64_t Audio_PcmSourceUnderruns(int src);
 
 // Master volume 0..1 (applies to every sound). Default 0.35: the procedural effects are loud at full.
 void Audio_SetMasterVolume(float v);

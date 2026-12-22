@@ -14,7 +14,7 @@ int AudioPcmRing::Push(const float* samples, int n) {
     return written;
 }
 
-int AudioPcmRing::Pop(float* out, int n) {
+int AudioPcmRing::Pop(float* out, int n, bool countShort) {
     if (n <= 0) return 0;
     const uint32_t t = tail_.load(std::memory_order_relaxed);
     const uint32_t h = head_.load(std::memory_order_acquire);
@@ -22,8 +22,16 @@ int AudioPcmRing::Pop(float* out, int n) {
     for (uint32_t i = 0; i < got; ++i) out[i] = buf_[(t + i) & kMask];
     if (got < (uint32_t)n) {
         std::memset(out + got, 0, ((uint32_t)n - got) * sizeof(float));
-        underruns_.fetch_add(1, std::memory_order_relaxed);
+        if (countShort) { // every block the zero-fill touches, each once however the Pops are sized
+            const uint64_t first = std::max((popped_ + got) / kUnderrunBlock, nextBlock_);
+            const uint64_t end = (popped_ + (uint32_t)n - 1) / kUnderrunBlock + 1;
+            if (end > first) {
+                underruns_.fetch_add(end - first, std::memory_order_relaxed);
+                nextBlock_ = end;
+            }
+        }
     }
+    popped_ += (uint32_t)n;
     tail_.store(t + got, std::memory_order_release);
     return n;
 }
@@ -36,6 +44,8 @@ void AudioPcmRing::Reset() {
     head_.store(0, std::memory_order_relaxed);
     tail_.store(0, std::memory_order_relaxed);
     underruns_.store(0, std::memory_order_relaxed);
+    popped_ = 0;
+    nextBlock_ = 0;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -67,6 +77,20 @@ TEST(AudioPcm, PopZeroFillsAndCountsOneUnderrun) {
     for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(in[i], out[i]);
     for (int i = 4; i < 10; ++i) EXPECT_FLOAT_EQ(0.0f, out[i]);
     EXPECT_EQ(1u, r.Underruns());
+}
+
+TEST(AudioPcm, UnderrunsCountBlocksWhateverThePopSize) {
+    constexpr int block = AudioPcmRing::kUnderrunBlock;
+    AudioPcmRing single, blocks, big;
+    std::vector<float> out(3 * block);
+    for (int i = 0; i < 3 * block; ++i) single.Pop(out.data(), 1);
+    for (int i = 0; i < 3; ++i) blocks.Pop(out.data(), block);
+    big.Pop(out.data(), 3 * block);
+    EXPECT_EQ(3u, single.Underruns());
+    EXPECT_EQ(3u, blocks.Underruns());
+    EXPECT_EQ(3u, big.Underruns());
+    big.Pop(out.data(), block, false);   // expected zero-fill: not counted
+    EXPECT_EQ(3u, big.Underruns());
 }
 
 TEST(AudioPcm, PushDropsWhatDoesNotFit) {
