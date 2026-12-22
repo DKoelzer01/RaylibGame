@@ -1,6 +1,6 @@
 ---
 id: terrain.contract-rendering
-title: Terrain and rendering: the chunk mesh, the arena and the material palette
+title: "Terrain and rendering: the chunk mesh, the arena and the material palette"
 kind: contract
 area: terrain
 areas: [terrain, lighting]

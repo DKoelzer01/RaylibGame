@@ -1,6 +1,6 @@
 ---
 id: terrain.sites-placement
-title: Site placement: the surface site layer (structures.cpp) and the underground site layer (undergroundsites.cpp)
+title: "Site placement: the surface site layer (structures.cpp) and the underground site layer (undergroundsites.cpp)"
 kind: subsystem
 area: terrain
 topics: [sites, worldgen, exploration, ruin]
