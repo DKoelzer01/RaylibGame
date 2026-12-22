@@ -785,7 +785,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (cs && cs->split && !a.noDrops) all.push_back({ OozeOre(animals[i]), a.generation == 0 ? 3 : 1 }); // (#1226) the ore an ooze ate
     // (#5294) plain loot into the local bag; what does not fit lies where the animal fell
     const auto takeOrDrop = [&a](InvSlot st, int n) {
-        if (const double left = inventory.addAmount(st.id, n); left > 0.0) {
+        if (const double left = inventory.addAmount(st.id, n, st.heat, true, st.freshLeft); left > 0.0) { // (#3802) stolen food keeps its age
             st.centi = (int64_t)llround(left * 100.0);
             Combat_DropFor(a.body, a.pos, st, "");
         }
@@ -4958,6 +4958,38 @@ TEST(AnimalThief, LocalKillKeepsTheRecordAndHeat) {
     ASSERT_GE(cell, 0);
     EXPECT_EQ(inventory.grid()[cell].centi, 100);
     EXPECT_FLOAT_EQ(inventory.grid()[cell].heat, 0.5f);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#3802) A thief killed locally gives stolen food back with the freshness it had, not a full shelf life.
+TEST(AnimalThief, LocalKillKeepsStolenFoodsFreshness) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 45.0f;
+        a.netId = 9304;
+        a.rng = 12345;
+        InvSlot st{ "berries", 300 };
+        st.freshLeft = 4000;
+        a.carried.push_back(st);
+        animals.push_back(a);
+    }
+    Kill(0);
+    double amount = 0.0;
+    for (const InvSlot& s : inventory.grid())
+        if (s.id == "berries") { amount += s.amount(); EXPECT_EQ(s.freshLeft, 4000); }
+    EXPECT_DOUBLE_EQ(amount, 3.0);
     animals.clear();
     inventory.clear();
     Combat_Reset();

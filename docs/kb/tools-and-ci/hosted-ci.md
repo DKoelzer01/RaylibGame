@@ -12,21 +12,25 @@ verified: 2026-12-04 b86e3ffe Tools and CI
 status: reviewed
 ---
 `pr-checks.yml` runs on GitHub's runners only, needs no secret, and runs for every PR into `staging`, `develop` or
-`main` (forks too), every push to `staging` or `develop`, and by hand. `concurrency` cancels a PR's older run when it
-is pushed again.
+`main` (forks too), every push to `staging` or `develop`, nightly at 04:17 UTC on `staging` (static and Windows only,
+check name `CI ok (nightly)`), and by hand. `concurrency` cancels a PR's older run when it is pushed again.
 
 Jobs, in order:
 - **Static checks** (`static`, ubuntu-24.04, 5 min): finds the base commit (`HEAD^1` for a PR, the previous tip for a
-  push), decides `code=true|false`, then runs `bash tools/ci/static_checks.sh "$BASE"`. `code=false` when every changed
-  file is Markdown, under `docs/`, a root-level png/jpg/gif, under `.claude/` or `LICENSE`: the builds are skipped.
-- **Windows build + unit tests (w64devkit)** (`windows`, windows-2025, 100 min; the unit test step 35 min): w64devkit 2.0.0 (SHA-256 pinned in
-  the workflow's `env`), `game` and `game_tests`, then the unit tests and a crash-entry check of `log.txt`.
+  push), decides `code=true|false`, then runs `bash tools/ci/static_checks.sh "$BASE"`. `code=false` only on a pull
+  request whose every changed file is Markdown, under `docs/`, a root-level png/jpg/gif, under `.claude/` or `LICENSE`:
+  the builds are skipped. Every push builds, since a docs-only push run may have replaced queued runs for code merges.
+- **Windows build + unit tests (w64devkit)** (`windows`, windows-2025, 100 min; the unit test step 35 min): w64devkit
+  2.0.0 (SHA-256 pinned in the workflow's `env`), `game` and `game_tests`, then the unit tests and a crash-entry check
+  of `log.txt`. Skipped on pull requests into `staging`; a PR that touches platform code gets a manual run before `ready`:
+  `gh workflow run pr-checks.yml -r <branch>`.
 - **Linux build + unit tests (headless server, GNS)** (`linux`, ubuntu-24.04, 45 min): the same, plus a dedicated
   server smoke test and a sandbox-world join test on the null GL. The join test step is `continue-on-error`: it only
   reports until #2708 is fixed. It stages the game binary for the shards.
 - **Null-GL scenarios 1/8 .. 8/8** (`nogl-scenarios`, 20 min each): see `tools-and-ci.nogl-shards`.
-- **CI ok** (`ok`, `if: always()`): passes when every job above ended `success` or `skipped`. It is the one required
-  check and the only one the merge bot reads (`tools-and-ci.merge-bot`).
+- **CI ok** (`ok`, `if: always()`): passes when every job above ended `success`, or `skipped` where a skip is expected
+  (docs-only PR; Windows on a PR into `staging`; Linux and the shards on the nightly). It is the one required check and
+  the only one the merge bot reads (`tools-and-ci.merge-bot`).
 
 Caches: ccache is restored for every run but saved only on a push (#2131: PR saves filled the repository cache);
 the toolchain, the raylib and googletest sources and the GameNetworkingSockets install have their own caches.
