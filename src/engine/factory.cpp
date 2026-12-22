@@ -6208,7 +6208,7 @@ TEST(Factory, SaveWritesEveryTagInTheSameBytes) {
     while (fgets(buf, sizeof buf, f)) actual += buf;
     fclose(f);
     const std::string rs = std::to_string(r);
-    const std::string expected = "machines 6\n"
+    const std::string expected = "machines 7\n"
         "d 0 0 77 120\n"
         "b 2 4 coal 32\n"
         "b 3 8 coal 0 dirt 16\n"
