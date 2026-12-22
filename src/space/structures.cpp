@@ -1991,17 +1991,10 @@ SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local) {
     if (!pf || Vector3Length(local) < 1.0f) return SiteEntry::None;
     const Vector3 up = Vector3Normalize(local);
     const float depth = pf->radius + pf->elevation(up) - Vector3Length(local);
-    for (const BuiltSite& b : builtSites) { // only sites really built: a skipped one has nothing to walk into
-        if (b.body != body.name) continue;
-        const float d = GroundDistance(b.dir, up, pf->radius);
-        if (!(d < 40.0f)) continue;
-        bool dungeon = false;
-        if (depth > 4.0f) {
-            std::vector<SiteInfo> near;
-            Structures_SitesNear(body, local, 80.0f, near);
-            for (const SiteInfo& s : near) dungeon = dungeon || (s.dungeon && GroundDistance(Vector3Normalize(s.at), b.dir, pf->radius) < 2.0f);
-        }
-        const SiteEntry e = Structures_EntryFor(b.kind == "ruin", dungeon, d, depth);
+    std::vector<SiteInfo> near;
+    Structures_SitesNear(body, local, 80.0f, near); // from the seed: a joined client has no built-site list
+    for (const SiteInfo& s : near) {
+        const SiteEntry e = Structures_EntryFor(s.kind == "ruin", s.dungeon, GroundDistance(Vector3Normalize(s.at), up, pf->radius), depth);
         if (e != SiteEntry::None) return e;
     }
     return SiteEntry::None;
@@ -2970,6 +2963,20 @@ TEST(Structures, EnteringARuinOrADungeon) {
     EXPECT_EQ(Structures_EntryFor(true, false, 3.0f, 30.0f), SiteEntry::None);  // a cave far below a ruin
     EXPECT_EQ(Structures_EntryFor(true, true, 15.0f, 6.0f), SiteEntry::Dungeon);
     EXPECT_EQ(Structures_EntryFor(true, true, 3.0f, 0.0f), SiteEntry::Ruin);    // above a dungeon
+}
+
+// (#5256) Entry is judged from the seed alone: nothing is built here (as on a joined client).
+TEST(Structures, EnteringARuinNeedsNoBuiltSites) {
+    Ensure();
+    Planetoid body("entrytest", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u; // a bare PlanetField defaults foliageSeed to 0
+    body.field = pf;
+    const Site ruin = RingSite(*pf, pf->findSpawnDir(7u), 1);
+    ASSERT_TRUE(ruin.any);
+    const float ground = pf->radius + pf->elevation(ruin.dir);
+    EXPECT_EQ(Structures_EntryAt(body, Vector3Scale(ruin.dir, ground)), SiteEntry::Ruin);
+    EXPECT_EQ(Structures_EntryAt(body, Vector3Scale(ruin.dir, ground + 100.0f)), SiteEntry::None);
 }
 
 // (#1692) The fragment reveal finds the nearest undiscovered site round a point, skips the tiles already revealed,

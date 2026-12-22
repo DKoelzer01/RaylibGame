@@ -14,7 +14,8 @@
 class Scene;
 
 struct UiSoundSample {
-    bool inWorld = false;            // playing, not behind a menu or loading screen
+    bool entering = false;           // a world is being loaded or joined, or there is none: the baseline is dropped
+    bool inWorld = false;            // playing, not behind a pause menu or loading screen
     bool windowOpen = false;         // the game window (inventory)
     int screen = 0;
     bool database = false;
@@ -24,7 +25,8 @@ struct UiSoundSample {
 };
 
 // The decisions, pure: the cues one sample raises after the last. Progress is taken as the baseline, silently, for
-// kSettleSeconds after entering (a save's or server's state arrives).
+// kSettleSeconds after entering (a save's or server's state arrives). While not in the world (paused, a respawn or
+// teleport loading) the last sample is held, so what changed meanwhile sounds on return.
 struct UiSoundTracker {
     static constexpr double kSettleSeconds = 3.0;
     bool known = false;
@@ -33,10 +35,16 @@ struct UiSoundTracker {
     void update(const UiSoundSample& s, double now, std::vector<UiCue>& out);
 };
 
-// The sting once per place: true the first time `key` comes up and the save has not marked it (saved).
+// The sting once per place. A joined client's quest book comes from the server, which does not keep the mark, so there it
+// is once per join.
 struct UiDiscoveries {
     std::set<std::string> heard;
-    bool first(const std::string& key, bool saved) { return heard.insert(key).second && !saved; }
+    // saved: the book has the mark. play: sounds the sting, false if it was dropped (asked again later). True: mark it.
+    template <class Play> bool hear(const std::string& key, bool saved, Play play) {
+        if (saved || heard.count(key) || !play()) return false;
+        heard.insert(key);
+        return true;
+    }
 };
 
 // entering: a world is being loaded or joined, or there is none.

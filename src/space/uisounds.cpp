@@ -1,5 +1,6 @@
 #include "uisounds.h"
 
+#include "audio.h"
 #include "gameui.h"
 #include "music.h"
 #include "playersession.h"
@@ -17,7 +18,8 @@
 #include <raymath.h>
 
 void UiSoundTracker::update(const UiSoundSample& s, double now, std::vector<UiCue>& out) {
-    if (!s.inWorld) { known = false; return; }
+    if (s.entering) { known = false; return; }
+    if (!s.inWorld) return;
     if (!known) { known = true; settledAt = now + kSettleSeconds; last = s; return; }
     if (s.windowOpen != last.windowOpen) out.push_back(s.windowOpen ? UiCue::InventoryOpen : UiCue::InventoryClose);
     else if (s.windowOpen && (s.screen != last.screen || s.database != last.database)) out.push_back(UiCue::Tab);
@@ -33,9 +35,8 @@ void UiSoundTracker::update(const UiSoundSample& s, double now, std::vector<UiCu
 namespace {
     // A place reached on foot: the discovery sting, once. The mark is a quest-book count (saved with the book).
     void Discover(UiDiscoveries& found, const std::string& key) {
-        if (!found.first(key, QuestBook_CountOf(key) > 0.0)) return;
-        QuestBook_AtLeast(key, 1.0);
-        Music_Event(MusicEvent::Discovery);
+        if (found.hear(key, QuestBook_CountOf(key) > 0.0, [] { return Music_Event(MusicEvent::Discovery); }))
+            QuestBook_AtLeast(key, 1.0);
     }
 }
 
@@ -46,6 +47,7 @@ void UiSounds_Update(Scene& world, bool inWorld, bool entering) {
     if (entering) found.heard.clear(); // another world's places are its own
 
     UiSoundSample s;
+    s.entering = entering;
     s.inWorld = inWorld;
     if (inWorld) {
         s.windowOpen = GameUI_InventoryOpen();
@@ -67,6 +69,7 @@ void UiSounds_Update(Scene& world, bool inWorld, bool entering) {
 
     // Discovery: a body first walked on (not the start one), the first ruin, the first dungeon.
     const Player& p = LocalSession().player;
+    if (!Audio_V2()) return; // no sting to hear: nothing is marked
     if (!inWorld || now < tracker.settledAt || now < nextPlaceLook || !p.nearest) return;
     if (LocalSession().survival.dead || p.flyMode || ship.piloted || Rocket_Boarded()) return;
     nextPlaceLook = now + 1.0;
@@ -131,21 +134,37 @@ TEST(UiSounds, ProgressSoundsAfterTheStateHasSettledAndOnce) {
     EXPECT_TRUE(Cues(t, s, 9.0).empty());
 }
 
-TEST(UiSounds, LeavingTheWorldForgetsTheBaseline) {
+TEST(UiSounds, EnteringAWorldForgetsTheBaseline) {
     UiSoundTracker t;
     UiSoundSample s;
     s.inWorld = true;
     Cues(t, s, 0.0);
-    s.inWorld = false;
+    s.inWorld = false; s.entering = true;
     Cues(t, s, 10.0);
-    s.inWorld = true; s.skillLevels = 30; s.tasksDone = 8;
+    s.inWorld = true; s.entering = false; s.skillLevels = 30; s.tasksDone = 8;
     EXPECT_TRUE(Cues(t, s, 20.0).empty());
 }
 
-TEST(UiSounds, APlaceIsDiscoveredOnce) {
+TEST(UiSounds, PauseOrLoadingHoldsTheLastSample) {
+    UiSoundTracker t;
+    UiSoundSample s;
+    s.inWorld = true;
+    Cues(t, s, 0.0);
+    UiSoundSample away; // paused, or a respawn's loading screen
+    EXPECT_TRUE(Cues(t, away, 10.0).empty());
+    s.skillLevels = 1;
+    EXPECT_EQ(Cues(t, s, 11.0), std::vector<UiCue>{ UiCue::LevelUp });
+}
+
+TEST(UiSounds, APlaceIsDiscoveredOnceItsStingPlayed) {
     UiDiscoveries d;
-    EXPECT_TRUE(d.first("heard_ruin", false));
-    EXPECT_FALSE(d.first("heard_ruin", false));    // (a joined client's book was replaced: still heard)
-    EXPECT_FALSE(d.first("heard_dungeon", true));  // the save knows it
+    int asked = 0;
+    auto dropped = [&] { ++asked; return false; }; // within a minute of another sting, or audio v2 off
+    auto played = [&] { ++asked; return true; };
+    EXPECT_FALSE(d.hear("heard_ruin", false, dropped)); // no mark
+    EXPECT_TRUE(d.hear("heard_ruin", false, played));   // asked again
+    EXPECT_FALSE(d.hear("heard_ruin", false, played));  // (a joined client's book was replaced: still heard)
+    EXPECT_FALSE(d.hear("heard_dungeon", true, played)); // the save knows it
+    EXPECT_EQ(asked, 2);
 }
 #endif
