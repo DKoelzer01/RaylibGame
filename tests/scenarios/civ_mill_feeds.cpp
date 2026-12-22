@@ -30,6 +30,7 @@ int meals[3] = {};
 double lastMeal[3] = {};
 double longestGap = 0.0;
 bool fedByMill = false;
+size_t leavers = 0;
 Vector3 At(float x, float y, float z) { return plot->toBody({ x, y, z }); }
 
 // A closed 7 x 7 x 7 shell with an open gate and a bed: the bedroom role (settlements' housed rule).
@@ -65,7 +66,7 @@ SCENARIO("civ/mill-feeds") {
         if (!c.check("millstone, shafts and windmill placed", ok)) return true;
         millstone = plot->partAt({ 0, 0, 0 });
         Bedroom(*plot, 16, 0);
-        RotationSources_SetWindOverride(true, 10.0f);
+        RotationSources_SetWindOverride(true, 0.0f); // calm: the unturned mill first
 
         const Vector3 up = Vector3Normalize(ground);
         c.world.sunDirection = c.body->dirToWorld(up);
@@ -85,16 +86,32 @@ SCENARIO("civ/mill-feeds") {
         SettlementFood_Serve(c.body->netId);
         const float spin = std::max({ std::fabs(c.body->spin.x), std::fabs(c.body->spin.y), std::fabs(c.body->spin.z) });
         day = spin > 1e-6f ? 360.0 / (double)spin : 1200.0;
-        slice = 0; longestGap = 0.0; fedByMill = false;
+        slice = 0; longestGap = 0.0; fedByMill = false; leavers = 0;
         for (int k = 0; k < 3; ++k) { meals[k] = 0; lastMeal[k] = 0.0; }
         c.camera(At(-3.0f, 6.0f, -8.0f), At(-2.0f, 0.0f, 1.0f), up);
+        return true;
+    });
+    s.step("an unturned mill holds one batch and leaves the rest of the grain", 20.0, [](ScenarioCtx& c) {
+        c.waitingForWall("the factory thread");
+        Factory::Sync(c.world);
+        const RotationView m = Factory::RotationAt(c.body->id, plot->id, millstone);
+        if (!m.valid) return false;
+        c.eq("millstone RPM in the calm", fabsf(m.rpm), 0.0);
+        for (int n = 0; n < 4; ++n) {
+            SettlementFood_Tick(c.world, 10.0);
+            Factory::Sync(c.world);
+            Factory::WaitTicks(120);
+        }
+        c.eq("grain left in the pool (36 harvested, one batch in the mill)", SettlementFood_Grain(c.body->netId), 34);
+        c.gt("surplus seeds kept", SettlementFood_Seeds(c.body->netId), 0);
+        RotationSources_SetWindOverride(true, 10.0f);
         return true;
     });
     s.step("the windmill turns the millstone", 20.0, [](ScenarioCtx& c) {
         c.waitingForWall("the factory thread");
         Factory::Sync(c.world);
         const RotationView m = Factory::RotationAt(c.body->id, plot->id, millstone);
-        if (!m.valid || fabsf(m.rpm) < 16.0f) return false;
+        if (!m.valid || m.rpm == 0.0f) return false;
         c.gt("millstone RPM", fabsf(m.rpm), 15.0);
         return true;
     });
@@ -108,6 +125,7 @@ SCENARIO("civ/mill-feeds") {
             c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(At(0.0f, 0.0f, 0.0f)));
             Farm_Update(c.world, (float)step);
             Settlements_Tick(c.world, step);
+            leavers += Settlements_TakeLeavers(body).size(); // the list is cleared by the next tick
             const double now = (slice + 1) * step;
             for (int k = 0; k < 3; ++k)
                 if (Settlements_Env(body, kSettlers[k]).mealMet) {
@@ -130,7 +148,7 @@ SCENARIO("civ/mill-feeds") {
         // The first harvest is 36 grain = 18 flour: more than that shows the resown field was harvested and ground again.
         c.gt("flour delivered", Settlements_Food(body) + meals[0] + meals[1] + meals[2], 18);
         c.eq("crops standing (resown)", Farm_CropCount(), kCrops);
-        c.check("no settler leaves", Settlements_TakeLeavers(body).empty());
+        c.eq("settlers who left", (int)leavers, 0);
         c.check("fed by the mill", fedByMill);
         RotationSources_SetWindOverride(false);
         Settlements_Reset(); SettlementFood_Reset();
