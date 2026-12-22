@@ -8,7 +8,7 @@ sources: ["src/space/dungeontraps.cpp:DungeonTraps_Update", "src/space/dungeontr
 paths: [src/space/dungeontraps.cpp, src/space/hostserver.cpp, src/space/netclient.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 f2a87f10 coordinator-22
+verified: 2026-12-22 c397ab50 coordinator-22
 status: draft
 ---
 `FeetNear` in `dungeontraps.cpp` looks at the local player only. That is by design: do not read it alone when auditing how a
@@ -21,6 +21,7 @@ and sends each as `NetMsg::TrapFx`, unreliably, to the joined peers on the same 
 
 **Client.** `netclient.cpp:OnMessage` counts `trapFxMsgs` and calls `DungeonTraps_NetFx`, which plays the trigger sound
 (`TrapFxSound`: plate click or dart hiss) and adds the falling block or dart to animate. The client never edits the plot;
-the host's part edits spend the plate.
+the host's part edits spend the plate. `NetFx` has that one game caller, behind `gNetRole == NetRole::Client` (a unit test is the
+other), so an effect added there does not play a second time on the host or in single player.
 
 **Tests.** Scenario `net/trap-plate`; unit tests `DungeonTraps.NetFxIgnoresUnknownBody` and `DungeonTraps.TrapFxSoundMapsKinds`.

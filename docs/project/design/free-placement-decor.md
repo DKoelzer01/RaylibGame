@@ -4,6 +4,8 @@
 
 Design plus first slice: engine storage and save format for furniture. The first supported parts are `Table`, `Shelf`, `Bench` and `Seat` (#3775). Lights and small storage can follow after the core transform path is in place.
 
+The furniture is drawn at its free transform in the near plot mesh and its shadows. Collision, picking, the far LOD tiles and the microblock mesh still use the grid cell.
+
 ## Problem
 
 Plot parts snap to the 0.5 m cell grid (`kCellSize`, `src/engine/plots.h`) and can only use the 24 orientations from the `Orientation` table (`src/engine/plots.cpp`). Decor such as furniture needs a free offset inside the occupied cell and a continuous yaw.
@@ -50,7 +52,7 @@ Multiplayer: `NetPart` (`src/engine/netproto.h`) has no free fields. It needs a 
 
 Draw: MachineSpot decor uses `SpotOf` and `SpotModel` (`src/space/machinemodels.cpp`). Shift `floorPlot` by `(ox, oz) / 16 * kCellSize` and set `yawDeg = yaw10 / 10`. Never draw free decor under the body's `localModel`, except through `SpotModel`'s `localModel(DVec3, renderOrigin)` path.
 
-Build UI: derive the offset from the hit point inside the cell. Rotation steps adjust `yaw10` by 450.
+Build UI (offline games only): the arrow keys nudge by 2/16 of a cell (Shift: 1/16), R / V turn `yaw10` by 150 (Shift: 10). Aimed at a free item they move it, else they adjust the next one. An item moved into another cell stays selected until the view turns or the player steps away. Deriving the offset from the hit point is not done.
 
 ## Overlap
 

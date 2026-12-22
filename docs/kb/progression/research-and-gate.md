@@ -34,8 +34,9 @@ and scripted placements are free.
 `RAYLIBGAME_LADDER=0` turns the gate off. With magic on, a node's `tome` page also gates
 (`ResearchGate_TomeBlocksPart`, `ResearchGate_TomeBlocksRecipe`).
 
-**Milestones** (`tiers.txt` `milestone | deliver / build / find ... | text` lines) close tiers 3 to 8
-(`kFirstMilestoneTier`, `kLastMilestoneTier`; `kRequiredMilestoneTier` = 7).
+**Milestones** (`tiers.txt` `milestone | deliver / build / find / core ... | text` lines, plus settlement kinds in the
+parser) close tiers 3 to 8 (`kFirstMilestoneTier`, `kLastMilestoneTier`; `kRequiredMilestoneTier` = 7), and other tiers
+with `gate | milestones`. No option kind reads a skill level: skill levels never gate a milestone (ruling, #3671).
 
 **Stale comments (seen).** `research.h`, `research.txt` and the `research/labs` scenario header still say "nothing is
 gated by research yet"; `recipebook.h` says `RecipeBook_Unlocked` checks the recipe_unlocks condition "alone". Both are
