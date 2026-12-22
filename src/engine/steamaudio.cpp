@@ -223,7 +223,7 @@ void DebugLibraryName(const char* name) { debugLibraryName = name; }
 
 bool Load(bool offline) {
     if (active) return true;
-#if RAYLIBGAME_HEADLESS_PLATFORM
+#if RAYLIBGAME_HEADLESS_PLATFORM && !defined(RAYLIBGAME_AUDIO_MEASURE)
     status = "off (server build)";
     if (!offline) return false; // (offline: a test drives the effects with no device, #1724)
 #endif
@@ -232,6 +232,9 @@ bool Load(bool offline) {
     const char* libName = "phonon.dll";
 #else
     const char* libName = "libphonon.so";
+#endif
+#ifdef RAYLIBGAME_AUDIO_MEASURE
+    libName = RAYLIBGAME_MEASURE_PHONON;
 #endif
     if (debugLibraryName) libName = debugLibraryName;
     lib = DynLib_Open(libName);

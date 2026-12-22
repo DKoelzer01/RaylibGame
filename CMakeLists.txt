@@ -230,6 +230,21 @@ set(STEAMAUDIO_DLL "${CMAKE_SOURCE_DIR}/deps/steamaudio/lib/windows-x64/phonon.d
 if(RAYLIBGAME_HEADLESS)
     target_compile_definitions(engine PUBLIC RAYLIBGAME_HEADLESS_PLATFORM=1) # RaylibHeadless_GLMode() exists (gpucompute.cpp)
 endif()
+# measure/audio-mixcost (NOT for merge): the Linux headless build opens miniaudio's null device and loads Steam Audio,
+# fetched at configure time (the pin of tools/fetch_steamaudio.sh) next to the exe.
+if(RAYLIBGAME_HEADLESS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(SA_SO "${GAME_OUTPUT_DIR}/libphonon.so")
+    if(NOT EXISTS "${SA_SO}")
+        set(SA_ZIP "${CMAKE_BINARY_DIR}/steamaudio.zip")
+        file(DOWNLOAD https://github.com/ValveSoftware/steam-audio/releases/download/v4.8.1/steamaudio_4.8.1.zip "${SA_ZIP}"
+            EXPECTED_HASH SHA256=4a0aa5ec1176f38f0b0993a37c2259d9e86f27e22d5e24f83ec4c3cb9a1d5449 TLS_VERIFY ON)
+        file(ARCHIVE_EXTRACT INPUT "${SA_ZIP}" DESTINATION "${CMAKE_BINARY_DIR}/steamaudio-x" PATTERNS steamaudio/lib/linux-x64/libphonon.so)
+        file(COPY "${CMAKE_BINARY_DIR}/steamaudio-x/steamaudio/lib/linux-x64/libphonon.so" DESTINATION "${GAME_OUTPUT_DIR}")
+        file(REMOVE "${SA_ZIP}")
+    endif()
+    target_compile_definitions(engine PUBLIC RAYLIBGAME_AUDIO_MEASURE=1 "RAYLIBGAME_MEASURE_PHONON=\"${SA_SO}\"")
+    target_compile_definitions(raylib PRIVATE MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_NULL)
+endif()
 if(WIN32)
     target_link_libraries(engine PUBLIC ws2_32 iphlpapi) # (#341) the menu's Host checks its port is free (hostprocess.cpp), in every build
     target_link_libraries(engine PUBLIC dbghelp) # (#1526) the crash handler's minidump (logger.cpp)

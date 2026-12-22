@@ -23,7 +23,9 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <random>
+#include <ctime>
 #include <string>
 #include <utility>
 #include <vector>
@@ -137,6 +139,57 @@ namespace {
     bool emFramed[AudioEmitters::kMax] = {};
     FramePos emFrame[AudioEmitters::kMax] = {};
     std::vector<AudioEmitters::Action> actions;
+
+    // ---- measure/audio-mixcost (NOT for merge) ----
+    std::mutex measureMutex;
+    bool measureOn = false;
+    int measureHrtfN = AudioMixer::kVoices;     // HRTF on the nearest N placed voices
+    bool measureDry[AudioMixer::kVoices] = {};  // beyond N: no Steam Audio effects
+    std::vector<double> mixUs, updateUs, updateCpuUs, worldUs;
+    double mixPrevCpu = -1.0, mixFirstWall = 0.0, mixLastWall = 0.0, mixCpuTotal = 0.0;
+    long long mixFrames = 0;
+    double ThreadCpuUs() {
+#if defined(__linux__)
+        timespec ts{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return ts.tv_sec * 1e6 + ts.tv_nsec * 1e-3;
+#else
+        return 0.0;
+#endif
+    }
+    double WallUs() { return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    // On miniaudio's thread at the end of every mix: the thread's CPU time since the last call is one period's cost
+    // (voice callbacks, resampling, summing and the backend's own loop).
+    void MeasureMixed(void*, unsigned int frames) {
+        const double cpu = ThreadCpuUs(), wall = WallUs();
+        std::lock_guard<std::mutex> lock(measureMutex);
+        if (measureOn && mixPrevCpu >= 0.0) {
+            if (mixUs.empty()) mixFirstWall = wall; // the first sample only starts the clock
+            else { mixCpuTotal += cpu - mixPrevCpu; mixFrames += frames; mixLastWall = wall; }
+            mixUs.push_back(cpu - mixPrevCpu);
+        }
+        mixPrevCpu = cpu;
+    }
+    struct MainTimer {
+        std::vector<double>& wall; std::vector<double>* cpu;
+        double w0 = WallUs(), c0 = ThreadCpuUs();
+        ~MainTimer() {
+            if (!measureOn) return; // written by the main thread only
+            wall.push_back(WallUs() - w0);
+            if (cpu) cpu->push_back(ThreadCpuUs() - c0);
+        }
+    };
+    AudioCost CostOf(std::vector<double>& v) {
+        AudioCost c;
+        c.n = (int)v.size();
+        if (v.empty()) return c;
+        std::sort(v.begin(), v.end());
+        for (double x : v) c.meanUs += x;
+        c.meanUs /= v.size();
+        c.p99Us = v[(size_t)((v.size() - 1) * 0.99)];
+        c.maxUs = v.back();
+        return c;
+    }
 
     void FillVoice(VoiceDsp& d, float* out, unsigned int frames) {
         const float a = d.alpha.load(std::memory_order_relaxed);
@@ -592,7 +645,7 @@ namespace {
                 q.dir[0].store(sp.dir.x, std::memory_order_relaxed);
                 q.dir[1].store(sp.dir.y, std::memory_order_relaxed);
                 q.dir[2].store(sp.dir.z, std::memory_order_relaxed);
-                q.blend.store(placed ? sp.blend : 0.0f, std::memory_order_relaxed);
+                q.blend.store(placed && !measureDry[v] ? sp.blend : 0.0f, std::memory_order_relaxed);
                 float air[3];
                 AudioAirAbsorption(placed ? sp.distance : 0.0f, kAirScale, air);
                 for (int k = 0; k < 3; ++k) q.air[k].store(air[k], std::memory_order_relaxed);
@@ -673,7 +726,7 @@ AudioPriority Audio_SfxPriority(Sfx s) {
 }
 
 void Audio_Init() {
-#if RAYLIBGAME_HEADLESS_PLATFORM
+#if RAYLIBGAME_HEADLESS_PLATFORM && !defined(RAYLIBGAME_AUDIO_MEASURE)
     if (!failDevice) return; // the Linux dedicated server build: no audio device at all (#1238)
 #endif
     if (Headless()) return; // --host / --headless: a server never plays a sound
@@ -726,10 +779,12 @@ void Audio_Init() {
     }
     mixer.setBusVolume(AudioBus::Master, masterVolume);
     ready = true;
+    AttachAudioMixedProcessor(MeasureMixed);
 }
 
 void Audio_Shutdown() {
     if (!ready) return;
+    DetachAudioMixedProcessor(MeasureMixed);
     if (Audio_V2()) {
         for (int v = 0; v < AudioMixer::kVoices; ++v) { StopVoiceRaw(v); UnloadAudioStream(voiceStream[v]); }
         if (reverbLive) { StopAudioStream(reverbStream); UnloadAudioStream(reverbStream); reverbLive = false; }
@@ -751,6 +806,7 @@ void Audio_Shutdown() {
 void Audio_Update() {
     if (!V2Ready()) return;
     PROFILE_SCOPE("audio:update");
+    MainTimer measureTimer{ updateUs, &updateCpuUs };
     const double now = GetTime();
     static double last = now;
     const float dt = (float)std::min(0.25, std::max(0.0, now - last));
@@ -790,6 +846,17 @@ void Audio_Update() {
     }
     mixer.update(now, dt);
     occlusionRays = kOcclusionRaysPerFrame;
+    { // measure/audio-mixcost: which placed voices are beyond the nearest N
+        std::pair<float, int> byDistance[AudioMixer::kVoices];
+        int n = 0;
+        for (int v = 0; v < AudioMixer::kVoices; ++v) {
+            measureDry[v] = false;
+            const bool placed = vs[v].positional || (vs[v].emitter >= 0 && emitters.get(vs[v].emitter) && emitters.get(vs[v].emitter)->positional);
+            if (mixer.voice(v).active && vs[v].kind == VKind::Pcm && placed) byDistance[n++] = { VoiceSpatial(v).distance, v };
+        }
+        std::sort(byDistance, byDistance + n);
+        for (int i = measureHrtfN; i < n; ++i) measureDry[byDistance[i].second] = true;
+    }
     static int first = 0; // (#1020) another voice goes first each frame, so the ray budget reaches all of them
     first = (first + 1) % AudioMixer::kVoices;
     for (int i = 0; i < AudioMixer::kVoices; ++i) {
@@ -821,6 +888,7 @@ void Audio_SetWorld(Scene& world) {
     // (#1293) A fresh snapshot of the ground and parts around the listener four times a second, or after 4 m: for Steam
     // Audio's simulation, or else our own occlusion rays (#1020).
     if (!V2Ready()) return;
+    MainTimer measureTimer{ worldUs, nullptr };
     static double lastTime = -1e9;
     static DVec3 lastPos{ 1e30, 1e30, 1e30 };
     const double now = GetTime();
@@ -867,6 +935,29 @@ void Audio_Play(Sfx s, float volume, float pitch) {
 }
 
 // ---- Positional sound and emitters (#1239) ----
+
+void Audio_MeasureHrtfNearest(int n) { measureHrtfN = n; }
+void Audio_MeasureStart() {
+    std::lock_guard<std::mutex> lock(measureMutex);
+    mixUs.clear(); updateUs.clear(); updateCpuUs.clear(); worldUs.clear();
+    mixCpuTotal = 0.0; mixFrames = 0; mixFirstWall = mixLastWall = 0.0;
+    measureOn = true;
+}
+AudioMeasureReport Audio_MeasureStop() {
+    std::lock_guard<std::mutex> lock(measureMutex);
+    measureOn = false;
+    AudioMeasureReport r;
+    const double wall = mixLastWall - mixFirstWall;
+    if (wall > 0.0) { r.mixCorePct = 100.0 * mixCpuTotal / wall; r.frameRate = mixFrames / (wall * 1e-6); }
+    if (mixUs.size() > 1) r.periodFrames = (double)mixFrames / (mixUs.size() - 1);
+    r.mix = CostOf(mixUs); r.update = CostOf(updateUs); r.updateCpu = CostOf(updateCpuUs); r.world = CostOf(worldUs);
+    for (int v = 0; v < AudioMixer::kVoices; ++v) {
+        if (!mixer.voice(v).active) continue;
+        ++r.voices;
+        if (dsp[v].fx && dsp[v].blend.load() > 0.0f) ++r.hrtfVoices;
+    }
+    return r;
+}
 
 void Audio_SetListener(const DVec3& posGlobal, Vector3 forward, Vector3 up) {
     listener.pos = posGlobal;

@@ -1,0 +1,81 @@
+// measure/audio-mixcost (NOT for merge): mixer-thread and audio:update cost with 32 voices on miniaudio's null device,
+// with Steam Audio HRTF on the nearest N = 0, 8, 12, 16, 32 voices. Prints MIXCOST lines.
+#include "perf_budget.h"
+#include "audio.h"
+#include "steamaudio.h"
+#include <raymath.h>
+#include <cmath>
+#include <cstdio>
+
+namespace {
+constexpr int kN[] = { 0, 8, 12, 16, 32 };
+constexpr double kWarm = 3.0, kMeasure = 15.0;
+struct Mix { int e[AudioMixer::kVoices] = {}; int phase = 0; double start = -1.0; bool measuring = false; } M;
+
+void Place() {
+    const AudioListener& l = Audio_GetListener();
+    const Vector3 right = Vector3Normalize(Vector3CrossProduct(l.forward, l.up));
+    for (int i = 0; i < AudioMixer::kVoices; ++i) {
+        const float a = i * 2.4f, r = 2.0f + 0.6f * i;
+        const Vector3 o = Vector3Add(Vector3Scale(right, std::cos(a) * r), Vector3Scale(l.forward, std::sin(a) * r));
+        Audio_EmitterSetPosition(M.e[i], DVec3{ l.pos.x + o.x, l.pos.y + o.y, l.pos.z + o.z });
+    }
+}
+void Line(int n, const char* what, const AudioCost& c) {
+    std::printf("MIXCOST N=%d %s mean_us=%.1f p99_us=%.1f max_us=%.1f samples=%d\n", n, what, c.meanUs, c.p99Us, c.maxUs, c.n);
+}
+}
+
+SCENARIO("audio/mixcost") {
+    s.tags = { "perf" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.timeout = 600.0;
+    s.record = false;
+
+    s.step("settle", 60.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world (30 s at most)");
+        return c.T >= 30.0 || (c.T >= 2.0 && WorldIdle());
+    });
+    s.step("phases", 200.0, [](ScenarioCtx& c) {
+        if (M.start < 0.0) {
+            if (!c.check("audio device open", Audio_Active())) { c.fail("no audio device"); return true; }
+            std::printf("MIXCOST backend: %s\n", Audio_SpatialBackend());
+            const char* names[] = { "hum", "wind", "water", "test_noise" };
+            for (int i = 0; i < AudioMixer::kVoices; ++i) {
+                M.e[i] = Audio_EmitterCreate(Audio_Sound(names[i % 4]), AudioBus::Machines, AudioPriority::High);
+                Audio_EmitterSetPlaying(M.e[i], true);
+            }
+            Audio_MeasureHrtfNearest(kN[0]);
+            M.start = c.T;
+        }
+        Place();
+        c.waitingFor("the timed phases");
+        const int n = kN[M.phase];
+        if (!M.measuring) {
+            if (c.T - M.start >= kWarm) { Audio_MeasureStart(); M.measuring = true; M.start = c.T; }
+            return false;
+        }
+        if (c.T - M.start < kMeasure) return false;
+        const AudioMeasureReport r = Audio_MeasureStop();
+        const double periodUs = r.frameRate > 0 ? r.periodFrames / r.frameRate * 1e6 : 0.0;
+        std::printf("MIXCOST N=%d voices=%d hrtf=%d period_frames=%.0f rate_hz=%.0f period_us=%.0f mixer_core_pct=%.2f\n",
+                    n, r.voices, r.hrtfVoices, r.periodFrames, r.frameRate, periodUs, r.mixCorePct);
+        Line(n, "mixer_cpu_per_period", r.mix);
+        Line(n, "update_wall_per_frame", r.update);
+        Line(n, "update_cpu_per_frame", r.updateCpu);
+        Line(n, "setworld_wall_per_frame", r.world);
+        std::printf("MIXCOST N=%d update_calls_per_s=%.1f update_core_pct=%.3f\n", n, r.update.n / kMeasure,
+                    r.updateCpu.meanUs * r.updateCpu.n / (kMeasure * 1e4));
+        const SteamAudio::SimStats sim = SteamAudio::GetSimStats();
+        std::printf("MIXCOST N=%d sim_thread last_ms=%.2f max_ms=%.2f sources=%d ticks=%lld\n", n, sim.lastMs, sim.maxMs, sim.sources, sim.ticks);
+        std::fflush(stdout);
+        c.check("32 voices playing", r.voices == AudioMixer::kVoices, std::to_string(r.voices));
+        c.metric("mixer core %, N=" + std::to_string(n), r.mixCorePct, "%", false);
+        M.measuring = false;
+        M.start = c.T;
+        if (++M.phase < (int)(sizeof kN / sizeof *kN)) { Audio_MeasureHrtfNearest(kN[M.phase]); return false; }
+        for (int e : M.e) Audio_EmitterDestroy(e);
+        return true;
+    });
+}

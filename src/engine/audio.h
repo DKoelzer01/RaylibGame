@@ -22,6 +22,16 @@ bool Audio_Active();
 void Audio_DebugForceQueries(bool on); // test hook: Audio_Active with no device (a scenario timing those queries)
 void Audio_DebugFailDevice(bool on);   // test hook: Audio_Init takes its "no device opened" path (any platform)
 int Audio_DebugInactiveCount();        // how often Audio_Active has said no
+// measure/audio-mixcost (NOT for merge)
+struct AudioCost { int n = 0; double meanUs = 0, p99Us = 0, maxUs = 0; };
+struct AudioMeasureReport {
+    AudioCost mix, update, updateCpu, world; // mix: thread CPU per device period; update, world: main-thread wall
+    double mixCorePct = 0, frameRate = 0, periodFrames = 0;
+    int voices = 0, hrtfVoices = 0;
+};
+void Audio_MeasureHrtfNearest(int n);
+void Audio_MeasureStart();
+AudioMeasureReport Audio_MeasureStop();
 void Audio_Update();     // once a frame: emitters, ducking, finished voices, gains, panning (v2; nothing in the old engine)
 class Scene;
 // (#1293) Once a frame, before Audio_Update: the world for occlusion (a snapshot of the ground and parts around the
