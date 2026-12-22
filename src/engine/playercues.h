@@ -7,6 +7,12 @@
 #include <string>
 #include <vector>
 
+// A synth recipe (also creaturecues.cpp's): `hits` equal bursts over `seconds`, each a tone sliding f0 -> f1 (tone = its
+// share) plus low-passed noise (noise = its share, lp = the one-pole coefficient: small = dull), fading at `decay` 1/s.
+// decay 0: a seamless loop (the jetpack).
+struct CueRecipe { float seconds, f0, f1, tone, noise, lp, decay; int hits; };
+std::vector<float> Cue_Synth(const CueRecipe& r, unsigned seed);   // peak 0.7
+
 enum class PlayerCue {
     Jump, Jetpack, Swim, Climb,
     HurtSuffocate, HurtVacuum, HurtStarve, HurtPoison, HurtBurn, HurtBleed, Death, Respawn, Eat,
