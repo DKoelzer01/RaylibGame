@@ -145,7 +145,7 @@ or a file with no entries, judges nothing (the measured numbers are listed); the
   REF=refs/heads/x bash tools/ci/ci_plan.sh --dry`.
 - **The batched run's range:** its summary names the commits it covers since the last batch. When it is red,
   `tools/ci/bisect_scenario.sh <scenario> <last green> <red>` bisects the first-parent commits (the PR merges) in the
-  deweyserver build sandbox, about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
+  build sandbox (`~/rg-sandbox/rb.sh`: here if executable, else over ssh on devbox), about log2(N) sandbox runs, nothing on the PC (`--dry` lists the commits).
 - **The cron fires from `staging`** (the default branch since 2026-11-29, #2329; see "The nightly trigger" below), so
   the timed batch runs by itself (user, 2026-11-26: no outside trigger). A by-hand batch: `gh workflow run selfhosted.yml -r staging`
   (`-f tier=scheduled` skips it when staging's tip already has a passing run).
