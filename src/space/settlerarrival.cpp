@@ -248,8 +248,15 @@ TEST(SettlerArrivalRules, AnUnfoundedPlotIsNoBaseEvenWithBeds) {
     Arrival_HostTick(rig.world, 0.1f);
     EXPECT_LT(Settlers_Arrival().nextTime, 0.0);
     const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    // The log is one line per text and an earlier test leaves this one in it: put it there without a direction, so only
+    // the recruit below (which gives the survivor's position) can make it directional.
+    Subtitles_Event("You need a base first", true, nullptr, Audio_GetListener());
+    bool directional = true;
+    ASSERT_TRUE(Subtitles_DebugLine("You need a base first", nullptr, &directional));
+    ASSERT_FALSE(directional);
     EXPECT_FALSE(Arrival_Recruit(rig.world, id));
-    EXPECT_TRUE(Subtitles_DebugLine("You need a base first", nullptr, nullptr));
+    ASSERT_TRUE(Subtitles_DebugLine("You need a base first", nullptr, &directional));
+    EXPECT_TRUE(directional);
     Plot* home = FoundWith(*rig.body->plots, { 0.0f, 100.0f, 0.0f }, 0);
     EXPECT_EQ(Settler_BasePlot(*rig.body), home); // no bed needed, and the ruin's bed does not count
     ASSERT_TRUE(Arrival_Recruit(rig.world, id));
@@ -271,6 +278,52 @@ TEST(SettlerArrivalRules, MostBedsWinsAndATieGoesToTheFirstFounded) {
     FoundWith(set, { 0.0f, 0.0f, -100.0f }, 2);
     EXPECT_EQ(Settler_BasePlot(*rig.body), two);
     EXPECT_EQ(Settler_GoalsFor(*rig.body).bed.size(), 2u);
+}
+
+// A second body after the rig's in world.objects.
+static Planetoid* SecondBody(Scene& world) {
+    Planetoid* b = new Planetoid("arrival2", DVec3(1000.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    b->netId = 550101;
+    b->plots = std::make_unique<PlotSet>();
+    world.objects.push_back(std::unique_ptr<Object>(b));
+    return b;
+}
+
+TEST(SettlerArrivalRules, MostBedsWinsAcrossBodies) {
+    ArrivalRig rig(false);
+    Planetoid* other = SecondBody(rig.world);
+    FoundWith(*rig.body->plots, { 0.0f, 100.0f, 0.0f }, 1);
+    FoundWith(*other->plots, { 0.0f, 100.0f, 0.0f }, 2);
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    ASSERT_TRUE(Arrival_Recruit(rig.world, id));
+    EXPECT_EQ(Settlers()[0].body, "arrival2");
+}
+
+TEST(SettlerArrivalRules, ATieAcrossBodiesGoesToTheFirstFounded) {
+    ArrivalRig rig(false);
+    Planetoid* other = SecondBody(rig.world);
+    const Plot* earlier = FoundWith(*other->plots, { 0.0f, 100.0f, 0.0f }, 1);
+    const Plot* later = FoundWith(*rig.body->plots, { 0.0f, 100.0f, 0.0f }, 1);
+    ASSERT_LT(earlier->founded, later->founded);
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    ASSERT_TRUE(Arrival_Recruit(rig.world, id));
+    EXPECT_EQ(Settlers()[0].body, "arrival2");
+}
+
+TEST(SettlerArrivalRules, TheBasePlotFollowsBedsAndFoundingAfterAQuery) {
+    ArrivalRig rig(false);
+    PlotSet& set = *rig.body->plots;
+    Plot* first = FoundWith(set, { 100.0f, 0.0f, 0.0f }, 1);
+    Plot* second = FoundWith(set, { 0.0f, 100.0f, 0.0f }, 0);
+    EXPECT_EQ(Settler_BasePlot(*rig.body), first);
+    ASSERT_GE(second->place(Part{ PartType::Bed, { 3, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(second->place(Part{ PartType::Bed, { 6, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(Settler_BasePlot(*rig.body), second); // beds changed
+    Plot* ruin = set.createAt(50u, { 0.0f, 0.0f, 100.0f });
+    for (int i = 0; i < 3; ++i) ASSERT_GE(ruin->place(Part{ PartType::Bed, { 3 * i, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(Settler_BasePlot(*rig.body), second);
+    PlotSet::MarkFounded(*ruin); // changes no version
+    EXPECT_EQ(Settler_BasePlot(*rig.body), ruin);
 }
 
 TEST(SettlerArrivalRules, NobodyArrivesAtTheCap) {

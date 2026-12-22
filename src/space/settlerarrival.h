@@ -4,6 +4,8 @@
 // Beds and needs decide whether a settler stays, not whether one comes (user, 2026-12-11), so the trigger is time.
 // The base is a plot the player founded (Settler_BasePlot): most beds, then first founded. No bed is needed; without a
 // player's plot nobody arrives.
+// Exception: a plot on a station or a rocket never counts, founded or not. Those bodies have no PlanetField, which
+// SettlerSched_Update needs, so settlers there could not walk.
 // Host/offline only. No drawing, prompts or net messages (part 3 wires Arrival_HostTick into the game).
 #include <cstdint>
 class Planetoid;
