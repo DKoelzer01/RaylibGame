@@ -441,8 +441,12 @@ private:
 float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal);
 
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
-struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
+struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0, farCellsRead = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
 PlotStats& Plot_Stats();
+
+// (#5492) Main thread: bring `cache`'s copy of one plot up to the plot, the tiles that need a new bake added to
+// `dirtyOut`. PlotSet::farUpdate's per-plot step, on its own so a test can count what an edit reads without GL.
+void PlotFarSync(FarTileCache& cache, Plot& p, const std::unordered_set<Int3>& tiles, std::unordered_set<Int3>& dirtyOut);
 
 // (#3564) Plot-section cull: the section's centre in plot metres, the sphere holding it, and the test both
 // passes run per section. A null frustum culls nothing.

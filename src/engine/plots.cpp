@@ -672,6 +672,14 @@ static void PlotFarSnapshot(const Plot& p, std::vector<FarCell>& out, FarFrame& 
     }
 }
 
+void PlotFarSync(FarTileCache& cache, Plot& p, const std::unordered_set<Int3>& tiles, std::unordered_set<Int3>& dirtyOut) {
+    std::vector<FarCell> cells;
+    FarFrame frame;
+    Plot_Stats().farCellsRead += (long)p.cells.size();
+    PlotFarSnapshot(p, cells, frame);
+    cache.invalidatePlot(p.id, p.farVersion, frame, cells, tiles, dirtyOut);
+}
+
 // Cells of a part in part space, each with its shape.
 static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) {
     out.clear();
@@ -2636,10 +2644,7 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
         tilesOf[p.id] = tiles;
         if (!st || st->version != p.farVersion || st->tiles != tiles) {
             if (budget-- <= 0) continue; // the state stays old, rechecked next frame
-            std::vector<FarCell> cells;
-            FarFrame frame;
-            PlotFarSnapshot(p, cells, frame);
-            far->invalidatePlot(p.id, p.farVersion, frame, cells, tiles, dirty);
+            PlotFarSync(*far, p, tiles, dirty);
         }
         for (const Int3& tk : tiles)
             centres.push_back({ tk, Vector3Transform(Vector3{ 64, 64, 64 }, body.localModel(far->tileAnchor(tk), ctx.renderOrigin)) });
@@ -3825,6 +3830,30 @@ TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
     const long before = Plot_Stats().byIdCalls;
     plots.farUpdate(body, ctx);
     EXPECT_EQ(Plot_Stats().byIdCalls, before);
+}
+
+// (#5492) One part edit reads the edited section and its face neighbours for the far copy, never the whole plot.
+TEST(PlotFarIncremental, OneEditReadsOnlyTheTouchedSections) {
+    long read[2] = {};
+    const int sizes[2] = { 4, 16 }; // sections per side of a slab: 16x the parts
+    for (int i = 0; i < 2; ++i) {
+        PlotSet set;
+        Plot* p = set.createAt(1, Vector3{ 0.0f, 0.0f, 0.0f });
+        ASSERT_NE(p, nullptr);
+        for (int x = 0; x < sizes[i] * 16; ++x)
+            for (int z = 0; z < sizes[i] * 16; ++z) ASSERT_GE(p->place({ PartType::Cube, { x, 0, z }, 0, 0 }), 0);
+        FarTileCache cache;
+        std::unordered_set<Int3> tiles, dirty;
+        p->farTiles(tiles);
+        PlotFarSync(cache, *p, tiles, dirty);
+        ASSERT_GE(p->place({ PartType::Cube, { 8, 1, 8 }, 0, 0 }), 0);
+        const long before = Plot_Stats().farCellsRead;
+        PlotFarSync(cache, *p, tiles, dirty);
+        read[i] = Plot_Stats().farCellsRead - before;
+    }
+    EXPECT_EQ(read[0], read[1]) << "what an edit reads must not grow with the plot";
+    EXPECT_LE(read[1], 7 * 16 * 16 * 16);
+    EXPECT_GT(read[1], 0);
 }
 
 // (#3652) A fresh cursor (seen 0) reads lost without visiting; an interior place after it delivers just its own
