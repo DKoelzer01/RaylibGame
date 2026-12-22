@@ -728,6 +728,12 @@ DungeonPlan lastDungeon; // tests: the last dungeon planned (plot metres)
 bool forceDungeon = false; // tests: every ruin with a dungeon chance gets one
 bool noDungeons = false;   // tests: none (--test-structures checks the surface sets and their chests)
 bool forceYard = false;    // tests: a forced site gets its yard too (#3732; the plan and gallery tools measure the building alone)
+float lastClearRadius = 0; // tests: the last site's tree clearing
+// (#3732) The yard set of a pool building; "": none. GUESS: which biome's ruin gets which yard.
+const char* YardName(const std::string& pool, Biome b) {
+    if (pool == "camp") return "camp";
+    return b == Biome::Desert ? "desert_shrine" : b == Biome::Forest || b == Biome::Meadow ? "forest_farmstead" : "";
+}
 uint32_t lastSitePlot = 0; // tests (#1637): the plot the last site was built on
 struct DungeonArgs { float floorY = 0.0f, half = 0.0f; int stone = 0; };
 DungeonArgs lastDungeonArgs; // tests: what the last site would plan its dungeon with (built with noDungeons, then planned by hand)
@@ -1389,10 +1395,9 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     if (S.dungeon > 0.0f && DungeonsOn() && !noDungeons && (forceDungeon || Unit(dh) < S.dungeon)) // a dungeon under it (#719)
         { PROFILE_SCOPE("st: PlanDungeon"); PlanDungeon(job, body, pf, *plot, lastDungeonArgs.floorY, lastDungeonArgs.half, site.seed, lastDungeonArgs.stone); dug = lastDungeon.rooms > 0; }
     // (#3732) A generated (pool) building's yard: its set from yards.txt, pushed out past the footprint, each part on its column's ground.
-    const char* yardName = S.pool == "camp" ? "camp" : biome == Biome::Desert ? "desert_shrine"
-        : biome == Biome::Forest || biome == Biome::Meadow ? "forest_farmstead" : ""; // GUESS: which biome's ruin gets which yard
+    float yardReach = 0.0f; // metres from the site centre to the farthest yard cell's corner
     if (!Yards_Count()) Yards_Load();
-    if (const YardSet* yard = !S.pool.empty() && (!force || forceYard) ? Yards_Find(yardName) : nullptr) {
+    if (const YardSet* yard = !S.pool.empty() && (!force || forceYard) ? Yards_Find(YardName(S.pool, biome)) : nullptr) {
         const Int3 lo{ mn.x + shift.x, 0, mn.z + shift.z }, hi{ mx.x + shift.x, 0, mx.z + shift.z };
         const Int3 a = TurnedCell(lo, 4 - (site.quarters & 3)), b = TurnedCell(hi, 4 - (site.quarters & 3)); // (the yard is planned unturned)
         const YardPlan plan = Yards_Plan(Yards_Fit(*yard, { std::min(a.x, b.x), 0, std::min(a.z, b.z) }, { std::max(a.x, b.x), 0, std::max(a.z, b.z) }), site.seed);
@@ -1418,6 +1423,8 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             if (skip || !ground((fp[0].first.x + 0.5f) * kCellSize, (fp[0].first.z + 0.5f) * kCellSize, y)) continue;
             p.origin.y += dyGround + (int)lroundf(S.bury / kCellSize) + (int)floorf(y / kCellSize + 0.5f);
             job.parts.push_back({ p, "" });
+            for (const auto& c : fp)
+                yardReach = std::max(yardReach, kCellSize * hypotf((float)std::max(std::abs(c.first.x), std::abs(c.first.x + 1)), (float)std::max(std::abs(c.first.z), std::abs(c.first.z + 1))));
         }
         for (TerrainEdit ed : plan.edits) { // the garden's till, turned like the parts
             Vector3 o = ed.center;
@@ -1431,7 +1438,8 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     const int planned = (int)job.parts.size();
     jobs.push_back(std::move(job));
     if (force) { RunJob(body, jobs.back(), 1e9); jobs.pop_back(); } // tests (forced sites): all at once
-    if (body.trees) body.trees->addClearing(ground, half * 1.42f + 2.0f);
+    lastClearRadius = std::max(half * 1.42f, yardReach) + 2.0f; // (#3732: no tree through the fence or garden)
+    if (body.trees) body.trees->addClearing(ground, lastClearRadius);
     // Guards (#164: "guard <species> <n> [radius]"): ordinary animals set down round the site, saved like any other.
     if (world) for (const Set::Guard& g : S.guards) Animals_Spawn(*world, body, g.species, ground, g.count, false, g.radius);
     builtSites.push_back({ body.name, tile, site.dir, S.name, S.kind, false });
@@ -2794,6 +2802,22 @@ TEST(Structures, EmptyPoolBuildFallsBackToTheLiteralSet) { // (#3244)
     sets.resize(realSets);
 }
 
+// (#3732) A forced pool build of a 10 x 6 cell slab with its yard. The slab is 2 cells up: no wall columns, so no batter cuts.
+static std::vector<Part> BuildYardFixture(Planetoid& body, const PlanetField& pf, const Site& site, uint64_t tile) {
+    SpBuilt building;
+    for (int x = 0; x < 10; ++x)
+        for (int z = 0; z < 6; ++z) building.parts.push_back({ PartType::Cube, { x, 2, z }, 0, 0 });
+    building.size = { 10, 3, 6 };
+    Structures_Reset();
+    body.plots.reset();
+    forcedBuilt = &building; forceYard = true;
+    const int placed = BuildSite(&UnitTest::FieldOnlyScene(), body, pf, tile, site, true);
+    forcedBuilt = nullptr; forceYard = false;
+    EXPECT_GE(placed, 0) << lastSkip;
+    const Plot* plot = body.plots ? body.plots->byId(lastSitePlot) : nullptr;
+    return plot ? plot->parts : std::vector<Part>{};
+}
+
 TEST(Structures, GeneratedBuildingGetsItsYard) { // (#3732)
     Ensure();
     Planetoid body("yardfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
@@ -2803,35 +2827,91 @@ TEST(Structures, GeneratedBuildingGetsItsYard) { // (#3732)
     Set pool; pool.name = "Yard pool"; pool.kind = "yardtest"; pool.pool = "camp";
     sets.push_back(pool);
     Site site; site.any = true; site.set = (int)sets.size() - 1; site.plan = -2; site.seed = 7u; site.quarters = 1;
-    site.dir = pf->findSpawnDir(7u);
-    SpBuilt building; // a 10 x 6 cell floor
-    for (int x = 0; x < 10; ++x)
-        for (int z = 0; z < 6; ++z) building.parts.push_back({ PartType::Cube, { x, 0, z }, 0, 0 });
-    building.size = { 10, 1, 6 };
-    auto build = [&](uint64_t tile) {
-        Structures_Reset();
-        body.plots.reset();
-        forcedBuilt = &building; forceYard = true;
-        const int placed = BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, tile, site, true);
-        forcedBuilt = nullptr; forceYard = false;
-        EXPECT_GE(placed, 0) << lastSkip;
-        return body.plots->byId(lastSitePlot)->parts;
-    };
-    const std::vector<Part> a = build(kRingTile + 901), b = build(kRingTile + 902);
-    // The building turned a quarter and centred: 6 x 10 cells, x -3..2, z -5..4.
-    int fences = 0, gates = 0, inside = 0;
+    // Sloping ground, so the yard's columns stand at different heights.
+    const Vector3 spawn = pf->findSpawnDir(7u);
+    Vector3 t1, t2; TangentAxes(spawn, t1, t2);
+    bool sloped = false;
+    for (int k = 0; k < 400 && !sloped; ++k) {
+        site.dir = Vector3Normalize(Vector3Add(spawn, Vector3Scale(t1, 25.0f * k / pf->radius)));
+        const float e = pf->elevation(site.dir);
+        const float e1 = pf->elevation(Vector3Normalize(Vector3Add(site.dir, Vector3Scale(t2, 7.0f / pf->radius))));
+        sloped = e > 3.0f && !Wet(*pf, site.dir) && fabsf(e1 - e) > 1.0f && fabsf(e1 - e) < 4.0f;
+    }
+    ASSERT_TRUE(sloped);
+    const std::vector<Part> a = BuildYardFixture(body, *pf, site, kRingTile + 901);
+    const float clear = lastClearRadius;
+    const Plot* plot = body.plots->byId(lastSitePlot);
+    ASSERT_NE(plot, nullptr);
     std::vector<std::pair<Int3, CellShape>> fp;
+    // The building turned a quarter and centred: 6 x 10 cells, x -3..2, z -5..4.
+    auto underBuilding = [](Int3 c) { return c.x >= -3 && c.x <= 2 && c.z >= -5 && c.z <= 4; };
+    int floorCells = 0, fences = 0, gates = 0, inside = 0, offFloor = 0;
+    for (const Part& p : a) { Footprint(p, fp); if (underBuilding(fp[0].first)) floorCells = fp[0].first.y - 2; }
     for (const Part& p : a) {
         fences += p.type == PartType::Fence;
         gates += p.type == PartType::Gate;
         Footprint(p, fp); // (cells, not origins: a turned part's cell is not its origin)
-        for (const auto& c : fp) inside += c.first.x >= -3 && c.first.x <= 2 && c.first.z >= -5 && c.first.z <= 4;
+        if (underBuilding(fp[0].first)) { inside += (int)fp.size(); continue; }
+        for (const auto& c : fp) {
+            EXPECT_FALSE(underBuilding(c.first));
+            EXPECT_GE(clear, kCellSize * hypotf((float)c.first.x + 0.5f, (float)c.first.z + 0.5f)); // no tree through the yard
+        }
+        const Vector3 P = plot->toBody({ (fp[0].first.x + 0.5f) * kCellSize, floorCells * kCellSize, (fp[0].first.z + 0.5f) * kCellSize });
+        const int rise = (int)floorf((pf->radius + pf->elevation(Vector3Normalize(P)) - Vector3Length(P)) / kCellSize + 0.5f);
+        EXPECT_EQ(p.origin.y, floorCells + rise); // on its own column's ground
+        offFloor += rise != 0;
     }
     EXPECT_GT(fences, 20);
     EXPECT_EQ(gates, 1);
-    EXPECT_EQ(inside, 60); // the floor and nothing else
+    EXPECT_EQ(inside, 60); // the slab and nothing else
+    EXPECT_GT(offFloor, 0);
+    const std::vector<Part> b = BuildYardFixture(body, *pf, site, kRingTile + 902);
     ASSERT_EQ(a.size(), b.size()); // the same seed, the same yard
-    for (size_t i = 0; i < a.size(); ++i) { EXPECT_EQ((int)a[i].type, (int)b[i].type); EXPECT_TRUE(a[i].origin == b[i].origin); }
+    for (size_t i = 0; i < a.size(); ++i) {
+        EXPECT_EQ((int)a[i].type, (int)b[i].type); EXPECT_TRUE(a[i].origin == b[i].origin);
+        EXPECT_EQ((int)a[i].orient, (int)b[i].orient); EXPECT_EQ((int)a[i].material, (int)b[i].material);
+    }
+    Structures_Reset();
+    sets.pop_back();
+}
+
+TEST(Structures, ForestRuinYardTillsAndLeavesTheRampClear) { // (#3732)
+    Ensure();
+    EXPECT_STREQ(YardName("camp", Biome::Desert), "camp");
+    EXPECT_STREQ(YardName("ruin", Biome::Desert), "desert_shrine");
+    EXPECT_STREQ(YardName("ruin", Biome::Meadow), "forest_farmstead");
+    EXPECT_STREQ(YardName("ruin", Biome::Tundra), "");
+    Planetoid body("yardruin", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    Set pool; pool.name = "Yard ruin"; pool.kind = "yardtest"; pool.pool = "ruin"; pool.dungeon = 1.0f;
+    sets.push_back(pool);
+    Site site; site.any = true; site.set = (int)sets.size() - 1; site.plan = -2; site.seed = 7u;
+    gSpawnBiome = (int)Biome::Forest;
+    site.dir = pf->findSpawnDir(7u);
+    gSpawnBiome = -1;
+    ASSERT_EQ((int)pf->biomeAt(site.dir, pf->elevation(site.dir)), (int)Biome::Forest);
+    forceDungeon = true;
+    const std::vector<Part> parts = BuildYardFixture(body, *pf, site, kRingTile + 903);
+    forceDungeon = false;
+    ASSERT_GT(lastDungeon.rooms, 0);
+    const Plot* plot = body.plots->byId(lastSitePlot);
+    ASSERT_NE(plot, nullptr);
+    std::vector<std::pair<Int3, CellShape>> fp;
+    int beds = 0, fences = 0;
+    float gx = 0.0f, gz = 0.0f;
+    for (const Part& p : parts) {
+        Footprint(p, fp);
+        const Int3 c = fp[0].first;
+        if (p.type == PartType::Farmland) { ++beds; gx += (c.x + 0.5f) * kCellSize; gz += (c.z + 0.5f) * kCellSize; }
+        if (p.type == PartType::Fence && c.y > -6) { ++fences; EXPECT_FALSE(c.x > 4 && std::abs(c.z) <= 4) << "fence over the ramp"; } // (slab x -5..4)
+    }
+    EXPECT_GT(fences, 20);
+    ASSERT_GT(beds, 0);
+    const Vector3 d = Vector3Normalize(plot->toBody({ gx / beds, 0.0f, gz / beds }));
+    const Vector3 soil = Vector3Scale(d, pf->radius + pf->elevation(d));
+    EXPECT_EQ((int)body.materialAt(soil, d), (int)VoxelMaterial::Farmland); // the garden is tilled
     Structures_Reset();
     sets.pop_back();
 }
