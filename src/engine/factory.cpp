@@ -6019,7 +6019,8 @@ TEST(Factory, LoadSavedSplitsWordsOnAnyWhitespaceAndSkipsBrokenLines) {
     LoadRecipes();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
     Factory::LoadSaved(9, { "  m\t9 1  -1 0 0 0 1 concrete 3 0\r", "", "m", "m 3", "m x 1 junk", "b 3 5 coal 10", "b\t3 5  dirt 20 ",
-                            "d 0 0 77 120", "m 2 0" });
+                            "d 0 0 77 120", "m 2 0",
+                            "m +3 0 coal", "m 4 3x coal", "m -1 0 coal" }); // not whole numbers, or a negative plot: dropped
     const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_load_split.txt").string();
     FILE* f = fopen(path.c_str(), "w+");
     ASSERT_TRUE(f);
