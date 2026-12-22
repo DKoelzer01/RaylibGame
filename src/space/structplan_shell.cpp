@@ -708,6 +708,7 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
         if (const BuildingStyle* rst = StructStyle_Get(p.culture)) StructPlan_ReliefV2(p, m, *rst, brief, out);
         StructPlan_LogTrimToPlanks(out);
         StructPlan_Wear(out, brief, seed);
+        StructPlan_Shade(out, seed); // (#3726) after wear: shade what is left
         SpPad(out, kBuildPad); // (#3244 D0) after wear: the wear rubble and vines keep the pad too
     }
     return ok;

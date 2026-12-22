@@ -87,7 +87,7 @@ SCENARIO("saves/golden-write") {
         const Vector3 dir = c.spawnDirLocal();
         const float ground = c.field->radius + c.field->elevation(dir);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
-        Plot* plot = c.body->plots->plotFor(Vector3Scale(dir, ground + 1.0f), 0.0f, true);
+        Plot* plot = c.body->plots->found(Vector3Scale(dir, ground + 1.0f)); // (#5422) a player's plot: it carries a founding number
         B.plotId = plot->id;
         B.chest = plot->place({ PartType::Chest, { 0, 0, 0 }, 0 });
         B.fire = plot->place({ PartType::Campfire, { 4, 0, 0 }, 0 });
