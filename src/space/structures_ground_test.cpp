@@ -4,6 +4,7 @@
 #include "plots.h"
 #include "voxel.h"
 #include "world.h"
+#include "worldtypes.h"
 #include "unit_helpers.h"
 #include <gtest/gtest.h>
 #include <raymath.h>
