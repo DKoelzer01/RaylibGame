@@ -3,7 +3,8 @@
 // The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes) with RAYLIBGAME_MAGIC=1. bob joins;
 // the host gives his remote player sight, a pool of 62.5 and three studies of a storm node: his client hears them within
 // 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). bob then drinks
-// a potion and studies the rock at his feet over the wire (#5327): the server applies both. An unchanged
+// a potion and studies the rock at his feet over the wire (#5327): the server applies both, and finds magic for him when he
+// holds a resonant crystal. An unchanged
 // state (the pool refilling on its own included) is not sent again. bob leaves and joins again: the record brings the same state back with the join.
 #include "scenario.h"
 #include "hostserver.h"
@@ -92,6 +93,7 @@ SCENARIO("net/magic-state") {
         c.check("bob has an own state", S.bob.haveOwn);
         c.check("the host gave bob a night-eye draught", Host_TestGive(id, "potion_night_vision", 1));
         NetClient_UseItem(S.bob, "potion_night_vision"); // (#5327)
+        c.check("the host gave bob a resonant crystal (a first find, #5327)", Host_TestGive(id, "resonant_crystal", 1));
         const Vector3 feet = S.bob.own.local.toFloat();
         NetClient_Study(S.bob, MsgStudy{ 2, 0, { feet.x, feet.y, feet.z } });
         S.t0 = c.clock;
@@ -104,7 +106,7 @@ SCENARIO("net/magic-state") {
         for (const auto& [type, n] : S.bob.magic.studied) if (type.rfind("rock:", 0) == 0) rocks += n;
         const float night = Potion_Left(S.bob.potions, (int)PotionEffect::NightVision);
         c.waitingFor(TextFormat("rock studies %d, night vision %.1f s", rocks, night));
-        if (!(rocks == 1 && night > 0.0f)) {
+        if (!(rocks == 1 && night > 0.0f && S.bob.magic.found)) {
             if (c.clock - S.t0 > 10.0) c.fail("the drink or the study didn't come back within 10 s");
             return false;
         }
@@ -126,6 +128,7 @@ SCENARIO("net/magic-state") {
             return false;
         }
         c.check("sight came back", S.bob2.magic.sight);
+        c.check("the found flag came back", S.bob2.magic.found);
         c.between("the pool came back, refilled a little by the server meanwhile", S.bob2.magic.pool, 62.5, 99.0);
         c.eq("the studies came back", Studied(S.bob2), 3);
         c.check("the potion timer came back", Potion_Left(S.bob2.potions, (int)PotionEffect::NightVision) > 0.0f);

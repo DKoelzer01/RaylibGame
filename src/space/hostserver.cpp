@@ -70,6 +70,8 @@
 #include "magic.h"
 #include "manafield.h"
 #include "potions.h"
+#include "shrine.h"    // (#5327) a joined player's night cure
+#include "transmute.h" // (#5327) and hand-take strain
 #include "playerrecord.h"
 #include "inventory.h"
 #include "farming.h"
@@ -199,6 +201,7 @@ namespace {
         bool magicSynced = false;    // (#2400) false: none sent yet (send at the join)
         double magicSentAt = -1e9;
         double studiedAt = -1e9;     // (#5327) wall time of the last study counted
+        ShrineNight shrineNight;     // (#5327) the night so far for its shrine cure (not saved, as the local one isn't)
         double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
@@ -313,6 +316,7 @@ namespace {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
             if (r.survival.dead) Survival_StepFor(world, SimDt(), PlayerInput::None(), r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false);
             Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
+            Host_RemoteMagicEvents(world, session, r, (float)(SimTick() - r.tick) * SimDt()); // (#5327)
             r.budget = std::min(kMaxBudget, r.budget + (double)(SimTick() - r.tick));
             r.tick = SimTick();
             while (r.inputs.size() > kMaxQueuedInputs) { r.carried |= r.inputs.front().pressed; r.inputs.pop_front(); }
@@ -388,6 +392,7 @@ namespace {
     std::string RemoteHeldData(uint32_t session, const std::string& held, const std::string& item = std::string(), const std::string& data = std::string()); // (below, #3472)
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     template <class M> void SendToJoined(const M& m); // (below)
+    void Host_RemoteMagicEvents(Scene& world, uint32_t session, Remote& r, float dt); // (below, #5327)
     // ---- #334 animals ----
     // The animals near each client, 10 a second: on its player's body, within kAnimalRange, nearest first, at most
     // kAnimalsPerClient; and the ones it was sent last time that are gone (died, or out of its range).
@@ -1026,6 +1031,56 @@ namespace {
         for (const CacheRoll& r : rolls) SendMsg(conn, MsgChat{ 0, "  " + r.text });
         ++machineActions;
     }
+    // (#5327) A joined player's hand-take of a circle's output, as gameui's chargeCircleStrain does for the local player.
+    // `count` 0: the whole slot. conn 0: no chat line.
+    void Host_CircleStrain(uint32_t conn, uint32_t session, Remote& r, const MachineView& v, int slot, int count) {
+        if (!Magic_Enabled() || slot < 0 || slot >= (int)v.outSlots.size() || v.outSlots[slot].second <= 0) return;
+        const int n = count > 0 ? std::min(count, v.outSlots[slot].second) : v.outSlots[slot].second;
+        TeamEvent(session, "count", "arcane_transmute", n);
+        const float strain = Transmute_HandStrain(v.outSlots[slot].first, n);
+        if (strain <= 0.0f || !Strain_Add(r.magic, strain)) return;
+        r.survival.health = Burden_BacklashHealth(r.survival.health, 100.0f);
+        r.magic.pool = 0.0f;
+        if (conn) SendMsg(conn, MsgChat{ 0, "The circle's strain breaks over you" });
+    }
+    // (#5327) The first find of magic and the shrine's night cure for a joined player, as MagicDiscovery_Update and
+    // Shrine_Update do for the local one: the server keeps the flag and the burden, so it is the one that changes them.
+    void Host_RemoteMagicEvents(Scene& world, uint32_t session, Remote& r, float dt) {
+        if (!Magic_Enabled() || r.survival.dead) return;
+        const uint32_t conn = ConnOf(session);
+        if (!r.magic.found) {
+            const bool page = r.inventory.count(kFirstSightPage) > 0;
+            bool hit = page || r.inventory.count(kResonantCrystal) > 0;
+            MagicRoute route = page ? MagicRoute::Loot : MagicRoute::Crystal;
+            if (!hit) {
+                Planetoid* start = StartBody(world);
+                const auto* pf = start ? dynamic_cast<const PlanetField*>(start->field.get()) : nullptr;
+                const ManaField* f = Magic_Field(world);
+                uint64_t body = 0; Vector3 local{}; double scale = 1.0;
+                hit = pf && f && RemoteLocal(r, body, local, scale) && body == start->netId && MagicDiscovery_OnNode(*f, *pf, local);
+                route = MagicRoute::Node;
+            }
+            if (hit) {
+                const std::map<std::string, double> before{ { kFirstSightPage, r.inventory.amount(kFirstSightPage) } };
+                if (MagicDiscovery_OnFind(r.magic, page).givePage && itemDB.find(kFirstSightPage)) r.inventory.add(kFirstSightPage, 1);
+                if (conn) {
+                    SendInventoryDeltas(conn, r.inventory, before);
+                    SendMsg(conn, MsgChat{ 0, MagicDiscovery_FindLine(route) });
+                }
+                TeamEvent(session, "count", "arcane_find");
+                r.magicSentAt = -1e9;
+            }
+        }
+        bool inWard = false, dark = false;
+        Shrine_Look(world, r.player, inWard, dark);
+        if (const float cure = ShrineNight_Step(r.shrineNight, dt, dark, inWard); cure > 0.0f) {
+            TeamEvent(session, "count", "arcane_shrine");
+            if (r.magic.burden > 0.0f) {
+                Burden_Cure(r.magic, cure);
+                if (conn) SendMsg(conn, MsgChat{ 0, "A night in the shrine's ward eases your burden" });
+            }
+        }
+    }
     void OnMachineAction(uint32_t conn, uint32_t session, const MsgMachineAction& a) {
         auto rit = remotes.find(session);
         Planetoid* b = Planetoid::findNet(a.body);
@@ -1101,6 +1156,7 @@ namespace {
                 Factory::Take(b->id, plot->id, a.part, a.item, a.count, session);
                 break;
             case 5: // one slot of its screen; with a count (#854), that much of it (its client puts it on its cursor)
+                if (type == PartType::TransmutationCircle && a.which == 1) Host_CircleStrain(conn, session, rit->second, Factory::View(b->id, plot->id, a.part), a.slot, a.count); // (#5327)
                 if (a.count > 0) Factory::TakeSlotToCursor(b->id, plot->id, a.part, a.slot, a.which, a.count, session);
                 else Factory::TakeSlot(b->id, plot->id, a.part, a.slot, a.which, session);
                 break;
@@ -3303,6 +3359,21 @@ namespace {
                     SendMsg(m.conn, MsgChat{ 0, why });
                     return;
                 }
+                if (MagicDiscovery_IsPage(u.item)) { // (#5327) reading First Sight: sight, the found flag and the page are the server's
+                    if (MagicDiscovery_ReadPageFrom(rit->second.inventory, rit->second.magic)) {
+                        SendInventoryDeltas(m.conn, rit->second.inventory, before);
+                        if (const int team = TeamOfSession(it->second.session)) {
+                            if (Tome_Pages().empty()) Tome_Load();
+                            Tome_Team(team).Grant("first_sight");
+                            SendChangedTomePages();
+                        }
+                        TeamEvent(it->second.session, "count", "arcane_read");
+                        rit->second.magicSentAt = -1e9; ++itemsUsed;
+                        SendMsg(m.conn, MsgChat{ 0, "First Sight. The world is threaded with faint currents: tap Y to see them, hold Y on something to study it." });
+                    }
+                    else SendMsg(m.conn, MsgChat{ 0, rit->second.magic.sight ? "You know this page by heart: your sight is open to you (tap Y)." : "Can't use " + u.item + " now" });
+                    return;
+                }
                 if (const std::string node = ResearchNote_NodeFor(u.item); !node.empty()) { // (#1614) their team's research
                     const int team = TeamOfSession(it->second.session);
                     const bool held = rit->second.inventory.count(u.item) > 0;
@@ -4665,6 +4736,69 @@ TEST(HostMagic, StudyIsCheckedAndCountedByTheServer) {
     r.tick = SimTick() - 10 * kSimHz;
     StepRemotes(world);
     EXPECT_NEAR(Potion_Left(r.potions, (int)PotionEffect::NightVision), 20.0f, 0.1f) << "potion timers run on the server";
+    remotes.erase(id);
+    world.objects.clear();
+}
+
+// (#5327) The first find, the shrine's night and a circle's hand-take change the server's copy of a joined player.
+TEST(HostMagic, FindShrineAndCircleStrainAreTheServers) {
+    ASSERT_TRUE(Magic_Enabled());
+    ASSERT_TRUE(remotes.empty());
+    ASSERT_TRUE(Transmute_Load());
+    UnitTest::EnsureItemDB();
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("events", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    body->plots = std::make_unique<PlotSet>();
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const Vector3 sun = world.sunDirection;
+    const uint32_t id = 0xF5328u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    r.player.position = DVec3(0.0, 300.0, 0.0); // far above the ground: no node under it
+    Host_RemoteMagicEvents(world, id, r, 0.0f);
+    EXPECT_FALSE(r.magic.found);
+    const ManaField* mana = Magic_Field(world);
+    ASSERT_NE(mana, nullptr);
+    std::vector<ManaNode> nodes;
+    mana->nodesNear({ 0.0f, 1.0f, 0.0f }, 1000.0f, nodes);
+    ASSERT_FALSE(nodes.empty());
+    const Vector3 n = nodes[0].dir;
+    const float ground = field->radius + field->elevation(n, 2.0f) + 1.0f;
+    r.player.position = DVec3(n.x * ground, n.y * ground, n.z * ground);
+    Host_RemoteMagicEvents(world, id, r, 0.0f);
+    EXPECT_TRUE(r.magic.found) << "standing on a node";
+    EXPECT_NE(Host_TestMagicText(id).find("magic_found 1"), std::string::npos) << "what SendMagic sends";
+    const bool itemKnown = itemDB.find(kFirstSightPage) != nullptr;
+    EXPECT_EQ(r.inventory.count(kFirstSightPage), itemKnown ? 1 : 0);
+    Host_RemoteMagicEvents(world, id, r, 0.0f);
+    EXPECT_EQ(r.inventory.count(kFirstSightPage), itemKnown ? 1 : 0) << "the page comes once";
+
+    // A night in a shrine's ward.
+    Plot* plot = body->plots->createAt(1, Vector3{ 0.0f, 100.0f, 0.0f });
+    ASSERT_NE(plot, nullptr);
+    ASSERT_GE(plot->place(Part{ PartType::Shrine, { 0, 0, 0 }, 0, 0 }), 0);
+    r.player.position = DVec3(plot->toBody(Vector3{ 0.5f, 0.75f, 0.5f }));
+    r.magic.burden = 30.0f;
+    world.sunDirection = { 0.0f, -1.0f, 0.0f };
+    Host_RemoteMagicEvents(world, id, r, 60.0f);
+    EXPECT_FLOAT_EQ(r.magic.burden, 30.0f) << "not before dawn";
+    world.sunDirection = { 0.0f, 1.0f, 0.0f };
+    Host_RemoteMagicEvents(world, id, r, 1.0f);
+    EXPECT_FLOAT_EQ(r.magic.burden, 20.0f);
+
+    // Taking a circle's output: strain, then a backlash.
+    MachineView v;
+    v.outSlots = { { "iron_ingot", 20 } };
+    Host_CircleStrain(0, id, r, v, 0, 10);
+    EXPECT_FLOAT_EQ(r.magic.strain, Transmute_HandStrain("iron_ingot", 10));
+    r.magic.strain = 90.0f; r.magic.pool = 50.0f; r.survival.health = 100.0f;
+    Host_CircleStrain(0, id, r, v, 0, 0);
+    EXPECT_FLOAT_EQ(r.magic.pool, 0.0f);
+    EXPECT_LT(r.survival.health, 100.0f);
+    world.sunDirection = sun;
     remotes.erase(id);
     world.objects.clear();
 }
