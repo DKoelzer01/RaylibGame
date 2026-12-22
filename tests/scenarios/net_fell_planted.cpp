@@ -1,0 +1,115 @@
+// net/fell-planted (#5337): a joined player fells a planted tree. The host must not throw, the record goes, both removal
+// messages reach the client, and the feller gets logs and Woodcutting XP as for a wild tree.
+#include "scenario.h"
+#include "hostserver.h"
+#include "netclient.h"
+#include "net.h"
+#include "inventory.h"
+#include "terraintool.h"
+#include "treeplants.h"
+#include "trees.h"
+#include "world.h"
+#include <raymath.h>
+#include <string>
+#include <thread>
+
+namespace {
+// A frame at most every 1/60 s of wall time (as net/late-join-lag: a client polled thousands of times a second floods).
+void RealTime() {
+    static double next = 0.0;
+    const double now = GetTime(); // wall-clock: real-time pacing of a socket client, not a deadline
+    if (next > now) std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
+    next = std::max(now, next) + 1.0 / 60.0;
+}
+constexpr uint16_t kPort = 27975;
+struct State {
+    NetClient bob;
+    uint64_t bodyNet = 0, plant = 0;
+    Vector3 ground{};
+    double t0 = 0.0, xp0 = 0.0;
+    int logs0 = 0, plantLists0 = 0, treeMsgs0 = 0;
+    bool skip = false, sent = false;
+} S;
+void UpdateAll() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
+}
+
+SCENARIO("net/fell-planted") {
+    s.tags = { "multiplayer", "net" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--host", "saves/scenario-net-fell-planted.sav", "--port", std::to_string(kPort), "--day" };
+    s.timeout = 120.0;
+    s.realTime = true;
+    s.step("bob joins; a tree is planted by him on the host", 60.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        if (!Host_Listening()) {
+            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+            S.skip = true; return true;
+        }
+        if (S.bob.state == NetClient::State::Idle) {
+            const std::string addr = TextFormat("127.0.0.1:%d", kPort);
+            NetClient_Connect(S.bob, addr.c_str(), "bob");
+            S.t0 = c.clock;
+        }
+        UpdateAll();
+        c.waitingFor(TextFormat("bob %s", NetClient_StateName(S.bob.state)));
+        if (S.bob.state != NetClient::State::Joined) {
+            if (c.clock - S.t0 > 30.0) c.fail("bob not joined after 30 s");
+            return false;
+        }
+        Host_TestPutPlayerAt(c.world, S.bob.welcome.session, S.bob.welcome.session);
+        uint64_t body = 0; DVec3 local;
+        if (!c.check("bob is in the world on the host", Host_PlayerLocal(c.world, S.bob.welcome.session, body, local))) return true;
+        if (!c.check("on the scenario's body", Planetoid::findNet(body) == c.body)) return true;
+        S.bodyNet = body;
+        const Vector3 me = local.toFloat();
+        const Vector3 up = Vector3Normalize(me);
+        const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
+        const Vector3 north = Vector3CrossProduct(up, east);
+        Inventory inv;
+        inv.add("sapling", 1);
+        std::string why;
+        for (int i = 0; i < 64 && inv.count("sapling") > 0; ++i) { // the first free spot of soil in reach
+            const float a = (float)i * 0.8f, r = 2.0f + (float)(i % 8);
+            const Vector3 at = Vector3Normalize(Vector3Add(me, Vector3Add(Vector3Scale(east, r * cosf(a)), Vector3Scale(north, r * sinf(a)))));
+            uint64_t id = 0; Vector3 ground{};
+            if (!PlantedLocate(*c.field, *c.body->edits, Vector3Scale(at, c.field->radius + c.field->elevation(at)), id, ground)) continue;
+            if (TerrainTool_PlantSaplingFor(inv, *c.body, ground, &why)) { S.plant = id; S.ground = ground; }
+        }
+        if (!c.check(TextFormat("a sapling was planted by bob (%s)", why.c_str()), S.plant != 0)) return true;
+        S.t0 = 0.0;
+        return true;
+    });
+    s.step("bob fells it", 30.0, [](ScenarioCtx& c) {
+        if (S.skip || S.plant == 0) return true;
+        UpdateAll();
+        const uint32_t bob = S.bob.welcome.session;
+        if (!S.sent) {
+            Plant p;
+            c.waitingFor("the planted tree in the host's tile");
+            if (!c.body->trees->findPlant(S.plant, p)) return false;
+            if (S.t0 == 0.0) S.t0 = c.t;
+            if (c.t - S.t0 < 1.0) return false; // the join's snapshot and the planting reach bob first
+            S.logs0 = Host_ItemCount(bob, "log");
+            S.xp0 = Host_TestXpOf(bob, "woodcutting");
+            S.plantLists0 = S.bob.plantLists;
+            S.treeMsgs0 = S.bob.treePlantMsgs;
+            NetClient_PlantAction(S.bob, 1, S.bodyNet, S.plant, S.ground, std::string());
+            S.sent = true;
+            S.t0 = c.t;
+            return false;
+        }
+        c.waitingFor(TextFormat("bob to hear it (lists %d, tree messages %d)", S.bob.plantLists - S.plantLists0, S.bob.treePlantMsgs - S.treeMsgs0));
+        if (S.bob.plantLists == S.plantLists0 || S.bob.treePlantMsgs == S.treeMsgs0) {
+            if (c.t - S.t0 > 5.0) c.fail("bob did not hear of the felling within 5 s");
+            return false;
+        }
+        Plant p;
+        c.check("the record is gone", gTreePlants.Find(S.bodyNet, S.plant) == nullptr);
+        c.check("the tree no longer stands on the host", !c.body->trees->findPlant(S.plant, p));
+        c.gt("bob got logs", Host_ItemCount(bob, "log") - S.logs0, 0);
+        c.gt("bob got woodcutting XP", Host_TestXpOf(bob, "woodcutting") - S.xp0, 0.0);
+        NetClient_Disconnect(S.bob);
+        return true;
+    });
+}
