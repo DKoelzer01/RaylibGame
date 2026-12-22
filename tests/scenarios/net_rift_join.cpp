@@ -6,6 +6,7 @@
 #include "netclient.h"
 #include "net.h"
 #include "plots.h"
+#include "player.h"
 #include "structures.h"
 #include "world.h"
 #include <raymath.h>
@@ -45,7 +46,7 @@ Vector3 Beside(const ScenarioCtx& c, float metres, float height) {
 
 SCENARIO("net/rift-join") {
     s.tags = { "multiplayer", "net" };
-    s.world = ScenarioWorld::Planet;
+    s.world = ScenarioWorld::Sandbox;
     s.args = { "--day", "--host", "saves/scenario-net-rift-join.sav", "--port", std::to_string(kPort) };
     s.timeout = 600.0;
     s.realTime = true;
@@ -68,7 +69,12 @@ SCENARIO("net/rift-join") {
     s.step("the host goes to the rift end: the arch is built", 300.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        c.camera(Beside(c, 8.0f, 2.0f), S.at, Vector3Normalize(S.at));
+        static bool put = false;
+        if (!put) { // on foot by it, as world/rift-repair: sites are built round a player on foot
+            put = true;
+            player.flyMode = false;
+            player.placeAt(c.world, *c.body, c.body->toWorld(Beside(c, 6.0f, 1.0f)));
+        }
         const Plot* p = RiftPlot(c);
         c.waitingFor(TextFormat("the rift plot (%s, %d jobs, skip '%s')", p ? "there" : "not there", Structures_JobsPending(), Structures_LastSkip()));
         if (!p || p->partCount() == 0 || Structures_JobsPending() > 0 || !WorldIdle()) { S.t0 = -1.0; return false; }

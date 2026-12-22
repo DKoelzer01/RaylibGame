@@ -3282,7 +3282,7 @@ TEST(Structures, ProbeRiftClientAndTurnedPost) {
     const Site end = RiftEnd(*pf, start, 0, body.name);
     ASSERT_TRUE(end.any);
     const Vector3 at = Vector3Scale(end.dir, pf->radius + pf->elevation(end.dir));
-    for (int turn = 0; turn < 4; ++turn) {
+    for (int turn = -1; turn < 4; ++turn) { // -1: nothing put back (control)
         Structures_Reset();
         body.plots.reset();
         ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
@@ -3295,15 +3295,16 @@ TEST(Structures, ProbeRiftClientAndTurnedPost) {
         ++above.origin.y;
         std::vector<std::pair<Int3, CellShape>> cell;
         Plot::Footprint(above, cell);
-        above.orient = (uint8_t)RotateOrientation(above.orient, turn);
+        above.orient = (uint8_t)RotateOrientation(above.orient, turn < 0 ? 0 : turn);
         above.origin = Plot::SingleCellOrigin(above, cell[0].first);
-        const int placed = plot.place(above);
+        const int placed = turn < 0 ? -1 : plot.place(above);
+        lastSkip = "";
         Inventory inv;
         for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
         inv.add("quartz_block", 99);
         inv.add("amethyst_block", 99);
         const RiftRepairResult r = Structures_RepairRift(world, body, *pf, start, 0, inv);
-        printf("PROBE post turn %d: placed %d, repair %d, parts %d, quartz used %d\n", turn, placed, (int)r, plot.partCount(), 99 - inv.count("quartz_block"));
+        printf("PROBE post turn %d: placed %d, repair %d, parts %d, quartz used %d, skip %s\n", turn, placed, (int)r, plot.partCount(), 99 - inv.count("quartz_block"), lastSkip);
     }
     Structures_Reset();
     body.plots.reset();
