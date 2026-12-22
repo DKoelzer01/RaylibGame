@@ -1503,6 +1503,7 @@ bool Rocket_DeployStation() {
     plot->east = { 1, 0, 0 };
     plot->up = { 0, 1, 0 };
     plot->north = { 0, 0, -1 };
+    PlotSet::MarkFounded(*plot); // (#5422) the player founds the station: a new base, not the rocket's number
     Part np = part;
     np.origin = { 0, 0, 0 };
     plot->place(np);

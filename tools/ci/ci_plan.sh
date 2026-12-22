@@ -29,7 +29,10 @@ case "${EVENT:-workflow_dispatch}" in
         # (user, 2026-11-28) the nightly always runs, so a release candidate is tested even on a quiet day
         # (#3902) the weekly run adds the regression shards; the nightly no longer runs them
         if [ "${SCHEDULE:-}" = "$weeklyCron" ]; then tier=full; regression=true; why="the weekly run"
-        elif [ "${SCHEDULE:-}" = "$nightlyCron" ]; then tier=full; why="the nightly"
+        elif [ "${SCHEDULE:-}" = "$nightlyCron" ]; then
+            tier=full; why="the nightly"
+            # On Thursdays (UTC) both crons fire at once on the same runners: the weekly run does all the nightly does.
+            if [ "$(date -u +%u)" = 4 ]; then skip=true; why="the nightly on a Thursday (UTC): the weekly run covers it"; fi
         else tier=batch; kind=batch; fi ;;
     push)
         tier=full; why="a push to $branch" ;;

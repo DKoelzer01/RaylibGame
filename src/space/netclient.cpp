@@ -602,6 +602,7 @@ namespace {
             case NetMsg::CaravanState: { // (#3781) the host's visiting caravan: a client mirrors it (a host in this process has the real one)
                 MsgCaravanState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 ++c.caravanMsgs;
+                c.lastCaravan = t;
                 if (gNetRole == NetRole::Client) Caravan_ApplyMirror(t);
                 return;
             }
@@ -717,6 +718,7 @@ namespace {
                 std::vector<GraveInfo> list;
                 for (const auto& e : g.graves) { GraveInfo gi{ e.id, e.body, e.local, e.owner, e.name, e.style, e.diedAt }; gi.dropped = e.dropped; gi.items = e.items; list.push_back(std::move(gi)); }
                 c.lastGraves = (int)list.size();
+                c.graveEntries += c.lastGraves;
                 if (gNetRole == NetRole::Client) Combat_SetGraveMirror(list, c.name); // (a host in this process has the real list)
                 return;
             }
@@ -1255,7 +1257,7 @@ std::vector<uint8_t> Plots_Blob(const PlotSet& plots) {
     std::vector<uint8_t> out;
     FILE* f = fopen(kTemp, "w");
     if (!f) return out;
-    plots.save(f);
+    plots.save(f, 0, false); // (#5422) without the founded mark: only the host reads it, and the blob's format stays
     fclose(f);
     if ((f = fopen(kTemp, "rb"))) {
         uint8_t buf[4096];
