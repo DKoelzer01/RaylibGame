@@ -1,6 +1,7 @@
 #include "hostserver.h"
 #include "headless.h"
 #include "conjurefield.h"
+#include "compress_safe.h"
 #include "researchgate.h"
 #include "netinterest.h"
 #include "netguard.h"
@@ -391,6 +392,20 @@ namespace {
         if (!b) return false;
         body = b->netId; local = b->toLocalD(r.player.position).toFloat(); scale = b->scale;
         return true;
+    }
+    // (#3134) A voice frame to the other joined players on the speaker's body within kNetVoiceRangeM, unreliable.
+    void RelayVoice(const MsgVoiceChat& v) {
+        auto sit = remotes.find(v.from);
+        uint64_t from = 0; Vector3 mouth{}; double scale = 1.0;
+        if (sit == remotes.end() || !RemoteLocal(sit->second, from, mouth, scale)) return;
+        NetWriter w; NetWrite(w, v);
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined || p.session == v.from) continue;
+            auto rit = remotes.find(p.session);
+            uint64_t body = 0; Vector3 at{}; double s = 1.0;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) || body != from || Vector3Distance(at, mouth) * (float)s > kNetVoiceRangeM) continue;
+            Net_Send(conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+        }
     }
     // (#1343, #1364) Creature shots launched and ended, and creature events, to each player near them (80 m; 128 m for a
     // spell carrier, #3773), each tick there are any: the clients fly the shots and play the creatures' sounds and captions.
@@ -1267,9 +1282,10 @@ namespace {
             PlantDrops drops = TerrainTool_PlantDrops(*b, pl);
             TerrainTool_ScalePlantDrops(drops, pl, StatsOf(rm)); // (#920) the player's Woodcutting and Foraging perks
             for (const auto& [item, n] : drops.items) rm.inventory.add(item, n);
-            b->trees->remove(a.plant);
+            const double when = WorldTime();
+            b->trees->remove(a.plant, when);
             plantsSeen[b->id] = b->trees->removalsShared(); // (sent here, with who felled it)
-            SendPlants(0, b->netId, session, { { a.plant, b->trees->removals().at(a.plant) } });
+            SendPlants(0, b->netId, session, { { a.plant, when } }); // (#5337) not read back: a planted id never enters removals
             ++plantsFelled;
             if (pl.tree()) { RemoteXp(session, "chop", (double)hits); RemoteXp(session, "tree_felled"); } // (#920) Woodcutting; Foraging
             else RemoteXp(session, pl.stone() ? "loose_stone" : "bush");
@@ -1995,14 +2011,20 @@ namespace {
         for (const Session& s : sessions) if (s.online) SendTeamState(s);
     }
     // Into another team. A joiner who was alone keeps their progress: their book is merged into the team's (#861, the user
-    // on #604), then it goes with the emptied team. One who moves straight from a team that still has members brings nothing
+    // on #604), their research into the team's research and the emptied team's stores are cleared (nothing of its id stays,
+    // #3467), then it goes with the emptied team. One who moves straight from a team that still has members brings nothing
     // across: that team keeps its book (leaving or a kick is SplitOff: a team of one with a copy, unchanged), except the
     // map they explored themselves, which comes with them (the user, on #1886).
     void JoinTeam(const Session& s, int team) {
         const int from = Teams_Of(s.uuid);
         if (from) TeamQuests_Book(from); // (loaded from its record now: Teams_Move removes an emptied team's record)
         const int emptied = Teams_Move(s.uuid, team);
-        if (emptied) { if (emptied == from) TeamQuests_Merge(from, team); TeamQuests_Forget(emptied); Claims_MoveTeam(emptied, team); } // (#343) its claims go with them
+        if (emptied) {
+            if (emptied == from) { TeamQuests_Merge(from, team); Research_Merge(Research_Team(from), Research_Team(team)); teamStoreNow.insert(team); } // (#3467) a joiner who was alone brings their research
+            TeamQuests_Forget(emptied); TeamStore_Forget(emptied); // (#3467) the id is reused: nothing of it stays
+            questContributor.erase(emptied); questBookSent.erase(emptied); teamStoreSent.erase(emptied); teamStoreSentAt.erase(emptied);
+            Claims_MoveTeam(emptied, team);
+        } // (#343) its claims go with them
         if (Teams_Of(s.uuid) == team) TeamQuests_CarryPlayer(s.uuid, team); // (#1886)
         SendQuestBook(s.conn, team);
     }
@@ -3055,7 +3077,7 @@ namespace {
                 SyncItem& s = job.items[job.order[job.cur]];
                 if (!s.packed) { // its turn: compress it now (a few ms for a busy region)
                     int z = 0;
-                    unsigned char* c = s.bytes.empty() ? nullptr : CompressData(s.bytes.data(), (int)s.bytes.size(), &z);
+                    unsigned char* c = s.bytes.empty() ? nullptr : CompressSafe(s.bytes.data(), (int)s.bytes.size(), &z);
                     if (c) { s.bytes.assign(c, c + z); MemFree(c); }
                     s.packed = true;
                 }
@@ -3195,7 +3217,18 @@ namespace {
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end() || rit->second.survival.dead) return;
                 std::map<std::string, double> before{ { u.item, rit->second.inventory.amount(u.item) } };
-                if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false)) {
+                if (const std::string node = ResearchNote_NodeFor(u.item); !node.empty()) { // (#1614) their team's research
+                    const int team = TeamOfSession(it->second.session);
+                    const bool held = rit->second.inventory.count(u.item) > 0;
+                    const int take = team ? Survival_ReadNoteFor(u.item, rit->second.inventory, Research_Team(team)) : 0;
+                    if (take > 0) {
+                        SendInventoryDeltas(m.conn, rit->second.inventory, before);
+                        teamStoreNow.insert(team);
+                        SendMsg(m.conn, MsgChat{ 0, "Your notes on " + Research_Find(node)->name + ": " + std::to_string(take) + " research unit" + (take == 1 ? "" : "s") });
+                    }
+                    else SendMsg(m.conn, MsgChat{ 0, team && held ? "This note teaches no more: your team has all it can from it" : "Can't use " + u.item + " now" });
+                }
+                else if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false)) {
                     SendInventoryDeltas(m.conn, rit->second.inventory, before);
                     if (Survival_FoodValue(u.item) > 0.0f) { TeamEvent(it->second.session, "count", "eat"); RemoteXp(it->second.session, "eat"); } // (#338) "do eat" tasks
                 }
@@ -3580,6 +3613,13 @@ namespace {
                 if (ClaimCommand(c.from, c.text)) return; // (#343) /claim, /unclaim, /claims
                 if (chatHandler) chatHandler(c.from, name, c.text);
                 else SendToJoined(c);
+                return;
+            }
+            case NetMsg::VoiceChat: { // (#3134) one voice frame: on to the players near the speaker
+                MsgVoiceChat v;
+                if (!it->second.joined || !NetRead(r, v)) return;
+                v.from = it->second.session; // (a client speaks only for itself)
+                RelayVoice(v);
                 return;
             }
             case NetMsg::Loadout: {
