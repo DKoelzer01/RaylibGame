@@ -1239,3 +1239,71 @@ TEST(AudioPcmSource, StopFreesTheVoiceAndTheSlot) {
     pcmSources[1].used = false;
 }
 #endif // RAYLIBGAME_UNIT_TESTS
+
+// ---- LOCAL ONLY (measurement branch, never PR'd): the v2 mixer rendered offline for listening clips. No device: the
+// voices' AudioStreams stay zeroed (raylib ignores calls on them). Everything up to the voice's gain, pan and pitch is the
+// game's own code; only raylib's final step (resample, pan law, sum) is redone here.
+#include <cassert>
+namespace {
+    struct OfflineRs { uint32_t seq = 0; float a = 0.0f, b = 0.0f; double pos = 0.0; };
+    OfflineRs offlineRs[AudioMixer::kVoices];
+}
+void Audio_OfflineBegin() {
+    std::vector<float> pcm[(int)Sfx::Count];
+    MakeProceduralSfx(pcm);
+    table.clear();
+    for (int i = 0; i < (int)Sfx::Count; ++i) {
+        SoundDef d;
+        d.name = Audio_SfxName((Sfx)i);
+        d.pcm = std::move(pcm[i]);
+        LoadFromFile(d, false);
+        d.seconds = (float)d.pcm.size() / kRate;
+        table.push_back(std::move(d));
+    }
+    steam = false;
+    ready = true;
+}
+bool Audio_OfflineFromFile(const char* name) { const int s = Audio_Sound(name); return s >= 0 && table[s].fromFile; }
+// Appends `frames` of the left channel (every voice here is centred). Returns the voices still active; *offCentre is set
+// if any voice was not centred.
+int Audio_OfflineBlock(std::vector<float>& out, int frames, bool* offCentre) {
+    const double now = GetTime();
+    const float dt = (float)frames / kRate;
+    actions.clear();
+    emitters.update(mixer, listener, now, dt, actions);
+    for (const AudioEmitters::Action& a : actions) {
+        if (a.kind == AudioEmitters::Action::Stop) { if (vs[a.voice].emitter == a.emitter) StopVoiceRaw(a.voice); }
+        else if (const AudioEmitters::Emitter* em = emitters.get(a.emitter)) {
+            StartVoice(a.voice, em->sound, true, em->pitch);
+            vs[a.voice].emitter = a.emitter;
+        }
+    }
+    mixer.update(now, dt);
+    const size_t base = out.size();
+    out.resize(base + frames, 0.0f);
+    int active = 0;
+    for (int v = 0; v < AudioMixer::kVoices; ++v) {
+        if (!mixer.voice(v).active) { if (vs[v].kind != VKind::None) StopVoiceRaw(v); continue; }
+        float pitch = mixer.voice(v).pitch;
+        if (vs[v].emitter >= 0) if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter)) pitch = em->pitch;
+        ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch);
+        const float pan = vs[v].pan, level = vs[v].gain * 0.5f * pan * (3.0f - pan * pan); // raudio MixAudioFrames
+        if (std::fabs(pan - 0.5f) > 1e-3f && offCentre) *offCentre = true;
+        OfflineRs& r = offlineRs[v];
+        if (r.seq != mixer.voice(v).seq) { r = OfflineRs{ mixer.voice(v).seq }; FillVoice(dsp[v], &r.a, 1); FillVoice(dsp[v], &r.b, 1); }
+        for (int i = 0; i < frames; ++i) {
+            out[base + i] += (r.a + (r.b - r.a) * (float)r.pos) * level;
+            r.pos += vs[v].pitch;
+            while (r.pos >= 1.0) { r.a = r.b; FillVoice(dsp[v], &r.b, 1); r.pos -= 1.0; }
+        }
+        if (dsp[v].done.load(std::memory_order_relaxed)) mixer.release(v);
+        else ++active;
+    }
+    return active;
+}
+void Audio_OfflineEnd() {
+    for (int v = 0; v < AudioMixer::kVoices; ++v) { if (vs[v].kind != VKind::None) StopVoiceRaw(v); if (mixer.voice(v).active) mixer.release(v); }
+    worldScene.reset();
+    table.clear();
+    ready = false;
+}
