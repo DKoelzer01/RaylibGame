@@ -834,7 +834,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
         e = { cx, cy, cz, this, p };
         return p;
     }
-    if (!moon && PondUnit(h) < 0.4f) {
+    if (!moon && !StillWater() && PondUnit(h) < 0.4f) { // (#2526 5c): noise ponds retired under the still-water rule; =0 (A/B) keeps them
         const Vector3 c = { (cx + 0.2f + 0.6f * PondUnit(h)) * kPondCell, (cy + 0.2f + 0.6f * PondUnit(h)) * kPondCell, (cz + 0.2f + 0.6f * PondUnit(h)) * kPondCell };
         const float len = Vector3Length(c);
         if (len > 1.0f) {
@@ -988,6 +988,25 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         // of up to 5 m in the ground before the channel's carve). RAYLIBGAME_RIVER_FREEBOARD=0: off (A/B).
         static const bool noFreeboard = getenv("RAYLIBGAME_RIVER_FREEBOARD") && getenv("RAYLIBGAME_RIVER_FREEBOARD")[0] == '0';
         if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h, uncarved); h += (b - h) * cw; }
+        // (#2526 5c) One rule for every lake's shore, the pond rule's shape: relief/detail cleared inside the water's
+        // cells, the bank closed to kStillFreeboard over the level just outside, faded out by kStillMargin. The level is
+        // the network's and is never changed here (rivers.cpp holds it). RAYLIBGAME_STILL_WATER=0: off (A/B).
+        if (StillWater()) {
+            float lv = 0.0f, lout = 0.0f;
+            if (netAll->lakeAt(dir, lv, lout)) {
+                const float lw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);
+                const float m = (lout <= 0.0f ? 1.0f : 1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
+                if (m > 0.0f) h -= (l.relief * keepR + l.detail * keepD) * m;
+                // The baked ground can stand over the level inside the water's cells (up to 16 m, seed 42): the floor goes down
+                // to just under the level there (a bowl), and the outer margin eases the ground down to the bank.
+                if (lout <= 0.0f) { const float fl = lv - kStillFreeboard; if (h > fl) h += (fl - h) * lw; }
+                else if (lout < kStillMargin) {
+                    const float lo = lv + kStillFreeboard;
+                    if (h < lo) h += (lo - h) * (1.0f - Smoothstep(0.4f * kStillMargin, kStillMargin, lout)) * lw;
+                    else h += (lo - h) * (1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
+                }
+            }
+        }
     }
     else if (const RiverNetwork* net = netAll) {
         // Lakes (rivers.h): the level is held under the land around the basin, so the shore is the
@@ -4610,6 +4629,33 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
         if (grid && pf && pf->gridSurface(*grid, point, e, col)) return e;
         return pf->elevation(dir, stride);
     };
+    // (#4881) Water under a built roof or over 2 m under the original surface is flagged: Minimal gives it no sun (water.fs).
+    std::shared_ptr<const GrassBlockers> roofSnap;
+    std::vector<const GrassBlockPlot*> roofPlots;
+    const bool wantShut = gSunShutFlags; // (#4881) only for Minimal: a probe per water vertex
+    if (wantShut && stride <= 2.0f && (roofSnap = Grass_BlockersOf(&field))) {
+        const Vector3 cc = Vector3AddValue(origin, 0.5f * out.key.size());
+        const float reach = 0.8660254f * out.key.size() + 12.0f;
+        for (const GrassBlockPlot& b : *roofSnap)
+            if (!b.solid.empty() && (DVec3{ cc.x, cc.y, cc.z } - b.origin).length() <= reach + b.radius) roofPlots.push_back(&b);
+    }
+    auto sunShut = [&](Vector3 p, Vector3 up) {
+        if (!wantShut) return false;
+        if (pf && pf->radius + groundAt(p, up) - Vector3Length(p) > 2.0f) {
+            float sky = 1.0f;
+            pf->materialSky(p, 1.0f, stride, up, sky); // the terrain's rule, its 3D band and LOD slack included
+            if (sky < 0.999f) return true;
+        }
+        constexpr float kCellSize = 0.5f; // plots.h (not included here)
+        for (const GrassBlockPlot* b : roofPlots) {
+            const DVec3 d = DVec3{ p.x, p.y, p.z } - b->origin;
+            const Vector3 l = { (float)d.x, (float)d.y, (float)d.z };
+            const Vector3 c = { Vector3DotProduct(l, b->east) / kCellSize, Vector3DotProduct(l, b->up) / kCellSize, Vector3DotProduct(l, b->north) / kCellSize };
+            for (float s = 0.6f; s <= 24.0f; s += 0.5f) // cells: 12 m straight up
+                if (b->solid.count(Int3{ (int)floorf(c.x), (int)floorf(c.y + s), (int)floorf(c.z) })) return true;
+        }
+        return false;
+    };
     // (#1773) The plots near this chunk with whole blocks in them: simulated water stays on its cells' side of them (below).
     std::shared_ptr<const GrassBlockers> wallSnap;
     std::vector<const GrassBlockPlot*> wallPlots;
@@ -5080,8 +5126,8 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
                     }
                     out.waterPositions.insert(out.waterPositions.end(), { lp.x, lp.y, lp.z });
                     out.waterNormals.insert(out.waterNormals.end(), { n.x, n.y, n.z });
-                    // +0.25: generated, +0.125: handed over (#3453); fragKind rounds both away, water.vs reads them back
-                    out.waterDepth.insert(out.waterDepth.end(), { depth, (float)kind + (genVert ? 0.25f : 0.0f) + (handVert ? 0.125f : 0.0f) });
+                    // +0.25: generated, +0.125: handed over (#3453), +16: no sun in Minimal (#4881); water.vs reads them back
+                    out.waterDepth.insert(out.waterDepth.end(), { depth, (float)kind + (genVert ? 0.25f : 0.0f) + (handVert ? 0.125f : 0.0f) + (sunShut(bp, radial) ? 16.0f : 0.0f) });
                     out.waterHandVerts += handVert ? 1 : 0;
                     // The current (#361): generated river water flows downstream, ~1 m/s mid-channel, slower to the banks.
                     // Lakes and the sea stand still here; simulated water runs down its surface (#677, above).
@@ -5532,6 +5578,9 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                 const float matFp = dugHere ? std::min(stride, 1.0f) : stride;
                 VoxelMaterial m = hinted ? gridField->materialSkyHinted(p, b, matFp, n, sky, &gElev, &gCol) : field.materialSky(p, b, matFp, n, sky);
                 if (!near.empty()) { const int placed = deltas.materialAt(p, !tmask.empty()); if (placed >= 0) m = (VoxelMaterial)placed; } // placed ground keeps its material (#2581: not a field's beside it)
+                // (#4881) Over 2 m under the original surface (caves, pits, shafts): materialSky's own sky is under 1 there, before
+                // the probes below lift it for openings. Minimal gives such vertices no direct sun (the flag rides in `occlusion`).
+                const bool underGround = planetField && sky < 0.999f;
                 float roofOpen = 1.0f; // (#908) the built roofs' share of the sky here (ambient only: folded into the occlusion below)
                 if (gSkyProbes && stride <= 2.0f) {
                     const PlanetField::Column3D* pc = hinted ? &gCol : nullptr; const float* pe = hinted ? &gElev : nullptr;
@@ -5640,6 +5689,8 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                     out.occlusion[v] = std::clamp(occ / 7.0f, 0.0f, 1.0f);
                 }
                 if (roofOpen < 1.0f) out.occlusion[v] = std::max(out.occlusion[v], 1.0f - roofOpen); // (#908) also with RAYLIBGAME_AO=0
+                // (#4881) No sun in Minimal under ground or a built roof (not by the occlusion: the foot of a wall is in the open sun).
+                if (underGround || (planetField && roofOpen < 0.3f)) out.occlusion[v] += 2.0f; // terrainarena.cpp takes it back out into the code's bit 14
                 if (m == VoxelMaterial::Ore) {
                     // Which ore (the shader's ore table, ores.txt): 1 + kind, over 256 (#1466: was over 8, at most 7 kinds).
                     if (const auto* pfo = dynamic_cast<const PlanetField*>(&field)) {
@@ -6138,6 +6189,18 @@ TEST(PondShore, FitFollowsTheGroundAndBoundsTheLevel) {
         EXPECT_FLOAT_EQ(level, 51.0f);
         for (int k = 0; k < 16; ++k) EXPECT_FLOAT_EQ(shore[k], 18.0f) << k;
     }
+}
+
+TEST(PondNoBake, StillWaterGivesNoNoisePonds) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 8000.0f, false);
+    int n = 0;
+    for (int cx = -15; cx <= 15; ++cx)
+        for (int cy = -3; cy <= 3; ++cy)
+            for (int cz = -15; cz <= 15; ++cz)
+                if (f.testPondExists(cx, cy, cz)) ++n;
+    PlanetField::tIgnoreBake = false;
+    EXPECT_EQ(n, 0);
 }
 
 // (#1905) The CPU terrain the same on every platform: the planet (seed 42, the erosion bake left out) sampled at 24 fixed

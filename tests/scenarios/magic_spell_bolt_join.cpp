@@ -75,8 +75,8 @@ SCENARIO("magic/spell-bolt-join") {
     s.step("bob joins", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.bob.state == NetClient::State::Idle) {
@@ -195,7 +195,9 @@ SCENARIO("magic/spell-bolt-join") {
         c.eq("the shot is gone", Projectiles_Count(), S.shots0);
         c.eq("no carrier is left", SpellCarriers_Live(), 0);
         const float host = HostPool();
-        c.near("bob's pool as his client has it matches the server's", S.bob.magic.pool, host, 0.25);
+        // (#5300) The server's refill since the cast is not resent (a client refills its own copy; this one runs no game): what
+        // bob got is the pool right after the cast.
+        c.near("bob's pool is the server's after the cast", S.bob.magic.pool, 100.0 - S.costTenths / 10.0, 0.25);
         c.lt("the pool went down", host, 95.0);
         c.gt("SpellFx heard", S.bob.spellFxMsgs - S.fx0, 0.5);
         c.eq("the last SpellFx is a Deliver", (int)S.bob.lastSpellFx.kind, (int)kNetSpellFxDeliver);
