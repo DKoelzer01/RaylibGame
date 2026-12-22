@@ -157,7 +157,7 @@ namespace Factory {
     // (#5123) The forge grid of an anvil's running session, drawn as voxels on its face (any number of calls a frame); false
     // with none. A joined client has only the anvil it watches (the host's ForgeState).
     using ForgeHeights = std::array<uint8_t, kForgeW * kForgeH>;
-    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out);
+    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out, int* heat = nullptr); // heat (permille): as of the last stroke
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
     // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot, as of
@@ -296,7 +296,7 @@ namespace Factory {
     void MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot);
     // (#3839 C1b) The listed parts' machine state moves between plots without refund (a contraption carries them);
     // the destination places them by the same part indices. Ids and indices only, never a world pose.
-    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts);
+    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts, const std::vector<int>& toParts = {});
     // (#3839) Forget a plot that no longer exists (a landed contraption's moving plot), after the queued machine moves.
     void DropPlot(uint64_t body, uint32_t plot);
 
