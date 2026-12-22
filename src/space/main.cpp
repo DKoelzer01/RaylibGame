@@ -11365,7 +11365,9 @@ int main(int argc, char** argv)
                                 if (Planetoid* sb = Planetoid::findNet((NetId)savedBody)) b = sb;
                             loadBodyId = b ? b->id : 0;
                             if (b) {
-                                loadLocal = savedBody && b->netId == (NetId)savedBody ? savedLocal : b->toLocalD(player.position);
+                                // (#797) the anchor first: a joiner's clock can snap after it took the server's state, turning the body under `position`
+                                if (savedBody && b->netId == (NetId)savedBody) loadLocal = savedLocal;
+                                else if (!player.anchoredLocal(*b, loadLocal)) loadLocal = b->toLocalD(player.position);
                                 loadForward = b->dirToLocal(player.forward); loadUp = b->dirToLocal(player.up);
                             }
                         }
