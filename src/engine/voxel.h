@@ -509,6 +509,7 @@ public:
     void bakeErosion(const std::string& cachePath); // loads the bake from cachePath when it matches, else bakes and saves it
     float profileLandHeight(Vector3 dir, float footprint) const; // land(dir, fp).h, for --profile-density
     float testBroadLand(Vector3 dir, float footprint) const { return broadLand(land(dir, footprint), dir, footprint); } // (#1856 M11 tests) rivers' smooth land
+    bool testPondExists(int cx, int cy, int cz) const { return pondOfCell(cx, cy, cz).exists; } // (#2526 5c) the noise ponds without a bake
     // #2526: RAYLIBGAME_STILL_WATER=0 gives ponds as before (A/B)
     static bool StillWater();
     float testBakeInputHeight(Vector3 dir, float footprint) const { tBakeInput = true; const float h = land(dir, footprint).h; tBakeInput = false; return h; } // (#1905 tests) the erosion bake's input

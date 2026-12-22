@@ -272,6 +272,8 @@ cutter 1           = lv_hull 1, lv_motor 1, steel_gear 1, basic_circuit 1
 # (#2071) the drills before the miner (the user confirmed the counts, 2026-11-28: the rods are the drill string, the plates its bit)
 borehole_rig 1     = mechanism 2, iron_rod 4, steel_plate 2, any_planks 8
 lv_borehole_rig 1  = lv_hull 1, lv_motor 1, steel_gear 2, basic_circuit 1, iron_rod 4
+# (#4325) GUESS cost
+tree_farm 1        = lv_hull 1, lv_motor 1, steel_gear 1, basic_circuit 1
 # (#1219) Composed weapon heads: stone knapped by hand; bronze, iron and steel heads come from the kiln and the anvil
 # (machine_recipes.txt). The per-material composed weapon recipes are gone (#1723): weapons are assembled from the slots
 # (resources/data/assembly_slots.txt).

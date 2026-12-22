@@ -3,6 +3,7 @@
 #include "utils/logger.h"
 #include "profiler.h"
 #include "envflag.h"
+#include "compress_safe.h"
 #include "inflate_safe.h"
 #include <raymath.h>
 #include <algorithm>
@@ -1550,7 +1551,7 @@ void WritePieces(FILE* f, const std::vector<unsigned char>& raw) {
     for (int k = 0; k < kPieces; ++k) {
         const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
         len[k] = (int)(b - a);
-        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressData(raw.data() + a, len[k], &cs[k]); });
+        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressSafe(raw.data() + a, len[k], &cs[k]); });
     }
     for (auto& t : pool) t.join();
     for (int k = 0; k < kPieces; ++k) {
@@ -1565,12 +1566,12 @@ bool ReadPieces(FILE* f, std::vector<unsigned char>& out, size_t total) {
     size_t at = 0;
     for (int k = 0; k < kPieces; ++k) {
         int rl = 0, cs = 0;
-        if (fread(&rl, sizeof(int), 1, f) != 1 || fread(&cs, sizeof(int), 1, f) != 1 || rl < 0 || cs < 0 || at + (size_t)rl > total) return false;
+        if (fread(&rl, sizeof(int), 1, f) != 1 || fread(&cs, sizeof(int), 1, f) != 1 || !PieceSizesSane(rl, cs) || at + (size_t)rl > total) return false;
         if (cs == 0) { if (rl != 0) return false; continue; }
         std::vector<unsigned char> buf(cs);
         if (fread(buf.data(), 1, cs, f) != (size_t)cs) return false;
         std::vector<unsigned char> piece;
-        const int got = InflateChecked(buf.data(), cs, rl, piece); // #3550: cap at rl; a 0-byte result is rejected, not double-freed
+        const int got = InflateChecked(buf.data(), cs, rl, piece); // #3550: bounded; a damaged stream or another size is refused
         if (got != rl) return false;
         memcpy(out.data() + at, piece.data(), (size_t)rl);
         at += (size_t)rl;
@@ -1610,7 +1611,7 @@ bool PlanetErosion::save(const std::string& path) const {
         for (int k = 0; k < kPieces; ++k) {
             const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
             rawLen[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (rawLen[k] > 0) comp[k] = CompressData(raw.data() + a, rawLen[k], &compSize[k]); });
+            pool.emplace_back([&, k, a] { if (rawLen[k] > 0) comp[k] = CompressSafe(raw.data() + a, rawLen[k], &compSize[k]); });
         }
         for (auto& t : pool) t.join();
     }
@@ -1645,7 +1646,7 @@ bool PlanetErosion::save(const std::string& path) const {
         for (int k = 0; k < kPieces; ++k) {
             const size_t a = std::min(flow.size(), per * k), b = std::min(flow.size(), per * (k + 1));
             flen[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (flen[k] > 0) fc[k] = CompressData(flow.data() + a, flen[k], &fcs[k]); });
+            pool.emplace_back([&, k, a] { if (flen[k] > 0) fc[k] = CompressSafe(flow.data() + a, flen[k], &fcs[k]); });
         }
         for (auto& t : pool) t.join();
         for (int k = 0; k < kPieces; ++k) {
@@ -1721,7 +1722,7 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
     std::vector<int> rawLen(comp.size(), 0);
     for (size_t k = 0; ok && k < comp.size(); ++k) {
         int cs = 0;
-        ok = fread(&rawLen[k], sizeof(int), 1, f) == 1 && fread(&cs, sizeof(int), 1, f) == 1 && rawLen[k] >= 0 && cs >= 0;
+        ok = fread(&rawLen[k], sizeof(int), 1, f) == 1 && fread(&cs, sizeof(int), 1, f) == 1 && PieceSizesSane(rawLen[k], cs);
         if (ok) { comp[k].resize(cs); ok = cs == 0 || fread(comp[k].data(), 1, cs, f) == (size_t)cs; }
     }
     if (!ok && !*tLoadWhy) tLoadWhy = "the height pieces";
@@ -1737,7 +1738,7 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
         size_t at = 0;
         for (int k = 0; ok && k < kPieces; ++k) {
             int rl = 0, cs = 0;
-            ok = fread(&rl, sizeof(int), 1, f) == 1 && fread(&cs, sizeof(int), 1, f) == 1 && rl >= 0 && cs >= 0 && at + (size_t)rl <= fl.size();
+            ok = fread(&rl, sizeof(int), 1, f) == 1 && fread(&cs, sizeof(int), 1, f) == 1 && PieceSizesSane(rl, cs) && at + (size_t)rl <= fl.size();
             if (!ok || cs == 0) continue;
             std::vector<unsigned char> buf(cs);
             ok = fread(buf.data(), 1, cs, f) == (size_t)cs;
@@ -2384,11 +2385,35 @@ TEST(ErosionBake, ValleyDetailFollowsTheCorridor) {
     }
 }
 
+// #3550: the bounded inflater reads CompressData's output: stored, Huffman and match-heavy blocks, up to large buffers.
+TEST(InflateSafe, RoundTripsCompressDataOutput) {
+    for (int size : { 1, 100, 65536, 3 << 20, 40 << 20 }) {
+        for (int kind = 0; kind < 3; ++kind) { // one byte repeated, a repeating pattern, noise (incompressible)
+            if (kind == 2 && size > 65536) continue; // raylib 5.5 CompressData overruns its own buffer on MBs of noise (sdefl_flush)
+            std::vector<unsigned char> raw((size_t)size);
+            std::mt19937 rng((unsigned)size);
+            for (size_t i = 0; i < raw.size(); ++i) raw[i] = kind == 0 ? 7 : kind == 1 ? (unsigned char)((i * 7) ^ (i >> 5)) : (unsigned char)rng();
+            int cs = 0;
+            unsigned char* c = CompressData(raw.data(), size, &cs);
+            ASSERT_NE(c, nullptr);
+            EXPECT_TRUE(PieceSizesSane(size, cs)) << size << " " << kind << " " << cs;
+            std::vector<unsigned char> back;
+            EXPECT_EQ(InflateChecked(c, cs, size, back), size) << size << " " << kind;
+            EXPECT_TRUE(back == raw) << size << " " << kind;
+            if (size > 1) { // over the cap, and cut short
+                EXPECT_EQ(InflateChecked(c, cs, size - 1, back), -1) << size << " " << kind;
+                EXPECT_EQ(InflateChecked(c, cs / 2, size, back), -1) << size << " " << kind;
+                EXPECT_TRUE(back.empty());
+            }
+            MemFree(c);
+        }
+    }
+}
+
 // ---- Fuzz (#3526): a damaged run of deflated pieces (the erosion and river caches) is refused ----
-// DISABLED until #3550 is fixed (raylib's DecompressData crashes on a damaged stream: SIGSEGV in sinfl_decompress within
-// the first 2,000 inputs of seed 35267; and a piece's size from the file is allocated before it is read).
+// #3550: seed 35267 crashed raylib's DecompressData within these 2,000 inputs; InflateChecked is bounded at both ends.
 #include "fuzz_util.h"
-TEST(FuzzSaves, DISABLED_ErosionPieces_3550) {
+TEST(FuzzSaves, ErosionPieces_3550) {
     const std::string dir = UnitTest::ScratchDir();
     std::vector<unsigned char> raw(40000);
     for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)((i * 7) ^ (i >> 5));

@@ -188,12 +188,19 @@ void Wind_Bind(Shader s, DVec3 renderOrigin, int slot) {
     const Vector3 w1 = Vector3Scale(body->dirToWorld(e1), inv), w2 = Vector3Scale(body->dirToWorld(e2), inv);
     const float shift[2] = { (float)shiftX, (float)shiftY };
     const float m2[2] = { Vector3DotProduct(mean, e1), Vector3DotProduct(mean, e2) };
+    // (#4858) per-frame constants windAt used to recompute per vertex; the unit mean is zero when the mean is nil.
+    const float ms2 = std::sqrt(m2[0] * m2[0] + m2[1] * m2[1]);
+    const float mu[2] = { ms2 > 1e-4f ? m2[0] / ms2 : 0.0f, ms2 > 1e-4f ? m2[1] / ms2 : 0.0f };
+    const Vector3 ax1 = Vector3Scale(w1, ms2 / std::max(Vector3Length(w1), 1e-9f));
+    const Vector3 ax2 = Vector3Scale(w2, ms2 / std::max(Vector3Length(w2), 1e-9f));
     const float period = kPeriod;
     rlSetUniform(GetShaderLocation(s, "windOrigin"), &o, RL_SHADER_UNIFORM_VEC3, 1);
     rlSetUniform(GetShaderLocation(s, "windE1"), &w1, RL_SHADER_UNIFORM_VEC3, 1);
     rlSetUniform(GetShaderLocation(s, "windE2"), &w2, RL_SHADER_UNIFORM_VEC3, 1);
     rlSetUniform(GetShaderLocation(s, "windShift"), shift, RL_SHADER_UNIFORM_VEC2, 1);
-    rlSetUniform(GetShaderLocation(s, "windMean"), m2, RL_SHADER_UNIFORM_VEC2, 1);
+    rlSetUniform(GetShaderLocation(s, "windMeanU"), mu, RL_SHADER_UNIFORM_VEC2, 1);
+    rlSetUniform(GetShaderLocation(s, "windAxis1"), &ax1, RL_SHADER_UNIFORM_VEC3, 1);
+    rlSetUniform(GetShaderLocation(s, "windAxis2"), &ax2, RL_SHADER_UNIFORM_VEC3, 1);
     rlSetUniform(GetShaderLocation(s, "windStorm"), &storm, RL_SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(GetShaderLocation(s, "windPeriod"), &period, RL_SHADER_UNIFORM_FLOAT, 1);
 }
@@ -201,3 +208,35 @@ void Wind_Bind(Shader s, DVec3 renderOrigin, int slot) {
 void Wind_Unload() {
     if (tex.id) { UnloadTexture(tex); tex = Texture2D{}; }
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include <fstream>
+#include <string>
+TEST(WindShaders, WindAtUsesCpuPrecomputedAxes) { // (#4858)
+    std::ifstream f("resources/wind.glsl");
+    const std::string gl((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    ASSERT_FALSE(gl.empty());
+    EXPECT_EQ(gl.find("length(windMean)"), std::string::npos);
+    EXPECT_EQ(gl.find("normalize(windE1)"), std::string::npos);
+    EXPECT_EQ(gl.find("normalize(windE2)"), std::string::npos);
+    EXPECT_NE(gl.find("windMeanU"), std::string::npos);
+    EXPECT_NE(gl.find("windAxis1"), std::string::npos);
+    EXPECT_NE(gl.find("windAxis2"), std::string::npos);
+}
+
+#include <cstring>
+TEST(WindVertexHoist, InstanceConstantsComputedOnce) { // (#4858) per-instance constants computed once
+    auto count = [](const std::string& s, const std::string& n) {
+        size_t c = 0; for (size_t p = s.find(n); p != std::string::npos; p = s.find(n, p + n.size())) ++c;
+        return c;
+    };
+    std::ifstream tf("resources/trees.vs"), gf("resources/grass.vs");
+    const std::string ts((std::istreambuf_iterator<char>(tf)), std::istreambuf_iterator<char>());
+    const std::string gs((std::istreambuf_iterator<char>(gf)), std::istreambuf_iterator<char>());
+    ASSERT_FALSE(ts.empty());
+    ASSERT_FALSE(gs.empty());
+    EXPECT_EQ(count(ts, "matModel * vec4(instPosScale.xyz, 1.0)"), 1u) << "hoist the world-space root";
+    EXPECT_EQ(count(gs, "length(root - viewPos)"), 1u) << "hoist the camera distance";
+}
+#endif // RAYLIBGAME_UNIT_TESTS

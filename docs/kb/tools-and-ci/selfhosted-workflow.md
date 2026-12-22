@@ -8,7 +8,7 @@ sources: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci
 paths: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci/gpu_changes.sh]
 confidence: code-verified
 supersedes: [tools-and-ci.gotcha-dispatch-cancels-run, tools-and-ci.gotcha-repeat-run-verdict]
-verified: 2026-12-13 8d1bcd14 Tools and CI
+verified: 2026-12-22 bc98a9e3 kb-cards-1222 (coordinator-22)
 status: draft
 ---
 **Triggers:** a push to `develop`, the crons `0 5 * * *` (the nightly) and `0 5 * * 4` (the weekly run, Thursday
@@ -61,7 +61,7 @@ a schedule (`vars.INTEGRATION_BRANCH`, default `staging`), else the branch the r
 (each scenario step has a 60 min limit): they report. The "Failures, known or NEW" step fails the job on a NEW failure. The build and the GPU check fail the job
 themselves. A green GPU job with amber steps means known failures only.
 
-**Environment the workflow sets for scenarios:** `RAYLIBGAME_SCENARIO_NO_RENDER` (0 for both crons, 1 otherwise, :104),
+**Environment the workflow sets for scenarios:** `RAYLIBGAME_SCENARIO_NO_RENDER` (1 for every run, both crons included),
 `RAYLIBGAME_SCENARIO_SKIP_FILE` (outside the full tier), `RAYLIBGAME_BAKE_MUST_HIT=1`, `RAYLIBGAME_TIMING_GATES=0`,
 `RAYLIBGAME_FLUID_PRESSURE`. Each has a switch card. The load gate's cap is `WAIT_LOAD_S` (s).
 

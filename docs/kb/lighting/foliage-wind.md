@@ -1,6 +1,6 @@
 ---
 id: lighting.foliage-wind
-title: Foliage and wind: grass tufts, tree tiles, and the one wind field
+title: "Foliage and wind: grass tufts, tree tiles, and the one wind field"
 kind: subsystem
 area: lighting
 topics: [foliage, grass, trees, wind, shadows]
@@ -23,7 +23,7 @@ Nothing about plants is stored except removals: placement is a pure function of 
 - Gameplay: `raycast`, `nearestPlant`, `trunksNear` (trunks are capsules), `remove(id)` (regrows as a sapling after 600 s, full size 1200 s later; removals are saved and sent to clients), `onEdit`/`onEdits` after terrain edits, `addClearing`.
 
 **Wind (src/engine/wind.*): one field for shaders and gameplay.** `Weather_Update` calls `Wind_SetFrame(body, playerLocal, meanLocal, storm, daily, dt)` each frame. Gusts come from a tileable noise texture with a 512 m period, sampled at the position minus the distance the air has travelled.
-- Shaders: `Wind_Bind(shader, renderOrigin, slot)` sets `windOn`, `windOld`, `windTex`, `windOrigin`, `windE1`, `windE2`, `windShift`, `windMean`, `windStorm`, `windPeriod`. `drawScene` binds it on texture slot 10 for the tree depth, tree and grass shaders. grass.vs and trees.vs mirror the CPU formula (`windAt`).
+- Shaders: `Wind_Bind(shader, renderOrigin, slot)` sets `windOn`, `windOld`, `windTex`, `windOrigin`, `windE1`, `windE2`, `windShift`, `windMeanU`, `windAxis1`, `windAxis2`, `windStorm`, `windPeriod`. `drawScene` binds it on texture slot 10 for the tree depth, tree and grass shaders. grass.vs and trees.vs mirror the CPU formula (`windAt`).
 - CPU: `Wind_At(body, local, heightAboveGround = 10 m, withTerrain = true)` in m/s, with a log height profile and terrain exposure; windmills read it (rotationsources.cpp). `Wind_Gust01` for tests and sound.
 
 **Switches.** `RAYLIBGAME_WIND=0` (wind off; unset = on, off only when the first character is `0`), `RAYLIBGAME_WIND_888=0` (older, stronger foliage wind), `RAYLIBGAME_TREE_FORMS=0`, `RAYLIBGAME_TREE_VARIATION=0`, `RAYLIBGAME_TREE_NEAR=<m>`, `RAYLIBGAME_FOLIAGE_AO=0`, `RAYLIBGAME_FOLIAGE_AO_STRENGTH` (default 2).
