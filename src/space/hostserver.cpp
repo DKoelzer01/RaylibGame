@@ -4031,6 +4031,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    gInterestCentres.clear(); // the remote players' positions go with their sessions
     ConjuredField_SetSink(nullptr);
     gTreePlants.changed = nullptr; // (#4325)
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
@@ -4276,6 +4277,11 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include "itemdata.h" // (#3472) a copy's record in the tests below
+TEST(HostServer, StoppingClearsTheInterestCentres) {
+    gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
+    Host_Stop();
+    EXPECT_TRUE(gInterestCentres.empty());
+}
 // (#1906) git abbreviates the same commit to 7 digits in a shallow clone and 8+ in a big one: the join compares by prefix.
 TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
     EXPECT_EQ(Build_CommitOf("playtest-20261124b e5f5f13"), "e5f5f13");
