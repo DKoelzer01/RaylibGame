@@ -1968,6 +1968,8 @@ int main(int argc, char** argv)
         // (#335) plants and farms are the server's: a fell, sowing, harvesting and tilling are requests
         gPlantRequest = [](Planetoid& b, uint64_t id) { NetClient_PlantAction(gJoin, 1, b.netId, id, Vector3{}, ""); };
         gFarmRequest = [](Planetoid& b, Vector3 ground, bool harvest, const std::string& seed) { NetClient_PlantAction(gJoin, harvest ? 3 : 2, b.netId, 0, ground, seed); };
+        // (#5305) planting a tree is a sow request with the sapling as its seed (no wire change)
+        gSaplingRequest = [](Planetoid& b, Vector3 ground) { NetClient_PlantAction(gJoin, 2, b.netId, 0, ground, "sapling"); };
         gFarmTillRequest = [](Planetoid& b, Vector3 ground, float radius) { // (#1085) a till is a terrain edit the server applies
             return NetClient_RequestEdit(gJoin, NetEditKind::Till, b, ground, ground, radius, "") != 0;
         };
@@ -14925,7 +14927,7 @@ int main(int argc, char** argv)
                 }
                 gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
                 gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr;
-                gPlantRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
+                gPlantRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; gSaplingRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }
             };
             if (benchLoadHold && gameState == 1) { // --test-load-hold (#901): the save loaded again as the pause menu's Load does

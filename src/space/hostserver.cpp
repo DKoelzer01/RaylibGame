@@ -1322,6 +1322,11 @@ namespace {
             if (Vector3Distance(ground, me) > kMachineReach) { refuse("That farmland is out of reach"); return; }
             if (ClaimBlocks(session, b, ground)) { const std::string why = ClaimRefusal(b, ground); refuse(why.c_str()); return; } // (#343)
             std::string why;
+            if (a.action == 2 && a.seed == "sapling") { // (#5305) a joined player plants a tree; TreePlants carries the record out
+                if (!TerrainTool_PlantSaplingFor(rm.inventory, *b, ground, &why)) { refuse(why.c_str()); return; }
+                SendChangedItems(conn, rm.inventory, before);
+                return;
+            }
             if (a.action == 2) {
                 if (!Farm_SowFor(rm.inventory, *b, ground, a.seed, &why)) { refuse(why.empty() ? nullptr : why.c_str()); return; }
                 TeamEvent(session, "count", "plant");

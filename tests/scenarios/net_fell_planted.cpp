@@ -1,5 +1,6 @@
 // net/fell-planted (#5337): a joined player fells a planted tree. The host must not throw, the record goes, both removal
 // messages reach the client, and the feller gets logs and Woodcutting XP as for a wild tree.
+// Then he plants the dropped sapling from his side (#5305).
 #include "scenario.h"
 #include "hostserver.h"
 #include "netclient.h"
@@ -29,7 +30,7 @@ struct State {
     Vector3 ground{};
     std::string log; // the planted species' log item
     double t0 = 0.0, xp0 = 0.0;
-    int logs0 = 0, plantLists0 = 0, treeMsgs0 = 0;
+    int logs0 = 0, plantLists0 = 0, treeMsgs0 = 0, saplings0 = 0;
     bool skip = false, sent = false;
 } S;
 void UpdateAll() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
@@ -118,6 +119,38 @@ SCENARIO("net/fell-planted") {
         c.check("the tree no longer stands on the host", !c.body->trees->findPlant(S.plant, p));
         c.gt("bob got logs", Host_ItemCount(bob, S.log) - S.logs0, 0);
         c.gt("bob got woodcutting XP", Host_TestXpOf(bob, "woodcutting") - S.xp0, 0.0);
+        S.sent = false;
+        return true;
+    });
+    s.step("bob plants the sapling the tree gave him (#5305)", 30.0, [](ScenarioCtx& c) {
+        if (S.skip || S.plant == 0) return true;
+        UpdateAll();
+        const uint32_t bob = S.bob.welcome.session;
+        if (!S.sent) {
+            S.saplings0 = Host_ItemCount(bob, "sapling");
+            S.treeMsgs0 = S.bob.treePlantMsgs;
+            if (!c.check("the felled tree gave bob a sapling", S.saplings0 > 0)) return true;
+            // The joined client's own call: as a client, with the request main.cpp wires to the connection.
+            Inventory mine;
+            mine.add("sapling", 1);
+            std::string why;
+            const NetRole role = gNetRole;
+            gNetRole = NetRole::Client;
+            gSaplingRequest = [](Planetoid& b, Vector3 ground) { NetClient_PlantAction(S.bob, 2, b.netId, 0, ground, "sapling"); };
+            const bool asked = TerrainTool_PlantSaplingFor(mine, *c.body, S.ground, &why);
+            gSaplingRequest = nullptr;
+            gNetRole = role;
+            if (!c.check(TextFormat("the client asks the host (%s)", why.c_str()), asked)) return true;
+            S.sent = true;
+            S.t0 = c.t;
+            return false;
+        }
+        c.waitingFor("the planted record");
+        if (!gTreePlants.Find(S.bodyNet, S.plant) || S.bob.treePlantMsgs == S.treeMsgs0 || Host_ItemCount(bob, "sapling") == S.saplings0) {
+            if (c.t - S.t0 > 5.0) c.fail("the sapling was not planted on the host within 5 s");
+            return false;
+        }
+        c.eq("one sapling taken from bob", S.saplings0 - Host_ItemCount(bob, "sapling"), 1);
         NetClient_Disconnect(S.bob);
         return true;
     });

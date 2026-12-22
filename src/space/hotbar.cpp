@@ -5,6 +5,7 @@
 #include "multiblock.h"
 #include "uipalette.h"
 #include "playersession.h"
+#include "net.h" // gNetRole (#5305)
 #include "playerinput.h"
 #include "world.h" // GameFrameTime
 #include "toolwear.h"
@@ -417,7 +418,7 @@ bool Hotbar_PlantSapling() {
     if (!TerrainTool_LastHit(body, local, n) || !body) { GameUI_Toast("Aim at the ground to plant the sapling"); return false; }
     std::string why;
     if (!TerrainTool_PlantSaplingFor(inventory, *body, local, &why)) { GameUI_Toast(why.c_str()); Audio_Play(Sfx::Error, 0.3f); return false; }
-    GameUI_Toast("Planted a sapling");
+    if (gNetRole != NetRole::Client) GameUI_Toast("Planted a sapling"); // (#5305) joined: only requested
     Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
     return true;
 }

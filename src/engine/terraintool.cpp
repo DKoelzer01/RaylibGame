@@ -1000,7 +1000,6 @@ void TerrainTool_PlantRemoved(Planetoid& body, uint64_t id, double when, bool mi
 }
 bool TerrainTool_PlantSaplingFor(Inventory& inv, Planetoid& body, Vector3 local, std::string* why) {
     auto refuse = [&](const char* m) { if (why) *why = m; return false; };
-    if (gNetRole == NetRole::Client) return refuse("Only the host can plant trees for now");
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
     if (!pf || !body.trees || !body.edits) return refuse("Nothing grows here");
     if (inv.count("sapling") <= 0) return refuse("No sapling");
@@ -1009,6 +1008,11 @@ bool TerrainTool_PlantSaplingFor(Inventory& inv, Planetoid& body, Vector3 local,
     const Vector3 up = Vector3Scale(local, 1.0f / len);
     const VoxelMaterial m = body.materialAt(Vector3Subtract(local, Vector3Scale(up, 0.3f)));
     if (m != VoxelMaterial::Grass && m != VoxelMaterial::Regolith) return refuse("Saplings need soil: grass or dirt");
+    if (gNetRole == NetRole::Client) { // (#5305) the host plants from the inventory it keeps: a sow request with the sapling as its seed
+        if (!gSaplingRequest) return refuse("Can't plant here");
+        gSaplingRequest(body, local);
+        return true;
+    }
     uint64_t id = 0; Vector3 ground{};
     if (!PlantedLocate(*pf, *body.edits, local, id, ground) || Vector3Distance(ground, local) > 1.5f) return refuse("Can't plant there");
     std::vector<Plant> near;
