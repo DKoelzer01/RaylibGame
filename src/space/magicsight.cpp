@@ -137,6 +137,8 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "inventory.h"
 #include "netclient.h"      // (#2597) a joined client's cast
 #include "researchtab.h"    // (#2598) the HUD's spell plate: the team whose tome compiles it
+#include "research.h"       // (#3666) kInsightPerStudy
+#include "researchlabs.h"   // (#3666) a study gives research insight
 #include "spelleditor.h"    // SpellEditor_HudLine
 #include "spellfx.h"        // (#2770) the wind-up ring and the cast flash
 #include "spellicons.h"
@@ -483,6 +485,7 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
                     else {
                         QuestBook_Count("arcane_study"); // (#1250) the Arcane line
                         QuestBook_AtLeast("arcane_kinds", MagicDiscovery_NodeKindsStudied(s));
+                        ResearchInsight_Local(v * kInsightPerStudy); // (#3666) (a joined player's: Host_Study)
                     }
                     Tome_GrantStudy(to, target, v); // (#1251) its aspects
                     std::string gained;
