@@ -3,6 +3,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <sstream>
 #include <vector>
 
@@ -98,16 +99,24 @@ YardPlan Yards_Plan(const YardSet& set, uint64_t seed) {
         for (const Int3& u : used) if (u.x == x && u.y == y && u.z == z) return true;
         return false;
     };
-    // Every part goes through here, so a gate placed before its fence replaces that fence's cell.
+    // Every part goes through here, so a gate placed before its fence replaces that fence's cells.
+    // (x, y, z) is the lowest cell the part covers: a turned part's origin is not its cell.
+    std::vector<std::pair<Int3, CellShape>> fp;
     auto add = [&](PartType t, int x, int y, int z, int o, const std::string& mat) {
-        if (occupied(x, y, z)) return;
-        used.push_back({ x, y, z });
+        Plot::Footprint({ t, { 0, 0, 0 }, (uint8_t)o, 0 }, fp);
+        Int3 least = fp[0].first;
+        for (const auto& c : fp) least = { std::min(least.x, c.first.x), std::min(least.y, c.first.y), std::min(least.z, c.first.z) };
+        const Int3 at{ x - least.x, y - least.y, z - least.z };
+        for (const auto& c : fp) if (occupied(at.x + c.first.x, at.y + c.first.y, at.z + c.first.z)) return;
+        for (const auto& c : fp) used.push_back({ at.x + c.first.x, at.y + c.first.y, at.z + c.first.z });
         const int m = (!mat.empty() && IsShape(t)) ? std::max(0, BuildMaterialForItem(mat.c_str())) : 0;
-        plan.parts.push_back({ t, { x, y, z }, (uint8_t)o, (uint8_t)m });
+        plan.parts.push_back({ t, at, (uint8_t)o, (uint8_t)m });
     };
     auto matDefault = [](const std::string& kind) {
         return kind == "path" ? std::string("stone_brick") : kind == "heap" ? std::string("oak_log") : std::string();
     };
+    // A fence or gate is 2 cells long, along z at orient 0.
+    const int alongX = RotateOrientation(0, 1);
     for (const YardEntry& e : set.entries) {
         const std::string mat = !e.material.empty() ? e.material : matDefault(e.kind);
         const int x0 = e.x0, z0 = e.z0, x1 = e.x1, z1 = e.z1; // the entry's rectangle, in plot cells
@@ -116,10 +125,18 @@ YardPlan Yards_Plan(const YardSet& set, uint64_t seed) {
             for (int x = x0;; x += sx) { add(PartType::Slab, x, 0, z0, 0, mat); if (x == x1) break; }
             for (int z = z0;; z += sz) { add(PartType::Slab, x1, 0, z, 0, mat); if (z == z1) break; }
         } else if (e.kind == "fence") { // the rectangle's border only, its middle left open
-            for (int x = x0; x <= x1; ++x) for (int z = z0; z <= z1; ++z)
-                if (x == x0 || x == x1 || z == z0 || z == z1) add(PartType::Fence, x, 0, z, 0, mat);
+            // Even x start and even run lengths: the 2-cell pieces tile the sides and meet the gate (at x 0).
+            const int left = x0 - (x0 & 1), right = x1 + !(x1 & 1);
+            int near = z0, far = z1;
+            if ((far - near - 1) & 1) { // widen away from the gate's side
+                bool gateNear = false;
+                for (const YardEntry& g : set.entries) gateNear = gateNear || (g.kind == "gate" && g.z0 == z0);
+                if (gateNear) ++far; else --near;
+            }
+            for (int x = left; x < right; x += 2) { add(PartType::Fence, x, 0, near, alongX, mat); add(PartType::Fence, x, 0, far, alongX, mat); }
+            for (int z = near + 1; z < far; z += 2) { add(PartType::Fence, left, 0, z, 0, mat); add(PartType::Fence, right, 0, z, 0, mat); }
         } else if (e.kind == "gate") {
-            add(PartType::Gate, e.x0, 0, e.z0, 0, mat);
+            add(PartType::Gate, e.x0, 0, e.z0, alongX, mat);
         } else if (e.kind == "heap") { // a loose pile: tries around the spot, then the patch filled row-major
             const int spread = 2 + e.n / 2;
             for (int i = 0; i < e.n; ++i) {
@@ -223,5 +240,34 @@ TEST(Yards, HeapFillsWhenCrowded) {
         for (const Part& pa : p.parts) if (pa.type == PartType::Cube) ++cubes;
         EXPECT_EQ(cubes, 5) << "seed " << seed;
     }
+}
+
+TEST(Yards, FenceRunsAlongItsSides) {
+    for (int x0 : { -8, -7 })
+        for (int z0 : { -6, -5 }) {
+            YardSet s;
+            s.name = "pen";
+            s.entries.push_back({ "gate", "", 0, 0, z0, 0, 0, 0, 0, "" });
+            s.entries.push_back({ "fence", "", x0, 0, z0, 8, 2, 0, 0, "" });
+            const YardPlan p = Yards_Plan(s, 1);
+            std::vector<std::pair<Int3, CellShape>> fp;
+            std::set<std::pair<int, int>> cells;
+            for (const Part& pa : p.parts) {
+                Plot::Footprint(pa, fp);
+                for (const auto& c : fp) if (c.first.y == 0) EXPECT_TRUE(cells.insert({ c.first.x, c.first.z }).second); // no overlap
+            }
+            int lx = 99, hx = -99, lz = 99, hz = -99;
+            for (const auto& c : cells) { lx = std::min(lx, c.first); hx = std::max(hx, c.first); lz = std::min(lz, c.second); hz = std::max(hz, c.second); }
+            EXPECT_LE(lx, x0); EXPECT_GE(hx, 8);
+            // The border of that box, unbroken, and nothing inside it.
+            EXPECT_EQ((int)cells.size(), 2 * (hx - lx + 1) + 2 * (hz - lz - 1)) << x0 << " " << z0;
+            for (const auto& c : cells) EXPECT_TRUE(c.first == lx || c.first == hx || c.second == lz || c.second == hz);
+            // Each board stands along its side: thin across it.
+            for (const Part& pa : p.parts) {
+                Plot::Footprint(pa, fp);
+                const bool xSide = fp[0].first.z == lz || fp[0].first.z == hz;
+                EXPECT_NE(xSide ? fp[0].second.n[0].z : fp[0].second.n[0].x, 0.0f);
+            }
+        }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
