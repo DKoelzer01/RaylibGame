@@ -9,8 +9,7 @@ unblocked item in docs/queues/<area>.txt refuses) and the announce-phrase check;
 Differences from the .ps1: (1) a Linux lane checkout (/lanes/<name>/repo or /lanes/<name>/wt/<task>) also counts as a topic
 session (LANE_RE); (2) no stand-down for the Windows user-level runner; (3) TEMP is $TEMP or /tmp (the rule of tools/cw-wait.sh), not $TMPDIR;
 (4) the same gh lookups (issue state, run status) as the .ps1, all inside one 8 s budget (the hook timeout is 10 s), failing open;
-(5) a lane checkout's stop-all-work file is <lane>/repo/build/stop-all-work;
-(6) a final line "Next check|wake|run: <time>" is a schedule, not announced work (the .ps1 still refuses it).
+(5) a lane checkout's stop-all-work file is <lane>/repo/build/stop-all-work.
 Test hooks (same names as the .ps1 tests): RAYLIBGAME_STOP_ALL_FILE, RAYLIBGAME_STOP_GUARD_OPEN, RAYLIBGAME_STOP_GUARD_LIVE.
 """
 import datetime
