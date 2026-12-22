@@ -845,10 +845,8 @@ void Scene::drawScene(int gamestate) {
     // Cascades: the near one's matrix; each cascade's texel in metres and the depth range (the bias
     // is sized from them: a texel's worth along the normal, and a slope term in depth units).
     SetShaderValueMatrix(s, GetShaderLocation(s, "lightSpaceNear"), lightSpaceNear);
-    const float shadowTexels[2] = { 2.0f * shadowNearHalfExtent / SHADOW_MAP_SIZE, 2.0f * shadowHalfExtent / SHADOW_MAP_SIZE };
-    SetShaderValue(s, GetShaderLocation(s, "shadowTexel"), shadowTexels, SHADER_UNIFORM_VEC2);
-    const float shadowDepthRange[2] = { sunDistance * 2.0f - 1.0f, shadowFarDistance * 2.0f - 1.0f }; // near, far (#4840)
-    SetShaderValue(s, GetShaderLocation(s, "shadowDepthRange"), shadowDepthRange, SHADER_UNIFORM_VEC2);
+    const auto shadowBox = ShadowBoxUniforms(shadowNearHalfExtent, shadowHalfExtent, sunDistance, shadowFarDistance, SHADOW_MAP_SIZE);
+    for (const ShadowVecUniform& u : shadowBox) SetShaderValueV(s, GetShaderLocation(s, u.name), u.value, u.type, u.count);
     {   // #138: the wide terrain cascade (its matrix, texel and depth range; off: wideShadowOn 0)
         const int on = (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
         SetShaderValue(s, GetShaderLocation(s, "wideShadowOn"), &on, SHADER_UNIFORM_INT);
@@ -1149,11 +1147,8 @@ void Scene::drawScene(int gamestate) {
             rlEnableTexture(shadowNear.depth.id);
             rlSetUniform(GetShaderLocation(sh, "shadowMapNear"), &slotNear, RL_SHADER_UNIFORM_INT, 1);
             rlSetUniformMatrix(GetShaderLocation(sh, "lightSpaceNear"), lightSpaceNear);
-            const float texels[2] = { 2.0f * shadowNearHalfExtent / SHADOW_MAP_SIZE, 2.0f * shadowHalfExtent / SHADOW_MAP_SIZE };
-            rlSetUniform(GetShaderLocation(sh, "shadowTexel"), texels, RL_SHADER_UNIFORM_VEC2, 1);
-            const float shadowDepthRange[2] = { sunDistance * 2.0f - 1.0f, shadowFarDistance * 2.0f - 1.0f }; // near, far (#4840)
-            rlSetUniform(GetShaderLocation(sh, "shadowDepthRange"), shadowDepthRange, RL_SHADER_UNIFORM_VEC2, 1);
-            const int res = shadowMap.depth.width;
+            for (const ShadowVecUniform& u : shadowBox) rlSetUniform(GetShaderLocation(sh, u.name), u.value, u.type, u.count);
+            const int res = gFoliageSunShadowsOff ? 0 : shadowMap.depth.width;
             rlSetUniform(GetShaderLocation(sh, "shadowMapResolution"), &res, RL_SHADER_UNIFORM_INT, 1);
             float lamp[4] = { 0, 0, 0, 0 }, target[4] = { 0, 0, 0, 0 };
             if (lights.size() > 1 && lights[1].enabled && lights[1].type == LIGHT_SPOT) {
@@ -1698,6 +1693,25 @@ TEST(ShadowCascadeClip, NearKeepsTodaysValuesFarGetsItsOwn) {
     world.shadowFarDistance = 2000.0f;
     EXPECT_FLOAT_EQ(world.sunDistance, 500.0f);
     EXPECT_FLOAT_EQ(world.shadowFarDistance, 2000.0f);
+}
+
+// (#4840) What the foliage and terrain shaders are given matches what shadow.glsl declares: one vec2 each.
+TEST(ShadowBoxUniforms, MatchTheShaderDeclarations) {
+    std::ifstream f("resources/shadow.glsl");
+    ASSERT_TRUE(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string glsl = ss.str();
+    for (const ShadowVecUniform& u : ShadowBoxUniforms(50.0f, 200.0f, 500.0f, 2000.0f, 2048)) {
+        EXPECT_NE(glsl.find(std::string("uniform vec2 ") + u.name + ";"), std::string::npos) << u.name;
+        EXPECT_EQ(u.type, SHADER_UNIFORM_VEC2) << u.name;
+        EXPECT_EQ(u.count, 1) << u.name << ": count is vec2s, not floats";
+        EXPECT_GT(u.value[0], 0.0f) << u.name;
+        EXPECT_GT(u.value[1], u.value[0]) << u.name;
+    }
+    const auto u = ShadowBoxUniforms(50.0f, 200.0f, 500.0f, 2000.0f, 2048);
+    EXPECT_FLOAT_EQ(u[1].value[0], 999.0f);
+    EXPECT_FLOAT_EQ(u[1].value[1], 3999.0f);
 }
 
 // (#4854) The sky lookup counts mirror the haze loop and the dome block.

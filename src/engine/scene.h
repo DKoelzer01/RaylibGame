@@ -59,6 +59,17 @@ void SetShadowCompare(unsigned int depthTexture, bool on); // shadow maps: hardw
 struct CascadeClip { float distance; float clipNear; float clipFar; float depthRange; };
 inline CascadeClip CascadeClipFor(float distance) { return { distance, 1.0f, distance * 2.0f, distance * 2.0f - 1.0f }; }
 
+// (#4840) The shadow box's vec2 uniforms (shadow.glsl), x near and y far cascade, as the terrain and the foliage shaders
+// both get them. Data, so a unit test holds type and count against the GLSL: a wrong one is only a GL error at run time
+// (the value stays 0 and the sun shadows are gone), which the null GL in CI cannot see.
+struct ShadowVecUniform { const char* name; float value[2]; int type; int count; };
+inline std::array<ShadowVecUniform, 2> ShadowBoxUniforms(float nearHalfExtent, float farHalfExtent, float nearDistance, float farDistance, int mapSize) {
+    return { { { "shadowTexel", { 2.0f * nearHalfExtent / mapSize, 2.0f * farHalfExtent / mapSize }, SHADER_UNIFORM_VEC2, 1 },
+               { "shadowDepthRange", { CascadeClipFor(nearDistance).depthRange, CascadeClipFor(farDistance).depthRange }, SHADER_UNIFORM_VEC2, 1 } } };
+}
+// render/foliage-shadows: the shaders bound as foliage (grass, trees, parts, water) read "shadows off"; the terrain keeps them.
+inline bool gFoliageSunShadowsOff = false;
+
 class Scene {
     public:
         std::string name; // Name of the scene
