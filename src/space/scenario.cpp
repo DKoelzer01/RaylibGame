@@ -936,9 +936,25 @@ void ScenarioCtx::dumpRegionChecksums(const std::string& when) {
 
 // ---- Visual checks against baselines (#870 visual tier) ----
 std::string Scenario_RunDir() { return R.runDir; }
+namespace {
+// (#4997) RAYLIBGAME_BASELINES if set; else the share's folder when the share's media store is there; else baselines/ in
+// the results folder (a Linux box has no //DEWEYSERVER, and every shot failed with "could not write the baseline").
+std::string PickBaselineDir(const char* env, const std::string& share, const std::string& outDir) {
+    if (env && *env) return env;
+    std::error_code ec;
+    if (fs::is_directory(fs::path(share).parent_path(), ec)) return share;
+    return outDir + "/baselines";
+}
+}
 std::string Scenario_BaselineDir() {
-    const char* e = getenv("RAYLIBGAME_BASELINES");
-    return e && *e ? e : "//DEWEYSERVER/files/claude-media/raylib-baselines";
+    static const std::string dir = [] {
+        const std::string share = "//DEWEYSERVER/files/claude-media/raylib-baselines";
+        const char* env = getenv("RAYLIBGAME_BASELINES");
+        const std::string picked = PickBaselineDir(env, share, R.outDir);
+        if (!(env && *env) && picked != share) printf("scenario: %s is unreachable; shot baselines in %s\n", share.c_str(), picked.c_str());
+        return picked;
+    }();
+    return dir;
 }
 namespace {
 // (#2461) Copy `from` over `to`: MinGW's libstdc++ copy_file(overwrite_existing) fails with "File exists" on Windows, so the
@@ -1130,6 +1146,16 @@ TEST(Scenario, ReplaceFileOverwrites) {
     fclose(f);
     EXPECT_STREQ(buf, "new");
     fs::remove_all(dir, ec);
+}
+// (#4997) An unreachable share falls back to the results folder; the env var and a reachable share are kept.
+TEST(Scenario, BaselineDirFallback) {
+    std::error_code ec;
+    const std::string there = (fs::temp_directory_path(ec) / "raylib-baselines").string(); // its parent exists
+    const std::string gone = (fs::temp_directory_path(ec) / "raylibgame_no_share" / "raylib-baselines").string();
+    EXPECT_EQ(PickBaselineDir("mine", gone, "out"), "mine");
+    EXPECT_EQ(PickBaselineDir(nullptr, there, "out"), there);
+    EXPECT_EQ(PickBaselineDir(nullptr, gone, "out"), "out/baselines");
+    EXPECT_EQ(PickBaselineDir("", gone, "out"), "out/baselines");
 }
 // (#3408) The PC runner skips scenarios that look at the screen; the server GPU job runs only those.
 TEST(ScenarioPictures, FilterModes) {

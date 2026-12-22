@@ -22,5 +22,7 @@ fail (`art.gotcha-shot-tolerance`). A failed comparison writes `<name>_diff.png`
   written, e.g. the share is offline).
 - `RAYLIBGAME_BASELINES` (a path): the baseline directory. Default `//DEWEYSERVER/files/claude-media/raylib-baselines`
   (= `Z:\claude-media\raylib-baselines`). Baselines are not in git.
+  When unset and the share is unreachable (Linux), `<results folder>/baselines` (`--scenario-out`), logged; a new
+  results folder has no baselines, so its shots are recorded, not compared (#4997).
 
 Who confirms: nobody (a test switch). Look at the shot before an update and say so in the PR.
