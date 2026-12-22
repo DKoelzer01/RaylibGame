@@ -28,15 +28,15 @@ Sec Section(const PlanetField& f, Vector3 d, Vector3 side, float wl) {
     Sec out;
     for (int k = 0; k < 2; ++k) {
         const float sg = k ? 1.0f : -1.0f;
-        float g[180];
+        float g[640];
         int n = 0;
         auto G = [&](int i) { while (n <= i) { g[n] = at(c + sg * n); ++n; } return g[i]; };
         int toe = -1;
         for (int i = 0; i <= 80 && toe < 0; ++i) if (G(i) > wl + 1.0f) toe = i;
         if (toe < 0) { out.s[k].open = true; continue; }
         int rim = -1;
-        for (int i = toe + 1; i <= 155 && rim < 0; ++i) if (G(i + 15) - G(i) < 3.0f) rim = i;
-        if (rim < 0) { rim = 155; out.s[k].open = true; }
+        for (int i = toe + 1; i <= 600 && rim < 0; ++i) if (G(i + 15) - G(i) < 3.0f) rim = i;
+        if (rim < 0) { rim = 600; out.s[k].open = true; }
         for (int i = rim, end = rim + 6; i <= end; ++i) if (G(i) > G(rim) + 0.5f) rim = i; // the top of that last step
         Side& s = out.s[k];
         s.rimX = sg * rim + c;
@@ -185,7 +185,7 @@ SCENARIO("world/gorge-shot") {
         const Gorge g = Measure(*c.field, *net, f, false);
         Print("SHOT", 0, g);
         const float wl = f.top - f.drop, H = std::max({ g.hL, g.hR, f.drop, 10.0f });
-        const float back = std::clamp(2.5f * H, 60.0f, 130.0f);
+        const float back = std::clamp(2.0f * H, 70.0f, 500.0f);
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
         const Vector3 e = Vector3Normalize(f.lip + f.down * (back / R) + side * (0.35f * back / R));
         const float eh = std::max(wl + H + 0.35f * back, c.field->elevation(e, 0.0f) + 8.0f);
