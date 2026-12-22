@@ -580,16 +580,41 @@ jobs:
           [ "$parts" -lt 1 ] && parts=1
           [ "$parts" -gt 8 ] && parts=8
           names() { "$OUT/bin/game" --scenario-list "$1" 2> /dev/null | grep -E '^[A-Za-z0-9_.-]+/' | awk '{print $1}' || true; }
+          # TEMPORARY: the whole list no longer fits the step's time on this runner, so a schedule run takes a fifth of it,
+          # by UTC day since 1970 (name k of the list runs when k % 5 == day % 5). The `passed` job skips such a run.
+          fifth=0
+          [ "$GITHUB_EVENT_NAME" != schedule ] || fifth=1
           sels=()
-          if [ "$parts" -eq 2 ]; then sels=("${p1[1]}" "${p2[1]}")
-          elif [ "$parts" -eq 1 ]; then sels=("${p1[1]},${p2[1]}")
+          if [ "$fifth" = 0 ] && [ "$parts" -eq 2 ]; then sels=("${p1[1]}" "${p2[1]}")
+          elif [ "$fifth" = 0 ] && [ "$parts" -eq 1 ]; then sels=("${p1[1]},${p2[1]}")
           else
             mapfile -t all < <(names "${p1[1]},${p2[1]}")
+            if [ "$fifth" = 1 ]; then
+              total=${#all[@]}
+              day=$(($(date -u +%s) / 86400))
+              d=$((day % 5))
+              mapfile -t all < <(printf '%s\n' "${all[@]}" | awk -v d="$d" 'NF && NR % 5 == d')
+              echo "headless scenarios: fifth $((d + 1)) of 5, ${#all[@]} of $total scenarios (UTC day $day); the others did not run" | tee -a "$GITHUB_STEP_SUMMARY"
+              if [ ${#all[@]} -gt 0 ]; then echo "selected ${#all[@]}: first ${all[0]}, last ${all[-1]}"; fi
+            fi
             # none means the listing broke: no part would start and the step would pass with nothing run
             if [ ${#all[@]} -eq 0 ]; then echo "::error::headless scenarios: the listing found none"; echo "scenarios-1.log 1 0" > rc-part1.txt; exit 1; fi
             for ((n = 0; n < parts; n++)); do sels+=(""); done
             for ((i = 0; i < ${#all[@]}; i++)); do n=$((i % parts)); sels[$n]+="${sels[$n]:+,}${all[$i]}"; done
           fi
+          # (#5453) The step's own timeout leaves the game processes running. At 6900 of its 7200 s, end the processes this
+          # step started: those with its marker in their environment (never by name). A part cut this way stays "started".
+          export RAYLIBGAME_STEP_MARK="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-headless"
+          rm -f step-limit
+          end_marked() {
+            for f in /proc/[0-9]*/environ; do
+              if grep -qzxF "RAYLIBGAME_STEP_MARK=$RAYLIBGAME_STEP_MARK" "$f" 2> /dev/null; then
+                p=${f#/proc/}; kill -"$1" "${p%/environ}" 2> /dev/null || true
+              fi
+            done
+          }
+          ( while [ $SECONDS -lt 6900 ]; do sleep 5; done; : > step-limit; end_marked TERM; sleep 10; end_marked KILL ) > /dev/null 2>&1 &
+          watchdog=$!
           pids=()
           # (#4058) Gate the launch on the box being quiet, like the join step (#2720): wait until fewer than 8 of the
           # machine's cores are busy (at most WAIT_LOAD_S s), then launch anyway - a loaded box stalls the sim clocks (#2690),
@@ -605,12 +630,16 @@ jobs:
             ( bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
                 --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/part$n" > scenarios-$n.log 2>&1 \
                 && rc=0 || rc=$? # (the subshell inherits -e: a bare failing command would end it before rc is written)
-              echo "scenarios-$n.log $rc $plan" > rc-part$n.txt; exit $rc ) &
+              state=$rc; [ ! -f step-limit ] || state=started # ended by the limit: did not finish
+              echo "scenarios-$n.log $state $plan" > rc-part$n.txt; exit $rc ) &
             pids+=($!)
           done
           set +e
           ok=1; codes=""
           for ((n = 1; n <= ${#pids[@]}; n++)); do wait ${pids[$((n - 1))]}; rc=$?; codes+=" part $n: exit $rc;"; [ $rc -eq 0 ] || ok=0; done
+          # past the limit the watchdog still has its KILL pass to do; before it, it is only waiting
+          if [ -f step-limit ]; then wait $watchdog; echo "::error::headless scenarios: the time limit ended the game processes"
+          else kill $watchdog 2> /dev/null; fi
           set -e
           for ((n = 1; n <= ${#pids[@]}; n++)); do
             echo "--- part $n ---"
@@ -1021,11 +1050,13 @@ jobs:
   # (#2219, user 2026-11-28) A batch or full run that passed (known failures allowed: 0 NEW in the CPU and GPU jobs' marks) covers
   # its commit: the commit status self-hosted/passed, which the next timed batch's plan skips on (tools/ci/ci_plan.sh). A
   # failed, cancelled or unfinished run posts nothing, so the next batch runs that commit again. The nightly never skips.
+  # A schedule run posts nothing either: it runs only a fifth of the headless scenarios (see that step).
   passed:
     name: Mark the commit as passed (the timed batch's skip)
     needs: [plan, package, linux-cpu, linux-gpu, regression]
     if: >-
       ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' && needs.plan.outputs.sha != ''
+      && github.event_name != 'schedule'
       && needs.package.result == 'success'
       && (needs.linux-cpu.result == 'success' || (needs.linux-cpu.result == 'failure' && needs.linux-cpu.outputs.new == '0' && needs.linux-cpu.outputs.known != '0' && needs.linux-cpu.outputs.known != ''))
       && (needs.linux-gpu.result == 'success' || needs.linux-gpu.result == 'skipped' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
