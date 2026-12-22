@@ -195,6 +195,7 @@ bool PickReaches(ScenarioCtx& c) {
             const int i = (int)(rng() % gLinks.size());
             const auto& l = gLinks[i];
             if (l.inLake || l.lb <= 0.5f) continue;
+            if (fabsf(Lat(Vector3Normalize(l.a))) > 60.0f) continue; // no polar snowfields
             const Path path = Trace(*net, i, l.a, l.la, 1000.0f);
             if (path.lake || path.length() < 1000.0f) continue;
             Vector3 pos, tan;
