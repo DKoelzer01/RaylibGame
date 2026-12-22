@@ -17,6 +17,7 @@
 #include "plots.h"
 #include "rocket.h"
 #include "station.h"
+#include "survival.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -393,7 +394,54 @@ static void LunaLanding(ScenarioDef& s) {
     });
 }
 
+// space/luna-lander (#1276): the whole lander trip. rocket/luna-landing's steps, then: leave the cockpit, stand on Luna, board
+// the landed rocket again and take off with the Ascent autopilot. The suit is kept alive (Luna has no air; the suit is not
+// what is tested). Leaving and boarding go through Rocket_Exit / Rocket_Board, not the E key.
+static void LunaLander(ScenarioDef& s) {
+    LunaLanding(s);
+    static double stillAt = -1.0;
+    s.step("leave the rocket and stand on Luna", 90.0, [](ScenarioCtx& c) {
+        survival.vacuumTime = 0.0f; survival.oxygen = 100.0f;
+        if (Rocket_Boarded()) {
+            stillAt = -1.0;
+            if (!c.check("left the cockpit on Luna", Rocket_Exit(c.world))) return true;
+            return false;
+        }
+        c.waitingFor("standing on Luna for 1 s");
+        if (!(player.grounded && player.nearest == S.luna && WorldIdle())) { stillAt = -1.0; return false; }
+        if (stillAt < 0.0) stillAt = c.t;
+        if (c.t - stillAt < 1.0) return false;
+        c.check("alive on Luna", !survival.dead);
+        return true;
+    });
+    s.step("board again and take off", 120.0, [](ScenarioCtx& c) {
+        survival.vacuumTime = 0.0f; survival.oxygen = 100.0f;
+        Planetoid& m = *S.luna;
+        if (!Rocket_Boarded()) {
+            Plot* rocket = nullptr;
+            if (m.plots)
+                for (auto& pl : m.plots->plots)
+                    for (const Part& p : pl->parts) if (p.type == PartType::Cockpit) rocket = pl.get();
+            if (!c.check("the landed rocket is a plot on Luna", rocket != nullptr)) return true;
+            if (!c.check("boarded it again", Rocket_Board(c.world, m, *rocket))) return true;
+            const RocketStats st = Rocket_Stats(*rocket, &m);
+            if (!c.check("ready to launch from Luna", st.ready, st.ready ? "ready" : st.missing.front().c_str())) return true;
+            Rocket_SetAutopilot(RocketAutopilot::Ascent, 45000.0); // what P does
+            S.t0 = c.T;
+            return false;
+        }
+        const RocketTelemetry t = Rocket_Telemetry(c.world);
+        c.waitingFor(TextFormat("1 km above Luna (%.0f m, %.1f m/s up)", t.groundAltitude, t.verticalSpeed));
+        if (t.state != RocketState::Flying || t.groundAltitude < 1000.0) return false;
+        c.note(TextFormat("%.0f s after boarding: %.0f m up, %.1f m/s up, fuel %.0f kg, %d parts broken", c.T - S.t0, t.groundAltitude, t.verticalSpeed, t.fuel, t.damage));
+        c.check("took off from Luna and climbed past 1 km", t.body == m.name && t.verticalSpeed > 0.0);
+        c.check("no part broke on the way up", t.damage == 0, TextFormat("%d broken", t.damage));
+        return true;
+    });
+}
+
 SCENARIO("rocket/luna-landing") { LunaLanding(s); }
+SCENARIO("space/luna-lander") { LunaLander(s); }
 SCENARIO("rocket/frame-save") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; FrameSave(s); s.tags = { "frames", "saves", "local" }; }
 SCENARIO("rocket/orbit-closure") { OrbitClosure(s); }
 SCENARIO("rocket/orbit-closure-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; OrbitClosure(s); s.tags = { "pose", "local" }; }

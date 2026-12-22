@@ -19,7 +19,7 @@ Jobs, in order:
 - **Static checks** (`static`, ubuntu-24.04, 5 min): finds the base commit (`HEAD^1` for a PR, the previous tip for a
   push), decides `code=true|false`, then runs `bash tools/ci/static_checks.sh "$BASE"`. `code=false` when every changed
   file is Markdown, under `docs/`, a root-level png/jpg/gif, under `.claude/` or `LICENSE`: the builds are skipped.
-- **Windows build + unit tests (w64devkit)** (`windows`, windows-2025, 60 min): w64devkit 2.0.0 (SHA-256 pinned in
+- **Windows build + unit tests (w64devkit)** (`windows`, windows-2025, 100 min; the unit test step 35 min): w64devkit 2.0.0 (SHA-256 pinned in
   the workflow's `env`), `game` and `game_tests`, then the unit tests and a crash-entry check of `log.txt`.
 - **Linux build + unit tests (headless server, GNS)** (`linux`, ubuntu-24.04, 45 min): the same, plus a dedicated
   server smoke test and a sandbox-world join test on the null GL. The join test step is `continue-on-error`: it only

@@ -610,7 +610,7 @@ bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, c
 
 bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv*>& kvs, const std::vector<int32_t>& tokens,
                         const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
-                        std::vector<std::vector<float>>* logitsOut) {
+                        std::vector<std::vector<float>>* logitsOut, LlmPool* pool) {
     if (!logitsOut) return false;
     const size_t R = kvs.size();
     if (R == 0 || tokens.size() != R || adapterIds.size() != R) return false;
@@ -626,7 +626,7 @@ bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv
         const LlmAdapter* ad = nullptr;
         if (id != 0) ad = adapters[id - 1];
         // A failed row leaves its logits empty (never resized); later rows still run.
-        if (!Llm_ForwardToken(m, path, kvs[r], tokens[r], &(*logitsOut)[r], nullptr, ad)) allOk = false;
+        if (!Llm_ForwardToken(m, path, kvs[r], tokens[r], &(*logitsOut)[r], nullptr, ad, nullptr, pool)) allOk = false;
     }
     return allOk;
 }
