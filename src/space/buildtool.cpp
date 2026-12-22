@@ -3,6 +3,7 @@
 #include "machinetiers.h"
 #include "machineact.h"
 #include "buildtool.h"
+#include "settlementrooms.h"
 #include "belttool.h"
 #include "translucent.h"
 #include "researchgate.h"
@@ -11,6 +12,7 @@
 #include "survival.h"
 #include "farming.h"
 #include "audio.h"
+#include "spacesounds.h"
 #include "gamerng.h"
 #include "events.h" // (#4308) Events_MeteoriteLoot
 #include "gameui.h"
@@ -134,6 +136,7 @@ namespace {
         Planetoid* body = nullptr;
         Plot* plot = nullptr;           // existing plot to place into (null: start a new one)
         Vector3 newOrigin{};            // body-local, for a new plot
+        Vector3 facing{};
         Part part{};
         bool canPlace = false;
         Plot* removePlot = nullptr;
@@ -142,6 +145,28 @@ namespace {
 
     // A throwaway plot frame for previewing a new plot's first part.
     Plot preview;
+
+    float viewYaw = 0.0f;                      // (#1771) R/V turns the next new plot's frame about up
+    constexpr float kPlotYawStep = 0.2617994f; // 15 degrees in rad
+    // (#1771) ld (body-local view dir) on the tangent plane at up, turned about up by viewYaw;
+    // empty when the view is near-vertical (createAt keeps the cardinal frame).
+    Vector3 ViewFacing(const Vector3& ld, const Vector3& up) {
+        const Vector3 fwd = Vector3Subtract(ld, Vector3Scale(up, Vector3DotProduct(ld, up)));
+        if (Vector3Length(fwd) < 0.1f) return {};
+        const Vector3 f = Vector3Normalize(fwd);
+        return Vector3Normalize(Vector3Add(Vector3Scale(f, cosf(viewYaw)), Vector3Scale(Vector3CrossProduct(up, f), sinf(viewYaw))));
+    }
+    // (#1771) The frame PlotSet::createAt builds from a facing (plots.cpp:1890-1899).
+    void PlotFrameFor(const Vector3& up, const Vector3& facing, Vector3& east, Vector3& north) {
+        const Vector3 fwd = Vector3Subtract(facing, Vector3Scale(up, Vector3DotProduct(facing, up)));
+        if (Vector3Length(fwd) >= 0.1f) east = Vector3Normalize(Vector3CrossProduct(fwd, up));
+        else {
+            east = Vector3CrossProduct({ 0, 1, 0 }, up);
+            if (Vector3Length(east) < 0.1f) east = { 1, 0, 0 };
+            east = Vector3Normalize(east);
+        }
+        north = Vector3CrossProduct(up, east);
+    }
 
     Vector3 PlotDir(const Plot& p, Int3 v) {
         return Vector3Add(Vector3Add(Vector3Scale(p.east, (float)v.x), Vector3Scale(p.up, (float)v.y)), Vector3Scale(p.north, (float)v.z));
@@ -557,6 +582,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     RecheckLocal(body, plot); // (#1429 PR 3) a part in a structure's air cell, or in the way
     if (claim) {
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));
+        PlotSet::MarkFounded(plot); // (#5422) a banner claims a generated plot too
         GameUI_Toast(TextFormat("Claimed the land %.0f m across around the banner (the map shows it)", kClaimBannerAcross[ClaimBannerTier(t)]));
     }
     BuildTool_CountArcaneTable(part);
@@ -616,6 +642,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (part < 0) { breakHeld = 0.0f; breakPart = -1; return; }
     breakAiming = true;
     if (!gPrimaryLatch.allows(in.down(Act::Primary))) { breakHeld = std::min(breakHeld, 0.0f); breakPart = -1; return; } // (#895: not after a break, until pressed again)
+    if (const Contraption* drive = Contraption_Find(body->netId, hitPlot->id, part); drive && drive->state != kContraptionIdle) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast("The drive is holding a moving load"); return; } // (#3839)
     if (PartUnbreakable(hitPlot->parts[part])) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast(GateLocked(hitPlot->parts[part]) ? "Locked: it needs a dungeon key" : hitPlot->parts[part].type == PartType::Lever ? "The lever will not come loose" : "The portcullis is too heavy to break: look for a lever"); return; } // (#1641) a vault door, a portcullis or a lever: not broken
     if (hitPlot != breakPlot || part != breakPart) { breakPlot = hitPlot; breakPart = part; breakHeld = std::max(breakHeld, 0.0f); }
     breakHeld += GameFrameTime();
@@ -720,6 +747,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             buildTool.orientManual = true; // the orientation sticks from now on (#196); it starts from the automatic one shown
             buildTool.autoPart = buildTool.part;
             buildTool.orient = RotateOrientation(buildTool.orient, in.hit(Act::Rotate) ? 1 : 0);
+            viewYaw += (in.hit(Act::Rotate) ? kPlotYawStep : -kPlotYawStep);
         }
     }
     Planetoid* body = player.nearest;
@@ -830,10 +858,8 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             // the middle of the part's bottom face sits on the aim point.
             static Plot frame;
             frame.up = Vector3Normalize(ground);
-            frame.east = Vector3CrossProduct({ 0, 1, 0 }, frame.up);
-            if (Vector3Length(frame.east) < 0.1f) frame.east = { 1, 0, 0 };
-            frame.east = Vector3Normalize(frame.east);
-            frame.north = Vector3CrossProduct(frame.up, frame.east);
+            aim.facing = gBuildToolNetEdit ? Vector3{} : ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V; joined: cardinal (NewPlot carries no facing, the server and clients both make the cardinal frame)
+            PlotFrameFor(frame.up, aim.facing, frame.east, frame.north);
             faceToward(towardViewer(frame));
             aim.part.origin = { 0, 0, 0 };
             fp.clear();
@@ -865,7 +891,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         Plot* target = aim.plot;
         if (!target) {
             if (!body->plots) body->plots = std::make_unique<PlotSet>();
-            target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
+            target = body->plots->found(aim.newOrigin, aim.facing);
         }
         std::string missing;
         // (#1018) What can't be paid for stays as ghosts, built from the inventory when you come by; placing the same
@@ -879,22 +905,23 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         }
         GameUI_Toast(missing.empty() ? TextFormat("Placed %d parts of %s", n, bp->name.c_str())
                                      : TextFormat("Placed %d parts; the rest are ghosts, built when you come by with %s (place again to cancel)", n, missing.c_str()));
-        if (n > 0) Audio_Play(Sfx::Build, 0.5f, 1.0f);
+        if (n > 0) { Audio_Play(Sfx::Build, 0.5f, 1.0f); viewYaw = 0.0f; }
         return;
     }
     if (in.hit(Act::Secondary) && aim.canPlace) {
         Plot* target = aim.plot;
         if (!target) {
             if (!body->plots) body->plots = std::make_unique<PlotSet>();
-            target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
+            target = body->plots->found(aim.newOrigin, aim.facing);
         }
-        if (BuildTool_Place(*body, *target, aim.part, true)) { Audio_Play(Sfx::Build, 0.5f, 1.2f); BuildTool_NotePlacedByPlayer(*body, *target, aim.part); }
+        if (BuildTool_Place(*body, *target, aim.part, true)) { Audio_Play(Sfx::Build, 0.5f, 1.2f); BuildTool_NotePlacedByPlayer(*body, *target, aim.part); viewYaw = 0.0f; }
     } // LMB on a part: UpdateBreak (a short hold)
 }
 
 void BuildTool_Draw3D(Scene& world) {
     DrawStructureGhosts(world); // (#1429 PR 5) in build mode or out: the parts go in with the build tool
     BeltTool_Draw3D(world);     // (#2054) the conveyor in build mode: the belts laid and the run being dragged
+    if (buildTool.active) Settlement_DrawRoomOutlines(world); // (#3775) aimed at anything or not, conveyor or not
     if (BeltTool_On()) return;
     if (!buildTool.active || !aim.body) return;
     Planetoid& body = *aim.body;
@@ -902,10 +929,7 @@ void BuildTool_Draw3D(Scene& world) {
     if (!frame) {
         preview.origin = DVec3(aim.newOrigin);
         preview.up = Vector3Normalize(aim.newOrigin);
-        preview.east = Vector3CrossProduct({ 0, 1, 0 }, preview.up);
-        if (Vector3Length(preview.east) < 0.1f) preview.east = { 1, 0, 0 };
-        preview.east = Vector3Normalize(preview.east);
-        preview.north = Vector3CrossProduct(preview.up, preview.east);
+        PlotFrameFor(preview.up, aim.facing, preview.east, preview.north); // (#1771) the ghost's frame matches the plot to be made
         frame = &preview;
     }
     auto box = [&](const Plot& p, Int3 c, Color col) {
@@ -1017,6 +1041,7 @@ void BuildTool_DrawHUD() {
 namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
     bool machineAimPinned = false; // (#1796 tests) the aim is pinned: MachineInteract leaves machineAim alone
+    int partsHudDraws = 0, partsHudKinds = 0; // (#1796 tests) frames the controller's parts list drew, and its part rows in the last
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1043,8 +1068,10 @@ PartType BuildTool_AimedType() { return machineAim.part >= 0 ? machineAim.type :
 void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type) { // (#1796 tests) pin the aim on a placed part until BuildTool_TestAimClear()
     machineAim = MachineAim{ body, plot, part, type, Int3{ 0, 0, 0 } };
     machineAimPinned = true;
+    farmAim = FarmAim{}; // (a farm aim would draw its HUD instead)
 }
 void BuildTool_TestAimClear() { machineAimPinned = false; machineAim = MachineAim{}; } // (#1796 tests) release the pinned aim
+int BuildTool_TestPartsHudDraws(int& kinds) { kinds = partsHudKinds; return partsHudDraws; } // (#1796 tests)
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1084,6 +1111,7 @@ PlayerInput Focus_StripRmb(const PlayerInput& in, bool casts) { PlayerInput out 
 PlayerInput Focus_FilterRmb(const PlayerInput& in) { return Focus_StripRmb(in, Focus_CastsRmb()); }
 
 void Machine_Update(Scene& world, const PlayerInput& in) {
+    if (!gContraptionNotice) gContraptionNotice = [](const char* text) { GameUI_Toast(text); }; // (#3839)
     MachineInteract(world, in);
     // (#1429 PR 5) The wrench's ghost: the controller last aimed at with the wrench held, until the wrench is put away.
     if (Hotbar_Slot(Hotbar_Selected()) != "wrench") wrenchGhostOn = false;
@@ -1103,6 +1131,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
     if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     machineAim = MachineAim{};
     farmAim = FarmAim{};
+    Machines_ClearForgeCursor(); // (#5123) set again below while a session's anvil is aimed
     Planetoid* body = player.nearest;
     if (!body || player.flyMode) return;
     Vector3 dir, ld; DVec3 lo;
@@ -1234,24 +1263,28 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (open == -2) { GameUI_Toast("Interlocked: the other door of the lock is open"); Audio_Play(Sfx::Error, 0.5f); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*hb, *hp, edits);
         GameUI_Toast(open ? "The hatch swings open" : "The hatch seals shut");
-        Audio_Play(Sfx::Pickup, 0.4f, open ? 0.8f : 0.6f);
+        SpaceSound_Play(open ? SpaceCue::HatchOpen : SpaceCue::HatchShut);
         return;
     }
-    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) assembles the body around this anchor, or releases it. Local only (#3839): no net message
+    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) registers it as a drive, or releases it. Local only until slice (c)
         if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
         Planetoid* pb = Planetoid::find(machineAim.body);
         Plot* pp = pb && pb->plots ? pb->plots->byId(machineAim.plot) : nullptr;
         if (!pp || machineAim.part >= (int)pp->parts.size() || pp->parts[machineAim.part].type != PartType::Piston) return;
-        Contraption c;
-        bool registered = false;
-        for (const Contraption& reg : Contraption_All())
-            if (reg.netId == pb->netId && reg.plotId == pp->id && reg.anchor == machineAim.part) { c = reg; registered = true; break; }
-        if (registered) {
+        if (const Contraption* reg = Contraption_Find(pb->netId, pp->id, machineAim.part)) {
+            if (reg->state != kContraptionIdle) { GameUI_Toast("The drive is holding a moving load"); return; }
+            if (reg->progress != 0) { GameUI_Toast("The drive is extended: cut its power and let it come back first"); return; }
+            Contraption c = *reg;
             Contraption_Disassemble(*pp, c);
             GameUI_Toast("Released");
-        } else if (Contraption_Assemble(*pp, pb->netId, machineAim.part, { 1 }, c)) {
-            GameUI_Toast(TextFormat("Assembled: %d parts", (int)c.parts.size()));
+            return;
         }
+        if (gNetRole != NetRole::Offline) { GameUI_Toast("Moving contraptions don't work in multiplayer yet"); return; }
+        if (pb->vehicle || pb->ringRock >= 0) { GameUI_Toast("The ground here is too loose for a drive"); return; }
+        Contraption c;
+        const char* why = nullptr;
+        if (Contraption_Assemble(*pp, pb->netId, machineAim.part, c, &why)) GameUI_Toast("Drive engaged: power moves the load");
+        else GameUI_Toast(why ? why : "Nothing to move");
         return;
     }
     if (machineAim.type == PartType::RuinCache) { // (#2072) hold E (kCacheHoldSeconds) to open it; letting go or looking away starts over
@@ -1281,10 +1314,13 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         std::string why;
         CacheGear gear; // (#3352) the gear drop: the local player (0), rolled with this player's combat level
         gear.combatLevel = Skills_CombatLevel(LocalSession().skills);
-        if (!Cache_Open(*cb, *cp, machineAim.part, inventory, LocalTeam(), rolls, overflow, &edits, &why, &gear)) { if (!why.empty()) GameUI_Toast(why.c_str()); return; }
+        std::vector<CacheGear> others; // (#3421) a host: the joined players near the cache roll too
+        if (gNetRole == NetRole::Host) others = Host_CacheNearby(*cb, cp->toBody({ (q.origin.x + 0.5f) * kCellSize, (q.origin.y + 0.5f) * kCellSize, (q.origin.z + 0.5f) * kCellSize }), 0);
+        if (!Cache_Open(*cb, *cp, machineAim.part, inventory, LocalTeam(), rolls, overflow, &edits, &why, &gear, &others)) { if (!why.empty()) GameUI_Toast(why.c_str()); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*cb, *cp, edits); // everyone sees it opened
         for (const auto& [item, n] : overflow) Combat_Drop(LocalSession(), InvSlot{ item, (int64_t)n * 100 });
         for (const InvSlot& s : gear.found) if (inventory.addInstance(s.id, s.data) < 0) Combat_Drop(LocalSession(), s); // (#3352) a full bag drops it at the player
+        Host_CacheDeliver(others); // (#3421)
         std::vector<std::string> lines;
         for (const CacheRoll& r : rolls) lines.push_back(r.text);
         RuinCache_ShowResult(CacheKindOf(q), lines);
@@ -1303,7 +1339,8 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         return;
     }
     // (#1613 slice 3) a head's forge session is the player's to play (forgeplay.cpp): RMB is one stroke at the cursor
-    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary))) return;
+    const ForgeAimRay forgeAim{ lo, ld }; // (#5123)
+    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary), &forgeAim)) return;
     if (machineAim.type == PartType::Anvil && !buildTool.active && in.down(Act::Secondary) && BuildTool_IsHammer(terrainTool.heldTool)) { // (#1271 L2) hold RMB to hammer
         static double nextStrike = 0.0, nextHint = 0.0;
         if (GetTime() < nextStrike) return;
@@ -1465,6 +1502,7 @@ void Machine_DrawHUD() {
         int ly = y + 48, shown = 0;
         DrawText(plan.need.empty() ? "every part is in place" : "parts still to place:", x, ly, 16, Fade(RAYWHITE, 0.8f));
         ly += 20;
+        ++partsHudDraws; partsHudKinds = std::min((int)plan.need.size(), kRows);
         for (const auto& kv : plan.need) {
             if (shown++ == kRows) { DrawText(TextFormat("  and %d more kinds", (int)plan.need.size() - kRows), x, ly, 16, Fade(RAYWHITE, 0.7f)); ly += 20; break; }
             const ItemDef* d = itemDB.find(kv.first);
@@ -1490,11 +1528,22 @@ void Machine_DrawHUD() {
         if (!cp || machineAim.part >= (int)cp->parts.size()) return;
         const Part& q = cp->parts[machineAim.part];
         const std::string missing = CacheMissing(*cb, *cp, machineAim.part, inventory);
-        const std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing : "hold E to open it";
-        // A power need is long ("... (a battery bank or a cable)"): its parenthesis on a second line, and the panel kept on
-        // screen (at 960 px it ran off the right edge).
-        std::vector<std::string> lines{ what };
-        if (const size_t paren = what.find(" ("); paren != std::string::npos) lines = { what.substr(0, paren), what.substr(paren + 1) };
+        std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing : "hold E to open it";
+        // (#3669) say what the hold will spend
+        if (const CacheOpener* use = CacheOpened(q) ? nullptr : CacheOpenerUsable(*cb, *cp, machineAim.part, inventory); use && use->kind == OpenerKind::Part) {
+            const ItemDef* d = itemDB.find(use->item);
+            what += " (uses up: " + (d ? d->name : use->item) + ")";
+        }
+        // A power need is long ("... (a battery bank or a cable); or ..."): each other opener and then a parenthesis on a
+        // line of its own, and the panel kept on screen (at 960 px it ran off the right edge).
+        std::vector<std::string> lines;
+        for (size_t from = 0; from < what.size();) {
+            const size_t semi = std::min(what.find("; ", from), what.size());
+            const std::string piece = what.substr(from, semi - from);
+            if (const size_t paren = piece.find(" ("); paren != std::string::npos) lines.insert(lines.end(), { piece.substr(0, paren), piece.substr(paren + 1) });
+            else lines.push_back(piece);
+            from = semi + 2;
+        }
         int w = std::max(300, MeasureText(CacheKindName(CacheKindOf(q)), 20));
         for (const std::string& l : lines) w = std::max(w, MeasureText(l.c_str(), 16));
         const int y = GetScreenHeight() / 2 + 40, h = 32 + 20 * (int)lines.size();

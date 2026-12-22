@@ -17,6 +17,7 @@
 #include "player.h"
 #include "ship.h"
 #include "audio.h"
+#include "playercues.h"
 #include "music.h"
 #include "particles.h"
 #include "gameui.h"
@@ -632,6 +633,9 @@ double QuestBook_MadeCap(const std::string& item) {
 }
 void QuestBook_NoteMade(const std::string& item, double n) {
     if (n <= 0.0) return;
+    // (#3771) a7/a8: a jar filled (the mana siphon), a draught brewed (the cauldron). AtLeast: a met count never changes again.
+    if (item.rfind("jar_", 0) == 0) QuestBook_AtLeast("arcane_jar", 1.0);
+    else if (item.rfind("potion_", 0) == 0) QuestBook_AtLeast("arcane_brew", 1.0);
     const double cap = QuestBook_MadeCap(item);
     double& m = Q().made[item];
     if (m < cap) m = std::min(cap, m + n);
@@ -854,17 +858,22 @@ bool Survival_UseItem(const std::string& id) {
     if (gNetRole == NetRole::Client && gSurvivalUseRequest && id != "repair_kit") { gSurvivalUseRequest(id); return true; }
     return Survival_UseItemFor(id, survival, inventory, Suit_Stats(), true);
 }
+int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team) {
+    if (inventory.count(id) <= 0) return 0;
+    const int take = Research_GrantNoteItem(team, id);
+    if (take > 0) inventory.remove(id, 1);
+    return take;
+}
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local) {
     if (MagicDiscovery_IsPage(id)) return local && MagicDiscovery_ReadPage(); // (#1250) the First Sight page: read it (a server's players: with the magic multiplayer step)
-    if (Potion_IsPotion(id)) return local && Potion_UseLocal(id); // (#1254) drink it (a server's players: with the magic multiplayer step)
+    if (Potion_IsPotion(id)) return local && Potion_UseLocal(id); // (#1254) drink it (a server's players: the UseItem case drinks, #5327)
     if (id == "map_fragment") return local && Structures_ReadFragment(); // (#1692) a reusable pointer: the fragment is NOT consumed (a server's players: with the multiplayer step, as #1250)
     const std::string noteNode = ResearchNote_NodeFor(id); // (#1614) a research note names its node
     if (!noteNode.empty()) {
-        if (!local) return false; // a server's remote player: the team grant is the UseItem case's (#1614)
+        if (!local) return false; // a server's remote player: the team grant is the host's UseItem case (#1614)
         if (inventory.count(id) <= 0) { Audio_Play(Sfx::Error, 0.4f); return false; }
-        const int take = Research_GrantNoteItem(Research_Team(ResearchTab_Team()), id);
+        const int take = Survival_ReadNoteFor(id, inventory, Research_Team(ResearchTab_Team()));
         if (take <= 0) { GameUI_Toast("This note teaches no more: your team has all it can from it"); Audio_Play(Sfx::Error, 0.4f); return false; }
-        inventory.remove(id, 1);
         GameUI_Toast(("Your notes on " + Research_Find(noteNode)->name + ": " + std::to_string(take) + " research unit" + (take == 1 ? "" : "s")).c_str());
         Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
         return true;
@@ -886,7 +895,7 @@ bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Invento
             }
             if (local) { QuestBook_Count("eat"); if (gSkillEvent) gSkillEvent("eat", 1.0, Vector3{}); } // (#919) Survival XP
             if (food.raw && GameRng_Int(0, 99) < 30) { survival.sickUntil = (float)SimTime() + 60.0f; if (local) GameUI_Toast("You feel sick: cook your meat"); }
-            if (local) Audio_Play(Sfx::Pickup, 0.5f, 0.8f);
+            if (local) PlayerCue_Play(PlayerCue::Eat);
             return true;
         }
         if (survival.food >= 98.0f) if (local) GameUI_Toast("You are full");
@@ -1112,6 +1121,27 @@ TEST(Survival, ReadingANoteConsumesItAndGrantsItsUnits) {
     inv.add(kNote, 1);
     EXPECT_FALSE(Survival_UseItemFor(kNote, s, inv, stats, false)) << "a server's remote player";
     EXPECT_TRUE(Survival_IsUsable(kNote));
+    Research_Reset();
+}
+
+// (#1614) The host's path for a remote player's note: their inventory, their team's research, not the host's own team.
+TEST(Survival, ARemotePlayersNoteGrantsTheirTeamAndStaysAtTheCap) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Research_Load());
+    World_SetLength(WorldLength::Normal);
+    Research_Reset();
+    const char* kNote = "wire_drawing_note"; // core, units 20: a note grants 2, cap 5
+    Inventory inv;
+    ResearchState& theirs = Research_Team(7);
+    EXPECT_EQ(Survival_ReadNoteFor(kNote, inv, theirs), 0) << "none held";
+    EXPECT_EQ(theirs.progress["wire_drawing"], 0);
+    inv.add(kNote, 4);
+    EXPECT_EQ(Survival_ReadNoteFor(kNote, inv, theirs), 2);
+    EXPECT_EQ(Survival_ReadNoteFor(kNote, inv, theirs), 2);
+    EXPECT_EQ(Survival_ReadNoteFor(kNote, inv, theirs), 1);
+    EXPECT_EQ(Survival_ReadNoteFor(kNote, inv, theirs), 0) << "at the cap";
+    EXPECT_EQ(inv.count(kNote), 1) << "a refused note is kept";
+    EXPECT_EQ(theirs.progress["wire_drawing"], 5);
     Research_Reset();
 }
 

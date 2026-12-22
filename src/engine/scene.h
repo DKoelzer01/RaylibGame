@@ -52,6 +52,14 @@ extern bool benchMode; // true in --bench runs: no input-driven camera, scripted
 void Scene_SetShadowQuality(int quality);
 int Scene_ShadowQuality();
 bool Scene_WideShadowsWanted(int quality); // the wide cascade runs at this quality
+// (#4881) "Minimal", below Low (not in the menu yet): no sun shadow maps at all; the shaders gate the sun by the sky terms
+// instead (shadow.glsl sunGate). RAYLIBGAME_SHADOWS_MINIMAL=1 starts in it.
+// Known limits, accepted for this lowest level (board #6811): a low sun under an open-sided roof reads as plain shade (the
+// flags look straight up, where High's maps light the blocks); paler streaks near the top of a dug shaft's walls (a guess:
+// the 2 m depth rule is interpolated between vertices, so part of a wall triangle still takes sun).
+void Scene_SetShadowsMinimal(bool on);
+bool Scene_ShadowsMinimal();
+float Scene_SunShutAt(Vector3 renderPos); // Minimal, while a scene draws: how roofed or buried the point is (0 open .. 1); else 0
 void SetShadowCompare(unsigned int depthTexture, bool on); // shadow maps: hardware compare on/off (debug previews read raw depth)
 
 class Scene {
@@ -115,6 +123,14 @@ class Scene {
         RenderTexture2D farBack{};
         FarShadowSched farSched;
         Matrix farProj{};
+        // (#4881) The bench log's proof that the switch ran: shadow-pass frames and complete far maps drawn since the reset.
+        long farShadowFrames = 0, farShadowRedraws = 0;
+        void resetFarShadowCount() { farShadowFrames = farShadowRedraws = 0; }
+        std::string farShadowLine() const {
+            const bool on = farSpread && farBack.id > 0 && Scene_ShadowQuality() < 2 && !Scene_ShadowsMinimal();
+            return TextFormat("far shadow (#4881): shadow_quality=%d switch=%s frames=%ld redraws=%ld",
+                              Scene_ShadowQuality(), on ? "on" : "off", farShadowFrames, farShadowRedraws);
+        }
         Matrix lightSpaceNear = MatrixIdentity();
         float shadowNearHalfExtent = 32.0f; // half-width of the near cascade's box (2048 texels: ~3 cm)
         Matrix lightSpaceMatrix = MatrixIdentity();
