@@ -175,11 +175,9 @@ namespace {
         const std::string line = cs && !cs->sayHit.empty() ? cs->sayHit : (dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you");
         Subtitles_Event(sp.second + " " + line, true, &at, Audio_GetListener());
     }
-    // (#3907) The victim's floating number from the server's hit: nothing when nothing was dealt or the hit was turned
-    // aside (parried bit 1, dodged bit 2); else Split scales dealt across the two components and Taken floats them.
     // (#3391) The host's answer to our own hit: the number it dealt floats on the creature, and the hit-stop reads it. A
     // melee hit-stop started at the swing (lastDealtAt, animals.cpp), so only a shot starts one here; a spell has none in
-    // solo play either, so it only floats. A fully resisted hit records its 0.
+    // solo play either, so it only floats. A 0 is recorded as sent (Combat_HitStop reads 0 as none recorded).
     static void NetClient_ApplyHitResult(SurvivalState& sv, const MsgHitResult& m) {
         if (m.source != kNetHitSpell) sv.lastDealtDamage = m.dealt + m.extraDealt;
         if (m.source == kNetHitShot) sv.lastDealtAt = SimTime();
@@ -187,6 +185,8 @@ namespace {
             DamageNumbers_Spawn(m.body, m.pos, b->dirToWorld(Vector3Normalize(m.pos.toFloat())), m.dealt, (DamageType)m.type,
                                 m.extraDealt, (DamageType)m.extraType, (m.flags & kNetHitCrit) != 0, false);
     }
+    // (#3907) The victim's floating number from the server's hit: nothing when nothing was dealt or the hit was turned
+    // aside (parried bit 1, dodged bit 2); else Split scales dealt across the two components and Taken floats them.
     static void DamageFeedbackNumbers(const Planetoid* pb, const DVec3& local, const MsgDamage& dm) {
         if (!pb || dm.dealt <= 0.0f || (dm.outcome & 3) != 0) return;
         float p1 = 0.0f, p2 = 0.0f;
@@ -1710,7 +1710,7 @@ TEST(NetClientDamage, HitResultSetsDealtDamageAndFloatsTheHostsNumber) {
     const DamageNumber* n = DamageNumbers_At(0); ASSERT_TRUE(n);
     EXPECT_FLOAT_EQ(n->value, 6.0f); EXPECT_FLOAT_EQ(n->extra, 2.0f); EXPECT_TRUE(n->crit); EXPECT_FALSE(n->taken);
     DamageNumbers_Reset(); m.source = kNetHitShot; m.dealt = 0.0f; m.extraDealt = 0.0f; NetClient_ApplyHitResult(sv, m);
-    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 0.0f) << "a fully resisted hit";
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 0.0f) << "a 0 from the host";
     EXPECT_DOUBLE_EQ(sv.lastDealtAt, SimTime());
     EXPECT_EQ(DamageNumbers_Live(), 0);
     sv.lastDealtDamage = 3.0f; m.source = kNetHitSpell; m.dealt = 9.0f; NetClient_ApplyHitResult(sv, m);

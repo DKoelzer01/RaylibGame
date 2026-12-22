@@ -2537,7 +2537,7 @@ TEST(NetProto, HitResultRoundTripsAndRefusesBadValues) { // (#3391)
     EXPECT_EQ((int)b.type, 2); EXPECT_EQ((int)b.extraType, 4);
     EXPECT_EQ((int)b.source, (int)kNetHitShot); EXPECT_EQ((int)b.flags, 3);
     MsgHitResult zero, z2;
-    ASSERT_TRUE(RoundTrip(zero, z2)) << "a fully resisted hit: 0 dealt";
+    ASSERT_TRUE(RoundTrip(zero, z2)) << "a hit with 0 dealt";
     EXPECT_FLOAT_EQ(z2.dealt, 0.0f);
     MsgHitResult bad = a; bad.dealt = -1.0f; EXPECT_FALSE(RoundTrip(bad, b));
     bad = a; bad.type = 7; EXPECT_FALSE(RoundTrip(bad, b));

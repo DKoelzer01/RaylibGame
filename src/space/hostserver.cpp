@@ -1586,7 +1586,7 @@ namespace {
         m.flags = (uint8_t)((e.crit ? kNetHitCrit : 0) | (Animals_Resists(i, e) ? kNetHitResisted : 0));
         return m;
     }
-    // (#3391) ... and what it dealt, to the attacking client only. 0 (fully resisted or absorbed) is sent as 0.
+    // (#3391) ... and what it dealt, to the attacking client only. A dealt 0 is sent as 0.
     void SendHitResult(uint32_t session, MsgHitResult m, const DamageEvent& e, float dealt) {
         DamageNumbers_Split(dealt, e.amount, e.extraAmount, m.dealt, m.extraDealt); // the split a solo hit's number shows
         if (const uint32_t conn = ConnOf(session)) SendMsg(conn, m);
