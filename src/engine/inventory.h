@@ -47,10 +47,13 @@ public:
     const ItemDef* find(const std::string& id) const;
     const std::vector<ItemDef>& items() const { return itemList; }
     const std::vector<Recipe>& recipes() const { return recipeList; }
+    // (#2386) Recipe lines dropped for an unknown item or no inputs, since the last load().
+    const std::vector<std::string>& rejected() const { return rejectedList; }
 private:
     std::vector<ItemDef> itemList;
     std::unordered_map<std::string, size_t> byId;
     std::vector<Recipe> recipeList;
+    std::vector<std::string> rejectedList;
 };
 
 extern ItemDB itemDB;
