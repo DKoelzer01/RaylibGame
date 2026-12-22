@@ -3496,7 +3496,20 @@ static void ClickAssembleAStonePickaxe(float uiScale) { // at 1280 x 720; `uiSca
     auto click = [&](ImVec2 m) { frame(m, false); frame(m, true); frame(m, false); frame(m, false); };
     const ImVec2 away(5.0f, 5.0f);
     for (int k = 0; k < 3; ++k) frame(away, false);
-    ASSERT_GE(recipeTest.composedRecipe, 0) << "a composed cell is on the screen";
+    { // the pickaxe's recipe is near the end of the grid: turned to with the mouse wheel, as a player does
+        ImGuiWindow* grid = nullptr;
+        for (ImGuiWindow* c : ImGui::GetCurrentContext()->Windows)
+            if (strstr(c->Name, "/recipes_")) grid = c;
+        ASSERT_NE(grid, nullptr);
+        for (int k = 0; k < 100; ++k) {
+            recipeTest.composedRecipe = -1; // where the cell is this frame
+            frame(away, false);
+            if (recipeTest.composedRecipe >= 0 && grid->InnerClipRect.Contains(recipeTest.composedCell)) break;
+            const ImVec2 over(grid->Pos.x + 4.0f, grid->Pos.y + 4.0f);
+            frame(over, false); ImGui::GetIO().AddMouseWheelEvent(0.0f, -1.0f); frame(over, false);
+        }
+    }
+    ASSERT_GE(recipeTest.composedRecipe, 0) << "a composed cell can be scrolled to";
     click(recipeTest.composedCell);
     ASSERT_TRUE(assemblyWinOpen);
     ASSERT_EQ(assemblyWin.cls, "tool_pickaxe");
