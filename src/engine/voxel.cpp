@@ -1363,6 +1363,7 @@ static bool DeepGridOn() {
     return on;
 }
 
+bool gMeasureLatticeOff = false; // scratch: the collision as before #5412
 float PlanetField::baseDensityLod(Vector3 p, float fp) const {
     const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
     if (sandbox) return ISO_LEVEL + DENSITY_GRADIENT * (radius + kSandboxHeight - d); // #662: a flat plane, nothing in it
@@ -1372,7 +1373,7 @@ float PlanetField::baseDensityLod(Vector3 p, float fp) const {
     if (d > outer + 4.0f) return ISO_LEVEL + DENSITY_GRADIENT * (outer - d);
     const bool under = d < inner - 4.0f || d < 1e-3f;
     // (#5412) Up to the mesh's finest footprint, the ground is the mesh's: the level-0 chunk's lattice, height and columns.
-    if (!under && fp <= 1.0f) {
+    if (!under && fp <= 1.0f && !gMeasureLatticeOff) {
         float surface; Column3D col;
         const float meshFp = pointSurface(p, surface, col);
         return densityNear(p, d, surface, meshFp, &col);
@@ -1382,7 +1383,7 @@ float PlanetField::baseDensityLod(Vector3 p, float fp) const {
     // single sample looked its own up (a river channel, the 3D band's strength at the band's floor) and so differed from
     // the meshed block in the few metres under the band's floor (always solid: values only).
     static const Column3D kNoColumn{};
-    return densityNear(p, d, surface, fp <= 1.0f ? 1.0f : fp, under && DeepGridOn() ? &kNoColumn : nullptr); // (#5412) 1: the mesh's finest footprint
+    return densityNear(p, d, surface, fp <= 1.0f && !gMeasureLatticeOff ? 1.0f : fp, under && DeepGridOn() ? &kNoColumn : nullptr); // (#5412) 1: the mesh's finest footprint
 }
 
 namespace {
