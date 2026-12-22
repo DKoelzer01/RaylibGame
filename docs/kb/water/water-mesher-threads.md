@@ -8,19 +8,20 @@ sources: [src/engine/world.cpp:RequestWater, src/engine/world.cpp:UpdateWater, s
 paths: [src/engine/world.cpp, src/engine/voxel.cpp, src/engine/waterfield.cpp, src/engine/waterfield.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 1d40db8b kb-factcheck-water1-3893
 status: reviewed
 ---
-`MeshChunkWater` runs inside job-system jobs (`JobTag::WaterRebuild`, or a full node build). Its inputs are captured as
-shared pointers to const data: the `DensityField`, the chunk's `ChunkWaterCache`, and the snapshot from
-`WaterField::Current()`. `Current()` and `Publish()` hold the water field's mutex only to copy or swap that pointer.
+`MeshChunkWater` runs inside job-system jobs (`JobTag::WaterRebuild`, or a full node build). A water-only job
+(`RequestWater`) captures the `DensityField` and the chunk's `ChunkWaterCache` as shared pointers to const data; each
+build takes its own snapshot from `WaterField::Current()` on the worker. `Current()` and `Publish()` hold the water
+field's mutex only to copy or update the published data (`Publish` also queues the dirty boxes).
 
-Each build makes its own `ChunkSampler`; its memo and dense caches are mutable and not thread-safe, so a sampler is
-never shared between jobs. A job never touches a `Chunk`: it pushes its `ChunkMeshData` to `waterResults` under
-`resultsMutex`, and the main thread (`UpdateWater`) uploads it, dropping a result built from an older terrain cache or
-an older snapshot `seq`.
+Each build makes its own `ChunkSampler`; its memo and dense caches are not thread-safe, so a sampler is never shared
+between jobs. A job never touches a `Chunk`: a water-only job pushes its `ChunkMeshData` to `waterResults` (a full
+build to `results`) under `resultsMutex`. For water-only results the main thread (`UpdateWater`) drops one whose
+terrain cache is no longer the chunk's (and marks the chunk dirty again) or whose snapshot `seq` is older.
 
-The mesher writes shared state only as atomic counters, plus the test probe (`WaterTriangleProbe_Set`, own mutex).
+`MeshChunkWater` writes shared state only as atomic counters, plus the test probe (`WaterTriangleProbe_Set`, own mutex).
 
 Do not: mutate a published `Snapshot` or `Brick`; read the live simulation, a `Chunk` or GL from the mesher; hold a
 lock across a build.

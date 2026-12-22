@@ -8,7 +8,7 @@ sources: [src/space/research.h, src/space/researchgate.h, resources/data/researc
 paths: [src/space/research.cpp, src/space/research.h, src/space/researchgate.cpp, src/space/researchgate.h, src/space/researchlabs.cpp, resources/data/research.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 ce0e85ca kb-batch-11
 status: reviewed
 ---
 **Nodes** (`resources/data/research.txt`, checked by `Research_Validate`):
@@ -16,6 +16,9 @@ status: reviewed
 unlocks recipe:<output> machine:<part> | tome <page>`. Core nodes are required for their tier's milestone; branch nodes
 are optional and give content, never percentages. A node's packs are its tier's kind and every earlier kind
 (`Research_PackOfTier`: "steam_pack" for tier 3 up to "rocket_pack" for tier 7).
+
+`Research_Validate` refuses a node outside tiers 3 to 7, and `Research_PackOfTier` has packs only for those: a tier 8
+node needs code before data, although tier 8 milestones are allowed.
 
 **Labs.** A lab is a factory machine (steam_lab on a shaft; lv_lab, mv_lab, hv_lab on EU). It runs the team's queued node
 of a tier up to its own: one unit takes one of each pack and `time` seconds; N labs run N units at once (linear). The
@@ -34,8 +37,13 @@ and scripted placements are free.
 `RAYLIBGAME_LADDER=0` turns the gate off. With magic on, a node's `tome` page also gates
 (`ResearchGate_TomeBlocksPart`, `ResearchGate_TomeBlocksRecipe`).
 
-**Milestones** (`tiers.txt` `milestone | deliver / build / find ... | text` lines) close tiers 3 to 8
-(`kFirstMilestoneTier`, `kLastMilestoneTier`; `kRequiredMilestoneTier` = 7).
+**Milestones** (`tiers.txt` `milestone | deliver / build / find / core ... | text` lines, plus settlement kinds in the
+parser) close tiers 3 to 8 (`kFirstMilestoneTier`, `kLastMilestoneTier`; `kRequiredMilestoneTier` = 7), and other tiers
+with `gate | milestones`. No option kind reads a skill level: skill levels never gate a milestone (ruling, #3671).
+
+**A new milestone check kind** needs no save or wire change: the save names a met line by tier and line id, and the host
+sends completed lines back as text. It does need the parser (`ResearchGate_LoadMilestonesText`), validation
+(`ResearchGate_ValidateMilestones`), a label (`ResearchGate_LineLabel`) and a code path that marks it.
 
 **Stale comments (seen).** `research.h`, `research.txt` and the `research/labs` scenario header still say "nothing is
 gated by research yet"; `recipebook.h` says `RecipeBook_Unlocked` checks the recipe_unlocks condition "alone". Both are
