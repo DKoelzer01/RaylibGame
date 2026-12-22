@@ -55,8 +55,8 @@ static void BuildRide(ScenarioDef& s) {
     s.step("join as rider", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: no host listener (this build has no GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.cl.state == NetClient::State::Idle) NetClient_Connect(S.cl, TextFormat("127.0.0.1:%d", kPort), "rider");
