@@ -42,7 +42,7 @@ electrum        | Electrum        | 225,210,130 | ingot wire
 invar           | Invar           | 160,165,160 | ingot plate rod screw
 stainless_steel | Stainless steel | 195,200,205 | ingot plate rod screw spring gear
 tungstensteel   | Tungsten steel  | 80,85,100   | ingot plate rod
-# (#1473, the underground plan #1465) The magic metals. No ore chain, machine chain or worldgen placement yet: their
-# sources are follow-up issues. The form table gives their plate, rod and wire by hand.
-meteoric_iron | Meteoric iron | 150,148,165 | dust ingot plate rod wire
-mana_steel | Mana steel | 120,140,200 | dust ingot plate rod wire
+# (#1473, the underground plan #1465) The magic metals: mana_steel lies under mana nodes, meteoric iron comes out of
+# meteorites (#4308), and both take the LV ore line (machine_recipes.txt, #4307). The form table gives plate, rod and wire.
+meteoric_iron | Meteoric iron | 150,148,165 | ore crushed purified dust ingot plate rod wire
+mana_steel | Mana steel | 120,140,200 | ore crushed purified dust ingot plate rod wire
