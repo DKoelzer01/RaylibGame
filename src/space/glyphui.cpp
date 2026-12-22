@@ -40,6 +40,7 @@ namespace {
     GlyphRecorder gRecorder;
     GlyphReading gPicked;   // the quick-pick composition
     std::string gStatus;    // the last refusal
+    Rectangle gCanvasRect{}, gWindowRect{}; // as last drawn
 
     bool AtCircle() {
         return player.nearest && player.nearest->plots &&
@@ -55,6 +56,7 @@ namespace {
 
     void DrawCanvas(float size) {
         const ImVec2 origin = ImGui::GetCursorScreenPos();
+        gCanvasRect = { origin.x, origin.y, size, size };
         ImGui::InvisibleButton("##glyphcanvas", ImVec2(size, size));
         const ImVec2 mouse = ImGui::GetIO().MousePos;
         if (ImGui::IsItemActivated()) gRecorder.Begin();
@@ -125,10 +127,27 @@ void GlyphUI_Draw() {
         ImGui::EndGroup();
         if (!gStatus.empty()) ImGui::TextUnformatted(gStatus.c_str());
         ImGui::TextDisabled("%s or Esc closes", PlayerInput_KeyName(kGlyphDrawKeyDefault));
+        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+        gWindowRect = { wp.x, wp.y, ws.x, ws.y };
     }
     ImGui::End();
     if (!gOpen) GlyphUI_Close(); // the title bar's close button
 }
+
+void GlyphUI_TestOpen() { gOpen = true; }
+Rectangle GlyphUI_TestCanvas() { return gCanvasRect; }
+Rectangle GlyphUI_TestWindow() { return gWindowRect; }
+void GlyphUI_TestStroke(const Stroke& s) {
+    gRecorder.Begin();
+    for (const Vector2& p : s) gRecorder.AddPoint(p);
+    gRecorder.End();
+}
+bool GlyphUI_TestPick(const std::string& entry) {
+    if (!GlyphCompose_Add(gPicked, entry, kGlyphCircleTier, gStatus)) return false;
+    gStatus.clear();
+    return true;
+}
+void GlyphUI_TestCastDrawing() { Cast(GlyphReadFromRecorder(gRecorder, kGlyphCircleTier)); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 

@@ -16,3 +16,11 @@ void GlyphUI_Update(Scene& world, bool playable); // once a frame: the draw key;
 void GlyphUI_Draw();                              // inside the ImGui frame
 bool GlyphUI_IsOpen();                            // the cursor is free and game input is off
 void GlyphUI_Close();
+
+// Scenario hooks (magic/glyph-window): the key and the mouse are raylib's, which scripted input does not reach.
+void GlyphUI_TestOpen();
+Rectangle GlyphUI_TestCanvas();                  // the canvas on screen, as last drawn
+Rectangle GlyphUI_TestWindow();                  // the whole window, as last drawn
+void GlyphUI_TestStroke(const Stroke& s);        // one stroke in canvas pixels
+bool GlyphUI_TestPick(const std::string& entry); // one quick pick
+void GlyphUI_TestCastDrawing();                  // the "Cast drawing" button
