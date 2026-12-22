@@ -737,7 +737,7 @@ std::vector<ItemMsg> itemQueue;
 std::vector<std::pair<uint64_t, std::pair<uint32_t, bool>>> nearQueue;
 struct MoveMsg { uint64_t fromBody; uint32_t fromPlot; uint64_t toBody; uint32_t toPlot; };
 std::vector<MoveMsg> moveQueue;               // plots that changed body / id (rocket launch, landing)
-struct MoveMachinesMsg { uint64_t fromBody; uint32_t fromPlot; uint64_t toBody; uint32_t toPlot; std::vector<int> parts; };
+struct MoveMachinesMsg { uint64_t fromBody; uint32_t fromPlot; uint64_t toBody; uint32_t toPlot; std::vector<int> parts; std::vector<int> toParts = {}; }; // (#5426) toParts: the indices they arrive under (empty: the same)
 std::vector<MoveMachinesMsg> moveMachinesQueue; // (#3839 C1b) carried machines
 std::vector<std::pair<uint64_t, uint32_t>> dropPlotQueue; // (#3839) landed moving plots, applied after the machine moves
 bool resetRequested = false;
@@ -1318,8 +1318,9 @@ void PublishBelts() {
 void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
     for (const MoveMachinesMsg& mv : msgs) {
         PlotSim* from = FindPlot(mv.fromBody, mv.fromPlot); // may be null: parked state can still move
-        for (int part : mv.parts) {
-            const std::tuple<uint64_t, uint32_t, int> src{ mv.fromBody, mv.fromPlot, part }, dst{ mv.toBody, mv.toPlot, part };
+        for (size_t k = 0; k < mv.parts.size(); ++k) {
+            const int part = mv.parts[k], to = mv.toParts.empty() ? part : mv.toParts[k];
+            const std::tuple<uint64_t, uint32_t, int> src{ mv.fromBody, mv.fromPlot, part }, dst{ mv.toBody, mv.toPlot, to };
             if (auto parked = pendingMoved.find(src); parked != pendingMoved.end()) {
                 pendingMoved[dst] = std::move(parked->second);
                 pendingMoved.erase(src);
@@ -1528,6 +1529,7 @@ void ApplyLayout(const LayoutMsg& L) {
             const Machine laid = m;
             m = std::move(mv->second);
             pendingMoved.erase(mv);
+            m.part = part; // (#5426) it may arrive under another index
             m.cells = laid.cells; m.variant = laid.variant; m.tier = laid.tier; m.hatch = laid.hatch;
             m.lockEU = laid.lockEU; m.lockCap = laid.lockCap; m.lockVolts = laid.lockVolts;
             m.dirty = true; m.asleep = false;
@@ -4459,9 +4461,9 @@ void Factory::MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, ui
     moveQueue.push_back({ fromBody, fromPlot, toBody, toPlot });
 }
 
-void Factory::MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts) {
+void Factory::MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts, const std::vector<int>& toParts) {
     std::lock_guard<std::mutex> q(queueMutex);
-    moveMachinesQueue.push_back({ fromBody, fromPlot, toBody, toPlot, parts });
+    moveMachinesQueue.push_back({ fromBody, fromPlot, toBody, toPlot, parts, toParts });
 }
 
 void Factory::DropPlot(uint64_t body, uint32_t plot) {

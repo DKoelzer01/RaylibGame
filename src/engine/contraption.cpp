@@ -263,12 +263,18 @@ bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planeto
         if (i >= (int)own.parts.size() || own.parts[i].type != PartType::Count || !own.canPlace(shifted(i))) return false;
     }
     if (!putBack && Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.axis, Offset(c, c.progress), c.dir)) return false;
+    const bool append = gContraptionWatched && gContraptionWatched(); // (#5426) new indices: the clients' copies append
+    std::vector<int> at;
     for (int i : c.parts) {
-        own.restore(i, shifted(i));
-        if (auto it = moving.damage.find(i); it != moving.damage.end()) own.damage[i] = it->second;
-        if (auto it = moving.freeX.find(i); it != moving.freeX.end()) own.freeX[i] = it->second;
+        int to = i;
+        if (append) to = own.place(shifted(i));
+        else own.restore(i, shifted(i));
+        at.push_back(to);
+        if (auto it = moving.damage.find(i); it != moving.damage.end()) own.damage[to] = it->second;
+        if (auto it = moving.freeX.find(i); it != moving.freeX.end()) own.freeX[to] = it->second;
     }
-    Factory::MoveMachines(v.id, moving.id, parent.id, own.id, c.parts);
+    Factory::MoveMachines(v.id, moving.id, parent.id, own.id, c.parts, at);
+    if (append) gContraptionRestored(parent, own, at);
     Factory::DropPlot(v.id, moving.id);
     world.objects.erase(std::remove_if(world.objects.begin(), world.objects.end(), [&](const auto& o) { return o.get() == &v; }), world.objects.end());
     c.parts.clear();
