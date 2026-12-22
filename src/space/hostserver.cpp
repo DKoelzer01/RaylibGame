@@ -64,7 +64,10 @@
 #include "skillplay.h" // (#3377) the swap range: a camp, bed or bench at the player's feet
 #include "gearbenchplay.h" // (#3353) the anvil's reach and the bench action on the server's copy
 #include "magicsight.h"
+#include "forbiddenmagic.h"
+#include "burden.h"
 #include "magic.h"
+#include "manafield.h"
 #include "potions.h"
 #include "playerrecord.h"
 #include "inventory.h"
@@ -190,7 +193,9 @@ namespace {
         double skillsSentAt = -1e9;
         MagicPlayerState magic;      // (#2400) sight, pool, aspects, studies, strain and burden: this player's, saved in the record
         PotionState potions;         // (#2400) potions running, the cleansing draught's day
-        std::string magicSent;       // (#2400) the MagicState text the client last got ("" = none yet: send at the join)
+        MagicPlayerState magicSeen;  // (#2400, #5300) the state the client last got, drifted since as the client drifts it
+        PotionState potionsSeen;
+        bool magicSynced = false;    // (#2400) false: none sent yet (send at the join)
         double magicSentAt = -1e9;
         double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
@@ -286,10 +291,25 @@ namespace {
         if (!Combat1_On() || r.survival.dead) return;
         Status_Step(r.survival.status, dt, r.player.inWater, r.survival.resist);
     }
+    bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale); // (below)
+    void Host_StepRemoteMagic(Scene& world, Remote& r, float dt) { // (#5300) as MagicSight_Update does for the local player
+        if (!Magic_Enabled()) return;
+        const ManaField* f = Magic_Field(world);
+        float flow = 0.0f;
+        uint64_t body = 0; Vector3 local{}; double scale = 1.0;
+        if (const Planetoid* p = StartBody(world); f && p && RemoteLocal(r, body, local, scale) && body == p->netId) flow = MagicSight_Flow(*f, local);
+        // The client's copy (magicSeen) drifts by the same steps, so drift alone never differs from it: SendMagic stays quiet.
+        for (MagicPlayerState* m : { &r.magic, &r.magicSeen }) {
+            if (f) MagicSight_Regen(*m, dt * Burden_RegenFactor(m->burden), flow); // the pool refills, faster on a ley line
+            Strain_Drain(*m, dt, false);
+            Forbidden_Tick(m->forbidden, dt); // (#3799)
+        }
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
             if (r.survival.dead) Survival_StepFor(world, SimDt(), PlayerInput::None(), r.survival, r.player, r.inventory, r.suitStats, false);
+            Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
             r.budget = std::min(kMaxBudget, r.budget + (double)(SimTick() - r.tick));
             r.tick = SimTick();
             while (r.inputs.size() > kMaxQueuedInputs) { r.carried |= r.inputs.front().pressed; r.inputs.pop_front(); }
@@ -1423,23 +1443,30 @@ namespace {
         }
     }
     // (#2400) The record's text for a player's magic state: what is saved, and what the owner is sent ("" with magic off).
-    static std::string MagicText(const Remote& rm) {
+    static std::string MagicText(const MagicPlayerState& magic, const PotionState& potions) {
         std::string t;
-        if (Magic_Enabled() || rm.magic.sight) t += MagicSight_SaveText(rm.magic);
-        if (Magic_Enabled()) t += Potion_SaveText(rm.potions);
+        if (Magic_Enabled() || magic.sight) t += MagicSight_SaveText(magic);
+        if (Magic_Enabled()) t += Potion_SaveText(potions);
         return t;
     }
+    // (#5300) The text to send, or "" when the client's copy (what it got, drifted as it drifts it itself) still holds.
+    static std::string MagicDue(const Remote& rm) {
+        std::string text = MagicText(rm.magic, rm.potions);
+        if (rm.magicSynced && text == MagicText(rm.magicSeen, rm.potionsSeen)) text.clear();
+        return text;
+    }
+    static void MagicMarkSent(Remote& rm) { rm.magicSeen = rm.magic; rm.potionsSeen = rm.potions; rm.magicSynced = true; }
     int magicStatesSent = 0; // (#2400 tests)
-    // (#2400) Each player's magic state, to that player, when its text changed: at most every second (the join at once).
+    // (#2400) Each player's magic state, to that player, when it changed other than by drift: at most every second (the join at once).
     void SendMagic() {
         for (const auto& [conn, p] : peers) {
             if (!p.joined) continue;
             auto rit = remotes.find(p.session);
             if (rit == remotes.end() || GetTime() - rit->second.magicSentAt < 1.0) continue;
-            const std::string text = MagicText(rit->second);
-            if (text.empty() || text == rit->second.magicSent) continue;
+            const std::string text = MagicDue(rit->second);
+            if (text.empty()) continue;
             SendMsg(conn, MsgMagicState{ text });
-            rit->second.magicSent = text; rit->second.magicSentAt = GetTime();
+            MagicMarkSent(rit->second); rit->second.magicSentAt = GetTime();
             ++magicStatesSent;
         }
     }
@@ -1921,7 +1948,7 @@ namespace {
         Remote& rm = remotes[s.id];
         rm.record = PlayerRecordMeta{};
         rm.skills = SkillState{}; rm.skillsDirty = true; rm.skillsSentAt = -1e9; // (#920) (sent with the next update)
-        rm.magic = MagicPlayerState{}; rm.potions = PotionState{}; rm.magicSent.clear(); rm.magicSentAt = -1e9; // (#2400)
+        rm.magic = MagicPlayerState{}; rm.potions = PotionState{}; rm.magicSynced = false; rm.magicSentAt = -1e9; // (#2400)
         SpellHost_Drop(s.id); // (#2597) a join starts with a fresh deck
         const std::string path = PlayerRecord_Path(s.uuid);
         bool loaded = false;
@@ -4115,11 +4142,12 @@ bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp) {
 bool Host_TestMagic(uint32_t session, float pool, int studiedTimes) { // (#2400 tests) sight, a pool and one study, sent at once
     auto it = remotes.find(session);
     if (it == remotes.end()) return false;
-    it->second.magic.sight = true; it->second.magic.pool = pool; it->second.magic.studied["node:storm"] = studiedTimes;
+    it->second.magic.sight = true; it->second.magic.pool = pool;
+    it->second.magic.studied["node:storm"] = studiedTimes;
     it->second.magicSentAt = -1e9;
     return true;
 }
-std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(session); return it == remotes.end() ? std::string() : MagicText(it->second); }
+std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(session); return it == remotes.end() ? std::string() : MagicText(it->second.magic, it->second.potions); }
 int Host_MagicStatesSent() { return magicStatesSent; }
 bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.magic.aspects[aspect] = amount; return true; }
 int Host_TomePagesSent() { return tomePagesSent; }
@@ -4459,6 +4487,84 @@ TEST(HostLoadout, TheHeldItemCountsOnlyWhenThePlayerHasIt) {
     EXPECT_EQ(HeldItem(id + 1), "") << "no such session";
     remotes.erase(id);
     sessions.pop_back();
+}
+
+// (#5300) A remote's strain and taint fade on the server by the sim time passed, with no input from it.
+TEST(HostMagic, RemoteStrainAndTaintDrainOnTheServer) {
+    ASSERT_TRUE(Magic_Enabled());
+    ASSERT_TRUE(remotes.empty());
+    const uint32_t id = 0xF5300u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id];
+    r.magic.strain = 50.0f; r.magic.forbidden.taint = 50.0f;
+    r.tick = SimTick() - 18 * kSimHz;
+    StepRemotes(world);
+    EXPECT_NEAR(r.magic.strain, 44.0f, 1e-2f); // a full bar in 300 s
+    EXPECT_NEAR(r.magic.forbidden.taint, 49.0f, 1e-2f); // a full bar in 1800 s
+    StepRemotes(world); // no sim time since: nothing more
+    EXPECT_NEAR(r.magic.strain, 44.0f, 1e-2f);
+    EXPECT_NE(Host_TestMagicText(id).find("magic_burden 44.000"), std::string::npos) << "what SendMagic sends";
+    remotes.erase(id);
+}
+
+// (#5300) A remote's mana pool refills on the server, faster on a ley line, slower when burdened, up to its maximum.
+TEST(HostMagic, RemotePoolRefillsOnTheServer) {
+    ASSERT_TRUE(Magic_Enabled());
+    ASSERT_TRUE(remotes.empty());
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false); // outlives the mana field built from it
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("refill", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const uint32_t id = 0xF5301u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    const ManaField* mana = Magic_Field(world);
+    ASSERT_NE(mana, nullptr);
+    float flow = 0.0f;
+    DVec3 best = r.player.position;
+    for (int i = 0; i < 4000; ++i) { // the strongest of 4000 spots: on a ley line
+        const float y = 1.0f - 2.0f * ((float)i + 0.5f) / 4000.0f, a = 2.39996f * (float)i, w = sqrtf(1.0f - y * y);
+        r.player.position = DVec3(101.0f * w * cosf(a), 101.0f * y, 101.0f * w * sinf(a));
+        uint64_t net = 0; Vector3 local{}; double scale = 1.0;
+        ASSERT_TRUE(RemoteLocal(r, net, local, scale));
+        if (const float here = MagicSight_Flow(*mana, local); here > flow) { flow = here; best = r.player.position; }
+    }
+    r.player.position = best;
+    ASSERT_GE(flow, 0.02f); // enough to tell it from the base rate below
+    r.magic.pool = 10.0f; r.magic.poolMax = 100.0f;
+    r.tick = SimTick() - 10 * kSimHz;
+    StepRemotes(world);
+    const float onLine = 10.0f + 10.0f * 0.5f * (1.0f + 3.0f * std::min(flow, 2.0f));
+    EXPECT_NEAR(r.magic.pool, onLine, 1e-3f);
+    r.player.nearest = nullptr; // off the planet: the base rate, 10% slower once Unsettled
+    r.magic.pool = 10.0f; r.magic.burden = 25.0f;
+    r.tick = SimTick() - 10 * kSimHz;
+    StepRemotes(world);
+    EXPECT_NEAR(r.magic.pool, 14.5f, 1e-2f);
+    r.magic.pool = 99.0f;
+    r.tick = SimTick() - 10 * kSimHz;
+    StepRemotes(world);
+    EXPECT_FLOAT_EQ(r.magic.pool, 100.0f);
+    // Drift alone (refill, strain drain, taint fade) is not resent; a cast-sized change is.
+    r.magic.pool = 40.0f; r.magic.strain = 30.0f; r.magic.forbidden.taint = 20.0f;
+    EXPECT_FALSE(MagicDue(r).empty()) << "never sent";
+    MagicMarkSent(r);
+    for (int i = 0; i < 3; ++i) {
+        r.tick = SimTick() - 7 * kSimHz;
+        StepRemotes(world);
+        EXPECT_TRUE(MagicDue(r).empty()) << "drift only";
+    }
+    EXPECT_GT(r.magic.pool, 45.0f);
+    EXPECT_LT(r.magic.strain, 25.0f);
+    r.magic.pool -= 12.0f; // a cast
+    EXPECT_FALSE(MagicDue(r).empty());
+    MagicMarkSent(r);
+    Strain_Add(r.magic, 6.0f);
+    EXPECT_FALSE(MagicDue(r).empty());
+    remotes.erase(id);
+    world.objects.clear();
 }
 
 // (#2596) A held focus casts, never blocks.
