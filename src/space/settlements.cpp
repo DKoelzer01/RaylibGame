@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 static std::map<uint64_t, Settlement> gSettlements; // body netId -> settlement; main thread only
 
@@ -62,9 +63,14 @@ static bool NextULL(char*& p, unsigned long long& out) { // next decimal token; 
 // fgets consumed the line, so the caller's token loop always advances to the next line.
 bool Settlements_LoadLine(FILE* f, const char* tok) {
     if (strcmp(tok, "settlement") != 0) return false;
-    char rest[512];
-    if (!fgets(rest, sizeof rest, f)) return true; // no fields at all: malformed, nothing committed
-    char* p = rest;
+    std::string rest; // (#3189) the whole line: one id per settler, so it has no fixed bound
+    char chunk[4096];
+    while (fgets(chunk, sizeof chunk, f)) {
+        rest += chunk;
+        if (rest.back() == '\n') break;
+    }
+    if (rest.empty()) return true; // no fields at all: malformed, nothing committed
+    char* p = rest.data();
     unsigned long long netId = 0, foodU = 0, count = 0, v = 0;
     if (!NextULL(p, netId) || !NextULL(p, foodU) || !NextULL(p, count) || foodU > 2147483647u) return true;
     std::vector<uint64_t> ids;
@@ -244,6 +250,30 @@ TEST(Settlements, SaveLoadRoundTrip) {
     EXPECT_DOUBLE_EQ(Settlements_Mood(550005, 1001), 1.0); // fresh needs after load
     EXPECT_DOUBLE_EQ(Settlements_Mood(550005, 1002), 1.0);
     EXPECT_DOUBLE_EQ(Settlements_Mood(550006, 2001), 1.0);
+    Settlements_Reset();
+}
+
+TEST(Settlements, LongSaveLineRoundTrip) { // (#3189) longer than any one read buffer
+    Scene& world = UnitTest::FieldOnlyScene();
+    Settlements_Reset();
+    constexpr uint64_t kFirst = 1000000000000ull, kCount = 600;
+    for (uint64_t i = 0; i < kCount; ++i) Settlements_Register(world, 550007, kFirst + i);
+    Settlements_AddFood(world, 550007, 3);
+    Settlements_Register(world, 550008, 42); // the line after the long one
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    Settlements_Save(f);
+    ASSERT_GT(ftell(f), 4096L * 2);
+    rewind(f);
+    Settlements_Reset();
+    char tok[64];
+    int lines = 0;
+    while (fscanf(f, " %63s", tok) == 1) { ASSERT_TRUE(Settlements_LoadLine(f, tok)) << tok; ++lines; }
+    fclose(f);
+    EXPECT_EQ(lines, 2);
+    EXPECT_EQ(Settlements_Food(550007), 3);
+    for (uint64_t i = 0; i < kCount; ++i) EXPECT_DOUBLE_EQ(Settlements_Mood(550007, kFirst + i), 1.0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550008, 42), 1.0);
     Settlements_Reset();
 }
 
