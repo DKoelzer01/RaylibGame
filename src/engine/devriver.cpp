@@ -114,6 +114,14 @@ std::unique_ptr<DevRiver> DevRiver::Load(const std::string& path, float radius) 
                 ok = static_cast<bool>(s >> b.down >> b.side >> b.radius >> b.height);
                 out->falls.back().boulders.push_back(b);
             }
+        } else if (k == "rock") {
+            float la, lo;
+            Rock r{};
+            ok = static_cast<bool>(s >> la >> lo >> r.radius >> r.height) && r.radius > 0.0f && r.radius < 16.0f;
+            r.dir = Dir(la, lo);
+            out->rocks.push_back(r);
+        } else if (k == "coast") {
+            ok = static_cast<bool>(s >> out->coastTop >> out->coastGamma);
         } else if (k == "valleycut") {
             std::string v;
             s >> v;
@@ -154,6 +162,15 @@ bool DevRiver::finish() {
         float fell, water;
         f.faceLen = Profile(f, 0.0f, fell, water);
     }
+    for (int i = 0; i < (int)rocks.size(); ++i) {
+        const Vector3 p = Vector3Scale(rocks[i].dir, R);
+        const float e = 1.5f * rocks[i].radius;
+        std::vector<uint64_t> keys; // every cell the rock's box touches
+        for (int c = 0; c < 8; ++c) keys.push_back(RockCell(p.x + (c & 1 ? e : -e), p.y + (c & 2 ? e : -e), p.z + (c & 4 ? e : -e)));
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        for (uint64_t k : keys) rockCells[k].push_back(i);
+    }
     buildSheets();
     return true;
 }
@@ -175,9 +192,28 @@ void DevRiver::ground(Vector3 dir, float& h, float& cutOff) const {
     if (valleyCutOff) cutOff = bi(mask);
     const float d = bi(delta);
     if (d != 0.0f && h > 0.0f) h = std::max(h + d, std::min(h, 0.3f));
+    if (coastTop > 0.0f && h > 0.0f && h < coastTop) h = Lerp(h, std::max(coastTop * std::pow(h / coastTop, coastGamma), std::min(h, 0.3f)), bi(mask));
+}
+
+uint64_t DevRiver::RockCell(float x, float y, float z) const {
+    auto q = [](float v) { return (uint64_t)(uint32_t)((int)std::floor(v / 32.0f) + (1 << 20)); };
+    return q(x) << 42 | q(y) << 21 | q(z);
 }
 
 float DevRiver::shape(Vector3 dir, float h, float natural) const {
+    if (!rocks.empty()) {
+        const Vector3 p = Vector3Scale(dir, R);
+        const auto it = rockCells.find(RockCell(p.x, p.y, p.z));
+        if (it != rockCells.end()) {
+            float lift = 0.0f;
+            for (int i : it->second) {
+                const Rock& r = rocks[i];
+                const float q = Vector3Distance(dir, r.dir) * R / r.radius;
+                if (q < 1.0f) lift = std::max(lift, r.height * std::sqrt(std::sqrt(1.0f - q * q)));
+            }
+            h += lift;
+        }
+    }
     for (const Fall& f : falls) {
         const float span = std::max(-f.uMin, f.uMax) + kWing + f.faceLen + kDownLen + kUpLen + 20.0f;
         if (Vector3DotProduct(dir, f.centre) < 1.0f - 0.5f * (span / R) * (span / R) - 1e-6f) continue;

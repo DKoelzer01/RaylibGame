@@ -14,6 +14,8 @@
 //   tier <dropShare> <run>           after this share of the drop a ledge of run m
 //   pool <down> <side> <halfDown> <halfSide> <depth>   plunge pool outline (ellipse; m from the lip chord's middle)
 //   boulder <down> <side> <radius> <height>            a rounded rock, height over the ground it lies on
+//   rock <lat> <lon> <radius> <height>   a boulder in a cascade, outside any fall
+//   coast <top> <gamma>              on the grid's cells, land under <top> m: h -> top (h/top)^gamma (never under the sea)
 //   valleycut off                    no runtime valley cut on the ground grid's cells (variant b)
 //   grid <lat0> <lon0> <cell> <nx> <ny>   then ny rows (south to north) of nx height changes in m, 'x' = untouched
 //   view <name> <eyeLat> <eyeLon> <eyeAlt> <atLat> <atLon> <atAlt>       a fixed camera (devriver/views)
@@ -22,6 +24,8 @@
 #include <memory>
 #include <raylib.h>
 #include <string>
+#include <unordered_map>
+#include <cstdint>
 #include <vector>
 
 class DevRiver {
@@ -41,6 +45,7 @@ public:
         Vector3 centre{}, right{}, down{}; // unit: the lip chord's middle, across it and downstream
         float uMin = 0.0f, uMax = 0.0f, faceLen = 0.0f, bedDepth = 0.8f;
     };
+    struct Rock { Vector3 dir; float radius, height; };
     struct View { std::string name; float eyeLat, eyeLon, eyeAlt, atLat, atLon, atAlt; };
     // A falling sheet's triangle corner (body-local m): across (0..1), metres fallen, the share fallen, opacity.
     struct SheetVertex { DVec3 pos; float across, fallen, share, alpha; };
@@ -69,6 +74,10 @@ private:
     float lat0 = 0.0f, lon0 = 0.0f, gridCell = 50.0f;
     int nx = 0, ny = 0;
     std::vector<float> delta, mask;
+    float coastTop = 0.0f, coastGamma = 1.0f;
+    std::vector<Rock> rocks;
+    std::unordered_map<uint64_t, std::vector<int>> rockCells; // 32 m cells of space -> the rocks reaching them
+    uint64_t RockCell(float x, float y, float z) const;
     bool finish();
     void buildSheets();
 };
