@@ -50,7 +50,7 @@
     milestone | build lab_node           | A boiler and steam engine feeding a lab that completes a node
     milestone | find coal_seam           | Survey a deep coal seam in the caves and bring back a sample
     milestone | room-role council 1 | Council room | CIV
-    milestone | settlers-working steam | Steam settlement: a settler runs a steam machine | CIV
+    milestone | settlers-working steam | Steam settlement: a settler runs a steam machine (needs settlers, not in the game yet) | CIV
     milestone | room-role kitchen 1 | Kitchen: an enclosed kitchen room with a door | CIV
     milestone | room-role library 1 | Library: an enclosed library room with a door | CIV
 4 | LV electric      | electric_furnace | Basic circuits on a steel hull make your first LV machine. Power it from an LV generator (32 V; steam machines refuse it).
