@@ -1406,7 +1406,10 @@ void RebuildRegions(PlotSim& ps) {
     }
 }
 
+static double gPS[8]; // PROBE: same, machines, refunds, regions+structures, nets, belts, rot, copy
+struct ProbeLap { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); void operator()(int i) { auto n = std::chrono::steady_clock::now(); gPS[i] += std::chrono::duration<double, std::milli>(n - t).count(); t = n; } };
 void ApplyLayout(const LayoutMsg& L) {
+    ProbeLap lap;
     PlotSim* ps = FindPlot(L.body, L.plot);
     if (!ps) { plots.push_back({}); ps = &plots.back(); ps->body = L.body; ps->plot = L.plot; plotIndexDirty = true; }
     // (#4870) The same layout again (a wall or a window went up: the plot's version moved, the factory did not): the machines,
@@ -1418,6 +1421,7 @@ void ApplyLayout(const LayoutMsg& L) {
         return;
     }
     ++Factory_LayoutStats().layoutApplies;
+    lap(0);
     ps->version = L.version;
     // Keep the state of machines still there (same part index and type).
     std::vector<Machine> next;
@@ -1535,6 +1539,7 @@ void ApplyLayout(const LayoutMsg& L) {
         byPart[part] = (int)next.size();
         next.push_back(std::move(m));
     }
+    lap(1);
     // Machines gone from the layout (the part was removed, or replaced by another kind): what they
     // held goes back to the player instead of vanishing with them.
     for (const Machine& old : ps->machines) {
@@ -1553,6 +1558,7 @@ void ApplyLayout(const LayoutMsg& L) {
         for (const Machine::MbJob& j : old.jobs) // (#1429 PR 4) a controller's running recipes: the inputs they claimed
             if (j.recipe >= 0) for (const Stack& s : tables.recipes[j.recipe].in) refund(s);
     }
+    lap(2);
     ps->machines = std::move(next);
     RebuildRegions(*ps); // (#4876 step 1) follows the new machine list
     ps->drills.clear(); // (#2071)
@@ -1587,10 +1593,11 @@ void ApplyLayout(const LayoutMsg& L) {
     ForgetCacheCharges(L.body, L.plot); // (#2072) published again at its next tick
     if (!ps->nearPlayer) BeginMeasuring(*ps, tickCount.load()); // (#1261) a layout change while far measures again
     ps->byPart = std::move(byPart);
-    BuildNets(*ps, L);
-    BuildBelts(*ps, L); // (#1735 PR 3)
-    ps->rot.Set(L.rotation); // (#1269)
-    ps->applied = std::make_shared<const LayoutMsg>(L); // (#4870)
+    lap(3);
+    BuildNets(*ps, L); lap(4);
+    BuildBelts(*ps, L); lap(5);
+    ps->rot.Set(L.rotation); lap(6);
+    ps->applied = std::make_shared<const LayoutMsg>(L); lap(7);
 }
 
 // (#2260) A large boiler takes water from its fluid input hatches into its own tank, and fuel it burns from its item input
@@ -3348,7 +3355,10 @@ void SimLoop() {
                 if (PlotSim* p = FindPlot(mv.fromBody, mv.fromPlot); p && !FindPlot(mv.toBody, mv.toPlot)) { p->body = mv.toBody; p->plot = mv.toPlot; plotIndexDirty = true; viewsRebuild = true; }
             ApplyMoveMachines(movedMachines); // (#3839 C1b) park carried machines before layouts place them
             ApplyDropPlots(droppedPlots);
+            for (double& v : gPS) v = 0.0;
+            const auto pa = clk::now();
             for (const LayoutMsg& L : layouts) ApplyLayout(L);
+            const double pApply = std::chrono::duration<double, std::milli>(clk::now() - pa).count();
             for (const auto& n : nears) if (PlotSim* p = FindPlot(n.first, n.second.first); p && p->nearPlayer != n.second.second) SetNear(*p, n.second.second, tickCount.load()); // (#1261) leaving near starts measuring
             std::vector<ItemOut> toCursor; // kind 8 (#192)
             std::vector<ItemOut> back;
@@ -3526,6 +3536,18 @@ void SimLoop() {
             const float viewMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
             if (tickRingClear.exchange(false)) tickRingAt = 0;
             tickRing[tickRingAt++ % kTickRing] = { cmdMs + tickMs + viewMs, cmdMs, tickMs, viewMs };
+            {
+                static int after = 0; static float worstAfter = 0.0f;
+                if (!layouts.empty()) {
+                    double load = 0.0; if (FILE* lf = fopen("/proc/loadavg", "r")) { if (fscanf(lf, "%lf", &load) != 1) load = -1; fclose(lf); }
+                    fprintf(stderr, "PROBE tick layouts=%zu machines=%d total=%.1f cmd=%.1f plots=%.1f views=%.1f apply=%.1f same=%.1f mach=%.1f refund=%.1f region=%.1f nets=%.1f belts=%.1f rot=%.1f copy=%.1f load=%.0f\n",
+                            layouts.size(), machines, cmdMs + tickMs + viewMs, cmdMs, tickMs, viewMs, pApply, gPS[0], gPS[1], gPS[2], gPS[3], gPS[4], gPS[5], gPS[6], gPS[7], load);
+                    after = 40; worstAfter = 0.0f;
+                } else if (after > 0) {
+                    worstAfter = std::max(worstAfter, cmdMs + tickMs + viewMs);
+                    if (--after == 0) fprintf(stderr, "PROBE next40 worst=%.1f\n", worstAfter);
+                }
+            }
             if ((t + 1) % kTicksPerSecond == 0) {
                 const size_t n = std::min<size_t>(tickRingAt, kTickRing);
                 std::vector<float> all(n);
@@ -3602,6 +3624,8 @@ FactoryLayoutStats& Factory_LayoutStats() { static FactoryLayoutStats s; return 
 
 void Factory::Sync(Scene& world) {
     if (!running) Start();
+    struct ProbeSync { long p0 = Factory_LayoutStats().layoutPartsScanned; std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
+        ~ProbeSync() { const long n = Factory_LayoutStats().layoutPartsScanned - p0; if (n > 0) fprintf(stderr, "PROBE sync main=%.1f parts=%ld\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(), n); } } probeSync;
     static double lastNear = 0.0;
     const bool nearCheck = SimTime() - lastNear > 0.5 || SimTime() < lastNear;
     if (nearCheck) lastNear = SimTime();
