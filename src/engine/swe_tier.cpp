@@ -1129,7 +1129,6 @@ void Hybrid::tick() {
             if (s2 > 0) lim = std::min<int64_t>(lim, (int64_t)g.config().cflPermille * g.config().cellMm * 1000000ll / s2);
             lim = std::max<int64_t>(lim, 1);
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
-            for (Box& b : boxes) b.s->readHeads();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
             for (Box& b : boxes) b.s->substepBox(dt);
             rem -= dt;
@@ -2274,6 +2273,68 @@ TEST(SweHybrid, SeamCornerLakeStill) {
     const uint64_t h1 = CornerLake(20, nullptr).hash;
     EXPECT_EQ(CornerLake(20, &js4).hash, h1) << "4 threads";
     EXPECT_EQ(CornerLake(20, &js8).hash, h1) << "8 threads";
+}
+
+// (#5478) A 24 x 24 m lake, 40.2 m deep, 0.8 m of water dropped on 4 x 4 m of it, which makes a 16 x 16 m box with 2D water
+// on every side. Kinetic energy over the box (as CornerLake's), its largest value over [5, 10) s, after the splash, and
+// over the last 5 s.
+struct DeepDropResult {
+    double keEarly = 0, keLate = 0, vLate = 0;
+    bool held = true;
+    int64_t mass = 0;
+    uint64_t hash = 0;
+};
+DeepDropResult DeepDrop(int seconds, JobSystem* js) {
+    constexpr int n = 24, deep = 40;
+    Terrain3 t(n, n, deep + 4);
+    Config c2; c2.tileSize = 4;
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
+    Hybrid h(c2, Config3{}, t, tc);
+    h.setJobs(js);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) h.setDepthUm(i, j, deep * 1000000 + 200000);
+    h.evaluate();
+    h.receiveDrop(10, 10, 13, 13, 800000);
+    DeepDropResult r;
+    for (int s = 1; s <= seconds * 40; ++s) {
+        h.tick();
+        r.held = r.held && h.boxCount() == 1 && h.cells()->nx() == 16 && h.cells()->ny() == 16;
+        if (!r.held) break;
+        const bool early = s >= 5 * 40 && s < 10 * 40, late = s > (seconds - 5) * 40;
+        if (s % 10 || !(early || late)) continue;
+        const Cells& c = *h.cells();
+        double ke = 0, vmax = 0;
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    ke += 0.5 * v2 * c.fillUm(i, j, k) * 1e-6;
+                    if (c.fillUm(i, j, k) >= 10000) vmax = std::max(vmax, std::sqrt(v2));
+                }
+        if (early) r.keEarly = std::max(r.keEarly, ke);
+        if (late) { r.keLate = std::max(r.keLate, ke); r.vLate = std::max(r.vLate, vmax); }
+    }
+    r.mass = h.worstLedgerUm();
+    r.hash = h.stateHash();
+    return r;
+}
+
+// Gate (#5478): the waves of that drop die away. While the box's ports pushed against the 2D surface after the grid's
+// substep (Coupled::readHeads) the seam fed them: the box's kinetic energy fell to 1.2 at 10 s, then grew to 86 at 20 s and
+// 615 at 25 s, and the lake blew up at 32 s (54 m/s at 35 s). Mass exact; the same hash on 1, 4 and 8 threads.
+TEST(SweHybrid, DeepLakeSettlesAfterADrop) {
+    const DeepDropResult r = DeepDrop(25, nullptr);
+    std::printf("[ tier ] 40 m lake, 0.8 m drop, 25 s: box KE %.4f at most over 5-10 s, %.4f over the last 5 s, max |v| %.4f m/s "
+                "over the last 5 s\n", r.keEarly, r.keLate, r.vLate);
+    EXPECT_TRUE(r.held) << "one box of 16 x 16 columns all along: no wave made it grow";
+    EXPECT_GT(r.keEarly, 0);
+    EXPECT_LT(r.keLate, r.keEarly) << "the waves die away";
+    EXPECT_EQ(r.mass, 0);
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = DeepDrop(4, nullptr).hash;
+    EXPECT_EQ(DeepDrop(4, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(DeepDrop(4, &js8).hash, h1) << "8 threads";
 }
 
 TEST(SweHybrid, HashesOneFourEight) {
@@ -3598,44 +3659,6 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
         EXPECT_EQ(r->total, a.total);
         ExpectSameLog(a.log, r->log, r == &b ? "4 threads" : r == &c ? "8 threads" : "full scans");
     }
-}
-
-// STUDY (#5478), removed before the PR
-TEST(SweHybrid, SyntheticDeepDropStudy) {
-    if (!std::getenv("SWE_DEEP_M")) GTEST_SKIP();
-    const int m = std::atoi(std::getenv("SWE_DEEP_M")); constexpr int n = 24;
-    Terrain3 t(n, n, m + 4);
-    Config c2; c2.tileSize = 4;
-    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;
-    Config3 k3; if (const char* q = std::getenv("SWE_DEEP_CFL")) k3.cflPressurePermille = std::atoi(q);
-    if (const char* q = std::getenv("SWE_ST_K")) k3.slotK = std::atoi(q);
-    Hybrid h(c2, k3, t, tc);
-    for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) h.setDepthUm(i, j, m * 1000000 + 200000);
-    h.evaluate();
-    h.receiveDrop(10, 10, 13, 13, std::getenv("SWE_DEEP_DROP") ? std::atoi(std::getenv("SWE_DEEP_DROP")) : 800000);
-    for (int s = 1; s <= (std::getenv("SWE_ST_S") ? std::atoi(std::getenv("SWE_ST_S")) : 60) * 40; ++s) {
-        h.tick();
-        if (s % 100 && s != 40) continue;
-        double v3 = 0, ke = 0, v2 = 0, under = 0, over = 0; int ck = -1, cols = 0, uns = 0, ci = 0, cj = 0;
-        for (int b = 0; b < h.boxCount(); ++b) {
-            const Cells& c = *h.cells(b);
-            cols += c.nx() * c.ny();
-            for (int k = 0; k < c.nz(); ++k) for (int j = 0; j < c.ny(); ++j) for (int i = 0; i < c.nx(); ++i) {
-                if (c.fillUm(i, j, k) < 10000) continue;
-                if (k + 1 < c.nz() && c.fillUm(i, j, k + 1) > 0) under = std::max(under, 1 - c.fillUm(i, j, k) * 1e-6);
-                over = std::max(over, c.fillUm(i, j, k) * 1e-6 - 1); uns += !c.supported(i, j, k);
-                double q = 0;
-                for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; q += v * v; }
-                ke += 0.5 * q * c.fillUm(i, j, k) * 1e-6;
-                if (std::sqrt(q) > v3) { v3 = std::sqrt(q); ck = k; ci = i; cj = j; }
-            }
-        }
-        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) if (h.boxAt(i, j) < 0) v2 = std::max(v2, h.g.speedMmS(i, j) * 1e-3);
-        std::printf("DEEP m=%d cfl=%d t=%d boxes=%d cols=%d v3=%.4f at=%d,%d,%d ke=%.4f v2=%.3f under=%.4f over=%.4f unsup=%d\n", m, k3.cflPressurePermille, s / 40, h.boxCount(), cols, v3, ci, cj, ck, ke, v2, under, over, uns);
-        if (v3 > 30 && s > 400) break;
-        std::fflush(stdout);
-    }
-    EXPECT_EQ(h.massErrorUm(), 0);
 }
 
 // (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m

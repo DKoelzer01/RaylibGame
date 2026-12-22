@@ -426,14 +426,6 @@ void Cells::substep(int64_t dtUs) {
     simUs += dtUs;
 }
 
-// STUDY (#5478), removed before the PR: variants of the head law from the environment
-static int StudyEnv(const char* n, int d) { const char* q = std::getenv(n); return q ? std::atoi(q) : d; }
-static const int kStCap = StudyEnv("SWE_ST_CAP", 500);      // suction limit's cap, per mille of the cell
-static const int kStSum = StudyEnv("SWE_ST_SUM", 0);        // 1: the static head counts the column's overfill
-static const int kStMean = StudyEnv("SWE_ST_MEAN", 0);      // 1: between two full supported cells water crosses at their mean velocity, 2: vertically only, 3: sideways only
-static const int kStOld = StudyEnv("SWE_ST_OLD", 1);        // 0: the ports see the 2D surface after the grid's substep (before the fix)
-static const int kStClamp = StudyEnv("SWE_ST_CLAMP", 1);    // 0: the face over an underfilled cell feels its whole suction
-
 // Pass 1 (row j): support bottom-up, then heads top-down, per column of cells.
 void Cells::passHeads(int j) {
     const int nx = cfg.nx, nz = cfg.nz;
@@ -446,7 +438,7 @@ void Cells::passHeads(int j) {
         for (int k = nz - 1; k >= 0; --k) {
             size_t c = idx(i, j, k);
             if (sol[c] || f[c] == 0) { w = 0; ten[c] = tension; continue; }
-            ten[c] = K > 1 ? (int32_t)std::min<int64_t>((int64_t)capAt(c) * kStCap / 1000, std::max<int64_t>(tension, w / (K - 1))) : tension;
+            ten[c] = K > 1 ? (int32_t)std::min<int64_t>(capAt(c) / 2, std::max<int64_t>(tension, w / (K - 1))) : tension;
             w += f[c];
         }
         for (int k = 0; k < nz; ++k) {
@@ -484,15 +476,6 @@ void Cells::passHeads(int j) {
             }
             else if (fc >= cc) { hs = z + cc; H[c] = hs + K * (fc - cc); }
             else { hs = z + fc; H[c] = hs; }                           // a slab with its surface open
-            if (kStSum && sup[c] && !aboveConn && fc > 0 && (k + 1 < nz && !sol[idx(i, j, k + 1)])) {
-                int64_t sum = 0;
-                for (int q = k - 1; q >= 0; --q) {
-                    const size_t b = idx(i, j, q);
-                    if (sol[b] || !sup[b] || f[b] == 0) break;
-                    sum += f[b] - capAt(b);
-                }
-                hs += sum; H[c] += sum;
-            }
             Hs[c] = hs;
             aboveConn = fc > 0 && sup[c];
             hsAbove = hs;
@@ -546,7 +529,6 @@ void Cells::passFaces(int j) {
             if (u < 0) wet = a == 2 && sup[c] ? cap : std::min<int64_t>(fc, cap);
         }
         if (wet == 0) return;
-        if (kStMean && (kStMean == 1 || (kStMean == 2) == (a == 2)) && sup[b] && sup[c] && fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) u = vm;
         u = Clamp64(u, -vmax, vmax);
         T = transfer(u, wet);
     };
@@ -592,7 +574,7 @@ void Cells::passFaces(int j) {
     auto verticalAcc = [&](size_t b, size_t t) -> int64_t {
         if (!sup[t]) return -kG * dt;
         const int64_t a = RoundDivBy((i128)kG * (H[b] - H[t]) * dt, capDiv);
-        if (f[b] >= capAt(b) || f[t] == 0 || !kStClamp) return a;
+        if (f[b] >= capAt(b) || f[t] == 0) return a;
         return std::max<int64_t>(a, RoundDivBy((i128)kG * (Hs[b] - H[t]) * dt, capDiv) - kG * dt);
     };
 
@@ -1117,14 +1099,8 @@ void Coupled::autoPorts(bool lateral, bool down) {
 
 void Coupled::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
-    readHeads();
     g.substep(dtUs);
     substepBox(dtUs);
-}
-
-void Coupled::readHeads() {
-    extHead.resize(extCol.size());
-    for (size_t e = 0; e < extCol.size(); ++e) extHead[e] = g.surfaceUm(extCol[e] % g.nx(), extCol[e] / g.nx());
 }
 
 void Coupled::substepBox(int64_t dtUs) {
@@ -1138,7 +1114,7 @@ void Coupled::substepBox(int64_t dtUs) {
         auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
         const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
         const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
-        c.setExternal((int)e, kStOld ? extHead[e] : g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx, vy);
+        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx, vy);
     }
     c.substep(dtUs);
     for (size_t e = 0; e < extCol.size(); ++e) {
@@ -1861,58 +1837,6 @@ TEST(Swe3Deep, LakeAtCflLimitSettles) {
     const uint64_t h1 = LakeAtCflLimit(10200000, 500000, 20).hash;
     EXPECT_EQ(LakeAtCflLimit(10200000, 500000, 20, &js4).hash, h1) << "4 threads";
     EXPECT_EQ(LakeAtCflLimit(10200000, 500000, 20, &js8).hash, h1) << "8 threads";
-}
-
-// STUDY (#5478), removed before the PR: a closed box of deep water, a 0.8 m block on 4 x 4 columns
-TEST(Swe3Deep, StudyDrop5478) {
-    if (!std::getenv("SWE_ST_M")) GTEST_SKIP();
-    auto env = [](const char* n, int d) { const char* q = std::getenv(n); return q ? std::atoi(q) : d; };
-    const int m = env("SWE_ST_M", 40), nx = env("SWE_ST_N", 16), ny = env("SWE_ST_NY", nx), nz = m + 4, dt = env("SWE_ST_DT", 25000);
-    Config3 k3 = C3(nx, ny, nz);
-    k3.slotK = env("SWE_ST_K", 50); k3.cflPressurePermille = env("SWE_ST_CFL", 400);
-    Cells c(k3);
-    c.fillToLevelUm(m * 1000000ll + 200000);
-    for (int j = std::min(6, ny - 1); j < std::min(10, ny); ++j) for (int i = 6; i < 10; ++i) { if (env("SWE_ST_FALL", 0)) c.setFillUm(i, j, nz - 1, 800000); else c.setFillUm(i, j, m, 1000000); }
-    if (const int u = env("SWE_ST_U", 0))     // a seiche: u mm/s sideways, half a wave along x
-        for (int k = 0; k <= m; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i)
-            c.setVelE9(i, j, k, 0, (int64_t)(u * 1e6 * std::sin(M_PI * (i + 0.5) / nx)));
-    const int64_t cap = c.capUm();
-    double worstD = 0; int uns = 0; double early = 0; int64_t sub = 0;
-    for (int s = 1; s <= env("SWE_ST_S", 60) * 40; ++s) {
-        sub += c.step(dt);
-        int64_t w; double dm = 0;
-        for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
-            w = 0;
-            for (int k = nz - 1; k >= 0; --k) {
-                const int64_t f = c.fillUm(i, j, k);
-                if (w > 0 && f < cap) dm = std::max(dm, (cap - f) * 1e-6);
-                if (f > 0 && !c.supported(i, j, k)) ++uns;
-                w += f;
-            }
-        }
-        worstD = std::max(worstD, dm);
-        if (s <= 20 && s % 2 == 0) early = std::max(early, dm);
-        if (s != 1 && s != 10 && s != 20 && s != 40 && s != 80 && s % 200) continue;
-        double v3 = 0, ke = 0, over = 0, vz = 0; int a = 0, b = 0, d = 0; int64_t top = 0, low = INT64_MAX;
-        for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
-            int64_t col = 0;
-            for (int k = 0; k < nz; ++k) {
-                const int64_t f = c.fillUm(i, j, k); col += f;
-                over = std::max(over, (f - cap) * 1e-6);
-                if (f < 10000) continue;
-                const double v = Speed3(c, i, j, k);
-                ke += 0.5 * v * v * f * 1e-6; vz = std::max(vz, std::fabs(c.velE9(i, j, k, 2) * 1e-9));
-                if (v > v3) { v3 = v; a = i; b = j; d = k; }
-            }
-            top = std::max(top, col); low = std::min(low, col);
-        }
-        std::printf("ST m=%d t=%.2f sub=%lld v=%.4f at %d,%d,%d f=%.3f vz=%.4f ke=%.4f col=%.3f..%.3f over=%.4f under=%.4f unsup=%d\n", m, s / 40.0,
-                    (long long)sub, v3, a, b, d, c.fillUm(a, b, d) * 1e-6, vz, ke, low * 1e-6, top * 1e-6, over, worstD, uns);
-        std::fflush(stdout);
-        worstD = 0; uns = 0;
-        if (v3 > 30) break;
-    }
-    EXPECT_EQ(c.massErrorUm(), 0);
 }
 
 // ---- Cells with a solid bottom share (#5334) ----
