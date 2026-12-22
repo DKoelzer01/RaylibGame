@@ -176,8 +176,8 @@ bool PtRun_Step(Scene& s, PtRunLog& log) {
         PtRun_Milestones(obs.tasks, obs.tier, gTurn, gGameS / 60.0, log.milestones);
         if (obs.tier >= gCfg.goalTier) {
             log.verdict = "PASS";
-        } else if (log.stalls.size() >= 4) {
-            log.verdict = "stalls"; // 3 stalls were assisted and a 4th came
+        } else if ((int)log.stalls.size() >= gCfg.maxStalls) {
+            log.verdict = "stalls"; // by default 3 stalls were assisted and a 4th came
         } else if (gTurn >= gCfg.maxTurns) {
             log.verdict = "turn_budget";
         } else if (!gPolicy->Next(obs, gAct)) {

@@ -14,6 +14,7 @@ class Scene;
 struct PtRunConfig {
     int maxTurns = 120;
     int goalTier = 1;
+    int maxStalls = 4;   // the run ends "stalls" at this many; a soak raises it (#4182)
     std::string outDir;
     DVec3 home{};        // home base, body-local metres (the body's frame), never world space
     std::string commit;

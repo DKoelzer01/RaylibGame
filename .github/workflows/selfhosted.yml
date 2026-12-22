@@ -707,6 +707,28 @@ jobs:
         run: |
           set -o pipefail
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 900 -- bash tools/test_server_soak.sh 2>&1 | tee "$RUN/soak.log"
+      - name: Monkey soak (tools/monkey_soak.sh, full tier only, #4182)
+        # Three date-seeded random-play runs. Reports only: findings are warnings, the job summary, the uploaded results
+        # and the share's playtester folder; they never turn the job red.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
+        timeout-minutes: 20 # three seeds of 300 s at most, plus the GPU lock wait
+        continue-on-error: true
+        working-directory: ${{ env.RUN }}
+        run: |
+          rm -rf "$RUN/monkey"
+          rc=0
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 300 -- \
+            bash "$GITHUB_WORKSPACE/tools/monkey_soak.sh" "$RUN/monkey" || rc=$?
+          cat "$RUN/monkey/report.md" >> "$GITHUB_STEP_SUMMARY" || true
+          for f in "$RUN"/monkey/monkey-*/finding.md; do
+            [ -f "$f" ] || continue
+            echo "::warning title=Monkey soak (#4182)::$(head -1 "$f")"
+          done
+          media="/mnt/storage/files/claude-media/playtester/$(date -u +%F)"
+          if ! { mkdir -p "$media" && cp -r "$RUN/monkey/." "$media/"; } 2>/dev/null; then
+            echo "::warning::claude-media share unreachable; monkey reports are in the uploaded results only"
+          fi
+          exit $rc
       - name: Planted-failure check (the Thursday weekly run or planted=1, #3715)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' && (github.event.schedule == '0 5 * * 4' || inputs.planted == '1') }}
         timeout-minutes: 20 # backstop only
@@ -754,6 +776,7 @@ jobs:
             ${{ env.RUN }}/gpu-samples.csv
             ${{ env.RUN }}/join-logs/**/*.log
             ${{ env.RUN }}/planted.log
+            ${{ env.RUN }}/monkey/
           retention-days: 7
           if-no-files-found: ignore
       # (#3213) Nightly: compile and run game_tests with -DRAYLIBGAME_RELEASE_BUILD=ON so the
