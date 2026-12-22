@@ -33,6 +33,7 @@ SCENARIO("factory/summary-ingame") {
     s.tags = { "factory", "machines" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_FACTORY_LOCKSTEP", "1" } }; // (#4798) every granted tick runs in its own frame: a loaded runner drops none
     s.timeout = 120.0;
     s.step("a chest of stone, a macerator and a chest on a generator", 10.0, [](ScenarioCtx& c) {
         if (c.T < 1.0) return false;
