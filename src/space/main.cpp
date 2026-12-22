@@ -114,6 +114,7 @@
 #include "researchlabs.h"
 #include "events.h"
 #include "caravan.h"
+#include "settlersched.h" // (#3776) Settlers_HostTick
 #include "machinemodels.h"
 #include "artsubmit.h"
 #include "beltmodels.h" // (#2053)
@@ -11614,6 +11615,7 @@ int main(int argc, char** argv)
             if (!loading) ConjuredField_Update(SimTime()); // conjured mana fields expire (#2789; a client has none: the host's edits reach it)
             if (!loading) { PROFILE_SCOPE("gu: Events_Update"); Events_Update(world, frameDt); } // meteor showers (#177)
             if (!loading) { PROFILE_SCOPE("gu: Caravan_Update"); Caravan_Update(world, frameDt); } // caravan visits (#3781)
+            if (!loading) { PROFILE_SCOPE("gu: Settlers_HostTick"); Settlers_HostTick(world, frameDt); } // settler schedule, host only (#3776)
             if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)
             // #348 soak window (a host with RAYLIBGAME_SOAK_PLAYERS=N): from when N players are online until one leaves (or
             // RAYLIBGAME_SOAK_SECONDS), the frame work time (mean, p99, max), the per-system CPU breakdown and the traffic per client.

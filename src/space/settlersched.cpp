@@ -3,6 +3,9 @@
 #include "worldtypes.h"
 #include "settlerbody.h"
 #include "animals.h"
+#include "net.h"    // Net_IsAuthority: a joined client runs no schedule
+#include "scene.h"  // Scene::objects: the bodies to tick
+#include "world.h"  // WorldTime: the saved clock the hours are read from
 #include <algorithm> // std::clamp: the needs stay in 0..1
 #include <cmath>     // fmod: the hour wraps at 24
 #include <raymath.h> // Vector3Distance: the nearest goal point
@@ -96,6 +99,9 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
         const Vector3 goal = Schedule_Goal(sc.duty, goals, from);
         const bool arrived = sc.duty != Duty::Idle && Vector3Distance(from, goal) < 1.0f;
 
+        // A search its owner no longer needs is given up, or no other settler could ever plan.
+        if (sc.planning && (arrived || sc.duty == Duty::Idle)) { sc.planning = false; gSchedPlanningOwner = -1; }
+
         // Arrive: duty != Idle and within 1.0 m of goal
         if (arrived) {
             sc.walking = false;
@@ -185,6 +191,16 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
                 s.moveSpeed = speed;
             }
         }
+    }
+}
+
+void Settlers_HostTick(Scene& world, float dt) {
+    if (!Net_IsAuthority() || Settlers().empty()) return;
+    for (auto& o : world.objects) {
+        Planetoid* body = dynamic_cast<Planetoid*>(o.get());
+        if (!body || std::none_of(Settlers().begin(), Settlers().end(), [&](const Settler& s) { return s.body == body->name; })) continue;
+        // Animals_Frame: the searches are shared with the creatures, which drop one by its age on their own counter.
+        SettlerSched_Update(*body, Settler_GoalsFor(*body), WorldTime(), dt, Animals_Frame());
     }
 }
 
@@ -311,5 +327,60 @@ TEST(SettlerSched, IdleSettlerWandersWithoutAPath) {
     EXPECT_EQ(plansAfter, plansBefore);
     EXPECT_EQ(Animals_PathPlanCount(), plansWrapBefore); // idle: no search started
     EXPECT_GT(Settlers()[0].gait, 0.0f);
+}
+
+TEST(SettlerSched, HostTickChangesDutyWithTheClockAndWalksToThePlotsBed) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto field = std::make_shared<PlanetField>(9u, 60.0f, false);
+    field->setSandbox();
+    Planetoid* body = new Planetoid("schedhost", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 60.0f);
+    body->field = field;
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->createAt(9u, { 0.0f, 110.0f, 0.0f });
+    ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    Settlers().clear(); SettlerSched_All().clear(); Settler s; s.netId = 7; s.body = "schedhost"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
+    const Vector3 bed = Settler_GoalsFor(*body).bed.at(0);
+    const double before = WorldTime();
+
+    SetWorldTime(600.0); // no spin: the 1200 s day, so noon
+    Settlers_HostTick(world, 1.0f / 60.0f);
+    EXPECT_EQ(SettlerSched_For(7).duty, Duty::Work);
+
+    SetWorldTime(1200.0); // midnight
+    gNetRole = NetRole::Client;
+    Settlers_HostTick(world, 1.0f / 60.0f);
+    gNetRole = NetRole::Offline;
+    EXPECT_EQ(SettlerSched_For(7).duty, Duty::Work); // a joined client runs nothing
+
+    const float start = Vector3Distance(Settlers()[0].pos.toFloat(), bed);
+    for (int k = 0; k < 600; ++k) Settlers_HostTick(world, 1.0f / 60.0f);
+    EXPECT_EQ(SettlerSched_For(7).duty, Duty::Sleep);
+    EXPECT_LT(Vector3Distance(Settlers()[0].pos.toFloat(), bed), start - 1.0f);
+
+    SetWorldTime(1000.0);       // hour 20, Idle: a search still in flight is given up for the tests after this one
+    Settlers_HostTick(world, 1.0f / 60.0f);
+    SetWorldTime(before);
+    Settlers().clear(); SettlerSched_All().clear(); world.objects.clear();
+}
+
+TEST(SettlerSched, ASettlerThatTurnsIdleGivesUpItsSearch) {
+    auto field = std::make_shared<PlanetField>(10u, 60.0f, false);
+    field->setSandbox();
+    Planetoid body("schedfree", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 10u, 60.0f);
+    body.field = field;
+    Settlers().clear(); SettlerSched_All().clear(); Settler s; s.netId = 5; s.body = "schedfree"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
+    SettlerGoals goals; goals.work = { Vector3Scale(Vector3Normalize(Vector3{0.3f, 1.0f, 0.0f}), 110.0f) };
+    SettlerSched_Update(body, goals, 600.0, 1.0/60.0, 1); // noon: Work, a search starts
+    ASSERT_TRUE(SettlerSched_For(5).planning);
+    SettlerSched_Update(body, goals, 1000.0, 1.0/60.0, 2); // hour 20: Idle
+    EXPECT_FALSE(SettlerSched_For(5).planning);
+    const int plans = Animals_PathPlanCount();
+    SettlerSched_For(5).planWait = 0.0f;
+    SettlerSched_Update(body, goals, 600.0, 1.0/60.0, 3);
+    EXPECT_EQ(Animals_PathPlanCount(), plans + 1); // the planner is free again
+    SettlerSched_Update(body, goals, 1000.0, 1.0/60.0, 4); // released for the tests after this one
+    Settlers().clear(); SettlerSched_All().clear();
 }
 #endif // RAYLIBGAME_UNIT_TESTS

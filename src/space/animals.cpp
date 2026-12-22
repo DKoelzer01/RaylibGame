@@ -968,6 +968,7 @@ void ResolveBlasts(Planetoid* here, Vector3 playerLocal) {
 void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 from, Vector3 goal, float height, float reachUp, float reachDown, int owner, long long frame) { PathBegin(body, pf, from, goal, height, reachUp, reachDown, owner, frame); }
 bool Animals_PathStep(std::vector<Vector3>& out, long long frame) { return PathStep(out, frame); }
 int Animals_PathPlanCount() { return gPathPlans; } // tests: searches started so far
+int Animals_Frame() { return frameNo; }
 
 // ---------------------------------------------------------------------------------------------
 

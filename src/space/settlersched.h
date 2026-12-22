@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <vector>
 class Planetoid;
+class Scene;
 enum class Duty { Idle, Sleep, Eat, Work };
 struct SettlerSched {
     uint64_t netId = 0;     // the settler this entry belongs to
@@ -31,4 +32,7 @@ Vector3 Schedule_Goal(Duty duty, const SettlerGoals& goals, const Vector3& from)
 void SettlerSched_StepNeeds(SettlerSched& s, double hour, double dt);  // need drift + duty refresh
 // advance every settler on `body` - Settlers() with .body == body.name: drift, duty refresh, throttled A* walking to the duty's goal, idle wandering. Host-run only
 void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simTime, double dt, long long frameNo);
+// The game's per-frame call: SettlerSched_Update for every body in `world` that has settlers, goals from its plot
+// (Settler_GoalsFor, settlers.h), hours from WorldTime(). Does nothing on a joined client.
+void Settlers_HostTick(Scene& world, float dt);
 #endif // SETTLERSCHED_H
