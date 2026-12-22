@@ -1453,24 +1453,36 @@ void Move_NoteBite(FightMemory& m, bool parried, bool dodged, bool blocked, floa
 void Mind_Plan(const MindPlanIn& in, MindPlanOut* out) {
     out->order.clear();
     out->nextCursor = in.cursor;
+    out->nextEngagedCursor = in.engagedCursor;
+    out->nextIdleCredit = in.idleCredit;
     if (in.count <= 0 || in.engaged == nullptr) return;
-    const int cursor = std::max(0, std::min(in.cursor, in.count - 1));
     const double cost = in.perMindMs > 0.0 ? in.perMindMs : MindSched::kDefaultMindMs;
     // At least one (#4746): perMindMs is re-measured only when a mind runs, so one update whose measured cost passed the
     // whole budget (a stall on a loaded machine) planned no minds from then on: every creature stopped deciding.
     const int fits = std::max(1, (int)(in.budgetMs / cost)); // how many minds the budget pays for
     const int active = std::max(0, std::min(std::min(in.maxActive, fits), in.count));
-    const int engagedCap = std::max(0, std::min(in.maxEngaged, active));
-    int engaged = 0;
-    for (int k = 0; k < in.count && engaged < engagedCap; ++k) { // engaged first, so a fight never waits
-        const int m = (cursor + k) % in.count;
-        if (in.engaged[m]) { out->order.push_back(m); ++engaged; }
+    int engagedCount = 0;
+    for (int k = 0; k < in.count; ++k) if (in.engaged[k]) ++engagedCount;
+    const int idleCount = in.count - engagedCount;
+    int reserved = 0; // (#5278) turns the engaged may not take; at one mind a frame, one frame in four
+    if (engagedCount > 0 && idleCount > 0) {
+        const double credit = in.idleCredit + active * MindSched::kIdleShare;
+        out->nextIdleCredit = credit - (int)credit;
+        reserved = std::min((int)credit, idleCount);
     }
-    for (int k = 0; k < in.count && (int)out->order.size() < active; ++k) {
-        const int m = (cursor + k) % in.count;
-        if (!in.engaged[m]) out->order.push_back(m);
-    }
-    out->nextCursor = (cursor + (int)out->order.size()) % in.count; // the cut minds come first next frame
+    // Up to `want` minds of one group, round-robin from `from`; `next` moves past the last one taken.
+    auto take = [&](bool engaged, int want, int from, int& next) {
+        const int start = std::max(0, std::min(from, in.count - 1));
+        for (int k = 0; k < in.count && want > 0; ++k) {
+            const int m = (start + k) % in.count;
+            if ((in.engaged[m] != 0) != engaged) continue;
+            out->order.push_back(m);
+            next = (m + 1) % in.count; // the cut minds come first next frame
+            --want;
+        }
+    };
+    take(true, std::min(std::min(in.maxEngaged, active - reserved), engagedCount), in.engagedCursor, out->nextEngagedCursor); // engaged first, so a fight never waits
+    take(false, active - (int)out->order.size(), in.cursor, out->nextCursor);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -3827,6 +3839,27 @@ TEST(Creatures, MindPlanOverBudgetStillRunsOneMind) { // (#4746) else the price 
         in.cursor = out.nextCursor;
     }
     for (int m = 0; m < 3; ++m) EXPECT_EQ(runs[m], 1) << "mind " << m;
+}
+
+TEST(Creatures, MindPlanOneMindSharesTurnsFairly) { // (#5278) idle minds still decide, engaged ones split evenly
+    uint8_t eng[6] = { 1, 0, 0, 0, 0, 1 };
+    int runs[6] = {};
+    MindPlanIn in;
+    in.count = 6;
+    in.engaged = eng;
+    in.perMindMs = 50.0;
+    for (int f = 0; f < 64; ++f) {
+        MindPlanOut out;
+        Mind_Plan(in, &out);
+        ASSERT_EQ((int)out.order.size(), 1);
+        ++runs[out.order[0]];
+        in.cursor = out.nextCursor;
+        in.engagedCursor = out.nextEngagedCursor;
+        in.idleCredit = out.nextIdleCredit;
+    }
+    EXPECT_EQ(runs[0], 24);
+    EXPECT_EQ(runs[5], 24);
+    for (int m = 1; m < 5; ++m) EXPECT_EQ(runs[m], 4) << "mind " << m;
 }
 
 TEST(Creatures, MemoryKeyParse) {

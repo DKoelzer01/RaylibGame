@@ -258,6 +258,11 @@ std::vector<Animal> animals;
 inline bool AiTiersOn() { static const bool on = !(getenv("RAYLIBGAME_AI_TIERS") && getenv("RAYLIBGAME_AI_TIERS")[0] == '0'); return on; }
 int gMindCursor = 0;       // (#3689) where the next update's round-robin starts
 double gMindMeanMs = 0.0;  // (#3689) ms one mind cost last update: this plan's price per mind
+int gMindEngagedCursor = 0;    // (#5278) the engaged minds' own round-robin start
+double gMindIdleCredit = 0.0;  // (#5278) the saved-up fraction of a non-engaged turn
+// (#5278) The clock that prices a decision, in ms; tests put a counting one here.
+double SteadyMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+double (*gMindClockMs)() = SteadyMs;
 // (#3689) Engaged: chasing or attacking something, winding up, hit since its last update, or never decided yet. No world
 // query, so the plan can be made before the loop; these are the minds the budget keeps.
 bool Mind_Engaged(const Animal& a) {
@@ -1946,6 +1951,10 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     const auto tLoop0 = std::chrono::steady_clock::now(); // (#1650)
     double accSettle = 0.0, accBrain = 0.0; // (#1650) the loop's settle searches and brain time (the slow-update report)
     double worstBrain = 0.0; std::string worstBrainWho; // (#1650) the slowest single brain block this update, and whose
+    // (#5278) The price of a mind: only what a deciding one does. accBrain also holds every creature reusing its decision,
+    // so divided by the minds run it priced one mind at the whole population and a stall never ended.
+    double accDecide = 0.0;
+    struct DecideTimer { double& acc; double t0 = gMindClockMs(); ~DecideTimer() { acc += gMindClockMs() - t0; } };
     struct AccTimer { double& acc; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); ~AccTimer() { acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } };
     // (#3689) This frame's mind plan: engaged first, then the rest, round-robin from last frame's cursor, cut when the
     // budget MindSched::kBudgetMs of AI time is spent, priced at what a mind cost last update.
@@ -1958,10 +1967,14 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         pin.count = (int)animals.size();
         pin.engaged = eng.data();
         pin.cursor = gMindCursor;
+        pin.engagedCursor = gMindEngagedCursor;
+        pin.idleCredit = gMindIdleCredit;
         pin.perMindMs = gMindMeanMs > 0.0 ? gMindMeanMs : MindSched::kDefaultMindMs;
         MindPlanOut pout;
         Mind_Plan(pin, &pout);
         gMindCursor = pout.nextCursor;
+        gMindEngagedCursor = pout.nextEngagedCursor;
+        gMindIdleCredit = pout.nextIdleCredit;
         mindsPlanned = (int)pout.order.size();
         std::fill(mindDecide.begin(), mindDecide.end(), 0);
         for (int m : pout.order) mindDecide[m] = 1;
@@ -2069,6 +2082,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             const bool decide = mindDecide[i] != 0;
             BrainInput bi; // (empty between decisions: a hit makes it engaged, so bi.hurt is always fresh)
             if (decide) {
+            DecideTimer decideT{ accDecide };
             const float brainDt = step; // a mind that runs decides at its own step rate: the budget cuts turns, not sim time
             ++mindsRan;
             bi.now = simClock;
@@ -2744,7 +2758,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (drop) a.trail.erase(a.trail.begin(), a.trail.begin() + (long)drop);
         }
     }
-    if (mindsRan > 0) gMindMeanMs = accBrain / mindsRan; // (#3689) the measured ms one mind cost this update
+    if (mindsRan > 0) gMindMeanMs = accDecide / mindsRan; // (#3689) the measured ms one mind cost this update
     lastUpdateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     { // (#1650) RAYLIBGAME_CREATURE_SLOW=<ms>: an update slower than that prints where its time went
         static const double slowMs = getenv("RAYLIBGAME_CREATURE_SLOW") ? atof(getenv("RAYLIBGAME_CREATURE_SLOW")) : 0.0;
@@ -4740,6 +4754,44 @@ TEST(AnimalMind, EngagedIsATargetOrCombat) { // (#3689)
     a.hurtPending = false;
     a.lastDecideAt = -1.0; // never decided
     EXPECT_TRUE(Mind_Engaged(a)) << "never decided: engaged";
+}
+TEST(Creatures, MindPriceCountsOnlyDecidingMinds) { // (#5278) many creatures reusing their decision don't raise it
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_NE(Creature_Spec("thornback"), nullptr);
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("price", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const bool savedSpawns = naturalSpawns, savedThreats = threatsOn;
+    naturalSpawns = threatsOn = false;
+    const auto savedCentres = gInterestCentres;
+    gInterestCentres = { { body->id, Vector3{ 0.0f, 101.0f, 0.0f } } };
+    animals.clear();
+    for (int k = 0; k < 20; ++k) {
+        Animal a; a.species = thorn; a.body = "price"; a.pos = DVec3(k, 101.0, 0.0); a.health = 45.0f; a.netId = 9500 + k;
+        a.lastDecideAt = 0.0; a.settleIn = 1e9f; // decided once (not engaged); no ground probe
+        animals.push_back(a);
+    }
+    static double ticks; // every reading is 1 ms after the last: each timed decision costs exactly 1 ms
+    ticks = 0.0;
+    gMindClockMs = [] { return ticks += 1.0; };
+    gMindMeanMs = 50.0; // a stall: one mind per update
+    const long long reused0 = gAiReused;
+    Animals_Update(world, 1.0f / 60.0f, 1.0f / 60.0f, false);
+    EXPECT_EQ(gAiReused - reused0, 19);
+    EXPECT_DOUBLE_EQ(gMindMeanMs, 1.0);
+    const long long reused1 = gAiReused;
+    Animals_Update(world, 1.0f / 60.0f, 1.0f / 60.0f, false);
+    EXPECT_EQ(gAiReused - reused1, 18) << "the plan recovers: the budget pays for two again";
+    gMindClockMs = SteadyMs;
+    gMindMeanMs = 0.0;
+    gInterestCentres = savedCentres;
+    naturalSpawns = savedSpawns; threatsOn = savedThreats;
+    animals.clear();
+    world.objects.clear();
 }
 // (#3776 slice 1) The settler row of animals.txt: a species of its own, and calm (not wild, so it never bolts at 25 m).
 TEST(AnimalSettler, TheSettlerRowLoads) {
