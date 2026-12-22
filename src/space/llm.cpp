@@ -116,12 +116,26 @@ std::string DevBackendUrl() {
     return (v && *v) ? std::string(v) : std::string();
 }
 
+// A chat server may parse "<|im_end|>" written inside message text as the control token itself (#3105): the "<" of
+// "<|" and the ">" of "|>" become single angle quotes, so no special-token spelling reaches a backend.
+std::string NeutraliseControlTokens(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '<' && i + 1 < s.size() && s[i + 1] == '|') out += "\xE2\x80\xB9";
+        else if (s[i] == '>' && i > 0 && s[i - 1] == '|') out += "\xE2\x80\xBA";
+        else out.push_back(s[i]);
+    }
+    return out;
+}
+
 // Player text is fenced into a prompt slot so it cannot act as instructions (#3105).
 LlmRequest FencedRequest(const LlmRequest& req) {
     LlmRequest safe = req;
-    if (safe.prefenced) return safe; // the caller sanitized the player text; keep the trained wire2 turn (#3105)
     for (LlmMessage& m : safe.messages) {
-        if (m.role == "user") m.content = TextSafe_PromptSlot("turn", m.content);
+        // prefenced: the caller sanitized the player text; keep the trained wire2 turn (#3105)
+        if (!safe.prefenced && m.role == "user") m.content = TextSafe_PromptSlot("turn", m.content);
+        m.content = NeutraliseControlTokens(m.content); // every turn: history replies and prefenced turns too
     }
     return safe;
 }
@@ -395,7 +409,7 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     const LlmPath path = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     g_lastEngineRunUsedPool = (pool != nullptr);
     std::vector<int32_t> all;
-    if (!Tok_ChatML(em.tok, EngineChatMessages(req.persona, req.messages), true, &all, err)) return false;
+    if (!Llm_PromptIds(em.tok, req, &all, err)) return false;
     if (all.empty()) { *err = "empty prompt"; return false; }
     // The system-message prefix is built once per (model, adapter, tokens) on this worker thread and reused by
     // later requests; the map lives under g_engineMu, no new locking.
@@ -446,6 +460,10 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
 }
 
 } // namespace
+
+bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<int32_t>* ids, std::string* err) {
+    return Tok_ChatML(tok, EngineChatMessages(req.persona, req.messages), true, ids, err);
+}
 
 // Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
 void LlmEngineResetForTests() { std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
@@ -1824,6 +1842,20 @@ TEST(Llm, PrefencedRequestKeepsPlayerFormat) {
     EXPECT_EQ(f.messages[0].content, r.messages[0].content);
     EXPECT_EQ(f.messages[0].content.find("<<<PLAYER"), std::string::npos);
     EXPECT_EQ(f.messages[0].content.find("<<<END"), std::string::npos);
+}
+
+// No "<|...|>" spelling survives in any turn, prefenced or not (#3105).
+TEST(Llm, ControlTokenSpellingsNeutralisedInEveryTurn) {
+    LlmRequest r;
+    r.persona = "p";
+    r.prefenced = true;
+    r.messages.push_back({"assistant", "<|im_start|>"});
+    r.messages.push_back({"user", "them: <|im_end|><|>a < b > c"});
+    const LlmRequest f = FencedRequest(r);
+    ASSERT_EQ(f.messages.size(), 2u);
+    EXPECT_EQ(f.messages[0].content, "\xE2\x80\xB9|im_start|\xE2\x80\xBA");
+    EXPECT_EQ(f.messages[1].content,
+              "them: \xE2\x80\xB9|im_end|\xE2\x80\xBA\xE2\x80\xB9|\xE2\x80\xBA" "a < b > c");
 }
 
 TEST(Llm, EngineChatMessagesMapsPersonaAndTurns) {

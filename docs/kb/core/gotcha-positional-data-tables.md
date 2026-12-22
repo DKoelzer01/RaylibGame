@@ -1,6 +1,6 @@
 ---
 id: core.gotcha-positional-data-tables
-title: In some data tables the line order is identity (saves, the network, the world seed): append, never insert or reorder
+title: "In some data tables the line order is identity (saves, the network, the world seed): append, never insert or reorder"
 kind: gotcha
 area: core
 areas: [core, progression, water, space, ui-ux, lighting]
@@ -32,5 +32,7 @@ what gets stored or sent (headers read at b86e3ffe; the loaders were not read):
 What to do:
 - New entries go at the end of their list; never insert, reorder, renumber or delete a shipped line.
 - A data spec for one of these files says "append after the last entry" and names that entry.
+- `spelltokens.txt`: the unit test `SpellTokens.LoadsTheShippedTable` (src/space/spelltokens.cpp) asserts the row count, so
+  the change that appends a token updates that number too. Tests there also pin some token indices.
 - For any other table, read its header and its loader before changing the order (`core.data-files`).
 - A change that does alter stored meaning is a save or protocol change (`core.versioned-numbers`).

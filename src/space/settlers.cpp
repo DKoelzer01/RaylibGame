@@ -31,9 +31,16 @@ SettlerGoals Settler_Goals(const Plot& plot) {
     return goals;
 }
 
+// Settler_GoalsFor's cache: a body's goals and the cell count they were built from.
+static std::unordered_map<const Planetoid*, SettlerGoals> cache;
+static std::unordered_map<const Planetoid*, size_t> cacheCellCounts;
+
+void Settler_GoalsReset() {
+    cache.clear();
+    cacheCellCounts.clear();
+}
+
 const SettlerGoals& Settler_GoalsFor(const Planetoid& body) {
-    static std::unordered_map<const Planetoid*, SettlerGoals> cache;
-    static std::unordered_map<const Planetoid*, size_t> cacheCellCounts;
     const Plot* plot = body.plots && !body.plots->plots.empty() ? body.plots->plots.front().get() : nullptr;
     const size_t cells = plot ? plot->cells.size() : 0;
     const auto hit = cache.find(&body);
