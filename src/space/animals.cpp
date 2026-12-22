@@ -3917,7 +3917,7 @@ TEST(NightHunterSpawnDistance, Keeps80mFromEveryPlayerWithinHuntRange) { // (#36
 }
 TEST(NightHunterSpawnDistance, HuntRangeReachesTheSpawnRing) { // (#3692) else it spawns, never notices the player and rests
     const CreatureSpec* cs = Creature_Spec("dusk_stalker");
-    if (!cs) GTEST_SKIP() << "creatures.txt not found";
+    ASSERT_NE(cs, nullptr) << "creatures.txt not found";
     EXPECT_GT(cs->aggroRange, kNightSpawnMaxM);
     EXPECT_GT(cs->chaseRange, kNightSpawnMaxM);
 }
