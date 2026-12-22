@@ -15307,7 +15307,7 @@ int main(int argc, char** argv)
         if (!gHeadless) RemoteActionSounds_Update(gAvatars, GetTime()); // (#3916) remote players' swing cues
         if (!gHeadless) Soundscape_Update(world, GetFrameTime()); // (#1241) ambience beds, rain, wind, the suit's muffle
         if (!gHeadless) { // (#5257) engine loops: off in menus, offline pause, loading (a world change) and death
-            const bool on = simState == 1 && !loading && !survival.dead;
+            const bool on = !loading && !survival.dead; // TEMP broken
             SpaceSound_Engines(on ? Rocket_EngineLevel() : 0.0f, on && ship.piloted ? ship.engineLevel : 0.0f);
         }
         if (!gHeadless) WaterCaves_Update(world, GetFrameTime()); // (#1242) rivers, flowing water, cave drips, mouth wind, rumble
