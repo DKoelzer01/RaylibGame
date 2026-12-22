@@ -565,6 +565,7 @@ void Grid::substep(int64_t dtUs) {
     kPress = (((i128)981 * dtUs) << kScale) / ((i128)100 * dx);
     // Transfer: T(um) = q(E9) 1e-9 dt 1e-6 / (dx 1e-3) * 1e6 = q dt / (1e6 dx)
     kT = ((i128)dtUs << kScale) / ((i128)1000000 * dx);
+    qFed = (int64_t)((kHalf + kT - 1) / kT);
     kFric = 981ll * dtUs * cfg.manningE4 * cfg.manningE4;
 
     const int64_t tB = prof ? NowNs() : 0;
@@ -849,8 +850,10 @@ void Grid::passColumns(int t) {
             int64_t d = h[k];
             if (d > 0) smax = std::max(smax, colSpeed(k, i, j));
             // (#4903) water moved through the column (see dryFilms). Not its velocity: a stalled sheet keeps one that moves
-            // nothing. A skipped tile's columns moved none
-            if ((tx[(size_t)j * sx + i] | tx[(size_t)j * sx + i + 1] | ty[k] | ty[k + nx]) != 0) fed[k] = 1;
+            // nothing. A skipped tile's columns moved none. (#5365) Nor a transfer that is only a face's remainder adding up:
+            // a stopped sheet creeps on that way for an hour, 1 um now and then, and would never dry
+            const size_t w = (size_t)j * sx + i;
+            if (!gOld5365 ? std::max({ Abs64(qx[w]), Abs64(qx[w + 1]), Abs64(qy[k]), Abs64(qy[k + nx]) }) >= qFed : (tx[w] | tx[w + 1] | ty[k] | ty[k + nx]) != 0) fed[k] = 1;
         }
     tileSpeed[t] = smax;
     if (changed) active[t] = 1;
@@ -1537,7 +1540,8 @@ TEST(SweFilm, ThinFilmsDryAsleep) {
 }
 
 // A sheet spreading from a small source on a flat bed or a 1 mm/m slope: nothing dries in the 1 to 10 minutes it is
-// fed, whatever the sheet's depth. Once the source stops it stalls (its transfer per substep rounds to 0 um) and dries completely.
+// fed, whatever the sheet's depth. Once the source stops, less than 1/2 um a substep
+// moves in it soon, which feeds nothing, and it dries completely.
 TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
     struct S { int64_t rate; int secs, slopeUm; };
     for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 600, 0 }, S{ 16667, 600, 1000 }, S{ 1000000, 60, 1000 } }) {
@@ -1613,9 +1617,10 @@ TEST(SweFilm, WindowTickOnALargeLake) {
     }
 }
 
-// Where a spread sheet stalls, with drying off: the depth kFilmDryUm must cover. Flat ground and a 1 mm/m slope; the source
-// runs, stops, and the water is left until 10 s pass without a change. (Longer runs are in kFilmDryUm's comment.)
-TEST(SweFilm, SpreadSheetsStallUnderTheFilmDepth) {
+// A spread sheet with drying off thins to the depth that may flow, wetEpsUm, and does not stall above it. Flat ground and a
+// 1 mm/m slope; the source runs, stops, and the water is left 1200 s, or until 10 s pass without a change. Before a face
+// kept its remainder (#5365) these four stood still at 1.5 to 2.9 mm.
+TEST(SweFilm, SpreadSheetsThinToTheWetDepth) {
     struct S { int64_t rate; int secs, slopeUm; };
     for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 300, 0 }, S{ 10000000, 30, 0 }, S{ 1000000, 60, 1000 } }) {
         constexpr int n = 64;
@@ -1634,7 +1639,6 @@ TEST(SweFilm, SpreadSheetsStallUnderTheFilmDepth) {
             for (int k = 0; k < 400; ++k) g.step(25000);
             for (int k = 0; k < n * n; ++k) now[(size_t)k] = g.depthUm(k % n, k / n);
         }
-        EXPECT_EQ(was, now) << "stalled";
         int32_t deepest = 0;
         int wet = 0;
         for (int k = 0; k < n * n; ++k) {
@@ -1642,10 +1646,9 @@ TEST(SweFilm, SpreadSheetsStallUnderTheFilmDepth) {
             wet += now[(size_t)k] > 0;
             if (k % n == 0 || k % n == n - 1 || k / n == 0 || k / n == n - 1) ASSERT_EQ(now[(size_t)k], 0) << "it met a wall";
         }
-        std::printf("[ swe film ] %lld mm3/s for %d s on %d um/m: stalled within %d s, up to %d um deep on %d columns, %d tiles awake\n",
+        std::printf("[ swe film ] %lld mm3/s for %d s on %d um/m: after %d s up to %d um deep on %d columns, %d tiles awake\n",
                     (long long)s.rate, s.secs, s.slopeUm, t, deepest, wet, g.awakeTiles());
-        EXPECT_GT(deepest, g.config().wetEpsUm) << "deep enough to flow, and does not";
-        EXPECT_LT(deepest, kFilmDryUm);
+        EXPECT_LE(deepest, g.config().wetEpsUm + 10) << "deep enough to flow, and does not";
     }
 }
 

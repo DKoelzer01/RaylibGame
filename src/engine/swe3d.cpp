@@ -2201,6 +2201,74 @@ TEST(Swe3Share, SillHoldsWaterBack) {
     }
 }
 
+// (#5365) Water over a 0.6 m sill (a rock cell of 1 m in the whole-cell case) runs off until at most 2 mm stand over it, and a
+// finer time step leaves no more: 2D grid, whole 3D cells, 3D cells with a share. Each runs until 10 minutes pass without
+// a change. Before a face kept what rounding its transfer leaves over, any flow under 1/2 um a substep stood still.
+double SillRest(int kind, int64_t dt, int* minutes) {
+    Config c2 = Cfg2(5, 1, 1000);
+    Grid g(c2);
+    Cells c(C3(5, 1, 3));
+    if (kind == 0) g.setBedUm(2, 0, 600000);
+    if (kind == 1) c.setSolid(2, 0, 0, true);
+    if (kind == 2) EXPECT_TRUE(c.setShareUm(2, 0, 0, 600000));
+    for (int i = 0; i < 2; ++i) {
+        if (kind == 0) g.setDepthUm(i, 0, 900000);
+        else { c.setFillUm(i, 0, 0, kind == 1 ? 1000000 : 900000); if (kind == 1) c.setFillUm(i, 0, 1, 300000); }
+    }
+    auto behind = [&] {
+        int64_t s = 0;
+        for (int i = 0; i < 2; ++i) s += kind == 0 ? g.depthUm(i, 0) : c.fillUm(i, 0, 0) + c.fillUm(i, 0, 1);
+        return s;
+    };
+    int64_t was = -1;
+    int m = 0;
+    for (int same = 0; m < 180 && same < 10; ++m) {
+        for (int64_t t = 0; t < 60000000; t += dt) { if (kind == 0) g.step(dt); else c.step(dt); }
+        same = behind() == was ? same + 1 : 0;
+        was = behind();
+    }
+    EXPECT_EQ(kind == 0 ? g.massErrorUm() : c.massErrorUm(), 0);
+    *minutes = m;
+    return was / 2e3 - (kind == 1 ? 1000 : 600);
+}
+TEST(Swe3Share, SillDrainsAtAnySubstep) {
+    const char* name[3] = { "2D grid", "whole 3D cells", "3D cells with a share" };
+    for (int kind = 0; kind < 3; ++kind) {
+        int mc = 0, mf = 0;
+        const double coarse = SillRest(kind, 25000, &mc), fine = SillRest(kind, 3125, &mf);
+        std::printf("[ swe3 ] sill, %s: %.4f mm left over it at 25 ms (%d min), %.4f mm at 3.125 ms (%d min)\n", name[kind], coarse, mc, fine, mf);
+        EXPECT_LE(coarse, 2.0) << name[kind];
+        EXPECT_LE(fine, 2.0) << name[kind];
+        EXPECT_LE(fine, coarse) << name[kind];
+    }
+}
+
+// (#5365) An edited face starts without a remainder: a bed height, rock or a share set beside it (so also a column that goes
+// from the 2D grid to 3D cells or back: its bed is set, and a new box has none).
+TEST(Swe3Share, ClosedFacesForgetTheirRemainder) {
+    Grid g(Cfg2(6, 1, 1000));
+    Cells c(C3(6, 1, 3)), d(C3(6, 1, 3));
+    for (int i = 0; i < 6; ++i) { g.setDepthUm(i, 0, 500000 + 7001 * i); c.setFillUm(i, 0, 0, 500000 + 7001 * i); d.setFillUm(i, 0, 0, 500000 + 7001 * i); }
+    for (int n = 0; n < 7; ++n) { g.step(3125); c.step(3125); d.step(3125); }
+    for (int i : { 3, 4 }) {
+        ASSERT_NE(g.faceRemainder(0, i, 0), 0);
+        ASSERT_NE(c.faceRemainder(0, i, 0, 0), 0);
+        ASSERT_NE(d.faceRemainder(0, i, 0, 0), 0);
+    }
+    Cells moved(C3(6, 1, 3));
+    moved.adoptState(c, 0, 0);
+    EXPECT_EQ(moved.faceRemainder(0, 3, 0, 0), c.faceRemainder(0, 3, 0, 0)) << "3D on both sides before and after";
+    g.setBedUm(3, 0, 100000000);
+    c.setSolid(3, 0, 0, true);
+    ASSERT_TRUE(d.setShareUm(3, 0, 0, 250000));
+    for (int i : { 3, 4 }) {
+        EXPECT_EQ(g.faceRemainder(0, i, 0), 0);
+        EXPECT_EQ(c.faceRemainder(0, i, 0, 0), 0);
+        EXPECT_EQ(d.faceRemainder(0, i, 0, 0), 0);
+    }
+    EXPECT_NE(g.faceRemainder(0, 2, 0), 0) << "the faces further off keep theirs";
+}
+
 // TEMPORARY (#5365): what the faces at the sill want to move when the water has stalled, and whether settled lakes sleep.
 struct SillCase {
     Cells c, w; Grid g;

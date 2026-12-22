@@ -55,12 +55,12 @@
 //
 // Films dry up (#4903; user ruling 12-12, "Sim rules from the miplands review")
 // - A column holding under kFilmDryUm loses kFilmDryUmPerS, in one step per kFilmDryWindowUs of simulated time, unless in
-//   that window it was fed or part of a flow: water moved through one of its faces (a transfer of 1 um or more), an edit,
+//   that window it was fed or part of a flow: a face of it carried 1/2 um or more a substep, an edit,
 //   a source or sink, the seam or the sponge touched it, or a 3D box stands beside it (holdFilm). It also keeps its water
 //   while a 4-neighbour that is not a film stands against it (its surface over this column's bed), so the columns beside a
 //   lake or a puddle of kFilmDryUm or more never dry; and while a wet 4-neighbour was fed, so the rim of a trickle stays.
-// - Why a velocity does not count as a flow: a sheet spreading on flat ground stalls 2 to 5 mm deep, where a face's
-//   transfer per substep rounds to 0 um. Its faces keep a velocity for ever (and its tiles stay awake) but move nothing.
+// - Why a velocity does not count as a flow: a stopped sheet on flat ground under 2 to 5 mm deep creeps on for an hour, less
+//   than 1/2 um a substep through a face (1 um now and then, #5365; before that it stood still). It would never dry.
 // - The rule reads only sim state (depths, beds, the marks of the window) per column, not tiles, sleep or threads, so
 //   those change nothing (unit test). Each window's end reads the columns of every tile with water, asleep or not. A loss
 //   where the column or a neighbour is deep enough to flow (over wetEpsUm) wakes the tile, since it may start a flow; a
@@ -101,7 +101,7 @@ enum class Edge : uint8_t {
 enum Side : int { West = 0, East = 1, South = 2, North = 3 };
 
 // Thin films dry up (see the header comment). GUESS, all three, for playtest tuning:
-// kFilmDryUm covers where spread sheets stall at 1 m columns (measured on flat ground, um: 1 L/min for 1 h 2413, 1 L/s for
+// kFilmDryUm covers the depth under which a spread sheet only creeps (above) at 1 m columns (measured on flat ground, um: 1 L/min for 1 h 2413, 1 L/s for
 // 600 s 3048, 10 L/s for 300 s 3684, 100 L/s for 60 s 3968, 1 m^3/s for 20 s 4512); 5 mm is its cap (Planner, 12-21).
 constexpr int32_t kFilmDryUm = 5000;           // GUESS: a column under this depth (5 mm) is a film
 constexpr int32_t kFilmDryUmPerS = 10;         // GUESS: what a film loses, um per second (1 mm in 100 s, 5 mm in 500 s)
@@ -226,6 +226,8 @@ public:
     int64_t surfaceUm(int i, int j) const { return (int64_t)b[idx(i, j)] + h[idx(i, j)]; }
     // Face discharge per metre of width, 1e-9 m^2/s. qx face i (0..nx) is the west face of column i; qy face j (0..ny)
     // the south face of row j.
+    // (#5365) What rounding face (i, j)'s transfers has left over, 2^-15 um; axis 0: x-faces, 1: y-faces (tests)
+    int faceRemainder(int axis, int i, int j) const { return axis == 0 ? rx[(size_t)j * (cfg.nx + 1) + i] : ry[(size_t)j * cfg.nx + i]; }
     int64_t qxE9(int i, int j) const { return qx[(size_t)j * (cfg.nx + 1) + i]; }
     int64_t qyE9(int i, int j) const { return qy[(size_t)j * cfg.nx + i]; }
     // Column-centre velocity (mean of the two faces' discharge over the column depth), mm/s; 0 when dry.
@@ -346,6 +348,7 @@ private:
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;
     __int128 kPress = 0, kT = 0;
+    int64_t qFed = 0;                   // (#5365) the least discharge that moves 1/2 um a substep: what feeds a column (dryFilms)
     int64_t kFric = 0;                  // 981 * dt * n^2 (friction numerator without |q|)
 };
 

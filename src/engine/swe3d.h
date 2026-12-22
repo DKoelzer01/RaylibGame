@@ -236,6 +236,8 @@ public:
     bool supported(int i, int j, int k) const { return sup[idx(i, j, k)] != 0; }
     // Cell velocity p / f, 1e-9 m/s (0 when empty); axis 0 = x, 1 = y, 2 = z (up).
     int64_t velE9(int i, int j, int k, int axis) const;
+    // (#5365) What rounding the transfers of cell (i, j, k)'s west, south or down face (axis 0, 1, 2) has left over, 2^-15 um (tests)
+    int faceRemainder(int axis, int i, int j, int k) const { return axis == 0 ? rx[fxi(i, j, k)] : axis == 1 ? ry[fyi(i, j, k)] : rz[fzi(i, j, k)]; }
     int64_t momentum(int i, int j, int k, int axis) const { return p[axis][idx(i, j, k)]; }
     // Last substep's transfer through a face, um, + toward +axis: x face i (0..nx) is the west face of cell i, y face
     // j the south face of row j, z face k the bottom face of layer k.
