@@ -113,8 +113,8 @@ env:
   REF: ${{ inputs.ref || (github.event_name == 'schedule' && (vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging') || github.ref) }}
   WAIT_LOAD_S: '90' # (#2694) load-wait cap in seconds: the box runs at load 20-55 and the long wait burned every scenario step's timeout
   # (#2130) Scenarios that check no picture skip the drawing (src/engine/headless.h NoRender; the harness picks them).
-  # The nightly and the weekly run too (drawing all, they finished 64-67 of ~280 in the step's 120 min): their "drawn share"
-  # step draws a seventh of them each night, so the draw path still gets a run under every scenario.
+  # The nightly and the weekly run too (drawing all, they finished 64-67 of ~280 in the step's 120 min): the nightly's "drawn
+  # share" step draws a seventh of them, so the draw path still gets a run under them.
   RAYLIBGAME_SCENARIO_NO_RENDER: '1'
   # (#1447) The GPU state sampler and its summary on demand only (the gpu_state input; the perf job always turns it on)
   GPU_STATE: ${{ inputs.gpu_state && '1' || '0' }}
@@ -273,7 +273,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN"/scenarios-[1-8].log "$RUN"/scenarios-drawn-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios-extra.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN"/scenarios-drawn-*.log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios-extra.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
@@ -489,7 +489,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN"/scenarios-[1-8].log "$RUN"/scenarios-drawn-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN"/scenarios-drawn-*.log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
@@ -727,12 +727,13 @@ jobs:
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- \
           bash "$GITHUB_WORKSPACE/tools/ci/planted_failures.sh" "$OUT/bin/game" "$RUN/planted" 2>&1 | tee "$RUN/planted.log"
       # (#3902, #2130) The headless step above draws only the scenarios that check a picture. Here a seventh of the others
-      # is drawn, by a stable hash of the name against the weekday (tools/ci/drawn_share.sh), so seven nights draw each
-      # once. Its own logs, rc files and results: a failure or a timeout here is listed beside the headless step's results.
-      - name: Drawn share of the scenarios (a seventh a night, the schedules only, #3902)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name == 'schedule' && env.AFFECTED == 'ALL' }}
+      # is drawn, by a stable hash of the name against the weekday (tools/ci/drawn_share.sh), so seven nights cover each
+      # once; tools/ci/drawn_run.sh runs it in chunks and lists what the time did not reach. The nightly cron only: the
+      # weekly run would repeat Thursday's share, and a dispatch draws no more than before (picture scenarios only).
+      - name: Drawn share of the scenarios (a seventh a night, the nightly only, #3902)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event.schedule == '0 5 * * *' && env.AFFECTED == 'ALL' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
-        timeout-minutes: 25
+        timeout-minutes: 25 # backstop: drawn_run.sh ends its processes at 22
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_SCENARIO_NO_RENDER: '0'
@@ -740,44 +741,23 @@ jobs:
           RAYLIBGAME_FLUID_PRESSURE: '1'
           RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) as the headless step
         run: |
-          # The headless step's two tag lists, kept in a variable: static check 5 reads only the literal `--scenario`
-          # lists. Keep in step with that step.
-          all="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net,tag:trader-llm"
-          # PICTURES=skip on the listing: the scenarios that check a picture were already drawn above.
+          # The four tag lists static check 5 reads from this file (headless parts 1 and 2, pose twins, worldgen): every
+          # scenario the runner runs is in exactly one of them. ([t] keeps this line out of that check's matches.)
+          all=$(grep -o -- '--scenario [t]ag:[a-z0-9_,:-]*' "$GITHUB_WORKSPACE/.github/workflows/selfhosted.yml" |
+            sed -n '1,4s/--scenario //p' | paste -sd,)
           day=$(date -u +%u)
+          # PICTURES=skip on the listing: the scenarios that check a picture draw in their own steps.
+          # Not worldgen/metrics-8: 8 erosion bakes, ~23 min, more than the whole step.
           mapfile -t share < <(RAYLIBGAME_SCENARIO_PICTURES=skip "$OUT/bin/game" --scenario-list "$all" 2> /dev/null |
-            grep -E '^[A-Za-z0-9_.-]+/' | awk '{print $1}' | bash "$GITHUB_WORKSPACE/tools/ci/drawn_share.sh" "$day")
-          # none means the listing broke: a seventh of some 200 names is never empty
-          if [ ${#share[@]} -eq 0 ]; then echo "::error::drawn share: the listing found none"; echo "scenarios-drawn-1.log 1 0" > rc-drawn1.txt; exit 1; fi
-          echo "drawn share, weekday $day: ${#share[@]} scenarios: ${share[*]}" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -E '^[A-Za-z0-9_.-]+/' | awk '$1 != "worldgen/metrics-8" {print $1}' |
+            bash "$GITHUB_WORKSPACE/tools/ci/drawn_share.sh" "$day")
           parts=${RAYLIBGAME_CI_SCENARIO_PARTS:-2}
           [[ "$parts" =~ ^[1-8]$ ]] || parts=2
-          sels=()
-          for ((i = 0; i < ${#share[@]}; i++)); do n=$((i % parts)); sels[$n]+="${sels[$n]:+,}${share[$i]}"; done
           bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- true
-          pids=()
-          for ((n = 1; n <= ${#sels[@]}; n++)); do
-            sel=${sels[$((n - 1))]}
-            plan=$(echo "$sel" | tr ',' '\n' | wc -l)
-            echo "scenarios-drawn-$n.log started $plan" > rc-drawn$n.txt
-            # 22 of the step's 25 min, so the processes are ended here and the lines below are still written
-            ( bash "$GITHUB_WORKSPACE/tools/ci/step_timeout.sh" 1320 -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 600 -- "$OUT/bin/game" \
-                --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/drawn-$n" > scenarios-drawn-$n.log 2>&1 \
-                && rc=0 || rc=$?
-              state=$rc; [ $rc -ne 124 ] || state=started
-              echo "scenarios-drawn-$n.log $state $plan" > rc-drawn$n.txt; exit $rc ) &
-            pids+=($!)
-          done
-          set +e
-          ok=1; codes=""
-          for ((n = 1; n <= ${#pids[@]}; n++)); do wait ${pids[$((n - 1))]}; rc=$?; codes+=" part $n: exit $rc;"; [ $rc -eq 0 ] || ok=0; done
-          set -e
-          for ((n = 1; n <= ${#pids[@]}; n++)); do
-            grep -E "^scenario: " scenarios-drawn-$n.log | grep -vE "heartbeat|waiting" | tail -60 || true
-          done
-          done_n=$(cat scenarios-drawn-*.log | grep -cE "^scenario: [^ ]+ -> " || true)
-          echo "drawn share (exit 124: its time limit):$codes $done_n of ${#share[@]} printed a verdict" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ $ok -eq 1 ]
+          # an empty share (the listing broke) draws nothing: red, "no progress"
+          printf '%s\n' ${share[@]+"${share[@]}"} | sed '/^$/d' |
+            bash "$GITHUB_WORKSPACE/tools/ci/drawn_run.sh" $(($(date -u +%s) / 604800)) "$parts" -- \
+              bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 600 -- "$OUT/bin/game"
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -873,7 +853,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN"/scenarios-[1-8].log "$RUN"/scenarios-drawn-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN"/scenarios-drawn-*.log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
