@@ -44,6 +44,7 @@
 save 13 | m84-integration | #1693 | one save version and the migration chain (the baseline)
 save 14 | staging         | #1881 | a part_palette line: part types saved by name (13 -> 14 inserts the frozen v13 order)
 save 15 | staging         | #164  | a periodic water source's schedule on its spring line (14 -> 15 rewrites nothing)
+save 16 | staging         | #3839 | moving contraptions: move fields on the contraption line, contraption_body extras (15 -> 16 rewrites nothing)
 
 # kErosionBakeVersion reservations (#2009), the same way: reserve the next bake version here, in your PR, BEFORE bumping
 # kErosionBakeVersion (src/engine/erosion.h). Two branches bumping to one number would let a cache baked by one load in
