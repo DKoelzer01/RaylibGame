@@ -1225,6 +1225,8 @@ void Player::refreshCollideCache() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the multiplayer state (netState / applyNetState) in the body's frame ----
 #include "unit_helpers.h"
+#include "cavekinds.h"
+#include "rivers.h"
 
 namespace {
 struct PlayerNetTest : ::testing::Test {
@@ -1447,5 +1449,61 @@ TEST(PlayerDragoonWindow, AirborneOrDodgedRule) { // (#3433) airborne, landed un
     EXPECT_TRUE(p.airborneOrDodged(true)) << "the dodge window counts";
     p.grounded = false; p.sinceAirborne = 0.0f;
     EXPECT_TRUE(p.airborneOrDodged(false)) << "airborne";
+}
+
+// (#5450) The capsule walks in from the open air at a waterfall's alcove, along its floor, to near the back wall. Which
+// falls are tried does not depend on the collision under test: the recess lies in the ground and its approach is open air.
+TEST(PlayerAlcove, WalksIntoTheRecessBehindAFall) {
+    if (!PlanetField::CavesGraph()) GTEST_SKIP() << "no graph caves";
+    auto field = std::make_shared<PlanetField>(42u, 16000.0f, false); // (a small planet: its bake is quick)
+    field->bakeErosion("");
+    const RiverNetwork* net = field->rivers();
+    ASSERT_NE(net, nullptr);
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 16000.0f);
+    body.field = field;
+    Scene& world = UnitTest::FieldOnlyScene(); // reads renderOrigin (zero) and objects (none)
+    int tried = 0, walked = 0;
+    for (const RiverNetwork::Fall& fl : net->waterfalls()) {
+        if (tried >= 8) break;
+        if (fl.poolRadius <= 0.0f || fl.drop < 3.0f) continue;
+        // The fall's alcove record, from the list a block gets: a..b into the rock, its floor and roof, its half width.
+        const Vector3 lip = Vector3Scale(fl.lip, 16000.0f + fl.top);
+        std::vector<float> segs;
+        field->blockCaveSegs(Vector3SubtractValue(lip, 16.0f), 1.0f, 33, 1.0f, segs, INT32_MAX);
+        const float* s = nullptr;
+        for (size_t i = 0; i + 24 <= segs.size() && !s; i += 24)
+            if (segs[i + 15] == (float)CaveKind::Alcove
+                && Vector3Distance(Vector3Lerp({ segs[i], segs[i + 1], segs[i + 2] }, { segs[i + 4], segs[i + 5], segs[i + 6] }, 0.5f), lip) < 1.0f) s = &segs[i];
+        if (!s || s[3] + s[11] < 2.2f) continue; // no alcove here, or lower than the body
+        const Vector3 a = { s[0], s[1], s[2] }, b = { s[4], s[5], s[6] }, up = { s[8], s[9], s[10] };
+        const Vector3 axis = Vector3Normalize(Vector3Subtract(b, a));
+        const float depth = Vector3Distance(a, b), downDrop = s[11];
+        auto at = [&](float along, float h) { return Vector3Add(Vector3Add(a, Vector3Scale(axis, along)), Vector3Scale(up, h - downDrop)); };
+        const Vector3 back = at(0.75f * depth, 1.0f);
+        if (field->radius + field->elevation(Vector3Normalize(back), 0.0f) - Vector3Length(back) < 3.0f) continue; // an open cut
+        bool open = true;
+        for (float along : { -3.0f, -2.0f, -1.0f, 0.0f })
+            for (float h : { 0.45f, 0.85f, 1.35f }) open = open && field->baseDensity(at(along, h)) < ISO_LEVEL;
+        if (!open) continue;
+        ++tried;
+        Player player;
+        player.nearest = &body;
+        player.up = up;
+        Vector3 feet = at(-3.0f, 0.1f);
+        float along = -3.0f;
+        for (int step = 0; step < 500 && along < depth - 1.5f; ++step) {
+            feet = Vector3Add(feet, Vector3Scale(axis, 0.06f));
+            if (along > 0.0f) feet = Vector3Subtract(feet, Vector3Scale(up, 0.03f)); // weight, once over the floor
+            for (bool& v : player.cacheForTest().valid) v = false;
+            player.resolveCollisionsForTest(world, feet);
+            along = Vector3DotProduct(Vector3Subtract(feet, a), axis);
+        }
+        const float height = Vector3DotProduct(Vector3Subtract(feet, at(0.0f, 0.0f)), up);
+        const bool in = along >= depth - 1.5f && std::fabs(height) < 1.5f;
+        walked += in;
+        printf("alcove walk %d: %.1f of %.1f m in, %.2f m over the floor\n", tried, along, depth, height);
+    }
+    EXPECT_GT(tried, 0) << "no alcove with an open approach";
+    EXPECT_EQ(walked, tried) << "stopped in the mouth";
 }
 #endif
