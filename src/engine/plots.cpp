@@ -2305,6 +2305,29 @@ Plot* PlotSet::plotFor(Vector3 b, float reach, bool create, Vector3 facing) {
     return createAt(nextId, b, facing);
 }
 
+namespace {
+uint32_t gLastFounded = 0; // (#5422) the highest founding number made or loaded: the next one is above every plot's
+}
+
+void PlotSet::MarkFounded(Plot& plot) {
+    if (plot.founded == 0) plot.founded = ++gLastFounded;
+}
+
+Plot* PlotSet::found(Vector3 b, Vector3 facing) {
+    Plot* pl = createAt(nextId, b, facing);
+    MarkFounded(*pl);
+    return pl;
+}
+
+std::vector<const Plot*> PlotSet::playerPlots() const {
+    std::vector<const Plot*> out;
+    for (const auto& p : plots)
+        if (p->founded != 0 && (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty())) out.push_back(p.get());
+    // Equal numbers (a lifted contraption load carries its plot's) go by id.
+    std::sort(out.begin(), out.end(), [](const Plot* a, const Plot* b) { return a->founded != b->founded ? a->founded < b->founded : a->id < b->id; });
+    return out;
+}
+
 Plot* PlotSet::createAt(uint32_t id, Vector3 b, Vector3 facing) {
     if (byId(id)) return nullptr;
     auto pl = std::make_unique<Plot>();
@@ -2390,7 +2413,7 @@ static bool FrameIsCardinal(const Plot& p) {
         && !off(p.north.x, north.x) && !off(p.north.y, north.y) && !off(p.north.z, north.z);
 }
 
-void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
+void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     int live = 0;
     bool anyMicro = false; // (#3405) microblocks: the tag is plots9 only when some plot holds bits (older builds still read the rest)
     for (const auto& p : plots) anyMicro = anyMicro || !p->micro.empty();
@@ -2419,7 +2442,9 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId) const {
     fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
-        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        if (founded && p->founded != 0) fprintf(f, " %u", p->founded); // (#5422) v17
+        fprintf(f, "\n");
         if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
@@ -2485,6 +2510,12 @@ bool PlotSet::load(FILE* f) {
         p->id = id;
         p->origin = DVec3(ox, oy, oz);
         p->fuel = fuel;
+        char rest[32] = {}; // (#5422) the rest of the header line: a player's plot has its founding number (v16: from its migration)
+        if (fgets(rest, sizeof rest, f)) { // out of range is no number: it would wrap the counter
+            const long long v = strtoll(rest, nullptr, 10);
+            p->founded = v > 0 && v < 0x80000000LL ? (uint32_t)v : 0;
+        }
+        gLastFounded = std::max(gLastFounded, p->founded);
         const Vector3 ob = { (float)ox, (float)oy, (float)oz };
         p->up = Vector3Normalize(ob);
         p->east = Vector3CrossProduct({ 0, 1, 0 }, p->up);
@@ -2783,6 +2814,66 @@ std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
 // ---- Unit tests (#1098): stone buildings need bricks; loose ground and raw stone are terrain only ----
 #include "unit_helpers.h"
 #include "inventory.h"
+
+// (#5422) The founding number: found() gives it, createAt (generators, clients) doesn't; it survives a save and a move to
+// another set (launch / land / dock); the join blob's form leaves it out; playerPlots is in founding order, empty plots left out.
+TEST(PlotFounded, FoundingOrderSurvivesSavesAndMoves) {
+    PlotSet set;
+    Plot* first = set.found(Vector3{ 100.0f, 0.0f, 0.0f });
+    Plot* second = set.found(Vector3{ 0.0f, 0.0f, 100.0f });
+    Plot* ruin = set.createAt(9, Vector3{ 0.0f, 100.0f, 0.0f }); // as a generator does (plotFor with create)
+    set.found(Vector3{ 0.0f, -100.0f, 0.0f });                   // founded, nothing placed: save() drops it
+    for (Plot* p : { first, second, ruin }) ASSERT_GE(p->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const uint32_t n1 = first->founded, n2 = second->founded;
+    ASSERT_GT(n1, 0u);
+    ASSERT_GT(n2, n1);
+    PlotSet::MarkFounded(*first); // a banner on a player's plot: the number stays
+    EXPECT_EQ(first->founded, n1);
+    EXPECT_EQ(set.playerPlots(), (std::vector<const Plot*>{ first, second }));
+
+    PlotSet vehicle; // launch and land: the first plot comes back with a higher id than the second's
+    vehicle.adopt(set.release(first));
+    first = set.adopt(vehicle.release(vehicle.plots[0].get()));
+    ASSERT_GT(first->id, second->id);
+    EXPECT_EQ(set.playerPlots(), (std::vector<const Plot*>{ first, second }));
+
+    for (const bool founded : { true, false }) {
+        FILE* f = tmpfile();
+        ASSERT_NE(f, nullptr);
+        set.save(f, 0, founded);
+        rewind(f);
+        PlotSet back;
+        ASSERT_TRUE(back.load(f));
+        fclose(f);
+        ASSERT_EQ(back.plots.size(), 3u);
+        EXPECT_EQ(back.byId(9)->founded, 0u);
+        EXPECT_EQ(back.byId(9)->partCount(), 1);
+        EXPECT_EQ(back.byId(first->id)->founded, founded ? n1 : 0u);
+        EXPECT_EQ(back.byId(second->id)->founded, founded ? n2 : 0u);
+        EXPECT_EQ(back.byId(first->id)->partCount(), 1);
+        if (founded) {
+            EXPECT_EQ(back.playerPlots(), (std::vector<const Plot*>{ back.byId(first->id), back.byId(second->id) }));
+            EXPECT_GT(back.found(Vector3{ -100.0f, 0.0f, 0.0f })->founded, n2);
+        }
+    }
+}
+
+// (#5422) A founding number a save can't have (negative, 0x80000000 up) loads as 0 and leaves the counter alone.
+TEST(PlotFounded, OutOfRangeNumberLoadsAsNotAPlayers) {
+    for (const char* bad : { "-1", "2147483648", "4294967295", "99999999999999999999" }) {
+        FILE* f = tmpfile();
+        ASSERT_NE(f, nullptr);
+        fprintf(f, "plots7 1\nplot 9 100.0000 0.0000 0.0000 1 0.0 %s\n%d 0 0 0 0 0\nwear 0 0.00\nformed 0\nbelts 0\n", bad, (int)PartType::Cube);
+        rewind(f);
+        PlotSet set;
+        ASSERT_TRUE(set.load(f)) << bad;
+        fclose(f);
+        ASSERT_NE(set.byId(9), nullptr) << bad;
+        EXPECT_EQ(set.byId(9)->founded, 0u) << bad;
+        EXPECT_EQ(set.byId(9)->partCount(), 1) << bad;
+        EXPECT_GT(set.found(Vector3{ 0.0f, 0.0f, 100.0f })->founded, 0u) << bad;
+    }
+}
 
 // (#3405) The micro LOD bands: the near mesh up to 48 m, the far one to 128 m, nothing past it.
 TEST(PlotMicroLod, MicroLodForSwitchesAtTheBandEdges) {

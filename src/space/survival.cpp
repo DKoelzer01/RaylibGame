@@ -2,6 +2,7 @@
 #include "uipalette.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
+#include "alchemy.h" // (#5294) PotionEffect, for the HUD cold test
 #include "researchtab.h"
 #include "research.h"
 #include "net.h"
@@ -452,6 +453,7 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
 }
 
 bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
+SuitStats Survival_HudSuit() { return Potion_Suit(Potion_Local(), Suit_Stats()); } // (#5294) the figures the survival step uses
 
 void Survival_DrawHUD() {
     if (!Survival_VitalsShown()) return; // (#575) the Interface tab's toggle hides the vitals bars
@@ -483,7 +485,7 @@ void Survival_DrawHUD() {
     if (!std::isnan(T)) {
         const int band = survival.tempBand; // (#1099: with hysteresis, not the raw 5 C / 35 C edges)
         const Color tc = band < 0 ? Color{ 130, 190, 255, 255 } : band > 0 ? Color{ 255, 140, 70, 255 } : Fade(RAYWHITE, 0.8f);
-        const SuitStats& st = Suit_Stats();
+        const SuitStats st = Survival_HudSuit();
         const char* note = band < 0 ? (st.cold <= 0.0f ? "  cold: regulated" : st.cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (st.heat >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
         DrawText(TextFormat("%.0f C%s", T, note), x + std::max(wO2, wPwr) + (int)(20 * s), y + (int)(68 * s), (int)(16 * s), tc);
     }
@@ -989,6 +991,15 @@ TEST(Survival, TheFeltTemperatureEasesAndItsBandDoesNotFlickerAtTheEdge) {
     // No air (vacuum, above the air): none.
     Survival_FeelTemperature(s, NAN, 1.0f / 60.0f);
     EXPECT_TRUE(std::isnan(s.temperature));
+}
+
+// (#5294) The HUD's cold note reads the suit with potions on it, as hunger does: a Hearth draught regulates the cold.
+TEST(Survival, HudColdFigureCountsTheHearthDraught) {
+    Potion_Local() = PotionState{};
+    EXPECT_FLOAT_EQ(Survival_HudSuit().cold, Suit_Stats().cold);
+    Potion_Local().left[(int)PotionEffect::ColdResist] = 10.0f;
+    EXPECT_FLOAT_EQ(Survival_HudSuit().cold, 0.0f);
+    Potion_Local() = PotionState{};
 }
 
 // (#1472) Heat with depth: the bands, and the bar's times against the suit's rating (the user's numbers, 2026-11-27).
