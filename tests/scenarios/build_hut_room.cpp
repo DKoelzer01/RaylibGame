@@ -3,6 +3,7 @@
 #include "scenario.h"
 #include "buildtool.h"
 #include "plots.h"
+#include "player.h"
 #include "settlementrooms.h"
 #include "world.h"
 #include <raymath.h>
@@ -37,7 +38,7 @@ SCENARIO("build/hut-room") {
         const std::vector<SettlementRoom> rooms = Settlement_FindRooms(*plot);
         c.eq("rooms in the hut", (double)rooms.size(), 1);
         if (rooms.size() != 1) return true;
-        c.eq("cells inside", rooms[0].cells, 5 * 3 * 5);
+        c.eq("cells inside", rooms[0].cells, 5 * 3 * 5 - 8); // (the bed fills 2 x 4 cells of the 75)
         c.eq("its role is bedroom", rooms[0].role, kRoleBedroom);
         return true;
     });
@@ -46,11 +47,20 @@ SCENARIO("build/hut-room") {
         if (!plot) { c.check("the hut's plot", false); return true; }
         const Vector3 at = plot->toBody({ 1.75f, 0.5f, 1.75f });
         const Vector3 up = Vector3Normalize(at), side = Vector3Normalize(Vector3CrossProduct(up, { 0.0f, 0.0f, 1.0f }));
-        c.camera(Vector3Add(Vector3Add(at, Vector3Scale(up, 5.0f)), Vector3Scale(side, 5.0f)), at, up);
+        if (c.t < 0.05) { // on foot beside the hut: the game turns build mode off while flying
+            const Vector3 feet = Vector3Add(Vector3Add(at, Vector3Scale(up, 3.0f)), Vector3Scale(side, 7.0f));
+            player.flyMode = false;
+            player.position = c.world.renderOrigin + DVec3(c.body->toWorld(feet));
+            player.velocity = c.body->surfaceVelocity(c.body->toWorld(feet));
+            player.nearest = c.body;
+        }
+        player.applyToCamera(c.world);
+        player.forward = Vector3Normalize(Vector3Subtract(c.body->toWorld(at), c.world.camera.position));
+        player.applyToCamera(c.world);
         buildTool.active = true;
         if (c.t < 2.0) return false;
         c.eq("rooms outlined", Settlement_RoomOutlinesDrawn(), 1);
-        c.shot("outline");
+        c.grab("outline");
         buildTool.active = false;
         return true;
     });
