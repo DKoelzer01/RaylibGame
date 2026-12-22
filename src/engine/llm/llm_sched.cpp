@@ -74,7 +74,7 @@ struct LlmSched::Impl {
     LlmSchedStats stats;
 
     Impl(const LlmModel& mm, LlmPath p, const LlmSchedOptions& o);
-    void Finish(Seq& s, LlmSchedStatus st);  // locks mu; if live.erase(s.id)==0 return; flags.erase(id); done.push_back({id, st, s.out})
+    void Finish(Seq& s, LlmSchedStatus st);  // locks mu; if live.erase(s.id)==0 return; flags.erase(id); done.push_back({id, st, s.out, s.finished})
     void BeatNow();  // beatNs = steady_clock now in ns
     void Run();      // worker loop
     bool StepOnce();  // one scheduler step; worker thread or the StepOnce caller
@@ -1137,6 +1137,42 @@ TEST_F(LlmSchedTest, HalfSetGrammarFails) {
     ASSERT_TRUE(s.Drain(&res));
     ASSERT_EQ(res.size(), 1u);
     EXPECT_EQ(res[0].status, kSchedFailed);
+}
+
+TEST_F(LlmSchedTest, MaxNewZeroYieldsNothing) {
+    LlmSched s(model, kLlmPathRef);
+    LlmSchedRequest r;
+    r.prompt = {259, 264};
+    r.maxNew = 0;
+    s.Submit(r);
+    std::vector<LlmSchedResult> res;
+    std::vector<uint64_t> order;
+    RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u);
+    EXPECT_EQ(res[0].status, kSchedOk);
+    EXPECT_TRUE(res[0].tokens.empty());
+    EXPECT_FALSE(res[0].finished);
+}
+
+TEST_F(LlmSchedTest, StopIdEndsBeforeIt) {
+    LlmSchedRequest r;
+    r.prompt = {259, 264, 10};
+    r.maxNew = 12;
+    std::vector<int32_t> ref;
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathRef, r.prompt, r.maxNew, -1, &ref));
+    // The first token that differs from ref[0]: its first occurrence is past the start, so some tokens precede the stop.
+    const auto stop = std::find_if(ref.begin(), ref.end(), [&ref](int32_t t) { return t != ref[0]; });
+    ASSERT_NE(stop, ref.end());
+    r.stopId = *stop;
+    LlmSched s(model, kLlmPathRef);
+    s.Submit(r);
+    std::vector<LlmSchedResult> res;
+    std::vector<uint64_t> order;
+    RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u);
+    EXPECT_EQ(res[0].status, kSchedOk);
+    EXPECT_EQ(res[0].tokens, std::vector<int32_t>(ref.begin(), stop));
+    EXPECT_TRUE(res[0].finished);
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS

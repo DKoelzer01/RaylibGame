@@ -20,7 +20,9 @@ struct LlmSchedRequest {
     LlmSampler sampler;               // copied per request; the default is greedy (argmax), Samp_Seed + temperature to sample
     // Grammar mask: set all three or none. With a grammar the output equals Llm_GenerateMasked's and stopId is ignored.
     std::shared_ptr<const LlmGrammar> grammar;
-    const LlmTokenizer* tok = nullptr;      // not owned: must outlive the scheduler's worker
+    // tok is not owned: Stop() can detach a stalled worker, so tok, like the model and adapter, must outlive the
+    // process's last detached worker.
+    const LlmTokenizer* tok = nullptr;
     std::shared_ptr<const GTrie> trie;      // GMask_TrieCached(*tok)
     double deadlineSec = 0.0;         // seconds from Submit; 0 = none
     const LlmAdapter* adapter = nullptr;
