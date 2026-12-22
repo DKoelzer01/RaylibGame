@@ -24,7 +24,7 @@ status: reviewed
 9. `LocalLights_Upload` / `LocalLights_Bind`.
 10. Far pass: bodies whose nearest surface is beyond 20 000 m (`kFarSplit`), their sea, the ring band (`drawFarExtra`). Without reverse-Z only: depth clears around it and a mid pass (split at 2000 m, `kNearSplit`).
 11. Near: trees first, then `objects` (terrain), `rootObject.children`, `drawPassExtra` (ring rocks), grass.
-12. Water SSR resolve (reverse-Z only), then the water pass.
+12. Water SSR resolve (reverse-Z only), then the water pass. `SceneTarget_ResolveOpaque` blits what is in the scene target at that moment, so what steps 13-14 draw (entities, art models) is not in the water's reflections, and the water has already written depth in front of it (#4839).
 13. `frameLighting`, `frameSun`, `frameAmbient`, `frameFog`, `frameFrustum` are set; `onDraw3D()` runs the game's draws (main.cpp): farm, animals, flares, machines, belts, avatars, `InstanceBatch_Flush`, belt icons, weather, waterfalls, particles (only when not late), dungeon traps, terrain tool, fishing, events, graves, claim borders, magic debug and sight, build tool, blueprint ghosts.
 14. `ArtDraw_Flush(*this)`: the queued art models, lit.
 15. `SceneTarget_ClearCoverage()` when translucent items are pending, then `Translucent_Flush()`: far to near.
@@ -36,5 +36,7 @@ status: reviewed
 Lighting binders such as `InstanceBatch_BindLighting` work only between step 13 and the end of step 16.
 
 **The instance batch is flushed once per frame**, in the middle of `onDraw3D`. An `IB_Cube` / `IB_Cylinder` queued after that call is not drawn this frame: it stays queued until the next flush (the next frame's, or the avatar preview's own flush in the UI, avatar.cpp). Put new instanced draws before `InstanceBatch_Flush` in the lambda.
+
+Moving `InstanceBatch_Flush` earlier alone changes nothing: it returns on an empty queue, and the `IB_Cube` / `IB_Cylinder` queuers run inside the `onDraw3D` draws, so they must move first. `ArtDraw_Flush` differs: art models are queued before the shadow pass, so moving that flush is a real order change.
 
 **Do not:** call `ArtDraw_Submit` from `onDraw3D` (too late for the shadow pass); put logic a headless test needs inside a draw (step 1 and step 3 skip it).

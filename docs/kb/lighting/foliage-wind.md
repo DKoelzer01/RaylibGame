@@ -4,14 +4,14 @@ title: "Foliage and wind: grass tufts, tree tiles, and the one wind field"
 kind: subsystem
 area: lighting
 topics: [foliage, grass, trees, wind, shadows]
-sources: [src/engine/foliage.h, src/engine/trees.h, src/engine/trees.h:TreeSystem, src/engine/wind.h, src/engine/wind.cpp:Wind_Bind, src/engine/scene.cpp:Scene::drawScene, src/engine/scene.h:HotShader, src/space/weather.cpp:Weather_Update, src/engine/world.cpp:SyncGrassBlockers]
+sources: [src/engine/foliage.h, src/engine/trees.h, src/engine/trees.h:TreeSystem, src/engine/wind.h, src/engine/wind.cpp:Wind_Bind, src/engine/scene.cpp:Scene::drawScene, src/engine/scene.h:HotShader, src/space/weather.cpp:Weather_Update, src/engine/world.cpp:SyncGrassBlockers, src/engine/world.cpp:TreeUpdateDue, src/engine/treeplants.h:TreePlantStore, src/engine/terraintool.cpp:TerrainTool_PlantDrops]
 paths: [src/engine/foliage.cpp, src/engine/foliage.h, src/engine/trees.cpp, src/engine/trees.h, src/engine/wind.cpp, src/engine/wind.h, resources/grass.vs, resources/grass.fs, resources/trees.vs, resources/trees.fs, resources/data/trees.txt, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-13 71040693 p3564-edit-cards-966-970
 status: reviewed
 ---
-Nothing about plants is stored except removals: placement is a pure function of the seed (and terrain edits).
+Wild plants are not stored, only removals: their placement is a pure function of the seed (and terrain edits). Planted trees are records in `gTreePlants` (src/engine/treeplants.h `TreePlantStore`; saved by gamesave.cpp, sent to clients by hostserver.cpp).
 
 **Grass (src/engine/foliage.*).** `ScatterGrass(field, meshData)` runs on the meshing worker for finest-level chunks: tufts are hashed over the chunk's triangles (7 per square metre, `kGrassPerSquareMetre`; 3 variants) and kept where grass is the dominant material, the ground is open to the sky, the slope is gentle and it is above sea level. No grass in the cells of placed parts (`Grass_SetBlockers`). The blockers are kept whole-body: `SyncGrassBlockers` (src/engine/world.cpp, called from `Planetoid::draw` when the profile has foliage) runs only on frames where some plot has non-empty `changedCells`, then rebuilds the whole `GrassBlockers` snapshot from scratch (every cell of every plot into `g.cells`, `PartBlocksSky` per cell) and `Grass_SetBlockers` replaces it. Cost is O(all of the body's part cells) per edit frame, not incremental; it then clears `changedCells` and calls `RequestRemesh` per changed plot. The `grass blockers` PROFILE_SCOPE covers it: a prime suspect for edit-frame stalls at part scale (#3564). An instance is 8 floats, packed to 16 bytes for the GPU. Drawn per chunk with `Foliage_Draw` under the `grass` HotShader (grass.vs + grass.fs), faded out by 100 m (`kGrassDrawDistance`, bench flag `--grass-dist`). Digging re-meshes the chunk and the grass there is gone. Grass casts no shadow (a ruling: `lighting.sun-shadows`). `foliageEnabled` (bench `--no-foliage`) turns foliage drawing off.
 
@@ -19,8 +19,10 @@ Nothing about plants is stored except removals: placement is a pure function of 
 - Variants: wood species x 4 size classes, then 3 bush kinds x 4, then stones x 4; each variant has 3 seeded forms (`kTreeForms`). Species looks come from `resources/data/trees.txt` (`WoodSpecies_Parse`).
 - Drawn instanced under the `trees` HotShader: full meshes within 400 m (`kTreeNearDistance`), simple far meshes to 2000 m (`kTreeDrawDistance`, `--tree-dist`), bushes to 300 m; beyond that the terrain shader paints canopy (`TreeCanopy`). The main view is culled on the GPU (frustum and Hi-Z).
 - Shadows: draw set 1 = far-cascade casters (within 355 m of the sun axis), set 2 = near-cascade casters (115 m), through `treeDepth`; never in the wide cascade.
-- `TreeSystem::update` once a frame on the main thread; batch rebuilds sort on a job. Tile data handed to the job is immutable (a change makes a new copy).
+- `TreeSystem::update` runs on the main thread behind a gate in `worldUpdate` (`TreeUpdateDue`, #939): when the camera moved over 0.25 m (body-local), `body.edits` was swapped, or every 10th frame. So finished tile builds, planted-tree changes, regrowth and batch restarts can wait up to 10 frames. Batch rebuilds sort on a job. Tile data handed to the job is immutable (a change makes a new copy).
 - Gameplay: `raycast`, `nearestPlant`, `trunksNear` (trunks are capsules), `remove(id)` (regrows as a sapling after 600 s, full size 1200 s later; removals are saved and sent to clients), `onEdit`/`onEdits` after terrain edits, `addClearing`.
+- Drops are computed when felled or harvested (`TerrainTool_PlantDrops`, terraintool.cpp): a tree's log count comes from `Plant::chopSize` (trees.h), plus one sapling; bushes give fibre, sometimes berries, seeds or bitterroot.
+- Tree vertex colour (`Emit`, trees.cpp): r = leaf (1) or bark (0, what drives sway), g = shade, b = loose-stone flag (255 only for stone meshes; trees.vs passes it as `fragStone`, trees.fs greys the albedo), a = baked AO (`BakeFoliageAo`). No channel is free: carrying a per-vertex value in b needs it capped below 255 and the flag derived with `step(0.999, vertexColor.b)`.
 
 **Wind (src/engine/wind.*): one field for shaders and gameplay.** `Weather_Update` calls `Wind_SetFrame(body, playerLocal, meanLocal, storm, daily, dt)` each frame. Gusts come from a tileable noise texture with a 512 m period, sampled at the position minus the distance the air has travelled.
 - Shaders: `Wind_Bind(shader, renderOrigin, slot)` sets `windOn`, `windOld`, `windTex`, `windOrigin`, `windE1`, `windE2`, `windShift`, `windMeanU`, `windAxis1`, `windAxis2`, `windStorm`, `windPeriod`. `drawScene` binds it on texture slot 10 for the tree depth, tree and grass shaders. grass.vs and trees.vs mirror the CPU formula (`windAt`).
@@ -32,4 +34,4 @@ Nothing about plants is stored except removals: placement is a pure function of 
 
 **Tests.** Unit: `Trees.ClearingReachesATileStillBuilding`, `.FormsAndSizeClasses`, `.FarMeshesFitTheirTree`, `.SmallFloraSizeClasses`, `.SpeciesDataFile`. Scenarios: `visual/small-flora` (each bush and stone class grows near the start; a class is bigger than the one below), `visual/tree-species`, `visual/hill-edge-trees`, `perf/flora-view`, `ui/pause-grass` (paused: 0 % of pixels change, so foliage sways on game time). A `wind` bench exists in main.cpp (prints "bench: wind"; its flag is unverified).
 
-**Do not:** store plants; bind another texture on slot 10 in a foliage shader; change the wind formula on one side only (CPU and both vertex shaders must match); mutate a tile's instance data in place.
+**Do not:** store wild plants; bind another texture on slot 10 in a foliage shader; change the wind formula on one side only (CPU and both vertex shaders must match); mutate a tile's instance data in place.
