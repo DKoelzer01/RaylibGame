@@ -10,6 +10,7 @@
 #include "animals.h"
 #include "combat.h"
 #include "damagenumbers.h"
+#include "menus.h" // (#3391 test) settings.damageNumbers
 #include "teamquests.h"
 #include "teamstore.h"
 #include "tome.h"
