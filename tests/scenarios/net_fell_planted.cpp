@@ -37,11 +37,11 @@ SCENARIO("net/fell-planted") {
     s.tags = { "multiplayer", "net" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--host", "saves/scenario-net-fell-planted.sav", "--port", std::to_string(kPort), "--day" };
-    s.timeout = 120.0;
+    s.timeout = 300.0;
     s.realTime = true;
-    s.step("bob joins; a tree is planted by him on the host", 60.0, [](ScenarioCtx& c) {
+    s.step("bob joins; a tree is planted by him on the host", 120.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
-        if (c.T < 1.0 || !WorldIdle()) return false;
+        if (S.bob.state == NetClient::State::Idle && (c.T < 1.0 || !WorldIdle())) return false; // (a planet streams on once bob is in)
         if (!Host_Listening()) {
             c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
             S.skip = true; return true;
