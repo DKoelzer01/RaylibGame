@@ -31,7 +31,8 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   `game_tests` run at once, each in its own copy of the tracked tree (`build/shards/<i>`), because some tests write fixed
   paths in the working directory. The step fails when a shard fails or when the shards' XML reports do not add up to the
   `--gtest_list_tests` count (a crashed or timed-out shard writes none); each shard's output is printed in its own log
-  group. The "Known failing unit tests" step stays one process.
+  group, followed by its exit code, test count and seconds. The "Known failing unit tests" step stays one process.
+  The self-hosted nightly unit step (`selfhosted.yml`) is not sharded.
 - **Null-GL scenarios 1/8 .. 8/8** (#1960): the sandbox-world scenarios that pass without a GPU
   (`tools/ci/nogl_scenarios.sh`: world `sandbox`, minus the perf/visual/light/fx/local tags and
   `tools/ci/nogl_exclude.txt`), in 8 parallel shards with the Linux job's game (passed through the cache). A scenario
