@@ -11215,7 +11215,7 @@ int main(int argc, char** argv)
             // so they never showed the frame-rate drop while moving and looking) that also lost the motion between
             // warps (choppy look at low frame rates).
             if (gameState != 1 && Hud_ArrangeOn()) Hud_ArrangeSet(false); // (#575) leaving the world (disconnect, death) ends Arrange HUD (saves the positions)
-            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || Hud_ArrangeOn() || GlyphUI_IsOpen());
+            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || Hud_ArrangeOn() || GlyphUI_IsOpen() || Ritual_IsOpen());
             if (Hud_ArrangeOn() && !cursorLocked) ShowCursor(); // (#575) Arrange HUD: the pointer drags the widgets (enterGame hides it)
             if (wantLock != cursorLocked) {
                 if (wantLock) DisableCursor(); else EnableCursor();
@@ -11250,7 +11250,7 @@ int main(int argc, char** argv)
             Nav_ToggleMap();
             // (relocking the cursor centres it)
         }
-        const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open() || Hud_ArrangeOn() || GlyphUI_IsOpen(); // (#823: typing a command) (#575: dragging HUD widgets: no game input, no mouse look)
+        const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open() || Hud_ArrangeOn() || GlyphUI_IsOpen() || Ritual_IsOpen(); // (#823: typing a command) (#575: dragging HUD widgets: no game input, no mouse look)
         if (!bench && !telescope.active && !DebugUI_IsOpen()) world.camera.fovy = settings.fov * Ranged_FovScale(); // Settings (the telescope zooms from it; a drawn bow narrows it, #1221)
         // Near plane: 0.5 m keeps depth precision out to the 2 km pass split, but the frustum corners
         // then sit 0.65 m from the eye, past the 0.45 m player radius, so walls clipped into view.
@@ -15110,6 +15110,7 @@ int main(int argc, char** argv)
                 if (Hud_ArrangeOn()) Hud_ArrangeSet(false); // (#575) Esc leaves Arrange HUD (and saves)
                 else if (CommandLine_Open()) {} // (#823) the command line closes itself on Esc
                 else if (GlyphUI_IsOpen()) GlyphUI_Close(); // (#3793)
+                else if (Ritual_IsOpen()) Ritual_Close(); // (#5227)
                 else if (Nav_MapOpen()) Nav_CloseMap();
                 else if (GameUI_InventoryOpen()) { if (!GameUI_ClosePopout()) GameUI_ToggleInventory(); } // (#921) a pop-out first
                 else if (buildTool.active) buildTool.active = false;
