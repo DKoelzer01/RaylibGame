@@ -33,6 +33,7 @@ class Scene;
 // prediction then was more than kReconcileError off, the player is put back to the server's state and the inputs since
 // replayed. Other players are drawn kInterpDelay behind the newest state, interpolated between the two around it.
 constexpr double kReconcileError = 0.05;   // m
+constexpr double kBigCorrection = 5.0;     // m: (#797) logged once per connection
 constexpr double kInterpDelay = 0.1;       // s
 constexpr double kExtrapolate = 0.25;     // s: how far another player is carried on past their newest state
 struct NetPredicted { // fx..: the view sent with it; fly..: a creative flyer's state after the step, sent too (#1922)
@@ -133,6 +134,9 @@ struct NetClient {
     int tomePageMsgs = 0; uint32_t tomeVersion = 0; std::vector<std::string> tomePages; // (#2592) TomePages heard, and the team's set as the server last sent it (an older version is ignored)
     double worstError = 0.0, lastError = 0.0;    // m: the prediction against the server at the acknowledged input
     double respawnGraceUntil = -1.0;             // (#828) dead, or just respawned: the server moved us (not a miss); errors are not counted
+    // (#797) One-shot diagnostic: the first correction over kBigCorrection is printed, with the acknowledged state before it.
+    bool bigCorrectionLogged = false;
+    uint32_t prevAckInput = 0, prevAckTick = 0; DVec3 prevAckHost{}, prevAckPredicted{};
     std::map<uint32_t, std::deque<MsgPlayerState>> others; // other sessions' recent states (newest last)
     std::map<uint32_t, double> viewTicks;        // per other player: the step of theirs drawn now (NetClient_Update)
     // Who is playing and what they hold (#750)
