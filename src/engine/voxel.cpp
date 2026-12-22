@@ -7034,23 +7034,23 @@ TEST(Voxel, AlcoveBlockSamplesEqualTheSingleSamples) {
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, tg));
         const float W = std::max(4.0f, 2.0f * fl.halfWidth + 0.5f * fl.poolRadius);
         // Through the recess (behind the lip, across it, under and over its water), keeping the samples in the ground:
-        // open air reads the same either way.
+        // open air reads the same either way. The single sample takes the block's own height and column
+        // (densityInColumn), so only the cave segment list differs: at a fall the lattice is metres off the exact height.
         for (float u : { -0.9f, -0.5f, 0.0f, 0.5f, 0.9f })
             for (float along : { -7.0f, -4.0f, 0.0f, 4.0f, 7.0f })
-                for (float h = -fl.drop + 3.0f; h <= 12.0f; h += 2.0f) {
+                for (float h = -fl.drop + 3.0f; h <= 12.0f; h += 1.0f) {
                     const Vector3 p = Vector3Add(Vector3Add(Vector3Scale(up, f.radius + fl.top + h), Vector3Scale(side, u * W)), Vector3Scale(tg, along));
-                    if (f.radius + f.elevation(Vector3Normalize(p)) - Vector3Length(p) < 3.0f) continue;
                     PlanetField::BlockGrid g;
                     float elev = 0.0f;
                     PlanetField::Column3D col;
-                    // In the ground by the block's height lattice too: at a fall it is metres off the exact height.
-                    if (!f.prepareBlock(p, 1.0f, 1, 1.0f, g) || !f.gridSurface(g, p, elev, col) || f.radius + elev - Vector3Length(p) < 3.0f) continue;
+                    const float d = Vector3Length(p);
+                    if (!f.prepareBlock(p, 1.0f, 1, 1.0f, g) || !f.gridSurface(g, p, elev, col) || f.radius + elev - d < 3.0f) continue;
                     float block = 0.0f;
                     f.sampleBlock(p, 1.0f, 1, 1.0f, g, &block);
                     if (block >= ISO_LEVEL) continue;
                     ++carved;
-                    const float point = f.density(p, nullptr);
-                    if (point >= ISO_LEVEL) { ++differ; if (differ < 4) printf("alcove: block %.3f point %.3f at %.1f %.1f %.1f (depth %.1f, lattice %.1f)\n", block, point, p.x, p.y, p.z, f.radius + f.elevation(Vector3Normalize(p)) - Vector3Length(p), f.radius + elev - Vector3Length(p)); }
+                    const float point = f.densityInColumn(p, d, elev, 1.0f, &col);
+                    if (point >= ISO_LEVEL) { ++differ; if (differ < 4) printf("alcove: block %.3f point %.3f at %.1f %.1f %.1f\n", block, point, p.x, p.y, p.z); }
                 }
     }
     printf("alcove: %d falls, %d carved block samples, %d solid as single samples\n", falls, carved, differ);
