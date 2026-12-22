@@ -830,7 +830,7 @@ double creditAccum = 0.0; // main thread: fractional ticks owed
 // granted have run, uncapped, so every tick falls in a known frame and a command sent in a frame lands on the same tick in
 // every run. Off, the thread takes its credit whenever it gets to it, which is fine for play but not for a golden hash.
 std::atomic<long long> ticksTaken{ 0 }; // credits the sim thread has taken (a tick started); tickCount counts them done
-bool Lockstep() { static const bool on = EnvFlag("RAYLIBGAME_FACTORY_LOCKSTEP"); return on; }
+bool Lockstep() { static const bool on = EnvFlag("RAYLIBGAME_FACTORY_LOCKSTEP") && !EnvFlag("RAYLIBGAME_SCRATCH_NOLOCKSTEP"); return on; } // SCRATCH, never merge
 void GrantTicks(long long n, long long cap) {
     {
         std::lock_guard<std::mutex> lk(creditMutex);
@@ -3324,6 +3324,10 @@ void SimLoop() {
             if (tickCredit.load() <= 0) continue;
             --tickCredit;
             ++ticksTaken;
+        }
+        { // SCRATCH (#4798), never merge: a slow factory thread
+            static const int stallUs = [] { const char* e = getenv("RAYLIBGAME_SCRATCH_STALL_US"); return e ? atoi(e) : 0; }();
+            if (stallUs > 0) std::this_thread::sleep_for(std::chrono::microseconds(stallUs));
         }
         const auto t0 = clk::now();
         {
