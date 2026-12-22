@@ -59,11 +59,16 @@ SCENARIO("magic/glyph-forbidden") {
         if (!team) team = Teams_CreateSolo(PlayerId_Local(), "Player");
         c.check("the tome and the rituals load", Tome_Load() && Ritual_Load());
         Tome_Team(team).Grant("circle_rituals");
+        // The player spawns clear of the ground: stand them just over the circle.
+        const Vector3 at = plot->toBody(Vector3{ 0, 0, 0 });
+        c.camera(Vector3Add(at, Vector3Scale(up, 1.8f)), Vector3Add(at, Vector3Scale(plot->east, 2.0f)), up);
         st.mark = c.frame;
         return true;
     });
     s.step("cast on the empty circle", 10.0, [](ScenarioCtx& c) {
         if (c.frame - st.mark < 30) return false;
+        c.metric("m from the player to the circle",
+                 Vector3Distance(c.body->toLocalD(player.position).toFloat(), c.body->plots->plots[0]->toBody(Vector3{ 0, 0, 0 })), "m");
         c.check("the player stands at the circle",
                 !Ritual_NearSite(*c.body->plots, c.body->toLocalD(player.position), &st.spot).empty());
         st.casts = QuestBook_CountOf("forbidden_cast");
