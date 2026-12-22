@@ -739,6 +739,8 @@ namespace {
             for (const auto& c : carried) inventory.add(c.first, c.second);
             return true;
         });
+        // (#5290) Research is not scripted for tiers 9-10 (as beyond tier 4 in the full ladder): the gate refused every Place().
+        add("research gate off (not scripted at tiers 9-10)", [] { ResearchGate_SetOn(false); return true; });
         add("place the LV row (centrifuge) and the HV row (arc furnace, precision assembler)", [] {
             if (!Place("generator", PartType::Generator, { 0, 0, 0 }) || !Place("centrifuge", PartType::Centrifuge, { 3, 0, 0 }) || !Cables(-1, 0, 4)) return false;
             if (!Place("hv_generator", PartType::HvGenerator, { 0, 0, 6 }) || !Place("arc_furnace", PartType::ArcFurnace, { 3, 0, 6 }) ||
