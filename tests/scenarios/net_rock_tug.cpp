@@ -88,6 +88,7 @@ SCENARIO("net/rock-tug") {
         if (!ClientFrame(c)) return true;
         Planetoid* b = Planetoid::findNet(S.cl.own.body);
         if (!b || b != c.body) { c.fail("the client isn't on the sandbox's body"); return true; }
+        b->spin = { 0, 0, 0 }; // (a spinning planet carries the tug out of range of the still rock within the tether time)
         const Vector3 dir = Vector3Normalize(S.cl.own.local.toFloat());
         const Vector3 pole = fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
         const Vector3 east = Vector3Normalize(Vector3CrossProduct(pole, dir));
