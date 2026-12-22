@@ -141,7 +141,9 @@ std::vector<PipeTankNetwork> Carry(const std::vector<PipeTankNetwork>& old, std:
         std::vector<int64_t> weightsRev;
         for (auto it = dests.rbegin(); it != dests.rend(); ++it) weightsRev.push_back(it->second);
         std::vector<PipeTank> partsRev;
-        if (!PipeTank_Split(o.tank, weightsRev, partsRev)) continue;
+        // a single destination takes the tank as it is: Split's amount * members can overflow on a hostile save
+        if (dests.size() == 1) partsRev = { o.tank };
+        else if (!PipeTank_Split(o.tank, weightsRev, partsRev)) continue;
 
         size_t i = 0;
         for (const auto& d : dests) {
@@ -905,6 +907,17 @@ TEST(PipeTankNet, CellsRefuseMixedJoinAndReloadTheirLines) {
         ASSERT_TRUE(PipeTankNet_LoadLine(loaded, text.c_str() + at)) << text;
     }
     EXPECT_EQ(PipeTankNet_SaveLines(loaded), text);
+}
+
+TEST(PipeTankNet, SingleDestinationCarriesAHugeAmountUnchanged) {
+    const std::vector<CInt3> cells = {{0, 0, 0}, {1, 0, 0}};
+    std::vector<PipeTankNetwork> nets = PipeTankNet_BuildCells(cells);
+    ASSERT_EQ(nets.size(), 1u);
+    nets[0].tank.fluid = 0;
+    nets[0].tank.amount = INT64_MAX / 2 + 1; // times two members is past int64
+    const std::vector<PipeTankNetwork> rebuilt = PipeTankNet_RebuildCells(nets, cells);
+    ASSERT_EQ(rebuilt.size(), 1u);
+    EXPECT_EQ(rebuilt[0].tank.amount, INT64_MAX / 2 + 1);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

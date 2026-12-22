@@ -70,10 +70,10 @@ struct PipeTankNetTick {
 // causes. Returns the ml the pump intakes credited.
 int64_t PipeTankNet_ExchangeTick(PipeTank& tank, int fluid, int64_t& residue, const PipeTankNetTick& tick, PipeTankLedger* ledger = nullptr);
 
-// Rebuild after a layout change: each old network's fluid and amount carry to the new networks holding its runs; one
-// spanning several splits by run-count weights (PipeTank_Split, destinations ascending), zero drift. Capacities
-// recompute from the runs; merged amounts sum; an old network with all runs removed carries nothing. The caller must
-// have asked PipeTankNet_PlaceOk before placing a run that merges networks: differing fluids never reach here.
+// Rebuild after a layout change: each old network's fluid and amount carry to the new networks holding its members; one
+// spanning several splits by member-count weights (PipeTank_Split, destinations ascending), zero drift. Capacities
+// recompute from the members; merged amounts sum; an old network with all members removed carries nothing. The caller must
+// have asked PipeTankNet_PlaceOk (cells: PipeTankNet_PlaceCellOk) before a placement that merges networks.
 // refusedJoins (nullable) counts merges refused for differing fluids: a safety net, never expected non-zero.
 std::vector<PipeTankNetwork> PipeTankNet_Rebuild(const std::vector<PipeTankNetwork>& old, const std::vector<ConduitRun>& runs, int* refusedJoins = nullptr);
 // Residue: a split gives all of it to the part that gets the amount's remainder; a merge sums it and carries whole ml
@@ -91,8 +91,8 @@ bool PipeTankNet_PlaceOk(const std::vector<PipeTankNetwork>& nets, const std::ve
 // Save lines, one per network with content: "pipetank <minId> <fluid> <amountMl> <residue>\n". No save file
 // writes or reads them yet.
 std::string PipeTankNet_SaveLines(const std::vector<PipeTankNetwork>& nets);
-// Adds a saved line's content to the network holding that run id (nets as built from the loaded runs). False, nets
-// unchanged: not a pipetank line, bad values, no such run, or a network that already has content. Amounts over
+// Adds a saved line's content to the network holding that member id (nets as built from the loaded runs or cells). False, nets
+// unchanged: not a pipetank line, bad values, no such member, or a network that already has content. Amounts over
 // capacity (a shrunk network) are kept.
 bool PipeTankNet_LoadLine(std::vector<PipeTankNetwork>& nets, const char* line);
 
