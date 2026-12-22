@@ -15,8 +15,9 @@ This area is shell, PowerShell, YAML and one Python bot; none of it is in `game.
 the header comment: read the header before you describe or change one.
 
 **Where checks run (`.github/CI.md`).**
-- **Hosted CI** (`.github/workflows/pr-checks.yml`, GitHub's runners, every PR): static checks, Windows and Linux
-  builds, `game_tests`, 8 null-GL scenario shards; the one required check is `CI ok`. See `tools-and-ci.hosted-ci`,
+- **Hosted CI** (`.github/workflows/pr-checks.yml`, GitHub's runners, every PR): static checks, the Linux
+  build, `game_tests`, 8 null-GL scenario shards; the Windows build runs on PRs only for paths in
+  `tools/ci/windows_paths.sh`, plus pushes and the nightly; the one required check is `CI ok`. See `tools-and-ci.hosted-ci`,
   `tools-and-ci.static-checks`, `tools-and-ci.nogl-shards`.
 - **The runner** (`.github/workflows/selfhosted.yml`, GPU containers on deweyserver; never a `pull_request` trigger):
   the GPU bit-exact check, headless scenarios, server and join tests, the headless regression. A `plan` job picks a

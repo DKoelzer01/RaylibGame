@@ -80,6 +80,8 @@ jobs:
             fi
             if [ "$EVENT" = pull_request ]; then
               windows="$(echo "$files" | bash tools/ci/windows_paths.sh)" || windows=true
+              # git quotes odd names (a quote, backslash or control character), which the path patterns would miss.
+              if echo "$files" | grep -q '^"'; then windows=true; fi
             fi
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
@@ -360,7 +362,8 @@ jobs:
           retention-days: 5
 
   ok:
-    name: CI ok
+    # The nightly skips Linux and the shards (skipped counts as passed), so it must not publish the required check's name.
+    name: ${{ github.event_name == 'schedule' && 'CI ok (nightly)' || 'CI ok' }}
     needs: [static, windows, linux, nogl-scenarios]
     if: ${{ always() }}
     runs-on: ubuntu-24.04

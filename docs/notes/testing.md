@@ -5,8 +5,10 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
 - **Where tests run (user, 2026-11-19, #1016; details in `.github/CI.md`).** Run each check where it belongs. The home PC
   left the dev setup on 2026-12-19 (decisions.md, "Infrastructure split"): there are no PC jobs and no PC slot; GPU work goes
   to gpu-jobs (below). The tiers below are written that way; "this PC" in older entries is historical (PC era):
-  - **GitHub-hosted CI, every PR (required check "CI ok"):** the Windows build (w64devkit), the Linux server build,
-    game_tests, static checks (NetMsg ids / kNetProtocol, bake-version reminder). Don't rebuild and rerun unit tests
+  - **GitHub-hosted CI, every PR (required check "CI ok"):** the Linux server build,
+    game_tests, static checks (NetMsg ids / kNetProtocol, bake-version reminder). The Windows build (w64devkit) runs on a
+    PR only when the diff touches a path in `tools/ci/windows_paths.sh`, and also on pushes to staging/develop and the
+    hosted nightly. Don't rebuild and rerun unit tests
     locally just to check a PR: push and read CI. Never ask for a merge while "CI ok" is red or pending.
   - **Self-hosted on deweyserver (GPU, isolated from the LAN):** `--test-terrain-gpu` bit-exactness, headless scenarios
     (fluids, craft, skills, world), the multiplayer server and join tests, the Linux server package, and the headless
@@ -188,8 +190,8 @@ Every line a session reads stays in its context and is re-read on each later tur
 
 ## Testing and machine detail (moved from CLAUDE.md, #3584)
 
-- **Where tests run (#1016, `.github/CI.md`):** hosted CI ("CI ok", every PR: Windows + Linux builds, game_tests, static
-  checks) - don't rerun unit tests locally to check a PR; the **deweyserver runner** (`gh workflow run selfhosted.yml -r
+- **Where tests run (#1016, `.github/CI.md`):** hosted CI ("CI ok", every PR: Linux build, game_tests, static
+  checks; Windows build on PRs only for paths in `tools/ci/windows_paths.sh`, plus pushes and the nightly) - don't rerun unit tests locally to check a PR; the **deweyserver runner** (`gh workflow run selfhosted.yml -r
   <branch>`: GPU bit-exactness, headless scenarios, server/join tests, the headless regression half); **gpu-jobs**
   (`gpu_job_add`: devbox 2080 `mid`, deweyserver UHD 630 `budget`) for rendering, UI, timing and the local regression
   half (the PC did these before 2026-12-19; historical: PC era). Read CI with REST, wait with a deadline.
