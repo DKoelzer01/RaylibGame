@@ -92,7 +92,7 @@ bool ItemDB::loadExtraText(const std::string& text) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else LOG_WARN("Items", "recipes: unknown item in '%s'\n", rl.c_str());
+        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", rl.c_str()); rejectedList.push_back(rl); }
     }
     // Placeable parts named here are blocks, as load() makes them (#1858 M16: the same parts skipped, or stone and nickel-iron
     // ore from the world-only parts became blocks stacking to 256).
@@ -106,6 +106,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
     itemList.clear();
     byId.clear();
     recipeList.clear();
+    rejectedList.clear();
 
     std::ifstream items(itemsPath);
     if (!items) { LOG_ERROR("Items", "Cannot open %s\n", itemsPath); return false; }
@@ -179,7 +180,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str());
+        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str()); rejectedList.push_back(line); }
     }
     // (#1614) The form table's hand recipes (forms.txt): every metal's plates, rods, wire, gears, screws and springs by hand,
     // where recipes.txt has no recipe for that output
