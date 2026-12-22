@@ -53,7 +53,7 @@ const char* ForgePlay_StrokeName(ForgeStroke t) {
                  case ForgeStroke::Punch: return "Punch"; case ForgeStroke::Reheat: return "Reheat"; }
     return "?";
 }
-int ForgePlay_SkillCap(int smithingLevel) { return Skills_SmithingCap(smithingLevel); }
+int ForgePlay_SkillCap(const SkillState& s) { return Skills_SmithingCapOf(s); }
 
 namespace {
 ForgePlayState state;
@@ -63,7 +63,9 @@ std::tuple<uint64_t, uint32_t, int> stateFor{ 0, 0, -1 };
 const ForgePlayState& ForgePlay_State() { return state; }
 
 bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown, const ForgeAimRay* aim) {
-    Factory::SetSmithingSkillCap(ForgePlay_SkillCap(Skills_Level(LocalSession().skills, "smithing")));
+    const SkillState& mine = LocalSession().skills;
+    Factory::SetSmithingSkillCap(ForgePlay_SkillCap(mine));
+    Factory::SetSmithingPerks(Skills_ForgePercent(mine, "forge_repair"), Skills_ForgePercent(mine, "forge_save")); // (#3361)
     Factory::ForgeSessionView v;
     if (!Factory::ForgeSession(body, plot, part, v)) return false;
     const auto key = std::make_tuple(body, plot, part);
@@ -193,8 +195,10 @@ TEST(ForgePlay, StrokesCycleBothWays) {
     EXPECT_EQ(s.stroke, ForgeStroke::Reheat);
 }
 TEST(ForgePlay, TheSmithingLevelSetsTheCap) {
-    EXPECT_EQ(ForgePlay_SkillCap(1), 105);
-    EXPECT_EQ(ForgePlay_SkillCap(25), 130);
+    SkillState s;
+    EXPECT_EQ(ForgePlay_SkillCap(s), 105);
+    for (int n = 1; n <= 25; ++n) s.xp["smithing"] += Skills_XpForLevel(n);
+    EXPECT_EQ(ForgePlay_SkillCap(s), 130);
     EXPECT_EQ(Forge_AnvilCap(1), 118) << "the bronze anvil";
 }
 #endif
