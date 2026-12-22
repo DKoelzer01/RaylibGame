@@ -49,7 +49,7 @@ SCENARIO("magic/glyph-forbidden") {
         if (c.T < 2.0 || !WorldIdle()) return false;
         Animals_SetNaturalSpawns(false);
         Animals_Reset();
-        const Vector3 up = c.spawnDirLocal();
+        const Vector3 up = Vector3Normalize(c.body->toLocalD(player.position).toFloat()); // under the player: within kRitualRange
         const Vector3 ground = Vector3Scale(up, c.field->radius + c.field->elevation(up) + 0.05f);
         terrainTool.creative = true;
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
