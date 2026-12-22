@@ -19,6 +19,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::EditRequest: return { 30, 60 };  // (#329 has its own stroke budget behind this)
         case NetMsg::PartRequest: return { 30, 60 };  // (#330 likewise)
         case NetMsg::SyncWant: return { 0.2, 3 };     // (#776) once a join (its bitmask: 4096 bytes is 32k entries)
+        case NetMsg::Resync: return { 0.1, 3 };       // (#3699) a player asks; each costs an encode of every region
         case NetMsg::AnimalHit: return { 10, 20 };    // (#334; a swing cooldown is checked behind this)
         case NetMsg::UseItem: return { 4, 8 };        // (#337: eating, a canister, a cell)
         case NetMsg::Study: return { 1, 3 };          // (#5327: one per 3 s hold; the server's own cooldown is behind this)
