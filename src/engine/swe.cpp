@@ -564,7 +564,8 @@ void Grid::substep(int64_t dtUs) {
     kPress = (((i128)981 * dtUs) << kScale) / ((i128)100 * dx);
     // Transfer: T(um) = q(E9) 1e-9 dt 1e-6 / (dx 1e-3) * 1e6 = q dt / (1e6 dx)
     kT = ((i128)dtUs << kScale) / ((i128)1000000 * dx);
-    qFed = std::max<int64_t>(1, (int64_t)kFilmFedUmPerS * dx);
+    static const char* sweep = std::getenv("FED5365"); // TEMPORARY: um per s * 1000
+    qFed = std::max<int64_t>(1, (sweep ? std::atoll(sweep) : 1000ll * kFilmFedUmPerS) * dx / 1000);
     kFric = 981ll * dtUs * cfg.manningE4 * cfg.manningE4;
 
     const int64_t tB = prof ? NowNs() : 0;
@@ -1046,6 +1047,7 @@ void Grid::dryFilms() {
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <future>
 #include <memory>
 
 namespace {
@@ -1536,36 +1538,88 @@ TEST(SweFilm, ThinFilmsDryAsleep) {
     EXPECT_EQ(g.massErrorUm(), 0);
 }
 
-// A sheet spreading from a small source on a flat bed or a 1 mm/m slope: nothing dries in the 1 to 10 minutes it is
-// fed, whatever the sheet's depth. Once the source stops, its flow falls under
-// kFilmFedUmPerS, which feeds nothing, and it dries completely.
+// A sheet spreading from a small source on flat ground or a slope of 1 or 5 mm/m: nothing dries in the 1 to 10 minutes it is
+// fed, whatever the sheet's depth. Once the source stops, its flow falls under kFilmFedUmPerS, which feeds nothing, and it
+// dries completely. The same at 25 ms and at 6.25 ms a substep.
 TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
     struct S { int64_t rate; int secs, slopeUm; };
-    for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 600, 0 }, S{ 16667, 600, 1000 }, S{ 1000000, 60, 1000 } }) {
+    struct R { S s; int64_t dt; int films = 0, dryS = 0; int64_t driedFed = 0, left = 0, dried = 0, sourced = 0, massError = 0; bool still = false; int awake = 0; };
+    auto run = [](S s, int64_t dt) {
         constexpr int n = 64;
+        R r{ s, dt };
         Grid g(Cfg(n, n, 1000));
         for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * s.slopeUm);
         const int si = s.slopeUm ? 12 : n / 2;
+        const int perS = (int)(1000000 / dt);
         g.setSourceMm3s(si, n / 2, s.rate);
-        int firstDry = -1;
-        for (int k = 0; k < s.secs * 40; ++k) {
-            g.step(25000);
-            if (firstDry < 0 && g.ledger().evaporated > 0) firstDry = k;
-        }
-        int films = 0;
-        for (int k = 0; k < n * n; ++k) films += g.depthUm(k % n, k / n) > 0 && g.depthUm(k % n, k / n) < kFilmDryUm;
-        EXPECT_GT(films, 0) << "the sheet has film columns";
-        EXPECT_EQ(firstDry, -1) << "dried while fed: " << g.ledger().evaporated << " of " << g.ledger().sourced << " um";
+        for (int k = 0; k < s.secs * perS; ++k) g.step(dt);
+        r.driedFed = g.ledger().evaporated;
+        for (int k = 0; k < n * n; ++k) r.films += g.depthUm(k % n, k / n) > 0 && g.depthUm(k % n, k / n) < kFilmDryUm;
         g.setSourceMm3s(si, n / 2, 0);
         int k = 0;
-        for (; k < 48000 && g.totalUm() > 0; ++k) { g.step(25000); ASSERT_EQ(g.massErrorUm(), 0); }
-        std::printf("[ swe film ] source %lld mm3/s for %d s on %d um/m: %d film columns, none dried; dry %d s after it stopped\n",
-                    (long long)s.rate, s.secs, s.slopeUm, films, k / 40);
-        EXPECT_EQ(g.totalUm(), 0);
-        EXPECT_EQ(g.ledger().evaporated, g.ledger().sourced);
-        for (int q = 0; q < 2; ++q) g.step(25000);
-        EXPECT_TRUE(g.still()) << "no water and no velocity left";
-        EXPECT_EQ(g.awakeTiles(), 0);
+        for (; k < 1200 * perS && g.totalUm() > 0; ++k) { g.step(dt); r.massError = std::max<int64_t>(r.massError, std::llabs(g.massErrorUm())); }
+        r.dryS = k / perS;
+        r.left = g.totalUm();
+        r.dried = g.ledger().evaporated;
+        r.sourced = g.ledger().sourced;
+        for (int q = 0; q < 2; ++q) g.step(dt);
+        r.still = g.still();
+        r.awake = g.awakeTiles();
+        return r;
+    };
+    std::vector<std::future<R>> runs;
+    for (int64_t dt : { 25000, 6250 })
+        for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 600, 0 }, S{ 16667, 600, 1000 }, S{ 1000000, 60, 1000 }, S{ 16667, 600, 5000 }, S{ 1000000, 60, 5000 } })
+            runs.push_back(std::async(std::launch::async, run, s, dt));
+    for (auto& f : runs) {
+        const R r = f.get();
+        std::printf("[ swe film ] source %lld mm3/s for %d s on %d um/m, substeps of %lld us: %d film columns, %lld um dried while fed; %s %d s after it stopped (%lld um left)\n",
+                    (long long)r.s.rate, r.s.secs, r.s.slopeUm, (long long)r.dt, r.films, (long long)r.driedFed, r.left ? "NOT dry" : "dry", r.dryS, (long long)r.left);
+        EXPECT_GT(r.films, 0) << "the sheet has film columns";
+        EXPECT_EQ(r.driedFed, 0) << "dried while fed";
+        EXPECT_EQ(r.left, 0);
+        EXPECT_EQ(r.dried, r.sourced);
+        EXPECT_EQ(r.massError, 0);
+        EXPECT_TRUE(r.still) << "no water and no velocity left";
+        EXPECT_EQ(r.awake, 0);
+    }
+}
+
+// (#5365) 1 L/min for an hour: on flat ground all of it stays; on a slope it runs 51 m to an open edge, and arrives. Nothing of it
+// dries on its way, at 25 ms and at 6.25 ms a substep.
+TEST(SweFilm, TrickleArrives) {
+    struct R { int slope; int64_t dt, dried, sourced, out, lastIn, lastOut, massError; int firstOut; };
+    auto run = [](int slope, int64_t dt) {
+        constexpr int n = 64;
+        Config c = Cfg(n, n, 1000);
+        if (slope) c.edge[East] = Edge::FreeOutflow;
+        Grid g(c);
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * slope);
+        g.setSourceMm3s(slope ? 12 : n / 2, n / 2, 16667);
+        R r{ slope, dt, 0, 0, 0, 0, 0, 0, -1 };
+        const int perS = (int)(1000000 / dt);
+        for (int s = 1; s <= 3600; ++s) {
+            for (int k = 0; k < perS; ++k) g.step(dt);
+            r.massError = std::max<int64_t>(r.massError, std::llabs(g.massErrorUm()));
+            if (r.firstOut < 0 && g.ledger().leftEdges > 0) r.firstOut = s;
+            if (s == 3000) { r.lastIn = g.ledger().sourced; r.lastOut = g.ledger().leftEdges; }
+        }
+        r.dried = g.ledger().evaporated;
+        r.sourced = g.ledger().sourced;
+        r.out = g.ledger().leftEdges;
+        r.lastIn = r.sourced - r.lastIn;
+        r.lastOut = r.out - r.lastOut;
+        return r;
+    };
+    std::vector<std::future<R>> runs;
+    for (int64_t dt : { 25000, 6250 }) for (int slope : { 0, 1000, 5000 }) runs.push_back(std::async(std::launch::async, run, slope, dt));
+    for (auto& f : runs) {
+        const R r = f.get();
+        std::printf("[ swe film ] 1 L/min for 1 h on %d um/m, substeps of %lld us: %lld of %lld um dried, %lld out (first after %d s); last 600 s %lld in, %lld out\n",
+                    r.slope, (long long)r.dt, (long long)r.dried, (long long)r.sourced, (long long)r.out, r.firstOut, (long long)r.lastIn, (long long)r.lastOut);
+        EXPECT_EQ(r.dried, 0);
+        EXPECT_EQ(r.massError, 0);
+        if (r.slope) EXPECT_GT(r.out, 0) << "it arrives";
     }
 }
 
