@@ -1529,7 +1529,7 @@ PlanetErosion::Retreat PlanetErosion::retreatAt(Vector3 dv, float h, float footp
     const int i0 = (int)floorf(x), j0 = (int)floorf(y);
     const float fx = x - i0, fy = y - j0;
     const int nbk = (nf + kRetreatBlock - 1) / kRetreatBlock;
-    float d = 0.0f, floorSum = 0.0f, floorW = 0.0f;
+    float dc[4], floorSum = 0.0f, floorW = 0.0f;
     for (int c = 0; c < 4; ++c) {
         int i = i0 + (c & 1), j = j0 + (c >> 1), face = f;
         const float w = ((c & 1) ? fx : 1.0f - fx) * ((c >> 1) ? fy : 1.0f - fy);
@@ -1540,17 +1540,23 @@ PlanetErosion::Retreat PlanetErosion::retreatAt(Vector3 dv, float h, float footp
         }
         const int32_t b = retreatBlock[((size_t)face * nbk + j / kRetreatBlock) * nbk + i / kRetreatBlock];
         const RetreatCell* q = b < 0 ? nullptr : &retreatTile[(size_t)b * kRetreatBlock * kRetreatBlock + (j % kRetreatBlock) * kRetreatBlock + i % kRetreatBlock];
-        if (!q || q->cell < 0) { d += w * kRetreatOutside; continue; }
-        d += w * q->dist;
+        if (!q || q->cell < 0) { dc[c] = kRetreatOutside; continue; }
+        dc[c] = q->dist;
         floorSum += w * q->floor * 0.1f; floorW += w;
     }
-    const float half = std::max(3.0f, 0.5f * footprint); // m: the face's half width in plan
-    if (floorW <= 0.0f || d <= -half) return out;
-    const float t = std::clamp((d + half) / (2.0f * half), 0.0f, 1.0f);
-    out.share = t * t * (3.0f - 2.0f * t) * fade;
+    if (floorW <= 0.0f) return out;
+    const float low = dc[0] + (dc[1] - dc[0]) * fx, high = dc[2] + (dc[3] - dc[2]) * fx;
+    const float d = low + (high - low) * fy;
+    // The bilinear distance does not grow 1 m per m: over its slope it is the plan distance to the line, so the face is as
+    // wide as asked wherever it falls. A cell spans about R * duf * s * s metres (gnomonic).
+    const float gx = (1.0f - fy) * (dc[1] - dc[0]) + fy * (dc[3] - dc[2]), gy = high - low;
+    const float perM = sqrtf(gx * gx + gy * gy) / (R * duf * s * s);
+    const float plan = d / std::max(0.25f, perM);
     const float zf = floorSum / floorW, drop = std::max(0.0f, h - zf);
-    const float a = std::clamp(d / (0.8f * drop + 5.0f), 0.0f, 1.0f);
-    out.floor = zf + 0.3f * drop * (1.0f - a * a * (3.0f - 2.0f * a)); // a talus apron under the cliff
+    const float half = std::max(0.5f * footprint, std::clamp(0.04f * drop, 0.6f, 3.0f)); // m: the face's half width (85 deg)
+    if (plan <= -half) return out;
+    out.share = std::clamp((plan + half) / (2.0f * half), 0.0f, 1.0f) * fade;
+    out.floor = zf; // no apron: it took 30% off the face
     return out;
 }
 
