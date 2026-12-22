@@ -1,5 +1,5 @@
 // net/craft-chests (#3912): a joined client asks the host to craft one item with useChests=true, and the host pays the
-// shortfall out of the chests near it (hostserver.cpp:3201, ChestsNear within kChestRange 10.0 m). The crafter joins, a
+// shortfall out of the chests near it (hostserver.cpp ChestsNear, within kChestRange 10.0 m). The crafter joins, a
 // chest with an iron ingot in it is laid at its feet and the craft comes back; a second chest ~20 m off is out of range, so
 // the same request is refused ("Missing items for iron_plate") and that chest keeps its ingots.
 // The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes).
