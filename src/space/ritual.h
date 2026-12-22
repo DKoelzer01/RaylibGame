@@ -46,5 +46,8 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
 bool Ritual_Unlocked(const std::string& id); // true when the local player's team owns a tome page listing "ritual:<id>", or no page lists it
 
 constexpr float kRitualRange = 4.0f; // m from a circle or shrine that counts as standing at it (GUESS #1259)
-void Ritual_Update(Scene& world, float dt);
+void Ritual_Update(Scene& world, float dt);   // the ';' key; per frame, outside ImGui
+void Ritual_DrawWindow(Scene& world);          // the open window; inside the ImGui frame
+bool Ritual_IsOpen();                         // the cursor is free and game input is off
+void Ritual_Close();
 std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal); // nearest "circle"/"shrine" part within kRitualRange, "" if none
