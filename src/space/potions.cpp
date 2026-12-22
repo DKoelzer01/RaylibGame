@@ -189,6 +189,16 @@ TEST(Potions, TheHeatDraughtGivesAHeatRating) {
     EXPECT_EQ(Potion_Suit(ps, bare).heat, 0) << "worn off";
 }
 
+TEST(Potions, TheHudReadsTheHeatDraughtsRating) {
+    const PotionState before = Potion_Local();
+    Potion_Local() = PotionState{};
+    const int bare = Survival_HudHeatRating();
+    EXPECT_EQ(bare, Suit_Stats().heat);
+    Potion_Local().left[(int)PotionEffect::HeatResist] = 10.0f;
+    EXPECT_EQ(Survival_HudHeatRating(), std::max(bare, 1));
+    Potion_Local() = before;
+}
+
 TEST(Potions, StateSavesAndLoads) {
     PotionState ps; ps.left[(int)PotionEffect::NightVision] = 42.5f; ps.cleansedDay = 17;
     PotionState back;

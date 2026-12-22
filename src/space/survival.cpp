@@ -451,6 +451,7 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
 }
 
 bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
+int Survival_HudHeatRating() { return Potion_Suit(Potion_Local(), Suit_Stats()).heat; } // (#3668) the rating the survival step uses
 
 void Survival_DrawHUD() {
     if (!Survival_VitalsShown()) return; // (#575) the Interface tab's toggle hides the vitals bars
@@ -470,7 +471,7 @@ void Survival_DrawHUD() {
     const bool showSta = survival.stamina < 99.9f;
     if (showSta) Bar(x, y + (int)(88 * s), w260, "STA", survival.stamina, { 235, 235, 235, 255 }, survival.stamina < 20.0f);
     // (#1472) Heat: while the suit is short of the heat here or the bar has not cooled yet; it warns from half full.
-    const int heatRating = Suit_Stats().heat;
+    const int heatRating = Survival_HudHeatRating();
     if (survival.heat > 0.5f || survival.heatLevel > heatRating) {
         const int hy = y + (int)((showSta ? 110 : 88) * s);
         Bar(x, hy, w260, "HEAT", survival.heat, { 255, 140, 70, 255 }, survival.heat >= 50.0f);
@@ -483,7 +484,7 @@ void Survival_DrawHUD() {
         const int band = survival.tempBand; // (#1099: with hysteresis, not the raw 5 C / 35 C edges)
         const Color tc = band < 0 ? Color{ 130, 190, 255, 255 } : band > 0 ? Color{ 255, 140, 70, 255 } : Fade(RAYWHITE, 0.8f);
         const SuitStats& st = Suit_Stats();
-        const char* note = band < 0 ? (st.cold <= 0.0f ? "  cold: regulated" : st.cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (st.heat >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
+        const char* note = band < 0 ? (st.cold <= 0.0f ? "  cold: regulated" : st.cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (heatRating >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
         DrawText(TextFormat("%.0f C%s", T, note), x + std::max(wO2, wPwr) + (int)(20 * s), y + (int)(68 * s), (int)(16 * s), tc);
     }
     const int tx = x + std::max(wO2, wPwr) + (int)(20 * s), fs = (int)(16 * s);
