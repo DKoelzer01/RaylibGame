@@ -35,8 +35,8 @@ SCENARIO("world/ruin-gate") {
     s.timeout = 400.0;
 
     s.step("placed from the seed: dry, remote, alone", 200.0, [](ScenarioCtx& c) {
-        c.waitingFor("1 s of play and an idle world");
-        if (c.T < 1.0 || !WorldIdle()) return false;
+        c.waitingFor("1 s of play");
+        if (c.T < 1.0) return false; // (queries from the seed: no need for a built world)
         S.any = Structures_TestRuinGate(*c.body, false, S.g);
         if (!c.check("Terra has an ancient gate", S.any)) { c.fail("no gate"); return true; }
         RuinGateInfo again;
