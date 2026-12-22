@@ -47,7 +47,7 @@ float Scene_SunShutAt(Vector3 renderPos) {
     if (!p || (p->kind != BodyKind::Planet && p->kind != BodyKind::Moon)) return 0.0f;
     Vector3 local = p->toLocal(renderPos + gSunScene->renderOrigin.toFloat());
     local = Vector3Add(local, Vector3Scale(Vector3Normalize(local), 1.25f)); // over a creature's feet or a machine
-    float open = Particles_SkyAt(*p, local); // the terrain's sky (caves, pits), cached
+    float open = Particles_SkyAt(*p, local) < 0.999f ? 0.0f : 1.0f; // terrain sky (cached): over 2 m under ground is shut
     if (p->plots) open = std::min(open, Plots_SkyOpen(*p->plots, local)); // built roofs
     return 1.0f - std::clamp(open, 0.0f, 1.0f);
 }

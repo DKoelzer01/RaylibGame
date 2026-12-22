@@ -4,7 +4,8 @@
 // shadow maps at all). "cave-high" / "cave-minimal": inside a cave under the start by day. "room-high" / "room-minimal":
 // inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide).
 // "shaft-high" / "shaft-minimal": down a 3 x 3 m shaft dug 10 m deep. Water is poured in the cave, the room's floorless half
-// and the shaft. "forest-noon-*" / "forest-dusk-*": the densest old-growth patch near the start with the sun 70 and 4 degrees
+// and the shaft. "shaftparts-*": a hornhide on a block ledge 6 m down that shaft. "roofedge-*": blocks and micro blocks from
+// under an open-sided roof out into the open. "forest-noon-*" / "forest-dusk-*": the densest old-growth patch near the start with the sun 70 and 4 degrees
 // up (the other views: 25). Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
 #include "scenario.h"
 #include "animals.h"
@@ -22,7 +23,7 @@
 
 namespace {
 struct View { Vector3 eye{}, target{}, up{}; };
-struct ShadowCmpState { Vector3 home{}; View far, cave, room, shaft, forest; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false; } S;
+struct ShadowCmpState { Vector3 home{}; View far, cave, room, shaft, forest, shaftParts, roofEdge; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false; } S;
 
 void Level(int quality, bool minimal) { Scene_SetShadowQuality(quality); Scene_SetShadowsMinimal(minimal); }
 
@@ -81,13 +82,51 @@ void BuildRoom(ScenarioCtx& c, Vector3 spot) {
     if (c.check("hornhide spawned", Animals_Count() > before))
         Animals_TestPin(Animals_Count() - 1, At(2.0f, 1.0f, -3.0f), Vector3Normalize(Vector3Subtract(At(0, 0, 0), At(1, 0, 0))));
 }
+
+// A ledge of blocks 6 m down the shaft with a hornhide on it: deep enough that the sun maps shade it, shallow enough that the
+// parts' own sun share alone would not.
+void BuildShaftLedge(ScenarioCtx& c, Vector3 spot, Vector3 forward) {
+    if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+    Plot* plot = c.body->plots->plotFor(spot, 0.0f, true);
+    const Int3 b = plot->cellAt(plot->toPlot(spot));
+    int placed = 0;
+    for (int x = -1; x <= 1; ++x)
+        for (int z = -1; z <= 1; ++z) placed += plot->place(Part{ PartType::Cube, { b.x + x, b.y, b.z + z }, 0, 0 }) >= 0;
+    c.check("shaft ledge placed", placed > 0);
+    const Vector3 top = plot->toBody({ (b.x + 0.5f) * kCellSize, (b.y + 1) * kCellSize, (b.z + 0.5f) * kCellSize });
+    const int before = Animals_Count();
+    Animals_Spawn(c.world, *c.body, "hornhide", top, 1, false, 0.01f);
+    if (c.check("hornhide spawned in the shaft", Animals_Count() > before)) Animals_TestPin(Animals_Count() - 1, top, forward);
+}
+
+// An open-sided roof over one end of a strip of floor, with blocks and micro blocks on the strip on both sides of its edge.
+void BuildRoofEdge(ScenarioCtx& c, Vector3 spot) {
+    if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+    Plot* plot = c.body->plots->plotFor(spot, 0.0f, true);
+    const Int3 b = plot->cellAt(plot->toPlot(spot));
+    auto put = [&](int x, int y, int z) { return plot->place(Part{ PartType::Cube, { b.x + x, b.y + y, b.z + z }, 0, 0 }) >= 0; };
+    int placed = 0;
+    for (int x = -6; x <= 5; ++x)
+        for (int z = -3; z <= 2; ++z) {
+            placed += put(x, 1, z);
+            if (x < 0) placed += put(x, 7, z);
+        }
+    for (int x = -4; x <= 4; x += 2) {
+        placed += put(x, 2, -1);
+        const Int3 lo = { (b.x + x) * 16 + 4, (b.y + 2) * 16, (b.z + 1) * 16 + 4 };
+        plot->microApply(MicroEdit{ lo, { lo.x + 8, lo.y + 8, lo.z + 8 }, 0, true, -1 });
+    }
+    c.check("roof edge placed", placed > 0);
+    auto At = [&](float x, float y, float z) { return plot->toBody({ (b.x + x) * kCellSize, (b.y + y) * kCellSize, (b.z + z) * kCellSize }); };
+    S.roofEdge = { At(3.0f, 6.0f, 11.0f), At(-1.0f, 2.0f, 0.0f), Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))) };
+}
 }
 
 SCENARIO("render/shadow-quality-compare") {
     s.tags = { "world" };
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
-    s.timeout = 900.0;
+    s.timeout = 1700.0;
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
     s.step("locate", 30.0, [](ScenarioCtx& c) {
@@ -126,6 +165,11 @@ SCENARIO("render/shadow-quality-compare") {
         ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
         S.shaftWater = Pt(0.0f, -14.0f, -8.5f);
         S.shaft = { Pt(-3.0f, -14.0f, 2.0f), Pt(1.0f, -14.0f, -8.0f), S.home };
+        const float top = f.radius + f.elevation(Vector3Normalize(Pt(0.0f, -14.0f, 0.0f))) - r0; // the ground at the shaft
+        BuildShaftLedge(c, Pt(0.5f, -14.0f, top - 6.25f), Vector3Negate(ax));
+        S.shaftParts = { Pt(-1.2f, -14.0f, top + 4.0f), Pt(0.4f, -14.0f, top - 6.0f), S.home };
+        const Vector3 eave = Pt(-14.0f, 0.0f, 0.0f);
+        BuildRoofEdge(c, Vector3Scale(Vector3Normalize(eave), f.radius + f.elevation(Vector3Normalize(eave))));
         FindForest(c);
         return true;
     });
@@ -167,6 +211,10 @@ SCENARIO("render/shadow-quality-compare") {
     AddView("minimal", &S.far, 0, true);
     AddView("room-high", &S.room, 2, false);
     AddView("room-minimal", &S.room, 0, true);
+    AddView("shaftparts-high", &S.shaftParts, 2, false);
+    AddView("shaftparts-minimal", &S.shaftParts, 0, true);
+    AddView("roofedge-high", &S.roofEdge, 2, false, 70.0f);
+    AddView("roofedge-minimal", &S.roofEdge, 0, true, 70.0f);
     AddView("cave-high", &S.cave, 2, false);
     AddView("cave-minimal", &S.cave, 0, true);
     AddView("shaft-high", &S.shaft, 2, false);
