@@ -59,7 +59,7 @@ SCENARIO("render/shadow-quality-compare") {
         const Vector3 ay = Vector3CrossProduct(ax, S.home);
         const float r0 = f.radius + f.elevation(S.home);
         auto Pt = [&](float x, float y, float h) {
-            return Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ax, x)), Vector3Scale(ay, y))), r0 + h);
+            return Vector3Scale(Vector3Normalize(Vector3Add(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ax, x)), Vector3Scale(ay, y))), r0 + h);
         };
         S.far = { Pt(0, 0, 25.0f), Pt(250, 0, 0.0f), S.home }; // 25 m up looking out: near and far ground both in frame
         // The widest cave passage 15-80 m down near the start.
