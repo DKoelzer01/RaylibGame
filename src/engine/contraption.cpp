@@ -911,6 +911,7 @@ namespace {
 // shaft that powers it beside the bearing (4).
 struct TurnRig : Rig {
     TurnRig() {
+        plot->north = { 0, 0, -1 }; // as a real plot (up x east): a turning body's pose needs a right-handed frame
         plot->remove(0); plot->remove(1); plot->remove(2);
         plot->parts.clear();
         plot->place({ PartType::Bearing, { 0, 0, 0 }, (uint8_t)RotationPlot_OrientFor({ 0, 1, 0 }), 0 });
@@ -1041,7 +1042,7 @@ TEST(Contraption, BearingSavedMidTurnLoadsAndFinishes) {
     r.body->plots = std::move(plots);
     r.plot = r.body->plots->byId(7u);
     ASSERT_NE(r.plot, nullptr);
-    r.plot->up = { 0, 1, 0 }; r.plot->east = { 1, 0, 0 }; r.plot->north = { 0, 0, 1 };
+    r.plot->up = { 0, 1, 0 }; r.plot->east = { 1, 0, 0 }; r.plot->north = { 0, 0, -1 };
     Contraption_LoadDone(r.world);
     ASSERT_EQ(r.world.objects.size(), 2u);
     EXPECT_EQ(r.record().state, kContraptionTurning);

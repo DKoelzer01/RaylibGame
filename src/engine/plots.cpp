@@ -3088,8 +3088,8 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
-    EXPECT_EQ((int)PartType::DockingPort, (int)PartType::Count - 1); // (#1275)
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 19);
+    EXPECT_EQ((int)PartType::Bearing, (int)PartType::Count - 1); // (#3839)
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 20);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {

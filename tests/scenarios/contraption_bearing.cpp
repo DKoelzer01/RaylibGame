@@ -16,12 +16,16 @@ struct State { uint32_t plotId = 0; Int3 base{}; int bearing = -1, kiln = -1, ch
 
 Plot* PlotOf(ScenarioCtx& c) { return c.body->plots ? c.body->plots->byId(R.plotId) : nullptr; }
 Vector3 At(const Plot& p, float x, float y, float z) { return p.toBody({ x * kCellSize, y * kCellSize, z * kCellSize }); }
-void Look(ScenarioCtx& c) { // (3.5 m out: past the arm's 1.9 m sweep)
+// Both viewpoints are past the arm's 1.9 m sweep. From the side, under the arm, to aim at the bearing; from above to see it.
+void LookFrom(ScenarioCtx& c, float x, float y, float z) {
     const Plot* p = PlotOf(c);
     if (!p) return;
     const Vector3 up = Vector3Normalize(Vector3Subtract(At(*p, 0, 1, 0), At(*p, 0, 0, 0)));
-    c.camera(At(*p, R.base.x + 0.5f, R.base.y + 3.0f, R.base.z + 7.0f), At(*p, R.base.x + 0.5f, R.base.y + 0.5f, R.base.z + 0.5f), up);
+    c.camera(At(*p, R.base.x + x, R.base.y + y, R.base.z + z), At(*p, R.base.x + 0.5f, R.base.y + 0.5f, R.base.z + 0.5f), up);
 }
+void Aim(ScenarioCtx& c) { LookFrom(c, -5.5f, 0.5f, 0.5f); }
+void Look(ScenarioCtx& c) { LookFrom(c, 0.5f, 7.0f, 7.0f); }
+bool NoDrive() { return Contraption_All().size() != 1; } // (a failed step before: nothing to index)
 int Count(const std::vector<std::pair<std::string, int>>& slots, const std::string& item) {
     int n = 0;
     for (const auto& [name, k] : slots) if (name == item) n += k;
@@ -88,7 +92,7 @@ SCENARIO("contraption/bearing") {
         return true;
     });
     s.step("E engages the drive, then power", 30.0, [](ScenarioCtx& c) {
-        Look(c);
+        if (Contraption_All().empty()) Aim(c); else Look(c);
         if (c.t < 1.0) return false;
         if (Contraption_All().empty()) {
             PlayerInput in; in.press(Act::Use);
@@ -111,6 +115,7 @@ SCENARIO("contraption/bearing") {
         return true;
     });
     s.step("save and load mid-turn", 90.0, [](ScenarioCtx& c) {
+        if (NoDrive()) return true;
         if (!R.loaded) {
             const int held = Contraption_All()[0].progress;
             if (!SaveAndLoad(c)) return true;
@@ -129,6 +134,7 @@ SCENARIO("contraption/bearing") {
     });
     s.step("stops at the quarter turn", 30.0, [](ScenarioCtx& c) {
         Look(c);
+        if (NoDrive()) return true;
         if (Contraption_All()[0].state != kContraptionIdle || c.t < 1.0) return false;
         Landed(c, "stopped");
         Contents(c, "stopped");
