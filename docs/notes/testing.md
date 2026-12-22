@@ -41,7 +41,7 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   fluids, seed 42, a scratch save dir, a heartbeat every 5 s and a low-res recording (deleted on PASS, kept on FAIL); results go
   to `<--scenario-out DIR>/<name>/results.json`. `game.exe --scenario-report DIR [out.html]` makes the HTML report and appends to
   the history on the share. Several names or a tag run each scenario in its own process. New tests are scenarios, not flags.
-- **No-render (#2130):** with `RAYLIBGAME_SCENARIO_NO_RENDER=1` (the runner's PR tiers; the nightly still draws), a scenario
+- **No-render (#2130):** with `RAYLIBGAME_SCENARIO_NO_RENDER=1` (the runner's runs, the nightly and weekly ones included), a scenario
   that checks no picture and keeps no recording draws nothing (no shadow, main pass, viewmodel or HUD); the world, camera,
   audio and uploads run as in play. A scenario that reads the screen sets `s.needsRender = true` (visual/, light/, perf/ and
   legacy benches count as set); `c.shot` fails under no-render. Water remeshes are wall-clock paced, so a water-mesh check
