@@ -333,31 +333,18 @@ bool LlmSched::Impl::StepOnce() {
         auto& s = keep[ki];
         if (s->fed >= s->req.prompt.size()) continue;
 
-        bool removed = false;
-        for (uint32_t c = 0; c < opt.promptChunk && s->fed < s->req.prompt.size(); ++c) {
-            // Check cancel before each token.
-            if (s->cancel && s->cancel->load()) {
-                Finish(*s, kSchedCancelled);
-                removed = true;
-                break;
-            }
-            // Check deadline before each token.
-            if (s->absDeadline > 0.0 && now >= s->absDeadline) {
-                Finish(*s, kSchedTimedOut);
-                removed = true;
-                break;
-            }
-            if (!Llm_ForwardToken(m, path, &s->kv, s->req.prompt[s->fed], &s->logits, nullptr, s->req.adapter, s->cancel.get())) {
-                Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);
-                removed = true;
-                break;
-            }
-            s->fed++;
-            promptTok++;
-            worked = true;
-        }
-        if (removed) {
+        // One batched Llm_ForwardPrefill per chunk (#3598): the same cache rows and last-token logits as one
+        // Llm_ForwardToken per token, with one head matvec per chunk. Cancel is checked before each layer; the
+        // deadline was checked above, against this step's clock.
+        const size_t n = std::min<size_t>(opt.promptChunk, s->req.prompt.size() - s->fed);
+        const std::vector<int32_t> chunk(s->req.prompt.begin() + s->fed, s->req.prompt.begin() + s->fed + n);
+        if (!Llm_ForwardPrefill(m, path, &s->kv, chunk, &s->logits, s->req.adapter, s->cancel.get())) {
+            Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);
             s.reset();
+        } else {
+            s->fed += n;
+            promptTok += static_cast<uint32_t>(n);
+            worked = true;
         }
         break;  // only the first seq with fed < prompt.size() is prefilled per step
     }
@@ -953,6 +940,53 @@ TEST_F(LlmSchedTest, MixedBatchMatchesSoloRuns) {
         ASSERT_EQ(soloRes.size(), 1u);
         ASSERT_EQ(soloRes[0].status, kSchedOk);
         EXPECT_EQ(mixedRes[i].tokens, soloRes[0].tokens) << "sequence " << (i + 1);
+    }
+}
+
+TEST_F(LlmSchedTest, BatchedPrefillMatchesTokenLoop) {
+    // #3598: whatever the prompt chunk size, the generation equals one Llm_ForwardToken per prompt token.
+    std::vector<std::vector<float>> bufs;
+    LlmAdapter ad = MakeSchedAdapter(model, 11, &bufs);
+    const std::vector<int32_t> prompt = {259, 264, 10, 300, 7, 12, 42, 99, 260, 11, 13};
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        for (const LlmAdapter* a : {static_cast<const LlmAdapter*>(nullptr), static_cast<const LlmAdapter*>(&ad)}) {
+            auto prefix = std::make_shared<LlmKvPrefix>();
+            ASSERT_TRUE(Llm_KvPrefixBuild(model, path, a, {259, 17, 23}, prefix.get()));
+            for (const bool usePrefix : {false, true}) {
+                LlmSchedRequest r;
+                r.prompt = prompt;
+                r.maxNew = 6;
+                r.adapter = a;
+                if (usePrefix) r.prefix = prefix;
+
+                LlmKv kv;
+                Llm_KvInitSized(model, &kv, static_cast<uint32_t>(prompt.size()) + r.maxNew);
+                kv.prefix = r.prefix;
+                if (kv.prefix) kv.len = kv.prefix->len;
+                std::vector<float> logits;
+                for (int32_t t : prompt) ASSERT_TRUE(Llm_ForwardToken(model, path, &kv, t, &logits, nullptr, a));
+                std::vector<int32_t> ref;
+                while (ref.size() < r.maxNew) {
+                    ref.push_back(Llm_Argmax(logits.data(), logits.size()));
+                    ASSERT_TRUE(Llm_ForwardToken(model, path, &kv, ref.back(), &logits, nullptr, a));
+                }
+
+                for (const uint32_t chunk : {0u, 1u, 3u, 11u, 64u}) {
+                    SCOPED_TRACE(::testing::Message() << "path " << path << " adapter " << (a != nullptr)
+                                                      << " prefix " << usePrefix << " chunk " << chunk);
+                    LlmSchedOptions o;
+                    o.promptChunk = chunk;  // 0 is clamped to 1
+                    LlmSched s(model, path, o);
+                    s.Submit(r);
+                    std::vector<LlmSchedResult> res;
+                    std::vector<uint64_t> order;
+                    RunAll(s, &res, &order);
+                    ASSERT_EQ(res.size(), 1u);
+                    EXPECT_EQ(res[0].status, kSchedOk);
+                    EXPECT_EQ(res[0].tokens, ref);
+                }
+            }
+        }
     }
 }
 

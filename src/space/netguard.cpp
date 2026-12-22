@@ -14,6 +14,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::Ping: return { 4, 8 };
         case NetMsg::Input: return { 130, 240 };
         case NetMsg::Chat: return { 1.5, 6 };
+        case NetMsg::VoiceChat: return { 60, 120 };  // (#3134: 50 frames a second while push-to-talk is held)
         case NetMsg::Loadout: return { 10, 20 };
         case NetMsg::EditRequest: return { 30, 60 };  // (#329 has its own stroke budget behind this)
         case NetMsg::PartRequest: return { 30, 60 };  // (#330 likewise)
@@ -185,5 +186,18 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_EQ((int)NetMsg::SkillSlot, 65);
     EXPECT_EQ((int)NetMsg::GearBench, 66);
     EXPECT_EQ((int)NetMsg::TradeRequest, 71); EXPECT_EQ((int)NetMsg::TradeResult, 72); // (#4032)
+    EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
+}
+
+TEST(NetGuardVoice, FiftyFramesASecondPassAndAFloodIsCutThenKicked) {
+    NetGuard g; std::string why;
+    for (int i = 0; i < 500; ++i) ASSERT_EQ(NetGuard_Admit(g, NetMsg::VoiceChat, 72, true, i * 0.02, why), GuardVerdict::Accept) << i;
+    NetGuard f; int admitted = 0; bool kicked = false;
+    for (int i = 0; i < 200; ++i) {
+        const GuardVerdict v = NetGuard_Admit(f, NetMsg::VoiceChat, 410, true, 1.0, why);
+        admitted += v == GuardVerdict::Accept; kicked |= v == GuardVerdict::Kick;
+    }
+    EXPECT_EQ(admitted, 120) << "the burst";
+    EXPECT_TRUE(kicked);
 }
 #endif
