@@ -1,7 +1,9 @@
+// (#4843) Unit tests of manadrift.h.
+#ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
-#include "engine/manadrift.h"
+#include "manadrift.h"
 
 // (#4843) A CPU copy of parts.fs's noise (h21 / vn / fbmDrift) and the mana field's band, to check that the pattern does not
 // jump when the clock or a wrapped scroll goes round.
@@ -57,3 +59,4 @@ TEST(ManaDrift, ScrollsAtTheFieldsSpeed) {
     EXPECT_NEAR(d.outer[0], 5.25f, 1e-4f);
     EXPECT_NEAR(d.outer[2], 5.25f * 4.37f, 1e-3f);
 }
+#endif
