@@ -18,6 +18,7 @@
 #include "caveislands.h"
 #include "underground.h"
 #include "envflag.h"
+#include "cliflags.h"
 #include "conjurefield.h"
 #include "mainmenu.h"
 #include "world.h"
@@ -604,6 +605,7 @@ int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): 
 
 int main(int argc, char** argv)
 {
+    if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
