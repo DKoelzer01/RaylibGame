@@ -1,6 +1,7 @@
 #pragma once
 
-// LeyGrid header + LeyGrid_Links (#3808 late magic step 1; pure: explicit inputs only, no hooks, no state, no save)
+// LeyGrid (#3808 late magic step 1): links between anchor stones over the ley lines, and the grid's strength.
+// Pure: explicit inputs only, no hooks, no state, no save.
 
 #include <raylib.h>
 #include <vector>
@@ -21,7 +22,7 @@ struct LeyLink {
 };
 // anchor-vector indices, a < b
 
-// Define LeyGrid_Links only; the other three are defined in a later chunk of this batch.
+// Coverage: the share of anchors with a link. Balance: aspect spread. Strength: coverage x balance. All 0..1.
 std::vector<LeyLink> LeyGrid_Links(const std::vector<LeyAnchor>& anchors, const ManaField& field);
 float LeyGrid_Coverage(const std::vector<LeyAnchor>& anchors, const ManaField& field);
 float LeyGrid_Balance(const std::vector<LeyAnchor>& anchors);
