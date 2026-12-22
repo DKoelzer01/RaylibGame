@@ -310,6 +310,7 @@ public:
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
     int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
     void farTiles(std::unordered_set<Int3>& out) const; // (#3564 B) add Plot::farTiles: the tiles this plot's section centres fall in
+    std::unordered_set<Int3> farStale; // (#5492) sections touched since PlotFarSync last read them
 
     // (#3652) The occupied cells of the section under this key (kept by place / remove), or nullptr when the plot
     // has no section under the key. Main-thread readers.
@@ -393,6 +394,7 @@ private:
     std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
     std::vector<SectionChange> sectionRing; // (#3652) bounded ring of touched sections: kSectionRingCapacity entries, oldest overwritten
     uint64_t ringCount = 0;                 // (#3652) entries appended in total; entry n lives in slot n % kSectionRingCapacity
+    friend void PlotFarSync(FarTileCache&, Plot&, const std::unordered_set<Int3>&, std::unordered_set<Int3>&); // (#5492)
     friend class PlotSet; // (#3652) adopt sets ringFloor with the version bump
     uint32_t ringFloor = 0;                 // (#3652) versions <= this are no longer held: writers that name no section bump it, cursors below read lost
     void touchSection(Int3 key); // makes the section if needed and marks it dirty (adds it to dirtyKeys once)
