@@ -8,6 +8,7 @@
 #include "worldtypes.h"
 #include "frames.h"
 #include "stationvolumes.h"
+#include "spacesounds.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -109,11 +110,20 @@ namespace {
         return { -ax * RAD2DEG, -ay * RAD2DEG, -az * RAD2DEG };
     }
 
+    // (#5257) Where a room's air sounds from (global).
+    DVec3 RoomPos(Planetoid& body, const Plot& plot, const AirRoom& room) {
+        const Int3 c = room.seed;
+        return body.toWorldD(DVec3(plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize })));
+    }
+
     PlotAir& EnsureAir(Station& s, Plot& plot) { // the plot's air, rebuilt when plot.version changed
         PlotAir& pa = s.air[plot.id];
         if (!pa.seen || pa.version != plot.version) {
             std::vector<AirRoom> rooms = Station_FindRooms(plot);
-            pa.pressure = Station_CarryPressure(pa.rooms, pa.pressure, rooms, !pa.seen);
+            std::vector<float> pressure = Station_CarryPressure(pa.rooms, pa.pressure, rooms, !pa.seen);
+            const int vented = pa.seen ? SpaceSound_VentedRoom(pa.rooms, pa.pressure, rooms, pressure) : -1;
+            if (Planetoid* b = vented >= 0 ? Body(s.body) : nullptr) SpaceSound_PlayAt(SpaceCue::Vent, RoomPos(*b, plot, pa.rooms[vented]));
+            pa.pressure = std::move(pressure);
             pa.rooms = std::move(rooms);
             pa.hasCore = false;
             for (const Part& part : plot.parts) if (part.type == PartType::StationCore) { pa.hasCore = true; break; }
@@ -203,8 +213,11 @@ void Station_Update(Scene& world) {
             it->lastAirStep = now;
             for (auto& plot : b->plots->plots) {
                 PlotAir& pa = EnsureAir(*it, *plot);
-                for (size_t i = 0; i < pa.pressure.size(); ++i)
+                for (size_t i = 0; i < pa.pressure.size(); ++i) {
+                    const bool thin = pa.pressure[i] < 0.5f;
                     Station_StepRoomAir(pa.pressure[i], (float)dt, pa.hasCore);
+                    if (thin && pa.pressure[i] >= 0.5f) SpaceSound_PlayAt(SpaceCue::Pressurise, RoomPos(*b, *plot, pa.rooms[i])); // breathable again
+                }
             }
         }
         ++it;

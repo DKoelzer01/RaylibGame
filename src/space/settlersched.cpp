@@ -3,6 +3,9 @@
 #include "worldtypes.h"
 #include "settlerbody.h"
 #include "animals.h"
+#include "net.h"    // Net_IsAuthority: a joined client runs no schedule
+#include "scene.h"  // Scene::objects: the bodies to tick
+#include "world.h"  // WorldTime: the saved clock the hours are read from
 #include <algorithm> // std::clamp: the needs stay in 0..1
 #include <cmath>     // fmod: the hour wraps at 24
 #include <raymath.h> // Vector3Distance: the nearest goal point
@@ -14,6 +17,21 @@ static uint32_t sWanderRng = 0x5EED;
 static float rand01() { sWanderRng = sWanderRng * 1664525u + 1013904223u; return (float)((sWanderRng >> 8) / 16777216.0f); }
 
 std::vector<SettlerSched>& SettlerSched_All() { static std::vector<SettlerSched> v; return v; }
+
+// Frees the planner slot and drops its search, if that is still the owner's.
+static void ReleasePlanner() {
+    if (gSchedPlanningOwner < 0) return;
+    Animals_PathCancel(-1 - gSchedPlanningOwner);
+    if (gSchedPlanningOwner < (int)Settlers().size()) SettlerSched_For(Settlers()[gSchedPlanningOwner].netId).planning = false;
+    gSchedPlanningOwner = -1;
+}
+
+void SettlerSched_Reset() {
+    ReleasePlanner();
+    Settlers().clear();
+    SettlerSched_All().clear();
+    Settler_GoalsReset();
+}
 
 SettlerSched& SettlerSched_For(uint64_t netId) {
     static std::vector<SettlerSched>& all = SettlerSched_All();
@@ -96,6 +114,9 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
         const Vector3 goal = Schedule_Goal(sc.duty, goals, from);
         const bool arrived = sc.duty != Duty::Idle && Vector3Distance(from, goal) < 1.0f;
 
+        // A search its owner no longer needs, or lost (Animals_Reset), is given up, or no other settler could ever plan.
+        if (sc.planning && (arrived || sc.duty == Duty::Idle || !Animals_PathHeldBy(body, -1 - (int)i))) ReleasePlanner();
+
         // Arrive: duty != Idle and within 1.0 m of goal
         if (arrived) {
             sc.walking = false;
@@ -117,7 +138,7 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
                     sc.planWait = sc.path.empty() ? 3.0f : 1.0f;
                     sc.walking = !sc.path.empty();
                 }
-            } else if (!planStarted && gSchedPlanningOwner < 0 && sc.planWait <= 0.0f
+            } else if (!planStarted && gSchedPlanningOwner < 0 && !Animals_PathBusy(frameNo) && sc.planWait <= 0.0f
                 && (sc.path.empty() || Vector3Distance(sc.pathGoal, goal) > 0.5f || sc.pathAge > 10.0f)) {
                 Animals_PathBegin(body, *pf, from, goal, 1.8f, 0.5f, 0.5f, -1 - (int)i, frameNo);
                 sc.planning = true;
@@ -185,6 +206,25 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
                 s.moveSpeed = speed;
             }
         }
+    }
+}
+
+void Settlers_HostTick(Scene& world, float dt) {
+    if (!Net_IsAuthority()) return;
+    // The planner's owner is only updated while its body is in the scene: give the slot back once it is gone.
+    if (gSchedPlanningOwner >= 0) {
+        const bool held = gSchedPlanningOwner < (int)Settlers().size() && std::any_of(world.objects.begin(), world.objects.end(), [](const auto& o) {
+            const Planetoid* body = dynamic_cast<const Planetoid*>(o.get());
+            return body && body->name == Settlers()[gSchedPlanningOwner].body && Animals_PathHeldBy(*body, -1 - gSchedPlanningOwner);
+        });
+        if (!held) ReleasePlanner();
+    }
+    if (Settlers().empty()) return;
+    for (auto& o : world.objects) {
+        Planetoid* body = dynamic_cast<Planetoid*>(o.get());
+        if (!body || std::none_of(Settlers().begin(), Settlers().end(), [&](const Settler& s) { return s.body == body->name; })) continue;
+        // Animals_Frame: the searches are shared with the creatures, which drop one by its age on their own counter.
+        SettlerSched_Update(*body, Settler_GoalsFor(*body), WorldTime(), dt, Animals_Frame());
     }
 }
 
@@ -269,7 +309,7 @@ TEST(SettlerSched, SettlerWalksToBedGoalOnSandboxPlanet) {
     field->setSandbox(); // flat ground at 60 + kSandboxHeight 50 = 110 m
     Planetoid body("schedwalk", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 7u, 60.0f);
     body.field = field;
-    Settlers().clear(); SettlerSched_All().clear(); Settler s; s.netId = 42; s.body = "schedwalk"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
+    Animals_Reset(); SettlerSched_Reset(); Settler s; s.netId = 42; s.body = "schedwalk"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
     SettlerGoals goals; goals.bed = { Vector3Scale(Vector3Normalize(Vector3{0.18f, 1.0f, 0.0f}), 110.0f) }; // ~19.6 m of surface
     double t = 0.0; long long frameNo = 0;
     bool reached = false;
@@ -311,5 +351,138 @@ TEST(SettlerSched, IdleSettlerWandersWithoutAPath) {
     EXPECT_EQ(plansAfter, plansBefore);
     EXPECT_EQ(Animals_PathPlanCount(), plansWrapBefore); // idle: no search started
     EXPECT_GT(Settlers()[0].gait, 0.0f);
+}
+
+TEST(SettlerSched, HostTickChangesDutyWithTheClockAndWalksToThePlotsBed) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto field = std::make_shared<PlanetField>(9u, 60.0f, false);
+    field->setSandbox();
+    Planetoid* body = new Planetoid("schedhost", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 60.0f);
+    body->field = field;
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->createAt(9u, { 0.0f, 110.0f, 0.0f });
+    ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    Settlers().clear(); SettlerSched_All().clear(); Settler s; s.netId = 7; s.body = "schedhost"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
+    const Vector3 bed = Settler_GoalsFor(*body).bed.at(0);
+    const double before = WorldTime();
+
+    SetWorldTime(600.0); // no spin: the 1200 s day, so noon
+    Settlers_HostTick(world, 1.0f / 60.0f);
+    EXPECT_EQ(SettlerSched_For(7).duty, Duty::Work);
+
+    SetWorldTime(1200.0); // midnight
+    gNetRole = NetRole::Client;
+    Settlers_HostTick(world, 1.0f / 60.0f);
+    gNetRole = NetRole::Offline;
+    EXPECT_EQ(SettlerSched_For(7).duty, Duty::Work); // a joined client runs nothing
+
+    const float start = Vector3Distance(Settlers()[0].pos.toFloat(), bed);
+    for (int k = 0; k < 600; ++k) Settlers_HostTick(world, 1.0f / 60.0f);
+    EXPECT_EQ(SettlerSched_For(7).duty, Duty::Sleep);
+    EXPECT_LT(Vector3Distance(Settlers()[0].pos.toFloat(), bed), start - 1.0f);
+
+    SetWorldTime(1000.0);       // hour 20, Idle: a search still in flight is given up for the tests after this one
+    Settlers_HostTick(world, 1.0f / 60.0f);
+    SetWorldTime(before);
+    Settlers().clear(); SettlerSched_All().clear(); world.objects.clear();
+}
+
+TEST(SettlerSched, ASettlerThatTurnsIdleGivesUpItsSearch) {
+    auto field = std::make_shared<PlanetField>(10u, 60.0f, false);
+    field->setSandbox();
+    Planetoid body("schedfree", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 10u, 60.0f);
+    body.field = field;
+    Animals_Reset(); SettlerSched_Reset(); Settler s; s.netId = 5; s.body = "schedfree"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
+    SettlerGoals goals; goals.work = { Vector3Scale(Vector3Normalize(Vector3{0.3f, 1.0f, 0.0f}), 110.0f) };
+    SettlerSched_Update(body, goals, 600.0, 1.0/60.0, 1); // noon: Work, a search starts
+    ASSERT_TRUE(SettlerSched_For(5).planning);
+    SettlerSched_Update(body, goals, 1000.0, 1.0/60.0, 2); // hour 20: Idle
+    EXPECT_FALSE(SettlerSched_For(5).planning);
+    const int plans = Animals_PathPlanCount();
+    SettlerSched_For(5).planWait = 0.0f;
+    SettlerSched_Update(body, goals, 600.0, 1.0/60.0, 3);
+    EXPECT_EQ(Animals_PathPlanCount(), plans + 1); // the planner is free again
+    SettlerSched_Update(body, goals, 1000.0, 1.0/60.0, 4); // released for the tests after this one
+    Settlers().clear(); SettlerSched_All().clear();
+}
+
+// A sandbox body with one settler at noon whose work is 33 m away: its first update wants a search.
+static std::unique_ptr<Planetoid> PlannerBody(const char* name, uint32_t seed, SettlerGoals& goals) {
+    Animals_Reset(); SettlerSched_Reset(); // no search left over from an earlier test
+    auto field = std::make_shared<PlanetField>(seed, 60.0f, false);
+    field->setSandbox();
+    auto body = std::make_unique<Planetoid>(name, DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, seed, 60.0f);
+    body->field = field;
+    Settler s; s.netId = 5; s.body = name; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
+    goals.work = { Vector3Scale(Vector3Normalize(Vector3{0.3f, 1.0f, 0.0f}), 110.0f) };
+    return body;
+}
+
+TEST(SettlerSched, ResetDropsSettlersAndTheirSearch) {
+    SettlerGoals goals;
+    auto body = PlannerBody("schedreset", 11u, goals);
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 1);
+    ASSERT_TRUE(Animals_PathBusy(1));
+    SettlerSched_Reset();
+    EXPECT_TRUE(Settlers().empty());
+    EXPECT_TRUE(SettlerSched_All().empty());
+    EXPECT_FALSE(Animals_PathBusy(1));
+}
+
+TEST(SettlerSched, ResetDropsTheCachedGoals) {
+    Planetoid body("schedcache", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 15u, 60.0f);
+    body.plots = std::make_unique<PlotSet>();
+    Plot* plot = body.plots->createAt(15u, { 0.0f, 110.0f, 0.0f });
+    ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
+    SettlerSched_Reset();
+    ASSERT_EQ(Settler_GoalsFor(body).bed.size(), 1u);
+    plot->parts[0].type = PartType::Table; // same address and cell count, as another world's body could have
+    EXPECT_EQ(Settler_GoalsFor(body).bed.size(), 1u); // cached
+    SettlerSched_Reset();
+    EXPECT_TRUE(Settler_GoalsFor(body).bed.empty());
+    EXPECT_EQ(Settler_GoalsFor(body).table.size(), 1u);
+    SettlerSched_Reset();
+}
+
+TEST(SettlerSched, ASearchLostToAnimalsResetIsNotStepped) {
+    SettlerGoals goals;
+    auto body = PlannerBody("schedlost", 12u, goals);
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 1);
+    ASSERT_TRUE(SettlerSched_For(5).planning);
+    Animals_Reset(); // nulls the search's body
+    const int plans = Animals_PathPlanCount();
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 2);
+    EXPECT_EQ(Animals_PathPlanCount(), plans + 1); // a new search, not a step of the dropped one
+    SettlerSched_Reset();
+}
+
+TEST(SettlerSched, WaitsWhileACreatureSearchIsInFlight) {
+    SettlerGoals goals;
+    auto body = PlannerBody("schedwait", 13u, goals);
+    const PlanetField& pf = *static_cast<const PlanetField*>(body->field.get());
+    Animals_PathBegin(*body, pf, Vector3{0,110,0}, goals.work[0], 1.8f, 0.5f, 0.5f, 0, 1); // creature 0's
+    const int plans = Animals_PathPlanCount();
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 2);
+    EXPECT_EQ(Animals_PathPlanCount(), plans);
+    EXPECT_TRUE(Animals_PathHeldBy(*body, 0));
+    Animals_PathCancel(0);
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 3);
+    EXPECT_EQ(Animals_PathPlanCount(), plans + 1);
+    SettlerSched_Reset();
+}
+
+TEST(SettlerSched, HostTickFreesThePlannerWhenItsBodyLeavesTheScene) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    SettlerGoals goals;
+    auto body = PlannerBody("schedgone", 14u, goals);
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, Animals_Frame());
+    ASSERT_TRUE(SettlerSched_For(5).planning);
+    Settlers_HostTick(world, 1.0f / 60.0f); // the body is not in the scene
+    EXPECT_FALSE(SettlerSched_For(5).planning);
+    EXPECT_FALSE(Animals_PathBusy(Animals_Frame()));
+    SettlerSched_Reset();
 }
 #endif // RAYLIBGAME_UNIT_TESTS
