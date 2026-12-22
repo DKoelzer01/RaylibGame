@@ -500,7 +500,7 @@ TEST(StationAirStep, ADestroyedCoreDoesNotRefill) {
     EXPECT_TRUE(EnsureAir(s, p).hasCore);
 }
 
-TEST(StationReserve, AddAirClampsAndOldSavesLoadFull) { // (#1275; no Scene: the station is pushed by hand)
+TEST(StationReserve, AddAirClampsAndTheLineSetsIt) { // (#1275; no Scene: the station is pushed by hand)
     Planetoid body("station", DVec3(0, 0, 0), std::make_shared<EmptyField>(6.0f), 6.0f);
     Station s;
     s.body = body.id;

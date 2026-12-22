@@ -26,7 +26,10 @@ station) and inside this call; `Station_CarryPressure(before, beforeP, now, fres
 new room the member-weighted mean of the old pressures, with cells that were outside counting as vacuum. Result: a
 breach empties the room at once. The first scan starts at 1 atm. **Refill:** while a plot carries a `StationCore`,
 `Station_Update` raises each of its sealed rooms toward 1 atm at `kAirRefillPerSec` = 0.05 atm/s (GUESS,
-stationvolumes.h:`Station_StepRoomAir`); without a core a patched room stays empty.
+stationvolumes.h:`Station_StepRoomAir`), taking the air (pressure rise times room volume) from the station's one reserve;
+without a core or with an empty reserve a patched room stays empty. The reserve is filled by `Station_AddAir` (today
+oxygen canisters: `Rocket_LoadStationAir`, sizes in `ship_parts.txt`), is host-only and is saved as `station_reserve`
+(a save without the line loads full; a new station starts empty).
 
 **The player.** In `Survival_StepFor`, when `player.nearest` is a station and `Station_Pressurised` is true at eye
 height (and the player is not in gas), the air is breathable and the vacuum clock is 0.
@@ -42,5 +45,5 @@ itself has no `HatchOpen` check.
 
 Why a flood fill: rooms come from what the player built, with no room objects to keep in step.
 
-Do not: use `StationAir` for game behaviour (`space.gotcha-stationair-unwired`); expect air in a save (rooms load at
+Do not: use `StationAir` for game behaviour (`space.gotcha-stationair-unwired`); expect room air in a save (rooms load at
 1 atm, `space.contract-saves`).

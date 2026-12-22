@@ -937,7 +937,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
             const int n = Rocket_LoadFuel(*hit, 1 << 20);
             const int air = Rocket_LoadAir(*hit, 1 << 20);
             const int station = Rocket_LoadStationAir(*body, *hit, 1 << 20);
-            if (station > 0) GameUI_Toast(TextFormat("Station air: added %d oxygen canister(s), reserve %.0f of %.0f m3; loaded %d rocket fuel", station, Station_AirReserve(*body), Rocket_StationAirCapacity(), n));
+            if (station > 0) GameUI_Toast(TextFormat("Station air: added %d oxygen canister(s), reserve %.0f of %.0f m3; loaded %d rocket fuel, %d cockpit/cabin canister(s)", station, Station_AirReserve(*body), Rocket_StationAirCapacity(), n, air));
             else if (n > 0 || air > 0) GameUI_Toast(TextFormat("Loaded %d rocket fuel (%.0f kg), %d oxygen canister(s) (%d min of air)", n, n * fuelPerItem, air, air * 10));
             else GameUI_Toast("Nothing to load (rocket fuel, oxygen canisters), or it is full");
         }
