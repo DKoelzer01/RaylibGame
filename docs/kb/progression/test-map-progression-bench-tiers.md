@@ -1,6 +1,6 @@
 ---
 id: progression.test-map-progression-bench-tiers
-title: The progression benches' tier thresholds: full stops at 7, ev starts at 9
+title: "The progression benches' tier thresholds: full stops at 7, ev starts at 9"
 kind: test-map
 area: progression
 topics: [bench, tiers, ladder]
