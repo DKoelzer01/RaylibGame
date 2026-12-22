@@ -21,6 +21,6 @@ status: draft
 
 **Tell and net.** `DrawEliteAura` (two pulsing wire cubes), 35 % shade tint for code models, `ArtTint` on the first 4 materials for .glb, name tag built in `Animals_Draw3D` into `gEliteTags`. Net: `AnimalNet.flags` bit 8 = elite, bits 16/32/64 = id-1 (`Elite_NetBits` / `Elite_FromNetBits`), no protocol bump.
 
-**Drops and XP.** `LootOdds::elite`: chance x2.5, Rare+ weights x2.0, floor Uncommon (keys `elite_chance_mult`, `elite_rare_mult`), loot x1.5; `Kill` uses `Creature_LootTier`. XP: `Skills_CombatXpScale(Creature_Tier, WeaponTier, elite)` (x3 elite) via `SkillPlay_MeleeXp`.
+**Drops and XP.** `LootOdds::elite`: chance x2.5, Rare+ weights x2.0, floor Uncommon (keys `elite_chance_mult`, `elite_rare_mult`), loot x1.5; `Kill` uses `Creature_LootTier`. An elite kill also drops a `guardian_key` at the `elite_drop` chance in `elites.txt` (25 %, GUESS; opens a ruin cache, #3669); a split elite's pieces drop none. XP: `Skills_CombatXpScale(Creature_Tier, WeaponTier, elite)` (x3 elite) via `SkillPlay_MeleeXp`.
 
 **Tests.** `EliteFx.*`, `EliteShield.*`, `AnimalElite.*`; scenarios `elites/strike` (headless), `elites/tell`, `elites/tell-cave` (render). TRAP: `Animals_Spawn` can roll an elite by itself; a test that needs a plain animal calls `Animals_TestMakeElite(i, 0)`.
