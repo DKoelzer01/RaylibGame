@@ -1638,6 +1638,7 @@ void TreeSystem::finishBatch() {
     PROFILE_SCOPE("trees: batch upload");
     BatchWork& w = *batchWork;
     batchInFlight = false;
+    FarShadow_CastersChanged(); // (#4881) the caster buffers change here, a throttled job after remove() or a new tile
     anchor = w.anchor;
     drawnInstances = 0;
     const auto& bufs = w.bufs;

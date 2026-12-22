@@ -193,7 +193,7 @@ void Chunk::uploadTranslucent(const ChunkMeshData& data) {
 
 void Chunk::setMesh(const ChunkMeshData& data) {
     ready = true;
-    FarShadow_CastersChanged(); // (#4881) dug or streamed terrain
+    if (!data.waterOnly) FarShadow_CastersChanged(); // (#4881) dug or streamed terrain (water casts nothing)
     // Water a water-only rebuild meshed from a newer snapshot stays (this build saw older water); it is redrawn
     // against the new terrain soon (waterDirty).
     const bool keepWater = data.waterSeq < waterSeq;
