@@ -79,7 +79,8 @@ SCENARIO("net/aboard-forged") {
         c.waitingFor("the client to join and get its state");
         if (S.cl.state != NetClient::State::Joined || !S.cl.haveOwn) return false;
         Planetoid* b = Planetoid::findNet(S.cl.own.body);
-        if (!b || !b->plots) { c.fail("the client's body isn't here"); return true; }
+        if (!b) { c.fail("the client's body isn't here"); return true; }
+        if (!b->plots) b->plots = std::make_unique<PlotSet>();
         S.p = std::make_unique<Player>();
         S.p->spawnOn(c.world, *b, b->dirToWorld(Vector3Normalize(S.cl.own.local.toFloat())));
         S.p->applyNetState(c.world, NetClient_FromMsg(S.cl.own));

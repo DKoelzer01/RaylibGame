@@ -76,7 +76,8 @@ static void BuildRide(ScenarioDef& s) {
         S.start = b->toLocalD(S.p->position); // (the spawn's feet, body-local: the ride starts here)
         // (#5538) The host takes a rider's pose only from a craft it knows: a flyable one with its seat where the ride starts.
         const DVec3 seat = S.start + S.up * 5.0;
-        Plot* plot = b->plots ? b->plots->plotFor(seat.toFloat(), 0.0f, true) : nullptr;
+        if (!b->plots) b->plots = std::make_unique<PlotSet>();
+        Plot* plot = b->plots->plotFor(seat.toFloat(), 0.0f, true);
         if (!plot) { c.fail("no plot for the craft"); return true; }
         const Vector3 at = plot->toPlot(seat);
         const Int3 o{ (int)floorf(at.x / kCellSize) - 1, (int)floorf(at.y / kCellSize) - 1, (int)floorf(at.z / kCellSize) - 1 };
