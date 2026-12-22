@@ -20,7 +20,7 @@ switched to a milestones gate, or it is below 3 and all its lines are CIV (tiers
 `throughput <item> <per minute> <minutes>` and rocket_on_pad; `find` only the ids in `kFinds` (coal_seam, crystal_sample,
 vent_sample, seafloor_survey, moon_survey, sounding_rocket, luna_sample). Lines may also be `core` (no argument) or a civ
 kind: settlers-housed, room-role, settlers-fed, needs-met, settlers-working, caravan-trades, mill-fed, harvest. Its gate
-is every core research node plus every non-CIV line. No kind or find id means "a station in orbit".
+is every one of its tasks plus the milestone: every core research node and every non-CIV line. No kind or find id means "a station in orbit".
 
 **Milestones gate (#3770):** a `gate | milestones` line under a tier (default `gate | tasks`) makes the tier open on
 `ResearchGate_MilestoneNeed(tier)` of its lines in any mix (2 up to tier 3, 3 up to tier 6, 4 above); tasks do not gate.

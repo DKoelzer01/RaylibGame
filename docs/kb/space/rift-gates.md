@@ -22,5 +22,5 @@ So changing the pair search moves every gate, including repaired ones on old sav
 Callers use `Structures_InteractRift` / `Structures_TravelRift` (wired in `MachineInteract`), which pick the end in range.
 `Structures_RepairRift(k)` checks no player distance: a wrong k repairs the other end.
 
-Costs: `resources/data/gate_relics.txt`, `piece <item> <count>` lines to repair, `charge <item>` lines (one consumed per
+Costs: `resources/data/gate_relics.txt`, `piece <item> <count>` lines to repair, plus one build-material item per material-bearing shape part of the rift set for each end repaired, `charge <item>` lines (one consumed per
 jump; relic_dust or quartz, a GUESS).
