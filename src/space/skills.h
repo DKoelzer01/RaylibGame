@@ -135,8 +135,13 @@ std::string Skills_RankText(const PerkDef& p, int rank);
 std::string Skills_CostText(const PerkDef& p);
 // The learnt, unslotted keystones of `skill` when its loadout is `l` (else none), in table order.
 std::vector<std::string> Skills_SlotCandidates(const SkillState& s, const std::string& skill, Loadout l);
-// A perk tile's height (px): name, the whole wrapped description (descPx tall), the status row; at least 5 font heights.
-float Skills_NodeHeight(float fontPx, float descPx);
+// A perk tile's height (px): name, the whole wrapped description (descPx tall), the footer (1 or 2 rows); at least 5 font heights.
+float Skills_NodeHeight(float fontPx, float descPx, int footerRows = 1);
+// The footer of a perk tile: the state word left, the rank text. They share a row when both fit innerW with a gap,
+// else they stack: the state word above, the rank text right-aligned on the bottom row. x from the inner left edge;
+// y is the row's top, px above the bottom row's top.
+struct SkillsFooter { int rows; float statusUp, rankX; };
+SkillsFooter Skills_Footer(float fontPx, float innerW, float statusW, float rankW);
 
 // The world's XP rate (Q6: 0.5, 1, 2 or 5; saved with the world as "xp_rate", new worlds take the New World screen's).
 inline float worldXpRate = 1.0f;

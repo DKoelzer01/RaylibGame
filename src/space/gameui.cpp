@@ -1754,9 +1754,26 @@ static void DrawSkills() {
     for (int tier = 1; tier <= kSkillTiers; ++tier) {
         const int need = kSkillTierLevel[tier - 1];
         float descPx = 0.0f; // (#3379) the tier's tallest wrapped description: its tiles all grow to show it whole
-        for (const PerkDef& p : Skills_Perks())
-            if (p.skill == d.id && p.tier == tier) descPx = std::max(descPx, ImGui::GetFont()->CalcTextSizeA(fh * 0.85f, FLT_MAX, nodeW - 2.0f * fh * 0.4f, p.text.c_str()).y);
-        const float nodeH = Skills_NodeHeight(fh, descPx);
+        // the footer's state word: what you can do (or why not: just "locked" under a locked tier, whose header says so)
+        const auto statusOf = [&](const PerkDef& p, const std::string& why) -> std::string {
+            const int rank = st.ranks.count(p.id) ? st.ranks.at(p.id) : 0;
+            if (p.kind == PerkKind::Keystone && Skills_IsSlotted(st, p.id)) return "slotted";
+            if (rank >= p.ranks) return "learned";
+            if (why.empty()) return "can learn";
+            return level < (p.kind == PerkKind::Infinite ? kInfiniteLevel : need) ? "locked" : why;
+        };
+        const auto footerOf = [&](const std::string& status, const std::string& ranks) {
+            const auto width = [&](const std::string& s) { return ImGui::GetFont()->CalcTextSizeA(fh * 0.8f, FLT_MAX, 0.0f, s.c_str()).x; };
+            return Skills_Footer(fh, nodeW - 2.0f * fh * 0.4f, width(status), width(ranks));
+        };
+        int footerRows = 1; // (#3379) the tier stacks a footer: its tiles all get the room
+        for (const PerkDef& p : Skills_Perks()) {
+            if (p.skill != d.id || p.tier != tier) continue;
+            descPx = std::max(descPx, ImGui::GetFont()->CalcTextSizeA(fh * 0.85f, FLT_MAX, nodeW - 2.0f * fh * 0.4f, p.text.c_str()).y);
+            const int rank = st.ranks.count(p.id) ? st.ranks.at(p.id) : 0;
+            footerRows = std::max(footerRows, footerOf(statusOf(p, Skills_CanBuy(st, p.id)), Skills_RankText(p, rank)).rows);
+        }
+        const float nodeH = Skills_NodeHeight(fh, descPx, footerRows);
         ImGui::TextColored(level >= need ? ImVec4(0.6f, 0.85f, 1.0f, 1.0f) : ImVec4(0.5f, 0.5f, 0.55f, 1.0f), "Tier %d  (level %d)%s", tier, need, level >= need ? "" : "  - locked");
         int col = 0;
         for (const PerkDef& p : Skills_Perks()) {
@@ -1765,8 +1782,6 @@ static void DrawSkills() {
             const int rank = st.ranks.count(p.id) ? st.ranks.at(p.id) : 0;
             const std::string why = Skills_CanBuy(st, p.id);
             const bool learned = rank > 0, full = rank >= p.ranks, canLearn = why.empty();
-            const int perkNeed = p.kind == PerkKind::Infinite ? kInfiniteLevel : need;
-            const bool slotted = p.kind == PerkKind::Keystone && Skills_IsSlotted(st, p.id);
             if (col > 0) ImGui::SameLine(0.0f, gap);
             ImGui::PushID(p.id.c_str());
             const ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + nodeW, a.y + nodeH);
@@ -1780,19 +1795,17 @@ static void DrawSkills() {
             const float pad = fh * 0.4f, small = fh * 0.8f;
             dl->PushClipRect(ImVec2(a.x + 2, a.y + 2), ImVec2(b.x - 2, b.y - 2), true); // every line stays in its node
             dl->AddText(ImVec2(a.x + pad, a.y + pad), text, p.name.c_str());
-            // the effect: the whole wrapped text (#3379), above the status row
-            dl->PushClipRect(ImVec2(a.x, a.y), ImVec2(b.x, b.y - pad - small * 1.15f), true);
+            // the footer (#3379): state word and ranks, stacked when they don't fit side by side
+            const std::string status = statusOf(p, why);
+            const std::string rankText = Skills_RankText(p, rank);
+            const SkillsFooter foot = footerOf(status, rankText);
+            // the effect: the whole wrapped text (#3379), above the footer
+            dl->PushClipRect(ImVec2(a.x, a.y), ImVec2(b.x, b.y - pad - small * 1.15f * (float)foot.rows), true);
             dl->AddText(ImGui::GetFont(), fh * 0.85f, ImVec2(a.x + pad, a.y + pad + fh * 1.25f), IM_COL32(190, 196, 206, 255), p.text.c_str(), nullptr, nodeW - 2.0f * pad);
             dl->PopClipRect();
-            // the status row: what you can do (or why not: just "locked" under a locked tier, whose header says so) and the ranks
-            const char* status = slotted ? "slotted" : full ? "learned" : canLearn ? "can learn" : level < perkNeed ? "locked" : why.c_str(); // (click the node: the tooltip says so)
-            const std::string rankText = Skills_RankText(p, rank);
-            const char* ranks = rankText.c_str();
-            const float rw = ImGui::GetFont()->CalcTextSizeA(small, FLT_MAX, 0.0f, ranks).x;
-            dl->PushClipRect(ImVec2(a.x, a.y), ImVec2(b.x - pad - rw - pad, b.y), true);
-            dl->AddText(ImGui::GetFont(), small, ImVec2(a.x + pad, b.y - pad - small), canLearn ? IM_COL32(230, 180, 60, 255) : IM_COL32(130, 136, 146, 255), status);
-            dl->PopClipRect();
-            dl->AddText(ImGui::GetFont(), small, ImVec2(b.x - pad - rw, b.y - pad - small), learned ? IM_COL32(150, 235, 165, 255) : IM_COL32(130, 136, 146, 255), ranks);
+            const float footY = b.y - pad - small;
+            dl->AddText(ImGui::GetFont(), small, ImVec2(a.x + pad, footY - foot.statusUp), canLearn ? IM_COL32(230, 180, 60, 255) : IM_COL32(130, 136, 146, 255), status.c_str()); // (click the node: the tooltip says so)
+            dl->AddText(ImGui::GetFont(), small, ImVec2(a.x + pad + foot.rankX, footY), learned ? IM_COL32(150, 235, 165, 255) : IM_COL32(130, 136, 146, 255), rankText.c_str());
             dl->PopClipRect();
             if (hovered) {
                 ImGui::BeginTooltip();
@@ -1873,7 +1886,11 @@ static void DrawSkills() {
                 inventory.remove("retraining_manual", 1);
                 Skills_Respec(st, d.id);
             }
-        } else ImGui::TextDisabled("A retraining manual (crafted: cloth, charcoal, planks) gives back every point of this tree.");
+        } else {
+            ImGui::PushTextWrapPos(0.0f); // (#3379) it ran off the panel's right edge
+            ImGui::TextDisabled("A retraining manual (crafted: cloth, charcoal, planks) gives back every point of this tree.");
+            ImGui::PopTextWrapPos();
+        }
     }
     ImGui::EndChild();
 }

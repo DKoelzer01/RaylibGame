@@ -429,8 +429,13 @@ std::vector<std::string> Skills_SlotCandidates(const SkillState& s, const std::s
     return out;
 }
 
-float Skills_NodeHeight(float fontPx, float descPx) { // pad 0.4, name line 1.25, status row 0.8 * 1.15, pad 0.4 (font heights)
-    return std::max(5.0f * fontPx, (0.4f + 1.25f + 0.8f * 1.15f + 0.4f) * fontPx + descPx);
+float Skills_NodeHeight(float fontPx, float descPx, int footerRows) { // pad 0.4, name line 1.25, footer rows 0.8 * 1.15, pad 0.4 (font heights)
+    return std::max(5.0f * fontPx, (0.4f + 1.25f + (float)footerRows * 0.8f * 1.15f + 0.4f) * fontPx + descPx);
+}
+
+SkillsFooter Skills_Footer(float fontPx, float innerW, float statusW, float rankW) {
+    const bool stacked = statusW + 0.4f * fontPx + rankW > innerW;
+    return { stacked ? 2 : 1, stacked ? 0.8f * 1.15f * fontPx : 0.0f, std::max(0.0f, innerW - rankW) };
 }
 
 double Skills_Stat(const SkillState& s, const std::string& stat) {
@@ -955,6 +960,21 @@ TEST(SkillsText, NodeHeightFitsTheWholeDescription) { // (#3379) tiles grew from
         const float room = h - (0.4f + 0.8f * 1.15f) * fh - (0.4f + 1.25f) * fh; // the clip bottom less the text's top, as gameui draws
         EXPECT_GE(room + 1e-3f, lines * line) << lines << " lines";
     }
+}
+
+TEST(SkillsText, FooterStateAndRankNeverOverlap) { // (#3379) "locked" was cut to "loc" by the rank text
+    const float fh = 20.0f, inner = 150.0f;
+    for (float statusW : { 0.0f, 40.0f, 80.0f, 140.0f }) {
+        for (float rankW : { 30.0f, 60.0f, 110.0f }) {
+            const SkillsFooter f = Skills_Footer(fh, inner, statusW, rankW);
+            EXPECT_FLOAT_EQ(f.rankX + rankW, inner) << "right-aligned";
+            if (f.rows == 1) EXPECT_LT(statusW, f.rankX) << statusW << " " << rankW;
+            else EXPECT_GE(f.statusUp, 0.8f * fh) << "a whole text line above the rank";
+        }
+    }
+    EXPECT_EQ(Skills_Footer(fh, inner, 40.0f, 60.0f).rows, 1);
+    EXPECT_EQ(Skills_Footer(fh, inner, 80.0f, 110.0f).rows, 2);
+    EXPECT_NEAR(Skills_NodeHeight(fh, 80.0f, 2) - Skills_NodeHeight(fh, 80.0f, 1), 0.8f * 1.15f * fh, 1e-3f) << "the second row has its own room";
 }
 
 TEST_F(SkillsLoadoutTest, SlotCountsAndRules) {
