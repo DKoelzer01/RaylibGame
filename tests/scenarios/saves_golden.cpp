@@ -70,6 +70,7 @@ SCENARIO("saves/golden-write") {
     s.tags = { "saves", "local" }; // (a producer, not a gate: run on the sandbox when a save version is bumped)
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 90.0;
+    s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #164: as golden-load, or the recorded player spot is off what the load finds
     s.step("build the known world", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
