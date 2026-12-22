@@ -60,7 +60,7 @@ bool Arrival_Recruit(Scene& world, uint64_t netId) {
     DVec3 heardAt{}; // where the survivor was asked, in world space
     bool placed = false;
     for (auto& o : world.objects)
-        if (auto* p = dynamic_cast<Planetoid*>(o.get()); p && p->name == s->body) { heardAt = p->toWorldD(s->pos.toFloat()); placed = true; break; }
+        if (auto* p = dynamic_cast<Planetoid*>(o.get()); p && p->name == s->body) { heardAt = p->toWorldD(s->pos); placed = true; break; }
     s->body = base->name;
     s->pos = BasePoint(*base);
     s->waiting = false;
