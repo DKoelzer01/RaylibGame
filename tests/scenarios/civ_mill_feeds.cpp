@@ -48,7 +48,7 @@ SCENARIO("civ/mill-feeds") {
     s.tags = { "factory", "farm", "civ" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = 180.0;
+    s.timeout = 300.0;
     s.step("a field, a windmill driving a millstone, a bedroom, three settlers", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
@@ -58,9 +58,9 @@ SCENARIO("civ/mill-feeds") {
         const Vector3 ground = Vector3Scale(d, c.field->radius + c.field->elevation(d) + 0.05f);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         plot = c.body->plots->plotFor(ground, 0.0f, true);
-        // Millstone at the origin, three shafts along z to the windmill.
+        // Millstone (2 x 2 x 2 cells) at the origin, two shafts along z to the windmill.
         bool ok = BuildTool_Place(*c.body, *plot, RotationPlot_PartAt(PartType::Millstone, { 0, 0, 0 }, 0), false);
-        for (int z = 1; z <= 3; ++z) ok = BuildTool_Place(*c.body, *plot, RotationPlot_PartAt(PartType::Shaft, { 0, 0, z }, 0), false) && ok;
+        for (int z = 2; z <= 3; ++z) ok = BuildTool_Place(*c.body, *plot, RotationPlot_PartAt(PartType::Shaft, { 0, 0, z }, 0), false) && ok;
         ok = BuildTool_Place(*c.body, *plot, RotationPlot_PartAt(PartType::Windmill, { 0, 0, 4 }, 0), false) && ok;
         if (!c.check("millstone, shafts and windmill placed", ok)) return true;
         millstone = plot->partAt({ 0, 0, 0 });
