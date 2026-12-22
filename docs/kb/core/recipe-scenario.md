@@ -5,7 +5,7 @@ kind: recipe
 area: core
 areas: [core, ui-ux]
 topics: [tests, scenarios, harness]
-sources: [src/space/scenario.h, src/space/scenario.cpp:Scenario_PrepareArgs, tests/scenarios/determinism_state_hash.cpp, tests/scenarios/saves_migrate.cpp, tools/ci/static_checks.sh, tools/ci/scenario_owners.txt, "docs/notes/testing.md Scenarios (Tier 2, #870)", "#870", "#2119", "#2335", "#2130"]
+sources: [src/space/scenario.h, src/space/scenario.cpp:Scenario_PrepareArgs, tests/scenarios/determinism_state_hash.cpp, tests/scenarios/saves_migrate.cpp, tools/ci/static_checks.sh, tools/ci/scenario_owners.txt, "docs/notes/testing.md Scenarios (Tier 2, #870)", "#870", "#2119", "#2335", "#2130", tests/scenarios/build_plot_start_aim.cpp, "#1771"]
 paths: [src/space/scenario.h, src/space/scenario.cpp, tools/ci/scenario_owners.txt, tools/ci/static_checks.sh]
 confidence: code-verified
 supersedes: []
@@ -50,3 +50,5 @@ in 279 files at b5be3c6c); the glob compiles it into game.exe, no CMake edit.
 - Exit code 0 only for a PASS.
 - Where: `tools/sandbox.sh '$GAME --scenario area/name --scenario-no-record'`, or the runner; on this PC only with the
   machine slot, inside a 15-minute limit.
+
+**Multi-frame steps.** A step with its own file-scope `phase` or wait counter resets it only on the step's first frame (`if (c.t < 0.05) { phase = 0; }`). A reset that runs every frame after a wait gate undoes the phase change and the step hangs to its deadline. Give a `WorldIdle()` wait a frame cap with a failed `c.check` (#1771).

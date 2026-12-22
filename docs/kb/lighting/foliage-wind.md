@@ -4,8 +4,8 @@ title: "Foliage and wind: grass tufts, tree tiles, and the one wind field"
 kind: subsystem
 area: lighting
 topics: [foliage, grass, trees, wind, shadows]
-sources: [src/engine/foliage.h, src/engine/trees.h, src/engine/trees.h:TreeSystem, src/engine/wind.h, src/engine/wind.cpp:Wind_Bind, src/engine/scene.cpp:Scene::drawScene, src/engine/scene.h:HotShader, src/space/weather.cpp:Weather_Update, src/engine/world.cpp:SyncGrassBlockers]
-paths: [src/engine/foliage.cpp, src/engine/foliage.h, src/engine/trees.cpp, src/engine/trees.h, src/engine/wind.cpp, src/engine/wind.h, resources/grass.vs, resources/grass.fs, resources/trees.vs, resources/trees.fs, resources/data/trees.txt, src/engine/world.cpp]
+sources: [src/engine/foliage.h, src/engine/trees.h, src/engine/trees.h:TreeSystem, src/engine/wind.h, src/engine/wind.cpp:Wind_Bind, src/engine/scene.cpp:Scene::drawScene, src/engine/scene.h:HotShader, src/space/weather.cpp:Weather_Update, src/engine/world.cpp:SyncGrassBlockers, "src/engine/trees.cpp:PlantId", src/space/hostserver.cpp, resources/wind.glsl, "#4325", "#4858"]
+paths: [src/engine/foliage.cpp, src/engine/foliage.h, src/engine/trees.cpp, src/engine/trees.h, src/engine/wind.cpp, src/engine/wind.h, resources/grass.vs, resources/grass.fs, resources/trees.vs, resources/trees.fs, resources/data/trees.txt, src/engine/world.cpp, resources/wind.glsl]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-13 71040693 p3564-edit-cards-966-970
@@ -33,3 +33,7 @@ Nothing about plants is stored except removals: placement is a pure function of 
 **Tests.** Unit: `Trees.ClearingReachesATileStillBuilding`, `.FormsAndSizeClasses`, `.FarMeshesFitTheirTree`, `.SmallFloraSizeClasses`, `.SpeciesDataFile`. Scenarios: `visual/small-flora` (each bush and stone class grows near the start; a class is bigger than the one below), `visual/tree-species`, `visual/hill-edge-trees`, `perf/flora-view`, `ui/pause-grass` (paused: 0 % of pixels change, so foliage sways on game time). A `wind` bench exists in main.cpp (prints "bench: wind"; its flag is unverified).
 
 **Do not:** store plants; bind another texture on slot 10 in a foliage shader; change the wind formula on one side only (CPU and both vertex shaders must match); mutate a tile's instance data in place.
+
+**Plant ids are per body.** `PlantId` (and `PlantedId`, bit 63 set, #4325) pack the tile key and cell, not the body, so two bodies make the same ids. Per-plant state is keyed by body first: one `TreeSystem` per `Planetoid`, and the host's `plantsSeen` is keyed by body id (src/space/hostserver.cpp).
+
+**grass.vs wind is per instance.** `windAt(root)` takes the clump's root, so every vertex of a clump computes the same wind; only the `y * y` weight varies along a blade. `resources/wind.glsl` is included by grass.vs and trees.vs: a change there changes the tree shader too (#4858).
