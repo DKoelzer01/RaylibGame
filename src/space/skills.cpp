@@ -846,6 +846,34 @@ TEST(SkillsData, TheNewTreesStackRankByRank) { // (#919) about +10% a rank, adde
     EXPECT_GT(Skills_Stat(s, "hunger"), 0.5);
 }
 
+TEST(SkillsData, TheOldTreesReachTheUpperTiers) { // (#3361 slice 1) tier 4, 5 and infinite nodes, locked below 50, 75 and 100
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    for (const char* skill : { "excavation", "woodcutting", "foraging", "farming", "building", "athletics", "survival" }) {
+        int found[3] = {};
+        for (const PerkDef& p : Skills_Perks()) {
+            const bool infinite = p.kind == PerkKind::Infinite;
+            if (p.skill != skill || (!infinite && p.tier != 4 && p.tier != 5)) continue;
+            ++found[infinite ? 2 : p.tier - 4];
+            const int need = infinite ? kInfiniteLevel : kSkillTierLevel[p.tier - 1];
+            double total = 0.0; // the XP that reaches `need`
+            for (int n = 1; n <= need; ++n) total += Skills_XpForLevel(n);
+            SkillState s;
+            s.xp[skill] = total - 1.0;
+            EXPECT_NE(Skills_CanBuy(s, p.id), "") << p.id << " opens before level " << need;
+            s.xp[skill] = total;
+            EXPECT_TRUE(Skills_Buy(s, p.id)) << p.id;
+            SkillState loaded;
+            std::istringstream lines(Skills_SaveText(s));
+            for (std::string line; std::getline(lines, line);) Skills_LoadLine(loaded, line.c_str());
+            EXPECT_EQ(loaded.ranks[p.id], 1) << p.id;
+            for (const auto& [stat, per] : p.effects) EXPECT_NE(Skills_Stat(loaded, stat), 1.0) << p.id << " " << stat;
+        }
+        EXPECT_GT(found[0], 0) << skill << " tier 4";
+        EXPECT_GT(found[1], 0) << skill << " tier 5";
+        EXPECT_GT(found[2], 0) << skill << " infinite";
+    }
+}
+
 TEST_F(SkillsTest, TeamShareIsATenthWithinRange) { // (#920)
     EXPECT_DOUBLE_EQ(Skills_TeamShare(2.0, 10.0), 0.2);
     EXPECT_DOUBLE_EQ(Skills_TeamShare(2.0, teamXpRange), 0.2) << "the edge counts";

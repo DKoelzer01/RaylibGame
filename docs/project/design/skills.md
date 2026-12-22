@@ -145,6 +145,13 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
   are built: "Cheap stat nodes" below.)
 - Test: unit `SkillsCombat.RangedSkillMapping`, `SkillsCombatData.*`, `SkillPlayRanged.*`, `Ranged.*`; scenario `skills/ranged-xp`.
 
+## Built: upper tiers for the gathering, movement and building trees (#3361 slice 1)
+Excavation, Woodcutting, Foraging, Farming, Building, Athletics and Survival have tier 4 and tier 5 passives (15 ranks of 1%;
+wear, hunger and cold 10 ranks of 2%) and infinite perks (max 10-20%), only on stats the game already reads. All numbers
+GUESS. No keystones, abilities or capstones; no save or protocol change.
+- Joined players: hunger, cold and fall_safe perks do not act for them (survival.cpp reads them for the local player only).
+- Test: unit `SkillsData.TheOldTreesReachTheUpperTiers`.
+
 ## Open questions
 - All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).
 - Alchemy and Piloting trees: confirm with progression and space before building.
