@@ -5017,7 +5017,8 @@ TEST(Fluid, TicksDueKeepsRealTimeWhenFramesAreLongerThanATick) {
 }
 // #5513: Stats::ticks is what scenarios turn into fluid seconds, so a job that runs several ticks counts them all.
 TEST(Fluid, TicksCountSimTicksUnderCatchUp) {
-    Scene world;
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
     accum = 0.0;
     const long long before = diagTicks.load();
     Fluid::Update(world, 0.1f, nullptr); // one call, 4 ticks of water due
@@ -7067,7 +7068,7 @@ TEST(FluidLockstepForces, LockstepPinsTheSteadyGateAndTheSafePathForcesTheSkipsO
 // #5525: a scenario sets RAYLIBGAME_FLUID_LOCKSTEP after static initialisation, so nothing may read it before that. The death
 // test's "threadsafe" style runs the statement in a fresh process, whatever earlier tests have cached.
 TEST(FluidLockstepForcesDeathTest, LockstepSetAfterStartIsSeen) {
-    GTEST_FLAG(death_test_style) = "threadsafe";
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
     EXPECT_EXIT({
 #ifdef _WIN32
         _putenv_s("RAYLIBGAME_FLUID_LOCKSTEP", "1");
