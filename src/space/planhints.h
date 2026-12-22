@@ -13,9 +13,10 @@ struct PlanHintsReply {
     std::string reason;      // request-build or Ai_ParsePlanText reason; empty on gate-off or transport failure
 };
 // The request as the plan-building eval (#5216) poses it: one user message Ai_PlanPrompt(size, purpose, ctx caps), no
-// persona, unfenced (prefenced: every word is checked against ctx first), maxTokens 128, and the grammar of the
+// persona, unfenced (prefenced: size and purpose are checked first), maxTokens 128, and the grammar of the
 // layout_hints_building schema built from ctx's vocabularies. No deadline: Plan_RequestHints sets it.
-// false + *err (may be null): size or purpose not in ctx.sizes / ctx.purposes, or the schema or grammar is unavailable.
+// false + *err (may be null): size or purpose not in ctx.sizes / ctx.purposes or not [A-Za-z0-9_-]+, or the schema or
+// grammar is unavailable.
 // The engine backend still wraps the message in ChatML, which the eval does not.
 bool Plan_BuildRequest(const PlanCtx& ctx, const std::string& size, const std::string& purpose,
                        LlmRequest* out, std::string* err);
