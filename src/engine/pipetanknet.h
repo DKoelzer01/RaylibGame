@@ -17,8 +17,8 @@
 constexpr int64_t kPipeTankCellMl = 1000; // ml per 1x1 cell (1 L)
 
 struct PipeTankNetwork {
-    std::vector<int> runIds; // ascending
-    PipeTank tank;           // capacity = sum of its runs' capacities
+    std::vector<int64_t> runIds; // member ids, ascending: run ids, or cell keys (PipeTankNet_CellKey)
+    PipeTank tank;               // capacity = sum of its members' capacities
     int64_t residue = 0;     // the exchange remainder, 1/255 ml (below); part of the network's content
 };
 
@@ -27,6 +27,12 @@ int64_t PipeTankNet_RunCapacityMl(const ConduitRun& run);
 
 // one network per connected component of `runs`; < 2 points ignored
 std::vector<PipeTankNetwork> PipeTankNet_Build(const std::vector<ConduitRun>& runs);
+
+// The game's water pipes are cells (PartType::Pipe), so the game builds networks from cells (#3682, board 4199 decision 5):
+// one network per set of face-joined pipe cells, kPipeTankCellMl each, no size cap, ascending lowest key. A key orders
+// cells by x, y, z; each coordinate must lie inside +-1000000. Repeated cells count once.
+int64_t PipeTankNet_CellKey(CInt3 cell);
+std::vector<PipeTankNetwork> PipeTankNet_BuildCells(const std::vector<CInt3>& cells);
 
 // PipeTank_MixOk(net.fluid, fluid); false refuses the placement joining `fluid` into this network
 bool PipeTankNet_JoinOk(const PipeTank& net, int fluid);
@@ -73,10 +79,16 @@ std::vector<PipeTankNetwork> PipeTankNet_Rebuild(const std::vector<PipeTankNetwo
 // Residue: a split gives all of it to the part that gets the amount's remainder; a merge sums it and carries whole ml
 // while there is room. A drained network (amount and residue 0) has no kind here (decision 6).
 
+// Rebuild for cell networks: `cells` is the whole new set of pipe cells.
+std::vector<PipeTankNetwork> PipeTankNet_RebuildCells(const std::vector<PipeTankNetwork>& old, const std::vector<CInt3>& cells, int* refusedJoins = nullptr);
+
+// false when a pipe cell placed at `cell` would join networks holding different fluids.
+bool PipeTankNet_PlaceCellOk(const std::vector<PipeTankNetwork>& nets, CInt3 cell);
+
 // Placement refusal: false when adding `candidate` (an id unused in `runs`) would join networks holding different fluids.
 bool PipeTankNet_PlaceOk(const std::vector<PipeTankNetwork>& nets, const std::vector<ConduitRun>& runs, const ConduitRun& candidate);
 
-// Save lines, one per network with content: "pipetank <minRunId> <fluid> <amountMl> <residue>\n". No save file
+// Save lines, one per network with content: "pipetank <minId> <fluid> <amountMl> <residue>\n". No save file
 // writes or reads them yet.
 std::string PipeTankNet_SaveLines(const std::vector<PipeTankNetwork>& nets);
 // Adds a saved line's content to the network holding that run id (nets as built from the loaded runs). False, nets
