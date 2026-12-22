@@ -146,9 +146,10 @@ uint64_t Net_ParseSteamAddress(const char* address) {
 }
 
 // (#4758) The sync/bake bulk streamers go on the low-priority lane; every other message is gameplay. Pure logic.
+// SyncDone shares the data's lane: only one lane is ordered, and it must not arrive before the last SyncData.
 int Net_LaneForMsg(NetMsg m) {
     switch (m) {
-    case NetMsg::SyncIndex: case NetMsg::SyncData: case NetMsg::BakeData: return 1;
+    case NetMsg::SyncIndex: case NetMsg::SyncData: case NetMsg::SyncDone: case NetMsg::BakeData: return 1;
     default: return 0;
     }
 }
@@ -434,7 +435,53 @@ TEST(Net, LaneForMsg) {
     EXPECT_EQ(Net_LaneForMsg(NetMsg::Input), 0);
     EXPECT_EQ(Net_LaneForMsg(NetMsg::PlayerState), 0);
     EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncWant), 0);
-    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncDone), 0);
+    EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncDone), 1);
     EXPECT_EQ(Net_LaneForMsg(NetMsg::BakeWant), 0);
 }
+#ifdef RAYLIBGAME_GNS
+#include <thread>
+// (#4758) Over GNS loopback with 10% packet loss: each lane delivers in its own send order, so SyncDone arrives after
+// every SyncData. Nothing is asserted about the order between lanes: there is none.
+TEST(Net, EachLaneStaysOrderedUnderLoss) {
+    std::string error;
+    ASSERT_TRUE(Net_Init(error)) << error;
+    ASSERT_TRUE(Net_Host(27987));
+    const uint32_t client = Net_Connect("127.0.0.1:27987");
+    ASSERT_NE(client, 0u);
+    const auto wait = [](const auto& done) {
+        const double until = NowMs() + 30000.0;
+        while (!done() && NowMs() < until) { Net_Poll(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        return done();
+    };
+    std::vector<uint32_t> incoming;
+    ASSERT_TRUE(wait([&] { Net_TakeNewIncoming(incoming); return !incoming.empty() && Net_IsConnected(client); }));
+    const uint32_t server = incoming.front();
+    SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Send, 10.0f);
+    constexpr int kData = 40;
+    for (int i = 0; i <= kData; ++i) { // SyncData..., then SyncDone; a gameplay message beside each
+        const NetMsg bulk = i < kData ? NetMsg::SyncData : NetMsg::SyncDone;
+        std::vector<uint8_t> data(1000, 0);
+        data[0] = (uint8_t)bulk; data[1] = (uint8_t)i;
+        EXPECT_TRUE(Net_Send(server, data.data(), (uint32_t)data.size(), true, Net_LaneForMsg(bulk)));
+        const uint8_t play[2] = { (uint8_t)NetMsg::Chat, (uint8_t)i };
+        EXPECT_TRUE(Net_Send(server, play, sizeof play, true, Net_LaneForMsg(NetMsg::Chat)));
+    }
+    std::vector<int> bulkSeen, playSeen;
+    const bool all = wait([&] {
+        std::vector<NetMessage> in;
+        Net_Receive(in, 256);
+        for (const NetMessage& m : in)
+            if (m.conn == client && m.data.size() >= 2) (m.data[0] == (uint8_t)NetMsg::Chat ? playSeen : bulkSeen).push_back(m.data[1]);
+        return bulkSeen.size() > kData && playSeen.size() > kData;
+    });
+    SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Send, 0.0f);
+    Net_Close(client); Net_Close(server);
+    Net_Shutdown();
+    ASSERT_TRUE(all) << bulkSeen.size() << " bulk, " << playSeen.size() << " gameplay";
+    std::vector<int> sent(kData + 1);
+    for (int i = 0; i <= kData; ++i) sent[i] = i;
+    EXPECT_EQ(bulkSeen, sent);
+    EXPECT_EQ(playSeen, sent);
+}
+#endif
 #endif

@@ -113,8 +113,8 @@ env:
   REF: ${{ inputs.ref || (github.event_name == 'schedule' && (vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging') || github.ref) }}
   WAIT_LOAD_S: '90' # (#2694) load-wait cap in seconds: the box runs at load 20-55 and the long wait burned every scenario step's timeout
   # (#2130) Scenarios that check no picture skip the drawing (src/engine/headless.h NoRender; the harness picks them).
-  # The nightly and the weekly run still draw them all, so the draw path keeps a run under every scenario.
-  RAYLIBGAME_SCENARIO_NO_RENDER: ${{ (github.event.schedule == '0 5 * * *' || github.event.schedule == '0 5 * * 4') && '0' || '1' }}
+  # The nightly and the weekly run too (drawing all, they finished 64-67 of ~280 scenarios in the step's 120 min).
+  RAYLIBGAME_SCENARIO_NO_RENDER: '1'
   # (#1447) The GPU state sampler and its summary on demand only (the gpu_state input; the perf job always turns it on)
   GPU_STATE: ${{ inputs.gpu_state && '1' || '0' }}
 
