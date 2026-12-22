@@ -11,6 +11,7 @@ flat in int fragKind;          // fluid kind (fluids.txt; 0 water)
 in vec4 fragFlow;              // the current (#361): xyz direction (body-aligned), w speed m/s (0: still water)
 in vec3 fragFlowW;             // its direction in world (render) space, as fragNormal
 in float fragGen;              // (#1164) 1: undisturbed generated water (sea, lake): its shores foam
+in float fragShut;         // (#4881) 1: under ground or a roof
 in float fragHF;               // (#3453) 1: the top surface of a column the height surface draws (a vertex flag, water.vs)
 uniform int hfMode;            // (#3453) 0: all of it; 1: not the flagged surface (the grid draws it, first claim wins); 2: only that (the pass for pixels nothing claimed)
 
@@ -285,7 +286,7 @@ void main()
         // Soft-edged: a penumbra 4% of the body's radius, widening behind it (a hard edge looked cut out).
         if (b < 0.0) sunVis *= smoothstep(sunOccluder.w - max(sunOccluder.w * 0.04, -b * 0.03), sunOccluder.w + max(sunOccluder.w * 0.04, -b * 0.03), sqrt(max(c + sunOccluder.w * sunOccluder.w - b * b, 0.0)));
     }
-    sunVis *= sunShadowSimple(fragPosition, 1); // terrain, trees and builds shade the surface
+    sunVis *= sunShadowSimple(fragPosition, 1) * sunGate(1.0 - fragShut, 0.0, 1.0); // terrain, trees and builds shade the surface; (#4881) Minimal
     float light = sunVis * max(dot(n, sunDir), 0.0);
     // (#1164) Deeper, richer water (it read as a pale blue see-through liquid): a dark blue-green body that light enters
     // from above (the sky's share always, the sun's where it shines), clear green-teal only in the first metre or two, and

@@ -418,11 +418,11 @@ public:
     std::vector<std::unique_ptr<Plot>> plots;
     // The plot whose grid should take a part at a body-local point: an existing plot within
     // `reach` of it, or a new one anchored there (up = radial).
-    Plot* plotFor(Vector3 bodyLocal, float reach, bool create);
+    Plot* plotFor(Vector3 bodyLocal, float reach, bool create, Vector3 facing = {});
     Plot* byId(uint32_t id);
     // A new plot anchored at a body-local point (up = radial), with this id (multiplayer, #330: a client makes the plot
     // the server made, the same frame from the same float origin). nullptr if the id is taken.
-    Plot* createAt(uint32_t id, Vector3 bodyLocal);
+    Plot* createAt(uint32_t id, Vector3 bodyLocal, Vector3 facing = {});
     Plot* adopt(std::unique_ptr<Plot> plot);          // move a plot in (from another body), with a fresh id
     std::unique_ptr<Plot> release(Plot* plot);        // take one out
     int partCount() const;
@@ -436,6 +436,9 @@ private:
     struct FarJobState; // add PlotSet::FarJobState
     std::shared_ptr<FarJobState> farJobs; // (#3564 B) like Plot::microJobs
 };
+
+// (#4881) The open share (0..1) of the sky over a body-local point under the plots' own blocks (Plot::microCellSky).
+float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal);
 
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
 struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count
