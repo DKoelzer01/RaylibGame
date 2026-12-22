@@ -125,11 +125,11 @@ struct Part;
 extern bool (*gPartArtModelOf)(const Part& p);
 inline bool IsRocketPart(PartType t) { return (t >= PartType::RocketEngine && t <= PartType::LandingLeg) || t == PartType::Cabin || t == PartType::StationCore; }
 inline bool IsBeam(PartType t) { return t == PartType::Beam2 || t == PartType::Beam4 || t == PartType::Beam8; } // a placement mode now: a line of cubes (#200)
-inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post) || (t >= PartType::Slab2 && t <= PartType::Stair) || t == PartType::SlopeLow || t == PartType::Brace || t == PartType::Board; } // structure: built from a material
+inline bool IsShape(PartType t) { return t <= PartType::Beam8 || (t >= PartType::Slab && t <= PartType::Post) || (t >= PartType::Slab2 && t <= PartType::Stair) || t == PartType::SlopeLow || t == PartType::Brace || t == PartType::Board || t == PartType::ValleyRoof; } // structure: built from a material
 // The shapes in the build wheel's order (the detail shapes of M21 after the beams).
 constexpr PartType kShapes[] = { PartType::Cube, PartType::Block, PartType::Slope, PartType::Corner, PartType::Beam2, PartType::Beam4, PartType::Beam8,
                                  PartType::Slab, PartType::Panel, PartType::Pane, PartType::Post,
-                                 PartType::Slab2, PartType::Slope2, PartType::Corner2, PartType::Pane2, PartType::Panel2, PartType::Stair, PartType::Board };
+                                 PartType::Slab2, PartType::Slope2, PartType::Corner2, PartType::Pane2, PartType::Panel2, PartType::Stair, PartType::Board, PartType::ValleyRoof };
 constexpr int kShapeCount = (int)(sizeof(kShapes) / sizeof(kShapes[0]));
 const char* PartName(PartType t);
 // (#1881) The name a part type is saved by (its enum name, "LandingLeg"): saves and blueprints go by names through a palette,

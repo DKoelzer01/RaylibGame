@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 #include <raylib.h>
 #include "dvec3.h"
 
@@ -26,6 +27,16 @@ int Station_Count();
 // opened to space (a missing or destroyed wall) is not a room, so it has none.
 bool Station_Pressurised(Planetoid& body, DVec3 worldPos);
 Planetoid* Station_Nearest(Scene& world, DVec3 pos, float range); // a station body within range
+// (#1275) Docking against the station's ports (PartType::DockingPort on a plot with a StationCore; a docked rocket's own ports do
+// not count). NoPorts: the station has none, and the plain distance and speed rules apply. Open: the ship at world position
+// `ship` is within `range` m of an open port (material bit 0) and in front of its face (the port's local +z). Refused: the
+// station has ports and none of them takes the ship (sealed cap, destroyed, too far or behind).
+enum class DockPortCheck { NoPorts, Open, Refused };
+DockPortCheck Station_DockPort(Planetoid& body, DVec3 ship, double range);
+// (#1275) A station module: one sealed room (hatches and airlocks separate rooms) bordered by at least one working
+// StationHabitat, StationStorage or StationPower part. Counts are parts, not cells.
+struct StationModule { int habitats = 0, storages = 0, powers = 0; float volume = 0.0f; };
+std::vector<StationModule> Station_Modules(Planetoid& body);
 void Station_Reset();                          // a new world / a load: remove every station
 void Station_Save(FILE* f);
 bool Station_LoadLine(const char* tok, FILE* f);

@@ -38,7 +38,7 @@ Config3 Cfg3(int nx, int ny, int nz) {
 }
 void BlockOut(Grid& g, int ox, int oy, int nx, int ny) {
     for (int j = oy; j < oy + ny; ++j)
-        for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, 100000000);
+        for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, kBlockedBedUm);
 }
 } // namespace
 

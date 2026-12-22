@@ -73,6 +73,7 @@
 #include "potions.h"
 #include "shrine.h"    // (#5327) a joined player's night cure
 #include "transmute.h" // (#5327) and hand-take strain
+#include "ritual.h"    // (#5443) a joined player's ritual
 #include "playerrecord.h"
 #include "inventory.h"
 #include "farming.h"
@@ -1616,6 +1617,22 @@ namespace {
         if (team) TeamQuests_AtLeast(team, "arcane_kinds", MagicDiscovery_NodeKindsStudied(r.magic));
         return true;
     }
+    // (#5443) A joined player's ritual, judged and run as the host's own: the client names it, and the site, the reagents,
+    // the gates and the day are read from the server's copy of the player. Weather is this process's (the caller's client
+    // applies it from the answer). why: the refusal.
+    bool Host_Ritual(uint32_t session, Remote& r, const std::string& id, std::string& why) {
+        if (r.survival.dead) { why = "you are dead"; return false; }
+        if (Magic_Enabled() && Tome_Pages().empty()) Tome_Load(); // (no pages would read as every ritual being free)
+        uint64_t body = 0; Vector3 local{}; double scale = 1.0;
+        const Planetoid* b = RemoteLocal(r, body, local, scale) ? Planetoid::findNet(body) : nullptr;
+        const std::string site = b && b->plots ? Ritual_NearSite(*b->plots, DVec3(local)) : std::string();
+        if (site.empty()) { why = "stand at a transmutation circle or a shrine"; return false; }
+        const RitualCaster by{ r.magic, r.survival.health, r.inventory, TeamOfSession(session), Potion_DayOn(b) };
+        const bool done = Ritual_Perform(by, id, site, kRitualPrecision, why);
+        if (done || why == "backlash") r.magicSentAt = -1e9;
+        if (done) TeamEvent(session, "count", "arcane_ritual");
+        return done;
+    }
     // (#920) XP for a remote player's event (skills.txt's xp lines), at the world's rate; creative earns none. Sent with the
     // next SkillState (a level-up at once).
     void RemoteXp(uint32_t session, const char* event, double n) {
@@ -3011,6 +3028,7 @@ namespace {
         } else {
             Part part = ToPart(q.part);
             if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, MachineTiers_MaxStep(part.type)); // (#1427 L7a) a machine's variant step
+            if (part.type == PartType::DockingPort) part.material = 1; // (#1275) as BuildTool_Place: placed as an open socket
             if (q.part.type >= (uint8_t)PartType::Count || part.type == PartType::Meteorite || part.type == PartType::PressurePlate || part.type == PartType::GasVent || part.type == PartType::Lever || part.type == PartType::RuinCache || !PartMaterialInRange(part)
                 || (IsMultiblockPart(part.type) && !*Multiblock_PartItem(part.type, part.material))) { // (#1429) no such casing/hatch/controller
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
@@ -3462,6 +3480,21 @@ namespace {
                 }
                 else SendMsg(m.conn, MsgChat{ 0, "Can't use " + u.item + " now" });
                 ++itemsUsed;
+                return;
+            }
+            case NetMsg::RitualRequest: { // (#5443) start a ritual at the circle or shrine the player stands at
+                MsgRitualRequest q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                const RitualDef* def = Ritual_Find(q.id);
+                std::map<std::string, double> before;
+                if (def) for (const auto& kv : def->reagents) before[kv.first] = rit->second.inventory.amount(kv.first);
+                std::string why;
+                const bool done = Host_Ritual(it->second.session, rit->second, q.id, why);
+                if (done) SendInventoryDeltas(m.conn, rit->second.inventory, before);
+                const std::string name = def ? def->name : q.id;
+                SendMsg(m.conn, MsgRitualResult{ done, q.id, done ? name + " complete" : why == "backlash" ? std::string("The ritual's strain breaks over you") : name + ": " + why });
                 return;
             }
             case NetMsg::Study: { // (#5327) a finished study with the magic sight

@@ -1,6 +1,6 @@
 ---
 id: water.gravity-scale-terra-exact
-title: Fluid gravity scales by body, and is exactly 1 on Terra and in the sandbox
+title: Fluid gravity scales by body, and is exactly 1 on the home planet
 kind: invariant
 area: water
 topics: [fluids, gravity, determinism]
@@ -8,18 +8,18 @@ sources: [src/engine/fluid.cpp:FluidGravityScale, src/engine/fluid.cpp:SiteGRoot
 paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 1d40db8b kb-factcheck-3893-g1
 status: reviewed
 ---
 The kernels' gravity is 9.81 m/s^2, tuned on Terra, times `FluidGravityScale(body)` = the body's `surfaceGravity` over
 the home planet's (the planet that orbits nothing, else the first planet). It returns exactly `1.0f` on the home planet
-and on a world with no planet (the sandbox), so their water is bit-identical to before #1942. The value is at least
-0.01 (the GPU reads 0 as "not processed").
+(in the sandbox too, where the planet is a flat test plane) and on a world with no planet, so their water is
+bit-identical to before #1942. A computed scale is at least 0.01.
 
-The kernels get `k = sqrt(scale)` per slot (`Grid::gRoot`, GPU: `inS`): `G k k` drives momentum, `k` scales the
-levelling share. The host takes the root so both kernels multiply the same float.
+The kernel gets `k = sqrt(scale)` per slot (`Grid::gRoot`): `G k k` drives momentum, `k` scales the
+levelling share.
 
 `RAYLIBGAME_FLUID_GSCALE=<s>` forces the scale on every body (tests: `fluid/mass-ledger-luna` uses 0.16650).
 
-If broken: every Terra and sandbox golden moves, or CPU and GPU part.
+If broken: every Terra and sandbox golden moves.
 Open: #2040 (water poured on Luna spreads further and faster than on Terra) is not explained.
