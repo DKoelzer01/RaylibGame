@@ -1647,7 +1647,7 @@ TEST(RenderOriginScope, TheAtmosphereMovesWithTheOrigin) {
 // (#4881) Minimal's probe takes a render-space point: with a non-zero render origin a point under a roof must still read shut.
 TEST(SunShut, ProbesTheRenderPointItIsGiven) {
     gSkyProbes = true;
-    Planetoid body("sun-shut-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, std::make_shared<EmptyField>(1.0f), 1.0f);
+    Planetoid body("sun-shut-test", DVec3{ 0.0, 0.0, 0.0 }, std::make_shared<EmptyField>(1.0f), 1.0f);
     const DVec3 origin{ 990.0, 40.0, -70.0 };
     body.position = (body.worldPos - origin).toFloat();
     body.plots = std::make_unique<PlotSet>();
