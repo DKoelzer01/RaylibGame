@@ -6083,6 +6083,33 @@ TEST(Factory, TheLvBoreholeRigDrillsOneOreEveryTwoSeconds) {
     plots.clear(); plotIndexDirty = true; depositLeft.clear();
 }
 
+// (#4325) The tree farm is an ordinary LV recipe machine: one sapling in gives 6 oak logs and one sapling per 2400 ticks,
+// and it stands idle once the saplings run out.
+TEST(Factory, TheTreeFarmGrowsASaplingIntoLogsAndASapling) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    EXPECT_STREQ(PartCostItem(PartType::TreeFarm), "tree_farm");
+    ApplyLayout(OracleLayout(1, { { PartType::Generator, 0, 0 }, { PartType::TreeFarm, 3, 0 } }, {}, Row(0, 4, -1)));
+    PlotSim& ps = *FindPlot(9, 1);
+    const int sapling = tables.item("sapling"), log = tables.item("oak_log");
+    ASSERT_TRUE(sapling >= 0 && log >= 0);
+    int b = 0;
+    InsertInto(ps.machines[ps.byPart.at(0)], tables.item("coal"), 64, true, b);
+    InsertInto(ps.machines[ps.byPart.at(1)], sapling, 2, false, b);
+    long long made = 0; int active = 0;
+    auto run = [&](int ticks) { for (int t = 0; t < ticks; ++t) TickPlot(ps, 1, made, active); };
+    const auto out = [&](int item) { return CountItems(ps.machines[ps.byPart.at(1)].out, kSlots, item); };
+    run(2300);
+    EXPECT_EQ(out(log), 0);
+    run(200);
+    EXPECT_EQ(out(log), 6);
+    EXPECT_EQ(out(sapling), 1);
+    run(8000);
+    EXPECT_EQ(out(log), 12) << "two saplings, then it stalls";
+    EXPECT_EQ(out(sapling), 2);
+    plots.clear(); plotIndexDirty = true;
+}
+
 // (#1302) A plot saved in the summary sim: the save first brings its chests up to now, and loaded far it goes on in the
 // summary at once with the caps it had (no minute of measuring).
 TEST(Factory, APlotSavedInTheSummaryGoesOnInItWhenLoadedFar) {
