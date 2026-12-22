@@ -1785,7 +1785,9 @@ namespace {
         }
     }
 
-    void Send(uint32_t conn, const NetWriter& w) { Net_Send(conn, w.bytes.data(), (uint32_t)w.bytes.size(), true); }
+    void Send(uint32_t conn, const NetWriter& w) { // (#4758) the message id picks the lane
+        Net_Send(conn, w.bytes.data(), (uint32_t)w.bytes.size(), true, Net_LaneForMsg(NetPeek(w.bytes)));
+    }
     void SendGravesFor(uint32_t conn, Scene& world, uint32_t session) {
         auto rit = remotes.find(session);
         if (rit == remotes.end()) return;
