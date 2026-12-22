@@ -187,7 +187,7 @@ Camera6 PickCamera(const PlanetField& field, const RiverNetwork::Fall& f, const 
                     c.open += ClearRun(field, e, to, 10.0f) >= 10.0f ? 1.0f / 15.0f : 0.0f;
                 }
             c.clear = c.sees[1] && c.sees[7] && c.open > 0.79f;
-            c.score = (c.clear ? 1000.0f : 0.0f) + 20.0f * seen + 60.0f * c.open - 2.0f * c.overWater - 0.1f * fabsf(x);
+            c.score = (c.clear ? 1000.0f : 0.0f) + 20.0f * seen + 60.0f * c.open - 8.0f * c.overWater - 0.1f * fabsf(x);
             const int n = best.candidates + 1, ok = best.clearOnes + (c.clear ? 1 : 0);
             if (c.score > best.score) best = c;
             best.candidates = n;
@@ -243,7 +243,7 @@ bool PickFalls(ScenarioCtx& c, int part) {
             v.line1 = TextFormat("%d %s river  drop %.1f m  width %.1f m  rock: lip %s, foot %s", num, cls[k], f.drop, w, RockName(lipRock), RockName(footRock));
             std::string view = "no dry bank with room to stand 30-60 m downstream";
             if (cam.have) {
-                view = TextFormat("eye 1.7 m on the bank, %.0f m downstream", cam.downstream);
+                view = TextFormat("eye 1.7 m over ground %.0f m above the river, %.0f m downstream", cam.overWater, cam.downstream);
                 if (!cam.clear)
                     view += TextFormat("  NO CLEAR VIEW from any bank point: lip %s, foot %s%s", cam.sees[1] ? "seen" : "hidden", cam.sees[7] ? "seen" : "hidden",
                                        cam.open > 0.79f ? "" : ", rock close in front");
