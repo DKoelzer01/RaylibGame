@@ -36,6 +36,11 @@ Every `TEST(Suite, Name)` or `SCENARIO("a/b")` mention in a spec counts as a nam
 spec only cites an existing one as an insertion point ("insert after TEST(StructShell, Skeleton)" drew "test_cmd does not
 select"): cite existing tests without the `TEST(` prefix ("after the Skeleton test") and name only the tests the chunk adds.
 
+Two more false positives (session-claims, 2026-12-21): a bare dotted name (`Suite.Name`) in prose or a comment also counts
+as a test test_cmd must select, so describe it instead ("the existing animal save test"); and the symbol check knows only
+indexed top-level symbols, so a function-local static or a libc name such as `fprintf` draws "not on staging". Refer to a
+local static descriptively ("the double-timer static"); the worker reads the file and finds it.
+
 **Confirmed (2026-12-11):** `spec_lint` with a feature branch as `branch` fails at once with "branch: staging or develop". For a delegate on a feature-branch base its "X is not on staging" file fails are therefore unavoidable false positives: verify the files another way (a no-edit probe job, see `infrastructure.recipe-probe-job`, or the envelope's Known section) and queue anyway; code_worker returns the lint as warnings and does not refuse.
 
 **Confirmed (2026-12-12):** `spec_file="<task>/<chunk>"` resolves across runs: the server reads `out/chunks/<chunk>.md` of any delegate task folder, not only the caller's - a spec_lint call naming another task's saved chunk returned a verdict, while a name that matches no task errors "no out/chunks/<chunk>.md in delegate task <task>". So a redo delegate can pass an earlier run's spec through by name, but cannot read or amend its text: the protocol lets a delegate read only its own run folder (docs/protocol.md), so to fix one it rewrites it from another source (the kb_proposals full text of the facts behind the cards worked).

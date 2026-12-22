@@ -104,6 +104,10 @@ void Animals_PathStats(int& plans, int& found, double& avgMs, double& worstMs); 
 void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 from, Vector3 goal, float height, float reachUp, float reachDown, int owner, long long frame);
 bool Animals_PathStep(std::vector<Vector3>& out, long long frame);
 int Animals_PathPlanCount(); // searches started so far (tests)
+int Animals_Frame();         // Animals_Update's counter: the `frame` of a search that shares the planner
+bool Animals_PathBusy(long long frame); // a search is in flight and was stepped in the last 30 frames
+bool Animals_PathHeldBy(const Planetoid& body, int owner); // the search in flight is still this owner's, on this body
+void Animals_PathCancel(int owner);     // drop the search in flight if it is this owner's
 uint64_t Animals_NetId(int index);                              // its stable id (netid.h, #317)
 int Animals_SimulatedCount();                                   // simulated in the last update: near an interest centre (#318)
 int Animals_SimulatedNear(const Planetoid& body, Vector3 local, float range); // of those, within range of a body-local point
@@ -139,6 +143,13 @@ const struct StatusState* Animals_Status(int index);         // (#1215 tests) it
 const struct PoiseState* Animals_Poise(int index);           // (#1217 tests) its poise and stagger (nullptr: no such animal)
 bool Animals_StaggerNet(uint64_t netId, float seconds); // (#3433) the host staggers a creature by netId (a joined player's parry); false: no such animal
 void Animals_BumpCaution(Scene& world, uint64_t netId, float seconds); // (#3799) a forbidden cast nearby: the creature's flee timer rises to at least `seconds`; no-op for an unknown netId (no new fields, no save change)
+// (#2787, spell phase 6a) Mass and pushes (creaturephys.h). A push or pull spell passes Knock_Dv(impulse, Animals_MassOf(id)).
+float Animals_MassOf(uint64_t netId); // kg at its age; -1: no such animal
+bool Animals_PhysicsOf(uint64_t netId, struct CreaturePhysics& out); // its mass and counter-magic data; false: no such animal
+// Adds dv (body-local m/s) to its velocity: it slides, flies and falls, doing nothing else until at rest. Host or solo only
+// (false on a client, and for no such animal).
+bool Animals_Impulse(uint64_t netId, Vector3 dv);
+int Animals_FactionOf(uint64_t netId);          // (#3799) its faction's index in Factions(); -1: no such animal or none
 float Animals_FleeTimerOf(uint64_t netId); // (#3799 tests) its flee timer in s; -1: no such animal
 bool Animals_Feed(int index);                                  // with the player's food for it
 int Animals_YoungCount();
@@ -170,9 +181,16 @@ class Inventory;
 struct InvSlot; // (#3474) the kill credit's gear list, by const reference only
 struct RemoteHit { bool known = false, parried = false, dodged = false, blocked = false; float dealt = 0.0f; }; // (#3290) what the server's copy of the player made of a bite (known=false: the host could not tell)
 inline std::function<RemoteHit(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote;
+// (#3907) A host: a creature's strike at a joined player missed (from `source`, world space): its client captions it.
+inline std::function<void(uint32_t session, uint64_t creature, const DVec3& source)> gAnimalMissRemote;
+// (#3907) The caption of a creature's shot that reached a player (shot: 1 stone, 2 spear, 3 dart), the host's and a joined client's.
+const char* Animals_ShotCaption(uint8_t shot, bool parried, bool dodged, bool blocked);
 // (#3474) A host: a creature fell to an effect (burn, bleed, poison, a blast) of a joined player's hit: its drops go to that session.
 inline std::function<bool(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear)> gAnimalKillCredit;
+// (#3421) A host: a joined player's own gear roll as a contributor to a kill (no drops, no quest count); false: they left.
+inline std::function<bool(uint32_t session, const InvSlot& gear)> gAnimalGearCredit;
 inline std::function<int(uint32_t session)> gAnimalSessionLevel; // that player's combat level (the gear roll's odds)
+inline std::function<void(uint32_t session, int tier)> gAnimalKillInsight; // (#3666) a joined player's kill: research insight for their team
 inline std::function<std::string(uint32_t session)> gAnimalSessionName; // (#3515) a joined player's name, "" if unknown (a pile's owner)
 // Feed (its food from `inv`) or take its product (into `inv`; the tool must be in `inv`) for a remote player; false with why.
 bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before); // before: the items it may change, as they were

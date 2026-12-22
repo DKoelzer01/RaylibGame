@@ -3,7 +3,8 @@
 
 The code_worker rule as a hook. A manual edit under src/, tests/, resources/ or tools/ of a RaylibGame checkout is refused
 (exit 2, message on stderr) unless build/manual-edit.txt (gitignored) names an exception from docs/notes/code-worker.md on its
-first line: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join.
+first line: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join,
+or claude-only (only before Thu 2026-12-24 11:00 CST).
 Fail open: any error exits 0. Off switch: RAYLIBGAME_EDIT_GUARD=0.
 Differences from the .ps1: no stand-down for the Windows user-level runner (rg-run-current.ps1 does not exist on Linux);
 path matching is case-sensitive (Linux file system).
@@ -12,13 +13,17 @@ Pure functions (get_guard_top, test_exception, test_raylibgame_root) are importe
 import json
 import os
 import sys
+import time
 
+# Thu 2026-12-24 11:00 CST: `claude-only` is refused from this instant on.
+CLAUDE_ONLY_END = 1798131600
 EXCEPTIONS = ('failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line', 'hook-tests',
               'merge-join')
 GUARD_TOPS = ('src', 'tests', 'resources', 'tools')
 MESSAGE = ("edit-guard: manual edits to src/, tests/, resources/, tools/ need a declared exception (docs/notes/code-worker.md). "
            "Declare it: write build/manual-edit.txt in the checkout; its first line names one of: failed-twice, visual-loop, "
-           "big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join. The PR body must repeat it: "
+           "big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join, claude-only (until Thu 2026-12-24 "
+           "11:00 CST). The PR body must repeat it: "
            "\"manual edit: <file>, <why code_worker couldn't>\". Off: RAYLIBGAME_EDIT_GUARD=0.")
 
 
@@ -34,12 +39,14 @@ def get_guard_top(rel_path):
     return ''
 
 
-def test_exception(marker_line):
-    """True when the first line of build/manual-edit.txt names an exception keyword."""
+def test_exception(marker_line, now=None):
+    """True when the first line of build/manual-edit.txt names an exception keyword that is valid at `now` (epoch)."""
     if not marker_line:
         return False
     low = marker_line.lower()
-    return any(k in low for k in EXCEPTIONS)
+    if any(k in low for k in EXCEPTIONS):
+        return True
+    return 'claude-only' in low and (time.time() if now is None else now) < CLAUDE_ONLY_END
 
 
 def test_raylibgame_root(root):

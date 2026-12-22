@@ -20,6 +20,9 @@ material glass 80
 material heat_shield_tile 150
 # Rocket fuel: kg per item.
 fuel rocket_fuel 100
+# (#1275) Station air reserve: m^3 of air (at 1 atm) one oxygen canister adds, and the most a station holds. Both GUESS.
+station_air_canister 20
+station_air_capacity 200
 # Heat: degrees C a part survives on the leading face (re-entry, fast flight in thick air). Default 900.
 heat rocket_engine 1600
 heat fuel_tank 1100

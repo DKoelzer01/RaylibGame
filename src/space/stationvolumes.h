@@ -104,13 +104,18 @@ inline std::vector<float> Station_CarryPressure(const std::vector<AirRoom>& befo
     return out;
 }
 
-// (#1275) Refill: a plot carrying a StationCore refills its sealed rooms toward 1.0 atm.
+// (#1275) Refill: a plot carrying a StationCore refills its sealed rooms toward 1.0 atm from the station's air reserve.
 constexpr float kAirRefillPerSec = 0.05f; // atm per second toward 1.0 (GUESS, #1275)
 
-// One step of room air: supplied refills p toward 1.0 atm at kAirRefillPerSec per second; not supplied
-// leaves p unchanged (a room open to space vents at once, #2677). dt: seconds, >= 0, caller clamps it.
-inline void Station_StepRoomAir(float& p, float dt, bool supplied) {
-    if (supplied) p = std::min(1.0f, p + kAirRefillPerSec * dt);
+// One step of room air: supplied refills p toward 1.0 atm at kAirRefillPerSec per second, taking p's rise times `volume`
+// (m^3) out of `reserve` (m^3 of air at 1 atm) and no further than the reserve goes; not supplied leaves both unchanged
+// (a room open to space vents at once, #2677). dt: seconds, >= 0, caller clamps it.
+inline void Station_StepRoomAir(float& p, float dt, bool supplied, float volume, float& reserve) {
+    if (!supplied || volume <= 0.0f) return;
+    const float add = std::min({ 1.0f - p, kAirRefillPerSec * dt, reserve / volume });
+    if (add <= 0.0f) return;
+    p = std::min(1.0f, p + add);
+    reserve = std::max(0.0f, reserve - add * volume);
 }
 
 #endif
