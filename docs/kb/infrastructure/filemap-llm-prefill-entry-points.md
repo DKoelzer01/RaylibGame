@@ -1,6 +1,6 @@
 ---
 id: infrastructure.filemap-llm-prefill-entry-points
-title: Where prompt tokens enter the in-engine LLM: the forward entry points and their callers
+title: "Where prompt tokens enter the in-engine LLM: the forward entry points and their callers"
 kind: filemap
 area: infrastructure
 topics: [llm, prefill, kv-cache]

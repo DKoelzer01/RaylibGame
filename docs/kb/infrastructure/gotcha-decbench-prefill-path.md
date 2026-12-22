@@ -1,12 +1,13 @@
 ---
 id: infrastructure.gotcha-decbench-prefill-path
-title: llmrun decbench prefill timing depends on --prefill: tokens, batched or both, default tokens
+title: "llmrun decbench prefill timing depends on --prefill: tokens, batched or both, default tokens"
 kind: gotcha
 area: infrastructure
 topics: [llm, cli, benches]
 sources: ["tools/llm/llmrun.cpp", "src/engine/llm/llm_forward.cpp:Llm_ForwardPrefill", "#4093", "#4105"]
 paths: [tools/llm/llmrun.cpp, src/engine/llm/llm_forward.cpp, src/engine/llm/llm_sched.cpp]
 confidence: code-verified
+supersedes: []
 verified: 2026-12-21 917adc9a
 status: draft
 ---
