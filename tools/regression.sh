@@ -56,7 +56,7 @@ run() { local t0=$(date +%s); echo "=== $*" | tee -a "$log"; timeout 1200 "$exe"
 # tools/regression_costs.txt (90 s when unlisted), longest first goes to the lightest shard. Without the file, or listing
 # nothing: every Nth test, as before (the slow ones landed in one shard: 67-78 min against a 35-40 min design).
 assign=()
-if [ "$shard_n" -gt 1 ] && [ -z "$list" ] && [ -f "$here/tools/regression_costs.txt" ]; then
+if [ "$shard_n" -gt 1 ] && [ -f "$here/tools/regression_costs.txt" ]; then # (--list too: it prints what the shard runs)
     assign=($(bash "$here/tools/regression.sh" "$set_name" ${only:+--only "$only"} --list 2> /dev/null | tr -d '\r' | awk -v n="$shard_n" -v costs="$here/tools/regression_costs.txt" '
         BEGIN { while ((getline l < costs) > 0) { p = index(l, " | "); if (l ~ /^#/ || p == 0) continue; k[++nk] = substr(l, 1, p - 1); v[nk] = substr(l, p + 3) + 0 } }
         { c = 90; best = 0; for (j = 1; j <= nk; ++j) if (index($0, k[j]) && length(k[j]) > best) { best = length(k[j]); c = v[j] }

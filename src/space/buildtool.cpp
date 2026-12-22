@@ -3,6 +3,7 @@
 #include "machinetiers.h"
 #include "machineact.h"
 #include "buildtool.h"
+#include "settlementrooms.h"
 #include "belttool.h"
 #include "translucent.h"
 #include "researchgate.h"
@@ -11,6 +12,7 @@
 #include "survival.h"
 #include "farming.h"
 #include "audio.h"
+#include "spacesounds.h"
 #include "gamerng.h"
 #include "events.h" // (#4308) Events_MeteoriteLoot
 #include "gameui.h"
@@ -134,6 +136,7 @@ namespace {
         Planetoid* body = nullptr;
         Plot* plot = nullptr;           // existing plot to place into (null: start a new one)
         Vector3 newOrigin{};            // body-local, for a new plot
+        Vector3 facing{};
         Part part{};
         bool canPlace = false;
         Plot* removePlot = nullptr;
@@ -142,6 +145,28 @@ namespace {
 
     // A throwaway plot frame for previewing a new plot's first part.
     Plot preview;
+
+    float viewYaw = 0.0f;                      // (#1771) R/V turns the next new plot's frame about up
+    constexpr float kPlotYawStep = 0.2617994f; // 15 degrees in rad
+    // (#1771) ld (body-local view dir) on the tangent plane at up, turned about up by viewYaw;
+    // empty when the view is near-vertical (createAt keeps the cardinal frame).
+    Vector3 ViewFacing(const Vector3& ld, const Vector3& up) {
+        const Vector3 fwd = Vector3Subtract(ld, Vector3Scale(up, Vector3DotProduct(ld, up)));
+        if (Vector3Length(fwd) < 0.1f) return {};
+        const Vector3 f = Vector3Normalize(fwd);
+        return Vector3Normalize(Vector3Add(Vector3Scale(f, cosf(viewYaw)), Vector3Scale(Vector3CrossProduct(up, f), sinf(viewYaw))));
+    }
+    // (#1771) The frame PlotSet::createAt builds from a facing (plots.cpp:1890-1899).
+    void PlotFrameFor(const Vector3& up, const Vector3& facing, Vector3& east, Vector3& north) {
+        const Vector3 fwd = Vector3Subtract(facing, Vector3Scale(up, Vector3DotProduct(facing, up)));
+        if (Vector3Length(fwd) >= 0.1f) east = Vector3Normalize(Vector3CrossProduct(fwd, up));
+        else {
+            east = Vector3CrossProduct({ 0, 1, 0 }, up);
+            if (Vector3Length(east) < 0.1f) east = { 1, 0, 0 };
+            east = Vector3Normalize(east);
+        }
+        north = Vector3CrossProduct(up, east);
+    }
 
     Vector3 PlotDir(const Plot& p, Int3 v) {
         return Vector3Add(Vector3Add(Vector3Scale(p.east, (float)v.x), Vector3Scale(p.up, (float)v.y)), Vector3Scale(p.north, (float)v.z));
@@ -557,6 +582,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     RecheckLocal(body, plot); // (#1429 PR 3) a part in a structure's air cell, or in the way
     if (claim) {
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));
+        PlotSet::MarkFounded(plot); // (#5422) a banner claims a generated plot too
         GameUI_Toast(TextFormat("Claimed the land %.0f m across around the banner (the map shows it)", kClaimBannerAcross[ClaimBannerTier(t)]));
     }
     BuildTool_CountArcaneTable(part);
@@ -721,6 +747,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             buildTool.orientManual = true; // the orientation sticks from now on (#196); it starts from the automatic one shown
             buildTool.autoPart = buildTool.part;
             buildTool.orient = RotateOrientation(buildTool.orient, in.hit(Act::Rotate) ? 1 : 0);
+            viewYaw += (in.hit(Act::Rotate) ? kPlotYawStep : -kPlotYawStep);
         }
     }
     Planetoid* body = player.nearest;
@@ -831,10 +858,8 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             // the middle of the part's bottom face sits on the aim point.
             static Plot frame;
             frame.up = Vector3Normalize(ground);
-            frame.east = Vector3CrossProduct({ 0, 1, 0 }, frame.up);
-            if (Vector3Length(frame.east) < 0.1f) frame.east = { 1, 0, 0 };
-            frame.east = Vector3Normalize(frame.east);
-            frame.north = Vector3CrossProduct(frame.up, frame.east);
+            aim.facing = gBuildToolNetEdit ? Vector3{} : ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V; joined: cardinal (NewPlot carries no facing, the server and clients both make the cardinal frame)
+            PlotFrameFor(frame.up, aim.facing, frame.east, frame.north);
             faceToward(towardViewer(frame));
             aim.part.origin = { 0, 0, 0 };
             fp.clear();
@@ -866,7 +891,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         Plot* target = aim.plot;
         if (!target) {
             if (!body->plots) body->plots = std::make_unique<PlotSet>();
-            target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
+            target = body->plots->found(aim.newOrigin, aim.facing);
         }
         std::string missing;
         // (#1018) What can't be paid for stays as ghosts, built from the inventory when you come by; placing the same
@@ -880,22 +905,23 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         }
         GameUI_Toast(missing.empty() ? TextFormat("Placed %d parts of %s", n, bp->name.c_str())
                                      : TextFormat("Placed %d parts; the rest are ghosts, built when you come by with %s (place again to cancel)", n, missing.c_str()));
-        if (n > 0) Audio_Play(Sfx::Build, 0.5f, 1.0f);
+        if (n > 0) { Audio_Play(Sfx::Build, 0.5f, 1.0f); viewYaw = 0.0f; }
         return;
     }
     if (in.hit(Act::Secondary) && aim.canPlace) {
         Plot* target = aim.plot;
         if (!target) {
             if (!body->plots) body->plots = std::make_unique<PlotSet>();
-            target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
+            target = body->plots->found(aim.newOrigin, aim.facing);
         }
-        if (BuildTool_Place(*body, *target, aim.part, true)) { Audio_Play(Sfx::Build, 0.5f, 1.2f); BuildTool_NotePlacedByPlayer(*body, *target, aim.part); }
+        if (BuildTool_Place(*body, *target, aim.part, true)) { Audio_Play(Sfx::Build, 0.5f, 1.2f); BuildTool_NotePlacedByPlayer(*body, *target, aim.part); viewYaw = 0.0f; }
     } // LMB on a part: UpdateBreak (a short hold)
 }
 
 void BuildTool_Draw3D(Scene& world) {
     DrawStructureGhosts(world); // (#1429 PR 5) in build mode or out: the parts go in with the build tool
     BeltTool_Draw3D(world);     // (#2054) the conveyor in build mode: the belts laid and the run being dragged
+    if (buildTool.active) Settlement_DrawRoomOutlines(world); // (#3775) aimed at anything or not, conveyor or not
     if (BeltTool_On()) return;
     if (!buildTool.active || !aim.body) return;
     Planetoid& body = *aim.body;
@@ -903,10 +929,7 @@ void BuildTool_Draw3D(Scene& world) {
     if (!frame) {
         preview.origin = DVec3(aim.newOrigin);
         preview.up = Vector3Normalize(aim.newOrigin);
-        preview.east = Vector3CrossProduct({ 0, 1, 0 }, preview.up);
-        if (Vector3Length(preview.east) < 0.1f) preview.east = { 1, 0, 0 };
-        preview.east = Vector3Normalize(preview.east);
-        preview.north = Vector3CrossProduct(preview.up, preview.east);
+        PlotFrameFor(preview.up, aim.facing, preview.east, preview.north); // (#1771) the ghost's frame matches the plot to be made
         frame = &preview;
     }
     auto box = [&](const Plot& p, Int3 c, Color col) {
@@ -1018,6 +1041,7 @@ void BuildTool_DrawHUD() {
 namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
     bool machineAimPinned = false; // (#1796 tests) the aim is pinned: MachineInteract leaves machineAim alone
+    int partsHudDraws = 0, partsHudKinds = 0; // (#1796 tests) frames the controller's parts list drew, and its part rows in the last
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1044,8 +1068,10 @@ PartType BuildTool_AimedType() { return machineAim.part >= 0 ? machineAim.type :
 void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type) { // (#1796 tests) pin the aim on a placed part until BuildTool_TestAimClear()
     machineAim = MachineAim{ body, plot, part, type, Int3{ 0, 0, 0 } };
     machineAimPinned = true;
+    farmAim = FarmAim{}; // (a farm aim would draw its HUD instead)
 }
 void BuildTool_TestAimClear() { machineAimPinned = false; machineAim = MachineAim{}; } // (#1796 tests) release the pinned aim
+int BuildTool_TestPartsHudDraws(int& kinds) { kinds = partsHudKinds; return partsHudDraws; } // (#1796 tests)
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1237,7 +1263,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (open == -2) { GameUI_Toast("Interlocked: the other door of the lock is open"); Audio_Play(Sfx::Error, 0.5f); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*hb, *hp, edits);
         GameUI_Toast(open ? "The hatch swings open" : "The hatch seals shut");
-        Audio_Play(Sfx::Pickup, 0.4f, open ? 0.8f : 0.6f);
+        SpaceSound_Play(open ? SpaceCue::HatchOpen : SpaceCue::HatchShut);
         return;
     }
     if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) registers it as a drive, or releases it. Local only until slice (c)
@@ -1476,6 +1502,7 @@ void Machine_DrawHUD() {
         int ly = y + 48, shown = 0;
         DrawText(plan.need.empty() ? "every part is in place" : "parts still to place:", x, ly, 16, Fade(RAYWHITE, 0.8f));
         ly += 20;
+        ++partsHudDraws; partsHudKinds = std::min((int)plan.need.size(), kRows);
         for (const auto& kv : plan.need) {
             if (shown++ == kRows) { DrawText(TextFormat("  and %d more kinds", (int)plan.need.size() - kRows), x, ly, 16, Fade(RAYWHITE, 0.7f)); ly += 20; break; }
             const ItemDef* d = itemDB.find(kv.first);

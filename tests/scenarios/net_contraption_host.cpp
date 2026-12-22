@@ -3,6 +3,7 @@
 // stops the drive lifts it again and finishes. Same part indices and items throughout, one drive, no body left over.
 // (--host; needs a GameNetworkingSockets build, else one SKIP check passes. Hosting is stopped first so the drive can lift.)
 #include "scenario.h"
+#include "buildtool.h"
 #include "contraption.h"
 #include "factory.h"
 #include "hostserver.h"
@@ -66,6 +67,38 @@ bool Synced(ScenarioCtx& c, NetClient& n) {
     if (c.clock - S.t0 > 50.0) c.fail(TextFormat("bob not in the game after 50 s (%s)", NetClient_StateName(n.state)));
     return false;
 }
+// Offline: build the drive with its load and wait until it is in the air.
+bool LiftStep(ScenarioCtx& c) {
+    c.waitingFor("an idle world");
+    if (S.plotId == 0) {
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        if (!Host_Listening()) { Scenario_NotListening(c); S.skip = true; return true; }
+        Host_Stop();
+        const Vector3 feet = c.body->toLocalD(player.position).toFloat();
+        if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+        Plot* p = c.body->plots->plotFor(feet, 0.0f, true);
+        S.plotId = p->id;
+        S.base = p->cellAt(p->toPlot(feet));
+        S.base.x += 3; S.base.y += 2; // (clear of the ground)
+        const Int3 b = S.base;
+        const int piston = p->place({ PartType::Piston, b, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+        S.kiln = p->place(RotationPlot_PartAt(PartType::Kiln, { b.x + 1, b.y, b.z }, 0));
+        S.chest = p->place(RotationPlot_PartAt(PartType::Chest, { b.x + 3, b.y, b.z }, 0));
+        if (!c.check("piston, kiln and chest placed", piston >= 0 && S.kiln >= 0 && S.chest >= 0)) return true;
+        Factory::Sync(c.world);
+        Factory::WaitTicks(3);
+        Factory::Insert(c.body->id, S.plotId, S.chest, "iron_ingot", 40);
+        Factory::Insert(c.body->id, S.plotId, S.kiln, "clay", 40);
+        Factory::InsertFuel(c.body->id, S.plotId, S.kiln, "coal", 20);
+        Factory::WaitTicks(40);
+        Contraption r;
+        if (!c.check("the drive registers", Contraption_Assemble(*p, c.body->netId, piston, r))) return true;
+        S.shaft = p->place({ PartType::Shaft, { b.x, b.y, b.z - 1 }, 0, 0 });
+        S.parts = p->partCount();
+        return false;
+    }
+    return !Contraption_All().empty() && Contraption_All()[0].progress > 100;
+}
 }
 
 SCENARIO("net/contraption-host") {
@@ -74,37 +107,7 @@ SCENARIO("net/contraption-host") {
     s.args = { "--host", "saves/scenario-net-contraption-host.sav", "--port", std::to_string(kPort) };
     s.timeout = 240.0;
     s.realTime = true; // (#1972) joins over real sockets
-    s.step("offline: a piston lifts a kiln and a chest", 60.0, [](ScenarioCtx& c) {
-        c.waitingFor("an idle world");
-        if (S.plotId == 0) {
-            if (c.T < 1.0 || !WorldIdle()) return false;
-            if (!Host_Listening()) { Scenario_NotListening(c); S.skip = true; return true; }
-            Host_Stop();
-            const Vector3 feet = c.body->toLocalD(player.position).toFloat();
-            if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
-            Plot* p = c.body->plots->plotFor(feet, 0.0f, true);
-            S.plotId = p->id;
-            S.base = p->cellAt(p->toPlot(feet));
-            S.base.x += 3; S.base.y += 2; // (clear of the ground)
-            const Int3 b = S.base;
-            const int piston = p->place({ PartType::Piston, b, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
-            S.kiln = p->place(RotationPlot_PartAt(PartType::Kiln, { b.x + 1, b.y, b.z }, 0));
-            S.chest = p->place(RotationPlot_PartAt(PartType::Chest, { b.x + 3, b.y, b.z }, 0));
-            if (!c.check("piston, kiln and chest placed", piston >= 0 && S.kiln >= 0 && S.chest >= 0)) return true;
-            Factory::Sync(c.world);
-            Factory::WaitTicks(3);
-            Factory::Insert(c.body->id, S.plotId, S.chest, "iron_ingot", 40);
-            Factory::Insert(c.body->id, S.plotId, S.kiln, "clay", 40);
-            Factory::InsertFuel(c.body->id, S.plotId, S.kiln, "coal", 20);
-            Factory::WaitTicks(40);
-            Contraption r;
-            if (!c.check("the drive registers", Contraption_Assemble(*p, c.body->netId, piston, r))) return true;
-            S.shaft = p->place({ PartType::Shaft, { b.x, b.y, b.z - 1 }, 0, 0 });
-            S.parts = p->partCount();
-            return false;
-        }
-        return !Contraption_All().empty() && Contraption_All()[0].progress > 100;
-    });
+    s.step("offline: a piston lifts a kiln and a chest", 60.0, LiftStep);
     s.step("hosting starts mid-move; bob joins", 60.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         if (!Host_Listening()) {
@@ -117,7 +120,7 @@ SCENARIO("net/contraption-host") {
         c.check("bob fetched the world's plots", S.bob.syncEntriesDone > 0 && S.bob.syncEntriesDone == S.bob.syncEntriesWanted);
         OnPlot(c, "bob joined", 0);
         NetClient_Disconnect(S.bob);
-        S.t0 = c.clock;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("bob rejoins", 60.0, [](ScenarioCtx& c) {
@@ -135,6 +138,74 @@ SCENARIO("net/contraption-host") {
         c.waitingFor("the piston out");
         if (Contraption_All().empty() || Contraption_All()[0].state != kContraptionIdle || Contraption_All()[0].progress != kPistonStroke) return false;
         OnPlot(c, "landed", 2);
+        return true;
+    });
+}
+
+// net/contraption-host-filled (#5426): the kiln's cell is filled before the game is hosted, so the load stays lifted and a
+// client is sent the plot without it. Once the cell is freed the load lands, and the client's copy of the plot (its plot
+// as synced plus the edits it is then sent) holds the same parts at the same indices as the host's.
+namespace {
+struct Filled { int blocker = -1; Plot copy; } F;
+}
+
+SCENARIO("net/contraption-host-filled") {
+    s.tags = { "multiplayer", "net" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--host", "saves/scenario-net-contraption-host-filled.sav", "--port", std::to_string(kPort) };
+    s.timeout = 240.0;
+    s.realTime = true; // (#1972) joins over real sockets
+    s.step("offline: a piston lifts a kiln and a chest", 60.0, LiftStep);
+    s.step("the kiln's cell is filled, hosting starts, bob joins", 60.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        if (!Host_Listening()) {
+            F.blocker = PlotOf(c)->place({ PartType::Shaft, { S.base.x + 1, S.base.y, S.base.z }, 0, 0 });
+            if (!c.check("the cell is filled", F.blocker >= 0)) return true;
+            std::string status;
+            if (!c.check("hosting starts", Host_Start(kPort, status), status)) return true;
+            S.bob.keepPlotLog = true;
+        }
+        if (!Synced(c, S.bob)) return false;
+        c.eq("the load is still lifted", LiftedBodies(c), 1);
+        const Plot* p = PlotOf(c); // bob's copy is built from the host plot, not the synced blob: every slot, the lifted ones empty
+        for (int i = 0; i < (int)p->parts.size(); ++i)
+            if (p->parts[i].type != PartType::Count) F.copy.putAt(i, p->parts[i]);
+        F.copy.parts.resize(p->parts.size(), Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
+        S.bob.plotLog.clear();
+        PlotOf(c)->remove(F.blocker);
+        Host_BroadcastPartEdits(*c.body, *PlotOf(c), { PartEdit{ true, F.blocker, {} } });
+        S.t0 = 0.0;
+        return true;
+    });
+    s.step("the load lands and bob is told", 60.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        RealTime(); NetClient_Update(S.bob);
+        c.waitingFor("the load down");
+        if (LiftedBodies(c) != 0) { S.t0 = c.clock; return false; }
+        if (S.bob.plotLog.size() < 3 && c.clock - S.t0 < 5.0) return false; // the freed cell, the kiln, the chest
+        for (const MsgPlotEdit& e : S.bob.plotLog) {
+            if (e.plot != S.plotId) continue;
+            if (e.op == NetPartOp::Place) F.copy.place({ (PartType)e.part.type, { e.part.x, e.part.y, e.part.z }, e.part.orient, e.part.material });
+            else if (e.op == NetPartOp::Remove) F.copy.remove((int)e.partIndex);
+        }
+        const Plot* p = PlotOf(c);
+        const int kiln = p->partAt({ S.base.x + 1, S.base.y, S.base.z }), chest = p->partAt({ S.base.x + 3, S.base.y, S.base.z });
+        c.check("the host has the kiln and the chest back", kiln >= 0 && chest >= 0);
+        c.eq("bob: the kiln, at the host's index", F.copy.partAt({ S.base.x + 1, S.base.y, S.base.z }), kiln);
+        c.eq("bob: the chest, at the host's index", F.copy.partAt({ S.base.x + 3, S.base.y, S.base.z }), chest);
+        c.eq("bob: as many parts as the host", F.copy.partCount(), p->partCount());
+        c.eq("bob: as many part slots as the host", (double)F.copy.parts.size(), (double)p->parts.size());
+        Factory::Sync(c.world);
+        Factory::WaitTicks(3);
+        Factory::View(c.body->id, S.plotId, chest);
+        Factory::WaitTicks(2);
+        c.eq("iron ingots in the chest", Count(Factory::View(c.body->id, S.plotId, chest).inSlots, "iron_ingot"), 40);
+        Factory::View(c.body->id, S.plotId, kiln);
+        Factory::WaitTicks(2);
+        const MachineView v = Factory::View(c.body->id, S.plotId, kiln);
+        c.between("clay plus bricks/2 in the kiln", Count(v.inSlots, "clay") + Count(v.outSlots, "brick") / 2, 39, 40);
+        NetClient_Disconnect(S.bob);
+        Host_Stop();
         return true;
     });
 }
