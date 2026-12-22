@@ -22,6 +22,10 @@ or something changed); when zoomed and still it re-selects at most 10 times a se
 15 m/s until back under 10 m/s (`--lod-fast F`), `preloadRadius` 300 m (`--preload R`), `cacheVertices` 8 << 20 and
 `cacheNodes` 40,000 (`--cache-verts M`, in millions). LOD selection stays distance-based (`terrain.decisions-streaming-gpu`).
 
+**Sliced selection** (#5302, `RAYLIBGAME_LOD_SLICE=1`, default off; `src/engine/lodslice.h`). While `lodSettings.fast`
+and not zoomed or just after a camera jump, a body's selection runs one part a frame: collect and requests, draw list,
+free/evict sweep. The parts hand on node keys only; the previous draw list stays until the draw-list part.
+
 **Requests.** At most 96 new requests a frame, nearest and coarsest first (#258). `RequestNode(p, key, priority)`
 bumps the node's requested version and queues a `JobTag::ChunkPrep` job. With the GPU path, the worker builds the
 height grid, island list and cave segment list and submits a `GpuBlockJob`; its `done` queues a `JobTag::ChunkMesh`
