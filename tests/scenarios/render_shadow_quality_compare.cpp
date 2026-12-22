@@ -4,7 +4,7 @@
 // shadow maps at all). "cave-high" / "cave-minimal": inside a cave under the start by day. "room-high" / "room-minimal":
 // inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide).
 // "shaft-high" / "shaft-minimal": down a 3 x 3 m shaft dug 10 m deep. Water is poured in the cave, the room's floorless half
-// and the shaft. "shaftparts-*": a hornhide on a block ledge 6 m down that shaft. "roofedge-*": blocks and micro blocks from
+// and the shaft. "shaftparts-*": a hornhide on a block ledge 8 m down that shaft. "roofedge-*": blocks and micro blocks from
 // under an open-sided roof out into the open. "wallparts-*": blocks and micro blocks touching and 2.5 m out from a plain 5 m
 // wall, no roof, the sun on their side of it. "forest-noon-*" / "forest-dusk-*": the densest old-growth patch near the start with the sun 70 and 4 degrees
 // up (the other views: 25). Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
@@ -84,8 +84,8 @@ void BuildRoom(ScenarioCtx& c, Vector3 spot) {
         Animals_TestPin(Animals_Count() - 1, At(2.0f, 1.0f, -3.0f), Vector3Normalize(Vector3Subtract(At(0, 0, 0), At(1, 0, 0))));
 }
 
-// A ledge of blocks 6 m down the shaft with a hornhide on it: deep enough that the sun maps shade it, shallow enough that the
-// parts' own sun share alone would not.
+// A ledge of blocks 8 m down the shaft with a hornhide on it: deep enough that the sun maps shade it and that Minimal's gate
+// (parts.fs: none from ~7 m under ground) takes the ledge's sun.
 void BuildShaftLedge(ScenarioCtx& c, Vector3 spot, Vector3 forward) {
     if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
     Plot* plot = c.body->plots->plotFor(spot, 0.0f, true);
@@ -182,17 +182,17 @@ SCENARIO("render/shadow-quality-compare") {
         const float x = 14.0f, h = f.elevation(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ay, x))));
         BuildRoom(c, Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ay, x))), f.radius + h));
         // A 3 x 3 m shaft, 10 m down, 14 m the other way.
+        const float top = f.radius + f.elevation(Vector3Normalize(Pt(0.0f, -14.0f, 0.0f))) - r0; // the ground at the shaft
         TerrainEdit e{};
-        e.center = Pt(0.0f, -14.0f, -3.5f);
+        e.center = Pt(0.0f, -14.0f, top - 3.5f);
         e.carve = true; e.box = true; e.half = { 1.5f, 1.5f, 6.5f };
         e.ax = ax; e.ay = ay; e.az = Vector3Normalize(e.center);
         e.radius = Vector3Length(e.half);
         ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
-        S.shaftWater = Pt(0.0f, -14.0f, -8.5f);
-        S.shaft = { Pt(-3.0f, -14.0f, 2.0f), Pt(1.0f, -14.0f, -8.0f), S.home };
-        const float top = f.radius + f.elevation(Vector3Normalize(Pt(0.0f, -14.0f, 0.0f))) - r0; // the ground at the shaft
-        BuildShaftLedge(c, Pt(0.5f, -14.0f, top - 6.25f), Vector3Negate(ax));
-        S.shaftParts = { Pt(-1.2f, -14.0f, top + 4.0f), Pt(0.4f, -14.0f, top - 6.0f), S.home };
+        S.shaftWater = Pt(0.0f, -14.0f, top - 8.5f);
+        S.shaft = { Pt(-3.0f, -14.0f, top + 2.0f), Pt(1.0f, -14.0f, top - 8.0f), S.home };
+        BuildShaftLedge(c, Pt(0.5f, -14.0f, top - 8.25f), Vector3Negate(ax));
+        S.shaftParts = { Pt(-1.2f, -14.0f, top + 4.0f), Pt(0.4f, -14.0f, top - 8.0f), S.home };
         const Vector3 eave = Pt(-14.0f, 0.0f, 0.0f);
         BuildRoofEdge(c, Vector3Scale(Vector3Normalize(eave), f.radius + f.elevation(Vector3Normalize(eave))));
         const Vector3 wall = Pt(-16.0f, 16.0f, 0.0f); // behind the far view's eye
