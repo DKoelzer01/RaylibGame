@@ -300,7 +300,9 @@ int Research_GrantNote(ResearchState& s, const std::string& id, int units) {
     const int need = NeedUnits(*n);
     const int cap = (int)(need * (n->core ? 0.25 : 0.5)); // (#1614 Q6) notes contribute at most this fraction
     int& have = s.progress[id];
-    const int take = std::min(units, std::max(0, cap - have));
+    const auto b = s.boosted.find(id); // (#3666) boosts have their own cap; they don't use up the notes'
+    const int own = have - (b == s.boosted.end() ? 0 : b->second);
+    const int take = std::max(0, std::min({ units, cap - own, need - have }));
     have += take;
     return take;
 }
@@ -516,6 +518,19 @@ TEST(Research, BoostsAndInsightShareOneCapPerNode) {
     s.progress["electricity"] = 38;
     EXPECT_EQ(Research_AddInsight(s, 1.0).size(), 1u);
     EXPECT_TRUE(s.Done("electricity"));
+}
+
+// (#3666) Units from a boost or insight do not count against the notes' own cap.
+TEST(Research, ABoostedNodeStillTakesItsNotes) {
+    ASSERT_TRUE(Research_Load());
+    ResearchState s; // core "wire_drawing": 20 units, both caps are 5
+    EXPECT_EQ(Research_Boost(s, "wire_drawing", 999), 5);
+    EXPECT_EQ(Research_GrantNote(s, "wire_drawing", 999), 5);
+    EXPECT_EQ(s.progress.at("wire_drawing"), 10);
+    EXPECT_EQ(Research_GrantNote(s, "wire_drawing", 999), 0) << "at the notes' cap";
+    s.progress["wire_drawing"] = 19;
+    s.boosted["wire_drawing"] = 19;
+    EXPECT_EQ(Research_GrantNote(s, "wire_drawing", 999), 1) << "no more than the node still needs";
 }
 
 // (#1614) Note ids name nodes; a note grants 10% of the node's units, up to Research_GrantNote's cap.
