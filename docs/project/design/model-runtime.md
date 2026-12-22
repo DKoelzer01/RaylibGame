@@ -120,7 +120,7 @@ All step issues open on 2026-12-08. code_grep on staging 770d59b8 finds no `llm.
 | 3 | Tokenizer | #3118 | core, M | 2 | open |
 | 4 | f32 reference and scalar twin forward pass, greedy decode | #3119 | core, M | 2, 3 | Forward pass landed (PR #3243); both goldens landed (see "Step 4 status") |
 | 5 | AVX2 and AVX-512/VNNI kernels, row-chunk pool; llama.cpp comparison (baseline, not a gate) | #3120 | core, M | 4 | kernels, dispatch, pool, `llmrun bench` in review (see "Step 5 status") |
-| 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | compiler, masks, sampler and the masked decode loop in review (see "Step 6 status") |
+| 6 | Grammar compiler and constrained sampler | #3121 | core, M | 4 | Landed; compiler, masks and sampler (PR #3326), masked decode loop (PR #3370), DFA mask (PR #3390) (see "Step 6 status") |
 | 7a | Scheduler, queue, deadlines, cancellation, heartbeat | #3122 | core, S | 5 | Landed; llm_sched.cpp, tests LlmSchedTest.* (priority order, chunked prompts, cancel, deadlines, heartbeat, KV budget) |
 | 7b | Two-segment KV with shared persona prefixes (Q8) | #3123 | core, S | 7a | Landed; llm_prefix_cache.cpp (LlmPrefixCache.*) and shared prefixes in llm_sched.cpp (LlmSchedTest.SharedPrefixCountedOnce, SharedPrefixMatchesFresh) |
 | 8 | LoRA adapters, `.rba` format | #3124 | core, S | 5 | Landed; .rba format and adapters in llm_adapter.cpp / llm_lora.cpp (LlmLora.RbaRoundTrip, LlmLora.AddMatchesManual, LlmLora.AbsentAdapterLeavesYUnchanged); golden vs llama.cpp on a synthetic adapter (LlmLoraGolden.Qwen3MatchesLlamaCpp, see "Step 4 status") |
