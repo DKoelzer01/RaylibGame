@@ -1116,6 +1116,7 @@ uint64_t Coupled::stateHash() const {
 #include <gtest/gtest.h>
 #include <cmath>
 #include <cstdio>
+#include <future>
 
 namespace {
 using namespace swe;
@@ -2003,7 +2004,9 @@ AtLimitResult ShareLakeAtLimit(Bed3 bed, int64_t lvl, int64_t bump, int seconds,
     return r;
 }
 
-TEST(Swe3Share, DeepLakesAtCflLimitSettle) {
+// Switched off by the Planner's order (board 6659), limits unchanged: the target of #5363. Deep lakes keep a slow roller past
+// 60 s without shares too; turn this on again with that fix. Until then the gate is the next test.
+TEST(Swe3Share, DISABLED_DeepLakesAtCflLimitSettle) {  // #5363
     for (Bed3 bed : { Bed3::Thin, Bed3::Random, Bed3::Slope })
         for (int64_t lvl : { 5200000ll, 6200000ll, 8200000ll, 10200000ll }) {
             const AtLimitResult r = ShareLakeAtLimit(bed, lvl, 500000, 60);
@@ -2013,6 +2016,66 @@ TEST(Swe3Share, DeepLakesAtCflLimitSettle) {
             EXPECT_GE(r.minLim, 12500);
             EXPECT_EQ(r.mass, 0);
         }
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20).hash;
+    EXPECT_EQ(ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20, &js8).hash, h1) << "8 threads";
+}
+
+// Gate (#5334 slice 1, until #5363 is fixed): shares add nothing to the roller deep lakes have without them. Each lake above
+// beside the same cells, level and bump with every share taken away, stepped with the very same substeps (the share lake's
+// CFL limit): at 60 s at most 1.25 x its speed, or under 0.01 m/s; at 120 s under 0.01 m/s. Never widen the 1.25.
+struct LakePair { double share60, share120, whole60, whole120; int64_t minLim, mass; };
+double MaxSpeed(const Cells& c) {
+    double v = 0;
+    for (int k = 0; k < c.nz(); ++k)
+        for (int j = 0; j < c.ny(); ++j)
+            for (int i = 0; i < c.nx(); ++i)
+                if (c.fillUm(i, j, k) >= 10000) v = std::max(v, Speed3(c, i, j, k));
+    return v;
+}
+LakePair ShareLakeBesideWhole(Bed3 bed, int64_t lvl) {
+    const Config3 cfg = C3(20, 12, (int)(lvl / 1000000) + 2);
+    Cells a(cfg), b(cfg);
+    LakeBed(a, bed);
+    LakeBed(b, bed);
+    for (int k = 0; k < b.nz(); ++k)
+        for (int j = 0; j < b.ny(); ++j)
+            for (int i = 0; i < b.nx(); ++i)
+                if (b.shareUm(i, j, k) > 0) b.setShareUm(i, j, k, 0);
+    for (Cells* c : { &a, &b }) { c->fillToLevelUm(lvl); Bump(*c, 500000); }
+    LakePair r{ 0, 0, 0, 0, INT64_MAX, 0 };
+    int64_t t = 0;
+    for (int until : { 60, 120 }) {
+        while (t < until * 1000000ll) {
+            const int64_t d = a.cflLimitUs();
+            r.minLim = std::min(r.minLim, d);
+            a.substep(d);
+            b.substep(d);
+            t += d;
+            r.mass = std::max<int64_t>({ r.mass, std::llabs(a.massErrorUm()), std::llabs(b.massErrorUm()) });
+        }
+        (until == 60 ? r.share60 : r.share120) = MaxSpeed(a);
+        (until == 60 ? r.whole60 : r.whole120) = MaxSpeed(b);
+    }
+    return r;
+}
+
+TEST(Swe3Share, DeepLakesAtCflLimitNoWorseThanWholeCells) {
+    struct Case { Bed3 bed; int64_t lvl; std::future<LakePair> r; };
+    std::vector<Case> cases;
+    for (Bed3 bed : { Bed3::Thin, Bed3::Random, Bed3::Slope })
+        for (int64_t lvl : { 5200000ll, 6200000ll, 8200000ll, 10200000ll })
+            cases.push_back({ bed, lvl, std::async(std::launch::async, ShareLakeBesideWhole, bed, lvl) });
+    for (Case& q : cases) {
+        const LakePair r = q.r.get();
+        std::printf("[ swe3 ] lake pair %4.1f m, %-15s, 0.5 m bump, substeps from %lld us: |v| at 60 s %.4f with shares, %.4f without; "
+                    "at 120 s %.4f, %.4f m/s\n", q.lvl * 1e-6, kBed3[(int)q.bed], (long long)r.minLim, r.share60, r.whole60, r.share120, r.whole120);
+        EXPECT_LT(r.share60, std::max(0.01, 1.25 * r.whole60)) << q.lvl << " " << kBed3[(int)q.bed];
+        EXPECT_LT(r.share120, 0.01) << q.lvl << " " << kBed3[(int)q.bed];
+        EXPECT_GE(r.minLim, 12500);
+        EXPECT_EQ(r.mass, 0);
+    }
     JobSystem js4(4), js8(8);
     const uint64_t h1 = ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20).hash;
     EXPECT_EQ(ShareLakeAtLimit(Bed3::Random, 10200000, 500000, 20, &js4).hash, h1) << "4 threads";
