@@ -75,11 +75,12 @@ void ApplyInventoryDelta(Inventory& inv, const MsgInventoryDelta& d) {
 extern const char* kGameVersion; // "<branch> <commit>" (#501)
 #include "buildcommit.h"
 
-// #3550: inflate one SyncData entry, capped at the stored size; a rejected stream leaves plain empty.
+// #3550: inflate one SyncData entry to exactly its stored size; anything else leaves plain empty.
 static void SyncInflate(const std::vector<uint8_t>& buf, uint32_t storedSize, std::vector<uint8_t>& plain) {
     plain.clear();
     if (buf.empty()) return;
     InflateChecked(buf.data(), (int)buf.size(), (int)std::min<uint32_t>(storedSize, 0x3FFFFFFFu), plain);
+    if (plain.size() != storedSize) plain.clear();
 }
 
 namespace {
@@ -152,27 +153,36 @@ namespace {
         if (outcome & 4) return "You block the " + name;
         return "";
     }
-    static void NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
-        if (dm.hitFx == 0) return;
-        Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
-        if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
-            if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
-        const int ai = dm.sourceId ? Animals_FindNet(dm.sourceId) : -1;
-        if (ai < 0) return;
-        const auto sp = Animals_SpeciesOf(ai);
-        if (sp.second.empty()) return;
+    // (#3907) The caption of a creature's strike, as the host's (animals.cpp): missed, turned aside (melee kinds only) or landed; "" none.
+    static std::string HitMeleeCaption(const MsgDamage& dm, const std::string& name, const std::string& sayHit) {
+        if (dm.hitFx == 4) return name + " misses";
+        const bool melee = dm.kind == (uint8_t)DamageKind::Bite || dm.kind == (uint8_t)DamageKind::Melee;
+        if (dm.hitFx != 1) return melee ? HitTurnedCaption(dm.outcome, name) : std::string(); // (#4021) turned aside reads by caption too; never a toast
+        return name + " " + (!sayHit.empty() ? sayHit : std::string(dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you"));
+    }
+    // The hit's sound and shove and its caption (returned; "" none).
+    static std::string NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
+        if (dm.hitFx == 0) return "";
+        if (dm.hitFx != 4) { // (#3907) a miss is a caption only
+            Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
+            if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
+                if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
+        }
         DVec3 at{};
         if (Planetoid* sb = Planetoid::findNet(dm.body)) at = sb->toWorldD(dm.local); // the host's e.source place
-        if (dm.hitFx != 1) { // (#4021) turned-aside reads by caption too, as the host's (animals.cpp:2359-2361); never a toast
-            if (dm.kind == (uint8_t)DamageKind::Bite || dm.kind == (uint8_t)DamageKind::Melee) { // melee kinds (animals.cpp:2333); a thrown shot's caption names the shot, which MsgDamage cannot carry
-                const std::string line = HitTurnedCaption(dm.outcome, sp.second);
-                if (!line.empty()) Subtitles_Event(line, true, &at, Audio_GetListener());
-            }
-            return;
+        std::string line;
+        if (dm.shot != 0) // (#3907) a shot names itself: it reads even if its thrower is not mirrored here
+            line = Animals_ShotCaption(dm.shot, (dm.outcome & 1) != 0, (dm.outcome & 2) != 0, (dm.outcome & 4) != 0);
+        else {
+            const int ai = dm.sourceId ? Animals_FindNet(dm.sourceId) : -1;
+            if (ai < 0) return "";
+            const auto sp = Animals_SpeciesOf(ai);
+            if (sp.second.empty()) return "";
+            const CreatureSpec* cs = Creature_Spec(sp.first);
+            line = HitMeleeCaption(dm, sp.second, cs ? cs->sayHit : std::string());
         }
-        const CreatureSpec* cs = Creature_Spec(sp.first);
-        const std::string line = cs && !cs->sayHit.empty() ? cs->sayHit : (dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you");
-        Subtitles_Event(sp.second + " " + line, true, &at, Audio_GetListener());
+        if (!line.empty()) Subtitles_Event(line, dm.hitFx != 4, &at, Audio_GetListener()); // (a miss is not important, as the host's)
+        return line;
     }
     // (#3907) The victim's floating number from the server's hit: nothing when nothing was dealt or the hit was turned
     // aside (parried bit 1, dodged bit 2); else Split scales dealt across the two components and Taken floats them.
@@ -187,6 +197,8 @@ namespace {
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
+        // (#4758) SyncIndex is on the streaming lane: it can overtake the Welcome (lane 0), so it waits for it.
+        if (c.state == NetClient::State::AwaitingWelcome && kind == NetMsg::SyncIndex) { c.syncHeld.push_back(m); return; }
         if (c.syncHold && (kind == NetMsg::SyncIndex || kind == NetMsg::SyncData || kind == NetMsg::SyncDone || kind == NetMsg::Plants || kind == NetMsg::FarmFields || kind == NetMsg::Claims)) { c.syncHeld.push_back(m); return; } // (#776; #335: plants and fields need the bodies too)
         NetReader r(m.data.data() + (m.data.empty() ? 0 : 1), m.data.empty() ? 0 : m.data.size() - 1);
         switch (kind) {
@@ -234,6 +246,13 @@ namespace {
             }
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
             case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) { c.chat.push_back(m); if (c.chat.size() > 64) c.chat.pop_front(); } return; } // (#326)
+            case NetMsg::VoiceChat: { // (#3134) a nearby player's voice frame
+                MsgVoiceChat m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                ++c.voiceMsgs;
+                c.voice.push_back(std::move(m)); if (c.voice.size() > 64) c.voice.pop_front();
+                return;
+            }
             case NetMsg::Roster: {
                 MsgRoster ro;
                 if (c.state != NetClient::State::Joined || !NetRead(r, ro)) return;
@@ -263,7 +282,7 @@ namespace {
                 Planetoid* p = Planetoid::findNet(t.body);
                 if (!p) return;
                 TerrainEdit e{};
-                e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint;
+                e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint; e.maxTier = t.maxTier;
                 e.carve = (t.flags & 1) != 0; e.fill = (t.flags & 2) != 0; e.box = (t.flags & 4) != 0; e.softOnly = (t.flags & 8) != 0; e.till = (t.flags & 16) != 0; e.unfill = (t.flags & 32) != 0;
                 if (e.box) {
                     e.half = { t.hx, t.hy, t.hz };
@@ -434,7 +453,13 @@ namespace {
             case NetMsg::Damage: { // (#334 slice 2) a hit on our player (an animal's bite): the damage here (shield, health), the shove the server's
                 MsgDamage dm;
                 if (c.state != NetClient::State::Joined || !NetRead(r, dm)) return;
+                if (dm.hitFx == 4) { // (#3907) a strike that missed: its caption, nothing of a hit
+                    ++c.missesHeard;
+                    if (gNetRole == NetRole::Client) { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
+                    return;
+                }
                 ++c.damageTaken;
+                c.lastDamageShot = dm.shot;
                 c.lastDamage = dm.amount;
                 c.lastDamageDealt = dm.dealt; c.lastDamageType = dm.type; c.lastDamageExtraType = dm.extraType;
                 c.lastDamageExtraAmount = dm.extraAmount; c.lastDamageOutcome = dm.outcome;
@@ -781,7 +806,7 @@ void NetClient_Update(NetClient& c) {
         for (const MsgInventoryDelta& d : c.pendingInventory) ApplyInventoryDelta(*c.inventory, d);
         c.pendingInventory.clear();
     }
-    if (!c.syncHold && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
+    if (!c.syncHold && c.state != NetClient::State::AwaitingWelcome && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
         std::vector<NetMessage> held;
         held.swap(c.syncHeld);
         for (const NetMessage& m : held) OnMessage(c, m);
@@ -897,6 +922,26 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
             const DVec3 d = c.history.front().local - c.own.local;
             c.lastError = d.length();
             if (GetTime() >= c.respawnGraceUntil) c.worstError = std::max(c.worstError, c.lastError); // (#828: not around a death's respawn)
+            if (c.lastError > kBigCorrection && !c.bigCorrectionLogged) { // (#797)
+                c.bigCorrectionLogged = true;
+                const DVec3 mine = c.history.front().local;
+                // The predicted step nearest to where the host has us: a host copy that is only late or early matches one.
+                uint32_t nearTick = c.history.front().tick; double nearDist = c.lastError;
+                for (const NetPredicted& h : c.history) {
+                    const double e = (h.local - c.own.local).length();
+                    if (e < nearDist) { nearDist = e; nearTick = h.tick; }
+                }
+                printf("join: big correction (#797): %.3f m at ackInput %u (server tick %u, client tick %u, %zu unacked, body %llu, flags %u, respawn grace %d)\n",
+                       c.lastError, c.own.ackInput, c.own.tick, c.tick, c.history.size() - 1, (unsigned long long)c.own.body,
+                       (unsigned)c.own.flags, (int)(GetTime() < c.respawnGraceUntil));
+                printf("join: big correction (#797): predicted %.3f %.3f %.3f, host %.3f %.3f %.3f; nearest unacked prediction to host: tick %u at %.3f m\n",
+                       mine.x, mine.y, mine.z, c.own.local.x, c.own.local.y, c.own.local.z, nearTick, nearDist);
+                printf("join: big correction (#797): previous ack %u (server tick %u): predicted %.3f %.3f %.3f, host %.3f %.3f %.3f\n",
+                       c.prevAckInput, c.prevAckTick, c.prevAckPredicted.x, c.prevAckPredicted.y, c.prevAckPredicted.z,
+                       c.prevAckHost.x, c.prevAckHost.y, c.prevAckHost.z);
+                fflush(stdout);
+            }
+            c.prevAckInput = c.own.ackInput; c.prevAckTick = c.own.tick; c.prevAckHost = c.own.local; c.prevAckPredicted = c.history.front().local;
             c.history.pop_front(); // acknowledged
             if (c.lastError > kReconcileError) {
                 ++c.corrections;
@@ -1116,6 +1161,13 @@ uint32_t NetClient_RequestMicro(NetClient& c, const Planetoid& body, const Plot&
     return q.seq;
 }
 
+bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t talk) { // (#3134)
+    if (c.state != NetClient::State::Joined || !c.conn || !opus || len <= 0 || (size_t)len > kNetVoiceOpusMax || talk > kNetVoiceEnd) return false;
+    NetWriter w; NetWrite(w, MsgVoiceChat{ 0, ++c.voiceSeq, talk, std::vector<uint8_t>(opus, opus + len) });
+    Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+    return true;
+}
+
 void NetClient_SendChat(NetClient& c, const std::string& text) {
     if (c.state != NetClient::State::Joined || text.empty()) return;
     SendMsg(c, MsgChat{ 0, text.substr(0, 256) });
@@ -1321,6 +1373,9 @@ void NetClient_UseItem(NetClient& c, const std::string& item) {
     if (c.state != NetClient::State::Joined || item.empty()) return;
     SendMsg(c, MsgUseItem{ item });
 }
+void NetClient_Study(NetClient& c, const MsgStudy& m) {
+    if (c.state == NetClient::State::Joined) SendMsg(c, m);
+}
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]) { // (#800)
     if (c.state != NetClient::State::Joined || body.empty()) return;
     MsgBedUse b; b.body = body; b.plot = plot;
@@ -1444,7 +1499,7 @@ TEST(NetClientHitFx, TurnedHitsReadByTheHostsCaptions) {
     EXPECT_EQ(HitTurnedCaption(0, "boar"), "") << "a landed hit is not one of the three";
 }
 
-// #3550: a SyncData entry inflates capped at its stored size; an over-cap result leaves plain empty.
+// #3550: a SyncData entry inflates to exactly its stored size; a short or over-long result leaves plain empty.
 TEST(NetClientSync, SyncInflateCapsAtTheStoredSize) {
     std::vector<unsigned char> raw(2048);
     for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)(i * 3 + 11);
@@ -1457,9 +1512,36 @@ TEST(NetClientSync, SyncInflateCapsAtTheStoredSize) {
     EXPECT_EQ(plain, raw); // a valid stream round-trips
     SyncInflate(buf, 16, plain);
     EXPECT_TRUE(plain.empty()) << "over the stored-size cap";
+    SyncInflate(buf, (uint32_t)raw.size() + 1, plain);
+    EXPECT_TRUE(plain.empty()) << "short of the stored size";
     SyncInflate(std::vector<uint8_t>(), 64, plain);
     EXPECT_TRUE(plain.empty()) << "empty entry";
     MemFree(comp);
+}
+
+// #3550: damaged SyncData bytes and stored sizes: the entry is exact or empty, with no large allocation.
+#include "fuzz_util.h"
+TEST(FuzzNet, DamagedSyncEntriesStayBounded_3550) {
+    std::vector<unsigned char> raw(40000);
+    for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)((i * 7) ^ (i >> 5));
+    int z = 0;
+    unsigned char* comp = CompressData(raw.data(), (int)raw.size(), &z);
+    ASSERT_TRUE(comp != nullptr && z > 0);
+    const std::vector<uint8_t> valid(comp, comp + z);
+    MemFree(comp);
+    const int iters = Fuzz::Iterations(2000);
+    const uint32_t seed = Fuzz::Seed(3550);
+    for (int i = 0; i < iters; ++i) {
+        std::mt19937 rng = Fuzz::RngFor(seed, i);
+        const std::vector<uint8_t> m = Fuzz::MutateBytes(valid, rng);
+        const std::vector<uint8_t> buf(m.begin(), m.end()); // no spare capacity: ASan sees a read past the end
+        const uint32_t sizes[] = { (uint32_t)raw.size(), (uint32_t)raw.size(), 1u, (uint32_t)raw.size() + 1, (uint32_t)rng(), 0xFFFFFFFFu };
+        const uint32_t stored = sizes[rng() % 6];
+        std::vector<uint8_t> plain;
+        const std::string why = Fuzz::Guarded((size_t)65 << 20, [&] { SyncInflate(buf, stored, plain); });
+        ASSERT_EQ(why, "") << "iteration " << i << ", seed " << seed;
+        ASSERT_TRUE(plain.empty() || plain.size() == stored) << "iteration " << i << ", seed " << seed;
+    }
 }
 #endif
 
@@ -1588,6 +1670,20 @@ TEST(NetClientWelcome, JoinedClientTakesTheWelcomesDifficulty) {
     EXPECT_EQ(worldDifficulty, 2);
     gNetRole = savedRole; worldDifficulty = savedDiff;
 }
+// (#4758) A SyncIndex page that arrives before the Welcome (its own lane) is kept and handled once joined.
+TEST(NetClientWelcome, ASyncIndexThatOvertakesTheWelcomeIsNotLost) {
+    NetClient c; c.state = NetClient::State::AwaitingWelcome;
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    MsgSyncIndex x; x.snapshot = 7; x.page = 0; x.pages = 2; x.total = 1; // (one page of two: no SyncWant yet)
+    deliver(x);
+    EXPECT_EQ(c.syncHeld.size(), 1u);
+    deliver(MsgWelcome{});
+    ASSERT_EQ(c.state, NetClient::State::Joined);
+    NetClient_Update(c); // (no transport here: it replays what was held, then finds the link gone)
+    EXPECT_TRUE(c.syncHeld.empty());
+    EXPECT_EQ(c.syncSnapshot, 7u);
+    EXPECT_EQ(c.syncPagesGot, 1);
+}
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -1658,6 +1754,32 @@ TEST(NetClientDamage, TheMirrorRecordsTheServersHit) {
     EXPECT_EQ(c.lastDamageExtraType, (uint8_t)DamageType::Cold);
     EXPECT_EQ(c.lastDamageOutcome, 4);
     EXPECT_TRUE(c.lastDamageBlocked);
+}
+
+// (#3907) A shot's caption names the shot, with no mirrored thrower; a miss and a melee hit read by the creature's name.
+TEST(NetClientDamage, ShotAndMissCaptions) {
+    Player pl; MsgDamage dm; dm.kind = (uint8_t)DamageKind::Projectile; dm.hitFx = 1; dm.shot = 2;
+    EXPECT_EQ(NetClient_ApplyHitFx(pl, dm, nullptr), "A spear hits you!");
+    dm.shot = 3; dm.hitFx = 3; dm.outcome = 1;
+    EXPECT_EQ(NetClient_ApplyHitFx(pl, dm, nullptr), "You parry a dart");
+    dm.shot = 1; dm.hitFx = 2; dm.outcome = 4;
+    EXPECT_EQ(NetClient_ApplyHitFx(pl, dm, nullptr), "Your shield takes a thrown stone");
+    MsgDamage miss; miss.hitFx = 4;
+    EXPECT_EQ(HitMeleeCaption(miss, "Thornback", "rams you"), "Thornback misses");
+    MsgDamage hit; hit.hitFx = 1; hit.kind = (uint8_t)DamageKind::Bite;
+    EXPECT_EQ(HitMeleeCaption(hit, "Wolf", ""), "Wolf bites you");
+}
+
+// (#3907) A miss is not a hit: it leaves the hit mirrors alone.
+TEST(NetClientDamage, AMissIsNotAHit) {
+    const NetRole saved = gNetRole; gNetRole = NetRole::Offline;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgDamage dm; dm.hitFx = 4;
+    NetWriter wr; NetWrite(wr, dm); NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    gNetRole = saved;
+    EXPECT_EQ(c.missesHeard, 1);
+    EXPECT_EQ(c.damageTaken, 0);
 }
 
 // (#3907) The victim's number: Split's parts when it landed; nothing when turned aside or nothing dealt.

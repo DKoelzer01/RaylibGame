@@ -7,7 +7,7 @@
 ^determinism/                 | Tools
 ^(fluid|water|frames)/        | Water
 ^(visual|light|fx|render|caves|terrain|worldgen|world|creatures|combat|gear|elites|tools|slides)/ | L&G
-^(factory|build|machines|research|magic|skills|craft|farm|recipes)/ | Progression
+^(factory|build|contraption|machines|research|magic|skills|craft|farm|recipes)/ | Progression
 ^progression/ | Progression
 ^building/ | Progression
 ^(rocket|space)/              | Space
