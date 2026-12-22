@@ -212,6 +212,7 @@ int Host_ItemCount(uint32_t session, const std::string& item);
 std::string Host_SessionUuid(uint32_t session); // (#1086) the player's id (from their Hello), for roles by identity; "" unknown
 double Host_SilenceLimit(bool joined, bool inGame); // (#1033) seconds of silence before a connection counts as gone
 bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp); // (#920 tests)
+bool Host_TestRespawn(Scene& world, uint32_t session); // (#5538 tests) a remote player respawns, as after a death
 bool Host_TestLook(uint32_t session, Vector3 forwardLocal); // (#2767 tests) a remote player's view direction, body-local (a scenario's client sends no input)
 bool Host_TestSetFood(uint32_t session, float food);                        // (#920 tests)
 bool Host_TestMagic(uint32_t session, float pool, int studiedTimes);           // (#2400 tests) sight, a full pool of that size and a study of "node:storm", sent at once

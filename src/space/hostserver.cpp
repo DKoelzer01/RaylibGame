@@ -171,8 +171,8 @@ namespace {
         int restSpawns = 0;
         // (#5538) The ride the host accepted (AboardAllowed): on until a step without `aboard`, or a respawn.
         bool riding = false, rideFlies = false; // rideFlies: the craft can leave its pad, so its poses aren't bounded
-        int rideSpawns = 0;
-        uint64_t rideBody = 0; DVec3 rideAt{};
+        bool rideMoved = false; // it left where it was boarded
+        uint64_t rideBody = 0, rideFromBody = 0; DVec3 rideAt{}, rideFrom{};
         std::vector<std::pair<uint64_t, DVec3>> rideEnds; // where flights ended: the host never sees a craft land
         long long restTick = 0;
         std::deque<MsgInput> inputs;
@@ -290,12 +290,14 @@ namespace {
     constexpr double kBoardReach = 10.0;   // m, the player to the craft: the cockpit aim reaches 7, the seat sits above
     constexpr double kSeatReach = 4.0;     // m, the pose to the craft's cells (the seat; the spot stepped off to)
     constexpr double kRideEndReach = 20.0; // m, around where a flight ended (the exit spot is beside the rocket)
-    bool AboardAllowed(Player& p, Remote& r, const MsgInput& m) {
+    // The velocity is zeroed except in a flight already accepted: a pad or boarding pose must not launch the player.
+    // A flight outlives a respawn here (a rider has no cockpit life support on the host, so its copy may die aboard).
+    bool AboardAllowed(Player& p, Remote& r, MsgInput& m) {
         if (r.creative) return true; // (it may fly there anyway, #1922)
         Planetoid* b = Planetoid::findNet(m.flyBody);
         if (!b) return false;
-        const bool riding = r.riding && r.rideSpawns == p.spawns;
-        bool ok = riding && r.rideFlies, flies = ok;
+        bool ok = r.riding && r.rideFlies, flies = ok;
+        if (!ok) m.fvx = m.fvy = m.fvz = 0.0f;
         DVec3 feet;
         if (!ok && p.bodyLocal(feet) == b) {
             for (const auto& [body, at] : r.rideEnds)
@@ -314,12 +316,17 @@ namespace {
             }
         }
         if (!ok) return false;
-        r.riding = true; r.rideFlies = flies; r.rideSpawns = p.spawns; r.rideBody = m.flyBody; r.rideAt = m.flyLocal;
+        if (!r.riding) { r.rideMoved = false; r.rideFromBody = m.flyBody; r.rideFrom = m.flyLocal; }
+        // Judged on the pose before this one: the last is the exit spot, beside the craft even when it never moved.
+        else if (r.rideBody != r.rideFromBody || (r.rideAt - r.rideFrom).length() * b->scale > kSeatReach) r.rideMoved = true;
+        r.riding = true; r.rideFlies = flies; r.rideBody = m.flyBody; r.rideAt = m.flyLocal;
         return true;
     }
     // A step without `aboard`: the ride is over. A flown craft is now wherever the last pose put it.
     void EndRide(Remote& r) {
-        if (r.riding && r.rideFlies) {
+        if (r.riding && r.rideFlies && r.rideMoved) {
+            const Planetoid* b = Planetoid::findNet(r.rideBody);
+            std::erase_if(r.rideEnds, [&](const auto& e) { return b && e.first == r.rideBody && (e.second - r.rideAt).length() * b->scale <= kRideEndReach; });
             r.rideEnds.emplace_back(r.rideBody, r.rideAt);
             if (r.rideEnds.size() > 8) r.rideEnds.erase(r.rideEnds.begin());
         }
@@ -379,7 +386,7 @@ namespace {
             int stepsThisFrame = 0;
             while (r.budget >= 1.0 && !r.inputs.empty() && stepsThisFrame++ < kMaxStepsPerFrame) {
                 r.budget -= 1.0;
-                const MsgInput m = r.inputs.front();
+                MsgInput m = r.inputs.front();
                 r.inputs.pop_front();
                 PlayerInput in;
                 in.enabled = true; in.held = m.held; in.pressed = m.pressed | r.carried;
@@ -4277,6 +4284,12 @@ std::vector<NetMessage> Host_TakeLocalClientMessages(uint32_t conn) {
     auto it = localInbox.find(conn);
     if (it != localInbox.end()) out.swap(it->second);
     return out;
+}
+bool Host_TestRespawn(Scene& world, uint32_t session) {
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    Survival_RespawnFor(world, it->second.survival, it->second.player, false);
+    return true;
 }
 bool Host_PlayerLocal(Scene& world, uint32_t session, uint64_t& body, DVec3& local) {
     auto it = remotes.find(session);

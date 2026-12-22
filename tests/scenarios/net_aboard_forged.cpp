@@ -1,5 +1,6 @@
 // net/aboard-forged (#5538): the host checks a joined player's "aboard" pose. The game hosts, one in-process client (not
-// creative) joins and claims rides. Refused: a pose with no craft built, and one 200 m from a cockpit that can't fly.
+// creative) joins and claims rides. Refused: a pose with no craft built, one 200 m from a cockpit that can't fly, and a
+// velocity on it. A flight goes on through a respawn of the host's copy.
 // Accepted: boarding that cockpit; a flight at 1800 m/s once it has guidance and an engine; and, after that flight ended,
 // boarding again where it came down (the host still has the plot on its pad). Needs GameNetworkingSockets (else SKIP).
 #include "scenario.h"
@@ -110,6 +111,28 @@ SCENARIO("net/aboard-forged") {
     Ride(s, "forged: beyond a grounded craft", 2.0, 200.0, 0.0, 5, true, [](ScenarioCtx& c, double off) {
         c.gt("a craft that can't fly: a far pose is refused (m from it)", off, 150.0);
     });
+    s.step("forged: a velocity on a grounded craft", 60.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        RealTime(); NetClient_Update(S.cl);
+        Planetoid* b = Planetoid::findNet(S.cl.own.body);
+        if (S.cl.state != NetClient::State::Joined || !b) { c.fail("the client lost the server or its body"); return true; }
+        c.waitingFor("the steps to be sent and worked off");
+        const DVec3 seat = S.start + S.up * 2.0;
+        if (S.sent < 40) { // 5 aboard, then on foot (the first of those carries the exit pose): 300 m/s up on all
+            S.p->position = b->toWorldD(seat); S.p->velocity = b->dirToWorld((S.up * 300.0).toFloat());
+            c.world.camera.position = (S.p->position - c.world.renderOrigin).toFloat();
+            if (S.sent < 5) NetClient_AboardStep(S.cl, c.world, *S.p, PlayerInput::None());
+            else NetClient_Step(S.cl, c.world, *S.p, PlayerInput::None());
+            ++S.sent; S.stepped = SimTick();
+            return false;
+        }
+        if (SimTick() - S.stepped < 20) return false;
+        uint64_t sb = 0; DVec3 sl{};
+        if (!Host_PlayerLocal(c.world, S.cl.welcome.session, sb, sl)) { c.fail("the host has no player"); return true; }
+        c.lt("a forged velocity doesn't launch the host's player (m from the seat)", (sl - seat).length() * b->scale, 20.0);
+        S.sent = 0;
+        return true;
+    });
     s.step("give it guidance and an engine", 10.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         c.check("the rocket is complete",
@@ -122,6 +145,14 @@ SCENARIO("net/aboard-forged") {
     });
     Ride(s, "a fast flight", 6.0, 0.0, 30.0, 20, true, [](ScenarioCtx& c, double off) {
         c.lt("30 m a step (1800 m/s), 570 m from the pad, is accepted (m)", off, 0.05);
+    });
+    s.step("the host's copy respawns mid-flight", 10.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        c.check("respawned", Host_TestRespawn(c.world, S.cl.welcome.session));
+        return true;
+    });
+    Ride(s, "the flight goes on", 6.0, 570.0, 0.0, 5, true, [](ScenarioCtx& c, double off) {
+        c.lt("after a host respawn the flight's pose is still accepted (m)", off, 0.05);
     });
     Ride(s, "the ride ends there", 6.0, 570.0, 0.0, 3, false, [](ScenarioCtx&, double) {});
     Ride(s, "board again where it came down", 6.0, 572.0, 0.0, 5, true, [](ScenarioCtx& c, double off) {
