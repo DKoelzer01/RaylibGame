@@ -106,12 +106,14 @@ SCENARIO("build/multiblock-ghost") {
         if (c.t < 0.05) { // (the scenario camera flies and the machine aim works only on foot: pin it, #1796)
             before = BuildTool_TestPartsHudDraws(kinds);
             BuildTool_TestAim(c.body->id, plot->id, ctlPart, PartType::MbController);
+            gScenarioDraw2D = Machine_DrawHUD; // (recordings leave the HUD out: this one panel is drawn into them)
         }
         if (c.t < 2.0) return false; // (long enough for the capture to show the panel)
         const int draws = BuildTool_TestPartsHudDraws(kinds) - before;
         c.check("the controller's parts list drew", draws > 0, TextFormat("%d frames", draws));
         c.eq("part rows on the panel", kinds, 4);
         c.grab("controller-hud");
+        gScenarioDraw2D = nullptr;
         BuildTool_TestAimClear(); // (before the presses below: a pinned aim ignores the camera)
         return true;
     });
