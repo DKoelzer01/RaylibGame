@@ -3441,4 +3441,64 @@ TEST(AudioToastCues, StrainCueNameResolves) {
     EXPECT_STREQ(Audio_SfxName(Sfx::Error), "error") << "the circle-strain cue (#4024)";
     EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
+// ---- Unit tests (#1723): a new survival player clicks a tool's cell and assembles it with the window's own buttons ----
+#include "imgui_internal.h"
+TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) {
+    UnitTest::EnsureItemDB(); Composed_Load();
+    HeadlessImGui ui;
+    const bool creative0 = terrainTool.creative;
+    const Inventory inv0 = inventory;
+    terrainTool.creative = false;
+    inventory = Inventory{}; // nothing ever obtained
+    inventory.add("stone", 4); inventory.add("oak_planks", 2); inventory.add("fibre", 2);
+    inventory.add("stone_pick_head", 1); // knapped from the recipe page: its discovery shows the pickaxe's cell
+    craftQueue.clear(); recipePageOpen = false; assemblyWinOpen = false; selectedRecipe = -1; recipeTest.composedRecipe = -1;
+    assemblyWin = AssemblyWin{};
+    GameUI_ShowScreen(GameScreen::Crafting);
+    auto frame = [&](ImVec2 m, bool down) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(m.x, m.y); io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1280.0f, 720.0f));
+        ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+        ImGui::SetCursorPosX(640.0f);
+        ImGui::BeginChild("craftcol", ImVec2(0.0f, 0.0f));
+        DrawCrafting();
+        ImGui::EndChild();
+        ImGui::End();
+        ImGui::Render();
+    };
+    auto click = [&](ImVec2 m) { frame(m, false); frame(m, true); frame(m, false); frame(m, false); };
+    const ImVec2 away(5.0f, 5.0f);
+    for (int k = 0; k < 3; ++k) frame(away, false);
+    ASSERT_GE(recipeTest.composedRecipe, 0) << "a composed cell is on the screen";
+    click(recipeTest.composedCell);
+    ASSERT_TRUE(assemblyWinOpen);
+    ASSERT_EQ(assemblyWin.cls, "tool_pickaxe");
+    for (int k = 0; k < 3; ++k) frame(away, false);
+    // The window's button with that label: found by sweeping the mouse down its left edge, then clicked.
+    auto press = [&](const char* label) {
+        ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
+        if (!w) return false;
+        const ImGuiID id = w->GetID(label);
+        for (float y = w->Pos.y; y < std::min(w->Pos.y + w->Size.y, 720.0f); y += 4.0f) {
+            const ImVec2 m(w->Pos.x + ImGui::GetStyle().WindowPadding.x + 4.0f, y);
+            frame(m, false); frame(m, false);
+            if (ImGui::GetCurrentContext()->HoveredId == id) { click(m); frame(away, false); return true; }
+        }
+        return false;
+    };
+    ASSERT_TRUE(press("stone_pick_head (1)"));
+    ASSERT_TRUE(press("wood_handle")) << "none held: the button crafts them";
+    ASSERT_TRUE(press("fibre_binding"));
+    EXPECT_EQ(inventory.count("wood_handle"), 2);
+    EXPECT_EQ(inventory.count("fibre_binding"), 2);
+    ASSERT_TRUE(press("Assemble"));
+    EXPECT_GE(inventory.findInstance("tool_pickaxe", Composed_MakeData("stone")), 0);
+    EXPECT_EQ(inventory.count("oak_planks"), 0);
+    EXPECT_EQ(inventory.count("fibre"), 0);
+    assemblyWinOpen = false; assemblyWin = AssemblyWin{}; recipeTest.composedRecipe = -1; selectedRecipe = -1;
+    GameUI_ToggleInventory();
+    inventory = inv0; terrainTool.creative = creative0;
+}
 #endif
