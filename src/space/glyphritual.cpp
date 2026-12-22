@@ -152,6 +152,7 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
 #include "playersession.h" // LocalSession
 #include "playerrecord.h"  // Teams_Reset, Teams_CreateSolo, PlayerId_Local
 #include "ritual.h"        // Ritual_LoadText
+#include "glyphdraw.h"     // GlyphRecorder
 
 TEST(GlyphRitual, BindsOkReading) {
     GlyphReading r;
@@ -325,6 +326,55 @@ TEST(GlyphWire, QuantiseStaysInTheMessageBounds) {
     MsgGlyphCast got;
     NetReader in(w.bytes.data() + 1, w.bytes.size() - 1);
     EXPECT_TRUE(NetRead(in, got));
+}
+
+// The drawing as GlyphRecorder keeps it from a mouse moving in steps of `stepPx` along the synthesised strokes.
+static std::vector<Stroke> Recorded(const std::vector<Stroke>& path, float stepPx) {
+    GlyphRecorder rec;
+    for (const Stroke& s : path) {
+        rec.Begin();
+        for (size_t i = 0; i < s.size(); ++i) {
+            const Vector2 a = s[i ? i - 1 : 0], b = s[i];
+            const int n = std::max(1, (int)(Vector2Distance(a, b) / stepPx));
+            for (int k = 1; k <= n; ++k) rec.AddPoint(Vector2Lerp(a, b, (float)k / n));
+        }
+        rec.End();
+    }
+    return rec.Strokes();
+}
+
+// Quantising (rounding, downscaling, thinning) does not change what the drawing reads as, against the raw points.
+TEST(GlyphWire, QuantisedReadsAsTheRawDrawing) {
+    int thinned = 0, cases = 0;
+    std::string diffs;
+    float worst = 0.0f;
+    const auto& verbs = VerbSigns();
+    const auto& mods = ModifierSigns();
+    for (size_t i = 0; i < SigilSigns().size(); ++i)
+        for (int seed = 1; seed <= 4; ++seed)
+            for (const float radius : { 60.0f, 170.0f, 500.0f })
+                for (const float stepPx : { 2.5f, 12.0f }) {
+                    std::mt19937 rng((unsigned)(i * 100 + seed));
+                    const std::string& sigil = SigilSigns()[i];
+                    const std::vector<Stroke> raw = Recorded(SynthesizeSeal(sigil, verbs[(i + seed) % verbs.size()],
+                        { mods[seed % mods.size()], mods[(seed + 1) % mods.size()] }, seed % 3, 0.1f * seed,
+                        { 960.0f, 540.0f }, radius, rng), stepPx);
+                    size_t points = 0;
+                    for (const Stroke& s : raw) points += s.size();
+                    if (points > kNetGlyphMaxPoints) ++thinned;
+                    ++cases;
+                    const GlyphReading a = ReadGlyph(raw, 3), b = ReadGlyphWire(Glyph_Quantise(raw), 3);
+                    worst = std::max(worst, std::fabs(a.precision - b.precision));
+                    if (a.ok != b.ok || a.sigil != b.sigil || a.verb != b.verb || a.modifiers != b.modifiers || a.dots != b.dots
+                        || std::fabs(a.precision - b.precision) > 0.05f)
+                        diffs += sigil + " seed " + std::to_string(seed) + " r " + std::to_string((int)radius) + " pts "
+                               + std::to_string(points) + ": raw " + a.sigil + "/" + a.verb + " m" + std::to_string(a.modifiers.size())
+                               + " d" + std::to_string(a.dots) + " p" + std::to_string(a.precision) + " wire " + b.sigil + "/" + b.verb
+                               + " m" + std::to_string(b.modifiers.size()) + " d" + std::to_string(b.dots) + " p"
+                               + std::to_string(b.precision) + " (" + b.problem + ")\n";
+                }
+    EXPECT_GT(thinned, 0) << "no case went over the message's point total";
+    EXPECT_EQ(diffs, "") << cases << " cases, " << thinned << " thinned, worst precision gap " << worst;
 }
 
 TEST(GlyphWire, ReaderRefusesBadAndOversizedCasts) {
