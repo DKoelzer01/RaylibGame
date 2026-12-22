@@ -26,7 +26,8 @@ or something changed); when zoomed and still it re-selects at most 10 times a se
 and not zoomed or just after a camera jump, a body's selection runs one part a frame: collect and requests, draw list,
 free/evict sweep. The parts hand on node keys only; the previous draw list stays until the draw-list part.
 
-**Requests.** At most 96 new requests a frame, nearest and coarsest first (#258). `RequestNode(p, key, priority)`
+**Requests.** At most 96 new requests a frame, nearest and coarsest first (#258); a sliced selection asks on one of its
+3 frames, for at most 3 x 96, and counts a third of them against the preload ring's budget on each. `RequestNode(p, key, priority)`
 bumps the node's requested version and queues a `JobTag::ChunkPrep` job. With the GPU path, the worker builds the
 height grid, island list and cave segment list and submits a `GpuBlockJob`; its `done` queues a `JobTag::ChunkMesh`
 job. Otherwise the worker runs `BuildChunkMesh`. A result whose version is no longer wanted is skipped.

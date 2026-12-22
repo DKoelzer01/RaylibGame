@@ -75,6 +75,7 @@ namespace {
     std::mutex resultsMutex;
     std::atomic<long long> gRequests{ 0 }, gBuilt{ 0 }, gSkipped{ 0 }, gDropped{ 0 }; // streaming counters (#258)
     long long gLodFades = 0; // nodes faded out into their replacements (#243)
+    long long gLodSliced = 0; // selection parts run on their own frame, per body (#5302)
     // (#4895) The unedited density block of nodes that were edit-remeshed, kept so the next stroke on the node skips
     // the height grid, the GPU round trip and the cave/island prep. The block holds no player edits (they are added on a
     // copy in BuildChunkMeshFromBase), so what fully determines it is the field (the world's immutable terrain) and the
@@ -1405,12 +1406,13 @@ struct LodSelection {
     FlatKeySet desiredSet;
     FlatKeySet keepSet;           // not drawn but kept from the frees: the telescope's unzoomed view, bridges
     FlatKeySet drawn;             // on screen, as of the draw list it published
+    int share = 0;                // its requests spread over its frames (rounded up): the view's demand on each
 };
 static std::unordered_map<uint64_t, LodSelection> gLodSelection; // per body
 
 // Decide which nodes to build and draw. Old nodes stay on screen until every desired node that
 // overlaps them is ready, so LOD changes never open holes; near the camera they give way a level at a time, through
-// bridge nodes (#2723). Returns how many builds it requested.
+// bridge nodes (#2723). Returns how many builds it requested; sliced (#5302), this frame's share of the selection's.
 static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     PROFILE_FUNCTION();
     const Vector3 camLocal = p.toLocal(cameraRender);
@@ -1436,6 +1438,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     LodSelection& sel = gLodSelection[p.id];
     const unsigned part = sel.slice.Step(needed, slicing);
     if (!part) return 0;
+    if (part != LodSlice::kAll) ++gLodSliced;
     std::vector<NodeKey>& desired = sel.desired;
     FlatKeySet& desiredSet = sel.desiredSet;
     FlatKeySet& keepSet = sel.keepSet;
@@ -1456,7 +1459,8 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
 
         // New builds, nearest and coarsest first, at most kMaxNewRequests a frame (#258): flying fast asked for every
         // newly desired node at once and filled the queue with builds that were stale before they started.
-        const size_t kMaxNewRequests = gStreamOld ? SIZE_MAX : 96;
+        // (#5302) Sliced, this is the only part of kParts frames that asks, so it may ask for all their requests.
+        const size_t kMaxNewRequests = gStreamOld ? SIZE_MAX : part == LodSlice::kAll ? 96 : 96 * LodSlice::kParts;
         std::vector<std::pair<float, NodeKey>> toRequest;
         for (const NodeKey& k : desired) {
             if (p.requestedVersion.find(k) != p.requestedVersion.end()) {
@@ -1485,7 +1489,10 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
             ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, plain, unzoomed); });
             for (const NodeKey& k : unzoomed) if (auto it = p.nodes.find(k); it != p.nodes.end()) { keepSet.insert(k); it->second->lastWanted = now; }
         }
+        if (part != LodSlice::kAll) sel.share = (requested + LodSlice::kParts - 1) / LodSlice::kParts;
     } // collect
+    // (#5302) Sliced, every frame reports its share: the preload ring must not take the budget the view has used ahead.
+    if (part != LodSlice::kAll) requested = sel.share;
 
     auto parentOf = [](const NodeKey& k) { return NodeKey{ k.level + 1, k.x >> 1, k.y >> 1, k.z >> 1 }; };
     if (part & LodSlice::kDraw) {
@@ -2406,7 +2413,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     stats.pendingUploads = (int)pendingUploads.size();
     stats.uploadsLastFrame = uploads;
     stats.workerThreads = (int)Jobs().threadCount();
-    stats.requests = gRequests; stats.built = gBuilt; stats.skippedStale = gSkipped; stats.droppedResults = gDropped; stats.lodFades = gLodFades;
+    stats.requests = gRequests; stats.built = gBuilt; stats.skippedStale = gSkipped; stats.droppedResults = gDropped; stats.lodFades = gLodFades; stats.lodSliced = gLodSliced;
     stats.avgBuildMs = buildCount ? (float)(buildMsTotal / buildCount) : 0.0f;
     stats.avgSampleMs = buildCount ? (float)(sampleMsTotal / buildCount) : 0.0f;
     stats.chunks = stats.nodes = stats.edits = 0;
