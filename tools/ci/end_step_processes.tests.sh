@@ -18,8 +18,8 @@ sleep 0.2
 
 bash "$here/end_step_processes.sh" "$mark" > "$tmp/out"
 chk "exit code" "$?" 0
-wait "$parent" 2> /dev/null
-sleep 0.2
+# no wait on the shell here: it would return once the sleep ended by itself. Poll for at most 3 s, well under the 60 s.
+for _ in $(seq 30); do [ "$(alive "$parent")$(alive "$child")" = nono ] && break; sleep 0.1; done
 chk "the marked shell ended" "$(alive "$parent")" no
 chk "its child in another session ended" "$(alive "$child")" no
 chk "a process with a longer mark stays" "$(alive "$other")" yes
