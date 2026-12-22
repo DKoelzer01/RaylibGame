@@ -261,6 +261,7 @@ private:
     Vector3 hizCam{};     // #4842: the eye of that frame, in the same space as ctx.cameraPos
     long long hizFrame = -1;
     Vector3 lastWantCam = { 1e30f, 0, 0 };    // tile set recomputed after the camera moves 16 m
+    double lastGrowScan = -1e30;               // world time of the last walk for tiles with saplings to rebuild
     std::vector<Vector3> interest, lastInterest; // other interest centres (#318) and where they were at the last recompute
     int drawnInstances = 0;
 
