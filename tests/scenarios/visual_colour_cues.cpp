@@ -38,7 +38,7 @@ Vector3 At(float x, float y, float z) { return plot->toBody({ x * kCellSize, y *
 
 SCENARIO("visual/colour-cues") {
     s.tags = { "visual", "ui" };
-    s.world = ScenarioWorld::Planet;
+    s.world = ScenarioWorld::Sandbox; // (the flat plane: no planet to stream)
     s.args = { "--day" };
     s.timeout = 240.0;
     s.needsRender = true;
