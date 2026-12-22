@@ -1,12 +1,13 @@
 ---
 id: terrain.sites-placement
-title: Site placement: the surface site layer (structures.cpp) and the underground site layer (undergroundsites.cpp)
+title: "Site placement: the surface site layer (structures.cpp) and the underground site layer (undergroundsites.cpp)"
 kind: subsystem
 area: terrain
 topics: [sites, worldgen, exploration, ruin]
 sources: [src/space/structures.cpp, src/engine/undergroundsites.cpp, src/engine/depthtable.h, "#3772", "#1468"]
 paths: [src/space/structures.cpp, src/space/structures.h, src/engine/undergroundsites.cpp, src/engine/undergroundsites.h, src/engine/depthtable.h]
 confidence: code-verified
+supersedes: []
 verified: fb8fb595
 status: draft
 file: docs/kb/terrain/sites-placement.md
