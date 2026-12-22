@@ -129,7 +129,7 @@ SCENARIO("net/ruin-cache") {
         }
         S.bob.chat.clear(); S.carol.chat.clear();
         Ask(c, S.bob); // no crowbar yet
-        S.t0 = c.t;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("no crowbar: refused, still sealed", 10.0, [](ScenarioCtx& c) {

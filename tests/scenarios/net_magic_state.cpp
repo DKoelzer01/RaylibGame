@@ -112,7 +112,7 @@ SCENARIO("net/magic-state") {
         c.check("the host gave bob a resonant crystal (a first find, #5327)", Host_TestGive(id, "resonant_crystal", 1));
         const Vector3 feet = S.bob.own.local.toFloat();
         NetClient_Study(S.bob, MsgStudy{ 2, 0, { feet.x, feet.y, feet.z } });
-        S.t0 = c.clock;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("bob's drink and study are the server's", 15.0, [](ScenarioCtx& c) {
@@ -195,7 +195,7 @@ SCENARIO("net/magic-state") {
         c.eq("two dirt, no more", got, 2);
         c.between("strain of two dirt, once (less a little drain)", S.strainPeak, want - 1.5, want + 0.01);
         NetClient_Disconnect(S.bob);
-        S.left = true; S.t0 = c.clock;
+        S.left = true; S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("bob joins again: the record brings his state back with the join", 40.0, [](ScenarioCtx& c) {
