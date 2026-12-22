@@ -3,6 +3,7 @@
 #include "machinetiers.h"
 #include "machineact.h"
 #include "buildtool.h"
+#include "settlementrooms.h"
 #include "belttool.h"
 #include "translucent.h"
 #include "researchgate.h"
@@ -896,6 +897,7 @@ void BuildTool_Draw3D(Scene& world) {
     DrawStructureGhosts(world); // (#1429 PR 5) in build mode or out: the parts go in with the build tool
     BeltTool_Draw3D(world);     // (#2054) the conveyor in build mode: the belts laid and the run being dragged
     if (BeltTool_On()) return;
+    if (buildTool.active) Settlement_DrawRoomOutlines(world); // (#3775) aimed at anything or not
     if (!buildTool.active || !aim.body) return;
     Planetoid& body = *aim.body;
     const Plot* frame = aim.plot;

@@ -1,5 +1,53 @@
-// Settlement_FindRooms (settlementrooms.h) is header-only; this file holds its unit tests (#3775).
+// The room outline overlay and the unit tests of settlementrooms.h, whose room finding is header-only (#3775).
 #include "settlementrooms.h"
+#include "world.h"
+#include <raymath.h>
+#include <rlgl.h>
+#include <map>
+
+namespace {
+struct RoomScan { uint32_t version = 0; double at = 0.0; std::vector<SettlementRoom> rooms; };
+std::map<uint64_t, RoomScan> gScans; // by plot serial: a room scan floods the plot's whole box, not one a frame
+int gDrawn = 0;
+constexpr float kOutlineRange = 30.0f; // m from the camera to a plot's bounding sphere
+constexpr Color kRoleColour[kRoleCount] = { LIGHTGRAY, SKYBLUE, ORANGE, LIME, VIOLET, BEIGE, GOLD };
+
+const std::vector<SettlementRoom>& RoomsOf(const Plot& plot) {
+    if (gScans.size() > 256) gScans.clear();
+    const auto [it, fresh] = gScans.try_emplace(plot.serial.v);
+    RoomScan& s = it->second;
+    // Damage unseals a wall without a version bump, so a damaged plot is rescanned once a second.
+    if (fresh || s.version != plot.version || (!plot.damage.empty() && GetTime() - s.at > 1.0))
+        s = { plot.version, GetTime(), Settlement_FindRooms(plot) };
+    return s.rooms;
+}
+}
+
+int Settlement_RoomOutlinesDrawn() { return gDrawn; }
+
+void Settlement_DrawRoomOutlines(Scene& world) {
+    gDrawn = 0;
+    rlDrawRenderBatchActive();
+    rlDisableDepthTest();
+    for (const Planetoid* body : Planetoid::All()) {
+        if (!body->plots) continue;
+        for (const auto& plot : body->plots->plots) {
+            Vector3 centre{}; float radius = 0.0f;
+            if (!plot || !plot->bounds(centre, radius)) continue;
+            const Matrix m = plot->cellModel(*body, world.renderOrigin);
+            if (Vector3Distance(world.camera.position, Vector3Transform(centre, m)) - radius > kOutlineRange) continue;
+            rlPushMatrix();
+            rlMultMatrixf(MatrixToFloat(m));
+            for (const SettlementRoom& r : RoomsOf(*plot)) {
+                for (const auto& [a, b] : Settlement_RoomOutline(r)) DrawLine3D(a, b, kRoleColour[r.role]);
+                ++gDrawn;
+            }
+            rlDrawRenderBatchActive();
+            rlPopMatrix();
+        }
+    }
+    rlEnableDepthTest();
+}
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -146,6 +194,20 @@ TEST(SettlementRooms, ShelfMakesALibrary) {
     ASSERT_EQ(rooms.size(), 1u);
     EXPECT_EQ(rooms[0].role, kRoleLibrary);
     EXPECT_EQ(rooms[0].furniture[kRoleLibrary], 1);
+}
+
+TEST(SettlementRooms, OutlineRunsRoundTheFloor) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    AddGateDoor(p);
+    const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+    ASSERT_EQ(rooms.size(), 1u);
+    const auto lines = Settlement_RoomOutline(rooms[0]);
+    EXPECT_EQ(lines.size(), 12u); // a 3 x 3 floor: three cell edges a side
+    for (const auto& [a, b] : lines) {
+        EXPECT_NEAR(a.y, kCellSize + 0.03f, 1e-4f); // on the floor of the room, not the plot's
+        EXPECT_FLOAT_EQ(a.y, b.y);
+    }
 }
 
 TEST(SettlementRooms, BenchMakesAWorkshop) {
