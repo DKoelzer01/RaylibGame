@@ -188,7 +188,7 @@ void Wind_Bind(Shader s, DVec3 renderOrigin, int slot) {
     const Vector3 w1 = Vector3Scale(body->dirToWorld(e1), inv), w2 = Vector3Scale(body->dirToWorld(e2), inv);
     const float shift[2] = { (float)shiftX, (float)shiftY };
     const float m2[2] = { Vector3DotProduct(mean, e1), Vector3DotProduct(mean, e2) };
-    // (#4858) per-frame constants windAt used to recompute per vertex; zero axes when the mean is nil.
+    // (#4858) per-frame constants windAt used to recompute per vertex; the unit mean is zero when the mean is nil.
     const float ms2 = std::sqrt(m2[0] * m2[0] + m2[1] * m2[1]);
     const float mu[2] = { ms2 > 1e-4f ? m2[0] / ms2 : 0.0f, ms2 > 1e-4f ? m2[1] / ms2 : 0.0f };
     const Vector3 ax1 = Vector3Scale(w1, ms2 / std::max(Vector3Length(w1), 1e-9f));

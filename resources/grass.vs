@@ -36,7 +36,6 @@ void main()
     float a = h * 6.2831853;
     vec3 t = t0 * cos(a) + b0 * sin(a);
     vec3 b = cross(up, t);
-    vec3 b = cross(up, t);
     float dist = length(root - viewPos); // (#4858) per instance: camera distance, shared by shrink and keep
     float s = mod(instPosScale.w, 10.0);  // the tens carry the variant (foliage.cpp)
     // Shrink toward the ground over the fade band too (#241), so the far edge sinks away rather than
