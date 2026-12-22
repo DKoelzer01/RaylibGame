@@ -18,6 +18,7 @@
 namespace {
 int sites0 = 0;
 size_t strokes0 = 0;
+int folds0 = 0;
 double worstMs = 0.0, worstAt = 0.0;
 bool placed = false; // (the last step: the player set down at the second site)
 BudgetFrames frames;
@@ -40,6 +41,7 @@ bool SetDownNear(ScenarioCtx& c, int which) {
     const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(sd, cosf(a)), Vector3Scale(perp, sinf(a))));
     sites0 = Structures_SitesBuilt();
     strokes0 = c.body->edits->strokes;
+    folds0 = Structures_FoundationFoldDispatches();
     player.flyMode = false;
     player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Scale(d, c.field->radius + c.field->elevation(d) + 1.0f)));
     return true;
@@ -68,6 +70,13 @@ SCENARIO("world/structure-site-stall") {
         c.note(TextFormat("built in %.1f s; worst Structures_Update %.2f ms at %.1f s", c.t, worstMs, worstAt));
         c.gt("sites built by walking in", Structures_SitesBuilt() - sites0, 0.0);
         c.gt("site strokes in the body's edits", (double)(c.body->edits->strokes - strokes0), 0.0);
+        const int built = Structures_SitesBuilt() - sites0;
+        const int folds = Structures_FoundationFoldDispatches() - folds0;
+        c.note(TextFormat("foundation passes: %d for %d built site(s)", folds, built));
+        c.metric("foundation passes per built site", built > 0 ? (double)folds / (double)built : 0.0, "passes");
+        // (#3319): was one fold per placing frame. Seed 42's first site has foundations (1 pass for 1 site measured), so a pass must
+        // have run (folds counts from the set-down, where the world was idle: no earlier job's pass is in it).
+        c.check("one foundation pass per built site, at least one", folds >= 1 && folds <= built);
         c.metric("Structures_Update max", worstMs, "ms");
         // (GUESS 10: 0.9-2.2 ms measured on the sandbox, 6.1 once with another job on it; the fold on the main thread was 150-420)
         c.timingLt("Structures_Update max ms", worstMs, 10.0);

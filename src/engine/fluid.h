@@ -3,8 +3,8 @@
 
 // Flowing water (Plan 4): a sparse 3D cellular simulation, Terraria-style, with 0.25 m cells (WaterField::CellSize(); 1 m is the
 // RAYLIBGAME_FLUID_CELL=1 opt-in) - the changing part of the one voxel water field (#360, waterfield.h).
-// Water is CPU only, lockstep in multiplayer (decisions.md, 12-12); the GPU fluid sim is being removed (#4907), so do not
-// keep a GPU twin in step.
+// Water is CPU only, lockstep in multiplayer (decisions.md, 12-12); the GPU fluid sim is removed (#4907): there is no
+// GPU twin to keep in step.
 //
 // Generated water (the sea, rivers, lakes, ponds: PlanetField::waterSourceAt) is computed on demand and never stored.
 // The simulation starts where a terrain edit (or a bucket, a pump, a spring) opens space next to water, and keeps every

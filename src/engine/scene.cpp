@@ -181,6 +181,8 @@ extern "C" {
     extern PfnStencilOp glad_glStencilOp;
     typedef void (*PfnGetIntegerv)(unsigned int, int*);
     extern PfnGetIntegerv glad_glGetIntegerv;
+    typedef void (*PfnDepthFunc)(unsigned int);
+    extern PfnDepthFunc glad_glDepthFunc;
 }
 // Hand the queued commands to the GPU now (pass boundaries): without this the driver held the whole frame
 // until the swap, so the GPU only started once the CPU had finished submitting, and CPU and GPU ran one
@@ -473,6 +475,28 @@ static float AerialHazeShare(float atmDensity, float viewScale) {
 static int SkyHazeShaderLookups(bool hazeLut) { return 1 + (hazeLut ? 4 : 0); } // skyHaze + 4 LUT uniforms
 static int SkyDomeLookups(bool skyLut) { return 15 + (skyLut ? 8 : 0); }        // 12 sun/cloud + skyPhys/skyViewLut/skyTransLut + 8 LUT extras
 
+// (#939) Tree-depth uniform locations, once per program and hot-reload generation (a reload may keep the id).
+struct TreeDepthLocs {
+    unsigned int prog = 0, gen = 0;
+    int viewProj = -1, time = -1, model = -1, fade = -1, viewPos = -1, farForest = -1, variation = -1;
+};
+template <class Lookup>
+static TreeDepthLocs& TreeDepth_Locs(Shader& ts, Lookup lookup) {
+    static TreeDepthLocs c;
+    if (c.prog != ts.id || c.gen != g_hotShaderGen) {
+        c.prog = ts.id;
+        c.gen = g_hotShaderGen;
+        c.viewProj = lookup(ts, "matViewProj");
+        c.time = lookup(ts, "time");
+        c.model = lookup(ts, "matModel");
+        c.fade = lookup(ts, "fadeEnd");
+        c.viewPos = lookup(ts, "viewPos");
+        c.farForest = lookup(ts, "farForest");
+        c.variation = lookup(ts, "treeVariationOff");
+    }
+    return c;
+}
+
 // (#939) true = the value changed since the last call (the caller must SetShaderValue), false = skip. Pure, no GL.
 template <class T>
 bool UniformGateSet(T& last, const T& v) {
@@ -739,24 +763,28 @@ void Scene::drawScene(int gamestate) {
                 shadowCtx.cullAxisRadius = halfExtent * 1.4143f; // the ortho box's corners
                 for (const auto& obj : objects) obj->drawDepthOnly(shadowCtx);
                 for (const auto& obj : rootObject.children) obj->drawDepthOnly(shadowCtx);
+                // (#4881) the cascade's time by caster: terrain and parts here, trees below, art in the cascade's own mark.
+                // Splits the GPU time too with RAYLIBGAME_GPU_FINE=1.
+                GpuTimer_CpuMark(wide ? "shadow:wide:terrain+parts" : probe ? "shadow:far:terrain+parts" : "shadow:near:terrain+parts");
                 // Trees and bushes: the instanced tree vertex shader (same sway) with the depth-only
                 // fragment shader.
                 if (treeDepth.shader.id > 0 && foliageEnabled && !wide) { // (the wide cascade: terrain and parts only, #138)
                     rlDrawRenderBatchActive();
                     Shader& ts = treeDepth.shader;
                     rlEnableShader(ts.id);
-                    rlSetUniformMatrix(GetShaderLocation(ts, "matViewProj"), outMatrix);
+                    auto tdLocs = TreeDepth_Locs(ts, [](const Shader& s, const char* n) { return GetShaderLocation(s, n); });
+                    rlSetUniformMatrix(tdLocs.viewProj, outMatrix);
                     const float now = (float)fmod(GameClock(), 3600.0);
-                    rlSetUniform(GetShaderLocation(ts, "time"), &now, RL_SHADER_UNIFORM_FLOAT, 1);
+                    rlSetUniform(tdLocs.time, &now, RL_SHADER_UNIFORM_FLOAT, 1);
             Wind_Bind(ts, renderOrigin, 10); // the wind field (#650)
                     RenderContext tctx = shadowCtx;
                     tctx.treeShader = &ts;
-                    tctx.treeModelLoc = GetShaderLocation(ts, "matModel");
+                    tctx.treeModelLoc = tdLocs.model;
                     tctx.treeOccluderLoc = tctx.treeBarkLoc = tctx.treeLeafLoc = -1;
                     // Casters fade with the main view's distance fade (tree_depth.fs, #541): from the real camera.
-                    tctx.treeFadeLoc = GetShaderLocation(ts, "fadeEnd");
-                    rlSetUniform(GetShaderLocation(ts, "viewPos"), &camera.position, RL_SHADER_UNIFORM_VEC3, 1);
-                    { const float ff = FarForestOn(), tv = TreeVariationOff(); rlSetUniform(GetShaderLocation(ts, "farForest"), &ff, RL_SHADER_UNIFORM_FLOAT, 1); rlSetUniform(GetShaderLocation(ts, "treeVariationOff"), &tv, RL_SHADER_UNIFORM_FLOAT, 1); }
+                    tctx.treeFadeLoc = tdLocs.fade;
+                    rlSetUniform(tdLocs.viewPos, &camera.position, RL_SHADER_UNIFORM_VEC3, 1);
+                    { const float ff = FarForestOn(), tv = TreeVariationOff(); rlSetUniform(tdLocs.farForest, &ff, RL_SHADER_UNIFORM_FLOAT, 1); rlSetUniform(tdLocs.variation, &tv, RL_SHADER_UNIFORM_FLOAT, 1); }
                     for (const auto& obj : objects)
                         if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->isActive && p->trees) {
                             p->trees->setShadowSun(p->dirToLocal(shadowSun));
@@ -764,6 +792,7 @@ void Scene::drawScene(int gamestate) {
                         }
                     rlDisableShader();
                 }
+                if (!wide) GpuTimer_CpuMark(probe ? "shadow:far:trees" : "shadow:near:trees"); // (#4881)
                 if (!wide) ArtDraw_DrawDepth(outMatrix); // (#2454) art models, as the trees: the near cascades only
             EndMode3D();
         EndTextureMode();
@@ -985,7 +1014,11 @@ void Scene::drawScene(int gamestate) {
         rlDisableDepthMask();
         if (drawSkybox) DrawModel(skybox, (Vector3){0, 0, 0}, 1.0f, WHITE); // skybox.vs strips translation and scales the cube
         GpuTimer_Mark("sky:stars");
-        if (drawSkybox) {
+        // (#4884) RAYLIBGAME_SKY_AFTER_OPAQUE=1 (A/B, default off): the dome is drawn after the opaque pass (before the SSR
+        // resolve), where the depth test rejects it behind terrain, instead of over the whole screen first.
+        static const bool skyAfterOpaque = EnvFlag("RAYLIBGAME_SKY_AFTER_OPAQUE");
+        const bool skyLate = skyAfterOpaque && revZ && drawSkybox;
+        auto drawDome = [&]() {
             // The sky (and the sun disc, also in space) blended over the stars.
             {   // (#4854) the dome's uniform block, timed on its own; the draw below stays outside the zone
                 PROFILE_SCOPE("sky dome uniforms");
@@ -1040,8 +1073,9 @@ void Scene::drawScene(int gamestate) {
                 atmosphereDome.materials[0].shader = as;
             }
             DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
-        }
-        Profiler_Counter("loc lookups: sky", skyLocs); // (#4854)
+        };
+        if (drawSkybox && !skyLate) drawDome();
+        if (!skyLate) Profiler_Counter("loc lookups: sky", skyLocs); // (#4854; with the late dome it counts at the late draw)
         rlEnableBackfaceCulling();
         rlEnableDepthMask();
         GpuTimer_Mark("sky");
@@ -1332,6 +1366,20 @@ void Scene::drawScene(int gamestate) {
         }
         GpuTimer_Mark("grass");
         KickGpu();
+        if (skyLate) {   // (#4884) reverse-Z: the dome sits at depth 0, so GEQUAL keeps it to the pixels nothing opaque covered
+            int prevFunc = 0x0201; // GL_LESS, only if the query is missing
+            if (glad_glGetIntegerv) glad_glGetIntegerv(0x0B74, &prevFunc); // GL_DEPTH_FUNC
+            glad_glDepthFunc(0x0206); // GL_GEQUAL
+            rlDisableBackfaceCulling();
+            rlDisableDepthMask();
+            drawDome();
+            rlEnableBackfaceCulling();
+            rlEnableDepthMask();
+            glad_glDepthFunc((unsigned int)prevFunc);
+            Profiler_Counter("loc lookups: sky", skyLocs);
+            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky still measures it
+            KickGpu();
+        }
 
         // (#1164 part 3) Screen-space reflections on the water: the opaque scene so far, resolved, with this view's
         // matrix; the water shader marches its reflected ray through the depth and falls back to the sky. Reverse-Z only
@@ -1633,6 +1681,25 @@ TEST(SkyLocLookups, MirrorTheSkySetupBlocks) {
     EXPECT_EQ(SkyHazeShaderLookups(true), 5);  // + skyHazeLut/Up/Sun/skyPhysTint
     EXPECT_EQ(SkyDomeLookups(false), 15);      // the unconditional dome lookups
     EXPECT_EQ(SkyDomeLookups(true), 23);       // + the 8 LUT extras
+}
+
+TEST(TreeDepthLocs, ResolvedOncePerProgramAndReResolvedOnNewId) {
+    int calls = 0;
+    Shader sh{}; sh.id = 7;
+    auto lookup = [&calls](const Shader&, const char*) { return ++calls; };
+    TreeDepthLocs& a = TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 7);
+    EXPECT_NE(a.viewProj, 0);
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 7) << "same program id: no re-query";
+    sh.id = 8; // a shader reload swaps the program
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 14) << "a new program id must re-resolve all 7";
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 14);
+    ++g_hotShaderGen; // a hot reload that keeps the same program id
+    TreeDepth_Locs(sh, lookup);
+    EXPECT_EQ(calls, 21) << "same id, new reload generation must re-resolve all 7";
 }
 
 TEST(WaterUniformGate, UnchangedValuesSkipTheUpload) {

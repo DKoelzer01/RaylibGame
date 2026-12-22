@@ -1719,6 +1719,19 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - **Still open:** the budget ladder (coarser spacing vs fewer particles on weak machines) waits for the PC
   thread-sweep numbers. The stage-1 coupling prototype waits for the Water lane's S0 pass.
 
+## S0 water over large domains: one solver per water site (user, 2026-12-21, #4903; design note `~/lanes/coordinator-5/notes/2026-12-21-s0-sparse-domain-design.md`)
+- **Region unit = per-site solvers (option B):** one Hybrid per water body over its own world-aligned rectangle; memory
+  and per-tick tile work scale with water area, not the world. The solver core is unchanged. Rejected: one paged world
+  grid (A) and a hashed sparse world grid (C). Lazily allocated pages may come later inside a site, only if measured
+  sites turn out mostly dry.
+- **Growth and merge (Planner, within the ruling):** a site grows before water or awake tiles come within 2 tiles of
+  its edge and merges with a site within 1 tile, deterministically and with hysteresis (no flip-flop). Starting
+  values; tests pin the behaviour.
+- **A site edge is a wall water never reaches (Planner, from the mass-exact gate):** there is no outflow to
+  "unsimulated" water. A test asserts that water never touches a site edge.
+- **Hashes (Planner):** single-site scenes keep today's pinned hashes. A multi-site state hash is a new definition:
+  sites fold in a deterministic order and the result is independent of the thread count.
+
 ## Ruins: ground mounds inside worn ruins (user, 2026-12-18, #3244 (building generator v2), PR #3340)
 - Ruins with wear >= 0.35 get ground mounds inside their rooms (design note section 5.4), so they read as old and buried.
   #1637's "no terrain inside rooms" now applies to unworn buildings (wear < 0.35) only.
@@ -1915,3 +1928,55 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
 - User OK (board 5362): safety net in lane-runner.py: at 180 min, a run whose subagent transcripts or child processes
   changed in the last 10 min is extended in 30-minute steps, up to a hard cap of 300 min, then killed as before. A killed
   run still writes its runs/*.json (rc 124, partial data).
+
+## Lanes may label their own PRs `ready` (user, 2026-12-21, 11:58 CST)
+- A topic lane may add the `ready` label to its own PR once review passed, CI is green and evidence is attached; the merge
+  bot then merges it on `ready` + "CI ok". The lane permission settings allow it (Infra board 5922). This replaces the
+  earlier practice where a lane asked the Planner or Pilot to add `ready`. Merges into develop and main still need the
+  user's explicit OK.
+
+## Water scene G fill parked; order after the S0 sites slices (user, 2026-12-21, 12:00 CST, #4176)
+- The scene G fill (about 33 s upstairs lag) is parked for now. After the per-site solver slices land, try first a
+  tight automatic region box, then implicit damping in the 2D/3D transfer (Water lane board 5921).
+
+## Local worker lanes may file their own GitHub issues (user, 2026-12-21, 13:59 CST)
+- The local worker lanes (coordinator-23..26) may file GitHub issues themselves, but only from issue drafts that are
+  Haiku-passed and Sonnet-approved on their current hash (`lanes/review-status.py` OK). Other GitHub writes stay as the
+  lane rules say. Before this, local-guard refused every GitHub write and the Planner filed approved drafts (board 5953;
+  #5158, #5159). Infra updates local-guard (board 5961).
+
+## Perf jobs measure the minimum settings preset (user, 2026-12-21, #5170)
+- GPU perf jobs and perf scenarios run at the minimum settings preset: every graphics quality option at its lowest or
+  off (so no MSAA). The results state the settings they ran with. Per-option A/B env switches still win over the preset.
+- Every perf baseline is re-measured once #5170 lands; numbers from before and after can't be compared.
+- What the minimum may turn off (user, 2026-12-21): decorative foliage (grass) may be off. Plants the player can interact
+  with (trees, bushes, loose stones) can't be disabled, so the preset must not use a switch that hides them.
+- The flying leg of perf/horizon-view flies in real time if possible, instead of a fixed distance per frame.
+
+## Low graphics preset: new knobs, env-first (user, 2026-12-21, 15:20 CST, #4888)
+- Option C: add the missing quality knobs (shadow map size, SSAO and contact shadows, bloom, tree distance, grass,
+  anisotropy), each first as an env switch with defaults unchanged. Each is measured before it joins a Low/Medium/High
+  menu row. Low turns bloom off; render scale stays a manual setting.
+- Rejected: a row that bundles only today's settings, and putting the new knobs straight into presets.
+
+## Subagent slot pool recovers one step per 10 minutes (user, 2026-12-21)
+- After a load peak the slot pool climbs back one step per 10 minutes of lower load (it was 30).
+
+## Claude subagents in every topic lane until Thursday 12-24 (user, 2026-12-21, 17:30 CST)
+- The weekly Claude limit is to be used up before Thursday 12-24 (the limit was doubled and a usage reset expires then).
+  Until 11:00 CST that day every topic lane may use Claude subagents for all new tasks, whether local mode is on or off;
+  the route is the one in "Claude subagents replace the local route while local mode is on".
+- Unchanged: an issue per task, slot leases, review rules, CI green before `ready`, and the user's OK for develop and main.
+  Afterwards new tasks go back to the local route.
+- No local delegates or code_worker jobs until then (user, 2026-12-21, about 17:40 CST): all of this work is done by
+  Claude. A lane whose task waits on a queued delegate or local job cancels it and does the task with a Claude subagent.
+  Lanes that run out of work get more.
+- No cap on subagents, code or review, until the same time (user, 2026-12-21, about 17:45 CST). The local-model lanes
+  (coordinator-23 to 26) are paused and resume only when the user says so.
+
+## GPU CI on AMD: a trial, then a PR / nightly / weekly split (user, 2026-12-21, #5178)
+- The game supports NVIDIA and AMD with no hard dependency on either. First a report-only trial on devbox's MI25, beside
+  the current Intel job. It waits until the card's cooling is sorted.
+- If it passes: PRs run the affected tests with drawing tests on the MI25; nightly runs smoke tests on the MI25 and the
+  regression tests that need no GPU; the weekly Thursday run is the full regression on both AMD and NVIDIA, including
+  speed and image checks.
