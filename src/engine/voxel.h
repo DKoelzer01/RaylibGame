@@ -492,7 +492,7 @@ private:
     struct ErosionState;
     std::shared_ptr<ErosionState> erosionState;
     unsigned int fieldSeed = 0;
-    const PlanetErosion* erosion() const;
+public: const PlanetErosion* erosion() const; private: // scratch (#2530 measure)
 public:
     // Bake erosion around the start (#352 prototype, gErosionPrototype): once, on the main thread, before the field is
     // shared with the workers.
