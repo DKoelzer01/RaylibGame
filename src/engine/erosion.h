@@ -131,9 +131,9 @@ public:
     struct CliffBand { uint16_t bed; uint8_t strength; };
     CliffBand bandAt(Vector3 dir) const;
     // #3678: the field for geometry, continuous (the four cells around, over cube edges too): the strength of `bed`
-    // (0..1), and whether any of the four carries a band at all.
+    // (0..1; a cell cropping another bed counts as zero), and whether any of the four carries a band at all.
     bool hasCliffField() const { return !cliff.empty(); }
-    float bandStrength(Vector3 dir, int bed, float other = 0.0f) const; // `other`: what a cell cropping another bed counts as
+    float bandStrength(Vector3 dir, int bed) const;
     bool bandNear(Vector3 dir) const;
 
     // #1989: what the bake says about a place, for the biome choice (the bake shapes the biome; interface agreed with

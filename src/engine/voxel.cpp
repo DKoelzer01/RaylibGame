@@ -6032,7 +6032,6 @@ RockType PlanetField::rockTypeAt(Vector3 p, float depth) const {
     return Strata_RockAtDepth(CachedColumn(*this, p), p, (d - radius) / scale, depth, scale, fieldSeed);
 }
 
-static int gTmpCliff3678 = 2;
 float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     // Plan 9 step 5 (#588): the bake's 50 m grid spreads a resistant layer's outcrop over a cell or two, never sheer.
     // Where the bake left the ground steep and the layer here is resistant, its height range is redistributed into one
@@ -6057,9 +6056,7 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     if (Strata_RockAt(c, hs, fieldSeed) == RockType::Soft) return 0.0f;
     const StrataBed b = Strata_BedAt(c, hs, fieldSeed); // (#2064: the bed's own thickness, not one per column)
     // (the face term is zero at a bed's ends: continuous in height)
-    if (field && gTmpCliff3678 == 0) steep = eroded->bandStrength(dir, b.index);
-    if (field && gTmpCliff3678 == 1) steep = eroded->bandStrength(dir, b.index, steep);
-    if (field && gTmpCliff3678 == 2) steep = std::max(steep, eroded->bandStrength(dir, b.index));
+    if (field) steep = std::max(steep, eroded->bandStrength(dir, b.index));
     const float face = Smoothstep(0.25f, 0.75f, b.frac);
     return (face - b.frac) * b.thick * scale * steep * std::clamp(2.0f - fp / 16.0f, 0.0f, 1.0f);
 }
@@ -7258,43 +7255,6 @@ TEST(Voxel, StrataColumnCacheIgnoresQueryOrder) {
     const float centre = f.strataColumn(Vector3Normalize({ 32008.0f, 8.0f, 8.0f })).offset;
     for (const auto& o : got)
         for (float v : o) EXPECT_EQ(v, centre);
-}
-
-// MEASUREMENT (temporary, #3678): cliff faces marked by the slope rule against the baked field.
-struct PeekTag3678 { friend const PlanetErosion* (PlanetField::*Peek3678(PeekTag3678))() const; };
-template<const PlanetErosion* (PlanetField::*M)() const> struct PeekImpl3678 { friend const PlanetErosion* (PlanetField::*Peek3678(PeekTag3678))() const { return M; } };
-template struct PeekImpl3678<&PlanetField::erosion>;
-TEST(Voxel, TmpCliffFieldCount3678) {
-    PlanetField f(42u, 32000.0f, false);
-    f.bakeErosion("");
-    const PlanetErosion* e = (f.*Peek3678(PeekTag3678{}))();
-    ASSERT_TRUE(e && e->hasCliffField());
-    for (gTmpCliff3678 = 0; gTmpCliff3678 < 3; ++gTmpCliff3678) {
-    long long n = 0, oldN = 0, newN = 0, both = 0;
-    double oldSum = 0, newSum = 0;
-    for (int i = 0; i < 2000000; ++i) {
-        const float z = 1.0f - 2.0f * (i + 0.5f) / 2000000.0f, r = sqrtf(1.0f - z * z), a = 2.39996323f * (float)i;
-        const Vector3 dir = { r * cosf(a), r * sinf(a), z };
-        const PlanetErosion::Slope sl = e->slopeAt(dir, 1.0f);
-        if (sl.h < 2.0f) continue;
-        ++n;
-        const Vector3 s = Vector3Scale(dir, f.radius);
-        const StrataColumn& c = CachedColumn(f, s);
-        const float scale = e->heightScale > 0.0f ? e->heightScale : 1.0f, hs = sl.h / scale;
-        float was = 0.0f;
-        const float u = std::clamp((Vector3Length(sl.grad) - 0.6f) / 0.6f, 0.0f, 1.0f);
-        if (u > 0.0f && c.province != 1 && Strata_RockAt(c, hs, f.terrainSeed()) != RockType::Soft) {
-            const StrataBed b = Strata_BedAt(c, hs, f.terrainSeed());
-            const float t = std::clamp((b.frac - 0.25f) / 0.5f, 0.0f, 1.0f);
-            was = fabsf(t * t * (3 - 2 * t) - b.frac) * b.thick * scale * u * u * (3 - 2 * u);
-        }
-        const float now = fabsf(f.cliffFace(s, sl.h, sl.grad, 1.0f));
-        oldN += was > 0.5f; newN += now > 0.5f; both += was > 0.5f && now > 0.5f;
-        oldSum += was; newSum += now;
-    }
-    printf("CLIFF3678 v%d land %lld, face > 0.5 m: slope %lld field %lld both %lld; summed |face| m: slope %.0f field %.0f\n", gTmpCliff3678, n, oldN, newN, both, oldSum, newSum);
-    }
-    gTmpCliff3678 = 2;
 }
 
 #endif
