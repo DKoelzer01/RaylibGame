@@ -1,5 +1,5 @@
 // world/far-smoke (#4844, capture only): three smoke columns 400, 900 and 1400 m from a camera in clear air, left to
-// right, for an on/off capture of distance fog on lit particles. No checks; the pictures are for a person.
+// right, for an on/off capture of distance fog on lit particles. The pictures are for a person.
 #include "scenario.h"
 #include "particles.h"
 #include "scene.h"
@@ -58,6 +58,7 @@ SCENARIO("world/far-smoke") {
         if (c.t < 28.0) return false;
         c.note(TextFormat("fog density %g", c.world.frameFogDensity));
         c.grab("columns");
+        c.check("smoke columns in the air", Particles_DrawnCount() > 0);
         c.keepCapture("distance fog on far smoke (#4844): for a person to judge");
         return true;
     });
