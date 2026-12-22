@@ -923,6 +923,9 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
     // With the bake, water only cuts (#359): no lake bank, river bank or raised bed (they made pedestals and levees).
     const bool carveOnly = erosion() != nullptr;
     const RiverNetwork* netAll = rivers();
+    const DevRiver* dev = netAll && fp < 32.0f ? devRiver() : nullptr; // dev river patch: null without its switch
+    float devNatural = 0.0f, devCutOff = 0.0f;
+    if (dev) { dev->ground(dir, h, devCutOff); devNatural = h; }
     if (netAll && netAll->bakeNative()) {
         // Bake-native rivers (#547, #608): the bake already wore the valleys and channels; only the channel itself is
         // shaped under the water (the lowest of every piece's bed and bank near, faded out where samples are too far
@@ -977,6 +980,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 if (valleys) {
                     float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
                     for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].shape));
+                    if (dev) cut *= 1.0f - devCutOff;
                     h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
                 }
             }
@@ -1042,6 +1046,7 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
             }
         }
     }
+    if (dev) h = dev->shape(dir, h, devNatural);
     // Ponds: a bowl to the pond's level inside its radius, an embankment just outside it where the
     // ground falls away. Faded out where samples are too far apart to resolve them.
     const float pw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);
@@ -1121,6 +1126,7 @@ float PlanetField::waterElevation(Vector3 dir, float fp) const {
     if (moon || sandbox) return kNoWater;
     float w = kNoWater;
     if (const RiverNetwork* net = rivers()) {
+        if (const DevRiver* dev = fp < 32.0f ? devRiver() : nullptr) { float lv = 0.0f; if (dev->water(dir, lv)) return lv; }
         // A lake's water is its level over its whole region (the terrain decides the shore); rivers
         // in it take its level. Lakes are big: kept out to coarse levels of detail.
         float lake;
@@ -1343,6 +1349,11 @@ const RiverNetwork* PlanetField::rivers() const {
         // (#2523) On stdout too, for tools/test_join.sh (log.txt is shared by the clients): host and clients must hold the same network.
         printf("rivers: network %s, content %016llx\n", how, (unsigned long long)content);
         StartPhases::Add("river-network", 1000.0 * totalS, std::to_string(st.cells) + " cells" + (riverState->stored ? " (stored)" : "")); // (#2433)
+        // Dev river patch (devriver.h), off by default; applied after the store so the cache never holds it.
+        if (const char* patch = getenv("RAYLIBGAME_RIVER_DEVPATCH"); patch && patch[0] && riverState->net->bakeNative()) {
+            riverState->dev = DevRiver::Load(patch, radius);
+            if (riverState->dev) riverState->net->devReplace(*riverState->dev);
+        }
     });
     return riverState->net.get();
 }
@@ -3093,6 +3104,20 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                             out.insert(out.end(), s, s + 24);
                     }
                 });
+                // Dev river patch: a recess under an undercut fall's lip (the same record, its top lowered under a 1 m cap).
+                if (const DevRiver* dev = f.devRiver())
+                    for (const DevRiver::Fall& df : dev->falls) {
+                        if (df.face != DevRiver::Face::Undercut || df.top - df.foot < 5.0f) continue;
+                        if (Vector3Distance(mid, Vector3Scale(df.centre, ml)) >= pad) continue;
+                        RiverNetwork::Fall fl;
+                        fl.lip = df.centre;
+                        fl.down = df.down;
+                        fl.top = df.top - 1.8f; // the record's floor-to-roof: from roofBase (1 m under the lip) down
+                        fl.drop = fl.top - df.foot;
+                        fl.halfWidth = 0.35f * (df.uMax - df.uMin);
+                        float s[24];
+                        if (AlcoveSegRecord(fl, df.top - 1.0f, df.foot - 2.0f, f.radius, s)) out.insert(out.end(), s, s + 24);
+                    }
             }
         }
     }

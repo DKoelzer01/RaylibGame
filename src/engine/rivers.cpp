@@ -1,4 +1,5 @@
 #include "rivers.h"
+#include "devriver.h"
 #include "envflag.h"
 #include "erosion.h"
 #include "detmath.h"
@@ -1521,6 +1522,39 @@ void RiverNetwork::forEachPieceNearId(Vector3 dir, float reach, const std::funct
 int RiverNetwork::downstreamPiece(int piece) const {
     // Nodes and pieces share the index (bake-native); legacy networks never fill nodeParent.
     return bake && piece >= 0 && piece < (int)nodeParent.size() ? nodeParent[piece] : -1;
+}
+
+void RiverNetwork::devReplace(const DevRiver& patch) {
+    if (!bake) return;
+    std::vector<unsigned char> gone(pieces.size(), 0);
+    for (int i : patch.drop)
+        if (i >= 0 && i < (int)pieces.size()) { gone[i] = 1; pieces[i].fallT = -1.0f; pieces[i].site = -1; }
+    for (Piece& pc : pieces)
+        if (pc.backFalls[0] >= 0 && pc.backFalls[0] < (int)gone.size() && gone[pc.backFalls[0]]) pc.backTop = -1e30f;
+    for (auto& v : index) v.erase(std::remove_if(v.begin(), v.end(), [&](int i) { return gone[i] != 0; }), v.end());
+    const int rings = std::max(1, (int)ceilf(reachM / cell));
+    for (const DevRiver::Link& l : patch.links) {
+        const Vector3 A = Vector3Scale(l.a, R), B = Vector3Scale(l.b, R);
+        Piece pc{ A, B, l.la, l.lb, l.wa, l.wb, l.da, l.db };
+        pc.mid = Vector3Scale(Vector3Add(A, B), 0.5f);
+        pc.halfLen = 0.5f * Vector3Distance(A, B);
+        pc.reachSlope = std::max(0.0f, l.la - l.lb) / std::max(1.0f, 2.0f * pc.halfLen);
+        pc.ca = PlanetErosion::valleyShape(l.wa, bake->valleyNoise(l.a));
+        pc.cb = PlanetErosion::valleyShape(l.wb, bake->valleyNoise(l.b));
+        std::vector<int> near(1, cellOf(Vector3Normalize(pc.mid))), frontier = near, next;
+        for (int r = 0; r < rings; ++r) {
+            next.clear();
+            for (int c : frontier) {
+                int nb[8];
+                neighbours(c, nb);
+                for (int o : nb) if (o >= 0 && std::find(near.begin(), near.end(), o) == near.end()) { near.push_back(o); next.push_back(o); }
+            }
+            frontier.swap(next);
+        }
+        for (int c : near) index[c].push_back((int)pieces.size());
+        pieces.push_back(pc);
+    }
+    initFlow();
 }
 
 float RiverNetwork::carve(Vector3 dir, float h) const {

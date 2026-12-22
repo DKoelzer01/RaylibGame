@@ -21,6 +21,7 @@
 #include "erosion.h"
 
 class PlanetErosion;
+class DevRiver;
 
 class RiverNetwork {
 public:
@@ -63,6 +64,9 @@ public:
     bool save(const std::string& path, uint64_t key) const;
     static std::unique_ptr<RiverNetwork> Load(const std::string& path, uint64_t key, const PlanetErosion& bake);
     uint64_t contentHash() const; // FNV-1a over what save() writes (a loaded network equals the one built)
+    // Dev prototype (devriver.h, off by default): the patch's links take the dropped pieces' place in every query; the
+    // dropped ones leave the index and lose their falls. Once, before the network is shared; never stored.
+    void devReplace(const DevRiver& patch);
     // Bake-native: the ground under the channels - h lowered to each piece's bed within its half width and to a 0.6 bank
     // slope just beyond (the lowest of all pieces near, so overlapping ends never leave a ridge, #608). Lakes carve nothing.
     float carve(Vector3 dir, float h) const;
