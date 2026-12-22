@@ -234,6 +234,13 @@ namespace {
             }
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
             case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) { c.chat.push_back(m); if (c.chat.size() > 64) c.chat.pop_front(); } return; } // (#326)
+            case NetMsg::VoiceChat: { // (#3134) a nearby player's voice frame
+                MsgVoiceChat m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                ++c.voiceMsgs;
+                c.voice.push_back(std::move(m)); if (c.voice.size() > 64) c.voice.pop_front();
+                return;
+            }
             case NetMsg::Roster: {
                 MsgRoster ro;
                 if (c.state != NetClient::State::Joined || !NetRead(r, ro)) return;
@@ -1114,6 +1121,13 @@ uint32_t NetClient_RequestMicro(NetClient& c, const Planetoid& body, const Plot&
     q.seq = ++c.partSeq; q.op = NetPartOp::Micro; q.body = body.netId; q.plot = plot.id; q.micro = m;
     SendMsg(c, q);
     return q.seq;
+}
+
+bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t talk) { // (#3134)
+    if (c.state != NetClient::State::Joined || !c.conn || !opus || len <= 0 || (size_t)len > kNetVoiceOpusMax || talk > kNetVoiceEnd) return false;
+    NetWriter w; NetWrite(w, MsgVoiceChat{ 0, ++c.voiceSeq, talk, std::vector<uint8_t>(opus, opus + len) });
+    Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+    return true;
 }
 
 void NetClient_SendChat(NetClient& c, const std::string& text) {

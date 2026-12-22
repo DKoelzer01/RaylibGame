@@ -34,6 +34,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::FluidStamp: return "fluid stamp"; case NetMsg::FluidMismatch: return "fluid mismatch"; case NetMsg::FluidResyncWant: return "fluid resync want"; case NetMsg::FluidState: return "fluid state"; case NetMsg::FluidAction: return "fluid action"; // (#333)
         case NetMsg::TreePlants: return "tree plants"; // (#4325)
         case NetMsg::FlareThrow: return "flare throw"; // (#2079)
+        case NetMsg::VoiceChat: return "voice chat"; // (#3134)
         case NetMsg::BarterRequest: return "barter request"; // (#3781)
         case NetMsg::BarterResult: return "barter result";
         case NetMsg::CaravanState: return "caravan state"; // (#3781)
@@ -357,6 +358,14 @@ bool NetRead(NetReader& r, MsgEditRefused& m) {
 void NetWrite(NetWriter& w, const MsgInventoryDelta& m) { Id(w, NetMsg::InventoryDelta); w.str(m.item.substr(0, 48)); w.f64(m.amount); w.str(m.data.substr(0, 255)); w.str(m.newData.substr(0, 255)); w.vari(m.fresh); } // (#1446) data, (#3906) fresh
 void NetWrite(NetWriter& w, const MsgChat& m) { Id(w, NetMsg::Chat); w.u32(m.from); w.str(m.text.substr(0, 256)); }
 bool NetRead(NetReader& r, MsgChat& m) { m.from = r.u32(); m.text = r.str(256); return Done(r); }
+void NetWrite(NetWriter& w, const MsgVoiceChat& m) { // (#3134)
+    Id(w, NetMsg::VoiceChat); w.u32(m.from); w.u32(m.seq); w.u8(m.talk); w.blob(m.opus.data(), m.opus.size());
+}
+bool NetRead(NetReader& r, MsgVoiceChat& m) {
+    m.from = r.u32(); m.seq = r.u32(); m.talk = r.u8(); m.opus = r.blob(kNetVoiceOpusMax);
+    if (m.talk > kNetVoiceEnd || m.opus.empty()) r.ok = false;
+    return Done(r);
+}
 
 // ---- Join sync (#776) ----
 void NetWrite(NetWriter& w, const MsgSyncIndex& m) {
@@ -652,6 +661,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::PartRefused: { MsgPartRefused m; return NetRead(r, m); }
         case NetMsg::PlotEdit: { MsgPlotEdit m; return NetRead(r, m); }
         case NetMsg::Chat: { MsgChat m; return NetRead(r, m); }
+        case NetMsg::VoiceChat: { MsgVoiceChat m; return NetRead(r, m); } // (#3134)
         case NetMsg::SyncIndex: { MsgSyncIndex m; return NetRead(r, m); }
         case NetMsg::SyncWant: { MsgSyncWant m; return NetRead(r, m); }
         case NetMsg::SyncData: { MsgSyncData m; return NetRead(r, m); }
@@ -2661,5 +2671,16 @@ TEST(TreePlants, NetMessageRejectsMalformed) { // (#4325)
     { NetWriter c; Id(c, NetMsg::TreePlants); c.u8(2); c.varu(0); NetReader r(c.bytes.data() + 1, c.bytes.size() - 1); MsgTreePlants m; EXPECT_FALSE(NetRead(r, m)); } // a bad flag
     { NetWriter c; Id(c, NetMsg::TreePlants); c.u8(0); c.varu(1); c.varu(1); c.varu(1); c.vari(-1); c.f64(0.0); c.u8(1); NetReader r(c.bytes.data() + 1, c.bytes.size() - 1); MsgTreePlants m; EXPECT_FALSE(NetRead(r, m)); } // a negative variant
     { std::vector<uint8_t> g = w.bytes; g.push_back(0); NetReader r(g.data() + 1, g.size() - 1); MsgTreePlants m; EXPECT_FALSE(NetRead(r, m)); } // trailing bytes
+}
+
+TEST(VoiceChatMsg, RoundTripsAndRejectsMalformed) { // (#3134)
+    MsgVoiceChat a{ 3, 4000000000u, kNetVoiceStart, std::vector<uint8_t>(kNetVoiceOpusMax, 7) }, b;
+    ASSERT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.from, 3u); EXPECT_EQ(b.seq, 4000000000u); EXPECT_EQ(b.talk, kNetVoiceStart); EXPECT_EQ(b.opus, a.opus);
+    NetWriter w; NetWrite(w, a); EXPECT_TRUE(NetWellFormed(w.bytes));
+    w.bytes.pop_back(); EXPECT_FALSE(NetWellFormed(w.bytes)) << "cut short";
+    MsgVoiceChat big = a; big.opus.push_back(7); EXPECT_FALSE(RoundTrip(big, b)) << "over the size limit";
+    MsgVoiceChat empty = a; empty.opus.clear(); EXPECT_FALSE(RoundTrip(empty, b));
+    MsgVoiceChat talk = a; talk.talk = 3; EXPECT_FALSE(RoundTrip(talk, b));
 }
 #endif
