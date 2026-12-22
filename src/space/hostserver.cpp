@@ -2203,7 +2203,7 @@ namespace {
         TeamRecord* team = Teams_Find(mine);
         const bool owner = team && Teams_OwnerOf(mine) == me->uuid;
         if (teamChat) {
-            const std::string said = text.substr(3);
+            const std::string said = TextSafe_FilterProfanity(text.substr(3)); // (#3105) CleanChat leaves "/" lines unfiltered
             if (!said.empty()) TellTeam(mine, "[team] " + me->name + ": " + said);
             return true;
         }

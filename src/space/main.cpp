@@ -18,6 +18,7 @@
 #include "caveislands.h"
 #include "underground.h"
 #include "envflag.h"
+#include "textsafe.h" // (#3105) --test-teams
 #include "conjurefield.h"
 #include "mainmenu.h"
 #include "world.h"
@@ -14239,14 +14240,14 @@ int main(int argc, char** argv)
         }
         // --test-teams (#604, with --host <save>): alice, bob and carol join over loopback (clients in this process); alice
         // invites bob, bob sees it and accepts; both hear a team of two (bob online, with his health); bob's team chat reaches
-        // alice, not carol; carol (not the owner, another team) can't kick; alice kicks bob: a team of one again.
+        // alice, not carol, a listed word in it masked (#3105), and unmasked with the filter off; carol (not the owner, another team) can't kick; alice kicks bob: a team of one again.
         // (#1921) Built without ENABLE_GNS the host never listens: SKIP rather than wait for it until the timeout.
         if (benchTeams && gameState == 1 && !loading && WorldIdle() && !Net_Available()) { printf("bench: teams: built without ENABLE_GNS -> SKIP\n"); benchTeams = false; }
         if (benchTeams && gameState == 1 && !loading && WorldIdle() && Host_Listening()) {
             static NetClient alice, bob, carol;
             static int step = 0;
             static double t0 = -1.0, stepAt = 0.0;
-            static bool invited = false, bobsKept = false, together = false, healthSeen = false, chatToTeam = false, chatNotOthers = true, carolRefused = false, kicked = false;
+            static bool invited = false, bobsKept = false, together = false, healthSeen = false, chatToTeam = false, chatNotOthers = true, masked = false, unmasked = false, carolRefused = false, kicked = false;
             if (t0 < 0.0) t0 = GetTime();
             const char* addr = TextFormat("127.0.0.1:%d", hostPort);
             for (NetClient* c : { &alice, &bob, &carol }) NetClient_Update(*c);
@@ -14265,6 +14266,13 @@ int main(int argc, char** argv)
                 NetClient_SendChat(bob, "/t hello team"); stepAt = GetTime(); step = 4;
             } else if (step == 4 && (said(alice, "[team] bob: hello team") || GetTime() - stepAt > 3.0)) {
                 chatToTeam = said(alice, "[team] bob: hello team"); chatNotOthers = !said(carol, "hello team");
+                NetClient_SendChat(bob, "/t shit happens"); stepAt = GetTime(); step = 41; // (#3105) a listed word
+            } else if (step == 41 && (said(alice, "happens") || GetTime() - stepAt > 3.0)) {
+                masked = said(alice, "[team] bob: **** happens");
+                TextSafe_SetFilter(false); NetClient_SendChat(bob, "/t shit again"); stepAt = GetTime(); step = 42;
+            } else if (step == 42 && (said(alice, "again") || GetTime() - stepAt > 3.0)) {
+                unmasked = said(alice, "[team] bob: shit again");
+                TextSafe_SetFilter(true);
                 NetClient_SendChat(carol, "/team kick bob"); stepAt = GetTime(); step = 5;
             } else if (step == 5 && (said(carol, "isn't in your team") || GetTime() - stepAt > 3.0)) {
                 carolRefused = said(carol, "isn't in your team") && bob.team.members.size() == 2; // (carol owns her own team of one: bob isn't in it)
@@ -14276,10 +14284,10 @@ int main(int argc, char** argv)
                 step = 7;
             }
             if (step == 7 || GetTime() - t0 > 60.0) {
-                const bool ok = invited && together && bobsKept && healthSeen && chatToTeam && chatNotOthers && carolRefused && kicked;
-                printf("bench: teams (#604): invite seen %d, accepted into one team %d (bob's own progress kept %d; bob online with health %d); team chat to the team %d, not others %d; "
+                const bool ok = invited && together && bobsKept && healthSeen && chatToTeam && chatNotOthers && masked && unmasked && carolRefused && kicked;
+                printf("bench: teams (#604): invite seen %d, accepted into one team %d (bob's own progress kept %d; bob online with health %d); team chat to the team %d, not others %d, a listed word masked %d, unmasked with the filter off %d; "
                        "a non-owner's kick refused %d; the owner's kick: a team of one again, with a copy of the progress %d; step %d -> %s\n",
-                       invited, together, bobsKept, healthSeen, chatToTeam, chatNotOthers, carolRefused, kicked, step, ok ? "PASS" : "FAIL");
+                       invited, together, bobsKept, healthSeen, chatToTeam, chatNotOthers, masked, unmasked, carolRefused, kicked, step, ok ? "PASS" : "FAIL");
                 for (NetClient* c : { &alice, &bob, &carol }) NetClient_Disconnect(*c);
                 benchTeams = false;
             }
