@@ -106,6 +106,7 @@
 #include "playerrecord.h"
 #include "commandline.h"
 #include "traderpanel.h"
+#include "glyphui.h"
 #include "locate.h"
 #include "research.h"
 #include "researchtab.h"
@@ -527,6 +528,9 @@ static int PartCensusDiff(const PartCensusMap& was, const PartCensusMap& now, co
 static PartCensusMap gBuildCensus;
 
 #include "crackcheck.h" // (#725) CrackHoles, shared with the visual/crack-check scenario
+#if RAYLIBGAME_HEADLESS_PLATFORM
+extern "C" int RaylibHeadless_GLMode(void); // src/platform/rcore_headless.c: 2 = the null GL (no GPU)
+#endif
 
 // #134: the planet's drawn terrain chunks in the view whose 8 box corners are all hidden from the camera behind the height
 // map (each ray sampled every 1/24 of its length; hidden = the ground there is 1 m+ above the ray): an estimate of what Hi-Z
@@ -1022,6 +1026,9 @@ int main(int argc, char** argv)
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
     std::string steamErr; Steam_Init(steamErr); // (#323) silent failure: without Steam the game runs as before
+    // (#5170) RAYLIBGAME_SETTINGS=min, before the flags below so --lod, --preload and the like still win in benches and
+    // scenarios, which never reach Settings_Load; a player's run applies it again over settings.txt.
+    if (Settings_MinPreset()) Settings_ApplyGraphics();
     for (int i = 1; i < argc; ++i) {
         if (Recorder_ParseArg(argc, argv, i)) continue; // --record and friends (#375)
         if (std::string(argv[i]) == "--bench") benchSeconds = (i + 1 < argc) ? atof(argv[i + 1]) : 10.0;
@@ -1572,7 +1579,7 @@ int main(int argc, char** argv)
             }
         }
     }
-    if (gHeadless) msaa = false;
+    if (gHeadless || Settings_MinPreset()) msaa = false; // (#5170) the window's own MSAA too
     if (msaa) SetConfigFlags(FLAG_MSAA_4X_HINT);
     bool nativeWindow = false; // --native-window: a bench in the game's own window (borderless, monitor-sized), uncapped
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--native-window") nativeWindow = true;
@@ -2015,6 +2022,7 @@ int main(int argc, char** argv)
     if (!benchAtSave && !hostLoaded && !world.objects.empty()) StartNewWorld(world, false, !bench);
     if (!hostSave.empty() && !hostLoaded) SaveWorld(world);
     if (!bench) Settings_Load();
+    Settings_PrintInEffect(); // (#5170)
     if (benchUiScale > 0.0f) settings.uiScale = benchUiScale; // (#891 shots)
     bool worldFresh = !world.objects.empty() && !loadSaveAtStart; // a bench's world generated at launch: New Game uses it as it is
     MenuResult pendingMenu;
@@ -11199,6 +11207,26 @@ int main(int argc, char** argv)
                     UnloadImage(shot);
                 }
                 TakeScreenshot("bench.png");
+                // (#5165) A 3D view that is not drawn still gives frame times. Draw one more frame as the bench did (GPU
+                // timer marks included) and read it before the hands and the HUD.
+                bool picture = !gHeadless && !gNoRender && gameState == 1;
+#if RAYLIBGAME_HEADLESS_PLATFORM
+                picture = picture && RaylibHeadless_GLMode() != 2;
+#endif
+                if (picture) {
+                    GpuTimer_BeginFrame(); // a fresh mark budget: past it a mark does nothing, so the present's would be skipped
+                    BeginDrawing();
+                    ClearBackground(BLACK);
+                    world.drawScene(gameState);
+                    rlDrawRenderBatchActive();
+                    Image view = LoadImageFromScreen();
+                    EndDrawing();
+                    Color* px = LoadImageColors(view);
+                    if (FlatPicture(px, (long)view.width * view.height))
+                        printf("bench: the 3D view is one flat colour (%d %d %d) -> FAIL\n", px ? px[0].r : 0, px ? px[0].g : 0, px ? px[0].b : 0);
+                    UnloadImageColors(px);
+                    UnloadImage(view);
+                }
                 break;
             }
         }
@@ -11214,7 +11242,7 @@ int main(int argc, char** argv)
             // so they never showed the frame-rate drop while moving and looking) that also lost the motion between
             // warps (choppy look at low frame rates).
             if (gameState != 1 && Hud_ArrangeOn()) Hud_ArrangeSet(false); // (#575) leaving the world (disconnect, death) ends Arrange HUD (saves the positions)
-            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || Hud_ArrangeOn());
+            const bool wantLock = !bench && focused && gameState == 1 && !loading && !(DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || Hud_ArrangeOn() || GlyphUI_IsOpen() || Ritual_IsOpen());
             if (Hud_ArrangeOn() && !cursorLocked) ShowCursor(); // (#575) Arrange HUD: the pointer drags the widgets (enterGame hides it)
             if (wantLock != cursorLocked) {
                 if (wantLock) DisableCursor(); else EnableCursor();
@@ -11234,7 +11262,8 @@ int main(int argc, char** argv)
         CommandLine_SetWorld(gameState == 1 ? &world : nullptr); // (#1584) scenarios run commands too: they are benches, which never open the line
         if (!bench && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen()) CommandLine_Update(world); // (#823) Enter or /: the command line
         if (gameState == 1 && !loading) TraderPanel_Update(world); // (#3212) the trader panel's per-frame step; no !bench gate: scenarios may run it
-        if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open()) {
+        GlyphUI_Update(world, gameState == 1 && !loading && !survival.dead && !ship.piloted && !Rocket_Boarded() && !GameUI_InventoryOpen() && !Nav_MapOpen() && !DebugUI_IsOpen() && !CommandLine_Open()); // (#3793)
+        if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open() && !GlyphUI_IsOpen()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
             else if (onFoot && PlayerInput_BindingPressed(Act::Use) && !GameUI_InventoryOpen() && !Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController() && Caravan_RequestBarter()) {} // (#3781) E beside a visiting caravan opens its barter, as RMB does
@@ -11244,11 +11273,11 @@ int main(int argc, char** argv)
             // (relocking the cursor centres it)
         }
         // M: the map (aboard a rocket M is its orbit map).
-        if ((!bench || gScenarioInput) && gameState == 1 && !loading && PlayerInput_BindingPressed(Act::Map) && !Rocket_Boarded() && !GameUI_InventoryOpen() && !DebugUI_IsOpen()) {
+        if ((!bench || gScenarioInput) && gameState == 1 && !loading && PlayerInput_BindingPressed(Act::Map) && !Rocket_Boarded() && !GameUI_InventoryOpen() && !DebugUI_IsOpen() && !GlyphUI_IsOpen()) {
             Nav_ToggleMap();
             // (relocking the cursor centres it)
         }
-        const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open() || Hud_ArrangeOn(); // (#823: typing a command) (#575: dragging HUD widgets: no game input, no mouse look)
+        const bool uiOpen = DebugUI_IsOpen() || GameUI_InventoryOpen() || Nav_MapOpen() || CommandLine_Open() || Hud_ArrangeOn() || GlyphUI_IsOpen() || Ritual_IsOpen(); // (#823: typing a command) (#575: dragging HUD widgets: no game input, no mouse look)
         if (!bench && !telescope.active && !DebugUI_IsOpen()) world.camera.fovy = settings.fov * Ranged_FovScale(); // Settings (the telescope zooms from it; a drawn bow narrows it, #1221)
         // Near plane: 0.5 m keeps depth precision out to the 2 km pass split, but the frustum corners
         // then sit 0.65 m from the eye, past the 0.45 m player radius, so walls clipped into view.
@@ -11392,6 +11421,7 @@ int main(int argc, char** argv)
         if (simState == 1) {
             ship.lastImpact = 0.0f;
             Station_Update(world); // stations on their orbits, before anything rides on them
+            Contraption_Pose(world); // (#3839) lifted bodies turn with their parents, before the player meets them
             if (ship.piloted) {
                 ship.update(world, PlayerInput_If(gameInput && alive, stepIn), simDt);
                 player.position = ship.position; // the pilot rides inside
@@ -11578,7 +11608,7 @@ int main(int argc, char** argv)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
             GpuTimer_CpuMark("step: fluids, waterworks");
-            if (!loading) { MAIN_BUDGET("contraption", 1.0); Contraption_UpdateWorld(world, simDt); } // (#3839 C1) assembled bodies' pistons
+            if (!loading) { MAIN_BUDGET("contraption", 1.0); Contraption_UpdateWorld(world); } // (#3839 C1) assembled bodies' pistons, one sim tick
             { PROFILE_SCOPE("gu: Objectives_Update"); Objectives_Update(world); }
             { PROFILE_SCOPE("gu: LadderTasks_Update"); LadderTasks_Update(world); } // (#1271 L5) tier 2's wheel-driven press
         }
@@ -11681,9 +11711,9 @@ int main(int argc, char** argv)
                     static int skillStatesSeen = 0;
                     if (gJoin.skillStates != skillStatesSeen) { skillStatesSeen = gJoin.skillStates; LocalSession().skills = gJoin.skills; }
                 }
-                { // (#2400) and so is our magic state (sight, the pool, studies, potions): the server's replaces ours
+                { // (#2400) and so is our magic state (sight, the pool, studies, potions): the server's replaces ours (#5300: but the sight's shown toggle is ours)
                     static int magicStatesSeen = 0;
-                    if (gJoin.magicStates != magicStatesSeen) { magicStatesSeen = gJoin.magicStates; LocalSession().magic = gJoin.magic; Potion_Local() = gJoin.potions; }
+                    if (gJoin.magicStates != magicStatesSeen) { magicStatesSeen = gJoin.magicStates; const bool shown = LocalSession().magic.shown; LocalSession().magic = gJoin.magic; LocalSession().magic.shown = shown; Potion_Local() = gJoin.potions; }
                 }
                 // (#750, #341) what the others see in our hands, the lamp, the suit colour (sent only when it changes)
                 NetClient_SetLoadout(gJoin, inventory.held(terrainTool.heldTool) > 0 ? terrainTool.heldTool : std::string(), survival.headlamp, 0);
@@ -15107,6 +15137,8 @@ int main(int argc, char** argv)
             if (gameState == 1 && !loading && m.action == MenuAction::None && escPressed) {
                 if (Hud_ArrangeOn()) Hud_ArrangeSet(false); // (#575) Esc leaves Arrange HUD (and saves)
                 else if (CommandLine_Open()) {} // (#823) the command line closes itself on Esc
+                else if (GlyphUI_IsOpen()) GlyphUI_Close(); // (#3793)
+                else if (Ritual_IsOpen()) Ritual_Close(); // (#5227)
                 else if (Nav_MapOpen()) Nav_CloseMap();
                 else if (GameUI_InventoryOpen()) { if (!GameUI_ClosePopout()) GameUI_ToggleInventory(); } // (#921) a pop-out first
                 else if (buildTool.active) buildTool.active = false;
@@ -15161,6 +15193,7 @@ int main(int argc, char** argv)
                 if (Recorder_Active()) ClipTelemetry_DrawTag();       // a recorded frame says so ("CLIPPED")
                 player.recordFly(world); // after the fly camera's input (in drawScene): the pose to carry next frame
                 if (!noHud && !gHeadless && !gNoRender) Viewmodel_Draw(world);   // the hands, over the world
+                if (gScenarioGrabScene) { rlDrawRenderBatchActive(); gScenarioGrabScene(); } // (#5165) a scenario's picture: before any HUD
                 if (gScenarioDraw2D && !gHeadless && !gNoRender) gScenarioDraw2D(); // (#3237) a scenario's own labels: in every recording, with or without the HUD
                 if (Recorder_WantsFrame(false)) { rlDrawRenderBatchActive(); Recorder_Capture(); } // --record-hud 0: before the UI
                 DamageNumbers_Update(GetFrameTime()); // (#3473) every frame, also with the HUD hidden, the inventory open or headless: real time, a hit-stop does not freeze them
@@ -15307,9 +15340,11 @@ int main(int argc, char** argv)
                 rlImGuiBegin();
                 DebugUI_Draw(world);
                 GameUI_Draw(world);
+                if (gameState == 1) Ritual_DrawWindow(world); // (#5198)
                 if (gameState == 1) ShapePicker::Draw(); // (#3406)
                 if (gameState == 1) CommandLine_Draw(); // (#823)
                 if (gameState == 1) TraderPanel_Draw(); // (#3212) the trader panel, inside the ImGui frame
+                if (gameState == 1) GlyphUI_Draw(); // (#3793)
                 BugReport_Draw();
                 BugReport_Update();
                 rlImGuiEnd();
