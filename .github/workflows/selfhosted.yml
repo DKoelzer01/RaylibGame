@@ -166,9 +166,9 @@ jobs:
     # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
-    # (#4510 task 592, #5377) The step caps add up to all of 90 (build 45 + unit tests 3 x 15), with nothing left for
-    # checkout, env and upload if every step used its cap (kb invariant-step-timeout-fits-job).
-    timeout-minutes: 90
+    # (#4510 task 592, #5377) The step caps add up to 105 (build 60 + unit tests 3 x 15); the other 10 are for checkout,
+    # env and upload (kb invariant-step-timeout-fits-job). The build cap stays above compile_slot.sh's 45 min slot wait.
+    timeout-minutes: 115
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -181,7 +181,7 @@ jobs:
         run: bash tools/ci/selfhosted_env.sh
       - name: Build the server (tools/build_linux.sh --inside, with GNS) and game_tests
         id: build
-        timeout-minutes: 45
+        timeout-minutes: 60
         run: |
           start=$SECONDS
           bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
