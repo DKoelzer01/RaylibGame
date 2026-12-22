@@ -31,10 +31,12 @@
 #include "netclient.h"
 #include "gamerng.h"
 #include "headless.h"
+#include "voicewiring.h"
 #include "hostserver.h"
 #include "composed.h"
 #include "laddermigrate.h"
 #include "ores.h"
+#include "recipereach.h"
 #include "orefamilies.h"
 #include "oreveins.h"
 #include "components.h"
@@ -52,6 +54,7 @@
 #include "player.h"
 #include "inventory.h"
 #include "machinetiers.h"
+#include "forgeplay.h"
 #include "gameui.h"
 #include "helpmanual.h"
 #include "gamesave.h"
@@ -946,6 +949,7 @@ int main(int argc, char** argv)
     Plot* buildPlot = nullptr;
     int benchFactory = 0;          // --test-factory N: milestone 4 gate (N working machines, tick under 5 ms)
     bool benchProgression = false; // --test-progression: milestone 5 gate (bare hands to a working LV machine)
+    int progressionExit = 0;       // (#5374) 1 from the flag until the run passes: a FAIL or an unfinished run is the exit code
     bool progressionFull = false;  // --test-progression full: milestone 8 gate (on to titanium alloy)
     bool progressionEv = false;    // --test-progression ev: M24 gate (tiers 9-10 from a moon and ring haul)
     int progPhase = 0;
@@ -1333,7 +1337,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--test-persist" && i + 1 < argc) benchPersist = atoi(argv[i + 1]);
         if (std::string(argv[i]) == "--test-build" && i + 1 < argc) { benchBuild = atoi(argv[i + 1]); Structures_SetEnabled(false); } // no world structures: it counts every part on the planet
         if (std::string(argv[i]) == "--test-factory" && i + 1 < argc) benchFactory = atoi(argv[i + 1]);
-        if (std::string(argv[i]) == "--test-progression") { benchProgression = true; progressionFull = i + 1 < argc && std::string(argv[i + 1]) == "full"; progressionEv = i + 1 < argc && std::string(argv[i + 1]) == "ev"; }
+        if (std::string(argv[i]) == "--test-progression") { benchProgression = true; progressionExit = 1; progressionFull = i + 1 < argc && std::string(argv[i + 1]) == "full"; progressionEv = i + 1 < argc && std::string(argv[i + 1]) == "ev"; }
         if (std::string(argv[i]) == "--time-scale" && i + 1 < argc) timeScale = (float)atof(argv[i + 1]);
         if (std::string(argv[i]) == "--crack-check") crackCheck = true;
         if (std::string(argv[i]) == "--occlusion-estimate") occlusionEstimate = true;
@@ -3976,7 +3980,9 @@ int main(int argc, char** argv)
                     } else if (progPhase == 1 && GetTime() - progStart > 2.0) {
                         progPhase = 2;
                     } else if (progPhase == 2) {
-                        if (Progression_Update(world, progressionFull, progressionEv) != 0) benchProgression = false;
+                        const int result = Progression_Update(world, progressionFull, progressionEv); // 1 passed, -1 failed
+                        if (result != 0) benchProgression = false;
+                        if (result > 0) progressionExit = 0;
                     }
                 } else if (benchDoorway && (doorPhase > 0 || WorldIdle())) {
                     // --test-doorway (#255, user 2026-11-14): the player is 1.7 m tall. Two walls on a floor slab, each with a
@@ -6017,110 +6023,12 @@ int main(int argc, char** argv)
                     // --test-recipes: every item can be had from what the world gives (digging, chopping,
                     // bushes, grass, animals, crops) through hand recipes, machines (once their own item
                     // can be made) and the starting kit. Lists what cannot, and items nothing uses.
-                    auto split = [](const std::string& s, char sep) {
-                        std::vector<std::string> out; size_t a = 0, b;
-                        while ((b = s.find(sep, a)) != std::string::npos) { out.push_back(s.substr(a, b - a)); a = b + 1; }
-                        out.push_back(s.substr(a));
-                        for (auto& c : out) { const size_t x = c.find_first_not_of(" \t"), y = c.find_last_not_of(" \t\r\n"); c = x == std::string::npos ? "" : c.substr(x, y - x + 1); }
-                        return out;
-                    };
-                    auto ids = [&](const std::string& list) { std::vector<std::string> out; for (const std::string& e : split(list, ',')) { char id[64] = {}; if (e != "-" && sscanf(e.c_str(), "%63s", id) == 1) out.push_back(id); } return out; };
-                    std::set<std::string> have = { "anorthite", "nickel_iron_ore", "platinum_ore", "iridium_ore", "maple_log", "spruce_log", "fibre", "berries", "bitterroot", "grain_seeds", "root_seeds", "flax_seeds", "dirt", "gravel", "stone", "sand", "clay",
-                                                   "ice", "regolith", "telescope", "map", "basic_suit",
-                                                   "oak_log", "birch_log", "pine_log", "granite", "basalt", "sandstone", "limestone", "marble" };
-                    // (#1474) The gems: every member of a gem formation (gem_formations.txt)
-                    for (const OreFamily& fam : GemFormations_All())
-                        for (const OreFamilyMember& m : fam.members) if (const OreDef* o = Ores_Get(m.kind)) have.insert(o->item);
-                    // (#1467) The ores the world places: ores.txt kinds with a deposit or pocket share of their own, and
-                    // every member of an ore family (ore_families.txt)
-                    for (const OreDef& o : Ores_All()) if (o.deposit > 0.0f || o.pocket > 0.0f) have.insert(o.item);
-                    for (const OreFamily& fam : OreFamilies_All())
-                        for (const OreFamilyMember& m : fam.members) if (const OreDef* o = Ores_Get(m.kind)) have.insert(o->item);
-                    std::set<std::string> used;
-                    struct Rule { std::string machine; std::vector<std::string> in, out; };
-                    std::vector<Rule> rules;
-                    for (const Recipe& r : itemDB.recipes()) { Rule u; u.out = { r.output }; for (const auto& in : r.inputs) u.in.push_back(in.first); rules.push_back(u); }
-                    for (const ItemDef& d : itemDB.items()) // wildcards: any planks (any log) is had once one kind is
-                        for (const char* w : { "any_planks", "any_log", "any_stone" }) if (d.id != w && ItemMatches(w, d.id)) { Rule u; u.in = { d.id }; u.out = { w }; rules.push_back(u); }
-                    { Rule u; u.in = { "bucket" }; u.out = { "water_bucket" }; rules.push_back(u); } // scooping water
-                    { Rule u; u.in = { "bucket" }; u.out = { "lava_bucket" }; rules.push_back(u); } // (#1469) RMB scoops lava: the empty bucket becomes the full one (terraintool.cpp:186)
-                    // (#1449 T1) an old per-material tool (stone_shovel) is its class with that head now: had with the class
-                    for (const ItemDef& d : itemDB.items()) { std::string cls, data; if (Composed_FromLegacy(d.id, cls, data)) { Rule u; u.in = { cls }; u.out = { d.id }; rules.push_back(u); } }
-                    // Plan 5 biome resources: oil seeps (a bucket), desert scrub, jungle trees, swamp digging.
-                    { Rule u; u.in = { "bucket" }; u.out = { "crude_oil" }; rules.push_back(u); }
-                    { Rule u; u.in = {}; u.out = { "cactus", "rubber", "peat" }; rules.push_back(u); }
-                    { Rule u; u.in = {}; u.out = { "salt", "nitre" }; rules.push_back(u); } // (#1471) dug from the salt_crust / nitre_crust terrain materials (terrain_materials.txt:44-45), no recipe yet
-                    { Rule u; u.in = {}; u.out = { "resonant_crystal" }; rules.push_back(u); } // (#1549) found in rock on a ley line (magic world-gen); the wand/staff/scepter recipes of magic_items.txt need it
-                    { Rule u; u.in = { "fishing_rod" }; u.out = { "raw_cod", "raw_trout", "raw_catfish" }; rules.push_back(u); } // fishing (#176)
-                    char buf[1024];
-                    if (FILE* f = fopen("resources/data/machine_recipes.txt", "r")) {
-                        while (fgets(buf, sizeof buf, f)) {
-                            if (buf[0] == '#' || buf[0] == '\n' || buf[0] == '\r') continue;
-                            const auto c = split(buf, '|');
-                            if (c.size() < 3) continue;
-                            Rule u; u.machine = c[0] == "furnace" ? "electric_furnace" : c[0]; u.out = ids(c[1]); u.in = ids(c[2]);
-                            rules.push_back(u);
-                        }
-                        fclose(f);
-                    }
-                    if (FILE* f = fopen("resources/data/animals.txt", "r")) { // drops; products need their tool
-                        while (fgets(buf, sizeof buf, f)) {
-                            if (buf[0] == '#' || buf[0] == '\n' || buf[0] == '\r') continue;
-                            const auto c = split(buf, '|');
-                            if (c.size() < 13) continue;
-                            for (const std::string& d : ids(c[8])) have.insert(d);
-                            char prod[64] = {}, tool[64] = {};
-                            if (sscanf(c[9].c_str(), "%63s %63s", prod, tool) >= 1 && strcmp(prod, "-") != 0) { Rule u; u.out = { prod }; if (tool[0] && strcmp(tool, "-") != 0) u.in = { tool }; u.machine = "#tool"; rules.push_back(u); }
-                            for (const std::string& d : ids(c[7])) used.insert(d);
-                        }
-                        fclose(f);
-                    }
-                    if (FILE* f = fopen("resources/data/creatures.txt", "r")) { // (#1549) rare drops: rare=item:count:chance,...
-                        while (fgets(buf, sizeof buf, f)) {
-                            if (buf[0] == '#') continue;
-                            const char* r = strstr(buf, "rare=");
-                            if (!r) continue;
-                            std::string list(r + 5);
-                            list = list.substr(0, list.find_first_of(" \t\r\n"));
-                            for (const std::string& e : split(list, ',')) { const std::string id = e.substr(0, e.find(':')); if (!id.empty()) have.insert(id); }
-                        }
-                        fclose(f);
-                    }
-                    if (FILE* f = fopen("resources/data/crops.txt", "r")) {
-                        while (fgets(buf, sizeof buf, f)) {
-                            if (buf[0] == '#' || buf[0] == '\n' || buf[0] == '\r') continue;
-                            const auto c = split(buf, '|');
-                            if (c.size() < 3) continue;
-                            Rule u; u.in = { c[1] }; u.out = ids(c[2]); u.machine = "#farmland"; rules.push_back(u);
-                        }
-                        fclose(f);
-                    }
-                    // (#939) World structures' loot (#164): what a ruin, wreck or dungeon holds is had from the world.
-                    std::set<std::string> loot;
-                    if (FILE* f = fopen("resources/data/loot.txt", "r")) {
-                        while (fgets(buf, sizeof buf, f)) {
-                            if (buf[0] == '#' || buf[0] == '\n' || buf[0] == '\r') continue;
-                            const auto c = split(buf, '|');
-                            for (size_t k = 1; k < c.size(); ++k) { char id[64] = {}; if (sscanf(c[k].c_str(), "%63s", id) == 1) { have.insert(id); loot.insert(id); } }
-                        }
-                        fclose(f);
-                    }
-                    for (bool grew = true; grew;) {
-                        grew = false;
-                        for (const Rule& u : rules) {
-                            if (!u.machine.empty() && u.machine[0] != '#' && !have.count(u.machine)) continue;
-                            if (u.machine == "#farmland" && !have.count("farmland")) { // (#1142) farmland is tilled ground (#1085): a hoe makes it
-                                bool till = false;
-                                for (const char* t : { "stone_hoe", "iron_hoe" }) till = till || have.count(t) > 0; // (#1085: hoes only)
-                                if (!till) continue;
-                                have.insert("farmland");
-                            }
-                            bool ok = true;
-                            for (const std::string& in : u.in) ok = ok && (u.machine == "#tool" ? have.count(in) > 0 : have.count(in) > 0);
-                            if (!ok) continue;
-                            for (const std::string& o : u.out) if (have.insert(o).second) grew = true;
-                        }
-                    }
+                    // The closure itself is recipereach.cpp, shared with the unit test (#2386).
+                    const RecipeReach reach = RecipeReach_Compute(itemDB);
+                    using Rule = RecipeReach::Rule;
+                    const std::vector<Rule>& rules = reach.rules;
+                    const std::set<std::string> &have = reach.have, &loot = reach.loot, &codeSourced = reach.codeSourced;
+                    std::set<std::string> used = reach.animalFeed;
                     for (const Rule& u : rules) { for (const std::string& in : u.in) used.insert(in); if (!u.machine.empty() && u.machine[0] != '#') used.insert(u.machine); }
                     // (#939) End products by design: items only loot gives (the ancient relic, a trophy), and items the game
                     // spends itself (the retraining manual: the Skills tab's respec, #883).
@@ -6134,21 +6042,6 @@ int main(int argc, char** argv)
                     // exist only as old saves' refunds, never made
                     std::set<std::string> retired;
                     for (int t = 0; t < 256; ++t) if (LadderMigrate_IsRemovedMachine(t)) if (const char* it = PartCostItem((PartType)t)) retired.insert(it);
-                    // (#1549) items whose only source is a code system the bench does not model; each with its source.
-                    std::set<std::string> codeSourced;
-                    for (const ItemDef& d : itemDB.items()) {
-                        // Alchemy (#1254): essence_/phial_<aspect> (aspects.txt), potion_* (alchemy.txt): the distillery/cauldron/mana-mixer
-                        // Factory recipes (Alchemy_Recipes, alchemy.cpp:187, gFactoryExtraRecipes :391) the bench never reads; phials fill by
-                        // RMB on a vessel (alchemy.h:94).
-                        if (!Alchemy_AspectOfItem(d.id).empty() || Alchemy_PotionOfItem(d.id) != nullptr) codeSourced.insert(d.id);
-                        // jar_<mana kind> (magic_items.txt:13-21): filled from ley nodes by the mana siphon (code), never crafted.
-                        if (d.id.rfind("jar_", 0) == 0) codeSourced.insert(d.id);
-                        // rot: fresh food turns to it as it spoils (factory.cpp:2041, #3802).
-                        if (d.id == "rot") codeSourced.insert(d.id);
-                        // shard_*: salvaged from rarity gear at the gear bench (GearBench_Salvage, gearbench.cpp:147, #3353);
-                        // ancient_essence: reforging a Mythic copy to Ancient pays it (gearbench.cpp:332, #3329).
-                        if (d.id.rfind("shard_", 0) == 0 || d.id == "ancient_essence") codeSourced.insert(d.id);
-                    }
                     for (const ItemDef& d : itemDB.items()) {
                         if (!have.count(d.id) && !retired.count(d.id) && !codeSourced.count(d.id)) missing.push_back(d.id);
                         const bool consumed = used.count(d.id) || BuildMaterialForItem(d.id.c_str()) >= 0 || Survival_IsFood(d.id) || Survival_IsUsable(d.id) || Suit_IsSuit(d.id) || Suit_IsModule(d.id) ||
@@ -15248,7 +15141,7 @@ int main(int argc, char** argv)
                 if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { TerrainTool_DrawHUD(); Fishing_DrawHUD(); }
                 GameUI_DrawHUD(world);
                 Survival_DrawHUD();
-                Objectives_DrawHUD();
+                if (!ForgePlay_TookTopLeft()) Objectives_DrawHUD(); // (a small window's forge panel is where the quests are)
                 if (!Rocket_Boarded()) Nav_DrawHUD(world);
                 GameUI_DrawHudArrange(); // (#575)
                 }
@@ -15380,6 +15273,7 @@ int main(int argc, char** argv)
                 GpuTimer_Mark("imgui");
             }
             if (!gHeadless) ShaderProgress_Draw(); // (#2240) "Compiling shaders" while the background compiles run
+            if (VoiceWiring_Transmitting() && !gHeadless) DrawText("MIC ON", 24, GetScreenHeight() / 2, 24, RED); // (#3134) over the loading screen and panels, with --no-hud too
             if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572: menus, loading, play), over everything
             rlDrawRenderBatchActive(); // the batched 2D (HUD text, bars, minimap) flushes here, not inside EndDrawing
             GpuTimer_Mark("2d-flush");
@@ -15431,6 +15325,12 @@ int main(int argc, char** argv)
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
+        { // (#3134) voice chat while joined; a headless, bench or scenario run never opens the microphone
+            const int ptt = settings.voicePttKey;
+            VoiceWiring_Update(gJoin, gJoin.state == NetClient::State::Joined, GetFrameTime(), world.cameraWorld(),
+                               !gHeadless && !bench && !Scenario_Active() && IsAudioDeviceReady(), settings.voiceMicEnabled, ptt,
+                               ptt > 0 && gameState == 1 && IsWindowFocused() && !CommandLine_Open() && !PlayerInput_KeyBlocked(ptt) && IsKeyDown(ptt));
+        }
         }
         PROFILE_FRAME();
     }
@@ -15451,6 +15351,7 @@ int main(int argc, char** argv)
     }   // scenes destroyed here, while the GL context still exists
     NewWorld_Shutdown(); // a preview build in flight (#504)
     DebugUI_Shutdown();
+    VoiceWiring_Shutdown(); // (#3134) before the audio it plays through
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
@@ -15458,7 +15359,8 @@ int main(int argc, char** argv)
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();
     if (serverMode) ServerExit(0); // Linux: ends here (an open stdin would hang exit(), #792); Windows: returns
-    return scenarioExit; // (#2137) a scenario's FAIL, TIMEOUT or ERROR is a non-zero exit
+    if (progressionExit) printf("bench: progression: not passed or not finished -> FAIL (exit 1)\n"); // (regression.sh counts FAIL lines)
+    return scenarioExit ? scenarioExit : progressionExit; // (#2137) a scenario's FAIL, TIMEOUT or ERROR is a non-zero exit
 }
 
 

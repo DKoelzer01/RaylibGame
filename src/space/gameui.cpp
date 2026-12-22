@@ -50,6 +50,7 @@
 #include "menus.h"
 #include "playerrecord.h"
 #include "combat.h"
+#include "forgeplay.h"
 #include "statusbar.h"
 #include "playersession.h"
 #include "burden.h"    // (#2391) strain of a by-hand circle craft
@@ -96,6 +97,8 @@ float GameUI_Scale() {
 }
 // (#925, the user: the 2x HUD "crowds the screen") The HUD outside the game window keeps the pre-#891 size: the screen's
 // height over 1080 p times the Interface size setting, half the menus' scale (the pinned quests too).
+static Rectangle mapCaption{};
+Rectangle GameUI_MapCaptionRect() { return mapCaption; }
 float GameUI_HudScale() {
     return std::clamp(GetScreenHeight() / 1080.0f, 0.6f, 2.0f) * (settings.uiScale > 0.0f ? settings.uiScale : 1.0f);
 }
@@ -1746,6 +1749,14 @@ static void DrawSkills() {
     std::string earns;
     for (const auto& [ev, x] : d.xp) earns += TextFormat("%s%s %g", earns.empty() ? "" : ", ", ev.c_str(), x);
     ImGui::TextDisabled("XP from: %s", earns.empty() ? "nothing yet" : earns.c_str());
+    for (const SynergyDef& y : Skills_Synergies()) { // (#3362) the synergy perks this skill is half of
+        if (y.skill[0] != d.id && y.skill[1] != d.id) continue;
+        const bool on = Skills_SynergyActive(st, y);
+        std::string need; // each half: its level against the level needed
+        for (const std::string& id : y.skill) { const SkillDef* sd = Skills_Find(id); need += TextFormat("%s%s %d/%d", need.empty() ? "" : ", ", sd ? sd->name.c_str() : id.c_str(), Skills_Level(st, id), y.level); }
+        ImGui::TextColored(on ? UiGood() : ImVec4(0.6f, 0.6f, 0.65f, 1.0f), "Synergy: %s (%s; %s)", y.name.c_str(), on ? "active" : "locked", need.c_str());
+        ImGui::TextDisabled("  %s", y.text.c_str());
+    }
     ImGui::Separator();
     // (#828) The perk tree as nodes, a row per tier (the plan's grid): learned (green), can learn now (amber: click it),
     // locked or not yet (grey). Each node: its name, ranks and effect; hover for its cost, what it needs and why not.
@@ -2300,6 +2311,8 @@ static void DrawStats() {
     std::vector<std::string> stats;
     for (const PerkDef& p : Skills_Perks())
         for (const auto& [stat, per] : p.effects) if (std::find(stats.begin(), stats.end(), stat) == stats.end()) stats.push_back(stat);
+    for (const SynergyDef& y : Skills_Synergies()) // (#3362)
+        for (const auto& [stat, v] : y.effects) if (std::find(stats.begin(), stats.end(), stat) == stats.end()) stats.push_back(stat);
     int shown = 0;
     for (const std::string& stat : stats) {
         const double m = Skills_Stat(st, stat);
@@ -2308,6 +2321,8 @@ static void DrawStats() {
         for (const auto& [id, r] : st.ranks)
             if (const PerkDef* p = Skills_FindPerk(id); p && r > 0)
                 for (const auto& [s2, per] : p->effects) if (s2 == stat) from += (from.empty() ? "" : ", ") + p->name + (p->ranks > 1 ? TextFormat(" %d", r) : "");
+        for (const SynergyDef& y : Skills_Synergies()) // (#3362)
+            for (const auto& [s2, v] : y.effects) if (s2 == stat && Skills_SynergyActive(st, y)) from += (from.empty() ? "" : ", ") + y.name;
         ImGui::Text("%s x%.2f", PerkStatName(stat), m);
         ImGui::SameLine(); ImGui::TextDisabled("(%s)", from.c_str());
         ++shown;
@@ -2751,7 +2766,7 @@ void GameUI_DrawHUD(Scene& world) {
     }
     if (inventory.overflowed) { GameUI_Toast("Inventory full: some items were lost"); inventory.overflowed = false; }
     DrawPickups(); // #208
-    StatusBar_Draw(); // (#1777) status effects, left edge (also while piloting)
+    StatusBar_Draw(ForgePlay_LeftPanel()); // (#1777) status effects, left edge (also while piloting)
     if (ship.piloted) {
         DrawText(TextFormat("SHIP  %.0f m/s", relSpeed(ship.velocity)), w - 220, 70, 20, SKYBLUE);
         DrawHudToast();
@@ -2772,7 +2787,8 @@ void GameUI_DrawHUD(Scene& world) {
         const float defRight = kDef.hudPos[kHudMinimap][0] * w + 104.0f, defBottom = kDef.hudPos[kHudMinimap][1] * GetScreenHeight() + 104.0f;
         const int capRight = (int)(mmr.x + mmr.width - defRight) + w - 20;
         int ly = (int)(mmr.y + mmr.height - defBottom) + 384; // the minimap and its scale line end at ~372 by default
-        const int lfs = (int)(16 * GameUI_HudScale()); auto line = [&](const char* t, Color c) { DrawText(t, capRight - MeasureText(t, lfs), ly, lfs, c); ly += lfs + 4; }; // (#891: at the scale) // right-aligned with the minimap
+        const int capTop = ly; int capLeft = capRight;
+        const int lfs = (int)(16 * GameUI_HudScale()); auto line = [&](const char* t, Color c) { const int x = capRight - MeasureText(t, lfs); capLeft = std::min(capLeft, x); DrawText(t, x, ly, lfs, c); ly += lfs + 4; }; // (#891: at the scale) // right-aligned with the minimap
         bool rotate = false;
         Planetoid* ref = player.nearest ? player.nearest : player.flyReference(world, rotate);
         const DVec3 local = ref ? ref->toLocalD(player.position) : DVec3{};
@@ -2796,6 +2812,7 @@ void GameUI_DrawHUD(Scene& world) {
             const int sfs = (int)(12 * GameUI_HudScale());
             const std::string paren = std::string(" (") + btype + ")";
             const int vw = MeasureText(variant, lfs), x = capRight - vw - 6 - MeasureText(paren.c_str(), sfs);
+            capLeft = std::min(capLeft, x);
             DrawText(variant, x, ly, lfs, Fade(RAYWHITE, 0.8f));
             DrawText(paren.c_str(), x + vw + 6, ly + (lfs - sfs), sfs, Fade(RAYWHITE, 0.8f)); // bottom-aligned with the caption size
             ly += lfs + 4;
@@ -2810,6 +2827,7 @@ void GameUI_DrawHUD(Scene& world) {
         }
         if (player.jetpackAccel > 0.0f) // only with a jetpack: nothing else uses them (#531)
             line(TextFormat("dampeners %s (B)", player.dampeners ? "on" : "off"), player.dampeners ? RAYWHITE : ORANGE);
+        mapCaption = { (float)capLeft, (float)capTop, (float)(capRight - capLeft), (float)(ly - capTop) };
     }
     DrawHudToast();
 }

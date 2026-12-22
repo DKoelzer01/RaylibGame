@@ -72,9 +72,10 @@ bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, c
 
 // R rows, one decode step each, KV caches owned by the caller (pointers); row r feeds tokens[r] to kvs[r], adapter
 // adapters[adapterIds[r]-1] (0 = none). Validated first; a failed row leaves its logits empty; true only if all succeeded.
+// pool is passed to each row's Llm_ForwardToken.
 bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv*>& kvs, const std::vector<int32_t>& tokens,
                         const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
-                        std::vector<std::vector<float>>* logitsOut);
+                        std::vector<std::vector<float>>* logitsOut, LlmPool* pool = nullptr);
 int32_t Llm_Argmax(const float* v, size_t n);
 bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out, LlmPool* pool = nullptr);
 // One grammar-masked pick (#3121), shared by Llm_GenerateMasked and LlmSched (#3122): masks `logits` to the tokens that keep the

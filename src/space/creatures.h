@@ -470,7 +470,7 @@ struct MindPlanOut {
     int nextCursor = 0;       // where the next frame starts: past the last mind run
 };
 // Which minds run this frame, in run order: the engaged first, then the rest, each group from `in.cursor` round-robin;
-// at most min(in.maxActive, in.budgetMs / in.perMindMs) minds, at most in.maxEngaged of them engaged.
+// at most min(in.maxActive, in.budgetMs / in.perMindMs) minds (never fewer than one, #4746), at most in.maxEngaged engaged.
 void Mind_Plan(const MindPlanIn& in, MindPlanOut* out);
 
 // (#1225) A creature's throw: the launch velocity (body-local) from `from` to land on `to`, at `speed` m/s under gravity `g` along
