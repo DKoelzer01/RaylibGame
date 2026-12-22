@@ -7010,7 +7010,8 @@ TEST(Voxel, AlcoveSegRecordLayout) {
 // sample's shrunk boxes had dropped it, so it was drawn open and collided as rock.
 TEST(Voxel, AlcoveBlockSamplesEqualTheSingleSamples) {
     if (!PlanetField::CavesGraph()) GTEST_SKIP() << "no graph caves";
-    PlanetField f(42u, 60000.0f, false);
+    PlanetField f(42u, 16000.0f, false); // (a small planet: its bake is quick)
+    f.bakeErosion("");                   // the falls are the baked network's
     const RiverNetwork* net = f.rivers();
     ASSERT_NE(net, nullptr);
     int falls = 0, carved = 0, differ = 0;
