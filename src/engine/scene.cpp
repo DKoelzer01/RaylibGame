@@ -16,6 +16,7 @@
 #include "world.h"
 #include "scenetarget.h"
 #include "splatrender.h"
+#include "skyhalf.h"
 #include "skyphys.h"
 #include "starmath.h"
 #include "terraingpu.h"
@@ -318,6 +319,7 @@ Scene::Scene(std::string name, bool isActive)
     farSphere.reloadIfChanged(true);
     parts.reloadIfChanged(true);
     atmosphereShader.reloadIfChanged(true);
+    if (SkyHalf_On()) skyHalfShader.reloadIfChanged(true);
     atmosphereDome = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f));
 
     shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
@@ -565,6 +567,7 @@ void Scene::drawScene(int gamestate) {
     farSphere.reloadIfChanged();
     parts.reloadIfChanged();
     atmosphereShader.reloadIfChanged();
+    if (SkyHalf_On()) skyHalfShader.reloadIfChanged();
 
     if (IsKeyPressed(KEY_F3)) debugDraw = !debugDraw;
 
@@ -1072,7 +1075,9 @@ void Scene::drawScene(int gamestate) {
                 }
                 atmosphereDome.materials[0].shader = as;
             }
-            DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
+            // (#4884) RAYLIBGAME_SKY_HALF: at half resolution and upsampled (the sun disc at full), else plainly.
+            if (!SkyHalf_On() || !SkyHalf_Draw(atmosphereDome, skyHalfShader.shader, sun))
+                DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
         };
         if (drawSkybox && !skyLate) drawDome();
         if (!skyLate) Profiler_Counter("loc lookups: sky", skyLocs); // (#4854; with the late dome it counts at the late draw)
@@ -1543,6 +1548,8 @@ Scene::~Scene() {
     farSphere.unload();
     parts.unload();
     atmosphereShader.unload();
+    skyHalfShader.unload();
+    SkyHalf_Unload();
     UnloadShadowmapRenderTexture(shadowMap);
     UnloadShadowmapRenderTexture(shadowNear);
     if (shadowWide.id > 0) UnloadShadowmapRenderTexture(shadowWide);

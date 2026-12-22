@@ -76,6 +76,7 @@ class Scene {
         HotShader farSphere{ "resources/farsphere.vs", "resources/farsphere.fs" };
         HotShader parts{ "resources/parts.vs", "resources/parts.fs" };
         HotShader atmosphereShader{ "resources/skybox.vs", "resources/atmosphere.fs" };
+        HotShader skyHalfShader{ "resources/skybox.vs", "resources/skyhalf.fs" }; // (#4884) loaded only with RAYLIBGAME_SKY_HALF
         Material waterMaterial{};
         Model atmosphereDome{};       // a cube like the skybox, drawn over it with the atmosphere shader
 
