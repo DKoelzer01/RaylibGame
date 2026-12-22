@@ -1748,7 +1748,7 @@ bool RepairMaterial(const std::string& head, int item) {
 bool AnvilJob(PlotSim& ps, Machine& m, int& active) {
     int di = -1;
     for (int si = 0; si < InSlots(m); ++si) if (m.in[si].count > 0 && !Plain(m.in[si])) { di = si; break; }
-    if (di < 0) { m.anvilJob = 0; return false; }
+    if (di < 0) { m.anvilJob = 0; if (m.forgeJob == -2) ForgeReset(m); return false; } // (#5123) the tool taken out ends its re-forge
     const std::string cls = tables.name(m.in[di].item);
     const ComposedStats st = Composed_Stats(cls, m.in[di].data);
     int mi = -1;
@@ -1760,7 +1760,7 @@ bool AnvilJob(PlotSim& ps, Machine& m, int& active) {
     if (st.valid && (st.wear > 0 || reforgePat))
         for (int si = 0; si < InSlots(m); ++si) if (si != di && m.in[si].count > 0 && Plain(m.in[si]) && RepairMaterial(st.head, m.in[si].item)) { mi = si; break; }
     const int job = mi >= 0 ? (reforgePat ? 3 : 1) : (!st.gems.empty() ? 2 : 0);
-    if (job == 0) { m.anvilJob = 0; m.progress = 0; m.status = MachineStatus::Idle; return true; } // it waits to be taken back
+    if (job == 0) { if (m.forgeJob == -2) ForgeReset(m); m.anvilJob = 0; m.progress = 0; m.status = MachineStatus::Idle; return true; } // it waits to be taken back
     if (m.anvilJob != job) { m.anvilJob = (uint8_t)job; m.progress = 0; ForgeReset(m); }
     int ticks;
     if (job == 3) { // a session; the bar follows its strokes, the quality is set when they are done
@@ -3135,7 +3135,8 @@ void ScanMachineViews(MachineViewScan& out) {
             if (m.type == PartType::Anvil) { // (#1613) its workpiece, drawn on it (#3913)
                 const int item = AnvilPiece(m);
                 if (item >= 0) sc.anvils.push_back({ m.part, item });
-                if (m.forgePat) sc.grids.push_back({ m.part, m.forge.h }); // (#5123)
+                // (#5123) not while a finished piece waits in the output: it keeps its own drawing
+                if (m.forgePat && std::all_of(m.out, m.out + kSlots, [](const Stack& s) { return Empty(s); })) sc.grids.push_back({ m.part, m.forge.h });
             }
             if (m.status == MachineStatus::Working && PowerOf(m) == Power::Eu) { // (#1356) an EU machine on a short share of its recipe's EU runs slower
                 const int need = JobEu(m);
@@ -4399,6 +4400,8 @@ bool Factory::ForgeGrid(uint64_t body, uint32_t plot, int part, ForgeHeights& ou
     std::lock_guard<std::mutex> v(viewMutex);
     const auto key = std::make_tuple(body, plot, part);
     if (remoteMode) { // (#5123) the host's ForgeState of the watched anvil
+        const auto rv = remoteViews.find(key);
+        if (rv != remoteViews.end()) for (const auto& s : rv->second.outSlots) if (s.second > 0) return false; // a finished piece waits
         std::lock_guard<std::mutex> l(remoteForgeMutex);
         auto it = remoteForge.find(key);
         if (it == remoteForge.end()) return false;
@@ -6615,6 +6618,31 @@ TEST(Factory, ReforgeRaisesQualityCostsMaterialAndResetsWear) {
     plots.clear(); plotIndexDirty = true;
 }
 
+// (#5123) A re-forge session ends when its tool or its material is taken off the anvil.
+TEST(Factory, TakingAReforgeOffTheAnvilEndsItsSession) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L{};
+    L.body = 7; L.plot = 99; L.version = 1;
+    L.machines.push_back({ 0, PartType::Anvil }); L.machineCells.push_back({ { 0, 0, 0 } }); L.machineVariant.push_back("");
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(7, 99);
+    Machine& anvil = ps.machines[0];
+    long long made = 0; int active = 0;
+    anvil.mode = 1;
+    for (int taken = 0; taken < 2; ++taken) { // 0: the tool, 1: the material
+        anvil.in[0] = Stack{}; anvil.in[0].item = tables.item("tool_pickaxe"); anvil.in[0].count = 1; anvil.in[0].data = Composed_MakeData("bronze");
+        anvil.in[1] = Stack{}; anvil.in[1].item = tables.item("bronze_ingot"); anvil.in[1].count = 1;
+        anvil.dirty = true; TickPlot(ps, 1, made, active);
+        ASSERT_EQ(anvil.forgeJob, -2) << "a re-forge session";
+        anvil.in[taken] = Stack{}; anvil.dirty = true; TickPlot(ps, 1, made, active);
+        EXPECT_EQ(anvil.forgeJob, -1) << taken;
+        EXPECT_EQ(anvil.forgePat, nullptr) << taken;
+    }
+    plots.clear(); plotIndexDirty = true;
+}
+
 // (#1613) A struck head carries Forge_Quality's result as its q (Fine, not Common, at the bronze anvil); the Quick forge makes
 // it 95 in one strike.
 TEST(Factory, AStruckHeadCarriesTheForgedQuality) {
@@ -6855,6 +6883,9 @@ TEST(Factory, AJoinedSmithsCapScoresHisPieceAndTheStrokeCountIsCapped) {
     Factory::ForgeHeights grid{};
     EXPECT_TRUE(Factory::ForgeGrid(7, 97, 0, grid)) << "(#5123) a joined client draws the host's grid";
     EXPECT_EQ(grid, sent.state.h);
+    MachineView held; held.outSlots = { { "hammer_head", 1 } };
+    Factory::SetRemoteView({ 7, 97, 0 }, held);
+    EXPECT_FALSE(Factory::ForgeGrid(7, 97, 0, grid)) << "(#5123) a finished piece in the output keeps its own drawing";
     EXPECT_FALSE(Factory::ForgeGrid(7, 97, 1, grid)) << "only the watched anvil";
     EXPECT_EQ(none.pattern, p2);
     EXPECT_TRUE(Factory::QuickForge(7, 97, 0));
