@@ -20,4 +20,5 @@ class Scene; // forward: Ritual_StartFromGlyph (#3793 step 4b) takes one by refe
 
 // Start a glyph-bound ritual (#3793 step 4b): BindRitual, find the ritual whose aspect == sigil
 // and verb == effect, apply the glyph strain via Strain_Add, then Ritual_StartLocal. No UI.
+// A started cast with a creature in the circle is reported as forbidden magic (#3799).
 bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::string& why);

@@ -211,6 +211,9 @@ inline bool gScenarioCamera = false;
 // (#3237) A scenario draws its own 2D text over the frame (labels, bars; the gym replay's move names): called each frame
 // after the nameplates, only while the HUD draws. Scenarios that set it clear it again.
 inline void (*gScenarioDraw2D)() = nullptr;
+// (#5165) Called inside the frame once the 3D view (and hands) is on screen, before any HUD: where a scenario reads a picture
+// without the HUD. A step runs before BeginDrawing, where the back buffer is not this frame's. The callee clears it.
+inline void (*gScenarioGrabScene)() = nullptr;
 std::string Scenario_BaselineDir(); // RAYLIBGAME_BASELINES, default //DEWEYSERVER/files/claude-media/raylib-baselines
 std::string Scenario_RunDir();      // (#1693) this run's folder (results.json, shots/): where saves/golden-write puts golden-v<N>/
 

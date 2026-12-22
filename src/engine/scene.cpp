@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "animclock.h"
 #include "artdraw.h"
 #include "biomevariants.h"
 #include "envflag.h"
@@ -7,6 +8,8 @@
 #include "gpumem.h"
 #include "headless.h"
 #include "ores.h"
+#include "particles.h"
+#include "plots.h"
 #include "terrainmaterial.h"
 #include "gputimer.h"
 #include "gpucompute.h"
@@ -18,6 +21,7 @@
 #include "splatrender.h"
 #include "skycube.h"
 #include "skyphys.h"
+#include "startphases.h"
 #include "starmath.h"
 #include "terraingpu.h"
 #include "translucent.h"
@@ -36,6 +40,26 @@ static int gShadowQuality = 2; // (#4881) 0 Low, 1 Medium, 2 High
 void Scene_SetShadowQuality(int quality) { gShadowQuality = std::clamp(quality, 0, 2); }
 int Scene_ShadowQuality() { return gShadowQuality; }
 bool Scene_WideShadowsWanted(int quality) { return quality >= 1; }
+
+static bool gShadowsMinimal = gSunShutFlags; // the environment's switch (voxel.h)
+void Scene_SetShadowsMinimal(bool on) { gShadowsMinimal = on; if (on) gSunShutFlags = true; }
+bool Scene_ShadowsMinimal() { return gShadowsMinimal; }
+static Scene* gSunScene = nullptr; // the scene being drawn
+// The probe on one body. renderPos is render space: toLocalRenderD, not toLocal(renderPos + renderOrigin), which counted the
+// origin twice and probed open sky beside the thing asked about.
+static float SunShutOn(const Planetoid& body, Vector3 renderPos, const DVec3& renderOrigin) {
+    Vector3 local = body.toLocalRenderD(renderPos, renderOrigin).toFloat();
+    local = Vector3Add(local, Vector3Scale(Vector3Normalize(local), 1.25f)); // over a creature's feet or a machine
+    float open = Particles_SkyAt(body, local) < 0.999f ? 0.0f : 1.0f; // terrain sky (cached): over 2 m under ground is shut
+    if (body.plots) open = std::min(open, Plots_SkyOpen(*body.plots, local)); // built roofs
+    return 1.0f - std::clamp(open, 0.0f, 1.0f);
+}
+float Scene_SunShutAt(Vector3 renderPos) {
+    if (!gShadowsMinimal || !gSunScene) return 0.0f;
+    const Planetoid* p = NearestPlanetoid(*gSunScene, renderPos);
+    if (!p || (p->kind != BodyKind::Planet && p->kind != BodyKind::Moon)) return 0.0f;
+    return SunShutOn(*p, renderPos, gSunScene->renderOrigin);
+}
 
 // ---------------------------------------------------------------------------------------------
 // HotShader
@@ -128,13 +152,17 @@ bool HotShader::reloadIfChanged(bool force) {
     Shader s{};
     const double tc = GetTime();
     if (!cacheFile.empty()) s = ShaderFromProgram(ProgramCache_Load(cacheFile));
-    if (s.id != 0) LOG_DEBUG("Shader", "%s: cached binary in %.1f ms", fsPath.c_str(), (GetTime() - tc) * 1000.0); // (#2245)
+    if (s.id != 0) {
+        LOG_DEBUG("Shader", "%s: cached binary in %.1f ms", fsPath.c_str(), (GetTime() - tc) * 1000.0); // (#2245)
+        StartPhases::Accum("shaders-raster-warm", (GetTime() - tc) * 1000.0, "programs from the cache"); // (#2433)
+    }
     if (s.id == 0) {
         const double t0 = GetTime();
         LOG_DEBUG("Shader", "%s: compiling (vs %s)", fsPath.c_str(), vsPath.empty() ? "raylib default" : vsPath.c_str()); // (#2245) a hang shows which
         s = LoadShaderFromMemory(vsSrc.empty() ? nullptr : vsSrc.c_str(), fsSrc.empty() ? nullptr : fsSrc.c_str());
         const double ms = (GetTime() - t0) * 1000.0;
         LOG_DEBUG("Shader", "%s: compiled and linked in %.1f ms", fsPath.c_str(), ms);
+        StartPhases::Accum("shaders-raster-cold", ms, "raster compiles"); // (#2433)
         // a slow compile stalls its frame and every scenario's start (a cold driver cache)
         if (ms > 50.0) TraceLog(LOG_WARNING, "Shader %s: compiled and linked in %.0f ms", fsPath.c_str(), ms);
         if (!cacheFile.empty() && IsShaderValid(s) && s.id != rlGetShaderIdDefault()) ProgramCache_Save(cacheFile, s.id);
@@ -185,6 +213,8 @@ extern "C" {
     extern PfnGetIntegerv glad_glGetIntegerv;
     typedef void (*PfnDepthFunc)(unsigned int);
     extern PfnDepthFunc glad_glDepthFunc;
+    typedef void (*PfnDepthRange)(double, double);
+    extern PfnDepthRange glad_glDepthRange; // (#4884) the late sky dome
 }
 // Hand the queued commands to the GPU now (pass boundaries): without this the driver held the whole frame
 // until the swap, so the GPU only started once the CPU had finished submitting, and CPU and GPU ran one
@@ -302,7 +332,10 @@ Scene::Scene(std::string name, bool isActive)
     // Skybox
     Mesh cube = GenMeshCube(1.0f, 1.0f, 1.0f);
     skybox = LoadModelFromMesh(cube);
-    skybox.materials[0].shader = LoadShader("resources/skybox.vs", "resources/skybox.fs");
+    {
+        const StartPhases::Timed timed("shaders-raster-cold", "raster compiles"); // (#2433)
+        skybox.materials[0].shader = LoadShader("resources/skybox.vs", "resources/skybox.fs");
+    }
     Shader& sky = skybox.materials[0].shader;
     const int kCubemapMap = MATERIAL_MAP_CUBEMAP, kZero = 0; // (not (int[1]){..}: g++ 12 on Linux rejects the address of a temporary array, #792)
     SetShaderValue(sky, GetShaderLocation(sky, "environmentMap"), &kCubemapMap, SHADER_UNIFORM_INT);
@@ -727,6 +760,7 @@ void Scene::drawScene(int gamestate) {
     if (NoRender()) return;
 
     // (#2454) The frame's art models, placed before the shadow pass so they cast shadows (artdraw.h).
+    gSunScene = this;
     ArtDraw_BeginFrame();
     if (onSubmitModels) onSubmitModels();
 
@@ -779,7 +813,7 @@ void Scene::drawScene(int gamestate) {
                     rlEnableShader(ts.id);
                     auto tdLocs = TreeDepth_Locs(ts, [](const Shader& s, const char* n) { return GetShaderLocation(s, n); });
                     rlSetUniformMatrix(tdLocs.viewProj, outMatrix);
-                    const float now = (float)fmod(GameClock(), 3600.0);
+                    const float now = WrappedClock(GameClock(), kSinClockPeriod);
                     rlSetUniform(tdLocs.time, &now, RL_SHADER_UNIFORM_FLOAT, 1);
             Wind_Bind(ts, renderOrigin, 10); // the wind field (#650)
                     RenderContext tctx = shadowCtx;
@@ -802,7 +836,7 @@ void Scene::drawScene(int gamestate) {
             EndMode3D();
         EndTextureMode();
     };
-    {
+    if (!gShadowsMinimal) {
     PROFILE_SCOPE("Shadow pass");
     rlSetClipPlanes(1.0, sunDistance * 2.0);
     renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true);
@@ -828,7 +862,7 @@ void Scene::drawScene(int gamestate) {
     // submission, and that idle time read as ~0.7 ms of "sky" (factory-scale). Its own name keeps it off the next pass.
     GpuTimer_Mark("kick-idle");
     rlSetClipPlanes(defaultNear, defaultFar);
-    }
+    } else wideFrame = 0; // (#4881) Minimal: no cascades; back on, the wide map is redrawn at once
 
     // --- Per-frame lighting uniforms ---
     PROFILE_SCOPE("Main pass");
@@ -852,7 +886,9 @@ void Scene::drawScene(int gamestate) {
     const float shadowDepthRange = (float)(sunDistance * 2.0 - 1.0);
     SetShaderValue(s, GetShaderLocation(s, "shadowDepthRange"), &shadowDepthRange, SHADER_UNIFORM_FLOAT);
     {   // #138: the wide terrain cascade (its matrix, texel and depth range; off: wideShadowOn 0)
-        const int on = (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
+        const int res = gShadowsMinimal ? -1 : SHADOW_MAP_SIZE; // (#4881) -1: no maps, the sun gated by the sky terms
+        SetShaderValue(s, locShadowRes, &res, SHADER_UNIFORM_INT);
+        const int on = (!gShadowsMinimal && wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
         SetShaderValue(s, GetShaderLocation(s, "wideShadowOn"), &on, SHADER_UNIFORM_INT);
         if (on) {
             SetShaderValueMatrix(s, GetShaderLocation(s, "lightSpaceWide"), lightSpaceWide);
@@ -931,7 +967,7 @@ void Scene::drawScene(int gamestate) {
     { // (#1591) the game clock for the lava crust's pulse (looked up per shader: it hot-reloads)
         static unsigned int timeFor = 0; static int locTime = -1;
         if (timeFor != s.id) { timeFor = s.id; locTime = GetShaderLocation(s, "time"); }
-        const float now = (float)fmod(GameClock(), 3600.0);
+        const float now = WrappedClock(GameClock(), kSinClockPeriod);
         if (locTime >= 0) SetShaderValue(s, locTime, &now, SHADER_UNIFORM_FLOAT);
     }
     // Hemisphere ambient (#130): the local up at the camera, or zero (off: flat ambient; RAYLIBGAME_HEMI=0 for A/B).
@@ -976,17 +1012,20 @@ void Scene::drawScene(int gamestate) {
         const float haze = lut && !underwaterFog ? atmDensity * (1.0f - 0.6f * std::clamp(weatherCloud, 0.0f, 1.0f)) : 0.0f;
         constexpr int kSkyUnit = 15; // past local lights (13, 14), terrain detail (12), layers (11), wind (10)
         if (lut) { rlActiveTextureSlot(kSkyUnit); rlEnableTexture(lut); rlActiveTextureSlot(0); }
-        for (HotShader* hs : { &lighting, &trees, &water, &parts, &waterSurface }) {
-            Shader& sh = hs->shader;
-            if (hs == &waterSurface && sh.id == 0) continue; // not loaded: its switches are off (#3451)
-            skyLocs += SkyHazeShaderLookups(lut != 0); // (#4854)
+        frameSkyHaze = [haze, lut, atmUp, sun, kSkyUnit](Shader& sh) {
             SetShaderValue(sh, GetShaderLocation(sh, "skyHaze"), &haze, SHADER_UNIFORM_FLOAT);
-            if (!lut) continue;
+            if (!lut) return;
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeLut"), &kSkyUnit, SHADER_UNIFORM_INT);
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeUp"), &atmUp, SHADER_UNIFORM_VEC3);
             SetShaderValue(sh, GetShaderLocation(sh, "skyHazeSun"), &sun, SHADER_UNIFORM_VEC3);
             const float tint = SkyPhys_Tint();
             SetShaderValue(sh, GetShaderLocation(sh, "skyPhysTint"), &tint, SHADER_UNIFORM_FLOAT);
+        };
+        for (HotShader* hs : { &lighting, &trees, &water, &parts, &waterSurface }) {
+            Shader& sh = hs->shader;
+            if (hs == &waterSurface && sh.id == 0) continue; // not loaded: its switches are off (#3451)
+            skyLocs += SkyHazeShaderLookups(lut != 0); // (#4854)
+            frameSkyHaze(sh);
         }
     }
     const bool revZ = SceneTarget_Available() && SceneTarget_Begin(clearColor); // false (e.g. a failed resize): old passes
@@ -1158,7 +1197,7 @@ void Scene::drawScene(int gamestate) {
             rlSetUniform(loc[4], texels, RL_SHADER_UNIFORM_VEC2, 1);
             const float depthRange = (float)(sunDistance * 2.0 - 1.0);
             rlSetUniform(loc[5], &depthRange, RL_SHADER_UNIFORM_FLOAT, 1);
-            const int res = shadowMap.depth.width;
+            const int res = gShadowsMinimal ? -1 : shadowMap.depth.width;
             rlSetUniform(loc[6], &res, RL_SHADER_UNIFORM_INT, 1);
             float lamp[4] = { 0, 0, 0, 0 }, target[4] = { 0, 0, 0, 0 };
             if (lights.size() > 1 && lights[1].enabled && lights[1].type == LIGHT_SPOT) {
@@ -1234,7 +1273,9 @@ void Scene::drawScene(int gamestate) {
             for (Object* o : farBodies) o->drawTransparent(ctx);
             rlEnableBackfaceCulling();
             EndWaterStencil();
-            if (drawFarExtra) drawFarExtra(ctx); // translucent ring band, depth-tested against the far bodies
+            // Translucent ring band, depth-tested against the far bodies. It writes no depth, so with the late dome (#4884) it is
+            // drawn after the dome instead, or the dome would blend over it.
+            if (drawFarExtra && !skyLate) drawFarExtra(ctx);
             if (!revZ) {
                 EndMode3D();
                 ClearDepthBuffer();
@@ -1254,7 +1295,7 @@ void Scene::drawScene(int gamestate) {
             rlEnableShader(ts.id);
             const Matrix vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
             rlSetUniformMatrix(GetShaderLocation(ts, "matViewProj"), vp);
-            const float now = (float)fmod(GameClock(), 3600.0);
+            const float now = WrappedClock(GameClock(), kSinClockPeriod);
             const float shell[4] = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z,
                                      atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
             rlSetUniform(GetShaderLocation(ts, "sunDir"), &lightDirection, RL_SHADER_UNIFORM_VEC3, 1);
@@ -1337,7 +1378,7 @@ void Scene::drawScene(int gamestate) {
             rlEnableShader(gs.id);
             const Matrix vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
             rlSetUniformMatrix(GetShaderLocation(gs, "matViewProj"), vp);
-            const float now = (float)fmod(GameClock(), 3600.0);
+            const float now = WrappedClock(GameClock(), kSinClockPeriod);
             const float fadeEnd = kGrassDrawDistance;
             const float shell[4] = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z,
                                      atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
@@ -1374,18 +1415,26 @@ void Scene::drawScene(int gamestate) {
         }
         GpuTimer_Mark("grass");
         KickGpu();
-        if (skyLate) {   // (#4884) reverse-Z: the dome sits at depth 0, so GEQUAL keeps it to the pixels nothing opaque covered
+        // (#4884) The dome is a cube a few metres from the camera (skybox.vs), so the late draw pins its depth to the far
+        // plane (0 in reverse-Z) with the depth range: GEQUAL then keeps it to the pixels nothing opaque wrote depth to.
+        if (skyLate) {
             int prevFunc = 0x0201; // GL_LESS, only if the query is missing
             if (glad_glGetIntegerv) glad_glGetIntegerv(0x0B74, &prevFunc); // GL_DEPTH_FUNC
             glad_glDepthFunc(0x0206); // GL_GEQUAL
             rlDisableBackfaceCulling();
             rlDisableDepthMask();
+            glad_glDepthRange(0.0, 0.0);
             drawDome();
+            glad_glDepthRange(0.0, 1.0);
             rlEnableBackfaceCulling();
             rlEnableDepthMask();
             glad_glDepthFunc((unsigned int)prevFunc);
             Profiler_Counter("loc lookups: sky", skyLocs);
-            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky still measures it
+            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky measures it without the ring band
+            if (drawFarExtra && (!farBodies.empty() || farExtra)) {
+                drawFarExtra(ctx); // the ring band, over the sky as before
+                GpuTimer_Mark("far"); // charged to gpu:far, as with the switch off (same-named segments add up)
+            }
             KickGpu();
         }
 
@@ -1484,7 +1533,7 @@ void Scene::drawScene(int gamestate) {
                 if (SplatRender_Init()) {
                     const Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
                     splatOrigin = renderOrigin;
-                    SplatRender_Upload(SplatTestCloud(3000, 3834, Vector3Add(camera.position, Vector3Scale(fwd, 5.0f))));
+                    SplatRender_Upload(SplatTestCloud(SplatRender_TestCount(), 3834, Vector3Add(camera.position, Vector3Scale(fwd, 5.0f))));
                 }
             }
             SplatRender_Draw(rlGetMatrixModelview(), rlGetMatrixProjection(), (renderOrigin - splatOrigin).toFloat());
@@ -1492,6 +1541,7 @@ void Scene::drawScene(int gamestate) {
         if (onDraw3DLate) onDraw3DLate();
         frameFrustumOn = false;
         frameLighting = nullptr;
+        gSunScene = nullptr; // (#4881)
     EndMode3D();
     GpuTimer_Mark("draw3d");
     if (revZ) SceneTarget_End(); // resolve, auto-exposure, tonemap to the window (#131)
@@ -1626,6 +1676,26 @@ TEST(RenderOriginScope, TheAtmosphereMovesWithTheOrigin) {
     world.atmosphere.centre = { 0, 0, 0 };
 }
 
+// (#4881) Minimal's probe takes a render-space point: with a non-zero render origin a point under a roof must still read shut.
+TEST(SunShut, ProbesTheRenderPointItIsGiven) {
+    gSkyProbes = true;
+    Planetoid body("sun-shut-test", DVec3{ 0.0, 0.0, 0.0 }, std::make_shared<EmptyField>(1.0f), 1.0f);
+    const DVec3 origin{ 990.0, 40.0, -70.0 };
+    body.position = (body.worldPos - origin).toFloat();
+    body.plots = std::make_unique<PlotSet>();
+    Plot* plot = body.plots->plotFor({ 0.0f, 1000.0f, 0.0f }, 0.0f, true);
+    ASSERT_NE(plot, nullptr);
+    const Int3 b = plot->cellAt(plot->toPlot(Vector3{ 0.0f, 1000.0f, 0.0f }));
+    for (int x = -8; x <= 8; ++x)
+        for (int z = -8; z <= 8; ++z) ASSERT_GE(plot->place(Part{ PartType::Cube, { b.x + x, b.y + 6, b.z + z }, 0, 0 }), 0);
+    auto at = [&](float x) { // render space, x metres along the plot's east
+        const Vector3 p = plot->toBody({ (b.x + 0.5f) * kCellSize + x, (b.y + 0.5f) * kCellSize, (b.z + 0.5f) * kCellSize });
+        return (DVec3(p) - origin).toFloat();
+    };
+    EXPECT_GT(SunShutOn(body, at(0.0f), origin), 0.65f) << "under the roof: art.fs gives no sun from 0.65";
+    EXPECT_FLOAT_EQ(SunShutOn(body, at(20.0f), origin), 0.0f) << "well beside it";
+}
+
 TEST(BiomeFog, DefaultsKeepTheFrameFogAndKeysBlend) {
     const Vector3 base = { 0.10f, 0.20f, 0.30f };
     const float dens = 1.0f / 35000.0f; // the atmosphere's base haze share at sea level
@@ -1721,5 +1791,17 @@ TEST(WaterUniformGate, UnchangedValuesSkipTheUpload) {
     EXPECT_FALSE(UniformGateSet(f, 0.5f));
     EXPECT_TRUE(UniformGateSet(f, 0.25f));
     EXPECT_FLOAT_EQ(f, 0.25f);
+}
+
+TEST(StartPhases, TimedScopesAddUpInOnePhase) { // (#2433) the raster shader loads
+    StartPhases::Clear();
+    { const StartPhases::Timed a("shaders-raster-cold", "raster compiles"); }
+    { const StartPhases::Timed b("shaders-raster-cold", "raster compiles"); }
+    const std::vector<StartPhase> got = StartPhases::Snapshot();
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].count, 2);
+    EXPECT_EQ(got[0].detail, "2 raster compiles");
+    EXPECT_GE(got[0].ms, 0.0);
+    StartPhases::Clear();
 }
 #endif

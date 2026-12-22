@@ -1,4 +1,5 @@
 #include "waterfalls.h"
+#include "animclock.h"
 #include "audio.h"
 #include "particles.h"
 #include "player.h"
@@ -179,7 +180,7 @@ void Waterfalls_Draw3D(Scene& world) {
         locFogShell = GetShaderLocation(shader.shader, "fogShell");
     }
     if (!shaderReady) return;
-    const float t = (float)fmod(GameClock(), 3600.0); // paused with the game (#511)
+    const float t = WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
     SetShaderValue(shader.shader, locTime, &t, SHADER_UNIFORM_FLOAT);
     SetShaderValue(shader.shader, locSun, &world.frameSun, SHADER_UNIFORM_VEC3);
     SetShaderValue(shader.shader, locAmbient, &world.frameAmbient, SHADER_UNIFORM_VEC3);
@@ -187,6 +188,7 @@ void Waterfalls_Draw3D(Scene& world) {
     SetShaderValue(shader.shader, locFogDensity, &world.frameFogDensity, SHADER_UNIFORM_FLOAT);
     SetShaderValue(shader.shader, locView, &world.camera.position, SHADER_UNIFORM_VEC3);
     SetShaderValue(shader.shader, locFogShell, &world.frameFogShell, SHADER_UNIFORM_VEC4);
+    if (world.frameSkyHaze) world.frameSkyHaze(shader.shader);
     rlDrawRenderBatchActive();
     rlDisableBackfaceCulling();
     rlDisableDepthMask(); // translucent: tested against the ground, writes no depth

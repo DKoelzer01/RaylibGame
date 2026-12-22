@@ -1,6 +1,6 @@
 ---
 id: progression.contract-water
-title: Where the factory meets water: tanks, pumps, pipes, wheels
+title: "Where the factory meets water: tanks, pumps, pipes, wheels"
 kind: contract
 area: progression
 areas: [progression, water]
@@ -17,14 +17,15 @@ a machine is an integer in the factory. Everything below runs on the **main thre
 fluid cells.
 
 **Pumps and pipes** (`src/space/waterworks.cpp:Waterworks_Update`, called from the game loop, one pass every 0.5 s):
-- Per `WaterPump`, `HandPump` or `RotaryPump`: flood-fill `Pipe` cells face to face from the pump, collecting `Outlet`
-  parts and machines with `Factory::TakesWater` (boilers, fluid input hatches).
+- Per `WaterPump`, `HandPump` or `RotaryPump`: the pipe networks its cells touch (`PipeTankNet_BuildCells`, face-joined `Pipe`
+  cells, no size cap; #3682) give it their `Outlet` parts and machines with `Factory::TakesWater` (boilers, fluid input
+  hatches), plus those against the pump itself; each once, in part-index order, cached per plot version.
 - Amount: `Factory::PumpWater` units x `kWaterPerUnit` (0.5 m^3 a unit); a hand pump gives `kHandPumpRate` 0.05 m^3/s.
   Tanks only: capped by their room (`Factory::TankRoom`, litres; under 100 L of room is ignored).
 - One `Fluid::Take(body, intake, want m^3, 2.5 m)` 0.7 m under the pump, default kind (water). Only the **returned**
   volume is used: `Factory::Drain` removes that many "water" units from the pump, `Factory::AddWater` gets litres
   (m^3 x 1000), and each outlet gets an equal `Fluid::Pour` (m^3).
-- **The scan runs before the pump check:** the per-part loop (`Plot::Footprint` plus a cell-map insert for every `Pipe`/`Outlet` part, `Factory::TakesWater` for every other part) runs for every plot of every planetoid before `if (pumps.empty()) continue;` — a world with no pumps still pays O(total parts) per pass. The per-pump flood fill is capped by the `seen.size() < 20000` bound in its BFS loop.
+- **The scan runs before the pump check:** the per-part loop (`Plot::Footprint` plus a cell-map insert for every `Pipe`/`Outlet` part, `Factory::TakesWater` for every other part) runs for every plot of every planetoid, pumps or not; the networks are built only for a plot with a pump.
 - **No version gate, and instrumented (#3564):** `Waterworks_Update` (`src/space/waterworks.cpp`) is called every sim step (`src/space/main.cpp`) and returns until its internal accumulator reaches 0.5 s. Unlike `RotationSources_Update` (rebuilds a plot only when its `version` changed) and `Factory::Sync` (resends a plot's layout only when its `version` or formed hash changed), every pass re-scans every plot of every planetoid even when nothing changed. Each plot's scan is wrapped in a profile zone named "waterworks scan", and `Waterworks_ScanStats().waterworksPartsScanned` (`src/space/waterworks.h`) counts every part the scan looks at; it only grows and the reader zeroes it (main thread).
 
 **Units.** Factory tanks: litres (`kWaterTank` 4000, `kBucketLitres` 1000, both in `factory.cpp`). Fluid calls: m^3,
