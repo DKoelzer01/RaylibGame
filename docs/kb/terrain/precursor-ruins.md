@@ -8,7 +8,7 @@ sources: [src/space/structures.cpp:PrecursorRuinSites, src/space/structures.cpp:
 paths: [src/space/structures.cpp, resources/data/worlds, resources/structures/precursor, resources/data/creatures.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-21 5975b775 precursor-kb-card-3822
+verified: 2026-12-22 ec5a7a3b precursor-guards-3822 (coordinator-8)
 status: draft
 file: docs/kb/terrain/precursor-ruins.md
 ---
