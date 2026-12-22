@@ -41,4 +41,5 @@ guidance, cockpit, 60 rocket_fuel, 1 oxygen_canister):
 
 Frames-only checks: `water.test-map-frames-scenarios`. Every `rocket/*` scenario carries the tag `local` (`Common`
 sets frames, local). The runner still runs them: its steps select `tag:frames` and `tag:pose` (selfhosted.yml);
-`local` only exempts a scenario from static check 5.
+`local` exempts a scenario from static check 5, keeps it off the hosted null-GL shards, and stops `tools/ci/ci_plan.sh`
+running it by name just because its file changed.

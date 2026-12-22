@@ -1,6 +1,6 @@
 ---
 id: space.gotcha-synth-tokenizer-byte-level
-title: Synthetic test weights encode any ASCII prompt; engine-test failures are generation, not vocabulary
+title: Synthetic test weights encode any ASCII prompt; engine-test failures are length or generation, not vocabulary
 kind: gotcha
 area: space
 topics: [llm, fixtures, testing]

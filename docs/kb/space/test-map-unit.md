@@ -36,7 +36,7 @@ Unit tests sit at the bottom of the .cpp they test, under `RAYLIBGAME_UNIT_TESTS
   **`Bodies.BeltProfileParsesAndRoundTrips`** (bodies.cpp).
 - **`WorldProfile.*`** (worldprofile.cpp): `DefaultsAreTodaysPlanetAndMoon`, `TerraAndLunaFilesMatchTheirDefaults`,
   `ParseLineAcceptsAndRejects`, `BodiesFileResolvesToTheOldDefinitions`, `BodyDefGravityAutoRoundTrips`,
-  `RejectedLinesKeepTheEarlierValue` (and five more).
+  `RejectedLinesKeepTheEarlierValue` (and four more).
 - **`StarMath.*`** (starmath.cpp, 10 tests), among them `SunDirectionTurnsThroughTheYear`,
   `TerraYearClosesAndMatchesGM`, `OrbitFollowsTheBodiesConvention`, `LightPointsAtTheStar`, `DiscCover`,
   `VisibilityEclipse`, and four `VisibilityMany...` cases.
