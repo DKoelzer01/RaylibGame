@@ -21,7 +21,10 @@ std::vector<NetGlyphStroke> Glyph_Quantise(const std::vector<Stroke>& strokes) {
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     for (const Stroke& s : strokes)
         for (const Vector2& p : s) { x0 = std::min(x0, p.x); y0 = std::min(y0, p.y); x1 = std::max(x1, p.x); y1 = std::max(y1, p.y); }
-    const float scale = 255.0f / std::max({ 255.0f, x1 - x0, y1 - y0 });
+    // The whole 0..255 range, so a small drawing keeps its detail. One under 40 px stays as drawn: its ring is below the
+    // recogniser's 20 px minimum radius and must stay so.
+    const float extent = std::max(x1 - x0, y1 - y0);
+    const float scale = extent < 40.0f ? 1.0f : 255.0f / extent;
     std::vector<NetGlyphStroke> out;
     size_t total = 0;
     for (const Stroke& s : strokes) {

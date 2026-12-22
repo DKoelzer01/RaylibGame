@@ -23,7 +23,7 @@ struct GlyphReading {
 GlyphReading ReadGlyph(const std::vector<Stroke>& strokes, int tier);
 
 // (#5443) Host and joined client read the same quantised drawing, so both get the same verb and precision. The points
-// are moved to the drawing's own corner, scaled down (never up) to fit 0..255, repeats dropped, and thinned to the
+// are moved to the drawing's own corner, scaled to fill 0..255 (under 40 px: left as drawn), repeats dropped, and thinned to the
 // message's bounds (netproto.h).
 std::vector<NetGlyphStroke> Glyph_Quantise(const std::vector<Stroke>& strokes);
 GlyphReading ReadGlyphWire(const std::vector<NetGlyphStroke>& strokes, int tier);
