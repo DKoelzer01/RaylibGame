@@ -142,7 +142,7 @@ void Site(const PlanetField& f, const char* name, Vector3 mid) {
     for (int variant = 0; variant < 3; variant += 2) {
         std::vector<Sample> wall, walk;
         for (size_t i = 0; i < used; ++i) { Mesh(f, ranked[i].second, variant, m); collect(m, wall, walk); }
-        Stat wn, wh, wv, gv;
+        Stat wn, wh, wv, gv, gn;
         std::vector<float> farDepth;
         for (size_t i = 0; i < wall.size(); i += std::max<size_t>(1, wall.size() / kMaxSamples)) {
             const Sample& s = wall[i];
@@ -159,6 +159,10 @@ void Site(const PlanetField& f, const char* name, Vector3 mid) {
         for (size_t i = 0; i < walk.size(); i += std::max<size_t>(1, walk.size() / kMaxSamples)) {
             const Vector3 up = Vector3Normalize(walk[i].p);
             gv.add(Gap(f, walk[i].p, &up, 1, 16.0f), 16.0f);
+            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+            const Vector3 t2 = Vector3CrossProduct(up, t1);
+            const Vector3 any[7] = { walk[i].n, up, t1, t2, Vector3Normalize(t1 + up), Vector3Normalize(t1 - up), Vector3Normalize(t2 + up) };
+            gn.add(Gap(f, walk[i].p, any, 7, 8.0f), 8.0f);
         }
         std::sort(farDepth.begin(), farDepth.end());
         if (!farDepth.empty())
@@ -168,17 +172,18 @@ void Site(const PlanetField& f, const char* name, Vector3 mid) {
         wh.print(name, tag[variant], "wall horizontal");
         wv.print(name, tag[variant], "wall vertical");
         gv.print(name, tag[variant], "walkable vertical");
+        gn.print(name, tag[variant], "walkable nearest");
         fflush(stdout);
     }
 }
 
-// A dry cliff with no river within 400 m: the steepest of a fixed spread of directions (10 m across).
+// An ordinary dry cliff: the first of a fixed spread of directions that rises 18..25 m across 10 m (61..68 deg), no river
+// within 400 m.
 Vector3 PlainCliff(const PlanetField& f, const RiverNetwork& net) {
     const float R = f.radius;
-    Vector3 best{ 0, 1, 0 };
-    float most = 0;
-    for (int i = 0; i < 60000; ++i) {
-        const float y = 1.0f - 2.0f * (i + 0.5f) / 60000.0f, r = sqrtf(1.0f - y * y), a = 2.39996323f * i;
+    for (int i = 0; i < 200000; ++i) {
+        const int j = (int)((long long)i * 7919 % 200000); // spread over the latitudes from the start
+        const float y = 1.0f - 2.0f * (j + 0.5f) / 200000.0f, r = sqrtf(1.0f - y * y), a = 2.39996323f * j;
         const Vector3 d = { r * cosf(a), y, r * sinf(a) };
         const float h = f.elevation(d, 8.0f);
         if (h < 20.0f) continue;
@@ -186,11 +191,11 @@ Vector3 PlainCliff(const PlanetField& f, const RiverNetwork& net) {
         const Vector3 e2 = Vector3CrossProduct(d, e1);
         auto at = [&](Vector3 o) { return f.elevation(Vector3Normalize(d + o * (5.0f / R)), 0.0f); };
         const float g = hypotf(at(e1) - at(Vector3Negate(e1)), at(e2) - at(Vector3Negate(e2)));
-        if (g <= most || net.nearest(d, 400.0f).found) continue;
-        most = g; best = d;
+        if (g < 18.0f || g > 25.0f || net.nearest(d, 400.0f).found) continue;
+        printf("meshgap: plain cliff: %.1f m rise across 10 m\n", g);
+        return d;
     }
-    printf("meshgap: plain cliff: %.1f m rise across 10 m\n", most);
-    return best;
+    return { 0, 1, 0 };
 }
 }
 
