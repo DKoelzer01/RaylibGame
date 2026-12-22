@@ -125,7 +125,10 @@ bool Survival_IsUsable(const std::string& id);
 bool Survival_UseItem(const std::string& id);
 // #337: a client process's item use goes to the server (set by the join); a server applies one for a remote player.
 inline std::function<void(const std::string& id)> gSurvivalUseRequest;
-struct SuitStats; class Inventory;
+struct SuitStats; class Inventory; struct ResearchState;
+// (#1614) Reads one held research note into `team`'s research: the units granted (the note is consumed), 0 when not held,
+// not a note, or the node takes no more from notes (nothing consumed). No UI: local play and the server share it.
+int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team);
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local);
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);

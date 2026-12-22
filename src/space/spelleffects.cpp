@@ -29,6 +29,7 @@ void SpellEffects_Clear() { Registry().clear(); }
 #include "claims.h"
 #include "combat.h"
 #include "conjurefield.h"
+#include "gameui.h"
 #include "headless.h"
 #include "hostserver.h"
 #include "mana.h"
@@ -146,16 +147,27 @@ bool ConjureOccupied(const Planetoid& body, Vector3 centre) {
     return false;
 }
 
+// (#5330) Why a cast did nothing, to its caster: a toast for the host's own player, a chat line to a joined one (the path of the
+// host's other refusals).
+void TellCaster(const SpellCaster& caster, const char* why) {
+    if (caster.id == kSpellLocalCaster) GameUI_Toast(why);
+    else if (caster.id != 0) Host_Say(why, 0, (uint32_t)caster.id);   // (to session 0 it would go to everyone)
+}
+
 // (#5127) Conjure: a timed mana field of the token's `kind` at `at`.
 void Conjure(SpellEffectArgs& a) {
     if (!a.token || !a.caster) return;
     const int kind = a.token->kind;   // the token's `kind` param, a Mana_Find index
-    if (kind < 0) { printf("spelleffects: conjure token '%s' has no mana kind; nothing conjured\n", a.token->id.c_str()); return; }
+    if (kind < 0) {
+        printf("spelleffects: conjure token '%s' has no mana kind; nothing conjured\n", a.token->id.c_str());
+        TellCaster(*a.caster, "Nothing was conjured: the spell has no mana kind");
+        return;
+    }
     Planetoid* body = Planetoid::findNet(a.ctx.body);   // the caster's body NetId
     if (!body) return;
     const Vector3 at = a.at.toFloat();
-    if (ConjureClaimed(*a.caster, *body, at)) { printf("spelleffects: conjure refused: it would reach claimed land\n"); return; }
-    if (ConjureOccupied(*body, at)) { printf("spelleffects: conjure refused: a player or an animal is too close\n"); return; }
+    if (ConjureClaimed(*a.caster, *body, at)) { TellCaster(*a.caster, "Nothing was conjured: it would reach claimed land"); return; }
+    if (ConjureOccupied(*body, at)) { TellCaster(*a.caster, "Nothing was conjured: a player or an animal is too close"); return; }
     ConjuredField_Conjure(*body, at, kConjureRadiusM, kConjureSeconds, SimTime(), kind);
 }
 }
@@ -173,6 +185,7 @@ void SpellEffects_RegisterBuiltins() {
 #include <memory>
 
 #include "conjurefield.h"
+#include "gameui.h"
 #include "mana.h"
 #include "unit_helpers.h"
 
@@ -357,6 +370,31 @@ TEST(SpellEffects, ConjureShutsNobodyIn) {
     ASSERT_EQ(Animals_Count(), 1);
     EXPECT_EQ(rig.Cast(c, Tok("conjure"), near), 0);
     EXPECT_EQ(rig.Cast(c, Tok("conjure"), far), 1);
+}
+
+TEST(SpellEffects, ConjureTellsTheLocalCasterWhyItWasRefused) {
+    Builtins();
+    ConjureRig rig;
+    SpellCaster host; host.id = kSpellLocalCaster;
+    const Vector3 at{ 1000.0f, 0.0f, 0.0f };
+    SpellToken unknown; unknown.id = "conjure_x"; unknown.code = "cz"; unknown.cls = TokenClass::Effect; unknown.kind = -1; unknown.area = 1;
+    int toasts = GameUI_TestToastCount();
+    EXPECT_EQ(rig.Cast(host, Tok("conjure"), at), 1);
+    EXPECT_EQ(GameUI_TestToastCount(), toasts) << "a field that stands says nothing";
+    EXPECT_EQ(rig.Cast(host, unknown, at), 0);
+    EXPECT_EQ(GameUI_TestToastCount(), ++toasts) << "unknown kind";
+    gAnimalTargets.push_back({ rig.body->netId, at, 7 });
+    EXPECT_EQ(rig.Cast(host, Tok("conjure"), at), 0);
+    EXPECT_EQ(GameUI_TestToastCount(), ++toasts) << "somebody too close";
+    SpellCaster joined; joined.id = 7;
+    EXPECT_EQ(rig.Cast(joined, Tok("conjure"), at), 0);
+    EXPECT_EQ(GameUI_TestToastCount(), toasts) << "a joined player's refusal is not the host's toast";
+    gAnimalTargets.clear();
+    std::string why;
+    ASSERT_NE(Claims_Make(2, 99, "unit", at, 50.0f, 1000, why), 0u) << why;
+    host.team = 1;
+    EXPECT_EQ(rig.Cast(host, Tok("conjure"), at), 0);
+    EXPECT_EQ(GameUI_TestToastCount(), ++toasts) << "claimed land";
 }
 
 TEST(SpellEffects, BuiltinsRegisterOnce) {
