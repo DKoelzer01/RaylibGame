@@ -4,6 +4,8 @@
 
 Design plus first slice: engine storage and save format for furniture. The first supported parts are `Table`, `Shelf`, `Bench` and `Seat` (#3775). Lights and small storage can follow after the core transform path is in place.
 
+The furniture is drawn at its free transform in the near plot mesh and its shadows. Collision, picking, the far LOD tiles and the microblock mesh still use the grid cell.
+
 ## Problem
 
 Plot parts snap to the 0.5 m cell grid (`kCellSize`, `src/engine/plots.h`) and can only use the 24 orientations from the `Orientation` table (`src/engine/plots.cpp`). Decor such as furniture needs a free offset inside the occupied cell and a continuous yaw.
