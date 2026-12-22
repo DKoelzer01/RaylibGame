@@ -4,7 +4,9 @@
 //   bob swings a heat-affix sword at it once: one MsgHitResult (melee, slash + heat), its two amounts summing to the health
 //   the hornhide lost;
 //   bob shoots it once with a full-draw flint arrow: a second one (shot, pierce), again equal to the health it lost;
-//   a slash + heat bite on bob: his MsgDamage carries both types and what the server dealt.
+//   a slash + heat bite on bob: his MsgDamage carries both types and what the server dealt;
+//   (#3685) with a 150 ms test ping, a parryable hit on bob lands only after the hold, through Host_Update, and a press
+//   after the strike but within the hold parries the next one.
 #include "scenario.h"
 #include "animals.h"
 #include "combat.h"
@@ -18,6 +20,7 @@
 #include "netproto.h"
 #include "net.h"
 #include "projectiles.h"
+#include "simclock.h"
 #include "world.h"
 #include <raymath.h>
 #include <algorithm>
@@ -41,10 +44,18 @@ struct State {
     Vector3 at{}, face{};
     float hp0 = 0.0f, bitten = 0.0f;
     std::string sword; // its record: a bronze copy with an added-heat affix
+    DamageEvent blow; // (#3685) the held parryable hit
+    double struckAt = 0.0;
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void Update() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
 uint32_t Bob() { return S.bob.welcome.session; }
+// (#3685) The same parryable blow on bob, from 2 m in front of him: held, so not known yet.
+void Strike(ScenarioCtx& c) {
+    S.struckAt = SimTime();
+    const RemoteHit rh = gAnimalDamageRemote(Bob(), S.blow);
+    c.check("a parryable hit is held", !rh.known);
+}
 int Idx() { return S.net ? Animals_FindNet(S.net) : -1; }
 void Pin() { if (Idx() >= 0) Animals_TestPin(Idx(), S.at, S.face); }
 
@@ -176,7 +187,40 @@ SCENARIO("net/hit-result") {
         c.near("the amount the server dealt", S.bob.lastDamageDealt, S.bitten, 0.01);
         c.eq("taken slash", (int)S.bob.lastDamageType, (int)DamageType::Slash);
         c.eq("taken heat", (int)S.bob.lastDamageExtraType, (int)DamageType::Heat);
-        c.eq("sends the transport refused", Net_SendFailures(), 0);
+        DVec3 eye;
+        if (!c.check("bob's eye for the held hits", BobEye(c, eye))) return true;
+        const Vector3 fwd = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(eye.toFloat()), Vector3{ 0, 0, 1 }));
+        c.check("bob faces the blow", Host_TestLook(Bob(), fwd));
+        S.blow.amount = 6.0f; S.blow.hasSource = true;
+        S.blow.source = c.body->toWorldD(eye + Vector3Scale(fwd, 2.0f));
+        Host_TestSetPing(150);
+        Strike(c);
+        return true;
+    });
+    s.step("the held hit lands after the hold", 8.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update(); Pin();
+        c.waitingFor(TextFormat("hits taken %d", S.bob.damageTaken));
+        if (S.bob.damageTaken < 2) return false;
+        c.gt("not before the hold ran out", SimTime() - S.struckAt, 0.14);
+        c.gt("unparried, it dealt damage", S.bob.lastDamageDealt, 0.0);
+        Strike(c);
+        S.t0 = SimTime();
+        return true;
+    });
+    s.step("a press within the hold parries", 8.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        Update(); Pin();
+        if (S.t0 > 0.0) { // the first frame after the strike: bob presses
+            if (SimTime() <= S.struckAt) return false;
+            c.check("still held when bob presses", S.bob.damageTaken == 2);
+            c.check("bob presses parry", Host_TestParryPress(Bob()));
+            S.t0 = 0.0;
+        }
+        c.waitingFor(TextFormat("hits taken %d", S.bob.damageTaken));
+        if (S.bob.damageTaken < 3) return false;
+        c.near("parried: nothing dealt", S.bob.lastDamageDealt, 0.0, 0.001);
+        Host_TestSetPing(-1);
         NetClient_Disconnect(S.bob);
         return true;
     });

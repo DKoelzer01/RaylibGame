@@ -1370,7 +1370,9 @@ namespace {
     uint32_t ConnOf(uint32_t session); // (below)
     // (#3685) How long a remote defender's parryable hit is held: from its connection's measured ping (ms, round trip,
     // GameNetworkingSockets). 0 when there is no connection or the ping is unknown (a unit test, or a stub build).
+    int testPingMs = -1; // (#3685 tests) Host_TestSetPing
     float Host_ParryHoldFor(uint32_t session) {
+        if (testPingMs >= 0) return Combat_ParryHoldSec(testPingMs);
         const uint32_t c = ConnOf(session);
         NetQueueStatus q;
         if (!c || !Net_QueueStatus(c, q)) return 0.0f;
@@ -3962,7 +3964,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
-    heldHits.clear(); // (#3685)
+    heldHits.clear(); testPingMs = -1; // (#3685)
     ConjuredField_SetSink(nullptr);
     gTreePlants.changed = nullptr; // (#4325)
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
@@ -4109,6 +4111,13 @@ bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as
     if (it == remotes.end()) return false;
     it->second.forwardLocal = Vector3Normalize(forwardLocal);
     if (Planetoid* b = it->second.player.nearest) it->second.player.forward = b->dirToWorld(it->second.forwardLocal);
+    return true;
+}
+void Host_TestSetPing(int ms) { testPingMs = ms; }
+bool Host_TestParryPress(uint32_t session) { // (#3685 tests) a parry tap now, as Combat_BlockStepFor notes one
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    it->second.survival.parryStartedAt = SimTime(); it->second.survival.parryLanded = false;
     return true;
 }
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
