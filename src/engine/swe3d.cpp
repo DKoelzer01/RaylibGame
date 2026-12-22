@@ -1110,7 +1110,10 @@ uint64_t Coupled::stateHash() const {
 // ---- Unit tests (#4176 b, c): the 3D cell gates and the seam gates ----
 // Analytic references (free fall, Torricelli, levels) are evaluated in double here: only the kernels are integer.
 #include <gtest/gtest.h>
+#include <atomic>
 #include <cmath>
+#include <string>
+#include <thread>
 #include <cstdio>
 
 namespace {
@@ -2132,6 +2135,75 @@ TEST(Swe3Share, StreamOnASlopeBesideTheGrid) {
                     std::pow(0.25 * 0.03 / std::sqrt(1.0 / inv), 0.6), gap / n, out);
         EXPECT_NEAR(out, 1.0, 0.05) << "what goes in comes out";
         EXPECT_EQ(c.massErrorUm(), 0);
+    }
+}
+
+// TEMPORARY diagnosis (#5334): |v| over time in the lakes at the CFL's limit; the sill's level over time.
+TEST(Swe3ShareDiag, LakeSpeedOverTime) {
+    struct Case { int bed; int64_t lvl; int perm; int64_t fixedUs; std::string out; };   // bed 3: no shares, flat floor
+    std::vector<Case> cs;
+    for (auto [bed, lvl] : { std::pair<int, int64_t>{ 0, 10200000 }, { 1, 8200000 }, { 2, 8200000 }, { 2, 10200000 } })
+        for (int perm : { 400, 370, 340, 300, 0 }) cs.push_back({ bed, lvl, perm ? perm : 400, perm ? 0 : 12500, {} });
+    for (auto [bed, lvl] : { std::pair<int, int64_t>{ 1, 6200000 }, { 1, 10200000 }, { 3, 8200000 }, { 3, 10200000 } }) cs.push_back({ bed, lvl, 400, 0, {} });
+    std::atomic<int> next{ 0 };
+    auto work = [&] {
+        for (int q; (q = next.fetch_add(1)) < (int)cs.size();) {
+            Case& cc = cs[q];
+            Config3 cfg = C3(20, 12, (int)(cc.lvl / 1000000) + 2);
+            cfg.cflPressurePermille = cc.perm;
+            Cells c(cfg);
+            if (cc.bed < 3) LakeBed(c, (Bed3)cc.bed);
+            c.fillToLevelUm(cc.lvl);
+            Bump(c, 500000);
+            char b[256];
+            std::snprintf(b, sizeof b, "[ diag ] %-14s %4.1f m perm %d fixed %5lld:", cc.bed < 3 ? kBed3[cc.bed] : "NO shares", cc.lvl * 1e-6, cc.perm, (long long)cc.fixedUs);
+            cc.out = b;
+            int64_t t = 0, n = 0, n0 = 0;
+            double peak = 0; int pk = -1, pi = 0, pj = 0, pa = 0, pthin = 0;
+            for (int T : { 10, 20, 30, 40, 50, 60, 80, 100, 120, 160, 200, 240 }) {
+                peak = 0;
+                while (t < T * 1000000ll) {
+                    const int64_t d = cc.fixedUs ? cc.fixedUs : c.cflLimitUs();
+                    c.substep(d); t += d; ++n;
+                    if (t < (T - 5) * 1000000ll) continue;                // the peak over the last 5 s of the interval
+                    for (int k = 0; k < c.nz(); ++k) for (int j = 0; j < 12; ++j) for (int i = 0; i < 20; ++i)
+                        if (c.fillUm(i, j, k) >= 10000)
+                            for (int a = 0; a < 3; ++a) {
+                                const double v = std::fabs(c.velE9(i, j, k, a) * 1e-9);
+                                if (v > peak) { peak = v; pk = k; pi = i; pj = j; pa = a; pthin = c.shareUm(i, j, k); }
+                            }
+                }
+                if (T == 60) n0 = n;
+                std::snprintf(b, sizeof b, " %d:%.4f", T, peak); cc.out += b;
+            }
+            std::snprintf(b, sizeof b, " | last peak axis %d at (%d,%d,%d) share %d; substeps in 60 s %lld", pa, pi, pj, pk, pthin, (long long)n0);
+            cc.out += b;
+        }
+    };
+    std::vector<std::thread> pool;
+    for (int q = 0; q < 6; ++q) pool.emplace_back(work);
+    for (auto& t : pool) t.join();
+    for (const Case& c : cs) std::printf("%s\n", c.out.c_str());
+}
+
+TEST(Swe3ShareDiag, SillOverTime) {
+    Cells c(C3(12, 3, 3));
+    Config c2; c2.nx = 12; c2.ny = 3; c2.cellMm = 1000; c2.manningE4 = 300;
+    Grid g(c2);
+    for (int j = 0; j < 3; ++j) {
+        c.setShareUm(6, j, 0, 600000); g.setBedUm(6, j, 600000);
+        for (int i = 0; i < 6; ++i) { c.setFillUm(i, j, 0, 900000); g.setDepthUm(i, j, 900000); }
+    }
+    for (int s = 1; s <= 1200; ++s) {
+        for (int n = 0; n < 40; ++n) { c.step(25000); g.step(25000); }
+        if (s != 5 && s != 10 && s != 20 && s != 40 && s != 80 && s % 120) continue;
+        double b3 = 0, b2 = 0, p3 = 0, p2 = 0;
+        for (int j = 0; j < 3; ++j) for (int i = 0; i < 12; ++i) {
+            if (i < 6) { b3 += c.fillUm(i, j, 0) / 18e6; b2 += g.depthUm(i, j) / 18e6; }
+            if (i > 6) { p3 += c.fillUm(i, j, 0) / 15e6; p2 += g.depthUm(i, j) / 15e6; }
+        }
+        std::printf("[ diag ] sill t %4d s: behind 3D %.4f 2D %.4f; crest 3D %.4f (u %.4f) 2D %.4f; past 3D %.4f 2D %.4f; weir (critical flow) %.4f\n", s, b3, b2,
+                    c.fillUm(6, 1, 0) * 1e-6, c.velE9(6, 1, 0, 0) * 1e-9, g.depthUm(6, 1) * 1e-6, p3, p2, 0.6 + std::pow(1 / std::sqrt(0.3) + 1.705 * s / 12, -2));
     }
 }
 
