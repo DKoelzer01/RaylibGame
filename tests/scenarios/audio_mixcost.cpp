@@ -44,6 +44,7 @@ SCENARIO("audio/mixcost") {
     });
     s.step("phases", 2000.0, [](ScenarioCtx& c) {
         if (M.start < 0.0) {
+            if (!Audio_Active()) Audio_Init(); // scenarios run as a bench, which skips it in main()
             if (!c.check("audio device open", Audio_Active())) { c.fail("no audio device"); return true; }
             std::printf("MIXCOST backend: %s\n", Audio_SpatialBackend());
             const char* names[] = { "hum", "wind", "water", "test_noise" };
@@ -82,6 +83,7 @@ SCENARIO("audio/mixcost") {
         M.start = Now();
         if (++M.phase < (int)(sizeof kN / sizeof *kN)) { Audio_MeasureHrtfNearest(kN[M.phase]); return false; }
         for (int e : M.e) Audio_EmitterDestroy(e);
+        Audio_Shutdown();
         return true;
     });
 }
