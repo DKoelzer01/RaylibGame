@@ -297,6 +297,7 @@ namespace {
         Status_Step(r.survival.status, dt, r.player.inWater, r.survival.resist);
     }
     bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale); // (below)
+    void Host_RemoteMagicEvents(Scene& world, uint32_t session, Remote& r, float dt); // (below, #5327)
     void Host_StepRemoteMagic(Scene& world, Remote& r, float dt) { // (#5300) as MagicSight_Update does for the local player
         if (!Magic_Enabled()) return;
         const ManaField* f = Magic_Field(world);
@@ -392,7 +393,6 @@ namespace {
     std::string RemoteHeldData(uint32_t session, const std::string& held, const std::string& item = std::string(), const std::string& data = std::string()); // (below, #3472)
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     template <class M> void SendToJoined(const M& m); // (below)
-    void Host_RemoteMagicEvents(Scene& world, uint32_t session, Remote& r, float dt); // (below, #5327)
     // ---- #334 animals ----
     // The animals near each client, 10 a second: on its player's body, within kAnimalRange, nearest first, at most
     // kAnimalsPerClient; and the ones it was sent last time that are gone (died, or out of its range).
