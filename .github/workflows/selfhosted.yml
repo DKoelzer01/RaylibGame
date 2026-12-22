@@ -711,7 +711,7 @@ jobs:
         # Three date-seeded random-play runs. Reports only: findings are warnings, the job summary, the uploaded results
         # and the share's playtester folder; they never turn the job red.
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
-        timeout-minutes: 20 # three seeds of 300 s at most, plus the GPU lock wait
+        timeout-minutes: 22 # three seeds of 310 s at most, plus a 300 s GPU lock wait
         continue-on-error: true
         working-directory: ${{ env.RUN }}
         run: |

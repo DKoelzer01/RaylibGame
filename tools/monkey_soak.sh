@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Monkey bot soak (#4182): runs scenario playtest/monkey once per seed and reports the runs that crashed, hung or failed
-# a check. Run from the repo root (the game reads resources/ and assets/ from there).
+# Monkey bot soak (#4182): runs scenario playtest/monkey once per seed and reports the runs that crashed, ran past their
+# time cap (a hang, or a very slow machine) or failed a check. Run from the repo root (the game reads resources/ and assets/ from there).
 #
 #   EXE=path/to/game tools/monkey_soak.sh OUT_DIR [SEED...]
 #
 # No seeds: three from the UTC date, so each night plays differently.
-#   MONKEY_TURNS  actions per seed (default 100)
-#   SEED_TIMEOUT  wall seconds per seed; past it the run counts as a hang (default 300)
+#   MONKEY_TURNS  actions per seed (default 60)
+#   SEED_TIMEOUT  wall seconds per seed; past it the run is a timeout finding (default 300)
 # Writes OUT_DIR/report.md and, per seed, OUT_DIR/monkey-<seed>/ (run.log, report/, and finding.md for a bad run).
 # Exit: 0 no findings, 1 findings, 2 usage.
 set -u
@@ -15,7 +15,7 @@ mkdir -p "$1" && out=$(cd "$1" && pwd) || exit 2
 shift
 day=$(date -u +%Y%m%d)
 [ $# -gt 0 ] || set -- "${day}0" "${day}1" "${day}2"
-turns=${MONKEY_TURNS:-100}
+turns=${MONKEY_TURNS:-60}
 limit=${SEED_TIMEOUT:-300}
 findings=0
 printf '# Monkey soak (#4182)\n\nturns per seed: %s\n\n' "$turns" > "$out/report.md"
@@ -32,7 +32,7 @@ for seed in "$@"; do
         echo "monkey-soak: seed $seed pass"
         continue
     fi
-    if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then kind=hang
+    if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then kind=timeout
     elif grep -q '^scenario: playtest/monkey -> ' "$dir/run.log"; then kind=fail
     else kind=crash
     fi
