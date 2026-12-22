@@ -1,6 +1,6 @@
 ---
 id: art.test-map-scenarios
-title: The visual/art-* scenarios: what they check and where they run
+title: "The visual/art-* scenarios: what they check and where they run"
 kind: test-map
 area: art
 topics: [tests, scenarios, visual, baselines, runner]

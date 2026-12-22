@@ -1,6 +1,6 @@
 ---
 id: core.recipe-scenario
-title: Recipe: write and run a scenario (the way to test gameplay in a running world)
+title: "Recipe: write and run a scenario (the way to test gameplay in a running world)"
 kind: recipe
 area: core
 areas: [core, ui-ux]

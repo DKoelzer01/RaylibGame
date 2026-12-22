@@ -1,6 +1,6 @@
 ---
 id: core.gotcha-sim-vs-wall-time
-title: A scenario's sim time is not wall time: wait on state, never on the clock
+title: "A scenario's sim time is not wall time: wait on state, never on the clock"
 kind: gotcha
 area: core
 areas: [core, ui-ux]
