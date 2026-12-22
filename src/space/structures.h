@@ -47,7 +47,7 @@ bool Structures_TestPlacement(const Planetoid& body, float range, uint64_t& hash
 bool Structures_TestDungeon(Scene& world, Planetoid& body, Vector3 nearLocal, Vector3& eye, Vector3& target);
 // Tests (#1637): every set standing on the ground built on the side of a raised hill round the player; per set, the cells
 // inside its walls with no part in them (-1: not built) and how many of those are solid ground.
-struct StructureInterior { std::string set, skip; int cells = 0, solid = 0; }; // skip: why it wasn't built (cells -1)
+struct StructureInterior { std::string set, skip; int cells = 0, solid = 0, outside = 0; bool planned = false; }; // skip: why it wasn't built (cells -1); outside: planned builds, solid cells in the bounds but outside the walls
 std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid& body, Vector3 nearLocal);
 // Tests (#3159): up to maxPlans pool-set plans (planned_ruin, planned_camp) built forced round a point; per plan:
 // parts placed, interior cells that are solid ground, chests filled, validator issues ("V3: ...").

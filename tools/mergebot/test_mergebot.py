@@ -280,6 +280,45 @@ class LabelMerged(unittest.TestCase):
         self.assertEqual(self.labelled(f), [])
 
 
+class Paging(unittest.TestCase):
+    """(#5323) the pulls lists are read past their first page."""
+    def setUp(self):
+        mb.DRY, mb.TRAIN = False, False
+        mb.BOARD_DB = "/nonexistent"
+
+    @staticmethod
+    def page(path):
+        return int(path.split("&page=")[1]) if "&page=" in path else 1
+
+    def test_a_ready_pr_on_page_2_of_the_open_list_is_handled_once(self):
+        def pr(n, labels=()):
+            return {"number": n, "node_id": "N%d" % n, "title": "t", "draft": False, "base": {"ref": "staging"},
+                    "head": {"sha": "s%d" % n, "ref": "b"}, "labels": [{"name": x} for x in labels]}
+        first = [pr(n) for n in range(300, 201, -1)] + [pr(201, ["ready"])]  # 100 entries
+        pages = {1: first, 2: [first[-1], pr(150), pr(149, ["ready"])]}  # 201 again: the list moved
+        f = Fake([(("GET", "/pulls?state=open"), lambda p, b: pages[self.page(p)]),
+                  (("GET", "/check-runs"), {"check_runs": []}),
+                  (("GET", "/pulls/"), {"mergeable_state": "clean"})])
+        install(f)
+        mb.cycle("MERGE", {"posted": [], "retargeted": []})
+        self.assertEqual([c[2]["id"] for c in f.calls if c[0] == "GQL"], ["N201", "N149"])
+        self.assertEqual(len(f.made("GET", "/pulls?state=open")), 2)
+
+    def test_the_closed_list_is_paged_until_2_days_back(self):
+        def pr(n, updated="2025-12-02T02:00:00Z", merged=None, body=""):
+            return {"number": n, "title": "t", "body": body, "merged_at": merged, "updated_at": updated}
+        pages = {1: [pr(n) for n in range(100, 130)],  # 30 closed without a merge
+                 2: [pr(n) for n in range(130, 158)] + [pr(158, merged="2025-12-02T01:00:00Z", body="Completes #5"),
+                                                         pr(159, updated="2025-11-20T01:00:00Z")]}
+        f = Fake([(("GET", "/pulls?state=closed"), lambda p, b: pages[self.page(p)] if "base=staging" in p else []),
+                  (("GET", "/issues/5"), {"state": "open", "labels": []}),
+                  (("POST", "/labels"), None)])
+        install(f)
+        mb.label_merged({}, LabelMerged.NOW)
+        self.assertEqual(len(f.made("POST", "/issues/5/labels")), 1)
+        self.assertEqual(len(f.made("GET", "base=staging")), 2)  # no page 3: page 2 ends 2 days back
+
+
 class PcStopRerun(unittest.TestCase):
     """(#3648) A run killed by a gaming stop: rerun once, hold, never red, never counted."""
     def setUp(self):

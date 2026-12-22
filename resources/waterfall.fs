@@ -15,10 +15,13 @@ uniform vec3 viewPos;
 out vec4 finalColor;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// (#4843) The lattice repeats every 32 cells, so every scroll below is unchanged when the clock wraps
+// (kWaterfallClockPeriod, src/engine/animclock.h: check a new scroll rate there).
+float cell(vec2 i) { return hash(mod(i, 32.0)); }
 float noise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+    return mix(mix(cell(i), cell(i + vec2(1, 0)), u.x), mix(cell(i + vec2(0, 1)), cell(i + vec2(1, 1)), u.x), u.y);
 }
 
 void main() {

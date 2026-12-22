@@ -368,6 +368,10 @@ if(RAYLIBGAME_UNIT_TESTS)
     include(GoogleTest)
     # One CTest entry per test, found at build time; run from the repo root (resources/ and the data files).
     gtest_discover_tests(game_tests WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" DISCOVERY_TIMEOUT 60 PROPERTIES TIMEOUT 30)
+    # (#5175) with the model present this test takes about 100 s: its own limit, set after discovery.
+    file(WRITE "${CMAKE_BINARY_DIR}/long_test_timeouts.cmake"
+         "set_tests_properties(LlmLlamaCppGolden.Qwen3TwinLongPromptLogitsMatch PROPERTIES TIMEOUT 300)\n")
+    set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_BINARY_DIR}/long_test_timeouts.cmake")
 
     # (#3526) game_tests_san: the same test sources with AddressSanitizer and UBSan, for the parser fuzz tests
     # (`--gtest_filter='Fuzz*'`). Built only on request (`cmake --build <dir> --target game_tests_san`): only the files

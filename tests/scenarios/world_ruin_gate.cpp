@@ -44,7 +44,7 @@ SCENARIO("world/ruin-gate") {
         RuinGateInfo again;
         const bool any = Structures_TestRuinGate(*c.body, true, again);
         c.check("the same seed gives the same place", any && Vector3Distance(again.at, S.g.at) < 0.01f && again.quarters == S.g.quarters);
-        c.note(TextFormat("%s: %s, %.1f km from the start, %.1f km from the nearer rift end", S.g.name.c_str(), S.g.biome.c_str(), S.g.fromStart / 1000.0f, S.g.fromRiftEnd / 1000.0f));
+        c.note(TextFormat("%s: %s, %.0f m up, %.1f km from the start, %.1f km from the nearer rift end", S.g.name.c_str(), S.g.biome.c_str(), c.field->elevation(S.g.dir), S.g.fromStart / 1000.0f, S.g.fromRiftEnd / 1000.0f));
         c.check("its name says it is dormant", S.g.name.find("Dormant") != std::string::npos, S.g.name);
         c.eq("wet samples over its footprint", S.g.wet, 0);
         c.gt("metres from the start", S.g.fromStart, 4999.0);

@@ -401,7 +401,7 @@ bool Hotbar_PlaceTorch() {
     if (!TerrainTool_LastHit(body, local, n) || !body) return false;
     if (!body->plots) body->plots = std::make_unique<PlotSet>();
     Plot* pl = body->plots->plotFor(local, 6.0f, false); // a build within 6 m takes it (as the build tool does); else a plot of its own
-    if (!pl) pl = body->plots->plotFor(local, 0.0f, true);
+    if (!pl) pl = body->plots->found(local);
     if (!pl) return false;
     const Vector3 nl = body->dirToLocal(n);
     const Part part{ id == "snare" ? PartType::Snare : PartType::Torch, pl->cellAt(pl->toPlot(Vector3Add(local, Vector3Scale(nl, 0.15f)))), 0, 0 };
@@ -415,6 +415,11 @@ bool Hotbar_PlaceTorch() {
 bool Hotbar_PlantSapling() {
     Planetoid* body = nullptr; Vector3 local{}, n{};
     if (!TerrainTool_LastHit(body, local, n) || !body) { GameUI_Toast("Aim at the ground to plant the sapling"); return false; }
+    if (gSaplingRequest) { // joined (#5305): the server plants from the inventory it keeps; the record and any refusal come back
+        gSaplingRequest(*body, local);
+        Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+        return true;
+    }
     std::string why;
     if (!TerrainTool_PlantSaplingFor(inventory, *body, local, &why)) { GameUI_Toast(why.c_str()); Audio_Play(Sfx::Error, 0.3f); return false; }
     GameUI_Toast("Planted a sapling");
