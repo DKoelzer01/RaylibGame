@@ -13,7 +13,7 @@ status: draft
 ---
 **Use:** the client calls `Survival_UseItem(id)` (src/space/survival.cpp). Joined to a server it sends a use request (except `repair_kit`); else it runs `Survival_UseItemFor` on the local state.
 
-**Server:** the `NetMsg::UseItem` case (src/space/hostserver.cpp) handles potions, the First Sight page and research notes itself, then `Survival_UseItemFor` on the session's inventory and vitals. A new usable item that must work for joined players needs a path here.
+**Server:** the `NetMsg::UseItem` case (src/space/hostserver.cpp) handles potions, the First Sight page and research notes itself, then `Survival_UseItemFor` on the session's inventory and vitals. A new usable item that must work for joined players must work in `Survival_UseItemFor` with `local == false`, or get its own branch in this case (as potions, the page and notes do).
 
 **Hotbar (src/space/hotbar.cpp):** food is eaten by holding RMB; lights (`Hotbar_IsLight`: torches) and placeables (`Hotbar_IsPlaceable`: snare, hotbar.h) are held and set down with RMB; other usable items are used at once when selected.
 

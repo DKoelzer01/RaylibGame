@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-22 83a98d1e kb-review-3893
 status: draft
 ---
-Each graphics option in `GameSettings` is independent and applied in `Settings_ApplyGraphics`, which does not pick values by GPU.
+The quality options in `GameSettings` are applied in `Settings_ApplyGraphics` (VSync, FPS cap and FOV in `Settings_Apply`); it does not pick values by GPU. Terrain detail Low also forces anti-aliasing off.
 
 **Scaled by a setting.**
 - `terrainDetail`: LOD factor; Low also shrinks the preload ring and turns anti-aliasing off; Low and Medium use cheap far shading.

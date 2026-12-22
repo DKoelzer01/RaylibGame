@@ -15,7 +15,7 @@ status: draft
 
 **Hit dealt.** `lastDealtAt` is set by melee and ranged hits (its comment says melee). `lastDealtDamage` (runtime only; -1 none recorded, 0 fully resisted) is what was dealt; a replicated client records its predicted melee total.
 
-**Hit-stop** (`Combat_HitStop`, the view only; off under Reduce motion). `HitStopSeconds` = 40 ms + 2 ms per damage point + 15 ms per held kg, clamped 40-160 ms, times `settings.hitStop` (0 Off, 0.5, 1 default, 1.5). All GUESS. A hit dealt uses `lastDealtDamage`, else `Weapon_BaseDamage` of the held item; a hit taken uses strength x 20 and mass 0. Empty hands with no record give 2 damage and 0.5 kg = 51.5 ms at Normal, not the 40 ms floor: pick test times from the formula.
+**Hit-stop** (`Combat_HitStop`, the view only; off under Reduce motion). `HitStopSeconds` = 40 ms + 2 ms per damage point + 15 ms per held kg, clamped 40-160 ms, times a factor chosen by `settings.hitStop`, an index 0..3 (default 2) with factors 0 (Off), 0.5, 1, 1.5. All GUESS. A hit dealt uses `lastDealtDamage`, else `Weapon_BaseDamage` of the held item; a hit taken uses strength x 20 and mass 0. Empty hands with no record give 2 damage and 0.5 kg = 51.5 ms at Normal, not the 40 ms floor: pick test times from the formula.
 
 **Camera shake** is a trauma model (`TraumaShake`, `Combat_ShakeCamera`): only a hit taken adds `lastHitStrength`, trauma decays 1.4 per s, amplitude is trauma squared x 0.010 rad x the `settings.shakeIntensity` scale.
 

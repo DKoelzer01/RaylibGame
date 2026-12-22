@@ -37,6 +37,6 @@ Lighting binders such as `InstanceBatch_BindLighting` work only between step 13 
 
 **The instance batch is flushed once per frame**, in the middle of `onDraw3D`. An `IB_Cube` / `IB_Cylinder` queued after that call is not drawn this frame: it stays queued until the next flush (the next frame's, or the avatar preview's own flush in the UI, avatar.cpp). Put new instanced draws before `InstanceBatch_Flush` in the lambda.
 
-Moving `InstanceBatch_Flush` earlier alone changes nothing: it returns on an empty queue, and the `IB_Cube` / `IB_Cylinder` queuers run inside the `onDraw3D` draws, so they must move first. `ArtDraw_Flush` differs: art models are queued before the shadow pass, so moving that flush is a real order change.
+Moving `InstanceBatch_Flush` earlier alone does not draw this frame's instances earlier: the `IB_Cube` / `IB_Cylinder` queuers run inside the `onDraw3D` draws, so whatever they queue after the moved flush waits for the next flush, one frame late. The queuers must move with it. `ArtDraw_Flush` differs: art models are queued before the shadow pass, so moving that flush is a real order change.
 
 **Do not:** call `ArtDraw_Submit` from `onDraw3D` (too late for the shadow pass); put logic a headless test needs inside a draw (step 1 and step 3 skip it).

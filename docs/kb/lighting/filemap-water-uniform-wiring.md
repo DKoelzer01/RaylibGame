@@ -1,6 +1,6 @@
 ---
 id: lighting.filemap-water-uniform-wiring
-title: "File map: where scene.cpp sets the water shader's uniforms - prepareWater and a block before the transparent pass"
+title: "File map: where scene.cpp sets the water shader's uniforms - prepareWater, bindWaterCopy and a block before the transparent pass"
 kind: filemap
 area: lighting
 topics: [shaders, water, scene, uniforms]
@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-22 83a98d1e kb-review-3893
 status: draft
 ---
-**Two places.** `Scene::drawScene` sets the water programs' uniforms in two places: the `prepareWater` lambda, and a plain block (not a lambda) just before the "Transparent pass (sea surfaces)" comment.
+**Three places.** `Scene::drawScene` sets the water programs' uniforms in three places: the `prepareWater` lambda, the `bindWaterCopy` lambda, and a plain block (not a lambda) just before the "Transparent pass (sea surfaces)" comment.
 
 **prepareWater.** Loops over both water programs (`water.shader`, `waterSurface.shader`; skip id == 0) and uploads viewPos, sunDir, skyColor, fogColor, fogDensity, time (game clock modulo 3600 s) every frame, then sets the material pointers and the chunkTexOrigin, chunkClipMax, sunOccluder, hfMode locations. Locations come from `WaterLocsFor`, cached per program id and hot-reload generation.
 

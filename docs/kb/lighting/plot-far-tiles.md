@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-22 83a98d1e kb-review-3893
 status: draft
 ---
-Past a hysteresis band (`kFarTileOnM` / `kFarTileOffM`, plotfar.h) the parts of all plots in a body-local cube of `kFarTileM` draw as one merged solid-colour mesh.
+Past a hysteresis band (`kFarTileOnM` / `kFarTileOffM`, plotfar.h) the opaque grid parts of all plots in a body-local cube of `kFarTileM` draw as one merged solid-colour mesh (not spinning parts, .glb-drawn parts, glass or micro cells).
 
 **Frame flow** (main thread, `Planetoid::draw`, before the per-plot draws). `PlotSet::farUpdate` re-snapshots changed plots (memoised by `Plot::farVersion`, with a per-frame budget), runs the hysteresis (`updateFrame`), fills `Plot::farSkipTiles` for tiles that are far and baked, uploads finished bakes and starts up to 4 bake jobs on `WorldJobs` (`JobTag::ChunkMesh`). The bake (`FarMergeCells`, `FarBakeTile`) makes no GL call, and the job holds the cache, never a `Plot`.
 
