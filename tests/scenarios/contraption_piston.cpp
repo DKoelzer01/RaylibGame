@@ -22,6 +22,13 @@ void Look(ScenarioCtx& c) {
     const Vector3 up = Vector3Normalize(Vector3Subtract(At(*p, 0, 1, 0), At(*p, 0, 0, 0)));
     c.camera(At(*p, R.base.x + 0.5f, R.base.y + 3.0f, R.base.z + 7.0f), At(*p, R.base.x + 0.5f, R.base.y + 0.5f, R.base.z + 0.5f), up); // (aimed at the piston: clear of the load's path)
 }
+// The whole stroke in view, once the E press no longer needs the aim.
+void Wide(ScenarioCtx& c) {
+    const Plot* p = PlotOf(c);
+    if (!p) return;
+    const Vector3 up = Vector3Normalize(Vector3Subtract(At(*p, 0, 1, 0), At(*p, 0, 0, 0)));
+    c.camera(At(*p, R.base.x + 3.0f, R.base.y + 4.0f, R.base.z + 11.0f), At(*p, R.base.x + 3.0f, R.base.y + 0.5f, R.base.z + 0.5f), up);
+}
 // The body and plot the machines are on now: the moving one while lifted.
 bool Where(ScenarioCtx& c, uint64_t& body, uint32_t& plot) {
     if (Contraption_All().size() != 1) return false;
@@ -103,7 +110,7 @@ SCENARIO("contraption/piston") {
         return true;
     });
     s.step("held by the cube", 30.0, [](ScenarioCtx& c) {
-        Look(c);
+        Wide(c);
         if (c.t < 4.0) return false;
         const Contraption& r = Contraption_All()[0];
         c.eq("still moving, held", r.state, kContraptionExtending);
@@ -130,11 +137,11 @@ SCENARIO("contraption/piston") {
         c.eq("at the same progress", Contraption_All()[0].progress, R.held);
         Contents(c, "after the load");
         c.check("the cube goes", PlotOf(c)->remove(R.wall));
-        Look(c);
+        Wide(c);
         return true;
     });
     s.step("finishes the stroke", 30.0, [](ScenarioCtx& c) {
-        Look(c);
+        Wide(c);
         if (Contraption_All()[0].state != kContraptionIdle || c.t < 1.0) return false;
         const Plot* p = PlotOf(c);
         c.eq("the kiln is 2 cells on, same index", p->partAt({ R.base.x + 3, R.base.y, R.base.z }), R.kiln);
@@ -146,7 +153,7 @@ SCENARIO("contraption/piston") {
         return true;
     });
     s.step("comes back", 30.0, [](ScenarioCtx& c) {
-        Look(c);
+        Wide(c);
         if (c.t < 2.0 || Contraption_All()[0].state != kContraptionIdle || Contraption_All()[0].progress != 0) return false;
         const Plot* p = PlotOf(c);
         c.eq("the kiln is back", p->partAt({ R.base.x + 1, R.base.y, R.base.z }), R.kiln);

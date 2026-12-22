@@ -330,8 +330,8 @@ namespace {
         Planetoid* body = PadBody();
         Plot* plotPtr = PadPlot();
         if (!body || !plotPtr) return false;
-        if (!Contraption_ReleasePlot(body->netId, plotPtr->id)) { // (#3839) the lifted parts would be left behind
-            GameUI_Toast("A drive here is holding a moving load: wait until it lands");
+        if (!Contraption_ReleasePlot(body->netId, plotPtr->id)) { // (#3839) the load would be left behind
+            GameUI_Toast("A drive here is extended or moving: let it come back first");
             throttle = 0.0f;
             autopilot = RocketAutopilot::Off;
             return false;

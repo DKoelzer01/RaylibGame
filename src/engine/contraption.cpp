@@ -465,7 +465,7 @@ bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out
 bool Contraption_Disassemble(Plot& pl, Contraption& c) {
     (void)pl;
     for (size_t i = 0; i < gContraptions.size(); ++i)
-        if (Key(gContraptions[i]) == Key(c) && gContraptions[i].state == kContraptionIdle) { gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i); return true; }
+        if (Key(gContraptions[i]) == Key(c) && gContraptions[i].state == kContraptionIdle && gContraptions[i].progress == 0) { gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i); return true; }
     return false;
 }
 
@@ -500,10 +500,20 @@ void Contraption_PutBack(Scene& world) {
 
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId) {
     for (const Contraption& c : gContraptions)
-        if (c.netId == netId && c.plotId == plotId && c.state != kContraptionIdle) return false;
+        if (c.netId == netId && c.plotId == plotId && (c.state != kContraptionIdle || c.progress != 0)) return false;
     for (size_t i = gContraptions.size(); i-- > 0;)
         if (gContraptions[i].netId == netId && gContraptions[i].plotId == plotId) gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i);
     return true;
+}
+
+void Contraption_Pose(Scene& world) {
+    for (const Contraption& c : gContraptions) {
+        if (c.state == kContraptionIdle) continue;
+        const Planetoid* parent = BodyOf(world, c.netId);
+        const Plot* own = parent && parent->plots ? parent->plots->byId(c.plotId) : nullptr;
+        Planetoid* v = own ? BodyOf(world, c.vehicleNetId) : nullptr;
+        if (v && (c.state != kContraptionTurning || HasDriveSlot(*own, c.anchor))) Pose(world, c, *parent, *own, *v);
+    }
 }
 
 void Contraption_UpdateWorld(Scene& world) {
@@ -518,7 +528,10 @@ void Contraption_UpdateWorld(Scene& world) {
         if (c.state == kContraptionIdle) {
             if (!alive) { gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i); continue; }
             const bool powered = DrivePowered(*own, c.anchor);
-            if (own->parts[c.anchor].type == PartType::Bearing) { if (powered) TryLift(world, c, *parent, *own, kContraptionTurning); }
+            if (own->parts[c.anchor].type == PartType::Bearing) {
+                c.progress = 0; // at rest a bearing has no angle: a loaded one must not keep it from being released
+                if (powered) TryLift(world, c, *parent, *own, kContraptionTurning);
+            }
             else if (powered && c.progress == 0) TryLift(world, c, *parent, *own, kContraptionExtending);
             else if (!powered && c.progress == kPistonStroke) TryLift(world, c, *parent, *own, kContraptionRetracting);
         }
@@ -632,17 +645,27 @@ bool Contraption_LoadBodyLine(const char* tok, FILE* f) {
 }
 
 void Contraption_LoadDone(Scene& world) {
+    // A damaged save: a moving record keeps only the indices its body really holds; with none (or no body) it is idle
+    // again, and a body no record names is dropped.
+    for (Contraption& c : gContraptions) {
+        if (c.state == kContraptionIdle) continue;
+        const Plot* moving = nullptr;
+        for (const auto& v : gPendingBodies)
+            if (v->netId == c.vehicleNetId) moving = v->plots->plots[0].get();
+        std::sort(c.parts.begin(), c.parts.end());
+        c.parts.erase(std::unique(c.parts.begin(), c.parts.end()), c.parts.end());
+        c.parts.erase(std::remove_if(c.parts.begin(), c.parts.end(), [&](int i) {
+            return !moving || i >= (int)moving->parts.size() || moving->parts[i].type == PartType::Count;
+        }), c.parts.end());
+        if (c.parts.empty()) c.state = kContraptionIdle, c.progress = 0, c.vehicleNetId = 0;
+    }
     for (auto& v : gPendingBodies) {
+        if (std::none_of(gContraptions.begin(), gContraptions.end(), [&](const Contraption& c) { return c.vehicleNetId == v->netId; })) continue;
         v->parent = &world.rootObject;
-        for (const Contraption& c : gContraptions) {
-            if (c.vehicleNetId != v->netId) continue;
-            const Planetoid* parent = BodyOf(world, c.netId);
-            const Plot* own = parent && parent->plots ? parent->plots->byId(c.plotId) : nullptr;
-            if (own && (c.state != kContraptionTurning || HasDriveSlot(*own, c.anchor))) Pose(world, c, *parent, *own, *v);
-        }
         world.objects.push_back(std::move(v));
     }
     gPendingBodies.clear();
+    Contraption_Pose(world);
     Contraption_PutBack(world); // a load into a hosted game
 }
 
@@ -650,6 +673,7 @@ void Contraption_LoadDone(Scene& world) {
 #include <string>
 #include "rotationplot.h"
 #include "unit_helpers.h"
+#include "world.h"
 
 namespace {
 constexpr uint64_t kBody = 900;
@@ -883,9 +907,63 @@ TEST(Contraption, APlotWithALiftedLoadCannotLeave) {
     EXPECT_EQ(Contraption_All().size(), 1u);
     r.run(200);
     EXPECT_TRUE(Contraption_ReleasePlot(kBody, 8u)) << "another plot";
+    EXPECT_FALSE(Contraption_ReleasePlot(kBody, 7u)) << "extended: the load would be stranded";
+    Contraption c = r.record();
+    EXPECT_FALSE(Contraption_Disassemble(*r.plot, c)) << "nor is the drive released";
+    r.plot->remove(2); // power off: it comes back
+    r.run(100);
     EXPECT_EQ(Contraption_All().size(), 1u);
     EXPECT_TRUE(Contraption_ReleasePlot(kBody, 7u));
     EXPECT_TRUE(Contraption_All().empty()) << "the idle drive is dropped with its plot";
+}
+
+TEST(Contraption, ALiftedBodyIsPosedOnASpinningParentBeforeTheStep) {
+    Rig r;
+    ASSERT_TRUE(r.assemble());
+    r.body->spin = { 30.0f, 0.0f, 0.0f }; // about x: the plot stands at the y pole
+    r.run(30);
+    const Planetoid* v = Planetoid::findNet(r.record().vehicleNetId);
+    ASSERT_NE(v, nullptr);
+    const DVec3 local = r.plot->origin + DVec3(r.plot->east) * ((double)r.record().progress / kContraptionUnit * kCellSize);
+    const DVec3 was = v->worldPos;
+    advanceBodies(r.world, 1.0f);
+    Contraption_Pose(r.world); // what main.cpp does before the player and the drives step
+    EXPECT_LT((v->worldPos - r.body->toWorldD(local)).length(), 1e-3);
+    EXPECT_GT((v->worldPos - was).length(), 1.0) << "the parent did turn";
+}
+
+TEST(Contraption, ADamagedSaveDropsBadIndicesAndIdlesARecordWithNoBody) {
+    Rig r;
+    ASSERT_TRUE(r.assemble());
+    r.run(30);
+    const uint64_t vid = r.record().vehicleNetId;
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    Contraption_SaveBodies(f);
+    fflush(f);
+    rewind(f);
+    for (const bool body : { true, false }) {
+        Contraption_Reset();
+        r.world.objects.resize(1);
+        if (body) {
+            char tok[64] = {};
+            ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+            ASSERT_TRUE(Contraption_LoadBodyLine(tok, f));
+        }
+        // parts: a dead slot (0), the cube (1), the cube again and one past the end
+        ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 0 0 1 0.1 4 0 1 1 99 1 200 0 " + std::to_string(vid)));
+        Contraption_LoadDone(r.world);
+        if (body) {
+            EXPECT_EQ(r.record().parts, (std::vector<int>{ 1 }));
+            r.run(300);
+            EXPECT_TRUE(r.cubeAt(3));
+        } else {
+            EXPECT_EQ(r.record().state, kContraptionIdle);
+            EXPECT_TRUE(r.record().parts.empty());
+            EXPECT_EQ(r.record().vehicleNetId, 0u);
+        }
+    }
+    fclose(f);
 }
 
 TEST(Contraption, TwoRunsMatchTickForTick) {
@@ -1174,6 +1252,51 @@ TEST(Contraption, LoadedAnchorAndStaleAngleAreNotTrusted) {
     EXPECT_EQ(r.record().state, kContraptionTurning);
     EXPECT_EQ(r.record().progress, 400);
     EXPECT_EQ(r.world.objects.size(), 2u);
+}
+
+TEST(Contraption, ABearingIsNotReleasedMidTurnAndItsBodyFollowsASpinningParent) {
+    TurnRig r;
+    ASSERT_TRUE(r.assemble());
+    r.body->spin = { 30.0f, 0.0f, 0.0f };
+    r.run(kFullTurn / kBearingStep); // the angle has wrapped to 0: still moving
+    ASSERT_EQ(r.record().state, kContraptionTurning);
+    ASSERT_EQ(r.record().progress, 0);
+    Contraption c = r.record();
+    EXPECT_FALSE(Contraption_Disassemble(*r.plot, c));
+    EXPECT_FALSE(Contraption_ReleasePlot(kBody, 7u));
+    const Planetoid* v = Planetoid::findNet(r.record().vehicleNetId);
+    ASSERT_NE(v, nullptr);
+    const DVec3 was = v->worldPos;
+    advanceBodies(r.world, 1.0f);
+    Contraption_Pose(r.world);
+    EXPECT_LT((v->worldPos - r.body->toWorldD(r.plot->origin)).length(), 1e-3);
+    EXPECT_GT((v->worldPos - was).length(), 1.0) << "the parent did turn";
+}
+
+TEST(Contraption, ADamagedBearingRecordIsNotTrustedByThePoseOrTheRelease) {
+    TurnRig r;
+    // Idle with an angle: released like any bearing at rest.
+    r.unpower();
+    ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 0 1 1 0.500000 0 0 1024 0 0"));
+    r.run(1);
+    Contraption c = r.record();
+    EXPECT_TRUE(Contraption_Disassemble(*r.plot, c));
+    // Turning with no body: idle again after the load.
+    ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 0 1 1 0.000000 1 1 3 400 0 12345"));
+    Contraption_LoadDone(r.world);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_EQ(r.record().progress, 0);
+    // Turning with a drive index the plot does not have: the pose leaves it alone.
+    Contraption_Reset();
+    r.shaft = r.plot->place({ PartType::Shaft, { r.hub.x - 1, r.hub.y, r.hub.z }, 0, 0 });
+    ASSERT_TRUE(r.assemble());
+    r.run(10);
+    const uint64_t vid = r.record().vehicleNetId;
+    Contraption_Reset();
+    ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 999999 1 1 0.000000 1 1 3 400 0 " + std::to_string(vid)));
+    const DVec3 was = Planetoid::findNet(vid)->worldPos;
+    Contraption_Pose(r.world);
+    EXPECT_EQ((Planetoid::findNet(vid)->worldPos - was).length(), 0.0);
 }
 
 TEST(Contraption, HostingPutsATurnedBodyBackWhereItWasLifted) {
