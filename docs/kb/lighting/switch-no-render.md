@@ -8,10 +8,10 @@ sources: [src/space/scenario.cpp:NeedsPictures, src/space/scenario.h:ScenarioDef
 paths: [src/space/scenario.cpp, src/space/scenario.h, src/engine/scene.cpp, src/engine/headless.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+verified: 2026-12-22 bc98a9e3 kb-cards-1222 (coordinator-22)
 status: reviewed
 ---
-**What it does.** `RAYLIBGAME_SCENARIO_NO_RENDER=1` (`EnvFlag`, scenario.cpp; default off; the runner's PR tiers set it, the nightly draws) applies to a scenario run that keeps no recording and whose scenario needs no pictures. Then `NoRender()` is true and `Scene::drawScene` returns after the camera and light direction updates: no `onSubmitModels`, `onDraw3D`, `onDraw3DLate`, shadow maps or composite. Simulation and streaming still run.
+**What it does.** `RAYLIBGAME_SCENARIO_NO_RENDER=1` (`EnvFlag`, scenario.cpp; default off; all the runner's runs set it, the nightly and weekly ones included) applies to a scenario run that keeps no recording and whose scenario needs no pictures. Then `NoRender()` is true and `Scene::drawScene` returns after the camera and light direction updates: no `onSubmitModels`, `onDraw3D`, `onDraw3DLate`, shadow maps or composite. Simulation and streaming still run.
 
 **Symptom when forgotten:** draw counters (`Translucent_LastCount`, `ArtDraw_LastCount`, `Particles_DrawnCount`) stay 0 and `c.shot` fails, on the runner only.
 
