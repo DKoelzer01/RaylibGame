@@ -1,14 +1,18 @@
 ---
 id: tools-and-ci.gotcha-game-tests-timeout-no-duration-record
-title: "A timeout in the package job's game_tests step leaves no duration record anywhere"
+title: "A game_tests timeout: per-test times are in the self-hosted step output, and a killed hosted run has no XML"
 kind: gotcha
 area: tools-and-ci
 topics: [ci, selfhosted, game_tests, timeouts, ci_summary]
-sources: [.github/workflows/selfhosted.yml, docs/notes/testing.md, "#1690", "ci_summary runs 49964294277 49974240459 49748799571"]
-paths: [.github/workflows/selfhosted.yml, docs/notes/testing.md]
+sources: [tools/ci/unit_tests.sh, .github/workflows/selfhosted.yml, .github/workflows/pr-checks.yml, tools/ci/save_summary.sh, docs/notes/testing.md, "#4510", "#5377", "#5367"]
+paths: [tools/ci/unit_tests.sh, .github/workflows/selfhosted.yml, .github/workflows/pr-checks.yml]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-17 d1cae81e lw23-kb-card-1690
+verified: 2026-12-22 9457c6a6 kb-timeout
 status: draft
 ---
-The 'Unit tests (game_tests)' step of the package job (.github/workflows/selfhosted.yml) runs "$OUT/bin/game_tests" --gtest_brief=1 under timeout-minutes: 10 and leaves no duration record after a timeout. ci_summary's saved summaries cover only the scenario jobs (cpu, gpu, regression): a green run's summary holds no package-job step times, and a run that failed before any job saved a summary gets none - ci_summary returns "no saved summary". --gtest_brief=1 suppresses per-test output on success, so a killed run names no slow test, and a step killed by timeout-minutes loses its log: the package job uploads only the server package. The nvidia-smi sampler writing $RUN/gpu-samples.csv runs in the gpu, cpu and perf jobs, not the package job. The only written baseline is docs/notes/testing.md ('the suite stays under 30 s', dev machine, debug build); whether a timeout means a grown suite or a loaded box is answerable only from the live run.
+**Self-hosted** (`package` job of selfhosted.yml, not on the affected tier): three steps, `tools/ci/unit_tests.sh rest` (`-Swe*`), `swe1` (the `Swe*` suites named in the script) and `swe2` (all other `Swe*`), each `timeout 840` seconds inside `timeout-minutes: 15`. `swe1` and `swe2` also run after a red earlier step, not after a failed build or a cancel. The step output prints load, cores, CPU quota and test counts, then the 10 slowest passed tests; on exit 124 also the last test started. The full log is `$RUN/game_tests-<part>.log` on the runner; the job does not upload it, and saves no run summary, so `ci_summary` has no unit-test times.
+
+**Hosted** (pr-checks.yml, the Linux and Windows jobs): one unit-test step each, with `--gtest_output=xml`; artifacts `game-tests-xml-linux` / `game-tests-xml-windows` (3 days) hold per-test times of the blocking run (tests in `tools/ci/known_gtest_failures.txt` excluded). A killed or timed-out binary writes no XML.
+
+**Do:** on a self-hosted timeout read the step output (load against cores, slowest tests); take a baseline from a green run's hosted XML. `docs/notes/testing.md` says "the suite stays under 30 s": do not use it as the CI baseline.
