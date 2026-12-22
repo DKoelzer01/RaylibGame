@@ -116,6 +116,8 @@ std::string Composed_PartsText(const std::string& id, const std::string& data);
 // part or its material unknown, mods non-empty, binding given for a class without a binding slot, cls not a
 // composed class with a slots row) / NotEnough (fewer parts held than needed) / NoRoom (no empty grid cell for
 // the copy after the inputs are taken, mirroring Inventory::canCraft #1449).
+// The parts one assembled copy of cls takes (assembly_slots.txt); false when the class has no row (armour). binding 0: no slot.
+bool Composed_SlotCounts(const std::string& cls, int& head, int& handle, int& binding);
 struct AssemblySlots {
     std::string head;    // "<material>_<head part>", e.g. "bronze_pick_head"; a forged head carries q= data
     std::string handle;  // "<material>_handle", e.g. "wood_handle"; material must be a part_materials.txt row
