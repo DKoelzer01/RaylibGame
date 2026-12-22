@@ -4,7 +4,7 @@
 // (#3839) Contraption assembly core, slice (a): a piston drive lifts the parts in front of it into a moving plot (a vehicle
 // body with an EmptyField), carries them 1 m along its facing and places them back under their old part indices. The registry
 // here, keyed (source body netId, plot id, drive part), owns the record. Progress is an integer advanced once per sim tick.
-// Offline only until slice (c): no net message.
+// Slice (c): the authority (offline game or host) moves bodies; a joined client is sent them (MsgContraption) and only poses them.
 // Slice (b): a bearing is the second drive. It turns the parts in front of it about its facing while powered, and when the
 // power goes it runs on to the next quarter turn and places them back there (turned), or after a full turn where they started.
 
@@ -12,9 +12,13 @@
 #include <cstdio>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "dvec3.h"
+
+class Planetoid;
 class Plot;
 class PlotSet;
 class Scene;
@@ -36,7 +40,7 @@ constexpr int kQuarterTurn = kContraptionUnit; // a bearing's progress units per
 constexpr int kFullTurn = 4 * kQuarterTurn;
 // GUESS (#3839): a quarter turn in about 4.3 s (~21 degrees a second), untuned.
 constexpr int kBearingStep = 4;                // units per sim tick; divides kQuarterTurn
-constexpr int kPistonRetryTicks = 15; // a refused or blocked lift is tried again this many sim ticks later (4 a second)
+constexpr int kPistonRetryTicks = 30; // a refused or blocked lift is tried again this many sim ticks later (2 a second); unmeasured with several blocked lifts
 
 // (#3839) What the drive would lift with the piston `progress` units out: the parts connected to the cell in front of it
 // (1 + progress / 1024 cells along a piston's facing; the next cell for a bearing), all three axes, never through the drive. False with the reason in `why`
@@ -77,10 +81,14 @@ void Contraption_UpdateWorld(Scene& world);
 // (#3839) Every lifted body put where its parent has turned to. Main calls it each sim step once the bodies and stations
 // have moved, before the player or a drive looks at them.
 void Contraption_Pose(Scene& world);
-// (#3839) Offline only until slice (c): while hosting or joined, put every lifted body back where it was lifted, without
-// moving it (a body whose cells were filled meanwhile stays lifted and is retried). Nothing otherwise. The host calls it
-// before a joining client is sent anything; UpdateWorld and a load call it too.
-void Contraption_PutBack(Scene& world);
+// (#3839 c) Set by a host: called when a body has been lifted and, with `landed`, just before its record goes idle (state and
+// progress are still the move's).
+inline std::function<void(const Contraption&, bool landed)> gContraptionEvent;
+// (#3839 c) Set by a host: the feet of every player a body must not move into. Unset: the local player.
+inline std::function<std::vector<DVec3>()> gContraptionPlayers;
+// (#3839 c) A joined client takes the host's word for one drive: lifts its parts into `moving` (the host's moving plot; only
+// needed the first time), moves the body to `s.progress`, or with `landed` puts the parts back. No collision checks.
+void Contraption_ApplyNet(Scene& world, const Contraption& s, bool landed, std::unique_ptr<PlotSet> moving);
 // (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load or is
 // extended; otherwise its drives are dropped (their keys name a plot that is gone) and true.
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);

@@ -181,6 +181,9 @@ struct NetClient {
     std::map<uint32_t, std::vector<uint8_t>> syncBuf;
     std::map<uint32_t, uint32_t> syncGot;        // bytes received per entry
     std::vector<NetMessage> syncQueue;           // live edits held during the sync
+    class Scene* scene = nullptr;                // (#3839) the world contraption bodies are made in (unset: counted only)
+    int contraptionMsgs = 0;
+    bool keepContraptionLog = false; std::vector<MsgContraption> contraptionLog; // tests
     int syncEntriesWanted = 0, syncEntriesDone = 0, syncHashBad = 0, syncInstalled = 0, syncCleared = 0, syncQueued = 0;
     uint64_t syncBytes = 0, syncBytesWanted = 0;
     double syncStartedAt = 0.0, syncDoneAt = -1.0;
@@ -229,9 +232,11 @@ uint32_t NetClient_RequestBelt(NetClient& c, const class Planetoid& body, const 
 bool NetClient_ApplyBeltEdit(class Plot& plot, const MsgPlotEdit& e);
 // Join sync (#776): a body's plots as bytes (the save's text), and back onto a body (replacing its plots); the server
 // sends the first, a client installs with the second.
-std::vector<uint8_t> Plots_Blob(const class PlotSet& plots);
+std::vector<uint8_t> Plots_Blob(const class PlotSet& plots, uint64_t bodyNetId = 0); // bodyNetId: whose contraption lines (0: by plot id)
 bool Plots_Install(class Planetoid& body, const std::vector<uint8_t>& blob);
 // The terrain's fingerprint (every body's region hashes, combined): equal on a server and a synced client.
+// (#3839) The host's word about one drive's lifted body, on this world.
+void NetClient_ApplyContraption(class Scene& world, const MsgContraption& m);
 uint64_t NetSync_TerrainFingerprint(class Scene& world);
 // The client's cache of the server's terrain edits, beside its client save (`save`: its path): loaded at a join when it
 // is of the same world (seed, bodies fingerprint), saved when a sync is done. Return the regions loaded / written.

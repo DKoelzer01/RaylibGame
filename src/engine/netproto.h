@@ -109,6 +109,7 @@ enum class NetMsg : uint8_t {
     ForgeState = 84,    // server -> the player watching an anvil (#1613): its forge session (grid, heat, strokes), or none, when it changes
     VoiceChat = 87,     // either way (#3134): one 20 ms Opus frame, unreliable; the host relays it to players within kNetVoiceRangeM (85, 86 are other open PRs')
     Study = 88,         // client -> server (#5327): a finished study with the magic sight; the server finds the target itself and counts it (85, 86 are other open PRs')
+    Contraption = 91, // server -> joined clients (#3839): a lifted contraption body, its progress, its landing (89, 90 are another open PR's)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -267,6 +268,19 @@ struct MsgAnimalHit { uint64_t netId = 0; uint8_t action = 0; uint8_t flags = 0;
 struct MsgVitals { float health = 100.0f, food = 100.0f, oxygen = 100.0f, power = 100.0f, temperature = 20.0f; uint8_t flags = 0; uint16_t deaths = 0; }; // flags: 1 dead, 2 breathable, 4 vacuum, 8 underwater, 16 life support, 32 sick, 64 headlamp
 struct MsgUseItem { std::string item; };
 // (#5327) kind 0: a creature, id its net id; 1: a mana node, id the node's id, at its direction; 2: rock, at the body-local point
+// (#3839 c) One drive's lifted body as the host has it. `parts` and `blob` (the moving plot set as the save writes it) come
+// when the body is lifted and at a join; progress and landing messages leave them empty.
+constexpr size_t kNetContraptionPartsMax = 512, kNetContraptionBlobMax = 256 * 1024;
+struct MsgContraption {
+    uint8_t landed = 0;
+    uint64_t body = 0;
+    uint32_t plot = 0, anchor = 0;
+    uint8_t axis = 1, forward = 1, state = 1;
+    uint32_t progress = 0;
+    uint64_t vehicle = 0;
+    std::vector<uint32_t> parts;
+    std::vector<uint8_t> blob;
+};
 struct MsgStudy { uint8_t kind = 0; uint64_t id = 0; float at[3] = { 0, 0, 0 }; };
 struct MsgBedUse { std::string body; uint32_t plot = 0; int32_t cell[3] = { 0, 0, 0 }; }; // #800: the bed's origin cell
 struct MsgQuestBook { uint32_t team = 0; std::string text; }; // #338 (at most 64 KB)
@@ -286,7 +300,7 @@ struct MsgCraftRequest { uint32_t recipe = 0; std::string output; uint8_t count 
 // #332. action: 1 insert item (count), 2 insert all it takes, 3 insert fuel (item, count), 4 extract the outputs,
 // 5 take one slot (slot, which: 0 inputs, 1 outputs, 2 fuel), 6 watch (its screen opened), 7 unwatch.
 // The highest action the reader takes (8-16: machineact.h, which asserts its codes fit; 14 is staging's alternate recipe, #2169; #2326: 11/12 were both the assembler's and the dungeon's; 19: a milestone hand-in at a lab, #3770).
-constexpr int kNetMachineActionMax = 19;
+constexpr int kNetMachineActionMax = 20;
 struct MsgMachineAction { uint64_t body = 0; uint32_t plot = 0; int32_t part = -1; uint8_t action = 0; std::string item; uint16_t count = 0; uint8_t slot = 0, which = 0; std::string data; }; // data (#1446 2b): insert that one item (actions 1, 8)
 struct MsgMachineView { uint64_t body = 0; uint32_t plot = 0; int32_t part = -1; MachineView view; };
 struct MsgMachineStates { uint64_t body = 0; uint32_t plot = 0; std::vector<int32_t> working; std::vector<std::pair<int32_t, std::string>> anvils; std::vector<int32_t> stalled, unpowered; std::vector<uint8_t> rates; }; // (#3913) anvils: (part, the item name of the piece the anvil shows); (#3914) stalled: parts stopped for a reason (not idle, not working, not no-load), unpowered: those of them stopped for no power; (#4211) rates: working parts' percents (0..100), parallel to working
@@ -639,6 +653,8 @@ void NetWrite(NetWriter& w, const MsgVitals& m);
 bool NetRead(NetReader& r, MsgVitals& m);
 void NetWrite(NetWriter& w, const MsgUseItem& m);
 bool NetRead(NetReader& r, MsgUseItem& m);
+void NetWrite(NetWriter& w, const MsgContraption& m);
+bool NetRead(NetReader& r, MsgContraption& m);
 void NetWrite(NetWriter& w, const MsgStudy& m);
 bool NetRead(NetReader& r, MsgStudy& m);
 void NetWrite(NetWriter& w, const MsgBedUse& m);

@@ -116,6 +116,14 @@ std::vector<Int3> CellsOf(const Plot& pl, const std::vector<int>& parts) {
     return out;
 }
 
+// (#3839 c) The players' feet in `own`'s plot space.
+std::vector<Vector3> FeetIn(Scene& world, const Planetoid& parent, const Plot& own) {
+    std::vector<Vector3> out;
+    for (const DVec3& at : gContraptionPlayers ? gContraptionPlayers() : std::vector<DVec3>{ player.position })
+        out.push_back(own.toPlot(parent.toLocalOf(at, world.renderOrigin)));
+    return out;
+}
+
 bool Solid(const Planetoid& body, Vector3 local) { return body.densityAt(local) >= ISO_LEVEL; }
 
 // (#3839) The local player's capsule against one plot cell box [lo, lo + 0.5]^3, both in plot metres.
@@ -182,7 +190,7 @@ Vector3 Pivot(const Plot& own, int drive) {
 bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, const Plot& own, const Plot& moving,
                  const std::vector<int>& parts, const std::vector<char>& ignore, uint64_t self, int from, int to) {
     const Vector3 pivot = Pivot(own, c.anchor);
-    const Vector3 feet = own.toPlot(parent.toLocalOf(player.position, world.renderOrigin));
+    const std::vector<Vector3> players = FeetIn(world, parent, own);
     for (const Int3& q : CellsOf(moving, parts)) {
         const Vector3 rel = Vector3Subtract({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize }, pivot);
         const float out = c.axis == 0 ? fabsf(rel.y) + fabsf(rel.z) : (c.axis == 1 ? fabsf(rel.x) + fabsf(rel.z) : fabsf(rel.x) + fabsf(rel.y));
@@ -190,8 +198,10 @@ bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, co
         const Vector3 mid = Vector3Add(pivot, Turn(rel, c.axis, Angle(c, to)));
         const Vector3 was = Vector3Add(pivot, Turn(rel, c.axis, Angle(c, from)));
         // The player: the cell as a ball around its centre against the capsule's segment.
-        const float y = std::clamp(mid.y, feet.y + player.radius, feet.y + player.height - player.radius);
-        if (Vector3Distance(mid, { feet.x, y, feet.z }) < player.radius + 0.3f) return true;
+        for (const Vector3& feet : players) {
+            const float y = std::clamp(mid.y, feet.y + player.radius, feet.y + player.height - player.radius);
+            if (Vector3Distance(mid, { feet.x, y, feet.z }) < player.radius + 0.3f) return true;
+        }
         const Vector3 lead = Vector3Add(mid, Vector3Scale(Vector3Normalize(Vector3Subtract(mid, was)), 0.24f));
         if (Solid(parent, own.toBody(mid)) || Solid(parent, own.toBody(lead))) return true;
         for (int s = 0; s < 9; ++s) {
@@ -215,7 +225,7 @@ bool Blocked(Scene& world, const Planetoid& parent, const Plot& own, const std::
              uint64_t self, int axis, int offset, int sign) {
     const int lo = (int)std::floor((double)offset / kContraptionUnit), hi = (int)std::ceil((double)offset / kContraptionUnit);
     const float shift = (float)offset / kContraptionUnit * kCellSize;
-    const Vector3 feet = own.toPlot(parent.toLocalOf(player.position, world.renderOrigin));
+    const std::vector<Vector3> players = FeetIn(world, parent, own);
     for (const Int3& q : cells) {
         for (int k = lo; k <= hi; ++k) {
             const Int3 d = AxisStep(axis, k), c = { q.x + d.x, q.y + d.y, q.z + d.z };
@@ -225,7 +235,7 @@ bool Blocked(Scene& world, const Planetoid& parent, const Plot& own, const std::
         }
         const Vector3 min = Vector3Add({ q.x * kCellSize, q.y * kCellSize, q.z * kCellSize }, AxisVec(axis, shift));
         const Vector3 mid = Vector3Add(min, { 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize });
-        if (CapsuleTouches(feet, min)) return true;
+        for (const Vector3& feet : players) if (CapsuleTouches(feet, min)) return true;
         // Terrain: the centre and the leading face. Corners would hold every body that rests on the ground.
         if (Solid(parent, own.toBody(mid)) || Solid(parent, own.toBody(Vector3Add(mid, AxisVec(axis, sign * 0.24f))))) return true;
         // Other plots and bodies sit in their own frames: the centre and eight inset corners.
@@ -301,7 +311,6 @@ void Tell(Contraption& c, const char* why) {
 
 // Idle and powered (retracted, or a bearing) or unpowered (extended): take the body off the plot, unless its first step is blocked.
 void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int state) {
-    if (gNetRole != NetRole::Offline) return; // slice (c): a dedicated server is a Host
     const char* why = nullptr;
     std::vector<int> parts;
     if (!Contraption_BodyParts(own, c.netId, c.anchor, c.progress, parts, &why)) { Tell(c, why); return; }
@@ -337,6 +346,7 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
     c.said = nullptr;
     Pose(world, c, parent, own, *v);
     world.objects.push_back(std::move(v));
+    if (gContraptionEvent) gContraptionEvent(c, false);
 }
 
 // Where part `i` of the moving plot goes on `own`: shifted by a piston's travel, or turned by a bearing's quarter turns
@@ -367,24 +377,31 @@ Part Landed(const Contraption& c, const Plot& own, const Plot& moving, int i) {
     return p;
 }
 
-// Put the parts back where the body stands now. False (stay lifted, retry) when there is no room. `putBack`: at the lift
-// pose while hosting, where only a part in the way counts (the cells were the body's own).
-bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planetoid& v, bool putBack = false) {
+// The parts of `moving` back on `own` where the body stands, under their old indices; the body is gone.
+void PutParts(Scene& world, const Contraption& c, Plot& own, Plot& moving, Planetoid& v) {
+    for (int i : c.parts) {
+        const Part p = Landed(c, own, moving, i);
+        if (i < (int)own.parts.size()) own.restore(i, p);
+        else own.putAt(i, p);
+        if (auto it = moving.damage.find(i); it != moving.damage.end()) own.damage[i] = it->second;
+        if (auto it = moving.freeX.find(i); it != moving.freeX.end()) own.freeX[i] = it->second;
+    }
+    world.objects.erase(std::remove_if(world.objects.begin(), world.objects.end(), [&](const auto& o) { return o.get() == &v; }), world.objects.end());
+}
+
+// Put the parts back where the body stands now. False (stay lifted, retry) when there is no room.
+bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planetoid& v) {
     Plot& moving = *v.plots->plots[0];
     const bool turning = c.state == kContraptionTurning;
     for (int i : c.parts) {
         if (i >= (int)own.parts.size() || own.parts[i].type != PartType::Count || !own.canPlace(Landed(c, own, moving, i))) return false;
     }
-    if (!putBack && (turning ? BlockedTurn(world, c, parent, own, moving, c.parts, {}, v.netId, c.progress, c.progress)
-                             : Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.axis, Offset(c, c.progress), c.dir))) return false;
-    for (int i : c.parts) {
-        own.restore(i, Landed(c, own, moving, i));
-        if (auto it = moving.damage.find(i); it != moving.damage.end()) own.damage[i] = it->second;
-        if (auto it = moving.freeX.find(i); it != moving.freeX.end()) own.freeX[i] = it->second;
-    }
+    if (turning ? BlockedTurn(world, c, parent, own, moving, c.parts, {}, v.netId, c.progress, c.progress)
+                : Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.axis, Offset(c, c.progress), c.dir)) return false;
     Factory::MoveMachines(v.id, moving.id, parent.id, own.id, c.parts);
     Factory::DropPlot(v.id, moving.id);
-    world.objects.erase(std::remove_if(world.objects.begin(), world.objects.end(), [&](const auto& o) { return o.get() == &v; }), world.objects.end());
+    if (gContraptionEvent) gContraptionEvent(c, true);
+    PutParts(world, c, own, moving, v);
     c.parts.clear();
     c.vehicleNetId = 0;
     c.state = kContraptionIdle;
@@ -482,20 +499,35 @@ void Contraption_Reset() {
     gPendingBodies.clear();
 }
 
-void Contraption_PutBack(Scene& world) {
-    if (gNetRole == NetRole::Offline) return;
-    for (Contraption& c : gContraptions) {
-        if (c.state == kContraptionIdle) continue;
-        Planetoid* parent = BodyOf(world, c.netId);
-        Plot* own = parent && parent->plots ? parent->plots->byId(c.plotId) : nullptr;
-        Planetoid* v = own ? BodyOf(world, c.vehicleNetId) : nullptr;
-        if (!v || !v->plots || v->plots->plots.empty()) continue;
-        if (c.state == kContraptionTurning && !HasDriveSlot(*own, c.anchor)) continue;
-        const int was = c.progress;
-        c.progress = c.state == kContraptionRetracting ? kPistonStroke : 0;
-        Pose(world, c, *parent, *own, *v);
-        if (!TryLand(world, c, *parent, *own, *v, true)) { c.progress = was; Pose(world, c, *parent, *own, *v); }
+void Contraption_ApplyNet(Scene& world, const Contraption& s, bool landed, std::unique_ptr<PlotSet> moving) {
+    Planetoid* parent = BodyOf(world, s.netId);
+    Plot* own = parent && parent->plots ? parent->plots->byId(s.plotId) : nullptr;
+    if (!own || !HasDriveSlot(*own, s.anchor)) return;
+    Planetoid* v = BodyOf(world, s.vehicleNetId);
+    if (!v) {
+        if (landed || !moving || moving->plots.empty()) return;
+        Plot& m = *moving->plots[0];
+        for (int i : s.parts) if (i >= (int)m.parts.size() || m.parts[i].type == PartType::Count) return;
+        SetMovingAxes(m);
+        for (int i : s.parts) if (i < (int)own->parts.size() && own->parts[i].type != PartType::Count) own->remove(i);
+        auto body = MakeBody(std::move(moving), s.vehicleNetId);
+        NetId_Note(s.vehicleNetId);
+        body->parent = &world.rootObject;
+        v = body.get();
+        world.objects.push_back(std::move(body));
     }
+    if (!v->plots || v->plots->plots.empty()) return;
+    Contraption c = s;
+    Plot& m = *v->plots->plots[0];
+    for (int i : c.parts) if (i >= (int)m.parts.size() || m.parts[i].type == PartType::Count) return;
+    if (landed) {
+        PutParts(world, c, *own, m, *v);
+        c.parts.clear();
+        c.vehicleNetId = 0;
+        if (c.state == kContraptionTurning) c.progress = 0;
+        c.state = kContraptionIdle;
+    } else Pose(world, c, *parent, *own, *v);
+    Insert(c);
 }
 
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId) {
@@ -517,7 +549,7 @@ void Contraption_Pose(Scene& world) {
 }
 
 void Contraption_UpdateWorld(Scene& world) {
-    Contraption_PutBack(world);
+    if (gNetRole == NetRole::Client) return; // (#3839 c) the host moves bodies; Contraption_ApplyNet
     for (size_t i = 0; i < gContraptions.size();) {
         Contraption& c = gContraptions[i];
         Planetoid* parent = BodyOf(world, c.netId);
@@ -543,7 +575,7 @@ void Contraption_UpdateWorld(Scene& world) {
                 if (c.state == kContraptionIdle) c.wait = kPistonRetryTicks - 1;
             }
         }
-        if (c.state != kContraptionIdle && gNetRole == NetRole::Offline) {
+        if (c.state != kContraptionIdle) {
             Planetoid* v = BodyOf(world, c.vehicleNetId);
             if (v && v->plots && !v->plots->plots.empty() && c.state == kContraptionTurning) {
                 const bool powered = DrivePowered(*own, c.anchor);
@@ -674,7 +706,6 @@ void Contraption_LoadDone(Scene& world) {
     }
     gPendingBodies.clear();
     Contraption_Pose(world);
-    Contraption_PutBack(world); // a load into a hosted game
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -895,30 +926,6 @@ TEST(Contraption, SavedMidMoveLoadsAndFinishes) {
     r.run(200);
     EXPECT_TRUE(r.cubeAt(3));
     EXPECT_EQ(r.world.objects.size(), 1u);
-}
-
-TEST(Contraption, HostingPutsALiftedBodyBackWithoutMovingIt) {
-    const NetRole was = gNetRole;
-    for (const bool retracting : { false, true }) {
-        Rig r;
-        ASSERT_TRUE(r.assemble());
-        if (retracting) {
-            r.run(200);
-            ASSERT_TRUE(r.cubeAt(3));
-            r.plot->remove(2); // power off
-        }
-        r.run(20);
-        ASSERT_NE(r.record().state, kContraptionIdle);
-        gNetRole = NetRole::Host;
-        Contraption_PutBack(r.world);
-        EXPECT_EQ(r.record().state, kContraptionIdle);
-        EXPECT_EQ(r.record().progress, retracting ? kPistonStroke : 0);
-        EXPECT_TRUE(r.cubeAt(retracting ? 3 : 1)) << "where it was lifted";
-        EXPECT_EQ(r.world.objects.size(), 1u);
-        r.run(100);
-        EXPECT_EQ(r.record().state, kContraptionIdle) << "and it is not lifted again";
-        gNetRole = was;
-    }
 }
 
 TEST(Contraption, DISABLED_BlockedLiftCost) { // 512 parts; run by hand with an -O3 build
@@ -1280,15 +1287,11 @@ TEST(Contraption, LoadedAnchorAndStaleAngleAreNotTrusted) {
     r.run(1);
     EXPECT_EQ(r.record().state, kContraptionTurning);
     EXPECT_EQ(r.record().progress, kBearingStep);
-    // A turning record that names no part holds: the body stays, hosted or not.
+    // A turning record that names no part holds: the body stays.
     const uint64_t vid = r.record().vehicleNetId;
     Contraption_Reset();
     ASSERT_TRUE(Contraption_LoadLine("contraption 900 7 999999 1 1 0.000000 1 1 3 400 0 " + std::to_string(vid)));
     r.run(10);
-    const NetRole was = gNetRole;
-    gNetRole = NetRole::Host;
-    Contraption_PutBack(r.world);
-    gNetRole = was;
     ASSERT_EQ(Contraption_All().size(), 1u);
     EXPECT_EQ(r.record().state, kContraptionTurning);
     EXPECT_EQ(r.record().progress, 400);
@@ -1340,18 +1343,63 @@ TEST(Contraption, ADamagedBearingRecordIsNotTrustedByThePoseOrTheRelease) {
     EXPECT_EQ((Planetoid::findNet(vid)->worldPos - was).length(), 0.0);
 }
 
-TEST(Contraption, HostingPutsATurnedBodyBackWhereItWasLifted) {
+// (#3839 c) What a host sends (each lift with its moving plot, progress, each landing) applied to a second copy of the
+// world gives the same parts at the same indices, and the same body pose on the way.
+TEST(Contraption, AClientReplaysTheHostsBearingTurn) {
     const NetRole was = gNetRole;
+    struct Sent { Contraption c; bool landed = false; std::vector<Part> moving; DVec3 at; };
+    std::vector<Sent> sent;
+    std::vector<std::vector<Int3>> hostArm;
+    int hostShaft = -1;
+    {
+        TurnRig r;
+        gNetRole = NetRole::Host;
+        auto note = [&](const Contraption& c, bool landed) {
+            Sent m{ c, landed, {}, {} };
+            if (const Planetoid* v = Planetoid::findNet(c.vehicleNetId)) m.moving = v->plots->plots[0]->parts, m.at = v->worldPos;
+            sent.push_back(std::move(m));
+        };
+        gContraptionEvent = note;
+        ASSERT_TRUE(r.assemble());
+        r.run(300);
+        ASSERT_EQ(r.record().state, kContraptionTurning) << "a host moves it";
+        note(r.record(), false); // the progress message
+        r.unpower();
+        r.run(2 * kQuarterTurn / kBearingStep);
+        ASSERT_EQ(r.record().state, kContraptionIdle);
+        hostArm = r.arm();
+        hostShaft = r.shaft;
+        gContraptionEvent = nullptr;
+    }
+    ASSERT_EQ(sent.size(), 3u);
     TurnRig r;
     const auto before = r.arm();
-    ASSERT_TRUE(r.assemble());
-    r.run(400);
-    gNetRole = NetRole::Host;
-    Contraption_PutBack(r.world);
-    EXPECT_EQ(r.record().state, kContraptionIdle);
-    EXPECT_EQ(r.arm(), before);
+    gNetRole = NetRole::Client;
     r.run(100);
-    EXPECT_EQ(r.record().state, kContraptionIdle) << "and it is not lifted while hosting";
+    EXPECT_TRUE(Contraption_All().empty()) << "a client lifts nothing by itself";
+    auto moving = [&] {
+        auto plot = std::make_unique<Plot>();
+        SetMovingAxes(*plot);
+        for (int i = 0; i < (int)sent[0].moving.size(); ++i)
+            if (sent[0].moving[i].type != PartType::Count) plot->putAt(i, sent[0].moving[i]);
+        auto set = std::make_unique<PlotSet>();
+        set->adopt(std::move(plot));
+        return set;
+    };
+    Contraption_ApplyNet(r.world, sent[0].c, false, moving());
+    ASSERT_EQ(r.world.objects.size(), 2u);
+    EXPECT_EQ(r.plot->partCount(), 2) << "the drive and the shaft stay";
+    Contraption_ApplyNet(r.world, sent[1].c, false, nullptr);
+    const Planetoid* v = Planetoid::findNet(sent[1].c.vehicleNetId);
+    ASSERT_NE(v, nullptr);
+    EXPECT_LT((v->worldPos - sent[1].at).length(), 1e-3);
+    r.plot->remove(hostShaft);
+    ASSERT_TRUE(sent[2].landed);
+    Contraption_ApplyNet(r.world, sent[2].c, true, nullptr);
+    EXPECT_EQ(r.world.objects.size(), 1u);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_EQ(r.arm(), hostArm);
+    EXPECT_NE(r.arm(), before);
     gNetRole = was;
 }
 

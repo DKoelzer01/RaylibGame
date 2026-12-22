@@ -40,6 +40,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::CaravanState: return "caravan state"; // (#3781)
         case NetMsg::ForgeAction: return "forge action"; case NetMsg::ForgeState: return "forge state"; // (#1613)
         case NetMsg::Study: return "study"; // (#5327)
+        case NetMsg::Contraption: return "contraption"; // (#3839)
         default: return "?";
     }
 }
@@ -359,6 +360,26 @@ bool NetRead(NetReader& r, MsgEditRefused& m) {
 void NetWrite(NetWriter& w, const MsgInventoryDelta& m) { Id(w, NetMsg::InventoryDelta); w.str(m.item.substr(0, 48)); w.f64(m.amount); w.str(m.data.substr(0, 255)); w.str(m.newData.substr(0, 255)); w.vari(m.fresh); } // (#1446) data, (#3906) fresh
 void NetWrite(NetWriter& w, const MsgChat& m) { Id(w, NetMsg::Chat); w.u32(m.from); w.str(m.text.substr(0, 256)); }
 bool NetRead(NetReader& r, MsgChat& m) { m.from = r.u32(); m.text = r.str(256); return Done(r); }
+void NetWrite(NetWriter& w, const MsgContraption& m) { // (#3839)
+    Id(w, NetMsg::Contraption); w.u8(m.landed); w.varu(m.body); w.u32(m.plot); w.u32(m.anchor); w.u8(m.axis); w.u8(m.forward); w.u8(m.state); w.u32(m.progress); w.varu(m.vehicle);
+    w.varu(m.parts.size());
+    for (uint32_t i : m.parts) w.varu(i);
+    w.blob(m.blob.data(), m.blob.size());
+}
+bool NetRead(NetReader& r, MsgContraption& m) {
+    m.landed = r.u8(); m.body = r.varu(); m.plot = r.u32(); m.anchor = r.u32(); m.axis = r.u8(); m.forward = r.u8(); m.state = r.u8(); m.progress = r.u32(); m.vehicle = r.varu();
+    const uint64_t n = r.varu();
+    if (n > kNetContraptionPartsMax) r.ok = false;
+    m.parts.clear();
+    for (uint64_t i = 0; r.ok && i < n; ++i) {
+        const uint64_t part = r.varu();
+        if (part > 1000000) r.ok = false;
+        m.parts.push_back((uint32_t)part);
+    }
+    m.blob = r.blob(kNetContraptionBlobMax);
+    if (m.landed > 1 || m.anchor > 1000000 || m.axis > 2 || m.forward > 1 || m.state < 1 || m.state > 3 || m.progress > 4096) r.ok = false; // (contraption.h: state and progress)
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgVoiceChat& m) { // (#3134)
     Id(w, NetMsg::VoiceChat); w.u32(m.from); w.u32(m.seq); w.u8(m.talk); w.blob(m.opus.data(), m.opus.size());
 }
@@ -663,6 +684,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::PlotEdit: { MsgPlotEdit m; return NetRead(r, m); }
         case NetMsg::Chat: { MsgChat m; return NetRead(r, m); }
         case NetMsg::VoiceChat: { MsgVoiceChat m; return NetRead(r, m); } // (#3134)
+        case NetMsg::Contraption: { MsgContraption m; return NetRead(r, m); } // (#3839)
         case NetMsg::SyncIndex: { MsgSyncIndex m; return NetRead(r, m); }
         case NetMsg::SyncWant: { MsgSyncWant m; return NetRead(r, m); }
         case NetMsg::SyncData: { MsgSyncData m; return NetRead(r, m); }
@@ -2696,6 +2718,29 @@ TEST(TreePlants, NetMessageRejectsMalformed) { // (#4325)
     { NetWriter c; Id(c, NetMsg::TreePlants); c.u8(2); c.varu(0); NetReader r(c.bytes.data() + 1, c.bytes.size() - 1); MsgTreePlants m; EXPECT_FALSE(NetRead(r, m)); } // a bad flag
     { NetWriter c; Id(c, NetMsg::TreePlants); c.u8(0); c.varu(1); c.varu(1); c.varu(1); c.vari(-1); c.f64(0.0); c.u8(1); NetReader r(c.bytes.data() + 1, c.bytes.size() - 1); MsgTreePlants m; EXPECT_FALSE(NetRead(r, m)); } // a negative variant
     { std::vector<uint8_t> g = w.bytes; g.push_back(0); NetReader r(g.data() + 1, g.size() - 1); MsgTreePlants m; EXPECT_FALSE(NetRead(r, m)); } // trailing bytes
+}
+
+TEST(ContraptionMsg, RoundTripsAndRejectsMalformed) { // (#3839)
+    MsgContraption m;
+    m.body = 900; m.plot = 7; m.anchor = 2; m.axis = 0; m.forward = 0; m.state = 3; m.progress = 4092; m.vehicle = 12345;
+    m.parts = { 1, 4, 700 }; m.blob = { 'p', 'l', 'o', 't' };
+    NetWriter w; NetWrite(w, m);
+    NetReader r(w.bytes.data(), w.bytes.size());
+    r.u8();
+    MsgContraption back;
+    ASSERT_TRUE(NetRead(r, back));
+    EXPECT_EQ(back.parts, m.parts); EXPECT_EQ(back.blob, m.blob); EXPECT_EQ(back.vehicle, m.vehicle);
+    EXPECT_EQ(back.progress, 4092u); EXPECT_EQ(back.forward, 0);
+    for (int bad = 0; bad < 3; ++bad) {
+        MsgContraption x = m;
+        if (bad == 0) x.state = 0;
+        if (bad == 1) x.progress = 5000;
+        if (bad == 2) x.parts.assign(kNetContraptionPartsMax + 1, 1);
+        NetWriter wx; NetWrite(wx, x);
+        NetReader rx(wx.bytes.data(), wx.bytes.size());
+        rx.u8();
+        EXPECT_FALSE(NetRead(rx, back)) << bad;
+    }
 }
 
 TEST(VoiceChatMsg, RoundTripsAndRejectsMalformed) { // (#3134)

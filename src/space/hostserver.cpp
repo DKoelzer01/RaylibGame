@@ -1101,6 +1101,12 @@ namespace {
             OnDungeonAction(conn, rit->second, *b, *plot, a);
             return;
         }
+        if (a.action == kMachineActDrive) { // (#3839) a contraption drive: not a machine
+            if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || !IsContraptionDrive(plot->parts[a.part].type)) { refuse("That drive isn't there any more"); return; }
+            OnDriveAction(conn, session, rit->second, *b, *plot, a.part);
+            return;
+        }
+        if (b && b->contraption) { refuse("It is moving: wait until it has landed"); return; } // (#3839)
         if (a.action == kMachineActOpenCache) { // (#2072) a ruin cache: not a machine; ruins are never claimed ground
             if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || plot->parts[a.part].type != PartType::RuinCache) { refuse("That isn't there any more"); return; }
             OnCacheAction(conn, session, rit->second, *b, *plot, a.part);
@@ -2421,7 +2427,6 @@ namespace {
             Refuse(conn, NetReject::Build, "server " + BuildCommit() + ", client " + h.build); return;
         }
         if (!password.empty() && h.password != password) { Refuse(conn, NetReject::Password, ""); return; }
-        Contraption_PutBack(world); // (#3839) no client is told of a lifted body: its parts are back before the join sync
         // (#349) a name is 1-24 bytes, no control characters, no leading or trailing space (it goes into logs, the audit log,
         // nameplates and chat: a newline in it would forge lines). Names are one identity whatever their case (the admin lists
         // compare without case: "ALICE" got alice's op role in a session of its own). It runs before the ban check, whose
@@ -2910,7 +2915,7 @@ namespace {
     void OnPartRequest(Scene& world, uint32_t conn, uint32_t session, const MsgPartRequest& q) {
         Remote& rm = remotes[session];
         Planetoid* p = Planetoid::findNet(q.body);
-        if (!p) { RefusePart(conn, q.seq, NetPartRefusal::Body); return; }
+        if (!p || p->contraption) { RefusePart(conn, q.seq, NetPartRefusal::Body); return; } // (#3839) nothing is built on or broken off a moving load
         if (rm.partTokensAt < 0.0) rm.partTokensAt = SimTime();
         rm.partTokens = std::min(kPartBurst, rm.partTokens + (SimTime() - rm.partTokensAt) * kPartRate);
         rm.partTokensAt = SimTime();
@@ -2942,6 +2947,7 @@ namespace {
             Plot* plot = p->plots ? p->plots->byId(q.plot) : nullptr;
             if (!plot) { RefusePart(conn, q.seq, NetPartRefusal::NoPlot); return; }
             if (q.partIndex >= plot->parts.size() || plot->parts[q.partIndex].type == PartType::Count) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            if (const Contraption* d = Contraption_Find(p->netId, plot->id, (int)q.partIndex); d && d->state != kContraptionIdle) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#3839) the drive holds a load
             if (PartUnbreakable(plot->parts[q.partIndex])) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; } // (#1641) a vault door, a portcullis or a lever is opened or pulled, never broken
             const Part removed = plot->parts[q.partIndex];
             const Vector3 at = plot->toBody({ (removed.origin.x + 0.5f) * kCellSize, (removed.origin.y + 0.5f) * kCellSize, (removed.origin.z + 0.5f) * kCellSize });
@@ -3138,6 +3144,53 @@ namespace {
         static double rate = [] { const char* s = getenv("RAYLIBGAME_SYNC_KBPS"); const double k = s ? atof(s) : 1024.0; return std::max(16.0, k) * 1024.0; }();
         return rate;
     }
+    // ---- Contraptions (#3839): the host moves them; joined clients are sent each lift, their progress and each landing. ----
+    constexpr long long kContraptionEvery = 3;       // sim ticks between progress messages (20 Hz)
+    std::map<uint64_t, int> contraptionSent;         // moving body's netId -> the progress last sent
+    long long lastContraption = 0;
+    MsgContraption ContraptionMsg(const Contraption& c, bool landed, bool full) {
+        MsgContraption m;
+        m.landed = landed ? 1 : 0; m.body = c.netId; m.plot = c.plotId; m.anchor = (uint32_t)c.anchor;
+        m.axis = (uint8_t)c.axis; m.forward = c.dir > 0 ? 1 : 0; m.state = (uint8_t)c.state; m.progress = (uint32_t)c.progress; m.vehicle = c.vehicleNetId;
+        if (full)
+            if (const Planetoid* v = Planetoid::findNet(c.vehicleNetId); v && v->plots) {
+                m.parts.assign(c.parts.begin(), c.parts.end());
+                m.blob = Plots_Blob(*v->plots, v->netId);
+            }
+        return m;
+    }
+    void SendContraptions() {
+        if (SimTick() - lastContraption < kContraptionEvery) return;
+        lastContraption = SimTick();
+        for (const Contraption& c : Contraption_All()) {
+            if (c.state == kContraptionIdle) continue;
+            int& sent = contraptionSent[c.vehicleNetId];
+            if (sent == c.progress) continue;
+            sent = c.progress;
+            SendToJoined(ContraptionMsg(c, false, false));
+        }
+    }
+    // (#3839) A joined player's E on a drive: register or release it, under the same reach and claim rules as a machine.
+    void OnDriveAction(uint32_t conn, uint32_t session, Remote& rm, Planetoid& b, Plot& plot, int part) {
+        auto say = [&](const char* text) { SendMsg(conn, MsgChat{ 0, text }); };
+        auto at = [&](const Int3& q) { return plot.toBody({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize }); };
+        const Vector3 drive = at(plot.parts[part].origin);
+        if (ClaimBlocks(session, &b, drive)) { say(ClaimRefusal(&b, drive).c_str()); return; }
+        if (Vector3Distance(drive, ReachFeet(rm.player, &b)) > kMachineReach) { say("That is out of reach"); return; }
+        if (const Contraption* reg = Contraption_Find(b.netId, plot.id, part)) {
+            Contraption c = *reg;
+            say(Contraption_Disassemble(plot, c) ? "Released" : "The drive is holding a moving load or is extended");
+            return;
+        }
+        if (b.vehicle || b.ringRock >= 0) { say("The ground here is too loose for a drive"); return; }
+        std::vector<int> load;
+        const char* why = nullptr;
+        Contraption c;
+        if (Contraption_BodyParts(plot, b.netId, part, 0, load, &why))
+            for (int i : load)
+                if (ClaimBlocks(session, &b, at(plot.parts[i].origin), false)) { say("Part of it stands on another team's claim"); return; }
+        say(Contraption_Assemble(plot, b.netId, part, c, &why) ? "Drive engaged: power moves the load" : (why ? why : "Nothing to move"));
+    }
     // The hash and size are of an entry as stored (a client compares its own). The bytes go DEFLATE-compressed (RGN5's
     // run-length chunks shrink ~4x more), each when its turn comes: compressing them all at the join held the server's
     // frame ~0.9 s (3000 strokes). Encoding and hashing the regions for the index runs on a worker (it held the frame
@@ -3155,7 +3208,7 @@ namespace {
         for (auto& o : world.objects) {
             Planetoid* p = dynamic_cast<Planetoid*>(o.get());
             if (!p || !p->netId) continue;
-            if (p->plots && p->plots->hasContent()) job.items.push_back(MakeItem(NetSyncKind::Plots, p->netId, 0, Plots_Blob(*p->plots))); // (small: here)
+            if (p->plots && p->plots->hasContent() && !p->contraption) job.items.push_back(MakeItem(NetSyncKind::Plots, p->netId, 0, Plots_Blob(*p->plots, p->netId))); // (small: here)
             if (p->edits && !p->edits->empty()) snaps.push_back({ p->netId, p->edits }); // immutable: later edits make a new one
         }
         job.regions = std::async(std::launch::async, [snaps]() {
@@ -3165,6 +3218,9 @@ namespace {
             return out;
         });
         syncs[conn] = std::move(job);
+        // (#3839) lifted bodies go behind the snapshot (their parts are not on the plots in it); the client holds them until it is in
+        for (const Contraption& c : Contraption_All())
+            if (c.state != kContraptionIdle) SendMsg(conn, ContraptionMsg(c, false, true));
     }
     // The worker's regions are in: the index goes out, in pages.
     void SendIndex(uint32_t conn, SyncJob& job) {
@@ -3873,6 +3929,14 @@ bool Host_Start(uint16_t port, std::string& status) {
     treePlantChanges.clear();
     gTreePlants.changed = [](uint64_t body, const PlantedTree& p, bool added) { treePlantChanges.push_back({ body, p.id, p.variant, p.plantedAt, added }); }; // (#4325)
     gTreePlants.cleared = [] { treePlantsResync = true; }; // (#4325)
+    contraptionSent.clear(); lastContraption = 0;
+    gContraptionEvent = [](const Contraption& c, bool landed) { SendToJoined(ContraptionMsg(c, landed, !landed)); }; // (#3839)
+    gContraptionPlayers = [] { // (#3839) nobody moves a load into any player; a dedicated server has none of its own
+        std::vector<DVec3> at;
+        if (!Headless()) at.push_back(LocalSession().player.position);
+        for (const auto& [sid, r] : remotes) if (!r.survival.dead) at.push_back(r.player.position);
+        return at;
+    };
     // (#332) what a player takes from a machine reaches its inventory as the server keeps it, then its client by deltas
     gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data) { // (#1102: an amount)
         auto rit = remotes.find(to);
@@ -4141,6 +4205,7 @@ void Host_Update(Scene& world) {
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
     SendCaravanChanges(); // (#3781) and the caravan's visit or stock, if it changed
+    SendContraptions();   // (#3839) lifted bodies' progress
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -4172,6 +4237,7 @@ bool Host_SaveOnShutdown(Scene& world) {
 }
 
 void Host_Stop() {
+    gContraptionEvent = nullptr; gContraptionPlayers = nullptr; // (#3839)
     if (listening) {
         // Everyone hears why (#321): the server closed (each close lingers until the bye is out).
         std::vector<uint32_t> conns;

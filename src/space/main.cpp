@@ -1875,6 +1875,7 @@ int main(int argc, char** argv)
         for (;;) {
             gJoin = NetClient{};
             gJoin.syncHold = true; // (#776) the world's edits wait until we have generated the world they go into
+            gJoin.scene = &world;  // (#3839) lifted contraption bodies are made in it
             gJoin.suitColor = suit;
             gJoin.uuid = bench ? std::string() : PlayerId_Local(); // (#346) this install's id; a bench's is made from the name (the same every run)
             NetClient_Connect(gJoin, addr.c_str(), name, password);

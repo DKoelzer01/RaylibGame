@@ -51,9 +51,11 @@ constexpr int kMachineActPhial = 17;
 constexpr int kMachineActToggleHatch = 18;
 // (#3770/#3907) A milestone hand-in at a lab: the host runs it on the requester's inventory and team and sends the completed lines back as chat.
 constexpr int kMachineActHandIn = 19;
+// (#3839 c) E on a contraption drive: the host registers it as a drive, or releases it; its answer is a chat line.
+constexpr int kMachineActDrive = 20;
 // MsgMachineAction's reader refuses an action above kNetMachineActionMax (netproto.h): widen it with a new action.
-static_assert(kMachineActHandIn <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
-static_assert(kMachineActPhial == kMachineActPickRecipe + 1 && kMachineActToggleHatch == kMachineActPhial + 1 && kMachineActHandIn == kMachineActToggleHatch + 1, "machine action codes must not overlap");
+static_assert(kMachineActDrive <= kNetMachineActionMax, "widen kNetMachineActionMax (netproto.h) for the new machine action");
+static_assert(kMachineActPhial == kMachineActPickRecipe + 1 && kMachineActToggleHatch == kMachineActPhial + 1 && kMachineActHandIn == kMachineActToggleHatch + 1 && kMachineActDrive == kMachineActHandIn + 1, "machine action codes must not overlap");
 static_assert(kMachineActChooseAlt == kMachineActOpenCache + 1 && kMachineActAssemblerMode == kMachineActChooseAlt + 1, "machine action codes must not overlap");
 
 // Set while joined (main.cpp): body is the local Planetoid id; action as MsgMachineAction.

@@ -1,4 +1,5 @@
 #include "netclient.h"
+#include "contraption.h" // (#3839)
 #include "caravan.h" // (#3781) the mirror of the host's caravan
 #include "focusbooks.h"
 #include "mana.h"
@@ -307,6 +308,15 @@ namespace {
                 else c.pendingInventory.push_back(d); // (#803) before the game attached its inventory: kept for then
                 return;
             }
+            case NetMsg::Contraption: { // (#3839) the host's lifted bodies; a host in this process already has them
+                MsgContraption m2;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m2)) return;
+                if (c.syncing) { c.syncQueue.push_back(m); ++c.syncQueued; return; } // (#776) after the join snapshot
+                ++c.contraptionMsgs;
+                if (c.keepContraptionLog) c.contraptionLog.push_back(m2);
+                if (!Host_Listening() && c.scene) NetClient_ApplyContraption(*c.scene, m2);
+                return;
+            }
             case NetMsg::PlotEdit: { // (#330) in the server's order; a host in this process already changed the world
                 MsgPlotEdit e;
                 if (c.state != NetClient::State::Joined || !NetRead(r, e)) return;
@@ -372,7 +382,7 @@ namespace {
                     if (e.kind == NetSyncKind::Region) {
                         listed[e.body].insert(e.key);
                         if (p && p->edits && !c.syncAssumeEmpty) { const std::vector<uint8_t> b = Region_Encode(*p->edits, e.key); if (b.size() > 8) mine = Region_Hash(b); }
-                    } else if (p && p->plots && !c.syncAssumeEmpty) mine = Region_Hash(Plots_Blob(*p->plots));
+                    } else if (p && p->plots && !c.syncAssumeEmpty) mine = Region_Hash(Plots_Blob(*p->plots, p->netId));
                     if (mine == e.hash) continue;
                     want.bits[i / 8] |= (uint8_t)(1u << (i % 8));
                     c.syncWanted[i] = 1; ++c.syncEntriesWanted; c.syncBytesWanted += e.size;
@@ -1248,14 +1258,14 @@ bool NetClient_SendResearchQueue(NetClient& c, uint8_t op, const std::string& no
 // ---- Join sync (#776) helpers ----
 
 // A body's plots as the save writes them (text; the same file mode both ways, so equal plots give equal bytes).
-std::vector<uint8_t> Plots_Blob(const PlotSet& plots) {
+std::vector<uint8_t> Plots_Blob(const PlotSet& plots, uint64_t bodyNetId) {
     static const std::string kTempS = "saves/.netsync_plots." + std::to_string(_getpid()) + ".tmp"; // (#837) per process: a host and clients share the folder
     const char* kTemp = kTempS.c_str();
     if (!DirectoryExists("saves")) MakeDirectory("saves");
     std::vector<uint8_t> out;
     FILE* f = fopen(kTemp, "w");
     if (!f) return out;
-    plots.save(f);
+    plots.save(f, bodyNetId);
     fclose(f);
     if ((f = fopen(kTemp, "rb"))) {
         uint8_t buf[4096];
@@ -1267,20 +1277,37 @@ std::vector<uint8_t> Plots_Blob(const PlotSet& plots) {
     return out;
 }
 
-bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
+static std::unique_ptr<PlotSet> Plots_Parse(const std::vector<uint8_t>& blob) {
     static const std::string kTempS = "saves/.netsync_plots_in." + std::to_string(_getpid()) + ".tmp"; // (#837) per process
     const char* kTemp = kTempS.c_str();
     if (!DirectoryExists("saves")) MakeDirectory("saves");
     FILE* f = fopen(kTemp, "wb");
-    if (!f) return false;
+    if (!f) return nullptr;
     fwrite(blob.data(), 1, blob.size(), f);
     fclose(f);
     auto set = std::make_unique<PlotSet>();
     bool ok = false;
     if ((f = fopen(kTemp, "r"))) { ok = set->load(f); fclose(f); }
     std::remove(kTemp);
-    if (ok) body.plots = std::move(set);
-    return ok;
+    return ok ? std::move(set) : nullptr;
+}
+
+bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
+    auto set = Plots_Parse(blob);
+    if (!set) return false;
+    body.plots = std::move(set);
+    return true;
+}
+
+void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#3839)
+    Contraption c;
+    c.netId = m.body; c.plotId = m.plot; c.anchor = (int)m.anchor; c.axis = m.axis; c.dir = m.forward ? 1 : -1;
+    c.state = m.state; c.progress = (int)m.progress; c.vehicleNetId = m.vehicle;
+    c.parts.assign(m.parts.begin(), m.parts.end());
+    if (c.parts.empty()) // a progress or landing message: the parts are the lift's
+        if (const Contraption* have = Contraption_Find(c.netId, c.plotId, c.anchor); have && have->vehicleNetId == c.vehicleNetId) c.parts = have->parts;
+    if (c.parts.empty()) return;
+    Contraption_ApplyNet(world, c, m.landed != 0, m.blob.empty() ? nullptr : Plots_Parse(m.blob));
 }
 
 uint64_t NetSync_TerrainFingerprint(Scene& world) {
