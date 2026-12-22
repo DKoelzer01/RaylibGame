@@ -301,14 +301,21 @@ bool Contraption_BodyParts(const Plot& pl, uint64_t netId, int drive, int progre
     for (int i : out) {
         const Part& p = pl.parts[i];
         if (PartUnbreakable(p)) return refuse("Part of it cannot be moved at all");
-        if (ClaimBannerTier(p.type) >= 0) return refuse("A claim banner stays where it is");
-        if (p.type == PartType::Bed) return refuse("A bed stays where it is");
-        if (p.type == PartType::LaunchPad) return refuse("A launch pad stays where it is");
         if (p.type == PartType::MbController || p.type == PartType::MbHatch) return refuse("A multiblock cannot be moved");
         if (const char* name = PartMachineName(p.type); name && Deposits_Drill(Deposits_All(), name)) return refuse("A drill cannot be moved");
         if (p.type == PartType::Piston && Contraption_Find(netId, pl.id, i)) return refuse("Another drive is in the load");
     }
     for (const Int3& c : CellsOf(pl, out)) {
+        // Banners, beds and pads are flat or partial: the walk never enters them, so one touching the load is what counts.
+        static const Int3 around[7] = { { 0, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (const Int3& d : around) {
+            const int n = pl.partAt({ c.x + d.x, c.y + d.y, c.z + d.z });
+            if (n < 0) continue;
+            const PartType t = pl.parts[n].type;
+            if (ClaimBannerTier(t) >= 0) return refuse("A claim banner stays where it is");
+            if (t == PartType::Bed) return refuse("A bed stays where it is");
+            if (t == PartType::LaunchPad) return refuse("A launch pad stays where it is");
+        }
         if (std::find(formed.begin(), formed.end(), c) != formed.end()) return refuse("A multiblock cannot be moved");
         if (pl.micro.count(c)) return refuse("Microblocks cannot be moved yet");
     }
@@ -505,8 +512,9 @@ struct Rig {
         world.objects.clear();
         auto* b = new Planetoid("unit", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
         auto field = std::make_shared<PlanetField>(7u, 100.0f, false);
-        const float ground = field->radius + field->elevation({ 0, 1, 0 });
         b->field = field;
+        float ground = field->radius + field->elevation({ 0, 1, 0 }) + 20.0f; // then down to the surface as densityAt has it
+        while (ground > 0.0f && b->densityAt({ 0.0f, ground, 0.0f }) < ISO_LEVEL) ground -= 0.05f;
         b->netId = kBody;
         b->plots = std::make_unique<PlotSet>();
         plot = b->plots->createAt(7u, { 0.0f, ground + height, 0.0f });
