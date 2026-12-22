@@ -1591,6 +1591,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   fallback). Adaptive music's danger level also follows combat and player damage, on the existing creature curve; the
   user tunes it in playtest. #1020 closes on the headless `audio_directions` scenario and unit tests, with no dedicated
   playtest.
+  Superseded 2026-12-22 for the fallback only: the own ray stays, see "Sound occlusion keeps its own fallback ray" below.
 - **#4235 / #3797 (research unlocks):** add explosives. gunpowder, blasting_charge, dynamite, tnt_charge and detonator
   become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
 - **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
@@ -2022,3 +2023,23 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Start C1, the contraption core, now. First use: a T2 rotating saw arm; then a T3 travelling harvester.
 - Default, not a user ruling and revertible: a blocked machine, including one blocked by a player, stops rather than
   pushes (nothing is pushed, nothing rides).
+
+## Sound occlusion keeps its own fallback ray (user, 2026-12-22, 10:10 CST, #1020, #5209)
+- Without the Steam Audio library, walls still muffle sounds through the mixer's own ray (#5209). This replaces "no
+  own-ray fallback" in the 2026-12-14 cards.
+- Steam Audio itself was never ruled out (the user's words: "I did not rule against steam audio"). With the library
+  present it is used as before.
+
+## Windows CI after Thursday 12-24 (user, 2026-12-22, 10:10 CST)
+- The hosted Windows job stays off pull requests into staging. It runs on every push to staging and develop; a PR that
+  touches platform code gets a manual Windows run before `ready`.
+- Every push to staging or develop builds; only pull requests may skip the build for docs-only changes.
+- Lanes may check CI scripts locally (`bash -n`, dry runs, stub runs, `static_checks.sh`).
+
+## GPU water particles: 16,000 is enough (user, 2026-12-22, 10:19 CST, #5064)
+- The prototype's gate becomes 16,000 particles at 2 ms worst case on the mid tier (it was 32,000). The user accepts that
+  a dam breach looks thinner. Work on #5064 stays parked until the S0 seam step is done.
+
+## Joined clients cast drawn glyphs: the server judges (Planner, 2026-12-22, #5443)
+- Not a user ruling, revertible: the client sends the stroke points, the server runs the recogniser and computes the
+  precision.
