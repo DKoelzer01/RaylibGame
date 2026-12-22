@@ -6,6 +6,7 @@
 #include "net.h"
 #include "playerinput.h" // the Use key's name for the prompt
 #include "scene.h"
+#include "settlementfood.h" // (#3780) the fields and mills feed the stock
 #include "settlements.h"
 #include "settlerbody.h"
 #include "settlers.h"
@@ -77,6 +78,7 @@ static DVec3 BasePoint(const Planetoid& body) {
 
 static void Join(Scene& world, const Planetoid& body, uint64_t netId) {
     Settlements_Register(world, body.netId, netId);
+    SettlementFood_Serve(body.netId); // (#3780) from now on the body's millstones work for it
     Settlements_AddFood(world, body.netId, kArrivalRations);
 }
 
@@ -198,8 +200,9 @@ static void TickSettlements(Scene& world, double dt) {
         auto* p = dynamic_cast<Planetoid*>(o.get());
         if (!p || !p->netId) continue;
         for (const uint64_t id : Settlements_TakeLeavers(p->netId)) {
+            const bool unfed = Settlements_Unfed(p->netId, id); // (#3780) asked while the record is there
             Settlements_Remove(p->netId, id);
-            if (Settler_Remove(id)) GameUI_Toast("A settler has left");
+            if (Settler_Remove(id)) GameUI_Toast(unfed ? "A settler has left: there was no food" : "A settler has left");
         }
     }
 }
@@ -210,6 +213,7 @@ void Arrival_HostTick(Scene& world, float dt) {
     RunStoryteller(world);
     sPending += dt;
     if (sPending < 1.0) return;
+    SettlementFood_Tick(world, sPending); // (#3780) first: flour ground now can be eaten on this tick
     TickSettlements(world, sPending);
     sPending = 0.0;
 }
@@ -225,7 +229,7 @@ struct ArrivalRig {
     Scene& world;
     Planetoid* body;
     explicit ArrivalRig(bool plot = true) : world(UnitTest::FieldOnlyScene()) {
-        SettlerSched_Reset(); Settlements_Reset(); Arrival_Reset();
+        SettlerSched_Reset(); Settlements_Reset(); SettlementFood_Reset(); Arrival_Reset();
         world.objects.clear();
         body = new Planetoid("arrival", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
         body->netId = 550100;
@@ -234,7 +238,7 @@ struct ArrivalRig {
         world.objects.push_back(std::unique_ptr<Object>(body));
         Settlers_Arrival().survivorPlaced = true;
     }
-    ~ArrivalRig() { SettlerSched_Reset(); Settlements_Reset(); Arrival_Reset(); world.objects.clear(); }
+    ~ArrivalRig() { SettlerSched_Reset(); Settlements_Reset(); SettlementFood_Reset(); Arrival_Reset(); world.objects.clear(); }
 };
 }
 
@@ -286,6 +290,40 @@ TEST(SettlerArrivalRules, RecruitNeedsAWaitingSettlerAndABase) {
     EXPECT_FALSE(Settlers()[0].waiting);
     EXPECT_FALSE(Arrival_Recruit(rig.world, id)); // already joined
     EXPECT_EQ(Settlements_Food(550100), kArrivalRations);
+}
+
+static std::string FoodSaveLines() {
+    FILE* f = UnitTest::ScratchFile();
+    if (!f) return "no scratch file";
+    SettlementFood_Save(f);
+    rewind(f);
+    char buf[256] = {};
+    const size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    return std::string(buf, n);
+}
+
+TEST(SettlerArrivalRules, AJoinMakesTheBodysMillsServeTheSettlement) { // (#3780)
+    ArrivalRig rig;
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    EXPECT_EQ(FoodSaveLines(), "");
+    ASSERT_TRUE(Arrival_Recruit(rig.world, id));
+    EXPECT_EQ(FoodSaveLines(), "settlefood 550100 0 -1.0 0\n");
+    SettlementFood_Reset();
+    ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
+    EXPECT_EQ(FoodSaveLines(), "settlefood 550100 0 -1.0 0\n");
+}
+
+TEST(SettlerArrivalRules, LeavingForLackOfFoodSaysSo) { // (#3780)
+    for (const bool fed : { false, true }) {
+        ArrivalRig rig; // a bed in the open: nobody is housed
+        ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
+        Settlers_Arrival().nextTime = 1e18;
+        Settlements_AddFood(rig.world, 550100, fed ? 100 : -kArrivalRations);
+        for (int i = 0; i < 2000 && !Settlers().empty(); ++i) Arrival_HostTick(rig.world, 60.0f);
+        ASSERT_TRUE(Settlers().empty());
+        EXPECT_EQ(GameUI_TestLastToast(), fed ? "A settler has left" : "A settler has left: there was no food");
+    }
 }
 
 TEST(SettlerArrivalRules, ClientDoesNothing) {

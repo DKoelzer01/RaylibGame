@@ -52,6 +52,7 @@ void GameUI_TestHover(int cell); // (#1449) scenarios: show that inventory cell 
 void GameUI_TestSkillsScroll(float y);  // (#167 scenarios) scroll the Skills tree to y px (1e9 = the end); < 0 = leave it
 void GameUI_TestHoverArmour(int slot); // (#1220) scenarios: show that armour slot (0 head..3 feet) as hovered (its tooltip); -1 = off
 int GameUI_TestToastCount(); // (#4024) tests: GameUI_Toast calls since process start
+const std::string& GameUI_TestLastToast(); // (#3780) tests: the text of the last toast shown
 struct InvSlot;
 InvSlot GameUI_TestClickHolding(const InvSlot& held, int cell); // (#1219 tests) a left click on an inventory cell holding that stack; the cursor after
 bool GameUI_TestCursorStack();  // --test-inv-cursor (#192): pick up, put down, halves, ones, merge, swap, quick-move, return

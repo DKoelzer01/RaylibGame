@@ -148,6 +148,14 @@ static bool HostileNear(const Planetoid& body, Vector3 at) {
     return false;
 }
 
+bool Settlements_Unfed(uint64_t body, uint64_t settlerId) {
+    const auto b = gSettlements.find(body);
+    if (b == gSettlements.end() || b->second.food > 0) return false;
+    const auto s = b->second.settlers.find(settlerId);
+    const Planetoid* p = Planetoid::findNet(body);
+    return p && s != b->second.settlers.end() && s->second.needs.hunger > BodyDayLengthSeconds(*p);
+}
+
 void Settlements_Tick(Scene& world, double dt) {
     (void)world;
     for (auto& entry : gSettlements) {

@@ -215,6 +215,7 @@ void GameUI_Toast(const char* text) {
     toast = text; toastUntil = GetTime() + 2.5; ++toastCount;
 }
 int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start
+const std::string& GameUI_TestLastToast() { return toast; } // (#3780) tests: the toast's text
 
 static ImVec4 ToImColor(Color c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f); }
 static ImVec4 UiGood() { return ToImColor(Ui().good); }

@@ -120,6 +120,7 @@
 #include "events.h"
 #include "caravan.h"
 #include "settlements.h"
+#include "settlementfood.h" // (#3780) SettlementFood_Reset
 #include "machinemodels.h"
 #include "artsubmit.h"
 #include "beltmodels.h" // (#2053)
@@ -474,6 +475,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Events_Reset();
         Caravan_Reset(); // #3781 caravan visits
         Settlements_Reset(); // (#3189)
+        SettlementFood_Reset(); // (#3780)
         SettlerSched_Reset(); // (#3776)
         Arrival_Reset(); // (#3778)
         Particles_Clear();
