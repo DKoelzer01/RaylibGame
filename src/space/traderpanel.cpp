@@ -280,7 +280,7 @@ TEST(TraderPanel, Probe5503SellDropsStock) {
     for (int i = 0; i < 20000 && TraderPanel_TestLineCount() < 2; ++i) TraderPanel_TestUpdate();
     EXPECT_EQ(TraderPanel_TestStatus(), "sold 2 egg for 240 copper (120 each)");
     EXPECT_EQ(gRecord.Find("egg")->stock, before - 2);
-    gRecord.Find("egg")->stock = before;
+    for (TraderStockEntry& e : gRecord.stock) if (e.item == "egg") e.stock = before;
     TraderPanel_Close();
     TraderPanelUnsetLlmEnv();
     unsetenv("RAYLIBGAME_LLM_DEV_BACKEND");
