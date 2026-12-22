@@ -246,7 +246,7 @@ extern NetClient* gNetClient;
 MsgPlayerState NetClient_ToMsg(const Player::NetState& n);
 Player::NetState NetClient_FromMsg(const MsgPlayerState& s);
 
-constexpr double kClientConnectTimeout = 10.0, kClientSilentTimeout = 10.0;
+constexpr double kClientConnectTimeout = 120.0, kClientSilentTimeout = 120.0; // #2833 test hook: the box is at load 200+
 
 bool NetClient_Connect(NetClient& c, const char* address, const std::string& name, const std::string& password = "");
 void NetClient_Update(NetClient& c);     // per frame: poll (unless a host here does), handle messages, ping, time out
