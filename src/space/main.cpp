@@ -749,6 +749,7 @@ int main(int argc, char** argv)
     bool benchNetPlants = false;   // --test-net-plants (with --join; #335): the client side of tools/test_net_plants.sh
     bool benchNetClaims = false;   // --test-net-claims (with --join; #343): the client side of tools/test_net_claims.sh
     std::vector<std::string> benchChatHeard; // (#343 tests) the server lines heard (the toasts consume gJoin.chat)
+    bool benchJoinPeerReady = false; // (#2708 --test-join) another test client has said its world is in
     uint16_t hostPort = kDefaultHostPort; // --port N
     bool benchHost = false;        // --test-host (#311): with --host, a loopback client joins
     bool benchTimeFollow = false;  // --test-time-follow (#339): the world clock follows a server time (slew, snap)
@@ -11087,6 +11088,7 @@ int main(int argc, char** argv)
                 }
             }
             if (benchStart >= 0.0 && t > benchWarmup) {
+                if (benchFrameTimes.empty() && Profiler_On()) Profiler_Reset(); // the session profile covers the timed window, not the loading
                 benchFrames++;
                 if (!benchCamLocalSet && benchBody0) { benchCamLocal0 = benchBody0->toLocalD(world.renderOrigin + world.camera.position); benchCamLocalSet = true; }
                 ++benchTimedFrames;
@@ -11604,7 +11606,9 @@ int main(int argc, char** argv)
             GpuTimer_Mark("w-sim-pre");                          // (benches: the fluid's own share below)
             {
             MAIN_BUDGET("fluids", 1.0);
-            Fluid::Update(world, simDt);                         // flowing water: commands in, a step job, meshes up
+            Fluid::Focus localFocus;                             // (#3757) this machine's player, for the far-skip
+            if (player.nearest) localFocus = { player.nearest->id, player.nearest->toLocalD(player.position) };
+            Fluid::Update(world, simDt, player.nearest ? &localFocus : nullptr); // flowing water: commands in, a step job, meshes up
             GpuTimer_Mark("fluid");                              // its GPU step dispatches and readback (#642 perf)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
@@ -11749,6 +11753,7 @@ int main(int argc, char** argv)
                     if (!(m.from == 0 && RuinCache_TakeHostLine(m.text))) GameUI_Toast(line.c_str()); // (#2072) a cache's result: its panel, not toasts
                     printf("chat: %s\n", line.c_str());
                     if (benchNetClaims && m.from == 0) benchChatHeard.push_back(m.text);
+                    if (benchJoin && m.from != gJoin.welcome.session && m.text == "test_join ready") benchJoinPeerReady = true; // (#2708)
                     if (m.from == 0 && m.text.rfind("Quest:", 0) == 0) ++gQuestNewsHeard; // (#338) the server's team news
                 }
                 if (gJoin.state == NetClient::State::Closed || gJoin.state == NetClient::State::Rejected) {
@@ -13857,10 +13862,13 @@ int main(int argc, char** argv)
                 if (it == seen.end()) seen[kv.first] = { v, 0.0 };
                 else it->second.second = std::max(it->second.second, (v - it->second.first).length());
             }
+            // (#797, #2708) With another test client wanted: each says "ready" once its world is in (every 2 s, on into its walk, for one
+            // that is later) and walks when it has heard the other, so neither walk is over before the other can see it. 150 s cap.
+            static double readyAt = -10.0;
+            const bool wantPeer = getenv("RAYLIBGAME_JOIN_OTHERS") && atoi(getenv("RAYLIBGAME_JOIN_OTHERS")) > 0;
+            if (wantPeer && gJoin.state == NetClient::State::Joined && GetTime() - readyAt > 2.0) { readyAt = GetTime(); NetClient_SendChat(gJoin, "test_join ready"); }
             if (benchJoinPhase == 0) {
-                const bool inviter = getenv("RAYLIBGAME_JOIN_TEAM") && getenv("RAYLIBGAME_JOIN_TEAM")[0] == '1' && joinName == "alice";
-                double otherMoved = 0.0; for (const auto& kv : seen) otherMoved = std::max(otherMoved, kv.second.second);
-                if (inviter && otherMoved < 2.0 && GetTime() - phase0At < 150.0) { /* (#797) wait: the other client syncs slowly under load; her walk must land inside his window */ }
+                if (wantPeer && !benchJoinPeerReady && GetTime() - phase0At < 150.0) { /* (#2708) wait for the other client */ }
                 else {
                     fpOk = WorldFingerprint(world) == gJoin.welcome.fingerprint;
                     if (b) start = b->toLocalD(player.position);
@@ -15390,6 +15398,7 @@ int main(int argc, char** argv)
         { PROFILE_SCOPE("frame cap"); FramePacer_Wait(); } // (#1583) the FPS cap's wait, apart from the swap (raylib's was inside EndDrawing)
         GpuTimer_Mark("frame cap");
         { PROFILE_SCOPE("frame fence"); FrameFence_EndFrame(); } // (task 939) headless EGL runs only: at most 2 frames in flight
+        { PROFILE_SCOPE("audio:block"); // (#4868) all the audio work after the swap and the frame cap
         // (#1239) the listener is the camera, in global coordinates; (#1238) audio v2: emitters, ducking, voices, gains
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts
@@ -15401,6 +15410,7 @@ int main(int argc, char** argv)
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
+        }
         PROFILE_FRAME();
     }
     Steam_Shutdown(); // (#323)

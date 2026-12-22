@@ -632,6 +632,9 @@ double QuestBook_MadeCap(const std::string& item) {
 }
 void QuestBook_NoteMade(const std::string& item, double n) {
     if (n <= 0.0) return;
+    // (#3771) a7/a8: a jar filled (the mana siphon), a draught brewed (the cauldron). AtLeast: a met count never changes again.
+    if (item.rfind("jar_", 0) == 0) QuestBook_AtLeast("arcane_jar", 1.0);
+    else if (item.rfind("potion_", 0) == 0) QuestBook_AtLeast("arcane_brew", 1.0);
     const double cap = QuestBook_MadeCap(item);
     double& m = Q().made[item];
     if (m < cap) m = std::min(cap, m + n);
@@ -862,7 +865,7 @@ int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchSt
 }
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local) {
     if (MagicDiscovery_IsPage(id)) return local && MagicDiscovery_ReadPage(); // (#1250) the First Sight page: read it (a server's players: with the magic multiplayer step)
-    if (Potion_IsPotion(id)) return local && Potion_UseLocal(id); // (#1254) drink it (a server's players: with the magic multiplayer step)
+    if (Potion_IsPotion(id)) return local && Potion_UseLocal(id); // (#1254) drink it (a server's players: the UseItem case drinks, #5327)
     if (id == "map_fragment") return local && Structures_ReadFragment(); // (#1692) a reusable pointer: the fragment is NOT consumed (a server's players: with the multiplayer step, as #1250)
     const std::string noteNode = ResearchNote_NodeFor(id); // (#1614) a research note names its node
     if (!noteNode.empty()) {

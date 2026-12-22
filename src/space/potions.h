@@ -4,7 +4,7 @@
 // they are drunk from the hotbar (its key, like the oxygen canister). What each does comes from alchemy.txt: heal (health at once),
 // night vision (a light at the eye), water breathing (no oxygen lost under water), cold resistance (the cold costs no extra
 // food), mining haste (faster strokes), and the cleansing draught (burden down by its amount, once per in-game day). A timed
-// effect drunk again starts its time over. The local player's for now; their times and the draught's day are saved with
+// effect drunk again starts its time over. A joined player's are kept and run on the server (#5327). Their times and the draught's day are saved with
 // the magic lines.
 
 #include <map>
@@ -14,6 +14,8 @@ struct MagicPlayerState;
 struct SurvivalState;
 struct SuitStats;
 struct PotionDef;
+class Inventory;
+class Planetoid;
 
 struct PotionState {
     std::map<int, float> left;   // PotionEffect -> seconds left
@@ -24,6 +26,10 @@ struct PotionState {
 // health); `why` says why.
 bool Potion_Drink(const PotionDef& p, PotionState& ps, MagicPlayerState& magic, SurvivalState& survival, long long day, std::string* why = nullptr);
 void Potion_Tick(PotionState& ps, float dt);
+// (#5327) Drink one potion_<id> out of `inv`, the phial back: the local player's and a server's remote. False: none held, or
+// refused. msg: the line to tell the drinker.
+bool Potion_DrinkFrom(const std::string& item, Inventory& inv, PotionState& ps, MagicPlayerState& magic, SurvivalState& survival, long long day, std::string& msg);
+long long Potion_DayOn(const Planetoid* body);   // the in-game day now by that body's day length
 float Potion_Left(const PotionState& ps, int effect);
 // A suit's figures under the local player's timed effects: water breathing (no extra drain under water: 0), cold (none).
 SuitStats Potion_Suit(const PotionState& ps, const SuitStats& suit);
