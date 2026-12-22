@@ -50,15 +50,20 @@
 //
 // Films dry up (#4903; user ruling 12-12, "Sim rules from the miplands review")
 // - A column holding under kFilmDryUm loses kFilmDryUmPerS, in one step per kFilmDryWindowUs of simulated time, unless in
-//   that window it was fed or part of a flow: its depth changed, a face of it carried a velocity, an edit, a source or
-//   sink, the seam or the sponge touched it, or a 3D box stands beside it (holdFilm). It also keeps its water while a
-//   4-neighbour that is not a film stands against it (its surface over this column's bed): a lake's shore never dries.
+//   that window it was fed or part of a flow: water moved through one of its faces (a transfer of 1 um or more), an edit,
+//   a source or sink, the seam or the sponge touched it, or a 3D box stands beside it (holdFilm). It also keeps its water
+//   while a 4-neighbour that is not a film stands against it (its surface over this column's bed), so the columns beside a
+//   lake or a puddle of kFilmDryUm or more never dry; and while a wet 4-neighbour was fed, so the rim of a trickle stays.
+// - Why a velocity does not count as a flow: a sheet spreading on flat ground stalls 2 to 5 mm deep, where a face's
+//   transfer per substep rounds to 0 um. Its faces keep a velocity for ever (and its tiles stay awake) but move nothing.
 // - The rule reads only sim state (depths, beds, the marks of the window) per column, not tiles, sleep or threads, so
-//   those change nothing (unit test). Each window's end reads the columns of every tile with water, asleep or not. A
-//   film that dries has no face that could carry water before or after (all are at or under wetEpsUm), so nothing else
-//   moves and no tile wakes. All of it is counted in Ledger::evaporated.
-// - Limit: at 1 m columns water that flowed over a flat bed stalls over 1 mm deep (a face's transfer per substep rounds to
-//   0 um), and a column at exactly 1 mm neither flows nor dries: such sheets stay. Rain and edits under 1 mm dry.
+//   those change nothing (unit test). Each window's end reads the columns of every tile with water, asleep or not. A loss
+//   where the column or a neighbour is deep enough to flow (over wetEpsUm) wakes the tile, since it may start a flow; a
+//   thinner film dries with its tile asleep. All of it is counted in Ledger::evaporated.
+// - Limits: a column of a fed sheet dries if, for a whole window, less than 1 um a substep moves in it and in its
+//   neighbours. 1 L/min on flat ground loses nothing in an hour (measured); a longer or wider sheet may. A shore so flat
+//   that more than one column of it is under kFilmDryUm dries beyond the first, and the lake feeds it again: such a lake
+//   slowly loses water (#5347).
 // - The marks and the window's clock are sim state outside stateHash: a difference in them shows in the depths, so in
 //   the hash, by the end of the window. (Hashed, a lake at rest would change its hash when its marks clear.)
 //
@@ -90,8 +95,10 @@ enum class Edge : uint8_t {
 enum Side : int { West = 0, East = 1, South = 2, North = 3 };
 
 // Thin films dry up (see the header comment). GUESS, all three, for playtest tuning:
-constexpr int32_t kFilmDryUm = 1000;           // GUESS: a column under this depth (1 mm) is a film
-constexpr int32_t kFilmDryUmPerS = 10;         // GUESS: what a film loses, um per second (1 mm in 100 s)
+// kFilmDryUm covers where spread sheets stall at 1 m columns (measured on flat ground, um: 1 L/min for 1 h 2413, 1 L/s for
+// 600 s 3048, 10 L/s for 300 s 3684, 100 L/s for 60 s 3968, 1 m^3/s for 20 s 4512); 5 mm is its cap (Planner, 12-21).
+constexpr int32_t kFilmDryUm = 5000;           // GUESS: a column under this depth (5 mm) is a film
+constexpr int32_t kFilmDryUmPerS = 10;         // GUESS: what a film loses, um per second (1 mm in 100 s, 5 mm in 500 s)
 constexpr int64_t kFilmDryWindowUs = 10000000; // GUESS: the time a film must be left alone first, and the step of the loss
 
 struct Config {
@@ -325,7 +332,7 @@ private:
     mutable uint64_t hashMemo = 0;
     mutable bool hashOk = false;
     mutable int64_t hashWordsN = 0, hashBlocksN = 0;
-    std::vector<uint8_t> fed;           // (#4903) per column: 1 = fed or flowing in this window (2: dryFilms' scratch)
+    std::vector<uint8_t> fed;           // (#4903) per column: 1 = fed or flowing in this window
     int64_t filmUs = 0;                 // time into the window
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)

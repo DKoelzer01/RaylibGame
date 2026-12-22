@@ -1103,6 +1103,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
     if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     machineAim = MachineAim{};
     farmAim = FarmAim{};
+    Machines_ClearForgeCursor(); // (#5123) set again below while a session's anvil is aimed
     Planetoid* body = player.nearest;
     if (!body || player.flyMode) return;
     Vector3 dir, ld; DVec3 lo;
@@ -1281,10 +1282,13 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         std::string why;
         CacheGear gear; // (#3352) the gear drop: the local player (0), rolled with this player's combat level
         gear.combatLevel = Skills_CombatLevel(LocalSession().skills);
-        if (!Cache_Open(*cb, *cp, machineAim.part, inventory, LocalTeam(), rolls, overflow, &edits, &why, &gear)) { if (!why.empty()) GameUI_Toast(why.c_str()); return; }
+        std::vector<CacheGear> others; // (#3421) a host: the joined players near the cache roll too
+        if (gNetRole == NetRole::Host) others = Host_CacheNearby(*cb, cp->toBody({ (q.origin.x + 0.5f) * kCellSize, (q.origin.y + 0.5f) * kCellSize, (q.origin.z + 0.5f) * kCellSize }), 0);
+        if (!Cache_Open(*cb, *cp, machineAim.part, inventory, LocalTeam(), rolls, overflow, &edits, &why, &gear, &others)) { if (!why.empty()) GameUI_Toast(why.c_str()); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*cb, *cp, edits); // everyone sees it opened
         for (const auto& [item, n] : overflow) Combat_Drop(LocalSession(), InvSlot{ item, (int64_t)n * 100 });
         for (const InvSlot& s : gear.found) if (inventory.addInstance(s.id, s.data) < 0) Combat_Drop(LocalSession(), s); // (#3352) a full bag drops it at the player
+        Host_CacheDeliver(others); // (#3421)
         std::vector<std::string> lines;
         for (const CacheRoll& r : rolls) lines.push_back(r.text);
         RuinCache_ShowResult(CacheKindOf(q), lines);
@@ -1303,7 +1307,8 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         return;
     }
     // (#1613 slice 3) a head's forge session is the player's to play (forgeplay.cpp): RMB is one stroke at the cursor
-    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary))) return;
+    const ForgeAimRay forgeAim{ lo, ld }; // (#5123)
+    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary), &forgeAim)) return;
     if (machineAim.type == PartType::Anvil && !buildTool.active && in.down(Act::Secondary) && BuildTool_IsHammer(terrainTool.heldTool)) { // (#1271 L2) hold RMB to hammer
         static double nextStrike = 0.0, nextHint = 0.0;
         if (GetTime() < nextStrike) return;
@@ -1490,11 +1495,22 @@ void Machine_DrawHUD() {
         if (!cp || machineAim.part >= (int)cp->parts.size()) return;
         const Part& q = cp->parts[machineAim.part];
         const std::string missing = CacheMissing(*cb, *cp, machineAim.part, inventory);
-        const std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing : "hold E to open it";
-        // A power need is long ("... (a battery bank or a cable)"): its parenthesis on a second line, and the panel kept on
-        // screen (at 960 px it ran off the right edge).
-        std::vector<std::string> lines{ what };
-        if (const size_t paren = what.find(" ("); paren != std::string::npos) lines = { what.substr(0, paren), what.substr(paren + 1) };
+        std::string what = CacheOpened(q) ? "opened: empty" : !missing.empty() ? missing : "hold E to open it";
+        // (#3669) say what the hold will spend
+        if (const CacheOpener* use = CacheOpened(q) ? nullptr : CacheOpenerUsable(*cb, *cp, machineAim.part, inventory); use && use->kind == OpenerKind::Part) {
+            const ItemDef* d = itemDB.find(use->item);
+            what += " (uses up: " + (d ? d->name : use->item) + ")";
+        }
+        // A power need is long ("... (a battery bank or a cable); or ..."): each other opener and then a parenthesis on a
+        // line of its own, and the panel kept on screen (at 960 px it ran off the right edge).
+        std::vector<std::string> lines;
+        for (size_t from = 0; from < what.size();) {
+            const size_t semi = std::min(what.find("; ", from), what.size());
+            const std::string piece = what.substr(from, semi - from);
+            if (const size_t paren = piece.find(" ("); paren != std::string::npos) lines.insert(lines.end(), { piece.substr(0, paren), piece.substr(paren + 1) });
+            else lines.push_back(piece);
+            from = semi + 2;
+        }
         int w = std::max(300, MeasureText(CacheKindName(CacheKindOf(q)), 20));
         for (const std::string& l : lines) w = std::max(w, MeasureText(l.c_str(), 16));
         const int y = GetScreenHeight() / 2 + 40, h = 32 + 20 * (int)lines.size();
