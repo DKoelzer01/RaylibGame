@@ -55,17 +55,18 @@
 //
 // Films dry up (#4903; user ruling 12-12, "Sim rules from the miplands review")
 // - A column holding under kFilmDryUm loses kFilmDryUmPerS, in one step per kFilmDryWindowUs of simulated time, unless in
-//   that window it was fed or part of a flow: a face of it carried 1/2 um or more a substep, an edit,
+//   that window it was fed or part of a flow: a face of it carried kFilmFedUmPerS or more, an edit,
 //   a source or sink, the seam or the sponge touched it, or a 3D box stands beside it (holdFilm). It also keeps its water
 //   while a 4-neighbour that is not a film stands against it (its surface over this column's bed), so the columns beside a
 //   lake or a puddle of kFilmDryUm or more never dry; and while a wet 4-neighbour was fed, so the rim of a trickle stays.
-// - Why a velocity does not count as a flow: a stopped sheet on flat ground under 2 to 5 mm deep creeps on for an hour, less
-//   than 1/2 um a substep through a face (1 um now and then, #5365; before that it stood still). It would never dry.
+// - Why not every flow counts: a sheet whose source has stopped creeps on for an hour, 1 um now and then through a face
+//   (#5365; before faces kept a remainder it stood still, 2 to 5 mm deep), and would never dry. The limit is a rate, not
+//   a transfer, so it is the same at any substep.
 // - The rule reads only sim state (depths, beds, the marks of the window) per column, not tiles, sleep or threads, so
 //   those change nothing (unit test). Each window's end reads the columns of every tile with water, asleep or not. A loss
 //   where the column or a neighbour is deep enough to flow (over wetEpsUm) wakes the tile, since it may start a flow; a
 //   thinner film dries with its tile asleep. All of it is counted in Ledger::evaporated.
-// - Limits: a column of a fed sheet dries if, for a whole window, less than 1 um a substep moves in it and in its
+// - Limits: a column of a fed sheet dries if, for a whole window, less than kFilmFedUmPerS moves in it and in its
 //   neighbours. 1 L/min on flat ground loses nothing in an hour (measured); a longer or wider sheet may. A shore so flat
 //   that more than one column of it is under kFilmDryUm dries beyond the first, and the lake feeds it again: such a lake
 //   slowly loses water (#5347).
@@ -90,7 +91,6 @@
 class JobSystem;
 
 namespace swe {
-extern bool gOld5365; extern int gMix5365; // TEMPORARY A/B
 
 // What an edge of the grid does with water reaching it.
 enum class Edge : uint8_t {
@@ -101,10 +101,14 @@ enum class Edge : uint8_t {
 enum Side : int { West = 0, East = 1, South = 2, North = 3 };
 
 // Thin films dry up (see the header comment). GUESS, all three, for playtest tuning:
-// kFilmDryUm covers the depth under which a spread sheet only creeps (above) at 1 m columns (measured on flat ground, um: 1 L/min for 1 h 2413, 1 L/s for
-// 600 s 3048, 10 L/s for 300 s 3684, 100 L/s for 60 s 3968, 1 m^3/s for 20 s 4512); 5 mm is its cap (Planner, 12-21).
+// kFilmDryUm covers where spread sheets stood still at 1 m columns before #5365 (measured on flat ground, um: 1 L/min for
+// 1 h 2413, 1 L/s for 600 s 3048, 10 L/s for 300 s 3684, 100 L/s for 60 s 3968, 1 m^3/s for 20 s 4512); now they thin on, but
+// slowly. 5 mm is its cap (Planner, 12-21).
 constexpr int32_t kFilmDryUm = 5000;           // GUESS: a column under this depth (5 mm) is a film
 constexpr int32_t kFilmDryUmPerS = 10;         // GUESS: what a film loses, um per second (1 mm in 100 s, 5 mm in 500 s)
+// (#5365) at 1 L/s for 600 s on flat ground: under 1 um/s the stopped sheet is not dry in 1200 s, at 5 the rim of a 1 L/min
+// source dries while it runs; 1 and 2 do neither
+constexpr int32_t kFilmFedUmPerS = 2;          // GUESS: a flow through a face that feeds a film, um of the column per second
 constexpr int64_t kFilmDryWindowUs = 10000000; // GUESS: the time a film must be left alone first, and the step of the loss
 
 struct Config {
@@ -266,7 +270,6 @@ public:
     // (#4903) bytes of the momentum pass's scratch (per processed tile, see fnew), and of the arrays sized by the domain's
     // columns and faces (depth, bed, face velocity, discharge and transfer, the outflow sums): tests' memory evidence
     size_t scratchBytes() const { return fnew.size() * sizeof(FaceNew); }
-    void tmpForget() { std::fill(rx.begin(), rx.end(), 0); std::fill(ry.begin(), ry.end(), 0); } // TEMPORARY
     size_t denseBytes() const {
         return (b.size() + h.size() + tx.size() + ty.size()) * sizeof(int32_t) + (rx.size() + ry.size()) * sizeof(int16_t)
              + (ux.size() + uy.size() + qx.size() + qy.size() + outSum.size()) * sizeof(int64_t);
@@ -348,7 +351,7 @@ private:
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;
     __int128 kPress = 0, kT = 0;
-    int64_t qFed = 0;                   // (#5365) the least discharge that moves 1/2 um a substep: what feeds a column (dryFilms)
+    int64_t qFed = 0;                   // the discharge of kFilmFedUmPerS, 1e-9 m^2/s: the least that feeds a column (dryFilms)
     int64_t kFric = 0;                  // 981 * dt * n^2 (friction numerator without |q|)
 };
 

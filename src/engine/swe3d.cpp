@@ -495,7 +495,6 @@ void Cells::passFaces(int j) {
     auto transfer = [&](int64_t u, int64_t wet) -> int32_t {
         i128 n = (i128)u * dt * wet;
         if (wet < kFilmUm) return (int32_t)CeilDiv(n, tDen);
-        if (gOld5365) return (int32_t)RoundDiv(n, tDen);
         n += (i128)rem * remUnit;
         const int64_t t = RoundDiv(n, tDen);
         left = (int64_t)(n - (i128)t * tDen) / remUnit;
@@ -893,8 +892,7 @@ void Cells::passLimit(int j) {
     // Unsupported (falling) cells never take part, as before, so a jet is not braked in the air.
     const size_t sx = 1, sy = (size_t)nx;
     auto wetSup = [&](size_t x, int64_t lo) { return x != SIZE_MAX && !sol[x] && sup[x] && f[x] >= lo; };
-    auto mix = [&](int64_t* mOut, size_t b, size_t c, bool sideways, size_t a, size_t d) {
-        int64_t m[3] = {}; struct Add { int64_t *o, *m; int64_t dt; ~Add() { for (int q = 0; q < 3; ++q) o[q] += gMix5365 ? m[q] * dt / 25000 : m[q]; } } add{ mOut, m, curDtUs }; // TEMPORARY
+    auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
         const int64_t fb = f[b], fc = f[c];
         // (#5334) side by side only the water over the higher floor touches (all of the lesser fill without shares)
@@ -1157,8 +1155,6 @@ uint64_t Coupled::stateHash() const {
 #include <cmath>
 #include <cstdio>
 #include <future>
-#include <string>
-#include <chrono>
 
 namespace {
 using namespace swe;
@@ -2202,44 +2198,54 @@ TEST(Swe3Share, SillHoldsWaterBack) {
 }
 
 // (#5365) Water over a 0.6 m sill (a rock cell of 1 m in the whole-cell case) runs off until at most 2 mm stand over it, and a
-// finer time step leaves no more: 2D grid, whole 3D cells, 3D cells with a share. Each runs until 10 minutes pass without
-// a change. Before a face kept what rounding its transfer leaves over, any flow under 1/2 um a substep stood still.
-double SillRest(int kind, int64_t dt, int* minutes) {
-    Config c2 = Cfg2(5, 1, 1000);
-    Grid g(c2);
-    Cells c(C3(5, 1, 3));
-    if (kind == 0) g.setBedUm(2, 0, 600000);
-    if (kind == 1) c.setSolid(2, 0, 0, true);
-    if (kind == 2) EXPECT_TRUE(c.setShareUm(2, 0, 0, 600000));
-    for (int i = 0; i < 2; ++i) {
-        if (kind == 0) g.setDepthUm(i, 0, 900000);
-        else { c.setFillUm(i, 0, 0, kind == 1 ? 1000000 : 900000); if (kind == 1) c.setFillUm(i, 0, 1, 300000); }
+// finer time step leaves no more: 2D grid, whole 3D cells, 3D cells with a share. Each runs until the water behind the sill
+// has changed by under 0.5 um a minute for 5 minutes, or 2 hours. Before a face kept what rounding its transfer leaves over,
+// any flow under 1/2 um a substep stood still: 1.8, 2.2 and 3.0 mm at 25 ms, 4.8, 4.1 and 13.0 mm at 3.125 ms.
+struct SillRest { double overMm = 0; int minutes = 0; bool still = false; int64_t massError = 0; };
+SillRest RunSill(int kind, int64_t dt) {
+    Grid g(Cfg2(12, 3, 1000));
+    Cells c(C3(12, 3, 3));
+    for (int j = 0; j < 3; ++j) {
+        if (kind == 0) g.setBedUm(6, j, 600000);
+        if (kind == 1) c.setSolid(6, j, 0, true);
+        if (kind == 2) c.setShareUm(6, j, 0, 600000);
+        for (int i = 0; i < 6; ++i) {
+            if (kind == 0) g.setDepthUm(i, j, 900000);
+            if (kind == 1) { c.setFillUm(i, j, 0, 1000000); c.setFillUm(i, j, 1, 300000); }
+            if (kind == 2) c.setFillUm(i, j, 0, 900000);
+        }
     }
-    auto behind = [&] {
+    auto over = [&] {   // mean over the 18 columns behind the sill, mm
         int64_t s = 0;
-        for (int i = 0; i < 2; ++i) s += kind == 0 ? g.depthUm(i, 0) : c.fillUm(i, 0, 0) + c.fillUm(i, 0, 1);
-        return s;
+        for (int j = 0; j < 3; ++j) for (int i = 0; i < 6; ++i) s += kind == 0 ? g.depthUm(i, j) : c.fillUm(i, j, 0) + c.fillUm(i, j, 1);
+        return s / 18e3 - (kind == 1 ? 1000 : 600);
     };
-    int64_t was = -1;
-    int m = 0;
-    for (int same = 0; m < 180 && same < 10; ++m) {
+    SillRest r;
+    r.overMm = over();
+    for (int same = 0; r.minutes < 120 && !r.still; ++r.minutes) {
         for (int64_t t = 0; t < 60000000; t += dt) { if (kind == 0) g.step(dt); else c.step(dt); }
-        same = behind() == was ? same + 1 : 0;
-        was = behind();
+        const double was = r.overMm;
+        r.overMm = over();
+        same = std::fabs(r.overMm - was) < 0.0005 ? same + 1 : 0;
+        r.still = same >= 5;
     }
-    EXPECT_EQ(kind == 0 ? g.massErrorUm() : c.massErrorUm(), 0);
-    *minutes = m;
-    return was / 2e3 - (kind == 1 ? 1000 : 600);
+    r.massError = kind == 0 ? g.massErrorUm() : c.massErrorUm();
+    return r;
 }
 TEST(Swe3Share, SillDrainsAtAnySubstep) {
     const char* name[3] = { "2D grid", "whole 3D cells", "3D cells with a share" };
+    std::future<SillRest> runs[3][2];
+    for (int kind = 0; kind < 3; ++kind)
+        for (int f = 0; f < 2; ++f) runs[kind][f] = std::async(std::launch::async, RunSill, kind, f ? 3125 : 25000);
     for (int kind = 0; kind < 3; ++kind) {
-        int mc = 0, mf = 0;
-        const double coarse = SillRest(kind, 25000, &mc), fine = SillRest(kind, 3125, &mf);
-        std::printf("[ swe3 ] sill, %s: %.4f mm left over it at 25 ms (%d min), %.4f mm at 3.125 ms (%d min)\n", name[kind], coarse, mc, fine, mf);
-        EXPECT_LE(coarse, 2.0) << name[kind];
-        EXPECT_LE(fine, 2.0) << name[kind];
-        EXPECT_LE(fine, coarse) << name[kind];
+        const SillRest a = runs[kind][0].get(), b = runs[kind][1].get();
+        std::printf("[ swe3 ] sill, %s: over it %.4f mm at 25 ms (%s after %d min), %.4f mm at 3.125 ms (%s after %d min)\n", name[kind],
+                    a.overMm, a.still ? "still" : "draining", a.minutes, b.overMm, b.still ? "still" : "draining", b.minutes);
+        EXPECT_EQ(a.massError, 0);
+        EXPECT_EQ(b.massError, 0);
+        EXPECT_LE(a.overMm, 2.0) << name[kind];
+        EXPECT_LE(b.overMm, 2.0) << name[kind];
+        EXPECT_LE(b.overMm, a.overMm) << name[kind];
     }
 }
 
@@ -2267,118 +2273,6 @@ TEST(Swe3Share, ClosedFacesForgetTheirRemainder) {
         EXPECT_EQ(d.faceRemainder(0, i, 0, 0), 0);
     }
     EXPECT_NE(g.faceRemainder(0, 2, 0), 0) << "the faces further off keep theirs";
-}
-
-// TEMPORARY (#5365): what the faces at the sill want to move when the water has stalled, and whether settled lakes sleep.
-struct SillCase {
-    Cells c, w; Grid g;
-    static Config G2() { Config c2; c2.nx = 12; c2.ny = 3; c2.cellMm = 1000; c2.manningE4 = 300; return c2; }
-    SillCase() : c(C3(12, 3, 3)), w(C3(12, 3, 3)), g(G2()) {
-        for (int j = 0; j < 3; ++j) {
-            c.setShareUm(6, j, 0, 600000); g.setBedUm(6, j, 600000); w.setSolid(6, j, 0, true);
-            for (int i = 0; i < 6; ++i) { c.setFillUm(i, j, 0, 900000); g.setDepthUm(i, j, 900000); w.setFillUm(i, j, 0, 1000000); w.setFillUm(i, j, 1, 300000); }
-        }
-    }
-    double over(int which) const { // mean water over the sill's top behind it, mm
-        int64_t s = 0;
-        for (int j = 0; j < 3; ++j) for (int i = 0; i < 6; ++i) s += which == 0 ? g.depthUm(i, j) : which == 1 ? w.fillUm(i, j, 0) + w.fillUm(i, j, 1) : c.fillUm(i, j, 0);
-        return s / 18e3 - (which == 1 ? 1000 : 600);
-    }
-};
-static void StallRun(const char* name) {
-    const int64_t dts[4] = { 25000, 12500, 6250, 3125 };
-    std::future<std::string> r[12];
-    for (int q = 0; q < 12; ++q) r[q] = std::async(std::launch::async, [=] {
-        const int64_t dt = dts[q % 4]; const int which = q / 4;
-        SillCase s; char buf[200]; std::string out;
-        std::snprintf(buf, 200, "[ tmp ] %s %s dt %5lld:", name, which == 0 ? "2D" : which == 1 ? "whole" : "share", (long long)dt); out = buf;
-        double last = 1e9; int m = 0, still = 0;
-        for (m = 1; m <= 180 && still < 5; ++m) {
-            for (int64_t n = 0; n * dt < 60000000ll; ++n) { if (which == 0) s.g.step(dt); else if (which == 1) s.w.step(dt); else s.c.step(dt); }
-            const double o = s.over(which);
-            if (m == 2 || m == 10 || m == 30 || m == 60 || m == 120) { std::snprintf(buf, 200, " %d min %.3f", m, o); out += buf; }
-            still = std::fabs(o - last) < 0.0005 ? still + 1 : 0; last = o;
-        }
-        const int64_t err = which == 0 ? s.g.massErrorUm() : which == 1 ? s.w.massErrorUm() : s.c.massErrorUm();
-        std::snprintf(buf, 200, " | %s at %d min: %.4f mm, mass error %lld", still >= 5 ? "still" : "RUNNING", m - 1, last, (long long)err);
-        return out + buf;
-    });
-    for (auto& f : r) std::printf("%s\n", f.get().c_str());
-    std::fflush(stdout);
-}
-TEST(Swe3Tmp, StallTable) {
-    const bool env = gOld5365;
-    gOld5365 = true; StallRun("old"); gOld5365 = false; StallRun("new"); gMix5365 = 1; StallRun("new, mix by dt"); gMix5365 = 0;
-    gOld5365 = env;
-}
-// a load without the remainders beside no load: how far apart the water gets
-TEST(Swe3Tmp, ForgetRemainders) {
-    for (int64_t dt : { 25000, 3125 }) for (int64_t at : { 30, 600 }) {
-        SillCase a; int64_t n = 0;
-        for (; n * dt < at * 1000000; ++n) { a.g.step(dt); a.w.step(dt); a.c.step(dt); }
-        SillCase b = a; b.g.tmpForget(); b.w.tmpForget(); b.c.tmpForget();
-        int64_t worst[3] = {}, end[3] = {};
-        for (int64_t e = n + 600000000 / dt; n < e; ++n) {
-            a.g.step(dt); a.w.step(dt); a.c.step(dt); b.g.step(dt); b.w.step(dt); b.c.step(dt);
-            for (int q = 0; q < 3; ++q) end[q] = 0;
-            for (int j = 0; j < 3; ++j) for (int i = 0; i < 12; ++i) {
-                end[0] = std::max<int64_t>(end[0], std::abs(a.g.depthUm(i, j) - b.g.depthUm(i, j)));
-                end[1] = std::max<int64_t>(end[1], std::abs(a.w.fillUm(i, j, 0) + a.w.fillUm(i, j, 1) - b.w.fillUm(i, j, 0) - b.w.fillUm(i, j, 1)));
-                end[2] = std::max<int64_t>(end[2], std::abs(a.c.fillUm(i, j, 0) - b.c.fillUm(i, j, 0)));
-            }
-            for (int q = 0; q < 3; ++q) worst[q] = std::max(worst[q], end[q]);
-        }
-        std::printf("[ tmp ] forgotten at %lld s, dt %lld: most apart in 600 s 2D %lld whole %lld share %lld um, at the end %lld %lld %lld\n", (long long)at, (long long)dt,
-            (long long)worst[0], (long long)worst[1], (long long)worst[2], (long long)end[0], (long long)end[1], (long long)end[2]);
-    }
-}
-TEST(Swe3Tmp, Cost) {
-    double ms[2][2] = {};
-    for (int rep = 0; rep < 5; ++rep) for (int old : { 0, 1 }) {
-        gOld5365 = old != 0;
-        Config c2; c2.nx = 256; c2.ny = 256; c2.cellMm = 1000; c2.manningE4 = 300;
-        Grid g(c2);
-        for (int j = 0; j < 256; ++j) for (int i = 0; i < 256; ++i) g.setDepthUm(i, j, 1000000 + (i * 7 + j * 13) % 97 * 3000);
-        Cells c(C3(48, 48, 8));
-        c.fillToLevelUm(5500000);
-        for (int j = 0; j < 48; ++j) for (int i = 0; i < 48; ++i) c.setFillUm(i, j, 5, 300000 + (i * 7 + j * 13) % 97 * 3000);
-        auto t = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
-        double a = t(); for (int k = 0; k < 40; ++k) g.substep(10000);
-        double b = t(); for (int k = 0; k < 40; ++k) c.substep(10000);
-        double e = t();
-        auto keep = [&](double& m, double v) { if (rep == 0 || v < m) m = v; };
-        keep(ms[old][0], (b - a) / 40); keep(ms[old][1], (e - b) / 40);
-    }
-    std::printf("[ tmp ] ms per substep, 1 thread, best of 5: 2D 65536 columns %.3f new %.3f old; 3D 18432 cells %.3f new %.3f old\n", ms[0][0], ms[1][0], ms[0][1], ms[1][1]);
-}
-TEST(Swe3Tmp, SettledLakesSleep) {
-    const bool env = gOld5365;
-    for (int old : { 1, 0 }) {
-    gOld5365 = old != 0;
-    std::vector<std::future<void>> rs;
-    for (int bump : { 1000, 50000 }) for (int kind : { 0, 1, 2 }) rs.push_back(std::async(std::launch::async, [=] {
-        Config c2; c2.nx = 32; c2.ny = 32; c2.cellMm = 1000; c2.manningE4 = 300; c2.tileSize = 8;
-        Grid g(c2);
-        Cells c(C3(12, 24, 3));
-        if (kind == 0) { g.fillToLevelUm(1000000); g.setDepthUm(10, 10, 1000000 + bump); }
-        else {
-            if (kind == 2) for (int j = 0; j < 24; ++j) for (int i = 0; i < 12; ++i) c.setShareUm(i, j, 0, (i * 7 + j * 5) % 11 * 50000);
-            c.fillToLevelUm(1500000);
-            c.setFillUm(5, 5, 1, 500000 + bump);
-        }
-        for (int m = 1; m <= 30; ++m) {
-            for (int n = 0; n < 2400; ++n) { if (kind == 0) g.step(25000); else c.step(25000); }
-            if (m != 1 && m != 5 && m != 15 && m != 30) continue;
-            int64_t lo = INT64_MAX, hi = 0, v = 0;
-            if (kind == 0) for (int q = 0; q < 1024; ++q) { lo = std::min<int64_t>(lo, g.depthUm(q % 32, q / 32)); hi = std::max<int64_t>(hi, g.depthUm(q % 32, q / 32)); v = std::max<int64_t>(v, std::llabs(g.qxE9(q % 32, q / 32))); }
-            else for (int q = 0; q < 288; ++q) { lo = std::min<int64_t>(lo, c.fillUm(q % 12, q / 12, 1)); hi = std::max<int64_t>(hi, c.fillUm(q % 12, q / 12, 1)); for (int k = 0; k < 2; ++k) for (int a = 0; a < 3; ++a) v = std::max<int64_t>(v, std::llabs(c.velE9(q % 12, q / 12, k, a))); }
-            std::printf("[ tmp ] %s lake kind %d, bump %d um, %2d min: awake %d of %d, surface range %lld um, speed %lld e-9\n", old ? "old" : "new", kind, bump, m,
-                        kind == 0 ? g.awakeTiles() : c.awakeRows(), kind == 0 ? 16 : 24, (long long)(hi - lo), (long long)v);
-        }
-    }));
-    for (auto& f : rs) f.get();
-    }
-    gOld5365 = env;
 }
 
 // Measured for the seam slice, not a gate on the depth: a stream on a slope in 3D cells with shares beside the 2D grid on the

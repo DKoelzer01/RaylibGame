@@ -12,8 +12,7 @@
 #include <thread>
 
 namespace swe {
-bool gOld5365 = std::getenv("OLD5365") != nullptr; // TEMPORARY
-int gMix5365 = 0; // TEMPORARY: 1 = the 3D velocity mix scaled by dt / 25 ms
+
 namespace {
 
 using i128 = __int128;
@@ -565,8 +564,7 @@ void Grid::substep(int64_t dtUs) {
     kPress = (((i128)981 * dtUs) << kScale) / ((i128)100 * dx);
     // Transfer: T(um) = q(E9) 1e-9 dt 1e-6 / (dx 1e-3) * 1e6 = q dt / (1e6 dx)
     kT = ((i128)dtUs << kScale) / ((i128)1000000 * dx);
-    static const char* sweep = std::getenv("FED5365"); // TEMPORARY: um per s * 1000
-    qFed = std::max<int64_t>(1, (sweep ? std::atoll(sweep) : 1000) * dx / 1000);
+    qFed = std::max<int64_t>(1, (int64_t)kFilmFedUmPerS * dx);
     kFric = 981ll * dtUs * cfg.manningE4 * cfg.manningE4;
 
     const int64_t tB = prof ? NowNs() : 0;
@@ -700,7 +698,6 @@ void Grid::passMomentum(int t) {
     // (#5365) q's transfer in whole um; what the rounding leaves over stays in r for the face's next substep. A face
     // that carries nothing forgets it. |r| <= 1/2 um, so a transfer never runs against q.
     auto whole = [&](int64_t q, int16_t& r) -> int32_t {
-        if (gOld5365) return (int32_t)RoundShift(kT * q);
         if (q == 0) { r = 0; return 0; }
         const i128 v = kT * q + (i128)r * ((i128)1 << (kScale - kRemBits));
         const int64_t T = RoundShift(v);
@@ -851,10 +848,9 @@ void Grid::passColumns(int t) {
             int64_t d = h[k];
             if (d > 0) smax = std::max(smax, colSpeed(k, i, j));
             // (#4903) water moved through the column (see dryFilms). Not its velocity: a stalled sheet keeps one that moves
-            // nothing. A skipped tile's columns moved none. (#5365) Nor a transfer that is only a face's remainder adding up:
-            // a stopped sheet creeps on that way for an hour, 1 um now and then, and would never dry
+            // nothing, nor a flow under kFilmFedUmPerS. A skipped tile's columns moved none
             const size_t w = (size_t)j * sx + i;
-            if (!gOld5365 ? std::max({ Abs64(qx[w]), Abs64(qx[w + 1]), Abs64(qy[k]), Abs64(qy[k + nx]) }) >= qFed : (tx[w] | tx[w + 1] | ty[k] | ty[k + nx]) != 0) fed[k] = 1;
+            if (std::max({ Abs64(qx[w]), Abs64(qx[w + 1]), Abs64(qy[k]), Abs64(qy[k + nx]) }) >= qFed) fed[k] = 1;
         }
     tileSpeed[t] = smax;
     if (changed) active[t] = 1;
@@ -1541,8 +1537,8 @@ TEST(SweFilm, ThinFilmsDryAsleep) {
 }
 
 // A sheet spreading from a small source on a flat bed or a 1 mm/m slope: nothing dries in the 1 to 10 minutes it is
-// fed, whatever the sheet's depth. Once the source stops, less than 1/2 um a substep
-// moves in it soon, which feeds nothing, and it dries completely.
+// fed, whatever the sheet's depth. Once the source stops, its flow falls under
+// kFilmFedUmPerS, which feeds nothing, and it dries completely.
 TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
     struct S { int64_t rate; int secs, slopeUm; };
     for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 600, 0 }, S{ 16667, 600, 1000 }, S{ 1000000, 60, 1000 } }) {
