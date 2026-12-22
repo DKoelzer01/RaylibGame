@@ -179,13 +179,16 @@ namespace {
     }
     // (#1613) A player holding RMB on the anvil with a smith's hammer of that head in hand (the check and the wear are the
     // game's: BuildTool_StrikeAnvil); the tool held before is held again after. A refusal is said once and retried (the
-    // anvil's view lags a tick behind a new job); a lasting one times the step out.
+    // anvil's view lags a tick behind a new job); a lasting one times the step out. Like the held RMB (ptaction.cpp) a strike
+    // lands at most every 0.45 s: one a frame wore the stone hammer out before the head was finished (#5162).
     bool StrikeWith(const std::string& hammerHead) {
+        static double nextStrike = 0.0;
+        if (GetTime() < nextStrike) return true; // between strikes: the step still collects
         const std::string cls = heldClass, mat = heldMaterial;
         if (!Hold("tool_hammer", hammerHead)) return false;
         const AnvilStrike r = BuildTool_StrikeAnvil(body->id, plot->id, parts["anvil"]);
         if (!cls.empty() && cls != "tool_hammer") Hold(cls, mat);
-        if (r == AnvilStrike::Ok) return true;
+        if (r == AnvilStrike::Ok) { nextStrike = GetTime() + 0.45; return true; }
         static std::set<std::string> said;
         if (said.insert(hammerHead + (r == AnvilStrike::NoHammer ? ":none" : ":weak")).second)
             printf("bench: progression: the anvil refused a %s hammer (%s)\n", hammerHead.c_str(), r == AnvilStrike::NoHammer ? "no hammer" : "too weak");
