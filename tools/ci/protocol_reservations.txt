@@ -110,4 +110,4 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 151 | fix/dig-tier-2788 | #2788 | MsgTerrainEdit carries maxTier, a spell dig's pickaxe tier limit (149 #5327's, 150 feat/contraption-bearing-3839's)
 153 | magic/ritual-join-request-5443 | #5443 | RitualRequest and RitualResult (NetMsg 89, 90): a joined player's ritual judged and run by the server (150 is #5420's, 151 #2788's, 152 #5449's)
 154 | fix/cave-block-point-5450 | #5450 | alcoves carved in single samples (collision) as in the mesh; no layout change (150, 152 and 153 are held by open PRs; 151 is on staging)
-159 | fix/collision-lattice-5412 | #5412 | collision reads the mesh's height lattice; no layout change (155-158 are held by open PRs and branches)
+163 | fix/collision-lattice-5412 | #5412 | collision reads the mesh's height lattice; no layout change (155-162 are held by open PRs and branches)
