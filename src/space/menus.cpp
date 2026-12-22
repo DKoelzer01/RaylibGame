@@ -590,8 +590,8 @@ void Settings_FillMin(GameSettings& s) {
     s.terrainDetail = 0;     // Low
     s.shadowQuality = 0;     // Low
     s.antiAliasing = 0;      // Off: no MSAA, FXAA or TAA
-    s.renderScale = 50;      // the menu's smallest
-    s.grass = false;         // decorative only. `foliage` stays: off would hide trees, bushes and stones too (user, #5170)
+    s.renderScale = 100;     // full resolution (ruling, #5170)
+    s.grass = false;         // decorative only; trees, bushes and stones are harvestable and always drawn (#5170)
     s.cameraSmoothing = 0;   // Off
 }
 
@@ -610,8 +610,7 @@ bool Settings_MinPreset() {
 void Settings_ApplyGraphics() {
     GameSettings s = settings;
     if (Settings_MinPreset()) Settings_FillMin(s);
-    foliageEnabled = s.foliage;
-    grassEnabled = s.grass;
+    grassEnabled = s.foliage && s.grass; // (#5170) grass only: foliageEnabled (bench --no-foliage) is not a player option
     { int sq = s.shadowQuality; if (const char* e = getenv("RAYLIBGAME_SHADOW_QUALITY"); e && e[0]) sq = atoi(e); Scene_SetShadowQuality(sq); } // (#4881) the env var: A/B captures
     { const float kDetail[] = { 2.0f, 2.5f, 2.75f, 3.0f, 4.0f }; lodSettings.detailFactor = kDetail[std::clamp(s.terrainDetail, 0, 4)]; } // #297; (#1610) 2.75: Balanced
     lodSettings.preloadRadius = s.terrainDetail == 0 ? 150.0f : 300.0f; // #302 (user 2026-11-15): Low keeps a smaller spawn ring (VRAM)
@@ -1017,12 +1016,24 @@ MenuResult Menu_Pause() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 TEST(Settings, TheMinimumPresetIsEveryQualityOptionAtItsLowest) { // (#5170)
-    GameSettings s; s.terrainDetail = 4; s.antiAliasing = 4; s.fov = 90.0f; s.volume = 0.7f; s.vsync = false;
+    GameSettings s; s.terrainDetail = 4; s.shadowQuality = 2; s.antiAliasing = 4; s.renderScale = 50; s.fov = 90.0f; s.volume = 0.7f; s.vsync = false;
     Settings_FillMin(s);
-    EXPECT_EQ(s.terrainDetail, 0); EXPECT_EQ(s.shadowQuality, 0); EXPECT_EQ(s.antiAliasing, 0);
-    EXPECT_EQ(s.renderScale, 50); EXPECT_EQ(s.cameraSmoothing, 0); EXPECT_FALSE(s.grass);
-    EXPECT_TRUE(s.foliage); // trees, bushes and stones stay
+    EXPECT_EQ(s.terrainDetail, 0); EXPECT_LT(s.shadowQuality, 2); EXPECT_EQ(s.antiAliasing, 0);
+    EXPECT_EQ(s.renderScale, 100); EXPECT_EQ(s.cameraSmoothing, 0); EXPECT_FALSE(s.grass);
+    EXPECT_TRUE(s.foliage); // the player's option is left alone
     EXPECT_EQ(s.fov, 90.0f); EXPECT_EQ(s.volume, 0.7f); EXPECT_FALSE(s.vsync); // not quality options
+}
+TEST(Settings, TheFoliageOptionHidesOnlyGrass) { // (#5170) trees, bushes and stones follow foliageEnabled
+    const GameSettings saved = settings;
+    const auto savedLod = lodSettings;
+    const int savedShadows = Scene_ShadowQuality();
+    const bool savedGrass = grassEnabled, savedFoliage = foliageEnabled;
+    foliageEnabled = true; settings.foliage = false;
+    Settings_ApplyGraphics();
+    EXPECT_TRUE(foliageEnabled);
+    EXPECT_FALSE(grassEnabled);
+    settings = saved; Settings_ApplyGraphics();
+    lodSettings = savedLod; Scene_SetShadowQuality(savedShadows); grassEnabled = savedGrass; foliageEnabled = savedFoliage;
 }
 TEST(Settings, GrassIsOnByDefault) { EXPECT_TRUE(GameSettings{}.grass); } // (#5170)
 TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }

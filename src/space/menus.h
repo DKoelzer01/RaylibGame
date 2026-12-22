@@ -42,7 +42,7 @@ struct GameSettings {
     int subtitles = 1;              // (#1244) sound subtitles: 0 off, 1 important (default, user decision), 2 all. Audio v2 only
     int llmMode = 0; // (#3116) in-game LLM: 0 off (default), 1 cpu, 2 gpu; step-1 stub, stored and loaded only
     bool foliage = true;
-    bool grass = true;              // (#5170) grass tufts. No menu row, not in settings.txt: the minimum preset turns it off
+    bool grass = true;              // (#5170) no menu row, not in settings.txt: the minimum preset turns it off (`foliage` is the player's grass option)
     int fpsCap = 0;                 // (#1624) frames a second at most; 0: uncapped (VSync, when on, holds it to the monitor)
     bool vsync = true;              // no tearing (caps at the monitor's refresh rate)
     bool showFps = false;           // the FPS counter, on every screen (#572)

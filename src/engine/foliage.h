@@ -27,8 +27,8 @@ constexpr int kGrassPackedBytes = 16; // (#1603) the GPU form: half-float positi
 constexpr float kGrassPerSquareMetre = 7.0f;
 constexpr int kGrassVariants = 3;            // sparse tuft, clump, dense clump (foliage.cpp)
 inline float kGrassDrawDistance = 100.0f;    // fully faded out by here (m); --grass-dist
-extern bool foliageEnabled;  // draw foliage (bench: --no-foliage)
-extern bool grassEnabled;    // (#5170) the grass tufts alone; trees, bushes and stones follow foliageEnabled
+extern bool foliageEnabled;  // draw grass, trees, bushes and stones; off only by the bench's --no-foliage
+extern bool grassEnabled;    // (#5170) the grass tufts alone: the player's Foliage option and the minimum preset
 
 void ScatterGrass(const DensityField& field, ChunkMeshData& out); // worker thread
 
