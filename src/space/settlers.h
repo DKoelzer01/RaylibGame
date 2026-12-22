@@ -14,4 +14,6 @@ SettlerGoals Settler_Goals(const Plot& plot);
 // The goals of the body's first plot, as src/space/animals.cpp:423 walks body.plots->plots, cached on the address
 // of `body` and rebuilt when that plot's cells.size() changes. Empty vectors when the body has no plot.
 const SettlerGoals& Settler_GoalsFor(const Planetoid& body);
+// Drops that cache (another world may reuse a body's address); references Settler_GoalsFor returned are then invalid.
+void Settler_GoalsReset();
 #endif // SETTLERS_H
