@@ -1699,6 +1699,7 @@ TEST(NetClientDamage, VictimNumbersSplitAndTurnedAsideFloatNothing) {
 // (#3391) The host's dealt amount replaces the prediction; only a shot starts a hit-stop; a resisted hit records 0.
 TEST(NetClientDamage, HitResultSetsDealtDamageAndFloatsTheHostsNumber) {
     Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body.netId = 4242; // findNet looks bodies up by it (#317); a bare test body has none
     const bool saved = settings.damageNumbers; settings.damageNumbers = true;
     SurvivalState sv; sv.lastDealtDamage = 20.0f; sv.lastDealtAt = -5.0;
     MsgHitResult m; m.body = body.netId; m.pos = DVec3{ 0, 60000, 0 }; m.dealt = 6.0f; m.extraDealt = 2.0f; m.flags = kNetHitCrit;
