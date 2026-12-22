@@ -1,6 +1,6 @@
 ---
 id: water.gotcha-swe-gates-live-in-code
-title: Where each S0 shallow-water gate is asserted in code, and why none may be DISABLED_ or loosened
+title: Where the S0 shallow-water gates are asserted in code, and which one is not
 kind: gotcha
 area: water
 topics: [swe, tests, gates]
@@ -12,7 +12,7 @@ verified: 2026-12-22 9d9b1628 kb-factcheck
 status: draft
 ---
 
-# Where each S0 shallow-water gate is asserted in code, and why none may be DISABLED_ or loosened
+# Where the S0 shallow-water gates are asserted in code, and which one is not
 
 The S0 (#4176) shallow-water gates live in code (one exception: the 8 ms budget, below), not in a gate table in the repo
 docs; this card only says where the main ones are.
@@ -33,8 +33,10 @@ Legend: `swe.cpp` / `swe3d.cpp` / `swe_scenes.cpp` mean `src/engine/...`; `bench
   `SweScenes.HashesOneFourEight` (swe_scenes.cpp); `SweReach.A_SpongeMassExactThreads`,
   `SweReach.D_AllThreeHashesAndTiming` (swe_reach.cpp); the bench D pass (thread list kThreads).
 - **Seam step**: the time-averaged MeanStepUm gate and the bounded instantaneous worstStepUm in the SweScenes scene
-  tests E to H (swe_scenes.cpp; the `SweScenesAuto.*` tests apply them to the automatic box). debug_3d checks the seam
-  ledger, not the step.
+  tests E to H (swe_scenes.cpp). On the automatic box `SweScenesAuto.E_WaterfallIntoPool` and
+  `SweScenesAuto.H_UBendBetweenPools` assert both; `SweScenesAuto.G_TwoStoreyFloodStudy` asserts only a time-averaged
+  one (worst still interval). debug_3d checks the seam ledger, not the step.
+- **Currents follow bends**: `SweReach.A_CurrentsFollowBendsEddyBehindPier` (swe_reach.cpp).
 - **Per-tick CPU budget** (under 8 ms per 25 ms tick at -O3): NOT asserted. The bench report step notes the figure and
   asserts only a loose guard of 100 ms; `SweReach.D_AllThreeHashesAndTiming` only prints its timing. Timing comes from
   swe::RunBenchD / swe::BenchDReport in swe_reach.cpp.

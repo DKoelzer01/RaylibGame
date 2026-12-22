@@ -38,12 +38,11 @@ kind)` returns at least 0.5 m^3 and pours the kind the bucket holds. Crude oil i
 items (the bucket-only ruling is not applied to oil: `water.decision-bucket-only`).
 
 **Lava + water.** Done on the host, not in the kernels (no parity risk): `CrustLava` (called first in `Fluid::Update`)
-scans the published snapshot every 0.5 s of **wall time** (`GetTime()`), finds cells of the kind named "lava" with a
+scans the published snapshot every 20 fluid ticks (`gCrustTicks`; 0.5 s at 40 Hz, not wall time), finds cells of the kind named "lava" with a
 face neighbour holding at least a film limit of water (`kindMinSpread[0]`), and applies up to 24 terrain edits a pass
 that fill the cell with `VoxelMaterial::Basalt` (radius 0.55 cell). The ruling on #1469 says "a new Obsidian terrain
 material"; `obsidian` exists only as an item and an ore (`resources/data/items.txt`, `ores.txt`), not as a
-`VoxelMaterial`. Basalt is the placeholder until that material exists (`water.decision-bucket-only`). The wall-clock
-scan is a trap for tests: `water.gotcha-crust-lava-wall-clock`.
+`VoxelMaterial`. Basalt is the placeholder until that material exists (`water.decision-bucket-only`).
 
 **Drawing.** Water keeps its own look (`fluidColors[0].a = 0`); other kinds use their colour, opacity and glow.
 

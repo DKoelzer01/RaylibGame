@@ -4,7 +4,7 @@ title: Column flow left a dry cell its old kind and lava turned to rock (and wha
 kind: gotcha
 area: water
 topics: [fluids, kinds, lava, column-flow]
-sources: [src/engine/fluidkernel.cpp:Pass::colApply, src/engine/fluidkernel.cpp:Pass::kindFor, src/engine/fluid.cpp:CrustLava, "#2291", "PR #2292"]
+sources: [src/engine/fluidkernel.cpp:Pass::colApply, src/engine/fluidkernel.cpp:Pass::kindForColumn, src/engine/fluid.cpp:CrustLava, "#2291", "PR #2292"]
 paths: [src/engine/fluidkernel.cpp, src/engine/fluid.cpp]
 confidence: doc-derived
 supersedes: [water.deadend-lava-spread-limit]
@@ -15,13 +15,14 @@ Symptom (PR #2292 (column-pair water flow on by default)): lava scenarios lost t
 0.014 of 0.3 m^3 left after 12 s.
 
 Cause: a dry cell filled through the column pass kept its **stale kind** (water, 0); only the face rules took
-the kind from the fullest side neighbour (`Pass::kindFor`). The lava puddle grew a rim of water-kind films, and
+the kind from a side neighbour. The lava puddle grew a rim of water-kind films, and
 `CrustLava` (lava beside water -> rock) ate it.
 
 Ruled out first (#2291 comments, 2026-11-30): the missing spread limit in the column pass plus evaporation. 
 viscosity and spread limit, and `RAYLIBGAME_FLUID_NOEVAP=1`, changed nothing; with the crust rule off 0.298 m^3 stayed.
 
-Fix in place: the column apply sets the kind from `kindFor`, both kernels; `CrustLava`
+Fix in place: a dry cell that takes water in the column apply gets the kind of an overflow from below if that
+differs from its old kind, else `Pass::kindForColumn` (side neighbours at its row, then below, then above); `CrustLava`
 needs water of at least `kindMinSpread[0]`. Guard: `FluidKernel.ViscousKindKeepsItsVolumeUnderColumnFlow`.
 
 What to do: a kernel path filling an empty cell sets its kind from the giver. For "fluid disappears", separate

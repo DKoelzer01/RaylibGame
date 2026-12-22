@@ -21,6 +21,7 @@ Whitebox-testing the CPU kernel from the GoogleTest blocks in `src/engine/fluidk
   g.a.data(), g.b.data() };` calls `headNow`/`headPrev`/the pass helpers directly (RunPass: pass 0 reads `g.a`,
   writes `g.b`).
 - First-substep trap (pressure pass): on a fresh grid every `pr` entry is 0. `headPrev` reads that 0 for a processed
-  cell and falls back to the cell's own surface only for an unprocessed one, so `headNow` answers differently for a
-  full cell beside processed or unprocessed neighbours - pin expectations against the `pr` and `processed` state the
+  cell and falls back to the cell's own surface only for an unprocessed one. For a full cell the difference comes from
+  the same-kind neighbour ABOVE: a full unprocessed one gives 255 + 255, a processed one 0 + 255. Side (capped cells
+  only) and below neighbours stay under the starting 255. Pin expectations against the `pr` and `processed` state the
   test creates.

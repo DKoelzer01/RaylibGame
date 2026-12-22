@@ -19,8 +19,7 @@ All run on the planet, so never on the null-GL shards.
   Nightly list; `scenario_map.txt` names it for `src/engine` fluid changes. Known failure: the sleep check
   (#2631).
 - `fluid/flow-meter` (tags `water`, `planet`, `local`; `RAYLIBGAME_FLUID_LOCKSTEP=0`): a 1 m^3/s `Fluid::AddSource`
-  at the head of a 20 m trench. After 60 s of fluid time `Fluid::FlowAt` along the trench is 0.6-1.4 m^3/s; in GPU
-  mode a steady brick is found between 30 and 55 s and wakes after a 3 m^3 pour.
+  at the head of a 20 m trench. After 60 s of fluid time `Fluid::FlowAt` along the trench is 0.6-1.4 m^3/s.
 - `fluid/spring` (tags `fluid`, `water`, `planet`): the nearest spring within 10 km, 30 s at `Fluid::SetSpeed(6)`.
   Asserts a source, total volume > max(0.5, 2 x cell size) m^3, share within 3 m of the spring < 0.6.
   Quarantined: full tier.
