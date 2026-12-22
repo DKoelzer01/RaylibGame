@@ -12,6 +12,7 @@
 #   family <perk> <id>                           the keystone family (default: the skill)
 #   legacy_skill <old> <new>                     an old save's skill id: its XP pours into the new one
 #   legacy_perk <old> <new>                      an old save's perk id: its rank lands on the new one
+#   synergy <id> <skill a> <skill b> <level> "<name>" "<text>"   on while both skills are at <level>; its "effect" lines add to the stat
 # Tiers are 1-6, opening at skill level 1, 15, 30, 50, 75 and 99; infinite perks open at 100, and an infinite perk's effect
 # value is its max bonus (bonus = max x (1 - 0.97^rank)).
 
@@ -344,3 +345,14 @@ ability_def haymaker knives_unarmed 25 9.0 heavy 1.5 3.0
 ability_def shield_charge shields 30 10.0 rush 2.0 0.6
 ability_def leap polearms 20 8.0 leap 6.0
 
+
+# ---- Synergy perks (#3362, user 2026-12-21): both skills at 30+. No point cost. All numbers GUESS. ----
+synergy phalanx polearms shields 30 "Phalanx" "Shields stop 5% more of a blocked hit; polearm poise damage +15%"
+effect phalanx shields_block 0.05
+effect phalanx polearms_poise 0.15
+synergy juggernaut blunt armour 30 "Juggernaut" "Blunt poise damage +15%; armour load costs 10% less stamina"
+effect juggernaut blunt_poise 0.15
+effect juggernaut armour_load -0.10
+synergy skirmisher knives_unarmed thrown 30 "Skirmisher" "Knife, unarmed and thrown damage +8%"
+effect skirmisher knives_unarmed_damage 0.08
+effect skirmisher thrown_damage 0.08
