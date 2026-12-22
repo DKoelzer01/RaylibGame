@@ -1,11 +1,11 @@
 ---
 id: progression.recipe-oracle-search
-title: Finding surface clay and ore in a test: the DigClay / FindOre pattern
+title: "Finding surface clay and ore in a test: the DigClay / FindOre pattern"
 kind: recipe
 area: progression
 topics: [tests, oracle, terrain]
-sources: ["tests/progression_test.cpp (Offset, DigClay, FindOre)", "src/engine/inventory.h:OreKindOf"]
-paths: [tests/progression_test.cpp, src/engine/inventory.h]
+sources: ["src/space/progression_test.cpp (Offset, DigClay, FindOre)", "src/engine/inventory.h:OreKindOf"]
+paths: [src/space/progression_test.cpp, src/engine/inventory.h]
 confidence: session-claim
 supersedes: []
 verified: 2026-12-10 92d03199 kb-review (unverified: line ranges not re-read)
