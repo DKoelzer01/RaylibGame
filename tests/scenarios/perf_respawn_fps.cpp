@@ -19,18 +19,18 @@ namespace {
 constexpr int kDeaths = 3;
 constexpr float kAway = 4000.0f;                    // m from the start
 constexpr double kWindow = 15.0;                    // s timed
-struct State { BudgetFrames frames; BudgetSettle settle; Vector3 fwd{}; int deaths0 = 0; } S;
+struct State { BudgetFrames frames; BudgetSettle settle; Vector3 fwd{}; DVec3 home{}; int deaths0 = 0; } S;
 
 // One window of the start's view. settle: wait for an idle world first (else: from the first frame, the recovery itself).
 void Window(ScenarioDef& s, const std::string& label, bool settle) {
     if (settle)
         s.step(label + ": settle", kBudgetSettleCap + 5.0, [](ScenarioCtx& c) {
-            player.forward = S.fwd;
+            player.forward = c.body->dirToWorld(S.fwd);
             c.waitingFor("the world to settle");
             return S.settle.done(c);
         });
     s.step(label + ": measure", kWindow + 10.0, [label](ScenarioCtx& c) {
-        player.forward = S.fwd;
+        player.forward = c.body->dirToWorld(S.fwd);
         survival.health = survival.oxygen = survival.food = 100.0f;
         S.frames.frame();
         c.waitingFor("the timed window");
@@ -66,7 +66,8 @@ SCENARIO("perf/respawn-fps") {
         survival.hasBed = false;
         player.flyMode = false;
         player.spawnOn(c.world, *c.body, c.spawnDirWorld());
-        S.fwd = player.forward;
+        S.fwd = c.body->dirToLocal(player.forward);
+        S.home = c.body->toLocalD(player.position);
         return true;
     });
     Window(s, "before", true);
@@ -97,6 +98,7 @@ SCENARIO("perf/respawn-fps") {
             c.waitingFor("the respawn");
             if (survival.dead) return false;
             c.gt("deaths counted", survival.deaths - S.deaths0, 0.0);
+            c.lt("respawned at the start: m off", (c.body->toLocalD(player.position) - S.home).length(), 10.0);
             return true;
         });
         Window(s, "death " + n + " recovery", false);
@@ -106,7 +108,7 @@ SCENARIO("perf/respawn-fps") {
         for (const char* name : { "first SaveWorld", "second SaveWorld" }) {
             const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric
             c.check(std::string(name) + " ok", SaveWorld(c.world));
-            c.metric(name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), "ms");
+            c.metric(name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), "ms"); // wall-clock: a timing metric
         }
         return true;
     });
