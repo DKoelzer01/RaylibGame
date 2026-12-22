@@ -16,6 +16,7 @@
 #include "magicsight.h"
 #include "potions.h"
 #include "armour.h"
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <unordered_map>
@@ -61,6 +62,18 @@ void CastGate_Result(CastGate& g, const MsgCastResult& m, double now);
 void CastGate_MagicState(CastGate& g);                              // the server's pool arrived: nothing is pending
 bool CastGate_Winding(const CastGate& g, double now, float& fraction); // the bar: shown, and its fill 0..1
 
+// (#339) Which pongs feed the client's world clock: those near the best round trip of the last kWindow, so a resent or stalled
+// one is skipped (it makes the trip lopsided, NTP-style). (#2708) A link that got slower is followed again within kWindow pongs.
+struct NetClockFilter {
+    static constexpr int kWindow = 8;
+    double rtt[kWindow] = {}; // ms
+    int heard = 0;
+    bool Use(double ms) {
+        rtt[heard++ % kWindow] = ms;
+        return ms <= *std::min_element(rtt, rtt + std::min(heard, kWindow)) * 1.25 + 5.0;
+    }
+};
+
 struct NetClient {
     enum class State { Idle, Connecting, AwaitingWelcome, Joined, Rejected, Closed };
     State state = State::Idle;
@@ -80,7 +93,7 @@ struct NetClient {
     int voiceMsgs = 0;                   // (#3134) voice frames heard
     uint32_t voiceSeq = 0;               // (#3134) the seq of the last voice frame sent
     double clockError = 0.0, worstClockError = 0.0; // #339: the server's world time (pong + half the round trip) minus ours, s
-    double rttFloor = -1.0;                      // #339: the best recent round trip (ms): pongs far above it (a resend, a stall) are skipped
+    NetClockFilter clockFilter;
     double started = 0.0, lastHeard = 0.0, lastPing = -1.0;
     uint32_t pingSeq = 0;
     // Movement (#327)

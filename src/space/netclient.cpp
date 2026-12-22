@@ -239,9 +239,7 @@ namespace {
                 if (!NetRead(r, p)) return;
                 c.rttMs = (GetTime() - p.clientTime) * 1000.0; c.serverTick = p.serverTick; ++c.pongs;
                 { // #339: keep following the server's world clock (slewed: the sky never jumps); a host's own clients only measure it
-                    // Only pongs near the best recent round trip: a resent or stalled one makes the trip lopsided (NTP-style).
-                    c.rttFloor = c.rttFloor < 0.0 ? c.rttMs : std::min(c.rttMs, c.rttFloor + 2.0);
-                    if (c.rttMs > c.rttFloor * 1.25 + 5.0) return;
+                    if (!c.clockFilter.Use(c.rttMs)) return;
                     const double est = p.worldTime + 0.0005 * c.rttMs;
                     ++c.clockPongs; c.clockError = est - WorldTime(); if (c.pongs > 1) c.worstClockError = std::max(c.worstClockError, std::abs(c.clockError));
                     if (gNetRole == NetRole::Client) WorldTime_Follow(est);
@@ -1859,5 +1857,15 @@ TEST(NetClientFlare, TheServersFlareThrowSpawnsAReplica) {
     NetWriter wr; NetWrite(wr, m); NetMessage msg; msg.data = wr.bytes; OnMessage(c, msg);
     EXPECT_EQ(Flares_Count(), 1);
     Flares_Clear();
+}
+
+// (#2708) The old filter's floor rose 2 ms a pong: a link going from 30 to 570 ms left the clock unfollowed for over 200 pongs.
+TEST(NetClockFilter, SkipsAStallAndFollowsASlowerLink) {
+    NetClockFilter f;
+    for (int i = 0; i < 20; ++i) EXPECT_TRUE(f.Use(30.0));
+    EXPECT_FALSE(f.Use(900.0)); // one stalled round trip
+    EXPECT_TRUE(f.Use(32.0));
+    for (int i = 0; i < NetClockFilter::kWindow - 1; ++i) EXPECT_FALSE(f.Use(570.0)) << i;
+    EXPECT_TRUE(f.Use(570.0));
 }
 #endif
