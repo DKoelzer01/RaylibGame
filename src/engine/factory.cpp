@@ -4375,7 +4375,7 @@ void Factory::MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody
 
 void Factory::DropPlot(uint64_t body, uint32_t plot) {
     std::lock_guard<std::mutex> q(queueMutex);
-    std::erase_if(layoutQueue, [&](const LayoutMsg& L) { return L.body == body && L.plot == plot; }); // a queued layout would make it again
+    layoutQueue.erase(std::remove_if(layoutQueue.begin(), layoutQueue.end(), [&](const LayoutMsg& L) { return L.body == body && L.plot == plot; }), layoutQueue.end()); // a queued layout would make it again
     dropPlotQueue.push_back({ body, plot });
 }
 

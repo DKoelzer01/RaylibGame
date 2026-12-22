@@ -270,7 +270,7 @@ bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planeto
     }
     Factory::MoveMachines(v.id, moving.id, parent.id, own.id, c.parts);
     Factory::DropPlot(v.id, moving.id);
-    std::erase_if(world.objects, [&](const auto& o) { return o.get() == &v; });
+    world.objects.erase(std::remove_if(world.objects.begin(), world.objects.end(), [&](const auto& o) { return o.get() == &v; }), world.objects.end());
     c.parts.clear();
     c.vehicleNetId = 0;
     c.state = kContraptionIdle;
@@ -339,7 +339,9 @@ bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out
 
 bool Contraption_Disassemble(Plot& pl, Contraption& c) {
     (void)pl;
-    return std::erase_if(gContraptions, [&](const Contraption& r) { return Key(r) == Key(c) && r.state == kContraptionIdle; }) > 0;
+    for (size_t i = 0; i < gContraptions.size(); ++i)
+        if (Key(gContraptions[i]) == Key(c) && gContraptions[i].state == kContraptionIdle) { gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i); return true; }
+    return false;
 }
 
 const Contraption* Contraption_Find(uint64_t netId, uint32_t plotId, int anchor) {
