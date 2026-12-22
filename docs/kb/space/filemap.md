@@ -8,12 +8,12 @@ sources: [src/space/rocket.h, src/space/station.h, src/space/stationvolumes.h, s
 paths: [src/space/rocket.cpp, src/space/station.cpp, src/engine/bodies.cpp, src/engine/ring.cpp, src/engine/starmath.cpp, tests/scenarios/rocket_frames.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 1b75574b kbs1-g2
 status: reviewed
 ---
 **Game side (`src/space/`)**
 - `rocket.h/.cpp`: the rocket: stats, launch, flight, autopilot, landing, heat, HUD, orbit map (`DrawOrbitMap`), deploy/dock/undock,
-  saves; unit tests `RocketLaunch.*`, `RocketReset.*`.
+  saves; unit tests `RocketLaunch.*`, `RocketReset.*` and other `Rocket...` suites.
 - `station.h/.cpp`: station bodies on Kepler orbits, `Station_Pressurised`, saves; unit tests `StationAir.*`,
   `DockAid.*`.
 - `stationvolumes.h/.cpp`: `Station_FindRooms`, `PartPassesAir`, `Station_CarryPressure`; unit tests `StationRooms.*`.
@@ -37,11 +37,12 @@ status: reviewed
 `ship_parts.txt`; rocket items and recipes in `items.txt`, `recipes.txt`, `research.txt`, `tiers.txt` (Progression's
 files).
 
-**Scenarios (`tests/scenarios/`)**: `rocket_frames.cpp` (all `rocket/*`), `space_luna_walk.cpp`,
+**Scenarios (`tests/scenarios/`)**: `rocket_frames.cpp` (all `rocket/*`, and `space/luna-lander`), `space_luna_walk.cpp`,
+`space_luna_ores.cpp`, `space_orbit_bench.cpp`,
 `space_station_air.cpp`, `space_station_hatch.cpp`, `space_star_eclipse.cpp`, `space_star_year.cpp`;
 `visual_art_rocket.cpp`, `visual_art_rocket_flight.cpp`, `visual_art_station.cpp`, `visual_art_station_doors.cpp`
 (Art's views of this area's parts).
 
 **CI lists:** `tools/ci/scenario_owners.txt` (`^(rocket|space)/ | Space`), `tools/ci/scenario_map.txt` (a change to
 `rocket*`, `orbit*`, `world`, `frames` runs `tag:frames,tag:world`; `station`, `ship_parts`, `suit*` run `tag:frames,tag:craft`), `tools/ci/nightly_scenarios.txt`.
-`docs/queues/space.txt` is the queue.
+`docs/queues/space.txt` is the retired queue (2026-12-08); what is next is in `docs/project/roadmap.md`.

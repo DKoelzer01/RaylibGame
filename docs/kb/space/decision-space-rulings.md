@@ -4,12 +4,12 @@ title: Rulings on stations, docking, vacuum, damage and Ashfall (#1004)
 kind: decision
 area: space
 topics: [decisions, station, docking, vacuum, damage]
-sources: ["#1004", "decisions.md 2026-11-19 to 2026-11-21"]
-paths: [docs/notes/decisions.md]
+sources: ["#1004", "docs/project/design/space.md#Decisions", "decisions.md 2026-12-11"]
+paths: [docs/notes/decisions.md, docs/project/design/space.md]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 1b75574b fact-check
 status: reviewed
 ---
-User, 2026-11-19 (issue #1004, Space decisions; closed): stations come first and are free-floating with dock modules; docking is manual with aids, autopilot docking later (HV tier); vacuum needs a pressure-seal suit module; destroyed parts stay attached but stop working; lightning strikes tall metal; the second planet Ashfall is tier 11.
-Read #1004 and decisions.md "Rulings 2026-11-19 to 2026-11-21" before changing any of these behaviours.
+User, 2026-11-19 (issue #1004, Space decisions; closed): stations come first and are free-floating with dock modules; docking is manual with aids, autopilot docking later (HV tier); vacuum needs a pressure-seal suit module; destroyed parts stay attached but stop working; lightning strikes tall metal; the second planet is Ashfall. Its tier 11 is superseded: it is a first-wave planet, open at T10 (decisions.md 2026-12-11).
+Read #1004 and docs/project/design/space.md "Decisions" before changing any of these behaviours.
