@@ -892,6 +892,18 @@ void Planetoid::draw(const RenderContext& ctx) {
     if (ctx.drawCalls) *ctx.drawCalls += n; // listed (the GPU culls some of them)
 }
 
+// (#4886) The same gates as drawTransparent, minus the ones it checks late (far sphere): an over-report only costs the resolve
+// the frame had before. Water is a chunk with a water mesh that is not fading out, or a height-surface tile of this body.
+bool Planetoid::hasWaterToDraw(const RenderContext& ctx) const {
+    if (!isActive || drawList.empty() || !ctx.waterMaterial) return false;
+    for (const Chunk* ch : drawList) if (ch->waterMesh.vaoId != 0 && !ch->fadeOut) return true;
+    if (ctx.waterSurfaceShader) {
+        const Fluid::SurfaceTiles st = Fluid::GetSurfaceTiles();
+        if (st.tiles) for (const Fluid::SurfaceTile& t : *st.tiles) if (t.body == id) return true;
+    }
+    return false;
+}
+
 void Planetoid::drawTransparent(const RenderContext& ctx) {
     // Every body with water meshes, not only those with a sea (#670: simulated water on the sandbox plane, or poured on a moon,
     // was simulated but never drawn). Chunks without water add nothing.
@@ -4311,6 +4323,31 @@ TEST(BaseBlockCache, StaysBoundedAndEvictsTheLeastRecentlyUsed) {
     EXPECT_TRUE(cache.find(field, NodeKey{ 0, 0, 0, 0 }).base);
     cache.clear();
     EXPECT_EQ(0u, cache.size());
+}
+
+// (#4886) The chunk-mesh half of the SSR resolve's gate (the height-surface tiles need the GPU fluid buffers).
+TEST(WaterToDraw, OnlyAnActiveBodyWithAShownWaterMesh) {
+    auto body = MakeBody({}, {}, 1000.0f);
+    Material material{};
+    RenderContext ctx;
+    ctx.waterMaterial = &material;
+    EXPECT_FALSE(body->hasWaterToDraw(ctx)) << "nothing listed";
+    Chunk dry, wet;
+    body->drawList = { &dry };
+    EXPECT_FALSE(body->hasWaterToDraw(ctx)) << "no water mesh";
+    wet.waterMesh.vaoId = 1; // a stand-in: no GL here, cleared again below
+    body->drawList = { &dry, &wet };
+    EXPECT_TRUE(body->hasWaterToDraw(ctx));
+    wet.fadeOut = true;
+    EXPECT_FALSE(body->hasWaterToDraw(ctx)) << "a node fading out draws no water";
+    wet.fadeOut = false;
+    body->isActive = false;
+    EXPECT_FALSE(body->hasWaterToDraw(ctx));
+    body->isActive = true;
+    ctx.waterMaterial = nullptr;
+    EXPECT_FALSE(body->hasWaterToDraw(ctx));
+    wet.waterMesh.vaoId = 0;
+    body->drawList.clear();
 }
 
 static int kPopSeen = -1;

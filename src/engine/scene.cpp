@@ -1395,7 +1395,14 @@ void Scene::drawScene(int gamestate) {
         {
             static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
             unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
-            const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
+            // (#4886) No water to draw this frame: skip the two full-size blits. The water shaders still get ssrOn = 0.
+            // Far bodies count too: their sea is drawn above with the previous frame's ssrOn (water.fs rayThickness).
+            bool anyWater = false;
+            for (const auto& obj : objects) {
+                const auto* p = dynamic_cast<const Planetoid*>(obj.get());
+                if (p && p->hasWaterToDraw(ctx)) { anyWater = true; break; }
+            }
+            const bool ssr = ssrAllowed && revZ && anyWater && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
             const int on = ssr ? 1 : 0;
             // (#3446) Opacity and tint from the water's thickness (the depth copy here, else the vertex depth). Same switch as the
             // mesher's depth floor (voxel.cpp): RAYLIBGAME_WATER_THICKNESS=0 is the old shading.
