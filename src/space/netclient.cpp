@@ -282,7 +282,7 @@ namespace {
                 Planetoid* p = Planetoid::findNet(t.body);
                 if (!p) return;
                 TerrainEdit e{};
-                e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint;
+                e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint; e.maxTier = t.maxTier;
                 e.carve = (t.flags & 1) != 0; e.fill = (t.flags & 2) != 0; e.box = (t.flags & 4) != 0; e.softOnly = (t.flags & 8) != 0; e.till = (t.flags & 16) != 0; e.unfill = (t.flags & 32) != 0;
                 if (e.box) {
                     e.half = { t.hx, t.hy, t.hz };
@@ -1372,6 +1372,9 @@ void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action) {
 void NetClient_UseItem(NetClient& c, const std::string& item) {
     if (c.state != NetClient::State::Joined || item.empty()) return;
     SendMsg(c, MsgUseItem{ item });
+}
+void NetClient_Study(NetClient& c, const MsgStudy& m) {
+    if (c.state == NetClient::State::Joined) SendMsg(c, m);
 }
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]) { // (#800)
     if (c.state != NetClient::State::Joined || body.empty()) return;
