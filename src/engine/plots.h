@@ -224,6 +224,7 @@ class Plot {
 public:
     PlotSerial serial; // (#4863) which instance this is
     uint32_t id = 0;
+    uint32_t founded = 0;               // (#5422) founding order among players' plots (PlotSet::MarkFounded); 0 = not a player's (generated). Saved
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
     uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
     DVec3 origin;                       // body-local, the corner of cell (0,0,0)
@@ -423,11 +424,20 @@ public:
     // A new plot anchored at a body-local point (up = radial), with this id (multiplayer, #330: a client makes the plot
     // the server made, the same frame from the same float origin). nullptr if the id is taken.
     Plot* createAt(uint32_t id, Vector3 bodyLocal, Vector3 facing = {});
+    // (#5422) A new plot a player founds at a body-local point: createAt with the next id, then MarkFounded.
+    Plot* found(Vector3 bodyLocal, Vector3 facing = {});
+    // (#5422) Give a plot the next founding number (one that has a number keeps it). The number stays with the plot through
+    // release / adopt (launch, land, dock), which change its id. Only the host's numbers count: clients don't get them.
+    static void MarkFounded(Plot& plot);
+    // (#5422) The players' plots of this body, first founded first. Empty plots are left out (save drops them).
+    std::vector<const Plot*> playerPlots() const;
     Plot* adopt(std::unique_ptr<Plot> plot);          // move a plot in (from another body), with a fresh id
     std::unique_ptr<Plot> release(Plot* plot);        // take one out
     int partCount() const;
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
-    void save(FILE* f, uint64_t bodyNetId = 0) const; // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan
+    // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan.
+    // founded (#5422): write the founding numbers; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
+    void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true) const;
     bool load(FILE* f);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
