@@ -1,6 +1,6 @@
 // magic/conjure-tint (#2868): conjured mana fields take their kind's colour. A row of fire, life and storm fields, pictured
 // before and after from one view (shots/before.png, shots/tinted.png); counted: the pixels that changed, by hue. A second
-// view (shots/close-pair.png, no check) shows a fire and a water field 4.5 m apart: the tint is per terrain node, not per field.
+// view (shots/close-pair.png, no check) shows a fire and a water field 4.5 m apart, inside one terrain node's reach.
 #include "scenario.h"
 #include "conjurefield.h"
 #include "mana.h"
