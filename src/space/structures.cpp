@@ -3022,6 +3022,30 @@ TEST(Structures, EnteringARuinNeedsNoBuiltSites) {
     EXPECT_EQ(Structures_EntryAt(body, Vector3Scale(ruin.dir, ground + 100.0f)), SiteEntry::None);
 }
 
+// (#5256) The 8 m ruin limit holds on a 60 km body, where a float acos of the dot reads 0 or 21 m and nothing between.
+TEST(Structures, RuinEntryDistanceHoldsOn60kmBody) {
+    Ensure();
+    Planetoid body("entrytest", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Site ruin = RingSite(*pf, StartOf(*pf, body.seed), 1);
+    ASSERT_TRUE(ruin.any);
+    Vector3 t1, t2; TangentAxes(ruin.dir, t1, t2);
+    int missedInside = 0, enteredOutside = 0;
+    for (int bearing = 0; bearing < 16; ++bearing)
+        for (int metres = 0; metres <= 16; ++metres) {
+            if (metres > 6 && metres < 10) continue; // clear of the limit itself
+            const float a = bearing * PI / 8.0f, r = metres / pf->radius;
+            const Vector3 d = Vector3Normalize(Vector3Add(ruin.dir, Vector3Add(Vector3Scale(t1, cosf(a) * r), Vector3Scale(t2, sinf(a) * r))));
+            const SiteEntry e = Structures_EntryAt(body, Vector3Scale(d, pf->radius + pf->elevation(d)));
+            if (metres <= 6 && e != SiteEntry::Ruin) ++missedInside;
+            if (metres >= 10 && e != SiteEntry::None) ++enteredOutside;
+        }
+    EXPECT_EQ(missedInside, 0);
+    EXPECT_EQ(enteredOutside, 0);
+}
+
 // (#1692) The fragment reveal finds the nearest undiscovered site round a point, skips the tiles already revealed,
 // and is deterministic (the same point gives the same set again).
 TEST(Structures, FragmentRevealsNearestUndiscoveredSite) {
