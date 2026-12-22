@@ -11,7 +11,7 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   - **Self-hosted on deweyserver (GPU, isolated from the LAN):** `--test-terrain-gpu` bit-exactness, headless scenarios
     (fluids, craft, skills, world), the multiplayer server and join tests, the Linux server package, and the headless
     half of the regression (`tools/regression.sh planet --only headless`, #1028; the weekly run, or add `-f regression=headless`).
-    Runs on pushes to staging/develop, nightly (05:00 UTC daily) and the weekly run (Thursday 05:00 UTC, cron 0 5 * * 4, #3902: the nightly
+    Runs on pushes to develop, nightly (05:00 UTC daily) and the weekly run (Thursday 05:00 UTC, cron 0 5 * * 4, #3902: the nightly
     plus the regression shards, the drawing scenarios and the pose twins); the perf budgets only on demand (`-f perf=true`, any
     tier), the GPU state sampler only with `-f gpu_state=true` (#3568); for your own branch, dispatch it: `gh workflow run
     selfhosted.yml -r <branch>` (a newer dispatch on the branch cancels the older run, #2117, so batch your changes). Use it instead of running those tests locally.
