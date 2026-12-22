@@ -135,6 +135,17 @@ public:
     // lip; the river's water reaches its edge.
     struct Fall { Vector3 lip{}, down{}; float drop = 0.0f, top = 0.0f, halfWidth = 0.0f, t = 0.0f, linkLen = 0.0f, poolRadius = 0.0f, poolDepth = 0.0f, depth = 0.0f; }; // t: the lip's fraction along its link of linkLen m; depth: the water's at the lip (m)
     std::vector<Fall> waterfalls() const;
+    // SCRATCH (falls census, not for staging): every link as stored; q = the node's drainage (m^2). Read only.
+    struct CensusPiece { Vector3 a, b; float la, lb, wa, wb, da, db, fallT, q, poolR; bool inLake; int down; };
+    std::vector<CensusPiece> censusPieces() const {
+        std::vector<CensusPiece> out;
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            const auto& p = pieces[i];
+            out.push_back({ p.a, p.b, p.la, p.lb, p.wa, p.wb, p.da, p.db, p.fallT, i < nodeQ.size() ? nodeQ[i] : 0.0f,
+                            p.site >= 0 ? sites[p.site].poolR : 0.0f, p.inLake, downstreamPiece((int)i) });
+        }
+        return out;
+    }
     // (#2528 part 1) Waterfalls near a point: fn once per fall whose lip lies within `reach` body-local
     // metres of `dir` (the per-cell index of forEachPieceNearId), with waterfalls()'s Fall values.
     void forEachFallNear(Vector3 dir, float reach, const std::function<void(const Fall&)>& fn) const;
