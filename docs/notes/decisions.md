@@ -2107,11 +2107,3 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 ## Splat time limit (Planner, 2026-12-22, #3834)
 - Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
   tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.
-
-## Minimum graphics preset: as much off as reasonable (user, 2026-12-22, 16:22 CST, #5604)
-- The minimum preset has SSAO, contact shadows and bloom off, detailed trees to 100 m, terrain anisotropy 1x and Minimal
-  shadows (no sun shadow maps). In the user's words: "as many things off as reasonable for performance's sake".
-- "Minimal" is a shadow level in the Settings menu, and each item has its own switch there. Other defaults are unchanged and
-  existing settings are not overwritten.
-- Render scale stays 1 in the preset (#5170). Turning off more that changes play (creature visibility, light in caves,
-  water you can't read) needs a new question to the user.
