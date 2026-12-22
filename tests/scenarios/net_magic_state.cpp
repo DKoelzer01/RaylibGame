@@ -2,13 +2,16 @@
 // to its owner, whole, when it changes and with the join; it is saved in the player's record and comes back at a rejoin.
 // The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes) with RAYLIBGAME_MAGIC=1. bob joins;
 // the host gives his remote player sight, a pool of 62.5 and three studies of a storm node: his client hears them within
-// 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). An unchanged
+// 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). bob then drinks
+// a potion and studies the rock at his feet over the wire (#5327): the server applies both. An unchanged
 // state (the pool refilling on its own included) is not sent again. bob leaves and joins again: the record brings the same state back with the join.
 #include "scenario.h"
 #include "hostserver.h"
 #include "netclient.h"
 #include "net.h"
 #include "magic.h"
+#include "alchemy.h"
+#include "potions.h"
 #include "world.h"
 #include <algorithm>
 #include <string>
@@ -85,6 +88,29 @@ SCENARIO("net/magic-state") {
         c.waitingFor("3 s of quiet");
         if (c.clock - S.t0 < 3.0) return false;
         c.eq("no further MagicState sent", Host_MagicStatesSent(), S.sentAfterFirst);
+        const uint32_t id = S.bob.welcome.session;
+        c.check("bob has an own state", S.bob.haveOwn);
+        c.check("the host gave bob a night-eye draught", Host_TestGive(id, "potion_night_vision", 1));
+        NetClient_UseItem(S.bob, "potion_night_vision"); // (#5327)
+        const Vector3 feet = S.bob.own.local.toFloat();
+        NetClient_Study(S.bob, MsgStudy{ 2, 0, { feet.x, feet.y, feet.z } });
+        S.t0 = c.clock;
+        return true;
+    });
+    s.step("bob's drink and study are the server's", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        int rocks = 0;
+        for (const auto& [type, n] : S.bob.magic.studied) if (type.rfind("rock:", 0) == 0) rocks += n;
+        const float night = Potion_Left(S.bob.potions, (int)PotionEffect::NightVision);
+        c.waitingFor(TextFormat("rock studies %d, night vision %.1f s", rocks, night));
+        if (!(rocks == 1 && night > 0.0f)) {
+            if (c.clock - S.t0 > 10.0) c.fail("the drink or the study didn't come back within 10 s");
+            return false;
+        }
+        const std::string text = Host_TestMagicText(S.bob.welcome.session);
+        c.check("the server keeps the study", text.find("magic_studied rock:") != std::string::npos);
+        c.check("the server's potion timer runs", text.find("magic_potion 1 ") != std::string::npos);
         NetClient_Disconnect(S.bob);
         S.left = true; S.t0 = c.clock;
         return true;
@@ -102,6 +128,7 @@ SCENARIO("net/magic-state") {
         c.check("sight came back", S.bob2.magic.sight);
         c.between("the pool came back, refilled a little by the server meanwhile", S.bob2.magic.pool, 62.5, 99.0);
         c.eq("the studies came back", Studied(S.bob2), 3);
+        c.check("the potion timer came back", Potion_Left(S.bob2.potions, (int)PotionEffect::NightVision) > 0.0f);
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob2);
         return true;
