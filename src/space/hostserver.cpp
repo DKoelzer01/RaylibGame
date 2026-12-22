@@ -207,6 +207,7 @@ namespace {
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
+        std::string caravanSeen; // (#3700) last MsgCaravanState bytes sent to this client (seq zeroed)
         uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
         int64_t barterCopper = 0;   // (#3781) its copper ledger with the caravan (unsaved, like the local one: no persistent copper yet, #3079)
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
@@ -554,17 +555,12 @@ namespace {
         std::string myBody; DVec3 at{}; Player::NetState ns;
         if (r.player.netState(world, ns)) { if (const Planetoid* b = Planetoid::findNet(ns.body)) myBody = b->name; at = ns.local; }
         MsgGraves m;
-        for (const GraveInfo& g : Combat_GraveList()) if (GraveVisibleTo(g, me, myBody, at)) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); } // (as SendGraves')
+        for (const GraveInfo& g : Combat_GraveList()) if (GraveVisibleTo(g, me, myBody, at)) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); }
         NetWriter w; NetWrite(w, m);
         outBytes.assign((const char*)w.bytes.data(), w.bytes.size());
         return outBytes != r.gravesSeen;
     }
     void SendGravesFor(uint32_t conn, Scene& world, uint32_t session); // (below, with Send)
-    void SendGraves(uint32_t conn) {
-        MsgGraves m;
-        for (const GraveInfo& g : Combat_GraveList()) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); } // (#865: dropped piles too)
-        SendMsg(conn, m);
-    }
     void StepGraves(Scene& world) {
         const bool pickupTick = SimTick() - lastGravePickup >= 6; // ten times a second
         if (pickupTick) lastGravePickup = SimTick();
@@ -738,14 +734,28 @@ namespace {
         for (const auto& [body, p] : gTreePlants.All()) all.push_back({ body, p.id, p.variant, p.plantedAt, true });
         SendTreePlantPieces(all, true, conns);
     }
-    // (#3781) The visiting caravan: its state to a joining client, then to every joined client when Caravan_StateRev() moves
-    // (a visit starts, a deal changes the stock; the end of a visit is each client's own clock on visitEnd).
-    uint32_t caravanSentRev = 0;
-    void SendCaravanChanges() {
-        if (Caravan_StateRev() == caravanSentRev) return;
-        caravanSentRev = Caravan_StateRev();
+    // (#3781, #3700) The visiting caravan: the visit and its stand to every joined client, the stock only to those within
+    // kCaravanStockM of it. Each gets a message when what it should hold differs from what it was last sent: looked at when
+    // Caravan_StateRev() moves (a visit starts, a deal changes the stock) and at 2 Hz (a player walking up or away).
+    constexpr double kCaravanStockM = 150.0; // m, body-local
+    uint32_t caravanSentRev = 0, caravanSeq = 0; // the rev last looked at; the seq of the last message (a client drops an older one)
+    long long lastCaravanSend = 0;
+    void SendCaravanTo(uint32_t conn, Remote& r, const Scene& world, MsgCaravanState m) {
+        Player::NetState feet; const Planetoid* b = r.player.netState(world, feet) ? Planetoid::findNet(feet.body) : nullptr;
+        if (!b || b->id != m.body || (feet.local - m.stand).length() > kCaravanStockM) m.goods.clear();
+        m.seq = 0;
+        NetWriter w; NetWrite(w, m);
+        std::string bytes((const char*)w.bytes.data(), w.bytes.size());
+        if (bytes == r.caravanSeen) return;
+        r.caravanSeen = std::move(bytes);
+        m.seq = ++caravanSeq;
+        SendMsg(conn, m);
+    }
+    void SendCaravanChanges(const Scene& world) {
+        if (Caravan_StateRev() == caravanSentRev && SimTick() - lastCaravanSend < 30) return;
+        caravanSentRev = Caravan_StateRev(); lastCaravanSend = SimTick();
         const MsgCaravanState m = Caravan_StateMsg();
-        for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
+        for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendCaravanTo(conn, it->second, world, m);
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -1988,7 +1998,7 @@ namespace {
         std::string myBody; DVec3 at{}; Player::NetState ns;
         if (r.player.netState(world, ns)) { if (const Planetoid* b = Planetoid::findNet(ns.body)) myBody = b->name; at = ns.local; }
         MsgGraves m;
-        for (const GraveInfo& g : Combat_GraveList()) if (GraveVisibleTo(g, me, myBody, at)) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); } // (as SendGraves')
+        for (const GraveInfo& g : Combat_GraveList()) if (GraveVisibleTo(g, me, myBody, at)) { MsgGraves::Entry e{ g.id, g.body, g.local, g.owner, g.name, g.style, g.diedAt }; e.dropped = g.dropped; e.items = g.items; m.graves.push_back(std::move(e)); }
         NetWrite(w, m);
         Send(conn, w);
     }
@@ -2469,13 +2479,14 @@ namespace {
             Remote& rm = remotes[s->id];
             rm.inputs.clear(); rm.lastQueued = 0; rm.lastApplied = 0; rm.carried = 0; rm.budget = 0.0; rm.tick = SimTick();
             rm.farmHash = 0; // (#335) its fields again
+            rm.gravesSeen.clear(); rm.caravanSeen.clear(); // (#3700) the new client has neither
         }
         SendArmourWorn(conn, remotes[s->id].survival.worn); // (#3345) the record's worn armour replicates at join
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
         for (const Session& x : sessions) if (x.online && x.id != s->id && x.loadout.session) { MsgLoadout l = x.loadout; l.held = HeldItem(x.id); SendMsg(conn, l); } // (#1868) as had
         StartSync(world, conn, s->id); // the world's edits so far (#776); later ones follow as live edits
-        SendGraves(conn); // (#804) the graves so far
+        SendGravesFor(conn, world, s->id); // (#804, #3700) the graves it may see so far
         SendAllPlants(world, conn); // (#335) the plants felled so far
         claimsSent.erase(conn); // (#343) the claims list goes with the next claims step
         ++joins;
@@ -2515,7 +2526,7 @@ namespace {
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
-        SendMsg(conn, Caravan_StateMsg()); // (#3781) and the visiting caravan, if any
+        SendCaravanTo(conn, remotes[s->id], world, Caravan_StateMsg()); // (#3781, #3700) and the visiting caravan, if any
     }
 
     // ---- Terrain edits (#329) ----
@@ -4140,7 +4151,7 @@ void Host_Update(Scene& world) {
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
-    SendCaravanChanges(); // (#3781) and the caravan's visit or stock, if it changed
+    SendCaravanChanges(world); // (#3781) and the caravan's visit or stock, if it changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
