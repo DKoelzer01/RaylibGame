@@ -2159,6 +2159,72 @@ TEST(Swe3Share, SillHoldsWaterBack) {
     }
 }
 
+// TEMPORARY (#5365): what the faces at the sill want to move when the water has stalled, and whether settled lakes sleep.
+struct SillCase {
+    Cells c, w; Grid g;
+    static Config G2() { Config c2; c2.nx = 12; c2.ny = 3; c2.cellMm = 1000; c2.manningE4 = 300; return c2; }
+    SillCase() : c(C3(12, 3, 3)), w(C3(12, 3, 3)), g(G2()) {
+        for (int j = 0; j < 3; ++j) {
+            c.setShareUm(6, j, 0, 600000); g.setBedUm(6, j, 600000); w.setSolid(6, j, 0, true);
+            for (int i = 0; i < 6; ++i) { c.setFillUm(i, j, 0, 900000); g.setDepthUm(i, j, 900000); w.setFillUm(i, j, 0, 1000000); w.setFillUm(i, j, 1, 300000); }
+        }
+    }
+    double over(int which) const { // mean water over the sill's top behind it, mm
+        int64_t s = 0;
+        for (int j = 0; j < 3; ++j) for (int i = 0; i < 6; ++i) s += which == 0 ? g.depthUm(i, j) : which == 1 ? w.fillUm(i, j, 0) + w.fillUm(i, j, 1) : c.fillUm(i, j, 0);
+        return s / 18e3 - (which == 1 ? 1000 : 600);
+    }
+};
+TEST(Swe3Tmp, StallCause) {
+    for (int64_t dt : { 25000, 12500, 6250, 3125 }) {
+        SillCase s;
+        for (int64_t n = 0; n * dt < 1200000000ll; ++n) { s.g.step(dt); s.w.step(dt); s.c.step(dt); }
+        std::printf("[ tmp ] dt %lld us, 1200 s: over the sill 2D %.3f, whole %.3f, share %.3f mm\n", (long long)dt, s.over(0), s.over(1), s.over(2));
+        std::printf("[ tmp ]   2D   face: wants um / moved um:");
+        for (int i = 1; i < 12; ++i) std::printf(" %d: %.3f/%d", i, s.g.qxE9(i, 1) * 1e-9 * dt, (int)0);
+        std::printf("\n");
+        for (int which : { 1, 2 }) {
+            const Cells& c = which == 1 ? s.w : s.c;
+            const int k = which == 1 ? 1 : 0;
+            std::printf("[ tmp ]   %s", which == 1 ? "whole" : "share");
+            for (int i = 1; i < 12; ++i) {
+                if (c.solid(i - 1, 1, k) || c.solid(i, 1, k)) { std::printf(" %d: rock", i); continue; }
+                const double zb = std::max(c.cellFloorUm(i - 1, 1, k), c.cellFloorUm(i, 1, k));
+                const double hb = std::max<double>(c.headUm(i - 1, 1, k), zb), hc = std::max<double>(c.headUm(i, 1, k), zb);
+                const double acc = 9810.0 * (hb - hc) * dt / 1e6, u = c.velE9(i - 1, 1, k, 0) + acc;
+                const double wet = c.cellFloorUm(i - 1, 1, k) + c.fillUm(i - 1, 1, k) - zb;
+                std::printf(" %d: %.3f/%d", i, u * dt * std::max(0.0, wet) / 1e15, c.transferXUm(i, 1, k));
+            }
+            std::printf("\n");
+        }
+        const double b2 = s.over(0), bw = s.over(1), bc = s.over(2);
+        for (int64_t n = 0; n * dt < 60000000ll; ++n) { s.g.step(dt); s.w.step(dt); s.c.step(dt); }
+        std::printf("[ tmp ]   moved in 60 s more: %.6f %.6f %.6f mm\n", b2 - s.over(0), bw - s.over(1), bc - s.over(2));
+    }
+}
+TEST(Swe3Tmp, SettledLakesSleep) {
+    for (int bump : { 1000, 50000 }) for (int kind : { 0, 1, 2 }) {
+        Config c2; c2.nx = 32; c2.ny = 32; c2.cellMm = 1000; c2.manningE4 = 300; c2.tileSize = 8;
+        Grid g(c2);
+        Cells c(C3(12, 24, 3));
+        if (kind == 0) { g.fillToLevelUm(1000000); g.setDepthUm(10, 10, 1000000 + bump); }
+        else {
+            if (kind == 2) for (int j = 0; j < 24; ++j) for (int i = 0; i < 12; ++i) c.setShareUm(i, j, 0, (i * 7 + j * 5) % 11 * 50000);
+            c.fillToLevelUm(1500000);
+            c.setFillUm(5, 5, 1, 500000 + bump);
+        }
+        for (int m = 1; m <= 60; ++m) {
+            for (int n = 0; n < 2400; ++n) { if (kind == 0) g.step(25000); else c.step(25000); }
+            if (m != 1 && m != 5 && m != 15 && m != 60) continue;
+            int64_t lo = INT64_MAX, hi = 0, v = 0;
+            if (kind == 0) for (int q = 0; q < 1024; ++q) { lo = std::min<int64_t>(lo, g.depthUm(q % 32, q / 32)); hi = std::max<int64_t>(hi, g.depthUm(q % 32, q / 32)); v = std::max<int64_t>(v, std::llabs(g.qxE9(q % 32, q / 32))); }
+            else for (int q = 0; q < 288; ++q) { lo = std::min<int64_t>(lo, c.fillUm(q % 12, q / 12, 1)); hi = std::max<int64_t>(hi, c.fillUm(q % 12, q / 12, 1)); for (int k = 0; k < 2; ++k) for (int a = 0; a < 3; ++a) v = std::max<int64_t>(v, std::llabs(c.velE9(q % 12, q / 12, k, a))); }
+            std::printf("[ tmp ] lake kind %d, bump %d um, %2d min: awake %d of %d, surface range %lld um, speed %lld e-9\n", kind, bump, m,
+                        kind == 0 ? g.awakeTiles() : c.awakeRows(), kind == 0 ? 16 : 24, (long long)(hi - lo), (long long)v);
+        }
+    }
+}
+
 // Measured for the seam slice, not a gate on the depth: a stream on a slope in 3D cells with shares beside the 2D grid on the
 // same (snapped) bed. 80 x 4 columns, 0.25 m^2/s per metre of width; mean depth and speed over the middle 40 columns.
 TEST(Swe3Share, StreamOnASlopeBesideTheGrid) {
