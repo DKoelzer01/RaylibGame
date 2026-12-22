@@ -7,6 +7,7 @@
 #include "menus.h"
 #include "navigation.h"
 #include "player.h"
+#include "suit.h"
 #include "survival.h"
 #include "uipalette.h"
 #include "world.h"
@@ -28,6 +29,8 @@ SCENARIO("ui/cvd-blueyellow-hud") {
         settings.colorVision = (int)ColorVision::BlueYellow;
         UiPalette_Set(ColorVision::BlueYellow);
         inventory.add("map", 1);
+        inventory.add("battery_pack", 1); // suit power: no PWR bar without it (#217)
+        c.check("a battery pack fitted", Suit_Fit("battery_pack"));
         Animals_SetNaturalSpawns(false);
         const Vector3 feet = c.body->toLocalD(player.position).toFloat();
         const Vector3 up = Vector3Normalize(feet);
