@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "combat.h"
 #include "hostserver.h"
+#include "netproto.h" // kChargeFxBlast
 #include "particles.h"
 #include "player.h"
 #include "playersession.h"
