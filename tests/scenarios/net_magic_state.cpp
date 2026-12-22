@@ -40,7 +40,7 @@ struct State {
     uint64_t bodyNet = 0;
     uint32_t plotId = 0;
     int circle = -1, dirtBefore = 0;
-    float strainBefore = 0.0f;
+    float strainBefore = 0.0f, strainPeak = 0.0f; // the most seen above strainBefore
     bool fed = false;
     bool skip = false, left = false;
 } S;
@@ -183,6 +183,8 @@ SCENARIO("net/magic-state") {
         UpdateAll();
         Factory::Sync(c.world);
         const uint32_t id = S.bob.welcome.session;
+        // Strain drains by sim time, which runs on while world work holds the step clock: judge the peak, not the end value.
+        S.strainPeak = std::max(S.strainPeak, Strain(id) - S.strainBefore);
         const int got = Host_ItemCount(id, "dirt") - S.dirtBefore;
         c.waitingFor(TextFormat("two dirt with bob (%d)", got));
         if (got < 2 || c.clock - S.t0 < 0.5) {
@@ -191,7 +193,7 @@ SCENARIO("net/magic-state") {
         }
         const float want = Transmute_HandStrain("dirt", 2);
         c.eq("two dirt, no more", got, 2);
-        c.between("strain of two dirt, once (less a little drain)", Strain(id) - S.strainBefore, want - 1.5, want + 0.01);
+        c.between("strain of two dirt, once (less a little drain)", S.strainPeak, want - 1.5, want + 0.01);
         NetClient_Disconnect(S.bob);
         S.left = true; S.t0 = c.clock;
         return true;

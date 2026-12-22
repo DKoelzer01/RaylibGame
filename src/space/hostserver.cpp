@@ -1,4 +1,5 @@
 #include "hostserver.h"
+#include "contraption.h" // (#3839)
 #include "headless.h"
 #include "conjurefield.h"
 #include "compress_safe.h"
@@ -1374,6 +1375,13 @@ namespace {
             ++plantsFelled;
             if (pl.tree()) { RemoteXp(session, "chop", (double)hits); RemoteXp(session, "tree_felled"); } // (#920) Woodcutting; Foraging
             else RemoteXp(session, pl.stone() ? "loose_stone" : "bush");
+        } else if (a.action == 4) { // (#5305) plant a sapling at a point of soil
+            const Vector3 ground{ a.x, a.y, a.z };
+            auto refuseLog = [&](const std::string& why) { printf("host: planting refused for session %u: %s\n", session, why.c_str()); refuse(why.c_str()); };
+            if (!PlantInReach(Vector3Distance(ground, me), b->scale)) { refuseLog("That's out of reach"); return; }
+            if (ClaimBlocks(session, b, ground)) { refuseLog(ClaimRefusal(b, ground)); return; } // (#343)
+            std::string why;
+            if (!TerrainTool_PlantSaplingFor(rm.inventory, *b, ground, &why)) { refuseLog(why); return; }
         } else { // sow / harvest at a point of farmland ground (#1085)
             const Vector3 ground{ a.x, a.y, a.z };
             if (Vector3Distance(ground, me) > kMachineReach) { refuse("That farmland is out of reach"); return; }
@@ -2410,6 +2418,7 @@ namespace {
             Refuse(conn, NetReject::Build, "server " + BuildCommit() + ", client " + h.build); return;
         }
         if (!password.empty() && h.password != password) { Refuse(conn, NetReject::Password, ""); return; }
+        Contraption_PutBack(world); // (#3839) no client is told of a lifted body: its parts are back before the join sync
         // (#349) a name is 1-24 bytes, no control characters, no leading or trailing space (it goes into logs, the audit log,
         // nameplates and chat: a newline in it would forge lines). Names are one identity whatever their case (the admin lists
         // compare without case: "ALICE" got alice's op role in a session of its own). It runs before the ban check, whose
@@ -3256,11 +3265,11 @@ namespace {
         ++guardKicks;
         Drop(conn, NetBye::Kicked);
     }
-    void GuardViolation(uint32_t conn, const char* why) {
+    void GuardViolation(uint32_t conn, const char* why, double arrived) {
         auto it = peers.find(conn);
         if (it == peers.end()) return;
         ++guardDropped;
-        if (NetGuard_Violation(it->second.guard, GetTime()) == GuardVerdict::Kick) GuardKick(conn, why);
+        if (NetGuard_Violation(it->second.guard, arrived) == GuardVerdict::Kick) GuardKick(conn, why);
     }
     // (#349, #1868) A new connection's admission: 0 admit, 1 too many from its address, 2 too many not joined yet. Loopback
     // (the host's machine, the tests) is exempt.
@@ -3294,7 +3303,9 @@ namespace {
         HostLog("connection %u from %s", conn, host.empty() ? "?" : host.c_str());
         return true;
     }
-    void OnMessage(Scene& world, const NetMessage& m) {
+    // `receivedAt`: GetTime() when Net_Receive took the batch (#5403: less m.age, when the message arrived).
+    void OnMessage(Scene& world, const NetMessage& m, double receivedAt) {
+        const double arrived = receivedAt - m.age;
         if (!peers.count(m.conn) && !Net_IsConnected(m.conn)) return; // (#349: the rest of a batch from a connection just kicked)
         auto it = peers.find(m.conn);
         if (it == peers.end()) { // first word on a connection not admitted yet
@@ -3305,7 +3316,7 @@ namespace {
         if (NetPeek(m.data) == NetMsg::Input) it->second.inGame = true; // (#1033)
         { // (#349) size, kind, form and rate first: a bad message is dropped; a client that keeps sending them is kicked
             std::string why;
-            const GuardVerdict v = NetGuard_Admit(it->second.guard, NetPeek(m.data), m.data.size(), NetWellFormed(m.data), GetTime(), why);
+            const GuardVerdict v = NetGuard_Admit(it->second.guard, NetPeek(m.data), m.data.size(), NetWellFormed(m.data), arrived, why);
             if (v != GuardVerdict::Accept) {
                 // (#1107) the first drops are logged: a player's request lost here was silent ("can't interact")
                 if (guardDropped < 20) printf("host: dropped a %s from session %u (%zu bytes): %s\n", NetMsgName(NetPeek(m.data)), it->second.session, m.data.size(), why.c_str());
@@ -3345,7 +3356,7 @@ namespace {
                 // or a key the game doesn't have; a jump of the tick counter far ahead (to freeze its own later inputs, or a
                 // bug) is refused.
                 constexpr uint64_t kActMask = ((int)Act::Count < 64 ? (1ull << (int)Act::Count) - 1 : ~0ull);
-                if (in.steps[0].tick > rm.lastQueued + 3600) { GuardViolation(m.conn, "input tick jumped ahead"); return; }
+                if (in.steps[0].tick > rm.lastQueued + 3600) { GuardViolation(m.conn, "input tick jumped ahead", arrived); return; }
                 for (auto s = in.steps.rbegin(); s != in.steps.rend(); ++s) // oldest first; the ones already here are repeats
                     if (s->tick > rm.lastQueued) {
                         MsgInput q = *s;
@@ -4071,9 +4082,10 @@ void Host_Update(Scene& world) {
     }
     std::vector<NetMessage> in;
     Net_Receive(in, 256);
+    const double receivedAt = GetTime(); // (#5403: one time for the batch, however long handling it takes)
     for (NetMessage& m : in) {
         if (localClients.count(m.conn)) { localInbox[m.conn].push_back(std::move(m)); continue; }
-        OnMessage(world, m);
+        OnMessage(world, m, receivedAt);
     }
     // Gone: closed under us (the transport noticed), or silent past the timeout.
     std::vector<uint32_t> gone, silent;
@@ -5240,7 +5252,7 @@ TEST(HostCraft, ATeamlessSessionCraftsNothingOnEitherPath) {
     const auto ask = [&](bool recursive) {
         MsgCraftRequest q; q.recipe = (uint32_t)k; q.output = rc.output; q.count = 1; q.recursive = recursive;
         NetWriter w; NetWrite(w, q);
-        OnMessage(UnitTest::FieldOnlyScene(), NetMessage{ conn, w.bytes });
+        OnMessage(UnitTest::FieldOnlyScene(), NetMessage{ conn, w.bytes }, GetTime());
     };
     sessions.back().uuid.clear();
     ask(false); ask(true);
@@ -5252,5 +5264,23 @@ TEST(HostCraft, ATeamlessSessionCraftsNothingOnEitherPath) {
     ask(true);
     EXPECT_GT(rm.inventory.count(rc.output), direct) << "teamed: recursive crafts";
     peers.erase(conn); remotes.erase(id); sessions.pop_back();
+}
+// (#5403) A host stalled 6 s takes a client's 60 inputs a second all at once: nothing is dropped, because the guard times
+// them by arrival. The same number that did arrive at once is still a flood.
+TEST(HostGuard, AStallsBacklogIsNotAFloodButABurstThatArrivedAtOnceIs) {
+    const uint32_t id = 0xF5403u, conn = 0xF5403u;
+    peers[conn].session = id; peers[conn].joined = true;
+    MsgInputs in; MsgInput step; step.tick = 1; in.steps.push_back(step);
+    NetWriter w; NetWrite(w, in);
+    const int dropped = Host_GuardDropped(), kicks = Host_GuardKicks();
+    constexpr double kNow = 100.0, kStall = 6.0;
+    for (int i = 0; i < (int)(kStall * 60); ++i)
+        OnMessage(UnitTest::FieldOnlyScene(), NetMessage{ conn, w.bytes, kStall - i / 60.0 }, kNow);
+    EXPECT_EQ(Host_GuardDropped(), dropped);
+    EXPECT_EQ(Host_GuardKicks(), kicks);
+    for (int i = 0; i < 400 && Host_GuardKicks() == kicks; ++i)
+        OnMessage(UnitTest::FieldOnlyScene(), NetMessage{ conn, w.bytes, 0.0 }, kNow);
+    EXPECT_EQ(Host_GuardKicks(), kicks + 1);
+    peers.erase(conn); remotes.erase(id);
 }
 #endif
