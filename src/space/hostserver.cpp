@@ -1011,6 +1011,7 @@ namespace {
         SendChangedItems(conn, rm.inventory, before);
         ++machineActions;
     }
+    void OnDriveAction(uint32_t conn, uint32_t session, Remote& rm, Planetoid& b, Plot& plot, int part); // (#3839) with the contraption sends below
     // (#2072) A ruin cache the requester held E on: opened here (once per world), the rewards from their team's roll; the
     // part edit tells everyone it is open, the requester gets the result lines.
     void OnCacheAction(uint32_t conn, uint32_t session, Remote& rm, Planetoid& b, Plot& plot, int part) {
