@@ -616,6 +616,7 @@ namespace {
                 MsgRitualResult m;
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
                 ++c.ritualResults; c.lastRitual = m;
+                if (m.glyph) { c.glyphPending = false; c.lastGlyph = m; }
                 c.chat.push_back(MsgChat{ 0, m.text }); if (c.chat.size() > 64) c.chat.pop_front();
                 // The weather override is per process: the caller's sky follows the call as the host's does.
                 const RitualDef* d = m.done && gNetRole == NetRole::Client ? Ritual_Find(m.id) : nullptr;
@@ -1393,6 +1394,12 @@ void NetClient_Study(NetClient& c, const MsgStudy& m) {
 }
 void NetClient_Ritual(NetClient& c, const std::string& id) {
     if (c.state == NetClient::State::Joined && !id.empty()) SendMsg(c, MsgRitualRequest{ id });
+}
+bool NetClient_CastGlyph(NetClient& c, const MsgGlyphCast& m) {
+    if (c.state != NetClient::State::Joined || (c.glyphPending && GetTime() - c.glyphSentAt < 10.0)) return false;
+    c.glyphPending = true; c.glyphSentAt = GetTime();
+    SendMsg(c, m);
+    return true;
 }
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]) { // (#800)
     if (c.state != NetClient::State::Joined || body.empty()) return;
