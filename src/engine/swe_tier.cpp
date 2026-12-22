@@ -3573,8 +3573,9 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     std::vector<int> deep;
-    for (int id : ids) if (net->lakeInfo(id).depth > 8.0f) deep.push_back(id);
-    // the biggest first; the first whose real ground lies over 8 m under its level somewhere
+    for (int id : ids) if (net->lakeInfo(id).depth > 8.0f && net->lakeInfo(id).depth <= 30.0f) deep.push_back(id);
+    // the biggest first; the first whose real ground lies 8 to 20 m under its level at its deepest (far deeper lakes pass the
+    // 2D grid's 100 m "blocked" bed under a box, kBlockedBedUm)
     std::sort(deep.begin(), deep.end(), [&](int a, int b) { return net->lakeInfo(a).cells != net->lakeInfo(b).cells ?
                                                                   net->lakeInfo(a).cells > net->lakeInfo(b).cells : a < b; });
     std::printf("SEED42 lakes found: %zu, over 8 m deep: %zu\n", ids.size(), deep.size());
@@ -3596,7 +3597,8 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
                 const float depth = l - f.elevation(d);
                 if (depth > deepest) { deepest = depth; mid = d; level = l; }
             }
-        if (deepest > 8.0f) { lake = id; break; }
+        if (deepest > 8.0f && deepest <= 20.0f) { lake = id; break; }
+        deepest = 0;
     }
     ASSERT_GE(lake, 0) << "no lake over 8 m on the real ground";
     const RiverNetwork::LakeInfo& li = net->lakeInfo(lake);
