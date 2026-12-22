@@ -10,7 +10,8 @@ zinc | 1
 bronze | 1
 iron | 2
 nickel | 2
-silver | 2
+# silver 1 (affix strength): GUESS, under its tool tier 2 (it is smelted in the kiln, before iron)
+silver | 1
 steel | 3
 chromium | 4
 titanium | 6
