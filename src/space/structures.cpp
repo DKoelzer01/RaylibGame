@@ -1529,7 +1529,12 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
     const Vector3 start = StartOf(*pf, body.seed);
     Vector3 t1, t2; TangentAxes(up, t1, t2);
     auto& done = builtTiles[body.name];
+    static int calls = 0;
+    const bool diag = (calls++ % 3) == 0;
+    if (diag) printf("diag: BuildAround r-R=%.1f done=%d\n", r - pf->radius, (int)done.size());
     auto consider = [&](uint64_t tile, Vector3 centre) {
+        if (diag) { const Site ds = SiteOf(*pf, tile, centre, pf->radius, start, body.name);
+            if (ds.any && sets[ds.set].name == "Giant oak") printf("diag: oak tile %llu done=%d d=%.0f\n", (unsigned long long)tile, (int)done.count(tile), Vector3Distance(Vector3Scale(ds.dir, pf->radius + pf->elevation(ds.dir)), me)); }
         if (done.count(tile)) return;
         Site site;
         { PROFILE_SCOPE("st: SiteOf"); site = SiteOf(*pf, tile, centre, pf->radius, start, body.name); }
@@ -1709,6 +1714,8 @@ void Structures_Update(Scene& world) {
     struct Timed { std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~Timed() { lastUpdateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } } timed;
     gStructuresWorld = &world;
+    static int diagN = 0;
+    if ((diagN++ % 120) == 0) printf("diag: update on=%d t=%.1f last=%.1f auth=%d fly=%d body=%d\n", (int)structuresOn, GetTime(), lastCheck, (int)Net_IsAuthority(), (int)player.flyMode, player.nearest != nullptr);
     if (!structuresOn) return;
     { PROFILE_SCOPE("st: PlaceJobs"); PlaceJobs(); } // every frame: a site's parts go down a few at a time
     if (GetTime() - lastCheck < 1.0) return;
