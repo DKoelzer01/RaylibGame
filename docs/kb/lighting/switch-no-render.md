@@ -1,6 +1,6 @@
 ---
 id: lighting.switch-no-render
-title: RAYLIBGAME_SCENARIO_NO_RENDER=1: scenarios skip all drawing
+title: "RAYLIBGAME_SCENARIO_NO_RENDER=1: scenarios skip all drawing"
 kind: switch
 area: lighting
 topics: [scenarios, runner, env, rendering]
