@@ -895,7 +895,8 @@ void Cells::passLimit(int j) {
     // Unsupported (falling) cells never take part, as before, so a jet is not braked in the air.
     // The share goes with the substep's length (#5365): fullN / mixFull = dt / (16 * 25 ms) in lowest terms, so exactly 1/16 at 25 ms.
     // At a fixed 1/16 per substep water crept over a sill eight times as braked at 3.125 ms, and stood 1.75 mm over it.
-    const int64_t mixUs = cfg.mixByStep ? curDtUs : kMixRefUs, mixGcd = std::gcd(mixUs, kMixRefUs * kSlabMixDiv);
+    static const int trial = std::getenv("MIX5365") ? std::atoi(std::getenv("MIX5365")) : 25; // TEMPORARY: 0 old, 25, 12 (per 12.5 ms), 13 (that, at most 1/16)
+    const int64_t mixUs = !cfg.mixByStep || trial == 0 ? kMixRefUs : trial == 25 ? curDtUs : trial == 12 ? 2 * curDtUs : std::min(2 * curDtUs, kMixRefUs), mixGcd = std::gcd(mixUs, kMixRefUs * kSlabMixDiv);
     const int64_t mixN = mixUs / mixGcd, mixSlab = kMixRefUs * kSlabMixDiv / mixGcd;
     const int64_t fullGcd = std::gcd(mixUs, kMixRefUs * kFullMixDiv);
     const int64_t fullN = mixUs / fullGcd, mixFull = kMixRefUs * kFullMixDiv / fullGcd;
