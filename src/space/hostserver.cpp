@@ -1505,12 +1505,18 @@ namespace {
             heldHits.erase(heldHits.begin() + i);
             auto rit = remotes.find(h.session);
             if (rit == remotes.end() || rit->second.survival.dead) continue;
+            Player& pl = rit->second.player;
+            const DVec3 keep = pl.position;
             if (h.body) {
                 const Planetoid* b = Planetoid::findNet(h.body);
                 if (!b) continue; // that body is gone
                 h.e.source = b->toWorldD(h.local);
+                // (#2643) A player not stepped this frame lags the turning planet: judge the facing from the anchored feet.
+                uint64_t body = 0; Vector3 feet{}; double scale = 1.0;
+                if (RemoteLocal(rit->second, body, feet, scale) && body == h.body) pl.position = b->toWorldD(DVec3(feet));
             }
             const RemoteHit rh = ApplyRemoteHit(h.session, h.e, h.due);
+            pl.position = keep;
             if (h.e.creatureStrike) Animals_NoteRemoteStrike(h.e.sourceId, rh, h.e.amount);
         }
     }
