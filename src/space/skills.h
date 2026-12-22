@@ -97,6 +97,9 @@ void Skills_OnDeath(SkillState& s, double share = 0.25);
 int Skills_Level(const SkillState& s, const std::string& skill);
 // (#1613) The quality ceiling (%) a Smithing level allows at the anvil: 105 at the start, 130 at level 25 (a step).
 int Skills_SmithingCap(int level);
+// (#3361 slice 2) A smith's own cap (the level's plus forge_cap, never past 130) and a forge perk stat as whole percent.
+int Skills_SmithingCapOf(const SkillState& s);
+int Skills_ForgePercent(const SkillState& s, const std::string& stat);
 int Skills_CombatLevel(const SkillState& s); // the sum of the levels of every "combat" skill (an unstarted one counts 1)
 int Skills_PointsSpent(const SkillState& s, const std::string& skill);
 int Skills_PointsFree(const SkillState& s, const std::string& skill); // its level, less what its tree has spent

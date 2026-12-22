@@ -619,10 +619,12 @@ Vector3 StartDir(const Planetoid& body, const PlanetField& pf) {
 }
 
 constexpr double kHerdSpawnMinPlayerDistM = 80.0; // GUESS (#3692): no herd within 80 m of a player
+constexpr double kHerdSpreadM = 18.0;             // (#3692) Animals_Spawn scatters a herd up to this far from its centre
 
-// (#3692) True when `at` (body-local m) is >= kHerdSpawnMinPlayerDistM from every player in `players`; double math (#1698).
-bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players) {
-    for (const DVec3& p : players) if ((at - p).length() < kHerdSpawnMinPlayerDistM) return false;
+// (#3692) True when `at` (body-local m) is >= minDist (3D) from every player in `players`. The default is for a herd
+// centre (the herd's spread on top of the distance); each member is checked too, as slopes change its 3D distance. Double math (#1698).
+bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players, double minDist = kHerdSpawnMinPlayerDistM + kHerdSpreadM) {
+    for (const DVec3& p : players) if ((at - p).length() < minDist) return false;
     return true;
 }
 
@@ -656,8 +658,11 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
             Vector3 at; float e;
             if (!Ground(body, pf, centre, at, e) || e > 900.0f) continue; // no herds at sea or above the tree line
             const int n = s.herdMin + (int)(Rand01(h) * (s.herdMax - s.herdMin + 1));
-            if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd within 80 m of any player
+            if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd centred near a player
+            const size_t first = animals.size();
             Animals_Spawn(world, body, s.id, at, n);
+            animals.erase(std::remove_if(animals.begin() + first, animals.end(), [&](const Animal& a) { // (#3692) nor any member
+                return !HerdSpawnClearOfPlayers(a.pos, players, kHerdSpawnMinPlayerDistM); }), animals.end());
         }
 }
 
@@ -1794,6 +1799,7 @@ int Animals_SquadBusy(uint64_t group) { // (#3252 tests) the members of this gro
 }
 void Animals_TestProvokeAll(int part, int parts) { for (size_t i = 0; i < animals.size(); ++i) if (parts <= 1 || (int)(i % (size_t)parts) == part) { Animal& a = animals[i]; a.hurtPending = true; a.hurtBy = kPlayerPercept; a.angryUntil = simClock + 30.0; } } // (#1649; #1650: one part of them a call)
 float Animals_Heading(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].heading : 0.0f; } // (#1717)
+float Animals_StuckTime(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].stuckTime : 0.0f; } // (#3692)
 void Animals_TestSetHeading(int i, float h) { if (i >= 0 && i < (int)animals.size()) { animals[i].heading = animals[i].prevHeading = h; } } // (#1717)
 double Animals_Clock() { return simClock; }
 int Animals_CaveSites() { return caveSites; }
@@ -4021,12 +4027,15 @@ TEST(AnimalAim, StaysOnTheSameAnimalWhenAnEarlierOneGoes) {
     aimed = saved;
 }
 
-TEST(HerdSpawnPlayerDistance, RejectsCandidatesWithin80mOfAnyPlayer) { // (#3692) ruling 2026-12-11
+TEST(HerdSpawnPlayerDistance, KeepsEveryHerdMember80mFromAnyPlayer) { // (#3692) ruling 2026-12-11
     const std::vector<DVec3> players{ DVec3(60000.0, 0.0, 0.0) }; // ~planet-scale body-local m
-    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players)) << "79 m rejected";
-    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players)) << "81 m accepted";
-    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60000.0, 79.0, 0.0), players)) << "79 m other axis rejected";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players)) << "centre 81 m: a member 18 m nearer would be at 63 m";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60097.0, 0.0, 0.0), players)) << "97 m rejected";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60099.0, 0.0, 0.0), players)) << "99 m accepted";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60000.0, 97.0, 0.0), players)) << "97 m other axis rejected";
     EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(0.0, 0.0, 0.0), {})) << "no players accepted";
+    EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 79 m";
+    EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 81 m";
 }
 // (#1856 M2) Spears and darts pierce, stones are blunt (a remote player's hits were blunt for all of them).
 TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {

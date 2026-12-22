@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "magicsight.h" // MagicPlayerState
+#include "netproto.h"   // NetGlyphStroke, MsgGlyphCast
 #include "sealrecognizer.h" // Stroke, AnalyzeSeal
 
 struct GlyphReading {
@@ -20,6 +21,16 @@ struct GlyphReading {
 
 // Read a drawn seal at tier 1..3 (ring cap: T1 one, T2 two, T3 three rings).
 GlyphReading ReadGlyph(const std::vector<Stroke>& strokes, int tier);
+
+// (#5443) Host and joined client read the same quantised drawing, so both get the same verb and precision. The points
+// are moved to the drawing's own corner, scaled to fill 0..255 (under 40 px: left as drawn), repeats dropped, and thinned to the
+// message's bounds (netproto.h).
+std::vector<NetGlyphStroke> Glyph_Quantise(const std::vector<Stroke>& strokes);
+GlyphReading ReadGlyphWire(const std::vector<NetGlyphStroke>& strokes, int tier);
+
+// (#5443) A quick pick on the wire: its place in SigilSigns, VerbSigns, ModifierSigns, in that order.
+uint8_t Glyph_SignCode(const std::string& sign); // 255: not a sign
+std::string Glyph_SignName(uint8_t code);        // "": not a sign
 
 constexpr float kGlyphSigilPoints = 10.0f; // GUESS (#3793, ruling 2026-12-11): aspect points that unlock a sigil
 

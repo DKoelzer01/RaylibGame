@@ -8,7 +8,7 @@ sources: [tests/scenarios/fluid_dam_break.cpp, tests/scenarios/fluid_leak.cpp, t
 paths: [tests/scenarios/fluid_dam_break.cpp, tests/scenarios/fluid_leak.cpp, tests/scenarios/fluid_mass_ledger.cpp, tests/scenarios/fluid_pour_dry.cpp, tests/scenarios/fluid_pour_pit.cpp, tests/scenarios/fluid_surface_probe.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 1d40db8b kb-factcheck-water1-3893
 status: reviewed
 ---
 All run in the sandbox with `--day`, tags `fluid`, `water`, on the null-GL shards and the runner
@@ -21,7 +21,7 @@ All run in the sandbox with `--day`, tags `fluid`, `water`, on the null-GL shard
   Depth before > 1.5 m; outflow at 1-3 s within 0.4-1.6 of sqrt(2 g head) m^3/s; depth after 60 s within 0.25 m of
   an orifice-weir model; on the grass < 0.05 m^3;
   past the wall before the hole < 0.2 m^3.
-- `fluid/mass-ledger`, `-cpu` (`FLUID_CPU=1`; nightly list), `-luna` (`RAYLIBGAME_FLUID_GSCALE=0.16650`), all with
+- `fluid/mass-ledger`, `-cpu` (same setup: the CPU kernel is the only one since #4907; nightly list), `-luna` (`RAYLIBGAME_FLUID_GSCALE=0.16650`), all with
   `RAYLIBGAME_FLUID_NOEVAP=1`: a closed 2 x 2 m pen; 1.9 m^3 poured over 2 s, 0.5 m^3 taken at 10 s,
   sampled to 40 s. Asserts every cube placed, ledger poured > 1.5 m^3, taken > 0.2 m^3, > 40 samples,
   and the drift of `Fluid::GetStats().volume` from `Fluid::GetLedger` < 0.5% of the poured.
