@@ -2140,7 +2140,7 @@ static void ModuleSlot(int i, float cell) {
 }
 
 // (#3349 unit tests) Where the armour slots and the You panel's visible area were last drawn.
-namespace { struct { ImVec2 slotMin[kArmourSlots], slotMax[kArmourSlots], panelMin, panelMax; } youTest; }
+namespace { struct { ImVec2 slotMin[kArmourSlots], slotMax[kArmourSlots], panelMin, panelMax, previewMin, previewMax; } youTest; }
 static float gYouNeed = 0.0f; // (#3349) the height the You panel's slot columns took last frame (window padding included)
 
 // An armour slot (#1220): the piece worn there; holding a piece for this slot, a click wears it (the one there comes out);
@@ -2247,12 +2247,16 @@ static void DrawYou() {
     bottom = std::max(bottom, ImGui::GetItemRectMax().y);
     gYouNeed = bottom - ImGui::GetWindowPos().y + ImGui::GetScrollY() + ImGui::GetStyle().WindowPadding.y;
     const float leftW = ImGui::GetItemRectMax().x - startX;
-    ImGui::SameLine(0.0f, 12.0f);
     // The player, turning; drag over it to turn it: the rest of the panel, full height (the size is the render target's
-    // next frame: GameUI_PrepareFrame).
-    previewWant = ImVec2(std::max(120.0f, avW - leftW - 16.0f), std::max(160.0f, avH - 4.0f));
+    // next frame: GameUI_PrepareFrame). (#3349) Where the columns leave less than the render target's narrowest (a large
+    // interface size), it goes under them at the panel's width instead of being cut off at the right edge.
+    const float minW = 120.0f * GameUI_Scale();
+    const bool beside = avW - leftW - 16.0f >= minW;
+    if (beside) ImGui::SameLine(0.0f, 12.0f);
+    previewWant = ImVec2(beside ? avW - leftW - 16.0f : std::max(minW, avW), std::max(160.0f, avH - 4.0f));
     if (previewDrawn) PreviewWidget((ImTextureID)(intptr_t)preview.texture.id, ImVec2((float)preview.texture.width, (float)preview.texture.height), previewTurn);
     else ImGui::Dummy(previewWant);
+    youTest.previewMin = ImGui::GetItemRectMin(); youTest.previewMax = ImGui::GetItemRectMax();
 }
 
 // The stats panel (#887, the bottom right of the Inventory screen): what changes the player's numbers. The suit's
@@ -3120,13 +3124,14 @@ TEST(GameUiYouPanel, AllFourArmourSlotsAreInsideThePanel) {
     const float uiScale0 = settings.uiScale;
     const SuitState suit0 = LocalSession().suit;
     LocalSession().suit.fitted.assign(6, ""); // the explorer suit's 6: the tallest slot column
+    for (const float size : { 1.0f, 1.5f }) // the Interface size setting
     for (const ImVec2 D : { ImVec2(1920.0f, 1080.0f), ImVec2(1280.0f, 720.0f) }) {
-        SCOPED_TRACE(TextFormat("%.0f x %.0f", D.x, D.y));
+        SCOPED_TRACE(TextFormat("%.0f x %.0f at %.0f%%", D.x, D.y, size * 100.0f));
         HeadlessImGui ui;
         ImGui::GetIO().DisplaySize = D;
         // GameUI_Scale reads the raylib screen height (none here): the interface size setting makes up the game's scale.
         settings.uiScale = 1.0f;
-        const float headless = GameUI_Scale(), want = 2.0f * std::clamp(D.y / 1080.0f, 0.6f, 2.0f);
+        const float headless = GameUI_Scale(), want = size * 2.0f * std::clamp(D.y / 1080.0f, 0.6f, 2.0f);
         settings.uiScale = want / headless;
         ImGuiStyle& st = ImGui::GetStyle();
         st.ScaleAllSizes(want);
@@ -3151,6 +3156,8 @@ TEST(GameUiYouPanel, AllFourArmourSlotsAreInsideThePanel) {
             inside += youTest.slotMin[a].x >= youTest.panelMin.x && youTest.slotMin[a].y >= youTest.panelMin.y &&
                       youTest.slotMax[a].x <= youTest.panelMax.x && youTest.slotMax[a].y <= youTest.panelMax.y;
         EXPECT_EQ(inside, 4) << "panel bottom " << youTest.panelMax.y << ", feet slot bottom " << youTest.slotMax[3].y;
+        EXPECT_GE(youTest.previewMin.x, youTest.panelMin.x);
+        EXPECT_LE(youTest.previewMax.x, youTest.panelMax.x) << "the preview is cut off at the right";
     }
     gGridCell = 0.0f; gYouNeed = 0.0f;
     settings.uiScale = uiScale0;
