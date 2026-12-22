@@ -2227,13 +2227,21 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
-        for (int x = lo.x + 1; x < hi.x; ++x)
-            for (int z = lo.z + 1; z < hi.z; ++z)
-                for (int y = lo.y; y <= hi.y; ++y) {
-                    if (plot->partAt({ x, y, z }) >= 0) continue;
-                    const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
-                    if (body.densityAt(c) >= ISO_LEVEL) ++r.groundInside;
-                }
+        // Inside the walls only, as BuildSite cuts a pool build (SiteInteriorRects): elsewhere in the parts' bounds (under the
+        // eaves, an L plan's empty corner) the hill is left as a batter.
+        const int roomW = hi.x - lo.x + 1, roomD = hi.z - lo.z + 1;
+        std::vector<uint8_t> wall((size_t)roomW * (size_t)roomD, 0);
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) if (c.first.y == lo.y || c.first.y == lo.y + 1) wall[(size_t)(c.first.x - lo.x) + (size_t)(c.first.z - lo.z) * roomW] = 1; }
+        const std::vector<SiteRect> rooms = SiteInteriorRects(wall, roomW, roomD);
+        for (const SiteRect& q : rooms)
+            for (int x = lo.x + q.x0; x <= lo.x + q.x1; ++x)
+                for (int z = lo.z + q.z0; z <= lo.z + q.z1; ++z)
+                    for (int y = lo.y; y <= hi.y; ++y) {
+                        if (plot->partAt({ x, y, z }) >= 0) continue;
+                        const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
+                        if (body.densityAt(c) >= ISO_LEVEL) ++r.groundInside;
+                    }
+        if (rooms.empty()) r.groundInside = -1; // no enclosed column: the check must not pass on nothing
         std::vector<std::pair<std::string, Int3>> loots;
         for (size_t j = p0; j < pending.size(); ++j) loots.push_back({ pending[j].table, plot->parts[pending[j].part].origin });
         for (size_t j = p0; j < pending.size(); ++j) {

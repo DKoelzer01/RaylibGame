@@ -8,6 +8,8 @@
 #include "gpumem.h"
 #include "headless.h"
 #include "ores.h"
+#include "particles.h"
+#include "plots.h"
 #include "terrainmaterial.h"
 #include "gputimer.h"
 #include "gpucompute.h"
@@ -38,6 +40,26 @@ static int gShadowQuality = 2; // (#4881) 0 Low, 1 Medium, 2 High
 void Scene_SetShadowQuality(int quality) { gShadowQuality = std::clamp(quality, 0, 2); }
 int Scene_ShadowQuality() { return gShadowQuality; }
 bool Scene_WideShadowsWanted(int quality) { return quality >= 1; }
+
+static bool gShadowsMinimal = gSunShutFlags; // the environment's switch (voxel.h)
+void Scene_SetShadowsMinimal(bool on) { gShadowsMinimal = on; if (on) gSunShutFlags = true; }
+bool Scene_ShadowsMinimal() { return gShadowsMinimal; }
+static Scene* gSunScene = nullptr; // the scene being drawn
+// The probe on one body. renderPos is render space: toLocalRenderD, not toLocal(renderPos + renderOrigin), which counted the
+// origin twice and probed open sky beside the thing asked about.
+static float SunShutOn(const Planetoid& body, Vector3 renderPos, const DVec3& renderOrigin) {
+    Vector3 local = body.toLocalRenderD(renderPos, renderOrigin).toFloat();
+    local = Vector3Add(local, Vector3Scale(Vector3Normalize(local), 1.25f)); // over a creature's feet or a machine
+    float open = Particles_SkyAt(body, local) < 0.999f ? 0.0f : 1.0f; // terrain sky (cached): over 2 m under ground is shut
+    if (body.plots) open = std::min(open, Plots_SkyOpen(*body.plots, local)); // built roofs
+    return 1.0f - std::clamp(open, 0.0f, 1.0f);
+}
+float Scene_SunShutAt(Vector3 renderPos) {
+    if (!gShadowsMinimal || !gSunScene) return 0.0f;
+    const Planetoid* p = NearestPlanetoid(*gSunScene, renderPos);
+    if (!p || (p->kind != BodyKind::Planet && p->kind != BodyKind::Moon)) return 0.0f;
+    return SunShutOn(*p, renderPos, gSunScene->renderOrigin);
+}
 
 // ---------------------------------------------------------------------------------------------
 // HotShader
@@ -738,6 +760,7 @@ void Scene::drawScene(int gamestate) {
     if (NoRender()) return;
 
     // (#2454) The frame's art models, placed before the shadow pass so they cast shadows (artdraw.h).
+    gSunScene = this;
     ArtDraw_BeginFrame();
     if (onSubmitModels) onSubmitModels();
 
@@ -813,7 +836,7 @@ void Scene::drawScene(int gamestate) {
             EndMode3D();
         EndTextureMode();
     };
-    {
+    if (!gShadowsMinimal) {
     PROFILE_SCOPE("Shadow pass");
     const CascadeClip farClip = CascadeClipFor(shadowFarDistance); // #4840: the far cascade owns 2 km of light distance
     rlSetClipPlanes(farClip.clipNear, farClip.clipFar);
@@ -842,7 +865,7 @@ void Scene::drawScene(int gamestate) {
     // submission, and that idle time read as ~0.7 ms of "sky" (factory-scale). Its own name keeps it off the next pass.
     GpuTimer_Mark("kick-idle");
     rlSetClipPlanes(defaultNear, defaultFar);
-    }
+    } else wideFrame = 0; // (#4881) Minimal: no cascades; back on, the wide map is redrawn at once
 
     // --- Per-frame lighting uniforms ---
     PROFILE_SCOPE("Main pass");
@@ -864,7 +887,9 @@ void Scene::drawScene(int gamestate) {
     const auto shadowBox = ShadowBoxUniforms(shadowNearHalfExtent, shadowHalfExtent, sunDistance, shadowFarDistance, SHADOW_MAP_SIZE);
     for (const ShadowVecUniform& u : shadowBox) SetShaderValueV(s, GetShaderLocation(s, u.name), u.value, u.type, u.count);
     {   // #138: the wide terrain cascade (its matrix, texel and depth range; off: wideShadowOn 0)
-        const int on = (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
+        const int res = gShadowsMinimal ? -1 : SHADOW_MAP_SIZE; // (#4881) -1: no maps, the sun gated by the sky terms
+        SetShaderValue(s, locShadowRes, &res, SHADER_UNIFORM_INT);
+        const int on = (!gShadowsMinimal && wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) ? 1 : 0;
         SetShaderValue(s, GetShaderLocation(s, "wideShadowOn"), &on, SHADER_UNIFORM_INT);
         if (on) {
             SetShaderValueMatrix(s, GetShaderLocation(s, "lightSpaceWide"), lightSpaceWide);
@@ -1168,7 +1193,7 @@ void Scene::drawScene(int gamestate) {
             rlSetUniformMatrix(loc[3], lightSpaceNear);
             for (size_t i = 0; i < shadowBox.size(); ++i) // loc[4], loc[5]: shadowTexel, shadowDepthRange, in the table's order
                 rlSetUniform(loc[4 + i], shadowBox[i].value, shadowBox[i].type, shadowBox[i].count);
-            const int res = gFoliageSunShadowsOff ? 0 : shadowMap.depth.width;
+            const int res = gFoliageSunShadowsOff ? 0 : gShadowsMinimal ? -1 : shadowMap.depth.width; // (#4881) -1: Minimal
             rlSetUniform(loc[6], &res, RL_SHADER_UNIFORM_INT, 1);
             float lamp[4] = { 0, 0, 0, 0 }, target[4] = { 0, 0, 0, 0 };
             if (lights.size() > 1 && lights[1].enabled && lights[1].type == LIGHT_SPOT) {
@@ -1230,6 +1255,32 @@ void Scene::drawScene(int gamestate) {
             ctx.waterHandLoc = Lw.hfMode;
         };
         prepareWater();
+        static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
+        // The water's copy of the opaque scene as drawn so far (colour and depth, with this view's matrix): resolves it, binds it
+        // and sets ssrOn for both water programs, off when `want` is false or there is no copy.
+        auto bindWaterCopy = [&](bool want) {
+            unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
+            const bool ssr = want && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
+            const int on = ssr ? 1 : 0;
+            if (ssr) {
+                rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
+                rlActiveTextureSlot(17); rlEnableTexture(sd);
+                rlActiveTextureSlot(0);
+            }
+            for (Shader* s : { &water.shader, &waterSurface.shader }) { // the height surface's program too, when loaded (#3451)
+                if (s->id == 0) continue;
+                Shader& ws = *s;
+                WaterLocs& L = WaterLocsFor(ws);
+                if (UniformGateSet(L.vSsrOn, on)) SetShaderValue(ws, L.ssrOn, &on, SHADER_UNIFORM_INT);
+                if (!ssr) continue;
+                const int u13 = 16, u14 = 17;
+                const float size[2] = { (float)sw, (float)sh };
+                SetShaderValue(ws, L.ssrColor, &u13, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, L.ssrDepth, &u14, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, L.ssrSize, size, SHADER_UNIFORM_VEC2);
+                SetShaderValueMatrix(ws, L.ssrViewProj, MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
+            }
+        };
         if (!farBodies.empty() || farExtra) {
             if (!revZ) {
                 EndMode3D();
@@ -1239,6 +1290,16 @@ void Scene::drawScene(int gamestate) {
             const Frustum farFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
             ctx.frustum = &farFrustum;
             for (Object* o : farBodies) o->draw(ctx);
+            // (#5415) The far sea reads its thickness from the depth copy: copy this frame's far terrain first. The texture left
+            // from the last frame is normally its end-of-frame depth resolve (Hi-Z, on by default), which holds the sea's own
+            // depth: stale by a frame, so the sea over a shallow bed changed from frame to frame. Only when a far body will draw
+            // water (drawTransparent's early returns): the resolve is two full-size blits.
+            const bool farSea = std::any_of(farBodies.begin(), farBodies.end(), [&](const Object* o) {
+                const Planetoid* p = dynamic_cast<const Planetoid*>(o);
+                return p && p->isActive && !p->useFarSphere(ctx)
+                    && std::any_of(p->drawList.begin(), p->drawList.end(), [](const Chunk* c) { return c->waterMesh.vaoId != 0 && !c->fadeOut; });
+            });
+            if (farSea) bindWaterCopy(ssrAllowed && revZ);
             BeginWaterStencil(); // the sea too (a planet seen from orbit is a far body)
             rlDisableBackfaceCulling();
             for (Object* o : farBodies) o->drawTransparent(ctx);
@@ -1413,10 +1474,6 @@ void Scene::drawScene(int gamestate) {
         // matrix; the water shader marches its reflected ray through the depth and falls back to the sky. Reverse-Z only
         // (the resolve targets exist there). RAYLIBGAME_WATER_SSR=0: off.
         {
-            static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
-            unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
-            const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
-            const int on = ssr ? 1 : 0;
             // (#3446) Opacity and tint from the water's thickness (the depth copy here, else the vertex depth). Same switch as the
             // mesher's depth floor (voxel.cpp): RAYLIBGAME_WATER_THICKNESS=0 is the old shading.
             static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
@@ -1429,27 +1486,15 @@ void Scene::drawScene(int gamestate) {
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
-            if (ssr) {
-                rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
-                rlActiveTextureSlot(17); rlEnableTexture(sd);
-                rlActiveTextureSlot(0);
-            }
+            bindWaterCopy(ssrAllowed && revZ);
             for (Shader* s : { &water.shader, &waterSurface.shader }) { // the height surface's program too, when loaded (#3451)
                 if (s->id == 0) continue;
                 Shader& ws = *s;
                 WaterLocs& L = WaterLocsFor(ws);
-                if (UniformGateSet(L.vSsrOn, on)) SetShaderValue(ws, L.ssrOn, &on, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFarCalm, farCalm)) SetShaderValue(ws, L.farCalm, &farCalm, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vThickOn, thickOn)) SetShaderValue(ws, L.thickOn, &thickOn, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFilmDrape, filmDrape)) SetShaderValue(ws, L.filmDrape, &filmDrape, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vCausticsOn, causticsOn)) SetShaderValue(ws, L.causticsOn, &causticsOn, SHADER_UNIFORM_INT);
-                if (!ssr) continue;
-                const int u13 = 16, u14 = 17;
-                const float size[2] = { (float)sw, (float)sh };
-                SetShaderValue(ws, L.ssrColor, &u13, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, L.ssrDepth, &u14, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, L.ssrSize, size, SHADER_UNIFORM_VEC2);
-                SetShaderValueMatrix(ws, L.ssrViewProj, MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
             }
         }
         // Transparent pass (sea surfaces) after everything opaque. Depth writes stay on: where LOD
@@ -1512,6 +1557,7 @@ void Scene::drawScene(int gamestate) {
         if (onDraw3DLate) onDraw3DLate();
         frameFrustumOn = false;
         frameLighting = nullptr;
+        gSunScene = nullptr; // (#4881)
     EndMode3D();
     GpuTimer_Mark("draw3d");
     if (revZ) SceneTarget_End(); // resolve, auto-exposure, tonemap to the window (#131)
@@ -1644,6 +1690,26 @@ TEST(RenderOriginScope, TheAtmosphereMovesWithTheOrigin) {
     }
     EXPECT_NEAR(world.atmosphere.centre.y, -80000.0f, 1.0f) << "restored after the scope";
     world.atmosphere.centre = { 0, 0, 0 };
+}
+
+// (#4881) Minimal's probe takes a render-space point: with a non-zero render origin a point under a roof must still read shut.
+TEST(SunShut, ProbesTheRenderPointItIsGiven) {
+    gSkyProbes = true;
+    Planetoid body("sun-shut-test", DVec3{ 0.0, 0.0, 0.0 }, std::make_shared<EmptyField>(1.0f), 1.0f);
+    const DVec3 origin{ 990.0, 40.0, -70.0 };
+    body.position = (body.worldPos - origin).toFloat();
+    body.plots = std::make_unique<PlotSet>();
+    Plot* plot = body.plots->plotFor({ 0.0f, 1000.0f, 0.0f }, 0.0f, true);
+    ASSERT_NE(plot, nullptr);
+    const Int3 b = plot->cellAt(plot->toPlot(Vector3{ 0.0f, 1000.0f, 0.0f }));
+    for (int x = -8; x <= 8; ++x)
+        for (int z = -8; z <= 8; ++z) ASSERT_GE(plot->place(Part{ PartType::Cube, { b.x + x, b.y + 6, b.z + z }, 0, 0 }), 0);
+    auto at = [&](float x) { // render space, x metres along the plot's east
+        const Vector3 p = plot->toBody({ (b.x + 0.5f) * kCellSize + x, (b.y + 0.5f) * kCellSize, (b.z + 0.5f) * kCellSize });
+        return (DVec3(p) - origin).toFloat();
+    };
+    EXPECT_GT(SunShutOn(body, at(0.0f), origin), 0.65f) << "under the roof: art.fs gives no sun from 0.65";
+    EXPECT_FLOAT_EQ(SunShutOn(body, at(20.0f), origin), 0.0f) << "well beside it";
 }
 
 TEST(BiomeFog, DefaultsKeepTheFrameFogAndKeysBlend) {

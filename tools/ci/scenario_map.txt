@@ -59,3 +59,5 @@ DEFAULT | tag:world
 ^src/space/storage\.(h|cpp)$ | tag:factory,tag:craft
 # Suits, stations and ships.
 ^src/space/(suit[a-z_]*|ship_parts|station|telescope)\.(h|cpp)$ | tag:frames,tag:craft
+# (#1276) Luna's ores: its world file and the ore table. Neither path matched a line before, so tag:world keeps the smoke set.
+^resources/data/(ores\.txt|worlds/luna\.txt)$ | space/luna-ores,tag:world

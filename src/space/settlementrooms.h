@@ -3,11 +3,15 @@
 
 // Settlement rooms (#3775): enclosed rooms with at least one door, each given a role from its furniture.
 // Derived, never saved.
+// In build mode the rooms near the camera are outlined on their floor, in a colour per role.
 
 #include "stationvolumes.h"
 #include <algorithm>
 #include <unordered_set>
+#include <utility>
 #include <vector>
+
+class Scene;
 
 enum SettlementRole { kRoleNone = 0, kRoleBedroom, kRoleWorkshop, kRoleKitchen, kRoleLibrary, kRoleStorage, kRoleCouncil, kRoleCount };
 struct FurnitureEntry { PartType type; SettlementRole role; };
@@ -129,5 +133,30 @@ inline std::vector<SettlementRoom> Settlement_FindRooms(const Plot& plot) {
             }
     return rooms;
 }
+
+// The perimeter of a room's lowest cell layer as line segments in plot metres: just above the floor and just inside
+// the walls, so the lines don't z-fight with them.
+inline std::vector<std::pair<Vector3, Vector3>> Settlement_RoomOutline(const SettlementRoom& r) {
+    std::vector<std::pair<Vector3, Vector3>> lines;
+    if (r.members.empty()) return lines;
+    int floorY = r.members.front().y;
+    for (const Int3& m : r.members) floorY = std::min(floorY, m.y);
+    std::unordered_set<Int3> layer;
+    for (const Int3& m : r.members) if (m.y == floorY) layer.insert(m);
+    constexpr float kIn = 0.03f;
+    const float y = floorY * kCellSize + kIn;
+    for (const Int3& m : layer) {
+        const float x0 = m.x * kCellSize, x1 = x0 + kCellSize, z0 = m.z * kCellSize, z1 = z0 + kCellSize;
+        if (!layer.count({ m.x - 1, m.y, m.z })) lines.push_back({ { x0 + kIn, y, z0 }, { x0 + kIn, y, z1 } });
+        if (!layer.count({ m.x + 1, m.y, m.z })) lines.push_back({ { x1 - kIn, y, z0 }, { x1 - kIn, y, z1 } });
+        if (!layer.count({ m.x, m.y, m.z - 1 })) lines.push_back({ { x0, y, z0 + kIn }, { x1, y, z0 + kIn } });
+        if (!layer.count({ m.x, m.y, m.z + 1 })) lines.push_back({ { x0, y, z1 - kIn }, { x1, y, z1 - kIn } });
+    }
+    return lines;
+}
+
+// (inside BeginMode3D) outlines the rooms of every plot near the camera, seen through walls.
+void Settlement_DrawRoomOutlines(Scene& world);
+int Settlement_RoomOutlinesDrawn(); // how many rooms the last call drew
 
 #endif // SETTLEMENTROOMS_H

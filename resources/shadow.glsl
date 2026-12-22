@@ -10,12 +10,15 @@ uniform sampler2DShadow shadowMap;      // far cascade
 uniform sampler2DShadow shadowMapNear;  // near cascade
 uniform mat4 lightSpaceMatrix;
 uniform mat4 lightSpaceNear;
-uniform int shadowMapResolution;        // 0: shadows off
+uniform int shadowMapResolution;        // 0: shadows off; -1: Minimal (#4881)
 uniform vec2 shadowTexel;               // metres per texel: near, far
 uniform vec2 shadowDepthRange;        // depth range per cascade: x near, y far (#4840)
 // Low-sun tint (#276): 1 - the sun light's colour (warm and dim near the horizon); unset = 0 = white sun.
 uniform vec3 sunFade;
 vec3 sunTint() { return vec3(1.0) - clamp(sunFade, 0.0, 1.0); }
+
+// (#4881) Minimal has no sun maps: what is roofed or buried loses the sun by its sky share instead (no-op otherwise).
+float sunGate(float open, float lo, float hi) { return shadowMapResolution < 0 ? smoothstep(lo, hi, open) : 1.0; }
 
 float shadowPcf(sampler2DShadow map, vec3 q, int taps)
 {

@@ -1591,6 +1591,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   fallback). Adaptive music's danger level also follows combat and player damage, on the existing creature curve; the
   user tunes it in playtest. #1020 closes on the headless `audio_directions` scenario and unit tests, with no dedicated
   playtest.
+  Superseded 2026-12-22 for the fallback only: the own ray stays, see "Sound occlusion keeps its own fallback ray" below.
 - **#4235 / #3797 (research unlocks):** add explosives. gunpowder, blasting_charge, dynamite, tnt_charge and detonator
   become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
 - **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
@@ -1998,6 +1999,19 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   regression tests that need no GPU; the weekly Thursday run is the full regression on both AMD and NVIDIA, including
   speed and image checks.
 
+## Audio #1987: starting choices, to be judged in a listening playtest (user, 2026-12-21)
+- (1) Low oxygen: a two-tone at 25%, every 10 s; critical below 10%.
+- (2) No low-stamina breathing sound until there is a CC0 recording.
+- (3) Magic and alchemy machines: fire hum for the cauldron, one new shimmer loop for the rest.
+- (4) Spells: three recipes (wind-up, release, impact), varied by mana kind.
+- (5) Passive wildlife: two new voices (grazer, fowl), rare idle calls.
+- (6) Settlers: no idle call; a neutral hurt/death voice until #3085.
+- (7) Footfalls: large creatures only.
+- (8) Discovery sting: first landing on a body, first ruin or dungeon, new magic discovery.
+- (9) Rocket engine: rumble plus hiss loop, volume by throttle; the vacuum muffle applies.
+- (10) Ship: the same loop family, quieter and higher.
+- A recording is added only after its licence is checked, with its source named in the PR.
+
 ## Water: S0 order, GPU particles, caves (user, 2026-12-21, 22:33-23:18 CST, #4176, #4210)
 Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **S0 first gets its data right:** true ground height under 2D water (#5334), then several water levels per column
@@ -2022,3 +2036,33 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Start C1, the contraption core, now. First use: a T2 rotating saw arm; then a T3 travelling harvester.
 - Default, not a user ruling and revertible: a blocked machine, including one blocked by a player, stops rather than
   pushes (nothing is pushed, nothing rides).
+
+## Sound occlusion keeps its own fallback ray (user, 2026-12-22, 10:10 CST, #1020, #5209)
+- Without the Steam Audio library, walls still muffle sounds through the mixer's own ray (#5209). This replaces "no
+  own-ray fallback" in the 2026-12-14 cards.
+- Steam Audio itself was never ruled out (the user's words: "I did not rule against steam audio"). With the library
+  present it is used as before.
+
+## Windows CI after Thursday 12-24 (user, 2026-12-22, 10:10 CST)
+- The hosted Windows job stays off pull requests into staging. It runs on every push to staging and develop; a PR that
+  touches platform code gets a manual Windows run before `ready`.
+- Every push to staging or develop builds; only pull requests may skip the build for docs-only changes.
+- Lanes may check CI scripts locally (`bash -n`, dry runs, stub runs, `static_checks.sh`).
+
+## GPU water particles: 16,000 is enough (user, 2026-12-22, 10:19 CST, #5064)
+- The prototype's gate becomes 16,000 particles at 2 ms worst case on the mid tier (it was 32,000). The user accepts that
+  a dam breach looks thinner. Work on #5064 stays parked until the S0 seam step is done.
+
+## Joined clients cast drawn glyphs: the server judges (Planner, 2026-12-22, #5443)
+- Not a user ruling, revertible: the client sends the stroke points, the server runs the recogniser and computes the
+  precision.
+
+## Skill trees: Masterwork, Cooking, Engineering, Alchemy, Piloting (user, 2026-12-22, 11:20 CST, #3361)
+- The Smithing keystone Masterwork raises the quality cap above the normal 130%, for double the strikes. This replaces
+  "quality to 120%" in the 2026-12-09 design. 140% is a GUESS and needs a balance pass; without the keystone the cap
+  stays 105 + Smithing level, up to 130 at level 25.
+- Campfire Cooking XP goes to the player who started the cook.
+- Engineering XP comes from placing and repairing machines. A machine uses the perks of the player who placed it, so the
+  save stores the placer. Engineering still never gates a machine.
+- The Alchemy and Piloting trees are confirmed. Alchemy is built together with magic crafting. Planner's reading of the
+  user's "Yes", revertible: nothing of Piloting is built before Plan 13.
