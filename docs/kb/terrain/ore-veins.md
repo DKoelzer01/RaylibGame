@@ -15,7 +15,7 @@ Ores are placed by vein family, not one by one (#1467). `resources/data/ore_fami
 with weights, host rocks, depth band (m under the original surface), biome and region multipliers, rarity, shape and
 size.
 
-**Pipeline.** Each 96 m deposit cell (`kVeinCell`) is built once and cached: `OreVeins_Make` asks the site lambda in
+**Pipeline.** Each 96 m deposit cell (`kVeinCell`) is built on first use and cached per thread: `OreVeins_Make` asks the site lambda in
 `voxel.cpp` for a `VeinSite` (rock, biome, region, depth) at the deposit's centre; `OreVeins_PickFamily` drops every
 family whose depth band or host rock does not fit, then picks by rarity x biome x region. `OreVeins_Inside` shapes it and
 `OreVeins_Member` gives each point one member ore. The host rock is the eligibility switch: in a granite, basalt or

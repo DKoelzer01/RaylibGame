@@ -12,7 +12,7 @@ supersedes: []
 verified: 2026-12-10 92d03199 kb-review
 status: draft
 ---
-`VoxelMaterial` (voxel.h, uint8): Rock 0, Regolith 1, Ice 2, Ore 3, Sand 4, Gravel 5, Grass 6, Snow 7, Clay 8, Granite 9, Basalt 10, Sandstone 11, Limestone 12, Marble 13, then river beds, ash, lava, mana field, mycelium and crusts up to 24 (read the enum before assuming a count). `ISO_LEVEL` = 0.5. The `any_stone` item expands to stone, granite, basalt, sandstone, limestone, marble (inventory.cpp). Terrain material item names (`terrain_materials.txt`): stone, dirt, sand, gravel, clay, granite, basalt, sandstone, limestone, marble.
+`VoxelMaterial` (voxel.h, uint8): Rock 0, Regolith 1, Ice 2, Ore 3, Sand 4, Gravel 5, Grass 6, Snow 7, Clay 8, Granite 9, Basalt 10, Sandstone 11, Limestone 12, Marble 13, then river beds, ash, lava, mana field, mycelium and crusts up to 24 (read the enum before assuming a count). `ISO_LEVEL` = 0.5. The `any_stone` item expands to stone, granite, basalt, sandstone, limestone, marble (inventory.cpp). Terrain material item names (`terrain_materials.txt`) include stone, dirt, sand, gravel, clay, granite, basalt, sandstone, limestone, marble.
 
 **Dig rules are public:** `ToolOf(terrainTool.heldTool)` gives a `ToolSpec`; `DigRuleFor(tool, material, item).can` (item may be nullptr). `TerrainTool_StrokeRate()` = strokes per second; `TerrainTool_DigAt(body, localPos)` mines one item per call with the held tool's rules. The held tool is the `terrainTool.heldTool` string plus `inventory.preferred` cell; `inventory.held(id)` is a possession count, NOT the held tool. `player.walkSpeed` is a float, default 6.0.
 

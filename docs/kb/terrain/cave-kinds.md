@@ -34,7 +34,7 @@ value updates them in the same change.
 **Trap: chamber `outcropCap`.** On the CPU the chamber cap comes from `RAYLIBGAME_CAVE_HALL_NOISE_RA` (default
 4.0), the shader reads `kCK_outcropCap`. Change the table value and that default together, or CPU and GPU differ.
 
-**Placed features** (geodes, waterfall alcoves) are emitted from stored data in `voxel.cpp:GatherCaveSegs`, outside
+**Placed features** (geodes, waterfall alcoves) are emitted in `voxel.cpp:GatherCaveSegs` from river falls and gem formations, outside
 the cell loop. `blockCaveSegs` uses that gather, so one emit reaches the CPU density and the GPU block list; only
 new distance maths needs a shader twin. Their A/B switches are default on, `=0` off (`RAYLIBGAME_GEODES`,
 `RAYLIBGAME_ALCOVES`).
@@ -54,5 +54,5 @@ kind `Fissure` (7) with the `slot` column and its own distance term on the CPU a
 its own distance branch, a plain box with no noise, merged with a plain min; its table columns are all 0. Record
 (`AlcoveSegRecord`, `src/engine/voxel.cpp`): `a`..`b` lie along the into-rock axis, centred on the lip
 (`lip * (radius + top)`), `depth = clamp(6 + 0.25 * drop, 10, 20)` m apart; `s[3]` roof rise (to the base of the first
-hard bed at least 12 m above the lip, up to 8 beds walked), `s[11]` floor drop (floor = pool level + 2 m), `s[7]`
+hard bed found walking up from 12 m above the lip, up to 8 beds; that base can be under 12 m above the lip), `s[11]` floor drop (floor = pool level + 2 m), `s[7]`
 half-width, `s[8..10]` up, `s[20..22]` side.

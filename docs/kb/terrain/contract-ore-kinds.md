@@ -17,7 +17,7 @@ An ore kind is its row index in `resources/data/ores.txt`, loaded once on first 
 **The promise:** code that needs a specific kind scans `Ores_Count()` and compares `Ores_Get(i)->id` (or `->item`) at runtime. Row order can change with the data file, so a hardcoded index breaks silently. Precedent: `PlanetField::oreKind`'s crystal-cave branch loops `Ores_Count()` comparing `->item == "quartz"` / `"amethyst"` (src/engine/voxel.cpp:PlanetField::oreKind).
 
 **Related APIs** (src/engine/voxel.h):
-- `PlanetField::oreKind(p, depth)` returns -1 when `depth` < `kDepth.oreMin`. A moon returns `moonOreKind` (#1276: pockets of the ores its world file's `resources` list names). Otherwise it checks the vein deposits of a 96 m cell, then gem formations, then crystal caves, then scattered pockets via `Ores_PocketKind`.
+- `PlanetField::oreKind(p, depth)` returns -1 when `depth` < `kDepth.oreMin`. A moon returns `moonOreKind` (#1276: pockets of the ores its world file's `resources` list names). Otherwise it checks the vein deposits of a 96 m cell, then gem formations, then crystal caves, then `oreHook` (mana_steel), then scattered pockets via `Ores_PocketKind`.
 - `PlanetField::depositNear(p, reach)` returns only the MAIN kind of the nearest deposit within `reach` m.
 - `PlanetField::OreKindName(int)` returns the item name, nullptr outside the table.
 

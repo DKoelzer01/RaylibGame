@@ -17,8 +17,9 @@ and `nearestPlant(...)` compare it directly with the query point, so that point 
 render-space point (distances, compass directions) is wrong on a spinning planet: convert both into body space first (double
 `toLocalD` when precision matters). The tree system is `Planetoid::trees` (unique_ptr).
 `TerrainTool_PlantDrops(body, plant)` (terraintool.cpp) decides drops: a tree drops its species log (`WoodSpeciesInfo(
-SpeciesOfVariant(variant)).log`, e.g. oak_log) plus rubber in jungle variants; a stone node drops stone; a bush drops
-fibre; a desert cactus drops cactus (as read 2026-12-08; re-read the function before relying on a row).
+SpeciesOfVariant(variant)).log`, e.g. oak_log) and one sapling, plus rubber in the jungle and
+from a share of trees in variants with a `rubber` percent (#2012); a stone node drops stone; a bush drops fibre (some also
+berries, seeds or bitterroot), but in desert or badlands it drops only cactus.
 Playtest automation must gather by real input: hold `Act::Primary` through `gFakeHeld` with `gScenarioInput = true`;
 `TerrainTool_HarvestNearest` cheats and is not for it.
 

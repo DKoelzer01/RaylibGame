@@ -12,7 +12,7 @@ verified: 2026-12-04 b86e3ffe Terrain
 status: reviewed
 ---
 **The bake file** (`ErosionCachePath()`, normally `<save>.erosion`). Magic `ERO9`. Holds the params key, grid sizes,
-radius, seed, the hash, heights (delta-coded, deflated in pieces), ponds, the final drainage and the cut grid.
+radius, seed, the hash, heights (delta-coded, deflated in pieces), ponds, the final drainage, the cut grid and the cliff-band field.
 `PlanetErosion::save` writes a temp file with a per-writer suffix and renames it; an aborted bake is never saved.
 
 `PlanetErosion::load(path, radius, seed, key)` refuses a file with another format, another key or another seed;

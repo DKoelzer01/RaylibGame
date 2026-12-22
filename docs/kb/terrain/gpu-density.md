@@ -39,7 +39,7 @@ null driver always signals, so only the state function is unit-testable.
 - `RAYLIBGAME_GPU_TERRAIN=0`: density blocks on the CPU. An A/B and debugging switch, not a supported fallback
   (OpenGL 4.3 is required; decisions.md 2026-11-13).
 - `RAYLIBGAME_GPU_VERIFY_ALL=1`: every GPU block is compared with the CPU (`memcmp`); at exit it prints "bench: terrain gpu
-  verify: N blocks checked, M differ from the CPU". Slow (about 20 FPS, unverified). Use it on a short flight after
+  verify: N blocks checked, M differ from the CPU". Slow. Use it on a short flight after
   a density change: it covers the blocks the game really builds.
 - `RAYLIBGAME_GPU_READBACK_COPY`: the older readback by copy.
 - `RAYLIBGAME_GPU_DENSITY_MS` (read in `world.cpp`): per-frame budget for density batches, default 2.0 ms (GUESS).
