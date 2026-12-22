@@ -190,7 +190,7 @@ jobs:
       - name: Unit tests (game_tests, all but the water simulation)
         # (#4510 task 592) The same suite ran 1:47 (12-15) and 9:37 (12-16) and hit the old 10-min cap on 12-17: runner
         # load, not suite growth. 15 min for the step; `timeout 840` ends the suite first so the log names the slow tests.
-        # (#5377) Hit 840 s on 12-22: two halves, each under that limit (tools/ci/unit_tests.sh holds the suite pattern).
+        # (#5377) Hit 840 s on 12-22: two halves, each with its own 840 s limit (tools/ci/unit_tests.sh holds the suite pattern).
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh rest
       - name: Unit tests (game_tests, water simulation)
