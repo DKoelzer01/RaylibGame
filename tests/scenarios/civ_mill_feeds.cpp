@@ -102,7 +102,8 @@ SCENARIO("civ/mill-feeds") {
         c.waitingForWall("the factory thread");
         const uint64_t body = c.body->netId;
         const double step = day / 60.0;
-        const int slices = 3 * 60 + 3; // three days and the last meal's slack
+        // A meal is eaten on the tick after hunger reaches a day (about every 62 slices), so the third lands near slice 186.
+        const int slices = 3 * 60 + 8;
         for (int n = 0; n < 6 && slice < slices; ++n, ++slice) {
             c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(At(0.0f, 0.0f, 0.0f)));
             Farm_Update(c.world, (float)step);
