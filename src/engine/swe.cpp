@@ -979,29 +979,37 @@ void Grid::dryFilms() {
     };
     each([&](int w) {
         columns(wet[(size_t)w], [&](size_t k, int i, int j) {
-            auto stands = [&](size_t n) { return h[n] >= film && (int64_t)b[n] + h[n] > b[k]; };
-            const bool dries = h[k] > 0 && h[k] < film && !fed[k] && !(i > 0 && stands(k - 1)) && !(i + 1 < nx && stands(k + 1)) &&
-                               !(j > 0 && stands(k - nx)) && !(j + 1 < ny && stands(k + nx));
-            // 3: the loss may start a flow (water deep enough to flow here or beside it): the tile must be processed next
-            const bool flows = h[k] > eps || (i > 0 && h[k - 1] > eps) || (i + 1 < nx && h[k + 1] > eps) ||
-                               (j > 0 && h[k - nx] > eps) || (j + 1 < ny && h[k + nx] > eps);
-            fed[k] = !dries ? 0 : flows ? 3 : 2;
+            const bool alone = h[k] > 0 && h[k] < film && !fed[k];
+            fed[k] = 0;
+            if (!alone) return;
+            bool stands = false, flows = h[k] > eps;
+            auto side = [&](size_t n) {
+                stands |= h[n] >= film && (int64_t)b[n] + h[n] > b[k];
+                flows |= h[n] > eps;
+            };
+            if (i > 0) side(k - 1);
+            if (i + 1 < nx) side(k + 1);
+            if (j > 0) side(k - nx);
+            if (j + 1 < ny) side(k + nx);
+            // 3: water here or beside it is deep enough to flow, so the loss may start a flow: the tile must be awake
+            if (!stands) fed[k] = flows ? 3 : 2;
         });
     });
     each([&](int w) {
+        const int t = wet[(size_t)w];
         int64_t sum = 0, smax = 0;
-        columns(wet[(size_t)w], [&](size_t k, int i, int j) {
-            if (fed[k]) {
-                if (fed[k] == 3) active[wet[(size_t)w]] = 1;
-                const int32_t d = std::min(loss, h[k]);
-                h[k] -= d;
-                sum += d;
-                fed[k] = 0;
-            }
-            if (h[k] > 0) smax = std::max(smax, colSpeed(k, i, j));
+        columns(t, [&](size_t k, int, int) {
+            if (!fed[k]) return;
+            if (fed[k] == 3) active[t] = 1;
+            const int32_t d = std::min(loss, h[k]);
+            h[k] -= d;
+            sum += d;
+            fed[k] = 0;
         });
+        if (sum == 0) return;
+        columns(t, [&](size_t k, int i, int j) { if (h[k] > 0) smax = std::max(smax, colSpeed(k, i, j)); });
         lost[(size_t)w] = sum;
-        if (sum > 0) tileSpeed[wet[(size_t)w]] = smax;            // as pass D would find it (the tile may sleep on)
+        tileSpeed[t] = smax;                       // as pass D would find it (the tile may sleep on)
     });
     for (size_t w = 0; w < wet.size(); ++w)
         if (lost[w] > 0) { led.evaporated += lost[w]; dirtyTile(wet[w]); }
@@ -1551,40 +1559,82 @@ TEST(SweFilm, WindowTickOnALargeLake) {
     }
 }
 
-// TEMP measurement
-TEST(SweFilmMeasure, Stall) {
+// Where a spread sheet stalls, with drying off: the depth kFilmDryUm must cover. Flat ground and a 1 mm/m slope; the source
+// runs, stops, and the water is left until 10 s pass without a change. (Longer runs are in kFilmDryUm's comment.)
+TEST(SweFilm, SpreadSheetsStallUnderTheFilmDepth) {
+    struct S { int64_t rate; int secs, slopeUm; };
+    for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 300, 0 }, S{ 10000000, 30, 0 }, S{ 1000000, 60, 1000 } }) {
+        constexpr int n = 64;
+        Config c = Cfg(n, n, 1000);
+        c.dryFilms = false;
+        Grid g(c);
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * s.slopeUm);
+        const int si = s.slopeUm ? 12 : n / 2;
+        g.setSourceMm3s(si, n / 2, s.rate);
+        for (int k = 0; k < s.secs * 40; ++k) g.step(25000);
+        g.setSourceMm3s(si, n / 2, 0);
+        std::vector<int32_t> was((size_t)n * n, -1), now((size_t)n * n);
+        int t = 0;
+        for (; t < 1200 && was != now; t += 10) {
+            was = now;
+            for (int k = 0; k < 400; ++k) g.step(25000);
+            for (int k = 0; k < n * n; ++k) now[(size_t)k] = g.depthUm(k % n, k / n);
+        }
+        EXPECT_EQ(was, now) << "stalled";
+        int32_t deepest = 0;
+        int wet = 0;
+        for (int k = 0; k < n * n; ++k) {
+            deepest = std::max(deepest, now[(size_t)k]);
+            wet += now[(size_t)k] > 0;
+            if (k % n == 0 || k % n == n - 1 || k / n == 0 || k / n == n - 1) ASSERT_EQ(now[(size_t)k], 0) << "it met a wall";
+        }
+        std::printf("[ swe film ] %lld mm3/s for %d s on %d um/m: stalled within %d s, up to %d um deep on %d columns, %d tiles awake\n",
+                    (long long)s.rate, s.secs, s.slopeUm, t, deepest, wet, g.awakeTiles());
+        EXPECT_GT(deepest, g.config().wetEpsUm) << "deep enough to flow, and does not";
+        EXPECT_LT(deepest, kFilmDryUm);
+    }
+}
+
+// TEMP
+TEST(SweFilmMeasure, Slope) {
     struct S { int64_t rate; int secs; int slopeUm; };
-    for (S s : { S{16667,600,0}, S{16667,3600,0}, S{1000000,600,0}, S{10000000,300,0}, S{100000000,60,0}, S{1000000000,20,0},
-                 S{16667,600,1000}, S{1000000,600,1000}, S{10000000,300,1000}, S{1000000,600,200}, S{1000000,600,5000}, S{1000000,600,20000} })
+    for (S s : { S{16667,600,1000}, S{1000000,300,200}, S{1000000,120,1000}, S{10000000,20,1000}, S{1000000,60,5000}, S{1000000,60,20000}, S{16667,600,20000} })
         for (bool dry : { false, true }) {
-            Config c = Cfg(160, 160, 1000);
-            c.dryFilms = dry;
-            Grid g(c);
-            for (int j = 0; j < 160; ++j) for (int i = 0; i < 160; ++i) g.setBedUm(i, j, (159 - i) * s.slopeUm);
-            const int sx = s.slopeUm ? 30 : 80;
-            g.setSourceMm3s(sx, 80, s.rate);
+            Config c = Cfg(160, 96, 1000); c.dryFilms = dry; Grid g(c);
+            for (int j = 0; j < 96; ++j) for (int i = 0; i < 160; ++i) g.setBedUm(i, j, (159 - i) * s.slopeUm);
+            g.setSourceMm3s(20, 48, s.rate);
             for (int k = 0; k < s.secs * 40; ++k) g.step(25000);
-            const int64_t evFed = g.ledger().evaporated;
-            auto stat = [&](int32_t& mx, int& n, int& edge) { mx = 0; n = 0; edge = 0;
-                for (int j = 0; j < 160; ++j) for (int i = 0; i < 160; ++i) { int32_t d = g.depthUm(i, j); mx = std::max(mx, d); n += d > 0;
-                    if (d > 0 && (i == 0 || j == 0 || i == 159 || j == 159)) edge = 1; } };
-            int32_t m0; int n0, e0; stat(m0, n0, e0);
-            g.setSourceMm3s(sx, 80, 0);
-            int t = 0; int64_t moved = 0;
-            std::vector<int32_t> a(25600), b(25600);
-            for (; t < 3000; t += 10) {
-                for (int k = 0; k < 400; ++k) g.step(25000);
-                for (int k = 0; k < 25600; ++k) b[k] = g.depthUm(k % 160, k / 160);
-                const bool same = a == b; a = b;
-                if (dry ? g.totalUm() == 0 : same) break;
-            }
-            (void)moved;
-            int32_t m1; int n1, e1; stat(m1, n1, e1);
-            std::printf("[ measure ] %lld mm3/s %d s slope %d um/m dry %d: at stop max %d um, %d wet, edge %d, evap while fed %lld of %lld; "
-                        "+%d s: max %d um, %d wet, edge %d, awake %d, left %lld\n", (long long)s.rate, s.secs, s.slopeUm, dry, m0, n0, e0,
-                        (long long)evFed, (long long)g.ledger().sourced, t, m1, n1, e1, g.awakeTiles(), (long long)g.totalUm());
+            const long long ev = g.ledger().evaporated;
+            g.setSourceMm3s(20, 48, 0);
+            std::vector<int32_t> a(160 * 96), b(160 * 96); int t = 0;
+            for (; t < 1500; t += 10) { for (int k = 0; k < 400; ++k) g.step(25000);
+                for (int k = 0; k < 160 * 96; ++k) b[k] = g.depthUm(k % 160, k / 160);
+                const bool same = a == b; a = b; if (dry ? g.totalUm() == 0 : same) break; }
+            int32_t mx = 0; int n = 0, wall = 0;
+            for (int k = 0; k < 160 * 96; ++k) { mx = std::max(mx, a[k]); n += a[k] > 0; if (a[k] > 0 && k % 160 == 159) wall = 1; }
+            std::printf("[ measure ] %lld mm3/s %d s slope %d dry %d: evap fed %lld of %lld; +%d s max %d um, %d wet, wall %d, left %lld\n",
+                (long long)s.rate, s.secs, s.slopeUm, dry, ev, (long long)g.ledger().sourced, t, mx, n, wall, (long long)g.totalUm());
             std::fflush(stdout);
         }
+}
+TEST(SweFilmMeasure, FedLong) {
+    for (int64_t rate : { 16667ll, 1000000ll }) {
+        Grid g(Cfg(80, 80, 1000)); g.setSourceMm3s(40, 40, rate); int first = -1;
+        for (int k = 0; k < 3600 * 40; ++k) { g.step(25000); if (first < 0 && g.ledger().evaporated) first = k / 40;
+            if (k % 24000 == 23999) { int n = 0; for (int q = 0; q < 6400; ++q) n += g.depthUm(q % 80, q / 80) > 0;
+                std::printf("[ measure ] fed %lld, %d s: first evap %d s, evap %lld of %lld, %d wet\n", (long long)rate, (k + 1) / 40, first,
+                    (long long)g.ledger().evaporated, (long long)g.ledger().sourced, n); std::fflush(stdout); } }
+    }
+}
+TEST(SweFilmMeasure, GentleShore) {
+    for (int slope : { 500, 1000, 2000, 4000, 6000, 20000 }) {
+        Grid g(Cfg(64, 8, 1000));
+        for (int j = 0; j < 8; ++j) for (int i = 0; i < 64; ++i) g.setBedUm(i, j, i < 32 ? 0 : 500000 - 10000 + (i - 31) * slope);
+        g.fillToLevelUm(500000); const long long v0 = g.totalUm();
+        for (int k = 0; k < 3600 * 40; ++k) g.step(25000);
+        std::printf("[ measure ] lake 32 m to a shore at %d um/m, 1 h: evap %lld of %lld, level %lld um\n", slope, (long long)g.ledger().evaporated, v0, (long long)g.surfaceUm(4, 4));
+        std::fflush(stdout);
+    }
 }
 
 // Drying beside moving water is the same for 1, 4 and 8 threads, any tile size and with sleep off.
