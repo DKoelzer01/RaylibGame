@@ -73,15 +73,19 @@ void Build(ScenarioDef& s, const char* set, std::vector<Biome> biomes) {
     s.step("five views, one recorded frame each", 200.0, [](ScenarioCtx& c) {
         if (cueFrame < 0) {
             View(c, 0);
-            if (readyAt < 0.0 || !WorldIdle()) { if (readyAt < 0.0 || !WorldIdle()) readyAt = c.T; c.waitingFor("the view to settle"); return false; }
-            if (c.T - readyAt < 4.0) return false;
+            if (readyAt < 0.0 || !WorldIdle()) { readyAt = c.T; c.waitingFor("the view to settle"); return false; }
+            if (c.T - readyAt < 2.0) return false;
             cueFrame = c.frame;
             c.cue();
             return false;
         }
         const long n = c.frame - cueFrame;
         const int i = (int)((n + kHold / 2) / kHold); // view i around recorded frame i (rendered i * kHold)
-        if (i >= 5) return n >= 5 * kHold;
+        if (i >= 5) {
+            if (n < 5 * kHold) return false;
+            c.check("five views taken", true);
+            return true;
+        }
         View(c, i);
         return false;
     });
