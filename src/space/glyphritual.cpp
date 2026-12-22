@@ -3,13 +3,51 @@
 #include <algorithm>
 #include <string>
 
-#include "net.h"           // Net_IsAuthority, gNetRole
-#include "scene.h"         // Scene
-#include "ritual.h"        // Ritual_All, Ritual_StartLocal
-#include "burden.h"        // Strain_Add, Burden_BacklashHealth
-#include "playersession.h" // LocalSession
-#include "survival.h"      // survival.health
-#include "net.h"           // Net_IsAuthority
+#include <raymath.h>
+
+#include "animals.h"        // Animals_Count, Animals_Position
+#include "factionmemory.h"  // kFactionMemWitnessRadius
+#include "forbiddenmagic.h" // ForbiddenMagic_Report
+#include "gameui.h"         // GameUI_Toast
+#include "net.h"            // Net_IsAuthority, gNetRole
+#include "scene.h"          // Scene
+#include "ritual.h"         // Ritual_All, Ritual_StartLocal, Ritual_NearSite
+#include "burden.h"         // Strain_Add, Burden_BacklashHealth
+#include "playersession.h"  // LocalSession
+#include "survival.h"       // survival.health
+#include "world.h"          // player, Planetoid
+
+namespace {
+constexpr float kGlyphFootprintM = 1.5f; // GUESS (#3799): a creature this near the circle's centre has the glyph drawn on it
+
+// (#3799) A glyph cast at a circle or shrine with a creature standing in it is drawn on a living thing: forbidden.
+// Everyone on the body within the witness radius saw it. Settlers and the caster's own body are not judged yet.
+void ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, int rings) {
+    const Planetoid* body = player.nearest;
+    if (!body || !body->plots) return;
+    DVec3 spot;
+    if (Ritual_NearSite(*body->plots, body->toLocalD(player.position), &spot).empty()) return;
+    const Vector3 at = spot.toFloat();
+    const Vector3 up = Vector3Normalize(at);
+    ForbiddenCastEvent ev;
+    bool onLiving = false;
+    for (int i = 0; i < Animals_Count(); ++i) {
+        if (Animals_Body(i) != body->name) continue;
+        const Vector3 to = Vector3Subtract(Animals_Position(i), at);
+        const float rise = Vector3DotProduct(to, up);
+        const float across = Vector3Length(Vector3Subtract(to, Vector3Scale(up, rise)));
+        // The height limit keeps out a creature in a cave below or flying above.
+        if (across <= kGlyphFootprintM && fabsf(rise) <= kGlyphFootprintM) onLiving = true;
+        if (Vector3Length(to) <= kFactionMemWitnessRadius) ev.witnessCreatures.push_back(Animals_NetId(i));
+    }
+    if (!onLiving) return;
+    ev.casterId = LocalSession().netId;
+    ev.day = (int)Ritual_GameDay();
+    ev.rings = std::max(1, rings);
+    ForbiddenMagic_Report(world, caster, ev);
+    GameUI_Toast("The glyph bites into living flesh");
+}
+}
 
 bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& why) {
     why = "";
@@ -79,6 +117,7 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
         why = inner;
         return false;
     }
+    ReportIfDrawnOnLiving(world, me, (gr.effect.empty() ? 0 : 1) + (int)r.modifiers.size());
     return true;
 }
 
