@@ -548,6 +548,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     // never rides along)
     Part part = placed;
     if (IsMachine(part.type)) part.material = (uint8_t)std::clamp((int)part.material, 0, part.type == PartType::Anvil ? 2 : MachineTiers_MaxStep(part.type)); // (#5043) the anvil has steel (1) and tungsten steel (2) steps outside any tier family
+    if (part.type == PartType::DockingPort) part.material = 1; // (#1275) placed as an open socket: the held shape material must not seal it
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
     const PartType t = part.type;
