@@ -753,7 +753,7 @@ uint64_t ErosionParamsKey(const ErosionParams& p) {
     if (const char* e = getenv("RAYLIBGAME_CANYON_GRADE"); e && e[0] == '0') { const int ng = 0x544; mix(&ng, sizeof ng); } // #544 A/B: ungraded canyons bake their own
     if (const char* e = getenv("RAYLIBGAME_SWAMP_BAKE"); e && e[0] == '0') { const int ns = 0x2524; mix(&ns, sizeof ns); } // #2524 A/B: the swamp floor after the bake
     if (const char* e = getenv("RAYLIBGAME_CLIFF_FIELD"); e && e[0] == '0') { const int nv = 0x2527; mix(&nv, sizeof nv); } // #2527 A/B: no cliff field bakes its own
-    if (CliffRetreatOn()) { const int nr = 0x2530; mix(&nr, sizeof nr); } // #2530 A/B: the retreated bake is its own cache
+    if (CliffRetreatOn()) { const int nr = 0x2530; mix(&nr, sizeof nr); for (const char* n : { "RT_NOBANK", "RT_NORIM", "RT_LIP", "RT_REACH" }) if (const char* v = getenv(n)) { mix(n, strlen(n)); mix(v, strlen(v)); } } // scratch // #2530 A/B: the retreated bake is its own cache
     return h;
 }
 

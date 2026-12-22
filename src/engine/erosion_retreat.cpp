@@ -89,7 +89,7 @@ void PlanetErosion::computeRetreat(const StrataFn& strata, int threads) {
             float speed = 1.0f;
             const float hh = flowHeight(high);
             if (!capIn(strata(flowDir(high), hh / scale), hh, floorH, speed)) continue;
-            const float reach = kReach0 * det::Powf(area / kFlowArea0, 0.25f) * (lip ? 1.0f : kWallShare);
+            const float reach = (getenv("RT_REACH") ? (float)atof(getenv("RT_REACH")) : kReach0) * det::Powf(area / kFlowArea0, 0.25f) * (lip ? 1.0f : kWallShare);
             seeds[g] = { std::min(reach, kMaxReach), floorH };
         }
     });
@@ -128,7 +128,7 @@ void PlanetErosion::computeRetreat(const StrataFn& strata, int threads) {
         for (int o : nb) {
             if (o < 0 || done[o] || keep[o]) continue;
             const float h = flowHeight(o), drop = h - at.floor;
-            if (drop < std::max(kMinDrop, kHold * at.high - 1.0f) || drop > kMaxDrop) continue; // lower ground: the rim would come down
+            if (drop < std::max(kMinDrop, getenv("RT_NORIM") ? 0.0f : kHold * at.high - 1.0f) || drop > kMaxDrop) continue; // lower ground: the rim would come down
             if (flowArea(o) > 0.0f) continue; // a stream over the head keeps its ground and falls over the line
             // Its banks too: ground beside a river standing over the floor. Lowered, the river's level went down with it
             // (rivers.cpp holds levels under their banks) and the fall was lost.
@@ -136,7 +136,7 @@ void PlanetErosion::computeRetreat(const StrataFn& strata, int threads) {
             int around[8];
             flowNeighbours(o, around);
             for (int c : around) if (c >= 0 && flowArea(c) >= kRiverArea && flowHeight(c) - at.floor > kLipDrop) bank = true;
-            if (bank) continue;
+            if (bank && !getenv("RT_NOBANK")) continue;
             float speed = 1.0f;
             if (colSlot[o] < 0) { colSlot[o] = (int32_t)cols.size(); cols.push_back(strata(flowDir(o), h / scale)); }
             if (!capIn(cols[colSlot[o]], h, at.floor, speed)) continue;
@@ -152,7 +152,7 @@ void PlanetErosion::computeRetreat(const StrataFn& strata, int threads) {
         float d = std::min(-nd.value * nd.speed, 30000.0f);
         if (d <= -25.0f) continue; // no more than a cell without a record reads
         // A lip cell (a channel over its floor) keeps its ground: the river's step stays at the head of the bay.
-        if (flowArea(g) > 0.0f && flowHeight(g) - nd.floor > 1.0f) continue;
+        if (flowArea(g) > 0.0f && flowHeight(g) - nd.floor > 1.0f && !getenv("RT_LIP")) continue;
         // The line is drawn between this cell and a neighbour with no record, at d / (d + 25) of the way: where that
         // neighbour is lower ground the face would land on it, under the old rim.
         if (d > kBrink) {
