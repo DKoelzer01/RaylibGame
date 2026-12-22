@@ -40,7 +40,7 @@ double NearPour(const Pour& p) {
     return Fluid::VolumeIn(*p.body, p.at, ax, ay, up, { 30.0f, 30.0f, 15.0f });
 }
 
-void AddSteps(ScenarioDef& s, Pour State::*which, const char* name) {
+[[maybe_unused]] void AddSteps(ScenarioDef& s, Pour State::*which, const char* name) {
     s.step(TextFormat("stand on %s", name), 90.0, [which](ScenarioCtx& c) {
         Pour& p = S.*which;
         c.waitingFor("standing in an idle world");
