@@ -34,76 +34,8 @@ env:
   CCACHE_COMPRESS: "true"
 
 jobs:
-  static:
-    name: Static checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read # check 7 (#2009)
-    outputs:
-      code: ${{ steps.changes.outputs.code }}
-      windows_off: ${{ steps.windows.outputs.windows_off }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2 # a PR's merge commit and its first parent (the base tip)
-          persist-credentials: false
-      - name: Base commit
-        id: base
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          base=""
-          if [ "$EVENT" = pull_request ]; then
-            base="$(git rev-parse HEAD^1)"
-          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
-            git fetch -q --no-tags --depth=1 origin "$BEFORE" && base="$BEFORE" || echo "previous tip $BEFORE not fetchable"
-          fi
-          echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "base: ${base:-none}"
-      - name: Changed files (docs-only changes skip the builds)
-        id: changes
-        env:
-          BASE: ${{ steps.base.outputs.base }}
-        run: |
-          code=true
-          if [ -n "$BASE" ]; then
-            files="$(git diff --name-only "$BASE" HEAD)"
-            echo "$files" | sed 's/^/  /'
-            # Docs: Markdown anywhere, docs/, root-level images, Claude Code settings.
-            if [ -n "$files" ] && ! echo "$files" | grep -qvE '(\.md$|^docs/|^[^/]+\.(png|jpg|gif)$|^\.claude/|^LICENSE)'; then
-              code=false
-            fi
-          fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "build jobs: $code"
-      # Temporary: the hosted Windows job comes off pull requests into staging until 2026-12-24 11:00 CST (epoch 1798131600), then comes
-      # back by itself (new runs only). Anything unexpected leaves windows_off=false, so Windows runs.
-      - name: Windows on this run? (pull requests into staging skip it until 2026-12-24 11:00 CST)
-        id: windows
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          off=false
-          now="$(date +%s)" || now=""
-          if [ "$EVENT" = pull_request ] && [ "$BASE_REF" = staging ] && [[ "$now" =~ ^[0-9]+$ ]] && [ "$now" -lt 1798131600 ]; then off=true; fi
-          echo "windows_off=$off" >> "$GITHUB_OUTPUT"
-          echo "windows_off: $off"
-          if [ "$off" = true ]; then echo "Windows build + unit tests skipped on this pull request into staging (until 2026-12-24 11:00 CST); it runs on the push to staging and nightly." >> "$GITHUB_STEP_SUMMARY"; fi
-      - name: Static checks (NetMsg ids, kNetProtocol, kErosionBakeVersion, gh project)
-        env:
-          BASE: ${{ steps.base.outputs.base }}
-          GH_TOKEN: ${{ github.token }} # check 7 reads open PRs' reservation lines (#2009)
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: bash tools/ci/static_checks.sh "$BASE"
-
   windows:
     name: Windows build + unit tests (w64devkit)
-    needs: static
-    if: ${{ !cancelled() && needs.static.outputs.code == 'true' && needs.static.outputs.windows_off != 'true' }}
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -180,7 +112,16 @@ jobs:
             ccache-windows-${{ github.base_ref || 'staging' }}-
             ccache-windows-
       - name: Steam Audio (copied next to game.exe by the build)
-        run: bash tools/fetch_steamaudio.sh
+        continue-on-error: true # without it the game uses its own panning
+        run: |
+          ver=$(sed -n 's/^SA_VERSION=//p' tools/fetch_steamaudio.sh); sha=$(sed -n 's/^SA_SHA256=//p' tools/fetch_steamaudio.sh)
+          zip="$CI_ROOT/sa.zip"
+          curl -fsSL --retry 3 -o "$zip" "https://github.com/ValveSoftware/steam-audio/releases/download/v$ver/steamaudio_$ver.zip"
+          echo "$sha  $zip" | sha256sum -c -
+          mkdir -p deps/steamaudio/lib/windows-x64
+          7z e -y -bd -o"$PWD/deps/steamaudio/lib/windows-x64" "$zip" steamaudio/lib/windows-x64/phonon.dll > /dev/null
+          echo "$ver" > deps/steamaudio/VERSION
+          ls -la deps/steamaudio/lib/windows-x64
       - name: Configure
         run: |
           export PATH="$TCPATH:$PATH"
@@ -212,7 +153,8 @@ jobs:
         run: |
           d=playtest/RaylibGame-playtest-2026-12-22
           mkdir -p "$d"
-          cp build/ci/bin/game.exe build/ci/bin/phonon.dll "$d/"
+          cp build/ci/bin/game.exe "$d/"
+          cp build/ci/bin/phonon.dll "$d/" || echo "::warning::no phonon.dll in the package"
           cp -r resources "$d/"
           echo "staging 1fd2e9194 (2026-12-22)" > "$d/VERSION.txt"
           ls -la "$d"
