@@ -1484,7 +1484,7 @@ void Scene::drawScene(int gamestate) {
                 if (SplatRender_Init()) {
                     const Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
                     splatOrigin = renderOrigin;
-                    SplatRender_Upload(SplatTestCloud(3000, 3834, Vector3Add(camera.position, Vector3Scale(fwd, 5.0f))));
+                    SplatRender_Upload(SplatTestCloud(SplatRender_TestCount(), 3834, Vector3Add(camera.position, Vector3Scale(fwd, 5.0f))));
                 }
             }
             SplatRender_Draw(rlGetMatrixModelview(), rlGetMatrixProjection(), (renderOrigin - splatOrigin).toFloat());
