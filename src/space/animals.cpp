@@ -775,7 +775,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             continue;
         }
         if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
-        inventory.add(st.id, n);
+        inventory.addAmount(st.id, n, st.heat, true, st.freshLeft); // (#3802) stolen food keeps its age
     }
     // (#4024) The fall reads by its death caption (subtitles.txt creature_death*) and the pickup feed (#208): no toast.
     // (#3355 PR B) Splitting: the elite bursts into pieces that scatter around it. A piece is elite 0 and never splits again.
@@ -4650,6 +4650,38 @@ TEST(AnimalThief, LocalKillKeepsTheRecordAndHeat) {
     ASSERT_GE(cell, 0);
     EXPECT_EQ(inventory.grid()[cell].centi, 100);
     EXPECT_FLOAT_EQ(inventory.grid()[cell].heat, 0.5f);
+    animals.clear();
+    inventory.clear();
+    Combat_Reset();
+}
+
+// (#3802) A thief killed locally gives stolen food back with the freshness it had, not a full shelf life.
+TEST(AnimalThief, LocalKillKeepsStolenFoodsFreshness) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    inventory.clear();
+    {
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.health = 45.0f;
+        a.netId = 9304;
+        a.rng = 12345;
+        InvSlot st{ "berries", 300 };
+        st.freshLeft = 4000;
+        a.carried.push_back(st);
+        animals.push_back(a);
+    }
+    Kill(0);
+    double amount = 0.0;
+    for (const InvSlot& s : inventory.grid())
+        if (s.id == "berries") { amount += s.amount(); EXPECT_EQ(s.freshLeft, 4000); }
+    EXPECT_DOUBLE_EQ(amount, 3.0);
     animals.clear();
     inventory.clear();
     Combat_Reset();
