@@ -26,6 +26,7 @@ uniform sampler2D texNormal;
 uniform sampler2D texMetalRough;
 uniform sampler2D texEmissive;
 
+uniform float sunShut; // (#4881) Minimal: how roofed or buried this instance is
 #include "shadow.glsl"
 #include "hemisphere.glsl"
 
@@ -75,7 +76,7 @@ void main()
         if (b < 0.0) sunVis *= smoothstep(sunOccluder.w - max(sunOccluder.w * 0.04, -b * 0.03), sunOccluder.w + max(sunOccluder.w * 0.04, -b * 0.03), sqrt(max(c + sunOccluder.w * sunOccluder.w - b * b, 0.0)));
     }
     float ndl = max(dot(n, sunDir), 0.0);
-    float sun = ndl > 0.0 ? sunVis * ndl * sunShadowNormal(fragPosition, n, sunDir, 1) : 0.0;
+    float sun = ndl > 0.0 ? sunVis * ndl * sunShadowNormal(fragPosition, n, sunDir, 1) * sunGate(1.0 - sunShut, 0.35, 0.55) : 0.0;
     vec3 v = normalize(viewPos - fragPosition);
     // A Blinn-Phong stand-in for metal-rough: smooth surfaces get a tight, bright highlight; metals tint it and lose
     // their diffuse.
