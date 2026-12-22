@@ -50,7 +50,7 @@ SpellEditResult SpellHost_ApplyEdit(Inventory& inv, const std::string& item, uin
     if (!program.empty()) {
         SpellGraph graph;
         std::string perr;
-        if (!SpellGraph_Parse(program, graph, &perr)) return Refuse(("BadFormat: " + (perr.empty() ? std::string("the spell is malformed") : perr)).c_str());
+        if (!SpellGraph_Parse(program, graph, &perr)) return Refuse(Spell_ErrorLine({ Spell_ParseIssue(perr) }).c_str()); // (#3698) named
         std::vector<bool> unlocked(SpellTokens_All().size());
         for (size_t t = 0; t < unlocked.size(); ++t) unlocked[t] = SpellTokens_Unlocked(team, SpellTokens_All()[t].id, allTokens);
         CompileInput in;
@@ -443,6 +443,7 @@ TEST(SpellHost, EditRefusedWhenLocked) {
     EXPECT_EQ(inv.count("staff"), 1) << "nothing converted";
     EXPECT_EQ(FocusBooks_Count(), 0) << "no book made";
     EXPECT_TRUE(SpellHost_ApplyEdit(inv, "staff", 0, 0, kChill, Spellcraft(), true, false).ok) << "creative opens every token";
+    EXPECT_EQ(SpellHost_ApplyEdit(inv, "staff", 0, 0, "nonsense", Spellcraft(), false, false).error, "BadFormat: This spell can't be read.");
 }
 
 TEST(SpellHost, EditRefusedWhileWinding) {

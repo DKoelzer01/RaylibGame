@@ -447,6 +447,12 @@ std::string Spell_ErrorLine(const std::vector<SpellIssue>& issues) {
     return std::string();
 }
 
+SpellIssue Spell_ParseIssue(const std::string& parseError) {
+    for (int e = (int)SpellError::BadFormat; e <= (int)SpellError::NoUse; ++e)
+        if (parseError == SpellError_Name((SpellError)e)) return { (SpellError)e, -1, -1, false, "" };
+    return { SpellError::BadFormat, -1, -1, false, "This spell is from another version of the game." };   // UnknownVersion
+}
+
 bool Spell_Compile(const CompileInput& in, SpellPlan& out, std::vector<SpellIssue>& issues) {
     issues.clear();
     if (!in.graph || !in.focus) return false;
@@ -893,6 +899,12 @@ TEST(SpellCompile, ErrorLineNamesTheFirstErrorAndSkipsWarnings) {
     EXPECT_EQ(Spell_ErrorLine(issues), "NoEffect: Touch carries no effect.");
     issues[1].text.clear();
     EXPECT_EQ(Spell_ErrorLine(issues), "NoEffect: A carrier carries no effect.");
+}
+
+TEST(SpellCompile, ParseErrorsAreNamedOnce) {
+    EXPECT_EQ(Spell_ErrorLine({ Spell_ParseIssue("BadFormat") }), "BadFormat: This spell can't be read.");
+    EXPECT_EQ(Spell_ErrorLine({ Spell_ParseIssue("UnknownToken") }), "UnknownToken: Unknown part.");
+    EXPECT_EQ(Spell_ErrorLine({ Spell_ParseIssue("UnknownVersion") }), "BadFormat: This spell is from another version of the game.");
 }
 
 TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {

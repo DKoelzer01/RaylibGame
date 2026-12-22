@@ -78,6 +78,8 @@ struct SpellIssue { SpellError code = SpellError::None; int node = -1, wire = -1
 
 // (#3698) The first error (not a warning) as one line, "NoEffect: Touch carries no effect."; "" when there is none.
 std::string Spell_ErrorLine(const std::vector<SpellIssue>& issues);
+// (#3698) SpellGraph_Parse's error (an error's name, or "UnknownVersion") as an issue.
+SpellIssue Spell_ParseIssue(const std::string& parseError);
 
 struct CompileInput {
     const SpellGraph* graph = nullptr;
