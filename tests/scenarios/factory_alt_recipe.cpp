@@ -153,10 +153,12 @@ SCENARIO("factory/alt-recipe-multiblock") {
         Factory::WaitTicks(3);
         return true;
     });
+    s.step("grounded, the controller aimed", 10.0, [](ScenarioCtx& c) {
+        Aim(c);
+        return c.t >= 1.0 && player.grounded && BuildTool_AimingController(); // (the press needs a step of its own)
+    });
     s.step("without the alternate, E on the controller toggles its ghost", 10.0, [](ScenarioCtx& c) {
         Aim(c);
-        c.waitingFor("grounded, the controller aimed");
-        if (!player.grounded || !BuildTool_AimingController()) return false;
         if (!PressE(c, 0.5)) return false;
         c.check("no usable alternate", !BuildTool_AimingUsable());
         c.check("E showed the ghost", BuildTool_GhostShown(c.body->id, plotId, kOven));
