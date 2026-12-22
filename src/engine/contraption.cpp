@@ -8,8 +8,6 @@
 #include <tuple>
 #include <vector>
 
-#include <raymath.h>
-
 #include "deposits.h"
 #include "factory.h"
 #include "headless.h"
@@ -21,6 +19,8 @@
 #include "scene.h"
 #include "voxel.h"
 #include "worldtypes.h"
+
+#include <raymath.h> // after raylib.h (plots.h)
 
 namespace {
 
