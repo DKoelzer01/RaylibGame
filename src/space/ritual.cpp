@@ -296,7 +296,9 @@ bool Ritual_Load(const char* path) {
     return true;
 }
 
-std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal) {
+long long Ritual_GameDay() { return Ritual_DayNow(); }
+
+std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal, DVec3* at) {
     std::string best;
     double bestSq = kRitualRange * kRitualRange; // squared metres: no sqrt per part
     for (const auto& plot : plots.plots) {
@@ -311,7 +313,11 @@ std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal) {
             const Vector3 spot = { part.origin.x * kCellSize, part.origin.y * kCellSize, part.origin.z * kCellSize };
             const Vector3 d = Vector3Subtract(p, spot);
             const double sq = d.x * d.x + d.y * d.y + d.z * d.z;
-            if (sq <= bestSq) { bestSq = sq; best = site; }
+            if (sq <= bestSq) {
+                bestSq = sq;
+                best = site;
+                if (at) *at = DVec3(plot->toBody(spot));
+            }
         }
     }
     return best;
