@@ -1773,7 +1773,7 @@ TEST(AudioToastCues, RocketCueNamesResolve) {
 TEST(StationDock, PlacedPortOpensAndRocketDocksOnlyFromItsFront) { // (#1275)
     Station_Reset();
     Rocket_Reset();
-    Scene world;
+    Scene world("station-dock-test");
     Planetoid parent("terra", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
     const double r = 100000.0, speed = std::sqrt(parent.surfaceGravity * 60000.0 * 60000.0 / r);
     Planetoid* st = Station_Create(world, parent, DVec3(0, r, 0), Vector3{ (float)speed, 0, 0 }, { 0, 0, 0, 1 }, 6.0f);
