@@ -23,6 +23,7 @@
 class PlanetErosion;
 
 class RiverNetwork {
+    friend struct RiverNetworkTest; // (rivers.cpp unit tests: a synthetic fall)
 public:
     // The network's grid and rivers. With the erosion bake (Plan 7 step 5, #359): the bake's 200 m cells, rivers from
     // ~2 km^2 of drainage (upland streams), little meander (the baked valleys already wind), and fineHeight: each
