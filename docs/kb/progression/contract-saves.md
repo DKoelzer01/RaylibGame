@@ -12,7 +12,7 @@ supersedes: []
 verified: 2026-12-14 a21b7d48 kb-progression-contract-cards-3893j
 status: reviewed
 ---
-`kSaveVersion` is 14 (`src/engine/saveversion.h`). A new version is reserved first as a `save <n>` line in
+`kSaveVersion` is 16 (`src/engine/saveversion.h`). A new version is reserved first as a `save <n>` line in
 `tools/ci/protocol_reservations.txt` (static check, #1881 (save-version reservations, name palette)). Save-breaking
 changes are noted in the PR (#1693 (versioned saves with migration steps)).
 

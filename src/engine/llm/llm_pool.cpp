@@ -404,6 +404,7 @@ TEST(LlmPool, SharedPoolIsSingletonAndUsable) {
 }
 
 TEST(LlmPool, SharedPoolMatVecEqualsSerial) {
+    Llm_SharedPoolSetThreadsForTests(4); // a gtest shard may not run SharedPoolIsSingletonAndUsable first
     LlmPool* pool = Llm_SharedPool();
     if (pool == nullptr) GTEST_SKIP() << "no shared pool on this machine";
 

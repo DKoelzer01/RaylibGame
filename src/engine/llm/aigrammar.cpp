@@ -368,6 +368,7 @@ namespace {
 // The two fuzz contexts: the trader's table and the player's goal board.
 const char kTradeCtx[] = R"({"items":[{"id":"egg","side":"sell","qty":32,"lo":99,"hi":134},{"id":"shears","side":"buy","qty":4,"lo":148,"hi":229}]})";
 const char kGoalCtx[] = R"({"kinds":["stock_food","expand","avenge"],"targets":["Saltford","Dunpit","grain"],"current":[{"kind":"expand","target":"Dunpit","weight":40}]})";
+const char kPlanCtx[] = R"({"purposes":["farm","mine"],"sizes":["small","big"],"buildings":["mill","well"],"slots":["pit","store"]})";
 
 // One compiled schema plus the tokenizer and trie the mask needs.
 struct Rig { LlmTokenizer t; GTrie trie; LlmGrammar g; AiJson ctx; };
@@ -602,7 +603,7 @@ TEST(AiGrammarGoal, RejectsTooManyKinds) {
 }
 
 TEST(AiGrammarDispatch, CompilesKnownIds) {
-    const char* const ids[] = {"trade_reply", "goal_lines"};
+    const char* const ids[] = {"trade_reply", "goal_lines", "layout_hints_building"};
     for (const char* id : ids) {
         AiSchema s;
         std::string err;
@@ -617,6 +618,8 @@ TEST(AiGrammarDispatch, CompilesKnownIds) {
         // trade_reply's fallback is the 3-line text the grammar must accept.
         if (s.id == "trade_reply")
             EXPECT_TRUE(Gram_Matches(g, "deflect flat\nNot today, friend.\n-\n")) << id;
+        if (s.id == "layout_hints_building")
+            EXPECT_TRUE(Gram_Matches(g, "plan v1 building surface\nintent farm\n")) << id;
     }
 }
 
@@ -663,6 +666,28 @@ TEST(AiGrammarFuzz, GoalValid) {
         std::string reason;
         ASSERT_TRUE(AiSchema_Validate("goal_lines_v1", out, rig.ctx, &reason))
             << "seed " << seed << ": " << reason << " text: " << text;
+    }
+}
+
+TEST(AiGrammarFuzz, PlanValid) {
+    // With the ctx vocabularies, and with an empty ctx (free words and slot names).
+    for (const char* ctxText : {kPlanCtx, "{}"}) {
+        Rig rig;
+        ASSERT_TRUE(Make("layout_hints_building", ctxText, &rig));
+        int withFact = 0;
+        for (uint64_t seed = 1; seed <= 200; ++seed) {
+            std::string text;
+            ASSERT_TRUE(Gen(rig, seed, 1.0f, &text)) << "seed " << seed << " ctx " << ctxText;
+            AiJson out;
+            out.kind = AiJson::Str;
+            out.s = text;
+            std::string reason;
+            ASSERT_TRUE(AiSchema_Validate("layout_hints_building_v1", out, rig.ctx, &reason))
+                << "seed " << seed << ": " << reason << " text: " << text;
+            if (text.find("\nfact ") != std::string::npos) ++withFact;
+        }
+        // The samples must reach the optional lines, not only the header and intent.
+        EXPECT_GT(withFact, 0) << ctxText;
     }
 }
 
