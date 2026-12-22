@@ -6095,13 +6095,7 @@ TEST(Factory, TheTreeFarmGrowsASaplingIntoLogsAndASapling) {
     ASSERT_TRUE(sapling >= 0 && log >= 0);
     int b = 0;
     InsertInto(ps.machines[ps.byPart.at(0)], tables.item("coal"), 64, true, b);
-    printf("dbg rec %zu wants %d fluid %d cap %d volts %d\n", recipesOf[(int)PartType::TreeFarm].size(), (int)RecipeWants(PartType::TreeFarm, sapling), (int)tables.fluid(sapling), tables.cap(sapling), Def(PartType::TreeFarm).volts);
-    ASSERT_EQ(InsertInto(ps.machines[ps.byPart.at(1)], sapling, 2, false, b), 0);
-    ASSERT_EQ(recipesOf[(int)PartType::TreeFarm].size(), 1u);
-    { const auto& r = tables.recipes[recipesOf[(int)PartType::TreeFarm][0]]; const Machine& m = ps.machines[ps.byPart.at(1)];
-      printf("dbg tier %d/%d locked %d in %zu:%d out %zu net %d volts %d\n", m.tier, r.tier, (int)RecipeLocked(r), r.in.size(), r.in.empty() ? 0 : r.in[0].count, r.out.size(), m.powerNet, VoltsOf(m)); }
-    for (int t = 0; t < 40; ++t) { long long mm = 0; int aa = 0; TickPlot(ps, 1, mm, aa); }
-    { const Machine& m = ps.machines[ps.byPart.at(1)]; printf("dbg status %d recipe %d progress %d received %d net %d\n", (int)m.status, m.recipe, m.progress, m.received, m.powerNet); }
+    ASSERT_EQ(InsertInto(ps.machines[ps.byPart.at(1)], sapling, 2, false, b), 0) << "the recipe takes saplings";
     long long made = 0; int active = 0;
     auto run = [&](int ticks) { for (int t = 0; t < ticks; ++t) TickPlot(ps, 1, made, active); };
     const auto out = [&](int item) { return CountItems(ps.machines[ps.byPart.at(1)].out, kSlots, item); };
