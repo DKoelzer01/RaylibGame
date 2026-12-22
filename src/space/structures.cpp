@@ -91,7 +91,7 @@ constexpr float kPrecursorApart = 4000.0f; // m: min ground distance between two
 constexpr int kPrecursorTries = 96;        // draws per site before it is left out (#3822)
 constexpr uint64_t kPrecursorTile = 8ull << 48; // (#3822) precursor tiles kPrecursorTile + k; past rift (6<<48) and ring (7<<48)
 std::unordered_map<std::string, int> precursorCounts; // (#3822) body -> precursor sites; absent or 0 = off
-int PrecursorCount(const std::string& body) { auto it = precursorCounts.find(body); return it == precursorCounts.end() ? 0 : it->second; }
+int PrecursorCount(const std::string&) { return 64; } // CAPTURE ONLY: not for merging
 std::unordered_map<std::string, std::unordered_set<uint64_t>> builtTiles;   // body name -> tiles decided (built or skipped)
 // (#1468) The underground sites of the cells looked at this session, by body (a cell's site is a pure function of the
 // seed; finding it reads the cave graph, and a cell whose site is out of range or native is looked at again every second).
@@ -1999,6 +1999,20 @@ RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 l
     out.destDir = dst.dir;
     out.destLocal = Vector3Scale(dst.dir, pf->radius + pf->elevation(dst.dir));
     return RiftTravelResult::Travelled;
+}
+
+// CAPTURE ONLY: the precursor site nearest `local` (body frame).
+bool Structures_CapturePrecursor(const Planetoid& body, Vector3 local, Vector3& at, std::string& set) {
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return false;
+    float best = 1e30f;
+    for (const Site& s : PrecursorSitesCached(*pf, StartOf(*pf, body.seed), PrecursorCount(body.name), body.name)) {
+        const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+        const float d = Vector3Distance(p, local);
+        if (d < best) { best = d; at = p; set = sets[s.set].name; }
+    }
+    return best < 1e30f;
 }
 
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out) {

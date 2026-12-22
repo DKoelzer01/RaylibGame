@@ -56,6 +56,7 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
 // StructPlan_BuildV2 and forced into BuildSite; per building the fields of Structures_TestPlans except chests.
 std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoid& body, Vector3 nearLocal, int n);
 int Structures_TestPlanChests(Planetoid& body, const StructurePlanResult& r); // chests of r holding items now (the fill is queued to the factory thread: call a few ticks after TestPlans)
+bool Structures_CapturePrecursor(const Planetoid& body, Vector3 local, Vector3& at, std::string& set); // CAPTURE ONLY
 int Structures_SitesBuilt();          // tests: sites built by the world placement
 int Structures_JobsPending();         // tests: sites whose ground or parts are still going in (#1791)
 double Structures_LastUpdateMs();     // tests (#1791): main-thread ms of the last Structures_Update
