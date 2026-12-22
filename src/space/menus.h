@@ -42,6 +42,7 @@ struct GameSettings {
     int subtitles = 1;              // (#1244) sound subtitles: 0 off, 1 important (default, user decision), 2 all. Audio v2 only
     int llmMode = 0; // (#3116) in-game LLM: 0 off (default), 1 cpu, 2 gpu; step-1 stub, stored and loaded only
     bool foliage = true;
+    bool grass = true;              // (#5170) grass tufts. No menu row, not in settings.txt: the minimum preset turns it off
     int fpsCap = 0;                 // (#1624) frames a second at most; 0: uncapped (VSync, when on, holds it to the monitor)
     bool vsync = true;              // no tearing (caps at the monitor's refresh rate)
     bool showFps = false;           // the FPS counter, on every screen (#572)
@@ -86,6 +87,12 @@ struct GameSettings {
     std::string playerUuid;          // (#346) this install's player id on every server (made once; a name is only what others see)
 };
 extern GameSettings settings;
+// (#5170) The minimum graphics preset, which perf runs measure: every quality option at its lowest or off. A new quality knob
+// (#4888) joins here and is applied in Settings_ApplyGraphics.
+void Settings_FillMin(GameSettings& s);
+bool Settings_MinPreset();       // RAYLIBGAME_SETTINGS=min
+void Settings_ApplyGraphics();   // the graphics options only (benches, which read no settings.txt); the preset laid over `settings`
+void Settings_PrintInEffect();   // one line: the graphics values the run draws with
 void Settings_Load();            // settings.txt (missing: defaults)
 void Settings_Save();
 void Settings_Apply();           // to the player, ship, camera, audio, foliage and frame cap
