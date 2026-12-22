@@ -145,6 +145,12 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
   are built: "Cheap stat nodes" below.)
 - Test: unit `SkillsCombat.RangedSkillMapping`, `SkillsCombatData.*`, `SkillPlayRanged.*`, `Ranged.*`; scenario `skills/ranged-xp`.
 
+## Built: Husbandry (#3361 slice 3)
+- XP (GUESS): 3 for a feed that turns an unfed animal fed, 5 for collecting wool, milk or eggs. Host and joined players.
+- Tiers 1-3 (GUESS): breeding speed +10% x3 and +25%; product yield +10% x3 and +25%. The breeding perk takes its share off
+  the feeder's animal's remaining 5-minute wait at the feed (kept in the saved breed time: no save or net change).
+- Not built: taming and a companion (no design), XP for a birth (no owner is recorded), upper tiers and keystones.
+
 ## Open questions
 - All tree numbers (GUESS) wait on a combat sim and an XP-rate sim (time to 99).
 - Alchemy and Piloting trees: confirm with progression and space before building.

@@ -803,7 +803,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 17u); // (#1613) smithing is the 17th skill
+    EXPECT_EQ(Skills_All().size(), 18u); // (#3361) husbandry is the 18th skill
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
@@ -1233,5 +1233,20 @@ skill blunt "Blunt" combat
 
     // Reload the real table so later tests never see the swap
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+}
+
+TEST(Skills, HusbandryPaysXpAndItsPerksSaveByName) { // (#3361)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    Skills_Event(s, "animal_feed", 1.0);
+    Skills_Event(s, "animal_product", 1.0);
+    EXPECT_NEAR(s.xp["husbandry"], 8.0 * WorldLengthFactor(), 1e-9);
+    SkillState t;
+    ASSERT_TRUE(Skills_LoadLine(t, "perk kind_hand 3"));
+    ASSERT_TRUE(Skills_LoadLine(t, "perk broody 1"));
+    ASSERT_TRUE(Skills_LoadLine(t, "perk careful_hands 3"));
+    ASSERT_TRUE(Skills_LoadLine(t, "perk good_keeper 1"));
+    EXPECT_NEAR(Skills_Stat(t, "breed_speed"), 1.55, 1e-9);
+    EXPECT_NEAR(Skills_Stat(t, "animal_yield"), 1.55, 1e-9);
 }
 #endif
