@@ -282,7 +282,7 @@ namespace {
                 Planetoid* p = Planetoid::findNet(t.body);
                 if (!p) return;
                 TerrainEdit e{};
-                e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint;
+                e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint; e.maxTier = t.maxTier;
                 e.carve = (t.flags & 1) != 0; e.fill = (t.flags & 2) != 0; e.box = (t.flags & 4) != 0; e.softOnly = (t.flags & 8) != 0; e.till = (t.flags & 16) != 0; e.unfill = (t.flags & 32) != 0;
                 if (e.box) {
                     e.half = { t.hx, t.hy, t.hz };
@@ -1820,6 +1820,25 @@ TEST(NetClientTreePlants, DoubleDeliveryIsIdempotent) {
     EXPECT_EQ(gTreePlants.Count(), 1u); EXPECT_EQ(gTreePlants.Find(7, 2), nullptr);
     EXPECT_EQ(c.treePlantMsgs, 6) << "every delivery counted";
     gNetRole = savedRole; TreePlants_Reset();
+}
+
+// (#5128) The server's NewPlot with a heading makes the plot here with that heading.
+TEST(NetClientPlot, ANewPlotTakesTheServersHeading) {
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body.netId = 42;
+    NetClient c; c.state = NetClient::State::Joined;
+    const Vector3 anchor{ 30, 100, 40 }, facing = Vector3Normalize(Vector3{ 1, 0, -1 });
+    MsgPlotEdit e; e.op = NetPartOp::NewPlot; e.body = 42; e.plot = 9;
+    e.anchor[0] = anchor.x; e.anchor[1] = anchor.y; e.anchor[2] = anchor.z;
+    e.facing[0] = facing.x; e.facing[1] = facing.y; e.facing[2] = facing.z;
+    NetWriter wr; NetWrite(wr, e); NetMessage msg; msg.data = wr.bytes; OnMessage(c, msg);
+    ASSERT_NE(body.plots, nullptr);
+    const Plot* got = body.plots->byId(9);
+    ASSERT_NE(got, nullptr);
+    PlotSet ref;
+    const Plot* want = ref.createAt(1, anchor, facing);
+    EXPECT_NEAR(Vector3Distance(got->east, want->east), 0.0f, 1e-5f);
+    EXPECT_NEAR(Vector3Distance(got->north, want->north), 0.0f, 1e-5f);
 }
 
 // (#2079) The host's flare on a body we know: the same flare here (its own burn, the default).

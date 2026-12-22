@@ -2859,7 +2859,7 @@ TEST(PlotSetFrame, CreateAtTakesAFacing) {
 }
 
 // (#5128) Joined play: the heading crosses the wire (request, then NewPlot), so the server and the client make the same
-// rotated frame, the one a single-player game makes from that facing. A heading that is not finite or not unit-sized is refused.
+// rotated frame, the one a single-player game makes from that facing. A heading with a component that is not finite or is outside -1.01..1.01 is refused.
 TEST(PlotSetFrame, JoinedNewPlotFacesThePlayerOnServerAndClient) {
     const Vector3 anchor{ 30, 100, 40 };
     const Vector3 facing = Vector3Normalize(Vector3{ 1, 0, -1 });
