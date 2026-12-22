@@ -1,6 +1,7 @@
 #include "hostserver.h"
 #include "headless.h"
 #include "conjurefield.h"
+#include "compress_safe.h"
 #include "researchgate.h"
 #include "netinterest.h"
 #include "netguard.h"
@@ -1995,14 +1996,20 @@ namespace {
         for (const Session& s : sessions) if (s.online) SendTeamState(s);
     }
     // Into another team. A joiner who was alone keeps their progress: their book is merged into the team's (#861, the user
-    // on #604), then it goes with the emptied team. One who moves straight from a team that still has members brings nothing
+    // on #604), their research into the team's research and the emptied team's stores are cleared (nothing of its id stays,
+    // #3467), then it goes with the emptied team. One who moves straight from a team that still has members brings nothing
     // across: that team keeps its book (leaving or a kick is SplitOff: a team of one with a copy, unchanged), except the
     // map they explored themselves, which comes with them (the user, on #1886).
     void JoinTeam(const Session& s, int team) {
         const int from = Teams_Of(s.uuid);
         if (from) TeamQuests_Book(from); // (loaded from its record now: Teams_Move removes an emptied team's record)
         const int emptied = Teams_Move(s.uuid, team);
-        if (emptied) { if (emptied == from) TeamQuests_Merge(from, team); TeamQuests_Forget(emptied); Claims_MoveTeam(emptied, team); } // (#343) its claims go with them
+        if (emptied) {
+            if (emptied == from) { TeamQuests_Merge(from, team); Research_Merge(Research_Team(from), Research_Team(team)); teamStoreNow.insert(team); } // (#3467) a joiner who was alone brings their research
+            TeamQuests_Forget(emptied); TeamStore_Forget(emptied); // (#3467) the id is reused: nothing of it stays
+            questContributor.erase(emptied); questBookSent.erase(emptied); teamStoreSent.erase(emptied); teamStoreSentAt.erase(emptied);
+            Claims_MoveTeam(emptied, team);
+        } // (#343) its claims go with them
         if (Teams_Of(s.uuid) == team) TeamQuests_CarryPlayer(s.uuid, team); // (#1886)
         SendQuestBook(s.conn, team);
     }
@@ -3055,7 +3062,7 @@ namespace {
                 SyncItem& s = job.items[job.order[job.cur]];
                 if (!s.packed) { // its turn: compress it now (a few ms for a busy region)
                     int z = 0;
-                    unsigned char* c = s.bytes.empty() ? nullptr : CompressData(s.bytes.data(), (int)s.bytes.size(), &z);
+                    unsigned char* c = s.bytes.empty() ? nullptr : CompressSafe(s.bytes.data(), (int)s.bytes.size(), &z);
                     if (c) { s.bytes.assign(c, c + z); MemFree(c); }
                     s.packed = true;
                 }
@@ -3195,7 +3202,18 @@ namespace {
                 auto rit = remotes.find(it->second.session);
                 if (rit == remotes.end() || rit->second.survival.dead) return;
                 std::map<std::string, double> before{ { u.item, rit->second.inventory.amount(u.item) } };
-                if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false)) {
+                if (const std::string node = ResearchNote_NodeFor(u.item); !node.empty()) { // (#1614) their team's research
+                    const int team = TeamOfSession(it->second.session);
+                    const bool held = rit->second.inventory.count(u.item) > 0;
+                    const int take = team ? Survival_ReadNoteFor(u.item, rit->second.inventory, Research_Team(team)) : 0;
+                    if (take > 0) {
+                        SendInventoryDeltas(m.conn, rit->second.inventory, before);
+                        teamStoreNow.insert(team);
+                        SendMsg(m.conn, MsgChat{ 0, "Your notes on " + Research_Find(node)->name + ": " + std::to_string(take) + " research unit" + (take == 1 ? "" : "s") });
+                    }
+                    else SendMsg(m.conn, MsgChat{ 0, team && held ? "This note teaches no more: your team has all it can from it" : "Can't use " + u.item + " now" });
+                }
+                else if (Survival_UseItemFor(u.item, rit->second.survival, rit->second.inventory, rit->second.suitStats, false)) {
                     SendInventoryDeltas(m.conn, rit->second.inventory, before);
                     if (Survival_FoodValue(u.item) > 0.0f) { TeamEvent(it->second.session, "count", "eat"); RemoteXp(it->second.session, "eat"); } // (#338) "do eat" tasks
                 }
