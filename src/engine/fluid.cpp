@@ -18,7 +18,6 @@
 #include "utils/cputhreads.h"
 #include "world.h"
 #include "worldtypes.h"
-#include "player.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -3979,7 +3978,7 @@ static void LogFluidPath(FILE* out = stdout) { // (the test passes a temp file: 
     fflush(out);
 }
 
-void Fluid::Update(Scene& world, float dt) {
+void Fluid::Update(Scene& world, float dt, const Focus* localFocus) {
     CrustLava();
     // A step every 50 ms when the last one has finished (the job owns the state while it runs).
     accum += dt;
@@ -4045,12 +4044,12 @@ void Fluid::Update(Scene& world, float dt) {
             }
     }
     // (#3757) Focus: main thread, before the job. (#333) Lockstep reads the focus source only
-    // (player.nearest is this machine's); SortedFoci makes the set order-free.
+    // (localFocus is this machine's player); SortedFoci makes the set order-free.
     gCpuFoci.clear();
     if (lockstep) {
         if (gCpuFocusSource) for (const Fluid::Focus& f : gCpuFocusSource()) gCpuFoci.push_back(f);
     } else {
-        if (player.nearest) gCpuFoci.push_back({ player.nearest->id, player.nearest->toLocalD(player.position) });
+        if (localFocus) gCpuFoci.push_back(*localFocus);
         if (gCpuFocusSource) for (const Fluid::Focus& f : gCpuFocusSource()) gCpuFoci.push_back(f);
     }
     if (lockstep && gLockstepSharedSkips) gCpuFoci = QuantisedFoci(std::move(gCpuFoci));

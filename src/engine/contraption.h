@@ -30,6 +30,7 @@ constexpr int kContraptionUnit = 1024;       // progress units per plot cell
 constexpr int kPistonStroke = 2 * kContraptionUnit; // a piston's travel: 1 m
 constexpr int kPistonStep = kContraptionUnit / 60;  // units per sim tick extending (~0.5 m/s); retracting is twice this
 constexpr int kContraptionMaxParts = 512;
+constexpr int kPistonRetryTicks = 15; // a refused or blocked lift is tried again this many sim ticks later (4 a second)
 
 // (#3839) What the drive would lift with the piston `progress` units out: the parts connected to the cell in front of it
 // (1 + progress / 1024 cells along its facing), all three axes, never through the drive. False with the reason in `why`
@@ -51,6 +52,7 @@ struct Contraption {
     int team = 0;           // (slice c) claims
     uint64_t vehicleNetId = 0; // while moving: the body carrying the parts
     const char* said = nullptr; // runtime only: the last refusal told to the player
+    int wait = 0;               // runtime only: ticks until a refused lift is tried again
     double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres
 };
 

@@ -129,7 +129,7 @@ SCENARIO("net/ruin-cache") {
         }
         S.bob.chat.clear(); S.carol.chat.clear();
         Ask(c, S.bob); // no crowbar yet
-        S.t0 = c.t;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("no crowbar: refused, still sealed", 10.0, [](ScenarioCtx& c) {
@@ -143,7 +143,7 @@ SCENARIO("net/ruin-cache") {
         c.check("still sealed on the host", !Opened());
         c.check("no result lines", !HeardStart(S.bob, "Opened the "));
         c.check("bob gets a crowbar", Host_TestGive(S.bob.welcome.session, "crowbar", 1));
-        S.asked = false; S.t0 = c.t;
+        S.asked = false; S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("with a crowbar: the host opens it; bob gets the result, carol sees it opened", 15.0, [](ScenarioCtx& c) {
@@ -179,7 +179,7 @@ SCENARIO("net/ruin-cache") {
         // carol comes to the vault (Ask puts her at bob's spot) with a crowbar of her own
         c.check("carol gets a crowbar", Host_TestGive(S.carol.welcome.session, "crowbar", 1));
         S.carol.chat.clear();
-        S.asked = false; S.t0 = c.t;
+        S.asked = false; S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("carol can't open it again: refused", 15.0, [](ScenarioCtx& c) {
