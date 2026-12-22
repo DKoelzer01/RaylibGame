@@ -15293,8 +15293,7 @@ int main(int argc, char** argv)
                     // builds a world in ~10x the time this PC does, so 20 s ended perf/ screens on a world still building.
                     // (#4089) A low RAYLIBGAME_CPU_THREADS cap stretches the foreground build, so the two play budgets
                     // scale with the cap: unchanged at 8 threads or more, doubled at 4.
-                    const double capScale = LoadBudgetScale(CpuThreads());
-                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : (preparing ? 90.0 : 20.0) * capScale;
+                    const double loadTimeoutS = kLoadTimeoutEnv > 0.0 ? kLoadTimeoutEnv : Scenario_Active() ? 120.0 : PlayLoadBudgetS(preparing, barSawRing, CpuThreads());
                     const bool timedOut = GetTime() - loadStart > loadTimeoutS;
                     if (((barClosing && barShown >= 0.999f) || timedOut) && !LoadCancel_DialogOpen() && pendingMenu.action != MenuAction::CancelLoad) {
                         if (!(barClosing && barShown >= 0.999f)) {
