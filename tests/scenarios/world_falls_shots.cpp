@@ -1,5 +1,5 @@
-// SCRATCH (board #7068 B, not for staging): world/falls-shots photographs 12 randomly drawn falls of seed 42 from the bank,
-// world/reach-shots four ~1 km river stretches from the air. Pictures, captions.csv and contact sheets go to
+// SCRATCH (board #7068 B, not for staging): world/falls-shots-a and -b photograph 12 randomly drawn falls of seed 42 from
+// the bank (6 each, one world load each; RG_PICK_ONLY=1 prints the cameras and takes nothing), world/reach-shots four ~1 km river stretches from the air. Pictures, captions.csv and contact sheets go to
 // RAYLIBGAME_SLIDE_SHOTS.
 #include "scenario.h"
 #include "rivers.h"
@@ -22,6 +22,8 @@ struct View {
     std::string name, group, line1, line2;
     Vector3 eye{}, target{}, up{}, sun{};
     double cap = 45.0; // wall seconds: the picture is taken then even if the world isn't idle
+    float fov = 45.0f; // vertical, degrees
+    bool skip = false; // no camera point at all: the sheet keeps the caption over a black cell
 };
 std::vector<View> gViews;
 size_t gAt = 0;
@@ -84,17 +86,119 @@ Vector3 SunFor(Vector3 up, Vector3 toward, float elevDeg) {
     return Vector3Normalize(up * sinf(elevDeg * DEG2RAD) + level * cosf(elevDeg * DEG2RAD));
 }
 
-// Is the line from eye to target clear of the ground (its last 6 m, at the fall itself, not counted)?
+// Solid ground in the density field (what the chunks are meshed from: overhangs and cliff faces included, unlike elevation()).
+bool Solid(const PlanetField& f, Vector3 p) { return f.density(p, nullptr, 0.0f) >= ISO_LEVEL; }
+
+// Metres from `from` towards `to` before rock, up to `limit`.
+float ClearRun(const PlanetField& f, Vector3 from, Vector3 to, float limit) {
+    const Vector3 dir = Vector3Normalize(to - from);
+    for (float x = 0.5f; x < limit; x += 0.5f)
+        if (Solid(f, from + dir * x)) return x;
+    return limit;
+}
 bool Sees(const PlanetField& f, Vector3 eye, Vector3 target) {
-    const float len = Vector3Distance(eye, target);
-    for (float x = 1.0f; x < len - 6.0f; x += 1.0f) {
-        const Vector3 q = Vector3Lerp(eye, target, x / len);
-        if (f.elevation(Vector3Normalize(q), 0.0f) > Vector3Length(q) - f.radius) return false;
-    }
-    return true;
+    const float len = Vector3Distance(eye, target) - 1.0f;
+    return ClearRun(f, eye, target, len) >= len;
 }
 
-bool PickFalls(ScenarioCtx& c) {
+// The top of the ground in the column along d, m above sea level.
+bool GroundHeight(const PlanetField& f, Vector3 d, float& g) {
+    const float e = f.elevation(d, 0.0f);
+    float h = e + 55.0f;
+    if (Solid(f, d * (f.radius + h))) return false;
+    for (; h > e - 30.0f; h -= 0.5f) {
+        if (!Solid(f, d * (f.radius + h - 0.5f))) continue;
+        float lo = h - 0.5f, hi = h;
+        for (int i = 0; i < 6; ++i) (Solid(f, d * (f.radius + 0.5f * (lo + hi))) ? lo : hi) = 0.5f * (lo + hi);
+        g = lo;
+        return true;
+    }
+    return false;
+}
+
+struct Camera6 {
+    bool have = false, clear = false;
+    Vector3 eye{}, target{};
+    float fov = 60.0f, score = -1e9f, ground = 0.0f, overWater = 0.0f, downstream = 0.0f, across = 0.0f, open = 0.0f;
+    bool sees[9] = {}; // lip, middle, foot; each left, centre, right
+    int candidates = 0, clearOnes = 0;
+};
+
+// Every point on either bank 30-60 m down the river; the one that sees most of the fall, openly, from low down.
+Camera6 PickCamera(const PlanetField& field, const RiverNetwork::Fall& f, const Path& path) {
+    const float R = field.radius, foot = f.top - f.drop;
+    const Vector3 lipDir = f.lip;
+    const Vector3 downT = Vector3Normalize(f.down - lipDir * Vector3DotProduct(f.down, lipDir));
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(lipDir, downT));
+    // Points on the falling water; one that starts inside rock moves downstream until it is in the open.
+    Vector3 pts[9];
+    const float heights[3] = { f.top + 0.5f, f.top - 0.5f * f.drop, foot + 1.0f }, out[3] = { 1.0f, 3.0f, 4.0f };
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col) {
+            Vector3 p{};
+            for (float o = out[row]; o <= out[row] + 12.0f; o += 1.0f) {
+                p = Vector3Normalize(lipDir * R + downT * o + side * ((col - 1) * 0.7f * f.halfWidth)) * (R + heights[row]);
+                if (!Solid(field, p)) break;
+            }
+            pts[row * 3 + col] = p;
+        }
+    Camera6 best;
+    for (float s = 30.0f; s <= 60.0f && s <= path.length(); s += 3.0f) {
+        Vector3 pos, tan;
+        float wl, ww;
+        path.at(s, pos, tan, wl, ww);
+        const Vector3 across = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(pos), tan));
+        for (float x = -(0.5f * ww + 40.0f); x <= 0.5f * ww + 40.0f; x += 2.0f) {
+            const Vector3 d = Vector3Normalize(pos + across * x);
+            float g;
+            if (!GroundHeight(field, d, g)) continue;
+            if (g < wl + 0.3f || g < field.waterElevation(d) + 0.3f) continue; // the bank, not the water
+            const Vector3 e = d * (R + g + 1.7f);
+            const float away = Vector3Distance(Vector3Normalize(e), lipDir) * R;
+            if (away < 28.0f || away > 65.0f) continue;
+            bool room = !Solid(field, e);
+            for (int k = 0; k < 8 && room; ++k) {
+                const float a = k * PI / 4.0f;
+                room = !Solid(field, e + (downT * cosf(a) + side * sinf(a)) * 1.2f);
+            }
+            if (!room) continue;
+            Camera6 c;
+            c.have = true;
+            c.eye = e;
+            c.ground = g;
+            c.overWater = g - wl;
+            c.downstream = s;
+            c.across = x;
+            const Vector3 hi = Vector3Normalize(lipDir * (R + f.top + 2.0f) - e), lo = Vector3Normalize(pts[7] - d * 1.0f - e);
+            const float dist = Vector3Distance(e, pts[4]);
+            c.target = e + Vector3Normalize(hi + lo) * dist;
+            const float span = acosf(std::clamp(Vector3DotProduct(hi, lo), -1.0f, 1.0f)) * RAD2DEG * 1.25f;
+            const float wide = 2.0f * atanf(1.2f * f.halfWidth / dist * 9.0f / 16.0f) * RAD2DEG;
+            c.fov = std::clamp(std::max(span, wide), 40.0f, 95.0f);
+            int seen = 0;
+            for (int i = 0; i < 9; ++i) seen += c.sees[i] = Sees(field, e, pts[i]);
+            // Rock filling the frame: rays through a 5 x 3 grid of the picture, 10 m each.
+            const Vector3 fwd = Vector3Normalize(c.target - e), right = Vector3Normalize(Vector3CrossProduct(fwd, d));
+            const Vector3 upv = Vector3CrossProduct(right, fwd);
+            const float ty = tanf(0.5f * c.fov * DEG2RAD), tx = ty * 16.0f / 9.0f;
+            for (int iy = 0; iy < 3; ++iy)
+                for (int ix = 0; ix < 5; ++ix) {
+                    const Vector3 to = e + (fwd + right * (tx * 0.4f * (ix - 2)) + upv * (ty * 0.6f * (iy - 1) + 0.2f * ty));
+                    c.open += ClearRun(field, e, to, 10.0f) >= 10.0f ? 1.0f / 15.0f : 0.0f;
+                }
+            c.clear = c.sees[1] && c.sees[7] && c.open > 0.79f;
+            c.score = (c.clear ? 1000.0f : 0.0f) + 20.0f * seen + 60.0f * c.open - 2.0f * c.overWater - 0.1f * fabsf(x);
+            const int n = best.candidates + 1, ok = best.clearOnes + (c.clear ? 1 : 0);
+            if (c.score > best.score) best = c;
+            best.candidates = n;
+            best.clearOnes = ok;
+        }
+    }
+    return best;
+}
+
+// part 0 / 1: falls 1-6 / 7-12 of the one draw (-1: all of them).
+bool PickFalls(ScenarioCtx& c, int part) {
     const RiverNetwork* net = c.field->rivers();
     if (!c.check("a river network", net != nullptr)) return true;
     const PlanetField& field = *c.field;
@@ -111,6 +215,7 @@ bool PickFalls(ScenarioCtx& c) {
     std::mt19937 rng(kDrawSeed);
     std::vector<char> used(falls.size(), 0);
     static const char* cls[] = { "small", "medium", "large" };
+    int drawn = 0;
     for (int k = 0; k < 3; ++k) {
         for (int got = 0, tries = 0; got < 4 && tries < 2000000; ++tries) {
             const size_t i = rng() % falls.size();
@@ -125,50 +230,43 @@ bool PickFalls(ScenarioCtx& c) {
             const float foot = f.top - f.drop;
             const Path path = Trace(*net, piece, f.lip * (R + foot), foot, 70.0f);
             if (path.length() < 30.0f) continue;
-            const Vector3 target = f.lip * (R + f.top - 0.5f * f.drop);
-            const float s0 = 30.0f + (float)(rng() % 31);
-            const int side0 = (int)(rng() & 1);
-            Vector3 eye{};
-            float used_s = 0.0f;
-            bool clear = false, have = false;
-            // The drawn distance and bank first; then others, until the fall is in sight.
-            for (int t = 0; t < 14 && !clear; ++t) {
-                const float s = std::min(path.length(), t < 2 ? s0 : 30.0f + 5.0f * ((t - 2) / 2));
-                const float sg = ((t + side0) & 1) ? 1.0f : -1.0f;
-                Vector3 pos, tan;
-                float wl, ww;
-                path.at(s, pos, tan, wl, ww);
-                const Vector3 across = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(pos), tan)) * sg;
-                for (float x = 0.5f * ww + 0.5f; x <= 0.5f * ww + 40.0f; x += 0.5f) {
-                    const Vector3 d = Vector3Normalize(pos + across * x);
-                    const float g = field.elevation(d, 0.0f);
-                    if (g < wl + 0.3f) continue;
-                    const Vector3 e = d * (R + g + 1.7f);
-                    clear = Sees(field, e, target);
-                    if (clear || !have) { eye = e; used_s = s; have = true; }
-                    break;
-                }
-            }
-            if (!have) continue;
+            rng(), rng(); // the first version drew a camera here: the same 12 falls as its captions
+            ++got;
+            const int num = ++drawn;
+            if (part >= 0 && (num - 1) / 6 != part) continue;
+            const Camera6 cam = PickCamera(field, f, path);
             View v;
             v.group = "falls";
-            v.name = TextFormat("fall%02d", (int)gViews.size() + 1);
+            v.name = TextFormat("fall%02d", num);
             const RockType lipRock = field.rockTypeAt(f.lip * (R + f.top - f.depth - 1.0f));
             const RockType footRock = field.rockTypeAt(f.lip * (R + foot - 1.0f));
-            v.line1 = TextFormat("%d %s river  drop %.1f m  width %.1f m  rock: lip %s, foot %s", (int)gViews.size() + 1, cls[k], f.drop, w,
-                                 RockName(lipRock), RockName(footRock));
-            v.line2 = TextFormat("lat %.5f lon %.5f  eye %.0f m downstream%s", Lat(f.lip), Lon(f.lip), used_s, clear ? "" : " (ground hides part)");
-            v.eye = eye;
-            v.target = target;
-            v.up = Vector3Normalize(eye);
+            v.line1 = TextFormat("%d %s river  drop %.1f m  width %.1f m  rock: lip %s, foot %s", num, cls[k], f.drop, w, RockName(lipRock), RockName(footRock));
+            std::string view = "no dry bank with room to stand 30-60 m downstream";
+            if (cam.have) {
+                view = TextFormat("eye 1.7 m on the bank, %.0f m downstream", cam.downstream);
+                if (!cam.clear)
+                    view += TextFormat("  NO CLEAR VIEW from any bank point: lip %s, foot %s%s", cam.sees[1] ? "seen" : "hidden", cam.sees[7] ? "seen" : "hidden",
+                                       cam.open > 0.79f ? "" : ", rock close in front");
+            }
+            v.line2 = TextFormat("lat %.5f lon %.5f  %s", Lat(f.lip), Lon(f.lip), view.c_str());
+            v.skip = !cam.have;
+            v.eye = cam.eye;
+            v.target = cam.target;
+            v.fov = cam.fov;
+            v.up = Vector3Normalize(cam.have ? cam.eye : f.lip);
             v.sun = SunFor(f.lip, f.down + Vector3Normalize(Vector3CrossProduct(f.lip, f.down)) * 0.7f, 50.0f);
-            v.cap = 45.0;
+            v.cap = 75.0;
             gViews.push_back(v);
-            ++got;
+            printf("falls: %s | %s | %s\n", v.name.c_str(), v.line1.c_str(), v.line2.c_str());
+            auto row = [&](int r) { static char b[3][4]; for (int q = 0; q < 3; ++q) b[r][q] = cam.sees[r * 3 + q] ? 'y' : 'n'; b[r][3] = 0; return b[r]; };
+            printf("falls: %s camera: %s, ground %.1f m (%.1f m over the water, %.0f m off the centreline), eye %.1f m, lip %.1f m, foot %.1f m, "
+                   "sightlines (left/centre/right) lip %s mid %s foot %s, open %.0f%%, fov %.0f, %d of %d bank points clear\n",
+                   v.name.c_str(), cam.clear ? "CLEAR" : "NOT CLEAR", cam.ground, cam.overWater, fabsf(cam.across), cam.ground + 1.7f, f.top, foot,
+                   row(0), row(1), row(2), 100.0f * cam.open, cam.fov, cam.clearOnes, cam.candidates);
+            fflush(stdout);
         }
     }
-    for (const View& v : gViews) printf("falls: %s | %s | %s\n", v.name.c_str(), v.line1.c_str(), v.line2.c_str());
-    c.eq("falls picked", (double)gViews.size(), 12.0);
+    c.eq("falls drawn", (double)drawn, 12.0);
     fflush(stdout);
     return true;
 }
@@ -218,6 +316,15 @@ bool PickReaches(ScenarioCtx& c) {
             v.up = up;
             v.sun = SunFor(up, Vector3CrossProduct(up, fwd) - fwd * 0.5f, 45.0f);
             v.cap = 90.0;
+            int seen = 0;
+            for (float x = 100.0f; x <= 600.0f; x += 100.0f) {
+                Vector3 q, t2;
+                float ql, qw;
+                path.at(x, q, t2, ql, qw);
+                seen += Sees(field, v.eye, Vector3Normalize(q) * (R + ql + 1.0f));
+            }
+            printf("falls: reach%d camera: eye %.1f m, ground under it %.1f m, inside rock %s, water seen at %d of 6 points 100-600 m ahead\n", n, h,
+                   field.elevation(up, 0.0f), Solid(field, v.eye) ? "YES" : "no", seen);
             int inStretch = 0;
             float inDrop = 0.0f;
             for (const auto& f : net->waterfalls()) {
@@ -277,8 +384,11 @@ void Sheet(const std::string& scenario, const std::string& name) {
 bool Shoot(ScenarioCtx& c, const std::string& scenario, const char* sheetName) {
     if (gAt >= gViews.size()) return true;
     const View& v = gViews[gAt];
+    if (getenv("RG_PICK_ONLY")) return true;
+    if (v.skip) { ++gAt; Sheet(scenario, sheetName); if (gAt < gViews.size()) return false; c.cue(); return true; }
     c.waitingForWall(TextFormat("view %s", v.name.c_str()));
     c.camera(v.eye, v.target, v.up);
+    c.world.camera.fovy = v.fov;
     c.world.sunDirection = c.body->dirToWorld(v.sun); // every frame: the planet turns under a fixed world direction
     if (gStart < 0.0) { gStart = c.wall; gIdleSince = -1.0; }
     const double t = c.wall - gStart;
@@ -310,10 +420,16 @@ void Setup(ScenarioDef& s) {
 }
 }
 
-SCENARIO("world/falls-shots") {
+SCENARIO("world/falls-shots-a") {
     Setup(s);
-    s.step("pick", 600.0, PickFalls);
-    s.step("shoot", 1500.0, [](ScenarioCtx& c) { return Shoot(c, "world_falls-shots", "falls"); });
+    s.step("pick", 600.0, [](ScenarioCtx& c) { return PickFalls(c, getenv("RG_PICK_ONLY") ? -1 : 0); });
+    s.step("shoot", 1500.0, [](ScenarioCtx& c) { return Shoot(c, "world_falls-shots-a", "falls"); });
+}
+
+SCENARIO("world/falls-shots-b") {
+    Setup(s);
+    s.step("pick", 600.0, [](ScenarioCtx& c) { return PickFalls(c, 1); });
+    s.step("shoot", 1500.0, [](ScenarioCtx& c) { return Shoot(c, "world_falls-shots-b", "falls"); });
 }
 
 SCENARIO("world/reach-shots") {
