@@ -1452,7 +1452,7 @@ TEST(StructRoof, EavesOverhang) {
         Plot::Footprint(out.parts[i], fp);
         ASSERT_EQ(fp.size(), 1);
         EXPECT_EQ(fp[0].first.y, st->storeyCells - 2); // its top meets the slope's outer edge
-        EXPECT_TRUE(out.parts[i].origin.z == -2 || out.parts[i].origin.z == 9) << out.parts[i].origin.z;
+        EXPECT_TRUE(fp[0].first.z == -2 || fp[0].first.z == 9) << fp[0].first.z; // the cell, not the rotated origin
     }
     EXPECT_EQ(lips, 32);
 
@@ -1501,8 +1501,12 @@ TEST(StructRoof, EavesStopAtBlockedCell) {
     out.roles.push_back(SpRole::Trim);
     StructPlan_EavesV2(p, m, *st, out);
     size_t slopes = 0, lips = 0;
+    std::vector<std::pair<Int3, CellShape>> fp;
     for (size_t i = 1; i < out.parts.size(); ++i) {
-        const Int3 at = out.parts[i].origin;
+        fp.clear();
+        Plot::Footprint(out.parts[i], fp);
+        ASSERT_EQ(fp.size(), 1);
+        const Int3 at = fp[0].first;
         if (out.parts[i].type == PartType::Slope) ++slopes;
         if (out.parts[i].type == PartType::Slab) ++lips;
         const bool nearSide = out.parts[i].type == PartType::Slab ? at.z == -2 : at.z < 0;
