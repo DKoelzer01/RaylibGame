@@ -135,10 +135,11 @@ void GpuTimer_Print() {
 }
 
 namespace {
-    // Slow frames (benches): a frame's CPU marks, printed when its marks summed over 20 ms or its wall time was over 50 ms (at most 60 of them).
+    // Slow frames (benches): a frame's CPU marks, printed when its marks summed over 20 ms or its wall time was over 50 ms (at most 60 of them; RAYLIBGAME_SLOW_REPORT_LIMIT=N overrides the cap).
     std::vector<std::pair<const char*, double>> frameMarks;
     double frameMs = 0.0;
     int slowPrinted = 0, slowLimit = 60; double slowMs = 20.0; // GpuTimer_SetSlowReport
+    const int slowLimitEnv = [] { const char* e = getenv("RAYLIBGAME_SLOW_REPORT_LIMIT"); return e ? atoi(e) : 0; }(); // above 0: replaces slowLimit
     std::chrono::steady_clock::time_point frameWallStart{}; // wall time includes what no mark covers (#509: 130-270 ms frames whose marks summed to 5-12 ms)
     const auto gRunStart = std::chrono::steady_clock::now(); // program start (static init)
 }
@@ -146,7 +147,7 @@ namespace {
 void GpuTimer_CpuFrameStart(bool reportSlow) {
     const auto wallNow = std::chrono::steady_clock::now();
     const double wallMs = cpuStarted ? std::chrono::duration<double, std::milli>(wallNow - frameWallStart).count() : 0.0;
-    if (reportSlow && enabled && cpuStarted && (frameMs > slowMs || wallMs > std::max(50.0, slowMs)) && slowPrinted < slowLimit) {
+    if (reportSlow && enabled && cpuStarted && (frameMs > slowMs || wallMs > std::max(50.0, slowMs)) && slowPrinted < (slowLimitEnv > 0 ? slowLimitEnv : slowLimit)) {
         ++slowPrinted;
         printf("bench: slow frame %.1f ms (cpu), %.1f ms wall (%.1f unmarked) at %.1f s, frame %ld:", frameMs, wallMs, wallMs - frameMs, std::chrono::duration<double>(std::chrono::steady_clock::now() - gRunStart).count(), cpuFrames);
         for (const auto& m : frameMarks) if (m.second > 1.0) printf(" %s %.1f", m.first, m.second);
