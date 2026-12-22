@@ -542,6 +542,8 @@ blueprint_lv_heating_coil | LV heating coil blueprint | 1 | 90,140,200 | The pla
 # --- (#5043) steel and tungsten steel anvils: their forge quality caps are GUESS values (Forge_AnvilCap) ---
 steel_anvil          | Steel anvil          | 20  | 150,155,165 | A steel anvil: the forge's quality cap is higher than the bronze anvil's (a GUESS value). Works like the anvil: hold RMB to hammer.
 tungsten_steel_anvil | Tungsten steel anvil | 20  | 120,125,140 | A tungsten steel anvil: the highest forge quality cap (a GUESS value). Works like the anvil: hold RMB to hammer.
+# (#3669) The guardian key: an elite's drop (elites.txt elite_drop).
+guardian_key | Guardian key | 20 | 190,160,235 | Opens one sealed ruin cache, and is used up. Elite creatures sometimes drop it.
 # (#1473) Heads of the vein families' metals and the bridging metals, forged at an anvil. Lead and brass have none (worse than a stone / steel head).
 copper_pick_head      | Copper pick head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a pickaxe.
 copper_shovel_head    | Copper shovel head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a shovel.

@@ -27,12 +27,16 @@ static size_t KvOffset(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32_t 
     return (static_cast<size_t>(l) * cap + p) * kvDim;
 }
 
-// One cached row (key or value) of layer l at ABSOLUTE position t: the shared prefix owns t < its length, the cache's
-// own slab owns the rest, so the caller never has to know which of the two segments a position fell in. A q8 segment
-// holds no floats, so its row is dequantised into `scratch` (kvDim floats) and that buffer is returned instead.
-static const float* KvRow(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32_t t, bool key, float* scratch) {
-    const uint32_t kvDim = m.nKvHeads * m.headDim;
+// One cached head (headDim floats of a key or value row) of kv head `kvh`, layer l, at ABSOLUTE position t: the shared
+// prefix owns t < its length, the cache's own slab owns the rest, so the caller never has to know which of the two
+// segments a position fell in. A q8 segment holds no floats, so just that head's values are dequantised into `scratch`
+// (headDim floats) and that buffer is returned instead.
+static const float* KvRow(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32_t t, bool key, uint32_t kvh,
+                          float* scratch) {
+    const uint32_t headDim = m.headDim;
+    const uint32_t kvDim = m.nKvHeads * headDim;
     const uint32_t blocks = kvDim / 32u;  // one Q8_0 block per 32 floats of a row
+    const uint32_t first = kvh * headDim;  // the head's first float within the row
     size_t base = 0;  // the row's first block, in the segment's block storage
     const std::vector<LlmQ8Block>* q = nullptr;
     if (kv.prefix && t < kv.prefix->len) {
@@ -41,20 +45,30 @@ static const float* KvRow(const LlmModel& m, const LlmKv& kv, uint32_t l, uint32
             q = key ? &kv.prefix->kq : &kv.prefix->vq;
             base = row * blocks;
         } else {
-            return (key ? kv.prefix->k : kv.prefix->v).data() + row * kvDim;
+            return (key ? kv.prefix->k : kv.prefix->v).data() + row * kvDim + first;
         }
     } else {
         const uint32_t p = t - (kv.prefix ? kv.prefix->len : 0u);
         const size_t off = KvOffset(m, kv, l, p);
-        if (!kv.q8) return (key ? kv.k : kv.v).data() + off;
+        if (!kv.q8) return (key ? kv.k : kv.v).data() + off + first;
         q = key ? &kv.kq : &kv.vq;
         base = off / 32u;  // off is a multiple of kvDim, hence of 32
     }
-    for (uint32_t i = 0; i < blocks; ++i) {
-        const LlmQ8Block& blk = (*q)[base + i];
-        for (uint32_t j = 0; j < 32; ++j) scratch[i * 32u + j] = blk.d * static_cast<float>(blk.q[j]);
+    // A head need not start or end on a block boundary, so each block contributes the part that overlaps the head.
+    for (uint32_t d = 0; d < headDim;) {
+        const LlmQ8Block& blk = (*q)[base + (first + d) / 32u];
+        const uint32_t in = (first + d) % 32u;
+        const uint32_t n = std::min(32u - in, headDim - d);
+        for (uint32_t j = 0; j < n; ++j) scratch[d + j] = blk.d * static_cast<float>(blk.q[in + j]);
+        d += n;
     }
     return scratch;
+}
+
+// Cache capacity for a run on a fresh cache that writes at most `positions` rows: never past what Llm_KvInit holds, so
+// an over-length run is rejected or stopped exactly where the full-size cache would do it.
+static uint32_t KvScratchCap(const LlmModel& m, size_t positions) {
+    return static_cast<uint32_t>(std::min(positions, static_cast<size_t>(std::min(m.ctx, 4096u))));
 }
 
 void Llm_KvInitSized(const LlmModel& m, LlmKv* kv, uint32_t cap, bool q8) {
@@ -120,7 +134,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
 
     // The token id becomes the first residual state: the dequantised embedding row `token`.
     std::vector<float> h(hidden), xn(hidden), q(nHeads * headDim), k(kvDim), v(kvDim);
-    std::vector<float> rowBuf(kvDim);  // one cached row dequantised on the fly, reused by every attention read
+    std::vector<float> rowBuf(headDim);  // one cached head dequantised on the fly, reused by every attention read
     Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(token) * m.embd.rowBytes, m.embd.rowLen, h.data());
     for (uint32_t i = 0; i < hidden; ++i) h[i] *= m.embScale;
 
@@ -177,7 +191,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
             const uint32_t kvh = hq / headsPerKv;
             const float* qh = q.data() + hq * headDim;
             for (uint32_t t = 0; t <= pos; ++t) {
-                const float* kh = KvRow(m, *kv, l, t, true, rowBuf.data()) + kvh * headDim;
+                const float* kh = KvRow(m, *kv, l, t, true, kvh, rowBuf.data());
                 float acc = 0.0f;
                 for (uint32_t d = 0; d < headDim; ++d) acc += qh[d] * kh[d];
                 s[t] = acc * scale;
@@ -186,7 +200,7 @@ bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token,
             float* out = attnOut.data() + hq * headDim;
             for (uint32_t d = 0; d < headDim; ++d) out[d] = 0.0f;
             for (uint32_t t = 0; t <= pos; ++t) {
-                const float* vh = KvRow(m, *kv, l, t, false, rowBuf.data()) + kvh * headDim;
+                const float* vh = KvRow(m, *kv, l, t, false, kvh, rowBuf.data());
                 for (uint32_t d = 0; d < headDim; ++d) out[d] += s[t] * vh[d];
             }
         }
@@ -227,7 +241,7 @@ bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, co
                        LlmKvPrefix* out, bool q8) {
     if (tokens.empty()) return false;
     LlmKv tmp;
-    Llm_KvInit(m, &tmp, q8);
+    Llm_KvInitSized(m, &tmp, KvScratchCap(m, tokens.size()), q8);  // the prompt is all this cache ever holds
     std::vector<float> logits;
     // Batched prefill of the persona tokens: the same cache rows the per-token loop wrote, in one pass.
     // The logits are discarded here (the prefix keeps only the cache rows); prefill computes them
@@ -446,7 +460,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
 
     // The token ids become the first residual states: H[t] is the dequantised embedding row `tokens[t]`.
     std::vector<std::vector<float>> H(T, std::vector<float>(hidden));
-    std::vector<float> rowBuf(kvDim);  // one cached row dequantised on the fly, reused by every attention read
+    std::vector<float> rowBuf(headDim);  // one cached head dequantised on the fly, reused by every attention read
     for (size_t t = 0; t < T; ++t) {
         Llm_DequantRow(m.embd.quant, m.embd.data + static_cast<size_t>(tokens[t]) * m.embd.rowBytes,
                        m.embd.rowLen, H[t].data());
@@ -521,7 +535,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
                 const uint32_t kvh = hq / headsPerKv;
                 const float* qh = q + hq * headDim;
                 for (uint32_t u = 0; u <= static_cast<uint32_t>(p); ++u) {
-                    const float* kh = KvRow(m, *kv, l, u, true, rowBuf.data()) + kvh * headDim;
+                    const float* kh = KvRow(m, *kv, l, u, true, kvh, rowBuf.data());
                     float acc = 0.0f;
                     for (uint32_t d = 0; d < headDim; ++d) acc += qh[d] * kh[d];
                     s[u] = acc * scale;
@@ -530,7 +544,7 @@ bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::v
                 float* out = attnOut + hq * headDim;
                 for (uint32_t d = 0; d < headDim; ++d) out[d] = 0.0f;
                 for (uint32_t u = 0; u <= static_cast<uint32_t>(p); ++u) {
-                    const float* vh = KvRow(m, *kv, l, u, false, rowBuf.data()) + kvh * headDim;
+                    const float* vh = KvRow(m, *kv, l, u, false, kvh, rowBuf.data());
                     for (uint32_t d = 0; d < headDim; ++d) out[d] += s[u] * vh[d];
                 }
             }
@@ -653,6 +667,22 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
     return true;
 }
 
+int32_t Llm_MaskedPick(const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
+                       const std::vector<float>& logits, std::vector<int>* set, std::vector<uint8_t>* allowed,
+                       std::vector<double>* maskMs) {
+    const auto maskBegin = std::chrono::steady_clock::now();
+    GMask_Compute(g, trie, *set, allowed);
+    const auto maskEnd = std::chrono::steady_clock::now();
+    if (maskMs != nullptr) maskMs->push_back(std::chrono::duration<double, std::milli>(maskEnd - maskBegin).count());
+    allowed->resize(logits.size(), 0);
+    const int32_t next = Samp_Pick(sampler, logits.data(), static_cast<int>(logits.size()), allowed->data());
+    if (next < 0 || next == tok.eos) return next;
+    std::vector<int> nxt;
+    if (!GMask_Advance(g, tok, *set, next, &nxt)) return -1;
+    set->swap(nxt);
+    return next;
+}
+
 bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
                         const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
                         std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool,
@@ -675,7 +705,7 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
         kv.prefix = prefix;
         kv.len = prefix->len;  // len is the ABSOLUTE position count; the prefix already owns its positions
     } else {
-        Llm_KvInit(m, &kv);
+        Llm_KvInitSized(m, &kv, KvScratchCap(m, prompt.size() + static_cast<size_t>(maxNew)));
     }
 
     std::vector<float> logits;
@@ -689,22 +719,12 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
     std::vector<uint8_t> allowed;
     for (uint32_t i = 0; i < maxNew; ++i) {
         if (cancel != nullptr && cancel->load()) return false;  // cancelled: *finished stays false; out keeps any tokens appended so far (empty only if none yet)
-        const auto maskBegin = std::chrono::steady_clock::now();
-        GMask_Compute(g, trie, set, &allowed);
-        const auto maskEnd = std::chrono::steady_clock::now();
-        if (maskMs != nullptr) {
-            maskMs->push_back(std::chrono::duration<double, std::milli>(maskEnd - maskBegin).count());
-        }
-        allowed.resize(logits.size(), 0);
-        const int32_t next = Samp_Pick(sampler, logits.data(), static_cast<int>(logits.size()), allowed.data());
+        const int32_t next = Llm_MaskedPick(tok, trie, g, sampler, logits, &set, &allowed, maskMs);
         if (next < 0) return false;
         if (next == tok.eos) {
             if (finished != nullptr) *finished = true;
             break;
         }
-        std::vector<int> nxt;
-        if (!GMask_Advance(g, tok, set, next, &nxt)) return false;
-        set.swap(nxt);
         out->push_back(next);
         if (onToken != nullptr) (*onToken)(static_cast<uint32_t>(next));
         if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
@@ -2443,5 +2463,125 @@ TEST_F(LlmForward, PrefillAdapterMatchesTokenByToken) {
     EXPECT_EQ(kvA.len, 6u);
     ASSERT_EQ(logitsA.size(), 512u);
     EXPECT_EQ(std::memcmp(logitsA.data(), logitsB.data(), logitsB.size() * sizeof(float)), 0);
+}
+// A q8 head read returns bit for bit the floats a whole-row dequantisation gives at that head's offset, in the prefix
+// segment and in the own slab, for heads that share a block, cover several blocks or straddle a block boundary.
+TEST(LlmKvRow, Q8HeadEqualsWholeRowDequant) {
+    for (uint32_t headDim : {16u, 48u, 128u}) {
+        LlmModel m;
+        m.nLayers = 2;
+        m.nKvHeads = 2;
+        m.headDim = headDim;
+        const uint32_t kvDim = m.nKvHeads * headDim, blocks = kvDim / 32u;
+
+        auto pre = std::make_shared<LlmKvPrefix>();
+        pre->q8 = true;
+        pre->len = 3;
+        pre->kq.resize(static_cast<size_t>(m.nLayers) * pre->len * blocks);
+        pre->vq.resize(pre->kq.size());
+        LlmKv kv;
+        Llm_KvInitSized(m, &kv, 4, true);
+        ASSERT_TRUE(kv.q8);
+        kv.prefix = pre;
+
+        int seed = 0;
+        for (std::vector<LlmQ8Block>* q : {&pre->kq, &pre->vq, &kv.kq, &kv.vq}) {
+            for (LlmQ8Block& blk : *q) {
+                blk.d = 0.01f * static_cast<float>(++seed);
+                for (int j = 0; j < 32; ++j) blk.q[j] = static_cast<int8_t>((seed * 31 + j * 7) % 255 - 127);
+            }
+        }
+
+        std::vector<float> scratch(headDim);
+        for (uint32_t l = 0; l < m.nLayers; ++l) {
+            for (uint32_t t = 0; t < 7; ++t) {
+                for (bool key : {true, false}) {
+                    const bool inPrefix = t < pre->len;
+                    const std::vector<LlmQ8Block>& q = inPrefix ? (key ? pre->kq : pre->vq) : (key ? kv.kq : kv.vq);
+                    const size_t base = inPrefix ? (static_cast<size_t>(l) * pre->len + t) * blocks
+                                                 : (static_cast<size_t>(l) * kv.cap + t - pre->len) * blocks;
+                    std::vector<float> row(kvDim);
+                    for (uint32_t i = 0; i < blocks; ++i)
+                        for (uint32_t j = 0; j < 32; ++j)
+                            row[i * 32u + j] = q[base + i].d * static_cast<float>(q[base + i].q[j]);
+                    for (uint32_t kvh = 0; kvh < m.nKvHeads; ++kvh) {
+                        const float* got = KvRow(m, kv, l, t, key, kvh, scratch.data());
+                        EXPECT_EQ(std::memcmp(got, row.data() + kvh * headDim, headDim * sizeof(float)), 0)
+                            << "headDim " << headDim << " layer " << l << " pos " << t << " key " << key << " head " << kvh;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The prefix built on a cache sized to its tokens holds the rows a full-size cache holds, f32 and q8, up to and at the
+// context limit (128); one token past it is still rejected.
+TEST_F(LlmForward, KvPrefixBuildSizedEqualsFullCache) {
+    const uint32_t kvDim = model.nKvHeads * model.headDim;
+    std::vector<int32_t> all;
+    for (size_t i = 0; i < 129; ++i) all.push_back(static_cast<int32_t>((i * 37u + 11u) % 512u));
+    for (size_t n : {size_t(1), size_t(5), size_t(127), size_t(128)}) {
+        const std::vector<int32_t> tokens(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n));
+        for (bool q8 : {false, true}) {
+            LlmKvPrefix pre;
+            ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, tokens, &pre, q8)) << "n " << n;
+            ASSERT_EQ(pre.len, n);
+            ASSERT_EQ(pre.q8, q8);
+            LlmKv full;
+            Llm_KvInit(model, &full, q8);
+            std::vector<float> logits;
+            ASSERT_TRUE(Llm_ForwardPrefill(model, kLlmPathRef, &full, tokens, &logits)) << "n " << n;
+            for (uint32_t l = 0; l < model.nLayers; ++l) {
+                const size_t src = KvOffset(model, full, l, 0);
+                if (q8) {
+                    const size_t blocks = n * (kvDim / 32u);
+                    EXPECT_EQ(std::memcmp(pre.kq.data() + l * blocks, full.kq.data() + src / 32u, blocks * sizeof(LlmQ8Block)), 0);
+                    EXPECT_EQ(std::memcmp(pre.vq.data() + l * blocks, full.vq.data() + src / 32u, blocks * sizeof(LlmQ8Block)), 0);
+                } else {
+                    const size_t floats = n * kvDim;
+                    EXPECT_EQ(std::memcmp(pre.k.data() + l * floats, full.k.data() + src, floats * sizeof(float)), 0);
+                    EXPECT_EQ(std::memcmp(pre.v.data() + l * floats, full.v.data() + src, floats * sizeof(float)), 0);
+                }
+            }
+        }
+    }
+    LlmKvPrefix pre;
+    EXPECT_FALSE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, all, &pre));
+    EXPECT_FALSE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, all, &pre, true));
+}
+
+// Unprefixed masked generation sizes its cache to prompt + maxNew, capped at the context. Llm_GenerateMaskedDfa keeps
+// the full-size cache, so it is the reference: same tokens below, at and past the cap, and the same rejection.
+TEST_F(LlmForward, MaskedSizedCacheEqualsFullCacheAtCap) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    GFlatTrie flat;
+    GMask_Flatten(trie, &flat);
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-z]{200}", "root", &g, &err)) << err;
+
+    std::vector<int32_t> all;
+    for (size_t i = 0; i < 129; ++i) all.push_back(static_cast<int32_t>((i * 37u + 11u) % 512u));
+    // {prompt length, maxNew}: sums of 3, 127, 128, 129, 140, the prompt filling the context, and a maxNew that would
+    // wrap a 32-bit sum
+    const std::vector<std::pair<size_t, uint32_t>> cases{{3, 0},   {120, 7}, {120, 8},  {120, 9},          {120, 20},
+                                                         {127, 1}, {128, 0}, {128, 4}, {3, 0xFFFFFFFFu}, {129, 1}};
+    for (const std::pair<size_t, uint32_t>& c : cases) {
+        const std::vector<int32_t> prompt(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(c.first));
+        GDfa dfa;
+        LlmSampler sampler, refSampler;
+        std::vector<int32_t> out, ref;
+        bool finished = false, refFinished = false, fellBack = false;
+        const bool ok = Llm_GenerateMasked(model, kLlmPathRef, prompt, c.second, tok, trie, g, &sampler, &out, &finished, nullptr);
+        const bool refOk = Llm_GenerateMaskedDfa(model, kLlmPathRef, prompt, c.second, tok, trie, flat, g, &dfa, &refSampler, &ref, &refFinished, nullptr, &fellBack);
+        EXPECT_EQ(ok, c.first <= 128u) << "prompt " << c.first << " maxNew " << c.second;
+        EXPECT_EQ(ok, refOk) << "prompt " << c.first << " maxNew " << c.second;
+        EXPECT_EQ(out, ref) << "prompt " << c.first << " maxNew " << c.second;
+        EXPECT_EQ(finished, refFinished) << "prompt " << c.first << " maxNew " << c.second;
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
