@@ -435,7 +435,7 @@ TEST(StationAirStep, ADestroyedWallBreachesAndRepairBringsAnEmptyRoomThatRefills
     ASSERT_GE(p.place(Part{ PartType::StationCore, { 1, 1, 1 }, 0, 0 }), 0);
     Station s;
     ASSERT_EQ(EnsureAir(s, p).rooms.size(), 1u);
-    const int wall = p.partAt({ 2, 0, 2 });
+    const int wall = p.partAt({ 3, 0, 3 }); // open air behind it (the core covers cells 1..2)
     const uint32_t version = p.version;
     Rocket_DamagePart(p, wall, 1.0f); // no other edit
     EXPECT_EQ(p.version, version);
