@@ -140,6 +140,11 @@ struct FactoryStatsView {
 };
 
 namespace Factory {
+    // (#3361 slice 2) The smith behind a forge request. cap 0: the local player's (SetSmithingSkillCap, SetSmithingPerks);
+    // else a joined smith's own. repairPct: durability an anvil repair gives on top of half; savePct: chance (%) a forged
+    // head keeps one unit of its metal.
+    struct Smith { int cap, repairPct, savePct; Smith(int c = 0, int r = 0, int s = 0) : cap(c), repairPct(r), savePct(s) {} };
+    void SetSmithingPerks(int repairPct, int savePct);
     void Start();                                    // spawns the simulation thread (idempotent)
     void Stop();
     void Reset();                                    // a new world / a load: forget every plot
@@ -157,7 +162,7 @@ namespace Factory {
     // (#5123) The forge grid of an anvil's running session, drawn as voxels on its face (any number of calls a frame); false
     // with none. A joined client has only the anvil it watches (the host's ForgeState).
     using ForgeHeights = std::array<uint8_t, kForgeW * kForgeH>;
-    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out);
+    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out, int* heat = nullptr); // heat (permille): as of the last stroke
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
     // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot, as of
@@ -188,7 +193,7 @@ namespace Factory {
     // (#1269) A player turns a hand crank: it turns for 0.3 s after the last call (call it each frame RMB is held).
     void Crank(uint64_t bodyId, uint32_t plotId, int part);
     // (#1271 L2) A player strikes an anvil with a hammer: its recipe moves on by kStrikeTicks (two strikes can wait).
-    void Strike(uint64_t bodyId, uint32_t plotId, int part, int skillCap = 0); // skillCap > 0 (a joined smith's, from the host): that cap scores a Quick forge's piece, not the local one
+    void Strike(uint64_t bodyId, uint32_t plotId, int part, Smith smith = {}); // skillCap > 0 (a joined smith's, from the host): that cap scores a Quick forge's piece, not the local one
     // (#1613) Forging: a strike on a head's recipe (or a re-forge, SetMode 1 on an anvil holding a copy and a unit of its head's
     // material) plays one stroke of a forge session; when its strokes are done the piece's quality is Forge_Quality(pattern,
     // the anvil's cap Forge_AnvilCap, the skill cap) - heads carry it as q, a re-forge keeps the better of old and new and resets
@@ -203,8 +208,8 @@ namespace Factory {
     bool ForgeSession(uint64_t bodyId, uint32_t plotId, int part, ForgeSessionView& out, bool wait = false); // wait: block for the sim (the host's sync), not a try-lock
     // (#1613 slice 4) skillCap > 0: the host's replay of a joined player's request, scored at that player's cap, not the local one.
     // At most kForgeMaxMoves strokes a session (Forge_Replay's own limit). On a joined client both return false (it asks the host).
-    bool ForgeStroke(uint64_t bodyId, uint32_t plotId, int part, ForgeMove mv, int skillCap = 0);
-    bool ForgeFinish(uint64_t bodyId, uint32_t plotId, int part, int skillCap = 0);
+    bool ForgeStroke(uint64_t bodyId, uint32_t plotId, int part, ForgeMove mv, Smith smith = {});
+    bool ForgeFinish(uint64_t bodyId, uint32_t plotId, int part, Smith smith = {});
     constexpr int kForgeMaxMoves = 4096;
     void SetRemoteForge(uint64_t bodyId, uint32_t plotId, int part, const ForgeSessionView* v); // a joined client: the host's session for that anvil (nullptr: none)
     constexpr int kForgeStrokeQueue = 64; // strokes ForgeStroke holds between two ticks

@@ -4,7 +4,7 @@ title: Menus and settings - menus.h, GameSettings, settings.txt
 kind: subsystem
 area: ui-ux
 topics: [ui, menus, settings]
-sources: [src/space/menus.h, src/space/menus.cpp, "#341", "#1624", "#2238", "#2249"]
+sources: [src/space/menus.h, src/space/menus.cpp, "#341", "#1624", "#2238", "#2249", "#1080", src/space/gameui.cpp]
 paths: [src/space/menus.h, src/space/menus.cpp]
 confidence: code-verified
 supersedes: []
@@ -20,6 +20,8 @@ status: draft
 **Adding a setting:** gameplay modules read the settings global directly - there are no getters: `extern GameSettings settings;` (src/space/menus.h:75); viewmodel.cpp:140-141 reads `settings.handBob` and `settings.reduceMotion` every frame and slideshow.cpp:96 reads `settings.reduceMotion`. Adding a setting is: a struct field with its default (`bool reduceMotion = false;` menus.h:43), a toggle row in the menu (menus.cpp:389 "Reduce motion"; tabs are `enum class SettingsTab` in menus.cpp, check the row layout `ui-ux.gotcha-settings-rows-overflow`), a load key (menus.cpp:451 `else if (!strcmp(key, "reducemotion")) settings.reduceMotion = v != 0.0f;`), and - when the setting drives player-visible state - an Apply copy (menus.cpp:569 `player.smoothMotion = settings.reduceMotion;`). Save serializes the struct (menus.cpp:484). Load sets only the keys present in the file, so an older save missing the new key keeps the struct default.
 
 **One value per key:** `Settings_Load` reads each line with `fscanf(f, " %63s %63s", key, val)`, so a setting with two numbers (an x/y screen position) needs two keys, such as `<name>_x` and `<name>_y`.
+
+**Saved positions of draggable UI:** the precedent is `GameSettings::tabWin[4]` (#1080): the game window's x, y, width and height as screen fractions, saved as `tabwin_0` .. `tabwin_3`, clamped to 0..1 on load. gameui.cpp places the window from it on opening and saves it after a move or resize once the mouse button is up.
 
 **Frame cap:** while the settings page is open a low cap is raised to 30 (`EffectiveFpsCap(5, true) == 30`, `EffectiveFpsCap(5, false) == 5`; unit test `Menus.TheFrameCapIsHeldAt30WhileTheSettingsPageIsOpen`, #1729).
 
