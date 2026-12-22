@@ -1302,7 +1302,7 @@ void Rocket_DrawHUD(Scene& world) {
             DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
             DrawText(TextFormat("STATION  range %.0f m   relative %.1f m/s (closing %+.1f)", aid.range, rel, aid.closingSpeed), x, by, 16, ready ? GREEN : RAYWHITE);
             DrawText(TextFormat("closest %.0f m in %.0f s   %s", aid.closestApproach, aid.timeToClosest,
-                                ready ? "K docks now" : noPort && aid.range <= kDockRange ? "face an open docking port" : TextFormat("dock within %.0f m and %.0f m/s (K)", kDockRange, kDockSpeed)), x, by + 20, 16, ready ? GREEN : Fade(RAYWHITE, 0.8f));
+                                ready ? "K docks now" : noPort && aid.range <= kDockRange ? "get in front of an open port" : TextFormat("dock within %.0f m and %.0f m/s (K)", kDockRange, kDockSpeed)), x, by + 20, 16, ready ? GREEN : Fade(RAYWHITE, 0.8f));
         }
     }
 }
@@ -1768,6 +1768,55 @@ TEST(AudioToastCues, RocketCueNamesResolve) {
     EXPECT_TRUE(Audio_HasProcedural("machine_stall")) << "the overheat cue (#4024)";
     EXPECT_STREQ(Audio_SfxName(Sfx::Dig), "dig") << "the impact cue (#4024)";
     EXPECT_LT((int)Sfx::Dig, (int)Sfx::Count);
+}
+
+TEST(StationDock, PlacedPortOpensAndRocketDocksOnlyFromItsFront) { // (#1275)
+    Station_Reset();
+    Rocket_Reset();
+    Scene world;
+    Planetoid parent("terra", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    const double r = 100000.0, speed = std::sqrt(parent.surfaceGravity * 60000.0 * 60000.0 / r);
+    Planetoid* st = Station_Create(world, parent, DVec3(0, r, 0), Vector3{ (float)speed, 0, 0 }, { 0, 0, 0, 1 }, 6.0f);
+    ASSERT_NE(st, nullptr);
+    auto sp = std::make_unique<Plot>();
+    sp->origin = DVec3(0, 0, 0); sp->east = { 1, 0, 0 }; sp->up = { 0, 1, 0 }; sp->north = { 0, 0, -1 };
+    Plot* plot = st->plots->adopt(std::move(sp));
+    ASSERT_GE(plot->place(Part{ PartType::StationCore, { 0, 0, 0 }, 0, 0 }), 0);
+    Part port{ PartType::DockingPort, { 0, 0, 0 }, 0, 0 }; // held shape material 0: a sealed cap if it rode along
+    port.origin = Plot::SingleCellOrigin(port, { 4, 0, 0 });
+    ASSERT_TRUE(BuildTool_Place(*st, *plot, port, false));
+    const int placed = plot->partAt({ 4, 0, 0 });
+    ASSERT_GE(placed, 0);
+    EXPECT_EQ(plot->parts[placed].material, 1);
+
+    const Vector3 at{ 4.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize };
+    const DVec3 front = st->toWorldD(DVec3(plot->toBody(Vector3Add(at, { 0, 0, 10 }))));
+    const DVec3 behind = st->toWorldD(DVec3(plot->toBody(Vector3Add(at, { 0, 0, -10 }))));
+    EXPECT_EQ(Station_DockPort(*st, front, 40.0), DockPortCheck::Open);
+    EXPECT_EQ(Station_DockPort(*st, behind, 40.0), DockPortCheck::Refused);
+
+    auto veh = std::make_unique<Planetoid>("vehicle", front, std::make_shared<EmptyField>(6.0f), 6.0f);
+    veh->plots = std::make_unique<PlotSet>();
+    auto vp = std::make_unique<Plot>();
+    vp->origin = DVec3(0, 0, 0); vp->east = { 1, 0, 0 }; vp->up = { 0, 1, 0 }; vp->north = { 0, 0, -1 };
+    ASSERT_GE(veh->plots->adopt(std::move(vp))->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    gWorld = &world;
+    vehicleId = veh->id;
+    world.objects.push_back(std::move(veh));
+    state = RocketState::Flying;
+    rot = { 0, 0, 0, 1 }; comLocal = { 0, 0, 0 }; vel = st->linearVelocity;
+
+    com = behind;
+    EXPECT_FALSE(Rocket_Dock());
+    EXPECT_EQ(st->plots->plots.size(), 1u);
+    com = front;
+    EXPECT_TRUE(Rocket_Dock());
+    EXPECT_TRUE(Rocket_DockedAtStation());
+    EXPECT_EQ(st->plots->plots.size(), 2u);
+
+    Rocket_Reset();
+    Station_Reset();
+    gWorld = nullptr;
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
