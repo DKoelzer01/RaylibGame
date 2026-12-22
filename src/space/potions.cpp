@@ -1,4 +1,5 @@
 #include "potions.h"
+#include "spellsounds.h"
 
 #include "alchemy.h"
 #include "burden.h"
@@ -104,7 +105,7 @@ bool Potion_UseLocal(const std::string& item) {
         return false;
     }
     GameUI_Toast(msg.c_str());
-    Audio_Play(Sfx::Pickup, 0.5f, 0.7f);
+    SpellSounds_Cue("potion_drink", Sfx::Pickup, 0.5f, 0.7f); // (#5254)
     return true;
 }
 

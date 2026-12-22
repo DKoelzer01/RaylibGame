@@ -1,4 +1,5 @@
 #include "magicsight.h"
+#include "spellsounds.h"
 #include "menus.h"
 
 #include <algorithm>
@@ -225,6 +226,15 @@ namespace {
         return keys;
     }
 
+    // (#5254) The wind-up's sound, and the mana kind it was voiced by, which the release keeps (the deck has moved on by then).
+    int gCastSoundKind = -1;
+    void CastWindupSound(int windupMs) {
+        SpellHudLine line;
+        bool known = false;
+        gCastSoundKind = HeldSpellLine(line, known) ? SpellSound_KindOfToken(line.effect) : -1;
+        SpellSounds_Windup(gCastSoundKind, windupMs);
+    }
+
     // (#3698) named one-line cast refusals.
     const char* const kDeadLine = "Dead: you cannot cast right now.";
     const char* const kNoFocusLine = "NoFocus: no focus in hand.";
@@ -292,7 +302,8 @@ namespace {
             c.castResults.pop_front();
             if (gClientDeck.seq != 0 && m.seq == gClientDeck.seq) ClientDeck_Feed(gClientDeck, m); // (#3911)
             switch ((NetCastOutcome)m.outcome) {
-                case NetCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
+                case NetCastOutcome::WindupStarted: CastWindupSound(m.waitMs); break;
+                case NetCastOutcome::Cast: SpellSounds_Release(gCastSoundKind); BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case NetCastOutcome::Fizzled: GameUI_Toast(kFizzledLine); BurdenSymptoms_Shoo(); break;
                 case NetCastOutcome::NoMana:
                     GameUI_Toast((m.flags & kNetCastBurden) ? kNoManaBurdenLine : kNoManaLine);
@@ -344,6 +355,7 @@ namespace {
             const std::string line = CastRefusalLine(a.reason, Foci_Find(held.id), SpellHost_ProgramOf(&world, kSpellLocalCaster, castSlot),
                 Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
             if (!line.empty()) GameUI_Toast(line.c_str());
+            else CastWindupSound(a.windupMs);
         }
         // What the host reports: a reset starts the count again, so a lower last seq means start over.
         const std::vector<SpellHostEvent>& events = SpellHost_Events();
@@ -356,7 +368,7 @@ namespace {
                 continue;
             }
             switch (e.outcome) {
-                case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
+                case SpellCastOutcome::Cast: SpellSounds_Release(gCastSoundKind); BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case SpellCastOutcome::Fizzled: GameUI_Toast(kFizzledLine); BurdenSymptoms_Shoo(); break;
                 case SpellCastOutcome::NoMana: GameUI_Toast(e.burdenOnly ? kNoManaBurdenLine : kNoManaLine); break;
                 case SpellCastOutcome::Interrupted: GameUI_Toast(kInterruptedLine); break;
