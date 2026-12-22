@@ -30,6 +30,7 @@ enum class Act : int {
     Cast,                                             // \: cast the selected spell, the second key (right click casts while a focus is held, #2596)
     SpellPrev, SpellNext,                             // [ and ]: the held focus's previous / next spell slot (#2596; RAYLIBGAME_MAGIC)
     Ability, // (#3433) ' (apostrophe): the held weapon family's bound ability
+    NudgeLeft, NudgeRight, NudgeForward, NudgeBack,   // arrows: build mode, move free decor (#3289)
     Count
 };
 

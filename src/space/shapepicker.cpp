@@ -71,7 +71,7 @@ const char* TileName(int shapeIndex) { return PartName(kShapes[shapeIndex]); }
 Cat CategoryOf(int shapeIndex) {
     switch (shapeIndex) {
         case 0: case 1: return Cat::Structure;
-        case 2: case 3: return Cat::Roofs;
+        case 2: case 3: case 18: return Cat::Roofs; // 18: the valley roof (#3727)
         case 4: case 5: case 6: return Cat::Trim;
         case 7: case 8: return Cat::Walls;
         case 9: return Cat::Windows;
@@ -420,6 +420,7 @@ TEST(ShapePickerLogic, EveryShapeHasACategory) {
     EXPECT_EQ(CategoryOf(8), Cat::Walls);
     EXPECT_EQ(CategoryOf(9), Cat::Windows);
     EXPECT_EQ(CategoryOf(10), Cat::Posts);
+    EXPECT_EQ(CategoryOf(ShapeIndexOfName("valley roof")), Cat::Roofs); // (#3727)
 }
 
 TEST(ShapePickerLogic, TileNameIsTheKShapesEntryName) {
