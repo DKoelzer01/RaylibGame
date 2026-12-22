@@ -105,6 +105,7 @@ struct VariantMesh {
     unsigned int vboPos = 0, vboNrm = 0, vboCol = 0;
     int vertexCount = 0;
     float boundRadius = 0.0f;         // max vertex distance from the base (m at scale 1): the GPU view cull (#292)
+    float windReach = 0.0f;           // (#5144) as boundRadius, but over every shape and wind lean trees.vs can give it
 };
 VariantMesh gVariants[2][kTreeMeshes]; // [0] full, [1] far (a few prisms)
 unsigned char gStoneFlag = 0; // set while building the loose-stone mesh: its vertices draw grey (colour b)
@@ -872,6 +873,20 @@ static const VariantBounds& BoundsOf(int v) {
     return b[std::clamp(v, 0, kTreeVariants - 1)];
 }
 
+// (#5144) The farthest trees.vs can put any of the mesh's vertices from its base (m at scale 1), at any wind: the shadow
+// cull's sphere. Stretch 1.2 up and 1.08 across, variation lean 0.07 per m of height, leaf flutter 0.06 on both axes, and
+// the storm lean 0.05 x 1.2 (clamp) x 1.35 (gust sway) per m of height squared. Change with trees.vs.
+float WindReach(const VariantMesh& m) {
+    float reach = 0.0f;
+    for (size_t k = 0; k + 2 < m.pos.size(); k += 3) {
+        const float up = 1.2f * std::max(m.pos[k + 1], 0.0f);
+        const float flutter = m.col[k / 3 * 4] / 255.0f * 0.06f * sqrtf(2.0f);
+        const float across = 1.08f * std::hypot(m.pos[k], m.pos[k + 2]) + (0.07f + flutter) * up + 0.05f * 1.2f * 1.35f * up * up;
+        reach = std::max(reach, std::hypot(across, 1.2f * m.pos[k + 1]));
+    }
+    return reach;
+}
+
 void EnsureVariantGpu() {
     for (int lod = 0; lod < 2; ++lod)
         for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
@@ -882,6 +897,7 @@ void EnsureVariantGpu() {
             m.vboNrm = rlLoadVertexBuffer(m.nrm.data(), (int)(m.nrm.size() * sizeof(float)), false);
             m.vboCol = rlLoadVertexBuffer(m.col.data(), (int)m.col.size(), false);
             for (size_t k = 0; k + 2 < m.pos.size(); k += 3) m.boundRadius = std::max(m.boundRadius, sqrtf(m.pos[k] * m.pos[k] + m.pos[k + 1] * m.pos[k + 1] + m.pos[k + 2] * m.pos[k + 2]));
+            m.windReach = WindReach(m);
         }
 }
 
@@ -1798,7 +1814,10 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             // #745: the far-forest boost grows far trees up to 1.7x in trees.vs; pad the bound to match (RAYLIBGAME_FAR_FOREST=0: off).
             static const float farPad = [] { const char* e = getenv("RAYLIBGAME_FAR_FOREST"); return e && e[0] == '0' ? 1.0f : 1.7f; }(); // on by default (user, 2026-11-19); up to 1.7x
             constexpr float kVariationPad = 1.25f; // #1979: trees.vs stretches a tree up to 1.2x and leans it 4 degrees
-            glUniform1f(gTcRadius, Variant(mesh, lod).boundRadius * farPad * kVariationPad);
+            const VariantMesh& vm = Variant(mesh, lod);
+            // (#5144) A shadow caster's sphere also holds the storm lean, or a leaning tree's shadow vanishes.
+            const float reach = vm.boundRadius * kVariationPad;
+            glUniform1f(gTcRadius, (set == 0 ? reach : std::max(reach, vm.windReach)) * farPad);
             glDispatchCompute((GLuint)((count[set][slot] + 63) / 64), 1, 1);
         }
         glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
@@ -2438,6 +2457,37 @@ TEST(Trees, PlantStoreRevisionMoves) {
     st.Remove(1, 5);
     EXPECT_GT(st.Revision(), r1);
     EXPECT_FALSE(st.Remove(1, 5));
+}
+
+// (#5144) Every mesh's shadow cull sphere holds its vertices as trees.vs moves them (mirrored here) in any wind.
+TEST(Trees, WindReachHoldsTheLeaningTree) {
+    std::mt19937 rng(5144u);
+    std::uniform_real_distribution<float> u(0.0f, 1.0f);
+    float tallest = 0.0f, radius = 0.0f, reach = 0.0f;
+    for (int lod = 0; lod < 2; ++lod)
+        for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
+            const VariantMesh& m = Variant(mesh, lod);
+            const float bound = WindReach(m);
+            float worst = 0.0f, r = 0.0f, h = 0.0f;
+            for (size_t k = 0; k + 2 < m.pos.size(); k += 3) {
+                const Vector3 p = { m.pos[k], m.pos[k + 1], m.pos[k + 2] };
+                r = std::max(r, Vector3Length(p)); h = std::max(h, p.y);
+                const float sy = u(rng) < 0.5f ? 1.2f : 0.85f + 0.35f * u(rng), sxz = 0.92f + 0.16f * u(rng);
+                const Vector3 v = { p.x * sxz, p.y * sy, p.z * sxz };
+                const float y = std::max(v.y, 0.0f), leaf = m.col[k / 3 * 4] / 255.0f;
+                const float time = 3600.0f * u(rng), id = u(rng), speed = 80.0f * u(rng);
+                const float la = 2.0f * PI * u(rng), wa = u(rng) < 0.5f ? atan2f(v.z, v.x) : 2.0f * PI * u(rng);
+                const float amp = std::min(0.02f + 0.004f * speed, 0.06f);
+                const float lean = 0.05f * std::clamp((speed - 8.0f) / 12.0f, 0.0f, 1.2f) * (1.0f + 0.35f * sinf(time * 1.2f + id * 9.0f));
+                const Vector3 q = { v.x + 0.07f * cosf(la) * y + sinf(time * 0.9f + id * 30.0f) * amp * y * leaf + cosf(wa) * lean * y * y,
+                                    v.y,
+                                    v.z + 0.07f * sinf(la) * y + sinf(time * 0.7f + id * 17.0f) * amp * y * leaf + sinf(wa) * lean * y * y };
+                worst = std::max(worst, Vector3Length(q));
+            }
+            EXPECT_LE(worst, bound * 1.0001f) << "mesh " << mesh << " lod " << lod;
+            if (h > tallest) { tallest = h; radius = r; reach = bound; }
+        }
+    printf("tallest tree mesh %.2f m: bound radius %.2f m, view pad %.2f m, wind reach %.2f m\n", tallest, radius, radius * 1.25f, reach);
 }
 
 // (#4897) The canopy with the mesher's climate and jitter in hand is bit-identical to the one that reads them itself.
