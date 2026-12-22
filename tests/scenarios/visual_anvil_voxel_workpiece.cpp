@@ -2,13 +2,16 @@
 // sandbox by day: an iron ingot put on with a hammer head picked starts a session; the voxels drawn are as many as the
 // grid's height units (36 at the start). Then half of the solver's strokes are played as the player's: the grid has
 // changed and the voxels drawn still follow it. Last, a crosshair ray picks a cell and the cursor and target outline are
-// drawn. Shots: anvil_voxels_start, anvil_voxels_worked, anvil_voxels_aimed.
+// drawn. Then (slice 3) the piece is left to cool under working heat (~45 s): a stroke moves nothing and throws no sparks;
+// a Reheat makes it glow; a stroke that moves metal throws sparks and shows the hammer. Shots: anvil_voxels_start,
+// anvil_voxels_worked, anvil_voxels_aimed, anvil_voxels_cold, anvil_voxels_hot (the same view), anvil_voxels_struck.
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
 #include "forgeplay.h"
 #include "inventory.h"
 #include "machinemodels.h"
+#include "particles.h"
 #include "plots.h"
 #include "terraintool.h"
 #include "world.h"
@@ -21,18 +24,32 @@ Plot* plot = nullptr;
 uint64_t bodyId = 0;
 int anvil = -1;
 size_t half = 0, next = 0;
-double at = 0.0;
+double at = 0.0, born = 0.0;
+int phase = 0, sparks0 = 0, strokes0 = 0;
+Color coldTint{};
+ForgeAimRay aimRay{};
 Factory::ForgeHeights first{};
 std::vector<ForgeMove> plan;
 
 int Units(const Factory::ForgeHeights& h) { return std::accumulate(h.begin(), h.end(), 0); }
+// A stroke at the cursor that moves metal, tried on a hot copy of the grid.
+bool MovingStroke(const Factory::ForgeSessionView& v, ForgeMove& out) {
+    for (const ForgeStroke type : { ForgeStroke::Flatten, ForgeStroke::Draw, ForgeStroke::Upset, ForgeStroke::Punch })
+        for (const auto& [dx, dy] : { std::pair{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) {
+            ForgePlayState at = ForgePlay_State(); at.stroke = type; at.dx = dx; at.dy = dy;
+            ForgeState copy = v.state; copy.heat = kForgeHeatFull;
+            out = ForgePlay_MakeMove(at); out.tick = copy.tick;
+            if (Forge_Apply(copy, out, 0, 9, v.metalTier)) return true;
+        }
+    return false;
+}
 }
 
 SCENARIO("visual/anvil-voxel-workpiece") {
     s.tags = { "visual", "factory" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = 120.0;
+    s.timeout = 240.0;
     s.needsRender = true;
     s.step("an anvil with an iron ingot and a head's pattern picked", 15.0, [](ScenarioCtx& c) {
         c.waitingFor("1 s of play");
@@ -63,6 +80,7 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         if (!Factory::ForgeSession(bodyId, plot->id, anvil, v) || Machines_VoxelsDrawn() == 0) { at = c.t; return false; }
         if (c.t < at + 1.0) return false; // the models have loaded
         first = v.state.h;
+        born = c.t;
         c.eq("voxels drawn: the block's 36 units", Machines_VoxelsDrawn(), 36);
         c.eq("no other workpiece model drawn over them", Machines_WorkpiecesDrawn(), 0);
         c.shot("anvil_voxels_start", 100.0);
@@ -109,6 +127,76 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         c.eq("the cursor's row is the aimed one", ForgePlay_State().cy, y);
         c.check("marks drawn", Machines_ForgeMarksDrawn() > 4);
         c.shot("anvil_voxels_aimed", 100.0);
+        aimRay = ray; phase = 0; at = 0.0;
+        return true;
+    });
+    s.step("cold: under working heat a stroke moves nothing and throws no sparks", 120.0, [](ScenarioCtx& c) {
+        c.waitingFor("the piece to cool");
+        Factory::Sync(c.world);
+        Factory::View(bodyId, plot->id, anvil);
+        Factory::ForgeSessionView v;
+        if (!c.check("the session", Factory::ForgeSession(bodyId, plot->id, anvil, v))) return true;
+        ForgePlay_Update(bodyId, plot->id, anvil, true, false, false, &aimRay);
+        if (phase == 0) { // the heat is the last stroke's: strike now and then until it reads cold
+            if (c.t < born + 48.0 || c.t < at + 4.0) return false;
+            ForgeMove mv{};
+            if (v.state.heat < kForgeWorkingHeat) { sparks0 = Machines_ForgeSparksEmitted(); strokes0 = v.state.strokes; phase = 1; }
+            MovingStroke(v, mv);
+            Factory::ForgeStroke(bodyId, plot->id, anvil, mv);
+            at = c.t;
+            return false;
+        }
+        if (c.t < at + 1.0) return false;
+        c.check("under working heat", v.state.heat < kForgeWorkingHeat, TextFormat("heat %d", v.state.heat));
+        c.eq("the cold stroke moved nothing", v.state.strokes, strokes0);
+        c.eq("sparks from the cold stroke", Machines_ForgeSparksEmitted() - sparks0, 0);
+        c.metric("cold heat, permille", v.state.heat);
+        coldTint = Machines_VoxelColourDrawn();
+        c.shot("anvil_voxels_cold", 100.0);
+        phase = 0; at = 0.0;
+        return true;
+    });
+    s.step("reheated: the piece glows", 20.0, [](ScenarioCtx& c) {
+        c.waitingFor("the glow");
+        Factory::Sync(c.world);
+        Factory::View(bodyId, plot->id, anvil);
+        ForgePlay_Update(bodyId, plot->id, anvil, true, false, false, &aimRay);
+        if (phase == 0) {
+            ForgeMove mv{}; mv.type = ForgeStroke::Reheat;
+            if (Factory::ForgeStroke(bodyId, plot->id, anvil, mv)) { phase = 1; at = c.t; }
+            return false;
+        }
+        if (c.t < at + 1.0) return false;
+        const Color hot = Machines_VoxelColourDrawn();
+        c.check("the hot colour differs from the cold one", hot.r > coldTint.r + 40, TextFormat("cold %d,%d,%d hot %d,%d,%d", coldTint.r, coldTint.g, coldTint.b, hot.r, hot.g, hot.b));
+        c.eq("a Reheat throws no sparks", Machines_ForgeSparksEmitted() - sparks0, 0);
+        c.shot("anvil_voxels_hot", 100.0);
+        phase = 0; at = c.t;
+        return true;
+    });
+    s.step("struck hot: sparks and the hammer", 20.0, [](ScenarioCtx& c) {
+        c.waitingFor("the stroke to land");
+        Factory::Sync(c.world);
+        Factory::View(bodyId, plot->id, anvil);
+        Factory::ForgeSessionView v;
+        if (!c.check("the session", Factory::ForgeSession(bodyId, plot->id, anvil, v))) return true;
+        if (phase == 0) {
+            ForgeMove mv{};
+            if (c.t < at + 1.0) return false;
+            if (!c.check("a stroke moves metal here", MovingStroke(v, mv))) return true;
+            sparks0 = Machines_ForgeSparksEmitted(); strokes0 = v.state.strokes;
+            c.check("the stroke is taken", Factory::ForgeStroke(bodyId, plot->id, anvil, mv));
+            phase = 1;
+            return false;
+        }
+        ForgePlay_Update(bodyId, plot->id, anvil, true, false, false, &aimRay);
+        if (phase == 1) { if (Machines_ForgeSparksEmitted() > sparks0) { phase = 2; at = c.t; } return false; }
+        if (c.t < at + 0.08) return false; // the sparks have left the metal
+        c.eq("one more stroke", v.state.strokes, strokes0 + 1);
+        c.eq("sparks from the hot stroke", Machines_ForgeSparksEmitted() - sparks0, kForgeSparks);
+        c.check("particles alive", Particles_Count() >= kForgeSparks, TextFormat("%d", Particles_Count()));
+        c.eq("the hammer is drawn", Machines_ForgeHammersDrawn(), 1);
+        c.shot("anvil_voxels_struck", 100.0);
         BuildTool_TestAimClear();
         return true;
     });

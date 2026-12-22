@@ -74,6 +74,14 @@ bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, b
         GameUI_Toast(v.quick ? "Quick forge off: strike it yourself" : TextFormat("Quick forge on: one strike makes it at %d%%", Forge_QuickQuality()));
         return false;
     }
+    {   // (#5123) a stroke that moved metal since the last look (ours, a tick or a round trip after the click): sparks at the cursor
+        static std::tuple<uint64_t, uint32_t, int> seen{}; static int seenStrokes = 0;
+        const auto key = std::make_tuple(body, plot, part);
+        Planetoid* b = Planetoid::find(body);
+        const Plot* p = b && b->plots ? b->plots->byId(plot) : nullptr;
+        if (p && key == seen && v.state.strokes > seenStrokes) Machines_ForgeStrike(*b, *p, part, v.state.h, state.cx, state.cy);
+        seen = key; seenStrokes = v.state.strokes;
+    }
     if (v.quick) return false; // the old hold-RMB strike does it
     if (!hammerHeld) return false;
     if (aim) { // (#5123) the crosshair picks the cell
