@@ -91,7 +91,11 @@ SCENARIO("net/fell-planted") {
             c.waitingFor("the planted tree in the host's tile");
             if (!c.body->trees->findPlant(S.plant, p)) return false;
             if (S.t0 == 0.0) S.t0 = c.t;
-            if (c.t - S.t0 < 1.0) return false; // the join's snapshot and the planting reach bob first
+            const Vector3 by = Vector3Add(S.ground, Vector3Scale(Vector3Normalize(S.ground), 1.5f));
+            if (c.t - S.t0 < 1.0) { // bob beside the tree; the join's snapshot and the planting reach him first
+                Host_TeleportPlayer(c.world, bob, S.bodyNet, DVec3{ by.x, by.y, by.z }, true);
+                return false;
+            }
             S.logs0 = Host_ItemCount(bob, "log");
             S.xp0 = Host_TestXpOf(bob, "woodcutting");
             S.plantLists0 = S.bob.plantLists;
