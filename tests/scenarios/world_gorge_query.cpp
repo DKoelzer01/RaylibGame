@@ -5,6 +5,7 @@
 #include "erosion.h"
 #include "voxel.h"
 #include "world.h"
+#include "foliage.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -165,16 +166,15 @@ SCENARIO("world/gorge-query") {
 }
 
 // The reference video's view: above the rim, downstream and to one side of the lip, looking back up at the fall.
-namespace { Vector3 gEye, gTarget, gUp; double gCued = -1.0; }
+namespace { Vector3 gEye, gTarget, gUp, gSun; double gCued = -1.0; }
 
 SCENARIO("world/gorge-shot") {
     s.tags = { "scratch" };
     s.world = ScenarioWorld::Planet;
-    s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_WEATHER_FORCE", "0" } };
+    // The spawn's loading screen ends early: the view is elsewhere, and "look" waits for the world there.
+    s.env = { { "RAYLIBGAME_WEATHER_FORCE", "0" }, { "RAYLIBGAME_LOAD_TIMEOUT_S", "20" } };
     s.timeout = 900.0;
     s.record = false;
-    s.step("settle", 300.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
     s.step("pick", 60.0, [](ScenarioCtx& c) {
         const RiverNetwork* net = c.field->rivers();
         const char* at = getenv("GORGE_AT");
@@ -190,22 +190,32 @@ SCENARIO("world/gorge-shot") {
         const Gorge g = Measure(*c.field, *net, f, false);
         Print("SHOT", 0, g);
         const float wl = f.top - f.drop, H = std::max({ g.hL, g.hR, f.drop, 10.0f });
-        const float back = std::clamp(2.0f * H, 70.0f, 500.0f);
+        const float back = std::clamp(2.2f * std::max(H, g.width), 140.0f, 500.0f);
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
-        const Vector3 e = Vector3Normalize(f.lip + f.down * (back / R) + side * (0.35f * back / R));
-        const float eh = std::max(wl + H + 0.35f * back, c.field->elevation(e, 0.0f) + 8.0f);
+        const Vector3 e = Vector3Normalize(f.lip + f.down * (back / R) + side * (0.15f * back / R)); // over the gorge: both walls
+        const float eh = std::max(wl + H + 0.75f * back, c.field->elevation(e, 0.0f) + 8.0f);
         gEye = e * (R + eh);
-        gTarget = Vector3Normalize(f.lip + f.down * (8.0f / R)) * (R + wl + 0.5f * H);
+        gTarget = Vector3Normalize(f.lip + f.down * (0.2f * back / R)) * (R + wl + 0.5f * H);
         gUp = e;
+        // The sites are far apart in longitude, so the sun is placed over each: 55 degrees up, from behind the camera and a
+        // little to its side.
+        const Vector3 from = Vector3Normalize(f.down + side * 0.3f);
+        const Vector3 level = Vector3Normalize(from - f.lip * Vector3DotProduct(from, f.lip));
+        gSun = Vector3Normalize(f.lip * sinf(55.0f * DEG2RAD) + level * cosf(55.0f * DEG2RAD));
         gGorgeWalls = was;
         printf("gorge: CAMERA eye %.1f %.1f %.1f target %.1f %.1f %.1f walls %d\n", gEye.x, gEye.y, gEye.z, gTarget.x, gTarget.y, gTarget.z, (int)was);
         return true;
     });
     s.step("look", 300.0, [](ScenarioCtx& c) {
         c.camera(gEye, gTarget, gUp);
+        c.world.sunDirection = c.body->dirToWorld(gSun); // every frame: the planet turns under a fixed world direction
+        foliageEnabled = false;                          // no trees or grass over the walls
         c.waitingFor("the terrain built (an idle world)");
         if (gCued < 0.0) {
-            if (c.t < 5.0 || !WorldIdle()) return false;
+            // A loaded machine may not go idle: after 180 s of play the picture is taken anyway (and says so).
+            const bool idle = WorldIdle();
+            if (c.t < 5.0 || (!idle && c.t < 180.0)) return false;
+            if (!idle) c.note("gorge-shot: cued before the world was idle");
             c.cue();
             gCued = c.t;
             c.grab("view");
