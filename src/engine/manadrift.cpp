@@ -38,14 +38,28 @@ template <class F> double Jump(double t, F drift) {
 double Jump(double t) { return Jump(t, ManaDriftAt); }
 }
 
+// The wraps are found in ManaDriftAt itself (a scroll that goes down), so a wrap at a wrong length is checked too.
 TEST(ManaDrift, ContinuousAcrossTheHourAndEveryScrollWrap) {
     for (double hour : { 3600.0, 7200.0, 360000.0 }) EXPECT_LT(Jump(hour), 0.01) << "t = " << hour;
-    for (double rate : { 0.175, 0.525 })
-        for (double octave : { 1.0, 2.13, 4.37 }) {
-            const double wrap = 289.0 / (rate * octave);
-            EXPECT_LT(Jump(wrap), 0.01) << "rate " << rate << " octave " << octave;
-            EXPECT_LT(Jump(7 * wrap), 0.01) << "rate " << rate << " octave " << octave;
+    auto scrolls = [](double t) {
+        const ManaDrift d = ManaDriftAt(t);
+        return std::array<float, 6>{ d.inner[0], d.inner[1], d.inner[2], d.outer[0], d.outer[1], d.outer[2] };
+    };
+    std::array<int, 6> wraps{};
+    for (int s = 0; s < 3600; ++s) { // s; the longest wrap is 289 / 0.175 = 1651 s
+        const auto before = scrolls(s), after = scrolls(s + 1);
+        for (int k = 0; k < 6; ++k) {
+            if (after[k] >= before[k]) continue;
+            double lo = s, hi = s + 1;
+            for (int i = 0; i < 30; ++i) {
+                const double mid = 0.5 * (lo + hi);
+                (scrolls(mid)[k] < before[k] ? hi : lo) = mid;
+            }
+            EXPECT_LT(Jump(hi), 0.01) << "scroll " << k << " wraps at t = " << hi;
+            ++wraps[k];
         }
+    }
+    for (int k = 0; k < 6; ++k) EXPECT_GE(wraps[k], 2) << "scroll " << k;
 }
 
 // The control: the clock wrapped at an hour before it is scaled (the code before #4843) does jump, so the check above sees it.
