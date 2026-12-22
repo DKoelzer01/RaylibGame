@@ -6098,6 +6098,75 @@ TEST(Factory, TheFixtureSaveBytesMatchTheGoldenPinnedBeforeTheNameChange) {
     EXPECT_EQ(std::string(golden), actual);
 }
 
+// (#4878) Every tag Save writes, and its block order: deposits, waiting belts, placed belts, waiting machines, placed
+// machines, parked (carried) ones. Pinned on the code that still formatted under simMutex.
+TEST(Factory, SaveWritesEveryTagInTheSameBytes) {
+    LoadRecipes();
+    Factory::Reset();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); pendingMoved.clear();
+    ApplyLayout(OracleLayout(3, { { PartType::Chest, 0, 0 }, { PartType::CokeOven, 3, 0 } }, {}, {}));
+    PlotSim* ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    const int coal = tables.item("coal"), dirt = tables.item("dirt"), pickaxe = tables.item("bronze_pickaxe");
+    int r = 0;
+    while (r < (int)tables.recipes.size() && tables.recipes[r].out.empty()) ++r;
+    ASSERT_LT(r, (int)tables.recipes.size());
+    const std::string out = tables.name(tables.recipes[r].out[0].item);
+    ASSERT_FALSE(altIds.empty());
+
+    Machine& chest = ps->machines[ps->byPart.at(0)];
+    chest.in[1] = { dirt, 2, 5 };
+    chest.in[1].freshLeft = 41;
+    chest.in[4] = { pickaxe, 1, 0, "head=bronze;w=4" };
+    chest.in[4].freshLeft = 7;
+
+    Machine& m = ps->machines[ps->byPart.at(1)];
+    m.recipe = r; m.progress = 11; m.energy = 12; m.fuelEU = 13;
+    m.out[2] = { coal, 3 };
+    m.out[5] = { pickaxe, 1, 0, "w=9" };
+    m.fuel = { coal, 6 };
+    m.water = 14; m.heat = 15; m.fire = 2; m.alt = 0; m.mode = 1; m.pick = dirt;
+    m.disSlot = 1; m.disRng = 4000000000u;
+    m.disCarry = { { coal, 50 }, { dirt, 0 } };
+    m.chanceCarry = { { dirt, 9 } };
+    Machine::MbJob job; job.recipe = r; job.progress = 16; job.lucky = { { coal, 2 } };
+    Machine::MbJob idle;
+    m.jobs = { idle, job };
+    m.capPerWindow = { { -1, 3 }, { r, 17 } };
+    m.euCap = 18;
+    ps->mode = PlotSim::Mode::Summary; ps->nearPlayer = true; // the caps are written, and Save does not advance it
+
+    BeltLine belt; belt.id = 8; belt.items = { { coal, 0 }, { dirt, 16 } };
+    ps->belts = { belt };
+    pendingBelts[{ 9, 2, 4 }] = { "coal", "32" };
+    depositLeft[{ 9, 77 }] = 120;
+    pendingStates[{ 9, 1, 6 }] = { "-1", "0", "0", "0", "0", "0" };
+    Machine carried;
+    carried.part = 9; carried.type = PartType::CokeOven; carried.in.resize(kSlots); carried.energy = 5;
+    pendingMoved[{ 9, 5, 9 }] = carried;
+
+    FILE* f = UnitTest::ScratchFile();
+    Factory::Save(f, 9);
+    rewind(f);
+    std::string actual; char buf[4096];
+    while (fgets(buf, sizeof buf, f)) actual += buf;
+    fclose(f);
+    const std::string rs = std::to_string(r);
+    const std::string expected = "machines 6\n"
+        "d 0 0 77 120\n"
+        "b 2 4 coal 32\n"
+        "b 3 8 coal 0 dirt 16\n"
+        "m 1 6 -1 0 0 0 0 0\n"
+        "m 3 0 -1 0 0 0 2 dirt 2.05 bronze_pickaxe|head=bronze;w=4 1 0 fr 1 41 fr 4 7 sum\n"
+        "m 3 1 " + rs + " 11 12 13 0 2 coal 3 bronze_pickaxe|w=9 1 f coal 6 w 14 h 15 fire 2 alt " + altIds[0] +
+        " mode 1 pick dirt rn " + out + " dis 1 11 drng 4000000000 dc coal 50 cc dirt 9 mbjob " + rs + " " + out +
+        " 16 mbluck coal 2 sum cap " + rs + " " + out + " 17 ecap 18\n"
+        "m 5 9 -1 0 5 0 0 0\n";
+    EXPECT_EQ(expected, actual);
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); pendingMoved.clear();
+    { std::lock_guard<std::mutex> q(queueMutex); resetRequested = false; }
+}
+
 // (#4878) LoadSaved's line splitting: any run of whitespace separates words, a line without a plot and a part is skipped, a
 // retired item is renamed, and one belt's lines are joined. Waiting states go back out of Save as they were split.
 TEST(Factory, LoadSavedSplitsWordsOnAnyWhitespaceAndSkipsBrokenLines) {
