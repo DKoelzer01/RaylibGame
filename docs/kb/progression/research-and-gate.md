@@ -43,3 +43,8 @@ gated by research yet"; `recipebook.h` says `RecipeBook_Unlocked` checks the rec
 false since ladder step L6b.
 
 **Do not** keep research per player, or gate only the hand recipe: a locked machine recipe must also be locked in the factory.
+
+Quest counters for machine products hang off the same hook: `GameUI_InitPickupFeed` (`gameui.cpp`) sets `gFactoryMade` to
+`QuestBook_NoteMade` (`survival.cpp`; `jar_` and `potion_` items raise `arcane_jar` and `arcane_brew` there), and
+`hostserver.cpp` wraps it to credit the team whose claim covers the plot. Add a counter for a machine product in
+`QuestBook_NoteMade`, not in a second hook.
