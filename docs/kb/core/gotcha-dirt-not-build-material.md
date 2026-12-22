@@ -1,6 +1,6 @@
 ---
 id: core.gotcha-dirt-not-build-material
-title: "dirt" is not a build material: use "stone_brick" in hotbar and building tests
+title: 'dirt is not a build material - use stone_brick in hotbar and building tests'
 kind: gotcha
 area: core
 topics: [tests, building, hotbar]

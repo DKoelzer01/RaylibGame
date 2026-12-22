@@ -1,6 +1,6 @@
 ---
 id: core.gotcha-savetest-remote-record
-title: SaveTest round-trips a remote-style record: unknown lines are kept, not consumed
+title: "SaveTest round-trips a remote-style record: unknown lines are kept, not consumed"
 kind: gotcha
 area: core
 topics: [saves, tests]

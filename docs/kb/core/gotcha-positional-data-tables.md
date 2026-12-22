@@ -1,6 +1,6 @@
 ---
 id: core.gotcha-positional-data-tables
-title: In some data tables the line order is identity (saves, the network, the world seed): append, never insert or reorder
+title: "In some data tables the line order is identity (saves, the network, the world seed): append, never insert or reorder"
 kind: gotcha
 area: core
 areas: [core, progression, water, space, ui-ux, lighting]
