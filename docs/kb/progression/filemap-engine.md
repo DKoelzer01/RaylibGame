@@ -31,7 +31,7 @@ All under `src/engine/` (the static engine library). `(int)` = on the integer-on
 | `deposits.*` | drill pools and grades |
 | `caches.*`, `cacheopeners.*` | ruin cache reward roll and openers |
 | `components.*` | the cost model for components (`Components_Cost`) |
-| `saveversion.h`, `savemigrate.*` | `kSaveVersion` (14) and the save migration steps |
+| `saveversion.h`, `savemigrate.*` | `kSaveVersion` (16) and the save migration steps |
 | `forms.*` | component shapes to recipes |
 | `plots.h`, `plots.cpp` | `PartType`, `IsMachine`, `PartMachineName`, the part name palette, `Plot::belts` |
 | `inventory.*` | `Inventory`, `kGrid` |

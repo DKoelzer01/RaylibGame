@@ -1,4 +1,5 @@
 #include "rocket.h"
+#include "contraption.h" // (#3839)
 #include "uipalette.h"
 #include "netid.h"
 #include "playerinput.h"
@@ -325,11 +326,17 @@ namespace {
     }
 
     // Lift off: the pad plot becomes the vehicle's.
-    void Launch(Scene& world) {
-        QuestBook_Count("launch");
+    bool Launch(Scene& world) {
         Planetoid* body = PadBody();
         Plot* plotPtr = PadPlot();
-        if (!body || !plotPtr) return;
+        if (!body || !plotPtr) return false;
+        if (!Contraption_ReleasePlot(body->netId, plotPtr->id)) { // (#3839) the load would be left behind
+            GameUI_Toast("A drive here is extended or moving: let it come back first");
+            throttle = 0.0f;
+            autopilot = RocketAutopilot::Off;
+            return false;
+        }
+        QuestBook_Count("launch");
         const bool fromPad = LaunchPadBelow(*body, *plotPtr);
         // Frame and mass.
         const Vector3 eW = body->dirToWorld(plotPtr->east), uW = body->dirToWorld(plotPtr->up), nW = body->dirToWorld(plotPtr->north);
@@ -374,6 +381,7 @@ namespace {
         SyncVehicle(world);
         Audio_Play(Sfx::Build, 0.6f, 0.6f);
         if (fromPad) ResearchGate_MarkBuild("rocket_on_pad"); // (#4312) lifted from a pad plot
+        return true;
     }
 
     // Steering toward a direction (world), as the guidance computer would.
@@ -967,8 +975,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         const bool ascent = autopilot == RocketAutopilot::Ascent;
         if (LaunchWanted(throttle, st.ready, st.thrust, st.dryMass + st.fuel, body->surfaceGravity, ascent)) {
             if (ascent) throttle = 1.0f;
-            Launch(world);
-            launched = true;
+            launched = Launch(world);
         } else if (throttle > 0.0f && !st.ready && input && in.down(Act::Sprint)) GameUI_Toast(TextFormat("Not ready: needs %s", st.missing.front().c_str()));
     }
     if (state == RocketState::Flying) {
