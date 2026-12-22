@@ -829,7 +829,7 @@ TEST(PipeTankNet, SaveLinesRefuseBadInput) {
 // World units -> pump -> network -> outlet -> world, with a save/load and a split and re-merge on the way: the total in
 // 1/255 ml (world units * 15625 + amount * 255 + residue) never changes.
 TEST(PipeTankNet, ClosedLoopZeroDriftThroughSaveAndRebuild) {
-    ConduitRun a = MakeRun(8, 0, 8), b = MakeRun(8, 8, 16), c = MakeRun(8, 16, 24);
+    ConduitRun a = MakeRun(4, 0, 8), b = MakeRun(4, 8, 16), c = MakeRun(4, 16, 24);
     a.id = 1; b.id = 2; c.id = 3;
     const std::vector<ConduitRun> full = {a, b, c}, cut = {a, c};
     std::vector<PipeTankNetwork> nets = PipeTankNet_Build(full);
@@ -856,7 +856,7 @@ TEST(PipeTankNet, ClosedLoopZeroDriftThroughSaveAndRebuild) {
             const std::string text = PipeTankNet_SaveLines(nets);
             nets = PipeTankNet_Build(nets.size() == 1 ? full : cut);
             for (size_t at = 0; at < text.size(); at = text.find('\n', at) + 1) {
-                ASSERT_TRUE(PipeTankNet_LoadLine(nets, text.c_str() + at));
+                ASSERT_TRUE(PipeTankNet_LoadLine(nets, text.c_str() + at)) << "tick " << tick << ": " << text;
             }
             ASSERT_EQ(held(), total) << "load, tick " << tick;
         }
