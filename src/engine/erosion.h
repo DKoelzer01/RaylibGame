@@ -63,9 +63,10 @@ uint64_t ErosionParamsKey(const ErosionParams& p); // FNV-1a over every field an
 bool BakeRiversOld(); // #547 A/B: RAYLIBGAME_RIVERS_OLD=1 = the 200 m river network and its carving (no final drainage in the bake)
 float NoiseSeedSpanUnits(); // voxel.cpp (#532): the noise seed offset span, in the cache key when not the default
 
-// #2527: river gorge walls climb bed by bed where the bake's cliff-band field marks the ground. RAYLIBGAME_GORGE_WALLS=0: the
-// smooth valley profile everywhere, as before (runtime only: no bake or cache change; a variable so a scenario can A/B it).
-inline bool gGorgeWalls = !(getenv("RAYLIBGAME_GORGE_WALLS") && getenv("RAYLIBGAME_GORGE_WALLS")[0] == '0');
+// #2527: river gorge walls climb bed by bed where the bake's cliff-band field marks the ground. Off unless
+// RAYLIBGAME_GORGE_WALLS=1; off is the smooth valley profile everywhere, as before (runtime only: no bake or cache change;
+// a variable so a scenario can A/B it).
+inline bool gGorgeWalls = getenv("RAYLIBGAME_GORGE_WALLS") && getenv("RAYLIBGAME_GORGE_WALLS")[0] == '1';
 
 class PlanetErosion {
 public:
