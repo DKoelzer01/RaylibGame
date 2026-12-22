@@ -7469,6 +7469,31 @@ TEST(Factory, TheMagicMetalsHaveAChainFromOreToIngot) {
     }
 }
 
+// (#1473, #1734) Brass, solder and electrum: the mixer stirs the two metal dusts into alloy dust at the kiln row's yield,
+// and the kiln or furnace smelts the dust 1:1.
+TEST(Factory, TheKilnAlloysHaveAMixerDustRoute) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    auto has = [](PartType machine, const std::map<std::string, int>& in, const std::string& out, int outCount) {
+        for (const auto& r : tables.recipes) {
+            if (r.machine != machine || r.out.size() != 1) continue;
+            std::map<std::string, int> got;
+            for (const Stack& i : r.in) if (i.item >= 0) got[tables.name(i.item)] += i.count;
+            if (got == in && r.out[0].item >= 0 && tables.name(r.out[0].item) == out && r.out[0].count == outCount) return true;
+        }
+        return false;
+    };
+    const struct { std::string alloy, a; int na; std::string b; int nb; } alloys[] = {
+        { "brass", "copper", 3, "zinc", 1 }, { "solder", "tin", 1, "lead", 1 }, { "electrum", "gold", 1, "silver", 1 } };
+    for (const auto& m : alloys) {
+        const std::string dust = m.alloy + "_dust", ingot = m.alloy + "_ingot";
+        EXPECT_TRUE(has(PartType::Kiln, { { m.a + "_ingot", m.na }, { m.b + "_ingot", m.nb } }, ingot, m.na + m.nb)) << ingot;
+        EXPECT_TRUE(has(PartType::Mixer, { { m.a + "_dust", m.na }, { m.b + "_dust", m.nb } }, dust, m.na + m.nb)) << dust;
+        EXPECT_TRUE(has(PartType::Kiln, { { dust, 1 } }, ingot, 1)) << dust;
+        EXPECT_TRUE(has(PartType::Furnace, { { dust, 1 } }, ingot, 1)) << dust;
+    }
+}
+
 TEST(Factory, ScrapSmeltsIntoAnIronIngot) {
     UnitTest::EnsureItemDB();
     LoadRecipes();
