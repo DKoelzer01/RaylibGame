@@ -96,9 +96,13 @@ SCENARIO("net/remote-plant") {
         UpdateAll();
         const uint32_t bob = S.bob.welcome.session;
         auto send = [&](Vector3 at) { S.bob.chat.clear(); NetClient_PlantAction(S.bob, 4, S.bodyNet, 0, at, std::string()); S.t0 = c.t; ++S.stage; };
-        if (S.stage == 1) { // the join's snapshot reaches bob first
+        if (S.stage == 1) { // bob beside the spot; the join's snapshot reaches him first
             c.waitingFor("bob settled");
-            if (c.t - S.t0 < 1.0) return false;
+            if (c.t - S.t0 < 1.0) {
+                const Vector3 by = Vector3Add(S.ground, Vector3Scale(Vector3Normalize(S.ground), 1.5f));
+                Host_TeleportPlayer(c.world, bob, S.bodyNet, DVec3{ by.x, by.y, by.z }, true);
+                return false;
+            }
             S.treeMsgs0 = S.bob.treePlantMsgs;
             S.records0 = Records();
             send(S.ground);
