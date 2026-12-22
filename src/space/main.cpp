@@ -107,6 +107,8 @@
 #include "playerrecord.h"
 #include "commandline.h"
 #include "traderpanel.h"
+#include "settlerarrival.h" // (#3778) the arrival tick, prompt and E
+#include "settlerbody.h" // (#3778) Settler_SubmitArt
 #include "settlersched.h" // (#3776) Settlers_HostTick, SettlerSched_Reset
 #include "glyphui.h"
 #include "locate.h"
@@ -435,6 +437,14 @@ static Vector3 LandDirAt(Planetoid& body, Vector3 from, float dist) {
     return firstDir;
 }
 
+// (#3778) Whether a Use press on foot would reach a survivor looked at: a cockpit or a usable part aimed at comes first.
+static bool SurvivorUseOpen() {
+    return !survival.dead && !Rocket_Boarded() && !ship.piloted && !GameUI_InventoryOpen() && !Rocket_AimingCockpit()
+        && !BuildTool_AimingUsable() && !BuildTool_AimingController();
+}
+static DVec3 ViewEye(const Scene& world) { return world.renderOrigin + DVec3(world.camera.position); }
+static Vector3 ViewDir(const Scene& world) { return Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)); }
+
 // A new game on the world as generated: the player at the start, a
 // clearing (no tree on the spot), the starting kit. `reset` also clears what a previous game left behind
 // (inventory, quest tier, survival state).
@@ -465,6 +475,7 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
         Caravan_Reset(); // #3781 caravan visits
         Settlements_Reset(); // (#3189)
         SettlerSched_Reset(); // (#3776)
+        Arrival_Reset(); // (#3778)
         Particles_Clear();
         SpellFx_Clear(); // (#2703) its lights hold their body
         SpellHost_Reset(); // (#2596) decks and spells in flight belong to the old world
@@ -11277,6 +11288,7 @@ int main(int argc, char** argv)
         if ((!bench || gScenarioInput) && gameState == 1 && !loading && !DebugUI_IsOpen() && !Nav_MapOpen() && !GameUI_TextInputActive() && !CommandLine_Open() && !GlyphUI_IsOpen()) {
             const bool onFoot = !Rocket_Boarded() && !ship.piloted;
             if (PlayerInput_BindingPressed(Act::Inventory)) GameUI_ToggleInventory();
+            else if (PlayerInput_BindingPressed(Act::Use) && SurvivorUseOpen() && Arrival_UseKey(world, ViewEye(world), ViewDir(world))) {} // (#3778) E asks the survivor looked at to join
             else if (onFoot && PlayerInput_BindingPressed(Act::Use) && !GameUI_InventoryOpen() && !Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController() && Caravan_RequestBarter()) {} // (#3781) E beside a visiting caravan opens its barter, as RMB does
             else if (onFoot && PlayerInput_BindingPressed(Act::Use) && (GameUI_InventoryOpen() || (!Rocket_AimingCockpit() && !BuildTool_AimingUsable() && !BuildTool_AimingController()))) GameUI_ToggleInventory(); // (#1103: E on a campfire lights it; #2072: opens a cache, pulls a lever, unlocks a vault door)
             else if (onFoot && PlayerInput_BindingPressed(Act::Crafting)) GameUI_ShowScreen(GameScreen::Crafting);
@@ -11658,6 +11670,8 @@ int main(int argc, char** argv)
             if (!loading) { PROFILE_SCOPE("gu: Events_Update"); Events_Update(world, frameDt); } // meteor showers (#177)
             if (!loading) { PROFILE_SCOPE("gu: Caravan_Update"); Caravan_Update(world, frameDt); } // caravan visits (#3781)
             if (!loading && !paused) { PROFILE_SCOPE("gu: Settlers_HostTick"); Settlers_HostTick(world, frameDt); } // settler schedule, host only; not on an idle-paused server (#3776)
+            if (!loading && !paused) { PROFILE_SCOPE("gu: Arrival_HostTick"); Arrival_HostTick(world, frameDt); } // (#3778) survivor, arrivals, settlement needs; host only
+            if (!loading) Arrival_UpdatePrompt(world, ViewEye(world), ViewDir(world), SurvivorUseOpen());
             if (!hostSave.empty()) { GpuTimer_CpuMark("frame: view, events"); MAIN_BUDGET("host", 4.0); Host_Update(world); } // --host (#311): answer joins (its own marks: #348)
             // #348 soak window (a host with RAYLIBGAME_SOAK_PLAYERS=N): from when N players are online until one leaves (or
             // RAYLIBGAME_SOAK_SECONDS), the frame work time (mean, p99, max), the per-system CPU breakdown and the traffic per client.
@@ -15180,6 +15194,7 @@ int main(int argc, char** argv)
                 gAvatars = gBenchAvatars; // (#328)
                 gAvatars.insert(gAvatars.end(), Avatar_TestAvatars().begin(), Avatar_TestAvatars().end()); // (#2646) scenarios
                 if (gNetClient) NetClient_FillAvatars(*gNetClient, world, gAvatars); // the other players on the server (#750)
+                if (Net_IsAuthority()) Settler_SubmitArt(world, gAvatars); // (#3778) settlers and the survivor; a joined client has none yet (#5576)
                 // Joined to a server as a client (#329): the terrain tool asks it to dig and place; our inventory follows it.
                 if (gNetClient && gNetRole == NetRole::Client && gNetClient->state == NetClient::State::Joined) {
                     if (gNetClient->inventory != &inventory) { inventory.clear(); gNetClient->inventory = &inventory; } // (#804) ours follows the server's alone: no local starting kit; its deltas so far apply next update
@@ -15235,6 +15250,7 @@ int main(int argc, char** argv)
                 Magic_DrawDebugHUD(world); // (#1248) RAYLIBGAME_MAGIC=1 RAYLIBGAME_MANA_DEBUG=1
                 MagicSight_DrawHUD(world); // (#1249) RAYLIBGAME_MAGIC=1
                 if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { TerrainTool_DrawHUD(); Fishing_DrawHUD(); }
+                if (!ship.piloted && !telescope.active && !Rocket_Boarded()) Arrival_DrawPrompt(); // (#3778)
                 GameUI_DrawHUD(world);
                 Survival_DrawHUD();
                 Objectives_DrawHUD();

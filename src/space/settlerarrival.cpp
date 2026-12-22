@@ -4,6 +4,7 @@
 #include "gamerng.h"
 #include "gameui.h"
 #include "net.h"
+#include "playerinput.h" // the Use key's name for the prompt
 #include "scene.h"
 #include "settlements.h"
 #include "settlerbody.h"
@@ -17,8 +18,9 @@
 #include <cstdio>
 
 static double sPending = 0.0; // dt not yet given to Settlements_Tick
+static std::string sPrompt;
 
-void Arrival_Reset() { sPending = 0.0; }
+void Arrival_Reset() { sPending = 0.0; sPrompt.clear(); }
 
 // A body settlers can arrive at: a player founded a plot on it (Settler_BasePlot) and it stays put.
 static bool IsBase(const Planetoid& b) { return b.netId != 0 && !b.vehicle && !b.freeFall && Settler_BasePlot(b); }
@@ -32,6 +34,15 @@ static Planetoid* BestBase(Scene& world) {
     return best;
 }
 
+// The cells of `plot` that a part, a microblock or a belt or tube run takes.
+static bool CellTaken(const Plot& plot, Int3 c) {
+    if (plot.partAt(c) >= 0 || plot.micro.count(c)) return true;
+    for (const ConduitRun& run : plot.belts)
+        for (const CInt3& s : Conduit_Slots(run)) // 8 slots a cell edge
+            if ((s.x >> 3) == c.x && (s.y >> 3) == c.y && (s.z >> 3) == c.z) return true;
+    return false;
+}
+
 // Where an arrival stands: a bed of the base plot, else on top of its first part's column.
 static DVec3 BasePoint(const Planetoid& body) {
     const SettlerGoals& goals = Settler_GoalsFor(body);
@@ -40,7 +51,7 @@ static DVec3 BasePoint(const Planetoid& body) {
     Int3 c{ 0, 0, 0 };
     for (const Part& part : plot.parts)
         if (part.type != PartType::Count) { c = part.origin; break; }
-    while (plot.partAt(c) >= 0) ++c.y;
+    while (CellTaken(plot, c)) ++c.y;
     return DVec3(plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }));
 }
 
@@ -80,6 +91,46 @@ bool Arrival_Recruit(Scene& world, uint64_t netId) {
     // (#4024) the player asked for this: a subtitle, no pop-up. Arrive and leave keep a toast (the player may not see them).
     Subtitles_Event("The survivor joins your settlement", true, &heardAt, Audio_GetListener());
     return true;
+}
+
+uint64_t Arrival_AimedSurvivor(Scene& world, DVec3 eye, Vector3 dir) {
+    if (!Net_IsAuthority()) return 0;
+    for (const Settler& s : Settlers()) {
+        if (!s.waiting) continue;
+        for (auto& o : world.objects) {
+            auto* p = dynamic_cast<Planetoid*>(o.get());
+            if (!p || p->name != s.body) continue;
+            const Vector3 up = p->dirToWorld(Vector3Normalize(s.pos.toFloat()));
+            const Vector3 to = Vector3Add((p->toWorldD(s.pos) - eye).toFloat(), Vector3Scale(up, 1.1f)); // the chest
+            const float along = Vector3DotProduct(to, dir);
+            if (along > 0.0f && Vector3Length(to) <= kAskReach && Vector3Length(Vector3Subtract(to, Vector3Scale(dir, along))) <= kAskAim)
+                return s.netId;
+            break;
+        }
+    }
+    return 0;
+}
+
+bool Arrival_UseKey(Scene& world, DVec3 eye, Vector3 dir) {
+    const uint64_t id = Arrival_AimedSurvivor(world, eye, dir);
+    if (!id) return false;
+    Arrival_Recruit(world, id);
+    return true;
+}
+
+void Arrival_UpdatePrompt(Scene& world, DVec3 eye, Vector3 dir, bool canUse) {
+    if (canUse && Arrival_AimedSurvivor(world, eye, dir))
+        sPrompt = std::string(PlayerInput_KeyName(PlayerInput_Binding(Act::Use))) + ": ask to join";
+    else sPrompt.clear();
+}
+
+const std::string& Arrival_Prompt() { return sPrompt; }
+
+void Arrival_DrawPrompt() {
+    if (sPrompt.empty()) return;
+    const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40; // where the machine panels sit
+    DrawRectangle(x - 8, y - 6, MeasureText(sPrompt.c_str(), 16) + 16, 28, Fade(BLACK, 0.55f));
+    DrawText(sPrompt.c_str(), x, y, 16, RAYWHITE);
 }
 
 // The survivor: about kSurvivorDistance from the spawn on dry land, the bearing from the world seed.
@@ -364,6 +415,49 @@ TEST(SettlerArrivalRules, TheBasePlotFollowsBedsAndFoundingAfterAQuery) {
     EXPECT_EQ(Settler_BasePlot(*rig.body), second);
     PlotSet::MarkFounded(*ruin); // changes no version
     EXPECT_EQ(Settler_BasePlot(*rig.body), ruin);
+}
+
+TEST(SettlerArrivalRules, OnlyANearWaitingSurvivorInViewCanBeAsked) {
+    ArrivalRig rig;
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{ 0.0, 100.0, 0.0 }, true);
+    const DVec3 eye{ 0.0, 101.6, 2.0 };
+    const Vector3 at = Vector3Normalize({ 0.0f, -0.5f, -2.0f }); // at the chest
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, eye, at), id);
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, eye, Vector3Negate(at)), 0u);       // behind
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, eye, { 1.0f, 0.0f, 0.0f }), 0u);    // beside
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, DVec3{ 0.0, 101.6, 5.0 }, Vector3Normalize({ 0.0f, -0.5f, -5.0f })), 0u); // far
+    Arrival_UpdatePrompt(rig.world, eye, at, false);
+    EXPECT_TRUE(Arrival_Prompt().empty());
+    Arrival_UpdatePrompt(rig.world, eye, at, true);
+    EXPECT_NE(Arrival_Prompt().find("ask to join"), std::string::npos);
+    const NetRole role = gNetRole;
+    gNetRole = NetRole::Client;
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, eye, at), 0u);
+    EXPECT_FALSE(Arrival_UseKey(rig.world, eye, at));
+    gNetRole = role;
+    EXPECT_TRUE(Settlers()[0].waiting);
+    EXPECT_TRUE(Arrival_UseKey(rig.world, eye, at));
+    EXPECT_FALSE(Settlers()[0].waiting);
+    EXPECT_FALSE(Arrival_UseKey(rig.world, eye, at)); // joined: nothing to ask
+}
+
+TEST(SettlerArrivalRules, ARefusedAskStillTakesTheKeyPress) {
+    ArrivalRig rig(false);
+    Settler_SpawnAt("arrival", DVec3{ 0.0, 100.0, 0.0 }, true);
+    EXPECT_TRUE(Arrival_UseKey(rig.world, DVec3{ 0.0, 101.6, 2.0 }, Vector3Normalize({ 0.0f, -0.5f, -2.0f })));
+    EXPECT_TRUE(Settlers()[0].waiting);
+}
+
+TEST(SettlerArrivalRules, AnArrivalStandsAboveMicroblocksAndBelts) {
+    for (const bool belt : { false, true }) {
+        ArrivalRig rig(false);
+        Plot* plot = rig.body->plots->found({ 0.0f, 100.0f, 0.0f });
+        if (belt) ASSERT_NE(plot->addBelt({ 0, ConduitKind::Belt, "belt", kBeltWidth, { { 2, 0, 2 }, { 6, 0, 2 } } }), 0);
+        else ASSERT_TRUE(plot->microApply(MicroEdit{ { 0, 0, 0 }, { 16, 16, 16 }, 1, true }).changed);
+        ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
+        const Vector3 at = Settlers().back().pos.toFloat();
+        EXPECT_EQ(plot->cellAt(plot->toPlot(at)).y, 1) << (belt ? "belt" : "micro");
+    }
 }
 
 TEST(SettlerArrivalRules, NobodyArrivesAtTheCap) {
