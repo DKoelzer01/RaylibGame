@@ -80,6 +80,8 @@ void GpuTimer_Enable(bool on) {
     // Turned off with a query open (#180): end it, or it stays open (and the next frame's tail would read a running query).
     if (!on && enabled && open) { rlDrawRenderBatchActive(); glad_glEndQuery(kTimeElapsed); open = false; }
     enabled = on && Ready();
+    static int said = -1; // capture branch only: proof of the timer's state
+    if (said != (int)enabled) { said = (int)enabled; printf("[capture] gpu timer enabled=%d\n", said); }
 }
 
 void GpuTimer_BeginFrame() {
@@ -118,6 +120,8 @@ static void GpuSegment(const char* name) {
     if (!enabled || cur < 0 || !open) return;
     Slot& s = slots[cur];
     if (s.used >= kMarks) return;
+    static bool once = false;
+    if (!once) { once = true; printf("[capture] gpu timer mark flushed (%s)\n", name); }
     rlDrawRenderBatchActive(); // raylib's batched draws belong to the pass that made them
     glad_glEndQuery(kTimeElapsed);
     s.name[s.used] = name;          // this segment ends at the mark: charged to its name
