@@ -9,6 +9,7 @@
 #include <raymath.h>
 #include <deque>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -17,6 +18,7 @@
 namespace {
     double accum = 0.0;
     WaterworksStats stats;
+    std::set<std::pair<uint64_t, uint32_t>> flowing; // (#5253) plots whose pumps moved water in the last pass
     std::unordered_map<std::string, float> handPumped; // "body/plot/part" -> m^3 pumped by hand since the last pass (#280)
     std::string HandKey(uint64_t body, uint32_t plot, int part) { return std::to_string(body) + "/" + std::to_string(plot) + "/" + std::to_string(part); }
     inline int64_t CellKey(Int3 c) { return ((int64_t)(c.x + 100000) << 40) | ((int64_t)(c.y + 100000) << 20) | (int64_t)(c.z + 100000); }
@@ -36,6 +38,7 @@ void Waterworks_Update(Scene& world, float dt) {
     if (accum < 0.5) return;
     accum = 0.0;
     stats.pumps = stats.networks = stats.outlets = stats.dry = 0;
+    flowing.clear();
     std::vector<std::pair<Int3, CellShape>> fp;
     std::unordered_set<uint64_t> live; // (#3564) mixes of the (body, plot) pairs this pass saw
     for (auto& obj : world.objects) {
@@ -125,6 +128,7 @@ void Waterworks_Update(Scene& world, float dt) {
                 if (got <= 0.0f) { ++stats.dry; continue; }
                 if (!byHand) Factory::Drain(body->id, pl->id, pump, "water", std::min(units, (int)ceilf(got / kWaterPerUnit - 1e-4f)));
                 stats.pumped += got;
+                flowing.insert({ body->id, pl->id }); // (#5253)
                 // The tanks' share (all of it without outlets), split by room and capped by it; the rest to the outlets.
                 const float tankShare = outParts.empty() ? got : got * (float)tankRooms.size() / (float)(outParts.size() + tankRooms.size());
                 float toTanks = 0.0f;
@@ -148,6 +152,7 @@ void Waterworks_Update(Scene& world, float dt) {
 }
 
 WaterworksStats Waterworks_Stats() { return stats; }
+bool Waterworks_Flowing(uint64_t body, uint32_t plot) { return flowing.count({ body, plot }) > 0; }
 
 void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
     float& v = handPumped[HandKey(body, plot, part)];
