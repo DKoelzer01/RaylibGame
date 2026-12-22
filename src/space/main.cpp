@@ -11421,6 +11421,7 @@ int main(int argc, char** argv)
         if (simState == 1) {
             ship.lastImpact = 0.0f;
             Station_Update(world); // stations on their orbits, before anything rides on them
+            Contraption_Pose(world); // (#3839) lifted bodies turn with their parents, before the player meets them
             if (ship.piloted) {
                 ship.update(world, PlayerInput_If(gameInput && alive, stepIn), simDt);
                 player.position = ship.position; // the pilot rides inside
@@ -11607,7 +11608,7 @@ int main(int argc, char** argv)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
             GpuTimer_CpuMark("step: fluids, waterworks");
-            if (!loading) { MAIN_BUDGET("contraption", 1.0); Contraption_UpdateWorld(world, simDt); } // (#3839 C1) assembled bodies' pistons
+            if (!loading) { MAIN_BUDGET("contraption", 1.0); Contraption_UpdateWorld(world); } // (#3839 C1) assembled bodies' pistons, one sim tick
             { PROFILE_SCOPE("gu: Objectives_Update"); Objectives_Update(world); }
             { PROFILE_SCOPE("gu: LadderTasks_Update"); LadderTasks_Update(world); } // (#1271 L5) tier 2's wheel-driven press
         }
