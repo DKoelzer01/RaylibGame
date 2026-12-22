@@ -4,7 +4,7 @@ title: The bake cache and the river sidecar
 kind: subsystem
 area: terrain
 topics: [erosion, cache, saves, rivers]
-sources: [src/engine/erosion.cpp:PlanetErosion::save, src/engine/erosion.cpp:ErosionParamsKey, src/engine/voxel.cpp:PlanetField::bakeErosion, src/engine/voxel.cpp:RiverCacheKey, src/engine/voxel.cpp:PlanetField::rivers, src/engine/rivers.cpp:kRiverMagic, src/engine/world.cpp:SharedBake_Before, "#2261", "#2300", "#2371", "#2523", "#619"]
+sources: [src/engine/erosion.cpp:PlanetErosion::save, src/engine/erosion.cpp:ErosionParamsKey, src/engine/voxel.cpp:PlanetField::bakeErosion, src/engine/voxel.cpp:RiverCacheKey, src/engine/voxel.cpp:PlanetField::rivers, src/engine/rivers.cpp:kRiverMagic, src/engine/world.cpp:SharedBake_Before, "#2261", "#2300", "#2371", "#2523", "#619", src/engine/erosion.cpp:ReadPieces]
 paths: [src/engine/erosion.cpp, src/engine/erosion.h, src/engine/voxel.cpp, src/engine/rivers.cpp, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
@@ -17,6 +17,10 @@ radius, seed, the hash, heights (delta-coded, deflated in pieces), ponds, the fi
 
 `PlanetErosion::load(path, radius, seed, key)` refuses a file with another format, another key or another seed;
 `bakeErosion` then logs "no usable bake cache at ... (reason): baking" and bakes.
+
+**Pieces.** `WritePieces(f, raw)` / `bool ReadPieces(f, out, total)` are global (declared in `erosion.h`), so a unit
+test can call them on a `FILE*` it wrote itself; the river sidecar body uses them too. `ReadPieces` sizes `out` to
+`total` first: after a refused read `out` is not empty.
 
 **The key**, `ErosionParamsKey(p)`: FNV-1a over `kErosionBakeVersion`, the `ErosionParams` values (cell, k, m, uplift, talus, glacial, start, wind,
 hillslope, coarseDt, steps, floodEvery, refine, margin, randomReceivers), the world's generation settings

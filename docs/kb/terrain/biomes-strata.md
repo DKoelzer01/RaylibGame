@@ -4,7 +4,7 @@ title: Biomes, variants, rock strata and materials
 kind: subsystem
 area: terrain
 topics: [biomes, strata, materials, worldgen]
-sources: [src/engine/voxel.h:Biome, src/engine/voxel.h:VoxelMaterial, src/engine/voxel.h:PlanetField, src/engine/biomevariants.h:BiomeVariantDef, src/engine/strata.h, "#1964", "#1990", "#2064", "#2517", "#480"]
+sources: [src/engine/voxel.h:Biome, src/engine/voxel.h:VoxelMaterial, src/engine/voxel.h:PlanetField, src/engine/biomevariants.h:BiomeVariantDef, src/engine/strata.h, "#1964", "#1990", "#2064", "#2517", "#480", src/engine/strata.cpp:Strata_BedAt]
 paths: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/biomevariants.h, src/engine/strata.h, src/engine/strata.cpp]
 confidence: code-verified
 supersedes: []
@@ -31,7 +31,9 @@ reads per-variant multipliers (`BiomeVariantTable::BakeMul`: k, talus, creep, gl
 `Strata_Column(s, continent, seed)` gives a column (province, beds, per-rock multipliers, caprock);
 `Strata_RockAt` / `Strata_RockAtDepth` name the rock at a height or depth; `Strata_Hardness` and
 `Strata_Erodibility` feed the bake and the river valley walls. Underground the rock is a 3D field
-(`PlanetField::rockTypeAt`, #2517). `bakeStrataColumn(dir, h0)` is the bake-free estimate the bake itself uses: it must
+(`PlanetField::rockTypeAt`, #2517). `Strata_BedAt(col, h, seed)` takes `h`, and returns `thick`, in the bake's simulation height units (metres /
+height scale, `PlanetField::strataHeightScale()`): a bed's base in metres is `(h - frac * thick) * scale`, and
+`h += (1 - frac) * thick` steps to the next bed's base. `bakeStrataColumn(dir, h0)` is the bake-free estimate the bake itself uses: it must
 never call `elevation()`.
 
 **Materials.** `enum class VoxelMaterial : uint8_t`, 25 values: Rock 0, Regolith 1, Ice 2, Ore 3, Sand 4, Gravel 5,
