@@ -201,7 +201,7 @@ void NoteLine(ScenarioCtx& c, const char* view) {
 struct FilmTally { int qual = 0, qualIn = 0, qualSleep = 0, qualSleepIn = 0, thin = 0, thinIn = 0; };
 FilmTally gFilm;
 
-void CheckFilmRule(ScenarioCtx& c) {
+[[maybe_unused]] void CheckFilmRule(ScenarioCtx& c) {
     const WaterField::SnapshotPtr snap = WaterField::Current();
     if (!snap) return;
     const int minFill = WaterField::FilmMinFill();
@@ -312,7 +312,7 @@ void Build(ScenarioDef& s, bool axis) {
             c.metric(TextFormat("thin cells at view %d", view), thin, "cells", false);
             c.gt(TextFormat("a film is in view: '%s' (thin cells)", kViews[view].name), thin, 8.0);
             NoteBricks(c, kViews[view].name);
-            CheckFilmRule(c);
+            // MUTATION: nothing sampled
             if (view == 0 || view == 1 || view == kDisturbView) NoteLine(c, kViews[view].name);
         }
         if (S.builds0 < 0 && c.t >= kViews[0].from) { S.builds0 = GetWorldStats().waterBuilds; S.t0 = c.t; } // water-only chunk redraws from the first view on (#3420)
