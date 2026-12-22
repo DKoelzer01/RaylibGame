@@ -47,6 +47,7 @@ int MagicDiscovery_NodeKindsStudied(const MagicPlayerState& s) {
 #include "gamerng.h"
 #include "gameui.h"
 #include "inventory.h"
+#include "music.h"
 #include "particles.h"
 #include "playersession.h"
 #include "survival.h"
@@ -71,6 +72,7 @@ namespace {
         const MagicFind f = MagicDiscovery_OnFind(s, inventory.count(kPage) > 0);
         if (!f.first) return;
         QuestBook_Count("arcane_find"); // opens the Arcane line
+        Music_Event(MusicEvent::Discovery); // (#5256)
         if (f.givePage && itemDB.find(kPage)) inventory.add(kPage, 1);
         switch (route) {
             case MagicRoute::Node: GameUI_Toast("The ground hums under your feet, and a faded page lifts out of the earth: First Sight."); break;

@@ -13,6 +13,7 @@
 #include "creaturecues.h"
 #include "subtitles.h"
 #include "world.h"
+#include "uicues.h"
 
 #include <raylib.h>
 #include <algorithm>
@@ -433,6 +434,7 @@ namespace {
         if (AudioSynth_CreatureCue(name, seed, out)) return true;        // (#5255) creature and combat cues, wildlife voices
         if (AudioSynth_Machine(name, seed, out)) return true;            // (#1243) machine hums, the factory bed, cues
         if (AudioSynth_Music(name, seed, out)) return true;              // (#1245) generative music until real pieces exist
+        if (AudioSynth_UiCue(name, seed, out)) return true;              // (#5256) the interface's cues
         if (name.rfind("creature_", 0) == 0) {                           // (#1246) creature_<event>_<voice>
             const size_t us = name.find('_', 9);
             if (us != std::string::npos && AudioSynth_Creature(name.substr(9, us - 9), name.substr(us + 1), seed, out)) return true;
