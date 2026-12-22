@@ -48,21 +48,21 @@ jobs:
       - name: Static checks (scratch sleep)
         id: changes
         run: |
-          sleep 100
+          sleep 5
           echo "code=true" >> "$GITHUB_OUTPUT"
 
   windows:
     name: Windows build + unit tests (w64devkit)
     needs: static
     if: ${{ !cancelled() && needs.static.outputs.code == 'true' && needs.static.outputs.windows_off != 'true' }}
-    runs-on: windows-2025
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
       run:
         shell: bash
     steps:
       - name: Scratch sleep
-        run: sleep 100
+        run: sleep 150
 
   linux:
     name: Linux build + unit tests (headless server, GNS)
@@ -74,7 +74,7 @@ jobs:
       CCACHE_BASEDIR: ${{ github.workspace }}
     steps:
       - name: Scratch sleep
-        run: sleep 100
+        run: sleep 150
 
   # (#1960) The sandbox-world scenarios that pass without a GPU (tools/ci/nogl_scenarios.sh, ~61 of them, ~28 min one
   # after another), in parallel shards on hosted runners: coverage on every PR with no self-hosted runner time. (#2123)
@@ -88,10 +88,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2]
     steps:
       - name: Scratch sleep
-        run: sleep 100
+        run: sleep 150
 
   ok:
     # The nightly runs only part of the jobs, so it must not look like a full "CI ok" on staging's commit.
