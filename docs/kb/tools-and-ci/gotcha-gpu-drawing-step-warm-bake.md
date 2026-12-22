@@ -1,6 +1,6 @@
 ---
 id: tools-and-ci.gotcha-gpu-drawing-step-warm-bake
-title: "The linux-gpu drawing step borrows a sibling slot's erosion bake and waits for a quiet box, but has no bake warm-up"
+title: "The linux-gpu drawing step borrows a sibling slot's erosion bake and waits for a quiet box, and runs no warm-up bake of its own"
 kind: gotcha
 area: tools-and-ci
 topics: [ci, runner, scenarios, gpu, erosion-cache]
