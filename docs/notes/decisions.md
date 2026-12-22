@@ -1379,7 +1379,8 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 
 ## Terrain restart (user, 2026-12-11 design review, #2516 (surface terrain as one model), #2070 (caves reach the mantle))
 
-- **Two plans:** the surface model and the caves stay separate plans, joined at cave mouths.
+- **Two plans:** the surface model and the caves stay separate plans, joined at cave mouths. *(superseded by the user,
+  2026-12-22: one plan, see "One terrain model")*
 - **Restart by audit:** an investigate delegate checks the 2026-11-29 plan against staging (stuck steps #2522, #2524,
   the cave blocker #2025) and returns build envelopes; terrain then becomes coordinator-1's main line after its open
   fluid, lake-test and gates tasks.
@@ -2066,3 +2067,24 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   save stores the placer. Engineering still never gates a machine.
 - The Alchemy and Piloting trees are confirmed. Alchemy is built together with magic crafting. Planner's reading of the
   user's "Yes", revertible: nothing of Piloting is built before Plan 13.
+
+## One terrain model: surface, rivers and caves (user, 2026-12-22, 12:57-13:13 CST, #2516, #641, #2527)
+- Reason, the user's words: the waterfall plans "seem to have been taken literally and applied to every single fall
+  instead of being a more natural looking river system with natural falls". The user also asked for "a unified
+  underground/aboveground terrain model and improvements to the terrain bake to have it properly integrate the rivers, not
+  just slap them on top". The five answers below were given as "1a 2b 3a 4b 5a" to the Planner's review.
+- **One plan** for surface, rivers and caves. Caves keep their own code but share rock and water with the surface. This
+  replaces "Two plans" (2026-12-11).
+- **Falls over 5 m are regular:** about one every few kilometres of river, not rare landmarks and not today's one per 1.8
+  km in staircases. Small ledges are common. This changes #2516 decision 5 (tall falls as landmarks) for how often falls
+  over 5 m occur; fall kinds still follow the rock.
+- **Boulders may stand in the water** in cascades and below falls only. This amends "fade detail and rock features inside
+  channels" (2026-11-22, #1438); other channels stay clear.
+- **Coastal land is reshaped in the bake** as part of step 2, so that long, slow lowland rivers can exist. It changes the
+  look of the whole planet.
+- **Order:** step 1 (reach types and falls with a cause) first, shown to the user as pictures behind a switch. It does not
+  become the default until step 2 (rivers solved in the bake) is judged.
+- **Gorge walls (#2527):** the user chose rock shape and shading first and solid blocks later ("Yes to A now C later",
+  12:55 CST), two minutes before the message above. The Planner holds that work until step 3 (walls by rock); revertible.
+- Planner's targets, GUESS, revertible: 20-35 falls over 5 m per 100 km, each with a stored cause; no fixed spacing, so
+  they may cluster. First a cheap offline test on one mountain and one lowland basin, judged by the user.

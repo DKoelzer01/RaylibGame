@@ -1,6 +1,6 @@
 ---
 id: lighting.local-lights
-title: Local point lights: the per-frame list and the tile textures
+title: "Local point lights: the per-frame list and the tile textures"
 kind: subsystem
 area: lighting
 topics: [lights, forward-plus, rendering]
@@ -18,6 +18,8 @@ Moving and held lights are point lights culled into screen tiles (#139, src/engi
 **Which lights are used.** `LocalLights_Upload` keeps lights with intensity > 0 whose sphere comes within 120 m of the camera (distance minus range), sorts them nearest first and keeps the first 128 (`kMaxLocalLights`). So beyond 128 the farthest are dropped, silently; `LocalLights_Count()` reports how many were uploaded and `LocalLights_MaxPerTile()` the busiest tile.
 
 **Flow each frame.** While the game runs, main.cpp fills the list in one line: `Ambience_GatherLights`, then `Events_AddLights`, `Animals_AddLights`, `SpellFx_AddLights`, `Projectiles_AddLights` (bolt-look shots). `drawScene` then calls `LocalLights_Upload(localLights, camera.position)` once the view and projection are set, and `LocalLights_Bind(shader)` for the lit shaders (the foliage/parts binder and `frameLighting` call it too). The data rides two textures, not SSBOs, because world shaders stay `#version 330`: units 13 and 14, uniforms `localLightTex`, `localTileTex`, `localTileInfo`. The GLSL side is `localLights(p, n)` in `shadow.glsl`.
+
+**Upload cost.** `LocalLights_Upload` rebuilds the tile array on the CPU (16 ints per tile) and uploads the light and tile textures every frame while any light is within 120 m: about 0.5 MB at 1080p, 2 MB at 4K. It returns early only when no light was near on this and the previous call and the tile count is unchanged (#4850, open).
 
 **The other light paths.**
 - `MAX_LIGHTS` 4 raylib-style lights (rlights.h): index 0 the sun (or moon), 1 the headlamp spot, 2 a dim warm point light at the camera while the inventory is open (6 m range), 3 the held torch (set in main.cpp).

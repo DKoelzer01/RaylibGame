@@ -1265,7 +1265,7 @@ std::vector<uint8_t> Plots_Blob(const PlotSet& plots, uint64_t bodyNetId) {
     std::vector<uint8_t> out;
     FILE* f = fopen(kTemp, "w");
     if (!f) return out;
-    plots.save(f, bodyNetId);
+    plots.save(f, bodyNetId, false); // (#5422) without the founded mark: only the host reads it, and the blob's format stays
     fclose(f);
     if ((f = fopen(kTemp, "rb"))) {
         uint8_t buf[4096];

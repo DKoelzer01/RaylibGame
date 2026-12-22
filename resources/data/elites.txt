@@ -22,3 +22,6 @@ elite_chance cave | pct 3 | hard 1.5
 elite_chance poi_t1 | pct 6 | hard 1.5
 elite_chance poi_t3 | pct 15 | hard 1.5
 elite_chance trial | pct 25 | hard 1.5
+# (#3669; user, 2026-12-21: from rare elites and dungeon bosses) The guardian key, which opens one ruin cache
+# (cache_openers.txt). No dungeon boss exists yet. The chance is a GUESS.
+elite_drop guardian_key | pct 25
