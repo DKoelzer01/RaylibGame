@@ -1,6 +1,6 @@
 ---
 id: lighting.test-map-unit-tests-combat
-title: Test map: unit tests for combat, creatures and projectiles
+title: "Test map: unit tests for combat, creatures and projectiles"
 kind: test-map
 area: lighting
 topics: [unit-tests, gtest, combat, creatures, projectiles]

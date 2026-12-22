@@ -1,6 +1,6 @@
 ---
 id: lighting.creatures-brain
-title: Creatures: data rows, the pure brain, and animals.cpp
+title: "Creatures: data rows, the pure brain, and animals.cpp"
 kind: subsystem
 area: lighting
 topics: [creatures, ai, data, factions]
