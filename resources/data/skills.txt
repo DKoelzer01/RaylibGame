@@ -50,6 +50,25 @@ xp survival eat 2
 # ---- Smithing (#1613): the caller scales n by metal tier and grade (5 x tier/head; x1.5 Fine, x2 Masterwork - GUESS). ----
 xp smithing forge_stroke 5
 
+# ---- Smithing's tree (#3361 slice 2), tiers 1-3. All numbers GUESS. forge_cap: quality points on the smith's cap, never past
+# 130; forge_repair: percent of durability an anvil repair gives on top of its half; forge_save: percent chance a forged head
+# keeps one unit of its metal.
+perk steady_hand smithing 1 1 3 "Steady Hand" "Quality cap +2 a rank (never past 130)"
+effect steady_hand forge_cap 0.02
+perk careful_mending smithing 1 1 3 "Careful Mending" "An anvil repair restores 5% more a rank"
+effect careful_mending forge_repair 0.05
+perk fine_work smithing 2 1 3 "Fine Work" "Quality cap +3 a rank (never past 130)"
+needs fine_work steady_hand
+effect fine_work forge_cap 0.03
+perk bar_saver smithing 2 1 3 "Bar Saver" "A forged head: 5% chance a rank to keep a unit of metal"
+effect bar_saver forge_save 0.05
+perk master_mender smithing 3 2 2 "Master Mender" "An anvil repair restores 5% more again a rank"
+needs master_mender careful_mending
+effect master_mender forge_repair 0.05
+perk thrifty_smith smithing 3 2 2 "Thrifty Smith" "5% more chance a rank to keep a unit of metal"
+needs thrifty_smith bar_saver
+effect thrifty_smith forge_save 0.05
+
 # ---- Excavation's rock tree (slice 1) ----
 perk quick_pick excavation 1 1 3 "Quick Pick" "Rock strokes 10% faster"
 effect quick_pick rock_speed 0.10

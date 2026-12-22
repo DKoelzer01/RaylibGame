@@ -1456,7 +1456,9 @@ void Mind_Plan(const MindPlanIn& in, MindPlanOut* out) {
     if (in.count <= 0 || in.engaged == nullptr) return;
     const int cursor = std::max(0, std::min(in.cursor, in.count - 1));
     const double cost = in.perMindMs > 0.0 ? in.perMindMs : MindSched::kDefaultMindMs;
-    const int fits = (int)(in.budgetMs / cost); // how many minds the budget pays for
+    // At least one (#4746): perMindMs is re-measured only when a mind runs, so one update whose measured cost passed the
+    // whole budget (a stall on a loaded machine) planned no minds from then on: every creature stopped deciding.
+    const int fits = std::max(1, (int)(in.budgetMs / cost)); // how many minds the budget pays for
     const int active = std::max(0, std::min(std::min(in.maxActive, fits), in.count));
     const int engagedCap = std::max(0, std::min(in.maxEngaged, active));
     int engaged = 0;
@@ -3807,6 +3809,24 @@ TEST(Creatures, MindPlanFewMindsAllDecideEveryFrame) { // (#3689)
     ASSERT_EQ((int)out.order.size(), 12);
     for (int i = 0; i < 12; ++i) EXPECT_EQ(out.order[i], i) << "entry " << i;
     EXPECT_EQ(out.nextCursor, 0);
+}
+
+TEST(Creatures, MindPlanOverBudgetStillRunsOneMind) { // (#4746) else the price is never measured again
+    uint8_t eng[3] = {};
+    int runs[3] = {};
+    MindPlanIn in;
+    in.count = 3;
+    in.engaged = eng;
+    in.perMindMs = 50.0;
+    in.budgetMs = 2.0;
+    for (int f = 0; f < 3; ++f) {
+        MindPlanOut out;
+        Mind_Plan(in, &out);
+        ASSERT_EQ((int)out.order.size(), 1);
+        ++runs[out.order[0]];
+        in.cursor = out.nextCursor;
+    }
+    for (int m = 0; m < 3; ++m) EXPECT_EQ(runs[m], 1) << "mind " << m;
 }
 
 TEST(Creatures, MemoryKeyParse) {

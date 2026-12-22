@@ -949,6 +949,7 @@ int main(int argc, char** argv)
     Plot* buildPlot = nullptr;
     int benchFactory = 0;          // --test-factory N: milestone 4 gate (N working machines, tick under 5 ms)
     bool benchProgression = false; // --test-progression: milestone 5 gate (bare hands to a working LV machine)
+    int progressionExit = 0;       // (#5374) 1 from the flag until the run passes: a FAIL or an unfinished run is the exit code
     bool progressionFull = false;  // --test-progression full: milestone 8 gate (on to titanium alloy)
     bool progressionEv = false;    // --test-progression ev: M24 gate (tiers 9-10 from a moon and ring haul)
     int progPhase = 0;
@@ -1336,7 +1337,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--test-persist" && i + 1 < argc) benchPersist = atoi(argv[i + 1]);
         if (std::string(argv[i]) == "--test-build" && i + 1 < argc) { benchBuild = atoi(argv[i + 1]); Structures_SetEnabled(false); } // no world structures: it counts every part on the planet
         if (std::string(argv[i]) == "--test-factory" && i + 1 < argc) benchFactory = atoi(argv[i + 1]);
-        if (std::string(argv[i]) == "--test-progression") { benchProgression = true; progressionFull = i + 1 < argc && std::string(argv[i + 1]) == "full"; progressionEv = i + 1 < argc && std::string(argv[i + 1]) == "ev"; }
+        if (std::string(argv[i]) == "--test-progression") { benchProgression = true; progressionExit = 1; progressionFull = i + 1 < argc && std::string(argv[i + 1]) == "full"; progressionEv = i + 1 < argc && std::string(argv[i + 1]) == "ev"; }
         if (std::string(argv[i]) == "--time-scale" && i + 1 < argc) timeScale = (float)atof(argv[i + 1]);
         if (std::string(argv[i]) == "--crack-check") crackCheck = true;
         if (std::string(argv[i]) == "--occlusion-estimate") occlusionEstimate = true;
@@ -3979,7 +3980,9 @@ int main(int argc, char** argv)
                     } else if (progPhase == 1 && GetTime() - progStart > 2.0) {
                         progPhase = 2;
                     } else if (progPhase == 2) {
-                        if (Progression_Update(world, progressionFull, progressionEv) != 0) benchProgression = false;
+                        const int result = Progression_Update(world, progressionFull, progressionEv); // 1 passed, -1 failed
+                        if (result != 0) benchProgression = false;
+                        if (result > 0) progressionExit = 0;
                     }
                 } else if (benchDoorway && (doorPhase > 0 || WorldIdle())) {
                     // --test-doorway (#255, user 2026-11-14): the player is 1.7 m tall. Two walls on a floor slab, each with a
@@ -15345,7 +15348,8 @@ int main(int argc, char** argv)
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();
     if (serverMode) ServerExit(0); // Linux: ends here (an open stdin would hang exit(), #792); Windows: returns
-    return scenarioExit; // (#2137) a scenario's FAIL, TIMEOUT or ERROR is a non-zero exit
+    if (progressionExit) printf("bench: progression: not passed or not finished -> FAIL (exit 1)\n"); // (regression.sh counts FAIL lines)
+    return scenarioExit ? scenarioExit : progressionExit; // (#2137) a scenario's FAIL, TIMEOUT or ERROR is a non-zero exit
 }
 
 

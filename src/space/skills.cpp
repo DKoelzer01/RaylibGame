@@ -254,6 +254,8 @@ void Skills_OnDeath(SkillState& s, double share) {
 int Skills_Level(const SkillState& s, const std::string& skill) { auto it = s.xp.find(skill); return Skills_LevelOf(it == s.xp.end() ? 0.0 : it->second); }
 
 int Skills_SmithingCap(int level) { return level >= 25 ? 130 : 105; } // (#1613) the quality ceiling (%) at a Smithing level
+int Skills_ForgePercent(const SkillState& s, const std::string& stat) { return (int)std::lround((Skills_Stat(s, stat) - 1.0) * 100.0); }
+int Skills_SmithingCapOf(const SkillState& s) { return std::min(130, Skills_SmithingCap(Skills_Level(s, "smithing")) + Skills_ForgePercent(s, "forge_cap")); }
 
 int Skills_CombatLevel(const SkillState& s) {
     int n = 0;
@@ -713,6 +715,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         "knives_unarmed_backhit", "knives_unarmed_crit_chance", "knives_unarmed_crit_dmg", "bows_recover", "bows_speed", "thrown_recover", "firearms_crit_chance", "armour_medium_stamina_regen",
         "no_block", "no_parry", "no_dodge_roll", "no_sprint", "no_charge_heavy", // (#3433) drawback flags; mobility stats read in Combat_MoveStepFor
         "jump_speed", "sprint_speed", "dodge_distance", "dodge_stamina",
+        "forge_cap", "forge_repair", "forge_save", // (#3361 slice 2) forgeplay and hostserver, into the factory
         // (#3433) keystone hooks
         "parry_refund", "bleed_on_hit", "poison_on_knife", "free_melee_stamina",
         "backhit_crit", "light_stagger_immune", "low_health_dmg", "not_low_health_dmg", "half_health_dmg", "armoured_dmg",
@@ -725,7 +728,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     for (const SynergyDef& y : Skills_Synergies()) // (#3362)
         for (const auto& [stat, v] : y.effects) EXPECT_TRUE(kRead.count(stat)) << y.id << ": " << stat << " is read nowhere";
     for (const SkillDef& s : Skills_All())
-        if (s.id != "smithing") EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks"; // (#1613) smithing's tree is #3361
+        EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks";
 }
 
 TEST(SkillsSynergy, LockedUntilBothSkillsReach30AndSurvivesTheSave) { // (#3362)
@@ -854,6 +857,25 @@ TEST(Skills, SmithingLevelRaisesTheCapTo130At25) { // (#1613)
     EXPECT_EQ(Skills_SmithingCap(24), 105);
     EXPECT_EQ(Skills_SmithingCap(25), 130);
     EXPECT_EQ(Skills_SmithingCap(50), 130) << "the cap holds at 130";
+}
+
+TEST(Skills, SmithingTreeRaisesTheCapAndSurvivesASave) { // (#3361 slice 2)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    SkillState s;
+    for (int n = 1; n <= 30; ++n) s.xp["smithing"] += Skills_XpForLevel(n);
+    for (const char* p : { "steady_hand", "careful_mending", "bar_saver", "master_mender", "thrifty_smith" }) EXPECT_TRUE(Skills_Buy(s, p)) << p;
+    EXPECT_EQ(Skills_ForgePercent(s, "forge_cap"), 2);
+    EXPECT_EQ(Skills_ForgePercent(s, "forge_repair"), 10);
+    EXPECT_EQ(Skills_ForgePercent(s, "forge_save"), 10);
+    EXPECT_EQ(Skills_SmithingCapOf(s), 130) << "never past the normal cap";
+    SkillState young;
+    young.ranks["steady_hand"] = 3;
+    young.ranks["fine_work"] = 3;
+    EXPECT_EQ(Skills_SmithingCapOf(young), 120);
+    SkillState loaded;
+    std::istringstream lines(Skills_SaveText(s));
+    for (std::string line; std::getline(lines, line);) Skills_LoadLine(loaded, line.c_str());
+    EXPECT_EQ(loaded.ranks, s.ranks);
 }
 
 TEST(Skills, ForgeStrokeXpLevelsSmithing) { // (#1613) a stroke pays the table's smithing XP
