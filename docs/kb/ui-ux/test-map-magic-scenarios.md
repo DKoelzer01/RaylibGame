@@ -4,7 +4,7 @@ title: What each magic/* spell and magic-state scenario asserts
 kind: test-map
 area: ui-ux
 topics: [magic, spells, testing, scenarios]
-sources: [tests/scenarios/magic_spell_cast.cpp, tests/scenarios/magic_spell_deck.cpp, tests/scenarios/magic_spell_refund.cpp, tests/scenarios/magic_spell_burst.cpp, tests/scenarios/magic_spell_pulse.cpp, tests/scenarios/magic_spell_bolt.cpp, tests/scenarios/magic_spell_bolt_wall.cpp, tests/scenarios/magic_spell_join.cpp, tests/scenarios/magic_spell_join_gated.cpp, tests/scenarios/magic_spell_bolt_join.cpp, tests/scenarios/magic_spell_heal_other.cpp, tests/scenarios/magic_spell_pvp.cpp, tests/scenarios/magic_focus_inscribe.cpp, tests/scenarios/magic_tome_join.cpp, tests/scenarios/magic_tome_gate.cpp, tests/scenarios/magic_conjure.cpp, tests/scenarios/magic_shrine.cpp, tests/scenarios/magic_burden_shade.cpp, tests/scenarios/magic_spell_players.h]
+sources: [tests/scenarios/magic_spell_cast.cpp, tests/scenarios/magic_spell_deck.cpp, tests/scenarios/magic_spell_refund.cpp, tests/scenarios/magic_spell_burst.cpp, tests/scenarios/magic_spell_pulse.cpp, tests/scenarios/magic_spell_bolt.cpp, tests/scenarios/magic_spell_bounce.cpp, tests/scenarios/magic_spell_bolt_wall.cpp, tests/scenarios/magic_spell_join.cpp, tests/scenarios/magic_spell_join_gated.cpp, tests/scenarios/magic_spell_bolt_join.cpp, tests/scenarios/magic_spell_heal_other.cpp, tests/scenarios/magic_spell_pvp.cpp, tests/scenarios/magic_focus_inscribe.cpp, tests/scenarios/magic_tome_join.cpp, tests/scenarios/magic_tome_gate.cpp, tests/scenarios/magic_conjure.cpp, tests/scenarios/magic_shrine.cpp, tests/scenarios/magic_burden_shade.cpp, tests/scenarios/magic_spell_players.h]
 paths: [tests/scenarios]
 confidence: code-verified
 supersedes: []
@@ -18,6 +18,8 @@ Files `tests/scenarios/magic_<name>.cpp`; Sandbox world. "all" = env `RAYLIBGAME
 - `magic/spell-deck` (#2596; all): a staff's steps run 0, 1, 0 with delay 21 ticks and recharge 72 ticks; Repeat 3 heals three times 9 ticks apart; If hurt takes the heal branch only.
 - `magic/spell-refund` (#2596; all): a miss refunds 14.8 of 31.6 (`kRefundMiss`); a hit refunds nothing.
 - `magic/spell-bolt`, `magic/spell-bolt-wall` (#2767; all): a bolt hits at 15 m within 60 ticks; a bolt into ground refunds within 30 ticks, one into the sky after its 180-tick life.
+- `magic/spell-bounce` (#2786, #2899; all): a Bounce bolt bounces off terrain once; its `each_bounce` Self Heal fires once, and the bounce that never came is refunded (`kRefundBranch`).
+- Pierce and flat have no `magic/*` scenario: the guards are unit tests in `src/space/spellhost.cpp` (`SpellHost.PierceStrikesAndFliesOn`; also `SpellHost.EachBounceReleasesOncePerBounceAndRefundsTheRest`) and `spellcompile.cpp`. `combat/proj-bounce` (#2786) and `combat/pierce-netid` (#3558) guard the projectile core, not the spell modifiers.
 - `magic/spell-burst` (#2808; all), `magic/spell-pulse` (#2898; all): a burst hurts those in its radius and nobody 10 m further; an orb pulses four times.
 - `magic/spell-bolt-bench` (128 bolts all end), `magic/spell-bench` (tags `magic, perf`): reports, almost no gates.
 

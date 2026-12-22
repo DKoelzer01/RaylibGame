@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "animclock.h"
 #include "artdraw.h"
 #include "biomevariants.h"
 #include "envflag.h"
@@ -17,11 +18,13 @@
 #include "world.h"
 #include "scenetarget.h"
 #include "splatrender.h"
+#include "skycube.h"
 #include "skyphys.h"
 #include "starmath.h"
 #include "terraingpu.h"
 #include "translucent.h"
 #include "trees.h"
+#include "uniformcache.h"
 #include <raylib.h>
 #include <rlgl.h>
 #include <cmath>
@@ -184,6 +187,8 @@ extern "C" {
     extern PfnGetIntegerv glad_glGetIntegerv;
     typedef void (*PfnDepthFunc)(unsigned int);
     extern PfnDepthFunc glad_glDepthFunc;
+    typedef void (*PfnDepthRange)(double, double);
+    extern PfnDepthRange glad_glDepthRange; // (#4884) the late sky dome
 }
 // Hand the queued commands to the GPU now (pass boundaries): without this the driver held the whole frame
 // until the swap, so the GPU only started once the CPU had finished submitting, and CPU and GPU ran one
@@ -284,7 +289,9 @@ namespace {
         if (gSkyRefs++ == 0) {
             GpuMemTag gm_("sky"); // VRAM accounting (#302)
             Image img = LoadImage("resources/skybox.png");
-            gSkyCube = LoadTextureCubemap(img, CUBEMAP_LAYOUT_AUTO_DETECT);
+            Image strip = CubeStripFromCross(img); // (#5307) not raylib's cross path: it uploads past its buffer
+            gSkyCube = LoadTextureCubemap(strip, CUBEMAP_LAYOUT_LINE_VERTICAL);
+            UnloadImage(strip);
             UnloadImage(img);
         }
         return gSkyCube;
@@ -555,6 +562,7 @@ void Scene::drawScene(int gamestate) {
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
     opaqueDrawn = 0; // (#4839) reset each frame
     PROFILE_FUNCTION();
+    ++gUniformFrame; // (#4854) per-item uniform locations are fetched afresh each frame
 
     // --- Hot reload: only touches the GPU when a shader file actually changed ---
     if (lighting.reloadIfChanged()) applyLightingShader();
@@ -776,7 +784,7 @@ void Scene::drawScene(int gamestate) {
                     rlEnableShader(ts.id);
                     auto tdLocs = TreeDepth_Locs(ts, [](const Shader& s, const char* n) { return GetShaderLocation(s, n); });
                     rlSetUniformMatrix(tdLocs.viewProj, outMatrix);
-                    const float now = (float)fmod(GameClock(), 3600.0);
+                    const float now = WrappedClock(GameClock(), kSinClockPeriod);
                     rlSetUniform(tdLocs.time, &now, RL_SHADER_UNIFORM_FLOAT, 1);
             Wind_Bind(ts, renderOrigin, 10); // the wind field (#650)
                     RenderContext tctx = shadowCtx;
@@ -928,7 +936,7 @@ void Scene::drawScene(int gamestate) {
     { // (#1591) the game clock for the lava crust's pulse (looked up per shader: it hot-reloads)
         static unsigned int timeFor = 0; static int locTime = -1;
         if (timeFor != s.id) { timeFor = s.id; locTime = GetShaderLocation(s, "time"); }
-        const float now = (float)fmod(GameClock(), 3600.0);
+        const float now = WrappedClock(GameClock(), kSinClockPeriod);
         if (locTime >= 0) SetShaderValue(s, locTime, &now, SHADER_UNIFORM_FLOAT);
     }
     // Hemisphere ambient (#130): the local up at the camera, or zero (off: flat ambient; RAYLIBGAME_HEMI=0 for A/B).
@@ -1138,36 +1146,39 @@ void Scene::drawScene(int gamestate) {
         // Foliage lighting (grass, trees): the sun's shadow map and the headlamp, as the terrain gets.
         auto setFoliageLighting = [&](Shader& sh) {
             BiomeTint_Bind(sh); // (#2032) the per-biome tints (grass.fs, trees.fs)
+            static UniformLocs<11> cache; // (#4854) this runs once per translucent item
+            const int* loc = cache.get(sh, { "shadowMap", "lightSpaceMatrix", "shadowMapNear", "lightSpaceNear", "shadowTexel",
+                                             "shadowDepthRange", "shadowMapResolution", "lampPos", "lampTarget", "torchPos", "torchColor" });
             const int slot = 6;
             rlActiveTextureSlot(slot);
             rlEnableTexture(shadowMap.depth.id);
-            rlSetUniform(GetShaderLocation(sh, "shadowMap"), &slot, RL_SHADER_UNIFORM_INT, 1);
-            rlSetUniformMatrix(GetShaderLocation(sh, "lightSpaceMatrix"), lightSpaceMatrix);
+            rlSetUniform(loc[0], &slot, RL_SHADER_UNIFORM_INT, 1);
+            rlSetUniformMatrix(loc[1], lightSpaceMatrix);
             const int slotNear = 7;
             rlActiveTextureSlot(slotNear);
             rlEnableTexture(shadowNear.depth.id);
-            rlSetUniform(GetShaderLocation(sh, "shadowMapNear"), &slotNear, RL_SHADER_UNIFORM_INT, 1);
-            rlSetUniformMatrix(GetShaderLocation(sh, "lightSpaceNear"), lightSpaceNear);
+            rlSetUniform(loc[2], &slotNear, RL_SHADER_UNIFORM_INT, 1);
+            rlSetUniformMatrix(loc[3], lightSpaceNear);
             const float texels[2] = { 2.0f * shadowNearHalfExtent / SHADOW_MAP_SIZE, 2.0f * shadowHalfExtent / SHADOW_MAP_SIZE };
-            rlSetUniform(GetShaderLocation(sh, "shadowTexel"), texels, RL_SHADER_UNIFORM_VEC2, 1);
+            rlSetUniform(loc[4], texels, RL_SHADER_UNIFORM_VEC2, 1);
             const float depthRange = (float)(sunDistance * 2.0 - 1.0);
-            rlSetUniform(GetShaderLocation(sh, "shadowDepthRange"), &depthRange, RL_SHADER_UNIFORM_FLOAT, 1);
+            rlSetUniform(loc[5], &depthRange, RL_SHADER_UNIFORM_FLOAT, 1);
             const int res = shadowMap.depth.width;
-            rlSetUniform(GetShaderLocation(sh, "shadowMapResolution"), &res, RL_SHADER_UNIFORM_INT, 1);
+            rlSetUniform(loc[6], &res, RL_SHADER_UNIFORM_INT, 1);
             float lamp[4] = { 0, 0, 0, 0 }, target[4] = { 0, 0, 0, 0 };
             if (lights.size() > 1 && lights[1].enabled && lights[1].type == LIGHT_SPOT) {
                 lamp[0] = lights[1].position.x; lamp[1] = lights[1].position.y; lamp[2] = lights[1].position.z; lamp[3] = lights[1].color.a / 255.0f;
                 target[0] = lights[1].target.x; target[1] = lights[1].target.y; target[2] = lights[1].target.z;
             }
-            rlSetUniform(GetShaderLocation(sh, "lampPos"), lamp, RL_SHADER_UNIFORM_VEC4, 1);
-            rlSetUniform(GetShaderLocation(sh, "lampTarget"), target, RL_SHADER_UNIFORM_VEC4, 1);
+            rlSetUniform(loc[7], lamp, RL_SHADER_UNIFORM_VEC4, 1);
+            rlSetUniform(loc[8], target, RL_SHADER_UNIFORM_VEC4, 1);
             float torch[4] = { 0, 0, 0, 0 }, torchCol[4] = { 0, 0, 0, 0 }; // a held torch (#218): lights[3], a point light
             if (lights.size() > 3 && lights[3].enabled && lights[3].type == LIGHT_POINT) {
                 torch[0] = lights[3].position.x; torch[1] = lights[3].position.y; torch[2] = lights[3].position.z; torch[3] = std::max(lights[3].target.x, 1.0f);
                 torchCol[0] = lights[3].color.r / 255.0f; torchCol[1] = lights[3].color.g / 255.0f; torchCol[2] = lights[3].color.b / 255.0f; torchCol[3] = lights[3].color.a / 255.0f;
             }
-            rlSetUniform(GetShaderLocation(sh, "torchPos"), torch, RL_SHADER_UNIFORM_VEC4, 1);
-            rlSetUniform(GetShaderLocation(sh, "torchColor"), torchCol, RL_SHADER_UNIFORM_VEC4, 1);
+            rlSetUniform(loc[9], torch, RL_SHADER_UNIFORM_VEC4, 1);
+            rlSetUniform(loc[10], torchCol, RL_SHADER_UNIFORM_VEC4, 1);
             LocalLights_Bind(sh); // lamps, campfires, glowing machines (#139)
             rlActiveTextureSlot(0);
         };
@@ -1228,7 +1239,9 @@ void Scene::drawScene(int gamestate) {
             for (Object* o : farBodies) o->drawTransparent(ctx);
             rlEnableBackfaceCulling();
             EndWaterStencil();
-            if (drawFarExtra) drawFarExtra(ctx); // translucent ring band, depth-tested against the far bodies
+            // Translucent ring band, depth-tested against the far bodies. It writes no depth, so with the late dome (#4884) it is
+            // drawn after the dome instead, or the dome would blend over it.
+            if (drawFarExtra && !skyLate) drawFarExtra(ctx);
             if (!revZ) {
                 EndMode3D();
                 ClearDepthBuffer();
@@ -1248,7 +1261,7 @@ void Scene::drawScene(int gamestate) {
             rlEnableShader(ts.id);
             const Matrix vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
             rlSetUniformMatrix(GetShaderLocation(ts, "matViewProj"), vp);
-            const float now = (float)fmod(GameClock(), 3600.0);
+            const float now = WrappedClock(GameClock(), kSinClockPeriod);
             const float shell[4] = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z,
                                      atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
             rlSetUniform(GetShaderLocation(ts, "sunDir"), &lightDirection, RL_SHADER_UNIFORM_VEC3, 1);
@@ -1325,13 +1338,13 @@ void Scene::drawScene(int gamestate) {
         KickGpu();
 
         // Foliage: grass tufts on near chunks (instanced; one draw per chunk with grass in range).
-        if (grass.shader.id > 0 && foliageEnabled) {
+        if (grass.shader.id > 0 && foliageEnabled && grassEnabled) {
             rlDrawRenderBatchActive();
             Shader& gs = grass.shader;
             rlEnableShader(gs.id);
             const Matrix vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
             rlSetUniformMatrix(GetShaderLocation(gs, "matViewProj"), vp);
-            const float now = (float)fmod(GameClock(), 3600.0);
+            const float now = WrappedClock(GameClock(), kSinClockPeriod);
             const float fadeEnd = kGrassDrawDistance;
             const float shell[4] = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z,
                                      atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
@@ -1383,7 +1396,9 @@ void Scene::drawScene(int gamestate) {
         InstanceBatch_Flush(*this); // anything submitted outside the callback
         ArtDraw_Flush(*this); // (#2454, #4839) the art models submitted before the shadow pass, before the water pass too
         opaqueDrawnBeforeWater = opaqueDrawn; // (#4839) test hook: sampled where the SSR copy and the water begin
-        if (skyLate) {   // (#4884) reverse-Z: the dome sits at depth 0, so GEQUAL keeps it to the pixels nothing opaque covered
+        // (#4884) The dome is a cube a few metres from the camera (skybox.vs), so the late draw pins its depth to the far
+        // plane (0 in reverse-Z) with the depth range: GEQUAL then keeps it to the pixels nothing opaque wrote depth to.
+        if (skyLate) {
             rlDrawRenderBatchActive(); // (#4839) batched opaque geometry writes its depth before the dome tests it
             GpuTimer_Mark("3d:flush");  // (#4839) the flushes above are not charged to "sky"
             int prevFunc = 0x0201; // GL_LESS, only if the query is missing
@@ -1391,12 +1406,18 @@ void Scene::drawScene(int gamestate) {
             glad_glDepthFunc(0x0206); // GL_GEQUAL
             rlDisableBackfaceCulling();
             rlDisableDepthMask();
+            glad_glDepthRange(0.0, 0.0);
             drawDome();
+            glad_glDepthRange(0.0, 1.0);
             rlEnableBackfaceCulling();
             rlEnableDepthMask();
             glad_glDepthFunc((unsigned int)prevFunc);
             Profiler_Counter("loc lookups: sky", skyLocs);
-            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky still measures it
+            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky measures it without the ring band
+            if (drawFarExtra && (!farBodies.empty() || farExtra)) {
+                drawFarExtra(ctx); // the ring band, over the sky as before
+                GpuTimer_Mark("far"); // charged to gpu:far, as with the switch off (same-named segments add up)
+            }
             KickGpu();
         }
 
@@ -1485,7 +1506,7 @@ void Scene::drawScene(int gamestate) {
                 if (SplatRender_Init()) {
                     const Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
                     splatOrigin = renderOrigin;
-                    SplatRender_Upload(SplatTestCloud(3000, 3834, Vector3Add(camera.position, Vector3Scale(fwd, 5.0f))));
+                    SplatRender_Upload(SplatTestCloud(SplatRender_TestCount(), 3834, Vector3Add(camera.position, Vector3Scale(fwd, 5.0f))));
                 }
             }
             SplatRender_Draw(rlGetMatrixModelview(), rlGetMatrixProjection(), (renderOrigin - splatOrigin).toFloat());

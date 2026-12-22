@@ -43,6 +43,8 @@
 #   save <number> | <branch or base> | <issue> | <what>
 save 13 | m84-integration | #1693 | one save version and the migration chain (the baseline)
 save 14 | staging         | #1881 | a part_palette line: part types saved by name (13 -> 14 inserts the frozen v13 order)
+save 15 | staging         | #164  | a periodic water source's schedule on its spring line (14 -> 15 rewrites nothing)
+save 16 | staging         | #3839 | moving contraptions: move fields on the contraption line, contraption_body extras (15 -> 16 rewrites nothing)
 
 # kErosionBakeVersion reservations (#2009), the same way: reserve the next bake version here, in your PR, BEFORE bumping
 # kErosionBakeVersion (src/engine/erosion.h). Two branches bumping to one number would let a cache baked by one load in
@@ -98,3 +100,8 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 134 | feat/trader-barter-part5-3781 | #3781 | CaravanState (NetMsg 82): the visiting caravan's visit, stand and stock to joined clients (133 is taken by #5133 and #5115)
 135 | feat/forge-net-1613 | #1613 | ForgeAction and ForgeState (NetMsg 83, 84): a joined player's anvil strokes replayed by the host, the forge session sent back to the player watching the anvil
 136 | building-station-parts-1275 | #1275 | station module part types in NetPart
+139 | ui/rpm-line-3949 | #3949 | MsgMachineView carries the rotation line: rotation, rpm, rotStatus, speedPercent, stressPercent (137 is #1279's, 138 #3391's)
+141 | feat/voice-transport-3134 | #3134 | VoiceChat (NetMsg 87): one Opus voice frame, unreliable, relayed by the host to players within 50 m (137, 138, 140 are other open PRs')
+144 | feat/tree-farm-4325 | #4325 | the TreeFarm part type in NetPart (was 140 before staging passed it; 137, 138, 142, 143 are other open branches')
+147 | feat/creature-hit-wire-3907 | #3907 | MsgDamage gains a trailing shot byte (which creature shot hit) and hitFx 4 (a strike that missed): a joined player's captions (was 143; 145 and 146 are other branches')
+148 | fix/remote-plant-5305 | #5305 | PlantAction action 4: a joined player plants a sapling (was 145 before staging passed it)

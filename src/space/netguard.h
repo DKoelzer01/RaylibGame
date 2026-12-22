@@ -28,7 +28,8 @@ enum class GuardVerdict { Accept, Drop, Kick };
 constexpr size_t kGuardMaxBytes = 4096; // no client message is near this (inputs ~200 bytes, chat 256 + header)
 
 // One message from a client: `kind` its id, `bytes` its size, `wellFormed` whether its reader accepted it. `why` says what
-// was wrong (for the log) when it isn't Accept.
+// was wrong (for the log) when it isn't Accept. `now` is when the message arrived, not when it is processed (#5403): a
+// stalled host takes a backlog at once, which by processing time would look like a flood.
 GuardVerdict NetGuard_Admit(NetGuard& g, NetMsg kind, size_t bytes, bool wellFormed, double now, std::string& why);
 // Something wrong found later (an impossible input, ...): a violation, Kick when past the limit.
 GuardVerdict NetGuard_Violation(NetGuard& g, double now);
