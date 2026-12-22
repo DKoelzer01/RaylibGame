@@ -57,6 +57,7 @@ namespace {
         float brightnessEV = getenv("RAYLIBGAME_BRIGHTNESS") ? std::clamp((float)atof(getenv("RAYLIBGAME_BRIGHTNESS")), -1.0f, 1.0f) : 0.0f; // (#1166) Settings > Brightness (stops); RAYLIBGAME_BRIGHTNESS for captures
         GLuint expProg = 0, expBuf = 0;         // the exposure (and the measured luminance) in a 2-float SSBO
         GLint locTonemap = -1, locKnee = -1, locDt = -1, locKey = -1, locEMin = -1, locEMax = -1, locTau = -1;
+        GLint locDither = -1, locUpDither = -1;  // (#4849) ditherOn in the composite and in the upscale pass
         // Bloom (#140): a dual-filter (Kawase) chain on the linear scene, kBloomLevels from half size, mixed into the
         // composite before exposure and tonemapping (energy-conserving: lerp toward the blur by bloomStrength, no threshold).
         bool bloom = true;
@@ -136,9 +137,13 @@ void main() {
 in vec2 uv;
 uniform sampler2D src;
 uniform int bicubic;
+uniform int ditherOn; // (#4849) 1: src has more than 8 bits (the TAA history), so this write dithers
 out vec4 color;
+vec3 dither() { // (#4849) static interleaved gradient noise, +/-0.5 of an 8-bit step
+    return vec3(ditherOn == 1 ? (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0 : 0.0);
+}
 void main() {
-    if (bicubic == 0) { color = vec4(texture(src, uv).rgb, 1.0); return; }
+    if (bicubic == 0) { color = vec4(texture(src, uv).rgb + dither(), 1.0); return; }
     vec2 sz = vec2(textureSize(src, 0));
     vec2 pos = uv * sz;
     vec2 c = floor(pos - 0.5) + 0.5;
@@ -155,7 +160,7 @@ void main() {
            + texture(src, vec2(t3.x, t12.y)).rgb * (w3.x * w12.y)
            + texture(src, vec2(t12.x, t3.y)).rgb * (w12.x * w3.y);
     float wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-    color = vec4(max(r / wsum, 0.0), 1.0);
+    color = vec4(max(r / wsum, 0.0) + dither(), 1.0);
 }
 )";
     // HDR composite (#131). The world shaders still write display-encoded colour (pow 1/2.2, and the atmosphere, sky,
@@ -194,6 +199,7 @@ uniform int coverageOn; // (#2581) 1: the scene's alpha is the translucent cover
 uniform sampler2D bloomTex; // #140: the blur chain's top level (linear), 0 strength = none
 uniform float bloomStrength;
 uniform float bloomLevels;
+uniform int ditherOn; // (#4849) 0 when TAA follows: the upscale pass dithers then
 layout(std430, binding = 5) readonly buffer Exposure { float exposure; float lum; float bad; };
 out vec4 color;
 vec3 kneeCurve(vec3 x) { // identity up to the knee, then an exponential shoulder towards 1 (slope 1 at the knee)
@@ -354,6 +360,8 @@ void main() {
     lin = lin * (exposure > 0.0 ? exposure : 1.0) * exp2(brightnessEV); // (#1166) the player's brightness
     vec3 t = tonemap == 1 ? khronosNeutral(lin) : tonemap == 2 ? agxApprox(lin) : tonemap == 4 ? aces(lin) : tonemap == 5 ? min(lin, vec3(1.0)) : kneeCurve(lin); // (#3712) 0 knee, 1 Khronos neutral, 2 AgX approx, 4 ACES, 5 clip
     color = vec4(pow(t, vec3(1.0 / 2.2)), 1.0);
+    // (#4849) Static (no time term: captures repeat) interleaved gradient noise, +/-0.5 of an 8-bit step, against banding.
+    if (ditherOn == 1) color.rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
 }
 )";
     // Bloom blur passes (#140): the dual filter's downsample (centre x4 + four diagonal taps; the first level also decodes
@@ -751,6 +759,7 @@ void main() {
             } else {
                 S.locTonemap = glGetUniformLocation(S.prog, "tonemap");
                 S.locKnee = glGetUniformLocation(S.prog, "knee");
+                S.locDither = glGetUniformLocation(S.prog, "ditherOn"); // (#4849)
                 S.locDt = glGetUniformLocation(S.expProg, "dt");
                 S.locKey = glGetUniformLocation(S.expProg, "key");
                 S.locEMin = glGetUniformLocation(S.expProg, "eMin");
@@ -778,6 +787,7 @@ void main() {
         if (!S.prog) { LOG_WARN("SceneTarget", "resolve shader failed: reverse-Z off\n"); return false; }
         S.fxaaProg = LinkRaster(kVs, kFsFxaa); // (#1610)
         S.upProgRs = LinkRaster(kVs, kFsUpscale); // (#3383)
+        if (S.upProgRs) S.locUpDither = glGetUniformLocation(S.upProgRs, "ditherOn"); // (#4849)
         glGenVertexArrays(1, &S.vao);
         GLint samples = 0;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1057,6 +1067,10 @@ void SceneTarget_End() {
         if (S.hdr) {
             static const int nanCheck = getenv("RAYLIBGAME_NAN_CHECK") && getenv("RAYLIBGAME_NAN_CHECK")[0] == '1';
             glUniform1i(S.locTonemap, S.tonemap); glUniform1f(S.locKnee, S.knee);
+            // (#4849) One dither per path: here, or in the upscale pass after TAA. The LDR texture is 8-bit, so dithering
+            // only after FXAA or a plain upscale could not undo its banding.
+            glUniform1i(S.locDither, taaRun ? 0 : 1);
+            if (S.upProgRs) glProgramUniform1i(S.upProgRs, S.locUpDither, taaRun ? 1 : 0);
             glUniform1f(glGetUniformLocation(S.prog, "brightnessEV"), S.brightnessEV); // (#1166)
             glUniform1i(glGetUniformLocation(S.prog, "nanDebug"), nanCheck);
             glUniform1i(glGetUniformLocation(S.prog, "coverageOn"), S.coverage ? 1 : 0); // (#2581)
