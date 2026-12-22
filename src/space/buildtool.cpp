@@ -1763,6 +1763,30 @@ void BuildTool_ForgetWorld() { aim = {}; decorHold = {}; BeltTool_ForgetWorld();
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+// (#5373) The hammer gate reads the anvil's job, not its output list ("-" when empty): an empty anvil or a finished piece
+// costs the hammer nothing, and the metal on it asks for its tier.
+TEST(AnvilHammer, TheGateReadsTheJobNotTheOutputList) {
+    UnitTest::EnsureItemDB(); ASSERT_TRUE(Composed_Load());
+    const InvSlot was = inventory.grid()[0];
+    const std::string held = terrainTool.heldTool; const bool creative = terrainTool.creative;
+    const std::string stone = Composed_MakeData("stone");
+    inventory.grid()[0] = InvSlot{ "tool_hammer", 100 }; inventory.grid()[0].data = stone;
+    terrainTool.heldTool = "tool_hammer"; terrainTool.creative = false;
+    Factory::SetRemote(true); // the anvil's view as a joined client gets it (no sim needed)
+    MachineView v; v.valid = true; v.input = "-"; v.output = "-";
+    v.inSlots = { { "", 0 } }; v.inData = { "" };
+    auto strike = [&] { Factory::SetRemoteView({ 5373, 1, 0 }, v); return BuildTool_StrikeAnvil(5373, 1, 0); };
+    EXPECT_EQ(strike(), AnvilStrike::Ok);
+    EXPECT_EQ(inventory.grid()[0].data, stone) << "an empty anvil: no job, no wear";
+    v.output = "iron_ingot x1"; v.outSlots = { { "iron_ingot", 1 } };
+    EXPECT_EQ(strike(), AnvilStrike::Ok);
+    EXPECT_EQ(inventory.grid()[0].data, stone) << "a finished piece waiting is not a job";
+    v.output = "-"; v.outSlots = {}; v.inSlots = { { "steel_ingot", 1 } };
+    EXPECT_EQ(strike(), AnvilStrike::TooWeak) << "a stone hammer on steel";
+    EXPECT_EQ(inventory.grid()[0].data, stone);
+    Factory::SetRemote(false);
+    inventory.grid()[0] = was; terrainTool.heldTool = held; terrainTool.creative = creative;
+}
 // (#3289) The build keys on free decor: camera-relative nudges, 15 / 1 degree turns, carry into cells, yaw wrap.
 TEST(BuildDecor, KeysToFreeTransform) {
     PlayerInput in;
