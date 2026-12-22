@@ -3493,7 +3493,6 @@ TEST(Structures, MeteorCraterSetLoads) { // (#164)
     for (const Loot& L : s.loots) if (L.table == "crater_gifts") gifts = true;
     EXPECT_TRUE(gifts);
 }
-#endif
 
 // (#3861) No site of a tile is drawn within kGateClear of the gate. The control is the same tile on a body with no gate
 // (only "terra" has one), which is what the draw gives without the rule.
@@ -3552,3 +3551,5 @@ TEST(Structures, GateWaitsForAFreePlace) {
     EXPECT_TRUE(info.built) << lastSkip;
     Structures_Reset();
 }
+
+#endif
