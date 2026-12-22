@@ -1,6 +1,6 @@
 ---
 id: terrain.contract-plant-queries
-title: Plants: body-local positions for plantsNear, and what TerrainTool_PlantDrops drops
+title: "Plants: body-local positions for plantsNear, and what TerrainTool_PlantDrops drops"
 kind: contract
 area: terrain
 topics: [plants, trees, coordinates]
