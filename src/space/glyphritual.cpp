@@ -10,7 +10,6 @@
 #include "forbiddenmagic.h" // ForbiddenMagic_Report
 #include "gameui.h"         // GameUI_Toast
 #include "net.h"            // Net_IsAuthority, gNetRole
-#include "playerrecord.h"   // PlayerId_Local
 #include "scene.h"          // Scene
 #include "ritual.h"         // Ritual_All, Ritual_StartLocal, Ritual_NearSite
 #include "burden.h"         // Strain_Add, Burden_BacklashHealth
@@ -38,7 +37,7 @@ void ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, int rings) {
         if (d <= kFactionMemWitnessRadius) ev.witnessCreatures.push_back(Animals_NetId(i));
     }
     if (!onLiving) return;
-    ev.casterId = PlayerId_Local();
+    ev.casterId = LocalSession().netId;
     ev.day = (int)Ritual_GameDay();
     ev.rings = std::max(1, rings);
     ForbiddenMagic_Report(world, caster, ev);

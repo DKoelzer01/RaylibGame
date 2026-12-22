@@ -89,7 +89,7 @@ SCENARIO("magic/glyph-forbidden") {
         c.check("one forbidden cast counted", QuestBook_CountOf("forbidden_cast") == st.casts + 1.0);
         c.gt("the creature flees, s", Animals_FleeTimerOf(id), 0.0);
         FactionMemory* m = ForbiddenMagic_FactionMemoryOf(Animals_FactionOf(id));
-        const PlayerMemory* p = m ? FactionMemory_Find(*m, PlayerId_Local()) : nullptr;
+        const PlayerMemory* p = m ? FactionMemory_Find(*m, LocalSession().netId) : nullptr;
         c.check("its faction remembers the caster", p && p->forbiddenCasts == 1);
         return true;
     });
