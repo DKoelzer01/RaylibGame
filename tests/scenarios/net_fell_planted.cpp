@@ -8,6 +8,7 @@
 #include "terraintool.h"
 #include "treeplants.h"
 #include "trees.h"
+#include "woodspecies.h"
 #include "world.h"
 #include <raymath.h>
 #include <string>
@@ -26,6 +27,7 @@ struct State {
     NetClient bob;
     uint64_t bodyNet = 0, plant = 0;
     Vector3 ground{};
+    std::string log; // the planted species' log item
     double t0 = 0.0, xp0 = 0.0;
     int logs0 = 0, plantLists0 = 0, treeMsgs0 = 0;
     bool skip = false, sent = false;
@@ -96,7 +98,8 @@ SCENARIO("net/fell-planted") {
                 Host_TeleportPlayer(c.world, bob, S.bodyNet, DVec3{ by.x, by.y, by.z }, true);
                 return false;
             }
-            S.logs0 = Host_ItemCount(bob, "log");
+            S.log = WoodSpeciesInfo(SpeciesOfVariant(p.variant)).log;
+            S.logs0 = Host_ItemCount(bob, S.log);
             S.xp0 = Host_TestXpOf(bob, "woodcutting");
             S.plantLists0 = S.bob.plantLists;
             S.treeMsgs0 = S.bob.treePlantMsgs;
@@ -113,7 +116,7 @@ SCENARIO("net/fell-planted") {
         Plant p;
         c.check("the record is gone", gTreePlants.Find(S.bodyNet, S.plant) == nullptr);
         c.check("the tree no longer stands on the host", !c.body->trees->findPlant(S.plant, p));
-        c.gt("bob got logs", Host_ItemCount(bob, "log") - S.logs0, 0);
+        c.gt("bob got logs", Host_ItemCount(bob, S.log) - S.logs0, 0);
         c.gt("bob got woodcutting XP", Host_TestXpOf(bob, "woodcutting") - S.xp0, 0.0);
         NetClient_Disconnect(S.bob);
         return true;
