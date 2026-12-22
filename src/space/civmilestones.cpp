@@ -115,6 +115,7 @@ void CivMilestones_Reset() { nextAt = -1.0; scans.clear(); }
 #include <gtest/gtest.h>
 #include "world.h"
 #include "simclock.h"
+#include <chrono>
 #include <memory>
 
 namespace {
@@ -230,5 +231,27 @@ TEST(CivMilestones, NullPlotAndTombstoneDoNotCrash) {
     CivMilestones_Update(100.0);            // must not crash: null skipped, tombstone unreachable via cells
     EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 0u);
     delete body; Settlers().clear(); ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
+}
+
+// Run with --gtest_also_run_disabled_tests: prints what one scan of a large plot takes, and a reused one.
+TEST(CivMilestones, DISABLED_ScanTiming) {
+    for (const Int3 size : { Int3{32, 16, 32}, Int3{64, 32, 64}, Int3{128, 32, 128} }) {
+        PlotSet set;
+        Plot* plot = set.createAt(1u, {0.0f,0.0f,0.0f});
+        BuildShell(*plot, size.x, size.y, size.z);
+        AddGateDoor(*plot);
+        plot->place(Part{ PartType::Bench, {2,2,2}, 0, 0 });
+        CivMilestones_Reset();
+        const auto t0 = std::chrono::steady_clock::now();
+        const PlotScan first = ScanPlot(*plot);
+        const auto t1 = std::chrono::steady_clock::now();
+        const PlotScan again = ScanPlot(*plot);
+        const auto t2 = std::chrono::steady_clock::now();
+        EXPECT_EQ(first.roles[kRoleWorkshop], 1);
+        EXPECT_EQ(again.roles[kRoleWorkshop], 1);
+        printf("scan %dx%dx%d, %d parts: %.2f ms, reused %.4f ms\n", size.x, size.y, size.z, plot->partCount(),
+               std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(t2 - t1).count());
+    }
+    CivMilestones_Reset();
 }
 #endif

@@ -43,7 +43,7 @@
     task | get vacuum_tube 1      | Craft a vacuum tube
     task | place steam_lab        | Build a steam lab and turn it with a shaft
     task | place borehole_rig     | Set a borehole rig over an ore deposit (32 m down) and turn it with a shaft
-# (#1271) Tier 3's milestone (research; inert until the ladder's step L6): the tier's core research and every line below
+# (#1271) Tier 3's milestone (research; inert until the ladder's step L6): the tier's core research and every TEC line below (the CIV lines are not required)
     milestone | deliver steel_plate 50   | Hand in 50 steel plates at a lab
     milestone | deliver cogwheel 20      | Hand in 20 cogwheels at a lab
     milestone | deliver vacuum_tube 10   | Hand in 10 vacuum tubes at a lab
