@@ -16,11 +16,14 @@ enum class SpellSoundPhase { Windup, Release, Impact };
 std::string SpellSound_Name(SpellSoundPhase phase, int manaKind);  // "spell_impact_fire"; no such kind: "..._none"
 int SpellSound_KindOfToken(int token);                             // the effect token's mana kind, -1 none
 float SpellSound_WindupPitch(int windupMs);                        // stretches the recipe toward the wind-up's length, 0.5..2
-bool SpellSound_ImpactDue(double now, double last);                // false: the same kind's impact sounded just now
+// The repeat limiter. True, and `last` = now: the sound is audible and `gap` seconds passed since `last` (or the clock went
+// back). An inaudible one leaves `last` alone, so it can't silence a nearby one.
+bool SpellSound_Take(double now, double& last, double gap, bool audible);
 
 void SpellSounds_Windup(int manaKind, int windupMs);               // the local caster's own
 void SpellSounds_Release(int manaKind);                            // the local caster's own
 void SpellSounds_Impact(const std::string& code, const Planetoid& body, Vector3 local); // an effect `code` landing there
+void SpellSounds_Fizzle(const DVec3& spot);                       // essence spilled at an outlet
 void SpellSounds_Cue(const char* name, Sfx fallback, float volume = 1.0f, float fallbackPitch = 1.0f);
 
 #endif

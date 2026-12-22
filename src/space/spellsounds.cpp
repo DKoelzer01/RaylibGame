@@ -22,7 +22,15 @@ float SpellSound_WindupPitch(int windupMs) {
     return windupMs <= 0 ? 1.0f : std::clamp(kSpellWindupSeconds * 1000.0f / windupMs, 0.5f, 2.0f);
 }
 
-bool SpellSound_ImpactDue(double now, double last) { return now < last || now - last >= 0.08; } // GUESS: one a volley
+bool SpellSound_Take(double now, double& last, double gap, bool audible) {
+    if (!audible || (now >= last && now - last < gap)) return false;
+    last = now;
+    return true;
+}
+
+namespace {
+bool InEarshot(const DVec3& at) { return AudioDistanceGain((float)(at - Audio_GetListener().pos).length(), {}) > 0.0f; }
+}
 
 void SpellSounds_Windup(int manaKind, int windupMs) {
     const int s = Audio_Sound(SpellSound_Name(SpellSoundPhase::Windup, manaKind).c_str());
@@ -40,10 +48,17 @@ void SpellSounds_Impact(const std::string& code, const Planetoid& body, Vector3 
     const int s = Audio_Sound(name.c_str());
     if (s < 0) return;
     static std::map<int, double> last; // by sound
-    const double now = GetTime();
-    if (const auto it = last.find(s); it != last.end() && !SpellSound_ImpactDue(now, it->second)) return;
-    last[s] = now;
-    Audio_PlaySoundAt(s, body.toWorldD(DVec3(local)), AudioBus::Effects, AudioPriority::Normal);
+    const DVec3 at = body.toWorldD(DVec3(local));
+    if (!SpellSound_Take(GetTime(), last.try_emplace(s, -1e9).first->second, 0.08, InEarshot(at))) return; // GUESS: one a volley
+    Audio_PlaySoundAt(s, at, AudioBus::Effects, AudioPriority::Normal);
+}
+
+void SpellSounds_Fizzle(const DVec3& spot) {
+    // Every leaking outlet spills each 0.5 s tick with the same PCM: one hiss for all of them. GUESS: 1.45, so the third tick passes.
+    static double last = -1e9;
+    if (!SpellSound_Take(GetTime(), last, 1.45, InEarshot(spot))) return;
+    if (const int s = Audio_Sound("essence_fizzle"); s >= 0) Audio_PlaySoundAt(s, spot, AudioBus::Machines, AudioPriority::Low, 0.6f);
+    else Audio_PlayAt(Sfx::Dig, spot, 0.25f, 2.2f); // the old engine: a short high hiss
 }
 
 void SpellSounds_Cue(const char* name, Sfx fallback, float volume, float fallbackPitch) {
@@ -74,8 +89,16 @@ TEST(SpellSounds, WindupPitchAndImpactSpacing) {
     EXPECT_FLOAT_EQ(SpellSound_WindupPitch(350), 2.0f);
     EXPECT_FLOAT_EQ(SpellSound_WindupPitch(2000), 0.5f);
     EXPECT_FLOAT_EQ(SpellSound_WindupPitch(0), 1.0f);
-    EXPECT_FALSE(SpellSound_ImpactDue(10.01, 10.0));
-    EXPECT_TRUE(SpellSound_ImpactDue(10.1, 10.0));
-    EXPECT_TRUE(SpellSound_ImpactDue(0.0, 10.0));
+}
+
+TEST(SpellSounds, RepeatLimiter) {
+    double last = -1e9;
+    EXPECT_FALSE(SpellSound_Take(10.0, last, 1.45, false)); // out of earshot: not recorded
+    EXPECT_TRUE(SpellSound_Take(10.0, last, 1.45, true));
+    EXPECT_FALSE(SpellSound_Take(10.5, last, 1.45, true));
+    EXPECT_FALSE(SpellSound_Take(11.0, last, 1.45, true));
+    EXPECT_TRUE(SpellSound_Take(11.5, last, 1.45, true));
+    EXPECT_TRUE(SpellSound_Take(0.0, last, 1.45, true));    // the clock went back
+    EXPECT_DOUBLE_EQ(last, 0.0);
 }
 #endif
