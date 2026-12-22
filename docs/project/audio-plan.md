@@ -22,13 +22,17 @@ One API, `src/engine/audio.h`, two engines. The old one is the default: procedur
 - Voice chat reversed into scope 2026-12-08 (#3134 voice chat): proximity voice between players, talking to NPCs by voice (#3135 talk to NPCs), TTS and speech-to-text on the in-engine model runtime (#3104 model runtime). No GPL engines: Piper ruled out (#3085 NPC voices).
 - No text pop-ups narrating events (#4024 remove event toasts; ruling 2026-12-12): creature and combat events read by seeing them, hearing them and Subtitles captions.
 - Every important sound gets a matching visual cue (#1017 accessibility baseline).
-- `RAYLIBGAME_AUDIO_V2` becomes the default once E1-E3 (audit, machine cues, captions) have merged and a capture sounds right (user, 2026-12-11, #1003 comment); otherwise the v2 default is the user's call.
+- `RAYLIBGAME_AUDIO_V2` becomes the default once E1-E3 have merged and a capture sounds right (user, 2026-12-11, #1003 comment); otherwise the v2 default is the user's call. The gate:
+  - E1: procedural-sound registry audit (#3864) - done.
+  - E2: machine cues - done (#4211 machine hum work rate, #4305 joined clients hear it).
+  - E3: the #4024 remainder - event toasts replaced by captions.
+  - The capture that must sound right: the user listening live in a playtest.
 
 ## What is open (issues labelled audio)
 
 - #1020 (Steam Audio occlusion, reverb, HRTF + adaptive music) - Tracking, P2; integration on staging; what closes it is not stated.
 - #3206 (generated-PCM source in the mixer, positional, for TTS and voice chat) - Ready, P1; no call plays generated PCM today; the pieces voice builds on.
-- #4024 (remove creature and combat event toasts; caption only through Subtitles) - open, bug; slices merged (PRs #4073, #4081, #4098); the creature-event toasts in `src/space/animals.cpp` now read by caption; what is left (scenarios per event family, the issue's other files) is not checked here.
+- #4024 (remove creature and combat event toasts; caption only through Subtitles) - open, bug; slices merged (PRs #4073, #4081, #4098); the creature-event toasts in `src/space/animals.cpp` now read by caption; meteor, landing, overheat, shade and fishing events also read by caption; scenarios per event family are not written.
 - #3134 (proximity voice chat: positional, Opus codec, mute and block tools) - Backlog, L; in scope since 2026-12-08; engine fit (bus, positional voices, network messages) not designed.
 - #3085 (NPC voices by local TTS, spoken commands by STT, optional) - Backlog; Piper ruled out (no GPL engines); runs on the model runtime (#3104 model runtime).
 - #1987 (biome variants 11: variant names in the UI and ambience overrides) - Backlog, P2; audio part: per-variant `ambience.txt` / `music.txt` overrides.
@@ -43,7 +47,7 @@ One API, `src/engine/audio.h`, two engines. The old one is the default: procedur
 ## Proposed order
 
 1. #4024 (remove event toasts): finish the remainder; captions replace narration; part of the E1-E3 set gating the v2 default.
-2. The E1-E3 audit (machine cues, captions; #1003 audio plan) and a playtest capture; then the v2 default ruling.
+2. After E3 (#4024): the user listens live in a playtest; then the v2 default.
 3. #3206 (generated-PCM source): prerequisite for everything voice.
 4. #3134 (voice chat): design bus, positional voices and network messages; then build with mute and block tools.
 5. #3085 (NPC voices, spoken commands) after #3206 (generated-PCM source) and the model-runtime work.
@@ -54,5 +58,4 @@ One API, `src/engine/audio.h`, two engines. The old one is the default: procedur
 ## Open questions
 
 - What does #1020 (Steam Audio and adaptive music) still need before it closes? Its sources do not say.
-- Which issues or PRs are E1-E3 (audit, machine cues, captions) from the 2026-12-11 #1003 comment? No numbers found in the repo or an issue search.
 - design/audio.md (audio design) keeps a build-status table dated 2026-12-08; this file is the status and roadmap going forward; keep them in step.
