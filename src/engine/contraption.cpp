@@ -787,7 +787,7 @@ TEST(Contraption, APlotWithALiftedLoadCannotLeave) {
 TEST(Contraption, ALiftedBodyIsPosedOnASpinningParentBeforeTheStep) {
     Rig r;
     ASSERT_TRUE(r.assemble());
-    r.body->spin = { 0.0f, 30.0f, 0.0f };
+    r.body->spin = { 30.0f, 0.0f, 0.0f }; // about x: the plot stands at the y pole
     r.run(30);
     const Planetoid* v = Planetoid::findNet(r.record().vehicleNetId);
     ASSERT_NE(v, nullptr);
