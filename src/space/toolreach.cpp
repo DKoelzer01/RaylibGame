@@ -26,8 +26,8 @@
 
 namespace {
 
-// Class/material pairs with no head part to be had; a listed one that becomes reachable fails the test.
-const std::set<std::string> kNoSuchTool = {};
+// Class/material pairs with no head part item (bronze has no shovel or hoe); a listed one that can be made fails the test.
+const std::set<std::string> kNoSuchTool = { "bronze tool_shovel", "bronze tool_hoe" };
 
 std::vector<std::string> ToolAndWeaponClasses() {
     std::vector<std::string> out;
