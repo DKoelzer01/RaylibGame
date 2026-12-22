@@ -187,6 +187,8 @@ namespace {
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
+        // (#4758) SyncIndex is on the streaming lane: it can overtake the Welcome (lane 0), so it waits for it.
+        if (c.state == NetClient::State::AwaitingWelcome && kind == NetMsg::SyncIndex) { c.syncHeld.push_back(m); return; }
         if (c.syncHold && (kind == NetMsg::SyncIndex || kind == NetMsg::SyncData || kind == NetMsg::SyncDone || kind == NetMsg::Plants || kind == NetMsg::FarmFields || kind == NetMsg::Claims)) { c.syncHeld.push_back(m); return; } // (#776; #335: plants and fields need the bodies too)
         NetReader r(m.data.data() + (m.data.empty() ? 0 : 1), m.data.empty() ? 0 : m.data.size() - 1);
         switch (kind) {
@@ -781,7 +783,7 @@ void NetClient_Update(NetClient& c) {
         for (const MsgInventoryDelta& d : c.pendingInventory) ApplyInventoryDelta(*c.inventory, d);
         c.pendingInventory.clear();
     }
-    if (!c.syncHold && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
+    if (!c.syncHold && c.state != NetClient::State::AwaitingWelcome && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
         std::vector<NetMessage> held;
         held.swap(c.syncHeld);
         for (const NetMessage& m : held) OnMessage(c, m);
@@ -1587,6 +1589,20 @@ TEST(NetClientWelcome, JoinedClientTakesTheWelcomesDifficulty) {
     EXPECT_EQ(c.state, NetClient::State::Joined);
     EXPECT_EQ(worldDifficulty, 2);
     gNetRole = savedRole; worldDifficulty = savedDiff;
+}
+// (#4758) A SyncIndex page that arrives before the Welcome (its own lane) is kept and handled once joined.
+TEST(NetClientWelcome, ASyncIndexThatOvertakesTheWelcomeIsNotLost) {
+    NetClient c; c.state = NetClient::State::AwaitingWelcome;
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    MsgSyncIndex x; x.snapshot = 7; x.page = 0; x.pages = 2; x.total = 1; // (one page of two: no SyncWant yet)
+    deliver(x);
+    EXPECT_EQ(c.syncHeld.size(), 1u);
+    deliver(MsgWelcome{});
+    ASSERT_EQ(c.state, NetClient::State::Joined);
+    NetClient_Update(c); // (no transport here: it replays what was held, then finds the link gone)
+    EXPECT_TRUE(c.syncHeld.empty());
+    EXPECT_EQ(c.syncSnapshot, 7u);
+    EXPECT_EQ(c.syncPagesGot, 1);
 }
 #endif
 
