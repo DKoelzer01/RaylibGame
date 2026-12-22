@@ -3926,6 +3926,7 @@ TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {
     EXPECT_EQ(ProjectileDamage(spear, {}).type, DamageType::Pierce);
     EXPECT_EQ(ProjectileDamage(dart, {}).type, DamageType::Pierce);
     EXPECT_EQ(ProjectileDamage(dart, {}).kind, DamageKind::Projectile);
+    EXPECT_EQ(ProjectileDamage(dart, {}).shot, 3) << "(#3907) the shot is named";
 }
 // (#3355) The elite roll survives a save/load: the id is written, read back and kept within the table.
 TEST(AnimalElite, SaveRoundTrip) {
