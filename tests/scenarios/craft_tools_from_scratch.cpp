@@ -113,7 +113,7 @@ SCENARIO("craft/tools-from-scratch") {
         if (!begun) {
             inventory.clear();
             inventory.add("stone", 8); inventory.add("oak_planks", 4); inventory.add("fibre", 4);
-            inventory.noteObtained("stone", 1.0);
+            inventory.noteObtained("stone_axe_head", 1.0); // knapped before: the axe's cell is shown
             PtAct_Begin({ "craft", "stone_axe", "", 1 }); // head, handles and binding planned, then assembled
             begun = true;
         }
