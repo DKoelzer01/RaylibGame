@@ -523,6 +523,7 @@ struct MsgPartRequest {
     uint64_t body = 0;                // NetId
     uint32_t plot = 0;                // 0: place into a new plot at `anchor`
     float anchor[3] = { 0, 0, 0 };    // the new plot's body-local anchor (exact floats: the plot frame is built from them)
+    float facing[3] = { 0, 0, 0 };    // (#5128) the new plot's heading, a body-local unit vector; all zero: the cardinal frame
     NetPart part;                     // Place
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 1;               // Form (written only for it)
@@ -538,6 +539,7 @@ struct MsgPlotEdit {
     uint64_t body = 0;
     uint32_t plot = 0;
     float anchor[3] = { 0, 0, 0 };    // NewPlot
+    float facing[3] = { 0, 0, 0 };    // NewPlot (#5128)
     NetPart part;                     // Place
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 0;               // Form: 1 formed, 0 unformed (written only for it)
