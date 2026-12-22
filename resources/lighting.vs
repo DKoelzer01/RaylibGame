@@ -14,7 +14,7 @@ layout(location = 10) in vec4 arenaRow1;
 layout(location = 11) in vec4 arenaRow2;
 layout(location = 12) in vec4 arenaTexOrigin;
 layout(location = 13) in vec4 arenaClip;
-layout(location = 7) in uint arenaCode;       // arena: the triangle's 3 palette slots (bits 0-11) + this corner (12-13) + under ground (14, #4881) (#480)
+layout(location = 7) in uint arenaCode;       // arena: the triangle's 3 palette slots (bits 0-11) + this corner (12-13) + under ground or a roof (14, #4881) (#480)
 layout(location = 15) in uvec4 arenaPalette;  // arena: the chunk's 16 material ids, a byte each
 
 // Set by DrawMesh() from the material's shader locations
@@ -41,7 +41,7 @@ out vec3 fragChunkPos;     // chunk-local position (overlap clipping)
 centroid out float fragSky;  // 1 = open to the sky, 0 = buried (scales sunlight). Centroid (#402): with MSAA, samples past a triangle edge
                             // extrapolated it below 0 (negative light, NaN through the gamma pow)
 centroid out float fragOcclusion; // #132 (centroid: as fragSky)
-centroid out float fragUnder;     // (#4881) 1: over 2 m under the original surface (terrain arena only)
+centroid out float fragUnder;     // (#4881) 1: over 2 m under the original surface or under a built roof (terrain arena only)
 out vec2 fragCanopy;       // planets: distant forest canopy cover (x) and latitude (y)
 flat out float fragClimate; // planets: the packed climate (2 + temperature step + moisture), per triangle (#254)
 out float fragOreKind;     // planets: which ore (1 + kind) / 256, 0 none (#1466)

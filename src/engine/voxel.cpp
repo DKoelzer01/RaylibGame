@@ -5668,7 +5668,8 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                     out.occlusion[v] = std::clamp(occ / 7.0f, 0.0f, 1.0f);
                 }
                 if (roofOpen < 1.0f) out.occlusion[v] = std::max(out.occlusion[v], 1.0f - roofOpen); // (#908) also with RAYLIBGAME_AO=0
-                if (underGround) out.occlusion[v] += 2.0f; // (#4881) terrainarena.cpp takes it back out into the code's bit 14
+                // (#4881) No sun in Minimal under ground or a built roof (not by the occlusion: the foot of a wall is in the open sun).
+                if (underGround || (planetField && roofOpen < 0.3f)) out.occlusion[v] += 2.0f; // terrainarena.cpp takes it back out into the code's bit 14
                 if (m == VoxelMaterial::Ore) {
                     // Which ore (the shader's ore table, ores.txt): 1 + kind, over 256 (#1466: was over 8, at most 7 kinds).
                     if (const auto* pfo = dynamic_cast<const PlanetField*>(&field)) {

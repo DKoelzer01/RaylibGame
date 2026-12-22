@@ -1161,6 +1161,19 @@ int Plot::partAt(Int3 c) const {
     return it == cells.end() ? -1 : it->second.part;
 }
 
+// (#4881) Minimal gives a face no direct sun when the terrain buries its cell (about 6.4 m under the original surface) or a
+// block stands straight up within 8 m of `from`, the cell it looks into. Walls and corner occlusion don't count. Packed into
+// the sun's texcoord as +2 (parts.vs takes it out).
+static float SunShutPack(const Plot& plot, Int3 from, float terrainSky) {
+    bool shut = terrainSky < 0.45f;
+    for (int dy = 0; dy < 16 && !shut; ++dy) {
+        auto it = plot.cells.find(Int3{ from.x, from.y + dy, from.z });
+        if (it == plot.cells.end()) continue;
+        shut = PartBlocksSky(plot.parts[it->second.part]);
+    }
+    return shut ? 2.0f : 0.0f;
+}
+
 void Plot::touchSection(Int3 key) {
     Section& s = sections[key];
     if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
@@ -1209,7 +1222,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
                 any = micro.count({ x, y, z }) > 0;
     if (!any) return false; // nothing of this section holds bits: the caller leaves the input alone
     out.key = key;
-    out.cells.clear(); out.masks.clear(); out.sky.clear();
+    out.cells.clear(); out.masks.clear(); out.sky.clear(); out.sunShut.clear();
     // The section's cells plus the ring around them: a face on the section's edge is culled against a neighbour's cell.
     for (int x = lo - 1; x <= hi; ++x)
         for (int y = key.y * kSectionCells - 1; y <= (key.y + 1) * kSectionCells; ++y)
@@ -1242,6 +1255,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
             if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), s);
         }
         out.sky[c] = std::min(s, microCellSky(c)); // (#3405 M12) the terrain's sky, dimmed by what the plot's own parts leave open
+        if (SunShutPack(*this, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
     }
     return true;
 }
@@ -1618,7 +1632,17 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             return std::min(cellSky, total > 0.0f ? open / total : 1.0f);
         };
         size_t emitted = pos.size() / 3;
-        auto pushSky = [&](float fs) { for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); } emitted = pos.size() / 3; };
+        // (#4881) The cell a face looks into (its own cell counts as open: the march starts above it).
+        auto sunPack = [&](Vector3 faceMid, Vector3 n) {
+            const Vector3 q = Vector3Add(faceMid, Vector3Scale(n, 0.5f));
+            Int3 from{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
+            if (from == c) ++from.y;
+            return 1.0f - cellSky + SunShutPack(*this, from, cellSky);
+        };
+        auto pushSky = [&](float fs) { // vertices without a face of their own
+            for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); }
+            emitted = pos.size() / 3;
+        };
         // (#922) Per vertex (a little in from the corner, toward the face's middle), so the light grades smoothly across the
         // 0.5 m faces instead of stepping; corners shared by faces with the same normal are probed once.
         // (#926) A corner's value = the mean of the probes from the middles of the (up to 4) cell faces in its plane around
@@ -1659,6 +1683,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             const bool axis = fabsf(fabsf(n.x) + fabsf(n.y) + fabsf(n.z) - 1.0f) < 1e-3f; // an axis-aligned face
             const Vector3 t1 = fabsf(n.x) > 0.5f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
             const Vector3 t2 = Vector3CrossProduct(n, t1);
+            const float sunY = sunPack(faceMid, n); // (#4881)
             for (size_t v = emitted; v < pos.size() / 3; ++v) {
                 const Vector3 vp = { lo.x + pos[3 * v] / kCellSize, lo.y + pos[3 * v + 1] / kCellSize, lo.z + pos[3 * v + 2] / kCellSize }; // (pos is in metres; the probes work in cells)
                 float fs = 0.0f;
@@ -1675,7 +1700,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                 }
                 fs = k > 0 ? fs / k : probeAt(faceMid, n);
                 fs *= cornerAo(vp, faceMid, n); // (#933)
-                sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky);
+                sky.push_back(1.0f - fs); sky.push_back(sunY);
             }
             emitted = pos.size() / 3;
         };

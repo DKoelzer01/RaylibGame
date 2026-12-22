@@ -10,7 +10,7 @@ in vec3 fragLocalNormal;
 in vec3 fragChunkPos;   // chunk-local (overlap clipping)
 centroid in float fragSky;       // 1 = open to the sky, 0 = buried (caves, deep pits); centroid: #402
 centroid in float fragOcclusion; // short-range ambient occlusion (#132): 0 open .. 1 enclosed
-centroid in float fragUnder;     // (#4881) 1: over 2 m under the original surface
+centroid in float fragUnder;     // (#4881) 1: over 2 m under the original surface or a built roof
 in vec2 fragCanopy;     // planets: forest canopy cover and latitude (painted in beyond the real trees)
 flat in float fragClimate; // the packed climate, per triangle (#254: interpolated, it striped the biome tints)
 in float fragOreKind;   // planets: which ore, (1 + kind) / 256 (0 none)
@@ -513,9 +513,9 @@ void main()
             // the occluding rock lies beyond the shadow map), and the planet itself (the night side,
             // at any distance): no sun if the ray toward it enters the occluder sphere, or starts inside.
             shadow = shadowFactor(fragPosition, geomNormal, l) * fragSky;
-            // (#4881) Minimal: cave mouths (sky <= ~0.6), built roofs (their share is in fragOcclusion, #908) and whatever is under
-            // the original surface (caves, pits, shafts, however open) stay dark
-            shadow *= sunGate(fragSky, 0.55, 0.85) * sunGate(1.0 - fragOcclusion, 0.1, 0.5) * sunGate(1.0 - fragUnder, 0.0, 1.0);
+            // (#4881) Minimal: cave mouths (sky <= ~0.6) and whatever is under a built roof or the original surface (caves,
+            // pits, shafts, however open: fragUnder) stay dark. Corner occlusion does not gate the sun.
+            shadow *= sunGate(fragSky, 0.55, 0.85) * sunGate(1.0 - fragUnder, 0.0, 1.0);
             if (sunOccluder.w > 0.0) {
                 vec3 oc = fragPosition - sunOccluder.xyz;
                 float b = dot(oc, l), c = dot(oc, oc) - sunOccluder.w * sunOccluder.w;
