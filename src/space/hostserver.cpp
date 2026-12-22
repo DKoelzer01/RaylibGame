@@ -1323,6 +1323,9 @@ namespace {
             if (ClaimBlocks(session, b, ground)) { const std::string why = ClaimRefusal(b, ground); refuse(why.c_str()); return; } // (#343)
             std::string why;
             if (a.action == 2 && a.seed == "sapling") { // (#5305) a joined player plants a tree; TreePlants carries the record out
+                uint64_t id = 0; Vector3 at{}; // the record snaps to its cell's ground: that point must not be claimed either
+                const auto* pf = dynamic_cast<const PlanetField*>(b->field.get());
+                if (pf && b->edits && PlantedLocate(*pf, *b->edits, ground, id, at) && ClaimBlocks(session, b, at)) { const std::string claimed = ClaimRefusal(b, at); refuse(claimed.c_str()); return; }
                 if (!TerrainTool_PlantSaplingFor(rm.inventory, *b, ground, &why)) { refuse(why.c_str()); return; }
                 SendChangedItems(conn, rm.inventory, before);
                 return;

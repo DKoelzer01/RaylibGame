@@ -132,7 +132,7 @@ void TerrainTool_PlantRemoved(Planetoid& p, uint64_t plantId, double when, bool 
 // (#4325 S2) Plant a sapling from `inv` on the soil at a body-local ground point (the crosshair's hit): the tile's cell gets a record
 // in gTreePlants (variant rolled from the nearby wild trees' species, planted now) and the tree grows from there. Refused (why:
 // the toast text, nothing consumed) when none is carried, the ground is not grass or dirt, the cell is built over or too close to
-// another plant, or when joined as a client (the host plants; the net message is a later slice).
+// another plant.
 class Inventory;
 // Joined (#5305): sends gSaplingRequest and leaves `inv` alone; true means requested (a refusal comes as chat).
 bool TerrainTool_PlantSaplingFor(Inventory& inv, Planetoid& body, Vector3 localGround, std::string* why = nullptr);

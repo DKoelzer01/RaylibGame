@@ -2,6 +2,7 @@
 // messages reach the client, and the feller gets logs and Woodcutting XP as for a wild tree.
 // Then he plants the dropped sapling from his side (#5305).
 #include "scenario.h"
+#include "claims.h"
 #include "hostserver.h"
 #include "netclient.h"
 #include "net.h"
@@ -31,6 +32,7 @@ struct State {
     std::string log; // the planted species' log item
     double t0 = 0.0, xp0 = 0.0;
     int logs0 = 0, plantLists0 = 0, treeMsgs0 = 0, saplings0 = 0;
+    uint32_t claim = 0;
     bool skip = false, sent = false;
 } S;
 void UpdateAll() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
@@ -119,6 +121,45 @@ SCENARIO("net/fell-planted") {
         c.check("the tree no longer stands on the host", !c.body->trees->findPlant(S.plant, p));
         c.gt("bob got logs", Host_ItemCount(bob, S.log) - S.logs0, 0);
         c.gt("bob got woodcutting XP", Host_TestXpOf(bob, "woodcutting") - S.xp0, 0.0);
+        S.sent = false;
+        return true;
+    });
+    s.step("a claim on the cell's ground refuses a sapling asked for just outside it (#5305)", 30.0, [](ScenarioCtx& c) {
+        if (S.skip || S.plant == 0) return true;
+        UpdateAll();
+        const uint32_t bob = S.bob.welcome.session;
+        if (!S.sent) {
+            const Vector3 up = Vector3Normalize(S.ground);
+            const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
+            const Vector3 north = Vector3CrossProduct(up, east);
+            Vector3 beside{};
+            float off = 0.0f;
+            for (int i = 0; i < 8 && off == 0.0f; ++i) { // a point beside the cell's ground that snaps to the same cell
+                const float a = (float)i * PI / 4.0f;
+                const Vector3 at = Vector3Add(S.ground, Vector3Add(Vector3Scale(east, 0.3f * cosf(a)), Vector3Scale(north, 0.3f * sinf(a))));
+                uint64_t id = 0; Vector3 ground{};
+                if (PlantedLocate(*c.field, *c.body->edits, at, id, ground) && id == S.plant) { beside = at; off = 0.3f; }
+            }
+            if (!c.check("a second point in the same cell", off > 0.0f)) return true;
+            std::string why;
+            S.claim = Claims_Make(77, 1, c.body->name, S.ground, off * 0.5f, 1, why);
+            if (!c.check(TextFormat("another team claims the cell's ground (%s)", why.c_str()), S.claim != 0)) return true;
+            c.check("the asked point is outside the claim", Claims_At(c.body->name, beside) == nullptr);
+            S.saplings0 = Host_ItemCount(bob, "sapling");
+            S.bob.chat.clear();
+            NetClient_PlantAction(S.bob, 2, S.bodyNet, 0, beside, "sapling");
+            S.sent = true;
+            S.t0 = c.t;
+            return false;
+        }
+        c.waitingFor("the claim's refusal");
+        bool refused = false;
+        for (const MsgChat& m : S.bob.chat) refused = refused || m.text.find("claimed") != std::string::npos;
+        if (!refused && !gTreePlants.Find(S.bodyNet, S.plant) && c.t - S.t0 <= 5.0) return false;
+        c.check("bob is told the land is claimed", refused);
+        c.check("nothing was planted", gTreePlants.Find(S.bodyNet, S.plant) == nullptr);
+        c.eq("bob keeps his sapling", Host_ItemCount(bob, "sapling"), S.saplings0);
+        Claims_Remove(S.claim);
         S.sent = false;
         return true;
     });
