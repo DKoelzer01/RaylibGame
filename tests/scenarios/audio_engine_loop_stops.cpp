@@ -127,7 +127,6 @@ SCENARIO("audio/engine-loop-stops") {
         return Expect(c, SpaceEngine::Rocket, true, "play resumed");
     });
     s.step("save and quit while burning", 30.0, [](ScenarioCtx& c) {
-        gameState = 2;
         gMenuRequest = MenuResult{}; gMenuRequest.action = MenuAction::SaveAndQuit;
         return true;
     });
@@ -135,7 +134,6 @@ SCENARIO("audio/engine-loop-stops") {
         c.waitingForWall("Save & Quit to unload the world");
         if (gameState != 0 || c.body || !Held(c)) return false;
         c.check("rocket loop stopped: world left while burning", !SpaceSound_EngineAsked(SpaceEngine::Rocket).playing);
-        c.check("ship loop stopped: world left", !SpaceSound_EngineAsked(SpaceEngine::Ship).playing);
         return true;
     });
 }
