@@ -1379,7 +1379,8 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 
 ## Terrain restart (user, 2026-12-11 design review, #2516 (surface terrain as one model), #2070 (caves reach the mantle))
 
-- **Two plans:** the surface model and the caves stay separate plans, joined at cave mouths.
+- **Two plans:** the surface model and the caves stay separate plans, joined at cave mouths. *(superseded by the user,
+  2026-12-22: one plan, see "One terrain model")*
 - **Restart by audit:** an investigate delegate checks the 2026-11-29 plan against staging (stuck steps #2522, #2524,
   the cave blocker #2025) and returns build envelopes; terrain then becomes coordinator-1's main line after its open
   fluid, lake-test and gates tasks.
@@ -1591,6 +1592,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   fallback). Adaptive music's danger level also follows combat and player damage, on the existing creature curve; the
   user tunes it in playtest. #1020 closes on the headless `audio_directions` scenario and unit tests, with no dedicated
   playtest.
+  Superseded 2026-12-22 for the fallback only: the own ray stays, see "Sound occlusion keeps its own fallback ray" below.
 - **#4235 / #3797 (research unlocks):** add explosives. gunpowder, blasting_charge, dynamite, tnt_charge and detonator
   become real items with recipes and blast gameplay (a feature with its own plan; tier costs proposed as GUESS).
 - **Lockstep water (epic 139, #333):** between the roughly 1/s host stamps a joined client's water sim runs on its own clock
@@ -1731,6 +1733,14 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   "unsimulated" water. A test asserts that water never touches a site edge.
 - **Hashes (Planner):** single-site scenes keep today's pinned hashes. A multi-site state hash is a new definition:
   sites fold in a deterministic order and the result is independent of the thread count.
+- **Films under 5 mm evaporate (Planner, 12-21, within the 12-12 evaporation ruling; GUESS):** `kFilmDryUm` went from 1 to
+  5 mm because a sheet spread on flat ground stalls up to 4.5 mm deep. 5 mm is the cap: a deeper stall is reported, not
+  covered by raising it. Still, unfed columns only, at 10 um/s; the cause of the stall is #5320.
+  - **"Fed" means water moved (Planner, GUESS, 12-22):** 1 um or more through one of the column's faces in the window. A
+    velocity alone does not count, because a stalled sheet keeps one for ever.
+  - **A film beside a fed wet neighbour stays (Planner, GUESS, 12-22):** otherwise the rim of a small running source dries.
+  - **Accepted for now (Planner, 12-22):** a lake on a bank flatter than about 5 mm/m slowly loses water, at most about 1 mm
+    of level an hour, because only one shore column is protected. #5347; measured again after #5334 (true ground height).
 
 ## Ruins: ground mounds inside worn ruins (user, 2026-12-18, #3244 (building generator v2), PR #3340)
 - Ruins with wear >= 0.35 get ground mounds inside their rooms (design note section 5.4), so they read as old and buried.
@@ -1773,6 +1783,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 ## Frame-rate targets per tier (user, 2026-12-21 00:17 CST)
 - **Budget tier** (laptop with integrated graphics; measured on deweyserver's Intel UHD 630): 30-60 fps, so a
   frame mean of 33 ms at most, 16.7 ms as the stretch goal.
+  *(At minimum settings the target is now a 28 ms mean: "Lower presets" entry of 2026-12-21, evening, below.)*
 - **Mid tier** (the old minimum: 4 GB VRAM, 16 GB RAM, a 4-core/8-thread CPU; measured on devbox's RTX 2080 SUPER
   on a pinned EPYC NUMA node): 200 fps, so a frame mean of 5 ms.
 - Judged at -O3 on the full-game perf suite (`claude-media/notes/perf/2026-12-20-fullgame-suite-v2-plan.md`).
@@ -1959,6 +1970,14 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   menu row. Low turns bloom off; render scale stays a manual setting.
 - Rejected: a row that bundles only today's settings, and putting the new knobs straight into presets.
 
+## Lower presets: slower far shadows, a Minimal shadow level, 28 ms and a 30 FPS lock (user, 2026-12-21, evening, #4881, #4888)
+- **Shadows**, the user's words: "Distant shadow updates could be every other frame or every 3rd/4th frame on lower
+  presets if needed; I imagine for minimum specs, a shadows "Off/Minimal" option would be best that keeps only the bare
+  minimum lighting required, and at lowest detail we can get away with". For lower presets only, this replaces the
+  advice under terrain cost (#1610) to avoid the every-other-frame cascade.
+- **Budget target:** a frame mean of 28 ms at minimum settings (it was 33 ms), with a 30 FPS lock at minimum settings.
+- **Order of work:** far shadows first, then terrain detail selection while flying.
+
 ## Subagent slot pool recovers one step per 10 minutes (user, 2026-12-21)
 - After a load peak the slot pool climbs back one step per 10 minutes of lower load (it was 30).
 
@@ -1980,3 +1999,111 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
 - If it passes: PRs run the affected tests with drawing tests on the MI25; nightly runs smoke tests on the MI25 and the
   regression tests that need no GPU; the weekly Thursday run is the full regression on both AMD and NVIDIA, including
   speed and image checks.
+
+## Synergy perks, guardian key, night hunters (user, 2026-12-21, 20:36 CST, #3362, #3669)
+- #3362: three data-only synergy perks first, each on when both skills are 30+: Phalanx (polearms + shields),
+  Juggernaut (blunt + armour), Skirmisher (knives + thrown). Riposte would come next. Numbers are GUESS.
+- #3669: the guardian key drops from rare elites and dungeon bosses.
+
+## Audio #1987: starting choices, to be judged in a listening playtest (user, 2026-12-21)
+- (1) Low oxygen: a two-tone at 25%, every 10 s; critical below 10%.
+- (2) No low-stamina breathing sound until there is a CC0 recording.
+- (3) Magic and alchemy machines: fire hum for the cauldron, one new shimmer loop for the rest.
+- (4) Spells: three recipes (wind-up, release, impact), varied by mana kind.
+- (5) Passive wildlife: two new voices (grazer, fowl), rare idle calls.
+- (6) Settlers: no idle call; a neutral hurt/death voice until #3085.
+- (7) Footfalls: large creatures only.
+- (8) Discovery sting: first landing on a body, first ruin or dungeon, new magic discovery.
+- (9) Rocket engine: rumble plus hiss loop, volume by throttle; the vacuum muffle applies.
+- (10) Ship: the same loop family, quieter and higher.
+- A recording is added only after its licence is checked, with its source named in the PR.
+
+## Water: S0 order, GPU particles, caves (user, 2026-12-21, 22:33-23:18 CST, #4176, #4210)
+Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
+- **S0 first gets its data right:** true ground height under 2D water (#5334), then several water levels per column
+  (#5335), before more work on connecting S0 to the game. Its speed gate must also run on the hybrid, not only the 2D grid.
+- **GPU particle prototype (#5064) starts now,** no longer after #5000. This replaces that part of D4 (2026-12-20). The
+  CPU speed-ups #5060, #5061, #5062, #4902 and the particle half of #4906 are parked meanwhile.
+- **Low-end machines may run without particles,** S0 only. This replaces "CPU default on the budget tier" (D4). S0 must
+  look finished without particles.
+- **What particles show:** falls, jets, splashes and breaches, and also a layer along shores.
+- **Pushes on the player come from S0** on every machine; particles are only visual. This replaces the capped particle
+  push of variant B (2026-12-17).
+- **Caves and upper floors:** calm or flooded ones are layered 2D, falling or splashing water is 3D. This confirms the
+  2026-12-15 ruling; the 2026-12-13 rejection of caves as layered columns no longer applies.
+- **S0 keeps 1 m cells.** Before the old water (0.25 m cells) is removed, a half-metre ditch and a small channel are
+  tested and shown to the user.
+
+## Station air comes from a canister-fed reserve first (user, 2026-12-21, 23:02 CST, #1275)
+- A station has an air reserve filled with oxygen canisters; holes and airlock use drain it, repairs stop the loss.
+  Powered oxygen and greenhouses may feed the same reserve later.
+
+## Contraption core: start now, saw arm first (user, 2026-12-21, board 6386, #3839)
+- Start C1, the contraption core, now. First use: a T2 rotating saw arm; then a T3 travelling harvester.
+- Default, not a user ruling and revertible: a blocked machine, including one blocked by a player, stops rather than
+  pushes (nothing is pushed, nothing rides).
+
+## Sound occlusion keeps its own fallback ray (user, 2026-12-22, 10:10 CST, #1020, #5209)
+- Without the Steam Audio library, walls still muffle sounds through the mixer's own ray (#5209). This replaces "no
+  own-ray fallback" in the 2026-12-14 cards.
+- Steam Audio itself was never ruled out (the user's words: "I did not rule against steam audio"). With the library
+  present it is used as before.
+
+## Windows CI after Thursday 12-24 (user, 2026-12-22, 10:10 CST)
+- The hosted Windows job stays off pull requests into staging. It runs on every push to staging and develop; a PR that
+  touches platform code gets a manual Windows run before `ready`.
+- Every push to staging or develop builds; only pull requests may skip the build for docs-only changes.
+- Lanes may check CI scripts locally (`bash -n`, dry runs, stub runs, `static_checks.sh`).
+
+## GPU water particles: 16,000 is enough (user, 2026-12-22, 10:19 CST, #5064)
+- The prototype's gate becomes 16,000 particles at 2 ms worst case on the mid tier (it was 32,000). The user accepts that
+  a dam breach looks thinner. Work on #5064 stays parked until the S0 seam step is done.
+
+## Joined clients cast drawn glyphs: the server judges (Planner, 2026-12-22, #5443)
+- Not a user ruling, revertible: the client sends the stroke points, the server runs the recogniser and computes the
+  precision.
+
+## Skill trees: Masterwork, Cooking, Engineering, Alchemy, Piloting (user, 2026-12-22, 11:20 CST, #3361)
+- The Smithing keystone Masterwork raises the quality cap above the normal 130%, for double the strikes. This replaces
+  "quality to 120%" in the 2026-12-09 design. 140% is a GUESS and needs a balance pass; without the keystone the cap
+  stays 105 + Smithing level, up to 130 at level 25.
+- Campfire Cooking XP goes to the player who started the cook.
+- Engineering XP comes from placing and repairing machines. A machine uses the perks of the player who placed it, so the
+  save stores the placer. Engineering still never gates a machine.
+- The Alchemy and Piloting trees are confirmed. Alchemy is built together with magic crafting. Planner's reading of the
+  user's "Yes", revertible: nothing of Piloting is built before Plan 13.
+
+## One terrain model: surface, rivers and caves (user, 2026-12-22, 12:57-13:13 CST, #2516, #641, #2527)
+- Reason, the user's words: the waterfall plans "seem to have been taken literally and applied to every single fall
+  instead of being a more natural looking river system with natural falls". The user also asked for "a unified
+  underground/aboveground terrain model and improvements to the terrain bake to have it properly integrate the rivers, not
+  just slap them on top". The five answers below were given as "1a 2b 3a 4b 5a" to the Planner's review.
+- **One plan** for surface, rivers and caves. Caves keep their own code but share rock and water with the surface. This
+  replaces "Two plans" (2026-12-11).
+- **Falls over 5 m are regular:** about one every few kilometres of river, not rare landmarks and not today's one per 1.8
+  km in staircases. Small ledges are common. This changes #2516 decision 5 (tall falls as landmarks) for how often falls
+  over 5 m occur; fall kinds still follow the rock.
+- **Boulders may stand in the water** in cascades and below falls only. This amends "fade detail and rock features inside
+  channels" (2026-11-22, #1438); other channels stay clear.
+- **Coastal land is reshaped in the bake** as part of step 2, so that long, slow lowland rivers can exist. It changes the
+  look of the whole planet.
+- **Order:** step 1 (reach types and falls with a cause) first, shown to the user as pictures behind a switch. It does not
+  become the default until step 2 (rivers solved in the bake) is judged.
+- **Gorge walls (#2527):** the user chose rock shape and shading first and solid blocks later ("Yes to A now C later",
+  12:55 CST), two minutes before the message above. The Planner holds that work until step 3 (walls by rock); revertible.
+- Planner's targets, GUESS, revertible: 20-35 falls over 5 m per 100 km, each with a stored cause; no fixed spacing, so
+  they may cluster. First a cheap offline test on one mountain and one lowland basin, judged by the user.
+
+## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
+- The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A
+  wrong piece is marked. The middle stone of the lintel goes in last; set early it falls out and returns to the player.
+- No general support rules, and no carrying of fallen stones; the latter may come later for the ancient ruin gate (#3862).
+- This replaces the automatic placing of the frame.
+
+## Research notes and the 25% cap (Planner, 2026-12-22, #3666, PR #5229)
+- Not a user ruling, revertible: research notes keep their own limit (half a branch node, 25% of a core node). The shared
+  25% cap covers cache boosts and insight from activity. Together that is at most 50% of a core node, 75% of a branch node.
+
+## Splat time limit (Planner, 2026-12-22, #3834)
+- Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
+  tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.

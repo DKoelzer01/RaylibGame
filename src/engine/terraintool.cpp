@@ -7,6 +7,7 @@
 #include "playerinput.h"
 #include "inventory.h"
 #include "audio.h"
+#include "playercues.h"
 #include "particles.h"
 #include "player.h"
 #include "worldtypes.h"
@@ -210,7 +211,7 @@ bool TerrainTool_Bucket(Scene& world) {
             if (Fluid::Take(body, body.toLocal(q), 1.0f, 1.5f) >= 0.5f && inventory.remove("bucket", 1)) {
                 inventory.add("water_bucket", 1);
                 terrainTool.heldTool = "water_bucket";
-                Audio_Play(Sfx::Pickup, 0.6f, 0.6f);
+                PlayerCue_Play(PlayerCue::WaterScoop);
                 Toast("Bucket filled (1 m^3): RMB pours it");
                 if (terrainTool.swapHeld) terrainTool.swapHeld(from, "water_bucket", "scoop");
             } else Toast("Not enough water here");
@@ -228,7 +229,8 @@ bool TerrainTool_Bucket(Scene& world) {
         Particles_Emit(*hit.planetoid, Vector3Add(hit.local, Vector3Scale(up, 0.3f)), splash);
         if (inventory.remove(from, 1)) inventory.add("bucket", 1);
         terrainTool.heldTool = "bucket";
-        Audio_Play(Sfx::Dig, 0.5f, 1.6f);
+        if (poured > 0) Audio_Play(Sfx::Dig, 0.5f, 1.6f); // (#5252: the splash is water's)
+        else PlayerCue_Play(PlayerCue::WaterPour);
         if (terrainTool.swapHeld) terrainTool.swapHeld(from, "bucket", "pour");
     }
     }

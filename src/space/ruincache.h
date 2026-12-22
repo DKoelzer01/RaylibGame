@@ -20,14 +20,20 @@ struct PartEdit;
 
 constexpr float kCacheHoldSeconds = 3.0f;   // how long E is held to open one (the user confirmed 3 s, #2072)
 constexpr float kCacheReach = 4.0f;         // m: the host's reach check (as machine actions)
+constexpr float kCacheShareRadius = 24.0f;  // m, GUESS (#3421): every player this near an opening cache rolls their own gear
 
 inline CacheKind CacheKindOf(const Part& p) { const int k = p.material & 3; return k > 2 ? CacheKind::Small : (CacheKind)k; }
 const char* CacheKindName(CacheKind k);     // "sealed cache", "sealed vault", "deep vault"
 
 // What the cache needs is its opener (cacheopeners.h, resources/data/cache_openers.txt): power charged into its lock from a
-// grid or a battery bank, a tool (kept) or a part (spent). The line the prompt shows while it can't open ("" when it can):
+// grid or a battery bank, a tool (kept) or a part (spent); or any one of the other routes' openers (`also`, #3669). The line the prompt shows while it can't open ("" when it can):
 // "Sealed: ..." or, while its lock charges, "Charging 40%: ...".
 std::string CacheMissing(const Planetoid& body, const Plot& plot, int part, const Inventory& inv);
+// What opening would use now: its own opener when that is there (a jar is never spent on a charged lock), else the first
+// `also` opener in `inv`; null while it can't open.
+const CacheOpener* CacheOpenerUsable(const Planetoid& body, const Plot& plot, int part, const Inventory& inv);
+// The prompt's line while it can open: what the hold spends, and a part-charged lock's "Charging 40%: ".
+std::string CacheReadyText(const Planetoid& body, const Plot& plot, int part, const Inventory& inv);
 
 // The cache's id: the world's seed and where the cache is on its body (a ruin is built in the same place on every peer).
 uint64_t CacheId(const Planetoid& body, const Plot& plot, const Part& p);
@@ -42,9 +48,10 @@ struct CacheGear { uint32_t player = 0; int combatLevel = 0; std::vector<InvSlot
 // The authority opens it: checks it is sealed and the need, spends it, rolls, applies the parts to `inv` (what doesn't fit
 // goes to `overflow`) and the team rewards, and marks the part opened (the edits for the clients). False + why: nothing done.
 // `gear` (nullptr: no gear is rolled, as before) takes the gear drop, and adds its line to `rolls`.
+// `others` (#3421): the other players near it; each takes their own roll (their copies in `found`, no line in `rolls`).
 bool Cache_Open(Planetoid& body, Plot& plot, int part, Inventory& inv, int team, std::vector<CacheRoll>& rolls,
                 std::vector<std::pair<std::string, int>>& overflow, std::vector<PartEdit>* edits, std::string* why,
-                CacheGear* gear = nullptr);
+                CacheGear* gear = nullptr, std::vector<CacheGear>* others = nullptr);
 
 // The opener's screen: the rolls' lines for a few seconds, and the hold ring while E is held (progress 0..1, <0 none).
 void RuinCache_ShowResult(CacheKind kind, const std::vector<std::string>& lines);

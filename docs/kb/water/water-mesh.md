@@ -1,14 +1,14 @@
 ---
 id: water.water-mesh
-title: How water is drawn: snapshots, the chunk water mesher, redraw pacing
+title: "How water is drawn: snapshots, the chunk water mesher, redraw pacing"
 kind: subsystem
 area: water
 topics: [rendering, mesher, snapshots]
-sources: [src/engine/waterfield.h:WaterField::ChunkSampler, src/engine/waterfield.cpp:Publish, src/engine/waterfield.cpp:ChunkSampler::openSurface, src/engine/waterfield.cpp:kShallow, src/engine/waterfield.cpp:kFilmLift, src/engine/voxel.cpp:MeshChunkWater, src/engine/voxel.cpp:BuildChunkWater, src/engine/voxel.cpp:BuildChunkMeshFromBase, src/engine/world.cpp:UpdateWater, src/engine/world.cpp:MarkWaterDirty, src/engine/world.cpp:RequestWater, src/engine/object.cpp:Chunk::uploadWater, src/engine/fluid.cpp:Fluid::BindKindUniforms, src/engine/fluid.cpp:kFilmHoldSteps, "#360", "#366", "#381", "#649", "#660", "#677", "#2759", "#2760", "docs/notes/testing.md"]
-paths: [src/engine/waterfield.h, src/engine/waterfield.cpp, src/engine/voxel.cpp, src/engine/world.cpp, src/engine/object.cpp, src/engine/fluid.cpp, resources/water.fs]
+sources: [src/engine/waterfield.h:WaterField::ChunkSampler, src/engine/waterfield.cpp:Publish, src/engine/waterfield.cpp:ChunkSampler::openSurface, src/engine/waterfield.cpp:kShallow, src/engine/waterfield.cpp:kFilmLift, src/engine/voxel.cpp:MeshChunkWater, src/engine/voxel.cpp:BuildChunkWater, src/engine/voxel.cpp:BuildChunkMeshFromBase, src/engine/world.cpp:UpdateWater, src/engine/world.cpp:MarkWaterDirty, src/engine/world.cpp:RequestWater, src/engine/object.cpp:Chunk::uploadWater, src/engine/fluid_render.cpp:Fluid::BindKindUniforms, src/engine/fluid.cpp:kFilmHoldSteps, "#360", "#366", "#381", "#649", "#660", "#677", "#2759", "#2760", "docs/notes/testing.md"]
+paths: [src/engine/waterfield.h, src/engine/waterfield.cpp, src/engine/voxel.cpp, src/engine/world.cpp, src/engine/object.cpp, src/engine/fluid.cpp, src/engine/fluid_render.cpp, resources/water.fs]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 dd25b264 kb-factcheck-w2
 status: reviewed
 ---
 **Path.** Step job -> `WaterField::Publish(snapshot, dirty boxes)` -> main thread `UpdateWater` (world.cpp) takes the
@@ -25,7 +25,7 @@ result's `waterSeq` is older than the chunk's. Mesher: `water.mesh-chunk-water`.
 **One surface, one mesh.** The mesher marches a water density (`water.water-density-iso`). Where a published brick
 covers a point, `ChunkSampler::density(p, kind, wd)` answers from the snapshot; where none does it returns false and
 the generated water decides (`WaterSurface::Reader::drawLevel` for inland levels, else the sea radius). A chunk has ONE
-water mesh: up to 8 kinds are marched into the same buffers; a vertex carries its kind in its second texcoord.
+water mesh: up to 8 kinds are marched into the same buffers; a vertex carries its kind in the second component of its texcoord (`vertexTexCoord.y` in water.vs, with flag offsets).
 
 **What is drawn is not what is simulated.** Fill units: 255 = one full cell.
 - `WaterField::Brick::drawn` eases toward `fill` (#366): rising 40% of the gap a tick (25 ms), draining 1/8 a tick. The
@@ -46,11 +46,13 @@ workers busy on them. Only nodes in the draw list redraw. A node waits since its
 0.1 s (level 0), 0.2 s (1-2), 0.5 s (3-4), 1 s (above); by distance, metres / 100 clamped to 0.1-1 s. It also waits
 until its summed change passes `kShowMag` = 0, 8, 13, 26, 51 units (levels 0-4+) or 3 s since it went dirty. A node
 out of the draw list for 5 s loses its water cache (its next change costs a full build). The step publishes a cell
-when its drawn value moved 6+ units (0.6 cm at 0.25 m cells) or its solidity or kind changed. On the wall clock, a
+when its drawn value moved 6+ units (0.6 cm at 0.25 m cells) or crossed `FilmMinFill()`, or its solidity or kind
+changed, and on a change of the moving flag (thin cells) or of the drawn current (surface cells). On the wall clock, a
 fast no-render run sees fewer remeshes per sim second (`water/diagonal-corner`, #1773).
 
-**Open rendering bugs (unconfirmed hypotheses):** #2759 (hex grid of caps on shallow water at LOD 1+); #2760 (moving
-films lifted on top of still water). `kShallow`, the 8-unit sheet tolerance, the 6-unit publish threshold and
+**Open rendering issues:** #2759 (hex grid of caps on shallow water at LOD 1+; cause an unconfirmed hypothesis).
+#2760 (moving films lifted on top of still water) is still open on GitHub, but the mesher now lifts only films resting
+on ground (`ChunkSampler::FilmOnGround`, test `WaterField.MovingFilmLiftOnlyOnGround`). `kShallow`, the 8-unit sheet tolerance, the 6-unit publish threshold and
 `kShowMag` are fill units and do not scale with the cell size; `kFilmLift` does.
 
 Rendering-only changes need no CPU/GPU parity work and no save change, but need a capture (the `capture` skill).
