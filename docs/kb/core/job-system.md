@@ -1,6 +1,6 @@
 ---
 id: core.job-system
-title: The job system: one shared worker pool with priorities
+title: "The job system: one shared worker pool with priorities"
 kind: subsystem
 area: core
 topics: [threads, jobs, workers]
