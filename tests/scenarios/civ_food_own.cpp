@@ -145,7 +145,8 @@ SCENARIO("civ/food-own") {
         const int more = Settlements_Food(net) - flour;
         c.gt("more flour taken", more, 0);
         c.eq("no second message the same day", GameUI_TestToastCount() - toasts, 1);
-        SettlementFood_Tick(c.world, 2000.0);
+        const float spin = std::max({ std::fabs(c.body->spin.x), std::fabs(c.body->spin.y), std::fabs(c.body->spin.z) });
+        SettlementFood_Tick(c.world, (spin > 1e-6f ? 360.0 / (double)spin : 1200.0) + 1.0); // past a day
         c.eq("a message the next day", GameUI_TestToastCount() - toasts, 2);
         c.check("with what was taken since", GameUI_TestLastToast().find(" flour from your mill") != std::string::npos, GameUI_TestLastToast());
 
