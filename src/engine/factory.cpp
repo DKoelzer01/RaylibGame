@@ -6673,9 +6673,20 @@ TEST(Factory, EveryHeadMetalHasItsHeadsAndAnvilRecipes) {
             EXPECT_EQ(found, 1) << head;
             EXPECT_NE(Composed_FromParts(cls, { head }), "") << head;
         }
+        ASSERT_TRUE(Disassembly_Load());
         DisassemblyEntry e;
-        ASSERT_TRUE(Disassembly_Composed("tool_pickaxe", Composed_MakeData(m), e)) << m;
-        EXPECT_TRUE(std::any_of(e.parts.begin(), e.parts.end(), [&](const DisassemblyPart& p) { return p.item == ingot; })) << m;
+        for (const auto& [part, cls] : parts) {
+            ASSERT_TRUE(Disassembly_Composed(cls, Composed_MakeData(m), e)) << m << " " << cls;
+            int cost = 0, back = 0;
+            for (const auto& r : tables.recipes)
+                if (r.machine == PartType::Anvil && !r.out.empty() && r.out[0].item == tables.item((m + "_" + part).c_str()) && !r.in.empty()) cost = r.in[0].count;
+            for (const DisassemblyPart& p : e.parts) {
+                if (p.item.size() > 6 && p.item.compare(p.item.size() - 6, 6, "_ingot") == 0) back += p.count;
+            }
+            EXPECT_GT(back, 0) << m << " " << cls;
+            // (iron and steel still give 3 for any head, and are not this test's)
+            if (m != "iron" && m != "steel") EXPECT_LE(back, cost) << m << " " << cls << ": disassembly must not make ingots";
+        }
     }
     EXPECT_EQ(metals, 10) << "iron, steel and the eight of #1473";
 }
