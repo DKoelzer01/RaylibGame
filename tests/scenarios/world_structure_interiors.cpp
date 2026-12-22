@@ -1,7 +1,8 @@
 // world/structure-interiors (#1637, the user: generated structures kept terrain inside their rooms): every set that stands on
 // the ground (ruins, huts, camps, towers...; not the wonders, which shape their own ground) is built forced on the side of a
 // hill raised beside it (seed 42, round the start), so the hill reaches into its rooms. Every cell inside its walls with no part in it
-// must be air (rooms, corridors, doorways); the outside may meet the hill.
+// must be air (rooms, corridors, doorways); the outside may meet the hill. A planned build's walls are found from its
+// placed parts (#5414): the rest of its bounding box is outside.
 #include "scenario.h"
 #include "player.h"
 #include "structures.h"
@@ -25,6 +26,7 @@ SCENARIO("world/structure-interiors") {
             if (r.cells < 0) { c.note(TextFormat("%s: not built here (%s)", r.set.c_str(), r.skip.c_str())); continue; } // (water at its spot)
             ++built;
             c.note(TextFormat("%s: %d interior cells, %d solid", r.set.c_str(), r.cells, r.solid));
+            if (r.outside > 0) c.note(TextFormat("%s: %d solid cells outside its walls", r.set.c_str(), r.outside));
             c.eq(TextFormat("%s: interior cells that are solid ground", r.set.c_str()), r.solid, 0);
         }
         c.gt("sets built and tested (of the ground sets)", built, (double)rs.size() * 0.6);
