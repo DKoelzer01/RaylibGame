@@ -1070,6 +1070,25 @@ int Plot::moveDecor(int idx, Int3 cell, const FreeXform& x) {
     return ni;
 }
 
+Vector3 FreeDir(const FreeXform& x, Vector3 v) {
+    const float a = x.yaw10 * 0.1f * DEG2RAD, sn = sinf(a), cs = cosf(a);
+    return { v.x * cs + v.z * sn, v.y, v.z * cs - v.x * sn };
+}
+
+Vector3 FreePoint(const FreeXform& x, Int3 cell, Vector3 p) {
+    const float cx = cell.x + 0.5f, cz = cell.z + 0.5f;
+    const Vector3 r = FreeDir(x, { p.x - cx, 0.0f, p.z - cz });
+    return { cx + r.x + x.ox / 16.0f, p.y, cz + r.z + x.oz / 16.0f };
+}
+
+const FreeXform* Plot::freeMovedAt(Int3 cell) const {
+    if (freeX.empty()) return nullptr;
+    const auto c = cells.find(cell);
+    if (c == cells.end()) return nullptr;
+    const auto it = freeX.find(c->second.part);
+    return it != freeX.end() && FreeMoves(it->second) ? &it->second : nullptr;
+}
+
 bool Plot::freeXform(int partIndex, FreeXform& out) const {
     auto it = freeX.find(partIndex);
     if (it == freeX.end()) return false;
@@ -1611,6 +1630,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         };
         size_t emitted = pos.size() / 3;
         auto pushSky = [&](float fs) { for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); } emitted = pos.size() / 3; };
+        const FreeXform* turn = nullptr; // (#3289) set below when this cell's cube is drawn off the grid
         // (#922) Per vertex (a little in from the corner, toward the face's middle), so the light grades smoothly across the
         // 0.5 m faces instead of stepping; corners shared by faces with the same normal are probed once.
         // (#926) A corner's value = the mean of the probes from the middles of the (up to 4) cell faces in its plane around
@@ -1648,7 +1668,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             return std::clamp(1.0f - strength * (1.0f - kLevel[a && b ? 0 : 3 - (int)a - (int)b - (int)c]), 0.0f, 1.0f);
         };
         auto pushSkyVerts = [&](Vector3 faceMid, Vector3 n) {
-            const bool axis = fabsf(fabsf(n.x) + fabsf(n.y) + fabsf(n.z) - 1.0f) < 1e-3f; // an axis-aligned face
+            const bool axis = !turn && fabsf(fabsf(n.x) + fabsf(n.y) + fabsf(n.z) - 1.0f) < 1e-3f; // an axis-aligned face on the grid
             const Vector3 t1 = fabsf(n.x) > 0.5f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
             const Vector3 t2 = Vector3CrossProduct(n, t1);
             for (size_t v = emitted; v < pos.size() / 3; ++v) {
@@ -1666,7 +1686,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                         }
                 }
                 fs = k > 0 ? fs / k : probeAt(faceMid, n);
-                fs *= cornerAo(vp, faceMid, n); // (#933)
+                if (!turn) fs *= cornerAo(vp, faceMid, n); // (#933)
                 sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky);
             }
             emitted = pos.size() / 3;
@@ -1682,6 +1702,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         Color color = PlotCellColor(pp);
         const Vector3 base = { (float)(c.x - lo.x), (float)(c.y - lo.y), (float)(c.z - lo.z) };
         const bool glassCell = splitGlass && isGlassCell(c);
+        turn = freeMovedAt(c);
         // Cube faces, clipped by the shape's planes; full faces against a full neighbour are hidden, except (#2581) an
         // opaque face behind a glass neighbour, which is seen through it.
         for (int f = 0; f < 6; ++f) {
@@ -1691,23 +1712,25 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                 if (clips == 1) for (int i = 0; i < shape.planes; ++i) Clip(poly, shape.n[i], shape.d[i]);
                 else Clip(poly, shape.n[cl], shape.d[cl]);
                 if (poly.size() < 3) continue;
-                if (PolyArea(poly) > 0.999f) {
+                if (!turn && PolyArea(poly) > 0.999f) {
                     CellShape ns;
                     const Int3 nc = { c.x + kFaceD[f].x, c.y + kFaceD[f].y, c.z + kFaceD[f].z };
-                    if (CellShapeAt(*this, nc, ns) && ns.full && (glassCell || !splitGlass || !isGlassCell(nc))) continue;
+                    if (CellShapeAt(*this, nc, ns) && ns.full && !freeMovedAt(nc) && (glassCell || !splitGlass || !isGlassCell(nc))) continue;
                 }
                 const float shade = f == 3 ? 1.0f : f == 2 ? 0.7f : 0.85f + 0.05f * (f & 1);
                 Color fc = { (unsigned char)(color.r * shade), (unsigned char)(color.g * shade), (unsigned char)(color.b * shade), color.a };
+                const Vector3 fn = turn ? FreeDir(*turn, kFaceN[f]) : kFaceN[f];
+                if (turn) for (Vector3& v : poly) v = FreePoint(*turn, Int3{ 0, 0, 0 }, v); // (#3289) cell-local corners
                 const Vector3 faceMid = Vector3Add(cellLo, polyCentre(poly));
-                if (partAo && poly.size() == 4) {
+                if (!turn && partAo && poly.size() == 4) {
                     // (#933) A quad's fan runs along the 0-2 diagonal; when the other pair of corners is the less occluded one,
                     // start the fan one corner on so the diagonal joins those (else the AO spreads into a wedge over the quad).
                     float ao[4];
                     for (int k = 0; k < 4; ++k) ao[k] = cornerAo(Vector3Add(cellLo, poly[k]), faceMid, kFaceN[f]);
                     if (ao[1] + ao[3] > ao[0] + ao[2]) std::rotate(poly.begin(), poly.begin() + 1, poly.end());
                 }
-                EmitPoly(poly, kFaceN[f], base, fc, pos, nrm, col);
-                pushSkyVerts(faceMid, kFaceN[f]);
+                EmitPoly(poly, fn, base, fc, pos, nrm, col);
+                pushSkyVerts(faceMid, fn);
             }
         }
         // Caps on the cutting planes.
@@ -3994,6 +4017,34 @@ TEST(PlotDecor, TurnMarksCellsAndMoveKeepsDamage) {
     ASSERT_GE(n, 0);
     ASSERT_EQ(p->damage.count(n), 1u);
     EXPECT_FLOAT_EQ(p->damage.at(n), 0.5f);
+}
+
+// (#3289) The free pose the mesher draws: yaw about the cell's middle (900 turns +z to +x), then the 1/16 shift.
+TEST(PlotDecor, FreePoseTurnsAboutTheCellMiddleThenShifts) {
+    const Vector3 d = FreeDir(FreeXform{ 0, 0, 900 }, { 0, 0, 1 });
+    EXPECT_NEAR(d.x, 1.0f, 1e-5f); EXPECT_NEAR(d.z, 0.0f, 1e-5f);
+    const Vector3 a = FreePoint(FreeXform{ 8, 4, 0 }, Int3{ 2, 1, 3 }, { 2.0f, 1.5f, 3.0f });
+    EXPECT_NEAR(a.x, 2.5f, 1e-5f); EXPECT_NEAR(a.y, 1.5f, 1e-5f); EXPECT_NEAR(a.z, 3.25f, 1e-5f);
+    const Vector3 b = FreePoint(FreeXform{ 8, 4, 900 }, Int3{ 2, 1, 3 }, { 3.0f, 2.0f, 4.0f }); // the +x +z corner goes to +x -z
+    EXPECT_NEAR(b.x, 3.5f, 1e-5f); EXPECT_NEAR(b.y, 2.0f, 1e-5f); EXPECT_NEAR(b.z, 3.25f, 1e-5f);
+    const Vector3 m = FreePoint(FreeXform{ 0, 0, 450 }, Int3{ 0, 0, 0 }, { 1.0f, 0.0f, 1.0f }); // an eighth turn: the corner lands on +x
+    EXPECT_NEAR(m.x, 0.5f + 0.70710678f, 1e-5f); EXPECT_NEAR(m.z, 0.5f, 1e-5f);
+}
+
+// (#3289) Only a cube that leaves its grid cube stops the neighbours' face culling.
+TEST(PlotDecor, FreeMovedCellsAreTheOnesOffTheGridCube) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->placeDecor(PartType::Table, { 1, 1, 1 }, 0, 0, 1800), 0);
+    ASSERT_GE(p->placeDecor(PartType::Table, { 2, 1, 1 }, 0, 0, 150), 0);
+    ASSERT_GE(p->placeDecor(PartType::Seat, { 3, 1, 1 }, 1, 0, 0), 0);
+    ASSERT_GE(p->place(Part{ PartType::Seat, { 4, 1, 1 }, 0, 0 }), 0);
+    EXPECT_EQ(p->freeMovedAt({ 1, 1, 1 }), nullptr) << "a half turn without an offset looks the same";
+    EXPECT_NE(p->freeMovedAt({ 2, 1, 1 }), nullptr);
+    EXPECT_NE(p->freeMovedAt({ 3, 1, 1 }), nullptr);
+    EXPECT_EQ(p->freeMovedAt({ 4, 1, 1 }), nullptr);
+    EXPECT_EQ(p->freeMovedAt({ 9, 9, 9 }), nullptr);
 }
 
 // (#3289) A microblock bit in the target cell refuses placeDecor and moveDecor, and a refused move leaves the plot as it was.

@@ -169,6 +169,12 @@ static_assert(sizeof(Part) == 20, "Part stays 20 bytes");
 float PartTintFactor(uint8_t tint);
 inline bool IsFreePlaceable(PartType t) { return t >= PartType::Table && t <= PartType::Seat; } // (#3289) furniture: placed at a free sub-cell transform instead of a cell
 struct FreeXform { uint8_t ox = 0; uint8_t oz = 0; uint16_t yaw10 = 0; }; // (#3289) ox/oz: 1/16-cell steps inside the origin cell, 0..15; yaw10: 0.1 degrees, 0..3599
+// (#3289) The free pose, in cell units: turned by yaw10 about the vertical axis through the cell's middle (yaw 0 looks along
+// +z, 900 along +x), then shifted by ox/oz. FreeDir turns a direction; FreePoint also shifts a point of the part in `cell`.
+Vector3 FreeDir(const FreeXform& x, Vector3 v);
+Vector3 FreePoint(const FreeXform& x, Int3 cell, Vector3 p);
+// Whether the pose takes a one-cell cube off its grid cube: a quarter turn without an offset looks the same.
+inline bool FreeMoves(const FreeXform& x) { return x.ox != 0 || x.oz != 0 || x.yaw10 % 900 != 0; }
 bool PartBlocksSky(const Part& p); // (#908) a building block that isn't glass: it shades what is under it (plots.cpp)
 inline bool GateLocked(const Part& p) { return p.type == PartType::Gate && p.material == 1; } // (#1641) a vault door (a dungeon_key opens it): solid, where a plain gate is walked through
 inline bool GatePortcullis(const Part& p) { return p.type == PartType::Gate && p.material == 2; } // (#1641 slice 2c) a dungeon portcullis: solid like a vault door, opened by the lever in its dungeon
@@ -287,6 +293,9 @@ public:
     bool canPlace(const Part& p) const;
     int place(const Part& p);           // part index, or -1 if blocked
     int placeFree(const Part& p, const FreeXform& x); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
+    // (#3289) The pose of the part at `cell` when its drawn cube leaves the grid cube, else null. The mesher culls no face
+    // against such a cell. Collision and picking stay on the grid cell.
+    const FreeXform* freeMovedAt(Int3 cell) const;
     bool freeXform(int partIndex, FreeXform& out) const; // (#3289) the part's free transform; false when it has none
     // (#3289) Place one decor / small storage / light item in `cell` at sub-cell offset (ox, oz) and yaw10 (any int, wrapped into
     // 0..3599, negative too). Same refusals as placeFree: not free-placeable, or the footprint hits a part or a microblock bit.
