@@ -1545,6 +1545,9 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
             const float dc = Vector3Distance(p, s.poolC);
             const bool past = Vector3DotProduct(Vector3Subtract(p, Vector3Lerp(pc.a, pc.b, pc.fallT)), Vector3Subtract(pc.b, pc.a)) >= 0.0f;
             if (past && dc < s.poolR + kBankReach) {
+                if (gGorgeTrace)
+                    printf("gorge: TRACE pool carve of piece %d: drop %.1f r %.1f, %.1f m from centre, lower water %.2f, cuts to %.2f\n", i, pc.la - pc.lb, s.poolR, dc,
+                           pc.lb, dc < s.poolR ? pc.lb - s.poolD : pc.lb + (dc - s.poolR) * kBank);
                 const float r = dc / s.poolR;
                 const float bowl = std::max(0.0f, 1.0f - (r / 0.7f) * (r / 0.7f));
                 h = std::min(h, r < 1.0f ? pc.lb - 0.3f * (1.0f - std::clamp((r - 0.85f) / 0.15f, 0.0f, 1.0f)) - (s.poolD - 0.3f) * bowl
@@ -1561,6 +1564,7 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
         // ~0.3 m out to 0.7 of the half width, a visible trickle in the crease.
         const float dep = std::clamp(depth, 0.8f, 1.0f);
         const float bed = d < half ? level + 0.3f - (dep + 0.3f) * (1.0f - (d / half) * (d / half)) : level + 0.3f + (d - half) * kBank;
+        if (gGorgeTrace) printf("gorge: TRACE channel piece %d: %.1f m off, half %.1f, water %.2f, cuts to %.2f\n", i, d, half, level, bed);
         h = std::min(h, bed);
     }
     return gGorgeWalls && gGorgePool && bake && h < uncut ? poolWalls(p, uncut, h, list, dir) : h;
@@ -1569,10 +1573,10 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
 float RiverNetwork::poolWalls(Vector3 p, float uncut, float cut, const std::vector<int>& list, Vector3 dir) const {
     // The wall stands on the lower water's level from 1..5 m outside the pool's rim (joint blocks) and climbs beds as the
     // valley's gorge walls do (PlanetErosion::GorgeRise). Before carve's own reach ends (rim + 15 m) it turns sheer until it
-    // meets the uncut ground, so no ring is left there. Weight: none for a wall under kLow m over the water or a fall under
-    // kDrop0 m, full from kHigh and kDrop1 (GUESSes).
-    constexpr float kLow = 10.0f, kHigh = 20.0f, kDrop0 = 5.0f, kDrop1 = 10.0f, kSheerAt = 10.0f, kSheer = 30.0f, kReach = 20.0f;
-    float wall = 1e30f, weight = 0.0f, joint = 0.0f, warp = 0.0f;
+    // meets the uncut ground. Weight by the fall's own drop: none under kDrop0 m, full from kDrop1 (GUESSes). With gGorgeCap
+    // the ground is also raised by no more than that drop (where carve cut deeper, a step stays at its reach's end).
+    constexpr float kDrop0 = 12.0f, kDrop1 = 20.0f, kSheerAt = 10.0f, kSheer = 30.0f, kReach = 20.0f;
+    float wall = 1e30f, weight = 0.0f, limit = 0.0f, joint = 0.0f, warp = 0.0f;
     bool haveRock = false;
     for (int i : list) {
         const Piece& pc = pieces[i];
@@ -1590,10 +1594,15 @@ float RiverNetwork::poolWalls(Vector3 p, float uncut, float cut, const std::vect
                          + kSheer * (std::max(0.0f, dc - s.poolR - kSheerAt) + std::max(0.0f, -along));
         wall = std::min(wall, pc.lb + rise);
         const float fade = Smoothstep(0.0f, 2.0f, along) * (1.0f - Smoothstep(s.poolR + kReach - 5.0f, s.poolR + kReach, dc));
-        weight = std::max(weight, fade * Smoothstep(kLow, kHigh, height) * Smoothstep(kDrop0, kDrop1, pc.la - pc.lb));
+        const float w = fade * Smoothstep(kDrop0, kDrop1, pc.la - pc.lb);
+        weight = std::max(weight, w);
+        limit = std::max(limit, w * (pc.la - pc.lb));
     }
     const float raise = std::min(uncut, wall) - cut;
+    if (gGorgeTrace)
+        printf("gorge: TRACE uncut %.2f carved %.2f wall %.2f weight %.2f limit %.2f raise %.2f\n", uncut, cut, wall, weight, limit, raise);
     if (weight <= 0.0f || raise <= 0.0f) return cut;
+    const float weight0 = weight;
     // Every channel stays open, the outlet's among them; so does the ground by a lake.
     for (int i : list) {
         const Piece& pc = pieces[i];
@@ -1606,7 +1615,7 @@ float RiverNetwork::poolWalls(Vector3 p, float uncut, float cut, const std::vect
     }
     float level, outside;
     if (lakeAt(dir, level, outside)) weight *= Smoothstep(kLakeMargin, 2.0f * kLakeMargin, outside);
-    return cut + raise * weight;
+    return cut + (gGorgeCap ? std::min(raise * weight0, limit) * (weight / weight0) : raise * weight);
 }
 
 float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved) const {
@@ -2233,8 +2242,9 @@ struct RiverNetworkTest {
 };
 
 // #2527: the pool walls move no water. With RAYLIBGAME_GORGE_WALLS on, carve() gives the same ground in the plunge pool
-// and the channels (so levels, outlet and bed stand) and never a lower one anywhere; none under a wall 8 m high or round a
-// 4 m fall; and the wall meets the uncut ground before carve's reach ends (no ring at rim + 15 m).
+// and the channels (so levels, outlet and bed stand), never a lower one anywhere and never one above the uncut ground;
+// none round a fall under 12 m; no change over the fall's drop; without gGorgeCap the wall meets the uncut ground before
+// carve's reach ends (no ring at rim + 15 m).
 TEST(Rivers, PoolWallsLeaveWaterWhereItWas) {
     const float R = 3000.0f;
     auto height = [](Vector3 d, float) { return 100.0f - 500.0f * std::max(0.0f, -0.2f - d.y); };
@@ -2244,8 +2254,8 @@ TEST(Rivers, PoolWallsLeaveWaterWhereItWas) {
     RiverNetwork net(b, R, RiverNetwork::Params{});
     const Vector3 at = Vector3Normalize({ 0.3f, 0.5f, 0.8f });
     const float lb = 100.0f, half = 8.0f;
-    const bool was = gGorgeWalls;
-    for (float drop : { 30.0f, 4.0f }) {
+    const bool was = gGorgeWalls, wasCap = gGorgeCap;
+    for (float drop : { 30.0f, 11.0f, 4.0f }) {
         RiverNetworkTest::OneFall(net, at, lb, drop, half);
         const std::vector<RiverNetwork::Fall> falls = net.waterfalls();
         ASSERT_EQ(falls.size(), 1u);
@@ -2253,7 +2263,9 @@ TEST(Rivers, PoolWallsLeaveWaterWhereItWas) {
         const float r = f.poolRadius;
         ASSERT_GT(r, half);
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
-        for (float wallH : { 40.0f, 8.0f }) {
+        for (float wallH : { 40.0f, 8.0f })
+        for (bool cap : { true, false }) {
+            gGorgeCap = cap;
             int raised = 0, met = 0, pool = 0, channel = 0;
             for (float along = -20.0f; along < 80.0f; along += 1.0f)
                 for (float across = -50.0f; across <= 50.0f; across += 1.0f) {
@@ -2261,6 +2273,8 @@ TEST(Rivers, PoolWallsLeaveWaterWhereItWas) {
                     gGorgeWalls = false; const float off = net.carve(dir, lb + wallH);
                     gGorgeWalls = true; const float on = net.carve(dir, lb + wallH);
                     ASSERT_GE(on, off) << "lower ground at " << along << ", " << across;
+                    ASSERT_LE(on, lb + wallH + 0.01f) << "above the uncut ground at " << along << ", " << across;
+                    if (cap) ASSERT_LE(on - off, drop + 0.01f) << "more than the drop at " << along << ", " << across;
                     const float dc = hypotf(along - 0.6f * r, across);
                     if (along > 0.5f && dc < r - 0.5f) { ++pool; ASSERT_EQ(on, off) << "the pool moved at " << along << ", " << across; }
                     if (fabsf(across) < half) { ++channel; ASSERT_EQ(on, off) << "a channel moved at " << along << ", " << across; }
@@ -2269,13 +2283,14 @@ TEST(Rivers, PoolWallsLeaveWaterWhereItWas) {
                 }
             EXPECT_GT(pool, 0);
             EXPECT_GT(channel, 0);
-            if (drop > 5.0f && wallH > 10.0f) {
+            if (drop > 20.0f) {
                 EXPECT_GT(raised, 0);
-                EXPECT_GT(met, 0) << "the wall does not reach the uncut ground";
+                if (!cap || wallH < drop) EXPECT_GT(met, 0) << "the wall does not reach the uncut ground";
             } else EXPECT_EQ(raised, 0) << "drop " << drop << ", wall " << wallH;
         }
     }
     gGorgeWalls = was;
+    gGorgeCap = wasCap;
 }
 
 // (#4042) The three bounded walks on a cyclic parent graph (0<->1, 2->0, 3->4, 4 the sea) terminate within their caps.

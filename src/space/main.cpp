@@ -2565,6 +2565,31 @@ int main(int argc, char** argv)
             }
             printf("bench: terrain gpu: %d blocks (%d skipped: off the band or too many segments; %d with cave segments), %lld samples, %lld exact, %lld over 1e-4, worst %.3g; per block cpu %.2f ms, gpu %.2f ms (sync, incl. upload + readback) -> %s\n",
                    blocks, skipped, withCaves, samples, bExact, bOver, bWorst, cpuBlockMs / std::max(1, blocks), gpuBlockMs / std::max(1, blocks), bOver == 0 ? "PASS" : "FAIL");
+            // SCRATCH (#2527): blocks on the walls of the three reference gorges, 0.25-2 m strides.
+            {
+                const float at[3][2] = { { -12.32605f, 7.49674f }, { -71.99355f, 139.10808f }, { 12.51559f, -1.12695f } };
+                for (int i = 0; i < 3; ++i) {
+                    const float la = at[i][0] * DEG2RAD, lo = at[i][1] * DEG2RAD;
+                    const Vector3 c0 = { cosf(la) * cosf(lo), sinf(la), cosf(la) * sinf(lo) };
+                    const Vector3 a1 = Vector3Normalize(Vector3CrossProduct(c0, { 0, 1, 0 })), a2 = Vector3CrossProduct(a1, c0);
+                    int n = 0; long long ex = 0, ov = 0, tot = 0;
+                    for (float x : { -40.0f, -25.0f, -12.0f, 0.0f, 12.0f, 25.0f, 40.0f })
+                        for (float y : { -40.0f, -25.0f, -12.0f, 0.0f, 12.0f, 25.0f, 40.0f })
+                            for (float stride : { 0.25f, 0.5f, 1.0f, 2.0f }) {
+                                const Vector3 d = Vector3Normalize(Vector3Add(c0, Vector3Add(Vector3Scale(a1, x / pf->radius), Vector3Scale(a2, y / pf->radius))));
+                                const float r = pf->radius + pf->elevation(d);
+                                const Vector3 o = Vector3AddValue(Vector3Scale(d, r), -0.5f * stride * (E - 1));
+                                const float fp = std::max(stride, 1.0f);
+                                PlanetField::BlockGrid g;
+                                if (!pf->prepareBlock(o, stride, E, fp, g) || !pf->blockIslands(o, stride, E, isl, 64) || !pf->blockCaveSegs(o, stride, E, fp, cav, PlanetField::kGpuCaveSegsMax)) continue;
+                                pf->sampleBlock(o, stride, E, fp, g, cpuB.data());
+                                if (!TerrainGpu_SampleBlock(*pf, o, stride, E, fp, g, isl, gpuB.data(), &cav)) continue;
+                                ++n;
+                                for (size_t k = 0; k < cpuB.size(); ++k) { const double e = fabs((double)gpuB[k] - cpuB[k]); ov += e > 1e-4; ex += e == 0.0; ++tot; }
+                            }
+                    printf("bench: terrain gpu: gorge ref%d: %d blocks, %lld samples, %lld exact, %lld over 1e-4 -> %s\n", i + 1, n, tot, ex, ov, n > 0 && ov == 0 ? "PASS" : "FAIL");
+                }
+            }
             // (#1474) Geodes (gem formations of shape geode, a cave segment of kind geode): blocks centred on the first 12
             // within 1.5 km of the start: each one hollow at its centre, and the blocks round it at 0.25-1 m strides bit-exact.
             int geodes = 0, hollow = 0, gBlocks = 0; long long gOver = 0;

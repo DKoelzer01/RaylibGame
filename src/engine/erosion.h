@@ -69,6 +69,9 @@ float NoiseSeedSpanUnits(); // voxel.cpp (#532): the noise seed offset span, in 
 inline bool gGorgeWalls = getenv("RAYLIBGAME_GORGE_WALLS") && getenv("RAYLIBGAME_GORGE_WALLS")[0] == '1';
 
 inline bool gGorgePool = true; // SCRATCH: the gorge scenario counts the pool walls alone
+// #2527: the pool walls raise the ground by no more than the fall's drop. RAYLIBGAME_GORGE_CAP=0: up to the uncut ground.
+inline bool gGorgeCap = !(getenv("RAYLIBGAME_GORGE_CAP") && getenv("RAYLIBGAME_GORGE_CAP")[0] == '0');
+inline bool gGorgeTrace = false; // SCRATCH: carve() prints its terms
 
 class PlanetErosion {
 public:
