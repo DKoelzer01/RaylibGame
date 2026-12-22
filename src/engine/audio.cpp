@@ -7,6 +7,7 @@
 #include "audioscene.h"
 #include "audiosynth_lines.h"
 #include "audiosynth.h"
+#include "audiosynth_spells.h"
 #include "audiopcmsource.h"
 #include "playercues.h"
 #include "creaturecues.h"
@@ -436,6 +437,7 @@ namespace {
             const size_t us = name.find('_', 9);
             if (us != std::string::npos && AudioSynth_Creature(name.substr(9, us - 9), name.substr(us + 1), seed, out)) return true;
         }
+        if (AudioSynth_SpellCue(name, seed, out)) return true;             // (#5254) spells, potions, rituals
         return false;
     }
 
