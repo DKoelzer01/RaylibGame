@@ -264,4 +264,27 @@ TEST(TraderPanel, DealStatusNamesItemAndTotal) {
               "bought 3 egg for 300 copper (100 each)");
     EXPECT_EQ(DealStatusText("hello there\n", trade), "sold/bought x3 for 300 copper");
 }
+
+#ifndef _WIN32
+// Proof probe for #5503 (local, not for merge): a panel sell settles with no player wallet.
+TEST(TraderPanel, Probe5503SellDropsStock) {
+    setenv("RAYLIBGAME_TRADER_LLM", "1", 1);
+    unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    setenv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions", 1);
+    setenv("RAYLIBGAME_PLAYTEST_LLM_CMD",
+           "printf '%s' '{\"content\":\"offer warm\\nTwo eggs for you.\\nsell egg 2 120\\n\"}'", 1);
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    const int64_t before = gRecord.Find("egg")->stock;
+    TraderPanel_TestSend("two eggs");
+    for (int i = 0; i < 20000 && TraderPanel_TestLineCount() < 2; ++i) TraderPanel_TestUpdate();
+    EXPECT_EQ(TraderPanel_TestStatus(), "sold 2 egg for 240 copper (120 each)");
+    EXPECT_EQ(gRecord.Find("egg")->stock, before - 2);
+    gRecord.Find("egg")->stock = before;
+    TraderPanel_Close();
+    TraderPanelUnsetLlmEnv();
+    unsetenv("RAYLIBGAME_LLM_DEV_BACKEND");
+    unsetenv("RAYLIBGAME_PLAYTEST_LLM_CMD");
+}
+#endif
 #endif
