@@ -317,6 +317,9 @@ std::string Ritual_NearSite(const PlotSet& plots, const DVec3& bodyLocal) {
     return best;
 }
 
+bool Ritual_IsOpen() { return gWindowOpen; }
+void Ritual_Close() { gWindowOpen = false; }
+
 void Ritual_Update(Scene& world, float dt) {
     (void)dt;
     if (!Magic_Enabled()) { gWindowOpen = false; return; }
@@ -695,6 +698,10 @@ TEST(Ritual, WindowDrawsInsideAnImGuiFrame) {
     io.Fonts->AddFontDefault();
 
     gWindowOpen = true; // what the ';' key sets in Ritual_Update
+    EXPECT_TRUE(Ritual_IsOpen());
+    Ritual_Close();
+    EXPECT_FALSE(Ritual_IsOpen()) << "main.cpp's Esc chain closes the window with this";
+    gWindowOpen = true;
     for (const bool collapsed : { false, true }) {
         ImGui::NewFrame();
         ImGui::SetNextWindowCollapsed(collapsed);
