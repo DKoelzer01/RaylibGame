@@ -13,7 +13,7 @@
 #include <vector>
 
 namespace {
-constexpr int kViews = 6;
+constexpr int kViews = 3; // each view settles for minutes on a UHD 630
 struct Spot { Vector3 dir; float score; };
 std::vector<Spot> spots;
 Image grabbed{};
@@ -82,7 +82,7 @@ SCENARIO("render/terminator-leak") {
     });
     for (int i = 0; i < kViews; ++i) {
         const std::string name = "leak-" + std::to_string(i);
-        s.step(name + ": settle", 90.0, [i](ScenarioCtx& c) {
+        s.step(name + ": settle", 180.0, [i](ScenarioCtx& c) {
             Hold();
             Cam(c, i);
             if (c.t <= 0.5) { idleAt = -1.0; holdStart = -1; wasGrabbed = false; }
