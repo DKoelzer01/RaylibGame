@@ -65,7 +65,7 @@ bool FeetOn(ScenarioCtx& c, Vector3& feetLocal) {
     Planetoid* b = Planetoid::findNet(bodyNet);
     if (!b) return false;
     S.body = b->id; // Factory keys bodies by Planetoid::id, not netId (#3912)
-    feetLocal = b->toLocalD(local).toFloat();
+    feetLocal = local.toFloat(); // already body-local
     return true;
 }
 // A chest laid where `at` points: net/alt-recipe's surface math, the plot's cell from toPlot over kCellSize.
@@ -120,6 +120,8 @@ SCENARIO("net/craft-chests") {
     s.step("a chest with an ingot is laid at its feet", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         if (!ClientFrame(c)) return true;
+        c.waitingFor("the host to apply the crafter's first input"); // until then its feet lag the turning planet (#856)
+        if (S.cl.own.ackInput == 0) return false;
         Vector3 feet;
         if (!c.check("the crafter's feet are known on the host", FeetOn(c, feet))) return true;
         if (!ChestAt(c, *c.body, feet, S.plotId, S.chest)) { c.fail("no chest laid at the crafter's feet"); return true; }
