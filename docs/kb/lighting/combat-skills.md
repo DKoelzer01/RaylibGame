@@ -1,6 +1,6 @@
 ---
 id: lighting.combat-skills
-title: Combat skills: XP events, perk stats, damage-share XP, joined players
+title: "Combat skills: XP events, perk stats, damage-share XP, joined players"
 kind: subsystem
 area: lighting
 topics: [combat, skills, multiplayer, xp]

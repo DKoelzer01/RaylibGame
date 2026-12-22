@@ -1,6 +1,6 @@
 ---
 id: progression.gotcha-contraption-plotid-keys
-title: The contraption registry key is (netId, plotId, anchor): plot ids repeat across planetoids, so every lookup must match all three
+title: "The contraption registry key is (netId, plotId, anchor): plot ids repeat across planetoids, so every lookup must match all three"
 kind: gotcha
 area: progression
 topics: [contraption, plots, registry]
