@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -183,6 +185,8 @@ SCENARIO("world/gorge-shot") {
         RiverNetwork::Fall f;
         float best = 1e30f;
         for (const auto& x : net->waterfalls()) if (Vector3Distance(x.lip, want) < best) { best = Vector3Distance(x.lip, want); f = x; }
+        const bool was = gGorgeWalls;
+        gGorgeWalls = false; // the camera comes from the ground with the switch off: the same view in both captures (world idle here)
         const Gorge g = Measure(*c.field, *net, f, false);
         Print("SHOT", 0, g);
         const float wl = f.top - f.drop, H = std::max({ g.hL, g.hR, f.drop, 10.0f });
@@ -193,6 +197,8 @@ SCENARIO("world/gorge-shot") {
         gEye = e * (R + eh);
         gTarget = Vector3Normalize(f.lip + f.down * (8.0f / R)) * (R + wl + 0.5f * H);
         gUp = e;
+        gGorgeWalls = was;
+        printf("gorge: CAMERA eye %.1f %.1f %.1f target %.1f %.1f %.1f walls %d\n", gEye.x, gEye.y, gEye.z, gTarget.x, gTarget.y, gTarget.z, (int)was);
         return true;
     });
     s.step("look", 300.0, [](ScenarioCtx& c) {
@@ -208,41 +214,96 @@ SCENARIO("world/gorge-shot") {
     });
 }
 
-// The six gorges of notes/terrain/2026-12-22-gorges.md, measured with the gorge walls off and on (one world, one run).
-SCENARIO("world/gorge-six") {
+// Second ranking (board #6561): falls with walls of 25..60 m on both sides, by closeness to the reference (width/river 3..5,
+// wall angle 80..90, rim 3..8 m, wall ~40 m). The top three are then measured with the gorge walls off and on, and their
+// 1 m mesh lattice (elevation at footprint 1, bilinear) is compared with the point ground collision reads (footprint 0).
+namespace {
+float Outside(float v, float lo, float hi) { return std::max({ 0.0f, lo - v, v - hi }); }
+float Closeness(const Gorge& g) { // 0 = in the reference's ranges; each term 1 at a clear miss
+    const float r = g.width / (2 * g.f.halfWidth);
+    return Outside(r, 3, 5) / 2 + Outside(g.ang, 80, 90) / 20 + Outside(g.irr, 3, 8) / 3 + fabsf(0.5f * (g.hL + g.hR) - 40) / 15;
+}
+
+// Across the gorge 8.5, 16.5 and 24.5 m below the lip: how far the drawn (lattice) ground lies from the collision ground.
+void MeshVsPoint(const PlanetField& f, const RiverNetwork::Fall& fall, int id, int on) {
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(fall.lip, fall.down));
+    auto dirAt = [&](float s, float x) { return Vector3Normalize(fall.lip + fall.down * (s / f.radius) + side * (x / f.radius)); };
+    float most = 0, mostH = 0; int over = 0, overH = 0, n = 0;
+    for (float s : { 8.5f, 16.5f, 24.5f }) {
+        std::vector<float> node[2];
+        for (int j = 0; j < 2; ++j)
+            for (int x = -66; x <= 66; ++x) node[j].push_back(f.elevation(dirAt(floorf(s) + j, (float)x), 1.0f));
+        auto mesh = [&](float x) {
+            const int i = (int)floorf(x) + 66;
+            const float a = x - floorf(x), b = s - floorf(s);
+            return (node[0][i] * (1 - a) + node[0][i + 1] * a) * (1 - b) + (node[1][i] * (1 - a) + node[1][i + 1] * a) * b;
+        };
+        for (float x = -60; x <= 60; x += 0.25f, ++n) {
+            const float h = f.elevation(dirAt(s, x), 0.0f), m = mesh(x), dz = fabsf(m - h);
+            most = std::max(most, dz); over += dz > 0.5f;
+            float off = dz > 0.05f ? 5.0f : 0.0f; // horizontal: the nearest place within 5 m where the mesh is at this height
+            for (float t = 0.05f; off >= 5.0f && t < 5.0f; t += 0.05f)
+                if ((mesh(x - t) - h) * (m - h) <= 0.0f || (mesh(x + t) - h) * (m - h) <= 0.0f) off = t;
+            mostH = std::max(mostH, off); overH += off > 0.5f;
+        }
+    }
+    printf("gorge: MESH %d walls %d: of %d samples %d over 0.5 m vertical (most %.1f m), %d over 0.5 m horizontal (most %.2f m, 5 = none near)\n",
+           id, on, n, over, most, overH, mostH);
+}
+}
+
+SCENARIO("world/gorge-rank2") {
     s.tags = { "scratch" };
     s.world = ScenarioWorld::Planet;
-    s.timeout = 600.0;
+    s.timeout = 800.0;
     s.record = false;
     s.step("an idle world", 600.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
-    s.step("measure", 600.0, [](ScenarioCtx& c) {
+    s.step("rank and measure", 800.0, [](ScenarioCtx& c) {
         const RiverNetwork* net = c.field->rivers();
         if (!c.check("a river network", net != nullptr)) return true;
-        const float at[6][2] = { { 12.70907f, 25.89426f }, { 13.97097f, -9.85475f }, { -12.99831f, -60.60544f },
-                                 { -46.20058f, 65.88593f }, { -48.81752f, 67.76215f }, { -38.11406f, 82.51196f } };
-        const std::vector<RiverNetwork::Fall> falls = net->waterfalls();
         const bool was = gGorgeWalls;
-        for (int i = 0; i < 6; ++i) {
-            const float lat = at[i][0] * DEG2RAD, lon = at[i][1] * DEG2RAD;
-            const Vector3 want = { cosf(lat) * cosf(lon), sinf(lat), cosf(lat) * sinf(lon) };
-            RiverNetwork::Fall f; float best = 1e30f;
-            for (const auto& x : falls) if (Vector3Distance(x.lip, want) < best) { best = Vector3Distance(x.lip, want); f = x; }
-            const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
-            float diff = 0.0f; int changed = 0;
-            std::vector<float> before;
+        gGorgeWalls = false;
+        const float R = c.field->radius;
+        const std::vector<RiverNetwork::Fall> falls = net->waterfalls();
+        std::vector<Gorge> got(falls.size());
+        std::vector<char> in(falls.size(), 0);
+        std::atomic<size_t> next{ 0 };
+        std::atomic<int> measured{ 0 };
+        std::vector<std::thread> pool;
+        for (int t = 0; t < 6; ++t)
+            pool.emplace_back([&] {
+                for (size_t i; (i = next++) < falls.size();) {
+                    const auto& f = falls[i];
+                    if (f.drop < 3.0f || f.halfWidth < 1.5f || f.top - f.drop < 1.0f) continue;
+                    float lv, lo;
+                    if (net->lakeAt(Vector3Normalize(f.lip + f.down * (20.0f / R)), lv, lo) && lo <= 0.0f) continue;
+                    const Gorge g = Measure(*c.field, *net, f, false, 6);
+                    ++measured;
+                    if (g.walls < 4 || g.opens > 0 || g.hL < 25 || g.hL > 60 || g.hR < 25 || g.hR > 60) continue;
+                    got[i] = Measure(*c.field, *net, f, false, 20); // (the rim's irregularity needs the longer run)
+                    in[i] = 1;
+                }
+            });
+        for (auto& t : pool) t.join();
+        std::vector<Gorge> all;
+        for (size_t i = 0; i < falls.size(); ++i) if (in[i]) all.push_back(got[i]);
+        std::sort(all.begin(), all.end(), [](const Gorge& a, const Gorge& b) { return Closeness(a) < Closeness(b); });
+        printf("gorge: %zu falls, %d measured, %zu with both walls 25..60 m and both rims found\n", falls.size(), measured.load(), all.size());
+        std::vector<Gorge> pick;
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (i < 10) { printf("gorge: CLOSE %.2f ", Closeness(all[i])); Print("RANK", (int)i + 1, all[i]); }
+            bool far = true;
+            for (const Gorge& k : pick) far = far && Vector3Distance(k.f.lip, all[i].f.lip) * R >= 500.0f;
+            if (far && pick.size() < 3) pick.push_back(all[i]);
+        }
+        for (size_t i = 0; i < pick.size(); ++i)
             for (int on = 0; on < 2; ++on) {
                 gGorgeWalls = on == 1;
-                Print(on ? "ON " : "OFF", i + 1, Measure(*c.field, *net, f, false));
-                int k = 0;
-                for (int st = 1; st <= 20; ++st)
-                    for (int x = -120; x <= 120; x += 2, ++k) {
-                        const float h = c.field->elevation(Vector3Normalize(f.lip + f.down * (4.0f * st / c.field->radius) + side * ((float)x / c.field->radius)), 0.0f);
-                        if (!on) before.push_back(h);
-                        else if (fabsf(h - before[k]) > 0.5f) { ++changed; diff = std::max(diff, fabsf(h - before[k])); }
-                    }
+                printf("gorge: CLOSE %.2f ", Closeness(pick[i]));
+                Print(on ? "PICK-ON" : "PICK-OFF", (int)i + 1, Measure(*c.field, *net, pick[i].f, on == 1, 6));
+                MeshVsPoint(*c.field, pick[i].f, (int)i + 1, on);
+                fflush(stdout);
             }
-            printf("gorge: CHANGED %d: %d of %zu samples by over 0.5 m, most %.1f m\n", i + 1, changed, before.size(), diff);
-        }
         gGorgeWalls = was;
         return true;
     });
