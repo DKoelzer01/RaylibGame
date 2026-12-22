@@ -4041,7 +4041,8 @@ bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp) {
 bool Host_TestMagic(uint32_t session, float pool, int studiedTimes) { // (#2400 tests) sight, a pool and one study, sent at once
     auto it = remotes.find(session);
     if (it == remotes.end()) return false;
-    it->second.magic.sight = true; it->second.magic.pool = it->second.magic.poolMax = pool; // (#5300) full: no refill it->second.magic.studied["node:storm"] = studiedTimes;
+    it->second.magic.sight = true; it->second.magic.pool = it->second.magic.poolMax = pool; // (#5300) full: no refill
+    it->second.magic.studied["node:storm"] = studiedTimes;
     it->second.magicSentAt = -1e9;
     return true;
 }
