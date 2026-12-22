@@ -7046,11 +7046,37 @@ TEST(Factory, EveryOreKindHasARecipeThatTakesIt) {
     ASSERT_GE(Ores_Count(), 6);
     for (int k = 0; k < Ores_Count(); ++k) {
         const std::string item = Ores_Get(k)->item;
-        if (Ores_Get(k)->id == "meteoric_iron" || Ores_Get(k)->id == "mana_steel") continue; // (#4308: mana nodes and meteorites place them, not a family; #4307 gives them chains)
         bool used = false;
         for (const auto& r : tables.recipes) for (const Stack& s : r.in) used = used || (s.item >= 0 && tables.name(s.item) == item);
         for (const ::Recipe& r : itemDB.recipes()) for (const auto& in : r.inputs) used = used || ItemMatches(in.first, item);
         EXPECT_TRUE(used) << item << ": no recipe takes it";
+    }
+}
+
+// (#4307) The magic metals' LV line: ore -> crushed -> purified -> dust (and a byproduct) -> ingot.
+TEST(Factory, TheMagicMetalsHaveAChainFromOreToIngot) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    for (const std::string m : { "meteoric_iron", "mana_steel" }) {
+        const std::string byproduct = m == "meteoric_iron" ? "nickel_dust" : "iron_dust";
+        const struct { PartType machine; std::string in; int inCount; std::string out; int outCount; } steps[] = {
+            { PartType::Macerator, m + "_ore", 2, m + "_crushed", 3 },
+            { PartType::OreWasher, m + "_crushed", 3, m + "_purified", 4 },
+            { PartType::Centrifuge, m + "_purified", 4, m + "_dust", 4 },
+            { PartType::Centrifuge, m + "_purified", 4, byproduct, 1 },
+            { PartType::Furnace, m + "_dust", 1, m + "_ingot", 1 },
+        };
+        for (const auto& s : steps) {
+            bool found = false;
+            for (const auto& r : tables.recipes) {
+                if (r.machine != s.machine) continue;
+                bool in = false, out = false;
+                for (const Stack& i : r.in) in = in || (i.item >= 0 && tables.name(i.item) == s.in && i.count == s.inCount);
+                for (const Stack& o : r.out) out = out || (o.item >= 0 && tables.name(o.item) == s.out && o.count == s.outCount);
+                found = found || (in && out);
+            }
+            EXPECT_TRUE(found) << "no machine step " << s.in << " -> " << s.out;
+        }
     }
 }
 

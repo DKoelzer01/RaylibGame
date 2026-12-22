@@ -372,3 +372,14 @@ lv_assembler     | hv_heating_coil 1  | nickel_wire 8, aluminium_plate 1, steel_
 
 # GUESS (#3667): the press flattens tunnel-lurker chitin into plates the way it presses ingots: two chitin a plate, 100 ticks like its other plate rows.
 mechanical_press | chitin_plate 1 | chitin 2 | 100 | 0
+
+# (#4307) The magic metals' LV line, as the vein families' ores: meteoric iron (from meteorites) splits off nickel like
+# nickel-iron does, mana steel (from under mana nodes) splits off iron. GUESS yields and times.
+macerator       | meteoric_iron_crushed 3 | meteoric_iron_ore 2            | 150 | 8
+ore_washer      | meteoric_iron_purified 4 | meteoric_iron_crushed 3, water 1 | 300 | 8
+centrifuge      | meteoric_iron_dust 4, nickel_dust 1 | meteoric_iron_purified 4 | 200 | 10
+furnace         | meteoric_iron_ingot 1   | meteoric_iron_dust 1           | 100 | 8
+macerator       | mana_steel_crushed 3    | mana_steel_ore 2               | 150 | 8
+ore_washer      | mana_steel_purified 4   | mana_steel_crushed 3, water 1  | 300 | 8
+centrifuge      | mana_steel_dust 4, iron_dust 1 | mana_steel_purified 4   | 200 | 10
+furnace         | mana_steel_ingot 1      | mana_steel_dust 1              | 100 | 8
