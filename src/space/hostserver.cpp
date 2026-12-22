@@ -1589,6 +1589,7 @@ namespace {
         r.studiedAt = GetTime(); r.magicSentAt = -1e9;
         TeamEvent(session, "count", "arcane_study");
         if (team) TeamQuests_AtLeast(team, "arcane_kinds", MagicDiscovery_NodeKindsStudied(r.magic));
+        if (team) Research_AddInsight(Research_Team(team), v * kInsightPerStudy); // (#3666) as a kill's
         return true;
     }
     // (#920) XP for a remote player's event (skills.txt's xp lines), at the world's rate; creative earns none. Sent with the
@@ -4762,6 +4763,9 @@ TEST(HostMagic, StudyIsCheckedAndCountedByTheServer) {
     Remote& r = remotes[id];
     r.player.nearest = body;
     r.player.position = DVec3(0.0, 101.0, 0.0);
+    Session s; s.id = id; s.uuid = "unit-study-insight"; sessions.push_back(s); // (#3666) in a team
+    const int team = Teams_CreateSolo(s.uuid, "study insight test");
+    const double had = Research_Team(team).insight;
     const MsgStudy rock{ 2, 0, { 0.0f, 100.0f, 0.0f } };
     const std::string type = MagicSight_RockType(*field, { 0.0f, 100.0f, 0.0f });
     ASSERT_FALSE(type.empty());
@@ -4773,12 +4777,14 @@ TEST(HostMagic, StudyIsCheckedAndCountedByTheServer) {
     EXPECT_TRUE(r.magic.studied.empty());
     EXPECT_TRUE(Host_Study(world, id, r, rock));
     EXPECT_EQ(r.magic.studied[type], 1);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, had + kInsightPerStudy) << "their team's, as a kill";
     EXPECT_FALSE(Host_Study(world, id, r, rock)) << "within the same hold's time";
     EXPECT_EQ(r.magic.studied[type], 1);
     r.potions.left[(int)PotionEffect::NightVision] = 30.0f;
     r.tick = SimTick() - 10 * kSimHz;
     StepRemotes(world);
     EXPECT_NEAR(Potion_Left(r.potions, (int)PotionEffect::NightVision), 20.0f, 0.1f) << "potion timers run on the server";
+    sessions.pop_back();
     remotes.erase(id);
     world.objects.clear();
 }
