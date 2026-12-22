@@ -6,6 +6,7 @@ in vec3 fragPosition;
 in vec3 fragNormal;
 in vec4 fragColor;
 in float fragGlow;
+in float fragSunOpen;  // (#4881) Minimal: 0 under a roof
 in float fragSky;
 
 uniform vec3 viewPos;
@@ -41,7 +42,7 @@ void main()
             if (b < 0.0) sunVis *= smoothstep(sunOccluder.w - max(sunOccluder.w * 0.04, -b * 0.03), sunOccluder.w + max(sunOccluder.w * 0.04, -b * 0.03), sqrt(max(c + sunOccluder.w * sunOccluder.w - b * b, 0.0)));
         }
         float ndl = max(dot(n, sunDir), 0.0);
-        float sun = ndl > 0.0 ? sunVis * ndl * sunShadowNormal(fragPosition, n, sunDir, 1) * fragSky : 0.0;
+        float sun = ndl > 0.0 ? sunVis * ndl * sunShadowNormal(fragPosition, n, sunDir, 1) * fragSky * sunGate(min(fragSky, fragSunOpen), 0.35, 0.8) : 0.0;
         vec3 v = normalize(viewPos - fragPosition);
         float spec = pow(max(dot(n, normalize(sunDir + v)), 0.0), 32.0) * 0.1 * sun;
         color = albedo * ((hemiOn() ? hemiAmbient(ambient, n) * 1.4 : ambient * (1.4 + 0.3 * n.y)) * fragSky + vec3(1.0, 0.96, 0.88) * sunTint() * sun + lampLight(fragPosition, n)) + vec3(spec);

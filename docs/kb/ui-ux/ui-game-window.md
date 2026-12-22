@@ -15,6 +15,8 @@ status: reviewed
 
 **Draw calls:** `GameUI_PrepareFrame(world)` before ImGui (renders the inventory's player preview), `GameUI_ApplyStyleScale()` before each ImGui frame, `GameUI_Draw(world)` inside `rlImGuiBegin()/rlImGuiEnd()`, and `GameUI_DrawHUD(world)` which is plain raylib 2D (status, toasts), not ImGui.
 
+**Early return:** `GameUI_Draw` runs `RecipeBook_Update()` and `RunCraftQueue()`, then returns at once when the window is closed (`if (!inventoryOpen)`). A panel that must draw without the window is called before that line and guards itself.
+
 **Scale:** `GameUI_Scale()` is the interface size (setting `uiScale`, auto by screen height, #891); `GameUI_HudScale()` is half of it for the HUD outside the window (#925). Use these, never fixed pixel sizes.
 
 **State and control:** `GameUI_InventoryOpen()`, `GameUI_ToggleInventory()`, `GameUI_ShowScreen(s)`, `GameUI_Screen()`, `GameUI_ShowTab(name)`, `GameUI_TextInputActive()`, `GameUI_ClosePopout()` (Esc), `GameUI_Toast(text)`, `GameUI_TierBanner(tier)`, `GameUI_OpenDatabase(itemId)`, containers `GameUI_OpenContainer(body, plot, part, partType)` / `GameUI_CloseContainer()`.

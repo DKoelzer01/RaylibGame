@@ -9,6 +9,8 @@
 #include "claims.h"
 #include "events.h"
 #include "caravan.h"
+#include "settlements.h"
+#include "settlersched.h" // (#3776) SettlerSched_Reset
 #include "gamerng.h"
 #include "headless.h"
 #include "menus.h"
@@ -47,6 +49,7 @@
 #include "potions.h" // (#1254)
 #include "recipebook.h"
 #include "station.h"
+#include "contraption.h"
 #include "saveversion.h"
 #include "savemigrate.h"
 
@@ -463,8 +466,10 @@ void GameSave_Register() {
         Claims_Save(f);     // land claims (#343)
         Events_Save(f);     // #177
         Caravan_Save(f);   // #3781 caravan visit
+        Settlements_Save(f); // (#3189) food stock and settler ids
         TownQuests_Save(f);  // #3818 town quest board
         Rocket_Save(f);
+        Contraption_SaveBodies(f); // (#3839) lifted bodies: their plots and machine contents
         Station_Save(f);
         fprintf(f, "difficulty %d\n", worldDifficulty);
         fprintf(f, "xp_rate %g\n", worldXpRate); // (#883)
@@ -538,6 +543,8 @@ void GameSave_Register() {
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
         TownQuests_Reset(); // #3818
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
+        Settlements_Reset(); // (#3189) settlement lines bring them back
+        SettlerSched_Reset(); // (#3776) settlers are not saved yet: none survive into the loaded world
         survival.hasBed = false; // #800: the record's bed line sets it
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
@@ -567,8 +574,10 @@ void GameSave_Register() {
             if (Claims_LoadLine(tok, f)) continue;
             if (Events_LoadLine(tok, f)) continue;
             if (Caravan_LoadLine(tok, f)) continue; // #3781
+            if (Settlements_LoadLine(f, tok)) continue; // (#3189)
             if (TownQuests_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
+            if (Contraption_LoadBodyLine(tok, f)) continue; // (#3839)
             if (Station_LoadLine(tok, f)) continue;
             if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers
             if (strcmp(tok, "xp_rate") == 0) { float x = 1.0f; if (fscanf(f, " %f", &x) == 1) worldXpRate = std::clamp(x, 0.5f, 5.0f); continue; } // (#883)
@@ -1192,6 +1201,22 @@ TEST_F(SaveTest, CaravanRoundTrip) {
     EXPECT_DOUBLE_EQ(Caravan_VisitEnd(), 300.0);
     EXPECT_EQ(Caravan_StockOf("stone"), 17);
     Caravan_Reset();
+}
+
+TEST_F(SaveTest, SettlementRoundTrip) { // (#3189) the hooks carry the settlement lines
+    Settlements_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    Settlements_Register(world, 550010, 1001);
+    Settlements_AddFood(world, 550010, 6);
+    const std::string text = WriteExtras();
+    EXPECT_NE(text.find("settlement 550010 6 1 1001"), std::string::npos);
+    Settlements_Reset();
+    ReadExtras(text);
+    EXPECT_EQ(Settlements_Food(550010), 6);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550010, 1001), 1.0);
+    ReadExtras("end_extras\n"); // a save without the line: the old world's settlements are gone
+    EXPECT_EQ(Settlements_Food(550010), 0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550010, 1001), 0.0);
 }
 
 TEST(TreePlants, HooksRoundTrip) { // (#4325) the hooks carry the plant lines
