@@ -57,7 +57,7 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 - Movement and survival: Athletics, Survival, Piloting (new; coordinate with space).
 - Example keystones (all in the drafts): Blades Duellist (parries refund all stamina; plain blocks give no protection) or
   Reaver (heavies bleed and heal; no parry); Excavation Vein Miner (breaks a whole vein; wear x3, stamina x2) or Surgeon;
-  Smithing Masterwork (quality to 120%; double the strikes) or Mass Forge.
+  Smithing Masterwork (quality above the 130% cap, 140% GUESS; double the strikes) or Mass Forge.
 
 ### Endgame scaling (with design/endgame.md)
 - Enemies scale by place (planet < moon < ring, depth, POI tier, elites), plus endless challenge tiers inside trials.
@@ -74,6 +74,12 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 5. Challenge tiers (trials, design/endgame.md).
 6. Gathering and crafting trees, new skills (Fishing, Husbandry, Smithing, Cooking, Alchemy, Engineering, Piloting).
 7. Synergy perks; Magic schools with #1001.
+
+## Built: the Smithing tree, tiers 1-3 (#3361 slice 2)
+Quality cap (Steady Hand, Fine Work: up to +15, never past 130; no effect from level 25), anvil repair (Careful Mending,
+Master Mender: up to +25% of durability on top of half) and metal saved (Bar Saver, Thrifty Smith: up to 25% chance a
+forged head keeps one unit). All numbers GUESS. The host computes them for a joined smith; no save or protocol change. The
+keystones (Masterwork, Mass Forge) are not built.
 
 ## Built: slice 1, the framework (#167)
 What the code does (src/space/skills.h/.cpp, resources/data/skills.txt), where it settles the design:
