@@ -63,6 +63,7 @@ struct SpBuilt {
     float bury = 0.f;
     std::vector<std::pair<std::string, int>> guards; // (species, count)
     std::string story;                               // slots resolved
+    int floorMat = -1;                               // (#3979) ground-floor BuildMaterial, set by the shells; -1: none
     int repaired = 0;                                // parts removed by support repair (V3)
     std::vector<SpDoor> doors;     // shell: door/gate gaps (room index, bu coords)
     std::vector<SpLadder> ladders; // shell: ladder columns (cells)
