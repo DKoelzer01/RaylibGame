@@ -15442,7 +15442,7 @@ int main(int argc, char** argv)
     if (serverMode) { printf("server: stopped\n"); ServerShutdown_Done(); }
     CloseWindow();
     if (serverMode) ServerExit(0); // Linux: ends here (an open stdin would hang exit(), #792); Windows: returns
-    if (progressionExit) printf("bench: progression: not passed, exit 1\n");
+    if (progressionExit) printf("bench: progression: not passed or not finished -> FAIL (exit 1)\n"); // (regression.sh counts FAIL lines)
     return scenarioExit ? scenarioExit : progressionExit; // (#2137) a scenario's FAIL, TIMEOUT or ERROR is a non-zero exit
 }
 
