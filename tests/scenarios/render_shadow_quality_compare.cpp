@@ -1,7 +1,8 @@
 // render/shadow-quality-compare (#4881): fixed cameras and suns, each view grabbed at two Shadow quality levels in the same
 // run (run with RAYLIBGAME_SLIDE_SHOTS=DIR, --no-hud --native-window: DIR gets render_shadow-quality-compare-<name>.png).
 // "high" / "low" / "minimal": the far view (Low drops the wide terrain cascade; Minimal, not in the menu yet, has no sun
-// shadow maps at all). "cave-high" / "cave-minimal": inside a cave under the start by day. "room-high" / "room-minimal":
+// shadow maps at all). "cave-high" / "cave-minimal": inside a cave under the start by day. "cavewater-high" /
+// "cavewater-minimal": close over the water that came to rest in that cave, by two torches. "room-high" / "room-minimal":
 // inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide).
 // "shaft-high" / "shaft-minimal": down a 3 x 3 m shaft dug 10 m deep. Water is poured in the cave, the room's floorless half
 // and the shaft. "shaftparts-*": a hornhide on a block ledge 8 m down that shaft. "roofedge-*": blocks and micro blocks from
@@ -25,7 +26,7 @@
 
 namespace {
 struct View { Vector3 eye{}, target{}, up{}; };
-struct ShadowCmpState { Vector3 home{}; View far, cave, room, shaft, forest, shaftParts, roofEdge, roofLow, wallParts; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false;
+struct ShadowCmpState { Vector3 home{}; View far, cave, caveWet, room, shaft, forest, shaftParts, roofEdge, roofLow, wallParts; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false;
     struct Pinned { int i = -1; Vector3 pos{}, face{}; } roomHorn, shaftHorn; } S;
 
 // The creatures of the room and shaft views, put back every frame: settling to the terrain takes them off a block floor and
@@ -35,6 +36,37 @@ void PinCreatures() {
 }
 
 void Level(int quality, bool minimal) { Scene_SetShadowQuality(quality); Scene_SetShadowsMinimal(minimal); }
+
+// The water that came to rest in the cave: the wet point under the passage nearest the pour, seen from towards the passage's
+// middle, with a torch on either side (the cave is black without a light).
+bool FindCaveWater(ScenarioCtx& c) {
+    const Vector3 up = Vector3Normalize(S.caveWater), mid = S.cave.eye;
+    const Vector3 ax = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 })), ay = Vector3CrossProduct(up, ax);
+    Vector3 wet{};
+    float best = 1e9f;
+    for (float x = -12.0f; x <= 12.0f; x += 0.5f)
+        for (float y = -12.0f; y <= 12.0f; y += 0.5f) {
+            const float d = x * x + y * y;
+            if (d >= best) continue;
+            const Vector3 top = Vector3Add(S.caveWater, Vector3Add(Vector3Scale(ax, x), Vector3Scale(ay, y)));
+            for (float down = 0.0f; down <= 16.0f; down += 0.25f) {
+                const Vector3 p = Vector3Subtract(top, Vector3Scale(up, down));
+                if (c.field->baseDensity(p) >= ISO_LEVEL) break;
+                if (Fluid::Wet(*c.body, p)) { wet = p; best = d; break; }
+            }
+        }
+    if (best >= 1e9f) return false;
+    S.caveWet = { Vector3Add(Vector3Lerp(wet, mid, 0.5f), Vector3Scale(up, 0.5f)), wet, up };
+    if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+    Plot* plot = c.body->plots->plotFor(wet, 0.0f, true);
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(mid, wet), up));
+    int torches = 0;
+    for (float s : { -1.5f, 1.5f }) {
+        const Vector3 at = Vector3Add(wet, Vector3Add(Vector3Scale(side, s), Vector3Scale(up, 0.75f)));
+        torches += plot->place(Part{ PartType::Torch, plot->cellAt(plot->toPlot(at)), 0, 0 }) >= 0;
+    }
+    return torches > 0;
+}
 
 // The sun `elev` degrees up at the view, in the direction it looks (sideways: across it). Set every frame, as the camera is.
 void Sun(ScenarioCtx& c, const View& v, float elev, bool sideways) {
@@ -165,6 +197,8 @@ SCENARIO("render/shadow-quality-compare") {
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
     s.step("locate", 30.0, [](ScenarioCtx& c) {
+        Level(0, true); // so the meshes built from here on carry Minimal's flags (voxel.h gSunShutFlags)
+        Level(2, false);
         const PlanetField& f = *c.field;
         S.home = f.findSpawnDir(c.body->seed);
         const Vector3 ax = Vector3Normalize(Vector3CrossProduct(S.home, { 0, 1, 0 }));
@@ -220,6 +254,13 @@ SCENARIO("render/shadow-quality-compare") {
         if (S.haveCave) c.check("water poured in the cave", Fluid::Pour(*c.body, S.caveWater, 3.0f) > 0.0f);
         return true;
     });
+    s.step("cave water", 60.0, [](ScenarioCtx& c) {
+        if (!S.haveCave) return true;
+        c.waitingFor("the poured water at rest (3 s)");
+        if (c.t < 3.0) return false;
+        c.check("water found in the cave, a torch by it", FindCaveWater(c));
+        return true;
+    });
 
     // One view: the camera, the sun and the level are set every frame of both steps. 25 degrees: long shadows, so the wide
     // cascade has something to show.
@@ -261,6 +302,8 @@ SCENARIO("render/shadow-quality-compare") {
     AddView("wallparts-minimal", &S.wallParts, 0, true, 135.0f);
     AddView("cave-high", &S.cave, 2, false);
     AddView("cave-minimal", &S.cave, 0, true);
+    AddView("cavewater-high", &S.caveWet, 2, false);
+    AddView("cavewater-minimal", &S.caveWet, 0, true);
     AddView("shaft-high", &S.shaft, 2, false);
     AddView("shaft-minimal", &S.shaft, 0, true);
     AddView("forest-noon-high", &S.forest, 2, false, 70.0f, true);

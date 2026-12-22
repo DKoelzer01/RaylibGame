@@ -906,6 +906,8 @@ TEST(MicroSky, RoofDarkens) {
 // (#4881) Minimal's sun gate shuts a cell with a block straight up, not one beside a wall (which only dims its sky share).
 TEST(MicroSky, SunShutUnderARoofNotBesideAWall) {
     gSkyProbes = true;
+    struct Restore { bool was = gSunShutFlags; ~Restore() { gSunShutFlags = was; } } restore;
+    gSunShutFlags = true;
     Plot p;
     ASSERT_TRUE(p.microApply(MicroEdit{ { 32, 0, 32 }, { 33, 1, 33 } }).ok); // one bit of cell (2,0,2)
     for (int y = 0; y < 6; ++y)

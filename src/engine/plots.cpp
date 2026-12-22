@@ -1183,6 +1183,7 @@ int Plot::partAt(Int3 c) const {
 // block stands straight up within 8 m of `from`, the cell it looks into. Walls and corner occlusion don't count. Packed into
 // the sun's texcoord as +2 (parts.vs takes it out).
 static float SunShutPack(const Plot& plot, Int3 from, float terrainSky) {
+    if (!gSunShutFlags) return 0.0f;
     bool shut = terrainSky < 0.45f;
     for (int dy = 0; dy < 16 && !shut; ++dy) {
         auto it = plot.cells.find(Int3{ from.x, from.y + dy, from.z });

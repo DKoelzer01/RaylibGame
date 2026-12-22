@@ -4632,13 +4632,15 @@ static void MeshChunkWater(const DensityField& field, ChunkMeshData& out, const 
     // (#4881) Water under a built roof or over 2 m under the original surface is flagged: Minimal gives it no sun (water.fs).
     std::shared_ptr<const GrassBlockers> roofSnap;
     std::vector<const GrassBlockPlot*> roofPlots;
-    if (stride <= 2.0f && (roofSnap = Grass_BlockersOf(&field))) {
+    const bool wantShut = gSunShutFlags; // (#4881) only for Minimal: a probe per water vertex
+    if (wantShut && stride <= 2.0f && (roofSnap = Grass_BlockersOf(&field))) {
         const Vector3 cc = Vector3AddValue(origin, 0.5f * out.key.size());
         const float reach = 0.8660254f * out.key.size() + 12.0f;
         for (const GrassBlockPlot& b : *roofSnap)
             if (!b.solid.empty() && (DVec3{ cc.x, cc.y, cc.z } - b.origin).length() <= reach + b.radius) roofPlots.push_back(&b);
     }
     auto sunShut = [&](Vector3 p, Vector3 up) {
+        if (!wantShut) return false;
         if (pf && pf->radius + groundAt(p, up) - Vector3Length(p) > 2.0f) {
             float sky = 1.0f;
             pf->materialSky(p, 1.0f, stride, up, sky); // the terrain's rule, its 3D band and LOD slack included
