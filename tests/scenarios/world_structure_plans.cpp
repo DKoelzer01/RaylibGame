@@ -29,7 +29,7 @@ SCENARIO("world/structure-plans") {
             c.note(TextFormat("plan %s #%d parts %d ground %d chests %d issues %d", r.set.c_str(), r.plan, r.parts, r.groundInside, (int)r.chests.size(), (int)r.issues.size()));
             for (const std::string& q : r.issues) c.note("  issue " + q);
             c.check(TextFormat("%s #%d: parts placed", r.set.c_str(), r.plan), r.parts > 0, TextFormat("%d parts", r.parts));
-            c.gt(TextFormat("%s #%d: ground-floor cells (#3979)", r.set.c_str(), r.plan), (double)r.floorCells, 0.0);
+            c.gt(TextFormat("%s #%d: ground-floor cells (#3979)", r.set.c_str(), r.plan), (double)r.floorCells, 3.0);
             c.eq(TextFormat("%s #%d: interior cells that are solid ground", r.set.c_str(), r.plan), r.groundInside, 0);
             c.check(TextFormat("%s #%d: no validator issues", r.set.c_str(), r.plan), r.issues.empty(), TextFormat("%d issues", (int)r.issues.size()));
         }

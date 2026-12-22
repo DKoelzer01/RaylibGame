@@ -1326,8 +1326,9 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         }
         if (interiors && S.pool.empty() && mx.x - mn.x >= 2 && mx.z - mn.z >= 2)
             box((mn.x + 1 + shift.x) * cs, (mx.x + shift.x) * cs, yb, yt, (mn.z + 1 + shift.z) * cs, (mx.z + shift.z) * cs);
+        const float insideBase = floorParts.empty() ? yb : yb - cs; // (#3979) the floor's row is cut with the inside: no foundation carve per floor cell
         for (const SiteRect& r : insideRects)
-            if (interiors) box((mn.x + r.x0 + shift.x) * cs, (mn.x + r.x1 + 1 + shift.x) * cs, yb, yt, (mn.z + r.z0 + shift.z) * cs, (mn.z + r.z1 + 1 + shift.z) * cs);
+            if (interiors) box((mn.x + r.x0 + shift.x) * cs, (mn.x + r.x1 + 1 + shift.x) * cs, insideBase, yt, (mn.z + r.z0 + shift.z) * cs, (mn.z + r.z1 + 1 + shift.z) * cs);
         // (#3244 part 12) pool builds: the hill over the floor is cut back as a batter (SiteBatterCuts) and turfed, in place of the pad's pit walls
         if (!S.pool.empty() && !wallGrid.empty()) {
             const int margin = 16, step = 4; // cells: 8 m round the walls; the ground sampled every 2 m
@@ -1412,7 +1413,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         if (!chest) if (const std::string bt = Decor_PartBreakTable(p); !bt.empty() && lootTables.count(bt)) table = "break:" + bt; // (#3244 E11 C31) a wreck or crate breaks open for its table
         job.parts.push_back({ p, table });
     }
-    for (const Part& p : floorParts) job.parts.push_back({ p, "" }); // (#3979) after the decay step: a floor never decays away
+    for (Part p : floorParts) { p.material = (uint8_t)BiomeStone(p.material, biome); job.parts.push_back({ p, "" }); } // (#3979) after the decay step: a floor never decays away
     lastDungeonArgs = { (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize, half, BiomeStone(BuildMaterialForItem("stone_brick"), biome) };
     uint32_t dh = Hash((uint64_t)site.seed ^ 0xd0d0ull);
     if (S.dungeon > 0.0f && DungeonsOn() && !noDungeons && (forceDungeon || Unit(dh) < S.dungeon)) // a dungeon under it (#719)
@@ -2226,7 +2227,7 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         r.parts = placed;
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
-        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) { ++r.floorCells; continue; } lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) { if (c.first.y == lastSiteFloorY - 1 && (p.type == PartType::Slab || p.type == PartType::Slab2)) ++r.floorCells; continue; } lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
         for (int x = lo.x + 1; x < hi.x; ++x)
@@ -2344,7 +2345,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         r.parts = placed;
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
-        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) { ++r.floorCells; continue; } lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) { if (c.first.y == lastSiteFloorY - 1 && (p.type == PartType::Slab || p.type == PartType::Slab2)) ++r.floorCells; continue; } lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
         r.halfSpan = 0.5f * (float)std::max(hi.x - lo.x + 1, hi.z - lo.z + 1) * kCellSize;
@@ -2851,6 +2852,54 @@ TEST(StructuresSite, FloorPartsCoverTheInsideFlushWithTheFloor) { // (#3979) dir
         for (int x = r.x0; x <= r.x1; ++x)
             for (int z = r.z0; z <= r.z1; ++z) want.insert({ x, z });
     EXPECT_EQ(cells, want);
+}
+
+TEST(StructuresSite, FloorCostOfACottage) { // (#3979) parts and terrain edits the ground floor adds to a small house
+    Ensure();
+    SiteBrief brief;
+    brief.building = "cottage"; brief.culture = "medieval"; brief.size = "small"; brief.storeys = 1;
+    SpBuilt house; std::vector<SpIssue> issues;
+    ASSERT_TRUE(StructPlan_BuildV2(brief, 1u, house, issues));
+    ASSERT_GE(house.floorMat, 0);
+    house.floorMat = BuildMaterialForItem("stone_brick");
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    const size_t realSets = sets.size();
+    Set pool; pool.name = "Cost pool"; pool.kind = "costtest"; pool.pool = "ruin";
+    sets.push_back(pool);
+    Site site; site.any = true; site.set = (int)realSets; site.plan = -1; site.seed = 7u;
+    site.dir = pf->findSpawnDir(7u);
+    const Biome biome = pf->biomeAt(site.dir, pf->elevation(site.dir));
+    int parts[2] = {}, strokes[2] = {}, floorParts = 0;
+    const bool wasNoDungeons = noDungeons;
+    noDungeons = true;
+    for (int withFloor = 0; withFloor < 2; ++withFloor) {
+        Planetoid body("floorcost", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+        body.field = pf;
+        SpBuilt built = house;
+        if (!withFloor) built.floorMat = -1; // the build as it was before the floor
+        Structures_Reset();
+        forcedBuilt = &built;
+        parts[withFloor] = BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, kRingTile + 901, site, true);
+        forcedBuilt = nullptr;
+        EditCursor cursor = body.editLog.tail();
+        body.editLog.read(cursor, [&](const EditRecord& r) { strokes[withFloor] += (int)r.strokes; return true; });
+        Plot* plot = body.plots ? body.plots->byId(lastSitePlot) : nullptr;
+        if (withFloor && plot)
+            for (const Part& p : plot->parts)
+                if (p.origin.y < lastSiteFloorY && (p.type == PartType::Slab || p.type == PartType::Slab2)) {
+                    ++floorParts;
+                    EXPECT_EQ((int)p.material, BiomeStone(house.floorMat, biome));
+                }
+    }
+    noDungeons = wasNoDungeons;
+    Structures_Reset();
+    sets.resize(realSets);
+    printf("floor cost, small medieval cottage: parts %d -> %d (%d floor parts), terrain edits %d -> %d\n",
+           parts[0], parts[1], floorParts, strokes[0], strokes[1]);
+    EXPECT_GT(floorParts, 0);
+    EXPECT_EQ(parts[1] - parts[0], floorParts);
+    EXPECT_LE(strokes[1] - strokes[0], floorParts);
 }
 
 TEST(StructuresSite, BatterCuts) {
