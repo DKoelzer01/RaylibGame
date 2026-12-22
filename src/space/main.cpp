@@ -15310,6 +15310,7 @@ int main(int argc, char** argv)
                 rlImGuiBegin();
                 DebugUI_Draw(world);
                 GameUI_Draw(world);
+                if (gameState == 1) Ritual_DrawWindow(world); // (#5198)
                 if (gameState == 1) ShapePicker::Draw(); // (#3406)
                 if (gameState == 1) CommandLine_Draw(); // (#823)
                 if (gameState == 1) TraderPanel_Draw(); // (#3212) the trader panel, inside the ImGui frame

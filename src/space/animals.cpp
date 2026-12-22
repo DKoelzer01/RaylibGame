@@ -210,6 +210,7 @@ struct Animal {
     BrainState brain;            // (#1223) a creature's mind (creatures.txt rows only)
     bool hurtPending = false;    // (#1223) hit since its last update: by hurtBy (a player: kPlayerPercept | session), from hurtFrom
     uint32_t hitSession = 0; bool hitLocal = false; // (#3474) who hit it last: a joined player's session, or the host's own player
+    std::vector<GearContrib> dealt; // (#3421) damage by player, for their own gear rolls; runtime only, never saved
     uint64_t hurtBy = 0;
     Vector3 hurtFrom{};
     double heardPlayerAt = -1e9; // (#1224) sim time it last heard a player (a blind hunter tracks by this)
@@ -722,6 +723,11 @@ struct Blast {
 };
 std::vector<Blast> pendingBlasts;
 
+// (#3421) Record a player's damage. local: the host's own player (a dedicated server has none).
+void Contribute(Animal& a, uint32_t session, bool local, float amount) {
+    if (session != 0 || (local && !Headless())) GearContrib_Add(a.dealt, session, amount);
+}
+
 // toGround (#1223): killed by another creature, its drops lie where it fell (a pile anyone picks up), no quest counts.
 void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bool toGround = false, uint32_t player = 0, int combatLevel = -1, std::vector<InvSlot>* gearTo = nullptr) { // dropsTo (#334): a server's, for the hitting player
     const Animal& a = animals[i];
@@ -762,6 +768,17 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             }
         }
     }
+    // (#3421) every other player who dealt the share rolls their own drop, seeded by their id
+    if (gtier >= 0 && !a.noDrops)
+        for (const uint32_t p : GearContrib_Others(a.dealt, s.health, !toGround, player)) {
+            const int lvl = p == 0 ? Skills_CombatLevel(LocalSession().skills) : gAnimalSessionLevel ? gAnimalSessionLevel(p) : 0;
+            const GearDrop drop = GearLoot_Roll(gsrc, gtier, (uint64_t)a.rng, "kill:" + std::to_string(a.netId), p, LootOdds{ lvl, worldDifficulty, (int)a.elite });
+            if (drop.cls.empty()) continue;
+            InvSlot st; st.id = drop.cls; st.centi = 100; st.data = drop.data;
+            if (p == 0) { if (inventory.addInstance(st.id, st.data) < 0) Combat_Drop(LocalSession(), st); }
+            else if (!gAnimalGearCredit || !gAnimalGearCredit(p, st)) // they left: a pile of theirs where it fell
+                Combat_DropFor(a.body, a.pos, st, gAnimalSessionName ? gAnimalSessionName(p) : std::string());
+        }
     for (const InvSlot& st : a.carried) { // (#1225) what a thief took comes back
         const int n = std::max(1, (int)((st.centi + 50) / 100));
         if (toGround) { Combat_DropFor(a.body, a.pos, st, ""); continue; }
@@ -800,7 +817,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             b.pos = a.pos + DVec3(dir) * 1.0; // 1 m from the death spot
             b.prevPos = b.pos;
             b.netId = NetId_Allocate(NetKind::Animal);
-            b.brain = BrainState{}; b.poise = PoiseState{}; b.hurtPending = false; b.carried.clear();
+            b.brain = BrainState{}; b.poise = PoiseState{}; b.hurtPending = false; b.carried.clear(); b.dealt.clear();
             pieces.push_back(b);
         }
     }
@@ -872,7 +889,7 @@ void MaybeSplit(int i, DamageType type) {
     const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
     b.pos = b.prevPos = a.pos + DVec3(side) * 0.9;
     b.netId = NetId_Allocate(NetKind::Animal);
-    b.brain = BrainState{}; b.poise = PoiseState{}; b.hurtPending = false; b.carried.clear();
+    b.brain = BrainState{}; b.poise = PoiseState{}; b.hurtPending = false; b.carried.clear(); b.dealt.clear();
     animals.push_back(b);
     ++oozeSplits;
 }
@@ -927,7 +944,9 @@ int ApplyBlastToAnimals(const Blast& b) {
         e.amount = b.damage;
         e.type = DamageType::Heat;
         e.status = StatusKind::Burn;
-        a.health -= TypedAmount(a, e);
+        const float blast = TypedAmount(a, e);
+        a.health -= blast;
+        Contribute(a, b.hitSession, b.hitLocal, blast); // (#3421)
         a.status.burn = std::max(a.status.burn, b.burnS);
         ++hurt;
         if (a.health <= 0.0f) dead.push_back(a.netId);
@@ -1152,6 +1171,7 @@ bool Animals_Hit(int i, float damage) {
     TraceHit(a, "Animals_Hit", damage, a.health - damage, "");
     a.hitLocal = true; a.hitSession = 0;
     a.health -= damage;
+    Contribute(a, 0, true, damage); // (#3421)
     if (const CreatureSpec* cs = Creature_Spec(species[a.species].id)) {
         // (#1223) A creature: its brain hears who hit it (the local player) and decides (turn on them, retreat, run).
         a.hurtPending = true; a.hurtBy = kPlayerPercept; a.hurtFrom = a.pos.toFloat();
@@ -2004,7 +2024,9 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         if (dist > 80.0f) { if ((frameNo + (int)i) % 4) continue; step = dt * 4.0f; }
         else if (dist > 40.0f) { if ((frameNo + (int)i) % 2) continue; step = dt * 2.0f; } // (#1649) 40-80 m: every other update
         if (Combat1_On() && a.status.any()) { // (#1215) burn, bleed and poison over time (creatures on land: no water to douse)
-            a.health -= Status_Step(a.status, step, false, ResistOf(a)); // (#1223: a creature's own resistances)
+            const float dot = Status_Step(a.status, step, false, ResistOf(a)); // (#1223: a creature's own resistances)
+            a.health -= dot;
+            Contribute(a, a.hitSession, a.hitLocal, dot); // (#3421) the last hitter's effect
             if (a.health <= 0.0f) { const uint32_t hitSession = a.hitSession; KillBy((int)i, hitSession); --i; continue; }
         }
         if ((a.settleIn -= step) <= 0.0f && !a.clinging) { AccTimer accSettleT{ accSettle }; // (#1224: not while on a ceiling)
@@ -2729,6 +2751,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             young.followUntil = -1.0;
             young.rng = a.rng ^ 0x9e37u;
             young.netId = NetId_Allocate(NetKind::Animal);
+            young.dealt.clear(); // (#3421) a newborn has no contributors
             const bool seen = here && here->name == a.body; // before the push: it may move the vector (a, b)
             const std::string kind = species[a.species].name;
             const DVec3 atBirth = seen ? here->toWorldD((a.pos + b.pos) * 0.5) : DVec3{}; // (#4024) before the push: the pair's midpoint
@@ -3793,6 +3816,7 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     if (dealtOut) *dealtOut = damage;
     { char x[80]; snprintf(x, sizeof x, "type=%d source=%llu raw=%.2f session=%u", (int)e.type, (unsigned long long)e.sourceId, e.amount, (unsigned)player); TraceHit(a, "Animals_HitNetEvent", damage, a.health - damage, x); }
     a.health -= damage;
+    Contribute(a, player, false, damage); // (#3421)
     a.fleeTimer = !species[a.species].hostile || a.health < 0.35f * species[a.species].health ? 5.0f : 0.0f;
     if (species[a.species].hostile && a.fleeTimer <= 0.0f) a.angryUntil = WorldTime() + 20.0;
     a.fleeFrom = a.pos.toFloat(); a.fleeFromPlayer = true; // (a player hit it: refined to the nearest one in the update)
@@ -4151,6 +4175,64 @@ TEST(AnimalLoot, HitNetEventRemembersTheHitter) {
     gAnimalTargets.clear();
     pendingBlasts.clear();
     animals.clear();
+}
+
+// (#3421) A kill shared by three joined players: the killer's roll as before, one of their own for the player over the
+// share, none for the one under it.
+TEST(AnimalLoot, ContributorsGetTheirOwnRoll) {
+    LoadSpecies();
+    const int sp = SpeciesIndex("cave_scavenger");
+    ASSERT_GE(sp, 0);
+    std::string err;
+    ASSERT_TRUE(GearLoot_LoadText("source creature_t1 | chance 100 | weights 0 0 1 0 0 0\ncreature cave_scavenger | source creature_t1 | tier 1\npool 1 | weapon_sword bronze - -\n", err)) << err;
+    animals.clear();
+    const float hp = species[sp].health;
+    { Animal a; a.species = sp; a.health = hp; a.netId = 8421; animals.push_back(a); }
+    std::vector<std::pair<uint32_t, std::string>> got;
+    gAnimalGearCredit = [&](uint32_t session, const InvSlot& g) { got.push_back({ session, g.data }); return true; };
+    std::vector<std::pair<std::string, int>> drops;
+    std::vector<InvSlot> gear;
+    DamageEvent e;
+    e.amount = 0.2f * hp;
+    EXPECT_FALSE(Animals_HitNetEvent(8421, e, drops, true, nullptr, 5, 0, &gear));
+    e.amount = 0.05f * hp;
+    EXPECT_FALSE(Animals_HitNetEvent(8421, e, drops, true, nullptr, 6, 0, &gear));
+    e.amount = hp;
+    EXPECT_TRUE(Animals_HitNetEvent(8421, e, drops, true, nullptr, 9, 0, &gear));
+    ASSERT_EQ(gear.size(), 1u);
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].first, 5u);
+    EXPECT_EQ(got[0].second, GearLoot_Roll("creature_t1", 1, 1, "kill:8421", 5, LootOdds{ 0, worldDifficulty, 0 }).data);
+    EXPECT_EQ(gear[0].data, GearLoot_Roll("creature_t1", 1, 1, "kill:8421", 9, LootOdds{ 0, worldDifficulty, 0 }).data);
+    EXPECT_NE(got[0].second, gear[0].data);
+    gAnimalGearCredit = nullptr;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+    GearLoot_Load();
+}
+
+// (#3421) Single player: several hits by the one player still give one gear roll.
+TEST(AnimalLoot, SinglePlayerKillRollsOnce) {
+    Combat_Reset();
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    LoadSpecies();
+    const int sp = SpeciesIndex("cave_scavenger");
+    ASSERT_GE(sp, 0);
+    std::string err;
+    ASSERT_TRUE(GearLoot_LoadText("source creature_t1 | chance 100 | weights 0 0 1 0 0 0\ncreature cave_scavenger | source creature_t1 | tier 1\npool 1 | weapon_sword bronze - -\n", err)) << err;
+    animals.clear();
+    inventory.clear();
+    const float hp = species[sp].health;
+    { Animal a; a.species = sp; a.body = "earth"; a.health = hp; a.netId = 8422; animals.push_back(a); }
+    EXPECT_FALSE(Animals_Hit(0, 0.5f * hp));
+    EXPECT_TRUE(Animals_Hit(0, hp));
+    EXPECT_EQ(inventory.countInstances("weapon_sword"), 1);
+    animals.clear();
+    inventory.clear();
+    pendingBlasts.clear();
+    Combat_Reset();
+    GearLoot_Load();
 }
 
 // (#3474) A joined player's hit that fells a creature by effect credits the drops to their session.
@@ -4858,10 +4940,10 @@ TEST(AnimalsStaticLook, EnvSwitchFreezesUpdate) { // (#4268)
 #endif
 }
 
-// (#3758) The last hit's damage defaults to zero and round-trips an assignment.
+// (#3758) The last hit's damage defaults to -1 (none recorded) and round-trips an assignment.
 TEST(DealtDamage, FieldDefaultsToZero) {
     SurvivalState sv;
-    EXPECT_FLOAT_EQ(sv.lastDealtDamage, 0.0f);
+    EXPECT_FLOAT_EQ(sv.lastDealtDamage, -1.0f);
     sv.lastDealtDamage = 12.5f;
     EXPECT_FLOAT_EQ(sv.lastDealtDamage, 12.5f);
 }
