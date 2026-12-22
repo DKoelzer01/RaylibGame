@@ -6,6 +6,7 @@
 #include "burden.h"
 #include "gameui.h"
 #include "magic.h"
+#include "net.h"       // Net_IsAuthority, gNetRole
 #include "playerinput.h"
 #include "playerrecord.h"
 #include "playersession.h"
@@ -224,6 +225,8 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
 
     // 1. Magic gate
     if (!Magic_Enabled()) { why = "magic is off"; return false; }
+    // Reagents, strain, burden and weather below are the server's on a joined client, and there is no request for it yet.
+    if (!Net_IsAuthority()) { why = "rituals do not answer on a server yet"; return false; }
 
     // 2. Ritual lookup
     const RitualDef* r = Ritual_Find(id);
@@ -511,6 +514,24 @@ TEST(Ritual, StartLocalPurificationCuresAndCounts) {
     EXPECT_EQ(LocalSession().inventory.count("essence_aether"), 0);
     EXPECT_DOUBLE_EQ(QuestBook_CountOf("arcane_ritual"), quests0 + 1.0);
     EXPECT_EQ(GameUI_TestToastCount(), toasts0 + 1);
+}
+
+TEST(Ritual, StartLocalRefusedOnJoinedClient) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\n", err)) << err;
+    LocalSession().inventory.add("essence_aether", 8);
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Client;
+    std::string why;
+    EXPECT_FALSE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why));
+    gNetRole = was;
+    EXPECT_EQ(why, "rituals do not answer on a server yet");
+    EXPECT_EQ(LocalSession().inventory.count("essence_aether"), 8);
+    EXPECT_FLOAT_EQ(LocalSession().magic.strain, 0.0f);
 }
 
 TEST(Ritual, StartLocalBacklashConsumesNothing) {
