@@ -373,7 +373,7 @@ namespace {
         world.objects.push_back(std::move(veh));
         state = RocketState::Flying;
         SyncVehicle(world);
-        if (Station_Is(*body)) SpaceSound_Play(SpaceCue::Dock, 1.2f); // undocking: the latches let go
+        if (Station_Is(*body) && Audio_V2()) SpaceSound_Play(SpaceCue::Dock, 1.2f); // undocking: the latches let go (old engine: the launch effect)
         else SpaceSound_Play(SpaceCue::Launch);
         if (fromPad) ResearchGate_MarkBuild("rocket_on_pad"); // (#4312) lifted from a pad plot
     }
@@ -930,6 +930,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
     Plot* plot = CurrentPlot();
     if (!plot) { state = RocketState::None; return; }
     bool launched = false; // (#3504) Launch ran this tick: com/vel come from the body pose at the step's end already
+    const int warpBefore = warpLevel;
     if (input) {
         if (in.down(Act::Sprint)) throttle = std::min(1.0f, throttle + dt * 0.6f);
         if (in.down(Act::Down)) throttle = std::max(0.0f, throttle - dt * 0.6f);
@@ -952,10 +953,8 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
                 else { autopilot = RocketAutopilot::Ascent; autoTarget = 45000.0; GameUI_Toast("Autopilot: gravity turn to a 45 km orbit"); }
             }
         }
-        const int warpBefore = warpLevel;
         if (in.hit(Act::WarpUp)) Rocket_SetWarp(warpLevel + 1);
         if (in.hit(Act::WarpDown)) Rocket_SetWarp(warpLevel - 1);
-        if (warpLevel != warpBefore) SpaceSound_Play(SpaceCue::Warp, warpLevel > warpBefore ? 1.0f + 0.1f * warpLevel : 0.7f + 0.1f * warpLevel);
         // Stations: docked, T / Shift+T move fuel, U undocks (K is handled after the flight step, below).
         if (in.hit(Act::Transfer) && Rocket_DockedAtStation()) {
             const float kg = Rocket_TransferFuel(in.down(Act::Sprint) ? -500.0f : 500.0f);
@@ -1020,6 +1019,9 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         }
         if (!ok) { warpLevel = 0; GameUI_Toast("Time warp off"); }
     }
+    // After the check above: a warp refused in the tick it was asked for makes no sound.
+    if (input && (in.hit(Act::WarpUp) || in.hit(Act::WarpDown)) && warpLevel != warpBefore)
+        SpaceSound_Play(SpaceCue::Warp, warpLevel > warpBefore ? 1.0f + 0.1f * warpLevel : 0.7f + 0.1f * warpLevel);
     if (state != RocketState::Flying) interpValid = false;
 }
 
