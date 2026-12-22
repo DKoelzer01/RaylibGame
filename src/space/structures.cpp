@@ -367,13 +367,18 @@ std::vector<Part> SiteFloorParts(const std::vector<SiteRect>& inside, uint8_t ma
         for (const auto& c : fp) mn = { std::min(mn.x, c.first.x), std::min(mn.y, c.first.y), std::min(mn.z, c.first.z) };
         out.push_back({ type, { x - mn.x, -1 - mn.y, z - mn.z }, over, mat });
     };
+    std::set<std::pair<int, int>> open; // (z, x): tiled over the rects' union, so a plan of one-row rects still gets 2 x 2s
     for (const SiteRect& r : inside)
-        for (int z = r.z0; z <= r.z1; z += 2)
-            for (int x = r.x0; x <= r.x1; x += 2) {
-                if (x < r.x1 && z < r.z1) { lay(PartType::Slab2, x, z); continue; }
-                for (int dz = 0; dz < 2 && z + dz <= r.z1; ++dz)
-                    for (int dx = 0; dx < 2 && x + dx <= r.x1; ++dx) lay(PartType::Slab, x + dx, z + dz);
-            }
+        for (int z = r.z0; z <= r.z1; ++z)
+            for (int x = r.x0; x <= r.x1; ++x) open.insert({ z, x });
+    while (!open.empty()) {
+        const auto [z, x] = *open.begin();
+        if (open.count({ z, x + 1 }) && open.count({ z + 1, x }) && open.count({ z + 1, x + 1 })) {
+            lay(PartType::Slab2, x, z);
+            open.erase({ z, x + 1 }); open.erase({ z + 1, x }); open.erase({ z + 1, x + 1 });
+        } else lay(PartType::Slab, x, z);
+        open.erase({ z, x });
+    }
     return out;
 }
 
@@ -696,10 +701,11 @@ bool RunJob(Planetoid& body, BuildJob& job, double budgetMs, bool async = false)
         const auto& [p, table] = job.parts[job.next++];
         const int idx = plot->place(p);
         if (idx >= 0) {
-            BuildTool_LayFoundation(body, *plot, p);
+            const bool floor = table == "floor"; // (#3979) its cells are in the site's interior cut: no foundation
+            if (!floor) BuildTool_LayFoundation(body, *plot, p);
             ++lastPlaced;
             if (table.compare(0, 6, "break:") == 0) breakables.push_back({ body.name, plot->id, idx, p.origin, p.type, table.substr(6), Hash(job.seed + idx) }); // a prop that breaks open (#1641 slice 2c)
-            else if (!table.empty()) pending.push_back({ body.name, plot->id, idx, table, Hash(job.seed + idx) });
+            else if (!floor && !table.empty()) pending.push_back({ body.name, plot->id, idx, table, Hash(job.seed + idx) });
         }
         if (spent() > budgetMs) break;
     }
@@ -751,7 +757,13 @@ DungeonPlan lastDungeon; // tests: the last dungeon planned (plot metres)
 bool forceDungeon = false; // tests: every ruin with a dungeon chance gets one
 bool noDungeons = false;   // tests: none (--test-structures checks the surface sets and their chests)
 uint32_t lastSitePlot = 0; // tests (#1637): the plot the last site was built on
-int lastSiteFloorY = 0;   // tests (#3979): its floor level's cell; parts under it are the ground floor
+int lastSiteFloorY = 0;   // tests (#3979): its floor level's cell; slabs under it are the ground floor
+bool IsSiteFloorPart(const Part& p) { // by its cell, not its origin: a slab turned over keeps its origin at the floor level
+    if (p.type != PartType::Slab && p.type != PartType::Slab2) return false;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(p, fp);
+    return fp[0].first.y == lastSiteFloorY - 1;
+}
 struct DungeonArgs { float floorY = 0.0f, half = 0.0f; int stone = 0; };
 DungeonArgs lastDungeonArgs; // tests: what the last site would plan its dungeon with (built with noDungeons, then planned by hand)
 void PlanDungeon(BuildJob& job, Planetoid& body, const PlanetField& pf, const Plot& plot, float floorY, float ruinHalfX, uint32_t seed, int stoneMat) {
@@ -1413,7 +1425,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         if (!chest) if (const std::string bt = Decor_PartBreakTable(p); !bt.empty() && lootTables.count(bt)) table = "break:" + bt; // (#3244 E11 C31) a wreck or crate breaks open for its table
         job.parts.push_back({ p, table });
     }
-    for (Part p : floorParts) { p.material = (uint8_t)BiomeStone(p.material, biome); job.parts.push_back({ p, "" }); } // (#3979) after the decay step: a floor never decays away
+    for (Part p : floorParts) { p.material = (uint8_t)BiomeStone(p.material, biome); job.parts.push_back({ p, "floor" }); } // (#3979) after the decay step: a floor never decays away
     lastDungeonArgs = { (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize, half, BiomeStone(BuildMaterialForItem("stone_brick"), biome) };
     uint32_t dh = Hash((uint64_t)site.seed ^ 0xd0d0ull);
     if (S.dungeon > 0.0f && DungeonsOn() && !noDungeons && (forceDungeon || Unit(dh) < S.dungeon)) // a dungeon under it (#719)
@@ -2227,7 +2239,7 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         r.parts = placed;
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
-        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) { if (c.first.y == lastSiteFloorY - 1 && (p.type == PartType::Slab || p.type == PartType::Slab2)) ++r.floorCells; continue; } lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) { if (IsSiteFloorPart(p)) ++r.floorCells; continue; } lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
         for (int x = lo.x + 1; x < hi.x; ++x)
@@ -2245,7 +2257,7 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         }
         pending.erase(pending.begin() + (long)p0, pending.end());
         std::vector<Part> local = plot->parts; // (plan space: the floor at y 0, the corner at 0, as the validator wants it)
-        local.erase(std::remove_if(local.begin(), local.end(), [](const Part& p) { return p.origin.y < lastSiteFloorY && (p.type == PartType::Slab || p.type == PartType::Slab2); }), local.end()); // (#3979)
+        local.erase(std::remove_if(local.begin(), local.end(), IsSiteFloorPart), local.end()); // (#3979)
         for (Part& p : local) p.origin = { p.origin.x - lo.x, p.origin.y - lo.y, p.origin.z - lo.z };
         for (auto& l : loots) l.second = { l.second.x - lo.x, l.second.y - lo.y, l.second.z - lo.z };
         std::vector<SpIssue> iss;
@@ -2345,7 +2357,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
         r.parts = placed;
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
-        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) { if (c.first.y == lastSiteFloorY - 1 && (p.type == PartType::Slab || p.type == PartType::Slab2)) ++r.floorCells; continue; } lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { if (c.first.y < lastSiteFloorY) { if (IsSiteFloorPart(p)) ++r.floorCells; continue; } lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
         r.halfSpan = 0.5f * (float)std::max(hi.x - lo.x + 1, hi.z - lo.z + 1) * kCellSize;
@@ -2441,7 +2453,7 @@ std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoi
                 }
         std::vector<std::pair<std::string, Int3>> loots;
         std::vector<Part> local = plot->parts; // (plan space: the floor at y 0, the corner at 0, as the validator wants it)
-        local.erase(std::remove_if(local.begin(), local.end(), [](const Part& p) { return p.origin.y < lastSiteFloorY && (p.type == PartType::Slab || p.type == PartType::Slab2); }), local.end()); // (#3979)
+        local.erase(std::remove_if(local.begin(), local.end(), IsSiteFloorPart), local.end()); // (#3979)
         for (Part& p : local) p.origin = { p.origin.x - lo.x, p.origin.y - lo.y, p.origin.z - lo.z };
         std::vector<SpIssue> vissues;
         StructPlan_ValidateParts(local, loots, kd->name, vissues, brief.size);
@@ -2887,7 +2899,7 @@ TEST(StructuresSite, FloorCostOfACottage) { // (#3979) parts and terrain edits t
         Plot* plot = body.plots ? body.plots->byId(lastSitePlot) : nullptr;
         if (withFloor && plot)
             for (const Part& p : plot->parts)
-                if (p.origin.y < lastSiteFloorY && (p.type == PartType::Slab || p.type == PartType::Slab2)) {
+                if (IsSiteFloorPart(p)) {
                     ++floorParts;
                     EXPECT_EQ((int)p.material, BiomeStone(house.floorMat, biome));
                 }
@@ -2899,7 +2911,7 @@ TEST(StructuresSite, FloorCostOfACottage) { // (#3979) parts and terrain edits t
            parts[0], parts[1], floorParts, strokes[0], strokes[1]);
     EXPECT_GT(floorParts, 0);
     EXPECT_EQ(parts[1] - parts[0], floorParts);
-    EXPECT_LE(strokes[1] - strokes[0], floorParts);
+    EXPECT_LE(strokes[1] - strokes[0], 0); // the floor cuts no foundations of its own
 }
 
 TEST(StructuresSite, BatterCuts) {
