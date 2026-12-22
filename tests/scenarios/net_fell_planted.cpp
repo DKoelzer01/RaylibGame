@@ -35,9 +35,9 @@ void UpdateAll() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetCli
 
 SCENARIO("net/fell-planted") {
     s.tags = { "multiplayer", "net" };
-    s.world = ScenarioWorld::Planet;
+    s.world = ScenarioWorld::Sandbox;
     s.args = { "--host", "saves/scenario-net-fell-planted.sav", "--port", std::to_string(kPort), "--day" };
-    s.timeout = 400.0;
+    s.timeout = 300.0;
     s.realTime = true;
     s.step("bob joins; a tree is planted by him on the host", 200.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
@@ -46,8 +46,8 @@ SCENARIO("net/fell-planted") {
             c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
             S.skip = true; return true;
         }
-        c.waitingFor("the body's trees");
-        if (!c.body->trees) return false;
+        if (!c.body->trees) // the sandbox has no foliage (a planet takes ~10 min to load on a busy box): give it the tree system
+            c.body->trees = std::make_unique<TreeSystem>(std::dynamic_pointer_cast<const PlanetField>(c.body->field), 1u);
         if (S.bob.state == NetClient::State::Idle) {
             const std::string addr = TextFormat("127.0.0.1:%d", kPort);
             NetClient_Connect(S.bob, addr.c_str(), "bob");
