@@ -22,6 +22,7 @@ enum class NetMsg : uint8_t;
 struct NetMessage {
     uint32_t conn = 0;             // the connection it came on
     std::vector<uint8_t> data;
+    double age = 0.0;              // (#5403) s it waited in the transport's queue before Net_Receive took it
 };
 
 bool Net_Available();                                  // built with ENABLE_GNS

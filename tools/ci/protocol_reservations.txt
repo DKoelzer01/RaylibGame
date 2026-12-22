@@ -44,6 +44,7 @@
 save 13 | m84-integration | #1693 | one save version and the migration chain (the baseline)
 save 14 | staging         | #1881 | a part_palette line: part types saved by name (13 -> 14 inserts the frozen v13 order)
 save 15 | staging         | #164  | a periodic water source's schedule on its spring line (14 -> 15 rewrites nothing)
+save 16 | staging         | #3839 | moving contraptions: move fields on the contraption line, contraption_body extras (15 -> 16 rewrites nothing)
 
 # kErosionBakeVersion reservations (#2009), the same way: reserve the next bake version here, in your PR, BEFORE bumping
 # kErosionBakeVersion (src/engine/erosion.h). Two branches bumping to one number would let a cache baked by one load in
@@ -103,4 +104,5 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 141 | feat/voice-transport-3134 | #3134 | VoiceChat (NetMsg 87): one Opus voice frame, unreliable, relayed by the host to players within 50 m (137, 138, 140 are other open PRs')
 144 | feat/tree-farm-4325 | #4325 | the TreeFarm part type in NetPart (was 140 before staging passed it; 137, 138, 142, 143 are other open branches')
 147 | feat/creature-hit-wire-3907 | #3907 | MsgDamage gains a trailing shot byte (which creature shot hit) and hitFx 4 (a strike that missed): a joined player's captions (was 143; 145 and 146 are other branches')
-151 | fix/dig-tier-2788 | #2788 | MsgTerrainEdit carries maxTier, a spell dig's pickaxe tier limit (148 is #5384's, 149 #5410's, 150 feat/contraption-bearing-3839's)
+148 | fix/remote-plant-5305 | #5305 | PlantAction action 4: a joined player plants a sapling (was 145 before staging passed it)
+151 | fix/dig-tier-2788 | #2788 | MsgTerrainEdit carries maxTier, a spell dig's pickaxe tier limit (149 #5410's, 150 feat/contraption-bearing-3839's)

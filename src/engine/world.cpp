@@ -14,6 +14,7 @@
 #include "startphases.h"
 #include "worldtypes.h"
 #include "factory.h"
+#include "contraption.h"
 #include "fluid.h"
 #include "fluid_render.h"
 #include "saveversion.h"
@@ -27,6 +28,7 @@
 #include "waterhf.h"
 #include "translucent.h"
 #include "uniformcache.h"
+#include "manadrift.h"
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -785,11 +787,13 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
             Translucent_BindOnce(bind, sh);
             SetShaderValue(sh, occluderLoc, occluder.data(), SHADER_UNIFORM_VEC4);
             const int field = 2, off = 0;
-            const float t = (float)fmod(GetTime(), 3600.0), whole = 1.0f;
-            static UniformLocs<3> cache; // (#4854)
-            const int* locs = cache.get(sh, { "translucent", "fieldFade", "time" });
+            const ManaDrift drift = ManaDriftAt(GetTime());
+            const float whole = 1.0f;
+            static UniformLocs<4> cache; // (#4854)
+            const int* locs = cache.get(sh, { "translucent", "fieldFade", "driftInner", "driftOuter" });
             const int loc = locs[0], fadeLoc = locs[1];
-            SetShaderValue(sh, locs[2], &t, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sh, locs[2], drift.inner.data(), SHADER_UNIFORM_VEC3);
+            SetShaderValue(sh, locs[3], drift.outer.data(), SHADER_UNIFORM_VEC3);
             SetShaderValue(sh, fadeLoc, &fade, SHADER_UNIFORM_FLOAT);
             SetShaderValue(sh, loc, &field, SHADER_UNIFORM_INT);
             DrawMesh(mesh, material, model);
@@ -2975,6 +2979,7 @@ void unloadWorld(Scene& world) {
     const auto waitUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
     while (Jobs().running() > 0 && std::chrono::steady_clock::now() < waitUntil) std::this_thread::yield();
     Factory::Reset();      // machines belong to the old bodies
+    Contraption_Reset();   // (#3839) so do assembled bodies
     Fluid::Reset();        // so does flowing water
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
@@ -3605,6 +3610,7 @@ bool LoadWorldSave(Scene& world) {
                             lms(lt0), regenMs, regionsMs, plotsMs, fluidMs, lms(lt0) - regenMs - regionsMs - plotsMs - fluidMs);
     // Every body is in its saved state now (rotation above): positions kept in a body's frame go back to world space here
     // (#901: the player's record was read in the extras, before the rotation came back, and stood on the wrong ground).
+    Contraption_LoadDone(world); // (#3839) lifted bodies join the world, posed on their parents' saved rotation
     if (loadDoneHook) loadDoneHook();
     LOG_INFO("World", "loaded %s (seed %u)\n", SAVE_PATH, seed);
     if (!upgradeNote.empty() && gSaveNoticeHook) gSaveNoticeHook(upgradeNote); // (#1693) the one toast after an upgrade

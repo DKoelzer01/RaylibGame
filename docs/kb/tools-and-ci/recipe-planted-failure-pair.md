@@ -8,7 +8,7 @@ sources: [tools/ci/planted_failures.sh, tools/ci/test_planted_failures.sh, src/e
 paths: [tools/ci/planted_failures.sh, tools/ci/test_planted_failures.sh, src/engine/plantedfault.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 6dab590d kb-tools-batch2
+verified: 2026-12-22 1c36ae1f kb-tools-batch3
 status: draft
 ---
 A scenario that passes with its subject broken guards nothing (#3435). To guard one:
@@ -25,3 +25,7 @@ A scenario that passes with its subject broken guards nothing (#3435). To guard 
 
 CI runs the pairs in the "Planted-failure check" step of `selfhosted.yml`: full tier, on the Thursday weekly schedule or
 a dispatch with `planted=1`.
+
+The script wants exactly FAIL (planted) and PASS (clean): a TIMEOUT, ERROR or missing verdict counts as wrong and it
+exits 1, so a loaded runner can turn the step red with every guard sound. The step waits behind `wait_load.sh`, has a
+20 min backstop and no `continue-on-error`. On a red one, read the verdict in `planted.log` before blaming a guard.
