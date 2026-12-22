@@ -4,13 +4,17 @@ title: Strings spliced into the trader prompt's [here] block must be guillemet-f
 kind: contract
 area: core
 topics: [llm, trader, prompt]
-sources: ["src/space/trader_prompt.cpp:Trader_BuildSystem", "src/space/trader_prompt.cpp:Trader_BuildTurn", "src/space/trader_here.cpp:CleanPart", "#3104", "job 20261214-190759716-957f"]
-paths: [src/space/trader_prompt.cpp, src/space/trader_here.cpp]
+sources: ["src/space/trader_prompt.cpp:Trader_BuildSystem", "src/space/trader_prompt.cpp:Trader_BuildTurn", "src/space/trader_here.cpp:CleanPart", "src/space/trader.cpp:Trader_SanitizePlayerLine"]
+paths: [src/space/trader_prompt.cpp, src/space/trader_here.cpp, src/space/trader.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 a99f38b3 Core
+verified: 2026-12-22 24aa82a6 kb-factcheck-5495
 status: draft
 ---
-Trader_BuildSystem (src/space/trader_prompt.cpp) builds the trusted system prompt; its [here] block holds the `place:`, `time:` and `them:` lines, assembled from world data (biome and weather names) and the player's utterance. Trader_BuildTurn wraps the player line in UTF-8 guillemets - the byte pairs \xc2\xab and \xc2\xbb - so those pairs are the delimiter around the one untrusted part of the prompt. A world-derived string spliced into the trusted part must therefore contain no \xc2\xab / \xc2\xbb pair and no control byte: TraderHere_PlaceText / TraderHere_TimeText (src/space/trader_here.cpp) sanitise every part with CleanPart - each control byte becomes exactly one space (never deleted: deleting joins bytes that were not adjacent into a pair), then each guillemet pair becomes a space, runs collapse, ASCII is lowercased, and each part is capped at 40 bytes with the cut backed up to a UTF-8 character boundary.
+Trader_BuildSystem (src/space/trader_prompt.cpp) builds the trusted system prompt; its [here] block holds the `place:`, `time:` and `them:` lines, filled by Trader_PromptCtxFor (src/space/trader.cpp): place from the biome and weather names, time from the world clock, `them` the fixed text "a customer". The player's words are not in it: Trader_BuildTurn wraps the player line in UTF-8 guillemets - the byte pairs \xc2\xab and \xc2\xbb - so those pairs are the delimiter around the one untrusted part of the prompt. A world-derived string spliced into the trusted part must therefore contain no \xc2\xab / \xc2\xbb pair and no control byte. TraderHere_PlaceText (src/space/trader_here.cpp) passes both names through CleanPart: each control byte becomes exactly one space, then each guillemet pair becomes a space, runs collapse, ends are trimmed, ASCII is lowercased, and each part is capped at 40 bytes with the cut backed up to a UTF-8 character boundary. TraderHere_TimeText builds its text from numbers and fixed words only.
 
-Gotcha (the first #3104 job): a single-pass cleaner that DELETES control bytes left \xc2 and \xab adjacent in the output - the input \xc2\x01\xab bypassed it - and a plain resize(40) cap can cut a two-byte character in half.
+Gotcha: a cleaner that DELETES control bytes can join \xc2 and \xab into a new pair (test input \xc2\x01\xab), and a plain resize(40) can cut a two-byte character in half.
+
+The player line: `TextSafe_Sanitize` keeps guillemets, so `Trader_SanitizePlayerLine` (src/space/trader.cpp) strips the
+pairs AFTER sanitizing. Never byte-pair strip raw input: `C2 C2 AB AB` loses the middle pair and leaves a new one.
+Sanitizer output is valid UTF-8, where a pair scan matches only real guillemets; then collapse spaces and trim again.

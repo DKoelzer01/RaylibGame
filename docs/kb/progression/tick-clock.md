@@ -8,7 +8,7 @@ sources: [src/engine/factory.cpp:Advance, src/engine/factory.cpp:GrantTicks, src
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 ce0e85ca kb-batch-11
 status: reviewed
 ---
 `Factory::Advance(float simDt)` (main thread, each frame) adds `simDt * 20 * speed` to an accumulator and grants whole
@@ -25,6 +25,11 @@ ticks to the sim thread through `GrantTicks(n, cap)`. `Factory::SetSpeed` sets `
 - A joined client (`Factory::SetRemote`) runs no ticks; it shows the host's views.
 
 **Why.** The game must not stall when the factory is slow, but tests and replays need exact tick counts.
+
+**Settling an insert.** A single `WaitTicks` then one assert can fail on a slow runner (#3912: a chest read empty): the
+30 s limit is silent, and an insert for a part the sim does not know yet is refunded, not queued. Poll the effect
+(`Factory::Sync`, `Factory::WaitTicks(2)`, under a wall-clock deadline) and do not insert again on a timeout, or a late
+first insert counts twice.
 
 **Do not** judge a scenario at an exact sim time against factory output without lockstep or `WaitTicks`; wait for the
 effect instead (`c.waitingForWall("what")`, docs/notes/testing.md). See `progression.deadend-factory-stats-timing`.

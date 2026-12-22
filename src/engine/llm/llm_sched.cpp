@@ -1,4 +1,5 @@
 #include "llm/llm_sched.h"
+#include "llm/llm_gmask.h"
 #include "llm/llm_lora.h"
 #include "llm/llm_prefix_cache.h"
 
@@ -29,7 +30,20 @@ struct Seq {
     size_t fed = 0;
     bool inited = false;
     std::vector<int32_t> out;
+    std::vector<int> gramSet;  // grammar match state; req.sampler holds the sampler state
+    bool finished = false;
 };
+
+// The context cap both direct generate paths stop at.
+static uint32_t CtxCap(const LlmModel& m) { return std::min<uint32_t>(m.ctx, 4096u); }
+
+// Llm_GenerateMasked's argument rejects, applied to a grammar request at Submit; also a half-set grammar triple.
+static bool GrammarRequestOk(const LlmModel& m, const LlmSchedRequest& r) {
+    if (!r.grammar) return r.tok == nullptr && !r.trie;
+    if (r.tok == nullptr || !r.trie || r.prompt.empty() || r.trie->vocab > static_cast<int>(m.vocab)) return false;
+    const size_t need = r.prefix ? static_cast<size_t>(r.prefix->len) + r.prompt.size() + r.maxNew : r.prompt.size();
+    return need <= CtxCap(m);
+}
 
 // Bytes one request's own KV slab: prompt+maxNew positions x nLayers*kvDim floats x k and v.
 static size_t KvReqBytes(const LlmModel& m, const LlmSchedRequest& r) {
@@ -47,6 +61,7 @@ struct LlmSched::Impl {
     std::condition_variable cv;
     std::vector<std::unique_ptr<Seq>> pending;  // queued, guarded by mu
     std::vector<std::unique_ptr<Seq>> active;   // worker (or StepOnce caller) only
+    std::vector<uint8_t> allowed;               // mask scratch, worker (or StepOnce caller) only
     std::set<uint64_t> live;                    // ids not yet reported, guarded by mu
     std::map<uint64_t, std::shared_ptr<std::atomic<bool>>> flags;  // guarded by mu
     std::vector<LlmSchedResult> done;           // guarded by mu
@@ -59,7 +74,7 @@ struct LlmSched::Impl {
     LlmSchedStats stats;
 
     Impl(const LlmModel& mm, LlmPath p, const LlmSchedOptions& o);
-    void Finish(Seq& s, LlmSchedStatus st);  // locks mu; if live.erase(s.id)==0 return; flags.erase(id); done.push_back({id, st, s.out})
+    void Finish(Seq& s, LlmSchedStatus st);  // locks mu; if live.erase(s.id)==0 return; flags.erase(id); done.push_back({id, st, s.out, s.finished})
     void BeatNow();  // beatNs = steady_clock now in ns
     void Run();      // worker loop
     bool StepOnce();  // one scheduler step; worker thread or the StepOnce caller
@@ -91,7 +106,7 @@ void LlmSched::Impl::Finish(Seq& s, LlmSchedStatus st) {
     std::lock_guard<std::mutex> lk(mu);
     if (live.erase(s.id) == 0) return;
     flags.erase(s.id);
-    done.push_back(LlmSchedResult{s.id, st, s.out});
+    done.push_back(LlmSchedResult{s.id, st, s.out, s.finished});
 }
 
 void LlmSched::Impl::BeatNow() {
@@ -145,7 +160,7 @@ uint64_t LlmSched::Submit(const LlmSchedRequest& r) {
     }
     const size_t own = KvReqBytes(impl_->m, r);
     const size_t preBytes = r.prefix ? LlmPrefixCache::PrefixBytes(*r.prefix) : 0;
-    if (own + preBytes > impl_->opt.kvBudgetBytes) {  // bigger than the whole budget: fail at once
+    if (own + preBytes > impl_->opt.kvBudgetBytes || !GrammarRequestOk(impl_->m, r)) {  // can never run: fail at once
         impl_->done.push_back(LlmSchedResult{id, kSchedFailed, {}});
         return id;
     }
@@ -253,6 +268,7 @@ bool LlmSched::Impl::StepOnce() {
             Llm_KvInitSized(m, &s->kv, need);
             s->kv.prefix = s->req.prefix;
             if (s->kv.prefix) s->kv.len = s->kv.prefix->len;
+            if (s->req.grammar) Gram_Start(*s->req.grammar, &s->gramSet);
             s->inited = true;
         }
 
@@ -277,15 +293,27 @@ bool LlmSched::Impl::StepOnce() {
             Finish(*s, kSchedFailed);
             continue;
         }
-        int32_t tok = Llm_Argmax(s->logits.data(), s->logits.size());
-        if (tok == s->req.stopId) {
+        if (s->out.size() >= s->req.maxNew) {  // only maxNew == 0 gets here
+            Finish(*s, kSchedOk);
+            continue;
+        }
+        const LlmSchedRequest& rq = s->req;
+        const int32_t tok = rq.grammar
+            ? Llm_MaskedPick(*rq.tok, *rq.trie, *rq.grammar, &s->req.sampler, s->logits, &s->gramSet, &allowed, nullptr)
+            : Samp_Pick(&s->req.sampler, s->logits.data(), static_cast<int>(s->logits.size()), nullptr);
+        if (tok < 0) {
+            Finish(*s, kSchedFailed);
+            continue;
+        }
+        if (tok == (rq.grammar ? rq.tok->eos : rq.stopId)) {
+            s->finished = true;
             Finish(*s, kSchedOk);
             continue;
         }
         s->out.push_back(tok);
         decodeTok++;
         worked = true;
-        if (s->out.size() >= s->req.maxNew) {
+        if (s->out.size() >= s->req.maxNew || s->kv.len >= CtxCap(m)) {  // no token or position left
             Finish(*s, kSchedOk);
             continue;
         }
@@ -333,31 +361,18 @@ bool LlmSched::Impl::StepOnce() {
         auto& s = keep[ki];
         if (s->fed >= s->req.prompt.size()) continue;
 
-        bool removed = false;
-        for (uint32_t c = 0; c < opt.promptChunk && s->fed < s->req.prompt.size(); ++c) {
-            // Check cancel before each token.
-            if (s->cancel && s->cancel->load()) {
-                Finish(*s, kSchedCancelled);
-                removed = true;
-                break;
-            }
-            // Check deadline before each token.
-            if (s->absDeadline > 0.0 && now >= s->absDeadline) {
-                Finish(*s, kSchedTimedOut);
-                removed = true;
-                break;
-            }
-            if (!Llm_ForwardToken(m, path, &s->kv, s->req.prompt[s->fed], &s->logits, nullptr, s->req.adapter, s->cancel.get())) {
-                Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);
-                removed = true;
-                break;
-            }
-            s->fed++;
-            promptTok++;
-            worked = true;
-        }
-        if (removed) {
+        // One batched Llm_ForwardPrefill per chunk (#3598): the same cache rows and last-token logits as one
+        // Llm_ForwardToken per token, with one head matvec per chunk. Cancel is checked before each layer; the
+        // deadline was checked above, against this step's clock.
+        const size_t n = std::min<size_t>(opt.promptChunk, s->req.prompt.size() - s->fed);
+        const std::vector<int32_t> chunk(s->req.prompt.begin() + s->fed, s->req.prompt.begin() + s->fed + n);
+        if (!Llm_ForwardPrefill(m, path, &s->kv, chunk, &s->logits, s->req.adapter, s->cancel.get())) {
+            Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);
             s.reset();
+        } else {
+            s->fed += n;
+            promptTok += static_cast<uint32_t>(n);
+            worked = true;
         }
         break;  // only the first seq with fed < prompt.size() is prefilled per step
     }
@@ -453,6 +468,8 @@ std::vector<LlmServeBenchRow> Llm_ServeBench(const LlmModel& m, LlmPath path,
 #include <gtest/gtest.h>
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
+#include "llm/llm_grammar.h"
+#include "llm/llm_tokenizer.h"
 #include <thread>
 #include <chrono>
 
@@ -954,6 +971,208 @@ TEST_F(LlmSchedTest, MixedBatchMatchesSoloRuns) {
         ASSERT_EQ(soloRes[0].status, kSchedOk);
         EXPECT_EQ(mixedRes[i].tokens, soloRes[0].tokens) << "sequence " << (i + 1);
     }
+}
+
+TEST_F(LlmSchedTest, BatchedPrefillMatchesTokenLoop) {
+    // #3598: whatever the prompt chunk size, the generation equals one Llm_ForwardToken per prompt token.
+    std::vector<std::vector<float>> bufs;
+    LlmAdapter ad = MakeSchedAdapter(model, 11, &bufs);
+    const std::vector<int32_t> prompt = {259, 264, 10, 300, 7, 12, 42, 99, 260, 11, 13};
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        for (const LlmAdapter* a : {static_cast<const LlmAdapter*>(nullptr), static_cast<const LlmAdapter*>(&ad)}) {
+            auto prefix = std::make_shared<LlmKvPrefix>();
+            ASSERT_TRUE(Llm_KvPrefixBuild(model, path, a, {259, 17, 23}, prefix.get()));
+            for (const bool usePrefix : {false, true}) {
+                LlmSchedRequest r;
+                r.prompt = prompt;
+                r.maxNew = 6;
+                r.adapter = a;
+                if (usePrefix) r.prefix = prefix;
+
+                LlmKv kv;
+                Llm_KvInitSized(model, &kv, static_cast<uint32_t>(prompt.size()) + r.maxNew);
+                kv.prefix = r.prefix;
+                if (kv.prefix) kv.len = kv.prefix->len;
+                std::vector<float> logits;
+                for (int32_t t : prompt) ASSERT_TRUE(Llm_ForwardToken(model, path, &kv, t, &logits, nullptr, a));
+                std::vector<int32_t> ref;
+                while (ref.size() < r.maxNew) {
+                    ref.push_back(Llm_Argmax(logits.data(), logits.size()));
+                    ASSERT_TRUE(Llm_ForwardToken(model, path, &kv, ref.back(), &logits, nullptr, a));
+                }
+
+                for (const uint32_t chunk : {0u, 1u, 3u, 11u, 64u}) {
+                    SCOPED_TRACE(::testing::Message() << "path " << path << " adapter " << (a != nullptr)
+                                                      << " prefix " << usePrefix << " chunk " << chunk);
+                    LlmSchedOptions o;
+                    o.promptChunk = chunk;  // 0 is clamped to 1
+                    LlmSched s(model, path, o);
+                    s.Submit(r);
+                    std::vector<LlmSchedResult> res;
+                    std::vector<uint64_t> order;
+                    RunAll(s, &res, &order);
+                    ASSERT_EQ(res.size(), 1u);
+                    EXPECT_EQ(res[0].status, kSchedOk);
+                    EXPECT_EQ(res[0].tokens, ref);
+                }
+            }
+        }
+    }
+}
+
+// ---- Grammar-masked and sampled decoding equals the direct path (#3122) ----
+
+TEST_F(LlmSchedTest, MaskedAndSampledMatchDirect) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    const std::shared_ptr<const GTrie> trie = GMask_TrieCached(tok);
+    auto gShort = std::make_shared<LlmGrammar>();
+    auto gOpen = std::make_shared<LlmGrammar>();
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", gShort.get(), &err)) << err;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-z]+", "root", gOpen.get(), &err)) << err;
+    std::vector<std::vector<float>> bufs;
+    const LlmAdapter ad = MakeSchedAdapter(model, 11, &bufs);
+
+    for (LlmPath path : {kLlmPathRef, kLlmPathTwin}) {
+        auto prefix = std::make_shared<LlmKvPrefix>();
+        ASSERT_TRUE(Llm_KvPrefixBuild(model, path, nullptr, {259, 17, 23}, prefix.get()));
+
+        // Every combination of {no grammar, grammar} x {greedy, seed 1, seed 2}, plus an adapter and a prefix request.
+        std::vector<LlmSchedRequest> reqs;
+        for (const std::shared_ptr<LlmGrammar>& g : {std::shared_ptr<LlmGrammar>(), gShort, gOpen}) {
+            for (uint64_t seed = 0; seed <= 2; ++seed) {
+                LlmSchedRequest r;
+                r.prompt = {259, 264, 10, static_cast<int32_t>(11 + reqs.size())};
+                r.maxNew = 12;
+                if (seed != 0) {
+                    Samp_Seed(&r.sampler, seed);
+                    r.sampler.temperature = 0.8f;
+                    r.sampler.topK = 5;
+                    r.sampler.topP = 0.95f;
+                }
+                if (g) { r.grammar = g; r.tok = &tok; r.trie = trie; }
+                reqs.push_back(r);
+            }
+        }
+        LlmSchedRequest extra = reqs[4];
+        extra.adapter = &ad;
+        reqs.push_back(extra);
+        extra = reqs[5];
+        extra.prefix = prefix;
+        reqs.push_back(extra);
+
+        LlmSchedOptions o;
+        o.promptChunk = 3;
+        o.maxActive = 4;
+        LlmSched s(model, path, o);
+        for (const LlmSchedRequest& r : reqs) s.Submit(r);
+        std::vector<LlmSchedResult> res;
+        std::vector<uint64_t> order;
+        RunAll(s, &res, &order);
+        ASSERT_EQ(res.size(), reqs.size());
+
+        size_t finishedCount = 0;
+        for (const LlmSchedResult& got : res) {
+            const LlmSchedRequest& r = reqs[got.id - 1];
+            SCOPED_TRACE(::testing::Message() << "path " << path << " request " << got.id);
+            LlmSampler sampler = r.sampler;
+            std::vector<int32_t> ref;
+            bool finished = false;
+            if (r.grammar) {
+                ASSERT_TRUE(Llm_GenerateMasked(model, path, r.prompt, r.maxNew, tok, *trie, *r.grammar, &sampler, &ref,
+                                               &finished, nullptr, nullptr, r.adapter, r.prefix));
+            } else if (sampler.temperature <= 0.0f) {
+                ASSERT_TRUE(Llm_Generate(model, path, r.prompt, r.maxNew, r.stopId, &ref));
+            } else {  // no direct entry point samples without a grammar: the token loop with Samp_Pick is the reference
+                LlmKv kv;
+                Llm_KvInit(model, &kv);
+                std::vector<float> logits;
+                for (int32_t t : r.prompt) ASSERT_TRUE(Llm_ForwardToken(model, path, &kv, t, &logits, nullptr));
+                while (ref.size() < r.maxNew) {
+                    ref.push_back(Samp_Pick(&sampler, logits.data(), static_cast<int>(logits.size()), nullptr));
+                    ASSERT_TRUE(Llm_ForwardToken(model, path, &kv, ref.back(), &logits, nullptr));
+                }
+            }
+            EXPECT_EQ(got.status, kSchedOk);
+            EXPECT_EQ(got.tokens, ref);
+            EXPECT_EQ(got.finished, finished);
+            if (got.finished) ++finishedCount;
+        }
+        EXPECT_GT(finishedCount, 0u);  // the grammar-complete ending is exercised
+    }
+}
+
+TEST_F(LlmSchedTest, ContextCapEndsLikeDirect) {
+    model.ctx = 8;
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    LlmSchedRequest r;
+    r.prompt = {259, 264, 10};
+    r.maxNew = 32;
+    LlmSched s(model, kLlmPathRef);
+    s.Submit(r);
+    std::vector<LlmSchedResult> res;
+    std::vector<uint64_t> order;
+    RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u);
+    std::vector<int32_t> ref;
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathRef, r.prompt, r.maxNew, -1, &ref));
+    EXPECT_EQ(res[0].status, kSchedOk);
+    EXPECT_EQ(res[0].tokens, ref);
+    EXPECT_FALSE(res[0].finished);
+}
+
+TEST_F(LlmSchedTest, HalfSetGrammarFails) {
+    auto g = std::make_shared<LlmGrammar>();
+    std::string err;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-z]+", "root", g.get(), &err)) << err;
+    LlmSched s(model, kLlmPathRef);
+    LlmSchedRequest r;
+    r.prompt = {259};
+    r.grammar = g;  // no tokenizer, no trie
+    s.Submit(r);
+    std::vector<LlmSchedResult> res;
+    ASSERT_TRUE(s.Drain(&res));
+    ASSERT_EQ(res.size(), 1u);
+    EXPECT_EQ(res[0].status, kSchedFailed);
+}
+
+TEST_F(LlmSchedTest, MaxNewZeroYieldsNothing) {
+    LlmSched s(model, kLlmPathRef);
+    LlmSchedRequest r;
+    r.prompt = {259, 264};
+    r.maxNew = 0;
+    s.Submit(r);
+    std::vector<LlmSchedResult> res;
+    std::vector<uint64_t> order;
+    RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u);
+    EXPECT_EQ(res[0].status, kSchedOk);
+    EXPECT_TRUE(res[0].tokens.empty());
+    EXPECT_FALSE(res[0].finished);
+}
+
+TEST_F(LlmSchedTest, StopIdEndsBeforeIt) {
+    LlmSchedRequest r;
+    r.prompt = {259, 264, 10};
+    r.maxNew = 12;
+    std::vector<int32_t> ref;
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathRef, r.prompt, r.maxNew, -1, &ref));
+    // The first token that differs from ref[0]: its first occurrence is past the start, so some tokens precede the stop.
+    const auto stop = std::find_if(ref.begin(), ref.end(), [&ref](int32_t t) { return t != ref[0]; });
+    ASSERT_NE(stop, ref.end());
+    r.stopId = *stop;
+    LlmSched s(model, kLlmPathRef);
+    s.Submit(r);
+    std::vector<LlmSchedResult> res;
+    std::vector<uint64_t> order;
+    RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u);
+    EXPECT_EQ(res[0].status, kSchedOk);
+    EXPECT_EQ(res[0].tokens, std::vector<int32_t>(ref.begin(), stop));
+    EXPECT_TRUE(res[0].finished);
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS
