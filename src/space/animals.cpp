@@ -2918,6 +2918,19 @@ Vector3 AnimalCentre(const Animal& a) {
     const Vector3 p = a.pos.toFloat();
     return Vector3Add(p, Vector3Scale(Vector3Normalize(p), 0.5f * s.size.y * (0.6f + 0.4f * a.age)));
 }
+
+// Where it is drawn this frame: between the last two simulation steps (#315; a jump over 2 m is a teleport).
+static DVec3 DrawnPos(const Animal& a) {
+    if (a.prevValid && (a.prevPos - a.pos).length() < 2.0) return a.prevPos + (a.pos - a.prevPos) * (double)SimAlpha();
+    return a.pos;
+}
+
+// (#1712) AnimalCentre where it is drawn, in render space.
+Vector3 DrawnCentre(const Scene& world, const Planetoid& body, const Animal& a) {
+    const DVec3 p = DrawnPos(a);
+    const Vector3 up = Vector3Normalize(p.toFloat());
+    return RenderPos(world, body, p + DVec3(up) * (double)(0.5f * species[a.species].size.y * (0.6f + 0.4f * a.age)));
+}
 } // namespace
 
 int Animals_SegmentHit(const std::string& body, Vector3 a, Vector3 b, float radius, Vector3* at) {
@@ -3466,12 +3479,11 @@ static bool ViewOf(Scene& world, const Animal& a, std::unordered_map<std::string
     auto bit = bodies.find(a.body);
     Planetoid* body = bit != bodies.end() ? bit->second : (bodies[a.body] = BodyNamed(world, a.body));
     if (!body) return false;
-    // Between the last two simulation steps (#315): smooth at any frame rate (a jump over 2 m is a teleport).
-    DVec3 at = a.pos;
+    // Between the last two simulation steps (#315): smooth at any frame rate.
+    const DVec3 at = DrawnPos(a);
     float heading = a.heading;
     if (a.prevValid && (a.prevPos - a.pos).length() < 2.0) {
         const double al = SimAlpha();
-        at = a.prevPos + (a.pos - a.prevPos) * al;
         heading = a.prevHeading + remainderf(a.heading - a.prevHeading, 2.0f * PI) * (float)al;
     }
     v.at = at;
@@ -5034,6 +5046,13 @@ TEST(DealtDamage, FieldDefaultsToZero) {
     EXPECT_FLOAT_EQ(sv.lastDealtDamage, 12.5f);
 }
 #endif
+bool Animals_TestDrawnCentre(Scene& world, int i, Vector3& out) {
+    if (i < 0 || i >= (int)animals.size()) return false;
+    Planetoid* body = BodyNamed(world, animals[i].body);
+    if (!body) return false;
+    out = DrawnCentre(world, *body, animals[i]);
+    return true;
+}
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
 void Animals_TestPin(int i, Vector3 pos, Vector3 face) {
     if (i < 0 || i >= (int)animals.size()) return;
