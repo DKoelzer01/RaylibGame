@@ -910,6 +910,7 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
 
 static const StrataColumn& CachedColumn(const PlanetField& pf, Vector3 p); // (below: the strata column, cached per thread)
 
+bool gGorgeTrace = false; // SCRATCH, not for staging
 float PlanetField::elevation(Vector3 dir, float fp) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
     const Land l = land(dir, fp);
@@ -979,6 +980,18 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                     PlanetErosion::GorgeSample gorge; // #2527: bed-by-bed walls; fine footprints only (faded out by 16 m)
                     if (fp < 16.0f) { gorge = erosion()->gorgeSample(dir); gorge.weight *= std::clamp(2.0f - fp / 8.0f, 0.0f, 1.0f); }
                     for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->gorgeValleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].wet, nl.v[i].shape, gorge));
+                    if (gGorgeTrace) { // SCRATCH, not for staging
+                        float sm = 0.0f, full = 0.0f; int w = 0; PlanetErosion::GorgeSample one = gorge; one.weight = 1.0f;
+                        for (int i = 0; i < nl.n; i++) {
+                            const float c = erosion()->valleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].shape);
+                            if (c > sm) { sm = c; w = i; }
+                            full = std::max(full, erosion()->gorgeValleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].wet, nl.v[i].shape, one));
+                        }
+                        const auto& q = nl.v[w];
+                        float carved = h - cut; carved = netAll->carve(dir, carved);
+                        printf("why: h0 %.1f band %.3f wgt %.2f bW %.2f | piece d %.0f lv %.1f wet %.1f rim %.0f depth %.0f floor %.0f | cut smooth %.1f now %.1f w1 %.1f | ground %.1f\n",
+                               h, erosion()->bandAny(dir), gorge.weight, erosion()->bWeight(dir), q.dist, q.level, q.wet, q.shape.rim, q.shape.depth, q.shape.floorShare * q.shape.rim, sm, cut, full, carved);
+                    }
                     h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
                 }
             }

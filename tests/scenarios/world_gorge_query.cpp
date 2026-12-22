@@ -308,3 +308,37 @@ SCENARIO("world/gorge-rank2") {
         return true;
     });
 }
+
+// SCRATCH: what makes the walls at the three reference-sized falls (a cross-section 12 m below each lip).
+extern bool gGorgeTrace;
+SCENARIO("world/gorge-why") {
+    s.tags = { "scratch" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 800.0;
+    s.record = false;
+    s.step("an idle world", 600.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
+    s.step("trace", 200.0, [](ScenarioCtx& c) {
+        const RiverNetwork* net = c.field->rivers();
+        if (!c.check("a river network", net != nullptr)) return true;
+        const float R = c.field->radius;
+        const float at[3][2] = { { -12.32605f, 7.49674f }, { -71.99355f, 139.10808f }, { 12.51559f, -1.12695f } };
+        const bool was = gGorgeWalls;
+        for (int k = 0; k < 3; ++k) {
+            const float lat = at[k][0] * DEG2RAD, lon = at[k][1] * DEG2RAD;
+            const Vector3 want = { cosf(lat) * cosf(lon), sinf(lat), cosf(lat) * sinf(lon) };
+            RiverNetwork::Fall f;
+            float best = 1e30f;
+            for (const auto& x : net->waterfalls()) if (Vector3Distance(x.lip, want) < best) { best = Vector3Distance(x.lip, want); f = x; }
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
+            printf("why: REF%d top %.1f drop %.1f river half %.1f\n", k + 1, f.top, f.drop, f.halfWidth);
+            for (float x = -60; x <= 60; x += 5) {
+                const Vector3 d = Vector3Normalize(f.lip + f.down * (12.0f / R) + side * (x / R));
+                gGorgeWalls = true;
+                printf("why: x %.0f\n", x);
+                gGorgeTrace = true; c.field->elevation(d, 0.0f); gGorgeTrace = false;
+            }
+        }
+        gGorgeWalls = was;
+        return true;
+    });
+}
