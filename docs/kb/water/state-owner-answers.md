@@ -26,7 +26,8 @@ The area owner's answers, rechecked on 2026-12-22. "Unknown" means nobody knows 
 - The crust pass is scheduled by fluid ticks (#3625). The water remesh pacing uses the wall clock (`UpdateWater`):
   drawing only, intended.
 - Mesher constants in fill units: rescale one at a time with captures (`water.gotcha-fill-unit-constants`).
-- Multiplayer fluid: direction and recommendation in `water.contract-multiplayer`; no plan yet.
+- Multiplayer fluid (#333): the user ruled deterministic lockstep (2026-12-12); design in
+  `docs/notes/water-lockstep-netcode-plan.md`. The server-streamed direction in `water.contract-multiplayer` is older.
 - `Fluid::Ready()`: proposal in `water.contract-gameplay-queries`; not built.
 - Legacy `--test-*` benches: kept only where an open issue cites them (`--test-dam` #2205, `--test-flow-sea` #1512,
   `--test-ride` / `--test-stand` / `--test-walk` for the frames comparisons on #667). Do not extend the others, write a
