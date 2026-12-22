@@ -420,6 +420,7 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
         }
         MagicSight_Regen(s, dt * Burden_RegenFactor(s.burden), flow); // (#1255) Unsettled and up: 10% slower
         Strain_Drain(s, dt, false);
+        Forbidden_Tick(s.forbidden, dt); // (#3799) taint fades like strain: this player's, the server's state replaces a joined client's
     }
     // The key: a tap toggles the overlay, a hold studies what the crosshair is on (only while the sight is shown).
     const bool down = in.down(Act::MagicSight);
@@ -567,6 +568,7 @@ void MagicSight_DrawHUD(Scene& world) {
 // ---- Unit tests (#1249): range, the pool's reserve, learning and showing, studies, the record's lines ----
 #include <gtest/gtest.h>
 #include <sstream>
+#include "unit_helpers.h"
 
 TEST(MagicSight, ShownOnlyWhenKnownAndHoldsTenPercent) {
     MagicPlayerState s;
@@ -645,6 +647,26 @@ TEST(MagicSight, TheRecordKeepsForbiddenTaint) { // (#3799)
     EXPECT_FLOAT_EQ(old.forbidden.taint, 0.0f);
     EXPECT_TRUE(MagicSight_LoadLine(old, "magic_taint 900"));
     EXPECT_FLOAT_EQ(old.forbidden.taint, 100.0f);
+}
+
+TEST(MagicSight, UpdateFadesForbiddenTaint) { // (#3799)
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false); // outlives the mana field built from it
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("taint", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const auto nearest = player.nearest;
+    player.nearest = nullptr;
+    MagicPlayerState& s = LocalSession().magic;
+    const MagicPlayerState before = s;
+    s = MagicPlayerState{};
+    s.forbidden.taint = 50.0f;
+    MagicSight_Update(world, 18.0f, PlayerInput::None()); // a full bar fades in 1800 s
+    EXPECT_NEAR(s.forbidden.taint, 49.0f, 1e-3f);
+    s = before;
+    player.nearest = nearest;
+    world.objects.clear();
 }
 
 TEST(MagicSightCast, CycleSlotSkipsEmptySlotsAndWraps) {
