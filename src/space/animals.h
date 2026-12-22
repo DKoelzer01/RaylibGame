@@ -172,6 +172,8 @@ struct RemoteHit { bool known = false, parried = false, dodged = false, blocked 
 inline std::function<RemoteHit(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote;
 // (#3474) A host: a creature fell to an effect (burn, bleed, poison, a blast) of a joined player's hit: its drops go to that session.
 inline std::function<bool(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear)> gAnimalKillCredit;
+// (#3421) A host: a joined player's own gear roll as a contributor to a kill (no drops, no quest count); false: they left.
+inline std::function<bool(uint32_t session, const InvSlot& gear)> gAnimalGearCredit;
 inline std::function<int(uint32_t session)> gAnimalSessionLevel; // that player's combat level (the gear roll's odds)
 inline std::function<std::string(uint32_t session)> gAnimalSessionName; // (#3515) a joined player's name, "" if unknown (a pile's owner)
 // Feed (its food from `inv`) or take its product (into `inv`; the tool must be in `inv`) for a remote player; false with why.
