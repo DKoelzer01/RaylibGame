@@ -195,7 +195,7 @@ SCENARIO("magic/spell-bolt-join") {
         c.eq("the shot is gone", Projectiles_Count(), S.shots0);
         c.eq("no carrier is left", SpellCarriers_Live(), 0);
         const float host = HostPool();
-        c.near("bob's pool as his client has it matches the server's", S.bob.magic.pool, host, 0.25);
+        c.near("bob's pool as his client has it matches the server's", S.bob.magic.pool, host, 3.6); // (#5300) refilling: sent once a second, up to 3.5 a second on a node
         c.lt("the pool went down", host, 95.0);
         c.gt("SpellFx heard", S.bob.spellFxMsgs - S.fx0, 0.5);
         c.eq("the last SpellFx is a Deliver", (int)S.bob.lastSpellFx.kind, (int)kNetSpellFxDeliver);

@@ -47,6 +47,12 @@ void MagicSight_Regen(MagicPlayerState& s, float dt, float flow) {
     s.pool = std::min(s.poolMax, s.pool + rate * std::max(0.0f, dt));
 }
 
+float MagicSight_Flow(const ManaField& f, Vector3 local) {
+    float flow = 0.0f;
+    if (Vector3Length(local) > 1.0f) for (int k = 0; k < kManaBases; ++k) flow = std::max(flow, f.lineFlow(k, Vector3Normalize(local)));
+    return flow;
+}
+
 std::string MagicSight_SaveText(const MagicPlayerState& s) {
     std::string out;
     char buf[200];
@@ -414,10 +420,7 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
     // The pool refills, faster on a ley line.
     if (const ManaField* f = Magic_Field(world)) {
         float flow = 0.0f;
-        if (Planetoid* p = StartPlanet(world); p && player.nearest == p) {
-            const Vector3 local = p->toLocalOf(player.position, world.renderOrigin);
-            if (Vector3Length(local) > 1.0f) for (int k = 0; k < kManaBases; ++k) flow = std::max(flow, f->lineFlow(k, Vector3Normalize(local)));
-        }
+        if (Planetoid* p = StartPlanet(world); p && player.nearest == p) flow = MagicSight_Flow(*f, p->toLocalOf(player.position, world.renderOrigin));
         MagicSight_Regen(s, dt * Burden_RegenFactor(s.burden), flow); // (#1255) Unsettled and up: 10% slower
         Strain_Drain(s, dt, false);
         Forbidden_Tick(s.forbidden, dt); // (#3799) taint fades like strain: this player's, the server's state replaces a joined client's

@@ -65,6 +65,7 @@
 #include "forbiddenmagic.h"
 #include "burden.h"
 #include "magic.h"
+#include "manafield.h"
 #include "potions.h"
 #include "playerrecord.h"
 #include "inventory.h"
@@ -286,8 +287,15 @@ namespace {
         if (!Combat1_On() || r.survival.dead) return;
         Status_Step(r.survival.status, dt, r.player.inWater, r.survival.resist);
     }
-    void Host_StepRemoteMagic(Remote& r, float dt) { // (#5300) as MagicSight_Update does for the local player; SendMagic tells the client
+    bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale); // (below)
+    void Host_StepRemoteMagic(Scene& world, Remote& r, float dt) { // (#5300) as MagicSight_Update does for the local player; SendMagic tells the client
         if (!Magic_Enabled()) return;
+        if (const ManaField* f = Magic_Field(world)) { // the pool refills, faster on a ley line
+            float flow = 0.0f;
+            uint64_t body = 0; Vector3 local{}; double scale = 1.0;
+            if (const Planetoid* p = StartBody(world); p && RemoteLocal(r, body, local, scale) && body == p->netId) flow = MagicSight_Flow(*f, local);
+            MagicSight_Regen(r.magic, dt * Burden_RegenFactor(r.magic.burden), flow);
+        }
         Strain_Drain(r.magic, dt, false);
         Forbidden_Tick(r.magic.forbidden, dt); // (#3799)
     }
@@ -295,7 +303,7 @@ namespace {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
             if (r.survival.dead) Survival_StepFor(world, SimDt(), PlayerInput::None(), r.survival, r.player, r.inventory, r.suitStats, false);
-            Host_StepRemoteMagic(r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
+            Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
             r.budget = std::min(kMaxBudget, r.budget + (double)(SimTick() - r.tick));
             r.tick = SimTick();
             while (r.inputs.size() > kMaxQueuedInputs) { r.carried |= r.inputs.front().pressed; r.inputs.pop_front(); }
@@ -4384,6 +4392,48 @@ TEST(HostMagic, RemoteStrainAndTaintDrainOnTheServer) {
     EXPECT_NEAR(r.magic.strain, 44.0f, 1e-2f);
     EXPECT_NE(Host_TestMagicText(id).find("magic_burden 44.000"), std::string::npos) << "what SendMagic sends";
     remotes.erase(id);
+}
+
+// (#5300) A remote's mana pool refills on the server, faster on a ley line, slower when burdened, up to its maximum.
+TEST(HostMagic, RemotePoolRefillsOnTheServer) {
+    ASSERT_TRUE(Magic_Enabled());
+    ASSERT_TRUE(remotes.empty());
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false); // outlives the mana field built from it
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("refill", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const uint32_t id = 0xF5301u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    const ManaField* mana = Magic_Field(world);
+    ASSERT_NE(mana, nullptr);
+    float flow = 0.0f;
+    for (int i = 0; i < 2000 && flow < 0.1f; ++i) { // find a spot on a ley line
+        const float y = 1.0f - 2.0f * ((float)i + 0.5f) / 2000.0f, a = 2.39996f * (float)i, w = sqrtf(1.0f - y * y);
+        r.player.position = Vector3{ 101.0f * w * cosf(a), 101.0f * y, 101.0f * w * sinf(a) };
+        uint64_t net = 0; Vector3 local{}; double scale = 1.0;
+        ASSERT_TRUE(RemoteLocal(r, net, local, scale));
+        flow = MagicSight_Flow(*mana, local);
+    }
+    ASSERT_GE(flow, 0.1f);
+    r.magic.pool = 10.0f; r.magic.poolMax = 100.0f;
+    r.tick = SimTick() - 10 * kSimHz;
+    StepRemotes(world);
+    const float onLine = 10.0f + 10.0f * 0.5f * (1.0f + 3.0f * std::min(flow, 2.0f));
+    EXPECT_NEAR(r.magic.pool, onLine, 1e-2f);
+    r.player.nearest = nullptr; // off the planet: the base rate, 10% slower once Unsettled
+    r.magic.pool = 10.0f; r.magic.burden = 25.0f;
+    r.tick = SimTick() - 10 * kSimHz;
+    StepRemotes(world);
+    EXPECT_NEAR(r.magic.pool, 14.5f, 1e-2f);
+    r.magic.pool = 99.0f;
+    r.tick = SimTick() - 10 * kSimHz;
+    StepRemotes(world);
+    EXPECT_FLOAT_EQ(r.magic.pool, 100.0f);
+    remotes.erase(id);
+    world.objects.clear();
 }
 
 // (#2596) A held focus casts, never blocks.

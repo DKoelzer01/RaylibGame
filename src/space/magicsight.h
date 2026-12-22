@@ -15,6 +15,7 @@
 #include "forbiddenmagic.h" // ForbiddenState
 
 class Scene;
+class ManaField;
 struct PlayerInput;
 
 struct MagicPlayerState {
@@ -48,6 +49,7 @@ float MagicSight_Study(MagicPlayerState& s, const std::string& type);           
 // The pool refills over time, faster on ley lines (the doc: "regenerating faster on ley lines"); flow = the strongest
 // base kind's line flow here (0..2).
 void MagicSight_Regen(MagicPlayerState& s, float dt, float flow);
+float MagicSight_Flow(const ManaField& f, Vector3 local); // (#5300) the strongest ley line flow at a body-local position: Regen's `flow`
 // The player record's lines (magic_sight, magic_pool, magic_studied, magic_taint, ...).
 std::string MagicSight_SaveText(const MagicPlayerState& s);
 bool MagicSight_LoadLine(MagicPlayerState& s, const char* line);
