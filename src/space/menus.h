@@ -38,7 +38,8 @@ struct GameSettings {
     float busVolume[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }; // (#1238) per AudioBus (audiomixer.h); [0] Master is `volume`. Audio v2 only
     bool voiceMicEnabled = false;  // (#3134) voice chat: the mic is OFF until the player enables it (user decision 2026-12-17)
     int voiceDevice = -1;          // (#3134) selected voice capture device; -1: none chosen
-    int voicePttKey = 0;           // (#3134) push-to-talk key code; 0: none bound
+    int voicePttKey = 0;           // (#3134) push-to-talk key or mouse binding code (playerinput.h); 0: none bound
+    bool voiceIncoming = true;     // (#3134) hear other players (ruling 2026-12-17: on by default)
     int subtitles = 1;              // (#1244) sound subtitles: 0 off, 1 important (default, user decision), 2 all. Audio v2 only
     int llmMode = 0; // (#3116) in-game LLM: 0 off (default), 1 cpu, 2 gpu; step-1 stub, stored and loaded only
     bool foliage = true;
@@ -105,6 +106,7 @@ MenuResult Menu_Pause();
 bool Hud_ArrangeOn();
 void Hud_ArrangeSet(bool on);                    // leaving the mode saves the settings
 float Hud_FractionAfterDrag(float startFrac, float deltaPx, float screenPx); // a dragged anchor as a screen fraction, clamped to 0.005..0.955
+bool Menu_SettingsOpen();        // the settings page is up (nothing drawn beside it takes clicks)
 void Menu_ResetPause();          // back to the pause menu's first page when it opens
 bool Menu_TestSaves();           // --test-saves (#279): copy, rename and delete a scratch save with regions and bake
 void Menu_TestSettings(int tab, bool pause); // --shot-settings (#512): open the settings page on a tab (0 Graphics .. 3 Gameplay)

@@ -190,8 +190,9 @@ static std::vector<AvatarState> gAvatars, gBenchAvatars;
 static NetClient gJoin;
 static std::string gHostedServer; // (#341) the game we host from the menu ("on port N"; "" none): shown in the player list
 // The player list (#341: hold J in game; on the pause screen too): everyone on the server from its roster, with their
-// suit colours; us marked, with our round trip.
-static void DrawPlayerList(const NetClient& c) {
+// suit colours; us marked, with our round trip. canMute (the pause screen, where there is a cursor): a voice mute button
+// on each other player (#3134).
+static void DrawPlayerList(const NetClient& c, bool canMute = false) {
     const float s = std::max(1.0f, GetScreenHeight() / 1080.0f);
     const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)(380 * s);
     const int n = (int)c.roster.size();
@@ -208,8 +209,20 @@ static void DrawPlayerList(const NetClient& c) {
         const Color col = suit ? Color{ (unsigned char)(suit >> 16), (unsigned char)(suit >> 8), (unsigned char)suit, 255 } : Color{ 150, 154, 160, 255 };
         DrawRectangleRounded({ (float)(x + pad), (float)(ry + rowH * 0.2f), rowH * 0.6f, rowH * 0.6f }, 0.25f, 4, col);
         DrawText(name.c_str(), x + pad + (int)(rowH * 0.9f), ry + (rowH - fs) / 2, fs, RAYWHITE);
-        const char* right = session == c.welcome.session ? (c.rttMs >= 0.0 ? TextFormat("you, %.0f ms", c.rttMs) : "you") : TextFormat("session %u", session);
-        DrawText(right, x + w - pad - MeasureText(right, fs), ry + (rowH - fs) / 2, fs, Fade(RAYWHITE, 0.65f));
+        const bool us = session == c.welcome.session, muted = !us && VoiceWiring_Muted(session), talking = !us && VoiceWiring_Speaking(session);
+        const char* right = us ? (c.rttMs >= 0.0 ? TextFormat("you, %.0f ms", c.rttMs) : "you")
+                               : talking ? "talking" : muted && !canMute ? "muted" : TextFormat("session %u", session);
+        int rx = x + w - pad;
+        if (canMute && !us) {
+            const Rectangle b = { (float)rx - 96 * s, ry + rowH * 0.08f, 96 * s, rowH * 0.84f };
+            const bool hover = CheckCollisionPointRec(GetMousePosition(), b);
+            DrawRectangleRounded(b, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(hover ? 255 : 160) });
+            const char* label = muted ? "Unmute" : "Mute";
+            DrawText(label, (int)(b.x + (b.width - MeasureText(label, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_SetMuted(session, !muted);
+            rx = (int)(b.x - 10 * s);
+        }
+        DrawText(right, rx - MeasureText(right, fs), ry + (rowH - fs) / 2, fs, talking ? GREEN : Fade(RAYWHITE, 0.65f));
     }
 }
 static bool gJoinSynced = false;
@@ -15236,7 +15249,7 @@ int main(int argc, char** argv)
                 if (justPaused) BugReport_CaptureScene(); // the world as it paused, for a bug report's screenshot (#169)
                 world.drawUI(gameState);
                 const MenuResult m = BugReport_IsOpen() ? MenuResult{} : Menu_Pause(); // the bug report window takes the input (#169)
-                if (gNetClient && gNetClient->state == NetClient::State::Joined) DrawPlayerList(*gNetClient); // (#341) who is on the server
+                if (gNetClient && gNetClient->state == NetClient::State::Joined) DrawPlayerList(*gNetClient, !Menu_SettingsOpen() && !BugReport_IsOpen()); // (#341) who is on the server
                 if (!justPaused) pendingMenu = m; // the Esc that opened it is not also a "resume"
             }
             justPaused = false;
@@ -15259,6 +15272,11 @@ int main(int argc, char** argv)
             }
             if (!gHeadless) ShaderProgress_Draw(); // (#2240) "Compiling shaders" while the background compiles run
             if (VoiceWiring_Transmitting() && !gHeadless) DrawText("MIC ON", 24, GetScreenHeight() / 2, 24, RED); // (#3134) over the loading screen and panels, with --no-hud too
+            if (gameState == 1 && !gHeadless) { // (#3134) who is talking to us, under it
+                int line = GetScreenHeight() / 2;
+                for (const auto& [session, name] : gJoin.roster)
+                    if (VoiceWiring_Speaking(session)) DrawText(TextFormat("%s is talking", name.c_str()), 24, line += 28, 20, GREEN);
+            }
             if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572: menus, loading, play), over everything
             rlDrawRenderBatchActive(); // the batched 2D (HUD text, bars, minimap) flushes here, not inside EndDrawing
             GpuTimer_Mark("2d-flush");
@@ -15312,9 +15330,11 @@ int main(int argc, char** argv)
         Audio_Update();
         { // (#3134) voice chat while joined; a headless, bench or scenario run never opens the microphone
             const int ptt = settings.voicePttKey;
+            VoiceWiring_SetIncoming(settings.voiceIncoming);
             VoiceWiring_Update(gJoin, gJoin.state == NetClient::State::Joined, GetFrameTime(), world.cameraWorld(),
                                !gHeadless && !bench && !Scenario_Active() && IsAudioDeviceReady(), settings.voiceMicEnabled, ptt,
-                               ptt > 0 && gameState == 1 && IsWindowFocused() && !CommandLine_Open() && !PlayerInput_KeyBlocked(ptt) && IsKeyDown(ptt));
+                               ptt > 0 && gameState == 1 && IsWindowFocused() && !CommandLine_Open() && !PlayerInput_KeyBlocked(ptt) &&
+                                   (ptt >= kMouseBinding ? IsMouseButtonDown(ptt - kMouseBinding) : IsKeyDown(ptt)));
         }
         }
         PROFILE_FRAME();

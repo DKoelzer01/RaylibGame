@@ -403,7 +403,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             }
             break;
         }
-        case SettingsTab::Audio:
+        case SettingsTab::Audio: {
             changed |= Slider({ x, y, w, h }, Audio_V2() ? "Master volume" : "Volume", settings.volume, 0.0f, 1.0f, "%.2f"); next();
             if (Audio_V2()) // (#1238) the buses; the old engine has only the master volume
                 for (int b = 1; b < (int)AudioBus::Count; ++b) { changed |= Slider({ x, y, w, h }, AudioBus_Name((AudioBus)b), settings.busVolume[b], 0.0f, 1.0f, "%.2f"); next(); }
@@ -411,7 +411,24 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
                 static const char* const kSub[] = { "Off", "Important", "All" };
                 changed |= Choice({ x, y, w, h }, "Subtitles", kSub, 3, settings.subtitles); next();
             }
+            // (#3134) voice chat: what we hear, the mic (off until turned on here), and the push-to-talk key or button
+            changed |= Toggle({ x, y, w, h }, "Voice chat: hear players", settings.voiceIncoming); next();
+            changed |= Toggle({ x, y, w, h }, "Voice chat: microphone", settings.voiceMicEnabled); next();
+            static bool waiting = false; // for the next key or button, as on the Keys tab (Back is not drawn meanwhile)
+            const bool waited = waiting;
+            if (Button({ x, y, w, h }, waiting ? "press a key... (Esc keeps the old one)" : TextFormat("Push to talk: %s", PlayerInput_KeyName(settings.voicePttKey)))) waiting = true;
+            next();
+            if (waited) { // (not the frame of the click that started it)
+                const bool esc = IsKeyPressed(KEY_ESCAPE);
+                const int code = esc ? -1 : PlayerInput_PressedCode();
+                if (code > 0) { settings.voicePttKey = code; changed = true; }
+                if (esc || code > 0) waiting = false;
+                settingsContentBottom = y;
+                if (changed) { Settings_Apply(); Settings_Save(); }
+                return false;
+            }
             break;
+        }
         case SettingsTab::Gameplay: {
             // (Difficulty is chosen on the New World screen and kept by the world, #526: no setting here.)
             // Comfort (#168): motion-sickness options.
@@ -466,6 +483,7 @@ void Settings_Load() {
             if (!strcmp(key, "subtitles")) { settings.subtitles = std::clamp((int)v, 0, 2); continue; } // (#1244)
             if (!strcmp(key, "voicemic")) { settings.voiceMicEnabled = v != 0.0f; continue; } // (#3134)
             if (!strcmp(key, "voicepttkey")) { settings.voicePttKey = std::max(0, (int)v); continue; } // (#3134)
+            if (!strcmp(key, "voicein")) { settings.voiceIncoming = v != 0.0f; continue; } // (#3134)
             if (!strcmp(key, "llm")) { settings.llmMode = std::clamp((int)v, 0, 2); continue; } // (#3116)
             if (!strncmp(key, "volume_", 7)) { // (#1238) a bus volume
                 for (int b = 1; b < (int)AudioBus::Count; ++b) if (!strcmp(key + 7, AudioBus_Key((AudioBus)b))) settings.busVolume[b] = std::clamp(v, 0.0f, 1.0f);
@@ -544,6 +562,7 @@ void Settings_Save() {
     fprintf(f, "fireflicker %d\n", settings.fireFlicker ? 1 : 0);
     fprintf(f, "reduceflashing %d\n", settings.reduceFlashing ? 1 : 0);
     fprintf(f, "voicemic %d\nvoicepttkey %d\n", settings.voiceMicEnabled ? 1 : 0, settings.voicePttKey); // (#3134)
+    fprintf(f, "voicein %d\n", settings.voiceIncoming ? 1 : 0); // (#3134)
     fprintf(f, "holdtocast %d\n", settings.holdToCast ? 1 : 0); // (#2923)
     fprintf(f, "aimpreview %d\n", settings.aimPreview ? 1 : 0); // (#2918)
     fprintf(f, "colorvision %d\n", settings.colorVision); // (#1432)
@@ -971,6 +990,7 @@ MenuResult Menu_Main() {
     return r;
 }
 
+bool Menu_SettingsOpen() { return gSettingsOpen; }
 void Menu_ResetPause() { pausePage = Page::Main; }
 bool Hud_ArrangeOn() { return gHudArrange; }
 void Hud_ArrangeSet(bool on) { const bool was = gHudArrange; gHudArrange = on; if (was && !on) Settings_Save(); }
