@@ -246,10 +246,12 @@ TEST(RuinCacheOpeners, LockBeforeJarAndTheCostByKind) {
     ASSERT_GE(vault, 0);
     Inventory inv;
     inv.add("jar_storm", 1);
+    const ItemDef* def = itemDB.find("jar_storm"); // (magic's items may not be loaded: then the id is shown)
+    const std::string jars = "2 x " + (def ? def->name : std::string("jar_storm"));
     EXPECT_EQ(CacheOpenerUsable(body, *plot, vault, inv), nullptr) << "a vault takes two jars";
-    EXPECT_NE(CacheMissing(body, *plot, vault, inv).find("; or 2 x Jar of Storm mana"), std::string::npos);
+    EXPECT_NE(CacheMissing(body, *plot, vault, inv).find("; or " + jars), std::string::npos);
     inv.add("jar_storm", 2);
-    EXPECT_EQ(CacheReadyText(body, *plot, vault, inv), "Charging 40%: hold E to open it now (uses up: 2 x Jar of Storm mana)");
+    EXPECT_EQ(CacheReadyText(body, *plot, vault, inv), "Charging 40%: hold E to open it now (uses up: " + jars + ")");
     charge = 1.0f;
     ASSERT_NE(CacheOpenerUsable(body, *plot, vault, inv), nullptr);
     EXPECT_EQ(CacheOpenerUsable(body, *plot, vault, inv)->kind, OpenerKind::Power);
