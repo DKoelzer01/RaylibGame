@@ -50,12 +50,12 @@ Sec Section(const PlanetField& f, Vector3 d, Vector3 side, float wl) {
 
 // Stations every 4 m for 80 m below the lip; width, height and angle are medians of the first six (4..24 m: "at the fall"),
 // the rim's irregularity (rms off a 20 m moving mean) and sinuosity (rim line length / straight) use all of them.
-Gorge Measure(const PlanetField& field, const RiverNetwork& net, const RiverNetwork::Fall& f, bool print) {
+Gorge Measure(const PlanetField& field, const RiverNetwork& net, const RiverNetwork::Fall& f, bool print, int stations = 20) {
     const float R = field.radius;
     const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
     Gorge g; g.f = f;
     std::vector<float> w, h[2], a, ma, rim[2];
-    for (int i = 1; i <= 20; ++i) {
+    for (int i = 1; i <= stations; ++i) {
         const float s = 4.0f * i;
         const Vector3 d = Vector3Normalize(f.lip + f.down * (s / R));
         const RiverNetwork::Hit hit = net.nearest(d, 30.0f);
@@ -111,7 +111,8 @@ SCENARIO("world/gorge-query") {
             if (f.drop < 3.0f || f.halfWidth < 1.5f || f.top - f.drop < 1.0f) continue;
             float lv, lo;
             if (net->lakeAt(Vector3Normalize(f.lip + f.down * (20.0f / R)), lv, lo) && lo <= 0.0f) continue;
-            all.push_back(Measure(*c.field, *net, f, false));
+            all.push_back(Measure(*c.field, *net, f, false, 6));
+            if (all.size() % 50 == 0) { printf("gorge: progress %zu of %zu falls\n", all.size(), falls.size()); fflush(stdout); }
         }
         printf("gorge: radius %.0f, %zu falls, %zu measured (drop >= 3 m, width >= 3 m, above sea, no lake below)\n", R, falls.size(), all.size());
         std::sort(all.begin(), all.end(), [](const Gorge& a, const Gorge& b) { return a.score > b.score; });
@@ -123,20 +124,23 @@ SCENARIO("world/gorge-query") {
         for (const Gorge& g : all) { if (best.size() == 3) break; if (g.walls >= 4 && far(best, g)) best.push_back(g); }
         // The worst: a big fall (8 m or more) that should have a gorge and has the least of one.
         for (auto it = all.rbegin(); it != all.rend() && worst.size() < 3; ++it) if (it->f.drop >= 8.0f && far(worst, *it)) worst.push_back(*it);
-        for (size_t i = 0; i < best.size(); ++i) { Print("BEST", (int)i + 1, best[i]); Measure(*c.field, *net, best[i].f, true); }
-        for (size_t i = 0; i < worst.size(); ++i) { Print("WORST", (int)i + 1, worst[i]); Measure(*c.field, *net, worst[i].f, true); }
-        std::vector<float> s, w, h, a, ir, rt;
+        for (size_t i = 0; i < best.size(); ++i) { Print("BEST", (int)i + 1, Measure(*c.field, *net, best[i].f, true)); fflush(stdout); }
+        for (size_t i = 0; i < worst.size(); ++i) { Print("WORST", (int)i + 1, Measure(*c.field, *net, worst[i].f, true)); fflush(stdout); }
+        std::vector<float> allIrr, allSinu;
+        for (size_t i = 0; i < all.size(); i += std::max<size_t>(1, all.size() / 60)) { const Gorge g = Measure(*c.field, *net, all[i].f, false); allIrr.push_back(g.irr); allSinu.push_back(g.sinu); }
+        printf("gorge: MEDIAN irr %.1f sinu %.2f (%zu falls, all 20 stations)\n", Med(allIrr), Med(allSinu), allIrr.size());
+        std::vector<float> s, w, h, a, rt;
         int walled = 0, big = 0;
         for (const Gorge& g : all) {
-            s.push_back(g.score); h.push_back(g.hMin); a.push_back(g.ang); ir.push_back(g.irr); big += g.f.drop >= 8.0f;
+            s.push_back(g.score); h.push_back(g.hMin); a.push_back(g.ang); big += g.f.drop >= 8.0f;
             if (g.walls >= 4) { ++walled; w.push_back(g.width); rt.push_back(g.width / (2 * g.f.halfWidth)); }
         }
-        printf("gorge: MEDIAN score %.2f lowerwall %.1f ang %.0f irr %.1f; walled both sides %d/%zu, their width %.0f ratio %.1f; falls >= 8 m: %d\n",
-               Med(s), Med(h), Med(a), Med(ir), walled, all.size(), Med(w), Med(rt), big);
+        printf("gorge: MEDIAN score %.2f lowerwall %.1f ang %.0f; walled both sides %d/%zu, their width %.0f ratio %.1f; falls >= 8 m: %d\n",
+               Med(s), Med(h), Med(a), walled, all.size(), Med(w), Med(rt), big);
         // Gorges without a fall: one section in the middle of up to ~3000 links, for comparison.
         std::vector<RiverNetwork::Link> links;
         net->forEachLink([&](const RiverNetwork::Link& l) { if (!l.inLake && l.wb >= 3.0f && l.lb > 1.0f) links.push_back(l); });
-        const size_t step = std::max<size_t>(1, links.size() / 3000);
+        const size_t step = std::max<size_t>(1, links.size() / 1500);
         struct LS { float score, h, ang, w, rw; Vector3 m; };
         std::vector<LS> ls;
         for (size_t i = 0; i < links.size(); i += step) {
