@@ -3623,7 +3623,10 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
         }
     std::printf("SEED42 lake id=%d radius_m=%.0f cells=%d bake_depth_m=%.1f deepest_sample_m=%.2f window=96x48 ground_m=%.2f..%.2f level_m=%.2f "
                 "layers=%d wet_columns=%d columns_over_8m=%d\n", lake, li.r, li.cells, li.depth, deepest, lo - level, hi - level, level, nz, wet, over8);
-    for (const bool keep : { false, true }) {
+    // SWE_SEED42_LAKE=1: the tier rules as they are; 2: the box kept (one run per value, each fits a sandbox call)
+    for (const bool keep : { std::atoi(std::getenv("SWE_SEED42_LAKE")) == 2 }) {
+        std::fflush(stdout);
+        const auto t0 = std::chrono::steady_clock::now();
         Config c2; c2.tileSize = 16;
         TierConfig tc;
         if (keep) tc.windowTicks = 1000000000;
@@ -3665,8 +3668,11 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
             for (int j = 0; j < ny; ++j)
                 for (int i = 0; i < nx; ++i)
                     if (h.boxAt(i, j) < 0 && h.g.depthUm(i, j) >= 10000) v2 = std::max(v2, h.g.speedMmS(i, j) * 1e-3);
-            if (s == 1 || s % 200 == 0)
-                std::printf("SEED42 keep=%d t_s=%.1f boxes=%d box_columns=%d speed_3d=%.5f speed_2d=%.3f\n", keep, s / 40.0, h.boxCount(), columns, v3, v2);
+            if (s == 1 || s % 40 == 0) {
+                std::printf("SEED42 keep=%d t_s=%.1f boxes=%d box_columns=%d speed_3d=%.5f speed_2d=%.3f deepest_in_box_m=%.2f wet_layers=%d wall_s=%.0f\n", keep, s / 40.0,
+                            h.boxCount(), columns, v3, v2, deepBox * 1e-6, mostWetLayers, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                std::fflush(stdout);
+            }
         }
         std::printf("SEED42 keep=%d box_ticks=%lld last_box_s=%.1f deepest_water_in_box_m=%.2f wet_layers=%d widest_box_columns=%d rebuilds=%d "
                     "ledger=%lld seam=%lld mass=%lld\n", keep, (long long)boxTicks, lastBox / 40.0, deepBox * 1e-6, mostWetLayers, widest,
