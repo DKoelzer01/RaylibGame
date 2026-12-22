@@ -371,8 +371,21 @@ def guard_evidence(pr, labels):
     pr["auto_merge"] = None
 
 
+def list_pulls(query, per_page, done=None):
+    """(#5323) The pulls list over all its pages, each PR once (a list that moves between two requests can repeat one).
+    Stops after a short page, or after a page done(page) accepts."""
+    out, page = {}, 1
+    while True:
+        prs = req("GET", "/repos/%s/pulls?%s&per_page=%d&page=%d" % (REPO, query, per_page, page))
+        for pr in prs:
+            out.setdefault(pr["number"], pr)
+        if len(prs) < per_page or (done and done(prs)):
+            return list(out.values())
+        page += 1
+
+
 def cycle(method, state):
-    for pr in req("GET", "/repos/%s/pulls?state=open&per_page=100" % REPO):
+    for pr in list_pulls("state=open", 100):  # (#5323) all pages are read before anything is merged
         n, base, sha = pr["number"], pr["base"]["ref"], pr["head"]["sha"]
         labels = {l["name"] for l in pr["labels"]}
         try:
@@ -447,13 +460,19 @@ def label_merged(state, now=None):
     or body); a bare "#N" is a piece or a mention (PR #2952's title named #2918, but it was one slice of it). Left alone: closed issues, pull
     requests, and tracking issues (sub-issues or a tracking label). Only PRs merged in the last 2 days; each PR once (state "labelled")."""
     now = now or time.time()
+
+    def old(stamp):
+        return now - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")) > 2 * 86400
+
     done = state.setdefault("labelled", [])
     for base in sorted(MANAGED):
-        for pr in req("GET", "/repos/%s/pulls?state=closed&base=%s&sort=updated&direction=desc&per_page=30" % (REPO, base)):
+        # (#5323) newest update first, and merged_at <= updated_at: no page after one that ends 2 days back is needed
+        for pr in list_pulls("state=closed&base=%s&sort=updated&direction=desc" % base, 30,
+                             lambda page: old(page[-1]["updated_at"])):
             n, merged = pr["number"], pr.get("merged_at")
             if not merged or n in done:
                 continue
-            if now - calendar.timegm(time.strptime(merged, "%Y-%m-%dT%H:%M:%SZ")) > 2 * 86400:
+            if old(merged):
                 continue
             text = (pr.get("title") or "") + "\n" + (pr.get("body") or "")
             for num in sorted(set(int(x) for x in CLOSES_RE.findall(text))):

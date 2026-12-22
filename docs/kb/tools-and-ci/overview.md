@@ -38,7 +38,7 @@ auto-merge and, as the merge train, tests each batch of merges with one runner r
   See `tools-and-ci.hooks-map`.
 - `tools/slot.sh`: one session runs the game at a time. See `tools-and-ci.machine-slot`.
 - `tools/quiet.sh`, `tools/testrun.sh`, `tools/summarize_log.sh`: output kept out of context
-  (`tools-and-ci.quiet-and-testrun`). `tools/sandbox.sh`: build and run on deweyserver (`tools-and-ci.sandbox`).
+  (`tools-and-ci.quiet-and-testrun`). `tools/sandbox.sh`: build and run in the local or devbox sandbox (`tools-and-ci.sandbox`).
   `tools/ci/prereview.sh`: the check before `ready` (`tools-and-ci.prereview`).
 - `tools/coord/`: the coordinator's scripts (restarts, disk sweep, PR sweep, alerts). See `tools-and-ci.coord-map`.
 

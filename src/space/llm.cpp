@@ -7,6 +7,7 @@
 #include "llm/llm_format.h"
 #include "llm/llm_tokenizer.h"
 #include "llm/llm_model.h"
+#include "llm/llm_prefix_cache.h"
 #include "llm/llm_grammar.h"
 #include "llm/llm_gmask.h"
 #include "llm/llm_sampler.h"
@@ -150,8 +151,7 @@ struct EngineModel {
     LlmTokenizer tok;
     LlmModel model;
     std::map<std::string, EngineAdapter> adapters;
-    std::map<uint64_t, std::pair<uint64_t, std::shared_ptr<const LlmKvPrefix>>> prefixes;  // cache key -> (insertion seq, prefix); at most 8 entries, oldest seq evicted
-    uint64_t prefixSeq = 0;
+    LlmPrefixCache prefixes;    // keyed by EnginePrefixKey; LRU under the default byte cap (#3123)
 };
 EngineModel& LlmEngineModel() { static EngineModel em; return em; }
 // #3598: whether the last LlmEngineRun used the shared pool; the test-only accessor reads it.
@@ -412,21 +412,13 @@ bool LlmEngineRun(const LlmRequest& req, std::string* text, std::string* err, co
     }
     if (split) {
         const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, ad, prefixTokens);
-        const auto hit = em.prefixes.find(key);
-        if (hit != em.prefixes.end()) {
-            prefix = hit->second.second;
-        } else {
+        prefix = em.prefixes.Find(key);
+        if (!prefix) {
             auto pre = std::make_shared<LlmKvPrefix>();
             if (!Llm_KvPrefixBuild(em.model, path, ad, prefixTokens, pre.get())) { *err = "kv prefix build failed"; return false; }
+            pre->key = key;   // the cache indexes by p->key; the build's own mix lacks the weights hash (#4418)
             prefix = pre;
-            if (prefixTokens.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};  // longer prefixes are used but never cached: memory cap
-        }
-        while (em.prefixes.size() > 8) {  // at most 8: drop the smallest insertion seq
-            auto oldest = em.prefixes.begin();
-            for (auto it = em.prefixes.begin(); it != em.prefixes.end(); ++it) {
-                if (it->second.first < oldest->second.first) oldest = it;
-            }
-            em.prefixes.erase(oldest);
+            if (prefixTokens.size() <= 1024) em.prefixes.Insert(pre);  // longer prefixes are used but never cached: memory cap
         }
     }
     LlmGrammar g;
@@ -746,8 +738,8 @@ bool Llm_WeightsStatus(std::string* out) {
 }
 
 // #3598: pre-build the shared-prefix KV entry so the first request leading with the text hits the cache instead
-// of replaying it. Mirrors LlmEngineRun's cache path (same tokenization, key, build, 1024-token cap, 8-entry
-// eviction), keyed on the base model and the adapterClass adapter (null when the class is empty or not loaded),
+// of replaying it. Mirrors LlmEngineRun's cache path (same tokenization, key, build, 1024-token cap, LRU
+// cache), keyed on the base model and the adapterClass adapter (null when the class is empty or not loaded),
 // mirroring LlmEngineRun. Silent no-ops when RAYLIBGAME_LLM_PREFIX=0, the text is
 // empty or under the floor, the build fails, or no model is loaded - the request then builds inline.
 // Serializes with requests on g_engineMu: call off the game thread.
@@ -769,16 +761,11 @@ void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapt
     ids.resize(ids.size() - 2);   // strict prefix: drop the "<|im_end|>" and "\n" end tokens
     if (ids.size() < 16) return;  // EngineSplitPrefix's 16-token floor
     const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, ad, ids);
-    if (em.prefixes.find(key) != em.prefixes.end()) return;   // already warm
+    if (em.prefixes.Find(key)) return;   // already warm
     auto pre = std::make_shared<LlmKvPrefix>();
     if (!Llm_KvPrefixBuild(em.model, path, ad, ids, pre.get())) return;
-    if (ids.size() <= 1024) em.prefixes[key] = {++em.prefixSeq, pre};
-    while (em.prefixes.size() > 8) {   // evict the smallest insertion seq, same loop as LlmEngineRun
-        auto oldest = em.prefixes.begin();
-        for (auto it = em.prefixes.begin(); it != em.prefixes.end(); ++it)
-            if (it->second.first < oldest->second.first) oldest = it;
-        em.prefixes.erase(oldest);
-    }
+    pre->key = key;
+    if (ids.size() <= 1024) em.prefixes.Insert(pre);
 }
 
 // #3104: start loading the engine model on a detached thread so the first request does not pay it. Gated like
@@ -1345,15 +1332,9 @@ TEST(Llm, EngineModelLoadsSyntheticRbm) {
 }
 
 TEST(Llm, EngineRunSyntheticTradeReply) {
-#ifdef _WIN32
-    _mkdir("models"); // already there: fine, only a missing folder has to be created
-#else
-    mkdir("models", 0777);
-#endif
-    std::vector<uint8_t> bytes;
     std::string err;
-    ASSERT_TRUE(Synth_Rbm(1, &bytes, &err)) << err;
-    ASSERT_TRUE(PtLlm_WriteFile("models/llm_engine_test.rbm", std::string((const char*)bytes.data(), bytes.size())));
+    // the 512-token context: in a gtest shard no earlier test may have left a loaded model
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
     std::string lerr;
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
 
@@ -2130,18 +2111,18 @@ TEST(Llm, EngineRunPrefixCacheSameReply) {
     std::string replyA;
     ASSERT_TRUE(LlmEngineRun(r, &replyA, &err)) << err;
     EXPECT_EQ(replyA.empty(), false);
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     // Identical request: the hit path returns the same text as the fresh build did.
     std::string replyB;
     ASSERT_TRUE(LlmEngineRun(r, &replyB, &err)) << err;
     EXPECT_EQ(replyB, replyA);
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     // Switch off: today's path, no extra cache entry.
     UnsetEnv("RAYLIBGAME_LLM_PREFIX");
     std::string replyC;
     ASSERT_TRUE(LlmEngineRun(r, &replyC, &err)) << err;
     EXPECT_EQ(replyC, replyA);
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }
@@ -2201,15 +2182,15 @@ TEST(Llm, EngineRunPrefixPerAdapter) {
     r.adapterClass = "trader";
     std::string text;
     ASSERT_TRUE(LlmEngineRun(r, &text, &err)) << err;
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     r.adapterClass = "lore";
     std::string text2;
     ASSERT_TRUE(LlmEngineRun(r, &text2, &err)) << err;
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 2u);
     r.adapterClass = "trader";
     std::string text3;
     ASSERT_TRUE(LlmEngineRun(r, &text3, &err)) << err;
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 2u);
     std::remove("models/lore.rba");   // RemoveEngineTestFiles does not know this file
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
@@ -2235,7 +2216,7 @@ TEST(Llm, EngineRunPrefixSharedAcrossTraders) {
     std::string replyA;
     ASSERT_TRUE(LlmEngineRun(rA, &replyA, &err)) << err;
     EXPECT_EQ(replyA.empty(), false);
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     LlmRequest rB = rA;
     rB.persona = shared + " Orin, eastern gate.";
     rB.messages[0].content = "buy?";
@@ -2243,7 +2224,7 @@ TEST(Llm, EngineRunPrefixSharedAcrossTraders) {
     std::string replyB;
     ASSERT_TRUE(LlmEngineRun(rB, &replyB, &err)) << err;
     EXPECT_EQ(replyB.empty(), false);
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);   // same key: the entry is reused, not added
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);   // same key: the entry is reused, not added
     UnsetEnv("RAYLIBGAME_LLM_PREFIX");
     std::string textA, textB;
     ASSERT_TRUE(LlmEngineRun(rA, &textA, &err)) << err;
@@ -2256,7 +2237,7 @@ TEST(Llm, EngineRunPrefixSharedAcrossTraders) {
     std::string textC;
     ASSERT_TRUE(LlmEngineRun(rC, &textC, &err)) << err;
     EXPECT_EQ(textC, replyA);   // persona-split fallback
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 2u);
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }
@@ -2281,24 +2262,24 @@ TEST(Llm, EngineWarmPrefixEntryReusedByRun) {
     std::string replyCold;
     ASSERT_TRUE(LlmEngineRun(r, &replyCold, &err)) << err;
     EXPECT_EQ(replyCold.empty(), false);
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     // Warm: a fresh engine; the warm call builds the entry before any request; a second call adds nothing.
     LlmEngineResetForTests();
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     LlmEngineWarmPrefix(shared);
     LlmEngineWarmPrefix(shared);
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     // The run reuses the warm entry: the same reply as the cold build, still one entry.
     std::string replyWarm;
     ASSERT_TRUE(LlmEngineRun(r, &replyWarm, &err)) << err;
     EXPECT_EQ(replyWarm, replyCold);
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     // Off switch (RAYLIBGAME_LLM_PREFIX=0): the warm call does nothing.
     SetEnv("RAYLIBGAME_LLM_PREFIX", "0");
     LlmEngineResetForTests();
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     LlmEngineWarmPrefix(shared);
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 0u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 0u);
     UnsetEnv("RAYLIBGAME_LLM_PREFIX");
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
@@ -2328,18 +2309,66 @@ TEST(Llm, WarmPrefixHitsWithAdapter) {
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     std::string replyCold;
     ASSERT_TRUE(LlmEngineRun(r, &replyCold, &err)) << err;
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     // (2) Warm: the trader-class warm call builds the same entry before any request.
     LlmEngineResetForTests();
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     LlmEngineWarmPrefix(shared, "trader");
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     // (3) The first trader request hits the warm entry: the same reply, still one entry.
     std::string replyWarm;
     ASSERT_TRUE(LlmEngineRun(r, &replyWarm, &err)) << err;
     EXPECT_EQ(replyWarm, replyCold);
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     // (4) Restore the environment and the tree.
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// The engine's prefix entries are reused, and under a byte cap the least recently used one is evicted (#3123).
+TEST(Llm, EnginePrefixCacheReuseAndLruEviction) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EngineModel& em = LlmEngineModel();
+    const std::string a = "You are a trader of the skyport.";
+    const std::string b = "You are a trader of the seaport.";
+    const std::string c = "You are a trader of the airport.";
+    // The key LlmEngineWarmPrefix uses for a base-model system prefix.
+    auto keyOf = [&em](const std::string& text) {
+        std::vector<LlmChatMessage> sys;
+        sys.push_back({"system", text});
+        std::vector<int32_t> ids;
+        EXPECT_TRUE(Tok_ChatML(em.tok, sys, false, &ids, nullptr));
+        ids.resize(ids.size() - 2);
+        return EnginePrefixKey(em.model, em.weightsHash, nullptr, ids);
+    };
+    LlmEngineWarmPrefix(a);
+    ASSERT_EQ(em.prefixes.Count(), 1u);
+    const size_t one = em.prefixes.Bytes();
+    ASSERT_GT(one, 0u);
+    em.prefixes = LlmPrefixCache(2 * one + one / 2);   // room for two entries of this length
+    LlmEngineWarmPrefix(a);
+    LlmEngineWarmPrefix(b);
+    ASSERT_EQ(em.prefixes.Count(), 2u);
+    const LlmKvPrefix* first = em.prefixes.Find(keyOf(a)).get();
+    ASSERT_NE(first, nullptr);
+    em.prefixes.Find(keyOf(b));   // a is now the oldest until the request below uses it
+    LlmRequest r = PrefixCacheRequest();
+    r.persona = a + " Brann, western gate.";
+    r.sharedPrefix = a;
+    std::string reply;
+    ASSERT_TRUE(LlmEngineRun(r, &reply, &err)) << err;
+    EXPECT_EQ(em.prefixes.Count(), 2u);
+    LlmEngineWarmPrefix(c);   // over the cap: b goes, although a was inserted first
+    EXPECT_EQ(em.prefixes.Count(), 2u);
+    EXPECT_EQ(em.prefixes.Find(keyOf(b)), nullptr);
+    EXPECT_EQ(em.prefixes.Find(keyOf(a)).get(), first);
+    EXPECT_NE(em.prefixes.Find(keyOf(c)), nullptr);
     UnsetEnv("RAYLIBGAME_LLM_PREFIX");
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
@@ -2364,7 +2393,7 @@ TEST(Llm, EnginePrefixNotReusedAcrossReweights) {
     r.sharedPrefix = r.persona;   // ~52 tokens: over the 16 floor
     std::string replyA;
     ASSERT_TRUE(LlmEngineRun(r, &replyA, &err)) << err;
-    ASSERT_EQ(LlmEngineModel().prefixes.size(), 1u);
+    ASSERT_EQ(LlmEngineModel().prefixes.Count(), 1u);
     // Reload with new bytes; keep the prefix cache.
     ASSERT_TRUE(Synth_Rbm(2, &b, &err)) << err;
     ASSERT_TRUE(PtLlm_WriteFile("models/llm_engine_test.rbm", std::string((const char*)b.data(), b.size())));
@@ -2372,7 +2401,7 @@ TEST(Llm, EnginePrefixNotReusedAcrossReweights) {
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     std::string replyB;
     ASSERT_TRUE(LlmEngineRun(r, &replyB, &err)) << err;
-    EXPECT_EQ(LlmEngineModel().prefixes.size(), 2u);   // the second request built its own prefix
+    EXPECT_EQ(LlmEngineModel().prefixes.Count(), 2u);   // the second request built its own prefix
     UnsetEnv("RAYLIBGAME_LLM_PREFIX");
     RemoveEngineTestFiles();
     LlmEngineResetForTests();

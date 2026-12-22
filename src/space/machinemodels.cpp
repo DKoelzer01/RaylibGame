@@ -83,6 +83,20 @@ void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
     p.cube({ 0.0f, f.h + 0.05f, 0.0f }, { !strcmp(shape, "head") ? 0.42f : 0.36f, 0.10f, 0.12f }, c);
 }
 
+int voxelsLastFrame = 0, marksLastFrame = 0;
+struct { bool on = false; uint64_t body = 0; uint32_t plot = 0; int part = -1, cx = 0, cy = 0; std::array<uint8_t, kForgeW * kForgeH> target{}; } forgeCursor; // (#5123)
+
+void DrawForgeVoxels(const std::array<uint8_t, kForgeW * kForgeH>& h, const std::string& item, const Frame& f, const Painter& p) {
+    Color c = kSteel;
+    WorkpieceLook(item, &c);
+    const float s = kForgeVoxelM * 0.94f; // a seam between voxels
+    for (const Vector3& at : Machines_ForgeVoxels(h, f.front, f.h)) {
+        const int layer = (int)((at.y - f.h) / kForgeVoxelM);
+        p.cube(at, { s, s, s }, c, layer % 2 ? 1.0f : 0.82f); // alternate layers shaded, so the heights read
+        ++voxelsLastFrame;
+    }
+}
+
 void Chimney(const Painter& p, const Frame& f, float x, float z, float r, float h, Color c) {
     p.cyl({ x, f.h, z }, r, r * 1.15f, h, c);
     p.cyl({ x, f.h + h, z }, r * 1.2f, r * 1.2f, 0.06f, kDarkSteel);
@@ -837,6 +851,83 @@ static void SubmitAdapters(const Planetoid& body, const Plot& plot, const Machin
     }
 }
 
+std::vector<Vector3> Machines_ForgeVoxels(const std::array<uint8_t, kForgeW * kForgeH>& h, Vector3 front, float top) {
+    std::vector<Vector3> out;
+    const Vector3 right = { -front.z, 0.0f, front.x }; // the viewer's right, looking at the front
+    for (int y = 0; y < kForgeH; ++y)
+        for (int x = 0; x < kForgeW; ++x) {
+            const float a = (x - (kForgeW - 1) * 0.5f) * kForgeVoxelM, b = (y - (kForgeH - 1) * 0.5f) * kForgeVoxelM;
+            for (int z = 0; z < h[y * kForgeW + x]; ++z)
+                out.push_back({ right.x * a + front.x * b, top + (z + 0.5f) * kForgeVoxelM, right.z * a + front.z * b });
+        }
+    return out;
+}
+int Machines_VoxelsDrawn() { return voxelsLastFrame; }
+
+bool Machines_ForgeRayCell(const std::array<uint8_t, kForgeW * kForgeH>& h, Vector3 front, float top, Vector3 origin, Vector3 dir, int& x, int& y) {
+    const Vector3 right = { -front.z, 0.0f, front.x };
+    // Into grid metres: u along the columns, v along the rows, w up from the face.
+    const float o[3] = { Vector3DotProduct(origin, right), Vector3DotProduct(origin, front), origin.y - top };
+    const float d[3] = { Vector3DotProduct(dir, right), Vector3DotProduct(dir, front), dir.y };
+    float best = 1e30f;
+    for (int cy = 0; cy < kForgeH; ++cy)
+        for (int cx = 0; cx < kForgeW; ++cx) {
+            const float lo[3] = { (cx - kForgeW * 0.5f) * kForgeVoxelM, (cy - kForgeH * 0.5f) * kForgeVoxelM, 0.0f };
+            const float hi[3] = { lo[0] + kForgeVoxelM, lo[1] + kForgeVoxelM, std::max(h[cy * kForgeW + cx] * kForgeVoxelM, 0.001f) };
+            float t0 = 0.0f, t1 = best;
+            for (int a = 0; a < 3 && t0 <= t1; ++a) { // slabs
+                if (fabsf(d[a]) < 1e-8f) { if (o[a] < lo[a] || o[a] > hi[a]) t1 = -1.0f; continue; }
+                float n = (lo[a] - o[a]) / d[a], f = (hi[a] - o[a]) / d[a];
+                if (n > f) std::swap(n, f);
+                t0 = std::max(t0, n); t1 = std::min(t1, f);
+            }
+            if (t0 <= t1 && t0 < best) { best = t0; x = cx; y = cy; }
+        }
+    return best < 1e30f;
+}
+
+std::vector<ForgeBar> Machines_ForgeMarks(const std::array<uint8_t, kForgeW * kForgeH>& h, const std::array<uint8_t, kForgeW * kForgeH>& target,
+                                          int cx, int cy, Vector3 front, float top) {
+    std::vector<ForgeBar> out;
+    const Vector3 right = { -front.z, 0.0f, front.x };
+    constexpr float v = kForgeVoxelM, thin = 0.005f; // GUESS: the bars' thickness
+    // A bar centred (a, b) grid metres from the face's middle at height w, running along the columns or the rows.
+    auto bar = [&](float a, float b, float w, bool alongColumns, bool cursor) {
+        const Vector3 run = alongColumns ? right : front, cross = alongColumns ? front : right;
+        out.push_back({ { right.x * a + front.x * b, top + w, right.z * a + front.z * b },
+                        { fabsf(run.x) * v + fabsf(cross.x) * thin, thin, fabsf(run.z) * v + fabsf(cross.z) * thin }, cursor });
+    };
+    auto at = [](const std::array<uint8_t, kForgeW * kForgeH>& g, int x, int y) { return x < 0 || y < 0 || x >= kForgeW || y >= kForgeH ? 0 : (int)g[y * kForgeW + x]; };
+    // The outline: every cell edge between shape and no shape (or two target heights), over the metal or the target,
+    // whichever is higher, so it is never buried.
+    auto edge = [&](int ax, int ay, int bx, int by, float a, float b, bool alongColumns) {
+        const int p = at(target, ax, ay), q = at(target, bx, by);
+        if (p != q) bar(a, b, std::max({ p, q, at(h, ax, ay), at(h, bx, by) }) * v + thin * 0.5f, alongColumns, false);
+    };
+    for (int y = 0; y <= kForgeH; ++y) for (int x = 0; x < kForgeW; ++x) edge(x, y - 1, x, y, (x + 0.5f - kForgeW * 0.5f) * v, (y - kForgeH * 0.5f) * v, true);
+    for (int x = 0; x <= kForgeW; ++x) for (int y = 0; y < kForgeH; ++y) edge(x - 1, y, x, y, (x - kForgeW * 0.5f) * v, (y + 0.5f - kForgeH * 0.5f) * v, false);
+    const float a = (cx + 0.5f - kForgeW * 0.5f) * v, b = (cy + 0.5f - kForgeH * 0.5f) * v, w = at(h, cx, cy) * v + thin * 1.5f;
+    bar(a, b - v * 0.5f, w, true, true); bar(a, b + v * 0.5f, w, true, true);
+    bar(a - v * 0.5f, b, w, false, true); bar(a + v * 0.5f, b, w, false, true);
+    return out;
+}
+
+void Machines_SetForgeCursor(uint64_t body, uint32_t plot, int part, int cx, int cy, const std::array<uint8_t, kForgeW * kForgeH>& target) {
+    forgeCursor = { true, body, plot, part, cx, cy, target };
+}
+void Machines_ClearForgeCursor() { forgeCursor.on = false; }
+int Machines_ForgeMarksDrawn() { return marksLastFrame; }
+
+bool Machines_ForgeAim(const Plot& plot, int part, const std::array<uint8_t, kForgeW * kForgeH>& h, const DVec3& origin, Vector3 dir, int& x, int& y) {
+    MachineSpot s;
+    if (part < 0 || part >= (int)plot.parts.size() || !SpotOf(plot, part, s)) return false;
+    const art::ModelEntry* entry = nullptr;
+    const auto art = PartArt(plot.parts[part], &entry);
+    const float top = art ? art->bounds.max.y * entry->scale + entry->offset.y : s.f.h; // as Machines_Draw3D
+    return Machines_ForgeRayCell(h, s.f.front, top, Vector3Subtract(plot.toPlot(origin), s.floorPlot),
+                                 { Vector3DotProduct(dir, plot.east), Vector3DotProduct(dir, plot.up), Vector3DotProduct(dir, plot.north) }, x, y);
+}
+
 static int workpiecesLastFrame = 0;
 int Machines_WorkpiecesDrawn() { return workpiecesLastFrame; }
 
@@ -845,6 +936,8 @@ int Machines_WorkpiecesDrawn() { return workpiecesLastFrame; }
 // (DrawWorkpiece) draws a shape with no model.
 static void SubmitWorkpiece(const Planetoid& body, const Plot& plot, const MachineSpot& s, const art::ArtModel& anvil,
                             const art::ModelEntry& anvilEntry, const DVec3& renderOrigin) {
+    Factory::ForgeHeights grid;
+    if (Factory::ForgeGrid(body.id, plot.id, s.part, grid)) return; // (#5123) a session: Machines_Draw3D draws its voxels
     Color c;
     const char* shape = WorkpieceLook(Factory::Workpiece(body.id, plot.id, s.part), &c);
     if (!shape) return;
@@ -1102,6 +1195,8 @@ void Machines_Draw3D(Scene& world) {
     rlDrawRenderBatchActive();
     rlDisableBackfaceCulling(); // the plot frame (east, up, north) is left-handed: mirrored winding
     drawnLastFrame = 0;
+    voxelsLastFrame = 0;
+    marksLastFrame = 0;
     const Vector3 sun = Vector3Normalize(world.sunDirection);
     std::vector<std::pair<Int3, CellShape>> fp;
     struct Pending { float d2; Planetoid* body; Plot* plot; const MachineSpot* spot; Vector3 e, u, n; float light; };
@@ -1160,7 +1255,16 @@ void Machines_Draw3D(Scene& world) {
             if (art) f.h = art->bounds.max.y * entry->scale + entry->offset.y;
             const std::string item = Factory::Workpiece(q.body->id, q.plot->id, s.part);
             const char* shape = WorkpieceLook(item, nullptr);
-            if (!(art && shape && art::ArtModelFor(std::string("workpiece:") + shape))) DrawWorkpiece(item, f, pp); // (#2577) else its .glb
+            Factory::ForgeHeights grid;
+            if (Factory::ForgeGrid(q.body->id, q.plot->id, s.part, grid)) { // (#5123) being forged
+                DrawForgeVoxels(grid, item, f, pp);
+                if (forgeCursor.on && forgeCursor.body == q.body->id && forgeCursor.plot == q.plot->id && forgeCursor.part == s.part)
+                    for (const ForgeBar& b : Machines_ForgeMarks(grid, forgeCursor.target, forgeCursor.cx, forgeCursor.cy, f.front, f.h)) {
+                        pp.cube(b.at, b.size, b.cursor ? YELLOW : SKYBLUE, 1.3f);
+                        ++marksLastFrame;
+                    }
+            }
+            else if (!(art && shape && art::ArtModelFor(std::string("workpiece:") + shape))) DrawWorkpiece(item, f, pp); // (#2577) else its .glb
         }
         IB_SetBuried(0.0f);
         ++drawnLastFrame;
@@ -1264,6 +1368,84 @@ bool Machines_TestStack() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+TEST(ForgeVoxels, CountAndShapeFollowTheGrid) { // (#5123)
+    ForgeState s = Forge_Start(1, kForgeHeatFull);
+    const Vector3 south = { 0, 0, -1 };
+    auto at = [](const std::vector<Vector3>& v, float x, float y, float z) {
+        return std::any_of(v.begin(), v.end(), [&](const Vector3& p) { return fabsf(p.x - x) < 1e-4f && fabsf(p.y - y) < 1e-4f && fabsf(p.z - z) < 1e-4f; });
+    };
+    auto cell = [](int x, int y, int z) { return Vector3{ (x - 5.5f) * kForgeVoxelM, 0.5f + (z + 0.5f) * kForgeVoxelM, (3.5f - y) * kForgeVoxelM }; }; // seen facing north
+    auto matches = [&](const std::vector<Vector3>& v) {
+        size_t units = 0;
+        for (int y = 0; y < kForgeH; ++y) for (int x = 0; x < kForgeW; ++x)
+            for (int z = 0; z < s.h[y * kForgeW + x]; ++z, ++units) { const Vector3 p = cell(x, y, z); if (!at(v, p.x, p.y, p.z)) return false; }
+        return units == v.size();
+    };
+    std::vector<Vector3> v = Machines_ForgeVoxels(s.h, south, 0.5f);
+    EXPECT_EQ(v.size(), 36u) << "a 4 x 3 block, 3 high";
+    EXPECT_TRUE(matches(v));
+    ASSERT_TRUE(Forge_Apply(s, ForgeMove{ ForgeStroke::Punch, 4, 2, 0, 0, 0 }, 0, 1, 1));
+    v = Machines_ForgeVoxels(s.h, south, 0.5f);
+    EXPECT_EQ(v.size(), 35u) << "a punch takes one unit out";
+    EXPECT_TRUE(matches(v));
+    ForgeState one{};
+    one.h[0] = 1; // the north-west cell, on an anvil facing east
+    const std::vector<Vector3> e = Machines_ForgeVoxels(one.h, { 1, 0, 0 }, 0.0f);
+    ASSERT_EQ(e.size(), 1u);
+    EXPECT_NEAR(e[0].x, -3.5f * kForgeVoxelM, 1e-4f) << "row 0 is away from the front";
+    EXPECT_NEAR(e[0].z, -5.5f * kForgeVoxelM, 1e-4f) << "column 0 is the viewer's left";
+}
+TEST(ForgeAim, ARayPicksTheColumnItHitsFirst) { // (#5123)
+    const ForgeState s = Forge_Start(1, kForgeHeatFull);
+    constexpr float v = kForgeVoxelM, top = 0.5f;
+    for (const Vector3 front : { Vector3{ 0, 0, -1 }, Vector3{ 1, 0, 0 }, Vector3{ 0, 0, 1 }, Vector3{ -1, 0, 0 } }) { // the four turns
+        const Vector3 right = { -front.z, 0.0f, front.x };
+        auto point = [&](float a, float b, float up) { return Vector3{ right.x * a + front.x * b, top + up, right.z * a + front.z * b }; };
+        for (int cy = 0; cy < kForgeH; ++cy) for (int cx = 0; cx < kForgeW; ++cx) { // straight down on every cell, empty or not
+            int x = -1, y = -1;
+            const Vector3 o = point((cx + 0.5f - kForgeW * 0.5f) * v, (cy + 0.5f - kForgeH * 0.5f) * v, 1.0f);
+            ASSERT_TRUE(Machines_ForgeRayCell(s.h, front, top, o, { 0, -1, 0 }, x, y));
+            EXPECT_EQ(x, cx);
+            EXPECT_EQ(y, cy);
+        }
+    }
+    const Vector3 south = { 0, 0, -1 }; // columns go east, rows south
+    int x = -1, y = -1;
+    // Level with the block's middle, from the west: the block's side (its first column, 4), not the face behind it.
+    ASSERT_TRUE(Machines_ForgeRayCell(s.h, south, top, { -1.0f, top + 1.5f * v, 1.5f * v }, { 1, 0, 0 }, x, y));
+    EXPECT_EQ(x, 4);
+    EXPECT_EQ(y, 2);
+    // Slanting down into that side: the tall column, though the ray would reach the face further on.
+    const Vector3 from = { -8.0f * v, top + 6.0f * v, 1.5f * v }, to = { -2.0f * v, top + 1.0f * v, 1.5f * v };
+    ASSERT_TRUE(Machines_ForgeRayCell(s.h, south, top, from, Vector3Normalize(Vector3Subtract(to, from)), x, y));
+    EXPECT_EQ(x, 4);
+    x = y = -1;
+    EXPECT_FALSE(Machines_ForgeRayCell(s.h, south, top, { 0, 1.5f, 0 }, { 0, 1, 0 }, x, y)) << "looking away";
+    EXPECT_FALSE(Machines_ForgeRayCell(s.h, south, top, { 7.0f * v, 1.5f, 0 }, { 0, -1, 0 }, x, y)) << "past the grid's side";
+    EXPECT_FALSE(Machines_ForgeRayCell(s.h, south, top, { -1.0f, top + 4.0f * v, 0 }, { 1, 0, 0 }, x, y)) << "over the metal";
+    EXPECT_EQ(x, -1);
+    EXPECT_EQ(y, -1);
+}
+TEST(ForgeAim, MarksOutlineTheTargetAndFrameTheCursor) { // (#5123)
+    std::array<uint8_t, kForgeW * kForgeH> h{}, target{};
+    target[2 * kForgeW + 3] = 2; // one cell
+    h[2 * kForgeW + 3] = 3;      // more metal than it asks: the outline stays on top of it
+    for (const Vector3 front : { Vector3{ 0, 0, -1 }, Vector3{ 1, 0, 0 } }) {
+        const std::vector<ForgeBar> bars = Machines_ForgeMarks(h, target, 3, 2, front, 0.0f);
+        ASSERT_EQ(bars.size(), 8u) << "4 outline edges, 4 round the cursor";
+        for (const ForgeBar& b : bars) {
+            EXPECT_GT(b.at.y, 3 * kForgeVoxelM);
+            int x = -1, y = -1; // each bar lies on the cell's border: a point just inside it picks the cell
+            std::array<uint8_t, kForgeW * kForgeH> flat{};
+            const Vector3 right = { -front.z, 0.0f, front.x };
+            const Vector3 mid = { right.x * -2.5f * kForgeVoxelM + front.x * -1.5f * kForgeVoxelM, 0.0f, right.z * -2.5f * kForgeVoxelM + front.z * -1.5f * kForgeVoxelM };
+            const Vector3 p = Vector3Lerp({ b.at.x, 1.0f, b.at.z }, { mid.x, 1.0f, mid.z }, 0.1f);
+            ASSERT_TRUE(Machines_ForgeRayCell(flat, front, 0.0f, p, { 0, -1, 0 }, x, y));
+            EXPECT_EQ(x, 3);
+            EXPECT_EQ(y, 2);
+        }
+    }
+}
 TEST(MachineLook, FromTheFactoryStatusAndItsGlow) { // (#2773)
     EXPECT_EQ(MachineLook_Of(true, false, false), MachineLook::Working);
     EXPECT_EQ(MachineLook_Of(false, false, false), MachineLook::Idle);
