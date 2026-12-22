@@ -61,6 +61,10 @@ std::string MagicSight_SaveText(const MagicPlayerState& s) {
         snprintf(buf, sizeof buf, "magic_burden %.3f %.3f %d\n", s.strain, s.burden, s.wardingCharm ? 1 : 0);
         out += buf;
     }
+    if (s.forbidden.taint > 0.0f) { // (#3799)
+        snprintf(buf, sizeof buf, "magic_taint %.3f\n", s.forbidden.taint);
+        out += buf;
+    }
     for (const auto& [id, v] : s.aspects) { // (#1251)
         if (v <= 0.0f || id.empty() || id.find_first_of(" \t\r\n") != std::string::npos) continue;
         snprintf(buf, sizeof buf, "magic_aspect %s %.3f\n", id.c_str(), v);
@@ -93,6 +97,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
         s.strain = std::clamp(st, 0.0f, 100.0f); s.burden = std::clamp(bu, 0.0f, 100.0f); s.wardingCharm = n != 0;
         return true;
     }
+    if (float t = 0.0f; sscanf(line, "magic_taint %f", &t) == 1) { s.forbidden.taint = std::clamp(t, 0.0f, 100.0f); return true; } // (#3799)
     if (sscanf(line, "magic_aspect %159s %f", type, &pool) == 2) { if (pool > 0.0f) s.aspects[type] = pool; return true; } // (#1251)
     return false;
 }
@@ -100,6 +105,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 // ---- The game: the local player's key, studies, pool, look and HUD ----
 
 #include "magic.h"
+#include "manafield.h"
 #include "animals.h"
 #include "envflag.h"
 #include "gameui.h"
@@ -235,6 +241,17 @@ namespace {
         return (int)r < 0 || (int)r > 5 ? std::string() : std::string(lines[(int)r]);
     }
 
+    // (#3698) As DeckRefusalLine, but an Invalid spell names the compile error: the same program and tome compile here.
+    std::string CastRefusalLine(DeckReason r, int focusType, const std::string& program, const TomeState& team, bool allTokens) {
+        if (r == DeckReason::Invalid) {
+            std::vector<SpellIssue> issues;
+            SpellPlans_Get(focusType, program, team, allTokens, &issues);
+            const std::string line = Spell_ErrorLine(issues);
+            if (!line.empty()) return line;
+        }
+        return DeckRefusalLine(r);
+    }
+
     // (#2597, spec 5.2) A joined client's cast: nothing is predicted. The press sends a CastRequest through the client's gate
     // (NetClient_Cast: one request a cast, however long the key is held) and starts the wind-up bar; the server's CastResults
     // drive the bar and the same toasts the offline game shows. The held focus and its programs come from the client's copy of
@@ -261,8 +278,9 @@ namespace {
             castSlot = MagicSight_CycleSlot(castSlot, in.hit(Act::SpellNext) ? 1 : -1, 6, filled);
         }
         const bool press = MagicSight_CastPress(in.hit(Act::Cast), in.down(Act::Cast), settings.holdToCast) || (Focus_CastsRmb() && MagicSight_CastPress(in.hit(Act::Secondary), in.down(Act::Secondary), settings.holdToCast));
-        if (press && type >= 0) {
-            if (program(castSlot).empty()) GameUI_Toast(kEmptySlotLine);
+        if (press) {
+            if (type < 0) GameUI_Toast(kNoFocusLine); // (#3698) as the offline game says it
+            else if (program(castSlot).empty()) GameUI_Toast(kEmptySlotLine);
             else {
                 const int aimed = Animals_AimedIndex();
                 const uint32_t seq = NetClient_Cast(c, book, castSlot, aimed >= 0 ? Animals_NetId(aimed) : 0);
@@ -280,7 +298,10 @@ namespace {
                     GameUI_Toast((m.flags & kNetCastBurden) ? kNoManaBurdenLine : kNoManaLine);
                     break;
                 case NetCastOutcome::Refused: {
-                    const std::string line = DeckRefusalLine((DeckReason)m.reason);
+                    const int sentType = gClientDeck.seq != 0 && m.seq == gClientDeck.seq ? Foci_Find(gClientDeck.item) : -1;
+                    const std::string line = CastRefusalLine((DeckReason)m.reason, sentType,
+                        sentType >= 0 ? Focus_Program(Foci_Types()[sentType], gClientDeck.book, gClientDeck.slot) : std::string(),
+                        Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
                     if (!line.empty()) GameUI_Toast(line.c_str());
                     break;
                 }
@@ -319,7 +340,9 @@ namespace {
             const int aimed = Animals_AimedIndex();
             const uint64_t hint = aimed >= 0 ? Animals_NetId(aimed) : 0;
             const SpellCastAnswer a = SpellHost_Request(world, SimTick(), kSpellLocalCaster, castSlot, hint);
-            const std::string line = DeckRefusalLine(a.reason);
+            const InvSlot& held = LocalSession().inventory.grid()[Inventory::kGrid + LocalSession().hotbar.selected];
+            const std::string line = CastRefusalLine(a.reason, Foci_Find(held.id), SpellHost_ProgramOf(&world, kSpellLocalCaster, castSlot),
+                Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
             if (!line.empty()) GameUI_Toast(line.c_str());
         }
         // What the host reports: a reset starts the count again, so a lower last seq means start over.
@@ -335,7 +358,7 @@ namespace {
             switch (e.outcome) {
                 case SpellCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case SpellCastOutcome::Fizzled: GameUI_Toast(kFizzledLine); BurdenSymptoms_Shoo(); break;
-                case SpellCastOutcome::NoMana: GameUI_Toast(kNoManaLine); break;
+                case SpellCastOutcome::NoMana: GameUI_Toast(e.burdenOnly ? kNoManaBurdenLine : kNoManaLine); break;
                 case SpellCastOutcome::Interrupted: GameUI_Toast(kInterruptedLine); break;
                 case SpellCastOutcome::NoFocus: GameUI_Toast(kNoFocusLine); break;
             }
@@ -390,6 +413,12 @@ int MagicSight_CycleSlot(int slot, int dir, int slots, const bool* filled) {
     return slot;
 }
 
+float MagicSight_Flow(const ManaField& f, Vector3 local) {
+    float flow = 0.0f;
+    if (Vector3Length(local) > 1.0f) for (int k = 0; k < kManaBases; ++k) flow = std::max(flow, f.lineFlow(k, Vector3Normalize(local)));
+    return flow;
+}
+
 // (#2923) Does the cast key press count: the key went down this frame (`hit`), or, with hold-to-cast, it is still held (`down`).
 bool MagicSight_CastPress(bool hit, bool down, bool holdToCast) { return hit || (holdToCast && down); }
 
@@ -409,12 +438,10 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
     // The pool refills, faster on a ley line.
     if (const ManaField* f = Magic_Field(world)) {
         float flow = 0.0f;
-        if (Planetoid* p = StartPlanet(world); p && player.nearest == p) {
-            const Vector3 local = p->toLocalOf(player.position, world.renderOrigin);
-            if (Vector3Length(local) > 1.0f) for (int k = 0; k < kManaBases; ++k) flow = std::max(flow, f->lineFlow(k, Vector3Normalize(local)));
-        }
+        if (Planetoid* p = StartPlanet(world); p && player.nearest == p) flow = MagicSight_Flow(*f, p->toLocalOf(player.position, world.renderOrigin));
         MagicSight_Regen(s, dt * Burden_RegenFactor(s.burden), flow); // (#1255) Unsettled and up: 10% slower
         Strain_Drain(s, dt, false);
+        Forbidden_Tick(s.forbidden, dt); // (#3799) taint fades like strain: this player's, the server's state replaces a joined client's
     }
     // The key: a tap toggles the overlay, a hold studies what the crosshair is on (only while the sight is shown).
     const bool down = in.down(Act::MagicSight);
@@ -562,6 +589,7 @@ void MagicSight_DrawHUD(Scene& world) {
 // ---- Unit tests (#1249): range, the pool's reserve, learning and showing, studies, the record's lines ----
 #include <gtest/gtest.h>
 #include <sstream>
+#include "unit_helpers.h"
 
 TEST(MagicSight, ShownOnlyWhenKnownAndHoldsTenPercent) {
     MagicPlayerState s;
@@ -625,6 +653,41 @@ TEST(MagicSight, TheRecordKeepsItThroughSaveAndLoad) {
     MagicPlayerState c;
     EXPECT_TRUE(MagicSight_LoadLine(c, "magic_sight 0 1 0 0"));
     EXPECT_FALSE(c.shown) << "never shown without the sight";
+}
+
+TEST(MagicSight, TheRecordKeepsForbiddenTaint) { // (#3799)
+    MagicPlayerState a;
+    EXPECT_EQ(MagicSight_SaveText(a).find("magic_taint"), std::string::npos) << "no taint, no line";
+    a.forbidden.taint = 37.5f;
+    MagicPlayerState b;
+    std::istringstream in(MagicSight_SaveText(a));
+    for (std::string line; std::getline(in, line);) EXPECT_TRUE(MagicSight_LoadLine(b, line.c_str())) << line;
+    EXPECT_NEAR(b.forbidden.taint, 37.5f, 1e-3f);
+    MagicPlayerState old; // a record from before taint: its lines leave it at 0
+    EXPECT_TRUE(MagicSight_LoadLine(old, "magic_pool 50.000 100.000"));
+    EXPECT_FLOAT_EQ(old.forbidden.taint, 0.0f);
+    EXPECT_TRUE(MagicSight_LoadLine(old, "magic_taint 900"));
+    EXPECT_FLOAT_EQ(old.forbidden.taint, 100.0f);
+}
+
+TEST(MagicSight, UpdateFadesForbiddenTaint) { // (#3799)
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false); // outlives the mana field built from it
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("taint", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const auto nearest = player.nearest;
+    player.nearest = nullptr;
+    MagicPlayerState& s = LocalSession().magic;
+    const MagicPlayerState before = s;
+    s = MagicPlayerState{};
+    s.forbidden.taint = 50.0f;
+    MagicSight_Update(world, 18.0f, PlayerInput::None()); // a full bar fades in 1800 s
+    EXPECT_NEAR(s.forbidden.taint, 49.0f, 1e-3f);
+    s = before;
+    player.nearest = nearest;
+    world.objects.clear();
 }
 
 TEST(MagicSightCast, CycleSlotSkipsEmptySlotsAndWraps) {
@@ -703,5 +766,20 @@ TEST(MagicSight, EveryDeckRefusalHasNamedText) {
         EXPECT_GT(s.size(), p.size());
     }
     EXPECT_EQ(DeckRefusalLine(DeckReason::None), "");
+}
+
+TEST(MagicSight, AnInvalidSpellNamesItsCompileError) {
+    ASSERT_TRUE(SpellHost_EnsureTables());
+    ASSERT_TRUE(Tome_Load());
+    SpellPlans_Clear();
+    const TomeState none;
+    const int wand = Foci_Find("wand");
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, wand, "g1/rt,to/0.0-1", none, false), "NoEffect: Touch carries no effect.");
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, wand, "g1/rt,to,ch/0.0-1,1.0-2", none, false), "Locked: Chill is not in your tome yet.");
+    // Nothing to name (no program, or it compiles): the deck's own line; other reasons are unchanged.
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, -1, "", none, false), DeckRefusalLine(DeckReason::Invalid));
+    EXPECT_EQ(CastRefusalLine(DeckReason::Invalid, wand, "g1/rt,to,bu/0.0-1,1.0-2", none, false), DeckRefusalLine(DeckReason::Invalid));
+    EXPECT_EQ(CastRefusalLine(DeckReason::Busy, wand, "g1/rt,to/0.0-1", none, false), DeckRefusalLine(DeckReason::Busy));
+    SpellPlans_Clear();
 }
 #endif

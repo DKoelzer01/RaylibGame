@@ -5,6 +5,7 @@
 #include "glcaps.h"
 #include "gpumem.h"
 #include "gpucompute.h"
+#include "gputimer.h"
 
 #include "external/glad.h"
 #include <rlgl.h>
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <random>
+#include <string>
 
 namespace {
     GLuint g_vbo = 0, g_vao = 0;
@@ -30,6 +32,14 @@ namespace {
 }
 
 bool SplatRender_Enabled() { return EnvFlagOr("RAYLIBGAME_SPLATS", false); }
+
+bool SplatRender_SortEnabled() { return EnvFlagOr("RAYLIBGAME_SPLAT_SORT", true); }
+
+int SplatRender_TestCount() {
+    const char* e = std::getenv("RAYLIBGAME_SPLAT_COUNT");
+    const int n = e ? std::atoi(e) : 0;
+    return n > 0 ? n : 3000;
+}
 
 bool SplatRender_Init() {
     if (!SplatRender_Enabled()) return false;
@@ -117,7 +127,10 @@ void SplatRender_Draw(Matrix view, Matrix projection, Vector3 renderOrigin) {
     if (!g_shader.shader.id) return;
     rlDrawRenderBatchActive();
     g_sortedCount = 0;
-    if (g_sortOk) SortOnGpu(view, renderOrigin);
+    // Skipped, the draw reads whatever region 0 holds: Upload's identity, or the last sort's result if the flag was flipped
+    // mid-run. Either is a permutation of the splats, which is all the additive blend needs.
+    if (g_sortOk && SplatRender_SortEnabled()) SortOnGpu(view, renderOrigin);
+    GpuTimer_Mark("splat:srt");
     rlEnableShader(g_shader.shader.id);
     // Uniforms do not survive a reload: look them up and set them every call.
     const int locView = GetShaderLocation(g_shader.shader, "uView");
@@ -144,6 +157,7 @@ void SplatRender_Draw(Matrix view, Matrix projection, Vector3 renderOrigin) {
     rlEnableDepthMask();
     glBindVertexArray((GLuint)prevVao);
     rlDisableShader();
+    GpuTimer_Mark("splat:draw");
     g_lastCount = g_count;
 }
 
@@ -289,6 +303,23 @@ TEST(SplatRender, EnabledFollowsTheEnvFlag) {
 #ifdef _WIN32
     setV(saved ? saved : "");
 #endif
+}
+
+TEST(SplatRender, SortSkipFollowsTheEnvFlag) {
+    const char* name = "RAYLIBGAME_SPLAT_SORT";
+    const char* e = getenv(name);
+    const std::string saved = e ? e : "";
+    auto setV = [name](const char* v) {
+#ifdef _WIN32
+        _putenv_s(name, v);
+#else
+        if (*v) setenv(name, v, 1); else unsetenv(name);
+#endif
+    };
+    setV(""); EXPECT_TRUE(SplatRender_SortEnabled()) << "unset: sorts";
+    setV("0"); EXPECT_FALSE(SplatRender_SortEnabled());
+    setV("1"); EXPECT_TRUE(SplatRender_SortEnabled());
+    setV(saved.c_str());
 }
 
 TEST(SplatRender, DisabledInitAndDrawTouchNoGL) {

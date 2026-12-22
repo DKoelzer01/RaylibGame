@@ -47,3 +47,6 @@ token if_ley    | il | control | If ley    | cond ley
 # seek <metres>: the server turns a bolt toward the caster's hint or the nearest hostile creature in that range every 6 ticks. chain <jumps>: the effect jumps to the next creature within 6 m. GUESS values.
 token seek        | sg | modifier | Seek        | factor 1500 | seek 12
 token chain       | cn | modifier | Chain       | factor 1500 | chain 2
+# (#5127) Conjure: a timed mana field of the `kind` at the point; radius and life are constants in
+# src/space/spelleffects.cpp. The valueless `conjure` key marks the token.
+token conjure | cj | effect | Conjure | kind fire | cost 40 | targets point | conjure

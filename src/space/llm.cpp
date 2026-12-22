@@ -1345,15 +1345,9 @@ TEST(Llm, EngineModelLoadsSyntheticRbm) {
 }
 
 TEST(Llm, EngineRunSyntheticTradeReply) {
-#ifdef _WIN32
-    _mkdir("models"); // already there: fine, only a missing folder has to be created
-#else
-    mkdir("models", 0777);
-#endif
-    std::vector<uint8_t> bytes;
     std::string err;
-    ASSERT_TRUE(Synth_Rbm(1, &bytes, &err)) << err;
-    ASSERT_TRUE(PtLlm_WriteFile("models/llm_engine_test.rbm", std::string((const char*)bytes.data(), bytes.size())));
+    // the 512-token context: in a gtest shard no earlier test may have left a loaded model
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
     std::string lerr;
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
 
