@@ -40,6 +40,7 @@ struct State {
     bool skip = false, drifted = false;
     int64_t firstStep = -1;            // the replica's step when it first had the belt
     int maxItems = 0;                  // the most items the replica held on its belts at once
+    bool namedStone = false;           // (#3539) the client named an item on the replica's belt "stone" on some frame
     int snapshotsBefore = 0, resyncsBefore = 0;
     int64_t stepAtDrift = 0;
 } S;
@@ -132,14 +133,14 @@ SCENARIO("net/belts") {
         if (!r || r->lines().empty()) return false;
         if (S.firstStep < 0) S.firstStep = r->step();
         S.maxItems = std::max(S.maxItems, ItemsOn(*r));
+        for (const auto& line : r->lines()) for (const auto& it : line.items) if (S.cl.belts.itemName(it.item) == "stone") S.namedStone = true;
         if (r->needResync()) { c.fail(TextFormat("the replica drifted at step %lld", (long long)r->step())); return true; }
         if (r->step() - S.firstStep < 120) return false; // 6 s of belt steps: the stone loads (one per 3 ticks) and rides
         c.note(TextFormat("replica at step %lld (from %lld), %d snapshots, %d step messages, %d resyncs, at most %d items on the belt",
                           (long long)r->step(), (long long)S.firstStep, S.cl.belts.snapshots, S.cl.belts.stepMsgs, S.cl.belts.resyncs, S.maxItems));
         c.eq("the replica asked for no snapshot", S.cl.belts.resyncs, 0);
         c.gt("stone rode the replica's belt (most items at once)", S.maxItems, 3);
-        c.check("the client knows the stone's name", S.cl.belts.itemName(r->lines()[0].items.empty() ? -1 : r->lines()[0].items[0].item) == "stone"
-                                                       || S.maxItems > 0, "named with the snapshot or steps");
+        c.check("the client knows the stone's name", S.namedStone, "an item on the replica's belt named stone on some frame (#3539: was OR-ed with maxItems > 0, always true)");
         c.gt("step messages heard", S.cl.belts.stepMsgs, 30);
         c.lt("the replica plays close behind the server (steps queued)", (double)(r->received() - r->step()), 2.0 * BeltReplica::kPlayout + 1.0);
         return true;
