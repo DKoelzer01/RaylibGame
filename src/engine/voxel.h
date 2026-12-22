@@ -396,12 +396,12 @@ public:
     void baseDensityBlock(Vector3 origin, float stride, int S, float footprint, float* out) const override;
     VoxelMaterial material(Vector3 p, float base) const override { return materialLod(p, base, 0.0f, fallbackUp(p)); }
     VoxelMaterial materialLod(Vector3 p, float base, float footprint, Vector3 normal) const override {
-    const char* oreItem(Vector3 p) const override; // (#2788)
         float sky;
         return materialSky(p, base, footprint, normal, sky);
     }
     VoxelMaterial materialSky(Vector3 p, float base, float footprint, Vector3 normal, float& sky) const override { return materialSkyHinted(p, base, footprint, normal, sky, nullptr, nullptr); }
     Vector3 fallbackUp(Vector3 p) const override;
+    const char* oreItem(Vector3 p) const override; // (#2788)
     bool editable(Vector3 p) const override;
     // The river drainage network (rivers.h), built on first use; nullptr on moons.
     const RiverNetwork* rivers() const;
