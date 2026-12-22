@@ -316,10 +316,10 @@ SCENARIO("net/magic-state") {
         const float want = host.strain + Ritual_Find("purification")->strain;
         c.between("the host's strain for that drawing (less a little drain)", Strain(id) - S.ritualStrain, want - 3.0, want + 0.01);
         c.check("an empty circle is not forbidden", Host_TestMagicText(id).find("magic_taint") == std::string::npos);
-        const Planetoid* b = Planetoid::findNet(S.bodyNet);
+        Planetoid* b = Planetoid::findNet(S.bodyNet);
         Plot* plot = nullptr;
         for (const auto& p : b->plots->plots) if (p && p->id == S.plotId) plot = p.get();
-        if (!c.check("the circle's plot again", plot != nullptr)) return true;
+        if (!c.check("the circle's plot again",plot != nullptr)) return true;
         const Int3 o = plot->parts[S.circle].origin;
         DVec3 centre;
         c.check("the circle's centre", !Ritual_NearSite(*b->plots, DVec3(plot->toBody({ o.x * kCellSize, o.y * kCellSize, o.z * kCellSize })), &centre).empty());
