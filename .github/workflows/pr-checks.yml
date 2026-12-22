@@ -32,7 +32,7 @@ env:
   CCACHE_MAXSIZE: 600M
   CCACHE_NOHASHDIR: "true"
   CCACHE_COMPRESS: "true"
-  # (#1011 lane task) game_tests as parallel gtest shards, in the Windows and Linux jobs: bash -c "$GTEST_SHARDED" shards <exe>.
+  # (#5201) game_tests as parallel gtest shards, in the Windows and Linux jobs: bash -c "$GTEST_SHARDED" shards <exe>.
   # Each shard has its own copy of the tracked tree (some LLM tests write fixed paths in the working directory). Fails when a
   # shard fails, or when the shards' XML reports do not add up to the listed test count (a crashed shard writes none).
   GTEST_SHARDS: "4"
