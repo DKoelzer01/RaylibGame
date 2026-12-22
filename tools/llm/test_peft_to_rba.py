@@ -5,6 +5,7 @@ import json
 import os
 import struct
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -36,7 +37,7 @@ class Config(unittest.TestCase):
 
     def test_refused(self):
         for kw in ({"peft_type": "LOHA"}, {"r": 0}, {"r": 257}, {"r": True}, {"lora_alpha": "6"},
-                   {"lora_alpha": float("nan")}, {"use_rslora": 1}, {"fan_in_fan_out": True}, {"use_dora": True},
+                   {"lora_alpha": float("nan")}, {"lora_alpha": 1e-60}, {"use_rslora": 1}, {"fan_in_fan_out": True}, {"use_dora": True},
                    {"bias": "all"}, {"lora_bias": True}, {"modules_to_save": ["lm_head"]},
                    {"rank_pattern": {"q_proj": 4}}, {"alpha_pattern": {"q_proj": 4}},
                    {"init_lora_weights": "pissa"}, {"init_lora_weights": "loftq"}):
@@ -44,6 +45,26 @@ class Config(unittest.TestCase):
                 config(**kw)
         with self.assertRaises(p.Refused):
             p.read_config(b'{"peft_type": "LORA", "r": 2, "r": 4, "lora_alpha": 1}')
+
+
+class Base(unittest.TestCase):
+    def read(self, arch):
+        def pstr(b):
+            return struct.pack("<I", len(b)) + b
+
+        meta = pstr(b"general.architecture") + struct.pack("<I", 1) + pstr(arch) + bytes(8)
+        end = 64 + len(meta)
+        head = b"RBM1" + struct.pack("<IIIIIQQQQQ", 1, 1, 0, 0, 1, 64, end, end, end, 0)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "base.rbm")
+            with open(path, "wb") as f:
+                f.write(head + meta)
+            return p.read_base(path)
+
+    def test_llama_is_refused(self):
+        self.assertEqual(self.read(b"qwen3")[1], {})
+        with self.assertRaisesRegex(p.Refused, "general.architecture=llama"):
+            self.read(b"llama")
 
 
 class Weights(unittest.TestCase):

@@ -85,6 +85,7 @@ def read_config(raw):
          "unsupported init_lora_weights=%s (it rewrites the base weights)" % init)
     scale = float(alpha) / (math.sqrt(r) if rslora else r)
     scale = struct.unpack("<f", struct.pack("<f", scale))[0]  # as Rba_Write: double(float(scale))
+    need(math.isfinite(scale) and scale > 0, "lora_alpha %r: the float32 scale is not a positive number" % alpha)
     return r, scale
 
 
@@ -129,11 +130,25 @@ def read_base(path):
         with open(path, "rb") as f:
             head = f.read(64)
             need(len(head) == 64 and head[:4] == b"RBM1", "base is not a .rbm file")
-            n_tensors = struct.unpack_from("<I", head, 16)[0]
-            table, data = struct.unpack_from("<QQ", head, 32)
-            need(64 <= table <= data <= MAX_BASE_PREFIX and n_tensors <= 65536, "base .rbm: bad header")
+            n_tensors, n_meta = struct.unpack_from("<II", head, 16)
+            meta, table, data = struct.unpack_from("<QQQ", head, 24)
+            need(64 <= meta <= table <= data <= MAX_BASE_PREFIX and n_tensors <= 65536 and n_meta <= 65536,
+                 "base .rbm: bad header")
             prefix = head + f.read(data - 64)
         need(len(prefix) == data, "base .rbm: truncated")
+        pos = meta
+        for _ in range(n_meta):
+            size = struct.unpack_from("<I", prefix, pos)[0]
+            key = prefix[pos + 4:pos + 4 + size]
+            pos += 4 + size
+            kind = struct.unpack_from("<I", prefix, pos)[0]
+            need(kind <= 2, "base .rbm: bad meta section")
+            size = struct.unpack_from("<I", prefix, pos + 4)[0] if kind == 1 else 4
+            # llama.cpp's GGUF reorders the q_proj/k_proj rows of this architecture; PEFT's lora_B has the original order
+            need(key != b"general.architecture" or kind != 1 or prefix[pos + 8:pos + 8 + size] != b"llama",
+                 "unsupported base: general.architecture=llama (its q_proj/k_proj rows are permuted in the GGUF; "
+                 "the adapter would be silently wrong)")
+            pos += 8 + size
         pos, shapes = table, {}
         for _ in range(n_tensors):
             size = struct.unpack_from("<I", prefix, pos)[0]
