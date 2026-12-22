@@ -305,6 +305,7 @@ void Particles_Draw(Scene& world) {
             rlEnableShader(id); // uniforms go to the bound program (the batch binds it only when it draws)
             LocalLights_Bind(litShader.shader);
             if (world.frameLighting) world.frameLighting(litShader.shader); // headlamp, held torch (and the shadow maps, unused)
+            if (world.frameSkyHaze) world.frameSkyHaze(litShader.shader); // (#4844)
             rlEnableShader(id);
             rlSetUniform(rlGetLocationUniform(id, "viewPos"), &cam.position, RL_SHADER_UNIFORM_VEC3, 1);
             rlSetUniform(rlGetLocationUniform(id, "fogColor"), &world.frameFog, RL_SHADER_UNIFORM_VEC3, 1); // (#4844)

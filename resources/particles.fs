@@ -15,6 +15,7 @@ uniform float fogDensity;   // unset (0): no fog
 uniform vec4 fogShell;      // atmosphere: centre + outer radius (w = 0: fog the whole distance)
 
 #include "shadow.glsl"
+#include "skyphys_haze.glsl" // (#4844) the fog colour of the terrain
 
 out vec4 finalColor;
 
@@ -37,6 +38,6 @@ void main()
         fogDist = max(0.0, min(t1, fogDist) - max(t0, 0.0));
     }
     float fog = clamp(1.0 - exp(-fogDensity * fogDist), 0.0, 1.0);
-    if (fog > 0.0) shown = pow(mix(pow(shown, vec3(2.2)), fogColor, fog), vec3(1.0 / 2.2));
+    if (fog > 0.0) shown = pow(mix(pow(shown, vec3(2.2)), SkyPhysFog(fragPosition, viewPos, fogColor), fog), vec3(1.0 / 2.2));
     finalColor = vec4(shown, fragColor.a * sprite.a);
 }

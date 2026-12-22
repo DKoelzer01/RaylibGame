@@ -13,6 +13,8 @@ uniform float fogDensity;
 uniform vec3 viewPos;
 uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the whole distance)
 
+#include "skyphys_haze.glsl" // (#4844) the fog colour of the terrain
+
 out vec4 finalColor;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -68,6 +70,6 @@ void main() {
         fogDist = max(0.0, min(t1, fogDist) - max(t0, 0.0));
     }
     float fogF = 1.0 - exp(-fogDist * fogDensity);
-    col = mix(col, fogColor, clamp(fogF, 0.0, 1.0));
+    col = mix(col, SkyPhysFog(fragPosition, viewPos, fogColor), clamp(fogF, 0.0, 1.0));
     finalColor = vec4(col, alpha * fragColor.g); // g: fades in from the far range (#612)
 }

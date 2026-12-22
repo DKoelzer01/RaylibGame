@@ -188,6 +188,7 @@ void Waterfalls_Draw3D(Scene& world) {
     SetShaderValue(shader.shader, locFogDensity, &world.frameFogDensity, SHADER_UNIFORM_FLOAT);
     SetShaderValue(shader.shader, locView, &world.camera.position, SHADER_UNIFORM_VEC3);
     SetShaderValue(shader.shader, locFogShell, &world.frameFogShell, SHADER_UNIFORM_VEC4);
+    if (world.frameSkyHaze) world.frameSkyHaze(shader.shader);
     rlDrawRenderBatchActive();
     rlDisableBackfaceCulling();
     rlDisableDepthMask(); // translucent: tested against the ground, writes no depth

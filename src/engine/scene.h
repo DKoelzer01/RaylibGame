@@ -160,6 +160,7 @@ class Scene {
         float sunEclipse = 1.0f; // the share of the star's disc a moon leaves uncovered at the camera (1 = all; #1273, RAYLIBGAME_STAR=1)
         float moonLight = 0.0f, moonPhase = 0.0f; // the moon's share as the light (0..1) and its lit fraction (#224)
         Vector4 frameFogShell{};
+        std::function<void(Shader&)> frameSkyHaze; // (#4844) sets skyphys_haze.glsl's uniforms for this frame's haze
         // (#2140) The main view's frustum (render space) while onDraw3D runs, so its paths (animals, machine details, crops,
         // avatars, flares, waterfalls, particles) skip what is out of view. True outside onDraw3D, with frustum culling off
         // (the F-key debug toggle), and for the shadow passes, which never call it.
