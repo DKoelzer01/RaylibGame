@@ -181,8 +181,6 @@ TEST(ConjuredField, InBoxAndNearestSurfacePickTheFieldAPointLiesOn) {
     ConjuredField_Clear();
 }
 
-static Color TestShellTint(int kind) { return { (unsigned char)(100 + kind), 7, 9, 255 }; }
-
 TEST(ConjuredField, ShellTintHookReturnsTheRegisteredTintOrTheDefault) {
     ConjuredField_SetShellTint(nullptr);
     Color def = ConjuredField_ShellTint(3);

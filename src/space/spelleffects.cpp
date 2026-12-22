@@ -299,7 +299,9 @@ TEST(SpellEffects, ConjureBuildsAFieldOfTheTokensKind) {
     ConjureRig rig;
     SpellCaster c; c.id = 7;
     EXPECT_EQ(rig.Cast(c, Tok("conjure"), { 1.0f, 2.0f, 3.0f }), 1);
-    EXPECT_EQ(ConjuredField_KindInBox(rig.body->id, { 1.0f, 2.0f, 3.0f }, { 1.0f, 2.0f, 3.0f }), Mana_Find("fire"));
+    const auto fields = ConjuredField_InBox(rig.body->id, { 1.0f, 2.0f, 3.0f }, { 1.0f, 2.0f, 3.0f });
+    ASSERT_EQ(fields.size(), 1u);
+    EXPECT_EQ(fields[0].kind, Mana_Find("fire"));
 }
 
 TEST(SpellEffects, ConjureWithUnknownKindIsANoOp) {
