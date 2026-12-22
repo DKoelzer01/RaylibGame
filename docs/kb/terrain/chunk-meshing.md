@@ -37,5 +37,5 @@ What not to do: do not fix a crack by moving vertices of one chunk; find why the
 field, never the mesh.
 
 **Which body** (#2868): `ChunkMeshData::planetoidId` is `Planetoid::id`, the never-reused per-run handle set in
-`World::RequestNode`, not `Planetoid::netId`. A registry keyed on netId (`conjurefield.cpp`) needs a conversion before
-it is compared with chunk data.
+`World::RequestNode`, not `Planetoid::netId`. A registry that stores both (`conjurefield.cpp`) is looked up from
+chunk data by the `id` (`ConjuredField_InBox`), not the netId.
