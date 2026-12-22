@@ -110,6 +110,8 @@ public:
     // wall foot steps out here (joint blocks), warp = m the beds are shifted here (the strata's own two warp noises).
     struct GorgeSample { float weight = 0.0f, joint = 0.0f, warp = 0.0f; };
     GorgeSample gorgeSample(Vector3 dir) const;
+    void gorgeRock(Vector3 dir, float& joint, float& warp) const; // the joint offset and bed warp alone (the pool walls)
+    unsigned int bakeSeed() const { return seed; }
     // valleyCut blended by g.weight into the gorge wall: the same floor out to max(the floor share, wet + 3 m), then beds.
     float gorgeValleyCut(Vector3 dir, float h, float dist, float level, float wet, const ValleyShape& s, const GorgeSample& g) const;
     // How high a gorge wall stands `run` m out from its foot at `base` m (at most `cap` over it): near-vertical beds (~7 m,

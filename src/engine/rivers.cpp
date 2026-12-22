@@ -111,6 +111,11 @@ namespace {
         return pops;
     }
 
+    float Smoothstep(float a, float b, float x) {
+        const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
     float SegDist(Vector3 p, Vector3 a, Vector3 b, float& t) {
         const Vector3 ab = Vector3Subtract(b, a);
         const float l2 = Vector3DotProduct(ab, ab);
@@ -1528,6 +1533,7 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
     if (list.empty()) return h;
     const Vector3 p = Vector3Scale(dir, R);
     constexpr float kBank = 0.6f, kBankReach = 15.0f; // the bank's slope just beyond the channel, and how far it reaches
+    const float uncut = h;
     for (int i : list) {
         const Piece& pc = pieces[i];
         if (pc.inLake) continue;
@@ -1557,7 +1563,50 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
         const float bed = d < half ? level + 0.3f - (dep + 0.3f) * (1.0f - (d / half) * (d / half)) : level + 0.3f + (d - half) * kBank;
         h = std::min(h, bed);
     }
-    return h;
+    return gGorgeWalls && bake && h < uncut ? poolWalls(p, uncut, h, list, dir) : h;
+}
+
+float RiverNetwork::poolWalls(Vector3 p, float uncut, float cut, const std::vector<int>& list, Vector3 dir) const {
+    // The wall stands on the lower water's level from 1..5 m outside the pool's rim (joint blocks) and climbs beds as the
+    // valley's gorge walls do (PlanetErosion::GorgeRise). Before carve's own reach ends (rim + 15 m) it turns sheer until it
+    // meets the uncut ground, so no ring is left there. Weight: none for a wall under kLow m over the water or a fall under
+    // kDrop0 m, full from kHigh and kDrop1 (GUESSes).
+    constexpr float kLow = 10.0f, kHigh = 20.0f, kDrop0 = 5.0f, kDrop1 = 10.0f, kSheerAt = 10.0f, kSheer = 30.0f, kReach = 20.0f;
+    float wall = 1e30f, weight = 0.0f, joint = 0.0f, warp = 0.0f;
+    bool haveRock = false;
+    for (int i : list) {
+        const Piece& pc = pieces[i];
+        if (pc.inLake || pc.site < 0 || Vector3Distance(p, pc.mid) - pc.halfLen >= 60.0f) continue;
+        const FallSite& s = sites[pc.site];
+        const float dc = Vector3Distance(p, s.poolC);
+        if (s.poolR <= 0.0f || dc >= s.poolR + kReach) continue;
+        if (!haveRock) { bake->gorgeRock(dir, joint, warp); haveRock = true; }
+        const float along = Vector3DotProduct(Vector3Subtract(p, Vector3Lerp(pc.a, pc.b, pc.fallT)), Vector3Normalize(Vector3Subtract(pc.b, pc.a)));
+        if (along >= 0.0f && dc <= s.poolR) return cut; // in a pool
+        const float height = uncut - pc.lb;
+        const float foot = s.poolR + 1.0f + 0.5f * joint;
+        // (behind the lip the wall turns sheer too: the headwall and the lip are carve's)
+        const float rise = PlanetErosion::GorgeRise(dc - foot, pc.lb, height, warp, bake->bakeSeed())
+                         + kSheer * (std::max(0.0f, dc - s.poolR - kSheerAt) + std::max(0.0f, -along));
+        wall = std::min(wall, pc.lb + rise);
+        const float fade = Smoothstep(0.0f, 2.0f, along) * (1.0f - Smoothstep(s.poolR + kReach - 5.0f, s.poolR + kReach, dc));
+        weight = std::max(weight, fade * Smoothstep(kLow, kHigh, height) * Smoothstep(kDrop0, kDrop1, pc.la - pc.lb));
+    }
+    const float raise = std::min(uncut, wall) - cut;
+    if (weight <= 0.0f || raise <= 0.0f) return cut;
+    // Every channel stays open, the outlet's among them; so does the ground by a lake.
+    for (int i : list) {
+        const Piece& pc = pieces[i];
+        if (pc.inLake || Vector3Distance(p, pc.mid) - pc.halfLen >= 60.0f) continue;
+        float t;
+        const float d = SegDist(p, pc.a, pc.b, t);
+        const float half = pc.wa + (pc.wb - pc.wa) * t;
+        weight *= Smoothstep(1.05f * half + 0.5f, 1.05f * half + 5.0f, d);
+        if (weight <= 0.0f) return cut;
+    }
+    float level, outside;
+    if (lakeAt(dir, level, outside)) weight *= Smoothstep(kLakeMargin, 2.0f * kLakeMargin, outside);
+    return cut + raise * weight;
 }
 
 float RiverNetwork::freeboard(Vector3 dir, float h, float uncarved) const {
@@ -2162,6 +2211,75 @@ TEST(Rivers, ForEachFallNearMatchesWaterfallsNearby) {
         net.forEachFallNear(dir, mid, [&](const RiverNetwork::Fall&) { ++nm; });
         EXPECT_EQ(nm, expect) << "a mid reach returned " << nm << " falls, expected " << expect;
     }
+}
+
+// #2527: the pool walls move no water. With RAYLIBGAME_GORGE_WALLS on, carve() gives the same ground in every plunge pool
+// and every channel (so levels, outlets and beds stand), never a lower one anywhere, none under a wall 8 m high, and the
+// wall meets the uncut ground before carve's reach ends (no ring at rim + 15 m).
+TEST(Rivers, PoolWallsLeaveWaterWhereItWas) {
+    const float R = 3000.0f;
+    auto height = [](Vector3 d, float) {
+        return 80.0f + 60.0f * d.y * d.y + 15.0f * sinf(27.0f * d.x) * sinf(31.0f * d.y + 1.0f) * sinf(29.0f * d.z + 2.0f) - 30.0f
+             + 200.0f * (d.x > 0.0f ? 1.0f : 0.0f) - 500.0f * std::max(0.0f, -0.2f - d.y);
+    };
+    PlanetErosion b; const ErosionParams p;
+    b.build(height, R, 5u, p, 2);
+    ASSERT_TRUE(b.ready());
+    RiverNetwork::Params params;
+    params.fineHeight = [&](Vector3 d) { return height(d, 0.0f); };
+    RiverNetwork net(b, R, params);
+    std::vector<RiverNetwork::Link> links;
+    net.forEachLink([&](const RiverNetwork::Link& l) { links.push_back(l); });
+    const bool was = gGorgeWalls;
+    auto both = [&](Vector3 dir, float h, float& off, float& on) {
+        gGorgeWalls = false; off = net.carve(dir, h);
+        gGorgeWalls = true; on = net.carve(dir, h);
+    };
+    int pools = 0, raised = 0, met = 0, low = 0;
+    float most = 0.0f;
+    for (const RiverNetwork::Fall& f : net.waterfalls()) {
+        if (f.poolRadius <= 0.0f || f.drop < 10.0f || pools >= 40) continue;
+        ++pools;
+        const float lb = f.top - f.drop, r = f.poolRadius;
+        const Vector3 centre = Vector3Add(Vector3Scale(f.lip, R), Vector3Scale(f.down, 0.6f * r));
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
+        for (int a = 0; a < 36; ++a)
+            for (float dc = 0.0f; dc < r + 24.0f; dc += 1.0f) {
+                const float th = 2.0f * PI * (float)a / 36.0f;
+                const Vector3 q = Vector3Add(centre, Vector3Add(Vector3Scale(f.down, dc * cosf(th)), Vector3Scale(side, dc * sinf(th))));
+                const Vector3 dir = Vector3Normalize(q);
+                const bool past = Vector3DotProduct(Vector3Subtract(q, Vector3Scale(f.lip, R)), f.down) > 0.5f;
+                float off, on;
+                both(dir, lb + 40.0f, off, on);
+                ASSERT_GE(on, off) << "lower ground";
+                if (past && dc < r - 0.5f) { ASSERT_EQ(on, off) << "a pool's floor moved, " << dc << " m from its centre"; }
+                raised += on > off + 1.0f;
+                most = std::max(most, on - off);
+                if (dc >= r + 14.0f && dc < r + 15.0f && on > off + 1.0f) met += on >= lb + 39.5f;
+                both(dir, lb + 8.0f, off, on);
+                low += on != off;
+            }
+    }
+    for (const RiverNetwork::Link& l : links) {
+        if (l.inLake) continue;
+        for (int k = 0; k <= 8; ++k) {
+            const float u = (float)k / 8.0f;
+            const Vector3 m = Vector3Lerp(l.a, l.b, u);
+            const Vector3 across = Vector3Normalize(Vector3CrossProduct(m, Vector3Subtract(l.b, l.a)));
+            const float half = 0.5f * (l.wa + (l.wb - l.wa) * u);
+            for (float x : { -1.0f, -0.5f, 0.0f, 0.5f, 1.0f }) {
+                float off, on;
+                both(Vector3Normalize(Vector3Add(m, Vector3Scale(across, x * half))), std::max(l.la, l.lb) + 40.0f, off, on);
+                ASSERT_EQ(on, off) << "a channel moved";
+            }
+        }
+    }
+    gGorgeWalls = was;
+    printf("pool walls: %d pools, %d samples raised over 1 m, most %.1f m, %d met the uncut ground by rim + 15 m\n", pools, raised, most, met);
+    EXPECT_GT(pools, 0);
+    EXPECT_GT(raised, 0);
+    EXPECT_GT(met, 0);
+    EXPECT_EQ(low, 0) << "a wall 8 m high was raised";
 }
 
 // (#4042) The three bounded walks on a cyclic parent graph (0<->1, 2->0, 3->4, 4 the sea) terminate within their caps.

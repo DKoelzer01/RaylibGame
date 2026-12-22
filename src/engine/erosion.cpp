@@ -2025,11 +2025,15 @@ PlanetErosion::GorgeSample PlanetErosion::gorgeSample(Vector3 dir) const {
     const float t = std::clamp(bandAny(dir) / 0.25f, 0.0f, 1.0f); // (GUESS: a quarter of a full band is a full wall)
     if (t <= 0.0f) return g;
     g.weight = t * t * (3.0f - 2.0f * t);
+    gorgeRock(dir, g.joint, g.warp);
+    return g;
+}
+
+void PlanetErosion::gorgeRock(Vector3 dir, float& joint, float& warp) const {
     const Vector3 p = Vector3Scale(dir, R);
     auto n = [&](float scale, uint32_t salt) { return ValueNoise(Vector3Scale(p, 1.0f / scale), seed ^ salt); };
-    g.joint = 6.0f * n(17.0f, 0x2527Au) + 2.0f * n(4.5f, 0x2527Bu);                                       // m (GUESS: the reference's 3-8 m)
-    g.warp = Strata_BedWarp(p, seed) * (heightScale > 0.0f ? heightScale : 1.0f); // the strata's own warp
-    return g;
+    joint = 6.0f * n(17.0f, 0x2527Au) + 2.0f * n(4.5f, 0x2527Bu);                                       // m (GUESS: the reference's 3-8 m)
+    warp = Strata_BedWarp(p, seed) * (heightScale > 0.0f ? heightScale : 1.0f); // the strata's own warp
 }
 
 float PlanetErosion::GorgeRise(float run, float base, float cap, float warp, unsigned int seed) {

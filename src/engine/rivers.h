@@ -190,6 +190,9 @@ private:
     const FallSite* poolAt(int i, Vector3 p, float& dc) const;
     std::vector<FallSite> sites;
     void buildSites();
+    // #2527 (RAYLIBGAME_GORGE_WALLS=1): the ground `cut` (carve's result from `uncut`) raised back towards `uncut` along a
+    // bedded wall round each plunge pool, from just outside its rim. Never lowers; nothing moves in a pool or a channel.
+    float poolWalls(Vector3 p, float uncut, float cut, const std::vector<int>& list, Vector3 dir) const;
     // ca/cb (#2524): the valley's shape at the piece's two nodes (stored; PlanetErosion::valleyShape from the node's half width
     // and the valley noise there).
     struct Piece { Vector3 a, b; float la, lb, wa, wb, da, db; PlanetErosion::ValleyShape ca{}, cb{}; Vector3 mid{}; float halfLen = 0.0f; float fallT = -1.0f; float reachSlope = 0.0f, backSlope = 0.0f; bool inLake = false; int site = -1; float backTop = -1e30f, backDist = 0.0f; Vector3 backLip{}, backDir{}; int backFalls[kBackFalls] = { -1, -1, -1 }; }; // backFalls: the pieces holding the nearest falls up its main stream, nearest first (#631) // backTop/backDist/backLip/backDir (#631): the water over the nearest fall up its main stream, how far along the river that lip is, the lip and the fall's direction // positions in metres (body-local); mid/halfLen: a bounding sphere for nearest(); fallT >= 0: a waterfall at that fraction (la before it, lb after, #540)
