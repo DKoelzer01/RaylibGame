@@ -2606,6 +2606,11 @@ namespace {
         if (kind == ConduitKind::Tube) return ResearchGate_RecipeAllowed(team, item);
         return ResearchGate_PartAllowed(team, PartType::Conveyor);
     }
+    // (#3466) A new plot's part (plot id 0) sits on its anchor, where reach and claims are checked: its origin
+    // must be the plot's first cell. In an existing plot the checks use the part's own cell.
+    bool PartOriginAllowed(uint32_t plotId, const Part& p) {
+        return plotId != 0 || (p.origin.x == 0 && p.origin.y == 0 && p.origin.z == 0);
+    }
     // (#3244) A client's part material must exist: build materials for shapes and the #3244 E1 pieces, the decor
     // catalog for decor. Other parts use the byte for something else (machine step, multiblock), checked elsewhere.
     bool PartMaterialInRange(const Part& p) {
@@ -2789,6 +2794,7 @@ namespace {
                 || (IsMultiblockPart(part.type) && !*Multiblock_PartItem(part.type, part.material))) { // (#1429) no such casing/hatch/controller
                 RefusePart(conn, q.seq, NetPartRefusal::Kind); return;
             }
+            if (!PartOriginAllowed(q.plot, part)) { RefusePart(conn, q.seq, NetPartRefusal::Blocked); return; }
             Plot* plot = nullptr;
             Vector3 anchor{ q.anchor[0], q.anchor[1], q.anchor[2] };
             if (q.plot) {
@@ -4289,6 +4295,17 @@ TEST(HostBuild, PartMaterialOutOfRangeIsRefused) {
         EXPECT_FALSE(PartMaterialInRange(Part{ t, { 0, 0, 0 }, 0, 200 })) << (int)t;
     }
     EXPECT_TRUE(PartMaterialInRange(Part{ PartType::Chest, { 0, 0, 0 }, 0, 200 })) << "a chest does not index a catalog";
+}
+
+// (#3466) A part for a new plot is refused away from the anchor cell; reach and claims are only checked there.
+TEST(HostBuild, ANewPlotPartOnItsAnchorCellIsAccepted) {
+    EXPECT_TRUE(PartOriginAllowed(0, Part{ PartType::Block, { 0, 0, 0 }, 0, 0 }));
+    EXPECT_TRUE(PartOriginAllowed(7, Part{ PartType::Block, { 200, -3, 5 }, 0, 0 })) << "an existing plot: any cell, checked where it is";
+}
+
+TEST(HostBuild, ANewPlotPartAwayFromItsAnchorIsRefused) {
+    for (Int3 o : { Int3{ 200, 0, 0 }, Int3{ 0, 1, 0 }, Int3{ 0, 0, -1 } })
+        EXPECT_FALSE(PartOriginAllowed(0, Part{ PartType::ClaimBanner, o, 0, 0 })) << o.x << "," << o.y << "," << o.z;
 }
 
 // (#2691) An empty server pauses after idleAfter seconds and reports the paused time when a connection arrives.
