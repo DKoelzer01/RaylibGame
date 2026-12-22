@@ -50,8 +50,10 @@ namespace Fluid {
     void Reset();
     // Main thread, once a frame: hands queued commands to the next step, starts a step job when one is
     // due and the last has finished, publishes the cells (waterfield.h: the chunks redraw their water).
-    void Update(Scene& world, float dt);
+    // localFocus: this machine's own player, as a far-skip focus (null: none, e.g. no body near); the sim holds no
+    // player of its own (#4907). Lockstep ignores it: peers would differ.
     struct Focus { uint64_t body = 0; DVec3 local{}; }; // body: Planetoid::id (Site::body); local: body-local metres
+    void Update(Scene& world, float dt, const Focus* localFocus);
     void SetFocusSource(std::function<std::vector<Focus>()> source);
     // Lockstep (RAYLIBGAME_FLUID_LOCKSTEP, scenarios) only: restart the tick grid at the current sim time, so ticks fall at fixed
     // offsets from this moment (#3427). The scenario harness calls it where a step starts: which frame that is depends on
