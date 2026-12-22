@@ -24,9 +24,14 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a change touching only Markdown, `docs/`, root images or `.claude/`
   skips them.
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),
-  MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root.
+  MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` in parallel shards (below).
 - **Linux build + unit tests (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
-  backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `game_tests` and `tools/test_server.sh` on the null GL.
+  backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `game_tests` (in parallel shards) and `tools/test_server.sh` on the null GL.
+- **Unit test shards** (both build jobs, `GTEST_SHARDED` in the workflow): `GTEST_SHARDS` (4) gtest shards of
+  `game_tests` run at once, each in its own copy of the tracked tree (`build/shards/<i>`), because some tests write fixed
+  paths in the working directory. The step fails when a shard fails or when the shards' XML reports do not add up to the
+  `--gtest_list_tests` count (a crashed or timed-out shard writes none); each shard's output is printed in its own log
+  group. The "Known failing unit tests" step stays one process.
 - **Null-GL scenarios 1/8 .. 8/8** (#1960): the sandbox-world scenarios that pass without a GPU
   (`tools/ci/nogl_scenarios.sh`: world `sandbox`, minus the perf/visual/light/fx/local tags and
   `tools/ci/nogl_exclude.txt`), in 8 parallel shards with the Linux job's game (passed through the cache). A scenario

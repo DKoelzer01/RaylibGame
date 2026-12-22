@@ -32,6 +32,39 @@ env:
   CCACHE_MAXSIZE: 600M
   CCACHE_NOHASHDIR: "true"
   CCACHE_COMPRESS: "true"
+  # (#1011 lane task) game_tests as parallel gtest shards, in the Windows and Linux jobs: bash -c "$GTEST_SHARDED" shards <exe>.
+  # Each shard has its own copy of the tracked tree (some LLM tests write fixed paths in the working directory). Fails when a
+  # shard fails, or when the shards' XML reports do not add up to the listed test count (a crashed shard writes none).
+  GTEST_SHARDS: "4"
+  GTEST_SHARDED: |
+    exe="$PWD/$1"; n="$GTEST_SHARDS"; out=build/shards
+    rm -rf "$out"; mkdir -p "$out"
+    filter="$(bash tools/ci/gtest_filter.sh)"
+    want=$("$exe" --gtest_list_tests --gtest_filter="$filter" | tr -d '\r' | grep -c '^  ')
+    pids=()
+    for ((i = 0; i < n; i++)); do
+      git checkout-index -a --prefix="$out/$i/" || exit 1
+      mkdir -p "$out/$i/build"
+      # the XML path is relative: Git bash must not rewrite it
+      (cd "$out/$i" && GTEST_TOTAL_SHARDS=$n GTEST_SHARD_INDEX=$i timeout 1500 "$exe" --gtest_brief=1 \
+        --gtest_filter="$filter" --gtest_output="xml:../$i.xml") > "$out/$i.log" 2>&1 &
+      pids+=($!)
+    done
+    fail=0; got=0
+    for ((i = 0; i < n; i++)); do
+      wait "${pids[i]}"; rc=$?
+      echo "::group::shard $i (exit $rc)"; cat "$out/$i.log"; echo "::endgroup::"
+      if [ "$rc" != 0 ]; then
+        # repeated outside the folded group
+        grep '^\[  FAILED  \]' "$out/$i.log"
+        echo "::error::unit test shard $i failed (exit $rc)"; fail=1
+      fi
+      c=$(grep -o -m1 '<testsuites tests="[0-9]*"' "$out/$i.xml" | grep -o '[0-9]*')
+      got=$((got + ${c:-0}))
+    done
+    echo "tests: $got run in $n shards, $want listed"
+    if [ "$got" != "$want" ] || [ "$want" = 0 ]; then echo "::error::shard test count $got != listed $want"; fail=1; fi
+    exit $fail
 
 jobs:
   static:
@@ -207,8 +240,9 @@ jobs:
           path: ${{ runner.temp }}/ci/ccache
           key: ccache-windows-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
-      - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+      - name: Unit tests (game_tests, parallel shards)
+        timeout-minutes: 30
+        run: bash -c "$GTEST_SHARDED" shards build/ci/bin/game_tests.exe
       - name: Known failing unit tests (report only, #5092)
         continue-on-error: true
         run: |
@@ -293,8 +327,9 @@ jobs:
           path: ${{ env.CI_ROOT }}/ccache
           key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
-      - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+      - name: Unit tests (game_tests, parallel shards)
+        timeout-minutes: 30
+        run: bash -c "$GTEST_SHARDED" shards build/ci/bin/game_tests
       - name: Known failing unit tests (report only, #5092)
         continue-on-error: true
         run: |
