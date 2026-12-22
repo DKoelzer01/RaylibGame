@@ -38,4 +38,4 @@ Model to copy: `tests/scenarios/fluid_lava_spread.cpp` (about 50 lines). A new f
 
 Do not: turn lockstep off unless the test is about play-mode behaviour (then tag it `local`: it cannot run on the
 runner (parity scenarios are gone, #4907); assert an exact volume with lava beside water
-(`water.gotcha-crust-lava-wall-clock`); add a `--test-*` flag (new tests are scenarios).
+(`fluid/lava-water` asserts loose bounds); add a `--test-*` flag (new tests are scenarios).

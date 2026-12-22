@@ -4,48 +4,44 @@ title: The Water session's answers to the open questions of the card extraction 
 kind: state
 area: water
 topics: [status, open-problems, decisions]
-sources: ["#2986", "#667", "#968", "#2205", "#2040", "#1504", "#2631", "#333", "#2436", "#1469", "#2760", "Z:/claude-media/notes/kb/2026-12-04-water-extraction-report.md", "Z:/claude-media/notes/water/2026-11-30-fluid-review.md"]
+sources: ["#2986", "#667", "#968", "#2205", "#2040", "#1504", "#2631", "#333", "#2436", "#1469", "#2760", "#3625", "#3071", "PR #3069", "PR #4310", "decisions.md 2026-12-08", "Z:/claude-media/notes/kb/2026-12-04-water-extraction-report.md", "Z:/claude-media/notes/water/2026-11-30-fluid-review.md"]
 paths: [tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt]
 confidence: session-claim
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
-status: reviewed
+verified: 2026-12-22 83a98d1e kbw-water-3893
+status: draft
 ---
-Answers of the area owner. "Unknown" means nobody knows yet: do not write a spec that assumes an answer.
+The area owner's answers, rechecked on 2026-12-22. "Unknown" means nobody knows yet: do not write a spec that assumes an answer.
 
 **Answered**
-- Frames default: on by default on staging (PR #4310); escape `RAYLIBGAME_FRAMES=0` turns frames off for one
-  playtest. The default-on must not reach develop until the user has played with it. Which systems
-  still read render-origin floats with frames on: not listed anywhere; F8b (#2113) and the renderOrigin ratchet
-  (static check 4) are the count.
-- CPU against GPU: moot since the GPU sim was deleted (12-19, #4907); the CPU kernel is the only one
-  (`water.cpu-only-fluid-sim`).
-- Lava crust: Obsidian is the ruling, Basalt the placeholder; oil becomes a bucket once Progression agrees
-  (`water.decision-bucket-only`).
-- Every lake infinite: deliberate (`water.deadend-drainable-lakes`); the user has not confirmed it.
-- #2760 open with its gate on staging: correct, issues close in develop.
-- `CrustLava` on the wall clock: a bug for repeatable tests (`water.gotcha-crust-lava-wall-clock`). The water
-  remesh pacing on the wall clock is intended (drawing only).
-- Mesher constants in fill units: not intended; rescale one at a time with captures
-  (`water.gotcha-fill-unit-constants`).
+- Frames: on by default on staging (PR #4310), off by default on develop. `RAYLIBGAME_FRAMES=0` turns them off on
+  staging. The PR says the default-on must not reach develop until the user has played with it. Removing the old paths is
+  F8b (#2113); static check 4 watches the growth of `renderOrigin` uses.
+- CPU against GPU: the GPU water sim is deleted (#4907); the CPU kernel is the only one (`water.cpu-only-fluid-sim`).
+- Lava crust: Obsidian is the ruling, Basalt the placeholder; crude oil stays a raw item until Progression's refinery
+  inputs are agreed (`water.decision-bucket-only`).
+- Every lake is infinite and only ponds drain (user, decisions.md "Answers to the open questions", 2026-12-08, item 15;
+  `water.deadend-drainable-lakes`). A finite reservoir per lake (#2526 design) would conflict: ask the user.
+- #2760 (moving-brick films): the ground-only film lift is in `waterfield.cpp`; the issue is still open.
+- The crust pass is scheduled by fluid ticks (#3625). The water remesh pacing uses the wall clock (`UpdateWater`):
+  drawing only, intended.
+- Mesher constants in fill units: rescale one at a time with captures (`water.gotcha-fill-unit-constants`).
 - Multiplayer fluid: direction and recommendation in `water.contract-multiplayer`; no plan yet.
 - `Fluid::Ready()`: proposal in `water.contract-gameplay-queries`; not built.
-- Legacy `--test-*` benches: kept alive only where an open issue or `known_failures.txt` cites them (`--test-dam`
-  #2205, `--test-flow-sea` #1512, `--test-ride` / `--test-stand` / `--test-walk` for the frames comparisons on #667).
-  The others are unowned: do not extend them, write a scenario.
-- `fluid/u-bend-pressure(-cpu)` in the nightly list and the stale comments (fluid.h, waterfield.h, `kSleepSteps`,
-  `PressureOn`, fluids.txt, `claimPond` in architecture.md): harmless leftovers; a cleanup, not a behaviour question.
+- Legacy `--test-*` benches: kept only where an open issue cites them (`--test-dam` #2205, `--test-flow-sea` #1512,
+  `--test-ride` / `--test-stand` / `--test-walk` for the frames comparisons on #667). Do not extend the others, write a
+  scenario.
+- `fluid/u-bend-pressure(-cpu)` in the nightly list: harmless leftovers. `docs/notes/architecture.md` still names
+  `PlanetField::claimPond`, which is not in `src/`.
 
 **Unknown (open issues; evidence so far)**
-- #2205 (dam pool at 1.68 H): kernel or bench is not known. Ruled out: the channel fade. Next step: a 1D weir unit
-  test on the DamBreak fixture against q = 1.705 H^1.5.
-- #2040 (Luna pour spreads further): cause unknown; held volume is exact. Whether the pressure pass follows body
-  gravity has not been checked.
-- #1504 (wide river dig never settles): no agreed plan. Candidates: a refill cap on dug cells, an awake-brick budget
-  per site, a smaller release radius. Needs a design comment on the issue before a spec.
-- Thin sheets stalling under column flow, and whether that keeps `fluid/flow` awake on the runner (#2631): a
-  hypothesis from reading. First step: a kernel unit test of a thin sheet on a slope.
-
-Update 2026-12-10: the user did confirm "all lakes infinite now" (docs/notes/decisions.md, "Answers to the open questions",
-2026-12-08 13:55 UTC, item 15). Wherever this card says the user has not confirmed it, read it as confirmed. A #2526 design
-spike proposes one finite reservoir per lake; that conflicts with the ruling and is a question for the user, not a plan.
+- #2205 (dam pool stands too high): an A/B on 2026-11-30 ruled out the channel fade (pool at 1.68 H with it on and
+  off). The terrain then moved the bench site; PR #3069 (bench picks a closed valley) is not merged; #3071 (pool loses
+  volume on the headless CPU kernel) is open. The issue thread's preferred next step is a small flume scenario.
+- #2040 (Luna pour spreads further): cause unknown. The `fluid/luna-pour` directional check was dropped until it is
+  fixed.
+- #1504 (wide river dig never settles): the issue's 2026-11-22 measurement (`water/river-trench`) found a dig into a
+  wide river cheap and settling; the slow case was `--test-flow-sea`'s river-to-sea diversion. The issue is still open
+  with later ideas (refill-rate cap, awake-brick budget).
+- #2631 (`fluid/flow` "the water went to sleep" fails or times out): open, listed in
+  `tools/ci/nightly_scenarios.txt`; cause not found.

@@ -8,22 +8,25 @@ sources: [src/space/projectiles.cpp, src/space/creatures.cpp, src/space/melee.cp
 paths: [src/space/projectiles.cpp, src/space/creatures.cpp, src/space/melee.cpp, src/space/damage.cpp, src/space/defense.cpp, src/space/ranged.cpp, src/space/combat.cpp, src/space/animals.cpp, src/space/hostserver.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 64d63488 delegate refresh (test names re-read on staging)
-status: reviewed
+verified: 2026-12-22 83a98d1e kbw-water-3893
+status: draft
 ---
-`TEST(Suite, Name)` blocks at the bottom of each file; hosted CI runs them on every PR (`game_tests`). Names read on staging; what each asserts was not read beyond its name.
+`TEST(Suite, Name)` blocks in each file; hosted CI builds `game_tests` and runs it on PRs that change code, minus the
+names in `tools/ci/known_gtest_failures.txt`. Counts on 2026-12-22; list a file's names with
+`grep -E '^TEST' src/space/<file>.cpp`.
 
-- **Projectiles** (projectiles.cpp, 17): `AFastShotDoesNotTunnelThroughAThinWall`, `TheArcFollowsGravityAndIsTheSameEveryRun`, `DragShortensTheFlight`, `AClientCopyKeepsTheServersIdAndEndsWhenTold`, `SubStepsAreCapped`, `KindsComeFromTheDataFileWithTheCreatureShotsFirst`, `SpellBoltRowsHaveTheBoltLook`, `ParseKindRejectsBadRows`, `TheBreakRollIsDeterministicAndNearItsChance`, `ReflectOffAFloorAndAWall`, `DensityNormalPointsOutOfTheSolid`, `PreviewPathStraightLine`, `PreviewPathDropsUnderGravity`, `PreviewPathStopsAtSolid`, `PreviewPathHonoursMaxPoints`, `PreviewPathRejectsBadInput`, `PreviewShotUnknownBodyIsEmpty`.
-- **Creatures** (creatures.cpp, 16): `SayLines`, `ParseAndRejects`, `FactionTable`, `SensesLightAndNoise`, `ThornbackAsBefore`, `ChaseKeptToChaseRange`, `NightHunterFireAndDay`, `InfightingAndAlert`, `SpawnRegionAndGridLight`, `SpawnFitsAndDue`, `BlindHunterBySound`, `ThrowAimLands`, `EssenceDropsAreRareAndMagicOnly`, `LightSleeperAndShieldKeys`, `OozeKeysAndWetSites`, `SentinelKeys`.
-- **Melee** (melee.cpp, 13): `LightTimingsFollowTheTable`, `HoldingThroughTheWindUpMakesAHeavy`, `TwoLightsChainButNotThree`, `CancelsAndHyperArmour`, `TooTiredToSwing`, `SweepFindsCapsulesInTheArcAndReach`, `WeaponClasses`, `AHeavierHeadSwingsSlower`, `SetGemsAddTheirEffects`, `AGemSetsInAFreeSocketOnly`, `TheServersHitEventCarriesHeavyAndFromBehind`, `ComposedDamageComesFromTheHead`, `SoftTurnClosesOnTheTarget`.
-- **Damage** (damage.cpp, 7): `FormulaResistanceArmourAndFloor`, `StatusFromHit`, `BurnTicksAndWaterPutsItOut`, `ChillSlowsAndThreeStacksFreeze`, `BleedStacksToThree`, `PoisonIgnoresArmourAndHerbCures`, `ShockInterruptsForOneStep`.
-- **Poise** (damage.cpp, 5): `BreaksStaggersAndTheNextHitDoesMore`, `NoStunlockRightAfterAStagger`, `ComesBackAfterARest`, `SmallCreaturesHyperArmourAndParry`, `PlayerArmourBreaksOnBites`.
-- **Defense** (defense.cpp, 3): `Shields`, `ParryWindow`, `DoubleTap`.
-- **ShotPredictor** (ranged.cpp, 3): `TheServersCopyOfOurShotIsMatchedOldestFirstAndItsEndEndsOurs`, `AnotherKindOrALateCopyIsNotOurs`, `AShotTheServerNeverSendsEndsAfterTheWaitAMatchedOneIsKept`.
-- **Combat** (combat.cpp, 28): `DroppedPilesKeepIdsAndOwnersOverASave`, `GraveLoadKeepsOffHandAndOwnLines`, `AGraveOnTheMapSaysWhenItOpensToOthers`, `ArmourReducesAHit`, `SecondComponentIsSummedIntoDealt`, `ParryWindowWidensByDefenderLatencyCapped`, `BlockedTwoPartHitCostsWholeDamage`, `CritChanceRolls`, `CritScalesBothComponents`, `CritNoneAtZeroChance`, `CritIsDeterministic`, `CritPredictedNeverRolls`, `DefenceEvents`, `DefenceArmourPerks`, `DefenceBlockStep`, `ParryMissBlocks`, `ParryRepeatTap`, `ParryTowerBlockedOnly`, `DefenceMoveStep`, `KeystoneDrawbacks`, `KeystoneParryRefund`, `KeystoneBlockCost`, `KeystoneLightStaggerImmune`, `KeystoneAllResist`, `MobilityStats`, `RareArmourReducesAHit`, `ArmourAddsPoiseAndLoad`, `ArmourWearsOnHitsAndBreaks`.
-- **HostMelee** (hostserver.cpp, 4): `TheHeldCopyIsTheOneTheClientSwung`, `NoRecordOrAnUnknownOneTakesTheFirstCopy`, `ARecordlessCopyIsNotTheRareOne`, `TheHitCooldownIsPerCreature`. For setting up a host melee hit in a unit test, see card lighting.recipe-combat-test-setup.
-- **animals.cpp** (3): `AnimalLagCompensation.AHitCountsWhereTheAnimalWasWithinTheRewind`, `AnimalAim.StaysOnTheSameAnimalWhenAnEarlierOneGoes`, `AnimalProjectiles.SpearsAndDartsPierceStonesAreBlunt`.
+- projectiles.cpp: `Projectiles` 20 (flight, drag, sub-steps, kinds from the data file, preview path).
+- creatures.cpp: `Creatures` 93, `MindDifficulty` 5 (senses, brain, move picking, personalities, squads, difficulty).
+- melee.cpp: `Melee` 26 (timings, chains, cancels, stamina, sweep, weapon classes, gems, affixes, crits).
+- damage.cpp: `Damage` 12 (resistance, armour, two-part hits, statuses), `Poise` 9 (stagger, parry resist).
+- defense.cpp: `Defense` 5: `Shields`, `ShieldClassData`, `ParryWindow`, `MissedTapGrace`, `DoubleTap`.
+- ranged.cpp: `Ranged` 12 (shot record, crit, added damage), `ShotPredictor` 3, `Launcher` 1, `Projectiles` 1.
+- combat.cpp: `Combat` 34 (graves, armour, two-part hits, crits, defence XP, block and parry steps, keystones, hit
+  stop), `TraumaShake` 3.
+- hostserver.cpp: `HostMelee` 4 (which held copy counts, per-creature hit cooldown), `HostDefence` 2, `HostDamage` 1,
+  plus other `Host*` suites outside combat. To set up a host melee hit, see lighting.recipe-combat-test-setup.
+- animals.cpp: `AnimalElite` 12, `AnimalLoot` 9, `AnimalPoise` 2, `AnimalLagCompensation`, `AnimalAim`,
+  `AnimalFrontHit`, `AnimalProjectiles` and other animal suites.
 
-**Gap:** `Combat_DamageFor`'s step order (dodge, parry, block) has no unit test; `combat/parry-dodge` covers it on the runner.
-
-**In a spec:** name the suite and the new test; a data default changed in `CreatureSpec` or projectiles.txt usually needs `Creatures.ThornbackAsBefore` or `Projectiles.KindsComeFromTheDataFileWithTheCreatureShotsFirst` rerun.
+**Gap:** no unit test in combat.cpp or defense.cpp calls `Combat_DamageFor` during a dodge's invulnerability;
+`combat/parry-dodge` covers that on the runner.

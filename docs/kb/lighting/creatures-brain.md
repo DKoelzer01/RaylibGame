@@ -34,7 +34,7 @@ Row features include ceiling drop, groups, thrower, thief, ranged dart, split, c
 
 **Switch.** `RAYLIBGAME_CREATURES=0` (`Creatures_On()`): the old hostile-animal code; `creatures/arena-thornback-old` runs the same checks on that path (`lighting.switch-combat-steps`).
 
-**Tests.** `Creatures_TestAdd("<row>", &err)` adds a row in a scenario; many `Animals_Test*` hooks pin or provoke animals. See `lighting.test-map-combat-creatures`; 16 `Creatures.*` unit tests in `lighting.test-map-unit-tests-combat`.
+**Tests.** `Creatures_TestAdd("<row>", &err)` adds a row in a scenario; many `Animals_Test*` hooks pin or provoke animals. See `lighting.test-map-combat-creatures`; the `Creatures.*` unit tests in `lighting.test-map-unit-tests-combat`.
 
 **Budget ruling:** 200 active within 300 m, 30 engaged, 2 ms mean (`lighting.decision-gameplay-rulings`).
 

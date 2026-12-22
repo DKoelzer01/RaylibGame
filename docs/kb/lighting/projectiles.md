@@ -31,7 +31,7 @@ One module flies every shot: creature throws and darts, the player's thrown ston
 
 **Ranged weapons (ranged.h).** Speeds: stone 15 m/s, spear 20, sling 30, bow 45-60 (0.8 s draw). `gFireRequest(MsgFire)` sends a client's shot; `ShotPredictor` shows it at once (waits 1.5 s for the server's copy, GUESS). `RAYLIBGAME_COMBAT7=0` turns ranged weapons off.
 
-**Tests.** `combat/throw`, `combat/projectile-wall`, `combat/bow-arc`, `combat/proj-bounce`, `combat/spell-bolt`, `combat/arrow-recover`; 17 `Projectiles.*` and 3 `ShotPredictor.*` unit tests (`lighting.test-map-unit-tests-combat`).
+**Tests.** `combat/throw`, `combat/projectile-wall`, `combat/bow-arc`, `combat/proj-bounce`, `combat/spell-bolt`, `combat/arrow-recover`; the `Projectiles.*` and `ShotPredictor.*` unit tests (`lighting.test-map-unit-tests-combat`).
 
 **Do not:** move a shot in render space; resolve a hit on a non-authoritative copy.
 

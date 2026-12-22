@@ -26,6 +26,6 @@ status: reviewed
 
 **A/B switches:** `RAYLIBGAME_COMBAT2=0` (the old one-click hit, no lock-on), `RAYLIBGAME_COMBAT4=0` (no parry, dodge, sprint cost or winded state; the wooden shield as before).
 
-**Tests.** `combat/melee` (contact lands inside the hit window; lock-on toggles), `combat/parry-dodge` (parried vs blocked by timing; the PARRY bar), `combat/weapons-composed` (a crafted bronze sword fights as `WeaponClass::Sword`), `combat/poise`. Unit: `Defense.Shields`, `Defense.ParryWindow`, `Defense.DoubleTap`, 13 `Melee.*` tests (`lighting.test-map-unit-tests-combat`).
+**Tests.** `combat/melee` (contact lands inside the hit window; lock-on toggles), `combat/parry-dodge` (parried vs blocked by timing; the PARRY bar), `combat/weapons-composed` (a crafted bronze sword fights as `WeaponClass::Sword`), `combat/poise`. Unit: `Defense.Shields`, `Defense.ParryWindow`, `Defense.DoubleTap`, the `Melee.*` tests (`lighting.test-map-unit-tests-combat`).
 
 **Do not:** time a phase with wall time or frame time; scenarios run the sim faster than real time on the runner.
