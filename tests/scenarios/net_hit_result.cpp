@@ -161,6 +161,7 @@ SCENARIO("net/hit-result") {
         c.near("the health the hornhide lost", S.hp0 - Animals_HealthOf(Idx()), m.dealt + m.extraDealt, 0.01);
         DamageEvent bite;
         bite.amount = 6.0f; bite.type = DamageType::Slash; bite.extraAmount = 3.0f; bite.extraType = DamageType::Heat;
+        bite.parryable = false; // (#3685) a parryable hit is held by the ping
         const RemoteHit rh = gAnimalDamageRemote ? gAnimalDamageRemote(Bob(), bite) : RemoteHit{};
         c.check("the server lands a bite on bob", rh.known);
         S.bitten = rh.dealt;

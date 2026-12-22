@@ -171,7 +171,8 @@ struct DamageEvent;
 class Inventory;
 struct InvSlot; // (#3474) the kill credit's gear list, by const reference only
 struct RemoteHit { bool known = false, parried = false, dodged = false, blocked = false; float dealt = 0.0f; }; // (#3290) what the server's copy of the player made of a bite (known=false: the host could not tell)
-inline std::function<RemoteHit(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote;
+inline std::function<RemoteHit(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote; // (#3685) known=false also for a hit held for a parry
+void Animals_NoteRemoteStrike(uint64_t netId, const RemoteHit& rh, float raw); // (#3685) a held creatureStrike's outcome: bite memory, Vampiric leech
 // (#3474) A host: a creature fell to an effect (burn, bleed, poison, a blast) of a joined player's hit: its drops go to that session.
 inline std::function<bool(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear)> gAnimalKillCredit;
 inline std::function<int(uint32_t session)> gAnimalSessionLevel; // that player's combat level (the gear roll's odds)

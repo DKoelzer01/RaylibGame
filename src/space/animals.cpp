@@ -1179,6 +1179,18 @@ bool Animals_HitEvent(int i, const DamageEvent& e, float* dealtOut) {
 const StatusState* Animals_Status(int i) { return i >= 0 && i < (int)animals.size() ? &animals[i].status : nullptr; } // (#1215 tests)
 const PoiseState* Animals_Poise(int i) { return i >= 0 && i < (int)animals.size() ? &animals[i].poise : nullptr; } // (#1217 tests)
 
+void Animals_NoteRemoteStrike(uint64_t netId, const RemoteHit& rh, float raw) { // (#3685) a held strike, resolved: as the strike site does
+    const int i = Animals_FindNet(netId);
+    if (i < 0 || !rh.known) return;
+    Animal& a = animals[i];
+    LoadSpecies();
+    if (a.species < 0 || a.species >= (int)species.size()) return;
+    const Species& s = species[a.species];
+    const CreatureSpec* cs = Creature_Spec(s.id);
+    if (cs && Creature_HasMoves(*cs)) Move_NoteBite(a.brain.mem, rh.parried, rh.dodged, rh.blocked, rh.dealt, raw);
+    if (a.elite && rh.dealt > 0.0f) a.health = std::min(s.health, a.health + Elite_Leech(a.elite, rh.dealt, s.health, a.leeched));
+}
+
 bool Animals_StaggerNet(uint64_t netId, float seconds) { // (#3433) a joined player's parry staggers the attacker, as the local path does
     const int i = Animals_FindNet(netId);
     if (i < 0) return false;
@@ -2384,6 +2396,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     e.knockback = cs ? cs->knockback : s.night ? 3.0f : 6.0f; // a ram shoves harder than a bite
                     if (cs && bo.heavy) { e.amount *= cs->heavyDamage; e.poise *= 1.5f; e.knockback *= 1.3f; e.heavy = true; } // (#3092) a heavy blow
                     e.sourceId = a.netId;
+                    e.creatureStrike = true; // (#3685)
                     e.status = Elite_StrikeStatus(a.elite, e.status); // (#3355) Venomous: every landed hit poisons (the player's Status_Apply path in Combat_Damage reads e.status)
                     if (cs) e.faction = (uint8_t)std::max(0, cs->factionIdx);
                     if (!atPlayer) creatureHits.push_back({ animals[preyIdx].netId, a.netId, curPos, e }); // (#1223) applied after the loop

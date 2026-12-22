@@ -224,11 +224,14 @@ DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     return r;
 }
 // (#337) any player's state: the local session's, or a remote player's on a server (its block from its held input).
-float Combat_ParryWidenSec(int pingMs) {
+float Combat_ParryHoldSec(int pingMs) {
     if (pingMs <= 0) return 0.0f;
-    return std::min(kParryLatencyWidenCapSec, (float)pingMs * 0.0005f); // one-way latency in seconds
+    return std::min(kParryLatencyCapSec, (float)pingMs * 0.001f);
 }
-DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills, double parryWiden) {
+bool Combat_ParryOverlaps(double pressAt, double window, double strikeAt, double hitWindow) {
+    return pressAt <= strikeAt + 1e-6 && pressAt + window >= strikeAt - hitWindow - 1e-6;
+}
+DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills, double seenAt) {
     DamageResult r;
     if (sv.dead || sv.invulnerable || e.amount <= 0.0f) return r; // (#1561: creative takes no hits, no knockback)
     if (&sv != &LocalSession().survival) { Combat_RefreshArmour(sv, 0.0f); if (skills) Combat_ApplyArmourPerks(sv, *skills); } // (#3433) the refresh overwrites perk-scaled values: re-apply
@@ -255,8 +258,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     // closed as the blow lands), facing it. A melee hit, a bite or a projectile is stopped whole, for no stamina (a melee
     // attacker staggers: animals.cpp). One parry per tap.
     if (Combat4_On() && e.parryable && e.kind != DamageKind::Other && !sv.parryLanded && facing()) {
-        const double t = SimTime(), ps = sv.parryStartedAt;
-        if (ps <= t + 1e-6 && ps + sv.shieldParryWindow + std::max(0.0, parryWiden) >= t - e.hitWindow - 1e-6) { // (#3685) a laggy defender's window is widened
+        if (Combat_ParryOverlaps(sv.parryStartedAt, sv.shieldParryWindow, seenAt >= 0.0 ? seenAt : SimTime(), e.hitWindow)) {
             r.parried = true; ++sv.parries;
             if (skills && Skills_Flag(*skills, "parry_refund")) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + kParryRefundStamina); // (#3433) Duellist
             sv.parryLanded = true; sv.parrying = false;
@@ -1226,25 +1228,40 @@ TEST(Combat, SecondComponentIsSummedIntoDealt) {
     EXPECT_NEAR(Combat_DamageFor(sv, p, plain).dealt, Damage_Apply(10.0f, DamageType::Slash, sv.resist), 0.01f);
 }
 
-// (#3685) The parry window widens by half the round-trip ping, in seconds, capped; no ping widens nothing.
-TEST(Combat, ParryWindowWidensByDefenderLatencyCapped) {
-    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(-1), 0.0f) << "unknown ping";
-    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(0), 0.0f);
-    EXPECT_NEAR(Combat_ParryWidenSec(100), 0.05f, 1e-6f) << "linear: half the round trip";
-    EXPECT_NEAR(Combat_ParryWidenSec(200), 0.10f, 1e-6f);
-    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(1000), kParryLatencyWidenCapSec) << "the cap binds";
-    EXPECT_FLOAT_EQ(kParryLatencyWidenCapSec, 0.15f);
-    // The widened window parries a blow the plain one misses.
+// (#3685) A remote's parryable hit is held for its round trip, capped, and judged then.
+TEST(Combat, ParryHoldIsTheRoundTripCapped) {
+    EXPECT_FLOAT_EQ(Combat_ParryHoldSec(-1), 0.0f) << "unknown ping";
+    EXPECT_FLOAT_EQ(Combat_ParryHoldSec(0), 0.0f);
+    EXPECT_NEAR(Combat_ParryHoldSec(100), 0.1f, 1e-6f);
+    EXPECT_FLOAT_EQ(Combat_ParryHoldSec(1000), kParryLatencyCapSec) << "the cap binds";
+    EXPECT_FLOAT_EQ(kParryLatencyCapSec, 0.15f);
+}
+
+// (#3685) Strike at 10 s, window 0.2 s, live span 0.15 s, round trip 0.1 s: the press is judged against 10.1 s.
+TEST(Combat, ParryJudgedWhenTheDefenderSawTheStrike) {
+    const double strike = 10.0, seen = strike + Combat_ParryHoldSec(100);
+    EXPECT_TRUE(Combat_ParryOverlaps(10.08, 0.2, seen, 0.15)) << "late on the host, on time for the defender";
+    EXPECT_FALSE(Combat_ParryOverlaps(10.08, 0.2, strike, 0.15));
+    EXPECT_FALSE(Combat_ParryOverlaps(9.7, 0.2, seen, 0.15)) << "very early: the window closed before the defender saw the blow";
+    EXPECT_TRUE(Combat_ParryOverlaps(9.76, 0.2, seen, 0.15)) << "the earliest press that still reaches it";
+    EXPECT_FALSE(Combat_ParryOverlaps(10.2, 0.2, strike + Combat_ParryHoldSec(1000), 0.15)) << "past the cap";
+    EXPECT_TRUE(Combat_ParryOverlaps(10.14, 0.2, strike + Combat_ParryHoldSec(1000), 0.15));
+}
+
+// (#3685) The same through the hit itself, for a melee blow and a projectile.
+TEST(Combat, HeldMeleeAndProjectileParry) {
     if (!Combat4_On()) return; // the parry branch needs the combat-4 rules
-    SurvivalState sv; Player p;
-    p.position = DVec3{ 0, 0, 0 }; p.up = Vector3{ 0, 1, 0 }; p.forward = Vector3{ 0, 0, 1 };
-    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee; e.parryable = true;
-    e.hasSource = true; e.source = DVec3{ 0, 0, 5 };
-    const double t = SimTime();
-    sv.shieldParryWindow = 0.2f; sv.parryStartedAt = t - sv.shieldParryWindow - e.hitWindow - 0.05; // 50 ms too late
-    EXPECT_FALSE(Combat_DamageFor(sv, p, e).parried) << "plain window misses";
-    sv.parryLanded = false;
-    EXPECT_TRUE(Combat_DamageFor(sv, p, e, nullptr, 0.1).parried) << "widened window parries";
+    for (DamageKind kind : { DamageKind::Melee, DamageKind::Projectile }) {
+        SurvivalState sv; Player p;
+        p.position = DVec3{ 0, 0, 0 }; p.up = Vector3{ 0, 1, 0 }; p.forward = Vector3{ 0, 0, 1 };
+        DamageEvent e; e.amount = 10.0f; e.kind = kind; e.hasSource = true; e.source = DVec3{ 0, 0, 5 };
+        const double seen = SimTime(), strike = seen - 0.1; // held 100 ms
+        sv.shieldParryWindow = 0.2f;
+        sv.parryStartedAt = strike + 0.05; // pressed after the strike on the host
+        EXPECT_TRUE(Combat_DamageFor(sv, p, e, nullptr, seen).parried);
+        sv.parryLanded = false; sv.parryStartedAt = strike - 0.3; // open at the strike, closed before the defender saw it
+        EXPECT_FALSE(Combat_DamageFor(sv, p, e, nullptr, seen).parried);
+    }
 }
 
 // (#3475) A block against a two-part hit stops and costs stamina on the whole damage, added part included.
