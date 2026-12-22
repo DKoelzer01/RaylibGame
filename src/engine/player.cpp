@@ -1451,8 +1451,9 @@ TEST(PlayerDragoonWindow, AirborneOrDodgedRule) { // (#3433) airborne, landed un
     EXPECT_TRUE(p.airborneOrDodged(false)) << "airborne";
 }
 
-// (#5450) The capsule walks in from the open air at a waterfall's alcove, along its floor, to near the back wall. Which
-// falls are tried does not depend on the collision under test: the recess lies in the ground and its approach is open air.
+// (#5450) The capsule walks along the floor of a waterfall's alcove, from where the floor is rock to near the back wall,
+// through ground that is rock before the alcove carves it. Falls and paths are picked from the alcove record and the field
+// without caves (baseDensity), so the collision under test has no say in them.
 TEST(PlayerAlcove, WalksIntoTheRecessBehindAFall) {
     if (!PlanetField::CavesGraph()) GTEST_SKIP() << "no graph caves";
     auto field = std::make_shared<PlanetField>(42u, 16000.0f, false); // (a small planet: its bake is quick)
@@ -1466,7 +1467,7 @@ TEST(PlayerAlcove, WalksIntoTheRecessBehindAFall) {
     for (const RiverNetwork::Fall& fl : net->waterfalls()) {
         if (tried >= 8) break;
         if (fl.poolRadius <= 0.0f || fl.drop < 3.0f) continue;
-        // The fall's alcove record, from the list a block gets: a..b into the rock, its floor and roof, its half width.
+        // The fall's alcove record, from the list a block gets: a..b into the rock, its floor and roof.
         const Vector3 lip = Vector3Scale(fl.lip, 16000.0f + fl.top);
         std::vector<float> segs;
         field->blockCaveSegs(Vector3SubtractValue(lip, 16.0f), 1.0f, 33, 1.0f, segs, INT32_MAX);
@@ -1477,33 +1478,34 @@ TEST(PlayerAlcove, WalksIntoTheRecessBehindAFall) {
         if (!s || s[3] + s[11] < 2.2f) continue; // no alcove here, or lower than the body
         const Vector3 a = { s[0], s[1], s[2] }, b = { s[4], s[5], s[6] }, up = { s[8], s[9], s[10] };
         const Vector3 axis = Vector3Normalize(Vector3Subtract(b, a));
-        const float depth = Vector3Distance(a, b), downDrop = s[11];
+        const float depth = Vector3Distance(a, b), downDrop = s[11], end = depth - 1.5f;
         auto at = [&](float along, float h) { return Vector3Add(Vector3Add(a, Vector3Scale(axis, along)), Vector3Scale(up, h - downDrop)); };
-        const Vector3 back = at(0.75f * depth, 1.0f);
-        if (field->radius + field->elevation(Vector3Normalize(back), 0.0f) - Vector3Length(back) < 3.0f) continue; // an open cut
-        bool open = true;
-        for (float along : { -3.0f, -2.0f, -1.0f, 0.0f })
-            for (float h : { 0.45f, 0.85f, 1.35f }) open = open && field->baseDensity(at(along, h)) < ISO_LEVEL;
-        if (!open) continue;
+        auto rock = [&](float along, float h) { return field->baseDensity(at(along, h)) >= ISO_LEVEL; };
+        // Back from the far end while there is rock under the feet.
+        float start = end;
+        while (start > 0.5f && rock(start - 0.5f, -0.4f) && rock(start, -0.4f)) start -= 0.5f;
+        float buried = 0.0f; // m of the path where the body's middle is in rock without the alcove
+        for (float along = start; along < end; along += 0.5f) buried += rock(along, 0.85f) ? 0.5f : 0.0f;
+        if (!rock(end, -0.4f) || end - start < 3.0f || buried < 2.0f) continue;
         ++tried;
         Player player;
         player.nearest = &body;
         player.up = up;
-        Vector3 feet = at(-3.0f, 0.1f);
-        float along = -3.0f;
-        for (int step = 0; step < 500 && along < depth - 1.5f; ++step) {
+        Vector3 feet = at(start, 0.1f);
+        float along = start;
+        for (int step = 0; step < 500 && along < end; ++step) {
             feet = Vector3Add(feet, Vector3Scale(axis, 0.06f));
-            if (along > 0.5f * depth) feet = Vector3Subtract(feet, Vector3Scale(up, 0.03f)); // weight, behind the lip: there is no floor before it
+            feet = Vector3Subtract(feet, Vector3Scale(up, 0.03f)); // weight
             for (bool& v : player.cacheForTest().valid) v = false;
             player.resolveCollisionsForTest(world, feet);
             along = Vector3DotProduct(Vector3Subtract(feet, a), axis);
         }
         const float height = Vector3DotProduct(Vector3Subtract(feet, at(0.0f, 0.0f)), up);
-        const bool in = along >= depth - 1.5f && std::fabs(height) < 1.5f;
+        const bool in = along >= end && std::fabs(height) < 0.5f;
         walked += in;
-        printf("alcove walk %d: %.1f of %.1f m in, %.2f m over the floor\n", tried, along, depth, height);
+        printf("alcove walk %d: %.1f -> %.1f of %.1f m, %.1f m buried, %.2f m over the floor\n", tried, start, along, end, buried, height);
     }
-    EXPECT_GT(tried, 0) << "no alcove with an open approach";
-    EXPECT_EQ(walked, tried) << "stopped in the mouth";
+    EXPECT_GT(tried, 0) << "no alcove with a rock floor";
+    EXPECT_EQ(walked, tried) << "the body did not stay on the alcove floor to the back";
 }
 #endif
