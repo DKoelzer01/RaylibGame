@@ -69,7 +69,8 @@ void main() {
         float t0 = disc > 0.0 ? -b - sqrt(disc) : 0.0, t1 = disc > 0.0 ? -b + sqrt(disc) : 0.0;
         fogDist = max(0.0, min(t1, fogDist) - max(t0, 0.0));
     }
+    vec3 fogColor = SkyPhysFog(fragPosition, viewPos, fogColor); // (#4844) the terrain's: shadows the uniform from here
     float fogF = 1.0 - exp(-fogDist * fogDensity);
-    col = mix(col, SkyPhysFog(fragPosition, viewPos, fogColor), clamp(fogF, 0.0, 1.0));
+    col = mix(col, fogColor, clamp(fogF, 0.0, 1.0));
     finalColor = vec4(col, alpha * fragColor.g); // g: fades in from the far range (#612)
 }
