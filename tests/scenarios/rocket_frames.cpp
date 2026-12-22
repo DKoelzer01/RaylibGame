@@ -48,6 +48,43 @@ RState S;
 
 double Mu(const Planetoid& b) { const double R = b.gravityRadius > 0.0f ? b.gravityRadius : b.radius * b.scale; return b.surfaceGravity * R * R; }
 
+// (#3704) The flying rocket's osculating Kepler elements about b: semi-major axis, eccentricity vector (size and periapsis
+// direction) and orbit normal (inclination and node).
+struct Elements { double a = 0.0; DVec3 e{}, n{}; };
+bool ReadElements(const Planetoid& b, Elements& out, FrameRef* f = nullptr) {
+    DVec3 com; Vector3 vel;
+    if (!Rocket_TestState(com, vel, f)) return false;
+    const double mu = Mu(b);
+    const DVec3 r = com - b.worldPos, v = DVec3(vel) - DVec3(b.linearVelocity);
+    const double rl = r.length(), v2 = v.x * v.x + v.y * v.y + v.z * v.z, rv = r.x * v.x + r.y * v.y + r.z * v.z;
+    const DVec3 h(r.y * v.z - r.z * v.y, r.z * v.x - r.x * v.z, r.x * v.y - r.y * v.x);
+    out.a = 1.0 / (2.0 / rl - v2 / mu);
+    out.e = (r * (v2 - mu / rl) - v * rv) * (1.0 / mu);
+    out.n = h * (1.0 / h.length());
+    return true;
+}
+
+// The change from p to q: |da| (m), |de vector| and the orbit plane's turn (rad).
+struct Delta { double da = 0.0, de = 0.0, plane = 0.0; };
+Delta Diff(const Elements& p, const Elements& q) { return { fabs(q.a - p.a), (q.e - p.e).length(), (q.n - p.n).length() }; }
+
+void Gate(ScenarioCtx& c, const char* what, const Delta& d, double da, double de, double plane) {
+    c.note(TextFormat("%s: da %.4f m, de %.3e, plane %.3e rad", what, d.da, d.de, d.plane));
+    c.lt(TextFormat("%s: semi-major axis change (m)", what), d.da, da);
+    c.lt(TextFormat("%s: eccentricity vector change", what), d.de, de);
+    c.lt(TextFormat("%s: orbit plane turn (rad)", what), d.plane, plane);
+}
+
+// The 45 km circular polar orbit every case starts from.
+bool PlaceCircular(const Planetoid& t, DVec3* pos = nullptr, Vector3* vel = nullptr) {
+    const double r = t.radius * t.scale + 45000.0;
+    const DVec3 p = t.worldPos + DVec3(0.0, 1.0, 0.0) * r;
+    const Vector3 v = (DVec3(t.linearVelocity) + DVec3(1.0, 0.0, 0.0) * sqrt(Mu(t) / r)).toFloat();
+    if (pos) *pos = p;
+    if (vel) *vel = v;
+    return Rocket_TestSetState(p, v);
+}
+
 // --test-rocket's rocket, built on a plot 14 m from the start and boarded (OnPad).
 bool BuildAndBoard(ScenarioCtx& c) {
     Planetoid& p = *c.body;
@@ -215,6 +252,127 @@ static void OrbitInvariance(ScenarioDef& s) {
         c.lt("semi-major axis change across a warp switch (m)", S.worstDa, 1.0);
         c.lt("eccentricity change across a warp switch", S.worstDe, 1e-5);
         return true;
+    });
+}
+
+namespace {
+struct IState { int phase = 0; long frame0 = 0; double t0 = 0.0; Elements before{}, start{}; uint64_t terraNet = 0; };
+IState I;
+constexpr uint64_t kThrustBit = 1ull << (int)Act::Sprint, kCutBit = 1ull << (int)Act::Brake;
+constexpr uint64_t kInvDockBit = 1ull << (int)Act::Dock, kInvUndockBit = 1ull << (int)Act::Undock;
+}
+
+// (#3704) After the warp changes: a burn through Shift then X (thrust off), a save and load, and a station 20 m away
+// (with frames on the rocket switches to Fixed(station)), docked and undocked with K and U.
+static void InvarianceCases(ScenarioDef& s) {
+    s.step("thrust off keeps the new orbit", 60.0, [](ScenarioCtx& c) {
+        Planetoid& t = *S.terra;
+        Elements now;
+        if (I.phase == 0) {
+            Rocket_SetWarp(0);
+            if (!PlaceCircular(t)) { c.fail("not flying"); return true; }
+            I.frame0 = c.frame; I.phase = 1;
+            return false;
+        }
+        if (!ReadElements(t, now)) { c.fail("the rocket stopped flying"); return true; }
+        switch (I.phase) {
+        case 1: // settle, then Shift down
+            if (c.frame < I.frame0 + 5) return false;
+            I.start = now; gScenarioInput = true; gFakeHeld |= kThrustBit;
+            I.t0 = c.T; I.phase = 2;
+            return false;
+        case 2: // 1 s of burn, then Shift up and X
+            if (c.T - I.t0 < 1.0) return false;
+            gFakeHeld &= ~kThrustBit; gFakeHeld |= kCutBit;
+            I.frame0 = c.frame; I.phase = 3;
+            return false;
+        case 3:
+            if (c.frame < I.frame0 + 5) return false;
+            gFakeHeld &= ~kCutBit; gScenarioInput = false;
+            c.gt("the burn changed the orbit (eccentricity vector)", Diff(I.start, now).de, 1e-4);
+            c.note(TextFormat("the burn: da %.1f m, de %.3e", Diff(I.start, now).da, Diff(I.start, now).de));
+            I.before = now; I.t0 = c.T; I.phase = 4;
+            return false;
+        default:
+            c.waitingFor("10 s of coasting after the cut");
+            if (c.T - I.t0 < 10.0) return false;
+            Gate(c, "10 s after thrust off", Diff(I.before, now), 1.0, 1e-5, 1e-5);
+            I.phase = 0;
+            return true;
+        }
+    });
+    s.step("save and load keep the orbit", 120.0, [](ScenarioCtx& c) {
+        if (I.phase == 0) {
+            I.terraNet = S.terra->netId;
+            if (!PlaceCircular(*S.terra)) { c.fail("not flying"); return true; }
+            I.t0 = c.T; I.phase = 1;
+            return false;
+        }
+        if (c.T - I.t0 < 3.0) return false;
+        if (!ReadElements(*S.terra, I.before)) { c.fail("the rocket stopped flying"); return true; }
+        I.phase = 0;
+        if (!c.check("the save", SaveWorld(c.world))) return true;
+        if (!c.check("the load", LoadWorldSave(c.world), LastLoadError())) return true;
+        Planetoid* t = Planetoid::findNet(I.terraNet); // a load makes the bodies again: S.terra dangles
+        if (!t) { c.fail("no Terra after the load"); return true; }
+        S.terra = t;
+        Elements after;
+        if (!c.check("flying after the load", ReadElements(*t, after))) return true;
+        Gate(c, "across save and load", Diff(I.before, after), 1.0, 1e-5, 1e-5);
+        return true;
+    });
+    s.step("a station beside it, dock and undock keep the orbit", 60.0, [](ScenarioCtx& c) {
+        Planetoid& t = *S.terra;
+        Elements now; FrameRef f;
+        switch (I.phase) {
+        case 0:
+            if (!PlaceCircular(t)) { c.fail("not flying"); return true; }
+            I.frame0 = c.frame; I.phase = 1;
+            return false;
+        case 1: {
+            if (c.frame < I.frame0 + 10) return false;
+            DVec3 com; Vector3 vel;
+            if (!Rocket_TestState(com, vel) || !ReadElements(t, I.before)) { c.fail("the rocket stopped flying"); return true; }
+            Planetoid* st = Station_Create(c.world, t, com + DVec3(20.0, 0.0, 0.0), vel, { 0, 0, 0, 1 }, 6.0f);
+            if (!st) { c.fail("no station"); return true; }
+            if (!st->plots) st->plots = std::make_unique<PlotSet>();
+            Plot* plot = st->plots->plotFor({ 0.0f, 0.0f, 0.0f }, 0.0f, true);
+            if (!plot || plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }) < 0) { c.fail("no station part"); return true; }
+            I.frame0 = c.frame; I.phase = 2;
+            return false;
+        }
+        case 2: // the frame has had time to switch; K for one frame
+            if (c.frame < I.frame0 + 10) return false;
+            if (!ReadElements(t, now, &f)) { c.fail("the rocket stopped flying"); return true; }
+            if (Frames_On()) c.check("frames on: the rocket is in the station's frame", f.kind == FrameKind::Fixed);
+            Gate(c, "with a station 20 m away", Diff(I.before, now), 1.0, 1e-5, 1e-5);
+            I.before = now;
+            gScenarioInput = true; gFakeHeld |= kInvDockBit;
+            I.frame0 = c.frame; I.phase = 3;
+            return false;
+        case 3:
+            if (c.frame > I.frame0) gFakeHeld &= ~kInvDockBit;
+            if (!Rocket_DockedAtStation()) {
+                if (c.frame < I.frame0 + 30) return false;
+                gFakeHeld &= ~kInvDockBit; gScenarioInput = false;
+                c.fail("K did not dock");
+                return true;
+            }
+            gFakeHeld |= kInvUndockBit;
+            I.frame0 = c.frame; I.phase = 4;
+            return false;
+        default:
+            if (c.frame > I.frame0) gFakeHeld &= ~kInvUndockBit;
+            if (!ReadElements(t, now)) {
+                if (c.frame < I.frame0 + 30) return false;
+                gFakeHeld &= ~kInvUndockBit; gScenarioInput = false;
+                c.fail("U did not undock");
+                return true;
+            }
+            gFakeHeld &= ~kInvUndockBit; gScenarioInput = false;
+            Gate(c, "across dock and undock", Diff(I.before, now), 20.0, 1e-4, 1e-5);
+            return true;
+        }
     });
 }
 
@@ -462,8 +620,8 @@ SCENARIO("rocket/luna-landing") { LunaLanding(s); }
 SCENARIO("rocket/frame-save") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; FrameSave(s); s.tags = { "frames", "saves", "local" }; }
 SCENARIO("rocket/orbit-closure") { OrbitClosure(s); }
 SCENARIO("rocket/orbit-closure-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; OrbitClosure(s); s.tags = { "pose", "local" }; }
-SCENARIO("rocket/orbit-invariance") { OrbitInvariance(s); }
-SCENARIO("rocket/orbit-invariance-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; OrbitInvariance(s); s.tags = { "pose", "local" }; }
+SCENARIO("rocket/orbit-invariance") { I = IState{}; OrbitInvariance(s); InvarianceCases(s); }
+SCENARIO("rocket/orbit-invariance-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; I = IState{}; OrbitInvariance(s); InvarianceCases(s); s.tags = { "pose", "local" }; }
 SCENARIO("rocket/soi-trip") { SoiTrip(s); }
 SCENARIO("rocket/soi-trip-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; SoiTrip(s); s.tags = { "pose", "local" }; }
 SCENARIO("rocket/dock-warp") { D = DState{}; DockWarp(s); }
