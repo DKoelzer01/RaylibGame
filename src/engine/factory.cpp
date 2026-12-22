@@ -418,7 +418,7 @@ struct Machine {
     // (#1427 L7c) an assembler set to disassemble: the input slot it is taking apart (-1: none), that job's time and EU a
     // tick (overclocked), the raw parts' fractions carried (hundredths, by item id) and the chance rolls' state (both saved)
     int disSlot = -1, disTicks = 0, disEu = 0;
-    int disItem = -1; // (#3489) the disSlot job's item id
+    int disItem = -1; std::string disData; // (#3489) the disSlot job's item id and record (a composed item's)
     std::map<int, int> disCarry;
     uint32_t disRng = 0;
     std::map<int, int> chanceCarry; // (#1734, #2211) outputs by chance: the fractions carried (kChanceUnit-ths, by item id; saved)
@@ -1642,7 +1642,7 @@ static bool DisStartJob(Machine& m, DisassemblyEntry& e) {
         if (DisEntryOf(m.in[si], e) && MachineTiers_YieldPercent(m.tier, e.tier) > 0) {
             const int st = DisSteps(m, e);
             m.disSlot = si; m.progress = 0; m.disTicks = MachineTiers_Ticks(e.ticks, st); m.disEu = MachineTiers_Eu(e.eu, st);
-            m.disItem = m.in[si].item;
+            m.disItem = m.in[si].item; m.disData = m.in[si].data;
             return true;
         }
     return false;
@@ -1650,9 +1650,9 @@ static bool DisStartJob(Machine& m, DisassemblyEntry& e) {
 static void DisassembleStep(PlotSim& ps, Machine& m, int dt, long long& made, int& active) {
     DisassemblyEntry e;
     if (m.disSlot >= 0 && (m.disSlot >= InSlots(m) || !DisEntryOf(m.in[m.disSlot], e))) { m.disSlot = -1; m.progress = 0; } // taken out meanwhile
-    if (m.disSlot >= 0 && m.disItem >= 0 && m.in[m.disSlot].item != m.disItem) { m.disSlot = -1; m.progress = 0; m.disTicks = 0; m.euCarry = 0; m.disItem = -1; } // (#3489) item changed
+    if (m.disSlot >= 0 && m.disItem >= 0 && (m.in[m.disSlot].item != m.disItem || m.in[m.disSlot].data != m.disData)) { m.disSlot = -1; m.progress = 0; m.disTicks = 0; m.euCarry = 0; m.disItem = -1; } // (#3489) item changed
     if (m.disSlot < 0 && !DisStartJob(m, e)) { m.status = MachineStatus::Idle; m.asleep = true; return; } // nothing it takes apart: until items change
-    if (m.disTicks <= 0) { const int st = DisSteps(m, e); m.disTicks = MachineTiers_Ticks(e.ticks, st); m.disEu = MachineTiers_Eu(e.eu, st); if (m.disItem < 0 && m.disSlot >= 0) m.disItem = m.in[m.disSlot].item; } // (after a load)
+    if (m.disTicks <= 0) { const int st = DisSteps(m, e); m.disTicks = MachineTiers_Ticks(e.ticks, st); m.disEu = MachineTiers_Eu(e.eu, st); if (m.disItem < 0 && m.disSlot >= 0) { m.disItem = m.in[m.disSlot].item; m.disData = m.in[m.disSlot].data; } } // (after a load)
     if (m.progress < m.disTicks) {
         if (m.powerNet < 0) { m.status = MachineStatus::NoPower; return; }
         if (VoltsOf(m) < ps.powerNets[m.powerNet].voltage) { m.status = MachineStatus::Overvoltage; return; }
@@ -7236,6 +7236,31 @@ TEST(Factory, DisassemblyJobRestartsWhenTheSlotsItemChanges) {
     TickPlot(*ps, 1, made, active);
     EXPECT_EQ(m1.disSlot, 0);
     EXPECT_EQ(m1.disTicks, 200);
+    plots.clear(); plotIndexDirty = true;
+}
+// (#3489) Composed items share one item id: the record tells them apart, and a higher tier's job is its own.
+TEST(Factory, DisassemblyJobRestartsWhenTheSlotsItemRecordChanges) {
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Disassembly_Load());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    LayoutMsg L = OracleLayout(7, { { PartType::LvAssembler, 0, 0 } }, {}, {});
+    L.machineTier = { MachineTiers_ByName("MV") };
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(9, 7);
+    Machine& m1 = ps->machines[ps->byPart.at(0)];
+    m1.mode = 1;
+    m1.in[0] = Stack{}; m1.in[0].item = tables.item("tool_pickaxe"); m1.in[0].count = 1; m1.in[0].data = Composed_MakeData("iron");
+    long long made = 0; int active = 0;
+    TickPlot(*ps, 1, made, active);
+    ASSERT_EQ(m1.disSlot, 0);
+    const int ironTicks = m1.disTicks;
+    m1.progress = ironTicks / 2;
+    m1.in[0].data = Composed_MakeData("titanium"); m1.dirty = true; m1.asleep = false;
+    TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(m1.disSlot, 0);
+    EXPECT_EQ(m1.progress, 0) << "restarted";
+    EXPECT_GT(m1.disTicks, ironTicks) << "titanium's own time";
     plots.clear(); plotIndexDirty = true;
 }
 // (#1427 L7a) Tiers: an MV macerator runs the LV iron recipe overclocked one step (half the time, four times the EU a
