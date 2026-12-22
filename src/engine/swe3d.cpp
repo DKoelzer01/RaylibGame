@@ -431,6 +431,7 @@ static int StudyEnv(const char* n, int d) { const char* q = std::getenv(n); retu
 static const int kStCap = StudyEnv("SWE_ST_CAP", 500);      // suction limit's cap, per mille of the cell
 static const int kStSum = StudyEnv("SWE_ST_SUM", 0);        // 1: the static head counts the column's overfill
 static const int kStMean = StudyEnv("SWE_ST_MEAN", 0);      // 1: between two full supported cells water crosses at their mean velocity, 2: vertically only, 3: sideways only
+static const int kStOld = StudyEnv("SWE_ST_OLD", 1);        // 0: the ports see the 2D surface after the grid's substep (before the fix)
 static const int kStClamp = StudyEnv("SWE_ST_CLAMP", 1);    // 0: the face over an underfilled cell feels its whole suction
 
 // Pass 1 (row j): support bottom-up, then heads top-down, per column of cells.
@@ -1116,8 +1117,14 @@ void Coupled::autoPorts(bool lateral, bool down) {
 
 void Coupled::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
+    readHeads();
     g.substep(dtUs);
     substepBox(dtUs);
+}
+
+void Coupled::readHeads() {
+    extHead.resize(extCol.size());
+    for (size_t e = 0; e < extCol.size(); ++e) extHead[e] = g.surfaceUm(extCol[e] % g.nx(), extCol[e] / g.nx());
 }
 
 void Coupled::substepBox(int64_t dtUs) {
@@ -1131,7 +1138,7 @@ void Coupled::substepBox(int64_t dtUs) {
         auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
         const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
         const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
-        c.setExternal((int)e, g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx, vy);
+        c.setExternal((int)e, kStOld ? extHead[e] : g.surfaceUm(i2, j2), g.bedUm(i2, j2), d, vx, vy);
     }
     c.substep(dtUs);
     for (size_t e = 0; e < extCol.size(); ++e) {
@@ -1651,7 +1658,7 @@ struct SeamScene {
 // The block replaces its 2D columns: lift their bed above everything so they hold no 2D water.
 void BlockOut(Grid& g, int ox, int oy, int nx, int ny) {
     for (int j = oy; j < oy + ny; ++j)
-        for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, 100000000);
+        for (int i = ox; i < ox + nx; ++i) g.setBedUm(i, j, kBlockedBedUm);
 }
 
 // Films (swe.h, kFilmDryUm) round a 3D box: none of the water of one inside the box (Cells has no drying rule) and one in

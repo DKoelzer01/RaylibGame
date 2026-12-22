@@ -1129,6 +1129,7 @@ void Hybrid::tick() {
             if (s2 > 0) lim = std::min<int64_t>(lim, (int64_t)g.config().cflPermille * g.config().cellMm * 1000000ll / s2);
             lim = std::max<int64_t>(lim, 1);
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
+            for (Box& b : boxes) b.s->readHeads();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
             for (Box& b : boxes) b.s->substepBox(dt);
             rem -= dt;
@@ -3611,8 +3612,8 @@ TEST(SweHybrid, SyntheticDeepDropStudy) {
     Hybrid h(c2, k3, t, tc);
     for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) h.setDepthUm(i, j, m * 1000000 + 200000);
     h.evaluate();
-    h.receiveDrop(10, 10, 13, 13, 800000);
-    for (int s = 1; s <= 60 * 40; ++s) {
+    h.receiveDrop(10, 10, 13, 13, std::getenv("SWE_DEEP_DROP") ? std::atoi(std::getenv("SWE_DEEP_DROP")) : 800000);
+    for (int s = 1; s <= (std::getenv("SWE_ST_S") ? std::atoi(std::getenv("SWE_ST_S")) : 60) * 40; ++s) {
         h.tick();
         if (s % 100 && s != 40) continue;
         double v3 = 0, ke = 0, v2 = 0, under = 0, over = 0; int ck = -1, cols = 0, uns = 0, ci = 0, cj = 0;
@@ -3658,8 +3659,8 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     std::vector<int> deep;
     for (int id : ids) if (net->lakeInfo(id).depth > 8.0f && net->lakeInfo(id).depth <= 30.0f) deep.push_back(id);
-    // the biggest first; the first whose real ground lies 8 to 20 m under its level at its deepest (far deeper lakes pass the
-    // 2D grid's 100 m "blocked" bed under a box, kBlockedBedUm)
+    // the biggest first; the first whose real ground lies 8 to 20 m under its level at its deepest (deeper ones cost more
+    // time than a study needs)
     std::sort(deep.begin(), deep.end(), [&](int a, int b) { return net->lakeInfo(a).cells != net->lakeInfo(b).cells ?
                                                                   net->lakeInfo(a).cells > net->lakeInfo(b).cells : a < b; });
     std::printf("SEED42 lakes found: %zu, over 8 m deep: %zu\n", ids.size(), deep.size());
