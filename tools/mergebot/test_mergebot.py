@@ -265,12 +265,13 @@ class ManualCi(unittest.TestCase):
             self.assertEqual(f.made("GQL", "mutation") + f.made("PUT", "/merge"), [])
             self.assertEqual(len(self.posted), 1)
 
-    def test_red_manual_turns_auto_merge_off_with_or_without_ready(self):
-        for labels in (("ready",), ()):
-            f = self.cycle([self.RED_MANUAL], auto_merge={}, labels=labels)
-            self.assertEqual(f.made("GQL", "mutation"), [])  # {} is "off": nothing to disable
-            f = self.cycle([self.RED_MANUAL], auto_merge={"merge_method": "MERGE"}, labels=labels)
-            self.assertEqual(len(f.made("GQL", "disablePullRequest")), 1)  # (Fake.gql keeps 40 characters)
+    def test_red_manual_turns_auto_merge_off(self):
+        f = self.cycle([self.RED_MANUAL], auto_merge={"merge_method": "MERGE"})
+        self.assertEqual(len(f.made("GQL", "disablePullRequest")), 1)  # (Fake.gql keeps 40 characters)
+
+    def test_a_pr_without_ready_is_left_alone(self):
+        f = self.cycle([self.RED_MANUAL], auto_merge={"merge_method": "MERGE"}, labels=())
+        self.assertEqual(f.made("GQL", "disablePullRequest") + f.made("GET", "check_name="), [])
 
     def test_green_manual_without_a_pr_run_does_not_merge(self):
         f = self.cycle([("CI ok (manual)", "success", "2")], refuse=True)

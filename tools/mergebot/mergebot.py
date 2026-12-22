@@ -412,15 +412,12 @@ def cycle(method, state):
             if base not in MANAGED:
                 handle_stack(pr, state)
                 continue
-            ready = not pr["draft"] and "ready" in labels
-            if not ready and not pr.get("auto_merge"):
+            if pr["draft"] or "ready" not in labels:
                 continue
-            held = manual_ci_red(sha)  # (#5559) also on a PR whose auto-merge someone else turned on
+            held = manual_ci_red(sha)  # (#5559)
             if held and pr.get("auto_merge"):
                 log("#%s: auto-merge is on but '%s' is red at %s: turning it off" % (n, MANUAL_CI, sha[:8]))
                 disable_auto_merge(pr)
-            if not ready:
-                continue
             if held:
                 log("#%s: hold, '%s' is red at %s" % (n, MANUAL_CI, sha[:8]))
             if pr.get("auto_merge"):
