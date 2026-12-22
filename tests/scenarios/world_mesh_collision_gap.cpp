@@ -135,10 +135,40 @@ void Site(const PlanetField& f, const char* name, Vector3 mid) {
     const size_t used = std::min<size_t>(ranked.size(), 24);
     printf("meshgap: %s %zu chunks with wall triangles (%zu triangles), measuring the %zu fullest\n", name, ranked.size(), total, used);
     const char* tag[3] = { "drawn", "point-fp1", "point-fp0" };
-    for (int variant = 0; variant < 3; ++variant) {
+    for (int variant = 0; variant < 3; variant += 2) {
         std::vector<Sample> wall, walk;
         for (size_t i = 0; i < used; ++i) { Mesh(f, ranked[i].second, variant, m); collect(m, wall, walk); }
         Stat wn, wh, wv, gv;
+        // What the far-off points are: how deep under the point ground, the lattice height against the exact one, footprint.
+        int far = 0, deep = 0, shown = 0;
+        std::vector<float> latErr, fpErr, depths;
+        for (size_t i = 0; i < wall.size(); i += std::max<size_t>(1, wall.size() / kMaxSamples)) {
+            const Sample& s = wall[i];
+            const float d = Vector3Length(s.p);
+            const Vector3 up = s.p * (1.0f / d);
+            const float e0 = f.elevation(up, 0.0f), depth = e0 - (d - R);
+            const bool isFar = fabsf(Gap(f, s.p, s.n, 8.0f)) >= 8.0f;
+            depths.push_back(depth);
+            deep += depth > 20.0f;
+            latErr.push_back(fabsf(f.elevation(up, 1.0f) - e0));
+            if (!isFar) continue;
+            ++far;
+            fpErr.push_back(depth);
+            if (variant == 0 && shown++ < 8) {
+                PlanetField::BlockGrid g;
+                const float size1 = (float)CHUNK_SIZE;
+                const NodeKey key{ 0, (int)floorf(s.p.x / size1), (int)floorf(s.p.y / size1), (int)floorf(s.p.z / size1) };
+                const ChunkBlock b = ChunkBlockOf(key);
+                float lat = 0.0f; PlanetField::Column3D col;
+                const bool ok = f.prepareBlock(b.origin, b.stride, b.E, b.footprint, g) && f.gridSurface(g, s.p, lat, col);
+                printf("meshgap: %s FAR depth %.1f alt %.1f exact %.1f exact-fp1 %.1f lattice %.1f (%d) up.n %.2f density along n at 0/0.5/2/8 m: %.2f %.2f %.2f %.2f\n",
+                       name, depth, d - R, e0, f.elevation(up, 1.0f), lat, (int)ok, Vector3DotProduct(up, s.n),
+                       f.density(s.p, nullptr), f.density(s.p + s.n * 0.5f, nullptr), f.density(s.p + s.n * 2.0f, nullptr), f.density(s.p + s.n * 8.0f, nullptr));
+            }
+        }
+        auto q = [](std::vector<float>& v, float at) { if (v.empty()) return 0.0f; std::sort(v.begin(), v.end()); return v[(size_t)(at * (v.size() - 1))]; };
+        printf("meshgap: %s %s wall points: depth under ground p5/50/95 %.1f %.1f %.1f, %d over 20 m deep | %d of %zu without collision surface in 8 m, their depth p5/50/95 %.1f %.1f %.1f | |elev fp1 - fp0| p50 %.3f p99 %.2f\n",
+               name, tag[variant], q(depths, 0.05f), q(depths, 0.5f), q(depths, 0.95f), deep, far, depths.size(), q(fpErr, 0.05f), q(fpErr, 0.5f), q(fpErr, 0.95f), q(latErr, 0.5f), q(latErr, 0.99f));
         for (size_t i = 0; i < wall.size(); i += std::max<size_t>(1, wall.size() / kMaxSamples)) {
             const Sample& s = wall[i];
             const Vector3 up = Vector3Normalize(s.p);
