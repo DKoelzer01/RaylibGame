@@ -1,5 +1,6 @@
 #include "netproto.h"
 #include "itemdata.h"
+#include "rotation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1454,6 +1455,10 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
         w.varu(n);
         for (size_t i = 0; i < v.inFresh.size() && i < kMaxViewSlots; ++i) if (v.inFresh[i] != -1) { w.varu(i); w.vari(v.inFresh[i]); }
     }
+    // (#3949) the shaft it runs on; rotStatus goes as 0 for "" else 1 + Rotation::Status
+    uint8_t rs = 0;
+    for (uint8_t i = 0; i <= (uint8_t)Rotation::Status::Jammed; ++i) if (std::strcmp(v.rotStatus, Rotation::StatusName((Rotation::Status)i)) == 0) rs = (uint8_t)(i + 1);
+    w.boolean(v.rotation); w.f32(v.rpm); w.u8(rs); w.vari(v.speedPercent); w.vari(v.stressPercent);
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
@@ -1488,6 +1493,12 @@ bool NetRead(NetReader& r, MsgMachineView& m) {
         if (n > kMaxViewSlots) r.ok = false;
         for (uint64_t k = 0; k < n && r.ok; ++k) { const uint64_t i = r.varu(); const int64_t f = r.vari(); if (i >= v.inFresh.size() || f < -1) { r.ok = false; break; } v.inFresh[(size_t)i] = f; }
     }
+    v.rotation = r.boolean(); v.rpm = r.f32(); // (#3949)
+    const uint8_t rs = r.u8();
+    const int64_t speed = r.vari(), stress = r.vari();
+    if (rs > (uint8_t)Rotation::Status::Jammed + 1 || v.rpm < 0.0f || speed < 0 || speed > 100 || stress < 0 || stress > 9999) r.ok = false;
+    v.rotStatus = rs && r.ok ? Rotation::StatusName((Rotation::Status)(rs - 1)) : "";
+    v.speedPercent = (int)speed; v.stressPercent = (int)stress;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgMachineStates& m) {
@@ -2512,6 +2523,27 @@ TEST(NetProto, FreshnessFieldsRoundTrip) { // (#3906)
         mv3.view.inFresh[2] = 48000;
         EXPECT_FALSE(RoundTrip(mv3, mvr3)) << "inFresh slot index >= inSlots.size() is refused";
     }
+}
+
+TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
+    MsgMachineView a, b;
+    a.body = 1; a.plot = 0; a.part = 0;
+    a.view.rotation = true; a.view.rpm = 37.5f; a.view.rotStatus = "Too slow"; a.view.speedPercent = 62; a.view.stressPercent = 160;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_TRUE(b.view.rotation);
+    EXPECT_FLOAT_EQ(b.view.rpm, 37.5f);
+    EXPECT_STREQ(b.view.rotStatus, "Too slow");
+    EXPECT_EQ(b.view.speedPercent, 62);
+    EXPECT_EQ(b.view.stressPercent, 160);
+
+    MsgMachineView plain, plainBack; // a machine on no shaft
+    plain.body = 1; plain.plot = 0; plain.part = 0;
+    EXPECT_TRUE(RoundTrip(plain, plainBack));
+    EXPECT_FALSE(plainBack.view.rotation);
+    EXPECT_STREQ(plainBack.view.rotStatus, "");
+
+    a.view.stressPercent = 10000;
+    EXPECT_FALSE(RoundTrip(a, b)) << "stress above what Rotation::StressPercent returns is refused";
 }
 
 TEST(NetProto, DamageCarriesDealtTypeAndOutcome) {

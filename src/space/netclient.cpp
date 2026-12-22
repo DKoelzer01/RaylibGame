@@ -75,11 +75,12 @@ void ApplyInventoryDelta(Inventory& inv, const MsgInventoryDelta& d) {
 extern const char* kGameVersion; // "<branch> <commit>" (#501)
 #include "buildcommit.h"
 
-// #3550: inflate one SyncData entry, capped at the stored size; a rejected stream leaves plain empty.
+// #3550: inflate one SyncData entry to exactly its stored size; anything else leaves plain empty.
 static void SyncInflate(const std::vector<uint8_t>& buf, uint32_t storedSize, std::vector<uint8_t>& plain) {
     plain.clear();
     if (buf.empty()) return;
     InflateChecked(buf.data(), (int)buf.size(), (int)std::min<uint32_t>(storedSize, 0x3FFFFFFFu), plain);
+    if (plain.size() != storedSize) plain.clear();
 }
 
 namespace {
@@ -187,6 +188,8 @@ namespace {
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
+        // (#4758) SyncIndex is on the streaming lane: it can overtake the Welcome (lane 0), so it waits for it.
+        if (c.state == NetClient::State::AwaitingWelcome && kind == NetMsg::SyncIndex) { c.syncHeld.push_back(m); return; }
         if (c.syncHold && (kind == NetMsg::SyncIndex || kind == NetMsg::SyncData || kind == NetMsg::SyncDone || kind == NetMsg::Plants || kind == NetMsg::FarmFields || kind == NetMsg::Claims)) { c.syncHeld.push_back(m); return; } // (#776; #335: plants and fields need the bodies too)
         NetReader r(m.data.data() + (m.data.empty() ? 0 : 1), m.data.empty() ? 0 : m.data.size() - 1);
         switch (kind) {
@@ -781,7 +784,7 @@ void NetClient_Update(NetClient& c) {
         for (const MsgInventoryDelta& d : c.pendingInventory) ApplyInventoryDelta(*c.inventory, d);
         c.pendingInventory.clear();
     }
-    if (!c.syncHold && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
+    if (!c.syncHold && c.state != NetClient::State::AwaitingWelcome && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
         std::vector<NetMessage> held;
         held.swap(c.syncHeld);
         for (const NetMessage& m : held) OnMessage(c, m);
@@ -1444,7 +1447,7 @@ TEST(NetClientHitFx, TurnedHitsReadByTheHostsCaptions) {
     EXPECT_EQ(HitTurnedCaption(0, "boar"), "") << "a landed hit is not one of the three";
 }
 
-// #3550: a SyncData entry inflates capped at its stored size; an over-cap result leaves plain empty.
+// #3550: a SyncData entry inflates to exactly its stored size; a short or over-long result leaves plain empty.
 TEST(NetClientSync, SyncInflateCapsAtTheStoredSize) {
     std::vector<unsigned char> raw(2048);
     for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)(i * 3 + 11);
@@ -1457,9 +1460,36 @@ TEST(NetClientSync, SyncInflateCapsAtTheStoredSize) {
     EXPECT_EQ(plain, raw); // a valid stream round-trips
     SyncInflate(buf, 16, plain);
     EXPECT_TRUE(plain.empty()) << "over the stored-size cap";
+    SyncInflate(buf, (uint32_t)raw.size() + 1, plain);
+    EXPECT_TRUE(plain.empty()) << "short of the stored size";
     SyncInflate(std::vector<uint8_t>(), 64, plain);
     EXPECT_TRUE(plain.empty()) << "empty entry";
     MemFree(comp);
+}
+
+// #3550: damaged SyncData bytes and stored sizes: the entry is exact or empty, with no large allocation.
+#include "fuzz_util.h"
+TEST(FuzzNet, DamagedSyncEntriesStayBounded_3550) {
+    std::vector<unsigned char> raw(40000);
+    for (size_t i = 0; i < raw.size(); ++i) raw[i] = (unsigned char)((i * 7) ^ (i >> 5));
+    int z = 0;
+    unsigned char* comp = CompressData(raw.data(), (int)raw.size(), &z);
+    ASSERT_TRUE(comp != nullptr && z > 0);
+    const std::vector<uint8_t> valid(comp, comp + z);
+    MemFree(comp);
+    const int iters = Fuzz::Iterations(2000);
+    const uint32_t seed = Fuzz::Seed(3550);
+    for (int i = 0; i < iters; ++i) {
+        std::mt19937 rng = Fuzz::RngFor(seed, i);
+        const std::vector<uint8_t> m = Fuzz::MutateBytes(valid, rng);
+        const std::vector<uint8_t> buf(m.begin(), m.end()); // no spare capacity: ASan sees a read past the end
+        const uint32_t sizes[] = { (uint32_t)raw.size(), (uint32_t)raw.size(), 1u, (uint32_t)raw.size() + 1, (uint32_t)rng(), 0xFFFFFFFFu };
+        const uint32_t stored = sizes[rng() % 6];
+        std::vector<uint8_t> plain;
+        const std::string why = Fuzz::Guarded((size_t)65 << 20, [&] { SyncInflate(buf, stored, plain); });
+        ASSERT_EQ(why, "") << "iteration " << i << ", seed " << seed;
+        ASSERT_TRUE(plain.empty() || plain.size() == stored) << "iteration " << i << ", seed " << seed;
+    }
 }
 #endif
 
@@ -1587,6 +1617,20 @@ TEST(NetClientWelcome, JoinedClientTakesTheWelcomesDifficulty) {
     EXPECT_EQ(c.state, NetClient::State::Joined);
     EXPECT_EQ(worldDifficulty, 2);
     gNetRole = savedRole; worldDifficulty = savedDiff;
+}
+// (#4758) A SyncIndex page that arrives before the Welcome (its own lane) is kept and handled once joined.
+TEST(NetClientWelcome, ASyncIndexThatOvertakesTheWelcomeIsNotLost) {
+    NetClient c; c.state = NetClient::State::AwaitingWelcome;
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    MsgSyncIndex x; x.snapshot = 7; x.page = 0; x.pages = 2; x.total = 1; // (one page of two: no SyncWant yet)
+    deliver(x);
+    EXPECT_EQ(c.syncHeld.size(), 1u);
+    deliver(MsgWelcome{});
+    ASSERT_EQ(c.state, NetClient::State::Joined);
+    NetClient_Update(c); // (no transport here: it replays what was held, then finds the link gone)
+    EXPECT_TRUE(c.syncHeld.empty());
+    EXPECT_EQ(c.syncSnapshot, 7u);
+    EXPECT_EQ(c.syncPagesGot, 1);
 }
 #endif
 
