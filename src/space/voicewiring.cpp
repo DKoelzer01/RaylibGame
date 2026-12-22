@@ -100,15 +100,15 @@ bool VoiceWiring_PopOutgoing(std::vector<uint8_t>& out) {
 }
 
 void VoiceWiring_Receive(std::deque<MsgVoiceChat>& heard, float dt) {
-    g_clock += dt;
     for (const MsgVoiceChat& m : heard) {
         const int slot = TakeSlot(m.from);
         if (slot >= 0) VoiceRuntime_OnPacket(slot, m.seq, m.opus.data(), (int)m.opus.size());
     }
     heard.clear();
+    g_clock += dt; // after the packets: VoiceRuntime has not had this frame's dt yet, so a hitch frees no slot early
 }
 
-void VoiceWiring_Update(NetClient& c, bool joined, float dt, const DVec3& listener, bool micAllowed, bool micOn, bool pttHeld) {
+void VoiceWiring_Update(NetClient& c, bool joined, float dt, const DVec3& listener, bool micAllowed, bool micOn, int pttKey, bool pttHeld) {
     if (!joined) {
         Stop();
         c.voice.clear();
@@ -120,7 +120,7 @@ void VoiceWiring_Update(NetClient& c, bool joined, float dt, const DVec3& listen
         g_runtimeFailed = !g_runtime;
         VoiceRuntime_SetPositionFn(SlotPosition);
     }
-    VoiceWiring_SetMic(micAllowed && micOn, pttHeld);
+    VoiceWiring_SetMic(micAllowed && micOn && pttKey > 0, pttHeld);
     std::vector<uint8_t> frame;
     while (VoiceWiring_PopOutgoing(frame)) NetClient_SendVoice(c, frame.data(), (int)frame.size());
     VoiceWiring_Receive(c.voice, dt);
@@ -166,9 +166,10 @@ bool EncoderAlive() {
 TEST(VoiceWiring, DeviceStaysClosedUnlessAllowedAndOn) {
     Reset();
     NetClient c;
-    VoiceWiring_Update(c, true, 0.02f, DVec3{}, false, true, true); // headless or a test run
-    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, false, true); // the setting off (the default)
-    VoiceWiring_Update(c, false, 0.02f, DVec3{}, true, true, true); // not on a server
+    VoiceWiring_Update(c, true, 0.02f, DVec3{}, false, true, 5, true); // headless or a test run
+    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, false, 5, true); // the setting off (the default)
+    VoiceWiring_Update(c, false, 0.02f, DVec3{}, true, true, 5, true); // not on a server
+    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, true, 0, true);  // no push-to-talk key bound
     EXPECT_EQ(0, g_opens);
     VoiceWiring_Shutdown();
     VoiceDevice_SetBackend(nullptr);
@@ -196,12 +197,12 @@ TEST(VoiceWiring, CapturedFramesQueueOnlyWhilePushToTalk) {
 TEST(VoiceWiring, CodecOutlivesTheMic) {
     Reset();
     NetClient c;
-    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, true, false);
-    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, false, false);
+    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, true, 5, false);
+    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, false, 5, false);
     EXPECT_TRUE(EncoderAlive()); // Init makes encoder and decoder together
     g_openFails = true;
-    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, true, false);
-    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, true, false);
+    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, true, 5, false);
+    VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, true, 5, false);
     EXPECT_EQ(2, g_opens); // a failed open is not retried every frame
     EXPECT_TRUE(EncoderAlive());
     VoiceWiring_Shutdown();
@@ -218,7 +219,10 @@ TEST(VoiceWiring, SessionsGetSlotsAndSilentOnesAreReused) {
     EXPECT_EQ(7, VoiceWiring_SlotOf(108));
     EXPECT_EQ(-1, VoiceWiring_SlotOf(109));
     heard.push_back({ 109, 1, kNetVoiceContinue, { 1 } });
-    VoiceWiring_Receive(heard, (float)kSlotReuseSeconds + 1.0f);
+    VoiceWiring_Receive(heard, (float)kSlotReuseSeconds + 1.0f); // a hitch: VoiceRuntime has not freed a slot yet
+    EXPECT_EQ(-1, VoiceWiring_SlotOf(109));
+    heard.push_back({ 109, 2, kNetVoiceContinue, { 1 } });
+    VoiceWiring_Receive(heard, 0.02f);
     EXPECT_EQ(0, VoiceWiring_SlotOf(109));
     EXPECT_EQ(-1, VoiceWiring_SlotOf(101));
     VoiceWiring_Shutdown();

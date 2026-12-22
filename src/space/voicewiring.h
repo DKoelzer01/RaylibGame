@@ -11,8 +11,8 @@
 struct NetClient;
 
 // One frame. joined false: the device is closed and playback freed. micAllowed false (headless, bench, scenario, no
-// audio): the capture device is never opened, whatever micOn (the player's setting) says.
-void VoiceWiring_Update(NetClient& c, bool joined, float dt, const DVec3& listener, bool micAllowed, bool micOn, bool pttHeld);
+// audio): the capture device is never opened, whatever micOn (the player's setting) says; nor with no push-to-talk key bound (pttKey 0).
+void VoiceWiring_Update(NetClient& c, bool joined, float dt, const DVec3& listener, bool micAllowed, bool micOn, int pttKey, bool pttHeld);
 void VoiceWiring_Shutdown();
 bool VoiceWiring_Transmitting(); // the mic is open and push-to-talk held (the indicator, ruling 2026-12-17)
 
