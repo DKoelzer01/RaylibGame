@@ -1716,6 +1716,7 @@ void RunJob() {
         bool records = false; // its column records were computed this publish (#3450)
         bool handFlip = false; int flipBox[4] = {}; // (#3453) columns the height surface took or gave back this publish: their x0 y0 x1 y1 (the chunks there redraw their flags)
         std::string diag; // (#3895) RAYLIBGAME_FLUID_DIAG lines for this brick (empty when off)
+        std::array<uint64_t, 4> wetAbove{}; // (#5528) thinning pass: columns with water in the brick above's bottom row
     };
     static std::vector<PubOut> outs;
     outs.clear();
@@ -1763,7 +1764,7 @@ void RunJob() {
                             const bool ground = b.shut[i] > 0 || (z > 0 ? (b.flags[Idx(x, y, z - 1)] & kSolid) != 0
                                                                         : b.nbr[4] && (b.nbr[4]->flags[Idx(x, y, B - 1)] & kSolid) != 0);
                             if (!ground || !DryStep(f, filmThin, soilCell)) continue;
-                            if (!film && (z + 1 < B ? b.fill[Idx(x, y, z + 1)] != 0 : b.nbr[5] && b.nbr[5]->fill[Idx(x, y, 0)] != 0)) continue; // water over it: deeper than a puddle
+                            if (!film && (z + 1 < B ? b.fill[Idx(x, y, z + 1)] != 0 : ((out.wetAbove[y >> 2] >> ((y & 3) * B + x)) & 1u) != 0)) continue; // water over it: deeper than a puddle
                             b.fill[i] = (uint8_t)(f <= 2 ? 0 : f - 1);
                             ledgerUnits[kLedgerDried] += f <= 2 ? f : 1;
                             dried = true;
@@ -1979,6 +1980,14 @@ void RunJob() {
     {
         const int n = (int)outs.size();
         const int parts = std::max(1, std::min(n / 64, CpuThreads()));
+        // (#5528) Read before any brick dries: the brick above may dry its bottom row in this same pass, and whether it
+        // had by then depended on the order, so on the thread count. Only a thinning pass asks (puddles, not films).
+        if (filmThin)
+            for (PubOut& out : outs)
+                if (const Brick* up = out.b->nbr[5]; up && !out.b->active)
+                    for (int y = 0; y < B; ++y)
+                        for (int x = 0; x < B; ++x)
+                            if (up->fill[Idx(x, y, 0)]) out.wetAbove[y >> 2] |= 1ull << ((y & 3) * B + x);
         ParallelParts(WorldJobs(), parts, [&](int part) { for (int k = part; k < n; k += parts) publishBrick(outs[k]); }, -3.0f, JobTag::Fluid); // (#1671)
         // The water surface's column records (#3450): after the pass above, so the cells of the bricks over and under each
         // one are final (the film drying writes them); a brick's top and bottom rows read those bricks.

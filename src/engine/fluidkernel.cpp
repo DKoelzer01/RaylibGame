@@ -463,13 +463,17 @@ struct Pass {
     // A run whose top is full and has no head (the brick over it is missing or asleep) asks for that brick when a pair wants
     // to put water in (#680: a run could not rise past its brick's top - the dam-break's channel held 0.3 m past x = 5 m while
     // a 1.7 m bore stood behind it). Only then (#855: asking from every full top kept the brick over a still pond awake).
-    // Atomic: the run may lie in a slot another thread is planning.
+    // The run may lie in a slot another thread is planning, so every OR into a slot's flags in pass 1 goes through orFlags:
+    // a plain |= on the owner's side could drop this bit (#5528). Tested first: the bit is mostly set already.
+    void orFlags(int s, uint32_t bits) const {
+        if ((__atomic_load_n(&g.flags[s], __ATOMIC_RELAXED) & bits) != bits) __atomic_fetch_or(&g.flags[s], bits, __ATOMIC_RELAXED);
+    }
     void askAbove(const ColRun& r) const {
         if (r.top < 0 || F(inC[r.top]) < CAP(inC[r.top])) return;
         int s2, x2, y2, z2; cellPos(r.top, s2, x2, y2, z2);
         bool pu; int fu;
         neighbour(s2, x2, y2, z2, 0, 0, 1, pu, fu);
-        if (fu >= 0 && !pu) __atomic_fetch_or(&g.flags[s2], 1u << (1 + fu), __ATOMIC_RELAXED);
+        if (fu >= 0 && !pu) orFlags(s2, 1u << (1 + fu));
     }
     // Plans the pair between this run (bottom cell gi) and the neighbour column on side (dx, dy): moves its units into
     // g.delta and returns the new Q (+: from this run toward the neighbour). A wet pair belongs to the -x / -y side's run.
@@ -486,7 +490,7 @@ struct Pass {
         if (!A.ok) return 0.0f;
         const int minSp = p.minSpread[kind]; // #747: hoisted; read four times below
         const int nb = side.cell; // #747: hoisted to cell()
-        if (nb < 0) { if (side.face >= 0 && F(c) >= (uint32_t)minSp) g.flags[s] |= 1u << (1 + side.face); return 0.0f; }
+        if (nb < 0) { if (side.face >= 0 && F(c) >= (uint32_t)minSp) orFlags(s, 1u << (1 + side.face)); return 0.0f; }
         // A sleeping neighbour brick (its cells are packed, read only): woken when water would move between the two (without
         // that a hole cut into a wall or a channel beyond it stayed asleep and the outflow started late, #680), not by resting
         // water beside it - asking every substep woke every neighbour of an awake brick and no pond ever slept (#855).
@@ -540,7 +544,7 @@ struct Pass {
             spill = true; takerSpill = nb;                   // air beside A's bottom: over the edge (it falls from there)
         }
         if (sleepNb) {
-            if (side.face >= 0 && wakesNeighbour(A, B, spill, kind)) g.flags[s] |= 1u << (1 + side.face);
+            if (side.face >= 0 && wakesNeighbour(A, B, spill, kind)) orFlags(s, 1u << (1 + side.face));
             return 0.0f;
         }
         if (wet && !owner) { return 0.0f; }
@@ -707,7 +711,7 @@ struct Pass {
                 Q.y = colPair(gi, A, slot, sides[1], sides[3], 0, 1, P.y, true, 1, U.y);
                 Q.z = colPair(gi, A, slot, sides[2], sides[0], -1, 0, P.z, false, 2, U.z);
                 Q.w = colPair(gi, A, slot, sides[3], sides[1], 0, -1, P.w, false, 3, U.w);
-                if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) g.flags[slot] |= gFlowSplit ? (1u << 7) : 1u; // (#747) FLOW_SPLIT: planned flow is its own bit, not "changed"
+                if (Q.x != 0.0f || Q.y != 0.0f || Q.z != 0.0f || Q.w != 0.0f) orFlags(slot, gFlowSplit ? (1u << 7) : 1u); // (#747) FLOW_SPLIT: planned flow is its own bit, not "changed"
             }
             if (!bottom && p.carry) std::fill_n(&g.carry[(size_t)4 * gi], 4, (int16_t)0); // #2762: no run, no carry
             g.faceN[(size_t)2 * gi] = bottom ? H(Q) : Vec4{}; // in half precision, as the GPU stores it (#680 GPU layout)
