@@ -1,6 +1,6 @@
 ---
 id: space.gotcha-adapter-load-not-observable
-title: Adapter load/skip is not observable outside llm.cpp unit tests
+title: Scenarios see adapter load/skip only through LlmEngineAdapterStateForTests
 kind: gotcha
 area: space
 topics: [llm, scenarios]
@@ -8,7 +8,7 @@ sources: ["kb proposal #1669", src/space/llm.cpp:LlmEngineLoad, src/space/llm.h,
 paths: [src/space/llm.cpp, src/space/llm.h, tests/scenarios/trader_talk_engine_synthetic.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-17 d1cae81e lw23-kb-card-1669
+verified: 2026-12-22 74a74d98 claude-5567
 status: draft
 ---
-LlmEngineLoad's per-class adapter table (src/space/llm.cpp, struct EngineAdapter, em.adapters) and the Llm_AdapterLoad outcome live in llm.cpp's anonymous namespace. Nothing in src/space/llm.h exposes adapter state: no public getter says whether an adapter loaded or which adapter LlmEngineRun passed to Llm_GenerateMasked. The public pieces a test can use are only LlmEngineResetForTests and LlmWeightsBypassForTests (src/space/llm.h), Synth_Rba (src/engine/llm/llm_adapter.h) and Synth_Rbm (src/engine/llm/llm_convert.h), Llm_Sha256Hex (src/engine/llm/llm_sha256.h) and PtLlm_WriteFile (src/space/ptllm.h). Scenario tests in tests/scenarios/ can therefore only assert end-to-end consequences: engine load survives a manifest "adapter" line, the talk runs through LlmEngineRun and settles, and fallback integrity holds. Load-vs-skip discrimination (valid sha loads; wrong sha, base-hash mismatch or missing file skips) is covered only by the unit tests inside src/space/llm.cpp: EngineAdapterClassLoads, EngineBadAdapterEntryKeepsBase, EngineRunUsesAdapterClass, EngineRunUsesTradeGrammarWithAdapter, EngineAdapterBaseHashMismatchSkipped, EngineAdapterShaMismatchSkipped, EngineValidShaAdapterChangesLogits and EngineWrongShaAdapterReplyMatchesBase. A direct scenario assertion would need a new test-only accessor in llm.cpp (a production change).
+LlmEngineLoad's per-class adapter table (src/space/llm.cpp, struct EngineAdapter, em.adapters) and the Llm_AdapterLoad outcome live in llm.cpp's anonymous namespace. The one view from outside is the test-only LlmEngineAdapterStateForTests(cls) (src/space/llm.h, #5567): -1 = no engine model loaded, 0 = loaded without that class's adapter, 1 = with it. It does not say which adapter LlmEngineRun passed to Llm_GenerateMasked, or whether the reply changed. tests/scenarios/trader_talk_engine_synthetic.cpp checks it for "trader" after each adapter phase (valid sha 1, wrong sha 0, missing file 0); a Done-or-Failed settle check alone passes whether or not the adapter loads. Base-hash mismatch and changed logits are covered by the unit tests inside src/space/llm.cpp: EngineAdapterBaseHashMismatchSkipped, EngineValidShaAdapterChangesLogits and EngineWrongShaAdapterReplyMatchesBase.
