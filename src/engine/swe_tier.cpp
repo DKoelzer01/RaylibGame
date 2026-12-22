@@ -3177,14 +3177,14 @@ TEST(SweSites, DropsDrySiteAfterHold) {
         EXPECT_EQ(w.count(), 2) << "one tick short of the hold";
         R r{};
         r.held = w.stateHash();
-        w.receiveDrop(A[0], A[1], A[0], A[1], 2000);      // 2 mm (no film: it stays), due 4 ticks from now
+        w.receiveDrop(A[0], A[1], A[0], A[1], kFilmDryUm);  // no film: it stays; due 4 ticks from now
         ticks(3);
         EXPECT_EQ(w.count(), 2) << "a pending drop keeps the site";
         EXPECT_EQ(w.totalUm(), 700000);
         ticks(5);
-        EXPECT_EQ(w.totalUm(), 702000);
+        EXPECT_EQ(w.totalUm(), 700000 + kFilmDryUm);
         ticks(2 * hold);
-        EXPECT_EQ(w.count(), 2) << "2 mm of water keep the site";
+        EXPECT_EQ(w.count(), 2) << "water that is no film keeps the site";
         w.setDepthUm(A[0], A[1], 0);
         ticks(hold - 1);
         EXPECT_EQ(w.count(), 2);
@@ -3292,6 +3292,53 @@ TEST(SweSites, FilmDriesAndAbandonedSiteDrops) {
         EXPECT_EQ(r->mid, a.mid);
         EXPECT_EQ(r->end, a.end);
         ExpectSameLog(a.log, r->log, r == &b ? "4 threads" : r == &c ? "8 threads" : "full scans");
+    }
+}
+
+// A sheet spread by a source on flat ground: its site stays while it is fed and nothing of it dries; once the source stops
+// it stalls, dries completely and its site goes. The ledger is exact every tick; 1, 4 and 8 threads agree.
+TEST(SweSites, SheetDriesAfterItsSourceStopsAndSiteDrops) {
+    struct R { uint64_t mid = 0, end = 0; int dryTick = 0; std::vector<Sites::Change> log; };
+    auto run = [](JobSystem* js) {
+        const Terrain3 t(192, 192, 4);
+        Sites w(SitesGrid(), Config3{}, t, TierConfig{});
+        w.setJobs(js);
+        w.setSourceMm3s(96, 96, 1000000);                     // 1 L/s for 60 s
+        R r;
+        int bad = 0;
+        auto tick = [&] {
+            w.tick();
+            if ((w.massErrorUm() != 0 || w.edgeWaterUm() != 0) && bad++ == 0) ADD_FAILURE() << "mass or edge at tick " << w.tickNo();
+        };
+        for (int k = 0; k < 2400; ++k) tick();
+        EXPECT_EQ(w.ledger().evaporated, 0) << "fed";
+        EXPECT_EQ(w.count(), 1);
+        const int64_t put = w.ledger().sourced;
+        EXPECT_EQ(w.totalUm(), put);
+        w.setSourceMm3s(96, 96, 0);
+        for (; r.dryTick < 48000 && w.totalUm() > 0; ++r.dryTick) {
+            tick();
+            if (r.dryTick == 4000) r.mid = w.stateHash();
+        }
+        EXPECT_EQ(w.totalUm(), 0);
+        EXPECT_EQ(w.ledger().evaporated, put);
+        EXPECT_EQ(w.count(), 1) << "the hold";
+        for (int k = 0; k < SiteConfig{}.dropHoldTicks + 10; ++k) tick();
+        EXPECT_EQ(w.count(), 0);
+        EXPECT_EQ(w.drops(), 1);
+        EXPECT_EQ(w.ledger().evaporated, put) << "the dropped site's part is kept";
+        r.end = w.stateHash();
+        r.log = w.changes();
+        return r;
+    };
+    JobSystem js4(4), js8(8);
+    const R a = run(nullptr), b = run(&js4), c = run(&js8);
+    std::printf("[ swe sites ] sheet: dry %d s after the source stopped, hash while drying %016llx\n", a.dryTick / 40, (unsigned long long)a.mid);
+    for (const R* r : { &b, &c }) {
+        EXPECT_EQ(r->mid, a.mid);
+        EXPECT_EQ(r->end, a.end);
+        EXPECT_EQ(r->dryTick, a.dryTick);
+        ExpectSameLog(a.log, r->log, r == &b ? "4 threads" : "8 threads");
     }
 }
 

@@ -3141,43 +3141,23 @@ static bool ReadRegion(const std::string& path, TerrainDeltasBuilder& b) {
     int32_t n = 0;
     bool ok = fread(magic, 1, 4, f) == 4 && fread(&n, 4, 1, f) == 1;
     long long fileSize = 0; { const long at = ftell(f); fseek(f, 0, SEEK_END); fileSize = ftell(f); fseek(f, at, SEEK_SET); }
-    // RGN3: run-length, deltas in 1/64 steps. RGN2 (run-length) and RGN1 (DEFLATE) stored 1/256
-    // steps: scaled down on load.
-    // RGN1-4 sit on the old 1 m lattice: their edits would land in the wrong place on the kVoxelSize one
-    // (a save-breaking change, 2026-11-12), so they are skipped.
+    // RGN5: run-length, deltas in 1/64 steps, + the placed-material channel. RGN1-4 sit on the old 1 m lattice: their edits
+    // would land in the wrong place on the kVoxelSize one (a save-breaking change, 2026-11-12), so they are skipped.
     if (ok && memcmp(magic, "RGN5", 4) != 0) { LOG_WARN("World", "%s: terrain edits on the old 1 m lattice, skipped\n", path.c_str()); fclose(f); return true; }
-    const bool v4 = ok && memcmp(magic, "RGN5", 4) == 0; // + the placed-material channel
-    const bool rle = ok && (v4 || memcmp(magic, "RGN3", 4) == 0 || memcmp(magic, "RGN2", 4) == 0);
-    const int legacy = ok && !v4 && memcmp(magic, "RGN3", 4) != 0 ? 4 : 1;
-    auto rescale = [legacy](DeltaChunk& c) { if (legacy > 1) for (int i = 0; i < DeltaChunk::kN; ++i) c.set(i, (int16_t)lroundf(c.get(i) / (float)legacy)); };
-    ok = ok && (rle || memcmp(magic, "RGN1", 4) == 0);
     std::vector<unsigned char> comp;
     for (int32_t i = 0; ok && i < n; ++i) {
         int32_t hdr[5] = {};
-        if (fread(hdr, 4, v4 ? 5 : 4, f) != (size_t)(v4 ? 5 : 4) || hdr[3] <= 0 || hdr[4] < 0) { ok = false; break; }
+        if (fread(hdr, 4, 5, f) != 5 || hdr[3] <= 0 || hdr[4] < 0) { ok = false; break; }
         if (!RegionSizesFit(hdr[3], hdr[4], fileSize - (long long)ftell(f))) { ok = false; break; } // (#3532)
         comp.resize((size_t)hdr[3]);
         if (fread(comp.data(), 1, comp.size(), f) != comp.size()) { ok = false; break; }
-        if (rle) {
-            auto chunk = std::make_shared<DeltaChunk>();
-            if (!DecodeChunk((const uint16_t*)comp.data(), comp.size() / 2, *chunk)) { ok = false; break; }
-            if (hdr[4] > 0) {
-                std::vector<unsigned char> mats((size_t)hdr[4]);
-                if (fread(mats.data(), 1, mats.size(), f) != mats.size() || !DecodeMaterials((const uint16_t*)mats.data(), mats.size() / 2, *chunk)) { ok = false; break; }
-            }
-            rescale(*chunk);
-            b.setChunk(TerrainDeltas::KeyOf(hdr[0], hdr[1], hdr[2]), chunk);
-            continue;
+        auto chunk = std::make_shared<DeltaChunk>();
+        if (!DecodeChunk((const uint16_t*)comp.data(), comp.size() / 2, *chunk)) { ok = false; break; }
+        if (hdr[4] > 0) {
+            std::vector<unsigned char> mats((size_t)hdr[4]);
+            if (fread(mats.data(), 1, mats.size(), f) != mats.size() || !DecodeMaterials((const uint16_t*)mats.data(), mats.size() / 2, *chunk)) { ok = false; break; }
         }
-        int size = 0;
-        unsigned char* raw = DecompressData(comp.data(), (int)comp.size(), &size);
-        if (raw && size == (int)(DeltaChunk::kN * sizeof(int16_t))) {
-            auto chunk = std::make_shared<DeltaChunk>();
-            for (int i = 0; i < DeltaChunk::kN; ++i) chunk->set(i, ((const int16_t*)raw)[i]);
-            rescale(*chunk);
-            b.setChunk(TerrainDeltas::KeyOf(hdr[0], hdr[1], hdr[2]), chunk);
-        } else ok = false;
-        if (raw) MemFree(raw);
+        b.setChunk(TerrainDeltas::KeyOf(hdr[0], hdr[1], hdr[2]), chunk);
     }
     fclose(f);
     return ok;

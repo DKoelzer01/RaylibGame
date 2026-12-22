@@ -100,4 +100,5 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 135 | feat/forge-net-1613 | #1613 | ForgeAction and ForgeState (NetMsg 83, 84): a joined player's anvil strokes replayed by the host, the forge session sent back to the player watching the anvil
 136 | building-station-parts-1275 | #1275 | station module part types in NetPart
 139 | ui/rpm-line-3949 | #3949 | MsgMachineView carries the rotation line: rotation, rpm, rotStatus, speedPercent, stressPercent (137 is #1279's, 138 #3391's)
-142 | feat/contraption-bearing-3839 | #3839 | the Bearing part type in NetPart (137, 138, 140, 141 are other branches')
+141 | feat/voice-transport-3134 | #3134 | VoiceChat (NetMsg 87): one Opus voice frame, unreliable, relayed by the host to players within 50 m (137, 138, 140 are other open PRs')
+142 | feat/contraption-bearing-3839 | #3839 | the Bearing part type in NetPart (137, 138, 140 are other branches'; 141 is #3134's)
