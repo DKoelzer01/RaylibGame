@@ -17,6 +17,7 @@
 #include "player.h"
 #include "ship.h"
 #include "audio.h"
+#include "playercues.h"
 #include "music.h"
 #include "particles.h"
 #include "gameui.h"
@@ -886,7 +887,7 @@ bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Invento
             }
             if (local) { QuestBook_Count("eat"); if (gSkillEvent) gSkillEvent("eat", 1.0, Vector3{}); } // (#919) Survival XP
             if (food.raw && GameRng_Int(0, 99) < 30) { survival.sickUntil = (float)SimTime() + 60.0f; if (local) GameUI_Toast("You feel sick: cook your meat"); }
-            if (local) Audio_Play(Sfx::Pickup, 0.5f, 0.8f);
+            if (local) PlayerCue_Play(PlayerCue::Eat);
             return true;
         }
         if (survival.food >= 98.0f) if (local) GameUI_Toast("You are full");
