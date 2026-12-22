@@ -616,6 +616,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (part < 0) { breakHeld = 0.0f; breakPart = -1; return; }
     breakAiming = true;
     if (!gPrimaryLatch.allows(in.down(Act::Primary))) { breakHeld = std::min(breakHeld, 0.0f); breakPart = -1; return; } // (#895: not after a break, until pressed again)
+    if (const Contraption* drive = Contraption_Find(body->netId, hitPlot->id, part); drive && drive->state != kContraptionIdle) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast("The drive is holding a moving load"); return; } // (#3839)
     if (PartUnbreakable(hitPlot->parts[part])) { breakHeld = 0.0f; breakPart = -1; if (in.hit(Act::Primary)) GameUI_Toast(GateLocked(hitPlot->parts[part]) ? "Locked: it needs a dungeon key" : hitPlot->parts[part].type == PartType::Lever ? "The lever will not come loose" : "The portcullis is too heavy to break: look for a lever"); return; } // (#1641) a vault door, a portcullis or a lever: not broken
     if (hitPlot != breakPlot || part != breakPart) { breakPlot = hitPlot; breakPart = part; breakHeld = std::max(breakHeld, 0.0f); }
     breakHeld += GameFrameTime();
@@ -1084,6 +1085,7 @@ PlayerInput Focus_StripRmb(const PlayerInput& in, bool casts) { PlayerInput out 
 PlayerInput Focus_FilterRmb(const PlayerInput& in) { return Focus_StripRmb(in, Focus_CastsRmb()); }
 
 void Machine_Update(Scene& world, const PlayerInput& in) {
+    if (!gContraptionNotice) gContraptionNotice = [](const char* text) { GameUI_Toast(text); }; // (#3839)
     MachineInteract(world, in);
     // (#1429 PR 5) The wrench's ghost: the controller last aimed at with the wrench held, until the wrench is put away.
     if (Hotbar_Slot(Hotbar_Selected()) != "wrench") wrenchGhostOn = false;
@@ -1103,6 +1105,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
     if (machineAimPinned) return; // (#1796) a scenario pinned the aim: it lasts until BuildTool_TestAimClear()
     machineAim = MachineAim{};
     farmAim = FarmAim{};
+    Machines_ClearForgeCursor(); // (#5123) set again below while a session's anvil is aimed
     Planetoid* body = player.nearest;
     if (!body || player.flyMode) return;
     Vector3 dir, ld; DVec3 lo;
@@ -1237,21 +1240,25 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Audio_Play(Sfx::Pickup, 0.4f, open ? 0.8f : 0.6f);
         return;
     }
-    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) assembles the body around this anchor, or releases it. Local only (#3839): no net message
+    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) registers it as a drive, or releases it. Local only until slice (c)
         if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
         Planetoid* pb = Planetoid::find(machineAim.body);
         Plot* pp = pb && pb->plots ? pb->plots->byId(machineAim.plot) : nullptr;
         if (!pp || machineAim.part >= (int)pp->parts.size() || pp->parts[machineAim.part].type != PartType::Piston) return;
-        Contraption c;
-        bool registered = false;
-        for (const Contraption& reg : Contraption_All())
-            if (reg.netId == pb->netId && reg.plotId == pp->id && reg.anchor == machineAim.part) { c = reg; registered = true; break; }
-        if (registered) {
+        if (const Contraption* reg = Contraption_Find(pb->netId, pp->id, machineAim.part)) {
+            if (reg->state != kContraptionIdle) { GameUI_Toast("The drive is holding a moving load"); return; }
+            if (reg->progress != 0) { GameUI_Toast("The drive is extended: cut its power and let it come back first"); return; }
+            Contraption c = *reg;
             Contraption_Disassemble(*pp, c);
             GameUI_Toast("Released");
-        } else if (Contraption_Assemble(*pp, pb->netId, machineAim.part, { 1 }, c)) {
-            GameUI_Toast(TextFormat("Assembled: %d parts", (int)c.parts.size()));
+            return;
         }
+        if (gNetRole != NetRole::Offline) { GameUI_Toast("Moving contraptions don't work in multiplayer yet"); return; }
+        if (pb->vehicle || pb->ringRock >= 0) { GameUI_Toast("The ground here is too loose for a drive"); return; }
+        Contraption c;
+        const char* why = nullptr;
+        if (Contraption_Assemble(*pp, pb->netId, machineAim.part, c, &why)) GameUI_Toast("Drive engaged: power moves the load");
+        else GameUI_Toast(why ? why : "Nothing to move");
         return;
     }
     if (machineAim.type == PartType::RuinCache) { // (#2072) hold E (kCacheHoldSeconds) to open it; letting go or looking away starts over
@@ -1306,7 +1313,8 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         return;
     }
     // (#1613 slice 3) a head's forge session is the player's to play (forgeplay.cpp): RMB is one stroke at the cursor
-    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary))) return;
+    const ForgeAimRay forgeAim{ lo, ld }; // (#5123)
+    if (machineAim.type == PartType::Anvil && !buildTool.active && ForgePlay_Update(machineAim.body, machineAim.plot, machineAim.part, BuildTool_IsHammer(terrainTool.heldTool), in.hit(Act::Secondary), in.down(Act::Secondary), &forgeAim)) return;
     if (machineAim.type == PartType::Anvil && !buildTool.active && in.down(Act::Secondary) && BuildTool_IsHammer(terrainTool.heldTool)) { // (#1271 L2) hold RMB to hammer
         static double nextStrike = 0.0, nextHint = 0.0;
         if (GetTime() < nextStrike) return;
