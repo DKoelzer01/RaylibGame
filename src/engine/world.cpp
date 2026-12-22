@@ -3022,7 +3022,8 @@ static std::string gErosionCacheOverride;
 void SetWorldSavePath(const char* path) { SAVE_PATH_STR = path; gErosionCacheOverride.clear(); }
 const char* WorldSavePath() { return SAVE_PATH_STR.c_str(); }
 void SetErosionCachePath(const char* path) { gErosionCacheOverride = path ? path : ""; }
-std::string ErosionCachePath() { return gErosionCacheOverride.empty() ? SAVE_PATH_STR + ".erosion" : gErosionCacheOverride; }
+// SCRATCH (falls census, not for staging): RAYLIBGAME_CENSUS_BAKE reuses a kept bake (its key checks still decide).
+std::string ErosionCachePath() { if (const char* e = getenv("RAYLIBGAME_CENSUS_BAKE")) return e; return gErosionCacheOverride.empty() ? SAVE_PATH_STR + ".erosion" : gErosionCacheOverride; }
 static bool ErosionCacheOverridden() { return !gErosionCacheOverride.empty(); }
 std::string JoinedErosionCachePath(const std::string& dir, unsigned seed, const std::string& worldgen, const std::vector<std::string>& bodies, const std::string& legacy) {
     uint64_t h = 1469598103934665603ull; // FNV-1a over each string and a separator
