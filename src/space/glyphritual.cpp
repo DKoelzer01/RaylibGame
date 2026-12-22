@@ -329,13 +329,19 @@ TEST(GlyphWire, QuantiseStaysInTheMessageBounds) {
 }
 
 // The drawing as GlyphRecorder keeps it from a mouse moving in steps of `stepPx` along the synthesised strokes; a
-// stroke too long for the recorder's point cap is drawn with longer steps, so none is cut off.
+// stroke too long for the recorder's point cap is drawn with just long enough steps to fill it, so none is cut off.
 static std::vector<Stroke> Recorded(const std::vector<Stroke>& path, float stepPx) {
     GlyphRecorder rec;
     for (const Stroke& s : path) {
         float length = 0.0f;
         for (size_t i = 1; i < s.size(); ++i) length += Vector2Distance(s[i - 1], s[i]);
-        const float step = std::max(stepPx, length / (kGlyphMaxPointsPerStroke - (float)s.size()));
+        const auto points = [&](float step) {
+            int n = 1;
+            for (size_t i = 1; i < s.size(); ++i) n += std::max(1, (int)(Vector2Distance(s[i - 1], s[i]) / step));
+            return n;
+        };
+        float step = stepPx;
+        while (points(step) >= kGlyphMaxPointsPerStroke && step < length) step *= 1.02f;
         rec.Begin();
         for (size_t i = 0; i < s.size(); ++i) {
             const Vector2 a = s[i ? i - 1 : 0], b = s[i];
@@ -356,7 +362,7 @@ TEST(GlyphWire, QuantisedReadsAsTheRawDrawing) {
     const auto& mods = ModifierSigns();
     for (size_t i = 0; i < SigilSigns().size(); ++i)
         for (int seed = 1; seed <= 4; ++seed)
-            for (const float radius : { 60.0f, 170.0f, 500.0f })
+            for (const float radius : { 60.0f, 170.0f, 500.0f, 700.0f })
                 for (const float stepPx : { 2.1f, 12.0f }) {
                     std::mt19937 rng((unsigned)(i * 100 + seed));
                     const std::string& sigil = SigilSigns()[i];
