@@ -632,6 +632,9 @@ double QuestBook_MadeCap(const std::string& item) {
 }
 void QuestBook_NoteMade(const std::string& item, double n) {
     if (n <= 0.0) return;
+    // (#3771) a7/a8: a jar filled (the mana siphon), a draught brewed (the cauldron). AtLeast: a met count never changes again.
+    if (item.rfind("jar_", 0) == 0) QuestBook_AtLeast("arcane_jar", 1.0);
+    else if (item.rfind("potion_", 0) == 0) QuestBook_AtLeast("arcane_brew", 1.0);
     const double cap = QuestBook_MadeCap(item);
     double& m = Q().made[item];
     if (m < cap) m = std::min(cap, m + n);
