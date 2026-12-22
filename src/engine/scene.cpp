@@ -185,6 +185,8 @@ extern "C" {
     extern PfnGetIntegerv glad_glGetIntegerv;
     typedef void (*PfnDepthFunc)(unsigned int);
     extern PfnDepthFunc glad_glDepthFunc;
+    typedef void (*PfnDepthRange)(double, double);
+    extern PfnDepthRange glad_glDepthRange; // (#4884) the late sky dome
 }
 // Hand the queued commands to the GPU now (pass boundaries): without this the driver held the whole frame
 // until the swap, so the GPU only started once the CPU had finished submitting, and CPU and GPU ran one
@@ -1234,7 +1236,9 @@ void Scene::drawScene(int gamestate) {
             for (Object* o : farBodies) o->drawTransparent(ctx);
             rlEnableBackfaceCulling();
             EndWaterStencil();
-            if (drawFarExtra) drawFarExtra(ctx); // translucent ring band, depth-tested against the far bodies
+            // Translucent ring band, depth-tested against the far bodies. It writes no depth, so with the late dome (#4884) it is
+            // drawn after the dome instead, or the dome would blend over it.
+            if (drawFarExtra && !skyLate) drawFarExtra(ctx);
             if (!revZ) {
                 EndMode3D();
                 ClearDepthBuffer();
@@ -1374,18 +1378,26 @@ void Scene::drawScene(int gamestate) {
         }
         GpuTimer_Mark("grass");
         KickGpu();
-        if (skyLate) {   // (#4884) reverse-Z: the dome sits at depth 0, so GEQUAL keeps it to the pixels nothing opaque covered
+        // (#4884) The dome is a cube a few metres from the camera (skybox.vs), so the late draw pins its depth to the far
+        // plane (0 in reverse-Z) with the depth range: GEQUAL then keeps it to the pixels nothing opaque wrote depth to.
+        if (skyLate) {
             int prevFunc = 0x0201; // GL_LESS, only if the query is missing
             if (glad_glGetIntegerv) glad_glGetIntegerv(0x0B74, &prevFunc); // GL_DEPTH_FUNC
             glad_glDepthFunc(0x0206); // GL_GEQUAL
             rlDisableBackfaceCulling();
             rlDisableDepthMask();
+            glad_glDepthRange(0.0, 0.0);
             drawDome();
+            glad_glDepthRange(0.0, 1.0);
             rlEnableBackfaceCulling();
             rlEnableDepthMask();
             glad_glDepthFunc((unsigned int)prevFunc);
             Profiler_Counter("loc lookups: sky", skyLocs);
-            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky still measures it
+            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky measures it without the ring band
+            if (drawFarExtra && (!farBodies.empty() || farExtra)) {
+                drawFarExtra(ctx); // the ring band, over the sky as before
+                GpuTimer_Mark("far"); // charged to gpu:far, as with the switch off (same-named segments add up)
+            }
             KickGpu();
         }
 
