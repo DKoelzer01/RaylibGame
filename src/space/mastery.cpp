@@ -1,6 +1,7 @@
 #include "mastery.h"
 
 #include <algorithm>
+#include <cmath>
 
 int Mastery_Rank(const MasteryState& s, const std::string& key) {
     auto it = s.rank.find(key);
@@ -16,7 +17,7 @@ double Mastery_Progress(const MasteryState& s, const std::string& key) {
 
 void Mastery_AddUse(MasteryState& s, const std::string& key, double amount) {
     const int r = Mastery_Rank(s, key);
-    if (!(amount > 0.0) || r >= kMasteryMaxRank) return; // also drops NaN
+    if (!std::isfinite(amount) || amount <= 0.0 || r >= kMasteryMaxRank) return; // an infinite amount must not fill the bar
     double& have = s.xp[key];
     have = std::min(have + amount, kMasteryBar[r]);
 }
@@ -45,6 +46,7 @@ int Mastery_RingLimit(const MasteryState& s, const std::string& key, int tierCap
 // ---- Unit tests (#3808 step 3): the bar, the trial gate, the top rank, strain and rings ----
 #include <cmath>
 #include <gtest/gtest.h>
+#include <limits>
 
 TEST(Mastery, UseFillsTheBarAndStops) {
     MasteryState s;
@@ -71,15 +73,26 @@ TEST(Mastery, ConfirmsOneRankAtATimeUpToTheTop) {
     Mastery_AddUse(s, "aspect:fire", 1e9);
     EXPECT_FALSE(Mastery_CanConfirm(s, "aspect:fire"));
     EXPECT_DOUBLE_EQ(Mastery_Progress(s, "aspect:fire"), 1.0);
+    EXPECT_EQ(s.xp.count("aspect:fire"), 0u) << "no bar past the top rank";
     EXPECT_EQ(Mastery_Rank(s, "aspect:fire"), kMasteryMaxRank);
 }
 
-TEST(Mastery, IgnoresZeroNegativeAndNanUse) {
+TEST(Mastery, IgnoresZeroNegativeAndNonFiniteUse) {
     MasteryState s;
     Mastery_AddUse(s, "verb:push", 0.0);
     Mastery_AddUse(s, "verb:push", -5.0);
     Mastery_AddUse(s, "verb:push", std::nan(""));
+    Mastery_AddUse(s, "verb:push", std::numeric_limits<double>::infinity());
     EXPECT_TRUE(s.xp.empty());
+}
+
+TEST(Mastery, StoredRankOutOfBoundsIsClamped) {
+    MasteryState s;
+    s.rank["verb:bind"] = -3;
+    EXPECT_EQ(Mastery_Rank(s, "verb:bind"), 0);
+    s.rank["verb:bind"] = 99;
+    EXPECT_EQ(Mastery_Rank(s, "verb:bind"), kMasteryMaxRank);
+    EXPECT_FALSE(Mastery_CanConfirm(s, "verb:bind"));
 }
 
 TEST(Mastery, RanksCutStrainAndAddRings) {
@@ -90,6 +103,7 @@ TEST(Mastery, RanksCutStrainAndAddRings) {
         s.rank["verb:ward"] = r;
         EXPECT_NEAR(Mastery_StrainScale(s, "verb:ward"), scale[r], 1e-6f) << r;
         EXPECT_EQ(Mastery_RingLimit(s, "verb:ward", 1), rings[r]) << r;
+        EXPECT_EQ(Mastery_RingLimit(s, "verb:ward", 3), rings[r] + 2) << r;
     }
 }
 #endif
