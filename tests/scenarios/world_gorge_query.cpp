@@ -326,11 +326,41 @@ SCENARIO("world/gorge-rank2") {
                    lb, lb, r, at(0.6f * r, 0, 0), at(0.6f * r, 0, 1), at(1.6f * r, 0, 0), at(1.6f * r, 0, 1), pool, line);
             for (int on = 0; on < 2; ++on) {
                 gGorgeWalls = on == 1;
+                const Gorge g20 = Measure(*c.field, *net, f, false);
                 printf("gorge: FULL ");
-                Print(on ? "ON20" : "OFF20", (int)i + 1, Measure(*c.field, *net, f, true));
+                Print(on ? "ON20" : "OFF20", (int)i + 1, g20);
+            }
+            // The real channels near the lip (a straight line leaves a bending river): the pool walls alone, then the whole switch.
+            for (int whole = 0; whole < 2; ++whole) {
+                float most = 0; Vector3 where = f.lip; int n = 0;
+                net->forEachLink([&](const RiverNetwork::Link& l) {
+                    const Vector3 mid = Vector3Normalize(Vector3Lerp(l.a, l.b, 0.5f));
+                    if (l.inLake || Vector3Distance(mid, f.lip) * R > 100.0f) return;
+                    for (int k = 0; k <= 16; ++k) {
+                        const float u = k / 16.0f;
+                        const Vector3 m = Vector3Lerp(l.a, l.b, u);
+                        const Vector3 across = Vector3Normalize(Vector3CrossProduct(m, Vector3Subtract(l.b, l.a)));
+                        const float half = 0.5f * (l.wa + (l.wb - l.wa) * u);
+                        for (float x : { -1.0f, -0.5f, 0.0f, 0.5f, 1.0f }) {
+                            const Vector3 d = Vector3Normalize(Vector3Add(m, Vector3Scale(across, x * half)));
+                            float h[2];
+                            for (int on = 0; on < 2; ++on) {
+                                gGorgeWalls = whole ? on == 1 : true;
+                                gGorgePool = whole ? true : on == 1;
+                                h[on] = c.field->elevation(d, 0.0f);
+                            }
+                            ++n;
+                            if (fabsf(h[1] - h[0]) > most) { most = fabsf(h[1] - h[0]); where = d; }
+                        }
+                    }
+                });
+                gGorgePool = true;
+                printf("gorge: WATER %zu links within 100 m, %s: %d points, most change %.3f m at %.0f m from the lip\n", i + 1,
+                       whole ? "whole switch" : "pool walls alone", n, most, Vector3Distance(where, f.lip) * R);
             }
             fflush(stdout);
         }
+        if (!getenv("GORGE_ALL")) { gGorgeWalls = was; return true; }
         // Every fall's pool edge: rim..rim + 20 m past the lip, every 10 degrees and 1 m; off against on.
         {
             std::vector<float> most(falls.size(), 0.0f), mostPool(falls.size(), 0.0f);

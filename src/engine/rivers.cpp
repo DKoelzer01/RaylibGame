@@ -2222,7 +2222,8 @@ TEST(Rivers, PoolWallsLeaveWaterWhereItWas) {
         return 80.0f + 60.0f * d.y * d.y + 15.0f * sinf(27.0f * d.x) * sinf(31.0f * d.y + 1.0f) * sinf(29.0f * d.z + 2.0f) - 30.0f
              + 200.0f * (d.x > 0.0f ? 1.0f : 0.0f) - 500.0f * std::max(0.0f, -0.2f - d.y);
     };
-    PlanetErosion b; const ErosionParams p;
+    PlanetErosion b; ErosionParams p;
+    p.k = 0.0f; p.uplift = 0.0f; p.talusSoft = p.talusHard = 100.0f; p.hillslope = 0.0f; p.glacial = 0.0f; p.wind = 0.0f; // the scarp stays
     b.build(height, R, 5u, p, 2);
     ASSERT_TRUE(b.ready());
     RiverNetwork::Params params;
