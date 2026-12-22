@@ -51,6 +51,7 @@
 #include "player.h"
 #include "inventory.h"
 #include "machinetiers.h"
+#include "forgeplay.h"
 #include "gameui.h"
 #include "helpmanual.h"
 #include "gamesave.h"
@@ -15186,7 +15187,7 @@ int main(int argc, char** argv)
                 if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { TerrainTool_DrawHUD(); Fishing_DrawHUD(); }
                 GameUI_DrawHUD(world);
                 Survival_DrawHUD();
-                Objectives_DrawHUD();
+                if (!ForgePlay_TookTopLeft()) Objectives_DrawHUD(); // (a small window's forge panel is where the quests are)
                 if (!Rocket_Boarded()) Nav_DrawHUD(world);
                 GameUI_DrawHudArrange(); // (#575)
                 }

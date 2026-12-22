@@ -12,7 +12,7 @@
 #include "forge.h"
 
 constexpr int kForgeStrokeKinds = 5; // Flatten, Draw, Upset, Punch, Reheat
-constexpr int kHudCell = 26, kHudTop = 58, kHudBelow = 146, kHudRightMargin = 40; // the grid's HUD layout (px)
+constexpr int kHudCell = 26; // the grid's cell on the HUD (px; the panel around it: forgehud.h)
 constexpr int kQuickForgeWear = 6; // GUESS: the strokes' hammer wear a Quick forge charges (the design comment does not pin it)
 
 struct ForgePlayState {
@@ -32,3 +32,5 @@ int ForgePlay_SkillCap(int smithingLevel);                // what the player's S
 bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown);
 // The grid and its readouts at the right of the screen, while the aimed anvil has a session.
 void ForgePlay_Draw(uint64_t body, uint32_t plot, int part);
+// True once after a ForgePlay_Draw whose panel went to the left edge (a small window): the quest tracker stays hidden that frame.
+bool ForgePlay_TookTopLeft();

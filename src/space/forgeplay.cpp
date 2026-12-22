@@ -2,15 +2,19 @@
 #include "buildtool.h"
 #include "composed.h"
 #include "factory.h"
+#include "forgehud.h"
 #include "gameui.h"
 #include "machineact.h"
+#include "navigation.h"
 #include "net.h"
 #include "playersession.h"
 #include "skills.h"
 #include "terraintool.h"
 #include <raylib.h>
 #include <algorithm>
+#include <string>
 #include <tuple>
+#include <vector>
 
 void ForgePlay_Step(ForgePlayState& s, int dx, int dy) {
     s.cx = std::clamp(s.cx + dx, 0, kForgeW - 1);
@@ -37,6 +41,7 @@ int ForgePlay_SkillCap(int smithingLevel) { return Skills_SmithingCap(smithingLe
 namespace {
 ForgePlayState state;
 std::tuple<uint64_t, uint32_t, int> stateFor{ 0, 0, -1 };
+bool tookTopLeft = false;
 }
 
 bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown) {
@@ -73,20 +78,30 @@ bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, b
     return rmbDown || rmbPressed; // the click is the stroke's, not the old hold-RMB strike's (#1716)
 }
 
+bool ForgePlay_TookTopLeft() { const bool took = tookTopLeft; tookTopLeft = false; return took; }
+
 void ForgePlay_Draw(uint64_t body, uint32_t plot, int part) {
     Factory::ForgeSessionView v;
     if (!Factory::ForgeSession(body, plot, part, v) || !v.pattern) return;
     constexpr int cell = kHudCell;
     const int w = kForgeW * cell, h = kForgeH * cell;
-    const int x0 = GetScreenWidth() - w - kHudRightMargin, y0 = GetScreenHeight() / 2 - h / 2;
-    DrawRectangle(x0 - 12, y0 - kHudTop, w + 24, h + kHudBelow, Fade(BLACK, 0.6f));
     const int cap = std::min(v.anvilCap, Factory::SmithingSkillCap());
     const int q = Forge_Quality(v.state, *v.pattern, v.anvilCap, Factory::SmithingSkillCap());
-    DrawText(TextFormat("Forging: %s   now %d%% %s (cap %d%%)", v.pattern->id.c_str(), q, Forge_Grade(q), cap), x0, y0 - 50, 16, SKYBLUE);
+    const std::string title = std::string("Forging: ") + v.pattern->id;
+    const std::string quality = TextFormat("now %d%% %s (cap %d%%)", q, Forge_Grade(q), cap);
+    const int panelW = ForgeHud_PanelWidth(std::max(MeasureText(title.c_str(), 16), MeasureText(quality.c_str(), 16)));
+    Rectangle column{}; // the minimap and its caption
+    if (Nav_MinimapShown()) column = ForgeHud_Union(Nav_MinimapRect(), GameUI_MapCaptionRect());
+    const Rectangle panel = ForgeHud_PanelRect((float)GetScreenWidth(), (float)GetScreenHeight(), (float)panelW, (float)kForgeHudH, column);
+    tookTopLeft = panel.x <= kForgeHudEdge;
+    const int x0 = (int)panel.x + kForgeHudPad, y0 = (int)panel.y + kForgeHudTop;
+    DrawRectangleRec(panel, Fade(BLACK, 0.6f));
+    DrawText(title.c_str(), x0, y0 - 58, 16, SKYBLUE);
+    DrawText(quality.c_str(), x0, y0 - 40, 16, SKYBLUE);
     const float heat = v.state.heat / (float)kForgeHeatFull;
-    DrawRectangle(x0, y0 - 26, w, 8, Fade(RAYWHITE, 0.2f));
-    DrawRectangle(x0, y0 - 26, (int)(w * heat), 8, v.state.heat < kForgeWorkingHeat ? Color{ 120, 130, 160, 255 } : Color{ 255, (unsigned char)(120 + 100 * heat), 40, 255 });
-    DrawRectangle(x0 + w * kForgeWorkingHeat / kForgeHeatFull - 1, y0 - 28, 2, 12, RAYWHITE); // under it nothing moves: Reheat
+    DrawRectangle(x0, y0 - 18, w, 8, Fade(RAYWHITE, 0.2f));
+    DrawRectangle(x0, y0 - 18, (int)(w * heat), 8, v.state.heat < kForgeWorkingHeat ? Color{ 120, 130, 160, 255 } : Color{ 255, (unsigned char)(120 + 100 * heat), 40, 255 });
+    DrawRectangle(x0 + w * kForgeWorkingHeat / kForgeHeatFull - 1, y0 - 20, 2, 12, RAYWHITE); // under it nothing moves: Reheat
     for (int y = 0; y < kForgeH; ++y) for (int x = 0; x < kForgeW; ++x) {
         const int i = y * kForgeW + x, cur = v.state.h[i], want = v.pattern->h[i];
         const int px = x0 + x * cell, py = y0 + y * cell;
@@ -96,10 +111,20 @@ void ForgePlay_Draw(uint64_t body, uint32_t plot, int part) {
         if (x == state.cx && y == state.cy) DrawRectangleLinesEx(Rectangle{ (float)px, (float)py, (float)cell - 1, (float)cell - 1 }, 2.0f, YELLOW);
     }
     const char* dir = state.dx > 0 ? "east" : state.dx < 0 ? "west" : state.dy > 0 ? "south" : "north";
+    // The two text lines under the grid are collected here, not drawn: each is wrapped to the panel. (The lambda shadows
+    // raylib's DrawText on purpose, so the calls below read as before: #5358 edits one of them.)
+    struct Row { std::string text; int size; Color colour; };
+    std::vector<Row> rows;
+    const auto DrawText = [&](const char* text, int, int, int size, Color colour) {
+        for (std::string& r : ForgeHud_Wrap(text, panelW - 2 * kForgeHudPad, [size](const std::string& t) { return MeasureText(t.c_str(), size); }))
+            rows.push_back({ std::move(r), size, colour });
+    };
     DrawText(v.quick ? TextFormat("QUICK FORGE: one strike makes it at %d%% (Insert: off)", Forge_QuickQuality())
                      : TextFormat("stroke: %s%s%s   strokes %d   waste %d", ForgePlay_StrokeName(state.stroke), state.stroke == ForgeStroke::Draw ? " to the " : "", state.stroke == ForgeStroke::Draw ? dir : "", v.state.strokes, v.state.waste),
              x0, y0 + h + 8, 16, RAYWHITE);
     DrawText("numpad 8 4 6 2 cursor   RMB stroke   PgUp/PgDn stroke type   End done   Insert quick forge", x0, y0 + h + 32, 12, Fade(RAYWHITE, 0.7f));
+    int y = y0 + h + 8;
+    for (const Row& r : rows) { ::DrawText(r.text.c_str(), x0, y, r.size, r.colour); y += r.size + 4; }
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS

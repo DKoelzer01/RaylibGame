@@ -96,6 +96,8 @@ float GameUI_Scale() {
 }
 // (#925, the user: the 2x HUD "crowds the screen") The HUD outside the game window keeps the pre-#891 size: the screen's
 // height over 1080 p times the Interface size setting, half the menus' scale (the pinned quests too).
+static Rectangle mapCaption{};
+Rectangle GameUI_MapCaptionRect() { return mapCaption; }
 float GameUI_HudScale() {
     return std::clamp(GetScreenHeight() / 1080.0f, 0.6f, 2.0f) * (settings.uiScale > 0.0f ? settings.uiScale : 1.0f);
 }
@@ -2771,7 +2773,8 @@ void GameUI_DrawHUD(Scene& world) {
         const float defRight = kDef.hudPos[kHudMinimap][0] * w + 104.0f, defBottom = kDef.hudPos[kHudMinimap][1] * GetScreenHeight() + 104.0f;
         const int capRight = (int)(mmr.x + mmr.width - defRight) + w - 20;
         int ly = (int)(mmr.y + mmr.height - defBottom) + 384; // the minimap and its scale line end at ~372 by default
-        const int lfs = (int)(16 * GameUI_HudScale()); auto line = [&](const char* t, Color c) { DrawText(t, capRight - MeasureText(t, lfs), ly, lfs, c); ly += lfs + 4; }; // (#891: at the scale) // right-aligned with the minimap
+        const int capTop = ly; int capLeft = capRight;
+        const int lfs = (int)(16 * GameUI_HudScale()); auto line = [&](const char* t, Color c) { const int x = capRight - MeasureText(t, lfs); capLeft = std::min(capLeft, x); DrawText(t, x, ly, lfs, c); ly += lfs + 4; }; // (#891: at the scale) // right-aligned with the minimap
         bool rotate = false;
         Planetoid* ref = player.nearest ? player.nearest : player.flyReference(world, rotate);
         const DVec3 local = ref ? ref->toLocalD(player.position) : DVec3{};
@@ -2795,6 +2798,7 @@ void GameUI_DrawHUD(Scene& world) {
             const int sfs = (int)(12 * GameUI_HudScale());
             const std::string paren = std::string(" (") + btype + ")";
             const int vw = MeasureText(variant, lfs), x = capRight - vw - 6 - MeasureText(paren.c_str(), sfs);
+            capLeft = std::min(capLeft, x);
             DrawText(variant, x, ly, lfs, Fade(RAYWHITE, 0.8f));
             DrawText(paren.c_str(), x + vw + 6, ly + (lfs - sfs), sfs, Fade(RAYWHITE, 0.8f)); // bottom-aligned with the caption size
             ly += lfs + 4;
@@ -2809,6 +2813,7 @@ void GameUI_DrawHUD(Scene& world) {
         }
         if (player.jetpackAccel > 0.0f) // only with a jetpack: nothing else uses them (#531)
             line(TextFormat("dampeners %s (B)", player.dampeners ? "on" : "off"), player.dampeners ? RAYWHITE : ORANGE);
+        mapCaption = { (float)capLeft, (float)capTop, (float)(capRight - capLeft), (float)(ly - capTop) };
     }
     DrawHudToast();
 }
