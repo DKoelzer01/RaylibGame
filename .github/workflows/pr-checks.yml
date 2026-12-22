@@ -376,6 +376,7 @@ jobs:
         with:
           name: nogl-scenarios-${{ matrix.shard }}
           path: build/nogl-out
+          overwrite: true
           retention-days: 5
 
   ok:
