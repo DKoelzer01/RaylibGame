@@ -1,6 +1,6 @@
 ---
 id: lighting.creatures-brain
-title: Creatures: data rows, the pure brain, and animals.cpp
+title: "Creatures: data rows, the pure brain, and animals.cpp"
 kind: subsystem
 area: lighting
 topics: [creatures, ai, data, factions]
@@ -39,6 +39,8 @@ Row features include ceiling drop, groups, thrower, thief, ranged dart, split, c
 **Budget ruling:** 200 active within 300 m, 30 engaged, 2 ms mean (`lighting.decision-gameplay-rulings`).
 
 **Do not:** put world queries in `Brain_Step` (add a `BrainInput` field instead); change a default in `CreatureSpec` without checking the rows that rely on it. The header comment of animals.h still calls animals "placeholder coloured boxes": stale.
+
+**Pathfinder from other files.** The A* search (`PathBegin`, `PathStep`) is in animals.cpp's anonymous namespace, so an `extern` declaration compiles and fails to link: use the `Animals_Path*` wrappers (animals.h). There is one search at a time, shared by all callers (lighting.gotcha-one-path-search).
 
 **Mind level (#3280).** `creatures.txt` `mind=beast|instinct|cunning1|cunning2|intelligent`: `Creatures_ParseLine` sets `CreatureSpec::mind` from the key, else cunning2 when cunning>0 on ANY difficulty (`cunning@normal=` counts), else beast; a hand-built `CreatureSpec{}` defaults to cunning2; `mind@<difficulty>=` is rejected. `Move_Weights` clamps effective cunning to `Mind_CunningCap` (0,0,0.6,1,1); `Brain_Moves` passes `Mind_Senses` and `Mind_Memory` (beast: zeroed `FightMemory`). Own-hit efficacy: `FightMemory::efficacy`, `Move_NoteHit`, consideration under `mt_efflow` 0.3. Difficulty features: `lighting.mind-difficulty`. Gotchas: a `Move_Weights` test with `lastSwing=-1e9` at now=100 gets the calm bonus x1.3 on light/heavy: set `lastSwing=now`. The gym needs `--gym` as argv[1], else the full build starts and a sandbox run times out silently; a fixed-seed `--gym-trace` md5 is a cheap picks-identical check.
 
