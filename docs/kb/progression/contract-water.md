@@ -1,6 +1,6 @@
 ---
 id: progression.contract-water
-title: Where the factory meets water: tanks, pumps, pipes, wheels
+title: "Where the factory meets water: tanks, pumps, pipes, wheels"
 kind: contract
 area: progression
 areas: [progression, water]
