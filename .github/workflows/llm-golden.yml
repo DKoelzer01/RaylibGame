@@ -6,7 +6,9 @@ name: LLM golden (real weights)
 
 on:
   schedule:
-    - cron: "30 11 * * *" # 11:30 UTC, after the self-hosted nightly (05:00 UTC); runs the default branch (staging)
+    # 11:30 UTC, after the self-hosted nightly (05:00 UTC); runs the default branch (staging). Skips Thursdays (4): the
+    # weekly regression (starts 05:00 UTC, shards may start up to 13:00 UTC) still needs the cpu runners then.
+    - cron: "30 11 * * 0-3,5,6"
   workflow_dispatch:
 
 permissions:
