@@ -46,8 +46,7 @@ void PlanetErosion::computeRetreat(const StrataFn& strata, int threads) {
 
     // The cap over a floor in one column: the lowest resistant bed whose top stands kMinDrop or more over the floor and
     // whose base is under the ground h. speed: how fast that scarp moves back.
-    auto capAt = [&](Vector3 dv, float h, float floorH, float& speed) {
-        const StrataColumn col = strata(dv, h / scale);
+    auto capIn = [&](const StrataColumn& col, float h, float floorH, float& speed) {
         if (col.province == 1) return false; // granite cores keep the bake's shape (as cliffFace)
         float z = (floorH + kMinDrop) / scale;
         for (int k = 0; k < 24 && z * scale < h; ++k) {
@@ -75,7 +74,8 @@ void PlanetErosion::computeRetreat(const StrataFn& strata, int threads) {
             if (area <= 0.0f || keep[g]) continue;
             const float h = flowHeight(g);
             const int r = flowReceiver(g);
-            const bool lip = r >= 0 && h - flowHeight(r) >= kLipDrop;
+            const float fall = r >= 0 ? h - flowHeight(r) : 0.0f;
+            const bool lip = fall >= kLipDrop && fall <= kMaxDrop; // a higher step is not one bed's face
             const float floorH = lip ? flowHeight(r) : h;
             if (floorH < 2.0f) continue;
             flowNeighbours(g, nb);
@@ -83,7 +83,8 @@ void PlanetErosion::computeRetreat(const StrataFn& strata, int threads) {
             for (int o : nb) if (o >= 0 && flowArea(o) <= 0.0f && flowHeight(o) - floorH > rise) { rise = flowHeight(o) - floorH; high = o; }
             if (high < 0 || (!lip && rise < kWallRise)) continue;
             float speed = 1.0f;
-            if (!capAt(flowDir(high), flowHeight(high), floorH, speed)) continue;
+            const float hh = flowHeight(high);
+            if (!capIn(strata(flowDir(high), hh / scale), hh, floorH, speed)) continue;
             const float reach = kReach0 * det::Powf(area / kFlowArea0, 0.25f) * (lip ? 1.0f : kWallShare);
             seeds[g] = { std::min(reach, kMaxReach), floorH };
         }
@@ -105,6 +106,9 @@ void PlanetErosion::computeRetreat(const StrataFn& strata, int threads) {
     };
     for (int g = 0; g < G; ++g) if (seeds[g].reach > 0.0f) set(g, { -seeds[g].reach, -seeds[g].reach, seeds[g].floor, 1.0f, g });
     std::vector<uint8_t> done((size_t)G, 0);
+    // A cell's column is looked up once (it is asked for by up to 8 neighbours; the biome rules behind it are the cost).
+    std::vector<int32_t> colSlot((size_t)G, -1);
+    std::vector<StrataColumn> cols;
     int nb[8];
     while (!heap.empty() && !PlanetErosion_Aborted()) {
         const float value = heap.top().first;
@@ -123,7 +127,8 @@ void PlanetErosion::computeRetreat(const StrataFn& strata, int threads) {
             if (drop < kMinDrop || drop > kMaxDrop) continue;
             if (flowArea(o) > 0.0f) continue; // a stream over the head keeps its ground and falls over the line
             float speed = 1.0f;
-            if (!capAt(flowDir(o), h, at.floor, speed)) continue;
+            if (colSlot[o] < 0) { colSlot[o] = (int32_t)cols.size(); cols.push_back(strata(flowDir(o), h / scale)); }
+            if (!capIn(cols[colSlot[o]], h, at.floor, speed)) continue;
             const float dist = Vector3Distance(flowDir(o), src) * R;
             set(o, { at.start + dist / speed, at.start, at.floor, speed, at.from });
         }
@@ -133,7 +138,8 @@ void PlanetErosion::computeRetreat(const StrataFn& strata, int threads) {
     retreat.reserve(cells.size());
     for (int g : cells) {
         const Node& nd = nodes[slot[g]];
-        const float d = std::clamp(-nd.value * nd.speed, -50.0f, 30000.0f);
+        const float d = std::min(-nd.value * nd.speed, 30000.0f);
+        if (d <= -25.0f) continue; // no more than a cell without a record reads
         retreat.push_back({ g, (int16_t)lroundf(d), (int16_t)std::clamp((int)lroundf(nd.floor * 10.0f), -32768, 32767) });
     }
     retreatSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
