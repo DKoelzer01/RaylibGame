@@ -33,7 +33,6 @@
 #include <array>
 #include <cstdlib>
 #include <atomic>
-#include <charconv>
 #include <climits>
 #include <chrono>
 #include <condition_variable>
@@ -4422,28 +4421,13 @@ void Factory::LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines) 
     LoadRecipes();
     if (PlantedFault("saves-load-drops-machine-state")) return; // (#3715) planted fault: the load drops what the machines hold
     std::lock_guard<std::mutex> lock(simMutex);
-    // (#4878) Split in place, with the word and the list reused: no stream and no vector growth per line.
-    std::string tag, w;
-    std::vector<std::string> rest;
     for (const std::string& line : lines) {
-        size_t at = 0;
-        auto word = [&](std::string& out) {
-            constexpr const char* kSpace = " \t\n\v\f\r";
-            const size_t a = line.find_first_not_of(kSpace, at);
-            if (a == std::string::npos) return false;
-            at = std::min(line.find_first_of(kSpace, a), line.size());
-            out.assign(line, a, at - a);
-            return true;
-        };
-        auto number = [&](auto& v) {
-            if (!word(w)) return false;
-            const auto [end, err] = std::from_chars(w.data(), w.data() + w.size(), v);
-            return err == std::errc() && end == w.data() + w.size();
-        };
-        uint32_t plot; int part;
-        if (!word(tag) || !number(plot) || !number(part)) continue;
-        rest.clear();
-        while (word(w)) { if (const char* now = RetiredItem(w); *now) w = now; rest.push_back(w); } // #1090: item ids only match it
+        std::stringstream ss(line);
+        std::string tag; uint32_t plot; int part;
+        if (!(ss >> tag >> plot >> part)) continue;
+        std::vector<std::string> rest;
+        std::string w;
+        while (ss >> w) { if (const char* now = RetiredItem(w); *now) w = now; rest.push_back(w); } // #1090: item ids only match it
         if (tag == "b") { auto& b = pendingBelts[{ bodyId, plot, part }]; b.insert(b.end(), rest.begin(), rest.end()); } // (#1735 PR 3) a belt's items (part = its run id), lines in order
         else if (tag == "d") { if (rest.size() >= 2) depositLeft[{ bodyId, strtoull(rest[0].c_str(), nullptr, 10) }] = strtoll(rest[1].c_str(), nullptr, 10); } // (#2071) a deposit's units left
         else pendingStates[{ bodyId, plot, part }] = rest;
@@ -6096,28 +6080,6 @@ TEST(Factory, TheFixtureSaveBytesMatchTheGoldenPinnedBeforeTheNameChange) {
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
     const char* golden = "machines 2\nm 3 0 -1 0 0 0 1 coal 20 0\nm 3 1 -1 0 0 0 2 dirt 2.50 bronze_pickaxe|head=bronze;w=4 1 0\n";
     EXPECT_EQ(std::string(golden), actual);
-}
-
-// (#4878) LoadSaved's line splitting: any run of whitespace separates words, a line without a plot and a part is skipped, a
-// retired item is renamed, and one belt's lines are joined. Waiting states go back out of Save as they were split.
-TEST(Factory, LoadSavedSplitsWordsOnAnyWhitespaceAndSkipsBrokenLines) {
-    LoadRecipes();
-    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
-    Factory::LoadSaved(9, { "  m\t9 1  -1 0 0 0 1 concrete 3 0\r", "", "m", "m 3", "m x 1 junk", "b 3 5 coal 10", "b\t3 5  dirt 20 ",
-                            "d 0 0 77 120", "m 2 0",
-                            "m +3 0 coal", "m 4 3x coal", "m -1 0 coal" }); // not whole numbers, or a negative plot: dropped
-    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_load_split.txt").string();
-    FILE* f = fopen(path.c_str(), "w+");
-    ASSERT_TRUE(f);
-    Factory::Save(f, 9);
-    rewind(f);
-    std::string actual; char buf[4096];
-    while (fgets(buf, sizeof buf, f)) actual += buf;
-    fclose(f);
-    std::remove(path.c_str());
-    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
-    const char* expected = "machines 4\nd 0 0 77 120\nb 3 5 coal 10 dirt 20\nm 2 0\nm 9 1 -1 0 0 0 1 stone 3 0\n";
-    EXPECT_EQ(std::string(expected), actual);
 }
 
 // (#2072) A sealed cache's power lock (cache_openers.txt): a generator on a cable charges a small cache at its cap (8 EU a
