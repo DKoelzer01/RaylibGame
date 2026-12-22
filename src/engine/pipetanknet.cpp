@@ -268,7 +268,8 @@ bool PipeTankNet_LoadLine(std::vector<PipeTankNetwork>& nets, const char* line) 
     constexpr long long kMax = 1000000000000000LL; // keeps amount * 255 inside int64
     if (fluid < 0 || amount < 0 || amount > kMax || residue < 0 || residue > kMax) return false;
     for (PipeTankNetwork& net : nets) {
-        if (std::binary_search(net.runIds.begin(), net.runIds.end(), id)) return AddContent(net, fluid, amount, residue);
+        // one line per network: a second one would create fluid
+        if (std::binary_search(net.runIds.begin(), net.runIds.end(), id)) return !HasContent(net) && AddContent(net, fluid, amount, residue);
     }
     return false;
 }
@@ -324,6 +325,7 @@ int64_t PipeTankNet_ApplyPour(PipeTank& tank, int64_t& residue, int64_t units) {
     int64_t remain = total - debit;
     tank.amount = remain / kPipeTankFillUnitsPerCell;
     residue = remain % kPipeTankFillUnitsPerCell;
+    if (remain == 0) tank.fluid = kPipeTankEmpty; // drained: no kind (decision 6)
     return debit / kPipeTankFillUnitsPerCell;
 }
 
@@ -344,6 +346,7 @@ int64_t PipeTankNet_ExchangeTick(PipeTank& tank, int fluid, int64_t& residue, co
         int64_t deb = (w <= 0) ? 0 : std::min(w * kPipeTankFillUnitsPerCell, E);
         tank.amount = (E - deb) / kPipeTankFillUnitsPerCell;
         residue = (E - deb) % kPipeTankFillUnitsPerCell;
+        if (E == deb) tank.fluid = kPipeTankEmpty;
     }
     return credited;
 }
@@ -823,7 +826,24 @@ TEST(PipeTankNet, SaveLinesRefuseBadInput) {
     }
     EXPECT_TRUE(PipeTankNet_LoadLine(nets, "pipetank 7 0 5000 9\n")); // over the 1000 ml capacity: kept
     EXPECT_FALSE(PipeTankNet_LoadLine(nets, "pipetank 7 3 1 0"));
+    EXPECT_FALSE(PipeTankNet_LoadLine(nets, "pipetank 7 0 5000 9")); // a repeated line adds nothing
     EXPECT_EQ(PipeTankNet_SaveLines(nets), "pipetank 7 0 5000 9\n");
+}
+
+TEST(PipeTankNet, DrainedByPourOrDrawHasNoKind) {
+    PipeTank tank;
+    tank.capacity = 100000;
+    int64_t residue = 0;
+    PipeTankNet_ApplyIntake(tank, 0, residue, 255); // exactly one cell
+    PipeTankNet_ApplyPour(tank, residue, 255);
+    EXPECT_EQ(tank.fluid, kPipeTankEmpty);
+
+    PipeTankNet_ApplyIntake(tank, 0, residue, 255);
+    PipeTankNetTick tick;
+    tick.drawMl = {kPipeTankCellUnitMl};
+    PipeTankNet_ExchangeTick(tank, 0, residue, tick);
+    EXPECT_EQ(tank.amount, 0);
+    EXPECT_EQ(tank.fluid, kPipeTankEmpty);
 }
 
 // World units -> pump -> network -> outlet -> world, with a save/load and a split and re-merge on the way: the total in
