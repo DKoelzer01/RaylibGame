@@ -43,6 +43,8 @@ CreatureCue CreatureSound_ShotCue(bool parried, bool dodged, bool blocked) {
     return parried ? CreatureCue::ShotParried : dodged ? CreatureCue::ShotDodged : blocked ? CreatureCue::ShotBlocked : CreatureCue::ShotHit;
 }
 
+bool CreatureSound_FromCreature(uint64_t owner) { return NetId_Kind(owner) == NetKind::Animal; }
+
 bool CreatureSound_IsLarge(float longestSide, float age, const std::string& faction) {
     return faction != "villager" && longestSide * (0.6f + 0.4f * age) >= kLargeCreature;
 }
@@ -187,6 +189,9 @@ TEST(CreatureSounds, ShieldAndShotCues) { // (#5255)
     EXPECT_EQ(CreatureSound_ShotCue(true, false, false), CreatureCue::ShotParried);
     EXPECT_EQ(CreatureSound_ShotCue(false, true, false), CreatureCue::ShotDodged);
     EXPECT_EQ(CreatureSound_ShotCue(false, false, true), CreatureCue::ShotBlocked);
+    EXPECT_TRUE(CreatureSound_FromCreature(NetId_Make(NetKind::Animal, 7)));
+    EXPECT_FALSE(CreatureSound_FromCreature(NetId_Make(NetKind::Player, 7)));
+    EXPECT_FALSE(CreatureSound_FromCreature(0));
 }
 
 TEST(CreatureSounds, FootfallsForLargeCreaturesOnePerCycleAndCapped) { // (#5255)

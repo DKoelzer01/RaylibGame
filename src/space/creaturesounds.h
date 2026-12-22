@@ -13,6 +13,7 @@
 #include "creaturecues.h"
 #include "creatures.h"
 #include "dvec3.h"
+#include "netid.h"
 
 #include <string>
 
@@ -38,6 +39,8 @@ constexpr float kPassiveIdleEvery = 90.0f;  // s between one animal's idle calls
 CreatureCue CreatureSound_ShieldCue(float shieldLeft, float absorbed);
 // A creature's shot that met the local player.
 CreatureCue CreatureSound_ShotCue(bool parried, bool dodged, bool blocked);
+// Whether a shot's owner is a creature: players' shots sound in ranged.cpp.
+bool CreatureSound_FromCreature(uint64_t owner);
 // Footfalls: large creatures only (longest side from 1.3 m, grown; settlers none), one a gait cycle, at most one every
 // kFootfallGap s from all creatures together (the voice pool). GUESS numbers.
 constexpr float kLargeCreature = 1.3f;

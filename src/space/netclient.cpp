@@ -158,7 +158,7 @@ namespace {
     static void NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
         if (dm.hitFx == 0) return;
         const bool parried = (dm.outcome & 1) != 0, dodged = (dm.outcome & 2) != 0, blocked = (dm.outcome & 4) != 0; // as the host's (animals.cpp)
-        if (dm.kind == (uint8_t)DamageKind::Projectile) CreatureCue_Play(CreatureSound_ShotCue(parried, dodged, blocked)); // (#5255)
+        if (dm.kind == (uint8_t)DamageKind::Projectile && Audio_V2()) CreatureCue_Play(CreatureSound_ShotCue(parried, dodged, blocked)); // (#5255) v2 only
         else PlayerCue_PlayHit(parried, dodged, blocked);
         if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
             if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises

@@ -1292,7 +1292,7 @@ DamageEvent ProjectileDamage(const ProjHit& h, const DVec3& from) {
 // Listener 0: a creature shot's events. A player hit hurts them (the local one here, a remote one through its client);
 // every end of a server's shot goes to its clients (#1343).
 ProjNext CreatureShotEvent(const ProjHit& h) {
-    if (h.what == ProjEvent::Terrain || h.what == ProjEvent::Part) // (#5255) a client's copy too
+    if ((h.what == ProjEvent::Terrain || h.what == ProjEvent::Part) && CreatureSound_FromCreature(h.owner)) // (#5255) a client's copy too; players' shots fly here as well on a client
         if (const Planetoid* b = Planetoid::findNet(h.body)) CreatureCue_PlayAt(CreatureCue::ShotImpact, b->toWorldD(h.pos));
     if (!h.authoritative) return ProjNext::Stop; // (a client's copy: the server decides)
     if (h.what == ProjEvent::Player) {
@@ -1376,7 +1376,7 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
         p.owner = s.owner; p.id = s.id; p.listener = 0; p.authoritative = false; // (a flight only)
         Projectiles_End(s.id); // (#2786) a resent shot (a bounce) replaces the copy flying here
         Projectiles_Spawn(p);
-        if (NetId_Kind(s.owner) == NetKind::Animal) ShotLaunched(s.id, *b, s.pos, p.kind); // (#5255) players' shots sound in ranged.cpp
+        if (CreatureSound_FromCreature(s.owner)) ShotLaunched(s.id, *b, s.pos, p.kind); // (#5255) players' shots sound in ranged.cpp
     }
     for (uint32_t id : m.ended) {
         const uint32_t ours = Ranged_Predictor().Ended(id); // (#2682) the server's end of our own shot ends ours
