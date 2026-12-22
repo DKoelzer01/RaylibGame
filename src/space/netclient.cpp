@@ -153,27 +153,36 @@ namespace {
         if (outcome & 4) return "You block the " + name;
         return "";
     }
-    static void NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
-        if (dm.hitFx == 0) return;
-        Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
-        if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
-            if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
-        const int ai = dm.sourceId ? Animals_FindNet(dm.sourceId) : -1;
-        if (ai < 0) return;
-        const auto sp = Animals_SpeciesOf(ai);
-        if (sp.second.empty()) return;
+    // (#3907) The caption of a creature's strike, as the host's (animals.cpp): missed, turned aside (melee kinds only) or landed; "" none.
+    static std::string HitMeleeCaption(const MsgDamage& dm, const std::string& name, const std::string& sayHit) {
+        if (dm.hitFx == 4) return name + " misses";
+        const bool melee = dm.kind == (uint8_t)DamageKind::Bite || dm.kind == (uint8_t)DamageKind::Melee;
+        if (dm.hitFx != 1) return melee ? HitTurnedCaption(dm.outcome, name) : std::string(); // (#4021) turned aside reads by caption too; never a toast
+        return name + " " + (!sayHit.empty() ? sayHit : std::string(dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you"));
+    }
+    // The hit's sound and shove and its caption (returned; "" none).
+    static std::string NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
+        if (dm.hitFx == 0) return "";
+        if (dm.hitFx != 4) { // (#3907) a miss is a caption only
+            Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
+            if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
+                if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
+        }
         DVec3 at{};
         if (Planetoid* sb = Planetoid::findNet(dm.body)) at = sb->toWorldD(dm.local); // the host's e.source place
-        if (dm.hitFx != 1) { // (#4021) turned-aside reads by caption too, as the host's (animals.cpp:2359-2361); never a toast
-            if (dm.kind == (uint8_t)DamageKind::Bite || dm.kind == (uint8_t)DamageKind::Melee) { // melee kinds (animals.cpp:2333); a thrown shot's caption names the shot, which MsgDamage cannot carry
-                const std::string line = HitTurnedCaption(dm.outcome, sp.second);
-                if (!line.empty()) Subtitles_Event(line, true, &at, Audio_GetListener());
-            }
-            return;
+        std::string line;
+        if (dm.shot != 0) // (#3907) a shot names itself: it reads even if its thrower is not mirrored here
+            line = Animals_ShotCaption(dm.shot, (dm.outcome & 1) != 0, (dm.outcome & 2) != 0, (dm.outcome & 4) != 0);
+        else {
+            const int ai = dm.sourceId ? Animals_FindNet(dm.sourceId) : -1;
+            if (ai < 0) return "";
+            const auto sp = Animals_SpeciesOf(ai);
+            if (sp.second.empty()) return "";
+            const CreatureSpec* cs = Creature_Spec(sp.first);
+            line = HitMeleeCaption(dm, sp.second, cs ? cs->sayHit : std::string());
         }
-        const CreatureSpec* cs = Creature_Spec(sp.first);
-        const std::string line = cs && !cs->sayHit.empty() ? cs->sayHit : (dm.kind == (uint8_t)DamageKind::Bite ? "bites you" : "hits you");
-        Subtitles_Event(sp.second + " " + line, true, &at, Audio_GetListener());
+        if (!line.empty()) Subtitles_Event(line, dm.hitFx != 4, &at, Audio_GetListener()); // (a miss is not important, as the host's)
+        return line;
     }
     // (#3907) The victim's floating number from the server's hit: nothing when nothing was dealt or the hit was turned
     // aside (parried bit 1, dodged bit 2); else Split scales dealt across the two components and Taken floats them.
@@ -273,7 +282,7 @@ namespace {
                 Planetoid* p = Planetoid::findNet(t.body);
                 if (!p) return;
                 TerrainEdit e{};
-                e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint;
+                e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint; e.maxTier = t.maxTier;
                 e.carve = (t.flags & 1) != 0; e.fill = (t.flags & 2) != 0; e.box = (t.flags & 4) != 0; e.softOnly = (t.flags & 8) != 0; e.till = (t.flags & 16) != 0; e.unfill = (t.flags & 32) != 0;
                 if (e.box) {
                     e.half = { t.hx, t.hy, t.hz };
@@ -444,7 +453,13 @@ namespace {
             case NetMsg::Damage: { // (#334 slice 2) a hit on our player (an animal's bite): the damage here (shield, health), the shove the server's
                 MsgDamage dm;
                 if (c.state != NetClient::State::Joined || !NetRead(r, dm)) return;
+                if (dm.hitFx == 4) { // (#3907) a strike that missed: its caption, nothing of a hit
+                    ++c.missesHeard;
+                    if (gNetRole == NetRole::Client) { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
+                    return;
+                }
                 ++c.damageTaken;
+                c.lastDamageShot = dm.shot;
                 c.lastDamage = dm.amount;
                 c.lastDamageDealt = dm.dealt; c.lastDamageType = dm.type; c.lastDamageExtraType = dm.extraType;
                 c.lastDamageExtraAmount = dm.extraAmount; c.lastDamageOutcome = dm.outcome;
@@ -1358,6 +1373,9 @@ void NetClient_UseItem(NetClient& c, const std::string& item) {
     if (c.state != NetClient::State::Joined || item.empty()) return;
     SendMsg(c, MsgUseItem{ item });
 }
+void NetClient_Study(NetClient& c, const MsgStudy& m) {
+    if (c.state == NetClient::State::Joined) SendMsg(c, m);
+}
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]) { // (#800)
     if (c.state != NetClient::State::Joined || body.empty()) return;
     MsgBedUse b; b.body = body; b.plot = plot;
@@ -1736,6 +1754,32 @@ TEST(NetClientDamage, TheMirrorRecordsTheServersHit) {
     EXPECT_EQ(c.lastDamageExtraType, (uint8_t)DamageType::Cold);
     EXPECT_EQ(c.lastDamageOutcome, 4);
     EXPECT_TRUE(c.lastDamageBlocked);
+}
+
+// (#3907) A shot's caption names the shot, with no mirrored thrower; a miss and a melee hit read by the creature's name.
+TEST(NetClientDamage, ShotAndMissCaptions) {
+    Player pl; MsgDamage dm; dm.kind = (uint8_t)DamageKind::Projectile; dm.hitFx = 1; dm.shot = 2;
+    EXPECT_EQ(NetClient_ApplyHitFx(pl, dm, nullptr), "A spear hits you!");
+    dm.shot = 3; dm.hitFx = 3; dm.outcome = 1;
+    EXPECT_EQ(NetClient_ApplyHitFx(pl, dm, nullptr), "You parry a dart");
+    dm.shot = 1; dm.hitFx = 2; dm.outcome = 4;
+    EXPECT_EQ(NetClient_ApplyHitFx(pl, dm, nullptr), "Your shield takes a thrown stone");
+    MsgDamage miss; miss.hitFx = 4;
+    EXPECT_EQ(HitMeleeCaption(miss, "Thornback", "rams you"), "Thornback misses");
+    MsgDamage hit; hit.hitFx = 1; hit.kind = (uint8_t)DamageKind::Bite;
+    EXPECT_EQ(HitMeleeCaption(hit, "Wolf", ""), "Wolf bites you");
+}
+
+// (#3907) A miss is not a hit: it leaves the hit mirrors alone.
+TEST(NetClientDamage, AMissIsNotAHit) {
+    const NetRole saved = gNetRole; gNetRole = NetRole::Offline;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgDamage dm; dm.hitFx = 4;
+    NetWriter wr; NetWrite(wr, dm); NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    gNetRole = saved;
+    EXPECT_EQ(c.missesHeard, 1);
+    EXPECT_EQ(c.damageTaken, 0);
 }
 
 // (#3907) The victim's number: Split's parts when it landed; nothing when turned aside or nothing dealt.

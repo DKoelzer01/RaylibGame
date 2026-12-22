@@ -275,6 +275,9 @@ void TerrainDeltasBuilder::apply(const TerrainEdit& e, const DensityField& field
                     const int placed = MatOf(chunk->mat(i));
                     const VoxelMaterial was = placed >= 0 ? (VoxelMaterial)placed : base >= ISO_LEVEL ? field.material(p, base) : VoxelMaterial::Regolith;
                     if (e.softOnly && (base + v * kDeltaStep) >= ISO_LEVEL && !IsSoft(was)) continue;
+                    // (#2788) a tier-limited dig (a spell's): harder rock and ore stay
+                    if (e.maxTier && (base + v * kDeltaStep) >= ISO_LEVEL &&
+                        PickTierFor(was, placed < 0 && was == VoxelMaterial::Ore ? field.oreItem(p) : nullptr) > e.maxTier) continue;
                     if (base + v * kDeltaStep > carveTo) {
                         int q = (int)lroundf((carveTo - base) / kDeltaStep);
                         // #693: inside the shape the point must end below iso. A face passing within half a step (~3 cm) of
@@ -345,6 +348,28 @@ public:
 float LatticeDensity(const TerrainDeltas& d, const DensityField& f, int x, int y, int z) {
     return f.baseDensity({ x * kVoxelSize, y * kVoxelSize, z * kVoxelSize }) + d.at(x, y, z);
 }
+// (#2788) Flat ore ground: tier III (ilmenite) at x > 0, tier II (bauxite) elsewhere.
+class TieredOreField : public FlatField {
+public:
+    VoxelMaterial material(Vector3, float) const override { return VoxelMaterial::Ore; }
+    const char* oreItem(Vector3 p) const override { return p.x > 0.0f ? "ilmenite_ore" : "bauxite_ore"; }
+};
+}
+
+// (#2788) A tier-II dig takes tier-II ore and leaves tier-III; tier III takes both, and so does no limit.
+TEST(TerrainDeltas, TierTwoDigLeavesTierThreeRock) {
+    const TieredOreField field;
+    for (int tier : { 0, 2, 3 }) {
+        TerrainDeltas empty;
+        TerrainDeltasBuilder b(empty);
+        TerrainEdit e{};
+        e.carve = true; e.center = { 0.0f, -1.0f, 0.0f }; e.radius = 2.0f; e.maxTier = (uint8_t)tier;
+        b.apply(e, field);
+        const auto d = b.finish();
+        const int x = (int)lroundf(1.0f / kVoxelSize), y = (int)lroundf(-1.0f / kVoxelSize);
+        EXPECT_LT(LatticeDensity(*d, field, -x, y, 0), ISO_LEVEL) << "tier " << tier;
+        EXPECT_EQ(LatticeDensity(*d, field, x, y, 0) >= ISO_LEVEL, tier == 2) << "tier " << tier;
+    }
 }
 
 // #693: a box carved flush with the ground leaves no lattice point inside it (or on its faces) solid: no specks.
