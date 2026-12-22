@@ -23,8 +23,9 @@ Natural herd spawning (src/space/animals.cpp) is a different path from cave spaw
 - src/space/animals.cpp:SpawnHerds scans a 128 m grid of tiles within 300 m of the player's up direction; about one tile
   in three holds a herd, the rest are skipped when Rand01 is above 0.35. Species come from the tile biome and latitude
   (src/space/animals.cpp:Species, biomes or latMin..latMax); herd size is herdMin..herdMax individuals.
-  src/space/animals.cpp:HerdSpawnClearOfPlayers keeps every herd member 80 m clear of every player on the body (the
-  herd centre must be 80 m plus the 18 m spread away; #3692, kHerdSpawnMinPlayerDistM, double math); hostile herds are skipped within 500 m of the world start (src/space/animals.cpp:StartDir),
+  src/space/animals.cpp:HerdSpawnClearOfPlayers keeps every herd member 80 m (3D) clear of every player on the body
+  (the herd centre must be 80 m plus the 18 m spread away, then SpawnHerds drops any member still nearer, as on a slope;
+  #3692, kHerdSpawnMinPlayerDistM, double math); hostile herds are skipped within 500 m of the world start (src/space/animals.cpp:StartDir),
   and a tile is never used over sea or above the tree line at elevation 900 m.
 - src/space/animals.cpp:Animals_Reset clears animals and spawnedTiles (the per-body set of tiles already decided), so the
   next check can spawn on those tiles again.
