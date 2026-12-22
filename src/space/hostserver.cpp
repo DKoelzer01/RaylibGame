@@ -64,7 +64,10 @@
 #include "skillplay.h" // (#3377) the swap range: a camp, bed or bench at the player's feet
 #include "gearbenchplay.h" // (#3353) the anvil's reach and the bench action on the server's copy
 #include "magicsight.h"
+#include "forbiddenmagic.h"
+#include "burden.h"
 #include "magic.h"
+#include "manafield.h"
 #include "potions.h"
 #include "playerrecord.h"
 #include "inventory.h"
@@ -190,7 +193,9 @@ namespace {
         double skillsSentAt = -1e9;
         MagicPlayerState magic;      // (#2400) sight, pool, aspects, studies, strain and burden: this player's, saved in the record
         PotionState potions;         // (#2400) potions running, the cleansing draught's day
-        std::string magicSent;       // (#2400) the MagicState text the client last got ("" = none yet: send at the join)
+        MagicPlayerState magicSeen;  // (#2400, #5300) the state the client last got, drifted since as the client drifts it
+        PotionState potionsSeen;
+        bool magicSynced = false;    // (#2400) false: none sent yet (send at the join)
         double magicSentAt = -1e9;
         double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
@@ -286,10 +291,25 @@ namespace {
         if (!Combat1_On() || r.survival.dead) return;
         Status_Step(r.survival.status, dt, r.player.inWater, r.survival.resist);
     }
+    bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale); // (below)
+    void Host_StepRemoteMagic(Scene& world, Remote& r, float dt) { // (#5300) as MagicSight_Update does for the local player
+        if (!Magic_Enabled()) return;
+        const ManaField* f = Magic_Field(world);
+        float flow = 0.0f;
+        uint64_t body = 0; Vector3 local{}; double scale = 1.0;
+        if (const Planetoid* p = StartBody(world); f && p && RemoteLocal(r, body, local, scale) && body == p->netId) flow = MagicSight_Flow(*f, local);
+        // The client's copy (magicSeen) drifts by the same steps, so drift alone never differs from it: SendMagic stays quiet.
+        for (MagicPlayerState* m : { &r.magic, &r.magicSeen }) {
+            if (f) MagicSight_Regen(*m, dt * Burden_RegenFactor(m->burden), flow); // the pool refills, faster on a ley line
+            Strain_Drain(*m, dt, false);
+            Forbidden_Tick(m->forbidden, dt); // (#3799)
+        }
+    }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
             if (r.survival.dead) Survival_StepFor(world, SimDt(), PlayerInput::None(), r.survival, r.player, r.inventory, r.suitStats, false);
+            Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
             r.budget = std::min(kMaxBudget, r.budget + (double)(SimTick() - r.tick));
             r.tick = SimTick();
             while (r.inputs.size() > kMaxQueuedInputs) { r.carried |= r.inputs.front().pressed; r.inputs.pop_front(); }
@@ -392,6 +412,27 @@ namespace {
         if (!b) return false;
         body = b->netId; local = b->toLocalD(r.player.position).toFloat(); scale = b->scale;
         return true;
+    }
+    // (#4545) The player's feet on body b for a reach check, as its last step left them (body-local); far away when it isn't on
+    // b. Not b->toLocalD(position): messages are handled before StepRemotes, and the planet has turned under that world
+    // position since (~105 m/s at terra's equator), so a slow frame refused a player standing in reach.
+    Vector3 ReachFeet(const Player& p, const Planetoid* b) {
+        DVec3 local;
+        return b && p.bodyLocal(local) == b ? local.toFloat() : Vector3{ 1e30f, 0, 0 };
+    }
+    // (#3134) A voice frame to the other joined players on the speaker's body within kNetVoiceRangeM, unreliable.
+    void RelayVoice(const MsgVoiceChat& v) {
+        auto sit = remotes.find(v.from);
+        uint64_t from = 0; Vector3 mouth{}; double scale = 1.0;
+        if (sit == remotes.end() || !RemoteLocal(sit->second, from, mouth, scale)) return;
+        NetWriter w; NetWrite(w, v);
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined || p.session == v.from) continue;
+            auto rit = remotes.find(p.session);
+            uint64_t body = 0; Vector3 at{}; double s = 1.0;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) || body != from || Vector3Distance(at, mouth) * (float)s > kNetVoiceRangeM) continue;
+            Net_Send(conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+        }
     }
     // (#1343, #1364) Creature shots launched and ended, and creature events, to each player near them (80 m; 128 m for a
     // spell carrier, #3773), each tick there are any: the clients fly the shots and play the creatures' sounds and captions.
@@ -746,7 +787,7 @@ namespace {
         std::vector<std::pair<Planetoid*, std::pair<Plot*, int>>> out;
         Planetoid* b = r.player.nearest;
         if (!b || !b->plots) return out;
-        const Vector3 me = b->toLocalD(r.player.position).toFloat();
+        const Vector3 me = ReachFeet(r.player, b);
         for (auto& pl : b->plots->plots)
             for (int k = 0; k < (int)pl->parts.size(); ++k) {
                 if (pl->parts[k].type != PartType::Chest) continue;
@@ -944,7 +985,7 @@ namespace {
         if (hatch ? !IsHatchType(pt.type) : vault ? !GateLocked(pt) : (pt.type != PartType::Lever || pt.material != 0)) { if (!vault) refuse("The lever is already down"); return; } // (a locked door that is open by now: nothing to say)
         const Int3 c = pt.origin;
         const Vector3 at = plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
-        if (rm.player.nearest != &b || Vector3Distance(at, b.toLocalD(rm.player.position).toFloat()) > kMachineReach) { refuse("That is out of reach"); return; }
+        if (Vector3Distance(at, ReachFeet(rm.player, &b)) > kMachineReach) { refuse("That is out of reach"); return; }
         std::vector<PartEdit> edits;
         const auto before = AllAmounts(rm.inventory);
         if (hatch) {
@@ -967,7 +1008,7 @@ namespace {
         auto refuse = [&](const std::string& why) { ++machineActionsRefused; if (!why.empty()) SendMsg(conn, MsgChat{ 0, why }); };
         const Part pt = plot.parts[part]; // a copy: opening re-places the part (plot.parts changes under a reference)
         const Vector3 at = plot.toBody({ (pt.origin.x + 0.5f) * kCellSize, (pt.origin.y + 0.5f) * kCellSize, (pt.origin.z + 0.5f) * kCellSize });
-        if (rm.player.nearest != &b || Vector3Distance(at, b.toLocalD(rm.player.position).toFloat()) > kCacheReach) { refuse("That is out of reach"); return; }
+        if (Vector3Distance(at, ReachFeet(rm.player, &b)) > kCacheReach) { refuse("That is out of reach"); return; }
         const auto before = AllAmounts(rm.inventory);
         std::vector<CacheRoll> rolls;
         std::vector<std::pair<std::string, int>> overflow;
@@ -1016,7 +1057,7 @@ namespace {
         const Int3 c = plot->parts[a.part].origin;
         const Vector3 at = plot->toBody({ (c.x + 1.0f) * kCellSize, (c.y + 1.0f) * kCellSize, (c.z + 1.0f) * kCellSize });
         if (ClaimBlocks(session, b, at)) { const std::string why = ClaimRefusal(b, at); refuse(why.c_str()); return; } // (#343) no opening another team's chests and machines
-        if (rit->second.player.nearest != b || Vector3Distance(at, b->toLocalD(rit->second.player.position).toFloat()) > kMachineReach) { if (a.action != 6) refuse("That machine is out of reach"); return; }
+        if (Vector3Distance(at, ReachFeet(rit->second.player, b)) > kMachineReach) { if (a.action != 6) refuse("That machine is out of reach"); return; }
         if (a.action == 6) { // (#1613) a watch moved to another machine: its forge state goes out again at once
             const MachineWatch& old = machineWatch[session];
             if (!old.on || old.key != key) forgeSent.erase(session);
@@ -1132,8 +1173,9 @@ namespace {
             const Int3 c = plot->parts[a.part].origin;
             const Vector3 at = plot->toBody({ (c.x + 1.0f) * kCellSize, (c.y + 1.0f) * kCellSize, (c.z + 1.0f) * kCellSize });
             if (ClaimBlocks(session, b, at)) claimWhy = ClaimRefusal(b, at);
-            nearBody = rit->second.player.nearest == b;
-            dist = nearBody ? Vector3Distance(at, b->toLocalD(rit->second.player.position).toFloat()) : 1e9f;
+            const Vector3 feet = ReachFeet(rit->second.player, b);
+            nearBody = feet.x < 1e30f;
+            dist = nearBody ? Vector3Distance(at, feet) : 1e9f;
             const MachineView v = Factory::View(b->id, plot->id, a.part);
             job = v.output.substr(0, v.output.find(' ')); // the job the anvil works on, as the player's own gate reads it (buildtool.cpp)
             if (job.empty()) job = v.pick;
@@ -1240,7 +1282,7 @@ namespace {
         if (rit == remotes.end() || rit->second.survival.dead || !b) return;
         Remote& rm = rit->second;
         auto refuse = [&](const char* why) { ++plantsRefused; if (why) SendMsg(conn, MsgChat{ 0, why }); };
-        const Vector3 me = rm.player.nearest == b ? b->toLocalD(rm.player.position).toFloat() : Vector3{ 1e30f, 0, 0 };
+        const Vector3 me = ReachFeet(rm.player, b);
         const auto before = AllAmounts(rm.inventory);
         if (a.action == 1) { // fell a plant
             Plant pl;
@@ -1268,9 +1310,10 @@ namespace {
             PlantDrops drops = TerrainTool_PlantDrops(*b, pl);
             TerrainTool_ScalePlantDrops(drops, pl, StatsOf(rm)); // (#920) the player's Woodcutting and Foraging perks
             for (const auto& [item, n] : drops.items) rm.inventory.add(item, n);
-            b->trees->remove(a.plant);
+            const double when = WorldTime();
+            b->trees->remove(a.plant, when);
             plantsSeen[b->id] = b->trees->removalsShared(); // (sent here, with who felled it)
-            SendPlants(0, b->netId, session, { { a.plant, b->trees->removals().at(a.plant) } });
+            SendPlants(0, b->netId, session, { { a.plant, when } }); // (#5337) not read back: a planted id never enters removals
             ++plantsFelled;
             if (pl.tree()) { RemoteXp(session, "chop", (double)hits); RemoteXp(session, "tree_felled"); } // (#920) Woodcutting; Foraging
             else RemoteXp(session, pl.stone() ? "loose_stone" : "bush");
@@ -1408,23 +1451,30 @@ namespace {
         }
     }
     // (#2400) The record's text for a player's magic state: what is saved, and what the owner is sent ("" with magic off).
-    static std::string MagicText(const Remote& rm) {
+    static std::string MagicText(const MagicPlayerState& magic, const PotionState& potions) {
         std::string t;
-        if (Magic_Enabled() || rm.magic.sight) t += MagicSight_SaveText(rm.magic);
-        if (Magic_Enabled()) t += Potion_SaveText(rm.potions);
+        if (Magic_Enabled() || magic.sight) t += MagicSight_SaveText(magic);
+        if (Magic_Enabled()) t += Potion_SaveText(potions);
         return t;
     }
+    // (#5300) The text to send, or "" when the client's copy (what it got, drifted as it drifts it itself) still holds.
+    static std::string MagicDue(const Remote& rm) {
+        std::string text = MagicText(rm.magic, rm.potions);
+        if (rm.magicSynced && text == MagicText(rm.magicSeen, rm.potionsSeen)) text.clear();
+        return text;
+    }
+    static void MagicMarkSent(Remote& rm) { rm.magicSeen = rm.magic; rm.potionsSeen = rm.potions; rm.magicSynced = true; }
     int magicStatesSent = 0; // (#2400 tests)
-    // (#2400) Each player's magic state, to that player, when its text changed: at most every second (the join at once).
+    // (#2400) Each player's magic state, to that player, when it changed other than by drift: at most every second (the join at once).
     void SendMagic() {
         for (const auto& [conn, p] : peers) {
             if (!p.joined) continue;
             auto rit = remotes.find(p.session);
             if (rit == remotes.end() || GetTime() - rit->second.magicSentAt < 1.0) continue;
-            const std::string text = MagicText(rit->second);
-            if (text.empty() || text == rit->second.magicSent) continue;
+            const std::string text = MagicDue(rit->second);
+            if (text.empty()) continue;
             SendMsg(conn, MsgMagicState{ text });
-            rit->second.magicSent = text; rit->second.magicSentAt = GetTime();
+            MagicMarkSent(rit->second); rit->second.magicSentAt = GetTime();
             ++magicStatesSent;
         }
     }
@@ -1906,7 +1956,7 @@ namespace {
         Remote& rm = remotes[s.id];
         rm.record = PlayerRecordMeta{};
         rm.skills = SkillState{}; rm.skillsDirty = true; rm.skillsSentAt = -1e9; // (#920) (sent with the next update)
-        rm.magic = MagicPlayerState{}; rm.potions = PotionState{}; rm.magicSent.clear(); rm.magicSentAt = -1e9; // (#2400)
+        rm.magic = MagicPlayerState{}; rm.potions = PotionState{}; rm.magicSynced = false; rm.magicSentAt = -1e9; // (#2400)
         SpellHost_Drop(s.id); // (#2597) a join starts with a fresh deck
         const std::string path = PlayerRecord_Path(s.uuid);
         bool loaded = false;
@@ -1996,14 +2046,20 @@ namespace {
         for (const Session& s : sessions) if (s.online) SendTeamState(s);
     }
     // Into another team. A joiner who was alone keeps their progress: their book is merged into the team's (#861, the user
-    // on #604), then it goes with the emptied team. One who moves straight from a team that still has members brings nothing
+    // on #604), their research into the team's research and the emptied team's stores are cleared (nothing of its id stays,
+    // #3467), then it goes with the emptied team. One who moves straight from a team that still has members brings nothing
     // across: that team keeps its book (leaving or a kick is SplitOff: a team of one with a copy, unchanged), except the
     // map they explored themselves, which comes with them (the user, on #1886).
     void JoinTeam(const Session& s, int team) {
         const int from = Teams_Of(s.uuid);
         if (from) TeamQuests_Book(from); // (loaded from its record now: Teams_Move removes an emptied team's record)
         const int emptied = Teams_Move(s.uuid, team);
-        if (emptied) { if (emptied == from) TeamQuests_Merge(from, team); TeamQuests_Forget(emptied); Claims_MoveTeam(emptied, team); } // (#343) its claims go with them
+        if (emptied) {
+            if (emptied == from) { TeamQuests_Merge(from, team); Research_Merge(Research_Team(from), Research_Team(team)); teamStoreNow.insert(team); } // (#3467) a joiner who was alone brings their research
+            TeamQuests_Forget(emptied); TeamStore_Forget(emptied); // (#3467) the id is reused: nothing of it stays
+            questContributor.erase(emptied); questBookSent.erase(emptied); teamStoreSent.erase(emptied); teamStoreSentAt.erase(emptied);
+            Claims_MoveTeam(emptied, team);
+        } // (#343) its claims go with them
         if (Teams_Of(s.uuid) == team) TeamQuests_CarryPlayer(s.uuid, team); // (#1886)
         SendQuestBook(s.conn, team);
     }
@@ -3499,7 +3555,7 @@ namespace {
                     const Vector3 bl = plot->toBody({ (b.cell[0] + 1.0f) * kCellSize, b.cell[1] * kCellSize, (b.cell[2] + 1.0f) * kCellSize });
                     const DVec3 at = body->toWorldD(DVec3{ bl.x, bl.y, bl.z });
                     if (ClaimBlocks(it->second.session, body, bl)) { SendMsg(m.conn, MsgChat{ 0, ClaimRefusal(body, bl) + ": not your bed" }); return; } // (#343)
-                    ok = (at - rit->second.player.position).length() <= 8.0
+                    ok = (at - body->toWorldD(DVec3(ReachFeet(rit->second.player, body)))).length() <= 8.0
                       && Survival_SetBedFor(rit->second.survival, *body, *plot, part, false);
                 }
                 SendMsg(m.conn, MsgChat{ 0, ok ? "Spawn set: you will wake at this bed" : "That bed is out of reach" });
@@ -3592,6 +3648,13 @@ namespace {
                 if (ClaimCommand(c.from, c.text)) return; // (#343) /claim, /unclaim, /claims
                 if (chatHandler) chatHandler(c.from, name, c.text);
                 else SendToJoined(c);
+                return;
+            }
+            case NetMsg::VoiceChat: { // (#3134) one voice frame: on to the players near the speaker
+                MsgVoiceChat v;
+                if (!it->second.joined || !NetRead(r, v)) return;
+                v.from = it->second.session; // (a client speaks only for itself)
+                RelayVoice(v);
                 return;
             }
             case NetMsg::Loadout: {
@@ -4087,11 +4150,12 @@ bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp) {
 bool Host_TestMagic(uint32_t session, float pool, int studiedTimes) { // (#2400 tests) sight, a pool and one study, sent at once
     auto it = remotes.find(session);
     if (it == remotes.end()) return false;
-    it->second.magic.sight = true; it->second.magic.pool = pool; it->second.magic.studied["node:storm"] = studiedTimes;
+    it->second.magic.sight = true; it->second.magic.pool = pool;
+    it->second.magic.studied["node:storm"] = studiedTimes;
     it->second.magicSentAt = -1e9;
     return true;
 }
-std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(session); return it == remotes.end() ? std::string() : MagicText(it->second); }
+std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(session); return it == remotes.end() ? std::string() : MagicText(it->second.magic, it->second.potions); }
 int Host_MagicStatesSent() { return magicStatesSent; }
 bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.magic.aspects[aspect] = amount; return true; }
 int Host_TomePagesSent() { return tomePagesSent; }
@@ -4433,6 +4497,84 @@ TEST(HostLoadout, TheHeldItemCountsOnlyWhenThePlayerHasIt) {
     sessions.pop_back();
 }
 
+// (#5300) A remote's strain and taint fade on the server by the sim time passed, with no input from it.
+TEST(HostMagic, RemoteStrainAndTaintDrainOnTheServer) {
+    ASSERT_TRUE(Magic_Enabled());
+    ASSERT_TRUE(remotes.empty());
+    const uint32_t id = 0xF5300u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id];
+    r.magic.strain = 50.0f; r.magic.forbidden.taint = 50.0f;
+    r.tick = SimTick() - 18 * kSimHz;
+    StepRemotes(world);
+    EXPECT_NEAR(r.magic.strain, 44.0f, 1e-2f); // a full bar in 300 s
+    EXPECT_NEAR(r.magic.forbidden.taint, 49.0f, 1e-2f); // a full bar in 1800 s
+    StepRemotes(world); // no sim time since: nothing more
+    EXPECT_NEAR(r.magic.strain, 44.0f, 1e-2f);
+    EXPECT_NE(Host_TestMagicText(id).find("magic_burden 44.000"), std::string::npos) << "what SendMagic sends";
+    remotes.erase(id);
+}
+
+// (#5300) A remote's mana pool refills on the server, faster on a ley line, slower when burdened, up to its maximum.
+TEST(HostMagic, RemotePoolRefillsOnTheServer) {
+    ASSERT_TRUE(Magic_Enabled());
+    ASSERT_TRUE(remotes.empty());
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false); // outlives the mana field built from it
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("refill", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const uint32_t id = 0xF5301u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    const ManaField* mana = Magic_Field(world);
+    ASSERT_NE(mana, nullptr);
+    float flow = 0.0f;
+    DVec3 best = r.player.position;
+    for (int i = 0; i < 4000; ++i) { // the strongest of 4000 spots: on a ley line
+        const float y = 1.0f - 2.0f * ((float)i + 0.5f) / 4000.0f, a = 2.39996f * (float)i, w = sqrtf(1.0f - y * y);
+        r.player.position = DVec3(101.0f * w * cosf(a), 101.0f * y, 101.0f * w * sinf(a));
+        uint64_t net = 0; Vector3 local{}; double scale = 1.0;
+        ASSERT_TRUE(RemoteLocal(r, net, local, scale));
+        if (const float here = MagicSight_Flow(*mana, local); here > flow) { flow = here; best = r.player.position; }
+    }
+    r.player.position = best;
+    ASSERT_GE(flow, 0.02f); // enough to tell it from the base rate below
+    r.magic.pool = 10.0f; r.magic.poolMax = 100.0f;
+    r.tick = SimTick() - 10 * kSimHz;
+    StepRemotes(world);
+    const float onLine = 10.0f + 10.0f * 0.5f * (1.0f + 3.0f * std::min(flow, 2.0f));
+    EXPECT_NEAR(r.magic.pool, onLine, 1e-3f);
+    r.player.nearest = nullptr; // off the planet: the base rate, 10% slower once Unsettled
+    r.magic.pool = 10.0f; r.magic.burden = 25.0f;
+    r.tick = SimTick() - 10 * kSimHz;
+    StepRemotes(world);
+    EXPECT_NEAR(r.magic.pool, 14.5f, 1e-2f);
+    r.magic.pool = 99.0f;
+    r.tick = SimTick() - 10 * kSimHz;
+    StepRemotes(world);
+    EXPECT_FLOAT_EQ(r.magic.pool, 100.0f);
+    // Drift alone (refill, strain drain, taint fade) is not resent; a cast-sized change is.
+    r.magic.pool = 40.0f; r.magic.strain = 30.0f; r.magic.forbidden.taint = 20.0f;
+    EXPECT_FALSE(MagicDue(r).empty()) << "never sent";
+    MagicMarkSent(r);
+    for (int i = 0; i < 3; ++i) {
+        r.tick = SimTick() - 7 * kSimHz;
+        StepRemotes(world);
+        EXPECT_TRUE(MagicDue(r).empty()) << "drift only";
+    }
+    EXPECT_GT(r.magic.pool, 45.0f);
+    EXPECT_LT(r.magic.strain, 25.0f);
+    r.magic.pool -= 12.0f; // a cast
+    EXPECT_FALSE(MagicDue(r).empty());
+    MagicMarkSent(r);
+    Strain_Add(r.magic, 6.0f);
+    EXPECT_FALSE(MagicDue(r).empty());
+    remotes.erase(id);
+    world.objects.clear();
+}
+
 // (#2596) A held focus casts, never blocks.
 TEST(SpellHost, RemoteHoldingFocusNeverBlocks) {
     ASSERT_TRUE(Foci_Load());
@@ -4764,6 +4906,26 @@ TEST(HostMelee, TheHitCooldownIsPerCreature) {
     remotes.erase(id); sessions.pop_back();
     Animals_Despawn(7134331); Animals_Despawn(7134332);
     lastAnimalHit.erase({ id, 7134331ULL }); lastAnimalHit.erase({ id, 7134332ULL });
+}
+
+// (#4545) A reach check uses the feet the last step left on the body, not the world position the planet has turned from.
+TEST(HostReach, AStaleWorldPositionDoesNotPutAPlayerOutOfReach) {
+    Planetoid body("reach4545", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    body.netId = 454501;
+    Plot plot;
+    Part lever{}; lever.type = PartType::Lever;
+    plot.parts.push_back(lever);
+    const Vector3 at = plot.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize });
+    Remote rm;
+    Player::NetState feet;
+    feet.body = body.netId; feet.local = DVec3(at) + DVec3{ 1, 0, 0 };
+    ASSERT_TRUE(rm.player.applyNetState(UnitTest::FieldOnlyScene(), feet));
+    rm.player.position = body.toWorldD(DVec3(at) + DVec3{ 100, 0, 0 }); // a second of rotation later
+    MsgMachineAction a; a.action = kMachineActPullLever; a.part = 0;
+    const int done0 = machineActions, refused0 = machineActionsRefused;
+    OnDungeonAction(0, rm, body, plot, a);
+    EXPECT_EQ(machineActionsRefused, refused0);
+    EXPECT_EQ(machineActions, done0 + 1);
 }
 
 // (#3924) Joined sessions' feet in Host_ListPlayers order; offline sessions and sessions with no body are left out.
