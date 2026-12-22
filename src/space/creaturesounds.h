@@ -10,7 +10,9 @@
 // Audio v2 only; no change to the creature code (it only calls the hook).
 
 #include "audiomixer.h" // AudioPriority
+#include "creaturecues.h"
 #include "creatures.h"
+#include "dvec3.h"
 
 #include <string>
 
@@ -24,6 +26,26 @@ AudioPriority CreatureSound_Priority(CreatureEvent e);
 float CreatureSound_Pitch(const std::string& species);
 // How much an event near the player (at `dist` m) raises the danger layer (0..1).
 float CreatureSound_Danger(CreatureEvent e, float dist);
+
+// ---- (#5255) Wildlife, settlers, shields, shots, footfalls ----
+// The voice of a passive wildlife species (no creatures.txt row): "grazer" or "fowl"; nullptr for any other.
+const char* CreatureSound_PassiveVoice(const std::string& species);
+// The sound of a species' event when its row names none: passive wildlife by species, settlers (faction "villager") the
+// neutral voice with no idle or alert call (""), everything else CreatureSound_Fallback.
+std::string CreatureSound_Name(const std::string& species, const std::string& faction, CreatureEvent e);
+constexpr float kPassiveIdleEvery = 90.0f;  // s between one animal's idle calls, on average (GUESS)
+// What a hit on an elite shield sounds like: nothing absorbed: Count; emptied: the break.
+CreatureCue CreatureSound_ShieldCue(float shieldLeft, float absorbed);
+// A creature's shot that met the local player.
+CreatureCue CreatureSound_ShotCue(bool parried, bool dodged, bool blocked);
+// Footfalls: large creatures only (longest side from 1.3 m, grown; settlers none), one a gait cycle, at most one every
+// kFootfallGap s from all creatures together (the voice pool). GUESS numbers.
+constexpr float kLargeCreature = 1.3f;
+constexpr double kFootfallGap = 0.12;
+bool CreatureSound_IsLarge(float longestSide, float age, const std::string& faction);
+bool CreatureSound_Stepped(float gaitBefore, float gaitAfter);
+bool CreatureSound_FootfallAllowed(double now, double& last); // takes the slot when it is free
+void CreatureSounds_Footfall(const DVec3& at, float longestSide); // a large creature's step there
 
 void CreatureSounds_Init();               // installs the hook (keeps any hook already set and calls it too)
 void CreatureSounds_Update(float dt);     // once a frame: the danger layer, decaying
