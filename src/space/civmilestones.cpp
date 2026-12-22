@@ -17,7 +17,10 @@ struct PlotScan { int beds = 0; int roles[kRoleCount] = {}; };
 
 PlotScan ScanPlot(const Plot& plot) {
     PlotScan s;
-    for (const SettlementRoom& r : Settlement_Rooms(plot)) {
+    bool upToDate = false;
+    const std::vector<SettlementRoom>& rooms = Settlement_Rooms(plot, 0.0, &upToDate);
+    if (!upToDate) return s; // a mark is never undone: an older scan of a since-changed plot counts for nothing (#5611)
+    for (const SettlementRoom& r : rooms) {
         if (r.role != kRoleNone) ++s.roles[r.role];
         if (r.role == kRoleBedroom && r.furniture[kRoleBedroom] >= 1) ++s.beds;
     }
@@ -71,7 +74,8 @@ void CivMilestones_Update(double nowSeconds) {
         for (auto& plot : body->plots->plots) {
             if (!plot) continue;
             // The flood fill covers the plot's whole bounding box, so it runs only where it can matter: a door and
-            // enough furniture. A large box is scanned on a job (#5611): its beds and roles count from a later update.
+            // enough furniture. A large box is scanned on a job (#5611): its beds and roles count from a later update,
+            // and not while it keeps changing.
             bool hasDoor = false;
             int furniture[kRoleCount] = {};
             for (const Part& pt : plot->parts) {
@@ -246,6 +250,40 @@ TEST(CivMilestones, ALargeHallIsCountedFromAScanOnAJob) { // (#5611)
     CivMilestones_Update(200.0);
     EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 1u);
     EXPECT_EQ(Settlement_InPlaceScans(), inPlace);
+    delete body; Settlers().clear(); ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
+}
+
+TEST(CivMilestones, AnOutdatedScanOfALargeHallMarksNothing) { // (#5611)
+    ASSERT_TRUE(Research_Load()); ResearchGate_SelectTeam(7); Research_Team(7).milestoneDone.clear(); Settlers().clear();
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | room-role bedroom 1 | w | CIV\n", error)) << error;
+    auto* body = new Planetoid("civ", DVec3(0.0,0.0,0.0), {0,0,0}, 1.0f, 42u, 100.0f);
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->createAt(1u, {0.0f,0.0f,0.0f});
+    BuildShell(*plot, 16, 8, 16); // too large to scan in place
+    AddGateDoor(*plot);
+    plot->place(Part{ PartType::Bed, {1,1,1}, 0, 0 });
+    const auto scan = [&] { // as the outlines would
+        Settlement_Rooms(*plot);
+        while (!WorldJobs().idle()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return Settlement_Rooms(*plot).size();
+    };
+    CivMilestones_Reset();
+    ASSERT_EQ(scan(), 1u);
+    plot->damage[plot->partAt({3,7,3})] = 1.0f; // the roof is destroyed, with no version bump
+    CivMilestones_Update(100.0);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 0u) << "scanned before the damage";
+    while (!WorldJobs().idle()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    plot->damage.clear();
+    CivMilestones_Reset();
+    ASSERT_EQ(scan(), 1u);
+    ASSERT_TRUE(plot->remove(plot->partAt({3,7,3}))); // the roof opens
+    CivMilestones_Update(200.0);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 0u) << "scanned before the edit";
+    while (!WorldJobs().idle()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CivMilestones_Update(300.0);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 0u);
     delete body; Settlers().clear(); ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
 }
 

@@ -173,7 +173,9 @@ constexpr long long kSettlementSyncCells = 1600;
 // scanned in place. A larger one is copied and scanned on a WorldJobs job; until that lands this returns the last
 // finished scan (empty before the first), so an answer is late by the job, never partial. A damaged plot is scanned
 // again once its scan is `damagedAge` seconds old (at least 1 s on a job). The result is valid until the next call.
-const std::vector<SettlementRoom>& Settlement_Rooms(const Plot& plot, double damagedAge = 0.0);
+// `upToDate` is set to whether the result was scanned from the plot as it is now (versions and destroyed parts): a
+// caller that does something it can't undo must ignore a result that wasn't.
+const std::vector<SettlementRoom>& Settlement_Rooms(const Plot& plot, double damagedAge = 0.0, bool* upToDate = nullptr);
 void Settlement_ResetRooms();     // forgets every plot's scan
 int Settlement_InPlaceScans();    // flood fills run on the calling thread so far (tests)
 

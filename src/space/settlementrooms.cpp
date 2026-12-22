@@ -4,13 +4,14 @@
 #include "world.h"
 #include <raymath.h>
 #include <rlgl.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <map>
 #include <memory>
 
 namespace {
-struct ScanStamp { uint32_t version = 0; uint64_t farVersion = 0; bool damaged = false; double at = 0.0; };
+struct ScanStamp { uint32_t version = 0; uint64_t farVersion = 0; bool damaged = false; double at = 0.0; std::vector<int> destroyed; };
 struct ScanJob { std::atomic<bool> done{ false }; std::vector<SettlementRoom> rooms; };
 struct PlotRooms {
     bool scanned = false;
@@ -33,9 +34,16 @@ std::vector<SettlementRoom> ScanRooms(const SettlementCells& cells, const std::v
     }
     return rooms;
 }
+// The parts out of action, sorted: all that a scan reads of `damage`.
+std::vector<int> Destroyed(const std::unordered_map<int, float>& damage) {
+    std::vector<int> out;
+    for (const auto& [part, d] : damage) if (d >= 1.0f) out.push_back(part);
+    std::sort(out.begin(), out.end());
+    return out;
+}
 }
 
-const std::vector<SettlementRoom>& Settlement_Rooms(const Plot& plot, double damagedAge) {
+const std::vector<SettlementRoom>& Settlement_Rooms(const Plot& plot, double damagedAge, bool* upToDate) {
     if (gScans.size() > 1024) gScans.clear(); // (plots that are gone)
     PlotRooms& e = gScans[plot.serial.v];
     if (e.job && e.job->done.load()) {
@@ -44,35 +52,41 @@ const std::vector<SettlementRoom>& Settlement_Rooms(const Plot& plot, double dam
         e.scanned = true;
         e.job.reset();
     }
-    if (e.job) return e.rooms;
+    const auto answer = [&]() -> const std::vector<SettlementRoom>& {
+        if (upToDate) *upToDate = e.scanned && e.stamp.version == plot.version && e.stamp.farVersion == plot.farVersion && e.stamp.destroyed == Destroyed(plot.damage);
+        return e.rooms;
+    };
+    if (e.job) return answer();
     // Damage and repair don't bump the versions: a damaged plot goes stale with age, and once more when whole again.
-    const ScanStamp now{ plot.version, plot.farVersion, !plot.damage.empty(),
-                         std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() };
+    ScanStamp now{ plot.version, plot.farVersion, !plot.damage.empty(),
+                   std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), {} };
     const bool current = e.scanned && e.stamp.version == now.version && e.stamp.farVersion == now.farVersion && e.stamp.damaged == now.damaged;
-    if (current && (!now.damaged || now.at - e.stamp.at < damagedAge)) return e.rooms;
+    if (current && (!now.damaged || now.at - e.stamp.at < damagedAge)) return answer();
     long long volume = 0;
     if (!plot.cells.empty()) {
         const auto [lo, hi] = Settlement_ScanBox(plot.cells);
         volume = (long long)(hi.x - lo.x + 1) * (hi.y - lo.y + 1) * (hi.z - lo.z + 1);
     }
     if (volume <= kSettlementSyncCells) {
+        now.destroyed = Destroyed(plot.damage);
         ++gInPlace;
         e.rooms = ScanRooms(plot.cells, plot.parts, plot.damage);
         e.stamp = now;
         e.scanned = true;
-        return e.rooms;
+        return answer();
     }
-    if (current && now.at - e.stamp.at < 1.0) return e.rooms; // damaged: not a copy and a job every tick
+    if (current && now.at - e.stamp.at < 1.0) return answer(); // damaged: not a copy and a job every tick
     // The job owns its copy: the plot may change or be freed under it. A flat list copies far faster than the map.
     struct Snapshot { std::vector<std::pair<Int3, Plot::CellRef>> cells; std::vector<Part> parts; std::unordered_map<int, float> damage; };
     auto snap = std::make_shared<const Snapshot>(Snapshot{ { plot.cells.begin(), plot.cells.end() }, plot.parts, plot.damage });
     e.job = std::make_shared<ScanJob>();
+    now.destroyed = Destroyed(plot.damage);
     e.jobStamp = now;
     WorldJobs().submit(250.0f, [job = e.job, snap] {
         job->rooms = ScanRooms(SettlementCells(snap->cells.begin(), snap->cells.end()), snap->parts, snap->damage);
         job->done.store(true);
     });
-    return e.rooms;
+    return answer();
 }
 
 void Settlement_ResetRooms() { gScans.clear(); }
@@ -193,6 +207,27 @@ TEST(SettlementRooms, LargePlotKeepsItsLastScanWhileTheNextRuns) { // (#5611)
     p.damage.clear();
     Settlement_Rooms(p);
     WaitForJobs();
+    EXPECT_EQ(Settlement_Rooms(p).size(), 1u);
+    EXPECT_EQ(Settlement_InPlaceScans(), inPlace);
+}
+
+TEST(SettlementRooms, ADamagedPlotIsScannedAgain) { // (#5611)
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    AddGateDoor(p);
+    const int wall = p.partAt({ 2, 0, 2 });
+    p.damage[wall] = 0.5f;
+    ASSERT_EQ(Settlement_Rooms(p).size(), 1u);
+    p.damage[wall] = 1.0f; // no version bump, and the plot was damaged before too
+    EXPECT_TRUE(Settlement_Rooms(p).empty());
+}
+
+TEST(SettlementRooms, AnUnchangedPlotReusesItsScan) { // (#5611)
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    AddGateDoor(p);
+    ASSERT_EQ(Settlement_Rooms(p).size(), 1u);
+    const int inPlace = Settlement_InPlaceScans();
     EXPECT_EQ(Settlement_Rooms(p).size(), 1u);
     EXPECT_EQ(Settlement_InPlaceScans(), inPlace);
 }
