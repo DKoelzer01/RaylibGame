@@ -2998,8 +2998,8 @@ TEST(Structures, SiteScansSeeUnbuiltPrecursorSites) {
     ASSERT_TRUE(site.any);
     EXPECT_TRUE(nearest);
     EXPECT_LT(Vector3Distance(at, local), 1.0f);
-    ASSERT_EQ(near.size(), 1u);
-    EXPECT_LT(near[0].distance, 1.0f);
+    EXPECT_EQ(near.size(), 1u);
+    if (!near.empty()) EXPECT_LT(near[0].distance, 1.0f);
     EXPECT_TRUE(hit);
     EXPECT_EQ(marked, 1u);
 }
