@@ -3270,6 +3270,58 @@ TEST(Structures, RiftRepairChargesOnlyMissingBlocks) {
     Structures_Reset();
 }
 
+// PROBE (not for merge): on a joined client the press runs the repair locally; a post put back turned.
+TEST(Structures, ProbeRiftClientAndTurnedPost) {
+    Ensure();
+    Planetoid body("riftprobe", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Site end = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(end.any);
+    const Vector3 at = Vector3Scale(end.dir, pf->radius + pf->elevation(end.dir));
+    for (int turn = 0; turn < 4; ++turn) {
+        Structures_Reset();
+        body.plots.reset();
+        ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
+        RunJob(body, jobs.back(), 1e9);
+        jobs.clear();
+        Plot& plot = *body.plots->plots[0];
+        Part top = plot.parts[0];
+        for (const Part& p : plot.parts) if (p.origin.y > top.origin.y) top = p;
+        Part above = top;
+        ++above.origin.y;
+        std::vector<std::pair<Int3, CellShape>> cell;
+        Plot::Footprint(above, cell);
+        above.orient = (uint8_t)RotateOrientation(above.orient, turn);
+        above.origin = Plot::SingleCellOrigin(above, cell[0].first);
+        const int placed = plot.place(above);
+        Inventory inv;
+        for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+        inv.add("quartz_block", 99);
+        inv.add("amethyst_block", 99);
+        const RiftRepairResult r = Structures_RepairRift(world, body, *pf, start, 0, inv);
+        printf("PROBE post turn %d: placed %d, repair %d, parts %d, quartz used %d\n", turn, placed, (int)r, plot.partCount(), 99 - inv.count("quartz_block"));
+    }
+    Structures_Reset();
+    body.plots.reset();
+    Inventory inv;
+    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+    inv.add("quartz_block", 99);
+    inv.add("amethyst_block", 99);
+    std::string missing;
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Client;
+    const RiftRepairResult r = Structures_InteractRift(world, body, start, at, 30.0f, inv, missing);
+    gNetRole = was;
+    printf("PROBE client: result %d, dust %d, quartz_block %d, plots %d, jobs %d\n", (int)r, inv.count("relic_dust"), inv.count("quartz_block"),
+           body.plots ? (int)body.plots->plots.size() : 0, (int)jobs.size());
+    jobs.clear();
+    Structures_Reset();
+}
+
 // (#3804 step 2) The rift pair comes from the seed: both ends exist, far apart, the same on a repeat call,
 // elsewhere on another world seed, and SiteOf finds them through their tiles.
 TEST(Structures, RiftPairComesFromTheSeed) {
