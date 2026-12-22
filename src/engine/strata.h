@@ -50,6 +50,9 @@ RockType Strata_RockAtDepth(const StrataColumn& c, Vector3 p, float h, float dep
 // every run. Not wired into any consumer yet; `depth` is pinned for the wiring slices (the basement under the
 // sediment pile), the surface province does not read it yet.
 uint8_t Strata_RockProvince(Vector3 dir, unsigned int seed, float depth = 0.0f);
+// (#2527) The beds' smooth warp at surface point s (m), in simulation heights: Strata_Column's two warp noises, without its
+// fold and fault terms (so it has no switch anywhere).
+float Strata_BedWarp(Vector3 s, unsigned int seed);
 float Strata_Hardness(RockType r);     // 0 soft .. 1 hardest: the bake's talus limit
 float Strata_Erodibility(RockType r);  // the stream-power multiplier (soft ~1.5, granite 0.15)
 const char* Strata_Item(RockType r);   // its items.txt id ("stone" for soft rock)

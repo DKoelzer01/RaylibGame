@@ -1492,6 +1492,14 @@ bool PlanetErosion::bandNear(Vector3 dir) const {
     return cliff[t.g[0]].strength || cliff[t.g[1]].strength || cliff[t.g[2]].strength || cliff[t.g[3]].strength;
 }
 
+float PlanetErosion::bandAny(Vector3 dir) const {
+    if (cliff.empty() || nf <= 0) return 0.0f;
+    const BandTaps t = bandTaps(dir);
+    float sum = 0.0f;
+    for (int k = 0; k < 4; ++k) sum += t.w[k] * (cliff[t.g[k]].strength / 255.0f);
+    return sum;
+}
+
 float PlanetErosion::coarseAt(Vector3 dv) const {
     const int f = FaceOf(dv);
     Vector3 nrm, t1, t2; FaceAxes(f, nrm, t1, t2);
@@ -2011,6 +2019,59 @@ float PlanetErosion::valleyCut(Vector3 dir, float h, float dist, float level, fl
     return valleyCut(dir, h, dist, level, valleyShape(halfWidth, valleyNoise(dir)));
 }
 
+PlanetErosion::GorgeSample PlanetErosion::gorgeSample(Vector3 dir) const {
+    GorgeSample g;
+    if (!gGorgeWalls) return g;
+    const float t = std::clamp(bandAny(dir) / 0.25f, 0.0f, 1.0f); // (GUESS: a quarter of a full band is a full wall)
+    if (t <= 0.0f) return g;
+    g.weight = t * t * (3.0f - 2.0f * t);
+    const Vector3 p = Vector3Scale(dir, R);
+    auto n = [&](float scale, uint32_t salt) { return ValueNoise(Vector3Scale(p, 1.0f / scale), seed ^ salt); };
+    g.joint = 6.0f * n(17.0f, 0x2527Au) + 2.0f * n(4.5f, 0x2527Bu);                                       // m (GUESS: the reference's 3-8 m)
+    g.warp = Strata_BedWarp(p, seed) * (heightScale > 0.0f ? heightScale : 1.0f); // the strata's own warp
+    return g;
+}
+
+float PlanetErosion::GorgeRise(float run, float base, float cap, float warp, unsigned int seed) {
+    constexpr float kBed = 7.0f, kHard = 14.0f, kSoft = 4.0f; // m; m rise per m out: 86 and 76 degrees (GUESSES)
+    if (run <= 0.0f || cap <= 0.0f) return 0.0f;
+    auto rnd = [&](int j, uint32_t salt) {
+        uint32_t x = (uint32_t)j * 0x9E3779B1u ^ (seed + salt) * 0x85EBCA6Bu;
+        x ^= x >> 15; x *= 0x2C1B3C6Du; x ^= x >> 13;
+        return (x & 0xFFFFFFu) / 16777216.0f;
+    };
+    auto top = [&](int j) { return kBed * ((float)j + 0.7f * (rnd(j, 1) - 0.5f)); }; // uneven beds, always in order
+    const float x = base + warp;
+    int j = (int)std::floor(x / kBed) - 1;
+    while (top(j) <= x) ++j;
+    float z = 0.0f, used = 0.0f, lo = x;
+    for (int n = 0; n < 128; ++n, ++j) {
+        const float hi = top(j), k = rnd(j, 2) < 0.55f ? kHard : kSoft, step = std::min(hi - lo, cap - z);
+        if (used + step / k >= run) return z + (run - used) * k;
+        used += step / k;
+        z += step;
+        if (z >= cap) return cap;
+        // The ledge at the bed's top (most narrow, a few wide); it grows in from nothing as the foot drops below it.
+        const float r = rnd(j, 3), ledge = (0.1f + 1.6f * r * r) * std::clamp((hi - x) / 2.0f, 0.0f, 1.0f);
+        if (used + ledge >= run) return z;
+        used += ledge;
+        lo = hi;
+    }
+    return cap; // (past 128 beds, ~900 m: no wall is that high)
+}
+
+float PlanetErosion::gorgeValleyCut(Vector3 dir, float h, float dist, float level, float wet, const ValleyShape& v, const GorgeSample& g) const {
+    const float smooth = valleyCut(dir, h, dist, level, v);
+    const float floorY = level + 0.6f;
+    if (g.weight <= 0.0f || h <= floorY || dist >= v.rim) return smooth;
+    const float base = std::max(floorY, h - v.depth); // the smooth valley's own floor and depth cap
+    const float foot = std::max(v.floorShare * v.rim, wet + 3.0f) + g.joint;
+    const float wall = h - base - GorgeRise(dist - foot, base, h - base, g.warp, seed);
+    const float t = std::clamp((v.rim - dist) / (0.25f * v.rim), 0.0f, 1.0f); // nothing left at the rim
+    const float gorge = wall * t * t * (3.0f - 2.0f * t) * bWeight(dir);
+    return smooth + (gorge - smooth) * g.weight;
+}
+
 float PlanetErosion::valleyDetail(float dist, float wet, const ValleyShape& v) {
     // The corridor valleyCut shapes, read as a position: its floor (and the water with the low bank's 3 m beside it, where a
     // big river or a plunge pool is wider than the floor) keeps none of the detail, its rim all of it. The ramp is at least
@@ -2176,6 +2237,36 @@ TEST(ErosionBake, CliffBandMarkedOnSteepHardBeds) {
         ASSERT_EQ((int)q.bed, (int)r.bed);
         ASSERT_EQ((int)q.strength, (int)r.strength);
     }
+}
+
+// #2527: the gorge wall has no step along it or between foot heights, never falls outward, stands near vertical and has
+// ledges (the count of flats on a 100 m wall).
+TEST(ErosionBake, GorgeWallIsSteepLedgedAndContinuous) {
+    int flats = 0;
+    for (unsigned seed : { 1u, 42u, 2554u }) {
+        float prev = 0.0f, run = 0.0f, most = 0.0f;
+        bool flat = false;
+        for (; prev < 100.0f && run < 200.0f; run += 0.01f) {
+            const float z = PlanetErosion::GorgeRise(run, 500.0f, 100.0f, 3.0f, seed);
+            ASSERT_GE(z, prev);
+            most = std::max(most, z - prev);
+            if (z == prev && run > 0.01f && !flat) ++flats;
+            flat = z == prev && run > 0.01f;
+            prev = z;
+        }
+        EXPECT_LE(most, 14.0f * 0.01f + 1e-3f) << "a step outward";
+        EXPECT_LT(run, 36.0f) << "a 100 m wall leans more than 70 degrees";
+        for (float out : { 0.5f, 3.0f, 12.0f }) {
+            float last = PlanetErosion::GorgeRise(out, 400.0f, 100.0f, 0.0f, seed);
+            for (float base = 400.001f; base < 440.0f; base += 0.001f) {
+                const float z = PlanetErosion::GorgeRise(out, base, 100.0f, 0.0f, seed);
+                ASSERT_LT(std::fabs(z - last), 0.2f) << "a step as the foot moves, base " << base << " out " << out;
+                last = z;
+            }
+        }
+    }
+    printf("gorge wall: %d ledges on 3 walls of 100 m\n", flats);
+    EXPECT_GE(flats, 15);
 }
 
 // #3678: the strength cliffFace reads has no step between cells or across a cube edge, and another bed reads zero.

@@ -976,7 +976,9 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 }
                 if (valleys) {
                     float cut = 0.0f; // the deepest of every piece's valley (the nearest piece switches between rivers at other levels)
-                    for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].shape));
+                    PlanetErosion::GorgeSample gorge; // #2527: bed-by-bed walls; fine footprints only (faded out by 16 m)
+                    if (fp < 16.0f) { gorge = erosion()->gorgeSample(dir); gorge.weight *= std::clamp(2.0f - fp / 8.0f, 0.0f, 1.0f); }
+                    for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->gorgeValleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].wet, nl.v[i].shape, gorge));
                     h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
                 }
             }

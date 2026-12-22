@@ -30,6 +30,10 @@ namespace {
     float FaultStep(Vector3 s, float f, float region, unsigned int seed);
 }
 
+float Strata_BedWarp(Vector3 s, unsigned int seed) {
+    return 300.0f * (ValueNoise(Scaled(s, 1.0f / 8000.0f), seed ^ 0x711Fu) - 0.5f) + 70.0f * (ValueNoise(Scaled(s, 1.0f / 2500.0f), seed ^ 0x3A9Bu) - 0.5f);
+}
+
 StrataColumn Strata_Column(Vector3 s, float continent, unsigned int seed) {
     StrataColumn c;
     // Provinces: basalt on the sea floor and in rare volcanic regions (~9 km), granite cores in the inland ranges (~15 km

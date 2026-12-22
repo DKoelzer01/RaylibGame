@@ -19,6 +19,7 @@
 
 #include <raylib.h>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <string>
 #include <vector>
@@ -62,6 +63,10 @@ uint64_t ErosionParamsKey(const ErosionParams& p); // FNV-1a over every field an
 bool BakeRiversOld(); // #547 A/B: RAYLIBGAME_RIVERS_OLD=1 = the 200 m river network and its carving (no final drainage in the bake)
 float NoiseSeedSpanUnits(); // voxel.cpp (#532): the noise seed offset span, in the cache key when not the default
 
+// #2527: river gorge walls climb bed by bed where the bake's cliff-band field marks the ground. RAYLIBGAME_GORGE_WALLS=0: the
+// smooth valley profile everywhere, as before (runtime only: no bake or cache change; a variable so a scenario can A/B it).
+inline bool gGorgeWalls = !(getenv("RAYLIBGAME_GORGE_WALLS") && getenv("RAYLIBGAME_GORGE_WALLS")[0] == '0');
+
 class PlanetErosion {
 public:
     // Ponds (#360): the small closed depressions the 50 m refinement left (at most 12 cells): centre, a radius, the
@@ -100,6 +105,15 @@ public:
     // valleyCut with a half width takes the shape at dir itself (the rule before, and the river cache key's fingerprint).
     struct ValleyShape { float rim, depth, floorShare, wallExp; };
     static ValleyShape valleyShape(float halfWidth, const ValleyNoise& vn);
+    // #2527: what the gorge walls need at dir, fetched once per sample: weight 0..1 (0: the smooth profile), joint = m the
+    // wall foot steps out here (joint blocks), warp = m the beds are shifted here (the strata's own two warp noises).
+    struct GorgeSample { float weight = 0.0f, joint = 0.0f, warp = 0.0f; };
+    GorgeSample gorgeSample(Vector3 dir) const;
+    // valleyCut blended by g.weight into the gorge wall: the same floor out to max(the floor share, wet + 3 m), then beds.
+    float gorgeValleyCut(Vector3 dir, float h, float dist, float level, float wet, const ValleyShape& s, const GorgeSample& g) const;
+    // How high a gorge wall stands `run` m out from its foot at `base` m (at most `cap` over it): near-vertical beds (~7 m,
+    // uneven) with a ledge at the top of each. warp: the beds' shift (m). Continuous in run, base and warp.
+    static float GorgeRise(float run, float base, float cap, float warp, unsigned int seed);
     float valleyCut(Vector3 dir, float h, float dist, float level, const ValleyShape& s) const;
     float valleyCut(Vector3 dir, float h, float dist, float level, float halfWidth) const;
     // #2524: the share (0..1) of the slope-drawn detail (gullies, B detail, cliff faces) the ground keeps at dist m from a
@@ -135,6 +149,7 @@ public:
     bool hasCliffField() const { return !cliff.empty(); }
     float bandStrength(Vector3 dir, int bed) const;
     bool bandNear(Vector3 dir) const;
+    float bandAny(Vector3 dir) const; // the strength of any bed (0..1), continuous as bandStrength
 
     // #1989: what the bake says about a place, for the biome choice (the bake shapes the biome; interface agreed with
     // Lighting on the issue). Each one continuous (smoothstep-bilinear over its grid), deterministic, from the cache:
