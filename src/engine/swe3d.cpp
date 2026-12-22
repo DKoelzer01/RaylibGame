@@ -430,6 +430,7 @@ void Cells::substep(int64_t dtUs) {
 static int StudyEnv(const char* n, int d) { const char* q = std::getenv(n); return q ? std::atoi(q) : d; }
 static const int kStCap = StudyEnv("SWE_ST_CAP", 500);      // suction limit's cap, per mille of the cell
 static const int kStSum = StudyEnv("SWE_ST_SUM", 0);        // 1: the static head counts the column's overfill
+static const int kStMean = StudyEnv("SWE_ST_MEAN", 0);      // 1: between two full supported cells water crosses at their mean velocity, 2: vertically only, 3: sideways only
 static const int kStClamp = StudyEnv("SWE_ST_CLAMP", 1);    // 0: the face over an underfilled cell feels its whole suction
 
 // Pass 1 (row j): support bottom-up, then heads top-down, per column of cells.
@@ -544,6 +545,7 @@ void Cells::passFaces(int j) {
             if (u < 0) wet = a == 2 && sup[c] ? cap : std::min<int64_t>(fc, cap);
         }
         if (wet == 0) return;
+        if (kStMean && (kStMean == 1 || (kStMean == 2) == (a == 2)) && sup[b] && sup[c] && fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) u = vm;
         u = Clamp64(u, -vmax, vmax);
         T = transfer(u, wet);
     };
@@ -1858,12 +1860,12 @@ TEST(Swe3Deep, LakeAtCflLimitSettles) {
 TEST(Swe3Deep, StudyDrop5478) {
     if (!std::getenv("SWE_ST_M")) GTEST_SKIP();
     auto env = [](const char* n, int d) { const char* q = std::getenv(n); return q ? std::atoi(q) : d; };
-    const int m = env("SWE_ST_M", 40), nx = env("SWE_ST_N", 16), ny = nx, nz = m + 4, dt = env("SWE_ST_DT", 25000);
+    const int m = env("SWE_ST_M", 40), nx = env("SWE_ST_N", 16), ny = env("SWE_ST_NY", nx), nz = m + 4, dt = env("SWE_ST_DT", 25000);
     Config3 k3 = C3(nx, ny, nz);
     k3.slotK = env("SWE_ST_K", 50); k3.cflPressurePermille = env("SWE_ST_CFL", 400);
     Cells c(k3);
     c.fillToLevelUm(m * 1000000ll + 200000);
-    for (int j = 6; j < 10; ++j) for (int i = 6; i < 10; ++i) { if (env("SWE_ST_FALL", 0)) c.setFillUm(i, j, nz - 1, 800000); else c.setFillUm(i, j, m, 1000000); }
+    for (int j = std::min(6, ny - 1); j < std::min(10, ny); ++j) for (int i = 6; i < 10; ++i) { if (env("SWE_ST_FALL", 0)) c.setFillUm(i, j, nz - 1, 800000); else c.setFillUm(i, j, m, 1000000); }
     if (const int u = env("SWE_ST_U", 0))     // a seiche: u mm/s sideways, half a wave along x
         for (int k = 0; k <= m; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i)
             c.setVelE9(i, j, k, 0, (int64_t)(u * 1e6 * std::sin(M_PI * (i + 0.5) / nx)));
@@ -1883,7 +1885,7 @@ TEST(Swe3Deep, StudyDrop5478) {
         }
         worstD = std::max(worstD, dm);
         if (s <= 20 && s % 2 == 0) early = std::max(early, dm);
-        if (s != 1 && s != 10 && s != 20 && s % 200) continue;
+        if (s != 1 && s != 10 && s != 20 && s != 40 && s != 80 && s % 200) continue;
         double v3 = 0, ke = 0, over = 0, vz = 0; int a = 0, b = 0, d = 0; int64_t top = 0, low = INT64_MAX;
         for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
             int64_t col = 0;
