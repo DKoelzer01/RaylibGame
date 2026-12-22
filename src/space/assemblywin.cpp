@@ -189,7 +189,11 @@ bool AssemblyWin_SubCraft(const std::string& partId) {
 }
 
 bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, AssemblyWhy* why) {
-    if (!Composed_Assemble(w.cls, w.slots, inv, out, why)) return false;
+    if (gAssembleRequest) { // (#5589) a trial on a copy says why not at once; the server decides
+        Inventory trial = inv; trial.journal = false; trial.onAdded = nullptr;
+        if (!Composed_Assemble(w.cls, w.slots, trial, out, why)) return false;
+        gAssembleRequest(w.cls, w.slots);
+    } else if (!Composed_Assemble(w.cls, w.slots, inv, out, why)) return false;
     w.last = w.slots;
     w.hasLast = true;
     return true;
@@ -338,6 +342,27 @@ TEST(AssemblyWin, AssembleThroughTheWindow) { // the window assembles through Co
     EXPECT_EQ(w.last.head, "bronze_pick_head"); // same again restores all three slots (next test)
     EXPECT_FALSE(AssemblyWin_Assemble(w, inv, out, &why)); // the parts were consumed
     EXPECT_EQ(why, AssemblyWhy::NotEnough);
+}
+
+TEST(AssemblyWin, JoinedAssembleAsksTheServer) { // (#5589) the local inventory is untouched; a missing part asks nothing
+    UnitTest::EnsureItemDB(); Composed_Load();
+    Inventory inv;
+    inv.add("bronze_pick_head", 1); inv.add("wood_handle", 2); inv.add("leather_binding", 2);
+    AssemblyWin w; w.cls = "tool_pickaxe";
+    w.slots = AssemblySlots{ "bronze_pick_head", "wood_handle", "leather_binding" };
+    int asked = 0;
+    auto saved = gAssembleRequest;
+    gAssembleRequest = [&](const std::string& cls, const AssemblySlots& s) { ++asked; EXPECT_EQ(cls, "tool_pickaxe"); EXPECT_EQ(s.head, "bronze_pick_head"); };
+    InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
+    EXPECT_TRUE(AssemblyWin_Assemble(w, inv, out, &why));
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(inv.count("bronze_pick_head"), 1);
+    EXPECT_EQ(inv.countInstances("tool_pickaxe"), 0);
+    inv.remove("wood_handle", 2);
+    EXPECT_FALSE(AssemblyWin_Assemble(w, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::NotEnough);
+    EXPECT_EQ(asked, 1);
+    gAssembleRequest = saved;
 }
 
 TEST(AssemblyWin, ForgedHeadQualityAndSameAgain) { // a forged head's q carries through; same again restores the slots
