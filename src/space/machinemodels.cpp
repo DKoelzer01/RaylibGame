@@ -675,6 +675,12 @@ namespace {
         if (Vector3LengthSqr(front) < 0.5f) front = { 0, 0, 1 };
         s.f.front = Vector3Normalize(front);
         s.f.yawDeg = atan2f(s.f.front.x, s.f.front.z) * RAD2DEG;
+        if (FreeXform x; plot.freeXform((int)i, x)) { // (#3289) free decor drawn by a .glb: the model stands at the free pose
+            s.floorPlot.x += x.ox / 16.0f * kCellSize;
+            s.floorPlot.z += x.oz / 16.0f * kCellSize;
+            s.f.front = FreeDir(x, { 0, 0, 1 });
+            s.f.yawDeg = x.yaw10 * 0.1f;
+        }
         // Room for details (#221): whole free cell layers over the footprint (4 = open), and under its intake
         // corner (the pump pipes stand at the footprint's low x/z corner).
         auto other = [&](int x, int y, int z) { const int q = plot.partAt({ x, y, z }); return q >= 0 && q != (int)i; };

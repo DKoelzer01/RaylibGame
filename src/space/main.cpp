@@ -31,6 +31,7 @@
 #include "netclient.h"
 #include "gamerng.h"
 #include "headless.h"
+#include "voicewiring.h"
 #include "hostserver.h"
 #include "composed.h"
 #include "laddermigrate.h"
@@ -53,6 +54,7 @@
 #include "player.h"
 #include "inventory.h"
 #include "machinetiers.h"
+#include "forgeplay.h"
 #include "gameui.h"
 #include "helpmanual.h"
 #include "gamesave.h"
@@ -15125,7 +15127,7 @@ int main(int argc, char** argv)
                 if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { TerrainTool_DrawHUD(); Fishing_DrawHUD(); }
                 GameUI_DrawHUD(world);
                 Survival_DrawHUD();
-                Objectives_DrawHUD();
+                if (!ForgePlay_TookTopLeft()) Objectives_DrawHUD(); // (a small window's forge panel is where the quests are)
                 if (!Rocket_Boarded()) Nav_DrawHUD(world);
                 GameUI_DrawHudArrange(); // (#575)
                 }
@@ -15257,6 +15259,7 @@ int main(int argc, char** argv)
                 GpuTimer_Mark("imgui");
             }
             if (!gHeadless) ShaderProgress_Draw(); // (#2240) "Compiling shaders" while the background compiles run
+            if (VoiceWiring_Transmitting() && !gHeadless) DrawText("MIC ON", 24, GetScreenHeight() / 2, 24, RED); // (#3134) over the loading screen and panels, with --no-hud too
             if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572: menus, loading, play), over everything
             rlDrawRenderBatchActive(); // the batched 2D (HUD text, bars, minimap) flushes here, not inside EndDrawing
             GpuTimer_Mark("2d-flush");
@@ -15308,6 +15311,12 @@ int main(int argc, char** argv)
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
+        { // (#3134) voice chat while joined; a headless, bench or scenario run never opens the microphone
+            const int ptt = settings.voicePttKey;
+            VoiceWiring_Update(gJoin, gJoin.state == NetClient::State::Joined, GetFrameTime(), world.cameraWorld(),
+                               !gHeadless && !bench && !Scenario_Active() && IsAudioDeviceReady(), settings.voiceMicEnabled, ptt,
+                               ptt > 0 && gameState == 1 && IsWindowFocused() && !CommandLine_Open() && !PlayerInput_KeyBlocked(ptt) && IsKeyDown(ptt));
+        }
         }
         PROFILE_FRAME();
     }
@@ -15328,6 +15337,7 @@ int main(int argc, char** argv)
     }   // scenes destroyed here, while the GL context still exists
     NewWorld_Shutdown(); // a preview build in flight (#504)
     DebugUI_Shutdown();
+    VoiceWiring_Shutdown(); // (#3134) before the audio it plays through
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
