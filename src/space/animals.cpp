@@ -8,6 +8,7 @@
 #include "playerinput.h"
 #include "instancebatch.h"
 #include "audio.h"
+#include "playercues.h"
 #include "combat.h"
 #include "damagenumbers.h"
 #include "melee.h"
@@ -993,6 +994,10 @@ void ResolveBlasts(Planetoid* here, Vector3 playerLocal) {
 void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 from, Vector3 goal, float height, float reachUp, float reachDown, int owner, long long frame) { PathBegin(body, pf, from, goal, height, reachUp, reachDown, owner, frame); }
 bool Animals_PathStep(std::vector<Vector3>& out, long long frame) { return PathStep(out, frame); }
 int Animals_PathPlanCount() { return gPathPlans; } // tests: searches started so far
+int Animals_Frame() { return frameNo; }
+bool Animals_PathBusy(long long frame) { return gSearch.active && frame - gSearch.lastFrame <= 30; } // older ones are dropped, as in the update
+bool Animals_PathHeldBy(const Planetoid& body, int owner) { return gSearch.active && gSearch.owner == owner && gSearch.body == &body; }
+void Animals_PathCancel(int owner) { if (gSearch.owner == owner) { gSearch.active = false; gSearch.body = nullptr; } }
 
 // ---------------------------------------------------------------------------------------------
 
@@ -1185,7 +1190,7 @@ bool Animals_Hit(int i, float damage) {
     a.fleeFrom = a.pos.toFloat(); a.fleeFromPlayer = true; // refined to the player's position in the update
     a.state = State::Flee;
     }
-    Audio_Play(Sfx::Dig, 0.5f, 1.6f);
+    PlayerCue_Play(PlayerCue::HitMelee);
     if (a.health <= 0.0f) { Kill(i); return true; }
     return false;
 }
@@ -2455,7 +2460,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 a.windUpAt = simClock; a.windUpHeading = a.heading; // (#1227) it faces this way until the strike
                 if (cs && bo.windUp > 0.0f) a.windLen = bo.windUp; // (#3092) the running wind-up of this move (a heavy one is longer)
                 if (cs) FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, curPos);
-                if (atPlayer && tg->session == 0) { Audio_Play(Sfx::Error, bo.heavy ? 0.8f : 0.5f, bo.heavy ? 0.2f : 0.35f); // (#3092) a heavy blow: louder, lower
+                if (atPlayer && tg->session == 0) { PlayerCue_Play(bo.heavy ? PlayerCue::WindupHeavy : PlayerCue::Windup); // (#3092) a heavy blow: louder, lower
                 const DVec3 at = body->toWorldD(DVec3(a.pos)); // (#1635) a caption, not a toast: "<name> raises its pick", with its direction
                 Subtitles_Event(s.name + " " + (cs && bo.heavy ? "raises its weapon high" : cs && !cs->sayWindup.empty() ? cs->sayWindup : std::string(s.night ? "lunges" : "lowers its head")), true, &at, Audio_GetListener()); } // (a remote player sees the wind-up in the animal's flags)
             }
@@ -2514,7 +2519,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             Poise_Parry(a.poise, a.poise.max * PoiseTune::kParryPoiseShare, cs && cs->parryResist, PoiseTune::kParryStaggerTime); // (#3686) bosses/heavies resist: three parries break them
                             parryHeld = cs && cs->parryResist && a.poise.staggers == staggers0; // (#3686) no fresh stagger from this parry (worn, or mid-stagger/immune): it holds
                         }
-                        Audio_Play(Sfx::Error, 0.7f, r.blocked ? 0.9f : 0.5f);
+                        PlayerCue_PlayHit(r.parried, r.dodged, r.blocked);
                         if (r.parried || r.dodged || r.blocked) { // (#4024) what it met you reads by caption from the creature, not by toast
                             const DVec3 atBlock = body->toWorldD(DVec3(a.pos));
                             Subtitles_Event(r.parried ? TextFormat(parryHeld ? "Parried! The %s holds" : "Parried! The %s staggers", s.name.c_str()) : r.dodged ? TextFormat("You dodge the %s", s.name.c_str()) : TextFormat("You block the %s", s.name.c_str()), true, &atBlock, Audio_GetListener());
@@ -3048,6 +3053,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             survival.stamina = std::max(0.0f, survival.stamina - d->stamina * survival.staminaScale);
             survival.staminaUsedAt = now;
             if (Ability_Start(gAbility, *d, now)) {
+                PlayerCue_Play(PlayerCue::Ability);
                 gMelee = MeleeState{}; // the window starts its swing now
                 if (d->kind == "heavy") gAbility.activeUntil = now + w.windUp + w.hit + w.recovery; // (#3433) heavy: this swing's length is its window
                 if (d->kind == "wave" && d->params.size() >= 2) { // (#3433) seismic_slam: a stagger wave around you
@@ -3073,7 +3079,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     const float swingCost = (Skills_Flag(LocalSession().skills, "free_melee_stamina") && Skills_WeaponSkill(HeldSkillItem()) == "knives_unarmed") ? 0.0f : o.cost; // (#3433) Brawler: unarmed swings free
     if (swingCost > 0.0f) { survival.stamina = std::max(0.0f, survival.stamina - swingCost * survival.staminaScale * Weapon_StaminaScale(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()) * (float)SkillPlay_MeleeStat(HeldSkillItem(), "stamina")); survival.staminaUsedAt = now; }
     if (o.tired) GameUI_Toast("Too tired to swing");
-    if (o.started) { hitLatch = true; ++terrainTool.swings; Audio_Play(Sfx::Dig, 0.25f, 1.9f); }
+    if (o.started) { hitLatch = true; ++terrainTool.swings; PlayerCue_Play(PlayerCue::Swing); }
     if (!o.sweeping) return;
 
     // The hit window: the blade from this step's start angle to its end, against every creature on this body.
@@ -3269,7 +3275,7 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
                 ++terrainTool.swings;
                 if (gAnimalsReplicated) { if (gAnimalHitRequest) gAnimalHitRequest(animals[aimed].netId, 0, terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); } // (#334) a client: the server decides
                 else Animals_Hit(aimed, t.type == ToolType::Hands ? 2.0f : 3.0f + 3.0f * t.tier);
-                if (SwingCueIsClientPredicted(gAnimalsReplicated)) Audio_Play(Sfx::Dig, 0.5f, 1.6f); // (#3916) the attacker's own cue
+                if (SwingCueIsClientPredicted(gAnimalsReplicated)) PlayerCue_Play(PlayerCue::HitMelee); // (#3916) the attacker's own cue
             }
         } else if (in.hit(Act::Insert) && gAnimalsReplicated) {
             if (gAnimalUseRequest) gAnimalUseRequest(a.netId, 1); // (#334) a client: the server feeds it from our inventory
