@@ -30,6 +30,7 @@
 #include "netclient.h"
 #include "gamerng.h"
 #include "headless.h"
+#include "voicewiring.h"
 #include "hostserver.h"
 #include "composed.h"
 #include "laddermigrate.h"
@@ -15237,6 +15238,7 @@ int main(int argc, char** argv)
                 Rocket_DrawHUD(world); // the orbit map covers the rest
                 Nav_DrawMap(world);    // last: the full map covers everything
                 if (gNetClient && gNetClient->state == NetClient::State::Joined && (IsKeyDown(PlayerInput_Binding(Act::PlayerList)))) DrawPlayerList(*gNetClient); // (#341) hold J (the pause screen shows it too)
+                if (VoiceWiring_Transmitting()) DrawText("MIC ON", 24, GetScreenHeight() / 2, 24, RED); // (#3134) the transmit indicator, also with the HUD hidden
                 }
                 if (loading) {
                     // Loading screen: black, with the streaming progress, until the world around you is built
@@ -15412,6 +15414,12 @@ int main(int argc, char** argv)
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
+        { // (#3134) voice chat while joined; a headless, bench or scenario run never opens the microphone
+            const int ptt = settings.voicePttKey;
+            VoiceWiring_Update(gJoin, gJoin.state == NetClient::State::Joined, GetFrameTime(), world.cameraWorld(),
+                               !gHeadless && !bench && !Scenario_Active() && IsAudioDeviceReady(), settings.voiceMicEnabled,
+                               ptt > 0 && gameState == 1 && IsWindowFocused() && !CommandLine_Open() && !PlayerInput_KeyBlocked(ptt) && IsKeyDown(ptt));
+        }
         }
         PROFILE_FRAME();
     }
@@ -15432,6 +15440,7 @@ int main(int argc, char** argv)
     }   // scenes destroyed here, while the GL context still exists
     NewWorld_Shutdown(); // a preview build in flight (#504)
     DebugUI_Shutdown();
+    VoiceWiring_Shutdown(); // (#3134) before the audio it plays through
     Audio_Shutdown();
     Factory::Stop();
     Host_Stop();
