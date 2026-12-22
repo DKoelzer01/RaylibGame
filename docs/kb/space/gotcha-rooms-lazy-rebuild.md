@@ -1,24 +1,24 @@
 ---
 id: space.gotcha-rooms-lazy-rebuild
-title: Station rooms are only re-scanned when someone asks (Station_Pressurised)
+title: Station rooms are re-scanned only when plot.version changes
 kind: gotcha
 area: space
 topics: [station, air, rooms, breach]
-sources: [src/space/station.cpp:Station_Pressurised, src/space/stationvolumes.h:Station_CarryPressure, src/space/survival.cpp:Survival_StepFor, tests/scenarios/space_station_air.cpp]
+sources: [src/space/station.cpp:Station_Update, src/space/station.cpp:Station_Pressurised, src/space/stationvolumes.h:Station_CarryPressure, src/space/survival.cpp:Survival_StepFor, tests/scenarios/space_station_air.cpp]
 paths: [src/space/station.cpp, src/space/stationvolumes.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 dd25b264 coordinator-15 fact-check
 status: reviewed
 ---
-**Trap:** nothing scans a station's rooms each step. `Station_Pressurised(body, worldPos)` compares `plot->version`
-with the version of its last scan and only then calls `Station_FindRooms` and `Station_CarryPressure`.
-`Station_Update` does not touch rooms.
+**Trap:** a station plot's rooms are rebuilt only when `plot->version` differs from the version of the last scan
+(`EnsureAir` in station.cpp). The version is bumped when parts are placed or removed.
 
-**How it shows:**
-- A wall removed and put back between two calls is never seen as a breach: the next scan finds the same room and
-  carries its old air. In play `Survival_StepFor` asks every step, but only while `player.nearest` is that station.
-- A station nobody stands on keeps the pressure of its last scan, whatever was built or broken since.
+**When it runs:** `Station_Update` calls it each step for every plot of every station, and refills sealed rooms
+toward 1 atm while the plot carries a StationCore. `Station_Pressurised(body, worldPos)` calls it too, so an edit
+counts at once for the next question.
 
-**What to do:** code that edits a station plot and needs the breach to count (damage, a meteor, a remote edit) calls
-`Station_Pressurised` on that station after the edit, or the spec adds a per-step scan. More: `space.station-air`.
+**How it shows:** a wall removed and put back with no step or `Station_Pressurised` call between is never a breach.
+
+**What to do:** a change to a station plot that must alter its rooms has to move `plot->version`. More:
+`space.station-air`.
