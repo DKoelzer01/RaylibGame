@@ -25,6 +25,7 @@
 #include "gputimer.h"
 #include "scenetarget.h"
 #include "waterfield.h"
+#include "lodslice.h"
 #include "waterhf.h"
 #include "translucent.h"
 #include "uniformcache.h"
@@ -77,6 +78,7 @@ namespace {
     std::mutex resultsMutex;
     std::atomic<long long> gRequests{ 0 }, gBuilt{ 0 }, gSkipped{ 0 }, gDropped{ 0 }; // streaming counters (#258)
     long long gLodFades = 0; // nodes faded out into their replacements (#243)
+    long long gLodSliced = 0; // selection parts run on their own frame, per body (#5302)
     // (#4895) The unedited density block of nodes that were edit-remeshed, kept so the next stroke on the node skips
     // the height grid, the GPU round trip and the cave/island prep. The block holds no player edits (they are added on a
     // copy in BuildChunkMeshFromBase), so what fully determines it is the field (the world's immutable terrain) and the
@@ -1414,9 +1416,22 @@ static std::unordered_map<uint64_t, int> gCachedCount; // per body, from its las
 static std::unordered_map<uint64_t, int> gLodUncovered; // (#1418) per body: desired nodes neither ready nor covered by a kept node (gaps)
 static double gCamJumpAt = -1e9; // (#2802) GetTime() of the last camera jump (over 50 m in one frame: teleport, respawn)
 
+// (#5302) One body's LOD selection, what its parts hand on when they run on different frames: node keys only (nodes can
+// be freed between frames, so no pointers).
+struct LodSelection {
+    LodSlice slice;
+    LodView view;                 // the camera it was made from
+    std::vector<NodeKey> desired;
+    FlatKeySet desiredSet;
+    FlatKeySet keepSet;           // not drawn but kept from the frees: the telescope's unzoomed view, bridges
+    FlatKeySet drawn;             // on screen, as of the draw list it published
+    int share = 0;                // its requests spread over its frames (rounded up): the view's demand on each
+};
+static std::unordered_map<uint64_t, LodSelection> gLodSelection; // per body
+
 // Decide which nodes to build and draw. Old nodes stay on screen until every desired node that
 // overlaps them is ready, so LOD changes never open holes; near the camera they give way a level at a time, through
-// bridge nodes (#2723). Returns how many builds it requested.
+// bridge nodes (#2723). Returns how many builds it requested; sliced (#5302), this frame's share of the selection's.
 static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     PROFILE_FUNCTION();
     const Vector3 camLocal = p.toLocal(cameraRender);
@@ -1430,246 +1445,273 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     }
     // Nothing to do while the camera (in body space) stays within 1 m of the last selection and no
     // results or edits arrived: the smallest node splits at lodFactor * 32 m, so 1 m is invisible.
-    if (!p.lodDirty && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f) return 0;
+    bool needed = p.lodDirty || !(Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f);
     // (#1579) Zoomed, the streaming's arriving builds made it dirty every frame, and each zoomed selection costs several ms:
     // with the camera still (under 1 m), re-select at most 10 times a second (it stays dirty meanwhile).
     const double nowSel = GetTime();
-    if (lodSettings.zoom > 1.0f && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && nowSel - p.lodSelectedAt < 0.1) return 0;
-    p.lodSelectedAt = nowSel;
-    p.lodDirty = false;
-    p.lodCamLocal = camLocal;
-    std::vector<NodeKey> desired;
-    { PROFILE_SCOPE("UpdateLod: collect"); ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, view, desired); }); }
-    { static size_t peak = 0; if (desired.size() > peak) { peak = desired.size(); if (getenv("RAYLIBGAME_LOD_LOG")) printf("lod: %s desired %zu (zoom %.0f)\n", p.name.c_str(), desired.size(), view.zoom); } }
-    static FlatKeySet desiredSet;
-    desiredSet.reset(desired.size());
-    for (const NodeKey& k : desired) desiredSet.insert(k);
+    if (lodSettings.zoom > 1.0f && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && nowSel - p.lodSelectedAt < 0.1) needed = false;
+    // (#5302) RAYLIBGAME_LOD_SLICE=1: in flight a selection runs over 3 frames (collect and request; draw list; frees),
+    // the previous draw list staying on screen until the second. Not while zoomed, or just after a camera jump.
+    static const bool sliceOn = getenv("RAYLIBGAME_LOD_SLICE") && getenv("RAYLIBGAME_LOD_SLICE")[0] == '1';
+    const bool slicing = sliceOn && !gStreamOld && lodSettings.fast && lodSettings.zoom <= 1.0f && !gZoomUrgent && nowSel - gCamJumpAt >= 1.0;
+    LodSelection& sel = gLodSelection[p.id];
+    const unsigned part = sel.slice.Step(needed, slicing);
+    if (!part) return 0;
+    if (part != LodSlice::kAll) ++gLodSliced;
+    std::vector<NodeKey>& desired = sel.desired;
+    FlatKeySet& desiredSet = sel.desiredSet;
+    FlatKeySet& keepSet = sel.keepSet;
+    FlatKeySet& drawn = sel.drawn; // also "on screen" for the frees below
+    int requested = 0;
     const double now = GetTime();
+    if (part & LodSlice::kCollect) {
+        p.lodSelectedAt = nowSel;
+        p.lodDirty = false;
+        p.lodCamLocal = camLocal;
+        sel.view = view;
+        desired.clear();
+        { PROFILE_SCOPE("UpdateLod: collect"); ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, view, desired); }); }
+        { static size_t peak = 0; if (desired.size() > peak) { peak = desired.size(); if (getenv("RAYLIBGAME_LOD_LOG")) printf("lod: %s desired %zu (zoom %.0f)\n", p.name.c_str(), desired.size(), view.zoom); } }
+        PROFILE_SCOPE("UpdateLod: requests");
+        desiredSet.reset(desired.size());
+        for (const NodeKey& k : desired) desiredSet.insert(k);
 
-    // New builds, nearest and coarsest first, at most kMaxNewRequests a frame (#258): flying fast asked for every
-    // newly desired node at once and filled the queue with builds that were stale before they started.
-    const size_t kMaxNewRequests = gStreamOld ? SIZE_MAX : 96;
-    std::vector<std::pair<float, NodeKey>> toRequest;
-    for (const NodeKey& k : desired) {
-        if (p.requestedVersion.find(k) != p.requestedVersion.end()) {
-            // Queued by the preload ring (background priority) and not built yet: the view wants it now (#296).
-            auto n = p.nodes.find(k);
-            if (n == p.nodes.end() || n->second->ready || !n->second->background) continue;
+        // New builds, nearest and coarsest first, at most kMaxNewRequests a frame (#258): flying fast asked for every
+        // newly desired node at once and filled the queue with builds that were stale before they started.
+        // (#5302) Sliced, this is the only part of kParts frames that asks, so it may ask for all their requests.
+        const size_t kMaxNewRequests = gStreamOld ? SIZE_MAX : part == LodSlice::kAll ? 96 : 96 * LodSlice::kParts;
+        std::vector<std::pair<float, NodeKey>> toRequest;
+        for (const NodeKey& k : desired) {
+            if (p.requestedVersion.find(k) != p.requestedVersion.end()) {
+                // Queued by the preload ring (background priority) and not built yet: the view wants it now (#296).
+                auto n = p.nodes.find(k);
+                if (n == p.nodes.end() || n->second->ready || !n->second->background) continue;
+            }
+            const Vector3 lo = k.origin();
+            const float dist = LodDistance(view, lo, Vector3AddValue(lo, k.size()));
+            toRequest.push_back({ dist / (1.0f + k.level), k });
         }
-        const Vector3 lo = k.origin();
-        const float dist = LodDistance(view, lo, Vector3AddValue(lo, k.size()));
-        toRequest.push_back({ dist / (1.0f + k.level), k });
-    }
-    if (toRequest.size() > kMaxNewRequests) {
-        std::partial_sort(toRequest.begin(), toRequest.begin() + kMaxNewRequests, toRequest.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        toRequest.resize(kMaxNewRequests);
-        p.lodDirty = true; // the rest next frame
-    }
-    for (const auto& r : toRequest) RequestNode(p, r.second, r.first);
-    for (const NodeKey& k : desired) if (auto it = p.nodes.find(k); it != p.nodes.end()) it->second->lastWanted = now;
-    // Telescope (#261): while zoomed, the normal selection stays resident (not drawn), so closing it has nothing
-    // to regenerate - closing froze the game while the coarse nodes in the view cone were built again.
-    static FlatKeySet keepSet;
-    keepSet.reset(64);
-    if (view.zoom > 1.0f && !gStreamOld) {
-        std::vector<NodeKey> unzoomed;
-        LodView plain; plain.cam = camLocal;
-        ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, plain, unzoomed); });
-        for (const NodeKey& k : unzoomed) if (auto it = p.nodes.find(k); it != p.nodes.end()) { keepSet.insert(k); it->second->lastWanted = now; }
-    }
+        if (toRequest.size() > kMaxNewRequests) {
+            std::partial_sort(toRequest.begin(), toRequest.begin() + kMaxNewRequests, toRequest.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            toRequest.resize(kMaxNewRequests);
+            p.lodDirty = true; // the rest next frame
+        }
+        for (const auto& r : toRequest) RequestNode(p, r.second, r.first);
+        requested += (int)toRequest.size();
+        for (const NodeKey& k : desired) if (auto it = p.nodes.find(k); it != p.nodes.end()) it->second->lastWanted = now;
+        // Telescope (#261): while zoomed, the normal selection stays resident (not drawn), so closing it has nothing
+        // to regenerate - closing froze the game while the coarse nodes in the view cone were built again.
+        keepSet.reset(64);
+        if (view.zoom > 1.0f && !gStreamOld) {
+            std::vector<NodeKey> unzoomed;
+            LodView plain; plain.cam = camLocal;
+            ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, plain, unzoomed); });
+            for (const NodeKey& k : unzoomed) if (auto it = p.nodes.find(k); it != p.nodes.end()) { keepSet.insert(k); it->second->lastWanted = now; }
+        }
+        if (part != LodSlice::kAll) sel.share = (requested + LodSlice::kParts - 1) / LodSlice::kParts;
+    } // collect
+    // (#5302) Sliced, every frame reports its share: the preload ring must not take the budget the view has used ahead.
+    if (part != LodSlice::kAll) requested = sel.share;
 
-    // Previously drawn nodes that are no longer desired, kept while a desired overlap is pending.
-    // Overlap tests walk ancestors through hash sets (comparing every drawn node with every desired
-    // one cost ~3 ms a frame with thousands of nodes while flying).
     auto parentOf = [](const NodeKey& k) { return NodeKey{ k.level + 1, k.x >> 1, k.y >> 1, k.z >> 1 }; };
-    static FlatKeySet pendingDesired, pendingWithin; // pending nodes, and every node containing one
-    pendingDesired.reset(desired.size()); pendingWithin.reset(desired.size());
-    for (const NodeKey& d : desired) {
-        if (auto n = p.nodes.find(d); n != p.nodes.end() && n->second->ready) continue; // not requested yet (the per-frame cap) counts as pending
-        pendingDesired.insert(d);
-        for (NodeKey k = d; k.level <= p.rootLevel; k = parentOf(k))
-            if (!pendingWithin.insert(k)) break; // its ancestors are in already
-    }
-    // (#2723) Refining near the camera a level at a time. A kept coarse node hides every ready desired node inside it, so
-    // after a jump the level-7 node (~2 km) over the camera stayed until the whole near field was built: 2.5-4.6 s
-    // (perf/teleport-refine), though the node under the eye was uploaded after 0.1 s. Now a kept node near the camera is
-    // drawn as the finest ready nodes that tile it, and the children of each node on the way down to the camera are built
-    // as bridges (at most 8 a level, kept from the frees by keepSet), so each level takes over once its 8 are in.
-    // RAYLIBGAME_LOD_BRIDGE=0: off (A/B).
-    static const bool bridgeOn = !gStreamOld && !(getenv("RAYLIBGAME_LOD_BRIDGE") && getenv("RAYLIBGAME_LOD_BRIDGE")[0] == '0');
-    static FlatKeySet desiredWithin; // desired nodes and every node containing one (built on first use)
-    bool withinBuilt = false;
-    auto childOf = [](const NodeKey& k, int i) { return NodeKey{ k.level - 1, k.x * 2 + (i & 1), k.y * 2 + ((i >> 1) & 1), k.z * 2 + ((i >> 2) & 1) }; };
-    auto readyNode = [&](const NodeKey& k) -> Chunk* { auto n = p.nodes.find(k); return n != p.nodes.end() && n->second->ready ? n->second.get() : nullptr; };
-    std::vector<std::pair<float, NodeKey>> bridges;
-    // The ready nodes tiling k, finest where every piece is in. Desired ones are left to the draw loop below (it skips
-    // those under a kept node); the others (bridges, cached nodes) go to `out`. False: no tiling yet.
-    std::function<bool(const NodeKey&, std::vector<Chunk*>&)> cover = [&](const NodeKey& k, std::vector<Chunk*>& out) -> bool {
-        if (desiredSet.count(k)) return readyNode(k) != nullptr;
-        if (!desiredWithin.count(k)) return true; // nothing desired in it: nothing drawn there
-        const size_t mark = out.size();
-        bool all = true;
-        for (int i = 0; i < 8 && all; ++i) all = cover(childOf(k, i), out);
-        if (all) return true;
-        out.resize(mark);
-        if (Chunk* c = readyNode(k)) { out.push_back(c); return true; }
-        return false;
-    };
-    // The bridges under k: each level's 8 children (those with desired nodes inside, not desired themselves), going down
-    // through the child nearest the camera until a desired node.
-    auto requestBridges = [&](NodeKey k) {
-        while (k.level > 0 && !desiredSet.count(k)) {
-            NodeKey next{}; float best = 1e30f;
-            for (int i = 0; i < 8; ++i) {
-                const NodeKey ch = childOf(k, i);
-                if (!desiredWithin.count(ch)) continue;
-                const Vector3 lo = ch.origin();
-                const float d = DistanceToBox(camLocal, lo, Vector3AddValue(lo, ch.size()));
-                if (d < best) { best = d; next = ch; }
-                if (desiredSet.count(ch)) continue; // requested as a desired node
-                if (!keepSet.insert(ch)) continue;  // seen already this selection (a fading copy of the same kept node)
-                if (auto n = p.nodes.find(ch); n != p.nodes.end()) {
-                    n->second->lastWanted = now;
-                    if (n->second->ready || !n->second->background) continue; // built or building for the view
+    if (part & LodSlice::kDraw) {
+        PROFILE_SCOPE("UpdateLod: draw list");
+        const Vector3 camLocal = sel.view.cam; // the camera the desired nodes were collected from
+
+        // Previously drawn nodes that are no longer desired, kept while a desired overlap is pending.
+        // Overlap tests walk ancestors through hash sets (comparing every drawn node with every desired
+        // one cost ~3 ms a frame with thousands of nodes while flying).
+        static FlatKeySet pendingDesired, pendingWithin; // pending nodes, and every node containing one
+        pendingDesired.reset(desired.size()); pendingWithin.reset(desired.size());
+        for (const NodeKey& d : desired) {
+            if (auto n = p.nodes.find(d); n != p.nodes.end() && n->second->ready) continue; // not requested yet (the per-frame cap) counts as pending
+            pendingDesired.insert(d);
+            for (NodeKey k = d; k.level <= p.rootLevel; k = parentOf(k))
+                if (!pendingWithin.insert(k)) break; // its ancestors are in already
+        }
+        // (#2723) Refining near the camera a level at a time. A kept coarse node hides every ready desired node inside it, so
+        // after a jump the level-7 node (~2 km) over the camera stayed until the whole near field was built: 2.5-4.6 s
+        // (perf/teleport-refine), though the node under the eye was uploaded after 0.1 s. Now a kept node near the camera is
+        // drawn as the finest ready nodes that tile it, and the children of each node on the way down to the camera are built
+        // as bridges (at most 8 a level, kept from the frees by keepSet), so each level takes over once its 8 are in.
+        // RAYLIBGAME_LOD_BRIDGE=0: off (A/B).
+        static const bool bridgeOn = !gStreamOld && !(getenv("RAYLIBGAME_LOD_BRIDGE") && getenv("RAYLIBGAME_LOD_BRIDGE")[0] == '0');
+        static FlatKeySet desiredWithin; // desired nodes and every node containing one (built on first use)
+        bool withinBuilt = false;
+        auto childOf = [](const NodeKey& k, int i) { return NodeKey{ k.level - 1, k.x * 2 + (i & 1), k.y * 2 + ((i >> 1) & 1), k.z * 2 + ((i >> 2) & 1) }; };
+        auto readyNode = [&](const NodeKey& k) -> Chunk* { auto n = p.nodes.find(k); return n != p.nodes.end() && n->second->ready ? n->second.get() : nullptr; };
+        std::vector<std::pair<float, NodeKey>> bridges;
+        // The ready nodes tiling k, finest where every piece is in. Desired ones are left to the draw loop below (it skips
+        // those under a kept node); the others (bridges, cached nodes) go to `out`. False: no tiling yet.
+        std::function<bool(const NodeKey&, std::vector<Chunk*>&)> cover = [&](const NodeKey& k, std::vector<Chunk*>& out) -> bool {
+            if (desiredSet.count(k)) return readyNode(k) != nullptr;
+            if (!desiredWithin.count(k)) return true; // nothing desired in it: nothing drawn there
+            const size_t mark = out.size();
+            bool all = true;
+            for (int i = 0; i < 8 && all; ++i) all = cover(childOf(k, i), out);
+            if (all) return true;
+            out.resize(mark);
+            if (Chunk* c = readyNode(k)) { out.push_back(c); return true; }
+            return false;
+        };
+        // The bridges under k: each level's 8 children (those with desired nodes inside, not desired themselves), going down
+        // through the child nearest the camera until a desired node.
+        auto requestBridges = [&](NodeKey k) {
+            while (k.level > 0 && !desiredSet.count(k)) {
+                NodeKey next{}; float best = 1e30f;
+                for (int i = 0; i < 8; ++i) {
+                    const NodeKey ch = childOf(k, i);
+                    if (!desiredWithin.count(ch)) continue;
+                    const Vector3 lo = ch.origin();
+                    const float d = DistanceToBox(camLocal, lo, Vector3AddValue(lo, ch.size()));
+                    if (d < best) { best = d; next = ch; }
+                    if (desiredSet.count(ch)) continue; // requested as a desired node
+                    if (!keepSet.insert(ch)) continue;  // seen already this selection (a fading copy of the same kept node)
+                    if (auto n = p.nodes.find(ch); n != p.nodes.end()) {
+                        n->second->lastWanted = now;
+                        if (n->second->ready || !n->second->background) continue; // built or building for the view
+                    }
+                    bridges.push_back({ 0.0f, ch }); // first: a level takes over only once all 8 are in
                 }
-                bridges.push_back({ 0.0f, ch }); // first: a level takes over only once all 8 are in
+                if (best >= 1e30f) break;
+                k = next;
             }
-            if (best >= 1e30f) break;
-            k = next;
-        }
-    };
-    std::vector<Chunk*> retained;
-    static FlatKeySet retainedSet;
-    retainedSet.reset(256);
-    for (Chunk* c : p.drawList) {
-        if (desiredSet.count(c->key)) continue;
-        bool keep = pendingWithin.count(c->key) > 0;                // a pending desired node lies inside it
-        for (NodeKey k = parentOf(c->key); !keep && k.level <= p.rootLevel; k = parentOf(k))
-            keep = pendingDesired.count(k) > 0;                      // inside a pending desired node
-        if (!keep) continue;
-        const Vector3 lo = c->key.origin();
-        // (#2723) near the camera: within a quarter of its own size (GUESS)
-        if (bridgeOn && c->key.level > 0 && pendingWithin.count(c->key) && DistanceToBox(camLocal, lo, Vector3AddValue(lo, c->key.size())) <= 0.25f * c->key.size()) {
-            if (!withinBuilt) {
-                desiredWithin.reset(desired.size() * 2);
-                for (const NodeKey& d : desired)
-                    for (NodeKey k = d; k.level <= p.rootLevel; k = parentOf(k)) if (!desiredWithin.insert(k)) break;
-                withinBuilt = true;
-            }
-            requestBridges(c->key);
-            std::vector<Chunk*> tiles;
-            bool ok = true;
-            for (int i = 0; i < 8 && ok; ++i) ok = cover(childOf(c->key, i), tiles);
-            if (ok) {
-                for (Chunk* t : tiles) if (retainedSet.insert(t->key)) retained.push_back(t);
-                continue;
-            }
-        }
-        if (retainedSet.insert(c->key)) retained.push_back(c);
-    }
-    for (const auto& b : bridges) { RequestNode(p, b.second, b.first); toRequest.push_back(b); }
-    std::vector<Chunk*> draw = retained;
-    for (const NodeKey& d : desired) {
-        auto n = p.nodes.find(d);
-        if (n == p.nodes.end()) continue; // requested on a later frame (#258 cap)
-        Chunk* c = n->second.get();
-        if (!c->ready) continue;
-        bool coveredByCoarser = false;
-        if (!retainedSet.empty())
-            for (NodeKey k = parentOf(d); !coveredByCoarser && k.level <= p.rootLevel; k = parentOf(k)) coveredByCoarser = retainedSet.count(k) > 0;
-        if (!coveredByCoarser) draw.push_back(c);
-    }
-    // LOD cross-fade (#243): a node leaving the list because a finer or coarser one now covers its place stays drawn for
-    // Chunk::kLodFadeSeconds, dissolving into its replacement (the pair split the pixels by one screen noise, lighting.fs), so the
-    // switch is no longer a pop. Nodes leaving for other reasons (out of range) just go. RAYLIBGAME_LOD_FADE=0: off.
-    static const bool lodFadeOn = !(getenv("RAYLIBGAME_LOD_FADE") && getenv("RAYLIBGAME_LOD_FADE")[0] == '0');
-    // Not while the camera moves fast (lodSettings.fast, > 15 m/s): flying swaps ~20 nodes a frame, and keeping each for the
-    // fade cost ~0.5 ms of CPU a frame (quiet-window A/B) for pops nobody sees at that speed. Nodes dropped then lose any
-    // fade-out mark, so one coming back later isn't drawn half faded.
-    // (#2802) Nor for 1 s after a camera jump (GUESS): the whole view changed, so there is no pop to hide, and each level
-    // arriving at the eye (7 -> 6 -> ... -> 0 within ~0.3 s, perf/teleport-refine) kept the coarse one dissolving for
-    // another 0.35 s: level 0 settled at the eye after a median 0.38 s, but the last coarse node went only at 0.74 s.
-    // RAYLIBGAME_LOD_JUMP_FADE=1: fade after jumps too (A/B).
-    static const bool jumpFade = getenv("RAYLIBGAME_LOD_JUMP_FADE") && getenv("RAYLIBGAME_LOD_JUMP_FADE")[0] == '1';
-    const bool afterJump = !jumpFade && GetTime() - gCamJumpAt < 1.0;
-    if (lodFadeOn && (lodSettings.fast || afterJump)) {
-        for (Chunk* c : p.drawList) if (c->fadeOut) { c->fadeOut = false; c->fadeT0 = -1.0; }
-    } else if (lodFadeOn && !p.drawList.empty()) {
-        const double now = GetTime();
-        static FlatKeySet newSet, newWithin, oldSet, goneSet, goneWithin; // new list (+ ancestors), old list, replaced (+ ancestors)
-        newSet.reset(draw.size()); newWithin.reset(draw.size());
-        for (Chunk* c : draw) { newSet.insert(c->key); for (NodeKey k = parentOf(c->key); k.level <= p.rootLevel; k = parentOf(k)) if (!newWithin.insert(k)) break; }
-        oldSet.reset(p.drawList.size()); goneSet.reset(64); goneWithin.reset(64);
-        std::vector<Chunk*> keep;
+        };
+        std::vector<Chunk*> retained;
+        static FlatKeySet retainedSet;
+        retainedSet.reset(256);
         for (Chunk* c : p.drawList) {
-            oldSet.insert(c->key);
-            if (newSet.count(c->key)) { if (c->fadeOut) { c->fadeOut = false; c->fadeT0 = -1.0; } continue; } // still (or again) in the list
-            if (c->fadeOut) { // fading out already
-                if (now - c->fadeT0 < Chunk::kLodFadeSeconds) keep.push_back(c); else { c->fadeOut = false; c->fadeT0 = -1.0; }
-                continue;
+            if (desiredSet.count(c->key)) continue;
+            bool keep = pendingWithin.count(c->key) > 0;                // a pending desired node lies inside it
+            for (NodeKey k = parentOf(c->key); !keep && k.level <= p.rootLevel; k = parentOf(k))
+                keep = pendingDesired.count(k) > 0;                      // inside a pending desired node
+            if (!keep) continue;
+            const Vector3 lo = c->key.origin();
+            // (#2723) near the camera: within a quarter of its own size (GUESS)
+            if (bridgeOn && c->key.level > 0 && pendingWithin.count(c->key) && DistanceToBox(camLocal, lo, Vector3AddValue(lo, c->key.size())) <= 0.25f * c->key.size()) {
+                if (!withinBuilt) {
+                    desiredWithin.reset(desired.size() * 2);
+                    for (const NodeKey& d : desired)
+                        for (NodeKey k = d; k.level <= p.rootLevel; k = parentOf(k)) if (!desiredWithin.insert(k)) break;
+                    withinBuilt = true;
+                }
+                requestBridges(c->key);
+                std::vector<Chunk*> tiles;
+                bool ok = true;
+                for (int i = 0; i < 8 && ok; ++i) ok = cover(childOf(c->key, i), tiles);
+                if (ok) {
+                    for (Chunk* t : tiles) if (retainedSet.insert(t->key)) retained.push_back(t);
+                    continue;
+                }
             }
-            bool replaced = newWithin.count(c->key) > 0; // finer nodes now inside it
-            for (NodeKey k = parentOf(c->key); !replaced && k.level <= p.rootLevel; k = parentOf(k)) replaced = newSet.count(k) > 0; // a coarser one over it
-            if (!replaced) continue;
-            c->fadeOut = true; c->fadeT0 = now; keep.push_back(c); ++gLodFades;
-            goneSet.insert(c->key);
-            for (NodeKey k = parentOf(c->key); k.level <= p.rootLevel; k = parentOf(k)) if (!goneWithin.insert(k)) break;
+            if (retainedSet.insert(c->key)) retained.push_back(c);
         }
-        if (!goneSet.empty())
-            for (Chunk* c : draw) { // the replacements: new in the list where a node went away
-                if (oldSet.count(c->key)) continue;
-                bool overlaps = goneWithin.count(c->key) > 0;
-                for (NodeKey k = parentOf(c->key); !overlaps && k.level <= p.rootLevel; k = parentOf(k)) overlaps = goneSet.count(k) > 0;
-                if (overlaps) { c->fadeT0 = now; c->fadeOut = false; }
-            }
-        for (Chunk* c : keep) draw.push_back(c);
-        // (Faded-out nodes leave the list in Planetoid::draw, not by re-running this every frame: #243 walk cost.)
-    }
-    // Nearest first (front to back): the depth test then rejects most of the terrain hidden behind
-    // nearer hills before the (costly) terrain shader runs on it. Unsorted, much of the screen was
-    // shaded two or three times over: about a quarter of the frame.
-    {
-        std::vector<std::pair<float, Chunk*>> byDist;
-        byDist.reserve(draw.size());
-        for (Chunk* c : draw) { const Vector3 lo = c->key.origin(); byDist.push_back({ DistanceToBox(camLocal, lo, Vector3AddValue(lo, c->key.size())), c }); }
-        std::sort(byDist.begin(), byDist.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        for (size_t i = 0; i < draw.size(); ++i) draw[i] = byDist[i].second;
-    }
-    {   // (#1418) Gaps: desired nodes not ready that no kept node covers (an ancestor kept, or a kept node inside it). The
-        // finer kept nodes' ancestors in a set, so the test is a walk up each desired node's ancestors, not all pairs.
-        static FlatKeySet keptWithin;
-        keptWithin.reset(retained.size() * 4 + 16);
-        for (const Chunk* r : retained)
-            for (NodeKey k = r->key; k.level <= p.rootLevel; k = parentOf(k)) if (!keptWithin.insert(k)) break;
-        int uncovered = 0;
+        for (const auto& b : bridges) RequestNode(p, b.second, b.first);
+        requested += (int)bridges.size();
+        std::vector<Chunk*> draw = retained;
         for (const NodeKey& d : desired) {
             auto n = p.nodes.find(d);
-            if (n != p.nodes.end() && n->second->ready) continue;
-            bool covered = keptWithin.count(d) > 0;
-            for (NodeKey k = parentOf(d); !covered && k.level <= p.rootLevel; k = parentOf(k)) covered = retainedSet.count(k) > 0;
-            if (!covered) ++uncovered;
+            if (n == p.nodes.end()) continue; // requested on a later frame (#258 cap)
+            Chunk* c = n->second.get();
+            if (!c->ready) continue;
+            bool coveredByCoarser = false;
+            if (!retainedSet.empty())
+                for (NodeKey k = parentOf(d); !coveredByCoarser && k.level <= p.rootLevel; k = parentOf(k)) coveredByCoarser = retainedSet.count(k) > 0;
+            if (!coveredByCoarser) draw.push_back(c);
         }
-        gLodUncovered[p.id] = uncovered;
-    }
-    if (gScenarioDrawTerrain) p.prevDrawList = p.drawList; // #4834: keep the outgoing list for the LOD pop meter only when a scenario hook is set (default: no copy)
-    p.drawList = std::move(draw);
+        // LOD cross-fade (#243): a node leaving the list because a finer or coarser one now covers its place stays drawn for
+        // Chunk::kLodFadeSeconds, dissolving into its replacement (the pair split the pixels by one screen noise, lighting.fs), so the
+        // switch is no longer a pop. Nodes leaving for other reasons (out of range) just go. RAYLIBGAME_LOD_FADE=0: off.
+        static const bool lodFadeOn = !(getenv("RAYLIBGAME_LOD_FADE") && getenv("RAYLIBGAME_LOD_FADE")[0] == '0');
+        // Not while the camera moves fast (lodSettings.fast, > 15 m/s): flying swaps ~20 nodes a frame, and keeping each for the
+        // fade cost ~0.5 ms of CPU a frame (quiet-window A/B) for pops nobody sees at that speed. Nodes dropped then lose any
+        // fade-out mark, so one coming back later isn't drawn half faded.
+        // (#2802) Nor for 1 s after a camera jump (GUESS): the whole view changed, so there is no pop to hide, and each level
+        // arriving at the eye (7 -> 6 -> ... -> 0 within ~0.3 s, perf/teleport-refine) kept the coarse one dissolving for
+        // another 0.35 s: level 0 settled at the eye after a median 0.38 s, but the last coarse node went only at 0.74 s.
+        // RAYLIBGAME_LOD_JUMP_FADE=1: fade after jumps too (A/B).
+        static const bool jumpFade = getenv("RAYLIBGAME_LOD_JUMP_FADE") && getenv("RAYLIBGAME_LOD_JUMP_FADE")[0] == '1';
+        const bool afterJump = !jumpFade && GetTime() - gCamJumpAt < 1.0;
+        if (lodFadeOn && (lodSettings.fast || afterJump)) {
+            for (Chunk* c : p.drawList) if (c->fadeOut) { c->fadeOut = false; c->fadeT0 = -1.0; }
+        } else if (lodFadeOn && !p.drawList.empty()) {
+            const double now = GetTime();
+            static FlatKeySet newSet, newWithin, oldSet, goneSet, goneWithin; // new list (+ ancestors), old list, replaced (+ ancestors)
+            newSet.reset(draw.size()); newWithin.reset(draw.size());
+            for (Chunk* c : draw) { newSet.insert(c->key); for (NodeKey k = parentOf(c->key); k.level <= p.rootLevel; k = parentOf(k)) if (!newWithin.insert(k)) break; }
+            oldSet.reset(p.drawList.size()); goneSet.reset(64); goneWithin.reset(64);
+            std::vector<Chunk*> keep;
+            for (Chunk* c : p.drawList) {
+                oldSet.insert(c->key);
+                if (newSet.count(c->key)) { if (c->fadeOut) { c->fadeOut = false; c->fadeT0 = -1.0; } continue; } // still (or again) in the list
+                if (c->fadeOut) { // fading out already
+                    if (now - c->fadeT0 < Chunk::kLodFadeSeconds) keep.push_back(c); else { c->fadeOut = false; c->fadeT0 = -1.0; }
+                    continue;
+                }
+                bool replaced = newWithin.count(c->key) > 0; // finer nodes now inside it
+                for (NodeKey k = parentOf(c->key); !replaced && k.level <= p.rootLevel; k = parentOf(k)) replaced = newSet.count(k) > 0; // a coarser one over it
+                if (!replaced) continue;
+                c->fadeOut = true; c->fadeT0 = now; keep.push_back(c); ++gLodFades;
+                goneSet.insert(c->key);
+                for (NodeKey k = parentOf(c->key); k.level <= p.rootLevel; k = parentOf(k)) if (!goneWithin.insert(k)) break;
+            }
+            if (!goneSet.empty())
+                for (Chunk* c : draw) { // the replacements: new in the list where a node went away
+                    if (oldSet.count(c->key)) continue;
+                    bool overlaps = goneWithin.count(c->key) > 0;
+                    for (NodeKey k = parentOf(c->key); !overlaps && k.level <= p.rootLevel; k = parentOf(k)) overlaps = goneSet.count(k) > 0;
+                    if (overlaps) { c->fadeT0 = now; c->fadeOut = false; }
+                }
+            for (Chunk* c : keep) draw.push_back(c);
+            // (Faded-out nodes leave the list in Planetoid::draw, not by re-running this every frame: #243 walk cost.)
+        }
+        // Nearest first (front to back): the depth test then rejects most of the terrain hidden behind
+        // nearer hills before the (costly) terrain shader runs on it. Unsorted, much of the screen was
+        // shaded two or three times over: about a quarter of the frame.
+        {
+            std::vector<std::pair<float, Chunk*>> byDist;
+            byDist.reserve(draw.size());
+            for (Chunk* c : draw) { const Vector3 lo = c->key.origin(); byDist.push_back({ DistanceToBox(camLocal, lo, Vector3AddValue(lo, c->key.size())), c }); }
+            std::sort(byDist.begin(), byDist.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (size_t i = 0; i < draw.size(); ++i) draw[i] = byDist[i].second;
+        }
+        {   // (#1418) Gaps: desired nodes not ready that no kept node covers (an ancestor kept, or a kept node inside it). The
+            // finer kept nodes' ancestors in a set, so the test is a walk up each desired node's ancestors, not all pairs.
+            static FlatKeySet keptWithin;
+            keptWithin.reset(retained.size() * 4 + 16);
+            for (const Chunk* r : retained)
+                for (NodeKey k = r->key; k.level <= p.rootLevel; k = parentOf(k)) if (!keptWithin.insert(k)) break;
+            int uncovered = 0;
+            for (const NodeKey& d : desired) {
+                auto n = p.nodes.find(d);
+                if (n != p.nodes.end() && n->second->ready) continue;
+                bool covered = keptWithin.count(d) > 0;
+                for (NodeKey k = parentOf(d); !covered && k.level <= p.rootLevel; k = parentOf(k)) covered = retainedSet.count(k) > 0;
+                if (!covered) ++uncovered;
+            }
+            gLodUncovered[p.id] = uncovered;
+        }
+        if (gScenarioDrawTerrain) p.prevDrawList = p.drawList; // #4834: keep the outgoing list for the LOD pop meter only when a scenario hook is set (default: no copy)
+        p.drawList = std::move(draw);
 
-    // Clip the one-cell overlap on axes where the +neighbour is drawn at the same level (it would
-    // duplicate that neighbour's surface and z-fight); keep it toward other levels to hide cracks.
-    static FlatKeySet drawn; // also "on screen" for the frees below
-    drawn.reset(p.drawList.size());
-    for (Chunk* c : p.drawList) drawn.insert(c->key);
-    for (Chunk* c : p.drawList) {
-        const NodeKey k = c->key;
-        const Vector3 o = k.origin();
-        // Keep a quarter cell past the shared face: each chunk has its own model matrix, so vertices
-        // on the face can land a hair apart; both build this strip from the same samples, so the
-        // duplicated sliver is identical surface and does not z-fight.
-        const float s = k.size() + 0.25f * (float)k.stride();
-        c->clipMax.x = drawn.count({ k.level, k.x + 1, k.y, k.z }) ? o.x + s : 1e30f;
-        c->clipMax.y = drawn.count({ k.level, k.x, k.y + 1, k.z }) ? o.y + s : 1e30f;
-        c->clipMax.z = drawn.count({ k.level, k.x, k.y, k.z + 1 }) ? o.z + s : 1e30f;
-    }
+        // Clip the one-cell overlap on axes where the +neighbour is drawn at the same level (it would
+        // duplicate that neighbour's surface and z-fight); keep it toward other levels to hide cracks.
+        drawn.reset(p.drawList.size());
+        for (Chunk* c : p.drawList) drawn.insert(c->key);
+        for (Chunk* c : p.drawList) {
+            const NodeKey k = c->key;
+            const Vector3 o = k.origin();
+            // Keep a quarter cell past the shared face: each chunk has its own model matrix, so vertices
+            // on the face can land a hair apart; both build this strip from the same samples, so the
+            // duplicated sliver is identical surface and does not z-fight.
+            const float s = k.size() + 0.25f * (float)k.stride();
+            c->clipMax.x = drawn.count({ k.level, k.x + 1, k.y, k.z }) ? o.x + s : 1e30f;
+            c->clipMax.y = drawn.count({ k.level, k.x, k.y + 1, k.z }) ? o.y + s : 1e30f;
+            c->clipMax.z = drawn.count({ k.level, k.x, k.y, k.z + 1 }) ? o.z + s : 1e30f;
+        }
+
+    } // draw list
+    if (!(part & LodSlice::kSweep)) return requested;
 
     // Free nodes that are neither desired, on screen, kept for the telescope nor in the preload ring (late results for
     // them are dropped). A node still building is freed at once, which cancels its queued work. Built ones go to the
@@ -1680,8 +1722,9 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     const int kMaxFrees = gStreamOld ? INT_MAX : 256;
     // The full pass costs ~1-3 ms with the preload ring's ~40k nodes: at most 4 times a second (or straight on when it
     // stopped at kMaxFrees). Undesired builds are cancelled up to 0.25 s later.
-    if (!gStreamOld && now - p.lastFreeSweep < 0.25) return (int)toRequest.size();
+    if (!gStreamOld && now - p.lastFreeSweep < 0.25) return requested;
     p.lastFreeSweep = now;
+    PROFILE_SCOPE("UpdateLod: sweep");
     std::vector<std::pair<double, NodeKey>> cached;
     int frees = 0;
 
@@ -1729,7 +1772,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     }
     gCachedCount[p.id] = (int)cached.size();
     gCacheUse[p.id] = { cachedVerts, cached.size() }; // (#1603) its share of the shared budget
-    return (int)toRequest.size();
+    return requested;
 }
 
 // Preload ring step (#294/#296) for one body: re-centre on the camera when it moved a quarter of the radius, then
@@ -2343,6 +2386,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
         for (auto& obj : world.objects)
             if (auto* p = dynamic_cast<Planetoid*>(obj.get())) { UpdatePreload(*p, world.camera.position, spare); alive.insert(p->id); }
         for (auto it = gPreload.begin(); it != gPreload.end();) it = alive.count(it->first) ? std::next(it) : gPreload.erase(it);
+        for (auto it = gLodSelection.begin(); it != gLodSelection.end();) it = alive.count(it->first) ? std::next(it) : gLodSelection.erase(it); // (#5302)
         for (auto it = gCachedCount.begin(); it != gCachedCount.end();) it = alive.count(it->first) ? std::next(it) : gCachedCount.erase(it);
         for (auto it = gCacheUse.begin(); it != gCacheUse.end();) it = alive.count(it->first) ? std::next(it) : gCacheUse.erase(it); // (#1603)
         stats.preloadNodes = stats.preloadReady = stats.cachedNodes = 0;
@@ -2390,7 +2434,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     stats.pendingUploads = (int)pendingUploads.size();
     stats.uploadsLastFrame = uploads;
     stats.workerThreads = (int)Jobs().threadCount();
-    stats.requests = gRequests; stats.built = gBuilt; stats.skippedStale = gSkipped; stats.droppedResults = gDropped; stats.lodFades = gLodFades;
+    stats.requests = gRequests; stats.built = gBuilt; stats.skippedStale = gSkipped; stats.droppedResults = gDropped; stats.lodFades = gLodFades; stats.lodSliced = gLodSliced;
     stats.avgBuildMs = buildCount ? (float)(buildMsTotal / buildCount) : 0.0f;
     stats.avgSampleMs = buildCount ? (float)(sampleMsTotal / buildCount) : 0.0f;
     stats.chunks = stats.nodes = stats.edits = 0;
@@ -2999,6 +3043,7 @@ void unloadWorld(Scene& world) {
     World_ClearStreamingQueues(); // #387: queued GPU blocks, results and uploads of the old world
     gPreload.clear();      // the preload rings and cache counts of the old bodies
     gCachedCount.clear();
+    gLodSelection.clear();
     // The GPU side of the old world (#270): the terrain arena (grown to the last world's size: hundreds of MB) and the GPU
     // density batches, abandoned, not waited for (they point at the old field; their builds' bodies are gone). Both come
     // back on the next world's first use.

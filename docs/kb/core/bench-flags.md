@@ -18,8 +18,8 @@ string literals in main.cpp) and `tools/regression.sh` runs them; **do not add n
 
 Flags verified in main.cpp:
 - `--bench N`: a scripted run of N seconds (10 when no number follows), then exit; prints `bench:` lines, per-pass GPU
-  and CPU timings at the end, and "bench: slow frame" for frames over 20 ms. A `--test-*` flag holds the bench start
-  while it runs. `--bench`, `--test-*`, `--shot-*`, `--host`, `--server`, `--join` make stdout unbuffered (#556).
+  and CPU timings at the end, and "bench: slow frame" for frames over 20 ms (at most 60 lines;
+  `RAYLIBGAME_SLOW_REPORT_LIMIT=N` raises or lowers the cap). A `--test-*` flag holds the bench start while it runs. `--bench`, `--test-*`, `--shot-*`, `--host`, `--server`, `--join` make stdout unbuffered (#556).
 - `--seed N`: the world seed. Tests use 42 (seed 42 starts at night: `--day` gives a mid-morning sun).
 - `--sandbox`: a flat test plane (`gSandboxWorld`): no bake, rivers, sea, caves, rocks or trees; ready in under 1 s
   (#662). Sim benches use it.

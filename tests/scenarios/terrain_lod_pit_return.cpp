@@ -13,6 +13,7 @@
 #include "world.h"
 #include <raymath.h>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
 namespace {
@@ -26,6 +27,8 @@ struct State {
     int finest[4] = { 99, 99, 99, 99 };   // the finest level drawn over each: what the return has to match
     uint64_t rev = 0;                     // the body's edit revision after the dig: a node older than it is stale
     bool moved = false, back = false;
+    int climbed = 0;                      // frames of the climb
+    long long sliced0 = 0;                // WorldStats::lodSliced when it began
 } S;
 }
 
@@ -108,6 +111,22 @@ SCENARIO("terrain/lod-pit-return") {
             c.metric(TextFormat("nodes drawn over pit point %d", i), (double)d.nodes, "nodes", false);
             c.metric(TextFormat("not-ready nodes over pit point %d", i), (double)d.notReady, "nodes", false);
         }
+        return true;
+    });
+    // (#5302) With RAYLIBGAME_LOD_SLICE=1 only: climb at 5 m a frame (over 15 m/s from 3 FPS up, under the 50 m that
+    // counts as a jump) until the selection has run in parts, so a run with the switch on shows the sliced path ran.
+    s.step("sliced in flight", 60.0, [](ScenarioCtx& c) {
+        const char* e = getenv("RAYLIBGAME_LOD_SLICE");
+        if (!e || e[0] != '1') return true;
+        c.waitingFor("LOD selection parts on their own frames");
+        if (S.climbed == 0) S.sliced0 = GetWorldStats().lodSliced;
+        const long long n = GetWorldStats().lodSliced - S.sliced0;
+        if (n < 9 && S.climbed < 600) {
+            ++S.climbed;
+            c.camera(S.at(10.0f, -8.0f - 5.0f * S.climbed, -6.0f), S.at(30.0f, 0.5f), S.out);
+            return false;
+        }
+        c.gt("sliced LOD selection parts in flight", (double)n, 0.0);
         return true;
     });
 }
