@@ -1269,7 +1269,6 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     if (const char* why = ""; !force && !SpotOk(pf, site.dir, S.size, &why)) { lastSkip = why; return -1; }
     if (!body.plots) body.plots = std::make_unique<PlotSet>();
     if (!force && body.plots->plotFor(ground, 40.0f, false)) { lastSkip = "a build nearby"; return -1; }
-    if (!force && tile == kGateTile && Claims_At(body.name, ground)) { lastSkip = "a claim"; return -1; } // (#3861)
     Plot* plot = body.plots->plotFor(ground, 0.0f, true);
     if (plot) lastSitePlot = plot->id;
     if (!plot) return -1;
@@ -1541,10 +1540,19 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 }
 
 int Structures_SetCount() { Ensure(); return (int)sets.size(); }
+int Structures_ChestSetCount() { // gates (#3861) and rift ends (#3804) hold no chest
+    Ensure();
+    return (int)std::count_if(sets.begin(), sets.end(), [](const Set& st) { return PickedByTile(st); });
+}
 
 void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; }
 
 namespace {
+// (#3861) The one gate is not built under a player's build or claim. Asked before the tile is marked done, so it is
+// built once the place is free again (there is no second gate to draw).
+bool GateTaken(Planetoid& body, Vector3 ground) {
+    return (body.plots && body.plots->plotFor(ground, 40.0f, false)) || Claims_At(body.name, ground);
+}
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
 // ring sites near the start, built once each.
 void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
@@ -1561,7 +1569,9 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
         Site site;
         { PROFILE_SCOPE("st: SiteOf"); site = SiteOf(*pf, tile, centre, pf->radius, start, body.name); }
         if (!site.any) { done.insert(tile); return; }
-        if (Vector3Distance(Vector3Scale(site.dir, pf->radius + pf->elevation(site.dir)), me) > kBuildRange) return; // not yet
+        const Vector3 ground = Vector3Scale(site.dir, pf->radius + pf->elevation(site.dir));
+        if (Vector3Distance(ground, me) > kBuildRange) return; // not yet
+        if (tile == kGateTile && GateTaken(body, ground)) return; // (#3861) asked again at the next check
         done.insert(tile);
         PROFILE_SCOPE("st: BuildSite");
         if (BuildSite(&world, body, *pf, tile, site, false) >= 0) ++sitesBuilt;
@@ -2107,7 +2117,7 @@ bool Structures_Test(Scene& world, Planetoid& body, Vector3 nearLocal) {
     for (size_t k = pending0; k < pending.size(); ++k) lootCount += (int)lootTables[pending[k].table].size();
     printf("bench: structures: %d sets, %d chests with loot waiting (%d table entries), %zu loot tables\n", (int)sets.size(), chests, lootCount, lootTables.size());
     (void)world;
-    return ok && chests == (int)sets.size() && lootCount > 0;
+    return ok && chests == Structures_ChestSetCount() && lootCount > 0;
 }
 
 
@@ -3483,4 +3493,65 @@ TEST(Structures, MeteorCraterSetLoads) { // (#164)
     for (const Loot& L : s.loots) if (L.table == "crater_gifts") gifts = true;
     EXPECT_TRUE(gifts);
 }
+
+// (#3861) No site of a tile is drawn within kGateClear of the gate. The control is the same tile on a body with no gate
+// (only "terra" has one), which is what the draw gives without the rule.
+TEST(Structures, GateKeepsOtherSitesAway) {
+    Ensure();
+    int crowded = 0; // tiles where the control has a site that close
+    for (uint32_t seed = 1; seed <= 100 && crowded < 3; ++seed) {
+        PlanetField pf(seed, 60000.0f, false);
+        pf.foliageSeed = 4242u;
+        const Vector3 start = StartOf(pf, seed);
+        const Site g = GateSite(pf, start, "terra");
+        if (!g.any) continue;
+        Vector3 t1, t2; TangentAxes(g.dir, t1, t2);
+        std::unordered_set<uint64_t> seen;
+        for (int k = 0; k < 25; ++k) {
+            const float a = (k % 5 - 2) * 0.5f * kGateClear / pf.radius, b = (k / 5 - 2) * 0.5f * kGateClear / pf.radius;
+            Vector3 centre;
+            const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(g.dir, Vector3Add(Vector3Scale(t1, a), Vector3Scale(t2, b)))), pf.radius, &centre);
+            if (!seen.insert(tile).second) continue;
+            const Site with = SiteOf(pf, tile, centre, pf.radius, start, "terra");
+            const Site without = SiteOf(pf, tile, centre, pf.radius, start, "nogate");
+            if (with.any) EXPECT_GE(GroundDistance(with.dir, g.dir, pf.radius), kGateClear) << "seed " << seed;
+            if (without.any && GroundDistance(without.dir, g.dir, pf.radius) < kGateClear) ++crowded;
+        }
+    }
+    EXPECT_GT(crowded, 0); // else the checks above proved nothing
+}
+
+// (#3861) A claim or a build at the gate holds it back without using up its tile: it is built once the place is free.
+TEST(Structures, GateWaitsForAFreePlace) {
+    Ensure();
+    Planetoid body("terra", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Site g = GateSite(*pf, StartOf(*pf, body.seed), body.name);
+    ASSERT_TRUE(g.any);
+    const Vector3 ground = Vector3Scale(g.dir, pf->radius + pf->elevation(g.dir));
+    Scene& world = UnitTest::FieldOnlyScene(); // ruin_gate.st has no guards
+    Structures_Reset();
+    Claims_Reset();
+    std::string why;
+    ASSERT_NE(Claims_Make(1, 1, body.name, ground, 30.0f, 0, why), 0u) << why;
+    BuildAround(world, body, ground);
+    EXPECT_EQ(builtTiles[body.name].count(kGateTile), 0u) << "claimed";
+    Claims_Reset();
+    body.plots = std::make_unique<PlotSet>();
+    Plot* mine = body.plots->plotFor(ground, 0.0f, true);
+    ASSERT_TRUE(mine != nullptr);
+    ASSERT_GE(mine->place(Part{ PartType::Cube, mine->cellAt(mine->toPlot(ground)), 0, 0 }), 0); // (an empty plot is no build)
+    BuildAround(world, body, ground);
+    EXPECT_EQ(builtTiles[body.name].count(kGateTile), 0u) << "a build nearby";
+    body.plots.reset();
+    BuildAround(world, body, ground);
+    EXPECT_EQ(builtTiles[body.name].count(kGateTile), 1u) << lastSkip;
+    RuinGateInfo info;
+    ASSERT_TRUE(Structures_TestRuinGate(body, false, info));
+    EXPECT_TRUE(info.built) << lastSkip;
+    Structures_Reset();
+}
+
 #endif
