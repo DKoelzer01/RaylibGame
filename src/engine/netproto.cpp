@@ -29,6 +29,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::ArmourOp: return "armour op"; // (#3345)
         case NetMsg::ArmourWorn: return "armour worn"; // (#3345)
         case NetMsg::CaveGasBlast: return "cave gas blast"; // (#3907)
+        case NetMsg::ChargeFx: return "charge fx"; // (#4235)
         case NetMsg::TradeRequest: return "trade request";
         case NetMsg::TradeResult: return "trade result"; // (#4032)
         case NetMsg::FluidStamp: return "fluid stamp"; case NetMsg::FluidMismatch: return "fluid mismatch"; case NetMsg::FluidResyncWant: return "fluid resync want"; case NetMsg::FluidState: return "fluid state"; case NetMsg::FluidAction: return "fluid action"; // (#333)
@@ -717,6 +718,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::BeltSteps: { MsgBeltSteps m; return NetRead(r, m); }
         case NetMsg::BeltResync: { MsgBeltResync m; return NetRead(r, m); }
         case NetMsg::CaveGasBlast: { MsgCaveGasBlast m; return NetRead(r, m); } // (#3907)
+        case NetMsg::ChargeFx: { MsgChargeFx m; return NetRead(r, m); } // (#4235)
         case NetMsg::FluidStamp: { MsgFluidStamp m; return NetRead(r, m); } // (#333)
         case NetMsg::FluidMismatch: { MsgFluidMismatch m; return NetRead(r, m); } // (#333)
         case NetMsg::FluidResyncWant: { MsgFluidResyncWant m; return NetRead(r, m); } // (#333)
@@ -1874,6 +1876,12 @@ bool NetRead(NetReader& r, MsgCaveGasBlast& m) {
     if (!(m.radius >= 0.0f && m.radius < 100.0f)) r.ok = false; // (a pocket radius in m; bigger is garbage)
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgChargeFx& m) { Id(w, NetMsg::ChargeFx); w.u8(m.kind); w.varu(m.body); w.pos(m.local); w.f32(m.radius); w.u16(m.fuseTenths); } // (#4235)
+bool NetRead(NetReader& r, MsgChargeFx& m) {
+    m.kind = r.u8(); m.body = r.varu(); m.local = r.pos(); m.radius = r.f32(); m.fuseTenths = r.u16();
+    if (!(m.radius >= 0.0f && m.radius < 100.0f)) r.ok = false; // (a blast radius in m; bigger is garbage)
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgTradeRequest& m) { Id(w, NetMsg::TradeRequest); w.u32(m.reqId); w.u8(m.side); w.str(m.item.substr(0, 64)); w.vari(m.qty); w.vari(m.price); }
 bool NetRead(NetReader& r, MsgTradeRequest& m) {
     m.reqId = r.u32(); m.side = r.u8(); m.item = r.str(64); m.qty = r.vari(); m.price = r.vari();
@@ -2137,6 +2145,16 @@ TEST(NetProto, CaveGasBlastRoundTrips) {
     EXPECT_NEAR(b.local.x, -1234.567, 0.0005 + 1e-9); EXPECT_NEAR(b.local.y, 0.001, 0.0005 + 1e-9); EXPECT_NEAR(b.local.z, 98765.432, 0.0005 + 1e-9);
     EXPECT_FLOAT_EQ(b.radius, 5.0f);
     MsgCaveGasBlast bad = a; bad.radius = 1000.0f; MsgCaveGasBlast badOut;
+    EXPECT_FALSE(RoundTrip(bad, badOut)); // (a garbage radius is refused)
+}
+
+TEST(NetProto, ChargeFxRoundTrips) {
+    MsgChargeFx a{ kChargeFxFuse, 1234567890123ull, DVec3{ -1234.567, 0.001, 98765.432 }, 6.0f, 40 }, b; // (#4235)
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.kind, kChargeFxFuse); EXPECT_EQ(b.body, 1234567890123ull); EXPECT_EQ(b.fuseTenths, 40);
+    EXPECT_NEAR(b.local.x, -1234.567, 0.0005 + 1e-9); EXPECT_NEAR(b.local.z, 98765.432, 0.0005 + 1e-9);
+    EXPECT_FLOAT_EQ(b.radius, 6.0f);
+    MsgChargeFx bad = a; bad.radius = 1000.0f; MsgChargeFx badOut;
     EXPECT_FALSE(RoundTrip(bad, badOut)); // (a garbage radius is refused)
 }
 

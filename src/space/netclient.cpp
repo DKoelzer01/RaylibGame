@@ -30,6 +30,7 @@
 #include "playersession.h"
 #include "hostserver.h"
 #include "cavegas.h"
+#include "explosives.h" // (#4235)
 #include "net.h"
 #include "inflate_safe.h"
 #include "world.h"
@@ -481,6 +482,14 @@ namespace {
                 if (c.state != NetClient::State::Joined || !NetRead(r, k)) return;
                 if (gNetRole != NetRole::Client) return;
                 if (Planetoid* b = Planetoid::findNet(k.body)) CaveGas_BlastSeen(*b, k.id, k.local.toFloat(), k.radius);
+                return;
+            }
+            case NetMsg::ChargeFx: { // (#4235) an explosion the host resolved: the same dust and boom here
+                MsgChargeFx m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                ++c.chargeFxMsgs; c.lastChargeFx = m;
+                if (gNetRole != NetRole::Client || m.kind != kChargeFxBlast) return; // (no fuse visuals yet)
+                if (Planetoid* b = Planetoid::findNet(m.body)) Explosives_Fx(*b, m.local.toFloat(), m.radius);
                 return;
             }
             case NetMsg::FlareThrow: { // (#2079) the host's flare thrown on that body: the same flare here

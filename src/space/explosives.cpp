@@ -1,6 +1,8 @@
 #include "explosives.h"
 #include "animals.h"
+#include "audio.h"
 #include "combat.h"
+#include "hostserver.h"
 #include "particles.h"
 #include "player.h"
 #include "playersession.h"
@@ -28,6 +30,17 @@ Explosives_Falloff Explosives_BlastAt(float dist, float radius, float damage) {
     return f;
 }
 
+void Explosives_Fx(const Planetoid& body, const Vector3& centre, float radius) {
+    ParticleBurst dust;
+    dust.kind = ParticleKind::Dust; dust.color = { 110, 95, 80, 220 }; dust.count = 60;
+    dust.size = 1.2f; dust.life = 4.0f; dust.speed = 7.0f; dust.spread = 0.8f;
+    Particles_Emit(body, centre, dust);
+    const DVec3 at = body.toWorldD(DVec3(centre));
+    const float pitch = radius > 5.0f ? 1.2f : 1.6f; // a bigger charge booms lower (GUESS)
+    if (const int boom = Audio_Sound("thunder_near"); boom >= 0) Audio_PlaySoundAt(boom, at, AudioBus::Effects, AudioPriority::High, 1.0f, pitch);
+    else Audio_PlayAt(Sfx::Dig, at, 1.0f, 0.4f);
+}
+
 Explosives_BlastStats Explosives_Explode(Scene& world, Planetoid& body, DVec3 centre, float radius, float damage, uint32_t attackerSession) {
     Explosives_BlastStats stats;
     const Vector3 local = body.toLocalOf(centre, world.renderOrigin); // body-local
@@ -37,10 +50,8 @@ Explosives_BlastStats Explosives_Explode(Scene& world, Planetoid& body, DVec3 ce
     ApplyTerrainEdit(body, c, EditCause::Crater);
     stats.craterEdits = 1;
     if (body.trees) body.trees->addClearing(local, radius); // GUESS: clearing radius = blast radius
-    ParticleBurst dust;
-    dust.kind = ParticleKind::Dust; dust.color = { 110, 95, 80, 220 }; dust.count = 60;
-    dust.size = 1.2f; dust.life = 4.0f; dust.speed = 7.0f; dust.spread = 0.8f;
-    Particles_Emit(body, local, dust);
+    Explosives_Fx(body, local, radius);
+    Host_ChargeFx(body.netId, kChargeFxBlast, local, radius, 0); // the joined players near it (nobody when not hosting)
 
     // One event per victim: Other skips armour/dodge/parry (combat.cpp:232); source is absolute world.
     auto event = [&](float dmg) {

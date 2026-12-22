@@ -108,3 +108,4 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 148 | fix/remote-plant-5305 | #5305 | PlantAction action 4: a joined player plants a sapling (was 145 before staging passed it)
 149 | magic/client-magic-rest-5327 | #5327 | Study (NetMsg 88): a joined player's magic-sight study, checked and counted by the server (was 142, then 146, before staging passed it)
 151 | fix/dig-tier-2788 | #2788 | MsgTerrainEdit carries maxTier, a spell dig's pickaxe tier limit (149 #5327's, 150 feat/contraption-bearing-3839's)
+162 | feat/blast-fx-broadcast | #4235 | ChargeFx (NetMsg 93): an explosion the host resolved, shown and heard by joined players (152-161 are other open PRs')
