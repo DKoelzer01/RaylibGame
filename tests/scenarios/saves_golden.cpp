@@ -136,6 +136,10 @@ SCENARIO("saves/golden-load") {
     s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #1883: pinned to the legacy start; the scored start moves the 150 m structure keep-out (StartOf = findSpawnDir) off the fixtures' recorded player spot, and v13 cannot be regenerated
     s.step("every tests/saves/v*/ loads through the chain with its facts", 120.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
+        if (L.phase == 1 && Body(c) && ((c.frame - L.f0) % 30 == 0 || c.frame - L.f0 < 4)) {
+            const DVec3 lp = Body(c)->toLocalD(player.position);
+            printf("DRIFT %zu f=%ld idle=%d r=%.6f d=%.6f %.6f %.6f v=%.4f gr=%d t=%.9f\n", L.i, (long)(c.frame - L.f0), WorldIdle() ? 1 : 0, lp.length(), lp.x + 51873.246808, lp.y - 28942.537485, lp.z + 8829.893970, Vector3Length(player.velocity), player.grounded ? 1 : 0, WorldTime());
+        }
         if (c.T < 1.0 || !WorldIdle()) return false;
         if (!L.listed) {
             L.listed = true;
@@ -155,6 +159,7 @@ SCENARIO("saves/golden-load") {
             for (const auto& d : L.dirs) { int v = 0; std::istringstream in(d.filename().string().substr(1)); if (in >> v) newest = std::max(newest, v); }
             if (!c.check("the newest golden is kSaveVersion", newest == kSaveVersion, "newest v" + std::to_string(newest) + ", kSaveVersion " + std::to_string(kSaveVersion))) return true;
         }
+        if (L.i == 0 && L.phase == 0 && L.dirs.size() == 3) { auto d = L.dirs; L.dirs = { d[0], d[1], d[2], d[1], d[2], d[0] }; }
         if (L.i >= L.dirs.size()) { SetWorldSavePath(L.oldPath.c_str()); return true; }
         const fs::path& dir = L.dirs[L.i];
         const std::string name = dir.filename().string();
@@ -184,6 +189,7 @@ SCENARIO("saves/golden-load") {
         const std::vector<double> pl = vals("player_local");
         if (c.check(name + ": the player_local fact has 3 values", pl.size() == 3)) {
             const DVec3 now = body->toLocalD(player.position);
+            printf("DRIFT done %zu %s f=%ld dist=%.6f\n", L.i, name.c_str(), (long)(c.frame - L.f0), (now - DVec3(pl[0], pl[1], pl[2])).length());
             c.near(name + ": the player's spot", (now - DVec3(pl[0], pl[1], pl[2])).length(), 0.0, 0.05);
         }
         c.check(name + ": the player record loaded", GameSave_PlayerLoaded());
