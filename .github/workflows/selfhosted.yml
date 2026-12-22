@@ -39,7 +39,7 @@ on:
       regression_sets:
         description: "Regression sets, space-separated (planet, eroded, multiplayer)"
         required: false
-        default: planet multiplayer
+        default: multiplayer planet
         type: string
       fluid_pressure:
         description: "The fluid pressure pass for the headless scenarios (#1168; on by default since #1898, 0 turns it off)"
@@ -942,26 +942,30 @@ jobs:
 
   # The headless half of the nightly regression (#1028): tools/regression.sh --only headless on the Linux build. The other
   # half (--only local: rendering, camera feel, perf and timing) stays on the PC. Nightly, or a manual run with
-  # regression = headless; never on pushes. After the checks above, also when one of them failed. Split into 4 shards
-  # (--shard I/4, every 4th test), one job each of ~35-40 min on the runner, so other runs get the one GPU runner in
-  # between. A shard fails only on new failures: the ones in tools/regression_known.txt (with their issues) are reported apart.
-  # The nightly runs two shards at a time (both runners) and skips a shard that would start after 13:00 UTC (07:00 CST):
-  # on 11-30 its four shards, one at a time, held a runner from 05:08 to past 17:00 UTC while PR runs queued (#2690).
+  # regression = headless; never on pushes. After the checks above, also when one of them failed. Split into 8 shards
+  # (--shard I/8, spread by tools/regression_costs.txt). A shard fails on new failures (the ones in
+  # tools/regression_known.txt, with their issues, are reported apart) and when its time limit left tests unrun.
+  # The weekly run takes four shards at a time and skips a shard that would start after 13:00 UTC (07:00 CST):
+  # on 11-30 four shards, one at a time, held a runner from 05:08 to past 17:00 UTC while PR runs queued (#2690).
+  # Each shard runs the multiplayer set first, so a cut costs planet tests (hosted CI runs test_server.sh and a
+  # sandbox test_join.sh of the multiplayer set, and none of the planet gates).
   regression:
-    name: Regression (--only headless, shard ${{ matrix.shard }}/4)
+    name: Regression (--only headless, shard ${{ matrix.shard }}/8)
     needs: [plan, package, linux-cpu, perf] # (#3408) perf's exclusive GPU lock first; a skipped perf is fine (!cancelled)
     if: ${{ !cancelled() && needs.package.result == 'success' && needs.plan.outputs.regression == 'true' }} # (#1871, #3902: the weekly run, or regression=headless)
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 2 || 1 }}
+      max-parallel: ${{ github.event_name == 'schedule' && 4 || 1 }}
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      SETS: ${{ inputs.regression_sets || 'planet multiplayer' }} # (#1367) the net tests too: they had not run since they moved to their own set
+      SETS: ${{ inputs.regression_sets || 'multiplayer planet' }} # (#1367) the net tests too: they had not run since they moved to their own set
       SHARD: ${{ matrix.shard }}
     steps:
+      - name: Job start (the regression step's time limit counts from here)
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - name: Nightly shard too late (13:00-23:00 UTC is the working day)
         if: ${{ github.event_name == 'schedule' }}
         run: |
@@ -987,6 +991,9 @@ jobs:
       - name: Paths and version
         if: ${{ env.LATE != '1' }}
         run: bash tools/ci/selfhosted_env.sh
+      - name: Clear this shard's files of an earlier run in this slot
+        if: ${{ env.LATE != '1' }}
+        run: rm -f "$RUN/regression-$SHARD.log" "$RUN/regression-$SHARD.log.at-limit" "$RUN/regression-minutes-$SHARD" "$RUN/regression-summary-$SHARD.md"
       - name: Build (incremental; another branch's run may have used the build folder in between)
         if: ${{ env.LATE != '1' }}
         timeout-minutes: 30
@@ -999,7 +1006,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
       - name: tools/regression.sh --only headless --shard
         if: ${{ env.LATE != '1' }}
-        timeout-minutes: 80
+        timeout-minutes: 100
         run: |
           # The run folder keeps saves/ (the erosion bake of seed 42 is cached there after the first night).
           for s in $SETS; do
@@ -1007,12 +1014,30 @@ jobs:
           done
           log="$RUN/regression-$SHARD.log"
           set +e
-          rm -f "$RUN/regression-summary-$SHARD.md" # (#2694) never a leftover of an earlier run: a step killed by its timeout wrote none
+          # (#5453) A step or job timeout leaves the game processes running and the job's writes no summary. Before either
+          # cap (5700 of the step's 6000 s; 420 of the job's 7200 s kept for the steps after), end the processes this step
+          # started: those with its marker in their environment (never by name). The log as it stood then says what ran.
+          mark="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-regression-$SHARD"
+          limit=$((7200 - 420 - ($(date +%s) - JOB_START)))
+          [ "$limit" -le 5700 ] || limit=5700
+          end_marked() {
+            for f in /proc/[0-9]*/environ; do
+              if grep -qzxF "RAYLIBGAME_STEP_MARK=$mark" "$f" 2> /dev/null; then
+                p=${f#/proc/}; kill -"$1" "${p%/environ}" 2> /dev/null || true
+              fi
+            done
+          }
+          ( while [ $SECONDS -lt "$limit" ]; do sleep 5; done; cp "$log" "$log.at-limit"; end_marked TERM; sleep 10; end_marked KILL ) > /dev/null 2>&1 &
+          watchdog=$!
           start=$SECONDS
           for s in $SETS; do
-            RUNDIR="$RUN" EXE="$OUT/bin/game" EXE_GNS="$OUT/bin/game" GNS=1 bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/regression.sh "$s" --only headless --shard "$SHARD/4"
+            [ ! -f "$log.at-limit" ] || break
+            RAYLIBGAME_STEP_MARK="$mark" RUNDIR="$RUN" EXE="$OUT/bin/game" EXE_GNS="$OUT/bin/game" GNS=1 bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/regression.sh "$s" --only headless --shard "$SHARD/8"
           done 2>&1 | tee "$log"
           echo "$(( (SECONDS - start) / 60 ))" > "$RUN/regression-minutes-$SHARD"
+          # past the limit the watchdog still has its KILL pass to do; before it, it is only waiting
+          if [ -f "$log.at-limit" ]; then wait $watchdog; echo "::error::the time limit ($limit s) ended the regression: see the summary for what never ran"; exit 1; fi
+          kill $watchdog 2> /dev/null
           set -e
           if ! grep -q "^=== regression (" "$log"; then echo "::error::the regression did not finish"; exit 1; fi
       # (#2694) Its own step, `!cancelled()`: shard 2 on 11-30 hit the step's timeout, the summary was never written and the
@@ -1021,15 +1046,30 @@ jobs:
         if: ${{ !cancelled() && env.LATE != '1' }} # (#2932) a shard skipped as too late has no log to judge
         run: |
           log="$RUN/regression-$SHARD.log"
+          [ -f "$log" ] || : > "$log" # the regression step never ran: everything below is "never started"
+          # What the shard was to run (--list), against the log: at the time limit, if it fired. A test finished when its
+          # "--- N s" line is there; a tools/ script when a PASS, FAIL or SKIP line followed its name.
+          seen="$log"; [ ! -f "$log.at-limit" ] || seen="$log.at-limit"
+          planned=$(for s in $SETS; do bash tools/regression.sh "$s" --only headless --shard "$SHARD/8" --list; done |
+            sed -E 's/^[a-z]+ +(RAYLIBGAME_[A-Z0-9_]*=[^ ]* )*//; s/--host [^ ]+/--host SAV/')
+          unrun=$(awk '
+            FILENAME == ARGV[1] { sub(/--host [^ ]+/, "--host SAV"); sub(/\r$/, "")
+              if (/^=== /) { cur = /^=== regression \(/ ? "" : substr($0, 5); if (cur != "") state[cur] = "cut while running" }
+              else if (cur != "" && (cur ~ /^tools\// ? /PASS|FAIL|SKIP/ : /^--- [0-9]+ s$/)) state[cur] = "done"
+              next }
+            NF { s = ($0 in state) ? state[$0] : "never started"; if (s != "done") print "- " s ": `" $0 "`" }' "$seen" <(printf '%s\n' "$planned"))
+          rc=0 # 1 when a failure is not in tools/regression_known.txt; `||`: the shell's -e must not end the step here
           {
-            echo "## Regression --only headless, shard $SHARD/4 ($SETS, $RAYLIBGAME_VERSION)"
+            echo "## Regression --only headless, shard $SHARD/8 ($SETS, $RAYLIBGAME_VERSION)"
             if [ -f "$RUN/regression-minutes-$SHARD" ]; then echo "$(cat "$RUN/regression-minutes-$SHARD") min in all"
             else echo "**the run was cut off (the step's timeout or a crash): the results below are what finished**"; fi
+            if [ -n "$unrun" ]; then printf '\n**Did not run to the end:**\n\n%s\n' "$unrun"; fi
             echo
             bash tools/ci/regression_summary.sh "$log" tools/regression_known.txt
-          } > "$RUN/regression-summary-$SHARD.md"
-          rc=$? # (of the group: the summary script's exit) 1 when a failure is not in tools/regression_known.txt
+          } > "$RUN/regression-summary-$SHARD.md" || rc=$?
           cat "$RUN/regression-summary-$SHARD.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$planned" ]; then echo "::error::the shard's test list is empty"; exit 1; fi
+          if [ -n "$unrun" ]; then echo "::error::tests did not run to the end: see the job summary"; exit 1; fi
           if [ ! -f "$RUN/regression-minutes-$SHARD" ]; then echo "::error::the regression did not finish"; exit 1; fi
           if [ "$rc" -ne 0 ]; then echo "::error::new regression failures (not in tools/regression_known.txt): see the job summary"; fi
           exit "$rc"

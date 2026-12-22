@@ -181,9 +181,11 @@ than on the PC because the runner is slower, and are L until they have sim-time 
 `--test-leak` (the flag-mode fluid job runs at the machine's speed; scenarios use `RAYLIBGAME_FLUID_LOCKSTEP=1`).
 
 - `tools/regression.sh planet --only headless`: the runner's half (the `regression` job of `selfhosted.yml`, after the
-  checks; 71 tests, historical timings: ~85 min on the PC, ~2.5 h on the runner, which ran at about half the PC's frame rate). It runs
-  as 4 jobs (`--shard 1/4` .. `4/4`, every 4th test; ~35-40 min each, 90 min timeout), so queued runs get a GPU
-  runner in between; never on pushes.
+  checks; 71 tests, historical timings: ~85 min on the PC, ~2.5 h on the runner, which ran at about half the PC's frame rate). The job
+  runs it with the multiplayer set as 8 jobs (`--shard 1/8` .. `8/8`, spread by `tools/regression_costs.txt`; step
+  cap 100 min, job cap 120 min), four at a time in the weekly run and one at a time on a dispatch; never on pushes.
+  Each shard runs multiplayer first. A shard that its time limit cuts is red and its summary names the tests that did
+  not run to the end.
 - `tools/regression.sh planet --only local`: the local half (30 tests; historical: ~30 min instead of ~2 h on the PC, which is retired).
 - No `--only`: every test, as before the split.
 
@@ -195,11 +197,12 @@ issue): the summary shows new failures first, then the known ones with their iss
 `tools/regression.sh planet --only local | tee r.log; tools/ci/regression_summary.sh r.log tools/regression_known.txt`.
 Start it by hand on a branch:
 `gh workflow run selfhosted.yml -r <branch> -f regression=headless` (`-f ref=<branch>` builds another branch with this
-branch's workflow; `-f regression_sets="planet multiplayer"` adds the multiplayer set).
+branch's workflow; `-f regression_sets="multiplayer planet"` is the default, in that order).
 
 **The nightly trigger.** A `schedule` fires only from the default branch's copy of the workflow. The default branch is
 `staging` (since 2026-11-29, #2329), so the `cron` in this file fires once a night; `main` has a copy too, which stays
-silent (keep exactly one nightly run). If the schedule ever stops, the nightly can be started from outside:
+silent (keep exactly one nightly run). On Thursdays (UTC) the nightly's plan job skips the run, the sanitizer
+included: the weekly run (`0 5 * * 4`) starts at the same time and covers it. If the schedule ever stops, the nightly can be started from outside:
 a dispatch (`gh workflow run selfhosted.yml -r staging -f regression=headless`, or the REST call
 `POST /repos/DKoelzer01/RaylibGame/actions/workflows/selfhosted.yml/dispatches` with
 `{"ref":"staging","inputs":{"regression":"headless"}}`) needs a token with "Actions: write" on this repository.
