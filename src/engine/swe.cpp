@@ -977,39 +977,39 @@ void Grid::dryFilms() {
         for (int j = y0; j < y1; ++j)
             for (int i = x0; i < x1; ++i) f(idx(i, j), i, j);
     };
+    std::vector<std::vector<size_t>> dry(wet.size());             // per wet tile: its columns that dry
+    std::vector<uint8_t> flows(wet.size(), 0);                    // ... and whether that may start a flow
     each([&](int w) {
         columns(wet[(size_t)w], [&](size_t k, int i, int j) {
-            const bool alone = h[k] > 0 && h[k] < film && !fed[k];
-            fed[k] = 0;
-            if (!alone) return;
-            bool stands = false, flows = h[k] > eps;
+            if (h[k] <= 0 || h[k] >= film || fed[k]) return;
+            bool kept = false, deep = h[k] > eps;
             auto side = [&](size_t n) {
-                stands |= h[n] >= film && (int64_t)b[n] + h[n] > b[k];
-                flows |= h[n] > eps;
+                kept |= (h[n] >= film && (int64_t)b[n] + h[n] > b[k]) || (h[n] > 0 && fed[n]);
+                deep |= h[n] > eps;
             };
             if (i > 0) side(k - 1);
             if (i + 1 < nx) side(k + 1);
             if (j > 0) side(k - nx);
             if (j + 1 < ny) side(k + nx);
-            // 3: water here or beside it is deep enough to flow, so the loss may start a flow: the tile must be awake
-            if (!stands) fed[k] = flows ? 3 : 2;
+            if (kept) return;
+            dry[(size_t)w].push_back(k);
+            if (deep) flows[(size_t)w] = 1;
         });
     });
     each([&](int w) {
         const int t = wet[(size_t)w];
+        columns(t, [&](size_t k, int, int) { fed[k] = 0; });
+        if (dry[(size_t)w].empty()) return;
         int64_t sum = 0, smax = 0;
-        columns(t, [&](size_t k, int, int) {
-            if (!fed[k]) return;
-            if (fed[k] == 3) active[t] = 1;
+        for (size_t k : dry[(size_t)w]) {
             const int32_t d = std::min(loss, h[k]);
             h[k] -= d;
             sum += d;
-            fed[k] = 0;
-        });
-        if (sum == 0) return;
+        }
         columns(t, [&](size_t k, int i, int j) { if (h[k] > 0) smax = std::max(smax, colSpeed(k, i, j)); });
         lost[(size_t)w] = sum;
-        tileSpeed[t] = smax;                       // as pass D would find it (the tile may sleep on)
+        tileSpeed[t] = smax;                       // as pass D would find it (the tile may sleep on ...)
+        if (flows[(size_t)w]) active[t] = 1;       // ... unless water deep enough to flow stood in or beside a column that lost some
     });
     for (size_t w = 0; w < wet.size(); ++w)
         if (lost[w] > 0) { led.evaporated += lost[w]; dirtyTile(wet[w]); }
@@ -1499,34 +1499,51 @@ TEST(SweFilm, DriesAtTheSetRateNotAtAShore) {
     EXPECT_EQ(g.ledger().evaporated, 1 + 100 + 999 + 2550 + kFilmDryUm - 1 + 700 + 300);
 }
 
-// A sheet spreading from a small source (1 L/min and 1 L/s) on a flat bed: nothing dries while it is fed, whatever the
-// sheet's depth. Once the source stops it stalls (its transfer per substep rounds to 0 um) and dries completely.
+// A sheet spreading from a small source on a flat bed or a 1 mm/m slope: nothing dries while it is fed, whatever the sheet's
+// depth. Once the source stops it stalls (its transfer per substep rounds to 0 um) and dries completely.
 TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
-    for (int64_t rate : { 16667ll, 1000000ll }) {
-        Grid g(Cfg(48, 48, 1000));
-        g.setSourceMm3s(24, 24, rate);
-        int films = 0;
-        for (int k = 0; k < 24000; ++k) {                     // 600 s
+    struct S { int64_t rate; int secs, slopeUm; };
+    for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 600, 0 }, S{ 16667, 600, 1000 }, S{ 1000000, 60, 1000 } }) {
+        constexpr int n = 64;
+        Grid g(Cfg(n, n, 1000));
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * s.slopeUm);
+        const int si = s.slopeUm ? 12 : n / 2;
+        g.setSourceMm3s(si, n / 2, s.rate);
+        int firstDry = -1;
+        for (int k = 0; k < s.secs * 40; ++k) {
             g.step(25000);
-            ASSERT_EQ(g.ledger().evaporated, 0) << "rate " << rate << ", tick " << k;
-            if (k % 400) continue;
-            int n = 0;
-            for (int j = 0; j < 48; ++j)
-                for (int i = 0; i < 48; ++i) n += g.depthUm(i, j) > 0 && g.depthUm(i, j) < kFilmDryUm;
-            films = std::max(films, n);
+            if (firstDry < 0 && g.ledger().evaporated > 0) firstDry = k;
         }
+        int films = 0;
+        for (int k = 0; k < n * n; ++k) films += g.depthUm(k % n, k / n) > 0 && g.depthUm(k % n, k / n) < kFilmDryUm;
         EXPECT_GT(films, 0) << "the sheet has film columns";
-        EXPECT_EQ(g.totalUm(), g.ledger().sourced);
-        g.setSourceMm3s(24, 24, 0);
+        EXPECT_EQ(firstDry, -1) << "dried while fed: " << g.ledger().evaporated << " of " << g.ledger().sourced << " um";
+        g.setSourceMm3s(si, n / 2, 0);
         int k = 0;
         for (; k < 48000 && g.totalUm() > 0; ++k) { g.step(25000); ASSERT_EQ(g.massErrorUm(), 0); }
-        std::printf("[ swe film ] source %lld mm3/s for 600 s: up to %d film columns, none dried; dry %d s after it stopped\n",
-                    (long long)rate, films, k / 40);
+        std::printf("[ swe film ] source %lld mm3/s for %d s on %d um/m: %d film columns, none dried; dry %d s after it stopped\n",
+                    (long long)s.rate, s.secs, s.slopeUm, films, k / 40);
         EXPECT_EQ(g.totalUm(), 0);
         EXPECT_EQ(g.ledger().evaporated, g.ledger().sourced);
-        for (int n = 0; n < 2; ++n) g.step(25000);
+        for (int q = 0; q < 2; ++q) g.step(25000);
         EXPECT_TRUE(g.still()) << "no water and no velocity left";
         EXPECT_EQ(g.awakeTiles(), 0);
+    }
+}
+
+// A lake's shore keeps the lake's water where one column of it is under kFilmDryUm (a 6 mm/m bank). A flatter bank has more
+// than one, and the outer ones dry: the known limit (swe.h), printed.
+TEST(SweFilm, LakeOnAGentleShore) {
+    for (int slope : { 6000, 1000 }) {
+        Grid g(Cfg(64, 8, 1000));
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 64; ++i) g.setBedUm(i, j, i < 32 ? 0 : 490000 + (i - 31) * slope);
+        g.fillToLevelUm(500000);
+        const int64_t v0 = g.totalUm();
+        for (int k = 0; k < 600 * 40; ++k) g.step(25000);
+        std::printf("[ swe film ] lake 32 m wide, shore at %d um/m, 600 s: %lld of %lld um dried\n", slope, (long long)g.ledger().evaporated, (long long)v0);
+        EXPECT_EQ(g.massErrorUm(), 0);
+        if (slope == 6000) EXPECT_EQ(g.ledger().evaporated, 0);
     }
 }
 
@@ -1592,48 +1609,6 @@ TEST(SweFilm, SpreadSheetsStallUnderTheFilmDepth) {
                     (long long)s.rate, s.secs, s.slopeUm, t, deepest, wet, g.awakeTiles());
         EXPECT_GT(deepest, g.config().wetEpsUm) << "deep enough to flow, and does not";
         EXPECT_LT(deepest, kFilmDryUm);
-    }
-}
-
-// TEMP
-TEST(SweFilmMeasure, Slope) {
-    struct S { int64_t rate; int secs; int slopeUm; };
-    for (S s : { S{16667,600,1000}, S{1000000,300,200}, S{1000000,120,1000}, S{10000000,20,1000}, S{1000000,60,5000}, S{1000000,60,20000}, S{16667,600,20000} })
-        for (bool dry : { false, true }) {
-            Config c = Cfg(160, 96, 1000); c.dryFilms = dry; Grid g(c);
-            for (int j = 0; j < 96; ++j) for (int i = 0; i < 160; ++i) g.setBedUm(i, j, (159 - i) * s.slopeUm);
-            g.setSourceMm3s(20, 48, s.rate);
-            for (int k = 0; k < s.secs * 40; ++k) g.step(25000);
-            const long long ev = g.ledger().evaporated;
-            g.setSourceMm3s(20, 48, 0);
-            std::vector<int32_t> a(160 * 96), b(160 * 96); int t = 0;
-            for (; t < 1500; t += 10) { for (int k = 0; k < 400; ++k) g.step(25000);
-                for (int k = 0; k < 160 * 96; ++k) b[k] = g.depthUm(k % 160, k / 160);
-                const bool same = a == b; a = b; if (dry ? g.totalUm() == 0 : same) break; }
-            int32_t mx = 0; int n = 0, wall = 0;
-            for (int k = 0; k < 160 * 96; ++k) { mx = std::max(mx, a[k]); n += a[k] > 0; if (a[k] > 0 && k % 160 == 159) wall = 1; }
-            std::printf("[ measure ] %lld mm3/s %d s slope %d dry %d: evap fed %lld of %lld; +%d s max %d um, %d wet, wall %d, left %lld\n",
-                (long long)s.rate, s.secs, s.slopeUm, dry, ev, (long long)g.ledger().sourced, t, mx, n, wall, (long long)g.totalUm());
-            std::fflush(stdout);
-        }
-}
-TEST(SweFilmMeasure, FedLong) {
-    for (int64_t rate : { 16667ll, 1000000ll }) {
-        Grid g(Cfg(80, 80, 1000)); g.setSourceMm3s(40, 40, rate); int first = -1;
-        for (int k = 0; k < 3600 * 40; ++k) { g.step(25000); if (first < 0 && g.ledger().evaporated) first = k / 40;
-            if (k % 24000 == 23999) { int n = 0; for (int q = 0; q < 6400; ++q) n += g.depthUm(q % 80, q / 80) > 0;
-                std::printf("[ measure ] fed %lld, %d s: first evap %d s, evap %lld of %lld, %d wet\n", (long long)rate, (k + 1) / 40, first,
-                    (long long)g.ledger().evaporated, (long long)g.ledger().sourced, n); std::fflush(stdout); } }
-    }
-}
-TEST(SweFilmMeasure, GentleShore) {
-    for (int slope : { 500, 1000, 2000, 4000, 6000, 20000 }) {
-        Grid g(Cfg(64, 8, 1000));
-        for (int j = 0; j < 8; ++j) for (int i = 0; i < 64; ++i) g.setBedUm(i, j, i < 32 ? 0 : 500000 - 10000 + (i - 31) * slope);
-        g.fillToLevelUm(500000); const long long v0 = g.totalUm();
-        for (int k = 0; k < 3600 * 40; ++k) g.step(25000);
-        std::printf("[ measure ] lake 32 m to a shore at %d um/m, 1 h: evap %lld of %lld, level %lld um\n", slope, (long long)g.ledger().evaporated, v0, (long long)g.surfaceUm(4, 4));
-        std::fflush(stdout);
     }
 }
 

@@ -52,8 +52,8 @@
 // - A column holding under kFilmDryUm loses kFilmDryUmPerS, in one step per kFilmDryWindowUs of simulated time, unless in
 //   that window it was fed or part of a flow: water moved through one of its faces (a transfer of 1 um or more), an edit,
 //   a source or sink, the seam or the sponge touched it, or a 3D box stands beside it (holdFilm). It also keeps its water
-//   while a 4-neighbour that is not a film stands against it (its surface over this column's bed): the columns beside a
-//   lake or a puddle deeper than kFilmDryUm never dry.
+//   while a 4-neighbour that is not a film stands against it (its surface over this column's bed), so the columns beside a
+//   lake or a puddle deeper than kFilmDryUm never dry; and while a wet 4-neighbour was fed, so the rim of a trickle stays.
 // - Why a velocity does not count as a flow: a sheet spreading on flat ground stalls 2 to 5 mm deep, where a face's
 //   transfer per substep rounds to 0 um. Its faces keep a velocity for ever (and its tiles stay awake) but move nothing.
 // - The rule reads only sim state (depths, beds, the marks of the window) per column, not tiles, sleep or threads, so
@@ -331,7 +331,7 @@ private:
     mutable uint64_t hashMemo = 0;
     mutable bool hashOk = false;
     mutable int64_t hashWordsN = 0, hashBlocksN = 0;
-    std::vector<uint8_t> fed;           // (#4903) per column: 1 = fed or flowing in this window (2, 3: dryFilms' scratch)
+    std::vector<uint8_t> fed;           // (#4903) per column: 1 = fed or flowing in this window
     int64_t filmUs = 0;                 // time into the window
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)
