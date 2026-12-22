@@ -35,6 +35,7 @@ RecipeReach RecipeReach_Compute(const ItemDB& db) {
     for (const OreDef& o : Ores_All()) if (o.deposit > 0.0f || o.pocket > 0.0f) have.insert(o.item);
     for (const OreFamily& fam : OreFamilies_All())
         for (const OreFamilyMember& m : fam.members) if (const OreDef* o = Ores_Get(m.kind)) have.insert(o->item);
+    have.insert("mana_steel_ore"); // (#4308) no share in either file: pockets under mana nodes, by the ore hook (manasteel.cpp)
     std::vector<Rule>& rules = out.rules;
     for (const Recipe& r : db.recipes()) { Rule u; u.out = { r.output }; for (const auto& in : r.inputs) u.in.push_back(in.first); rules.push_back(u); }
     for (const ItemDef& d : db.items()) // wildcards: any planks (any log) is had once one kind is
