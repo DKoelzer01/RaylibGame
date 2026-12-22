@@ -366,6 +366,7 @@ struct PlayerGrid : SlotGrid {
         if (k <= 0) return 0;
         if (c.empty()) { c.id = held.id; c.centi = 0; c.heat = 0.0f; c.data = held.data; }
         c.heat = (float)((c.heat * c.centi + held.heat * k) / (double)(c.centi + k)); // by amount, as merges do (#580)
+        c.freshLeft = MixFresh(c.centi, c.freshLeft, k, held.freshLeft); // (#3802) a new cell is untracked: it takes the hand's
         c.centi += k;
         return k;
     }
@@ -375,6 +376,7 @@ struct PlayerGrid : SlotGrid {
         const int64_t k = std::min(centi, c.centi);
         if (held.empty()) { held.id = c.id; held.centi = 0; held.heat = c.heat; held.data = c.data; } // (#1730) the record comes with it
         held.heat = (float)((held.heat * held.centi + c.heat * k) / (double)(held.centi + k));
+        held.freshLeft = MixFresh(held.centi, held.centi > 0 ? held.freshLeft : -1, k, c.freshLeft); // (#3802)
         held.centi += k;
         c.centi -= k;
         if (c.centi <= 0) c = InvSlot{};
@@ -3115,6 +3117,30 @@ TEST(GameUiCursor, TheStackOnTheCursorKeepsItsFreshness) {
     EXPECT_EQ(inventory.grid()[0].centi, 1000);
     EXPECT_EQ(inventory.grid()[0].freshLeft, 2000) << "not recomputed from shelf days, not -1";
     cursorStack = InvSlot{}; cursorCredited = false;
+}
+
+// (#3802) Food picked up with the mouse, split, shifted to the hotbar or put down again is no fresher than it was.
+TEST(GameUiCursor, MovingAStackBetweenCellsKeepsItsFreshness) {
+    UnitTest::EnsureItemDB();
+    ReturnCursorStack(); inventory.clear();
+    cursorStack = InvSlot{}; cursorCredited = false;
+    PlayerGrid grid;
+    InvSlot& a = inventory.grid()[0];
+    a = InvSlot{ "stone", 1000 }; a.freshLeft = 3000; // any stack: the move does not look at the item
+    InvSlot held;
+    ASSERT_EQ(grid.take(0, 500, held), 500); // split: half onto the hand
+    EXPECT_EQ(held.freshLeft, 3000);
+    ASSERT_EQ(grid.put(1, held, 500), 500); // into an empty cell
+    EXPECT_EQ(inventory.grid()[1].freshLeft, 3000);
+    inventory.grid()[1].freshLeft = 1000;
+    ASSERT_EQ(grid.put(1, held, 500), 500); // onto the same item: by amount
+    EXPECT_EQ(inventory.grid()[1].freshLeft, 2000);
+    grid.moveOut(1, 1000); // grid -> hotbar
+    EXPECT_EQ(inventory.grid()[Inventory::kGrid].freshLeft, 2000);
+    held = InvSlot{};
+    grid.take(0, 100, held); grid.take(Inventory::kGrid, 100, held); // gathered from two cells: by amount
+    EXPECT_EQ(held.freshLeft, 2500);
+    inventory.clear();
 }
 
 // ---- Unit tests (#921): the recipe page pop-up's clicks (creative: every recipe known, crafts free) ----
