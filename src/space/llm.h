@@ -1,9 +1,11 @@
 // Async LLM API: scripted backend (default), dev backend (#3116), engine backend (#3126).
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
 
+struct LlmTokenizer;
 typedef unsigned LlmRequestId; // 0 = none
 enum class LlmStatus { Ok, Timeout, Failed, Off };
 struct LlmMessage { std::string role, content; }; // role "system" or "user"
@@ -22,6 +24,9 @@ struct LlmResult { LlmStatus status = LlmStatus::Ok; std::string text; double ms
 using LlmCallback = std::function<void(const LlmResult&)>;
 
 LlmRequestId Llm_Submit(const LlmRequest & req, LlmCallback onDone);
+// The token ids the engine backend feeds the model for req (persona and turns in ChatML, then the assistant generation
+// prompt). Expects req as Llm_Submit leaves it: user text already fenced unless req.prefenced.
+bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<int32_t>* ids, std::string* err);
 void Llm_Cancel(LlmRequestId id);
 void Llm_Pump();           // main thread, once per frame: delivers results, expires deadlines
 void Llm_WarmUp();          // #3104: starts loading the engine model on a detached thread; no-op when the engine backend is off or weights are missing; never blocks; a failed load is logged and the first request loads inline

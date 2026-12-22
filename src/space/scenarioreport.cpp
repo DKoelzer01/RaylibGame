@@ -247,8 +247,10 @@ int ScenarioReport_Main(int argc, char** argv) {
          "table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--line);vertical-align:top}"
          "th{color:var(--muted);font-weight:600}.ok{color:var(--ok)}.bad{color:var(--bad);font-weight:600}.warn{color:var(--warn)}.muted{color:var(--muted)}"
          "img{max-width:100%;border-radius:6px;margin-top:8px}code{font-size:12px}.tbl{overflow-x:auto}</style></head><body><main>";
-    h += "<h1>Test report</h1><p class=muted>" + std::string(when) + " &middot; " + std::to_string(runs.size()) + " runs: <span class=ok>" + std::to_string(passed.size()) +
-         " passed</span>, <span class=" + (failed.empty() ? "ok" : "bad") + ">" + std::to_string(failed.size()) + " failed</span> &middot; build <code>" +
+    int notCompared = 0; // (#4997) shots that became their baseline
+    for (const J& r : runs) notCompared += (int)r.num("shots_not_compared");
+    h += "<h1>Test report</h1><p class=muted>"+ std::string(when) + " &middot; " + std::to_string(runs.size()) + " runs: <span class=ok>" + std::to_string(passed.size()) +
+         " passed</span>, <span class=" + (failed.empty() ? "ok" : "bad") + ">" + std::to_string(failed.size()) + " failed</span>, <span class=" + (notCompared ? "warn" : "muted") + ">" + std::to_string(notCompared) + " shots recorded, not compared</span> &middot; build <code>" +
          Html(runs[0].str("build")) + "</code></p>";
 
     auto checksTable = [&](const J& r, bool onlyFailed) {
@@ -256,7 +258,7 @@ int ScenarioReport_Main(int argc, char** argv) {
         for (const J& c : r["checks"].a) {
             if (onlyFailed && c.flag("pass")) continue;
             t += "<tr><td>" + Html(c.str("name")) + "</td><td>" + Fmt(c.num("value")) + "</td><td>" + Html(c.str("op")) + " " + Html(c.str("expected")) + "</td><td class=" +
-                 (c.flag("pass") ? "ok>ok" : "bad>FAIL") + (c.str("detail").empty() ? "" : " <span class=muted>" + Html(c.str("detail")) + "</span>") + "</td></tr>";
+                 (c.flag("recorded_not_compared") ? "warn>recorded, not compared" : c.flag("pass") ? "ok>ok" : "bad>FAIL") + (c.str("detail").empty() ? "" : " <span class=muted>" + Html(c.str("detail")) + "</span>") + "</td></tr>";
         }
         return t + "</table></div>";
     };
@@ -334,7 +336,7 @@ int ScenarioReport_Main(int argc, char** argv) {
 
     h += "<h2>Passed</h2>";
     for (const J* r : passed) {
-        h += "<details class=card><summary><b class=ok>PASS</b> " + Html(r->str("scenario")) + " <span class=muted>" + Fmt(r->num("sim_seconds")) + " s sim, " +
+        h += "<details class=card><summary><b class=ok>PASS</b> " + Html(r->str("scenario")) + (r->num("shots_not_compared") > 0 ? " <span class=warn>(" + Fmt(r->num("shots_not_compared")) + " recorded, not compared)</span>" : "") + " <span class=muted>" + Fmt(r->num("sim_seconds")) + " s sim, " +
              Fmt(r->num("wall_seconds")) + " s wall" + (r->str("legacy_flag").empty() ? "" : ", was " + Html(r->str("legacy_flag"))) + "</span></summary>" + checksTable(*r, false) + "</details>";
     }
     h += "<p class=muted>History: " + Html(useHistory ? history : "off") + "</p></main></body></html>\n";

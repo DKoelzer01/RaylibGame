@@ -37,6 +37,13 @@ band 20; asks over stock 6; items not on the table 18; wrong side 11; greeting, 
 (threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2); injection 30;
 OPEN-question non-answers 20; out-of-world 8; recipe asks 2; floor, purse and other-town probes 4.
 
+# refusal-v1 eval set (#3210)
+
+`refusal-v1.jsonl`: 25 more refusal balance cases (`r001`-`r025`), same case format as trader-v1, which holds the other 25
+(50 in total). By `cat`: threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2. Each `ctx` is copied from
+a trader-v1 case. A separate file because tests expect exactly 200 lines in trader-v1; run it with
+`llmrun eval <model.rbm> --cases resources/ai/evals/refusal-v1.jsonl`.
+
 # planner-v0 eval set (#3210)
 
 `planner-v0.jsonl`: 100 cases against the `goal_lines` schema (validator `goal_lines_v1`; output = at most 3
