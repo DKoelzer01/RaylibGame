@@ -8,15 +8,15 @@ sources: ["src/space/trader.cpp:Trader_Conversation_AddTurn", "src/space/trader.
 paths: [src/space/trader.cpp, src/space/trader.h, src/engine/textsafe.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review-set3
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
-`Trader_Conversation.deal` starts "none" and nothing writes it: `Trader_Conversation_AddTurn` keeps the last 3 turns and
-caps `round` at 3, so every turn is built with "deal: none". A fallback reply records no turn.
+`Trader_Conversation.deal` starts "none" and nothing writes it, so in game every turn is built with "deal: none".
+`Trader_Conversation_AddTurn` keeps the last 3 turns and caps `round` at 3. A fallback reply records no turn.
 
-Player line: `TextSafe_Sanitize(Prompt)` (drops invalid UTF-8 and control/format marks, TAB/LF/CR become spaces, 512
-bytes), then `Trader_SanitizePlayerLine` removes every guillemet pair and collapses spaces, so the only pair in a stored
-turn is the fence.
+Player line: `TextSafe_Sanitize` with `TextKind::Prompt` (drops invalid UTF-8 and control/format marks, TAB/LF/CR become
+spaces, 512 bytes), then `Trader_SanitizePlayerLine` removes every « and » and collapses spaces, so the only guillemet pair
+in a stored turn is the fence.
 
 Tests: in trader.cpp's `RAYLIBGAME_UNIT_TESTS` block (`Trader_BuildRequest` is in an anonymous namespace). Fake a model
-reply with `SetDevBackend(cmd)` / `ClearDevBackend()`; a failing or empty command takes the fallback path.
+reply with `SetDevBackend(cmd)` / `ClearDevBackend()`; a failing command takes the fallback path.

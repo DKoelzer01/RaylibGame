@@ -8,7 +8,7 @@ sources: [src/space/rocket.cpp:Rocket_Stats, src/space/rocket.cpp:Load, src/engi
 paths: [src/space/rocket.cpp, resources/data/ship_parts.txt, src/engine/plots.h, src/space/deltav.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 24aa82a6 fact-check
 status: reviewed
 ---
 **Data file** `resources/data/ship_parts.txt`, read by `Load()` in rocket.cpp. Four line forms:
@@ -32,11 +32,12 @@ damage. A cockpit gives 1 seat and 10 minutes of air capacity, a cabin 4 seats a
 - delta-v needed = sqrt(GM / (1.15 R + 30,000 m)) x 1.25 + 150 m/s (700 m/s with no body).
 
 **The checklist** (`RocketStats::missing`, shown to the player): a cockpit, a guidance computer, a rocket engine, a
-fuel tank, fuel, TWR under 1.2, delta-v short. `ready` = the list is empty. `Launch` only happens when `ready`
-(`space.rocket-flight`).
+fuel tank, fuel, TWR under 1.2, delta-v short. `ready` = the list is empty. A take-off from the ground needs
+`ready` (`LaunchWanted`); `Rocket_Undock` calls `Launch` without that check (`space.rocket-flight`).
 
 **Loading:** `Rocket_LoadFuel(Plot&, items)` and `Rocket_LoadAir(Plot&, canisters)` (10 minutes of air per
-`oxygen_canister`). On foot the player aims at a rocket part within 7 m; Insert loads, Use on a Cockpit or Cabin boards.
+`oxygen_canister`). On foot the player aims at a rocket part within 7 m; Insert loads, Use on a Cockpit or Cabin boards (the
+plot needs a cockpit).
 
 Why data: balance changes (mass, thrust, heat limits) are edits to `ship_parts.txt`, not code.
 

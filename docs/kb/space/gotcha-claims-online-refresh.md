@@ -8,7 +8,7 @@ sources: ["src/space/claims.cpp:Claims_Update", "src/space/hostserver.cpp", "#35
 paths: [src/space/claims.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-triage-set6
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
 `Claims_Update(teamsOnline, now)` sets `lastSeen = now` on every claim whose team is online, before the decay test.

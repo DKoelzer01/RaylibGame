@@ -8,7 +8,7 @@ sources: ["src/space/hostserver.cpp:LoadRecord", "src/space/hostserver.cpp:TeamO
 paths: [src/space/hostserver.cpp, src/space/playerrecord.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-triage-set6
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
 `LoadRecord`, run on a session's first join, always calls `Teams_Join` (a team of one if the uuid has none), and leave or

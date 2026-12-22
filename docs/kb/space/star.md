@@ -8,7 +8,7 @@ sources: [src/engine/starmath.h, src/engine/starmath.cpp:Star_Configure, src/eng
 paths: [src/engine/starmath.cpp, src/engine/starmath.h, src/engine/world.cpp, src/engine/scene.cpp, resources/data/bodies.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 24aa82a6 fact-check
 status: reviewed
 ---
 **What it is.** Plan 13 step 1 (#1273). The `star sol` line of bodies.txt is not a `Planetoid`: `generateWorld` hands
@@ -16,7 +16,7 @@ it to `Star_Configure(radius, luminosity, distance, year)`, and `ReloadSystemDef
 scene". The star counts as configured only when distance > 0 and year > 0.
 
 **Off by default.** `Star_Active()` = configured and `EnvFlag("RAYLIBGAME_STAR")` (`space.switch-star`). When off,
-the sun direction comes from the old day/night code and nothing here runs.
+`sunDirection` keeps its default ({1,0,0}, scene.h; day and night come from Terra's spin) and no eclipse is computed.
 
 **Stage 1 model.** Terra stays at the origin; the star circles it. `Star_Position(t)` and `Star_SunDirection(t)` give
 the star's place and the unit direction to it; the direction is +X at t = 0 and turns once per `year` (`year=345600` s on the

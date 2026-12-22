@@ -8,9 +8,10 @@ sources: ["src/engine/bodies.cpp:ParseBodyDef", "src/engine/ring.cpp", "src/spac
 paths: [src/engine/bodies.cpp, src/engine/ring.cpp, src/space/structures.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
-`ParseBodyDef` reads a name with `ss >> d.name`; the start body is "planetoid_0" and ring rocks are "<name>_<n>". Save lines
-that embed a body name (`structure_rifts <body> ...`) are scanned token by token (fscanf " %63s") and need no escaping. A
-new way of naming bodies must keep names free of whitespace.
+`ParseBodyDef` reads a name with `ss >> d.name`; the legacy start body is "planetoid_0" and promoted ring rocks are
+"<name>_<n>". Save lines that embed a body name (`structure_rifts <body> ...`) are read back token by token
+(`Structures_LoadLine`, fscanf " %127s") and names are written unescaped. A new way of naming bodies must keep names free of
+whitespace.

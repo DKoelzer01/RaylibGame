@@ -8,7 +8,7 @@ sources: ["src/space/ptaction.cpp:PtAct_Step", "src/space/ptaction.cpp:PtAct_Beg
 paths: [src/space/ptaction.cpp, tests/unit/unit_helpers.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
 In the `RAYLIBGAME_UNIT_TESTS` block of src/space/ptaction.cpp (example `TEST(PtAct, GotoAndGatherWithNoTrees)`):

@@ -8,9 +8,10 @@ sources: ["src/space/main.cpp", "src/space/gamesave.cpp:LocalPlayer", "src/engin
 paths: [src/space/main.cpp, src/space/gamesave.cpp, src/engine/headless.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
 `--host` without `--host-draw` sets `gHeadless`, so the host has no local player: `LocalPlayer()` (gamesave.cpp,
 `!Headless() && gNetRole != NetRole::Client`) is false although it is the authority. A listen host with a window has one.
+`--server [server.cfg]` fills the same `hostSave` in main.cpp, so it is headless in the same way.
 Unit tests can set `gHeadless` to cover both. The switches: `ui-ux.switch-server-command-line`.

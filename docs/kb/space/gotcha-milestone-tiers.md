@@ -8,7 +8,7 @@ sources: ["src/space/researchgate.cpp:ResearchGate_ValidateMilestones", "src/spa
 paths: [src/space/researchgate.cpp, src/space/researchgate.h, resources/data/tiers.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
 **Bounds** (researchgate.h): `kFirstMilestoneTier = 3`, `kLastMilestoneTier = 8`, `kRequiredMilestoneTier = 7`. Tiers 3 to
@@ -20,7 +20,8 @@ switched to a milestones gate, or it is below 3 and all its lines are CIV (tiers
 `throughput <item> <per minute> <minutes>` and rocket_on_pad; `find` only the ids in `kFinds` (coal_seam, crystal_sample,
 vent_sample, seafloor_survey, moon_survey, sounding_rocket, luna_sample). Lines may also be `core` (no argument) or a civ
 kind: settlers-housed, room-role, settlers-fed, needs-met, settlers-working, caravan-trades, mill-fed, harvest. Its gate
-is every one of its tasks plus the milestone: every core research node and every non-CIV line. No kind or find id means "a station in orbit".
+is every one of its tasks plus the milestone: every core research node and every non-CIV line. A `core` line is never marked into
+`milestoneDone`, so a non-CIV `core` line in a tasks tier keeps it shut; it counts only in a milestones gate. No kind or find id means "a station in orbit".
 
 **Milestones gate (#3770):** a `gate | milestones` line under a tier (default `gate | tasks`) makes the tier open on
 `ResearchGate_MilestoneNeed(tier)` of its lines in any mix (2 up to tier 3, 3 up to tier 6, 4 above); tasks do not gate.
@@ -28,7 +29,7 @@ Tier 0 is refused. The shipped tiers.txt has no such line.
 
 **Marking:** `ResearchGate_HandIn`, `CheckThroughput`, `ResearchGate_MarkBuild` and `ResearchGate_MarkFind` work on tiers
 3-8 and on switched tiers; `ResearchGate_MarkCiv` marks tiers 1-8. A `persistent` line (5th column) does not latch into
-`ResearchState::milestoneDone`; every other line latches once.
+`ResearchState::milestoneDone`; other marked lines latch once.
 
 **Ruling:** docs/notes/decisions.md "Tier gates: milestones from any track" (2026-12-11, #3663).
 

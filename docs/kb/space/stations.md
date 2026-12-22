@@ -8,15 +8,14 @@ sources: [src/space/station.cpp:Station_Create, src/space/station.cpp:Station_Up
 paths: [src/space/station.cpp, src/space/station.h, src/space/rocket.cpp, src/space/dockaid.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 24aa82a6 fact-check
 status: reviewed
 ---
 **Founding.** `Rocket_DeployStation()` needs a `PartType::StationCore` aboard and a bound orbit with periapsis of at
 least 30 km. It calls `Station_Create(Scene&, Planetoid& parent, DVec3 pos, Vector3 vel, Quaternion rot, float extent)`
-with extent 6.0 m. Spare fuel, up to 1,500 kg, stays in the core. Quest event "station".
+with extent 6.0 m. Fuel the rocket's remaining tanks cannot hold stays in the core (up to 1,500 kg). Quest event "station".
 `Station_Create` makes a body with an empty `PlotSet`. `Rocket_DeployStation` moves the StationCore off the rocket into a
-new plot at origin {0,0,0}, so a freshly deployed station's first plot holds only the core; later modules need not leave
-it alone. Scenarios calling `Station_Create` directly get no core.
+new plot at origin {0,0,0}. `Station_Create` alone (as scenarios call it) makes no core.
 
 **The body.** A `Planetoid` named "station" on an `EmptyField`, `netId = NetId_Allocate(NetKind::Station)`,
 `freeFall = true`. `Station_Create` returns nullptr when the state is not a bound orbit (energy >= 0, radius under
@@ -30,8 +29,8 @@ it alone. Scenarios calling `Station_Create` directly get no core.
 **Docking** (the Dock key: dock if `Station_Nearest(world, com, 400)` finds one, else deploy). `Rocket_Dock()` needs
 the station's nearest part within `kDockRange = 40 m` of the rocket's centre of mass and a relative speed of at most
 `kDockSpeed = 2 m/s`. The rocket's plot joins the station body. Quest event "dock". `Rocket_Undock()` is a `Launch`
-from the station body; a station has `surfaceGravity` 0, so any throttle while docked also launches
-(`space.gotcha-launch-event-undock`). The 400 m of `Station_Nearest` is to the station centre, the 40 m to a part. `Rocket_TransferFuel(kg)`: positive into the rocket; the key moves 500 kg.
+from the station body; a station has `surfaceGravity` 0, so with a `ready` rocket any throttle while
+docked also launches (`space.gotcha-launch-event-undock`). The 400 m of `Station_Nearest` is to the station centre, the 40 m to a part. `Rocket_TransferFuel(kg)`: positive into the rocket; the Transfer key moves 500 kg (with Sprint held: out of the rocket).
 
 **The aid.** The HUD shows range, relative and closing speed, closest approach and time for a station within 2,000 m
 (`ComputeDockAid`), green when `Rocket_Dock` would succeed. Manual docking with aids is the user's ruling; no autopilot

@@ -8,7 +8,7 @@ sources: ["src/space/recipebook.cpp:Crafting_Request", "src/space/recipebook.cpp
 paths: ["src/space/recipebook.cpp", "src/space/gameui.cpp", "src/space/hostserver.cpp"]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 8d1bcd14 UI/UX
+verified: 2026-12-22 24aa82a6 fact-check
 status: draft
 ---
 
@@ -21,16 +21,16 @@ src/space/recipebook.cpp:
   the inventory, queueing a `pendingCrafts` for the rest. Not joined it crafts locally from the inventory.
 - **`Crafting_RequestRecursive(index, count)`** (#946): `useChests=false, recursive=true`. The server
   plans with `CraftPlan_Make` from the carried inventory only — nearby chests are NOT counted — and
-  answers "Missing items" when the plan fails.
+  answers "Missing items" when the plan fails. Not joined it returns false and does nothing.
 
 `gCraftRequest` (src/space/recipebook.h, an inline std::function) is set when joining (src/space/main.cpp)
-and cleared when leaving, so "joined" is exactly "the hook is non-null". Both flags ride MsgCraftRequest;
-neither needs a protocol change.
+and cleared when leaving, so "joined" is exactly "the hook is non-null". Both flags ride `MsgCraftRequest`.
 
 **Gotcha (#3912):** the screen's craftability count (`canMake`, src/space/gameui.cpp) includes carried
 items plus nearby chests (`Factory::ChestContents`), so a joined UI path gated on it must use
 `Crafting_Request` (the chest pull); a path that only sends `Crafting_RequestRecursive` cannot see the
-chests and the server still says the items are missing.
+chests. The recipe page's buttons go through `Crafting_RequestJoined` (gameui.cpp): the chest pull when
+`canMake`, else the recursive request.
 
 Reading the refusal: bare "Missing items for X" = the recursive plan failed, or inventory plus nearby chests could not
 cover the shortfall at request time (nothing crafted). "... (the chests near you didn't have enough)" = the chest takes

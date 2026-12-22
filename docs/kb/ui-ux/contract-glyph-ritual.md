@@ -9,7 +9,7 @@ sources: ["src/space/glyphs.h", "src/space/glyphritual.cpp:BindRitual", "src/spa
 paths: [src/space/glyphs.h, src/space/glyphs.cpp, src/space/glyphritual.h, src/space/glyphritual.cpp, src/space/ritual.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-triage-set6
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
 `ReadGlyph(strokes, tier)` (over `AnalyzeSeal`, ui-ux.subsystem-seal-recogniser-api) gives sigil (aspect id), verb,
@@ -20,4 +20,5 @@ It applies the full cut; the 25% cap named in glyphs.h is not in this path.
 `Ritual_StartFromGlyph` picks the `Ritual_All()` entry with `aspect == sigil && verb == effect` (rituals.txt), adds the
 glyph strain, then calls `Ritual_StartLocal`, which adds the ritual's own strain; a refusal other than backlash
 restores the magic state. Refused without `Net_IsAuthority()`.
-Tests: `Ritual_StartLocal` needs magic on and a team (`Teams_Reset`, `Teams_CreateSolo`), else "not learned yet".
+Tests: `Ritual_StartLocal` needs magic on (the default) and a team (`Teams_Reset`, `Teams_CreateSolo`); with no team it
+refuses "not learned yet".

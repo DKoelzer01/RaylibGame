@@ -8,7 +8,7 @@ sources: [src/space/rocket.cpp:DrawOrbitMap, src/space/rocket.cpp:Rocket_DrawHUD
 paths: [src/space/rocket.cpp, src/space/rocket.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 24aa82a6 fact-check
 status: reviewed
 ---
 **What it is.** A 2D picture of the rocket's orbit, drawn instead of the flight HUD while the map view is on. The Map
@@ -25,7 +25,8 @@ and its perpendicular. In that plane:
 - with air, a circle at radius + `kAirTop` (35,000 m);
 - the inner and outer circles of each ring from `Rings()`;
 - every other body that is not a vehicle and not a promoted ring rock, projected into the plane;
-- the orbit path in green, in red where it runs below the surface;
+- the orbit path in the palette's good colour (green by default), its bad colour (red) below the surface;
+- with a planned burn, the resulting orbit in magenta; with a transfer target, a yellow arc and time of flight;
 - periapsis and apoapsis markers with their altitudes in km, and a "you" marker;
 - an info line: body name, warp factor, hull temperature, and for a closed orbit (eccentricity between 1e-4 and 1)
   "apoapsis in N s, period N min".

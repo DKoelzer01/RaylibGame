@@ -8,12 +8,12 @@ sources: ["src/space/survival.cpp:Survival_Update", "src/space/ptaction.cpp", "#
 paths: [src/space/survival.cpp, src/space/ptaction.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review-set3
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
-`Survival_Update` sets `survival.invulnerable` from `LocalSession().terrainTool.creative` on every step, so writing
-`invulnerable = false` is undone and `health = 0` alone never kills. Set `terrainTool.creative = false`, then
-`survival.health = 0.0f`; the death block raises `survival.deaths`.
+`Survival_Update` sets `survival.invulnerable` from `LocalSession().terrainTool.creative` on every step, so in creative
+writing `invulnerable = false` is undone and `health = 0` does not kill. Set `terrainTool.creative = false`, then
+`survival.health = 0.0f`; the death block raises `survival.deaths` (not on a client process, which dies only when the server says).
 
-The playtester `wait` verb does not end on death (only `goto` returns code "died"). To detect a death across a turn compare
-`survival.deaths` (only counts up), not `survival.dead`.
+The playtester `wait` verb does not end on death (`goto` does, with code "died"). To detect a death across a turn compare
+`survival.deaths`, not `survival.dead`, which clears at the respawn about 3 s later.

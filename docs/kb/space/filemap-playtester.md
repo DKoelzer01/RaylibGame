@@ -8,7 +8,7 @@ sources: ["src/space/ptaction.cpp", "src/space/ptparse.cpp:PtParse_Action", "src
 paths: [src/space/ptaction.cpp, src/space/ptparse.cpp, src/space/ptpolicy.cpp, src/space/ptrun.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review-set3
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
 Files (src/space): ptaction.cpp runs every verb (unknown: code "unknown"); ptparse.cpp parses lines; ptobserve.cpp renders
@@ -20,4 +20,4 @@ Verb targets (ptaction.cpp unless said):
 - gather: tree, stone, bush only.
 - mine: the table `PtAct_MineMaterials`.
 - equip/eat: the inventory; eat also needs `Survival_IsFood`.
-- craft: `itemDB.recipes()`; "craft planks" picks the species in `PtPolicy_Resolve` (ptpolicy.cpp).
+- craft: `itemDB.recipes()`; for the scripted and monkey policies, "craft planks" picks the species in `PtPolicy_Resolve` (ptpolicy.cpp).

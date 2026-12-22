@@ -8,10 +8,11 @@ sources: ["src/space/llm.cpp:LlmEngineRun", "src/engine/llm/llm_synth.cpp"]
 paths: [src/space/llm.cpp, src/engine/llm/llm_synth.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
-`AiGrammar_TradeText` cannot finish on the unpatched ctx-128 synthetic base even with a one-word persona: `LlmEngineRun`
-needs prompt + maxNew <= ctx, and at maxTokens 94 the run ends "generation did not finish". Unit tests that need a finished
-reply use `WriteSyntheticWeights` (context_length patched to 512); `EngineTradeRun` uses the literal grammar
-`root ::= "ok"` on the small base. Prompt size side: `space.gotcha-trader-prompt-over-ctx-128`.
+On the unpatched ctx-128 synthetic base the real trade grammar (`AiGrammar_TradeText`) does not finish, even with a
+one-letter persona: `LlmEngineRun` rejects prompt + maxNew > ctx, and at maxTokens 94 the run ends "generation did not finish"
+(test `EngineRunUsesTradeGrammarWithAdapter`). A test that needs a finished trade-grammar reply uses `WriteSyntheticWeights`
+(context_length patched to 512); `EngineTradeRun` uses the literal grammar `root ::= "ok"` instead. Prompt size side:
+`space.gotcha-trader-prompt-over-ctx-128`.

@@ -8,7 +8,7 @@ sources: ["src/space/rocket.cpp:Rocket_DrawHUD"]
 paths: [src/space/rocket.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
 `Rocket_DrawHUD` draws the flight panel `190 + (dvLeft > 0 ? 20 : 0)` high and places the dock-aid box at

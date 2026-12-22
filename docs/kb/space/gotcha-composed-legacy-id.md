@@ -8,10 +8,10 @@ sources: ["src/engine/inventory.cpp:Inventory::noteObtained", "src/engine/invent
 paths: [src/engine/inventory.cpp, src/engine/composed.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
-`Inventory::addInstance` / `noteObtained` add `Composed_LegacyId(id, data)` to `obtained`, so a tool_pickaxe with a stone
-head counts for `get stone_pickaxe 1`, and the pickup line shows the old name. Guide text may name the legacy id as a task
-target but must not say a recipe makes it. A bronze hoe and a flint pickaxe have no legacy id.
+`Inventory::addInstance` (when `credit`) and `noteObtained` add `Composed_LegacyId(id, data)` to `obtained`, so a tool_pickaxe with a stone
+head counts for `get stone_pickaxe 1`, and the pickup line shows the old name. A tier task target may stay the legacy id while its
+text names the craftable ids (`TEST(Survival, Tier0TaskTextNamesCraftableIds)`). A bronze hoe and a flint pickaxe have no legacy id.
 Counting composed cells: `space.gotcha-inventory-count-composed`.

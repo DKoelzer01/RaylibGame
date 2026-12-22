@@ -8,7 +8,7 @@ sources: ["src/space/llm.cpp", "src/space/trader.cpp"]
 paths: [src/space/llm.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
 Roles: `Llm_Submit`'s dev backend joins every `LlmMessage::content` with "\n" into one user message and sends only the

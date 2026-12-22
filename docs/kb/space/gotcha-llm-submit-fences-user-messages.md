@@ -8,10 +8,11 @@ sources: ["src/space/llm.cpp:FencedRequest", "src/engine/textsafe.cpp:TextSafe_P
 paths: [src/space/llm.cpp, src/engine/textsafe.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 1bfc52a7 kb-review
+verified: 2026-12-22 24aa82a6 kb-factcheck
 status: draft
 ---
 Unless `LlmRequest::prefenced` is set, `Llm_Submit` rewrites each user message through `TextSafe_PromptSlot("turn", ...)`:
-sanitized, capped at 512 bytes, `<` and `>` replaced, wrapped in `<<<PLAYER_TURN>>>` / `<<<END_TURN>>>` lines (33 bytes
-more). `LlmEngineRun` called directly does not fence. Prompt-length tests must count whichever path they use. Trader and
-plan-hint requests set prefenced, so their caller sanitizes.
+sanitized and capped at 512 bytes, then each `<` and `>` replaced by a 3-byte `‹` / `›` (so the body can end up over 512),
+and wrapped in `<<<PLAYER_TURN>>>` / `<<<END_TURN>>>` lines (34 bytes more). `LlmEngineRun` called directly does not fence.
+Prompt-length tests must count whichever path they use. Trader and plan-hint requests set prefenced: the trader builder
+sanitizes the player line (`Trader_SanitizePlayerLine`); the plan-hint turn holds no free player text.

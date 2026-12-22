@@ -8,7 +8,7 @@ sources: ["src/engine/voxel.h:PlanetField::PlanetField", "src/engine/underground
 paths: [src/engine/voxel.h, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-10 92d03199 kb-review
+verified: 2026-12-22 24aa82a6 kb-factcheck-5495
 status: draft
 ---
 `PlanetField(unsigned seed, float radius, bool moon)` (src/engine/voxel.h) needs no world, body or save. A unit test can build one (precedent in undergroundsites.cpp:
@@ -16,5 +16,6 @@ status: draft
 `kNoWater` deterministically: a world-free test for water-level helpers.
 
 For a custom surface, derive a small struct from `DensityField` (pure virtuals: `baseDensity`, `material`, `fallbackUp`,
-`maxRadius`; `seaLevelRadius` defaults to 0) and assign `body.field = std::make_shared<Stub>()` on a bare `Planetoid`.
+`maxRadius`; `seaLevelRadius` defaults to 0) and assign `body.field = std::make_shared<Stub>()` on a `Planetoid` (it has no default
+constructor: give name, world position, rotation, scale, seed, radius).
 `Planetoid::densityAt` then reads the stub (the fresh `edits` add 0), so ground scans run without worldgen.
