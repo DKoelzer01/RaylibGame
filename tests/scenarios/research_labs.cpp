@@ -1,9 +1,10 @@
 // research/labs (#1193, #1030): LV labs on a generator in the sandbox (the factory at 20x), with a small test node table so
 // it runs in seconds. One lab finishes a 4-unit tier 3 node from steam packs; then two labs finish an 8-unit node in about
 // the same time (linear, decided); and an LV lab never starts a tier 5 node (it idles and keeps its packs). The real table
-// is put back at the end. Inert in play: labs only advance the team's queue; nothing is gated by research yet.
+// is put back at the end. Last, another team claims the labs' plot (#3554): the units go to that team, not the host's. Inert in play: labs only advance the team's queue; nothing is gated by research yet.
 #include "scenario.h"
 #include "buildtool.h"
+#include "claims.h"
 #include "factory.h"
 #include "plots.h"
 #include "research.h"
@@ -12,6 +13,7 @@
 #include "terraintool.h"
 #include "world.h"
 #include <raymath.h>
+#include <ctime>
 #include <string>
 
 namespace {
@@ -19,6 +21,7 @@ Plot* plot = nullptr;
 int gen = -1, lab1 = -1, lab2 = -1;
 double t0 = 0.0, oneLab = 0.0;
 int unitsAt1s = 0;
+constexpr int kOtherTeam = 4242; // (claims and research key on the id alone)
 ResearchState& Team() { return Research_Team(ResearchTab_Team()); }
 int PartAt(Int3 c) { return plot ? plot->partAt(c) : -1; }
 }
@@ -105,6 +108,26 @@ SCENARIO("research/labs") {
         const MachineView v = Factory::View(c.body->id, plot->id, lab1);
         c.check("the LV lab is not working", v.status != MachineStatus::Working, MachineStatusName(v.status));
         c.check("t5_far untouched", !Team().progress.count("t5_far") && !Team().Done("t5_far"));
+        // (#3554) Another team claims the plot; both teams queue the same node.
+        Claims_Reset();
+        std::string why;
+        const Vector3 at = plot->toBody({ 4 * kCellSize, 0.0f, 0.0f });
+        if (!c.check("another team claims the labs' plot", Claims_Make(kOtherTeam, 1, c.body->name, at, kClaimRadius, (int64_t)time(nullptr), why) != 0, why)) return true; // wall-clock: the claim's lastSeen stamp, not a wait
+        Team() = ResearchState{};
+        Team().queue = { "t3_small" };
+        Research_Team(kOtherTeam) = ResearchState{};
+        Research_Team(kOtherTeam).queue = { "t3_small" };
+        return true;
+    });
+    s.step("labs on another team's claim work for that team", 40.0, [](ScenarioCtx& c) {
+        Factory::Sync(c.world);
+        ResearchLabs_Update(c.world, c.T);
+        const ResearchState& other = Research_Team(kOtherTeam);
+        c.waitingFor(TextFormat("the claim team's t3_small: %d / 4 units", other.progress.count("t3_small") ? other.progress.at("t3_small") : 0));
+        if (!other.Done("t3_small")) return false;
+        c.check("the host's team got no units", !Team().progress.count("t3_small") && !Team().Done("t3_small"));
+        Claims_Reset();
+        Research_Team(kOtherTeam) = ResearchState{};
         Team() = ResearchState{};
         Factory::SetSpeed(1);
         Research_Load(); // (the real table back)

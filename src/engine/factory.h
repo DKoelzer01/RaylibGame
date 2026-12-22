@@ -21,6 +21,7 @@
 #include "voxel.h" // Int3
 #include "forge.h" // (#1613) ForgeState, ForgeMove
 #include "beltsync.h" // (#1735 PR 4) BeltSyncSnapshot, BeltSyncStep
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -152,6 +153,10 @@ namespace Factory {
     // (#1613) The workpiece on an anvil of a near plot, drawn on it (any number of calls a frame): the finished piece, else
     // the last one put on; "" when bare (on a joined client until its host sends the plot's list, #3913).
     std::string Workpiece(uint64_t bodyId, uint32_t plotId, int part);
+    // (#5123) The forge grid of an anvil's running session, drawn as voxels on its face (any number of calls a frame); false
+    // with none. A joined client has only the anvil it watches (the host's ForgeState).
+    using ForgeHeights = std::array<uint8_t, kForgeW * kForgeH>;
+    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out);
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
     // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot. Waits for the tick.
