@@ -117,7 +117,7 @@ SCENARIO("net/contraption-host") {
         c.check("bob fetched the world's plots", S.bob.syncEntriesDone > 0 && S.bob.syncEntriesDone == S.bob.syncEntriesWanted);
         OnPlot(c, "bob joined", 0);
         NetClient_Disconnect(S.bob);
-        S.t0 = c.clock;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("bob rejoins", 60.0, [](ScenarioCtx& c) {

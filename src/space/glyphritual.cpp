@@ -93,6 +93,9 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
     }
     if (!def) { why = "no rite answers this glyph yet"; return false; }
 
+    // (#5327) A joined client's rituals are refused (as in Ritual_StartLocal): no glyph strain or backlash before that.
+    if (!Net_IsAuthority()) { why = "rituals do not answer on a server yet"; return false; }
+
     // The glyph's strain through the ritual's own Strain call; a backlash consumes nothing.
     MagicPlayerState& me = LocalSession().magic;
     const MagicPlayerState before = me; // restored if the start fails before it takes effect
