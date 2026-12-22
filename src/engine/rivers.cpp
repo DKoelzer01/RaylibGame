@@ -2227,6 +2227,7 @@ TEST(Rivers, PoolWallsLeaveWaterWhereItWas) {
     ASSERT_TRUE(b.ready());
     RiverNetwork::Params params;
     params.fineHeight = [&](Vector3 d) { return height(d, 0.0f); };
+    params.riverArea = 1.0e5f; // small: rivers cross the scarp at x = 0
     RiverNetwork net(b, R, params);
     std::vector<RiverNetwork::Link> links;
     net.forEachLink([&](const RiverNetwork::Link& l) { links.push_back(l); });
@@ -2236,7 +2237,9 @@ TEST(Rivers, PoolWallsLeaveWaterWhereItWas) {
         gGorgeWalls = true; on = net.carve(dir, h);
     };
     int pools = 0, raised = 0, met = 0, low = 0;
-    float most = 0.0f;
+    float most = 0.0f, deepest = 0.0f;
+    for (const RiverNetwork::Fall& f : net.waterfalls()) deepest = std::max(deepest, f.drop);
+    printf("pool walls: %zu falls, the highest %.1f m\n", net.waterfalls().size(), deepest);
     for (const RiverNetwork::Fall& f : net.waterfalls()) {
         if (f.poolRadius <= 0.0f || f.drop < 10.0f || pools >= 40) continue;
         ++pools;
