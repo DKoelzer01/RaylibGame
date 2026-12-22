@@ -381,7 +381,7 @@ TEST(AssemblyWin, ForgedHeadQualityAndSameAgain) { // a forged head's q carries 
 TEST(AssemblyWin, SwordAfterPickaxeDropsTheHiddenBinding) { // (#5530) one window: the pickaxe's binding must not block a class without one
     UnitTest::EnsureItemDB(); Composed_Load();
     Inventory inv;
-    inv.add("stone_pick_head", 2); inv.add("steel_blade", 4); inv.add("wood_handle", 4); inv.add("fibre_binding", 6);
+    inv.add("stone_pick_head", 2); inv.add("steel_blade", 4); inv.add("wood_handle", 6); inv.add("fibre_binding", 6);
     AssemblyWin w;
     InvSlot out; AssemblyWhy why = AssemblyWhy::Ok;
     auto fill = [&](AssemblyPartSlot s, const char* id) { return AssemblyWin_FillFromPart(w, s, id, inv); };
