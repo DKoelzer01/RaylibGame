@@ -106,7 +106,7 @@ The runner has no LAN access: the server package reaches the Pterodactyl server 
 
 Three jobs, each after the one before (#1028), each on any free runner: `package` (build, `game_tests`, the server
 tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
-whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; nightly or on
+whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; weekly on Thursday or on
 request) on label `cpu`. The `linux-gpu` job (terrain bit-exact check; GPU fluid is not run, #3987) and the `perf` job (a dispatch with `perf=true` only, #3568) run on label `gpu`.
 **GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
 the GPU bit-exact check (`--test-terrain-gpu`) runs only when a shader, the terrain
@@ -127,7 +127,7 @@ tier first; its summary line says which and why.
 |---|---|---|
 | **affected** | a dispatch on a PR's branch (`runner-evidence`; `tier=auto`) | build, unit tests, the GPU check if its paths changed (`gpu_changes.sh`, diffed from the merge base), and only the scenarios `tools/ci/scenario_map.txt` maps its changed files to (a slow one only when a line names it, #2121); the server and join tests only when mapped (`SERVER`) |
 | **batch** | a dispatch on `staging`/`develop`/`main` | the headless scenarios except `tools/ci/nightly_scenarios.txt` (#2121: those over ~100 s and the twins), the server and join tests (the fluid parity step is dropped, #3987; #2353: the world generation metrics run in the full tier only) |
-| **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`) and the headless regression (nightly, or `regression=headless`) |
+| **full** | the nightly, a push to `develop`, a dispatch with `tier=full` (before staging -> develop and develop -> main) | the batch plus the slow scenarios and twins (`nightly_scenarios.txt`), the pose twins, the world generation metrics (`tag:worldgen`) and the headless regression (weekly on Thursday, or `regression=headless`) |
 
 **On demand only (#3568, owner 2026-12-19):** the perf budgets (the `perf` job) run only on a dispatch with `perf=true`,
 at any tier; no schedule or push runs them. They stay report-only. The GPU state sampler (`nvidia-smi` every 5 s,
