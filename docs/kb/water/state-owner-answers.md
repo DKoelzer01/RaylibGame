@@ -8,7 +8,7 @@ sources: ["#2986", "#667", "#968", "#2205", "#2040", "#1504", "#2631", "#333", "
 paths: [tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt]
 confidence: session-claim
 supersedes: []
-verified: 2026-12-22 83a98d1e kbw-water-3893
+verified: 2026-12-22 dd25b264 kbw-factcheck-5507
 status: draft
 ---
 The area owner's answers, rechecked on 2026-12-22. "Unknown" means nobody knows yet: do not write a spec that assumes an answer.

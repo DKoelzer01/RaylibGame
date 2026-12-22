@@ -8,7 +8,7 @@ sources: [src/space/projectiles.cpp, src/space/creatures.cpp, src/space/melee.cp
 paths: [src/space/projectiles.cpp, src/space/creatures.cpp, src/space/melee.cpp, src/space/damage.cpp, src/space/defense.cpp, src/space/ranged.cpp, src/space/combat.cpp, src/space/animals.cpp, src/space/hostserver.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 83a98d1e kbw-water-3893
+verified: 2026-12-22 dd25b264 kbw-factcheck-5507
 status: draft
 ---
 `TEST(Suite, Name)` blocks in each file; hosted CI builds `game_tests` and runs it on PRs that change code, minus the
