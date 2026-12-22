@@ -149,6 +149,8 @@ TEST(RecipeReach, EveryRecipeInputIsObtainable) {
     ASSERT_TRUE(db.loadExtraText(MachineTiers_ItemsText()));
     ASSERT_TRUE(db.loadExtra("resources/data/machine_tier_recipes.txt"));
     ASSERT_TRUE(db.loadExtra("resources/data/magic_items.txt"));
+    // A dropped line never reaches db.recipes(), so the closure below cannot see it.
+    for (const std::string& line : db.rejected()) ADD_FAILURE() << "recipe line dropped (unknown item or no inputs): " << line;
     const RecipeReach reach = RecipeReach_Compute(db);
     ASSERT_TRUE(reach.have.count("iron_ingot")) << "the closure ran";
     const std::set<std::string> kGaps = {}; // known unobtainable inputs: none
