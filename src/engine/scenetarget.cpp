@@ -962,11 +962,12 @@ void SceneTarget_End() {
     bool taaRun = S.taaMode && S.depthFbo && S.upProgRs;
     if (taaRun) { taaShader.reloadIfChanged(); taaRun = taaShader.shader.id != 0 && EnsureTaaHistory(); }
     if (contactOn || hizOn || ssaoOn || taaRun) { // #137 / #134 / #933: the depth too (a multisampled depth resolves to one of its samples)
+        GpuTimer_Mark("post:resolve-colour"); // (#4879) the depth resolve is timed apart, as "post:resolve"
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, S.depthFbo);
         glBlitFramebuffer(0, 0, S.w, S.h, 0, 0, S.w, S.h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    GpuTimer_Mark("post:resolve"); // (#4879) colour + depth resolve
+    GpuTimer_Mark("post:resolve"); // (#4879) depth resolve (no depth wanted: near zero)
     if (hizOn) { // #134: the pyramid for next frame's terrain cull, and the view-projection this depth was drawn with
         glUseProgram(S.hizProg);
         GLint locFrom, locSrc, locDst;
@@ -1134,6 +1135,7 @@ void SceneTarget_End() {
             glUniform1i(glGetUniformLocation(S.upProgRs, "bicubic"), bilinear || !scaled ? 0 : 1); // (#3430: TAA at 100 %: the texels line up, one tap)
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        GpuTimer_Mark("post:upscale"); // (#4879) FXAA or the upscale to the window
     }
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
