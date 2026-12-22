@@ -57,6 +57,8 @@ flat out int fragKind;
 out vec4 fragFlow;
 out vec3 fragFlowW;
 out float fragGen;
+uniform float tileShut;      // (#4881) Minimal: this tile is under ground or a roof
+out float fragShut;
 out float fragHF;            // water.fs's: 0 here (the grid is what the marched mesh's flagged triangles give way to)
 
 const int TILE_WORDS = 1032, TILE_CUR = 512, TILE_NBR = 1025; // fluid.cpp kTileWords, kTileCur, kTileNbr
@@ -303,6 +305,7 @@ void sheetCorner(int cx, int cy, Col own, out float top, out vec2 slope, out flo
 
 void main()
 {
+    fragShut = tileShut;
     int col = int(vertexPosition.z + 0.5);
     int x = col & 15, y = col >> 4;
     uint r = rec(uint(tile), col); // the current snapshot: what is drawn is what the tiles last held

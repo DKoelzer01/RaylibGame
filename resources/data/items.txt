@@ -486,9 +486,10 @@ rotary_pump      | Rotary pump      | 20  | 120,110, 96 | Mechanical power: lift
 # (#2071) Drills on a deposit's finite pool (deposits.txt): the shallow ones before the miner
 borehole_rig     | Borehole rig     | 20  | 140,110, 72 | Mechanical power: a derrick that bores into the ore deposit below it (reach 32 m), one ore every 4 s at 32 RPM, until the deposit runs out. Needs 16 RPM.
 lv_borehole_rig  | LV borehole rig  | 20  | 150,150,158 | LV (32 V, 16 EU/t): bores into the ore deposit below it (reach 64 m), one ore every 2 s, until the deposit runs out.
+tree_farm        | Tree farm         |  20  |  90,130, 80 | LV (32 V, 16 EU/t): grows a sapling into 2 oak logs and a new sapling, every 2 minutes.
 # (#1614 PR 3) Assemblies of the steam age: made by hand (Tab) or in the steam assembler, built into the machines
 mechanism        | Mechanism        | 64  | 150,120, 80 | A small gear train: wooden cogwheels on an iron rod, pinned with screws. The heart of the press, the lathe and the steam engine.
-piston           | Piston           | 64  | 190,140, 70 | A bronze piston on iron rods with a return spring. Steam engines need two.
+bronze_piston    | Bronze piston    | 64  | 190,140, 70 | A bronze piston on iron rods with a return spring. Steam engines need two.
 valve            | Valve            | 64  | 185,135, 75 | A bronze valve with a spring: lets steam through and holds it back. Boilers and steam engines need one.
 # (#1614 PR 5) LV assemblies (by hand with Tab, or in the LV assembler), built into the LV machines
 lv_motor         | LV motor         | 64  | 120,125,135 | A small electric motor: steel rods, a copper winding, an iron frame. Anything electric that moves has one.
@@ -541,6 +542,8 @@ blueprint_lv_heating_coil | LV heating coil blueprint | 1 | 90,140,200 | The pla
 # --- (#5043) steel and tungsten steel anvils: their forge quality caps are GUESS values (Forge_AnvilCap) ---
 steel_anvil          | Steel anvil          | 20  | 150,155,165 | A steel anvil: the forge's quality cap is higher than the bronze anvil's (a GUESS value). Works like the anvil: hold RMB to hammer.
 tungsten_steel_anvil | Tungsten steel anvil | 20  | 120,125,140 | A tungsten steel anvil: the highest forge quality cap (a GUESS value). Works like the anvil: hold RMB to hammer.
+# (#3669) The guardian key: an elite's drop (elites.txt elite_drop).
+guardian_key | Guardian key | 20 | 190,160,235 | Opens one sealed ruin cache, and is used up. Elite creatures sometimes drop it.
 # (#1473) Heads of the vein families' metals and the bridging metals, forged at an anvil. Lead and brass have none (worse than a stone / steel head).
 copper_pick_head      | Copper pick head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a pickaxe.
 copper_shovel_head    | Copper shovel head | 64 | 185,110,70 | Forged at an anvil. Haft it (Tab) into a shovel.

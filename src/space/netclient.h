@@ -100,9 +100,11 @@ struct NetClient {
     int playerShotsHeard = 0;                    // (#1222) players' shots among them (kinds past the creature rows)
     int damageTaken = 0; float lastDamage = 0.0f; bool lastDamageBlocked = false; // (#334) hits on our player from the server
     float lastDamageDealt = 0.0f; uint8_t lastDamageType = 0, lastDamageExtraType = 0; float lastDamageExtraAmount = 0.0f; uint8_t lastDamageOutcome = 0; // (#3907) the server's roll of the last hit
+    uint8_t lastDamageShot = 0; int missesHeard = 0; // (#3907) the shot that hit; creature strikes that missed us
     MsgVitals vitals; int vitalsMsgs = 0;        // (#337) our player's survival as the server last said
     MsgTeamState team; int teamMsgs = 0;      // (#604) our team as the server last said (members, health, an invite waiting)
     int gravesMsgs = 0, lastGraves = 0;          // (#804) Graves lists heard, and the size of the last
+    int graveEntries = 0;                        // (#3700) graves in all those lists together (tests: what the host sent)
     int questBooks = 0, questTeam = 0;          // (#338) team quest books heard, and our team
     int teamStores = 0, teamStoreTeam = 0;      // (#1886) team progression stores heard, and the team of the last one
     std::string teamStoreText;                  // ...and its text
@@ -127,7 +129,9 @@ struct NetClient {
     std::deque<MsgBarterResult> barters; // (#3781) the host's answers to our barter clicks, oldest first (at most 8 kept)
     MsgBarterResult lastBarter;
     int caravanMsgs = 0; // (#3781) CaravanState messages heard
+    MsgCaravanState lastCaravan; // (#3700) the last one, as sent
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
+    int ritualResults = 0; MsgRitualResult lastRitual; // (#5443) the server's ritual answers heard, and the latest
     int forgeStates = 0; MsgForgeState lastForge; // (#1613) the host's forge sessions heard (counted), and the latest
     int castsSent = 0, castResultMsgs = 0, spellFxMsgs = 0, trapFxMsgs = 0;
     MsgFocusSlot lastFocusSlot; // (#2597 tests) the last FocusSlot heard
@@ -270,6 +274,8 @@ void NetClient_HitAnimal(NetClient& c, uint64_t netId, int flags = 0, const std:
 void NetClient_Fire(NetClient& c, const MsgFire& f); // (#1222) a throw or shot: the server makes it from what it keeps for us
 void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action); // (#334) 1 feed, 2 take its product (the server checks and applies)
 void NetClient_UseItem(NetClient& c, const std::string& item);       // (#337) eat or use an item: the server applies it to its copy
+void NetClient_Study(NetClient& c, const MsgStudy& m);               // (#5327) a finished study: the server checks and counts it
+void NetClient_Ritual(NetClient& c, const std::string& id);           // (#5443) start a ritual: the server judges and runs it
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]); // (#800) make that bed my spawn
 void NetClient_Craft(NetClient& c, int index, const std::string& output, int count, bool useChests = false, bool recursive = false); // (#338) craft on the server
 void NetClient_SkillSpend(NetClient& c, const std::string& perk);                   // (#920) a perk point, as the server checks it

@@ -21,6 +21,8 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::SyncWant: return { 0.2, 3 };     // (#776) once a join (its bitmask: 4096 bytes is 32k entries)
         case NetMsg::AnimalHit: return { 10, 20 };    // (#334; a swing cooldown is checked behind this)
         case NetMsg::UseItem: return { 4, 8 };        // (#337: eating, a canister, a cell)
+        case NetMsg::Study: return { 1, 3 };          // (#5327: one per 3 s hold; the server's own cooldown is behind this)
+        case NetMsg::RitualRequest: return { 2, 4 };  // (#5443: a click on Start)
         case NetMsg::BedUse: return { 2, 4 };         // (#800: a right-click on a bed)
         case NetMsg::CraftRequest: return { 4, 10 };  // (#338: a click, or a few)
         case NetMsg::MachineAction: return { 8, 20 };  // (#332: clicks in a machine screen, I / O, watch on open and close)
@@ -59,7 +61,8 @@ GuardVerdict NetGuard_Violation(NetGuard& g, double now) {
 }
 
 GuardVerdict NetGuard_Admit(NetGuard& g, NetMsg kind, size_t bytes, bool wellFormed, double now, std::string& why) {
-    const double dt = g.last < 0.0 ? 0.0 : std::max(0.0, now - g.last);
+    now = std::max(now, g.last); // (#5403: arrival times; never backwards, so no time is refilled twice)
+    const double dt = g.last < 0.0 ? 0.0 : now - g.last;
     g.violations = std::max(0.0, g.violations - dt);
     g.last = now;
     const int k = (int)kind;

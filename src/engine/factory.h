@@ -131,6 +131,7 @@ struct StatKind {
 struct FactoryStatsView {
     StatWindow window = StatWindow::Minute;                        // the one shown (a longer one not filled yet falls back)
     double coveredMinutes = 0;                                     // how much of it has data
+    long long tick = 0;                                            // (#5118) the factory tick the figures are from (rolled once a second)
     int plots = 0, estimatedPlots = 0;                             // (#1261) plots in the summary sim (their figures are estimates)
     std::vector<StatLine> items;                                   // by item name
     std::vector<StatKind> kinds;                                   // by PartType
@@ -156,10 +157,11 @@ namespace Factory {
     // (#5123) The forge grid of an anvil's running session, drawn as voxels on its face (any number of calls a frame); false
     // with none. A joined client has only the anvil it watches (the host's ForgeState).
     using ForgeHeights = std::array<uint8_t, kForgeW * kForgeH>;
-    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out);
+    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out, int* heat = nullptr); // heat (permille): as of the last stroke
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
-    // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot. Waits for the tick.
+    // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot, as of
+    // the last whole second of factory time (#5118: empty until the first; never waits for the sim thread).
     FactoryStatsView StatsView(StatWindow window, bool onePlot = false, uint64_t bodyId = 0, uint32_t plotId = 0);
     // Player item transfers (queued for the next tick).
     void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it) // fresh (#3802): ticks the sending stack carries, -1 = untracked
@@ -294,7 +296,9 @@ namespace Factory {
     void MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot);
     // (#3839 C1b) The listed parts' machine state moves between plots without refund (a contraption carries them);
     // the destination places them by the same part indices. Ids and indices only, never a world pose.
-    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts);
+    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts, const std::vector<int>& toParts = {});
+    // (#3839) Forget a plot that no longer exists (a landed contraption's moving plot), after the queued machine moves.
+    void DropPlot(uint64_t body, uint32_t plot);
 
     // ---- Multiplayer (#332): the server simulates, clients see views ----
     // Server: more machines to publish a full view of each tick (the ones its players have open), as View does for one.
@@ -354,6 +358,9 @@ namespace Factory {
 inline std::function<void(std::vector<Factory::RecipeInfo>& out)> gFactoryExtraRecipes;
 // Server: results for a player (Extract / TakeSlot / Take / leftovers with `to`) go here instead of this game's inventory.
 inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record)
+// (#5327) Server: a player (`to`) hand-took `count` of a transmutation circle's output (TakeSlot / TakeSlotToCursor), called
+// from Factory::Sync for each take the sim performed.
+inline std::function<void(uint32_t to, const std::string& item, int count)> gFactoryCircleTaken;
 // (#1728) A machine finished a recipe (called from Factory::Sync on the main thread, once per finished output stack, in plot order;
 // never for the far summary sim's production): quests count it for the plot's owner without anyone taking the item.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, const std::string& item, int count)> gFactoryMade;
