@@ -28,4 +28,6 @@ Fluid unit tests live in the `RAYLIBGAME_UNIT_TESTS` blocks of `src/engine/fluid
 
 **Pass timing:** `FluidKernel::SetPassTiming(true)` zeroes and starts the per-pass wall times; `PassTimingMs(double[4])` reads fall, plan, apply, move. Turning it off keeps the values.
 
-**Neighbour wiring:** in the sim `Site::ensure` links `nbr` both ways; a hand-built scene gets no links, so `CpuTick` sees isolated bricks (see `BenchScene`).
+**Neighbour wiring:** in the sim `Site::ensure` and `Fluid::Restore` link `nbr` both ways. A hand-built scene that uses
+neither must wire `nbr` itself, or `CpuTick` sees isolated bricks: `BenchScene` and `PublishBenchScene` wire the east and
+north pairs by hand and set `ready` and `active` themselves.

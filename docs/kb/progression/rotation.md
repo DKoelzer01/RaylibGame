@@ -32,7 +32,7 @@ engine takes `kEngineSteamPerTick` 8.
 
 **Ports are derived, not saved.** `RotationPlot_Describe` computes a machine's shaft ports from its footprint cells each
 time the layout is described: every outer face along its axis, plus every outer face across it for the millstone, steam
-lab and steam assembler (#3016; 24 ports each). Changing which faces a machine ports on needs no save or protocol change.
+lab and steam assembler (#3016). Changing which faces a machine ports on needs no save or protocol change.
 
 **Machines on shafts** (`machines.txt` power `rotation`): millstone, mechanical_saw, mechanical_press, lathe, wiremill,
 trip_hammer, mixer, rotary_sieve, rotary_pump, borehole_rig, steam_lab, bellows, steam_assembler.
