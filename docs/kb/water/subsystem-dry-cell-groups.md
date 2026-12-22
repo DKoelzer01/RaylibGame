@@ -1,6 +1,6 @@
 ---
 id: water.subsystem-dry-cell-groups
-title: "The dry-cell group skip: 64-cell groups, gmask/gon masks, the CPU twin of fluid_groups.comp (#747/#675)"
+title: "The dry-cell group skip: 64-cell groups, gmask/gon masks (#747/#675; the fluid_groups.comp twin was deleted, #4907)"
 kind: subsystem
 area: water
 topics: [fluids, cpu-tick, gpu, dry-cell, switches]

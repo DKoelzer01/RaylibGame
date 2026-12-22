@@ -184,6 +184,7 @@ void MicroSection_Mesh(const MicroSectionInput& in, MicroSectionMesh& out) {
                 auto skyIt = in.sky.find(key);
                 if (skyIt != in.sky.end()) skyValue = skyIt->second;
                 const float skyPush = 1.0f - skyValue;
+                const float sunPush = skyPush + (in.sunShut.count(key) ? 2.0f : 0.0f); // (#4881)
 
                 for (const MicroQuad& q : quads) {
                     Color col{200, 200, 200, 0};
@@ -227,7 +228,7 @@ void MicroSection_Mesh(const MicroSectionInput& in, MicroSectionMesh& out) {
                         out.nrm.push_back(ny);
                         out.nrm.push_back(nz);
                         out.sky.push_back(skyPush);
-                        out.sky.push_back(skyPush);
+                        out.sky.push_back(sunPush);
                         out.col.push_back(r);
                         out.col.push_back(g);
                         out.col.push_back(b);

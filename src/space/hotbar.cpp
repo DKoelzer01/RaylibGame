@@ -415,6 +415,11 @@ bool Hotbar_PlaceTorch() {
 bool Hotbar_PlantSapling() {
     Planetoid* body = nullptr; Vector3 local{}, n{};
     if (!TerrainTool_LastHit(body, local, n) || !body) { GameUI_Toast("Aim at the ground to plant the sapling"); return false; }
+    if (gSaplingRequest) { // joined (#5305): the server plants from the inventory it keeps; the record and any refusal come back
+        gSaplingRequest(*body, local);
+        Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+        return true;
+    }
     std::string why;
     if (!TerrainTool_PlantSaplingFor(inventory, *body, local, &why)) { GameUI_Toast(why.c_str()); Audio_Play(Sfx::Error, 0.3f); return false; }
     GameUI_Toast("Planted a sapling");

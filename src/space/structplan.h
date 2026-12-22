@@ -145,6 +145,7 @@ struct BuildingStyle {
     std::vector<std::pair<std::string, float>> extras; // module name, chance per building
     std::vector<std::string> kinds, decor;
     float durabilityBias = 0.f;
+    float clearAbove = -1.f; // (#3980) clear_above: m cleared above a surface roof; 0 off, -1 the roof type's default (structsite.h)
 };
 const BuildingStyle* StructStyle_Get(const std::string& culture); // nullptr if unknown
 int StructStyle_ParseGrid(const char* culture, const std::string& val); // "1" -> 1, "2" -> 2, else warn, 2
