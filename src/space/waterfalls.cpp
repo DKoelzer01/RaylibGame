@@ -138,7 +138,7 @@ void Waterfalls_Update(Scene& world, float dt) {
         }
     }
     // (#1242) The roar of the nearest falls (audio v2): at the pool, as loud as the fall is powerful, deeper the bigger.
-    if (Audio_V2()) {
+    if (Audio_Active()) {
         int* em = soundEm;
         static int snd = -2;
         if (snd == -2) snd = Audio_Sound("bed_waterfall");

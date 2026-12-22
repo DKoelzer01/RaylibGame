@@ -180,7 +180,7 @@ void MachineSounds_Reset() {
 
 void MachineSounds_Update(Scene& world, float dt) {
     (void)world; (void)dt;
-    if (!Audio_V2()) return;
+    if (!Audio_Active()) return;
     const double now = GetTime();
     if (now < nextScan) return;
     nextScan = now + 0.25;

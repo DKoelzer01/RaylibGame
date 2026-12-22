@@ -6,6 +6,7 @@
 // hitch the update causes (the sandbox may have no audio device: then the scene's own timings are the measurement).
 // Limits live in tools/ci/perf_budgets.txt (runner only).
 #include "perf_budget.h"
+#include "audio.h"
 #include "fluid.h"
 #include "profiler.h"
 #include "rivers.h"
@@ -48,6 +49,7 @@ SCENARIO("perf/audio-water-cave") {
     // An idle world, or 30 s at most: a slow headless box may never get there (#1690), and the search and the side-by-side
     // timing don't need it (warm-up settles again before the per-frame measure).
     s.step("settle", 60.0, [](ScenarioCtx& c) {
+        Audio_DebugForceQueries(true); // no device on this build: run the queries anyway, so their zones are timed
         c.waitingFor("2 s of play and an idle world (30 s at most)");
         if (c.T >= 30.0 && !WorldIdle()) { c.note("settle: the world was not idle after 30 s; going on"); return true; }
         return c.T >= 2.0 && WorldIdle();
@@ -148,6 +150,7 @@ SCENARIO("perf/audio-water-cave") {
         c.waitingFor("the timed window");
         if (c.t <= kBudgetMeasure) return false;
         S.frames.report(c);
+        Audio_DebugForceQueries(false);
         c.metric("AnyWaterNear per-frame max", S.nearMax, "ms");
         c.metric("audio:water and caves zone mean", std::max(0.0, Profiler_ZoneMeanMs("audio:water and caves")), "ms");
         c.metric("audio:flow zone mean", std::max(0.0, Profiler_ZoneMeanMs("audio:flow")), "ms", false);

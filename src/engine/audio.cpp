@@ -632,6 +632,17 @@ namespace {
     bool MakeProceduralLoop(const std::string& name, std::vector<float>& out);
 }
 
+namespace { bool forceQueries = false, failDevice = false; int inactiveCount = 0, deviceFailures = 0; }
+
+bool Audio_Active() {
+    const bool active = Audio_V2() && (ready || forceQueries);
+    if (!active) ++inactiveCount;
+    return active;
+}
+void Audio_DebugForceQueries(bool on) { forceQueries = on; }
+void Audio_DebugFailDevice(bool on) { failDevice = on; }
+int Audio_DebugInactiveCount() { return inactiveCount; }
+
 bool Audio_V2Wanted(const char* env) { return !(env && env[0] == '0'); }
 
 bool Audio_V2() {
@@ -661,11 +672,15 @@ AudioPriority Audio_SfxPriority(Sfx s) {
 
 void Audio_Init() {
 #if RAYLIBGAME_HEADLESS_PLATFORM
-    if ((true)) return; // the Linux dedicated server build: no audio device at all (#1238)
+    if (!failDevice) return; // the Linux dedicated server build: no audio device at all (#1238)
 #endif
     if (Headless()) return; // --host / --headless: a server never plays a sound
-    InitAudioDevice();
-    if (!IsAudioDeviceReady()) return;
+    if (!failDevice) InitAudioDevice();
+    if (failDevice || !IsAudioDeviceReady()) {
+        ++deviceFailures;
+        LOG_WARN("Audio", "no audio device: no sound\n");
+        return;
+    }
     std::vector<float> pcm[(int)Sfx::Count];
     MakeProceduralSfx(pcm);
     if (Audio_V2()) {
@@ -1242,9 +1257,16 @@ TEST(AudioSwitch, V2IsOnUnlessTheValueStartsWithZero) {
     EXPECT_FALSE(Audio_V2Wanted("0"));
 }
 
-// No device (game_tests never opens one, like a machine whose InitAudioDevice fails): v2 calls are no-ops.
-TEST(AudioNoDevice, V2CallsAreSafeNoOps) {
+// No device: Audio_Init's failure path, forced. Nothing becomes ready and v2 calls are no-ops.
+TEST(AudioNoDevice, InitFailureLeavesEverythingOff) {
     ASSERT_FALSE(ready);
+    const int before = deviceFailures;
+    Audio_DebugFailDevice(true);
+    Audio_Init();
+    Audio_DebugFailDevice(false);
+    EXPECT_EQ(before + 1, deviceFailures);
+    EXPECT_FALSE(ready);
+    EXPECT_FALSE(Audio_Active());
     EXPECT_EQ(-1, Audio_Sound("water"));
     EXPECT_EQ(-1, Audio_EmitterCreate(0, AudioBus::Ambience, AudioPriority::Low));
     EXPECT_EQ(-1, Audio_PcmSourceCreate(AudioBus::Effects, AudioPriority::Normal));
@@ -1260,14 +1282,22 @@ TEST(AudioNoDevice, V2CallsAreSafeNoOps) {
     EXPECT_STREQ(Audio_V2() ? "off (no audio device)" : "off (the old engine)", Audio_SpatialBackend());
 }
 
-// Steam Audio's library absent (never loaded): no voice effects, no reverb, no simulation; the panner path plays.
-TEST(AudioNoSteamAudio, FallbackIsUsable) {
-    if (SteamAudio::Active()) GTEST_SKIP() << "another test left Steam Audio loaded";
+// Steam Audio's library missing: Load is pointed at a name that does not exist, so it takes its real failure path even
+// where the library is installed. No voice effects, reverb or simulation; the panner path plays.
+TEST(AudioNoSteamAudio, MissingLibraryFallsBack) {
+    SteamAudio::Shutdown();
+    SteamAudio::DebugLibraryName("phonon-forced-missing");
+    const bool loaded = SteamAudio::Load(true);
+    SteamAudio::DebugLibraryName(nullptr);
+    EXPECT_FALSE(loaded);
+    EXPECT_FALSE(SteamAudio::Active());
+    EXPECT_NE(std::string::npos, std::string(SteamAudio::Status()).find("not found (phonon-forced-missing"));
     EXPECT_EQ(nullptr, SteamAudio::CreateVoice(0));
     SteamAudio::ResetVoice(nullptr);
     SteamAudio::DestroyVoice(nullptr);
+    EXPECT_FALSE(SteamAudio::StartSimulation());
+    EXPECT_FALSE(SteamAudio::Occluding()); // so the mixer's own ray occludes (#1020)
     EXPECT_FALSE(SteamAudio::ReverbOn());
-    EXPECT_FALSE(SteamAudio::Simulating());
     SteamAudio::Shutdown();
     std::vector<float> tone(1024, 0.5f);
     static VoiceDsp d; // fx stays null, as when the library is missing
