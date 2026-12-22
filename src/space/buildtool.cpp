@@ -47,7 +47,6 @@
 #include "foci.h"  // (#2596) Foci_Find
 #include "magic.h" // (#2596) Magic_Enabled
 #include "contraption.h" // (#3839 C1) Contraption_Assemble / Contraption_Disassemble / Contraption_All
-#include "headless.h"
 
 bool BuildTool_IsHammer(const std::string& held) { // (#1613) a smith's hammer, worn out or not (a worn one still strikes, to say so)
     return held == "tool_hammer" || Composed_HammerTier(held, ToolWear_HeldData(held)) > 0;
@@ -1252,7 +1251,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             GameUI_Toast("Released");
             return;
         }
-        if (gNetRole != NetRole::Offline || Headless()) { GameUI_Toast("Moving contraptions don't work in multiplayer yet"); return; }
+        if (gNetRole != NetRole::Offline) { GameUI_Toast("Moving contraptions don't work in multiplayer yet"); return; }
         if (pb->vehicle || pb->ringRock >= 0) { GameUI_Toast("The ground here is too loose for a drive"); return; }
         Contraption c;
         const char* why = nullptr;

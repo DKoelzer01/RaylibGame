@@ -10,7 +10,6 @@
 
 #include "deposits.h"
 #include "factory.h"
-#include "headless.h"
 #include "multiblock.h"
 #include "net.h"
 #include "netid.h"
@@ -223,7 +222,7 @@ void Tell(Contraption& c, const char* why) {
 
 // Idle and powered (retracted) or unpowered (extended): take the body off the plot, unless its first step is blocked.
 void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int state) {
-    if (gNetRole != NetRole::Offline || Headless()) return; // slice (c)
+    if (gNetRole != NetRole::Offline) return; // slice (c): a dedicated server is a Host
     const char* why = nullptr;
     std::vector<int> parts;
     if (!Contraption_BodyParts(own, c.netId, c.anchor, c.progress, parts, &why)) { Tell(c, why); return; }
@@ -254,15 +253,16 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
     world.objects.push_back(std::move(v));
 }
 
-// At the end of the stroke: put the parts back, offset by the stroke. False (stay lifted, retry) when there is no room.
-bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planetoid& v) {
+// Put the parts back where the body stands now. False (stay lifted, retry) when there is no room. `putBack`: at the lift
+// pose while hosting, where only a part in the way counts (the cells were the body's own).
+bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planetoid& v, bool putBack = false) {
     Plot& moving = *v.plots->plots[0];
     const Int3 by = AxisStep(c.axis, Offset(c, c.progress) / kContraptionUnit);
     auto shifted = [&](int i) { Part p = moving.parts[i]; p.origin = { p.origin.x + by.x, p.origin.y + by.y, p.origin.z + by.z }; return p; };
     for (int i : c.parts) {
         if (i >= (int)own.parts.size() || own.parts[i].type != PartType::Count || !own.canPlace(shifted(i))) return false;
     }
-    if (Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.axis, Offset(c, c.progress), c.dir)) return false;
+    if (!putBack && Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.axis, Offset(c, c.progress), c.dir)) return false;
     for (int i : c.parts) {
         own.restore(i, shifted(i));
         if (auto it = moving.damage.find(i); it != moving.damage.end()) own.damage[i] = it->second;
@@ -364,7 +364,31 @@ void Contraption_Reset() {
     gPendingBodies.clear();
 }
 
+void Contraption_PutBack(Scene& world) {
+    if (gNetRole == NetRole::Offline) return;
+    for (Contraption& c : gContraptions) {
+        if (c.state == kContraptionIdle) continue;
+        Planetoid* parent = BodyOf(world, c.netId);
+        Plot* own = parent && parent->plots ? parent->plots->byId(c.plotId) : nullptr;
+        Planetoid* v = own ? BodyOf(world, c.vehicleNetId) : nullptr;
+        if (!v || !v->plots || v->plots->plots.empty()) continue;
+        const int was = c.progress;
+        c.progress = c.state == kContraptionExtending ? 0 : kPistonStroke;
+        Pose(world, c, *parent, *own, *v);
+        if (!TryLand(world, c, *parent, *own, *v, true)) { c.progress = was; Pose(world, c, *parent, *own, *v); }
+    }
+}
+
+bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId) {
+    for (const Contraption& c : gContraptions)
+        if (c.netId == netId && c.plotId == plotId && c.state != kContraptionIdle) return false;
+    for (size_t i = gContraptions.size(); i-- > 0;)
+        if (gContraptions[i].netId == netId && gContraptions[i].plotId == plotId) gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i);
+    return true;
+}
+
 void Contraption_UpdateWorld(Scene& world) {
+    Contraption_PutBack(world);
     for (size_t i = 0; i < gContraptions.size();) {
         Contraption& c = gContraptions[i];
         Planetoid* parent = BodyOf(world, c.netId);
@@ -377,7 +401,7 @@ void Contraption_UpdateWorld(Scene& world) {
             if (powered && c.progress == 0) TryLift(world, c, *parent, *own, kContraptionExtending);
             else if (!powered && c.progress == kPistonStroke) TryLift(world, c, *parent, *own, kContraptionRetracting);
         }
-        if (c.state != kContraptionIdle) {
+        if (c.state != kContraptionIdle && gNetRole == NetRole::Offline) {
             Planetoid* v = BodyOf(world, c.vehicleNetId);
             if (v && v->plots && !v->plots->plots.empty()) {
                 const bool out = c.state == kContraptionExtending;
@@ -489,6 +513,7 @@ void Contraption_LoadDone(Scene& world) {
         world.objects.push_back(std::move(v));
     }
     gPendingBodies.clear();
+    Contraption_PutBack(world); // a load into a hosted game
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -694,6 +719,43 @@ TEST(Contraption, SavedMidMoveLoadsAndFinishes) {
     r.run(200);
     EXPECT_TRUE(r.cubeAt(3));
     EXPECT_EQ(r.world.objects.size(), 1u);
+}
+
+TEST(Contraption, HostingPutsALiftedBodyBackWithoutMovingIt) {
+    const NetRole was = gNetRole;
+    for (const bool retracting : { false, true }) {
+        Rig r;
+        ASSERT_TRUE(r.assemble());
+        if (retracting) {
+            r.run(200);
+            ASSERT_TRUE(r.cubeAt(3));
+            r.plot->remove(2); // power off
+        }
+        r.run(20);
+        ASSERT_NE(r.record().state, kContraptionIdle);
+        gNetRole = NetRole::Host;
+        Contraption_PutBack(r.world);
+        EXPECT_EQ(r.record().state, kContraptionIdle);
+        EXPECT_EQ(r.record().progress, retracting ? kPistonStroke : 0);
+        EXPECT_TRUE(r.cubeAt(retracting ? 3 : 1)) << "where it was lifted";
+        EXPECT_EQ(r.world.objects.size(), 1u);
+        r.run(100);
+        EXPECT_EQ(r.record().state, kContraptionIdle) << "and it is not lifted again";
+        gNetRole = was;
+    }
+}
+
+TEST(Contraption, APlotWithALiftedLoadCannotLeave) {
+    Rig r;
+    ASSERT_TRUE(r.assemble());
+    r.run(1);
+    EXPECT_FALSE(Contraption_ReleasePlot(kBody, 7u));
+    EXPECT_EQ(Contraption_All().size(), 1u);
+    r.run(200);
+    EXPECT_TRUE(Contraption_ReleasePlot(kBody, 8u)) << "another plot";
+    EXPECT_EQ(Contraption_All().size(), 1u);
+    EXPECT_TRUE(Contraption_ReleasePlot(kBody, 7u));
+    EXPECT_TRUE(Contraption_All().empty()) << "the idle drive is dropped with its plot";
 }
 
 TEST(Contraption, TwoRunsMatchTickForTick) {

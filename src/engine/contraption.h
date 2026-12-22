@@ -65,6 +65,13 @@ void Contraption_Reset();                          // a new world or load
 // (#3839) One sim tick: every drive in key order lifts, moves (stopping while something is in the way: terrain, parts,
 // other bodies, the player) or lands. Main thread only.
 void Contraption_UpdateWorld(Scene& world);
+// (#3839) Offline only until slice (c): while hosting or joined, put every lifted body back where it was lifted, without
+// moving it (a body whose cells were filled meanwhile stays lifted and is retried). Nothing otherwise. The host calls it
+// before a joining client is sent anything; UpdateWorld and a load call it too.
+void Contraption_PutBack(Scene& world);
+// (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load; otherwise
+// its idle drives are dropped (their keys name a plot that is gone) and true.
+bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);
 // (#3839) Where the player is told why a drive will not lift (set by the game; unset in tests).
 inline std::function<void(const char*)> gContraptionNotice;
 
