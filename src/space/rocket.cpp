@@ -1398,7 +1398,9 @@ bool Rocket_LoadLine(const char* tok, FILE* f) {
 void Rocket_DamagePart(Plot& plot, int part, float amount) {
     if (part < 0 || part >= (int)plot.parts.size() || plot.parts[part].type == PartType::Count) return;
     float& d = plot.damage[part];
+    const float before = d;
     d = std::clamp(d + amount, 0.0f, 1.0f);
+    if (d != before) ++plot.damageVersion;
 }
 
 bool Rocket_UseRepairKit() {
@@ -1421,7 +1423,7 @@ bool Rocket_UseRepairKit() {
             }
         }
     }
-    if (!best || best->damage.empty()) { GameUI_Toast("No damaged rocket within reach"); return false; }
+    if (!best || best->damage.empty()) { GameUI_Toast("No damaged part within reach"); return false; }
     auto worst = best->damage.begin();
     for (auto it = best->damage.begin(); it != best->damage.end(); ++it) if (it->second > worst->second) worst = it;
     if (worst->second <= 0.0f) { GameUI_Toast("Nothing here needs repair"); return false; }
@@ -1429,6 +1431,7 @@ bool Rocket_UseRepairKit() {
     worst->second = std::max(0.0f, worst->second - 0.5f);
     GameUI_Toast(TextFormat("Repaired the %s: %.0f%% damaged", PartName(best->parts[part].type), worst->second * 100.0f));
     if (worst->second <= 0.0f) best->damage.erase(worst);
+    ++best->damageVersion;
     Audio_Play(Sfx::Craft, 0.6f, 0.9f);
     return true;
 }
