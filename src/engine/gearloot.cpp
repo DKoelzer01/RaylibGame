@@ -310,6 +310,20 @@ std::string GearLoot_Text(const GearDrop& d) {
     return std::string(Gear_RarityName(d.rarity)) + " " + ItemData::Get(d.data, "h") + " " + noun;
 }
 
+void GearContrib_Add(std::vector<GearContrib>& c, uint32_t player, float dealt) {
+    if (dealt <= 0.0f) return;
+    for (GearContrib& e : c)
+        if (e.player == player) { e.dealt += dealt; return; }
+    c.push_back({ player, dealt });
+}
+
+std::vector<uint32_t> GearContrib_Others(const std::vector<GearContrib>& c, float maxHealth, bool hasKiller, uint32_t killer) {
+    std::vector<uint32_t> out;
+    for (const GearContrib& e : c)
+        if (!(hasKiller && e.player == killer) && e.dealt >= maxHealth * kGearContribShare) out.push_back(e.player);
+    return out;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -557,6 +571,22 @@ TEST(GearLoot, TwoPlayersRollIndependently) {
         EXPECT_EQ(GearLoot_Roll("cache_deep_vault", 3, 42, key, 1, LootOdds{}).data, d1.data);
     }
     EXPECT_GE(different, 150);
+}
+
+// (#3421) Contributors: damage adds up per player; the killer and anyone under the share are left out.
+TEST(GearLoot, ContributorsOverTheShare) {
+    std::vector<GearContrib> c;
+    GearContrib_Add(c, 0, 4.0f);
+    GearContrib_Add(c, 7, 9.0f);
+    GearContrib_Add(c, 0, 6.0f); // 10 in all: exactly the share of 100
+    GearContrib_Add(c, 8, 50.0f);
+    GearContrib_Add(c, 9, 0.0f);
+    EXPECT_EQ(c.size(), 3u);
+    EXPECT_EQ(GearContrib_Others(c, 100.0f, true, 8), (std::vector<uint32_t>{ 0 }));
+    EXPECT_EQ(GearContrib_Others(c, 100.0f, false, 0), (std::vector<uint32_t>{ 0, 8 })) << "no killer: player 0 is a contributor like any other";
+    std::vector<GearContrib> solo;
+    GearContrib_Add(solo, 0, 100.0f);
+    EXPECT_TRUE(GearContrib_Others(solo, 100.0f, true, 0).empty()) << "single player: only the killer's own roll";
 }
 
 TEST(GearLoot, RollsRespectCountAndEligibility) {

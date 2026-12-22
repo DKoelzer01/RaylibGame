@@ -6,7 +6,8 @@
 // here as main.cpp's chat loop does); carol hears the part edit that marks it opened, and no result. carol then stands at
 // the vault with a crowbar of her own: the host refuses her (opened already).
 // The clients run in this process, so they don't apply the world (the host's is the real one): the checks read the host's
-// plot and inventories, and what each client received.
+// plot and inventories, and what each client received. (#3421) carol stands by when bob opens it: she gets her own gear
+// roll, and no result lines.
 #include "scenario.h"
 #include "hostserver.h"
 #include "machineact.h"
@@ -41,6 +42,7 @@ struct State {
     double t0 = 0.0;
     bool skip = false, asked = false;
     int swords0 = -1; // (#4043) sword instances bob held when he asked: his record can carry a leftover from a past run
+    int carolSwords0 = -1; // (#3421) and carol's: she stands by the cache when bob opens it
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); for (NetClient* n : { &S.bob, &S.carol }) if (n->state != NetClient::State::Idle) NetClient_Update(*n); }
@@ -79,8 +81,8 @@ SCENARIO("net/ruin-cache") {
     s.step("bob and carol join; a sealed cache at bob's feet", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.bob.state == NetClient::State::Idle) {
@@ -127,7 +129,7 @@ SCENARIO("net/ruin-cache") {
         }
         S.bob.chat.clear(); S.carol.chat.clear();
         Ask(c, S.bob); // no crowbar yet
-        S.t0 = c.t;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("no crowbar: refused, still sealed", 10.0, [](ScenarioCtx& c) {
@@ -141,13 +143,13 @@ SCENARIO("net/ruin-cache") {
         c.check("still sealed on the host", !Opened());
         c.check("no result lines", !HeardStart(S.bob, "Opened the "));
         c.check("bob gets a crowbar", Host_TestGive(S.bob.welcome.session, "crowbar", 1));
-        S.asked = false; S.t0 = c.t;
+        S.asked = false; S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("with a crowbar: the host opens it; bob gets the result, carol sees it opened", 15.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
-        if (!S.asked && c.t - S.t0 > 0.5) { S.swords0 = Host_InstanceCount(S.bob.welcome.session, "weapon_sword"); Ask(c, S.bob); S.asked = true; S.t0 = c.t; } // (after the give reached the host's copy; the sword count before the ask, #4043)
+        if (!S.asked && c.t - S.t0 > 0.5) { S.swords0 = Host_InstanceCount(S.bob.welcome.session, "weapon_sword"); S.carolSwords0 = Host_InstanceCount(S.carol.welcome.session, "weapon_sword"); Host_TeleportPlayer(c.world, S.carol.welcome.session, S.body, S.feet, false); Ask(c, S.bob); S.asked = true; S.t0 = c.t; } // (after the give reached the host's copy; the sword count before the ask, #4043)
         c.waitingFor("bob's result and carol's part edit");
         if (!S.asked || !(!Rewards(S.bob).empty() && SawOpened(S.carol))) {
             if (S.asked && c.t - S.t0 > 10.0) c.fail(std::string(TextFormat("10 s after asking: bob's reward lines %d, carol saw it opened %d, opened on the host %d", (int)Rewards(S.bob).size(), (int)SawOpened(S.carol), (int)Opened())) + "; bob heard: " + Said(S.bob));
@@ -165,7 +167,7 @@ SCENARIO("net/ruin-cache") {
         // and no Host_ helper removes an instance (removeAmount never touches slots with data, inventory.cpp). The gear line
         // above proves THIS run's drop: the host adds the instance before it sends the line (hostserver.cpp).
         c.eq("bob's sword copy on the host (his open added one)", Host_InstanceCount(S.bob.welcome.session, "weapon_sword"), (double)(S.swords0 + 1));
-        c.eq("carol has none", Host_InstanceCount(S.carol.welcome.session, "weapon_sword"), 0);
+        c.eq("carol, standing by, got her own sword (#3421)", Host_InstanceCount(S.carol.welcome.session, "weapon_sword"), (double)(S.carolSwords0 + 1));
         GearLoot_Load();
         c.check("carol heard no result", !HeardStart(S.carol, "Opened the ") && Rewards(S.carol).empty());
         // bob's game: its chat loop gives each line from the server to the result panel (main.cpp)
@@ -177,7 +179,7 @@ SCENARIO("net/ruin-cache") {
         // carol comes to the vault (Ask puts her at bob's spot) with a crowbar of her own
         c.check("carol gets a crowbar", Host_TestGive(S.carol.welcome.session, "crowbar", 1));
         S.carol.chat.clear();
-        S.asked = false; S.t0 = c.t;
+        S.asked = false; S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("carol can't open it again: refused", 15.0, [](ScenarioCtx& c) {
