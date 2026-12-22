@@ -32,6 +32,7 @@ void Structures_BenchPlace(Planetoid& body, int nParts);
 void Structures_Save(FILE* f);
 bool Structures_LoadLine(const char* tok, FILE* f);
 int Structures_SetCount();              // sets loaded (tests)
+int Structures_ChestSetCount();         // sets that hold a chest (not gates or rift ends)
 // The Help tab's Places page (#164): a paragraph per kind of site (with discoveredOnly, only the kinds found).
 std::string Structures_PlacesText(bool discoveredOnly);
 // Tests (--test-structures): every set built at sites round the player; parts placed, chests filled.
