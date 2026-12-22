@@ -28,5 +28,8 @@ A new world-changing request must ask `Claims_Allows` on the server like the exi
 - Client: `TeamStore_ApplyFromHost(team, text)` / `TeamStore_SetText`. A known section that is absent is cleared; the map is only ever added to; unknown sections are skipped. `TeamStore_LocalTeam()` is 0 offline, on a host, or before joining.
 - Save: `team_<section> <id>` ... `team_<section>_end` beside the team record (`TeamStore_SaveTeam`, called from the teams' save; `TeamStore_LoadLine`). Map tiles stay in the quest block (`team_tiles`, #338).
 - Tests: unit test in `teamstore.cpp` (1), scenario `net/team-store`.
+- Milestone latches travel in the `research` section: `ResearchState::Text` writes one `milestone <tier> <line>` line per latched `milestoneDone` entry and `FromText` reads them back, so a host-side latch reaches clients and late joiners with no new message.
+- Send cadence: `StepTeamQuests` sends a changed store at most every `kTeamStoreEvery` (5 s); a member's change (map pin, research queue) goes at the next tick (`SendUrgentTeamStores`). An unchanged store is not resent.
+- The client applies the store only when `gNetRole == NetRole::Client`, replacing its research. So do not change team research or milestone state on a client: the host's next changed store overwrites it (#3770).
 
 New team-scoped state: add a section to the store (it then saves and reaches late joiners) instead of a new message and save block. Rulings: `ui-ux.decision-multiplayer`.
