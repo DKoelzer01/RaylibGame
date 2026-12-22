@@ -1773,6 +1773,7 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 ## Frame-rate targets per tier (user, 2026-12-21 00:17 CST)
 - **Budget tier** (laptop with integrated graphics; measured on deweyserver's Intel UHD 630): 30-60 fps, so a
   frame mean of 33 ms at most, 16.7 ms as the stretch goal.
+  *(At minimum settings the target is now a 28 ms mean: "Lower presets" entry of 2026-12-21, evening, below.)*
 - **Mid tier** (the old minimum: 4 GB VRAM, 16 GB RAM, a 4-core/8-thread CPU; measured on devbox's RTX 2080 SUPER
   on a pinned EPYC NUMA node): 200 fps, so a frame mean of 5 ms.
 - Judged at -O3 on the full-game perf suite (`claude-media/notes/perf/2026-12-20-fullgame-suite-v2-plan.md`).
@@ -1958,6 +1959,14 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
   anisotropy), each first as an env switch with defaults unchanged. Each is measured before it joins a Low/Medium/High
   menu row. Low turns bloom off; render scale stays a manual setting.
 - Rejected: a row that bundles only today's settings, and putting the new knobs straight into presets.
+
+## Lower presets: slower far shadows, a Minimal shadow level, 28 ms and a 30 FPS lock (user, 2026-12-21, evening, #4881, #4888)
+- **Shadows**, the user's words: "Distant shadow updates could be every other frame or every 3rd/4th frame on lower
+  presets if needed; I imagine for minimum specs, a shadows "Off/Minimal" option would be best that keeps only the bare
+  minimum lighting required, and at lowest detail we can get away with". For lower presets only, this replaces the
+  advice under terrain cost (#1610) to avoid the every-other-frame cascade.
+- **Budget target:** a frame mean of 28 ms at minimum settings (it was 33 ms), with a 30 FPS lock at minimum settings.
+- **Order of work:** far shadows first, then terrain detail selection while flying.
 
 ## Subagent slot pool recovers one step per 10 minutes (user, 2026-12-21)
 - After a load peak the slot pool climbs back one step per 10 minutes of lower load (it was 30).
