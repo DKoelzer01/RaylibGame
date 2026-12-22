@@ -27,6 +27,7 @@
 #include "waterhf.h"
 #include "translucent.h"
 #include "uniformcache.h"
+#include "manadrift.h"
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -783,11 +784,13 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
             Translucent_BindOnce(bind, sh);
             SetShaderValue(sh, occluderLoc, occluder.data(), SHADER_UNIFORM_VEC4);
             const int field = 2, off = 0;
-            const float t = (float)fmod(GetTime(), 3600.0), whole = 1.0f;
-            static UniformLocs<3> cache; // (#4854)
-            const int* locs = cache.get(sh, { "translucent", "fieldFade", "time" });
+            const ManaDrift drift = ManaDriftAt(GetTime());
+            const float whole = 1.0f;
+            static UniformLocs<4> cache; // (#4854)
+            const int* locs = cache.get(sh, { "translucent", "fieldFade", "driftInner", "driftOuter" });
             const int loc = locs[0], fadeLoc = locs[1];
-            SetShaderValue(sh, locs[2], &t, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sh, locs[2], drift.inner.data(), SHADER_UNIFORM_VEC3);
+            SetShaderValue(sh, locs[3], drift.outer.data(), SHADER_UNIFORM_VEC3);
             SetShaderValue(sh, fadeLoc, &fade, SHADER_UNIFORM_FLOAT);
             SetShaderValue(sh, loc, &field, SHADER_UNIFORM_INT);
             DrawMesh(mesh, material, model);
