@@ -16,7 +16,7 @@ namespace { int gVisionBefore = 0; }
 
 SCENARIO("ui/cvd-blueyellow-hud") {
     s.tags = { "ui", "visual" };
-    s.world = ScenarioWorld::Planet;
+    s.world = ScenarioWorld::Sandbox; // (the flat plane: no planet to stream)
     s.args = { "--day", "--record-hud", "1" };
     s.timeout = 90.0;
     s.needsRender = true;
