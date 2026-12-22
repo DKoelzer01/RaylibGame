@@ -3074,8 +3074,9 @@ TEST(PlotsNewParts, NewShapes) {
     EXPECT_TRUE(IsShape(PartType::Brace));
     EXPECT_TRUE(IsShape(PartType::Board));
     EXPECT_FALSE(IsShape(PartType::Arch)); EXPECT_FALSE(IsShape(PartType::DecorTall));
-    EXPECT_EQ(kShapeCount, 18);
-    EXPECT_EQ(kShapes[kShapeCount - 1], PartType::Board);
+    EXPECT_EQ(kShapeCount, 19);
+    EXPECT_EQ(kShapes[kShapeCount - 1], PartType::ValleyRoof); // (#3727)
+    EXPECT_TRUE(IsShape(PartType::ValleyRoof));
     EXPECT_TRUE(IsShape(kShapes[kShapeCount - 1]));
 }
 
