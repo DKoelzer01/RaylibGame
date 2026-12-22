@@ -43,7 +43,7 @@ SCENARIO("net/join-late-spawn") {
     s.step("bob joins, and the server places him", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { c.check("SKIP: not listening (a build without GameNetworkingSockets)", true); S.skip = true; return true; }
+        if (!Host_Listening()) { Scenario_NotListening(c); S.skip = true; return true; }
         if (S.bob.state == NetClient::State::Idle) { NetClient_Connect(S.bob, TextFormat("127.0.0.1:%d", kPort), "bob"); S.t0 = c.clock; }
         RealTime(); NetClient_Update(S.bob);
         c.waitingFor(TextFormat("bob joined (%s)", NetClient_StateName(S.bob.state)));
@@ -54,7 +54,7 @@ SCENARIO("net/join-late-spawn") {
         if (!Host_PlayerLocal(c.world, S.bob.welcome.session, S.body, S.local0)) return false;
         Planetoid* b = Planetoid::findNet(S.body);
         if (!c.check("bob's body is here", b != nullptr)) return true;
-        S.world0 = b->toWorldD(S.local0); S.world0Time = WorldTime(); S.t0 = c.clock;
+        S.world0 = b->toWorldD(S.local0); S.world0Time = WorldTime(); S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("bob loads: no inputs for a while, the planet turns", kLoadSeconds + 20.0, [](ScenarioCtx& c) {
@@ -96,7 +96,7 @@ SCENARIO("net/join-late-spawn") {
             return false;
         }
         c.note(TextFormat("bob rejoined as session %u (%s)", S.bob2.welcome.session, S.bob2.welcome.reconnected ? "reconnected" : "new"));
-        S.t0 = c.clock;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("bob loads again: no inputs", kLoadSeconds + 20.0, [](ScenarioCtx& c) {

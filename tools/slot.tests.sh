@@ -30,4 +30,10 @@ check "status reads a 5-field queue line" $? 0
 grep -q '^  1\. old 10 min quiet: old work' "$tmp/st.txt"; check "status lists the 5-field entry" $? 0
 awk -F'|' '$1=="old" && NF==6 {f=1} END {exit f?0:1}' .machine-queue
 check "5-field line stamped with a heartbeat" $? 0
+# 4. (#2433) quiet-mine: true only for the holder of a quiet slot
+rm -f .machine-queue .machine-lock
+s() { SLOT_NAME=$1 SLOT_DISK_WARN_GB=0 bash "$root/tools/slot.sh" "${@:2}" > /dev/null 2>&1; }
+s me take 5 quiet bench; s me quiet-mine; check "quiet-mine for the quiet holder" $? 0
+s them quiet-mine; check "quiet-mine for another session" $? 1
+s me take 5 bench; s me quiet-mine; check "quiet-mine for a hold that is not quiet" $? 1
 exit $fail
