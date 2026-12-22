@@ -1524,7 +1524,7 @@ TEST(Creatures, ParryResistKey) { // (#3686)
     EXPECT_TRUE(c.parryResist);
     ASSERT_TRUE(Creatures_ParseLine("light | beast | damage=8", c, &err)) << err;
     EXPECT_FALSE(c.parryResist);
-    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) FAIL() << "factions.txt not found";
     const CreatureSpec* m = Creature_Spec("lost_miner"); ASSERT_NE(m, nullptr); EXPECT_TRUE(m->parryResist);
     const CreatureSpec* s = Creature_Spec("ruin_sentinel"); ASSERT_NE(s, nullptr); EXPECT_TRUE(s->parryResist);
     const CreatureSpec* t = Creature_Spec("thornback"); ASSERT_NE(t, nullptr); EXPECT_FALSE(t->parryResist);
@@ -2583,7 +2583,7 @@ TEST(Creatures, PickReasonFromName) {
 
 // (#3267) Building pick reasons changes no weight, roll or output: 900 steps (15 s at 1/60 s) twice, step by step identical.
 TEST(Creatures, PickReasonBrainIdentical) {
-    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) FAIL() << "factions.txt not found";
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("thornback | beast | aggro=territorial range=12 chase=30 angry=20 retreat=0.35 sight=1000 darksight=1 "
                                     "damage=8 reach=1.8 windup=0.5 cooldown=1.2 knock=6 mv_circle=0.7 mv_back=0.4 mv_heavy=0.5 mv_feint=0.5",
@@ -2751,7 +2751,7 @@ TEST(Creatures, SensesLightAndNoise) {
 
 // The acceptance gate (#1223): a thornback on the brain behaves as the old hostile code did.
 TEST(Creatures, ThornbackAsBefore) {
-    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found (run from the repo root)";
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) FAIL() << "factions.txt not found (run from the repo root)";
     const CreatureSpec c = Thornback();
     BrainState s;
     EXPECT_EQ(Step(s, c, 0.0, { Player(13.0f) }).mood, Mood::Idle);        // outside 12 m: left alone
@@ -2778,7 +2778,7 @@ TEST(Creatures, ThornbackAsBefore) {
 
 // (#1851) A target taken within the range is chased out to the chase range: it gave up at the range.
 TEST(Creatures, ChaseKeptToChaseRange) {
-    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found (run from the repo root)";
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) FAIL() << "factions.txt not found (run from the repo root)";
     for (const char* aggro : { "predator", "territorial" }) {
         CreatureSpec c; std::string err;
         ASSERT_TRUE(Creatures_ParseLine(std::string("stalker | beast | aggro=") + aggro + " range=12 chase=30 sight=1000 darksight=1 damage=8 reach=1.8", c, &err)) << err;
@@ -2820,7 +2820,7 @@ TEST(Creatures, MotorTimersPinned) {
 }
 
 TEST(Creatures, NightHunterFireAndDay) {
-    if (Faction_Player() < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0) FAIL() << "factions.txt not found";
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("dusk_stalker | beast | aggro=predator range=70 sight=1000 darksight=1 sleeps=day fire=scares reach=1.7", c, &err)) << err;
     c.factionIdx = Factions().find(c.faction);
@@ -2835,7 +2835,7 @@ TEST(Creatures, NightHunterFireAndDay) {
 }
 
 TEST(Creatures, InfightingAndAlert) {
-    if (Factions().find("beast") < 0 || Factions().find("livestock") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Factions().find("beast") < 0 || Factions().find("livestock") < 0) FAIL() << "factions.txt not found";
     CreatureSpec c = Thornback();
     BrainState s;
     Percept prey; prey.id = 99; prey.dist = 6.0f; prey.pos = { 6, 0, 0 }; prey.faction = Factions().find("livestock"); prey.seen = true;
@@ -2914,7 +2914,7 @@ TEST(Creatures, SpawnFitsAndDue) {
 
 // #1224: a blind hunter (sight 0) goes by sound alone: a heard player is chased, a silent one (sneaking) is not.
 TEST(Creatures, BlindHunterBySound) {
-    if (Faction_Player() < 0 || Factions().find("lurker") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("lurker") < 0) FAIL() << "factions.txt not found";
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("tunnel_lurker | lurker | aggro=predator range=24 sight=0 darksight=0 hearing=22 ceiling=1 burst=1 drop=1.5", c, &err)) << err;
     c.factionIdx = Factions().find(c.faction);
@@ -3052,7 +3052,7 @@ TEST(Creatures, AimLineAndAllies) {
 // (#2405) essence=aspect:n:chance is a rare drop of essence_<aspect>, flagged for magic worlds only; a bad one is refused;
 // the shipped creatures' essences are real items (once the alchemy items are loaded, as the game does) and chances are odds.
 TEST(Creatures, EssenceDropsAreRareAndMagicOnly) {
-    if (Faction_Player() < 0 || Factions().find("undead") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("undead") < 0) FAIL() << "factions.txt not found";
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("lost_miner | undead | aggro=territorial rare=map_fragment:1:0.25 essence=rot:1:0.2,void:2:0.05", c, &err)) << err;
     ASSERT_EQ(c.rare.size(), 3u);
@@ -3064,7 +3064,7 @@ TEST(Creatures, EssenceDropsAreRareAndMagicOnly) {
 }
 
 TEST(Creatures, LightSleeperAndShieldKeys) {
-    if (Faction_Player() < 0 || Factions().find("undead") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("undead") < 0) FAIL() << "factions.txt not found";
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("lost_miner | undead | aggro=territorial range=12 sight=1000 darksight=1 wake=light wakerange=10 shield=0.85 shieldarc=60 rare=map_fragment:1:0.25", c, &err)) << err;
     c.factionIdx = Factions().find(c.faction);
@@ -3147,7 +3147,7 @@ TEST(Creatures, UnknownLauncherKeepsCreatureRangedOff) {
 }
 
 TEST(Creatures, TheShippedSentinelAndScavengerRowsKeepTheirOldThrowNumbers) {
-    if (Faction_Player() < 0 || Factions().find("scavenger") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("scavenger") < 0) FAIL() << "factions.txt not found";
     const CreatureSpec* s = Creature_Spec("ruin_sentinel");
     ASSERT_NE(s, nullptr);
     EXPECT_TRUE(s->ranged); EXPECT_TRUE(s->dart);
@@ -3170,7 +3170,7 @@ TEST(Creatures, TheShippedSentinelAndScavengerRowsKeepTheirOldThrowNumbers) {
 }
 
 TEST(Creatures, NoMovesKeepsOldAttack) {
-    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) FAIL() << "factions.txt not found";
     // Default spec: territorial, reach 1.6, windUp 0.5, cooldown 1.3, no mv keys (HasMoves = false).
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("plain_beast | beast | aggro=territorial range=12 sight=1000 darksight=1 reach=1.6 windup=0.5 cooldown=1.3", c, &err)) << err;
@@ -3188,7 +3188,7 @@ TEST(Creatures, NoMovesKeepsOldAttack) {
 }
 
 TEST(Creatures, ScavengerMovesAllHappen) {
-    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) FAIL() << "factions.txt not found";
     // A scavenger with every move key on: over 4000 steps (0.0 s .. 4000/60 s) each move kind must be picked at least once.
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("scav_t | beast | aggro=territorial range=12 sight=1000 darksight=1 reach=1.6 windup=0.5 cooldown=1.3 "
@@ -3220,7 +3220,7 @@ TEST(Creatures, ScavengerMovesAllHappen) {
 }
 
 TEST(Creatures, FeintGapBeforeRealWindUp) {
-    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) FAIL() << "factions.txt not found";
     // After a feint breaks off, no real wind-up may start until the feint gap (0.7 s) has run.
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("scav_t | beast | aggro=territorial range=12 sight=1000 darksight=1 reach=1.6 windup=0.5 cooldown=1.3 "
@@ -3243,7 +3243,7 @@ TEST(Creatures, FeintGapBeforeRealWindUp) {
 }
 
 TEST(Creatures, FeintNeverStrikes) {
-    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) FAIL() << "factions.txt not found";
     // Feint-only attacks (light off, a trace of circle keeps HasMoves): the feint breaks off, and nothing ever lands.
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("scav_t | beast | aggro=territorial range=12 sight=1000 darksight=1 reach=1.6 windup=0.5 cooldown=1.3 "
@@ -3274,7 +3274,7 @@ TEST(Creatures, BrainRngSeededPerCreature) { // (#3092)
     Brain_SeedFromId(a, 2002); // already seeded: the id is ignored
     EXPECT_EQ(a.rng, seeded);
 
-    if (Faction_Player() < 0 || Factions().find("beast") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("beast") < 0) FAIL() << "factions.txt not found";
     // Two scavengers with the same spec and inputs over 1500 steps (25 s at 1/60 s): their first 20 picks must differ somewhere.
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("scav_t | beast | aggro=territorial range=12 sight=1000 darksight=1 reach=1.6 windup=0.5 cooldown=1.3 "
@@ -3422,7 +3422,7 @@ TEST(Creatures, SquadThrowerBacksOff) {
 
 // (#3252) Attack token cap: with 2 tokens, at most 2 members are busy at once; without the cap it reaches 3.
 TEST(Creatures, SquadTokenCapHolds) {
-    if (Faction_Player() < 0 || Factions().find("scavenger") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("scavenger") < 0) FAIL() << "factions.txt not found";
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("squad_scav | scavenger | aggro=territorial range=16 chase=30 reach=1.6 windup=0.5 cooldown=1.3 "
                                     "mv_light=1 mv_circle=0.7 mv_back=0.4 mv_heavy=0.5 mv_feint=0.5 heavywind=1.8 heavydamage=1.7 feintgap=0.7 "
@@ -3489,7 +3489,7 @@ TEST(Creatures, SquadTokenCapHolds) {
 
 // (#3252) Squad=0: the squad role and attackDenied fields change nothing.
 TEST(Creatures, SquadOffIdentical) {
-    if (Faction_Player() < 0 || Factions().find("scavenger") < 0) GTEST_SKIP() << "factions.txt not found";
+    if (Faction_Player() < 0 || Factions().find("scavenger") < 0) FAIL() << "factions.txt not found";
     CreatureSpec c; std::string err;
     ASSERT_TRUE(Creatures_ParseLine("no_squad_scav | scavenger | aggro=territorial range=16 chase=30 reach=1.6 windup=0.5 cooldown=1.3 "
                                     "mv_light=1 mv_circle=0.7 mv_back=0.4 mv_heavy=0.5 mv_feint=0.5 heavywind=1.8 heavydamage=1.7 feintgap=0.7", c, &err)) << err;
@@ -3560,7 +3560,7 @@ TEST(Creatures, DifficultyNoOverridesIdentical) {
     EXPECT_EQ(DiffDigest(hard), baseD);
 
     const std::vector<CreatureSpec>& all = Creature_All();
-    if (all.empty()) GTEST_SKIP() << "creatures.txt not found";
+    if (all.empty()) FAIL() << "creatures.txt not found";
     int compared = 0;
     for (const CreatureSpec& c : all) {
         if (c.rowLine.find('@') != std::string::npos) continue; // (#3265) a row with overrides differs on purpose
@@ -3601,10 +3601,10 @@ TEST(Creatures, DifficultyOverrideChangesOnlyItsDifficulty) {
 // (#3265) The shipped cave scavenger overrides: cunning by difficulty, and a shorter hard cooldown (s).
 TEST(Creatures, DifficultyScavengerOverrides) {
     const std::vector<CreatureSpec>& all = Creature_All();
-    if (all.empty()) GTEST_SKIP() << "creatures.txt not found";
+    if (all.empty()) FAIL() << "creatures.txt not found";
     const CreatureSpec* row = nullptr;
     for (const CreatureSpec& c : all) if (c.id == "cave_scavenger") row = &c;
-    if (row == nullptr) GTEST_SKIP() << "no cave_scavenger row in creatures.txt";
+    if (row == nullptr) FAIL() << "no cave_scavenger row in creatures.txt";
     std::string err;
     CreatureSpec base, peaceful, normal, hard;
     ASSERT_TRUE(Creatures_ParseLine(row->rowLine, base, &err, -1)) << err;
@@ -3712,7 +3712,7 @@ TEST(Creatures, DifficultyEasyOverridesAndTable) { // (#3278)
     EXPECT_FLOAT_EQ(u.t[3].sight, 1.0f);
     EXPECT_FLOAT_EQ(u.t[1].react, DifficultyTable().t[1].react);
 
-    if (Creature_All().empty()) GTEST_SKIP() << "creatures.txt not found";
+    if (Creature_All().empty()) FAIL() << "creatures.txt not found";
     EXPECT_FLOAT_EQ(Difficulty_Tune(3).react, 0.30f);
     EXPECT_FLOAT_EQ(Difficulty_Tune(3).sight, 1.0f);
     EXPECT_FLOAT_EQ(Difficulty_Tune(3).hearing, 1.0f);
