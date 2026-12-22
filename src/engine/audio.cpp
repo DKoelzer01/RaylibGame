@@ -131,6 +131,8 @@ namespace {
             float x = 0.0f;
             if (d.ring) {
                 float s = 0.0f;
+                // Narrow race, accepted: ringEnded is read before the Pop, so if the last push with endOfStream lands
+                // between the two and the ring still falls short, one underrun is counted for an ended stream.
                 d.ring->Pop(&s, 1, !d.ringEnded.load(std::memory_order_acquire));
                 x = s;
                 if (d.ringEnded.load(std::memory_order_acquire) && d.ring->Available() == 0)
@@ -149,7 +151,7 @@ namespace {
     void RenderBlock(VoiceDsp& d) {
         constexpr int n = AudioBlockFifo::kBlock;
         if (d.ring) {
-            d.ring->Pop(d.block, n, !d.ringEnded.load(std::memory_order_acquire));
+            d.ring->Pop(d.block, n, !d.ringEnded.load(std::memory_order_acquire)); // same endOfStream race as FillVoice
             if (d.ringEnded.load(std::memory_order_acquire) && d.ring->Available() == 0)
                 d.done.store(true, std::memory_order_relaxed);
         } else {
@@ -965,7 +967,7 @@ int Audio_PcmSourceCreate(AudioBus bus, AudioPriority priority, const AudioAtten
 
 int Audio_PcmSourcePush(int src, const float* samples, int n, bool endOfStream) {
     const int v = LiveSourceVoice(src);
-    if (v < 0 || !samples || n < 0) return 0;
+    if (v < 0 || n < 0 || (!samples && n > 0)) return 0;
     const int written = n > 0 ? pcmSources[src].ring.Push(samples, n) : 0;
     if (endOfStream) dsp[v].ringEnded.store(true, std::memory_order_release);
     return written;
@@ -1142,6 +1144,20 @@ TEST(AudioPcmSource, StopFreesTheVoiceAndTheSlot) {
     EXPECT_EQ(-1, vs[v].srcSlot);
     EXPECT_EQ(0, pcmSources[1].ring.Available());
     pcmSources[1].used = false;
+}
+
+TEST(AudioPcmSource, EmptyEndOfStreamPushEndsTheStream) {
+    const int v = BeginRingVoice(0.0, 0, AudioBus::Effects, AudioPriority::Normal, nullptr, {});
+    ASSERT_GT(v, -1);
+    pcmSources[0].used = true;
+    EXPECT_EQ(0, Audio_PcmSourcePush(0, nullptr, 0, true));
+    EXPECT_TRUE(dsp[v].ringEnded.load());
+    float out[1] = { 9.0f };
+    FillVoice(dsp[v], out, 1);
+    EXPECT_TRUE(dsp[v].done.load());
+    EXPECT_EQ(0u, Audio_PcmSourceUnderruns(0));
+    StopRingSource(0);
+    pcmSources[0].used = false;
 }
 
 TEST(AudioPcmSource, UnderrunsMatchOnBothMixerPaths) {

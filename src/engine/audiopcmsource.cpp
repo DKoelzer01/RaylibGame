@@ -93,6 +93,20 @@ TEST(AudioPcm, UnderrunsCountBlocksWhateverThePopSize) {
     EXPECT_EQ(3u, big.Underruns());
 }
 
+TEST(AudioPcm, UnderrunBlockStartsAtTheFirstMissingSampleAndResetRestarts) {
+    constexpr int block = AudioPcmRing::kUnderrunBlock;
+    AudioPcmRing r;
+    std::vector<float> in(block, 0.5f), out(block + 44);
+    EXPECT_EQ(block, r.Push(in.data(), block));
+    r.Pop(out.data(), block + 44);   // the first block is whole: only the second is short
+    EXPECT_EQ(1u, r.Underruns());
+    r.Reset();
+    r.Pop(out.data(), 1);            // block positions restart at zero
+    EXPECT_EQ(1u, r.Underruns());
+    r.Pop(out.data(), block - 1);    // still the same block
+    EXPECT_EQ(1u, r.Underruns());
+}
+
 TEST(AudioPcm, PushDropsWhatDoesNotFit) {
     AudioPcmRing r;
     std::vector<float> big(AudioPcmRing::kCapacity + 5, 0.25f);
