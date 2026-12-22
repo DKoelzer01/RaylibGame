@@ -56,6 +56,7 @@
 #include "burden.h"    // (#2391) strain of a by-hand circle craft
 #include "magic.h"
 #include "transmute.h"
+#include "tome.h"
 #include "magicdiscovery.h" // (#3771) MagicDiscovery_TookCircle
 #include "avatar.h"
 #include "netclient.h"
@@ -3439,6 +3440,8 @@ TEST(GameUiCraftRequest, ChestPullElseRecursive) {
 
 TEST(AudioToastCues, CircleBacklashIsACaptionNotAToast) { // (#4024)
     UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Tome_Load()) << "resources/data/aspects.txt";
+    ASSERT_TRUE(Transmute_Load()) << "resources/data/transmute.txt";
     const MagicPlayerState magic = LocalSession().magic;
     const float health = LocalSession().survival.health;
     const Container saved = container;
