@@ -10,6 +10,7 @@
 #include "decor.h"
 #include "contraption.h"
 #include "translucent.h"
+#include "uniformcache.h"
 #include "profiler.h" // (#3564) the plot remesh / section build zones
 #include "world.h" // (#3405) WorldJobs(): the shared worker pool the micro meshes are built on
 #include "frustum.h" // (#3564) Frustum::sphereVisible, the plot-section cull
@@ -97,6 +98,8 @@ constexpr const char* kPartSaveNames[] = {
     "Brace", // (#3244 P4)
     "Board", // (#3244)
     "LaunchPad", // (#4326) appended
+    "StationHabitat", "StationStorage", "StationPower", "DockingPort", // (#1275) appended
+    "TreeFarm", // (#4325) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -219,6 +222,9 @@ const char* PartName(PartType t) {
         case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
         case PartType::ValleyRoof: return "valley roof"; // (#3727)
         case PartType::LaunchPad: return "launch pad"; // (#4326)
+        case PartType::StationHabitat: return "station habitat"; case PartType::StationStorage: return "station storage"; // (#1275)
+        case PartType::StationPower: return "station power"; case PartType::DockingPort: return "docking port"; // (#1275)
+        case PartType::TreeFarm: return "tree farm"; // (#4325)
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -313,6 +319,7 @@ const char* PartMachineName(PartType t) {
         case PartType::Lathe: return "lathe"; case PartType::Wiremill: return "wiremill"; // (#1614)
         case PartType::TripHammer: return "trip_hammer"; case PartType::Mixer: return "mixer"; case PartType::RotarySieve: return "rotary_sieve"; case PartType::RotaryPump: return "rotary_pump"; // (#1734)
         case PartType::BoreholeRig: return "borehole_rig"; case PartType::LvBoreholeRig: return "lv_borehole_rig"; // (#2071)
+        case PartType::TreeFarm: return "tree_farm"; // (#4325)
         case PartType::FusionReactor: return "fusion_reactor";
         case PartType::MassDriver: return "mass_driver";
         case PartType::Millstone: return "millstone"; // (#1269) rotation-driven
@@ -354,6 +361,8 @@ const char* PartCostItem(PartType t) {
         case PartType::Hatch: return "hatch"; case PartType::Airlock: return "airlock"; // (#1275) placed from the hand
         case PartType::Piston: return "piston"; // (#3839)
         case PartType::LaunchPad: return "launch_pad"; // (#4326) placed from the hand
+        case PartType::StationHabitat: return "station_habitat"; case PartType::StationStorage: return "station_storage"; // (#1275)
+        case PartType::StationPower: return "station_power"; case PartType::DockingPort: return "docking_port"; // (#1275)
         case PartType::Table: return "table"; case PartType::Shelf: return "shelf"; case PartType::Bench: return "bench"; case PartType::Seat: return "seat"; // (#3775)
         case PartType::ClaimBanner: return "claim_banner"; case PartType::ClaimBanner2: return "bronze_claim_banner"; // (#343)
         case PartType::ClaimBanner3: return "steel_claim_banner"; case PartType::ClaimBanner4: return "titanium_claim_banner";
@@ -515,6 +524,8 @@ static Color PartColor(PartType t) {
         case PartType::Hatch: return { 150, 156, 164, 255 }; case PartType::Airlock: return { 196, 150, 70, 255 }; // (#1275) pale steel; amber-marked
         case PartType::Piston: return { 150, 152, 160, 255 }; // (#3839) steel grey
         case PartType::LaunchPad: return { 120, 122, 130, 255 }; // (#4326) GUESS dark steel
+        case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
+        case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 150, 165, 185, 255 }; // (#1275) GUESS
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -613,6 +624,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Lever: return PatMetal; // (#1641 slice 2c)
         case PartType::Shrine: return PatStone; // (#2402)
         case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::LaunchPad: return PatMetal; // (#1275, #3839, #4326)
+        case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort: return PatMetal; // (#1275)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
@@ -683,12 +695,14 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
             break;
         }
         case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch: // (#1429) one cell each
+        case PartType::DockingPort: // (#1275)
             out.push_back({ { 0, 0, 0 }, full });
             break;
         case PartType::Block: case PartType::Chest: case PartType::Generator: case PartType::Furnace: case PartType::Macerator: case PartType::Battery:
         case PartType::Kiln: case PartType::CokeOven: case PartType::BlastFurnace: case PartType::Boiler:
         case PartType::ForgeHammer: case PartType::AlloySmelter: case PartType::SteamMacerator:
         case PartType::RocketEngine: case PartType::FuelTank: case PartType::Cockpit: case PartType::Cabin: case PartType::StationCore:
+        case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: // (#1275) sealed 1 m cubes (2x2x2 cells, like Cabin)
         case PartType::OreWasher: case PartType::Centrifuge: case PartType::WaterPump: case PartType::MvGenerator: case PartType::Electrolyzer:
         case PartType::ChemicalReactor: case PartType::Miner: case PartType::HvGenerator: case PartType::ArcFurnace: case PartType::Refinery:
         case PartType::PrecisionAssembler: case PartType::FusionReactor: case PartType::MassDriver: case PartType::HandPump: case PartType::Meteorite:
@@ -704,6 +718,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::LvAssembler: // (#1271 L6c)
         case PartType::Compressor: case PartType::Cutter: // (#1427 L7e)
         case PartType::BoreholeRig: case PartType::LvBoreholeRig: // (#2071)
+        case PartType::TreeFarm: // (#4325)
         case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: // (#1271 L3)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
@@ -998,16 +1013,35 @@ static Int3 SectionOf(Int3 c) {
     return { fd(c.x), fd(c.y), fd(c.z) };
 }
 
+Int3 Plot_RegionOf(Int3 s) {
+    auto fd = [](int a) { return a >= 0 ? a / kRegionSections : -((-a + kRegionSections - 1) / kRegionSections); };
+    return { fd(s.x), fd(s.y), fd(s.z) };
+}
+Int3 Plot_RegionOfCell(Int3 c) { return Plot_RegionOf(SectionOf(c)); }
+
 int Plot::place(const Part& p) {
     if (!canPlace(p)) return -1;
+    const int idx = (int)parts.size();
+    parts.push_back({ PartType::Count, { 0, 0, 0 }, 0, 0 });
+    restore(idx, p);
+    return idx;
+}
+
+bool Plot::restore(int idx, const Part& p) {
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p)) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
-    const int idx = (int)parts.size();
     ++version; // (#3652) before the touches: ring entries carry the new version
-    parts.push_back(p);
+    parts[idx] = p;
     for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); sections[SectionOf(c.first)].cells.push_back(c.first); changedCells.push_back(c.first); growBox(c.first); }
     ++livePartCount;
-    return idx;
+    return true;
+}
+
+bool Plot::putAt(int idx, const Part& p) {
+    if (idx < 0 || !canPlace(p)) return false;
+    if (idx >= (int)parts.size()) parts.resize((size_t)idx + 1, Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
+    return restore(idx, p);
 }
 
 int Plot::placeFree(const Part& p, const FreeXform& x) {
@@ -1941,7 +1975,8 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
                     rlEnableShader(sh.id);
                     Translucent_BindOnce(bind, sh);
                     const int on = 1, off = 0;
-                    const int loc = GetShaderLocation(sh, "translucent");
+                    static UniformLocs<1> cache; // (#4854)
+                    const int loc = cache.get(sh, { "translucent" })[0];
                     SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
                     DrawMesh(glass, material, model);
                     SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
@@ -3054,8 +3089,8 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
-    EXPECT_EQ((int)PartType::LaunchPad, (int)PartType::Count - 1);
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 15);
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#1275)
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 20);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
@@ -3274,7 +3309,7 @@ TEST(PartPiston, PistonHasItemAndRecipe) {
 }
 
 TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
-    EXPECT_EQ((int)PartType::LaunchPad, (int)PartType::Count - 1); // (#4326)
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#4326, #1275)
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
     EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
@@ -3288,9 +3323,37 @@ TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
     ASSERT_EQ(cells.size(), 1u);
 }
 
+TEST(StationParts, HabitatStoragePowerDockingPortRegistered) {
+    UnitTest::EnsureItemDB();
+    struct Row { PartType t; const char* save; const char* item; } rows[] = {
+        { PartType::StationHabitat, "StationHabitat", "station_habitat" }, { PartType::StationStorage, "StationStorage", "station_storage" },
+        { PartType::StationPower, "StationPower", "station_power" }, { PartType::DockingPort, "DockingPort", "docking_port" } };
+    for (const Row& r : rows) {
+        EXPECT_EQ(PartFromSaveName(r.save), r.t) << r.save;
+        EXPECT_STREQ(PartSaveName(r.t), r.save);
+        EXPECT_STREQ(PartCostItem(r.t), r.item);
+        EXPECT_NE(itemDB.find(r.item), nullptr) << "no item " << r.item;
+        bool rec = false;
+        for (const Recipe& rc : itemDB.recipes()) rec |= (rc.output == r.item);
+        EXPECT_TRUE(rec) << "no recipe " << r.item;
+        Plot pl;
+        const int i = pl.place({ r.t, { 0, 0, 0 }, 0, 0 });
+        EXPECT_GE(i, 0) << r.save;
+    }
+}
+TEST(StationParts, DockingPortSocketBitSurvivesPlace) {
+    Plot pl;
+    const int open = pl.place({ PartType::DockingPort, { 0, 0, 0 }, 0, 1 });
+    const int capped = pl.place({ PartType::DockingPort, { 4, 0, 0 }, 0, 0 });
+    ASSERT_GE(open, 0);
+    ASSERT_GE(capped, 0);
+    EXPECT_EQ(pl.parts[open].material & 1, 1);
+    EXPECT_EQ(pl.parts[capped].material & 1, 0);
+}
+
 TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Seat + 1); // (#3727)
-    EXPECT_EQ((int)PartType::LaunchPad, (int)PartType::Count - 1); // (#4326)
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#4326, #1275)
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
@@ -3771,10 +3834,10 @@ TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
     auto pl = std::make_unique<Plot>();
     pl->id = 4242; // unique: the contraption registry is global
     ASSERT_GE(pl->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
-    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
+    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, 1 }, 0, 0 }), 1);
     pl->parts[0].tint = 5;
     Contraption c;
-    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, { 2 }, c)) << "a piston with a block behind it";
+    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, c)) << "a piston with a block in front";
     PlotSet set;
     set.plots.push_back(std::move(pl));
     const int before = Contraption_CountFor(set, 77);
@@ -3790,7 +3853,7 @@ TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
     char line[256] = {};
     ASSERT_NE(fgets(line, sizeof line, f), nullptr);
     EXPECT_STREQ(line, "sentinel\n") << "the load stops where the plot set ends";
-    EXPECT_EQ(Contraption_CountFor(back, 77), before + 1) << "the load registered the saved body";
+    EXPECT_EQ(Contraption_CountFor(back, 77), before) << "the load registered the saved drive (same key, once)";
     ASSERT_EQ(back.plots.size(), 1u);
     ASSERT_FALSE(back.plots[0]->parts.empty());
     EXPECT_EQ(back.plots[0]->parts[0].tint, 5);
@@ -3970,5 +4033,27 @@ TEST(PlotDecor, MicroBitBlocksPlaceAndMove) {
     EXPECT_EQ((int)x.ox, 4);
     EXPECT_EQ((int)x.oz, 4);
     EXPECT_EQ((int)x.yaw10, 900);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(Plot, RestoreAndPutAtKeepPartIndices) {
+    Plot pl;
+    ASSERT_EQ(pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_EQ(pl.place({ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 1);
+    ASSERT_EQ(pl.place({ PartType::Cube, { 2, 0, 0 }, 0, 0 }), 2);
+    const Part mid = pl.parts[1];
+    ASSERT_TRUE(pl.remove(1));
+    EXPECT_FALSE(pl.restore(0, mid)) << "a live slot";
+    EXPECT_FALSE(pl.restore(9, mid)) << "no such slot";
+    EXPECT_FALSE(pl.restore(1, { PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "blocked";
+    ASSERT_TRUE(pl.restore(1, mid));
+    EXPECT_EQ(pl.partAt({ 1, 0, 0 }), 1);
+    EXPECT_EQ(pl.partCount(), 3);
+    Plot empty;
+    ASSERT_TRUE(empty.putAt(4, mid));
+    EXPECT_EQ(empty.parts.size(), 5u);
+    EXPECT_EQ(empty.partAt({ 1, 0, 0 }), 4);
+    EXPECT_EQ(empty.partCount(), 1);
 }
 #endif

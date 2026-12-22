@@ -22,7 +22,7 @@ staging ad073a5b, checked 2026-12-14. Children #1292, #1293, #1294 and #1245 are
 - Slider: the per-bus volume rows in menus.cpp.
 
 ## Gaps
-- Without phonon there is no occlusion or reverb (the step 2 fallback, by design); the own rays run only inside iplSimulator.
+- Without phonon there is no reverb (the step 2 fallback, by design). Occlusion without Steam Audio's simulation is the mixer's own ray per voice (`VoiceOcclusion`, audio.cpp, #1020); RAYLIBGAME_AUDIO_OCCLUSION=0 turns both off.
 - `Music_Status()` (music.h) has no caller: the music debug string is never shown.
 - Danger is fed only from creature threat (creaturesounds.cpp); player damage or combat does not raise it.
 - #1319 (a smaller phonon; phonon.dll is 53 MB): open, blocked on an out-of-repo build.
