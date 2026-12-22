@@ -151,7 +151,8 @@ SCENARIO("net/craft-chests") {
             return false;
         }
         c.eq("the host made the plate", Host_InventoryAmount(S.cl.welcome.session, "iron_plate"), 1);
-        c.eq("the crafter's ingot paid for it", (double)S.inv.count("iron_ingot"), 0);
+        // The host's inventory: Host_TestGive sends no delta, so the client's copy never held the first ingot.
+        c.eq("the crafter's ingot paid for it", Host_InventoryAmount(S.cl.welcome.session, "iron_ingot"), 0);
         c.eq("the near chest is emptied", (double)ChestIngot(S.body, S.plotId, S.chest), 0);
         S.sent = false;
         return true;
@@ -165,7 +166,7 @@ SCENARIO("net/craft-chests") {
             if (!c.check("the crafter's feet are known on the host", FeetOn(c, feet))) return true;
             const Vector3 up = Vector3Normalize(feet);
             const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
-            const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(up, Vector3Length(feet)), Vector3Scale(east, kFarMetres / c.field->radius)));
+            const Vector3 at = Vector3Normalize(Vector3Add(up, Vector3Scale(east, kFarMetres / c.field->radius))); // (an angle: unit up + metres over radius)
             const Vector3 ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f); // (m above the field)
             if (!ChestAt(c, *c.body, ground, S.farPlot, S.farChest)) { c.fail("no chest laid 20 m off"); return true; }
             Factory::Sync(c.world);
