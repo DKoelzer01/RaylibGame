@@ -3563,11 +3563,13 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
     const RiverNetwork* net = f.rivers();
     ASSERT_NE(net, nullptr);
     std::vector<int> ids;
-    net->forEachLink([&](const RiverNetwork::Link& l) {
+    for (int q = 0; q < 4000000; ++q) { // a Fibonacci lattice, about 100 m apart
+        const float y = 1.0f - 2.0f * (q + 0.5f) / 4000000.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y));
+        const float a = (float)std::fmod(q * 2.399963229728653, 6.283185307179586);
         float level, outside; int id = -1;
-        const Vector3 d = Vector3Normalize(l.a);
-        if (l.inLake && net->lakeAt(d, level, outside, id) && outside <= 0.0f) ids.push_back(id);
-    });
+        if (net->lakeAt({ rr * cosf(a), y, rr * sinf(a) }, level, outside, id) && outside <= 0.0f) ids.push_back(id);
+    }
+    std::printf("SEED42 lake samples %zu, lake cells %d, cell %.0f m\n", ids.size(), net->stats().lakeCells, net->cellSize());
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     std::vector<int> deep;
@@ -3575,7 +3577,7 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
     // the biggest first; the first whose real ground lies over 8 m under its level somewhere
     std::sort(deep.begin(), deep.end(), [&](int a, int b) { return net->lakeInfo(a).cells != net->lakeInfo(b).cells ?
                                                                   net->lakeInfo(a).cells > net->lakeInfo(b).cells : a < b; });
-    std::printf("SEED42 lakes with a river link in them: %zu, over 8 m deep: %zu\n", ids.size(), deep.size());
+    std::printf("SEED42 lakes found: %zu, over 8 m deep: %zu\n", ids.size(), deep.size());
     const float R = f.radius;
     auto off = [R](Vector3 d, Vector3 t, float m) { return Vector3Normalize(Vector3Add(d, Vector3Scale(t, m / R))); };
     Vector3 mid{}, e{}, n{};
