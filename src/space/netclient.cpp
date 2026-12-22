@@ -237,6 +237,13 @@ namespace {
             }
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
             case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) { c.chat.push_back(m); if (c.chat.size() > 64) c.chat.pop_front(); } return; } // (#326)
+            case NetMsg::VoiceChat: { // (#3134) a nearby player's voice frame
+                MsgVoiceChat m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                ++c.voiceMsgs;
+                c.voice.push_back(std::move(m)); if (c.voice.size() > 64) c.voice.pop_front();
+                return;
+            }
             case NetMsg::Roster: {
                 MsgRoster ro;
                 if (c.state != NetClient::State::Joined || !NetRead(r, ro)) return;
@@ -900,6 +907,26 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
             const DVec3 d = c.history.front().local - c.own.local;
             c.lastError = d.length();
             if (GetTime() >= c.respawnGraceUntil) c.worstError = std::max(c.worstError, c.lastError); // (#828: not around a death's respawn)
+            if (c.lastError > kBigCorrection && !c.bigCorrectionLogged) { // (#797)
+                c.bigCorrectionLogged = true;
+                const DVec3 mine = c.history.front().local;
+                // The predicted step nearest to where the host has us: a host copy that is only late or early matches one.
+                uint32_t nearTick = c.history.front().tick; double nearDist = c.lastError;
+                for (const NetPredicted& h : c.history) {
+                    const double e = (h.local - c.own.local).length();
+                    if (e < nearDist) { nearDist = e; nearTick = h.tick; }
+                }
+                printf("join: big correction (#797): %.3f m at ackInput %u (server tick %u, client tick %u, %zu unacked, body %llu, flags %u, respawn grace %d)\n",
+                       c.lastError, c.own.ackInput, c.own.tick, c.tick, c.history.size() - 1, (unsigned long long)c.own.body,
+                       (unsigned)c.own.flags, (int)(GetTime() < c.respawnGraceUntil));
+                printf("join: big correction (#797): predicted %.3f %.3f %.3f, host %.3f %.3f %.3f; nearest unacked prediction to host: tick %u at %.3f m\n",
+                       mine.x, mine.y, mine.z, c.own.local.x, c.own.local.y, c.own.local.z, nearTick, nearDist);
+                printf("join: big correction (#797): previous ack %u (server tick %u): predicted %.3f %.3f %.3f, host %.3f %.3f %.3f\n",
+                       c.prevAckInput, c.prevAckTick, c.prevAckPredicted.x, c.prevAckPredicted.y, c.prevAckPredicted.z,
+                       c.prevAckHost.x, c.prevAckHost.y, c.prevAckHost.z);
+                fflush(stdout);
+            }
+            c.prevAckInput = c.own.ackInput; c.prevAckTick = c.own.tick; c.prevAckHost = c.own.local; c.prevAckPredicted = c.history.front().local;
             c.history.pop_front(); // acknowledged
             if (c.lastError > kReconcileError) {
                 ++c.corrections;
@@ -1117,6 +1144,13 @@ uint32_t NetClient_RequestMicro(NetClient& c, const Planetoid& body, const Plot&
     q.seq = ++c.partSeq; q.op = NetPartOp::Micro; q.body = body.netId; q.plot = plot.id; q.micro = m;
     SendMsg(c, q);
     return q.seq;
+}
+
+bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t talk) { // (#3134)
+    if (c.state != NetClient::State::Joined || !c.conn || !opus || len <= 0 || (size_t)len > kNetVoiceOpusMax || talk > kNetVoiceEnd) return false;
+    NetWriter w; NetWrite(w, MsgVoiceChat{ 0, ++c.voiceSeq, talk, std::vector<uint8_t>(opus, opus + len) });
+    Net_Send(c.conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+    return true;
 }
 
 void NetClient_SendChat(NetClient& c, const std::string& text) {
