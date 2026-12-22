@@ -2197,10 +2197,10 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
         // Inside the walls only, as BuildSite cuts a pool build (SiteInteriorRects): elsewhere in the parts' bounds (under the
         // eaves, an L plan's empty corner) the hill is left as a batter.
-        const int w = hi.x - lo.x + 1, h = hi.z - lo.z + 1;
-        std::vector<uint8_t> wall((size_t)w * (size_t)h, 0);
-        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) if (c.first.y == lo.y || c.first.y == lo.y + 1) wall[(size_t)(c.first.x - lo.x) + (size_t)(c.first.z - lo.z) * w] = 1; }
-        const std::vector<SiteRect> rooms = SiteInteriorRects(wall, w, h);
+        const int roomW = hi.x - lo.x + 1, roomD = hi.z - lo.z + 1;
+        std::vector<uint8_t> wall((size_t)roomW * (size_t)roomD, 0);
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) if (c.first.y == lo.y || c.first.y == lo.y + 1) wall[(size_t)(c.first.x - lo.x) + (size_t)(c.first.z - lo.z) * roomW] = 1; }
+        const std::vector<SiteRect> rooms = SiteInteriorRects(wall, roomW, roomD);
         for (const SiteRect& q : rooms)
             for (int x = lo.x + q.x0; x <= lo.x + q.x1; ++x)
                 for (int z = lo.z + q.z0; z <= lo.z + q.z1; ++z)
