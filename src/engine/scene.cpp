@@ -1256,6 +1256,32 @@ void Scene::drawScene(int gamestate) {
             ctx.waterHandLoc = Lw.hfMode;
         };
         prepareWater();
+        static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
+        // The water's copy of the opaque scene as drawn so far (colour and depth, with this view's matrix): resolves it, binds it
+        // and sets ssrOn for both water programs, off when `want` is false or there is no copy.
+        auto bindWaterCopy = [&](bool want) {
+            unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
+            const bool ssr = want && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
+            const int on = ssr ? 1 : 0;
+            if (ssr) {
+                rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
+                rlActiveTextureSlot(17); rlEnableTexture(sd);
+                rlActiveTextureSlot(0);
+            }
+            for (Shader* s : { &water.shader, &waterSurface.shader }) { // the height surface's program too, when loaded (#3451)
+                if (s->id == 0) continue;
+                Shader& ws = *s;
+                WaterLocs& L = WaterLocsFor(ws);
+                if (UniformGateSet(L.vSsrOn, on)) SetShaderValue(ws, L.ssrOn, &on, SHADER_UNIFORM_INT);
+                if (!ssr) continue;
+                const int u13 = 16, u14 = 17;
+                const float size[2] = { (float)sw, (float)sh };
+                SetShaderValue(ws, L.ssrColor, &u13, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, L.ssrDepth, &u14, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, L.ssrSize, size, SHADER_UNIFORM_VEC2);
+                SetShaderValueMatrix(ws, L.ssrViewProj, MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
+            }
+        };
         if (!farBodies.empty() || farExtra) {
             if (!revZ) {
                 EndMode3D();
@@ -1265,6 +1291,16 @@ void Scene::drawScene(int gamestate) {
             const Frustum farFrustum = Frustum::fromViewProj(MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
             ctx.frustum = &farFrustum;
             for (Object* o : farBodies) o->draw(ctx);
+            // (#5415) The far sea reads its thickness from the depth copy: copy this frame's far terrain first. The texture left
+            // from the last frame is normally its end-of-frame depth resolve (Hi-Z, on by default), which holds the sea's own
+            // depth: stale by a frame, so the sea over a shallow bed changed from frame to frame. Only when a far body will draw
+            // water (drawTransparent's early returns): the resolve is two full-size blits.
+            const bool farSea = std::any_of(farBodies.begin(), farBodies.end(), [&](const Object* o) {
+                const Planetoid* p = dynamic_cast<const Planetoid*>(o);
+                return p && p->isActive && !p->useFarSphere(ctx)
+                    && std::any_of(p->drawList.begin(), p->drawList.end(), [](const Chunk* c) { return c->waterMesh.vaoId != 0 && !c->fadeOut; });
+            });
+            if (farSea) bindWaterCopy(ssrAllowed && revZ);
             BeginWaterStencil(); // the sea too (a planet seen from orbit is a far body)
             rlDisableBackfaceCulling();
             for (Object* o : farBodies) o->drawTransparent(ctx);
@@ -1439,10 +1475,6 @@ void Scene::drawScene(int gamestate) {
         // matrix; the water shader marches its reflected ray through the depth and falls back to the sky. Reverse-Z only
         // (the resolve targets exist there). RAYLIBGAME_WATER_SSR=0: off.
         {
-            static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
-            unsigned sc = 0, sd = 0; int sw = 0, sh = 0;
-            const bool ssr = ssrAllowed && revZ && SceneTarget_ResolveOpaque(sc, sd, sw, sh);
-            const int on = ssr ? 1 : 0;
             // (#3446) Opacity and tint from the water's thickness (the depth copy here, else the vertex depth). Same switch as the
             // mesher's depth floor (voxel.cpp): RAYLIBGAME_WATER_THICKNESS=0 is the old shading.
             static const bool thicknessAllowed = !(getenv("RAYLIBGAME_WATER_THICKNESS") && getenv("RAYLIBGAME_WATER_THICKNESS")[0] == '0');
@@ -1455,27 +1487,15 @@ void Scene::drawScene(int gamestate) {
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
-            if (ssr) {
-                rlActiveTextureSlot(16); rlEnableTexture(sc); // units 16-17: 13-14 are the local lights (locallights.cpp), 15 the haze LUT
-                rlActiveTextureSlot(17); rlEnableTexture(sd);
-                rlActiveTextureSlot(0);
-            }
+            bindWaterCopy(ssrAllowed && revZ);
             for (Shader* s : { &water.shader, &waterSurface.shader }) { // the height surface's program too, when loaded (#3451)
                 if (s->id == 0) continue;
                 Shader& ws = *s;
                 WaterLocs& L = WaterLocsFor(ws);
-                if (UniformGateSet(L.vSsrOn, on)) SetShaderValue(ws, L.ssrOn, &on, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFarCalm, farCalm)) SetShaderValue(ws, L.farCalm, &farCalm, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vThickOn, thickOn)) SetShaderValue(ws, L.thickOn, &thickOn, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFilmDrape, filmDrape)) SetShaderValue(ws, L.filmDrape, &filmDrape, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vCausticsOn, causticsOn)) SetShaderValue(ws, L.causticsOn, &causticsOn, SHADER_UNIFORM_INT);
-                if (!ssr) continue;
-                const int u13 = 16, u14 = 17;
-                const float size[2] = { (float)sw, (float)sh };
-                SetShaderValue(ws, L.ssrColor, &u13, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, L.ssrDepth, &u14, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, L.ssrSize, size, SHADER_UNIFORM_VEC2);
-                SetShaderValueMatrix(ws, L.ssrViewProj, MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
             }
         }
         // Transparent pass (sea surfaces) after everything opaque. Depth writes stay on: where LOD
