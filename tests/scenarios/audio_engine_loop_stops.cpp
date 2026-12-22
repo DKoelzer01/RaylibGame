@@ -21,7 +21,7 @@ extern int gameState; // main.cpp: 1 play, 2 the pause menu
 
 namespace {
 constexpr uint64_t kThrustKey = 1ull << (int)Act::Forward;
-constexpr double kHold = 0.5; // s of play before each look
+constexpr double kHold = 0.5; // s before each look
 
 // A small rocket (engine on four legs, a tank, guidance, cockpit) 14 m from the start, fuelled and boarded.
 bool BuildAndBoard(ScenarioCtx& c) {
@@ -44,9 +44,13 @@ bool BuildAndBoard(ScenarioCtx& c) {
     return ok && Rocket_Board(c.world, p, *plot);
 }
 
-// After kHold s: the craft's loop is (or is not) being asked to play.
+// kHold s into the step. Sim time stands still in the pause and main menus: there, wall seconds (the game still runs a
+// frame at a time, and asks the loops each frame).
+bool Held(ScenarioCtx& c) { return (gameState == 1 ? c.t : c.wall) >= kHold; }
+
+// Then: the craft's loop is (or is not) being asked to play.
 bool Expect(ScenarioCtx& c, SpaceEngine engine, bool playing, const char* when) {
-    if (c.t < kHold) return false;
+    if (!Held(c)) return false;
     const char* craft = engine == SpaceEngine::Ship ? "ship" : "rocket";
     c.check(TextFormat("%s loop %s: %s", craft, playing ? "playing" : "stopped", when),
             SpaceSound_EngineAsked(engine).playing == playing);
@@ -115,6 +119,7 @@ SCENARIO("audio/engine-loop-stops") {
     });
     s.step("rocket: pause", 30.0, [](ScenarioCtx& c) {
         gameState = 2;
+        c.waitingForWall("the pause menu");
         return Expect(c, SpaceEngine::Rocket, false, "offline pause while burning");
     });
     s.step("rocket: back to play", 30.0, [](ScenarioCtx& c) {
@@ -127,11 +132,8 @@ SCENARIO("audio/engine-loop-stops") {
         return true;
     });
     s.step("the world is gone", 60.0, [](ScenarioCtx& c) {
-        static double since = -1.0;
-        c.waitingFor("Save & Quit to unload the world");
-        if (gameState != 0 || c.body) return false;
-        if (since < 0.0) since = c.t;
-        if (c.t - since < kHold) return false;
+        c.waitingForWall("Save & Quit to unload the world");
+        if (gameState != 0 || c.body || !Held(c)) return false;
         c.check("rocket loop stopped: world left while burning", !SpaceSound_EngineAsked(SpaceEngine::Rocket).playing);
         c.check("ship loop stopped: world left", !SpaceSound_EngineAsked(SpaceEngine::Ship).playing);
         return true;
