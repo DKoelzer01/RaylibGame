@@ -3,7 +3,7 @@
 Design plan, 2026-12-18, verified against staging 9a41a1ce.
 
 ## Built (2026-12-21)
-The cap and entry point (`Research_Boost`, saved `boosted` lines), cache boosts through it, the insight pool drawing into queued nodes (`Research_AddInsight`, pool at most 10 units), and the kill and magic-study producers. Differs from slice 2: no per-day cap (the pool and per-node caps bound it), and a joined player's studies give nothing (studies run on their client). Left: a per-day cap, a Research-tab line, civ deeds.
+The cap and entry point (`Research_Boost`, saved `boosted` lines), cache boosts through it, the insight pool drawing into queued nodes (`Research_AddInsight`, pool at most 10 units), and the kill and magic-study producers. Differs from slice 2: no per-day cap (the pool and per-node caps bound it), and a joined player's studies give nothing yet (the host counts them since #5327 but adds no insight for them). Left: a per-day cap, a Research-tab line, civ deeds.
 
 ## What existed before (verified)
 - `ResearchState::insight` (src/space/research.h:46) is the pool: saved, merged with max on join (research.cpp:224). No code adds to it and none spends it; only tests write it. The #3666 claim is confirmed.
