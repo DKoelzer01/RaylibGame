@@ -8,6 +8,7 @@
 // Units: ml (1 L = 1000 ml; 1 bucket = 1 m^3 = 1000 L).
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "conduit.h"
@@ -18,6 +19,7 @@ constexpr int64_t kPipeTankCellMl = 1000; // ml per 1x1 cell (1 L)
 struct PipeTankNetwork {
     std::vector<int> runIds; // ascending
     PipeTank tank;           // capacity = sum of its runs' capacities
+    int64_t residue = 0;     // the exchange remainder, 1/255 ml (below); part of the network's content
 };
 
 // ceil(length_slots/8) * size * size * kPipeTankCellMl (#3682 formula)
@@ -64,9 +66,22 @@ int64_t PipeTankNet_ExchangeTick(PipeTank& tank, int fluid, int64_t& residue, co
 
 // Rebuild after a layout change: each old network's fluid and amount carry to the new networks holding its runs; one
 // spanning several splits by run-count weights (PipeTank_Split, destinations ascending), zero drift. Capacities
-// recompute from the runs; merged amounts sum (PipeTank_Join); an old network with all runs removed carries
-// nothing. The caller must have enforced PipeTankNet_JoinOk before merging: differing fluids never reach here.
-// refusedJoins (nullable) counts merges PipeTank_Join refused: a safety net, never expected non-zero.
+// recompute from the runs; merged amounts sum; an old network with all runs removed carries nothing. The caller must
+// have asked PipeTankNet_PlaceOk before placing a run that merges networks: differing fluids never reach here.
+// refusedJoins (nullable) counts merges refused for differing fluids: a safety net, never expected non-zero.
 std::vector<PipeTankNetwork> PipeTankNet_Rebuild(const std::vector<PipeTankNetwork>& old, const std::vector<ConduitRun>& runs, int* refusedJoins = nullptr);
+// Residue: a split gives all of it to the part that gets the amount's remainder; a merge sums it and carries whole ml
+// while there is room. A drained network (amount and residue 0) has no kind here (decision 6).
+
+// Placement refusal: false when adding `candidate` (an id unused in `runs`) would join networks holding different fluids.
+bool PipeTankNet_PlaceOk(const std::vector<PipeTankNetwork>& nets, const std::vector<ConduitRun>& runs, const ConduitRun& candidate);
+
+// Save lines, one per network with content: "pipetank <minRunId> <fluid> <amountMl> <residue>\n". No save file
+// writes or reads them yet.
+std::string PipeTankNet_SaveLines(const std::vector<PipeTankNetwork>& nets);
+// Adds a saved line's content to the network holding that run id (nets as built from the loaded runs). False, nets
+// unchanged: not a pipetank line, bad values, no such run, or a network that already has content. Amounts over
+// capacity (a shrunk network) are kept.
+bool PipeTankNet_LoadLine(std::vector<PipeTankNetwork>& nets, const char* line);
 
 #endif // PIPETANKNET_H
