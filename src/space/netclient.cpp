@@ -601,6 +601,7 @@ namespace {
             case NetMsg::CaravanState: { // (#3781) the host's visiting caravan: a client mirrors it (a host in this process has the real one)
                 MsgCaravanState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 ++c.caravanMsgs;
+                c.lastCaravan = t;
                 if (gNetRole == NetRole::Client) Caravan_ApplyMirror(t);
                 return;
             }
@@ -716,6 +717,7 @@ namespace {
                 std::vector<GraveInfo> list;
                 for (const auto& e : g.graves) { GraveInfo gi{ e.id, e.body, e.local, e.owner, e.name, e.style, e.diedAt }; gi.dropped = e.dropped; gi.items = e.items; list.push_back(std::move(gi)); }
                 c.lastGraves = (int)list.size();
+                c.graveEntries += c.lastGraves;
                 if (gNetRole == NetRole::Client) Combat_SetGraveMirror(list, c.name); // (a host in this process has the real list)
                 return;
             }
