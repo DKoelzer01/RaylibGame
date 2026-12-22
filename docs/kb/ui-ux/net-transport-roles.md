@@ -4,7 +4,7 @@ title: Transport and roles - net.h, GameNetworkingSockets, ENABLE_GNS, gNetRole
 kind: subsystem
 area: ui-ux
 topics: [multiplayer, netcode, transport]
-sources: [src/engine/net.h, src/engine/net.cpp, CMakeLists.txt, "docs/notes/architecture.md#Multiplayer", "#310"]
+sources: [src/engine/net.h, src/engine/net.cpp, CMakeLists.txt, "docs/notes/architecture.md#Multiplayer", "#310", "src/engine/net.cpp:Net_LaneForMsg", "#4758"]
 paths: [src/engine/net.h, src/engine/net.cpp, CMakeLists.txt, tools/build_gns.sh]
 confidence: code-verified
 supersedes: []
@@ -17,7 +17,9 @@ status: draft
 
 **Bad network for tests:** `Net_SetFakeConditions(lagMs, lossPercent)` and `Net_SetConditions(NetConditions{lagMs, jitterMs, lossPct, reorderPct, seed})`; env `RAYLIBGAME_NET_SEED` seeds it (`ui-ux.switch-net-test-env`). Scenarios `net/creative-fly-lag` and `net/late-join-lag` use these.
 
-**Diagnostics:** `Net_SendFailureSummary` (#1836: refused sends counted per type and result; unit test `Net.RefusedSendsAreCountedPerTypeAndResult`), `Net_Traffic`.
+**Diagnostics:** `Net_SendFailureSummary` (#1836: refused sends counted per type and result; unit test `Net.RefusedSendsAreCountedPerTypeAndResult`), `Net_Traffic`. A net scenario needs no extra engine accessor for send counters: `Net_Traffic()` lists every connection seen (ids for `Net_PendingBytes(conn)` and `Net_QueueStatus(conn, out)`), and `Net_ReliableSendFailures()` / `Net_SendFailures()` are process-wide (all in `net.h`).
+
+**Lanes (#4758):** two send lanes per connection. `Net_SetLanes` (`net.cpp:OnStatus`, on Connected) calls `ConfigureConnectionLanes` with priorities 0 and 10 (larger is sent later). The pure helper `Net_LaneForMsg` puts `SyncIndex`, `SyncData`, `SyncDone` and `BakeData` on lane 1, everything else on lane 0; only order within one lane holds, so `SyncDone` shares the data's lane. A non-zero lane goes through `AllocateMessage` + `SendMessages` (`m_idxLane`), because `SendMessageToConnection` carries no lane. A new bulk message must be added to `Net_LaneForMsg`.
 
 **Messages** above the transport are plain byte buffers built by `src/engine/netproto.*` (`ui-ux.net-protocol`). Reliable is used for state changes; `PlayerState` goes unreliable at 30 Hz (`ui-ux.net-host-server`).
 

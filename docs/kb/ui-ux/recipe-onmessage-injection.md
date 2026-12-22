@@ -28,3 +28,6 @@ same split as ui-ux.gotcha-inprocess-clients (in-process clients fill mirrors, d
 `gNetRole` check; recording after it would silently never run in tests. The existing netclient unit tests
 (the damage-mirror EXPECTs and the rest) live in the `#ifdef RAYLIBGAME_UNIT_TESTS` blocks at the end of
 netclient.cpp — new netclient unit tests go there, not in tests/unit.
+
+**To test the apply side:** set `gNetRole = NetRole::Client` for the injection and restore it afterwards. Example: the
+`TreePlants` case counts `c.treePlantMsgs` before the role check and changes `gTreePlants` only after it.

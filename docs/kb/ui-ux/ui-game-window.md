@@ -17,6 +17,8 @@ status: reviewed
 
 **Early return:** `GameUI_Draw` runs `RecipeBook_Update()` and `RunCraftQueue()`, then returns at once when the window is closed (`if (!inventoryOpen)`). A panel that must draw without the window is called before that line and guards itself.
 
+**Free-cursor HUD interaction** (dragging widgets, a panel with a mouse) cannot be built in gameui.cpp alone: in `main.cpp` its open predicate must join both `wantLock` (frees the cursor) and `uiOpen` (stops game input and mouse look), and Esc needs a branch that leaves it. `Hud_ArrangeOn()` (#575) is the model.
+
 **Scale:** `GameUI_Scale()` is the interface size (setting `uiScale`, auto by screen height, #891); `GameUI_HudScale()` is half of it for the HUD outside the window (#925). Use these, never fixed pixel sizes.
 
 **Compass and minimap:** `Nav_DrawHUD` (src/space/navigation.cpp) draws both in one function: the compass first, then the minimap after the `settings.showMinimap` and `HasMap()` early returns, so a new minimap gate belongs below the compass. The readout caption in `GameUI_DrawHUD` follows `Nav_MinimapShown()` and hides itself when the minimap stops drawing. The minimap's size `kMiniSize` is fixed pixels, not scaled by `GameUI_HudScale()`.

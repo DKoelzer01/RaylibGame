@@ -23,7 +23,7 @@ A spell is a small graph of tokens, stored as text, compiled once into a finite 
 
 5. **Run** (`spellrun.h`, #2594): a pure interpreter with integer ticks (60 Hz) and one ordered event queue. It knows the world only through `SpellWorldApi` (Alive, Aim, Touch, Test, Apply, Refund...). Refund reasons `kRefundBranch = 1`, `kRefundMiss = 2`, `kRefundEnded = 3`.
 
-6. **Effects** (`spelleffects.h`): hooks by key. `SpellEffects_Register("damage", fn)`; `SpellEffects_Run` calls every handler whose key the token has. A new effect kind adds a key and a handler without touching the compiler or interpreter.
+6. **Effects** (`spelleffects.h`): hooks by key. `SpellEffects_Register("damage", fn)`; `SpellEffects_Run` calls every handler whose key the token has. A new effect kind adds a key and a handler without touching the compiler or interpreter. `conjure` (#5127) is marked by a valueless `conjure` key on an effect token, which the parser stores as `area = 1` (effect tokens never read `area`); the handler makes a timed mana field of the token's `kind` with `ConjuredField_Conjure`, and refuses claimed land or a nearby player or animal. The field's shell colour comes from `Magic_ShellTint(kind)` (`magic.cpp`, hooked through `ConjuredField_SetShellTint`): reuse it for kind colours.
 
 7. **Carriers that fly** (`spellcarriers.h`): a bolt is a shot of Lighting's projectile core (`projectiles.h`) flown as the `projectiles.txt` row the token names (`flies spell_bolt`; the orb flies `spell_orb` rows, #2901); clients fly a copy through the `CreatureFx` message, so a bolt has no message of its own. A burst hits everything in its radius, nearest first.
 

@@ -14,7 +14,7 @@ status: reviewed
 **Claims (`claims.h`, #343, #604)** belong to teams. A team claims land by placing a claim banner (four tiers: 100, 200, 400, 800 m across); breaking the banner unclaims. Ops keep `/claim` commands (radius `kClaimRadius = 50` m). A claim is an upright cylinder: a radius around a body-local centre, `kClaimHalfHeight = 128` m up and down.
 
 - Budget: `Claims_Budget` = 1 + 2 for each body the team has reached.
-- Decay: a claim lapses after `kClaimDecaySeconds` (14 days) with no member online.
+- Decay: a claim lapses after `kClaimDecaySeconds` (14 days) with no member online. `lastSeen` is wall time, so `Claims_LoadDone` measures the downtime at load (now minus the newest saved `lastSeen`) and `Claims_Update` shifts the loaded claims by it, so hours not hosted do not count (#3553). Graves (`ownerSeen`, `combat.cpp:Combat_UpdateGraveOwners`) use wall time with no such shift.
 - Inside another team's claim the server refuses terrain edits, placing or removing parts, opening chests and machines, felling, farmland, beds and animal actions. Allies (`Claims_SetAlly`) and ops are let through: `Claims_Allows`.
 - Lookup `Claims_At(body, local)`; `Claims_Make`; save lines through `Claims_Save` / `Claims_LoadLine`; `Claims_Version`.
 - Clients get a mirror (`ClaimView`) in the `Claims` message (`NetMsg` 41): `Claims_SetMirror`, `Claims_Mirror`, drawn by `Claims_DrawBorder`.
