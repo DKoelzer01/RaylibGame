@@ -17,6 +17,7 @@
 
 class Scene;
 class ManaField;
+class PlanetField;
 struct PlayerInput;
 
 struct MagicPlayerState {
@@ -54,6 +55,9 @@ float MagicSight_Flow(const ManaField& f, Vector3 local); // (#5300) the stronge
 // The player record's lines (magic_sight, magic_pool, magic_studied, magic_taint, ...).
 std::string MagicSight_SaveText(const MagicPlayerState& s);
 bool MagicSight_LoadLine(MagicPlayerState& s, const char* line);
+
+// (#5327) The study type of the rock at a body-local point ("rock:granite"), "" if none; the client and the server share it.
+std::string MagicSight_RockType(const PlanetField& pf, Vector3 local);
 
 // The game (the local player): the key, studying, the pool; the ribbons; the HUD.
 void MagicSight_Update(Scene& world, float dt, const PlayerInput& in);
