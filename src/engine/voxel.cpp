@@ -6249,6 +6249,39 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
 }
 
+// (#5334) The ground height S0's beds are made from, the same bits on every platform: 4096 columns of seed 42 at the game's
+// radius (the bake left out), 64 patches of 8 x 8 columns 1 m apart spread over the planet, their float bits and their
+// height in whole um. The hosted CI's Windows (w64devkit) and Linux legs both check the one golden. A hash per 8 patches
+// is printed, so a failing leg's log shows where the two part.
+TEST(Voxel, S0BedHeightsMatchOneGoldenOnEveryPlatform) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 60000.0f, false);
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](uint64_t u) { for (int b = 0; b < 8; ++b) h = (h ^ ((u >> (8 * b)) & 0xFF)) * 1099511628211ull; };
+    float lo = 1e30f, hi = -1e30f;
+    for (int q = 0; q < 64; ++q) {
+        const float y = 1.0f - 2.0f * (q + 0.5f) / 64.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)q;
+        const Vector3 dir = { rr * det::Cosf(a), y, rr * det::Sinf(a) };
+        const Vector3 e = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, dir)), n = Vector3CrossProduct(dir, e);
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 8; ++i) {
+                const Vector3 d = Vector3Normalize(Vector3Add(dir, Vector3Add(Vector3Scale(e, (float)i / f.radius), Vector3Scale(n, (float)j / f.radius))));
+                const float z = f.elevation(d);
+                uint32_t bits;
+                memcpy(&bits, &z, sizeof bits);
+                mix(bits);
+                mix((uint64_t)llround((double)z * 1e6));
+                lo = std::min(lo, z); hi = std::max(hi, z);
+            }
+        if (q % 8 == 7) printf("S0 bed probe, patches to %2d: %016llx\n", q, (unsigned long long)h);
+    }
+    PlanetField::tIgnoreBake = false;
+    printf("S0 bed probe: 4096 columns, %.3f to %.3f m\n", lo, hi);
+    EXPECT_GT(hi - lo, 100.0f) << "the patches should span real relief";
+    constexpr uint64_t kGolden = 0x385533238a7ecab8ull; // Linux GCC (sandbox)
+    EXPECT_EQ(h, kGolden) << std::hex << "(#5334) one CI leg only: the platforms' ground differs (compare the probe lines), so a client cannot make S0's beds itself; both: a deliberate terrain change, update the constant. got 0x" << h;
+}
+
 // (#4052) The bake pool is capped by the machine cap, never above it.
 // (#4285) Hermetic: save both vars, remove RAYLIBGAME_BAKE_THREADS (it outranks the cap), restore both after.
 TEST(Voxel, BakeThreadsHonoursCpuThreadsCap) {
