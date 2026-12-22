@@ -1,6 +1,6 @@
 ---
 id: ui-ux.recipe-host-object-placement
-title: Recipe: place host-side world objects where a net scenario's broadcast gates reach them
+title: "Recipe: place host-side world objects where a net scenario's broadcast gates reach them"
 kind: recipe
 area: ui-ux
 topics: ["multiplayer", "scenarios", "testing"]
@@ -17,7 +17,9 @@ In a `net/*` scenario the in-process game is the host and the extra `NetClient` 
 remote:
 
 1. Attach the scenario's player with `Host_PlayerLocal` (src/space/hostserver.h) and check its answer
-   carries the body's netId — pattern: tests/scenarios/net_torch_methane.cpp.
+   carries the body's netId — pattern: tests/scenarios/net_torch_methane.cpp. The position it returns is
+   already body-local: do not pass it through `toLocalD` again, or on a turning body the object lands far from
+   the player and the host's range gates silently skip it (tests/scenarios/net_craft_chests.cpp:FeetOn).
 2. Build on that body at the player's feet: a plot via `PlotSet::plotFor(feet, 0.0f, true)` — reach 0
    with create anchors a NEW plot at the feet (src/engine/plots.h) — then place the parts on it.
 3. The host sends each player the part lists of the plots within `kMachineRange` of their nearest body

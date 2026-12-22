@@ -1,12 +1,13 @@
 ---
 id: ui-ux.contract-cast-result
-title: MsgCastResult on the wire: who fills pos/steps
+title: "MsgCastResult on the wire: who fills pos/steps"
 kind: contract
 area: ui-ux
 topics: ["multiplayer", "spells", "netproto"]
-sources: ["src/engine/netproto.h:MsgCastResult", "src/space/hostserver.cpp:SendCastResults", "src/space/netclient.cpp:NetClient_Cast"]
-paths: ["src/engine/netproto.h", "src/space/hostserver.cpp", "src/space/netclient.cpp", "src/space/spellcastcore.cpp", "src/space/spelleditor.cpp"]
+sources: ["src/engine/netproto.h:MsgCastResult", "src/space/hostserver.cpp:SendCastResults", "src/space/netclient.cpp:NetClient_Cast", "src/space/magicsight.cpp:ClientDeck_Feed"]
+paths: ["src/engine/netproto.h", "src/space/hostserver.cpp", "src/space/netclient.cpp", "src/space/spellcastcore.cpp", "src/space/spelleditor.cpp", "src/space/magicsight.cpp"]
 confidence: code-verified
+supersedes: []
 verified: 2026-12-13 59939ba6 UI/UX
 status: draft
 ---
@@ -23,5 +24,7 @@ status: draft
 - Results land in `NetClient::castResults` (netclient.h), a deque bounded in place (the NetMsg::CastResult case in netclient.cpp pops the oldest past its cap), plus `lastCastResult`, the newest.
 
 **Deck reconstruction:** a client that mirrors the deck must replicate `Deck_Finish` (spelldeck.h): noMana leaves pos unchanged with a retry delay; a cast or a fizzle does ++pos, wrapping to 0 at the step count and waiting the longer of the deck's delay and recharge.
+
+The client's mirror is `ClientDeck` in src/space/magicsight.cpp: `ClientCastUpdate` records seq, slot, book and item when a request is sent, `ClientDeck_Feed` takes each matching result (`WindupStarted` sets pos; `Cast`/`Fizzle` advance it; other outcomes leave it), `HeldSpellLine` shows it when the role is Client, and it resets when the client connection is gone. Test: `MagicSightCast.ClientDeckMirrorTracksTheHostDeck`.
 
 **HUD safety:** `SpellEditor_HudLine` (spelleditor.cpp) clamps an out-of-range deck position to 0, so a refund's pos=0/steps=0 cannot index past a plan.
