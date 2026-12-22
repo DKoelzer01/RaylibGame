@@ -1,5 +1,6 @@
 #include "skyphys.h"
 #include "gpumem.h"
+#include "startphases.h"
 #include "utils/logger.h"
 #include "envflag.h"
 
@@ -171,6 +172,7 @@ void main()
     GLuint Program(const std::string& common, const char* body, const char* name)
     {
         const std::string fs = "#version 430\n" + common + body;
+        const StartPhases::Timed timed("shaders-raster-cold", "raster compiles"); // (#2433)
         const unsigned v = rlCompileShader(kVs, RL_VERTEX_SHADER), f = rlCompileShader(fs.c_str(), RL_FRAGMENT_SHADER);
         const unsigned p = (v && f) ? rlLoadShaderProgram(v, f) : 0;
         glDeleteShader(v); glDeleteShader(f); // (#3043) the linked program keeps its own reference; the objects are not needed after linking

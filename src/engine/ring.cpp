@@ -296,6 +296,7 @@ void RingSystem::promote(Scene& world, int rock) {
     p->orbitPhase = r.phase;
     p->ringNo = ringNo;
     p->ringRock = rock;
+    if (auto* f = dynamic_cast<PlanetoidField*>(std::const_pointer_cast<DensityField>(p->field).get())) f->metalRich = true; // (#2788)
     p->parent = &world.rootObject;
     auto st = dormant.find(rock);
     if (st != dormant.end()) {
