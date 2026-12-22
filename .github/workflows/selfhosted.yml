@@ -113,8 +113,8 @@ env:
   REF: ${{ inputs.ref || (github.event_name == 'schedule' && (vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging') || github.ref) }}
   WAIT_LOAD_S: '90' # (#2694) load-wait cap in seconds: the box runs at load 20-55 and the long wait burned every scenario step's timeout
   # (#2130) Scenarios that check no picture skip the drawing (src/engine/headless.h NoRender; the harness picks them).
-  # The nightly and the weekly run still draw them all, so the draw path keeps a run under every scenario.
-  RAYLIBGAME_SCENARIO_NO_RENDER: ${{ (github.event.schedule == '0 5 * * *' || github.event.schedule == '0 5 * * 4') && '0' || '1' }}
+  # The nightly and the weekly run too (drawing all, they finished 64-67 of ~280 scenarios in the step's 120 min).
+  RAYLIBGAME_SCENARIO_NO_RENDER: '1'
   # (#1447) The GPU state sampler and its summary on demand only (the gpu_state input; the perf job always turns it on)
   GPU_STATE: ${{ inputs.gpu_state && '1' || '0' }}
 
@@ -166,7 +166,8 @@ jobs:
     # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
-    # (#4510 task 592) 90 = build 60 + unit tests 15 + checkout, env and upload (kb invariant-step-timeout-fits-job).
+    # (#4510 task 592, #5377) The step caps add up to all of 90 (build 60 + unit tests 2 x 15), with nothing left for
+    # checkout, env and upload if every step used its cap (kb invariant-step-timeout-fits-job).
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -179,32 +180,24 @@ jobs:
       - name: Paths and version
         run: bash tools/ci/selfhosted_env.sh
       - name: Build the server (tools/build_linux.sh --inside, with GNS) and game_tests
+        id: build
         timeout-minutes: 60
         run: |
           start=$SECONDS
           bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS" # (#2706) one of the machine's compile slots
           bash tools/ci/compile_slot.sh -- cmake --build "$OUT/build" -j "$BUILD_JOBS" --target game_tests
           echo "build: $((SECONDS - start)) s ($RAYLIBGAME_VERSION)" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Unit tests (game_tests)
+      - name: Unit tests (game_tests, all but Swe*)
         # (#4510 task 592) The same suite ran 1:47 (12-15) and 9:37 (12-16) and hit the old 10-min cap on 12-17: runner
         # load, not suite growth. 15 min for the step; `timeout 840` ends the suite first so the log names the slow tests.
+        # (#5377) Hit 840 s on 12-22: two halves, each with its own 840 s limit (tools/ci/unit_tests.sh holds the suite pattern).
         timeout-minutes: 15
-        run: |
-          mkdir -p "$RUN"
-          log="$RUN/game_tests.log"
-          set +e
-          timeout 840 "$OUT/bin/game_tests" > "$log" 2>&1
-          rc=$?
-          set -e
-          grep -E '^\[  (PASSED|FAILED)  \]|tests? ran' "$log" | tail -5
-          echo "slowest tests:"
-          grep -E '^\[       OK \] .* \([0-9]+ ms\)$' "$log" | sed -E 's/.*\] (.*) \(([0-9]+) ms\)$/\2 ms  \1/' | sort -rn | head -10
-          if [ "$rc" -ne 0 ]; then
-            [ "$rc" -eq 124 ] && echo "game_tests hit the 840 s limit; last test started:" && grep -E '^\[ RUN      \]' "$log" | tail -1
-            grep -E '^\[  FAILED  \]' "$log" | head -20
-            tail -40 "$log"
-            exit "$rc"
-          fi
+        run: bash tools/ci/unit_tests.sh rest
+      - name: Unit tests (game_tests, Swe* shallow water)
+        # (#5377) also after a red first half; not when the build failed
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh swe
       - name: Upload the server package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
