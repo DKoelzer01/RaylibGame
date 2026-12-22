@@ -5,6 +5,8 @@
 // body with an EmptyField), carries them 1 m along its facing and places them back under their old part indices. The registry
 // here, keyed (source body netId, plot id, drive part), owns the record. Progress is an integer advanced once per sim tick.
 // Offline only until slice (c): no net message.
+// Slice (b): a bearing is the second drive. It turns the parts in front of it about its facing while powered, and when the
+// power goes it runs on to the next quarter turn and places them back there (turned), or after a full turn where they started.
 
 #include <cstdint>
 #include <cstdio>
@@ -30,13 +32,16 @@ constexpr int kContraptionUnit = 1024;       // progress units per plot cell
 constexpr int kPistonStroke = 2 * kContraptionUnit; // a piston's travel: 1 m
 constexpr int kPistonStep = kContraptionUnit / 60;  // units per sim tick extending (~0.5 m/s); retracting is twice this
 constexpr int kContraptionMaxParts = 512;
+constexpr int kQuarterTurn = kContraptionUnit; // a bearing's progress units per 90 degrees
+constexpr int kFullTurn = 4 * kQuarterTurn;
+constexpr int kBearingStep = 4;                // units per sim tick (~21 degrees a second); divides kQuarterTurn
 
 // (#3839) What the drive would lift with the piston `progress` units out: the parts connected to the cell in front of it
-// (1 + progress / 1024 cells along its facing), all three axes, never through the drive. False with the reason in `why`
+// (1 + progress / 1024 cells along a piston's facing; the next cell for a bearing), all three axes, never through the drive. False with the reason in `why`
 // when there is nothing there or something in the walk must not be moved.
 bool Contraption_BodyParts(const Plot& pl, uint64_t netId, int drive, int progress, std::vector<int>& out, const char** why = nullptr);
 
-enum ContraptionState : int { kContraptionIdle = 0, kContraptionExtending = 1, kContraptionRetracting = 2 };
+enum ContraptionState : int { kContraptionIdle = 0, kContraptionExtending = 1, kContraptionRetracting = 2, kContraptionTurning = 3 };
 
 // (#3839) One registered drive and, while it moves, the body it carries.
 struct Contraption {
@@ -44,17 +49,17 @@ struct Contraption {
     uint64_t netId = 0;     // the owning body's Planetoid::netId: plot ids repeat across bodies
     int anchor = -1;        // the drive's part index in that plot
     std::vector<int> parts; // while moving: the lifted part indices, ascending; empty at rest
-    int axis = 1;           // push axis (0=x, 1=y, 2=z)
+    int axis = 1;           // push or turn axis (0=x, 1=y, 2=z)
     int dir = 1;            // sign along axis, from the orientation
     int state = kContraptionIdle;
-    int progress = 0;       // distance from retracted, 0..kPistonStroke
+    int progress = 0;       // piston: distance from retracted, 0..kPistonStroke; bearing: angle since the lift, 0..kFullTurn - 1
     int team = 0;           // (slice c) claims
     uint64_t vehicleNetId = 0; // while moving: the body carrying the parts
     const char* said = nullptr; // runtime only: the last refusal told to the player
-    double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres
+    double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres (a piston's)
 };
 
-// (#3839) Register the piston at `anchor` as a drive. False, with the reason in `why`, when what stands in front of it
+// (#3839) Register the piston or bearing at `anchor` as a drive. False, with the reason in `why`, when what stands in front of it
 // cannot be moved. Registering an already registered drive returns it.
 bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out, const char** why = nullptr);
 // (#3839) Drop an idle drive's record. False when there is none or it is moving.

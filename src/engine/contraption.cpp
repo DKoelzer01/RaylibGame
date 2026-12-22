@@ -1,4 +1,4 @@
-// (#3839) Contraption core: what a piston lifts, the move itself, and its save records.
+// (#3839) Contraption core: what a drive lifts, the move itself (piston or bearing), and its save records.
 #include "contraption.h"
 
 #include <algorithm>
@@ -33,9 +33,9 @@ bool Conducts(const Part& p) {
     return true;
 }
 
-// (#3839 C1d) The piston's facing: its local +z through Orientation(p.orient) (row-major, v'=M v),
+// (#3839 C1d) A drive's facing: its local +z through Orientation(p.orient) (row-major, v'=M v),
 // the image of +z being column 2. Writes the plot axis (0/1/2) and its sign (+1/-1).
-void PistonFacing(const Part& p, int& axis, int& dir) {
+void DriveFacing(const Part& p, int& axis, int& dir) {
     const int* M = Orientation(p.orient);
     const int v[3] = { M[2], M[5], M[8] };
     int found = -1, sign = 1, nz = 0;
@@ -44,7 +44,7 @@ void PistonFacing(const Part& p, int& axis, int& dir) {
 }
 
 // (#3839 C1d) True when a face-neighbour of any cell of the anchor's footprint is a rotation part.
-bool PistonPowered(const Plot& pl, int anchor) {
+bool DrivePowered(const Plot& pl, int anchor) {
     if (anchor < 0 || anchor >= (int)pl.parts.size() || pl.parts[anchor].type == PartType::Count) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(pl.parts[anchor], fp);
@@ -129,6 +129,82 @@ bool CapsuleTouches(Vector3 feet, Vector3 lo) {
     return dx * dx + dy * dy + dz * dz < reach * reach;
 }
 
+// (#3839) Is the plot point `pt` (metres, in `own`) inside a part of another plot of `parent`, or of another moving body?
+bool OtherTaken(const Planetoid& parent, const Plot& own, Vector3 pt, uint64_t self) {
+    const Vector3 local = own.toBody(pt);
+    if (parent.plots) for (const auto& other : parent.plots->plots)
+        if (other.get() != &own && other->partAt(other->cellAt(other->toPlot(local))) >= 0) return true;
+    for (const Contraption& o : gContraptions) {
+        if (o.state == kContraptionIdle || o.netId != parent.netId || o.vehicleNetId == self) continue;
+        const Planetoid* v = Planetoid::findNet(o.vehicleNetId);
+        if (!v || !v->plots || v->plots->plots.empty()) continue;
+        const Plot& vp = *v->plots->plots[0];
+        if (vp.partAt(vp.cellAt(vp.toPlot(v->toLocalD(parent.toWorldD(DVec3(local)))))) >= 0) return true;
+    }
+    return false;
+}
+
+// (#3839 b) `v` turned `angle` radians about plot axis 0/1/2; a positive quarter is RotateOrientation's.
+Vector3 Turn(Vector3 v, int axis, float angle) {
+    const float c = cosf(angle), s = sinf(angle);
+    if (axis == 0) return { v.x, v.y * c - v.z * s, v.y * s + v.z * c };
+    if (axis == 1) return { v.x * c + v.z * s, v.y, -v.x * s + v.z * c };
+    return { v.x * c - v.y * s, v.x * s + v.y * c, v.z };
+}
+
+// The same in whole quarter turns, on cell offsets.
+Int3 TurnCell(Int3 d, int axis, int quarters) {
+    for (int i = 0; i < quarters; ++i) d = axis == 0 ? Int3{ d.x, -d.z, d.y } : (axis == 1 ? Int3{ d.z, d.y, -d.x } : Int3{ -d.y, d.x, d.z });
+    return d;
+}
+
+float Angle(const Contraption& c, int progress) { return (float)(c.dir * progress) / kQuarterTurn * (PI / 2.0f); }
+
+// The one cell of the drive (also after it is gone: a removed part keeps its origin and orient).
+Int3 DriveCell(const Plot& own, int drive) {
+    const int* M = Orientation(own.parts[drive].orient);
+    auto off = [&](int row) { return (M[row] + M[row + 1] + M[row + 2]) < 0 ? -1 : 0; };
+    const Int3 o = own.parts[drive].origin;
+    return { o.x + off(0), o.y + off(3), o.z + off(6) };
+}
+
+// The point of the bearing's axis the body turns about, in plot metres.
+Vector3 Pivot(const Plot& own, int drive) {
+    const Int3 c = DriveCell(own, drive);
+    return { (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize };
+}
+
+// (#3839 b) Would the turning body be in something at angle `to`, having come from `from`? Each cell is sampled at its
+// centre and eight inset corners; terrain at the centre and the leading face. A cell on the axis turns in place: skipped.
+bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, const Plot& own, const Plot& moving,
+                 const std::vector<int>& parts, const std::vector<char>& ignore, uint64_t self, int from, int to) {
+    const Vector3 pivot = Pivot(own, c.anchor);
+    const Vector3 feet = own.toPlot(parent.toLocalOf(player.position, world.renderOrigin));
+    for (const Int3& q : CellsOf(moving, parts)) {
+        const Vector3 rel = Vector3Subtract({ (q.x + 0.5f) * kCellSize, (q.y + 0.5f) * kCellSize, (q.z + 0.5f) * kCellSize }, pivot);
+        const float out = c.axis == 0 ? fabsf(rel.y) + fabsf(rel.z) : (c.axis == 1 ? fabsf(rel.x) + fabsf(rel.z) : fabsf(rel.x) + fabsf(rel.y));
+        if (out < 0.5f * kCellSize) continue;
+        const Vector3 mid = Vector3Add(pivot, Turn(rel, c.axis, Angle(c, to)));
+        const Vector3 was = Vector3Add(pivot, Turn(rel, c.axis, Angle(c, from)));
+        // The player: the cell as a ball around its centre against the capsule's segment.
+        const float y = std::clamp(mid.y, feet.y + player.radius, feet.y + player.height - player.radius);
+        if (Vector3Distance(mid, { feet.x, y, feet.z }) < player.radius + 0.3f) return true;
+        const Vector3 lead = Vector3Add(mid, Vector3Scale(Vector3Normalize(Vector3Subtract(mid, was)), 0.24f));
+        if (Solid(parent, own.toBody(mid)) || Solid(parent, own.toBody(lead))) return true;
+        for (int s = 0; s < 9; ++s) {
+            const float in = 0.2f;
+            const Vector3 corner = s == 8 ? Vector3{ 0, 0, 0 } : Vector3{ (s & 1) ? in : -in, (s & 2) ? in : -in, (s & 4) ? in : -in };
+            const Vector3 pt = Vector3Add(mid, Turn(corner, c.axis, Angle(c, to)));
+            const Int3 cell = own.cellAt(pt);
+            const int n = own.partAt(cell);
+            if (n >= 0 && !(n < (int)ignore.size() && ignore[n])) return true;
+            if (own.micro.count(cell)) return true;
+            if (OtherTaken(parent, own, pt, self)) return true;
+        }
+    }
+    return false;
+}
+
 // (#3839) Would the body be in something with its cells `offset` units along the axis from `cells` (the lift pose)?
 // `own` is the plot the drive stands on; `ignore` marks the parts in it that are the body itself (before the lift).
 // `self` is the body's own netId (0 before the lift). `terrainAndPlots` false: only the player (landing).
@@ -153,16 +229,7 @@ bool Blocked(Scene& world, const Planetoid& parent, const Plot& own, const std::
         for (int s = 0; s < 9; ++s) {
             const float in = 0.2f;
             const Vector3 pt = s == 8 ? mid : Vector3Add(mid, { (s & 1) ? in : -in, (s & 2) ? in : -in, (s & 4) ? in : -in });
-            const Vector3 local = own.toBody(pt);
-            if (parent.plots) for (const auto& other : parent.plots->plots)
-                if (other.get() != &own && other->partAt(other->cellAt(other->toPlot(local))) >= 0) return true;
-            for (const Contraption& o : gContraptions) {
-                if (o.state == kContraptionIdle || o.netId != parent.netId || o.vehicleNetId == self) continue;
-                const Planetoid* v = Planetoid::findNet(o.vehicleNetId);
-                if (!v || !v->plots || v->plots->plots.empty()) continue;
-                const Plot& vp = *v->plots->plots[0];
-                if (vp.partAt(vp.cellAt(vp.toPlot(v->toLocalD(parent.toWorldD(DVec3(local)))))) >= 0) return true;
-            }
+            if (OtherTaken(parent, own, pt, self)) return true;
         }
     }
     return false;
@@ -171,8 +238,11 @@ bool Blocked(Scene& world, const Planetoid& parent, const Plot& own, const std::
 // Plot axes to Euler angles (as the rocket's vehicle pose).
 Vector3 EulerFromBasis(Vector3 ex, Vector3 ey, Vector3 ez) {
     const float r00 = ex.x, r01 = ey.x, r02 = ez.x, r12 = ez.y, r22 = ez.z;
-    const float ay = -asinf(std::clamp(r02, -1.0f, 1.0f));
-    const float az = atan2f(r01, r00), ax = atan2f(r12, r22);
+    const float cy = sqrtf(r00 * r00 + r01 * r01);
+    const float ay = atan2f(-r02, cy);
+    // At +-90 degrees of yaw the other two angles share one axis (a turning bearing passes it): keep az at 0.
+    const float az = cy > 1e-4f ? atan2f(r01, r00) : 0.0f;
+    const float ax = cy > 1e-4f ? atan2f(r12, r22) : atan2f(ex.y * (r02 < 0.0f ? 1.0f : -1.0f), ey.y);
     return { -ax * RAD2DEG, -ay * RAD2DEG, -az * RAD2DEG };
 }
 
@@ -183,11 +253,17 @@ int Offset(const Contraption& c, int progress) {
 
 // The carrying body's pose: parent x plot frame, moved along the axis. Its local axes are east x, up y, north -z.
 void Pose(const Scene& world, const Contraption& c, const Planetoid& parent, const Plot& own, Planetoid& v) {
-    const double d = (double)Offset(c, c.progress) / kContraptionUnit * kCellSize;
-    const Vector3 along = c.axis == 0 ? own.east : (c.axis == 1 ? own.up : own.north);
-    v.worldPos = parent.toWorldD(own.origin + DVec3(along) * d);
+    Vector3 at{ 0, 0, 0 }, x{ 1, 0, 0 }, y{ 0, 1, 0 }, z{ 0, 0, 1 }; // the moving plot's origin and axes, in `own`'s plot space
+    if (c.state == kContraptionTurning) {
+        const float a = Angle(c, c.progress);
+        const Vector3 pivot = Pivot(own, c.anchor);
+        at = Vector3Subtract(pivot, Turn(pivot, c.axis, a));
+        x = Turn(x, c.axis, a); y = Turn(y, c.axis, a); z = Turn(z, c.axis, a);
+    } else at = AxisVec(c.axis, (float)Offset(c, c.progress) / kContraptionUnit * kCellSize);
+    auto inBody = [&](Vector3 p) { return Vector3Add(Vector3Add(Vector3Scale(own.east, p.x), Vector3Scale(own.up, p.y)), Vector3Scale(own.north, p.z)); };
+    v.worldPos = parent.toWorldD(own.origin + DVec3(inBody(at)));
     v.position = (v.worldPos - world.renderOrigin).toFloat();
-    v.rotation = EulerFromBasis(parent.dirToWorld(own.east), parent.dirToWorld(own.up), Vector3Negate(parent.dirToWorld(own.north)));
+    v.rotation = EulerFromBasis(parent.dirToWorld(inBody(x)), parent.dirToWorld(inBody(y)), Vector3Negate(parent.dirToWorld(inBody(z))));
     v.linearVelocity = parent.surfaceVelocity(v.position);
 }
 
@@ -220,7 +296,7 @@ void Tell(Contraption& c, const char* why) {
     c.said = why;
 }
 
-// Idle and powered (retracted) or unpowered (extended): take the body off the plot, unless its first step is blocked.
+// Idle and powered (retracted, or a bearing) or unpowered (extended): take the body off the plot, unless its first step is blocked.
 void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int state) {
     if (gNetRole != NetRole::Offline) return; // slice (c): a dedicated server is a Host
     const char* why = nullptr;
@@ -229,9 +305,15 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
     std::vector<char> ignore(own.parts.size(), 0);
     for (int i : parts) ignore[i] = 1;
     c.state = state;
-    const int next = state == kContraptionExtending ? std::min(kPistonStroke, c.progress + kPistonStep) : std::max(0, c.progress - 2 * kPistonStep);
-    const int sign = state == kContraptionExtending ? c.dir : -c.dir;
-    if (Blocked(world, parent, own, CellsOf(own, parts), ignore, 0, c.axis, Offset(c, next), sign)) { c.state = kContraptionIdle; Tell(c, "Something is in the way"); return; }
+    bool blocked;
+    if (state == kContraptionTurning) {
+        blocked = BlockedTurn(world, c, parent, own, own, parts, ignore, 0, 0, kBearingStep);
+    } else {
+        const int next = state == kContraptionExtending ? std::min(kPistonStroke, c.progress + kPistonStep) : std::max(0, c.progress - 2 * kPistonStep);
+        const int sign = state == kContraptionExtending ? c.dir : -c.dir;
+        blocked = Blocked(world, parent, own, CellsOf(own, parts), ignore, 0, c.axis, Offset(c, next), sign);
+    }
+    if (blocked) { c.state = kContraptionIdle; Tell(c, "Something is in the way"); return; }
 
     auto moving = std::make_unique<Plot>();
     SetMovingAxes(*moving);
@@ -253,18 +335,46 @@ void TryLift(Scene& world, Contraption& c, Planetoid& parent, Plot& own, int sta
     world.objects.push_back(std::move(v));
 }
 
+// Where part `i` of the moving plot goes on `own`: shifted by a piston's travel, or turned by a bearing's quarter turns
+// (new orientation; the origin from the turned footprint, which a turn moves differently for each part size).
+Part Landed(const Contraption& c, const Plot& own, const Plot& moving, int i) {
+    Part p = moving.parts[i];
+    if (c.state != kContraptionTurning) {
+        const Int3 by = AxisStep(c.axis, Offset(c, c.progress) / kContraptionUnit);
+        p.origin = { p.origin.x + by.x, p.origin.y + by.y, p.origin.z + by.z };
+        return p;
+    }
+    const int q = (c.progress / kQuarterTurn) % 4, quarters = c.dir > 0 ? q : (4 - q) % 4;
+    if (quarters == 0) return p;
+    const Int3 pivot = DriveCell(own, c.anchor);
+    std::vector<std::pair<Int3, CellShape>> fp;
+    auto lowest = [&](const Int3& a, const Int3& b) { return Int3{ std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z) }; };
+    Int3 want{ INT32_MAX, INT32_MAX, INT32_MAX }, have = want;
+    Plot::Footprint(p, fp);
+    for (const auto& cell : fp) {
+        const Int3 d = TurnCell({ cell.first.x - pivot.x, cell.first.y - pivot.y, cell.first.z - pivot.z }, c.axis, quarters);
+        want = lowest(want, { pivot.x + d.x, pivot.y + d.y, pivot.z + d.z });
+    }
+    for (int k = 0; k < quarters; ++k) p.orient = (uint8_t)RotateOrientation(p.orient, c.axis);
+    p.origin = { 0, 0, 0 };
+    Plot::Footprint(p, fp);
+    for (const auto& cell : fp) have = lowest(have, cell.first);
+    p.origin = { want.x - have.x, want.y - have.y, want.z - have.z };
+    return p;
+}
+
 // Put the parts back where the body stands now. False (stay lifted, retry) when there is no room. `putBack`: at the lift
 // pose while hosting, where only a part in the way counts (the cells were the body's own).
 bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planetoid& v, bool putBack = false) {
     Plot& moving = *v.plots->plots[0];
-    const Int3 by = AxisStep(c.axis, Offset(c, c.progress) / kContraptionUnit);
-    auto shifted = [&](int i) { Part p = moving.parts[i]; p.origin = { p.origin.x + by.x, p.origin.y + by.y, p.origin.z + by.z }; return p; };
+    const bool turning = c.state == kContraptionTurning;
     for (int i : c.parts) {
-        if (i >= (int)own.parts.size() || own.parts[i].type != PartType::Count || !own.canPlace(shifted(i))) return false;
+        if (i >= (int)own.parts.size() || own.parts[i].type != PartType::Count || !own.canPlace(Landed(c, own, moving, i))) return false;
     }
-    if (!putBack && Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.axis, Offset(c, c.progress), c.dir)) return false;
+    if (!putBack && (turning ? BlockedTurn(world, c, parent, own, moving, c.parts, {}, v.netId, c.progress, c.progress)
+                             : Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.axis, Offset(c, c.progress), c.dir))) return false;
     for (int i : c.parts) {
-        own.restore(i, shifted(i));
+        own.restore(i, Landed(c, own, moving, i));
         if (auto it = moving.damage.find(i); it != moving.damage.end()) own.damage[i] = it->second;
         if (auto it = moving.freeX.find(i); it != moving.freeX.end()) own.freeX[i] = it->second;
     }
@@ -274,6 +384,7 @@ bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planeto
     c.parts.clear();
     c.vehicleNetId = 0;
     c.state = kContraptionIdle;
+    if (turning) c.progress = 0; // the parts now stand turned: the next lift starts from here
     return true;
 }
 
@@ -282,12 +393,13 @@ bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planeto
 bool Contraption_BodyParts(const Plot& pl, uint64_t netId, int drive, int progress, std::vector<int>& out, const char** why) {
     out.clear();
     auto refuse = [&](const char* text) { if (why) *why = text; out.clear(); return false; };
-    if (drive < 0 || drive >= (int)pl.parts.size() || pl.parts[drive].type != PartType::Piston) return refuse("No drive there");
+    if (drive < 0 || drive >= (int)pl.parts.size() || !IsContraptionDrive(pl.parts[drive].type)) return refuse("No drive there");
+    const bool bearing = pl.parts[drive].type == PartType::Bearing;
     int axis = 1, dir = 1;
-    PistonFacing(pl.parts[drive], axis, dir);
+    DriveFacing(pl.parts[drive], axis, dir);
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(pl.parts[drive], fp);
-    const Int3 at = fp[0].first, step = AxisStep(axis, dir * (1 + progress / kContraptionUnit));
+    const Int3 at = fp[0].first, step = AxisStep(axis, dir * (1 + (bearing ? 0 : progress / kContraptionUnit)));
     const int front = pl.partAt({ at.x + step.x, at.y + step.y, at.z + step.z });
     if (front < 0 || front == drive || !Conducts(pl.parts[front])) return refuse("Nothing to move");
     out = ConnectedParts(pl, front, { 0, 1, 2 }, drive);
@@ -303,7 +415,9 @@ bool Contraption_BodyParts(const Plot& pl, uint64_t netId, int drive, int progre
         if (PartUnbreakable(p)) return refuse("Part of it cannot be moved at all");
         if (p.type == PartType::MbController || p.type == PartType::MbHatch) return refuse("A multiblock cannot be moved");
         if (const char* name = PartMachineName(p.type); name && Deposits_Drill(Deposits_All(), name)) return refuse("A drill cannot be moved");
-        if (p.type == PartType::Piston && Contraption_Find(netId, pl.id, i)) return refuse("Another drive is in the load");
+        if (IsContraptionDrive(p.type) && Contraption_Find(netId, pl.id, i)) return refuse("Another drive is in the load");
+        // Free-placed furniture has a sub-cell offset and yaw in the plot's frame, which a turn would not carry.
+        if (bearing && pl.freeX.count(i)) return refuse("Free-placed furniture cannot be turned");
     }
     for (const Int3& c : CellsOf(pl, out)) {
         // Banners, beds and pads are flat or partial: the walk never enters them, so one touching the load is what counts.
@@ -339,7 +453,7 @@ bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out
     out.plotId = pl.id;
     out.netId = netId;
     out.anchor = anchor;
-    PistonFacing(pl.parts[anchor], out.axis, out.dir);
+    DriveFacing(pl.parts[anchor], out.axis, out.dir);
     Insert(out);
     return true;
 }
@@ -373,7 +487,7 @@ void Contraption_PutBack(Scene& world) {
         Planetoid* v = own ? BodyOf(world, c.vehicleNetId) : nullptr;
         if (!v || !v->plots || v->plots->plots.empty()) continue;
         const int was = c.progress;
-        c.progress = c.state == kContraptionExtending ? 0 : kPistonStroke;
+        c.progress = c.state == kContraptionRetracting ? kPistonStroke : 0;
         Pose(world, c, *parent, *own, *v);
         if (!TryLand(world, c, *parent, *own, *v, true)) { c.progress = was; Pose(world, c, *parent, *own, *v); }
     }
@@ -394,16 +508,25 @@ void Contraption_UpdateWorld(Scene& world) {
         Planetoid* parent = BodyOf(world, c.netId);
         Plot* own = parent && parent->plots ? parent->plots->byId(c.plotId) : nullptr;
         if (!own) { ++i; continue; } // not loaded: hold
-        const bool alive = c.anchor >= 0 && c.anchor < (int)own->parts.size() && own->parts[c.anchor].type == PartType::Piston;
+        const bool alive = c.anchor >= 0 && c.anchor < (int)own->parts.size() && IsContraptionDrive(own->parts[c.anchor].type);
         if (c.state == kContraptionIdle) {
             if (!alive) { gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i); continue; }
-            const bool powered = PistonPowered(*own, c.anchor);
-            if (powered && c.progress == 0) TryLift(world, c, *parent, *own, kContraptionExtending);
+            const bool powered = DrivePowered(*own, c.anchor);
+            if (own->parts[c.anchor].type == PartType::Bearing) { if (powered) TryLift(world, c, *parent, *own, kContraptionTurning); }
+            else if (powered && c.progress == 0) TryLift(world, c, *parent, *own, kContraptionExtending);
             else if (!powered && c.progress == kPistonStroke) TryLift(world, c, *parent, *own, kContraptionRetracting);
         }
         if (c.state != kContraptionIdle && gNetRole == NetRole::Offline) {
             Planetoid* v = BodyOf(world, c.vehicleNetId);
-            if (v && v->plots && !v->plots->plots.empty()) {
+            if (v && v->plots && !v->plots->plots.empty() && c.state == kContraptionTurning) {
+                const bool powered = DrivePowered(*own, c.anchor);
+                if (powered || c.progress % kQuarterTurn != 0) { // no power: on to the next quarter
+                    const int next = c.progress + kBearingStep;
+                    if (!BlockedTurn(world, c, *parent, *own, *v->plots->plots[0], c.parts, {}, v->netId, c.progress, next)) c.progress = next % kFullTurn;
+                }
+                Pose(world, c, *parent, *own, *v);
+                if (!powered && c.progress % kQuarterTurn == 0) TryLand(world, c, *parent, *own, *v);
+            } else if (v && v->plots && !v->plots->plots.empty()) {
                 const bool out = c.state == kContraptionExtending;
                 const int target = out ? kPistonStroke : 0;
                 if (c.progress != target) {
@@ -464,8 +587,9 @@ bool Contraption_LoadLine(const std::string& line) {
     c.parts.assign((size_t)n, 0);
     for (int i = 0; i < n; ++i) if (!(is >> c.parts[(size_t)i]) || c.parts[(size_t)i] < 0) return false;
     if (is >> c.state >> c.progress >> c.team >> vid) {
-        if (c.state < kContraptionIdle || c.state > kContraptionRetracting) return false;
-        c.progress = std::clamp(c.progress, 0, kPistonStroke);
+        if (c.state < kContraptionIdle || c.state > kContraptionTurning) return false;
+        c.progress = std::clamp(c.progress, 0, c.state == kContraptionTurning ? kFullTurn - 1 : kPistonStroke);
+        if (c.state == kContraptionTurning) c.progress -= c.progress % kBearingStep; // the quarters stay reachable
         c.vehicleNetId = vid;
     } else c.state = kContraptionIdle, c.progress = 0;
     if (c.state == kContraptionIdle) c.parts.clear();
@@ -780,6 +904,193 @@ TEST(Contraption, LoadLineRejectsGarbageAndReadsALineWithoutATail) {
     EXPECT_EQ(Contraption_All()[0].progress, 0);
     EXPECT_TRUE(Contraption_All()[0].parts.empty()) << "they never left the grid";
     Contraption_Reset();
+}
+
+namespace {
+// The rig with a bearing facing up: an arm cube above it (1) and one further out along x (2), a chest beyond (3), and the
+// shaft that powers it beside the bearing (4).
+struct TurnRig : Rig {
+    TurnRig() {
+        plot->remove(0); plot->remove(1); plot->remove(2);
+        plot->parts.clear();
+        plot->place({ PartType::Bearing, { 0, 0, 0 }, (uint8_t)RotationPlot_OrientFor({ 0, 1, 0 }), 0 });
+        const Int3 d = DriveCell(*plot, 0);
+        hub = d;
+        plot->place({ PartType::Cube, { d.x, d.y + 1, d.z }, 0, 1, 3 });
+        plot->place({ PartType::Cube, { d.x + 1, d.y + 1, d.z }, 0, 2, 5 });
+        plot->place(RotationPlot_PartAt(PartType::Chest, { d.x + 2, d.y + 1, d.z }, 0));
+        shaft = plot->place({ PartType::Shaft, { d.x - 1, d.y, d.z }, 0, 0 });
+    }
+    Int3 hub{};
+    int shaft = -1;
+    std::vector<Int3> cellsOf(int part) const {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(plot->parts[part], fp);
+        std::vector<Int3> out;
+        for (const auto& c : fp) out.push_back({ c.first.x - hub.x, c.first.y - hub.y, c.first.z - hub.z });
+        std::sort(out.begin(), out.end(), [](const Int3& a, const Int3& b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); });
+        return out;
+    }
+    std::vector<std::vector<Int3>> arm() const { return { cellsOf(1), cellsOf(2), cellsOf(3) }; }
+    void unpower() { plot->remove(shaft); }
+};
+std::vector<Int3> Turned(std::vector<Int3> cells, int quarters) {
+    for (Int3& c : cells) c = TurnCell(c, 1, quarters);
+    std::sort(cells.begin(), cells.end(), [](const Int3& a, const Int3& b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); });
+    return cells;
+}
+} // namespace
+
+TEST(Contraption, BearingRunsOnToTheNextQuarterAndLandsTurned) {
+    TurnRig r;
+    const auto before = r.arm();
+    ASSERT_TRUE(r.assemble());
+    r.run(100);
+    EXPECT_EQ(r.record().state, kContraptionTurning);
+    EXPECT_EQ(r.record().progress, 100 * kBearingStep);
+    EXPECT_EQ(r.record().parts, (std::vector<int>{ 1, 2, 3 }));
+    r.unpower();
+    r.run(kQuarterTurn / kBearingStep - 100);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_EQ(r.record().progress, 0);
+    EXPECT_EQ(r.world.objects.size(), 1u);
+    for (int i = 0; i < 3; ++i) EXPECT_EQ(r.cellsOf(i + 1), Turned(before[i], 1)) << "part " << i + 1;
+    EXPECT_EQ(r.plot->parts[1].orient, RotateOrientation(0, 1));
+    EXPECT_EQ(r.plot->parts[2].material, 2);
+    EXPECT_EQ(r.plot->parts[2].tint, 5);
+}
+
+TEST(Contraption, BearingQuartersAboutEveryAxisAndAFullTurnReturnsToStart) {
+    TurnRig r;
+    const auto before = r.arm();
+    ASSERT_TRUE(r.assemble());
+    r.run(kFullTurn / kBearingStep + 10);
+    EXPECT_EQ(r.record().progress, 10 * kBearingStep) << "the angle wraps";
+    r.run(kFullTurn / kBearingStep - 20);
+    r.unpower();
+    r.run(20);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_EQ(r.arm(), before);
+    EXPECT_EQ(r.plot->parts[3].orient, 0);
+    for (int axis = 0; axis < 3; ++axis) {
+        const Int3 unit = axis == 0 ? Int3{ 0, 1, 0 } : Int3{ 1, 0, 0 };
+        const Vector3 f = Turn({ (float)unit.x, (float)unit.y, (float)unit.z }, axis, PI / 2.0f);
+        const Int3 i = TurnCell(unit, axis, 1);
+        EXPECT_NEAR(f.x, (float)i.x, 1e-5f); EXPECT_NEAR(f.y, (float)i.y, 1e-5f); EXPECT_NEAR(f.z, (float)i.z, 1e-5f);
+        const int* M = Orientation(RotateOrientation(0, axis));
+        EXPECT_EQ((Int3{ M[0] * unit.x + M[1] * unit.y + M[2] * unit.z, M[3] * unit.x + M[4] * unit.y + M[5] * unit.z, M[6] * unit.x + M[7] * unit.y + M[8] * unit.z }), i) << axis;
+    }
+}
+
+TEST(Contraption, BearingBodyPoseMatchesItsCellsThroughAWholeTurn) {
+    TurnRig r;
+    ASSERT_TRUE(r.assemble());
+    r.run(1);
+    const Vector3 cell = { (r.hub.x + 1.5f) * kCellSize, (r.hub.y + 1.5f) * kCellSize, (r.hub.z + 0.5f) * kCellSize };
+    for (int i = 0; i < kFullTurn / kBearingStep; ++i) { // includes the quarter headings, where the Euler angles fold
+        r.run(1);
+        const Planetoid* v = Planetoid::findNet(r.record().vehicleNetId);
+        ASSERT_NE(v, nullptr);
+        const Vector3 pivot = Pivot(*r.plot, 0);
+        const Vector3 want = r.plot->toBody(Vector3Add(pivot, Turn(Vector3Subtract(cell, pivot), 1, Angle(r.record(), r.record().progress))));
+        const Vector3 got = r.body->toLocalD(v->toWorldD(DVec3(v->plots->plots[0]->toBody(cell)))).toFloat();
+        ASSERT_LT(Vector3Distance(want, got), 0.05f) << "progress " << r.record().progress;
+    }
+}
+
+TEST(Contraption, BearingFacingAlongANegativeAxisTurnsTheOtherWay) {
+    Rig r;
+    r.plot->remove(0); r.plot->remove(2);
+    const int drive = r.plot->place(RotationPlot_PartAt(PartType::Bearing, { 0, 0, 0 }, RotationPlot_OrientFor({ -1, 0, 0 })));
+    const Int3 hub = DriveCell(*r.plot, drive);
+    ASSERT_EQ(hub, (Int3{ 0, 0, 0 }));
+    r.plot->remove(1);
+    const int near = r.plot->place({ PartType::Cube, { -1, 0, 0 }, 0, 0 });
+    const int far = r.plot->place({ PartType::Cube, { -1, 1, 0 }, 0, 0 });
+    const int shaft = r.plot->place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 });
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*r.plot, kBody, drive, c));
+    r.run(10);
+    r.plot->remove(shaft);
+    r.run(kQuarterTurn / kBearingStep);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_EQ(r.plot->partAt({ -1, 0, 0 }), near) << "on the axis: it turns in place";
+    const Vector3 want = Turn({ 0.0f, 1.0f, 0.0f }, 0, -PI / 2.0f);
+    EXPECT_EQ(r.plot->partAt({ -1, (int)lroundf(want.y), (int)lroundf(want.z) }), far);
+}
+
+TEST(Contraption, BearingSavedMidTurnLoadsAndFinishes) {
+    TurnRig r;
+    const auto before = r.arm();
+    ASSERT_TRUE(r.assemble());
+    r.run(300);
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    Contraption_SaveBodies(f);
+    r.body->plots->save(f, kBody);
+    fflush(f);
+    rewind(f);
+    Contraption_Reset();
+    r.world.objects.resize(1);
+    char tok[64] = {};
+    ASSERT_EQ(fscanf(f, " %63s", tok), 1);
+    ASSERT_TRUE(Contraption_LoadBodyLine(tok, f));
+    auto plots = std::make_unique<PlotSet>();
+    ASSERT_TRUE(plots->load(f));
+    fclose(f);
+    r.body->plots = std::move(plots);
+    r.plot = r.body->plots->byId(7u);
+    ASSERT_NE(r.plot, nullptr);
+    r.plot->up = { 0, 1, 0 }; r.plot->east = { 1, 0, 0 }; r.plot->north = { 0, 0, 1 };
+    Contraption_LoadDone(r.world);
+    ASSERT_EQ(r.world.objects.size(), 2u);
+    EXPECT_EQ(r.record().state, kContraptionTurning);
+    EXPECT_EQ(r.record().progress, 300 * kBearingStep);
+    r.unpower();
+    r.run(2 * kQuarterTurn / kBearingStep);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    for (int i = 0; i < 3; ++i) EXPECT_EQ(r.cellsOf(i + 1), Turned(before[i], 2)) << "part " << i + 1;
+}
+
+TEST(Contraption, BearingStopsAtAPartInItsSweepAndRefusesFreePlacedParts) {
+    {
+        TurnRig r;
+        ASSERT_TRUE(r.assemble());
+        const Int3 side = TurnCell({ 2, 1, 0 }, 1, 1); // a quarter on, where the chest sweeps
+        const int wall = r.plot->place({ PartType::Cube, { r.hub.x + side.x, r.hub.y + side.y, r.hub.z + side.z }, 0, 0 });
+        ASSERT_GE(wall, 0);
+        r.run(600);
+        EXPECT_EQ(r.record().state, kContraptionTurning);
+        const int held = r.record().progress;
+        EXPECT_GT(held, 0);
+        EXPECT_LT(held, kQuarterTurn);
+        r.unpower();
+        r.run(100);
+        EXPECT_EQ(r.record().progress, held) << "not pushed through to the quarter, not dropped";
+        r.plot->remove(wall);
+        r.run(kQuarterTurn / kBearingStep);
+        EXPECT_EQ(r.record().state, kContraptionIdle);
+    }
+    TurnRig r;
+    r.plot->freeX[1] = FreeXform{ 3, 4, 900 };
+    const char* why = nullptr;
+    EXPECT_FALSE(r.assemble(&why));
+    EXPECT_TRUE(why);
+}
+
+TEST(Contraption, HostingPutsATurnedBodyBackWhereItWasLifted) {
+    const NetRole was = gNetRole;
+    TurnRig r;
+    const auto before = r.arm();
+    ASSERT_TRUE(r.assemble());
+    r.run(400);
+    gNetRole = NetRole::Host;
+    Contraption_PutBack(r.world);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_EQ(r.arm(), before);
+    r.run(100);
+    EXPECT_EQ(r.record().state, kContraptionIdle) << "and it is not lifted while hosting";
+    gNetRole = was;
 }
 
 TEST(PlotSetSave, ContraptionSectionFiltersByBodyNetId) {

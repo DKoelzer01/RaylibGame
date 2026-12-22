@@ -1239,11 +1239,11 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Audio_Play(Sfx::Pickup, 0.4f, open ? 0.8f : 0.6f);
         return;
     }
-    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) registers it as a drive, or releases it. Local only until slice (c)
+    if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston or bearing: E or RMB (outside build mode) registers it as a drive, or releases it. Local only until slice (c)
         if (!((!buildTool.active && in.hit(Act::Secondary)) || in.hit(Act::Use))) return;
         Planetoid* pb = Planetoid::find(machineAim.body);
         Plot* pp = pb && pb->plots ? pb->plots->byId(machineAim.plot) : nullptr;
-        if (!pp || machineAim.part >= (int)pp->parts.size() || pp->parts[machineAim.part].type != PartType::Piston) return;
+        if (!pp || machineAim.part >= (int)pp->parts.size() || !IsContraptionDrive(pp->parts[machineAim.part].type)) return;
         if (const Contraption* reg = Contraption_Find(pb->netId, pp->id, machineAim.part)) {
             if (reg->state != kContraptionIdle) { GameUI_Toast("The drive is holding a moving load"); return; }
             Contraption c = *reg;
