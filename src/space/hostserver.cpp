@@ -3528,7 +3528,7 @@ namespace {
                     const Vector3 bl = plot->toBody({ (b.cell[0] + 1.0f) * kCellSize, b.cell[1] * kCellSize, (b.cell[2] + 1.0f) * kCellSize });
                     const DVec3 at = body->toWorldD(DVec3{ bl.x, bl.y, bl.z });
                     if (ClaimBlocks(it->second.session, body, bl)) { SendMsg(m.conn, MsgChat{ 0, ClaimRefusal(body, bl) + ": not your bed" }); return; } // (#343)
-                    ok = (at - body->toWorldD(ReachFeet(rit->second.player, body))).length() <= 8.0
+                    ok = (at - body->toWorldD(DVec3(ReachFeet(rit->second.player, body)))).length() <= 8.0
                       && Survival_SetBedFor(rit->second.survival, *body, *plot, part, false);
                 }
                 SendMsg(m.conn, MsgChat{ 0, ok ? "Spawn set: you will wake at this bed" : "That bed is out of reach" });
