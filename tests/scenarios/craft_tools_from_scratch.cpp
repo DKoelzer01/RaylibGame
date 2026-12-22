@@ -46,7 +46,8 @@ void Make(ScenarioCtx& c, const std::string& cls, const std::string& material, c
     if (binding && !Press(c, w, AssemblyPartSlot::Binding, "fibre_binding")) return;
     InvSlot out;
     AssemblyWhy why = AssemblyWhy::NoRoom;
-    c.check(cls + " assembles", AssemblyWin_Assemble(w, inventory, out, &why), AssemblyWin_WhyText(why));
+    const bool made = AssemblyWin_Assemble(w, inventory, out, &why);
+    c.check(cls + " assembles", made, AssemblyWin_WhyText(why));
     c.check("a " + material + " " + cls + " is carried", inventory.findInstance(cls, Composed_MakeData(material)) >= 0);
 }
 }
@@ -81,6 +82,8 @@ SCENARIO("craft/tools-from-scratch") {
         if (c.t < 0.5) return false;
         inventory.add("bronze_pick_head", 1); // cast and finished at the kiln and anvil
         inventory.add("iron_axe_head", 1);    // forged at the anvil
+        // A slot's button only fills while one is held, so a second handle comes from the recipe list.
+        Hand(c, "wood_handle", 2);
         Make(c, "tool_pickaxe", "bronze", "bronze_pick_head", false);
         Make(c, "tool_axe", "iron", "iron_axe_head", false);
         GameUI_ToggleInventory();

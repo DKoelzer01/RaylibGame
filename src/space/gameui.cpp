@@ -16,6 +16,7 @@
 #include "toolwear.h"
 #include "gearbenchplay.h"
 #include "composed.h"
+#include "imgui_internal.h"
 #include "assemblywin.h"
 #include "questtree.h"
 #include "researchtab.h"
@@ -1284,7 +1285,9 @@ static void DrawCrafting() {
         const float colRight = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
         float x = assemblyAnchorMax.x + m;
         if (x + w > colRight) x = assemblyAnchorMin.x - m - w;
-        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - 260.0f));
+        // (#5530) Kept whole on screen: its height from the last frame (every head material is a row, so it is tall).
+        const ImGuiWindow* aw = ImGui::FindWindowByName("Assemble");
+        const float y = std::clamp(assemblyAnchorMin.y, m, std::max(m, dsz.y - (aw ? aw->Size.y : 260.0f) - m));
         ImGui::SetNextWindowPos(ImVec2(std::max(m, x), y), ImGuiCond_Always);
         AssemblyWin_Draw(assemblyWin);
     }
@@ -3442,7 +3445,6 @@ TEST(AudioToastCues, StrainCueNameResolves) {
     EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
 // ---- Unit tests (#1723): a new survival player clicks a tool's cell and assembles it with the window's own buttons ----
-#include "imgui_internal.h"
 TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) {
     UnitTest::EnsureItemDB(); Composed_Load();
     HeadlessImGui ui;
@@ -3476,6 +3478,13 @@ TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) {
     ASSERT_TRUE(assemblyWinOpen);
     ASSERT_EQ(assemblyWin.cls, "tool_pickaxe");
     for (int k = 0; k < 3; ++k) frame(away, false);
+    {
+        const ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
+        ASSERT_NE(w, nullptr);
+        EXPECT_LE(w->Pos.y + w->Size.y, 720.0f) << "the whole window is on screen: y " << w->Pos.y << " h " << w->Size.y;
+        EXPECT_GE(w->Pos.y, 0.0f);
+        EXPECT_EQ(w->ScrollMax.y, 0.0f) << "no row is scrolled away: h " << w->Size.y;
+    }
     // The window's button with that label: found by sweeping the mouse down its left edge, then clicked.
     auto press = [&](const char* label) {
         ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
