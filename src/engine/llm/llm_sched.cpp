@@ -39,7 +39,9 @@ struct Seq {
 
 // One request's streamed text on its way to Drain.
 struct Partial {
-    std::function<void(const std::string&)> cb;
+    // Shared, so copying a Partial never copies the callback. The last reference must drop with mu unlocked: a capture's
+    // destructor may Cancel or Submit.
+    std::shared_ptr<const std::function<void(const std::string&)>> cb;
     std::shared_ptr<std::atomic<bool>> cancel;
     double absDeadline = 0.0;  // 0 = none
     std::string text;          // the whole reply so far
@@ -144,7 +146,12 @@ void LlmSched::Impl::BeatNow() {
 LlmSched::LlmSched(const LlmModel& m, LlmPath path, const LlmSchedOptions& opt)
     : impl_(std::make_shared<Impl>(m, path, opt)) {}
 
-LlmSched::~LlmSched() { Stop(); }
+LlmSched::~LlmSched() {
+    Stop();
+    std::map<uint64_t, Partial> dead;  // a never-started scheduler still holds callbacks: drop them while impl_ is whole
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    dead.swap(impl_->partials);
+}
 
 void LlmSched::Start() {
     std::lock_guard<std::mutex> lk(impl_->mu);
@@ -157,12 +164,13 @@ void LlmSched::Start() {
 
 void LlmSched::Stop() {
     bool detach = false;
+    std::map<uint64_t, Partial> dead;  // destroyed on return, unlocked
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         if (!impl_->started.load()) return;
         impl_->stop.store(true);
         for (auto& [id, flag] : impl_->flags) *flag = true;  // the abandoned worker bails between layers
-        impl_->partials.clear();  // the callbacks die here, not on a detached worker
+        dead.swap(impl_->partials);  // the callbacks die on this thread, not on a detached worker
         const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                   std::chrono::steady_clock::now().time_since_epoch()).count();
         const double beatAgeSec = static_cast<double>(nowNs - impl_->beatNs.load()) / 1e9;
@@ -180,6 +188,14 @@ void LlmSched::Stop() {
 }
 
 uint64_t LlmSched::Submit(const LlmSchedRequest& r) {
+    // Copied before locking and declared before the lock, so no callback is copied or destroyed under mu.
+    auto s = std::make_unique<Seq>();
+    s->req = r;
+    std::shared_ptr<const std::function<void(const std::string&)>> cb;
+    if (r.onPartial) {  // the callback stays out of the worker's Seq
+        cb = std::make_shared<const std::function<void(const std::string&)>>(std::move(s->req.onPartial));
+        s->req.onPartial = nullptr;
+    }
     std::lock_guard<std::mutex> lk(impl_->mu);
     const uint64_t id = impl_->nextId++;
     if (impl_->failed.load()) {  // a dead worker never runs it: report it back instead of leaking the id
@@ -193,15 +209,12 @@ uint64_t LlmSched::Submit(const LlmSchedRequest& r) {
         impl_->done.push_back(LlmSchedResult{id, kSchedFailed, {}});
         return id;
     }
-    auto s = std::make_unique<Seq>();
     s->id = id;
-    s->req = r;
     s->absDeadline = r.deadlineSec > 0.0 ? NowSec() + r.deadlineSec : 0.0;  // 0 = none
     s->cancel = std::make_shared<std::atomic<bool>>(false);
-    if (r.onPartial) {  // the callback stays out of the worker's Seq
+    if (cb) {
         s->streaming = true;
-        s->req.onPartial = nullptr;
-        impl_->partials[id] = Partial{r.onPartial, s->cancel, s->absDeadline, {}, false};
+        impl_->partials[id] = Partial{std::move(cb), s->cancel, s->absDeadline, {}, false};
     }
     impl_->flags[id] = s->cancel;
     impl_->live.insert(id);
@@ -218,7 +231,7 @@ void LlmSched::Cancel(uint64_t id) {
 }
 
 bool LlmSched::Drain(std::vector<LlmSchedResult>* out) {
-    std::vector<Partial> ready;
+    std::vector<Partial> ready, dead;  // destroyed on return, unlocked
     bool any = false;
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
@@ -226,6 +239,7 @@ bool LlmSched::Drain(std::vector<LlmSchedResult>* out) {
         for (auto it = impl_->partials.begin(); it != impl_->partials.end();) {
             Partial& p = it->second;
             if (impl_->live.count(it->first) == 0) {  // finished: the result carries the tokens
+                dead.push_back(std::move(p));
                 it = impl_->partials.erase(it);
                 continue;
             }
@@ -242,7 +256,7 @@ bool LlmSched::Drain(std::vector<LlmSchedResult>* out) {
     // Outside the lock, so a callback may Submit or Cancel; the flag is read per call, so a Cancel made by an earlier
     // callback holds for the later ones.
     for (const Partial& p : ready) {
-        if (!p.cancel->load()) p.cb(p.text);
+        if (!p.cancel->load()) (*p.cb)(p.text);
     }
     return any;
 }
@@ -463,6 +477,7 @@ bool LlmSched::PollHeartbeat() {
 
     // Worker is dead: mark failed, report all in-flight as unavailable, clear pending.
     impl_->failed.store(true);
+    std::map<uint64_t, Partial> dead;  // destroyed on return, unlocked
     std::lock_guard<std::mutex> lk(impl_->mu);
     for (auto& [id, flag] : impl_->flags) {
         *flag = true;  // bail the worker if it ever wakes
@@ -470,7 +485,7 @@ bool LlmSched::PollHeartbeat() {
     }
     impl_->live.clear();
     impl_->flags.clear();
-    impl_->partials.clear();
+    dead.swap(impl_->partials);
     impl_->pending.clear();  // those ids were in flags already, reported above
     return false;
 }
@@ -531,6 +546,8 @@ std::vector<LlmServeBenchRow> Llm_ServeBench(const LlmModel& m, LlmPath path,
 #include "llm/llm_tokenizer.h"
 #include <thread>
 #include <chrono>
+#include <cstdlib>
+#include <future>
 
 namespace {
 
@@ -1429,6 +1446,65 @@ TEST_F(LlmSchedTest, PartialNeverAfterCancelFinishOrDeadline) {
         ASSERT_TRUE(s.Drain(&res));
         EXPECT_EQ(res[0].status, kSchedFailed);
     }
+}
+
+TEST_F(LlmSchedTest, PartialCallbackDiesUnlocked) {
+    // A capture whose destructor calls back into the scheduler: a drop made under its mutex would deadlock, so a
+    // watchdog aborts instead of hanging the suite.
+    std::promise<void> finished;
+    std::thread watchdog([f = finished.get_future()] {
+        if (f.wait_for(std::chrono::seconds(60)) != std::future_status::ready) std::abort();
+    });
+    std::string err;
+    LlmTokenizer tok;
+    EXPECT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    int died = 0;
+    const auto submit = [&](LlmSched& s) {
+        LlmSchedRequest r;
+        r.prompt = {259, 264};
+        r.maxNew = 2;
+        r.tok = &tok;
+        const std::shared_ptr<void> handle(nullptr, [&died, &s](void*) {
+            ++died;
+            s.Cancel(1);
+            s.Submit(LlmSchedRequest());
+        });
+        r.onPartial = [handle](const std::string&) {};
+        s.Submit(r);
+    };
+    std::vector<LlmSchedResult> res;
+    {  // Drain drops a finished request
+        LlmSched s(model, kLlmPathRef);
+        submit(s);
+        for (int i = 0; i < 100 && s.StepOnce(); ++i) {}
+        s.Drain(&res);
+        EXPECT_EQ(died, 1);
+    }
+    {  // Stop
+        LlmSched s(model, kLlmPathRef);
+        s.Start();
+        submit(s);
+        s.Stop();
+        EXPECT_EQ(died, 2);
+    }
+    {  // destroying a scheduler that was never started
+        LlmSched s(model, kLlmPathRef);
+        submit(s);
+    }
+    EXPECT_EQ(died, 3);
+    {  // a missed heartbeat
+        LlmSchedOptions o;
+        o.heartbeatSec = 0.05;
+        LlmSched s(model, kLlmPathRef, o);
+        s.SetStallMsForTest(500);
+        s.Start();
+        submit(s);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        EXPECT_FALSE(s.PollHeartbeat());
+        EXPECT_EQ(died, 4);
+    }
+    finished.set_value();
+    watchdog.join();
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS

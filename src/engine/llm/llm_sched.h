@@ -33,9 +33,14 @@ struct LlmSchedRequest {
     // Optional streaming: the whole reply text so far (not a delta), unfiltered model text; needs tok. Runs only inside
     // Drain(), on the thread calling it, and at most once per Drain (tokens in between are coalesced). The text is valid
     // UTF-8 (an incomplete character is held back; invalid bytes become U+FFFD) and holds only normal and byte tokens:
-    // no special, stop or eos text. Never called once the request has finished, was cancelled or passed its deadline,
-    // so the last tokens may arrive only in the result. (A Cancel from another thread does not stop a call already
-    // running.) The callback may Submit and Cancel, but must not Drain or destroy the scheduler.
+    // no special, stop or eos text. A request that had finished, was cancelled or had passed its deadline as of the start
+    // of the Drain gets no call, so the last tokens may arrive only in the result. One that finishes or expires while the
+    // callbacks run may still get this Drain's call. Cancel is re-checked before each call, so one made by an earlier
+    // callback holds (unless the worker had already finished that request: Cancel then ignores it); a Cancel from another
+    // thread does not stop a call already running. The callback may Submit and Cancel, but must not Drain or destroy the
+    // scheduler. The scheduler destroys it unlocked, so a capture's destructor may Cancel or Submit too.
+    // A caller showing partials must filter them (TextSafe_FilterModelOutput) and hold back the trailing partial word,
+    // as src/space/llm.cpp does for LlmRequest::onPartial.
     std::function<void(const std::string&)> onPartial;
 };
 
