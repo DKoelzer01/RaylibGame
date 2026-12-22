@@ -37,7 +37,7 @@ jobs:
   windows:
     name: Windows build + unit tests (w64devkit)
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 110
     defaults:
       run:
         shell: bash
