@@ -6,19 +6,23 @@
 #include <map>
 
 namespace {
-struct RoomScan { uint32_t version = 0; double at = 0.0; std::vector<SettlementRoom> rooms; };
+struct RoomLines { SettlementRole role; std::vector<std::pair<Vector3, Vector3>> lines; };
+struct RoomScan { uint32_t version = 0; double at = 0.0; bool damaged = false; std::vector<RoomLines> rooms; };
 std::map<uint64_t, RoomScan> gScans; // by plot serial: a room scan floods the plot's whole box, not one a frame
 int gDrawn = 0;
 constexpr float kOutlineRange = 30.0f; // m from the camera to a plot's bounding sphere
 constexpr Color kRoleColour[kRoleCount] = { LIGHTGRAY, SKYBLUE, ORANGE, LIME, VIOLET, BEIGE, GOLD };
 
-const std::vector<SettlementRoom>& RoomsOf(const Plot& plot) {
+const std::vector<RoomLines>& RoomsOf(const Plot& plot) {
     if (gScans.size() > 256) gScans.clear();
     const auto [it, fresh] = gScans.try_emplace(plot.serial.v);
     RoomScan& s = it->second;
-    // Damage unseals a wall without a version bump, so a damaged plot is rescanned once a second.
-    if (fresh || s.version != plot.version || (!plot.damage.empty() && GetTime() - s.at > 1.0))
-        s = { plot.version, GetTime(), Settlement_FindRooms(plot) };
+    // Damage and repair don't bump the version, so a damaged plot is rescanned once a second, and once more when whole again.
+    const bool damaged = !plot.damage.empty();
+    if (fresh || s.version != plot.version || (damaged && GetTime() - s.at > 1.0) || (s.damaged && !damaged)) {
+        s = { plot.version, GetTime(), damaged, {} };
+        for (const SettlementRoom& r : Settlement_FindRooms(plot)) s.rooms.push_back({ r.role, Settlement_RoomOutline(r) });
+    }
     return s.rooms;
 }
 }
@@ -38,8 +42,8 @@ void Settlement_DrawRoomOutlines(Scene& world) {
             if (Vector3Distance(world.camera.position, Vector3Transform(centre, m)) - radius > kOutlineRange) continue;
             rlPushMatrix();
             rlMultMatrixf(MatrixToFloat(m));
-            for (const SettlementRoom& r : RoomsOf(*plot)) {
-                for (const auto& [a, b] : Settlement_RoomOutline(r)) DrawLine3D(a, b, kRoleColour[r.role]);
+            for (const RoomLines& r : RoomsOf(*plot)) {
+                for (const auto& [a, b] : r.lines) DrawLine3D(a, b, kRoleColour[r.role]);
                 ++gDrawn;
             }
             rlDrawRenderBatchActive();
@@ -117,6 +121,16 @@ TEST(SettlementRooms, DestroyedWallIsNotARoom) {
     AddGateDoor(p);
     p.damage[p.partAt({ 2, 0, 2 })] = 1.0f; // out of action: it no longer encloses
     EXPECT_TRUE(Settlement_FindRooms(p).empty());
+}
+
+TEST(SettlementRooms, FullRepairBringsTheOutlineBack) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    AddGateDoor(p);
+    p.damage[p.partAt({ 2, 0, 2 })] = 1.0f;
+    EXPECT_TRUE(RoomsOf(p).empty());
+    p.damage.clear(); // a repair erases the entry and leaves the version alone
+    EXPECT_EQ(RoomsOf(p).size(), 1u);
 }
 
 TEST(SettlementRooms, BedMakesABedroom) {
