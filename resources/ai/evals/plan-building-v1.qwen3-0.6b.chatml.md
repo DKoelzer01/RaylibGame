@@ -8,8 +8,9 @@ use: eval material only, never a training target (AI integration plan 2.5)
 Measured 2026-12-21 at 0317f878. Accuracy only (-O1 sandbox build, no timing). Replies:
 `plan-building-v1.qwen3-0.6b.chatml.replies.jsonl`.
 
-These scores are NOT comparable with the raw-prompt baseline in `plan-building-v1.qwen3-0.6b.md` (#5210): the prompt,
-the grammar and the forward path all changed. A difference between the two is not a gain or loss of the model.
+These scores are NOT comparable with the raw-prompt baseline in `plan-building-v1.qwen3-0.6b.md` (#5210): the prompt and
+the forward path changed. The eval's grammar did not (both runs build `layout_hints_building_v1` from the case's `ctx`;
+it is the game that gained the grammar). A difference between the two is not a gain or loss of the model.
 
 - Model: `Qwen3-0.6B-Q8_0.gguf`, sha256 `9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031`, converted with `rbmconvert`. No adapter.
 - Prompt: the case's `player` sentence as one ChatML user turn with the assistant generation prompt, as the game's
@@ -27,8 +28,11 @@ rbmconvert /tmp/q.gguf /tmp/q.rbm
 llmrun eval /tmp/q.rbm --cases resources/ai/evals/plan-building-v1.jsonl --out /tmp/ev --threads 4
 ```
 
-The eval runner now writes each reply (`reply` in `eval_results.jsonl`). The 40 rows were collected 4 cases per
-`llmrun eval` call over several sandbox runs, because one run did not fit the time limit on a loaded host.
+The eval runner now writes each reply (`reply` in `eval_results.jsonl`). The 40 cases were run 4 per `llmrun eval`
+call (each call on a 4-line slice of the cases file) over several sandbox runs, because one run did not fit the time
+limit on a loaded host. The rows of those calls, concatenated unchanged, are
+`plan-building-v1.qwen3-0.6b.chatml.eval_results.jsonl`. The replies file is derived from them, one line per row:
+`id` = `id`, `tokens` = `gen_tokens`, `text` = `reply`.
 
 ## Eval runner summary
 
