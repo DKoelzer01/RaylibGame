@@ -40,7 +40,7 @@ int ForgePlay_SkillCap(int smithingLevel) { return Skills_SmithingCap(smithingLe
 namespace {
 ForgePlayState state;
 std::tuple<uint64_t, uint32_t, int> stateFor{ 0, 0, -1 };
-bool tookTopLeft = false;
+Rectangle leftPanel{}; // the panel as drawn this frame, when it is at the left edge
 }
 
 bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown) {
@@ -77,9 +77,10 @@ bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, b
     return rmbDown || rmbPressed; // the click is the stroke's, not the old hold-RMB strike's (#1716)
 }
 
-bool ForgePlay_TookTopLeft() { const bool took = tookTopLeft; tookTopLeft = false; return took; }
+Rectangle ForgePlay_LeftPanel() { return leftPanel; }
+bool ForgePlay_TookTopLeft() { const bool took = leftPanel.width > 0; leftPanel = {}; return took; }
 
-void ForgePlay_Draw(uint64_t body, uint32_t plot, int part) {
+void ForgePlay_Draw(uint64_t body, uint32_t plot, int part, Rectangle aimPanel) {
     Factory::ForgeSessionView v;
     if (!Factory::ForgeSession(body, plot, part, v) || !v.pattern) return;
     constexpr int cell = kHudCell;
@@ -91,8 +92,8 @@ void ForgePlay_Draw(uint64_t body, uint32_t plot, int part) {
     const int panelW = ForgeHud_PanelWidth(std::max(MeasureText(title.c_str(), 16), MeasureText(quality.c_str(), 16)));
     Rectangle column{}; // the minimap and its caption
     if (Nav_MinimapShown()) column = ForgeHud_Union(Nav_MinimapRect(), GameUI_MapCaptionRect());
-    const Rectangle panel = ForgeHud_PanelRect((float)GetScreenWidth(), (float)GetScreenHeight(), (float)panelW, (float)kForgeHudH, column);
-    tookTopLeft = panel.x <= kForgeHudEdge;
+    const Rectangle panel = ForgeHud_PanelRect((float)GetScreenWidth(), (float)GetScreenHeight(), (float)panelW, (float)kForgeHudH, column, aimPanel);
+    leftPanel = panel.x <= kForgeHudEdge ? panel : Rectangle{};
     const int x0 = (int)panel.x + kForgeHudPad, y0 = (int)panel.y + kForgeHudTop;
     DrawRectangleRec(panel, Fade(BLACK, 0.6f));
     DrawText(title.c_str(), x0, y0 - 58, 16, SKYBLUE);

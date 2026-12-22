@@ -50,6 +50,7 @@
 #include "menus.h"
 #include "playerrecord.h"
 #include "combat.h"
+#include "forgeplay.h"
 #include "statusbar.h"
 #include "playersession.h"
 #include "burden.h"    // (#2391) strain of a by-hand circle craft
@@ -2752,7 +2753,7 @@ void GameUI_DrawHUD(Scene& world) {
     }
     if (inventory.overflowed) { GameUI_Toast("Inventory full: some items were lost"); inventory.overflowed = false; }
     DrawPickups(); // #208
-    StatusBar_Draw(); // (#1777) status effects, left edge (also while piloting)
+    StatusBar_Draw(ForgePlay_LeftPanel()); // (#1777) status effects, left edge (also while piloting)
     if (ship.piloted) {
         DrawText(TextFormat("SHIP  %.0f m/s", relSpeed(ship.velocity)), w - 220, 70, 20, SKYBLUE);
         DrawHudToast();

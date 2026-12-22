@@ -9,6 +9,7 @@
 // moved), PageUp/PageDown change the stroke, End finishes, Insert is the Quick forge.
 
 #include <cstdint>
+#include <raylib.h>
 #include "forge.h"
 
 constexpr int kForgeStrokeKinds = 5; // Flatten, Draw, Upset, Punch, Reheat
@@ -30,7 +31,9 @@ int ForgePlay_SkillCap(int smithingLevel);                // what the player's S
 // skill cap at the local player's, handles the keys and the stroke. True when RMB is a stroke of the player's own session (the
 // caller then skips the old hold-RMB strike); false with no session, the Quick forge on, or no hammer held.
 bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown);
-// The grid and its readouts at the right of the screen, while the aimed anvil has a session.
-void ForgePlay_Draw(uint64_t body, uint32_t plot, int part);
+// The grid and its readouts at the right of the screen (the left edge when there is no room), while the aimed anvil has a
+// session. aimPanel: the anvil's readout, which it keeps off.
+void ForgePlay_Draw(uint64_t body, uint32_t plot, int part, Rectangle aimPanel);
+Rectangle ForgePlay_LeftPanel(); // this frame's panel when it went to the left edge, else zero size
 // True once after a ForgePlay_Draw whose panel went to the left edge (a small window): the quest tracker stays hidden that frame.
 bool ForgePlay_TookTopLeft();

@@ -14,8 +14,11 @@ constexpr int kForgeHudBottom = 150;                 // the status bars and the 
 
 int ForgeHud_PanelWidth(int widestTitlePx);
 Rectangle ForgeHud_Union(Rectangle a, Rectangle b); // the box round both; a zero-width one does not count
-// At the right, centred; below `column` (the minimap and its caption, zero size: none) when it would cover it; with no room
-// below, left of it; with no room there short of the screen's centre (the crosshair), at the left edge above the status bars.
-Rectangle ForgeHud_PanelRect(float screenW, float screenH, float w, float h, Rectangle column);
+// At the right, centred, clear of `column` (the minimap and its caption) and `aimPanel` (the anvil's readout, right of and below
+// the crosshair; either may be zero size: none). Else below the column, else left of it short of the screen's centre (the
+// crosshair), else at the left edge above the status bars.
+Rectangle ForgeHud_PanelRect(float screenW, float screenH, float w, float h, Rectangle column, Rectangle aimPanel);
+// The status-effect stack's left x: `usualX`, or right of the forge panel when that is at the left edge (zero size: it is not).
+float ForgeHud_StackX(float usualX, Rectangle leftPanel);
 // Rows no wider than maxW: broken between the groups three spaces apart, a group too wide by itself between its words.
 std::vector<std::string> ForgeHud_Wrap(const std::string& text, int maxW, const std::function<int(const std::string&)>& measure);
