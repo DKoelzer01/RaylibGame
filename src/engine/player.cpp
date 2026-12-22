@@ -1446,7 +1446,7 @@ TEST(PlayerAlcove, CapsuleInTheMeshersOpenAirIsNotMoved) {
     ASSERT_NE(f.rivers(), nullptr);
     Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 16000.0f);
     body.field = field;
-    Scene world;
+    Scene& world = UnitTest::FieldOnlyScene(); // no objects, renderOrigin zero
     auto open = [&](Vector3 q) { // one block sample, as the mesher takes it
         PlanetField::BlockGrid g;
         if (!f.prepareBlock(q, 1.0f, 1, 1.0f, g)) return false;
