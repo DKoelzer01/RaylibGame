@@ -4,6 +4,7 @@
 #include <memory>
 #include <vector>
 #include "llm/llm_model.h"
+#include "llm/llm_sampler.h"
 
 struct LlmAdapter;  // llm/llm_lora.h
 
@@ -15,14 +16,20 @@ struct LlmSchedRequest {
     int priority = 0;                 // 0 dialogue, 1 orders, 2 decisions, 3 lore; lower runs first, ties by arrival
     std::vector<int32_t> prompt;      // tokens fed after the optional prefix
     uint32_t maxNew = 64;
-    int32_t stopId = -1;              // generation stops (id not appended) when argmax equals it; -1 = none
+    int32_t stopId = -1;              // without a grammar: stops (id not appended) when the picked id equals it; -1 = none
+    LlmSampler sampler;               // copied per request; the default is greedy (argmax), Samp_Seed + temperature to sample
+    // Grammar mask: set all three or none. With a grammar the output equals Llm_GenerateMasked's and stopId is ignored.
+    std::shared_ptr<const LlmGrammar> grammar;
+    const LlmTokenizer* tok = nullptr;      // not owned: must outlive the scheduler's worker
+    std::shared_ptr<const GTrie> trie;      // GMask_TrieCached(*tok)
     double deadlineSec = 0.0;         // seconds from Submit; 0 = none
     const LlmAdapter* adapter = nullptr;
     std::shared_ptr<const LlmKvPrefix> prefix;
 };
 
-// One finished request: its id, how it ended and the generated tokens.
-struct LlmSchedResult { uint64_t id = 0; LlmSchedStatus status = kSchedOk; std::vector<int32_t> tokens; };
+// One finished request: its id, how it ended and the generated tokens. finished: it ended at the grammar's eos or at stopId,
+// not at maxNew or the context cap.
+struct LlmSchedResult { uint64_t id = 0; LlmSchedStatus status = kSchedOk; std::vector<int32_t> tokens; bool finished = false; };
 
 // Scheduler tuning: prompt chunk size, concurrent request cap, worker heartbeat period.
 struct LlmSchedOptions {
