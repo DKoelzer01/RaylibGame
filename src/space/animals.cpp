@@ -2406,7 +2406,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                             Poise_Parry(a.poise, a.poise.max * PoiseTune::kParryPoiseShare, cs && cs->parryResist, PoiseTune::kParryStaggerTime); // (#3686) bosses/heavies resist: three parries break them
                             parryHeld = cs && cs->parryResist && a.poise.staggers == staggers0; // (#3686) no fresh stagger from this parry (worn, or mid-stagger/immune): it holds
                         }
-                        PlayerCue_Play(r.parried ? PlayerCue::Parry : r.blocked ? PlayerCue::Block : PlayerCue::Bite);
+                        PlayerCue_PlayHit(r.parried, r.dodged, r.blocked);
                         if (r.parried || r.dodged || r.blocked) { // (#4024) what it met you reads by caption from the creature, not by toast
                             const DVec3 atBlock = body->toWorldD(DVec3(a.pos));
                             Subtitles_Event(r.parried ? TextFormat(parryHeld ? "Parried! The %s holds" : "Parried! The %s staggers", s.name.c_str()) : r.dodged ? TextFormat("You dodge the %s", s.name.c_str()) : TextFormat("You block the %s", s.name.c_str()), true, &atBlock, Audio_GetListener());
@@ -3144,7 +3144,7 @@ void Animals_Aim(Scene& world, const PlayerInput& in) {
                 ++terrainTool.swings;
                 if (gAnimalsReplicated) { if (gAnimalHitRequest) gAnimalHitRequest(animals[aimed].netId, 0, terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); } // (#334) a client: the server decides
                 else Animals_Hit(aimed, t.type == ToolType::Hands ? 2.0f : 3.0f + 3.0f * t.tier);
-                if (SwingCueIsClientPredicted(gAnimalsReplicated)) PlayerCue_Play(PlayerCue::Swing); // (#3916) the attacker's own cue
+                if (SwingCueIsClientPredicted(gAnimalsReplicated)) PlayerCue_Play(PlayerCue::HitMelee); // (#3916) the attacker's own cue
             }
         } else if (in.hit(Act::Insert) && gAnimalsReplicated) {
             if (gAnimalUseRequest) gAnimalUseRequest(a.netId, 1); // (#334) a client: the server feeds it from our inventory

@@ -44,6 +44,7 @@
 #include "scene.h"
 #include "simclock.h"
 #include "audio.h"
+#include "playercues.h"
 #include "subtitles.h"
 #include "creatures.h"
 #include "worldtypes.h"
@@ -154,7 +155,7 @@ namespace {
     }
     static void NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
         if (dm.hitFx == 0) return;
-        Audio_Play(Sfx::Error, 0.7f, dm.hitFx == 2 ? 0.9f : 0.5f); // animals.cpp:2352
+        PlayerCue_PlayHit((dm.outcome & 1) != 0, (dm.outcome & 2) != 0, (dm.outcome & 4) != 0); // as the host's (animals.cpp)
         if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
             if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
         const int ai = dm.sourceId ? Animals_FindNet(dm.sourceId) : -1;

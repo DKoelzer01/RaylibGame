@@ -92,6 +92,16 @@ void PlayerCue_Play(PlayerCue c, float scale) {
     else if (row.old != kNone) Audio_Play(row.old, row.oldVolume * scale, row.oldPitch);
 }
 
+PlayerCue PlayerCue_ForHit(bool parried, bool dodged, bool blocked) {
+    return parried ? PlayerCue::Parry : dodged ? PlayerCue::Count : blocked ? PlayerCue::Block : PlayerCue::Bite;
+}
+
+void PlayerCue_PlayHit(bool parried, bool dodged, bool blocked) {
+    const PlayerCue c = PlayerCue_ForHit(parried, dodged, blocked);
+    if (c != PlayerCue::Count) PlayerCue_Play(c);
+    else if (!Audio_V2()) Audio_Play(Sfx::Error, 0.7f, blocked ? 0.9f : 0.5f);
+}
+
 bool AudioSynth_PlayerCue(const std::string& name, unsigned seed, std::vector<float>& out) {
     for (const Row& row : kRows)
         if (name == row.name) { out = Make(row.r, seed); return true; }
@@ -113,5 +123,12 @@ TEST(PlayerCues, EveryCueResolvesThroughTheAudioDispatchAndIsAudible) {
     }
     std::vector<float> none;
     EXPECT_FALSE(AudioSynth_PlayerCue("player_sing", 1u, none));
+}
+
+TEST(PlayerCues, AHitSoundsByWhatMetItAndADodgeHasNoHitCue) {
+    EXPECT_EQ(PlayerCue_ForHit(false, false, false), PlayerCue::Bite);
+    EXPECT_EQ(PlayerCue_ForHit(true, false, false), PlayerCue::Parry);
+    EXPECT_EQ(PlayerCue_ForHit(false, false, true), PlayerCue::Block);
+    EXPECT_EQ(PlayerCue_ForHit(false, true, false), PlayerCue::Count);
 }
 #endif

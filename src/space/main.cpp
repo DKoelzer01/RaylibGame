@@ -15359,7 +15359,7 @@ int main(int argc, char** argv)
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts
         if (!gHeadless) Footsteps_Update(world, player, gAvatars, GetFrameTime()); // (#1240) steps, landings, their noise
-        if (!gHeadless) PlayerSounds_Update(world, player, survival); // (#5252) jump, jetpack, strokes, damage, death
+        if (!gHeadless) PlayerSounds_Update(world, player, survival, !loading && !ship.piloted && !Rocket_Boarded(), loading && entryLoad); // (#5252) jump, jetpack, strokes, damage, death
         if (!gHeadless) RemoteActionSounds_Update(gAvatars, GetTime()); // (#3916) remote players' swing cues
         if (!gHeadless) Soundscape_Update(world, GetFrameTime()); // (#1241) ambience beds, rain, wind, the suit's muffle
         if (!gHeadless) WaterCaves_Update(world, GetFrameTime()); // (#1242) rivers, flowing water, cave drips, mouth wind, rumble

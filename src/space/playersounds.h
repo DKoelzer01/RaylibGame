@@ -19,6 +19,8 @@ struct PlayerSoundSample {
     float upSpeed = 0.0f;   // m/s against the ground
     float moved = 0.0f;     // m against the ground since the last sample
     int dodges = 0;
+    bool stepped = true;        // the player's own step ran (not aboard a rocket or ship, nor behind a loading screen)
+    bool worldLoading = false;  // entering a world (a load, a new world, a join)
 };
 
 // The decisions, pure: the cues one sample raises after the last. now: SimTime().
@@ -31,6 +33,7 @@ struct PlayerSoundTracker {
     void update(const PlayerSoundSample& s, double now, std::vector<PlayerCue>& out);
 };
 
-void PlayerSounds_Update(Scene& world, const Player& player, const SurvivalState& survival);
+// stepped, worldLoading: as PlayerSoundSample's.
+void PlayerSounds_Update(Scene& world, const Player& player, const SurvivalState& survival, bool stepped, bool worldLoading);
 
 #endif

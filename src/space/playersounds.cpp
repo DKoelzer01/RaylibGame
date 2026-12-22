@@ -17,6 +17,7 @@ namespace {
 }
 
 void PlayerSoundTracker::update(const PlayerSoundSample& s, double now, std::vector<PlayerCue>& out) {
+    if (s.worldLoading) { *this = PlayerSoundTracker{}; return; } // the next sample is the new world's baseline
     if (!known) { known = true; last = s; return; }
     if (s.dead != last.dead) out.push_back(s.dead ? PlayerCue::Death : PlayerCue::Respawn);
     if (!s.dead) {
@@ -24,8 +25,9 @@ void PlayerSoundTracker::update(const PlayerSoundSample& s, double now, std::vec
             out.push_back(PlayerCue::Jump);
             nextJump = now + 0.35;
         }
-        const bool climbing = s.onLadder && !s.grounded;
-        if (s.swimming || climbing) {
+        const bool climbing = s.stepped && s.onLadder && !s.grounded; // (stale while the player isn't stepped)
+        const bool swimming = s.stepped && s.swimming;
+        if (swimming || climbing) {
             stroke += s.moved;
             if (stroke >= (climbing ? kRung : kSwimStroke)) { stroke = 0.0f; out.push_back(climbing ? PlayerCue::Climb : PlayerCue::Swim); }
         } else stroke = 0.0f;
@@ -40,7 +42,7 @@ void PlayerSoundTracker::update(const PlayerSoundSample& s, double now, std::vec
     last = s;
 }
 
-void PlayerSounds_Update(Scene& world, const Player& p, const SurvivalState& sv) {
+void PlayerSounds_Update(Scene& world, const Player& p, const SurvivalState& sv, bool stepped, bool worldLoading) {
     static PlayerSoundTracker tracker;
     static int jet = -1;
     static const Planetoid* body = nullptr;
@@ -48,15 +50,17 @@ void PlayerSounds_Update(Scene& world, const Player& p, const SurvivalState& sv)
     static double lastSim = -1.0, lastStep = 0.0;
 
     const double now = SimTime(), real = GetTime();
-    if (now == lastSim) { // no sim step this frame; for longer, the game is paused: the jet stops with it
+    if (now == lastSim && !worldLoading) { // no sim step this frame; for longer, the game is paused: the jet stops with it
         if (real - lastStep > 0.2 && jet >= 0) Audio_EmitterSetPlaying(jet, false);
         return;
     }
-    if (now < lastSim) tracker = PlayerSoundTracker{}; // another world
+    if (worldLoading) body = nullptr;
     lastSim = now;
     lastStep = real;
 
     PlayerSoundSample s;
+    s.stepped = stepped;
+    s.worldLoading = worldLoading;
     s.dead = sv.dead;
     s.flying = p.flyMode || p.hovering;
     s.grounded = p.grounded;
@@ -88,7 +92,7 @@ void PlayerSounds_Update(Scene& world, const Player& p, const SurvivalState& sv)
     for (PlayerCue c : cues) PlayerCue_Play(c);
 
     // The jetpack: one looping emitter while fuel burns (v2; the old engine has no loops).
-    const bool firing = p.jetpackFiring && !sv.dead && !p.flyMode;
+    const bool firing = stepped && p.jetpackFiring && !sv.dead && !p.flyMode;
     if (firing && jet < 0) {
         const int snd = Audio_Sound(PlayerCue_Name(PlayerCue::Jetpack));
         if (snd >= 0) jet = Audio_EmitterCreate(snd, AudioBus::Effects, AudioPriority::Normal, {}, false);
@@ -151,5 +155,27 @@ TEST(PlayerSounds, SwimAndClimbStrokesFollowTheDistanceMoved) {
     EXPECT_EQ(Cues(t, s, 3.0), std::vector<PlayerCue>{ PlayerCue::Climb });
     s.moved = 0.0f; // hanging still
     EXPECT_TRUE(Cues(t, s, 4.0).empty());
+}
+
+TEST(PlayerSounds, NoStrokesWhileThePlayerIsNotStepped) {
+    PlayerSoundTracker t;
+    PlayerSoundSample s;
+    Cues(t, s, 0.0);
+    s.grounded = false; s.swimming = true; s.moved = 2.0f; s.stepped = false; // aboard: swimming is stale
+    EXPECT_TRUE(Cues(t, s, 1.0).empty());
+    s.swimming = false; s.onLadder = true;
+    EXPECT_TRUE(Cues(t, s, 2.0).empty());
+}
+
+TEST(PlayerSounds, LoadingASaveWhileDeadPlaysNoRespawn) {
+    PlayerSoundTracker t;
+    PlayerSoundSample s;
+    Cues(t, s, 0.0);
+    s.dead = true;
+    Cues(t, s, 1.0);
+    s.dead = false; s.worldLoading = true;
+    EXPECT_TRUE(Cues(t, s, 2.0).empty());
+    s.worldLoading = false;
+    EXPECT_TRUE(Cues(t, s, 3.0).empty());
 }
 #endif
