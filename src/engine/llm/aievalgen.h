@@ -1,5 +1,6 @@
 #pragma once
-// Zero-shot trader-v1 eval (#3216): prompt = case.player encoded raw (LlmEngineRun encodes only the last user message); grammar = trade_reply schema over case.ctx.
+// Zero-shot eval (#3216). Trader cases: prompt = case.player encoded raw; grammar = trade_reply schema over case.ctx.
+// Plan-hints cases (schema layout_hints_building) pose the game's request (#5216): see AiEval_PromptIds.
 #include <cstdint>
 #include <cstddef>
 #include <string>
@@ -29,6 +30,9 @@ struct AiEvalEngine {
 };
 
 bool AiEval_EngineLoad(const std::vector<uint8_t>& rbm, const std::vector<uint8_t>* adapter, AiEvalEngine* out, std::string* err);
+// The prompt ids of one case. A layout_hints_building case is one ChatML user turn with the assistant generation prompt,
+// as the game's engine backend sends it; TEST(PlanRequest, EvalPromptIdsEqualGame) holds the two equal.
+bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err);
 bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* reply, size_t* tokens, std::string* genErr);
 bool AiEval_WriteResults(const std::string& outPath, const std::vector<AiEvalResult>& results, std::string* err);
 bool AiEval_RunToFile(const AiEvalEngine& e, const std::vector<AiEvalCase>& cases, const std::string& outPath, AiEvalRunOut* out, std::string* err);

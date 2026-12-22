@@ -100,13 +100,14 @@ enum class PartType : uint8_t {
     LaunchPad,                                                         // (#4326) launch pad: one flat cell; Part::material unused (0)
     StationHabitat, StationStorage, StationPower,                      // (#1275) sealed 1 m station module cubes (data only so far, like Cabin)
     DockingPort,                                                       // (#1275) one cell; Part::material bit 0: 1 = open dock socket, 0 = sealed cap (marker only, no logic yet)
+    TreeFarm,                                                          // (#4325) LV tree farm: an ordinary recipe machine, a sapling into logs and a sapling
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv); }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm; }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
 inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig; } // (#1614, #1734, #2071)
 // (#3839 C1) a part that drives a contraption body: the piston assembles and releases it (MachineInteract's E/RMB branch in buildtool.cpp)
@@ -286,6 +287,10 @@ public:
     static void SplitBeam(const Part& beam, std::vector<Part>& out);
     bool canPlace(const Part& p) const;
     int place(const Part& p);           // part index, or -1 if blocked
+    // (#3839) Put a part back into its own slot: idx must be a dead slot (type Count). False, plot untouched, when the slot
+    // is live or out of range or the part is blocked. place() only ever appends; a lifted body keeps its indices with this.
+    bool restore(int idx, const Part& p);
+    bool putAt(int idx, const Part& p); // (#3839) restore, padding the plot with dead slots up to idx first
     int placeFree(const Part& p, const FreeXform& x); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
     bool freeXform(int partIndex, FreeXform& out) const; // (#3289) the part's free transform; false when it has none
     // (#3289) Place one decor / small storage / light item in `cell` at sub-cell offset (ox, oz) and yaw10 (any int, wrapped into
@@ -413,11 +418,11 @@ public:
     std::vector<std::unique_ptr<Plot>> plots;
     // The plot whose grid should take a part at a body-local point: an existing plot within
     // `reach` of it, or a new one anchored there (up = radial).
-    Plot* plotFor(Vector3 bodyLocal, float reach, bool create);
+    Plot* plotFor(Vector3 bodyLocal, float reach, bool create, Vector3 facing = {});
     Plot* byId(uint32_t id);
     // A new plot anchored at a body-local point (up = radial), with this id (multiplayer, #330: a client makes the plot
     // the server made, the same frame from the same float origin). nullptr if the id is taken.
-    Plot* createAt(uint32_t id, Vector3 bodyLocal);
+    Plot* createAt(uint32_t id, Vector3 bodyLocal, Vector3 facing = {});
     Plot* adopt(std::unique_ptr<Plot> plot);          // move a plot in (from another body), with a fresh id
     std::unique_ptr<Plot> release(Plot* plot);        // take one out
     int partCount() const;
@@ -431,6 +436,9 @@ private:
     struct FarJobState; // add PlotSet::FarJobState
     std::shared_ptr<FarJobState> farJobs; // (#3564 B) like Plot::microJobs
 };
+
+// (#4881) The open share (0..1) of the sky over a body-local point under the plots' own blocks (Plot::microCellSky).
+float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal);
 
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
 struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count

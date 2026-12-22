@@ -74,20 +74,39 @@ ConduitGraph Conduit_BuildGraph(const std::vector<ConduitRun>& runsIn, const Con
         return idx;
     };
 
+    // Which runs (of one key) hold a slot, lowest index first: the joint searches below look a run end up here instead of
+    // testing it against every other run (quadratic in a plot's cables: a factory's first layout stalled the sim for seconds).
+    std::map<NodeKey, std::vector<int>> holders;
+    for (size_t i = 0; i < runs.size(); i++)
+        for (const CInt3& at : slots[i]) {
+            std::vector<int>& h = holders[NodeKey(key[i], at)];
+            if (h.empty() || h.back() != (int)i) h.push_back((int)i);
+        }
+
     // Each run's effective end positions: an end inside another run's slots moves onto that run's centreline (the joint).
     std::vector<std::pair<CInt3, CInt3>> endPos(runs.size());
     for (size_t i = 0; i < runs.size(); i++) {
         CInt3 e[2] = { runs[i]->points.front(), runs[i]->points.back() };
         for (int k = 0; k < 2; k++) {
-            for (size_t j = 0; j < runs.size(); j++) {
-                if (j == i || key[j] != key[i]) continue;
-                if (!std::binary_search(slots[j].begin(), slots[j].end(), e[k])) continue;
+            const auto h = holders.find(NodeKey(key[i], e[k]));
+            if (h == holders.end()) continue;
+            for (int j : h->second) {
+                if (j == (int)i) continue;
                 e[k] = ProjectOnRun(*runs[j], e[k]).at;
                 break; // the first run (lowest id) that holds the end
             }
         }
         endPos[i] = { e[0], e[1] };
     }
+
+    // joints[i]: the other runs' ends inside run i's slots, in run then end order
+    std::vector<std::vector<CInt3>> joints(runs.size());
+    for (size_t j = 0; j < runs.size(); j++)
+        for (const CInt3& oe : { runs[j]->points.front(), runs[j]->points.back() }) {
+            const auto h = holders.find(NodeKey(key[j], oe));
+            if (h == holders.end()) continue;
+            for (int i : h->second) if (i != (int)j) joints[i].push_back(oe);
+        }
 
     std::vector<std::pair<int, int>> endNodes(runs.size(), { -1, -1 }); // node of the run's first / last point
     for (size_t i = 0; i < runs.size(); i++) {
@@ -107,15 +126,10 @@ ConduitGraph Conduit_BuildGraph(const std::vector<ConduitRun>& runsIn, const Con
             items.push_back(it);
         }
         // joints: other runs' ends inside this run's slots
-        for (size_t j = 0; j < runs.size(); j++) {
-            if (j == i || key[j] != key[i]) continue;
-            const CInt3 oe[2] = { runs[j]->points.front(), runs[j]->points.back() };
-            for (int k = 0; k < 2; k++) {
-                if (!std::binary_search(slots[i].begin(), slots[i].end(), oe[k])) continue;
-                const Proj pr = ProjectOnRun(R, oe[k]);
-                Item it; it.arc = pr.arc; it.at = pr.at; it.end = -1;
-                items.push_back(it);
-            }
+        for (const CInt3& oe : joints[i]) {
+            const Proj pr = ProjectOnRun(R, oe);
+            Item it; it.arc = pr.arc; it.at = pr.at; it.end = -1;
+            items.push_back(it);
         }
         std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.arc < b.arc; });
 
@@ -135,15 +149,18 @@ ConduitGraph Conduit_BuildGraph(const std::vector<ConduitRun>& runsIn, const Con
     }
 
     // ports: the first run (by id) with an end exactly on the slot
+    std::map<CInt3, int> endAt; // any kind: an end slot -> its node, from the first run that ends there
+    for (size_t i = 0; i < runs.size(); i++) {
+        const CInt3 a = runs[i]->points.front(), b = runs[i]->points.back();
+        if (endNodes[i].first >= 0) endAt.emplace(a, endNodes[i].first);
+        if (!(b == a) && endNodes[i].second >= 0) endAt.emplace(b, endNodes[i].second);
+    }
     for (size_t q = 0; q < ports.size(); q++) {
-        for (size_t i = 0; i < runs.size() && g.portNode[q] < 0; i++) {
-            int n = -1;
-            if (runs[i]->points.front() == ports[q].slot) n = endNodes[i].first;
-            else if (runs[i]->points.back() == ports[q].slot) n = endNodes[i].second;
-            if (n < 0) continue;
-            g.portNode[q] = n;
-            if (g.nodes[n].owner < 0) { g.nodes[n].owner = ports[q].owner; g.nodes[n].port = ports[q].port; }
-        }
+        const auto it = endAt.find(ports[q].slot);
+        if (it == endAt.end()) continue;
+        const int n = it->second;
+        g.portNode[q] = n;
+        if (g.nodes[n].owner < 0) { g.nodes[n].owner = ports[q].owner; g.nodes[n].port = ports[q].port; }
     }
 
     // components, numbered by the lowest node index
