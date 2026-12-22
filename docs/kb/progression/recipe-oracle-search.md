@@ -8,7 +8,7 @@ sources: ["src/space/progression_test.cpp (Offset, DigClay, FindOre)", "src/engi
 paths: [src/space/progression_test.cpp, src/engine/inventory.h]
 confidence: session-claim
 supersedes: []
-verified: 2026-12-10 92d03199 kb-review (unverified: line ranges not re-read)
+verified: "2026-12-10 92d03199 kb-review (unverified: line ranges not re-read)"
 status: draft
 ---
 `Offset(up, radius, east, north)` builds a tangent-offset direction (t1 = normalize(cross(up, {0,1,0})), t2 = cross(t1, up);

@@ -4,7 +4,7 @@ title: "Dot-directory files (.claude/) are invisible to every delegate read tool
 kind: gotcha
 area: tools-and-ci
 topics: [delegates, specs, read-tools]
-sources: [docs/delegates/protocol.md, #3740, #3716, job 20261212-104041408-7bd0]
+sources: [docs/delegates/protocol.md, "#3740", "#3716", job 20261212-104041408-7bd0]
 paths: [docs/delegates/protocol.md]
 confidence: code-verified
 supersedes: []
