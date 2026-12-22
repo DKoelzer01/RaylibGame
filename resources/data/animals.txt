@@ -3,21 +3,23 @@
 #   diet (I feeds; fed ones follow you 30 s, two fed adults near each other breed) | drops when it falls |
 #   product: item, tool needed (- none), regrow seconds (O collects; - for none) | wild (flees at 25 m) or calm |
 #   herd size min max (0 0: never in herds) | latitude range |sin| min max | biomes (Plan 5 B; replaces the latitude range when given) |
-#   model (Plan 5 A): quad or biped, then features: wool horns spikes beak tail ears long
+#   model (Plan 5 A): quad or biped, then features: wool horns spikes beak tail ears long |
+#   physics (#2787): mass=<kg, adult> (every push is impulse / mass), and the counter-magic data hooks manaresist= reflect=
+#   dispel= (0..0.9, none immune; nothing reads them yet). Masses are a GUESS.
 # Kinds: calm, wild (bolts at 25 m), hostile (charges within 12 m), night (a hunter that comes out after dark
 # near the player, keeps away from campfires and leaves at dawn). Not on peaceful.
-woolback      | Woolback      | 1.2 0.8 0.7 | 235,235,230 | 60,55,50    | 1.2 4.5 | 20 | grain, berries        | raw_meat 2, wool 1   | wool shears 600   | calm | 4 8 | 0.15 0.85 | Meadow, Forest, Taiga, Tundra, Alpine | quad wool ears tail
-plains_runner | Plains runner | 1.5 1.1 0.5 | 190,140,80  | 150,105,60  | 1.6 8.0 | 25 | berries               | raw_meat 3, hide 2   | -                 | wild | 3 6 | 0.0 0.6 | Savanna, Meadow, Badlands, Desert | quad long ears tail
-clucker       | Clucker       | 0.4 0.4 0.3 | 200,120,60  | 220,40,30   | 0.8 3.0 | 6  | grain_seeds, grain    | raw_meat 1, feather 2 | egg - 480        | calm | 3 6 | 0.0 0.7 | Forest, Meadow, Jungle, Savanna, Swamp | biped beak tail
-hornhide      | Hornhide      | 1.8 1.2 0.9 | 40,40,40    | 240,240,240 | 0.9 4.0 | 40 | grain, roots          | raw_meat 5, hide 3   | milk bucket 600   | calm | 2 5 | 0.0 0.75 | Savanna, Meadow, Forest, Swamp | quad horns ears tail
-thornback     | Thornback     | 1.6 1.0 0.8 | 110,90,70   | 60,50,40    | 1.0 6.0 | 45 | roots, grain          | raw_meat 4, hide 3   | -                 | hostile | 1 2 | 0.1 0.6 | Badlands, Desert, Savanna, Taiga, Jungle | quad spikes horns tail
-dusk_stalker  | Dusk stalker  | 1.4 0.8 0.6 | 45,45,55    | 170,30,30   | 1.5 6.5 | 30 | raw_meat              | raw_meat 2, hide 2   | -                 | night   | 0 0 | 0.0 1.0 | - | quad long ears tail
-creature_nest | Nest          | 1.6 0.7 1.6 | 70,62,52    | 150,140,95  | 0 0     | 60 | -                     | stone 3              | -                 | calm | 0 0 | 0.0 0.0 | - | quad nest
-tunnel_lurker | Tunnel lurker | 1.3 0.5 0.9 | 165,160,140 | 120,110,95  | 1.0 7.5 | 35 | raw_meat              | hide 1, chitin 2     | -                 | calm    | 0 0 | 0.0 0.0 | - | quad hexa tail
-cave_scavenger | Cave scavenger | 0.45 1.75 0.5 | 120,95,70   | 150,120,95  | 1.3 4.8 | 40 | cooked_meat, bread    | scrap 2, cooked_meat 1, torch 1 | -        | calm    | 0 0 | 0.0 0.0 | - | biped humanoid
-lost_miner    | Lost miner    | 0.5 1.8 0.5 | 95,100,90   | 150,150,140 | 0.6 1.6 | 80 | -                     | stone_pickaxe 1, scrap 2, oak_planks 2 | -        | calm    | 0 0 | 0.0 0.0 | - | biped humanoid held:stone_pickaxe plankshield
-mineral_ooze  | Mineral ooze  | 1.0 0.55 1.0 | 110,170,120 | 90,140,100  | 0.5 0.9 | 30 | -                     | -                    | -                 | calm    | 0 0 | 0.0 0.0 | - | quad blob
-ruin_sentinel | Ruin sentinel | 0.9 1.4 0.9 | 120,115,105 | 170,130,70  | 0.15 0.3 | 60 | -                     | basic_circuit 1, iron_plate 2, scrap 2 | -        | calm    | 0 0 | 0.0 0.0 | - | quad turret
-shade         | Shade         | 0.5 1.7 0.5 | 55,45,75    | 140,120,190 | 0.8 3.2 | 12 | -                     | -                    | -                 | calm    | 0 0 | 0.0 0.0 | - | biped humanoid held:none
+woolback      | Woolback      | 1.2 0.8 0.7 | 235,235,230 | 60,55,50    | 1.2 4.5 | 20 | grain, berries        | raw_meat 2, wool 1   | wool shears 600   | calm | 4 8 | 0.15 0.85 | Meadow, Forest, Taiga, Tundra, Alpine | quad wool ears tail | mass=60
+plains_runner | Plains runner | 1.5 1.1 0.5 | 190,140,80  | 150,105,60  | 1.6 8.0 | 25 | berries               | raw_meat 3, hide 2   | -                 | wild | 3 6 | 0.0 0.6 | Savanna, Meadow, Badlands, Desert | quad long ears tail | mass=80
+clucker       | Clucker       | 0.4 0.4 0.3 | 200,120,60  | 220,40,30   | 0.8 3.0 | 6  | grain_seeds, grain    | raw_meat 1, feather 2 | egg - 480        | calm | 3 6 | 0.0 0.7 | Forest, Meadow, Jungle, Savanna, Swamp | biped beak tail | mass=3
+hornhide      | Hornhide      | 1.8 1.2 0.9 | 40,40,40    | 240,240,240 | 0.9 4.0 | 40 | grain, roots          | raw_meat 5, hide 3   | milk bucket 600   | calm | 2 5 | 0.0 0.75 | Savanna, Meadow, Forest, Swamp | quad horns ears tail | mass=250
+thornback     | Thornback     | 1.6 1.0 0.8 | 110,90,70   | 60,50,40    | 1.0 6.0 | 45 | roots, grain          | raw_meat 4, hide 3   | -                 | hostile | 1 2 | 0.1 0.6 | Badlands, Desert, Savanna, Taiga, Jungle | quad spikes horns tail | mass=150
+dusk_stalker  | Dusk stalker  | 1.4 0.8 0.6 | 45,45,55    | 170,30,30   | 1.5 6.5 | 30 | raw_meat              | raw_meat 2, hide 2   | -                 | night   | 0 0 | 0.0 1.0 | - | quad long ears tail | mass=60
+creature_nest | Nest          | 1.6 0.7 1.6 | 70,62,52    | 150,140,95  | 0 0     | 60 | -                     | stone 3              | -                 | calm | 0 0 | 0.0 0.0 | - | quad nest | mass=500
+tunnel_lurker | Tunnel lurker | 1.3 0.5 0.9 | 165,160,140 | 120,110,95  | 1.0 7.5 | 35 | raw_meat              | hide 1, chitin 2     | -                 | calm    | 0 0 | 0.0 0.0 | - | quad hexa tail | mass=70
+cave_scavenger | Cave scavenger | 0.45 1.75 0.5 | 120,95,70   | 150,120,95  | 1.3 4.8 | 40 | cooked_meat, bread    | scrap 2, cooked_meat 1, torch 1 | -        | calm    | 0 0 | 0.0 0.0 | - | biped humanoid | mass=70
+lost_miner    | Lost miner    | 0.5 1.8 0.5 | 95,100,90   | 150,150,140 | 0.6 1.6 | 80 | -                     | stone_pickaxe 1, scrap 2, oak_planks 2 | -        | calm    | 0 0 | 0.0 0.0 | - | biped humanoid held:stone_pickaxe plankshield | mass=90
+mineral_ooze  | Mineral ooze  | 1.0 0.55 1.0 | 110,170,120 | 90,140,100  | 0.5 0.9 | 30 | -                     | -                    | -                 | calm    | 0 0 | 0.0 0.0 | - | quad blob | mass=100
+ruin_sentinel | Ruin sentinel | 0.9 1.4 0.9 | 120,115,105 | 170,130,70  | 0.15 0.3 | 60 | -                     | basic_circuit 1, iron_plate 2, scrap 2 | -        | calm    | 0 0 | 0.0 0.0 | - | quad turret | mass=300
+shade         | Shade         | 0.5 1.7 0.5 | 55,45,75    | 140,120,190 | 0.8 3.2 | 12 | -                     | -                    | -                 | calm    | 0 0 | 0.0 0.0 | - | biped humanoid held:none | mass=10
 # Settler (#3776 slice 1): a villager of a settlement; calm (it never bolts), never in herds, drawn by no biome.
-settler       | Settler       | 0.5 1.8 0.5 | 95,100,90   | 150,150,140 | 0.6 1.6 | 80 | -                     | -                    | -                 | calm    | 0 0 | 0.0 0.0 | - | biped humanoid
+settler       | Settler       | 0.5 1.8 0.5 | 95,100,90   | 150,150,140 | 0.6 1.6 | 80 | -                     | -                    | -                 | calm    | 0 0 | 0.0 0.0 | - | biped humanoid | mass=75

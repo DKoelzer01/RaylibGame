@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -570,7 +571,6 @@ Site RiftEnd(const PlanetField& pf, Vector3 start, int k, const std::string& bod
 // (#3822 slice 1) The precursor ruin sites of one body, from the seed: at most `count` sites, each of a set whose kind
 // is "ruin", on dry ground fitting its footprint, at least kPrecursorApart apart and at least kSpawnKeepOut from
 // `start`. Pure: a function of the terrain seed and the start (like RiftPairFor), no cache, no save, no scene.
-// Nothing calls it yet.
 std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int count) {
     std::vector<Site> out;
     if (count <= 0 || sets.empty()) return out;
@@ -596,14 +596,26 @@ std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int c
     }
     return out;
 }
+std::mutex precursorCacheMutex; // (#3822) guards precursorCache
+std::map<std::string, std::vector<Site>> precursorCache; // (#3822) body, seed, caveEpoch (the field and its land: radius, gen params), count, start -> list; cleared by Structures_Reset
+// (#3822) PrecursorRuinSites, computed once per field and land; returns a copy.
+std::vector<Site> PrecursorSitesCached(const PlanetField& pf, Vector3 start, int count, const std::string& body) {
+    std::string key = body + ":" + std::to_string((uint64_t)pf.terrainSeed()) + ":" + std::to_string(pf.caveEpoch) + ":" + std::to_string(count) + ":";
+    key.append(reinterpret_cast<const char*>(&start), sizeof start);
+    std::lock_guard<std::mutex> lock(precursorCacheMutex);
+    const auto it = precursorCache.find(key);
+    if (it != precursorCache.end()) return it->second;
+    return precursorCache.emplace(key, PrecursorRuinSites(pf, start, count)).first->second;
+}
 // The tile's site (if it has one): a set the biome there allows, chosen by weight, on a spot in the tile's middle 60%
 // that suits its footprint (up to kSpotTries spots). Nothing within kSpawnKeepOut of the start or of a ring site.
 // Ring tiles (kRingTile + k) are the ring sites.
 Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radius, Vector3 start, const std::string& body) {
     if (tile >= kPrecursorTile) { // (#3822) precursor ruin sites: the k-th of the body's seed-pure list
         const int k = (int)(tile - kPrecursorTile);
-        if (k >= PrecursorCount(body)) return Site{};
-        const std::vector<Site> list = PrecursorRuinSites(pf, start, PrecursorCount(body));
+        const int n = PrecursorCount(body);
+        if (k >= n) return Site{};
+        const std::vector<Site> list = PrecursorSitesCached(pf, start, n, body);
         return k < (int)list.size() ? list[k] : Site{};
     }
     if (tile >= kRingTile) return RingSite(pf, start, (int)(tile - kRingTile));
@@ -1415,6 +1427,24 @@ void FillLoot(Planetoid& body, const PendingLoot& L) {
     }
 }
 
+// (#3480) The pending loot of every chest on this body within kLootRange of `at` (body-local) is filled and left;
+// the rest stays queued. Called for the local player and, on the authority, for every interest centre.
+void FillNear(Planetoid& body, const Vector3& at) {
+    for (size_t i = 0; i < pending.size();) {
+        const PendingLoot& L = pending[i];
+        Plot* pl = nullptr;
+        if (L.body == body.name && body.plots) for (auto& p : body.plots->plots) if (p->id == L.plot) { pl = p.get(); break; }
+        if (!pl || L.part < 0 || L.part >= (int)pl->parts.size() || pl->parts[L.part].type != PartType::Chest) {
+            if (L.body == body.name) { pending.erase(pending.begin() + i); continue; } // broken before it was filled
+            ++i; continue;
+        }
+        const Int3 o = pl->parts[L.part].origin;
+        if (Vector3Distance(pl->toBody({ (o.x + 1) * kCellSize, (o.y + 1) * kCellSize, (o.z + 1) * kCellSize }), at) > kLootRange) { ++i; continue; }
+        FillLoot(body, L);
+        pending.erase(pending.begin() + i);
+    }
+}
+
 } // namespace
 
 // Bench (#3244 E8): the cost of placing a big building - a synthetic site near the spawn, through the real site path.
@@ -1497,7 +1527,7 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 
 int Structures_SetCount() { Ensure(); return (int)sets.size(); }
 
-void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; }
+void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; std::lock_guard<std::mutex> lock(precursorCacheMutex); precursorCache.clear(); }
 
 namespace {
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
@@ -1542,7 +1572,7 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
 // ground's axes (a client derives them from the plot's origin), so the chest and torches stand turned to the walls.
 // Native sites are a later step: they are left unbuilt. All sizes are GUESSES. RAYLIBGAME_MINESHAFTS=0 turns them off.
 bool MinesOn() { static const bool on = !(getenv("RAYLIBGAME_MINESHAFTS") && atoi(getenv("RAYLIBGAME_MINESHAFTS")) == 0); return on; }
-constexpr uint64_t kUnderTile = 1ull << 63; // builtTiles keys of underground cells (surface tiles stay under 8 << 48)
+constexpr uint64_t kUnderTile = 1ull << 63; // builtTiles keys of underground cells (surface tiles stay below kPrecursorTile, 8 << 48)
 uint64_t UnderKey(int cx, int cy, int cz) {
     return kUnderTile | ((uint64_t)(cx + (1 << 19)) << 40) | ((uint64_t)(cy + (1 << 19)) << 20) | (uint64_t)(cz + (1 << 19));
 }
@@ -1705,24 +1735,12 @@ void Structures_Update(Scene& world) {
     if (Net_IsAuthority()) {
         if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); BuildUnderground(*body, me); }
         for (const InterestCentre& ic : gInterestCentres)
-            if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); }
+            if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); FillNear(*b, ic.local); } // (#3480) loot round every player, not only the local one
     }
     if (!onFoot) return;
     { PROFILE_SCOPE("st: DiscoverNear"); DiscoverNear(world, *body, me); }
     // Chests near the player get their loot (the factory knows the chest by now: it was built at least a second ago).
-    for (size_t i = 0; i < pending.size();) {
-        const PendingLoot& L = pending[i];
-        Plot* pl = nullptr;
-        if (L.body == body->name && body->plots) for (auto& p : body->plots->plots) if (p->id == L.plot) { pl = p.get(); break; }
-        if (!pl || L.part < 0 || L.part >= (int)pl->parts.size() || pl->parts[L.part].type != PartType::Chest) {
-            if (L.body == body->name) { pending.erase(pending.begin() + i); continue; } // broken before it was filled
-            ++i; continue;
-        }
-        const Int3 o = pl->parts[L.part].origin;
-        if (Vector3Distance(pl->toBody({ (o.x + 1) * kCellSize, (o.y + 1) * kCellSize, (o.z + 1) * kCellSize }), me) > kLootRange) { ++i; continue; }
-        FillLoot(*body, L);
-        pending.erase(pending.begin() + i);
-    }
+    FillNear(*body, me);
 }
 
 void Structures_Save(FILE* f) {
@@ -2104,7 +2122,8 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
     // (#1637) Each set that stands on the ground (not the wonders, which shape their own) built forced 40 m apart round the
     // player, each on the side of a hill raised beside it (a sphere of ground 9 m across, its centre 7 m to one side and a
     // metre down): the hill reaches into the rooms. Then every cell inside the walls (the parts' bounds inset a cell) with no
-    // part in it must be air.
+    // part in it must be air. (#5414) A planned (pool) build's bounds are not its walls (eaves, an L plan's empty corner,
+    // the ground battered up to the walls): inside is SiteInteriorRects of the placed foot rows, as BuildSite cuts it.
     std::vector<StructureInterior> out;
     Ensure();
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
@@ -2133,14 +2152,27 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
         for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        const bool planned = !sets[i].pool.empty();
+        r.planned = planned;
+        std::vector<SiteRect> walls;
+        if (planned) {
+            const int w = hi.x - lo.x + 1, h = hi.z - lo.z + 1;
+            std::vector<uint8_t> wall((size_t)w * (size_t)h, 0);
+            for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) if (c.first.y <= lo.y + 1) wall[(c.first.x - lo.x) + (c.first.z - lo.z) * w] = 1; }
+            walls = SiteInteriorRects(wall, w, h);
+        }
         for (int x = lo.x + 1; x < hi.x; ++x)
-            for (int z = lo.z + 1; z < hi.z; ++z)
+            for (int z = lo.z + 1; z < hi.z; ++z) {
+                const bool inside = !planned || std::any_of(walls.begin(), walls.end(), [&](const SiteRect& a) { return x - lo.x >= a.x0 && x - lo.x <= a.x1 && z - lo.z >= a.z0 && z - lo.z <= a.z1; });
                 for (int y = lo.y; y <= hi.y; ++y) {
                     if (plot->partAt({ x, y, z }) >= 0) continue;
-                    ++r.cells;
                     const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
-                    if (body.densityAt(c) >= ISO_LEVEL) ++r.solid;
+                    const bool solid = body.densityAt(c) >= ISO_LEVEL;
+                    if (!inside) { if (solid) ++r.outside; continue; }
+                    ++r.cells;
+                    if (solid) ++r.solid;
                 }
+            }
         out.push_back(r);
     }
     noDungeons = false;
@@ -3380,6 +3412,33 @@ TEST(Structures, PrecursorTilesDispatch) {
         }
     }
     precursorCounts.erase("prec-test");
+}
+
+// (#3822) The cached list equals a fresh one, follows the start, the field and its gen params; Structures_Reset drops it.
+TEST(Structures, PrecursorCacheClearedByReset) {
+    Ensure();
+    Structures_Reset();
+    PlanetField pf(7u, 60000.0f, false), other(7u, 40000.0f, false); // same seed, another radius
+    const Vector3 start = Vector3{ 1, 0, 0 }, start2 = Vector3{ 0, 1, 0 };
+    const auto same = [](const std::vector<Site>& a, const std::vector<Site>& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Site& x, const Site& y) {
+            return x.set == y.set && x.seed == y.seed && Vector3Distance(x.dir, y.dir) == 0.0f;
+        });
+    };
+    const std::vector<Site> first = PrecursorRuinSites(pf, start, 4), second = PrecursorRuinSites(other, start, 4);
+    ASSERT_FALSE(same(first, second));
+    EXPECT_TRUE(same(PrecursorSitesCached(pf, start, 4, "cache-test"), first));
+    EXPECT_TRUE(same(PrecursorSitesCached(pf, start2, 4, "cache-test"), PrecursorRuinSites(pf, start2, 4)));
+    EXPECT_TRUE(same(PrecursorSitesCached(other, start, 4, "cache-test"), second)); // another field: not the first's list
+    WorldGenParams gen;
+    gen.ocean = 0.5f; gen.mountains = 2.0f;
+    pf.setGenParams(gen); // the same field, new land
+    const std::vector<Site> changed = PrecursorRuinSites(pf, start, 4);
+    ASSERT_FALSE(same(first, changed));
+    EXPECT_TRUE(same(PrecursorSitesCached(pf, start, 4, "cache-test"), changed));
+    EXPECT_FALSE(precursorCache.empty());
+    Structures_Reset();
+    EXPECT_TRUE(precursorCache.empty());
 }
 
 TEST(Structures, PrecursorDefaultOffByteIdentical) {

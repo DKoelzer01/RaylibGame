@@ -5,4 +5,4 @@
 
 // Run the civ milestone evaluation (throttled to 3 s intervals).
 void CivMilestones_Update(double nowSeconds);
-void CivMilestones_Reset(); // clears the throttle state (tests, a new world)
+void CivMilestones_Reset(); // clears the throttle and the cached scans; only tests call it
