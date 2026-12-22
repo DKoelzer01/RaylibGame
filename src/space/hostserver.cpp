@@ -4412,7 +4412,7 @@ TEST(HostMagic, RemotePoolRefillsOnTheServer) {
     float flow = 0.0f;
     for (int i = 0; i < 2000 && flow < 0.1f; ++i) { // find a spot on a ley line
         const float y = 1.0f - 2.0f * ((float)i + 0.5f) / 2000.0f, a = 2.39996f * (float)i, w = sqrtf(1.0f - y * y);
-        r.player.position = Vector3{ 101.0f * w * cosf(a), 101.0f * y, 101.0f * w * sinf(a) };
+        r.player.position = DVec3(101.0f * w * cosf(a), 101.0f * y, 101.0f * w * sinf(a));
         uint64_t net = 0; Vector3 local{}; double scale = 1.0;
         ASSERT_TRUE(RemoteLocal(r, net, local, scale));
         flow = MagicSight_Flow(*mana, local);
