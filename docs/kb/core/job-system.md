@@ -54,7 +54,8 @@ builds, so a loading screen that ends on idle can close with the ring unbuilt; `
 the foreground drain takes proportionally longer and the ring starves near 0% through the loading screen: starvation,
 not a deadlock (`ParallelParts` self-pulls, jobsystem.h; the RingCollect job is submitted at priority 0, world.cpp).
 The loading screen's budget is wall clock, set in main.cpp's loading branch: `RAYLIBGAME_LOAD_TIMEOUT_S` (#2436)
-overrides it, then the scenario default (#2586) and the preparing/play defaults.
+overrides it, then the scenario default (#2586) and the preparing/play defaults (`PlayLoadBudgetS`, cputhreads.h: a
+screen that prepared the ring keeps the preparing budget after the ring completes).
 
 **Fan-out cost of one CPU fluid tick (#747).** A CPU tick fans out about fifteen times (12 `RunPass` + `BeginTick` + pack/unpack, then the publish passes on top): the slot-table pack and
 unpack (`ParallelSlots`, fluid.cpp), `FluidKernel::BeginTick`, four `RunPass` per substep over `kSubsteps` substeps
