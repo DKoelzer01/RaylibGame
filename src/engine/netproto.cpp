@@ -41,6 +41,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::ForgeAction: return "forge action"; case NetMsg::ForgeState: return "forge state"; // (#1613)
         case NetMsg::Study: return "study"; // (#5327)
         case NetMsg::RitualRequest: return "ritual request"; case NetMsg::RitualResult: return "ritual result"; // (#5443)
+        case NetMsg::GlyphCast: return "glyph cast"; // (#5443)
         default: return "?";
     }
 }
@@ -683,6 +684,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::Study: { MsgStudy m; return NetRead(r, m); }
         case NetMsg::RitualRequest: { MsgRitualRequest m; return NetRead(r, m); }
         case NetMsg::RitualResult: { MsgRitualResult m; return NetRead(r, m); }
+        case NetMsg::GlyphCast: { MsgGlyphCast m; return NetRead(r, m); }
         case NetMsg::BedUse: { MsgBedUse m; return NetRead(r, m); }
         case NetMsg::Graves: { MsgGraves m; return NetRead(r, m); }
         case NetMsg::QuestBook: { MsgQuestBook m; return NetRead(r, m); }
@@ -965,6 +967,9 @@ bool NetProto_Test() {
         check(RoundTrip(rqa, rqb, &rqs) && rqb.id == "purification", "ritual request (#5443)"); samples.push_back(rqs);
         MsgRitualResult rra{ true, "purification", "Purification complete" }, rrb; std::vector<uint8_t> rrs;
         check(RoundTrip(rra, rrb, &rrs) && rrb.done && rrb.id == "purification" && rrb.text == "Purification complete", "ritual result (#5443)"); samples.push_back(rrs);
+        MsgGlyphCast gca, gcb; std::vector<uint8_t> gcs;
+        gca.strokes = { { { 0, 0 }, { 255, 128 } }, { { 7, 9 } } };
+        check(RoundTrip(gca, gcb, &gcs) && gcb.strokes == gca.strokes && gcb.picks.empty(), "glyph cast (#5443)"); samples.push_back(gcs);
         MsgBedUse ba{ "terra", 7, { -3, 12, 40 } }, bb; std::vector<uint8_t> s6;
         check(RoundTrip(ba, bb, &s6) && bb.body == "terra" && bb.plot == 7 && bb.cell[0] == -3 && bb.cell[1] == 12 && bb.cell[2] == 40, "bed use"); samples.push_back(s6);
         MsgGraves ga, gb; ga.graves.push_back({ 7, "terra", DVec3{ 1.5, 60000.25, -3.0 }, "victim", "victim's grave 7", 2, 1795000000 }); std::vector<uint8_t> s7;
@@ -1367,8 +1372,36 @@ void NetWrite(NetWriter& w, const MsgUseItem& m) { Id(w, NetMsg::UseItem); w.str
 bool NetRead(NetReader& r, MsgUseItem& m) { m.item = r.str(48); return Done(r) && !m.item.empty(); }
 void NetWrite(NetWriter& w, const MsgRitualRequest& m) { Id(w, NetMsg::RitualRequest); w.str(m.id.substr(0, 48)); }
 bool NetRead(NetReader& r, MsgRitualRequest& m) { m.id = r.str(48); return Done(r) && !m.id.empty(); }
-void NetWrite(NetWriter& w, const MsgRitualResult& m) { Id(w, NetMsg::RitualResult); w.u8(m.done ? 1 : 0); w.str(m.id.substr(0, 48)); w.str(m.text.substr(0, 96)); }
-bool NetRead(NetReader& r, MsgRitualResult& m) { const uint8_t done = r.u8(); m.done = done != 0; m.id = r.str(48); m.text = r.str(96); return Done(r) && done <= 1; }
+void NetWrite(NetWriter& w, const MsgRitualResult& m) { Id(w, NetMsg::RitualResult); w.u8(m.done ? 1 : 0); w.str(m.id.substr(0, 48)); w.str(m.text.substr(0, 96)); w.boolean(m.glyph); }
+bool NetRead(NetReader& r, MsgRitualResult& m) { const uint8_t done = r.u8(); m.done = done != 0; m.id = r.str(48); m.text = r.str(96); m.glyph = r.boolean(); return Done(r) && done <= 1; }
+void NetWrite(NetWriter& w, const MsgGlyphCast& m) {
+    Id(w, NetMsg::GlyphCast);
+    w.u8((uint8_t)m.strokes.size());
+    for (const NetGlyphStroke& s : m.strokes) {
+        w.u16((uint16_t)s.size());
+        for (const auto& p : s) { w.u8(p[0]); w.u8(p[1]); }
+    }
+    w.u8((uint8_t)m.picks.size());
+    for (uint8_t p : m.picks) w.u8(p);
+}
+bool NetRead(NetReader& r, MsgGlyphCast& m) {
+    m.strokes.clear(); m.picks.clear();
+    const size_t strokes = r.u8();
+    if (strokes > kNetGlyphMaxStrokes) return false;
+    size_t total = 0;
+    for (size_t i = 0; i < strokes && r.ok; ++i) {
+        const size_t n = r.u16();
+        total += n;
+        if (n == 0 || n > kNetGlyphMaxStrokePoints || total > kNetGlyphMaxPoints) return false;
+        NetGlyphStroke s(n);
+        for (auto& p : s) { p[0] = r.u8(); p[1] = r.u8(); }
+        m.strokes.push_back(std::move(s));
+    }
+    const size_t picks = r.u8();
+    if (picks > kNetGlyphMaxPicks) return false;
+    for (size_t i = 0; i < picks; ++i) m.picks.push_back(r.u8());
+    return Done(r) && m.strokes.empty() != m.picks.empty(); // a drawing or picks
+}
 void NetWrite(NetWriter& w, const MsgStudy& m) { Id(w, NetMsg::Study); w.u8(m.kind); w.u64(m.id); for (float v : m.at) w.f32(v); }
 bool NetRead(NetReader& r, MsgStudy& m) {
     m.kind = r.u8(); m.id = r.u64();

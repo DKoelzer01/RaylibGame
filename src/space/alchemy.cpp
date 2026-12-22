@@ -356,7 +356,7 @@ RunPlan Alchemy_PlanRun(const std::vector<RunMember>& members, const AlchemySett
 #include "magic.h"
 #include "net.h"
 #include "particles.h"
-#include "audio.h"
+#include "spellsounds.h"
 #include "plots.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -520,7 +520,8 @@ void Alchemy_Update(Scene& world, double now) {
         // puddle that fizzles comes back once that works. Nothing reaches the fluid simulation, so water near an outlet is safe.
         ParticleBurst pb; pb.kind = ParticleKind::Spark; pb.color = { 215, 195, 255, 255 }; pb.count = std::min(40, 8 + 4 * n); pb.size = 0.07f; pb.life = 0.8f; pb.speed = 1.6f; pb.spread = 0.9f;
         Particles_Emit(*sp.body, at, pb);
-        Audio_PlayAt(Sfx::Dig, sp.body->toWorldD(DVec3{ at.x, at.y, at.z }), 0.25f, 2.2f); // a short high hiss (no fizzle sound of its own yet)
+        const DVec3 spot = sp.body->toWorldD(DVec3{ at.x, at.y, at.z });
+        SpellSounds_Fizzle(spot); // (#5254)
     }
 }
 

@@ -109,4 +109,5 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 149 | magic/client-magic-rest-5327 | #5327 | Study (NetMsg 88): a joined player's magic-sight study, checked and counted by the server (was 142, then 146, before staging passed it)
 151 | fix/dig-tier-2788 | #2788 | MsgTerrainEdit carries maxTier, a spell dig's pickaxe tier limit (149 #5327's, 150 feat/contraption-bearing-3839's)
 153 | magic/ritual-join-request-5443 | #5443 | RitualRequest and RitualResult (NetMsg 89, 90): a joined player's ritual judged and run by the server (150 is #5420's, 151 #2788's, 152 #5449's)
+157 | magic/glyph-join-cast-5443 | #5443 | GlyphCast (NetMsg 92) and MsgRitualResult.glyph: a joined player's drawn or picked glyph, judged by the server (154 is fix/cave-block-point-5450's, 155 merge/hit-result-3391's, 156 and NetMsg 91 feat/resync-3699's)
 158 | feat/newplot-facing-5128 | #5128 | a new plot's heading in MsgPartRequest and MsgPlotEdit NewPlot (152-157 are other open branches')
