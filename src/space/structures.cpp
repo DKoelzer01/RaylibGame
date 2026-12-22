@@ -2891,9 +2891,19 @@ TEST(Structures, ForestRuinYardTillsAndLeavesTheRampClear) { // (#3732)
     gSpawnBiome = (int)Biome::Forest;
     site.dir = pf->findSpawnDir(7u);
     gSpawnBiome = -1;
-    ASSERT_EQ((int)pf->biomeAt(site.dir, pf->elevation(site.dir)), (int)Biome::Forest);
+    // A forest spot and seed where a dungeon fits (it needs rock over its rooms).
+    const Vector3 forest = site.dir;
+    Vector3 t1, t2; TangentAxes(forest, t1, t2);
+    std::vector<Part> parts;
     forceDungeon = true;
-    const std::vector<Part> parts = BuildYardFixture(body, *pf, site, kRingTile + 903);
+    for (int k = 0; k < 40; ++k) {
+        site.dir = Vector3Normalize(Vector3Add(forest, Vector3Scale(t1, 20.0f * k / pf->radius)));
+        site.seed = 7u + k;
+        if (pf->biomeAt(site.dir, pf->elevation(site.dir)) != Biome::Forest) continue;
+        lastDungeon = DungeonPlan{};
+        parts = BuildYardFixture(body, *pf, site, kRingTile + 903);
+        if (lastDungeon.rooms > 0) break;
+    }
     forceDungeon = false;
     ASSERT_GT(lastDungeon.rooms, 0);
     const Plot* plot = body.plots->byId(lastSitePlot);
