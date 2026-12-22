@@ -607,9 +607,9 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         const Int3 c0 = bottomCells[0];
         const Int3 c1 = bottomCells[1];
 
-        // (3) Erase Board with role Trim whose footprint contains c0+2d or c1+2d at y = yb - 1 (the D3 sill).
-        const Int3 sill0 = { c0.x + 2 * d.x, yb - 1, c0.z + 2 * d.z };
-        const Int3 sill1 = { c1.x + 2 * d.x, yb - 1, c1.z + 2 * d.z };
+        // (3) Erase Board with role Trim whose footprint contains c0+d or c1+d at y = yb - 1 (the D3 sill).
+        const Int3 sill0 = { c0.x + d.x, yb - 1, c0.z + d.z };
+        const Int3 sill1 = { c1.x + d.x, yb - 1, c1.z + d.z };
 
         for (size_t i = out.parts.size(); i-- > 0;) {
             if (out.parts[i].type != PartType::Board || out.roles[i] != SpRole::Trim) continue;
@@ -630,11 +630,11 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
 
         occ = rebuildOcc();
 
-        // (4) Deck: Slab2 with origin = {minx, yb - 1, minz} over the 4 deck cells.
-        const Int3 deck0 = { c0.x + 2 * d.x, yb - 1, c0.z + 2 * d.z };
-        const Int3 deck1 = { c1.x + 2 * d.x, yb - 1, c1.z + 2 * d.z };
-        const Int3 deck2 = { c0.x + 3 * d.x, yb - 1, c0.z + 3 * d.z };
-        const Int3 deck3 = { c1.x + 3 * d.x, yb - 1, c1.z + 3 * d.z };
+        // (4) Deck (c + d is the first cell outside: the pane fills the wall's outer layer, #3979): Slab2 with origin = {minx, yb - 1, minz} over the 4 deck cells.
+        const Int3 deck0 = { c0.x + d.x, yb - 1, c0.z + d.z };
+        const Int3 deck1 = { c1.x + d.x, yb - 1, c1.z + d.z };
+        const Int3 deck2 = { c0.x + 2 * d.x, yb - 1, c0.z + 2 * d.z };
+        const Int3 deck3 = { c1.x + 2 * d.x, yb - 1, c1.z + 2 * d.z };
 
         int minx = std::min({ deck0.x, deck1.x, deck2.x, deck3.x });
         int minz = std::min({ deck0.z, deck1.z, deck2.z, deck3.z });
@@ -648,9 +648,9 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         // (5) Rails: Board parts at y = yb.
         const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
 
-        // Far edge: cells c0+3d and c1+3d with v = -d.
-        const Int3 far0 = { c0.x + 3 * d.x, yb, c0.z + 3 * d.z };
-        const Int3 far1 = { c1.x + 3 * d.x, yb, c1.z + 3 * d.z };
+        // Far edge: cells c0+2d and c1+2d with v = -d.
+        const Int3 far0 = { c0.x + 2 * d.x, yb, c0.z + 2 * d.z };
+        const Int3 far1 = { c1.x + 2 * d.x, yb, c1.z + 2 * d.z };
         const int vFar = SpOrientX(Int3{ -d.x, -d.y, -d.z });
         SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vFar, far0), (uint8_t)vFar, (uint8_t)trimM }, SpRole::Trim, true, u);
         SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vFar, far1), (uint8_t)vFar, (uint8_t)trimM }, SpRole::Trim, true, u);
@@ -658,16 +658,16 @@ void StructPlan_ReliefV2(const StructPlan& p, const SpMass& m, const BuildingSty
         // End rails: e = c1 - c0 (unit step).
         const Int3 e = { c1.x - c0.x, c1.y - c0.y, c1.z - c0.z };
 
-        // First end: cells c0+2d and c0+3d with v = e.
-        const Int3 end0a = { c0.x + 2 * d.x, yb, c0.z + 2 * d.z };
-        const Int3 end0b = { c0.x + 3 * d.x, yb, c0.z + 3 * d.z };
+        // First end: cells c0+d and c0+2d with v = e.
+        const Int3 end0a = { c0.x + d.x, yb, c0.z + d.z };
+        const Int3 end0b = { c0.x + 2 * d.x, yb, c0.z + 2 * d.z };
         const int vEnd0 = SpOrientX(e);
         SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd0, end0a), (uint8_t)vEnd0, (uint8_t)trimM }, SpRole::Trim, true, u);
         SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd0, end0b), (uint8_t)vEnd0, (uint8_t)trimM }, SpRole::Trim, true, u);
 
-        // Second end: cells c1+2d and c1+3d with v = -e.
-        const Int3 end1a = { c1.x + 2 * d.x, yb, c1.z + 2 * d.z };
-        const Int3 end1b = { c1.x + 3 * d.x, yb, c1.z + 3 * d.z };
+        // Second end: cells c1+d and c1+2d with v = -e.
+        const Int3 end1a = { c1.x + d.x, yb, c1.z + d.z };
+        const Int3 end1b = { c1.x + 2 * d.x, yb, c1.z + 2 * d.z };
         const int vEnd1 = SpOrientX(Int3{ -e.x, -e.y, -e.z });
         SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd1, end1a), (uint8_t)vEnd1, (uint8_t)trimM }, SpRole::Trim, true, u);
         SpTryAdd(out, occ, m, Part{ PartType::Board, placeInBox(PartType::Board, (uint8_t)vEnd1, end1b), (uint8_t)vEnd1, (uint8_t)trimM }, SpRole::Trim, true, u);
