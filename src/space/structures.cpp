@@ -3684,6 +3684,14 @@ TEST(Structures, SiteKeepsOffPlayerWork) {
     Vector3 t1, t2; TangentAxes(g.dir, t1, t2);
     Scene& world = UnitTest::FieldOnlyScene();
     auto build = [&] { return BuildSite(&world, body, *pf, kRingTile + 900, g, false); };
+    auto dig = [&](float away) { // a 1 m hole in the surface `away` m from the middle, no parts
+        const Vector3 d = Vector3Normalize(Vector3Add(ground, Vector3Scale(t1, away)));
+        TerrainEdit hole{};
+        hole.center = Vector3Scale(d, pf->radius + pf->elevation(d));
+        hole.radius = 1.0f;
+        hole.carve = true;
+        ApplyTerrainEdit(body, hole, EditCause::Test);
+    };
     Structures_Reset();
     Claims_Reset();
     std::string why;
@@ -3691,11 +3699,11 @@ TEST(Structures, SiteKeepsOffPlayerWork) {
     EXPECT_LT(build(), 0);
     EXPECT_STREQ(lastSkip, "a claim");
     Claims_Reset();
-    ApplyTerrainEdit(body, TerrainEdit{ Vector3Add(ground, Vector3Scale(t1, 6.0f)), 1.0f, 0.0f }, EditCause::Test); // dug, no parts
+    dig(6.0f);
     EXPECT_LT(build(), 0);
     EXPECT_STREQ(lastSkip, "dug or levelled ground");
     body.edits.reset();
-    ApplyTerrainEdit(body, TerrainEdit{ Vector3Add(ground, Vector3Scale(t1, 60.0f)), 1.0f, 0.0f }, EditCause::Test); // dug well away
+    dig(60.0f); // well away
     EXPECT_GT(build(), 0) << lastSkip;
     Structures_Reset();
 }
