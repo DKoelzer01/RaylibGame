@@ -4,7 +4,7 @@ title: Biomes, variants, rock strata and materials
 kind: subsystem
 area: terrain
 topics: [biomes, strata, materials, worldgen]
-sources: [src/engine/voxel.h:Biome, src/engine/voxel.h:VoxelMaterial, src/engine/voxel.h:PlanetField, src/engine/biomevariants.h:BiomeVariantDef, src/engine/strata.h, "#1964", "#1990", "#2064", "#2517", "#480"]
+sources: [src/engine/voxel.h:Biome, src/engine/voxel.h:VoxelMaterial, src/engine/voxel.h:PlanetField, src/engine/biomevariants.h:BiomeVariantDef, src/engine/strata.h, "#1964", "#1990", "#2064", "#2517", "#480", src/engine/voxel.cpp:PlanetField::materialSkyHinted]
 paths: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/biomevariants.h, src/engine/strata.h, src/engine/strata.cpp]
 confidence: code-verified
 supersedes: []
@@ -38,6 +38,9 @@ never call `elevation()`.
 Grass 6, Snow 7, then Clay 8 ... NitreCrust 24. Ids 0-7 are mesh weights; later ids use the per-chunk palette (up to
 16 per chunk, #480). ManaField (20) is translucent and exists only through edits. Looks come from
 `terrain_materials.txt` (unit test `TerrainMaterial.ShippedTableLoadsWithARowPerMaterial`).
+
+**Clay** (`voxel.cpp:PlanetField::materialSkyHinted`): river beds under the bed skin and slow waterlines, deeper
+lake and pond beds, swamp mudflats and under swamp turf, and rare small pockets in grassland dirt.
 
 Ore, deposits and gems are queries on a 96 m grid (CPU-only material); geodes and crystal caves carve, so they need
 CPU/GPU parity (`terrain.decisions-worldgen`).

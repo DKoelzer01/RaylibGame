@@ -4,7 +4,7 @@ title: The GPU density path
 kind: subsystem
 area: terrain
 topics: [gpu, density, compute, determinism]
-sources: [src/engine/terraingpu.cpp, src/engine/terraingpu.h:GpuBlockJob, resources/compute/terrain_density.comp, resources/compute/terrain.glsl, src/engine/voxel.h:kGpuCaveSegsMax, src/engine/world.cpp:RequestNode, "#238"]
+sources: [src/engine/terraingpu.cpp, src/engine/terraingpu.h:GpuBlockJob, resources/compute/terrain_density.comp, resources/compute/terrain.glsl, src/engine/voxel.h:kGpuCaveSegsMax, src/engine/world.cpp:RequestNode, "#238", src/engine/terrainarena.cpp, "#3040"]
 paths: [src/engine/terraingpu.cpp, src/engine/terraingpu.h, resources/compute/terrain_density.comp, resources/compute/terrain.glsl, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: [terrain.switch-gpu-terrain]
@@ -30,6 +30,10 @@ cache keyed on the field's pointer went stale when an address was reused, #238).
 Self-check: the first block of each field's first batch is compared with CPU `sampleBlock` by `memcmp` (the same
 bits, no tolerance). On any difference the log says "GPU density differs from the CPU on this driver: density blocks
 back on the CPU" and the GPU path is disabled for every field (one flag for all).
+
+**Dead fences** (#3040): a failed `glFenceSync` (null) or `GL_WAIT_FAILED` is not "pending". `FinishOnCpu` redoes the
+slot on the CPU and disables the GPU path; `terrainarena.cpp:FenceRetired` retires such a staging span. The headless
+null driver always signals, so only the state function is unit-testable.
 
 **Switches** (read in `terraingpu.cpp` unless said):
 - `RAYLIBGAME_GPU_TERRAIN=0`: density blocks on the CPU. An A/B and debugging switch, not a supported fallback

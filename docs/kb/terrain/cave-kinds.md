@@ -4,14 +4,14 @@ title: The cave kind table (one source for CPU and shader)
 kind: subsystem
 area: terrain
 topics: [caves, gpu, data-table]
-sources: [src/engine/cavekinds.h:CaveKind, src/engine/cavekinds.h:kCaveKinds, src/engine/cavekinds.h:CaveKinds_Glsl, src/engine/cavekinds.cpp, resources/compute/terrain.glsl, "#2431", "#1076"]
+sources: [src/engine/cavekinds.h:CaveKind, src/engine/cavekinds.h:kCaveKinds, src/engine/cavekinds.h:CaveKinds_Glsl, src/engine/cavekinds.cpp, resources/compute/terrain.glsl, "#2431", "#1076", src/engine/voxel.cpp:GatherCaveSegs]
 paths: [src/engine/cavekinds.h, src/engine/cavekinds.cpp, resources/compute/terrain.glsl, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: [terrain.deadend-tall-flat-fissure]
 verified: 2026-12-04 b86e3ffe Terrain
 status: reviewed
 ---
-`enum class CaveKind`: Passage 0, Mouth 1, Solid 2, Chamber 3, Cavern 4, Sheet 5, Geode 6, Fissure 7. A segment's
+`enum class CaveKind`: Passage 0, Mouth 1, Solid 2, Chamber 3, Cavern 4, Sheet 5, Geode 6, Fissure 7, Alcove 8. A segment's
 `kind` travels to the GPU as a float; `CaveKind_Index(float)` clamps it to a table row.
 
 `kCaveKinds[]` has one `CaveKindDef` row per kind with the columns: name, solid, outline, lopsided, rubble,
@@ -27,8 +27,17 @@ Adding a kind: add a row at the end, and make `CaveCell` emit segments of that k
 column or new distance maths, change `CaveGraphDistance` and `caveGraphDistance` together, same operations in the
 same order, and run `terrain.test-map-gpu-check`.
 
-Unit tests: `CaveKinds.TodaysKindsAndTheirIndex` (8 kinds; update it with a new row),
-`CaveKinds.TheGlslBlockReadsBackExactly`.
+Unit tests in `cavekinds.cpp` hardcode the table: `CaveKinds.TodaysKindsAndTheirIndex` (count and names) and
+`CaveKinds.TheGlslBlockReadsBackExactly` (the generated strings, sized to the row count). A new row or a changed
+value updates them in the same change.
+
+**Trap: chamber `outcropCap`.** On the CPU the chamber cap comes from `RAYLIBGAME_CAVE_HALL_NOISE_RA` (default
+4.0), the shader reads `kCK_outcropCap`. Change the table value and that default together, or CPU and GPU differ.
+
+**Placed features** (geodes, waterfall alcoves) are emitted from stored data in `voxel.cpp:GatherCaveSegs`, outside
+the cell loop. `blockCaveSegs` uses that gather, so one emit reaches the CPU density and the GPU block list; only
+new distance maths needs a shader twin. Their A/B switches are default on, `=0` off (`RAYLIBGAME_GEODES`,
+`RAYLIBGAME_ALCOVES`).
 
 Do not insert a row in the middle (kind numbers are in cached cells and in the GPU records).
 

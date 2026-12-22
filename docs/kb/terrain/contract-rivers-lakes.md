@@ -4,7 +4,7 @@ title: Lake queries, the river cache key and the per-build stored network
 kind: contract
 area: terrain
 topics: [rivers, lakes, cache]
-sources: [src/engine/rivers.cpp:lakeAt, src/engine/voxel.cpp:RiverCacheKey, "#2526", "#2523"]
+sources: [src/engine/rivers.cpp:lakeAt, src/engine/voxel.cpp:RiverCacheKey, "#2526", "#2523", src/engine/rivers.h:RiverNetwork::Fall]
 paths: [src/engine/rivers.cpp, src/engine/voxel.cpp]
 confidence: code-verified
 supersedes: []
@@ -16,3 +16,7 @@ status: draft
 Cache keys: `RiverCacheKey` (voxel.cpp) mixes the RAW `RAYLIBGAME_LAKE_SPILL` string ("-" when unset) into the network cache key, so two runs of the same effective rule with different text - `=0` versus unset, `LakeSpillRule` reading any value but `0` as on - get different keys. Stored `.rivers` files are keyed through `kRiverBuildStamp` (`__DATE__ " " __TIME__`) folded by `StampedKey` at save and load: any rivers.cpp recompile rejects the previously stored network.
 
 Shore heuristic: the elevation lake branch (voxel.cpp) fills low banks assuming the OLD level rule (level = highest filled height); under the spill rule the same fill also lifts rim cells at the spill point. Lakes have no inside-basin bowl rule (ponds do: `kStillFreeboard`).
+
+Falls (`RiverNetwork::Fall`, from `waterfalls()` / `forEachFallNear`): `lip` is a unit direction, not a position (the
+world lip is `lip * (planet radius + top)`); `down` is the downstream direction. Use `poolRadius`/`poolDepth`;
+`FallSite` is private.

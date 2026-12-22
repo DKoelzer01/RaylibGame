@@ -22,12 +22,12 @@ radius, seed, the hash, heights (delta-coded, deflated in pieces), ponds, the fi
 hillslope, coarseDt, steps, floodEvery, refine, margin, randomReceivers), the world's generation settings
 (`landKey`), the biome key, and markers for A/B switches that change the result
 (`RAYLIBGAME_FOLDS=0`, `RAYLIBGAME_STRATA_BEDS=0`, `RAYLIBGAME_STRATA_CLIMATE=0`, `RAYLIBGAME_RIVERS_OLD=1`, the B
-face and `RAYLIBGAME_B_BREACH`, `RAYLIBGAME_CANYON_GRADE=0`, `RAYLIBGAME_SWAMP_BAKE=0`). `RAYLIBGAME_STRATA_DEEP` is not in the key. So an A/B run bakes and
+face and `RAYLIBGAME_B_BREACH`, `RAYLIBGAME_CANYON_GRADE=0`, `RAYLIBGAME_SWAMP_BAKE=0`, `RAYLIBGAME_CLIFF_FIELD=0`). `RAYLIBGAME_STRATA_DEEP` is not in the key. So an A/B run bakes and
 caches its own world; it does not reuse the default's file.
 
 **The river sidecar** (`<bake>.rivers`, #2523). Magic `RIV3`. `PlanetField::rivers()` loads it on first use when its
 key matches, else builds the network and stores it. The key (`RiverCacheKey`) mixes the bake's hash, the river
-parameters, six river env switches and a fingerprint of the runtime functions the build samples at 256 fixed
+parameters, the river env switches (`terrain.switch-rivers`) and a fingerprint of the runtime functions the build samples at 256 fixed
 directions. The file also carries `rivers.cpp`'s build stamp (`__DATE__ __TIME__`): a rebuilt `rivers.cpp` builds the
 network once more. It prints `rivers: network <loaded|built and stored|built>, content <hash>` on stdout.
 `RAYLIBGAME_RIVERS_BAKED=0` always builds.
