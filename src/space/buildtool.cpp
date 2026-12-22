@@ -11,6 +11,7 @@
 #include "survival.h"
 #include "farming.h"
 #include "audio.h"
+#include "spacesounds.h"
 #include "gamerng.h"
 #include "events.h" // (#4308) Events_MeteoriteLoot
 #include "gameui.h"
@@ -1234,7 +1235,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (open == -2) { GameUI_Toast("Interlocked: the other door of the lock is open"); Audio_Play(Sfx::Error, 0.5f); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*hb, *hp, edits);
         GameUI_Toast(open ? "The hatch swings open" : "The hatch seals shut");
-        Audio_Play(Sfx::Pickup, 0.4f, open ? 0.8f : 0.6f);
+        SpaceSound_Play(open ? SpaceCue::HatchOpen : SpaceCue::HatchShut);
         return;
     }
     if (IsContraptionDrive(machineAim.type)) { // (#3839 C1) piston: E or RMB (outside build mode) assembles the body around this anchor, or releases it. Local only (#3839): no net message
