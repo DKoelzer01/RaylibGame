@@ -14,12 +14,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <random>
 #include <string>
 #include <utility>
@@ -575,8 +577,10 @@ namespace {
     bool MakeProceduralLoop(const std::string& name, std::vector<float>& out);
 }
 
+bool Audio_V2Wanted(const char* env) { return !(env && env[0] == '0'); }
+
 bool Audio_V2() {
-    static const bool on = [] { const char* e = getenv("RAYLIBGAME_AUDIO_V2"); return e && e[0] == '1'; }();
+    static const bool on = Audio_V2Wanted(getenv("RAYLIBGAME_AUDIO_V2"));
     return on;
 }
 
@@ -894,7 +898,7 @@ bool Audio_SoundFromFile(int sound) { return sound >= 0 && sound < (int)table.si
 
 const char* Audio_SpatialBackend() {
     static std::string s;
-    if (!V2Ready()) return "off (the old engine)";
+    if (!V2Ready()) return Audio_V2() ? "off (no audio device)" : "off (the old engine)";
     s = (steam ? std::string("steam audio ") : std::string("own panning; steam audio ")) + SteamAudio::Status();
     if (SteamAudio::Simulating()) { // (#1293)
         const SteamAudio::SimStats st = SteamAudio::GetSimStats();
@@ -1136,5 +1140,97 @@ TEST(AudioPcmSource, StopFreesTheVoiceAndTheSlot) {
     EXPECT_EQ(-1, vs[v].srcSlot);
     EXPECT_EQ(0, pcmSources[1].ring.Available());
     pcmSources[1].used = false;
+}
+
+TEST(AudioSwitch, V2IsOnUnlessTheValueStartsWithZero) {
+    EXPECT_TRUE(Audio_V2Wanted(nullptr));
+    EXPECT_TRUE(Audio_V2Wanted(""));
+    EXPECT_TRUE(Audio_V2Wanted("1"));
+    EXPECT_FALSE(Audio_V2Wanted("0"));
+}
+
+// No device (game_tests never opens one, like a machine whose InitAudioDevice fails): v2 calls are no-ops.
+TEST(AudioNoDevice, V2CallsAreSafeNoOps) {
+    ASSERT_FALSE(ready);
+    EXPECT_EQ(-1, Audio_Sound("water"));
+    EXPECT_EQ(-1, Audio_EmitterCreate(0, AudioBus::Ambience, AudioPriority::Low));
+    EXPECT_EQ(-1, Audio_PcmSourceCreate(AudioBus::Effects, AudioPriority::Normal));
+    Audio_Play(Sfx::Dig);
+    Audio_PlayAt(Sfx::Build, DVec3{});
+    Audio_PlaySound(0, AudioBus::Effects, AudioPriority::Normal);
+    Audio_EmitterSetPlaying(0, true);
+    Audio_EmitterDestroy(0);
+    Audio_DuckFor(1.0);
+    Audio_Update();
+    Audio_Shutdown();
+    EXPECT_EQ(0, Audio_Stats().active);
+    EXPECT_STREQ(Audio_V2() ? "off (no audio device)" : "off (the old engine)", Audio_SpatialBackend());
+}
+
+// Steam Audio's library absent (never loaded): no voice effects, no reverb, no simulation; the panner path plays.
+TEST(AudioNoSteamAudio, FallbackIsUsable) {
+    if (SteamAudio::Active()) GTEST_SKIP() << "another test left Steam Audio loaded";
+    EXPECT_EQ(nullptr, SteamAudio::CreateVoice(0));
+    SteamAudio::ResetVoice(nullptr);
+    SteamAudio::DestroyVoice(nullptr);
+    EXPECT_FALSE(SteamAudio::ReverbOn());
+    EXPECT_FALSE(SteamAudio::Simulating());
+    SteamAudio::Shutdown();
+    std::vector<float> tone(1024, 0.5f);
+    static VoiceDsp d; // fx stays null, as when the library is missing
+    d.data = tone.data();
+    d.len = (uint32_t)tone.size();
+    d.loop = true;
+    float out[2 * AudioBlockFifo::kBlock] = {};
+    FillVoiceStereo(d, out, AudioBlockFifo::kBlock);
+    EXPECT_FLOAT_EQ(0.5f, out[0]);
+    EXPECT_FLOAT_EQ(0.5f, out[1]);
+    d.data = nullptr;
+}
+
+// Mixer cost probe: CPU time of our per-voice DSP for all 32 voices, per second of audio. Prints, never fails on time;
+// only an optimised build's numbers mean anything. raylib's own resampling and summing are not in it.
+TEST(AudioMixCost, AllVoicesPerSecondOfAudio) {
+    constexpr int kSeconds = 10, kChunk = 441; // 10 ms periods
+    std::vector<float> noise(kRate);
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> n(-0.5f, 0.5f);
+    for (float& x : noise) x = n(rng);
+    std::unique_ptr<VoiceDsp[]> voices(new VoiceDsp[AudioMixer::kVoices]);
+    auto reset = [&] {
+        for (int v = 0; v < AudioMixer::kVoices; ++v) {
+            VoiceDsp& d = voices[v];
+            d.data = noise.data(); d.len = (uint32_t)noise.size(); d.loop = true; d.cursor = 0;
+            d.alpha.store(0.5f);
+        }
+    };
+    float out[2 * kChunk] = {};
+    float sink = 0.0f;
+    auto run = [&](bool stereo) {
+        reset();
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int c = 0; c < kSeconds * kRate / kChunk; ++c)
+            for (int v = 0; v < AudioMixer::kVoices; ++v) {
+                if (stereo) FillVoiceStereo(voices[v], out, kChunk); else FillVoice(voices[v], out, kChunk);
+                sink += out[0];
+            }
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / kSeconds;
+    };
+    printf("mix cost, panner path, %d voices: %.3f ms CPU per second of audio\n", AudioMixer::kVoices, run(false));
+    if (!SteamAudio::Load(true)) {
+        printf("mix cost, steam audio path: not measured (%s)\n", SteamAudio::Status());
+    } else {
+        for (int v = 0; v < AudioMixer::kVoices; ++v) {
+            voices[v].fx = SteamAudio::CreateVoice(v);
+            EXPECT_NE(nullptr, voices[v].fx);
+            voices[v].blend.store(1.0f);
+            voices[v].dir[0].store(0.6f); voices[v].dir[2].store(-0.8f);
+        }
+        printf("mix cost, steam audio HRTF path, %d voices (no occlusion simulation, no reverb): %.3f ms CPU per second of audio\n",
+               AudioMixer::kVoices, run(true));
+        for (int v = 0; v < AudioMixer::kVoices; ++v) { SteamAudio::DestroyVoice(voices[v].fx); voices[v].fx = nullptr; }
+        SteamAudio::Shutdown();
+    }
+    EXPECT_TRUE(std::isfinite(sink));
 }
 #endif // RAYLIBGAME_UNIT_TESTS

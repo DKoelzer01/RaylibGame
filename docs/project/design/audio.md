@@ -1,7 +1,7 @@
 # Audio v2 and Steam Audio
 
-State: Flagged (features.md, 2026-12-08). Area: ui-ux.
-Flag: RAYLIBGAME_AUDIO_V2=1 turns v2 on (off by default; the old engine runs otherwise); RAYLIBGAME_STEAM_AUDIO=0 turns
+State: Shipped (features.md). Area: ui-ux.
+Flag: v2 is on by default; RAYLIBGAME_AUDIO_V2=0 runs the old engine; RAYLIBGAME_STEAM_AUDIO=0 turns
 Steam Audio off inside v2. Tracking: #1003 (audio plan), #1238-#1246 (steps 1, 2, 4-8, 10, 11), #1020 (Steam Audio and
 adaptive music).
 
@@ -88,8 +88,7 @@ Multiplayer (section 10, as written)
 - Vision pillar 10 (confirmed 2026-12-08): Steam Audio and sparse music are part of the look and feel.
 
 ## Build status and steps
-`RAYLIBGAME_AUDIO_V2=0` was to keep the old engine until step 3 was in; v2 is still off by default on staging (kb
-switch card: "the v2 default is the user's call"). Issue states from gh api, 2026-12-08:
+v2 is on by default (user ruling 2026-12-11, #1003); `RAYLIBGAME_AUDIO_V2=0` keeps the old engine. Issue states from gh api, 2026-12-08:
 | Step | Issue | State |
 |---|---|---|
 | 1 Engine: buses, voices, asset slot | #1238 | closed (done) |
@@ -106,7 +105,6 @@ switch card: "the v2 default is the user's call"). Issue states from gh api, 202
 #1724 (positional sounds seemed to come from the west) is labelled fixed (kb state card).
 
 ## Open questions
-- Turning v2 on by default (features.md lists v2 as Flagged; the switch card calls it Dewey's call). No ruling found.
 - What #1020 still needs before it closes (its body asks to evaluate; the 2026-11-19 decision adopted Steam Audio, and
   the code is on staging): not stated in the sources read.
 - How voice chat fits the audio engine (bus, positional voices, network messages): not designed (#3134-#3136).

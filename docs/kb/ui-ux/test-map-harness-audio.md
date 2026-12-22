@@ -22,4 +22,4 @@ status: reviewed
 - Scenarios: `audio/directions` (tags `audio, planet`; nightly only), `perf/audio-water-cave` (unverified).
 - Runner map: `audio*|music|ambience|footsteps|machinesounds|subtitles` and their data files select `tag:audio`. `soundscape` and `steamaudio` match no line; `creaturesounds` selects `tag:creatures`.
 
-No test plays sound through a device: tests check the mixer's and the spatialiser's numbers. How a change sounds needs a playtest with `RAYLIBGAME_AUDIO_V2=1`.
+No test plays sound through a device: tests check the mixer's and the spatialiser's numbers. How a change sounds needs a playtest (v2 is the default).

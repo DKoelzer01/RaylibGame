@@ -13,8 +13,8 @@ status: reviewed
 ---
 `src/engine/audio.h` is the one sound API. Two engines sit behind it:
 
-- **Old engine (the default):** `enum class Sfx { Dig, Build, Craft, Jump, Pickup, Error, Fanfare, Count }`, one procedural Sound per effect, master volume only. `Audio_Play(Sfx)`.
-- **v2 (#1238, plan #1003):** only when `Audio_V2()` is true (`RAYLIBGAME_AUDIO_V2=1`, `ui-ux.switch-audio-env`). Buses `AudioBus { Master, Effects, Creatures, Machines, Ambience, Music, UI }` with per-bus volume (`settings.busVolume[7]`), a pool of `kVoices = 32` voices with `AudioPriority { Low, Normal, High, Critical }` (a Critical sound is never dropped and ducks Music and Ambience only), and the asset slot: a file `resources/audio/<name>.wav|ogg|flac|mp3` replaces the procedural sound of that name.
+- **Old engine (`RAYLIBGAME_AUDIO_V2=0`):** `enum class Sfx { Dig, Build, Craft, Jump, Pickup, Error, Fanfare, Count }`, one procedural Sound per effect, master volume only. `Audio_Play(Sfx)`.
+- **v2 (the default; #1238, plan #1003):** when `Audio_V2()` is true (`ui-ux.switch-audio-env`). Buses `AudioBus { Master, Effects, Creatures, Machines, Ambience, Music, UI }` with per-bus volume (`settings.busVolume[7]`), a pool of `kVoices = 32` voices with `AudioPriority { Low, Normal, High, Critical }` (a Critical sound is never dropped and ducks Music and Ambience only), and the asset slot: a file `resources/audio/<name>.wav|ogg|flac|mp3` replaces the procedural sound of that name.
 
 **Calls:** `Audio_Init` (never opens a device on a dedicated server with `--headless` or in a headless platform build), `Audio_SetWorld(world)` then `Audio_Update` once a frame, `Audio_Play`, `Audio_PlayOn`, `Audio_PlayAt(Sfx, DVec3 posGlobal, ...)`, `Audio_Sound(name)`, `Audio_PlaySound`, `Audio_PlaySoundAt`, looping emitters `Audio_EmitterCreate/Destroy/SetPosition/SetFrame/SetPlaying/SetVolume/SetPitch`, `Audio_SetListener`, `Audio_SetMuffle`, `Audio_SetMasterVolume`, `Audio_SetBusVolume`, `Audio_DuckFor`.
 

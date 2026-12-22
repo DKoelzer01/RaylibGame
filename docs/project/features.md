@@ -36,7 +36,7 @@ The Design column points at docs/project/design/ (added 2026-12-08, phase 2); ea
 | Multiplayer (#303) | ui-ux | Shipped | - | design/multiplayer.md; docs/multiplayer.md (as-built note) | #333, #336, #2824, #3010, spell phase 8 | - |
 | Rockets, stations, Luna | space | Building | - | design/space.md | #1275, #1276, #1278, #1279 | - (hatch cost and gate: Progression balances, 2026-12-08) |
 | Star body, planets T10+ (Plan 13) | space | Building | RAYLIBGAME_STAR=1 on (stage 1) | design/space.md | #1273 (In review), steps 7-11 (wait on frames) | star size and distance GUESS |
-| Audio v2, Steam Audio (#1003) | ui-ux | Flagged | RAYLIBGAME_AUDIO_V2=1 on | design/audio.md | #1238-#1246 | - |
+| Audio v2, Steam Audio (#1003) | ui-ux | Shipped | RAYLIBGAME_AUDIO_V2=0 off | design/audio.md | #1238-#1246 | - |
 | Voice chat, talk to NPCs (#3134-#3136) | research | Idea | - | design/voice-and-npc-dialogue.md (not designed) | #3134, #3135, #3140 | - |
 | Art pipeline and models | art | Shipped | - | design/art.md; docs/art | #1996, #2454, #2456, #2559, #2685 | - (#2456 trial approved 2026-12-08) |
 | AI playtester (#3086; tooling, likely the base of humanoid brains) | tools-and-ci | Building | - | design/ai-playtester.md | #3097-#3101 remaining | - |

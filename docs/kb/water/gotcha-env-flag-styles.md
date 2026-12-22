@@ -18,8 +18,8 @@ Four styles are in use; read the line before you set a value:
 - `EnvFlag("X")`: off when unset, "", "0", "false", "off" (e.g. `FLUID_CPU`, `RAYLIBGAME_FLUID_LOCKSTEP`).
 - `EnvFlagOr("X", true)`: on unless set to an off value (`FLUID_COLUMNS`, `RAYLIBGAME_FLUID_PRESSURE`).
 - `!(getenv("X") && getenv("X")[0] == '0')`: on unless the value starts with `0`; "off" does **not** turn it off
-  (`RAYLIBGAME_WATER_SHUT`, most `RAYLIBGAME_RIVER_*`, `RAYLIBGAME_FRAMES` since F8a #2114).
-- `e && e[0] == '1'`: on only when the value starts with `1`; "true" does **not** turn it on (`RAYLIBGAME_AUDIO_V2`, audio.cpp:Audio_V2).
+  (`RAYLIBGAME_WATER_SHUT`, most `RAYLIBGAME_RIVER_*`, `RAYLIBGAME_FRAMES` since F8a #2114, `RAYLIBGAME_AUDIO_V2`).
+- `e && e[0] == '1'`: on only when the value starts with `1`; "true" does **not** turn it on (`RAYLIBGAME_MUSIC_SOON`, music.cpp).
 
 Also: some names have no `RAYLIBGAME_` prefix (`FLUID_CPU`, `FLUID_COLUMNS`, `FLUID_NOADVECT`); a typo runs the default
 with no warning; most are read once at first use, so a later change does

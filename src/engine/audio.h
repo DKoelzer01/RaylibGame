@@ -9,9 +9,10 @@
 enum class Sfx { Dig, Build, Craft, Jump, Pickup, Error, Fanfare, Count }; // Fanfare: a tier reached (#226)
 
 // The audio engine v2 (#1238, plan #1003): buses, a 32-voice pool with priorities, ducking and the asset slot
-// (resources/audio/<name>.wav|ogg|flac|mp3 replaces a procedural sound). RAYLIBGAME_AUDIO_V2=1 turns it on; off (the
-// default until step 3, #1020) keeps the old engine: one Sound per effect, the master volume only.
+// (resources/audio/<name>.wav|ogg|flac|mp3 replaces a procedural sound). On by default; RAYLIBGAME_AUDIO_V2=0 keeps
+// the old engine: one Sound per effect, the master volume only.
 bool Audio_V2();
+bool Audio_V2Wanted(const char* env); // what Audio_V2 makes of the variable's value (null = unset): off only for a leading 0
 
 void Audio_Init();       // never opens a device on a dedicated server (--headless) or the headless platform build
 void Audio_Shutdown();

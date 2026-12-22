@@ -4,7 +4,7 @@ Draft for review, 2026-12-14; design text in design/audio.md; tracking issue #10
 
 ## What audio exists today (staging)
 
-One API, `src/engine/audio.h`, two engines. The old one is the default: procedural `Sfx` effects, master volume only. v2 runs only with `RAYLIBGAME_AUDIO_V2=1`:
+One API, `src/engine/audio.h`, two engines. v2 is the default; `RAYLIBGAME_AUDIO_V2=0` runs the old one (procedural `Sfx` effects, master volume only). v2 has:
 
 - Mixer (#1238 audio engine): 7 buses (Master, Effects, Creatures, Machines, Ambience, Music, UI) with per-bus volume in Settings; 32 voices, priorities Low/Normal/High/Critical (Critical never drops, ducks Music and Ambience only); asset slot: `resources/audio/<name>.wav|ogg|flac|mp3` replaces the procedural sound of that name.
 - Positional sound (#1239 positional sound): global double positions (DVec3), distance gain, pan, low-pass with distance; emitters can tie to a body's frame and turn with the planet.
@@ -13,7 +13,7 @@ One API, `src/engine/audio.h`, two engines. The old one is the default: procedur
 - Footsteps by material (#1240 footsteps; raises noise events for creature hearing even on the old engine); machine hums by type and tier with idle, stalled and batch-done cues and a factory bed (#1243 machine sounds); creature sounds `creature_<event>_<faction>` with Critical telegraphs (#1246 creature sounds); music: rare pieces by place, a danger layer, stings from `resources/data/music.txt` (#1245 music system).
 - Subtitles with direction arrows (#1244 subtitles; `resources/data/subtitles.txt`; setting 0 off, 1 important (default), 2 all).
 - Multiplayer: creature sound events reach joined clients in the `CreatureFx` message (#1364 creature fx); otherwise no new audio messages (voice chat will reverse this).
-- Tests check the mixer's and spatialiser's numbers only; no test plays sound through a device (`AudioMixer.*`, `AudioSpatial.*`, `AudioEmitters.*`, `Subtitles.*`, plus audiosynth, audioscene, music, soundscape, footsteps; scenario `audio/directions`, nightly). Sound quality needs a playtest with `RAYLIBGAME_AUDIO_V2=1`.
+- Tests check the mixer's and spatialiser's numbers only; no test plays sound through a device (`AudioMixer.*`, `AudioSpatial.*`, `AudioEmitters.*`, `Subtitles.*`, plus audiosynth, audioscene, music, soundscape, footsteps; scenario `audio/directions`, nightly). Sound quality needs a playtest.
 
 ## Decisions that frame the plan
 
