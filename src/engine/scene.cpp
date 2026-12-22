@@ -1331,7 +1331,7 @@ void Scene::drawScene(int gamestate) {
         KickGpu();
 
         // Foliage: grass tufts on near chunks (instanced; one draw per chunk with grass in range).
-        if (grass.shader.id > 0 && foliageEnabled) {
+        if (grass.shader.id > 0 && foliageEnabled && grassEnabled) {
             rlDrawRenderBatchActive();
             Shader& gs = grass.shader;
             rlEnableShader(gs.id);
