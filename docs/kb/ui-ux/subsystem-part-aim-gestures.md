@@ -20,5 +20,7 @@ status: draft
 
 **Scenarios drive gestures with synthetic input**: tests/scenarios/build_multiblock_tank_parts.cpp points the camera at the part (`MachineInteract` aims with `player.aimRay`, the eye and view, and only on foot), `Hotbar_Bind`s the wrench, then presses `Act::Secondary` once through a synthetic PlayerInput into `Machine_Update` (ui-ux.scenario-synthetic-input).
 
+**HUD panels follow the same aim.** `Machine_DrawHUD` (buildtool.cpp) reads the file-static `machineAim` (and `farmAim`) directly, so a machine panel draws only while the aim is on its part. A scenario that cannot point the camera pins it with `BuildTool_TestAim(body, plot, part, type)` / `BuildTool_TestAimClear()` (buildtool.h, #1796; scenario `tests/scenarios/ui_aim_machine_hud.cpp`).
+
 Interactions with things that are not plot parts (rift ends, #3859) must be handled in `MachineInteract` before its
 `if (machineAim.part < 0 || !in.enabled) return;`; the rift block just above that line is the precedent.
