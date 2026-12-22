@@ -1493,7 +1493,7 @@ TEST(PlayerAlcove, WalksIntoTheRecessBehindAFall) {
         float along = -3.0f;
         for (int step = 0; step < 500 && along < depth - 1.5f; ++step) {
             feet = Vector3Add(feet, Vector3Scale(axis, 0.06f));
-            if (along > 0.0f) feet = Vector3Subtract(feet, Vector3Scale(up, 0.03f)); // weight, once over the floor
+            if (along > 0.5f * depth) feet = Vector3Subtract(feet, Vector3Scale(up, 0.03f)); // weight, behind the lip: there is no floor before it
             for (bool& v : player.cacheForTest().valid) v = false;
             player.resolveCollisionsForTest(world, feet);
             along = Vector3DotProduct(Vector3Subtract(feet, a), axis);
