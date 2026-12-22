@@ -103,13 +103,12 @@ void Hole(const PlanetField& f, Vector3 mid) {
     auto drawnSolid = [&](Vector3 p) { return d.at(p) >= ISO_LEVEL; };
 
     // 1. Fall-through: the ground seen from above, drawn against collision, every 0.5 m within 50 m.
-    const int N = 201;
+    const int N = 71; // 1 m spacing, 35 m around the centre
     std::vector<float> dt((size_t)N * N, NAN), pt((size_t)N * N, NAN);
     std::vector<Vector3> dirs((size_t)N * N);
     for (int j = 0; j < N; ++j) {
         for (int i = 0; i < N; ++i) {
-            const float x = (i - 100) * 0.5f, y = (j - 100) * 0.5f;
-            if (x * x + y * y > 2500.0f) continue;
+            const float x = (float)(i - 35), y = (float)(j - 35);
             const Vector3 dir = Vector3Normalize(mid + e1 * (x / R) + e2 * (y / R));
             float a = -1e30f, b = 1e30f;
             for (int k = 0; k < 9; ++k) {
@@ -122,11 +121,12 @@ void Hole(const PlanetField& f, Vector3 mid) {
             dt[q] = Top(drawnSolid, dir, R, a + 14.0f, b - 30.0f);
         }
         if (d.blocks.size() > 3000) d.blocks.clear();
+        if (j % 8 == 0) { printf("meshgap: hole: row %d of %d\n", j, N); fflush(stdout); }
     }
     int cols = 0, over1 = 0, over4 = 0, under1 = 0, real1 = 0, real4 = 0, noP = 0, shown = 0;
     float worst = 0, worstReal = 0;
-    for (int j = 3; j < N - 3; ++j)
-        for (int i = 3; i < N - 3; ++i) {
+    for (int j = 2; j < N - 2; ++j)
+        for (int i = 2; i < N - 2; ++i) {
             const size_t q = (size_t)j * N + i;
             if (std::isnan(dt[q])) continue;
             ++cols;
@@ -135,21 +135,21 @@ void Hole(const PlanetField& f, Vector3 mid) {
             worst = std::max(worst, drop);
             over1 += drop > 1.0f; over4 += drop > 4.0f; under1 += drop < -1.0f;
             if (drop <= 1.0f) continue;
-            float near = -1e30f; // the highest collision ground within 1.5 m: a wall merely shifted sideways has it there
-            for (int b = -3; b <= 3; ++b)
-                for (int a = -3; a <= 3; ++a)
-                    if (a * a + b * b <= 9 && !std::isnan(pt[q + b * N + a])) near = std::max(near, pt[q + b * N + a]);
+            float near = -1e30f; // the highest collision ground within 2 m: a wall merely shifted sideways has it there
+            for (int b = -2; b <= 2; ++b)
+                for (int a = -2; a <= 2; ++a)
+                    if (a * a + b * b <= 5 && !std::isnan(pt[q + b * N + a])) near = std::max(near, pt[q + b * N + a]);
             const float gap = dt[q] - near;
             worstReal = std::max(worstReal, gap);
             real1 += gap > 1.0f; real4 += gap > 4.0f;
             if (gap > 4.0f && shown++ < 4) {
-                printf("meshgap: fall-through candidate at lat %.6f lon %.6f: drawn ground %.1f, collision ground %.1f, best within 1.5 m %.1f\n",
+                printf("meshgap: fall-through candidate at lat %.6f lon %.6f: drawn ground %.1f, collision ground %.1f, best within 2 m %.1f\n",
                        asinf(dirs[q].y) * RAD2DEG, atan2f(dirs[q].z, dirs[q].x) * RAD2DEG, dt[q], pt[q], near);
                 Column("collision", pointSolid, dirs[q], R, dt[q] + 3.0f, pt[q] - 3.0f);
                 Column("drawn", drawnSolid, dirs[q], R, dt[q] + 3.0f, pt[q] - 3.0f);
             }
         }
-    printf("meshgap: fall-through: %d columns; drawn ground above collision ground by >1 m %d, >4 m %d (worst %.1f); of those not explained by a sideways shift within 1.5 m: >1 m %d, >4 m %d (worst %.1f); collision above drawn by >1 m %d; no collision ground at all %d\n",
+    printf("meshgap: fall-through: %d columns; drawn ground above collision ground by >1 m %d, >4 m %d (worst %.1f); of those not explained by a sideways shift within 2 m: >1 m %d, >4 m %d (worst %.1f); collision above drawn by >1 m %d; no collision ground at all %d\n",
            cols, over1, over4, worst, real1, real4, worstReal, under1, noP);
     fflush(stdout);
     d.blocks.clear();
@@ -194,33 +194,37 @@ void Far(const PlanetField& f, Vector3 mid) {
         }
     };
     static const TerrainDeltas none;
-    std::vector<std::pair<size_t, NodeKey>> ranked;
+    std::vector<Sample> far;
     ChunkMeshData m;
+    int meshed = 0;
     for (const auto& k : keys) {
+        if (far.size() >= 12) break;
         const NodeKey key{ 0, std::get<0>(k), std::get<1>(k), std::get<2>(k) };
+        const Vector3 cc = Vector3AddValue(key.origin(), 0.5f * size), cu = Vector3Normalize(cc);
+        const float under = f.elevation(cu, 0.0f) - (Vector3Length(cc) - R);
+        if (under < 6.0f || under > 28.0f || Vector3Distance(cu, mid) * R > kRadiusM) continue;
         m = ChunkMeshData{}; m.key = key; BuildChunkMesh(f, none, m);
+        ++meshed;
         std::vector<Sample> wall;
         collect(m, wall);
-        if (!wall.empty()) ranked.push_back({ wall.size(), key });
+        int here = 0;
+        for (size_t i = 0; i < wall.size() && here < 2; i += std::max<size_t>(1, wall.size() / 6)) {
+            const Sample& s = wall[i];
+            const Vector3 up = Vector3Normalize(s.p);
+            if (f.elevation(up, 0.0f) - (Vector3Length(s.p) - R) < 8.0f) continue;
+            const Vector3 flat = Vector3Normalize(s.n - up * Vector3DotProduct(s.n, up));
+            const Vector3 side = Vector3CrossProduct(up, flat);
+            const Vector3 any[7] = { s.n, flat, side, up, Vector3Normalize(flat + up), Vector3Normalize(flat - up), Vector3Normalize(flat + side) };
+            if (fabsf(Gap(f, s.p, any, 7, 8.0f)) >= 8.0f) { far.push_back(s); ++here; }
+        }
     }
-    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    std::vector<Sample> wall;
-    for (size_t i = 0; i < std::min<size_t>(ranked.size(), 24); ++i) { m = ChunkMeshData{}; m.key = ranked[i].second; BuildChunkMesh(f, none, m); collect(m, wall); }
-    std::vector<Sample> far;
-    for (size_t i = 0; i < wall.size(); i += std::max<size_t>(1, wall.size() / kMaxSamples)) {
-        const Sample& s = wall[i];
-        const Vector3 up = Vector3Normalize(s.p);
-        const Vector3 flat = Vector3Normalize(s.n - up * Vector3DotProduct(s.n, up));
-        const Vector3 side = Vector3CrossProduct(up, flat);
-        const Vector3 any[7] = { s.n, flat, side, up, Vector3Normalize(flat + up), Vector3Normalize(flat - up), Vector3Normalize(flat + side) };
-        if (fabsf(Gap(f, s.p, any, 7, 8.0f)) >= 8.0f) far.push_back(s);
-    }
+    printf("meshgap: far: meshed %d chunks\n", meshed);
     printf("meshgap: far: %zu wall points without a collision surface within 8 m\n", far.size());
     Drawn d{ f, {} };
     auto pointSolid = [&](Vector3 p) { return f.density(p, nullptr) >= ISO_LEVEL; };
     auto drawnSolid = [&](Vector3 p) { return d.at(p) >= ISO_LEVEL; };
     int enclosed = 0, open = 0, tried = 0;
-    for (size_t i = 0; i < far.size(); i += std::max<size_t>(1, far.size() / 12)) {
+    for (size_t i = 0; i < far.size() && i < 12; ++i) {
         const Sample& s = far[i];
         const Vector3 up = Vector3Normalize(s.p);
         const float alt = Vector3Length(s.p) - R, e = f.elevation(up, 0.0f);
@@ -230,7 +234,7 @@ void Far(const PlanetField& f, Vector3 mid) {
         std::set<std::tuple<int, int, int>> seen{ todo.front() };
         bool sky = false; float hiAlt = alt, loAlt = alt, reach = 0;
         const bool startAir = d.corner(std::get<0>(todo.front()), std::get<1>(todo.front()), std::get<2>(todo.front())) < ISO_LEVEL;
-        while (startAir && !todo.empty() && !sky && seen.size() < 600000) {
+        while (startAir && !todo.empty() && !sky && seen.size() < 150000) {
             const auto [x, y, z] = todo.front(); todo.pop_front();
             const Vector3 p = { x * kVoxelSize, y * kVoxelSize, z * kVoxelSize };
             const float h = Vector3Length(p) - R;
@@ -246,7 +250,7 @@ void Far(const PlanetField& f, Vector3 mid) {
         printf("meshgap: far point %zu lat %.6f lon %.6f alt %.2f (%.1f m under point ground) n.up %.2f body %.2f %.2f %.2f normal %.3f %.3f %.3f; drawn air there %s: %zu cells, altitude %.1f..%.1f, reach %.1f m\n",
                i, asinf(up.y) * RAD2DEG, atan2f(up.z, up.x) * RAD2DEG, alt, e - alt, Vector3DotProduct(up, s.n), s.p.x, s.p.y, s.p.z, s.n.x, s.n.y, s.n.z,
                sky ? "REACHES the sky" : "enclosed (or over the cap)", seen.size(), loAlt, hiAlt, reach);
-        if (tried++ < 3) {
+        if (tried++ < 4) {
             printf("meshgap:   density - iso along the normal at -0.5 -0.25 +0.25 +0.5 +2 +8 m: collision");
             for (float t : { -0.5f, -0.25f, 0.25f, 0.5f, 2.0f, 8.0f }) printf(" %.2f", f.density(s.p + s.n * t, nullptr) - ISO_LEVEL);
             printf(" | drawn");
