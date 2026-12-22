@@ -1,6 +1,6 @@
 ---
 id: lighting.foliage-wind
-title: Foliage and wind: grass tufts, tree tiles, and the one wind field
+title: "Foliage and wind: grass tufts, tree tiles, and the one wind field"
 kind: subsystem
 area: lighting
 topics: [foliage, grass, trees, wind, shadows]
