@@ -149,6 +149,7 @@ bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vecto
 inline std::function<void(const Planetoid& body, const Plot& plot, int part)> gBedUseRequest;
 void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local);
 void Survival_DrawHUD();
+int Survival_HudHeatRating();        // (#3668) the heat rating the HUD shows: the suit's, or a heat draught's if better
 bool Survival_VitalsShown(); // (#575) settings.showVitals: the vitals bars hide when it is off
 SuitStats Survival_HudSuit(); // (#5294) the suit with potion effects, as the HUD shows it
 const char* Survival_BiomeName();   // the biome where the player stands: "Birch grove (Forest)" ("" off-planet; #1977)

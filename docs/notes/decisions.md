@@ -2093,3 +2093,17 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   12:55 CST), two minutes before the message above. The Planner holds that work until step 3 (walls by rock); revertible.
 - Planner's targets, GUESS, revertible: 20-35 falls over 5 m per 100 km, each with a stored cause; no fixed spacing, so
   they may cluster. First a cheap offline test on one mountain and one lowland basin, judged by the user.
+
+## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
+- The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A
+  wrong piece is marked. The middle stone of the lintel goes in last; set early it falls out and returns to the player.
+- No general support rules, and no carrying of fallen stones; the latter may come later for the ancient ruin gate (#3862).
+- This replaces the automatic placing of the frame.
+
+## Research notes and the 25% cap (Planner, 2026-12-22, #3666, PR #5229)
+- Not a user ruling, revertible: research notes keep their own limit (half a branch node, 25% of a core node). The shared
+  25% cap covers cache boosts and insight from activity. Together that is at most 50% of a core node, 75% of a branch node.
+
+## Splat time limit (Planner, 2026-12-22, #3834)
+- Not a user ruling, revertible: splats may use at most 1 ms of GPU time a frame on the mid tier and 2 ms on the budget
+  tier (GUESS). Counts follow from a bench with a realistic view, not from a fixed number.
