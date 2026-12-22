@@ -1,10 +1,12 @@
 #pragma once
 
-// What opens a ruin cache (#2072): its opener, one per cache (user, 2026-11-27: "power, a specific part, or a tool; later
-// also a key dropped by an enemy or hidden in the ruin"). The catalogue is data, resources/data/cache_openers.txt:
+// What opens a ruin cache (#2072): its own opener (user, 2026-11-27: "power, a specific part, or a tool; later also a key
+// dropped by an enemy or hidden in the ruin"), or any one of the other routes' openers, the `also` lines (user,
+// 2026-12-11, #3669: grid power, a charged Storm jar, a guardian key, a settler crew with tools). The catalogue is data, resources/data/cache_openers.txt:
 //   opener <n> <id> power <EU> <cap EU/t> <min V>   charged from a real grid or a battery bank (not the suit battery)
 //   opener <n> <id> tool <item>                     the item is needed and kept (a crowbar)
-//   opener <n> <id> part <item>                     the item is spent (a key)
+//   opener <n> <id> part <item> [leaves <item>]     the item is spent (a key); a jar leaves its empty one
+//   also <id> [magic]                               every cache opens with this too (magic: only in a world with magic on)
 //   default <small|vault|deep_vault> <id>           the opener of a cache whose part names none
 // n (1-7) is what a RuinCache part's material keeps in bits 5-7 (0: its kind's default), so a saved or sent part keeps its
 // opener whatever the file's order; n never changes once used. A structure set names one with `cache <kind> x y z opener <id>`.
@@ -32,6 +34,8 @@ struct CacheOpener {
     int capEUt = 0;                // Power: the most it draws per factory tick
     int minVolts = 0;              // Power: a network below this can't charge it
     std::string item;              // Tool / Part: the item id
+    std::string leaves;            // Part: what spending it gives back ("" nothing)
+    bool magic = false;            // an `also` opener of the magic route
 };
 
 constexpr int kCacheOpenerShift = 5;      // a RuinCache part's material: bits 5-7 the opener index (0: the kind's default)
@@ -49,6 +53,8 @@ const CacheOpener* CacheOpener_ByIndex(int index);
 // The opener of a cache part: its material's index, else its kind's default; null only with an empty catalogue.
 const CacheOpener* CacheOpenerOf(const Part& p);
 
+// The openers every cache also takes (the `also` lines), in the file's order.
+std::vector<const CacheOpener*> CacheOpeners_Also();
 // The prompt's need ("needs 2,000 EU at 8 V or more (a battery bank or a cable)", "needs a Crowbar (kept)").
 std::string CacheOpener_NeedText(const CacheOpener& o);
 

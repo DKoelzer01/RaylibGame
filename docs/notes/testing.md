@@ -232,11 +232,7 @@ Every line a session reads stays in its context and is re-read on each later tur
   `build/` (the restart reads them), but anything the next session or the user should still find in a week is also copied
   to the share. Decisions for `docs/notes/` stay in the repo.
 - Prefer the self-hosted runner for headless checks (below); GPU/display checks go to gpu-jobs (`gpu_job_add`).
-- **Build sandbox on deweyserver** (no slot needed): `~/rg-sandbox/rb.sh <pushed-branch> -- '<command>'` (push your branch
-  first) builds it there (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g.
-  `'$TESTS --gtest_brief=1'`, `'$GAME --seed 42 --bench 1 --test-terrain-gpu'`, `'$GAME --seed 42 --bench 1 --cave-stats 400'`
-  (cave tools need `--bench 1` to create the world). Use it for compile/unit/headless loops. (`tools/sandbox.sh` is the
-  older wrapper; the house rule since 12-14 is rb.sh.)
+- **Build sandbox** (no slot needed): `tools/sandbox.sh` runs `$HOME/rg-sandbox/rb.sh` locally when it exists, otherwise ssh's to `devbox` (#5172). `~/rg-sandbox/rb.sh <pushed-branch> -- '<command>'` (push your branch first) builds it (Linux headless, warm ccache: seconds to minutes) and runs the command with `$GAME`/`$TESTS`, e.g. `'$TESTS --gtest_brief=1'`, `'$GAME --seed 42 --bench 1 --test-terrain-gpu'`, `'$GAME --seed 42 --bench 1 --cave-stats 400'` (cave tools need `--bench 1` to create the world). Use it for compile/unit/headless loops. (`tools/sandbox.sh` is the older wrapper; the house rule since 12-14 is rb.sh.)
 
 
 ### Build gotchas
