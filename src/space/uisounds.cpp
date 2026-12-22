@@ -1,0 +1,151 @@
+#include "uisounds.h"
+
+#include "gameui.h"
+#include "music.h"
+#include "playersession.h"
+#include "research.h"
+#include "researchtab.h"
+#include "rocket.h"
+#include "scene.h"
+#include "ship.h"
+#include "skills.h"
+#include "structures.h"
+#include "survival.h"
+#include "worldtypes.h"
+
+#include <raylib.h>
+#include <raymath.h>
+
+void UiSoundTracker::update(const UiSoundSample& s, double now, std::vector<UiCue>& out) {
+    if (!s.inWorld) { known = false; return; }
+    if (!known) { known = true; settledAt = now + kSettleSeconds; last = s; return; }
+    if (s.windowOpen != last.windowOpen) out.push_back(s.windowOpen ? UiCue::InventoryOpen : UiCue::InventoryClose);
+    else if (s.windowOpen && (s.screen != last.screen || s.database != last.database)) out.push_back(UiCue::Tab);
+    if (now >= settledAt) {
+        if (s.skillLevels > last.skillLevels) out.push_back(UiCue::LevelUp);
+        // A tier reached has its own fanfare; another team's book or research is not news.
+        if (s.tier == last.tier && s.tasksDone > last.tasksDone) out.push_back(UiCue::QuestTask);
+        if (s.team == last.team && s.milestones > last.milestones) out.push_back(UiCue::Research);
+    }
+    last = s;
+}
+
+namespace {
+    // A place reached on foot: the discovery sting, once. The mark is a quest-book count (saved with the book).
+    void Discover(UiDiscoveries& found, const std::string& key) {
+        if (!found.first(key, QuestBook_CountOf(key) > 0.0)) return;
+        QuestBook_AtLeast(key, 1.0);
+        Music_Event(MusicEvent::Discovery);
+    }
+}
+
+void UiSounds_Update(Scene& world, bool inWorld, bool entering) {
+    static UiSoundTracker tracker;
+    static UiDiscoveries found;
+    static double nextPlaceLook = 0.0;
+    if (entering) found.heard.clear(); // another world's places are its own
+
+    UiSoundSample s;
+    s.inWorld = inWorld;
+    if (inWorld) {
+        s.windowOpen = GameUI_InventoryOpen();
+        s.screen = (int)GameUI_Screen();
+        s.database = GameUI_DatabaseOpen();
+        const SkillState& skills = LocalSession().skills;
+        for (const SkillDef& d : Skills_All()) s.skillLevels += Skills_Level(skills, d.id);
+        const QuestBookState& book = QuestBook_LocalState();
+        s.tier = book.tier;
+        s.tasksDone = (int)book.tasksDone.size();
+        s.team = ResearchTab_Team();
+        s.milestones = (int)Research_Team(s.team).milestoneDone.size();
+    }
+    const double now = GetTime();
+    static std::vector<UiCue> cues;
+    cues.clear();
+    tracker.update(s, now, cues);
+    for (UiCue c : cues) UiCue_Play(c);
+
+    // Discovery: a body first walked on (not the start one), the first ruin, the first dungeon.
+    const Player& p = LocalSession().player;
+    if (!inWorld || now < tracker.settledAt || now < nextPlaceLook || !p.nearest) return;
+    if (LocalSession().survival.dead || p.flyMode || ship.piloted || Rocket_Boarded()) return;
+    nextPlaceLook = now + 1.0;
+    int index = 0;
+    for (auto& obj : world.objects) {
+        const auto* body = dynamic_cast<const Planetoid*>(obj.get());
+        if (!body) continue;
+        if (body == p.nearest) break;
+        ++index;
+    }
+    if (index > 0 && p.grounded) Discover(found, TextFormat("heard_landed_%d", index));
+    const Vector3 local = p.nearest->toLocalOf(p.position, world.renderOrigin);
+    const SiteEntry e = Structures_EntryAt(*p.nearest, local);
+    if (e == SiteEntry::Ruin) Discover(found, "heard_ruin");
+    else if (e == SiteEntry::Dungeon) Discover(found, "heard_dungeon");
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+
+namespace {
+    std::vector<UiCue> Cues(UiSoundTracker& t, const UiSoundSample& s, double now) {
+        std::vector<UiCue> out;
+        t.update(s, now, out);
+        return out;
+    }
+}
+
+TEST(UiSounds, TheGameWindowOpensChangesTabAndClosesOnce) {
+    UiSoundTracker t;
+    UiSoundSample s;
+    s.inWorld = true;
+    EXPECT_TRUE(Cues(t, s, 0.0).empty());
+    s.windowOpen = true;
+    EXPECT_EQ(Cues(t, s, 0.1), std::vector<UiCue>{ UiCue::InventoryOpen });
+    EXPECT_TRUE(Cues(t, s, 0.2).empty());
+    s.screen = 2;
+    EXPECT_EQ(Cues(t, s, 0.3), std::vector<UiCue>{ UiCue::Tab });
+    s.database = true;
+    EXPECT_EQ(Cues(t, s, 0.4), std::vector<UiCue>{ UiCue::Tab });
+    s.windowOpen = false;
+    EXPECT_EQ(Cues(t, s, 0.5), std::vector<UiCue>{ UiCue::InventoryClose });
+}
+
+TEST(UiSounds, ProgressSoundsAfterTheStateHasSettledAndOnce) {
+    UiSoundTracker t;
+    UiSoundSample s;
+    s.inWorld = true;
+    Cues(t, s, 0.0);
+    s.skillLevels = 12; s.tasksDone = 3; s.milestones = 2; // the save's state arriving
+    EXPECT_TRUE(Cues(t, s, 1.0).empty());
+    s.skillLevels = 13;
+    EXPECT_EQ(Cues(t, s, 5.0), std::vector<UiCue>{ UiCue::LevelUp });
+    EXPECT_TRUE(Cues(t, s, 5.1).empty());
+    s.tasksDone = 4;
+    EXPECT_EQ(Cues(t, s, 6.0), std::vector<UiCue>{ UiCue::QuestTask });
+    s.milestones = 3;
+    EXPECT_EQ(Cues(t, s, 7.0), std::vector<UiCue>{ UiCue::Research });
+    s.tier = 1; s.tasksDone = 6; // the tier's fanfare speaks for its last task
+    EXPECT_TRUE(Cues(t, s, 8.0).empty());
+    s.team = 2; s.milestones = 9; // another team's research
+    EXPECT_TRUE(Cues(t, s, 9.0).empty());
+}
+
+TEST(UiSounds, LeavingTheWorldForgetsTheBaseline) {
+    UiSoundTracker t;
+    UiSoundSample s;
+    s.inWorld = true;
+    Cues(t, s, 0.0);
+    s.inWorld = false;
+    Cues(t, s, 10.0);
+    s.inWorld = true; s.skillLevels = 30; s.tasksDone = 8;
+    EXPECT_TRUE(Cues(t, s, 20.0).empty());
+}
+
+TEST(UiSounds, APlaceIsDiscoveredOnce) {
+    UiDiscoveries d;
+    EXPECT_TRUE(d.first("heard_ruin", false));
+    EXPECT_FALSE(d.first("heard_ruin", false));    // (a joined client's book was replaced: still heard)
+    EXPECT_FALSE(d.first("heard_dungeon", true));  // the save knows it
+}
+#endif

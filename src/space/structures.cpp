@@ -1980,6 +1980,33 @@ RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 l
     return RiftTravelResult::Travelled;
 }
 
+SiteEntry Structures_EntryFor(bool ruin, bool dungeon, float groundDistance, float depth) {
+    if (dungeon && groundDistance < 40.0f && depth > 4.0f) return SiteEntry::Dungeon;
+    if (ruin && groundDistance < 8.0f && fabsf(depth) < 8.0f) return SiteEntry::Ruin;
+    return SiteEntry::None;
+}
+
+SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || Vector3Length(local) < 1.0f) return SiteEntry::None;
+    const Vector3 up = Vector3Normalize(local);
+    const float depth = pf->radius + pf->elevation(up) - Vector3Length(local);
+    for (const BuiltSite& b : builtSites) { // only sites really built: a skipped one has nothing to walk into
+        if (b.body != body.name) continue;
+        const float d = GroundDistance(b.dir, up, pf->radius);
+        if (!(d < 40.0f)) continue;
+        bool dungeon = false;
+        if (depth > 4.0f) {
+            std::vector<SiteInfo> near;
+            Structures_SitesNear(body, local, 80.0f, near);
+            for (const SiteInfo& s : near) dungeon = dungeon || (s.dungeon && GroundDistance(Vector3Normalize(s.at), b.dir, pf->radius) < 2.0f);
+        }
+        const SiteEntry e = Structures_EntryFor(b.kind == "ruin", dungeon, d, depth);
+        if (e != SiteEntry::None) return e;
+    }
+    return SiteEntry::None;
+}
+
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out) {
     out.clear();
     Ensure();
@@ -2934,6 +2961,15 @@ TEST(Structures, NearestSiteSeesTheRiftEnd) {
     ASSERT_TRUE(Structures_NearestSite(body, local, 100.0f, at, set));
     EXPECT_EQ(set, "Rift arch");
     EXPECT_LT(Vector3Distance(at, local), 1.0f);
+}
+
+TEST(Structures, EnteringARuinOrADungeon) {
+    EXPECT_EQ(Structures_EntryFor(true, false, 3.0f, 0.0f), SiteEntry::Ruin);
+    EXPECT_EQ(Structures_EntryFor(true, false, 20.0f, 0.0f), SiteEntry::None);
+    EXPECT_EQ(Structures_EntryFor(false, false, 3.0f, 0.0f), SiteEntry::None);  // a camp
+    EXPECT_EQ(Structures_EntryFor(true, false, 3.0f, 30.0f), SiteEntry::None);  // a cave far below a ruin
+    EXPECT_EQ(Structures_EntryFor(true, true, 15.0f, 6.0f), SiteEntry::Dungeon);
+    EXPECT_EQ(Structures_EntryFor(true, true, 3.0f, 0.0f), SiteEntry::Ruin);    // above a dungeon
 }
 
 // (#1692) The fragment reveal finds the nearest undiscovered site round a point, skips the tiles already revealed,
