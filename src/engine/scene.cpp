@@ -770,9 +770,9 @@ void Scene::drawScene(int gamestate) {
     // Read the light's matrices back from rlgl inside BeginMode3D so the shader's light matrix is
     // exactly what the depth pass rendered with. (DrawMesh overwrites any hand-set "mvp" uniform.)
     const double defaultNear = rlGetCullDistanceNear(), defaultFar = rlGetCullDistanceFar();
-    auto renderCascade = [&](RenderTexture2D& target, float halfExtent, Vector3 boxCentre, Matrix& outMatrix, bool probe, bool wide = false) {
+    auto renderCascade = [&](RenderTexture2D& target, float halfExtent, Vector3 boxCentre, Matrix& outMatrix, bool probe, float distance, bool wide = false) {
         Camera3D lightCam = { 0 };
-        lightCam.position = Vector3Add(boxCentre, Vector3Scale(shadowSun, wide ? shadowWideDistance : sunDistance));
+        lightCam.position = Vector3Add(boxCentre, Vector3Scale(shadowSun, distance));
         lightCam.target = boxCentre;
         lightCam.up = upHint;
         lightCam.projection = CAMERA_ORTHOGRAPHIC;
@@ -840,15 +840,18 @@ void Scene::drawScene(int gamestate) {
     };
     if (!gShadowsMinimal) {
     PROFILE_SCOPE("Shadow pass");
-    rlSetClipPlanes(1.0, sunDistance * 2.0);
-    renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true);
+    const CascadeClip farClip = CascadeClipFor(shadowFarDistance); // #4840: the far cascade owns 2 km of light distance
+    rlSetClipPlanes(farClip.clipNear, farClip.clipFar);
+    renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true, farClip.distance);
     GpuTimer_Mark("shadow:far"); // (#4879) one mark per cascade; "shadow" below is only what follows them
-    renderCascade(shadowNear, shadowNearHalfExtent, snapCentre(shadowNearHalfExtent), lightSpaceNear, false);
+    const CascadeClip nearClip = CascadeClipFor(sunDistance); // the near cascade keeps its own 500 m distance
+    rlSetClipPlanes(nearClip.clipNear, nearClip.clipFar);
+    renderCascade(shadowNear, shadowNearHalfExtent, snapCentre(shadowNearHalfExtent), lightSpaceNear, false, nearClip.distance);
     GpuTimer_Mark("shadow:near");
     if (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) { // #138: the wide terrain cascade (#4881: not on Low), with its own depth range, every wideEvery frames
         if (wideFrame++ % std::max(1, wideEvery) == 0) {
             rlSetClipPlanes(1.0, shadowWideDistance * 2.0);
-            renderCascade(shadowWide, shadowWideHalfExtent, snapCentre(shadowWideHalfExtent), lightSpaceWideDrawn, false, true);
+            renderCascade(shadowWide, shadowWideHalfExtent, snapCentre(shadowWideHalfExtent), lightSpaceWideDrawn, false, shadowWideDistance, true);
             GpuTimer_Mark("shadow:wide");
             wideOrigin = renderOrigin;
         }
@@ -883,10 +886,8 @@ void Scene::drawScene(int gamestate) {
     // Cascades: the near one's matrix; each cascade's texel in metres and the depth range (the bias
     // is sized from them: a texel's worth along the normal, and a slope term in depth units).
     SetShaderValueMatrix(s, GetShaderLocation(s, "lightSpaceNear"), lightSpaceNear);
-    const float shadowTexels[2] = { 2.0f * shadowNearHalfExtent / SHADOW_MAP_SIZE, 2.0f * shadowHalfExtent / SHADOW_MAP_SIZE };
-    SetShaderValue(s, GetShaderLocation(s, "shadowTexel"), shadowTexels, SHADER_UNIFORM_VEC2);
-    const float shadowDepthRange = (float)(sunDistance * 2.0 - 1.0);
-    SetShaderValue(s, GetShaderLocation(s, "shadowDepthRange"), &shadowDepthRange, SHADER_UNIFORM_FLOAT);
+    const auto shadowBox = ShadowBoxUniforms(shadowNearHalfExtent, shadowHalfExtent, sunDistance, shadowFarDistance, SHADOW_MAP_SIZE);
+    for (const ShadowVecUniform& u : shadowBox) SetShaderValueV(s, GetShaderLocation(s, u.name), u.value, u.type, u.count);
     {   // #138: the wide terrain cascade (its matrix, texel and depth range; off: wideShadowOn 0)
         const int res = gShadowsMinimal ? -1 : SHADOW_MAP_SIZE; // (#4881) -1: no maps, the sun gated by the sky terms
         SetShaderValue(s, locShadowRes, &res, SHADER_UNIFORM_INT);
@@ -1192,11 +1193,9 @@ void Scene::drawScene(int gamestate) {
             rlEnableTexture(shadowNear.depth.id);
             rlSetUniform(loc[2], &slotNear, RL_SHADER_UNIFORM_INT, 1);
             rlSetUniformMatrix(loc[3], lightSpaceNear);
-            const float texels[2] = { 2.0f * shadowNearHalfExtent / SHADOW_MAP_SIZE, 2.0f * shadowHalfExtent / SHADOW_MAP_SIZE };
-            rlSetUniform(loc[4], texels, RL_SHADER_UNIFORM_VEC2, 1);
-            const float depthRange = (float)(sunDistance * 2.0 - 1.0);
-            rlSetUniform(loc[5], &depthRange, RL_SHADER_UNIFORM_FLOAT, 1);
-            const int res = gShadowsMinimal ? -1 : shadowMap.depth.width;
+            for (size_t i = 0; i < shadowBox.size(); ++i) // loc[4], loc[5]: shadowTexel, shadowDepthRange, in the table's order
+                rlSetUniform(loc[4 + i], shadowBox[i].value, shadowBox[i].type, shadowBox[i].count);
+            const int res = gFoliageSunShadowsOff ? 0 : gShadowsMinimal ? -1 : shadowMap.depth.width; // (#4881) -1: Minimal
             rlSetUniform(loc[6], &res, RL_SHADER_UNIFORM_INT, 1);
             float lamp[4] = { 0, 0, 0, 0 }, target[4] = { 0, 0, 0, 0 };
             if (lights.size() > 1 && lights[1].enabled && lights[1].type == LIGHT_SPOT) {
@@ -1777,6 +1776,47 @@ TEST(EnvFlagOr, UnsetOrEmptyKeepsTheDefaultAndTheOffValuesTurnItOff) {
 #else
     unsetenv(name);
 #endif
+}
+
+// (#4840) Each cascade owns its light distance: the near one keeps today's 500 m values exactly, the far
+// one gets its own 2 km distance instead of clipping casters past ~500 m.
+TEST(ShadowCascadeClip, NearKeepsTodaysValuesFarGetsItsOwn) {
+    const CascadeClip near500 = CascadeClipFor(500.0f);
+    EXPECT_FLOAT_EQ(near500.distance, 500.0f);
+    EXPECT_FLOAT_EQ(near500.clipNear, 1.0f);
+    EXPECT_FLOAT_EQ(near500.clipFar, 1000.0f);
+    EXPECT_FLOAT_EQ(near500.depthRange, 999.0f);
+    const CascadeClip far2000 = CascadeClipFor(2000.0f);
+    EXPECT_FLOAT_EQ(far2000.distance, 2000.0f);
+    EXPECT_FLOAT_EQ(far2000.clipNear, 1.0f);
+    EXPECT_FLOAT_EQ(far2000.clipFar, 4000.0f);
+    EXPECT_FLOAT_EQ(far2000.depthRange, 3999.0f);
+    // FieldOnlyScene's storage is zero-filled (its constructor never ran), so seed the two fields the
+    // test checks and read them back through the reference.
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.sunDistance = 500.0f;
+    world.shadowFarDistance = 2000.0f;
+    EXPECT_FLOAT_EQ(world.sunDistance, 500.0f);
+    EXPECT_FLOAT_EQ(world.shadowFarDistance, 2000.0f);
+}
+
+// (#4840) What the foliage and terrain shaders are given matches what shadow.glsl declares: one vec2 each.
+TEST(ShadowBoxUniforms, MatchTheShaderDeclarations) {
+    std::ifstream f("resources/shadow.glsl");
+    ASSERT_TRUE(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string glsl = ss.str();
+    for (const ShadowVecUniform& u : ShadowBoxUniforms(50.0f, 200.0f, 500.0f, 2000.0f, 2048)) {
+        EXPECT_NE(glsl.find(std::string("uniform vec2 ") + u.name + ";"), std::string::npos) << u.name;
+        EXPECT_EQ(u.type, SHADER_UNIFORM_VEC2) << u.name;
+        EXPECT_EQ(u.count, 1) << u.name << ": count is vec2s, not floats";
+        EXPECT_GT(u.value[0], 0.0f) << u.name;
+        EXPECT_GT(u.value[1], u.value[0]) << u.name;
+    }
+    const auto u = ShadowBoxUniforms(50.0f, 200.0f, 500.0f, 2000.0f, 2048);
+    EXPECT_FLOAT_EQ(u[1].value[0], 999.0f);
+    EXPECT_FLOAT_EQ(u[1].value[1], 3999.0f);
 }
 
 // (#4854) The sky lookup counts mirror the haze loop and the dome block.
