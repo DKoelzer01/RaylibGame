@@ -854,7 +854,7 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
     const Vector3 mid = Vector3Add(feet, Vector3Scale(up, 0.5f * height));
     for (auto& obj : world.objects) {
         auto* other = dynamic_cast<Planetoid*>(obj.get());
-        if (!other || other == &p || other->flat || (other->vehicle && !other->freeFall)) continue; // not a flying rocket (as frames.cpp)
+        if (!other || other == &p || other->flat || (other->vehicle && !other->freeFall && !other->contraption)) continue; // not a flying rocket (as frames.cpp); (#3839) a moving contraption is solid
         if (Vector3Distance(mid, other->position) > other->radius * other->scale + 0.5f * height + radius) continue;
         onGround = collideBody(*other, offsets, kSamples, feet, ContactFrameVelocity(*other, p, mid, collideFrameVel), pushBudget, nullptr, world.renderOrigin) || onGround;
     }

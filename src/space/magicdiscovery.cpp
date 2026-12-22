@@ -55,9 +55,40 @@ int MagicDiscovery_NodeKindsStudied(const MagicPlayerState& s) {
 #include "world.h"
 #include "worldtypes.h"
 
+bool MagicDiscovery_ReadPageFrom(Inventory& inv, MagicPlayerState& s) {
+    if (s.sight || inv.count(kFirstSightPage) <= 0) return false;
+    MagicSight_Learn(s);
+    inv.remove(kFirstSightPage, 1);
+    s.found = true;
+    return true;
+}
+
+bool MagicDiscovery_OnNode(const ManaField& f, const PlanetField& pf, Vector3 local) {
+    const float r = Vector3Length(local);
+    if (r < 1.0f) return false;
+    const Vector3 dir = Vector3Scale(local, 1.0f / r);
+    if (r - (pf.radius + pf.elevation(dir, 2.0f)) > 4.0f) return false;
+    std::vector<ManaNode> nodes;
+    f.nodesNear(dir, 40.0f, nodes);
+    for (const ManaNode& n : nodes)
+        if (acosf(std::clamp(Vector3DotProduct(dir, n.dir), -1.0f, 1.0f)) * pf.radius <= 4.0f) return true;
+    return false;
+}
+
+const char* MagicDiscovery_FindLine(MagicRoute route) {
+    switch (route) {
+        case MagicRoute::Node: return "The ground hums under your feet, and a faded page lifts out of the earth: First Sight.";
+        case MagicRoute::Crystal: return "The crystal rings in your hand. Words come with the sound, and you write them down: First Sight.";
+        case MagicRoute::Loot: return "The page hums in your hand: First Sight. Hold it and right-click to read it.";
+        case MagicRoute::Creature: return "The mote settles in your palm and leaves words behind: First Sight.";
+    }
+    return "";
+}
+
 namespace {
-    constexpr const char* kPage = "first_sight_page";
-    constexpr const char* kCrystal = "resonant_crystal";
+    constexpr const char* kPage = kFirstSightPage;
+    constexpr const char* kCrystal = kResonantCrystal;
+    constexpr const char* kReadLine = "First Sight. The world is threaded with faint currents: tap Y to see them, hold Y on something to study it.";
     float moteClock = 0.0f;
 
     Planetoid* StartPlanet(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
@@ -67,17 +98,13 @@ namespace {
     }
 
     void Find(MagicRoute route) {
+        if (gNetRole == NetRole::Client) return; // (#5327) a joined player's find is the server's: its flag, page and line come back
         MagicPlayerState& s = LocalSession().magic;
         const MagicFind f = MagicDiscovery_OnFind(s, inventory.count(kPage) > 0);
         if (!f.first) return;
         QuestBook_Count("arcane_find"); // opens the Arcane line
         if (f.givePage && itemDB.find(kPage)) inventory.add(kPage, 1);
-        switch (route) {
-            case MagicRoute::Node: GameUI_Toast("The ground hums under your feet, and a faded page lifts out of the earth: First Sight."); break;
-            case MagicRoute::Crystal: GameUI_Toast("The crystal rings in your hand. Words come with the sound, and you write them down: First Sight."); break;
-            case MagicRoute::Loot: GameUI_Toast("The page hums in your hand: First Sight. Hold it and right-click to read it."); break;
-            case MagicRoute::Creature: GameUI_Toast("The mote settles in your palm and leaves words behind: First Sight."); break;
-        }
+        GameUI_Toast(MagicDiscovery_FindLine(route));
     }
 }
 
@@ -94,12 +121,10 @@ bool MagicDiscovery_ReadPage() {
     MagicPlayerState& s = LocalSession().magic;
     if (!Magic_Enabled() || inventory.count(kPage) <= 0) return false;
     if (s.sight) { GameUI_Toast("You know this page by heart: your sight is open to you (tap Y)."); return false; }
-    MagicSight_Learn(s);
-    inventory.remove(kPage, 1);
-    s.found = true;
+    MagicDiscovery_ReadPageFrom(inventory, s);
     QuestBook_Count("arcane_read");
     GrantFirstSight(); // (#1251) the team's first tome page (research's resonance tuning needs it)
-    GameUI_Toast("First Sight. The world is threaded with faint currents: tap Y to see them, hold Y on something to study it.");
+    GameUI_Toast(kReadLine);
     return true;
 }
 
