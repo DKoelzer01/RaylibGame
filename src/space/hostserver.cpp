@@ -3942,6 +3942,14 @@ double Host_InventoryAmount(uint32_t session, const std::string& item) {
 }
 int Host_PartsApplied() { return partsApplied; }
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits) { SendPartEdits(body.netId, plot.id, edits); } // (#1684)
+void Host_BroadcastMicroCleared(const Planetoid& body, const Plot& plot, const std::vector<Int3>& cells) {
+    for (const Int3& c : cells) {
+        MsgPlotEdit out; out.session = 0; out.seq = 0; out.body = body.netId; out.plot = plot.id; out.op = NetPartOp::Micro;
+        out.micro.mode = 1; out.micro.x = c.x * kMicroBits; out.micro.y = c.y * kMicroBits; out.micro.z = c.z * kMicroBits;
+        out.micro.boxes.push_back(NetMicroBox{ 0, 0, 0, kMicroBits, kMicroBits, kMicroBits });
+        SendToJoined(out);
+    }
+}
 void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& e) { // (#2789) the server's own (session 0), in its order
     if (!listening || e.box) return; // (spheres only: a conjured field's fill and unfill)
     MsgTerrainEdit out;

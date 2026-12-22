@@ -198,6 +198,7 @@ double Host_InventoryAmount(uint32_t session, const std::string& item);
 int Host_PartsApplied();
 void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& edit); // (#2789) the server's own sphere edit (a conjured field's fill or unfill), applied here already: to every client
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits); // (#1684) a host's own dungeon edit (vault unlock, lever): sent to every client
+void Host_BroadcastMicroCleared(const Planetoid& body, const Plot& plot, const std::vector<Int3>& cells); // (#4326) cells whose microblocks the host took out of this plot
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed); // (#1429 PR 3) a host's own wrench or break: a controller formed or unformed, sent to every client
 bool Host_Give(uint32_t session, const std::string& item, int count);
 bool Host_SetCreative(const std::string& name, bool on); // (#823) /gamemode: an online player's game mode (false: not online)

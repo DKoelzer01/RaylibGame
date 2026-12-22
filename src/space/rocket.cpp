@@ -507,7 +507,12 @@ namespace {
         if (HasPad(*plotPtr)) {
             std::vector<PartEdit> edits;
             split = SplitRocket(*plotPtr, moved, edits);
-            if (Host_Listening()) Host_BroadcastPartEdits(*body, *plotPtr, edits); // joined players see the pad stay
+            if (Host_Listening()) { // joined players see the pad stay
+                Host_BroadcastPartEdits(*body, *plotPtr, edits);
+                std::vector<Int3> skin;
+                for (const auto& kv : split->micro) skin.push_back(kv.first);
+                Host_BroadcastMicroCleared(*body, *plotPtr, skin);
+            }
         }
         const Plot& flying = split ? *split : *plotPtr;
         // Frame and mass.
@@ -1913,6 +1918,10 @@ TEST(RocketPad, TheSplitLeavesThePadAndWeighsOnlyTheRocket) {
     for (int i : { engine, leg, cockpit, block, pipeA, pipeB, own }) ASSERT_GE(i, 0);
     pad.fuel = 100.0f;
     pad.damage[engine] = 0.5f;
+    // Microblocks: one on the cockpit's face (flies), one on the block that stays.
+    const Int3 hull{ -1, 12, 0 }, stays{ -3, 2, 0 };
+    for (Int3 c : { hull, stays })
+        ASSERT_TRUE(pad.microApply(MicroEdit{ { c.x * 16, c.y * 16, c.z * 16 }, { c.x * 16 + 16, c.y * 16 + 16, c.z * 16 + 16 }, 0, true }).changed);
     const float dry = Rocket_Stats(pad, nullptr).dryMass;
     std::vector<int> moved;
     std::vector<PartEdit> edits;
@@ -1928,6 +1937,10 @@ TEST(RocketPad, TheSplitLeavesThePadAndWeighsOnlyTheRocket) {
     EXPECT_EQ(rocket->partCount(), 4);
     EXPECT_EQ(rocket->fuel, 100.0f);
     EXPECT_EQ(pad.fuel, 0.0f);
+    EXPECT_EQ(rocket->micro.count(hull), 1u);
+    EXPECT_EQ(pad.micro.count(hull), 0u);
+    EXPECT_EQ(pad.micro.count(stays), 1u);
+    EXPECT_EQ(rocket->micro.size(), 1u);
     EXPECT_EQ(rocket->damage.at(engine), 0.5f);
     EXPECT_FLOAT_EQ(Rocket_Stats(*rocket, nullptr).dryMass, dry);
 }
