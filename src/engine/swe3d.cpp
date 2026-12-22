@@ -2159,25 +2159,6 @@ TEST(Swe3Share, SillHoldsWaterBack) {
     }
 }
 
-TEST(Swe3Tmp, SillStallBySubstep) {   // TEMPORARY
-    for (int64_t dt : { 12500, 6250, 3125 }) {
-        Cells c(C3(12, 3, 3)), w(C3(12, 3, 3));
-        Config c2; c2.nx = 12; c2.ny = 3; c2.cellMm = 1000; c2.manningE4 = 300;
-        Grid g(c2);
-        for (int j = 0; j < 3; ++j) {
-            c.setShareUm(6, j, 0, 600000); g.setBedUm(6, j, 600000); w.setSolid(6, j, 0, true);
-            for (int i = 0; i < 6; ++i) { c.setFillUm(i, j, 0, 900000); g.setDepthUm(i, j, 900000); w.setFillUm(i, j, 0, 1000000); w.setFillUm(i, j, 1, 300000); }
-        }
-        int64_t n = 0;
-        for (int t : { 120, 600, 900, 1200, 1800, 2400 }) {
-            for (; n * dt < t * 1000000ll; ++n) { c.step(dt); g.step(dt); w.step(dt); }
-            int64_t b3 = 0, b2 = 0, bw = 0;
-            for (int j = 0; j < 3; ++j) for (int i = 0; i < 6; ++i) { b3 += c.fillUm(i, j, 0); b2 += g.depthUm(i, j); bw += w.fillUm(i, j, 0) + w.fillUm(i, j, 1); }
-            std::printf("[ tmp ] sill dt %5lld us t %4d s: share %.3f mm, 2D %.3f mm, whole-cell %.3f mm\n", (long long)dt, t, b3 / 18e3 - 600, b2 / 18e3 - 600, bw / 18e3 - 1000);
-        }
-    }
-}
-
 // Measured for the seam slice, not a gate on the depth: a stream on a slope in 3D cells with shares beside the 2D grid on the
 // same (snapped) bed. 80 x 4 columns, 0.25 m^2/s per metre of width; mean depth and speed over the middle 40 columns.
 TEST(Swe3Share, StreamOnASlopeBesideTheGrid) {
