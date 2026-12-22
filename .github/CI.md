@@ -4,8 +4,8 @@ Three places run checks, each for what it can do safely.
 
 | Where | Workflow | Triggers | What |
 | --- | --- | --- | --- |
-| GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
-| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`, `cpu`; the PC runner is retired, 2026-12-19) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL; `gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
+| GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, nightly 04:17 UTC (Windows job only), manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
+| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`, `cpu`; the PC runner is retired, 2026-12-19) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule on this runner, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL; `gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
 | gpu-jobs on devbox (RTX 2080 SUPER, mid tier) and deweyserver (Intel UHD 630, budget tier) | none (the `gpu_job_add` queue) | by hand | rendering, visual baselines and captures, perf timing. Replaces the retired home PC (2026-12-19); the local half of the regression (`tools/regression.sh planet --only local`) has no scheduled run there yet |
 
 Why the split: the repo is public, so hosted runners are free and safe for code from anyone (read-only token, no
@@ -25,6 +25,10 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   skips them.
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),
   MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root.
+  On a PR it runs only when the diff touches a path `tools/ci/windows_paths.sh` lists (sources, tests, CMake, data and
+  assets, the scripts the job runs); if there is no file list it runs. Pushes to `staging` / `develop` and manual runs
+  are not filtered by it, and a nightly run (04:17 UTC, from the default branch's copy of the workflow, so `staging`)
+  runs it whatever changed, without the Linux jobs.
 - **Linux build + unit tests (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
   backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `game_tests` and `tools/test_server.sh` on the null GL.
 - **Null-GL scenarios 1/8 .. 8/8** (#1960): the sandbox-world scenarios that pass without a GPU

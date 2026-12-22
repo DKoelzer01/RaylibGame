@@ -46,8 +46,9 @@
 #  21. Every line of tools/ci/known_gtest_failures.txt is "Suite.Test | #<issue> | [<owner>, until <YYYY-MM-DD>] <why>" with a
 #      parseable date (#5092): else an error; a date in the past is a warning. The filter script's own tests
 #      (tools/ci/gtest_filter.tests.sh) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16.
+#  22. The tests of tools/ci/windows_paths.sh (which PR diffs run the hosted Windows job); gated like checks 13-16. An error.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20 and 21). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 and 22). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -593,6 +594,15 @@ gf_out=$("$BASH" tools/ci/gtest_filter.tests.sh 2>&1); gf_rc=$?
 fi
 if [ "$gf_rc" -ne 0 ]; then
     printf '%s\n' "$gf_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/gtest_filter.sh::gtest filter test /'
+    errors=$((errors + 1))
+fi
+
+# ---- 22. the Windows path filter's own tests (tools/ci/windows_paths.tests.sh) ----
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then wn_out="ok (skipped)"; wn_rc=0; else
+wn_out=$("$BASH" tools/ci/windows_paths.tests.sh 2>&1); wn_rc=$?
+fi
+if [ "$wn_rc" -ne 0 ]; then
+    printf '%s\n' "$wn_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/windows_paths.sh::Windows path filter test /'
     errors=$((errors + 1))
 fi
 

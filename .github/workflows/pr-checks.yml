@@ -8,13 +8,18 @@ on:
     branches: [staging, develop, main]
   push:
     branches: [staging, develop]
+  # Nightly on the default branch (staging): the Windows job whatever changed (PRs run it only for Windows paths). The
+  # Linux jobs are skipped: every push to staging already runs them.
+  schedule:
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # The nightly has its own group: it must not cancel staging's push run, nor be cancelled by one.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: true
 
 env:
@@ -37,6 +42,7 @@ jobs:
       pull-requests: read # check 7 (#2009)
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      windows: ${{ steps.changes.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,22 +62,29 @@ jobs:
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "base: ${base:-none}"
-      - name: Changed files (docs-only changes skip the builds)
+      - name: Changed files (docs-only changes skip the builds; a PR runs Windows only for Windows paths)
         id: changes
         env:
           BASE: ${{ steps.base.outputs.base }}
+          EVENT: ${{ github.event_name }}
         run: |
           code=true
+          windows=true
           if [ -n "$BASE" ]; then
-            files="$(git diff --name-only "$BASE" HEAD)"
+            # --no-renames: a file moved out of src/ counts. A failed diff leaves the list empty, so everything runs.
+            files="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE" HEAD)" || files=""
             echo "$files" | sed 's/^/  /'
             # Docs: Markdown anywhere, docs/, root-level images, Claude Code settings.
             if [ -n "$files" ] && ! echo "$files" | grep -qvE '(\.md$|^docs/|^[^/]+\.(png|jpg|gif)$|^\.claude/|^LICENSE)'; then
               code=false
             fi
+            if [ "$EVENT" = pull_request ]; then
+              windows="$(echo "$files" | bash tools/ci/windows_paths.sh)" || windows=true
+            fi
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "build jobs: $code"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          echo "build jobs: $code, Windows paths: $windows"
       - name: Static checks (NetMsg ids, kNetProtocol, kErosionBakeVersion, gh project)
         env:
           BASE: ${{ steps.base.outputs.base }}
@@ -82,7 +95,7 @@ jobs:
   windows:
     name: Windows build + unit tests (w64devkit)
     needs: static
-    if: ${{ !cancelled() && needs.static.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.static.outputs.code == 'true' && needs.static.outputs.windows != 'false' }}
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -201,7 +214,7 @@ jobs:
   linux:
     name: Linux build + unit tests (headless server, GNS)
     needs: static
-    if: ${{ !cancelled() && needs.static.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.static.outputs.code == 'true' && github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -353,7 +366,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: All checks passed (skipped = docs-only change)
+      - name: All checks passed (skipped = not needed for this change or event)
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
