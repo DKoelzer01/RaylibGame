@@ -5,7 +5,8 @@
 // inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide).
 // "shaft-high" / "shaft-minimal": down a 3 x 3 m shaft dug 10 m deep. Water is poured in the cave, the room's floorless half
 // and the shaft. "shaftparts-*": a hornhide on a block ledge 6 m down that shaft. "roofedge-*": blocks and micro blocks from
-// under an open-sided roof out into the open. "forest-noon-*" / "forest-dusk-*": the densest old-growth patch near the start with the sun 70 and 4 degrees
+// under an open-sided roof out into the open. "wallparts-*": blocks and micro blocks touching and 2.5 m out from a plain 5 m
+// wall, no roof, the sun on their side of it. "forest-noon-*" / "forest-dusk-*": the densest old-growth patch near the start with the sun 70 and 4 degrees
 // up (the other views: 25). Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
 #include "scenario.h"
 #include "animals.h"
@@ -23,7 +24,7 @@
 
 namespace {
 struct View { Vector3 eye{}, target{}, up{}; };
-struct ShadowCmpState { Vector3 home{}; View far, cave, room, shaft, forest, shaftParts, roofEdge; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false; } S;
+struct ShadowCmpState { Vector3 home{}; View far, cave, room, shaft, forest, shaftParts, roofEdge, wallParts; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false; } S;
 
 void Level(int quality, bool minimal) { Scene_SetShadowQuality(quality); Scene_SetShadowsMinimal(minimal); }
 
@@ -120,6 +121,30 @@ void BuildRoofEdge(ScenarioCtx& c, Vector3 spot) {
     auto At = [&](float x, float y, float z) { return plot->toBody({ (b.x + x) * kCellSize, (b.y + y) * kCellSize, (b.z + z) * kCellSize }); };
     S.roofEdge = { At(3.0f, 6.0f, 11.0f), At(-1.0f, 2.0f, 0.0f), Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))) };
 }
+
+// A plain wall 6 m long and 5 m high on a strip of floor, no roof: blocks (left) and micro blocks (right) touching it, and
+// again 2.5 m out.
+void BuildWallParts(ScenarioCtx& c, Vector3 spot) {
+    if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+    Plot* plot = c.body->plots->plotFor(spot, 0.0f, true);
+    const Int3 b = plot->cellAt(plot->toPlot(spot));
+    auto put = [&](int x, int y, int z) { return plot->place(Part{ PartType::Cube, { b.x + x, b.y + y, b.z + z }, 0, 0 }) >= 0; };
+    int placed = 0;
+    for (int x = -6; x <= 5; ++x) {
+        for (int z = -1; z <= 7; ++z) placed += put(x, 1, z);
+        for (int y = 2; y <= 11; ++y) placed += put(x, y, -1);
+    }
+    for (int z : { 0, 5 }) {
+        for (int x : { -5, -3, -1 }) placed += put(x, 2, z);
+        for (int x : { 1, 3, 5 }) {
+            const Int3 lo = { (b.x + x) * 16 + 2, (b.y + 2) * 16, (b.z + z) * 16 };
+            plot->microApply(MicroEdit{ lo, { lo.x + 12, lo.y + 12, lo.z + 12 }, 0, true, -1 });
+        }
+    }
+    c.check("wall and parts placed", placed > 0);
+    auto At = [&](float x, float y, float z) { return plot->toBody({ (b.x + x) * kCellSize, (b.y + y) * kCellSize, (b.z + z) * kCellSize }); };
+    S.wallParts = { At(3.0f, 10.0f, 15.0f), At(0.0f, 3.0f, 1.0f), Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))) };
+}
 }
 
 SCENARIO("render/shadow-quality-compare") {
@@ -170,6 +195,8 @@ SCENARIO("render/shadow-quality-compare") {
         S.shaftParts = { Pt(-1.2f, -14.0f, top + 4.0f), Pt(0.4f, -14.0f, top - 6.0f), S.home };
         const Vector3 eave = Pt(-14.0f, 0.0f, 0.0f);
         BuildRoofEdge(c, Vector3Scale(Vector3Normalize(eave), f.radius + f.elevation(Vector3Normalize(eave))));
+        const Vector3 wall = Pt(-16.0f, 16.0f, 0.0f); // behind the far view's eye
+        BuildWallParts(c, Vector3Scale(Vector3Normalize(wall), f.radius + f.elevation(Vector3Normalize(wall))));
         FindForest(c);
         return true;
     });
@@ -215,6 +242,8 @@ SCENARIO("render/shadow-quality-compare") {
     AddView("shaftparts-minimal", &S.shaftParts, 0, true);
     AddView("roofedge-high", &S.roofEdge, 2, false, 70.0f);
     AddView("roofedge-minimal", &S.roofEdge, 0, true, 70.0f);
+    AddView("wallparts-high", &S.wallParts, 2, false, 135.0f); // over 90: behind the camera (45 degrees up), away from the wall
+    AddView("wallparts-minimal", &S.wallParts, 0, true, 135.0f);
     AddView("cave-high", &S.cave, 2, false);
     AddView("cave-minimal", &S.cave, 0, true);
     AddView("shaft-high", &S.shaft, 2, false);
