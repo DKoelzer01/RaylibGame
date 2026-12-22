@@ -4639,11 +4639,12 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
                 { float tmp;
                 if (fscanf(f, " %d %d %d %d %f %f", &sp.ci, &sp.cj, &sp.ck, &sp.kind, &tmp, &sp.head) == 6) {
                     sp.perStepQ = (int32_t)std::min<int64_t>((int64_t)std::llround((double)tmp * 1048576.0), INT32_MAX);
-                    const long at = ftell(f); // its released reach (#656; older saves: none - and "releases" must not lose its r)
-                    if (fscanf(f, " r %d", &sp.rel) != 1) { sp.rel = -1; fseek(f, at, SEEK_SET); }
-                    const long atP = ftell(f); // (#164) periodic sources only; a damaged schedule reads as a continuous source
-                    if (fscanf(f, " p %d %d %d", &sp.period, &sp.on, &sp.phase) != 3) { sp.period = sp.on = sp.phase = 0; fseek(f, atP, SEEK_SET); }
-                    else if (sp.period < 1 || sp.on < 0 || sp.on > sp.period || sp.phase < 0 || sp.phase >= sp.period) sp.period = sp.on = sp.phase = 0;
+                    // Its released reach " r <rel>" (#656; older saves: none) and a periodic source's " p <period> <on> <phase>" (#164):
+                    // read as this line only, so a damaged field cannot shift what follows. A damaged schedule reads as a continuous source.
+                    char rest[128] = "";
+                    if (fgets(rest, sizeof rest, f) && !strchr(rest, '\n')) { int c; while ((c = fgetc(f)) != EOF && c != '\n') {} }
+                    const int got = sscanf(rest, " r %d p %d %d %d", &sp.rel, &sp.period, &sp.on, &sp.phase);
+                    if (got != 4 || sp.period < 1 || sp.on < 0 || sp.on > sp.period || sp.phase < 0 || sp.phase >= sp.period) sp.period = sp.on = sp.phase = 0;
                     s->springs.push_back(sp);
                 } else break; // a damaged count must not spin to 2^31 failing reads (#3549)
                 }
@@ -7466,15 +7467,25 @@ TEST(FluidPeriodicSource, ADamagedScheduleLoadsAsAContinuousSource) {
     ASSERT_NE(f, nullptr);
     char head[64];
     snprintf(head, sizeof head, "water 1 cell %.4f\n", WaterField::CellSize());
-    const std::string text = std::string(head) + "site 1 2 3 1 0 0 0 1 0 0 0\nsprings 2\n1 2 3 0 0.5 1.0 r -1 p 0 5 9\n9 9 9 0 0.5 1.0 r -1\nreleases 0\n";
+    const std::string text = std::string(head) + "site 1 2 3 1 0 0 0 1 0 0 0\nsprings 4\n"
+        "1 2 3 0 0.5 1.0 r -1 p 0 5 9\n"   // out of range
+        "4 4 4 0 0.5 1.0 r -1 p x 5 2\n"   // non-numeric
+        "7 7 7 0 0.5 1.0 r -1 p 10 3\n"    // truncated
+        "9 9 9 0 0.5 1.0 r -1 p 10 3 2\n" // the good one after them still reads
+        "releases 1\n1 1 2.0 0 0 0 1 0 0\n";
     fwrite(text.data(), 1, text.size(), f);
     rewind(f);
     const size_t before = sites.size();
     Fluid::Load(f, 999);
     fclose(f);
     ASSERT_EQ(sites.size(), before + 1);
-    EXPECT_EQ(sites.back()->springs.size(), 2u);
-    for (const Site::Spring& sp : sites.back()->springs) EXPECT_EQ(sp.period, 0);
+    const std::vector<Site::Spring>& sp = sites.back()->springs;
+    EXPECT_EQ(sp.size(), 4u);
+    if (sp.size() == 4u) {
+        for (int i = 0; i < 3; ++i) EXPECT_EQ(sp[i].period, 0) << "spring " << i;
+        EXPECT_EQ(sp[3].ci, 9); EXPECT_EQ(sp[3].period, 10); EXPECT_EQ(sp[3].phase, 2);
+    }
+    EXPECT_EQ(sites.back()->releases.size(), 1u) << "a damaged field must not desync the loader";
     sites.pop_back();
 }
 #endif

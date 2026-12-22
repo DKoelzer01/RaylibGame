@@ -13,7 +13,7 @@ verified: 2026-12-04 fa7f157d water-session
 status: reviewed
 ---
 The world save calls `Fluid::Save(f, body.id)` / `Fluid::Load(f, body.id)` once per body
-(world.cpp). `kSaveVersion` is 14 (saveversion.h). Both wait for a running step (`WaitIdle`).
+(world.cpp). `kSaveVersion` is 15 (saveversion.h). Both wait for a running step (`WaitIdle`).
 
 **Written (text lines):** `water <sites> cell <size>`; per site `site <origin> <e> <u> 0 <bricks>`; `springs N` (with
 `r` marking a release spring, `p <period> <on> <phase>` a periodic source's schedule, #164); `releases N`; each brick run-length encoded as `v*run`, v = fill + 256 x kind; then
