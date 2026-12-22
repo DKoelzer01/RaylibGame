@@ -31,3 +31,12 @@ part | bronze   | 1 | bronze_ingot 2   | bronze_ingot 1   | bronze_ingot 1
 part | iron     | 2 | iron_ingot 3     | iron_ingot 1     | iron_ingot 1
 part | steel    | 3 | steel_ingot 3    | steel_ingot 1    | steel_ingot 1
 part | titanium | 6 | titanium_ingot 3 | titanium_ingot 1 | titanium_ingot 1
+# (#1473) the other metals' heads: ladder tier where the metal is first smelted (kiln 1, blast furnace 3, aluminium node 5, arc furnace 6).
+part | copper   | 1 | copper_ingot 3   | copper_ingot 1   | copper_ingot 1
+part | zinc     | 3 | zinc_ingot 3     | zinc_ingot 1     | zinc_ingot 1
+part | gold     | 1 | gold_ingot 3     | gold_ingot 1     | gold_ingot 1
+part | nickel   | 3 | nickel_ingot 3   | nickel_ingot 1   | nickel_ingot 1
+part | silver   | 1 | silver_ingot 3   | silver_ingot 1   | silver_ingot 1
+part | chromium | 6 | chromium_ingot 3 | chromium_ingot 1 | chromium_ingot 1
+part | aluminium | 5 | aluminium_ingot 3 | aluminium_ingot 1 | aluminium_ingot 1
+part | tungsten | 6 | tungsten_ingot 3 | tungsten_ingot 1 | tungsten_ingot 1

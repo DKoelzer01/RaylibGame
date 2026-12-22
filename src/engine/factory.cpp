@@ -6647,6 +6647,39 @@ TEST(Factory, AStruckHeadCarriesTheForgedQuality) {
     plots.clear(); plotIndexDirty = true;
 }
 
+// (#1473) Every part material with an ingot has all eight head parts: an item, an anvil recipe from its ingot, a haftable
+// copy and a disassembly line. A new metal row fails here until it gets heads or joins the list of the ones left out.
+TEST(Factory, EveryHeadMetalHasItsHeadsAndAnvilRecipes) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    // lead and brass: no better than a stone / steel head; invar and electrum: no ruling; bronze is cast and titanium hand made
+    const std::set<std::string> leftOut = { "lead", "brass", "invar", "electrum", "bronze", "titanium" };
+    const std::pair<const char*, const char*> parts[] = {
+        { "pick_head", "tool_pickaxe" }, { "shovel_head", "tool_shovel" }, { "axe_head", "tool_axe" }, { "hoe_head", "tool_hoe" },
+        { "blade", "weapon_sword" }, { "spearhead", "weapon_spear" }, { "mace_head", "weapon_mace" }, { "hammer_head", "tool_hammer" } };
+    int metals = 0;
+    for (const std::string& m : Composed_MaterialIds()) {
+        const std::string ingot = m + "_ingot";
+        if (leftOut.count(m) || !itemDB.find(ingot.c_str())) continue;
+        ++metals;
+        EXPECT_EQ(Forge_MetalTier(m), Composed_Material(m)->tier) << m;
+        for (const auto& [part, cls] : parts) {
+            const std::string head = m + "_" + part;
+            ASSERT_NE(itemDB.find(head.c_str()), nullptr) << head;
+            int found = 0;
+            for (const auto& r : tables.recipes)
+                if (r.machine == PartType::Anvil && !r.out.empty() && r.out[0].item == tables.item(head.c_str()) && !r.in.empty() && r.in[0].item == tables.item(ingot.c_str())) ++found;
+            EXPECT_EQ(found, 1) << head;
+            EXPECT_NE(Composed_FromParts(cls, { head }), "") << head;
+        }
+        DisassemblyEntry e;
+        ASSERT_TRUE(Disassembly_Composed("tool_pickaxe", Composed_MakeData(m), e)) << m;
+        EXPECT_TRUE(std::any_of(e.parts.begin(), e.parts.end(), [&](const DisassemblyPart& p) { return p.item == ingot; })) << m;
+    }
+    EXPECT_EQ(metals, 10) << "iron, steel and the eight of #1473";
+}
+
 // (#5043) A placed anvil's step is its tier: a steel anvil caps a struck head at Forge_AnvilCap steel, a tungsten steel one at its
 // value (GUESS caps); both anvils and their recipes are in the data.
 TEST(Factory, ASteelAndATungstenSteelAnvilRaiseTheForgeCap) {
