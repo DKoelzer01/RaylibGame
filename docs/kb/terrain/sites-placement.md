@@ -4,8 +4,8 @@ title: "Site placement: the surface site layer (structures.cpp) and the undergro
 kind: subsystem
 area: terrain
 topics: [sites, worldgen, exploration, ruin]
-sources: [src/space/structures.cpp, src/engine/undergroundsites.cpp, src/engine/depthtable.h, "#3772", "#1468", src/space/structures.cpp:RiftPairFor, src/space/structures.cpp:SiteOf, src/space/structures.cpp:StartOf, "#3859"]
-paths: [src/space/structures.cpp, src/space/structures.h, src/engine/undergroundsites.cpp, src/engine/undergroundsites.h, src/engine/depthtable.h]
+sources: [src/space/structures.cpp, src/engine/undergroundsites.cpp, src/engine/depthtable.h, "#3772", "#1468", src/space/structures.cpp:RiftPairFor, src/space/structures.cpp:SiteOf, src/space/structures.cpp:StartOf, "#3859", src/space/structures.cpp:TileOf, src/space/structures.cpp:LoadSet, src/space/structures.cpp:TypeNamed, src/space/structures.cpp:PickSet, "#164", "#3822"]
+paths: [src/space/structures.cpp, src/space/structures.h, src/engine/undergroundsites.cpp, src/engine/undergroundsites.h, src/engine/depthtable.h, resources/structures]
 confidence: code-verified
 supersedes: []
 verified: fb8fb595
@@ -32,12 +32,21 @@ ring sites once the player is within `kRingFar + kBuildRange` of the start. So w
 
 Tests: the RAYLIBGAME_UNIT_TESTS block in undergroundsites.cpp.
 
-**Tile ids.** Natural tiles are `(face << 48) | ...`; reserved ranges come after: `kRiftTile` (6<<48), `kRingTile`
-(7<<48), `kPrecursorTile` (8<<48), and underground cells use bit 63 (`kUnderTile`). `SiteOf` dispatches the reserved
-ranges before the per-tile hash. A new seed-derived site kind follows `RiftPairFor`: pure in
-`PlanetField::terrainSeed()` and the start (not `foliageSeed`), cached, with its own range if `SiteOf` must reach it.
+**Tile ids** (`TileOf`): `face << 48 | i << 24 | j`, so faces 0-5 fill everything below `6 << 48`, `5 << 48` included.
+Reserved ranges sit above: `kRiftTile` (6), `kRingTile` (7), `kPrecursorTile` (8 << 48); `kUnderTile` (1 << 63) marks
+underground cells. `SiteOf` dispatches the reserved ranges before the per-tile hash. A new seed-derived site kind
+follows `RiftPairFor`: pure in `PlanetField::terrainSeed()` and the start (not `foliageSeed`), cached, with its own range if `SiteOf` must reach it.
 
 **Trap: `StartOf` is cached for the life of the process**, keyed by (body seed, `foliageSeed`), and `Structures_Reset`
 does not clear it, while `findSpawnDir` reads `RAYLIBGAME_SPAWN_SCORE` on every call. A test that pins its start under
 `RAYLIBGAME_SPAWN_SCORE=0` must pass `start` in (`Structures_RepairRift`, `Structures_InteractRift` take it) or use a
 key no unpinned test uses (#3859).
+
+**Adding a set changes existing worlds.** Sets load sorted by file name, placement is re-derived from the seed and
+`PickSet` draws by weight over the loaded list, so a new `.st` can change which surface set a not-yet-built tile gets.
+This holds wherever its name sorts (the total weight changes). It is not a save-format change.
+
+**What a .st can say** (`LoadSet`): name, kind, weight, bury, decay, plans, biomes, part, cache, fill, walls, clear,
+dungeon, theme, room, guard, carve, loot. No plant, water, steam or particle command; a site that needs one needs a new
+command. Part names resolve through the fixed table in `TypeNamed`; a line with an unknown name is skipped silently, so
+a new `PartType` for sets needs an entry there.

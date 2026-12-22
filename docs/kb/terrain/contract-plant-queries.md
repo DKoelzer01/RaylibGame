@@ -4,8 +4,8 @@ title: "Plants: body-local positions for plantsNear, and what TerrainTool_PlantD
 kind: contract
 area: terrain
 topics: [plants, trees, coordinates]
-sources: ["src/engine/trees.h:Plant", "src/engine/trees.cpp:TreeSystem::plantsNear", "src/engine/terraintool.cpp:TerrainTool_PlantDrops", "src/engine/world.cpp:Planetoid::toLocalOf", "src/engine/terraintool.cpp:TEST(PlantDrops, FelledWildTreeDropsExactlyOneSapling)"]
-paths: [src/engine/trees.h, src/engine/trees.cpp, src/engine/terraintool.cpp, src/engine/world.cpp]
+sources: ["src/engine/trees.h:Plant", "src/engine/trees.cpp:TreeSystem::plantsNear", "src/engine/terraintool.cpp:TerrainTool_PlantDrops", "src/engine/world.cpp:Planetoid::toLocalOf", "src/engine/terraintool.cpp:TEST(PlantDrops, FelledWildTreeDropsExactlyOneSapling)", src/engine/treeplants.h:PlantedTree, src/engine/trees.cpp:PlantedNearStored]
+paths: [src/engine/trees.h, src/engine/trees.cpp, src/engine/terraintool.cpp, src/engine/world.cpp, src/engine/treeplants.h]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-10 92d03199 kb-review
@@ -26,3 +26,6 @@ Playtest automation must gather by real input: hold `Act::Primary` through `gFak
 `Plant` with a zero `base`, and `UnitTest::EnsureItemDB()`. The field is not a `PlanetField`, so the biome stays Forest.
 Pattern: `TEST(PlantDrops, FelledWildTreeDropsExactlyOneSapling)` (terraintool.cpp): a medium oak gives 3 logs and 1
 sapling.
+
+A stored planted tree (`PlantedTree`, treeplants.h) is `{id, variant, plantedAt}` with no position. The direction
+comes from the id (`PlantedDir`, trees.cpp); spacing checks against stored trees go through `PlantedNearStored`.
