@@ -6095,6 +6095,7 @@ TEST(Factory, TheTreeFarmGrowsASaplingIntoLogsAndASapling) {
     ASSERT_TRUE(sapling >= 0 && log >= 0);
     int b = 0;
     InsertInto(ps.machines[ps.byPart.at(0)], tables.item("coal"), 64, true, b);
+    printf("dbg rec %zu wants %d fluid %d cap %d volts %d\n", recipesOf[(int)PartType::TreeFarm].size(), (int)RecipeWants(PartType::TreeFarm, sapling), (int)tables.fluid(sapling), tables.cap(sapling), Def(PartType::TreeFarm).volts);
     ASSERT_EQ(InsertInto(ps.machines[ps.byPart.at(1)], sapling, 2, false, b), 0);
     ASSERT_EQ(recipesOf[(int)PartType::TreeFarm].size(), 1u);
     { const auto& r = tables.recipes[recipesOf[(int)PartType::TreeFarm][0]]; const Machine& m = ps.machines[ps.byPart.at(1)];
