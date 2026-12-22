@@ -13263,7 +13263,7 @@ int main(int argc, char** argv)
                         {
                             PlotSet own;
                             for (const MsgPlotEdit& e : carol.plotLog) {
-                                if (e.op == NetPartOp::NewPlot) { own.createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }); continue; }
+                                if (e.op == NetPartOp::NewPlot) { own.createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }, Vector3{ e.facing[0], e.facing[1], e.facing[2] }); continue; }
                                 Plot* pl = own.byId(e.plot);
                                 if (!pl) continue;
                                 if (e.op == NetPartOp::Place) {
@@ -15181,8 +15181,8 @@ int main(int argc, char** argv)
                             NetClient_RequestEdit(*gNetClient, dig ? NetEditKind::Dig : NetEditKind::Place, p, hit, centre, radius, item);
                         };
                     if (!gBuildToolNetEdit) // (#330) the build tool asks it to place and break parts
-                        gBuildToolNetEdit = [](Planetoid& body, Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex) {
-                            NetClient_RequestPart(*gNetClient, body, plot, anchor, part, remove, partIndex);
+                        gBuildToolNetEdit = [](Planetoid& body, Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex, Vector3 facing) {
+                            NetClient_RequestPart(*gNetClient, body, plot, anchor, part, remove, partIndex, facing);
                         };
                     if (!gFormRequest) // (#1429 PR 3) the wrench on a controller: the server forms it
                         gFormRequest = [](Planetoid& body, Plot& plot, int partIndex) { NetClient_RequestForm(*gNetClient, body, plot, partIndex, true); };

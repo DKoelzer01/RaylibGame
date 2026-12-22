@@ -647,7 +647,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (breakHeld < BreakHold()) return;
     const Part removed = hitPlot->parts[part];
     if (gBuildToolNetEdit) { // joined (#330): the server removes it, refunds, and tells everyone
-        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part);
+        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part, Vector3{});
         Audio_Play(Sfx::Dig, 0.5f, 1.3f);
         breakPart = -1;
         breakHeld = -0.15f;
@@ -856,7 +856,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             // the middle of the part's bottom face sits on the aim point.
             static Plot frame;
             frame.up = Vector3Normalize(ground);
-            aim.facing = gBuildToolNetEdit ? Vector3{} : ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V; joined: cardinal (NewPlot carries no facing, the server and clients both make the cardinal frame)
+            aim.facing = ViewFacing(ld, frame.up); // (#1771) the player's view, turned by R/V
             PlotFrameFor(frame.up, aim.facing, frame.east, frame.north);
             faceToward(towardViewer(frame));
             aim.part.origin = { 0, 0, 0 };
@@ -881,7 +881,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (Blueprint_Keys(body, aim.removePlot)) return; // B saves the plot looked at, N cycles blueprints
     if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
         if (Blueprint_Active()) { GameUI_Toast("Blueprints can't be placed on a server yet"); return; }
-        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1);
+        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing);
         Audio_Play(Sfx::Build, 0.5f, 1.2f);
         return;
     }

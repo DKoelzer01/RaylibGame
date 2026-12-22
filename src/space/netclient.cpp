@@ -319,7 +319,7 @@ namespace {
                 if (!p) return;
                 if (e.op == NetPartOp::NewPlot) {
                     if (!p->plots) p->plots = std::make_unique<PlotSet>();
-                    p->plots->createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] });
+                    p->plots->createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }, Vector3{ e.facing[0], e.facing[1], e.facing[2] });
                     return;
                 }
                 Plot* plot = p->plots ? p->plots->byId(e.plot) : nullptr;
@@ -1100,12 +1100,13 @@ uint32_t NetClient_RequestEdit(NetClient& c, NetEditKind kind, const Planetoid& 
     return q.seq;
 }
 
-uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex) {
+uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex, Vector3 facing) {
     if (c.state != NetClient::State::Joined) return 0;
     MsgPartRequest q;
     q.seq = ++c.partSeq; q.op = remove ? NetPartOp::Remove : NetPartOp::Place; q.body = body.netId;
     q.plot = plot ? plot->id : 0;
     q.anchor[0] = anchor.x; q.anchor[1] = anchor.y; q.anchor[2] = anchor.z;
+    q.facing[0] = facing.x; q.facing[1] = facing.y; q.facing[2] = facing.z;
     q.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
     q.partIndex = partIndex < 0 ? 0u : (uint32_t)partIndex;
     if (remove && !plot) return 0;
