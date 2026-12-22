@@ -51,4 +51,4 @@ in 279 files at b5be3c6c); the glob compiles it into game.exe, no CMake edit.
 - Where: `tools/sandbox.sh '$GAME --scenario area/name --scenario-no-record'`, or the runner; on this PC only with the
   machine slot, inside a 15-minute limit.
 
-**Multi-frame steps.** A step with its own file-scope `phase` or wait counter resets it only on the step's first frame (`if (c.t < 0.05) { phase = 0; }`). A reset that runs every frame after a wait gate undoes the phase change and the step hangs to its deadline. Give a `WorldIdle()` wait a frame cap with a failed `c.check` (#1771).
+**Multi-frame steps.** A step with its own file-scope `phase` or wait counter resets it only at the start of the step (`if (c.t < 0.05) { phase = 0; }`). A reset that runs every frame after a wait gate undoes the phase change and the step hangs to its deadline. Give a `WorldIdle()` wait a frame cap with a failed `c.check` (#1771).

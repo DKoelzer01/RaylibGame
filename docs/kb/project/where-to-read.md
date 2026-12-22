@@ -20,4 +20,4 @@ status: draft
 6. What waits on Dewey: docs/project/questions.md; add new questions there, never only in an issue or a handoff.
 7. How code works: the area's knowledge cards and kb_for_paths.
 
-Revertible choices a session took (GUESS values) still go on issue #2479, one comment each; design files cite it. docs/project/questions.md is for open questions to Dewey: do not move #2479 rows there, although docs/project/README.md says it replaces #2479's unanswered rows.
+Revertible choices a session took (GUESS values) still go on issue #2479, one comment each; design files under docs/project/design cite it. docs/project/README.md says questions.md replaces #2479's unanswered rows, but questions.md does not mention #2479.

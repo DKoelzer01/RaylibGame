@@ -25,4 +25,4 @@ What to do:
 - Never read `GetTime()`, `std::chrono` or `c.wall` to decide a wait: static check 11 refuses it in tests/scenarios
   without a `wall-clock: <why>` comment.
 
-**The two benches that did move to sim time.** In src/space/main.cpp, `--test-fall` and `--test-two-players` reuse one timer variable (`fallStart`, `twoStart`) across phases: phase 1 is assigned and compared with `GetTime()`, phase 2 with `SimTime()`. Changing the clock of one phase means changing its assignment and every comparison together, or the difference is meaningless and the grace period vanishes (#4058).
+**The two benches that did move to sim time.** In src/space/main.cpp, `--test-fall` and `--test-two-players` reuse one timer variable (`fallStart`, `twoStart`) across phases: phase 1 is assigned and compared with `GetTime()`, phase 2 with `SimTime()`. Changing the clock of one phase means changing its assignment and every comparison together, or the difference is meaningless (#4058).

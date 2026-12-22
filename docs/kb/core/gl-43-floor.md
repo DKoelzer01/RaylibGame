@@ -27,4 +27,4 @@ fallbacks.
 
 If broken: a crash or black output on a 4.3-only driver, which no test machine here has unless `GL_LIMIT` is set.
 
-GL calls raylib does not wrap (e.g. pixel-pack buffer readback, `--video` in src/space/recorder.cpp) need no loader change: include `external/glad.h`, as src/engine/gpumem.cpp does. The null GL answers only the names in its table in src/platform/rcore_headless.c.
+GL calls raylib does not wrap (e.g. pixel-pack buffer readback, `--video` in src/space/recorder.cpp) need no loader change: include `external/glad.h`, as src/engine/gpumem.cpp does. The null GL (src/platform/rcore_headless.c) has real stubs only for the names in its table; every other name gets `NullGL_Zero`, so such a call does nothing and returns 0.
