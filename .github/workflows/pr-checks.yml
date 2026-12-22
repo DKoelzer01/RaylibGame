@@ -105,7 +105,7 @@ jobs:
     needs: static
     if: ${{ !cancelled() && needs.static.outputs.code == 'true' && needs.static.outputs.windows_off != 'true' }}
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 100 # a near-cold build alone took 40 min (run 51123017799)
     defaults:
       run:
         shell: bash
@@ -208,6 +208,7 @@ jobs:
           key: ccache-windows-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
+        timeout-minutes: 35 # green runs on 12-22 took 15.4-20 min; a hang ends here, before the job limit
         run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_output=xml:build/ci/game_tests.xml --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
       - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
         if: ${{ !cancelled() }}
