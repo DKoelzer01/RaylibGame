@@ -14,6 +14,8 @@ namespace {
     constexpr float kTakeOffSpeed = 3.0f;           // m/s up: a jump (5 m/s), not a slope's crest
     constexpr float kSwimStroke = 1.4f, kRung = 0.6f; // m a sound
     constexpr double kHurtPeriod[6] = { 1.5, 2.0, 6.0, 2.5, 1.2, 2.0 }; // s, in the tracker's order
+    constexpr float kLowOxygen = 25.0f, kCriticalOxygen = 10.0f; // %: the alarm at or below; Critical priority below
+    constexpr double kAlarmPeriod = 10.0; // s
 }
 
 void PlayerSoundTracker::update(const PlayerSoundSample& s, double now, std::vector<PlayerCue>& out) {
@@ -38,6 +40,11 @@ void PlayerSoundTracker::update(const PlayerSoundSample& s, double now, std::vec
                 out.push_back((PlayerCue)((int)PlayerCue::HurtSuffocate + i));
                 nextHurt[i] = now + kHurtPeriod[i];
             }
+        if (s.oxygen > kLowOxygen) nextAlarm = 0.0;
+        else if (now >= nextAlarm) {
+            out.push_back(s.oxygen < kCriticalOxygen ? PlayerCue::OxygenCritical : PlayerCue::OxygenLow);
+            nextAlarm = now + kAlarmPeriod;
+        }
     }
     last = s;
 }
@@ -69,6 +76,7 @@ void PlayerSounds_Update(Scene& world, const Player& p, const SurvivalState& sv,
     s.upSpeed = Vector3DotProduct(p.groundVelocity(world), p.up);
     s.dodges = sv.dodges;
     if (!sv.invulnerable) {
+        s.oxygen = sv.oxygen;
         s.suffocating = sv.oxygen <= 0.0f;
         s.vacuum = sv.inVacuum && sv.vacuumTime > 60.0f;
         s.starving = sv.food <= 0.0f;
@@ -177,5 +185,38 @@ TEST(PlayerSounds, LoadingASaveWhileDeadPlaysNoRespawn) {
     EXPECT_TRUE(Cues(t, s, 2.0).empty());
     s.worldLoading = false;
     EXPECT_TRUE(Cues(t, s, 3.0).empty());
+}
+
+TEST(PlayerSounds, LowOxygenAlarmsAtTheThresholdEveryTenSecondsAndCriticalBelowTen) {
+    PlayerSoundTracker t;
+    PlayerSoundSample s;
+    Cues(t, s, 0.0);
+    s.oxygen = 25.1f;
+    EXPECT_TRUE(Cues(t, s, 1.0).empty());
+    s.oxygen = 25.0f;
+    EXPECT_EQ(Cues(t, s, 2.0), std::vector<PlayerCue>{ PlayerCue::OxygenLow });
+    EXPECT_TRUE(Cues(t, s, 11.9).empty());
+    s.oxygen = 10.0f;
+    EXPECT_EQ(Cues(t, s, 12.0), std::vector<PlayerCue>{ PlayerCue::OxygenLow });
+    s.oxygen = 9.9f;
+    EXPECT_TRUE(Cues(t, s, 13.0).empty()); // the period holds across the step to critical
+    EXPECT_EQ(Cues(t, s, 22.0), std::vector<PlayerCue>{ PlayerCue::OxygenCritical });
+}
+
+TEST(PlayerSounds, LowOxygenAlarmStartsAgainAfterARefillAndAWorldLoad) {
+    PlayerSoundTracker t;
+    PlayerSoundSample s;
+    Cues(t, s, 0.0);
+    s.oxygen = 20.0f;
+    EXPECT_EQ(Cues(t, s, 1.0), std::vector<PlayerCue>{ PlayerCue::OxygenLow });
+    s.oxygen = 70.0f; // a canister
+    EXPECT_TRUE(Cues(t, s, 2.0).empty());
+    s.oxygen = 20.0f;
+    EXPECT_EQ(Cues(t, s, 3.0), std::vector<PlayerCue>{ PlayerCue::OxygenLow });
+    s.worldLoading = true;
+    EXPECT_TRUE(Cues(t, s, 4.0).empty());
+    s.worldLoading = false;
+    EXPECT_TRUE(Cues(t, s, 5.0).empty()); // the new world's baseline
+    EXPECT_EQ(Cues(t, s, 5.1), std::vector<PlayerCue>{ PlayerCue::OxygenLow });
 }
 #endif
