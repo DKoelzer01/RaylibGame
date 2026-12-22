@@ -1,18 +1,18 @@
 ---
 id: lighting.gotcha-update-micro-main-thread
-title: Plot::updateMicro uploads finished micro meshes on the main thread inside draw, with no profiler zone
+title: Plot::updateMicro uploads finished micro meshes on the main thread, inside Plot::draw only
 kind: gotcha
 area: lighting
 topics: [plots, performance, meshing, profiling]
-sources: [src/engine/plots.cpp:Plot::updateMicro, src/engine/plots.cpp:Plot::draw, src/engine/plots.cpp:Plot::drawDepth, "#3405"]
+sources: [src/engine/plots.cpp:Plot::updateMicro, src/engine/plots.cpp:Plot::draw, "#3405", "#3564"]
 paths: [src/engine/plots.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 e029f3f8 kb-lighting-profiler-cards-3893k
+verified: 2026-12-22 83a98d1e kb-review-3893
 status: draft
 ---
-**Symptom:** an edit frame's cpu:parts or cpu:shadow tail grows with the number of dirty micro sections and no zone name explains it.
+**Symptom:** an edit frame's cpu:parts tail grows with the number of dirty micro sections.
 
-**Cause:** Plot::updateMicro (src/engine/plots.cpp, #3405) runs on the main thread at the top of both Plot::draw and Plot::drawDepth. Each call swaps out the worker results and uploads every finished micro section's mesh on the main thread: UnloadMesh of the old mesh, MemAlloc + memcpy of pos/nrm/col/sky, UploadMesh tagged with GpuMemTag "parts micro" - twice per section, the near mesh and the downsampled far mesh; then it starts up to 4 new jobs per frame via WorldJobs().submit (JobTag::ChunkMesh; the worker meshes near and far). It has no PROFILE_SCOPE zone of its own, so its cost hides inside the cpu:parts window (the draw path) and the cpu:shadow window (drawDepth through the shadow pass) and scales with the edit footprint.
+**Cause:** `Plot::updateMicro` (#3405) runs on the main thread from `Plot::draw`, its only caller; `Plot::drawDepth` neither rebuilds nor uploads (#3564), so a part placed this frame casts its shadow from the next. Each call uploads every finished micro section, near and far mesh (UnloadMesh, MemAlloc + memcpy, UploadMesh, GPU tag "parts micro"), then starts up to 4 jobs on `WorldJobs` (`JobTag::ChunkMesh`).
 
-**What to do:** read its cost as part of those windows (lighting.cpu-mark-windows); do not look for a "micro" zone - none exists. The uploads pass no indices (lighting.gotcha-plot-mesh-no-indices); the remesh itself happens only inside draw (lighting.gotcha-plot-remesh-only-by-draw).
+**What to do:** read the zones `plot micro` (whole call) and `plot micro upload`, both inside the cpu:parts window (lighting.cpu-mark-windows). The uploads pass no indices (lighting.gotcha-plot-mesh-no-indices); the remesh happens only inside draw (lighting.gotcha-plot-remesh-only-by-draw).
