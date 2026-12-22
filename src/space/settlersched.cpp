@@ -427,6 +427,22 @@ static std::unique_ptr<Planetoid> PlannerBody(const char* name, uint32_t seed, S
     return body;
 }
 
+TEST(SettlerSched, ASettlerHeldOverTheGroundStillFollowsItsRoute) { // (#3778) route points lie on the ground
+    SettlerGoals goals;
+    auto body = PlannerBody("schedoffset", 18u, goals);
+    Settlers()[0].pos = DVec3{0.0, 110.4, 0.0}; // 0.4 m over the flat ground: inside a ledge's reach, over the pop range
+    const Vector3 start = Settlers()[0].pos.toFloat();
+    double t = 600.0;
+    for (long long frameNo = 1; frameNo <= 1800 && Vector3Distance(Settlers()[0].pos.toFloat(), goals.work[0]) >= 1.0f; ++frameNo) {
+        t += 1.0/60.0;
+        SettlerSched_Update(*body, goals, t, 1.0/60.0, frameNo);
+    }
+    EXPECT_GT(Vector3Distance(Settlers()[0].pos.toFloat(), start), 5.0f);
+    EXPECT_LT(Vector3Distance(Settlers()[0].pos.toFloat(), goals.work[0]), 1.0f);
+    EXPECT_NEAR(Vector3Length(Settlers()[0].pos.toFloat()), 110.4f, 0.01f); // its own height is kept
+    SettlerSched_Reset();
+}
+
 TEST(SettlerSched, ResetDropsSettlersAndTheirSearch) {
     SettlerGoals goals;
     auto body = PlannerBody("schedreset", 11u, goals);

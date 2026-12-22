@@ -460,6 +460,21 @@ TEST(SettlerArrivalRules, AnArrivalStandsAboveMicroblocksAndBelts) {
     }
 }
 
+TEST(SettlerArrivalRules, ArrivalsAndRecruitsStandOnTheFloorBesideTheBed) {
+    ArrivalRig rig;
+    const Plot& plot = *rig.body->plots->plots.front();
+    ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    ASSERT_TRUE(Arrival_Recruit(rig.world, id));
+    ASSERT_EQ(Settlers().size(), 2u);
+    for (const Settler& s : Settlers()) {
+        const Vector3 at = plot.toPlot(s.pos.toFloat());
+        EXPECT_GT(at.y, 0.0f);
+        EXPECT_LT(at.y, 0.05f);                     // the feet, on the floor the bed stands on
+        EXPECT_LT(plot.partAt(plot.cellAt(at)), 0); // not inside the bed: no route leaves a part's cell
+    }
+}
+
 TEST(SettlerArrivalRules, NobodyArrivesAtTheCap) {
     ArrivalRig rig;
     while ((int)Settlers().size() < kSettlerCap) ASSERT_NE(Settler_SpawnAt("arrival", DVec3{}, false), 0u);
