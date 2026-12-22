@@ -61,6 +61,10 @@ std::string MagicSight_SaveText(const MagicPlayerState& s) {
         snprintf(buf, sizeof buf, "magic_burden %.3f %.3f %d\n", s.strain, s.burden, s.wardingCharm ? 1 : 0);
         out += buf;
     }
+    if (s.forbidden.taint > 0.0f) { // (#3799)
+        snprintf(buf, sizeof buf, "magic_taint %.3f\n", s.forbidden.taint);
+        out += buf;
+    }
     for (const auto& [id, v] : s.aspects) { // (#1251)
         if (v <= 0.0f || id.empty() || id.find_first_of(" \t\r\n") != std::string::npos) continue;
         snprintf(buf, sizeof buf, "magic_aspect %s %.3f\n", id.c_str(), v);
@@ -93,6 +97,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
         s.strain = std::clamp(st, 0.0f, 100.0f); s.burden = std::clamp(bu, 0.0f, 100.0f); s.wardingCharm = n != 0;
         return true;
     }
+    if (float t = 0.0f; sscanf(line, "magic_taint %f", &t) == 1) { s.forbidden.taint = std::clamp(t, 0.0f, 100.0f); return true; } // (#3799)
     if (sscanf(line, "magic_aspect %159s %f", type, &pool) == 2) { if (pool > 0.0f) s.aspects[type] = pool; return true; } // (#1251)
     return false;
 }
@@ -625,6 +630,21 @@ TEST(MagicSight, TheRecordKeepsItThroughSaveAndLoad) {
     MagicPlayerState c;
     EXPECT_TRUE(MagicSight_LoadLine(c, "magic_sight 0 1 0 0"));
     EXPECT_FALSE(c.shown) << "never shown without the sight";
+}
+
+TEST(MagicSight, TheRecordKeepsForbiddenTaint) { // (#3799)
+    MagicPlayerState a;
+    EXPECT_EQ(MagicSight_SaveText(a).find("magic_taint"), std::string::npos) << "no taint, no line";
+    a.forbidden.taint = 37.5f;
+    MagicPlayerState b;
+    std::istringstream in(MagicSight_SaveText(a));
+    for (std::string line; std::getline(in, line);) EXPECT_TRUE(MagicSight_LoadLine(b, line.c_str())) << line;
+    EXPECT_NEAR(b.forbidden.taint, 37.5f, 1e-3f);
+    MagicPlayerState old; // a record from before taint: its lines leave it at 0
+    EXPECT_TRUE(MagicSight_LoadLine(old, "magic_pool 50.000 100.000"));
+    EXPECT_FLOAT_EQ(old.forbidden.taint, 0.0f);
+    EXPECT_TRUE(MagicSight_LoadLine(old, "magic_taint 900"));
+    EXPECT_FLOAT_EQ(old.forbidden.taint, 100.0f);
 }
 
 TEST(MagicSightCast, CycleSlotSkipsEmptySlotsAndWraps) {
