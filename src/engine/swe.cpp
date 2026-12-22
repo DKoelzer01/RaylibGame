@@ -12,7 +12,8 @@
 #include <thread>
 
 namespace swe {
-bool gOld5365 = false; // TEMPORARY
+bool gOld5365 = std::getenv("OLD5365") != nullptr; // TEMPORARY
+int gMix5365 = 0; // TEMPORARY: 1 = the 3D velocity mix scaled by dt / 25 ms
 namespace {
 
 using i128 = __int128;

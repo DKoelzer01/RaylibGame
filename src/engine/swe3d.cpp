@@ -893,7 +893,8 @@ void Cells::passLimit(int j) {
     // Unsupported (falling) cells never take part, as before, so a jet is not braked in the air.
     const size_t sx = 1, sy = (size_t)nx;
     auto wetSup = [&](size_t x, int64_t lo) { return x != SIZE_MAX && !sol[x] && sup[x] && f[x] >= lo; };
-    auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
+    auto mix = [&](int64_t* mOut, size_t b, size_t c, bool sideways, size_t a, size_t d) {
+        int64_t m[3] = {}; struct Add { int64_t *o, *m; int64_t dt; ~Add() { for (int q = 0; q < 3; ++q) o[q] += gMix5365 ? m[q] * dt / 25000 : m[q]; } } add{ mOut, m, curDtUs }; // TEMPORARY
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
         const int64_t fb = f[b], fc = f[c];
         // (#5334) side by side only the water over the higher floor touches (all of the lesser fill without shares)
@@ -1156,6 +1157,7 @@ uint64_t Coupled::stateHash() const {
 #include <cmath>
 #include <cstdio>
 #include <future>
+#include <string>
 #include <chrono>
 
 namespace {
@@ -2215,15 +2217,51 @@ struct SillCase {
         return s / 18e3 - (which == 1 ? 1000 : 600);
     }
 };
-TEST(Swe3Tmp, StallTable) {
-    for (int64_t dt : { 25000, 12500, 6250, 3125 }) {
-        SillCase s;
-        int64_t n = 0;
-        for (int t : { 120, 300, 600, 900, 1200, 1800 }) {
-            for (; n * dt < t * 1000000ll; ++n) { s.g.step(dt); s.w.step(dt); s.c.step(dt); }
-            std::printf("[ tmp ] new, dt %lld us, %d s: over the sill 2D %.4f, whole %.4f, share %.4f mm\n", (long long)dt, t, s.over(0), s.over(1), s.over(2));
+static void StallRun(const char* name) {
+    const int64_t dts[4] = { 25000, 12500, 6250, 3125 };
+    std::future<std::string> r[12];
+    for (int q = 0; q < 12; ++q) r[q] = std::async(std::launch::async, [=] {
+        const int64_t dt = dts[q % 4]; const int which = q / 4;
+        SillCase s; char buf[200]; std::string out;
+        std::snprintf(buf, 200, "[ tmp ] %s %s dt %5lld:", name, which == 0 ? "2D" : which == 1 ? "whole" : "share", (long long)dt); out = buf;
+        double last = 1e9; int m = 0, still = 0;
+        for (m = 1; m <= 180 && still < 5; ++m) {
+            for (int64_t n = 0; n * dt < 60000000ll; ++n) { if (which == 0) s.g.step(dt); else if (which == 1) s.w.step(dt); else s.c.step(dt); }
+            const double o = s.over(which);
+            if (m == 2 || m == 10 || m == 30 || m == 60 || m == 120) { std::snprintf(buf, 200, " %d min %.3f", m, o); out += buf; }
+            still = std::fabs(o - last) < 0.0005 ? still + 1 : 0; last = o;
         }
-        EXPECT_EQ(s.g.massErrorUm(), 0); EXPECT_EQ(s.w.massErrorUm(), 0); EXPECT_EQ(s.c.massErrorUm(), 0);
+        const int64_t err = which == 0 ? s.g.massErrorUm() : which == 1 ? s.w.massErrorUm() : s.c.massErrorUm();
+        std::snprintf(buf, 200, " | %s at %d min: %.4f mm, mass error %lld", still >= 5 ? "still" : "RUNNING", m - 1, last, (long long)err);
+        return out + buf;
+    });
+    for (auto& f : r) std::printf("%s\n", f.get().c_str());
+    std::fflush(stdout);
+}
+TEST(Swe3Tmp, StallTable) {
+    const bool env = gOld5365;
+    gOld5365 = true; StallRun("old"); gOld5365 = false; StallRun("new"); gMix5365 = 1; StallRun("new, mix by dt"); gMix5365 = 0;
+    gOld5365 = env;
+}
+// a load without the remainders beside no load: how far apart the water gets
+TEST(Swe3Tmp, ForgetRemainders) {
+    for (int64_t dt : { 25000, 3125 }) for (int64_t at : { 30, 600 }) {
+        SillCase a; int64_t n = 0;
+        for (; n * dt < at * 1000000; ++n) { a.g.step(dt); a.w.step(dt); a.c.step(dt); }
+        SillCase b = a; b.g.tmpForget(); b.w.tmpForget(); b.c.tmpForget();
+        int64_t worst[3] = {}, end[3] = {};
+        for (int64_t e = n + 600000000 / dt; n < e; ++n) {
+            a.g.step(dt); a.w.step(dt); a.c.step(dt); b.g.step(dt); b.w.step(dt); b.c.step(dt);
+            for (int q = 0; q < 3; ++q) end[q] = 0;
+            for (int j = 0; j < 3; ++j) for (int i = 0; i < 12; ++i) {
+                end[0] = std::max<int64_t>(end[0], std::abs(a.g.depthUm(i, j) - b.g.depthUm(i, j)));
+                end[1] = std::max<int64_t>(end[1], std::abs(a.w.fillUm(i, j, 0) + a.w.fillUm(i, j, 1) - b.w.fillUm(i, j, 0) - b.w.fillUm(i, j, 1)));
+                end[2] = std::max<int64_t>(end[2], std::abs(a.c.fillUm(i, j, 0) - b.c.fillUm(i, j, 0)));
+            }
+            for (int q = 0; q < 3; ++q) worst[q] = std::max(worst[q], end[q]);
+        }
+        std::printf("[ tmp ] forgotten at %lld s, dt %lld: most apart in 600 s 2D %lld whole %lld share %lld um, at the end %lld %lld %lld\n", (long long)at, (long long)dt,
+            (long long)worst[0], (long long)worst[1], (long long)worst[2], (long long)end[0], (long long)end[1], (long long)end[2]);
     }
 }
 TEST(Swe3Tmp, Cost) {
@@ -2243,12 +2281,14 @@ TEST(Swe3Tmp, Cost) {
         auto keep = [&](double& m, double v) { if (rep == 0 || v < m) m = v; };
         keep(ms[old][0], (b - a) / 40); keep(ms[old][1], (e - b) / 40);
     }
-    gOld5365 = false;
     std::printf("[ tmp ] ms per substep, 1 thread, best of 5: 2D 65536 columns %.3f new %.3f old; 3D 18432 cells %.3f new %.3f old\n", ms[0][0], ms[1][0], ms[0][1], ms[1][1]);
 }
 TEST(Swe3Tmp, SettledLakesSleep) {
-    for (int bump : { 1000, 50000 }) for (int kind : { 0, 1, 2 }) for (int old : { 1, 0 }) {
-        gOld5365 = old != 0;
+    const bool env = gOld5365;
+    for (int old : { 1, 0 }) {
+    gOld5365 = old != 0;
+    std::vector<std::future<void>> rs;
+    for (int bump : { 1000, 50000 }) for (int kind : { 0, 1, 2 }) rs.push_back(std::async(std::launch::async, [=] {
         Config c2; c2.nx = 32; c2.ny = 32; c2.cellMm = 1000; c2.manningE4 = 300; c2.tileSize = 8;
         Grid g(c2);
         Cells c(C3(12, 24, 3));
@@ -2258,16 +2298,19 @@ TEST(Swe3Tmp, SettledLakesSleep) {
             c.fillToLevelUm(1500000);
             c.setFillUm(5, 5, 1, 500000 + bump);
         }
-        for (int m = 1; m <= 60; ++m) {
+        for (int m = 1; m <= 30; ++m) {
             for (int n = 0; n < 2400; ++n) { if (kind == 0) g.step(25000); else c.step(25000); }
-            if (m != 1 && m != 5 && m != 15 && m != 60) continue;
+            if (m != 1 && m != 5 && m != 15 && m != 30) continue;
             int64_t lo = INT64_MAX, hi = 0, v = 0;
             if (kind == 0) for (int q = 0; q < 1024; ++q) { lo = std::min<int64_t>(lo, g.depthUm(q % 32, q / 32)); hi = std::max<int64_t>(hi, g.depthUm(q % 32, q / 32)); v = std::max<int64_t>(v, std::llabs(g.qxE9(q % 32, q / 32))); }
             else for (int q = 0; q < 288; ++q) { lo = std::min<int64_t>(lo, c.fillUm(q % 12, q / 12, 1)); hi = std::max<int64_t>(hi, c.fillUm(q % 12, q / 12, 1)); for (int k = 0; k < 2; ++k) for (int a = 0; a < 3; ++a) v = std::max<int64_t>(v, std::llabs(c.velE9(q % 12, q / 12, k, a))); }
             std::printf("[ tmp ] %s lake kind %d, bump %d um, %2d min: awake %d of %d, surface range %lld um, speed %lld e-9\n", old ? "old" : "new", kind, bump, m,
                         kind == 0 ? g.awakeTiles() : c.awakeRows(), kind == 0 ? 16 : 24, (long long)(hi - lo), (long long)v);
         }
+    }));
+    for (auto& f : rs) f.get();
     }
+    gOld5365 = env;
 }
 
 // Measured for the seam slice, not a gate on the depth: a stream on a slope in 3D cells with shares beside the 2D grid on the

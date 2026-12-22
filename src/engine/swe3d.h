@@ -228,6 +228,7 @@ public:
     int64_t floorUm(int k) const { return cfg.originZUm + (int64_t)k * cap; }
     bool solid(int i, int j, int k) const { return sol[idx(i, j, k)] != 0; }
     int32_t fillUm(int i, int j, int k) const { return f[idx(i, j, k)]; }
+    void tmpForget() { for (auto* v : { &rx, &ry, &rz }) std::fill(v->begin(), v->end(), 0); } // TEMPORARY
     int32_t shareUm(int i, int j, int k) const { return shareAt(idx(i, j, k)); }
     int32_t openUm(int i, int j, int k) const { return cap - shareUm(i, j, k); }        // what the cell holds when full
     int64_t cellFloorUm(int i, int j, int k) const { return floorUm(k) + shareUm(i, j, k); } // what its water lies on

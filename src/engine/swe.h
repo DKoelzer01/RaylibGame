@@ -90,7 +90,7 @@
 class JobSystem;
 
 namespace swe {
-extern bool gOld5365; // TEMPORARY A/B
+extern bool gOld5365; extern int gMix5365; // TEMPORARY A/B
 
 // What an edge of the grid does with water reaching it.
 enum class Edge : uint8_t {
@@ -264,6 +264,7 @@ public:
     // (#4903) bytes of the momentum pass's scratch (per processed tile, see fnew), and of the arrays sized by the domain's
     // columns and faces (depth, bed, face velocity, discharge and transfer, the outflow sums): tests' memory evidence
     size_t scratchBytes() const { return fnew.size() * sizeof(FaceNew); }
+    void tmpForget() { std::fill(rx.begin(), rx.end(), 0); std::fill(ry.begin(), ry.end(), 0); } // TEMPORARY
     size_t denseBytes() const {
         return (b.size() + h.size() + tx.size() + ty.size()) * sizeof(int32_t) + (rx.size() + ry.size()) * sizeof(int16_t)
              + (ux.size() + uy.size() + qx.size() + qy.size() + outSum.size()) * sizeof(int64_t);
