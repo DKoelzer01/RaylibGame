@@ -4,7 +4,7 @@ title: Content tables in resources/data/*.txt: read at run time, keyed by string
 kind: subsystem
 area: core
 topics: [data, content, items, recipes]
-sources: [resources/data/items.txt, src/engine/inventory.h:ItemDB, src/engine/inventory.h:RetiredItem, src/engine/inventory.h:IsWildcardItem, src/engine/artregistry.h:ArtModels_Init, CMakeLists.txt, "docs/notes/testing.md", "docs/notes/decisions.md Art overhaul (2026-11-29)"]
+sources: [resources/data/items.txt, src/engine/inventory.cpp:StackLimit, src/engine/inventory.h:ItemDB, src/engine/inventory.h:RetiredItem, src/engine/inventory.h:IsWildcardItem, src/engine/artregistry.h:ArtModels_Init, CMakeLists.txt, "docs/notes/testing.md", "docs/notes/decisions.md Art overhaul (2026-11-29)"]
 paths: [resources/data, src/engine/inventory.h, src/engine/inventory.cpp]
 confidence: code-verified
 supersedes: []
@@ -31,7 +31,8 @@ content can change without recompiling" (inventory.h). 59 source files (.cpp and
 
 **items.txt** (the model for most tables): one item per line, `#` starts a comment, fields separated by `|`:
 `id | display name | kind | colour r,g,b | description`. `kind` is `tool`, `block` (placeable parts are blocks) or a
-number (a resource). `ItemDB::load(itemsPath, recipesPath)` reads items and recipes; `loadExtra` adds more files in the
+number (a resource; not a stack limit: `StackLimit`, src/engine/inventory.cpp, gives every Resource 8192, a Block 256,
+a Tool 1). `ItemDB::load(itemsPath, recipesPath)` reads items and recipes; `loadExtra` adds more files in the
 same format, keeping ids already known.
 
 **Rules**

@@ -32,6 +32,8 @@ Unit tests live at the **end of the .cpp they test**, inside a block the game ne
   `FieldOnlyScene`'s zero-filled `Scene` holds no objects, so `GravityAt` (src/engine/world.cpp, `GravityAt`: it
   iterates the object list with `dynamic_cast`) returns zero gravity and no update or physics runs on a
   `FieldOnlyScene`.
+- `Scene`'s own constructor loads meshes and shaders (src/engine/scene.cpp:Scene::Scene): a module whose per-frame API takes
+  `Scene&` needs a Scene-free test hook for that logic (precedent `TraderPanel_TestUpdate`, src/space/traderpanel.cpp).
 - Tests run from the repo root (`core.gotcha-working-directory`).
 - The whole suite stays under 30 s (testing.md), and CTest gives each test a 30 s timeout (CMakeLists.txt): no sleeps,
   no big worlds.
