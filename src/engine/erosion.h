@@ -138,7 +138,7 @@ public:
     struct RetreatCell { int32_t cell; int16_t dist, floor; };
     const std::vector<RetreatCell>& retreatCells() const { return retreat; }
     // The retreat at dir: share 0..1 of the way down to the floor profile (0.5 on the cliff line, a step a few m wide, wider
-    // for a coarse footprint), and that profile (m) for ground standing at h: the floor, with a talus apron under the cliff.
+    // for a coarse footprint), and the floor (m) for ground standing at h.
     struct Retreat { float share, floor; };
     Retreat retreatAt(Vector3 dir, float h, float footprint) const;
 
