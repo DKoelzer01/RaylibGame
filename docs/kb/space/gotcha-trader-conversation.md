@@ -4,7 +4,7 @@ title: "Trader conversation: deal stays none, how a player line is cleaned, and 
 kind: gotcha
 area: space
 topics: [llm, trader, testing]
-sources: ["src/space/trader.cpp:Trader_Conversation_AddTurn", "src/space/trader.cpp:Trader_SanitizePlayerLine", "src/engine/textsafe.cpp:TextSafe_Sanitize", "#3104"]
+sources: ["src/space/trader.cpp:Trader_Conversation_AddTurn", "src/engine/llm/trader_prompt.cpp:Trader_SanitizePlayerLine", "src/engine/textsafe.cpp:TextSafe_Sanitize", "#3104"]
 paths: [src/space/trader.cpp, src/space/trader.h, src/engine/textsafe.cpp]
 confidence: code-verified
 supersedes: []
