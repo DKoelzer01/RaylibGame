@@ -377,7 +377,20 @@ TextureArray LoadTerrainLayers(int size) {
         Image img = FileExists(path) ? LoadImage(path) : GenerateTerrainLayerImage(layer, size);
         ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
         if (img.width != size || img.height != size) ImageResize(&img, size, size);
-        glad_glTexSubImage3D(GL_TEXTURE_2D_ARRAY_, 0, 0, 0, layer, size, size, 1, GL_RGBA_, GL_UNSIGNED_BYTE_, img.data);
+        // (#4841) mud, basalt and gravel: store each texel so the sRGB decode gives what pow(2.2) gave, so near ground keeps
+        // its brightness. A copy: the detail maps below still come from the unchanged art.
+        Image up = ImageCopy(img);
+        if (layer == LayerMud || layer == LayerBasalt || layer == LayerGravel) {
+            unsigned char* p = (unsigned char*)up.data;
+            for (int i = 0; i < size * size * 4; ++i) {
+                if (i % 4 == 3) continue; // alpha is linear
+                const float lin = powf(p[i] / 255.0f, 2.2f);
+                const float enc = lin <= 0.0031308f ? lin * 12.92f : 1.055f * powf(lin, 1.0f / 2.4f) - 0.055f;
+                p[i] = (unsigned char)(enc * 255.0f + 0.5f);
+            }
+        }
+        glad_glTexSubImage3D(GL_TEXTURE_2D_ARRAY_, 0, 0, 0, layer, size, size, 1, GL_RGBA_, GL_UNSIGNED_BYTE_, up.data);
+        UnloadImage(up);
         albedos.push_back(img);
     }
     glad_glGenerateMipmap(GL_TEXTURE_2D_ARRAY_);
