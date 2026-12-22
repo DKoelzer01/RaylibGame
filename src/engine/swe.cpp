@@ -564,7 +564,7 @@ void Grid::substep(int64_t dtUs) {
     kPress = (((i128)981 * dtUs) << kScale) / ((i128)100 * dx);
     // Transfer: T(um) = q(E9) 1e-9 dt 1e-6 / (dx 1e-3) * 1e6 = q dt / (1e6 dx)
     kT = ((i128)dtUs << kScale) / ((i128)1000000 * dx);
-    qFed = std::max<int64_t>(1, (int64_t)kFilmFedUmPerS * dx);
+    qFed = std::max<int64_t>(1, (int64_t)cfg.filmFedNmPerS * dx / 1000);
     kFric = 981ll * dtUs * cfg.manningE4 * cfg.manningE4;
 
     const int64_t tB = prof ? NowNs() : 0;
@@ -1539,14 +1539,16 @@ TEST(SweFilm, ThinFilmsDryAsleep) {
 
 // A sheet spreading from a small source on flat ground or a slope of 1 or 5 mm/m: nothing dries in the 1 to 10 minutes it is
 // fed, whatever the sheet's depth. Once the source stops, its flow falls under kFilmFedUmPerS, which feeds nothing, and it
-// dries completely. The same at 25 ms and at 6.25 ms a substep.
+// dries completely. The same at 25 ms and at 6.25 ms a substep, and with the limit at 0.7 um/s (the margin below it).
 TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
     struct S { int64_t rate; int secs, slopeUm; };
-    struct R { S s; int64_t dt; int films = 0, dryS = 0; int64_t driedFed = 0, left = 0, dried = 0, sourced = 0, massError = 0; bool still = false; int awake = 0; };
-    auto run = [](S s, int64_t dt) {
+    struct R { S s; int64_t dt; int fedNm; int films = 0, dryS = 0; int64_t driedFed = 0, left = 0, dried = 0, sourced = 0, massError = 0; bool still = false; int awake = 0; };
+    auto run = [](S s, int64_t dt, int fedNm) {
         constexpr int n = 64;
-        R r{ s, dt };
-        Grid g(Cfg(n, n, 1000));
+        R r{ s, dt, fedNm };
+        Config c = Cfg(n, n, 1000);
+        c.filmFedNmPerS = fedNm;
+        Grid g(c);
         for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * s.slopeUm);
         const int si = s.slopeUm ? 12 : n / 2;
         const int perS = (int)(1000000 / dt);
@@ -1567,13 +1569,14 @@ TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
         return r;
     };
     std::vector<std::future<R>> runs;
-    for (int64_t dt : { 25000, 6250 })
+    for (int fedNm : { kFilmFedUmPerS * 1000, 700 })
+      for (int64_t dt : { 25000, 6250 })
         for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 600, 0 }, S{ 16667, 600, 1000 }, S{ 1000000, 60, 1000 }, S{ 16667, 600, 5000 }, S{ 1000000, 60, 5000 } })
-            runs.push_back(std::async(std::launch::async, run, s, dt));
+            runs.push_back(std::async(std::launch::async, run, s, dt, fedNm));
     for (auto& f : runs) {
         const R r = f.get();
-        std::printf("[ swe film ] source %lld mm3/s for %d s on %d um/m, substeps of %lld us: %d film columns, %lld um dried while fed; %s %d s after it stopped (%lld um left)\n",
-                    (long long)r.s.rate, r.s.secs, r.s.slopeUm, (long long)r.dt, r.films, (long long)r.driedFed, r.left ? "NOT dry" : "dry", r.dryS, (long long)r.left);
+        std::printf("[ swe film ] fed from %d nm/s: source %lld mm3/s for %d s on %d um/m, substeps of %lld us: %d film columns, %lld um dried while fed; %s %d s after it stopped (%lld um left)\n",
+                    r.fedNm, (long long)r.s.rate, r.s.secs, r.s.slopeUm, (long long)r.dt, r.films, (long long)r.driedFed, r.left ? "NOT dry" : "dry", r.dryS, (long long)r.left);
         EXPECT_GT(r.films, 0) << "the sheet has film columns";
         EXPECT_EQ(r.driedFed, 0) << "dried while fed";
         EXPECT_EQ(r.left, 0);

@@ -19,10 +19,10 @@ constexpr int64_t kE9 = 1000000000;   // 1e-9 m/s per m/s
 
 constexpr int64_t kFilmUm = 1000;    // donors thinner than 1 mm round their transfer away from zero (else a film or a
                                      // droplet whose transfer is under half a micrometre never moves)
-// (#5365) The two shares below are per Config3::mixRefUs: a substep of dt takes dt / 25 ms of them, or finer steps would brake
-// the water more.
-constexpr int64_t kFullMixDiv = 16;  // full supported neighbours exchange 1/16 of their velocity difference per 25 ms
-constexpr int64_t kSlabMixDiv = 64;  // slabs sideways: biharmonic, 1/64 of 3 (vb - vc) - (va - vd) per 25 ms (passLimit)
+// (#5365) The two shares below are per substep down to Config3::mixRefUs (12.5 ms); a shorter one takes dt / mixRefUs of them, or
+// finer steps would brake the water more.
+constexpr int64_t kFullMixDiv = 16;  // full supported neighbours exchange 1/16 of their velocity difference
+constexpr int64_t kSlabMixDiv = 64;  // slabs sideways: biharmonic, 1/64 of 3 (vb - vc) - (va - vd) (passLimit)
 
 // n / d rounded half away from zero (d > 0): mirror symmetric, so a mirrored scene gives a mirrored state.
 inline int64_t RoundDiv(i128 n, i128 d) {
@@ -893,7 +893,7 @@ void Cells::passLimit(int j) {
     // damps the odd-even mode at the same rate (8 k = 2/16 per face). A dry or unsupported (falling) a or d, such as
     // the rim of scene F's sinkhole, is extrapolated linearly (va = 2 vb - vc).
     // Unsupported (falling) cells never take part, as before, so a jet is not braked in the air.
-    // The share goes with the substep's length (#5365): fullN / mixFull = dt / (16 * mixRefUs) in lowest terms, so exactly 1/16 at 25 ms.
+    // The share goes with the substep's length (#5365): fullN / mixFull = dt / (16 * mixRefUs) in lowest terms, exactly 1/16 from mixRefUs up.
     // At a fixed 1/16 per substep water crept over a sill eight times as braked at 3.125 ms, and stood 1.75 mm over it.
     const int64_t ref = std::max(1, cfg.mixRefUs), mixUs = cfg.mixRefUs > 0 ? std::min(curDtUs, ref) : ref, mixGcd = std::gcd(mixUs, ref * kSlabMixDiv);
     const int64_t mixN = mixUs / mixGcd, mixSlab = ref * kSlabMixDiv / mixGcd;
@@ -2088,7 +2088,7 @@ double MaxSpeed(const Cells& c) {
     return v;
 }
 // dtUs 0: the share lake's own CFL limit; else that long, or the limit if shorter.
-LakePair ShareLakeBesideWhole(Bed3 bed, int64_t lvl, int64_t bump = 500000, int64_t dtUs = 0, int mixRefUs = 25000, JobSystem* js = nullptr) {
+LakePair ShareLakeBesideWhole(Bed3 bed, int64_t lvl, int64_t bump = 500000, int64_t dtUs = 0, int mixRefUs = Config3{}.mixRefUs, JobSystem* js = nullptr) {
     Config3 cfg = C3(20, 12, (int)(lvl / 1000000) + 2);
     cfg.mixRefUs = mixRefUs;
     Cells a(cfg), b(cfg);
@@ -2143,7 +2143,7 @@ TEST(Swe3Share, DeepLakesAtCflLimitNoWorseThanWholeCells) {
 
 // A study for the sweep over many bumps and steps (#5334, #5363), one line per run, each run the lake with shares beside the
 // same lake without: SWE_LAKES=<beds: 0 thin, 1 random, 2 slope>, e.g. 012; SWE_LAKE_LEVELS_MM, SWE_LAKE_BUMPS_MM and
-// SWE_LAKE_DT_US (0: the CFL limit) are comma lists; SWE_LAKE_MIX_REF_US: Config3::mixRefUs (25000; 0: the old mix); SWE_LAKE_THREADS=<n>.
+// SWE_LAKE_DT_US (0: the CFL limit) are comma lists; SWE_LAKE_MIX_REF_US: Config3::mixRefUs (12500; 0: the old mix); SWE_LAKE_THREADS=<n>.
 TEST(Swe3Share, LakePairsStudy) {
     const char* beds = std::getenv("SWE_LAKES");
     if (!beds) GTEST_SKIP() << "a study: SWE_LAKES=012";
@@ -2158,7 +2158,7 @@ TEST(Swe3Share, LakePairsStudy) {
         }
         return v;
     };
-    const int mixRef = (int)list("SWE_LAKE_MIX_REF_US", "25000")[0];
+    const int mixRef = (int)list("SWE_LAKE_MIX_REF_US", "12500")[0];
     const int threads = (int)list("SWE_LAKE_THREADS", "1")[0];
     std::vector<std::function<void()>> runs;
     std::mutex out;
@@ -2269,7 +2269,9 @@ TEST(Swe3Share, SillHoldsWaterBack) {
 
 // (#5365) Water over a 0.6 m sill (a rock cell of 1 m in the whole-cell case) runs off until at most 2 mm stand over it, and a
 // finer time step leaves no more: 2D grid, whole 3D cells, 3D cells with a share. Each runs until the water behind the sill
-// has changed by under 0.5 um a minute for 5 minutes, or 2 hours. Before a face kept what rounding its transfer leaves over,
+// has changed by under 0.5 um a minute for 5 minutes, or 2 hours. The second clause is waived for cells with a share (Planner,
+// 12-22): the mix still depends on the step from 25 to 12.5 ms (Config3::mixRefUs; full cells step at 12.5 ms and need it), so
+// 0.98 mm are left at 3.125 ms and none at 25 ms. The 2 mm hold for them too. Before a face kept what rounding its transfer leaves over,
 // any flow under 1/2 um a substep stood still: 1.8, 2.2 and 3.0 mm at 25 ms, 4.8, 4.1 and 13.0 mm at 3.125 ms.
 struct SillRest { double overMm = 0; int minutes = 0; bool still = false; int64_t massError = 0; };
 SillRest RunSill(int kind, int64_t dt) {
@@ -2315,19 +2317,19 @@ TEST(Swe3Share, SillDrainsAtAnySubstep) {
         EXPECT_EQ(b.massError, 0);
         EXPECT_LE(a.overMm, 2.0) << name[kind];
         EXPECT_LE(b.overMm, 2.0) << name[kind];
-        EXPECT_LE(b.overMm, a.overMm) << name[kind];
+        if (kind != 2) EXPECT_LE(b.overMm, a.overMm) << name[kind];   // waived for shares, see above
     }
 }
 
-// (#5365) The velocity mix goes with the substep's length: at 25 ms the bits are those of the fixed 1/16 per substep, full cells
-// and slabs, with and without shares; at 12.5 ms they are not.
-TEST(Swe3Share, MixByStepSameBitsAt25Ms) {
+// (#5365) The velocity mix goes with the length of a substep under 12.5 ms: at 25 and 12.5 ms the bits are those of the fixed 1/16
+// per substep, full cells and slabs, with and without shares; at 6.25 ms they are not.
+TEST(Swe3Share, MixByStepSameBitsDownTo12500Us) {
     for (bool shares : { false, true })
-        for (int64_t dt : { 25000, 12500 }) {
+        for (int64_t dt : { 25000, 12500, 6250 }) {
             uint64_t h[2];
             for (int by : { 0, 1 }) {
                 Config3 cfg = C3(20, 12, 4);
-                cfg.mixRefUs = by ? 25000 : 0;
+                if (!by) cfg.mixRefUs = 0;
                 Cells c(cfg);
                 if (shares) LakeBed(c, Bed3::Random);
                 c.fillToLevelUm(2200000);
@@ -2338,7 +2340,7 @@ TEST(Swe3Share, MixByStepSameBitsAt25Ms) {
             }
             std::printf("[ swe3 ] mix, substeps of %lld us, %s: hash %016llx with 1/16 a substep, %016llx by its length\n", (long long)dt,
                         shares ? "shares" : "whole cells", (unsigned long long)h[0], (unsigned long long)h[1]);
-            if (dt == 25000) EXPECT_EQ(h[1], h[0]);
+            if (dt >= 12500) EXPECT_EQ(h[1], h[0]);
             else EXPECT_NE(h[1], h[0]);
         }
 }

@@ -55,7 +55,7 @@
 //   semi-implicitly, v / (1 + g dt n^2 |v| / R^(4/3)), R = wet volume / wetted wall area of the cell (a slab on a floor:
 //   R = depth, the 2D law; a full 1 m pipe cell walled on four sides: 0.25 m). Unit test against the analytic decay.
 // - Damping: full supported neighbours, and sideways any two supported wet cells (slabs too), exchange 1/16 of their
-//   velocity difference per 25 ms, a substep its part by length (#5365; conservative; damps the odd-even velocity mode cell-centred momentum cannot see
+//   velocity difference per substep, one under 12.5 ms its part by length (#5365, Config3::mixRefUs; conservative; damps the odd-even velocity mode cell-centred momentum cannot see
 //   through face-mean forces: undamped on slabs it drove a self-sustained slosh in a steady river, #4176 pass 4). Optional linear drag on
 //   supported water (dragPermilleS, default 0, A/Bs only). Free fall is never damped.
 //
@@ -136,8 +136,12 @@ struct Config3 {
                                  // radius; free fall and water away from walls feel none.
     int dragPermilleS = 0;       // extra linear drag on supported water, per mille of its velocity per second (0: none;
                                  // free fall is never damped). For tests and A/Bs only; the friction law is manningE4.
-    int mixRefUs = 25000;        // (#5365) the velocity mix (Damping above) is 1/16 per this long, a shorter substep takes its part
-                                 // by length, a longer one no more; 0: 1/16 per substep whatever its length, as before (an A/B)
+    int mixRefUs = 12500;        // (#5365) the velocity mix (Damping above) is 1/16 per substep down to this length, a shorter one
+                                 // takes its part by length; 0: 1/16 per substep whatever its length, as before (an A/B).
+                                 // Known: from 25 to 12.5 ms the mix still depends on the step (twice as much per second at
+                                 // 12.5), so water stands 0.98 mm over a sill of part-solid cells after 2 h at 3.125 ms, 0 at
+                                 // 25. Full cells step at about 12.5 ms: scaled from 25 ms they had half the damping, and deep
+                                 // lakes did not settle (Swe3Deep). Accepted by the Planner, 12-22.
     int cflPermille = 450;       // CFL number * 1000
     int cflPressurePermille = 400; // (#4176 S0 deep water) the CFL number for the pressure wave alone (c = sqrt(g (K dx +
                                  // head over the floor)), without |v|: the explicit 3D scheme holds a deep lake up to a

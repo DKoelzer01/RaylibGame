@@ -67,7 +67,7 @@
 //   where the column or a neighbour is deep enough to flow (over wetEpsUm) wakes the tile, since it may start a flow; a
 //   thinner film dries with its tile asleep. All of it is counted in Ledger::evaporated.
 // - Limits: a column of a fed sheet dries if, for a whole window, less than kFilmFedUmPerS moves in it and in its
-//   neighbours. 1 L/min on flat ground loses two thirds of its water in an hour (measured; none on 1 mm/m). A shore so flat
+//   neighbours. 1 L/min loses nothing in an hour, on flat ground, 1 and 5 mm/m (SweFilm.TrickleArrives). A shore so flat
 //   that more than one column of it is under kFilmDryUm dries beyond the first, and the lake feeds it again: such a lake
 //   slowly loses water (#5347).
 // - The marks and the window's clock are sim state outside stateHash: a difference in them shows in the depths, so in
@@ -106,11 +106,11 @@ enum Side : int { West = 0, East = 1, South = 2, North = 3 };
 // slowly. 5 mm is its cap (Planner, 12-21).
 constexpr int32_t kFilmDryUm = 5000;           // GUESS: a column under this depth (5 mm) is a film
 constexpr int32_t kFilmDryUmPerS = 10;         // GUESS: what a film loses, um per second (1 mm in 100 s, 5 mm in 500 s)
-// (#5365) 2 um/s, window measured at substeps of 25 and 6.25 ms, on flat ground, 1 and 5 mm/m (SweFilm.FedSheetStaysStoppedSheet-
-// Dries): 1 and 2 pass, 0.5 and 5 fail. At 0.5 the stopped sheet of 1 L/s for 600 s is not dry in 1200 s; at 5 a 1 L/min
-// source's rim dries while it runs, in 10 minutes. Over an hour on flat ground 2 fails too (SweFilm.TrickleArrives): 1 L/min
-// loses 66-68% of its water, at 1 um/s nothing; on 1 and 5 mm/m neither loses any.
-constexpr int32_t kFilmFedUmPerS = 2;          // GUESS: a flow through a face that feeds a film, um of the column per second
+// (#5365) 1 um/s (Planner, 12-22), window measured at substeps of 25 and 6.25 ms on flat ground, 1 and 5 mm/m (SweFilm.FedSheet-
+// StaysStoppedSheetDries, SweFilm.TrickleArrives). Too low and a stopped sheet does not dry: 1 L/s for 600 s on flat ground is
+// dry in 1030 s at 1 and not in 1200 s at 0.5. Too high and a fed one dries: 1 L/min for an hour on
+// flat ground loses nothing at 1, 66-68% of its water at 2 (on the slopes nothing at either).
+constexpr int32_t kFilmFedUmPerS = 1;          // GUESS: a flow through a face that feeds a film, um of the column per second
 constexpr int64_t kFilmDryWindowUs = 10000000; // GUESS: the time a film must be left alone first, and the step of the loss
 
 struct Config {
@@ -124,6 +124,7 @@ struct Config {
     int maxSpeedMmS = 20000;     // velocity cap on a face (20 m/s; a guard for films only a few um above wetEps)
     bool sleep = true;           // per-tile sleep (exact; off only for tests)
     bool dryFilms = true;        // films dry up (kFilmDryUm; off only for tests)
+    int filmFedNmPerS = kFilmFedUmPerS * 1000; // the flow that feeds a film, nm per second (other values only for tests)
     bool fixedParts = false;     // (pass e) pass d's split: threads * 4 + 4 fixed parts, every pass threaded (bench A/B only)
     Edge edge[4] = { Edge::Wall, Edge::Wall, Edge::Wall, Edge::Wall }; // by Side
     int edgeSlopeE6[4] = { 0, 0, 0, 0 }; // ManningOutflow energy slope * 1e6 per side (1e-3 -> 1000)
@@ -353,7 +354,7 @@ private:
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;
     __int128 kPress = 0, kT = 0;
-    int64_t qFed = 0;                   // the discharge of kFilmFedUmPerS, 1e-9 m^2/s: the least that feeds a column (dryFilms)
+    int64_t qFed = 0;                   // the discharge of Config::filmFedNmPerS, 1e-9 m^2/s: the least that feeds a column (dryFilms)
     int64_t kFric = 0;                  // 981 * dt * n^2 (friction numerator without |q|)
 };
 
