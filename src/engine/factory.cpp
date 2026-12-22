@@ -6083,7 +6083,7 @@ TEST(Factory, TheLvBoreholeRigDrillsOneOreEveryTwoSeconds) {
     plots.clear(); plotIndexDirty = true; depositLeft.clear();
 }
 
-// (#4325) The tree farm is an ordinary LV recipe machine: one sapling in gives 6 oak logs and one sapling per 2400 ticks,
+// (#4325) The tree farm is an ordinary LV recipe machine: one sapling in gives 2 oak logs and one sapling per 2400 ticks,
 // and it stands idle once the saplings run out.
 TEST(Factory, TheTreeFarmGrowsASaplingIntoLogsAndASapling) {
     LoadRecipes();
@@ -6102,10 +6102,10 @@ TEST(Factory, TheTreeFarmGrowsASaplingIntoLogsAndASapling) {
     run(2300);
     EXPECT_EQ(out(log), 0);
     run(200);
-    EXPECT_EQ(out(log), 6);
+    EXPECT_EQ(out(log), 2);
     EXPECT_EQ(out(sapling), 1);
     run(8000);
-    EXPECT_EQ(out(log), 12) << "two saplings, then it stalls";
+    EXPECT_EQ(out(log), 4) << "two saplings, then it stalls";
     EXPECT_EQ(out(sapling), 2);
     plots.clear(); plotIndexDirty = true;
 }

@@ -372,5 +372,5 @@ lv_assembler     | hv_heating_coil 1  | nickel_wire 8, aluminium_plate 1, steel_
 
 # GUESS (#3667): the press flattens tunnel-lurker chitin into plates the way it presses ingots: two chitin a plate, 100 ticks like its other plate rows.
 mechanical_press | chitin_plate 1 | chitin 2 | 100 | 0
-# (#4325) the tree farm (GUESS yield and time: about a manual 4x4 plantation, docs/project/design/tree-planting.md)
-tree_farm        | oak_log 6, sapling 1 | sapling 1             | 2400 | 16
+# (#4325) the tree farm: 2 logs a cycle (GUESS time)
+tree_farm        | oak_log 2, sapling 1 | sapling 1             | 2400 | 16
