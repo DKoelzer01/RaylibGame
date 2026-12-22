@@ -1,4 +1,5 @@
 #include "survival.h"
+#include "../engine/factory.h"
 #include "uipalette.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
@@ -856,9 +857,15 @@ bool Survival_IsUsable(const std::string& id) { return id == "oxygen_canister" |
 // #337: using an item - the local player's (a client process asks the server instead: its inventory and vitals are the
 // server's; nothing changes here until the server's deltas come back), or a remote player's on a server (local false: no
 // UI, sounds or quests).
+// (#3361) Food a campfire makes: what the Cooking perk food_value counts.
+static bool IsCooked(const std::string& id) {
+    for (const Factory::RecipeInfo& r : Factory::RecipeList())
+        if (r.machine == PartType::Campfire && !r.out.empty() && r.out[0].first == id) return Survival_IsFood(id);
+    return false;
+}
 bool Survival_UseItem(const std::string& id) {
     if (gNetRole == NetRole::Client && gSurvivalUseRequest && id != "repair_kit") { gSurvivalUseRequest(id); return true; }
-    return Survival_UseItemFor(id, survival, inventory, Suit_Stats(), true);
+    return Survival_UseItemFor(id, survival, inventory, Suit_Stats(), true, (float)Skills_Stat(LocalSession().skills, "food_value"));
 }
 int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team) {
     if (inventory.count(id) <= 0) return 0;
@@ -866,7 +873,7 @@ int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchSt
     if (take > 0) inventory.remove(id, 1);
     return take;
 }
-bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local) {
+bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local, float cookedScale) {
     if (MagicDiscovery_IsPage(id)) return local && MagicDiscovery_ReadPage(); // (#1250) the First Sight page: read it (a server's players: with the magic multiplayer step)
     if (Potion_IsPotion(id)) return local && Potion_UseLocal(id); // (#1254) drink it (a server's players: the UseItem case drinks, #5327)
     if (id == "map_fragment") return local && Structures_ReadFragment(); // (#1692) a reusable pointer: the fragment is NOT consumed (a server's players: with the multiplayer step, as #1250)
@@ -890,7 +897,7 @@ bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Invento
         // (#1374) A curing herb is eaten even when full while poisoned: the cure is the point.
         const bool curing = food.cure && survival.status.poison > 0.0f;
         if ((survival.food < 98.0f || curing) && inventory.remove(id, 1)) {
-            survival.food = std::min(100.0f, survival.food + food.value);
+            survival.food = std::min(100.0f, survival.food + food.value * (IsCooked(id) ? cookedScale : 1.0f)); // (#3361)
             if (food.cure) {
                 if (curing && local) GameUI_Toast("The poison fades");
                 Status_CurePoison(survival.status);
@@ -1101,6 +1108,19 @@ TEST(Survival, BitterrootCuresPoisonEvenWhenFull) {
 }
 
 // (#1614) Every research node of the shipped table has a note item in items.txt.
+// (#3361) food_value raises what a campfire's food fills, nothing else.
+TEST(Survival, CookingPerkFillsMoreFromCookedFood) {
+    SurvivalState s;
+    Inventory inv;
+    const SuitStats stats = Suit_StatsOf(SuitState{});
+    inv.add("cooked_meat", 1); inv.add("berries", 1);
+    s.food = 10.0f;
+    ASSERT_TRUE(Survival_UseItemFor("cooked_meat", s, inv, stats, false, 1.5f));
+    EXPECT_NEAR(s.food, 10.0f + 30.0f * 1.5f, 1e-3);
+    ASSERT_TRUE(Survival_UseItemFor("berries", s, inv, stats, false, 1.5f));
+    EXPECT_NEAR(s.food, 55.0f + 4.0f, 1e-3);
+}
+
 TEST(Survival, EveryResearchNodeHasANoteItem) {
     UnitTest::EnsureItemDB();
     ASSERT_TRUE(Research_Load());

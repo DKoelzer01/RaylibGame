@@ -129,7 +129,7 @@ struct SuitStats; class Inventory; struct ResearchState;
 // (#1614) Reads one held research note into `team`'s research: the units granted (the note is consumed), 0 when not held,
 // not a note, or the node takes no more from notes (nothing consumed). No UI: local play and the server share it.
 int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team);
-bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local);
+bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local, float cookedScale = 1.0f); // cookedScale (#3361): that player's food_value perk
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);
 int Survival_ShelfDays(const std::string& id); // (#3802) shelf days from foods.txt column 4; 0 = not food

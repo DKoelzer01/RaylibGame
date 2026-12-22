@@ -356,3 +356,17 @@ effect juggernaut armour_load -0.10
 synergy skirmisher knives_unarmed thrown 30 "Skirmisher" "Knife, unarmed and thrown damage +8%"
 effect skirmisher knives_unarmed_damage 0.08
 effect skirmisher thrown_damage 0.08
+
+# ---- Cooking (#3361): XP per food a campfire finishes for the player who started the cook (not charcoal, not belt-fed food). All numbers GUESS. ----
+skill cooking "Cooking"
+xp cooking cook 5
+perk quick_flame cooking 1 1 3 "Quick Flame" "Food you put on a campfire cooks 10% faster"
+effect quick_flame cook_speed 0.10
+perk hearty_meals cooking 1 1 3 "Hearty Meals" "Cooked food you eat fills 10% more"
+effect hearty_meals food_value 0.10
+perk head_cook cooking 2 2 1 "Head Cook" "Your campfire cooking is 25% faster again"
+needs head_cook quick_flame
+effect head_cook cook_speed 0.25
+perk feast cooking 3 3 1 "Feast" "Cooked food you eat fills 25% more again"
+needs feast hearty_meals
+effect feast food_value 0.25
