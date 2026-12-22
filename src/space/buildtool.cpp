@@ -47,6 +47,7 @@
 #include "foci.h"  // (#2596) Foci_Find
 #include "magic.h" // (#2596) Magic_Enabled
 #include "contraption.h" // (#3839 C1) Contraption_Assemble / Contraption_Disassemble / Contraption_All
+#include "headless.h"
 
 bool BuildTool_IsHammer(const std::string& held) { // (#1613) a smith's hammer, worn out or not (a worn one still strikes, to say so)
     return held == "tool_hammer" || Composed_HammerTier(held, ToolWear_HeldData(held)) > 0;
