@@ -48,7 +48,10 @@ void OnPlot(ScenarioCtx& c, const std::string& when, int on) {
     c.eq(when + ": no part lost or doubled", p->partCount(), S.parts);
     Factory::Sync(c.world);
     Factory::WaitTicks(3);
-    c.eq(when + ": iron ingots in the chest", Count(Factory::ChestContents(c.body->id, S.plotId, S.chest), "iron_ingot"), 40);
+    // The watched view, not ChestContents: a host publishes chest lists only for plots near a joined player.
+    Factory::View(c.body->id, S.plotId, S.chest);
+    Factory::WaitTicks(2);
+    c.eq(when + ": iron ingots in the chest", Count(Factory::View(c.body->id, S.plotId, S.chest).inSlots, "iron_ingot"), 40);
     Factory::View(c.body->id, S.plotId, S.kiln);
     Factory::WaitTicks(2);
     const MachineView v = Factory::View(c.body->id, S.plotId, S.kiln);

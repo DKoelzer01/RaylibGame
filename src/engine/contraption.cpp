@@ -786,7 +786,7 @@ TEST(Contraption, HostingPutsALiftedBodyBackWithoutMovingIt) {
     }
 }
 
-TEST(Contraption, TimingTEMP) {
+TEST(Contraption, DISABLED_BlockedLiftCost) { // 512 parts; run by hand with an -O3 build
     for (const int bz : { 0, 7 }) {
         Rig r;
         r.plot->remove(1);
@@ -801,7 +801,7 @@ TEST(Contraption, TimingTEMP) {
             best = std::min(best, (std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() - t0) * 1000.0 / n);
         }
         ASSERT_EQ(r.record().state, kContraptionIdle);
-        printf("TIMING blocker %d: %.4f ms per tick\n", bz, best);
+        printf("TIMING blocker %d: %.4f ms per tick, %.4f ms per attempt\n", bz, best, best * kPistonRetryTicks);
     }
 }
 
