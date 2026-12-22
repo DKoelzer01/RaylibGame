@@ -104,7 +104,7 @@ SCENARIO("net/remote-plant") {
             send(S.ground);
             return false;
         }
-        if (c.t - S.t0 > 5.0) { c.fail("no answer within 5 s"); return true; }
+        if (c.t - S.t0 > 5.0) { c.fail(TextFormat("stage %d: no answer within 5 s (records %d, tree messages %d, chat '%s')", S.stage, (int)(Records() - S.records0), S.bob.treePlantMsgs - S.treeMsgs0, S.bob.chat.empty() ? "" : S.bob.chat.back().text.c_str())); return true; }
         if (S.stage == 2) {
             c.waitingFor("the planted record");
             if (Records() == S.records0 || S.bob.treePlantMsgs == S.treeMsgs0) return false;
