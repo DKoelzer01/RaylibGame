@@ -3599,6 +3599,41 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     }
 }
 
+// STUDY (#5478), removed before the PR
+TEST(SweHybrid, SyntheticDeepDropStudy) {
+    if (!std::getenv("SWE_DEEP_M")) GTEST_SKIP();
+    const int m = std::atoi(std::getenv("SWE_DEEP_M")); constexpr int n = 24;
+    Terrain3 t(n, n, m + 4);
+    Config c2; c2.tileSize = 4;
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;
+    Config3 k3; if (const char* q = std::getenv("SWE_DEEP_CFL")) k3.cflPressurePermille = std::atoi(q);
+    if (const char* q = std::getenv("SWE_ST_K")) k3.slotK = std::atoi(q);
+    Hybrid h(c2, k3, t, tc);
+    for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) h.setDepthUm(i, j, m * 1000000 + 200000);
+    h.evaluate();
+    h.receiveDrop(10, 10, 13, 13, 800000);
+    for (int s = 1; s <= 60 * 40; ++s) {
+        h.tick();
+        if (s % 200 && s != 40) continue;
+        double v3 = 0, ke = 0, v2 = 0; int ck = -1, cols = 0;
+        for (int b = 0; b < h.boxCount(); ++b) {
+            const Cells& c = *h.cells(b);
+            cols += c.nx() * c.ny();
+            for (int k = 0; k < c.nz(); ++k) for (int j = 0; j < c.ny(); ++j) for (int i = 0; i < c.nx(); ++i) {
+                if (c.fillUm(i, j, k) < 10000) continue;
+                double q = 0;
+                for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; q += v * v; }
+                ke += 0.5 * q * c.fillUm(i, j, k) * 1e-6;
+                if (std::sqrt(q) > v3) { v3 = std::sqrt(q); ck = k; }
+            }
+        }
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) if (h.boxAt(i, j) < 0) v2 = std::max(v2, h.g.speedMmS(i, j) * 1e-3);
+        std::printf("DEEP m=%d cfl=%d t=%d boxes=%d cols=%d v3=%.4f at_k=%d ke=%.4f v2=%.3f\n", m, k3.cflPressurePermille, s / 40, h.boxCount(), cols, v3, ck, ke, v2);
+        std::fflush(stdout);
+    }
+    EXPECT_EQ(h.massErrorUm(), 0);
+}
+
 // (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m
 // of its bed round the deepest sample in the Hybrid (whole-metre beds: the Hybrid has no shares yet; the window's edges are
 // walls), a 4 x 4 m block of water 0.8 m deep dropped in to make a 3D box. Run once with the tier rules as they are and
