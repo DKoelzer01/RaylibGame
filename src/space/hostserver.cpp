@@ -4373,7 +4373,7 @@ TEST(HostMagic, RemoteStrainAndTaintDrainOnTheServer) {
     ASSERT_TRUE(Magic_Enabled());
     ASSERT_TRUE(remotes.empty());
     const uint32_t id = 0xF5300u;
-    Scene world;
+    Scene& world = UnitTest::FieldOnlyScene();
     Remote& r = remotes[id];
     r.magic.strain = 50.0f; r.magic.forbidden.taint = 50.0f;
     r.tick = SimTick() - 18 * kSimHz;
