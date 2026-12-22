@@ -343,6 +343,19 @@ SCENARIO("world/gorge-why") {
                     if (dz > most) { most = dz; mostS = s2; mostX = x; }
                 }
             printf("why: AREA REF%d of %d points %d over 1 m, %d over 5 m, most %.1f m at s %.0f x %.0f, nearest s with 1 m %.0f\n", k + 1, n, one, five, most, mostS, mostX, near);
+            { // In front of the capture camera only (it stands 2 x the wall height downstream, min 70 m, and looks back).
+                const Gorge g = Measure(*c.field, *net, f, false, 6);
+                const float back = std::clamp(2.0f * std::max({ g.hL, g.hR, f.drop, 10.0f }), 70.0f, 500.0f);
+                int m = 0, o = 0, fv = 0; float big = 0;
+                for (float s2 = 0; s2 <= back - 20.0f; s2 += 2)
+                    for (float x = -60; x <= 60; x += 2, ++m) {
+                        const Vector3 d = Vector3Normalize(f.lip + f.down * (s2 / R) + side * (x / R));
+                        gGorgeWalls = false; const float a = c.field->elevation(d, 0.0f);
+                        gGorgeWalls = true; const float dz = fabsf(c.field->elevation(d, 0.0f) - a);
+                        o += dz > 1.0f; fv += dz > 5.0f; big = std::max(big, dz);
+                    }
+                printf("why: VIEW REF%d back %.0f: of %d points %d over 1 m, %d over 5 m, most %.1f m\n", k + 1, back, m, o, fv, big);
+            }
             for (float x = -60; x <= 60; x += 5) {
                 const Vector3 d = Vector3Normalize(f.lip + f.down * (12.0f / R) + side * (x / R));
                 gGorgeWalls = true;
