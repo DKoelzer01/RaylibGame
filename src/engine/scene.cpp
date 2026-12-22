@@ -1152,7 +1152,7 @@ void Scene::drawScene(int gamestate) {
             const float texels[2] = { 2.0f * shadowNearHalfExtent / SHADOW_MAP_SIZE, 2.0f * shadowHalfExtent / SHADOW_MAP_SIZE };
             rlSetUniform(GetShaderLocation(sh, "shadowTexel"), texels, RL_SHADER_UNIFORM_VEC2, 1);
             const float shadowDepthRange[2] = { sunDistance * 2.0f - 1.0f, shadowFarDistance * 2.0f - 1.0f }; // near, far (#4840)
-            rlSetUniform(GetShaderLocation(sh, "shadowDepthRange"), shadowDepthRange, RL_SHADER_UNIFORM_VEC2, 2);
+            rlSetUniform(GetShaderLocation(sh, "shadowDepthRange"), shadowDepthRange, RL_SHADER_UNIFORM_VEC2, 1);
             const int res = shadowMap.depth.width;
             rlSetUniform(GetShaderLocation(sh, "shadowMapResolution"), &res, RL_SHADER_UNIFORM_INT, 1);
             float lamp[4] = { 0, 0, 0, 0 }, target[4] = { 0, 0, 0, 0 };
