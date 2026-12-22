@@ -83,6 +83,16 @@ RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 
 enum class RiftTravelResult { NotNear, NotRepaired, NoCharge, Travelled };
 struct RiftTravel { Vector3 destLocal{}, destDir{}; };
 RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, RiftTravel& out);
+// Tests (#3861): the body's ancient ruin gate (Terra only; false: none). fresh: recomputed from the seed, not the cache.
+struct RuinGateInfo {
+    Vector3 at{}, dir{}, start{};  // at: body-local, on the ground
+    int quarters = 0;              // its turn: the frame faces the plot's north (even) or east (odd)
+    std::string name, biome;
+    float fromStart = 0.0f, fromRiftEnd = 1e9f; // m of ground
+    int wet = 0;                   // wet samples over its footprint and water margin
+    bool built = false, found = false;
+};
+bool Structures_TestRuinGate(const Planetoid& body, bool fresh, RuinGateInfo& out);
 // (#1171 /locate) Every site (built or not) within range of a body-local point, nearest first: on the ground there, its set's
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };
