@@ -583,6 +583,7 @@ void BeltTool_DrawHUD() {
     }
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, col);
     DrawText(drag.on ? "release RMB lay   R corner   V reverse   LMB cancel"
+             : TubeMode() ? "drag RMB lay a tube   LMB on a tube take it up   G leave"
                      : "drag RMB lay a belt   LMB on a belt take it up   Ctrl+wheel cell conveyor   G leave",
              10, GetScreenHeight() - 30, 20, Fade(RAYWHITE, 0.7f));
 }

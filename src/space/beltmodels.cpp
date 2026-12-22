@@ -40,6 +40,7 @@ struct PlotState { uint64_t version = ~0ull; float buried = 0.0f; };
 std::unordered_map<uint64_t, PlotState> plotState;
 
 int Get(CInt3 p, int axis) { return axis == 0 ? p.x : axis == 1 ? p.y : p.z; }
+void Set(CInt3& p, int axis, int v) { (axis == 0 ? p.x : axis == 1 ? p.y : p.z) = v; }
 float& At(Vector3& v, int axis) { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; }
 
 // The icon's mean colour (its opaque pixels), from a copy of the atlas read back once.
@@ -167,7 +168,8 @@ void DrawRun(const ConduitRun& run, float phase, Vector3 camPlot) {
 }
 
 // One box per consecutive point pair of a run (#1695): the pair's axis runs [lo, hi), the other two axes are
-// centred (size / 2 either side of the centreline, as Conduit_Slots' block); fewer than two points: no boxes.
+// centred (size / 2 either side of the centreline, as Conduit_Slots' block); at an inner point each segment also runs
+// on over that point's block, so a turn has no notch; fewer than two points: no boxes.
 std::vector<TubeBox> TubeBoxes(const ConduitRun& run) {
     std::vector<TubeBox> boxes;
     for (size_t i = 0; i + 1 < run.points.size(); ++i) {
@@ -183,6 +185,12 @@ std::vector<TubeBox> TubeBoxes(const ConduitRun& run) {
             if (k == 0) { lo.x = a.x - run.size / 2; hi.x = lo.x + run.size; }
             else if (k == 1) { lo.y = a.y - run.size / 2; hi.y = lo.y + run.size; }
             else { lo.z = a.z - run.size / 2; hi.z = lo.z + run.size; }
+        }
+        for (const size_t k : { i, i + 1 }) {
+            if (k == 0 || k + 1 == run.points.size()) continue;
+            const int from = Get(run.points[k], axis) - run.size / 2;
+            Set(lo, axis, std::min(Get(lo, axis), from));
+            Set(hi, axis, std::max(Get(hi, axis), from + run.size));
         }
         boxes.push_back({ lo, hi });
     }
@@ -326,6 +334,15 @@ TEST(BeltModels, TubeBoxesAreTheSizeSquareRoundEachSegment) {
     run.points = { { 0, 8, 0 }, { 8, 8, 0 }, { 8, 8, 16 } }; // a corner
     boxes = TubeBoxes(run);
     ASSERT_EQ(boxes.size(), 2u);
-    EXPECT_EQ(boxes[1].lo.z, 0);  EXPECT_EQ(boxes[1].hi.z, 16);
+    EXPECT_EQ(boxes[0].lo.x, 0);  EXPECT_EQ(boxes[0].hi.x, 9) << "on over the corner block";
+    EXPECT_EQ(boxes[1].lo.z, -1); EXPECT_EQ(boxes[1].hi.z, 16);
+    run.points = { { 6, 0, 20 }, { 40, 0, 20 }, { 40, 0, 36 } };
+    boxes = TubeBoxes(run);
+    for (const CInt3& s : Conduit_Slots(run)) { // every occupied slot of the turn is drawn
+        if (s.x < 39 || s.z > 20) continue;
+        EXPECT_TRUE(std::any_of(boxes.begin(), boxes.end(), [&](const TubeBox& t) {
+            return s.x >= t.lo.x && s.x < t.hi.x && s.y >= t.lo.y && s.y < t.hi.y && s.z >= t.lo.z && s.z < t.hi.z;
+        })) << s.x << "," << s.y << "," << s.z;
+    }
 }
 #endif
