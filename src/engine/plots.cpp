@@ -10,6 +10,7 @@
 #include "decor.h"
 #include "contraption.h"
 #include "translucent.h"
+#include "uniformcache.h"
 #include "profiler.h" // (#3564) the plot remesh / section build zones
 #include "world.h" // (#3405) WorldJobs(): the shared worker pool the micro meshes are built on
 #include "frustum.h" // (#3564) Frustum::sphereVisible, the plot-section cull
@@ -98,6 +99,7 @@ constexpr const char* kPartSaveNames[] = {
     "Board", // (#3244)
     "LaunchPad", // (#4326) appended
     "StationHabitat", "StationStorage", "StationPower", "DockingPort", // (#1275) appended
+    "TreeFarm", // (#4325) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -222,6 +224,7 @@ const char* PartName(PartType t) {
         case PartType::LaunchPad: return "launch pad"; // (#4326)
         case PartType::StationHabitat: return "station habitat"; case PartType::StationStorage: return "station storage"; // (#1275)
         case PartType::StationPower: return "station power"; case PartType::DockingPort: return "docking port"; // (#1275)
+        case PartType::TreeFarm: return "tree farm"; // (#4325)
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -316,6 +319,7 @@ const char* PartMachineName(PartType t) {
         case PartType::Lathe: return "lathe"; case PartType::Wiremill: return "wiremill"; // (#1614)
         case PartType::TripHammer: return "trip_hammer"; case PartType::Mixer: return "mixer"; case PartType::RotarySieve: return "rotary_sieve"; case PartType::RotaryPump: return "rotary_pump"; // (#1734)
         case PartType::BoreholeRig: return "borehole_rig"; case PartType::LvBoreholeRig: return "lv_borehole_rig"; // (#2071)
+        case PartType::TreeFarm: return "tree_farm"; // (#4325)
         case PartType::FusionReactor: return "fusion_reactor";
         case PartType::MassDriver: return "mass_driver";
         case PartType::Millstone: return "millstone"; // (#1269) rotation-driven
@@ -714,6 +718,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::LvAssembler: // (#1271 L6c)
         case PartType::Compressor: case PartType::Cutter: // (#1427 L7e)
         case PartType::BoreholeRig: case PartType::LvBoreholeRig: // (#2071)
+        case PartType::TreeFarm: // (#4325)
         case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: // (#1271 L3)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
@@ -1016,14 +1021,27 @@ Int3 Plot_RegionOfCell(Int3 c) { return Plot_RegionOf(SectionOf(c)); }
 
 int Plot::place(const Part& p) {
     if (!canPlace(p)) return -1;
+    const int idx = (int)parts.size();
+    parts.push_back({ PartType::Count, { 0, 0, 0 }, 0, 0 });
+    restore(idx, p);
+    return idx;
+}
+
+bool Plot::restore(int idx, const Part& p) {
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p)) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
-    const int idx = (int)parts.size();
     ++version; // (#3652) before the touches: ring entries carry the new version
-    parts.push_back(p);
+    parts[idx] = p;
     for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); sections[SectionOf(c.first)].cells.push_back(c.first); changedCells.push_back(c.first); growBox(c.first); }
     ++livePartCount;
-    return idx;
+    return true;
+}
+
+bool Plot::putAt(int idx, const Part& p) {
+    if (idx < 0 || !canPlace(p)) return false;
+    if (idx >= (int)parts.size()) parts.resize((size_t)idx + 1, Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
+    return restore(idx, p);
 }
 
 int Plot::placeFree(const Part& p, const FreeXform& x) {
@@ -1161,6 +1179,20 @@ int Plot::partAt(Int3 c) const {
     return it == cells.end() ? -1 : it->second.part;
 }
 
+// (#4881) Minimal gives a face no direct sun when the terrain buries its cell (about 6.4 m under the original surface) or a
+// block stands straight up within 8 m of `from`, the cell it looks into. Walls and corner occlusion don't count. Packed into
+// the sun's texcoord as +2 (parts.vs takes it out).
+static float SunShutPack(const Plot& plot, Int3 from, float terrainSky) {
+    if (!gSunShutFlags) return 0.0f;
+    bool shut = terrainSky < 0.45f;
+    for (int dy = 0; dy < 16 && !shut; ++dy) {
+        auto it = plot.cells.find(Int3{ from.x, from.y + dy, from.z });
+        if (it == plot.cells.end()) continue;
+        shut = PartBlocksSky(plot.parts[it->second.part]);
+    }
+    return shut ? 2.0f : 0.0f;
+}
+
 void Plot::touchSection(Int3 key) {
     Section& s = sections[key];
     if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
@@ -1209,7 +1241,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
                 any = micro.count({ x, y, z }) > 0;
     if (!any) return false; // nothing of this section holds bits: the caller leaves the input alone
     out.key = key;
-    out.cells.clear(); out.masks.clear(); out.sky.clear();
+    out.cells.clear(); out.masks.clear(); out.sky.clear(); out.sunShut.clear();
     // The section's cells plus the ring around them: a face on the section's edge is culled against a neighbour's cell.
     for (int x = lo - 1; x <= hi; ++x)
         for (int y = key.y * kSectionCells - 1; y <= (key.y + 1) * kSectionCells; ++y)
@@ -1242,6 +1274,7 @@ bool Plot::microSnapshot(Int3 key, const PlanetField* field, MicroSectionInput& 
             if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), s);
         }
         out.sky[c] = std::min(s, microCellSky(c)); // (#3405 M12) the terrain's sky, dimmed by what the plot's own parts leave open
+        if (SunShutPack(*this, { c.x, c.y + 1, c.z }, s) > 0.0f) out.sunShut.insert(c); // (#4881)
     }
     return true;
 }
@@ -1289,6 +1322,14 @@ float Plot::microCellSky(Int3 cell) const {
     const float share = total > 0.0f ? open / total : 1.0f;
     microSkyCache[colKey][cell.y] = share;
     return share;
+}
+
+float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal) {
+    float open = 1.0f;
+    for (const auto& plot : set.plots)
+        if (!plot->cells.empty() && Vector3Distance(plot->toBody({ 0, 0, 0 }), bodyLocal) < 60.0f)
+            open = std::min(open, plot->microCellSky(plot->cellAt(plot->toPlot(bodyLocal))));
+    return open;
 }
 
 // The shape of the part cell at c (full cube if none / for full parts).
@@ -1610,7 +1651,17 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             return std::min(cellSky, total > 0.0f ? open / total : 1.0f);
         };
         size_t emitted = pos.size() / 3;
-        auto pushSky = [&](float fs) { for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); } emitted = pos.size() / 3; };
+        // (#4881) The cell a face looks into (its own cell counts as open: the march starts above it).
+        auto sunPack = [&](Vector3 faceMid, Vector3 n) {
+            const Vector3 q = Vector3Add(faceMid, Vector3Scale(n, 0.5f));
+            Int3 from{ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) };
+            if (from == c) ++from.y;
+            return 1.0f - cellSky + SunShutPack(*this, from, cellSky);
+        };
+        auto pushSky = [&](float fs) { // vertices without a face of their own
+            for (size_t v = emitted; v < pos.size() / 3; ++v) { sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky); }
+            emitted = pos.size() / 3;
+        };
         // (#922) Per vertex (a little in from the corner, toward the face's middle), so the light grades smoothly across the
         // 0.5 m faces instead of stepping; corners shared by faces with the same normal are probed once.
         // (#926) A corner's value = the mean of the probes from the middles of the (up to 4) cell faces in its plane around
@@ -1651,6 +1702,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             const bool axis = fabsf(fabsf(n.x) + fabsf(n.y) + fabsf(n.z) - 1.0f) < 1e-3f; // an axis-aligned face
             const Vector3 t1 = fabsf(n.x) > 0.5f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
             const Vector3 t2 = Vector3CrossProduct(n, t1);
+            const float sunY = sunPack(faceMid, n); // (#4881)
             for (size_t v = emitted; v < pos.size() / 3; ++v) {
                 const Vector3 vp = { lo.x + pos[3 * v] / kCellSize, lo.y + pos[3 * v + 1] / kCellSize, lo.z + pos[3 * v + 2] / kCellSize }; // (pos is in metres; the probes work in cells)
                 float fs = 0.0f;
@@ -1667,7 +1719,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                 }
                 fs = k > 0 ? fs / k : probeAt(faceMid, n);
                 fs *= cornerAo(vp, faceMid, n); // (#933)
-                sky.push_back(1.0f - fs); sky.push_back(1.0f - cellSky);
+                sky.push_back(1.0f - fs); sky.push_back(sunY);
             }
             emitted = pos.size() / 3;
         };
@@ -1957,7 +2009,8 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
                     rlEnableShader(sh.id);
                     Translucent_BindOnce(bind, sh);
                     const int on = 1, off = 0;
-                    const int loc = GetShaderLocation(sh, "translucent");
+                    static UniformLocs<1> cache; // (#4854)
+                    const int loc = cache.get(sh, { "translucent" })[0];
                     SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
                     DrawMesh(glass, material, model);
                     SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
@@ -3070,8 +3123,8 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
-    EXPECT_EQ((int)PartType::DockingPort, (int)PartType::Count - 1); // (#1275)
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 19);
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#1275)
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 20);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
@@ -3290,7 +3343,7 @@ TEST(PartPiston, PistonHasItemAndRecipe) {
 }
 
 TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
-    EXPECT_EQ((int)PartType::DockingPort, (int)PartType::Count - 1); // (#4326, #1275)
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#4326, #1275)
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
     EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
@@ -3334,7 +3387,7 @@ TEST(StationParts, DockingPortSocketBitSurvivesPlace) {
 
 TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::ValleyRoof, (int)PartType::Seat + 1); // (#3727)
-    EXPECT_EQ((int)PartType::DockingPort, (int)PartType::Count - 1); // (#4326, #1275)
+    EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::Count - 1); // (#4326, #1275)
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
@@ -3815,10 +3868,10 @@ TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
     auto pl = std::make_unique<Plot>();
     pl->id = 4242; // unique: the contraption registry is global
     ASSERT_GE(pl->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
-    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
+    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, 1 }, 0, 0 }), 1);
     pl->parts[0].tint = 5;
     Contraption c;
-    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, { 2 }, c)) << "a piston with a block behind it";
+    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, c)) << "a piston with a block in front";
     PlotSet set;
     set.plots.push_back(std::move(pl));
     const int before = Contraption_CountFor(set, 77);
@@ -3834,7 +3887,7 @@ TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
     char line[256] = {};
     ASSERT_NE(fgets(line, sizeof line, f), nullptr);
     EXPECT_STREQ(line, "sentinel\n") << "the load stops where the plot set ends";
-    EXPECT_EQ(Contraption_CountFor(back, 77), before + 1) << "the load registered the saved body";
+    EXPECT_EQ(Contraption_CountFor(back, 77), before) << "the load registered the saved drive (same key, once)";
     ASSERT_EQ(back.plots.size(), 1u);
     ASSERT_FALSE(back.plots[0]->parts.empty());
     EXPECT_EQ(back.plots[0]->parts[0].tint, 5);
@@ -4014,5 +4067,27 @@ TEST(PlotDecor, MicroBitBlocksPlaceAndMove) {
     EXPECT_EQ((int)x.ox, 4);
     EXPECT_EQ((int)x.oz, 4);
     EXPECT_EQ((int)x.yaw10, 900);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(Plot, RestoreAndPutAtKeepPartIndices) {
+    Plot pl;
+    ASSERT_EQ(pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_EQ(pl.place({ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 1);
+    ASSERT_EQ(pl.place({ PartType::Cube, { 2, 0, 0 }, 0, 0 }), 2);
+    const Part mid = pl.parts[1];
+    ASSERT_TRUE(pl.remove(1));
+    EXPECT_FALSE(pl.restore(0, mid)) << "a live slot";
+    EXPECT_FALSE(pl.restore(9, mid)) << "no such slot";
+    EXPECT_FALSE(pl.restore(1, { PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "blocked";
+    ASSERT_TRUE(pl.restore(1, mid));
+    EXPECT_EQ(pl.partAt({ 1, 0, 0 }), 1);
+    EXPECT_EQ(pl.partCount(), 3);
+    Plot empty;
+    ASSERT_TRUE(empty.putAt(4, mid));
+    EXPECT_EQ(empty.parts.size(), 5u);
+    EXPECT_EQ(empty.partAt({ 1, 0, 0 }), 4);
+    EXPECT_EQ(empty.partCount(), 1);
 }
 #endif

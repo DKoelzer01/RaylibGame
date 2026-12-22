@@ -4,6 +4,8 @@
 #include "gameui.h"
 #include "magic.h"
 #include "magicsight.h"
+#include "net.h"
+#include "player.h"
 #include "playersession.h"
 #include "survival.h"
 #include "voxel.h"
@@ -61,16 +63,20 @@ bool Shrine_LocalInWard() { return gInWard; }
 // (Shrine_Update is local-player-only), the pattern of MagicDiscovery_TookCircle.
 static void Shrine_CountNight() { QuestBook_Count("arcane_shrine"); }
 
+void Shrine_Look(const Scene& world, const Player& who, bool& inWard, bool& dark) {
+    inWard = dark = false;
+    if (!who.nearest) return;
+    const DVec3 p = who.nearest->toLocalD(who.position); // body-local, in doubles (Plan 11)
+    if (who.nearest->plots) inWard = Shrine_InWard(*who.nearest->plots, p);
+    const Vector3 up = Vector3Normalize(p.toFloat());
+    dark = Vector3DotProduct(Vector3Normalize(world.sunDirection), who.nearest->dirToWorld(up)) < -0.1f; // as the night hunters see it
+}
+
 void Shrine_Update(Scene& world, float dt) {
     if (!Magic_Enabled()) return;
-    gInWard = false;
     bool dark = false;
-    if (player.nearest) {
-        const DVec3 p = player.nearest->toLocalD(player.position); // body-local, in doubles (Plan 11)
-        if (player.nearest->plots) gInWard = Shrine_InWard(*player.nearest->plots, p);
-        const Vector3 up = Vector3Normalize(p.toFloat());
-        dark = Vector3DotProduct(Vector3Normalize(world.sunDirection), player.nearest->dirToWorld(up)) < -0.1f; // as the night hunters see it
-    }
+    Shrine_Look(world, player, gInWard, dark);
+    if (gNetRole == NetRole::Client) return; // (#5327) a joined client's night is counted and cured by the server
     MagicPlayerState& s = LocalSession().magic;
     if (const float cure = ShrineNight_Step(gNight, dt, dark, gInWard); cure > 0.0f) {
         Shrine_CountNight(); // (#3771) the night counts whether or not the burden needed easing

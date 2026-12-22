@@ -77,6 +77,12 @@ namespace {
     VoiceDsp dsp[AudioMixer::kVoices];
     AudioStream voiceStream[AudioMixer::kVoices] = {};
     std::shared_ptr<const AudioScene> worldScene; // (#1293) the ground and parts around the listener (Audio_SetWorld)
+    AudioAnchor worldAnchor;            // (#1020) the snapshot's origin on its body: the ground turns under a global point
+    constexpr int kOcclusionRaysPerFrame = 8;   // (#1020) our own occlusion, when Steam Audio does not simulate
+    constexpr double kOcclusionPeriod = 0.25;   // s between a voice's rays,
+    constexpr double kOcclusionMove = 2.0;      // or after the source or the listener moved this far (m, on the ground)
+    constexpr float kOcclusionGlide = 10.0f;    // 1/s: no click when a wall gets in the way
+    int occlusionRays = kOcclusionRaysPerFrame; // left this frame
     static_assert(SteamAudio::kMaxVoices == AudioMixer::kVoices, "one Steam Audio source per voice");
     bool steam = false;                 // Steam Audio loaded: every voice is stereo and goes through its effects
     std::atomic<bool> debugLR{ false }; // (#1724) the voices sum their output energy (Audio_DebugLR)
@@ -111,6 +117,11 @@ namespace {
         AudioAttenuation att{};
         int srcSlot = -1; // (#3206) PcmSource slot whose ring this voice plays, -1 otherwise
         float gain = -1.0f, pan = -1.0f, alpha = -1.0f, pitch = -1.0f; // last values handed to raylib
+        float openGain = 0.0f; // (#1020) the gain before occlusion
+        // (#1020) Our own occlusion: the last ray's answer (occTime < 0: none yet), where it was cast from and to.
+        double occTime = -1.0, occGlideTime = 0.0;
+        float occTarget = 0.0f, occ = 0.0f;
+        AudioAnchor occSource{}, occListener{};
     };
     VoiceState vs[AudioMixer::kVoices];
 
@@ -510,11 +521,53 @@ namespace {
         s.kind = VKind::Pcm;
     }
 
+    // Where a placed voice is now (global); false for a centred one.
+    bool VoiceWorldPos(int v, DVec3& pos) {
+        const VoiceState& s = vs[v];
+        if (s.emitter >= 0) {
+            const AudioEmitters::Emitter* em = emitters.get(s.emitter);
+            if (!em || !em->positional) return false;
+            pos = em->pos;
+        } else if (s.positional) pos = Audio_AnchorPos(s.anchor, s.pos);
+        else return false;
+        return true;
+    }
+
+    // (#1020) How occluded a voice is (0 free .. 1 behind something), by one ray when its answer is old and the frame has
+    // rays left; a voice's first ray does not wait for one. 0 while Steam Audio occludes (#1293), or with
+    // RAYLIBGAME_AUDIO_OCCLUSION=0.
+    float VoiceOcclusion(int v) {
+        VoiceState& s = vs[v];
+        DVec3 src;
+        static const bool off = [] { const char* e = getenv("RAYLIBGAME_AUDIO_OCCLUSION"); return e && e[0] == '0'; }();
+        if (off || SteamAudio::Occluding() || !worldScene || s.kind != VKind::Pcm || !VoiceWorldPos(v, src)) return 0.0f;
+        const double now = GetTime();
+        const bool first = s.occTime < 0.0;
+        const bool stale = first || now - s.occTime >= kOcclusionPeriod
+            || (src - Audio_AnchorPos(s.occSource, src)).length() > kOcclusionMove
+            || (listener.pos - Audio_AnchorPos(s.occListener, listener.pos)).length() > kOcclusionMove;
+        if (stale && (first || occlusionRays > 0)) {
+            PROFILE_SCOPE("audio:occlusion ray");
+            --occlusionRays;
+            const DVec3 origin = Audio_AnchorPos(worldAnchor, worldScene->origin);
+            s.occTarget = Audio_OcclusionBlocked(*worldScene, origin, listener.pos, src) ? 1.0f : 0.0f;
+            s.occTime = now;
+            // An anchor keeps the point on its body (in space there is none: only the time counts).
+            s.occSource = Audio_AnchorOf(src);
+            s.occListener = Audio_AnchorOf(listener.pos);
+            if (first) { s.occ = s.occTarget; s.occGlideTime = now; } // a new sound starts as it is
+        }
+        s.occ += (s.occTarget - s.occ) * std::min(1.0f, (float)(now - s.occGlideTime) * kOcclusionGlide);
+        s.occGlideTime = now;
+        return s.occ;
+    }
+
     void ApplyVoice(int v, float gainIn, const AudioSpatial& sp, float pitch) {
         VoiceState& s = vs[v];
         // (#1310) A one-shot at a place gets its distance gain here (an emitter's voice volume has it already).
-        const float gain = s.emitter >= 0 ? gainIn : gainIn * sp.gain;
-        const float alpha = AudioOnePoleAlpha(sp.cutoffHz, (float)kRate);
+        float gain = s.emitter >= 0 ? gainIn : gainIn * sp.gain;
+        const AudioOcclusion occ = Audio_OcclusionFor(VoiceOcclusion(v));
+        const float alpha = AudioOnePoleAlpha(std::min(sp.cutoffHz, occ.cutoffHz), (float)kRate);
         if (reverbLive && s.kind == VKind::Pcm) {
             // (#1294) The reverb send: the room's wet level, the sound's level with only half its distance loss (a
             // room's reverb is about as loud anywhere in it). Not for UI and music, nor for centred ambience beds.
@@ -524,6 +577,8 @@ namespace {
             const float dist = placed ? std::max(sp.gain, 1e-3f) : 1.0f;
             dsp[v].send.store(sends ? std::min(1.0f, SteamAudio::ReverbWet() * gain / sqrtf(dist)) : 0.0f, std::memory_order_relaxed);
         }
+        s.openGain = gain;
+        gain *= occ.gain; // (#1020) after the send: the reverb's level does not change with it
         if (s.kind == VKind::Pcm) {
             if (fabsf(gain - s.gain) > 1e-4f) SetAudioStreamVolume(voiceStream[v], gain);
             if (fabsf(sp.pan - s.pan) > 1e-3f) SetAudioStreamPan(voiceStream[v], sp.pan);
@@ -717,13 +772,17 @@ void Audio_Update() {
         }
     }
     mixer.update(now, dt);
-    for (int v = 0; v < AudioMixer::kVoices; ++v) {
+    occlusionRays = kOcclusionRaysPerFrame;
+    static int first = 0; // (#1020) another voice goes first each frame, so the ray budget reaches all of them
+    first = (first + 1) % AudioMixer::kVoices;
+    for (int i = 0; i < AudioMixer::kVoices; ++i) {
+        const int v = (first + i) % AudioMixer::kVoices;
         if (!mixer.voice(v).active) { if (vs[v].kind != VKind::None) StopVoiceRaw(v); continue; }
         float pitch = mixer.voice(v).pitch;
         if (vs[v].emitter >= 0) if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter)) pitch = em->pitch;
         ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch);
         // (#1244) An emitter heard now keeps its caption up (a loop has no start to report). Not when nearly silent.
-        if (vs[v].emitter >= 0 && vs[v].gain > 0.02f)
+        if (vs[v].emitter >= 0 && vs[v].openGain > 0.02f)
             if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter))
                 Subtitles_OnSound(table[em->sound].name, em->positional ? &em->pos : nullptr, listener);
     }
@@ -733,11 +792,8 @@ void Audio_Update() {
         SteamAudio::SimVoice sv[SteamAudio::kMaxVoices];
         for (int v = 0; v < AudioMixer::kVoices; ++v) {
             if (!mixer.voice(v).active || vs[v].kind != VKind::Pcm) continue;
-            if (vs[v].emitter >= 0) {
-                const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter);
-                if (!em || !em->positional) continue;
-                sv[v] = { true, em->pos };
-            } else if (vs[v].positional) sv[v] = { true, Audio_AnchorPos(vs[v].anchor, vs[v].pos) };
+            DVec3 pos;
+            if (VoiceWorldPos(v, pos)) sv[v] = { true, pos };
         }
         const float ahead[3] = { listener.forward.x, listener.forward.y, listener.forward.z }, up[3] = { listener.up.x, listener.up.y, listener.up.z };
         SteamAudio::SetSimInputs(worldScene, listener.pos, ahead, up, sv);
@@ -745,8 +801,9 @@ void Audio_Update() {
 }
 
 void Audio_SetWorld(Scene& world) {
-    // (#1293) A fresh snapshot of the ground and parts around the listener four times a second, or after 4 m.
-    if (!V2Ready() || !SteamAudio::Simulating()) return;
+    // (#1293) A fresh snapshot of the ground and parts around the listener four times a second, or after 4 m: for Steam
+    // Audio's simulation, or else our own occlusion rays (#1020).
+    if (!V2Ready()) return;
     static double lastTime = -1e9;
     static DVec3 lastPos{ 1e30, 1e30, 1e30 };
     const double now = GetTime();
@@ -755,6 +812,24 @@ void Audio_SetWorld(Scene& world) {
     lastTime = now;
     lastPos = listener.pos;
     worldScene = AudioScene_Snapshot(world, listener.pos);
+    worldAnchor = Audio_AnchorOf(listener.pos);
+}
+
+// ---- Our own occlusion (#1020) ----
+
+AudioOcclusion Audio_OcclusionFor(float amount) {
+    const float a = std::clamp(amount, 0.0f, 1.0f);
+    // The cutoff falls evenly in octaves, the gain linearly.
+    return { 1.0f - 0.65f * a, kAudioNoFilterHz * powf(1500.0f / kAudioNoFilterHz, a) };
+}
+
+bool Audio_OcclusionBlocked(const AudioScene& scene, const DVec3& originNow, const DVec3& listenerGlobal, const DVec3& src) {
+    const Vector3 from = (listenerGlobal - originNow).toFloat();
+    const Vector3 to = (src - originNow).toFloat();
+    const Vector3 d = { to.x - from.x, to.y - from.y, to.z - from.z };
+    const float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (len <= 0.0f) return false;
+    return scene.anyHit(from, { d.x / len, d.y / len, d.z / len }, 0.0f, len, &from);
 }
 
 void Audio_PlayOn(Sfx s, AudioBus bus, AudioPriority priority, float volume, float pitch) {
@@ -919,6 +994,10 @@ const char* Audio_SpatialBackend() {
 // ---- Test hooks (#1724) ----
 
 void Audio_DebugLR(bool on) { debugLR.store(on); }
+
+void Audio_DebugOwnOcclusion(bool on) { SteamAudio::DebugBypassOcclusion(on); }
+
+float Audio_DebugVoiceGain(int voice) { return V2Ready() && voice >= 0 && voice < AudioMixer::kVoices ? vs[voice].gain : -1.0f; }
 
 int Audio_DebugEmitterVoice(int e) {
     const AudioEmitters::Emitter* em = V2Ready() ? emitters.get(e) : nullptr;
@@ -1087,6 +1166,20 @@ TEST(AudioRegistry, DataFileNamesResolveToProceduralOrAsset) {
     for (const std::string& name : names)
         EXPECT_TRUE(Audio_HasProcedural(name.c_str()) || !AudioFindAsset("resources/audio", name.c_str()).empty())
             << "unresolved sound name: " << name;
+}
+
+TEST(AudioOcclusion, MapsFreeToOpenAndBlockedToQuietAndDull) {
+    const AudioOcclusion open = Audio_OcclusionFor(0.0f), half = Audio_OcclusionFor(0.5f), shut = Audio_OcclusionFor(1.0f);
+    EXPECT_FLOAT_EQ(open.gain, 1.0f);
+    EXPECT_FLOAT_EQ(open.cutoffHz, kAudioNoFilterHz);
+    EXPECT_NEAR(shut.gain, 0.35f, 1e-6f);
+    EXPECT_NEAR(shut.cutoffHz, 1500.0f, 0.5f);
+    EXPECT_LT(half.gain, open.gain);
+    EXPECT_GT(half.gain, shut.gain);
+    EXPECT_LT(half.cutoffHz, open.cutoffHz);
+    EXPECT_GT(half.cutoffHz, shut.cutoffHz);
+    EXPECT_FLOAT_EQ(Audio_OcclusionFor(-1.0f).gain, 1.0f);
+    EXPECT_FLOAT_EQ(Audio_OcclusionFor(2.0f).gain, shut.gain);
 }
 
 TEST(AudioPcmSource, EmptyRingIsSilenceAndEndsWhenDrained) {
