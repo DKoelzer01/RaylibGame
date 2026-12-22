@@ -33,6 +33,7 @@ class Scene;
 // prediction then was more than kReconcileError off, the player is put back to the server's state and the inputs since
 // replayed. Other players are drawn kInterpDelay behind the newest state, interpolated between the two around it.
 constexpr double kReconcileError = 0.05;   // m
+constexpr double kBigCorrection = 5.0;     // m: (#797) logged once per connection
 constexpr double kInterpDelay = 0.1;       // s
 constexpr double kExtrapolate = 0.25;     // s: how far another player is carried on past their newest state
 struct NetPredicted { // fx..: the view sent with it; fly..: a creative flyer's state after the step, sent too (#1922)
@@ -75,6 +76,9 @@ struct NetClient {
     uint32_t serverTick = 0;             // from the last pong
     int pongs = 0;
     std::deque<MsgChat> chat;            // (#326) chat lines heard, oldest first (the game shows and pops them; at most 64 kept)
+    std::deque<MsgVoiceChat> voice;      // (#3134) voice frames heard, oldest first (for playback to pop; at most 64 kept)
+    int voiceMsgs = 0;                   // (#3134) voice frames heard
+    uint32_t voiceSeq = 0;               // (#3134) the seq of the last voice frame sent
     double clockError = 0.0, worstClockError = 0.0; // #339: the server's world time (pong + half the round trip) minus ours, s
     double rttFloor = -1.0;                      // #339: the best recent round trip (ms): pongs far above it (a resend, a stall) are skipped
     double started = 0.0, lastHeard = 0.0, lastPing = -1.0;
@@ -134,6 +138,9 @@ struct NetClient {
     int tomePageMsgs = 0; uint32_t tomeVersion = 0; std::vector<std::string> tomePages; // (#2592) TomePages heard, and the team's set as the server last sent it (an older version is ignored)
     double worstError = 0.0, lastError = 0.0;    // m: the prediction against the server at the acknowledged input
     double respawnGraceUntil = -1.0;             // (#828) dead, or just respawned: the server moved us (not a miss); errors are not counted
+    // (#797) One-shot diagnostic: the first correction over kBigCorrection is printed, with the acknowledged state before it.
+    bool bigCorrectionLogged = false;
+    uint32_t prevAckInput = 0, prevAckTick = 0; DVec3 prevAckHost{}, prevAckPredicted{};
     std::map<uint32_t, std::deque<MsgPlayerState>> others; // other sessions' recent states (newest last)
     std::map<uint32_t, double> viewTicks;        // per other player: the step of theirs drawn now (NetClient_Update)
     // Who is playing and what they hold (#750)
@@ -245,6 +252,9 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
 void NetClient_Update(NetClient& c);     // per frame: poll (unless a host here does), handle messages, ping, time out
 void NetClient_Disconnect(NetClient& c); // a clean Bye(quit)
 void NetClient_SendChat(NetClient& c, const std::string& text); // (#326) a chat line; "/command" lines go to ops' commands on the server
+// (#3134) One Opus frame, unreliable; talk: kNetVoiceContinue, Start or End. Main thread only (the capture callback runs on
+// the device's thread: queue there). false: not joined, or len outside 1..kNetVoiceOpusMax.
+bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t talk = kNetVoiceContinue);
 // (#1886) a map pin placed (add) or removed, for the team's shared pins; false when not joined (it stays a local waypoint)
 bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name);
 // (#1886) a research queue change (op: ResearchQueueOp 1 add, 2 remove, 3 up); the host's next team store shows the result
