@@ -141,6 +141,7 @@ namespace {
         bool isFree = false;            // (#3289) the placement takes `free`
         FreeXform free{};
     } aim;
+    DecorHold decorHold;            // (#3289) see DecorHold
 
     // A throwaway plot frame for previewing a new plot's first part.
     Plot preview;
@@ -599,6 +600,24 @@ DecorPose BuildTool_DecorNudge(Int3 cell, FreeXform x, DecorDelta d) {
     return { { cell.x + cx, cell.y, cell.z + cz }, { (uint8_t)(px - cx * 16), (uint8_t)(pz - cz * 16), (uint16_t)yaw } };
 }
 
+bool BuildTool_SetPlacedFree(Plot& plot, const Part& placed, const FreeXform& x) {
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(placed, fp);
+    const int at = fp.empty() ? -1 : plot.partAt(fp[0].first);
+    if (at < 0) return false;
+    plot.freeX[at] = x;
+    return true;
+}
+
+Plot* BuildTool_DecorHeld(const DecorHold& hold, const PlotSet& set, Vector3 eye, Vector3 look) {
+    constexpr float kStep = 0.3f, kTurnCos = 0.9994f; // metres; about 2 degrees
+    if (Vector3Distance(eye, hold.eye) > kStep || Vector3DotProduct(look, hold.look) < kTurnCos) return nullptr;
+    FreeXform x{};
+    for (const auto& pl : set.plots)
+        if (pl.get() == hold.plot) return pl->freeXform(hold.part, x) ? pl.get() : nullptr;
+    return nullptr;
+}
+
 // (#3289) The build keys place the selected part freely: decor, in an offline game, no blueprint up.
 static bool DecorFreeMode() {
     return IsFreePlaceable((PartType)buildTool.part) && gNetRole == NetRole::Offline && !gBuildToolNetEdit && !Blueprint_Active();
@@ -726,9 +745,10 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         buildTool.active = !buildTool.active;
         buildTool.orientManual = false; // parts face you again (#196)
         buildTool.decor = {};
+        decorHold = {};
         GameUI_Toast(buildTool.active ? "Build mode: Ctrl+wheel shape, parts face you (R/V rotate by hand), RMB place, hold LMB remove, B save blueprint, N blueprints (G to leave)" : "Build mode off");
     }
-    if (buildTool.part != buildTool.autoPart) { buildTool.autoPart = buildTool.part; buildTool.orientManual = false; buildTool.decor = {}; } // another part: automatic facing
+    if (buildTool.part != buildTool.autoPart) { buildTool.autoPart = buildTool.part; buildTool.orientManual = false; buildTool.decor = {}; decorHold = {}; } // another part: automatic facing
     aim = Aim{};
     if (!buildTool.active) return;
     if (BeltTool_On()) return; // (#2054) the conveyor lays belts: BeltTool_Update aimed and placed
@@ -875,7 +895,12 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
         return;
     }
     if (DecorFreeMode()) { // (#3289)
-        const Int3 back = towardViewer(aim.plot ? *aim.plot : frame), forward{ -back.x, 0, -back.z };
+        const Vector3 eye{ (float)lo.x, (float)lo.y, (float)lo.z };
+        if (Plot* held = body->plots ? BuildTool_DecorHeld(decorHold, *body->plots, eye, ld) : nullptr) {
+            aim.removePlot = held; // the keys and the highlight stay on the item just moved
+            aim.removePart = decorHold.part;
+        } else decorHold = {};
+        const Int3 back = towardViewer(aim.removePlot ? *aim.removePlot : aim.plot ? *aim.plot : frame), forward{ -back.x, 0, -back.z };
         const DecorDelta d = BuildTool_DecorKeys(in, forward);
         FreeXform x{};
         if (aim.removePlot && aim.removePart >= 0 && aim.removePlot->freeXform(aim.removePart, x)) { // aimed at free decor: the keys move it
@@ -886,7 +911,11 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
                 if (moved < 0) Audio_Play(Sfx::Error, 0.5f);
                 else {
                     aim.removePart = moved;
-                    if (!(to.cell == from)) { BuildTool_LayFoundation(*body, *aim.removePlot, aim.removePlot->parts[moved]); RecheckLocal(*body, *aim.removePlot); }
+                    if (!(to.cell == from)) {
+                        decorHold = { aim.removePlot, moved, eye, ld };
+                        BuildTool_LayFoundation(*body, *aim.removePlot, aim.removePlot->parts[moved]);
+                        RecheckLocal(*body, *aim.removePlot);
+                    }
                 }
             }
         } else { buildTool.decor.dx += d.dx; buildTool.decor.dz += d.dz; buildTool.decor.dyaw = (buildTool.decor.dyaw + d.dyaw) % 3600; }
@@ -936,7 +965,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             target = body->plots->plotFor(aim.newOrigin, 0.0f, true);
         }
         if (BuildTool_Place(*body, *target, aim.part, true)) {
-            if (const int at = target->partAt(aim.part.origin); aim.isFree && at >= 0) target->freeX[at] = aim.free; // (#3289)
+            if (aim.isFree) BuildTool_SetPlacedFree(*target, aim.part, aim.free); // (#3289)
             Audio_Play(Sfx::Build, 0.5f, 1.2f);
             BuildTool_NotePlacedByPlayer(*body, *target, aim.part);
         }
@@ -1068,7 +1097,7 @@ void BuildTool_DrawHUD() {
     const char* line = TextFormat("BUILD  %s  (%d %s, have %d)", label, PartCostCount(t), item, inventory.count(item));
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, SKYBLUE);
     if (IsFreePlaceable(t)) // (#3289)
-        DrawText(DecorFreeMode() ? TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip)))
+        DrawText(DecorFreeMode() ? TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine   (saved; not drawn yet)", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip)))
                                  : "Free placement is single player only, without a blueprint", 10, GetScreenHeight() - 54, 20, Fade(RAYWHITE, 0.7f));
     DrawText(IsShape(t) ? "Ctrl+wheel shape   wheel hotbar   R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar"
                         : "R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar",
@@ -1675,7 +1704,7 @@ void Machine_DrawHUD() {
 }
 
 // The world is going (#902): the aim points into its bodies and plots.
-void BuildTool_ForgetWorld() { aim = {}; BeltTool_ForgetWorld(); }
+void BuildTool_ForgetWorld() { aim = {}; decorHold = {}; BeltTool_ForgetWorld(); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
@@ -1699,6 +1728,45 @@ TEST(BuildDecor, KeysToFreeTransform) {
     EXPECT_EQ(PlayerInput_DefaultBinding(Act::NudgeRight), KEY_RIGHT);
     EXPECT_EQ(PlayerInput_DefaultBinding(Act::NudgeForward), KEY_UP);
     EXPECT_EQ(PlayerInput_DefaultBinding(Act::NudgeBack), KEY_DOWN);
+}
+// (#3289) A turned one-cell part's origin is not its cell: the transform lands on the part placed, not on the neighbour.
+TEST(BuildDecor, PlacedTransformGoesToThePartInEveryFacing) {
+    int o = 0, offOrigin = 0;
+    for (int k = 0; k < 4; ++k, o = RotateOrientation(o, 1)) {
+        PlotSet set;
+        Plot* plot = set.createAt(1, Vector3{ 0, 100, 0 });
+        ASSERT_NE(plot, nullptr);
+        const Int3 cell{ 4, 0, 4 };
+        Part seat{ PartType::Seat, { 0, 0, 0 }, (uint8_t)o };
+        seat.origin = Plot::SingleCellOrigin(seat, cell);
+        int neighbour = -1;
+        if (!(seat.origin == cell)) { neighbour = plot->place({ PartType::Table, seat.origin, 0 }); ASSERT_GE(neighbour, 0); ++offOrigin; }
+        const int at = plot->place(seat);
+        ASSERT_GE(at, 0);
+        ASSERT_TRUE(BuildTool_SetPlacedFree(*plot, seat, FreeXform{ 3, 5, 450 }));
+        FreeXform x{};
+        ASSERT_TRUE(plot->freeXform(at, x)) << "facing " << k;
+        EXPECT_EQ((int)x.ox, 3); EXPECT_EQ((int)x.oz, 5); EXPECT_EQ((int)x.yaw10, 450);
+        if (neighbour >= 0) EXPECT_FALSE(plot->freeXform(neighbour, x)) << "facing " << k;
+    }
+    EXPECT_EQ(offOrigin, 3);
+}
+// (#3289) An item nudged out of the aimed cell stays the keys' target until the view moves or it is gone.
+TEST(BuildDecor, MovedItemStaysHeldWhileTheViewStaysPut) {
+    PlotSet set;
+    Plot* plot = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(plot, nullptr);
+    const int at = plot->placeDecor(PartType::Table, { 1, 0, 1 }, 14, 0, 0);
+    ASSERT_GE(at, 0);
+    const int moved = plot->moveDecor(at, { 2, 0, 1 }, FreeXform{ 0, 0, 0 });
+    ASSERT_GE(moved, 0);
+    const Vector3 eye{ 0, 102, 0 }, look{ 0, 0, 1 };
+    const DecorHold hold{ plot, moved, eye, look };
+    EXPECT_EQ(BuildTool_DecorHeld(hold, set, eye, look), plot);
+    EXPECT_EQ(BuildTool_DecorHeld(hold, set, eye, { 0.1f, 0, 0.995f }), nullptr);
+    EXPECT_EQ(BuildTool_DecorHeld(hold, set, { 1, 102, 0 }, look), nullptr);
+    ASSERT_TRUE(plot->remove(moved));
+    EXPECT_EQ(BuildTool_DecorHeld(hold, set, eye, look), nullptr);
 }
 TEST(BuildAim, TestAimPinsTheAimUntilCleared) { // (#1796)
     BuildTool_TestAimClear();

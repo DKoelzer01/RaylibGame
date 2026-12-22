@@ -38,6 +38,12 @@ struct Vector3;
 struct DecorDelta { int dx = 0, dz = 0, dyaw = 0; };
 struct DecorPose { Int3 cell; FreeXform x; };
 struct PlayerInput;
+// Writes x to the part just placed: found by its footprint cell, as a turned part's origin is another cell. False: none there.
+bool BuildTool_SetPlacedFree(Plot& plot, const Part& placed, const FreeXform& x);
+// A free item nudged into another cell leaves the crosshair: the build keys stay on it while the view stays put.
+struct DecorHold { const Plot* plot = nullptr; int part = -1; Vector3 eye{}, look{}; }; // eye/look: body-local
+// The held item's plot, or null once the view turned or stepped away or the item is gone.
+Plot* BuildTool_DecorHeld(const DecorHold& hold, const PlotSet& set, Vector3 eye, Vector3 look);
 // This frame's keys: the nudge keys relative to `forward` (the plot axis away from the viewer), R/V turn; Shift: fine steps.
 DecorDelta BuildTool_DecorKeys(const PlayerInput& in, Int3 forward);
 // The pose moved by d: an offset past a cell's edge carries into the next cell, the yaw wraps into 0..3599.
