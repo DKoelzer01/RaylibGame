@@ -4,6 +4,9 @@
 #include "llm/llm_sampler.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
 
 // 1. AiEval_EngineLoad — byte-based load, same order as llmrun's Gen(): the caller owns the bytes, the RbmFile views them.
 bool AiEval_EngineLoad(const std::vector<uint8_t>& rbm, const std::vector<uint8_t>* adapter, AiEvalEngine* out, std::string* err) {
@@ -42,11 +45,42 @@ void AppendJsonString(std::string& out, const std::string& s) {
     out += '"';
 }
 const char* Bool(bool v) { return v ? "true" : "false"; }
+// Tuning only (#5216, not for merge): RG_PLAN_PROMPT names a template of "=== role" turns; {size} {purpose} {storeys}
+// {budget} come from the case's sentence.
+bool TuneMessages(const char* path, const std::string& player, std::vector<LlmChatMessage>* msgs, std::string* err) {
+    char size[32], purpose[32];
+    int storeys = 0, budget = 0;
+    std::ifstream in(path);
+    if (!in || std::sscanf(player.c_str(), "Plan a %31s %31s building, at most %d storeys, budget %d.", size, purpose,
+                           &storeys, &budget) != 4) {
+        *err = "tune template or sentence";
+        return false;
+    }
+    const std::pair<std::string, std::string> subs[] = {{"{size}", size}, {"{purpose}", purpose},
+        {"{storeys}", std::to_string(storeys)}, {"{budget}", std::to_string(budget)}};
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("=== ", 0) == 0) { msgs->push_back({line.substr(4), ""}); continue; }
+        if (msgs->empty()) continue;
+        for (const auto& sub : subs)
+            for (size_t at; (at = line.find(sub.first)) != std::string::npos;) line.replace(at, sub.first.size(), sub.second);
+        msgs->back().content += line + "\n";
+    }
+    // no newline at a turn's end, except an assistant turn's: its reply ends in one.
+    for (auto& m : *msgs)
+        if (m.role != "assistant" && !m.content.empty()) m.content.pop_back();
+    return !msgs->empty();
+}
 } // namespace
 
 bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err) {
     ids->clear();
-    if (c.schema == "layout_hints_building") return Tok_ChatML(tok, {{"user", c.player}}, true, ids, err);
+    if (c.schema == "layout_hints_building") {
+        const char* path = std::getenv("RG_PLAN_PROMPT");
+        if (path == nullptr) return Tok_ChatML(tok, {{"user", c.player}}, true, ids, err);
+        std::vector<LlmChatMessage> msgs;
+        return TuneMessages(path, c.player, &msgs, err) && Tok_ChatML(tok, msgs, true, ids, err);
+    }
     Tok_Encode(tok, c.player, false, ids);
     return true;
 }
@@ -107,6 +141,8 @@ bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* repl
         }
         set.swap(nxt);
         gen.push_back(next);
+        // Tuning only (#5216): no scored field follows the first fact line.
+        if (std::getenv("RG_PLAN_PROMPT") && Tok_Decode(e.tok, gen).find("\nfact ") != std::string::npos) break;
         if (kv.len >= std::min(m.ctx, 4096u)) break;  // no room left for another position
         if (!Llm_ForwardToken(m, lp, &kv, next, &logits, nullptr, ad)) {
             *genErr = "advance";

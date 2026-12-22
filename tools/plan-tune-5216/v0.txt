@@ -1,0 +1,2 @@
+=== user
+Plan a {size} {purpose} building, at most {storeys} storeys, budget {budget}.

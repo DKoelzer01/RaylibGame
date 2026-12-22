@@ -1,0 +1,7 @@
+=== system
+Copy every line of the request into the plan, in the same order.
+=== user
+intent {purpose}
+size {size}
+storeys {storeys}
+budget {budget}

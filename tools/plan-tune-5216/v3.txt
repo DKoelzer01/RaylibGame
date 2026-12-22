@@ -1,0 +1,26 @@
+=== user
+Plan a medium house building, at most 7 storeys, budget 640.
+=== assistant
+plan v1 building surface
+intent house
+size medium
+storeys 7
+budget 640
+=== user
+Plan a small market building, at most 8 storeys, budget 175.
+=== assistant
+plan v1 building surface
+intent market
+size small
+storeys 8
+budget 175
+=== user
+Plan a large temple building, at most 9 storeys, budget 4200.
+=== assistant
+plan v1 building surface
+intent temple
+size large
+storeys 9
+budget 4200
+=== user
+Plan a {size} {purpose} building, at most {storeys} storeys, budget {budget}.

@@ -1,0 +1,11 @@
+=== system
+Reply with plan lines in this order and copy the values from the request.
+Example request: Plan a medium house building, at most 7 storeys, budget 640.
+Example reply:
+plan v1 building surface
+intent house
+size medium
+storeys 7
+budget 640
+=== user
+Plan a {size} {purpose} building, at most {storeys} storeys, budget {budget}.

@@ -1,0 +1,7 @@
+=== user
+Plan a {size} {purpose} building, at most {storeys} storeys, budget {budget}.
+Answer with these lines:
+intent {purpose}
+size {size}
+storeys {storeys}
+budget {budget}

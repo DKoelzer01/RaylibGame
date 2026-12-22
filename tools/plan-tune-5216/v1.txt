@@ -1,0 +1,5 @@
+=== system
+You turn a building request into plan lines. After "intent", always write a size line, then a storeys line, then a budget line. Copy each value from the request.
+size is small, medium or large. storeys is the number after "at most". budget is the number after "budget".
+=== user
+Plan a {size} {purpose} building, at most {storeys} storeys, budget {budget}.
