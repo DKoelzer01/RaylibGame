@@ -125,7 +125,7 @@ const int kSettleDiff = std::max(4, (int)lroundf(0.016f * 255.0f / WaterField::C
 constexpr int kSettleOutliers = 16; // cells of a brick (of 4096) that may swing more and still let it sleep (#855)
 // A brick with its levels held is steady flow (kept running) only with a net current of at least this (cm/s, #680); below it,
 // at rest. RAYLIBGAME_STEADY_NET=0: any GPU change counts as flow (the old rule), for A/B.
-constexpr int kFlatSleepSteps = 120; // #2762: a flat surface this many sim steps sleeps the brick (2 s, as kSleepSteps; a GUESS)
+constexpr int kFlatSleepSteps = 120; // #2762: a flat surface this many sim steps sleeps the brick (~1 s, as kSleepSteps; a GUESS)
 const int kFlatDiff = std::max(4, (int)lroundf(0.05f * 255.0f / WaterField::CellSize())); // 5 cm in fill units (51 at 0.25 m cells)
 // (#333 step 2) Lockstep pins the gate to the default: a differing RAYLIBGAME_STEADY_NET would settle bricks
 // a tick apart and no handshake compares the two.
@@ -3858,7 +3858,7 @@ void UpdateRiverFlow() {
 // and the water's own cells stay untouched. Host-side, from the published snapshot: the CPU and GPU kernels don't know it
 // (no parity surface). At most kCrustPerPass cells a pass keeps the chunk rebuilds flat.
 // Scheduled by fluid ticks, not the wall clock (#3625): a fast or slow run, CI and lockstep then crust the same number of
-// times per simulated second (every kCrustEveryTicks = 20 ticks = 0.5 s at the nominal 20 Hz).
+// times per simulated second (every kCrustEveryTicks = 20 ticks = 0.5 s at the nominal 40 Hz).
 static long long gCrustTicks = 0; // fluid ticks run so far (advanced in Update by the ticks each step covers)
 static void CrustLava() {
     constexpr long long kCrustEveryTicks = 20;
