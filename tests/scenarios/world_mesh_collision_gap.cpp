@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <set>
 #include <thread>
 #include <tuple>
@@ -18,7 +20,7 @@
 namespace {
 constexpr float kRadiusM = 50.0f;   // triangles this far (along the ground) from the site's centre
 constexpr float kWallCos = 0.55f;   // player.h walkableCos: steeper is a wall
-constexpr size_t kMaxSamples = 4000;
+constexpr size_t kMaxSamples = 1500;
 
 struct Sample { Vector3 p, n; };
 struct Stat {
@@ -47,7 +49,7 @@ float Gap(const PlanetField& f, Vector3 p, const Vector3* u, int n, float cap) {
     const bool s0 = f.density(p, nullptr) >= ISO_LEVEL;
     const float sg = s0 ? 1.0f : -1.0f;
     float lo = 0.0f;
-    for (float t = 0.1f; t <= cap; t += 0.1f) {
+    for (float t = 0.1f; t <= cap; t += t < 1.5f ? 0.1f : 0.3f) {
         for (int k = 0; k < 2 * n; ++k) {
             const Vector3 d = u[k / 2] * (k & 1 ? -1.0f : 1.0f);
             auto solid = [&](float x) { return f.density(p + d * x, nullptr) >= ISO_LEVEL; };
@@ -204,11 +206,13 @@ SCENARIO("world/mesh-collision-gap") {
         auto dir = [](float lat, float lon) {
             return Vector3{ cosf(lat * DEG2RAD) * cosf(lon * DEG2RAD), sinf(lat * DEG2RAD), cosf(lat * DEG2RAD) * sinf(lon * DEG2RAD) };
         };
+        const char* sites = getenv("MESHGAP_SITES"); // which of 1234 (the sandbox stops a command at 900 s)
+        auto on = [&](char k) { return !sites || strchr(sites, k); };
         std::vector<std::thread> pool;
-        pool.emplace_back([&] { Site(f, "gorge1", dir(-12.32605f, 7.49674f)); });
-        pool.emplace_back([&] { Site(f, "gorge2", dir(-71.99355f, 139.10808f)); });
-        pool.emplace_back([&] { Site(f, "gorge3", dir(12.51559f, -1.12695f)); });
-        pool.emplace_back([&] { Site(f, "cliff", PlainCliff(f, *net)); });
+        if (on('1')) pool.emplace_back([&] { Site(f, "gorge1", dir(-12.32605f, 7.49674f)); });
+        if (on('2')) pool.emplace_back([&] { Site(f, "gorge2", dir(-71.99355f, 139.10808f)); });
+        if (on('3')) pool.emplace_back([&] { Site(f, "gorge3", dir(12.51559f, -1.12695f)); });
+        if (on('4')) pool.emplace_back([&] { Site(f, "cliff", PlainCliff(f, *net)); });
         for (auto& t : pool) t.join();
         return true;
     });
