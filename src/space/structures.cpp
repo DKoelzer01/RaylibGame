@@ -3678,6 +3678,7 @@ TEST(Structures, SiteKeepsOffPlayerWork) {
     auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
     pf->foliageSeed = 4242u;
     body.field = pf;
+    body.edits = std::make_shared<TerrainDeltas>();
     const Site g = GateSite(*pf, StartOf(*pf, body.seed), body.name); // a spot that suits a site
     ASSERT_TRUE(g.any);
     const Vector3 ground = Vector3Scale(g.dir, pf->radius + pf->elevation(g.dir));
@@ -3702,7 +3703,7 @@ TEST(Structures, SiteKeepsOffPlayerWork) {
     dig(6.0f);
     EXPECT_LT(build(), 0);
     EXPECT_STREQ(lastSkip, "dug or levelled ground");
-    body.edits.reset();
+    body.edits = std::make_shared<TerrainDeltas>();
     dig(60.0f); // well away
     EXPECT_GT(build(), 0) << lastSkip;
     Structures_Reset();
