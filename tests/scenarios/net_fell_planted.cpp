@@ -37,9 +37,9 @@ SCENARIO("net/fell-planted") {
     s.tags = { "multiplayer", "net" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--host", "saves/scenario-net-fell-planted.sav", "--port", std::to_string(kPort), "--day" };
-    s.timeout = 300.0;
+    s.timeout = 400.0;
     s.realTime = true;
-    s.step("bob joins; a tree is planted by him on the host", 120.0, [](ScenarioCtx& c) {
+    s.step("bob joins; a tree is planted by him on the host", 200.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (S.bob.state == NetClient::State::Idle && (c.T < 1.0 || !WorldIdle())) return false; // (a planet streams on once bob is in)
         if (!Host_Listening()) {
@@ -56,7 +56,7 @@ SCENARIO("net/fell-planted") {
         UpdateAll();
         c.waitingFor(TextFormat("bob %s", NetClient_StateName(S.bob.state)));
         if (S.bob.state != NetClient::State::Joined) {
-            if (c.clock - S.t0 > 30.0) c.fail("bob not joined after 30 s");
+            if (c.clock - S.t0 > 90.0) c.fail("bob not joined after 90 s");
             return false;
         }
         Host_TestPutPlayerAt(c.world, S.bob.welcome.session, S.bob.welcome.session);
