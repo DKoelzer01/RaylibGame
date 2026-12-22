@@ -1,10 +1,10 @@
 ---
 id: lighting.composed-tools
-title: Composed tools and weapons: one item per class, stats from parts
+title: "Composed tools and weapons: one item per class, stats from parts"
 kind: subsystem
 area: lighting
 topics: [items, tools, weapons, crafting, anvil]
-sources: [src/engine/composed.h:Composed_Stats, src/engine/composed.h:Composed_MakeData, src/engine/composed.h:Composed_ConvertInventory, src/engine/tools.h:ToolOf, src/engine/tools.h:gToolDataOf, resources/data/composed_classes.txt, resources/data/part_materials.txt, "#1449", "#1219", "docs/notes/decisions.md Rulings 2026-11-22"]
+sources: [src/engine/composed.h:Composed_Stats, src/engine/composed.h:Composed_MakeData, src/engine/composed.h:Composed_ConvertInventory, src/engine/tools.h:ToolOf, src/engine/tools.h:gToolDataOf, src/engine/inventory.cpp:Inventory::addInstance, resources/data/composed_classes.txt, resources/data/part_materials.txt, "#1449", "#1219", "docs/notes/decisions.md Rulings 2026-11-22"]
 paths: [src/engine/composed.cpp, src/engine/composed.h, src/engine/tools.h, src/space/toolwear.h, resources/data/composed_classes.txt, resources/data/part_materials.txt]
 confidence: code-verified
 supersedes: []
@@ -18,10 +18,12 @@ Every tool and weapon is one item id per class (`tool_pickaxe`, `tool_hammer`, `
 **Stats (`Composed_Stats` -> `ComposedStats`).**
 - durability = 25 x head toughness x handle factor x binding factor x quality (an emerald gem: x1.25, GUESS);
 - damage = (3 + 3 x head hardness) x quality;
-- quality 75-130 % (`kComposedQualityMin`, `kComposedQualityMax`); machines make 100 %. The anvil minigame that is to set it for hand work is not wired to play yet (#1613, `lighting.forge-disassembly`), so items made in play are 100 % today. Grades by `Forge_Grade` (forge.cpp): Crude below 90, Common below 110, Fine below 125, Masterwork from 125.
+- quality 75-130 % (`kComposedQualityMin`, `kComposedQualityMax`); machines make 100 %. Hand forging at the anvil scores 75-130 % (`Forge_Quality`), capped by the anvil and the smith's level; the Quick forge gives 95 (#1613, `lighting.forge-disassembly`). A forged head carries `q` and assembly passes it on; what is not forged is 100 %. Grades by `Forge_Grade` (forge.cpp): Crude below 90, Common below 110, Fine below 125, Masterwork from 125.
 - Tool tier = the head material's tier clamped to 1-4; weight = 0.4 x head density + 0.3 x handle + 0.05 x binding.
 
 **API (src/engine/composed.h).** `Composed_Load`, `Composed_Is(id)`, `Composed_Class`, `Composed_Material`, `Composed_Stats`, `Composed_MakeData`, `Composed_FromParts`, `Composed_HammerTier`, `Composed_AddWear`, `Composed_AnvilStrike`, `Composed_IsHeadPartOf`, `Composed_PartQuality`, `Composed_IsGem`, `Composed_SetGem`, `Composed_FromLegacy`, `Composed_LegacyId`, `Composed_ConvertInventory`, `Composed_DisplayName`, `Composed_PartsText`.
+
+**Assembly (#1723).** `Composed_Assemble` builds a tool or weapon from parts: `lighting.composed-assembly`. `Inventory::addInstance` also credits `obtained[legacy id]` (when `credit`) and passes the legacy id to `onAdded`, so an assembled pickaxe still satisfies "get stone_pickaxe" assertions.
 
 **Tools side (tools.h).** `ToolType {Hands, Pickaxe, Shovel, Axe, Hoe}`; `ToolSpec {type, tier}` with tier 0 hands, 1 stone, 2 iron, 3 steel, 4 titanium. `ToolOf(id)` and `ToolOf(id, data)`; the hook `gToolDataOf` (set to `ToolWear_HeldData`) supplies the held copy's record. `DigRuleFor` gates what a tool can dig. Plain-tool durabilities: stone 150, iron 400, steel 900, titanium 2000. Wear: composed copies carry `w` in their record; `ToolWearState` keeps wear per id for plain tools. The comment in tools.h that items are `<tier>_<type>` is older than composed classes.
 
