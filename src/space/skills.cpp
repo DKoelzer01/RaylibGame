@@ -731,8 +731,8 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
 TEST(SkillsSynergy, LockedUntilBothSkillsReach30AndSurvivesTheSave) { // (#3362)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
     ASSERT_EQ(Skills_Synergies().size(), 3u);
-    const struct { const char* a; const char* b; const char* stat; } rows[] = {
-        { "polearms", "shields", "polearms_poise" }, { "blunt", "armour", "armour_load" }, { "knives_unarmed", "thrown", "thrown_damage" } };
+    const struct { const char* a; const char* b; const char* stat; double on; } rows[] = {
+        { "polearms", "shields", "polearms_poise", 1.15 }, { "blunt", "armour", "armour_load", 0.90 }, { "knives_unarmed", "thrown", "thrown_damage", 1.08 } };
     const auto to = [](int level) { double t = 0.0; for (int k = 1; k <= level; ++k) t += Skills_XpForLevel(k); return t; };
     for (const auto& row : rows) {
         SkillState s;
@@ -740,7 +740,7 @@ TEST(SkillsSynergy, LockedUntilBothSkillsReach30AndSurvivesTheSave) { // (#3362)
         s.xp[row.b] = to(29);
         EXPECT_DOUBLE_EQ(Skills_Stat(s, row.stat), 1.0) << row.stat << ": one skill at 29";
         s.xp[row.b] = to(30);
-        EXPECT_NE(Skills_Stat(s, row.stat), 1.0) << row.stat << ": 30 and 30";
+        EXPECT_DOUBLE_EQ(Skills_Stat(s, row.stat), row.on) << row.stat << ": 30 and 30";
         SkillState loaded;
         std::istringstream in(Skills_SaveText(s));
         for (std::string line; std::getline(in, line);) Skills_LoadLine(loaded, line.c_str());

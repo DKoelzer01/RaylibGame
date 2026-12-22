@@ -14,7 +14,8 @@ status: draft
 Curve: RuneScape, total(L) = floor(sum_{n<L} floor(n + 300*2^(n/7)) / 4); level 1 = 0 XP, 99 = 13,034,431;
 `Skills_XpForLevel(n)` is the step (step(1) = 0). Points = level. Tiers 1-6 open at `kSkillTierLevel` {1,15,30,50,75,99};
 infinite perks open at 100 (bonus = max*(1-0.97^rank)). `skills.txt` lines: `skill <id> "<name>" [combat|work]`, kind, family,
-legacy_skill, legacy_perk (the new id must be defined above). Keystones count in `Skills_Stat` only while slotted
+legacy_skill, legacy_perk (the new id must be defined above). `synergy <id> <skill a> <skill b> <level> "<name>" "<text>"` rows (#3362) cost no point; their
+`effect` lines add in `Skills_Stat` while both skills are at the level (derived from XP, not saved). Keystones count in `Skills_Stat` only while slotted
 (`SkillState::slotted[Loadout]`); slots = 2 + one per skill of the loadout's group at 99; one keystone per family across both
 loadouts; capstones are not slot-gated. Saved as `keystone_slot <combat|work> <perk>`; `gamesave.cpp` ReadPlayerLine routes
 skill_xp, perk and keystone_slot to `Skills_LoadLine` (a new skill-line word must be added there too). Migration: legacy ids
