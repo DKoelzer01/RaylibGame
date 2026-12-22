@@ -326,7 +326,7 @@ namespace {
     void EndRide(Remote& r) {
         if (r.riding && r.rideFlies && r.rideMoved) {
             const Planetoid* b = Planetoid::findNet(r.rideBody);
-            std::erase_if(r.rideEnds, [&](const auto& e) { return b && e.first == r.rideBody && (e.second - r.rideAt).length() * b->scale <= kRideEndReach; });
+            r.rideEnds.erase(std::remove_if(r.rideEnds.begin(), r.rideEnds.end(), [&](const auto& e) { return b && e.first == r.rideBody && (e.second - r.rideAt).length() * b->scale <= kRideEndReach; }), r.rideEnds.end());
             r.rideEnds.emplace_back(r.rideBody, r.rideAt);
             if (r.rideEnds.size() > 8) r.rideEnds.erase(r.rideEnds.begin());
         }
