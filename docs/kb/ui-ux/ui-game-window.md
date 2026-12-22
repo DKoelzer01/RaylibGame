@@ -4,8 +4,8 @@ title: The game window (Tab/E) and the HUD - gameui.h
 kind: subsystem
 area: ui-ux
 topics: [ui, hud, inventory, imgui]
-sources: [src/space/gameui.h, src/space/gameui.cpp, "docs/notes/architecture.md#Spell editor and HUD plate (#2598)", "#821", "#891", "#925"]
-paths: [src/space/gameui.h, src/space/gameui.cpp]
+sources: [src/space/gameui.h, src/space/gameui.cpp, "docs/notes/architecture.md#Spell editor and HUD plate (#2598)", "#821", "#891", "#925", src/space/navigation.cpp]
+paths: [src/space/gameui.h, src/space/gameui.cpp, src/space/navigation.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 b86e3ffe ui-ux-session
@@ -18,6 +18,8 @@ status: reviewed
 **Early return:** `GameUI_Draw` runs `RecipeBook_Update()` and `RunCraftQueue()`, then returns at once when the window is closed (`if (!inventoryOpen)`). A panel that must draw without the window is called before that line and guards itself.
 
 **Scale:** `GameUI_Scale()` is the interface size (setting `uiScale`, auto by screen height, #891); `GameUI_HudScale()` is half of it for the HUD outside the window (#925). Use these, never fixed pixel sizes.
+
+**Compass and minimap:** `Nav_DrawHUD` (src/space/navigation.cpp) draws both in one function: the compass first, then the minimap after the `settings.showMinimap` and `HasMap()` early returns, so a new minimap gate belongs below the compass. The readout caption in `GameUI_DrawHUD` follows `Nav_MinimapShown()` and hides itself when the minimap stops drawing. The minimap's size `kMiniSize` is fixed pixels, not scaled by `GameUI_HudScale()`.
 
 **State and control:** `GameUI_InventoryOpen()`, `GameUI_ToggleInventory()`, `GameUI_ShowScreen(s)`, `GameUI_Screen()`, `GameUI_ShowTab(name)`, `GameUI_TextInputActive()`, `GameUI_ClosePopout()` (Esc), `GameUI_Toast(text)`, `GameUI_TierBanner(tier)`, `GameUI_OpenDatabase(itemId)`, containers `GameUI_OpenContainer(body, plot, part, partType)` / `GameUI_CloseContainer()`.
 

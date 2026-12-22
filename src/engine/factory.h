@@ -157,7 +157,7 @@ namespace Factory {
     // (#5123) The forge grid of an anvil's running session, drawn as voxels on its face (any number of calls a frame); false
     // with none. A joined client has only the anvil it watches (the host's ForgeState).
     using ForgeHeights = std::array<uint8_t, kForgeW * kForgeH>;
-    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out);
+    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out, int* heat = nullptr); // heat (permille): as of the last stroke
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
     // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot, as of
