@@ -25,7 +25,7 @@
 
 namespace {
 constexpr int kPort = 27969; // (#3701) 27953-27968 are taken by the other net scenarios
-constexpr int kPortRot = 27972; // (#3701) 27953-27971 taken
+constexpr int kPortRot = 27982; // (#3701) 27972 is net/craft-chests'
 // A frame at most every 1/60 s of wall time: scenarios step a fixed 1/60 s a frame as fast as the machine goes (thousands
 // a second headless), and a client sending an input a frame that fast is a flood the server kicks. A game is real time.
 void RealTime() {
@@ -44,27 +44,25 @@ struct State {
     DVec3 start{};                        // body-local: the spawn's feet (where the ride starts)
     int ride = 0, exitN = 0;              // steps sent so far: the ride's, the exit's (one a frame, as a game does)
     DVec3 spot{};                         // body-local: where the rider steps off
-    bool rot = false;
     double spin0 = 0.0;
 } S;
 }
 
 static void BuildRide(ScenarioDef& s, bool rotFrame) {
-    S.rot = rotFrame;
     s.tags = { "multiplayer", "net" };
     s.world = ScenarioWorld::Sandbox;
     if (rotFrame) { s.lod = 1.5; s.env = { { "RAYLIBGAME_FRAMES", "1" } }; } // (#3701) net/frames-walk's setup
     s.args = { "--host", rotFrame ? "saves/scenario-net-rider-pose-rotframe.sav" : "saves/scenario-net-rider-pose.sav", "--port", std::to_string(rotFrame ? kPortRot : kPort) };
     s.timeout = 120.0;
     s.realTime = true; // (#1972) the join is over real sockets
-    s.step("join as rider", 40.0, [](ScenarioCtx& c) {
+    s.step("join as rider", 40.0, [rotFrame](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
             Scenario_NotListening(c);
             S.skip = true; return true;
         }
-        if (S.cl.state == NetClient::State::Idle) NetClient_Connect(S.cl, TextFormat("127.0.0.1:%d", S.rot ? kPortRot : kPort), "rider");
+        if (S.cl.state == NetClient::State::Idle) NetClient_Connect(S.cl, TextFormat("127.0.0.1:%d", rotFrame ? kPortRot : kPort), "rider");
         RealTime(); NetClient_Update(S.cl);
         c.waitingFor("the client to join and get its state");
         if (S.cl.state != NetClient::State::Joined || !S.cl.haveOwn) return false;
@@ -73,7 +71,7 @@ static void BuildRide(ScenarioDef& s, bool rotFrame) {
         S.p = std::make_unique<Player>();
         S.p->spawnOn(c.world, *b, b->dirToWorld(Vector3Normalize(S.cl.own.local.toFloat())));
         S.p->applyNetState(c.world, NetClient_FromMsg(S.cl.own));
-        if (S.rot) { // (#3701) 5 m/s of surface speed at its radius, about Y (net/frames-walk)
+        if (rotFrame) { // (#3701) 5 m/s of surface speed at its radius, about Y (net/frames-walk)
             const double wDeg = 5.0 / (2.0 * 3.141592653589793 * (double)b->radius) * 360.0;
             b->spin = { 0.0f, (float)wDeg, 0.0f };
             S.spin0 = b->spinAngle[1]; // Planetoid::spinAngle is double[3], degrees
@@ -140,7 +138,7 @@ static void BuildRide(ScenarioDef& s, bool rotFrame) {
         if (have) c.lt("the host's rider is at the client's after the gap (m)", (sl - cl).length() * b->scale, 0.05);
         return true;
     });
-    s.step("the exit: no snap-back", 60.0, [](ScenarioCtx& c) {
+    s.step("the exit: no snap-back", 60.0, [rotFrame](ScenarioCtx& c) {
         if (S.skip) return true;
         Planetoid* b = Planetoid::findNet(S.cl.own.body);
         if (!b) { c.fail("the client's body is gone"); return true; }
@@ -166,7 +164,7 @@ static void BuildRide(ScenarioDef& s, bool rotFrame) {
             c.gt("the host's rider is not back at the boarding point (m; the exit spot is 20 m from it)", (sl - S.start).length() * b->scale, 10.0);
             c.lt("corrections over the whole ride (before #3701: one per state, the ride's length)", S.cl.corrections - S.correctionsAtStart, 0.5);
         }
-        if (S.rot) { // (#3701) the variant really spun
+        if (rotFrame) { // (#3701) the variant really spun
             c.check("the body spins about Y", b->spin.y > 0.0f);
             c.gt("the body turned during the ride (deg)", fabs(b->spinAngle[1] - S.spin0), 1e-6);
         }
