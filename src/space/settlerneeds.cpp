@@ -11,7 +11,8 @@ void SettlerNeeds_Tick(SettlerNeeds& n, const NeedsEnv& env, double dt, double d
     if (env.mealMet) n.hunger = 0.0;
     int unmet = 0;
     if (!env.bedMet) ++unmet;
-    if (!env.mealMet) ++unmet;
+    // mealMet marks the eating tick only. '>' because the caller feeds at hunger >= a day on the next tick.
+    if (n.hunger > dayLengthSeconds) ++unmet;
     if (!env.safeMet) ++unmet;
     if (!env.restMet) ++unmet;
     if (unmet > 0) n.mood -= kMoodDecayPerDay * unmet * dt / dayLengthSeconds;
@@ -69,6 +70,21 @@ TEST(SettlerNeeds, MoodRecoversAfterNeedsMet) {
     EXPECT_NEAR(n.mood, 0.65, 1e-9);
     EXPECT_DOUBLE_EQ(n.lowMoodFor, 0.0);
     EXPECT_FALSE(n.leaving);
+}
+
+TEST(SettlerNeeds, OneMealADayKeepsMoodFull) {
+    SettlerNeeds n{};
+    int meals = 0;
+    for (int i = 0; i < 350; ++i) {
+        const bool eats = n.hunger >= 100.0; // the Settlements_Tick rule
+        if (eats) ++meals;
+        SettlerNeeds_Tick(n, NeedsEnv{ true, eats, true, true }, 1.0, 100.0);
+        ASSERT_DOUBLE_EQ(n.mood, 1.0) << "tick " << i;
+    }
+    EXPECT_EQ(meals, 3);
+    // the food runs out: mood drops once a full day has passed since the last meal
+    for (int i = 0; i < 100; ++i) SettlerNeeds_Tick(n, NeedsEnv{ true, false, true, true }, 1.0, 100.0);
+    EXPECT_LT(n.mood, 1.0);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
