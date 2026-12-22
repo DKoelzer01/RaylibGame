@@ -64,6 +64,19 @@ SCENARIO("capture/giantoak") {
         }
         c.waitingFor(TextFormat("site %d built (%d jobs pending)", (int)at, Structures_JobsPending()));
         const bool built = c.body->plots && c.body->plots->plotFor(cand[at].at, 25.0f, false);
+        static double nextDiag = 0.0;
+        if (c.T >= nextDiag) {
+            nextDiag = c.T + 3.0;
+            const Vector3 me = c.body->toLocalD(player.position).toFloat();
+            size_t parts = 0; std::string near;
+            if (c.body->plots) for (auto& pl : c.body->plots->plots) {
+                parts += pl->parts.size();
+                near += TextFormat(" plot%u:%d parts@%.0fm", pl->id, (int)pl->parts.size(), Vector3Distance(pl->toBody({ 0, 0, 0 }), cand[at].at));
+            }
+            printf("diag: T=%.1f dist=%.1f alt=%.1f fly=%d near=%d built=%d sites=%d jobs=%d parts=%d skip='%s'%s\n", c.T, Vector3Distance(me, cand[at].at),
+                   Vector3Length(me) - Vector3Length(cand[at].at), (int)player.flyMode, player.nearest == c.body, (int)built, Structures_SitesBuilt(), Structures_JobsPending(), (int)parts, Structures_LastSkip(), near.c_str());
+            fflush(stdout);
+        }
         if (!built) {
             if (c.T - setAt > 20.0 && WorldIdle()) { c.note(TextFormat("candidate %d not built: %s", (int)at, Structures_LastSkip())); ++at; setAt = -1.0; }
             return false;
