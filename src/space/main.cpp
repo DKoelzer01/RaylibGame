@@ -1970,6 +1970,7 @@ int main(int argc, char** argv)
         gTomeUnlockRequest = [](const std::string& page) { NetClient_SendTomeUnlock(gJoin, page); }; // (#2592) and the team's tome pages
         // (#335) plants and farms are the server's: a fell, sowing, harvesting and tilling are requests
         gPlantRequest = [](Planetoid& b, uint64_t id) { NetClient_PlantAction(gJoin, 1, b.netId, id, Vector3{}, ""); };
+        gSaplingRequest = [](Planetoid& b, Vector3 ground) { NetClient_PlantAction(gJoin, 4, b.netId, 0, ground, ""); }; // (#5305)
         gFarmRequest = [](Planetoid& b, Vector3 ground, bool harvest, const std::string& seed) { NetClient_PlantAction(gJoin, harvest ? 3 : 2, b.netId, 0, ground, seed); };
         gFarmTillRequest = [](Planetoid& b, Vector3 ground, float radius) { // (#1085) a till is a terrain edit the server applies
             return NetClient_RequestEdit(gJoin, NetEditKind::Till, b, ground, ground, radius, "") != 0;
@@ -11086,6 +11087,7 @@ int main(int argc, char** argv)
                 }
             }
             if (benchStart >= 0.0 && t > benchWarmup) {
+                if (benchFrameTimes.empty() && Profiler_On()) Profiler_Reset(); // the session profile covers the timed window, not the loading
                 benchFrames++;
                 if (!benchCamLocalSet && benchBody0) { benchCamLocal0 = benchBody0->toLocalD(world.renderOrigin + world.camera.position); benchCamLocalSet = true; }
                 ++benchTimedFrames;
@@ -11603,7 +11605,9 @@ int main(int argc, char** argv)
             GpuTimer_Mark("w-sim-pre");                          // (benches: the fluid's own share below)
             {
             MAIN_BUDGET("fluids", 1.0);
-            Fluid::Update(world, simDt);                         // flowing water: commands in, a step job, meshes up
+            Fluid::Focus localFocus;                             // (#3757) this machine's player, for the far-skip
+            if (player.nearest) localFocus = { player.nearest->id, player.nearest->toLocalD(player.position) };
+            Fluid::Update(world, simDt, player.nearest ? &localFocus : nullptr); // flowing water: commands in, a step job, meshes up
             GpuTimer_Mark("fluid");                              // its GPU step dispatches and readback (#642 perf)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
@@ -14949,7 +14953,7 @@ int main(int argc, char** argv)
                 }
                 gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
                 gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr;
-                gPlantRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
+                gPlantRequest = nullptr; gSaplingRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }
             };
             if (benchLoadHold && gameState == 1) { // --test-load-hold (#901): the save loaded again as the pause menu's Load does
@@ -15389,6 +15393,7 @@ int main(int argc, char** argv)
         { PROFILE_SCOPE("frame cap"); FramePacer_Wait(); } // (#1583) the FPS cap's wait, apart from the swap (raylib's was inside EndDrawing)
         GpuTimer_Mark("frame cap");
         { PROFILE_SCOPE("frame fence"); FrameFence_EndFrame(); } // (task 939) headless EGL runs only: at most 2 frames in flight
+        { PROFILE_SCOPE("audio:block"); // (#4868) all the audio work after the swap and the frame cap
         // (#1239) the listener is the camera, in global coordinates; (#1238) audio v2: emitters, ducking, voices, gains
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts
@@ -15400,6 +15405,7 @@ int main(int argc, char** argv)
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
+        }
         PROFILE_FRAME();
     }
     Steam_Shutdown(); // (#323)

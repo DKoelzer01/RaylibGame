@@ -5,6 +5,7 @@
 #include "glcaps.h"
 #include "gpumem.h"
 #include "instancebatch.h"
+#include "profiler.h"
 #include "scene.h"
 
 #include "external/glad.h"
@@ -181,7 +182,7 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
         for (int k = 0; k < 4; ++k) { const int loc = GetShaderLocation(sh, names[k]); if (loc >= 0) glUniform1i(loc, units[k]); }
     }
     const art::Material plain;
-    int drawn = 0;
+    int drawn = 0, primDraws = 0;
     for (const Inst& in : b.insts) {
         GpuModel& g = *Gpu(in.model);
         if (!Visible(f, g, in.toRender)) continue;
@@ -227,6 +228,7 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
                 else { glEnable(GL_CULL_FACE); glFrontFace(mirrored ? GL_CW : GL_CCW); }
                 glBindVertexArray(p.vao);
                 glDrawElements(GL_TRIANGLES, p.indexCount, GL_UNSIGNED_INT, nullptr);
+                ++primDraws;
             }
         }
     }
@@ -234,6 +236,9 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
     glFrontFace(GL_CCW);
     glEnable(GL_CULL_FACE);
     glActiveTexture(GL_TEXTURE0);
+    // (#4846) per call: the lit flush, each depth cascade, or the viewmodel
+    Profiler_Counter(withMaterial ? "art lit instances" : "art depth instances", drawn);
+    Profiler_Counter(withMaterial ? "art lit prim draws" : "art depth prim draws", primDraws);
     return drawn;
 }
 
@@ -267,6 +272,7 @@ void ArtDraw_DrawDepth(const Matrix& viewProj) {
     if (queued.insts.empty()) return;
     LoadShaders();
     if (depth.shader.id == 0) return;
+    PROFILE_SCOPE("artdraw:depth"); // (#4846)
     rlDrawRenderBatchActive();
     rlEnableShader(depth.shader.id);
     DrawAll(queued, depth.shader, viewProj, false);
@@ -281,6 +287,7 @@ void ArtDraw_Flush(Scene& world) {
     if (queued.insts.empty()) return;
     LoadShaders();
     if (lit.shader.id == 0) { queued.insts.clear(); return; }
+    PROFILE_SCOPE("artdraw:lit"); // (#4846)
     rlDrawRenderBatchActive();
     const Matrix viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     InstanceBatch_BindLighting(world, lit.shader);

@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "animclock.h"
 #include "artdraw.h"
 #include "biomevariants.h"
 #include "envflag.h"
@@ -20,6 +21,7 @@
 #include "splatrender.h"
 #include "skycube.h"
 #include "skyphys.h"
+#include "startphases.h"
 #include "starmath.h"
 #include "terraingpu.h"
 #include "translucent.h"
@@ -150,13 +152,17 @@ bool HotShader::reloadIfChanged(bool force) {
     Shader s{};
     const double tc = GetTime();
     if (!cacheFile.empty()) s = ShaderFromProgram(ProgramCache_Load(cacheFile));
-    if (s.id != 0) LOG_DEBUG("Shader", "%s: cached binary in %.1f ms", fsPath.c_str(), (GetTime() - tc) * 1000.0); // (#2245)
+    if (s.id != 0) {
+        LOG_DEBUG("Shader", "%s: cached binary in %.1f ms", fsPath.c_str(), (GetTime() - tc) * 1000.0); // (#2245)
+        StartPhases::Accum("shaders-raster-warm", (GetTime() - tc) * 1000.0, "programs from the cache"); // (#2433)
+    }
     if (s.id == 0) {
         const double t0 = GetTime();
         LOG_DEBUG("Shader", "%s: compiling (vs %s)", fsPath.c_str(), vsPath.empty() ? "raylib default" : vsPath.c_str()); // (#2245) a hang shows which
         s = LoadShaderFromMemory(vsSrc.empty() ? nullptr : vsSrc.c_str(), fsSrc.empty() ? nullptr : fsSrc.c_str());
         const double ms = (GetTime() - t0) * 1000.0;
         LOG_DEBUG("Shader", "%s: compiled and linked in %.1f ms", fsPath.c_str(), ms);
+        StartPhases::Accum("shaders-raster-cold", ms, "raster compiles"); // (#2433)
         // a slow compile stalls its frame and every scenario's start (a cold driver cache)
         if (ms > 50.0) TraceLog(LOG_WARNING, "Shader %s: compiled and linked in %.0f ms", fsPath.c_str(), ms);
         if (!cacheFile.empty() && IsShaderValid(s) && s.id != rlGetShaderIdDefault()) ProgramCache_Save(cacheFile, s.id);
@@ -326,7 +332,10 @@ Scene::Scene(std::string name, bool isActive)
     // Skybox
     Mesh cube = GenMeshCube(1.0f, 1.0f, 1.0f);
     skybox = LoadModelFromMesh(cube);
-    skybox.materials[0].shader = LoadShader("resources/skybox.vs", "resources/skybox.fs");
+    {
+        const StartPhases::Timed timed("shaders-raster-cold", "raster compiles"); // (#2433)
+        skybox.materials[0].shader = LoadShader("resources/skybox.vs", "resources/skybox.fs");
+    }
     Shader& sky = skybox.materials[0].shader;
     const int kCubemapMap = MATERIAL_MAP_CUBEMAP, kZero = 0; // (not (int[1]){..}: g++ 12 on Linux rejects the address of a temporary array, #792)
     SetShaderValue(sky, GetShaderLocation(sky, "environmentMap"), &kCubemapMap, SHADER_UNIFORM_INT);
@@ -804,7 +813,7 @@ void Scene::drawScene(int gamestate) {
                     rlEnableShader(ts.id);
                     auto tdLocs = TreeDepth_Locs(ts, [](const Shader& s, const char* n) { return GetShaderLocation(s, n); });
                     rlSetUniformMatrix(tdLocs.viewProj, outMatrix);
-                    const float now = (float)fmod(GameClock(), 3600.0);
+                    const float now = WrappedClock(GameClock(), kSinClockPeriod);
                     rlSetUniform(tdLocs.time, &now, RL_SHADER_UNIFORM_FLOAT, 1);
             Wind_Bind(ts, renderOrigin, 10); // the wind field (#650)
                     RenderContext tctx = shadowCtx;
@@ -958,7 +967,7 @@ void Scene::drawScene(int gamestate) {
     { // (#1591) the game clock for the lava crust's pulse (looked up per shader: it hot-reloads)
         static unsigned int timeFor = 0; static int locTime = -1;
         if (timeFor != s.id) { timeFor = s.id; locTime = GetShaderLocation(s, "time"); }
-        const float now = (float)fmod(GameClock(), 3600.0);
+        const float now = WrappedClock(GameClock(), kSinClockPeriod);
         if (locTime >= 0) SetShaderValue(s, locTime, &now, SHADER_UNIFORM_FLOAT);
     }
     // Hemisphere ambient (#130): the local up at the camera, or zero (off: flat ambient; RAYLIBGAME_HEMI=0 for A/B).
@@ -1283,7 +1292,7 @@ void Scene::drawScene(int gamestate) {
             rlEnableShader(ts.id);
             const Matrix vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
             rlSetUniformMatrix(GetShaderLocation(ts, "matViewProj"), vp);
-            const float now = (float)fmod(GameClock(), 3600.0);
+            const float now = WrappedClock(GameClock(), kSinClockPeriod);
             const float shell[4] = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z,
                                      atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
             rlSetUniform(GetShaderLocation(ts, "sunDir"), &lightDirection, RL_SHADER_UNIFORM_VEC3, 1);
@@ -1366,7 +1375,7 @@ void Scene::drawScene(int gamestate) {
             rlEnableShader(gs.id);
             const Matrix vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
             rlSetUniformMatrix(GetShaderLocation(gs, "matViewProj"), vp);
-            const float now = (float)fmod(GameClock(), 3600.0);
+            const float now = WrappedClock(GameClock(), kSinClockPeriod);
             const float fadeEnd = kGrassDrawDistance;
             const float shell[4] = { atmosphere.centre.x, atmosphere.centre.y, atmosphere.centre.z,
                                      atmosphere.enabled && effFogDensity < 0.06f ? atmosphere.radius + atmosphere.hazeHeight : 0.0f };
@@ -1779,5 +1788,17 @@ TEST(WaterUniformGate, UnchangedValuesSkipTheUpload) {
     EXPECT_FALSE(UniformGateSet(f, 0.5f));
     EXPECT_TRUE(UniformGateSet(f, 0.25f));
     EXPECT_FLOAT_EQ(f, 0.25f);
+}
+
+TEST(StartPhases, TimedScopesAddUpInOnePhase) { // (#2433) the raster shader loads
+    StartPhases::Clear();
+    { const StartPhases::Timed a("shaders-raster-cold", "raster compiles"); }
+    { const StartPhases::Timed b("shaders-raster-cold", "raster compiles"); }
+    const std::vector<StartPhase> got = StartPhases::Snapshot();
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].count, 2);
+    EXPECT_EQ(got[0].detail, "2 raster compiles");
+    EXPECT_GE(got[0].ms, 0.0);
+    StartPhases::Clear();
 }
 #endif
