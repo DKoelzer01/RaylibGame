@@ -3,6 +3,7 @@
 #include "composed.h"
 #include "factory.h"
 #include "gameui.h"
+#include "machineact.h"
 #include "net.h"
 #include "playersession.h"
 #include "skills.h"
@@ -39,14 +40,14 @@ std::tuple<uint64_t, uint32_t, int> stateFor{ 0, 0, -1 };
 }
 
 bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown) {
-    if (gNetRole == NetRole::Client) return false; // joined: the host's factory is not ours to forge on (slice 4); the old strike stays
     Factory::SetSmithingSkillCap(ForgePlay_SkillCap(Skills_Level(LocalSession().skills, "smithing")));
     Factory::ForgeSessionView v;
     if (!Factory::ForgeSession(body, plot, part, v)) return false;
     const auto key = std::make_tuple(body, plot, part);
     if (key != stateFor) { state = ForgePlayState{}; stateFor = key; }
     if (IsKeyPressed(KEY_INSERT)) {
-        Factory::SetQuickForge(body, plot, part, !v.quick);
+        if (gForgeRequest && Factory::Remote()) gForgeRequest(body, plot, part, v.quick ? 4 : 3, 0, 0, 0, 0, 0); // (#1613 slice 4) joined: the host switches it (the HUD follows its state)
+        else Factory::SetQuickForge(body, plot, part, !v.quick);
         GameUI_Toast(v.quick ? "Quick forge off: strike it yourself" : TextFormat("Quick forge on: one strike makes it at %d%%", Forge_QuickQuality()));
         return false;
     }
@@ -58,19 +59,21 @@ bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, b
     if (IsKeyPressed(KEY_KP_6)) ForgePlay_Step(state, 1, 0);
     if (IsKeyPressed(KEY_PAGE_UP)) ForgePlay_CycleStroke(state, -1);
     if (IsKeyPressed(KEY_PAGE_DOWN)) ForgePlay_CycleStroke(state, 1);
-    if (IsKeyPressed(KEY_END) && Factory::ForgeFinish(body, plot, part)) GameUI_Toast("The piece is done");
+    if (IsKeyPressed(KEY_END)) {
+        if (gForgeRequest && Factory::Remote()) { if (!v.finished) { gForgeRequest(body, plot, part, 2, 0, 0, 0, 0, 0); GameUI_Toast("The piece is done"); } } // (#1613 slice 4) joined: the host scores it
+        else if (Factory::ForgeFinish(body, plot, part)) GameUI_Toast("The piece is done");
+    }
     if (rmbPressed) {
         bool played = false;
         const AnvilStrike r = BuildTool_StrokeAnvil(body, plot, part, ForgePlay_MakeMove(state), &played);
         if (r == AnvilStrike::NoHammer) GameUI_Toast("Hammering needs a smith's hammer in hand (craft one: Tab)");
         else if (r == AnvilStrike::TooWeak) GameUI_Toast("This metal needs a better hammer");
-        else if (played && gSkillEvent) gSkillEvent("forge_stroke", 1.0, Vector3{}); // Smithing XP, per stroke
+        else if (played && gSkillEvent && !Factory::Remote()) gSkillEvent("forge_stroke", 1.0, Vector3{}); // Smithing XP, per stroke
     }
     return rmbDown || rmbPressed; // the click is the stroke's, not the old hold-RMB strike's (#1716)
 }
 
 void ForgePlay_Draw(uint64_t body, uint32_t plot, int part) {
-    if (gNetRole == NetRole::Client) return;
     Factory::ForgeSessionView v;
     if (!Factory::ForgeSession(body, plot, part, v) || !v.pattern) return;
     constexpr int cell = kHudCell;

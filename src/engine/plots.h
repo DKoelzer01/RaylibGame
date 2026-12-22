@@ -98,6 +98,8 @@ enum class PartType : uint8_t {
     Brace,   // (#3244 P4) diagonal board in a 2 x 2 (x,y) box, 1 cell deep (z), material shape
     Board,   // (#3244) thin board, 1/8 cell thick: shutter, sill, trapdoor; will convert to microblocks (#3405)
     LaunchPad,                                                         // (#4326) launch pad: one flat cell; Part::material unused (0)
+    StationHabitat, StationStorage, StationPower,                      // (#1275) sealed 1 m station module cubes (data only so far, like Cabin)
+    DockingPort,                                                       // (#1275) one cell; Part::material bit 0: 1 = open dock socket, 0 = sealed cap (marker only, no logic yet)
     Count
 };
 inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController && t <= PartType::MbHatch; }
@@ -439,6 +441,12 @@ PlotStats& Plot_Stats();
 Vector3 PlotSectionCentre(Int3 key);
 constexpr float kPlotSectionRadiusM = 6.9282f; // half the diagonal of an 8 m cube
 bool PlotSphereInFrustum(const Frustum* f, Vector3 centre, float radius);
+
+// (#4876 step 1) Sub-plot regions: a region is a kRegionSections^3 group of sections (4x4x4 = 64 cells = 32 m).
+// Region keys are Int3 on the section grid, floor-divided by kRegionSections (negatives down). Derived data only.
+constexpr int kRegionSections = 4;   // sections per region edge
+Int3 Plot_RegionOf(Int3 sectionKey); // region of a section key: floor-divide each axis by kRegionSections
+Int3 Plot_RegionOfCell(Int3 cell);   // region of a cell: Plot_RegionOf of its section (kSectionCells = 16)
 
 bool PartsProbe_On(); // (#3564) cached after the first call (#4862)
 void PartsProbe_Refresh(); // (#4862) re-read RAYLIBGAME_PARTS_PROBE; for tests that change it mid-process

@@ -11,6 +11,7 @@
 #include "questtree.h"
 #include "weather.h"
 #include "rocket.h"
+#include "structures.h" // (#1692) map_fragment
 #include "station.h"
 #include "inventory.h"
 #include "player.h"
@@ -32,6 +33,7 @@
 #include "terraintool.h"
 #include "plots.h"
 #include "menus.h" // (#575) settings.showVitals
+#include <fstream>
 
 #include <algorithm>
 #include <cmath>
@@ -843,7 +845,7 @@ void Objectives_DrawHUD() {
     layout(true);
 }
 
-bool Survival_IsUsable(const std::string& id) { return id == "oxygen_canister" || id == "power_cell" || id == "repair_kit" || Survival_IsFood(id) || MagicDiscovery_IsPage(id) || Potion_IsPotion(id) || !ResearchNote_NodeFor(id).empty(); } // (#1254) potions (#1614) research notes
+bool Survival_IsUsable(const std::string& id) { return id == "oxygen_canister" || id == "power_cell" || id == "repair_kit" || id == "map_fragment" || Survival_IsFood(id) || MagicDiscovery_IsPage(id) || Potion_IsPotion(id) || !ResearchNote_NodeFor(id).empty(); } // (#1254) potions (#1614) research notes; (#1692) the map fragment
 
 // #337: using an item - the local player's (a client process asks the server instead: its inventory and vitals are the
 // server's; nothing changes here until the server's deltas come back), or a remote player's on a server (local false: no
@@ -855,6 +857,7 @@ bool Survival_UseItem(const std::string& id) {
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local) {
     if (MagicDiscovery_IsPage(id)) return local && MagicDiscovery_ReadPage(); // (#1250) the First Sight page: read it (a server's players: with the magic multiplayer step)
     if (Potion_IsPotion(id)) return local && Potion_UseLocal(id); // (#1254) drink it (a server's players: with the magic multiplayer step)
+    if (id == "map_fragment") return local && Structures_ReadFragment(); // (#1692) a reusable pointer: the fragment is NOT consumed (a server's players: with the multiplayer step, as #1250)
     const std::string noteNode = ResearchNote_NodeFor(id); // (#1614) a research note names its node
     if (!noteNode.empty()) {
         if (!local) return false; // a server's remote player: the team grant is the UseItem case's (#1614)
@@ -937,6 +940,15 @@ TEST(Survival, VitalsHiddenByTheirSetting) {
     EXPECT_FALSE(Survival_VitalsShown()) << "the Interface tab's toggle hides the vitals bars";
     settings.showVitals = true;
     EXPECT_TRUE(Survival_VitalsShown());
+}
+
+// (#1692) The map fragment is usable and reading it does not consume it.
+TEST(Survival, MapFragmentUsableAndNotConsumed) {
+    ASSERT_TRUE(Survival_IsUsable("map_fragment")) << "right-click must reach Survival_UseItem";
+    SurvivalState s; Inventory inv; SuitStats st;
+    inv.add("map_fragment", 1);
+    EXPECT_FALSE(Survival_UseItemFor("map_fragment", s, inv, st, true)) << "no world in a unit test: nothing to reveal";
+    EXPECT_EQ(inv.count("map_fragment"), 1) << "the fragment is a reusable pointer: not consumed";
 }
 
 TEST(Survival, TheFeltTemperatureEasesAndItsBandDoesNotFlickerAtTheEdge) {
@@ -1189,5 +1201,22 @@ TEST(Survival, Tier0TaskTextNamesCraftableIds) {
     EXPECT_EQ(tiers[0].tasks[6].target, "fired_crucible");
     EXPECT_NE(tiers[0].tasks[6].text.find("crucible_mold"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
     EXPECT_NE(tiers[0].tasks[6].text.find("fired_crucible"), std::string::npos) << "the tier-0 crucible task text: " << tiers[0].tasks[6].text;
+}
+
+// (#1614) The motor blueprint item exists, and the rare loot tables (ruin caches, dungeons) yield it.
+TEST(Survival, TheMotorBlueprintIsARareLootFind) {
+    UnitTest::EnsureItemDB();
+    ASSERT_NE(itemDB.find("blueprint_lv_motor"), nullptr) << "missing from resources/data/items.txt";
+    std::ifstream loot("resources/data/loot.txt");
+    ASSERT_TRUE(loot.is_open());
+    std::string line; bool inRare = false, inDungeon = false;
+    while (std::getline(loot, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        if (line.find("blueprint_lv_motor") == std::string::npos) continue;
+        if (line.rfind("ruin_rare", 0) == 0) inRare = true;
+        if (line.rfind("dungeon_rare", 0) == 0) inDungeon = true;
+    }
+    EXPECT_TRUE(inRare) << "blueprint_lv_motor is not in the ruin_rare loot table";
+    EXPECT_TRUE(inDungeon) << "blueprint_lv_motor is not in the dungeon_rare loot table";
 }
 #endif

@@ -71,6 +71,7 @@
 #include <sstream>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <tuple>
@@ -1189,6 +1190,19 @@ bool Animals_StaggerNet(uint64_t netId, float seconds) { // (#3433) a joined pla
     return true;
 }
 
+void Animals_BumpCaution(Scene& world, uint64_t netId, float seconds) { // (#3799) forbidden magic: witnesses of a cast grow wary
+    (void)world; // only the flee timer rises: no scene state, no new fields, no save change
+    if (seconds <= 0.0f) return;
+    const int i = Animals_FindNet(netId);
+    if (i < 0) return;
+    animals[i].fleeTimer = std::max(animals[i].fleeTimer, seconds);
+}
+
+float Animals_FleeTimerOf(uint64_t netId) { // (#3799 tests)
+    const int i = Animals_FindNet(netId);
+    return i < 0 ? -1.0f : animals[i].fleeTimer;
+}
+
 bool Animals_Feed(int i) {
     if (i < 0 || i >= (int)animals.size()) return false;
     Animal& a = animals[i];
@@ -1696,7 +1710,13 @@ float Animals_CaveSiteLight(const Planetoid& body, Vector3 floor, Vector3 up, bo
 void Animals_CaveSpawnNow() { lastCaveSpawn = -1e9; }
 void Animals_ResetCaveSpawns() { spawnChunks.clear(); caveSpawned = 0; caveSites = 0; lastCaveSpawn = -1e9; }
 
+static bool AnimalsFrozen() { // (#4268) RAYLIBGAME_ANIMALS=0: the static-look scenarios need no animals moving
+    const char* e = getenv("RAYLIBGAME_ANIMALS");
+    return e && e[0] == '0';
+}
+
 void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
+    if (AnimalsFrozen()) return; // (#4268) frozen scene: no animals at all
     const auto t0 = std::chrono::steady_clock::now();
     simClock += dt; // the attack wind-up and the bite cooldown run on it (#165): tests step animals many times a frame
     LoadSpecies();
@@ -3821,6 +3841,22 @@ TEST(AnimalPoise, StaggerNetResistersNeedThreeParries) { // (#3686) a flagged sp
     EXPECT_TRUE(Poise_Staggered(animals[1].poise));
     animals.clear();
 }
+TEST(Animals, BumpCautionRaisesFleeTimerAndIgnoresUnknown) { // (#3799)
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0) << "species data not loaded";
+    animals.clear();
+    Animal a; a.species = thorn; a.netId = 8901; a.fleeTimer = 1.0f; animals.push_back(a);
+    Scene& world = UnitTest::FieldOnlyScene(); // passed through, never used
+    Animals_BumpCaution(world, 8901, 20.0f);
+    EXPECT_FLOAT_EQ(Animals_FleeTimerOf(8901), 20.0f);
+    Animals_BumpCaution(world, 8901, 5.0f);
+    EXPECT_FLOAT_EQ(animals[0].fleeTimer, 20.0f) << "a shorter bump never lowers it";
+    Animals_BumpCaution(world, 0x7FFF000000000000ull, 20.0f); // unknown: no-op, no crash
+    Animals_BumpCaution(world, 8901, -1.0f);                  // non-positive: no-op
+    EXPECT_FLOAT_EQ(animals[0].fleeTimer, 20.0f);
+    animals.clear();
+}
 TEST(AnimalLagCompensation, AHitCountsWhereTheAnimalWasWithinTheRewind) { // (#1108)
     // A deer fleeing at 6 m/s along x, its trail a sample every sim step (60 Hz) for 0.3 s; the hunter stands at x = -4.4,
     // 4.4 m behind where the deer was 0.15 s ago, 5.3 m from where it is now (out of the 4.5 m reach).
@@ -4801,6 +4837,23 @@ TEST(AnimalPath, WrappersForwardToTheSearch) { // (#3776)
     EXPECT_EQ(Animals_PathPlanCount(), before + 1);
     EXPECT_FALSE(route.empty()); // 10 m route found on flat ground
 }
+
+TEST(AnimalsStaticLook, EnvSwitchFreezesUpdate) { // (#4268)
+    auto setV = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_ANIMALS", v); // an empty value removes it
+#else
+        setenv("RAYLIBGAME_ANIMALS", v, 1);
+#endif
+    };
+    setV("0"); EXPECT_TRUE(AnimalsFrozen());
+    setV("1"); EXPECT_FALSE(AnimalsFrozen());
+    setV("");  EXPECT_FALSE(AnimalsFrozen()); // empty = unset = default
+#ifndef _WIN32
+    unsetenv("RAYLIBGAME_ANIMALS"); EXPECT_FALSE(AnimalsFrozen());
+#endif
+}
+
 // (#3758) The last hit's damage defaults to zero and round-trips an assignment.
 TEST(DealtDamage, FieldDefaultsToZero) {
     SurvivalState sv;

@@ -153,7 +153,8 @@ SCENARIO("adventure/ruin-cache") {
         c.eq("the charge spent once", spends, 1);
         // (#2072 slice 2) What it holds is caches.txt's roll (unit-tested: Caches.*); a small cache holds 2 rewards plus its gear line.
         c.eq("a small cache's 2 rewards plus its gear line", (int)RuinCache_LastResult().size(), 3);
-        c.check("the gear line", RuinCache_LastResult().back() == "Rare stone sword", RuinCache_LastResult().back());
+        c.check("the gear line", !RuinCache_LastResult().empty() && RuinCache_LastResult().back() == "Rare stone sword",
+                RuinCache_LastResult().empty() ? std::string("(no result lines)") : RuinCache_LastResult().back());
         c.eq("one sword copy in the bag", inventory.countInstances("weapon_sword"), 1);
         for (const InvSlot& sl : inventory.grid())
             if (sl.id == "weapon_sword" && sl.hasData()) {

@@ -1,10 +1,9 @@
 #!/bin/bash
 # busybox (w64devkit on PATH) is not bash: re-run under Git's bash (#1477)
 if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe" "/c/Program Files/Git/bin/bash.exe" "/usr/bin/bash"; do [ -x "$b" ] && exec "$b" "$0" "$@"; done; echo "needs bash" >&2; exit 2; fi
-# Build and test on deweyserver instead of this PC (user 2026-11-22): for compiling and headless checks while the user
-# playtests, or whenever this PC should stay free. Pushes the current commit (HEAD, not the work tree's uncommitted
-# changes) to a scratch ref, then deweyserver builds it (Linux headless,
-# no GNS, its own ccache) and runs the command there with $GAME / $TESTS set. Nothing runs on this PC.
+# Run the local sandbox ($HOME/rg-sandbox/rb.sh) when that file exists and is executable, otherwise ssh to devbox
+# (#5172). Pushes the current commit (HEAD, not the work tree's uncommitted changes) to a scratch ref, then builds it
+# (Linux headless, its own ccache) and runs the command with $GAME / $TESTS set. Nothing runs on this PC unless local.
 #
 #   tools/sandbox.sh                          build only (compile errors + warning count)
 #   tools/sandbox.sh '$TESTS --gtest_brief=1'                     unit tests
@@ -26,13 +25,18 @@ git push -q origin "HEAD:$ref" 2>&1 | grep -v '^remote:'
 git ls-remote --exit-code origin "$ref" > /dev/null || { echo "sandbox: push of ${sha:0:8} to $ref failed"; exit 2; }
 trap 'git push -q origin ":$ref" 2>&1 | grep -v "^remote:"' EXIT
 trap 'exit 130' INT TERM # (a timeout's TERM too: the EXIT trap still deletes the ref)
-ssh="C:/Windows/System32/OpenSSH/ssh.exe"; [ -x "$ssh" ] || ssh=ssh
 # (#1769) Linked shader programs in the sandbox's persistent /cache (the job's work tree is cleaned each time): ~16 s of
 # compiles per game process otherwise. A command can still set RAYLIBGAME_SHADER_CACHE itself (0: a cold start).
 q=${1:-}; [ -n "$q" ] && q="export RAYLIBGAME_SHADER_CACHE=\${RAYLIBGAME_SHADER_CACHE:-/cache/shaders}; $q"
-# the command goes to the server as one argument, single-quoted for its shell
-q=${q//\'/\'\\\'\'}
 # (#2345) SANDBOX_GNS=1: build with GameNetworkingSockets, so the net scenarios run instead of SKIP (own build folder; the
 # first build also builds GNS and OpenSSL, ~10 min more). Default: no GNS.
 gns=""; [ "${SANDBOX_GNS:-0}" = 1 ] && gns="--gns "
-"$ssh" deweyserver "~/rg-sandbox/rb.sh '$ref' ${gns}-- '$q'"
+# (#5172) Local sandbox when it exists, else ssh to devbox. The local call passes the UNescaped command as one argument;
+# the ssh path single-quotes it for the remote shell.
+if [ -x "$HOME/rg-sandbox/rb.sh" ]; then
+  "$HOME/rg-sandbox/rb.sh" "$ref" ${gns}-- "$q"
+else
+  q=${q//\'/\'\\\'\'}
+  ssh="C:/Windows/System32/OpenSSH/ssh.exe"; [ -x "$ssh" ] || ssh=ssh
+  "$ssh" devbox "~/rg-sandbox/rb.sh '$ref' ${gns}-- '$q'"
+fi
