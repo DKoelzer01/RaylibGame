@@ -8,7 +8,7 @@ sources: [src/engine/plots.h:PartType, src/engine/plots.cpp:kPartSaveNames, src/
 paths: [src/engine/plots.h, src/engine/plots.cpp, src/engine/netproto.h, tools/ci/protocol_reservations.txt, src/space/stationvolumes.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 2b63374d Space cards p2-3893-batch6
+verified: 2026-12-22 dd25b264 kbpilot-s2
 status: reviewed
 ---
 What the Hatch and Airlock (#1275, PR #2790) touched, in the order to do it. A part type is a manual change over
@@ -31,16 +31,18 @@ several files with a protocol number: not a code_worker chunk.
 4. **`src/engine/netproto.h`:** set `kNetProtocol` to the reserved number and add a line to its history comment.
 5. **Data:** the item in `resources/data/items.txt`, its recipe in `recipes.txt` (mark a guessed cost `GUESS`); a
    rocket part also gets its mass line in `ship_parts.txt` (`space.rocket-stats`).
-6. **Behaviour:** for a station part decide whether it holds air: a part whose shape fills its cell seals unless it
-   is listed in `PartPassesAir` (`space.station-air`). A part the player clicks is added to the build tool's
+6. **Behaviour:** for a station part decide whether it holds air (`Station_FindRooms`, stationvolumes.h): a part seals
+   when its shape fills its cell, or when it is a shut door (the `door` test there: `HatchShut`, a solid gate; a thin
+   board), and it is not in `PartPassesAir` and not destroyed (`space.station-air`). A new door must be added to the
+   `door` test. A part the player clicks is added to the build tool's
    interactable test (buildtool.cpp) and, for joined players, gets a machine action (machineact.h).
 7. **Art:** the part draws as its plot-mesh shape until Art supplies a model (`model part:<item>` in
    `resources/data/models.txt`). Ask Art; do not wait for it.
 8. **Tests:** a unit test beside the code (the hatch: `DungeonEdits.HatchTogglesOpenAndShutAndTheClientFollows`,
    `StationRooms.AShutHatchHoldsAirAnOpenOneLeaks`) and a scenario (`space/station-hatch`).
 
-Check: hosted CI builds both platforms and runs the static checks; the join tests on the runner catch a protocol
-slip.
+Check: hosted CI builds both platforms and runs the static checks. Static check 6 only verifies that the current
+`kNetProtocol` is reserved: nothing flags a new part type added without a bump, so check step 4 by hand.
 
 Do not: insert the value in the middle; reuse another type's `material` meaning without writing it in plots.h;
 skip the reservation because "only a part was added".

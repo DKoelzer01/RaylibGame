@@ -161,7 +161,7 @@ struct StructStyleGridOverride {
 int SpUnit(const StructPlan& p); // cells per bu of p's culture's style; 2 if none
 PartType SpUnitPart(int u);      // u == 1 -> PartType::Cube, else PartType::Block
 void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out); // (#3244 E9) appends roof parts (role Roof) on each volume
-void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D1) 1-cell Slope eaves (role Roof) outside the pitched roofs
+void StructPlan_EavesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D1) eaves (role Roof), overhang cells deep, outside the pitched roofs
 void StructPlan_VergesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 P6) slope rows carried one cell past the gable ends
 void StructPlan_FeaturesV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, SpBuilt& out); // (#3244 D4) chimney / smokestack from p.features (role Column)
 // (#3244 P0) Relief infrastructure: the steps, plinths and posts around a building, run between props and wear.

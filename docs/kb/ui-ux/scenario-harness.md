@@ -8,31 +8,25 @@ sources: [src/space/scenario.h, src/space/scenario.cpp:Scenario_PrepareArgs, "do
 paths: [src/space/scenario.h, src/space/scenario.cpp, tests/scenarios]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 2b63374d kb-uiux-open-cards-3893c
+verified: 2026-12-22 24aa82a6 kb-factcheck-water-3893
 status: reviewed
 ---
-A scenario is a named test that runs inside the real game. Files live in `tests/scenarios/<area>_<name>.cpp`; each has one or more `SCENARIO("area/name") { ... }` blocks (macro in `src/space/scenario.h`) that fill a `ScenarioDef s`.
+A scenario is a named test that runs inside the real game. Files live in `tests/scenarios/*.cpp`; each `SCENARIO("area/name") { ... }` block (`src/space/scenario.h`) fills a `ScenarioDef s`.
 
-**ScenarioDef fields (defaults):** `tags`, `world = ScenarioWorld::Sandbox` (or `Planet`), `seed = 42`, `timeout = 180.0` wall seconds (loading excluded), `args`, `env`, `record = true`, `needsPlanetField = true`, `needsWorld = true`, `expectNoClip`, `realTime`, `needsRender`, `lod = 0.0`, `loading` (a function run on the loading screen), and steps added with `s.step("name", deadlineSeconds, [](ScenarioCtx& c) { ...; return done; })` (default deadline 60.0 sim seconds). `legacyFlag`, `legacyDrives`, `shots` and `shotTolerance = 3.0` belong to old flag-driven benches wrapped as scenarios: do not use them in new ones.
+**ScenarioDef (defaults):** `tags`, `world = Sandbox` (or `Planet`), `seed = 42`, `timeout = 180.0` (seconds of sim time, not counting world work), `args`, `env`, `record = true`, `needsPlanetField = true`, `needsWorld = true`, `expectNoClip`, `realTime`, `needsRender`, `lod = 0.0`, `loading`; steps via `s.step(name, deadline, fn)` (the step is done when `fn(ScenarioCtx&)` returns true). `env` overwrites values set outside.
 
-**ScenarioCtx:** `c.world`, `c.body` (`world.objects[0]`), `c.field`, `c.t` (sim seconds in this step), `c.T` (since the scenario began), `c.frame`, `c.stepIndex`, `c.clock` (what the step deadline counts: sim time outside streaming and waits), `c.wall` (needs a `wall-clock:` comment). Checks: `c.check(name, ok, detail)`, `c.eq(name, v, want, tol)`, `c.near`, `c.lt`, `c.gt`, `c.between`, `c.timingLt`, `c.metric`, `c.note`, `c.fail`, `c.waitingFor`, `c.waitingForWall`, `c.shot(name, tolerancePct)` (320x180 compare against a baseline on the share), `c.hashState(label, subsystems)` (golden hashes in `tests/scenarios/golden_hashes.txt`), subsystems `"factory"`, `"edits"`, `"water"`; `c.camera(eye, target, up)` in body-local coordinates, `c.spawnDirLocal()`, `c.cue`, `c.grab`.
+**ScenarioCtx:** `world`, `body` (`world.objects[0]`), `field`, `t` / `T` (sim seconds in the step / scenario), `clock` (what deadlines count), `wall`, `frame`, `stepIndex`. Checks and helpers: `check`, `eq`, `near`, `lt`, `gt`, `between`, `timingLt`, `metric`, `note`, `fail`, `waitingFor`, `waitingForWall`, `shot` (320x180 compare with a baseline), `hashState` (`"factory"`, `"edits"`, `"water"` against `tests/scenarios/golden_hashes.txt`), `camera`, `spawnDirLocal`, `cue`, `grab`.
 
-**Check vs fail:** `c.check(name, ok, detail)` records the verdict and returns it - it does not stop the step; a step returning true after a failed check lets later steps run (the scenario still ends FAIL and names the failed check). `c.fail(reason)` ends the scenario now with FAIL (src/space/scenario.h): use it, not a bare `return`, when a step must not continue.
+**Check vs fail:** `c.check` records and returns the verdict without stopping the step; the scenario still ends FAIL. `c.fail(reason)` ends it at once.
 
-**Run:** `game.exe --scenario NAME`. `Scenario_PrepareArgs` rewrites the command line (`--bench 0.1`, fixed dt, seed 42, 960x540 window, lockstep fluids, a recording unless `--scenario-no-record`; details in `ui-ux.switch-scenario-env-and-flags`). Results go to `<out>/<name>/results.json`. The process exit code is 0 for PASS and 1 otherwise (`Scenario_Shutdown`, #2137).
+**Run:** `game.exe --scenario NAME`. `Scenario_PrepareArgs` rewrites the command line (`ui-ux.switch-scenario-env-and-flags`). Results: `<out>/<name>/results.json`. Exit code 0 for PASS or SKIP, else 1.
 
-**Hooks called by main.cpp:** `Scenario_PrepareArgs`, `Scenario_Setup`, `Scenario_Frame`, `Scenario_Loading`, `Scenario_Shutdown`, `Scenario_Active`.
+**Loading timeouts (`main.cpp`, wall clock):** 120 s in a scenario (GUESS); outside, 20 s or 90 s preparing a spawn, scaled up under a low CPU-thread cap. `RAYLIBGAME_LOAD_TIMEOUT_S` overrides all. A timeout is noted and counted (`Scenario_LoadTimedOut`); only a `perf/` or `soak/` scenario's PASS becomes FAIL.
 
-**Loading timeouts (#2436, #2586; `main.cpp`, wall clock):** a loading screen in a scenario may take 120 s (GUESS); outside scenarios 20 s, or 90 s while preparing a spawn. `RAYLIBGAME_LOAD_TIMEOUT_S` overrides all three. A timeout fails the run through `Scenario_LoadTimedOut`.
+**Watchdog and wall backstop:** a thread in `scenario.cpp` ends the run with TIMEOUT (`_Exit(3)`) when the main loop stops for max(120 s, `timeout` x `WallFactor()`). `WallFactor()` is `RAYLIBGAME_SCENARIO_WALL_X` (min 1), default 4. A run also ends TIMEOUT when wall time since the world was ready passes `timeout` x `WallFactor()`; the reason then gives the sim seconds reached. `RunMany` kills a child after that product plus 240 s.
 
-**Watchdog and wall backstops (#1422, #1054):** a thread in `scenario.cpp` ends the run with TIMEOUT (`_Exit(3)`) when no frame arrives for max(120 s, `timeout` x `WallFactor()`, default 4). It is the only harness thread; `c.note` takes its mutex. `WallFactor()` is the fixed `RAYLIBGAME_SCENARIO_WALL_X` env (min 1) or the built-in default - never measured. The same factor is the in-run wall backstop: a run whose wall time since the first step passes `timeout` x `WallFactor()` ends TIMEOUT ("the run stopped advancing" when the sim clock barely moved), and `RunMany`'s parent kill limit is `timeout` x `WallFactor()` plus a fixed allowance. Under CPU starvation the sim clock stalls: a loaded box turns long scenarios into TIMEOUT/ERROR wreckage, not slow passes, so a TIMEOUT alone is not a regression - read the sim-vs-wall seconds in the reason.
+**A mid-run death leaves RUNNING:** the child writes verdict RUNNING at start. `RunMany` synthesizes TIMEOUT or ERROR only when results.json is missing or empty.
 
-**A mid-run death leaves results.json at RUNNING:** the child writes verdict RUNNING at start (a crash leaves the file behind). `RunMany` synthesizes TIMEOUT or ERROR only when the file is missing or empty - a RUNNING file left by a killed child is never overwritten, so "N still RUNNING" counts every mid-run death (killed, OOM, crashed) and the real verdict is lost.
+**No-render:** with `RAYLIBGAME_SCENARIO_NO_RENDER=1` and no recording, a scenario without pictures draws nothing and `c.shot` fails. `needsRender`, `legacyDrives`, tag `visual` and `visual/`, `light/`, `perf/` names still draw.
 
-**No-render (#2130):** with `RAYLIBGAME_SCENARIO_NO_RENDER=1` and no recording the game draws nothing; `c.shot` fails there, so set `s.needsRender = true` for a scenario that needs pictures (`visual/`, `light/`, `perf/` count as set). The runner uses no-render for its headless parts.
-
-**Globals:** `gScenarioInput` (the game takes gameplay input during a bench run while set), `gScenarioCamera`.
-
-**Where they run:** the runner (every scenario exactly once, by tag) and the sandbox; this PC only for rendering or feel. Lists in `tools/ci/`: owners, map from changed files to scenarios, known failures, nightly-only. See `ui-ux.recipe-write-a-scenario`, `ui-ux.gotcha-sim-deadline-vs-wall-work`, `water.test-map-where-tests-run`.
-
-Unit tests of the harness: `ScenarioVerdict.FailedChecksAreNamed`, `Scenario.ReplaceFileOverwrites`; scenarios `harness/exit-code`, `harness/load-timeout`, `harness/held-deadline` (`ui-ux.test-map-harness-audio`).
+**Where they run:** the runner and the sandbox. Each scenario is in exactly one of the workflow's four tag lists unless it has a local-only tag (static check 5). Lists in `tools/ci/`: `scenario_owners.txt`, `scenario_map.txt`, `known_failures.txt`, `nightly_scenarios.txt`. See `ui-ux.recipe-write-a-scenario`.
