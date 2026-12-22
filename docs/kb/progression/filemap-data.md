@@ -8,14 +8,14 @@ sources: [resources/data/machines.txt, resources/data/machine_recipes.txt, resou
 paths: [resources/data/machines.txt, resources/data/machine_recipes.txt, resources/data/recipes.txt, resources/data/items.txt, resources/data/support.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 75a02bd6 p2-3893-batch2
+verified: 2026-12-22 42c3d624 kb-review-set-A
 status: reviewed
 ---
 All in `resources/data/`. Formats are quoted from each file's header comment. `#` starts a comment.
 
 | file | one line is |
 |---|---|
-| `items.txt` | `id \| display name \| kind (tool, block, or a number: a resource) \| colour r,g,b \| description` |
+| `items.txt` | `id \| display name \| kind (tool or 1 = a tool, block, anything else = a resource) \| colour r,g,b \| description` |
 | `recipes.txt` | hand recipe: `output count = input count, input count ...` (`any_stone`, `any_planks` groups exist) |
 | `machine_recipes.txt` | `machine \| outputs \| inputs \| ticks \| EU per tick \| [tier or alt <id>]` |
 | `machines.txt` | `part \| volts \| power \| EU per tick produced \| fuels \| water \| ports`; `fuel <item> <ticks>` |

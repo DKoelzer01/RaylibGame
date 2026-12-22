@@ -21,7 +21,7 @@ Every message is one GNS message: one byte id (`enum class NetMsg : uint8_t`) fo
 
 **Version:** `constexpr uint32_t kNetProtocol = 88;` with a history comment naming every number (84 FocusEdit/FocusSlot #2595, 87 CastRequest/CastResult/SpellFx #2597, 88 the hatch part type #1275). It changes whenever any message's layout or a replicated id space (part types) changes; `Hello` refuses a mismatch (`NetReject::Protocol`). See `ui-ux.invariant-protocol-bump-reservation`.
 
-**Bounds in the header:** `kInputRedundancy = 4`, `kNetMachineActionMax = 18`, `kMaxTomePageId = 32`, `kMaxTomePages = 128`, `kMaxFocusItemId = 32`, `kMaxFocusProgram = 400`, `kFocusSlots = 6`.
+**Bounds in the header:** `kInputRedundancy = 4`, `kNetMachineActionMax = 19`, `kMaxTomePageId = 32`, `kMaxTomePages = 128`, `kMaxFocusItemId = 32`, `kMaxFocusProgram = 400`, `kFocusSlots = 6`.
 
 **Tests:** `game.exe --test-netproto` (`NetProto_Test`, no window) and unit tests `NetProto.*` (`ui-ux.test-map-net`).
 

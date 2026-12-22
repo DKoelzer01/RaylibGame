@@ -8,7 +8,7 @@ sources: [src/engine/factory.cpp, docs/notes/testing.md]
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 b5066816 kb-layout-core-3893i-p1
+verified: 2026-12-22 42c3d624 kb-review-set-A, kb-review-set-D
 status: reviewed
 ---
 GoogleTest blocks at the bottom of `src/engine/factory.cpp` under `RAYLIBGAME_UNIT_TESTS`: suite `Factory`, 49 tests.
@@ -43,6 +43,9 @@ are exact; what each asserts is its name (bodies not read one by one). Full list
 - **Alternates, caches, drills:** `AnAlternateRecipeRunsOnlyWhereChosenAndIsSaved`,
   `ACachesLockChargesAtItsCapAndVoltage`, `AJoinedClientReadsACachesChargeFromTheHostsView`,
   `DrillsShareAFiniteDepositPayItsGradeAndStopDepleted`, `TheLvBoreholeRigDrillsOneOreEveryTwoSeconds`.
+- **Save bytes:** `TheFixtureSaveBytesMatchTheGoldenPinnedBeforeTheNameChange`, `SaveWritesEveryTagInTheSameBytes`
+  compare `Factory::Save` output with a golden text. Before a save-path refactor, run them on the base; do not edit a
+  golden to fit the refactor.
 
 **Bit-exact** (from the test names; `(unverified)` beyond that): the factory state across 1 and 4 workers and with
 sleep on or off; a client's belt replica against the plot every step. Other suites:
@@ -52,7 +55,7 @@ sleep on or off; a client's belt replica against the plot every step. Other suit
 
 **Driving the real sim thread from gtest.** `LoadRecipes()`; `Factory::Start()` spawns the simulation thread (idempotent, factory.h); push a manual LayoutMsg onto the layoutQueue under `lock_guard(queueMutex)`; `Factory::WaitTicks(n)` waits; the public `InsertSlot`/`Insert`/`TakeSlot`/`Extract` move items; read the global `results` under `viewMutex`. Pattern: the existing Factory test AChestKeepsFractionsAndGivesThemBack. Limits: SimLoop processes ItemMsg kind branches inline, `MachineView::inFresh` carries stack freshness, Sync needs a Scene&. Near plots tick every tick; far plots once a second in 20x steps, so assert ranges, not exact counts.
 
-**Asserting on published views.** Most view getters (working, stalled, unpowered, work rate, chests, anvils, rotation, belts) are filled by the sim thread's publish pass, and only for plots that are near (`PlotSim::nearPlayer`, default true); tank and pump views cover every plot. A test that only calls `ApplyLayout` and `TickPlot` publishes nothing: use the real-thread pattern above.
+**Asserting on published views.** Most view getters (working, stalled, unpowered, work rate, chests, anvils, rotation, belts) are filled by the sim thread's publish pass, and only for plots that are near (`PlotSim::nearPlayer`, default true); tank and pump views cover every plot. A test that only calls `ApplyLayout` and `TickPlot` publishes nothing: use the real-thread pattern above, or inside factory.cpp call `ScanMachineViews` then `ApplyMachineViews` for the machine views.
 
 **Argument order.** `Factory::InsertSlot(body, plot, part, item, count, slot, to, centi, data, fresh)`: the machine slot is the 6th argument and freshness is last (-1 = untracked). `Factory::TakeSlot(body, plot, part, slot, which, to)`: `which` is 0 inputs, 1 outputs, 2 fuel.
 

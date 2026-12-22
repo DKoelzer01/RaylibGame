@@ -8,7 +8,7 @@ sources: [src/engine/factory.h, src/engine/beltsim.h, src/engine/multiblock.h, s
 paths: [src/engine/factory.h, src/engine/beltsim.h, src/engine/multiblock.h, src/engine/conduit.h, src/engine/conduitnet.h, src/space/research.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 42c3d624 kb-review-set-B
 status: reviewed
 ---
 **Trap.** These comments are wrong on staging; a spec written from them is wrong.
@@ -23,6 +23,8 @@ status: reviewed
 - `src/engine/plots.h`: `ManaMixer, InfusionCoil` "on LV" (they are MV, 128 V in `machines.txt`); a part type "may be
   added anywhere" (true for saves only, `progression.invariant-part-types-append`).
 - `factory.h` at `SetMode`: "a disassembling assembler idles". Disassembly works.
+- `src/engine/conduit.h` at `ConduitKind`: "Tube (#3811): parse and save only". Tube runs are simulated and networked
+  like belts.
 - `machines.txt` keeps `forge_hammer`, `alloy_smelter`, `steam_macerator`: no recipes, removed on load by the ladder
   migration.
 

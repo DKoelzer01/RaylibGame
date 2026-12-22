@@ -1,25 +1,21 @@
 ---
 id: progression.gotcha-multiblock-ignores-alt
-title: A multiblock starts cache alternate rows without the alternate being chosen
+title: A structure runs an alternate only when chosen, and the E key cannot choose it
 kind: gotcha
 area: progression
 topics: [multiblocks, recipes, caches]
-sources: [src/engine/factory.cpp:MbStart, src/engine/factory.cpp:TickPlot, resources/data/machine_recipes.txt, resources/data/multiblocks.txt, "#2072", "#1429", "#3005"]
-paths: [src/engine/factory.cpp, resources/data/machine_recipes.txt, resources/data/multiblocks.txt]
+sources: [src/engine/factory.cpp:MbStart, src/engine/factory.cpp:TickPlot, resources/data/machine_recipes.txt, resources/data/multiblocks.txt, "#2072", "#1429", "#3005", src/engine/factory.cpp:Factory::SetAlt, src/space/buildtool.cpp:TeamAltsFor]
+paths: [src/engine/factory.cpp, resources/data/machine_recipes.txt, resources/data/multiblocks.txt, src/space/buildtool.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
-status: reviewed
+verified: 2026-12-22 42c3d624 kb-review-set-B
+status: draft
 ---
-**Trap.** A single machine runs an `alt <id>` row of `machine_recipes.txt` only when that alternate is chosen for it
-(`TickPlot`: `r.alt < 0 || r.alt == m.alt`). `MbStart`, which starts a formed structure's jobs, has no such test: it
-takes the first row of its `machine`, in table order, whose inputs are in the hatches and whose outputs fit, alternate
-or not.
+`MbStart` (src/engine/factory.cpp) makes two passes over the structure machine's rows: first the rows of the alternate
+chosen on the controller (`r.alt == c.alt`), then the base rows (`alt < 0`) as fallback. Another alternate's rows never
+run, so an `alt` row for `coke_oven`, `macerator` or `boiler` is safe and needs no base-row workaround (#3005 fixed).
+`Factory::SetAlt` accepts a formed controller and checks the structure machine's rows. Test:
+`Factory.AStructureRunsItsChosenAlternateOnlyWhenChosen`.
 
-**Why nothing shows today.** The only alternate on a structure's machine is `coke_oven ... alt packed_coke` (5 coal);
-the base row (2 coal) comes first and always fits when the alternate does. Read from the code, not run.
-
-**Symptom after a data change.** An alternate whose inputs differ from every base row of `coke_oven` or `macerator` runs in every structure.
-
-**What to do.** Bug #3005 (MbStart starts alternate rows without the alternate being chosen). Until it is fixed, do not
-add an `alt` row for a machine a structure runs (`coke_oven`, `macerator`, `boiler`) unless a base row with a subset of its inputs comes first.
+**Trap.** The in-game choice is the E key in `buildtool.cpp`, which asks `TeamAltsFor(machineAim.type)`; for a controller
+that type is `MbController`, which has no recipe rows, so no alternate is offered (read from the code, not run).

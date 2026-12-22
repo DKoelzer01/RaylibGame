@@ -4,11 +4,11 @@ title: Items with instance data are never moved by automation
 kind: invariant
 area: progression
 topics: [factory, items, inventory]
-sources: [src/engine/factory.cpp:TickPlot, "#1446", "#1498", "#1462", "decisions.md 2026-11-19", "docs/notes/incidents.md"]
+sources: [src/engine/factory.cpp:TickPlot, "#1446", "#1498", "#1462", "decisions.md 2026-11-19", "docs/notes/incidents.md", src/engine/factory.cpp:ApplyLayout, "#3471"]
 paths: [src/engine/factory.cpp, src/engine/inventory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 879ace52 p2-122
+verified: 2026-12-22 42c3d624 kb-review-set-B
 status: reviewed
 ---
 An item with its own data (a composed tool, a forged item with quality: saved as `name|record`) can sit in a chest, but
@@ -19,6 +19,11 @@ The first copy a machine makes of a composed item carries the machine's own qual
 
 **Guards:** `Factory.AChestKeepsAnItemsRecordAndOnlyADisassemblerTakesOne`,
 `Factory.AMachineMakesComposedCopiesAndConveyorsLeaveRecordsAlone`.
+
+**Refunds keep the record.** Every path in `factory.cpp` that hands a stack or a command item back must copy `.data` into
+`ItemOut.data`, or the item returns plain: the layout refund (`ApplyLayout`'s `refund` lambda), the refusal of an item with
+data, and the command for a machine that is gone (kinds 0 and 9, #3471). Guard:
+`Factory.ARecordItemRefundedFromAnUnknownMachineKeepsItsRecord`.
 
 **History:** #1498 (conveyors could copy an item with data out of a chest): the item net moved the name and count and
 duplicated the record.

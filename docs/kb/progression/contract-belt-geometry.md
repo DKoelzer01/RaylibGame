@@ -4,14 +4,14 @@ title: Belt geometry is constrained in one place, Conduit_ValidRun, and both wri
 kind: contract
 area: progression
 topics: [belts, conduits, plots]
-sources: [src/engine/conduit.cpp:Conduit_ValidRun, src/engine/plots.cpp:Plot::addRun, src/engine/conduit.cpp:Conduit_CheckPlace, src/engine/conduit.cpp:Conduit_BeltEndAtPort, src/space/belttool.cpp:BeltTool_Plan, "#1695"]
+sources: [src/engine/conduit.cpp:Conduit_ValidRun, src/engine/plots.cpp:Plot::addRun, src/engine/conduit.cpp:Conduit_CheckPlace, src/engine/conduit.cpp:Conduit_BeltEndAtPort, src/space/belttool.cpp:BeltTool_Plan, "#1695", "#3587"]
 paths: [src/engine/conduit.cpp, src/engine/plots.cpp, src/space/belttool.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 kb-sim-lighting-cards-3893g
+verified: 2026-12-22 42c3d624 kb-review-3893
 status: draft
 ---
-**Contract.** Belt geometry is constrained in one place: `Conduit_ValidRun` (src/engine/conduit.cpp). A `ConduitKind::Belt` run must have `size == kBeltWidth`, every point on a cell floor (y a multiple of 8) and on even x and z; segments may turn between axes, with no zero-length or diagonal segment and no reversal onto the previous one, so a run may climb a vertical lift column (#3997, TEST(Conduit, BeltLift)). `Conduit_CheckPlace` re-checks a run at placement and also needs a solid cell under the run's lowest cell (a floating lift is refused; the rest of the column needs no ground). TEST(Conduit, BeltValidAndSlots) pins the rules.
+**Contract.** Belt geometry is constrained in one place: `Conduit_ValidRun` (src/engine/conduit.cpp). A `ConduitKind::Belt` run must have `size == kBeltWidth`, every point on a cell floor (y a multiple of 8) and on even x and z; segments may turn between axes, with no zero-length or diagonal segment and no reversal onto the previous one, so a run may climb a vertical lift column (#3997, TEST(Conduit, BeltLift)). `Conduit_CheckPlace` re-checks a run at placement and also needs a solid cell under the run's lowest cell (a floating lift is refused; the rest of the column needs no ground). TEST(Conduit, BeltValidAndSlots) pins the rules. Before any geometry rule, `Conduit_ValidRun` rejects, for every conduit kind, a point beyond `kMaxRunCoord` and a run longer than `kMaxRunLength` (both in conduit.cpp), so a corrupt save cannot make `Conduit_Slots` allocate without bound; `Conduit_LoadRuns` applies the coordinate cap while parsing (TEST(Conduit, ValidRunCaps), LoadRunCaps).
 
 **Wall cells pass through (#3997).** Conduit_CheckPlace asks the belt tool's solid-cell callback (BeltTool_Check, src/space/belttool.cpp) two different things with one rule: the cell holding a run slot, and the cell under the run's lowest floor layer (the support check). The rule splits by depth: below the run's lowest cell layer every part is solid (a part's top holds the belt - a belt on a player-built cube floor still needs it), at or above it only machine parts (MachineType) are solid, so a belt or tube run may cross wall and structure cells; terrain still blocks through the ground callback. Making wall cells simply non-solid regresses every belt on a part floor: the support query then reads the floor part as air. TEST(BeltTool, WallCellsPassThroughForBeltRuns).
 

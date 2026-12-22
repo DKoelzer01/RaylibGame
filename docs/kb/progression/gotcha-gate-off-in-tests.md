@@ -8,7 +8,7 @@ sources: [src/space/progression_test.cpp, src/space/researchgate.h:ResearchGate_
 paths: [src/space/progression_test.cpp, src/space/researchgate.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 42c3d624 kb-review-set-B
 status: reviewed
 ---
 **Symptom.** `--test-progression full` failed at the tier 3 milestone hand-in: #1826 (--test-progression full fails at
@@ -20,7 +20,8 @@ the call sits inside a step ("research gate off for the rest of the ladder", aft
 `src/space/progression_test.cpp`).
 
 **Second case.** #2869 (--test-progression fails at the kiln step): from the issue, the test's `Craft()` helper stashed
-building stones, so `any_stone` recipes had nothing. A test helper, not the game; whether it is fixed was not checked.
+building stones, so `any_stone` recipes had nothing. Fixed: `Stash()` keeps up to `kKeepStone` of each of
+the five building stones. A test helper, not the game.
 
 **What to do.** In step-list tests, change global switches inside a step. When `--test-progression` goes red, suspect
 the walkthrough's helpers first.

@@ -4,11 +4,11 @@ title: Tiered machines, overclocking and disassembly
 kind: subsystem
 area: progression
 topics: [factory, tiers, machines, disassembly]
-sources: [src/engine/machinetiers.h, resources/data/machine_tiers.txt, resources/data/machine_tier_recipes.txt, src/engine/disassembly.h, resources/data/disassembly.txt, "#1427", "decisions.md 2026-11-19"]
-paths: [src/engine/machinetiers.cpp, src/engine/machinetiers.h, src/engine/disassembly.cpp, resources/data/machine_tiers.txt, resources/data/disassembly.txt]
+sources: [src/engine/machinetiers.h, resources/data/machine_tiers.txt, resources/data/machine_tier_recipes.txt, src/engine/disassembly.h, resources/data/disassembly.txt, "#1427", "decisions.md 2026-11-19", src/engine/factory.cpp:DisassembleStep, src/engine/disassembly.cpp:Disassembly_Build, src/engine/inventory.cpp:ItemDB::loadExtraText, "#3489"]
+paths: [src/engine/machinetiers.cpp, src/engine/machinetiers.h, src/engine/disassembly.cpp, resources/data/machine_tiers.txt, resources/data/disassembly.txt, src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 42c3d624 kb-review-3893, kb-review-set-D
 status: reviewed
 ---
 **Tiers** (`resources/data/machine_tiers.txt`): `tier | name | volts | colour`, numbered from 0 in file order: LV 32 V,
@@ -18,6 +18,10 @@ MV 128 V, HV 512 V, EV 2048 V, IV 8192 V.
 lv_assembler, compressor, cutter: LV MV HV; electrolyzer, chemical_reactor: MV HV). A variant is the **same part type**;
 its step above the first tier is stored in `Part::material`. Its item is `<item>_<tier>` unless named
 (`MV:mv_assembler`). Each variant has its own recipe in `machine_tier_recipes.txt`.
+
+Variant item rows are generated (`MachineTiers_ItemsText`), so do not hand-write them: a row with the same id in
+`items.txt` wins and the generated one is skipped. The machinetiers unit test pins the total variant count (16); a new
+family line updates it.
 
 **Overclock** (`overclock | 2 | 4 | 0`): a recipe's tier is the 6th column of `machine_recipes.txt` (default: the
 machine's first tier). A machine runs recipes of its tier and below. Per tier step below: time / 2, EU per tick x 4, no
@@ -33,5 +37,11 @@ hand or assembler recipe's direct inputs; a composed tool gives its parts' raw m
 against the assembler's (`yield | 0 | 1 | 10 | 50 | 75 | 100`): 3+ above 0%, 2 above 1%, 1 above 10%, same 50%, 1 below
 75%, 2+ below 100%. Raw inputs come back as fractions carried in the machine; components are a chance per unit. Apart
 from chests it is the only machine that accepts an item with data.
+
+**Disassembly jobs.** A job belongs to the item and record it started on: if the slot's item or record changes (a belt
+swap), `DisassembleStep` drops the progress and starts on the new one. The save's `dis` token holds only slot and
+progress; ticks, EU and the item are taken from the slot again after a load.
+**In unit tests,** `Disassembly_Build` loads the shipped `disassembly.txt` by itself, so its exclusions apply to a
+hand-built recipe list too: a `_pack` item is never taken apart.
 
 **Do not** add a new part type for a tier: add a variant line. Scenarios: `factory/tiers-ui`, `factory/disassembly`.
