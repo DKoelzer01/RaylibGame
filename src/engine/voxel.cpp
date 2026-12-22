@@ -469,6 +469,11 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
             h += (l.relief = a + wb * (b - a));
         }
         { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
+        {   // #2530 (R1): behind a retreated cliff line the bake's ground drops to the front's floor, and the slope detail goes
+            // with it. Not part of relief: the rivers' levels and the valleys see the retreated ground. Off: share 0.
+            const PlanetErosion::Retreat rt = eroded->retreatAt(dir, s.h, fp);
+            if (rt.share > 0.0f) { h -= rt.share * (std::max(0.0f, s.h - rt.floor) + l.relief); l.relief *= 1.0f - rt.share; }
+        }
         { // inside the elevation bound (less its 65 m allowance): the bake and the faces can lift formations (#593)
             const float top = maxElevation - 65.0f, knee = top - 200.0f;
             if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));

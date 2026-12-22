@@ -28,7 +28,7 @@ using StrataFn = std::function<StrataColumn(Vector3, float)>; // #587: the rock 
 
 // Bump with any change to the bake's code (Simulate, SetRock, the refinement, the pond extraction): a cache from
 // another version or other parameters is baked again rather than loaded (#355 review).
-constexpr uint32_t kErosionBakeVersion = 40; // 40: the cliff-band field on the flow grid, stored as a section after ERO9 (#2527); 39: the pond biome share is applied inside the bake, before the hash (#2526); 38: the B faces' filled levels flood the stored surface h0, not the corner-worn h (#3850); 37: the swamps' low floor is in the bake's input ground (#2524); 36: the climate shapes the strata (caprock where dry, karst where humid; #1990 step 4) and skewed, lenticular beds with fault throw (#2064); 35: + the cut grid (ERO9) and the bake fields for the biome (#1989); 34: the biome shapes the bake (biomes.txt `bake`: erodibility, talus, creep, glacial per variant, #1990); 33: terrain v2 option B by default: 100 m coarse cells, 50 m routing, coarse dt 4, B on every face (#1988, #1957; user 2026-11-27); 32: creep spares only hollows 0.4 m+ deep, shallow pits drain (#2018); 31: 30 with the deterministic libm of 28-29 (#1905, #1967); 30: creep never fills the fine pass's hollows (ponds, #1965); 28-29: deterministic libm (#1967); 27: hillslope diffusion, random receivers (#1884); 26: varied talus limits, lateral erosion on the fine grid (#633); 25: final drainage, diagonal channel corners worn, channels in the bake (#547); 22: graded canyon floors (#544), divides past 400 m of cut; 19: formations kept inside the elevation bound; 18: // 18: glacial 2.0 (#548); 17: // 16: volcanoes (#593); 15: karst (#592); // 13: fold outcrops raised in the bake input; 12: folded strata (#591); 11: narrower fault steps; 10: fault scarps in the bake input (#590); 9: canyons in the bake input (#544); 8: rock strata (#587); 7: the noise seed offsets changed (#532); 6: wind (aeolian) erosion, #370
+constexpr uint32_t kErosionBakeVersion = 41; // 41: the cliff-retreat section after ERO10, empty unless RAYLIBGAME_CLIFF_RETREAT=1 (#2530); 40: the cliff-band field on the flow grid, stored as a section after ERO9 (#2527); 39: the pond biome share is applied inside the bake, before the hash (#2526); 38: the B faces' filled levels flood the stored surface h0, not the corner-worn h (#3850); 37: the swamps' low floor is in the bake's input ground (#2524); 36: the climate shapes the strata (caprock where dry, karst where humid; #1990 step 4) and skewed, lenticular beds with fault throw (#2064); 35: + the cut grid (ERO9) and the bake fields for the biome (#1989); 34: the biome shapes the bake (biomes.txt `bake`: erodibility, talus, creep, glacial per variant, #1990); 33: terrain v2 option B by default: 100 m coarse cells, 50 m routing, coarse dt 4, B on every face (#1988, #1957; user 2026-11-27); 32: creep spares only hollows 0.4 m+ deep, shallow pits drain (#2018); 31: 30 with the deterministic libm of 28-29 (#1905, #1967); 30: creep never fills the fine pass's hollows (ponds, #1965); 28-29: deterministic libm (#1967); 27: hillslope diffusion, random receivers (#1884); 26: varied talus limits, lateral erosion on the fine grid (#633); 25: final drainage, diagonal channel corners worn, channels in the bake (#547); 22: graded canyon floors (#544), divides past 400 m of cut; 19: formations kept inside the elevation bound; 18: // 18: glacial 2.0 (#548); 17: // 16: volcanoes (#593); 15: karst (#592); // 13: fold outcrops raised in the bake input; 12: folded strata (#591); 11: narrower fault steps; 10: fault scarps in the bake input (#590); 9: canyons in the bake input (#544); 8: rock strata (#587); 7: the noise seed offsets changed (#532); 6: wind (aeolian) erosion, #370
 struct ErosionParams {
     float cell = 100.0f;      // m (#1988: 200 -> 100, option B), coarse cell at a face centre (gnomonic cells shrink toward the face edges)
     int steps = 400;
@@ -59,6 +59,7 @@ struct ErosionParams {
                               // stable; dt 4: 21 s -> 6 s at the same landforms; user 2026-11-27). 1: the 400 small steps
 };
 uint64_t ErosionParamsKey(const ErosionParams& p); // FNV-1a over every field and kErosionBakeVersion
+bool CliffRetreatOn(); // #2530: RAYLIBGAME_CLIFF_RETREAT=1 (off by default; bakes its own cache)
 bool BakeRiversOld(); // #547 A/B: RAYLIBGAME_RIVERS_OLD=1 = the 200 m river network and its carving (no final drainage in the bake)
 float NoiseSeedSpanUnits(); // voxel.cpp (#532): the noise seed offset span, in the cache key when not the default
 
@@ -131,6 +132,16 @@ public:
     struct CliffBand { uint16_t bed; uint8_t strength; };
     CliffBand bandAt(Vector3 dir) const;
 
+    // #2530 (R1): cliff retreat, only when baked with RAYLIBGAME_CLIFF_RETREAT=1. Fronts start at fall lips and at incised
+    // channel walls under a resistant cap bed and move out over the 50 m flow cells; each cell reached keeps its distance
+    // behind the cliff line (m; negative: just ahead of it) and the floor the front started from (0.1 m). Sorted by cell.
+    struct RetreatCell { int32_t cell; int16_t dist, floor; };
+    const std::vector<RetreatCell>& retreatCells() const { return retreat; }
+    // The retreat at dir: share 0..1 of the way down to the floor profile (0.5 on the cliff line, a step a few m wide, wider
+    // for a coarse footprint), and that profile (m) for ground standing at h: the floor, with a talus apron under the cliff.
+    struct Retreat { float share, floor; };
+    Retreat retreatAt(Vector3 dir, float h, float footprint) const;
+
     // #1989: what the bake says about a place, for the biome choice (the bake shapes the biome; interface agreed with
     // Lighting on the issue). Each one continuous (smoothstep-bilinear over its grid), deterministic, from the cache:
     //   drainage  log10 of the flow area (m^2), 50 m cells; 4.7 off the network (drainageAt)
@@ -148,12 +159,17 @@ private:
     void computeWet();
     std::vector<CliffBand> cliff; // #2527 (ERO10): per flow cell (derived: computeCliffBands)
     void computeCliffBands(const StrataFn& strata, int threads);
+    std::vector<RetreatCell> retreat;                // #2530
+    std::vector<int32_t> retreatBlock;               // derived (indexRetreat): per 16 x 16 cell block, its tile or -1
+    std::vector<RetreatCell> retreatTile;            // derived: 256 per tile (cell -1: none)
+    void computeRetreat(const StrataFn& strata, int threads);
+    void indexRetreat();
     float flowBilinear(Vector3 dir, float (PlanetErosion::*cell)(int) const) const; // drainageAt's sampling, any per-cell value
     float wetOf(int g) const { return wet[g] / 255.0f; }
     float drainOf(int g) const;
     void routeFinal(int threads);                    // the drainage and incision above (build's last pass)
 public:
-    float routeSeconds = 0.0f;
+    float routeSeconds = 0.0f, retreatSeconds = 0.0f;
 
 private:
     int n = 0;                     // coarse cells per face side

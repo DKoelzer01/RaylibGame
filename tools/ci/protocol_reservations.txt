@@ -58,6 +58,7 @@ erosion 37 | staging         | #2524 | the swamps' low floor in the bake's input
 erosion 38 | staging         | #3850 | the B faces' filled levels flood the stored surface h0, not the worn h
 erosion 39 | staging         | #2526 | the pond biome share is applied inside the bake, before the hash
 erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the cropping bed's index and a 0..255 strength per 50 m flow cell
+erosion 41 | staging         | #2530 | cliff retreat (R1): front-propagation cells after ERO10, filled only with RAYLIBGAME_CLIFF_RETREAT=1
 74 | staging         | #2400 | MagicState: a player's magic state (sight, pool, studies, potions) from the server to its owner
 83 | staging         | #2402 | the shrine part type in NetPart (a new PartType appended after the infusion coil)
 80 | staging         | #1222 | Fire, a joined player's throw or shot to the server; players' shot kinds (projectiles.txt rows) in CreatureFx

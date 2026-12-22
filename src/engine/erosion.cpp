@@ -753,6 +753,7 @@ uint64_t ErosionParamsKey(const ErosionParams& p) {
     if (const char* e = getenv("RAYLIBGAME_CANYON_GRADE"); e && e[0] == '0') { const int ng = 0x544; mix(&ng, sizeof ng); } // #544 A/B: ungraded canyons bake their own
     if (const char* e = getenv("RAYLIBGAME_SWAMP_BAKE"); e && e[0] == '0') { const int ns = 0x2524; mix(&ns, sizeof ns); } // #2524 A/B: the swamp floor after the bake
     if (const char* e = getenv("RAYLIBGAME_CLIFF_FIELD"); e && e[0] == '0') { const int nv = 0x2527; mix(&nv, sizeof nv); } // #2527 A/B: no cliff field bakes its own
+    if (CliffRetreatOn()) { const int nr = 0x2530; mix(&nr, sizeof nr); } // #2530 A/B: the retreated bake is its own cache
     return h;
 }
 
@@ -1082,6 +1083,9 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
     }
     if (StageHashOn()) LOG_INFO("Erosion", "stage hash routed: flow %016llx, %d filled\n", (unsigned long long)HashBits(flow), (int)filled.size());
     computeWet(); // #1989
+    retreat.clear(); retreatSeconds = 0.0f;
+    if (hasFlow() && CliffRetreatOn()) computeRetreat(strata, T); // #2530 (reads wet and the ponds: after computeWet)
+    indexRetreat();
     if (pondKeep) { // #2526: the biome pond share is applied here, before the hash: saved ponds and hash agree (#2300)
         std::vector<Pond> kept;
         for (const Pond& q : pondList) if (pondKeep(q)) kept.push_back(q);
@@ -1098,6 +1102,7 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
         snprintf(pbuf, sizeof pbuf, "]); faces %.1f s wall, %d at a time; summed over faces: sampling %.2f, rock %.2f, simulate %.2f [", refineSeconds, kParallelFaces(T), ft4[0], ft4[1], ft4[2]); s += pbuf;
         for (int k = 0; k < 6; ++k) { snprintf(pbuf, sizeof pbuf, "%s%s %.2f", k ? ", " : "", kSimParts[k], fs.s[k]); s += pbuf; }
         snprintf(pbuf, sizeof pbuf, "], drift+ponds %.2f; final drainage %.1f s; total %.1f s", ft4[3], routeSeconds, buildSeconds); s += pbuf;
+        if (!retreat.empty()) { snprintf(pbuf, sizeof pbuf, "; cliff retreat (#2530) %.3f s, %zu cells", retreatSeconds, retreat.size()); s += pbuf; }
         double freeMB1 = 0.0; unsigned long long faults1 = 0; Profiler_MemoryHealth(freeMB1, faults1);
         snprintf(pbuf, sizeof pbuf, "; machine (#1914): bake thread CPU %.1f s of %.1f s in the coarse simulate, free RAM %.0f -> %.0f MB, %llu page faults", cpuSim, tSim, freeMB0, freeMB1, faults1 - faults0); s += pbuf;
         profile = s;
@@ -1495,6 +1500,60 @@ float PlanetErosion::fineAt(Vector3 dv) const {
     return wsum > 0.0f ? sum / wsum : coarseAt(dv);
 }
 
+namespace {
+    constexpr float kRetreatOutside = -25.0f; // #2530: the distance read for a cell with no retreat record (half a cell)
+    constexpr int kRetreatBlock = 16;
+}
+
+void PlanetErosion::indexRetreat() {
+    retreatBlock.clear(); retreatTile.clear();
+    if (retreat.empty() || nf <= 0) return;
+    const int nbk = (nf + kRetreatBlock - 1) / kRetreatBlock;
+    retreatBlock.assign((size_t)6 * nbk * nbk, -1);
+    for (const RetreatCell& q : retreat) {
+        const int f = q.cell / (nf * nf), r = q.cell % (nf * nf), j = r / nf, i = r % nf;
+        int32_t& b = retreatBlock[((size_t)f * nbk + j / kRetreatBlock) * nbk + i / kRetreatBlock];
+        if (b < 0) { b = (int32_t)(retreatTile.size() / (kRetreatBlock * kRetreatBlock)); retreatTile.resize(retreatTile.size() + kRetreatBlock * kRetreatBlock, { -1, 0, 0 }); }
+        retreatTile[(size_t)b * kRetreatBlock * kRetreatBlock + (j % kRetreatBlock) * kRetreatBlock + i % kRetreatBlock] = q;
+    }
+}
+
+PlanetErosion::Retreat PlanetErosion::retreatAt(Vector3 dv, float h, float footprint) const {
+    Retreat out{ 0.0f, h };
+    const float fade = std::clamp(2.0f - footprint / 128.0f, 0.0f, 1.0f);
+    if (retreatBlock.empty() || fade <= 0.0f) return out;
+    const int f = FaceOf(dv);
+    Vector3 nrm, t1, t2; FaceAxes(f, nrm, t1, t2);
+    const float s = Vector3DotProduct(dv, nrm), duf = 2.0f / nf;
+    const float x = (Vector3DotProduct(dv, t1) / s + 1.0f) / duf - 0.5f, y = (Vector3DotProduct(dv, t2) / s + 1.0f) / duf - 0.5f;
+    const int i0 = (int)floorf(x), j0 = (int)floorf(y);
+    const float fx = x - i0, fy = y - j0;
+    const int nbk = (nf + kRetreatBlock - 1) / kRetreatBlock;
+    float d = 0.0f, floorSum = 0.0f, floorW = 0.0f;
+    for (int c = 0; c < 4; ++c) {
+        int i = i0 + (c & 1), j = j0 + (c >> 1), face = f;
+        const float w = ((c & 1) ? fx : 1.0f - fx) * ((c >> 1) ? fy : 1.0f - fy);
+        if (i < 0 || j < 0 || i >= nf || j >= nf) { // across a face edge: by direction, as flowNeighbours
+            const float u = -1.0f + (i + 0.5f) * duf, v = -1.0f + (j + 0.5f) * duf;
+            const int g = flowCellOf(Vector3Normalize(Vector3Add(nrm, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v)))));
+            face = g / (nf * nf); j = (g % (nf * nf)) / nf; i = g % nf;
+        }
+        const int32_t b = retreatBlock[((size_t)face * nbk + j / kRetreatBlock) * nbk + i / kRetreatBlock];
+        const RetreatCell* q = b < 0 ? nullptr : &retreatTile[(size_t)b * kRetreatBlock * kRetreatBlock + (j % kRetreatBlock) * kRetreatBlock + i % kRetreatBlock];
+        if (!q || q->cell < 0) { d += w * kRetreatOutside; continue; }
+        d += w * q->dist;
+        floorSum += w * q->floor * 0.1f; floorW += w;
+    }
+    const float half = std::max(3.0f, 0.5f * footprint); // m: the face's half width in plan
+    if (floorW <= 0.0f || d <= -half) return out;
+    const float t = std::clamp((d + half) / (2.0f * half), 0.0f, 1.0f);
+    out.share = t * t * (3.0f - 2.0f * t) * fade;
+    const float zf = floorSum / floorW, drop = std::max(0.0f, h - zf);
+    const float a = std::clamp(d / (0.8f * drop + 5.0f), 0.0f, 1.0f);
+    out.floor = zf + 0.3f * drop * (1.0f - a * a * (3.0f - 2.0f * a)); // a talus apron under the cliff
+    return out;
+}
+
 float PlanetErosion::heightAt(Vector3 dv, float footprint) const {
     if (n <= 0) return 0.0f;
     if (fe <= 0 || footprint >= 2.0f * fineMetres) return coarseAt(dv);
@@ -1547,6 +1606,7 @@ void PlanetErosion::computeHash() {
     for (uint8_t q : flow) hv = (hv ^ q) * 1099511628211ull; // #547
     for (int16_t q : cut) hv = (hv ^ (uint16_t)q) * 1099511628211ull; // #1989
     for (const CliffBand& q : cliff) { hv = (hv ^ q.bed) * 1099511628211ull; hv = (hv ^ q.strength) * 1099511628211ull; } // #2527: the cliff field (#2300: a cache saved without it fails its own load)
+    for (const RetreatCell& q : retreat) for (uint32_t v : { (uint32_t)q.cell, (uint32_t)(uint16_t)q.dist, (uint32_t)(uint16_t)q.floor }) hv = (hv ^ v) * 1099511628211ull; // #2530 (empty: the hash as before)
     for (const auto& fc : filled) { uint32_t b; memcpy(&b, &fc.second, 4); hv = ((hv ^ (uint32_t)fc.first) * 1099511628211ull ^ b) * 1099511628211ull; }
     hashValue = hv;
 }
@@ -1634,6 +1694,11 @@ bool PlanetErosion::save(const std::string& path) const {
         const int total = (int)cr.size();
         fwrite(&total, sizeof(total), 1, f);
         WritePieces(f, cr);
+    }
+    {   // (#2530) the retreat cells: a count (0 with the switch off), then the records
+        const int nr = (int)retreat.size();
+        fwrite(&nr, sizeof(nr), 1, f);
+        if (nr) fwrite(retreat.data(), sizeof(RetreatCell), nr, f);
     }
     const bool written = !ferror(f);
     fclose(f);
@@ -1739,9 +1804,17 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
         }
         if (!ok) tLoadWhy = "the cliff band field";
     }
+    std::vector<RetreatCell> rc;                   // #2530
+    if (ok) {
+        int nr = 0;
+        ok = fread(&nr, sizeof(nr), 1, f) == 1 && nr >= 0 && (size_t)nr <= 6 * (size_t)NF * NF;
+        if (ok && nr) { rc.resize(nr); ok = fread(rc.data(), sizeof(RetreatCell), nr, f) == (size_t)nr; }
+        for (size_t k = 0; ok && k < rc.size(); ++k) ok = rc[k].cell >= 0 && (size_t)rc[k].cell < 6 * (size_t)NF * NF;
+        if (!ok) tLoadWhy = "the cliff retreat cells";
+    }
     fclose(f);
     if (!ok) return fail(*tLoadWhy ? tLoadWhy : "the cut grid");
-    flow = std::move(fl); filled = std::move(fill); cut = std::move(ct); cliff = std::move(cb);
+    flow = std::move(fl); filled = std::move(fill); cut = std::move(ct); cliff = std::move(cb); retreat = std::move(rc);
     const size_t nc = (size_t)6 * N * N, fe2 = NF > 0 ? (size_t)NF + 2 * FM : 0, nfine = (size_t)6 * fe2 * fe2;
     size_t rawSize = 0;
     for (int len : rawLen) rawSize += (size_t)len;
@@ -1774,8 +1847,9 @@ bool PlanetErosion::load(const std::string& path, float planetRadius, unsigned i
     n = N; nf = NF; fm = FM; fe = (int)fe2; fineMetres = fmet; R = r; seed = s; paramsKey = key; heightScale = hs;
     pondList = std::move(pl);
     computeHash();
-    if (hashValue != hv) { n = 0; coarse.clear(); fine.clear(); cut.clear(); cliff.clear(); fe = 0; return fail("the hash (damaged, or the hash covers state the file doesn't hold)"); }
+    if (hashValue != hv) { n = 0; coarse.clear(); fine.clear(); cut.clear(); cliff.clear(); retreat.clear(); fe = 0; return fail("the hash (damaged, or the hash covers state the file doesn't hold)"); }
     computeWet(); // #1989 (derived, not saved)
+    indexRetreat(); // #2530 (derived)
     return true;
 }
 
@@ -2202,6 +2276,68 @@ TEST(ErosionBake, CliffBandSwitchOffBakesItsOwnCache) {
     ASSERT_TRUE(c.ready());
     for (int g = 0; g < c.flowCells(); ++g) ASSERT_EQ((int)c.bandAt(c.flowDir(g)).strength, 0) << "the pass ran with the switch off";
     EXPECT_NE(keyOff, ErosionParamsKey(p)) << "the switch off must mix into the params key (its own cache)";
+}
+
+namespace {
+    // #2530: a 40 m scarp across x = 0 over a sea in the south (the routing's outlets); every bed resistant.
+    float ScarpHeight(Vector3 d, float) {
+        return 30.0f + 20.0f * d.y * d.y + 20.0f * ValueNoise(Vector3Scale(d, 9.0f), 7u) + 40.0f * std::clamp(d.x * 40.0f, 0.0f, 1.0f) - 500.0f * std::max(0.0f, -0.2f - d.y);
+    }
+    void SetRetreat(const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_CLIFF_RETREAT", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_CLIFF_RETREAT", v, 1); else unsetenv("RAYLIBGAME_CLIFF_RETREAT");
+#endif
+    }
+    StrataColumn Hard(Vector3, float) { StrataColumn c; c.hardShare = 255; return c; }
+}
+
+TEST(ErosionBake, CliffRetreatOffChangesNothingOnBakesAndReloads) {
+    const float R = 3000.0f;
+    const ErosionParams p;
+    SetRetreat(nullptr);
+    PlanetErosion off;
+    off.build(ScarpHeight, R, 5u, p, 2, Hard);
+    const uint64_t keyOff = ErosionParamsKey(p);
+    SetRetreat("0");
+    EXPECT_EQ(ErosionParamsKey(p), keyOff);
+    SetRetreat("1");
+    const uint64_t keyOn = ErosionParamsKey(p);
+    PlanetErosion on, again;
+    on.build(ScarpHeight, R, 5u, p, 2, Hard);
+    again.build(ScarpHeight, R, 5u, p, 3, Hard);
+    SetRetreat(nullptr);
+    ASSERT_TRUE(off.ready() && on.ready());
+    EXPECT_NE(keyOn, keyOff) << "the switch must mix into the params key";
+    EXPECT_TRUE(off.retreatCells().empty());
+    ASSERT_FALSE(on.retreatCells().empty()) << "no front on a capped scarp";
+    EXPECT_EQ(on.hash(), again.hash()) << "the front depends on the thread count";
+    EXPECT_NE(on.hash(), off.hash());
+
+    int lowered = 0;
+    for (const auto& q : on.retreatCells()) {
+        const Vector3 d = on.flowDir(q.cell);
+        const float h = on.flowHeight(q.cell);
+        EXPECT_EQ(off.retreatAt(d, h, 1.0f).share, 0.0f);
+        const PlanetErosion::Retreat r = on.retreatAt(d, h, 1.0f);
+        if (r.share > 0.99f && h - r.floor > 4.0f) ++lowered;
+    }
+    EXPECT_GT(lowered, 0) << "no cell drops behind the line";
+
+    const std::string path = ::testing::TempDir() + "test-2530.erosion";
+    ASSERT_TRUE(on.save(path));
+    PlanetErosion c;
+    ASSERT_TRUE(c.load(path, R, 5u, keyOn)) << ErosionCacheRejectReason();
+    std::remove(path.c_str());
+    EXPECT_EQ(c.hash(), on.hash());
+    ASSERT_EQ(c.retreatCells().size(), on.retreatCells().size());
+    for (const auto& q : on.retreatCells()) {
+        const Vector3 d = on.flowDir(q.cell);
+        const PlanetErosion::Retreat a = on.retreatAt(d, 90.0f, 1.0f), b = c.retreatAt(d, 90.0f, 1.0f);
+        ASSERT_EQ(a.share, b.share);
+        ASSERT_EQ(a.floor, b.floor);
+    }
 }
 
 TEST(ErosionBake, AbortStopsTheBakeAndWritesNoCache) {
