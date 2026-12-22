@@ -2316,6 +2316,7 @@ namespace {
             Refuse(conn, NetReject::Build, "server " + BuildCommit() + ", client " + h.build); return;
         }
         if (!password.empty() && h.password != password) { Refuse(conn, NetReject::Password, ""); return; }
+        if (!WorldFingerprint_Ready()) { Refuse(conn, NetReject::Starting, ""); return; } // (#2824) the Welcome would hold the main thread for them
         Contraption_PutBack(world); // (#3839) no client is told of a lifted body: its parts are back before the join sync
         // (#349) a name is 1-24 bytes, no control characters, no leading or trailing space (it goes into logs, the audit log,
         // nameplates and chat: a newline in it would forge lines). Names are one identity whatever their case (the admin lists

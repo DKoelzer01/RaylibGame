@@ -105,3 +105,4 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 144 | feat/tree-farm-4325 | #4325 | the TreeFarm part type in NetPart (was 140 before staging passed it; 137, 138, 142, 143 are other open branches')
 147 | feat/creature-hit-wire-3907 | #3907 | MsgDamage gains a trailing shot byte (which creature shot hit) and hitFx 4 (a strike that missed): a joined player's captions (was 143; 145 and 146 are other branches')
 148 | fix/remote-plant-5305 | #5305 | PlantAction action 4: a joined player plants a sapling (was 145 before staging passed it)
+152 | fix/server-starting-2824 | #2824 | NetReject::Starting: a Hello before the server's fingerprint samples are ready is refused with it, the client retries (149-151 are other open PRs')

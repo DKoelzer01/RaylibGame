@@ -49,6 +49,7 @@
 #include <map>
 #include <mutex>
 #include <future>
+#include <string>
 #include <random>
 #include <unordered_set>
 #include <atomic>
@@ -259,6 +260,7 @@ struct FingerprintSamples { std::weak_ptr<const FieldPtr::element_type> field; b
 std::mutex gFingerprintMutex;
 std::vector<FingerprintSamples> gFingerprintCache;
 std::future<void> gFingerprintWarm;
+bool gFingerprintWarmExpected = false; // (#2824) not started yet (the world is still loading)
 
 std::vector<float> TakeFingerprintSamples(const FieldPtr& field, bool flat) {
     // Heights where the surface is: around sea level (planets, moons), else through the outer half (asteroids).
@@ -290,23 +292,27 @@ std::vector<float> FingerprintSamplesOf(const FieldPtr& field, bool flat) {
 }
 }
 
+void WorldFingerprint_ExpectWarm() { gFingerprintWarmExpected = true; }
+bool WorldFingerprint_Ready() {
+    return !gFingerprintWarmExpected && (!gFingerprintWarm.valid() || gFingerprintWarm.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+}
+
 void WorldFingerprint_Warm(const Scene& world) {
+    gFingerprintWarmExpected = false;
     std::vector<std::pair<FieldPtr, bool>> fields;
     for (const auto& obj : world.objects)
         if (const auto* p = dynamic_cast<const Planetoid*>(obj.get()); p && NetId_Kind(p->netId) == NetKind::Body && p->field) fields.push_back({ p->field, p->flat });
-    const char* e = getenv("RAYLIBGAME_FINGERPRINT_DELAY"); // tests (#2824): a slow warm-up, in seconds
-    const double delay = e ? atof(e) : 0.0;
-    gFingerprintWarm = std::async(std::launch::async, [fields, delay]() {
+    const char* e = getenv("RAYLIBGAME_FINGERPRINT_HOLD"); // tests (#2824): a slow warm-up, held until this file exists
+    const std::string hold = e ? e : "";
+    gFingerprintWarm = std::async(std::launch::async, [fields, hold]() {
         const auto t0 = std::chrono::steady_clock::now();
-        if (delay > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(delay));
+        for (int i = 0; !hold.empty() && i < 3000 && !std::filesystem::exists(hold); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100)); // (5 min at most)
         for (const auto& [f, flat] : fields) FingerprintSamplesOf(f, flat);
         printf("server: the world fingerprint's samples took %.1f s (on a worker)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     });
 }
 
 uint64_t WorldFingerprint(const Scene& world) {
-    const auto timed0 = std::chrono::steady_clock::now(); // TEMP (#2824 measurement)
-    struct Timed { decltype(timed0) t; ~Timed() { printf("TEMP: WorldFingerprint took %.1f ms on the main thread\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count()); fflush(stdout); } } timed{ timed0 };
     // FNV-1a over the seed and, per generated body, its id, kind and size plus the CPU density field sampled at fixed
     // directions and heights (no edits: that is what every machine regenerates from the seed). Float bits are hashed as is.
     if (gFingerprintWarm.valid()) gFingerprintWarm.wait(); // (a join before the warm-up is done: its samples, not a second take)

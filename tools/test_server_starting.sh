@@ -1,6 +1,6 @@
 #!/bin/bash
-# A join before the dedicated server's fingerprint warm-up ends (#2824): the warm-up is made to take DELAY s (test hook
-# RAYLIBGAME_FINGERPRINT_DELAY). The early client is answered "server is starting", retries and joins; the server answers
+# A join before the dedicated server's fingerprint warm-up ends (#2824): the warm-up is held (test hook
+# RAYLIBGAME_FINGERPRINT_HOLD) until the server has answered the early client 3 times, or that client gave up. It is answered "server is starting", retries and joins; the server answers
 # it again and again during the warm-up (its main thread isn't held); a wrong version is told so, not "starting".
 # A sandbox world. Needs a GNS build: EXE (default build/gns/bin/game.exe). PORT (27998). Capped at 6 minutes.
 # Prints "=== test_server_starting: PASS|FAIL" and exits 0 on PASS.
@@ -8,7 +8,6 @@ set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"
 exe="${EXE:-$here/build/gns/bin/game.exe}"
 port="${PORT:-27998}"
-delay="${DELAY:-30}"
 tmp="$(mktemp -d)"
 win="$(cygpath -m "$tmp" 2>/dev/null || echo "$tmp")"
 cat > "$tmp/server.cfg" <<EOF
@@ -22,14 +21,19 @@ EOF
 cd "$here"
 log="$tmp/server.out"
 ( until [ -f "$tmp/stop" ]; do sleep 1; done; echo stop ) |
-    RAYLIBGAME_FINGERPRINT_DELAY="$delay" timeout 360 "$exe" --server "$win/server.cfg" --sandbox > "$log" 2>&1 &
+    RAYLIBGAME_FINGERPRINT_HOLD="$win/release" timeout 360 "$exe" --server "$win/server.cfg" --sandbox > "$log" 2>&1 &
 sp=$!
 trap 'touch "$tmp/stop"' EXIT
 SECONDS=0
 until grep -q "server: ready" "$log" 2>/dev/null || ! kill -0 "$sp" 2>/dev/null || [ $SECONDS -gt 150 ]; do sleep 1; done
 grep -q "server: ready" "$log" || { echo "test_server_starting: the server never got ready ($(tail -1 "$log")) -> FAIL"; echo "=== test_server_starting: FAIL ($tmp)"; exit 1; }
+# The loading screen's frames can outlast a client's 10 s under load: join once it has ended (the warm-up is still held).
+until grep -q "World ready in\|the loading screen ended" "$log" 2>/dev/null || ! kill -0 "$sp" 2>/dev/null || [ $SECONDS -gt 200 ]; do sleep 1; done
 RAYLIBGAME_TEST_PROTOCOL=1 timeout 60 "$exe" --join "127.0.0.1:$port" --name oldver --bench 3 > "$tmp/oldver.log" 2>&1
-timeout 240 "$exe" --join "127.0.0.1:$port" --name early --bench 3 > "$tmp/early.log" 2>&1
+timeout 240 "$exe" --join "127.0.0.1:$port" --name early --bench 3 > "$tmp/early.log" 2>&1 &
+cp=$!
+until [ "$(grep -c "server is starting" "$log")" -ge 3 ] || grep -q "could not join" "$tmp/early.log" 2>/dev/null || ! kill -0 "$cp" 2>/dev/null; do sleep 1; done
+touch "$tmp/release"; wait "$cp"
 touch "$tmp/stop"; wait "$sp"
 ok=1
 need() { if grep -q "$1" "$2"; then echo "  ok: $3"; else echo "  MISSING: $3"; ok=0; fi; }
