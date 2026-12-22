@@ -227,8 +227,8 @@ class EvidenceGuard(unittest.TestCase):
 class ManualCi(unittest.TestCase):
     """(#5559) "CI ok (manual)" is not GitHub's required check: the bot holds the merge while it is red."""
 
-    def cycle(self, checks, auto_merge=None, labels=("ready",), refuse=False):
-        """One cycle over one PR whose head h has these check runs (name, conclusion, started_at)."""
+    def cycle(self, checks, auto_merge=None, labels=("ready",), refuse=False, head="h"):
+        """One cycle over one PR at `head`; commit h has these check runs (name, conclusion, started_at)."""
         mb.DRY, mb.TRAIN, mb.BOARD_DB = False, False, "/nonexistent"
         self.posted = []
         mb.board_post = lambda s, b, to="dewey": self.posted.append(s)
@@ -237,12 +237,15 @@ class ManualCi(unittest.TestCase):
         def named(path, body):
             want = path.split("check_name=")[1].split("&")[0]
             want = want.replace("%20", " ").replace("%28", "(").replace("%29", ")")
-            return {"check_runs": [c for c in cr if c["name"] == want]}
+            return {"check_runs": [c for c in cr if c["name"] == want and "/commits/h/" in path]}
 
-        pr = {"number": 7, "node_id": "N7", "title": "t", "html_url": "u", "draft": False, "auto_merge": auto_merge,
-              "base": {"ref": "staging"}, "head": {"sha": "h", "ref": "b"}, "labels": [{"name": x} for x in labels]}
+        def unnamed(path, body):
+            return {"check_runs": cr if "/commits/h/" in path else []}
+
+        pr ={"number": 7, "node_id": "N7", "title": "t", "html_url": "u", "draft": False, "auto_merge": auto_merge,
+              "base": {"ref": "staging"}, "head": {"sha": head, "ref": "b"}, "labels": [{"name": x} for x in labels]}
         f = Fake([(("GET", "/pulls?state=open"), [pr]), (("GET", "check_name="), named),
-                  (("GET", "/check-runs"), {"check_runs": cr}), (("GET", "/pulls/7"), {}),
+                  (("GET", "/check-runs"), unnamed),(("GET", "/pulls/7"), {}),
                   (("PUT", "/pulls/7/merge"), {}), (("GET", "/actions/workflows/selfhosted.yml/runs"), {"workflow_runs": []})])
         install(f)
         if refuse:  # GitHub refuses auto-merge when the required checks already passed
@@ -279,8 +282,14 @@ class ManualCi(unittest.TestCase):
         self.assertEqual(self.posted, [])
 
     def test_a_newer_green_manual_run_clears_the_red_one(self):
-        f = self.cycle([self.GREEN, self.RED_MANUAL, ("CI ok (manual)", "success", "3")])
+        # GitHub lists the newest first
+        f = self.cycle([self.GREEN, ("CI ok (manual)", "success", "3"), self.RED_MANUAL])
         self.assertEqual(len(f.made("GQL", "PullRequestMergeMeth")), 1)  # the enable mutation
+
+    def test_a_new_head_without_a_manual_run_is_not_held(self):
+        f = self.cycle([self.GREEN, self.RED_MANUAL], head="h2")
+        self.assertEqual(len(f.made("GQL", "PullRequestMergeMeth")), 1)
+        self.assertEqual(self.posted, [])
 
 
 class LabelMerged(unittest.TestCase):
