@@ -72,6 +72,18 @@ SCENARIO("magic/conjure-tint") {
                 else if (a.g > a.r + 30 && a.g > a.b + 20) ++life;
                 else if (a.b > a.g + 30 && a.r > a.g + 10) ++storm;
             }
+        // The life field (the middle one, the camera's target) has no orange pixels: fire's tint does not bleed into it
+        // from 11 m away, although both lie in one terrain node's reach.
+        const Vector3 life3 = c.body->toWorld(At(14.0f, 0.0f, 2.5f));
+        const Vector2 centre = GetWorldToScreen(life3, c.world.camera);
+        const float disc = Vector2Distance(centre, GetWorldToScreen(c.body->toWorld(At(14.0f, 2.0f, 2.5f)), c.world.camera));
+        int lifeOrange = 0;
+        for (int y = 0; y < std::min(after.height, st.before.height); ++y)
+            for (int x = 0; x < std::min(after.width, st.before.width); ++x) {
+                if (Vector2Distance(centre, { (float)x, (float)y }) > disc) continue;
+                const Color a = GetImageColor(after, x, y), b = GetImageColor(st.before, x, y);
+                if (abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b) >= 40 && a.r > a.g + 30 && a.r > a.b + 30) ++lifeOrange;
+            }
         UnloadImage(after);
         UnloadImage(st.before);
         c.shot("tinted", 100.0);
@@ -81,6 +93,8 @@ SCENARIO("magic/conjure-tint") {
         c.gt("fire tint on screen", fire, 500.0);
         c.gt("life tint on screen", life, 500.0);
         c.gt("storm tint on screen", storm, 500.0);
+        c.metric("orange pixels on the life sphere", lifeOrange, "px");
+        c.lt("no orange on the life sphere", lifeOrange, 1.0);
         st.mark = c.frame;
         return true;
     });
