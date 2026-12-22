@@ -139,6 +139,12 @@ const struct StatusState* Animals_Status(int index);         // (#1215 tests) it
 const struct PoiseState* Animals_Poise(int index);           // (#1217 tests) its poise and stagger (nullptr: no such animal)
 bool Animals_StaggerNet(uint64_t netId, float seconds); // (#3433) the host staggers a creature by netId (a joined player's parry); false: no such animal
 void Animals_BumpCaution(Scene& world, uint64_t netId, float seconds); // (#3799) a forbidden cast nearby: the creature's flee timer rises to at least `seconds`; no-op for an unknown netId (no new fields, no save change)
+// (#2787, spell phase 6a) Mass and pushes (creaturephys.h). A push or pull spell passes Knock_Dv(impulse, Animals_MassOf(id)).
+float Animals_MassOf(uint64_t netId); // kg at its age; -1: no such animal
+bool Animals_PhysicsOf(uint64_t netId, struct CreaturePhysics& out); // its mass and counter-magic data; false: no such animal
+// Adds dv (body-local m/s) to its velocity: it slides, flies and falls, doing nothing else until at rest. Host or solo only
+// (false on a client, and for no such animal).
+bool Animals_Impulse(uint64_t netId, Vector3 dv);
 int Animals_FactionOf(uint64_t netId);          // (#3799) its faction's index in Factions(); -1: no such animal or none
 float Animals_FleeTimerOf(uint64_t netId); // (#3799 tests) its flee timer in s; -1: no such animal
 bool Animals_Feed(int index);                                  // with the player's food for it
