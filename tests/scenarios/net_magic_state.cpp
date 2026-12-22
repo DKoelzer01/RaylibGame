@@ -44,8 +44,8 @@ SCENARIO("net/magic-state") {
     s.step("bob joins", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         c.check("magic is on", Magic_Enabled());
@@ -72,7 +72,7 @@ SCENARIO("net/magic-state") {
             if (c.clock - S.gaveAt > 10.0) c.fail("bob didn't hear his magic state within 10 s");
             return false;
         }
-        c.lt("s from the host's change to bob's state (sent within a second)", c.clock - S.gaveAt, 3.0);
+        c.lt("s from the host's change to bob's state (sent within a second)", c.clock, 3.0); // (#3539) the host's change was the last step's last frame: this step's clock is the wait (a stamp from that step is on another clock)
         c.near("bob's pool", S.bob.magic.pool, 62.5, 0.1);
         c.eq("three studies of the storm node", Studied(S.bob), 3);
         S.sentAfterFirst = Host_MagicStatesSent();
