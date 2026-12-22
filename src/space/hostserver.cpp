@@ -1039,12 +1039,11 @@ namespace {
         ++machineActions;
     }
     // (#5327) A joined player's hand-take of a circle's output, as gameui's chargeCircleStrain does for the local player.
-    // `count` 0: the whole slot. conn 0: no chat line.
-    void Host_CircleStrain(uint32_t conn, uint32_t session, Remote& r, const MachineView& v, int slot, int count) {
-        if (!Magic_Enabled() || slot < 0 || slot >= (int)v.outSlots.size() || v.outSlots[slot].second <= 0) return;
-        const int n = count > 0 ? std::min(count, v.outSlots[slot].second) : v.outSlots[slot].second;
+    // `n` of `item` is what the factory took (gFactoryCircleTaken). conn 0: no chat line.
+    void Host_CircleStrain(uint32_t conn, uint32_t session, Remote& r, const std::string& item, int n) {
+        if (!Magic_Enabled() || n <= 0) return;
         TeamEvent(session, "count", "arcane_transmute", n);
-        const float strain = Transmute_HandStrain(v.outSlots[slot].first, n);
+        const float strain = Transmute_HandStrain(item, n);
         if (strain <= 0.0f || !Strain_Add(r.magic, strain)) return;
         r.survival.health = Burden_BacklashHealth(r.survival.health, 100.0f);
         r.magic.pool = 0.0f;
@@ -1163,7 +1162,6 @@ namespace {
                 Factory::Take(b->id, plot->id, a.part, a.item, a.count, session);
                 break;
             case 5: // one slot of its screen; with a count (#854), that much of it (its client puts it on its cursor)
-                if (type == PartType::TransmutationCircle && a.which == 1) Host_CircleStrain(conn, session, rit->second, Factory::View(b->id, plot->id, a.part), a.slot, a.count); // (#5327)
                 if (a.count > 0) Factory::TakeSlotToCursor(b->id, plot->id, a.part, a.slot, a.which, a.count, session);
                 else Factory::TakeSlot(b->id, plot->id, a.part, a.slot, a.which, session);
                 break;
@@ -3861,6 +3859,10 @@ bool Host_Start(uint16_t port, std::string& status) {
         rit->second.inventory.addAmount(item, count, heat);
         if (const uint32_t conn = ConnOf(to)) SendInventoryDeltas(conn, rit->second.inventory, before);
     };
+    gFactoryCircleTaken = [](uint32_t to, const std::string& item, int count) { // (#5327) the circle's strain, on the take itself
+        auto rit = remotes.find(to);
+        if (rit != remotes.end()) Host_CircleStrain(ConnOf(to), to, rit->second, item, count);
+    };
     // (#1728) a machine finishing a recipe counts for the team whose claim covers its plot (nobody's: an unclaimed plot; what is
     // taken from it still counts through the taker's inventory). Added to the local-book hook GameUI_InitPickupFeed set.
     {
@@ -4798,12 +4800,10 @@ TEST(HostMagic, FindShrineAndCircleStrainAreTheServers) {
     EXPECT_FLOAT_EQ(r.magic.burden, 20.0f);
 
     // Taking a circle's output: strain, then a backlash.
-    MachineView v;
-    v.outSlots = { { "iron_ingot", 20 } };
-    Host_CircleStrain(0, id, r, v, 0, 10);
+    Host_CircleStrain(0, id, r, "iron_ingot", 10); // (the take through the factory: scenario net/magic-state)
     EXPECT_FLOAT_EQ(r.magic.strain, Transmute_HandStrain("iron_ingot", 10));
     r.magic.strain = 90.0f; r.magic.pool = 50.0f; r.survival.health = 100.0f;
-    Host_CircleStrain(0, id, r, v, 0, 0);
+    Host_CircleStrain(0, id, r, "iron_ingot", 20);
     EXPECT_FLOAT_EQ(r.magic.pool, 0.0f);
     EXPECT_LT(r.survival.health, 100.0f);
     world.sunDirection = sun;
