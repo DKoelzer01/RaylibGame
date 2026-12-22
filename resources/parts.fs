@@ -26,7 +26,9 @@ uniform vec4 fogShell;
 // from their own side. 2: a mana field's shell (translucent ground, world.cpp SubmitTranslucentGround). 0 for the opaque pass.
 uniform int translucent;
 uniform int farSolid; // (#3564) 1: solid vertex colour rgb, no pattern (far sections past 200 m); GL default 0
-uniform float time; // s (the game clock mod 3600): a mana field's drift
+// A mana field's drift (#4843), lattice cells mod 289 per fbm octave (src/engine/manadrift.h): the inner and the outer fbm.
+uniform vec3 driftInner;
+uniform vec3 driftOuter;
 uniform float fieldFade = 1.0; // (#2775) 1 for a standing mana field, falling to 0 while an expired one dissolves
 // (#2672 batch H) The pixel tiles of the art models (#2550) for the shapes: 4 x 2 slots of 64 px, one tile a metre as on
 // the models (resources/textures/parts_tiles.png, Z:\art-sources\tiles\atlas_build.py; plots.cpp binds it). Anything
@@ -49,6 +51,8 @@ float vn(vec2 p)
     return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 float fbm(vec2 p) { return 0.5 * vn(p) + 0.3 * vn(p * 2.13 + 7.1) + 0.2 * vn(p * 4.37 + 3.3); }
+// fbm scrolled along +y by s cells per octave; vn repeats every 289 cells, so an s wrapped at 289 does not jump (#4843).
+float fbmDrift(vec2 p, vec3 s) { return 0.5 * vn(p - vec2(0.0, s.x)) + 0.3 * vn(p * 2.13 + 7.1 - vec2(0.0, s.y)) + 0.2 * vn(p * 4.37 + 3.3 - vec2(0.0, s.z)); }
 // 0 inside a groove of half-width w (m) at distance d from its centre line, 1 outside; aa = m per pixel.
 float groove(float d, float w, float aa) { return smoothstep(w, w + aa, d); }
 // Distance to the nearest edge of a running-bond block pattern (rows of height rh, blocks of length bl,
@@ -280,8 +284,8 @@ void main()
         // mesher stops at 2 m strides).
         vec3 tint = base;
         float fres = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 3.0);
-        vec3 q = fragLocal + vec3(0.0, -0.35 * time, 0.0);
-        float band = fbm(vec2(q.x + q.z, q.y) * 1.5 + 2.0 * fbm(vec2(q.z - q.x, q.y) * 0.5));
+        vec3 q = fragLocal;
+        float band = fbmDrift(vec2(q.x + q.z, q.y) * 1.5 + 2.0 * fbmDrift(vec2(q.z - q.x, q.y) * 0.5, driftInner), driftOuter);
         float swirl = smoothstep(0.5, 0.72, band);
         color = color * 0.35 + tint * (0.5 + 2.2 * fres + 1.1 * swirl);
         fieldAlpha = clamp(0.1 + 0.6 * fres + 0.22 * swirl, 0.0, 0.85) * (1.0 - smoothstep(100.0, 150.0, dist));
