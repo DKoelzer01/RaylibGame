@@ -33,7 +33,6 @@ macerator       | sand 2, amethyst 0.25%, quartz 0.5% | granite 1   | 100 | 4
 macerator       | sand 2, ruby 0.25%                  | marble 1    | 100 | 4
 macerator       | sand 2, sapphire 0.25%              | basalt 1    | 100 | 4
 macerator       | sand 2, emerald 0.25%               | limestone 1 | 100 | 4
-macerator       | gravel 2         | concrete 1                | 100 | 4
 # Milestone 8. Ore processing (#996, ladder L4): the LV macerator alone gives x1.5 (2 ore -> 3 crushed, smelted 1:1); the MV
 # chain (washer: 3 crushed -> 4 purified; centrifuge: dust + byproduct; dust smelted 1:1) gives x2 plus the byproducts.
 macerator       | iron_crushed 3     | iron_ore 2                | 150 | 8
@@ -372,3 +371,79 @@ lv_assembler     | hv_heating_coil 1  | nickel_wire 8, aluminium_plate 1, steel_
 
 # GUESS (#3667): the press flattens tunnel-lurker chitin into plates the way it presses ingots: two chitin a plate, 100 ticks like its other plate rows.
 mechanical_press | chitin_plate 1 | chitin 2 | 100 | 0
+# (#1473) heads of the vein families' and bridging metals, forged at the anvil: ingots as iron and steel; ticks as iron up to tier 2, as steel from tier 3 (GUESS).
+anvil            | copper_pick_head 1 | copper_ingot 3            | 120 | 0
+anvil            | copper_shovel_head 1 | copper_ingot 2            | 120 | 0
+anvil            | copper_axe_head 1  | copper_ingot 3            | 120 | 0
+anvil            | copper_hoe_head 1  | copper_ingot 2            | 120 | 0
+anvil            | copper_blade 1     | copper_ingot 1            | 120 | 0
+anvil            | copper_spearhead 1 | copper_ingot 1            | 120 | 0
+anvil            | copper_mace_head 1 | copper_ingot 2            | 120 | 0
+anvil            | copper_hammer_head 1 | copper_ingot 1            | 120 | 0
+anvil            | zinc_pick_head 1   | zinc_ingot 3              | 120 | 0
+anvil            | zinc_shovel_head 1 | zinc_ingot 2              | 120 | 0
+anvil            | zinc_axe_head 1    | zinc_ingot 3              | 120 | 0
+anvil            | zinc_hoe_head 1    | zinc_ingot 2              | 120 | 0
+anvil            | zinc_blade 1       | zinc_ingot 1              | 120 | 0
+anvil            | zinc_spearhead 1   | zinc_ingot 1              | 120 | 0
+anvil            | zinc_mace_head 1   | zinc_ingot 2              | 120 | 0
+anvil            | zinc_hammer_head 1 | zinc_ingot 1              | 120 | 0
+anvil            | gold_pick_head 1   | gold_ingot 3              | 120 | 0
+anvil            | gold_shovel_head 1 | gold_ingot 2              | 120 | 0
+anvil            | gold_axe_head 1    | gold_ingot 3              | 120 | 0
+anvil            | gold_hoe_head 1    | gold_ingot 2              | 120 | 0
+anvil            | gold_blade 1       | gold_ingot 1              | 120 | 0
+anvil            | gold_spearhead 1   | gold_ingot 1              | 120 | 0
+anvil            | gold_mace_head 1   | gold_ingot 2              | 120 | 0
+anvil            | gold_hammer_head 1 | gold_ingot 1              | 120 | 0
+anvil            | nickel_pick_head 1 | nickel_ingot 3            | 120 | 0
+anvil            | nickel_shovel_head 1 | nickel_ingot 2            | 120 | 0
+anvil            | nickel_axe_head 1  | nickel_ingot 3            | 120 | 0
+anvil            | nickel_hoe_head 1  | nickel_ingot 2            | 120 | 0
+anvil            | nickel_blade 1     | nickel_ingot 1            | 120 | 0
+anvil            | nickel_spearhead 1 | nickel_ingot 1            | 120 | 0
+anvil            | nickel_mace_head 1 | nickel_ingot 2            | 120 | 0
+anvil            | nickel_hammer_head 1 | nickel_ingot 1            | 120 | 0
+anvil            | silver_pick_head 1 | silver_ingot 3            | 120 | 0
+anvil            | silver_shovel_head 1 | silver_ingot 2            | 120 | 0
+anvil            | silver_axe_head 1  | silver_ingot 3            | 120 | 0
+anvil            | silver_hoe_head 1  | silver_ingot 2            | 120 | 0
+anvil            | silver_blade 1     | silver_ingot 1            | 120 | 0
+anvil            | silver_spearhead 1 | silver_ingot 1            | 120 | 0
+anvil            | silver_mace_head 1 | silver_ingot 2            | 120 | 0
+anvil            | silver_hammer_head 1 | silver_ingot 1            | 120 | 0
+anvil            | chromium_pick_head 1 | chromium_ingot 3          | 160 | 0
+anvil            | chromium_shovel_head 1 | chromium_ingot 2          | 160 | 0
+anvil            | chromium_axe_head 1 | chromium_ingot 3          | 160 | 0
+anvil            | chromium_hoe_head 1 | chromium_ingot 2          | 160 | 0
+anvil            | chromium_blade 1   | chromium_ingot 1          | 160 | 0
+anvil            | chromium_spearhead 1 | chromium_ingot 1          | 160 | 0
+anvil            | chromium_mace_head 1 | chromium_ingot 2          | 160 | 0
+anvil            | chromium_hammer_head 1 | chromium_ingot 1          | 160 | 0
+anvil            | aluminium_pick_head 1 | aluminium_ingot 3         | 160 | 0
+anvil            | aluminium_shovel_head 1 | aluminium_ingot 2         | 160 | 0
+anvil            | aluminium_axe_head 1 | aluminium_ingot 3         | 160 | 0
+anvil            | aluminium_hoe_head 1 | aluminium_ingot 2         | 160 | 0
+anvil            | aluminium_blade 1  | aluminium_ingot 1         | 160 | 0
+anvil            | aluminium_spearhead 1 | aluminium_ingot 1         | 160 | 0
+anvil            | aluminium_mace_head 1 | aluminium_ingot 2         | 160 | 0
+anvil            | aluminium_hammer_head 1 | aluminium_ingot 1         | 160 | 0
+anvil            | tungsten_pick_head 1 | tungsten_ingot 3          | 160 | 0
+anvil            | tungsten_shovel_head 1 | tungsten_ingot 2          | 160 | 0
+anvil            | tungsten_axe_head 1 | tungsten_ingot 3          | 160 | 0
+anvil            | tungsten_hoe_head 1 | tungsten_ingot 2          | 160 | 0
+anvil            | tungsten_blade 1   | tungsten_ingot 1          | 160 | 0
+anvil            | tungsten_spearhead 1 | tungsten_ingot 1          | 160 | 0
+anvil            | tungsten_mace_head 1 | tungsten_ingot 2          | 160 | 0
+anvil            | tungsten_hammer_head 1 | tungsten_ingot 1          | 160 | 0
+
+# (#4307) The magic metals' LV line, as the vein families' ores: meteoric iron (from meteorites) splits off nickel like
+# nickel-iron does, mana steel (from under mana nodes) splits off iron. GUESS yields and times.
+macerator       | meteoric_iron_crushed 3 | meteoric_iron_ore 2            | 150 | 8
+ore_washer      | meteoric_iron_purified 4 | meteoric_iron_crushed 3, water 1 | 300 | 8
+centrifuge      | meteoric_iron_dust 4, nickel_dust 1 | meteoric_iron_purified 4 | 200 | 10
+furnace         | meteoric_iron_ingot 1   | meteoric_iron_dust 1           | 100 | 8
+macerator       | mana_steel_crushed 3    | mana_steel_ore 2               | 150 | 8
+ore_washer      | mana_steel_purified 4   | mana_steel_crushed 3, water 1  | 300 | 8
+centrifuge      | mana_steel_dust 4, iron_dust 1 | mana_steel_purified 4   | 200 | 10
+furnace         | mana_steel_ingot 1      | mana_steel_dust 1              | 100 | 8

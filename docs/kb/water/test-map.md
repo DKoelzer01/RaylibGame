@@ -39,7 +39,8 @@ terrain and world generation sources -> `tag:fluid` too; player, frames, bodyfra
 `Fluid::GravityScale` is exactly 1 (`fluid/luna-pour`). **CPU against GPU:** gone. The GPU sim and `--scenario-parity` were removed (#4907); the hash trace
 (`RAYLIBGAME_FLUID_TRACE`) compares two CPU runs only (`water.recipe-fluid-trace-ab`).
 
-**Measuring CPU fluid cost:** the headless runner has no compute shaders, so the CPU kernel is the default there. Explicit CPU twins: `fluid/dam-break-cpu`, `fluid/u-bend-cpu`, `fluid/mass-ledger-cpu` (each sets `FLUID_CPU=1`); the trench-drain analog is `fluid/flow-meter`; there is no canal or lake-spill scenario - the lake analog is the bench `--bench-fluid-cpu-lake`, and the multi-brick CPU bench is `--bench-fluid-cpu` (`RunCpuBench`, args TICKS REPEATS BRICKS). With `gTickTiming` the benches print per-section ms (`kSecNames`: list, pack, begin, substeps, unpack, post, flush) and, with `SetPassTiming(true)`, per-pass ms. Unit rigs: the `FluidStateHash` and `FluidCpuBench` tests in the fluid.cpp unit-test block.
+**Measuring CPU fluid cost:** the headless runner has no compute shaders, so the CPU kernel is the default there. Explicit CPU twins: `fluid/dam-break-cpu`, `fluid/u-bend-cpu`, `fluid/mass-ledger-cpu` (named variants; the `FLUID_CPU` flag is gone
+with the GPU sim, #4907); the trench-drain analog is `fluid/flow-meter`; there is no canal or lake-spill scenario - the lake analog is the bench `--bench-fluid-cpu-lake`, and the multi-brick CPU bench is `--bench-fluid-cpu` (`RunCpuBench`, args TICKS REPEATS BRICKS). With `gTickTiming` the benches print per-section ms (`kSecNames`: list, pack, begin, substeps, unpack, post, flush) and, with `SetPassTiming(true)`, per-pass ms. Unit rigs: the `FluidStateHash` and `FluidCpuBench` tests in the fluid.cpp unit-test block.
 
 Older `--test-*` benches in `src/space/main.cpp` (`--test-dam`, `--test-flow`, `--test-water`, `--test-ride`...) still
 exist; new tests are scenarios.

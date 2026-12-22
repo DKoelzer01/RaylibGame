@@ -10,6 +10,7 @@
 #include "decor.h"
 #include "contraption.h"
 #include "translucent.h"
+#include "uniformcache.h"
 #include "profiler.h" // (#3564) the plot remesh / section build zones
 #include "world.h" // (#3405) WorldJobs(): the shared worker pool the micro meshes are built on
 #include "frustum.h" // (#3564) Frustum::sphereVisible, the plot-section cull
@@ -1008,6 +1009,12 @@ static Int3 SectionOf(Int3 c) {
     return { fd(c.x), fd(c.y), fd(c.z) };
 }
 
+Int3 Plot_RegionOf(Int3 s) {
+    auto fd = [](int a) { return a >= 0 ? a / kRegionSections : -((-a + kRegionSections - 1) / kRegionSections); };
+    return { fd(s.x), fd(s.y), fd(s.z) };
+}
+Int3 Plot_RegionOfCell(Int3 c) { return Plot_RegionOf(SectionOf(c)); }
+
 int Plot::place(const Part& p) {
     if (!canPlace(p)) return -1;
     std::vector<std::pair<Int3, CellShape>> fp;
@@ -1951,7 +1958,8 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
                     rlEnableShader(sh.id);
                     Translucent_BindOnce(bind, sh);
                     const int on = 1, off = 0;
-                    const int loc = GetShaderLocation(sh, "translucent");
+                    static UniformLocs<1> cache; // (#4854)
+                    const int loc = cache.get(sh, { "translucent" })[0];
                     SetShaderValue(sh, loc, &on, SHADER_UNIFORM_INT);
                     DrawMesh(glass, material, model);
                     SetShaderValue(sh, loc, &off, SHADER_UNIFORM_INT);
