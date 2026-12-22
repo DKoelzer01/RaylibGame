@@ -236,7 +236,8 @@ TEST(CivMilestones, NullPlotAndTombstoneDoNotCrash) {
 
 // Run with --gtest_also_run_disabled_tests: prints what one scan of a large plot takes, and a reused one.
 TEST(CivMilestones, DISABLED_ScanTiming) {
-    for (const Int3 size : { Int3{32, 16, 32}, Int3{64, 32, 64}, Int3{128, 32, 128} }) {
+    // 12x6x12 is a typical house (budget: under 1 ms a frame on the main thread).
+    for (const Int3 size : { Int3{12, 6, 12}, Int3{32, 16, 32}, Int3{32, 32, 32}, Int3{64, 32, 64}, Int3{128, 32, 128} }) {
         PlotSet set;
         Plot* plot = set.createAt(1u, {0.0f,0.0f,0.0f});
         BuildShell(*plot, size.x, size.y, size.z);
@@ -250,7 +251,7 @@ TEST(CivMilestones, DISABLED_ScanTiming) {
         const auto t2 = std::chrono::steady_clock::now();
         EXPECT_EQ(first.roles[kRoleWorkshop], 1);
         EXPECT_EQ(again.roles[kRoleWorkshop], 1);
-        printf("scan %dx%dx%d, %d parts: %.2f ms, reused %.4f ms\n", size.x, size.y, size.z, plot->partCount(),
+        printf("ScanTiming %dx%dx%d%s, %d parts: scan %.3f ms, reused %.4f ms\n", size.x, size.y, size.z, size.x == 12 ? " (house)" : "", plot->partCount(),
                std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(t2 - t1).count());
     }
     CivMilestones_Reset();
