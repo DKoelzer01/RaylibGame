@@ -1,10 +1,14 @@
 #include "savemigrate.h"
 #include "saveversion.h"
 #include "plots.h"
+#include "netid.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iterator>
+#include <set>
 
 namespace {
 // The world file's steps, in order. A step turns format `from` into `from + 1`; each new version adds a golden save
@@ -21,24 +25,51 @@ bool Step13to14(std::vector<std::string>& lines, MigrateContext&) {
 // 14 -> 15 (#164): a periodic source's spring line may end " p <period> <on> <phase>". A 14 file has none: nothing to rewrite.
 // 15 -> 16 (#3839): a contraption line without the move fields loads as an idle drive: nothing to rewrite.
 bool StepNothing(std::vector<std::string>&, MigrateContext&) { return true; }
-// 16 -> 17 (#5422): a player's plot header line ends " 1". A 16 file doesn't say who started a plot, so every plot is the
-// player's except those known to be generated: one holding a ruin cache or a meteorite (no player can place either), or one
-// anchored on a recorded structure site. A claim banner makes any plot the player's.
+// 16 -> 17 (#5422): a player's plot header line ends with its founding number (1 up). A 16 file doesn't say who started a
+// plot, so every plot is the player's except those known to be generated: one holding a ruin cache or a meteorite (no
+// player can place either), one anchored on a recorded structure site, or one a structure_loot / structure_break line names
+// (a colony mine records no site). A claim banner makes any plot the player's. It doesn't say the order either: the
+// numbers follow the file's plot order.
 bool Step16to17(std::vector<std::string>& lines, MigrateContext&) {
     std::vector<PartType> palette;
     std::vector<Vector3> sites; // structure_site directions from the body's centre
+    std::set<std::pair<std::string, unsigned>> records; // (body, plot id) of the structures' loot and props
+    std::vector<std::string> bodies; // names by creation index (generateWorld: the body's NetId value)
+    int bodyLines = 0;
     for (const std::string& l : lines) {
         float x = 0, y = 0, z = 0;
-        if (l.rfind("part_palette ", 0) == 0) PartPalette_Parse(l, palette);
+        char kind[16] = {}, name[128] = {};
+        unsigned id = 0;
+        if (bodyLines > 0) {
+            --bodyLines;
+            if (sscanf(l.c_str(), "%15s %127s", kind, name) != 2 || strcmp(kind, "star") == 0) continue;
+            if (strcmp(kind, "ring") != 0) bodies.push_back(name);
+            else if (l.find(" orbit=") == std::string::npos) { // a loose belt: that many asteroids, no structures
+                const size_t at = l.find(" count=");
+                if (at != std::string::npos) bodies.resize(std::min<size_t>(bodies.size() + (size_t)std::max(0, atoi(l.c_str() + at + 7)), 100000));
+            }
+        } else if (sscanf(l.c_str(), "bodies %d", &bodyLines) == 1) continue;
+        else if (l.rfind("part_palette ", 0) == 0) PartPalette_Parse(l, palette);
         else if (sscanf(l.c_str(), "structure_site %*s %*u %f %f %f", &x, &y, &z) == 3) sites.push_back({ x, y, z });
+        else if (sscanf(l.c_str(), "structure_loot %127s %u", name, &id) == 2 || sscanf(l.c_str(), "structure_break %127s %u", name, &id) == 2)
+            records.insert({ name, id });
     }
+    std::string body; // whose plots follow; "" for stations, rockets, ring rocks
+    uint32_t founded = 0;
     for (size_t i = 0; i < lines.size(); ++i) {
         unsigned id = 0;
         double x = 0, y = 0, z = 0;
-        int count = 0, end = 0;
+        int count = 0, end = 0, index = 0;
         float fuel = 0;
+        unsigned long long netid = 0;
+        const int got = sscanf(lines[i].c_str(), "planetoid %d netid %llu", &index, &netid);
+        if (got >= 1) {
+            const uint64_t at = got == 2 ? NetId_Value((NetId)netid) : (uint64_t)index;
+            body = at < bodies.size() ? bodies[at] : std::string();
+        }
+        if (lines[i].rfind("ringrock ", 0) == 0) body.clear();
         if (sscanf(lines[i].c_str(), "plot %u %lf %lf %lf %d %f %n", &id, &x, &y, &z, &count, &fuel, &end) != 6 || end != (int)lines[i].size()) continue;
-        bool generated = false, banner = false;
+        bool generated = records.count({ body, id }) > 0, banner = false;
         for (int k = 0; k < count && i + 1 + k < lines.size(); ++k) {
             const PartType t = PartPalette_MapWith(palette, atoi(lines[i + 1 + k].c_str())); // a dead slot is -1: no type
             generated = generated || t == PartType::RuinCache || t == PartType::Meteorite;
@@ -50,7 +81,7 @@ bool Step16to17(std::vector<std::string>& lines, MigrateContext&) {
                 const double dx = x / r - s.x, dy = y / r - s.y, dz = z / r - s.z;
                 generated = generated || sqrt(dx * dx + dy * dy + dz * dz) * r < 1.0; // within 1 m of the site's centre
             }
-        if (banner || !generated) lines[i] += " 1";
+        if (banner || !generated) lines[i] += " " + std::to_string(++founded);
     }
     return true;
 }
@@ -186,26 +217,33 @@ TEST(SaveReadLines, StripsCarriageReturnsOnEveryLineIncludingTheLast) {
     }
 }
 
-// (#5422) 16 -> 17: every plot is the player's but the generated ones; a claim banner makes one the player's again.
-TEST(SaveMigrate16, MarksThePlayersPlotsAndLeavesGeneratedOnes) {
+// (#5422) 16 -> 17: every plot is the player's but the generated ones, numbered in file order; a claim banner makes one the
+// player's again. A mine has no site record: its cache's loot line names it, per body.
+TEST(SaveMigrate16, NumbersThePlayersPlotsAndLeavesGeneratedOnes) {
     const auto num = [](PartType t) { return std::to_string((int)t); };
-    const std::string cube = num(PartType::Cube) + " 0 0 0 0 0";
-    std::vector<std::string> lines = { "RAYLIBGAME_SAVE 16", PartPalette_Line(), "structure_site terra 7 0.0000000 1.0000000 0.0000000 ruin An old ruin",
-        "plots7 5",
+    const auto planetoid = [](int i) { return "planetoid " + std::to_string(i) + " netid " + std::to_string(NetId_Make(NetKind::Body, (uint64_t)i)) + " rot 0 0 0 strokes 0"; };
+    const std::string cube = num(PartType::Cube) + " 0 0 0 0 0", chest = num(PartType::Chest) + " 0 0 0 0 0";
+    std::vector<std::string> lines = { "RAYLIBGAME_SAVE 16", "bodies 3", "star sol radius=1", "planet terra radius=60000", "moon luna radius=10000",
+        PartPalette_Line(), "extras", "structure_site terra 7 0.0000000 1.0000000 0.0000000 ruin An old ruin",
+        "structure_loot terra 6 0 mine_cache 11", "structure_break terra 7 0 0 0 0 " + num(PartType::Chest) + " ruin_chest 12", "end_extras",
+        planetoid(0), "plots7 7",
         "plot 1 100.0000 0.0000 0.0000 2 0.0", "-1", cube,                                             // a player's
         "plot 2 0.0000 0.0000 100.0000 1 0.0", num(PartType::RuinCache) + " 0 0 0 0 0",                // a ruin's cache
         "plot 3 0.0000 0.0000 -100.0000 1 0.0", num(PartType::Meteorite) + " 0 0 0 0 0",               // a meteorite
         "plot 4 0.0000 60000.0000 0.0000 1 0.0", cube,                                                 // on the structure site
-        "plot 5 -100.0000 0.0000 0.0000 2 0.0", num(PartType::RuinCache) + " 0 0 0 0 0", num(PartType::ClaimBanner) + " 1 0 0 0 0" };
+        "plot 5 -100.0000 0.0000 0.0000 2 0.0", num(PartType::RuinCache) + " 0 0 0 0 0", num(PartType::ClaimBanner) + " 1 0 0 0 0",
+        "plot 6 0.0000 -59000.0000 0.0000 1 0.0", chest,                                               // a mine: its loot line
+        "plot 7 0.0000 -59000.0000 500.0000 1 0.0", chest,                                             // a broken-open prop's line
+        planetoid(1), "plots7 1",
+        "plot 6 100.0000 0.0000 0.0000 1 0.0", chest };                                                // another body's plot 6: a player's
     MigrateContext ctx;
     std::string error;
     ASSERT_TRUE(Save_Migrate(16, lines, ctx, error)) << error;
-    const auto header = [&](const char* start) { for (const std::string& l : lines) if (l.rfind(start, 0) == 0) return l; return std::string(); };
-    EXPECT_EQ(header("plot 1 "), "plot 1 100.0000 0.0000 0.0000 2 0.0 1");
-    EXPECT_EQ(header("plot 2 "), "plot 2 0.0000 0.0000 100.0000 1 0.0");
-    EXPECT_EQ(header("plot 3 "), "plot 3 0.0000 0.0000 -100.0000 1 0.0");
-    EXPECT_EQ(header("plot 4 "), "plot 4 0.0000 60000.0000 0.0000 1 0.0");
-    EXPECT_EQ(header("plot 5 "), "plot 5 -100.0000 0.0000 0.0000 2 0.0 1");
+    std::vector<std::string> heads;
+    for (const std::string& l : lines) if (l.rfind("plot ", 0) == 0) heads.push_back(l);
+    EXPECT_EQ(heads, (std::vector<std::string>{ "plot 1 100.0000 0.0000 0.0000 2 0.0 1", "plot 2 0.0000 0.0000 100.0000 1 0.0",
+        "plot 3 0.0000 0.0000 -100.0000 1 0.0", "plot 4 0.0000 60000.0000 0.0000 1 0.0", "plot 5 -100.0000 0.0000 0.0000 2 0.0 2",
+        "plot 6 0.0000 -59000.0000 0.0000 1 0.0", "plot 7 0.0000 -59000.0000 500.0000 1 0.0", "plot 6 100.0000 0.0000 0.0000 1 0.0 3" }));
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -2913,7 +2913,7 @@ namespace {
             BuildTool_ApplyPart(*p, *plot, part);
             if (bannerClaim) {
                 Claims_SetBanner(bannerClaim, plot->id, plot->partAt(part.origin));
-                plot->playerFounded = true; // (#5422) as BuildTool_Place
+                PlotSet::MarkFounded(*plot); // (#5422) as BuildTool_Place
                 const int team = TeamOfSession(session);
                 for (const Session& s : sessions) if (s.id == session) TellTeam(team, TextFormat("%s raised a claim banner: claim #%u, %.0f m across", s.name.c_str(), bannerClaim, kClaimBannerAcross[ClaimBannerTier(part.type)]));
             }

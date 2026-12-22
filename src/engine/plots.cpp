@@ -2271,16 +2271,26 @@ Plot* PlotSet::plotFor(Vector3 b, float reach, bool create) {
     return createAt(nextId, b);
 }
 
+namespace {
+uint32_t gLastFounded = 0; // (#5422) the highest founding number made or loaded: the next one is above every plot's
+}
+
+void PlotSet::MarkFounded(Plot& plot) {
+    if (plot.founded == 0) plot.founded = ++gLastFounded;
+}
+
 Plot* PlotSet::found(Vector3 b) {
     Plot* pl = createAt(nextId, b);
-    pl->playerFounded = true;
+    MarkFounded(*pl);
     return pl;
 }
 
 std::vector<const Plot*> PlotSet::playerPlots() const {
     std::vector<const Plot*> out;
-    for (const auto& p : plots) if (p->playerFounded) out.push_back(p.get());
-    std::sort(out.begin(), out.end(), [](const Plot* a, const Plot* b) { return a->id < b->id; });
+    for (const auto& p : plots)
+        if (p->founded != 0 && (p->partCount() > 0 || !p->belts.empty() || !p->micro.empty())) out.push_back(p.get());
+    // Equal numbers (a lifted contraption load carries its plot's) go by id.
+    std::sort(out.begin(), out.end(), [](const Plot* a, const Plot* b) { return a->founded != b->founded ? a->founded < b->founded : a->id < b->id; });
     return out;
 }
 
@@ -2368,7 +2378,9 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded) const {
     fprintf(f, "%s %d\n", anyFree ? "plots13" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (p->partCount() == 0 && p->belts.empty() && p->micro.empty()) continue;
-        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f%s\n", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel, founded && p->playerFounded ? " 1" : ""); // (#5422) v17
+        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        if (founded && p->founded != 0) fprintf(f, " %u", p->founded); // (#5422) v17
+        fprintf(f, "\n");
         for (const Part& part : p->parts) {
             if (part.type == PartType::Count) fprintf(f, "-1\n");
             else if (anyTint || anyFree) fprintf(f, "%d %d %d %d %d %d %d\n", (int)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material, part.tint); // (#3726) the tint is the 7th number
@@ -2431,8 +2443,9 @@ bool PlotSet::load(FILE* f) {
         p->id = id;
         p->origin = DVec3(ox, oy, oz);
         p->fuel = fuel;
-        char rest[16] = {}; // (#5422) the rest of the header line: " 1" on a player's plot (a v16 file got it from its migration)
-        if (fgets(rest, sizeof rest, f)) p->playerFounded = atoi(rest) == 1;
+        char rest[16] = {}; // (#5422) the rest of the header line: a player's plot has its founding number (v16: from its migration)
+        if (fgets(rest, sizeof rest, f)) p->founded = (uint32_t)strtoul(rest, nullptr, 10);
+        gLastFounded = std::max(gLastFounded, p->founded);
         const Vector3 ob = { (float)ox, (float)oy, (float)oz };
         p->up = Vector3Normalize(ob);
         p->east = Vector3CrossProduct({ 0, 1, 0 }, p->up);
@@ -2719,16 +2732,28 @@ std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
 #include "unit_helpers.h"
 #include "inventory.h"
 
-// (#5422) The founded mark: found() sets it, createAt (generators, clients) doesn't; it survives a save; the join blob's form
-// leaves it out; playerPlots is in id order.
-TEST(PlotFounded, OnlyFoundedPlotsKeepTheMarkThroughASave) {
+// (#5422) The founding number: found() gives it, createAt (generators, clients) doesn't; it survives a save and a move to
+// another set (launch / land / dock); the join blob's form leaves it out; playerPlots is in founding order, empty plots left out.
+TEST(PlotFounded, FoundingOrderSurvivesSavesAndMoves) {
     PlotSet set;
-    Plot* ruin = set.createAt(5, Vector3{ 0.0f, 100.0f, 0.0f }); // as a generator does (plotFor with create)
-    Plot* later = set.found(Vector3{ 100.0f, 0.0f, 0.0f });
-    Plot* first = set.createAt(2, Vector3{ 0.0f, 0.0f, 100.0f });
-    first->playerFounded = true;
-    for (Plot* p : { ruin, later, first }) ASSERT_GE(p->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
-    ASSERT_EQ(set.playerPlots(), (std::vector<const Plot*>{ first, later }));
+    Plot* first = set.found(Vector3{ 100.0f, 0.0f, 0.0f });
+    Plot* second = set.found(Vector3{ 0.0f, 0.0f, 100.0f });
+    Plot* ruin = set.createAt(9, Vector3{ 0.0f, 100.0f, 0.0f }); // as a generator does (plotFor with create)
+    set.found(Vector3{ 0.0f, -100.0f, 0.0f });                   // founded, nothing placed: save() drops it
+    for (Plot* p : { first, second, ruin }) ASSERT_GE(p->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const uint32_t n1 = first->founded, n2 = second->founded;
+    ASSERT_GT(n1, 0u);
+    ASSERT_GT(n2, n1);
+    PlotSet::MarkFounded(*first); // a banner on a player's plot: the number stays
+    EXPECT_EQ(first->founded, n1);
+    EXPECT_EQ(set.playerPlots(), (std::vector<const Plot*>{ first, second }));
+
+    PlotSet vehicle; // launch and land: the first plot comes back with a higher id than the second's
+    vehicle.adopt(set.release(first));
+    first = set.adopt(vehicle.release(vehicle.plots[0].get()));
+    ASSERT_GT(first->id, second->id);
+    EXPECT_EQ(set.playerPlots(), (std::vector<const Plot*>{ first, second }));
+
     for (const bool founded : { true, false }) {
         FILE* f = tmpfile();
         ASSERT_NE(f, nullptr);
@@ -2738,11 +2763,15 @@ TEST(PlotFounded, OnlyFoundedPlotsKeepTheMarkThroughASave) {
         ASSERT_TRUE(back.load(f));
         fclose(f);
         ASSERT_EQ(back.plots.size(), 3u);
-        EXPECT_FALSE(back.byId(5)->playerFounded);
-        EXPECT_EQ(back.byId(5)->partCount(), 1);
-        EXPECT_EQ(back.byId(2)->playerFounded, founded);
-        EXPECT_EQ(back.byId(later->id)->playerFounded, founded);
-        EXPECT_EQ(back.byId(later->id)->partCount(), 1);
+        EXPECT_EQ(back.byId(9)->founded, 0u);
+        EXPECT_EQ(back.byId(9)->partCount(), 1);
+        EXPECT_EQ(back.byId(first->id)->founded, founded ? n1 : 0u);
+        EXPECT_EQ(back.byId(second->id)->founded, founded ? n2 : 0u);
+        EXPECT_EQ(back.byId(first->id)->partCount(), 1);
+        if (founded) {
+            EXPECT_EQ(back.playerPlots(), (std::vector<const Plot*>{ back.byId(first->id), back.byId(second->id) }));
+            EXPECT_GT(back.found(Vector3{ -100.0f, 0.0f, 0.0f })->founded, n2);
+        }
     }
 }
 
