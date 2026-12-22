@@ -269,6 +269,7 @@ namespace {
 
     // (#1560) false: out of video memory, the capacity unchanged (a buffer that did grow keeps its old contents and size in use).
     bool GrowVerts(int newCap) {
+        PROFILE_SCOPE("arena: grow"); // (#5605)
         const int oldCap = S.verts.cap;
         const GLuint pos = Regrow(S.pos, (size_t)oldCap * kPosBytes, (size_t)newCap * kPosBytes);
         if (!pos) return false;
@@ -282,6 +283,7 @@ namespace {
         return true;
     }
     bool GrowIndices(int newCap) {
+        PROFILE_SCOPE("arena: grow"); // (#5605)
         const int oldCap = S.idx.cap;
         const GLuint ibo = Regrow(S.ibo, (size_t)oldCap * sizeof(uint16_t), (size_t)newCap * sizeof(uint16_t));
         if (!ibo) return false;
@@ -716,6 +718,7 @@ int TerrainArena_Flush(unsigned int shaderId, bool positionsOnly, const ArenaBod
 // order) and its table entry's offsets rewritten. Index data are relative to the slot's first vertex (the command's
 // baseVertex), so they copy as they are. Uploads before it were copied in the same GL stream, so they arrive first.
 static bool CompactArena(int newV, int newI) {
+    PROFILE_SCOPE("arena: compact"); // (#5605)
     int needV = 0, needI = 0;
     for (const State::SlotRec& r : S.slotRec) if (r.vFirst >= 0) { needV += r.vCount; needI += r.iCount; }
     newV = std::max(newV, needV); newI = std::max(newI, needI);
