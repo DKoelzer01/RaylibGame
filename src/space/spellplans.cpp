@@ -56,7 +56,7 @@ std::shared_ptr<const SpellPlan> SpellPlans_Get(int focusType, const std::string
     if (!SpellGraph_Parse(program, graph, &error)) {
         // Parse failed.
         if (issues) {
-            issues->push_back({SpellError::BadFormat, -1, -1, false, error});
+            issues->push_back(Spell_ParseIssue(error));
         }
         return nullptr;
     }

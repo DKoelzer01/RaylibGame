@@ -3,11 +3,51 @@
 #include <algorithm>
 #include <string>
 
-#include "scene.h"         // Scene
-#include "ritual.h"        // Ritual_All, Ritual_StartLocal
-#include "burden.h"        // Strain_Add, Burden_BacklashHealth
-#include "playersession.h" // LocalSession
-#include "survival.h"      // survival.health
+#include <raymath.h>
+
+#include "animals.h"        // Animals_Count, Animals_Position
+#include "factionmemory.h"  // kFactionMemWitnessRadius
+#include "forbiddenmagic.h" // ForbiddenMagic_Report
+#include "gameui.h"         // GameUI_Toast
+#include "net.h"            // Net_IsAuthority, gNetRole
+#include "scene.h"          // Scene
+#include "ritual.h"         // Ritual_All, Ritual_StartLocal, Ritual_NearSite
+#include "burden.h"         // Strain_Add, Burden_BacklashHealth
+#include "playersession.h"  // LocalSession
+#include "survival.h"       // survival.health
+#include "world.h"          // player, Planetoid
+
+namespace {
+constexpr float kGlyphFootprintM = 1.5f; // GUESS (#3799): a creature this near the circle's centre has the glyph drawn on it
+
+// (#3799) A glyph cast at a circle or shrine with a creature standing in it is drawn on a living thing: forbidden.
+// Everyone on the body within the witness radius saw it. Settlers and the caster's own body are not judged yet.
+void ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, int rings) {
+    const Planetoid* body = player.nearest;
+    if (!body || !body->plots) return;
+    DVec3 spot;
+    if (Ritual_NearSite(*body->plots, body->toLocalD(player.position), &spot).empty()) return;
+    const Vector3 at = spot.toFloat();
+    const Vector3 up = Vector3Normalize(at);
+    ForbiddenCastEvent ev;
+    bool onLiving = false;
+    for (int i = 0; i < Animals_Count(); ++i) {
+        if (Animals_Body(i) != body->name) continue;
+        const Vector3 to = Vector3Subtract(Animals_Position(i), at);
+        const float rise = Vector3DotProduct(to, up);
+        const float across = Vector3Length(Vector3Subtract(to, Vector3Scale(up, rise)));
+        // The height limit keeps out a creature in a cave below or flying above.
+        if (across <= kGlyphFootprintM && fabsf(rise) <= kGlyphFootprintM) onLiving = true;
+        if (Vector3Length(to) <= kFactionMemWitnessRadius) ev.witnessCreatures.push_back(Animals_NetId(i));
+    }
+    if (!onLiving) return;
+    ev.casterId = LocalSession().netId;
+    ev.day = (int)Ritual_GameDay();
+    ev.rings = std::max(1, rings);
+    ForbiddenMagic_Report(world, caster, ev);
+    GameUI_Toast("The glyph bites into living flesh");
+}
+}
 
 bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& why) {
     why = "";
@@ -40,6 +80,9 @@ bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& 
 }
 
 bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::string& why) {
+    // The start path below changes the local player's magic, reagents and the weather, which a joined client
+    // does not own (the server does), and there is no request for it yet.
+    if (!Net_IsAuthority()) { why = "glyphs do not answer on a server yet"; return false; }
     GlyphRitual gr;
     if (!BindRitual(r, tier, gr, why)) return false;
 
@@ -49,6 +92,9 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
         if (d.aspect == gr.sigil && d.verb == gr.effect) { def = &d; break; }
     }
     if (!def) { why = "no rite answers this glyph yet"; return false; }
+
+    // (#5327) A joined client's rituals are refused (as in Ritual_StartLocal): no glyph strain or backlash before that.
+    if (!Net_IsAuthority()) { why = "rituals do not answer on a server yet"; return false; }
 
     // The glyph's strain through the ritual's own Strain call; a backlash consumes nothing.
     MagicPlayerState& me = LocalSession().magic;
@@ -71,6 +117,7 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
         why = inner;
         return false;
     }
+    ReportIfDrawnOnLiving(world, me, (gr.effect.empty() ? 0 : 1) + (int)r.modifiers.size());
     return true;
 }
 
@@ -208,6 +255,19 @@ TEST(GlyphRitual, StartFromGlyphFailsOnBadReading) {
     std::string why;
     EXPECT_FALSE(Ritual_StartFromGlyph(UnitTest::FieldOnlyScene(), r, 1, why));
     EXPECT_EQ(why, "the seal is smudged past reading");
+}
+
+TEST(GlyphRitual, StartFromGlyphRefusedOnJoinedClient) {
+    const NetRole was = gNetRole;
+    gNetRole = NetRole::Client;
+    LocalSession().magic = MagicPlayerState{};
+    GlyphReading r;
+    r.ok = true; r.sigil = "fire"; r.verb = "push"; r.precision = 0.5f;
+    std::string why;
+    EXPECT_FALSE(Ritual_StartFromGlyph(UnitTest::FieldOnlyScene(), r, 2, why));
+    gNetRole = was;
+    EXPECT_EQ(why, "glyphs do not answer on a server yet");
+    EXPECT_FLOAT_EQ(LocalSession().magic.strain, 0.0f);
 }
 
 // Empties the global ritual table when a test ends, so Ritual.Declarations still sees it empty.

@@ -348,7 +348,8 @@ public:
     // (#4903) bytes of the per-column tables Hybrid keeps beside the grid: the rock runs and the column caches
     size_t columnBytes() const { return terr.bytes() + (kb2.size() + kl2.size()) * sizeof(int32_t) + src2.size(); }
     // (#4903, Sites) a fresh Hybrid (no tick, no box) starts at this tick: a site made beside sites already running
-    void startAt(int64_t tick) { tickN = tick; }
+    // (its films' windows end with theirs)
+    void startAt(int64_t tick) { tickN = tick; g.startFilmClock(tick * 25000); }
     // (#4903, Sites) copies Hybrid o into this one, o's column (i, j) at (i + di, j + dj): the grid (Grid::absorb), the
     // mask (TierMask::absorb), each box (its cells and ledger, Cells::adoptState; port velocities restart at 0 as in a
     // rebuild), the retired ledger, sources, pending drops, the tick and the counters. This Hybrid is new (built over a
@@ -455,7 +456,8 @@ private:
 //   if anything would be lost). A growth leaves at most growTiles + marginTiles - 1 rows without water, so it never
 //   starts the hold by itself; and to grow a side again after it shrank, the water must come growTiles - marginTiles
 //   rows nearer than it was in the whole hold. A site that was grown or merged starts its holds again.
-//   Water is exact: a film too thin to flow (Config::wetEpsUm) keeps its tiles live.
+//   Water is exact: any film keeps its tiles live until it has dried up (swe.h, kFilmDryUm). Films inside a 3D box do
+//   not dry (Cells has no such rule); they do once the box has given its columns back to 2D.
 // - Hash: one site covering the whole world hashes as its Hybrid (so every pinned single-domain hash stays); any other
 //   state folds, in site order ((y0, x0)), each site's rectangle and Hybrid hash (and its holds, when one is running): a
 //   new definition, independent of the thread count and of the order sites were made in. Exception: the single
