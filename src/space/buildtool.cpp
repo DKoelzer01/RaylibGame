@@ -1453,7 +1453,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
     if (machineAim.type == PartType::HandCrank) { // (#1269) hold RMB (outside build mode) to turn it
         if (!buildTool.active && in.down(Act::Secondary)) {
             if (!MachineAct_Remote()) Factory::Crank(machineAim.body, machineAim.plot, machineAim.part);
-            else if (GetTime() - crankSentAt >= 0.1) { gMachineRequest(machineAim.body, machineAim.plot, machineAim.part, kMachineActCrank, std::string(), 0, 0, 0); crankSentAt = GetTime(); } // (#1311)
+            else if (GetTime() - crankSentAt >= kCrankSendEvery) { gMachineRequest(machineAim.body, machineAim.plot, machineAim.part, kMachineActCrank, std::string(), 0, 0, 0); crankSentAt = GetTime(); } // (#1311)
             crankAt = GetTime();
         }
         return;
