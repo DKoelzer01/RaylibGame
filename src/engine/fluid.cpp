@@ -307,7 +307,8 @@ struct Site {
     std::vector<Owed> owed;
     // Sources with a rate and a head (springs, seeps): site cell, kind, fill units added per step (Q20 fixed-point),
     // and the level (site cells, fractional) the fluid surface over it is held to.
-    struct Spring { int ci, cj, ck, kind; int32_t perStepQ; float head; int64_t acc = 0; int rel = -1; int32_t scaleQ = 1024; }; // acc: fill*2^20 (Q20) owed (a slow source adds < 1 a step); rel: the released reach it feeds, scaleQ: Q10 river flow arriving there (#656, #4178)
+    struct Spring { int ci, cj, ck, kind; int32_t perStepQ; float head; int64_t acc = 0; int rel = -1; int32_t scaleQ = 1024; int period = 0, on = 0, phase = 0; // period > 0 (#164): runs while phase < on, phase in fluid ticks mod period
+        bool running() const { return period <= 0 || phase < on; } }; // acc: fill*2^20 (Q20) owed (a slow source adds < 1 a step); rel: the released reach it feeds, scaleQ: Q10 river flow arriving there (#656, #4178)
     std::vector<Spring> springs;
     // Released river reaches (#361): ground added into a river (a dam) turns its static source cells within `r` cells
     // (horizontally) of the edit into ordinary water. The upstream edge is fed by springs at the reach's discharge
@@ -475,7 +476,7 @@ static float FluidGravityScale(const Planetoid& b) {
 }
 std::unordered_map<uint64_t, std::shared_ptr<const PartSolid>> partSnaps; // per body (main thread): its plots' solid cells (#391)
 
-struct Command { int kind; uint64_t body; Vector3 c; float r, m3; int fluid = 0; float head = 0.0f; uint64_t seq = 0; }; // 0 edit, 1 take, 2 pour, 3 add a source (r = rate m^3/s); fluid = the kind; seq: a take's number
+struct Command { int kind; uint64_t body; Vector3 c; float r, m3; int fluid = 0; float head = 0.0f; uint64_t seq = 0; int period = 0, on = 0, offset = 0; }; // period/on/offset: a periodic source (#164); 0 edit, 1 take, 2 pour, 3 add a source (r = rate m^3/s); fluid = the kind; seq: a take's number
 // Takes promised but not yet in the published snapshot (#1677): Take reads the snapshot, so two takes from one small pool
 // before the next publish were both credited in full (water made from nothing). Each take reserves its amount here until
 // the step that applied it has published (cmdMx).
@@ -898,6 +899,7 @@ void WalkOutlet(const Site& s, const Site::Spring& sp, Open&& open, Missing&& mi
 }
 
 void StepSpring(Site& s, Site::Spring& sp) {
+    if (!sp.running()) return;
     sp.acc = std::min<int64_t>(sp.acc + ((int64_t)sp.perStepQ * sp.scaleQ >> 10), std::max<int64_t>(16 << 20, (int64_t)sp.perStepQ * 30)); // owed at most ~half a second's worth; Q20 keeps the sub-fill carry (#4178)
     if (sp.acc < (8 << 20)) return; // in drops of 3 cm+: thinner specks would soak away (kEvaporate) before they spread
     WalkOutlet(s, sp,
@@ -921,12 +923,34 @@ void StepSpring(Site& s, Site::Spring& sp) {
 // Fluid::Update steps while one does, though every brick sleeps (#645: a dammed river's inflow stopped once the pool
 // behind the dam settled, so it never rose to the crest).
 bool SpringWants(const Site& s, const Site::Spring& sp) {
-    if (sp.scaleQ <= 0) return false; // its river is cut upstream (#656)
+    if (sp.scaleQ <= 0 || !sp.running()) return false; // its river is cut upstream (#656), or it rests (#164)
     bool wants = false;
     WalkOutlet(s, sp,
         [&](Brick* b, int i, int ck) { wants = sp.head - (ck + Height(b, i) / 255.0f) > 1.0f / 255.0f; return wants || SpringReach() == 0; },
         [&](int, int, int) { wants = true; }); // its brick is still to come
     return wants;
+}
+
+// (#164) Every fluid tick moves the periodic sources' clocks, whether or not a step job runs (all asleep while they rest).
+// A resting source owes nothing: acc is cleared, so it starts each burst from zero.
+void AdvanceSourceClocks(Site& s, int ticks) {
+    for (Site::Spring& sp : s.springs) {
+        if (sp.period <= 0) continue;
+        sp.phase = (int)(((int64_t)sp.phase + ticks) % sp.period);
+        if (!sp.running()) sp.acc = 0;
+    }
+}
+
+// A source registered within 2 cells of an existing one replaces it (a reload). A periodic one with the same period keeps
+// its place in the cycle (#164).
+void PutSpring(Site& s, Site::Spring sp) {
+    for (Site::Spring& o : s.springs)
+        if (abs(o.ci - sp.ci) <= 2 && abs(o.cj - sp.cj) <= 2 && abs(o.ck - sp.ck) <= 2) {
+            if (sp.period > 0 && o.period == sp.period) sp.phase = o.phase;
+            o = sp;
+            return;
+        }
+    s.springs.push_back(sp);
 }
 
 // Levelling: bodies of water joined through full cells communicate. Each body's open surfaces (the
@@ -1274,9 +1298,8 @@ void ApplyCommand(const Command& c) {
         const float fz = s->heightCells(c.c);
         const int64_t ps = (int64_t)std::llround((double)(c.r * 255.0f / WaterField::CellVolume() / (20.0f * kSubsteps)) * 1048576.0);
         Site::Spring sp{ ci, cj, ck, std::clamp(c.fluid, 0, 7), (int32_t)std::min<int64_t>(ps, INT32_MAX), fz + c.head / WaterField::CellSize() };
-        bool replaced = false;
-        for (Site::Spring& o : s->springs) if (!replaced && abs(o.ci - ci) <= 2 && abs(o.cj - cj) <= 2 && abs(o.ck - ck) <= 2) { o = sp; replaced = true; } // the same source again (a reload)
-        if (!replaced) s->springs.push_back(sp);
+        sp.period = c.period; sp.on = c.on; sp.phase = c.period > 0 ? c.offset % c.period : 0;
+        PutSpring(*s, sp);
         EnsureAround(*s, c.c, 2.0f);
         return;
     }
@@ -3567,6 +3590,16 @@ void Fluid::AddSource(Planetoid& body, Vector3 local, int kind, float rate, floa
     commands.push_back(cm);
 }
 
+void Fluid::AddPeriodicSource(Planetoid& body, Vector3 local, int kind, float rate, float head, int periodTicks, int onTicks, int offsetTicks) {
+    if (!dynamic_cast<const PlanetField*>(body.field.get()) || rate <= 0.0f) return;
+    if (periodTicks < 1 || onTicks < 0 || onTicks > periodTicks || offsetTicks < 0) return;
+    std::lock_guard<std::mutex> c(cmdMx);
+    Command cm{ 3, body.id, local, rate, 0.0f, kind };
+    cm.head = head;
+    cm.period = periodTicks; cm.on = onTicks; cm.offset = offsetTicks;
+    commands.push_back(cm);
+}
+
 int Fluid::SourceCount() {
     WaitIdle();
     std::lock_guard<std::mutex> lock(simMx);
@@ -3933,6 +3966,7 @@ void Fluid::StepToTick(long long target) {
     while (gLockstepLast < target) {
         if (done >= kStampMaxCatchUp) { gStampLagging = true; return; }
         for (auto& s : sites) for (auto& kv : s->bricks) kv.second->changed = false;
+        for (auto& s : sites) AdvanceSourceClocks(*s, 1); // (#164) as Update
         CpuTick(1); // CpuTick multiplies n by SubstepScale(): exactly SubstepScale() substeps this tick
         ++gLockstepLast;
         StampRecordTick(gLockstepLast);
@@ -4005,6 +4039,7 @@ void Fluid::Update(Scene& world, float dt) {
             static const bool check = EnvFlag("RAYLIBGAME_WATER_HF_CHECK") && lockstep;
             if (check) TilesCheck();
         }
+        for (auto& s : sites) AdvanceSourceClocks(*s, gTickMul * std::max(1, speed.load())); // (#164) before any early return
         for (auto& s : sites) {
             if (!s->pending.empty()) work = true;
             for (auto& kv : s->bricks) if (kv.second->active || kv.second->changed) { work = true; break; }
@@ -4349,7 +4384,11 @@ void Fluid::Save(FILE* f, uint64_t bodyId) {
         fprintf(f, "site %.4f %.4f %.4f %.6f %.6f %.6f %.6f %.6f %.6f %zu %zu", s->origin.x, s->origin.y, s->origin.z, s->e.x, s->e.y, s->e.z, s->u.x, s->u.y, s->u.z, (size_t)0, wet.size()); // 0: claimed ponds are gone (#360)
         fprintf(f, "\n");
         fprintf(f, "springs %zu\n", s->springs.size());
-        for (const Site::Spring& sp : s->springs) fprintf(f, "%d %d %d %d %.4f %.3f r %d\n", sp.ci, sp.cj, sp.ck, sp.kind, sp.perStepQ / 1048576.0f, sp.head, sp.rel);
+        for (const Site::Spring& sp : s->springs) {
+            fprintf(f, "%d %d %d %d %.4f %.3f r %d", sp.ci, sp.cj, sp.ck, sp.kind, sp.perStepQ / 1048576.0f, sp.head, sp.rel);
+            if (sp.period > 0) fprintf(f, " p %d %d %d", sp.period, sp.on, sp.phase); // (#164) a periodic source's schedule
+            fprintf(f, "\n");
+        }
         fprintf(f, "releases %zu\n", s->releases.size()); // released river reaches (#361)
         for (const Site::Release& r : s->releases)
             fprintf(f, "%d %d %.2f %.4f %.4f %.4f %.6f %.6f %.6f q %.3f %d %.4f u %d b %d\n", r.ci, r.cj, r.r, r.centre.x, r.centre.y, r.centre.z, r.down.x, r.down.y, r.down.z, r.natQm / 1000.0f, r.piece, r.shareQ / 1024.0f, r.upPiece, r.peakBlocked);
@@ -4498,7 +4537,7 @@ std::shared_ptr<const Fluid::FluidSnapshot> Fluid::Capture(uint64_t bodyId) {
         }
         for (const Site::Spring& p : sp->springs) { Fluid::FluidSnapshot::Spring q; // by name; Site::Spring order differs
             q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind; q.perStep = p.perStepQ / 1048576.0f; q.head = p.head; q.acc = (float)((double)p.acc / 1048576.0);
-            q.rel = p.rel; q.scale = p.scaleQ / 1024.0f;
+            q.rel = p.rel; q.scale = p.scaleQ / 1024.0f; q.period = p.period; q.on = p.on; q.phase = p.phase;
             ss.springs.push_back(q);
         }
         for (const Site::Release& r : sp->releases) { Fluid::FluidSnapshot::Release q;
@@ -4525,10 +4564,11 @@ void Fluid::Restore(std::shared_ptr<const Fluid::FluidSnapshot> snap) {
         auto s = std::make_unique<Site>();
         s->body = ss.body; s->index = ss.index;
         s->origin = ss.origin; s->e = ss.e; s->n = ss.n; s->u = ss.u;
-        for (const auto& p : ss.springs) { // assign by name: Site::Spring order is ci,cj,ck,kind,perStep,head,acc,rel,scale
+        for (const auto& p : ss.springs) { // assign by name: Site::Spring order is ci,cj,ck,kind,perStep,head,acc,rel,scale,period,on,phase
             Site::Spring q;
             q.ci = p.ci; q.cj = p.cj; q.ck = p.ck; q.kind = p.kind;
             q.perStepQ = (int32_t)std::min<int64_t>((int64_t)std::llround((double)p.perStep * 1048576.0), INT32_MAX); q.head = p.head; q.acc = (int64_t)std::llround((double)p.acc * 1048576.0); q.rel = p.rel; q.scaleQ = std::clamp((int32_t)std::lroundf(p.scale * 1024.0f), 0, 1536);
+            q.period = p.period; q.on = p.on; q.phase = p.phase;
             s->springs.push_back(q);
         }
         for (const auto& r : ss.releases) { // assign by name: Site::Release order is ci,cj,r,centre,down,natQ,piece,sinkUnits,share,upPiece,peakBlocked
@@ -4601,6 +4641,9 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
                     sp.perStepQ = (int32_t)std::min<int64_t>((int64_t)std::llround((double)tmp * 1048576.0), INT32_MAX);
                     const long at = ftell(f); // its released reach (#656; older saves: none - and "releases" must not lose its r)
                     if (fscanf(f, " r %d", &sp.rel) != 1) { sp.rel = -1; fseek(f, at, SEEK_SET); }
+                    const long atP = ftell(f); // (#164) periodic sources only; a damaged schedule reads as a continuous source
+                    if (fscanf(f, " p %d %d %d", &sp.period, &sp.on, &sp.phase) != 3) { sp.period = sp.on = sp.phase = 0; fseek(f, atP, SEEK_SET); }
+                    else if (sp.period < 1 || sp.on < 0 || sp.on > sp.period || sp.phase < 0 || sp.phase >= sp.period) sp.period = sp.on = sp.phase = 0;
                     s->springs.push_back(sp);
                 } else break; // a damaged count must not spin to 2^31 failing reads (#3549)
                 }
@@ -7326,5 +7369,112 @@ TEST(FluidSave, ADamagedSpringCountDoesNotStallTheLoad) { // #3549: count 1e8, n
 TEST(FluidSave, ADamagedReleaseCountDoesNotStallTheLoad) { // #3549: count 1e8, no release lines
     EXPECT_LT(LoadMs("water 1 cell 1.0\nsite 1 2 3 1 0 0 0 1 0 0 0\nsprings 0\nreleases 100000000\n"), 2000.0)
         << "releases loop spun past the damaged count";
+}
+// (#164) Periodic sources. One brick of open cells; returns the fill emitted so far after each tick (StepSpring as the job
+// runs it, then the clock as Update advances it).
+namespace {
+struct PeriodicRig {
+    PeriodicRig(int period, int on, int phase) {
+        auto site = std::make_unique<Site>(); Site& s = *site;
+        s.body = 999; s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+        s.index = (int)sites.size();
+        s.ensure(0, 0, 0)->ready = true;
+        Site::Spring sp{ 8, 8, 0, 0, 40 << 20, 8.0f }; // 40 fill a step: under one cell a burst of these tests
+        sp.period = period; sp.on = on; sp.phase = phase;
+        PutSpring(s, sp);
+        sites.push_back(std::move(site));
+    }
+    ~PeriodicRig() { gCpuSlots = false; CpuSlotTableClear(); sites.pop_back(); }
+    static long long Total() {
+        long long sum = 0;
+        for (auto& kv : sites.back()->bricks) for (int i = 0; i < B3; ++i) sum += kv.second->fill[i];
+        return sum;
+    }
+    static std::vector<long long> Run(int ticks) {
+        std::vector<long long> out;
+        for (int t = 0; t < ticks; ++t) {
+            Site& s = *sites.back();
+            for (Site::Spring& sp : s.springs) StepSpring(s, sp);
+            AdvanceSourceClocks(s, 1);
+            out.push_back(Total());
+        }
+        return out;
+    }
+};
+}
+
+TEST(FluidPeriodicSource, RunsOnlyInItsWindowAndRepeatsExactly) {
+    std::vector<long long> a, b;
+    { PeriodicRig rig(10, 3, 0); a = PeriodicRig::Run(30); }
+    { PeriodicRig rig(10, 3, 0); b = PeriodicRig::Run(30); }
+    EXPECT_EQ(a, b);
+    long long prev = 0;
+    for (int t = 0; t < 30; ++t) { EXPECT_EQ(a[t] > prev, t % 10 < 3) << "tick " << t; prev = a[t]; }
+}
+
+TEST(FluidPeriodicSource, ManyTicksAtOnceReachTheSamePhaseAsOneByOne) {
+    PeriodicRig rig(10, 3, 7);
+    Site& s = *sites.back();
+    AdvanceSourceClocks(s, 25);
+    EXPECT_EQ(s.springs[0].phase, 2);
+    EXPECT_TRUE(SpringWants(s, s.springs[0]));
+    AdvanceSourceClocks(s, 1);
+    EXPECT_FALSE(SpringWants(s, s.springs[0])) << "a resting source must not keep the job running";
+}
+
+TEST(FluidPeriodicSource, RegisteringAgainKeepsThePlaceInTheCycle) {
+    PeriodicRig rig(10, 3, 0);
+    Site& s = *sites.back();
+    AdvanceSourceClocks(s, 6);
+    Site::Spring again = s.springs[0]; again.phase = 0;
+    PutSpring(s, again);
+    ASSERT_EQ(s.springs.size(), 1u);
+    EXPECT_EQ(s.springs[0].phase, 6);
+    again.period = 20; // a new schedule starts from its own offset
+    PutSpring(s, again);
+    EXPECT_EQ(s.springs[0].phase, 0);
+}
+
+TEST(FluidPeriodicSource, SaveAndLoadKeepTheSchedule) {
+    FILE* f = std::tmpfile();
+    ASSERT_NE(f, nullptr);
+    std::vector<long long> straight;
+    {
+        PeriodicRig rig(10, 3, 0);
+        PeriodicRig::Run(5);
+        Site& s = *sites.back();
+        s.springs.push_back(Site::Spring{ 0, 0, 0, 0, 1 << 20, 4.0f }); // a continuous one beside it: written as before
+        Fluid::Save(f, 999);
+        straight = { s.springs[0].phase };
+    }
+    rewind(f);
+    const size_t before = sites.size();
+    Fluid::Load(f, 999);
+    fclose(f);
+    ASSERT_EQ(sites.size(), before + 1);
+    const std::vector<Site::Spring>& sp = sites.back()->springs;
+    EXPECT_EQ(sp.size(), 2u);
+    if (sp.size() == 2u) {
+        EXPECT_EQ(sp[0].period, 10); EXPECT_EQ(sp[0].on, 3); EXPECT_EQ(sp[0].phase, (int)straight[0]);
+        EXPECT_EQ(sp[1].period, 0);
+    }
+    gCpuSlots = false; CpuSlotTableClear(); sites.pop_back();
+}
+
+TEST(FluidPeriodicSource, ADamagedScheduleLoadsAsAContinuousSource) {
+    FILE* f = std::tmpfile();
+    ASSERT_NE(f, nullptr);
+    char head[64];
+    snprintf(head, sizeof head, "water 1 cell %.4f\n", WaterField::CellSize());
+    const std::string text = std::string(head) + "site 1 2 3 1 0 0 0 1 0 0 0\nsprings 2\n1 2 3 0 0.5 1.0 r -1 p 0 5 9\n9 9 9 0 0.5 1.0 r -1\nreleases 0\n";
+    fwrite(text.data(), 1, text.size(), f);
+    rewind(f);
+    const size_t before = sites.size();
+    Fluid::Load(f, 999);
+    fclose(f);
+    ASSERT_EQ(sites.size(), before + 1);
+    EXPECT_EQ(sites.back()->springs.size(), 2u);
+    for (const Site::Spring& sp : sites.back()->springs) EXPECT_EQ(sp.period, 0);
+    sites.pop_back();
 }
 #endif
