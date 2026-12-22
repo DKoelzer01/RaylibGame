@@ -393,6 +393,20 @@ namespace {
         body = b->netId; local = b->toLocalD(r.player.position).toFloat(); scale = b->scale;
         return true;
     }
+    // (#3134) A voice frame to the other joined players on the speaker's body within kNetVoiceRangeM, unreliable.
+    void RelayVoice(const MsgVoiceChat& v) {
+        auto sit = remotes.find(v.from);
+        uint64_t from = 0; Vector3 mouth{}; double scale = 1.0;
+        if (sit == remotes.end() || !RemoteLocal(sit->second, from, mouth, scale)) return;
+        NetWriter w; NetWrite(w, v);
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined || p.session == v.from) continue;
+            auto rit = remotes.find(p.session);
+            uint64_t body = 0; Vector3 at{}; double s = 1.0;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) || body != from || Vector3Distance(at, mouth) * (float)s > kNetVoiceRangeM) continue;
+            Net_Send(conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
+        }
+    }
     // (#1343, #1364) Creature shots launched and ended, and creature events, to each player near them (80 m; 128 m for a
     // spell carrier, #3773), each tick there are any: the clients fly the shots and play the creatures' sounds and captions.
     void SendCreatureFx(Scene&) {
@@ -3599,6 +3613,13 @@ namespace {
                 if (ClaimCommand(c.from, c.text)) return; // (#343) /claim, /unclaim, /claims
                 if (chatHandler) chatHandler(c.from, name, c.text);
                 else SendToJoined(c);
+                return;
+            }
+            case NetMsg::VoiceChat: { // (#3134) one voice frame: on to the players near the speaker
+                MsgVoiceChat v;
+                if (!it->second.joined || !NetRead(r, v)) return;
+                v.from = it->second.session; // (a client speaks only for itself)
+                RelayVoice(v);
                 return;
             }
             case NetMsg::Loadout: {
