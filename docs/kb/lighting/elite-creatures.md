@@ -1,6 +1,6 @@
 ---
 id: lighting.elite-creatures
-title: Elite creatures (#3355): data, roll, effects, tell, net, drops
+title: "Elite creatures (#3355): data, roll, effects, tell, net, drops"
 kind: subsystem
 area: lighting
 topics: [creatures, elites, loot, multiplayer, saves]
