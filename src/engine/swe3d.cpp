@@ -19,8 +19,8 @@ constexpr int64_t kE9 = 1000000000;   // 1e-9 m/s per m/s
 
 constexpr int64_t kFilmUm = 1000;    // donors thinner than 1 mm round their transfer away from zero (else a film or a
                                      // droplet whose transfer is under half a micrometre never moves)
-constexpr int64_t kMixRefUs = 25000; // (#5365) the two shares below are per this much time: a substep of dt takes dt / 25 ms
-                                     // of them, or finer steps would brake the water more
+// (#5365) The two shares below are per Config3::mixRefUs: a substep of dt takes dt / 25 ms of them, or finer steps would brake
+// the water more.
 constexpr int64_t kFullMixDiv = 16;  // full supported neighbours exchange 1/16 of their velocity difference per 25 ms
 constexpr int64_t kSlabMixDiv = 64;  // slabs sideways: biharmonic, 1/64 of 3 (vb - vc) - (va - vd) per 25 ms (passLimit)
 
@@ -893,13 +893,12 @@ void Cells::passLimit(int j) {
     // damps the odd-even mode at the same rate (8 k = 2/16 per face). A dry or unsupported (falling) a or d, such as
     // the rim of scene F's sinkhole, is extrapolated linearly (va = 2 vb - vc).
     // Unsupported (falling) cells never take part, as before, so a jet is not braked in the air.
-    // The share goes with the substep's length (#5365): fullN / mixFull = dt / (16 * 25 ms) in lowest terms, so exactly 1/16 at 25 ms.
+    // The share goes with the substep's length (#5365): fullN / mixFull = dt / (16 * mixRefUs) in lowest terms, so exactly 1/16 at 25 ms.
     // At a fixed 1/16 per substep water crept over a sill eight times as braked at 3.125 ms, and stood 1.75 mm over it.
-    static const int trial = std::getenv("MIX5365") ? std::atoi(std::getenv("MIX5365")) : 25; // TEMPORARY: 0 old, 25, 12 (per 12.5 ms), 13 (that, at most 1/16)
-    const int64_t mixUs = !cfg.mixByStep || trial == 0 ? kMixRefUs : trial == 25 ? curDtUs : trial == 12 ? 2 * curDtUs : std::min(2 * curDtUs, kMixRefUs), mixGcd = std::gcd(mixUs, kMixRefUs * kSlabMixDiv);
-    const int64_t mixN = mixUs / mixGcd, mixSlab = kMixRefUs * kSlabMixDiv / mixGcd;
-    const int64_t fullGcd = std::gcd(mixUs, kMixRefUs * kFullMixDiv);
-    const int64_t fullN = mixUs / fullGcd, mixFull = kMixRefUs * kFullMixDiv / fullGcd;
+    const int64_t ref = std::max(1, cfg.mixRefUs), mixUs = cfg.mixRefUs > 0 ? std::min(curDtUs, ref) : ref, mixGcd = std::gcd(mixUs, ref * kSlabMixDiv);
+    const int64_t mixN = mixUs / mixGcd, mixSlab = ref * kSlabMixDiv / mixGcd;
+    const int64_t fullGcd = std::gcd(mixUs, ref * kFullMixDiv);
+    const int64_t fullN = mixUs / fullGcd, mixFull = ref * kFullMixDiv / fullGcd;
     const size_t sx = 1, sy = (size_t)nx;
     auto wetSup = [&](size_t x, int64_t lo) { return x != SIZE_MAX && !sol[x] && sup[x] && f[x] >= lo; };
     auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
@@ -2089,9 +2088,9 @@ double MaxSpeed(const Cells& c) {
     return v;
 }
 // dtUs 0: the share lake's own CFL limit; else that long, or the limit if shorter.
-LakePair ShareLakeBesideWhole(Bed3 bed, int64_t lvl, int64_t bump = 500000, int64_t dtUs = 0, bool mixByStep = true, JobSystem* js = nullptr) {
+LakePair ShareLakeBesideWhole(Bed3 bed, int64_t lvl, int64_t bump = 500000, int64_t dtUs = 0, int mixRefUs = 25000, JobSystem* js = nullptr) {
     Config3 cfg = C3(20, 12, (int)(lvl / 1000000) + 2);
-    cfg.mixByStep = mixByStep;
+    cfg.mixRefUs = mixRefUs;
     Cells a(cfg), b(cfg);
     a.setJobs(js); b.setJobs(js);
     LakeBed(a, bed);
@@ -2144,7 +2143,7 @@ TEST(Swe3Share, DeepLakesAtCflLimitNoWorseThanWholeCells) {
 
 // A study for the sweep over many bumps and steps (#5334, #5363), one line per run, each run the lake with shares beside the
 // same lake without: SWE_LAKES=<beds: 0 thin, 1 random, 2 slope>, e.g. 012; SWE_LAKE_LEVELS_MM, SWE_LAKE_BUMPS_MM and
-// SWE_LAKE_DT_US (0: the CFL limit) are comma lists; SWE_LAKE_OLD_MIX=1: the fixed 1/16 per substep; SWE_LAKE_THREADS=<n>.
+// SWE_LAKE_DT_US (0: the CFL limit) are comma lists; SWE_LAKE_MIX_REF_US: Config3::mixRefUs (25000; 0: the old mix); SWE_LAKE_THREADS=<n>.
 TEST(Swe3Share, LakePairsStudy) {
     const char* beds = std::getenv("SWE_LAKES");
     if (!beds) GTEST_SKIP() << "a study: SWE_LAKES=012";
@@ -2159,7 +2158,7 @@ TEST(Swe3Share, LakePairsStudy) {
         }
         return v;
     };
-    const bool oldMix = std::getenv("SWE_LAKE_OLD_MIX") && std::atoi(std::getenv("SWE_LAKE_OLD_MIX")) != 0;
+    const int mixRef = (int)list("SWE_LAKE_MIX_REF_US", "25000")[0];
     const int threads = (int)list("SWE_LAKE_THREADS", "1")[0];
     std::vector<std::function<void()>> runs;
     std::mutex out;
@@ -2172,12 +2171,12 @@ TEST(Swe3Share, LakePairsStudy) {
                     runs.push_back([=, &out] {
                         std::unique_ptr<JobSystem> js(threads > 1 ? new JobSystem(threads) : nullptr);
                         const auto t0 = std::chrono::steady_clock::now();
-                        const LakePair r = ShareLakeBesideWhole(bed, lvl * 1000, bump * 1000, dt, !oldMix, js.get());
+                        const LakePair r = ShareLakeBesideWhole(bed, lvl * 1000, bump * 1000, dt, mixRef, js.get());
                         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                         std::lock_guard<std::mutex> l(out);
-                        std::printf("LAKE mix=%s bed=%s level_mm=%lld bump_mm=%lld dt_us=%lld threads=%d limit_us=%lld share60=%.5f share120=%.5f "
+                        std::printf("LAKE mix_ref_us=%d bed=%s level_mm=%lld bump_mm=%lld dt_us=%lld threads=%d limit_us=%lld share60=%.5f share120=%.5f "
                                     "whole60=%.5f whole120=%.5f mass=%lld share_hash=%016llx whole_hash=%016llx wall_s=%.1f\n",
-                                    oldMix ? "old" : "new", kBed3[(int)bed], (long long)lvl, (long long)bump, (long long)dt, threads, (long long)r.minLim,
+                                    mixRef, kBed3[(int)bed], (long long)lvl, (long long)bump, (long long)dt, threads, (long long)r.minLim,
                                     r.share60, r.share120, r.whole60, r.whole120, (long long)r.mass, (unsigned long long)r.shareHash,
                                     (unsigned long long)r.wholeHash, s);
                         std::fflush(stdout);
@@ -2328,7 +2327,7 @@ TEST(Swe3Share, MixByStepSameBitsAt25Ms) {
             uint64_t h[2];
             for (int by : { 0, 1 }) {
                 Config3 cfg = C3(20, 12, 4);
-                cfg.mixByStep = by != 0;
+                cfg.mixRefUs = by ? 25000 : 0;
                 Cells c(cfg);
                 if (shares) LakeBed(c, Bed3::Random);
                 c.fillToLevelUm(2200000);

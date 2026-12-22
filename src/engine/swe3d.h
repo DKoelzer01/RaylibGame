@@ -136,8 +136,8 @@ struct Config3 {
                                  // radius; free fall and water away from walls feel none.
     int dragPermilleS = 0;       // extra linear drag on supported water, per mille of its velocity per second (0: none;
                                  // free fall is never damped). For tests and A/Bs only; the friction law is manningE4.
-    bool mixByStep = true;       // (#5365) the velocity mix (Damping above) goes with the substep's length; off: 1/16 per
-                                 // substep whatever its length, as before (an A/B)
+    int mixRefUs = 25000;        // (#5365) the velocity mix (Damping above) is 1/16 per this long, a shorter substep takes its part
+                                 // by length, a longer one no more; 0: 1/16 per substep whatever its length, as before (an A/B)
     int cflPermille = 450;       // CFL number * 1000
     int cflPressurePermille = 400; // (#4176 S0 deep water) the CFL number for the pressure wave alone (c = sqrt(g (K dx +
                                  // head over the floor)), without |v|: the explicit 3D scheme holds a deep lake up to a

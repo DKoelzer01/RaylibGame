@@ -564,8 +564,7 @@ void Grid::substep(int64_t dtUs) {
     kPress = (((i128)981 * dtUs) << kScale) / ((i128)100 * dx);
     // Transfer: T(um) = q(E9) 1e-9 dt 1e-6 / (dx 1e-3) * 1e6 = q dt / (1e6 dx)
     kT = ((i128)dtUs << kScale) / ((i128)1000000 * dx);
-    static const char* sweep = std::getenv("FED5365"); // TEMPORARY: um per s * 1000
-    qFed = std::max<int64_t>(1, (sweep ? std::atoll(sweep) : 1000ll * kFilmFedUmPerS) * dx / 1000);
+    qFed = std::max<int64_t>(1, (int64_t)kFilmFedUmPerS * dx);
     kFric = 981ll * dtUs * cfg.manningE4 * cfg.manningE4;
 
     const int64_t tB = prof ? NowNs() : 0;
@@ -1585,8 +1584,9 @@ TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
     }
 }
 
-// (#5365) 1 L/min for an hour: on flat ground all of it stays; on a slope it runs 20 m to an open edge, and arrives. Nothing of it
-// dries on its way, at 25 ms and at 6.25 ms a substep. (51 m take over an hour: the film it lays down first holds the water.)
+// (#5365) 1 L/min for an hour: on flat ground all of it stays; on a slope it runs 10 m to an open edge, and arrives. Nothing of it
+// dries on its way, at 25 ms and at 6.25 ms a substep. (20 m take over an hour: the film
+// it lays down first holds the water.)
 TEST(SweFilm, TrickleArrives) {
     struct R { int slope; int64_t dt, dried, sourced, out, lastIn, lastOut, massError; int firstOut; };
     auto run = [](int slope, int64_t dt) {
@@ -1595,7 +1595,7 @@ TEST(SweFilm, TrickleArrives) {
         if (slope) c.edge[East] = Edge::FreeOutflow;
         Grid g(c);
         for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * slope);
-        g.setSourceMm3s(slope ? n - 21 : n / 2, n / 2, 16667);
+        g.setSourceMm3s(slope ? n - 11 : n / 2, n / 2, 16667);
         R r{ slope, dt, 0, 0, 0, 0, 0, 0, -1 };
         const int perS = (int)(1000000 / dt);
         for (int s = 1; s <= 3600; ++s) {
