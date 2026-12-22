@@ -1588,6 +1588,9 @@ uint64_t Sites::stateHash() const {
 #include "jobsystem.h"
 
 #include <gtest/gtest.h>
+#include "rivers.h" // Seed42DeepLakeStudy
+#include <raymath.h>
+#include "voxel.h"
 
 #include <array>
 #include <chrono>
@@ -3547,6 +3550,128 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
         EXPECT_EQ(r->end, a.end);
         EXPECT_EQ(r->total, a.total);
         ExpectSameLog(a.log, r->log, r == &b ? "4 threads" : r == &c ? "8 threads" : "full scans");
+    }
+}
+
+// (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m
+// of its bed round the deepest sample in the Hybrid (whole-metre beds: the Hybrid has no shares yet; the window's edges are
+// walls), a 4 x 4 m block of water 0.8 m deep dropped in to make a 3D box. Run once with the tier rules as they are and
+// once with the box kept, to read its speed at 60 s. Asserts the ledger and mass only.
+TEST(SweHybrid, Seed42DeepLakeStudy) {
+    if (!std::getenv("SWE_SEED42_LAKE")) GTEST_SKIP() << "a study: SWE_SEED42_LAKE=1";
+    PlanetField f(42u, 60000.0f, false);
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    std::vector<int> ids;
+    net->forEachLink([&](const RiverNetwork::Link& l) {
+        float level, outside; int id = -1;
+        const Vector3 d = Vector3Normalize(l.a);
+        if (l.inLake && net->lakeAt(d, level, outside, id) && outside <= 0.0f) ids.push_back(id);
+    });
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    std::vector<int> deep;
+    for (int id : ids) if (net->lakeInfo(id).depth > 8.0f) deep.push_back(id);
+    // the biggest first; the first whose real ground lies over 8 m under its level somewhere
+    std::sort(deep.begin(), deep.end(), [&](int a, int b) { return net->lakeInfo(a).cells != net->lakeInfo(b).cells ?
+                                                                  net->lakeInfo(a).cells > net->lakeInfo(b).cells : a < b; });
+    std::printf("SEED42 lakes with a river link in them: %zu, over 8 m deep: %zu\n", ids.size(), deep.size());
+    const float R = f.radius;
+    auto off = [R](Vector3 d, Vector3 t, float m) { return Vector3Normalize(Vector3Add(d, Vector3Scale(t, m / R))); };
+    Vector3 mid{}, e{}, n{};
+    float level = 0, deepest = 0;
+    int lake = -1;
+    for (int id : deep) {
+        const RiverNetwork::LakeInfo& li = net->lakeInfo(id);
+        e = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, li.dir));
+        n = Vector3CrossProduct(li.dir, e);
+        const float step = std::max(4.0f, li.r / 100.0f);
+        for (float y = -li.r; y <= li.r; y += step)
+            for (float x = -li.r; x <= li.r; x += step) {
+                const Vector3 d = off(off(li.dir, e, x), n, y);
+                float l, o; int q = -1;
+                if (!net->lakeAt(d, l, o, q) || q != id || o > 0.0f) continue;
+                const float depth = l - f.elevation(d);
+                if (depth > deepest) { deepest = depth; mid = d; level = l; }
+            }
+        if (deepest > 8.0f) { lake = id; break; }
+    }
+    ASSERT_GE(lake, 0) << "no lake over 8 m on the real ground";
+    const RiverNetwork::LakeInfo& li = net->lakeInfo(lake);
+    constexpr int nx = 96, ny = 48;
+    std::vector<double> bed((size_t)nx * ny);
+    double lo = 1e30, hi = -1e30;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const double z = f.elevation(off(off(mid, e, i + 0.5f - nx * 0.5f), n, j + 0.5f - ny * 0.5f));
+            bed[(size_t)j * nx + i] = z;
+            lo = std::min(lo, z); hi = std::max(hi, z);
+        }
+    const double datum = std::floor(lo) - 1.0;
+    const int64_t levelUm = llround((level - datum) * 1e6);
+    const int nz = (int)std::ceil(levelUm * 1e-6) + 3;
+    Terrain3 t(nx, ny, nz);
+    int wet = 0, over8 = 0;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const int k1 = std::min<int>(nz, (int)llround(bed[(size_t)j * nx + i] - datum));
+            for (int k = 0; k < k1; ++k) t.set(i, j, k, true);
+            wet += levelUm > k1 * 1000000ll;
+            over8 += levelUm - k1 * 1000000ll > 8000000;
+        }
+    std::printf("SEED42 lake id=%d radius_m=%.0f cells=%d bake_depth_m=%.1f deepest_sample_m=%.2f window=96x48 ground_m=%.2f..%.2f level_m=%.2f "
+                "layers=%d wet_columns=%d columns_over_8m=%d\n", lake, li.r, li.cells, li.depth, deepest, lo - level, hi - level, level, nz, wet, over8);
+    for (const bool keep : { false, true }) {
+        Config c2; c2.tileSize = 16;
+        TierConfig tc;
+        if (keep) tc.windowTicks = 1000000000;
+        Hybrid h(c2, Config3{}, t, tc);
+        JobSystem js(6);
+        h.setJobs(&js);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) h.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, levelUm - h.bedUm(i, j)));
+        h.evaluate();
+        for (int s = 0; s < 4; ++s) h.tick();
+        std::printf("SEED42 keep=%d boxes before the drop: %d\n", keep, h.boxCount());
+        h.receiveDrop(46, 22, 49, 25, 800000);
+        int64_t boxTicks = 0, lastBox = -1, deepBox = 0;
+        int widest = 0, mostWetLayers = 0;
+        for (int s = 1; s <= 60 * 40; ++s) {
+            h.tick();
+            if (h.hasBox()) { ++boxTicks; lastBox = s; }
+            if (s % 40 && s != 1) continue;
+            double v3 = 0, v2 = 0;
+            int columns = 0;
+            for (int b = 0; b < h.boxCount(); ++b) {
+                const Cells& c = *h.cells(b);
+                columns += c.nx() * c.ny();
+                for (int j = 0; j < c.ny(); ++j)
+                    for (int i = 0; i < c.nx(); ++i) {
+                        int layers = 0;
+                        for (int k = 0; k < c.nz(); ++k) {
+                            layers += c.fillUm(i, j, k) > 0;
+                            if (c.fillUm(i, j, k) < 10000) continue;
+                            double q = 0;
+                            for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; q += v * v; }
+                            v3 = std::max(v3, std::sqrt(q));
+                        }
+                        mostWetLayers = std::max(mostWetLayers, layers);
+                        deepBox = std::max(deepBox, h.columnWaterUm(h.boxX(b) + i, h.boxY(b) + j));
+                    }
+            }
+            widest = std::max(widest, columns);
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i)
+                    if (h.boxAt(i, j) < 0 && h.g.depthUm(i, j) >= 10000) v2 = std::max(v2, h.g.speedMmS(i, j) * 1e-3);
+            if (s == 1 || s % 200 == 0)
+                std::printf("SEED42 keep=%d t_s=%.1f boxes=%d box_columns=%d speed_3d=%.5f speed_2d=%.3f\n", keep, s / 40.0, h.boxCount(), columns, v3, v2);
+        }
+        std::printf("SEED42 keep=%d box_ticks=%lld last_box_s=%.1f deepest_water_in_box_m=%.2f wet_layers=%d widest_box_columns=%d rebuilds=%d "
+                    "ledger=%lld seam=%lld mass=%lld\n", keep, (long long)boxTicks, lastBox / 40.0, deepBox * 1e-6, mostWetLayers, widest,
+                    h.rebuilds(), (long long)h.worstLedgerUm(), (long long)h.seamErrorUm(), (long long)h.massErrorUm());
+        std::fflush(stdout);
+        EXPECT_EQ(h.worstLedgerUm(), 0);
+        EXPECT_EQ(h.massErrorUm(), 0);
     }
 }
 
