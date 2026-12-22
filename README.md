@@ -34,7 +34,7 @@ generated in the build directory for IntelliSense/clangd.
 ## Controls
 | Key | Action |
 | --- | --- |
-| Mouse | main menu: New Game, Load Game (saves in `saves/`), Settings (mouse, FOV (65 default), volume, foliage, frame cap, VSync, Reduce motion), Exit |
+| Mouse | main menu: New Game, Load Game (saves in `saves/`), Settings (mouse, FOV (65 default), volume, grass, frame cap, VSync, Reduce motion), Exit |
 | Mouse / arrows | look |
 | WASD, Space, Ctrl | move (Shift/Alt = faster) |
 | LMB / RMB (hold) | mine with the tool in hand (the sphere shows inside the ground) / place soil; LMB on a tree or bush chops or harvests it |

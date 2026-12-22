@@ -308,6 +308,15 @@ void SpellEditor_Layout(SpellGraph& g) {
     }
 }
 
+const std::vector<SpellTemplate>& SpellEditor_Templates() {
+    static const std::vector<SpellTemplate> templates = {
+        { "Burning touch", "g1/rt@1_4,to@11_4,bu@21_4/0.0-1,1.0-2" },
+        { "Self heal", "g1/rt@1_4,se@11_4,he@21_4/0.0-1,1.0-2" },
+        { "Frost bolt", "g1/rt@1_4,bo@11_4,ch@21_4/0.0-1,1.0-2" },
+    };
+    return templates;
+}
+
 SpellGraph SpellEditor_FromProgram(const std::string& program) {
     SpellGraph g;
     if (program.empty() || !SpellGraph_Parse(program, g) || g.nodes.empty()) {
@@ -562,6 +571,7 @@ int SpellEditor_DraftCount() { return (int)Drafts().size(); }
 
 #include "foci.h"
 #include "mana.h"
+#include "spellplans.h"  // SpellTokens_UnlockedMask
 
 namespace {
 // The playtest spell (spec 2.3): Cast -> Power -> Touch -> Burn, and on hit: Self -> Heal.
@@ -693,6 +703,21 @@ TEST(SpellEditor, CycleMarksItsWiresAndBlocksInscribe) {
     EXPECT_EQ(c.cycleWire, red);
     ASSERT_TRUE(SpellEditor_DeleteWire(g, 2));
     EXPECT_EQ(SpellEditor_CycleWires(g), std::vector<bool>(2, false));
+}
+
+TEST(SpellEditor, TemplatesCompileOnAWandAndTheFirstNeedsNoPage) {
+    Tables();
+    ASSERT_TRUE(Tome_Load());
+    const std::vector<SpellTemplate>& all = SpellEditor_Templates();
+    ASSERT_FALSE(all.empty());
+    const TomeState none;
+    const std::vector<bool> fresh = SpellTokens_UnlockedMask(none, false);
+    for (const SpellTemplate& t : all) {
+        const SpellGraph g = SpellEditor_FromProgram(t.program);
+        EXPECT_GT(g.nodes.size(), 1u) << t.name;
+        EXPECT_TRUE(SpellEditor_Check(g, Focus("wand"), nullptr).ok) << t.name;
+    }
+    EXPECT_TRUE(SpellEditor_Check(SpellEditor_FromProgram(all[0].program), Focus("wand"), &fresh).ok);
 }
 
 TEST(SpellEditor, PlaytestSpellBuiltByEdits) {
