@@ -130,6 +130,17 @@ public:
     // Every link (tests, #638): its ends (body-local m), levels, full widths and depths at each end, and whether it lies in a lake.
     struct Link { Vector3 a, b; float la, lb, wa, wb, da, db; bool inLake; };
     void forEachLink(const std::function<void(const Link&)>& fn) const;
+    // PROBE (#2516 step 5, throwaway): per node: parent, drainage area, link ends, beds, lake, valley shapes.
+    template <class F> void probeNodes(F&& fn) const {
+        for (int k = 0; k < (int)pieces.size() && k < (int)nodeParent.size(); ++k) {
+            const auto& pc = pieces[k];
+            fn(k, nodeParent[k], nodeQ[k], pc.a, pc.b, pc.la - pc.da, pc.lb - pc.db, pc.inLake);
+        }
+    }
+    void probeShape(int k, float t, float& rim, float& floorShare) const {
+        const auto& pc = pieces[k];
+        rim = pc.ca.rim + (pc.cb.rim - pc.ca.rim) * t; floorShare = pc.ca.floorShare + (pc.cb.floorShare - pc.ca.floorShare) * t;
+    }
     // The waterfalls (#540): where each is (its lip), how far it drops (m), the downstream tangent, the river's half width.
     // poolRadius/poolDepth (#641): the plunge pool at the fall's foot (m; 0: none), a bowl centred 0.6 x poolRadius past the
     // lip; the river's water reaches its edge.
