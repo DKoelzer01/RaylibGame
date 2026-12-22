@@ -20,7 +20,7 @@ layout(std430, binding = 11) buffer B11 { uint blockSum[]; };
 layout(std430, binding = 12) buffer B12 { uint cellOf[]; };
 layout(std430, binding = 13) readonly buffer B13 { float hgt[]; };
 layout(std430, binding = 14) readonly buffer B14 { vec2 wallTab[]; }; // x density, y d rho / d d
-layout(std430, binding = 15) buffer B15 { uint stat[]; };   // 0 max |v|^2 (float bits), 1 over 5 cm/s, 2 NaN resets, 3 sum z * 256
+layout(std430, binding = 15) buffer B15 { uint stat[]; };   // 0 max |v|^2 (float bits), 1 over 5 cm/s, 2 NaN resets since Init, 3 sum z * 256
 
 uniform int uPass, uCount, uLast;
 uniform ivec3 uCells;        // grid cells, 0.5 m
@@ -127,7 +127,7 @@ void main() {
 
     if (uPass == 0) { // clear the grid and the stats
         if (id < cells) cellCount[id] = 0u;
-        if (id < 4u) stat[id] = 0u;
+        if (id < 4u && id != 2u) stat[id] = 0u; // 2 counts since Init
     } else if (uPass == 1) { // weights, the inertial guess, the cell histogram
         if (id >= n) return;
         vec3 x = P[id].xyz, v = V[id].xyz;

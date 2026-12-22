@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 
 namespace Ipbf {
@@ -98,7 +99,8 @@ bool GpuSolver::Init(GpuWindow win, const Heightfield& hf, const std::vector<Vec
         s->buf[kCellOf].create((unsigned)s->n * 4u);
         s->buf[kHf].create((unsigned)(hf.h.size() * sizeof(float)), hf.h.data(), false);
         s->buf[kWall].create(sizeof wall, wall, false);
-        s->buf[kStat].create(16u);
+        const uint32_t noStats[4] = {};
+        s->buf[kStat].create(16u, noStats);
         for (Impl::Slot& r : s->ring) {
             glGenBuffers(1, &r.buf);
             glBindBuffer(GL_COPY_WRITE_BUFFER, r.buf);
@@ -260,7 +262,7 @@ int GpuWater_Bench(const std::function<float(float, float)>& ground, float secon
         if (t < kWarmup) warmupWorst = std::max(warmupWorst, m);
         else ms.push_back(m);
         if (!s.PollStats(st, true)) { printf("bench: gpu water: stats readback failed -> FAIL\n"); glDeleteQueries(1, &query); return 1; }
-        nans += st.nanResets;
+        nans = st.nanResets;
         vmax.push_back(st.vMax);
         if (st.vMax >= 0.05f) settledSince = -1;
         else if (settledSince < 0) settledSince = (t + 1) * 0.025;
