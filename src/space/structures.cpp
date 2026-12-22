@@ -2895,15 +2895,22 @@ TEST(Structures, ForestRuinYardTillsAndLeavesTheRampClear) { // (#3732)
     const Vector3 forest = site.dir;
     Vector3 t1, t2; TangentAxes(forest, t1, t2);
     std::vector<Part> parts;
-    forceDungeon = true;
-    for (int k = 0; k < 40; ++k) {
+    bool fits = false;
+    for (int k = 0; k < 40 && !fits; ++k) {
         site.dir = Vector3Normalize(Vector3Add(forest, Vector3Scale(t1, 20.0f * k / pf->radius)));
-        site.seed = 7u + k;
+        site.seed = 7u;
         if (pf->biomeAt(site.dir, pf->elevation(site.dir)) != Biome::Forest) continue;
-        lastDungeon = DungeonPlan{};
-        parts = BuildYardFixture(body, *pf, site, kRingTile + 903);
-        if (lastDungeon.rooms > 0) break;
+        BuildYardFixture(body, *pf, site, kRingTile + 903); // (no dungeon: for its plot and floor)
+        const DungeonArgs A = lastDungeonArgs;
+        for (uint32_t sd = 7u; sd < 47u && !fits; ++sd) { // planned dry: cheap
+            BuildJob dry;
+            PlanDungeon(dry, body, *pf, *body.plots->byId(lastSitePlot), A.floorY, A.half, sd, A.stone);
+            if (lastDungeon.rooms > 0) { site.seed = sd; fits = true; }
+        }
     }
+    ASSERT_TRUE(fits);
+    forceDungeon = true;
+    parts = BuildYardFixture(body, *pf, site, kRingTile + 903);
     forceDungeon = false;
     ASSERT_GT(lastDungeon.rooms, 0);
     const Plot* plot = body.plots->byId(lastSitePlot);
@@ -2919,9 +2926,14 @@ TEST(Structures, ForestRuinYardTillsAndLeavesTheRampClear) { // (#3732)
     }
     EXPECT_GT(fences, 20);
     ASSERT_GT(beds, 0);
-    const Vector3 d = Vector3Normalize(plot->toBody({ gx / beds, 0.0f, gz / beds }));
-    const Vector3 soil = Vector3Scale(d, pf->radius + pf->elevation(d));
-    EXPECT_EQ((int)body.materialAt(soil, d), (int)VoxelMaterial::Farmland); // the garden is tilled
+    // The garden is tilled: farmland ground within the brush (not under the beds: their foundations carve that soil away).
+    int tilled = 0;
+    for (int i = -8; i <= 8; ++i)
+        for (int j = -8; j <= 8; ++j) {
+            const Vector3 d = Vector3Normalize(plot->toBody({ gx / beds + 0.2f * i, 0.0f, gz / beds + 0.2f * j }));
+            tilled += body.materialAt(Vector3Scale(d, pf->radius + pf->elevation(d)), d) == VoxelMaterial::Farmland;
+        }
+    EXPECT_GT(tilled, 0);
     Structures_Reset();
     sets.pop_back();
 }
