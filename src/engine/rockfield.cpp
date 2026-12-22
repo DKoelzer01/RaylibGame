@@ -96,7 +96,8 @@ TEST(RockField, ColumnMatchesOneGoldenOnEveryPlatform) {
                 mix((int32_t)std::lround(c.thick * 100.0f));
             }
     printf("column probe hash %016llx, provinces %d %d %d %d\n", (unsigned long long)h, seen[0], seen[1], seen[2], seen[3]);
-    constexpr uint64_t kGolden = 0ull; // Linux GCC (sandbox)
+    for (int k = 0; k < 4; ++k) EXPECT_GT(seen[k], 0) << "province " << k << " is not in the sample: the golden does not cover it";
+    constexpr uint64_t kGolden = 0xaba9d2103ea87801ull; // Linux GCC (sandbox)
     EXPECT_EQ(h, kGolden) << "(#3678) one CI leg only: the platforms' strata column differs; both: a deliberate strata change, "
                              "update the constant (and take a new kErosionBakeVersion)";
 }
