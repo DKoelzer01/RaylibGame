@@ -441,10 +441,10 @@ SCENARIO("world/gorge-rank2") {
 }
 
 // #2527 gates (board #6765). GORGE_PART=count: every fall's pool edge, by drop. GORGE_PART=refs: the 130.8 m point, the three
-// reference gorges and the centrelines' water. Switch: A = gorge walls on without the pool walls (the pool walls' "0"),
-// B = pool walls with the cap, C = without it, D = switch off.
+// reference gorges and the centrelines' water. GORGE_PART=apron: carve()'s plunge-pool apron alone, switch off.
+// Switch: 0 = gorge walls on without the pool walls (the pool walls' "0"), 1 = with them, 3 = switch off.
 namespace {
-void GateMode(int m) { gGorgeWalls = m != 3; gGorgePool = m != 0; gGorgeCap = m != 2; }
+void GateMode(int m) { gGorgeWalls = m != 3; gGorgePool = m != 0; }
 void Sample(const PlanetField& f, const std::vector<Vector3>& dirs, std::vector<float>& out) {
     out.resize(dirs.size());
     std::atomic<size_t> at{ 0 };
@@ -464,7 +464,7 @@ SCENARIO("world/gorge-gates") {
         const RiverNetwork* net = c.field->rivers();
         if (!c.check("a river network", net != nullptr)) return true;
         const float R = c.field->radius, deg = DEG2RAD;
-        const bool wasW = gGorgeWalls, wasC = gGorgeCap;
+        const bool wasW = gGorgeWalls;
         const std::vector<RiverNetwork::Fall> falls = net->waterfalls();
         const char* part = getenv("GORGE_PART");
         auto ll = [](Vector3 l, float& lat, float& lon) { lat = asinf(l.y) * RAD2DEG; lon = atan2f(l.z, l.x) * RAD2DEG; };
@@ -530,10 +530,31 @@ SCENARIO("world/gorge-gates") {
                     printf("gorge: TABLE %s drop %s: falls %d, over 1 m %d, over drop %d, most %.1f m; away from other falls >= 12 m: over 1 m %d, over drop %d\n", what, bin[q], n[q], over1[q], overDrop[q], most[q], own1[q], ownDrop[q]);
                 fflush(stdout);
             };
-            GateMode(1); Sample(*c.field, dirs, b); table("pool-walls-capped", b, a);
-            GateMode(2); Sample(*c.field, dirs, b); table("pool-walls-uncapped", b, a);
-            GateMode(3); Sample(*c.field, dirs, d);
-            GateMode(1); Sample(*c.field, dirs, b); table("whole-switch-capped", b, d);
+            GateMode(1); Sample(*c.field, dirs, b); table("pool-walls", b, a);
+            GateMode(3); Sample(*c.field, dirs, d); table("whole-switch", b, d);
+        } else if (part && std::string(part) == "apron") {
+            // The apron reaches rim..rim + 15 m past the lip: the ground without it against with it, gorge walls off.
+            std::vector<Vector3> dirs;
+            std::vector<size_t> first(falls.size() + 1, 0);
+            for (size_t i = 0; i < falls.size(); ++i) { first[i] = dirs.size(); disc(falls[i], dirs, nullptr); }
+            first[falls.size()] = dirs.size();
+            std::vector<float> with, without;
+            GateMode(3); Sample(*c.field, dirs, with);
+            gGorgeApron = false; Sample(*c.field, dirs, without); gGorgeApron = true;
+            const char* bin[] = { "<12", "12-20", "20-40", ">=40" };
+            int n[4] = {}, over[4] = {}, all = 0; float most = 0; size_t mi = 0;
+            for (size_t i = 0; i < falls.size(); ++i) {
+                const float dr = falls[i].drop;
+                const int q = dr < 12 ? 0 : dr < 20 ? 1 : dr < 40 ? 2 : 3;
+                float v = 0;
+                for (size_t k = first[i]; k < first[i + 1]; ++k) v = std::max(v, without[k] - with[k]);
+                ++n[q]; over[q] += v > dr + 0.01f; all += v > dr + 0.01f;
+                if (v > most) { most = v; mi = i; }
+            }
+            float lat, lon; ll(falls[mi].lip, lat, lon);
+            printf("gorge: APRON %d of %zu falls get an apron cut over their drop; largest cut %.1f m at %.5f,%.5f (drop %.1f)\n", all, falls.size(), most, lat, lon, falls[mi].drop);
+            for (int q = 0; q < 4; ++q) printf("gorge: APRON drop %s: falls %d, cut over drop %d\n", bin[q], n[q], over[q]);
+            fflush(stdout);
         } else {
             { // the 130.8 m point
                 const RiverNetwork::Fall& f = falls[nearest(16.78922f, -161.34866f)];
@@ -541,31 +562,30 @@ SCENARIO("world/gorge-gates") {
                 disc(f, dirs, &sx);
                 std::vector<float> a, b;
                 GateMode(0); Sample(*c.field, dirs, a);
-                GateMode(2); Sample(*c.field, dirs, b);
+                GateMode(1); Sample(*c.field, dirs, b);
                 size_t k = 0;
                 for (size_t i = 1; i < dirs.size(); ++i) if (fabsf(b[i] - a[i]) > fabsf(b[k] - a[k])) k = i;
-                printf("gorge: WORST drop %.1f top %.1f pool r %.1f; s %.1f x %.1f: walls off %.2f, pool walls uncapped %.2f", f.drop, f.top, f.poolRadius, sx[k].x, sx[k].y, a[k], b[k]);
-                GateMode(1); const float cap = c.field->elevation(dirs[k], 0.0f);
+                printf("gorge: WORST drop %.1f top %.1f pool r %.1f; s %.1f x %.1f: walls off %.2f, pool walls %.2f", f.drop, f.top, f.poolRadius, sx[k].x, sx[k].y, a[k], b[k]);
                 GateMode(3); const float off = c.field->elevation(dirs[k], 0.0f);
-                printf(", capped %.2f, switch off %.2f\n", cap, off);
-                GateMode(2); gGorgeTrace = true; c.field->elevation(dirs[k], 0.0f); gGorgeTrace = false;
+                printf(", switch off %.2f\n", off);
+                GateMode(1); gGorgeTrace = true; c.field->elevation(dirs[k], 0.0f); gGorgeTrace = false;
                 const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
                 const float r = f.poolRadius, ux = sx[k].x - 0.6f * r, uy = sx[k].y, ul = std::max(0.01f, hypotf(ux, uy));
                 for (float rr : { r + 1, r + 5, r + 10, r + 14, r + 15.5f, r + 18, r + 30, r + 60 }) {
                     const float s = 0.6f * r + rr * ux / ul, x = rr * uy / ul;
                     const Vector3 d = Vector3Normalize(f.lip + f.down * (s / R) + side * (x / R));
-                    float h[3]; int i = 0;
-                    for (int m : { 3, 1, 2 }) { GateMode(m); h[i++] = c.field->elevation(d, 0.0f) - (f.top - f.drop); }
-                    printf("gorge: RADIAL rim%+.1f: over lower water, switch off %.1f capped %.1f uncapped %.1f\n", rr - r, h[0], h[1], h[2]);
+                    float h[2]; int i = 0;
+                    for (int m : { 3, 1 }) { GateMode(m); h[i++] = c.field->elevation(d, 0.0f) - (f.top - f.drop); }
+                    printf("gorge: RADIAL rim%+.1f: over lower water, switch off %.1f pool walls %.1f\n", rr - r, h[0], h[1]);
                 }
                 fflush(stdout);
             }
             const float at[3][2] = { { -12.32605f, 7.49674f }, { -71.99355f, 139.10808f }, { 12.51559f, -1.12695f } };
-            const char* name[] = { "off", "capped", "uncapped" };
+            const char* name[] = { "off", "on" };
             for (int i = 0; i < 3; ++i) {
                 const RiverNetwork::Fall& f = falls[nearest(at[i][0], at[i][1])];
-                const int modes[] = { 3, 1, 2 };
-                for (int v = 0; v < 3; ++v) {
+                const int modes[] = { 3, 1 };
+                for (int v = 0; v < 2; ++v) {
                     GateMode(modes[v]);
                     const Gorge g6 = Measure(*c.field, *net, f, false, 6), g20 = Measure(*c.field, *net, f, false, 20);
                     printf("gorge: REF%d %s: width %.0f ratio %.2f hL %.1f hR %.1f ang %.0f max %.0f irr20 %.1f drop %.1f\n", i + 1, name[v],
@@ -607,7 +627,7 @@ SCENARIO("world/gorge-gates") {
             printf("gorge: CENTRE %zu points: bed over 2 m under water off %zu on %zu; ground over 0.5 m above water off %zu on %zu; moved over 0.5 m %zu (most %.1f m)\n",
                    pts.size(), fl[0], fl[1], bur[0], bur[1], moved, most);
         }
-        gGorgePool = true; gGorgeWalls = wasW; gGorgeCap = wasC;
+        gGorgePool = true; gGorgeWalls = wasW;
         return true;
     });
 }
