@@ -41,7 +41,7 @@ flat in float fragLodFade;   // #243: 0 none; (0, 1) fading in; (-1, 0) fading o
 flat in uint fragMatIds;       // #480 (arena): the triangle's three material ids, 8 bits each (fragColor.xyz: their barycentrics)
 uniform mat4 matModel;          // body-local -> world (DrawMesh, or the arena flush: all chunks of a body share the rotation)
 uniform float texScale;            // world units -> texture repeats
-uniform float time;                // s (the game clock mod 3600; #1591: the lava crust's pulse)
+uniform float time;                // s (the game clock mod kSinClockPeriod; #1591: the lava crust's pulse)
 uniform int arenaDraw;             // 1: a terrain arena multi-draw (lighting.vs; #480: the triangle's palette slots)
 
 #define MAX_LIGHTS          4
