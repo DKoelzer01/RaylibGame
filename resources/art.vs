@@ -21,6 +21,13 @@ out vec3 fragPosition;  // render space
 out vec3 fragNormal;
 out vec2 fragUV;
 
+// transpose(inverse(m)) by cofactor columns over the determinant (#4857): three crosses, no matrix inverse a vertex.
+mat3 normalMatrix(mat3 m)
+{
+    vec3 c0 = cross(m[1], m[2]);
+    return mat3(c0, cross(m[2], m[0]), cross(m[0], m[1])) / dot(m[0], c0);
+}
+
 void main()
 {
     mat4 m = matModel;
@@ -31,7 +38,7 @@ void main()
     }
     vec4 world = m * vec4(vertexPosition, 1.0);
     fragPosition = world.xyz;
-    fragNormal = transpose(inverse(mat3(m))) * vertexNormal; // non-uniform scales
+    fragNormal = normalMatrix(mat3(m)) * vertexNormal; // non-uniform scales
     fragUV = vertexTexCoord;
     gl_Position = matViewProj * world;
 }

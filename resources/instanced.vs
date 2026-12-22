@@ -17,8 +17,16 @@ uniform int shape;                               // 0 cube, 1 cylinder
 out vec3 fragPosition;
 out vec3 fragNormal;
 out vec4 fragColor;
+flat out vec3 fragAlbedo; // (#4857) instColor, sRGB -> linear: one value an instance, so not per fragment
 out float fragGlow;
 out float fragSky;     // 1 open .. 0 buried (IB_SetBuried, #284)
+
+// transpose(inverse(m)) by cofactor columns over the determinant (#4857): three crosses, no matrix inverse a vertex.
+mat3 normalMatrix(mat3 m)
+{
+    vec3 c0 = cross(m[1], m[2]);
+    return mat3(c0, cross(m[2], m[0]), cross(m[0], m[1])) / dot(m[0], c0);
+}
 
 void main()
 {
@@ -32,8 +40,9 @@ void main()
     mat4 model = transpose(mat4(instRow0, instRow1, instRow2, vec4(0.0, 0.0, 0.0, 1.0)));
     vec4 world = model * vec4(v, 1.0);
     fragPosition = world.xyz;
-    fragNormal = normalize(transpose(inverse(mat3(model))) * n); // non-uniform scales
+    fragNormal = normalize(normalMatrix(mat3(model)) * n); // non-uniform scales
     fragColor = instColor;
+    fragAlbedo = pow(instColor.rgb, vec3(2.2));
     fragGlow = instParams.y;
     fragSky = 1.0 - clamp(instParams.z, 0.0, 1.0);
     gl_Position = matViewProj * world;

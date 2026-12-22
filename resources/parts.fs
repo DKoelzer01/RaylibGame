@@ -28,12 +28,9 @@ uniform int translucent;
 uniform int farSolid; // (#3564) 1: solid vertex colour rgb, no pattern (far sections past 200 m); GL default 0
 uniform float time; // s (the game clock mod 3600): a mana field's drift
 uniform float fieldFade = 1.0; // (#2775) 1 for a standing mana field, falling to 0 while an expired one dissolves
-// (#2672 batch H) The pixel tiles of the art models (#2550) for the shapes: 4 x 2 slots of 64 px, one tile a metre as on
-// the models (resources/textures/parts_tiles.png, Z:\art-sources\tiles\atlas_build.py; plots.cpp binds it). Anything
-// else in texture0 (raylib's 1 x 1 default: the file missing, or another draw with this shader) keeps every pattern
-// procedural.
-uniform sampler2D texture0;
-bool partTiles() { return textureSize(texture0, 0) == ivec2(256, 128); }
+#include "parts_tiles.glsl" // texture0, partTiles(), tileSlot()
+flat in vec3 fragBase;     // (#4857) the vertex colour, linear (parts.vs)
+flat in vec3 fragTileMean; // (#4857) the part's tile's mean, linear (parts.vs)
 
 #include "shadow.glsl"
 #include "skyphys_haze.glsl" // #142: the physical haze colour (off by default)
@@ -69,40 +66,40 @@ float rivets(vec2 uv, float period, float inset, float r)
     return 1.0 - smoothstep(r * 0.6, r, length(c));
 }
 
-// (#2672 batch H) The atlas slot of a pattern (atlas_build.py SLOTS), -1 for the procedural ones: cut stone, metal
-// plate, planks, brick, a log's bark (its sides; the ends keep their rings).
-int tileSlot(int pat, vec3 ln)
-{
-    if (pat == 1) return 0;
-    if (pat == 2) return 1;
-    if (pat == 6) return 2;
-    if (pat == 8) return 3;
-    if (pat == 11 && abs(ln.y) < 0.5) return 4;
-    return -1;
-}
 // The slot's tile at uv (metres), in the part's own colour: the tile over its mean (one texel of mip 6, 4 x 2 in all)
-// times base, so oak and birch planks share the oak tile. Gradients from the unwrapped uv keep fract()'s seams off the
-// mip choice; at most mip 4 (4 x 4 texels a tile), so a far wall doesn't average in its atlas neighbours.
-vec3 tile(int slot, vec3 base, vec2 uv)
+// times base, so oak and birch planks share the oak tile (parts.vs reads the mean). Gradients (ux, uy) from the unwrapped
+// uv keep fract()'s seams off the mip choice; at most mip 4 (4 x 4 texels a tile), so a far wall doesn't average in its atlas neighbours.
+vec3 tile(int slot, vec3 base, vec2 uv, vec2 ux, vec2 uy)
 {
-    const vec2 kSlot = vec2(0.25, 0.5);
-    vec2 o = vec2(float(slot % 4), float(slot / 4)) * kSlot;
-    vec2 dx = dFdx(uv) * kSlot, dy = dFdy(uv) * kSlot;
-    float texels = 64.0 * max(length(dFdx(uv)), length(dFdy(uv)));
+    vec2 dx = ux * kTileSlot, dy = uy * kTileSlot;
+    float texels = 64.0 * max(length(ux), length(uy));
     if (texels > 16.0) { float k = 16.0 / texels; dx *= k; dy *= k; }
-    vec3 c = pow(textureGrad(texture0, o + fract(uv) * kSlot, dx, dy).rgb, vec3(2.2));
-    vec3 mean = pow(textureLod(texture0, o + 0.5 * kSlot, 6.0).rgb, vec3(2.2));
-    return base * c / max(mean, vec3(0.02));
+    vec3 c = pow(textureGrad(texture0, tileOrigin(slot) + fract(uv) * kTileSlot, dx, dy).rgb, vec3(2.2));
+    return base * c / max(fragTileMean, vec3(0.02));
 }
 
-// Pattern -> albedo (linear), specular strength, emission.
-vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out float emit)
+// Pattern -> specular strength and emission. Apart from the albedo: they hold where the pattern is skipped (#4857).
+void surfaceLight(int pat, out float spec, out float emit)
 {
-    spec = 0.08; emit = 0.0;
+    emit = pat == 15 ? 1.0 : 0.0; // lamp
+    spec = pat == 2 ? 0.55                  // metal plate
+         : pat == 3 || pat == 13 ? 0.9      // glass, ice
+         : pat == 5 ? 0.25                  // heat shield tiles
+         : pat == 7 || pat == 20 ? 0.3      // granite, machine casing
+         : pat == 10 ? 1.0                  // gem
+         : pat == 14 ? 0.4                  // coal
+         : pat == 16 || pat == 22 ? 0.5     // marble, cable
+         : pat == 24 ? 0.45                 // rocket hull
+         : 0.08;
+}
+
+// Pattern -> albedo (linear). ux, uy: uv's screen derivatives, taken outside any branch.
+vec3 surface(int pat, vec3 base, vec2 uv, vec2 ux, vec2 uy, vec3 ln, float aa)
+{
     vec2 cell;
     if (partTiles()) {
         int slot = tileSlot(pat, ln);
-        if (slot >= 0) { spec = pat == 2 ? 0.55 : 0.08; return tile(slot, base, uv); }
+        if (slot >= 0) return tile(slot, base, uv, ux, uy);
     }
     if (pat == 1) {           // cut stone: 0.5 x 0.25 m blocks
         float e = bond(uv, 0.5, 0.25, cell);
@@ -114,14 +111,12 @@ vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out
         vec3 a = base * (0.9 + 0.12 * fbm(vec2(uv.x * 3.0, uv.y * 90.0)));
         a = mix(a * 0.45, a, groove(e, 0.004, aa));
         a = mix(a, base * 1.25, rivets(uv, 0.5, 0.035, 0.012));
-        spec = 0.55;
         return a;
     }
     if (pat == 3) {           // glass: a thin frame per cell, streaks of reflection
         float e = gridEdge(uv, 0.5);
         float s = fract((uv.x + uv.y) * 0.9);
         float streak = smoothstep(0.05, 0.0, abs(s - 0.35)) * 0.3 + smoothstep(0.02, 0.0, abs(s - 0.45)) * 0.2;
-        spec = 0.9;
         return mix(base * 0.45, base * 1.05 + vec3(streak), groove(e, 0.018, aa));
     }
     if (pat == 4 || pat == 12) {   // packed dirt, clay
@@ -131,7 +126,6 @@ vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out
     if (pat == 5) {           // heat shield tiles: 0.25 m, dark gaps
         float e = gridEdge(uv, 0.25);
         cell = floor(uv / 0.25);
-        spec = 0.25;
         return mix(vec3(0.01), base * (0.8 + 0.35 * h21(cell)), groove(e, 0.006, aa));
     }
     if (pat == 6) {           // planks: 12.5 cm boards along u, ends staggered
@@ -149,7 +143,6 @@ vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out
         float e = gridEdge(uv, 1.0);
         vec3 a = base * (0.78 + 0.35 * h21(floor(uv * 90.0))) * (0.9 + 0.2 * fbm(uv * 4.0));
         a *= 1.0 + 0.08 * sin(uv.y * 28.0 + fbm(uv * 2.0) * 5.0);
-        spec = 0.3;
         return mix(base * 0.55, a, groove(e, 0.003, aa));
     }
     if (pat == 16) {          // marble, limestone: soft veins, 1 m slabs
@@ -157,7 +150,6 @@ vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out
         float v = abs(sin((uv.x * 0.8 + uv.y) * 3.5 + fbm(uv * 2.5) * 7.0));
         vec3 a = base * (0.95 + 0.08 * fbm(uv * 6.0));
         a = mix(a * 0.62, a, smoothstep(0.0, 0.12, v));
-        spec = 0.5;
         return mix(base * 0.6, a, groove(e, 0.002, aa));
     }
     if (pat == 8) {           // brick: 25 x 8.3 cm, light mortar
@@ -172,7 +164,6 @@ vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out
         float facet = (f.x + f.y < 1.0 ? 1.12 : 0.88) * (f.x > f.y ? 1.04 : 0.96);
         vec3 a = base * facet;
         a += vec3(step(0.985, h21(floor(uv * 80.0)))) * 0.6;
-        spec = 1.0;
         return mix(base * 0.5, a, groove(e, 0.004, aa));
     }
     if (pat == 11) {          // logs: bark on the sides, growth rings on the ends
@@ -185,14 +176,12 @@ vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out
         return r > 0.235 ? base : wood * (0.85 + 0.15 * sin(r * 160.0 + fbm(uv * 8.0) * 3.0));
     }
     if (pat == 13) {          // ice: pale streaks
-        spec = 0.9;
         return base * 1.05 + vec3(0.12) * smoothstep(0.08, 0.0, abs(fract(uv.x * 1.3 + fbm(uv * 3.0)) - 0.5));
     }
     if (pat == 14) {          // coal: dark, glinting
-        spec = 0.4;
         return base * (0.7 + 0.6 * fbm(uv * 10.0)) + vec3(step(0.97, h21(floor(uv * 70.0)))) * 0.2;
     }
-    if (pat == 15) { emit = 1.0; return base; }   // lamp
+    if (pat == 15) return base;                   // lamp (surfaceLight: emits)
     if (pat == 25) return base;                   // (#2581) a mana field: its look is main()'s translucent mode 2
     if (pat == 20 || pat == 24) {   // machine casing / rocket hull: panels, bevels, rivets, vents
         float period = pat == 24 ? 1.0 : 0.5;
@@ -207,13 +196,12 @@ vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out
             if (fy > 0.58 && fy < 0.8 && fx > 0.15 && fx < 0.85)
                 a = mix(a * 0.3, a, groove(abs(fract(uv.y / 0.035) - 0.5) * 0.035, 0.007, aa));
         }
-        spec = pat == 24 ? 0.45 : 0.3;
         return a;
     }
     if (pat == 21) {          // conveyor belt: ridges across the run
         return mix(base * 0.5, base * (0.95 + 0.1 * fbm(uv * 20.0)), groove(abs(fract(uv.x / 0.06) - 0.5) * 0.06, 0.008, aa));
     }
-    if (pat == 22) { spec = 0.5; return base * (0.85 + 0.2 * sin((uv.x + uv.y) * 90.0)); }   // twisted copper
+    if (pat == 22) return base * (0.85 + 0.2 * sin((uv.x + uv.y) * 90.0));   // twisted copper
     if (pat == 23) {          // farmland: furrows every 25 cm
         float f = abs(fract(uv.y / 0.25) - 0.5) * 2.0;
         return base * (0.65 + 0.45 * f) * (0.85 + 0.3 * fbm(uv * 20.0));
@@ -227,7 +215,7 @@ vec3 surface(int pat, vec3 base, vec2 uv, vec3 ln, float aa, out float spec, out
 
 void main()
 {
-    vec3 base = pow(fragColor.rgb, vec3(2.2));
+    vec3 base = fragBase;
     int pat = int(fragColor.a * 255.0 + 0.5);
     vec3 ln = normalize(fragLocalNormal);
     vec3 an = abs(ln);
@@ -241,19 +229,23 @@ void main()
         pat = 6;
     }
     float aa = max(max(fwidth(uv.x), fwidth(uv.y)), 1e-5);
+    vec2 ux = dFdx(uv), uy = dFdy(uv); // for tile(): derivatives are undefined inside a per-fragment branch
     float spec, emit;
     vec3 albedo;
     if (farSolid != 0) {
-        // (#3564) Far sections: the solid vertex colour, no pattern, no tile lookup. surface()'s defaults for an
-        // untextured part (line 100): spec 0.08, emit 0.
+        // (#3564) Far sections: the solid vertex colour, no pattern, no tile lookup. surfaceLight's defaults for an
+        // untextured part: spec 0.08, emit 0.
         albedo = base;
         spec = 0.08;
         emit = 0.0;
     } else {
-        albedo = surface(pat, base, uv, ln, aa, spec, emit);
+        surfaceLight(pat, spec, emit);
         // Detail fades past ~1 cm per pixel; a tile's mips already average it, so it holds to ~10 cm (#2672 batch H).
         bool tiled = partTiles() && tileSlot(pat, ln) >= 0;
-        albedo = mix(albedo, base, tiled ? clamp((aa - 0.1) / 0.2, 0.0, 1.0) : clamp((aa - 0.01) / 0.03, 0.0, 1.0));
+        float fade = tiled ? clamp((aa - 0.1) / 0.2, 0.0, 1.0) : clamp((aa - 0.01) / 0.03, 0.0, 1.0);
+        // (#4857) At fade 1 the pattern would be blended away whole: don't evaluate it.
+        albedo = base;
+        if (fade < 1.0) albedo = mix(surface(pat, base, uv, ux, uy, ln, aa), base, fade);
     }
 
     vec3 n = normalize(fragNormal);

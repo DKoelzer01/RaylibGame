@@ -5,6 +5,7 @@
 in vec3 fragPosition;
 in vec3 fragNormal;
 in vec4 fragColor;
+flat in vec3 fragAlbedo;
 in float fragGlow;
 in float fragSky;
 
@@ -23,7 +24,7 @@ out vec4 finalColor;
 
 void main()
 {
-    vec3 albedo = pow(fragColor.rgb, vec3(2.2));
+    vec3 albedo = fragAlbedo;
     vec3 color;
     if (fragGlow > 0.5) {
         color = albedo * 1.6;
