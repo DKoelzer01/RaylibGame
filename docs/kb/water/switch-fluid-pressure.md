@@ -8,18 +8,17 @@ sources: [src/engine/fluidkernel.h:FluidKernel::Params, src/engine/fluid.cpp:Pre
 paths: [src/engine/fluidkernel.h, src/engine/fluidkernel.cpp, src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 1d40db8b kb-factcheck-water1-3893
 status: reviewed
 ---
 `RAYLIBGAME_FLUID_PRESSURE`, `EnvFlagOr(..., true)`: **on by default** since #1898 (the user chose "Option A pressure
 pass"). Full cells carry the head of the free surface they connect to, so water climbs the far leg of a U-bend and a
-flooded cave rises to its feed level. Both kernels run the same pass; heads are kept per brick between ticks
-(`Brick::press`).
+flooded cave rises to its feed level. CPU only (the GPU kernel was removed, #4907); heads are kept per brick between
+ticks (`Brick::press`).
 
 `=0` turns it off. `fluid/u-bend-off` and `fluid/u-bend-off-cpu` run that way as baselines and **fail by design** (the
 pits stand ~1.77 m apart, want under 0.15 m): they are in `tools/ci/known_failures.txt`, do not "fix" them.
 
 `PressureOn()` reads the value on first use, not at static init, because a scenario's `s.env` is set in `main()`.
 
-Not done: true compression (over-full cells) waits for a 16-bit fill (#642). The pressure pass may not follow body
-gravity (noted as a suspect on #2040, unverified).
+Not done: true compression (over-full cells) waits for a 16-bit fill (#642).
