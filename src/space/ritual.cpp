@@ -418,6 +418,10 @@ TEST(Ritual, ShippedTableParses) {
 
 TEST(Ritual, LoaderRejectsBadText) {
     ASSERT_TRUE(Tome_Load());
+    std::ifstream f("resources/data/rituals.txt"); // load it here: a gtest shard may not run ShippedTableParses first
+    const std::string shipped((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string loadErr;
+    ASSERT_TRUE(Ritual_LoadText(shipped, loadErr)) << loadErr;
     struct { const char* text; const char* contains; } cases[] = {
         { "ritual bad | Bad | effect frobnicate 5 | strain 1 | sites circle\n", "bad" },
         { "ritual bad | Bad | effect weather hurricane 10 | strain 1 | sites circle\n", "bad" },
