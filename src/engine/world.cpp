@@ -294,14 +294,19 @@ void WorldFingerprint_Warm(const Scene& world) {
     std::vector<std::pair<FieldPtr, bool>> fields;
     for (const auto& obj : world.objects)
         if (const auto* p = dynamic_cast<const Planetoid*>(obj.get()); p && NetId_Kind(p->netId) == NetKind::Body && p->field) fields.push_back({ p->field, p->flat });
-    gFingerprintWarm = std::async(std::launch::async, [fields]() {
+    const char* e = getenv("RAYLIBGAME_FINGERPRINT_DELAY"); // tests (#2824): a slow warm-up, in seconds
+    const double delay = e ? atof(e) : 0.0;
+    gFingerprintWarm = std::async(std::launch::async, [fields, delay]() {
         const auto t0 = std::chrono::steady_clock::now();
+        if (delay > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(delay));
         for (const auto& [f, flat] : fields) FingerprintSamplesOf(f, flat);
         printf("server: the world fingerprint's samples took %.1f s (on a worker)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     });
 }
 
 uint64_t WorldFingerprint(const Scene& world) {
+    const auto timed0 = std::chrono::steady_clock::now(); // TEMP (#2824 measurement)
+    struct Timed { decltype(timed0) t; ~Timed() { printf("TEMP: WorldFingerprint took %.1f ms on the main thread\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count()); fflush(stdout); } } timed{ timed0 };
     // FNV-1a over the seed and, per generated body, its id, kind and size plus the CPU density field sampled at fixed
     // directions and heights (no edits: that is what every machine regenerates from the seed). Float bits are hashed as is.
     if (gFingerprintWarm.valid()) gFingerprintWarm.wait(); // (a join before the warm-up is done: its samples, not a second take)
