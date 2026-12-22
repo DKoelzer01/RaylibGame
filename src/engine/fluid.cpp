@@ -4621,9 +4621,9 @@ void Fluid::Load(FILE* f, uint64_t bodyId) {
                 } else break; // #3549: same as the springs loop
             }
         // Cell coordinates from the file (#3552): a spring outside the site can never run; a release keeps its index (springs
-        // refer to it), so its centre is pulled to the site's edge.
+        // refer to it), so its centre is pulled into cellInRange's bounds (-l .. l + B - 1).
         s->springs.erase(std::remove_if(s->springs.begin(), s->springs.end(), [&](const Site::Spring& sp) { return !s->cellInRange(sp.ci, sp.cj, sp.ck); }), s->springs.end());
-        for (Site::Release& r : s->releases) { const int l = s->cellLimit(); r.ci = std::clamp(r.ci, -l, l); r.cj = std::clamp(r.cj, -l, l); }
+        for (Site::Release& r : s->releases) { const int l = s->cellLimit(), h = l + B - 1; r.ci = std::clamp(r.ci, -l, h); r.cj = std::clamp(r.cj, -l, h); }
         for (size_t j = 0; j < nb; ++j) {
             int bi, bj, bk;
             if (fscanf(f, " %d %d %d", &bi, &bj, &bk) != 3) return;
@@ -6232,12 +6232,14 @@ TEST(FuzzSaves, FluidLoad) {
 
 // #3552: integer-limit coordinates in a save are dropped before any arithmetic on them (the sanitizer build sees overflow).
 TEST(FluidSave, OutOfRangeCoordinatesAreSkippedOnLoad) {
+    const int edge = SiteBricks() * B + B - 1;
     FILE* f = std::tmpfile();
     ASSERT_NE(f, nullptr);
     fprintf(f, "water 1 cell %.4f\nsite 1 2 3 1 0 0 0 1 0 0 3\n"
                "springs 3\n2147483647 0 0 0 0.5 1.0 r -1\n0 -2147483648 0 0 0.5 1.0 r -1\n1 2 3 0 0.5 1.0 r 0\n"
-               "releases 1\n2147483647 -2147483648 3.0 1 2 3 0 -1 0 q 1.5 2 0.5 u 1 b 0\n"
-               "2147483647 0 0\n5*4096\n-2147483648 -2147483648 -2147483648\n5*4096\n0 0 0\n7*4096\n", WaterField::CellSize());
+               "releases 2\n2147483647 -2147483648 3.0 1 2 3 0 -1 0 q 1.5 2 0.5 u 1 b 0\n"
+               "%d %d 3.0 1 2 3 0 -1 0 q 1.5 2 0.5 u 1 b 0\n" // the last in-range brick's cells past cellLimit() stay put
+               "2147483647 0 0\n5*4096\n-2147483648 -2147483648 -2147483648\n5*4096\n0 0 0\n7*4096\n", WaterField::CellSize(), edge, edge - 1);
     rewind(f);
     const size_t before = sites.size();
     Fluid::Load(f, 999);
@@ -6248,8 +6250,11 @@ TEST(FluidSave, OutOfRangeCoordinatesAreSkippedOnLoad) {
     const Brick* b = s.find(0, 0, 0);
     EXPECT_TRUE(b && b->fill[0] == 7) << "the good brick after the skipped ones still reads";
     EXPECT_EQ(s.springs.size(), 1u);
-    EXPECT_EQ(s.releases.size(), 1u);
-    if (s.releases.size() == 1u) { EXPECT_EQ(s.releases[0].ci, s.cellLimit()); EXPECT_EQ(s.releases[0].cj, -s.cellLimit()); }
+    ASSERT_EQ(s.releases.size(), 2u);
+    EXPECT_EQ(s.releases[0].ci, edge);
+    EXPECT_EQ(s.releases[0].cj, -s.cellLimit());
+    EXPECT_EQ(s.releases[1].ci, edge);
+    EXPECT_EQ(s.releases[1].cj, edge - 1);
     sites.pop_back();
 }
 
