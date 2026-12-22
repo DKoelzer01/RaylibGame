@@ -495,6 +495,7 @@ void Cells::passFaces(int j) {
     auto transfer = [&](int64_t u, int64_t wet) -> int32_t {
         i128 n = (i128)u * dt * wet;
         if (wet < kFilmUm) return (int32_t)CeilDiv(n, tDen);
+        if (gOld5365) return (int32_t)RoundDiv(n, tDen);
         n += (i128)rem * remUnit;
         const int64_t t = RoundDiv(n, tDen);
         left = (int64_t)(n - (i128)t * tDen) / remUnit;
@@ -1155,6 +1156,7 @@ uint64_t Coupled::stateHash() const {
 #include <cmath>
 #include <cstdio>
 #include <future>
+#include <chrono>
 
 namespace {
 using namespace swe;
@@ -2213,35 +2215,40 @@ struct SillCase {
         return s / 18e3 - (which == 1 ? 1000 : 600);
     }
 };
-TEST(Swe3Tmp, StallCause) {
+TEST(Swe3Tmp, StallTable) {
     for (int64_t dt : { 25000, 12500, 6250, 3125 }) {
         SillCase s;
-        for (int64_t n = 0; n * dt < 1200000000ll; ++n) { s.g.step(dt); s.w.step(dt); s.c.step(dt); }
-        std::printf("[ tmp ] dt %lld us, 1200 s: over the sill 2D %.3f, whole %.3f, share %.3f mm\n", (long long)dt, s.over(0), s.over(1), s.over(2));
-        std::printf("[ tmp ]   2D   face: wants um / moved um:");
-        for (int i = 1; i < 12; ++i) std::printf(" %d: %.3f/%d", i, s.g.qxE9(i, 1) * 1e-9 * dt, (int)0);
-        std::printf("\n");
-        for (int which : { 1, 2 }) {
-            const Cells& c = which == 1 ? s.w : s.c;
-            const int k = which == 1 ? 1 : 0;
-            std::printf("[ tmp ]   %s", which == 1 ? "whole" : "share");
-            for (int i = 1; i < 12; ++i) {
-                if (c.solid(i - 1, 1, k) || c.solid(i, 1, k)) { std::printf(" %d: rock", i); continue; }
-                const double zb = std::max(c.cellFloorUm(i - 1, 1, k), c.cellFloorUm(i, 1, k));
-                const double hb = std::max<double>(c.headUm(i - 1, 1, k), zb), hc = std::max<double>(c.headUm(i, 1, k), zb);
-                const double acc = 9810.0 * (hb - hc) * dt / 1e6, u = c.velE9(i - 1, 1, k, 0) + acc;
-                const double wet = c.cellFloorUm(i - 1, 1, k) + c.fillUm(i - 1, 1, k) - zb;
-                std::printf(" %d: %.3f/%d", i, u * dt * std::max(0.0, wet) / 1e15, c.transferXUm(i, 1, k));
-            }
-            std::printf("\n");
+        int64_t n = 0;
+        for (int t : { 120, 300, 600, 900, 1200, 1800 }) {
+            for (; n * dt < t * 1000000ll; ++n) { s.g.step(dt); s.w.step(dt); s.c.step(dt); }
+            std::printf("[ tmp ] new, dt %lld us, %d s: over the sill 2D %.4f, whole %.4f, share %.4f mm\n", (long long)dt, t, s.over(0), s.over(1), s.over(2));
         }
-        const double b2 = s.over(0), bw = s.over(1), bc = s.over(2);
-        for (int64_t n = 0; n * dt < 60000000ll; ++n) { s.g.step(dt); s.w.step(dt); s.c.step(dt); }
-        std::printf("[ tmp ]   moved in 60 s more: %.6f %.6f %.6f mm\n", b2 - s.over(0), bw - s.over(1), bc - s.over(2));
+        EXPECT_EQ(s.g.massErrorUm(), 0); EXPECT_EQ(s.w.massErrorUm(), 0); EXPECT_EQ(s.c.massErrorUm(), 0);
     }
 }
+TEST(Swe3Tmp, Cost) {
+    double ms[2][2] = {};
+    for (int rep = 0; rep < 5; ++rep) for (int old : { 0, 1 }) {
+        gOld5365 = old != 0;
+        Config c2; c2.nx = 256; c2.ny = 256; c2.cellMm = 1000; c2.manningE4 = 300;
+        Grid g(c2);
+        for (int j = 0; j < 256; ++j) for (int i = 0; i < 256; ++i) g.setDepthUm(i, j, 1000000 + (i * 7 + j * 13) % 97 * 3000);
+        Cells c(C3(48, 48, 8));
+        c.fillToLevelUm(5500000);
+        for (int j = 0; j < 48; ++j) for (int i = 0; i < 48; ++i) c.setFillUm(i, j, 5, 300000 + (i * 7 + j * 13) % 97 * 3000);
+        auto t = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+        double a = t(); for (int k = 0; k < 40; ++k) g.substep(10000);
+        double b = t(); for (int k = 0; k < 40; ++k) c.substep(10000);
+        double e = t();
+        auto keep = [&](double& m, double v) { if (rep == 0 || v < m) m = v; };
+        keep(ms[old][0], (b - a) / 40); keep(ms[old][1], (e - b) / 40);
+    }
+    gOld5365 = false;
+    std::printf("[ tmp ] ms per substep, 1 thread, best of 5: 2D 65536 columns %.3f new %.3f old; 3D 18432 cells %.3f new %.3f old\n", ms[0][0], ms[1][0], ms[0][1], ms[1][1]);
+}
 TEST(Swe3Tmp, SettledLakesSleep) {
-    for (int bump : { 1000, 50000 }) for (int kind : { 0, 1, 2 }) {
+    for (int bump : { 1000, 50000 }) for (int kind : { 0, 1, 2 }) for (int old : { 1, 0 }) {
+        gOld5365 = old != 0;
         Config c2; c2.nx = 32; c2.ny = 32; c2.cellMm = 1000; c2.manningE4 = 300; c2.tileSize = 8;
         Grid g(c2);
         Cells c(C3(12, 24, 3));
@@ -2257,7 +2264,7 @@ TEST(Swe3Tmp, SettledLakesSleep) {
             int64_t lo = INT64_MAX, hi = 0, v = 0;
             if (kind == 0) for (int q = 0; q < 1024; ++q) { lo = std::min<int64_t>(lo, g.depthUm(q % 32, q / 32)); hi = std::max<int64_t>(hi, g.depthUm(q % 32, q / 32)); v = std::max<int64_t>(v, std::llabs(g.qxE9(q % 32, q / 32))); }
             else for (int q = 0; q < 288; ++q) { lo = std::min<int64_t>(lo, c.fillUm(q % 12, q / 12, 1)); hi = std::max<int64_t>(hi, c.fillUm(q % 12, q / 12, 1)); for (int k = 0; k < 2; ++k) for (int a = 0; a < 3; ++a) v = std::max<int64_t>(v, std::llabs(c.velE9(q % 12, q / 12, k, a))); }
-            std::printf("[ tmp ] lake kind %d, bump %d um, %2d min: awake %d of %d, surface range %lld um, speed %lld e-9\n", kind, bump, m,
+            std::printf("[ tmp ] %s lake kind %d, bump %d um, %2d min: awake %d of %d, surface range %lld um, speed %lld e-9\n", old ? "old" : "new", kind, bump, m,
                         kind == 0 ? g.awakeTiles() : c.awakeRows(), kind == 0 ? 16 : 24, (long long)(hi - lo), (long long)v);
         }
     }

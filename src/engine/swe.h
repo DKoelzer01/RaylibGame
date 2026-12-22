@@ -85,6 +85,7 @@
 class JobSystem;
 
 namespace swe {
+extern bool gOld5365; // TEMPORARY A/B
 
 // What an edge of the grid does with water reaching it.
 enum class Edge : uint8_t {

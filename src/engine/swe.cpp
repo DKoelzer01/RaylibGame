@@ -12,7 +12,7 @@
 #include <thread>
 
 namespace swe {
-
+bool gOld5365 = false; // TEMPORARY
 namespace {
 
 using i128 = __int128;
@@ -697,6 +697,7 @@ void Grid::passMomentum(int t) {
     // (#5365) q's transfer in whole um; what the rounding leaves over stays in r for the face's next substep. A face
     // that carries nothing forgets it. |r| <= 1/2 um, so a transfer never runs against q.
     auto whole = [&](int64_t q, int16_t& r) -> int32_t {
+        if (gOld5365) return (int32_t)RoundShift(kT * q);
         if (q == 0) { r = 0; return 0; }
         const i128 v = kT * q + (i128)r * ((i128)1 << (kScale - kRemBits));
         const int64_t T = RoundShift(v);
