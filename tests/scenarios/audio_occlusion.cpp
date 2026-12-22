@@ -3,7 +3,7 @@
 // air, one down in the ground. With no audio device (the headless build) the game's own ray (Audio_OcclusionBlocked on a
 // snapshot of the world) and mapping (Audio_OcclusionFor) filter white noise through the voices' one-pole low-pass. With a
 // device and Steam Audio's library, the live voices are probed too (Audio_DebugVoiceLR times the voice's volume), with
-// Steam Audio's own occlusion off so that ours runs.
+// Steam Audio's own occlusion bypassed (Audio_DebugOwnOcclusion) so that ours runs.
 #include "scenario.h"
 #include "audio.h"
 #include "audioscene.h"
@@ -88,6 +88,7 @@ void Offline(ScenarioCtx& c) {
 void Finish() {
     if (S.em >= 0) Audio_EmitterDestroy(S.em);
     Audio_DebugLR(false);
+    Audio_DebugOwnOcclusion(false);
 }
 }
 
@@ -96,7 +97,7 @@ SCENARIO("audio/occlusion-open-vs-cave") {
     s.world = ScenarioWorld::Planet;
     s.timeout = 300.0;
     s.record = false;
-    s.env = { { "RAYLIBGAME_AUDIO_V2", "1" }, { "RAYLIBGAME_AUDIO_OCCLUSION", "0" } };
+    s.env = { { "RAYLIBGAME_AUDIO_V2", "1" } };
     s.lod = 1.5;
 
     s.step("settle", 150.0, [](ScenarioCtx& c) {
@@ -112,6 +113,7 @@ SCENARIO("audio/occlusion-open-vs-cave") {
             S.init = true;
             Offline(c);
             Audio_DebugLR(true);
+            Audio_DebugOwnOcclusion(true);
             const int snd = Audio_Sound("test_noise");
             if (snd >= 0 && SteamAudio::Active()) S.em = Audio_EmitterCreate(snd, AudioBus::Effects, AudioPriority::Normal, {}, true);
             if (S.em < 0) { c.note("no live voices (no audio device or no steam audio): the offline render above is the test"); Finish(); return true; }

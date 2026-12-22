@@ -85,6 +85,7 @@ DVec3 Audio_DebugEmitterPos(int e);   // where the emitter was last resolved to 
 int Audio_DebugEmitterVoice(int e);
 bool Audio_DebugVoiceLR(int voice, float* l, float* r, bool reset = true);
 float Audio_DebugVoiceGain(int voice); // the volume last handed to raylib (#1020), -1: no voice
+void Audio_DebugOwnOcclusion(bool on); // (#1020) our own rays occlude in place of Steam Audio's simulation
 
 // ---- Generated PCM sources (#3206, v2): mono 44100 Hz float PCM pushed into a ring, played by a
 // positional voice. endOfStream: the voice ends when the ring drains (empty alone = underrun).

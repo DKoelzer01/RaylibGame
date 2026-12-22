@@ -115,6 +115,7 @@ namespace {
         AudioAttenuation att{};
         int srcSlot = -1; // (#3206) PcmSource slot whose ring this voice plays, -1 otherwise
         float gain = -1.0f, pan = -1.0f, alpha = -1.0f, pitch = -1.0f; // last values handed to raylib
+        float openGain = 0.0f; // (#1020) the gain before occlusion
         // (#1020) Our own occlusion: the last ray's answer (occTime < 0: none yet), where it was cast from and to.
         double occTime = -1.0, occGlideTime = 0.0;
         float occTarget = 0.0f, occ = 0.0f;
@@ -531,17 +532,19 @@ namespace {
     }
 
     // (#1020) How occluded a voice is (0 free .. 1 behind something), by one ray when its answer is old and the frame has
-    // rays left. 0 while Steam Audio simulates (it does its own, #1293).
+    // rays left; a voice's first ray does not wait for one. 0 while Steam Audio occludes (#1293), or with
+    // RAYLIBGAME_AUDIO_OCCLUSION=0.
     float VoiceOcclusion(int v) {
         VoiceState& s = vs[v];
         DVec3 src;
-        if (SteamAudio::Simulating() || !worldScene || s.kind != VKind::Pcm || !VoiceWorldPos(v, src)) return 0.0f;
+        static const bool off = [] { const char* e = getenv("RAYLIBGAME_AUDIO_OCCLUSION"); return e && e[0] == '0'; }();
+        if (off || SteamAudio::Occluding() || !worldScene || s.kind != VKind::Pcm || !VoiceWorldPos(v, src)) return 0.0f;
         const double now = GetTime();
         const bool first = s.occTime < 0.0;
         const bool stale = first || now - s.occTime >= kOcclusionPeriod
             || (src - Audio_AnchorPos(s.occSource, src)).length() > kOcclusionMove
             || (listener.pos - Audio_AnchorPos(s.occListener, listener.pos)).length() > kOcclusionMove;
-        if (stale && occlusionRays > 0) {
+        if (stale && (first || occlusionRays > 0)) {
             PROFILE_SCOPE("audio:occlusion ray");
             --occlusionRays;
             const DVec3 origin = Audio_AnchorPos(worldAnchor, worldScene->origin);
@@ -572,6 +575,7 @@ namespace {
             const float dist = placed ? std::max(sp.gain, 1e-3f) : 1.0f;
             dsp[v].send.store(sends ? std::min(1.0f, SteamAudio::ReverbWet() * gain / sqrtf(dist)) : 0.0f, std::memory_order_relaxed);
         }
+        s.openGain = gain;
         gain *= occ.gain; // (#1020) after the send: the reverb's level does not change with it
         if (s.kind == VKind::Pcm) {
             if (fabsf(gain - s.gain) > 1e-4f) SetAudioStreamVolume(voiceStream[v], gain);
@@ -774,7 +778,7 @@ void Audio_Update() {
         if (vs[v].emitter >= 0) if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter)) pitch = em->pitch;
         ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch);
         // (#1244) An emitter heard now keeps its caption up (a loop has no start to report). Not when nearly silent.
-        if (vs[v].emitter >= 0 && vs[v].gain > 0.02f)
+        if (vs[v].emitter >= 0 && vs[v].openGain > 0.02f)
             if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter))
                 Subtitles_OnSound(table[em->sound].name, em->positional ? &em->pos : nullptr, listener);
     }
@@ -986,6 +990,8 @@ const char* Audio_SpatialBackend() {
 // ---- Test hooks (#1724) ----
 
 void Audio_DebugLR(bool on) { debugLR.store(on); }
+
+void Audio_DebugOwnOcclusion(bool on) { SteamAudio::DebugBypassOcclusion(on); }
 
 float Audio_DebugVoiceGain(int voice) { return V2Ready() && voice >= 0 && voice < AudioMixer::kVoices ? vs[voice].gain : -1.0f; }
 
