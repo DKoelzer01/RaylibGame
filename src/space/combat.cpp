@@ -1,4 +1,5 @@
 #include "combat.h"
+#include "playercues.h"
 #include "damagenumbers.h"
 #include "fluid.h" // Fluid::BucketKind
 #include "playersession.h"
@@ -422,7 +423,7 @@ static void PickUpGraves(PlayerSession& s) {
 bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory& inv, const std::string& who, bool dead, bool local) {
     if (body.empty() || dead) return false;
     const int64_t now = WallNow();
-    bool moved = false;
+    bool moved = false, fromGrave = false; // (#5252: a grave's cue, not a dropped pile's)
     for (size_t gi = 0; gi < graves.size();) {
         Grave& g = graves[gi];
         const bool near = g.body == body && (g.local - me).length() <= kGraveReach;
@@ -459,6 +460,7 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
             if (rest < it.amount()) moved = true;
             if (rest > 0.0) left.push_back(InvSlot{ it.id, (int64_t)llround(rest * 100.0) });
         }
+        if (!g.dropped && (left.empty() || g.items.size() != left.size())) fromGrave = true;
         if (left.empty()) {
             if (!g.dropped && local) {
                 Nav_RemoveWaypoint(g.body, g.name);
@@ -477,6 +479,7 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
         if (g.dropped) g.armed = false; // again after walking away
         ++gi;
     }
+    if (fromGrave && moved && local) PlayerCue_Play(PlayerCue::GravePickup);
     return moved;
 }
 

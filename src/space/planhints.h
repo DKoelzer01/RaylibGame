@@ -17,7 +17,7 @@ struct PlanHintsReply {
 // layout_hints_building schema built from ctx's vocabularies. No deadline: Plan_RequestHints sets it.
 // false + *err (may be null): size or purpose not in ctx.sizes / ctx.purposes or not [A-Za-z0-9_-]+, or the schema or
 // grammar is unavailable.
-// The engine backend still wraps the message in ChatML, which the eval does not.
+// The engine backend wraps the message in ChatML; the eval does the same for these cases (AiEval_PromptIds).
 bool Plan_BuildRequest(const PlanCtx& ctx, const std::string& size, const std::string& purpose,
                        LlmRequest* out, std::string* err);
 // Submits Plan_BuildRequest's request with deadlineSec = now (steady_clock seconds) + 2.0, then an Llm_Pump loop

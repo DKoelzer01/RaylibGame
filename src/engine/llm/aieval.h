@@ -29,6 +29,7 @@ struct AiEvalResult {
     bool refuseType = false;
     double genSec = 0;
     size_t genTokens = 0;
+    std::string reply;  // decoded model output
 };
 void AiEval_ScoreCase(const AiEvalCase& c, const std::string& reply, AiEvalResult* out);
 void AiEval_ScorePlanCase(const AiEvalCase& c, const std::string& reply, AiEvalResult* out);
