@@ -511,7 +511,10 @@ void main()
             // The sun: the local shadow map, how buried this point is (caves get no sun even when
             // the occluding rock lies beyond the shadow map), and the planet itself (the night side,
             // at any distance): no sun if the ray toward it enters the occluder sphere, or starts inside.
-            shadow = shadowFactor(fragPosition, geomNormal, l) * fragSky;
+            // (#4848) A face turned from the sun gets none, whatever the map says: its lookup can read lit through a thin
+            // crest, and the detail normal may still face the sun. Faded just past the terminator; 1 where geomNormal . l >= 0.
+            float facing = smoothstep(-0.05, 0.0, dot(geomNormal, l));
+            shadow = facing > 0.0 ? shadowFactor(fragPosition, geomNormal, l) * fragSky * facing : 0.0;
             if (sunOccluder.w > 0.0) {
                 vec3 oc = fragPosition - sunOccluder.xyz;
                 float b = dot(oc, l), c = dot(oc, oc) - sunOccluder.w * sunOccluder.w;
