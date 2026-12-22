@@ -1,6 +1,5 @@
 #include "trapping.h"
 #include "audio.h"
-#include "gameui.h"
 #include "inventory.h"
 #include "player.h"
 #include "plots.h"
@@ -78,7 +77,6 @@ void Trapping_Update(Scene& world) {
                 inventory.add("raw_meat", 1);
                 const bool hide = (Hash((uint64_t)(now * 3.0) ^ i) & 1) != 0;
                 if (hide) inventory.add("hide", 1);
-                GameUI_Toast(hide ? "The snare held small game: +1 raw meat, +1 hide" : "The snare held small game: +1 raw meat");
                 Audio_Play(Sfx::Pickup, 0.6f, 0.9f);
                 s.caught = false; s.setAt = now;
             }

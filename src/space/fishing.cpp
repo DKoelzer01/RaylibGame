@@ -5,6 +5,7 @@
 #include "particles.h"
 #include "player.h"
 #include "scene.h"
+#include "subtitles.h"
 #include "terraintool.h"
 #include "voxel.h"
 #include "world.h"
@@ -19,7 +20,7 @@ namespace {
     St st = St::Idle;
     Planetoid* bodyP = nullptr;
     Vector3 bobber{}, castFrom{};   // body-local
-    float wait = 0.0f, biteLeft = 0.0f, fishClock = 0.0f;
+    float biteWait = 0.0f, biteLeft = 0.0f, fishClock = 0.0f;
     uint32_t rng = 0x2545F491u;
     float Rand() { rng = rng * 1664525u + 1013904223u; return (rng >> 8) * (1.0f / 16777216.0f); }
 
@@ -47,7 +48,7 @@ namespace {
     void Cast(Planetoid& b, Vector3 water, Vector3 from) {
         bodyP = &b; bobber = water; castFrom = from;
         st = St::Waiting;
-        wait = 4.0f + 8.0f * Rand();
+        biteWait = 4.0f + 8.0f * Rand();
         Splash(b, water, 4);
         Audio_Play(Sfx::Pickup, 0.4f, 0.6f);
         GameUI_Toast("Cast: wait for a bite, then RMB");
@@ -59,8 +60,6 @@ namespace {
         if (st == St::Bite && bodyP) {
             got = Fishing_CatchAt(*bodyP, bobber);
             inventory.add(got, 1);
-            const ItemDef* d = itemDB.find(got);
-            GameUI_Toast(TextFormat("Caught a %s!", d ? d->name.c_str() : got.c_str()));
             Audio_Play(Sfx::Pickup, 0.7f, 1.2f);
             Splash(*bodyP, bobber, 8);
         } else if (st == St::Waiting) GameUI_Toast("Nothing on the line");
@@ -68,16 +67,23 @@ namespace {
         return got;
     }
 
+    // (#4024) The bite reads by caption at the bobber.
+    void BobberCaption(const char* text) {
+        const DVec3 at = bodyP ? bodyP->toWorldD(DVec3(bobber)) : DVec3{};
+        Subtitles_Event(text, true, bodyP ? &at : nullptr, Audio_GetListener());
+    }
+
     void Tick(float dt) {
         fishClock += dt;
-        if (st == St::Waiting && (wait -= dt) <= 0.0f) {
+        if (st == St::Waiting && (biteWait -= dt) <= 0.0f) {
             st = St::Bite; biteLeft = 1.5f;
             if (bodyP) Splash(*bodyP, bobber, 6);
             Audio_Play(Sfx::Error, 0.35f, 1.6f);
-            GameUI_Toast("Bite! RMB now");
+            GameUI_Toast("Bite! RMB now"); // (the instruction stays on screen)
+            BobberCaption("Something bites");
         } else if (st == St::Bite && (biteLeft -= dt) <= 0.0f) {
-            st = St::Waiting; wait = 3.0f + 5.0f * Rand();
-            GameUI_Toast("It got away");
+            st = St::Waiting; biteWait = 3.0f + 5.0f * Rand();
+            Subtitles_Event("It got away", true, nullptr, Audio_GetListener()); // (nothing left to point at)
         }
     }
 }
@@ -141,3 +147,27 @@ std::string Fishing_TestCast(Scene& world, Planetoid& body, Vector3 waterLocal, 
     st = St::Idle;
     return "";
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// ---- Unit tests (#4024): the bite and the got-away are captions ----
+#include <gtest/gtest.h>
+
+TEST(Fishing, BiteIsCaptionedAndGotAwayIsNotAToast) {
+    const SubtitleLevel lvl = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    Fishing_Reset();
+    float ang = 0.0f;
+    bool dir = false;
+    st = St::Waiting; biteWait = 0.0f;
+    const int t0 = GameUI_TestToastCount();
+    Tick(0.1f);
+    EXPECT_EQ(GameUI_TestToastCount(), t0 + 1) << "only the RMB instruction";
+    EXPECT_TRUE(Subtitles_DebugLine("Something bites", &ang, &dir));
+    biteLeft = 0.0f;
+    Tick(0.1f);
+    EXPECT_EQ(GameUI_TestToastCount(), t0 + 1);
+    EXPECT_TRUE(Subtitles_DebugLine("It got away", &ang, &dir));
+    Fishing_Reset();
+    Subtitles_SetLevel(lvl);
+}
+#endif

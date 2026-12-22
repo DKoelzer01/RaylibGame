@@ -23,6 +23,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "researchgate.h"
 #include "deltav.h"
 #include "manoeuvre.h"
+#include "subtitles.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -80,6 +81,7 @@ namespace {
     const float kWarps[] = { 1, 2, 5, 10, 25, 50, 100 };
     float temperature = 20.0f, maxTemperature = 20.0f;  // the leading face, degrees C
     double overheat = 0.0;                               // s the leading part has been past its limit
+    float leadLimit = 900.0f;                           // degrees C the leading part survives (HUD colour, #4024)
     bool mapView = false;
     double plannedDvPrograde = 0.0; // (#1279) manoeuvre planner: m/s along the velocity, + prograde; UI state, not saved
     uint64_t plannedTarget = 0; // (#1279) Planetoid id of the transfer target, 0 = none; UI state, not saved
@@ -485,6 +487,12 @@ namespace {
         }
     }
 
+    // (#4024) A flight event reads by caption; captions are not drawn over an open window, so a toast too.
+    void Report(const char* caption, const char* toast = nullptr) {
+        Subtitles_Event(caption, true, nullptr, Audio_GetListener());
+        if (GameUI_InventoryOpen()) GameUI_Toast(toast ? toast : caption);
+    }
+
     // The part on the leading face (furthest along the airflow) burns away if it stays past its heat
     // limit; heat shield tiles (and the rocket parts' own alloys) survive a re-entry, wood does not.
     void Heat(Plot& plot, Vector3 into, float h) {
@@ -500,6 +508,7 @@ namespace {
         if (lead < 0) return;
         const char* item = PartItem(plot.parts[lead]);
         const float limit = heatLimit.count(item) ? heatLimit[item] : 900.0f;
+        leadLimit = limit;
         if (temperature > limit) overheat += h; else overheat = std::max(0.0, overheat - h);
         if (overheat > 1.5) { // the leading part scorches: damaged, not destroyed (the cockpit at most to 90%)
             const bool cockpit = plot.parts[lead].type == PartType::Cockpit;
@@ -507,7 +516,8 @@ namespace {
             Rocket_DamagePart(plot, lead, 0.25f);
             if (cockpit) plot.damage[lead] = std::min(plot.damage[lead], 0.9f);
             if (plot.damage[lead] > before) {
-                GameUI_Toast(TextFormat("The %s is overheating: %.0f%% damaged (%.0f C, it takes %.0f C)", PartName(plot.parts[lead].type), plot.damage[lead] * 100.0f, temperature, limit));
+                Report(TextFormat("The %s is overheating", PartName(plot.parts[lead].type)), // (#4024) the numbers: the HUD's temperature
+                       TextFormat("The %s is overheating: %.0f%% damaged (%.0f C, it takes %.0f C)", PartName(plot.parts[lead].type), plot.damage[lead] * 100.0f, temperature, limit));
                 SpaceSound_Play(SpaceCue::Overheat); // (#4024) the overheat carries by sound too
                 ++damage;
             }
@@ -700,9 +710,10 @@ namespace {
         const float safe = 4.0f + 1.5f * std::min(4, st.legs);
         lastTouchdown = speed;
         if (tilt < 35.0f || speed < 3.0f) {
-            if (speed > 2.5f * safe) { Damage(*plot, true); GameUI_Toast("Crash landing: legs and engines broken"); }
-            else if (speed > safe) { Damage(*plot, false); GameUI_Toast("Hard landing: landing legs broken"); }
-            else GameUI_Toast(TextFormat("Touchdown at %.1f m/s", speed));
+            // (#4024) Three sounds, so a crash, a hard landing and a clean one tell apart with subtitles off.
+            if (speed > 2.5f * safe) { Damage(*plot, true); Report("Crash landing: legs and engines broken"); }
+            else if (speed > safe) { Damage(*plot, false); Report("Hard landing: landing legs broken"); }
+            else { Report("Touchdown", TextFormat("Touchdown at %.1f m/s", speed)); }
             SpaceSound_Play(SpaceCue::Land);
             Land(world, *ground);
         } else {
@@ -710,7 +721,7 @@ namespace {
             const float vn = Vector3DotProduct(vrel, gup);
             if (vn < 0.0f) vel = Vector3Subtract(vel, Vector3Scale(gup, vn * 1.3f));
             angVel = Vector3Scale(angVel, 0.5f);
-            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); GameUI_Toast("Impact: parts broken"); SpaceSound_Play(SpaceCue::Impact); } // (#4024) the impact carries by a crunch
+            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); Report("Impact: parts broken"); SpaceSound_Play(SpaceCue::Impact); } // (#4024) the impact carries by a crunch
         }
     }
 
@@ -1298,7 +1309,7 @@ void Rocket_DrawHUD(Scene& world) {
     if (t.apoapsis < 0) DrawText(TextFormat("escaping   periapsis %.1f km", t.periapsis / 1000.0), x, y, 16, YELLOW);
     else DrawText(TextFormat("apoapsis %.1f km   periapsis %.1f km%s", t.apoapsis / 1000.0, t.periapsis / 1000.0, t.periapsis > kRocketOrbitAltitude ? "   IN ORBIT" : ""), x, y, 16, t.periapsis > kRocketOrbitAltitude ? GREEN : RAYWHITE);
     y += 20;
-    DrawText(TextFormat("throttle %3.0f%%   fuel %.0f kg   TWR %.2f   %.0f C   warp %.0fx", t.throttle * 100.0f, t.fuel, t.twr, temperature, Rocket_Warp()), x, y, 16, temperature > 700.0f ? ORANGE : RAYWHITE); y += 24;
+    DrawText(TextFormat("throttle %3.0f%%   fuel %.0f kg   TWR %.2f   %.0f C   warp %.0fx", t.throttle * 100.0f, t.fuel, t.twr, temperature, Rocket_Warp()), x, y, 16, temperature > leadLimit ? RED : temperature > 700.0f ? ORANGE : RAYWHITE); y += 24;
     if (dvLeft > 0.0f) { DrawText(TextFormat("delta-v left ~%.0f m/s", dvLeft), x, y, 16, RAYWHITE); y += 20; }
     DrawText("Shift / Ctrl throttle   X cut   W/S A/D Z/C steer   M map   , . warp", x, y, 14, Fade(RAYWHITE, 0.75f)); y += 18;
     if (state == RocketState::OnPad) DrawText("E leave the cockpit", x, y, 14, Fade(RAYWHITE, 0.75f));
@@ -1332,6 +1343,7 @@ void Rocket_Reset() {
     warpLevel = 0;
     temperature = maxTemperature = 20.0f;
     overheat = 0.0;
+    leadLimit = 900.0f;
     mapView = false;
     flightTime = 0.0;
     peakAltitude = 0.0;
@@ -1778,9 +1790,31 @@ TEST(RocketStages, BenchRocketStackSplitsAndBurns) {
     EXPECT_NEAR(dv[0], 3369.0f, 1.0f);
 }
 
+TEST(AudioToastCues, OverheatIsACaptionNotAToast) { // (#4024)
+    Rocket_Reset();
+    Plot plot;
+    plot.place(Part{ PartType::Cockpit, Int3{ 0, 0, 0 }, 0 });
+    const SubtitleLevel lvl = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    temperature = 5000.0f;
+    leadLimit = 1e9f; // Heat() must set it
+    const int t0 = GameUI_TestToastCount();
+    Heat(plot, Vector3{ 0.0f, 1.0f, 0.0f }, 2.0f);
+    EXPECT_EQ(GameUI_TestToastCount(), t0);
+    float ang = 0.0f;
+    bool dir = false;
+    EXPECT_TRUE(Subtitles_DebugLine(TextFormat("The %s is overheating", PartName(PartType::Cockpit)), &ang, &dir));
+    EXPECT_LT(leadLimit, temperature) << "the HUD colours the temperature past the leading part's limit";
+    Subtitles_SetLevel(lvl);
+    Rocket_Reset();
+}
+
 TEST(AudioToastCues, RocketCueNamesResolve) {
     EXPECT_TRUE(Audio_HasProcedural(SpaceSound_Name(SpaceCue::Overheat))) << "the overheat cue (#4024)";
     EXPECT_TRUE(Audio_HasProcedural(SpaceSound_Name(SpaceCue::Impact))) << "the impact cue (#4024)";
+    EXPECT_STREQ(Audio_SfxName(Sfx::Error), "error") << "the overheat cue (#4024)";
+    EXPECT_STREQ(Audio_SfxName(Sfx::Dig), "dig") << "the impact cue (#4024)";
+    EXPECT_LT((int)Sfx::Dig, (int)Sfx::Count);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

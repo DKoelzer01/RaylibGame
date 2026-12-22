@@ -55,6 +55,7 @@
 #include "burden.h"    // (#2391) strain of a by-hand circle craft
 #include "magic.h"
 #include "transmute.h"
+#include "tome.h"
 #include "magicdiscovery.h" // (#3771) MagicDiscovery_TookCircle
 #include "avatar.h"
 #include "netclient.h"
@@ -502,7 +503,7 @@ struct ContainerGrid : SlotGrid {
         if (!Strain_Add(me, strain)) return;
         LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
         me.pool = 0.0f;
-        GameUI_Toast("The circle's strain breaks over you");
+        GameUI_Toast("The circle's strain breaks over you"); // (#4024) stays a toast: captions are not drawn over the open window
         Audio_Play(Sfx::Error, 0.5f, 0.8f); // (#4024) the strain breaking carries by the failure buzz too
     }
     int64_t room(int i, const std::string& id) const override {
@@ -3434,6 +3435,25 @@ TEST(GameUiCraftRequest, ChestPullElseRecursive) {
     EXPECT_EQ(calls.size(), 2u);
     gCraftRequest = saved;
     inventory.clear();
+}
+
+TEST(AudioToastCues, CircleBacklashToastsOverTheWindow) { // (#4024)
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Tome_Load()) << "resources/data/aspects.txt";
+    ASSERT_TRUE(Transmute_Load()) << "resources/data/transmute.txt";
+    const MagicPlayerState magic = LocalSession().magic;
+    const float health = LocalSession().survival.health;
+    const Container saved = container;
+    LocalSession().magic.strain = 100.0f;
+    container.type = PartType::TransmutationCircle;
+    ContainerGrid out(1);
+    out.slots = { { "iron_ingot", 1 } };
+    const int t0 = GameUI_TestToastCount();
+    out.chargeCircleStrain(0, 0);
+    EXPECT_EQ(GameUI_TestToastCount(), t0 + 1);
+    container = saved;
+    LocalSession().magic = magic;
+    LocalSession().survival.health = health;
 }
 
 TEST(AudioToastCues, StrainCueNameResolves) {
