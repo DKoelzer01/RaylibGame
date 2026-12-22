@@ -29,6 +29,7 @@ inline int64_t RoundShift(i128 v) {
     return v >= 0 ? (int64_t)((v + kHalf) >> kScale) : -(int64_t)((-v + kHalf) >> kScale);
 }
 inline int64_t Abs64(int64_t v) { return v < 0 ? -v : v; }
+constexpr int kRemBits = 15;                     // (#5365) a face's remainder: 2^-15 um, at most half a micrometre either way
 
 uint64_t ICbrt(uint64_t x) { // floor(cbrt(x)), integer Newton from above
     if (x < 8) return x ? 1 : 0;
@@ -95,6 +96,7 @@ Grid::Grid(const Config& c) : cfg(c) {
     fed.assign(cols, 0);
     qx.assign(fx, 0); ux.assign(fx, 0); tx.assign(fx, 0);
     qy.assign(fy, 0); uy.assign(fy, 0); ty.assign(fy, 0);
+    rx.assign(fx, 0); ry.assign(fy, 0);
     int tiles = tilesX * tilesY;
     slotFaces = (size_t)2 * cfg.tileSize * (cfg.tileSize + 1);
     procSlot.assign(tiles, 0);
@@ -142,6 +144,8 @@ void Grid::dirtyTile(int t) {
 
 void Grid::setBedUm(int i, int j, int32_t bedUm) {
     b[idx(i, j)] = bedUm;
+    const size_t x = (size_t)j * (cfg.nx + 1) + i, y = idx(i, j);
+    rx[x] = rx[x + 1] = ry[y] = ry[y + cfg.nx] = 0;    // (#5365) other faces now: nothing is left over from before
     wake(i, j);
 }
 
@@ -168,6 +172,7 @@ void Grid::fillToLevelUm(int64_t surfaceUm) {
 void Grid::clearFlow() {
     for (auto* v : { &ux, &uy, &qx, &qy }) std::fill(v->begin(), v->end(), 0);
     std::fill(tx.begin(), tx.end(), 0); std::fill(ty.begin(), ty.end(), 0);
+    std::fill(rx.begin(), rx.end(), 0); std::fill(ry.begin(), ry.end(), 0);
     std::fill(active.begin(), active.end(), 1);
     for (int t = 0; t < tilesX * tilesY; ++t) dirtyTile(t);
 }
@@ -200,10 +205,12 @@ void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
     if (axis == 0) {
         if (i < 0 || i > cfg.nx || j < 0 || j >= cfg.ny) return;
         ux[(size_t)j * (cfg.nx + 1) + i] = vE9;
+        rx[(size_t)j * (cfg.nx + 1) + i] = 0;
         wake(std::min(i, cfg.nx - 1), j);
     } else {
         if (i < 0 || i >= cfg.nx || j < 0 || j > cfg.ny) return;
         uy[(size_t)j * cfg.nx + i] = vE9;
+        ry[(size_t)j * cfg.nx + i] = 0;
         wake(i, std::min(j, cfg.ny - 1));
     }
     int t = tileOf(std::min(i, cfg.nx - 1), std::min(j, cfg.ny - 1)); // the CFL cache sees the new speed at once
@@ -258,12 +265,12 @@ void Grid::copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj)
     for (int j = 0; j < d; ++j)
         for (int i = 0; i <= w; ++i) {
             const size_t k = (size_t)(j + dj) * (nx + 1) + i + di, a = (size_t)(j + sj) * (onx + 1) + i + si;
-            ux[k] = o.ux[a]; qx[k] = o.qx[a];
+            ux[k] = o.ux[a]; qx[k] = o.qx[a]; rx[k] = o.rx[a];
         }
     for (int j = 0; j <= d; ++j)
         for (int i = 0; i < w; ++i) {
             const size_t k = (size_t)(j + dj) * nx + i + di, a = (size_t)(j + sj) * onx + i + si;
-            uy[k] = o.uy[a]; qy[k] = o.qy[a];
+            uy[k] = o.uy[a]; qy[k] = o.qy[a]; ry[k] = o.ry[a];
         }
     // the copy's east and north edge faces are the west / south faces of the columns past it (their hash blocks)
     for (int j = 0; j < d; ++j) dirtyCol(std::min(w + di, nx - 1), j + dj);
@@ -557,6 +564,7 @@ void Grid::substep(int64_t dtUs) {
     kPress = (((i128)981 * dtUs) << kScale) / ((i128)100 * dx);
     // Transfer: T(um) = q(E9) 1e-9 dt 1e-6 / (dx 1e-3) * 1e6 = q dt / (1e6 dx)
     kT = ((i128)dtUs << kScale) / ((i128)1000000 * dx);
+    qFed = std::max<int64_t>(1, (int64_t)cfg.filmFedNmPerS * dx / 1000);
     kFric = 981ll * dtUs * cfg.manningE4 * cfg.manningE4;
 
     const int64_t tB = prof ? NowNs() : 0;
@@ -687,6 +695,17 @@ void Grid::passMomentum(int t) {
         return outwardSign * (int64_t)DivI128((i128)u * d, 1000000);
     };
 
+    // (#5365) q's transfer in whole um; what the rounding leaves over stays in r for the face's next substep. A face
+    // that carries nothing forgets it. |r| <= 1/2 um, so a transfer never runs against q.
+    auto whole = [&](int64_t q, int16_t& r) -> int32_t {
+        if (q == 0) { r = 0; return 0; }
+        const i128 v = kT * q + (i128)r * ((i128)1 << (kScale - kRemBits));
+        const int64_t T = RoundShift(v);
+        const i128 e = v - (i128)T * ((i128)1 << kScale);
+        r = (int16_t)(e >= 0 ? (int64_t)(e >> (kScale - kRemBits)) : -(int64_t)(-e >> (kScale - kRemBits)));
+        return (int32_t)T;
+    };
+
     // x-faces
     for (int j = y0; j < y1; ++j)
         for (int i = x0; i < fx1; ++i) {
@@ -711,7 +730,7 @@ void Grid::passMomentum(int t) {
                 q = update(hW, hE, u, adv);
             }
             fn[(size_t)(j - y0) * (S + 1) + (i - x0)] = FaceNew{ uNew, q };
-            tx[f] = (int32_t)RoundShift(kT * q);
+            tx[f] = whole(q, rx[f]);
         }
     // y-faces
     for (int j = y0; j < fy1; ++j)
@@ -735,7 +754,7 @@ void Grid::passMomentum(int t) {
                 q = update(hS, hN, v, adv);
             }
             fnY[(size_t)(j - y0) * S + (i - x0)] = FaceNew{ uNew, q };
-            ty[f] = (int32_t)RoundShift(kT * q);
+            ty[f] = whole(q, ry[f]);
         }
 }
 
@@ -753,7 +772,8 @@ void Grid::passOutflow(int t) {
 }
 
 // Pass C: the limiter. A face's transfer is scaled by its giver's ratio (holds / wants to give) when the giver would
-// go negative; the discharge is scaled the same way so momentum stays consistent with what moved.
+// go negative; the discharge is scaled the same way so momentum stays consistent with what moved. A limited face forgets
+// its remainder (#5365): its giver has no water left to owe.
 void Grid::passTransfer(int t) {
     SWE_TILE_BOUNDS(t);
     const int nx = cfg.nx, ny = cfg.ny;
@@ -763,12 +783,13 @@ void Grid::passTransfer(int t) {
     const int S = cfg.tileSize;
     const FaceNew* const fn = slotOf(t);    // (#4903) the momentum pass's results for this tile's faces
     const FaceNew* const fnY = fn + (size_t)S * (S + 1);
-    auto limit = [&](int64_t& q, int64_t& u, int32_t& T, size_t giver) {
+    auto limit = [&](int64_t& q, int64_t& u, int32_t& T, int16_t& r, size_t giver) {
         int64_t want = outSum[giver], have = h[giver];
         if (T != 0 && want > have) {
             T = (int32_t)DivI128((i128)T * have, want);
             q = (int64_t)DivI128((i128)q * have, want);
             u = (int64_t)DivI128((i128)u * have, want);
+            r = 0;
         }
     };
     for (int j = y0; j < y1; ++j)
@@ -777,9 +798,9 @@ void Grid::passTransfer(int t) {
             const FaceNew& r = fn[(size_t)(j - y0) * (S + 1) + (i - x0)];
             int64_t q = r.q, u = r.u;
             int32_t T = tx[f];
-            if (i == 0) { if (T != 0) limit(q, u, T, idx(0, j)); left += T < 0 ? -(int64_t)T : 0; }
-            else if (i == nx) { if (T != 0) limit(q, u, T, idx(nx - 1, j)); left += T > 0 ? T : 0; }
-            else if (T != 0) limit(q, u, T, T > 0 ? idx(i - 1, j) : idx(i, j));
+            if (i == 0) { if (T != 0) limit(q, u, T, rx[f], idx(0, j)); left += T < 0 ? -(int64_t)T : 0; }
+            else if (i == nx) { if (T != 0) limit(q, u, T, rx[f], idx(nx - 1, j)); left += T > 0 ? T : 0; }
+            else if (T != 0) limit(q, u, T, rx[f], T > 0 ? idx(i - 1, j) : idx(i, j));
             qx[f] = q;
             ux[f] = u;
             tx[f] = T;
@@ -791,9 +812,9 @@ void Grid::passTransfer(int t) {
             const FaceNew& r = fnY[(size_t)(j - y0) * S + (i - x0)];
             int64_t q = r.q, u = r.u;
             int32_t T = ty[f];
-            if (j == 0) { if (T != 0) limit(q, u, T, idx(i, 0)); left += T < 0 ? -(int64_t)T : 0; }
-            else if (j == ny) { if (T != 0) limit(q, u, T, idx(i, ny - 1)); left += T > 0 ? T : 0; }
-            else if (T != 0) limit(q, u, T, T > 0 ? idx(i, j - 1) : idx(i, j));
+            if (j == 0) { if (T != 0) limit(q, u, T, ry[f], idx(i, 0)); left += T < 0 ? -(int64_t)T : 0; }
+            else if (j == ny) { if (T != 0) limit(q, u, T, ry[f], idx(i, ny - 1)); left += T > 0 ? T : 0; }
+            else if (T != 0) limit(q, u, T, ry[f], T > 0 ? idx(i, j - 1) : idx(i, j));
             qy[f] = q;
             uy[f] = u;
             ty[f] = T;
@@ -827,8 +848,9 @@ void Grid::passColumns(int t) {
             int64_t d = h[k];
             if (d > 0) smax = std::max(smax, colSpeed(k, i, j));
             // (#4903) water moved through the column (see dryFilms). Not its velocity: a stalled sheet keeps one that moves
-            // nothing. A skipped tile's columns moved none
-            if ((tx[(size_t)j * sx + i] | tx[(size_t)j * sx + i + 1] | ty[k] | ty[k + nx]) != 0) fed[k] = 1;
+            // nothing, nor a flow under kFilmFedUmPerS. A skipped tile's columns moved none
+            const size_t w = (size_t)j * sx + i;
+            if (std::max({ Abs64(qx[w]), Abs64(qx[w + 1]), Abs64(qy[k]), Abs64(qy[k + nx]) }) >= qFed) fed[k] = 1;
         }
     tileSpeed[t] = smax;
     if (changed) active[t] = 1;
@@ -1024,6 +1046,7 @@ void Grid::dryFilms() {
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <future>
 #include <memory>
 
 namespace {
@@ -1514,35 +1537,92 @@ TEST(SweFilm, ThinFilmsDryAsleep) {
     EXPECT_EQ(g.massErrorUm(), 0);
 }
 
-// A sheet spreading from a small source on a flat bed or a 1 mm/m slope: nothing dries in the 1 to 10 minutes it is
-// fed, whatever the sheet's depth. Once the source stops it stalls (its transfer per substep rounds to 0 um) and dries completely.
+// A sheet spreading from a small source on flat ground or a slope of 1 or 5 mm/m: nothing dries in the 1 to 10 minutes it is
+// fed, whatever the sheet's depth. Once the source stops, its flow falls under kFilmFedUmPerS, which feeds nothing, and it
+// dries completely. The same at 25 ms and at 6.25 ms a substep, and with the limit at 0.7 um/s (the margin below it).
 TEST(SweFilm, FedSheetStaysStoppedSheetDries) {
     struct S { int64_t rate; int secs, slopeUm; };
-    for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 600, 0 }, S{ 16667, 600, 1000 }, S{ 1000000, 60, 1000 } }) {
+    struct R { S s; int64_t dt; int fedNm; int films = 0, dryS = 0; int64_t driedFed = 0, left = 0, dried = 0, sourced = 0, massError = 0; bool still = false; int awake = 0; };
+    auto run = [](S s, int64_t dt, int fedNm) {
         constexpr int n = 64;
-        Grid g(Cfg(n, n, 1000));
+        R r{ s, dt, fedNm };
+        Config c = Cfg(n, n, 1000);
+        c.filmFedNmPerS = fedNm;
+        Grid g(c);
         for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * s.slopeUm);
         const int si = s.slopeUm ? 12 : n / 2;
+        const int perS = (int)(1000000 / dt);
         g.setSourceMm3s(si, n / 2, s.rate);
-        int firstDry = -1;
-        for (int k = 0; k < s.secs * 40; ++k) {
-            g.step(25000);
-            if (firstDry < 0 && g.ledger().evaporated > 0) firstDry = k;
-        }
-        int films = 0;
-        for (int k = 0; k < n * n; ++k) films += g.depthUm(k % n, k / n) > 0 && g.depthUm(k % n, k / n) < kFilmDryUm;
-        EXPECT_GT(films, 0) << "the sheet has film columns";
-        EXPECT_EQ(firstDry, -1) << "dried while fed: " << g.ledger().evaporated << " of " << g.ledger().sourced << " um";
+        for (int k = 0; k < s.secs * perS; ++k) g.step(dt);
+        r.driedFed = g.ledger().evaporated;
+        for (int k = 0; k < n * n; ++k) r.films += g.depthUm(k % n, k / n) > 0 && g.depthUm(k % n, k / n) < kFilmDryUm;
         g.setSourceMm3s(si, n / 2, 0);
         int k = 0;
-        for (; k < 48000 && g.totalUm() > 0; ++k) { g.step(25000); ASSERT_EQ(g.massErrorUm(), 0); }
-        std::printf("[ swe film ] source %lld mm3/s for %d s on %d um/m: %d film columns, none dried; dry %d s after it stopped\n",
-                    (long long)s.rate, s.secs, s.slopeUm, films, k / 40);
-        EXPECT_EQ(g.totalUm(), 0);
-        EXPECT_EQ(g.ledger().evaporated, g.ledger().sourced);
-        for (int q = 0; q < 2; ++q) g.step(25000);
-        EXPECT_TRUE(g.still()) << "no water and no velocity left";
-        EXPECT_EQ(g.awakeTiles(), 0);
+        for (; k < 1200 * perS && g.totalUm() > 0; ++k) { g.step(dt); r.massError = std::max<int64_t>(r.massError, std::llabs(g.massErrorUm())); }
+        r.dryS = k / perS;
+        r.left = g.totalUm();
+        r.dried = g.ledger().evaporated;
+        r.sourced = g.ledger().sourced;
+        for (int q = 0; q < 2; ++q) g.step(dt);
+        r.still = g.still();
+        r.awake = g.awakeTiles();
+        return r;
+    };
+    std::vector<std::future<R>> runs;
+    for (int fedNm : { kFilmFedUmPerS * 1000, 700 })
+      for (int64_t dt : { 25000, 6250 })
+        for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 600, 0 }, S{ 16667, 600, 1000 }, S{ 1000000, 60, 1000 }, S{ 16667, 600, 5000 }, S{ 1000000, 60, 5000 } })
+            runs.push_back(std::async(std::launch::async, run, s, dt, fedNm));
+    for (auto& f : runs) {
+        const R r = f.get();
+        std::printf("[ swe film ] fed from %d nm/s: source %lld mm3/s for %d s on %d um/m, substeps of %lld us: %d film columns, %lld um dried while fed; %s %d s after it stopped (%lld um left)\n",
+                    r.fedNm, (long long)r.s.rate, r.s.secs, r.s.slopeUm, (long long)r.dt, r.films, (long long)r.driedFed, r.left ? "NOT dry" : "dry", r.dryS, (long long)r.left);
+        EXPECT_GT(r.films, 0) << "the sheet has film columns";
+        EXPECT_EQ(r.driedFed, 0) << "dried while fed";
+        EXPECT_EQ(r.left, 0);
+        EXPECT_EQ(r.dried, r.sourced);
+        EXPECT_EQ(r.massError, 0);
+        EXPECT_TRUE(r.still) << "no water and no velocity left";
+        EXPECT_EQ(r.awake, 0);
+    }
+}
+
+// (#5365) 1 L/min for an hour: on flat ground all of it stays; on a slope it runs 10 m to an open edge, and arrives. Nothing of it
+// dries on its way, at 25 ms and at 6.25 ms a substep. (20 m take over an hour: the film
+// it lays down first holds the water.)
+TEST(SweFilm, TrickleArrives) {
+    struct R { int slope; int64_t dt, dried, sourced, out, lastIn, lastOut, massError; int firstOut; };
+    auto run = [](int slope, int64_t dt) {
+        constexpr int n = 32;
+        Config c = Cfg(n, n, 1000);
+        if (slope) c.edge[East] = Edge::FreeOutflow;
+        Grid g(c);
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) g.setBedUm(i, j, (n - 1 - i) * slope);
+        g.setSourceMm3s(slope ? n - 11 : n / 2, n / 2, 16667);
+        R r{ slope, dt, 0, 0, 0, 0, 0, 0, -1 };
+        const int perS = (int)(1000000 / dt);
+        for (int s = 1; s <= 3600; ++s) {
+            for (int k = 0; k < perS; ++k) g.step(dt);
+            r.massError = std::max<int64_t>(r.massError, std::llabs(g.massErrorUm()));
+            if (r.firstOut < 0 && g.ledger().leftEdges > 0) r.firstOut = s;
+            if (s == 3000) { r.lastIn = g.ledger().sourced; r.lastOut = g.ledger().leftEdges; }
+        }
+        r.dried = g.ledger().evaporated;
+        r.sourced = g.ledger().sourced;
+        r.out = g.ledger().leftEdges;
+        r.lastIn = r.sourced - r.lastIn;
+        r.lastOut = r.out - r.lastOut;
+        return r;
+    };
+    std::vector<std::future<R>> runs;
+    for (int64_t dt : { 25000, 6250 }) for (int slope : { 0, 1000, 5000 }) runs.push_back(std::async(std::launch::async, run, slope, dt));
+    for (auto& f : runs) {
+        const R r = f.get();
+        std::printf("[ swe film ] 1 L/min for 1 h on %d um/m, substeps of %lld us: %lld of %lld um dried, %lld out (first after %d s); last 600 s %lld in, %lld out\n",
+                    r.slope, (long long)r.dt, (long long)r.dried, (long long)r.sourced, (long long)r.out, r.firstOut, (long long)r.lastIn, (long long)r.lastOut);
+        EXPECT_EQ(r.dried, 0);
+        EXPECT_EQ(r.massError, 0);
+        if (r.slope) EXPECT_GT(r.out, 0) << "it arrives";
     }
 }
 
@@ -1591,9 +1671,10 @@ TEST(SweFilm, WindowTickOnALargeLake) {
     }
 }
 
-// Where a spread sheet stalls, with drying off: the depth kFilmDryUm must cover. Flat ground and a 1 mm/m slope; the source
-// runs, stops, and the water is left until 10 s pass without a change. (Longer runs are in kFilmDryUm's comment.)
-TEST(SweFilm, SpreadSheetsStallUnderTheFilmDepth) {
+// A spread sheet with drying off thins to the depth that may flow, wetEpsUm, and does not stall above it. Flat ground and a
+// 1 mm/m slope; the source runs, stops, and the water is left 1200 s, or until 10 s pass without a change. Before a face
+// kept its remainder (#5365) these four stood still at 1.5 to 2.9 mm.
+TEST(SweFilm, SpreadSheetsThinToTheWetDepth) {
     struct S { int64_t rate; int secs, slopeUm; };
     for (const S s : { S{ 16667, 600, 0 }, S{ 1000000, 300, 0 }, S{ 10000000, 30, 0 }, S{ 1000000, 60, 1000 } }) {
         constexpr int n = 64;
@@ -1612,7 +1693,6 @@ TEST(SweFilm, SpreadSheetsStallUnderTheFilmDepth) {
             for (int k = 0; k < 400; ++k) g.step(25000);
             for (int k = 0; k < n * n; ++k) now[(size_t)k] = g.depthUm(k % n, k / n);
         }
-        EXPECT_EQ(was, now) << "stalled";
         int32_t deepest = 0;
         int wet = 0;
         for (int k = 0; k < n * n; ++k) {
@@ -1620,10 +1700,9 @@ TEST(SweFilm, SpreadSheetsStallUnderTheFilmDepth) {
             wet += now[(size_t)k] > 0;
             if (k % n == 0 || k % n == n - 1 || k / n == 0 || k / n == n - 1) ASSERT_EQ(now[(size_t)k], 0) << "it met a wall";
         }
-        std::printf("[ swe film ] %lld mm3/s for %d s on %d um/m: stalled within %d s, up to %d um deep on %d columns, %d tiles awake\n",
+        std::printf("[ swe film ] %lld mm3/s for %d s on %d um/m: after %d s up to %d um deep on %d columns, %d tiles awake\n",
                     (long long)s.rate, s.secs, s.slopeUm, t, deepest, wet, g.awakeTiles());
-        EXPECT_GT(deepest, g.config().wetEpsUm) << "deep enough to flow, and does not";
-        EXPECT_LT(deepest, kFilmDryUm);
+        EXPECT_LE(deepest, g.config().wetEpsUm + 10) << "deep enough to flow, and does not";
     }
 }
 
@@ -1680,7 +1759,7 @@ TEST(SweSleep, MomentumScratchPerProcessedTile) {
         g.substep(10000);
         if (check) {
             EXPECT_EQ(g.scratchBytes(), 1024 * slot) << "the first substep processes every tile";
-            EXPECT_EQ(g.denseBytes(), cols * 4 * 2 + 2 * fx * 4 + 4 * fx * 8 + cols * 8) << "b h, tx ty, ux uy qx qy, outSum";
+            EXPECT_EQ(g.denseBytes(), cols * 4 * 2 + 2 * fx * 4 + 2 * fx * 2 + 4 * fx * 8 + cols * 8) << "b h, tx ty, rx ry, ux uy qx qy, outSum";
         }
         g.substep(10000);
         if (check) { EXPECT_EQ(g.awakeTiles(), 0); EXPECT_EQ(g.scratchBytes(), 0u) << "a lake at rest keeps none"; }

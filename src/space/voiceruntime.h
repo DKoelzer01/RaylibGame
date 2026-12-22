@@ -2,7 +2,7 @@
 #define VOICERUNTIME_H
 
 // (#3134 runtime glue) Owns one Audio_PcmSource per talking remote player (Voice bus, Critical priority), fed from the
-// VoicePlayback sink (jitter buffer + Opus decode). Not wired into main.cpp or the net layer yet.
+// VoicePlayback sink (jitter buffer + Opus decode). voicewiring.cpp wires it to the game and the net.
 #include "voiceplayback.h"
 
 constexpr float kVoiceIdleSeconds = 5.0f; // a source with no packets for this long is freed

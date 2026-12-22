@@ -99,7 +99,8 @@ Machines and crafting (pass 2 section 2.1)
   from gem inputs, capped at 500. Never cheaper than mining the same material at the same tier (report-only check).
   Data: `resources/data/transmute.txt` (`set`, `gem`, `deny` lines; `aether_per_point 1`).
 - Potions (cauldron over heat): healing, night vision, water breathing, cold or heat resistance, mining haste, the
-  cleansing draught (~8 planned, 6 built).
+  cleansing draught (~8 planned, 7 built).
+  Heat resistance is the Quench draught (#3668): heat rating 1 (to 500 m) for 5 minutes (GUESS).
 - Wards: smelting (Magma, around a chest), growth (Life, farmland), light (no darkness spawns), stasis (Still, no
   spoilage). Weather calling (late ritual). Familiars later, after the creature framework.
 - Ruling 2026-12-11 (#2409, #3793): wards are drawn glyph circles. New kinds: keep-out (defence), smite (offence, an
