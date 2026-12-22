@@ -26,7 +26,7 @@ struct SettlerSched {
 };
 std::vector<SettlerSched>& SettlerSched_All();    // host-run side table, one entry per netId
 SettlerSched& SettlerSched_For(uint64_t netId);   // the entry, created on demand
-void SettlerSched_Reset();                        // another world: drops Settlers(), the side table and the planner slot
+void SettlerSched_Reset();                        // another world: drops Settlers(), the side table, the planner slot and the goal cache
 double Schedule_Hour(double simTime, float spinDegPerSec);  // local solar hour 0..24
 Duty Schedule_Duty(double hour, float hunger, float fatigue);  // pure: day pattern + need overrides
 Vector3 Schedule_Goal(Duty duty, const SettlerGoals& goals, const Vector3& from);  // nearest point, `from` if none

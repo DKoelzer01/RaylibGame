@@ -30,6 +30,7 @@ void SettlerSched_Reset() {
     ReleasePlanner();
     Settlers().clear();
     SettlerSched_All().clear();
+    Settler_GoalsReset();
 }
 
 SettlerSched& SettlerSched_For(uint64_t netId) {
@@ -428,6 +429,21 @@ TEST(SettlerSched, ResetDropsSettlersAndTheirSearch) {
     EXPECT_TRUE(Settlers().empty());
     EXPECT_TRUE(SettlerSched_All().empty());
     EXPECT_FALSE(Animals_PathBusy(1));
+}
+
+TEST(SettlerSched, ResetDropsTheCachedGoals) {
+    Planetoid body("schedcache", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 15u, 60.0f);
+    body.plots = std::make_unique<PlotSet>();
+    Plot* plot = body.plots->createAt(15u, { 0.0f, 110.0f, 0.0f });
+    ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
+    SettlerSched_Reset();
+    ASSERT_EQ(Settler_GoalsFor(body).bed.size(), 1u);
+    plot->parts[0].type = PartType::Table; // same address and cell count, as another world's body could have
+    EXPECT_EQ(Settler_GoalsFor(body).bed.size(), 1u); // cached
+    SettlerSched_Reset();
+    EXPECT_TRUE(Settler_GoalsFor(body).bed.empty());
+    EXPECT_EQ(Settler_GoalsFor(body).table.size(), 1u);
+    SettlerSched_Reset();
 }
 
 TEST(SettlerSched, ASearchLostToAnimalsResetIsNotStepped) {
