@@ -1,6 +1,6 @@
 ---
 id: core.subsystem-game-state-globals
-title: Scene holds no player, inventory or survival: they are globals
+title: "Scene holds no player, inventory or survival: they are globals"
 kind: subsystem
 area: core
 topics: [scene, globals, player]

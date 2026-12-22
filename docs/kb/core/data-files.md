@@ -1,6 +1,6 @@
 ---
 id: core.data-files
-title: Content tables in resources/data/*.txt: read at run time, keyed by string ids
+title: "Content tables in resources/data/*.txt: read at run time, keyed by string ids"
 kind: subsystem
 area: core
 topics: [data, content, items, recipes]

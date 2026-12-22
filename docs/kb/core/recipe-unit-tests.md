@@ -1,6 +1,6 @@
 ---
 id: core.recipe-unit-tests
-title: Recipe: write and run a unit test (game_tests)
+title: "Recipe: write and run a unit test (game_tests)"
 kind: recipe
 area: core
 topics: [tests, unit-tests, googletest]
