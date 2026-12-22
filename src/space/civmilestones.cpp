@@ -78,8 +78,9 @@ void CivMilestones_Update(double nowSeconds) {
         if (!body->plots) continue;
         for (auto& plot : body->plots->plots) {
             if (!plot) continue;
-            // The flood fill covers the plot's whole bounding box (a large ruin: a stall of hundreds of ms, which
-            // restarts a held E, #4761), so it runs only where it can matter: a door and enough furniture.
+            // The flood fill covers the plot's whole bounding box, so it runs only where it can matter: a door and
+            // enough furniture. A stall restarts a held E (#4761). One scan of a hollow box, -O1 unit build on a
+            // loaded machine (not a release figure; DISABLED_ScanTiming): 64x32x64 400 ms, 128x32x128 2000 ms.
             bool hasDoor = false;
             int furniture[kRoleCount] = {};
             for (const Part& pt : plot->parts) {
