@@ -1,4 +1,5 @@
 #include "recipebook.h"
+#include "assemblywin.h"
 #include "researchgate.h"
 #include "tome.h"
 #include "playerinput.h"
@@ -77,6 +78,7 @@ void RecipeBook_Update() {
     R().lastCheck = SimTime();
     std::set<std::string> now;
     for (const Recipe& r : itemDB.recipes()) if (RecipeBook_Known(r)) now.insert(r.output);
+    for (const std::string& cls : AssemblyWin_Classes()) if (AssemblyWin_Known(cls)) now.insert(cls); // (#5530)
     if (R().primed) {
         std::string list;
         int fresh = 0;

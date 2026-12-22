@@ -13,6 +13,7 @@
 
 class Inventory;
 struct InvSlot;
+struct Recipe;
 
 enum class AssemblyPartSlot { Head, Handle, Binding }; // the mods slot stays hidden until mods exist (#1723)
 
@@ -25,6 +26,19 @@ struct AssemblyWin {
 
 // The slot layout for cls from assembly_slots.txt; false when the class has no row.
 bool AssemblyWin_SlotDef(const std::string& cls, std::string& headPart, int& headCount, int& handleCount, int& bindingCount);
+
+// (#5530) The shapes: a class of assembly_slots.txt has its own cell on the Crafting screen, with no recipe line.
+const std::vector<std::string>& AssemblyWin_Classes(); // in file order
+// The cell is shown: one of its head parts (any material) has been had, and no unlock or research holds it back. Creative: always.
+bool AssemblyWin_Known(const std::string& cls);
+// What one copy with a `material` head takes, in the form of a recipe (wood handles, fibre binding where it has the slot).
+Recipe AssemblyWin_ShapeRecipe(const std::string& cls, const std::string& material);
+bool AssemblyWin_Takes(const std::string& cls, const std::string& itemId); // itemId fits one of its slots
+// The material of the first head `inv` holds enough of for cls; "" when none.
+std::string AssemblyWin_HeldHead(const std::string& cls, const Inventory& inv);
+// It can be assembled now: a head is held, and the handles are held or one click crafts them (the binding may stay empty).
+bool AssemblyWin_CanMake(const std::string& cls, const Inventory& inv);
+
 struct AssemblyPartOption {
     std::string id;                   // the part item "<material>_<part>"
     int held = 0;                     // Inventory::held: plain stacks plus copies with data

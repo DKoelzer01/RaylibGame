@@ -1,11 +1,13 @@
 // craft/tools-from-scratch (#1723): a new survival player, holding only gathered materials (and, for the metal tools, the
 // head made at the anvil), knaps every stone head and makes all ten stone tools and weapons, then a bronze pickaxe, an
-// iron axe, a steel pickaxe and a steel sword. No handle or binding is given. Each tool goes the Crafting screen's way: the shape's cell (drawn when one of its recipes is known) opens the
+// iron axe, a steel pickaxe and a steel sword. No handle or binding is given. Each tool goes the Crafting screen's way: the shape's cell (drawn once one of its head parts has been had; no recipe line) opens the
 // assembly window, whose part buttons craft a missing part and put it in its slot, then Assemble.
 #include "scenario.h"
 #include "assemblywin.h"
 #include "composed.h"
 #include "gameui.h"
+#include "helpmanual.h"
+#include "ptaction.h"
 #include "inventory.h"
 #include "recipebook.h"
 #include "terraintool.h"
@@ -21,11 +23,6 @@ int RecipeFor(const std::string& out) {
 bool Hand(ScenarioCtx& c, const std::string& out, int times = 1) { // the recipe page's "Craft 1"
     const int r = RecipeFor(out);
     return c.check("hand-crafts " + out, r >= 0 && RecipeBook_Known(itemDB.recipes()[r]) && Crafting_Request(r, times));
-}
-bool CellShown(const std::string& cls) {
-    for (const Recipe& r : itemDB.recipes())
-        if (r.output == cls && RecipeBook_Known(r)) return true;
-    return false;
 }
 // One part button of the assembly window: greyed unless held or craftable; crafts it if none is held, then fills the slot.
 bool Press(ScenarioCtx& c, AssemblyWin& w, AssemblyPartSlot slot, const std::string& part) {
@@ -45,7 +42,7 @@ bool HaftParts(ScenarioCtx& c, const std::string& part, int need) {
     return true;
 }
 void Make(ScenarioCtx& c, const std::string& cls, const std::string& material, const std::string& head, bool binding) {
-    if (!c.check("the Crafting screen shows a cell for " + cls, CellShown(cls))) return;
+    if (!c.check("the Crafting screen shows a cell for " + cls, AssemblyWin_Known(cls))) return;
     std::string headPart;
     int heads = 0, handles = 0, bindings = 0;
     if (!c.check(cls + " has assembly slots", AssemblyWin_SlotDef(cls, headPart, heads, handles, bindings))) return;
@@ -108,6 +105,23 @@ SCENARIO("craft/tools-from-scratch") {
         Make(c, "tool_pickaxe", "steel", "steel_pick_head", false);
         Make(c, "weapon_sword", "steel", "steel_blade", false);
         GameUI_ToggleInventory();
+        return true;
+    });
+    s.step("the playtest bot, the recipe text and the guide find a shape", 20.0, [](ScenarioCtx& c) {
+        static bool begun = false;
+        if (c.t < 0.5) { begun = false; return false; }
+        if (!begun) {
+            inventory.clear();
+            inventory.add("stone", 8); inventory.add("oak_planks", 4); inventory.add("fibre", 4);
+            inventory.noteObtained("stone", 1.0);
+            PtAct_Begin({ "craft", "stone_axe", "", 1 }); // head, handles and binding planned, then assembled
+            begun = true;
+        }
+        PtResult res;
+        if (!PtAct_Step(c.world, res)) return false;
+        c.check("the bot crafts a stone axe", res.ok && res.gained == 1, res.code + " " + res.text);
+        c.check("the guide names the axe under its head", HelpManual_ItemText("stone_axe_head").find("Assembled into: tool_axe") != std::string::npos);
+        c.check("the guide says how the axe is made", HelpManual_ItemText("tool_axe").find("Assembled on the Crafting screen") != std::string::npos);
         return true;
     });
 }

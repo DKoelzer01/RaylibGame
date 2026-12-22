@@ -6,6 +6,8 @@
 #include "plots.h"
 #include "itemicons.h"
 #include "recipebook.h"
+#include "assemblywin.h"
+#include "composed.h"
 #include "imgui.h"
 
 #include <algorithm>
@@ -117,6 +119,15 @@ namespace {
             if (!any) { Heading("Made by hand"); any = true; }
             RecipeLine(r.inputs, { { r.output, r.outputCount } }, uid);
         }
+        std::string head;
+        int heads = 0, handles = 0, bindings = 0;
+        if (AssemblyWin_SlotDef(id, head, heads, handles, bindings)) { // (#5530) a shape: assembled, any head material
+            Heading("Assembled on the Crafting screen");
+            for (const std::string& mat : Composed_MaterialIds()) {
+                const Recipe shape = AssemblyWin_ShapeRecipe(id, mat);
+                if (itemDB.find(shape.inputs[0].first) && Visible(shape.inputs[0].first)) RecipeLine(shape.inputs, { { id, 1 } }, uid);
+            }
+        }
         any = false;
         for (const auto& r : mr) {
             bool makes = false;
@@ -141,6 +152,12 @@ namespace {
             if (!uses) continue;
             if (!any) { Heading("Used by hand in"); any = true; }
             RecipeLine(r.inputs, { { r.output, r.outputCount } }, uid);
+        }
+        any = false; // (#5530) the shapes it is a part of
+        for (const std::string& cls : AssemblyWin_Classes()) {
+            if (!AssemblyWin_Takes(cls, id)) continue;
+            if (!any) { Heading("Assembled into (Crafting screen)"); any = true; }
+            Link(cls, 0, uid++);
         }
         any = false;
         for (const auto& r : mr) {
@@ -300,6 +317,11 @@ std::string HelpManual_ItemText(const std::string& id) {
         made += s;
     }
     if (!made.empty()) lines.push_back(made);
+    std::string part;
+    int heads = 0, handles = 0, bindings = 0;
+    if (AssemblyWin_SlotDef(id, part, heads, handles, bindings)) // (#5530)
+        lines.push_back("Assembled on the Crafting screen: " + part + " x" + std::to_string(heads) + " (any material), handle x" + std::to_string(handles)
+                        + (bindings > 0 ? ", binding x" + std::to_string(bindings) : std::string()) + " -> " + id);
     std::string machineMade; // "Made in <machine>"
     for (const auto& r : Factory::RecipeList()) {
         bool makes = false;
@@ -336,6 +358,10 @@ std::string HelpManual_ItemText(const std::string& id) {
         if (std::find(fuelFor.begin(), fuelFor.end(), m) == fuelFor.end()) fuelFor.push_back(m);
     }
     auto join = [](const std::vector<std::string>& v) { std::string s; for (size_t i = 0; i < v.size(); ++i) { if (i) s += ", "; s += v[i]; } return s; };
+    std::vector<std::string> shapes; // (#5530)
+    for (const std::string& cls : AssemblyWin_Classes())
+        if (AssemblyWin_Takes(cls, id)) shapes.push_back(cls);
+    if (!shapes.empty()) lines.push_back("Assembled into: " + join(shapes));
     if (!handUses.empty()) lines.push_back("Used by hand in: " + join(handUses));
     if (!machineUses.empty()) lines.push_back("Used in machines: " + join(machineUses));
     if (!fuelFor.empty()) lines.push_back("Fuel for: " + join(fuelFor));

@@ -3,6 +3,7 @@
 #include "player.h"
 #include "inventory.h"
 #include "recipebook.h"
+#include "assemblywin.h"
 #include "survival.h"
 #include "terraintool.h"
 #include "toolwear.h"
@@ -254,6 +255,9 @@ void PtObs_Collect(Scene& s, const PtWorldRefs& refs, PtObs& out) {
         }
         if (enough) out.canCraft.push_back(r.output);
     }
+    for (const std::string& cls : AssemblyWin_Classes()) // (#5530) the assembly window's shapes
+        if (AssemblyWin_Known(cls) && AssemblyWin_CanMake(cls, inventory) && std::find(out.canCraft.begin(), out.canCraft.end(), cls) == out.canCraft.end())
+            out.canCraft.push_back(cls);
     std::sort(out.canCraft.begin(), out.canCraft.end());
     out.canCraft.erase(std::unique(out.canCraft.begin(), out.canCraft.end()), out.canCraft.end());
     // out.newRecipes and out.events stay as passed in (a later chunk fills them).
