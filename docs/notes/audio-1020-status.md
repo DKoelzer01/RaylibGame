@@ -30,8 +30,8 @@ staging ad073a5b, checked 2026-12-14. Children #1292, #1293, #1294 and #1245 are
 ## Next steps (one delegate envelope each)
 1. Debug UI: show `Music_Status()` in debugui.cpp's Audio header beside `Audio_SpatialBackend()`.
 2. Danger from combat: call `Music_SetDanger` from the player-hit path (pin the damage handler in src/space first).
-3. Phonon-free occlusion fallback: apply `AudioScene::closestHit` directly (gain + low-pass) when Steam Audio is absent - needs the user decision below first.
+3. Phonon-free occlusion fallback: done (#5209, the mixer's own ray per voice); kept by the user, 2026-12-22 (decisions.md).
 
 ## Open questions
-- Should voxel occlusion/muffling work without phonon (own rays as a direct gain + low-pass), or is the phonon-gated implementation what the 2026-12-11 decision meant?
+- Answered 2026-12-22: muffling also works without phonon, with the mixer's own ray (#5209).
 - #1319: the 53 MB shipping size stays blocked on the out-of-repo build.

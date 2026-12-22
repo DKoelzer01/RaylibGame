@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 HOOKS = os.path.join(REPO, '.claude', 'hooks')
@@ -91,6 +92,18 @@ class Classify(unittest.TestCase):
         for tool, want, arg in cases:
             with self.subTest(tool=tool, arg=arg):
                 self.assertEqual(kind(g.get_source_read(tool, arg, REPO)), want)
+
+    def test_relative_args_after_cd_home(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, 'co', 'src', 'engine'))
+            os.makedirs(os.path.join(home, 'co', 'tools'))
+            with mock.patch.dict(os.environ, {'HOME': home, 'USERPROFILE': home}):
+                for want, command in (('', 'cd ~/co && rg -n Foo tools'),
+                                      ('', 'cd ~ && cd co && grep -rn Foo tools'),
+                                      ('whole', 'cd ~/co && rg -n Foo .'),
+                                      ('whole', 'cd ~/co && rg -n Foo')):
+                    with self.subTest(command=command):
+                        self.assertEqual(kind(g.get_source_read('Bash', {'command': command}, REPO)), want)
 
     def test_deny_text_matches_ps1(self):
         with open(os.path.join(HOOKS, 'lookup-hint.ps1'), encoding='utf-8') as fh:

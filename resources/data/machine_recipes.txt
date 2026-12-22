@@ -355,7 +355,7 @@ arc_furnace      | tungsten_ingot 1   | wolframite_ore 2, coke 1  | 600 | 160
 # (#1614 PR 3) The steam assembler makes the steam age's assemblies too (on a shaft, unattended): the same parts as by hand,
 # faster and in bulk; the components' own machines (lathe, wiremill) are where the metal is saved. GUESS times.
 steam_assembler  | mechanism 1        | cogwheel 2, iron_rod 1, iron_screw 2 | 120 | 0
-steam_assembler  | piston 1           | bronze_plate 1, iron_rod 2, iron_spring 1 | 160 | 0
+steam_assembler  | bronze_piston 1    | bronze_plate 1, iron_rod 2, iron_spring 1 | 160 | 0
 steam_assembler  | valve 1            | bronze_plate 1, iron_spring 1, iron_screw 2 | 140 | 0
 # (#1614 PR 5) The LV assembler makes the LV assemblies unattended (the same parts as by hand). GUESS times.
 lv_assembler     | lv_motor 1         | steel_rod 2, copper_wire 4, iron_plate 1 | 160 | 16
@@ -368,6 +368,9 @@ lv_assembler     | mv_heating_coil 1  | nickel_wire 8, steel_screw 1 | 160 | 32 
 lv_assembler     | hv_motor 1         | steel_rod 2, aluminium_wire 8, aluminium_plate 1 | 240 | 128 | HV
 lv_assembler     | hv_pump 1          | hv_motor 1, valve 1, cable 2, steel_screw 2 | 280 | 128 | HV
 lv_assembler     | hv_heating_coil 1  | nickel_wire 8, aluminium_plate 1, steel_screw 1 | 200 | 96 | HV
+
+# (#4325) the tree farm: 2 logs a cycle (GUESS time)
+tree_farm        | oak_log 2, sapling 1 | sapling 1             | 2400 | 16
 
 # GUESS (#3667): the press flattens tunnel-lurker chitin into plates the way it presses ingots: two chitin a plate, 100 ticks like its other plate rows.
 mechanical_press | chitin_plate 1 | chitin 2 | 100 | 0
@@ -436,3 +439,14 @@ anvil            | tungsten_blade 1   | tungsten_ingot 1          | 160 | 0
 anvil            | tungsten_spearhead 1 | tungsten_ingot 1          | 160 | 0
 anvil            | tungsten_mace_head 1 | tungsten_ingot 2          | 160 | 0
 anvil            | tungsten_hammer_head 1 | tungsten_ingot 1          | 160 | 0
+
+# (#4307) The magic metals' LV line, as the vein families' ores: meteoric iron (from meteorites) splits off nickel like
+# nickel-iron does, mana steel (from under mana nodes) splits off iron. GUESS yields and times.
+macerator       | meteoric_iron_crushed 3 | meteoric_iron_ore 2            | 150 | 8
+ore_washer      | meteoric_iron_purified 4 | meteoric_iron_crushed 3, water 1 | 300 | 8
+centrifuge      | meteoric_iron_dust 4, nickel_dust 1 | meteoric_iron_purified 4 | 200 | 10
+furnace         | meteoric_iron_ingot 1   | meteoric_iron_dust 1           | 100 | 8
+macerator       | mana_steel_crushed 3    | mana_steel_ore 2               | 150 | 8
+ore_washer      | mana_steel_purified 4   | mana_steel_crushed 3, water 1  | 300 | 8
+centrifuge      | mana_steel_dust 4, iron_dust 1 | mana_steel_purified 4   | 200 | 10
+furnace         | mana_steel_ingot 1      | mana_steel_dust 1              | 100 | 8
