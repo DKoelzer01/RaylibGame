@@ -396,7 +396,7 @@ static void InvarianceCases(ScenarioDef& s) {
                 return true;
             }
             gFakeHeld &= ~kInvUndockBit; gScenarioInput = false;
-            Gate(c, "across dock and undock", Diff(I.before, now), 20.0, 1e-4, 1e-5);
+            Gate(c, "across dock and undock", Diff(I.before, now), 1.0, 1e-5, 1e-5);
             return true;
         }
     });
