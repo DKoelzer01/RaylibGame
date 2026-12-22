@@ -1681,7 +1681,7 @@ void NetWrite(NetWriter& w, const MsgPlantAction& m) {
 }
 bool NetRead(NetReader& r, MsgPlantAction& m) {
     m.action = r.u8(); m.body = r.varu(); m.plant = r.u64(); m.x = r.f32(); m.y = r.f32(); m.z = r.f32(); m.seed = r.str(64);
-    if (m.action < 1 || m.action > 3 || !std::isfinite(m.x) || !std::isfinite(m.y) || !std::isfinite(m.z)) r.ok = false;
+    if (m.action < 1 || m.action > 4 || !std::isfinite(m.x) || !std::isfinite(m.y) || !std::isfinite(m.z)) r.ok = false;
     return Done(r);
 }
 namespace { constexpr size_t kMaxPlantsPerMsg = 4096, kMaxFarmFields = 4096; }

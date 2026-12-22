@@ -1289,6 +1289,12 @@ namespace {
             ++plantsFelled;
             if (pl.tree()) { RemoteXp(session, "chop", (double)hits); RemoteXp(session, "tree_felled"); } // (#920) Woodcutting; Foraging
             else RemoteXp(session, pl.stone() ? "loose_stone" : "bush");
+        } else if (a.action == 4) { // (#5305) plant a sapling at a point of soil
+            const Vector3 ground{ a.x, a.y, a.z };
+            if (!PlantInReach(Vector3Distance(ground, me), b->scale)) { refuse("That's out of reach"); return; }
+            if (ClaimBlocks(session, b, ground)) { const std::string why = ClaimRefusal(b, ground); refuse(why.c_str()); return; } // (#343)
+            std::string why;
+            if (!TerrainTool_PlantSaplingFor(rm.inventory, *b, ground, &why)) { refuse(why.c_str()); return; }
         } else { // sow / harvest at a point of farmland ground (#1085)
             const Vector3 ground{ a.x, a.y, a.z };
             if (Vector3Distance(ground, me) > kMachineReach) { refuse("That farmland is out of reach"); return; }
