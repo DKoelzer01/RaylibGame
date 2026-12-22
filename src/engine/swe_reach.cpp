@@ -248,6 +248,8 @@ std::string BenchDReport(const BenchD& r, int threads, int ticks) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "jobsystem.h"
+#include "swe_tier.h"
+#include <time.h>
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdio>
@@ -535,6 +537,156 @@ TEST(SweReach, D_AllThreeHashesAndTiming) {
         std::printf("[ swe D ] best of 3, %-30s: 1 / 2 / 4 / 6 / 8 threads %.2f / %.2f / %.2f / %.2f / %.2f ms (x%.2f at 4, x%.2f at 8)\n",
                     BenchDModeName(mode), best[mode][0], best[mode][1], best[mode][2], best[mode][3], best[mode][4],
                     best[mode][0] / best[mode][2], best[mode][0] / best[mode][4]);
+}
+
+// (#4176, user board 6468 item 2) The S0 speed gate on the hybrid (swe_tier.h Hybrid), not on swe::Grid as D above:
+// a released river reach, a dug canal and the 50 m reservoir, ticked together. Beds are whole metres (Hybrid's rule),
+// each column rock from the bottom to its bed. The reach is the planet's when SWE_REACH_FILE names a dump of it
+// (scenario water/swe-bench-d, RAYLIBGAME_SWE_REACH_DUMP), else AnalyticReach. SWE_HYBRID_TICKS (default 8, a smoke
+// run), SWE_HYBRID_WARM (ticks stepped before the timing, default 0), SWE_HYBRID_REPS (default 1). The 8 ms gate is
+// for -O3: printed, not asserted.
+struct HybridBenchScene {
+    const char* name;
+    std::unique_ptr<Hybrid> h;
+    int nz = 0;
+};
+
+// bedM: whole metres, j * nx + i; levelUm: the water surface at the start (kDryLevel: none)
+HybridBenchScene MakeHybridScene(const char* name, int nx, int ny, const std::vector<int>& bedM,
+                                 const std::vector<int32_t>& levelUm, int slopeE6) {
+    Config c2;
+    c2.nx = nx; c2.ny = ny; c2.cellMm = 1000;
+    c2.edge[East] = Edge::ManningOutflow;
+    c2.edgeSlopeE6[East] = slopeE6;
+    const int nz = *std::max_element(bedM.begin(), bedM.end()) + 8;
+    Terrain3 t(nx, ny, nz);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i)
+            for (int k = 0; k < bedM[(size_t)j * nx + i]; ++k) t.set(i, j, k, true);
+    auto h = std::make_unique<Hybrid>(c2, Config3{}, t, TierConfig{});
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const int32_t lvl = levelUm[(size_t)j * nx + i];
+            if (lvl != ReachField::kDryLevel && lvl > h->bedUm(i, j)) h->setDepthUm(i, j, (int32_t)(lvl - h->bedUm(i, j)));
+        }
+    return { name, std::move(h), nz };
+}
+
+HybridBenchScene HybridReach(const ReachField& f) {
+    std::vector<int> bed(f.bedUm.size());
+    for (size_t k = 0; k < bed.size(); ++k) bed[k] = std::max(0, (int)std::lround(f.bedUm[k] * 1e-6));
+    HybridBenchScene s = MakeHybridScene("reach", f.nx, f.ny, bed, f.levelUm, std::max(1, (int)std::lround(f.slope * 1e6)));
+    // the discharge over the wet west-edge columns by h^(5/3), as MakeSceneA
+    std::vector<double> w(f.ny, 0.0);
+    double sw = 0;
+    int deepest = -1;
+    for (int j = 0; j < f.ny; ++j) {
+        const double h = s.h->g.depthUm(0, j) * 1e-6;
+        if (h <= 0) continue;
+        w[j] = std::pow(h, 5.0 / 3.0); sw += w[j];
+        if (deepest < 0 || s.h->g.depthUm(0, j) > s.h->g.depthUm(0, deepest)) deepest = j;
+    }
+    EXPECT_GE(deepest, 0) << "the reach has no water at its inflow";
+    const int64_t q = (int64_t)std::llround(f.qM3s * 1e9);
+    if (deepest >= 0 && q > 0) {
+        int64_t given = 0;
+        for (int j = 0; j < f.ny; ++j) {
+            if (w[j] <= 0 || j == deepest) continue;
+            const int64_t r = (int64_t)std::floor(q * (w[j] / sw));
+            if (r > 0) { s.h->setSourceMm3s(0, j, r); given += r; }
+        }
+        s.h->setSourceMm3s(0, deepest, q - given);
+    }
+    return s;
+}
+
+// A dug canal: 192 m long, 4 m wide, level bed 3 m under the ground, 2 m of water, 8 m^3/s through it.
+HybridBenchScene HybridCanal() {
+    const int nx = 192, ny = 24;
+    std::vector<int> bed((size_t)nx * ny, 4);
+    std::vector<int32_t> lvl((size_t)nx * ny, ReachField::kDryLevel);
+    for (int j = 10; j < 14; ++j)
+        for (int i = 0; i < nx; ++i) { bed[(size_t)j * nx + i] = 1; lvl[(size_t)j * nx + i] = 3000000; }
+    HybridBenchScene s = MakeHybridScene("canal", nx, ny, bed, lvl, 1000);
+    for (int j = 10; j < 14; ++j) s.h->setSourceMm3s(0, j, 2000000000ll);
+    return s;
+}
+
+// MakeSceneB(2.0)'s basin, sill and channels, on the hybrid.
+HybridBenchScene HybridReservoir() {
+    const auto b = MakeSceneB(2.0);
+    const int nx = b->nx(), ny = b->ny();
+    std::vector<int> bed((size_t)nx * ny);
+    std::vector<int32_t> lvl((size_t)nx * ny, 3000000);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) bed[(size_t)j * nx + i] = (int)(b->bedUm(i, j) / 1000000);
+    HybridBenchScene s = MakeHybridScene("reservoir", nx, ny, bed, lvl, 1000);
+    for (int j = 28; j < 32; ++j) s.h->setSourceMm3s(0, j, 500000000ll);
+    return s;
+}
+
+double ThreadCpuMs() {
+    timespec t{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return t.tv_sec * 1e3 + t.tv_nsec * 1e-6;
+}
+
+TEST(SweReach, HybridThreeScenesHashesAndTiming) {
+    auto env = [](const char* n, int d) { const char* v = std::getenv(n); return v && *v ? std::atoi(v) : d; };
+    const int ticks = std::max(1, env("SWE_HYBRID_TICKS", 8)), warm = env("SWE_HYBRID_WARM", 0);
+    const int reps = std::max(1, env("SWE_HYBRID_REPS", 1));
+    ReachField f = AnalyticReach(320, 320);
+    const char* file = std::getenv("SWE_REACH_FILE");
+    if (file && *file) ASSERT_TRUE(LoadReachField(f, file)) << file;
+    std::printf("[ swe hybrid ] reach field: %s; %d warm + %d timed ticks, %d repeat(s)\n",
+                file && *file ? file : "AnalyticReach(320, 320)", warm, ticks, reps);
+    const int kT[4] = { 1, 2, 4, 8 };
+    uint64_t ref[3] = {};
+    double best[4] = { 1e30, 1e30, 1e30, 1e30 };
+    for (int rep = 0; rep < reps; ++rep)
+        for (int n = 0; n < 4; ++n) {
+            std::unique_ptr<JobSystem> js = kT[n] > 1 ? std::make_unique<JobSystem>((unsigned)(kT[n] - 1)) : nullptr;
+            HybridBenchScene s[3] = { HybridReach(f), HybridCanal(), HybridReservoir() };
+            for (auto& x : s) { x.h->setJobs(js.get()); x.h->evaluate(); }
+            for (int t = 0; t < warm; ++t)
+                for (auto& x : s) x.h->tick();
+            std::vector<double> ms(ticks);
+            double part[3] = {};
+            const double cpu0 = ThreadCpuMs();
+            for (int t = 0; t < ticks; ++t) {
+                ms[t] = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    s[k].h->tick();
+                    const double d = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    ms[t] += d; part[k] += d;
+                }
+            }
+            const double cpu = (ThreadCpuMs() - cpu0) / ticks;
+            double mean = 0;
+            for (double d : ms) mean += d / ticks;
+            std::sort(ms.begin(), ms.end());
+            best[n] = std::min(best[n], mean);
+            std::printf("[ swe hybrid ] rep %d, %d thread(s): all three %.3f ms/tick mean, median %.3f, p95 %.3f, worst %.3f%s",
+                        rep, kT[n], mean, ms[ticks / 2], ms[(size_t)(ticks - 1) * 95 / 100], ms.back(), kT[n] == 1 ? "" : "\n");
+            if (kT[n] == 1) std::printf("; thread CPU %.3f ms/tick\n", cpu);
+            for (int k = 0; k < 3; ++k) {
+                Hybrid& h = *s[k].h;
+                int64_t cells = 0;
+                for (int b = 0; b < h.boxCount(); ++b) cells += (int64_t)h.cells(b)->nx() * h.cells(b)->ny() * h.cells(b)->nz();
+                const uint64_t hash = h.stateHash();
+                std::printf("[ swe hybrid ]   %-9s %.3f ms/tick; %dx%dx%d, 3D tiles %d of %d, boxes %d (%lld cells), rebuilds %d, hash %016llx\n",
+                            s[k].name, part[k] / ticks, h.g.nx(), h.g.ny(), s[k].nz, h.mask.count(Tier::D3), h.mask.tileCount(),
+                            h.boxCount(), (long long)cells, h.rebuilds(), (unsigned long long)hash);
+                EXPECT_EQ(h.massErrorUm(), 0) << s[k].name;
+                EXPECT_EQ(h.worstLedgerUm(), 0) << s[k].name;
+                if (rep == 0 && n == 0) ref[k] = hash;
+                else EXPECT_EQ(hash, ref[k]) << s[k].name << ", " << kT[n] << " threads";
+            }
+        }
+    for (int n = 0; n < 4; ++n)
+        std::printf("[ swe hybrid ] best of %d, %d thread(s): %.3f ms/tick (gate 8 ms at -O3: %s)\n", reps, kT[n], best[n],
+                    best[n] < 8.0 ? "under" : "OVER");
 }
 
 } // namespace
