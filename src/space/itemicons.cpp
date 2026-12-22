@@ -427,6 +427,13 @@ void Cockpit(Canvas& cv, C3 c) {
     cv.paint(Poly({ { 32, 18 }, { 42, 38 }, { 22, 38 } }), Lin({ 0.3f, 0.6f, 0.9f }), 1.0f);
     cv.shine(29, 28, 2, 4, 0.6f);
 }
+void LaunchPadIcon(Canvas& cv, C3 c) { // (#4326) a flat slab seen from above: hazard rim, flame plate
+    cv.paint(Poly({ { 6, 34 }, { 32, 48 }, { 32, 56 }, { 6, 42 } }), Flat(c * 0.75f), 1.2f);
+    cv.paint(Poly({ { 32, 48 }, { 58, 34 }, { 58, 42 }, { 32, 56 } }), Flat(c * 0.55f), 1.2f);
+    cv.paint(Poly({ { 6, 34 }, { 32, 20 }, { 58, 34 }, { 32, 48 } }), Flat(kGold), 1.2f);
+    cv.paint(Poly({ { 12, 34 }, { 32, 23.5f }, { 52, 34 }, { 32, 44.5f } }), Lin(c * 1.1f), 0.6f);
+    cv.paint(Ellipse(32, 34, 8, 4.5f), Flat(kDark), 0.6f);
+}
 void Capsule3(Canvas& cv, C3 c) {
     cv.paint(Poly({ { 22, 12 }, { 42, 12 }, { 54, 50 }, { 10, 50 } }), Round(c, 26, 26, 30));
     cv.paint(Box(32, 52, 22, 4, 2), Lin(kDark * 1.5f));
@@ -737,6 +744,7 @@ void PaintItem(Canvas& cv, const ItemDef& d, bool inscribed = false) {
     if (id == "vacuum_tube") { Tube(cv, c); return; }
     if (id == "conveyor") { Conveyor(cv, c); return; }
     if (id == "pipe" || id == "water_outlet") { Pipe(cv, c, id == "water_outlet"); return; }
+    if (id == "launch_pad") { LaunchPadIcon(cv, c); return; } // (#4326)
     if (id == "rocket_engine") { RocketEngine(cv, c); return; }
     if (id == "fuel_tank") { Tank(cv, c); return; }
     if (id == "cockpit") { Cockpit(cv, c); return; }
