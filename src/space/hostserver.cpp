@@ -1381,6 +1381,9 @@ namespace {
             auto refuseLog = [&](const std::string& why) { printf("host: planting refused for session %u: %s\n", session, why.c_str()); refuse(why.c_str()); };
             if (!PlantInReach(Vector3Distance(ground, me), b->scale)) { refuseLog("That's out of reach"); return; }
             if (ClaimBlocks(session, b, ground)) { refuseLog(ClaimRefusal(b, ground)); return; } // (#343)
+            uint64_t id = 0; Vector3 at{}; // (#5305) the record snaps to its cell's ground: that point must not be claimed either
+            const auto* pf = dynamic_cast<const PlanetField*>(b->field.get());
+            if (pf && b->edits && PlantedLocate(*pf, *b->edits, ground, id, at) && ClaimBlocks(session, b, at)) { refuseLog(ClaimRefusal(b, at)); return; }
             std::string why;
             if (!TerrainTool_PlantSaplingFor(rm.inventory, *b, ground, &why)) { refuseLog(why); return; }
         } else { // sow / harvest at a point of farmland ground (#1085)

@@ -65,7 +65,7 @@ bool RitualAnswer(ScenarioCtx& c) {
     if (c.clock - S.t0 > 10.0) c.fail("no ritual answer within 10 s");
     return false;
 }
-void AskRitual(ScenarioCtx& c, const char* id) { NetClient_Ritual(S.bob, id); S.t0 = c.clock; }
+void AskRitual(const char* id) { NetClient_Ritual(S.bob, id); S.t0 = 0.0; } // (asked as a step ends: the next step's clock starts at 0)
 bool Said(const char* part) { return !S.bob.lastRitual.done && S.bob.lastRitual.text.find(part) != std::string::npos; }
 int Studied(const NetClient& n) { const auto it = n.magic.studied.find("node:storm"); return it == n.magic.studied.end() ? 0 : it->second; }
 }
@@ -112,8 +112,7 @@ SCENARIO("net/magic-state") {
         c.near("bob's pool", S.bob.magic.pool, 62.5, 0.5);
         c.eq("three studies of the storm node", Studied(S.bob), 3);
         S.sentAfterFirst = Host_MagicStatesSent();
-        AskRitual(c, "purification"); // (#5443) before any circle stands
-        S.t0 = c.clock;
+        AskRitual("purification"); // (#5443) before any circle stands
         return true;
     });
     s.step("an unchanged state is not sent again", 6.0, [](ScenarioCtx& c) {
@@ -129,7 +128,7 @@ SCENARIO("net/magic-state") {
         c.check("the host gave bob a resonant crystal (a first find, #5327)", Host_TestGive(id, "resonant_crystal", 1));
         const Vector3 feet = S.bob.own.local.toFloat();
         NetClient_Study(S.bob, MsgStudy{ 2, 0, { feet.x, feet.y, feet.z } });
-        S.t0 = c.clock;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("bob's drink and study are the server's", 15.0, [](ScenarioCtx& c) {
@@ -192,7 +191,7 @@ SCENARIO("net/magic-state") {
         S.strainBefore = Strain(id);
         // One dirt, then the whole slot twice, all in one tick: two dirt are taken and two are charged.
         for (int count : { 1, 0, 0 }) NetClient_MachineAction(S.bob, S.bodyNet, S.plotId, S.circle, 5, "", count, slot, 1);
-        S.t0 = c.clock;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("the takes strain bob once for what was taken", 15.0, [](ScenarioCtx& c) {
@@ -222,7 +221,7 @@ SCENARIO("net/magic-state") {
         c.check("bob stands at the circle", Host_TeleportPlayer(c.world, id, S.bodyNet, DVec3(Vector3Add(spot, Vector3Scale(Vector3Normalize(spot), 0.5f))), true));
         const int team = Teams_Join(Host_SessionUuid(id), "bob", 0xFFFFFF); // (his own team, as the join made it)
         Tome_Team(team).pages.erase("circle_rituals");
-        AskRitual(c, "purification");
+        AskRitual("purification");
         return true;
     });
     s.step("an unlearned ritual is refused", 15.0, [](ScenarioCtx& c) {
@@ -231,7 +230,7 @@ SCENARIO("net/magic-state") {
         if (!RitualAnswer(c)) return false;
         c.check("refused as not learned", Said("not learned"));
         Tome_Team(Teams_Of(Host_SessionUuid(S.bob.welcome.session))).Grant("circle_rituals");
-        AskRitual(c, "purification");
+        AskRitual("purification");
         return true;
     });
     s.step("a ritual without its reagents is refused", 15.0, [](ScenarioCtx& c) {
@@ -242,7 +241,7 @@ SCENARIO("net/magic-state") {
         const uint32_t id = S.bob.welcome.session;
         for (const char* item : { "essence_air", "essence_water" }) c.check("the host gave bob essence", Host_TestGive(id, item, 16));
         S.ritualStrain = Strain(id);
-        AskRitual(c, "weather_calling");
+        AskRitual("weather_calling");
         return true;
     });
     s.step("bob's ritual is run and paid for by the server", 15.0, [](ScenarioCtx& c) {
@@ -256,7 +255,7 @@ SCENARIO("net/magic-state") {
         WeatherState w;
         Weather_ApplyRitual(w);
         c.check("the server's weather is rain", w.kind == WeatherKind::Rain);
-        AskRitual(c, "weather_calling");
+        AskRitual("weather_calling");
         return true;
     });
     s.step("the daily ritual is refused a second time", 15.0, [](ScenarioCtx& c) {
@@ -267,7 +266,7 @@ SCENARIO("net/magic-state") {
         c.eq("and costs nothing", Host_ItemCount(S.bob.welcome.session, "essence_air"), 8);
         Weather_CallRitual(-1, 0.0f);
         NetClient_Disconnect(S.bob);
-        S.left = true; S.t0 = c.clock;
+        S.left = true; S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("bob joins again: the record brings his state back with the join", 40.0, [](ScenarioCtx& c) {
