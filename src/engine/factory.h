@@ -19,7 +19,9 @@
 // twentieth of the cost, never more output than the full simulation.
 
 #include "voxel.h" // Int3
+#include "forge.h" // (#1613) ForgeState, ForgeMove
 #include "beltsync.h" // (#1735 PR 4) BeltSyncSnapshot, BeltSyncStep
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -53,6 +55,7 @@ struct MachineView {             // published per machine each tick
     std::vector<std::pair<std::string, int>> inSlots, outSlots; // per slot ("", 0 when empty); chests use inSlots
     std::vector<int> inCenti;                                   // (#1102) per input slot, a fraction more (hundredths): a chest's 0.4 dirt
     std::vector<std::string> inData;                            // (#1446 2b) per input slot, an item's own record ("" plain)
+    std::vector<int64_t> inFresh; // (#3906) per input slot, ticks the stack stays fresh (Inventory::spoil); -1 untracked
     std::vector<std::string> outData;                           // (#1446 2c) per output slot, likewise (a composed item a machine made)
     bool hasFuelSlot = false;       // fuel-burning machines and generators (#194)
     std::pair<std::string, int> fuelSlot;
@@ -103,6 +106,10 @@ struct FactoryStats {
     double meanTickMs = 0.0, p99TickMs = 0.0, worstRecentMs = 0.0, cmdMs = 0.0, tickOnlyMs = 0.0, viewMs = 0.0;
 };
 
+// (#3564) layout-sync counter: only grows; reader zeroes it (main thread).
+struct FactoryLayoutStats { long layoutPartsScanned = 0; long layoutApplies = 0, layoutNoOps = 0; /* (#4870) layouts applied in full / recognised as a repeat */ };
+FactoryLayoutStats& Factory_LayoutStats();
+
 // (#1199) Production statistics (the Statistics screen, and the oracle the summary sim is checked against). Per item: made and
 // used by machines (crafts, fuel burnt) and put in and taken out by players, per minute over a window and in total; per
 // machine kind: how many there are, their status now, ticks spent in each status, EU made and used per tick.
@@ -146,12 +153,16 @@ namespace Factory {
     // (#1613) The workpiece on an anvil of a near plot, drawn on it (any number of calls a frame): the finished piece, else
     // the last one put on; "" when bare (on a joined client until its host sends the plot's list, #3913).
     std::string Workpiece(uint64_t bodyId, uint32_t plotId, int part);
+    // (#5123) The forge grid of an anvil's running session, drawn as voxels on its face (any number of calls a frame); false
+    // with none. A joined client has only the anvil it watches (the host's ForgeState).
+    using ForgeHeights = std::array<uint8_t, kForgeW * kForgeH>;
+    bool ForgeGrid(uint64_t bodyId, uint32_t plotId, int part, ForgeHeights& out);
     FactoryStats Stats();
     void ResetTickStats();   // the tick-time ring starts empty (a timed window: mean, p99 and worst then cover only it)
     // (#1199) The production statistics over a window: every simulated plot (onePlot false) or one plot. Waits for the tick.
     FactoryStatsView StatsView(StatWindow window, bool onePlot = false, uint64_t bodyId = 0, uint32_t plotId = 0);
     // Player item transfers (queued for the next tick).
-    void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0, const std::string& data = {}); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it)
+    void Insert(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // to (#332): leftovers to that player; centi (#1102): a fraction more (a chest keeps it) // fresh (#3802): ticks the sending stack carries, -1 = untracked
     // The same, into the fuel slot (Shift+click: an item that is both fuel and a recipe input goes to the inputs by default).
     void InsertFuel(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0);
     // (#1193) Research labs, between ticks: a machine's one output (as a miner's ore; "" any), and its output stacks whose
@@ -175,7 +186,27 @@ namespace Factory {
     // (#1269) A player turns a hand crank: it turns for 0.3 s after the last call (call it each frame RMB is held).
     void Crank(uint64_t bodyId, uint32_t plotId, int part);
     // (#1271 L2) A player strikes an anvil with a hammer: its recipe moves on by kStrikeTicks (two strikes can wait).
-    void Strike(uint64_t bodyId, uint32_t plotId, int part);
+    void Strike(uint64_t bodyId, uint32_t plotId, int part, int skillCap = 0); // skillCap > 0 (a joined smith's, from the host): that cap scores a Quick forge's piece, not the local one
+    // (#1613) Forging: a strike on a head's recipe (or a re-forge, SetMode 1 on an anvil holding a copy and a unit of its head's
+    // material) plays one stroke of a forge session; when its strokes are done the piece's quality is Forge_Quality(pattern,
+    // the anvil's cap Forge_AnvilCap, the skill cap) - heads carry it as q, a re-forge keeps the better of old and new and resets
+    // wear. The skill cap defaults to 130 (none). An anvil set to the Quick forge (SetQuickForge) makes heads at Forge_QuickQuality() (95), capped as any, in one strike.
+    void SetSmithingSkillCap(int cap);
+    int SmithingSkillCap();
+    bool SetQuickForge(uint64_t bodyId, uint32_t plotId, int part, bool quick);
+    // (#1613 slice 3) The player's own strokes (the forge UI, forgeplay.h) instead of the solver's. ForgeSession: the session an
+    // anvil has (false: none yet, or the sim is busy with no earlier view; pattern points into the game's pattern list). ForgeStroke queues one stroke (its tick is stamped
+    // here); the first one makes the session the player's. ForgeFinish: the player calls the piece done, and the next tick scores it.
+    struct ForgeSessionView { const ForgePattern* pattern = nullptr; ForgeState state; int anvilCap = 0, metalTier = 1; bool quick = false, finished = false; };
+    bool ForgeSession(uint64_t bodyId, uint32_t plotId, int part, ForgeSessionView& out, bool wait = false); // wait: block for the sim (the host's sync), not a try-lock
+    // (#1613 slice 4) skillCap > 0: the host's replay of a joined player's request, scored at that player's cap, not the local one.
+    // At most kForgeMaxMoves strokes a session (Forge_Replay's own limit). On a joined client both return false (it asks the host).
+    bool ForgeStroke(uint64_t bodyId, uint32_t plotId, int part, ForgeMove mv, int skillCap = 0);
+    bool ForgeFinish(uint64_t bodyId, uint32_t plotId, int part, int skillCap = 0);
+    constexpr int kForgeMaxMoves = 4096;
+    void SetRemoteForge(uint64_t bodyId, uint32_t plotId, int part, const ForgeSessionView* v); // a joined client: the host's session for that anvil (nullptr: none)
+    constexpr int kForgeStrokeQueue = 64; // strokes ForgeStroke holds between two ticks
+    bool QuickForge(uint64_t bodyId, uint32_t plotId, int part); // a session on this anvil is set to the Quick forge (a sure read, unlike ForgeSession's try-lock)
     // (#1271 L6c) An assembler's mode: 0 assembles, 1 disassembles (#1427; until then a disassembling assembler idles).
     void SetMode(uint64_t bodyId, uint32_t plotId, int part, int mode);
     // (#1271 L6c) A machine of several recipes makes only `item`'s (its first output); "" any (the first its inputs allow).
@@ -213,6 +244,7 @@ namespace Factory {
     std::vector<RecipeInfo> RecipeList();
     std::vector<std::string> FuelsOf(PartType type); // item ids a machine burns (machines.txt)
     std::vector<ConduitPortDef> DeclaredPorts(PartType type); // (#2559) its ports: the machines.txt 7th column, else the default from its power kind
+    std::vector<ConduitPortDef> DeclaredPorts(PartType type, int material); // (#3063) hatch ports by kind
     void Extract(uint64_t bodyId, uint32_t plotId, int part, uint32_t to = 0); // to (#332): the outputs to that player (0: this game)
     // Container screen: one slot's whole stack back to the inventory (next tick).
     // which: 0 inputs, 1 outputs, 2 the fuel slot.
@@ -222,9 +254,9 @@ namespace Factory {
     void TakeSlotToCursor(uint64_t bodyId, uint32_t plotId, int part, int slot, int which, int count, uint32_t to = 0);
     // (#862) `count` of item into one storage slot of a chest (empty, or the same item up to its cap), as a held stack is put
     // down in Minecraft; what doesn't fit goes back as Insert's leftovers do. Not a chest: as Insert (machines route inputs).
-    void InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, uint32_t to = 0, int centi = 0, const std::string& data = {}); // centi (#1102): a fraction more
-    void SetCursorSink(void (*sink)(const std::string& item, int count, float heat, const std::string& data)); // heat: 1 fresh out of a heating machine (#580); data (#1446): one item's record
-    void (*CursorSink())(const std::string& item, int count, float heat, const std::string& data); // (#854) the one set (a joined client puts a server take on the cursor)
+    void InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // centi (#1102): a fraction more; fresh (#3802): ticks the sending stack carries, -1 = untracked
+    void SetCursorSink(void (*sink)(const std::string& item, int count, float heat, const std::string& data, int64_t fresh)); // heat: 1 fresh out of a heating machine (#580); data (#1446): one item's record; fresh (#3802): ticks the stack carries, -1 = untracked
+    void (*CursorSink())(const std::string& item, int count, float heat, const std::string& data, int64_t fresh); // (#854) the one set (a joined client puts a server take on the cursor)
     // Water pumps (waterworks): water units in a pump's outputs (as of the last tick), and removing
     // them as they go down its pipes.
     int PumpWater(uint64_t bodyId, uint32_t plotId, int part);
@@ -246,6 +278,10 @@ namespace Factory {
     // (#1015) A hash of every plot's simulated state (machines, item networks, shafts), between ticks; the same on every
     // machine and worker count. Scenarios compare it with a golden (ScenarioCtx::hashState, run with RAYLIBGAME_FACTORY_LOCKSTEP).
     uint64_t StateHash();
+    // (#3699) Per-region checksums of the simulated state, sorted by (body, plot): each plot's StateHash (machines,
+    // item networks, shafts, belts, drills) mixed with its power nets' layout state (voltage, machine count). Between
+    // ticks. Slice 1 of #3699 (host-local): the per-region half of the desync table.
+    std::vector<std::pair<std::pair<uint64_t, uint32_t>, uint64_t>> RegionHashes();
     void SetSpeed(int multiplier);                   // tests: run the 20 Hz clock this many times faster
     // Saves: machine contents per body index (the plots themselves are saved with the body).
     void Save(FILE* f, uint64_t bodyId);
@@ -278,6 +314,8 @@ namespace Factory {
     // (#2773) Those of StalledParts stopped for no power (the machine models' unpowered look); as StalledParts, a joined
     // client gets it from the host (#3914).
     std::vector<int> UnpoweredParts(uint64_t bodyId, uint32_t plotId);
+    // (#1356) A working machine's share (0..1) of its recipe's speed this tick; 1.0 when unknown.
+    float WorkRate(uint64_t bodyId, uint32_t plotId, int part);
     // Client: the server's views stand in for the simulation (which then runs no ticks): View / Working read these.
     void SetRemote(bool remote);
     bool Remote();
@@ -285,6 +323,7 @@ namespace Factory {
     void SetRemoteWorking(uint64_t bodyId, uint32_t plotId, const std::vector<int>& parts); // that plot's working machines
     void SetRemoteAnvils(uint64_t bodyId, uint32_t plotId, const std::vector<std::pair<int, std::string>>& anvils); // (#3913) that plot's anvil workpieces
     void SetRemoteStalled(uint64_t bodyId, uint32_t plotId, const std::vector<int>& stalled, const std::vector<int>& unpowered); // (#3914) that plot's stalled and unpowered parts as the host sent them
+    void SetRemoteWorkRates(uint64_t bodyId, uint32_t plotId, const std::vector<int>& working, const std::vector<uint8_t>& rates); // (#4211) parallel to SetRemoteWorking's list
     // (#1735 PR 4) Server: belts for clients to replay (beltsync.h). WatchBelts: the plots whose belt steps are recorded
     // (the clients' near plots; replaces the set). BeltSnapshot: a watched plot's belts at a step boundary; false the first
     // time (asked for: ready after the next tick). BeltSteps: the recorded steps after `after` of that epoch (at most max)

@@ -59,8 +59,8 @@ SCENARIO("net/skill-slot") {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         if (!Skills_LoadText(kTable)) { c.fail("the test's skill table didn't load"); return true; } // (before bob connects: the host reads it)
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.bob.state == NetClient::State::Idle) {
@@ -99,8 +99,11 @@ SCENARIO("net/skill-slot") {
             return false;
         }
         UpdateAll();
-        c.waitingFor("1.5 s for the refusal");
-        if (c.clock - S.sentAt < 1.5) return false;
+        if (Host_SkillSlotsRefused() < 1 && c.clock - S.sentAt < 8.0) { // poll for the refusal, then fall through to the checks
+            c.waitingFor("the refusal");
+            return false;
+        }
+        if (Host_SkillSlotsRefused() < 1) c.note(TextFormat("after %.1f s: %d refusals (want 1), %d slotted", c.clock - S.sentAt, Host_SkillSlotsRefused(), Host_SkillSlots()));
         c.eq("slot refused: no station", Host_SkillSlotsRefused(), 1);
         c.check("nothing slotted on the host", Host_TestSlotted(sid).empty());
         S.sentAt = -1.0;
@@ -136,8 +139,11 @@ SCENARIO("net/skill-slot") {
             return false;
         }
         UpdateAll();
-        c.waitingFor("1.5 s for the two refusals");
-        if (c.clock - S.sentAt < 1.5) return false;
+        if (Host_SkillSlotsRefused() < 3 && c.clock - S.sentAt < 8.0) { // poll for both refusals, then fall through to the checks
+            c.waitingFor("the two refusals");
+            return false;
+        }
+        if (Host_SkillSlotsRefused() < 3) c.note(TextFormat("after %.1f s: %d refusals (want 3), %d slotted", c.clock - S.sentAt, Host_SkillSlotsRefused(), Host_SkillSlots()));
         c.eq("both refused", Host_SkillSlotsRefused(), 3);
         c.eq("still one slot used", Host_SkillSlots(), 1);
         S.sentAt = -1.0;

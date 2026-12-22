@@ -1,17 +1,17 @@
 ---
 id: progression.gotcha-recipe-gating-by-research-node
-title: Only a research node that names a recipe gates it: MV and suit-module recipes are ungated, good_circuit is T6
+title: Only a research node that names a recipe gates it: MV machine parts and most suit-module recipes are ungated, good_circuit is T6
 kind: gotcha
 area: progression
 topics: [research, recipes, tiers]
-sources: [src/space/researchgate.cpp:ResearchGate_RecipeAllowed, resources/data/research.txt, resources/data/recipes.txt, "#3789"]
-paths: [resources/data/research.txt, resources/data/recipes.txt, resources/data/items.txt, src/space/researchgate.cpp]
+sources: [src/space/researchgate.cpp:ResearchGate_RecipeAllowed, resources/data/research.txt, resources/data/recipes.txt, "#3789", src/space/hostserver.cpp:NetBeltGateAllowed, src/space/belttool.cpp:BeltTool_Place]
+paths: [resources/data/research.txt, resources/data/recipes.txt, resources/data/items.txt, src/space/researchgate.cpp, src/space/hostserver.cpp, src/space/belttool.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 ddcb6fa9 kb-review-6
+verified: 2026-12-13 b992aa01 p2-3893-batch3
 status: draft
 ---
-With the research gate on (default), `ResearchGate_RecipeAllowed` locks only recipes some node names with `unlocks recipe:<id>`;
+With the research gate on (default), `ResearchGate_RecipeAllowed` locks only recipes some node names with `unlocks recipe:<id>` (a machine's item with no recipe node takes the node that unlocks its `machine:<id>`);
 a recipe no node names is "not gated here". `tiers.txt` is the objectives table, not a per-item gate. So a recipe's effective
 tier is its node's tier, or, with no node, whatever its materials force.
 
@@ -20,9 +20,11 @@ tier is its node's tier, or, with no node, whatever its materials force.
 - **MV machine parts** (`mv_hull`, `mv_generator`, `mv_motor`, `mv_pump`, `recipes.txt`) are named by no node: craftable
   as soon as the materials exist. "MV" does not mean "T5-gated".
 - **Suit-module hand recipes** (the "Environmental suit" block of `recipes.txt`: `field_suit`, `cooling_vest`,
-  `thermal_regulator`, `oxygen_tank_module`, `battery_pack`, `insulation_module`, `lamp_upgrade`) are named by no node
-  either. `thermal_regulator` (copper_wire 6, basic_circuit 2, cloth 2) is effectively T4 because `basic_circuit` is gated
-  T4 by the `basic_circuits` node. `diving_gear` (T6) unlocks `diving_suit` only.
-- `aluminium_plate` is effectively T5 (its ingot recipe sits behind the `aluminium` node); `steel_plate` is T3-era.
+  `oxygen_tank_module`, `battery_pack`, `insulation_module`, `lamp_upgrade`) are named by no node
+  either. `thermal_regulator` (copper_wire 6, basic_circuit 2, cloth 2) is named by the tier 5 `mv_power` node (`unlocks ... recipe:thermal_regulator`), so it is T5 (its
+  `basic_circuit` input is T4 by the `basic_circuits` node). `diving_gear` (T6) unlocks `diving_suit` only.
+- `aluminium_plate` is effectively T5 (its ingot recipe sits behind the `aluminium` node).
+
+**Parts gate the same way, through the machine index.** `ResearchGate_NodeForPart` (src/space/researchgate.cpp) looks up `PartCostItem(t)` then `PartMachineName(t)` (src/engine/plots.cpp). `PartMachineName` has no `Conveyor` case (default nullptr) and `PartCostItem(Conveyor)` is `"conveyor"` - so a conveyor is gated only if some node names the machine-index entry `conveyor`. Both logistics gates go through it: `NetBeltGateAllowed` (src/space/hostserver.cpp) maps Tube to `ResearchGate_RecipeAllowed(team, item)` (recipe id `tube`) and everything else to `ResearchGate_PartAllowed(team, PartType::Conveyor)`; `BeltTool_Place` (src/space/belttool.cpp) applies the same Conveyor check in single player when charging. Audit consequence: "unnamed = ungated" holds for parts too - to check whether belts or tubes are gated, grep research.txt's `unlocks` tokens, not just call sites.
 
 **What to do:** to open a recipe at a tier, a research node must name it; do not pick `good_circuit` as a "T5 material".

@@ -108,6 +108,13 @@ struct ScenarioCtx {
     // repeats: the factory in lockstep (s.env RAYLIBGAME_FACTORY_LOCKSTEP=1), the fluid with RAYLIBGAME_FLUID_LOCKSTEP=1.
     // Call it at a moment fixed by state or WaitTicks, never by the wall clock. Returns whether every check passed.
     bool hashState(const std::string& label, const std::vector<std::string>& subsystems = { "factory", "edits", "water" });
+    // (#3699) The per-region checksum table as dump lines, one per region: "region factory <body> <plot> <16 hex>"
+    // for every plot (Factory::RegionHashes, sorted by (body, plot)), then "region terrain <cx> <cy> <cz> <16 hex>"
+    // for every edited region, sorted by region key.
+    std::vector<std::string> regionChecksumLines();
+    // (#3699) The desync dump: appends "<when> <line>" for every regionChecksumLines() line to
+    // <Scenario_RunDir()>/region_checksums.txt, and notes it (or that the file could not be opened).
+    void dumpRegionChecksums(const std::string& when);
 
     // Helpers the fluid and terrain tests share.
     Vector3 spawnDirLocal() const;            // the start's direction, body-local (--spawn-dir override, else the field's)
@@ -115,6 +122,12 @@ struct ScenarioCtx {
     // Camera at body-local points, the player flying there (the subject in view: CLAUDE.md).
     void camera(Vector3 eyeLocal, Vector3 targetLocal, Vector3 upLocal);
 };
+
+// (#3435) A net scenario found its host not listening. On a build without GameNetworkingSockets that is a skip (the harness
+// has no SKIP verdict: one passing check, said plainly). On a build with it the host failed to start (network init, or its
+// port is taken by another game): the scenario fails. The caller then ends its step as before.
+void Scenario_NotListening(ScenarioCtx& c);
+const char* Scenario_NotListeningFailure(bool netAvailable); // the failure reason, or nullptr when it is a skip (unit-tested)
 
 struct ScenarioStep {
     std::string name;

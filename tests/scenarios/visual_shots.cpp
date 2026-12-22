@@ -41,6 +41,7 @@ SCENARIO("visual/shot-room") { Shot(s, "--shot-room"); }
 SCENARIO("visual/shot-machines") { Shot(s, "--shot-machines"); }
 SCENARIO("visual/shot-glow") { Shot(s, "--shot-glow"); }
 SCENARIO("visual/shot-chest") { Shot(s, "--shot-chest"); }
+SCENARIO("visual/shot-anvil") { Shot(s, "--shot-anvil"); }
 SCENARIO("visual/shot-preview") { Shot(s, "--shot-preview"); }
 SCENARIO("visual/shot-graves") { Shot(s, "--shot-graves"); }
 SCENARIO("visual/shot-claims") { Shot(s, "--shot-claims"); }

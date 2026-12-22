@@ -33,6 +33,7 @@ namespace {
 
     WeatherState here;            // smoothed at the player
     int forced = -1;
+    int ritualKind = -1; double ritualUntil = 0.0; // ritual call (#1259)
     double lastFlash = 0.0, nextFlash = 0.0, thunderAt = -1.0;
     float flash = 0.0f;           // lightning now 0..1 (#1162: lights the sky, Scene::lightning)
     float flashAz = 0.0f, flashEl = 0.3f; // the strike: around the player's horizon and how high (radians)
@@ -99,6 +100,20 @@ WeatherState Weather_At(Scene& world, Vector3 dir, double time) {
 }
 
 void Weather_Force(int kind) { forced = kind; }
+void Weather_CallRitual(int kind, float seconds) {
+    if (kind < 0) { ritualKind = -1; return; }
+    ritualKind = kind;
+    ritualUntil = WorldTime() + seconds;
+}
+void Weather_ApplyRitual(WeatherState& w) {
+    if (ritualKind >= 0 && WorldTime() >= ritualUntil) ritualKind = -1;
+    if (ritualKind >= 0) {
+        w.kind = (WeatherKind)ritualKind;
+        w.cloud = ritualKind == 0 ? 0.1f : ritualKind == 1 ? 0.55f : ritualKind == 5 ? 0.4f : ritualKind == 3 ? 0.95f : 0.75f;
+        w.precipitation = ritualKind >= 2 && ritualKind <= 4 ? 0.8f : 0.0f;
+        w.fog = ritualKind == 5 ? 0.9f : 0.0f;
+    }
+}
 const WeatherState& Weather_Here() { return here; }
 bool Weather_StormHere() { return here.kind == WeatherKind::Storm; }
 
@@ -116,6 +131,8 @@ void Weather_Update(Scene& world, float dt, float realDt) {
         if (Vector3Length(local) > 1.0f) target = Weather_At(world, Vector3Normalize(local), WorldTime());
     }
     { static const int envForce = getenv("RAYLIBGAME_WEATHER_FORCE") ? atoi(getenv("RAYLIBGAME_WEATHER_FORCE")) : -1; if (envForce >= 0) forced = envForce; } // (#1083 captures) 0 clear .. 3 storm (WeatherKind)
+    // Ritual call (#1259); Weather_Force below wins.
+    Weather_ApplyRitual(target);
     if (forced >= 0) {
         target.kind = (WeatherKind)forced;
         target.cloud = forced == 0 ? 0.1f : forced == 1 ? 0.55f : forced == 5 ? 0.4f : forced == 3 ? 0.95f : 0.75f;
@@ -129,7 +146,7 @@ void Weather_Update(Scene& world, float dt, float realDt) {
     here.fog += (target.fog - here.fog) * k;
     here.wind = Vector3Lerp(here.wind, target.wind, k);
     here.kind = target.kind;
-    if (forced >= 0) { here.cloud = target.cloud; here.precipitation = target.precipitation; here.fog = target.fog; }
+    if (forced >= 0 || ritualKind >= 0) { here.cloud = target.cloud; here.precipitation = target.precipitation; here.fog = target.fog; }
     static const float cloudOverride = getenv("RAYLIBGAME_WEATHER_CLOUD") ? (float)atof(getenv("RAYLIBGAME_WEATHER_CLOUD")) : -1.0f; // (#933 captures) cloud cover, no rain
     if (cloudOverride >= 0.0f) { here.cloud = cloudOverride; here.precipitation = 0.0f; }
     // Above the air or underground the sky is not overhead.
@@ -266,11 +283,69 @@ void Weather_DrawHUD() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 // (#1845) A second world loaded in the session gets its own weather, not the first one's; the same seed again, the same.
 TEST(Weather, FieldsFollowTheWorldSeed) {
     auto cloudAt = [](unsigned int seed) { Init(seed); return fields.cloud.fractal(4, 1234.0f, 56000.0f, 789.0f); };
     const float a = cloudAt(1), b = cloudAt(2), a2 = cloudAt(1);
     EXPECT_NE(a, b);
     EXPECT_EQ(a, a2);
+}
+
+TEST(Weather, RitualHoldsRain) {
+    Scene& w = UnitTest::FieldOnlyScene();
+    Weather_CallRitual((int)WeatherKind::Rain, 30.0f);
+    Weather_Update(w, 25.0f);
+    EXPECT_EQ(Weather_Here().kind, WeatherKind::Rain);
+    EXPECT_NEAR(Weather_Here().precipitation, 0.8f, 0.001f);
+    Weather_Force(-1); Weather_CallRitual(-1, 0.0f);
+}
+
+TEST(Weather, RitualExpires) {
+    Scene& w = UnitTest::FieldOnlyScene();
+    SetWorldTime(0.0);
+    Weather_CallRitual((int)WeatherKind::Snow, 10.0f);
+    Weather_Update(w, 25.0f);
+    EXPECT_EQ(Weather_Here().kind, WeatherKind::Snow);
+    SetWorldTime(20.0);
+    Weather_Update(w, 25.0f);
+    EXPECT_EQ(Weather_Here().kind, WeatherKind::Clear);
+    Weather_Force(-1); Weather_CallRitual(-1, 0.0f);
+}
+
+TEST(Weather, RitualKeepsWeatherAtPure) {
+    Scene& w = UnitTest::FieldOnlyScene();
+    WeatherState a = Weather_At(w, {0,0,1}, 100.0);
+    Weather_CallRitual((int)WeatherKind::Storm, 60.0f);
+    WeatherState b = Weather_At(w, {0,0,1}, 100.0);
+    EXPECT_EQ((int)a.kind, (int)b.kind);
+    EXPECT_FLOAT_EQ(a.cloud, b.cloud);
+    EXPECT_FLOAT_EQ(a.precipitation, b.precipitation);
+    Weather_Force(-1); Weather_CallRitual(-1, 0.0f);
+}
+
+TEST(Weather, RitualYieldsToForce) {
+    Scene& w = UnitTest::FieldOnlyScene();
+    Weather_CallRitual((int)WeatherKind::Rain, 60.0f);
+    Weather_Force((int)WeatherKind::Snow);
+    Weather_Update(w, 25.0f);
+    EXPECT_EQ(Weather_Here().kind, WeatherKind::Snow);
+    Weather_Force(-1);
+    Weather_Update(w, 25.0f);
+    EXPECT_EQ(Weather_Here().kind, WeatherKind::Rain);
+    Weather_Force(-1); Weather_CallRitual(-1, 0.0f);
+}
+
+TEST(Weather, RitualOverrideAppliesToState) {
+    Weather_Force(-1);
+    WeatherState w;
+    Weather_ApplyRitual(w);
+    EXPECT_EQ((int)w.kind, (int)WeatherKind::Clear) << "no call: untouched";
+    Weather_CallRitual((int)WeatherKind::Rain, 60.0f);
+    Weather_ApplyRitual(w);
+    EXPECT_EQ(w.kind, WeatherKind::Rain);
+    EXPECT_FLOAT_EQ(w.precipitation, 0.8f);
+    EXPECT_FLOAT_EQ(w.cloud, 0.75f);
+    Weather_CallRitual(-1, 0.0f);
 }
 #endif

@@ -18,4 +18,4 @@ at :3277, unregistered at :3521), gameui.cpp, magicdiscovery.cpp, researchgate.c
 `gPlantRequest` in src/engine/terraintool.h; `gFactoryDeliver`, `gFactoryMade` in factory.h; `gDisassemblyExclude` in
 disassembly.h; `gTreeFelled` in trees.h. Ground-level item drops are made by `Combat_DropFor` (src/space/combat.cpp), outside
 the engine, so an engine-only job cannot drop items: add a hook. Chop yield comes from `TerrainTool_PlantDrops` (log count
-from the chop size), not "exactly one log". A hook is unset in tests and scenarios that do not wire it: check for empty.
+from the chop size), not "exactly one log". A hook is unset in tests and scenarios that do not wire it: check for empty. Another instance: `Fluid::SetFocusSource` (src/engine/fluid.h, #3924), the engine-side focus-source setter the game assigns at start-up; fluid ticks run on job threads, so the engine gathers the focus data before submitting the job and the hook is never called off-thread.

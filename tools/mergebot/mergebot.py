@@ -66,21 +66,21 @@ def save_state(s):
     os.replace(STATE + ".tmp", STATE)
 
 
-def board_post(subject, body):
+def board_post(subject, body, to="dewey"):
     """Same store board_post in server.py writes: messages + message_reads in the MCP sqlite db."""
     if DRY:
-        log("would post to board:", subject)
+        log("would post to board:", subject, "->", to)
         return
     c = sqlite3.connect(BOARD_DB, timeout=10)
     try:
         with c:
             now = time.time()
             cur = c.execute("INSERT INTO messages(sender,recipient,subject,body,reply_to,created) VALUES (?,?,?,?,?,?)",
-                            ("mergebot", "dewey", subject, body, None, now))
+                            ("mergebot", to, subject, body, None, now))
             c.execute("INSERT OR IGNORE INTO message_reads VALUES (?,?,?)", (cur.lastrowid, "mergebot", now))
     finally:
         c.close()
-    log("posted to board:", subject)
+    log("posted to board:", subject, "->", to)
 
 
 def merge_method():
@@ -307,10 +307,49 @@ def handle_stack(pr, state):
     log("#%s: update-branch done" % n)
 
 
-def post_once(state, key, subject, body):
+# (#4055) a lane post wakes that lane's coordinator (sessions.md "Board delivery"); "dewey" wakes nobody.
+LANE_RE = re.compile(r"(?:^|-)p([1-4])-")  # e.g. "p2-122", "delegate-p2-3893"
+
+
+def lane_owner(pr, task_lanes=()):
+    """Recipient of a notice about pr (#4055): 1. a lane task linking it; 2. branch prefix p1-..p4- -> coordinator-N; 3. else "dewey"."""
+    for lane in task_lanes:
+        if lane:
+            return lane
+    m = LANE_RE.search((pr.get("head") or {}).get("ref") or "")
+    return "coordinator-" + m.group(1) if m else "dewey"
+
+
+def task_lanes_for(pr_number):
+    """Lanes of the BOARD_DB lane_tasks rows whose links carry pr=pr_number (#4055); open tasks first, then newest (id DESC); [] when none or unreadable (read-only: never creates it)."""
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % BOARD_DB, uri=True, timeout=10)
+        try:
+            rows = c.execute("SELECT lane, links FROM lane_tasks ORDER BY done IS NOT NULL, id DESC").fetchall()
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return []
+    lanes = []
+    for lane, links in rows:
+        try:
+            d = json.loads(links) if isinstance(links, str) else (links or {})
+        except (ValueError, TypeError, AttributeError):
+            continue
+        prs = d.get("prs") if isinstance(d.get("prs"), list) else [d.get("prs")]
+        nums = {m[-1] for v in [d.get("pr")] + prs if v for m in [re.findall(r"\d+", str(v))] if m}
+        if lane and str(pr_number) in nums and lane not in lanes:
+            lanes.append(lane)
+    return lanes
+
+
+def post_once(state, key, subject, body, to=None):
     if key in state["posted"]:
         return
-    board_post(subject, body)
+    if to is None:  # existing tests patch a 2-arg board_post
+        board_post(subject, body)
+    else:
+        board_post(subject, body, to)
     if not DRY:
         state["posted"].append(key)
 
@@ -332,8 +371,21 @@ def guard_evidence(pr, labels):
     pr["auto_merge"] = None
 
 
+def list_pulls(query, per_page, done=None):
+    """(#5323) The pulls list over all its pages, each PR once (a list that moves between two requests can repeat one).
+    Stops after a short page, or after a page done(page) accepts."""
+    out, page = {}, 1
+    while True:
+        prs = req("GET", "/repos/%s/pulls?%s&per_page=%d&page=%d" % (REPO, query, per_page, page))
+        for pr in prs:
+            out.setdefault(pr["number"], pr)
+        if len(prs) < per_page or (done and done(prs)):
+            return list(out.values())
+        page += 1
+
+
 def cycle(method, state):
-    for pr in req("GET", "/repos/%s/pulls?state=open&per_page=100" % REPO):
+    for pr in list_pulls("state=open", 100):  # (#5323) all pages are read before anything is merged
         n, base, sha = pr["number"], pr["base"]["ref"], pr["head"]["sha"]
         labels = {l["name"] for l in pr["labels"]}
         try:
@@ -376,6 +428,7 @@ def cycle(method, state):
                             else:
                                 req("PUT", "/repos/%s/pulls/%s/merge" % (REPO, n), {"merge_method": method.lower(), "sha": sha})
                                 log("#%s: merged now (%s, %s, CI ok green) into %s" % (n, method, st, base))
+            owner = lane_owner(pr, task_lanes_for(n))  # (#4055)
             names, ci_failed = failing_checks(sha)
             if ci_failed:
                 rs = req("GET", "/repos/%s/actions/workflows/selfhosted.yml/runs?head_sha=%s&per_page=1" % (REPO, sha))["workflow_runs"]
@@ -385,10 +438,10 @@ def cycle(method, state):
                     ci_failed = False
             if ci_failed:
                 post_once(state, "%s:%s:ci" % (n, sha), "mergebot: #%s %s: CI red (%s)" % (n, pr["title"], ", ".join(names)),
-                          "PR #%s (%s) has a failing 'CI ok' at %s. Failing checks: %s." % (n, pr["html_url"], sha[:8], ", ".join(names)))
+                          "PR #%s (%s) has a failing 'CI ok' at %s. Failing checks: %s." % (n, pr["html_url"], sha[:8], ", ".join(names)), owner)
             if req("GET", "/repos/%s/pulls/%s" % (REPO, n)).get("mergeable_state") == "dirty":
                 post_once(state, "%s:%s:conflict" % (n, sha), "mergebot: #%s %s: conflicts with %s" % (n, pr["title"], base),
-                          "PR #%s (%s) cannot merge cleanly into %s at %s." % (n, pr["html_url"], base, sha[:8]))
+                          "PR #%s (%s) cannot merge cleanly into %s at %s." % (n, pr["html_url"], base, sha[:8]), owner)
         except Exception as e:
             log("#%s: error %s" % (n, e))
 
@@ -407,13 +460,19 @@ def label_merged(state, now=None):
     or body); a bare "#N" is a piece or a mention (PR #2952's title named #2918, but it was one slice of it). Left alone: closed issues, pull
     requests, and tracking issues (sub-issues or a tracking label). Only PRs merged in the last 2 days; each PR once (state "labelled")."""
     now = now or time.time()
+
+    def old(stamp):
+        return now - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")) > 2 * 86400
+
     done = state.setdefault("labelled", [])
     for base in sorted(MANAGED):
-        for pr in req("GET", "/repos/%s/pulls?state=closed&base=%s&sort=updated&direction=desc&per_page=30" % (REPO, base)):
+        # (#5323) newest update first, and merged_at <= updated_at: no page after one that ends 2 days back is needed
+        for pr in list_pulls("state=closed&base=%s&sort=updated&direction=desc" % base, 30,
+                             lambda page: old(page[-1]["updated_at"])):
             n, merged = pr["number"], pr.get("merged_at")
             if not merged or n in done:
                 continue
-            if now - calendar.timegm(time.strptime(merged, "%Y-%m-%dT%H:%M:%SZ")) > 2 * 86400:
+            if old(merged):
                 continue
             text = (pr.get("title") or "") + "\n" + (pr.get("body") or "")
             for num in sorted(set(int(x) for x in CLOSES_RE.findall(text))):

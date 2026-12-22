@@ -27,3 +27,4 @@ it. So order a batch so that stack is green at every step, whatever order the en
   test asserts another chunk's behaviour (e.g. a gem-effect test that needs the stat-row chunk) must be queued after
   the chunk it depends on, or based on a commit that contains it: a chunk that fails is left out of the batch, and
   chunks sharing its files or naming them in their spec are skipped (#2618).
+- An import-dependent chunk (its code imports a module another chunk creates) dies with ModuleNotFoundError when the predecessor is left out of the batch: submit the dependency-creating chunk first, and write the dependent chunk's tests behaviour-independent - hand-built inputs for exact asserts, property asserts for integration - so they never assert the predecessor's exact behaviour.

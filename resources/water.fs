@@ -94,6 +94,8 @@ vec4 ssrTrace(vec3 origin, vec3 dir) {
 // -1: unknown (no copy); 1e4: nothing drawn behind (sky). The copy may be multisampled-resolved or at another size than the
 // window: only the uv from ssrViewProj is used, never the window's pixel coordinates.
 uniform int thickOn;           // 1: opacity and tint follow the thickness; 0: the old shading (RAYLIBGAME_WATER_THICKNESS=0)
+uniform int filmDrape; // 1: the edge fade widens to the thickness one pixel spans (RAYLIBGAME_WATER_FILM_DRAPE=1, #3420)
+uniform int causticsOn; // (#411) 1: animated Voronoi caustics on the bed through clear shallow water; 0: none (RAYLIBGAME_WATER_CAUSTICS=1 opts in; default off)
 float rayThickness(float dist) {
     if (ssrOn == 0) return -1.0;
     vec4 clip = ssrViewProj * vec4(fragPosition, 1.0);
@@ -133,6 +135,50 @@ float waveHeight(vec3 p, vec3 nb, float t) {
 
 uniform int farCalm;           // (#3448) 1: wide glint for sub-pixel ripples, calmer far reflections (RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: off)
 
+// (#411) Caustics: animated Voronoi cell borders on the bed through clear shallow water. Every amount is a
+// GUESS (#411): the reviewer's A/B capture (RAYLIBGAME_WATER_CAUSTICS=0 vs 1) tunes them.
+const float kCausticCell = 1.5;     // GUESS m: one Voronoi cell on the bed
+const float kCausticDepth = 3.0;    // GUESS m: tintDepth over which the caustics fade out
+const float kCausticWidth = 0.18;   // GUESS, cell units: the bright line's width around a cell border (F2-F1)
+const float kCausticStrength = 0.9; // GUESS: added linear light at full clarity, no fade, no film
+
+// F2-F1 of a 3x3 animated Voronoi at p (cell units): 0 on the cell borders, growing inside the cells.
+float causticEdge(vec2 p, float t) {
+    vec2 ip = floor(p);
+    vec2 fp = p - ip;
+    float f1 = 8.0, f2 = 8.0;
+    for (int j = -1; j <= 1; j++)
+        for (int i = -1; i <= 1; i++) {
+            vec2 g = vec2(float(i), float(j));
+            vec2 cell = ip + g;
+            vec2 o = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3))) * 43758.5453));
+            o = 0.5 + 0.35 * sin(t * vec2(0.6, 0.83) + 6.2831853 * o);
+            vec2 r = g + o - fp;
+            float d = dot(r, r);
+            if (d < f1) { f2 = f1; f1 = d; } else if (d < f2) { f2 = d; }
+        }
+    return sqrt(f2) - sqrt(f1);
+}
+
+// Linear light to add for the bed's caustics, or vec3(0.0) when a gate hides them. v: the fragment-to-camera
+// direction; dist: length(viewPos - fragPosition) in m; tintDepth, clarity, film as in main().
+vec3 bedCaustics(vec3 v, float dist, bool below, float tintDepth, float clarity, float film) {
+    if (causticsOn == 0 || fragKind != 0 || below || clarity <= 0.0 || film >= 1.0) return vec3(0.0);
+    float ray = rayThickness(dist);
+    if (ray < 0.0 || sunOccluder.w <= 0.0) return vec3(0.0);
+    float fade = clamp(1.0 - tintDepth / kCausticDepth, 0.0, 1.0);
+    if (fade <= 0.0) return vec3(0.0);
+    vec3 bed = fragPosition - v * ray;
+    vec3 up = normalize(bed - sunOccluder.xyz);
+    // Tangent frame from the axis up is least aligned with; the flip seam is accepted for #411.
+    vec3 a = abs(up);
+    vec3 ref = a.x <= a.y && a.x <= a.z ? vec3(1.0, 0.0, 0.0) : (a.y <= a.z ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
+    vec3 t1 = normalize(cross(up, ref));
+    vec2 p = vec2(dot(bed, t1), dot(bed, cross(up, t1))) / kCausticCell;
+    float line = 1.0 - smoothstep(0.0, kCausticWidth, causticEdge(p, time));
+    return vec3(0.85, 1.0, 0.95) * (line * line) * clarity * fade * (1.0 - film) * kCausticStrength;
+}
+
 void main()
 {
     if (any(greaterThan(fragChunkPos, chunkClipMax))) discard;
@@ -155,7 +201,10 @@ void main()
     if (thickOn != 0 && fragKind == 0 && !below) {
         float ray = rayThickness(dist);
         float vd = max(fragDepth, 0.0);
-        thin = smoothstep(0.0, kEdgeFade, ray >= 0.0 ? ray : vd);
+        float thick = ray >= 0.0 ? ray : vd;
+        float edgeFade = kEdgeFade;
+        if (filmDrape != 0) edgeFade = max(kEdgeFade, max(abs(dFdx(thick)), abs(dFdy(thick)))); // (#3420) widen the fade to the thickness a pixel spans: the cell-quantised edge aliases into teeth otherwise (#635, #1091)
+        thin = smoothstep(0.0, edgeFade, thick);
         wet = 1.0;
         tintDepth = ray >= 0.0 ? min(vd, ray) : vd;
         film = 1.0 - smoothstep(0.5 * kFilmThin, kFilmThin, tintDepth);
@@ -260,6 +309,8 @@ void main()
         refl = mix(refl, hit.rgb, hit.a);
     }
     vec3 color = mix(mix(deep, shallow, Tr), refl, max(fresnel, kWetFresnel * wet)); // (#3446) wet: the reflection never falls under its floor
+    // (#411) Caustics on the bed through clear shallow water: additive linear light, before the foam.
+    color += bedCaustics(v, dist, below, tintDepth, clarity, film);
     vec3 h = normalize(sunDir + v);
     // (#3448) The sun's glint is a lobe of exponent 800 (normals spread ~1/sqrt(800) = 2 degrees). Normals that change by
     // more than that across one pixel (ripples smaller than it) add their spread: the exponents combine as 1/s' = 1/s + variance,

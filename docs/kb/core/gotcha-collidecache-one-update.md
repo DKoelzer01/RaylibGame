@@ -27,3 +27,5 @@ could touch (margin radius + 0.05f, player.cpp:1210-1216), and clears all when r
 `RAYLIBGAME_COLLIDE_CACHE=0` disables the cache: `useCache` is read once (player.cpp:846) and `collideBody` gets `nullptr`
 (player.cpp:849). `poisonCollideCache` (player.cpp:1193) marks all 8 spheres valid at `dist` 1000.0f at the feet so every
 sphere is skipped; it is called from src/space/main.cpp:13914. Tests read the cache via `Player::cacheForTest()` (player.h:248).
+
+Corollary: on the default path `Player::update` clears every `valid[]` each frame (player.cpp:93), so `poisonCollideCache` is wiped by the next update's clear. A bench that poisons and then measures across updates sees the poison only when `RAYLIBGAME_COLLIDE_CACHE_LOG` is set: then `refreshCollideCache` runs instead and keeps the poison except for the spheres an edit record could touch (and all of it when the edit cursor is on another body or the log lost records).

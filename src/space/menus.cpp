@@ -4,6 +4,7 @@
 #include "playerinput.h"
 #include "magic.h" // (#1249) Magic_Enabled: the magic sight key only with magic on
 #include "playerrecord.h"
+#include "scene.h"
 #include "scenetarget.h"
 #include "slideshow.h"
 #include "player.h"
@@ -36,6 +37,8 @@ GameSettings settings;
 // (#1729) The cap in force: while the settings page is open a cap under 30 fps is held at 30, so a slip of the slider cannot make the menu unusable; 0 (uncapped) stays 0.
 static int EffectiveFpsCap(int cap, bool settingsOpen) { cap = std::max(0, cap); if (settingsOpen && cap > 0 && cap < 30) return 30; return cap; }
 static bool gSettingsOpen = false;
+static bool gHudArrange = false, gHudArrangeStart = false; // (#575) the Arrange HUD mode (not saved); the Settings button's request, taken by Menu_Pause
+static bool gInPauseMenu = false; // (#575) set by Menu_Pause / Menu_Main: whether the Settings page was opened from the pause menu
 
 namespace {
     // (#2955) Calculate row height for a tab with N rows, shrinking if needed to fit above Back.
@@ -245,11 +248,22 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         return picked;
     }
 
+    // (#575) HUD widget positions: hudpos_<name>_x|_y keys in settings.txt (screen fractions, clamped away from the edges).
+    static const char* const kHudKeyNames[kHudCount] = { "hotbar", "vitals", "minimap", "toasts" };
+    static bool HudPosApply(GameSettings& s, const char* key, float v) { // (#575) hudpos_<name>_x|_y keys; true when consumed
+        const char* ax = strrchr(key, '_');
+        if (!ax || (ax[1] != 'x' && ax[1] != 'y') || strncmp(key, "hudpos_", 7)) return false;
+        const size_t nl = (size_t)(ax - key - 7);
+        for (int i = 0; i < kHudCount; ++i) if (strlen(kHudKeyNames[i]) == nl && !strncmp(key + 7, kHudKeyNames[i], nl)) { s.hudPos[i][ax[1] == 'y'] = std::clamp(v, 0.005f, 0.955f); return true; }
+        return false;
+    }
+    static void HudPosReset(GameSettings& s) { const GameSettings d{}; for (int i = 0; i < kHudCount; ++i) { s.hudPos[i][0] = d.hudPos[i][0]; s.hudPos[i][1] = d.hudPos[i][1]; } }
+
     // The settings page (shared by both menus), in tabs (#512: one long list ran its Back button off a 720p screen).
     // Back is pinned to the bottom edge; if a tab's rows still would not fit above it, they shrink. Returns true on Back.
-    enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Count };
+    enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Interface, Count };
     SettingsTab settingsTab = SettingsTab::Graphics;
-    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5 };
+    int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5, 7 };
     float settingsContentBottom = 0.0f; Rectangle settingsBackRect{}; // the last frame's layout (--shot-settings checks it)
     bool SettingsPage() {
         if (!gSettingsOpen) { gSettingsOpen = true; Settings_Apply(); }
@@ -257,7 +271,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         const float sh = (float)GetScreenHeight(), sw = (float)GetScreenWidth();
         const float backH = 58 * s, backY = sh - backH - 28 * s;
         // Tabs under the menu's title (the main menu's at 18%, the pause menu's at 20% of the height).
-        const char* tabNames[] = { "Graphics", "Controls", "Keys", "Audio", "Gameplay" };
+        const char* tabNames[] = { "Graphics", "Controls", "Keys", "Audio", "Gameplay", "Interface" };
         const float tabW = 200 * s, tabH = 46 * s, tabGap = 10 * s, tabY = sh * 0.30f;
         const float tabsX = (sw - ((int)SettingsTab::Count * tabW + ((int)SettingsTab::Count - 1) * tabGap)) * 0.5f;
         for (int t = 0; t < (int)SettingsTab::Count; ++t) {
@@ -281,6 +295,9 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // (#1610) "Balanced": LOD factor 2.75, ~5% faster than High (name: user 2026-11-23).
             static const char* detail[] = { "Low", "Medium", "Balanced", "High", "Ultra" };
             changed |= Choice({ x, y, w, h }, "Terrain detail", detail, 5, settings.terrainDetail); next();
+            // (#4881) Shadow quality: Low turns the wide terrain cascade off (the shadow pass costs 7-17 ms on an iGPU). Medium is High for now.
+            static const char* shadowQ[] = { "Low", "Medium", "High" };
+            changed |= Choice({ x, y, w, h }, "Shadow quality", shadowQ, 3, settings.shadowQuality); next();
             changed |= Toggle({ x, y, w, h }, "Foliage", settings.foliage); next();
             changed |= Toggle({ x, y, w, h }, "VSync (no tearing)", settings.vsync); next();
             changed |= Toggle({ x, y, w, h }, "Show FPS", settings.showFps); next(); // on every screen (#572)
@@ -311,12 +328,24 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // Camera smoothing (#168): how much the eye's small bumps (collision push-out on rough ground) are filtered.
             static const char* smoothing[] = { "Off", "Low", "Default", "High" };
             changed |= Choice({ x, y, w, h }, "Camera smoothing", smoothing, 4, settings.cameraSmoothing); next();
+            break;
+        }
+        case SettingsTab::Interface: {
             // Interface size (#821): the game window and panels; Auto follows the screen's height (1080 p is 100%).
             static const float sizes[] = { 0.0f, 0.75f, 1.0f, 1.25f, 1.5f };
             static const char* sizeNames[] = { "Auto", "75%", "100%", "125%", "150%" };
             int sz = 0;
             for (int k = 0; k < 5; ++k) if (fabsf(settings.uiScale - sizes[k]) < 0.01f) sz = k;
             if (Choice({ x, y, w, h }, "Interface size", sizeNames, 5, sz)) { settings.uiScale = sizes[sz]; changed = true; }
+            next();
+            // (#575) HUD widget visibility (honoured in a later change).
+            changed |= Toggle({ x, y, w, h }, "Show hotbar", settings.showHotbar); next();
+            changed |= Toggle({ x, y, w, h }, "Show vitals bars", settings.showVitals); next();
+            changed |= Toggle({ x, y, w, h }, "Show minimap", settings.showMinimap); next();
+            changed |= Toggle({ x, y, w, h }, "Show toasts", settings.showToasts); next();
+            if (Button({ x, y, w, h }, "Reset positions")) { HudPosReset(settings); Settings_Save(); } // (#575)
+            next();
+            if (Button({ x, y, w, h }, gInPauseMenu ? "Arrange HUD" : "Arrange HUD (from the pause menu)") && gInPauseMenu) gHudArrangeStart = true; // (#575) the HUD is behind the pause menu
             next();
             break;
         }
@@ -387,6 +416,10 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // (Difficulty is chosen on the New World screen and kept by the world, #526: no setting here.)
             // Comfort (#168): motion-sickness options.
             changed |= Toggle({ x, y, w, h }, "Reduce motion", settings.reduceMotion); next();
+            static const char* const hitstop[] = { "Off", "Low", "Normal", "High" }; // (#3684)
+            changed |= Choice({ x, y, w, h }, "Hit stop", hitstop, 4, settings.hitStop); next();
+            static const char* shake[] = { "Off", "Low", "Normal", "High" }; // (#3684) trauma shake strength
+            changed |= Choice({ x, y, w, h }, "Camera shake", shake, 4, settings.shakeIntensity); next();
             changed |= Toggle({ x, y, w, h }, "Hold to cast", settings.holdToCast); next();
             changed |= Toggle({ x, y, w, h }, "Spell aim preview", settings.aimPreview); next();
             changed |= Toggle({ x, y, w, h }, "Show hands", settings.showHands); next();
@@ -429,6 +462,7 @@ void Settings_Load() {
             if (!strncmp(key, "bind_", 5)) { Act a; if (PlayerInput_ActFromId(key + 5, a)) PlayerInput_SetBinding(a, atoi(val)); continue; } // (#821) a key binding
             if (!strcmp(key, "uiscale")) { settings.uiScale = std::clamp(v, 0.0f, 1.5f); continue; } // (#821) 0 auto
             if (!strncmp(key, "tabwin_", 7) && key[7] >= '0' && key[7] <= '3' && !key[8]) { settings.tabWin[key[7] - '0'] = std::clamp(v, 0.0f, 1.0f); continue; } // (#1080)
+            if (HudPosApply(settings, key, v)) continue; // (#575)
             if (!strcmp(key, "subtitles")) { settings.subtitles = std::clamp((int)v, 0, 2); continue; } // (#1244)
             if (!strcmp(key, "llm")) { settings.llmMode = std::clamp((int)v, 0, 2); continue; } // (#3116)
             if (!strncmp(key, "volume_", 7)) { // (#1238) a bus volume
@@ -448,7 +482,13 @@ void Settings_Load() {
             else if (!strcmp(key, "fpscap")) settings.fpsCap = std::max(0, (int)v);
             else if (!strcmp(key, "vsync")) settings.vsync = v != 0.0f;
             else if (!strcmp(key, "showfps")) settings.showFps = v != 0.0f;
+            else if (!strcmp(key, "showhotbar")) settings.showHotbar = v != 0.0f; // (#575)
+            else if (!strcmp(key, "showvitals")) settings.showVitals = v != 0.0f;
+            else if (!strcmp(key, "showminimap")) settings.showMinimap = v != 0.0f;
+            else if (!strcmp(key, "showtoasts")) settings.showToasts = v != 0.0f;
             else if (!strcmp(key, "reducemotion")) settings.reduceMotion = v != 0.0f;
+            else if (!strcmp(key, "hitstop")) settings.hitStop = std::clamp((int)v, 0, 3); // (#3684)
+            else if (!strcmp(key, "shakeintensity")) settings.shakeIntensity = std::clamp((int)v, 0, 3); // (#3684) a missing line stays 2
             else if (!strcmp(key, "holdtocast")) settings.holdToCast = v != 0.0f; // (#2923)
             else if (!strcmp(key, "aimpreview")) settings.aimPreview = v != 0.0f; // (#2918)
             else if (!strcmp(key, "showhands")) settings.showHands = v != 0.0f;
@@ -457,6 +497,7 @@ void Settings_Load() {
             else if (!strcmp(key, "xprate")) settings.xpRate = std::clamp((float)v, 0.5f, 5.0f); // (#883)
             else if (!strcmp(key, "terraindetail")) { static const int kOld[] = { 0, 1, 3, 4 }; settings.terrainDetail = kOld[std::clamp((int)v, 0, 3)]; } // (the four-level numbering, before #1610)
             else if (!strcmp(key, "terraindetail5")) settings.terrainDetail = std::clamp((int)v, 0, 4); // (#1610) five levels (after the old key: it wins)
+            else if (!strcmp(key, "shadowquality")) settings.shadowQuality = std::clamp((int)v, 0, 2); // (#4881) a missing line stays 2 (High)
             else if (!strcmp(key, "camerasmoothing")) settings.cameraSmoothing = std::clamp((int)v, 0, 3);
             else if (!strcmp(key, "tonemap")) settings.tonemap = std::clamp((int)v, 0, 2); // (#131)
             else if (!strcmp(key, "antialiasing")) settings.antiAliasing = std::clamp((int)v, 0, 4); // (#1610; 4 = TAA, #3430: set by hand until the menu row, B7)
@@ -482,6 +523,7 @@ void Settings_Save() {
     if (!f) return;
     fprintf(f, "mouse %.3f\nfov %.1f\nvolume %.3f\nfoliage %d\nfpscap %d\nvsync %d\nreducemotion %d\n", settings.mouseSensitivity, settings.fov, settings.volume,
             settings.foliage ? 1 : 0, settings.fpsCap, settings.vsync ? 1 : 0, settings.reduceMotion ? 1 : 0);
+    fprintf(f, "shakeintensity %d\n", settings.shakeIntensity); // (#3684)
     for (int b = 1; b < (int)AudioBus::Count; ++b) fprintf(f, "volume_%s %.3f\n", AudioBus_Key((AudioBus)b), settings.busVolume[b]); // (#1238)
     fprintf(f, "subtitles %d\n", settings.subtitles); // (#1244)
     fprintf(f, "llm %d\n", settings.llmMode); // (#3116)
@@ -492,6 +534,7 @@ void Settings_Save() {
     { static const int kOld[] = { 0, 1, 2, 2, 3 }; // (#1610) older builds read the four levels (Balanced -> High)
       fprintf(f, "terraindetail %d\ncamerasmoothing %d\nspeedvignette %d\n", kOld[std::clamp(settings.terrainDetail, 0, 4)], settings.cameraSmoothing, settings.speedVignette ? 1 : 0); } // (terrain detail was never saved, #297)
     fprintf(f, "terraindetail5 %d\n", settings.terrainDetail); // (#1610) the five levels; after terraindetail, so it wins on load
+    fprintf(f, "shadowquality %d\n", settings.shadowQuality); // (#4881)
     fprintf(f, "tonemap %d\n", settings.tonemap); // (#131)
     fprintf(f, "antialiasing %d\n", settings.antiAliasing); // (#1610)
     fprintf(f, "renderscale %d\n", settings.renderScale); // (#3383)
@@ -502,11 +545,15 @@ void Settings_Save() {
     fprintf(f, "aimpreview %d\n", settings.aimPreview ? 1 : 0); // (#2918)
     fprintf(f, "colorvision %d\n", settings.colorVision); // (#1432)
     fprintf(f, "uiscale %.2f\n", settings.uiScale); // (#821)
+    fprintf(f, "showhotbar %d\nshowvitals %d\nshowminimap %d\nshowtoasts %d\n", // (#575)
+            settings.showHotbar ? 1 : 0, settings.showVitals ? 1 : 0, settings.showMinimap ? 1 : 0, settings.showToasts ? 1 : 0);
     for (int k = 0; k < 4; ++k) fprintf(f, "tabwin_%d %.4f\n", k, settings.tabWin[k]); // (#1080) the Tab window's place and size
+    for (int i = 0; i < kHudCount; ++i) fprintf(f, "hudpos_%s_x %.3f\nhudpos_%s_y %.3f\n", kHudKeyNames[i], settings.hudPos[i][0], kHudKeyNames[i], settings.hudPos[i][1]); // (#575)
     fprintf(f, "keyhints %d\n", settings.keyHints); // (#827)
     fprintf(f, "invertslotwheel %d\n", settings.invertSlotWheel ? 1 : 0); // (#862)
     fprintf(f, "doubletapdodge %d\n", settings.doubleTapDodge ? 1 : 0); // (#1218)
     fprintf(f, "damagenumbers %d\n", settings.damageNumbers ? 1 : 0); // (#3388)
+    fprintf(f, "hitstop %d\n", settings.hitStop); // (#3684)
     for (int a = 0; a < (int)Act::Count; ++a) // (#821) only the key bindings changed from their defaults
         if (PlayerInput_Binding((Act)a) != PlayerInput_DefaultBinding((Act)a)) fprintf(f, "bind_%s %d\n", PlayerInput_ActId((Act)a), PlayerInput_Binding((Act)a));
     if (!settings.logLevel.empty()) fprintf(f, "log_level %s\n", settings.logLevel.c_str()); // set by hand in the file (#514)
@@ -549,6 +596,7 @@ void Settings_Apply() {
     Subtitles_SetLevel((SubtitleLevel)std::clamp(settings.subtitles, 0, 2)); // (#1244)
     UiPalette_Set((ColorVision)std::clamp(settings.colorVision, 0, 2)); // (#1432)
     foliageEnabled = settings.foliage;
+    { int sq = settings.shadowQuality; if (const char* e = getenv("RAYLIBGAME_SHADOW_QUALITY"); e && e[0]) sq = atoi(e); Scene_SetShadowQuality(sq); } // (#4881) the env var: A/B captures
     { const float kDetail[] = { 2.0f, 2.5f, 2.75f, 3.0f, 4.0f }; lodSettings.detailFactor = kDetail[std::clamp(settings.terrainDetail, 0, 4)]; } // #297; (#1610) 2.75: Balanced
     lodSettings.preloadRadius = settings.terrainDetail == 0 ? 150.0f : 300.0f; // #302 (user 2026-11-15): Low keeps a smaller spawn ring (VRAM)
     // (#1924) Low and Medium shade terrain past 150 m the cheap way (#1610 item 4; detail maps are gone by 120 m). GUESS:
@@ -813,6 +861,7 @@ int Menu_SuitColorCount() { return kSuitCount; }
 uint32_t Menu_SuitColor(int i) { return i >= 0 && i < kSuitCount ? kSuits[i] : 0; }
 
 MenuResult Menu_Main() {
+    gInPauseMenu = false;
     MenuResult r;
     LogPage("main", mainPage, loggedMain);
     Backdrop("PLANETOID");
@@ -882,6 +931,12 @@ MenuResult Menu_Main() {
 }
 
 void Menu_ResetPause() { pausePage = Page::Main; }
+bool Hud_ArrangeOn() { return gHudArrange; }
+void Hud_ArrangeSet(bool on) { const bool was = gHudArrange; gHudArrange = on; if (was && !on) Settings_Save(); }
+float Hud_FractionAfterDrag(float startFrac, float deltaPx, float screenPx) {
+    if (screenPx <= 0.0f) return startFrac;
+    return std::clamp(startFrac + deltaPx / screenPx, 0.005f, 0.955f);
+}
 void Menu_TestSettings(int tab, bool pause) {
     settingsTab = (SettingsTab)std::clamp(tab, 0, (int)SettingsTab::Count - 1);
     if (pause) pausePage = Page::Settings; else mainPage = Page::Settings;
@@ -891,6 +946,7 @@ bool Menu_TestSaves() { return TestSaveOps(); }
 
 MenuResult Menu_Pause() {
     MenuResult r;
+    gInPauseMenu = true;
     LogPage("pause", pausePage, loggedPause);
     DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.65f));
     const float s = Scale();
@@ -898,6 +954,10 @@ MenuResult Menu_Pause() {
     DrawText("Paused", (GetScreenWidth() - MeasureText("Paused", fs)) / 2, (int)(GetScreenHeight() * 0.2f), fs, kText);
     if (pausePage == Page::Settings) {
         if (SettingsPage()) pausePage = Page::Main;
+        if (gHudArrangeStart) { // (#575) close Settings and the pause menu so the HUD is visible, then drag
+            gHudArrangeStart = false; gSettingsOpen = false; Settings_Apply(); Settings_Save();
+            pausePage = Page::Main; gHudArrange = true; r.action = MenuAction::Resume;
+        }
         return r;
     }
     const Rectangle panel = { Row(0).x - 30 * s, Row(0).y - 30 * s, Row(0).width + 60 * s, Row(4).y + Row(4).height - Row(0).y + 60 * s };
@@ -919,6 +979,33 @@ MenuResult Menu_Pause() {
 #include "unit_helpers.h"
 TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }
 TEST(Menus, LlmModeIsOffByDefault) { EXPECT_EQ(GameSettings{}.llmMode, 0); }
+TEST(Menus, HudWidgetTogglesDefaultToOn) { EXPECT_TRUE(GameSettings{}.showHotbar); EXPECT_TRUE(GameSettings{}.showVitals); EXPECT_TRUE(GameSettings{}.showMinimap); EXPECT_TRUE(GameSettings{}.showToasts); } // (#575)
+TEST(Menus, ShadowQualityDefaultsToHighAndLowDropsTheWideCascade) { // (#4881)
+    EXPECT_EQ(GameSettings{}.shadowQuality, 2);
+    EXPECT_FALSE(Scene_WideShadowsWanted(0)); EXPECT_TRUE(Scene_WideShadowsWanted(1)); EXPECT_TRUE(Scene_WideShadowsWanted(2));
+    Scene_SetShadowQuality(-5); EXPECT_EQ(Scene_ShadowQuality(), 0);
+    Scene_SetShadowQuality(9); EXPECT_EQ(Scene_ShadowQuality(), 2);
+    Scene_SetShadowQuality(2);
+}
+TEST(Menus, HitStopSettingDefaultsToNormal) { EXPECT_EQ(GameSettings{}.hitStop, 2); } // (#3684)
+TEST(Menus, HudPosDefaultsAndReset) { // (#575)
+    const float want[kHudCount][2] = { { 0.5f, 0.93f }, { 0.0104f, 0.8222f }, { 0.92f, 0.20f }, { 0.5f, 0.70f } };
+    GameSettings s{}; s.hudPos[kHudToasts][0] = 0.1f; HudPosReset(s);
+    EXPECT_EQ(memcmp(s.hudPos, want, sizeof(want)), 0);
+}
+TEST(Menus, HudDragFractionMovesAndClamps) { // (#575)
+    EXPECT_FLOAT_EQ(Hud_FractionAfterDrag(0.5f, 100.0f, 1000.0f), 0.6f);
+    EXPECT_FLOAT_EQ(Hud_FractionAfterDrag(0.5f, -900.0f, 1000.0f), 0.005f);
+    EXPECT_FLOAT_EQ(Hud_FractionAfterDrag(0.5f, 900.0f, 1000.0f), 0.955f);
+    EXPECT_FLOAT_EQ(Hud_FractionAfterDrag(0.3f, 50.0f, 0.0f), 0.3f); // no screen: unchanged
+}
+TEST(Menus, HudArrangeIsOffAtStartup) { EXPECT_FALSE(Hud_ArrangeOn()); } // (#575) never saved, never loaded
+TEST(Menus, HudPosApplyClampsAndConsumes) { // (#575)
+    GameSettings s{};
+    EXPECT_TRUE(HudPosApply(s, "hudpos_hotbar_x", 2.0f)); EXPECT_FLOAT_EQ(s.hudPos[kHudHotbar][0], 0.955f);
+    EXPECT_TRUE(HudPosApply(s, "hudpos_vitals_y", -3.0f)); EXPECT_FLOAT_EQ(s.hudPos[kHudVitals][1], 0.005f);
+    EXPECT_FALSE(HudPosApply(s, "hudpos_bogus_x", 0.5f)); EXPECT_FALSE(HudPosApply(s, "hudpos_hotbar", 0.5f));
+}
 TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client's cache started a fresh world and player)
     const fs::path dir = fs::temp_directory_path() / "raylibgame_1110";
     std::error_code ec;
@@ -934,5 +1021,5 @@ TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client'
     fs::remove_all(dir, ec);
 }
 TEST(Menus, TheFrameCapIsHeldAt30WhileTheSettingsPageIsOpen) { EXPECT_EQ(EffectiveFpsCap(5, true), 30); EXPECT_EQ(EffectiveFpsCap(5, false), 5); EXPECT_EQ(EffectiveFpsCap(0, true), 0); EXPECT_EQ(EffectiveFpsCap(144, true), 144); EXPECT_EQ(EffectiveFpsCap(29, true), 30); EXPECT_EQ(EffectiveFpsCap(30, true), 30); EXPECT_EQ(EffectiveFpsCap(-3, true), 0); }
-TEST(Menus, SettingsRowsShrinkSoTheTallestTabFitsAboveBack) { const float s = 1.0f, avail = 994.0f - 16.0f - 394.0f; /* 1080p: Back at 994, rows from 394 */ for (int rows : { 5, 8, 11, 14 }) { const float h = SettingsRowHeight(avail, s, rows); EXPECT_LE((float)rows * h * 1.12f, avail) << rows; } EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 3), SettingsRowHeight(avail, s, 5)); EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 5), 52.0f); }
+TEST(Menus, SettingsRowsShrinkSoTheTallestTabFitsAboveBack) { const float s = 1.0f, avail = 994.0f - 16.0f - 394.0f; /* 1080p: Back at 994, rows from 394 */ for (int rows : { 5, 8, 11, 14, 15 }) { const float h = SettingsRowHeight(avail, s, rows); EXPECT_LE((float)rows * h * 1.12f, avail) << rows; } EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 3), SettingsRowHeight(avail, s, 5)); EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 5), 52.0f); }
 #endif

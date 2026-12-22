@@ -11,6 +11,11 @@ Moved from CLAUDE.md (#3584). CLAUDE.md keeps the summary: every code edit goes 
     Pin every value, name, input and the test in the spec; for files over ~1,000 lines give the function, its line range
     and the insertion point; test+fix chunks set `must_fail_on_base=true`. Build and test in the sandbox
     (`tools/sandbox.sh`); `code_worker_batch(name)` gives one `apply` command.
+  - **apply_batch override (user 2026-12-15):** `apply_batch` refuses a chunk whose local review verdict is
+    "wrong" unless called with `override=<reason>`; the reason goes in the PR body. A `review.json` flag can
+    describe an earlier job diff rather than the merged diff, so a valid reason may read "flag is on an earlier job
+    diff; the merged diff is X" (audit of 17 flagged batches 2026-12-15: 4 real, 13 false alarms).
+  - **Workflow edits (Planner ruling 2026-12-15):** any batch touching `.github/workflows/` needs the Planner's review before its PR is labelled ready; workflow files stay inside code_worker scope.
   - **Delegates first (user, 2026-12-08, #3184):** prefer a Qwen4 delegate (`delegate_request`, `tools/delegate.sh`) for
     writes; call code_worker directly only for what a delegate can't take.
   - **Waiting (user 2026-12-08 #3184, #3221; reworked 2026-12-10 #3584):** after submitting code_worker jobs or a delegate,
@@ -34,12 +39,17 @@ Moved from CLAUDE.md (#3584). CLAUDE.md keeps the summary: every code edit goes 
   - **Manual edits allowed only when** code_worker can't do the task: a job failed twice after the spec was
     sharpened, the change needs a visual or interactive loop (shaders, camera, UI feel: you tune it with captures),
     a design or multi-file refactor too big for one chunk even when split, a protocol/save change, deweyserver or the
-    model is down or art-mode is on (jobs fail then), a one-line fix to code_worker's own output or to docs, or a hook or PowerShell script change whose tests run only on the PC (`hook-tests`).
+    model is down or art-mode is on (jobs fail then), a one-line fix to code_worker's own output or to docs, or a hook or PowerShell script change whose tests run only on the PC (`hook-tests`),
+    or, until Thu 2026-12-24 11:00 CST only, work done by a Claude subagent while there are no local delegates or code_worker jobs (`claude-only`; decisions.md, "Claude subagents in every topic lane until Thursday 12-24"; guard exception approved by the user 2026-12-21, 18:16 CST; the guard refuses the keyword from that instant on, and the PR body lists the hand-edited files),
+    or a pure keep-both merge-conflict join while merging staging into a branch (`merge-join`, user 2026-12-13): keep
+    both sides as they are, with no other change, under a code slot. A conflict that needs new code goes back to a
+    delegate. CI tests the result.
     Say so in the PR body: "manual edit: <file>, <why code_worker couldn't>".
-    Hook-enforced (#3612): `.claude/hooks/edit-guard.ps1` refuses edits under src/, tests/, resources/, tools/ unless `build/manual-edit.txt` (gitignored) has a first line naming one of: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests. Off: RAYLIBGAME_EDIT_GUARD=0.
+    Hook-enforced (#3612): `.claude/hooks/edit-guard.ps1` refuses edits under src/, tests/, resources/, tools/ unless `build/manual-edit.txt` (gitignored) has a first line naming one of: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join, claude-only (until Thu 2026-12-24 11:00 CST). Off: RAYLIBGAME_EDIT_GUARD=0.
   - **Issues:** if code_worker keeps failing for a reason that isn't your spec (model, tool, server), file an issue
     (area Tools and CI), tell the coordinator, and fall back to manual edits for that task only.
   - Architecture, high-level design, planning and the final review stay with Claude sessions; delegates draft specs,
     splits, queueing, first-pass reviews and CI triage (CLAUDE.md, "Local models draft, Claude reviews"); subagents
-    review the results only (#3623); Haiku runs only mechanical gates; code_worker writes the code.
+    review the results only (#3623); Haiku runs the mechanical gates, and reviews docs-only, test-only and all-clear
+    batches (sessions.md, "Review subagent model by batch", user 2026-12-13); code_worker writes the code.
   Notes: `Z:\claude-media\research\inputs\code_worker-pilot-notes.md`.

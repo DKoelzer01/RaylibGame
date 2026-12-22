@@ -4,11 +4,11 @@ title: LLM runtime CPU kernels: per-function target attributes, exact integer su
 kind: subsystem
 area: core
 topics: [llm, simd, determinism]
-sources: ["src/engine/llm/llm_dispatch.cpp:Llm_IsaSupported", "src/engine/llm/llm_ktest.h:LlmKt_CheckKernel", "#3120"]
+sources: ["src/engine/llm/llm_dispatch.cpp:Llm_IsaSupported", "src/engine/llm/llm_ktest.h:LlmKt_CheckKernel", "src/engine/llm/llm_k_avx2.cpp:Llm_DotQ8_0_Avx2", "src/engine/llm/llm_quant.cpp:DotQ8_0Block", "#3120", "#3598"]
 paths: [src/engine/llm/llm_kernels.h, src/engine/llm/llm_k_avx2.cpp, src/engine/llm/llm_k_avx512.cpp, src/engine/llm/llm_dispatch.cpp, src/engine/llm/llm_pool.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-10 92d03199 kb-review
+verified: 2026-12-13 kb-core-infra-prog-cards-3893f
 status: draft
 ---
 - SIMD dot kernels carry `__attribute__((target("avx2,fma,f16c")))` per function, no per-file -mavx2, so no AVX code leaks into shared inline functions. CPUID dispatch is
@@ -19,3 +19,5 @@ status: draft
   depend on thread count.
 - Unit-test files are found by a line starting exactly `#ifdef RAYLIBGAME_UNIT_TESTS`; `#if defined(RAYLIBGAME_UNIT_TESTS) && ...` builds zero tests and code_worker still reports
   tests_pass ("0 tests ran" in the output tail).
+- Q8_0 rows are 34-byte blocks (f16 scale + 32 int8 weights). `Llm_DotQ8_0_Avx2` processes one block per loop iteration, no unroll; the per-block float accumulate into sumf is a serial chain across iterations (#3598).
+- Bit-identity contract: the integer part is exact - `isum` is the exact int32 dot of the block's 32 int8 pairs. The per-block float step is three roundings in this order: `(f16(wd) * act.d)`, `* (float)isum`, `sumf +=` - identical in the scalar twin (`DotQ8_0Block`) and the SIMD kernel. Token-blocking (batching tokens) preserves bits: each element's block order and roundings are unchanged. What breaks identity: reordering the per-block roundings, FMA contraction (off: `-ffp-contract=off` in CMakeLists.txt), or changing the int32 reduction.

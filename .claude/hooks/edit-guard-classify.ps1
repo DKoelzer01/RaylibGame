@@ -11,12 +11,13 @@ function Get-GuardTop([string]$RelPath) {
     }
     return ''
 }
-function Test-EditGuardException([string]$MarkerLine) {
+# claude-only is valid only while $Now (epoch seconds) is before Thu 2026-12-24 11:00 CST (1798131600).
+function Test-EditGuardException([string]$MarkerLine, [long]$Now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) {
     if (-not $MarkerLine) { return $false }
-    foreach ($k in 'failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line', 'hook-tests') {
+    foreach ($k in 'failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line', 'hook-tests', 'merge-join') {
         if ($MarkerLine.ToLowerInvariant().Contains($k)) { return $true }
     }
-    return $false
+    return ($MarkerLine.ToLowerInvariant().Contains('claude-only') -and $Now -lt 1798131600)
 }
 function Test-RaylibGameRoot([string]$Root) {
     if (-not $Root) { return $false }

@@ -280,6 +280,45 @@ class LabelMerged(unittest.TestCase):
         self.assertEqual(self.labelled(f), [])
 
 
+class Paging(unittest.TestCase):
+    """(#5323) the pulls lists are read past their first page."""
+    def setUp(self):
+        mb.DRY, mb.TRAIN = False, False
+        mb.BOARD_DB = "/nonexistent"
+
+    @staticmethod
+    def page(path):
+        return int(path.split("&page=")[1]) if "&page=" in path else 1
+
+    def test_a_ready_pr_on_page_2_of_the_open_list_is_handled_once(self):
+        def pr(n, labels=()):
+            return {"number": n, "node_id": "N%d" % n, "title": "t", "draft": False, "base": {"ref": "staging"},
+                    "head": {"sha": "s%d" % n, "ref": "b"}, "labels": [{"name": x} for x in labels]}
+        first = [pr(n) for n in range(300, 201, -1)] + [pr(201, ["ready"])]  # 100 entries
+        pages = {1: first, 2: [first[-1], pr(150), pr(149, ["ready"])]}  # 201 again: the list moved
+        f = Fake([(("GET", "/pulls?state=open"), lambda p, b: pages[self.page(p)]),
+                  (("GET", "/check-runs"), {"check_runs": []}),
+                  (("GET", "/pulls/"), {"mergeable_state": "clean"})])
+        install(f)
+        mb.cycle("MERGE", {"posted": [], "retargeted": []})
+        self.assertEqual([c[2]["id"] for c in f.calls if c[0] == "GQL"], ["N201", "N149"])
+        self.assertEqual(len(f.made("GET", "/pulls?state=open")), 2)
+
+    def test_the_closed_list_is_paged_until_2_days_back(self):
+        def pr(n, updated="2025-12-02T02:00:00Z", merged=None, body=""):
+            return {"number": n, "title": "t", "body": body, "merged_at": merged, "updated_at": updated}
+        pages = {1: [pr(n) for n in range(100, 130)],  # 30 closed without a merge
+                 2: [pr(n) for n in range(130, 158)] + [pr(158, merged="2025-12-02T01:00:00Z", body="Completes #5"),
+                                                         pr(159, updated="2025-11-20T01:00:00Z")]}
+        f = Fake([(("GET", "/pulls?state=closed"), lambda p, b: pages[self.page(p)] if "base=staging" in p else []),
+                  (("GET", "/issues/5"), {"state": "open", "labels": []}),
+                  (("POST", "/labels"), None)])
+        install(f)
+        mb.label_merged({}, LabelMerged.NOW)
+        self.assertEqual(len(f.made("POST", "/issues/5/labels")), 1)
+        self.assertEqual(len(f.made("GET", "base=staging")), 2)  # no page 3: page 2 ends 2 days back
+
+
 class PcStopRerun(unittest.TestCase):
     """(#3648) A run killed by a gaming stop: rerun once, hold, never red, never counted."""
     def setUp(self):
@@ -326,6 +365,107 @@ class PcStopRerun(unittest.TestCase):
         self.assertEqual(st["train"]["staging"]["judged"], [])
         self.assertEqual(self.posted, [])
         self.assertEqual(len(f.made("POST", "/rerun-failed-jobs")), 1)
+
+
+class LaneOwner(unittest.TestCase):
+    """(#4055) A notice goes to the lane that owns the PR, not "dewey"."""
+    def test_resolution_order(self):
+        self.assertEqual(mb.lane_owner({"number": 7, "head": {"ref": "p2-7"}}, ["coordinator-3"]), "coordinator-3")
+        self.assertEqual(mb.lane_owner({"number": 8, "head": {"ref": "p2-8-batch2"}}), "coordinator-2")
+        self.assertEqual(mb.lane_owner({"number": 9, "head": {"ref": "delegate-p2-9"}}), "coordinator-2")
+        self.assertEqual(mb.lane_owner({"number": 10, "head": {"ref": "fix-widget"}}), "dewey")
+
+    def test_task_lanes_for(self):
+        import sqlite3, tempfile
+        fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+        saved = mb.BOARD_DB
+        try:
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE lane_tasks(id INTEGER, lane TEXT, links TEXT, done TEXT)")
+            c.executemany("INSERT INTO lane_tasks(id, lane, links, done) VALUES (?,?,?,NULL)",
+                          [(1, "coordinator-4", '{"pr": 7}'), (2, "coordinator-1", '{"pr": 8}'),
+                           (3, "coordinator-2", "not json"), (4, "coordinator-3", '{"pr": 7}')])
+            c.commit(); c.close()
+            mb.BOARD_DB = path
+            self.assertEqual(mb.task_lanes_for(7), ["coordinator-3", "coordinator-4"])
+            self.assertEqual(mb.task_lanes_for(9), [])
+        finally:
+            mb.BOARD_DB = saved; os.remove(path)
+
+    def test_task_lanes_for_accepts_string_pr(self):
+        import sqlite3, tempfile
+        fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+        saved = mb.BOARD_DB
+        try:
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE lane_tasks(id INTEGER, lane TEXT, links TEXT, done TEXT)")
+            c.executemany("INSERT INTO lane_tasks(id, lane, links, done) VALUES (?,?,?,NULL)",
+                          [(1, "coordinator-5", '{"pr": "7"}')])
+            c.commit(); c.close()
+            mb.BOARD_DB = path
+            self.assertEqual(mb.task_lanes_for(7), ["coordinator-5"])
+        finally:
+            mb.BOARD_DB = saved; os.remove(path)
+
+    def test_task_lanes_for_link_shapes(self):
+        import sqlite3, tempfile
+        fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+        saved = mb.BOARD_DB
+        try:
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE lane_tasks(id INTEGER, lane TEXT, links TEXT, done TEXT)")
+            c.executemany("INSERT INTO lane_tasks(id, lane, links, done) VALUES (?,?,?,NULL)",
+                          [(1, "coordinator-1", '{"pr": 4095}'),
+                           (2, "coordinator-2", '{"pr": "#4035"}'),
+                           (3, "coordinator-3", '{"pr": "https://github.com/DKoelzer01/RaylibGame/pull/4099"}'),
+                           (4, "coordinator-4", '{"pr": 8, "prs": [9, "10"]}'),
+                           (5, "coordinator-5", "not json")])
+            c.commit(); c.close()
+            mb.BOARD_DB = path
+            self.assertEqual(mb.task_lanes_for(4095), ["coordinator-1"])
+            self.assertEqual(mb.task_lanes_for(4035), ["coordinator-2"])
+            self.assertEqual(mb.task_lanes_for(4099), ["coordinator-3"])
+            self.assertEqual(mb.task_lanes_for(9), ["coordinator-4"])
+            self.assertEqual(mb.task_lanes_for(10), ["coordinator-4"])
+            self.assertEqual(mb.task_lanes_for(77), [])
+        finally:
+            mb.BOARD_DB = saved; os.remove(path)
+
+    def test_task_lanes_for_done_task_orders_last(self):
+        import sqlite3, tempfile
+        fd, path = tempfile.mkstemp(suffix=".db"); os.close(fd)
+        saved = mb.BOARD_DB
+        try:
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE lane_tasks(id INTEGER, lane TEXT, links TEXT, done TEXT)")
+            c.execute("INSERT INTO lane_tasks VALUES (1, 'coordinator-8', '{\"pr\": 7}', '2026-12-01T00:00:00Z')")
+            c.execute("INSERT INTO lane_tasks VALUES (2, 'coordinator-7', '{\"pr\": 7}', NULL)")
+            c.execute("INSERT INTO lane_tasks VALUES (3, 'coordinator-6', '{\"pr\": 7}', NULL)")
+            c.commit(); c.close()
+            mb.BOARD_DB = path
+            self.assertEqual(mb.task_lanes_for(7), ["coordinator-6", "coordinator-7", "coordinator-8"])
+        finally:
+            mb.BOARD_DB = saved; os.remove(path)
+
+    def test_post_once_routes(self):
+        posts, saved = [], mb.board_post
+        mb.board_post = lambda s, b, t="dewey": posts.append(t)
+        try:
+            mb.post_once({"posted": []}, "7:abc:conflict", "subj", "body", "coordinator-2")
+            self.assertEqual(posts, ["coordinator-2"])
+        finally:
+            mb.board_post = saved
+
+    def test_board_post_logs_the_recipient(self):
+        lines, saved_dry, saved_log = [], mb.DRY, mb.log
+        mb.DRY = True
+        mb.log = lambda *a: lines.append(" ".join(str(x) for x in a))
+        try:
+            mb.board_post("subj", "body", "coordinator-2")
+        finally:
+            mb.DRY, mb.log = saved_dry, saved_log
+        self.assertEqual(len(lines), 1)
+        self.assertIn("coordinator-2", lines[0])
 
 
 if __name__ == "__main__":

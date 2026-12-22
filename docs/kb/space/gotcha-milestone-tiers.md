@@ -8,7 +8,7 @@ sources: [src/space/researchgate.cpp:ResearchGate_ValidateMilestones, src/space/
 paths: [src/space/researchgate.cpp, src/space/researchgate.h, resources/data/tiers.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 2514bd7c Space
+verified: 2026-12-13 75a02bd6 p2-3893-batch2
 status: reviewed
 ---
 **Trap:** Plan 13 gives every space tier a milestone (tier 9 an outpost on a Belt asteroid, tier 10 a running
@@ -33,8 +33,14 @@ staging, so every tier there still gates on tasks.
 
 **The latch flag is read:** `MilestoneLine::persistent` (researchgate.h:64) is parsed from the 5th column
 (:175-178) and read in `Mark` (:312-317): a persistent line returns early and does not latch into
-`ResearchState::milestoneDone` on the first pass, while every other line latches once and toasts. `ResearchGate_HandIn`
-(:332-334) accepts a hand-in on a switched tier wherever it is, and on tiers 3 to 8 otherwise.
+`ResearchState::milestoneDone` on the first pass, while every other line latches once and toasts. All three checks
+accept a switched tier wherever it is (#3770), each testing `ResearchGate_TierGatesOnMilestones(tier)`
+(researchgate.cpp:255, declared researchgate.h:73) first:
+`ResearchGate_HandIn` (:334), the file-local `CheckThroughput` (:378) and `ResearchGate_MarkBuild`
+(:359). Without the switch the fallback ranges differ: HandIn and CheckThroughput accept
+`kFirstMilestoneTier..kLastMilestoneTier`, MarkBuild only `kFirstMilestoneTier..kRequiredMilestoneTier`
+(constants researchgate.h:56). Test: TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsMarksItsBuildLine)
+(researchgate.cpp:797).
 
 **Ruling:** docs/notes/decisions.md, 2026-12-11, "#3663 Tier gates: milestones from any track": N by phase (2 in
 phase I, 3 in phase II, 4 in phases III-V), which is what `ResearchGate_MilestoneNeed` returns, and persistent

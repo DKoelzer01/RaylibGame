@@ -114,6 +114,7 @@ bool MagicSight_LoadLine(MagicPlayerState& s, const char* line) {
 #include "tome.h"           // (#1251) aspects from studies, the team's pages
 #include "burden.h"         // (#1255) strain and burden
 #include "shrine.h"         // (#2402) the ward
+#include "ritual.h"
 #include "burdensymptoms.h" // (#2403) shimmer and wisp
 #include "spellhost.h"      // (#2596) the cast host
 #include "buildtool.h"      // Focus_CastsRmb
@@ -151,6 +152,38 @@ namespace {
     int castSlot = 0;
     uint32_t lastEventSeq = 0;
 
+    // (#3911) A joined client's mirror of the host deck's step: SpellHost_Deck lives on the host, fed by seq.
+    struct ClientDeck {
+        uint32_t seq = 0;         // the request it feeds on (0: none tracked, every result ignored)
+        int slot = -1;            // focus identity, checked as HeldSpellLine checks the deck
+        uint32_t book = 0;
+        std::string item;
+        int pos = 0, steps = 0;  // the host deck's step now, and the program's step count
+        bool valid = false;      // fed at least one result of the tracked request
+        void Reset() { *this = ClientDeck(); }
+    };
+    ClientDeck gClientDeck;
+
+    // Does the mirror name the focus HeldSpellLine shows?
+    bool ClientDeck_Matches(const ClientDeck& d, int slot, uint32_t book, const std::string& item) {
+        return d.valid && d.slot == slot && d.book == book && d.item == item;
+    }
+
+    // One result of the tracked request: WindupStarted names the wound-up step; Cast/Fizzle advance pos by 1,
+    // wrapping (Deck_Finish); the rest leave it unchanged.
+    void ClientDeck_Feed(ClientDeck& d, const MsgCastResult& m) {
+        if (d.seq == 0 || m.seq != d.seq) return;
+        switch ((NetCastOutcome)m.outcome) {
+            case NetCastOutcome::WindupStarted: d.pos = m.pos; d.valid = true; break;
+            case NetCastOutcome::Cast:
+            case NetCastOutcome::Fizzled:
+                if (m.steps > 0) { d.steps = m.steps; d.pos = (m.pos + 1) % (int)m.steps; }
+                d.valid = true;
+                break;
+            default: break;
+        }
+    }
+
     // (#2598) The held focus's spell in the cast slot as the HUD plate shows it; false: no focus held. `known`: its program
     // compiles with the team's tome (or the slot is empty).
     bool HeldSpellLine(SpellHudLine& line, bool& known) {
@@ -163,9 +196,12 @@ namespace {
         const uint32_t book = Focus_BookId(heldItem.data);
         const std::string program = castSlot < ft.slots ? Focus_Program(ft, book, castSlot) : std::string();
         const auto plan = program.empty() ? nullptr : SpellPlans_Get(type, program, Tome_Team(ResearchTab_Team()), EnvFlag("RAYLIBGAME_MAGIC_ALL"));
-        // The step the next cast runs: the host's deck knows it (a joined client is not told: it shows the first).
-        const FocusDeck* deck = gNetRole == NetRole::Client ? nullptr : SpellHost_Deck(kSpellLocalCaster);
-        const int pos = deck && deck->slot == castSlot && deck->book == book && deck->item == heldItem.id ? deck->pos : 0;
+        // The step the next cast runs: the host's deck knows it; a joined client mirrors it (#3911).
+        int pos = 0;
+        if (gNetRole == NetRole::Client) {
+            if (ClientDeck_Matches(gClientDeck, castSlot, book, heldItem.id)) pos = gClientDeck.pos;
+        } else if (const FocusDeck* deck = SpellHost_Deck(kSpellLocalCaster);
+                   deck && deck->slot == castSlot && deck->book == book && deck->item == heldItem.id) pos = deck->pos;
         line = SpellEditor_HudLine(castSlot, plan.get(), pos);
         known = plan || program.empty();
         return true;
@@ -204,7 +240,10 @@ namespace {
     // drive the bar and the same toasts the offline game shows. The held focus and its programs come from the client's copy of
     // its inventory and the mirrored focus books.
     void ClientCastUpdate(const PlayerInput& in) {
-        if (!gNetClient || gNetClient->state != NetClient::State::Joined || !SpellHost_EnsureTables()) return;
+        if (!gNetClient || gNetClient->state != NetClient::State::Joined || !SpellHost_EnsureTables()) {
+            if (!gNetClient) gClientDeck.Reset(); // (#3911) the client left: the mirror goes with it
+            return;
+        }
         NetClient& c = *gNetClient;
         PlayerSession& ses = LocalSession();
         std::string item, data;
@@ -226,12 +265,14 @@ namespace {
             if (program(castSlot).empty()) GameUI_Toast(kEmptySlotLine);
             else {
                 const int aimed = Animals_AimedIndex();
-                NetClient_Cast(c, book, castSlot, aimed >= 0 ? Animals_NetId(aimed) : 0);
+                const uint32_t seq = NetClient_Cast(c, book, castSlot, aimed >= 0 ? Animals_NetId(aimed) : 0);
+                if (seq != 0) { gClientDeck.seq = seq; gClientDeck.slot = castSlot; gClientDeck.book = book; gClientDeck.item = item; } // (#3911)
             }
         }
         while (!c.castResults.empty()) {
             const MsgCastResult m = c.castResults.front();
             c.castResults.pop_front();
+            if (gClientDeck.seq != 0 && m.seq == gClientDeck.seq) ClientDeck_Feed(gClientDeck, m); // (#3911)
             switch ((NetCastOutcome)m.outcome) {
                 case NetCastOutcome::Cast: BurdenSymptoms_Shoo(); SpellFx_CastFlash(); QuestBook_Count("spell_cast"); QuestBook_Count("arcane_cast"); break;
                 case NetCastOutcome::Fizzled: GameUI_Toast(kFizzledLine); BurdenSymptoms_Shoo(); break;
@@ -356,6 +397,7 @@ void MagicSight_Update(Scene& world, float dt, const PlayerInput& in) {
     if (!Magic_Enabled()) return;
     MagicPlayerState& s = LocalSession().magic;
     Shrine_Update(world, dt);         // (#2402) the ward and the night cure
+    Ritual_Update(world, dt); // (#1259)
     BurdenSymptoms_Update(world, dt); // (#2403) the wisp (after the ward: it pauses inside it)
     static const bool grant = EnvFlag("RAYLIBGAME_MAGIC_SIGHT"); // until discovery (#1250) teaches First Sight
     if (const int team = Teams_Of(PlayerId_Local())) Tome_ApplyEffects(Tome_Team(team), s); // (#1251) the team's pages: First Sight, range, through rock (no team yet: none)
@@ -601,6 +643,46 @@ TEST(MagicSightCast, CycleSlotSkipsEmptySlotsAndWraps) {
     EXPECT_EQ(MagicSight_CastSlot(), 5);
     MagicSight_SetCastSlot(-2);
     EXPECT_EQ(MagicSight_CastSlot(), 0);
+}
+
+TEST(MagicSightCast, ClientDeckMirrorTracksTheHostDeck) {
+    ClientDeck d;
+    d.seq = 7; d.slot = 2; d.book = 42; d.item = "rod";
+    MsgCastResult m;
+    m.seq = 8; m.outcome = (uint8_t)NetCastOutcome::WindupStarted;
+    ClientDeck_Feed(d, m);
+    EXPECT_FALSE(d.valid) << "untracked seq ignored";
+    m.seq = 7; m.pos = 1;
+    ClientDeck_Feed(d, m);
+    EXPECT_TRUE(d.valid); EXPECT_EQ(d.pos, 1) << "WindupStarted names the wound-up step";
+    EXPECT_TRUE(ClientDeck_Matches(d, 2, 42, "rod"));
+    EXPECT_FALSE(ClientDeck_Matches(d, 3, 42, "rod"));
+    EXPECT_FALSE(ClientDeck_Matches(d, 2, 43, "rod"));
+    EXPECT_FALSE(ClientDeck_Matches(d, 2, 42, "wand"));
+    m.outcome = (uint8_t)NetCastOutcome::Interrupted; m.pos = 9;
+    ClientDeck_Feed(d, m);
+    EXPECT_EQ(d.pos, 1) << "Interrupted leaves the deck";
+    m.outcome = (uint8_t)NetCastOutcome::NoMana; m.pos = 9;
+    ClientDeck_Feed(d, m);
+    EXPECT_EQ(d.pos, 1) << "NoMana leaves the deck";
+    m.outcome = (uint8_t)NetCastOutcome::Refused; m.reason = (uint8_t)DeckReason::Busy; m.pos = 9;
+    ClientDeck_Feed(d, m);
+    EXPECT_EQ(d.pos, 1) << "a refusal leaves the deck";
+    m.outcome = (uint8_t)NetCastOutcome::Cast; m.pos = 1; m.steps = 3;
+    ClientDeck_Feed(d, m);
+    EXPECT_EQ(d.pos, 2); EXPECT_EQ(d.steps, 3);
+    m.outcome = (uint8_t)NetCastOutcome::Cast; m.pos = 2; m.steps = 3;
+    ClientDeck_Feed(d, m);
+    EXPECT_EQ(d.pos, 0) << "wraps at steps";
+    m.outcome = (uint8_t)NetCastOutcome::Fizzled; m.pos = 0; m.steps = 3;
+    ClientDeck_Feed(d, m);
+    EXPECT_EQ(d.pos, 1);
+    m.outcome = (uint8_t)NetCastOutcome::Refunded; m.reason = (uint8_t)kNetRefundMiss;
+    ClientDeck_Feed(d, m);
+    EXPECT_EQ(d.pos, 1) << "a refund leaves the deck";
+    d.Reset();
+    EXPECT_FALSE(d.valid); EXPECT_EQ(d.seq, 0u); EXPECT_EQ(d.pos, 0); EXPECT_EQ(d.slot, -1);
+    EXPECT_FALSE(ClientDeck_Matches(d, 2, 42, "rod")) << "reset clears";
 }
 
 TEST(MagicSight, CastPressHoldsOnlyWhenAsked) {

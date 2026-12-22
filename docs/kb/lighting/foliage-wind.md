@@ -1,19 +1,19 @@
 ---
 id: lighting.foliage-wind
-title: Foliage and wind: grass tufts, tree tiles, and the one wind field
+title: "Foliage and wind: grass tufts, tree tiles, and the one wind field"
 kind: subsystem
 area: lighting
 topics: [foliage, grass, trees, wind, shadows]
-sources: [src/engine/foliage.h, src/engine/trees.h, src/engine/trees.h:TreeSystem, src/engine/wind.h, src/engine/wind.cpp:Wind_Bind, src/engine/scene.cpp:Scene::drawScene, src/engine/scene.h:HotShader, src/space/weather.cpp:Weather_Update]
-paths: [src/engine/foliage.cpp, src/engine/foliage.h, src/engine/trees.cpp, src/engine/trees.h, src/engine/wind.cpp, src/engine/wind.h, resources/grass.vs, resources/grass.fs, resources/trees.vs, resources/trees.fs, resources/data/trees.txt]
+sources: [src/engine/foliage.h, src/engine/trees.h, src/engine/trees.h:TreeSystem, src/engine/wind.h, src/engine/wind.cpp:Wind_Bind, src/engine/scene.cpp:Scene::drawScene, src/engine/scene.h:HotShader, src/space/weather.cpp:Weather_Update, src/engine/world.cpp:SyncGrassBlockers]
+paths: [src/engine/foliage.cpp, src/engine/foliage.h, src/engine/trees.cpp, src/engine/trees.h, src/engine/wind.cpp, src/engine/wind.h, resources/grass.vs, resources/grass.fs, resources/trees.vs, resources/trees.fs, resources/data/trees.txt, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 eff4e2e0 Lighting and Graphics
+verified: 2026-12-13 71040693 p3564-edit-cards-966-970
 status: reviewed
 ---
 Nothing about plants is stored except removals: placement is a pure function of the seed (and terrain edits).
 
-**Grass (src/engine/foliage.*).** `ScatterGrass(field, meshData)` runs on the meshing worker for finest-level chunks: tufts are hashed over the chunk's triangles (7 per square metre, `kGrassPerSquareMetre`; 3 variants) and kept where grass is the dominant material, the ground is open to the sky, the slope is gentle and it is above sea level. No grass in the cells of placed parts (`Grass_SetBlockers`). An instance is 8 floats, packed to 16 bytes for the GPU. Drawn per chunk with `Foliage_Draw` under the `grass` HotShader (grass.vs + grass.fs), faded out by 100 m (`kGrassDrawDistance`, bench flag `--grass-dist`). Digging re-meshes the chunk and the grass there is gone. Grass casts no shadow (a ruling: `lighting.sun-shadows`). `foliageEnabled` (bench `--no-foliage`) turns foliage drawing off.
+**Grass (src/engine/foliage.*).** `ScatterGrass(field, meshData)` runs on the meshing worker for finest-level chunks: tufts are hashed over the chunk's triangles (7 per square metre, `kGrassPerSquareMetre`; 3 variants) and kept where grass is the dominant material, the ground is open to the sky, the slope is gentle and it is above sea level. No grass in the cells of placed parts (`Grass_SetBlockers`). The blockers are kept whole-body: `SyncGrassBlockers` (src/engine/world.cpp, called from `Planetoid::draw` when the profile has foliage) runs only on frames where some plot has non-empty `changedCells`, then rebuilds the whole `GrassBlockers` snapshot from scratch (every cell of every plot into `g.cells`, `PartBlocksSky` per cell) and `Grass_SetBlockers` replaces it. Cost is O(all of the body's part cells) per edit frame, not incremental; it then clears `changedCells` and calls `RequestRemesh` per changed plot. The `grass blockers` PROFILE_SCOPE covers it: a prime suspect for edit-frame stalls at part scale (#3564). An instance is 8 floats, packed to 16 bytes for the GPU. Drawn per chunk with `Foliage_Draw` under the `grass` HotShader (grass.vs + grass.fs), faded out by 100 m (`kGrassDrawDistance`, bench flag `--grass-dist`). Digging re-meshes the chunk and the grass there is gone. Grass casts no shadow (a ruling: `lighting.sun-shadows`). `foliageEnabled` (bench `--no-foliage`) turns foliage drawing off.
 
 **Trees, bushes, loose stones (src/engine/trees.*, `TreeSystem` per body).** Independent of the terrain mesh, on a cube-sphere grid of 64 m tiles (`kTreeTileSize`) built on workers from the seed: 4 m cells, a forest field, survivors on grass or dirt on gentle slopes with open air above.
 - Variants: wood species x 4 size classes, then 3 bush kinds x 4, then stones x 4; each variant has 3 seeded forms (`kTreeForms`). Species looks come from `resources/data/trees.txt` (`WoodSpecies_Parse`).
@@ -23,7 +23,7 @@ Nothing about plants is stored except removals: placement is a pure function of 
 - Gameplay: `raycast`, `nearestPlant`, `trunksNear` (trunks are capsules), `remove(id)` (regrows as a sapling after 600 s, full size 1200 s later; removals are saved and sent to clients), `onEdit`/`onEdits` after terrain edits, `addClearing`.
 
 **Wind (src/engine/wind.*): one field for shaders and gameplay.** `Weather_Update` calls `Wind_SetFrame(body, playerLocal, meanLocal, storm, daily, dt)` each frame. Gusts come from a tileable noise texture with a 512 m period, sampled at the position minus the distance the air has travelled.
-- Shaders: `Wind_Bind(shader, renderOrigin, slot)` sets `windOn`, `windOld`, `windTex`, `windOrigin`, `windE1`, `windE2`, `windShift`, `windMean`, `windStorm`, `windPeriod`. `drawScene` binds it on texture slot 10 for the tree depth, tree and grass shaders. grass.vs and trees.vs mirror the CPU formula (`windAt`).
+- Shaders: `Wind_Bind(shader, renderOrigin, slot)` sets `windOn`, `windOld`, `windTex`, `windOrigin`, `windE1`, `windE2`, `windShift`, `windMeanU`, `windAxis1`, `windAxis2`, `windStorm`, `windPeriod`. `drawScene` binds it on texture slot 10 for the tree depth, tree and grass shaders. grass.vs and trees.vs mirror the CPU formula (`windAt`).
 - CPU: `Wind_At(body, local, heightAboveGround = 10 m, withTerrain = true)` in m/s, with a log height profile and terrain exposure; windmills read it (rotationsources.cpp). `Wind_Gust01` for tests and sound.
 
 **Switches.** `RAYLIBGAME_WIND=0` (wind off; unset = on, off only when the first character is `0`), `RAYLIBGAME_WIND_888=0` (older, stronger foliage wind), `RAYLIBGAME_TREE_FORMS=0`, `RAYLIBGAME_TREE_VARIATION=0`, `RAYLIBGAME_TREE_NEAR=<m>`, `RAYLIBGAME_FOLIAGE_AO=0`, `RAYLIBGAME_FOLIAGE_AO_STRENGTH` (default 2).

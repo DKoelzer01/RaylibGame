@@ -5,11 +5,11 @@ kind: contract
 area: progression
 areas: [progression, water]
 topics: [water, pipes, fluids, factory]
-sources: [src/space/waterworks.cpp:Waterworks_Update, src/space/waterworks.h:kWaterPerUnit, src/engine/factory.h:AddWater, src/engine/factory.h:PumpWater, src/engine/factory.h:TankRoom, src/engine/rotationsources.h:kWheelDipArea, src/space/alchemy.cpp:Alchemy_PlanRun, src/space/alchemy.cpp:Alchemy_Update, docs/kb/water/contract-gameplay-queries.md, "decisions.md recorded 2026-11-27", src/engine/fluid.h:FlowAt, "#3004"]
+sources: [src/space/waterworks.cpp:Waterworks_Update, src/space/waterworks.h:kWaterPerUnit, src/engine/factory.h:AddWater, src/engine/factory.h:PumpWater, src/engine/factory.h:TankRoom, src/engine/rotationsources.h:kWheelDipArea, src/space/alchemy.cpp:Alchemy_PlanRun, src/space/alchemy.cpp:Alchemy_Update, docs/kb/water/contract-gameplay-queries.md, "decisions.md recorded 2026-11-27", src/engine/fluid.h:FlowAt, "#3004", "src/space/waterworks.cpp:Waterworks_ScanStats", "#3564"]
 paths: [src/engine/factory.cpp, src/space/waterworks.cpp, src/space/waterworks.h, src/engine/rotationsources.cpp, src/space/alchemy.cpp, src/engine/fluid.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-13 71040693 p3564-edit-cards-966-970
 status: reviewed
 ---
 Water in the world (cells, kinds, flow) is Water's (`water.overview`, `water.contract-gameplay-queries`). Water inside
@@ -24,6 +24,8 @@ fluid cells.
 - One `Fluid::Take(body, intake, want m^3, 2.5 m)` 0.7 m under the pump, default kind (water). Only the **returned**
   volume is used: `Factory::Drain` removes that many "water" units from the pump, `Factory::AddWater` gets litres
   (m^3 x 1000), and each outlet gets an equal `Fluid::Pour` (m^3).
+- **The scan runs before the pump check:** the per-part loop (`Plot::Footprint` plus a cell-map insert for every `Pipe`/`Outlet` part, `Factory::TakesWater` for every other part) runs for every plot of every planetoid before `if (pumps.empty()) continue;` — a world with no pumps still pays O(total parts) per pass. The per-pump flood fill is capped by the `seen.size() < 20000` bound in its BFS loop.
+- **No version gate, and instrumented (#3564):** `Waterworks_Update` (`src/space/waterworks.cpp`) is called every sim step (`src/space/main.cpp`) and returns until its internal accumulator reaches 0.5 s. Unlike `RotationSources_Update` (rebuilds a plot only when its `version` changed) and `Factory::Sync` (resends a plot's layout only when its `version` or formed hash changed), every pass re-scans every plot of every planetoid even when nothing changed. Each plot's scan is wrapped in a profile zone named "waterworks scan", and `Waterworks_ScanStats().waterworksPartsScanned` (`src/space/waterworks.h`) counts every part the scan looks at; it only grows and the reader zeroes it (main thread).
 
 **Units.** Factory tanks: litres (`kWaterTank` 4000, `kBucketLitres` 1000, both in `factory.cpp`). Fluid calls: m^3,
 body-local positions.

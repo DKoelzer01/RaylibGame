@@ -12,8 +12,14 @@ export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 # (#2706) builds hold one of deweyserver's machine-wide compile slots (/compile-slots, tools/ci/compile_slot.sh) when mounted
 CSLOT=""; [ -f /compile-slots/compile_slot.sh ] && CSLOT="bash /compile-slots/compile_slot.sh --"
 # KIND plain (scripts, static checks: no $GAME/$TESTS in the command) needs no game build
+# (#4612) cached-build shortcut only for commands that run no game: a unit-kind job whose test command also runs
+# $GAME --scenario needs the game built from this checkout, so it takes the full build_linux.sh path (re-runs cmake configure)
+skip_fast_build() {
+  { [ "$KIND" = unit ] || [ "$KIND" = testwrite ]; } && [ -f "$OUT/build/CMakeCache.txt" ] \
+    && ! printf '%s' "$TEST_CMD" | grep -qE 'GAME|--scenario'
+}
 if [ "$KIND" = plain ]; then : > /run/build-last.log; rc=0
-elif { [ "$KIND" = unit ] || [ "$KIND" = testwrite ]; } && [ -f "$OUT/build/CMakeCache.txt" ]; then
+elif skip_fast_build; then
   # unit tests need only game_tests (the game's libraries, not the game program); cmake re-configures by itself
   : > /run/build-last.log; rc=0
 else $CSLOT bash tools/build_linux.sh --inside --no-gns --out "$OUT" --jobs "$JOBS" > /run/build-last.log 2>&1; rc=$?; fi

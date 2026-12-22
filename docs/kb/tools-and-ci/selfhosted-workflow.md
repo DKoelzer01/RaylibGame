@@ -8,13 +8,14 @@ sources: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci
 paths: [.github/workflows/selfhosted.yml, tools/ci/selfhosted_env.sh, tools/ci/gpu_changes.sh]
 confidence: code-verified
 supersedes: [tools-and-ci.gotcha-dispatch-cancels-run, tools-and-ci.gotcha-repeat-run-verdict]
-verified: 2026-12-12 2bb2ac99 kb-tools-ci-cards-inv
+verified: 2026-12-22 bc98a9e3 kb-cards-1222 (coordinator-22)
 status: draft
 ---
 **Triggers:** a push to `develop`, the crons `0 5 * * *` (the nightly) and `0 5 * * 4` (the weekly run, Thursday
 05:00 UTC, #3902), and `workflow_dispatch` with inputs `ref`, `tier` (auto, affected, batch, scheduled, full),
-`regression` (none, headless), `regression_sets`, `fluid_pressure`, `extra_scenarios`, `perf` (the weekly run does),
-`drawing` (the weekly run does), `pose` (the weekly run does), `force`. Every job is skipped unless the repository
+`regression` (none, headless), `regression_sets`, `fluid_pressure`, `extra_scenarios`, `perf` (on demand only, any
+tier, #3568), `gpu_state` (the GPU state sampler, on demand only), `drawing` (the weekly run does), `pose` (the weekly
+run does), `planted` (the weekly run does), `force`. Every job is skipped unless the repository
 variable `SELF_HOSTED_ENABLED` is `true`. The branch built is `REF`: the `ref` input, else the integration branch for
 a schedule (`vars.INTEGRATION_BRANCH`, default `staging`), else the branch the run started on.
 
@@ -25,17 +26,18 @@ a schedule (`vars.INTEGRATION_BRANCH`, default `staging`), else the branch the r
    tarball artifact `raylibgame-server-linux-x86_64`. Skipped in the affected tier.
 3. `linux-gpu` (90 min in the affected tier, 210 otherwise, #3408; needs `plan` + `package`, the server GPU, runs with
    `linux-cpu`): LFS models (`tools/ci/lfs_models.sh`), paths and slot (`tools/ci/selfhosted_env.sh`),
-   `tools/ci/gpu_changes.sh`, an incremental build, the run folder (the `nvidia-smi` sampler), then: the GPU bit-exact
+   `tools/ci/gpu_changes.sh`, an incremental build, the run folder (the `nvidia-smi` sampler, only with `gpu_state=true`), then: the GPU bit-exact
    check (`--seed 42 --bench 3 --test-terrain-gpu`, only when `gpu_changes.sh` says so); fluid parity with the
-   pressure pass (the batch and full tiers, gated on `gpu_changes.sh`, informational); GPU fluid scenarios
-   (`tag:fluid`, full tier only, `gpu_changes.sh` gate); drawing scenarios (`RAYLIBGAME_SCENARIO_PICTURES: only`: the
+   pressure pass (the batch and full tiers, gated on `gpu_changes.sh`, informational); the GPU fluid scenarios step is
+   gone (#3993, part of #3987; its leftover log references in the file are inert,
+   `tools-and-ci.gotcha-gpu-fluid-step-leftovers`); drawing scenarios (`RAYLIBGAME_SCENARIO_PICTURES: only`: the
    affected ones on a PR's run, the cpu job's whole selection outside it only on the weekly cron or `drawing=1`,
    #3902); the affected tier with `AFFECTED != ALL` takes the path-mapped list, every other run the full
    `tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net` list;
-   then "Failures, known or NEW" (`tools-and-ci.failure-marking`), the GPU sample summary,
+   then "Failures, known or NEW" (`tools-and-ci.failure-marking`), the GPU sample summary (`gpu_state=true` only),
    `tools/ci/save_summary.sh gpu`, the artifact `selfhosted-gpu-results`.
 4. `linux-cpu` (270 min in the full tier, 180 otherwise; needs `plan` + `package`, the PC runner's CPU): LFS models,
-   paths and slot, an incremental build, the run folder (sampler), the erosion bake warm-up (`world/stones-per-biome`)
+   paths and slot, an incremental build, the run folder (sampler with `gpu_state=true`), the erosion bake warm-up (`world/stones-per-biome`)
    and the GL context check; the scenarios, either "Affected scenarios only" or "parts 1 and 2 at the same time"
    (part 1 `tag:fluid,tag:frames,tag:factory`; part 2 `tag:craft,tag:skills,tag:world,tag:caves,tag:combat,
    tag:creatures,tag:audio,tag:net`, `RAYLIBGAME_SCENARIO_GPU_FLUID: skip`); pose twins (`tag:pose`, full tier and
@@ -43,11 +45,12 @@ a schedule (`vars.INTEGRATION_BRANCH`, default `staging`), else the branch the r
    `tag:worldgen` only on a scheduled Thursday run, #2694); extra scenarios when asked; `tools/test_server.sh` and
    `tools/test_join.sh` when the plan says `server=true`; the server soak (`tools/test_server_soak.sh`: its step says
    "nightly only" but its `if` is any full-tier run, not just the cron, #2735); then "Failures, known or NEW", the
-   GPU sample summary, `tools/ci/save_summary.sh cpu`, the artifact `selfhosted-test-results`.
-5. `perf` (240 min, needs `plan`, `package`, `linux-cpu` and `linux-gpu`: it shares the GPU lock, #3408; full tier and
-   the Thursday cron or `perf=1`): LFS models, paths and slot, an incremental build, the run folder, the bake warm-up;
-   the report-only perf budgets (`tag:budget` 3 times under an exclusive GPU lock, `PERF_BUDGETS_ENFORCE=0`), the GPU
-   sample summary, the artifact `selfhosted-perf-results`.
+   GPU sample summary (`gpu_state=true` only), `tools/ci/save_summary.sh cpu`, the artifact `selfhosted-test-results`.
+5. `perf` (240 min, needs `plan`, `package`, `linux-cpu` and `linux-gpu`: it shares the GPU lock, #3408; only a dispatch
+   with `perf=true`, any tier, #3568; it always sets `GPU_STATE=1`): LFS models, paths and slot, an incremental build,
+   the run folder (sampler), the bake warm-up; the report-only perf budgets (`tag:budget` 3 times under an exclusive
+   GPU lock, `PERF_BUDGETS_ENFORCE=0`; the limits file by GPU vendor, see `tools-and-ci.switch-perf-budgets-enforce`),
+   the GPU sample summary, the artifact `selfhosted-perf-results`.
 6. `regression` (90 min per shard, needs `plan`, `package`, `linux-cpu` and `perf`, `!cancelled()`): 4 shards of
    `tools/regression.sh --only headless` (`tools-and-ci.regression-split`); the weekly Thursday cron or
    `regression=headless` only; `regression_sets` takes `planet`, `eroded`, `multiplayer`.
@@ -58,18 +61,18 @@ a schedule (`vars.INTEGRATION_BRANCH`, default `staging`), else the branch the r
 (each scenario step has a 60 min limit): they report. The "Failures, known or NEW" step fails the job on a NEW failure. The build and the GPU check fail the job
 themselves. A green GPU job with amber steps means known failures only.
 
-**Environment the workflow sets for scenarios:** `RAYLIBGAME_SCENARIO_NO_RENDER` (0 for both crons, 1 otherwise, :104),
+**Environment the workflow sets for scenarios:** `RAYLIBGAME_SCENARIO_NO_RENDER` (1 for every run, both crons included),
 `RAYLIBGAME_SCENARIO_SKIP_FILE` (outside the full tier), `RAYLIBGAME_BAKE_MUST_HIT=1`, `RAYLIBGAME_TIMING_GATES=0`,
-`RAYLIBGAME_FLUID_PRESSURE`. Each has a switch card.
+`RAYLIBGAME_FLUID_PRESSURE`. Each has a switch card. The load gate's cap is `WAIT_LOAD_S` (s).
 
 **Gotcha: a second dispatch cancels the first (#2117).** The `concurrency` group is the workflow, the branch built and
-a class (:91-93): class `full` = a push to develop, `tier=full`, or the nightly cron (:92); `timed` = any schedule run that
-is not the nightly - the weekly cron, #3902 - or `tier=scheduled` (:93); else `run`. In class `run` (a PR's
-evidence, manual batches) the newest dispatch on a branch cancels the older one, queued or running; class `full`
-(nightly, push to develop, `tier=full`) is cancelled only by a newer full run; `tier=scheduled` never. On Thursday the
-nightly ("full" group) and the weekly run ("timed" group) run in parallel and the weekly is never cancelled:
-`cancel-in-progress` (:94) is false for a non-nightly schedule and for `tier=scheduled`.
-Push all fixes, look for a run in progress (`ci_summary(branch=...)`), then dispatch once.
+a class (the concurrency block), plus its cron for a schedule run: class `full` = a push to develop,
+`tier=full`, or the nightly cron; `timed` = any other schedule run - the weekly cron, #3902 - or
+`tier=scheduled`; else `run`. Every schedule run's group carries its cron, which no push or dispatch shares;
+`cancel-in-progress` is false for schedule runs and `tier=scheduled`: a nightly is never cancelled. In class `run`
+(a PR's evidence, manual batches) the newest dispatch on a branch cancels the older one, queued or running; class
+`full` (push, `tier=full`) is cancelled only by a newer full run. On Thursday the nightly and the weekly
+run in parallel. Push all fixes, look for a run in progress (`ci_summary(branch=...)`), then dispatch once.
 
 **Gotcha: re-dispatching the same commit repeats the verdict (#2706).** In the affected tier `ci_plan.sh` finds a
 finished run on the commit, sets `skip=true` and repeats its result; after a red one the `plan` job fails with
@@ -84,4 +87,4 @@ the job themselves, the regression input description "(the nightly does)" (:34: 
 Do not: add `pull_request` (`tools-and-ci.invariant-no-pr-trigger-on-runner`); reorder or reword the four
 `--scenario tag:` lists without static check 5 in mind (`tools-and-ci.invariant-scenario-one-runner-step`).
 
-**Two more scenario steps (#3408, #3537; added 2026-12-12).** "GPU fluid scenarios" runs the GPU twins of fluid scenarios on the server GPU (the cpu job sets `RAYLIBGAME_SCENARIO_GPU_FLUID: skip`; the step fails with "the listing found none" when its list is empty). "Drawing scenarios" runs with `RAYLIBGAME_SCENARIO_PICTURES: only`: the scenarios that need to draw, which a runner that cannot draw (the PC runner, WSL D3D12, sets `skip`) leaves out. A new fluid or drawing scenario must be tagged so that exactly one of these steps picks it up; check 5 of `tools/ci/static_checks.sh` covers the tag lists.
+**Two more scenario steps (#3408, #3537; added 2026-12-12).** The "GPU fluid scenarios" step is gone (#3993, part of #3987): its leftover log references in selfhosted.yml (the `rm -f` cleanup list, the mark_failures.sh arguments, the artifact upload paths) are inert, the cpu job still sets `RAYLIBGAME_SCENARIO_GPU_FLUID: skip` (#3537) and the `-cpu` twins of those scenarios still run (`tools-and-ci.gotcha-gpu-fluid-step-leftovers`). "Drawing scenarios" runs with `RAYLIBGAME_SCENARIO_PICTURES: only`: the scenarios that need to draw, which a runner that cannot draw (the PC runner, WSL D3D12, sets `skip`) leaves out. A new fluid or drawing scenario must be tagged so that exactly one of these steps picks it up; check 5 of `tools/ci/static_checks.sh` covers the tag lists.

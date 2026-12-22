@@ -36,7 +36,9 @@ with `machine-guard-classify.ps1:Get-MachineGuardKind` and refuses (exit 2, with
 input or find `slot.sh`, the command runs.
 
 **Two copies.** When the user-level runner `~/.claude/hooks/rg-run-current.ps1` exists, the project copy stands down
-and the runner runs staging's current guard instead (`tools-and-ci.hooks-user-level-runner`).
+and the runner runs staging's current guard instead (`tools-and-ci.hooks-user-level-runner`). The project-settings
+PreToolUse entry for Bash and PowerShell is removed (#3742); where the installer has run, the guard runs only
+through the runner.
 
 **Gotcha (#2862): exited processes read as running.** The process query still returns a `game.exe` that has exited
 while a parent shell or a waiting script holds a handle to it; the guard once refused with "another run is going" when

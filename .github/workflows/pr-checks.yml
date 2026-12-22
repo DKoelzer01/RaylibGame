@@ -8,14 +8,20 @@ on:
     branches: [staging, develop, main]
   push:
     branches: [staging, develop]
+  # Until 2026-12-24 11:00 CST pull requests into staging skip the Windows job (see "Windows on this run?" below); pushes to staging and
+  # this nightly (static + Windows only, the default branch = staging) cover it. It keeps running after that date.
+  schedule:
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # The nightly has its own group: it must not cancel, or be cancelled by, a push run on the same ref.
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.ref }}
+  # Only a newer pull request run cancels an older one: a running push run finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # w64devkit = the shipping Windows toolchain (the user's C:/raylib/w64devkit is 2.0.0, GCC 14.2.0).
@@ -37,6 +43,7 @@ jobs:
       pull-requests: read # check 7 (#2009)
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      windows_off: ${{ steps.windows.outputs.windows_off }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,6 +79,20 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "build jobs: $code"
+      # Temporary: the hosted Windows job comes off pull requests into staging until 2026-12-24 11:00 CST (epoch 1798131600), then comes
+      # back by itself (new runs only). Anything unexpected leaves windows_off=false, so Windows runs.
+      - name: Windows on this run? (pull requests into staging skip it until 2026-12-24 11:00 CST)
+        id: windows
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          off=false
+          now="$(date +%s)" || now=""
+          if [ "$EVENT" = pull_request ] && [ "$BASE_REF" = staging ] && [[ "$now" =~ ^[0-9]+$ ]] && [ "$now" -lt 1798131600 ]; then off=true; fi
+          echo "windows_off=$off" >> "$GITHUB_OUTPUT"
+          echo "windows_off: $off"
+          if [ "$off" = true ]; then echo "Windows build + unit tests skipped on this pull request into staging (until 2026-12-24 11:00 CST); it runs on the push to staging and nightly." >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Static checks (NetMsg ids, kNetProtocol, kErosionBakeVersion, gh project)
         env:
           BASE: ${{ steps.base.outputs.base }}
@@ -82,7 +103,7 @@ jobs:
   windows:
     name: Windows build + unit tests (w64devkit)
     needs: static
-    if: ${{ !cancelled() && needs.static.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.static.outputs.code == 'true' && needs.static.outputs.windows_off != 'true' }}
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -185,8 +206,15 @@ jobs:
         with:
           path: ${{ runner.temp }}/ci/ccache
           key: ccache-windows-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 # from the repo root: some tests read resources/
+        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+      - name: Known failing unit tests (report only, #5092)
+        continue-on-error: true
+        run: |
+          only=$(bash tools/ci/gtest_filter.sh --only)
+          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
+          ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$only"
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game.exe
@@ -194,7 +222,7 @@ jobs:
   linux:
     name: Linux build + unit tests (headless server, GNS)
     needs: static
-    if: ${{ !cancelled() && needs.static.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.static.outputs.code == 'true' && github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -264,8 +292,15 @@ jobs:
         with:
           path: ${{ env.CI_ROOT }}/ccache
           key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
+      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests --gtest_brief=1 # from the repo root: some tests read resources/
+        run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
+      - name: Known failing unit tests (report only, #5092)
+        continue-on-error: true
+        run: |
+          only=$(bash tools/ci/gtest_filter.sh --only)
+          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
+          ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$only"
       - name: Crash entries in log.txt (#1526, #1527)
         timeout-minutes: 3
         run: bash tools/test_crash_log.sh build/ci/bin/game
@@ -333,17 +368,35 @@ jobs:
           retention-days: 5
 
   ok:
-    name: CI ok
+    # The nightly runs only part of the jobs, so it must not look like a full "CI ok" on staging's commit.
+    name: ${{ github.event_name == 'schedule' && 'CI ok (nightly)' || 'CI ok' }}
     needs: [static, windows, linux, nogl-scenarios]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: All checks passed (skipped = docs-only change)
+      - name: All checks passed (a skip passes only where expected)
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          EVENT: ${{ github.event_name }}
+          CODE: ${{ needs.static.outputs.code }}
+          WINDOWS_OFF: ${{ needs.static.outputs.windows_off }}
+          STATIC: ${{ needs.static.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          LINUX: ${{ needs.linux.result }}
+          NOGL: ${{ needs.nogl-scenarios.result }}
         run: |
-          echo "results: $RESULTS"
-          for r in $RESULTS; do
-            case "$r" in success|skipped) ;; *) echo "a check did not pass ($r)"; exit 1 ;; esac
-          done
+          echo "event=$EVENT code=$CODE windows_off=$WINDOWS_OFF static=$STATIC windows=$WINDOWS linux=$LINUX nogl=$NOGL"
+          fail=0
+          check() { # name result skip-expected
+            if [ "$2" = success ]; then return; fi
+            if [ "$2" = skipped ] && [ "$3" = 1 ]; then return; fi
+            echo "$1 did not pass ($2)"; fail=1
+          }
+          docs=0; if [ "$CODE" = false ]; then docs=1; fi
+          win=$docs; if [ "$WINDOWS_OFF" = true ]; then win=1; fi
+          rest=$docs; if [ "$EVENT" = schedule ]; then rest=1; fi
+          check static "$STATIC" 0
+          check windows "$WINDOWS" "$win"
+          check linux "$LINUX" "$rest"
+          check nogl-scenarios "$NOGL" "$rest"
+          exit "$fail"

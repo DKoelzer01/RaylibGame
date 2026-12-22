@@ -300,6 +300,98 @@ TEST(RbmConvert, SynthDeterministic) {
     EXPECT_EQ(toks->strs.size(), 512u);
 }
 
+// A minimal granite file: one layer, no tokenizer, head_count_kv as an array, plus the optional scale keys.
+// `hckvValues` are the per-layer head counts; they must all be equal or the conversion is rejected.
+static std::vector<uint8_t> GraniteGguf(const std::vector<int64_t>& hckvValues) {
+    SynthWriter w;
+    uint64_t state = 11;
+    std::vector<SynthTensor> tensors;
+    AddTensor(&tensors, "blk.0.ffn_gate.weight", kF32, 64, 8);   // dims[1] = 8 stands in for a feed_forward_length
+
+    w.bytes.insert(w.bytes.end(), {'G', 'G', 'U', 'F'});
+    w.u32(3);
+    w.u64(tensors.size());
+    const size_t kvCountPos = w.bytes.size();
+    w.u64(0);   // the kv count, patched once every entry below has been written
+
+    uint64_t kvCount = 0;
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvString(x, "general.architecture", "granite"); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "granite.block_count", 1); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "granite.embedding_length", 64); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvU32(x, "granite.attention.head_count", 4); });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) {   // per-layer kv head counts, one i32 each
+        x->str("granite.attention.head_count_kv");
+        x->u32(kArray);
+        x->u32(kI32);
+        x->u64(hckvValues.size());
+        for (int64_t v : hckvValues) x->u32(static_cast<uint32_t>(static_cast<uint64_t>(v)));
+    });
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvF32Bits(x, "granite.attention.scale", 0x3C800000u); });   // 0.015625
+    kvCount += WriteKv(&w, [&](SynthWriter* x) { WriteKvF32Bits(x, "granite.embedding_scale", 0x41400000u); });   // 12.0
+    for (int i = 0; i < 8; ++i) w.bytes[kvCountPos + i] = static_cast<uint8_t>((kvCount >> (8 * i)) & 0xFF);
+
+    std::vector<uint8_t> data;
+    SynthWriter dataWriter;
+    for (SynthTensor& t : tensors) {
+        t.offset = static_cast<uint64_t>(dataWriter.bytes.size());
+        WriteTensor(&dataWriter, &state, t);
+    }
+    data.swap(dataWriter.bytes);
+
+    SynthWriter info;
+    for (const SynthTensor& t : tensors) {
+        info.str(t.name);
+        info.u32(t.nDims);
+        info.u64(t.dims[0]);
+        info.u64(t.dims[1]);
+        info.u32(t.type);
+        info.u64(t.offset);
+    }
+    w.bytes.insert(w.bytes.end(), info.bytes.begin(), info.bytes.end());
+    w.pad32();  // tensor data must start on a 32-byte boundary
+    w.bytes.insert(w.bytes.end(), data.begin(), data.end());
+    return w.bytes;
+}
+
+TEST(RbmConvert, GraniteWhitelistKvArray) {
+    const std::vector<uint8_t> gguf = GraniteGguf({2, 2});
+    std::vector<uint8_t> rbm;
+    std::string err;
+    ASSERT_TRUE(Rbm_ConvertGguf(gguf.data(), gguf.size(), &rbm, &err)) << err;
+
+    RbmFile f;
+    ASSERT_TRUE(Rbm_Parse(rbm.data(), rbm.size(), false, &f, &err)) << err;
+
+    const RbmMeta* hckv = nullptr;
+    for (const RbmMeta& m : f.meta) {
+        if (m.key == "granite.attention.head_count_kv") hckv = &m;
+    }
+    ASSERT_NE(hckv, nullptr);
+    EXPECT_EQ(hckv->kind, kRbmMetaU64);
+    EXPECT_EQ(hckv->u, 2u);
+
+    auto f64Of = [](const RbmFile& g, const char* key) -> double {
+        for (const RbmMeta& m : g.meta) {
+            if (m.key == key) {
+                EXPECT_EQ(m.kind, kRbmMetaF64);
+                double d = 0;
+                std::memcpy(&d, &m.u, sizeof(d));
+                return d;
+            }
+        }
+        return 0.0;
+    };
+    EXPECT_DOUBLE_EQ(f64Of(f, "granite.attention.scale"), 0.015625);
+    EXPECT_DOUBLE_EQ(f64Of(f, "granite.embedding_scale"), 12.0);
+
+    // Layers disagreeing on head_count_kv is rejected, and the message names the key.
+    const std::vector<uint8_t> bad = GraniteGguf({2, 3});
+    std::vector<uint8_t> rbm2;
+    std::string err2;
+    EXPECT_FALSE(Rbm_ConvertGguf(bad.data(), bad.size(), &rbm2, &err2));
+    EXPECT_NE(err2.find("head_count_kv"), std::string::npos) << err2;
+}
+
 TEST(RbmConvert, RejectsUnsupportedType) {
     // Patch the type of "token_embd.weight" to 2 (Q4_0), which is unsupported.
     std::vector<uint8_t> gguf = Synth_Gguf(3);

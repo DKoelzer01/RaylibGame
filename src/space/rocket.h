@@ -36,6 +36,7 @@ struct RocketStats {
     float airCapacity = 0;                // minutes of air the cockpits (10) and cabins (30) hold
     int seats = 0;                        // a cockpit 1, a cabin 4
     float twr = 0, deltaV = 0, deltaVNeeded = 0;
+    std::vector<float> stageDeltaV; // m/s per stage, bottom stage first; KSP-style, stages above assumed dropped (#1012)
     bool ready = false;
     std::vector<std::string> missing;
 };

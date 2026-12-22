@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "plots.h"
+#include "scene.h"
+#include "worldtypes.h"
 
 namespace {
 
@@ -75,9 +77,10 @@ std::vector<int> ConnectedParts(const Plot& pl, int anchor, std::initializer_lis
 
 static std::vector<Contraption> gContraptions; // (#3839) the registered bodies, in assembly order
 
-bool Contraption_Assemble(Plot& pl, int anchor, std::initializer_list<int> axes, Contraption& out) {
+bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, std::initializer_list<int> axes, Contraption& out) {
     out = Contraption();
     out.plotId = pl.id;
+    out.netId = netId;
     out.anchor = anchor;
     out.parts = ConnectedParts(pl, anchor, axes); // the c1 function above: never redefine it here
     out.assembled = !out.parts.empty();
@@ -93,7 +96,7 @@ bool Contraption_Disassemble(Plot& pl, Contraption& c) {
     (void)pl; // the parts never leave the grid in C1; the plot comes back when bodies move (C1d)
     bool found = false;
     for (size_t i = 0; i < gContraptions.size(); ++i)
-        if (gContraptions[i].plotId == c.plotId && gContraptions[i].anchor == c.anchor) {
+        if (gContraptions[i].netId == c.netId && gContraptions[i].plotId == c.plotId && gContraptions[i].anchor == c.anchor) {
             gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i);
             found = true;
             break;
@@ -105,13 +108,13 @@ bool Contraption_Disassemble(Plot& pl, Contraption& c) {
 
 const std::vector<Contraption>& Contraption_All() { return gContraptions; }
 
-void Contraption_Update(Plot& pl, float dt) {
+void Contraption_Update(Plot& pl, uint64_t netId, float dt) {
     // (#3839 C1d) Advance this plot's bodies: a piston extends at kPistonSpeedM when powered and
     // retracts twice as fast when not; a dead anchor releases the body. Disassemble erases entry i,
     // so continue without ++i.
     for (size_t i = 0; i < gContraptions.size();) {
         Contraption& c = gContraptions[i];
-        if (c.plotId != pl.id) { ++i; continue; }
+        if (c.netId != netId || c.plotId != pl.id) { ++i; continue; }
         const bool alive = c.anchor >= 0 && c.anchor < (int)pl.parts.size()
             && pl.parts[c.anchor].type != PartType::Count;
         if (!alive) { Contraption_Disassemble(pl, c); continue; }
@@ -125,14 +128,38 @@ void Contraption_Update(Plot& pl, float dt) {
     }
 }
 
+void Contraption_UpdateWorld(Scene& world, float dt) {
+    for (auto& obj : world.objects) {
+        auto* p = dynamic_cast<Planetoid*>(obj.get());
+        if (!p || !p->plots) continue;
+        for (auto& pl : p->plots->plots) if (pl) Contraption_Update(*pl, p->netId, dt);
+    }
+}
+
+static void Contraption_SaveLine(FILE* f, const Contraption& c) {
+    fprintf(f, "contraption %llu %u %d %d %d %.6f %d", (unsigned long long)c.netId, c.plotId, c.anchor, c.axis, c.dir, c.extension, (int)c.parts.size());
+    for (int p : c.parts) fprintf(f, " %d", p);
+    fprintf(f, "\n");
+}
+
 void Contraption_Save(FILE* f) {
     // (#3839 C1d) One line per registered body; the save-file wiring comes with C1e.
-    for (const Contraption& c : gContraptions) {
-        fprintf(f, "contraption %u %d %d %d %.6f %d", c.plotId, c.anchor, c.axis, c.dir,
-                c.extension, (int)c.parts.size());
-        for (int p : c.parts) fprintf(f, " %d", p);
-        fprintf(f, "\n");
-    }
+    for (const Contraption& c : gContraptions) Contraption_SaveLine(f, c);
+}
+
+// (#3839 C1e) Plot ids are per-PlotSet counters: two bodies can share one id (a known C1 limit).
+static bool BodyInSet(const PlotSet& set, const Contraption& c) {
+    for (const auto& p : set.plots) if (p->id == c.plotId) return true;
+    return false;
+}
+static bool OwnedBy(const PlotSet& set, const Contraption& c, uint64_t bodyNetId) { return bodyNetId != 0 ? c.netId == bodyNetId : BodyInSet(set, c); }
+int Contraption_CountFor(const PlotSet& set, uint64_t bodyNetId) {
+    int n = 0;
+    for (const Contraption& c : gContraptions) if (OwnedBy(set, c, bodyNetId)) ++n;
+    return n;
+}
+void Contraption_SaveFor(const PlotSet& set, FILE* f, uint64_t bodyNetId) {
+    for (const Contraption& c : gContraptions) if (OwnedBy(set, c, bodyNetId)) Contraption_SaveLine(f, c);
 }
 
 bool Contraption_LoadLine(const std::string& line) {
@@ -143,9 +170,12 @@ bool Contraption_LoadLine(const std::string& line) {
     if (!(is >> tag) || tag != "contraption") return false;
     Contraption c;
     unsigned pid = 0;
+    unsigned long long nid = 0;
     int n = 0;
-    if (!(is >> pid >> c.anchor >> c.axis >> c.dir >> c.extension >> n)) return false;
+    if (!(is >> nid >> pid >> c.anchor >> c.axis >> c.dir >> c.extension >> n)) return false;
     if (n < 0 || n > 4096) return false;
+    if (c.dir != 1 && c.dir != -1) return false; // an old-format line must not parse
+    c.netId = nid;
     c.plotId = pid;
     c.parts.assign((size_t)n, 0);
     for (int i = 0; i < n; ++i) if (!(is >> c.parts[(size_t)i])) return false;
@@ -155,6 +185,7 @@ bool Contraption_LoadLine(const std::string& line) {
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <memory>
 #include <string>
 #include "unit_helpers.h"
 
@@ -168,7 +199,7 @@ std::string PartsStr(const std::vector<int>& v) {
 } // namespace
 
 // (#3839) gContraptions is one process-wide registry, so a test that leaves a body behind breaks the
-// next one. Every test clears it first and last; Disassemble needs no plot, only a matching id/anchor.
+// next one. Every test clears it first and last; Disassemble needs no plot, only a matching netId, plotId, anchor.
 static void ClearContraptionRegistry() {
     while (!Contraption_All().empty()) {
         Contraption c = Contraption_All()[0];
@@ -213,7 +244,7 @@ TEST(Contraption, AssembleRegistersTheBodyAndDisassembleClearsIt) {
     EXPECT_EQ(Contraption_All().size(), 0u);
 
     Contraption c;
-    EXPECT_TRUE(Contraption_Assemble(pl, 0, { 1 }, c)) << PartsStr(c.parts);
+    EXPECT_TRUE(Contraption_Assemble(pl, 0, 0, { 1 }, c)) << PartsStr(c.parts);
     EXPECT_EQ(c.plotId, 7u);
     EXPECT_EQ(c.anchor, 0);
     EXPECT_EQ(c.parts, (std::vector<int>{ 0, 1 })) << PartsStr(c.parts);
@@ -223,7 +254,7 @@ TEST(Contraption, AssembleRegistersTheBodyAndDisassembleClearsIt) {
     // a dead anchor gathers nothing
     EXPECT_TRUE(pl.remove(1));
     Contraption dead;
-    EXPECT_FALSE(Contraption_Assemble(pl, 1, { 1 }, dead));
+    EXPECT_FALSE(Contraption_Assemble(pl, 0, 1, { 1 }, dead));
     EXPECT_FALSE(dead.assembled);
     EXPECT_TRUE(dead.parts.empty());
     EXPECT_EQ(Contraption_All().size(), 1u);
@@ -235,7 +266,7 @@ TEST(Contraption, AssembleRegistersTheBodyAndDisassembleClearsIt) {
     EXPECT_FALSE(Contraption_Disassemble(pl, c)) << "already gone";
 
     // the stubs are inert
-    Contraption_Update(pl, 0.5f);
+    Contraption_Update(pl, 0, 0.5f);
     FILE* f = tmpfile();
     ASSERT_NE(f, nullptr);
     Contraption_Save(f);
@@ -257,7 +288,7 @@ TEST(Contraption, AssembleThenDisassembleReturnsTheSameIndices) {
     EXPECT_EQ(pl.place({ PartType::Cube, { 0, -1, 0 }, 0, 0 }), 2);
 
     Contraption a;
-    ASSERT_TRUE(Contraption_Assemble(pl, 0, { 0, 1 }, a)) << PartsStr(a.parts);
+    ASSERT_TRUE(Contraption_Assemble(pl, 0, 0, { 0, 1 }, a)) << PartsStr(a.parts);
     const std::vector<int> first = a.parts;
     EXPECT_EQ(first, (std::vector<int>{ 0, 1, 2 })) << PartsStr(first);
 
@@ -269,13 +300,13 @@ TEST(Contraption, AssembleThenDisassembleReturnsTheSameIndices) {
 
     // the second gather returns the same indices
     Contraption b;
-    ASSERT_TRUE(Contraption_Assemble(pl, 0, { 0, 1 }, b));
+    ASSERT_TRUE(Contraption_Assemble(pl, 0, 0, { 0, 1 }, b));
     EXPECT_EQ(b.parts, first) << PartsStr(b.parts);
 
     // remove one carried part: the next gather drops it
     EXPECT_TRUE(pl.remove(2));
     Contraption d;
-    ASSERT_TRUE(Contraption_Assemble(pl, 0, { 0, 1 }, d));
+    ASSERT_TRUE(Contraption_Assemble(pl, 0, 0, { 0, 1 }, d));
     EXPECT_EQ(d.parts, (std::vector<int>{ 0, 1 })) << PartsStr(d.parts);
     EXPECT_EQ(pl.partAt({ 1, 0, 0 }), 1);
     ClearContraptionRegistry();
@@ -288,7 +319,7 @@ TEST(Contraption, AssembleRecordsPistonFacingAndPower) {
     EXPECT_EQ(pl.place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
     EXPECT_EQ(pl.place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 }), 2);
     Contraption c;
-    ASSERT_TRUE(Contraption_Assemble(pl, 0, { 2 }, c)) << PartsStr(c.parts);
+    ASSERT_TRUE(Contraption_Assemble(pl, 0, 0, { 2 }, c)) << PartsStr(c.parts);
     EXPECT_EQ(c.parts, (std::vector<int>{ 0, 1 })) << PartsStr(c.parts);
     EXPECT_EQ(c.axis, 2); EXPECT_EQ(c.dir, 1); // orient 0 faces +z
     EXPECT_TRUE(c.powered); // the shaft at (0,0,1) is a rotation part
@@ -306,22 +337,22 @@ TEST(Contraption, UpdateExtendsPoweredPistonRettractsAndReleasesDeadAnchor) {
     EXPECT_EQ(pl.place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
     EXPECT_EQ(pl.place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 }), 1); // rotation neighbour: powered
     Contraption c;
-    ASSERT_TRUE(Contraption_Assemble(pl, 0, { 2 }, c)) << PartsStr(c.parts);
+    ASSERT_TRUE(Contraption_Assemble(pl, 0, 0, { 2 }, c)) << PartsStr(c.parts);
     EXPECT_EQ(c.parts, (std::vector<int>{ 0 })) << "the shaft does not conduct";
-    Contraption_Update(pl, 1.0f);
+    Contraption_Update(pl, 0, 1.0f);
     ASSERT_EQ(Contraption_All().size(), 1u);
     EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 0.5); // kPistonSpeedM * 1 s
-    Contraption_Update(pl, 2.0f);
+    Contraption_Update(pl, 0, 2.0f);
     EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 1.0) << "clamped at kPistonMaxM";
     EXPECT_TRUE(pl.remove(1)); // no rotation neighbour left: retracts
-    Contraption_Update(pl, 0.5f);
+    Contraption_Update(pl, 0, 0.5f);
     EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 0.5);
-    Contraption_Update(pl, 1.0f);
+    Contraption_Update(pl, 0, 1.0f);
     EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 0.0);
-    Contraption_Update(pl, 1.0f);
+    Contraption_Update(pl, 0, 1.0f);
     EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 0.0) << "never below 0";
     EXPECT_TRUE(pl.remove(0)); // dead anchor: the body releases
-    Contraption_Update(pl, 0.5f);
+    Contraption_Update(pl, 0, 0.5f);
     EXPECT_EQ(Contraption_All().size(), 0u);
     ClearContraptionRegistry();
 }
@@ -333,8 +364,8 @@ TEST(Contraption, SaveWritesOneLinePerBodyAndLoadLineRestoresIt) {
     EXPECT_EQ(pl.place({ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 1);
     EXPECT_EQ(pl.place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 }), 2); // powered: extends
     Contraption c;
-    ASSERT_TRUE(Contraption_Assemble(pl, 0, { 0 }, c)) << PartsStr(c.parts);
-    Contraption_Update(pl, 1.0f); // registry entry extends to 0.5 (kPistonSpeedM * 1 s)
+    ASSERT_TRUE(Contraption_Assemble(pl, 0, 0, { 0 }, c)) << PartsStr(c.parts);
+    Contraption_Update(pl, 0, 1.0f); // registry entry extends to 0.5 (kPistonSpeedM * 1 s)
     FILE* f = tmpfile();
     ASSERT_NE(f, nullptr);
     Contraption_Save(f);
@@ -342,12 +373,12 @@ TEST(Contraption, SaveWritesOneLinePerBodyAndLoadLineRestoresIt) {
     rewind(f);
     char buf[256];
     ASSERT_NE(fgets(buf, sizeof buf, f), nullptr);
-    EXPECT_STREQ(buf, "contraption 42 0 2 1 0.500000 2 0 1\n");
+    EXPECT_STREQ(buf, "contraption 0 42 0 2 1 0.500000 2 0 1\n");
     EXPECT_EQ(fgets(buf, sizeof buf, f), nullptr) << "one line per body";
     fclose(f);
     ASSERT_TRUE(Contraption_Disassemble(pl, c));
     ASSERT_EQ(Contraption_All().size(), 0u);
-    EXPECT_TRUE(Contraption_LoadLine("contraption 42 0 2 1 0.500000 2 0 1"));
+    EXPECT_TRUE(Contraption_LoadLine("contraption 0 42 0 2 1 0.500000 2 0 1"));
     ASSERT_EQ(Contraption_All().size(), 1u);
     const Contraption& r = Contraption_All()[0];
     EXPECT_EQ(r.plotId, 42u);
@@ -360,9 +391,138 @@ TEST(Contraption, SaveWritesOneLinePerBodyAndLoadLineRestoresIt) {
     EXPECT_FALSE(Contraption_LoadLine("contraption 42 0 2 1")) << "incomplete";
     EXPECT_FALSE(Contraption_LoadLine("plot 42"));
     EXPECT_FALSE(Contraption_LoadLine(""));
+    EXPECT_FALSE(Contraption_LoadLine("contraption 42 0 2 1 0.500000 2 0 1"));
     Contraption loaded; loaded.plotId = 42; loaded.anchor = 0;
     EXPECT_TRUE(Contraption_Disassemble(pl, loaded));
     EXPECT_EQ(Contraption_All().size(), 0u);
+    ClearContraptionRegistry();
+}
+
+TEST(Contraption, PlotSaveRoundTripKeepsExtension) {
+    ClearContraptionRegistry();
+    auto plot = std::make_unique<Plot>();
+    plot->id = 61; plot->origin = DVec3(0.0, 100.0, 0.0);
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    EXPECT_EQ(plot->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(plot->place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 }), 1);
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*plot, 0, 0, { 2 }, c)) << PartsStr(c.parts);
+    Contraption_Update(*plot, 0, 1.0f);
+    ASSERT_DOUBLE_EQ(Contraption_All()[0].extension, 0.5);
+    PlotSet set;
+    set.plots.push_back(std::move(plot));
+    const char* path = "plot_contraption_test.tmp";
+    FILE* f = fopen(path, "w");
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    fclose(f);
+    ClearContraptionRegistry();
+    PlotSet back;
+    f = fopen(path, "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f)) << "the plots10 section did not load";
+    fclose(f);
+    std::remove(path);
+    ASSERT_EQ(back.plots.size(), 1u);
+    ASSERT_EQ(Contraption_All().size(), 1u) << "no contraption line survived the plot save";
+    const Contraption& r = Contraption_All()[0];
+    EXPECT_EQ(r.plotId, 61u);
+    EXPECT_EQ(r.anchor, 0);
+    EXPECT_EQ(r.axis, 2); EXPECT_EQ(r.dir, 1);
+    EXPECT_DOUBLE_EQ(r.extension, 0.5);
+    EXPECT_EQ(r.parts, (std::vector<int>{ 0 })) << PartsStr(r.parts);
+    EXPECT_FALSE(r.powered);
+    ClearContraptionRegistry();
+}
+
+TEST(Contraption, UpdateWorldStepsBodiesOnLoadedPlanetoids) {
+    ClearContraptionRegistry();
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* b = new Planetoid("snap", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    b->field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    b->plots = std::make_unique<PlotSet>();
+    Plot* pl = b->plots->createAt(7u, { 0.0f, 0.0f, 0.0f });
+    ASSERT_NE(pl, nullptr);
+    EXPECT_EQ(pl->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(pl->place({ PartType::Shaft, { 1, 0, 0 }, 0, 0 }), 1); // powers the piston
+    world.objects.push_back(std::unique_ptr<Object>(b));
+    Contraption c;
+    ASSERT_TRUE(Contraption_Assemble(*pl, 0, 0, { 1 }, c));
+    Contraption_UpdateWorld(world, 0.5f); // powered: extends at kPistonSpeedM
+    EXPECT_NEAR(Contraption_All()[0].extension, 0.25, 1e-12);
+    ClearContraptionRegistry();
+}
+
+TEST(Contraption, SamePlotIdOnTwoBodiesDoesNotCollide) {
+    ClearContraptionRegistry();
+    // Two bodies whose plots share one id: netId joins the registry key, so the bodies stay apart.
+    auto a = std::make_unique<Plot>();
+    auto b = std::make_unique<Plot>();
+    a->id = 9; b->id = 9; // plot ids repeat across bodies
+    EXPECT_EQ(a->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(a->place({ PartType::Cube, { 0, -1, 0 }, 0, 0 }), 1);
+    EXPECT_EQ(b->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+    EXPECT_EQ(b->place({ PartType::Shaft, { 0, 0, 1 }, 0, 0 }), 1); // a rotation neighbour: powered
+    Contraption ca, cb;
+    EXPECT_TRUE(Contraption_Assemble(*a, 501, 0, { 1 }, ca));
+    EXPECT_TRUE(Contraption_Assemble(*b, 502, 0, { 2 }, cb));
+    EXPECT_EQ(Contraption_All().size(), 2u);
+    EXPECT_TRUE(Contraption_Disassemble(*a, ca));
+    ASSERT_EQ(Contraption_All().size(), 1u);
+    EXPECT_EQ(Contraption_All()[0].netId, 502u); // only b's body remains
+    Contraption_Update(*b, 501, 1.0f); // the wrong netId: b's body does not move
+    EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 0.0);
+    Contraption_Update(*b, 502, 1.0f);
+    EXPECT_DOUBLE_EQ(Contraption_All()[0].extension, 0.5);
+    PlotSet setB;
+    setB.plots.push_back(std::move(b));
+    EXPECT_EQ(Contraption_CountFor(setB, 502), 1);
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    Contraption_SaveFor(setB, f, 502);
+    fflush(f);
+    rewind(f);
+    char buf[256];
+    ASSERT_NE(fgets(buf, sizeof buf, f), nullptr);
+    EXPECT_STREQ(buf, "contraption 502 9 0 2 1 0.500000 1 0\n");
+    EXPECT_EQ(fgets(buf, sizeof buf, f), nullptr) << "exactly one line";
+    fclose(f);
+    EXPECT_EQ(Contraption_CountFor(setB, 501), 0);
+    ClearContraptionRegistry();
+}
+
+TEST(PlotSetSave, ContraptionSectionFiltersByBodyNetId) {
+    ClearContraptionRegistry();
+    // Two bodies' plot sets with the same plot id 9: each save carries only its own body's contraption.
+    PlotSet sets[2];
+    const uint64_t ids[2] = { 501, 502 };
+    for (int i = 0; i < 2; ++i) {
+        auto pl = std::make_unique<Plot>();
+        pl->id = 9;
+        EXPECT_EQ(pl->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
+        EXPECT_EQ(pl->place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
+        Contraption c;
+        EXPECT_TRUE(Contraption_Assemble(*pl, ids[i], 0, { 2 }, c));
+        sets[i].plots.push_back(std::move(pl));
+    }
+    ASSERT_EQ(Contraption_All().size(), 2u);
+    for (int i = 0; i < 2; ++i) {
+        FILE* f = tmpfile();
+        ASSERT_NE(f, nullptr);
+        sets[i].save(f, ids[i]);
+        fflush(f);
+        rewind(f);
+        std::string text;
+        char buf[256];
+        while (fgets(buf, sizeof buf, f)) text += buf;
+        fclose(f);
+        EXPECT_NE(text.find("contraptions 1\n"), std::string::npos) << text;
+        const std::string own = "contraption " + std::to_string(ids[i]) + " 9 ";
+        const std::string other = "contraption " + std::to_string(ids[1 - i]) + " 9 ";
+        EXPECT_NE(text.find(own), std::string::npos) << text;
+        EXPECT_EQ(text.find(other), std::string::npos) << text;
+    }
     ClearContraptionRegistry();
 }
 #endif

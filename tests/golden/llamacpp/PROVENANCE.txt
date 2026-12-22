@@ -1,0 +1,9 @@
+llama.cpp_commit=e1c548b6be9366e4186d13419877fcdf4cf3e9aa
+model=/home/claude/models/Qwen3-0.6B-Q8_0.gguf
+model_sha256=9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
+prompt=Hello my name is
+threads=4 (CPU only, -ngl 0)
+date=2026-12-21T17:14:34Z
+command=nice -n 10 /home/claude/llm/r5/llama.cpp/build-cpu/bin/llama-debug -m /home/claude/models/Qwen3-0.6B-Q8_0.gguf -p Hello my name is -t 4 -ngl 0 --no-warmup -c 512 --save-logits --logits-output-dir /home/claude/lanes/coordinator-6/wt/fixtures-705/tests/golden/llamacpp --verbose --tensor-filter ^(inp_embd|l_out-[0-9]+|result_norm|result_output)$
+files: llamacpp-*.bin (f32 logits), *-tokens.bin (int32 token ids), *-prompt.txt, layers.log (per-layer tensor dumps)
+adapter: NOT generated (no Qwen3-0.6B LoRA adapter exists; see #3124)

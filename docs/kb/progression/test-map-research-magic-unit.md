@@ -8,7 +8,7 @@ sources: [src/space/research.cpp, src/space/researchgate.cpp, src/space/laddermi
 paths: [src/space/research.cpp, src/space/researchgate.cpp, src/space/laddermigrate.cpp, src/space/craftplan.cpp, src/space/alchemy.cpp, src/space/mana.cpp, src/space/transmute.cpp, src/space/magicmachines.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d progression-verify
+verified: 2026-12-13 59939ba6 delegate-p2-3893
 status: draft
 ---
 Suite names and counts are exact; "pins" is read from the test names, bodies not read. All in `src/space/`.
@@ -26,7 +26,7 @@ Suite names and counts are exact; "pins" is read from the test names, bodies not
 | `Transmute` (6) | `transmute.cpp` | transmute.txt loads; points, rates, costs, hand strain |
 | `MagicMachines` (4) | `magicmachines.cpp` | a siphon fills its node's jar; `SiphonsTakeTurns` |
 | `ManaField` (4) | `manafield.cpp` | the same seed gives the same field |
-| `BeltTool` (3) | `belttool.cpp` | routes straight or one corner; ends snap to chest face ports; floating and crossing runs refused |
+| `BeltTool` (5) | `belttool.cpp` | routes straight or one corner; ends snap to chest face ports; floating and crossing runs refused; tube mode places tube runs (`TubeModePlacesTubeRuns`) and plans one for the drag ghost |
 | `Caches` (2) | `cacherewards.cpp` | a cache gives the team research units, alternates, a tome page |
 
 Also `MachineLook` (1, `machinemodels.cpp`) and `MachineSounds` (3, `machinesounds.cpp`). UI/UX's: `Tome` (13,

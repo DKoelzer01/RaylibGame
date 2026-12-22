@@ -2,9 +2,9 @@
 #define FLUIDKERNEL_H
 #include "envflag.h"
 
-// The fluid step on the CPU (#654): the same three passes as resources/compute/fluid_step.comp, over the same packed
-// layout, so a machine without compute shaders (a headless dedicated server, FLUID_CPU=1) simulates water as the GPU does.
-// Keep the two in step: a change to one is a change to the other.
+// The fluid step on the CPU (#654): the four passes (0 fall, 1 plan, 2 apply, 3 move; pass 3 is the column move) over the packed
+// layout the GPU step used. The GPU fluid step (resources/compute/fluid_step.comp) is removed (#4907): water is CPU only,
+// lockstep in multiplayer (decisions.md, 12-12), so there is no GPU twin to keep in step.
 //
 // Cells: uint32 = fill (bits 0-7) | flags (8-15) | target (16-23) | ground share (24-31), slot * 4096 + x + 16 y + 256 z.
 // Faces (#642): per cell P (vec4: momentum flows across +x / +y as applied, carried units) and N (two vec4: this substep's
@@ -15,17 +15,26 @@
 #include <cstdlib>
 #include <atomic>
 #include <algorithm>
+#include <functional>
 
 namespace FluidKernel {
 
 struct Vec4 { float x = 0.0f, y = 0.0f, z = 0.0f, w = 0.0f; };
 float HalfRound(float f); // tests (#968): a float through IEEE half (nearest even), as the CPU kernel stores face flows
 
+// Film evaporation depth (#3681, ruling 2026-12-12): a GUESS, tunable. Metres.
+inline constexpr float kFilmEvapDepth = 0.02f;
+
 struct Params {
     int minSpread[8] = {}, visc[8] = {};
     float frictionLin[8] = {}, frictionQuad[8] = {};
     float dt = 1.0f / 120.0f;
     bool evaporate = false;
+    // Film evaporation (#3681): host-set on the evap fire substeps; a resting wet cell below
+    // filmEvapUnits loses its whole fill. Gated by RAYLIBGAME_FILM_EVAP in fluid.cpp; minSpread
+    // thinning keeps running beside it. No wall clock, no per-cell timer.
+    bool filmEvap = false;
+    int filmEvapUnits = 20; // fill units at 0.25 m cells; setCell rescales
     // The cell edge (m, W4c #642): fill units per m^3 (units) and per metre of height (hu); the column depth looks this many
     // cells down (columnCells, ~8 m). Set with setCell.
     float cellSize = 1.0f, units = 255.0f, hu = 255.0f;
@@ -58,6 +67,7 @@ struct Params {
     void setCell(float cs, int column) {
         cellSize = cs; units = 255.0f / (cs * cs * cs); hu = 255.0f / cs; columnCells = column;
         wakeUnits = std::max(4, (int)(0.016f * hu + 0.5f));
+        filmEvapUnits = (int)(kFilmEvapDepth * hu + 0.5f);
     }
 };
 
@@ -67,7 +77,7 @@ struct Grid {
     std::vector<Vec4> faceN;      // two vec4 a cell
     std::vector<int> nbr;         // slot * 6 + face (-x +x -y +y -z +z), -1 none
     std::vector<uint8_t> processed; // per slot
-    std::vector<uint32_t> flags;  // per slot: bit 0 changed, bits 1-6 face requests
+    std::vector<uint32_t> flags;  // per slot: bit 0 changed, bits 1-6 face requests, bit 7 flowing (#747, RAYLIBGAME_FLUID_FLOW_SPLIT; never set with the switch off)
     std::vector<int> delta;       // per cell: column-pair flow units this substep (#680; zeroed in the vertical pass)
     // The column pairs' limiter (#680): pass 1 plans each pair's units and adds them to its giver's and taker's demand;
     // the move pass scales every pair by min(1, avail / out, room / in), so no cell gives or takes more than it has.
@@ -114,6 +124,14 @@ void Substep(Grid& g, const Params& p, const std::vector<int>& list);
 // other bricks (face records of the processed slots, every slot's column deltas) and seeds the dry-cell skip's masks
 // from the cells, so the first substep skips dry groups like the rest. Runs the slots on the job system.
 void BeginTick(Grid& g, const std::vector<int>& list, int slots);
+// (#747 step 2) Fused tick: n substeps with one fan-out per group of at most 4. beforeSubstep runs on the caller thread per substep.
+void TickFused(Grid& g, const std::vector<int>& list, int slots, int n, bool fullFirst, const Params& p0, const std::function<void(int, Params&)>& beforeSubstep);
+// Per-pass wall time for the CPU bench (#747). Off (the default): one bool read per pass in play.
+void SetPassTiming(bool on);
+// Copy the accumulated ms per pass into out[0..3], indexed by pass id (0 fall, 1 plan, 2 apply, 3 move).
+void PassTimingMs(double out[4]);
+// The summed per-slot busy ms per pass (#747 census), accumulated only while SetPassTiming is on. Reads only.
+void PassBusyMs(double out[4]);
 // The drawn current of slot `slot` after a substep (#3418): per column (x + 16 y) its flow along +x, +y in cm/s (out: 512
 // int16, x then y), from the run-bottom records of the column pairs - the CPU twin of fluid_flowpack.comp. Reads only.
 void ColumnCurrent(const Grid& g, const Params& p, int slot, int16_t* out);

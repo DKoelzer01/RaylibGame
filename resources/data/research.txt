@@ -32,7 +32,7 @@ node batteries        | Batteries                   | tier 4 | core            |
 node basic_macerator  | Basic macerator x1.5        | tier 4 | core              | units 30 | time 15 | packs steam_pack lv_pack | needs lv_power | unlocks machine:macerator
 node rifles           | Rifles and repeaters        | tier 4 | branch combat   | units 30 | time 15 | packs steam_pack lv_pack | needs gunpowder | unlocks recipe:rifle
 node dynamite         | Dynamite (~5 m)             | tier 4 | branch mining   | units 30 | time 15 | packs steam_pack lv_pack | needs blasting_powder | unlocks recipe:dynamite
-node filters          | Filters and splitters       | tier 4 | branch logistics | units 30 | time 15 | packs steam_pack lv_pack | needs chutes | unlocks machine:splitter
+node filters | Filters and splitters | tier 4 | branch logistics | units 30 | time 15 | packs steam_pack lv_pack | needs chutes | unlocks machine:splitter recipe:tube
 node overclocking_1   | Overclocking I              | tier 4 | branch efficiency | units 40 | time 15 | packs steam_pack lv_pack | needs basic_circuits | unlocks recipe:overclocker
 node mana_dynamo      | Mana dynamo and scholar's ward | tier 4 | branch magic | units 30 | time 15 | packs steam_pack lv_pack | needs resonance_tuning | unlocks machine:mana_dynamo | tome insight
 
@@ -64,7 +64,7 @@ node lab_speed_2      | Lab speed II (a faster lab) | tier 6 | branch efficiency
 node survey_scanner   | Long-range survey scanner   | tier 6 | branch exploration | units 50 | time 25 | packs steam_pack lv_pack mv_pack hv_pack | needs advanced_circuits | unlocks recipe:survey_scanner
 
 # --- Tier 7: Rocketry (rocket packs) ---
-node sounding_rocket  | Sounding rocket             | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs titanium_alloy | unlocks recipe:sounding_rocket
+node sounding_rocket  | Sounding rocket             | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs titanium_alloy | unlocks recipe:landing_leg
 node rocket_engine    | Rocket engine               | tier 7 | core            | units 80 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs titanium_alloy | unlocks recipe:rocket_engine
 node rocket_fuel      | Fuel tanks and rocket fuel  | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs titanium_alloy | unlocks recipe:fuel_tank recipe:rocket_fuel
 node flight_computer  | Flight computer             | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs advanced_circuits | unlocks recipe:guidance_computer

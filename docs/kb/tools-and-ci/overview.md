@@ -32,11 +32,13 @@ auto-merge and, as the merge train, tests each batch of merges with one runner r
 `tools-and-ci.merge-train`.
 
 **On the PC, per session.**
-- Hooks in `.claude/hooks/`, registered in `.claude/settings.json`: machine guard, lookup gate, stop guard, build
-  check, three SessionStart notes. See `tools-and-ci.hooks-map`.
+- Hooks in `.claude/hooks/`: `.claude/settings.json` registers the stop guard, build check, edit guard, the Read
+  entry, the SessionStart notes and the PostToolUse telemetry, while the machine guard and lookup gate for Bash
+  and PowerShell calls are registered only in the user settings by `tools/hooks/install-user-hooks.ps1` (#3742).
+  See `tools-and-ci.hooks-map`.
 - `tools/slot.sh`: one session runs the game at a time. See `tools-and-ci.machine-slot`.
 - `tools/quiet.sh`, `tools/testrun.sh`, `tools/summarize_log.sh`: output kept out of context
-  (`tools-and-ci.quiet-and-testrun`). `tools/sandbox.sh`: build and run on deweyserver (`tools-and-ci.sandbox`).
+  (`tools-and-ci.quiet-and-testrun`). `tools/sandbox.sh`: build and run in the local or devbox sandbox (`tools-and-ci.sandbox`).
   `tools/ci/prereview.sh`: the check before `ready` (`tools-and-ci.prereview`).
 - `tools/coord/`: the coordinator's scripts (restarts, disk sweep, PR sweep, alerts). See `tools-and-ci.coord-map`.
 

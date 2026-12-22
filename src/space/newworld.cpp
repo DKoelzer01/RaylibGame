@@ -3,6 +3,7 @@
 #include "world.h"
 #include "menus.h" // settings.difficulty: the last choice is the next default (#526)
 #include "survival.h" // kDifficultyMax and the Difficulty row's names (#3278)
+#include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
 
 #include <raylib.h>
 #include <raymath.h>
@@ -34,6 +35,7 @@ namespace {
     WorldGenParams params;
     int difficulty = 1;           // #526: set at creation, kept by the world
     int xpRate = 1;               // (#883) 0.5x, 1x, 2x, 5x: an index into kXpRates
+    int length = 1; // (#4284) index into the length labels: 0 Short, 1 Normal, 2 Long
     bool testCreate = false;      // (#2279) armed by NewWorld_TestCreate(); the screen's next frame consumes it
     uint32_t testSeed = 0;        // (#2279) the seed the armed frame returns
     double changedAt = 0.0;       // the last input change (the preview rebuilds 0.35 s after it)
@@ -139,7 +141,7 @@ namespace {
         pf.setGenParams(p);
         std::vector<Color> out(kTexW * kTexH);
         const float fp = 2.0f * PI * radius / kTexW; // metres a texel: coarse noise only
-        const int nThreads = std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 6);
+        const int nThreads = std::clamp(CpuThreads() / 2, 1, 6);
         std::vector<std::thread> rows;
         for (int t = 0; t < nThreads; ++t)
             rows.emplace_back([&, t] {
@@ -342,7 +344,7 @@ NewWorldChoice NewWorld_Draw() {
     {   // Difficulty (#526): chosen here once; the world keeps it (no setting changes it later). Its label in the row: above
         // it, it ran into the note.
         const int fs = (int)(rowH * 0.5f);
-        const float bx = px + pw * 0.23f, bw = pw * 0.135f;
+        const float bx = px + pw * 0.23f, bw = pw * 0.115f; // (#4284) narrower: room for the XP and length buttons at small panel widths
         DrawText("Difficulty", (int)px, (int)(y + (rowH - fs) * 0.5f), fs, kText);
         for (int k = 0; k < 4; ++k) {
             const int dv = Difficulty_MenuOrder(k); // severity order: peaceful, easy, normal, hard (#3278)
@@ -355,11 +357,14 @@ NewWorldChoice NewWorld_Draw() {
         // (a row of its own ran into the bottom buttons) that steps through 0.5x, 1x, 2x, 5x.
         static const char* rates[] = { "XP 0.5x", "XP 1x", "XP 2x", "XP 5x" };
         const float xx = bx + 4 * (bw + gap * 0.5f) + gap * 0.5f;
-        if (Button({ xx, y, px + pw - xx, rowH }, rates[xpRate])) xpRate = (xpRate + 1) % 4;
+        static const char* const kLengthNames[3] = { "Len 0.6x", "Len 1x", "Len 1.5x" }; // (#4284)
+        const float lw = pw * 0.1f; // (#4284) was rowH * 2.2f, which squeezed the XP button to ~28*s px and negative below W~1300
+        if (Button({ xx, y, std::max(0.0f, px + pw - lw - gap * 0.5f - xx), rowH }, rates[xpRate])) xpRate = (xpRate + 1) % 4;
+        if (Button({ px + pw - lw, y, std::max(0.0f, lw), rowH }, kLengthNames[length])) length = (length + 1) % 3;
     }
     // The bottom row: Create World, Cancel, Defaults (#637: a Defaults row under the sliders ran into it once they were 11).
     const float by = H * 0.18f + kPanelH * H - rowH - 40 * s;
-    if (Button({ px, by, pw * 0.4f, rowH * 1.15f }, "Create World")) { r.kind = NewWorldChoice::Create; r.seed = seed; r.params = params; r.difficulty = difficulty; r.xpRate = kXpRates[xpRate]; }
+    if (Button({ px, by, pw * 0.4f, rowH * 1.15f }, "Create World")) { r.kind = NewWorldChoice::Create; r.seed = seed; r.params = params; r.difficulty = difficulty; r.xpRate = kXpRates[xpRate]; r.length = (WorldLength)length; }
     if (Button({ px + pw * 0.43f, by, pw * 0.3f, rowH * 1.15f }, "Cancel") || (IsKeyPressed(KEY_ESCAPE) && !seedFocus)) r.kind = NewWorldChoice::Cancel;
     if (Button({ px + pw * 0.76f, by, pw * 0.24f, rowH * 1.15f }, "Defaults")) { params = WorldGenParams{}; Changed(); }
 
@@ -374,7 +379,7 @@ NewWorldChoice NewWorld_Draw() {
     if (testCreate) {
         testCreate = false;
         r.kind = NewWorldChoice::Create; r.seed = testSeed; r.params = params;
-        r.difficulty = difficulty; r.xpRate = kXpRates[xpRate];
+        r.difficulty = difficulty; r.xpRate = kXpRates[xpRate]; r.length = (WorldLength)length;
     }
     if (r.kind != NewWorldChoice::None && building.load()) cancel.store(true); // leaving: stop the preview
     return r;
@@ -407,5 +412,11 @@ TEST(NewWorld, TestCreateArmsTheCreateChoice) {
     EXPECT_TRUE(testCreate);
     EXPECT_EQ(testSeed, 42u);
     testCreate = false; testSeed = 0;
+}
+
+// (#4284) The length button starts on Normal, and so does a choice that nobody touched.
+TEST(NewWorld, TheLengthRowStartsAtNormal) {
+    EXPECT_EQ(length, 1);
+    EXPECT_EQ(NewWorldChoice{}.length, WorldLength::Normal);
 }
 #endif

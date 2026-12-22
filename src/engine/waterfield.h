@@ -52,6 +52,10 @@ float CellSize();
 // The thinnest water drawn as a film (fill units, ~0.5 cm; #3420): a ground-resting cell holding at least this is drawn, whether its brick is
 // awake or asleep; thinner is not. fluid.cpp redraws a cell that crosses it.
 int FilmMinFill();
+// #3420: the film-drape switch (RAYLIBGAME_WATER_FILM_DRAPE): thin films drawn at true thickness, no cut, no lift.
+bool FilmDrapeOn();
+// #3420: the unit-test override (1 on, 0 off, -1 environment).
+void FilmDrapeForTest(int on);
 inline float CellVolume() { const float c = CellSize(); return c * c * c; }
 
 // A simulated region: a tangent frame (east, north, up: unit axes) of CellSize() cells anchored at `origin`.

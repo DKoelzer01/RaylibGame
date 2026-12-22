@@ -1,6 +1,6 @@
 ---
 id: water.river-release
-title: Released river reaches: how a dam or a dig turns river water into simulated water
+title: "Released river reaches: how a dam or a dig turns river water into simulated water"
 kind: subsystem
 area: water
 topics: [rivers, dams, springs]
@@ -38,7 +38,8 @@ sleeps (`SpringWants`, #645). A water take inside a release radius is free (rive
 - #1504 (wide river dig never settles): a dig into a wide river floods and never sleeps; the step cost was ~7x.
 - #2205 (dam bench fails on staging): the pool holds 0.74 m over the crest, 1.68 H where the bench allows 1.5 H; the
   cause is not found (see `water.deadend-dam-channel-fade`).
-- #968 (CPU and GPU diverge on a released reach): informational in `tools/ci/known_failures.txt`.
+- #968 (CPU and GPU diverge on a released reach): moot - the GPU sim was deleted (ruling 2026-12-12, #4907); the
+  issue is deferred, to close.
 
 Do not: skip a take for a whole reach brick (#1678 made oil and pit water infinite; the skip is per cell and water
 only); assume a released reach reaches equilibrium and sleeps.

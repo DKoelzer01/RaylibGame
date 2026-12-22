@@ -1,4 +1,4 @@
-# Self-hosted runner on deweyserver (#1016): the GPU checks (terrain bit-exact, fluid parity) in their own job, the headless scenarios, the headless regression and the Linux server package.
+# Self-hosted runner on deweyserver (#1016): the GPU checks (terrain bit-exact) in their own job, the headless scenarios, the headless regression and the Linux server package.
 # Trusted triggers ONLY: pushes to the integration branches, the nightly schedule and manual runs. Never pull_request or
 # pull_request_target: a PR from anyone must not run code on the home server.
 # Off until the repository variable SELF_HOSTED_ENABLED is "true" (Settings > Secrets and variables > Actions > Variables):
@@ -48,12 +48,17 @@ on:
         type: choice
         options: ["0", "1"]
       extra_scenarios:
-        description: "Also run these scenarios after the headless parts (comma-separated names or tag:X, e.g. fluid/flow-meter; #1447)"
+        description: "Also run these scenarios in the GPU job, with pictures (comma-separated names or tag:X, e.g. fluid/flow-meter; #1447)"
         required: false
         default: ""
         type: string
       perf:
-        description: "Also run the report-only perf budgets (with tier=full (the weekly run does, user 2026-12-10 #3568, #3902))"
+        description: "Run the report-only perf budgets (on demand only: no schedule or push runs them, #3568; turns gpu_state on for that job)"
+        required: false
+        default: false
+        type: boolean
+      gpu_state:
+        description: "Sample the GPU's state (nvidia-smi every 5 s, the 'GPU over the job' summary) in every job (on demand only, #1447)"
         required: false
         default: false
         type: boolean
@@ -65,6 +70,12 @@ on:
         options: ["0", "1"]
       pose:
         description: "Also run the pose twins with tier=full (the weekly run does, #1947, #3902)"
+        required: false
+        default: "0"
+        type: choice
+        options: ["0", "1"]
+      planted:
+        description: "Also run the planted-failure check with tier=full (the weekly run does, #3715)"
         required: false
         default: "0"
         type: choice
@@ -81,17 +92,18 @@ permissions:
 # (#2117, user 2026-11-28) A newer run cancels the one it supersedes, queued or running. One group per branch the run
 # builds (the ref input, the integration branch for a schedule, else the branch it was started on), in three classes so
 # nothing cancels a run that covers more than it does:
-#   full   the nightly, a push to develop, tier=full: a newer full run supersedes it;
+#   full   a push to develop, tier=full: a newer full run supersedes it;
 #   timed  the 4-h batch and tier=scheduled: never cancelled; a duplicate queues and its plan step skips a commit that
 #          already has a passing batch or full run (the `passed` job's self-hosted/passed status, #2219);
 #   run    everything else (a PR's evidence, manual batches): the newest dispatch on the branch wins. The merge bot's
 #          runner-evidence check reads the run on the PR's head SHA, which is the newest one.
+#   sched  every schedule run, the nightly included: its group carries its cron, so it is never cancelled.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ inputs.ref || (github.event_name == 'schedule' && (vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging')) || github.ref_name }}-${{
     ((github.event_name == 'push' || inputs.tier == 'full' || github.event.schedule == '0 5 * * *') && 'full') ||
-    ((github.event_name == 'schedule' || inputs.tier == 'scheduled') && 'timed') || 'run' }}
-  cancel-in-progress: ${{ !((github.event_name == 'schedule' && github.event.schedule != '0 5 * * *') || inputs.tier == 'scheduled') }}
+    ((github.event_name == 'schedule' || inputs.tier == 'scheduled') && 'timed') || 'run' }}${{ github.event_name == 'schedule' && format('-{0}', github.event.schedule) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && inputs.tier != 'scheduled' }}
 
 # The nightly run builds this branch (a schedule always starts on the default branch, main, which lags); a manual run
 # builds its `ref` input, else the branch it was started on.
@@ -99,9 +111,12 @@ env:
   # (#1871, #1870) the integration branch in one place: the repository variable INTEGRATION_BRANCH, default staging
   INTEGRATION: ${{ vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging' }}
   REF: ${{ inputs.ref || (github.event_name == 'schedule' && (vars.INTEGRATION_BRANCH || vars.NIGHTLY_BRANCH || 'staging') || github.ref) }}
+  WAIT_LOAD_S: '90' # (#2694) load-wait cap in seconds: the box runs at load 20-55 and the long wait burned every scenario step's timeout
   # (#2130) Scenarios that check no picture skip the drawing (src/engine/headless.h NoRender; the harness picks them).
-  # The nightly and the weekly run still draw them all, so the draw path keeps a run under every scenario.
-  RAYLIBGAME_SCENARIO_NO_RENDER: ${{ (github.event.schedule == '0 5 * * *' || github.event.schedule == '0 5 * * 4') && '0' || '1' }}
+  # The nightly and the weekly run too (drawing all, they finished 64-67 of ~280 scenarios in the step's 120 min).
+  RAYLIBGAME_SCENARIO_NO_RENDER: '1'
+  # (#1447) The GPU state sampler and its summary on demand only (the gpu_state input; the perf job always turns it on)
+  GPU_STATE: ${{ inputs.gpu_state && '1' || '0' }}
 
 jobs:
   # (#1871) What this run does: its tier, whether a timed run can be skipped (the branch hasn't moved), and for a PR's run
@@ -128,7 +143,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: '${{ env.REF }}' # the plan job checks out the branch: it resolves REF to the sha (#4799)
           persist-credentials: false
           fetch-depth: 300 # the merge base with the integration branch or ladder
       - name: Plan
@@ -151,12 +166,16 @@ jobs:
     # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
-    timeout-minutes: 75
+    # (#4510 task 592) 90 = build 60 + unit tests 15 + checkout, env and upload (kb invariant-step-timeout-fits-job).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Paths and version
         run: bash tools/ci/selfhosted_env.sh
       - name: Build the server (tools/build_linux.sh --inside, with GNS) and game_tests
@@ -167,9 +186,25 @@ jobs:
           bash tools/ci/compile_slot.sh -- cmake --build "$OUT/build" -j "$BUILD_JOBS" --target game_tests
           echo "build: $((SECONDS - start)) s ($RAYLIBGAME_VERSION)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Unit tests (game_tests)
-        timeout-minutes: 10
+        # (#4510 task 592) The same suite ran 1:47 (12-15) and 9:37 (12-16) and hit the old 10-min cap on 12-17: runner
+        # load, not suite growth. 15 min for the step; `timeout 840` ends the suite first so the log names the slow tests.
+        timeout-minutes: 15
         run: |
-          "$OUT/bin/game_tests" --gtest_brief=1
+          mkdir -p "$RUN"
+          log="$RUN/game_tests.log"
+          set +e
+          timeout 840 "$OUT/bin/game_tests" > "$log" 2>&1
+          rc=$?
+          set -e
+          grep -E '^\[  (PASSED|FAILED)  \]|tests? ran' "$log" | tail -5
+          echo "slowest tests:"
+          grep -E '^\[       OK \] .* \([0-9]+ ms\)$' "$log" | sed -E 's/.*\] (.*) \(([0-9]+) ms\)$/\2 ms  \1/' | sort -rn | head -10
+          if [ "$rc" -ne 0 ]; then
+            [ "$rc" -eq 124 ] && echo "game_tests hit the 840 s limit; last test started:" && grep -E '^\[ RUN      \]' "$log" | tail -1
+            grep -E '^\[  FAILED  \]' "$log" | head -20
+            tail -40 "$log"
+            exit "$rc"
+          fi
       - name: Upload the server package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -180,12 +215,12 @@ jobs:
           if-no-files-found: error
 
   linux-gpu:
-    name: GPU checks (terrain bit-exact, fluid parity; server GPU)
+    name: GPU checks (terrain bit-exact; server GPU)
     needs: [plan, package]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && (needs.package.result == 'success' || needs.package.result == 'skipped')
-      && (needs.plan.outputs.gpu != 'false' || needs.plan.outputs.scenarios != '') }}
+      && (needs.plan.outputs.gpu != 'false' || needs.plan.outputs.scenarios != '' || inputs.extra_scenarios != '') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: ${{ needs.plan.outputs.tier == 'affected' && 90 || 210 }} # (#3408) full: build + GPU checks + fluid + drawing scenarios
     outputs:
@@ -197,15 +232,18 @@ jobs:
       WEEKLY: ${{ github.event.schedule == '0 5 * * 4' && '1' || '0' }} # (#3902) the weekly run
       DRAWING: ${{ inputs.drawing }}
       AFFECTED: ${{ needs.plan.outputs.scenarios }}
-      # (#2121) slow scenarios run in the full tier only (the GPU fluid and drawing scenarios steps below)
+      # (#2121) slow scenarios run in the full tier only (the drawing scenarios step below)
       RAYLIBGAME_SCENARIO_SKIP_FILE: ${{ needs.plan.outputs.tier != 'full' && format('{0}/tools/ci/nightly_scenarios.txt', github.workspace) || '' }}
       RAYLIBGAME_BAKE_MUST_HIT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -218,8 +256,8 @@ jobs:
           # (#1871) a PR's run (affected) is gated like a push, on its changes since its merge base
           EVENT: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base != '') && 'push' || github.event_name }}
           BEFORE: ${{ (needs.plan.outputs.tier == 'affected' && needs.plan.outputs.base) || github.event.before }}
-          AFTER: ${{ (needs.plan.outputs.tier == 'affected' && 'HEAD') || github.sha }}
-        # The GPU bit-exact check and the fluid parity only for shader, terrain, fluid, render or build changes; the
+          AFTER: ${{ (needs.plan.outputs.tier == 'affected' && 'HEAD') || needs.plan.outputs.sha }}
+        # The GPU bit-exact check only for shader, terrain, fluid, render or build changes; the
         # headless scenarios and the server and join tests always run; a schedule or a manual run runs everything.
         run: bash tools/ci/gpu_changes.sh
       - name: Build (incremental; another branch's run may have used the build folder in between)
@@ -234,21 +272,25 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
-          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
+          rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios-extra.log"
           # (#2706) and their exit-code files: a PR's run after a full run in this slot found the full run's rc-part1/2 and
           # rc-join (non-zero, their logs deleted above) and mark_failures counted each as NEW: 64/64 passed, still red.
           rm -f "$RUN"/rc-*.txt
           mkdir -p "$RUN/join-logs"
           # (#1447) The GPU's state every 5 s for the whole job (performance state, clocks, utilisation, memory, the
           # processes on it): the runner's fluid step ran ~35x slower than the PC's, and the GPU is shared by three runners.
-          if command -v nvidia-smi > /dev/null; then
+          # On demand only (GPU_STATE): off, no nvidia-smi runs and an earlier run's samples and pid file in this slot go.
+          rm -f "$RUN/gpu-samples.csv" "$RUN/gpu-sampler.pid"
+          if [ "$GPU_STATE" != 1 ]; then
+            echo "GPU state sampling off (dispatch with gpu_state or perf to turn it on)"
+          elif command -v nvidia-smi > /dev/null; then
             nohup bash -c 'while :; do echo "$(date -u +%H:%M:%S),$(nvidia-smi --query-gpu=pstate,clocks.gr,clocks.max.gr,clocks.mem,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv,noheader,nounits 2>&1 | head -1),$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | wc -l)"; sleep 5; done' \
               > "$RUN/gpu-samples.csv" 2>&1 &
             echo $! > "$RUN/gpu-sampler.pid"
           else
             echo "no nvidia-smi in the container" > "$RUN/gpu-samples.csv"
           fi
-      - name: GPU context (EGL on the NVIDIA runtime)
+      - name: GPU context (EGL on the NVIDIA runtime or a Mesa render node)
         id: gpu
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' }}
         timeout-minutes: 15
@@ -261,67 +303,11 @@ jobs:
           set -e
           grep -E "HEADLESS|^bench: terrain gpu" terrain-gpu.log || true
           if grep -q "null GL" terrain-gpu.log; then
-            echo "::error::No GPU context (null GL): the runner container needs the NVIDIA runtime and NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility"
+            echo "::error::No GPU context (null GL): the runner container needs either the NVIDIA runtime with NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility, or a /dev/dri render node with Mesa"
             exit 1
           fi
           if [ $rc -ne 0 ] || grep -q "FAIL" terrain-gpu.log; then echo "::error::--test-terrain-gpu failed (exit $rc)"; tail -40 terrain-gpu.log; exit 1; fi
           echo "terrain gpu: PASS" >> "$GITHUB_STEP_SUMMARY"
-      - name: Fluid CPU = GPU parity (informational until #968's residual is fixed; nightly and integration branches only, #1768)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' && env.FULL_RUN == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 30
-        working-directory: ${{ env.RUN }}
-        run: |
-          # The shader's half rounding (packHalf2x16, the stored face flows) against the CPU kernel's, 1M floats (#968).
-          set +e
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- timeout 300 "$OUT/bin/game" --seed 42 --bench 1 --sandbox --test-half > half.log 2>&1
-          grep -E "^bench: half" half.log || true
-          echo "half rounding: $(grep -E '^bench: half: [0-9]+ floats' half.log | sed -E 's/^bench: half: //')" >> "$GITHUB_STEP_SUMMARY"
-          # fluid/flow run twice in lockstep (GPU, then FLUID_CPU=1), a hash of every brick's cells each tick, compared (#968).
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario-parity fluid/flow 400 --scenario-out "$RUN/scenarios/parity" > parity.log 2>&1
-          rc=$?
-          # The pressure pass (#1168) the same way: the U-bend with the pass on, GPU against CPU.
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario-parity fluid/u-bend 400 --scenario-out "$RUN/scenarios/parity-pressure" > parity-pressure.log 2>&1
-          set -e
-          grep -E "^scenario: parity" parity.log || true
-          grep -E "^scenario: parity" parity-pressure.log || true
-          # (#2362) The children stop after the traced ticks and leave their results.json at RUNNING: summaries and the pass-rate
-          # history read those as hung scenarios (fluid/flow 9/20). A parity run is not a scenario run: drop them, and report
-          # the parent's verdict as a row of its own, tagged parity (PASS or FAIL; no verdict at all is a FAIL).
-          find "$RUN/scenarios/parity" "$RUN/scenarios/parity-pressure" -name results.json -delete 2>/dev/null || true
-          for p in "parity.log|fluid parity" "parity-pressure.log|fluid parity, pressure pass"; do
-            v=$(grep -E '^scenario: parity .* -> ' "${p%%|*}" 2>/dev/null | tail -1 | sed -E 's/^scenario: parity //')
-            case "$v" in *"-> PASS"*) tag=PASS ;; *) tag=FAIL; [ -z "$v" ] && v="no verdict printed (the parity run broke)" ;; esac
-            echo "- **[parity $tag]** ${p##*|}: $v" >> "$GITHUB_STEP_SUMMARY"
-          done
-          exit $rc
-      - name: GPU fluid scenarios (the server GPU path; the cpu job may run fluid on the CPU path on the PC, #3408)
-        # The full tier only: a PR's GPU-path change is covered by the fluid parity step above; the whole tag:fluid set
-        # (fluid/luna-pour alone ~12 min) on every such PR would not fit the job.
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.changes.outputs.gpu != 'false' && env.FULL_RUN == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 60
-        working-directory: ${{ env.RUN }}
-        env:
-          RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
-          RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
-          FLUID_CPU: "0"
-          RAYLIBGAME_BAKE_MUST_HIT: "0" # this job has no bake warm-up; a cold bake here is slow, not a failure
-        run: |
-          # The selection sits in a variable on purpose: static check 5 reads the workflow's literal scenario tag
-          # lists in file order as the cpu job's parts; this pass repeats tag:fluid on the GPU path.
-          sel="tag:fluid"
-          # (#2468, #2724) planned count and "started" until it ends, as the cpu job's parts: a crash or a kill is a FAIL
-          plan=$("$OUT/bin/game" --scenario-list "$sel" 2> /dev/null | grep -cE '^[A-Za-z0-9_.-]+/' || true)
-          if [ "${plan:-0}" -eq 0 ]; then echo "::error::GPU fluid scenarios: the listing found none"; echo "scenarios-gpufluid.log 1 0" > rc-gpufluid.txt; exit 1; fi
-          echo "scenarios-gpufluid.log started $plan" > rc-gpufluid.txt
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
-            --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/gpufluid" \
-            > scenarios-gpufluid.log 2>&1 && rc=0 || rc=$?
-          echo "scenarios-gpufluid.log $rc $plan" > rc-gpufluid.txt
-          grep -E "^scenario: " scenarios-gpufluid.log | grep -vE "heartbeat|waiting" | tail -60 || true
-          echo "GPU fluid scenarios: exit $rc" >> "$GITHUB_STEP_SUMMARY"
-          exit $rc
       - name: Drawing scenarios on the server GPU (a runner that can't draw skips them, #3408)
         # The PC runner (WSL D3D12) sets RAYLIBGAME_SCENARIO_PICTURES=skip: its cpu job leaves out every scenario that
         # looks at the screen (they stalled or failed there, #3408 T3/T3b). This step runs exactly those here (=only):
@@ -329,20 +315,20 @@ jobs:
         # they run twice; that costs a few minutes.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 90
+        timeout-minutes: 110 # (#3987, lane 204) raised from 90: the full-tier drawing scenarios (the slow sandbox/planet ones, #2121) plus the GPU-lock wait (gpu_lock.sh shared 1200 s) need more than 90 min on a loaded runner
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }}
           RAYLIBGAME_SCENARIO_PICTURES: only
-          RAYLIBGAME_BAKE_MUST_HIT: "0" # this job has no bake warm-up; a cold bake here is slow, not a failure
+          RAYLIBGAME_BAKE_MUST_HIT: "0" # a copied warm bake can be stale (bake-version change): a cold bake here is slow, not a failure (#3519)
         run: |
           # The cpu job's two tag lists (parts 1 and 2), kept in a variable: static check 5 reads only the literal
           # `--scenario` lists. Keep in step with the "Headless scenarios" step of linux-cpu.
           full=0
           if [ "$TIER" != affected ] && [ "$WEEKLY" != 1 ] && [ "$DRAWING" != 1 ]; then echo "drawing scenarios: weekly run (Thursday) or drawing=1 only (#3902)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           if [ "$TIER" = affected ] && [ "$AFFECTED" != ALL ]; then src="$AFFECTED"
-          else full=1; src="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net"; fi
+          else full=1; src="tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net,perf/preload-cap4"; fi
           if [ -z "$src" ]; then echo "drawing scenarios: none for these changes" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           sel=$("$OUT/bin/game" --scenario-list "$src" 2>/dev/null | awk '$2 == "sandbox" || $2 == "planet" {print $1}' | paste -sd, - || true)
           # The whole selection always holds drawing scenarios: none means the listing broke, not "nothing to run"
@@ -350,13 +336,59 @@ jobs:
           if [ -z "$sel" ]; then echo "drawing scenarios: none in the selection" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           plan=$(echo "$sel" | tr ',' '\n' | wc -l)
           echo "scenarios-gpudraw.log started $plan" > rc-gpudraw.txt # (#2468, #2724) as the cpu job's parts
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+          # (#3519) warm the erosion bake from the newest sibling slot's cache (never deletes; a stale copy re-bakes),
+          # and gate the launch on a quiet box like the join step (#2720) and the shard step (#4058).
+          bash "$GITHUB_WORKSPACE/tools/ci/warm_bake_cache.sh" "$(dirname "$(dirname "$RUN")")" "$RUN/saves" || true
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
             --scenario "$sel" --scenario-no-record --scenario-out "$RUN/scenarios/gpudraw" \
             > scenarios-gpudraw.log 2>&1 && rc=0 || rc=$?
           echo "scenarios-gpudraw.log $rc $plan" > rc-gpudraw.txt
           grep -E "^scenario: " scenarios-gpudraw.log | grep -vE "heartbeat|waiting" | tail -60 || true
           echo "drawing scenarios ($(echo "$sel" | tr ',' '\n' | wc -l)): exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      - name: Extra scenarios with pictures (#4368)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.extra_scenarios != '' }}
+        timeout-minutes: 20 # backstop only: the harness's per-scenario timeouts end hangs; the job cap is the budget (#3408)
+        continue-on-error: true
+        working-directory: ${{ env.RUN }}
+        env:
+          EXTRA: ${{ inputs.extra_scenarios }}
+          RAYLIBGAME_SCENARIO_PICTURES: "" # `only` would drop named entries that need no pictures
+          RAYLIBGAME_TIMING_GATES: "0"
+          RAYLIBGAME_BAKE_MUST_HIT: "0" # no bake warm-up in this job; a cold bake is slow, not a failure (as the drawing step)
+        run: |
+          echo "scenarios-extra.log started" > rc-extra.txt
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" \
+            --scenario "$EXTRA" --scenario-keep --scenario-out "$RUN/scenarios/extra" \
+            > scenarios-extra.log 2>&1 && rc=0 || rc=$?
+          echo "scenarios-extra.log $rc" > rc-extra.txt
+          grep -E "^scenario: [a-z0-9_/-]+ -> " scenarios-extra.log | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # recording (no --scenario-no-record) forces real rendering and writes sheet.png; --scenario-keep keeps it on PASS
+          miss=0; any=0
+          IFS=',' read -ra entries <<< "$EXTRA"
+          for e in "${entries[@]}"; do
+            case "$e" in tag:*|all) any=1; continue ;; esac
+            grep -q "^scenario: $e -> " scenarios-extra.log || { echo "::error::extra scenario '$e' has no result line in scenarios-extra.log"; miss=1; }
+          done
+          if [ $any = 1 ] && ! grep -qE '^scenario: [^ ]+ -> ' scenarios-extra.log; then
+            echo "::error::extra scenarios (tag: or all) produced no result lines"; miss=1
+          fi
+          if ! grep -qE '^scenario: [^ ]+ -> ' scenarios-extra.log; then
+            echo "::error::extra_scenarios: no scenario matches '$EXTRA' on this branch"
+            echo "- extra_scenarios: no scenario matches '$EXTRA' on this branch" >> "$GITHUB_STEP_SUMMARY"
+            miss=1
+          fi
+          # --scenario-keep keeps a PASS run's capture; the runner is on deweyserver, so the share is local
+          media="/mnt/storage/files/claude-media/raylib-captures/$(date -u +%F)/extra"
+          if mkdir -p "$media" 2>/dev/null; then
+            find "$RUN/scenarios/extra" -name sheet.png | while read -r s; do
+              rel="${s#"$RUN/scenarios/extra/"}"
+              cp "$s" "$media/$(echo "$rel" | tr '/' '_')" || true
+            done
+          else
+            echo "::warning::claude-media share unreachable; sheets stay in $RUN/scenarios/extra"
+          fi
+          exit $miss
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -365,9 +397,9 @@ jobs:
         # when a scenario failure has no known line (or a scenario step broke without listing one); the build, GPU check,
         # server and join steps still fail it themselves.
         run: |
-          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios"
+          bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/terrain-gpu.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios-extra.log" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
-        if: ${{ always() }}
+        if: ${{ always() && env.GPU_STATE == '1' }}
         run: |
           [ -f "$RUN/gpu-sampler.pid" ] && kill "$(cat "$RUN/gpu-sampler.pid")" 2> /dev/null || true
           f="$RUN/gpu-samples.csv"
@@ -394,6 +426,7 @@ jobs:
             ${{ env.RUN }}/terrain-gpu.log
             ${{ env.RUN }}/scenarios-gpufluid.log
             ${{ env.RUN }}/scenarios-gpudraw.log
+            ${{ env.RUN }}/scenarios-extra.log
             ${{ env.RUN }}/half.log
             ${{ env.RUN }}/parity*.log
             ${{ env.RUN }}/scenarios/
@@ -418,8 +451,8 @@ jobs:
       new: ${{ steps.marks.outputs.new }}
       known: ${{ steps.marks.outputs.known }}
     env:
-      # (#1768, #1871) The slow report and twin steps (fluid parity, pose twins, perf budgets) run in the batch and full tiers;
-      # a PR's run (the affected tier) skips them.
+      # (#1768, #1871) The slow report and twin steps (pose twins, world generation metrics) run in the full tier; a PR's
+      # run (the affected tier) skips them. The perf budgets are their own job, on a dispatch with perf only (#3568).
       FULL_RUN: ${{ needs.plan.outputs.tier != 'affected' && 'true' || 'false' }}
       TIER: ${{ needs.plan.outputs.tier }}
       AFFECTED: ${{ needs.plan.outputs.scenarios }}
@@ -431,9 +464,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -459,7 +495,11 @@ jobs:
           mkdir -p "$RUN/join-logs"
           # (#1447) The GPU's state every 5 s for the whole job (performance state, clocks, utilisation, memory, the
           # processes on it): the runner's fluid step ran ~35x slower than the PC's, and the GPU is shared by three runners.
-          if command -v nvidia-smi > /dev/null; then
+          # On demand only (GPU_STATE): off, no nvidia-smi runs and an earlier run's samples and pid file in this slot go.
+          rm -f "$RUN/gpu-samples.csv" "$RUN/gpu-sampler.pid"
+          if [ "$GPU_STATE" != 1 ]; then
+            echo "GPU state sampling off (dispatch with gpu_state or perf to turn it on)"
+          elif command -v nvidia-smi > /dev/null; then
             nohup bash -c 'while :; do echo "$(date -u +%H:%M:%S),$(nvidia-smi --query-gpu=pstate,clocks.gr,clocks.max.gr,clocks.mem,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv,noheader,nounits 2>&1 | head -1),$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | wc -l)"; sleep 5; done' \
               > "$RUN/gpu-samples.csv" 2>&1 &
             echo $! > "$RUN/gpu-sampler.pid"
@@ -502,7 +542,7 @@ jobs:
         env:
           RAYLIBGAME_TIMING_GATES: "0"
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure || '0' }}
-          RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios run in the GPU fluid step
+          RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios are not run on the runner (#3987)
         run: |
           if [ -z "$AFFECTED" ]; then echo "scenarios: none for these changes (tools/ci/scenario_map.txt)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           # (#2706) Hosted CI's null-GL shards (pr-checks.yml, tools/ci/nogl_scenarios.sh) run the sandbox scenarios on every
@@ -529,12 +569,12 @@ jobs:
         env:
           RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }} # #1168/#1898: the pressure pass (on unless asked off)
-          RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios run in the GPU fluid step
+          RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios are not run on the runner (#3987)
         run: |
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
           # The two tag lists (static check 5 reads them as parts 1 and 2): fluid, frames, factory; then the rest.
           p1=(--scenario tag:fluid,tag:frames,tag:factory)
-          p2=(--scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net)
+          p2=(--scenario tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net,tag:trader-llm)
           # (#3432) The runner's RAYLIBGAME_CI_SCENARIO_PARTS (default 2, 1..8) sets how many processes run at once. 2: the
           # two lists above. More: both lists expanded to names (the skip list and RAYLIBGAME_SCENARIO_PICTURES applied by
           # the listing) and dealt round-robin, so fluid's long scenarios spread over every part.
@@ -554,6 +594,10 @@ jobs:
             for ((i = 0; i < ${#all[@]}; i++)); do n=$((i % parts)); sels[$n]+="${sels[$n]:+,}${all[$i]}"; done
           fi
           pids=()
+          # (#4058) Gate the launch on the box being quiet, like the join step (#2720): wait until fewer than 8 of the
+          # machine's cores are busy (at most WAIT_LOAD_S s), then launch anyway - a loaded box stalls the sim clocks (#2690),
+          # but CI must never hang on the wait.
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- true
           for ((n = 1; n <= ${#sels[@]}; n++)); do
             sel=${sels[$((n - 1))]}
             [ -n "$sel" ] || continue
@@ -574,6 +618,10 @@ jobs:
           for ((n = 1; n <= ${#pids[@]}; n++)); do
             echo "--- part $n ---"
             grep -E "^scenario: " scenarios-$n.log | grep -vE "heartbeat|waiting" | tail -60 || true
+            # (#4058) The slowest 15 of this part by wall seconds: the game prints one result line per scenario,
+            # "scenario: NAME -> VERDICT (... s sim, N s wall)" (src/space/scenario.cpp Finish); its last number is the wall seconds.
+            echo "slowest scenarios of part $n (wall s):" >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E "^scenario: [^ ]+ -> .* s wall\)$" "scenarios-$n.log" | awk '{ print $(NF-2), $2 }' | sort -rn | head -15 | awk '{ printf("- %s %s s\n", $2, $1) }' >> "$GITHUB_STEP_SUMMARY" || true
           done
           echo "scenarios ($parts parts, run in parallel):$codes" | tee -a "$GITHUB_STEP_SUMMARY"
           [ $ok -eq 1 ]
@@ -628,25 +676,9 @@ jobs:
           grep -E "^scenario: " scenarios-worldgen.log | grep -vE "heartbeat|waiting" | tail -40 || true
           echo "scenarios worldgen: exit $rc" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
-      - name: Extra scenarios (the dispatch input extra_scenarios, #1447)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.extra_scenarios != '' }}
-        timeout-minutes: 90 # (up to 45 min waiting for the GPU to itself: tools/ci/gpu_lock.sh)
-        working-directory: ${{ env.RUN }}
-        env:
-          RAYLIBGAME_TIMING_GATES: "0"
-          EXTRA: ${{ inputs.extra_scenarios }}
-        run: |
-          # Scenarios that are local-only (timing) can be measured here on request; their start and end times line up with
-          # the GPU samples (gpu-samples.csv). Labels only: a failure here doesn't fail the job.
-          echo "extra scenarios start: $(date -u +%H:%M:%S)" | tee -a "$GITHUB_STEP_SUMMARY"
-          set +e
-          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" exclusive 2700 -- "$OUT/bin/game" --scenario "$EXTRA" --scenario-no-record --scenario-out "$RUN/scenarios/extra" > scenarios-extra.log 2>&1
-          set -e
-          echo "extra scenarios end: $(date -u +%H:%M:%S)" | tee -a "$GITHUB_STEP_SUMMARY"
-          grep -E "^scenario: [a-z0-9_/-]+ -> " scenarios-extra.log | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Dedicated server and multiplayer (test_server.sh, test_join.sh)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.server == 'true' }}
-        timeout-minutes: 30 # (#2720) up to 8 min waiting for a quieter machine before test_join
+        timeout-minutes: 30 # (#2720) waiting for a quieter machine (the wait_load cap) before test_join
         continue-on-error: true # (#2468) reports; the "Failures, known or NEW" step decides the job (known #1421 lines no longer turn it red)
         env:
           TMPDIR: ${{ env.RUN }}/join-logs # the scripts' mktemp -d folders (host and client logs) land in the uploaded results
@@ -665,8 +697,8 @@ jobs:
           fi
           # (#2720) the host and three clients run at once: under a load1 of 17-49 on 12 CPUs the host stalled 15 s in its
           # handshake step and the clients gave up joining. Start when under 8 of the 12 cores are busy (the runner's 4-CPU
-          # quota free; GUESS), or after 8 min anyway.
-          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 480 -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
+          # quota free; GUESS), or after the WAIT_LOAD_S cap (90 s) anyway.
+          EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/test_join.sh 2>&1 | tee -a "$RUN/join-logs/join.log"
           rcj=${PIPESTATUS[0]}
           [ "$rc" = 0 ] && rc=$rcj
           echo "join-logs/join.log $rc" > "$RUN/rc-join.txt"
@@ -682,6 +714,14 @@ jobs:
         run: |
           set -o pipefail
           EXE="$OUT/bin/game" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 900 -- bash tools/test_server_soak.sh 2>&1 | tee "$RUN/soak.log"
+      - name: Planted-failure check (the Thursday weekly run or planted=1, #3715)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' && (github.event.schedule == '0 5 * * 4' || inputs.planted == '1') }}
+        timeout-minutes: 20 # backstop only
+        run: |
+          set -o pipefail
+          bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- \
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- \
+          bash "$GITHUB_WORKSPACE/tools/ci/planted_failures.sh" "$OUT/bin/game" "$RUN/planted" 2>&1 | tee "$RUN/planted.log"
       - name: Failures, known or NEW (#1479)
         id: marks
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -692,7 +732,7 @@ jobs:
         run: |
           bash tools/ci/mark_failures.sh --verdict "$RUN" "$RUN/scenarios-1.log" "$RUN/scenarios-2.log" "$RUN/scenarios-3.log" "$RUN/scenarios-4.log" "$RUN/scenarios-5.log" "$RUN/scenarios-6.log" "$RUN/scenarios-7.log" "$RUN/scenarios-8.log" "$RUN/scenarios-affected.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-worldgen.log" "$RUN/join-logs" "$RUN/scenarios"
       - name: GPU state over the job (#1447)
-        if: ${{ always() }}
+        if: ${{ always() && env.GPU_STATE == '1' }}
         run: |
           [ -f "$RUN/gpu-sampler.pid" ] && kill "$(cat "$RUN/gpu-sampler.pid")" 2> /dev/null || true
           f="$RUN/gpu-samples.csv"
@@ -720,18 +760,28 @@ jobs:
             ${{ env.RUN }}/scenarios-*.log
             ${{ env.RUN }}/gpu-samples.csv
             ${{ env.RUN }}/join-logs/**/*.log
+            ${{ env.RUN }}/planted.log
           retention-days: 7
           if-no-files-found: ignore
+      # (#3213) Nightly: compile and run game_tests with -DRAYLIBGAME_RELEASE_BUILD=ON so the
+      # kReleaseBuild gate paths in src/space/llm.cpp (WeightsInstallError, LlmEngineLoad,
+      # Llm_WeightsStatus) are exercised on the self-hosted runner. Last step of the job on
+      # purpose: it cannot hide the scenario, join-test or summary results above it.
+      - name: "Release test build (game_tests, #3213)"
+        # Full tier only (the nightly, pushes to develop, tier=full dispatches); !cancelled() so an earlier red step does not skip it.
+        if: ${{ !cancelled() && needs.plan.outputs.tier == 'full' }}
+        timeout-minutes: 60
+        run: bash tools/ci/compile_slot.sh -- bash tools/ci/release_build_check.sh
 
   perf:
     name: Perf budgets (report-only, server GPU)
     needs: [plan, package, linux-cpu, linux-gpu] # (#3408) after the GPU job: they share the GPU lock
-    # (#3568) the nightly or on demand only: it held the GPU 50+ min per full run. (A comment cannot sit inside the ${{ }} below:
-    # GitHub fails to parse the whole workflow and every dispatch is refused.)
+    # (#3568) On demand only, a dispatch with perf (any tier): it held the GPU 50+ min per run; no schedule (the nightly,
+    # the Thursday weekly run) or push runs it. (A comment cannot sit inside the ${{ }} below: GitHub fails to parse the
+    # whole workflow and every dispatch is refused.)
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
-      && needs.plan.outputs.tier == 'full'
-      && (github.event.schedule == '0 5 * * 4' || inputs.perf)
+      && github.event_name == 'workflow_dispatch' && inputs.perf
       && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 240
@@ -739,12 +789,16 @@ jobs:
       TIER: ${{ needs.plan.outputs.tier }}
       RAYLIBGAME_SCENARIO_SKIP_FILE: ''
       RAYLIBGAME_BAKE_MUST_HIT: '1'
+      GPU_STATE: '1' # (#1447) a perf run always samples the GPU (the budgets' note points at the summary)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 50 # (#1392) the push's base, for the changes gate below
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -770,7 +824,11 @@ jobs:
           mkdir -p "$RUN/join-logs"
           # (#1447) The GPU's state every 5 s for the whole job (performance state, clocks, utilisation, memory, the
           # processes on it): the runner's fluid step ran ~35x slower than the PC's, and the GPU is shared by three runners.
-          if command -v nvidia-smi > /dev/null; then
+          # On demand only (GPU_STATE): off, no nvidia-smi runs and an earlier run's samples and pid file in this slot go.
+          rm -f "$RUN/gpu-samples.csv" "$RUN/gpu-sampler.pid"
+          if [ "$GPU_STATE" != 1 ]; then
+            echo "GPU state sampling off (dispatch with gpu_state or perf to turn it on)"
+          elif command -v nvidia-smi > /dev/null; then
             nohup bash -c 'while :; do echo "$(date -u +%H:%M:%S),$(nvidia-smi --query-gpu=pstate,clocks.gr,clocks.max.gr,clocks.mem,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv,noheader,nounits 2>&1 | head -1),$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | wc -l)"; sleep 5; done' \
               > "$RUN/gpu-samples.csv" 2>&1 &
             echo $! > "$RUN/gpu-sampler.pid"
@@ -793,18 +851,22 @@ jobs:
             --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
           echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Perf budgets (report-only)
-        # (#1690) The tag:budget scenes 3 times with the GPU to ourselves, the median of each metric against
-        # tools/ci/perf_budgets.txt. Report-only: continue-on-error stays until the user turns blocking on (then drop it and
-        # set PERF_BUDGETS_ENFORCE to 1: a miss over 20% fails the step, up to 20% only warns). Timing gates stay off.
-        # (#1768) Nightly and integration branches only: a PR's runner run skips it (it waited up to 30 min for the GPU).
-        # (#2353) Full tier only: a batch or bot-dispatched run skips it too (~21 min); the nightly keeps showing regressions.
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.TIER == 'full' }}
+        # (#1690) The tag:budget scenes 3 times with the GPU to ourselves, the median of each metric against the GPU
+        # vendor's limits (tools/ci/perf_budgets.txt for NVIDIA, perf_budgets_<vendor>.txt otherwise). Report-only:
+        # continue-on-error stays until the user turns blocking on (then drop it and set PERF_BUDGETS_ENFORCE to 1: a miss
+        # over 20% fails the step, up to 20% only warns). Timing gates stay off.
+        # (#2353, #3568) The job runs only on a dispatch with perf, so the step no longer checks the tier.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 120 # (up to 30 min waiting for the lock per run, then ~2 min per scene)
         working-directory: ${{ env.RUN }}
         env:
           RAYLIBGAME_TIMING_GATES: "0"
           PERF_BUDGETS_ENFORCE: "0"
+          # (#3568) The vendor (perf_budgets.sh): first the GL renderer each results.json records (the process that measured),
+          # then the game's "GPU: <vendor> / <renderer>" line (stderr, the lock log appended below) or "HEADLESS: EGL" line
+          # (stdout) in these logs, then PERF_BUDGETS_VENDOR from the runner's environment. Not known: nothing is judged.
+          PERF_BUDGETS_GPU_LOG: ${{ env.RUN }}/perf-budget-1.log ${{ env.RUN }}/prebake.log
         run: |
           set +e
           dirs=()
@@ -825,7 +887,7 @@ jobs:
           PERF_BUDGETS_NOTE="GPU clocks, utilisation and temperature over the job: see the 'GPU over the job' summary below (gpu-samples.csv in the results)." \
             bash "$GITHUB_WORKSPACE/tools/ci/perf_budgets.sh" "${dirs[@]}"
       - name: GPU state over the job (#1447)
-        if: ${{ always() }}
+        if: ${{ always() && env.GPU_STATE == '1' }}
         run: |
           [ -f "$RUN/gpu-sampler.pid" ] && kill "$(cat "$RUN/gpu-sampler.pid")" 2> /dev/null || true
           f="$RUN/gpu-samples.csv"
@@ -885,8 +947,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ env.LATE != '1' }}
         with:
-          ref: ${{ env.REF }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
+      - name: Pinned checkout sha (#4799)
+        if: ${{ env.LATE != '1' }}
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Art models from the runner's LFS cache (#2882)
         if: ${{ env.LATE != '1' }}
         env:
@@ -985,3 +1051,20 @@ jobs:
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             -f description="a $TIER run passed on this commit (${KNOWN:-0} known failures): the timed batch skips it" > /dev/null
           echo "self-hosted/passed on ${SHA:0:8} ($TIER run, ${KNOWN:-0} known failures)" >> "$GITHUB_STEP_SUMMARY"
+
+  sanitizer:
+    name: Nightly sanitizer (game_tests_san, #3589)
+    needs: plan
+    if: ${{ github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.sha != '' }}
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 50
+      - name: Paths and slot (tools/ci/selfhosted_env.sh)
+        run: bash tools/ci/selfhosted_env.sh
+      - name: Build and run game_tests_san (ASan+UBSan)
+        run: bash tools/ci/compile_slot.sh -- bash tools/ci/sanitizer_run.sh

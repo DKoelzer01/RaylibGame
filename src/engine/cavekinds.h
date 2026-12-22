@@ -11,7 +11,7 @@
 
 #include <string>
 
-enum class CaveKind : int { Passage = 0, Mouth = 1, Solid = 2, Chamber = 3, Cavern = 4, Sheet = 5, Geode = 6, Fissure = 7 };
+enum class CaveKind : int { Passage = 0, Mouth = 1, Solid = 2, Chamber = 3, Cavern = 4, Sheet = 5, Geode = 6, Fissure = 7, Alcove = 8 };
 
 struct CaveKindDef {
     const char* name;
@@ -62,8 +62,14 @@ constexpr CaveKindDef kCaveKinds[] = {
     // full radius away), no tilt, swell, outline, pockets and wander at a passage's size; the wall noise uncapped, so it is
     // a passage's share of the width (a clear core half the width, as every passage), looked up in the slot's own measure (slot 1).
     { "fissure",   0,    0.2f,   0,  0.0f,  -1.0f, 1.0f,  0,   1,    0.55f,  0.0f, 1,     1.0f, 1 },
+    // (#2528) Alcove: a walk-behind recess at a waterfall lip (surface-model.md step 7). The recess is its own branch
+    // in CaveGraphDistance / terrain.glsl caveGraphDistance reading the record's a/b/up/radius/flat fields; the table
+    // columns are unused (all zero; solid 0: carved).
+    { "Alcove",     0,    0.0f,   0,  0.0f,   0.0f, 0.0f,  0,   0,    0.0f,   0.0f, 0,     0.0f, 0 },
 };
 constexpr int kCaveKindCount = (int)(sizeof(kCaveKinds) / sizeof(kCaveKinds[0]));
+// (#2025) smooth-min merge radius (m) for the bore cuts; emitted as kSminK; RAYLIBGAME_CAVE_MINWALL=0 turns it off.
+constexpr float kSminK = 5.0f;
 
 // A segment's stored kind (a float, s[15]) -> its row: the nearest whole kind, clamped (past the last: the last, as the
 // old `kind > 2.5` read anything above as a chamber; below 0: a passage).

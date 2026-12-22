@@ -4,7 +4,7 @@ title: Settlement_FindRooms derives rooms by flood fill: sealing rules, the furn
 kind: subsystem
 area: space
 topics: [settlement, rooms, parts, ui]
-sources: [src/space/settlementrooms.h:Settlement_FindRooms, src/space/settlementrooms.h:SettlementRole, src/space/settlementrooms.cpp, "#580", "#588"]
+sources: [src/space/settlementrooms.h:Settlement_FindRooms, src/space/settlementrooms.h:SettlementRole, src/space/settlementrooms.cpp, "#580", "#588", "#3775"]
 paths: [src/space/settlementrooms.h, src/space/settlementrooms.cpp]
 confidence: code-verified
 supersedes: []
@@ -15,4 +15,4 @@ status: draft
 
 **Finding a room.** Flood-fill 6-connected from the outside corner of the occupied box grown by one cell, using a stack. A connected set that does not seal and has at least one door cell on its boundary yields a `SettlementRoom{members, cells, seed, doors, role, furniture[kRoleCount]}`. Sealing: a `Gate` or any `IsHatchType` part always seals, open or shut; otherwise a part seals when `shape.full && !PartPassesAir && damage < 1.0`. A roomless, roofless, holed or wall-destroyed box yields no rooms.
 
-**Roles and furniture.** `SettlementRole{kRoleNone = 0, kRoleBedroom, kRoleWorkshop, kRoleKitchen, kRoleLibrary, kRoleStorage, kRoleCount}`; there is no council role. The `kFurniture` table: Bed -> bedroom; Anvil, Kiln, Bloomery, ForgeHammer -> workshop; Cauldron, Campfire -> kitchen (they stand in until a Table part exists); ResearchTable -> library; Chest -> storage. Furniture counts per distinct placed part instance: the scan breaks after the first `kFurniture` match, so a part counts once per role, and two Seat parts count 2. Furniture cells seal but count via face neighbours of members. A room's role is the strictly largest count; a tie keeps the earlier enum/table order.
+**Roles and furniture.** `SettlementRole{kRoleNone = 0, kRoleBedroom, kRoleWorkshop, kRoleKitchen, kRoleLibrary, kRoleStorage, kRoleCouncil, kRoleCount}`. The `kFurniture` table: Bed -> bedroom; Anvil, Kiln, Bloomery, ForgeHammer -> workshop; Cauldron, Campfire -> kitchen; ResearchTable -> library; Chest -> storage; Table -> kitchen, Bench -> workshop, Shelf -> library, Seat -> council (#3775 appended). A part counts once (the scan breaks after the first `kFurniture` match), so two Seat parts count 2 toward council; furniture cells seal, counting via face neighbours of members. A room's role is the strictly largest count; a tie keeps the earlier enum/table order.

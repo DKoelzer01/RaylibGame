@@ -125,6 +125,12 @@ static float PtAct_WaterLevel(const PlanetField& field, const Vector3& d) {
 static std::string PtAct_GotoUnknown(const std::string& item) {
     return "goto cannot travel to " + item + ": valid targets are tree, bush, stone, home, machine, spot, water, clay";
 }
+// (#3219) "stone" means two things: goto stone walks to a loose stone to pick up (LMB), while
+// mine stone <n> digs rock. The goto texts say which one they meant.
+static std::string PtAct_GotoStoneNote(const std::string& a) {
+    if (a != "stone") return "";
+    return " (loose stone to pick up with LMB; dig rock with mine stone <n>)";
+}
 // These items are searched with the shallow DigClay rings (a surface skin), not the 10-90 m FindOre grid.
 static bool PtAct_ShallowSearch(const std::string& item) { return item == "clay" || item == "dirt"; }
 // Item name -> VoxelMaterial enum values (voxel.h:79-81: Rock=0 Regolith=1 Ice=2 Ore=3 Sand=4
@@ -260,6 +266,17 @@ std::string PtAct_RecipeText(const Recipe& r) {
         result += r.inputs[i].first + " x" + std::to_string(r.inputs[i].second);
     }
     return result;
+}
+
+std::string PtAct_RecipeNameFor(const std::string& name) {
+    // (#3219) The recipe output "read recipe <name>" looks for: the name itself when a recipe makes it; an old
+    // per-material tool id ("stone_pickaxe", no recipe outputs it) as the composed class it becomes
+    // ("tool_pickaxe"); anything else unchanged.
+    const auto& recipes = itemDB.recipes();
+    for (const auto& r : recipes) if (r.output == name) return name;
+    std::string cls, head;
+    if (PtAct_ComposedLookup(name, cls, head)) return cls;
+    return name;
 }
 
 std::string PtAct_HeadMaterial(const std::string& headPart) {
@@ -512,10 +529,11 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             out.ok = true;
             out.text = lines;
         } else if (a == "recipe") {
+            const std::string want = PtAct_RecipeNameFor(gAct.b);
             const auto& recipes = itemDB.recipes();
             int idx = -1;
             for (int i = 0; i < (int)recipes.size(); ++i) {
-                if (recipes[i].output == gAct.b) {
+                if (recipes[i].output == want) {
                     idx = i;
                     break;
                 }
@@ -530,7 +548,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                     out.code = "not_known";
                 } else {
                     out.ok = true;
-                    out.text = PtAct_RecipeText(r);
+                    out.text = want == gAct.b ? PtAct_RecipeText(r) : gAct.b + " is the old name of " + want + ": " + PtAct_RecipeText(r);
                 }
             }
         } else if (a == "recipes") {
@@ -830,7 +848,8 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             if (gAct.a == "tree" || gAct.a == "bush" || gAct.a == "stone") {
                 const bool tree = gAct.a == "tree", stone = gAct.a == "stone";
                 Plant p;
-                if (!gBody->trees->nearestPlant(pl.toFloat(), 400.0f, tree, p, stone)) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_near"; out.text = "no " + gAct.a + " within 400 m"; return true; }
+                // (#4182) a sandbox world has no TreeSystem: answer as if no plant is near.
+                if (!gBody->trees || !gBody->trees->nearestPlant(pl.toFloat(), 400.0f, tree, p, stone)) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_near"; out.text = "no " + gAct.a + " within 400 m"; return true; }
                 target = DVec3(p.base);
             } else if (gAct.a == "home") {
                 if (!gBody) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "none_near"; out.text = "no home"; return true; }
@@ -878,7 +897,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                 gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "unknown_target"; out.text = PtAct_GotoUnknown(gAct.a); return true;
             }
             const double dist = (target - pl).length();
-            if (dist <= 3.0) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "already within 3 m of " + gAct.a; return true; }
+            if (dist <= 3.0) { gDone = true; gScenarioInput = false; gFakeHeld = 0; out.ok = true; out.text = "already within 3 m of " + gAct.a + PtAct_GotoStoneNote(gAct.a); return true; }
             gTravelTarget = target; gTravelDist = dist;
             gWaitLeft = PtAct_TravelSeconds(dist, player.walkSpeed);
             gGotoPhase = 1;
@@ -897,7 +916,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             gMetres += gTravelDist;
             gGotoPhase = 0;
             gDone = true; gScenarioInput = false; gFakeHeld = 0;
-            out.ok = true; out.text = "goto " + gAct.a + ": travel charged " + std::to_string(gTravelDist) + " m";
+            out.ok = true; out.text = "goto " + gAct.a + ": travel charged " + std::to_string(gTravelDist) + " m" + PtAct_GotoStoneNote(gAct.a);
             return true;
         }
         return false;
@@ -913,7 +932,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             const bool tree = a == "tree";
             const bool stone = a == "stone";
             Plant p;
-            if (!gBody->trees->nearestPlant(pl.toFloat(), 4.0f, tree, p, stone)) {
+            if (!gBody->trees || !gBody->trees->nearestPlant(pl.toFloat(), 4.0f, tree, p, stone)) {
                 gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "nothing to gather within 4 m; goto first"; return true;
             }
             if ((DVec3(p.base) - pl).length() > 4.0) {
@@ -951,7 +970,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
                 const bool tree = a == "tree";
                 const bool stone = a == "stone";
                 Plant p;
-                if (!gBody->trees->nearestPlant(pl.toFloat(), 30.0f, tree, p, stone)) {
+                if (!gBody->trees || !gBody->trees->nearestPlant(pl.toFloat(), 30.0f, tree, p, stone)) {
                     gDone = true; gScenarioInput = false; gFakeHeld = 0; out.code = "not_near"; out.text = "the plant is gone and none within 30 m"; return true;
                 }
                 const double d = (DVec3(p.base) - pl).length();
@@ -1116,6 +1135,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 
 TEST(PtAct, MineSecondsAndDrops) {
     EXPECT_DOUBLE_EQ(PtAct_ShaftSeconds(4.0, 3.0), 10.0);
@@ -1135,6 +1155,11 @@ TEST(PtAct, ComposedTable) {
     EXPECT_EQ(head, "bronze_pick_head");
     
     EXPECT_FALSE(PtAct_ComposedLookup("dirt", cls, head));
+}
+
+TEST(PtAct, ReadRecipeAliasNamesComposedTool) {
+    EXPECT_EQ(PtAct_RecipeNameFor("stone_pickaxe"), "tool_pickaxe");
+    EXPECT_EQ(PtAct_RecipeNameFor("dirt"), "dirt");
 }
 
 TEST(PtAct, HandbookCap) {
@@ -1305,10 +1330,45 @@ TEST(PtAct, GotoUnknownTarget) {
               "goto cannot travel to lava: valid targets are tree, bush, stone, home, machine, spot, water, clay");
 }
 
+TEST(PtAct, GotoStoneNoteDisambiguates) {
+    EXPECT_NE(PtAct_GotoStoneNote("stone").find("loose stone"), std::string::npos);
+    EXPECT_NE(PtAct_GotoStoneNote("stone").find("mine stone"), std::string::npos);
+    EXPECT_EQ(PtAct_GotoStoneNote("tree"), "");
+    EXPECT_EQ(PtAct_GotoStoneNote("clay"), "");
+}
+
 TEST(PtAct, GotoWaterLevelMoon) {
     // moon: waterElevation returns kNoWater
     PlanetField f(42u, 32000.0f, true);
     EXPECT_FLOAT_EQ(PtAct_WaterLevel(f, Vector3Normalize(Vector3{ 1.0f, 0.0f, 0.0f })), PlanetField::kNoWater);
+}
+
+TEST(PtAct, GotoAndGatherWithNoTrees) {
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f); // trees stays null
+    ASSERT_TRUE(body.trees == nullptr);
+    PtAct_SetHome(&body, -1, DVec3{ 0, 0, 0 });
+    Scene& s = UnitTest::FieldOnlyScene();
+    for (const char* target : { "tree", "bush", "stone" }) {
+        PtAction act; std::string err;
+        ASSERT_TRUE(PtParse_Action(std::string("goto ") + target, act, err));
+        PtAct_Begin(act);
+        PtResult out;
+        ASSERT_TRUE(PtAct_Step(s, out));
+        EXPECT_FALSE(out.ok);
+        EXPECT_EQ(out.code, "none_near");
+        EXPECT_EQ(out.text, std::string("no ") + target + " within 400 m");
+    }
+    for (const char* target : { "tree", "bush", "stone" }) {
+        PtAction act; std::string err;
+        ASSERT_TRUE(PtParse_Action(std::string("gather ") + target + " 3", act, err));
+        PtAct_Begin(act);
+        PtResult out;
+        ASSERT_TRUE(PtAct_Step(s, out));
+        EXPECT_FALSE(out.ok);
+        EXPECT_EQ(out.code, "not_near");
+        EXPECT_EQ(out.text, "nothing to gather within 4 m; goto first");
+    }
+    PtAct_SetHome(nullptr, -1, DVec3{ 0, 0, 0 }); // leave no dangling gBody
 }
 
 #endif

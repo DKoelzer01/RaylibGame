@@ -2,6 +2,7 @@
 // LLM forward pass and generation (#3117). Plain C++17, no raylib, no threads.
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -11,6 +12,8 @@
 #include "llm/llm_quant.h"
 #include "llm/llm_sampler.h"
 
+class LlmPool;
+
 enum LlmPath : int { kLlmPathRef = 0, kLlmPathTwin = 1 };
 
 struct LlmMat { const uint8_t* data = nullptr; uint32_t quant = 0; uint64_t rowLen = 0, rows = 0, rowBytes = 0; };
@@ -18,7 +21,10 @@ struct LlmMat { const uint8_t* data = nullptr; uint32_t quant = 0; uint64_t rowL
 
 struct LlmLayer { LlmMat q, k, v, o, gate, up, down; std::vector<float> attnNorm, ffnNorm, qNorm, kNorm, qBias, kBias, vBias; };
 
-struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, headDim = 0, vocab = 0, ctx = 0; float eps = 1e-6f, ropeBase = 10000.0f; LlmMat embd, head; std::vector<float> outNorm; std::vector<LlmLayer> layers;
+struct LlmModel { uint32_t nLayers = 0, hidden = 0, ffn = 0, nHeads = 0, nKvHeads = 0, headDim = 0, vocab = 0, ctx = 0; float eps = 1e-6f, ropeBase = 10000.0f;
+    float attnScale = 0.0f, embScale = 1.0f, residScale = 1.0f, logitScale = 1.0f;  // attnScale 0 = use 1/sqrt(headDim)
+    bool ropeInterleaved = false;  // false = neox pairing (i, i + headDim/2), true = interleaved pairing (2i, 2i+1)
+    LlmMat embd, head; std::vector<float> outNorm; std::vector<LlmLayer> layers;
     // fnv1a64 of the .rbm bytes before the data section (header+meta+table), which holds every tensor checksum; 0 for a hand-built model.
     uint64_t id = 0; };
 
@@ -36,8 +42,12 @@ bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, co
 bool Llm_ModelLoad(const RbmFile& f, LlmModel* out, std::string* err);
 bool Llm_KvBytesOk(uint64_t nLayers, uint64_t ctx, uint64_t kvDim, uint64_t* bytes);
 void Llm_MatVec(const LlmMat& w, LlmPath path, const float* x, float* y);
+// Batched: rows [rowBegin, rowBegin + rowCount) of w for n tokens in one call. x packs the n tokens back to back (token t at x + t*w.rowLen); y packs n rowCount-float rows back to back (token t at y + t*rowCount). Every output float is bit-identical to a per-token Llm_MatVec over the same rows. No-op when rowCount or n is 0, and when [rowBegin, rowBegin + rowCount) would reach past w.rows.
+// Pooling (pool != nullptr) is only effective when path == kLlmPathTwin; pooled results are bit-identical to the serial call.
+void Llm_MatMat(const LlmMat& w, LlmPath path, uint64_t rowBegin, uint64_t rowCount, uint64_t n, const float* x, float* y, LlmPool* pool = nullptr);
 void Llm_RmsNorm(const float* x, const float* w, uint32_t n, float eps, float* y);
-void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base);
+// Rotate one head: interleaved = false pairs i with i + headDim/2 (neox), true pairs 2i with 2i+1.
+void Llm_Rope(float* v, uint32_t headDim, uint32_t pos, float base, bool interleaved = false);
 void Llm_Softmax(float* v, uint32_t n);
 float Llm_Silu(float x);
 void Llm_KvInit(const LlmModel& m, LlmKv* kv, bool q8 = false);
@@ -49,8 +59,12 @@ void Llm_KvInitSized(const LlmModel& m, LlmKv* kv, uint32_t cap, bool q8 = false
 void Llm_KvTruncate(LlmKv* kv, uint32_t len);
 // cancel (may be null) is checked at the start of every layer; when set the call returns false, `logits` is left
 // untouched and kv->len is NOT advanced (the cache rows of this position are abandoned).
-bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr);
+// Pooling (pool != nullptr) is only effective when path == kLlmPathTwin; pooled results are bit-identical to the serial call.
+bool Llm_ForwardToken(const LlmModel& m, LlmPath path, LlmKv* kv, int32_t token, std::vector<float>* logits, std::vector<float>* hiddenOut, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr, LlmPool* pool = nullptr);
 bool Llm_ForwardSeqNoCache(const LlmModel& m, LlmPath path, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, std::vector<float>* hiddenLast, const LlmAdapter* ad = nullptr);
+// Batched prefill: one pass feeds every prompt token as a row of ONE sequence and writes K/V into the cache; bit-identical to the token-by-token Llm_ForwardToken loop. False on bad args or a position that does not fit, or when cancel is set (cache untouched, kv->len unchanged).
+// Pooling (pool != nullptr) is only effective when path == kLlmPathTwin; pooled results are bit-identical to the serial call.
+bool Llm_ForwardPrefill(const LlmModel& m, LlmPath path, LlmKv* kv, const std::vector<int32_t>& tokens, std::vector<float>* logitsLast, const LlmAdapter* ad = nullptr, const std::atomic<bool>* cancel = nullptr, LlmPool* pool = nullptr);
 // R rows, one decode step each: row r feeds tokens[r] into (*kvs)[r] with adapter adapters[adapterIds[r]-1]; id 0 = none.
 bool Llm_ForwardRows(const LlmModel& m, LlmPath path, std::vector<LlmKv>* kvs, const std::vector<int32_t>& tokens,
                      const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
@@ -62,8 +76,8 @@ bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv
                         const std::vector<uint32_t>& adapterIds, const std::vector<const LlmAdapter*>& adapters,
                         std::vector<std::vector<float>>* logitsOut);
 int32_t Llm_Argmax(const float* v, size_t n);
-bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out);
-// Masked decode: each step GMask_Compute limits Samp_Pick to grammar-legal tokens; eos (tok.eos) is only allowed when the grammar accepts. *finished = true when it stopped on eos (eos is not appended to out). maskMs (may be null) receives GMask_Compute's wall milliseconds per step. False on a forward error, a bad prompt, trie.vocab > m.vocab, or when no token is allowed.
-bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs);
+bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out, LlmPool* pool = nullptr);
+// Masked decode: each step GMask_Compute limits Samp_Pick to grammar-legal tokens; eos (tok.eos) is only allowed when the grammar accepts. *finished = true when it stopped on eos (eos is not appended to out). maskMs (may be null) receives GMask_Compute's wall milliseconds per step. False on a forward error, a bad prompt, trie.vocab > m.vocab, or when no token is allowed. ad (may be null) is the loaded adapter whose LoRA delta is applied on every forward step. prefix (may be null) is a shared KV cache of the leading prompt tokens built by Llm_KvPrefixBuild; the prompt argument then holds the tokens AFTER the prefix, generation resumes at prefix->len, and the call returns false when prefix->len + prompt.size() + maxNew exceeds min(m.ctx, 4096). onToken (may be null) is called with every generated token id after it is appended to out; it never changes the output. cancel (may be null) is checked per decode step and inside the batched prefill; when set the call returns false with *finished = false, and out keeps the tokens appended so far (out is empty only when the cancel is seen before the first token is produced).
+bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool = nullptr, const LlmAdapter* ad = nullptr, std::shared_ptr<const LlmKvPrefix> prefix = nullptr, const std::function<void(uint32_t)>* onToken = nullptr, const std::atomic<bool>* cancel = nullptr);
 // Same contract as Llm_GenerateMasked; mask from the lazy DFA; when the DFA hits its state cap the rest of the run uses the NFA path from the current state's set; *fellBack (may be null) reports it; a GDfa already initialised for g is reused warm.
 bool Llm_GenerateMaskedDfa(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const GFlatTrie& flat, const LlmGrammar& g, GDfa* dfa, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, bool* fellBack);

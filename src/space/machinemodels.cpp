@@ -16,12 +16,14 @@
 #include "scene.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "profiler.h"
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <vector>
 #include <unordered_map>
 
@@ -79,6 +81,19 @@ void DrawWorkpiece(const std::string& item, const Frame& f, const Painter& p) {
     const char* shape = WorkpieceLook(item, &c);
     if (!shape) return;
     p.cube({ 0.0f, f.h + 0.05f, 0.0f }, { !strcmp(shape, "head") ? 0.42f : 0.36f, 0.10f, 0.12f }, c);
+}
+
+int voxelsLastFrame = 0;
+
+void DrawForgeVoxels(const std::array<uint8_t, kForgeW * kForgeH>& h, const std::string& item, const Frame& f, const Painter& p) {
+    Color c = kSteel;
+    WorkpieceLook(item, &c);
+    const float s = kForgeVoxelM * 0.94f; // a seam between voxels
+    for (const Vector3& at : Machines_ForgeVoxels(h, f.front, f.h)) {
+        const int layer = (int)((at.y - f.h) / kForgeVoxelM);
+        p.cube(at, { s, s, s }, c, layer % 2 ? 1.0f : 0.82f); // alternate layers shaded, so the heights read
+        ++voxelsLastFrame;
+    }
 }
 
 void Chimney(const Painter& p, const Frame& f, float x, float z, float r, float h, Color c) {
@@ -698,6 +713,8 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
     if (pc.version != plot.version) {
         pc.version = plot.version;
         pc.spots.clear();
+        const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+        const double probeSpots0 = probeOn ? GetTime() : 0.0; // (#3564)
         for (size_t i = 0; i < plot.parts.size(); ++i) {
             const Part& part = plot.parts[i];
             // (#2465) A part that is no machine gets a spot while a .glb draws it (models.txt): only that model, no details.
@@ -716,6 +733,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
             }
             pc.spots.push_back(s);
         }
+        if (probeOn) Profiler_Sample("probe:machinemodels spots", (GetTime() - probeSpots0) * 1000.0); // (#3564)
     }
     return pc;
 }
@@ -826,6 +844,19 @@ static void SubmitAdapters(const Planetoid& body, const Plot& plot, const Machin
     }
 }
 
+std::vector<Vector3> Machines_ForgeVoxels(const std::array<uint8_t, kForgeW * kForgeH>& h, Vector3 front, float top) {
+    std::vector<Vector3> out;
+    const Vector3 right = { -front.z, 0.0f, front.x }; // the viewer's right, looking at the front
+    for (int y = 0; y < kForgeH; ++y)
+        for (int x = 0; x < kForgeW; ++x) {
+            const float a = (x - (kForgeW - 1) * 0.5f) * kForgeVoxelM, b = (y - (kForgeH - 1) * 0.5f) * kForgeVoxelM;
+            for (int z = 0; z < h[y * kForgeW + x]; ++z)
+                out.push_back({ right.x * a + front.x * b, top + (z + 0.5f) * kForgeVoxelM, right.z * a + front.z * b });
+        }
+    return out;
+}
+int Machines_VoxelsDrawn() { return voxelsLastFrame; }
+
 static int workpiecesLastFrame = 0;
 int Machines_WorkpiecesDrawn() { return workpiecesLastFrame; }
 
@@ -834,6 +865,8 @@ int Machines_WorkpiecesDrawn() { return workpiecesLastFrame; }
 // (DrawWorkpiece) draws a shape with no model.
 static void SubmitWorkpiece(const Planetoid& body, const Plot& plot, const MachineSpot& s, const art::ArtModel& anvil,
                             const art::ModelEntry& anvilEntry, const DVec3& renderOrigin) {
+    Factory::ForgeHeights grid;
+    if (Factory::ForgeGrid(body.id, plot.id, s.part, grid)) return; // (#5123) a session: Machines_Draw3D draws its voxels
     Color c;
     const char* shape = WorkpieceLook(Factory::Workpiece(body.id, plot.id, s.part), &c);
     if (!shape) return;
@@ -1091,6 +1124,7 @@ void Machines_Draw3D(Scene& world) {
     rlDrawRenderBatchActive();
     rlDisableBackfaceCulling(); // the plot frame (east, up, north) is left-handed: mirrored winding
     drawnLastFrame = 0;
+    voxelsLastFrame = 0;
     const Vector3 sun = Vector3Normalize(world.sunDirection);
     std::vector<std::pair<Int3, CellShape>> fp;
     struct Pending { float d2; Planetoid* body; Plot* plot; const MachineSpot* spot; Vector3 e, u, n; float light; };
@@ -1149,7 +1183,9 @@ void Machines_Draw3D(Scene& world) {
             if (art) f.h = art->bounds.max.y * entry->scale + entry->offset.y;
             const std::string item = Factory::Workpiece(q.body->id, q.plot->id, s.part);
             const char* shape = WorkpieceLook(item, nullptr);
-            if (!(art && shape && art::ArtModelFor(std::string("workpiece:") + shape))) DrawWorkpiece(item, f, pp); // (#2577) else its .glb
+            Factory::ForgeHeights grid;
+            if (Factory::ForgeGrid(q.body->id, q.plot->id, s.part, grid)) DrawForgeVoxels(grid, item, f, pp); // (#5123) being forged
+            else if (!(art && shape && art::ArtModelFor(std::string("workpiece:") + shape))) DrawWorkpiece(item, f, pp); // (#2577) else its .glb
         }
         IB_SetBuried(0.0f);
         ++drawnLastFrame;
@@ -1161,21 +1197,31 @@ void Machines_Draw3D(Scene& world) {
     MultiblockModels_Draw3D(world); // (#1429 PR 6) multiblock status lamps and seams
 }
 
-bool Machine_RaycastDetails(const Plot& plot, Vector3 o, Vector3 d, float maxDist, int& part, float& dist) {
-    // Chimneys stand out of the casing's cells (#285): a box round each, in plot metres (slab test).
-    bool hit = false;
-    for (size_t i = 0; i < plot.parts.size(); ++i) {
-        if (plot.parts[i].type == PartType::Count || (!IsMachine(plot.parts[i].type) && plot.parts[i].type != PartType::HandPump)) continue;
-        MachineSpot s;
-        Stack st[4];
-        if (!SpotOf(plot, i, s)) continue;
-        const int n = Stacks(s.type, s.f, st);
-        for (int k = 0; k < n; ++k) {
-            const float r = st[k].r * 1.25f;
-            const Vector3 lo = { s.floorPlot.x + st[k].x - r, s.floorPlot.y + s.f.h, s.floorPlot.z + st[k].z - r };
-            const Vector3 hi = { s.floorPlot.x + st[k].x + r, s.floorPlot.y + s.f.h + st[k].h + 0.06f, s.floorPlot.z + st[k].z + r };
+// Chimneys stand out of the casing's cells (#285): a box round each, in plot metres (slab test).
+namespace {
+    struct ChimneyBox { int part; Vector3 lo, hi; };
+    // (#4863) Every machine's chimney boxes, in part order. Cached per plot (see ChimneyBoxesOf): the footprint work runs only when the plot changed.
+    void BuildChimneyBoxes(const Plot& plot, std::vector<ChimneyBox>& out) {
+        out.clear();
+        for (size_t i = 0; i < plot.parts.size(); ++i) {
+            if (plot.parts[i].type == PartType::Count || (!IsMachine(plot.parts[i].type) && plot.parts[i].type != PartType::HandPump)) continue;
+            MachineSpot s;
+            Stack st[4];
+            if (!SpotOf(plot, i, s)) continue;
+            const int n = Stacks(s.type, s.f, st);
+            for (int k = 0; k < n; ++k) {
+                const float r = st[k].r * 1.25f;
+                out.push_back({ (int)i,
+                    { s.floorPlot.x + st[k].x - r, s.floorPlot.y + s.f.h, s.floorPlot.z + st[k].z - r },
+                    { s.floorPlot.x + st[k].x + r, s.floorPlot.y + s.f.h + st[k].h + 0.06f, s.floorPlot.z + st[k].z + r } });
+            }
+        }
+    }
+    bool RaycastChimneyBoxes(const std::vector<ChimneyBox>& boxes, Vector3 o, Vector3 d, float maxDist, int& part, float& dist) {
+        bool hit = false;
+        for (const ChimneyBox& b : boxes) {
             float t0 = 0.0f, t1 = maxDist;
-            const float oa[3] = { o.x, o.y, o.z }, da[3] = { d.x, d.y, d.z }, la[3] = { lo.x, lo.y, lo.z }, ha[3] = { hi.x, hi.y, hi.z };
+            const float oa[3] = { o.x, o.y, o.z }, da[3] = { d.x, d.y, d.z }, la[3] = { b.lo.x, b.lo.y, b.lo.z }, ha[3] = { b.hi.x, b.hi.y, b.hi.z };
             bool miss = false;
             for (int a = 0; a < 3 && !miss; ++a) {
                 if (fabsf(da[a]) < 1e-8f) { miss = oa[a] < la[a] || oa[a] > ha[a]; continue; }
@@ -1184,10 +1230,31 @@ bool Machine_RaycastDetails(const Plot& plot, Vector3 o, Vector3 d, float maxDis
                 t0 = std::max(t0, ta); t1 = std::min(t1, tb);
                 miss = t0 > t1;
             }
-            if (!miss && t0 < maxDist) { maxDist = t0; part = (int)i; dist = t0; hit = true; }
+            if (!miss && t0 < maxDist) { maxDist = t0; part = b.part; dist = t0; hit = true; }
         }
+        return hit;
     }
-    return hit;
+    // Keyed by the plot's instance serial (never reused, unlike an address a replaced plot can take over); an entry is reused only
+    // while the plot's id, version and part count match (place / remove bump the version). The map is cleared when it outgrows
+    // the plots a session holds, so plots that are gone do not pile up.
+    struct ChimneyCache { uint32_t id = 0, version = 0; size_t parts = 0; bool valid = false; std::vector<ChimneyBox> boxes; };
+    std::unordered_map<uint64_t, ChimneyCache> chimneyCache;
+    uint64_t chimneyBuilds = 0;
+    constexpr size_t kChimneyCacheMax = 256;
+    const std::vector<ChimneyBox>& ChimneyBoxesOf(const Plot& plot) {
+        if (chimneyCache.size() >= kChimneyCacheMax && !chimneyCache.count(plot.serial.v)) chimneyCache.clear();
+        ChimneyCache& c = chimneyCache[plot.serial.v];
+        if (!c.valid || c.id != plot.id || c.version != plot.version || c.parts != plot.parts.size()) {
+            BuildChimneyBoxes(plot, c.boxes);
+            c.id = plot.id; c.version = plot.version; c.parts = plot.parts.size(); c.valid = true;
+            ++chimneyBuilds;
+        }
+        return c.boxes;
+    }
+}
+
+bool Machine_RaycastDetails(const Plot& plot, Vector3 o, Vector3 d, float maxDist, int& part, float& dist) {
+    return RaycastChimneyBoxes(ChimneyBoxesOf(plot), o, d, maxDist, part, dist);
 }
 
 bool Machines_TestStack() {
@@ -1222,6 +1289,33 @@ bool Machines_TestStack() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+TEST(ForgeVoxels, CountAndShapeFollowTheGrid) { // (#5123)
+    ForgeState s = Forge_Start(1, kForgeHeatFull);
+    const Vector3 south = { 0, 0, -1 };
+    auto at = [](const std::vector<Vector3>& v, float x, float y, float z) {
+        return std::any_of(v.begin(), v.end(), [&](const Vector3& p) { return fabsf(p.x - x) < 1e-4f && fabsf(p.y - y) < 1e-4f && fabsf(p.z - z) < 1e-4f; });
+    };
+    auto cell = [](int x, int y, int z) { return Vector3{ (x - 5.5f) * kForgeVoxelM, 0.5f + (z + 0.5f) * kForgeVoxelM, (3.5f - y) * kForgeVoxelM }; }; // seen facing north
+    auto matches = [&](const std::vector<Vector3>& v) {
+        size_t units = 0;
+        for (int y = 0; y < kForgeH; ++y) for (int x = 0; x < kForgeW; ++x)
+            for (int z = 0; z < s.h[y * kForgeW + x]; ++z, ++units) { const Vector3 p = cell(x, y, z); if (!at(v, p.x, p.y, p.z)) return false; }
+        return units == v.size();
+    };
+    std::vector<Vector3> v = Machines_ForgeVoxels(s.h, south, 0.5f);
+    EXPECT_EQ(v.size(), 36u) << "a 4 x 3 block, 3 high";
+    EXPECT_TRUE(matches(v));
+    ASSERT_TRUE(Forge_Apply(s, ForgeMove{ ForgeStroke::Punch, 4, 2, 0, 0, 0 }, 0, 1, 1));
+    v = Machines_ForgeVoxels(s.h, south, 0.5f);
+    EXPECT_EQ(v.size(), 35u) << "a punch takes one unit out";
+    EXPECT_TRUE(matches(v));
+    ForgeState one{};
+    one.h[0] = 1; // the north-west cell, on an anvil facing east
+    const std::vector<Vector3> e = Machines_ForgeVoxels(one.h, { 1, 0, 0 }, 0.0f);
+    ASSERT_EQ(e.size(), 1u);
+    EXPECT_NEAR(e[0].x, -3.5f * kForgeVoxelM, 1e-4f) << "row 0 is away from the front";
+    EXPECT_NEAR(e[0].z, -5.5f * kForgeVoxelM, 1e-4f) << "column 0 is the viewer's left";
+}
 TEST(MachineLook, FromTheFactoryStatusAndItsGlow) { // (#2773)
     EXPECT_EQ(MachineLook_Of(true, false, false), MachineLook::Working);
     EXPECT_EQ(MachineLook_Of(false, false, false), MachineLook::Idle);
@@ -1236,5 +1330,88 @@ TEST(MachineLook, FromTheFactoryStatusAndItsGlow) { // (#2773)
     for (int i = 0; i < 200; ++i) { const float e = MachineLook_Emissive(MachineLook::Blocked, i * 0.01); lo = std::min(lo, e); hi = std::max(hi, e); }
     EXPECT_NEAR(lo, 0.3f, 0.01f) << "a blocked machine's glow pulses down to idle's";
     EXPECT_NEAR(hi, 1.0f, 0.01f) << "and up to working's";
+}
+// (#4863) The cached chimney boxes give the same hit as boxes rebuilt for every ray, across an edit, and rebuild only on a change.
+TEST(Machines, RaycastDetailsCacheMatchesFreshBoxesAcrossAnEdit) {
+    Plot plot;
+    plot.east = { 1, 0, 0 }; plot.up = { 0, 1, 0 }; plot.north = { 0, 0, 1 };
+    for (int i = 0; i < 6; ++i) plot.place({ i % 2 ? PartType::Furnace : PartType::Kiln, { i * 3, 0, 0 }, 0 });
+    int hits = 0;
+    auto sameAsFresh = [&](const char* when) {
+        std::vector<ChimneyBox> fresh;
+        hits = 0;
+        for (int i = 0; i < 6; ++i) for (int zi = 0; zi < 8; ++zi) {
+            const Vector3 o = { i * 3 * kCellSize + 0.5f, 0.5f + 0.25f * (float)zi, -2.0f };
+            int pa = -1, pb = -1; float da = 0.0f, db = 0.0f;
+            BuildChimneyBoxes(plot, fresh);
+            const bool a = RaycastChimneyBoxes(fresh, o, { 0, 0, 1 }, 6.0f, pa, da);
+            const bool b = Machine_RaycastDetails(plot, o, { 0, 0, 1 }, 6.0f, pb, db);
+            ASSERT_EQ(a, b) << when;
+            if (a) { ++hits; EXPECT_EQ(pa, pb) << when; EXPECT_EQ(da, db) << when; }
+        }
+        BuildChimneyBoxes(plot, fresh); // plus a ray through the centre of every chimney box, which must hit
+        for (const ChimneyBox& cb : fresh) {
+            const Vector3 o = { (cb.lo.x + cb.hi.x) * 0.5f, (cb.lo.y + cb.hi.y) * 0.5f, -2.0f };
+            int pa = -1, pb = -1; float da = 0.0f, db = 0.0f;
+            const bool a = RaycastChimneyBoxes(fresh, o, { 0, 0, 1 }, 6.0f, pa, da);
+            const bool b = Machine_RaycastDetails(plot, o, { 0, 0, 1 }, 6.0f, pb, db);
+            ASSERT_EQ(a, b) << when;
+            if (a) { ++hits; EXPECT_EQ(pa, pb) << when; EXPECT_EQ(da, db) << when; }
+        }
+    };
+    // A ray through part 0's chimney (its box's centre height and x), from in front of the plot.
+    auto rayThroughPart0 = [&](int& part) {
+        std::vector<ChimneyBox> fresh;
+        BuildChimneyBoxes(plot, fresh);
+        for (const ChimneyBox& b : fresh) if (b.part == 0) {
+            const Vector3 o = { (b.lo.x + b.hi.x) * 0.5f, (b.lo.y + b.hi.y) * 0.5f, -2.0f };
+            float dist = 0.0f;
+            return Machine_RaycastDetails(plot, o, { 0, 0, 1 }, 6.0f, part, dist);
+        }
+        return false;
+    };
+    const uint64_t b0 = chimneyBuilds;
+    sameAsFresh("before the edit");
+    EXPECT_GT(hits, 0) << "some of the rays must hit a chimney, or the comparison proves nothing";
+    EXPECT_EQ(chimneyBuilds, b0 + 1) << "48 rays on an unchanged plot build the boxes once";
+    int part = -1;
+    ASSERT_TRUE(rayThroughPart0(part)) << "a ray through the first kiln's chimney hits before the edit";
+    EXPECT_EQ(part, 0);
+    plot.place({ PartType::Battery, { 0, 3, 0 }, 0 }); // caps the first kiln's chimney
+    sameAsFresh("after the edit");
+    EXPECT_EQ(chimneyBuilds, b0 + 2) << "the edit rebuilt them once";
+    {
+        std::vector<ChimneyBox> fresh;
+        BuildChimneyBoxes(plot, fresh);
+        bool any0 = false;
+        for (const ChimneyBox& b : fresh) any0 = any0 || b.part == 0;
+        EXPECT_FALSE(any0) << "the Battery over the first kiln removes its chimney box";
+    }
+    plot.remove(0);
+    sameAsFresh("after a removal");
+    EXPECT_EQ(chimneyBuilds, b0 + 3);
+}
+// (#4863) A plot replaced in the same storage with the same id, version and part count is not served the old plot's boxes.
+TEST(Machines, RaycastDetailsCacheIgnoresAReplacedPlotAtTheSameAddress) {
+    auto fill = [](Plot& p, PartType t) {
+        p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+        p.place({ t, { 0, 0, 0 }, 0 });
+    };
+    alignas(Plot) unsigned char storage[sizeof(Plot)];
+    Plot* p = new (storage) Plot;
+    fill(*p, PartType::Kiln);
+    const uint32_t id = p->id, version = p->version; const size_t n = p->parts.size();
+    const std::vector<ChimneyBox> first = ChimneyBoxesOf(*p);
+    ASSERT_FALSE(first.empty());
+    p->~Plot();
+    Plot* q = new (storage) Plot; // the same address
+    ASSERT_EQ(q, p);
+    fill(*q, PartType::Battery); // a part with no chimney: same id, version and part count as before
+    ASSERT_EQ(q->id, id); ASSERT_EQ(q->version, version); ASSERT_EQ(q->parts.size(), n);
+    std::vector<ChimneyBox> fresh;
+    BuildChimneyBoxes(*q, fresh);
+    EXPECT_EQ(ChimneyBoxesOf(*q).size(), fresh.size()) << "the new plot's boxes, not the old plot's";
+    EXPECT_NE(fresh.size(), first.size());
+    q->~Plot();
 }
 #endif

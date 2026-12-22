@@ -2,6 +2,7 @@
 #include "inventory.h"
 #include "buildtool.h"
 #include "composed.h"
+#include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -574,6 +575,14 @@ void Conveyor(Canvas& cv, C3 c) {
     for (int i = 0; i < 4; ++i) cv.paint(Circle(13.0f + i * 12.7f, 36, 3.5f), Flat(kSteel), 0.6f);
     Symbol(cv, Sym::Arrow, 32, 18, 8, { 0.95f, 0.8f, 0.2f });
 }
+// (#1695) The item "tube": a horizontal tube segment, darker end collars, the gold item packet inside.
+void ItemTube(Canvas& cv, C3 c) {
+    cv.paint(Capsule(12, 32, 52, 32, 9), Round(c, 32, 32, 12));
+    cv.paint(Box(12, 32, 2.5f, 11), Lin(c * 0.75f));
+    cv.paint(Box(52, 32, 2.5f, 11), Lin(c * 0.75f));
+    cv.paint(Box(32, 32, 5, 4, 1), Flat(kGold)); // the item packet inside the tube
+    cv.shine(20, 26, 3, 1.6f, 0.5f);
+}
 void Pipe(Canvas& cv, C3 c, bool outlet) {
     cv.paint(Union(Capsule(8, 22, 40, 22, 7), Capsule(40, 22, 40, 50, 7)), Round(c, 30, 20, 30));
     cv.paint(Box(14, 22, 2.5f, 9), Lin(c * 0.75f)); cv.paint(Box(40, 46, 9, 2.5f), Lin(c * 0.75f));
@@ -734,6 +743,7 @@ void PaintItem(Canvas& cv, const ItemDef& d, bool inscribed = false) {
     if (id == "feather") { Feather(cv, c); return; }
     if (id == "cloth") { Cloth(cv, c); return; }
     if (id == "vacuum_tube") { Tube(cv, c); return; }
+    if (id == "tube") { ItemTube(cv, c); return; }
     if (id == "conveyor") { Conveyor(cv, c); return; }
     if (id == "pipe" || id == "water_outlet") { Pipe(cv, c, id == "water_outlet"); return; }
     if (id == "rocket_engine") { RocketEngine(cv, c); return; }
@@ -805,7 +815,7 @@ void ItemIcons_Init() {
     atlasImage = GenImageColor(kCols * kPx, rows * kPx, BLANK);
     Color* out = (Color*)atlasImage.data;
     // Paint in parallel: each icon writes only its own cell.
-    const int threads = std::max(1, std::min(8, (int)std::thread::hardware_concurrency()));
+    const int threads = std::max(1, std::min(8, CpuThreads()));
     std::vector<std::thread> pool;
     for (int t = 0; t < threads; ++t)
         pool.emplace_back([&, t] {
@@ -876,3 +886,16 @@ bool ItemIcons_SaveSheet(const char* path) {
     UnloadImage(sheet);
     return ok;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(ItemIcons, TubeItemPaintsATubeIconNotALump) {
+    ItemDef tube; tube.id = "tube"; tube.color = { 150, 150, 160, 255 };
+    ItemDef other; other.id = "zz_not_an_item"; other.color = { 150, 150, 160, 255 };
+    Canvas a, b;
+    PaintItem(a, tube);
+    PaintItem(b, other);
+    EXPECT_NE(a.px, b.px) << "the tube item must not fall through to the Lump fallback";
+}
+#endif

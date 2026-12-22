@@ -1,0 +1,315 @@
+// Settler-lite schedule (#3776 slice 2 part 2): the definitions of settlersched.h.
+#include "settlersched.h"
+#include "worldtypes.h"
+#include "settlerbody.h"
+#include "animals.h"
+#include <algorithm> // std::clamp: the needs stay in 0..1
+#include <cmath>     // fmod: the hour wraps at 24
+#include <raymath.h> // Vector3Distance: the nearest goal point
+#include <vector>
+
+// File-statics: at most one search at a time (animals are >= 0, settler owners are negative)
+static int gSchedPlanningOwner = -1;
+static uint32_t sWanderRng = 0x5EED;
+static float rand01() { sWanderRng = sWanderRng * 1664525u + 1013904223u; return (float)((sWanderRng >> 8) / 16777216.0f); }
+
+std::vector<SettlerSched>& SettlerSched_All() { static std::vector<SettlerSched> v; return v; }
+
+SettlerSched& SettlerSched_For(uint64_t netId) {
+    static std::vector<SettlerSched>& all = SettlerSched_All();
+    for (size_t i = 0; i < all.size(); ++i) if (all[i].netId == netId) return all[i];
+    all.push_back(SettlerSched{}); // a fresh entry: a settler's schedule starts when it is first asked for
+    all.back().netId = netId;
+    return all.back();
+}
+
+double Schedule_Hour(double simTime, float spinDegPerSec) {
+    const double dayLength = spinDegPerSec > 1e-6f ? 360.0 / spinDegPerSec : 1200.0; // (s for one turn; 1200 s as elsewhere with no spin)
+    return fmod(simTime / dayLength * 24.0, 24.0);
+}
+
+Duty Schedule_Duty(double hour, float hunger, float fatigue) {
+    // GUESS (#3776): the bands are the animals.cpp:2434-2435 day shape, checked in the order below; the needs
+    // override the clock, hunger before fatigue.
+    if (hunger >= 0.85f) return Duty::Eat;
+    if (fatigue >= 0.85f) return Duty::Sleep;
+    if (hour >= 22.0 || hour < 6.0) return Duty::Sleep;
+    if ((hour >= 7.0 && hour < 8.0) || (hour >= 18.0 && hour < 19.0)) return Duty::Eat;
+    if (hour >= 8.0 && hour < 18.0) return Duty::Work;
+    return Duty::Idle;
+}
+
+Vector3 Schedule_Goal(Duty duty, const SettlerGoals& goals, const Vector3& from) {
+    if (duty == Duty::Idle) return from;
+    const std::vector<Vector3>& list = duty == Duty::Sleep ? goals.bed : duty == Duty::Eat ? goals.table : goals.work;
+    if (list.empty()) return from; // no point of that kind: the settler stays where it is
+    Vector3 goal = list[0];
+    float best = Vector3Distance(goal, from);
+    for (size_t i = 1; i < list.size(); ++i) { // the nearest, ties to the earlier point
+        const float d = Vector3Distance(list[i], from);
+        if (d < best) { best = d; goal = list[i]; }
+    }
+    return goal;
+}
+
+void SettlerSched_StepNeeds(SettlerSched& s, double hour, double dt) {
+    // GUESS: the rates below are ours, no design note yet (#3776): working or walking burns about three times as
+    // fast as idling, and a duty puts its own need back over a minute or so.
+    const bool active = s.duty == Duty::Work || s.walking;
+    s.hunger += (float)(dt / (active ? 600.0 : 1800.0));
+    s.fatigue += (float)(dt / (active ? 450.0 : 1800.0));
+    if (s.duty == Duty::Eat) s.hunger -= (float)(dt / 20.0);    // eating over ~20 s
+    if (s.duty == Duty::Sleep) s.fatigue -= (float)(dt / 60.0); // resting over ~60 s
+    s.hunger = std::clamp(s.hunger, 0.0f, 1.0f);
+    s.fatigue = std::clamp(s.fatigue, 0.0f, 1.0f);
+    s.duty = Schedule_Duty(hour, s.hunger, s.fatigue);
+}
+
+// advance every settler on `body` - Settlers() with .body == body.name: drift, duty refresh, throttled A* walking to the duty's goal, idle wandering. Host-run only
+void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simTime, double dt, long long frameNo) {
+    const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return;
+    const float spin = std::max({ fabsf(body.spin.x), fabsf(body.spin.y), fabsf(body.spin.z) });
+    const double hour = Schedule_Hour(simTime, spin);
+    bool planStarted = false; // at most one PathBegin per update
+
+    for (size_t i = 0; i < Settlers().size(); ++i) {
+        Settler& s = Settlers()[i];
+        if (s.body != body.name) continue;
+        SettlerSched& sc = SettlerSched_For(s.netId);
+        const Vector3 from = s.pos.toFloat();
+        if (sc.walkRadius == 0.0f) sc.walkRadius = Vector3Length(from);
+
+        // Tangent frame at normalize(from) as settlerbody.cpp:65-69
+        const Vector3 up = Vector3Normalize(from);
+        const Vector3 c = Vector3CrossProduct({ 0, 1, 0 }, up);
+        Vector3 east, north;
+        if (Vector3Length(c) < 1e-3f) { east = { 1, 0, 0 }; north = Vector3Normalize(Vector3CrossProduct(up, east)); }
+        else { east = Vector3Normalize(c); north = Vector3CrossProduct(up, east); }
+
+        SettlerSched_StepNeeds(sc, hour, dt);
+        s.moveSpeed = 0.0f; // reset each step, set when it moves
+
+        sc.pathAge += (float)dt;
+        sc.planWait -= (float)dt;
+
+        const Vector3 goal = Schedule_Goal(sc.duty, goals, from);
+        const bool arrived = sc.duty != Duty::Idle && Vector3Distance(from, goal) < 1.0f;
+
+        // Arrive: duty != Idle and within 1.0 m of goal
+        if (arrived) {
+            sc.walking = false;
+            sc.path.clear();
+        }
+
+        // Throttled A* walking: the global search in animals.cpp, one settler planning at a time
+        if (!arrived && sc.duty != Duty::Idle) {
+            if (sc.planning) {
+                std::vector<Vector3> route;
+                if (!Animals_PathStep(route, frameNo)) continue; // still searching: hold in place
+                sc.planning = false;
+                gSchedPlanningOwner = -1;
+                if (!route.empty() && Vector3Distance(route.front(), from) > 3.0f) {
+                    sc.path.clear(); sc.walking = false; sc.planWait = 1.0f; // clobbered: replan later
+                } else {
+                    sc.path = std::move(route);
+                    sc.pathGoal = goal; sc.pathAge = 0.0f;
+                    sc.planWait = sc.path.empty() ? 3.0f : 1.0f;
+                    sc.walking = !sc.path.empty();
+                }
+            } else if (!planStarted && gSchedPlanningOwner < 0 && sc.planWait <= 0.0f
+                && (sc.path.empty() || Vector3Distance(sc.pathGoal, goal) > 0.5f || sc.pathAge > 10.0f)) {
+                Animals_PathBegin(body, *pf, from, goal, 1.8f, 0.5f, 0.5f, -1 - (int)i, frameNo);
+                sc.planning = true;
+                gSchedPlanningOwner = (int)i;
+                planStarted = true;
+                continue; // hold in place until the search finishes
+            }
+        }
+
+        // Move along path
+        if (sc.walking && !sc.path.empty()) {
+            // Pop route points within 0.25f of from
+            while (!sc.path.empty() && Vector3Distance(sc.path.front(), from) < 0.25f)
+                sc.path.erase(sc.path.begin());
+            if (!sc.path.empty()) {
+                Vector3 next = sc.path.front();
+                Vector3 dir = Vector3Subtract(next, from);
+                float dist = Vector3Length(dir);
+                if (dist > 1e-4f) {
+                    float speed = kSettlerWalkSpeed;
+                    float stepLen = speed * (float)dt;
+                    if (stepLen >= dist) {
+                        stepLen = dist;
+                        sc.path.erase(sc.path.begin());
+                    }
+                    Vector3 w = Vector3Scale(dir, 1.0f / dist);
+                    next = Vector3Add(from, Vector3Scale(w, stepLen));
+                    next = Vector3Scale(Vector3Normalize(next), sc.walkRadius);
+                    s.pos = DVec3(next);
+                    s.heading = atan2f(Vector3DotProduct(w, north), Vector3DotProduct(w, east));
+                    s.gait = fmod(s.gait + stepLen * 7.8539816f, 6.2831853f);
+                    s.moveSpeed = speed;
+                }
+            } else {
+                sc.walking = false;
+            }
+        }
+
+        // Idle: no A*, wander
+        if (sc.duty == Duty::Idle) {
+            sc.wanderWait -= (float)dt;
+            const bool hasTarget = sc.wanderTarget.x != 0.0 || sc.wanderTarget.y != 0.0 || sc.wanderTarget.z != 0.0;
+            float distToTarget = hasTarget ? Vector3Distance(from, sc.wanderTarget.toFloat()) : 1e30f;
+            if (sc.wanderWait <= 0.0f || distToTarget < 0.5f) {
+                const float angle = rand01() * 6.2831853f;
+                const float dist = 1.0f + rand01() * 3.0f;
+                Vector3 dir = Vector3Add(Vector3Scale(east, cosf(angle)), Vector3Scale(north, sinf(angle)));
+                sc.wanderTarget = DVec3(Vector3Scale(Vector3Normalize(Vector3Add(from, Vector3Scale(dir, dist))), sc.walkRadius));
+                sc.wanderWait = 2.0f + rand01() * 3.0f;
+            }
+            // Move toward wanderTarget at 0.5 * kSettlerWalkSpeed
+            Vector3 wt = sc.wanderTarget.toFloat();
+            Vector3 w = Vector3Subtract(wt, from);
+            float d = Vector3Length(w);
+            if (d > 0.5f) {
+                float speed = 0.5f * kSettlerWalkSpeed;
+                float stepLen = speed * (float)dt;
+                if (stepLen > d) stepLen = d;
+                Vector3 u = Vector3Scale(w, 1.0f / d);
+                Vector3 pos = Vector3Add(from, Vector3Scale(u, stepLen));
+                pos = Vector3Scale(Vector3Normalize(pos), sc.walkRadius);
+                s.pos = DVec3(pos);
+                s.heading = atan2f(Vector3DotProduct(u, north), Vector3DotProduct(u, east));
+                s.gait = fmod(s.gait + stepLen * 7.8539816f, 6.2831853f);
+                s.moveSpeed = speed;
+            }
+        }
+    }
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "unit_helpers.h"
+#include "settlerbody.h"
+#include "worldtypes.h"
+#include "animals.h"
+
+TEST(SettlerSched, HourUsesDayLengthAndFallback) {
+    EXPECT_DOUBLE_EQ(Schedule_Hour(0.0, 90.0f), 0.0);
+    EXPECT_DOUBLE_EQ(Schedule_Hour(1.0, 90.0f), 6.0); // 360 / 90 = 4 s a day, so 1 s is a quarter of it
+    EXPECT_DOUBLE_EQ(Schedule_Hour(4.0, 90.0f), 0.0); // the day closes and wraps
+    EXPECT_DOUBLE_EQ(Schedule_Hour(300.0, 0.0f), 6.0); // no spin: the 1200 s fallback day
+}
+
+TEST(SettlerSched, DutyFollowsLocalDayHours) {
+    EXPECT_EQ(Schedule_Duty(21.9, 0.3f, 0.2f), Duty::Idle);
+    EXPECT_EQ(Schedule_Duty(21.5, 0.3f, 0.2f), Duty::Idle);
+    EXPECT_EQ(Schedule_Duty(22.1, 0.3f, 0.2f), Duty::Sleep);
+    EXPECT_EQ(Schedule_Duty(23.9, 0.3f, 0.2f), Duty::Sleep);
+    EXPECT_EQ(Schedule_Duty(22.0, 0.3f, 0.2f), Duty::Sleep);
+    EXPECT_EQ(Schedule_Duty(0.0, 0.3f, 0.2f), Duty::Sleep);
+    EXPECT_EQ(Schedule_Duty(5.9, 0.3f, 0.2f), Duty::Sleep);
+    EXPECT_EQ(Schedule_Duty(6.0, 0.3f, 0.2f), Duty::Idle);
+    EXPECT_EQ(Schedule_Duty(19.0, 0.3f, 0.2f), Duty::Idle);
+    EXPECT_EQ(Schedule_Duty(20.0, 0.3f, 0.2f), Duty::Idle);
+    EXPECT_EQ(Schedule_Duty(7.0, 0.3f, 0.2f), Duty::Eat);
+    EXPECT_EQ(Schedule_Duty(7.9, 0.3f, 0.2f), Duty::Eat);
+    EXPECT_EQ(Schedule_Duty(18.0, 0.3f, 0.2f), Duty::Eat);
+    EXPECT_EQ(Schedule_Duty(18.9, 0.3f, 0.2f), Duty::Eat);
+    EXPECT_EQ(Schedule_Duty(8.0, 0.3f, 0.2f), Duty::Work);
+    EXPECT_EQ(Schedule_Duty(17.9, 0.3f, 0.2f), Duty::Work);
+}
+
+TEST(SettlerSched, NeedsOverrideTheHours) {
+    EXPECT_EQ(Schedule_Duty(12.0, 0.85f, 0.2f), Duty::Eat);
+    EXPECT_EQ(Schedule_Duty(12.0, 0.3f, 0.85f), Duty::Sleep);
+    EXPECT_EQ(Schedule_Duty(12.0, 0.9f, 0.9f), Duty::Eat); // hunger comes first
+}
+
+TEST(SettlerSched, StepNeedsDriftsAndRecovers) {
+    SettlerSched s;
+    s.duty = Duty::Work;
+    SettlerSched_StepNeeds(s, 12.0, 100.0);
+    EXPECT_GT(s.hunger, 0.3f);
+    EXPECT_GT(s.fatigue, 0.2f);
+    EXPECT_EQ(s.duty, Duty::Work); // still well inside 0..1 after 100 s
+    SettlerSched e;
+    e.hunger = 0.9f;
+    e.duty = Duty::Eat;
+    SettlerSched_StepNeeds(e, 7.5, 20.0);
+    EXPECT_GE(e.hunger, 0.0f);
+    EXPECT_LT(e.hunger, 0.9f);
+}
+
+TEST(SettlerSched, SideTableKeyedByNetId) {
+    SettlerSched_All().clear();
+    SettlerSched_For(1).hunger = 0.9f;
+    EXPECT_FLOAT_EQ(SettlerSched_For(2).hunger, 0.3f); // its own fresh entry
+    EXPECT_FLOAT_EQ(SettlerSched_For(1).hunger, 0.9f); // the earlier one is untouched
+    EXPECT_EQ(SettlerSched_All().size(), 2u);
+}
+
+TEST(SettlerSched, GoalIsNearestPointOfTheDuty) {
+    SettlerGoals g;
+    g.bed = { {0,0,0}, {10,0,0} };
+    g.table = { {5,0,0} };
+    g.work = { {20,0,0} };
+    Vector3 sleepGoal = Schedule_Goal(Duty::Sleep, g, {9,0,0});
+    EXPECT_LT(Vector3Distance(sleepGoal, {10,0,0}), 1e-3f);
+    EXPECT_LT(Vector3Distance(Schedule_Goal(Duty::Eat, g, {0,0,0}), {5,0,0}), 1e-3f);
+    EXPECT_LT(Vector3Distance(Schedule_Goal(Duty::Work, g, {0,0,0}), {20,0,0}), 1e-3f);
+    EXPECT_EQ(Schedule_Goal(Duty::Idle, g, {3,0,0}).x, 3.0f);
+    SettlerGoals empty;
+    EXPECT_EQ(Schedule_Goal(Duty::Sleep, empty, {7,0,0}).x, 7.0f);
+}
+
+TEST(SettlerSched, SettlerWalksToBedGoalOnSandboxPlanet) {
+    auto field = std::make_shared<PlanetField>(7u, 60.0f, false);
+    field->setSandbox(); // flat ground at 60 + kSandboxHeight 50 = 110 m
+    Planetoid body("schedwalk", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 7u, 60.0f);
+    body.field = field;
+    Settlers().clear(); SettlerSched_All().clear(); Settler s; s.netId = 42; s.body = "schedwalk"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
+    SettlerGoals goals; goals.bed = { Vector3Scale(Vector3Normalize(Vector3{0.18f, 1.0f, 0.0f}), 110.0f) }; // ~19.6 m of surface
+    double t = 0.0; long long frameNo = 0;
+    bool reached = false;
+    const int plansBefore = Animals_PathPlanCount();
+    for (int k = 0; k < 3600; ++k) {
+        t += 1.0/60.0; ++frameNo;
+        SettlerSched_Update(body, goals, t, 1.0/60.0, frameNo);
+        reached = Vector3Distance(Settlers()[0].pos.toFloat(), goals.bed[0]) < 1.0f;
+        if (reached) break;
+    }
+    EXPECT_TRUE(reached);
+    EXPECT_LT(t, 60.0);
+    EXPECT_GT(Animals_PathPlanCount(), plansBefore); // the route came from the A* search
+}
+
+TEST(SettlerSched, IdleSettlerWandersWithoutAPath) {
+    auto field = std::make_shared<PlanetField>(8u, 60.0f, false);
+    field->setSandbox();
+    Planetoid body("schedidle", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 8u, 60.0f);
+    body.field = field;
+    Settlers().clear(); SettlerSched_All().clear(); Settler s; s.netId = 99; s.body = "schedidle"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
+    SettlerGoals goals; // empty goals -> simTime 1000.0 with spin 0 -> hour 20, Idle
+    int plansBefore = 0, foundBefore = 0;
+    double avgBefore = 0.0, worstBefore = 0.0;
+    Animals_PathStats(plansBefore, foundBefore, avgBefore, worstBefore);
+    const int plansWrapBefore = Animals_PathPlanCount();
+    float maxDist = 0.0f;
+    double t = 1000.0; long long frameNo = 0;
+    for (int k = 0; k < 600; ++k) {
+        t += 1.0/60.0; ++frameNo;
+        SettlerSched_Update(body, goals, t, 1.0/60.0, frameNo);
+        maxDist = std::max(maxDist, Vector3Distance(Vector3{0,110,0}, Settlers()[0].pos.toFloat()));
+    }
+    float len = Vector3Length(Settlers()[0].pos.toFloat());
+    int plansAfter = 0;
+    Animals_PathStats(plansAfter, foundBefore, avgBefore, worstBefore);
+    EXPECT_GT(maxDist, 0.5f);
+    EXPECT_LT(fabs(len - 110.0f), 0.01f);
+    EXPECT_EQ(plansAfter, plansBefore);
+    EXPECT_EQ(Animals_PathPlanCount(), plansWrapBefore); // idle: no search started
+    EXPECT_GT(Settlers()[0].gait, 0.0f);
+}
+#endif // RAYLIBGAME_UNIT_TESTS

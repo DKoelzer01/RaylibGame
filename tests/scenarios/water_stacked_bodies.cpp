@@ -51,7 +51,7 @@ SCENARIO("water/stacked-bodies") {
     s.tags = { "fluid", "water" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } };
+    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" }, { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #1938: pinned to the old start; the scored start (#1883) moves the ground the pen is built on
     s.timeout = 240.0;
     s.step("build the pen", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
