@@ -4,7 +4,8 @@
 // the host gives his remote player sight, a pool of 62.5 and three studies of a storm node: his client hears them within
 // 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). bob then drinks
 // a potion and studies the rock at his feet over the wire (#5327): the server applies both, and finds magic for him when he
-// holds a resonant crystal. He takes a transmutation circle's dirt, straining once for what the factory took. An unchanged
+// holds a resonant crystal. He takes a transmutation circle's dirt, straining once for what the factory took. At that circle
+// he asks for rituals (#5443): refused away from it, unlearned and without reagents; done once paid for, the weather call once a day. An unchanged
 // state (the pool refilling on its own included) is not sent again. bob leaves and joins again: the record brings the same state back with the join.
 #include "scenario.h"
 #include "hostserver.h"
@@ -19,6 +20,10 @@
 #include "plots.h"
 #include "terraintool.h"
 #include "transmute.h"
+#include "playerrecord.h"
+#include "ritual.h"
+#include "tome.h"
+#include "weather.h"
 #include <raymath.h>
 #include <algorithm>
 #include <string>
@@ -42,6 +47,8 @@ struct State {
     int circle = -1, dirtBefore = 0;
     float strainBefore = 0.0f, strainPeak = 0.0f; // the most seen above strainBefore
     bool fed = false;
+    int rituals = 0, ask = 0;
+    float ritualStrain = 0.0f;
     bool skip = false, left = false;
 } S;
 float Strain(uint32_t session) {
@@ -51,6 +58,15 @@ float Strain(uint32_t session) {
 }
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); for (NetClient* n : { &S.bob, &S.bob2 }) if (n->state != NetClient::State::Idle) NetClient_Update(*n); }
+// (#5443) Send a ritual request; true once its answer is in (c.fail after 10 s).
+bool RitualAnswer(ScenarioCtx& c) {
+    c.waitingFor(TextFormat("ritual answer %d (%s)", S.rituals + 1, S.bob.lastRitual.text.c_str()));
+    if (S.bob.ritualResults > S.rituals) { S.rituals = S.bob.ritualResults; return true; }
+    if (c.clock - S.t0 > 10.0) c.fail("no ritual answer within 10 s");
+    return false;
+}
+void AskRitual(ScenarioCtx& c, const char* id) { NetClient_Ritual(S.bob, id); S.t0 = c.clock; }
+bool Said(const char* part) { return !S.bob.lastRitual.done && S.bob.lastRitual.text.find(part) != std::string::npos; }
 int Studied(const NetClient& n) { const auto it = n.magic.studied.find("node:storm"); return it == n.magic.studied.end() ? 0 : it->second; }
 }
 
@@ -133,6 +149,7 @@ SCENARIO("net/magic-state") {
         if (!c.check("bob is in the world on the host", Host_PlayerLocal(c.world, S.bob.welcome.session, body, local))) return true;
         if (!c.check("on the scenario's body", Planetoid::findNet(body) == c.body)) return true;
         S.bodyNet = body;
+        AskRitual(c, "purification"); // (#5443) no circle yet
         terrainTool.creative = true;
         const Vector3 up = Vector3Normalize(local.toFloat());
         const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
@@ -194,6 +211,61 @@ SCENARIO("net/magic-state") {
         const float want = Transmute_HandStrain("dirt", 2);
         c.eq("two dirt, no more", got, 2);
         c.between("strain of two dirt, once (less a little drain)", S.strainPeak, want - 1.5, want + 0.01);
+        c.check("a ritual away from any circle is refused", S.bob.ritualResults == 1 && Said("stand at"));
+        S.rituals = S.bob.ritualResults;
+        const Planetoid* b = Planetoid::findNet(S.bodyNet);
+        Plot* plot = nullptr;
+        for (const auto& p : b->plots->plots) if (p && p->id == S.plotId) plot = p.get();
+        if (!c.check("the circle's plot", plot != nullptr)) return true;
+        const Int3 o = plot->parts[S.circle].origin;
+        const Vector3 spot = plot->toBody({ o.x * kCellSize, o.y * kCellSize, o.z * kCellSize });
+        c.check("bob stands at the circle", Host_TeleportPlayer(c.world, id, S.bodyNet, DVec3(Vector3Add(spot, Vector3Scale(Vector3Normalize(spot), 0.5f))), true));
+        const int team = Teams_Join(Host_SessionUuid(id), "bob", 0xFFFFFF); // (his own team, as the join made it)
+        Tome_Team(team).pages.erase("circle_rituals");
+        AskRitual(c, "purification");
+        return true;
+    });
+    s.step("an unlearned ritual is refused", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        if (!RitualAnswer(c)) return false;
+        c.check("refused as not learned", Said("not learned"));
+        Tome_Team(Teams_Of(Host_SessionUuid(S.bob.welcome.session))).Grant("circle_rituals");
+        AskRitual(c, "purification");
+        return true;
+    });
+    s.step("a ritual without its reagents is refused", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        if (!RitualAnswer(c)) return false;
+        c.check("refused for the reagents", Said("missing essence_"));
+        const uint32_t id = S.bob.welcome.session;
+        for (const char* item : { "essence_air", "essence_water" }) c.check("the host gave bob essence", Host_TestGive(id, item, 16));
+        S.ritualStrain = Strain(id);
+        AskRitual(c, "weather_calling");
+        return true;
+    });
+    s.step("bob's ritual is run and paid for by the server", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        if (!RitualAnswer(c)) return false;
+        const uint32_t id = S.bob.welcome.session;
+        c.check("done", S.bob.lastRitual.done);
+        c.eq("8 air essence left of 16 on the server", Host_ItemCount(id, "essence_air"), 8);
+        c.between("the ritual's 15 strain (less a little drain)", Strain(id) - S.ritualStrain, 12.0, 15.01);
+        WeatherState w;
+        Weather_ApplyRitual(w);
+        c.check("the server's weather is rain", w.kind == WeatherKind::Rain);
+        AskRitual(c, "weather_calling");
+        return true;
+    });
+    s.step("the daily ritual is refused a second time", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        if (!RitualAnswer(c)) return false;
+        c.check("refused as already done today", Said("already done today"));
+        c.eq("and costs nothing", Host_ItemCount(S.bob.welcome.session, "essence_air"), 8);
+        Weather_CallRitual(-1, 0.0f);
         NetClient_Disconnect(S.bob);
         S.left = true; S.t0 = c.clock;
         return true;

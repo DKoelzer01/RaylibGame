@@ -11,6 +11,8 @@
 
 class PlotSet;
 class Scene;
+class Inventory;
+struct MagicPlayerState;
 
 enum class RitualEffect { CureBurden, Weather };
 struct RitualDef {
@@ -39,6 +41,14 @@ RitualCheck Ritual_CheckStart(const RitualDef& r, const std::string& site, bool 
                               long long day, long long lastDay,
                               const std::map<std::string, int>& have, float precision);
 float Ritual_Strain(const RitualDef& r, float precision); // def.strain in v1
+
+// (#5443) Who starts a ritual: the local player, or the server's copy of a joined one. team: whose tome and daily record;
+// day: the in-game day on the caster's body.
+struct RitualCaster { MagicPlayerState& magic; float& health; Inventory& inv; int team = 0; long long day = 0; };
+// The rules and their effects, without toasts or quest counts: gate, lookup, learned, site, daily, reagents, strain
+// (a backlash, why == "backlash", consumes nothing), toll, reagents, effect (a weather call is this process's), record.
+bool Ritual_Perform(const RitualCaster& by, const std::string& id, const std::string& site, float precision, std::string& why);
+constexpr float kRitualPrecision = 0.5f; // the Rituals window's start; the server takes no precision from a client
 
 // Starting a ritual (#1259 step 3): gate, check, strain (backlash consumes nothing), toll, reagents, effect,
 // daily record, quest a11 count, toast. world unused in v1. why: failure reason.

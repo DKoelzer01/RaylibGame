@@ -20,6 +20,8 @@
 #include "claims.h"
 #include "trees.h"
 #include "flares.h"
+#include "ritual.h"  // (#5443) a done weather call is applied here too
+#include "weather.h" // (#5443)
 #ifdef _WIN32
 #include <process.h> // _getpid
 #else
@@ -607,6 +609,16 @@ namespace {
             case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
                 MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 c.lastTrade = t; c.trades.push_back(t); while (c.trades.size() > 8) c.trades.pop_front(); return;
+            }
+            case NetMsg::RitualResult: { // (#5443) the server's answer to our ritual
+                MsgRitualResult m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                ++c.ritualResults; c.lastRitual = m;
+                c.chat.push_back(MsgChat{ 0, m.text }); if (c.chat.size() > 64) c.chat.pop_front();
+                // The weather override is per process: the caller's sky follows the call as the host's does.
+                const RitualDef* d = m.done && gNetRole == NetRole::Client ? Ritual_Find(m.id) : nullptr;
+                if (d && d->effect == RitualEffect::Weather) Weather_CallRitual(d->amount, d->duration);
+                return;
             }
             case NetMsg::SpellFx: { // (#2597) a spell's effect near us: its particles or its light (an unknown kind or code shows nothing)
                 MsgSpellFx f;
@@ -1375,6 +1387,9 @@ void NetClient_UseItem(NetClient& c, const std::string& item) {
 }
 void NetClient_Study(NetClient& c, const MsgStudy& m) {
     if (c.state == NetClient::State::Joined) SendMsg(c, m);
+}
+void NetClient_Ritual(NetClient& c, const std::string& id) {
+    if (c.state == NetClient::State::Joined && !id.empty()) SendMsg(c, MsgRitualRequest{ id });
 }
 void NetClient_UseBed(NetClient& c, const std::string& body, uint32_t plot, const int cell[3]) { // (#800)
     if (c.state != NetClient::State::Joined || body.empty()) return;

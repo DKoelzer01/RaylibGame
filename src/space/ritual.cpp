@@ -7,6 +7,8 @@
 #include "gameui.h"
 #include "magic.h"
 #include "net.h"       // Net_IsAuthority, gNetRole
+#include "netclient.h" // (#5443) a joined client asks the server
+#include "teamstore.h" // (#5443) TeamStore_LocalTeam
 #include "playerinput.h"
 #include "playerrecord.h"
 #include "playersession.h"
@@ -31,7 +33,12 @@
 namespace {
     std::vector<RitualDef> gRituals;      // filled by Ritual_LoadText
     std::map<std::string, int> gSets;     // the "set <name> <value>" lines; no v1 code reads them
-    std::map<std::string, long long> gLastDay; // id -> last in-game day called; runtime only, never saved
+    std::map<std::pair<int, std::string>, long long> gLastDay; // (team, id) -> last in-game day called; runtime only, never saved
+    int Ritual_LocalTeam() { // (#5443) a joined client's team is the server's, its tome mirrored from it
+        if (gNetRole == NetRole::Client && TeamStore_LocalTeam()) return TeamStore_LocalTeam();
+        return Teams_Of(PlayerId_Local());
+    }
+    bool UnlockedFor(int team, const std::string& id) { return team > 0 && Tome_Unlocked(Tome_Team(team), "ritual:" + id); }
     constexpr float kRitualBurdenToll = 2.0f; // GUESS (#1259): burden a ritual itself adds
     constexpr int kRitualKey = KEY_SEMICOLON; // GUESS (#1259): unbound key; R is Act::Rotate
     bool gWindowOpen = false;
@@ -219,73 +226,74 @@ float Ritual_Strain(const RitualDef& r, float precision) {
     return r.strain;
 }
 
-bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& site, float precision, std::string& why) {
-    (void)world;
+bool Ritual_Perform(const RitualCaster& by, const std::string& id, const std::string& site, float precision, std::string& why) {
     why = "";
 
     // 1. Magic gate
     if (!Magic_Enabled()) { why = "magic is off"; return false; }
-    // Reagents, strain, burden and weather below are the server's on a joined client, and there is no request for it yet.
-    if (!Net_IsAuthority()) { why = "rituals do not answer on a server yet"; return false; }
 
     // 2. Ritual lookup
     const RitualDef* r = Ritual_Find(id);
     if (!r) { why = "unknown ritual"; return false; }
-    if (!Ritual_Unlocked(id)) {
-        GameUI_Toast("The circle does not know this rite yet");
-        why = "not learned yet";
-        return false;
-    }
 
     // 3. Check start
     std::map<std::string, int> have;
-    for (const auto& kv : r->reagents) have[kv.first] = inventory.count(kv.first);
-    const long long day = Ritual_DayNow();
-    auto it = gLastDay.find(id);
+    for (const auto& kv : r->reagents) have[kv.first] = by.inv.count(kv.first);
+    auto it = gLastDay.find({ by.team, id });
     const long long lastDay = (it != gLastDay.end()) ? it->second : -1;
-    const RitualCheck c = Ritual_CheckStart(*r, site, true, day, lastDay, have, precision);
+    const RitualCheck c = Ritual_CheckStart(*r, site, UnlockedFor(by.team, id), by.day, lastDay, have, precision);
     if (!c.ok) { why = c.why; return false; }
 
     // 4. Strain (backlash consumes nothing)
-    MagicPlayerState& me = LocalSession().magic;
-    if (Strain_Add(me, Ritual_Strain(*r, precision))) {
-        LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
-        me.pool = 0.0f;
-        GameUI_Toast("The ritual's strain breaks over you");
+    if (Strain_Add(by.magic, Ritual_Strain(*r, precision))) {
+        by.health = Burden_BacklashHealth(by.health, 100.0f);
+        by.magic.pool = 0.0f;
         why = "backlash";
         return false;
     }
 
     // 5. Burden toll
-    Burden_Add(me, kRitualBurdenToll);
+    Burden_Add(by.magic, kRitualBurdenToll);
 
     // 6. Consume reagents
-    for (const auto& kv : r->reagents) inventory.remove(kv.first, kv.second);
+    for (const auto& kv : r->reagents) by.inv.remove(kv.first, kv.second);
 
     // 7. Effect
     if (r->effect == RitualEffect::CureBurden) {
-        Burden_Cure(me, (float)r->amount);
+        Burden_Cure(by.magic, (float)r->amount);
     } else {
         Weather_CallRitual(r->amount, r->duration);
     }
 
     // 8. Daily record
-    gLastDay[id] = day;
+    gLastDay[{ by.team, id }] = by.day;
+    return true;
+}
+
+bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& site, float precision, std::string& why) {
+    (void)world;
+    why = "";
+
+    // Reagents, strain, burden and weather are the server's on a joined client: it asks (NetClient_Ritual) instead.
+    if (Magic_Enabled() && !Net_IsAuthority()) { why = "rituals do not answer on a server yet"; return false; }
+
+    const RitualCaster me{ LocalSession().magic, LocalSession().survival.health, inventory, Ritual_LocalTeam(), Ritual_DayNow() };
+    if (!Ritual_Perform(me, id, site, precision, why)) {
+        if (why == "not learned yet") GameUI_Toast("The circle does not know this rite yet");
+        if (why == "backlash") GameUI_Toast("The ritual's strain breaks over you");
+        return false;
+    }
 
     // 9. Quest count
     QuestBook_Count("arcane_ritual");
 
     // 10. Toast
-    GameUI_Toast(TextFormat("%s complete", r->name.c_str()));
+    GameUI_Toast(TextFormat("%s complete", Ritual_Find(id)->name.c_str()));
 
     return true;
 }
 
-bool Ritual_Unlocked(const std::string& id) {
-    const int team = Teams_Of(PlayerId_Local());
-    if (team <= 0) return false;
-    return Tome_Unlocked(Tome_Team(team), "ritual:" + id);
-}
+bool Ritual_Unlocked(const std::string& id) { return UnlockedFor(Ritual_LocalTeam(), id); }
 
 bool Ritual_Load(const char* path) {
     std::ifstream f(path);
@@ -337,10 +345,11 @@ void Ritual_DrawWindow(Scene& world) {
             if (!Ritual_Unlocked(r.id)) continue;
             ImGui::Text("%s", r.name.c_str());
             for (const auto& kv : r.reagents) ImGui::Text("%s %d/%d  ", kv.first.c_str(), inventory.count(kv.first), kv.second);
-            ImGui::Text("Strain: %.0f", Ritual_Strain(r, 0.5f));
+            ImGui::Text("Strain: %.0f", Ritual_Strain(r, kRitualPrecision));
             if (ImGui::Button("Start")) {
                 std::string why;
-                if (!Ritual_StartLocal(world, r.id, gSite, 0.5f, why) && !why.empty()) GameUI_Toast(why.c_str());
+                if (gNetRole == NetRole::Client && gNetClient) NetClient_Ritual(*gNetClient, r.id); // (#5443) the answer comes as a chat line
+                else if (!Ritual_StartLocal(world, r.id, gSite, kRitualPrecision, why) && !why.empty()) GameUI_Toast(why.c_str());
             }
         }
         if (ImGui::IsKeyPressed(ImGuiKey_Escape)) gWindowOpen = false;
