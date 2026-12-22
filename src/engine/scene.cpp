@@ -1384,9 +1384,12 @@ void Scene::drawScene(int gamestate) {
             rlEnableBackfaceCulling();
             rlEnableDepthMask();
             glad_glDepthFunc((unsigned int)prevFunc);
-            if (drawFarExtra && (!farBodies.empty() || farExtra)) drawFarExtra(ctx); // the ring band, over the sky as before
             Profiler_Counter("loc lookups: sky", skyLocs);
-            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky still measures it
+            GpuTimer_Mark("sky"); // the dome's segment ends here, so gpu:sky measures it without the ring band
+            if (drawFarExtra && (!farBodies.empty() || farExtra)) {
+                drawFarExtra(ctx); // the ring band, over the sky as before
+                GpuTimer_Mark("far"); // charged to gpu:far, as with the switch off (same-named segments add up)
+            }
             KickGpu();
         }
 
