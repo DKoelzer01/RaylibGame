@@ -2,6 +2,7 @@
 #include "gpumem.h"
 #include "gputimer.h" // (#4879) marks inside the post stack (no GL calls unless the timer is enabled)
 #include "profiler.h" // (#4854) uniform-location lookup counter
+#include "startphases.h"
 #include "glcaps.h"
 #include "utils/logger.h"
 #include "envflag.h"
@@ -705,6 +706,13 @@ void main() {
         return 0;
     }
 
+    // Compile and link one raster program, its time counted in the world-start phase line (#2433).
+    unsigned LinkRaster(const char* vsSrc, const char* fsSrc) {
+        const StartPhases::Timed timed("shaders-raster-cold", "raster compiles");
+        const unsigned v = rlCompileShader(vsSrc, RL_VERTEX_SHADER), f = rlCompileShader(fsSrc, RL_FRAGMENT_SHADER);
+        return (v && f) ? rlLoadShaderProgram(v, f) : 0;
+    }
+
     bool Init() {
         if (S.tried) return S.ok;
         S.tried = true;
@@ -730,8 +738,7 @@ void main() {
         S.eMax = envF("RAYLIBGAME_EXPOSURE_MAX", S.eMax);
         S.knee = std::clamp(envF("RAYLIBGAME_TONEMAP_KNEE", S.knee), 0.1f, 0.99f);
         if (S.hdr) {
-            const unsigned vs = rlCompileShader(kVs, RL_VERTEX_SHADER), fs = rlCompileShader(kFsHdr, RL_FRAGMENT_SHADER);
-            S.prog = (vs && fs) ? rlLoadShaderProgram(vs, fs) : 0;
+            S.prog = LinkRaster(kVs, kFsHdr);
             const unsigned cs = rlCompileShader(kCsExposure, RL_COMPUTE_SHADER);
             S.expProg = cs ? rlLoadComputeShaderProgram(cs) : 0;
             if (!S.prog || !S.expProg) {
@@ -753,10 +760,8 @@ void main() {
                 S.bloom = EnvFlagOr("RAYLIBGAME_BLOOM", true); // #3042: "0", "false" or "off" also turn it off
                 S.bloomStrength = std::clamp(envF("RAYLIBGAME_BLOOM_STRENGTH", S.bloomStrength), 0.0f, 1.0f);
                 if (S.bloom) {
-                    const unsigned bvs = rlCompileShader(kVs, RL_VERTEX_SHADER), dfs = rlCompileShader(kFsDown, RL_FRAGMENT_SHADER);
-                    S.downProg = (bvs && dfs) ? rlLoadShaderProgram(bvs, dfs) : 0;
-                    const unsigned uvs = rlCompileShader(kVs, RL_VERTEX_SHADER), ufs = rlCompileShader(kFsUp, RL_FRAGMENT_SHADER);
-                    S.upProg = (uvs && ufs) ? rlLoadShaderProgram(uvs, ufs) : 0;
+                    S.downProg = LinkRaster(kVs, kFsDown);
+                    S.upProg = LinkRaster(kVs, kFsUp);
                     if (!S.downProg || !S.upProg) { LOG_WARN("SceneTarget", "bloom shaders failed: no bloom\n"); S.bloom = false; }
                 }
                 const float init[3] = { S.autoExposure ? 0.0f : 1.0f, 0.0f, 0.0f }; // 0: the first frame takes its target at once
@@ -768,14 +773,11 @@ void main() {
             }
         }
         if (!S.hdr) {
-            const unsigned vs = rlCompileShader(kVs, RL_VERTEX_SHADER), fs = rlCompileShader(kFs, RL_FRAGMENT_SHADER);
-            S.prog = (vs && fs) ? rlLoadShaderProgram(vs, fs) : 0;
+            S.prog = LinkRaster(kVs, kFs);
         }
         if (!S.prog) { LOG_WARN("SceneTarget", "resolve shader failed: reverse-Z off\n"); return false; }
-        { const unsigned fvs = rlCompileShader(kVs, RL_VERTEX_SHADER), ffs = rlCompileShader(kFsFxaa, RL_FRAGMENT_SHADER); // (#1610)
-          S.fxaaProg = (fvs && ffs) ? rlLoadShaderProgram(fvs, ffs) : 0; }
-        { const unsigned uvs = rlCompileShader(kVs, RL_VERTEX_SHADER), ufs = rlCompileShader(kFsUpscale, RL_FRAGMENT_SHADER); // (#3383)
-          S.upProgRs = (uvs && ufs) ? rlLoadShaderProgram(uvs, ufs) : 0; }
+        S.fxaaProg = LinkRaster(kVs, kFsFxaa); // (#1610)
+        S.upProgRs = LinkRaster(kVs, kFsUpscale); // (#3383)
         glGenVertexArrays(1, &S.vao);
         GLint samples = 0;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
