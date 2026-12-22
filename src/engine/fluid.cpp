@@ -5015,6 +5015,15 @@ TEST(Fluid, TicksDueKeepsRealTimeWhenFramesAreLongerThanATick) {
     double little = 0.01;
     EXPECT_EQ(TicksDue(little), 0);
 }
+// #5513: Stats::ticks is what scenarios turn into fluid seconds, so a job that runs several ticks counts them all.
+TEST(Fluid, TicksCountSimTicksUnderCatchUp) {
+    Scene world;
+    accum = 0.0;
+    const long long before = diagTicks.load();
+    Fluid::Update(world, 0.1f, nullptr); // one call, 4 ticks of water due
+    EXPECT_EQ(diagTicks.load() - before, 4);
+    accum = 0.0;
+}
 // #1855 M9: cells past +-1024 (a 256 m site of 0.25 m cells reaches them) kept apart by their keys; brick keys merged them.
 TEST(Fluid, CellKeysStayApartPastTheBrickKeysRange) {
     EXPECT_EQ(Key(0, 0, 1030), Key(0, 1, -1018)) << "the old collision (the reason for CellKey)";
@@ -7053,6 +7062,20 @@ TEST(FluidLockstepForces, LockstepPinsTheSteadyGateAndTheSafePathForcesTheSkipsO
     gCpuLod = gCpuFar = true; LockstepForceSkips(false); // play keeps the env's values
     EXPECT_TRUE(gCpuLod); EXPECT_TRUE(gCpuFar);
     gCpuLod = gCpuFar = false; gLockstepSharedSkips = was;
+}
+
+// #5525: a scenario sets RAYLIBGAME_FLUID_LOCKSTEP after static initialisation, so nothing may read it before that. The death
+// test's "threadsafe" style runs the statement in a fresh process, whatever earlier tests have cached.
+TEST(FluidLockstepForcesDeathTest, LockstepSetAfterStartIsSeen) {
+    GTEST_FLAG(death_test_style) = "threadsafe";
+    EXPECT_EXIT({
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FLUID_LOCKSTEP", "1");
+#else
+        setenv("RAYLIBGAME_FLUID_LOCKSTEP", "1", 1);
+#endif
+        std::_Exit(LockstepOn() ? 0 : 1);
+    }, ::testing::ExitedWithCode(0), "");
 }
 
 TEST(FluidLockstepSharedSkips, QuantisedFociSnapsSubQuantumDriftToOneLatticePoint) {
