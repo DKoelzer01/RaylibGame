@@ -1488,7 +1488,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
             const Part& p = jp.first;
             if (RiftPartStands(*plot, body.id, p)) continue;
             if (missing) AddBlock(*missing, p);
-            else if (!plot->canPlace(p)) { lastSkip = "something in the way"; return -1; }
+            else if (!plot->canPlace(p)) { printf("PROBE blocked: type %d origin %d %d %d orient %d material %d\n", (int)p.type, p.origin.x, p.origin.y, p.origin.z, p.orient, p.material); for (const Part& q : plot->parts) printf("PROBE   stands: type %d origin %d %d %d orient %d material %d\n", (int)q.type, q.origin.x, q.origin.y, q.origin.z, q.orient, q.material); lastSkip = "something in the way"; return -1; }
         }
     if (missing) return 0;
     lastDungeonArgs = { (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize, half, BiomeStone(BuildMaterialForItem("stone_brick"), biome) };
