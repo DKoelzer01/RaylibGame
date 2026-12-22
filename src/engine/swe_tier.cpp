@@ -3619,7 +3619,9 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     std::vector<int> deep;
-    for (int id : ids) if (net->lakeInfo(id).depth > 8.0f && net->lakeInfo(id).depth <= 30.0f) deep.push_back(id);
+    const char* only = std::getenv("SWE_SEED42_LAKE_ID");
+    if (only) deep.push_back(std::atoi(only));
+    else for (int id : ids) if (net->lakeInfo(id).depth > 8.0f && net->lakeInfo(id).depth <= 30.0f) deep.push_back(id);
     // the biggest first; the first whose real ground lies 8 to 20 m under its level at its deepest (far deeper lakes pass the
     // 2D grid's 100 m "blocked" bed under a box, kBlockedBedUm)
     std::sort(deep.begin(), deep.end(), [&](int a, int b) { return net->lakeInfo(a).cells != net->lakeInfo(b).cells ?
@@ -3643,7 +3645,7 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
                 const float depth = l - f.elevation(d);
                 if (depth > deepest) { deepest = depth; mid = d; level = l; }
             }
-        if (deepest > 8.0f && deepest <= 20.0f) { lake = id; break; }
+        if (only || (deepest > 8.0f && deepest <= 20.0f)) { lake = id; break; }
         deepest = 0;
     }
     ASSERT_GE(lake, 0) << "no lake over 8 m on the real ground";
@@ -3689,7 +3691,8 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
         h.receiveDrop(46, 22, 49, 25, 800000);
         int64_t boxTicks = 0, lastBox = -1, deepBox = 0;
         int widest = 0, mostWetLayers = 0;
-        for (int s = 1; s <= 60 * 40; ++s) {
+        const char* secs = std::getenv("SWE_SEED42_SECONDS");
+        for (int s = 1; s <= (secs ? std::atoi(secs) : 60) * 40; ++s) {
             h.tick();
             if (h.hasBox()) { ++boxTicks; lastBox = s; }
             if (s % 40 && s != 1) continue;
