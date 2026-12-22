@@ -2,10 +2,12 @@
 // run (run with RAYLIBGAME_SLIDE_SHOTS=DIR, --no-hud --native-window: DIR gets render_shadow-quality-compare-<name>.png).
 // "high" / "low" / "minimal": the far view (Low drops the wide terrain cascade; Minimal, not in the menu yet, has no sun
 // shadow maps at all). "cave-high" / "cave-minimal": inside a cave under the start by day. "room-high" / "room-minimal":
-// inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide). Minimal
-// must not sunlight the cave or the room. The recording is kept for a person to judge.
+// inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide).
+// "shaft-high" / "shaft-minimal": down a 3 x 3 m shaft dug 10 m deep. Water is poured in the cave, the room's floorless half
+// and the shaft. Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
 #include "scenario.h"
 #include "animals.h"
+#include "fluid.h"
 #include "plots.h"
 #include "scene.h"
 #include "voxel.h"
@@ -16,7 +18,7 @@
 
 namespace {
 struct View { Vector3 eye{}, target{}, up{}; };
-struct ShadowCmpState { Vector3 home{}; View far, cave, room; bool haveCave = false; } S;
+struct ShadowCmpState { Vector3 home{}; View far, cave, room, shaft; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false; } S;
 
 void Level(int quality, bool minimal) { Scene_SetShadowQuality(quality); Scene_SetShadowsMinimal(minimal); }
 
@@ -37,6 +39,7 @@ void BuildRoom(ScenarioCtx& c, Vector3 spot) {
     c.check("furnace placed", put(PartType::Furnace, -4, 1, -5) >= 0);
     auto At = [&](float x, float y, float z) { return plot->toBody({ (b.x + x) * kCellSize, (b.y + y) * kCellSize, (b.z + z) * kCellSize }); };
     S.room = { At(3.5f, 4.5f, 4.0f), At(-2.0f, 1.0f, -5.0f), Vector3Normalize(Vector3Subtract(At(0, 1, 0), At(0, 0, 0))) };
+    S.roomWater = At(2.5f, 1.5f, 1.5f); // over the floorless half
     const int before = Animals_Count();
     Animals_Spawn(c.world, *c.body, "hornhide", At(2.0f, 1.0f, -3.0f), 1, false, 0.01f); // drops from above: pinned inside below
     if (c.check("hornhide spawned", Animals_Count() > before))
@@ -49,7 +52,7 @@ SCENARIO("render/shadow-quality-compare") {
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
     s.args = { "--sun-elev", "25" }; // a low sun: long shadows, so the wide cascade has something to show
-    s.timeout = 400.0;
+    s.timeout = 600.0;
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
     s.step("locate", 30.0, [](ScenarioCtx& c) {
@@ -73,11 +76,30 @@ SCENARIO("render/shadow-quality-compare") {
             if (sp.kind != 0 || r <= best || depth < 15.0f || depth > 80.0f || f.baseDensity(m) >= ISO_LEVEL) continue;
             best = r; S.haveCave = true;
             const Vector3 along = Vector3Normalize(Vector3Subtract(sp.b, sp.a));
-            S.cave = { m, Vector3Add(m, Vector3Scale(along, 20.0f)), Vector3Normalize(m) };
+            S.caveWater = Vector3Add(m, Vector3Scale(along, 5.0f));
+            S.cave = { m, Vector3Subtract(Vector3Add(m, Vector3Scale(along, 8.0f)), Vector3Scale(Vector3Normalize(m), 2.0f)), Vector3Normalize(m) };
         }
         c.check("a cave passage near the start", S.haveCave);
         const float x = 14.0f, h = f.elevation(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ay, x))));
         BuildRoom(c, Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ay, x))), f.radius + h));
+        // A 3 x 3 m shaft, 10 m down, 14 m the other way.
+        TerrainEdit e{};
+        e.center = Pt(0.0f, -14.0f, -3.5f);
+        e.carve = true; e.box = true; e.half = { 1.5f, 1.5f, 6.5f };
+        e.ax = ax; e.ay = ay; e.az = Vector3Normalize(e.center);
+        e.radius = Vector3Length(e.half);
+        ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
+        S.shaftWater = Pt(0.0f, -14.0f, -8.5f);
+        S.shaft = { Pt(-3.0f, -14.0f, 2.0f), Pt(1.0f, -14.0f, -8.0f), S.home };
+        return true;
+    });
+
+    s.step("fill", 60.0, [](ScenarioCtx& c) {
+        c.waitingFor("the edits meshed (an idle world)");
+        if (c.t < 1.0 || !WorldIdle()) return false;
+        c.check("water poured in the shaft", Fluid::Pour(*c.body, S.shaftWater, 3.0f) > 0.0f);
+        c.check("water poured in the room", Fluid::Pour(*c.body, S.roomWater, 0.3f) > 0.0f);
+        if (S.haveCave) c.check("water poured in the cave", Fluid::Pour(*c.body, S.caveWater, 3.0f) > 0.0f);
         return true;
     });
 
@@ -108,6 +130,8 @@ SCENARIO("render/shadow-quality-compare") {
     AddView("room-minimal", &S.room, 0, true);
     AddView("cave-high", &S.cave, 2, false);
     AddView("cave-minimal", &S.cave, 0, true);
+    AddView("shaft-high", &S.shaft, 2, false);
+    AddView("shaft-minimal", &S.shaft, 0, true);
 
     s.step("restore", 1.0, [](ScenarioCtx&) { Level(2, false); return true; });
 }
