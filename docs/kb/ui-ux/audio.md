@@ -4,8 +4,8 @@ title: Audio - the old engine, the v2 engine, and what plugs into it
 kind: subsystem
 area: ui-ux
 topics: [audio, sound, music, subtitles]
-sources: [src/engine/audio.h, src/engine/audiomixer.h, src/engine/audiospatial.h, src/engine/audioscene.h, src/engine/steamaudio.h, src/engine/subtitles.h, src/space/music.h, src/space/soundscape.h, src/space/footsteps.h, "#1003", "#1238", "#1239", "#1293", "#1020"]
-paths: [src/engine/audio.h, src/engine/audio.cpp, src/engine/audiomixer.h, src/engine/audiospatial.h, src/engine/audioscene.h, src/engine/steamaudio.h]
+sources: [src/engine/audio.h, src/engine/audiomixer.h, src/engine/audiospatial.h, src/engine/audioscene.h, src/engine/steamaudio.h, src/engine/subtitles.h, src/space/music.h, src/space/soundscape.h, src/space/footsteps.h, "#1003", "#1238", "#1239", "#1293", "#1020", "src/engine/voiceplayback.cpp:VoicePlaybackSource::PushPacket", "#3134"]
+paths: [src/engine/audio.h, src/engine/audio.cpp, src/engine/audiomixer.h, src/engine/audiospatial.h, src/engine/audioscene.h, src/engine/steamaudio.h, src/engine/voiceplayback.cpp, src/engine/voiceplayback.h]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 b86e3ffe ui-ux-session
@@ -39,3 +39,5 @@ producer thread pushes, the audio thread pops and zero-fills underruns (counted)
 Voice chat is in scope (#3134, user 2026-12-08); the generated-PCM voice kind (#3206) is its audio-side hook. `src/space/ambience.h` is weather particles (rain splashes, fireflies), not sound, although `tools/ci/scenario_map.txt` lists it with the audio files. #1724 (positional sounds always seem to come from the west) is labelled fixed on staging (`ui-ux.state`).
 
 **Files.** `src/engine`: `audio` (API, device, both engines), `audiomixer`, `audiospatial`, `audioscene` (also converts the listener to body-local), `audiosynth`, `steamaudio`, `subtitles`. `src/space`: `music`, `soundscape`, `footsteps` (raises noise events for creature hearing, #1223, even with the old engine), `machinesounds`, `creaturesounds`. Callers in other areas' files: `weather.cpp`, `waterfalls.cpp`, `watercaves.cpp`, `menus.cpp` (volume rows), `src/engine/debugui.cpp`. Cave audio itself lives in `src/space/watercaves.cpp` (`WaterCaves_Update`'s 1 Hz `Caves()` block): drips, mouth wind and the volcano rumble (#1242, #1063) and, since #1357, up to two `water` emitters on the nearest wet cave passages (`PlanetField::wetPassagesNear`); `soundscape.cpp` is biome beds only. Tool: `tools/fetch_steamaudio.sh` -> `deps/steamaudio`.
+
+**Voice chat playback** (src/engine/voiceplayback.*, #3134). `VoicePlaybackSource::Update` delivers at most 10 frames of 20 ms per player per call and drops the excess time. `PushPacket` resets a player's jitter buffer when a seq is more than `kVoiceRestartGap` behind the newest accepted one (the sender's numbering restarted); a smaller step back goes to the buffer, which drops it if already played. Tests: `VoicePlaybackSource.CapsFramesPerUpdate`, `.RestartedStreamIsAccepted`.
