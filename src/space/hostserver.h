@@ -31,6 +31,7 @@ class Scene;
 class Planetoid;
 class Plot;
 struct PartEdit;
+struct Int3;
 struct TerrainEdit;
 struct NetMessage;
 
