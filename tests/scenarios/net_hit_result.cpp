@@ -7,6 +7,7 @@
 //   a slash + heat bite on bob: his MsgDamage carries both types and what the server dealt.
 #include "scenario.h"
 #include "animals.h"
+#include "combat.h"
 #include "composed.h"
 #include "creatures.h" // Throw_Aim
 #include "damage.h"
