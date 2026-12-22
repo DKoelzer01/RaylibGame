@@ -126,14 +126,12 @@ SCENARIO("water/order-capture") {
         if (c.t < 4.0) return false;
         if (!S.cued) { S.cued = true; Recorder_Cue(); }
         if (c.t < 12.0) return false;
-        c.shot("water_order_a", 100.0);
         return true;
     });
     s.step("view B, across the surface", 30.0, [](ScenarioCtx& c) {
         ViewB(c);
         Hold(c);
         if (c.t < 8.0) return false;
-        c.shot("water_order_b", 100.0);
         return true;
     });
 }
