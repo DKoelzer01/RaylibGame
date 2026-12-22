@@ -1,16 +1,20 @@
-// render/shadow-quality-compare (#4881): fixed cameras and sun, each view grabbed at two Shadow quality levels in the same
+// render/shadow-quality-compare (#4881): fixed cameras and suns, each view grabbed at two Shadow quality levels in the same
 // run (run with RAYLIBGAME_SLIDE_SHOTS=DIR, --no-hud --native-window: DIR gets render_shadow-quality-compare-<name>.png).
 // "high" / "low" / "minimal": the far view (Low drops the wide terrain cascade; Minimal, not in the menu yet, has no sun
 // shadow maps at all). "cave-high" / "cave-minimal": inside a cave under the start by day. "room-high" / "room-minimal":
 // inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide).
 // "shaft-high" / "shaft-minimal": down a 3 x 3 m shaft dug 10 m deep. Water is poured in the cave, the room's floorless half
-// and the shaft. Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
+// and the shaft. "forest-noon-*" / "forest-dusk-*": the densest old-growth patch near the start with the sun 70 and 4 degrees
+// up (the other views: 25). Minimal must not sunlight the cave, the room or the shaft. The recording is kept for a person to judge.
 #include "scenario.h"
 #include "animals.h"
+#include "biomevariants.h"
 #include "fluid.h"
 #include "plots.h"
 #include "scene.h"
+#include "trees.h"
 #include "voxel.h"
+#include "weather.h"
 #include "world.h"
 #include <raymath.h>
 #include <algorithm>
@@ -18,9 +22,41 @@
 
 namespace {
 struct View { Vector3 eye{}, target{}, up{}; };
-struct ShadowCmpState { Vector3 home{}; View far, cave, room, shaft; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false; } S;
+struct ShadowCmpState { Vector3 home{}; View far, cave, room, shaft, forest; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false; } S;
 
 void Level(int quality, bool minimal) { Scene_SetShadowQuality(quality); Scene_SetShadowsMinimal(minimal); }
+
+// The sun `elev` degrees up at the view, in the direction it looks (sideways: across it). Set every frame, as the camera is.
+void Sun(ScenarioCtx& c, const View& v, float elev, bool sideways) {
+    const Vector3 ahead = Vector3Subtract(v.target, v.eye), up = Vector3Normalize(v.eye);
+    Vector3 flat = Vector3Normalize(Vector3Subtract(ahead, Vector3Scale(up, Vector3DotProduct(ahead, up))));
+    if (sideways) flat = Vector3CrossProduct(flat, up);
+    c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(up, sinf(elev * DEG2RAD)), Vector3Scale(flat, cosf(elev * DEG2RAD)))));
+    Weather_Force((int)WeatherKind::Clear); // the suns are compared, not the weather
+}
+
+// Over the forest.old_growth patch (the nearest, or a point 300 / 600 m around it) that grows the most trees.
+void FindForest(ScenarioCtx& c) {
+    const PlanetField& f = *c.field;
+    const int v = BiomeVariants().find("forest.old_growth");
+    Vector3 best = S.home;
+    int most = -1;
+    if (v >= 0) {
+        const Vector3 base = f.nearestVariantDir(S.home, v);
+        const Vector3 b1 = Vector3Normalize(Vector3CrossProduct(base, { 0, 1, 0 })), b2 = Vector3CrossProduct(base, b1);
+        for (int j = 0; j < 17; ++j) {
+            const float a = (j - 1) * 0.785398f, r = j == 0 ? 0.0f : (j <= 8 ? 300.0f : 600.0f) / f.radius;
+            const Vector3 cand = Vector3Normalize(Vector3Add(base, Vector3Add(Vector3Scale(b1, cosf(a) * r), Vector3Scale(b2, sinf(a) * r))));
+            int t = 0, b = 0, sn = 0;
+            Trees_CountScatter(f, f.foliageSeed, cand, 96.0f, t, b, sn);
+            if (t > most) { most = t; best = cand; }
+        }
+    }
+    c.gt("trees in the forest patch", (double)most, 10.0);
+    const Vector3 ax = Vector3Normalize(Vector3CrossProduct(best, { 0, 1, 0 }));
+    const Vector3 ground = Vector3Scale(best, f.radius + f.elevation(best));
+    S.forest = { Vector3Add(ground, Vector3Add(Vector3Scale(ax, -60.0f), Vector3Scale(best, 35.0f))), Vector3Add(ground, Vector3Scale(best, 2.0f)), best };
+}
 
 // A roofed stone room, 5 x 5 m inside and ~3 m high with a doorway, 14 m from the start; a furnace and a hornhide in it.
 void BuildRoom(ScenarioCtx& c, Vector3 spot) {
@@ -51,8 +87,7 @@ SCENARIO("render/shadow-quality-compare") {
     s.tags = { "world" };
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
-    s.args = { "--sun-elev", "25" }; // a low sun: long shadows, so the wide cascade has something to show
-    s.timeout = 600.0;
+    s.timeout = 900.0;
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
     s.step("locate", 30.0, [](ScenarioCtx& c) {
@@ -91,6 +126,7 @@ SCENARIO("render/shadow-quality-compare") {
         ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
         S.shaftWater = Pt(0.0f, -14.0f, -8.5f);
         S.shaft = { Pt(-3.0f, -14.0f, 2.0f), Pt(1.0f, -14.0f, -8.0f), S.home };
+        FindForest(c);
         return true;
     });
 
@@ -103,19 +139,22 @@ SCENARIO("render/shadow-quality-compare") {
         return true;
     });
 
-    // One view: the camera and the level are set every frame of both steps, the sun is the scenario's fixed --sun-elev.
-    auto AddView = [&s](const char* label, const View* view, int quality, bool minimal) {
+    // One view: the camera, the sun and the level are set every frame of both steps. 25 degrees: long shadows, so the wide
+    // cascade has something to show.
+    auto AddView = [&s](const char* label, const View* view, int quality, bool minimal, float elev = 25.0f, bool sideways = false) {
         const std::string name = label;
         auto idleAt = std::make_shared<double>(-1.0);
-        s.step(name + ": settle", 60.0, [view, quality, minimal, idleAt](ScenarioCtx& c) {
+        s.step(name + ": settle", 150.0, [view, quality, minimal, elev, sideways, idleAt](ScenarioCtx& c) {
             Level(quality, minimal);
+            Sun(c, *view, elev, sideways);
             c.camera(view->eye, view->target, view->up);
             c.waitingFor("the view's terrain built (an idle world), then 2 s");
-            if (*idleAt < 0 && c.t > 1.0 && WorldIdle()) *idleAt = c.t;
+            if (*idleAt < 0 && c.t > 1.0 && (WorldIdle() || c.t > 90.0)) *idleAt = c.t; // a forest may keep streaming
             return *idleAt >= 0 && c.t > *idleAt + 2.0;
         });
-        s.step(name + ": grab", 30.0, [view, quality, minimal, name](ScenarioCtx& c) {
+        s.step(name + ": grab", 30.0, [view, quality, minimal, elev, sideways, name](ScenarioCtx& c) {
             Level(quality, minimal);
+            Sun(c, *view, elev, sideways);
             c.camera(view->eye, view->target, view->up);
             c.check(name + ": the level is set", Scene_ShadowQuality() == quality && Scene_ShadowsMinimal() == minimal);
             c.grab(name);
@@ -132,6 +171,10 @@ SCENARIO("render/shadow-quality-compare") {
     AddView("cave-minimal", &S.cave, 0, true);
     AddView("shaft-high", &S.shaft, 2, false);
     AddView("shaft-minimal", &S.shaft, 0, true);
+    AddView("forest-noon-high", &S.forest, 2, false, 70.0f, true);
+    AddView("forest-noon-minimal", &S.forest, 0, true, 70.0f, true);
+    AddView("forest-dusk-high", &S.forest, 2, false, 4.0f, true);
+    AddView("forest-dusk-minimal", &S.forest, 0, true, 4.0f, true);
 
     s.step("restore", 1.0, [](ScenarioCtx&) { Level(2, false); return true; });
 }
