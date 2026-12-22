@@ -23,6 +23,7 @@
 #include "startphases.h"
 #include "picturemetrics.h"
 #include "scenetarget.h"
+#include "net.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -68,6 +69,14 @@ std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks) {
     if (failed > 0) r += ": " + names;
     if (failed > kNamed) r += " and " + std::to_string(failed - kNamed) + " more";
     return r;
+}
+
+const char* Scenario_NotListeningFailure(bool netAvailable) {
+    return netAvailable ? "the host is not listening on a build with GameNetworkingSockets (network init failed, or its port is taken)" : nullptr;
+}
+void Scenario_NotListening(ScenarioCtx& c) {
+    if (const char* why = Scenario_NotListeningFailure(Net_Available())) c.fail(why);
+    else c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
 }
 
 // (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
@@ -547,6 +556,14 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     WriteResults(); // RUNNING: a crash leaves this behind
 }
 
+// (#5165) A scenario that sets a bake parameter in its environment bakes a cache for itself only: giving it back would
+// make the next default scenario bake from cold.
+static bool OwnBakeEnv(const std::vector<std::pair<std::string, std::string>>& vars) {
+    for (const auto& kv : vars)
+        if (kv.first == "RAYLIBGAME_WIND" || kv.first.rfind("RAYLIBGAME_EROSION_", 0) == 0) return true;
+    return false;
+}
+
 // (#4546) A --host run must be hermetic: main.cpp's --host block probes the save it was given and loads or keeps it
 // as is, so a stale save from an earlier run decides the verdicts. Delete the five paths derived from the argument
 // after --host in args (the save, its .erosion sidecar, .regions/, .backups/, .players/): the exact path
@@ -729,7 +746,7 @@ int Scenario_Shutdown() {
         uint64_t bk = 0, sk = 0; unsigned bs = 0, ss = 0;
         if (PlanetErosion::PeekKey(bake, bk, bs) && PlanetErosion::PeekKey(shared, sk, ss)) stale = bs == ss;
     }
-    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || stale)) {
+    if (!OwnBakeEnv(R.def.env) && fs::exists(bake, ec) && (!fs::exists(shared, ec) || stale)) {
         fs::create_directories("saves", ec);
         const std::string tmp = std::string(shared) + ".give" + std::to_string(ScenarioProc_Pid());
         if (fs::copy_file(bake, tmp, fs::copy_options::overwrite_existing, ec)) {
@@ -1112,6 +1129,11 @@ TEST(ScenarioVerdict, FailedChecksAreNamed) {
               "5 of 5 checks failed: a; b; c and 2 more");
     EXPECT_EQ(FailedChecksReason({ check("a", true) }), "0 of 1 checks failed");
 }
+TEST(ScenarioVerdict, AHostNotListeningIsASkipOnlyWithoutGns) {
+    EXPECT_EQ(Scenario_NotListeningFailure(false), nullptr) << "no GameNetworkingSockets: a skip";
+    ASSERT_NE(Scenario_NotListeningFailure(true), nullptr) << "with it: the host failed to start";
+    EXPECT_NE(std::string(Scenario_NotListeningFailure(true)).find("not listening"), std::string::npos);
+}
 // (#2461) A baseline update replaces the old file (copy_file's overwrite_existing failed with "File exists" on MinGW).
 TEST(Scenario, ReplaceFileOverwrites) {
     std::error_code ec;
@@ -1209,5 +1231,12 @@ TEST(Scenario, ClearHostSaveRemovesStalePaths) {
         EXPECT_STRNE(buf, "stale") << save + ".erosion";
     }
     fs::remove_all(dir, ec);
+}
+
+TEST(Scenario, OwnBakeEnvKeepsItsBakeToItself) { // (#5165)
+    EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_ANIMALS", "0" }, { "RAYLIBGAME_WIND", "0" } }));
+    EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_EROSION_K", "2" } }));
+    EXPECT_FALSE(OwnBakeEnv({ { "RAYLIBGAME_WEATHER_FORCE", "0" }, { "RAYLIBGAME_EROSION", "1" } }));
+    EXPECT_FALSE(OwnBakeEnv({}));
 }
 #endif
