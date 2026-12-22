@@ -95,7 +95,7 @@ vec4 sampleTriplanar(sampler2D tex, Triplanar t)
     return texture(tex, t.uvX) * t.w.x + texture(tex, t.uvY) * t.w.y + texture(tex, t.uvZ) * t.w.z;
 }
 
-// One layer of the terrain texture array, triplanar, sRGB -> linear.
+// One layer of the terrain texture array, triplanar. The array is GL_SRGB8_ALPHA8 (#4841): samples are linear already.
 vec3 sampleLayer(Triplanar t, float layer)
 {
     // Triplanar weights are sharpened (pow 4), so most pixels take nearly everything from one axis:
@@ -105,7 +105,7 @@ vec3 sampleLayer(Triplanar t, float layer)
     if (t.w.x > 0.02) { c += texture(terrainLayers, vec3(t.uvX, layer)).rgb * t.w.x; sum += t.w.x; }
     if (t.w.y > 0.02) { c += texture(terrainLayers, vec3(t.uvY, layer)).rgb * t.w.y; sum += t.w.y; }
     if (t.w.z > 0.02) { c += texture(terrainLayers, vec3(t.uvZ, layer)).rgb * t.w.z; sum += t.w.z; }
-    return pow(c / max(sum, 1e-4), vec3(2.2));
+    return c / max(sum, 1e-4);
 }
 
 // Terrain detail maps (terrainlayers.h, Plan 5 D): RG tangent normal XY, B roughness, A ambient occlusion.
@@ -125,7 +125,7 @@ vec2 sampleDetail(Triplanar t, float layer, float k, inout vec2 dX, inout vec2 d
 vec3 sampleLayerDominant(Triplanar t, float layer)
 {
     vec2 uv = (t.w.x >= t.w.y && t.w.x >= t.w.z) ? t.uvX : (t.w.y >= t.w.z ? t.uvY : t.uvZ);
-    return pow(texture(terrainLayers, vec3(uv, layer)).rgb, vec3(2.2));
+    return texture(terrainLayers, vec3(uv, layer)).rgb;
 }
 
 // Triplanar normal mapping, "whiteout" blend (Ben Golus). Uses the sign of the geometric normal

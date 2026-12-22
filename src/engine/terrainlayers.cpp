@@ -33,7 +33,7 @@ extern "C" {
 }
 
 namespace {
-    constexpr unsigned int GL_TEXTURE_2D_ARRAY_ = 0x8C1A, GL_RGBA8_ = 0x8058, GL_RGBA_ = 0x1908, GL_UNSIGNED_BYTE_ = 0x1401;
+    constexpr unsigned int GL_TEXTURE_2D_ARRAY_ = 0x8C1A, GL_RGBA8_ = 0x8058, GL_SRGB8_ALPHA8_ = 0x8C43, GL_RGBA_ = 0x1908, GL_UNSIGNED_BYTE_ = 0x1401;
     constexpr unsigned int GL_TEXTURE_MIN_FILTER_ = 0x2801, GL_TEXTURE_MAG_FILTER_ = 0x2800, GL_LINEAR_ = 0x2601, GL_LINEAR_MIPMAP_LINEAR_ = 0x2703;
     constexpr unsigned int GL_TEXTURE_WRAP_S_ = 0x2802, GL_TEXTURE_WRAP_T_ = 0x2803, GL_REPEAT_ = 0x2901, GL_TEXTURE_MAX_ANISOTROPY_ = 0x84FE;
     constexpr unsigned int GL_TEXTURE0_ = 0x84C0;
@@ -356,7 +356,8 @@ TextureArray LoadTerrainLayers(int size) {
     glad_glGenTextures(1, &t.id);
     glad_glBindTexture(GL_TEXTURE_2D_ARRAY_, t.id);
     GpuMemTag gm254_("terrain textures"); // VRAM accounting (#302)
-    glad_glTexImage3D(GL_TEXTURE_2D_ARRAY_, 0, (int)GL_RGBA8_, size, size, LayerCount, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, nullptr);
+    // (#4841) sRGB: the sampler decodes before filtering, and the mips average light, not stored bytes. Alpha stays linear.
+    glad_glTexImage3D(GL_TEXTURE_2D_ARRAY_, 0, (int)GL_SRGB8_ALPHA8_, size, size, LayerCount, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, nullptr);
     std::vector<Image> albedos;
     for (int layer = 0; layer < LayerCount; ++layer) {
         const char* path = TextFormat("assets/textures/terrain/%s.png", TerrainLayerName(layer));
@@ -480,5 +481,32 @@ TEST(TerrainLayers, StoneHasNoLevelBands) {
     const double rows = spread(true), cols = spread(false);
     EXPECT_LE(rows, 1.5 * cols + 1.0) << "stone row-mean spread " << rows << " vs column-mean spread " << cols;
     UnloadImage(img);
+}
+
+// #4841: the colour array is sRGB, so its far mips average decoded light, where pow() after filtering decoded the average of
+// the stored bytes. A layer with much contrast reads brighter at distance that way; this bounds by how much.
+TEST(TerrainLayers, LinearMipMeanStaysNearTheGammaMean) {
+    constexpr int kSize = 512;
+    auto decode = [](int b) { const double v = b / 255.0; return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); };
+    for (int layer = 0; layer < LayerCount; ++layer) {
+        Image img = GenerateTerrainLayerImage(layer, kSize);
+        const Color* px = (const Color*)img.data;
+        double lin[3] = {}, byte[3] = {};
+        for (int i = 0; i < kSize * kSize; ++i) {
+            const int c[3] = { px[i].r, px[i].g, px[i].b };
+            for (int k = 0; k < 3; ++k) { lin[k] += decode(c[k]); byte[k] += c[k]; }
+        }
+        double now = 0.0, before = 0.0;
+        const double w[3] = { 0.2126, 0.7152, 0.0722 };
+        for (int k = 0; k < 3; ++k) {
+            now += w[k] * lin[k] / (kSize * kSize);
+            before += w[k] * pow(byte[k] / (255.0 * kSize * kSize), 2.2);
+        }
+        printf("%-9s far mip luminance %.4f, was %.4f (x%.3f); linear rgb %.3f %.3f %.3f\n", TerrainLayerName(layer), now, before, now / before,
+               lin[0] / (kSize * kSize), lin[1] / (kSize * kSize), lin[2] / (kSize * kSize));
+        EXPECT_GT(now / before, 0.9) << TerrainLayerName(layer);
+        EXPECT_LT(now / before, 1.35) << TerrainLayerName(layer);
+        UnloadImage(img);
+    }
 }
 #endif
