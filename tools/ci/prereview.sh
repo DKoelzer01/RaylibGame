@@ -118,6 +118,18 @@ for p in "${added_files[@]}" "${untracked[@]}"; do
 done
 [ ${#untracked[@]} -gt 0 ] && note "untracked files (not in the diff yet): ${untracked[*]}"
 
+# --- test assertion changes need a reason (#5173): a removed or altered assertion line (EXPECT_, ASSERT_,
+# Check(, expect) in a file under tests/ needs a "Test-change-reason:" line in a commit message in the range
+tfiles=()
+for p in "${changed[@]:-}" "${deleted[@]:-}"; do [ -n "$p" ] || continue; case "$p" in tests/*) tfiles+=("$p") ;; esac; done
+if [ ${#tfiles[@]} -gt 0 ]; then
+    nrem=$(git diff -U0 "${range[@]}" -- "${tfiles[@]}" |
+        awk '/^--- / { next } /^-/ { s = substr($0, 2); if (s ~ /EXPECT_|ASSERT_|Check\(|expect/) c++ } END { print c + 0 }')
+    if [ "$nrem" -gt 0 ] && ! git log --format=%B "$mb..HEAD" | grep -q '^Test-change-reason:'; then
+        warn "$nrem test assertion line(s) removed under tests/ with no Test-change-reason: line in a commit message"
+    fi
+fi
+
 # --- static checks (NetMsg ids, bake version, protocol reservations, scenario steps...)
 # (#2669) The self-tests of the CI scripts (4 minutes here) only run when the diff touches tools/ci; static checks stop at
 # 5 minutes (exit 124 is a blocker) and say so first, so a slow machine never looks like a hang.
