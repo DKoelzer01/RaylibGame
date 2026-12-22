@@ -25,14 +25,22 @@ TEST(Caches, ApplyTeamAddsResearchUnitsAndAlternates) {
     ASSERT_NE(n, nullptr);
     CacheRoll boost; boost.kind = CacheReward::Boost; boost.id = n->id; boost.units = 1;
     CacheRoll alt; alt.kind = CacheReward::Alt; alt.id = "packed_coke";
-    Caches_ApplyTeam(5, { boost, alt });
+    std::vector<CacheRoll> first{ boost, alt };
+    Caches_ApplyTeam(5, first);
     EXPECT_EQ(Research_Team(5).progress[n->id], 1);
     EXPECT_FALSE(Research_Team(5).Done(n->id));
     EXPECT_TRUE(Caches_TeamHasAlt(5, "packed_coke"));
     boost.units = n->units;
-    Caches_ApplyTeam(5, { boost });
+    std::vector<CacheRoll> big{ boost };
+    Caches_ApplyTeam(5, big);
     EXPECT_FALSE(Research_Team(5).Done(n->id)) << "boosts never research a node by themselves";
     EXPECT_EQ(Research_Team(5).progress[n->id], n->units / 4);
+    EXPECT_EQ(big[0].units, n->units / 4 - 1) << "(#5529) only what the cap left room for";
+    EXPECT_EQ(big[0].text, "Research: " + std::to_string(n->units / 4 - 1) + " units of " + n->name);
+    std::vector<CacheRoll> full{ boost };
+    Caches_ApplyTeam(5, full);
+    EXPECT_EQ(full[0].units, 0);
+    EXPECT_EQ(full[0].text, "Research: nothing added to " + n->name + " (boost limit reached)");
     Research_Reset(); Caches_ResetTeams();
 }
 
