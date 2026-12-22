@@ -62,6 +62,12 @@ and the civ answer is "reason with it".
   the team can use a repaired gate, whatever their route. A repaired gate stays repaired; the charge is the only upkeep.
 - **Terra first:** short-hop rifts link distant Terra biomes at T4-T6 and teach the repair loop; off-world gates from T8.
 - Next: a build plan (gate structure generation, relic items and loot rows, repair UI, pairing and charge, save and net).
+- **Rift repair as first built** (#3859; all GUESS, to tune in playtests): a rift end stands fallen (the posts' two
+  lowest cells); repair takes ancient_relic 1, relic_shard 4, relic_dust 8 and one block per arch part not standing
+  yet; a jump takes one relic_dust or one quartz. The repair places the blocks itself, as a stand-in until the
+  construction puzzle is built (#3859 stays open).
+- **Playtest:** right after repairing a rift, can the player find enough for the first jump? relic_dust is spent on
+  the repair too.
 
 ## Design
 - **Places scale:** POI tier fixed at worldgen; depth, body (planet < moon < ring) and elites raise it.

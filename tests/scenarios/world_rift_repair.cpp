@@ -1,6 +1,6 @@
 // world/rift-repair (#3859): a natural rift end on Terra (seed 42) is built fallen - the posts' stumps only. E at it
 // without the pieces changes nothing; with the relic pieces and the frame's blocks, E rebuilds the whole arch on the
-// same plot and takes exactly the cost.
+// same plot and takes exactly the cost (the standing stumps are not charged).
 #include "scenario.h"
 #include "inventory.h"
 #include "player.h"
@@ -94,7 +94,7 @@ SCENARIO("world/rift-repair") {
         c.eq("parts of the repaired arch", Parts(c, plots), kWhole);
         c.eq("plots at the rift", plots, 1);
         c.eq("relic pieces left", inventory.count("ancient_relic") + inventory.count("relic_shard") + inventory.count("relic_dust"), 0);
-        c.eq("quartz blocks left (11 of 20 used)", inventory.count("quartz_block"), 9);
+        c.eq("quartz blocks left (7 of 20 used: the stumps are not charged)", inventory.count("quartz_block"), 13);
         c.eq("amethyst blocks left (2 of 5 used)", inventory.count("amethyst_block"), 3);
         return true;
     });
