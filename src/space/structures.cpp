@@ -2153,6 +2153,7 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
         std::vector<std::pair<Int3, CellShape>> fp;
         for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         const bool planned = !sets[i].pool.empty();
+        r.planned = planned;
         std::vector<SiteRect> walls;
         if (planned) {
             const int w = hi.x - lo.x + 1, h = hi.z - lo.z + 1;

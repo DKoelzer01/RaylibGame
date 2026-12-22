@@ -28,6 +28,7 @@ SCENARIO("world/structure-interiors") {
             c.note(TextFormat("%s: %d interior cells, %d solid", r.set.c_str(), r.cells, r.solid));
             if (r.outside > 0) c.note(TextFormat("%s: %d solid cells outside its walls", r.set.c_str(), r.outside));
             c.eq(TextFormat("%s: interior cells that are solid ground", r.set.c_str()), r.solid, 0);
+            if (r.planned) c.gt(TextFormat("%s: interior cells (its walls were found)", r.set.c_str()), r.cells, 0.0);
         }
         c.gt("sets built and tested (of the ground sets)", built, (double)rs.size() * 0.6);
         c.grab("structures");
