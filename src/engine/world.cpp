@@ -14,6 +14,7 @@
 #include "startphases.h"
 #include "worldtypes.h"
 #include "factory.h"
+#include "contraption.h"
 #include "fluid.h"
 #include "fluid_render.h"
 #include "saveversion.h"
@@ -2970,6 +2971,7 @@ void unloadWorld(Scene& world) {
     const auto waitUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
     while (Jobs().running() > 0 && std::chrono::steady_clock::now() < waitUntil) std::this_thread::yield();
     Factory::Reset();      // machines belong to the old bodies
+    Contraption_Reset();   // (#3839) so do assembled bodies
     Fluid::Reset();        // so does flowing water
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
@@ -3620,6 +3622,7 @@ bool LoadWorldSave(Scene& world) {
                             lms(lt0), regenMs, regionsMs, plotsMs, fluidMs, lms(lt0) - regenMs - regionsMs - plotsMs - fluidMs);
     // Every body is in its saved state now (rotation above): positions kept in a body's frame go back to world space here
     // (#901: the player's record was read in the extras, before the rotation came back, and stood on the wrong ground).
+    Contraption_LoadDone(world); // (#3839) lifted bodies join the world, posed on their parents' saved rotation
     if (loadDoneHook) loadDoneHook();
     LOG_INFO("World", "loaded %s (seed %u)\n", SAVE_PATH, seed);
     if (!upgradeNote.empty() && gSaveNoticeHook) gSaveNoticeHook(upgradeNote); // (#1693) the one toast after an upgrade
