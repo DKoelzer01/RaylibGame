@@ -945,7 +945,7 @@ jobs:
   # regression = headless; never on pushes. After the checks above, also when one of them failed. Split into 8 shards
   # (--shard I/8, spread by tools/regression_costs.txt). A shard fails on new failures (the ones in
   # tools/regression_known.txt, with their issues, are reported apart) and when its time limit left tests unrun.
-  # The weekly run takes four shards at a time and skips a shard that would start after 13:00 UTC (07:00 CST):
+  # The weekly run takes four shards at a time. A shard that would start after 13:00 UTC (07:00 CST) does not run and is red:
   # on 11-30 four shards, one at a time, held a runner from 05:08 to past 17:00 UTC while PR runs queued (#2690).
   # Each shard runs the multiplayer set first, so a cut costs planet tests (hosted CI runs test_server.sh and a
   # sandbox test_join.sh of the multiplayer set, and none of the planet gates).
@@ -971,8 +971,14 @@ jobs:
         run: |
           h=$(date -u +%-H)
           if [ "$h" -ge 13 ] && [ "$h" -lt 23 ]; then
-            echo "::notice::nightly regression shard $SHARD skipped: it would start at ${h}:xx UTC, in the working day (#2690)"
-            echo "LATE=1" >> "$GITHUB_ENV"
+            echo "::error::regression shard $SHARD/8 did not run at all: it would start at ${h}:xx UTC, in the working day (#2690)"
+            {
+              echo "**Shard $SHARD/8 did not run at all** (it would start at ${h}:xx UTC, in the working day, #2690). List its tests with:"
+              echo
+              for s in $SETS; do echo "- \`tools/regression.sh $s --only headless --shard $SHARD/8 --list\`"; done
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "LATE=1" >> "$GITHUB_ENV" # the later steps, the `!cancelled()` ones included, have nothing to run or judge
+            exit 1 # red: an incomplete weekly run must not look complete
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ env.LATE != '1' }}
