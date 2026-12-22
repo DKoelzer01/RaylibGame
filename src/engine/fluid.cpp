@@ -1,8 +1,6 @@
 #include "fluid.h"
 #include "envflag.h"
-#include "gpumem.h"
 #include "cubemarch.h"
-#include "gpucompute.h"
 #include "jobsystem.h"
 #include "object.h"
 #include "plots.h"
@@ -13,19 +11,16 @@
 #include "waterfield.h"
 #include "watersurface.h"
 #include "fluidkernel.h"
+#include "fluid_tilebuf.h"
 #include "simclock.h"
-#include "glcaps.h"
 #include "headless.h"
-#include "gputimer.h"
 #include "plantedfault.h"
 #include "utils/cputhreads.h"
-#include "external/glad.h"
 #include "world.h"
 #include "worldtypes.h"
 #include "player.h"
 
 #include <raymath.h>
-#include <rlgl.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1433,8 +1428,7 @@ struct TileStore {
     std::vector<Brick*> feed;         // bricks whose records wait for an upload (Brick::tileFeed)
     std::vector<int> headDirty;       // tiles whose neighbour words changed
     std::vector<uint8_t> headQueued;  // per tile: in headDirty
-    ComputeBuffer buf, listTiles;     // the tiles; per dispatch-list entry its tile (the flow pack's binding 4)
-    int bufTiles = 0;                 // tiles the buffer holds (0: not made)
+    int bufTiles = 0;                 // tiles the buffer (fluid_tilebuf.h) holds (0: not made)
     uint32_t tick = 0;                // stamped on the tiles written this tick
     double syncTime = 0.0;            // SimTime() of the last sync, and the seconds since the one before (phase 3's blend, Fluid::SurfaceBlend)
     double syncSeconds = 0.0;
@@ -1508,7 +1502,7 @@ void TilesSync() {
     T.syncTime = now;
     if (T.owner.empty()) return;
     ++T.syncs;
-    if (!Compute_Available()) {
+    if (!FluidTileBuffer::Available()) {
         for (Brick* b : T.feed) b->tileFeed = false;
         T.feed.clear();
         for (int t : T.headDirty) T.headQueued[t] = 0;
@@ -1517,22 +1511,9 @@ void TilesSync() {
     }
     const int cap = (int)T.owner.size();
     if (T.bufTiles < cap) { // made, or grown: the old tiles are copied, the new ones start empty with no neighbours
-        GpuMemTag gm_("water tiles"); // VRAM accounting (#302)
-        const size_t tileBytes = (size_t)kTileWords * 4;
         std::vector<uint32_t> init((size_t)(cap - T.bufTiles) * kTileWords, 0u);
         for (int t = 0; t < cap - T.bufTiles; ++t) for (int f = 0; f < 6; ++f) init[(size_t)t * kTileWords + kTileNbr + f] = kNoTile;
-        ComputeBuffer nb;
-        nb.create((unsigned)(cap * tileBytes));
-        if (T.bufTiles > 0) { // glCopyBufferSubData is GL 3.1 (rlCopyShaderBuffer's direct-state call is 4.5)
-            glBindBuffer(GL_COPY_READ_BUFFER, T.buf.id);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, nb.id);
-            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, (GLsizeiptr)(T.bufTiles * tileBytes));
-            glBindBuffer(GL_COPY_READ_BUFFER, 0);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-            T.buf.destroy();
-        }
-        T.buf = nb;
-        T.buf.upload(init.data(), (unsigned)(init.size() * 4), (unsigned)(T.bufTiles * tileBytes));
+        FluidTileBuffer::Grow((unsigned)(T.bufTiles * tileBytes), (unsigned)(cap * tileBytes), init.data());
         T.bufTiles = cap;
     }
     for (int t : T.headDirty) {
@@ -1541,7 +1522,7 @@ void TilesSync() {
         if (!b) continue;
         uint32_t nb[6];
         for (int f = 0; f < 6; ++f) nb[f] = b->nbr[f] && b->nbr[f]->tile >= 0 ? (uint32_t)b->nbr[f]->tile : kNoTile;
-        T.buf.upload(nb, sizeof nb, (unsigned)((t * kTileWords + kTileNbr) * 4));
+        FluidTileBuffer::Upload(nb, sizeof nb, (unsigned)((t * kTileWords + kTileNbr) * 4));
         T.upBytes += sizeof nb;
     }
     T.headDirty.clear();
@@ -1555,15 +1536,11 @@ void TilesSync() {
         }
         words[kTileCur] = T.tick;
         const unsigned at = (unsigned)(b->tile * kTileWords * 4), half = kTileCur * 4;
-        if (b->tileNew) { T.buf.upload(words, half, at); T.upBytes += half; } // a fresh tile has no history: previous = current
+        if (b->tileNew) { FluidTileBuffer::Upload(words, half, at); T.upBytes += half; } // a fresh tile has no history: previous = current
         else { // the tile's last write becomes its previous one, on the GPU
-            glBindBuffer(GL_COPY_READ_BUFFER, T.buf.id);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, T.buf.id);
-            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr)(at + half), (GLintptr)at, (GLsizeiptr)half);
-            glBindBuffer(GL_COPY_READ_BUFFER, 0);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+            FluidTileBuffer::CopyWithin(at + half, at, half);
         }
-        T.buf.upload(words, half + 4, at + half);
+        FluidTileBuffer::Upload(words, half + 4, at + half);
         T.upBytes += half + 4;
         ++T.upTiles;
         b->tileNew = false;
@@ -1598,7 +1575,7 @@ void TilesCheck() {
     if (T.bufTiles <= 0) return;
     static std::vector<uint32_t> all;
     all.resize((size_t)T.bufTiles * kTileWords);
-    T.buf.download(all.data(), (unsigned)(all.size() * 4));
+    FluidTileBuffer::Download(all.data(), (unsigned)(all.size() * 4));
     ++T.checks;
     for (int t = 0; t < T.bufTiles; ++t) {
         const Brick* b = T.owner[t];
@@ -1624,7 +1601,7 @@ void TilesReset() {
     T.owner.clear(); T.freeTiles.clear(); T.headQueued.clear(); T.headDirty.clear(); T.feed.clear();
     T.draw.clear(); T.drawDirty = false;
     T.used = 0;
-    if (T.buf.id) T.buf.destroy();
+    FluidTileBuffer::Destroy();
     T.bufTiles = 0;
 }
 
@@ -3481,7 +3458,7 @@ Fluid::SurfaceBlendState Fluid::SurfaceBlend() {
 Fluid::SurfaceTiles Fluid::GetSurfaceTiles() {
     SurfaceTiles s;
     if (!SurfaceDrawOn()) return s;
-    s.buffer = T.bufTiles > 0 ? T.buf.id : 0u; s.capacity = T.bufTiles; s.tiles = &T.draw;
+    s.buffer = T.bufTiles > 0 ? FluidTileBuffer::Id() : 0u; s.capacity = T.bufTiles; s.tiles = &T.draw;
     return s;
 }
 
