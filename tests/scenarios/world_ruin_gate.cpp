@@ -5,6 +5,7 @@
 #include "inventory.h"
 #include "player.h"
 #include "plots.h"
+#include "survival.h"
 #include "structures.h"
 #include "voxel.h"
 #include "world.h"
@@ -74,7 +75,10 @@ SCENARIO("world/ruin-gate") {
         player.flyMode = false;
         RuinGateInfo g;
         Structures_TestRuinGate(*c.body, false, g);
-        c.waitingFor(TextFormat("the gate built %d, found %d, jobs %d", g.built ? 1 : 0, g.found ? 1 : 0, Structures_JobsPending()));
+        const Vector3 me = c.body->toLocalD(player.position).toFloat();
+        c.waitingFor(TextFormat("the gate built %d, found %d, jobs %d; %.0f m from it, fly %d, grounded %d, health %.0f, alt %.1f", g.built ? 1 : 0, g.found ? 1 : 0, Structures_JobsPending(),
+                                Vector3Distance(me, S.g.at), player.flyMode ? 1 : 0, player.grounded ? 1 : 0, survival.health,
+                                Vector3Length(me) - c.field->radius - c.field->elevation(Vector3Normalize(me))));
         if (!g.built || !g.found || Structures_JobsPending() > 0 || !WorldIdle()) return false;
         Vector3 n{}, a{};
         c.check("the gate stands on its plot", Face(c, n, a));

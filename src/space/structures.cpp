@@ -3540,7 +3540,9 @@ TEST(Structures, GateWaitsForAFreePlace) {
     EXPECT_EQ(builtTiles[body.name].count(kGateTile), 0u) << "claimed";
     Claims_Reset();
     body.plots = std::make_unique<PlotSet>();
-    ASSERT_TRUE(body.plots->plotFor(ground, 0.0f, true) != nullptr);
+    Plot* mine = body.plots->plotFor(ground, 0.0f, true);
+    ASSERT_TRUE(mine != nullptr);
+    ASSERT_GE(mine->place(Part{ PartType::Cube, mine->cellAt(mine->toPlot(ground)), 0, 0 }), 0); // (an empty plot is no build)
     BuildAround(world, body, ground);
     EXPECT_EQ(builtTiles[body.name].count(kGateTile), 0u) << "a build nearby";
     body.plots.reset();
