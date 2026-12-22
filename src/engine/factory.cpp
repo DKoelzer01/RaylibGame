@@ -6684,11 +6684,21 @@ TEST(Factory, EveryHeadMetalHasItsHeadsAndAnvilRecipes) {
                 if (p.item.size() > 6 && p.item.compare(p.item.size() - 6, 6, "_ingot") == 0) back += p.count;
             }
             EXPECT_GT(back, 0) << m << " " << cls;
-            // (iron and steel still give 3 for any head, and are not this test's)
-            if (m != "iron" && m != "steel") EXPECT_LE(back, cost) << m << " " << cls << ": disassembly must not make ingots";
+            EXPECT_LE(back, cost) << m << " " << cls << ": disassembly must not make ingots";
         }
     }
     EXPECT_EQ(metals, 10) << "iron, steel and the eight of #1473";
+    // (#5324) titanium's four heads are hand made (recipes.txt): 3, 2, 3, 2 ingots, and no iron binding back
+    ASSERT_TRUE(Disassembly_Load());
+    const std::pair<const char*, int> titanium[] = { { "tool_pickaxe", 3 }, { "tool_shovel", 2 }, { "tool_axe", 3 }, { "tool_hoe", 2 } };
+    for (const auto& [cls, cost] : titanium) {
+        DisassemblyEntry e;
+        ASSERT_TRUE(Disassembly_Composed(cls, Composed_MakeData("titanium"), e)) << cls;
+        for (const DisassemblyPart& p : e.parts) {
+            EXPECT_NE(p.item, "iron_ingot") << cls;
+            if (p.item == "titanium_ingot") EXPECT_EQ(p.count, cost) << cls;
+        }
+    }
 }
 
 // (#5043) A placed anvil's step is its tier: a steel anvil caps a struck head at Forge_AnvilCap steel, a tungsten steel one at its
