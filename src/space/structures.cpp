@@ -1526,7 +1526,7 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
     const float r = Vector3Length(me);
     if (r < 1.0f) return;
     const Vector3 up = Vector3Scale(me, 1.0f / r);
-    if (r - (pf->radius + pf->elevation(up)) > 400.0f) return; // (#164) over the ground, not the radius: high ground has sites too
+    if (r - pf->radius - pf->elevation(up) > 400.0f) return; // above the ground there, not the radius: mountains reach past 850 m
     const Vector3 start = StartOf(*pf, body.seed);
     Vector3 t1, t2; TangentAxes(up, t1, t2);
     auto& done = builtTiles[body.name];
