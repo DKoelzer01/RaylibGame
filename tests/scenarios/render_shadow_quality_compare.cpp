@@ -1,6 +1,6 @@
 // render/shadow-quality-compare (#4881): fixed cameras and suns, each view grabbed at two Shadow quality levels in the same
 // run (run with RAYLIBGAME_SLIDE_SHOTS=DIR, --no-hud --native-window: DIR gets render_shadow-quality-compare-<name>.png).
-// "high" / "low" / "minimal": the far view (Low drops the wide terrain cascade; Minimal, not in the menu yet, has no sun
+// "high" / "low" / "minimal": the far view (Low drops the wide terrain cascade; Minimal has no sun
 // shadow maps at all). "cave-high" / "cave-minimal": inside a cave under the start by day. "cavewater-high" /
 // "cavewater-minimal": close over the water that came to rest in that cave, by two torches. "room-high" / "room-minimal":
 // inside a roofed stone room by day (terrain floor on one half, stone floor on the other; a furnace and a hornhide).

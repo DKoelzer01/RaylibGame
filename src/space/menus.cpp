@@ -15,6 +15,9 @@
 #include "subtitles.h"
 #include "uipalette.h"
 #include "foliage.h"
+#include "terrainlayers.h"
+#include "trees.h"
+#include "voxel.h"
 #include "world.h"
 #include "headless.h"
 #include "bugreport.h"
@@ -248,6 +251,20 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         return picked;
     }
 
+    // (#5604) The post effects, one row: each button is its own switch.
+    bool EffectsRow(Rectangle r, GameSettings& s) {
+        const int fs = (int)(r.height * 0.5f);
+        DrawText("Effects", (int)r.x, (int)(r.y + (r.height - fs) * 0.5f), fs, kText);
+        bool* const on[] = { &s.ssao, &s.contactShadows, &s.bloom };
+        const char* const names[] = { "SSAO", "Contact", "Bloom" };
+        bool picked = false;
+        for (int k = 0; k < 3; ++k) {
+            const Rectangle b = { r.x + r.width * 0.38f + k * (r.height * 3.9f), r.y + r.height * 0.1f, r.height * 3.7f, r.height * 0.8f };
+            if (Button(b, TextFormat("%s: %s", names[k], *on[k] ? "on" : "off"))) { *on[k] = !*on[k]; picked = true; }
+        }
+        return picked;
+    }
+
     // (#575) HUD widget positions: hudpos_<name>_x|_y keys in settings.txt (screen fractions, clamped away from the edges).
     static const char* const kHudKeyNames[kHudCount] = { "hotbar", "vitals", "minimap", "toasts" };
     static bool HudPosApply(GameSettings& s, const char* key, float v) { // (#575) hudpos_<name>_x|_y keys; true when consumed
@@ -296,8 +313,22 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             static const char* detail[] = { "Low", "Medium", "Balanced", "High", "Ultra" };
             changed |= Choice({ x, y, w, h }, "Terrain detail", detail, 5, settings.terrainDetail); next();
             // (#4881) Shadow quality: Low turns the wide terrain cascade off (the shadow pass costs 7-17 ms on an iGPU). Medium is High for now.
-            static const char* shadowQ[] = { "Low", "Medium", "High" };
-            changed |= Choice({ x, y, w, h }, "Shadow quality", shadowQ, 3, settings.shadowQuality); next();
+            // (#5604) Minimal (stored as -1): no sun shadow maps.
+            static const char* shadowQ[] = { "Minimal", "Low", "Medium", "High" };
+            int sq = settings.shadowQuality + 1;
+            if (Choice({ x, y, w, h }, "Shadow quality", shadowQ, 4, sq)) { settings.shadowQuality = sq - 1; changed = true; }
+            next();
+            changed |= EffectsRow({ x, y, w, h }, settings); next(); // (#5604)
+            static const int nears[] = { 100, 200, 400 };
+            static const char* nearNames[] = { "100 m", "200 m", "400 m" };
+            int tn = 2;
+            for (int k = 0; k < 3; ++k) if (settings.treeNear == nears[k]) tn = k;
+            if (Choice({ x, y, w, h }, "Detailed trees", nearNames, 3, tn)) { settings.treeNear = nears[tn]; changed = true; }
+            next();
+            static const char* anisoNames[] = { "1x", "2x", "4x", "8x" };
+            int af = settings.terrainAniso >= 8 ? 3 : settings.terrainAniso >= 4 ? 2 : settings.terrainAniso >= 2 ? 1 : 0;
+            if (Choice({ x, y, w, h }, "Ground filtering", anisoNames, 4, af)) { settings.terrainAniso = 1 << af; changed = true; }
+            next();
             changed |= Toggle({ x, y, w, h }, "Grass", settings.foliage); next();
             changed |= Toggle({ x, y, w, h }, "VSync (no tearing)", settings.vsync); next();
             changed |= Toggle({ x, y, w, h }, "Show FPS", settings.showFps); next(); // on every screen (#572)
@@ -499,7 +530,12 @@ void Settings_Load() {
             else if (!strcmp(key, "xprate")) settings.xpRate = std::clamp((float)v, 0.5f, 5.0f); // (#883)
             else if (!strcmp(key, "terraindetail")) { static const int kOld[] = { 0, 1, 3, 4 }; settings.terrainDetail = kOld[std::clamp((int)v, 0, 3)]; } // (the four-level numbering, before #1610)
             else if (!strcmp(key, "terraindetail5")) settings.terrainDetail = std::clamp((int)v, 0, 4); // (#1610) five levels (after the old key: it wins)
-            else if (!strcmp(key, "shadowquality")) settings.shadowQuality = std::clamp((int)v, 0, 2); // (#4881) a missing line stays 2 (High)
+            else if (!strcmp(key, "shadowquality")) settings.shadowQuality = std::clamp((int)v, -1, 2); // (#4881) a missing line stays 2 (High)
+            else if (!strcmp(key, "ssao")) settings.ssao = v != 0.0f; // (#5604) these five: a missing line keeps the default
+            else if (!strcmp(key, "contactshadows")) settings.contactShadows = v != 0.0f;
+            else if (!strcmp(key, "bloom")) settings.bloom = v != 0.0f;
+            else if (!strcmp(key, "treenear")) settings.treeNear = std::clamp((int)v, 100, 400);
+            else if (!strcmp(key, "terrainaniso")) settings.terrainAniso = std::clamp((int)v, 1, 8);
             else if (!strcmp(key, "camerasmoothing")) settings.cameraSmoothing = std::clamp((int)v, 0, 3);
             else if (!strcmp(key, "tonemap")) settings.tonemap = std::clamp((int)v, 0, 2); // (#131)
             else if (!strcmp(key, "antialiasing")) settings.antiAliasing = std::clamp((int)v, 0, 4); // (#1610; 4 = TAA, #3430: set by hand until the menu row, B7)
@@ -537,6 +573,8 @@ void Settings_Save() {
       fprintf(f, "terraindetail %d\ncamerasmoothing %d\nspeedvignette %d\n", kOld[std::clamp(settings.terrainDetail, 0, 4)], settings.cameraSmoothing, settings.speedVignette ? 1 : 0); } // (terrain detail was never saved, #297)
     fprintf(f, "terraindetail5 %d\n", settings.terrainDetail); // (#1610) the five levels; after terraindetail, so it wins on load
     fprintf(f, "shadowquality %d\n", settings.shadowQuality); // (#4881)
+    fprintf(f, "ssao %d\ncontactshadows %d\nbloom %d\ntreenear %d\nterrainaniso %d\n", settings.ssao ? 1 : 0, settings.contactShadows ? 1 : 0,
+            settings.bloom ? 1 : 0, settings.treeNear, settings.terrainAniso); // (#5604)
     fprintf(f, "tonemap %d\n", settings.tonemap); // (#131)
     fprintf(f, "antialiasing %d\n", settings.antiAliasing); // (#1610)
     fprintf(f, "renderscale %d\n", settings.renderScale); // (#3383)
@@ -591,7 +629,12 @@ int Display_MonitorHz() {
 
 void Settings_FillMin(GameSettings& s) {
     s.terrainDetail = 0;     // Low
-    s.shadowQuality = 0;     // Low
+    s.shadowQuality = -1;    // Minimal: no sun shadow maps (#5604, user 2026-12-22)
+    s.ssao = false;
+    s.contactShadows = false;
+    s.bloom = false;
+    s.treeNear = 100;
+    s.terrainAniso = 1;
     s.antiAliasing = 0;      // Off: no MSAA, FXAA or TAA
     s.renderScale = 100;     // full resolution (ruling, #5170)
     s.grass = false;         // decorative only; trees, bushes and stones are harvestable and always drawn (#5170)
@@ -609,12 +652,25 @@ bool Settings_MinPreset() {
     return on;
 }
 
+// (#5604) The shadow level in effect (-1 Minimal .. 2): RAYLIBGAME_SHADOW_QUALITY=N over the setting, then
+// RAYLIBGAME_SHADOWS_MINIMAL: 1 forces Minimal, 0 forces at least Low (the A/B against a setting or preset that has Minimal).
+static int ShadowLevelInEffect(int setting, const char* quality, const char* minimal) {
+    int level = quality && quality[0] ? atoi(quality) : setting;
+    if (minimal && minimal[0] == '1') return -1;
+    if (minimal && minimal[0] == '0') level = std::max(level, 0);
+    return std::clamp(level, -1, 2);
+}
+
 // The preset is laid over a copy: `settings` stays the player's, so settings.txt never holds the preset's values.
 void Settings_ApplyGraphics() {
     GameSettings s = settings;
     if (Settings_MinPreset()) Settings_FillMin(s);
     grassEnabled = s.foliage && s.grass; // (#5170) grass only: foliageEnabled (bench --no-foliage) is not a player option
-    { int sq = s.shadowQuality; if (const char* e = getenv("RAYLIBGAME_SHADOW_QUALITY"); e && e[0]) sq = atoi(e); Scene_SetShadowQuality(sq); } // (#4881) the env var: A/B captures
+    { const int level = ShadowLevelInEffect(s.shadowQuality, getenv("RAYLIBGAME_SHADOW_QUALITY"), getenv("RAYLIBGAME_SHADOWS_MINIMAL")); // (#4881)
+      Scene_SetShadowQuality(level); Scene_SetShadowsMinimal(level < 0); }
+    SceneTarget_SetPostEffects(s.ssao, s.contactShadows, s.bloom); // (#5604) their env switches win
+    gTreeNearDistance = (float)s.treeNear;                         // (#5604) RAYLIBGAME_TREE_NEAR wins
+    TerrainLayers_SetAniso(s.terrainAniso);                        // (#5604) RAYLIBGAME_TERRAIN_ANISO wins
     { const float kDetail[] = { 2.0f, 2.5f, 2.75f, 3.0f, 4.0f }; lodSettings.detailFactor = kDetail[std::clamp(s.terrainDetail, 0, 4)]; } // #297; (#1610) 2.75: Balanced
     lodSettings.preloadRadius = s.terrainDetail == 0 ? 150.0f : 300.0f; // #302 (user 2026-11-15): Low keeps a smaller spawn ring (VRAM)
     // (#1924) Low and Medium shade terrain past 150 m the cheap way (#1610 item 4; detail maps are gone by 120 m). GUESS:
@@ -631,10 +687,13 @@ void Settings_ApplyGraphics() {
 void Settings_PrintInEffect() {
     int samples = 0; bool fxaa = false, taa = false; float scale = 1.0f; int tonemap = 0;
     SceneTarget_InEffect(samples, fxaa, taa, scale, tonemap);
-    printf("settings: preset=%s terrain_lod=%g preload=%g far_cheap_from=%g shadow_quality=%d foliage=%d grass=%d msaa_samples=%d fxaa=%d taa=%d render_scale=%d%% camera_smoothing=%g tonemap=%d\n",
-           Settings_MinPreset() ? "min" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowQuality(),
+    bool ssao = false, contact = false, bloom = false;
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    printf("settings: preset=%s terrain_lod=%g preload=%g far_cheap_from=%g shadow_quality=%d foliage=%d grass=%d msaa_samples=%d fxaa=%d taa=%d render_scale=%d%% camera_smoothing=%g tonemap=%d ssao=%d contact_shadows=%d bloom=%d tree_near=%g terrain_aniso=%d\n",
+           Settings_MinPreset() ? "min" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowsMinimal() ? -1 : Scene_ShadowQuality(),
            foliageEnabled ? 1 : 0, grassEnabled ? 1 : 0, samples, fxaa ? 1 : 0, taa ? 1 : 0, (int)lroundf(scale * 100.0f),
-           player.eyeSmoothing ? player.eyeSmoothScale : 0.0f, tonemap);
+           player.eyeSmoothing ? player.eyeSmoothScale : 0.0f, tonemap,
+           ssao ? 1 : 0, contact ? 1 : 0, bloom ? 1 : 0, Trees_NearDistance(), TerrainLayers_Aniso());
     fflush(stdout);
 }
 
@@ -1021,7 +1080,9 @@ MenuResult Menu_Pause() {
 TEST(Settings, TheMinimumPresetIsEveryQualityOptionAtItsLowest) { // (#5170)
     GameSettings s; s.terrainDetail = 4; s.shadowQuality = 2; s.antiAliasing = 4; s.renderScale = 50; s.fov = 90.0f; s.volume = 0.7f; s.vsync = false;
     Settings_FillMin(s);
-    EXPECT_EQ(s.terrainDetail, 0); EXPECT_EQ(s.shadowQuality, 0); EXPECT_EQ(s.antiAliasing, 0);
+    EXPECT_EQ(s.terrainDetail, 0); EXPECT_EQ(s.shadowQuality, -1); EXPECT_EQ(s.antiAliasing, 0);
+    EXPECT_FALSE(s.ssao); EXPECT_FALSE(s.contactShadows); EXPECT_FALSE(s.bloom); // (#5604)
+    EXPECT_EQ(s.treeNear, 100); EXPECT_EQ(s.terrainAniso, 1);
     EXPECT_EQ(s.renderScale, 100); EXPECT_EQ(s.cameraSmoothing, 0); EXPECT_FALSE(s.grass);
     EXPECT_TRUE(s.foliage); // the player's option is left alone
     EXPECT_EQ(s.fov, 90.0f); EXPECT_EQ(s.volume, 0.7f); EXPECT_FALSE(s.vsync); // not quality options
@@ -1037,6 +1098,49 @@ TEST(Settings, TheFoliageOptionHidesOnlyGrass) { // (#5170) trees, bushes and st
     EXPECT_FALSE(grassEnabled);
     settings = saved; Settings_ApplyGraphics();
     lodSettings = savedLod; Scene_SetShadowQuality(savedShadows); grassEnabled = savedGrass; foliageEnabled = savedFoliage;
+}
+TEST(Settings, TheNewQualityOptionsDefaultToOn) { // (#5604) without the preset nothing changes
+    const GameSettings s;
+    EXPECT_TRUE(s.ssao); EXPECT_TRUE(s.contactShadows); EXPECT_TRUE(s.bloom);
+    EXPECT_EQ(s.treeNear, 400); EXPECT_EQ(s.terrainAniso, 8); EXPECT_EQ(s.shadowQuality, 2);
+}
+TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_5604";
+    fs::create_directories(dir);
+    fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
+    settings.shadowQuality = -1; settings.ssao = false; settings.contactShadows = true; settings.bloom = false; settings.treeNear = 200; settings.terrainAniso = 4;
+    settings.vsync = false; // Settings_Load applies it, and there is no window here
+    Settings_ApplyGraphics();
+    EXPECT_EQ(settings.shadowQuality, -1); EXPECT_EQ(settings.treeNear, 200); // applying never writes back (the preset works on a copy)
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.shadowQuality, -1); EXPECT_FALSE(settings.ssao); EXPECT_TRUE(settings.contactShadows); EXPECT_FALSE(settings.bloom);
+    EXPECT_EQ(settings.treeNear, 200); EXPECT_EQ(settings.terrainAniso, 4);
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved; Settings_ApplyGraphics();
+}
+TEST(Settings, ShadowLevelSwitchesMinimalOnAndOffAndAsksForOneRemesh) { // (#5604)
+    EXPECT_EQ(ShadowLevelInEffect(-1, nullptr, nullptr), -1);
+    EXPECT_EQ(ShadowLevelInEffect(-1, nullptr, "0"), 0);
+    EXPECT_EQ(ShadowLevelInEffect(2, nullptr, "1"), -1);
+    EXPECT_EQ(ShadowLevelInEffect(-1, "2", nullptr), 2);
+    EXPECT_EQ(ShadowLevelInEffect(2, "-1", nullptr), -1);
+    const GameSettings saved = settings;
+    const bool savedFlags = gSunShutFlags;
+    gSunShutFlags = false;
+    const uint32_t before = gSunShutRefresh;
+    settings.shadowQuality = -1; Settings_ApplyGraphics();
+    EXPECT_TRUE(Scene_ShadowsMinimal()); EXPECT_TRUE(gSunShutFlags.load()); EXPECT_EQ(gSunShutRefresh.load(), before + 1);
+    settings.shadowQuality = 2; Settings_ApplyGraphics();
+    EXPECT_FALSE(Scene_ShadowsMinimal()); EXPECT_EQ(Scene_ShadowQuality(), 2);
+    settings.shadowQuality = -1; Settings_ApplyGraphics();
+    EXPECT_EQ(gSunShutRefresh.load(), before + 1); // the flags stay baked: no second remesh
+    settings = saved; Settings_ApplyGraphics();
+    gSunShutFlags = savedFlags;
 }
 TEST(Settings, GrassIsOnByDefault) { EXPECT_TRUE(GameSettings{}.grass); } // (#5170)
 TEST(Menus, TheAimPreviewIsOffByDefault) { EXPECT_FALSE(GameSettings{}.aimPreview); }
