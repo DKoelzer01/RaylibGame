@@ -4288,8 +4288,93 @@ void Factory::WaitTicks(int n) {
     tickCv.wait_for(lk, std::chrono::seconds(30), [&] { return tickCount.load() >= target; });
 }
 
+// (#4878) What Save writes for one machine, copied under simMutex and formatted after it. Item names are pointers into
+// tables (a name never changes or moves once interned), so no name is copied. A plot's slots share one pool.
+struct SavedMachine {
+    uint32_t plot = 0;
+    int part = 0, recipe = 0, progress = 0, energy = 0, fuelEU = 0, water = 0, heat = 0, fire = 0, mode = 0, disSlot = -1;
+    uint32_t disRng = 0;
+    int fuelItem = -1, fuelCount = 0, pick = -1;
+    const std::string* alt = nullptr;
+    const std::string* rn = nullptr; // the recipe's first output name
+    bool summary = false;
+    long long euCap = 0;
+    size_t slotsAt = 0; // into the pool: nin inputs, then nout outputs
+    int nin = 0, nout = 0;
+    struct Job { int recipe, progress; const std::string* name; std::vector<Stack> lucky; };
+    std::vector<std::pair<int, int>> disCarry, chanceCarry; // item id, count
+    std::vector<Job> jobs;
+    struct Cap { int recipe, count; const std::string* name; };
+    std::vector<Cap> caps;
+};
+struct SavedSlot { int slot; Stack stack; }; // slot: its index in the machine's inputs ("fr")
+
+static const std::string* RecipeOutName(int r) {
+    return r >= 0 && r < (int)tables.recipes.size() && !tables.recipes[r].out.empty() ? &tables.name(tables.recipes[r].out[0].item) : nullptr;
+}
+
+// Under simMutex.
+static void SnapshotMachine(uint32_t plot, const Machine& m, bool summary, std::vector<SavedMachine>& machines, std::vector<SavedSlot>& pool) {
+    SavedMachine& s = machines.emplace_back();
+    s.plot = plot; s.part = m.part; s.recipe = m.recipe; s.progress = m.progress; s.energy = m.energy; s.fuelEU = m.fuelEU;
+    s.water = m.water; s.heat = m.heat; s.fire = m.fire; s.mode = m.mode; s.disSlot = m.disSlot; s.disRng = m.disRng;
+    s.fuelItem = m.fuel.item; s.fuelCount = m.fuel.count; s.pick = m.pick;
+    if (m.alt >= 0 && m.alt < (int)altIds.size()) s.alt = &altIds[m.alt];
+    s.rn = RecipeOutName(m.recipe);
+    s.slotsAt = pool.size();
+    for (int i = 0; i < InSlots(m); ++i) if (!Empty(m.in[i])) { pool.push_back({ i, m.in[i] }); ++s.nin; }
+    for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) { pool.push_back({ i, m.out[i] }); ++s.nout; }
+    for (const auto& [id, c] : m.disCarry) if (c > 0) s.disCarry.push_back({ id, c });
+    for (const auto& [id, c] : m.chanceCarry) if (c > 0) s.chanceCarry.push_back({ id, c });
+    for (const Machine::MbJob& j : m.jobs)
+        if (const std::string* name = j.recipe >= 0 ? RecipeOutName(j.recipe) : nullptr) s.jobs.push_back({ j.recipe, j.progress, name, j.lucky });
+    s.summary = summary;
+    if (summary) {
+        for (const auto& [r, c] : m.capPerWindow)
+            if (const std::string* name = c > 0 ? RecipeOutName(r) : nullptr) s.caps.push_back({ r, c, name });
+        s.euCap = m.euCap;
+    }
+}
+
+// Lock-free: reads the snapshot and tables' names only.
+static void WriteSavedMachine(FILE* f, const SavedMachine& m, const std::vector<SavedSlot>& pool) {
+    fprintf(f, "m %u %d %d %d %d %d", m.plot, m.part, m.recipe, m.progress, m.energy, m.fuelEU);
+    const SavedSlot* in = pool.data() + m.slotsAt;
+    fprintf(f, " %d", m.nin);
+    for (int i = 0; i < m.nin; ++i) { const Stack& s = in[i].stack; if (!s.data.empty()) fprintf(f, " %s|%s 1", tables.name(s.item).c_str(), s.data.c_str()); /* (#1446) its record */ else if (s.centi > 0) fprintf(f, " %s %d.%02d", tables.name(s.item).c_str(), s.count, s.centi); else fprintf(f, " %s %d", tables.name(s.item).c_str(), s.count); } // (#1102) a fraction: "2.50"
+    fprintf(f, " %d", m.nout);
+    for (int i = 0; i < m.nout; ++i) { const Stack& s = in[m.nin + i].stack; if (!s.data.empty()) fprintf(f, " %s|%s 1", tables.name(s.item).c_str(), s.data.c_str()); /* (#1446 2c) */ else fprintf(f, " %s %d", tables.name(s.item).c_str(), s.count); }
+    if (m.fuelCount > 0) fprintf(f, " f %s %d", tables.name(m.fuelItem).c_str(), m.fuelCount);
+    if (m.water > 0) fprintf(f, " w %d", m.water);
+    if (m.heat > 0) fprintf(f, " h %d", m.heat);
+    if (m.fire != kFireAuto) fprintf(f, " fire %d", m.fire);
+    if (m.alt) fprintf(f, " alt %s", m.alt->c_str()); // (#2072)
+    if (m.mode != 0) fprintf(f, " mode %d", m.mode); // (#1271 L6c)
+    if (m.pick >= 0) fprintf(f, " pick %s", tables.name(m.pick).c_str()); // (#1271 L6c)
+    if (m.rn) fprintf(f, " rn %s", m.rn->c_str()); // (#3001) the recipe's first output name
+    // (#1427 L7c) a disassembly: its job (slot, progress), the chance rolls' state, the fractions carried
+    if (m.disSlot >= 0) fprintf(f, " dis %d %d", m.disSlot, m.progress);
+    if (m.disRng != 0) fprintf(f, " drng %u", m.disRng);
+    for (const auto& [id, c] : m.disCarry) fprintf(f, " dc %s %d", tables.name(id).c_str(), c);
+    for (const auto& [id, c] : m.chanceCarry) fprintf(f, " cc %s %d", tables.name(id).c_str(), c); // (#2211)
+    for (int i = 0; i < m.nin; ++i) if (in[i].stack.freshLeft != -1) fprintf(f, " fr %d %lld", in[i].slot, (long long)in[i].stack.freshLeft); // (#3802)
+    for (const SavedMachine::Job& j : m.jobs) { // (#1429 PR 4) a structure's running recipes (their inputs are claimed)
+        fprintf(f, " mbjob %d %s %d", j.recipe, j.name->c_str(), j.progress);
+        for (const Stack& s : j.lucky) fprintf(f, " mbluck %s %d", tables.name(s.item).c_str(), s.count); // (#2253)
+    }
+    // (#1302) a plot in the summary sim: its caps (recipe index with its first output, to check it on load), so loaded
+    // far it goes on in the summary at once instead of measuring for a minute
+    if (m.summary) {
+        fprintf(f, " sum");
+        for (const SavedMachine::Cap& c : m.caps) fprintf(f, " cap %d %s %d", c.recipe, c.name->c_str(), c.count);
+        if (m.euCap > 0) fprintf(f, " ecap %lld", m.euCap);
+    }
+    fprintf(f, "\n");
+}
+
 void Factory::Save(FILE* f, uint64_t bodyId) {
-    std::lock_guard<std::mutex> lock(simMutex);
+    // (#4878) The sim state is copied under simMutex; the text is formatted and written after it is released.
+    std::unique_lock<std::mutex> lock(simMutex);
     // (#3839) Machine moves still queued apply now (simMutex before queueMutex, as SimLoop): a save right after a lift or a
     // landing writes the carried contents under the destination.
     {
@@ -4328,6 +4413,21 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
     for (const auto& [key, left] : depositLeft) if (key.first == bodyId) deposits[key.second] = left;
     for (const PlotSim& ps : plots) if (ps.body == bodyId) for (int mi : ps.drills) if (mi < (int)ps.machines.size() && ps.machines[mi].deposit) deposits[ps.machines[mi].deposit] += ps.machines[mi].depBudget;
     n += (int)deposits.size();
+    std::vector<std::tuple<uint32_t, int, std::vector<std::string>>> waiting; // loaded machines, as they were read
+    for (const auto& [key, rest] : pendingStates) if (std::get<0>(key) == bodyId) waiting.push_back({ std::get<1>(key), std::get<2>(key), rest });
+    // Kept between saves: fresh blocks cost page faults under the lock. Per thread, as they are read after it.
+    static thread_local std::vector<SavedMachine> machines;
+    static thread_local std::vector<SavedSlot> pool;
+    machines.clear(); pool.clear();
+    machines.reserve((size_t)std::max(0, n)); // no regrowth under the lock
+    for (const PlotSim& ps : plots) {
+        if (ps.body != bodyId) continue;
+        const bool summary = ps.mode == PlotSim::Mode::Summary;
+        for (const Machine& m : ps.machines) if (!m.husk) SnapshotMachine(ps.plot, m, summary, machines, pool);
+    }
+    // (#3839) carried machines no layout has placed yet, last: they win over anything read before them for the same part
+    for (const auto& [key, m] : pendingMoved) if (std::get<0>(key) == bodyId) SnapshotMachine(std::get<1>(key), m, false, machines, pool);
+    lock.unlock();
     fprintf(f, "machines %d\n", n);
     for (const auto& [id, left] : deposits) fprintf(f, "d 0 0 %llu %lld\n", (unsigned long long)id, left);
     for (const auto& [plot, id, words] : beltOut)
@@ -4336,56 +4436,12 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
             for (size_t k = at; k < std::min(words.size(), at + 2 * kBeltItemsPerLine); ++k) fprintf(f, " %s", words[k].c_str());
             fprintf(f, "\n");
         }
-    for (const auto& [key, rest] : pendingStates) {
-        if (std::get<0>(key) != bodyId) continue;
-        fprintf(f, "m %u %d", std::get<1>(key), std::get<2>(key));
+    for (const auto& [plot, part, rest] : waiting) {
+        fprintf(f, "m %u %d", plot, part);
         for (const std::string& w : rest) fprintf(f, " %s", w.c_str());
         fprintf(f, "\n");
     }
-    const auto writeMachine = [&](uint32_t plot, const Machine& m, bool summary) {
-    fprintf(f, "m %u %d %d %d %d %d", plot, m.part, m.recipe, m.progress, m.energy, m.fuelEU);
-    int nin = 0; for (int i = 0; i < InSlots(m); ++i) if (!Empty(m.in[i])) ++nin;
-    fprintf(f, " %d", nin);
-    for (int i = 0; i < InSlots(m); ++i) if (!Empty(m.in[i])) { if (!m.in[i].data.empty()) fprintf(f, " %s|%s 1", tables.name(m.in[i].item).c_str(), m.in[i].data.c_str()); /* (#1446) its record */ else if (m.in[i].centi > 0) fprintf(f, " %s %d.%02d", tables.name(m.in[i].item).c_str(), m.in[i].count, m.in[i].centi); else fprintf(f, " %s %d", tables.name(m.in[i].item).c_str(), m.in[i].count); } // (#1102) a fraction: "2.50"
-    int nout = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) ++nout;
-    fprintf(f, " %d", nout);
-    for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) { if (!m.out[i].data.empty()) fprintf(f, " %s|%s 1", tables.name(m.out[i].item).c_str(), m.out[i].data.c_str()); /* (#1446 2c) */ else fprintf(f, " %s %d", tables.name(m.out[i].item).c_str(), m.out[i].count); }
-    if (m.fuel.count > 0) fprintf(f, " f %s %d", tables.name(m.fuel.item).c_str(), m.fuel.count);
-    if (m.water > 0) fprintf(f, " w %d", m.water);
-    if (m.heat > 0) fprintf(f, " h %d", m.heat);
-    if (m.fire != kFireAuto) fprintf(f, " fire %d", m.fire);
-    if (m.alt >= 0 && m.alt < (int)altIds.size()) fprintf(f, " alt %s", altIds[m.alt].c_str()); // (#2072)
-    if (m.mode != 0) fprintf(f, " mode %d", m.mode); // (#1271 L6c)
-    if (m.pick >= 0) fprintf(f, " pick %s", tables.name(m.pick).c_str()); // (#1271 L6c)
-    if (m.recipe >= 0 && m.recipe < (int)tables.recipes.size() && !tables.recipes[m.recipe].out.empty()) fprintf(f, " rn %s", tables.name(tables.recipes[m.recipe].out[0].item).c_str()); // (#3001) the recipe's first output name
-    // (#1427 L7c) a disassembly: its job (slot, progress), the chance rolls' state, the fractions carried
-    if (m.disSlot >= 0) fprintf(f, " dis %d %d", m.disSlot, m.progress);
-    if (m.disRng != 0) fprintf(f, " drng %u", m.disRng);
-    for (const auto& [id, c] : m.disCarry) if (c > 0) fprintf(f, " dc %s %d", tables.name(id).c_str(), c);
-    for (const auto& [id, c] : m.chanceCarry) if (c > 0) fprintf(f, " cc %s %d", tables.name(id).c_str(), c); // (#2211)
-    for (int i = 0; i < InSlots(m); ++i) if (!Empty(m.in[i]) && m.in[i].freshLeft != -1) fprintf(f, " fr %d %lld", i, (long long)m.in[i].freshLeft); // (#3802)
-    for (const Machine::MbJob& j : m.jobs) // (#1429 PR 4) a structure's running recipes (their inputs are claimed)
-        if (j.recipe >= 0 && !tables.recipes[j.recipe].out.empty()) {
-            fprintf(f, " mbjob %d %s %d", j.recipe, tables.name(tables.recipes[j.recipe].out[0].item).c_str(), j.progress);
-            for (const Stack& s : j.lucky) fprintf(f, " mbluck %s %d", tables.name(s.item).c_str(), s.count); // (#2253)
-        }
-    // (#1302) a plot in the summary sim: its caps (recipe index with its first output, to check it on load), so loaded
-    // far it goes on in the summary at once instead of measuring for a minute
-    if (summary) {
-        fprintf(f, " sum");
-        for (const auto& [r, c] : m.capPerWindow)
-            if (c > 0 && r >= 0 && r < (int)tables.recipes.size() && !tables.recipes[r].out.empty()) fprintf(f, " cap %d %s %d", r, tables.name(tables.recipes[r].out[0].item).c_str(), c);
-        if (m.euCap > 0) fprintf(f, " ecap %lld", m.euCap);
-    }
-    fprintf(f, "\n");
-    };
-    for (const PlotSim& ps : plots) {
-        if (ps.body != bodyId) continue;
-        const bool summary = ps.mode == PlotSim::Mode::Summary;
-        for (const Machine& m : ps.machines) if (!m.husk) writeMachine(ps.plot, m, summary);
-    }
-    // (#3839) carried machines no layout has placed yet, last: they win over anything read before them for the same part
-    for (const auto& [key, m] : pendingMoved) if (std::get<0>(key) == bodyId) writeMachine(std::get<1>(key), m, false);
+    for (const SavedMachine& m : machines) WriteSavedMachine(f, m, pool);
 }
 
 std::vector<std::string> Factory::ReadSaved(FILE* f) {
