@@ -4,6 +4,7 @@
 #include "imgui.h"
 #include "buildtool.h" // extern BuildToolState& buildTool; int part
 #include "hotbar.h" // kHotbarSlots
+#include "inventory.h"
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
@@ -323,6 +324,25 @@ void Close() {
     pinned = false;
 }
 
+std::vector<CarriedMaterial> CarriedMaterials(const std::unordered_map<std::string, int>& owned) {
+    std::vector<CarriedMaterial> out;
+    std::map<std::string, bool> seen; // one entry per item: stone_brick is several material indices
+    for (int i = 0; i < BuildMaterialCount(); ++i) {
+        const BuildMaterial& m = GetBuildMaterial(i);
+        if (seen[m.item]) continue;
+        seen[m.item] = true;
+        auto it = owned.find(m.item);
+        if (it == owned.end() || it->second <= 0) continue;
+        out.push_back(CarriedMaterial{ m.item, m.name, it->second });
+    }
+    std::sort(out.begin(), out.end(), [](const CarriedMaterial& a, const CarriedMaterial& b) {
+        if (a.count != b.count) return a.count > b.count;
+        return a.name < b.name; // deterministic tie-break
+    });
+    if ((int)out.size() > 5) out.resize(5); // the row holds at most 5
+    return out;
+}
+
 void Draw() {
     if (!IsOpen()) return;
 
@@ -395,6 +415,21 @@ void Draw() {
             if (ImGui::SmallButton(lbl)) ToggleFavourite(idx);
         }
         if (n % 6 != 5) ImGui::SameLine();
+    }
+    if (vis.size() % 6 != 0) ImGui::NewLine(); // end a partial last row, or the separator below starts beside its last tile
+
+    // (#3406 item 9) the carried build materials: what the player can build with now
+    {
+        const std::vector<CarriedMaterial> carried = CarriedMaterials(inventory.all());
+        if (!carried.empty()) {
+            std::string line;
+            for (size_t i = 0; i < carried.size(); ++i) {
+                if (!line.empty()) line += ", ";
+                line += carried[i].name + " x" + std::to_string(carried[i].count);
+            }
+            ImGui::Separator();
+            ImGui::Text("Carrying: %s", line.c_str());
+        }
     }
 
     ImGui::End();
@@ -654,5 +689,49 @@ TEST(ShapePickerHotbarShape, ApplySetsTheBoundShapeOnly) {
     ApplySlotShape(2);
     EXPECT_EQ(buildTool.part, (int)PartType::Slab);
     Reset();
+}
+
+TEST(ShapePickerMaterials, SortsByCountDescThenNameAsc) {
+    std::unordered_map<std::string, int> owned = {{"iron_plate",10},{"glass",7},{"maple_planks",5},{"oak_planks",5}};
+    auto result = CarriedMaterials(owned);
+    ASSERT_EQ(result.size(), 4u);
+    EXPECT_EQ(result[0].item, "iron_plate");
+    EXPECT_EQ(result[0].name, "Iron");
+    EXPECT_EQ(result[0].count, 10);
+    EXPECT_EQ(result[1].item, "glass");
+    EXPECT_EQ(result[1].name, "Glass");
+    EXPECT_EQ(result[1].count, 7);
+    EXPECT_EQ(result[2].item, "maple_planks");
+    EXPECT_EQ(result[2].name, "Maple");
+    EXPECT_EQ(result[2].count, 5);
+    EXPECT_EQ(result[3].item, "oak_planks");
+    EXPECT_EQ(result[3].name, "Oak");
+    EXPECT_EQ(result[3].count, 5);
+}
+
+TEST(ShapePickerMaterials, DedupesSharedItemsAndSkipsZeroOrUnknown) {
+    std::unordered_map<std::string, int> owned = {{"stone_brick",4},{"zzz_not_a_material",9},{"glass",0}};
+    auto result = CarriedMaterials(owned);
+    ASSERT_EQ(result.size(), 1u);
+    EXPECT_EQ(result[0].item, "stone_brick");
+    EXPECT_EQ(result[0].name, "Stone brick");
+    EXPECT_EQ(result[0].count, 4);
+    std::unordered_map<std::string, int> empty;
+    EXPECT_TRUE(CarriedMaterials(empty).empty());
+}
+
+TEST(ShapePickerMaterials, CapsAtFiveEntries) {
+    std::unordered_map<std::string, int> owned = {
+        {"stone_brick",1},{"iron_plate",1},{"glass",1},
+        {"oak_planks",1},{"birch_planks",1},{"maple_planks",1},{"pine_planks",1}
+    };
+    auto result = CarriedMaterials(owned);
+    ASSERT_EQ(result.size(), 5u);
+    for (const auto& cm : result) EXPECT_EQ(cm.count, 1);
+    EXPECT_EQ(result[0].name, "Birch");
+    EXPECT_EQ(result[1].name, "Glass");
+    EXPECT_EQ(result[2].name, "Iron");
+    EXPECT_EQ(result[3].name, "Maple");
+    EXPECT_EQ(result[4].name, "Oak");
 }
 #endif
