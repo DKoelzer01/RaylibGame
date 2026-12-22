@@ -565,7 +565,8 @@ void Grid::substep(int64_t dtUs) {
     kPress = (((i128)981 * dtUs) << kScale) / ((i128)100 * dx);
     // Transfer: T(um) = q(E9) 1e-9 dt 1e-6 / (dx 1e-3) * 1e6 = q dt / (1e6 dx)
     kT = ((i128)dtUs << kScale) / ((i128)1000000 * dx);
-    qFed = (int64_t)((kHalf + kT - 1) / kT);
+    static const char* sweep = std::getenv("FED5365"); // TEMPORARY: um per s * 1000
+    qFed = (sweep ? std::atoll(sweep) : 1000) * dx * 1000;
     kFric = 981ll * dtUs * cfg.manningE4 * cfg.manningE4;
 
     const int64_t tB = prof ? NowNs() : 0;
