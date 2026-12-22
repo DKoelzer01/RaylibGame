@@ -23,7 +23,7 @@ status: draft
 - `NetClient_Cast` (netclient.cpp/netclient.h) returns 0 when the cast cannot be sent (not Joined, no connection, slot outside kFocusSlots, or CastGate_MaySend false), otherwise the request's seq. To attribute a result, match MsgCastResult.seq against that return value.
 - Results land in `NetClient::castResults` (netclient.h), a deque bounded in place (the NetMsg::CastResult case in netclient.cpp pops the oldest past its cap), plus `lastCastResult`, the newest.
 
-**Deck reconstruction:** a client that mirrors the deck must replicate `Deck_Finish` (spelldeck.h): noMana leaves pos unchanged with a retry delay; a cast or a fizzle does ++pos, wrapping to 0 at the step count and waiting the longer of the deck's delay and recharge.
+**Deck reconstruction:** a client that mirrors the deck must replicate `Deck_Finish` (spelldeck.h): noMana leaves pos unchanged with a retry delay; a cast or a fizzle does ++pos and waits the delay; past the last step it wraps to 0 and waits the longer of delay and recharge.
 
 The client's mirror is `ClientDeck` in src/space/magicsight.cpp: `ClientCastUpdate` records seq, slot, book and item when a request is sent, `ClientDeck_Feed` takes each matching result (`WindupStarted` sets pos; `Cast`/`Fizzle` advance it; other outcomes leave it), `HeldSpellLine` shows it when the role is Client, and it resets when the client connection is gone. Test: `MagicSightCast.ClientDeckMirrorTracksTheHostDeck`.
 

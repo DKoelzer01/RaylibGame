@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-22 83a98d1e coordinator-22
 status: draft
 ---
-By default `KEY_Q` is bound to `Act::Deposit`, `Act::OffHandUse`, `Act::DropItem` and `Act::ShapePicker` (the kDefault table in src/engine/playerinput.cpp). Nothing in the binding table separates them; the call sites do:
+By default `KEY_Q` is bound to `Act::Deposit`, `Act::OffHandUse`, `Act::DropItem` and `Act::ShapePicker` (the kDefault table in src/engine/playerinput.cpp). Nothing in the binding table separates them; the call sites do, except Deposit and DropItem, which are both read in the game window with neither call excluding the other:
 
 - OffHandUse (src/space/main.cpp) needs the game window closed and `!buildTool.active`.
 - Deposit (src/space/gameui.cpp) goes through `DepositKeyAllowed(nChests, buildTool.active)`.

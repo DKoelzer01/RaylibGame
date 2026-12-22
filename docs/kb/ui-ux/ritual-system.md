@@ -13,7 +13,9 @@ status: draft
 ---
 Rituals live in src/space/ritual.h and src/space/ritual.cpp; the table and its tuning values are in `resources/data/rituals.txt`. A `RitualDef` names an aspect, verb, effect (`RitualEffect::CureBurden` or `Weather`), reagents, strain, a daily flag and its sites (circle, shrine).
 
-**Start** (`Ritual_StartLocal`), in order: magic on; `Net_IsAuthority()` (a joined client is refused: there is no request message yet); the ritual is known and unlocked (`Ritual_Unlocked`: a team tome page, or no page lists it); `Ritual_CheckStart` (site, once a day for daily ones, reagents). Then strain: a backlash consumes nothing. Then burden toll, reagents, effect (`Burden_Cure` or `Weather_CallRitual`), daily record, quest count `arcane_ritual`.
+**Start** (`Ritual_Perform`), in order: magic on; the ritual is known; `Ritual_CheckStart` (learned: a team tome page, or no page lists it; site; once a day for daily ones; reagents). Then strain: a backlash consumes nothing. Then burden toll, reagents, effect (`Burden_Cure` or `Weather_CallRitual`), daily record.
+
+**Who calls it:** `Ritual_StartLocal` for the local player (it refuses without `Net_IsAuthority()`); a joined client's window sends `MsgRitualRequest` (`NetClient_Ritual`) and `hostserver.cpp:Host_Ritual` runs it on the server's copy of the player.
 
 **Where the player meets it:** `Ritual_Update` opens the window on the ritual key within `kRitualRange` of a circle or shrine part. Glyphs start rituals too (`ui-ux.contract-glyph-ritual`).
 

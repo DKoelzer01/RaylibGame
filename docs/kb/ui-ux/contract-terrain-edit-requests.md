@@ -17,4 +17,4 @@ A joined client does not edit terrain itself: it sends `MsgEditRequest` (`NetEdi
 
 A refusal is `MsgEditRefused` with a `NetEditRefusal` (Reach, Rate, Tool, Cost, Body, Mantle, Shape, Claim) and changes nothing.
 
-A new player-driven terrain feature (a placed charge, blasting) goes through this request or adds its own with the same checks: the claim check lives in the host's handler, so an edit applied around it ignores claims.
+A new player-driven terrain feature (a placed charge, blasting) goes through this request or adds its own with the same checks: the claim check lives in the host's handler, so an edit applied by another path does not get it.

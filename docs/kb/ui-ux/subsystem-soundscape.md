@@ -17,6 +17,6 @@ Ambient sound is `src/space/soundscape.*` with `resources/data/ambience.txt`. `s
 2. **Ambience_Targets** (pure) turns that into bed volumes: biome weight x bed volume x a gain that falls underground, high up, in thin air, underwater and in snow; day and night beds split by sun elevation (`Smooth(-8, 4)` degrees). Rain, leaves and wind layers follow the weather.
 3. **Update** moves each bed's volume toward its target over about 1.5 s, so changes crossfade without extra code.
 
-**Variant beds (#1987):** a line in ambience.txt whose key contains a dot ("forest.old_growth day night volume") replaces that biome type's bed while the listener stands in the variant. The key must be a variant in `resources/data/biomes.txt`; an unknown one is a parse error.
+**Variant beds (#1987):** a line in ambience.txt whose key contains a dot ("forest.old_growth day night volume") replaces that biome type's bed while the listener stands in the variant. The key must be a variant in `resources/data/biomes.txt`; an unknown one is a parse error. Procedural bed names are in `AudioSynth_BedRecipe` (src/engine/audiosynth.cpp).
 
 Tests are in the unit-test block of soundscape.cpp.

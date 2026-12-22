@@ -14,7 +14,7 @@ status: draft
 A host event that clients only show reaches them in one of these ways; copy the closest.
 
 - **Direct send at the event:** `Host_CaveGasBlast` builds one message and sends it to each joined player on the same body within its `kRange`.
-- **With a caster:** `Host_SpellFx` does the same, and always sends to the caster's own session.
-- **Module queue drained by the host:** dungeon traps push `MsgTrapFx` under `Net_IsAuthority()`; `Host_Update` takes the queue with `DungeonTraps_TakeFx` and sends to every joined player on the same body, with no range check. `SendCreatureFx` drains the creature queue the same way but filters by range (`NetFxRangeM` for shots, `kNetFxRangeM` for events) and sends unreliably.
+- **With a caster:** `Host_SpellFx` does the same, and also sends to a joined caster's own session wherever it is.
+- **Module queue drained by the host:** dungeon traps push `MsgTrapFx` under `Net_IsAuthority()`; `Host_Update` takes the queue with `DungeonTraps_TakeFx` and sends to every joined player on the same body, with no range check. `SendCreatureFx` drains the creature queue the same way but filters by range (`NetFxRangeM` for shots, `kNetFxRangeM` for events). Both send unreliably.
 
-A new effect skips players who are not joined and those on another body. The client's handler is in src/space/netclient.cpp:OnMessage (`ui-ux.gotcha-inprocess-clients`).
+All of these skip players who are not joined and (except a `Host_SpellFx` caster) those on another body. The client's handler is in src/space/netclient.cpp:OnMessage (`ui-ux.gotcha-inprocess-clients`).

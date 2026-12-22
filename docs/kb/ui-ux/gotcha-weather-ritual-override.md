@@ -15,4 +15,4 @@ status: draft
 
 **Do:** a new consumer of current weather at a position calls `Weather_At` and then `Weather_ApplyRitual`.
 
-**Open in the code:** the temperature step in src/space/survival.cpp calls `Weather_At` without it for a player who is not the local one, so by reading the code a called rain or snow does not chill them (not run).
+**Open in the code:** the temperature step in src/space/survival.cpp calls `Weather_At` without it for a player who is not the local one, so by reading the code the called weather is ignored there (not run).
