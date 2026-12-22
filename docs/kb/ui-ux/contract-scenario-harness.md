@@ -1,6 +1,6 @@
 ---
 id: ui-ux.contract-scenario-harness
-title: Scenario harness contract: auto-globbed files, ScenarioDef defaults, idle waits, flyMode
+title: "Scenario harness contract: auto-globbed files, ScenarioDef defaults, idle waits, flyMode"
 kind: contract
 area: ui-ux
 topics: [scenarios, test-rigs]
