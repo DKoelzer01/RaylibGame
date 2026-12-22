@@ -53,6 +53,23 @@
 //   through face-mean forces: undamped on slabs it drove a self-sustained slosh in a steady river, #4176 pass 4). Optional linear drag on
 //   supported water (dragPermilleS, default 0, A/Bs only). Free fall is never damped.
 //
+// Cells with a solid bottom share (#5334: the bed at its true height, not on whole cells)
+// - A cell on rock or on the box floor may have a solid layer of `share` um at its bottom (setShareUm): its water lies on
+//   zf = z + share and it holds cc = cap - share. Everywhere above read zf for z and cc for cap: full, overfill, suction
+//   limit (at most cc / 2), heads. A share of 0 gives the formulas above exactly, and so the same bits.
+// - A side face between cells of different share is open from the higher floor up, zb = max(zf_b, zf_c): the force is
+//   -g (max(H_b, zb) - max(H_c, zb)) / dx and the transfer's wet height is the donor's water over zb. A cell feels the
+//   face with the part of its water that is over zb. The step under zb is a wall for the lower cell: water wholly under
+//   it neither crosses nor is pushed, its momentum into the step is dropped, and the step's wet side counts as wall in
+//   the friction. With all water at one level every such force is exactly zero: still an exact fixed point.
+// - Vertical faces keep the distance dx (heads carry the difference) and a thin cell gives up through its roof by its
+//   water over cc, so a thin cell is as stiff under overfill as a whole one. Its suction limit cc / 2 is reached at
+//   D = (K - 1) cc / 2 (6.1 m of water at 0.25 m open); deeper, suction is stiffer than K and the CFL limit counts that.
+// - At least a quarter of a cell stays open (setShareUm refuses less): SnapBedUm moves a bed height by at most cap / 8 to
+//   the nearer of "a quarter open" and "none open". It never swaps two heights, so it makes no pit on a slope.
+// - Side ports of a cell with a share are walls in this slice (the seam on true beds is #5334's slice 2).
+// - The state hash also covers the box's terrain (solids and shares) while any share is not 0, and only then.
+//
 // Fixed point: no float in the state or the step. f int32 um; p int64; velocities 1e-9 m/s; dt int us; dx int mm;
 // products in __int128. Gravity 9.81 m/s^2 = 9810 (1e-9 m/s) per microsecond.
 //
@@ -134,6 +151,16 @@ struct Ledger3 {
     int64_t ports = 0;      // net in through the ports from their externals
 };
 
+// (#5334) The bed height a column of cells with edge cellUm can hold, nearest to bedUm: see "solid bottom share" above.
+// Monotone (a <= b gives SnapBedUm(a) <= SnapBedUm(b)); a multiple of cellUm is kept.
+inline int64_t SnapBedUm(int64_t bedUm, int64_t cellUm) {
+    int64_t r = bedUm % cellUm;
+    if (r < 0) r += cellUm;
+    const int64_t openUm = cellUm - r, least = cellUm / 4;
+    if (openUm >= least) return bedUm;
+    return 2 * openUm < least ? bedUm + openUm : bedUm + openUm - least;
+}
+
 class Cells {
 public:
     explicit Cells(const Config3& cfg);
@@ -141,6 +168,10 @@ public:
 
     // ---- Set-up and edits ----
     void setSolid(int i, int j, int k, bool s);      // a solid cell loses its water (counted in edits)
+    // (#5334) The solid share at the bottom of an open cell on rock or on the box floor, um: 0 to 3/4 of a cell. False (and
+    // nothing changed) for another cell or share. A cell whose share changes loses its water (counted in edits). A cell
+    // made solid, or whose rock below is opened, has no share any more.
+    bool setShareUm(int i, int j, int k, int32_t shareUm);
     void setFillUm(int i, int j, int k, int32_t fillUm); // counted in edits; momentum zero
     void setVelE9(int i, int j, int k, int axis, int64_t vE9); // the cell's water moves at v along the axis (tests)
     // Every open cell below the level: full (with the overfill a capped cell needs to match the level), the cell
@@ -191,6 +222,9 @@ public:
     int64_t floorUm(int k) const { return cfg.originZUm + (int64_t)k * cap; }
     bool solid(int i, int j, int k) const { return sol[idx(i, j, k)] != 0; }
     int32_t fillUm(int i, int j, int k) const { return f[idx(i, j, k)]; }
+    int32_t shareUm(int i, int j, int k) const { return shareAt(idx(i, j, k)); }
+    int32_t openUm(int i, int j, int k) const { return cap - shareUm(i, j, k); }        // what the cell holds when full
+    int64_t cellFloorUm(int i, int j, int k) const { return floorUm(k) + shareUm(i, j, k); } // what its water lies on
     int64_t headUm(int i, int j, int k) const { return H[idx(i, j, k)]; } // as of the last substep
     bool supported(int i, int j, int k) const { return sup[idx(i, j, k)] != 0; }
     // Cell velocity p / f, 1e-9 m/s (0 when empty); axis 0 = x, 1 = y, 2 = z (up).
@@ -231,6 +265,9 @@ private:
     size_t fyi(int i, int j, int k) const { return ((size_t)k * (cfg.ny + 1) + j) * cfg.nx + i; }
     size_t fzi(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * cfg.nx + i; }
     bool open(int i, int j, int k) const; // inside the box and not solid
+    int32_t shareAt(size_t c) const { return nShares > 0 ? share[c] : 0; }
+    int32_t capAt(size_t c) const { return cap - shareAt(c); }
+    uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
     template <class F> void forRows(F&& perRow);
     void passHeads(int j);
     void passFaces(int j);
@@ -256,6 +293,10 @@ private:
     JobSystem* jobs = nullptr;
     int32_t cap = 0, tension = 0;
     std::vector<uint8_t> sol, sup;
+    std::vector<int32_t> share;              // (#5334) per cell: its solid bottom share, um; empty until one is set
+    int nShares = 0;                         // cells whose share is not 0
+    mutable uint64_t terrHash = 0;           // hash of sol and share, valid while terrOk
+    mutable bool terrOk = false;
     std::vector<int32_t> f, fOut;            // fill; per cell sum of raw outgoing transfers (scratch)
     std::vector<int32_t> limRem;             // per limited cell: the rounding remainder its largest face also gives
     std::vector<uint8_t> limFace;            // ... and which face that is (0 W, 1 E, 2 S, 3 N, 4 down, 5 up) (scratch)
