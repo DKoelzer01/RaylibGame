@@ -5,6 +5,7 @@
 #include "profiler.h"
 #include "steamaudio.h"
 #include "audioscene.h"
+#include "audiosynth_lines.h"
 #include "audiosynth.h"
 #include "audiosynth_spells.h"
 #include "audiopcmsource.h"
@@ -419,6 +420,7 @@ namespace {
             });
             return true;
         }
+        if (AudioSynth_MachineLine(name, (unsigned)(std::hash<std::string>{}(name) & 0xffffffffu), out)) return true; // (#5253)
         if (name.rfind("step_", 0) == 0) return MakeProceduralStep(name.substr(5), out); // (#1240)
         // (#1241) ambience beds (12 s loops of layered wind, birds, crickets, frogs, insects, surf, rain) and thunder
         const unsigned seed = (unsigned)(std::hash<std::string>{}(name) & 0xffffffffu);

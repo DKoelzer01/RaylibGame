@@ -9,6 +9,7 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -19,6 +20,19 @@
 namespace {
     double accum = 0.0;
     WaterworksStats stats;
+    double flowClock = 0.0; // (#5253) sim seconds, for the hold below
+    std::map<std::pair<uint64_t, uint32_t>, double> flowUntil; // (#5253) plots whose pumps moved water lately: until when
+    // (#5253) How long one delivery counts as flowing: the pump's cycle plus a margin (machine_recipes.txt: water pump 40
+    // ticks; rotary pump 500 ticks at its rated 32 RPM, longer on a slower shaft, 8 RPM the least). Hand pump: each pass.
+    float FlowHold(PartType pump, float rpm) {
+        if (pump == PartType::HandPump) return 1.0f;
+        if (pump == PartType::RotaryPump) return 25.0f * 32.0f / std::max(8.0f, fabsf(rpm)) + 3.0f;
+        return 4.0f;
+    }
+    void NoteFlow(uint64_t body, uint32_t plot, float hold) {
+        double& until = flowUntil[{ body, plot }];
+        until = std::max(until, flowClock + hold);
+    }
     std::unordered_map<std::string, float> handPumped; // "body/plot/part" -> m^3 pumped by hand since the last pass (#280)
     std::string HandKey(uint64_t body, uint32_t plot, int part) { return std::to_string(body) + "/" + std::to_string(plot) + "/" + std::to_string(part); }
     inline int64_t CellKey(Int3 c) { return PipeTankNet_CellKey({ c.x, c.y, c.z }); }
@@ -74,6 +88,7 @@ WaterworksScanStats& Waterworks_ScanStats() { static WaterworksScanStats s; retu
 
 void Waterworks_Update(Scene& world, float dt) {
     accum += dt;
+    flowClock += dt;
     if (accum < 0.5) return;
     accum = 0.0;
     stats.pumps = stats.networks = stats.outlets = stats.dry = 0;
@@ -150,6 +165,8 @@ void Waterworks_Update(Scene& world, float dt) {
                 if (got <= 0.0f) { ++stats.dry; continue; }
                 if (!byHand) Factory::Drain(body->id, pl->id, pump, "water", std::min(units, (int)ceilf(got / kWaterPerUnit - 1e-4f)));
                 stats.pumped += got;
+                NoteFlow(body->id, pl->id, FlowHold(pl->parts[pump].type, // (#5253)
+                    pl->parts[pump].type == PartType::RotaryPump ? Factory::RotationAt(body->id, pl->id, pump).rpm : 0.0f));
                 // The tanks' share (all of it without outlets), split by room and capped by it; the rest to the outlets.
                 const float tankShare = outParts.empty() ? got : got * (float)tankRooms.size() / (float)(outParts.size() + tankRooms.size());
                 float toTanks = 0.0f;
@@ -173,6 +190,10 @@ void Waterworks_Update(Scene& world, float dt) {
 }
 
 WaterworksStats Waterworks_Stats() { return stats; }
+bool Waterworks_Flowing(uint64_t body, uint32_t plot) { 
+    const auto it = flowUntil.find({ body, plot });
+    return it != flowUntil.end() && it->second > flowClock;
+}
 
 void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
     float& v = handPumped[HandKey(body, plot, part)];
@@ -208,6 +229,30 @@ TEST(Waterworks, UnchangedPlotIsNotRescanned) {
     world.objects.pop_back();
     accum = 0.0;
     world.objects = std::move(saved); // leave the shared scene as it was
+}
+
+TEST(Waterworks, FlowHoldsAcrossThePassesBetweenDeliveries) { // (#5253)
+    Scene& world = UnitTest::FieldOnlyScene();
+    auto saved = std::move(world.objects);
+    world.objects.clear();
+    const std::pair<PartType, int> pumps[] = { { PartType::WaterPump, 4 }, { PartType::RotaryPump, 50 } }; // passes a cycle
+    for (const auto& [type, cycle] : pumps) {
+        flowUntil.clear();
+        EXPECT_FALSE(Waterworks_Flowing(7, 1));
+        for (int delivery = 0; delivery < 3; ++delivery) {
+            NoteFlow(7, 1, FlowHold(type, 32.0f));
+            for (int pass = 0; pass < cycle; ++pass) {
+                Waterworks_Update(world, 0.5f);
+                EXPECT_TRUE(Waterworks_Flowing(7, 1)) << (int)type << " pass " << pass;
+            }
+        }
+        for (int pass = 0; pass < 10; ++pass) Waterworks_Update(world, 0.5f); // the pump stopped
+        EXPECT_FALSE(Waterworks_Flowing(7, 1)) << (int)type;
+    }
+    EXPECT_GT(FlowHold(PartType::RotaryPump, 8.0f), 100.0f) << "a cycle at 8 RPM";
+    flowUntil.clear();
+    accum = 0.0;
+    world.objects = std::move(saved);
 }
 
 // (#3682) membership: a pump reaches what its pipe networks and its own faces touch; a sink carries nothing further.
