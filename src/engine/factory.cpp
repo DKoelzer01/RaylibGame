@@ -737,7 +737,7 @@ std::vector<ItemMsg> itemQueue;
 std::vector<std::pair<uint64_t, std::pair<uint32_t, bool>>> nearQueue;
 struct MoveMsg { uint64_t fromBody; uint32_t fromPlot; uint64_t toBody; uint32_t toPlot; };
 std::vector<MoveMsg> moveQueue;               // plots that changed body / id (rocket launch, landing)
-struct MoveMachinesMsg { uint64_t fromBody; uint32_t fromPlot; uint64_t toBody; uint32_t toPlot; std::vector<int> parts; std::vector<int> toParts = {}; }; // (#5426) toParts: the indices they arrive under (empty: the same)
+struct MoveMachinesMsg { uint64_t fromBody; uint32_t fromPlot; uint64_t toBody; uint32_t toPlot; std::vector<int> parts; std::vector<int> toParts = {}; size_t layoutsBefore = 0; }; // (#5426) toParts: the indices they arrive under (empty: the same). (#5485) layoutsBefore: queued layouts that predate the move
 std::vector<MoveMachinesMsg> moveMachinesQueue; // (#3839 C1b) carried machines
 std::vector<std::pair<uint64_t, uint32_t>> dropPlotQueue; // (#3839) landed moving plots, applied after the machine moves
 bool resetRequested = false;
@@ -1593,6 +1593,19 @@ void ApplyLayout(const LayoutMsg& L) {
     BuildBelts(*ps, L); // (#1735 PR 3)
     ps->rot.Set(L.rotation); // (#1269)
     ps->applied = std::make_shared<const LayoutMsg>(L); // (#4870)
+}
+
+// (#3839, #5485) Sim thread, or under simMutex: carried machines and layouts in the order the main thread queued them. A
+// layout queued before a move shows the plot as it was then: applied after a lift and a landing that reached the sim in the
+// same tick, it took the parked state back and the next layout refunded it. Dropped plots go after the moves.
+void ApplyCarried(const std::vector<MoveMachinesMsg>& moves, const std::vector<std::pair<uint64_t, uint32_t>>& drops, const std::vector<LayoutMsg>& layouts) {
+    size_t next = 0;
+    for (const MoveMachinesMsg& mv : moves) {
+        while (next < std::min(mv.layoutsBefore, layouts.size())) ApplyLayout(layouts[next++]);
+        ApplyMoveMachines({ mv });
+    }
+    ApplyDropPlots(drops);
+    while (next < layouts.size()) ApplyLayout(layouts[next++]);
 }
 
 // (#2260) A large boiler takes water from its fluid input hatches into its own tank, and fuel it burns from its item input
@@ -3348,9 +3361,7 @@ void SimLoop() {
             // Moved plots first, so the new plot's first layout finds its machines (same part indices).
             for (const MoveMsg& mv : moves)
                 if (PlotSim* p = FindPlot(mv.fromBody, mv.fromPlot); p && !FindPlot(mv.toBody, mv.toPlot)) { p->body = mv.toBody; p->plot = mv.toPlot; plotIndexDirty = true; viewsRebuild = true; }
-            ApplyMoveMachines(movedMachines); // (#3839 C1b) park carried machines before layouts place them
-            ApplyDropPlots(droppedPlots);
-            for (const LayoutMsg& L : layouts) ApplyLayout(L);
+            ApplyCarried(movedMachines, droppedPlots, layouts); // (#3839 C1b) carried machines park before the layouts that place them
             for (const auto& n : nears) if (PlotSim* p = FindPlot(n.first, n.second.first); p && p->nearPlayer != n.second.second) SetNear(*p, n.second.second, tickCount.load()); // (#1261) leaving near starts measuring
             std::vector<ItemOut> toCursor; // kind 8 (#192)
             std::vector<ItemOut> back;
@@ -4383,8 +4394,15 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
     // landing writes the carried contents under the destination.
     {
         std::vector<MoveMachinesMsg> moved;
-        { std::lock_guard<std::mutex> q(queueMutex); moved.swap(moveMachinesQueue); }
-        ApplyMoveMachines(moved);
+        std::vector<LayoutMsg> before; // (#5485) the layouts queued ahead of those moves apply with them
+        {
+            std::lock_guard<std::mutex> q(queueMutex);
+            moved.swap(moveMachinesQueue);
+            const size_t n = moved.empty() ? 0 : std::min(moved.back().layoutsBefore, layoutQueue.size());
+            before.assign(layoutQueue.begin(), layoutQueue.begin() + (ptrdiff_t)n);
+            layoutQueue.erase(layoutQueue.begin(), layoutQueue.begin() + (ptrdiff_t)n);
+        }
+        ApplyCarried(moved, {}, before);
     }
     // (#1302) Far plots in the summary sim first come up to now, so the save holds their chests as they are.
     const long long now = tickCount.load();
@@ -4519,12 +4537,16 @@ void Factory::MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, ui
 
 void Factory::MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts, const std::vector<int>& toParts) {
     std::lock_guard<std::mutex> q(queueMutex);
-    moveMachinesQueue.push_back({ fromBody, fromPlot, toBody, toPlot, parts, toParts });
+    moveMachinesQueue.push_back({ fromBody, fromPlot, toBody, toPlot, parts, toParts, layoutQueue.size() });
 }
 
 void Factory::DropPlot(uint64_t body, uint32_t plot) {
     std::lock_guard<std::mutex> q(queueMutex);
-    layoutQueue.erase(std::remove_if(layoutQueue.begin(), layoutQueue.end(), [&](const LayoutMsg& L) { return L.body == body && L.plot == plot; }), layoutQueue.end()); // a queued layout would make it again
+    for (size_t i = layoutQueue.size(); i-- > 0;) { // a queued layout would make it again
+        if (layoutQueue[i].body != body || layoutQueue[i].plot != plot) continue;
+        layoutQueue.erase(layoutQueue.begin() + (ptrdiff_t)i);
+        for (MoveMachinesMsg& mv : moveMachinesQueue) if (mv.layoutsBefore > i) --mv.layoutsBefore; // (#5485)
+    }
     dropPlotQueue.push_back({ body, plot });
 }
 
@@ -5319,6 +5341,48 @@ TEST(Factory, ASaveRightAfterAMoveKeepsTheCarriedContents) {
     EXPECT_EQ(saved(8), (std::pair<int, int>{ 0, 0 }));
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingMoved.clear();
     { std::lock_guard<std::mutex> q(queueMutex); resetRequested = false; }
+}
+
+// (#5485) A lift and a put-back that reach the sim in one tick, with a layout from before the lift still queued: the
+// machine keeps what it held, and nothing is refunded.
+TEST(Factory, ALayoutQueuedBeforeALiftDoesNotTakeTheCarriedContents) {
+    LoadRecipes();
+    Factory::Reset();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); pendingMoved.clear();
+    const Part pt = RotationPlot_PartAt(PartType::Macerator, { 3, 0, 0 }, 0);
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(pt, fp);
+    std::vector<Int3> cells;
+    for (const auto& c : fp) cells.push_back(c.first);
+    LayoutMsg full{};
+    full.body = 7; full.plot = 92; full.version = 1;
+    full.machines.push_back({ 3, PartType::Macerator }); full.machineCells.push_back(cells); full.machineVariant.push_back("");
+    ApplyLayout(full);
+    int buckets = 0;
+    InsertInto(FindPlot(7, 92)->machines[FindPlot(7, 92)->byPart.at(3)], tables.item("stone"), 64, false, buckets);
+    LayoutMsg lifted{}; // the plot without the machine
+    lifted.body = 7; lifted.plot = 92; lifted.version = 3;
+    LayoutMsg moving = full;
+    moving.body = 8; moving.plot = 1;
+    auto queue = [](const LayoutMsg& L) { std::lock_guard<std::mutex> q(queueMutex); layoutQueue.push_back(L); };
+    queue(full); // sent before the lift, not yet taken by the sim
+    Factory::MoveMachines(7, 92, 8, 1, { 3 });
+    queue(lifted);
+    queue(moving);
+    Factory::MoveMachines(8, 1, 7, 92, { 3 });
+    Factory::DropPlot(8, 1);
+    queue(full);
+    std::vector<LayoutMsg> layouts;
+    std::vector<MoveMachinesMsg> moves;
+    std::vector<std::pair<uint64_t, uint32_t>> drops;
+    { std::lock_guard<std::mutex> q(queueMutex); layouts.swap(layoutQueue); moves.swap(moveMachinesQueue); drops.swap(dropPlotQueue); resetRequested = false; }
+    ApplyCarried(moves, drops, layouts);
+    PlotSim* ps = FindPlot(7, 92);
+    ASSERT_TRUE(ps);
+    const Machine& m = ps->machines[ps->byPart.at(3)];
+    EXPECT_EQ(CountItems(m.in.data(), InSlots(m), tables.item("stone")), 64);
+    EXPECT_TRUE(refunds.empty()) << "nothing goes back to the player";
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); pendingMoved.clear();
 }
 
 // (#1734) The rotation-age machines on shaft power: the trip hammer hammers blooms into ingots, the mixer stirs copper and
