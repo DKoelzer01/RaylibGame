@@ -1,6 +1,6 @@
 ---
 id: space.gotcha-scenario-time-vs-warp
-title: Scenario c.T counts sim seconds, not physics seconds: warp schedules run in real time
+title: "Scenario c.T counts sim seconds, not physics seconds: warp schedules run in real time"
 kind: gotcha
 area: space
 topics: [scenarios, warp, rocket]
@@ -8,7 +8,7 @@ sources: [src/space/scenario.cpp, src/space/main.cpp, tests/scenarios/rocket_fra
 paths: [src/space/scenario.cpp, src/space/main.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 ddcb6fa9 kb-review-6
+verified: 2026-12-22 dd25b264 coordinator-15 kbpilot
 status: draft
 ---
 `ScenarioCtx::T` (and `t`) is `(SimTick() - simStartTick) / kSimHz` (`src/space/scenario.cpp`): sim-tick seconds. Time warp

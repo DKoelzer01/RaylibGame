@@ -9,7 +9,7 @@ sources: [src/space/waterworks.cpp:Waterworks_Update, src/space/waterworks.h:kWa
 paths: [src/engine/factory.cpp, src/space/waterworks.cpp, src/space/waterworks.h, src/engine/rotationsources.cpp, src/space/alchemy.cpp, src/engine/fluid.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 71040693 p3564-edit-cards-966-970
+verified: 2026-12-22 ce0e85ca kb-batch-11
 status: reviewed
 ---
 Water in the world (cells, kinds, flow) is Water's (`water.overview`, `water.contract-gameplay-queries`). Water inside
@@ -27,6 +27,10 @@ fluid cells.
   (m^3 x 1000), and each outlet gets an equal `Fluid::Pour` (m^3).
 - **The scan runs before the pump check:** the per-part loop (`Plot::Footprint` plus a cell-map insert for every `Pipe`/`Outlet` part, `Factory::TakesWater` for every other part) runs for every plot of every planetoid, pumps or not; the networks are built only for a plot with a pump.
 - **No version gate, and instrumented (#3564):** `Waterworks_Update` (`src/space/waterworks.cpp`) is called every sim step (`src/space/main.cpp`) and returns until its internal accumulator reaches 0.5 s. Unlike `RotationSources_Update` (rebuilds a plot only when its `version` changed) and `Factory::Sync` (resends a plot's layout only when its `version` or formed hash changed), every pass re-scans every plot of every planetoid even when nothing changed. Each plot's scan is wrapped in a profile zone named "waterworks scan", and `Waterworks_ScanStats().waterworksPartsScanned` (`src/space/waterworks.h`) counts every part the scan looks at; it only grows and the reader zeroes it (main thread).
+
+**One-tank primitives (#3682) are not wired in.** `src/engine/pipetank.h` (integer ml `PipeTank`, pump, scoop, pour,
+ledger) is used by `pipetanknet.cpp`; the game calls `pipetanknet` only for network membership (`PipeTankNet_BuildCells`,
+`PipeTankNet_CellKey`). No pipe network holds an amount yet.
 
 **Units.** Factory tanks: litres (`kWaterTank` 4000, `kBucketLitres` 1000, both in `factory.cpp`). Fluid calls: m^3,
 body-local positions.
