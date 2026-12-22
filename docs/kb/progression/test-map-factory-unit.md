@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-22 42c3d624 kb-review-set-A, kb-review-set-D
 status: reviewed
 ---
-GoogleTest blocks at the bottom of `src/engine/factory.cpp` under `RAYLIBGAME_UNIT_TESTS`: suite `Factory`, 49 tests.
+GoogleTest blocks at the bottom of `src/engine/factory.cpp` under `RAYLIBGAME_UNIT_TESTS`: suite `Factory`.
 They run in hosted CI (`game_tests`) and in the sandbox (`tools/sandbox.sh '$TESTS --gtest_filter=Factory.*'`). Names
 are exact; what each asserts is its name (bodies not read one by one). Full list: `code_grep '^TEST\(Factory,'`.
 

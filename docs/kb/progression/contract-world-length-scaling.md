@@ -19,7 +19,7 @@ where they are used:
 - XP: `Skills_AddXp`, the one place event XP is added (`rate` is the caller's XP rate, `worldXpRate` in play).
 
 A new reader of `units` or a deliver `count` must apply the factor itself. Not scaled today: a note's size
-(`ResearchNote_Units`) and a ruin cache's research boost (caches.cpp), both taken from the raw `units`; whether
+(`ResearchNote_Units`) and a ruin cache's research boost (src/engine/caches.cpp), both taken from the raw `units`; whether
 that is meant is unverified.
 
 The preset is saved as `world_length`; loading a save without the line sets Normal.

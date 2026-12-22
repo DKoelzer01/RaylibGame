@@ -22,7 +22,7 @@ staging only `RebuildRegions` and tests touch it (#4876 step 1).
 
 **Rebuild triggers beyond part edits.** `Factory::Sync` rebuilds when `sentLedger.NeedsSend` says so: the plot has no entry, or its recorded version or formed hash differs from `pl->version` or `formedHash` (an FNV-1a hash of `pl->formed`, computed in `Sync`). Paths that change a plot without a part edit:
 - `Multiblock_SetFormed` (src/engine/multiblock.cpp; called by the host's Form op in src/space/hostserver.cpp and by the build tool and net client) edits `plot.formed` and bumps no version; the `formedHash` gate catches it.
-- `refundTo` (#854): hostserver sets `plot->refundTo = session` just before `plot->removeBelt` (BeltRemove op) and, for a machine part, just before `plot->remove` (Remove op). Only the remove bumps the version. `Sync` copies it into `L.refundTo` and zeroes `pl->refundTo`.
+- `refundTo` (#854): hostserver sets `plot->refundTo = session` just before `plot->removeBelt` (BeltRemove op) and, for a machine part, just before `plot->remove` (Remove op). `removeBelt` and `remove` both bump the version. `Sync` copies it into `L.refundTo` and zeroes `pl->refundTo`.
 - Belt edits: `Plot::addRun` (and `addBelt` through it), `Plot::removeBelt` and `PlotSet::adopt` bump the version and touch no part.
 
 So a cached rebuild must still re-run the structures loop (it reads `pl->formed`), the `refundTo` read and the `L.belts = pl->belts` copy on every rebuild; only per-part contributions are cacheable, never the whole message.

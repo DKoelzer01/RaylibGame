@@ -13,6 +13,6 @@ status: draft
 ---
 **Symptom.** A new contraption lookup or gesture matches only plotId and anchor and steps or disassembles another body's contraption.
 
-**Cause.** Plot ids are per-PlotSet counters: each planetoid numbers its plots from its own counter, so two loaded bodies share plot ids (#3839 C1e). Every registry entry now carries the owning body's `Planetoid::netId`: `Contraption_Assemble` takes it, `Contraption_Disassemble` and `Contraption_Find` match it, and the `contraption` save line starts with it (test `SamePlotIdOnTwoBodiesDoesNotCollide`).
+**Cause.** Plot ids are per-PlotSet counters: each planetoid numbers its plots from its own counter, so two loaded bodies share plot ids (#3839 C1e). Every registry entry now carries the owning body's `Planetoid::netId`: `Contraption_Assemble` takes it, `Contraption_Disassemble` and `Contraption_Find` match it, and the `contraption` save line starts with it (test `PlotSetSave.ContraptionSectionFiltersByBodyNetId`).
 
 **What to do.** Match all three: netId, plotId, anchor. netId is 0 until assigned; `OwnedBy` then falls back to plot-id-in-set matching, so `Contraption_CountFor` / `Contraption_SaveFor` conflate bodies that share a plot id on a body without a netId.

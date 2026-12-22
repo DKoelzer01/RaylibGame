@@ -13,7 +13,7 @@ status: draft
 ---
 `MbStart` (src/engine/factory.cpp) makes two passes over the structure machine's rows: first the rows of the alternate
 chosen on the controller (`r.alt == c.alt`), then the base rows (`alt < 0`) as fallback. Another alternate's rows never
-run, so an `alt` row for `coke_oven`, `macerator` or `boiler` is safe and needs no base-row workaround (#3005 fixed).
+run, so an `alt` row for `coke_oven` or `macerator` is safe and needs no base-row workaround (#3005 fixed).
 `Factory::SetAlt` accepts a formed controller and checks the structure machine's rows. Test:
 `Factory.AStructureRunsItsChosenAlternateOnlyWhenChosen`.
 

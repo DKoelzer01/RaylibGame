@@ -36,7 +36,7 @@ machine that takes over.
 hand or assembler recipe's direct inputs; a composed tool gives its parts' raw materials. Yield by the item's tier
 against the assembler's (`yield | 0 | 1 | 10 | 50 | 75 | 100`): 3+ above 0%, 2 above 1%, 1 above 10%, same 50%, 1 below
 75%, 2+ below 100%. Raw inputs come back as fractions carried in the machine; components are a chance per unit. Apart
-from chests it is the only machine that accepts an item with data.
+from chests, only it and the anvil (a composed copy) accept an item with data.
 
 **Disassembly jobs.** A job belongs to the item and record it started on: if the slot's item or record changes (a belt
 swap), `DisassembleStep` drops the progress and starts on the new one. The save's `dis` token holds only slot and

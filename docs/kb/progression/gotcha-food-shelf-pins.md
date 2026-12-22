@@ -14,5 +14,5 @@ status: draft
 **Symptom.** A data-only change to the shelf-days column of resources/data/foods.txt turns unit tests red.
 **Cause.** The chest lazy fill reads the data through `gFoodShelfDays` (`Survival_ShelfDays`), but the tests expect
 constants: `Factory.ChestFoodAgesAndTurnsToRotAndSurvivesTheSave` expects raw_meat 288000 ticks (4 days), twice, and
-the survival.cpp tests pin each food's days.
+`Survival.FoodShelfLifeAndRotItem` (survival.cpp) pins the days of several foods.
 **What to do.** Update those expectations in the same PR. Pins that set `freshLeft` by hand do not depend on the data.

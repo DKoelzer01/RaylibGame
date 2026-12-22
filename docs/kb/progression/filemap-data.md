@@ -19,21 +19,21 @@ All in `resources/data/`. Formats are quoted from each file's header comment. `#
 | `recipes.txt` | hand recipe: `output count = input count, input count ...` (`any_stone`, `any_planks` groups exist) |
 | `machine_recipes.txt` | `machine \| outputs \| inputs \| ticks \| EU per tick \| [tier or alt <id>]` |
 | `machines.txt` | `part \| volts \| power \| EU per tick produced \| fuels \| water \| ports`; `fuel <item> <ticks>` |
-| `machine_tiers.txt` | `tier`, `overclock`, `yield`, `machine`, `successor` lines |
+| `machine_tiers.txt` | `tier`, `overclock`, `yield` and `successor` lines, and one line per machine family (`<machine> \| <first tier> \| <tiers>`) |
 | `machine_tier_recipes.txt` | each tier variant's own hand recipe (recipe lines as in `recipes.txt`; not read beyond its header) |
 | `forms.txt` | `hand <shape> \| ...` and `machine <shape> \| <machine> \| ... \| ticks \| EU/t`, applied to every material with that shape |
 | `materials.txt`, `part_materials.txt` | metals and their forms; composed tool parts (not read) |
 | `multiblocks.txt` | `casing`, `hatch`, `multiblock ... end` blocks (casing, hatch and controller order is saved: append only) |
-| `conduits.txt` | `cable`, `pipe`, `belt` materials: units, volts, flow, speed |
-| `support.txt` | sideways support in pieces per build material (#3728): `<material name> \| <pieces>` lines, read by `Support_LoadTable` (src/engine/support.cpp:35) into `gSideways` (:29), matched by `GetBuildMaterial(i).name` (:49); `Support_Sideways()` (:55) hands the table out. Unlisted materials get 0; every shipped value is a GUESS until a playtest, as the file's own header says |
+| `conduits.txt` | `cable`, `pipe`, `belt`, `tube` materials: units, volts, flow, speed |
+| `support.txt` | sideways support in pieces per build material (#3728): `<material name> \| <pieces>` lines, read by `Support_LoadTable` (src/engine/support.cpp) into `gSideways`, matched by `GetBuildMaterial(i).name`; `Support_Sideways()` hands the table out. Unlisted materials get 0; every shipped value is a GUESS until a playtest, as the file's own header says |
 | `tiers.txt` | `tier \| name \| gate item \| hint`, `task` and `milestone` lines |
 | `research.txt` | `node ...` lines |
 | `recipe_unlocks.txt` | `output \| task` extra unlock conditions |
-| `disassembly.txt` | `lv_ladder_tier`, `hand`, `wildcard`, `exclude`, `exclude_suffix` and composed `part` lines |
+| `disassembly.txt` | `lv_ladder_tier`, `hand`, `wildcard`, `heads`, `exclude`, `exclude_suffix` and composed `part` lines |
 | `deposits.txt` | `pool <band> <small> <medium> <large> <grade>`, `rare <factor> <ores>`, `drill <part> <reach m> <spacing m>` |
 | `ore_families.txt`, `ores.txt` | where ore is (terrain's side) |
 | `caches.txt`, `cache_openers.txt` | `cache <kind> ...` reward weights; `opener <n> <id> power/tool/part ...` and `default` lines (opener numbers are saved: append only) |
-| `loot.txt` | structure loot tables: `table_name \| item min-max [chance] \| ...` (ruin_common, ruin_rare, dungeon_rare, dungeon_key, mine_cache, camp_supplies, hunter_camp, crash_tech, pod_supplies, hauler_cargo, wonder_gifts); read by `LoadLoot` (src/space/structures.cpp), which silently drops an entry whose item the itemDB does not know; magic entries (first_sight_page) go last in a table. Creature drops are NOT in loot.txt: they are the drops column of resources/data/animals.txt (src/space/animals.cpp) |
+| `loot.txt` | structure loot tables: `table_name \| item min-max [chance] \| ...` (ruin_common, ruin_rare, dungeon_rare, dungeon_key, mine_cache, camp_supplies, hunter_camp, crash_tech, pod_supplies, hauler_cargo, wonder_gifts, crate_loot, crater_gifts, machine_scrap, ruin_scraps); read by `LoadLoot` (src/space/structures.cpp), which silently drops an entry whose item the itemDB does not know. Creature drops are NOT in loot.txt: they are the drops column of resources/data/animals.txt (src/space/animals.cpp) |
 | `models.txt` | `model part:<item> <file>.glb`: the art model of a part (Art owns it) |
 | `aspects.txt`, `alchemy.txt`, `mana.txt`, `transmute.txt`, `magic_items.txt`, `tome.txt` | magic data |
 | `quests.txt`, `skills.txt`, `gather.txt`, `fluids.txt`, `composed_classes.txt`, `forge_patterns.txt` | not read for this card |

@@ -39,8 +39,8 @@ consumed off-thread (`SimLoop` swaps `layoutQueue`, then `ApplyLayout`) — out 
 **Locks.** `simMutex` (sim state, held for a tick), `queueMutex` (main-to-sim queues), `viewMutex` (views and results).
 
 The sim thread holds `simMutex` for a whole tick, so a main-thread read that locks it can stall the frame. Publish a plain
-copy under `viewMutex` and read that: `Factory::Stats` and `Factory::StatsView` do (a `StatsSnap` made at each stats roll,
-#5118). Several calls still lock `simMutex` (for example `ReadFluids`, `MoveFluids`, `SetVariant`); do not add one to a
+copy under `viewMutex` and read that: `Factory::Stats` copies the published `stats`, and `Factory::StatsView` reads a
+`StatsSnap` made at each stats roll and on a reset (#5118). Several calls still lock `simMutex` (for example `ReadFluids`, `MoveFluids`, `SetVariant`); do not add one to a
 per-frame path.
 
 **Why.** A fixed order with per-plot state gives the same result on one worker or four, and on host and client.
