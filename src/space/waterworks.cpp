@@ -1,14 +1,16 @@
 #include "waterworks.h"
 #include "factory.h"
 #include "fluid.h"
+#include "pipetanknet.h"
 #include "plots.h"
 #include "world.h"
 #include "worldtypes.h"
 #include "plantedfault.h"
 
 #include <raymath.h>
-#include <deque>
+#include <algorithm>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -19,14 +21,53 @@ namespace {
     WaterworksStats stats;
     std::unordered_map<std::string, float> handPumped; // "body/plot/part" -> m^3 pumped by hand since the last pass (#280)
     std::string HandKey(uint64_t body, uint32_t plot, int part) { return std::to_string(body) + "/" + std::to_string(plot) + "/" + std::to_string(part); }
-    inline int64_t CellKey(Int3 c) { return ((int64_t)(c.x + 100000) << 40) | ((int64_t)(c.y + 100000) << 20) | (int64_t)(c.z + 100000); }
+    inline int64_t CellKey(Int3 c) { return PipeTankNet_CellKey({ c.x, c.y, c.z }); }
+    // The sinks one pump reaches, each part once, ascending part index.
+    struct PumpRoute { int pump; std::vector<int> outlets, tanks; };
     struct PlotScan { // (#3564) per-plot scan cache: a plot is rescanned only when its version changed
         uint32_t version = 0xFFFFFFFFu; // the plot version the scan was built from
         uint64_t mix = 0;               // body id and plot id mixed; used only for pruning
-        std::vector<int> pumps;
-        std::unordered_map<int64_t, int> pipes, outlets, tanks; // cell -> part index, as the scan builds them
+        std::vector<PumpRoute> routes; // one per pump, in part order
     };
     std::map<std::pair<uint64_t, uint32_t>, PlotScan> plotScans; // key (body id, plot id): neither is reused in a process
+}
+
+namespace {
+    // (#3682) Network membership is the shared pipe component (PipeTankNet_BuildCells): a pump reaches the sinks face-joined
+    // to its own cells or to any pipe network its cells touch. Sinks never carry water on to further pipes.
+    void RouteNetworks(const Plot& pl, std::vector<PumpRoute>& routes, const std::vector<CInt3>& pipeCells,
+                       const std::unordered_map<int64_t, int>& outlets, const std::unordered_map<int64_t, int>& tanks) {
+        if (routes.empty()) return;
+        const std::vector<PipeTankNetwork> nets = PipeTankNet_BuildCells(pipeCells);
+        std::unordered_map<int64_t, int> netOf; // pipe cell key -> network
+        for (int n = 0; n < (int)nets.size(); ++n)
+            for (int64_t key : nets[n].runIds) netOf[key] = n;
+        const int d[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        std::vector<PumpRoute> netSinks(nets.size(), PumpRoute{ -1, {}, {} });
+        // What touches `key`'s cell: sinks into `to`, pipe networks into `joined` (nullable).
+        const auto touch = [&](Int3 c, PumpRoute& to, std::set<int>* joined) {
+            for (auto& o : d) {
+                const int64_t k = CellKey({ c.x + o[0], c.y + o[1], c.z + o[2] });
+                if (auto it = outlets.find(k); it != outlets.end()) to.outlets.push_back(it->second);
+                else if (auto t = tanks.find(k); t != tanks.end()) to.tanks.push_back(t->second);
+                else if (auto p = netOf.find(k); joined && p != netOf.end()) joined->insert(p->second);
+            }
+        };
+        for (const CInt3& c : pipeCells) touch({ c.x, c.y, c.z }, netSinks[netOf[CellKey({ c.x, c.y, c.z })]], nullptr);
+        std::vector<std::pair<Int3, CellShape>> fp;
+        const auto unique = [](std::vector<int>& v) { std::sort(v.begin(), v.end()); v.erase(std::unique(v.begin(), v.end()), v.end()); };
+        for (PumpRoute& r : routes) {
+            std::set<int> joined;
+            Plot::Footprint(pl.parts[r.pump], fp);
+            for (auto& c : fp) touch(c.first, r, &joined);
+            for (int n : joined) {
+                r.outlets.insert(r.outlets.end(), netSinks[n].outlets.begin(), netSinks[n].outlets.end());
+                r.tanks.insert(r.tanks.end(), netSinks[n].tanks.begin(), netSinks[n].tanks.end());
+            }
+            unique(r.outlets);
+            unique(r.tanks);
+        }
+    }
 }
 
 WaterworksScanStats& Waterworks_ScanStats() { static WaterworksScanStats s; return s; } // (#3564)
@@ -42,35 +83,37 @@ void Waterworks_Update(Scene& world, float dt) {
         Planetoid* body = dynamic_cast<Planetoid*>(obj.get());
         if (!body || !body->plots) continue;
         for (auto& pl : body->plots->plots) {
-            PROFILE_SCOPE("waterworks scan"); // (#3564) this plot's part scan (covers its flood-fill too)
+            PROFILE_SCOPE("waterworks scan"); // (#3564) this plot's part scan (covers its pipe networks too)
             // (#3564) version gate: the scan is cached per plot; rebuild only when the version changed.
             const uint64_t mix = body->id * 0x9E3779B97F4A7C15ull + pl->id;
             live.insert(mix);
             PlotScan& sc = plotScans[{ body->id, pl->id }];
             if (sc.version != pl->version) {
-                sc.pumps.clear(); sc.pipes.clear(); sc.outlets.clear(); sc.tanks.clear();
+                sc.routes.clear();
+                std::vector<CInt3> pipeCells;
+                std::unordered_map<int64_t, int> outlets, tanks; // cell -> part index
                 for (int i = 0; i < (int)pl->parts.size(); ++i) {
                     ++Waterworks_ScanStats().waterworksPartsScanned; // (#3564) every part the scan actually looks at
                     const Part& part = pl->parts[i];
-                    if (IsWaterPump(part.type)) sc.pumps.push_back(i); // (#1734, #3004) every pump type
+                    if (IsWaterPump(part.type)) sc.routes.push_back({ i, {}, {} }); // (#1734, #3004) every pump type
                     else if (part.type == PartType::Pipe || part.type == PartType::Outlet) {
                         Plot::Footprint(part, fp);
-                        for (auto& c : fp) (part.type == PartType::Pipe ? sc.pipes : sc.outlets)[CellKey(c.first)] = i;
+                        for (auto& c : fp) {
+                            if (part.type == PartType::Pipe) pipeCells.push_back({ c.first.x, c.first.y, c.first.z });
+                            else outlets[CellKey(c.first)] = i;
+                        }
                     } else if (Factory::TakesWater(part.type, part.material)) { // (#2260: fluid input hatches too)
                         Plot::Footprint(part, fp);
-                        for (auto& c : fp) sc.tanks[CellKey(c.first)] = i;
+                        for (auto& c : fp) tanks[CellKey(c.first)] = i;
                     }
                 }
+                RouteNetworks(*pl, sc.routes, pipeCells, outlets, tanks);
                 sc.version = pl->version;
                 sc.mix = mix;
             }
-            std::vector<int>& pumps = sc.pumps; // the pump loop reads these names unchanged
-            std::unordered_map<int64_t, int>& pipes = sc.pipes, &tanks = sc.tanks; // the scan below writes pipes and tanks by operator[]: not const
-            std::unordered_map<int64_t, int>& outlets = sc.outlets; // the scan below reads outlets by operator[]: not const
-            if (pumps.empty()) continue;
-            for (int pump : pumps) {
+            for (const PumpRoute& route : sc.routes) {
+                const int pump = route.pump;
                 ++stats.pumps;
-                // Its network: pipe cells joined face to face from the pump's own faces; outlets on it.
                 Plot::Footprint(pl->parts[pump], fp);
                 std::vector<Int3> pumpCells;
                 Vector3 bottom = { 0, 0, 0 };
@@ -79,22 +122,6 @@ void Waterworks_Update(Scene& world, float dt) {
                 int nb = 0;
                 for (const Int3& c : pumpCells) if (c.y == minY) { bottom = Vector3Add(bottom, { (float)c.x, (float)c.y, (float)c.z }); ++nb; }
                 bottom = Vector3Scale(bottom, 1.0f / std::max(1, nb));
-                std::unordered_set<int64_t> seen, outs;
-                std::unordered_set<int> tankParts; // boilers on the network: they fill from it
-                std::deque<Int3> q;
-                for (const Int3& c : pumpCells) { seen.insert(CellKey(c)); q.push_back(c); }
-                const int d[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-                while (!q.empty() && seen.size() < 20000) {
-                    const Int3 c = q.front(); q.pop_front();
-                    for (auto& o : d) {
-                        const Int3 n = { c.x + o[0], c.y + o[1], c.z + o[2] };
-                        const int64_t k = CellKey(n);
-                        if (seen.count(k)) continue;
-                        if (outlets.count(k)) { outs.insert(k); seen.insert(k); continue; }
-                        if (tanks.count(k)) { tankParts.insert(tanks[k]); seen.insert(k); continue; }
-                        if (pipes.count(k)) { seen.insert(k); q.push_back(n); }
-                    }
-                }
                 // Hand pumping since the last pass is used now or dropped: never banked while nothing takes it (#280 review).
                 const bool byHand = pl->parts[pump].type == PartType::HandPump;
                 float handM3 = 0.0f;
@@ -103,15 +130,13 @@ void Waterworks_Update(Scene& world, float dt) {
                 // world's water is never pumped into nothing.
                 std::vector<std::pair<int, float>> tankRooms; // part, m^3 of room
                 float roomM3 = 0.0f;
-                for (int part : tankParts) {
+                for (int part : route.tanks) {
                     const int r = Factory::TankRoom(body->id, pl->id, part);
                     if (r >= 100) { tankRooms.push_back({ part, r / 1000.0f }); roomM3 += r / 1000.0f; }
                 }
-                if (outs.empty() && tankRooms.empty()) continue; // nowhere to send it: the pump fills up and stops
+                if (route.outlets.empty() && tankRooms.empty()) continue; // nowhere to send it: the pump fills up and stops
                 ++stats.networks;
-                // Each outlet part once, however many of its cells touch the network.
-                std::unordered_set<int> outParts;
-                for (int64_t k : outs) outParts.insert(outlets[k]);
+                const std::vector<int>& outParts = route.outlets;
                 stats.outlets += (int)outParts.size();
                 const int units = byHand ? (int)ceilf(handM3 / kWaterPerUnit) : Factory::PumpWater(body->id, pl->id, pump); // less what earlier drains still have queued
                 if (units <= 0) continue;
@@ -183,5 +208,28 @@ TEST(Waterworks, UnchangedPlotIsNotRescanned) {
     world.objects.pop_back();
     accum = 0.0;
     world.objects = std::move(saved); // leave the shared scene as it was
+}
+
+// (#3682) membership: a pump reaches what its pipe networks and its own faces touch; a sink carries nothing further.
+TEST(Waterworks, PumpReachesItsPipeNetworksOnly) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    auto saved = std::move(world.objects);
+    auto body = std::make_unique<Planetoid>("route", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    body->plots = std::make_unique<PlotSet>();
+    Plot* pl = body->plots->createAt(1, { 0, 40, 0 });
+    ASSERT_NE(pl, nullptr);
+    const auto put = [&](PartType t, int x, int z) { ASSERT_GE(pl->place({ t, { x, 0, z }, 0, 0 }), 0); };
+    put(PartType::HandPump, 0, 0);
+    put(PartType::Pipe, 1, 0); put(PartType::Pipe, 2, 0); put(PartType::Outlet, 3, 0); // one network, its outlet
+    put(PartType::Pipe, 4, 0); put(PartType::Outlet, 5, 0);                             // past the outlet: not joined
+    put(PartType::Pipe, 0, 1); put(PartType::Outlet, 0, 2);                             // a second network at the pump
+    put(PartType::Outlet, -1, 0);                                                       // against the pump itself
+    world.objects.push_back(std::move(body));
+    accum = 0.0;
+    Waterworks_Update(world, 0.6f);
+    EXPECT_EQ(Waterworks_Stats().pumps, 1);
+    EXPECT_EQ(Waterworks_Stats().outlets, 3);
+    accum = 0.0;
+    world.objects = std::move(saved);
 }
 #endif
