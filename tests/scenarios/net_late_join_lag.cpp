@@ -33,7 +33,7 @@ struct State {
     std::unique_ptr<Player> bobSelf;
     long long stepped = 0;
     double t0 = 0.0, tDone = -1.0;
-    int strokes = 0, correctionsAtJoin = 0;
+    int strokes = 0, correctionsAtJoin = 0, worstBurst = 0;
     double worstAtJoin = 0.0;
     bool skip = false, dug = false;
 } S;
@@ -41,6 +41,7 @@ struct State {
 // bob's steps up to now: walking forward (he turns a little now and then, so he stays on the edited ground).
 void StepBob(ScenarioCtx& c) {
     if (!S.bobSelf || S.bob.state != NetClient::State::Joined) return;
+    S.worstBurst = std::max(S.worstBurst, (int)(SimTick() - S.stepped));
     for (; S.stepped < SimTick(); ++S.stepped) {
         PlayerInput in; in.enabled = true; in.hold(Act::Forward);
         if (S.stepped % 240 < 30) in.hold(Act::Right);
@@ -148,6 +149,8 @@ SCENARIO("net/late-join-lag") {
                                TextFormat("held %d, seen %d", n->syncQueued, n->editsSeen));
         }
         c.check("bob dug mid-sync (the server took his stroke)", S.dug);
+        c.check("bob sent no more inputs in a frame than the game can", S.worstBurst <= kSimMaxSteps,
+                TextFormat("%d steps at once, the game's cap is %d", S.worstBurst, kSimMaxSteps));
         const int corrections = S.bob.corrections - S.correctionsAtJoin;
         c.note(TextFormat("bob, while they joined: %d own states, %d corrections, worst prediction error %.3f m (%.3f m before)",
                           S.bob.states, corrections, S.bob.worstError, S.worstAtJoin));
