@@ -18,7 +18,7 @@ while [ $# -gt 0 ]; do case "$1" in
 esac; done
 [ -x "$exe" ] || { echo "perf_check: no exe at $exe" >&2; exit 2; }
 [ -f "$baseline" ] || { echo "perf_check: no baseline at $baseline" >&2; exit 2; }
-if bash "$root/tools/slot.sh" status 2> /dev/null | grep -qi "quiet.*held by"; then
+if (cd "$root" && bash tools/slot.sh quiet-other) > /dev/null 2>&1; then
     echo "perf_check: someone else holds a quiet window; take the slot (tools/slot.sh request <min> quiet perf-check) first" >&2; exit 2
 fi
 out="${out:-$root/build/perf-check-$(date +%Y%m%d-%H%M%S)}"; mkdir -p "$out"
@@ -28,7 +28,9 @@ scenes=$(grep -v '^\s*#' "$baseline" | awk -F'|' 'NF >= 4 { gsub(/^ +| +$/, "", 
 for s in $scenes; do
     for r in $(seq 1 "$rounds"); do
         echo "perf_check: $s round $r/$rounds"
-        timeout 600 "$exe" --scenario "$s" --scenario-no-record --scenario-out "$out/$r" > "$out/$(echo "$s" | tr / _)-$r.log" 2>&1 || echo "perf_check: $s round $r exited non-zero"
+        # (#2433) the result stamp's "quiet_slot": asked before every run, a hold can expire between two
+        quiet=0; (cd "$root" && bash tools/slot.sh quiet-mine) > /dev/null 2>&1 && quiet=1
+        RAYLIBGAME_QUIET_SLOT="${RAYLIBGAME_QUIET_SLOT:-$quiet}" timeout 600 "$exe" --scenario "$s" --scenario-no-record --scenario-out "$out/$r" > "$out/$(echo "$s" | tr / _)-$r.log" 2>&1 || echo "perf_check: $s round $r exited non-zero"
     done
 done
 
