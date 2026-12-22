@@ -1586,6 +1586,7 @@ namespace {
         if (type.empty()) return false;
         const float v = MagicSight_Study(r.magic, type);
         Tome_GrantStudy(r.magic, type, v);
+        if (team) Research_AddInsight(Research_Team(team), v * kInsightPerStudy); // (#3666)
         r.studiedAt = GetTime(); r.magicSentAt = -1e9;
         TeamEvent(session, "count", "arcane_study");
         if (team) TeamQuests_AtLeast(team, "arcane_kinds", MagicDiscovery_NodeKindsStudied(r.magic));
@@ -1730,6 +1731,9 @@ namespace {
             SendMsg(conn, m);
         };
         if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return CreditKill(session, netId, drops, gear); }; // (#3474)
+        if (!gAnimalKillInsight) gAnimalKillInsight = [](uint32_t session, int tier) { // (#3666)
+            if (const int team = TeamOfSession(session)) Research_AddInsight(Research_Team(team), tier * kInsightPerKillTier);
+        };
         if (!gAnimalGearCredit) gAnimalGearCredit = [](uint32_t session, const InvSlot& s) { return GiveGear(session, s); }; // (#3421)
         if (!gAnimalSessionLevel) gAnimalSessionLevel = [](uint32_t session) { auto r = remotes.find(session); return r == remotes.end() ? 0 : Skills_CombatLevel(r->second.skills); };
         if (!gAnimalSessionName) gAnimalSessionName = [](uint32_t session) { for (const Session& s : sessions) if (s.id == session) return s.name; return std::string(); };
@@ -4787,8 +4791,13 @@ TEST(HostMagic, StudyIsCheckedAndCountedByTheServer) {
     EXPECT_FALSE(Host_Study(world, id, r, { 0, 12345, {} })) << "no such creature";
     EXPECT_FALSE(Host_Study(world, id, r, { 1, 12345, { 0.0f, 1.0f, 0.0f } })) << "no such node";
     EXPECT_TRUE(r.magic.studied.empty());
+    Session s; s.id = id; s.uuid = PlayerId_FromName("unit-study"); sessions.push_back(s);
+    const int team = Teams_CreateSolo(s.uuid, "unit-study");
+    Research_Team(team) = ResearchState{};
     EXPECT_TRUE(Host_Study(world, id, r, rock));
     EXPECT_EQ(r.magic.studied[type], 1);
+    EXPECT_DOUBLE_EQ(Research_Team(team).insight, kInsightPerStudy) << "(#3666) a joined player's study gives their team insight";
+    sessions.pop_back(); Research_Team(team) = ResearchState{};
     EXPECT_FALSE(Host_Study(world, id, r, rock)) << "within the same hold's time";
     EXPECT_EQ(r.magic.studied[type], 1);
     r.potions.left[(int)PotionEffect::NightVision] = 30.0f;
