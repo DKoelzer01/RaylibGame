@@ -7,6 +7,7 @@
 #include "caches.h"
 #include "factory.h"
 #include "inventory.h"
+#include "multiblock.h"
 #include "player.h"
 #include "playerinput.h"
 #include "playerrecord.h"
@@ -99,6 +100,76 @@ SCENARIO("factory/alt-recipe") {
         // (the second craft may have started: its coal is taken only when it finishes, #193)
         c.eq("3 coke from the first craft", Count(w.outSlots, "coke"), 3);
         c.eq("5 coal taken for it", Count(w.inSlots, "coal"), 5);
+        return true;
+    });
+    s.step("E again: the base recipes", 10.0, [](ScenarioCtx& c) {
+        Aim(c);
+        if (!PressE(c, 0.5)) return false;
+        Factory::WaitTicks(2);
+        c.check("no alternate chosen", OvenView(c).alt.empty(), OvenView(c).alt.c_str());
+        return true;
+    });
+}
+
+// factory/alt-recipe-multiblock (#5558): E on a formed coke oven battery's controller picks the team's alternate, as on a
+// single oven; without one it stays the structure ghost's toggle.
+SCENARIO("factory/alt-recipe-multiblock") {
+    s.tags = { "factory", "machines", "multiblock", "adventure" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--day", "--record-hud", "1" };
+    s.timeout = 60.0;
+    s.step("a formed coke oven battery, the player on foot before its controller", 20.0, [](ScenarioCtx& c) {
+        c.waitingFor("1 s of play and an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        terrainTool.creative = true;
+        const MbDef* d = Multiblock_All().find("coke_oven_battery");
+        if (!c.check("coke_oven_battery defined", d != nullptr)) return true;
+        const Vector3 dir = c.spawnDirLocal();
+        const float ground = c.field->radius + c.field->elevation(dir);
+        if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+        Plot* plot = c.body->plots->plotFor(Vector3Scale(dir, ground + 0.05f), 0.0f, true);
+        plotId = plot->id;
+        PartType type; int material = 0;
+        if (!c.check("the controller is a part", Multiblock_ItemPart("coke_oven_battery_controller", type, material))) return true;
+        const int ctl = plot->place({ type, kOven, 0, (uint8_t)material });
+        if (!c.check("controller placed", ctl >= 0)) return true;
+        const MbResult r = Multiblock_CheckController(*plot, ctl);
+        const MbPlan plan = Multiblock_Plan(*d, Multiblock_All(), r);
+        for (size_t i = 0; i < r.cells.size(); ++i) {
+            if (plan.part[i].empty() || !Multiblock_ItemPart(plan.part[i], type, material)) continue;
+            plot->place({ type, { r.cells[i].world.x, r.cells[i].world.y, r.cells[i].world.z }, 0, (uint8_t)material });
+        }
+        oven = plot->partAt(kOven); // (the controller)
+        if (!c.check("the battery forms", Multiblock_CheckController(*plot, oven).formed)) return true;
+        Multiblock_SetFormed(*plot, oven, true);
+        // In front of the controller's face (+z of the definition frame), 2 m out.
+        const Vector3 mid = CellCentre(*plot, kOven);
+        const Vector3 up = Vector3Normalize(mid), out = Vector3Subtract(CellCentre(*plot, { 0, 0, 4 }), mid);
+        player.flyMode = false;
+        player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Add(Vector3Scale(up, Vector3Length(mid) + 0.3f), out)));
+        Caches_ResetTeams();
+        gScenarioInput = true;
+        Factory::Sync(c.world);
+        Factory::WaitTicks(3);
+        return true;
+    });
+    s.step("without the alternate, E on the controller toggles its ghost", 10.0, [](ScenarioCtx& c) {
+        Aim(c);
+        c.waitingFor("grounded, the controller aimed");
+        if (!player.grounded || !BuildTool_AimingController()) return false;
+        if (!PressE(c, 0.5)) return false;
+        c.check("no usable alternate", !BuildTool_AimingUsable());
+        c.check("E showed the ghost", BuildTool_GhostShown(c.body->id, plotId, kOven));
+        Caches_AddTeamAlt(Team(), "packed_coke");
+        c.check("E is the controller's once the team has packed coke", BuildTool_AimingUsable());
+        return true;
+    });
+    s.step("E picks packed coke", 10.0, [](ScenarioCtx& c) {
+        Aim(c);
+        if (!PressE(c, 0.5)) return false;
+        OvenView(c); Factory::WaitTicks(2);
+        c.check("the battery runs packed coke", OvenView(c).alt == "packed_coke", OvenView(c).alt.c_str());
+        c.check("E left the ghost as it was", BuildTool_GhostShown(c.body->id, plotId, kOven));
         return true;
     });
     s.step("E again: the base recipes", 10.0, [](ScenarioCtx& c) {
