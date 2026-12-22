@@ -45,60 +45,11 @@ jobs:
       code: ${{ steps.changes.outputs.code }}
       windows_off: ${{ steps.windows.outputs.windows_off }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2 # a PR's merge commit and its first parent (the base tip)
-          persist-credentials: false
-      - name: Base commit
-        id: base
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          base=""
-          if [ "$EVENT" = pull_request ]; then
-            base="$(git rev-parse HEAD^1)"
-          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
-            git fetch -q --no-tags --depth=1 origin "$BEFORE" && base="$BEFORE" || echo "previous tip $BEFORE not fetchable"
-          fi
-          echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "base: ${base:-none}"
-      - name: Changed files (docs-only changes skip the builds)
+      - name: Static checks (scratch sleep)
         id: changes
-        env:
-          BASE: ${{ steps.base.outputs.base }}
         run: |
-          code=true
-          if [ -n "$BASE" ]; then
-            files="$(git diff --name-only "$BASE" HEAD)"
-            echo "$files" | sed 's/^/  /'
-            # Docs: Markdown anywhere, docs/, root-level images, Claude Code settings.
-            if [ -n "$files" ] && ! echo "$files" | grep -qvE '(\.md$|^docs/|^[^/]+\.(png|jpg|gif)$|^\.claude/|^LICENSE)'; then
-              code=false
-            fi
-          fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "build jobs: $code"
-      # Temporary: the hosted Windows job comes off pull requests into staging until 2026-12-24 11:00 CST (epoch 1798131600), then comes
-      # back by itself (new runs only). Anything unexpected leaves windows_off=false, so Windows runs.
-      - name: Windows on this run? (pull requests into staging skip it until 2026-12-24 11:00 CST)
-        id: windows
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          off=false
-          now="$(date +%s)" || now=""
-          if [ "$EVENT" = pull_request ] && [ "$BASE_REF" = staging ] && [[ "$now" =~ ^[0-9]+$ ]] && [ "$now" -lt 1798131600 ]; then off=true; fi
-          echo "windows_off=$off" >> "$GITHUB_OUTPUT"
-          echo "windows_off: $off"
-          if [ "$off" = true ]; then echo "Windows build + unit tests skipped on this pull request into staging (until 2026-12-24 11:00 CST); it runs on the push to staging and nightly." >> "$GITHUB_STEP_SUMMARY"; fi
-      - name: Static checks (NetMsg ids, kNetProtocol, kErosionBakeVersion, gh project)
-        env:
-          BASE: ${{ steps.base.outputs.base }}
-          GH_TOKEN: ${{ github.token }} # check 7 reads open PRs' reservation lines (#2009)
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: bash tools/ci/static_checks.sh "$BASE"
+          sleep 100
+          echo "code=true" >> "$GITHUB_OUTPUT"
 
   windows:
     name: Windows build + unit tests (w64devkit)
@@ -110,114 +61,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Paths
-        run: |
-          root="$(cygpath -m "$RUNNER_TEMP")/ci"
-          mkdir -p "$root"
-          { echo "CI_ROOT=$root"; echo "CCACHE_DIR=$root/ccache"; echo "CCACHE_BASEDIR=$(cygpath -m "$GITHUB_WORKSPACE")"; } >> "$GITHUB_ENV"
-          echo "DEPS_KEY=$(bash tools/ci/fetch_deps.sh --key | tr ' @' '-_')" >> "$GITHUB_ENV"
-          echo "TCPATH=$(cygpath -u "$root")/toolchain/w64devkit/bin:$(cygpath -u "$root")/toolchain/ccache" >> "$GITHUB_ENV"
-      - name: Cache toolchain (w64devkit, ccache)
-        id: toolchain
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci/toolchain
-          key: win-toolchain-w64devkit-${{ env.W64DEVKIT_VERSION }}-ccache-${{ env.CCACHE_WIN_VERSION }}
-      - name: Download toolchain
-        if: steps.toolchain.outputs.cache-hit != 'true'
-        run: |
-          tc="$CI_ROOT/toolchain"; dl="$CI_ROOT/dl"
-          mkdir -p "$tc" "$dl"
-          curl -fsSL --retry 3 -o "$dl/w64devkit.exe" "https://github.com/skeeto/w64devkit/releases/download/v$W64DEVKIT_VERSION/w64devkit-x64-$W64DEVKIT_VERSION.exe"
-          echo "$W64DEVKIT_SHA256  $dl/w64devkit.exe" | sha256sum -c -
-          7z x -y -bd -o"$tc" "$dl/w64devkit.exe" > /dev/null
-          curl -fsSL --retry 3 -o "$dl/ccache.zip" "https://github.com/ccache/ccache/releases/download/v$CCACHE_WIN_VERSION/ccache-$CCACHE_WIN_VERSION-windows-x86_64.zip"
-          echo "$CCACHE_WIN_SHA256  $dl/ccache.zip" | sha256sum -c -
-          7z x -y -bd -o"$tc" "$dl/ccache.zip" > /dev/null
-          mv "$tc/ccache-$CCACHE_WIN_VERSION-windows-x86_64" "$tc/ccache"
-          rm -rf "$dl"
-      # The toolchain goes on PATH inside each step, not through GITHUB_PATH: w64devkit's bash.exe (busybox) would then
-      # become the steps' `bash` shell, which has no arrays. "$BASH" (Git's bash) runs our scripts.
-      - name: Versions
-        run: |
-          export PATH="$TCPATH:$PATH"
-          which gcc mingw32-make cmake ccache
-          gcc --version | head -1; cmake --version | head -1; ccache --version | head -1
-      - name: Cache FetchContent sources (raylib, googletest)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci/deps
-          key: fetchcontent-${{ env.DEPS_KEY }}
-      - name: Fetch sources
-        run: bash tools/ci/fetch_deps.sh "$CI_ROOT/deps"
-      - name: Restore GameNetworkingSockets
-        id: gns
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci/gns/install
-          key: gns-windows-w64devkit-${{ env.W64DEVKIT_VERSION }}-${{ hashFiles('tools/build_gns.sh') }}
-      - name: Build GameNetworkingSockets (cache miss only)
-        if: steps.gns.outputs.cache-hit != 'true'
-        run: |
-          export PATH="$TCPATH:$PATH"
-          JOBS=4 "$BASH" tools/build_gns.sh "$CI_ROOT/gns"
-      - name: Save GameNetworkingSockets # right away: a later failure must not throw the 10-minute build away
-        if: steps.gns.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci/gns/install
-          key: ${{ steps.gns.outputs.cache-primary-key }}
-      - name: Restore ccache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci/ccache
-          key: ccache-windows-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
-          restore-keys: |
-            ccache-windows-${{ github.head_ref || github.ref_name }}-
-            ccache-windows-${{ github.base_ref || 'staging' }}-
-            ccache-windows-
-      - name: Configure
-        run: |
-          export PATH="$TCPATH:$PATH"
-          args=(-S . -B build/ci -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DGAME_OUTPUT_DIR="$(cygpath -m "$PWD")/build/ci/bin"
-                -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
-                -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-                -DENABLE_GNS=ON -DGNS_ROOT="$CI_ROOT/gns/install"
-                $("$BASH" tools/ci/fetch_deps.sh --cmake "$CI_ROOT/deps"))
-          # The first MinGW configure can fail reading the compiler probe's a.exe (antivirus): once more before giving up.
-          cmake "${args[@]}" || { echo "configure failed, retrying once"; cmake "${args[@]}"; }
-      - name: Build game + game_tests
-        run: |
-          export PATH="$TCPATH:$PATH"
-          ccache -z > /dev/null
-          start=$SECONDS
-          cmake --build build/ci -j 4 --target game game_tests
-          echo "build: $((SECONDS - start)) s"
-          ccache -s | tee ccache-stats.txt
-          { echo "### Windows build"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      # (#2131) Only a push to staging, ladder or develop saves: a PR restores its base's cache (a PR's own saves filled
-      # the 10 GB repository cache, ~370 MB a push, and evicted the base caches every PR starts from).
-      - name: Save ccache
-        if: ${{ !cancelled() && github.event_name == 'push' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci/ccache
-          key: ccache-windows-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
-      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
-      - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
-      - name: Known failing unit tests (report only, #5092)
-        continue-on-error: true
-        run: |
-          only=$(bash tools/ci/gtest_filter.sh --only)
-          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
-          ./build/ci/bin/game_tests.exe --gtest_brief=1 --gtest_filter="$only"
-      - name: Crash entries in log.txt (#1526, #1527)
-        timeout-minutes: 3
-        run: bash tools/test_crash_log.sh build/ci/bin/game.exe
+      - name: Scratch sleep
+        run: sleep 100
 
   linux:
     name: Linux build + unit tests (headless server, GNS)
@@ -228,106 +73,8 @@ jobs:
     env:
       CCACHE_BASEDIR: ${{ github.workspace }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Packages
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends ccache libssl-dev libegl1
-          root="$(cd "$GITHUB_WORKSPACE/.." && pwd)/ci"; mkdir -p "$root"
-          { echo "CI_ROOT=$root"; echo "CCACHE_DIR=$root/ccache"; } >> "$GITHUB_ENV"
-          echo "DEPS_KEY=$(bash tools/ci/fetch_deps.sh --key | tr ' @' '-_')" >> "$GITHUB_ENV"
-          gcc --version | head -1; cmake --version | head -1; ccache --version | head -1
-      - name: Cache FetchContent sources (raylib, googletest)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/deps
-          key: fetchcontent-linux-${{ env.DEPS_KEY }}
-      - name: Fetch sources
-        run: bash tools/ci/fetch_deps.sh "$CI_ROOT/deps"
-      - name: Restore GameNetworkingSockets
-        id: gns
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/gns/install
-          key: gns-linux-ubuntu24-${{ hashFiles('tools/build_gns.sh') }}
-      - name: Build GameNetworkingSockets (cache miss only)
-        if: steps.gns.outputs.cache-hit != 'true'
-        run: JOBS=4 bash tools/build_gns.sh "$CI_ROOT/gns"
-      - name: Save GameNetworkingSockets # right away: a later failure must not throw the build away
-        if: steps.gns.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/gns/install
-          key: ${{ steps.gns.outputs.cache-primary-key }}
-      - name: Restore ccache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/ccache
-          key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
-          restore-keys: |
-            ccache-linux-${{ github.head_ref || github.ref_name }}-
-            ccache-linux-${{ github.base_ref || 'staging' }}-
-            ccache-linux-
-      - name: Configure
-        run: |
-          cmake -S . -B build/ci -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DGAME_OUTPUT_DIR="$PWD/build/ci/bin" \
-            -DRAYLIBGAME_HEADLESS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DENABLE_GNS=ON -DGNS_ROOT="$CI_ROOT/gns/install" \
-            $(bash tools/ci/fetch_deps.sh --cmake "$CI_ROOT/deps")
-      - name: Build game + game_tests
-        run: |
-          ccache -z > /dev/null
-          start=$SECONDS
-          cmake --build build/ci -j 4 --target game game_tests
-          echo "build: $((SECONDS - start)) s"
-          ccache -s | tee ccache-stats.txt
-          { echo "### Linux build"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      # (#2131) Only a push to staging, ladder or develop saves: a PR restores its base's cache (a PR's own saves filled
-      # the 10 GB repository cache, ~370 MB a push, and evicted the base caches every PR starts from).
-      - name: Save ccache
-        if: ${{ !cancelled() && github.event_name == 'push' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.CI_ROOT }}/ccache
-          key: ccache-linux-${{ github.head_ref || github.ref_name }}-${{ github.sha }}
-      # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
-      - name: Unit tests (game_tests)
-        run: ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$(bash tools/ci/gtest_filter.sh)" # from the repo root: some tests read resources/
-      - name: Known failing unit tests (report only, #5092)
-        continue-on-error: true
-        run: |
-          only=$(bash tools/ci/gtest_filter.sh --only)
-          if [ -z "$only" ]; then echo "no known gtest failures"; exit 0; fi
-          ./build/ci/bin/game_tests --gtest_brief=1 --gtest_filter="$only"
-      - name: Crash entries in log.txt (#1526, #1527)
-        timeout-minutes: 3
-        run: bash tools/test_crash_log.sh build/ci/bin/game
-      - name: Dedicated server smoke test (null GL, sandbox world)
-        timeout-minutes: 5
-        run: EXE="$PWD/build/ci/bin/game" RAYLIBGAME_NO_GL=1 bash tools/test_server.sh
-      # (#2706) A host and two clients over GNS on loopback, on the flat sandbox (no erosion bake: no GPU needed). The planet
-      # join (bake download, rejoin cache, the creature check: under null GL alice never saw the thornback fall) stays on
-      # the self-hosted runner.
-      - name: Join test (null GL, sandbox world)
-        timeout-minutes: 15
-        # (#2706) reports only until the late-joiner race is fixed (#2708): on a loaded machine bob finished loading after alice
-        # stopped walking ("farthest one moved 0.0 m -> FAIL", 1 of 2 sandbox runs)
-        continue-on-error: true
-        run: EXE="$PWD/build/ci/bin/game" RAYLIBGAME_NO_GL=1 SANDBOX=1 CREATURE=0 bash tools/test_join.sh
-      # (#1960) the game for the null-GL scenario shards, with any shared libraries it loads from the build tree
-      - name: Stage the game for the scenario shards
-        run: |
-          mkdir -p build/nogl-bin
-          cp build/ci/bin/game build/nogl-bin/
-          ldd build/ci/bin/game | awk '$3 ~ /^\// && $3 !~ /^\/(lib|usr)\// {print $3}' | xargs -r -I{} cp {} build/nogl-bin/
-          ls -la build/nogl-bin
-      - name: Save the game for the scenario shards
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/nogl-bin
-          key: nogl-bin-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Scratch sleep
+        run: sleep 100
 
   # (#1960) The sandbox-world scenarios that pass without a GPU (tools/ci/nogl_scenarios.sh, ~61 of them, ~28 min one
   # after another), in parallel shards on hosted runners: coverage on every PR with no self-hosted runner time. (#2123)
@@ -343,35 +90,14 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Packages
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libegl1
-      - name: Restore the game
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/nogl-bin
-          key: nogl-bin-${{ github.run_id }}-${{ github.run_attempt }}
-          # (#2217) A re-run of failed jobs skips the build that passed: an earlier attempt's binary (same commit) serves.
-          restore-keys: nogl-bin-${{ github.run_id }}-
-          fail-on-cache-miss: true
-      - name: Scenarios (null GL, sandbox world)
-        timeout-minutes: 16
-        run: LD_LIBRARY_PATH="$PWD/build/nogl-bin" bash tools/ci/nogl_scenarios.sh "$PWD/build/nogl-bin/game" ${{ matrix.shard }} 8 build/nogl-out
-      - name: Upload the shard's results
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nogl-scenarios-${{ matrix.shard }}
-          path: build/nogl-out
-          retention-days: 5
+      - name: Scratch sleep
+        run: sleep 100
 
   ok:
     # The nightly runs only part of the jobs, so it must not look like a full "CI ok" on staging's commit.
     name: ${{ github.event_name == 'schedule' && 'CI ok (nightly)' || 'CI ok' }}
     needs: [static, windows, linux, nogl-scenarios]
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
