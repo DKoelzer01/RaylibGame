@@ -54,7 +54,7 @@ bool Still(ScenarioCtx& c, void (*view)(ScenarioCtx&), double at, const char* na
 }
 
 SCENARIO("water/ssr-views") {
-    s.tags = { "water" };
+    s.tags = { "water", "local" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day", "--window", "1280", "720" };
     s.needsRender = true;
