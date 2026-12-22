@@ -2443,8 +2443,11 @@ bool PlotSet::load(FILE* f) {
         p->id = id;
         p->origin = DVec3(ox, oy, oz);
         p->fuel = fuel;
-        char rest[16] = {}; // (#5422) the rest of the header line: a player's plot has its founding number (v16: from its migration)
-        if (fgets(rest, sizeof rest, f)) p->founded = (uint32_t)strtoul(rest, nullptr, 10);
+        char rest[32] = {}; // (#5422) the rest of the header line: a player's plot has its founding number (v16: from its migration)
+        if (fgets(rest, sizeof rest, f)) { // out of range is no number: it would wrap the counter
+            const long long v = strtoll(rest, nullptr, 10);
+            p->founded = v > 0 && v < 0x80000000LL ? (uint32_t)v : 0;
+        }
         gLastFounded = std::max(gLastFounded, p->founded);
         const Vector3 ob = { (float)ox, (float)oy, (float)oz };
         p->up = Vector3Normalize(ob);
@@ -2772,6 +2775,23 @@ TEST(PlotFounded, FoundingOrderSurvivesSavesAndMoves) {
             EXPECT_EQ(back.playerPlots(), (std::vector<const Plot*>{ back.byId(first->id), back.byId(second->id) }));
             EXPECT_GT(back.found(Vector3{ -100.0f, 0.0f, 0.0f })->founded, n2);
         }
+    }
+}
+
+// (#5422) A founding number a save can't have (negative, 0x80000000 up) loads as 0 and leaves the counter alone.
+TEST(PlotFounded, OutOfRangeNumberLoadsAsNotAPlayers) {
+    for (const char* bad : { "-1", "2147483648", "4294967295", "99999999999999999999" }) {
+        FILE* f = tmpfile();
+        ASSERT_NE(f, nullptr);
+        fprintf(f, "plots7 1\nplot 9 100.0000 0.0000 0.0000 1 0.0 %s\n%d 0 0 0 0 0\nwear 0 0.00\nformed 0\nbelts 0\n", bad, (int)PartType::Cube);
+        rewind(f);
+        PlotSet set;
+        ASSERT_TRUE(set.load(f)) << bad;
+        fclose(f);
+        ASSERT_NE(set.byId(9), nullptr) << bad;
+        EXPECT_EQ(set.byId(9)->founded, 0u) << bad;
+        EXPECT_EQ(set.byId(9)->partCount(), 1) << bad;
+        EXPECT_GT(set.found(Vector3{ 0.0f, 0.0f, 100.0f })->founded, 0u) << bad;
     }
 }
 

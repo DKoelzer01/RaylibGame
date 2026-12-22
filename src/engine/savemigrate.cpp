@@ -28,8 +28,9 @@ bool StepNothing(std::vector<std::string>&, MigrateContext&) { return true; }
 // 16 -> 17 (#5422): a player's plot header line ends with its founding number (1 up). A 16 file doesn't say who started a
 // plot, so every plot is the player's except those known to be generated: one holding a ruin cache or a meteorite (no
 // player can place either), one anchored on a recorded structure site, or one a structure_loot / structure_break line names
-// (a colony mine records no site). A claim banner makes any plot the player's. It doesn't say the order either: the
-// numbers follow the file's plot order.
+// (a colony mine records no site), or one holding only what BuildMineshaft places (a mine whose chest was filled or broken
+// has no line left). A claim banner makes any plot the player's. It doesn't say the order either: the numbers follow the
+// file's plot order.
 bool Step16to17(std::vector<std::string>& lines, MigrateContext&) {
     std::vector<PartType> palette;
     std::vector<Vector3> sites; // structure_site directions from the body's centre
@@ -70,11 +71,17 @@ bool Step16to17(std::vector<std::string>& lines, MigrateContext&) {
         if (lines[i].rfind("ringrock ", 0) == 0) body.clear();
         if (sscanf(lines[i].c_str(), "plot %u %lf %lf %lf %d %f %n", &id, &x, &y, &z, &count, &fuel, &end) != 6 || end != (int)lines[i].size()) continue;
         bool generated = records.count({ body, id }) > 0, banner = false;
+        // The mine's slots: its chest first (empty if broken), then up to 4 torches, of which at least 2 are left.
+        bool mine = count >= 3 && count <= 5;
+        int torches = 0;
         for (int k = 0; k < count && i + 1 + k < lines.size(); ++k) {
             const PartType t = PartPalette_MapWith(palette, atoi(lines[i + 1 + k].c_str())); // a dead slot is -1: no type
             generated = generated || t == PartType::RuinCache || t == PartType::Meteorite;
             banner = banner || (t < PartType::Count && ClaimBannerTier(t) >= 0);
+            mine = mine && (t == PartType::Count || t == (k == 0 ? PartType::Chest : PartType::Torch));
+            torches += t == PartType::Torch;
         }
+        generated = generated || (mine && torches >= 2);
         const double r = sqrt(x * x + y * y + z * z);
         if (r > 1.0)
             for (const Vector3& s : sites) {
@@ -223,6 +230,7 @@ TEST(SaveMigrate16, NumbersThePlayersPlotsAndLeavesGeneratedOnes) {
     const auto num = [](PartType t) { return std::to_string((int)t); };
     const auto planetoid = [](int i) { return "planetoid " + std::to_string(i) + " netid " + std::to_string(NetId_Make(NetKind::Body, (uint64_t)i)) + " rot 0 0 0 strokes 0"; };
     const std::string cube = num(PartType::Cube) + " 0 0 0 0 0", chest = num(PartType::Chest) + " 0 0 0 0 0";
+    const std::string torch = num(PartType::Torch) + " 0 0 0 0 0";
     std::vector<std::string> lines = { "RAYLIBGAME_SAVE 16", "bodies 3", "star sol radius=1", "planet terra radius=60000", "moon luna radius=10000",
         PartPalette_Line(), "extras", "structure_site terra 7 0.0000000 1.0000000 0.0000000 ruin An old ruin",
         "structure_loot terra 6 0 mine_cache 11", "structure_break terra 7 0 0 0 0 " + num(PartType::Chest) + " ruin_chest 12", "end_extras",
@@ -234,6 +242,9 @@ TEST(SaveMigrate16, NumbersThePlayersPlotsAndLeavesGeneratedOnes) {
         "plot 5 -100.0000 0.0000 0.0000 2 0.0", num(PartType::RuinCache) + " 0 0 0 0 0", num(PartType::ClaimBanner) + " 1 0 0 0 0",
         "plot 6 0.0000 -59000.0000 0.0000 1 0.0", chest,                                               // a mine: its loot line
         "plot 7 0.0000 -59000.0000 500.0000 1 0.0", chest,                                             // a broken-open prop's line
+        "plot 8 0.0000 -59000.0000 900.0000 5 0.0", chest, torch, torch, torch, torch,                 // a mine, chest filled: no line
+        "plot 9 0.0000 -59000.0000 1300.0000 3 0.0", "-1", torch, torch,                               // its chest broken
+        "plot 10 0.0000 -59000.0000 1700.0000 4 0.0", chest, torch, torch, cube,                       // something more: a player's
         planetoid(1), "plots7 1",
         "plot 6 100.0000 0.0000 0.0000 1 0.0", chest };                                                // another body's plot 6: a player's
     MigrateContext ctx;
@@ -243,7 +254,8 @@ TEST(SaveMigrate16, NumbersThePlayersPlotsAndLeavesGeneratedOnes) {
     for (const std::string& l : lines) if (l.rfind("plot ", 0) == 0) heads.push_back(l);
     EXPECT_EQ(heads, (std::vector<std::string>{ "plot 1 100.0000 0.0000 0.0000 2 0.0 1", "plot 2 0.0000 0.0000 100.0000 1 0.0",
         "plot 3 0.0000 0.0000 -100.0000 1 0.0", "plot 4 0.0000 60000.0000 0.0000 1 0.0", "plot 5 -100.0000 0.0000 0.0000 2 0.0 2",
-        "plot 6 0.0000 -59000.0000 0.0000 1 0.0", "plot 7 0.0000 -59000.0000 500.0000 1 0.0", "plot 6 100.0000 0.0000 0.0000 1 0.0 3" }));
+        "plot 6 0.0000 -59000.0000 0.0000 1 0.0", "plot 7 0.0000 -59000.0000 500.0000 1 0.0", "plot 8 0.0000 -59000.0000 900.0000 5 0.0", "plot 9 0.0000 -59000.0000 1300.0000 3 0.0",
+        "plot 10 0.0000 -59000.0000 1700.0000 4 0.0 3", "plot 6 100.0000 0.0000 0.0000 1 0.0 4" }));
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
