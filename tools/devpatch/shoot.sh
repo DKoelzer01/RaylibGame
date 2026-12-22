@@ -1,0 +1,36 @@
+#!/bin/sh
+# Inside the build sandbox: tools/devpatch/shoot.sh <set>...   sets: hash demo cliff rich lowland mountain
+# Pictures in /cache/step0/<set>/<variant>/ (with views.txt, the cameras the pick chose, shared by the variants).
+mkdir -p saves /cache/step0
+[ -f /cache/step0/bake.erosion ] || cp /cache/falls-shots/bake.erosion /cache/step0/bake.erosion
+P=tools/devpatch/seed42
+run() { cp /cache/step0/bake.erosion saves/bench.sav.erosion; "$GAME" --scenario "$1" --scenario-no-record 2>&1 | grep -v "^bench:" | grep -i "devriver\|FAIL\|error\|rivers:"; }
+# shot <out> <views> <pick 0|1> <patch or -> <caption> [subbeds]
+shot() {
+    mkdir -p "$1"
+    echo "== $1 ($5)"
+    ( [ "$4" != - ] && export RAYLIBGAME_RIVER_DEVPATCH="$4"
+      [ -n "$6" ] && export RAYLIBGAME_DEV_SUBBEDS="$6"
+      export RAYLIBGAME_DEVPATCH_VIEWS="$2" RAYLIBGAME_DEVPATCH_PICK="$3" RAYLIBGAME_SLIDE_SHOTS="$1" RAYLIBGAME_DEVPATCH_CAPTION="$5"
+      run world/devriver-views )
+}
+# set <name> <patch a> <patch b> [b without coast]
+basin() {
+    O=/cache/step0/$1
+    shot $O/step12 $3 1 $3 "seed 42 $1 basin, steps 1+2 (census column A, window method, preliminary)"
+    shot $O/today $O/step12/views.txt 0 - "seed 42 $1 basin, today (no census column)"
+    shot $O/step1 $O/step12/views.txt 0 $2 "seed 42 $1 basin, step 1 (census column A, window method, preliminary)"
+    [ -n "$4" ] && shot $O/step12-nocoast $O/step12/views.txt 0 $4 "seed 42 $1 basin, steps 1+2 without coast change (column A, preliminary)"
+}
+for s in "$@"; do
+    case $s in
+    hash) echo "== switch off"; run world/devriver-ground ;;
+    demo) shot /cache/step0/demo/on $P/demo.patch 1 $P/demo.patch "hand-made fall (demo, no census column)"
+          shot /cache/step0/demo/today /cache/step0/demo/on/views.txt 0 - "today (no census column)" ;;
+    cliff) shot /cache/step0/cliff/today tools/devpatch/cliff.views 1 - "today: one face per bed"
+           shot /cache/step0/cliff/subbeds /cache/step0/cliff/today/views.txt 0 - "sub-beds, median 8 m (invented values)" 8 ;;
+    rich) basin cause-rich $P/rich-a.patch $P/rich-b.patch ;;
+    mountain) basin median-mountain-no-caused-fall $P/mountain-a.patch $P/mountain-b.patch ;;
+    lowland) basin median-lowland-no-caused-fall $P/lowland-a.patch $P/lowland-b.patch $P/lowland-b1.patch ;;
+    esac
+done

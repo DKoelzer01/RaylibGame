@@ -3,6 +3,7 @@
 // from the same places with RAYLIBGAME_RIVER_DEVPATCH unset.
 #include "scenario.h"
 #include "devriver.h"
+#include "strata.h"
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
@@ -41,6 +42,31 @@ void Pick(ScenarioCtx& c, DevRiver& d) {
     std::string dir = std::getenv("RAYLIBGAME_SLIDE_SHOTS") ? std::getenv("RAYLIBGAME_SLIDE_SHOTS") : ".";
     FILE* out = std::fopen((dir + "/views.txt").c_str(), "w");
     for (DevRiver::View& v : d.views) {
+        // "eye-cliff": the subject is the steepest rock other than soft and granite within 1.5 km of the named point.
+        if (v.name.rfind("eye-cliff", 0) == 0) {
+            const Vector3 c0 = Dir(v.atLat, v.atLon), e = Vector3Normalize(Vector3CrossProduct(c0, Vector3{ 0, 1, 0 })), no = Vector3CrossProduct(e, c0);
+            float best = 0.0f;
+            Vector3 bd = c0, down = e;
+            for (int i = -37; i <= 37; ++i)
+                for (int j = -37; j <= 37; ++j) {
+                    const Vector3 q = Vector3Normalize(c0 + e * (40.0f * i / R) + no * (40.0f * j / R));
+                    const float gx = (f.elevation(Vector3Normalize(q + e * (6.0f / R)), 0.0f) - f.elevation(Vector3Normalize(q - e * (6.0f / R)), 0.0f)) / 12.0f;
+                    const float gy = (f.elevation(Vector3Normalize(q + no * (6.0f / R)), 0.0f) - f.elevation(Vector3Normalize(q - no * (6.0f / R)), 0.0f)) / 12.0f;
+                    const float g = std::sqrt(gx * gx + gy * gy);
+                    if (g <= best || f.strataColumn(q).province == 1) continue;
+                    if (f.rockTypeAt(q * (R + f.elevation(q, 0.0f) - 1.0f)) == RockType::Soft) continue;
+                    best = g;
+                    bd = q;
+                    down = Vector3Normalize(e * -gx + no * -gy);
+                }
+            const Vector3 eyeDir = Vector3Normalize(bd + down * (70.0f / R));
+            v.atLat = std::asin(bd.y) * RAD2DEG;
+            v.atLon = std::atan2(bd.z, bd.x) * RAD2DEG;
+            v.atAlt = f.elevation(bd, 0.0f);
+            v.eyeLat = std::asin(eyeDir.y) * RAD2DEG;
+            v.eyeLon = std::atan2(eyeDir.z, eyeDir.x) * RAD2DEG;
+            printf("devriver: cliff at %.5f %.5f, slope %.2f\n", v.atLat, v.atLon, best);
+        }
         const Vector3 n = Dir(v.atLat, v.atLon), east = Vector3Normalize(Vector3CrossProduct(n, Vector3{ 0, 1, 0 })), north = Vector3CrossProduct(east, n);
         const Vector3 at = n * (R + v.atAlt), off = Vector3Subtract(Dir(v.eyeLat, v.eyeLon), n) * R;
         const float e0 = Vector3DotProduct(off, east), n0 = Vector3DotProduct(off, north);
