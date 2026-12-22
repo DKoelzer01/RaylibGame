@@ -2017,3 +2017,8 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 ## Station air comes from a canister-fed reserve first (user, 2026-12-21, 23:02 CST, #1275)
 - A station has an air reserve filled with oxygen canisters; holes and airlock use drain it, repairs stop the loss.
   Powered oxygen and greenhouses may feed the same reserve later.
+
+## Contraption core: start now, saw arm first (user, 2026-12-21, board 6386, #3839)
+- Start C1, the contraption core, now. First use: a T2 rotating saw arm; then a T3 travelling harvester.
+- Default, not a user ruling and revertible: a blocked machine, including one blocked by a player, stops rather than
+  pushes (nothing is pushed, nothing rides).

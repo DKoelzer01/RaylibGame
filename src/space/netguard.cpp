@@ -59,7 +59,8 @@ GuardVerdict NetGuard_Violation(NetGuard& g, double now) {
 }
 
 GuardVerdict NetGuard_Admit(NetGuard& g, NetMsg kind, size_t bytes, bool wellFormed, double now, std::string& why) {
-    const double dt = g.last < 0.0 ? 0.0 : std::max(0.0, now - g.last);
+    now = std::max(now, g.last); // (#5403: arrival times; never backwards, so no time is refilled twice)
+    const double dt = g.last < 0.0 ? 0.0 : now - g.last;
     g.violations = std::max(0.0, g.violations - dt);
     g.last = now;
     const int k = (int)kind;

@@ -17,9 +17,11 @@ bool Step13to14(std::vector<std::string>& lines, MigrateContext&) {
     return false; // (no header camera line: not a world file this reader knows)
 }
 // 14 -> 15 (#164): a periodic source's spring line may end " p <period> <on> <phase>". A 14 file has none: nothing to rewrite.
-bool Step14to15(std::vector<std::string>&, MigrateContext&) { return true; }
+// 15 -> 16 (#3839): a contraption line without the move fields loads as an idle drive: nothing to rewrite.
+bool StepNothing(std::vector<std::string>&, MigrateContext&) { return true; }
 const SaveMigration kWorldStepTable[] = { { 13, "part types by name (a part_palette line)", Step13to14 },
-                                          { 14, "periodic water sources (nothing to rewrite)", Step14to15 } };
+                                          { 14, "periodic water sources (nothing to rewrite)", StepNothing },
+                                          { 15, "moving contraptions (nothing to rewrite)", StepNothing } };
 const SaveMigration* const kWorldSteps = kWorldStepTable;
 constexpr int kWorldStepCount = (int)std::size(kWorldStepTable);
 

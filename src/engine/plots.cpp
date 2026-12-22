@@ -1021,14 +1021,27 @@ Int3 Plot_RegionOfCell(Int3 c) { return Plot_RegionOf(SectionOf(c)); }
 
 int Plot::place(const Part& p) {
     if (!canPlace(p)) return -1;
+    const int idx = (int)parts.size();
+    parts.push_back({ PartType::Count, { 0, 0, 0 }, 0, 0 });
+    restore(idx, p);
+    return idx;
+}
+
+bool Plot::restore(int idx, const Part& p) {
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p)) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
-    const int idx = (int)parts.size();
     ++version; // (#3652) before the touches: ring entries carry the new version
-    parts.push_back(p);
+    parts[idx] = p;
     for (const auto& c : fp) { cells[c.first] = { idx, c.second }; markDirty(c.first); sections[SectionOf(c.first)].cells.push_back(c.first); changedCells.push_back(c.first); growBox(c.first); }
     ++livePartCount;
-    return idx;
+    return true;
+}
+
+bool Plot::putAt(int idx, const Part& p) {
+    if (idx < 0 || !canPlace(p)) return false;
+    if (idx >= (int)parts.size()) parts.resize((size_t)idx + 1, Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
+    return restore(idx, p);
 }
 
 int Plot::placeFree(const Part& p, const FreeXform& x) {
@@ -3821,10 +3834,10 @@ TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
     auto pl = std::make_unique<Plot>();
     pl->id = 4242; // unique: the contraption registry is global
     ASSERT_GE(pl->place({ PartType::Piston, { 0, 0, 0 }, 0, 0 }), 0);
-    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, -1 }, 0, 0 }), 1);
+    ASSERT_GE(pl->place({ PartType::Cube, { 0, 0, 1 }, 0, 0 }), 1);
     pl->parts[0].tint = 5;
     Contraption c;
-    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, { 2 }, c)) << "a piston with a block behind it";
+    ASSERT_TRUE(Contraption_Assemble(*pl, 77, 0, c)) << "a piston with a block in front";
     PlotSet set;
     set.plots.push_back(std::move(pl));
     const int before = Contraption_CountFor(set, 77);
@@ -3840,7 +3853,7 @@ TEST(PlotTint, Plots11KeepsContraptionsAndFollowingSections) {
     char line[256] = {};
     ASSERT_NE(fgets(line, sizeof line, f), nullptr);
     EXPECT_STREQ(line, "sentinel\n") << "the load stops where the plot set ends";
-    EXPECT_EQ(Contraption_CountFor(back, 77), before + 1) << "the load registered the saved body";
+    EXPECT_EQ(Contraption_CountFor(back, 77), before) << "the load registered the saved drive (same key, once)";
     ASSERT_EQ(back.plots.size(), 1u);
     ASSERT_FALSE(back.plots[0]->parts.empty());
     EXPECT_EQ(back.plots[0]->parts[0].tint, 5);
@@ -4020,5 +4033,27 @@ TEST(PlotDecor, MicroBitBlocksPlaceAndMove) {
     EXPECT_EQ((int)x.ox, 4);
     EXPECT_EQ((int)x.oz, 4);
     EXPECT_EQ((int)x.yaw10, 900);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(Plot, RestoreAndPutAtKeepPartIndices) {
+    Plot pl;
+    ASSERT_EQ(pl.place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    ASSERT_EQ(pl.place({ PartType::Cube, { 1, 0, 0 }, 0, 0 }), 1);
+    ASSERT_EQ(pl.place({ PartType::Cube, { 2, 0, 0 }, 0, 0 }), 2);
+    const Part mid = pl.parts[1];
+    ASSERT_TRUE(pl.remove(1));
+    EXPECT_FALSE(pl.restore(0, mid)) << "a live slot";
+    EXPECT_FALSE(pl.restore(9, mid)) << "no such slot";
+    EXPECT_FALSE(pl.restore(1, { PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "blocked";
+    ASSERT_TRUE(pl.restore(1, mid));
+    EXPECT_EQ(pl.partAt({ 1, 0, 0 }), 1);
+    EXPECT_EQ(pl.partCount(), 3);
+    Plot empty;
+    ASSERT_TRUE(empty.putAt(4, mid));
+    EXPECT_EQ(empty.parts.size(), 5u);
+    EXPECT_EQ(empty.partAt({ 1, 0, 0 }), 4);
+    EXPECT_EQ(empty.partCount(), 1);
 }
 #endif
