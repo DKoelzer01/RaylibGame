@@ -227,3 +227,46 @@ void RuinCache_DrawHUD() {
     for (size_t i = 0; i < shown.size(); ++i)
         DrawText(shown[i].c_str(), x + pad, y + pad + fs + 12 + lh * (int)i, fs, Fade(RAYWHITE, a));
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+// (#3669) A charged lock is used before a held jar; the jar's count follows the cache's kind; the key opens too.
+TEST(RuinCacheOpeners, LockBeforeJarAndTheCostByKind) {
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    CacheOpeners_Reset(); // the game's own file
+    static float charge; // the stand-in for the factory's lock charge
+    static int spends;
+    charge = 0.4f; spends = 0;
+    CacheOpeners_SetPower({ [](const Planetoid&, const Plot&, int) { return charge; }, [](Planetoid&, Plot&, int) { ++spends; } });
+    Planetoid body("cache-test", DVec3(0, 0, 0), std::make_shared<EmptyField>(1.0f), 1.0f);
+    body.plots = std::make_unique<PlotSet>();
+    Plot* plot = body.plots->plotFor({ 0.0f, 2.0f, 0.0f }, 0.0f, true);
+    const int vault = plot->place({ PartType::RuinCache, { 0, 0, 0 }, 0, (uint8_t)CacheKind::Vault });
+    ASSERT_GE(vault, 0);
+    Inventory inv;
+    inv.add("jar_storm", 1);
+    EXPECT_EQ(CacheOpenerUsable(body, *plot, vault, inv), nullptr) << "a vault takes two jars";
+    EXPECT_NE(CacheMissing(body, *plot, vault, inv).find("; or 2 x Jar of Storm mana"), std::string::npos);
+    inv.add("jar_storm", 2);
+    EXPECT_EQ(CacheReadyText(body, *plot, vault, inv), "Charging 40%: hold E to open it now (uses up: 2 x Jar of Storm mana)");
+    charge = 1.0f;
+    ASSERT_NE(CacheOpenerUsable(body, *plot, vault, inv), nullptr);
+    EXPECT_EQ(CacheOpenerUsable(body, *plot, vault, inv)->kind, OpenerKind::Power);
+    EXPECT_EQ(CacheReadyText(body, *plot, vault, inv), "hold E to open it");
+    charge = 0.0f;
+    std::vector<CacheRoll> rolls;
+    std::vector<std::pair<std::string, int>> overflow;
+    ASSERT_TRUE(Cache_Open(body, *plot, vault, inv, 0, rolls, overflow, nullptr, nullptr, nullptr));
+    EXPECT_EQ(inv.count("jar_storm"), 1);
+    EXPECT_GE(inv.count("mana_jar"), 2);
+    EXPECT_EQ(spends, 0);
+    const int small = plot->place({ PartType::RuinCache, { 3, 0, 0 }, 0, (uint8_t)CacheKind::Small });
+    inv.remove("jar_storm", 1);
+    inv.add("guardian_key", 1);
+    ASSERT_TRUE(Cache_Open(body, *plot, small, inv, 0, rolls, overflow, nullptr, nullptr, nullptr));
+    EXPECT_EQ(inv.count("guardian_key"), 0);
+    CacheOpeners_SetPower({});
+    CacheOpeners_Reset();
+}
+#endif
