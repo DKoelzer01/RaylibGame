@@ -41,15 +41,20 @@ static bool gShadowsMinimal = getenv("RAYLIBGAME_SHADOWS_MINIMAL") && getenv("RA
 void Scene_SetShadowsMinimal(bool on) { gShadowsMinimal = on; }
 bool Scene_ShadowsMinimal() { return gShadowsMinimal; }
 static Scene* gSunScene = nullptr; // the scene being drawn
+// The probe on one body. renderPos is render space: toLocalRenderD, not toLocal(renderPos + renderOrigin), which counted the
+// origin twice and probed open sky beside the thing asked about.
+static float SunShutOn(const Planetoid& body, Vector3 renderPos, const DVec3& renderOrigin) {
+    Vector3 local = body.toLocalRenderD(renderPos, renderOrigin).toFloat();
+    local = Vector3Add(local, Vector3Scale(Vector3Normalize(local), 1.25f)); // over a creature's feet or a machine
+    float open = Particles_SkyAt(body, local) < 0.999f ? 0.0f : 1.0f; // terrain sky (cached): over 2 m under ground is shut
+    if (body.plots) open = std::min(open, Plots_SkyOpen(*body.plots, local)); // built roofs
+    return 1.0f - std::clamp(open, 0.0f, 1.0f);
+}
 float Scene_SunShutAt(Vector3 renderPos) {
     if (!gShadowsMinimal || !gSunScene) return 0.0f;
     const Planetoid* p = NearestPlanetoid(*gSunScene, renderPos);
     if (!p || (p->kind != BodyKind::Planet && p->kind != BodyKind::Moon)) return 0.0f;
-    Vector3 local = p->toLocal(renderPos + gSunScene->renderOrigin.toFloat());
-    local = Vector3Add(local, Vector3Scale(Vector3Normalize(local), 1.25f)); // over a creature's feet or a machine
-    float open = Particles_SkyAt(*p, local) < 0.999f ? 0.0f : 1.0f; // terrain sky (cached): over 2 m under ground is shut
-    if (p->plots) open = std::min(open, Plots_SkyOpen(*p->plots, local)); // built roofs
-    return 1.0f - std::clamp(open, 0.0f, 1.0f);
+    return SunShutOn(*p, renderPos, gSunScene->renderOrigin);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1637,6 +1642,26 @@ TEST(RenderOriginScope, TheAtmosphereMovesWithTheOrigin) {
     }
     EXPECT_NEAR(world.atmosphere.centre.y, -80000.0f, 1.0f) << "restored after the scope";
     world.atmosphere.centre = { 0, 0, 0 };
+}
+
+// (#4881) Minimal's probe takes a render-space point: with a non-zero render origin a point under a roof must still read shut.
+TEST(SunShut, ProbesTheRenderPointItIsGiven) {
+    gSkyProbes = true;
+    Planetoid body("sun-shut-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, std::make_shared<EmptyField>(1.0f), 1.0f);
+    const DVec3 origin{ 990.0, 40.0, -70.0 };
+    body.position = (body.worldPos - origin).toFloat();
+    body.plots = std::make_unique<PlotSet>();
+    Plot* plot = body.plots->plotFor({ 0.0f, 1000.0f, 0.0f }, 0.0f, true);
+    ASSERT_NE(plot, nullptr);
+    const Int3 b = plot->cellAt(plot->toPlot(Vector3{ 0.0f, 1000.0f, 0.0f }));
+    for (int x = -8; x <= 8; ++x)
+        for (int z = -8; z <= 8; ++z) ASSERT_GE(plot->place(Part{ PartType::Cube, { b.x + x, b.y + 6, b.z + z }, 0, 0 }), 0);
+    auto at = [&](float x) { // render space, x metres along the plot's east
+        const Vector3 p = plot->toBody({ (b.x + 0.5f) * kCellSize + x, (b.y + 0.5f) * kCellSize, (b.z + 0.5f) * kCellSize });
+        return (DVec3(p) - origin).toFloat();
+    };
+    EXPECT_GT(SunShutOn(body, at(0.0f), origin), 0.65f) << "under the roof: art.fs gives no sun from 0.65";
+    EXPECT_FLOAT_EQ(SunShutOn(body, at(20.0f), origin), 0.0f) << "well beside it";
 }
 
 TEST(BiomeFog, DefaultsKeepTheFrameFogAndKeysBlend) {
