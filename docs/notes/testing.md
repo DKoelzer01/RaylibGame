@@ -166,7 +166,7 @@ Every line a session reads stays in its context and is re-read on each later tur
   the diff since merge-base(BASE, HEAD) (default BASE origin/staging), work tree included: files outside `--files`,
   the diff size, CR in `.sh` files (blocker) and mixed line endings elsewhere, debug leftovers in added lines, changes
   Claude must look at (netproto.h, save code, CMake, workflows, data, new headers) and `tools/ci/static_checks.sh`
-  (warnings only for files the diff touches). Exit 0 clean, 1 warnings, 2 blockers.
+  (warnings only for files the diff touches). A diff that removes or alters an assertion line (`EXPECT_`, `ASSERT_`, `Check(`, `expect`) in a file under `tests/` warns unless a commit message in the range has a line starting `Test-change-reason:` (#5173). Exit 0 clean, 1 warnings, 2 blockers.
 - `perl tools/usage_profile.pl [SINCE] [UNTIL]` (#1880): API-equivalent cost of the RaylibGame transcripts by main
   session vs subagent and model, calls and mean context, the context-size spread, and tool-result tokens by tool and by
   shell command type, weighted by how long they stay in context. About 1.5 min for a week.
