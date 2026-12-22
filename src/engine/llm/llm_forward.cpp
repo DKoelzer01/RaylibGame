@@ -229,9 +229,10 @@ bool Llm_KvPrefixBuild(const LlmModel& m, LlmPath path, const LlmAdapter* ad, co
     LlmKv tmp;
     Llm_KvInit(m, &tmp, q8);
     std::vector<float> logits;
-    for (int32_t tok : tokens) {
-        if (!Llm_ForwardToken(m, path, &tmp, tok, &logits, nullptr, ad)) return false;
-    }
+    // Batched prefill of the persona tokens: the same cache rows the per-token loop wrote, in one pass.
+    // The logits are discarded here (the prefix keeps only the cache rows); prefill computes them
+    // once for the last token instead of once per token.
+    if (!Llm_ForwardPrefill(m, path, &tmp, tokens, &logits, ad)) return false;
     const uint32_t n = tmp.len;
     const uint32_t kvDim = m.nKvHeads * m.headDim;
     if (tmp.q8) {
@@ -655,24 +656,39 @@ bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& p
 bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew,
                         const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler,
                         std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool,
-                        const LlmAdapter* ad) {
+                        const LlmAdapter* ad, std::shared_ptr<const LlmKvPrefix> prefix,
+                        const std::function<void(uint32_t)>* onToken, const std::atomic<bool>* cancel) {
     out->clear();
     if (finished != nullptr) *finished = false;
-    if (prompt.empty() || prompt.size() > static_cast<size_t>(std::min(m.ctx, 4096u))) return false;
+    const uint32_t cap = static_cast<uint32_t>(std::min(m.ctx, 4096u));
+    if (prompt.empty()) return false;
+    // with a prefix the run needs prefix->len + the remaining prompt + the generated tokens of absolute positions
+    if (prefix != nullptr) {
+        if (static_cast<size_t>(prefix->len) + prompt.size() + maxNew > static_cast<size_t>(cap)) return false;
+    } else if (prompt.size() > static_cast<size_t>(cap)) return false;
     if (trie.vocab > static_cast<int>(m.vocab)) return false;
 
     LlmKv kv;
-    Llm_KvInit(m, &kv);
+    if (prefix != nullptr) {
+        // own slab sized to the positions this run writes (remaining prompt + generated), as the scheduler does (llm_sched.cpp:252-255)
+        Llm_KvInitSized(m, &kv, static_cast<uint32_t>(prompt.size()) + maxNew);
+        kv.prefix = prefix;
+        kv.len = prefix->len;  // len is the ABSOLUTE position count; the prefix already owns its positions
+    } else {
+        Llm_KvInit(m, &kv);
+    }
 
     std::vector<float> logits;
-    for (size_t i = 0; i < prompt.size(); ++i) {
-        if (!Llm_ForwardToken(m, path, &kv, prompt[i], &logits, nullptr, ad, nullptr, pool)) return false;
-    }
+    // Batched prefill of the whole prompt: bit-identical to the token-by-token loop it replaces
+    // (LlmForward.PrefillEqualsTokenByToken), starts at kv->len so a prefix's positions are kept, and
+    // runs the head matmul once for the last token's logits instead of once per prompt token.
+    if (!Llm_ForwardPrefill(m, path, &kv, prompt, &logits, ad, cancel, pool)) return false;
 
     std::vector<int> set;
     Gram_Start(g, &set);
     std::vector<uint8_t> allowed;
     for (uint32_t i = 0; i < maxNew; ++i) {
+        if (cancel != nullptr && cancel->load()) return false;  // cancelled: *finished stays false; out keeps any tokens appended so far (empty only if none yet)
         const auto maskBegin = std::chrono::steady_clock::now();
         GMask_Compute(g, trie, set, &allowed);
         const auto maskEnd = std::chrono::steady_clock::now();
@@ -690,8 +706,9 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
         if (!GMask_Advance(g, tok, set, next, &nxt)) return false;
         set.swap(nxt);
         out->push_back(next);
+        if (onToken != nullptr) (*onToken)(static_cast<uint32_t>(next));
         if (kv.len >= static_cast<uint32_t>(std::min(m.ctx, 4096u))) break;  // no room left for another position
-        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, ad, nullptr, pool)) return false;
+        if (!Llm_ForwardToken(m, path, &kv, next, &logits, nullptr, ad, cancel, pool)) return false;
     }
     return true;
 }
@@ -864,7 +881,9 @@ TEST_F(LlmForward, TwinCloseToRef) {
         maxRefH = std::max(maxRefH, std::fabs(refH[i]));
         maxDiffH = std::max(maxDiffH, std::fabs(twinH[i] - refH[i]));
     }
-    std::printf("LLM_TWIN_HIDDEN_ERR max|diff|/max|ref| = %.6g\n", (double)(maxDiffH / maxRefH));
+    // Hidden ratio observed at 0.0268395 on the current base; bound at 0.055f (~2x, 2 sig figs).
+    constexpr float kTwinHiddenBound = 0.055f;
+    EXPECT_LT(maxDiffH / maxRefH, kTwinHiddenBound) << "observed hidden ratio " << (double)(maxDiffH / maxRefH) << " (max|diff| = " << (double)maxDiffH << ", max|ref| = " << (double)maxRefH << ")";
 }
 
 TEST_F(LlmForward, GenerateDeterministic) {
@@ -1049,6 +1068,71 @@ TEST_F(LlmForward, MaskedMaxNewStopsUnfinished) {
     ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 3, tok, trie, g, &sampler, &out, &finished, nullptr)) << err;
     EXPECT_EQ(out.size(), 3u);
     EXPECT_FALSE(finished);
+}
+
+// A cancel flag stops generation at three points: before the call (prefill cancelled, out empty), after the prefill
+// but before any decode (same as no-cancel when flag is cleared), and mid-decode via onToken hook (out has tokens
+// emitted before cancel was set). The cancel parameter is checked at Llm_GenerateMasked entry and in the decode loop.
+TEST_F(LlmForward, GenerateMaskedCancelStopsPrefill) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> prompt{259, 264};
+
+    // Check 1: cancel set before the call stops the prefill
+    {
+        std::atomic<bool> c(true);
+        std::vector<int32_t> out;
+        bool finished = false;
+        LlmSampler sampler;
+        EXPECT_FALSE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, nullptr, nullptr, nullptr, &c));
+        EXPECT_TRUE(out.empty());
+        EXPECT_FALSE(finished);
+    }
+
+    // Check 2: cleared flag equals the no-cancel run
+    {
+        std::atomic<bool> c(false);
+        std::vector<int32_t> out;
+        bool finished = false;
+        LlmSampler sampler;
+        EXPECT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, nullptr, nullptr, nullptr, &c));
+        
+        // Reference run without cancel parameter
+        std::vector<int32_t> outRef;
+        bool finishedRef = false;
+        LlmSampler samplerRef;
+        ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &samplerRef, &outRef, &finishedRef, nullptr)) << err;
+        
+        EXPECT_EQ(out, outRef);
+        EXPECT_EQ(finished, finishedRef);
+    }
+
+    // Check 3: mid-decode cancel from onToken
+    {
+        LlmGrammar g2;
+        ASSERT_TRUE(Gram_CompileText("root ::= \"ab\" [a-z]{20}", "root", &g2, &err)) << err;
+        
+        std::atomic<bool> c2(false);
+        uint32_t seen = 0;
+        const std::function<void(uint32_t)> onTok = [&](uint32_t) { 
+            if (++seen == 2) c2.store(true); 
+        };
+        
+        std::vector<int32_t> out;
+        bool finished = false;
+        LlmSampler sampler;
+        EXPECT_FALSE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g2, &sampler, &out, &finished, nullptr, nullptr, nullptr, nullptr, &onTok, &c2));
+        EXPECT_FALSE(finished);
+        EXPECT_EQ(out.size(), 2u);
+        EXPECT_GE(seen, 2u);
+    }
 }
 
 TEST_F(LlmForward, MaskedDfaSameAsNfa) {
@@ -1789,6 +1873,200 @@ TEST_F(LlmForward, MaskedZeroBAdapterMatchesBaseOutput) {
     ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &sampler, &zeroOut, &zeroFin, nullptr, nullptr, &zeroAd)) << err;
     EXPECT_EQ(zeroOut, baseOut);
     EXPECT_EQ(zeroFin, baseFin);
+}
+
+// A non-zero adapter must move the greedy output: at scale 8 the LoRA delta shifts the logits far enough that at
+// least one of three prompts picks a different token than the base run, and the same adapter twice is repeatable.
+TEST_F(LlmForward, MaskedNonZeroAdapterChangesGreedyOutput) {
+    std::vector<std::vector<float>> bufs;
+    LlmAdapter ad = MakeFixedAdapter(model, 3104, &bufs);
+    ad.scale = 8.0f;
+
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-z]+", "root", &g, &err)) << err;
+
+    const std::vector<std::vector<int32_t>> prompts{{259, 264}, {10, 300}, {259, 10, 300}};
+    bool anyDiffers = false;
+    for (const std::vector<int32_t>& prompt : prompts) {
+        LlmSampler baseSampler, adSampler, adRepeat;
+        std::vector<int32_t> baseOut, adOut, repeatOut;
+        bool baseFin = false, adFin = false, repeatFin = false;
+        ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &baseSampler, &baseOut, &baseFin, nullptr)) << err;
+        ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &adSampler, &adOut, &adFin, nullptr, nullptr, &ad)) << "prompt " << prompt[0];
+        ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &adRepeat, &repeatOut, &repeatFin, nullptr, nullptr, &ad)) << "prompt " << prompt[0];
+        EXPECT_EQ(adOut, repeatOut) << "prompt " << prompt[0];
+        EXPECT_EQ(adFin, repeatFin);
+        if (adOut != baseOut) anyDiffers = true;
+    }
+    EXPECT_TRUE(anyDiffers) << "the scale-8 adapter left every greedy output unchanged";
+}
+
+TEST_F(LlmForward, MaskedOnTokenHookMatchesOutput) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-z]+", "root", &g, &err)) << err;
+    const std::vector<int32_t> prompt{259, 264};
+    std::vector<uint32_t> seen;
+    const std::function<void(uint32_t)> hook = [&seen](uint32_t t) { seen.push_back(t); };
+    LlmSampler samplerA;
+    std::vector<int32_t> outA;
+    bool finA = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &samplerA, &outA, &finA, nullptr, nullptr, nullptr, nullptr, &hook)) << err;
+    ASSERT_FALSE(seen.empty());
+    ASSERT_EQ(seen.size(), outA.size());
+    for (size_t i = 0; i < seen.size(); ++i) EXPECT_EQ(static_cast<uint32_t>(outA[i]), seen[i]);
+    std::vector<int32_t> outB;
+    bool finB = false;
+    LlmSampler samplerB;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 16, tok, trie, g, &samplerB, &outB, &finB, nullptr)) << err;
+    EXPECT_EQ(outB, outA);
+    EXPECT_EQ(finB, finA);
+}
+
+// ---- Masked generation resuming from a shared prefix (#3104) ----
+
+// A run that resumes from a shared prefix must produce exactly what an unprefixed run of the whole sequence produces:
+// the prefix rows are the rows the unprefixed run would have written, so nothing downstream may notice.
+TEST_F(LlmForward, MaskedPrefixEqualsUnprefixed) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    // the prefix owns P, so the prefixed run only feeds the rest S; full is the same sequence unprefixed
+    const std::vector<int32_t> P{259, 264}, S{10, 300}, full{259, 264, 10, 300};
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre)) << err;
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+    // same seed on both samplers: identical draws, so any difference is the prefix's, not the sampling's
+    LlmSampler samplerA, samplerB;
+    Samp_Seed(&samplerA, 3); samplerA.temperature = 0.8f; samplerA.topK = 5;
+    Samp_Seed(&samplerB, 3); samplerB.temperature = 0.8f; samplerB.topK = 5;
+    std::vector<int32_t> outA, outB;
+    bool finA = false, finB = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, full, 16, tok, trie, g, &samplerA, &outA, &finA, nullptr)) << err;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, S, 16, tok, trie, g, &samplerB, &outB, &finB, nullptr, nullptr, nullptr, shared)) << err;
+    EXPECT_EQ(outA, outB);
+    EXPECT_EQ(finA, finB);
+    EXPECT_TRUE(Gram_Matches(g, Tok_Decode(tok, outB))) << Tok_Decode(tok, outB);
+}
+
+// The prefix cache carries the adapter's LoRA deltas, so a prefixed run with an adapter must equal the unprefixed run
+// with the same adapter (and with nothing else changed).
+TEST_F(LlmForward, MaskedPrefixWithAdapterEqualsUnprefixed) {
+    std::string err;
+    std::vector<uint8_t> rba;
+    RbmFile adapterFile;
+    LlmAdapter adapter = LoadFixtureRba(model, file, &rba, &adapterFile, &err);
+    ASSERT_NE(adapter.id, 0u) << err;
+
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"he\" [a-z]{2,3} \"!\"", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> P{259, 264}, S{10, 300}, full{259, 264, 10, 300};
+    LlmKvPrefix pre;
+    // built with the same adapter: the shared rows already hold the LoRA deltas
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, &adapter, P, &pre)) << err;
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+    LlmSampler samplerA, samplerB;
+    Samp_Seed(&samplerA, 3); samplerA.temperature = 0.8f; samplerA.topK = 5;
+    Samp_Seed(&samplerB, 3); samplerB.temperature = 0.8f; samplerB.topK = 5;
+    std::vector<int32_t> outA, outB;
+    bool finA = false, finB = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, full, 16, tok, trie, g, &samplerA, &outA, &finA, nullptr, nullptr, &adapter)) << err;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, S, 16, tok, trie, g, &samplerB, &outB, &finB, nullptr, nullptr, &adapter, shared)) << err;
+    EXPECT_EQ(outA, outB);
+    EXPECT_EQ(finA, finB);
+}
+
+// A prefix costs positions the run's own context must fit: prefix->len + prompt + maxNew > ctx is rejected up front.
+TEST_F(LlmForward, MaskedPrefixOverCapReturnsFalse) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"ab\" [a-z]{20}", "root", &g, &err)) << err;
+
+    const std::vector<int32_t> P(100, 7);
+    LlmKvPrefix pre;
+    ASSERT_TRUE(Llm_KvPrefixBuild(model, kLlmPathRef, nullptr, P, &pre)) << err;
+    ASSERT_EQ(pre.len, 100u);
+    const std::shared_ptr<const LlmKvPrefix> shared = std::make_shared<const LlmKvPrefix>(pre);
+    const std::vector<int32_t> prompt{259};
+    LlmSampler sampler;
+    std::vector<int32_t> out;
+    bool finished = false;
+    // fixture ctx is 128: 100 + 1 + 30 exceeds it (must fail); 100 + 1 + 20 fits (must succeed)
+    EXPECT_FALSE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 30, tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, nullptr, shared));
+    EXPECT_TRUE(out.empty());
+    EXPECT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, 20, tok, trie, g, &sampler, &out, &finished, nullptr, nullptr, nullptr, shared));
+}
+
+// The batched prompt prefill must give the same tokens, finished flag and decoded text as a token-by-token reference.
+TEST_F(LlmForward, MaskedPromptPrefillMatchesTokenLoop) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    GTrie trie;
+    GMask_BuildTrie(tok, &trie);
+    LlmGrammar g;
+    ASSERT_TRUE(Gram_CompileText("root ::= \"ab\" [a-z]{20}", "root", &g, &err)) << err;
+    const std::vector<int32_t> prompt{259, 264, 10, 300};
+    const uint32_t maxNew = 4;  // the grammar needs 22 tokens: the run stops at maxNew, unfinished
+    LlmSampler samplerA; Samp_Seed(&samplerA, 3); samplerA.temperature = 0.8f; samplerA.topK = 5;
+    std::vector<int32_t> outA;
+    bool finA = false;
+    ASSERT_TRUE(Llm_GenerateMasked(model, kLlmPathRef, prompt, maxNew, tok, trie, g, &samplerA, &outA, &finA, nullptr)) << err;
+    EXPECT_EQ(outA.size(), 4u);
+    EXPECT_FALSE(finA);
+    // Reference: the old prompt loop, then the same sampling loop.
+    LlmSampler samplerB; Samp_Seed(&samplerB, 3); samplerB.temperature = 0.8f; samplerB.topK = 5;
+    LlmKv kv;
+    Llm_KvInit(model, &kv);
+    std::vector<float> logits;
+    for (int32_t t : prompt) ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, t, &logits, nullptr)) << "token " << t;
+    std::vector<int32_t> outB;
+    bool finB = false;
+    std::vector<int> set;
+    Gram_Start(g, &set);
+    std::vector<uint8_t> allowed;
+    for (uint32_t i = 0; i < maxNew; ++i) {
+        GMask_Compute(g, trie, set, &allowed);
+        allowed.resize(logits.size(), 0);
+        const int32_t next = Samp_Pick(&samplerB, logits.data(), static_cast<int>(logits.size()), allowed.data());
+        ASSERT_GE(next, 0);
+        if (next == tok.eos) { finB = true; break; }
+        std::vector<int> nxt;
+        ASSERT_TRUE(GMask_Advance(g, tok, set, next, &nxt));
+        set.swap(nxt);
+        outB.push_back(next);
+        if (kv.len >= static_cast<uint32_t>(std::min(model.ctx, 4096u))) break;
+        ASSERT_TRUE(Llm_ForwardToken(model, kLlmPathRef, &kv, next, &logits, nullptr));
+    }
+    EXPECT_EQ(outA, outB);
+    EXPECT_EQ(finA, finB);
+    EXPECT_EQ(Tok_Decode(tok, outA), Tok_Decode(tok, outB));
 }
 
 TEST_F(LlmForward, RowsMixedAdaptersIndependent) {

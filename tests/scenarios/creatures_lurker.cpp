@@ -27,6 +27,7 @@ SCENARIO("creatures/arena-lurker") {
     s.tags = { "creatures" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 90.0;
+    s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #1938: pinned to the old start; the scored start (#1883) moves the ground the lurker is spawned on
 
     s.step("settle", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("1 s of play and an idle world");

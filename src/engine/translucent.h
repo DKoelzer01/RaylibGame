@@ -3,6 +3,8 @@
 
 #include <functional>
 
+#include "raylib.h"
+
 // (#2581) The translucent queue: glass parts now; translucent terrain, Blend art models and ghosts later
 // (plan: https://claude.ai/artifact/DPtC2GnBuFZCo9GmJiNKwY). Producers submit one item per section, chunk or instance
 // during the opaque pass; the scene flushes the queue once, far to near, after the water and the art models.
@@ -16,6 +18,10 @@ void Translucent_Submit(float distanceSq, std::function<void()> draw);
 // Inside a draw callback: true in its second (front-face) call. Lines and other unculled geometry draw only then, or
 // they would blend twice.
 bool Translucent_FrontPass();
+// (#4865) Inside a draw callback: runs the item's lighting bind in the back-face call only. The front-face call follows
+// at once with the same program, and uniforms and the shadow/light texture units survive the batch flush between them.
+// Returns whether it bound.
+bool Translucent_BindOnce(const std::function<void(Shader&)>& bind, Shader& sh);
 int Translucent_Pending();  // items waiting for the next flush
 void Translucent_Flush();   // draws and empties the queue
 int Translucent_LastCount(); // items drawn by the last flush (tests, the profiler)

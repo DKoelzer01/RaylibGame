@@ -128,4 +128,32 @@ TEST(StationRooms, AWireThroughAWallLeaks) {
     ASSERT_GE(p.place(Part{ PartType::Cable, { 2, 0, 2 }, 0, 0 }), 0);
     EXPECT_TRUE(Station_FindRooms(p).empty()); // a cable fills no air-tight cell
 }
+TEST(StationRooms, ASealedRoomRefillsTowardOneAtm) {
+    float p = 0.0f;
+    for (int i = 0; i < 250; ++i) { // 25 s in 0.1 s steps
+        Station_StepRoomAir(p, 0.1f, true);
+        ASSERT_GE(p, 0.0f); // never negative
+    }
+    EXPECT_FLOAT_EQ(p, 1.0f); // 0.05 atm/s over 25 s: reaches 1 atm
+    Station_StepRoomAir(p, 1.0f, true);
+    EXPECT_FLOAT_EQ(p, 1.0f); // capped at 1.0
+    Station_StepRoomAir(p, 1.0f, false);
+    EXPECT_FLOAT_EQ(p, 1.0f); // not supplied: unchanged
+}
+
+TEST(StationRooms, ARepairedRoomRefillsThroughTheCore) {
+    Plot p;
+    BuildShell(p, 5, 5, 5);
+    const Part hole = p.parts[p.partAt({ 2, 0, 2 })];
+    ASSERT_TRUE(p.remove(p.partAt({ 2, 0, 2 })));
+    EXPECT_TRUE(Station_FindRooms(p).empty()); // vented: no room
+    ASSERT_GE(p.place(hole), 0); // patched back
+    const std::vector<AirRoom> sealed = Station_FindRooms(p);
+    ASSERT_EQ(sealed.size(), 1u);
+    std::vector<float> pr = Station_CarryPressure({}, {}, sealed, false); // patched: starts empty
+    ASSERT_EQ(pr.size(), 1u);
+    EXPECT_FLOAT_EQ(pr[0], 0.0f);
+    for (int i = 0; i < 200 && pr[0] < 0.5f; ++i) Station_StepRoomAir(pr[0], 0.1f, true);
+    EXPECT_GE(pr[0], 0.5f); // supplied: refilled to breathable
+}
 #endif

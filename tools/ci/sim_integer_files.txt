@@ -11,9 +11,17 @@ src/engine/conduitnet.cpp
 src/engine/conduitnet.h
 src/engine/pipetank.cpp
 src/engine/pipetank.h
+src/engine/pipetanknet.cpp
+src/engine/pipetanknet.h
 src/engine/rotation.cpp
 src/engine/rotation.h
 src/engine/rotationparts.cpp
 src/engine/rotationparts.h
 src/engine/rotationplot.cpp
 src/engine/rotationplot.h
+src/engine/tubesim.cpp
+src/engine/tubesim.h
+src/engine/signalsim.cpp
+src/engine/signalsim.h
+src/engine/wirenet.cpp
+src/engine/wirenet.h

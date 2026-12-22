@@ -1,0 +1,19 @@
+#version 430
+layout(local_size_x = 256) in;
+layout(std430, binding = 21) readonly buffer Splats { uint words[]; };
+layout(std430, binding = 22) buffer Keys { uint keys[]; };
+layout(std430, binding = 23) buffer Idx { uint idx[]; };
+uniform mat4 uView;
+uniform vec3 uRenderOrigin;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint n = words.length() / 8u;
+    if (i >= n) return;
+    uint b = i * 8u;
+    vec3 pos = vec3(uintBitsToFloat(words[b]), uintBitsToFloat(words[b + 1u]), uintBitsToFloat(words[b + 2u])) - uRenderOrigin;
+    float depth = (uView * vec4(pos, 1.0)).z; // view z: more negative = farther (camera looks down -z)
+    uint bits = floatBitsToUint(depth);
+    bits = (bits & 0x80000000u) != 0u ? ~bits : (bits | 0x80000000u); // sortable uint: ascending = float ascending
+    keys[i] = bits;
+    idx[i] = i; // identity into region [0, n) of the 2n-entry index buffer: the sort's first source
+}

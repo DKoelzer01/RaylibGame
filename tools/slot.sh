@@ -63,9 +63,14 @@ parse() { # minutes [quiet] what...
   [ "$1" = quiet ] && { mode=quiet; shift; }
   what="$*"
   [[ "$mins" =~ ^[0-9]+$ ]] || { echo "slot: minutes must be a number" >&2; exit 2; }
-  # 15 min at most (the test-batch limit), except the user's playtest hold (SLOT_NAME=playtest, set by the coordinator)
-  # and a full regression (SLOT_NAME=regression).
-  case "$me" in playtest|regression) ;; *) [ "$mins" -le 15 ] || { echo "slot: 15 minutes at most (the test-batch limit); split longer work" >&2; exit 2; } ;; esac
+  # 15 min at most (the test-batch limit), except the user's playtest hold (SLOT_NAME=playtest, set by the coordinator),
+  # a full regression (SLOT_NAME=regression) and the AI playtester's nightly run (SLOT_NAME=playtester, started by
+  # tools/playtest.sh, up to 180 min, #3086).
+  case "$me" in
+    playtester) [ "$mins" -le 180 ] || { echo "slot: playtester holds are 180 minutes at most (#3086)" >&2; exit 2; } ;;
+    playtest|regression) ;;
+    *) [ "$mins" -le 15 ] || { echo "slot: 15 minutes at most (the test-batch limit); split longer work" >&2; exit 2; } ;;
+  esac
 }
 
 write_hold() { echo "$me|$mode|$(( $(now) + mins*60 ))|${what//|//}|$sid" > "$LOCK"; }

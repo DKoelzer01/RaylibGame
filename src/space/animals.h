@@ -24,6 +24,7 @@
 
 class Scene;
 class Planetoid;
+class PlanetField;
 
 void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled);
 void Animals_Draw3D(Scene& world);
@@ -99,6 +100,10 @@ bool Animals_LoadLine(const char* tok, FILE* f);
 // Tests.
 int Animals_Count();
 void Animals_PathStats(int& plans, int& found, double& avgMs, double& worstMs); // route planning (#253): counts and cost
+// (#3776) The A* search of animals.cpp, exported for the settler schedule.
+void Animals_PathBegin(const Planetoid& body, const PlanetField& pf, Vector3 from, Vector3 goal, float height, float reachUp, float reachDown, int owner, long long frame);
+bool Animals_PathStep(std::vector<Vector3>& out, long long frame);
+int Animals_PathPlanCount(); // searches started so far (tests)
 uint64_t Animals_NetId(int index);                              // its stable id (netid.h, #317)
 int Animals_SimulatedCount();                                   // simulated in the last update: near an interest centre (#318)
 int Animals_SimulatedNear(const Planetoid& body, Vector3 local, float range); // of those, within range of a body-local point
@@ -124,11 +129,17 @@ float Animals_HitDistance(int index, Vector3 from, double window);
 bool Animals_FrontHit(int index, Vector3 from); // (#3433) attacker at body-local 'from' is within the creature's front arc; false: no such animal
 float Animals_RewindDistance(const std::vector<std::pair<double, Vector3>>& trail, Vector3 current, Vector3 from, double now, double window); // (the rule; tests)
 bool Animals_Hit(int index, float damage);                     // true if it fell
+// (#3340 diagnostics) on: log each hit on a hornhide (stderr and a kept list); the count is of Animals_Hit and Animals_HitNetEvent calls. No behaviour change.
+void Animals_HitTrace(bool on);
+int Animals_HitTraceCount();
+const std::string& Animals_HitTraceLog();
 // (#1215) A typed hit (damage.h): through the species' resistances, with its status effect; true if it fell. dealtOut: the damage.
 bool Animals_HitEvent(int index, const struct DamageEvent& e, float* dealtOut = nullptr);
 const struct StatusState* Animals_Status(int index);         // (#1215 tests) its status effects (nullptr: no such animal)
 const struct PoiseState* Animals_Poise(int index);           // (#1217 tests) its poise and stagger (nullptr: no such animal)
 bool Animals_StaggerNet(uint64_t netId, float seconds); // (#3433) the host staggers a creature by netId (a joined player's parry); false: no such animal
+void Animals_BumpCaution(Scene& world, uint64_t netId, float seconds); // (#3799) a forbidden cast nearby: the creature's flee timer rises to at least `seconds`; no-op for an unknown netId (no new fields, no save change)
+float Animals_FleeTimerOf(uint64_t netId); // (#3799 tests) its flee timer in s; -1: no such animal
 bool Animals_Feed(int index);                                  // with the player's food for it
 int Animals_YoungCount();
 double Animals_LastUpdateMs();

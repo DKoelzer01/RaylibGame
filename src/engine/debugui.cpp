@@ -10,6 +10,10 @@
 
 #include <cmath>
 
+// (#1020) Music_Status() is game side (src/space/music.h) and engine has no include path to src/space, so the
+// debug panel declares it here; the game objects and the engine are linked with a rescan.
+const char* Music_Status();
+
 namespace {
     bool open = false;
     float frameTimes[240] = {};
@@ -124,6 +128,7 @@ void DebugUI_Draw(Scene& world) {
                 Audio_EmitterStats(ec, ev);
                 ImGui::Text("Emitters %d (%d with a voice)", ec, ev);
                 ImGui::TextUnformatted(Audio_SpatialBackend()); // (#1292)
+                ImGui::TextUnformatted(Music_Status()); // (#1020, #1245) the piece playing, when the next may start, the danger level
                 static int testHum = -1, testWind = -1;
                 ImGui::SameLine();
                 if (ImGui::Button(testHum < 0 ? "Hum 8 m ahead" : "Hum off")) {

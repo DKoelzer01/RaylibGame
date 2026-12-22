@@ -15,15 +15,15 @@ fluid/spring               # [Water, until 2026-12-18] #1910 "moving water" fail
 fluid/slope-drain          # [Water, until 2026-12-17] #3590 fails the same two checks on every nightly since 2026-11-29 (3/20 pass; was #2018, closed); 222 s
 frames/long-fall           # [Water, until 2026-12-18] #2038 the 100 m equator drop barely falls in some runs (16/20 pass); 202 s
 frames/long-fall-pose      # [Water, until 2026-12-18] #2038 the same drop, pose variant (18/20 pass)
-light/torch-room           # [L&G, until 2026-12-12] #1829 1 of 9 checks fails in ~30% of runs (14/20 pass)
-build/tile-walk-planet     # [Progression, until 2026-12-12] #1999 the build step passes its 20 s sim deadline in ~20% of runs (16/20 pass); 101 s
+light/torch-room           # [L&G, until 2026-12-28] #1829 1 of 9 checks fails in ~30% of runs (14/20 pass)
+build/tile-walk-planet     # [Progression, until 2026-12-28] #1999 the build step passes its 20 s sim deadline in ~20% of runs (16/20 pass); 101 s
 net/late-join-lag          # [Tools, until 2026-12-18] #1972 the sim runs ahead of the wall-clock join (14/20 pass)
 render/picture-sanity      # [L&G, until 2026-12-24] #3519 TIMEOUT on the server GPU every run (0/4): the world never goes idle; 960 s
 render/picture-sanity-night # [L&G, until 2026-12-24] #3519 TIMEOUT on the server GPU every run (0/3); 960 s
 light/flare-cave           # [L&G, until 2026-12-24] #3519 TIMEOUT waiting for an idle world (9/20 pass); 600 s
 render/taa-resolve         # [L&G, until 2026-12-24] #3519 the "converged" checks fail on the server GPU (0/1); 580 s
-fluid/luna-pour            # [UI/UX, until 2026-12-12] #2119 a "waiting for an idle world" deadline on a busy runner (16/19 pass); ~720 s a run
-space/luna-walk            # [Space, until 2026-12-12] #2000 the player leaves Luna on a jump (the 'jump' step's deadline); ~244 s a run
+fluid/luna-pour            # [UI/UX, until 2026-12-28] #2119 a "waiting for an idle world" deadline on a busy runner (16/19 pass); ~720 s a run
+creatures/arena-sentinel   # [Coordinator, until 2026-12-28] #4303 "darts shot in 9 s" 1/10 on the hosted null-GL shards (thin-margin count check, 18/20 self-hosted)
 
 # Over 100 s (the rest of the 22: 4,121 s of the 6,718 s total; the quarantined ones above are among them)
 frames/still               # 608
@@ -31,6 +31,7 @@ render/taa-jitter          # 585 (server GPU, run 48525408045; #3408 runs drawin
 render/taa-off             # 163 (server GPU, run 48525408045)
 caves/islands              # 357
 fluid/flow                 # 346
+ui/hud-widget-toggles   # 195
 ui/map-live                # 185
 caves/cavern-view         # 176
 frames/net-correction      # 167
@@ -45,6 +46,7 @@ audio/directions           # 119
 world/locate               # 112
 world/surface-views        # ~600 (16 camera sites; a capture set for this PC, #2522)
 world/swamp-views          # three far camera sites; a capture set for this PC (#2524)
+space/luna-walk            # ~244 (recent runs 64-494 s; #2000)
 # (#2724, #2725) staging run 46467943109: the batch step hit its 60 min cap; these six took 1,601 s of it
 caves/connector-view       # 432
 caves/walk-to-mantle       # 397

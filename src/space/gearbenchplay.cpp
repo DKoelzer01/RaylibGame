@@ -107,7 +107,8 @@ void GearBenchPlay_Do(Scene& world, int op, const std::string& item, const std::
 
 // (#3353) The gear bench section of the Crafting tab: the shards held, then each gear copy in the bag. A copy above Common
 // offers Salvage (what it yields), Reroll (a new roll of its affixes), Raise (one rarity up, while the rarity below Ancient
-// is priced) and Transfer (its affixes onto a plain copy of the same kind and the same or a higher tier, the copy used up); a plain one
+// is priced), the Ancient reforge (#3329: a tier 6 or higher Mythic copy, paid in Ancient essence) and Transfer (its affixes
+// onto a plain copy of the same kind and the same or a higher tier, the copy used up); a plain one
 // lists the affixes it may take with their tier range and the shard cost, or takes the selected copy's affixes.
 // Shown near an anvil, or when the bag holds something to salvage (then it says to go to one). The buttons ask the bench
 // (GearBenchPlay_Do): the local inventory offline, the server when joined. `Row` copies the record before the click, because
@@ -119,6 +120,15 @@ void GearBenchPlay_SelectTransferSource(const std::string& item, const std::stri
 static bool SocketAtCap(const std::string& cls, const std::string& data) { return Composed_Stats(cls, data).sockets >= GearBench_SocketCap(Gear_RarityOf(data)); }
 // Its text: the shard cost of one socket, or the refusal.
 static std::string SocketLabel(const std::string& cls, const std::string& data) { return SocketAtCap(cls, data) ? "Socket: at the cap for " + std::string(Gear_RarityName(Gear_RarityOf(data))) : "Socket (" + std::to_string(GearBench_SocketCost(Gear_RarityOf(data))) + " shards)"; }
+
+// (#3329) Why the Ancient reforge line is disabled for one copy: "" when offered (tier gate passed, bag holds the
+// essence the `raise | 5` row prices), else the reason GearBench_Raise refuses with.
+static std::string AncientRaiseReason(const std::string& cls, const std::string& data, int essenceHeld) {
+    if (Gear_TierOf(cls, data) < 6) return "Ancient reforge needs a tier 6 or higher item"; // the gate GearBench_Raise applies
+    const int cost = GearBench_RaiseCost(5);
+    if (cost < 1 || essenceHeld < cost) return "Ancient needs Ancient essence";
+    return "";
+}
 
 void GearBenchPlay_DrawUI(Scene& world) {
     const double dist = GearBenchPlay_AnvilDistance(world);
@@ -189,8 +199,21 @@ void GearBenchPlay_DrawUI(Scene& world) {
                     if (raiseGo) act = { 4, row, "" };
                 }
             } else if (rarity == 4) {
-                // Mythic stops here: the step above is priced in a currency the bench does not spend.
-                ImGui::TextDisabled("    Ancient needs Ancient essence");
+                // (#3329) The Ancient reforge: a tier 6 or higher Mythic copy, paid in Ancient essence; cost < 1 (no row
+                // prices it) keeps the disabled hint, 0 cost = not offered.
+                const int cost = GearBench_RaiseCost(5);
+                if (cost < 1) { ImGui::TextDisabled("    Ancient needs Ancient essence"); }
+                else {
+                    const int essence = inventory.count("ancient_essence");
+                    const std::string reason = AncientRaiseReason(row.id, row.data, essence);
+                    ImGui::BeginDisabled(!near || !reason.empty());
+                    const bool ancientGo = ImGui::SmallButton("Reforge to Ancient");
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    if (reason.empty()) ImGui::TextDisabled("    %d Ancient essence%s: reforge to Ancient (tier 6 or higher)", cost, cost == 1 ? "" : "s");
+                    else ImGui::TextDisabled("    %s", reason.c_str());
+                    if (ancientGo) act = { 4, row, "" };
+                }
             }
             // Transfer: the copy pays shards of its own rarity and is used up; the destination is picked among the plain copies.
             const int tc = GearBench_TransferCost(rarity);
@@ -435,6 +458,59 @@ TEST(GearBenchPlay, ReforgeNeedsAnvilAndShards) {
     r = GearBenchPlay_Apply(inv, 4, "weapon_sword", copy, "", 2.0, 5);
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(inv.grid()[cell].data, copy);
+}
+
+TEST(GearBenchPlay, AncientRaiseOffered) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    UnitTest::EnsureItemDB();
+
+    Inventory inv;
+    const std::string copy = Gear_RollForTest("weapon_sword", Composed_MakeData("titanium"), 4, 7);
+    ASSERT_GE(Gear_TierOf("weapon_sword", copy), 6);
+    const int cell = inv.addInstance("weapon_sword", copy);
+    ASSERT_GE(cell, 0);
+    inv.add("ancient_essence", 1);
+
+    EXPECT_EQ(AncientRaiseReason("weapon_sword", copy, 1), "");
+    const GearBenchResult r = GearBenchPlay_Apply(inv, 4, "weapon_sword", copy, "", 2.0, 5);
+    ASSERT_TRUE(r.ok) << r.error.c_str();
+    EXPECT_EQ(Gear_RarityOf(inv.grid()[cell].data), 5);
+    EXPECT_EQ(inv.count("ancient_essence"), 0);
+}
+
+TEST(GearBenchPlay, AncientRaiseGated) {
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Gear_Load());
+    ASSERT_TRUE(GearBench_Load());
+    UnitTest::EnsureItemDB();
+
+    // (a) the essence in hand, but the copy is too low a tier to reforge: refused, nothing spent
+    Inventory inv;
+    const std::string bronze = Gear_RollForTest("weapon_sword", Composed_MakeData("bronze"), 4, 7);
+    ASSERT_LT(Gear_TierOf("weapon_sword", bronze), 6);
+    const int bronzeCell = inv.addInstance("weapon_sword", bronze);
+    ASSERT_GE(bronzeCell, 0);
+    inv.add("ancient_essence", 2);
+    EXPECT_EQ(AncientRaiseReason("weapon_sword", bronze, 2), "Ancient reforge needs a tier 6 or higher item");
+    GearBenchResult r = GearBenchPlay_Apply(inv, 4, "weapon_sword", bronze, "", 2.0, 5);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "Ancient reforge needs a tier 6 or higher item");
+    EXPECT_EQ(inv.grid()[bronzeCell].data, bronze);
+    EXPECT_EQ(inv.count("ancient_essence"), 2);
+
+    // (b) the tier gate passed, but the bag holds no Ancient essence: refused, nothing spent
+    Inventory inv2;
+    const std::string copy = Gear_RollForTest("weapon_sword", Composed_MakeData("titanium"), 4, 7);
+    const int cell = inv2.addInstance("weapon_sword", copy);
+    ASSERT_GE(cell, 0);
+    EXPECT_EQ(AncientRaiseReason("weapon_sword", copy, 0), "Ancient needs Ancient essence");
+    r = GearBenchPlay_Apply(inv2, 4, "weapon_sword", copy, "", 2.0, 5);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.error, "Ancient needs Ancient essence");
+    EXPECT_EQ(inv2.grid()[cell].data, copy);
+    EXPECT_EQ(inv2.count("ancient_essence"), 0);
 }
 
 TEST(GearBenchPlay, UnknownItemOrAction) {

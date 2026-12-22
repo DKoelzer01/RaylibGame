@@ -150,6 +150,34 @@ class TestTokDiff(unittest.TestCase):
             self.assertEqual(report["skipped_examples"], ["back\\slash", "cr\rhere"])
             self.assertIn("skipped 2", proc.stderr)
 
+    def test_new_tokenizers_fails_with_pin_message(self):
+        # #4680: tokenizers 1.0 has no Tokenizer.encode; load_tokenizer must fail naming the fix.
+        import types
+        class FakeTok:
+            @staticmethod
+            def from_file(path):
+                return FakeTok()
+        fake = types.ModuleType("tokenizers")
+        fake.Tokenizer = FakeTok
+        fake.__version__ = "1.0.0"
+        saved = sys.modules.get("tokenizers")
+        sys.modules["tokenizers"] = fake
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            f.write("{}\n")
+            path = f.name
+        try:
+            with self.assertRaises(SystemExit) as ctx:
+                tokdiff.load_tokenizer(path)
+            msg = str(ctx.exception)
+            self.assertIn("tokenizers<0.23", msg)
+            self.assertIn("1.0.0", msg)
+        finally:
+            os.unlink(path)
+            if saved is None:
+                del sys.modules["tokenizers"]
+            else:
+                sys.modules["tokenizers"] = saved
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -64,3 +64,7 @@ node | a11 | arcane | a10 | do arcane_ritual 1 | Complete a ritual | -
 node | a12 | arcane | a2  | get wand 1          | Craft a wand (the Spellcraft page teaches the recipe) | -
 node | a13 | arcane | a12 | do spell_cast 1    | Cast your wand's starter spell | -
 node | a14 | arcane | a13 | do spell_inscribe 1 | Write a spell of your own in the Spells tab and inscribe it | -
+node | a15 | arcane | a2 | do arcane_transmute 20 | Transmute 20 items by hand at a Transmutation Circle | -
+# #1614 s1 (GUESS): exploration shortcuts into the component ladder - one pre-made assembly per late explorer milestone.
+node | e6 | explorer | e5 | do explored 250 | Explore 250 map tiles | lv_motor 1
+node | e7 | explorer | e6 | do explored 500 | Explore 500 map tiles | mv_motor 1

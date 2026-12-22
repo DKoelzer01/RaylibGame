@@ -29,6 +29,7 @@ struct Recipe {
     std::string output;
     int outputCount = 1;
     std::vector<std::pair<std::string, int>> inputs;
+    std::string variant; // (#1614) a blueprint variant: the blueprint item id (3rd token of the recipes.txt output); empty = the base recipe
     bool formShape = false; // (#1614) made by the form table (forms.txt): a component shape, raw material to disassembly
 };
 
@@ -55,6 +56,11 @@ private:
 extern ItemDB itemDB;
 
 extern int (*gFoodShelfDays)(const std::string& id); // (#3802) shelf days of food id, 0 = not food; survival.cpp assigns it at static init
+// (#3802) Ward hook: scales how fast tracked food stacks spoil. Return 1.0 = normal, 0.0 = stopped,
+// between = slower. nullptr = no ward (normal). The stasis ward (#2409) and the tidy-and-keep ward
+// (#3798) - not built yet - will assign it; Inventory::spoil and the chest food aging in factory.cpp
+// consult it.
+extern double (*gSpoilRateScale)();
 
 // What mining a voxel material yields.
 // `soil`: a living world (a planet, not a moon or an asteroid): its regolith is dirt.

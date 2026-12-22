@@ -120,6 +120,8 @@ namespace {
             if (pc.version != plot.version) {
                 pc.version = plot.version;
                 pc.spots.clear();
+                const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
+                const double probeScan0 = probeOn ? GetTime() : 0.0; // (#3564)
                 for (size_t i = 0; i < plot.parts.size(); ++i) {
                     const Part& part = plot.parts[i];
                     if (part.type == PartType::Count || !MachineSound_Hum(part.type)) continue;
@@ -129,6 +131,7 @@ namespace {
                     if (!cells.empty()) c = Vector3Scale(c, kCellSize / (float)cells.size());
                     pc.spots.push_back({ (int)i, part.type, c });
                 }
+                if (probeOn) Profiler_Sample("probe:machinesounds scan", (GetTime() - probeScan0) * 1000.0); // (#3564)
             }
             if (pc.spots.empty()) continue;
             const std::vector<int> stalled = Factory::StalledParts(p.id, plot.id);

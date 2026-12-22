@@ -32,6 +32,7 @@ conveyor        | Conveyor        | 999 |  60, 62, 66 | Moves items between mach
 # (#3812) tube: GUESS - stack and colour mirror conveyor; the tube conduit item (docs/notes/plans/tubes-build-steps.md step 2).
 tube | Tube | 999 | 150,150,160 | Moves item packets between machines (build part).
 cable           | Copper cable    | 999 | 184,110, 60 | Carries power between machines (build part).
+copper_cable | Copper cable | 999 | 184,110, 60 | Drawn copper cable: the wire-drawing product; the build part that carries power is cable.
 pipe            | Water pipe      | 999 |  96,116,140 | Carries water from a water pump to outlets (build part: join them face to face).
 water_outlet    | Water outlet    | 999 |  60,120,190 | Pours out the water a pump sends down its pipes (build part).
 campfire        | Campfire        |  20 | 200, 90, 40 | Burns logs and planks: bakes charcoal, fires clay.
@@ -56,6 +57,7 @@ fuel_tank       | Fuel tank       |  10 | 220,222,226 | Holds 1.5 t of rocket fu
 cockpit         | Cockpit         |   4 |  60,120,170 | Pressurised seat; a plot with one is a rocket. E to board.
 guidance_computer | Guidance computer | 4 | 40,140,90 | Steers a rocket (reaction wheels).
 landing_leg     | Landing leg     |  20 | 150,150,150 | Softens touchdowns.
+launch_pad       | Launch pad      | block | 120,122,130 | A launch pad: the rocket stands on it (#4326).
 rocket_fuel     | Rocket fuel     | 200 | 200, 80, 40 | 100 kg of fuel. Look at a rocket and press I to load it.
 # Milestone 8: ore processing, MV, HV
 ore_washer      | Ore washer      |  20 |  70,120,170 | Washes 3 crushed ore with water into 4 purified ore (the MV ore chain: twice the ingots, with a centrifuge).
@@ -74,6 +76,7 @@ mv_hull         | MV machine hull |  20 | 150,155,165 | Steel and copper casing 
 hv_hull         | HV machine hull |  20 | 175,185,200 | Aluminium and steel casing for HV machines.
 good_circuit    | Good circuit    | 200 |  60,170, 90 | MV circuit: a basic circuit on polyethylene.
 advanced_circuit | Advanced circuit | 200 | 60,200,140 | HV circuit: gold contacts on aluminium.
+overclocker | Overclocker | 200 | 240,180, 60 | Efficiency component of the overclocking research: a tuned circuit stack; its machine effect is not implemented yet.
 hydrogen        | Hydrogen cell   | 200 | 200,220,255 | From electrolysis.
 oxygen          | Oxygen cell     | 200 | 140,200,255 | From electrolysis.
 polyethylene    | Polyethylene    | 200 | 230,230,230 | Plastic sheet.
@@ -84,6 +87,7 @@ stone_pickaxe    | Stone pickaxe    | tool | 140,135,130 | Mines stone, ice and 
 stone_shovel     | Stone shovel     | tool | 150,130,110 | Digs dirt, sand, gravel and snow faster and wider than bare hands.
 stone_axe        | Stone axe        | tool | 150,120,100 | Fells trees in half the swings.
 wooden_shield    | Wooden shield    | tool | 160,115, 70 | Put it in the off-hand cell (inventory) and hold RMB to block: stops three quarters of a hit from the front, for stamina.
+steel_shield | Steel shield | tool | 125,128,140 | Forged steel shield: put it in the off-hand cell and hold RMB to block, like the wooden shield.
 # (#1220) Armour pieces (composed classes): a plate, a lining and fittings in its parts; the stats come from armour_materials.txt.
 armour_head      | Armour helm      | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Plate, lining and fittings in its parts; the anvil sets its quality.
 armour_chest     | Armour cuirass   | tool | 150,110,70 | Armour: wear it over the suit (Inventory, You panel). Plate, lining and fittings in its parts; the anvil sets its quality.
@@ -175,6 +179,8 @@ farmland         | Farmland         | block | 86,60,38    | Old tilled-soil bloc
 grain_seeds      | Grain seeds      |   999 | 200,180,110 | Plant on farmland. From bushes and harvests.
 root_seeds       | Root seeds       |   999 | 160,110,70  | Plant on farmland. From bushes and harvests.
 flax_seeds       | Flax seeds       |   999 | 110,140,180 | Plant on farmland for fibre. From bushes and harvests.
+# Tree planting (#4325): one sapling per felled wild tree; the species is rolled at planting, not carried.
+sapling         | Sapling           |   999 |  90,150, 70 | Plant on soil to grow a tree. From felled wild trees.
 grain            | Grain            |   999 | 214,190,90  | Grind into flour (Tab).
 flour            | Flour            |   999 | 235,230,215 | Bake into bread in a campfire.
 bread            | Bread            |   999 | 200,150,80  | Food: 25.
@@ -213,6 +219,10 @@ seat | Seat | block | 158,112,66 | A seat: two seats around a table outvote the 
 shrine           | Shrine           |    5 | 176,170,200 | Place it and stand within 16 m: burden symptoms pause there, and each night spent in its ward removes 10 burden. (Magic: RAYLIBGAME_MAGIC)
 hatch            | Hatch            | block | 150,156,164 | A station door, 1 m square. Place it in a wall opening; right-click to open or shut it. Shut, it holds the room's air; open, you walk through and the air goes with you.
 airlock          | Airlock          | block | 196,150,70  | A station door with an interlock: it will not open while another airlock within 3 m is open. Put two 1 m apart and you cannot open both at once.
+station_habitat | Station habitat | block | 170,178,188 | A station module: a sealed 1 m cube of habitat space.
+station_storage | Station storage | block | 165,125,75 | A station module: a sealed 1 m cube of cargo space.
+station_power | Station power | block | 210,180,60 | A station module: a sealed 1 m cube of power equipment.
+docking_port | Docking port | block | 150,165,185 | A docking port: the one-cell interface a station docks through.
 piston | Piston | block | 150,152,160 | A steel piston; will extend a body with rotation power.
 ladder           | Ladder           | block | 160,115,70  | Place it against a wall or down a shaft: walk into it and hold W to climb, S to climb down, Space to push off.
 claim_banner          | Claim banner          | 5 | 190, 70, 60 | Place it (multiplayer) to claim the land 100 m across for your team: other teams can't build, dig or open anything there. Break it to unclaim.
@@ -239,6 +249,7 @@ gas_sensor         | Gas sensor         |  tool | 170,220,120 | Suit module: war
 servo_legs         | Servo legs         |  tool | 150,150,170 | Suit module: +20% walk speed, safer landings.
 grip_boots         | Grip boots         |  tool | 110,90,70   | Suit module: walk up steeper ground.
 food_pouch         | Food pouch         |  tool | 160,120,80  | Suit module: hunger 25% slower.
+pressure_seal_module | Pressure seal module | tool | 210,200,225 | Suit module: rated for vacuum (no vacuum damage).
 # Hoes (plan 2, milestone 14): till soil into farmland (RMB, a brush where you aim; #1085); iron and better till a wide patch at once.
 stone_hoe          | Stone hoe          |  tool | 150,140,120 | Tills soil into farmland where you aim (RMB).
 iron_hoe           | Iron hoe           |  tool | 175,165,155 | Tills a wide patch of farmland at once (RMB).
@@ -271,6 +282,16 @@ basalt_brick       | Basalt brick      |   999 | 62,62,68    | Dressed basalt (2
 sandstone_brick    | Sandstone brick   |   999 | 212,182,132 | Dressed sandstone (2 sandstone). Build any shape with it.
 limestone_brick    | Limestone brick   |   999 | 206,202,186 | Dressed limestone (2 limestone). Build any shape with it.
 marble_brick       | Marble brick      |   999 | 236,234,230 | Dressed marble (2 marble). Build any shape with it.
+# (#3244 E5) Nine more building materials, appended.
+slate | Slate | 999 | 88,94,104 | Dark blue-grey split stone. Build any shape with it.
+thatch | Thatch | 999 | 214,186,110 | Dried plant fibre: a roofing thatch. Build any shape with it.
+mossy_stone_brick | Mossy stone brick | 999 | 118,130,108 | A stone brick grown over with moss. Build any shape with it.
+rusted_iron_plate | Rusted iron plate | 999 | 150,92,60 | Weathered iron plate. Build any shape with it.
+vines | Vines | 999 | 62,104,54 | Climbing plants, cut in lengths. Build any shape with them.
+brass | Brass | 999 | 206,168,84 | Warm gold-toned alloy plate. Build any shape with it.
+composite_panel | Composite panel | 999 | 226,224,216 | Layered iron and glass panel. Build any shape with it.
+glow_crystal | Glow crystal | 999 | 110,220,230 | A crystal that holds a soft light. Build any shape with it.
+cracked_marble | Cracked marble | 999 | 210,208,204 | Fractured marble, still pale. Build any shape with it.
 # Decoration (plan 3, M22): gems from rock, dyes from plants and minerals, and what they make.
 quartz             | Quartz             |   999 | 240,236,244 | A clear crystal from pegmatite dikes and crystal-lined vugs. Glass and lamps; polish into quartz blocks.
 amethyst           | Amethyst           |   999 | 150,100,200 | A violet gem lining vugs in limestone, sandstone and basalt. Polish into amethyst blocks; a purple dye.
@@ -319,12 +340,19 @@ fusion_reactor     | Fusion reactor     |    20 | 230,120,255 | IV generator (81
 mass_driver        | Mass driver        |    20 | 160,170,190 | IV: fires cargo capsules to orbit along a magnetic rail.
 cargo_capsule      | Cargo capsule      |   999 | 200,200,210 | Packed cargo for the mass driver.
 launched_capsule   | Orbital delivery   |   999 | 255,220,120 | A cargo capsule the mass driver put in orbit.
+# The Belt (#1279).
+cobalt_ore    | Cobalt ore    | 999 | 70,100,190  | Deep-blue ore of the Belt's big rocks.
+cobalt_ingot  | Cobalt ingot  | 999 | 90,130,210  | Bright cobalt metal cast from the ore.
+rock_tug      | Rock tug      | 1   | 160,170,185 | Grapples a loose boulder and pulls it where you need it.
 # Biome resources (Plan 5 B)
 crude_oil        | Crude oil        | 200 | 34, 26, 20  | From oil seeps in warm lands (scoop the black pools with a bucket). A refinery makes rocket fuel of it; a chemical reactor, plastic.
 cactus           | Cactus           | 999 | 92,140, 72  | From desert and badlands scrub. Chewy and watery (edible); splits into fibre.
 rubber           | Rubber           | 200 | 66, 58, 46  | Latex from jungle trees, set. A chemical reactor makes plastic of it.
 peat             | Peat             | 999 | 72, 52, 36  | Dug from swamp ground. Burns slowly in campfires, kilns, boilers and generators.
 ancient_relic    | Ancient relic    | 20  | 196,168, 92 | A carved idol from the deepest room of a dungeon. Found nowhere else.
+# (#3859) gate repair pieces (gate_relics.txt, #3804): rare loot; kind 20 mirrors ancient_relic; names/colours GUESS.
+relic_shard | Relic shard | 20 | 205,185,120 | A fragment of an ancient idol's carving, pried from a ruin cache.
+relic_dust | Relic dust | 20 | 220,205,160 | Ground relic dust sifted from digging and hunting caches in remote places.
 dungeon_key      | Dungeon key      | 20  | 214,184, 72 | Opens the locked vault door of a dungeon, once. Lies in a chest on the floor above the vault.
 # Research (#1193, #1030): packs (labs turn them into research for the team's queue; hand-crafted slowly, the assembler
 # comes later), the labs, and the labs' research units (counted by the game, never carried).
@@ -341,6 +369,61 @@ research_t4     | Research (tier 4)   | 999 | 200,200,220 | A lab's research uni
 research_t5     | Research (tier 5)   | 999 | 200,200,220 | A lab's research unit (counted for your team's queue).
 research_t6     | Research (tier 6)   | 999 | 200,200,220 | A lab's research unit (counted for your team's queue).
 research_t7     | Research (tier 7)   | 999 | 200,200,220 | A lab's research unit (counted for your team's queue).
+# (#1614) Research notes: one per node of research.txt; reading one (Use) grants research units toward that node
+# (Research_GrantNote's caps: notes never finish a node). No source yet: they arrive with loot and caches.
+steam_power_note | Note: Boiler and steam engine | 999 | 214,196,160 | A researcher's notes on Boiler and steam engine: read them (Use) to add research units toward that node. Notes never finish a node.
+steelmaking_note | Note: Coke oven and blast furnace | 999 | 214,196,160 | A researcher's notes on Coke oven and blast furnace: read them (Use) to add research units toward that node. Notes never finish a node.
+wire_drawing_note | Note: Wire drawing | 999 | 214,196,160 | A researcher's notes on Wire drawing: read them (Use) to add research units toward that node. Notes never finish a node.
+vacuum_tube_note | Note: Vacuum tube | 999 | 214,196,160 | A researcher's notes on Vacuum tube: read them (Use) to add research units toward that node. Notes never finish a node.
+electricity_note | Note: Electricity (the dynamo) | 999 | 214,196,160 | A researcher's notes on Electricity (the dynamo): read them (Use) to add research units toward that node. Notes never finish a node.
+gunpowder_note | Note: Gunpowder and muskets | 999 | 214,196,160 | A researcher's notes on Gunpowder and muskets: read them (Use) to add research units toward that node. Notes never finish a node.
+blasting_powder_note | Note: Black-powder blasting charge | 999 | 214,196,160 | A researcher's notes on Black-powder blasting charge: read them (Use) to add research units toward that node. Notes never finish a node.
+chutes_note | Note: Chutes and mechanical sorting | 999 | 214,196,160 | A researcher's notes on Chutes and mechanical sorting: read them (Use) to add research units toward that node. Notes never finish a node.
+steam_assembler_note | Note: The steam assembler | 999 | 214,196,160 | A researcher's notes on The steam assembler: read them (Use) to add research units toward that node. Notes never finish a node.
+resonance_tuning_note | Note: Resonance tuning | 999 | 214,196,160 | A researcher's notes on Resonance tuning: read them (Use) to add research units toward that node. Notes never finish a node.
+steel_armour_note | Note: Steel armour and shields | 999 | 214,196,160 | A researcher's notes on Steel armour and shields: read them (Use) to add research units toward that node. Notes never finish a node.
+basic_circuits_note | Note: Basic circuits | 999 | 214,196,160 | A researcher's notes on Basic circuits: read them (Use) to add research units toward that node. Notes never finish a node.
+electric_furnace_note | Note: Electric furnace | 999 | 214,196,160 | A researcher's notes on Electric furnace: read them (Use) to add research units toward that node. Notes never finish a node.
+lv_power_note | Note: LV hull and generator | 999 | 214,196,160 | A researcher's notes on LV hull and generator: read them (Use) to add research units toward that node. Notes never finish a node.
+batteries_note | Note: Batteries | 999 | 214,196,160 | A researcher's notes on Batteries: read them (Use) to add research units toward that node. Notes never finish a node.
+basic_macerator_note | Note: Basic macerator x1.5 | 999 | 214,196,160 | A researcher's notes on Basic macerator x1.5: read them (Use) to add research units toward that node. Notes never finish a node.
+rifles_note | Note: Rifles and repeaters | 999 | 214,196,160 | A researcher's notes on Rifles and repeaters: read them (Use) to add research units toward that node. Notes never finish a node.
+dynamite_note | Note: Dynamite (~5 m) | 999 | 214,196,160 | A researcher's notes on Dynamite (~5 m): read them (Use) to add research units toward that node. Notes never finish a node.
+filters_note | Note: Filters and splitters | 999 | 214,196,160 | A researcher's notes on Filters and splitters: read them (Use) to add research units toward that node. Notes never finish a node.
+overclocking_1_note | Note: Overclocking I | 999 | 214,196,160 | A researcher's notes on Overclocking I: read them (Use) to add research units toward that node. Notes never finish a node.
+mana_dynamo_note | Note: Mana dynamo and scholar's ward | 999 | 214,196,160 | A researcher's notes on Mana dynamo and scholar's ward: read them (Use) to add research units toward that node. Notes never finish a node.
+sulfuric_acid_note | Note: Sulfuric acid | 999 | 214,196,160 | A researcher's notes on Sulfuric acid: read them (Use) to add research units toward that node. Notes never finish a node.
+acid_washing_note | Note: Acid ore washing | 999 | 214,196,160 | A researcher's notes on Acid ore washing: read them (Use) to add research units toward that node. Notes never finish a node.
+centrifuge_note | Note: Centrifuge (gold) | 999 | 214,196,160 | A researcher's notes on Centrifuge (gold): read them (Use) to add research units toward that node. Notes never finish a node.
+electrolysis_note | Note: Electrolysis | 999 | 214,196,160 | A researcher's notes on Electrolysis: read them (Use) to add research units toward that node. Notes never finish a node.
+aluminium_note | Note: Aluminium | 999 | 214,196,160 | A researcher's notes on Aluminium: read them (Use) to add research units toward that node. Notes never finish a node.
+mv_power_note | Note: MV transformer and batteries | 999 | 214,196,160 | A researcher's notes on MV transformer and batteries: read them (Use) to add research units toward that node. Notes never finish a node.
+energy_shield_note | Note: Energy shield module | 999 | 214,196,160 | A researcher's notes on Energy shield module: read them (Use) to add research units toward that node. Notes never finish a node.
+tnt_charge_note | Note: TNT quarry charge and detonator | 999 | 214,196,160 | A researcher's notes on TNT quarry charge and detonator: read them (Use) to add research units toward that node. Notes never finish a node.
+drones_note | Note: Drones | 999 | 214,196,160 | A researcher's notes on Drones: read them (Use) to add research units toward that node. Notes never finish a node.
+alchemy_note | Note: Alchemy and insight runes | 999 | 214,196,160 | A researcher's notes on Alchemy and insight runes: read them (Use) to add research units toward that node. Notes never finish a node.
+transmutation_chamber_note | Note: Transmutation chambers (LV and MV) | 999 | 214,196,160 | A researcher's notes on Transmutation chambers (LV and MV): read them (Use) to add research units toward that node. Notes never finish a node.
+lab_speed_1_note | Note: Lab speed I (a faster lab) | 999 | 214,196,160 | A researcher's notes on Lab speed I (a faster lab): read them (Use) to add research units toward that node. Notes never finish a node.
+advanced_circuits_note | Note: Good and advanced circuits | 999 | 214,196,160 | A researcher's notes on Good and advanced circuits: read them (Use) to add research units toward that node. Notes never finish a node.
+arc_furnace_note | Note: Arc furnace | 999 | 214,196,160 | A researcher's notes on Arc furnace: read them (Use) to add research units toward that node. Notes never finish a node.
+titanium_note | Note: Titanium | 999 | 214,196,160 | A researcher's notes on Titanium: read them (Use) to add research units toward that node. Notes never finish a node.
+titanium_alloy_note | Note: Titanium alloy | 999 | 214,196,160 | A researcher's notes on Titanium alloy: read them (Use) to add research units toward that node. Notes never finish a node.
+hv_power_note | Note: HV generator | 999 | 214,196,160 | A researcher's notes on HV generator: read them (Use) to add research units toward that node. Notes never finish a node.
+diving_gear_note | Note: Diving gear | 999 | 214,196,160 | A researcher's notes on Diving gear: read them (Use) to add research units toward that node. Notes never finish a node.
+titanium_armour_note | Note: Titanium armour | 999 | 214,196,160 | A researcher's notes on Titanium armour: read them (Use) to add research units toward that node. Notes never finish a node.
+overclocking_2_note | Note: Overclocking II | 999 | 214,196,160 | A researcher's notes on Overclocking II: read them (Use) to add research units toward that node. Notes never finish a node.
+sending_runes_note | Note: Sending runes | 999 | 214,196,160 | A researcher's notes on Sending runes: read them (Use) to add research units toward that node. Notes never finish a node.
+lab_speed_2_note | Note: Lab speed II (a faster lab) | 999 | 214,196,160 | A researcher's notes on Lab speed II (a faster lab): read them (Use) to add research units toward that node. Notes never finish a node.
+survey_scanner_note | Note: Long-range survey scanner | 999 | 214,196,160 | A researcher's notes on Long-range survey scanner: read them (Use) to add research units toward that node. Notes never finish a node.
+sounding_rocket_note | Note: Sounding rocket | 999 | 214,196,160 | A researcher's notes on Sounding rocket: read them (Use) to add research units toward that node. Notes never finish a node.
+rocket_engine_note | Note: Rocket engine | 999 | 214,196,160 | A researcher's notes on Rocket engine: read them (Use) to add research units toward that node. Notes never finish a node.
+rocket_fuel_note | Note: Fuel tanks and rocket fuel | 999 | 214,196,160 | A researcher's notes on Fuel tanks and rocket fuel: read them (Use) to add research units toward that node. Notes never finish a node.
+flight_computer_note | Note: Flight computer | 999 | 214,196,160 | A researcher's notes on Flight computer: read them (Use) to add research units toward that node. Notes never finish a node.
+life_support_note | Note: Cockpit and life support | 999 | 214,196,160 | A researcher's notes on Cockpit and life support: read them (Use) to add research units toward that node. Notes never finish a node.
+launch_pad_note | Note: Launch pad | 999 | 214,196,160 | A researcher's notes on Launch pad: read them (Use) to add research units toward that node. Notes never finish a node.
+solid_boosters_note | Note: Solid rocket boosters | 999 | 214,196,160 | A researcher's notes on Solid rocket boosters: read them (Use) to add research units toward that node. Notes never finish a node.
+telescope_upgrade_note | Note: Telescope upgrade | 999 | 214,196,160 | A researcher's notes on Telescope upgrade: read them (Use) to add research units toward that node. Notes never finish a node.
+pad_automation_note | Note: Pad automation | 999 | 214,196,160 | A researcher's notes on Pad automation: read them (Use) to add research units toward that node. Notes never finish a node.
 shaft            | Shaft            | 256 | 150,112, 70 | Mechanical power: carries rotation end to end along its axis. Lay a line of them from a crank to the machines.
 cogwheel         | Cogwheel         | 256 | 160,120, 76 | A shaft with a small cog: meshes with a cog beside it (turning the other way) and drives a large cogwheel set diagonally at half speed.
 large_cogwheel   | Large cogwheel   | 256 | 150,108, 66 | A big cog: driven diagonally by a small cogwheel, it turns at half the speed.
@@ -384,7 +467,11 @@ cinnabar_ore    | Cinnabar        | 999 | 170, 35, 35 | Bright red mercury ore n
 chromite_ore    | Chromite        | 999 |  50, 45, 42 | Chromium ore, deep in basalt. An arc furnace with coke reduces it to chromium, for hard steels.
 wolframite_ore  | Wolframite      | 999 |  70, 58, 50 | Tungsten ore in deep granite veins with tin. An arc furnace with coke makes tungsten, the hardest metal.
 gold_ore        | Native gold     | 999 | 230,190, 60 | Gold in quartz veins and copper porphyries. Smelts to gold in a kiln; for circuits and alchemy.
+# (#1473, placement #4308) The magic metals' ores.
+meteoric_iron_ore | Meteoric iron ore | 999 | 105, 89, 83 | Ore of meteoric iron, dark and banded like a meteorite's crust.
+mana_steel_ore    | Mana steel ore    | 999 | 84, 84, 100 | Ore steeped in ley-line mana; smelts to mana steel.
 sulfur      | Sulfur          | 999 | 220,200, 60 | Yellow, from the sulfide ores (galena, sphalerite, acanthite, pentlandite, cinnabar) in a centrifuge. For chemistry later.
+sulfuric_acid | Sulfuric acid | 200 | 210,190, 50 | Corrosive acid: sulfur, water and oxygen in a chemical reactor. Acid-washing research needs it.
 # (#1471) Dug from the seams and crusts of salt caverns under dry ground; no recipes yet.
 salt        | Salt            | 999 | 235,228,222 | White rock salt from the seams of salt caverns. For chemistry and preserving, later.
 nitre       | Nitre           | 999 | 205,205,188 | A pale powdery crust from dry cave walls. For chemistry and preserving, later.
@@ -432,6 +519,7 @@ shard_rare     | Rare shard     | 200 | 80,140,240  | Rarity shard salvaged from
 shard_epic     | Epic shard     | 200 | 170,90,220  | Rarity shard salvaged from an Epic item.
 shard_mythic   | Mythic shard   | 200 | 240,150,40  | Rarity shard salvaged from a Mythic item.
 shard_ancient  | Ancient shard  | 200 | 230,60,60   | Rarity shard salvaged from an Ancient item.
+ancient_essence | Ancient essence | 200 | 255,120,120 | Essence that reforges one Mythic copy of a tier 6 or higher item to Ancient at the gear bench (#3329). GUESS.
 # (#3790) Gear unlocked by research nodes: the rifle (T4 combat), the energy shield module (T5 combat),
 # the diving suit (T6 core, the seafloor survey) and the survey scanner (T6 exploration). GUESS: the colours.
 rifle | Rifle | tool | 120,110,95 | A T4 rifle from the rifles research: loud, long-range, heavy.
@@ -439,3 +527,17 @@ shield_module | Energy shield module | tool | 110,160,220 | A T5 defensive modul
 diving_suit | Diving suit | tool | 200,140,60 | A T6 pressure suit for the seafloor survey (diving gear research).
 survey_scanner | Survey scanner | tool | 140,190,150 | A T6 long-range scanner for the Survey net (survey scanner research).
 rot | Rot | 999 | 122, 100, 62 | Rotten leftovers. (#3802)
+# (#4235, #3797) Explosives: the five items behind the research unlocks. Colours, kinds, wording GUESS; no blast behaviour yet.
+gunpowder | Gunpowder | 999 | 60, 60, 62 | Black powder: sulfur, nitre and charcoal. Burns fast.
+blasting_charge | Blasting charge | 999 | 90, 80, 70 | Wrapped gunpowder for mining charges.
+dynamite | Dynamite | 999 | 170, 60, 50 | Sticks of blasting charge. Blasts a ~5 m crater.
+tnt_charge | TNT charge | 999 | 180, 90, 40 | A quarry charge: a big blast.
+detonator | Detonator | tool | 140, 140, 150 | Sets off nearby charges remotely.
+# (#1614, Q5) Blueprints: a permanent, team-wide recipe discount; one per assembly. Obtaining it once unlocks the cheaper recipe (recipe_unlocks.txt "get"); acquisition sources are a follow-up
+blueprint_lv_motor | LV motor blueprint | 1 | 90,140,200 | The plans for a leaner LV motor. Once your team has held it, the cheaper motor recipe stays known, even if the sheet is lost.
+blueprint_lv_hull | LV hull blueprint | 1 | 90,140,200 | The plans for a leaner LV machine hull. Once your team has held it, the cheaper hull recipe stays known, even if the sheet is lost.
+blueprint_lv_pump | LV pump blueprint | 1 | 90,140,200 | The plans for a leaner LV pump. Once your team has held it, the cheaper pump recipe stays known, even if the sheet is lost.
+blueprint_lv_heating_coil | LV heating coil blueprint | 1 | 90,140,200 | The plans for a leaner LV heating coil. Once your team has held it, the cheaper heating coil recipe stays known, even if the sheet is lost.
+# --- (#5043) steel and tungsten steel anvils: their forge quality caps are GUESS values (Forge_AnvilCap) ---
+steel_anvil          | Steel anvil          | 20  | 150,155,165 | A steel anvil: the forge's quality cap is higher than the bronze anvil's (a GUESS value). Works like the anvil: hold RMB to hammer.
+tungsten_steel_anvil | Tungsten steel anvil | 20  | 120,125,140 | A tungsten steel anvil: the highest forge quality cap (a GUESS value). Works like the anvil: hold RMB to hammer.

@@ -17,7 +17,7 @@ const char* GearBench_ShardId(int rarity);        // "shard_uncommon","shard_rar
 int GearBench_SalvageYield(int rarity, int tier); // 0 for rarity outside 1..5; tier clamped 0..7; lround(y0 + (y7-y0)*tier/7)
 int GearBench_AffixCost(int tier);                // Uncommon shards; same interpolation of the `affix` row
 int GearBench_RerollCost(int rarity);   // shards of `rarity` a reroll costs; 0 when rarity is outside 1..5 or has no row
-int GearBench_RaiseCost(int toRarity);  // shards of toRarity a raise to it costs; 0 when outside 2..4 or no row
+int GearBench_RaiseCost(int toRarity);  // shards of toRarity a raise to it costs; 0 when outside 2..5; raise to 5 costs ancient_essence (#3329)
 int GearBench_SocketCap(int rarity);  // NEW: sockets a copy of this rarity may hold; 0 outside 0..5
 int GearBench_SocketCost(int rarity); // NEW: shards for one socket; 0 when the table has no row
 int GearBench_TransferCost(int rarity);  // shards of rarity an affix transfer from a copy of that rarity costs; 0 when outside 1..5 or no row

@@ -2,6 +2,7 @@
 // LLM forward pass and generation (#3117). Plain C++17, no raylib, no threads.
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -76,7 +77,7 @@ bool Llm_ForwardRowsRef(const LlmModel& m, LlmPath path, const std::vector<LlmKv
                         std::vector<std::vector<float>>* logitsOut);
 int32_t Llm_Argmax(const float* v, size_t n);
 bool Llm_Generate(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, int32_t stopId, std::vector<int32_t>* out, LlmPool* pool = nullptr);
-// Masked decode: each step GMask_Compute limits Samp_Pick to grammar-legal tokens; eos (tok.eos) is only allowed when the grammar accepts. *finished = true when it stopped on eos (eos is not appended to out). maskMs (may be null) receives GMask_Compute's wall milliseconds per step. False on a forward error, a bad prompt, trie.vocab > m.vocab, or when no token is allowed. ad (may be null) is the loaded adapter whose LoRA delta is applied on every forward step.
-bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool = nullptr, const LlmAdapter* ad = nullptr);
+// Masked decode: each step GMask_Compute limits Samp_Pick to grammar-legal tokens; eos (tok.eos) is only allowed when the grammar accepts. *finished = true when it stopped on eos (eos is not appended to out). maskMs (may be null) receives GMask_Compute's wall milliseconds per step. False on a forward error, a bad prompt, trie.vocab > m.vocab, or when no token is allowed. ad (may be null) is the loaded adapter whose LoRA delta is applied on every forward step. prefix (may be null) is a shared KV cache of the leading prompt tokens built by Llm_KvPrefixBuild; the prompt argument then holds the tokens AFTER the prefix, generation resumes at prefix->len, and the call returns false when prefix->len + prompt.size() + maxNew exceeds min(m.ctx, 4096). onToken (may be null) is called with every generated token id after it is appended to out; it never changes the output. cancel (may be null) is checked per decode step and inside the batched prefill; when set the call returns false with *finished = false, and out keeps the tokens appended so far (out is empty only when the cancel is seen before the first token is produced).
+bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool = nullptr, const LlmAdapter* ad = nullptr, std::shared_ptr<const LlmKvPrefix> prefix = nullptr, const std::function<void(uint32_t)>* onToken = nullptr, const std::atomic<bool>* cancel = nullptr);
 // Same contract as Llm_GenerateMasked; mask from the lazy DFA; when the DFA hits its state cap the rest of the run uses the NFA path from the current state's set; *fellBack (may be null) reports it; a GDfa already initialised for g is reused warm.
 bool Llm_GenerateMaskedDfa(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const GFlatTrie& flat, const LlmGrammar& g, GDfa* dfa, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, bool* fellBack);

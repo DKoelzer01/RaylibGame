@@ -1,0 +1,8 @@
+# rituals.txt (#1259): circle rituals at T2: performed at a TransmutationCircle or Shrine.
+# set <name> <value> defaults; one line per ritual. Numbers are GUESS until playtested.
+set range 4                    # GUESS: metres from the site part
+set burden_add 2               # GUESS: burden a hand start adds
+set weather_duration 600       # GUESS: seconds a weather call lasts
+
+ritual purification | Purification | aspect aether | verb mend | effect cure_burden 50 | reagents essence_aether 8 essence_life 8 essence_rot 1 | strain 10 | sites circle shrine
+ritual weather_calling | Weather Calling | aspect water | verb shape | effect weather rain 600 | reagents essence_air 8 essence_water 8 | strain 15 | sites circle shrine | daily

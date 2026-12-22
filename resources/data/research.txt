@@ -64,7 +64,7 @@ node lab_speed_2      | Lab speed II (a faster lab) | tier 6 | branch efficiency
 node survey_scanner   | Long-range survey scanner   | tier 6 | branch exploration | units 50 | time 25 | packs steam_pack lv_pack mv_pack hv_pack | needs advanced_circuits | unlocks recipe:survey_scanner
 
 # --- Tier 7: Rocketry (rocket packs) ---
-node sounding_rocket  | Sounding rocket             | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs titanium_alloy | unlocks recipe:sounding_rocket
+node sounding_rocket  | Sounding rocket             | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs titanium_alloy | unlocks recipe:landing_leg
 node rocket_engine    | Rocket engine               | tier 7 | core            | units 80 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs titanium_alloy | unlocks recipe:rocket_engine
 node rocket_fuel      | Fuel tanks and rocket fuel  | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs titanium_alloy | unlocks recipe:fuel_tank recipe:rocket_fuel
 node flight_computer  | Flight computer             | tier 7 | core            | units 60 | time 30 | packs steam_pack lv_pack mv_pack hv_pack rocket_pack | needs advanced_circuits | unlocks recipe:guidance_computer

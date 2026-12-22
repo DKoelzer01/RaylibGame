@@ -29,7 +29,7 @@ void Field(ScenarioCtx& c, Vector3 centre, float radius) {
 }
 
 SCENARIO("visual/mana-field") {
-    s.tags = { "world", "terrain", "visual", "magic" };
+    s.tags = { "world", "terrain", "visual", "magic", "gpu-only" }; // (#4964) translucent shells: fill-heavy, meaningless on llvmpipe
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 60.0;

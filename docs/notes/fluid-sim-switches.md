@@ -1,6 +1,6 @@
 # Fluid sim env switches (#333)
 
-Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 56 distinct names - is listed
+Every env switch read in src/engine/fluid.cpp, src/engine/fluidkernel.cpp and src/engine/fluidkernel.h - 59 distinct names - is listed
 below and classified by whether it changes the fluid sim result. A client whose env differs from the host's on a
 "yes" row desyncs silently under lockstep, because no handshake compares the two. RAYLIBGAME_FLUID_LOCKSTEP
 forces the deterministic path (ticks on the simulation's clock, synchronous readback, one order for CPU and GPU).
@@ -42,6 +42,7 @@ this table current: a new unlisted read in any of the three files fails it.
 | RAYLIBGAME_WATER_HF_HANDOVER | off | a column's records redraw where a tile changed hands | no | no |
 | RAYLIBGAME_WATER_SHUT | on | a partly solid cell keeps its ground share (#454) | yes | no |
 | VOLDBG | off | prints the cells it summed, per query | no | no |
+| RAYLIBGAME_FLUID_AWAKE_SKIP | off | the persistent CPU tick's pass 1 merges its two full brick scans into one while RAYLIBGAME_CPU_LOD and RAYLIBGAME_CPU_FAR are both off (#747) (A/B, bit-identical) | no | no |
 | RAYLIBGAME_FLUID_CENSUS | off | prints a read-only census of the CPU tick (brick classes, active cells, wake reasons, per-pass busy vs wall; #747) | no | no |
 | RAYLIBGAME_FLUID_DEBUG | off | the debug view's per-cell colouring | no | no |
 | RAYLIBGAME_FLUID_DIAG | off | reports what holds leftover water; off (#3895) | no | no |
@@ -49,6 +50,7 @@ this table current: a new unlisted read in any of the three files fails it.
 | RAYLIBGAME_FLUID_FALL_VEC | off | branch-free downFlux in the fall pass (perf path; same integer arithmetic, bit-identity claimed and tested: FluidKernel.FallVecDownFluxExhaustive, FluidFallVec.LakeWithPourHashesTheSameOffAndOn; #747) | no | no |
 | RAYLIBGAME_FLUID_FLAG_FIXUP | off | the apply pass defers its flag and wet-mask writes to one per-slot flush (A/B, bit-identical, #747) | no | no |
 | RAYLIBGAME_FLUID_FLATSLEEP | on | a brick whose water surface stays flat to within 5 cm for 120 sim steps sleeps (#2762) | yes | no |
+| RAYLIBGAME_FLUID_FLOW_SPLIT | off | splits flowing from changed (#747): a non-zero planned column flow sets flag bit 7 instead of bit 0; the CPU readback wakes neighbours only on changed or on the flowing start/stop edge, not every flowing tick. ON may change results. | yes | no |
 | RAYLIBGAME_FLUID_GSCALE | 0 (unset) | forces the kernels' gravity scale on every body | yes | no |
 | RAYLIBGAME_FLUID_GROUPS | on | the dry-cell group skip, CPU and GPU (#747) | no | no |
 | RAYLIBGAME_FLUID_INIT | 0 (unset) | forces the bricks classified a step | yes | no |

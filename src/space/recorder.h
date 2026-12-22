@@ -10,6 +10,10 @@
 //                        root = the first writable of RAYLIBGAME_CAPTURE_ROOT, settings.txt capture_dir and
 //                        //DEWEYSERVER/files/claude-media/raylib-captures, else saves/captures (#2263); kept under 10 GB (RAYLIBGAME_CAPTURE_MAX_GB),
 //                        oldest captures deleted first
+//   --video <name>       (#5056) real-time capture: <dir>/capture.mp4 + frames.csv (frame,wall_s,frame_ms), the real clock (no fixed dt).
+//                        Async PBO readback, an ffmpeg child encodes (h264_nvenc on NVIDIA, h264_vaapi on a DRI render node, else libx264
+//                        -preset ultrafast; RAYLIBGAME_VIDEO_ENCODER overrides). --frames, --record-every, --record-start, --sheet (cut from the
+//                        mp4 with ffmpeg) apply. POSIX only; needs ffmpeg on PATH. Not F10 yet.
 //   --record-compare <n> diff each frame against an earlier capture (share of pixels that differ)
 //   --frames N           frames to capture (default 120)
 //   --record-every K     one frame every K rendered frames (default 1)
@@ -21,6 +25,8 @@
 //   --gif                also <dir>/capture.gif (640 px wide)
 //   --sheet              also <dir>/sheet.png
 //   --fixed-dt <s>       simulate with this frame time whatever the real one (reproducible captures with --seed)
+//   --record-time-dt <s>  sim seconds one recorded frame stands for in the sheet/GIF labels: frame k is k*every*<s> s (#4176);
+//                        default: --fixed-dt, else the real clock. Labels only; frame time unchanged.
 // Normal play: F10 starts and stops a recording into <root>/<YYYY-MM-DD>/<HHMMSS>/ (every 2nd frame until F10 again, at most 30 min; the GIF is its first 30 s; the sheet spans it all).
 // When a recording ends it prints "record: <dir> frames=N gif=<path|-> sheet=<path|-> hash=<first>..<last>".
 

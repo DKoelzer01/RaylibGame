@@ -70,6 +70,11 @@ namespace {
     }
 }
 
+Color Magic_ShellTint(int kind) {
+    if (kind < 0 || kind >= Mana_Count()) return { 150, 175, 255, 255 }; // the shell's default single tint (#2868)
+    return KindColour(kind, 255); // the kind's colour from mana.txt
+}
+
 bool Magic_Enabled() { return EnvFlagOr("RAYLIBGAME_MAGIC", true); } // (#3792) on by default; RAYLIBGAME_MAGIC=0 (or "false"/"off") turns it off
 
 const ManaField* Magic_Field(Scene& world) {
@@ -112,7 +117,7 @@ ManaEnv Magic_EnvAt(Scene& world, Vector3 dir, float depth) {
     env.biome = (int)pf->biomeAt(dir, elev);
     const float sunUp = Vector3DotProduct(Vector3Normalize(world.sunDirection), p->dirToWorld(dir));
     env.night = std::clamp(-4.0f * sunUp, 0.0f, 1.0f);
-    const WeatherState w = Weather_At(world, dir, WorldTime());
+    WeatherState w = Weather_At(world, dir, WorldTime()); Weather_ApplyRitual(w); // (#1259) the called weather, as Weather_Update's here sees it
     env.wind = Vector3Length(w.wind);
     env.storm = w.kind == WeatherKind::Storm ? 1.0f : 0.0f;
     return env;
@@ -350,5 +355,36 @@ TEST(Magic, OnByDefaultAndOffWithEnvSwitch) { // (#3792) magic is on unless RAYL
     SetMagicEnv("off");
     EXPECT_FALSE(Magic_Enabled()) << "\"off\": explicit off";
     UnsetMagicEnv(); // leave the env as found
+}
+
+TEST(Magic, ShellTintUsesTheKindsColour) { // (#2868)
+    ASSERT_TRUE(Mana_Load());
+    const int earth = Mana_Find("earth");
+    ASSERT_GE(earth, 0);
+    const Color ce = Magic_ShellTint(earth);
+    EXPECT_EQ(ce.r, 0x9a);
+    EXPECT_EQ(ce.g, 0x7b);
+    EXPECT_EQ(ce.b, 0x4f);
+    EXPECT_EQ(ce.a, 255);
+
+    const int frost = Mana_Find("frost");
+    ASSERT_GE(frost, 0);
+    const Color cf = Magic_ShellTint(frost);
+    EXPECT_EQ(cf.r, 0x9a);
+    EXPECT_EQ(cf.g, 0xd8);
+    EXPECT_EQ(cf.b, 0xff);
+    EXPECT_EQ(cf.a, 255);
+
+    const Color cd = Magic_ShellTint(-1);
+    EXPECT_EQ(cd.r, 150);
+    EXPECT_EQ(cd.g, 175);
+    EXPECT_EQ(cd.b, 255);
+    EXPECT_EQ(cd.a, 255);
+
+    const Color co = Magic_ShellTint(Mana_Count() + 3);
+    EXPECT_EQ(co.r, 150);
+    EXPECT_EQ(co.g, 175);
+    EXPECT_EQ(co.b, 255);
+    EXPECT_EQ(co.a, 255);
 }
 #endif

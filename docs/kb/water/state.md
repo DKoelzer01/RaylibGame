@@ -38,9 +38,10 @@ Open at 2026-12-04 (issue states read 2026-12-04; the list ages, check `issue_ge
 - Fluid visuals (#643) and waterfalls: next after lava by the session's order (session claim).
 
 **Body frames (#667)**
-- Off by default on staging. F8a (default on, `0`/`false`/`off` as the escape) was approved by the user on 2026-11-27
-  (#667 comment); the change is written but waits for the coordinator's go after a playtest build. F8b (#2113, delete
-  old paths) open; F4 cameras (#1412) open; rendering track #1703 (Lighting).
+- On by default: F8a (#2114) landed the default-on change the user approved 2026-11-27
+  (#667 comment); the escape is a value starting with `0` (`RAYLIBGAME_FRAMES=0`). It must not reach develop until
+  the user has played with it. F8b (#2113, delete old paths) open; F4 cameras (#1412) open; rendering track #1703
+  (Lighting).
 - `frames/build-hold(-pose)` flaky ~10% (#1759) (unverified).
 
 **Stale text to distrust:** the header comment of `src/engine/fluid.h` (1 m cells, 20 Hz, 512 m); "three passes" in the kernel headers; the "2 s" at `kSleepSteps` (it is ~1 s); "No bucket yet" on lava in fluids.txt;

@@ -9,7 +9,7 @@
 
 bool MachineAct_Remote() { return (bool)gMachineRequest; }
 
-void MachineAct_Insert(uint64_t body, uint32_t plot, int part, const std::string& item, int count, bool fuel, int centi, const std::string& data) {
+void MachineAct_Insert(uint64_t body, uint32_t plot, int part, const std::string& item, int count, bool fuel, int centi, const std::string& data, int64_t fresh) {
     if (!data.empty()) { // (#1446 2b) one item with its record (never fuel)
         if (gMachineRequest) { inventory.addInstance(item, data); if (gMachineInsertData) gMachineInsertData(body, plot, part, 1, item, 0, data); return; }
         Factory::Insert(body, plot, part, item, 1, 0, 0, data);
@@ -22,7 +22,7 @@ void MachineAct_Insert(uint64_t body, uint32_t plot, int part, const std::string
         return;
     }
     if (fuel) Factory::InsertFuel(body, plot, part, item, count);
-    else Factory::Insert(body, plot, part, item, count, 0, centi);
+    else Factory::Insert(body, plot, part, item, count, 0, centi, {}, fresh);
 }
 
 void MachineAct_InsertSlot(uint64_t body, uint32_t plot, int part, const std::string& item, int count, int slot, int centi, const std::string& data, int64_t fresh) {

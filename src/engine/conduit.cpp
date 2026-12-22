@@ -159,14 +159,25 @@ const ConduitCatalog& Conduit_Materials() {
     return all;
 }
 
+// (#3587) Caps: a corrupt or hostile run must not make Conduit_Slots or the occupancy map allocate without bound.
+constexpr int kMaxRunCoord = 1 << 20;     // slots: every coordinate within +/- 1048576
+constexpr int64_t kMaxRunLength = 65536;  // slots: one run's total centreline length
+
 bool Conduit_ValidRun(const ConduitRun& run, std::string* why) {
     auto fail = [&](const std::string& m) { if (why) *why = m; return false; };
     if (run.points.size() < 2) return fail("a run needs at least 2 points");
     if (run.size < 1 || run.size > 4) return fail("size must be 1..4");
+    for (const CInt3& p : run.points) {
+        if (p.x > kMaxRunCoord || p.x < -kMaxRunCoord || p.y > kMaxRunCoord || p.y < -kMaxRunCoord
+            || p.z > kMaxRunCoord || p.z < -kMaxRunCoord) return fail("coordinate out of range");
+    }
     int prevAxis = -1, prevDir = 0;
+    int64_t len = 0;
     for (size_t i = 1; i < run.points.size(); ++i) {
         const int axis = AxisOf(run.points[i - 1], run.points[i]);
         if (axis < 0) return fail("segment " + std::to_string(i) + " is zero-length or diagonal");
+        len += (int64_t)std::abs(Get(run.points[i], axis) - Get(run.points[i - 1], axis));
+        if (len > kMaxRunLength) return fail("run length exceeds cap");
         const int dir = Get(run.points[i], axis) > Get(run.points[i - 1], axis) ? 1 : -1;
         if (axis == prevAxis && dir == -prevDir) return fail("segment " + std::to_string(i) + " reverses onto the previous one");
         prevAxis = axis;
@@ -256,11 +267,13 @@ bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port) {
     // (7 - u) across, and the E and S faces are the odd slot 7 along (#2051: the end is then slot 6, still in the cell).
     // (#2559) Across, any end whose whole belt width fits in the face's cell connects, not only the face centre: the belt
     // spans [c - 2, c + 1], so c is 2..6 within the cell.
+    // (#3997) axis == faceAxis: a vertical end (axis 1) matches no side face's normal axis.
     const int axis = AxisOf(end, next);
     const int cross = axis == 0 ? 2 : 0;
     const CInt3 cell = Conduit_CellOf(port.slot);
     const int across = Get(end, cross) - Get(cell, cross) * 8;
-    return port.face < 4 && (port.face % 2 == 1) == (axis == 0) // (E and W faces take belts running along x, N and S along z)
+    const int faceAxis = port.face % 2 == 1 ? 0 : 2; // (#3997) the face's normal axis: E and W faces take belts along x, N and S along z
+    return port.face < 4 && axis == faceAxis
         && end.y == cell.y * 8 && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
         && Get(Conduit_CellOf(end), axis) == Get(cell, axis) && across >= 2 && across <= 6;
 }
@@ -527,6 +540,8 @@ bool Conduit_LoadRuns(const std::string& text, std::vector<ConduitRun>& out, std
         for (int i = 0; i < n; ++i) {
             CInt3 p;
             if (!ParseInt(w[6 + i * 3], p.x) || !ParseInt(w[7 + i * 3], p.y) || !ParseInt(w[8 + i * 3], p.z)) return fail("bad coordinate");
+            if (p.x > kMaxRunCoord || p.x < -kMaxRunCoord || p.y > kMaxRunCoord || p.y < -kMaxRunCoord
+                || p.z > kMaxRunCoord || p.z < -kMaxRunCoord) return fail("coordinate out of range");
             r.points.push_back(p);
         }
         tmp.push_back(r);
@@ -643,6 +658,22 @@ TEST(Conduit, ValidRun) {
     EXPECT_FALSE(Conduit_ValidRun(Cable(1, 5, { {0, 0, 0}, {3, 0, 0} }), &why));      // size 5
     EXPECT_FALSE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {5, 0, 0}, {2, 0, 0} }), &why)); // reversal
     EXPECT_TRUE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {5, 0, 0}, {9, 0, 0} }), &why));  // collinear is fine
+}
+
+TEST(Conduit, ValidRunCaps) { // (#3587) the length and coordinate caps
+    std::string why;
+    EXPECT_TRUE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {65536, 0, 0} }), &why)) << why;          // the length at the cap
+    EXPECT_FALSE(Conduit_ValidRun(Cable(1, 1, { {0, 0, 0}, {65537, 0, 0} }), &why));               // one slot over
+    EXPECT_TRUE(Conduit_ValidRun(Cable(1, 1, { {-1048576, 0, 0}, {-1048575, 0, 0} }), &why)) << why; // the coordinate at -kMaxRunCoord
+    EXPECT_FALSE(Conduit_ValidRun(Cable(1, 1, { {-1048577, 0, 0}, {-1048576, 0, 0} }), &why));      // one slot past
+}
+
+TEST(Conduit, LoadRunCaps) { // (#3587) the load path rejects out-of-range coordinates before any slot is built
+    std::vector<ConduitRun> back;
+    std::string why;
+    EXPECT_TRUE(Conduit_LoadRuns("run 1 cable copper 1 2 1048576 0 0 1048575 0 0\n", back, &why)) << why;
+    EXPECT_FALSE(Conduit_LoadRuns("run 1 cable copper 1 2 -2000000000 0 0 -1999999999 0 0\n", back, &why));
+    EXPECT_NE(why.find("coordinate out of range"), std::string::npos);
 }
 
 TEST(Conduit, Slots) {
@@ -1084,6 +1115,15 @@ TEST(Conduit, BeltPorts) {
     EXPECT_TRUE(r.portIdx.empty()) << "slot 8 is the next cell: no port";
     r = Conduit_CheckPlace(Belt(1, { {70, 0, 4}, {44, 0, 4} }), plot.occ, plot.runs, solid, es);
     EXPECT_FALSE(r.ok) << "past the face, into the machine";
+    // (#3997) A v=0 N-face port sits on the cell floor (slot 43, 0, 0); a descending vertical belt end one cell away in
+    // z must not dock to it: axis 1 is no side face's normal axis.
+    ConduitPortDef lowDef; lowDef.face = 0; lowDef.u = 4; lowDef.v = 0; lowDef.kind = ConduitPortKind::ItemIn;
+    ConduitPortAt lowN; lowN.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, lowDef); lowN.face = 0; lowN.kind = ConduitPortKind::ItemIn;
+    EXPECT_EQ(lowN.slot, (CInt3{ 43, 0, 0 }));
+    const std::vector<ConduitPortAt> lowPorts = { lowN };
+    r = Conduit_CheckPlace(Belt(3, { {44, 8, -8}, {44, 0, -8} }), plot.occ, plot.runs, solid, lowPorts);
+    EXPECT_TRUE(r.ok) << r.why;
+    EXPECT_TRUE(r.portIdx.empty()) << "a vertical end never docks to a side face";
 }
 
 TEST(Conduit, PipePorts) {
