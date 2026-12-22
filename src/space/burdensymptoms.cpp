@@ -12,7 +12,6 @@
 #include "shrine.h"
 #include "subtitles.h"
 #include "world.h"
-#include "worldtypes.h"
 
 #include <raylib.h>
 #include <raymath.h>
@@ -109,9 +108,9 @@ namespace {
     uint64_t gShadeId = 0; // the shade's animal net id (0: none out)
 
     // (#4024) The shade's coming and going read by caption, not by toast.
-    void ShadeCaption(ShadeAct act, const DVec3* at) {
-        if (act == ShadeAct::Warn) Subtitles_Event("A cold presence draws near", true, at, Audio_GetListener());
-        else if (act == ShadeAct::Dismiss) Subtitles_Event("The cold presence fades", true, at, Audio_GetListener());
+    void ShadeCaption(ShadeAct act) { // (no position: a threat arc would point at nothing)
+        if (act == ShadeAct::Warn) Subtitles_Event("A cold presence draws near", true, nullptr, Audio_GetListener());
+        else if (act == ShadeAct::Dismiss) Subtitles_Event("The cold presence fades", true, nullptr, Audio_GetListener());
     }
 
     // The shade on the game side: a host or a single player runs it (a client's animals are the server's).
@@ -126,23 +125,18 @@ namespace {
         }
         switch (Shade_Update(gShade, LocalSession().magic.burden, day, dist, dt, LocalQuiet())) {
             case ShadeAct::Warn:
-                ShadeCaption(ShadeAct::Warn, nullptr);
+                Audio_Play(Sfx::Jump, 0.7f, 0.35f); // (#4024) a low swoop: the cue with subtitles off
+                ShadeCaption(ShadeAct::Warn);
                 break;
             case ShadeAct::Summon:
                 gShadeId = Animals_SpawnHaunt(world, "shade", kShadeDist);
                 if (!gShadeId) Shade_Gone(gShade); // no ground round the player: today's is spent (GUESS: not retried)
                 break;
-            case ShadeAct::Dismiss: {
-                const int i = Animals_FindNet(gShadeId);
-                DVec3 at{};
-                const Planetoid* body = nullptr; // (its own body: the player may have left it)
-                if (i >= 0) for (const Planetoid* p : Planetoid::All()) if (p->name == Animals_Body(i)) body = p;
-                if (body) at = body->toWorldD(DVec3(Animals_Position(i)));
-                ShadeCaption(ShadeAct::Dismiss, body ? &at : nullptr);
+            case ShadeAct::Dismiss:
+                ShadeCaption(ShadeAct::Dismiss);
                 Animals_Despawn(gShadeId);
                 gShadeId = 0;
                 break;
-            }
             case ShadeAct::None: break;
         }
     }
@@ -333,8 +327,8 @@ TEST(BurdenShade, ComingAndGoingAreCaptionsNotToasts) { // (#4024)
     const SubtitleLevel lvl = Subtitles_Level();
     Subtitles_SetLevel(SubtitleLevel::Important);
     const int t0 = GameUI_TestToastCount();
-    ShadeCaption(ShadeAct::Warn, nullptr);
-    ShadeCaption(ShadeAct::Dismiss, nullptr);
+    ShadeCaption(ShadeAct::Warn);
+    ShadeCaption(ShadeAct::Dismiss);
     EXPECT_EQ(GameUI_TestToastCount(), t0);
     float ang = 0.0f;
     bool dir = false;

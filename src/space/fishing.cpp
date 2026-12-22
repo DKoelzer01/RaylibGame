@@ -67,7 +67,7 @@ namespace {
         return got;
     }
 
-    // (#4024) What the line does reads by caption at the bobber.
+    // (#4024) The bite reads by caption at the bobber.
     void BobberCaption(const char* text) {
         const DVec3 at = bodyP ? bodyP->toWorldD(DVec3(bobber)) : DVec3{};
         Subtitles_Event(text, true, bodyP ? &at : nullptr, Audio_GetListener());
@@ -83,7 +83,7 @@ namespace {
             BobberCaption("Something bites");
         } else if (st == St::Bite && (biteLeft -= dt) <= 0.0f) {
             st = St::Waiting; biteWait = 3.0f + 5.0f * Rand();
-            BobberCaption("It got away");
+            Subtitles_Event("It got away", true, nullptr, Audio_GetListener()); // (nothing left to point at)
         }
     }
 }
