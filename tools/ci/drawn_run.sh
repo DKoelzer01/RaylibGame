@@ -1,15 +1,15 @@
 #!/bin/bash
 # (#3902) Draws the night's share (tools/ci/drawn_share.sh; names on stdin, one a line) in chunks, in the current folder.
-# The share rarely fits the step, so the order is rotated by week (another part of the list goes first each time), no new
-# chunk starts after DRAWN_STOP_S, DRAWN_LIMIT_S ends the running ones, and the names not drawn are listed.
+# The share rarely fits the step, so the order is rotated by 14-day cycle (another part of the list goes first each time),
+# no new chunk starts after DRAWN_STOP_S, DRAWN_LIMIT_S ends the running ones, and the names not drawn are listed.
 #
-#   tools/ci/drawn_run.sh WEEK PARTS -- game command...   (--scenario and --scenario-out are appended)
+#   tools/ci/drawn_run.sh CYCLE PARTS -- game command...   (--scenario and --scenario-out are appended)
 #
 # Writes scenarios-drawn-C.log and rc-drawnC.txt per chunk for tools/ci/mark_failures.sh. Exit 1 for a failed or broken
 # chunk, for a chunk the limit ended after 10 min or more with no verdict (a hang), or when fewer than half of the share
 # printed a verdict (rc-drawn0.txt).
 set -u
-week=${1:?usage: drawn_run.sh WEEK PARTS -- cmd...}; parts=${2:?}; shift 2
+cycle=${1:?usage: drawn_run.sh CYCLE PARTS -- cmd...}; parts=${2:?}; shift 2
 [ "${1:-}" = "--" ] && shift
 stop=${DRAWN_STOP_S:-1140}; limit=${DRAWN_LIMIT_S:-1320}; size=${DRAWN_CHUNK:-4}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,12 +17,12 @@ sum=${GITHUB_STEP_SUMMARY:-/dev/null}
 mapfile -t names
 n=${#names[@]}
 order=()
-# 618/1000 of the list further each week (the golden ratio): the starts stay spread over the list whatever its length
+# 618/1000 of the list further each cycle (the golden ratio): the starts stay spread over the list whatever its length
 if [ "$n" -gt 0 ]; then
-    start=$((week * 618 % 1000 * n / 1000))
+    start=$((cycle * 618 % 1000 * n / 1000))
     order=("${names[@]:start}" "${names[@]:0:start}")
 fi
-echo "drawn share, week $week: $n scenarios: ${order[*]:-none}" | tee -a "$sum"
+echo "drawn share, cycle $cycle: $n scenarios: ${order[*]:-none}" | tee -a "$sum"
 claims=$(mktemp -d)
 worker() {
     local c sel plan rc give bad=0

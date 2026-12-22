@@ -114,7 +114,7 @@ env:
   WAIT_LOAD_S: '90' # (#2694) load-wait cap in seconds: the box runs at load 20-55 and the long wait burned every scenario step's timeout
   # (#2130) Scenarios that check no picture skip the drawing (src/engine/headless.h NoRender; the harness picks them).
   # The nightly and the weekly run too (drawing all, they finished 64-67 of ~280 in the step's 120 min): the nightly's "drawn
-  # share" step draws a seventh of them, so the draw path still gets a run under them.
+  # share" step draws a fourteenth of them, so the draw path still gets a run under them.
   RAYLIBGAME_SCENARIO_NO_RENDER: '1'
   # (#1447) The GPU state sampler and its summary on demand only (the gpu_state input; the perf job always turns it on)
   GPU_STATE: ${{ inputs.gpu_state && '1' || '0' }}
@@ -726,11 +726,11 @@ jobs:
           bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- \
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- \
           bash "$GITHUB_WORKSPACE/tools/ci/planted_failures.sh" "$OUT/bin/game" "$RUN/planted" 2>&1 | tee "$RUN/planted.log"
-      # (#3902, #2130) The headless step above draws only the scenarios that check a picture. Here a seventh of the others
-      # is drawn, by a stable hash of the name against the weekday (tools/ci/drawn_share.sh), so seven nights cover each
-      # once; tools/ci/drawn_run.sh runs it in chunks and lists what the time did not reach. The nightly cron only: the
-      # weekly run would repeat Thursday's share, and a dispatch draws no more than before (picture scenarios only).
-      - name: Drawn share of the scenarios (a seventh a night, the nightly only, #3902)
+      # (#3902, #2130) The headless step above draws only the scenarios that check a picture. Here a fourteenth of the others
+      # is drawn, by a stable hash of the name against the day number (tools/ci/drawn_share.sh), so each is in one night
+      # of 14; tools/ci/drawn_run.sh runs it in chunks and lists what the time did not reach. The nightly cron only: the
+      # weekly run would repeat that day's share, and a dispatch draws no more than before (picture scenarios only).
+      - name: Drawn share of the scenarios (a fourteenth a night, the nightly only, #3902)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event.schedule == '0 5 * * *' && env.AFFECTED == 'ALL' }}
         continue-on-error: true # (#2120) reports; the "Failures, known or NEW" step decides the job
         timeout-minutes: 25 # backstop: drawn_run.sh ends its processes at 22
@@ -745,7 +745,7 @@ jobs:
           # scenario the runner runs is in exactly one of them. ([t] keeps this line out of that check's matches.)
           all=$(grep -o -- '--scenario [t]ag:[a-z0-9_,:-]*' "$GITHUB_WORKSPACE/.github/workflows/selfhosted.yml" |
             sed -n '1,4s/--scenario //p' | paste -sd,)
-          day=$(date -u +%u)
+          day=$(($(date -u +%s) / 86400))
           # PICTURES=skip on the listing: the scenarios that check a picture draw in their own steps.
           # Not worldgen/metrics-8: 8 erosion bakes, ~23 min, more than the whole step.
           mapfile -t share < <(RAYLIBGAME_SCENARIO_PICTURES=skip "$OUT/bin/game" --scenario-list "$all" 2> /dev/null |
@@ -756,7 +756,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/tools/ci/wait_load.sh" 8 "$WAIT_LOAD_S" -- true
           # an empty share (the listing broke) draws nothing: red
           printf '%s\n' ${share[@]+"${share[@]}"} | sed '/^$/d' |
-            bash "$GITHUB_WORKSPACE/tools/ci/drawn_run.sh" $(($(date -u +%s) / 604800)) "$parts" -- \
+            bash "$GITHUB_WORKSPACE/tools/ci/drawn_run.sh" $((day / 14)) "$parts" -- \
               bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 600 -- "$OUT/bin/game"
       - name: Failures, known or NEW (#1479)
         id: marks
