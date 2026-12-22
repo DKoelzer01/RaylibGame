@@ -135,6 +135,7 @@ SCENARIO("net/torch-methane") {
             }
             c.check("bob still holds the torch", Host_HeldItem(Bob()) == "torch");
             LocalSession().survival.dead = true;
+            LocalSession().survival.deathTime = SimTime(); // he respawns 3 s after it
             CaveGasPocket p;
             p.up = Vector3Normalize(feet.toFloat());
             p.centre = Vector3Add(feet.toFloat(), Vector3Scale(p.up, 2.0f));
@@ -145,6 +146,7 @@ SCENARIO("net/torch-methane") {
             return false;
         }
         const int blasts = CaveGas_Stats().blasts - (int)S.blasts0;
+        if (!LocalSession().survival.dead) { c.fail("the host's player respawned before the second blast"); return false; }
         if (blasts < 2) {
             c.waitingFor("the second blast");
             if (c.clock - S.t0 > 10.0) c.fail("no blast in 10 s with the host's player dead");
