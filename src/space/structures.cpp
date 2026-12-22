@@ -2012,7 +2012,10 @@ SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local) {
     std::vector<SiteInfo> near;
     Structures_SitesNear(body, local, 80.0f, near); // from the seed: a joined client has no built-site list
     for (const SiteInfo& s : near) {
-        const SiteEntry e = Structures_EntryFor(s.kind == "ruin", s.dungeon, GroundDistance(Vector3Normalize(s.at), up, pf->radius), depth);
+        const Vector3 dir = Vector3Normalize(s.at);
+        // Not GroundDistance: its float acos of a dot near 1 reads about 21 m for one direction on a 60 km body.
+        const float ground = atan2f(Vector3Length(Vector3CrossProduct(dir, up)), Vector3DotProduct(dir, up)) * pf->radius;
+        const SiteEntry e = Structures_EntryFor(s.kind == "ruin", s.dungeon, ground, depth);
         if (e != SiteEntry::None) return e;
     }
     return SiteEntry::None;
@@ -3012,7 +3015,7 @@ TEST(Structures, EnteringARuinNeedsNoBuiltSites) {
     auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
     pf->foliageSeed = 4242u; // a bare PlanetField defaults foliageSeed to 0
     body.field = pf;
-    const Site ruin = RingSite(*pf, StartOf(*pf, body.seed), 1); // the start Structures_EntryAt uses: cached, so not always a fresh findSpawnDir
+    const Site ruin = RingSite(*pf, StartOf(*pf, body.seed), 1); // the start Structures_EntryAt uses
     ASSERT_TRUE(ruin.any);
     const float ground = pf->radius + pf->elevation(ruin.dir);
     EXPECT_EQ(Structures_EntryAt(body, Vector3Scale(ruin.dir, ground)), SiteEntry::Ruin);
