@@ -4,12 +4,16 @@
 #include "research.h"
 #include "tome.h"
 
-void Caches_ApplyTeam(int teamId, const std::vector<CacheRoll>& rolls) {
-    for (const CacheRoll& r : rolls) {
+void Caches_ApplyTeam(int teamId, std::vector<CacheRoll>& rolls) {
+    for (CacheRoll& r : rolls) {
         if (r.kind == CacheReward::Alt) Caches_AddTeamAlt(teamId, r.id);
         if (r.kind == CacheReward::Page && Tome_Find(r.id)) Tome_Team(teamId).Grant(r.id); // (#2405) found, not bought: no aspects spent (#2592: the version goes up, the host's tick sends TomePages)
         if (r.kind != CacheReward::Boost || r.units <= 0) continue;
-        Research_Boost(Research_Team(teamId), r.id, r.units); // (#3666) under the cap every boost shares
+        const ResearchNode* n = Research_Find(r.id);
+        r.units = Research_Boost(Research_Team(teamId), r.id, r.units); // (#3666) under the cap every boost shares
+        // (#5529) the line states what was applied, not what was rolled
+        if (n) r.text = r.units > 0 ? "Research: " + std::to_string(r.units) + " units of " + n->name
+                                    : "Research: nothing added to " + n->name + " (boost limit reached)";
     }
 }
 

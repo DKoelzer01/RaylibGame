@@ -41,9 +41,10 @@ struct CacheRoll {
 std::vector<CacheRoll> Caches_Roll(uint64_t worldSeed, uint64_t cacheId, CacheKind kind, int band, const CacheTeam& team);
 // The band of a cache `depth` m under the ground (the depth table's bands, depthtable.h; above the ground counts as 0).
 int Caches_BandAtDepth(float depth);
-// Host, after the roll: the team-side rewards (alternate recipes into the team's list, research units). The open flow
+// Host, after the roll: the team-side rewards (alternate recipes into the team's list, research units). A boost's
+// units and text become what was applied (#5529). The open flow
 // applies parts (inventory, overflow dropped) and blueprints (the team library) itself. (Defined in src/space: research.)
-void Caches_ApplyTeam(int teamId, const std::vector<CacheRoll>& rolls);
+void Caches_ApplyTeam(int teamId, std::vector<CacheRoll>& rolls);
 
 // The pool (caches.txt), loaded on first use; a test loads its own text. Errors name the line ("" none).
 bool Caches_LoadText(const std::string& text, std::string& error);
