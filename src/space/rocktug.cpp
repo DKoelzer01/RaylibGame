@@ -67,6 +67,7 @@ namespace {
 Planetoid* AddBody(RockTug::Objects& objects, const char* name, DVec3 at, float radius) {
     auto b = std::make_unique<Planetoid>(name, at, std::make_shared<EmptyField>(radius), radius);
     Planetoid* p = b.get();
+    p->vehicle = false; // (the EmptyField constructor makes a vehicle)
     objects.push_back(std::move(b));
     return p;
 }

@@ -49,7 +49,7 @@ Planetoid* AddBody(Scene& world, const char* name, DVec3 at, float radius) {
     auto b = std::make_unique<Planetoid>(name, at, std::make_shared<EmptyField>(radius), radius);
     Planetoid* p = b.get();
     p->parent = &world.rootObject;
-    p->surfaceGravity = 0.0f;
+    p->vehicle = false; // (the EmptyField constructor makes a vehicle)
     world.objects.push_back(std::move(b));
     return p;
 }
