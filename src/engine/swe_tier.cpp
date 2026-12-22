@@ -2343,7 +2343,7 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
     EXPECT_EQ(c, a) << "8 threads";
     // pinned: the state before the caches (staging adc690696, Linux -O1), under #4908's per-block / per-row hash; the
     // serial hash of the same state was 0x63a56a41bf8d30f5
-    EXPECT_EQ(a, 0xfbf148adeeacf2a9ull) << std::hex << "pinned: the hash before the caches; got 0x" << a;
+    EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (#5365: faces keep a remainder); got 0x" << a;
 }
 
 // (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep. Gated in
@@ -2779,7 +2779,7 @@ TEST(SweSites, SingleSiteKeepsPinnedHash) {
     const uint64_t a = run(nullptr), b = run(&js4), c = run(&js8);
     std::printf("[ swe sites ] one site = the world: hash 1 thread %016llx, 4 %016llx, 8 %016llx\n", (unsigned long long)a,
                 (unsigned long long)b, (unsigned long long)c);
-    EXPECT_EQ(a, 0xfbf148adeeacf2a9ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
+    EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
     EXPECT_EQ(b, a);
     EXPECT_EQ(c, a);
 }
@@ -2892,7 +2892,7 @@ TEST(SweSites, GrowsBeforeWaterReachesEdge) {
     };
     JobSystem js4(4);
     const R a = run(nullptr), b = run(&js4);
-    EXPECT_EQ(a.hash, 0xc15bbfe422738e0eull) << std::hex << "pinned (slice 2; growth ticks as slice 1's); got 0x" << a.hash;
+    EXPECT_EQ(a.hash, 0x7e1a453cf64b19b5ull) << std::hex << "pinned (#5365; growth ticks as slice 1's); got 0x" << a.hash;
     EXPECT_EQ(b.hash, a.hash) << "4 threads";
     ASSERT_EQ(b.log.size(), a.log.size());
     for (size_t c = 0; c < a.log.size(); ++c) {
@@ -2962,7 +2962,7 @@ TEST(SweSites, TwoSitesHashFoldThenMerge) {
         EXPECT_EQ(r->end, a.end) << "after the merge: 1, 4, 8 threads";
         EXPECT_EQ(r->merges, a.merges);
     }
-    EXPECT_EQ(a.end, 0xb533f9edaf08e7e5ull) << std::hex << "slice 1's value (sequential sites, full margin scan); got 0x" << a.end;
+    EXPECT_EQ(a.end, 0x84f9e3c9dc8d34e3ull) << std::hex << "pinned (#5365); got 0x" << a.end;
 }
 
 // (slice 2) Three sites well apart tick in parallel on the pool (one part per site, each Hybrid's passes nested): the
@@ -3013,7 +3013,7 @@ TEST(SweSites, ThreeSitesParallelSameHash) {
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
     EXPECT_EQ(a.maxSites, 3);
-    EXPECT_EQ(a.end, 0x373954230f814eddull) << std::hex << "pinned (slice 2); got 0x" << a.end;
+    EXPECT_EQ(a.end, 0xd1e16b782fd388c0ull) << std::hex << "pinned (#5365); got 0x" << a.end;
     EXPECT_GE(a.maxBoxes, 1) << "the drop made a box: the 3D passes nest in a site's part";
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->early, a.early) << "three-site hash";
@@ -3516,7 +3516,7 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
         const Sites::Change want[] = { { 12, { 0, 0, 624, 144 }, 1 },                               // grows on y0
                                        { 400, { 752, 32, 864, 144 }, 0, Sites::What::Dropped },     // the dry site
                                        { 411, { 144, 0, 416, 144 }, 1, Sites::What::Shrunk },       // both x sides
-                                       { 1257, { 144, 0, 416, 160 }, 1 } };                         // grows on y1
+                                       { 1250, { 144, 0, 416, 160 }, 1 } };                         // grows on y1
         std::vector<Sites::Change> later;
         for (const auto& c : log)
             if (c.tick) later.push_back(c);
@@ -3540,8 +3540,8 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     };
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
-    EXPECT_EQ(a.mid, 0xa8d178e9535c8d9full) << std::hex << "pinned (slice 3); got 0x" << a.mid;
-    EXPECT_EQ(a.end, 0x9c95ba49c4a8ca00ull) << std::hex << "pinned (slice 3); got 0x" << a.end;
+    EXPECT_EQ(a.mid, 0x6377d1b74668a3d4ull) << std::hex << "pinned (#5365); got 0x" << a.mid;
+    EXPECT_EQ(a.end, 0x8f401685f02efc78ull) << std::hex << "pinned (#5365); got 0x" << a.end;
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->mid, a.mid);
         EXPECT_EQ(r->end, a.end);
