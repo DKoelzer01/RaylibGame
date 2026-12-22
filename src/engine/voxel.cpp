@@ -7026,7 +7026,7 @@ TEST(Voxel, AlcoveBlockSamplesEqualTheSingleSamples) {
     ASSERT_NE(net, nullptr);
     int falls = 0, carved = 0, differ = 0;
     for (const RiverNetwork::Fall& fl : net->waterfalls()) {
-        if (falls >= 12) break;
+        if (falls >= 200) break;
         if (fl.poolRadius <= 0.0f || fl.drop < 3.0f) continue;
         ++falls;
         const Vector3 up = Vector3Normalize(fl.lip);
@@ -7036,7 +7036,7 @@ TEST(Voxel, AlcoveBlockSamplesEqualTheSingleSamples) {
         // Through the recess (behind the lip, across it, under and over its water), keeping the samples in the ground:
         // open air reads the same either way.
         for (float u : { -0.9f, -0.5f, 0.0f, 0.5f, 0.9f })
-            for (float along : { -4.0f, 0.0f, 4.0f })
+            for (float along : { -7.0f, -4.0f, 0.0f, 4.0f, 7.0f })
                 for (float h = -fl.drop + 3.0f; h <= 12.0f; h += 2.0f) {
                     const Vector3 p = Vector3Add(Vector3Add(Vector3Scale(up, f.radius + fl.top + h), Vector3Scale(side, u * W)), Vector3Scale(tg, along));
                     if (f.radius + f.elevation(Vector3Normalize(p)) - Vector3Length(p) < 3.0f) continue;
