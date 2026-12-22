@@ -1400,8 +1400,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   snapshots).
 - **No special PvP spell caps** (#3697 closed): the existing rule stays (with PvP on, spells hurt other teams only, never
   inside the target's own claim).
-- **Latency-fair parries, defender wins (capped):** the server timestamps inputs and widens the parry window by the
-  defender's latency, up to about 150 ms (GUESS) (#3685).
+- **Latency-fair parries, defender wins (capped):** the parry window keeps its length and moves later by the joined
+  player's round trip, up to about 150 ms (GUESS) (#3685). User ruling 2026-12-21 (board 6406): it does not get
+  longer; very early presses that parried before may now miss. This replaces the 2026-12-11 "widens the parry
+  window" wording.
 - **Steam soon** (reverses 2026-11-18 "later"): relay, lobbies, invites and rich presence get queued now; app 480 for
   testing; IP and dedicated servers stay (#323).
 - **Multiplayer is as seamless as single player (user, 2026-12-12, #3907):** practically every "currently host only"
