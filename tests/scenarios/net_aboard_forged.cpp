@@ -96,7 +96,7 @@ SCENARIO("net/aboard-forged") {
         if (S.skip) return true;
         Planetoid* b = Planetoid::findNet(S.cl.own.body);
         const DVec3 seat = S.start + S.up * 2.0;
-        S.plot = b ? b->plots->plotFor(seat, 0.0f, true) : nullptr;
+        S.plot = b ? b->plots->plotFor(seat.toFloat(), 0.0f, true) : nullptr;
         if (!S.plot) { c.fail("no plot"); return true; }
         const Vector3 at = S.plot->toPlot(seat);
         S.cell = { (int)floorf(at.x / kCellSize) - 1, (int)floorf(at.y / kCellSize) - 1, (int)floorf(at.z / kCellSize) - 1 };
