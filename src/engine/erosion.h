@@ -139,6 +139,7 @@ public:
     //   erosion   m the bake removed from the input there (+; deposited -), 100 m cells
     struct BakeFields { float drainage = 4.7f, wetness = 0.0f, slope = 0.0f, erosion = 0.0f; };
     BakeFields fieldsAt(Vector3 dir) const;
+    float wetnessAt(Vector3 dir) const; // fieldsAt().wetness alone (0 without a flow grid)
 
 private:
     std::vector<uint8_t> flow;                       // per cell: receiver direction (low 4 bits, 15: none) | area class << 4

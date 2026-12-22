@@ -222,6 +222,7 @@ public:
     unsigned int oreSeed = 0;     // ore deposits (oreKind)
     SimplexNoise continents, ridges, hills, valleys, detail, cavesA, cavesB, veins, climate, caverns, ravines, ravineMask, streams, rocks, rockMask, rugged, cliffs, warp3, tempNoise, moistNoise, biomeJitter, caveMouths;
     SimplexNoise variantNoise;      // biome variants (#1977): not in gpuNoiseParams (CPU only so far)
+    SimplexNoise landformNoise;     // variant landforms (#1980): frequency 1, sampled at surface point / wavelength; CPU only
     float variantQ[65] = {};        // ...its quantiles over the sphere (variantU maps through them to an even 0..1)
     static constexpr float kTunnelLevel = 0.096f; // worm tunnel where both cave fields are within this of zero
     static constexpr float kCavernLevel = 0.68f;  // cavern where the cavern field exceeds this (rare)
@@ -360,6 +361,14 @@ public:
     // variantAt returns an id into BiomeVariants().defs (its .type == biomeAt's biome). CPU only: nothing on the
     // GPU path reads it yet (#1985 adds it to terrain.glsl when a variant changes the 3D density).
     float variantU(Vector3 dir) const;
+    // (#1980) How much of `variant` a place is, 0..1, without the hard pick's steps: a ramp over ~200 m across its band of
+    // the variant axis and across its gates, and a fade to 0 towards the border of its type's climate window (inside the
+    // window only). Single-box types only (meadow, desert, badlands, savanna); 0 for the others.
+    float variantWeight(int variant, Vector3 dir, float elev) const;
+    // (#1980) The metres the variants' landforms add to the baked ground of height h here: faded out near the coast and by
+    // the bake's water (wetness and log10 drainage area, PlanetErosion::fieldsAt). land() adds it only on baked ground,
+    // never to the bake's input; the GPU reads it through the CPU's height grid (terrain.glsl has no baked ground).
+    float landformHeight(Vector3 dir, float h, float footprint, float wetness, float drainage) const;
     float variantU(Vector3 dir, float j) const; // with j = biomeJitterAt(dir) (#4897)
     int variantOf(Biome type, const Climate& c, float elev, float u) const;
     int variantAt(Vector3 dir, float elev) const;

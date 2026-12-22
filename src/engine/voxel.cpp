@@ -265,6 +265,7 @@ PlanetField::PlanetField(unsigned int seed, float radius_, bool moon_)
     biomeJitter = SeededNoise(rng, 1.0f / 90.0f);     // ...and a fine wobble that interleaves their borders
     caveMouths = SeededNoise(rng, 1.0f / 700.0f);     // Plan 5 C: regions where cave tunnels break the surface
     variantNoise = SeededNoise(rng, 1.0f / 2500.0f);  // biome variants (#1977): ~1-3 km patches inside each biome
+    landformNoise = SeededNoise(rng, 1.0f);           // variant landforms (#1980): drawn last, the fields above stay as they were
     {   // The variant noise's distribution over the sphere (65 quantiles from 4096 Fibonacci directions), so its bands
         // cover the shares biomes.txt gives them; the same for a seed on every machine (a fixed sample set, a sort, and
         // det:: trig: MinGW's and glibc's sinf/cosf differ in the last bits, #1905).
@@ -329,6 +330,12 @@ const PlanetErosion* PlanetField::erosion() const {
 // RAYLIBGAME_SWAMP_BAKE=0: pulled down after the bake, as before (A/B; bakes its own cache).
 static bool SwampInBake() {
     static const bool on = !(getenv("RAYLIBGAME_SWAMP_BAKE") && getenv("RAYLIBGAME_SWAMP_BAKE")[0] == '0');
+    return on;
+}
+
+// (#1980) RAYLIBGAME_LANDFORM=0: no variant landforms (A/B; part of the river cache key, in no bake key).
+static bool LandformsOn() {
+    static const bool on = !(getenv("RAYLIBGAME_LANDFORM") && getenv("RAYLIBGAME_LANDFORM")[0] == '0');
     return on;
 }
 
@@ -469,6 +476,8 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
             h += (l.relief = a + wb * (b - a));
         }
         { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
+        // (#1980) The variant's own landform: in h, not l.relief, so the rivers' levels stand on it too.
+        if (!tBakeInput && LandformsOn()) h += landformHeight(dir, h, fp, eroded->wetnessAt(dir), eroded->drainageAt(dir));
         { // inside the elevation bound (less its 65 m allowance): the bake and the faces can lift formations (#593)
             const float top = maxElevation - 65.0f, knee = top - 200.0f;
             if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
@@ -1210,6 +1219,15 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
+    // (#1980) The landforms move the ground the rivers' levels are read on, in places the 256 samples below may all miss.
+    if (LandformsOn()) {
+        const BiomeVariantTable& t = BiomeVariants();
+        for (int id : t.landforms) {
+            const BiomeVariantDef& d = t.defs[id];
+            mix(&id, sizeof id);
+            for (float v : { (float)d.landform, d.landHeight, d.landWave, t.bandLo[id], t.bandHi[id] }) mixF(v);
+        }
+    }
     for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
@@ -3921,6 +3939,79 @@ int PlanetField::variantOf(Biome type, const Climate& c, float elev, float u) co
 
 int PlanetField::variantAt(Vector3 dir, float elev) const { return variantAt(dir, elev, dir); }
 
+// (#1980) 0 at and outside [lo, hi], 1 at `soft` or more inside it; an open end (+-1e9) doesn't fade.
+static float InsideWeight(float x, float lo, float hi, float soft) {
+    return (lo > -1e8f ? Smoothstep(lo, lo + soft, x) : 1.0f) * (hi < 1e8f ? 1.0f - Smoothstep(hi - soft, hi, x) : 1.0f);
+}
+
+float PlanetField::variantWeight(int variant, Vector3 dir, float elev) const {
+    const BiomeVariantTable& t = BiomeVariants();
+    if (moon || variant < 0 || variant >= (int)t.defs.size()) return 0.0f;
+    constexpr float kBand = 0.08f;  // GUESS: half the ramp across a band edge, in variantU units (~200 m in all)
+    constexpr float kTemp = 2.0f, kMoist = 0.05f, kElev = 40.0f; // GUESS: the ramps inside a type's or gate's limits
+    const Biome type = t.defs[variant].type;
+    float tMin = 19.0f, tMax = 1e9f, mMin = -1e9f, mMax = 1e9f; // biomeOf's windows
+    if (type == Biome::Meadow) { tMin = 7.0f; tMax = 19.0f; mMax = 0.33f; }
+    else if (type == Biome::Desert) mMax = 0.24f;
+    else if (type == Biome::Badlands) { mMin = 0.24f; mMax = 0.37f; }
+    else if (type == Biome::Savanna) { mMin = 0.37f; mMax = 0.58f; }
+    else return 0.0f;
+    const std::vector<int>& ids = t.byType[(int)type];
+    const int count = (int)ids.size();
+    // The band first: it is the cheaper noise, and most places are far from this variant's. A gate hands other bands to
+    // later variants, so only an ungated type can skip here.
+    const float u = variantU(dir, 0.0f);
+    bool gated = false;
+    for (int id : ids) gated = gated || t.defs[id].gated();
+    // The share of band k at u: the ramp up at its lower edge less the one at its upper edge, so the bands sum to 1.
+    auto band = [&](int k) {
+        const float lo = k == 0 ? 1.0f : Smoothstep(t.bandLo[ids[k]] - kBand, t.bandLo[ids[k]] + kBand, u);
+        const float hi = k == count - 1 ? 0.0f : Smoothstep(t.bandHi[ids[k]] - kBand, t.bandHi[ids[k]] + kBand, u);
+        return lo - hi;
+    };
+    int own = 0;
+    while (own < count && ids[own] != variant) ++own;
+    if (!gated && band(own) <= 0.0f) return 0.0f;
+    const Climate c = climateAt(dir, elev);
+    const float inType = InsideWeight(c.temp, tMin, tMax, kTemp) * InsideWeight(c.moist, mMin, mMax, kMoist) *
+                         InsideWeight(elev, -1e9f, 850.0f, kElev);
+    if (inType <= 0.0f) return 0.0f;
+    if (!gated) return inType * band(own);
+    float sum = 0.0f;
+    for (int k = 0; k < count; ++k) {
+        float rest = band(k);
+        for (int n = 0; n < count && rest > 0.0f; ++n) { // as variantOf: a failed gate passes to the next band
+            const BiomeVariantDef& d = t.defs[ids[(k + n) % count]];
+            const float g = InsideWeight(elev, d.elevMin, d.elevMax, kElev) * InsideWeight(c.temp, d.tempMin, d.tempMax, kTemp) *
+                            InsideWeight(c.moist, d.moistMin, d.moistMax, kMoist);
+            if (ids[(k + n) % count] == variant) sum += rest * g;
+            rest *= 1.0f - g;
+        }
+    }
+    return inType * sum;
+}
+
+float PlanetField::landformHeight(Vector3 dir, float h, float fp, float wetness, float drainage) const {
+    const BiomeVariantTable& t = BiomeVariants();
+    if (moon || t.landforms.empty()) return 0.0f;
+    // Flat at the sea, round lakes and ponds (their levels and shores are fitted on the bake's ground: 0 from about 90 m
+    // out) and along streams (from 10^5.8 m^2 drained), so the valleys between the hills are the bake's own.
+    const float dry = Smoothstep(4.0f, 40.0f, h) * (1.0f - Smoothstep(0.0f, 0.4f, wetness)) * (1.0f - Smoothstep(5.0f, 5.8f, drainage));
+    if (dry <= 0.0f) return 0.0f;
+    float sum = 0.0f;
+    for (int id : t.landforms) {
+        const float w = variantWeight(id, dir, h);
+        if (w <= 0.0f) continue;
+        const BiomeVariantDef& d = t.defs[id];
+        const float k = radius / d.landWave;
+        // Downs: broad rounded crests, narrower coombes. Zero mean is not needed; the range is -0.6..0.4 of the height.
+        const float n = landformNoise.fractalLimited(2, fp / d.landWave, dir.x * k, dir.y * k, dir.z * k);
+        const float u = std::clamp(0.5f + 0.7f * n, 0.0f, 1.0f);
+        sum += w * d.landHeight * (u * (2.0f - u) - 0.6f);
+    }
+    return sum * dry;
+}
+
 int PlanetField::variantAt(Vector3 dir, float elev, Vector3 uDir) const { return variantAt(dir, elev, uDir, climateAt(dir, elev)); }
 
 int PlanetField::variantAt(Vector3 dir, float elev, Vector3 uDir, Climate c) const { return variantAt(dir, elev, uDir, c, biomeJitterAt(dir)); }
@@ -6315,6 +6406,85 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     for (int t = 0; t < kTerms; ++t) printf("bake input probe %-8s %016llx\n", kNames[t], (unsigned long long)h[t]);
     constexpr uint64_t kGolden = 0x273659eee8d9496aull; // the land hash, Linux GCC (sandbox)
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
+}
+
+// (#1980) The variant landforms: the parser, the smooth weight (no step across variant or type borders, none outside the
+// type), the height's bound and its fade by water, and what one column costs beside land().
+TEST(Voxel, LandformDownsAreSmoothBoundedAndDry) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 60000.0f, false);
+    const BiomeVariantTable& t = BiomeVariants();
+    const int downs = t.find("meadow.chalk_downs");
+    ASSERT_GE(downs, 0);
+    ASSERT_EQ(t.defs[downs].landform, BiomeVariantDef::Landform::Downs);
+    ASSERT_EQ(t.landforms, std::vector<int>{ downs });
+    BiomeVariantTable bad;
+    BiomeVariants_Default(bad);
+    std::string base, err;
+    for (const BiomeVariantDef& d : bad.defs) base += "variant " + d.key + "\n";
+    EXPECT_TRUE(BiomeVariants_Parse(base + "variant meadow.x\n  landform downs 20 300\n", bad, &err)) << err;
+    for (const char* line : { "variant meadow.x\n  landform mesa 20 300\n", "variant meadow.x\n  landform downs 20\n",
+                              "variant meadow.x\n  landform downs 90 300\n", "variant meadow.x\n  landform downs 20 10\n",
+                              "variant forest.x\n  landform downs 20 300\n" })
+        EXPECT_FALSE(BiomeVariants_Parse(base + line, bad, &err)) << line;
+
+    constexpr int N = 60000;
+    constexpr float kElev = 100.0f;
+    const BiomeVariantDef& def = t.defs[downs];
+    std::vector<Vector3> in;
+    for (int i = 0; i < N; ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / N, r = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
+        const Vector3 d = { cosf(a) * r, y, sinf(a) * r };
+        const float w = f.variantWeight(downs, d, kElev);
+        ASSERT_GE(w, 0.0f); ASSERT_LE(w, 1.0f);
+        if (w > 0.0f) {
+            const PlanetField::Climate c = f.climateAt(d, kElev);
+            ASSERT_EQ(f.biomeOf(c, kElev), Biome::Meadow);
+            in.push_back(d);
+        }
+    }
+    ASSERT_GT(in.size(), 100u);
+    // 2 m steps along great circles from meadow places: across band and type borders the weight and the height move little.
+    float maxDw = 0.0f, maxDh = 0.0f, lowest = 0.0f, highest = 0.0f;
+    bool full = false, none = false;
+    for (int s = 0; s < 40; ++s) {
+        const Vector3 a = in[(size_t)s * in.size() / 40];
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(a, { 0.3f, 0.9f, 0.1f }));
+        float pw = 0.0f, ph = 0.0f;
+        for (int i = 0; i < 1000; ++i) {
+            const Vector3 d = Vector3Normalize(Vector3Add(a, Vector3Scale(side, 2.0f * i / f.radius)));
+            const float w = f.variantWeight(downs, d, kElev), h = f.landformHeight(d, kElev, 0.0f, 0.0f, 4.7f);
+            if (i) { maxDw = std::max(maxDw, fabsf(w - pw)); maxDh = std::max(maxDh, fabsf(h - ph)); }
+            full = full || w > 0.95f; none = none || w == 0.0f;
+            lowest = std::min(lowest, h); highest = std::max(highest, h);
+            pw = w; ph = h;
+        }
+    }
+    printf("landform: %zu of %d places, max step per 2 m: weight %.3f, height %.2f m; height %.1f..%.1f m\n", in.size(), N, maxDw, maxDh, lowest, highest);
+    EXPECT_TRUE(full); EXPECT_TRUE(none);
+    EXPECT_LT(maxDw, 0.1f);
+    EXPECT_LT(maxDh, 1.0f);
+    EXPECT_GE(lowest, -0.6f * def.landHeight); EXPECT_LE(highest, 0.4f * def.landHeight);
+    EXPECT_GT(highest - lowest, 0.4f * def.landHeight);
+    for (size_t i = 0; i < std::min<size_t>(in.size(), 200); ++i) {
+        EXPECT_EQ(f.landformHeight(in[i], 2.0f, 0.0f, 0.0f, 4.7f), 0.0f);    // coast
+        EXPECT_EQ(f.landformHeight(in[i], kElev, 0.0f, 0.5f, 4.7f), 0.0f);   // by a lake or pond
+        EXPECT_EQ(f.landformHeight(in[i], kElev, 0.0f, 0.0f, 6.0f), 0.0f);   // on a stream
+    }
+    // Cost per column over the whole sphere and inside the downs, beside the bake-free land() (printed, not gated).
+    float sink = 0.0f;
+    auto ns = [&](int n, auto&& fn) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < n; ++i) sink += fn(i);
+        return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / n;
+    };
+    auto any = [&](int i) { const float y = 1.0f - 2.0f * (i + 0.5f) / N, r = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * i;
+                            return Vector3{ cosf(a) * r, y, sinf(a) * r }; };
+    const double landNs = ns(N, [&](int i) { return f.profileLandHeight(any(i), 1.0f); });
+    const double allNs = ns(N, [&](int i) { return f.landformHeight(any(i), kElev, 1.0f, 0.0f, 4.7f); });
+    const double inNs = ns(N, [&](int i) { return f.landformHeight(in[(size_t)i % in.size()], kElev, 1.0f, 0.0f, 4.7f); });
+    printf("landform cost per column: land() without bake %.0f ns; landform, whole sphere %.0f ns, inside the downs %.0f ns (%.0f)\n", landNs, allNs, inNs, sink);
+    PlanetField::tIgnoreBake = false;
 }
 
 // (#1977) Biome variants over a whole 60 km planet, at a fixed 100 m elevation (no bake needed): the variant axis is

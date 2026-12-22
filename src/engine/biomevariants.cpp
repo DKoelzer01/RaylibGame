@@ -160,6 +160,15 @@ bool BiomeVariants_Parse(const std::string& text, BiomeVariantTable& out, std::s
             std::string v, extra;
             ls >> v >> extra;
             if (!extra.empty() || v == "-" || !Bound(v, 1.0f, d.ponds) || d.ponds < 0.0f || d.ponds > 1.0f) return fail(lineNo, "ponds takes one share 0..1");
+        } else if (key == "landform") { // (#1980)
+            std::string kind, hs, ws, extra;
+            ls >> kind >> hs >> ws >> extra;
+            const char* kUse = "landform takes 'downs <height 0..60 m> <wavelength 50..2000 m>'";
+            if (kind != "downs" || !extra.empty() || hs == "-" || ws == "-" || !Bound(hs, 0.0f, d.landHeight) || !Bound(ws, 0.0f, d.landWave) ||
+                !(d.landHeight >= 0.0f && d.landHeight <= 60.0f) || !(d.landWave >= 50.0f && d.landWave <= 2000.0f)) return fail(lineNo, kUse);
+            if (d.type != Biome::Meadow && d.type != Biome::Desert && d.type != Biome::Badlands && d.type != Biome::Savanna)
+                return fail(lineNo, "landform: only meadow, desert, badlands and savanna variants take one (yet)");
+            d.landform = BiomeVariantDef::Landform::Downs;
         } else if (key == "cover") {
             std::string v, extra;
             ls >> v >> extra;
@@ -201,6 +210,8 @@ bool BiomeVariants_Parse(const std::string& text, BiomeVariantTable& out, std::s
     if ((int)t.defs.size() > kMaxBiomeVariants) return fail(lineNo, "more than " + std::to_string(kMaxBiomeVariants) + " variants (biometint.glsl's arrays)");
     Bands(t);
     Tints(t);
+    for (int i = 0; i < (int)t.defs.size(); ++i)
+        if (t.defs[i].landform != BiomeVariantDef::Landform::None) t.landforms.push_back(i);
     out = std::move(t);
     return true;
 }

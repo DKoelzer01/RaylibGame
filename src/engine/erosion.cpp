@@ -1154,6 +1154,8 @@ float PlanetErosion::flowArea(int g) const {
 
 float PlanetErosion::drainOf(int g) const { const float a = flowArea(g); return a > 0.0f ? 0.30103f * det::Log2f(a) : 4.7f; }
 
+float PlanetErosion::wetnessAt(Vector3 dv) const { return flow.empty() ? 0.0f : flowBilinear(dv, &PlanetErosion::wetOf); }
+
 float PlanetErosion::drainageAt(Vector3 dv) const {
     // Bilinear over the 4 nearest flow cells of dir's face, in log10 area, so masks built on it are continuous (the
     // nearest cell's class jumps at every 50 m border: visible steps in the B detail, #1988). Off the network: 4.7, just

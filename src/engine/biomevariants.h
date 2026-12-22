@@ -27,6 +27,12 @@ struct BiomeVariantDef {
     // the type's mix).
     static constexpr int kShrubKinds = 3;
     float bushSize = 0.0f, stoneSize = 0.0f, grassSize = 0.0f;
+    // (#1980) The variant's own landform, added to the baked ground (PlanetField::landformHeight): its kind, its relief
+    // (m, trough to crest) and the size of one hill (m). Only on the types whose climate window is one box
+    // (meadow, desert, badlands, savanna).
+    enum class Landform { None, Downs };
+    Landform landform = Landform::None;
+    float landHeight = 0.0f, landWave = 0.0f;
     float shrubs[kShrubKinds] = {};
     // (#2012) Rubber: the percent of its felled trees that give one rubber (deterministic per tree:
     // BiomeVariants_RubberRoll). The jungle type gives it from every tree whatever this says.
@@ -57,6 +63,7 @@ struct BiomeVariantTable {
     std::vector<Vector3> grassTint, leafTint;   // (#2032) per id, resolved: its own, else its base's, else 1
     struct BakeMul { float k = 1.0f, talus = 1.0f, creep = 1.0f, glacial = 1.0f, ponds = 1.0f; };
     std::vector<BakeMul> bake;                  // (#1990) per id, resolved like the tints
+    std::vector<int> landforms;                 // (#1980) the ids with a landform (usually few)
     int find(const std::string& key) const;     // -1 if none
     int base(Biome t) const { return byType[(int)t].empty() ? -1 : byType[(int)t][0]; }
 };
