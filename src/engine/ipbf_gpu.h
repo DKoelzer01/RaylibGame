@@ -41,7 +41,7 @@ private:
 
 // `--ipbf-gpu-bench SECONDS`: a 32k blob dropped on the flattest 20 x 20 m patch near the start. ground(x, y): the
 // terrain height (m) at x, y metres from the start. Prints GPU ms per 25 ms tick (mean, p99, worst) and the resting
-// speeds. 0 = both gates held, 1 = a gate failed or it could not run.
-int GpuWater_Bench(const std::function<float(float, float)>& ground, float seconds);
+// speeds; cpuReference also runs the CPU solver on the same scene (slow). 0 = both gates held, 1 = a gate failed or it could not run.
+int GpuWater_Bench(const std::function<float(float, float)>& ground, float seconds, bool cpuReference = false);
 
 } // namespace Ipbf

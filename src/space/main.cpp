@@ -2449,7 +2449,8 @@ int main(int argc, char** argv)
             const auto ground = [&](float x, float y) {
                 return pf->elevation(Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(t1, x / pf->radius), Vector3Scale(t2, y / pf->radius)))));
             };
-            return Ipbf::GpuWater_Bench(ground, i + 1 < argc && argv[i + 1][0] != '-' ? (float)atof(argv[i + 1]) : 20.0f);
+            return Ipbf::GpuWater_Bench(ground, i + 1 < argc && argv[i + 1][0] != '-' ? (float)atof(argv[i + 1]) : 20.0f,
+                                        i + 2 < argc && std::string(argv[i + 2]) == "cpu");
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--test-terrain-gpu") {

@@ -4,6 +4,7 @@
 #include "gpucompute.h"
 #include "gpumem.h"
 #include "ipbf_solver.h"
+#include "jobsystem.h"
 #include "utils/logger.h"
 
 #include "external/glad.h"
@@ -197,7 +198,7 @@ std::vector<Vec3> GpuSolver::Download() const {
     return out;
 }
 
-int GpuWater_Bench(const std::function<float(float, float)>& ground, float seconds) {
+int GpuWater_Bench(const std::function<float(float, float)>& ground, float seconds, bool cpuReference) {
     if (!GpuWater_Enabled()) { printf("bench: gpu water: off (set RAYLIBGAME_GPU_WATER=1) -> FAIL\n"); return 1; }
     if (!Compute_Available()) { printf("bench: gpu water: no compute shaders -> FAIL\n"); return 1; }
     // the flattest 20 x 20 m land patch within 200 m of the start (a pool can only rest where the walls or a basin hold it)
@@ -283,6 +284,30 @@ int GpuWater_Bench(const std::function<float(float, float)>& ground, float secon
            mean, sorted[sorted.size() / 2], sorted[sorted.size() * 99 / 100], worst, warmupWorst, ms.size());
     printf("bench: gpu water: resting: max speed over the last 1 s %.4f m/s; under 5 cm/s from t = %.1f s; NaN resets %u; contact gap median %.3f m p95 %.3f m\n",
            restMax, settledSince, nans, gap.median, gap.p95);
+    size_t over2 = 0, over3 = 0;
+    for (double m : ms) { over2 += m > 2.0; over3 += m > 3.0; }
+    printf("bench: gpu water: ticks over 2 ms: %zu, over 3 ms: %zu (a shared card preempts: judge the worst on a quiet one)\n", over2, over3);
+    if (cpuReference) { // the CPU solver on the same window, ground and block: is a restless pool the port's or the method's?
+        Domain d;
+        d.nx = win.nx; d.ny = win.ny; d.nz = win.nz;
+        d.sdf = MakeHeightfieldSdf(hf);
+        JobSystem jobs(6);
+        Solver cpu(d);
+        cpu.setJobs(&jobs);
+        for (const Vec3& p : pos) cpu.add(p, { 0, 0, 0 });
+        const int steps = (int)(ticks * 0.025f / kDt);
+        for (int k = 0; k < steps; ++k) {
+            cpu.step();
+            if ((k + 1) % 300 != 0 && k + 1 != steps) continue;
+            float v2 = 0, z = 0;
+            int over = 0;
+            for (const Vec3& v : cpu.velocities()) { v2 = std::max(v2, dot(v, v)); over += dot(v, v) >= 0.05f * 0.05f; }
+            for (const Vec3& p : cpu.positions()) z += p.z;
+            printf("bench: gpu water: CPU reference t %5.1f s: max %.3f m/s, %d over 5 cm/s, mean height %.3f m\n", (k + 1) * kDt,
+                   std::sqrt(v2), over, z / cpu.count());
+            fflush(stdout);
+        }
+    }
     const bool timeOk = mean <= 1.5 && worst <= 2.0, restOk = restMax < 0.05f;
     printf("bench: gpu water: time gate (mean <= 1.5 ms, worst <= 2 ms) %s%s; rest gate (< 5 cm/s) %s -> %s\n", timeOk ? "PASS" : "FAIL",
            worst > 3.0 ? " (above 3 ms: stop and report)" : "", restOk ? "PASS" : "FAIL", timeOk && restOk ? "PASS" : "FAIL");
