@@ -90,7 +90,7 @@ enum class Edge : uint8_t {
 enum Side : int { West = 0, East = 1, South = 2, North = 3 };
 
 // Thin films dry up (see the header comment). GUESS, all three, for playtest tuning:
-constexpr int32_t kFilmDryUm = 1000;           // GUESS: a column under this depth (1 mm) is a film
+constexpr int32_t kFilmDryUm = 5000;           // GUESS: a column under this depth (1 mm) is a film
 constexpr int32_t kFilmDryUmPerS = 10;         // GUESS: what a film loses, um per second (1 mm in 100 s)
 constexpr int64_t kFilmDryWindowUs = 10000000; // GUESS: the time a film must be left alone first, and the step of the loss
 

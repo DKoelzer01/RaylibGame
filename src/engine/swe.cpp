@@ -826,8 +826,9 @@ void Grid::passColumns(int t) {
             // writes only, so the cache is the same whichever tiles sleep.
             int64_t d = h[k];
             if (d > 0) smax = std::max(smax, colSpeed(k, i, j));
-            // (#4903) the column was fed or flowed (see dryFilms). A skipped tile's columns did neither
-            if (dh != 0 || (ux[(size_t)j * sx + i] | ux[(size_t)j * sx + i + 1] | uy[k] | uy[k + nx]) != 0) fed[k] = 1;
+            // (#4903) water moved through the column (see dryFilms). Not its velocity: a stalled sheet keeps one that moves
+            // nothing. A skipped tile's columns moved none
+            if ((tx[(size_t)j * sx + i] | tx[(size_t)j * sx + i + 1] | ty[k] | ty[k + nx]) != 0) fed[k] = 1;
         }
     tileSpeed[t] = smax;
     if (changed) active[t] = 1;
@@ -956,7 +957,8 @@ void Grid::dryFilms() {
     if (!cfg.dryFilms) return;
     constexpr int kSerialTiles = 8;
     constexpr int32_t loss = (int32_t)(kFilmDryUmPerS * kFilmDryWindowUs / 1000000);
-    const int32_t film = std::min(kFilmDryUm, cfg.wetEpsUm + 1);  // never one deep enough to flow
+    constexpr int32_t film = kFilmDryUm;
+    const int32_t eps = cfg.wetEpsUm;
     const int nx = cfg.nx, ny = cfg.ny, S = cfg.tileSize;
     std::vector<int> wet;
     for (int t = 0; t < tilesX * tilesY; ++t)
@@ -980,13 +982,17 @@ void Grid::dryFilms() {
             auto stands = [&](size_t n) { return h[n] >= film && (int64_t)b[n] + h[n] > b[k]; };
             const bool dries = h[k] > 0 && h[k] < film && !fed[k] && !(i > 0 && stands(k - 1)) && !(i + 1 < nx && stands(k + 1)) &&
                                !(j > 0 && stands(k - nx)) && !(j + 1 < ny && stands(k + nx));
-            fed[k] = dries ? 2 : 0;
+            // 3: the loss may start a flow (water deep enough to flow here or beside it): the tile must be processed next
+            const bool flows = h[k] > eps || (i > 0 && h[k - 1] > eps) || (i + 1 < nx && h[k + 1] > eps) ||
+                               (j > 0 && h[k - nx] > eps) || (j + 1 < ny && h[k + nx] > eps);
+            fed[k] = !dries ? 0 : flows ? 3 : 2;
         });
     });
     each([&](int w) {
         int64_t sum = 0, smax = 0;
         columns(wet[(size_t)w], [&](size_t k, int i, int j) {
             if (fed[k]) {
+                if (fed[k] == 3) active[wet[(size_t)w]] = 1;
                 const int32_t d = std::min(loss, h[k]);
                 h[k] -= d;
                 sum += d;
@@ -1507,6 +1513,42 @@ TEST(SweFilm, FedSheetNeverDries) {
                     "%lld um dried\n", (long long)rate, films, (long long)g.ledger().evaporated, (long long)g.ledger().sourced);
         EXPECT_EQ(g.massErrorUm(), 0);
     }
+}
+
+// TEMP measurement
+TEST(SweFilmMeasure, Stall) {
+    struct S { int64_t rate; int secs; int slopeUm; };
+    for (S s : { S{16667,600,0}, S{16667,3600,0}, S{1000000,600,0}, S{10000000,300,0}, S{100000000,60,0}, S{1000000000,20,0},
+                 S{16667,600,1000}, S{1000000,600,1000}, S{10000000,300,1000}, S{1000000,600,200}, S{1000000,600,5000}, S{1000000,600,20000} })
+        for (bool dry : { false, true }) {
+            Config c = Cfg(160, 160, 1000);
+            c.dryFilms = dry;
+            Grid g(c);
+            for (int j = 0; j < 160; ++j) for (int i = 0; i < 160; ++i) g.setBedUm(i, j, (159 - i) * s.slopeUm);
+            const int sx = s.slopeUm ? 30 : 80;
+            g.setSourceMm3s(sx, 80, s.rate);
+            for (int k = 0; k < s.secs * 40; ++k) g.step(25000);
+            const int64_t evFed = g.ledger().evaporated;
+            auto stat = [&](int32_t& mx, int& n, int& edge) { mx = 0; n = 0; edge = 0;
+                for (int j = 0; j < 160; ++j) for (int i = 0; i < 160; ++i) { int32_t d = g.depthUm(i, j); mx = std::max(mx, d); n += d > 0;
+                    if (d > 0 && (i == 0 || j == 0 || i == 159 || j == 159)) edge = 1; } };
+            int32_t m0; int n0, e0; stat(m0, n0, e0);
+            g.setSourceMm3s(sx, 80, 0);
+            int t = 0; int64_t moved = 0;
+            std::vector<int32_t> a(25600), b(25600);
+            for (; t < 3000; t += 10) {
+                for (int k = 0; k < 400; ++k) g.step(25000);
+                for (int k = 0; k < 25600; ++k) b[k] = g.depthUm(k % 160, k / 160);
+                const bool same = a == b; a = b;
+                if (dry ? g.totalUm() == 0 : same) break;
+            }
+            (void)moved;
+            int32_t m1; int n1, e1; stat(m1, n1, e1);
+            std::printf("[ measure ] %lld mm3/s %d s slope %d um/m dry %d: at stop max %d um, %d wet, edge %d, evap while fed %lld of %lld; "
+                        "+%d s: max %d um, %d wet, edge %d, awake %d, left %lld\n", (long long)s.rate, s.secs, s.slopeUm, dry, m0, n0, e0,
+                        (long long)evFed, (long long)g.ledger().sourced, t, m1, n1, e1, g.awakeTiles(), (long long)g.totalUm());
+            std::fflush(stdout);
+        }
 }
 
 // Drying beside moving water is the same for 1, 4 and 8 threads, any tile size and with sleep off.
