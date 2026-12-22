@@ -133,7 +133,7 @@ SCENARIO("net/torch-methane") {
             if (!Host_PlayerLocal(c.world, Bob(), bodyId, feet) || bodyId != c.body->netId) {
                 c.waitingFor("bob's player on the scenario body"); return false;
             }
-            c.eq("bob still holds the torch", Host_HeldItem(Bob()), std::string("torch"));
+            c.check("bob still holds the torch", Host_HeldItem(Bob()) == "torch");
             LocalSession().survival.dead = true;
             CaveGasPocket p;
             p.up = Vector3Normalize(feet.toFloat());
