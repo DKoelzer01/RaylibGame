@@ -18,6 +18,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "worldtypes.h"
 #include "ring.h"
 #include "factory.h"
+#include "hostserver.h"
 #include "frames.h"
 #include "researchgate.h"
 #include "deltav.h"
@@ -293,6 +294,147 @@ namespace {
         return 0.0f;
     }
 
+    // (#4326, ruling b) A launch pad stays on the ground. In a plot holding pads, the rocket is what hangs together with a
+    // cockpit without going through a pad: face to face, or corner to corner between rocket parts (the legs). Fuel lines,
+    // pipes and drive lines never join two sides: a line touching anything that stays (the pad too) stays, and one that
+    // touches only the rocket flies. Belt runs are the plot's, not parts: they stay, with their items.
+    bool HasPad(const Plot& plot) {
+        for (const Part& p : plot.parts)
+            if (p.type == PartType::LaunchPad) return true;
+        return false;
+    }
+    bool IsLine(PartType t) {
+        return t == PartType::Conveyor || t == PartType::Cable || t == PartType::Pipe || t == PartType::Shaft || t == PartType::Cogwheel ||
+               t == PartType::LargeCogwheel || t == PartType::Gearbox;
+    }
+    // The part indices of the parts around part `i`: across a face, or with `corners` any touching cell.
+    void Neighbours(const Plot& plot, int i, bool corners, std::vector<int>& out) {
+        out.clear();
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(plot.parts[i], fp);
+        for (const auto& c : fp)
+            for (int dx = -1; dx <= 1; ++dx)
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dz = -1; dz <= 1; ++dz) {
+                        if (!corners && std::abs(dx) + std::abs(dy) + std::abs(dz) != 1) continue;
+                        const int j = plot.partAt({ c.first.x + dx, c.first.y + dy, c.first.z + dz });
+                        if (j >= 0 && j != i) out.push_back(j);
+                    }
+    }
+    // Per part index: does it lift off with the rocket? Without a pad in the plot, every part does.
+    std::vector<bool> RocketMembers(const Plot& plot) {
+        const int n = (int)plot.parts.size();
+        std::vector<bool> aboard(n, false);
+        if (!HasPad(plot)) {
+            for (int i = 0; i < n; ++i) aboard[i] = plot.parts[i].type != PartType::Count;
+            return aboard;
+        }
+        auto solid = [&](int i) { const PartType t = plot.parts[i].type; return t != PartType::Count && t != PartType::LaunchPad && !IsLine(t); };
+        std::vector<int> open, near;
+        for (int i = 0; i < n; ++i)
+            if (plot.parts[i].type == PartType::Cockpit) open.push_back(i);
+        if (open.empty()) // no cockpit yet (the build readout)
+            for (int i = 0; i < n; ++i)
+                if (IsRocketPart(plot.parts[i].type)) open.push_back(i);
+        for (int i : open) aboard[i] = true;
+        while (!open.empty()) {
+            const int i = open.back();
+            open.pop_back();
+            auto take = [&](int j) { if (!aboard[j] && solid(j)) { aboard[j] = true; open.push_back(j); } };
+            Neighbours(plot, i, false, near);
+            for (int j : near) take(j);
+            if (!IsRocketPart(plot.parts[i].type)) continue;
+            Neighbours(plot, i, true, near);
+            for (int j : near)
+                if (IsRocketPart(plot.parts[j].type)) take(j);
+        }
+        std::vector<bool> seen(n, false);
+        std::vector<int> run;
+        for (int i = 0; i < n; ++i) {
+            if (seen[i] || !IsLine(plot.parts[i].type)) continue;
+            run.assign(1, i);
+            seen[i] = true;
+            bool rocket = false, ground = false;
+            for (size_t k = 0; k < run.size(); ++k) {
+                Neighbours(plot, run[k], false, near);
+                for (int j : near) {
+                    if (IsLine(plot.parts[j].type)) { if (!seen[j]) { seen[j] = true; run.push_back(j); } }
+                    else (aboard[j] ? rocket : ground) = true;
+                }
+            }
+            if (rocket && !ground)
+                for (int j : run) aboard[j] = true;
+        }
+        return aboard;
+    }
+
+    // Takes the rocket out of a pad plot into a plot of its own on the same grid. The pad plot keeps its id and place; the
+    // rocket's parts keep their indices (the factory carries machines by them: `moved`). `edits`: the removes, for clients.
+    std::unique_ptr<Plot> SplitRocket(Plot& pad, std::vector<int>& moved, std::vector<PartEdit>& edits) {
+        const std::vector<bool> aboard = RocketMembers(pad);
+        auto rocket = std::make_unique<Plot>();
+        rocket->origin = pad.origin;
+        rocket->east = pad.east;
+        rocket->up = pad.up;
+        rocket->north = pad.north;
+        std::swap(rocket->fuel, pad.fuel);
+        std::swap(rocket->air, pad.air);
+        // Microblocks on the rocket's skin: touching it and nothing that stays.
+        std::vector<Int3> skin;
+        for (const auto& kv : pad.micro) {
+            static const Int3 around[7] = { { 0, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+            bool on = false, off = false;
+            for (const Int3& d : around) {
+                const int j = pad.partAt({ kv.first.x + d.x, kv.first.y + d.y, kv.first.z + d.z });
+                if (j >= 0) (aboard[j] ? on : off) = true;
+            }
+            if (on && !off) skin.push_back(kv.first);
+        }
+        const Part dead{ PartType::Count, { 0, 0, 0 }, 0, 0 };
+        for (int i = 0; i < (int)pad.parts.size(); ++i) {
+            if (!aboard[i] || rocket->place(pad.parts[i]) < 0) { rocket->parts.push_back(dead); continue; }
+            moved.push_back(i);
+            if (auto it = pad.damage.find(i); it != pad.damage.end()) rocket->damage[i] = it->second;
+            if (auto it = pad.freeX.find(i); it != pad.freeX.end()) rocket->freeX[i] = it->second;
+        }
+        for (int i : pad.formed)
+            if (aboard[i]) rocket->formed.push_back(i);
+        pad.formed.erase(std::remove_if(pad.formed.begin(), pad.formed.end(), [&](int i) { return (bool)aboard[i]; }), pad.formed.end());
+        for (int i : moved) {
+            pad.remove(i);
+            edits.push_back(PartEdit{ true, i, Part{} });
+        }
+        for (const Int3& c : skin) {
+            if (rocket->microMin.x > rocket->microMax.x) rocket->microMin = rocket->microMax = c;
+            rocket->microMin = { std::min(rocket->microMin.x, c.x), std::min(rocket->microMin.y, c.y), std::min(rocket->microMin.z, c.z) };
+            rocket->microMax = { std::max(rocket->microMax.x, c.x), std::max(rocket->microMax.y, c.y), std::max(rocket->microMax.z, c.z) };
+            rocket->micro[c] = std::move(pad.micro[c]);
+            pad.micro.erase(c);
+            ++pad.microVersion;
+            pad.markMicroDirty(c);
+        }
+        return rocket;
+    }
+
+    // The highest launch pad top under a landing rocket's feet, as a height above `o` along `up` (`from` if none is higher).
+    float PadTopUnder(const Planetoid& body, const Plot& rocket, int ymin, Vector3 o, Vector3 up, float from) {
+        if (!body.plots) return from;
+        float top = from;
+        for (const std::unique_ptr<Plot>& p : body.plots->plots)
+            for (const auto& kv : p->cells) {
+                if (p->parts[kv.second.part].type != PartType::LaunchPad) continue;
+                const Vector3 pad = p->toBody(CellCentre(kv.first)); // a half-height slab: its top is the cell's middle
+                const float h = Vector3DotProduct(Vector3Subtract(pad, o), up);
+                if (h <= top || h > from + 10.0f) continue;
+                for (const auto& mine : rocket.cells) {
+                    if (mine.first.y != ymin) continue;
+                    const Vector3 d = Vector3Subtract(pad, rocket.toBody(CellCentre(mine.first)));
+                    if (Vector3Length(Vector3Subtract(d, Vector3Scale(up, Vector3DotProduct(d, up)))) < 0.75f * kCellSize) { top = h; break; }
+                }
+            }
+        return top;
+    }
+
     // Turn the vehicle plot back into a plot on `body`, upright on its grid, standing on the ground.
     void Land(FlightState& fs, Scene& world, Planetoid& body) {
         Planetoid* veh = Vehicle(fs);
@@ -308,14 +450,15 @@ namespace {
         // #3503: the sea surface counts as ground too.
         const float seaR = body.field ? body.field->seaLevelRadius() : 0.0f;
         float groundAt = ScanGroundAt(body, o, up, seaR);
-        const Vector3 base = Vector3Add(o, Vector3Scale(up, groundAt + 0.05f - ymin * kCellSize));
         std::unique_ptr<Plot> plot = veh->plots->release(plotPtr);
-        plot->origin = DVec3(base);
+        plot->origin = DVec3(Vector3Add(o, Vector3Scale(up, groundAt + 0.05f - ymin * kCellSize)));
         plot->up = up;
         plot->east = Vector3CrossProduct({ 0, 1, 0 }, up);
         if (Vector3Length(plot->east) < 0.1f) plot->east = { 1, 0, 0 };
         plot->east = Vector3Normalize(plot->east);
         plot->north = Vector3CrossProduct(plot->up, plot->east);
+        groundAt = PadTopUnder(body, *plot, ymin, o, up, groundAt); // (#4326) onto a pad, not through it
+        plot->origin = DVec3(Vector3Add(o, Vector3Scale(up, groundAt + 0.05f - ymin * kCellSize)));
         if (!body.plots) body.plots = std::make_unique<PlotSet>();
         const uint32_t fromPlot = plot->id;
         Plot* placed = body.plots->adopt(std::move(plot));
@@ -351,13 +494,22 @@ namespace {
         return false;
     }
 
-    // Lift off: the pad plot becomes the vehicle's.
+    // Lift off: the rocket's plot becomes the vehicle's; a launch pad and what stands on it alone stay behind (#4326).
     void Launch(FlightState& fs, Scene& world) {
         QuestBook_Count("launch");
         Planetoid* body = PadBody(fs);
         Plot* plotPtr = PadPlot(fs);
         if (!body || !plotPtr) return;
         const bool fromPad = LaunchPadBelow(*body, *plotPtr);
+        std::unique_ptr<Plot> split;
+        std::vector<int> moved;
+        const uint32_t fromPlot = plotPtr->id;
+        if (HasPad(*plotPtr)) {
+            std::vector<PartEdit> edits;
+            split = SplitRocket(*plotPtr, moved, edits);
+            if (Host_Listening()) Host_BroadcastPartEdits(*body, *plotPtr, edits); // joined players see the pad stay
+        }
+        const Plot& flying = split ? *split : *plotPtr;
         // Frame and mass.
         const Vector3 eW = body->dirToWorld(plotPtr->east), uW = body->dirToWorld(plotPtr->up), nW = body->dirToWorld(plotPtr->north);
         const DVec3 originW = body->toWorldD(plotPtr->origin);
@@ -366,8 +518,8 @@ namespace {
         fs.rot = QuaternionNormalize(QuaternionFromMatrix(m));
         // Centre of mass in plot space (the vehicle plot keeps cell coordinates; its axes become x, y, -z).
         double mx = 0, my = 0, mz = 0, mt = 0;
-        for (const auto& kv : plotPtr->cells) {
-            const Part& p = plotPtr->parts[kv.second.part];
+        for (const auto& kv : flying.cells) {
+            const Part& p = flying.parts[kv.second.part];
             const char* item = PartItem(p);
             float kg = materialMass.count(item) ? materialMass[item] : 100.0f;
             if (IsRocketPart(p.type) && partStats.count(item)) kg = partStats[item].mass / 8.0f * (p.type == PartType::Guidance || p.type == PartType::LandingLeg ? 8.0f : 1.0f);
@@ -377,18 +529,20 @@ namespace {
         fs.comLocal = mt > 0 ? Vector3{ (float)(mx / mt), (float)(my / mt), (float)(mz / mt) } : Vector3{ 0, 0, 0 };
         // The vehicle body takes the plot (origin 0, axes x, y, -z).
         float extent = 2.0f;
-        for (const auto& kv : plotPtr->cells) extent = std::max(extent, Vector3Length(CellCentre(kv.first)) + 1.0f);
+        for (const auto& kv : flying.cells) extent = std::max(extent, Vector3Length(CellCentre(kv.first)) + 1.0f);
         auto veh = std::make_unique<Planetoid>("rocket", originW, std::make_shared<EmptyField>(extent), extent);
         veh->netId = NetId_Allocate(NetKind::Vehicle); // stable, saved (#317)
         veh->parent = &world.rootObject;
         veh->plots = std::make_unique<PlotSet>();
-        std::unique_ptr<Plot> plot = body->plots->release(plotPtr);
+        const bool fromSplit = split != nullptr;
+        std::unique_ptr<Plot> plot = fromSplit ? std::move(split) : body->plots->release(plotPtr);
         plot->origin = DVec3(0, 0, 0);
         plot->east = { 1, 0, 0 };
         plot->up = { 0, 1, 0 };
         plot->north = { 0, 0, -1 };
-        const uint32_t fromPlot = plot->id;
-        Factory::MovePlot(body->id, fromPlot, veh->id, veh->plots->adopt(std::move(plot))->id); // its machines fly along
+        const uint32_t toPlot = veh->plots->adopt(std::move(plot))->id;
+        if (fromSplit) Factory::MoveMachines(body->id, fromPlot, veh->id, toPlot, moved); // its machines fly along; the pad's stay
+        else Factory::MovePlot(body->id, fromPlot, veh->id, toPlot);
         fs.vehicleId = veh->id;
         SetActiveKey(veh->id); // its own flight record (#336)
         fs.com = originW + DVec3(Vector3RotateByQuaternion(fs.comLocal, fs.rot));
@@ -790,9 +944,10 @@ RocketStats Rocket_Stats(const Plot& plot, const Planetoid* body) {
     float ispThrust = 0.0f;
     int rocketParts = 0;
     std::vector<StagePart> stageParts;
+    const std::vector<bool> aboard = RocketMembers(plot); // (#4326) a launch pad and what stays with it weigh nothing
     for (int pi = 0; pi < (int)plot.parts.size(); ++pi) {
         const Part& p = plot.parts[pi];
-        if (p.type == PartType::Count) continue;
+        if (!aboard[pi]) continue;
         const char* item = PartItem(p);
         if (IsRocketPart(p.type)) {
             const PartStat& ps = partStats[item];
@@ -1741,6 +1896,40 @@ TEST(RocketPad, ScanFindsPadBelowAndMissesFar) {
     EXPECT_TRUE(scan(0.0, 1000.0, true));
     EXPECT_FALSE(scan(10.0, 999.0, false));
     EXPECT_FALSE(scan(0.0, 1010.0, false));
+}
+
+TEST(RocketPad, TheSplitLeavesThePadAndWeighsOnlyTheRocket) {
+    Plot pad;
+    pad.id = 7; pad.east = { 1, 0, 0 }; pad.up = { 0, 1, 0 }; pad.north = { 0, 0, -1 }; pad.origin = DVec3(0.0, 1000.0, 0.0);
+    for (int x = -3; x <= 2; ++x)
+        for (int z = -1; z <= 2; ++z) ASSERT_GE(pad.place(Part{ PartType::LaunchPad, Int3{ x, 0, z }, 0 }), 0);
+    const int engine = pad.place(Part{ PartType::RocketEngine, Int3{ 0, 1, 0 }, 0 });
+    const int leg = pad.place(Part{ PartType::LandingLeg, Int3{ -1, 1, -1 }, 0 }); // touches the engine at a corner only
+    const int cockpit = pad.place(Part{ PartType::Cockpit, Int3{ 0, 3, 0 }, 0 });
+    const int block = pad.place(Part{ PartType::Cube, Int3{ -3, 1, 0 }, 0 });
+    const int pipeA = pad.place(Part{ PartType::Pipe, Int3{ -2, 1, 0 }, 0 });
+    const int pipeB = pad.place(Part{ PartType::Pipe, Int3{ -1, 1, 0 }, 0 });
+    const int own = pad.place(Part{ PartType::Pipe, Int3{ 2, 3, 0 }, 0 });         // on the cockpit's side, clear of the pad
+    for (int i : { engine, leg, cockpit, block, pipeA, pipeB, own }) ASSERT_GE(i, 0);
+    pad.fuel = 100.0f;
+    pad.damage[engine] = 0.5f;
+    const float dry = Rocket_Stats(pad, nullptr).dryMass;
+    std::vector<int> moved;
+    std::vector<PartEdit> edits;
+    const std::unique_ptr<Plot> rocket = SplitRocket(pad, moved, edits);
+    EXPECT_EQ(moved, (std::vector<int>{ engine, leg, cockpit, own }));
+    EXPECT_EQ(edits.size(), moved.size());
+    for (int i : moved) {
+        EXPECT_EQ(pad.parts[i].type, PartType::Count);
+        EXPECT_NE(rocket->parts[i].type, PartType::Count) << "the same index";
+    }
+    for (int i : { block, pipeA, pipeB }) EXPECT_NE(pad.parts[i].type, PartType::Count);
+    EXPECT_EQ(pad.partCount(), 24 + 3);
+    EXPECT_EQ(rocket->partCount(), 4);
+    EXPECT_EQ(rocket->fuel, 100.0f);
+    EXPECT_EQ(pad.fuel, 0.0f);
+    EXPECT_EQ(rocket->damage.at(engine), 0.5f);
+    EXPECT_FLOAT_EQ(Rocket_Stats(*rocket, nullptr).dryMass, dry);
 }
 
 TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
