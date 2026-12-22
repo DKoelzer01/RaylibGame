@@ -269,6 +269,11 @@ class ManualCi(unittest.TestCase):
         f = self.cycle([self.RED_MANUAL], auto_merge={"merge_method": "MERGE"})
         self.assertEqual(len(f.made("GQL", "disablePullRequest")), 1)  # (Fake.gql keeps 40 characters)
 
+    def test_red_manual_with_auto_merge_off_sends_no_mutation(self):
+        for auto_merge in ({}, None):
+            f = self.cycle([self.RED_MANUAL], auto_merge=auto_merge)
+            self.assertEqual(f.made("GQL", "mutation") + f.made("PUT", "/merge"), [])  # no disable, enable or merge
+
     def test_a_pr_without_ready_is_left_alone(self):
         f = self.cycle([self.RED_MANUAL], auto_merge={"merge_method": "MERGE"}, labels=())
         self.assertEqual(f.made("GQL", "disablePullRequest") + f.made("GET", "check_name="), [])
