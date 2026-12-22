@@ -20,6 +20,7 @@ std::map<std::string, std::string> wildcards;
 std::set<std::string> excluded;
 std::vector<std::string> excludedSuffixes;
 std::map<std::string, PartLine> partLines;
+std::map<std::string, std::map<std::string, int>> headCounts; // material -> head part -> its `heads` line amount
 std::unordered_map<std::string, DisassemblyEntry> entries;
 std::unordered_map<std::string, int> tiers; // voltage tier per item, memoised by Disassembly_Build
 bool loaded = false;
@@ -40,7 +41,7 @@ std::string Resolve(const std::string& item) { auto it = wildcards.find(item); r
 } // namespace
 
 bool Disassembly_LoadText(const std::string& text) {
-    wildcards.clear(); excluded.clear(); excludedSuffixes.clear(); partLines.clear();
+    wildcards.clear(); excluded.clear(); excludedSuffixes.clear(); partLines.clear(); headCounts.clear();
     std::stringstream in(text);
     std::string line;
     while (std::getline(in, line)) {
@@ -52,6 +53,17 @@ bool Disassembly_LoadText(const std::string& text) {
         else if (c[0] == "wildcard" && c.size() >= 3) wildcards[c[1]] = c[2];
         else if (c[0] == "exclude") excluded.insert(c[1]);
         else if (c[0] == "exclude_suffix") excludedSuffixes.push_back(c[1]);
+        else if (c[0] == "heads" && c.size() >= 3) {
+            std::stringstream ms(c[1]), hs(c[2]);
+            std::vector<std::string> mats;
+            std::string m, pair;
+            while (ms >> m) mats.push_back(m);
+            while (std::getline(hs, pair, ',')) {
+                std::stringstream ps(pair);
+                std::string part; int n = 0;
+                if (ps >> part >> n && n > 0) for (const std::string& mat : mats) headCounts[mat][part] = n;
+            }
+        }
         else if (c[0] == "part" && c.size() >= 6) {
             PartLine& p = partLines[c[1]];
             p.ladderTier = atoi(c[2].c_str());
@@ -164,12 +176,21 @@ bool Disassembly_Composed(const std::string& cls, const std::string& data, Disas
     out = DisassemblyEntry{};
     out.ticks = handTicks; out.eu = handEu; out.outCount = 1;
     int ladder = 0;
+    // A `heads` material: the head gives what its own head part cost, and the default iron binding (no item pays for it) nothing
+    const auto costed = headCounts.find(st.head);
+    std::string headPart = Composed_Class(cls)->headPart;
+    std::replace(headPart.begin(), headPart.end(), ' ', '_');
     for (int r = 0; r < 3; ++r) {
         auto it = partLines.find(mats[r]);
         if (it == partLines.end()) continue;
         ladder = std::max(ladder, it->second.ladderTier);
         if (!it->second.has[r]) continue;
-        const DisassemblyPart& p = it->second.role[r];
+        DisassemblyPart p = it->second.role[r];
+        if (costed != headCounts.end()) {
+            if (r == 2 && mats[r] == "iron") continue;
+            const auto n = costed->second.find(headPart);
+            if (r == 0 && n != costed->second.end()) p.count = n->second;
+        }
         auto same = std::find_if(out.parts.begin(), out.parts.end(), [&](const DisassemblyPart& q) { return q.item == p.item; });
         if (same != out.parts.end()) same->count += p.count; else out.parts.push_back(p);
     }
