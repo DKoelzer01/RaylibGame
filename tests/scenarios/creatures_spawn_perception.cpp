@@ -14,7 +14,6 @@
 
 namespace {
 constexpr float kPerceptionM = 80.0f;    // GUESS (#3692), animals.cpp kHerdSpawnMinPlayerDistM
-constexpr float kMaxSpawnElevM = 250.0f; // herds spawn only while the player is < 400 m above the field radius
 constexpr double kWatchS = 5.0;          // sim s: several 1 s herd spawn checks
 
 struct PerceptionState {
@@ -35,19 +34,15 @@ SCENARIO("creatures/no-spawn-in-perception") {
     s.world = ScenarioWorld::Planet;
     s.timeout = 400.0;
     s.record = false;
+    s.lod = 1.5; // checks no terrain shape or picture; less to stream
     P = PerceptionState{};
 
     s.step("settle", 120.0, [](ScenarioCtx& c) { c.waitingFor("idle world"); return c.T >= 2.0 && WorldIdle(); });
 
-    s.step("stand in a meadow", 60.0, [](ScenarioCtx& c) {
-        const Vector3 dir = c.field->nearestDeepDir(c.field->findSpawnDir(c.body->seed),
-            [&c](Vector3 d, float e) { return e < kMaxSpawnElevM && c.field->biomeAt(d, e) == Biome::Meadow; });
-        StandAt(c, dir);
-        return true;
-    });
-
-    s.step("settle in the meadow", 120.0, [](ScenarioCtx& c) {
-        c.waitingFor("idle world at the meadow");
+    // At the start spot (already streamed): a bench player flies, and no natural herd spawns under a flying player.
+    s.step("stand at the start", 120.0, [](ScenarioCtx& c) {
+        if (player.flyMode) StandAt(c, c.spawnDirLocal());
+        c.waitingFor("idle world at the start");
         if (c.t < 2.0 || !WorldIdle()) return false;
         Animals_Reset();
         Animals_SetNaturalSpawns(true);
