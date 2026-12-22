@@ -13,6 +13,7 @@
 #include <string>
 
 #include "forbiddenmagic.h" // ForbiddenState
+#include "raylib.h"         // Vector3
 
 class Scene;
 class ManaField;

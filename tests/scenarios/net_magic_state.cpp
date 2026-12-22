@@ -1,7 +1,7 @@
 // net/magic-state (#2400): the host keeps each player's magic state (sight, the Aether pool, studies, potions) and sends it
 // to its owner, whole, when it changes and with the join; it is saved in the player's record and comes back at a rejoin.
 // The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes) with RAYLIBGAME_MAGIC=1. bob joins;
-// the host gives his remote player sight, a pool of 62.5 and three studies of a storm node: his client hears them within
+// the host gives his remote player sight, a full pool and three studies of a storm node: his client hears them within
 // 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). An unchanged
 // state is not sent again. bob leaves and joins again: the record brings the same state back with the join.
 #include "scenario.h"
