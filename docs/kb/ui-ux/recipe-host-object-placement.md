@@ -1,6 +1,6 @@
 ---
 id: ui-ux.recipe-host-object-placement
-title: Recipe: place host-side world objects where a net scenario's broadcast gates reach them
+title: "Recipe: place host-side world objects where a net scenario's broadcast gates reach them"
 kind: recipe
 area: ui-ux
 topics: ["multiplayer", "scenarios", "testing"]

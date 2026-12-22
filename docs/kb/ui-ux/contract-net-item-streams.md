@@ -1,6 +1,6 @@
 ---
 id: ui-ux.contract-net-item-streams
-title: Item-carrying net streams: SendToJoined, MsgGraves and the grave-version resync
+title: "Item-carrying net streams: SendToJoined, MsgGraves and the grave-version resync"
 kind: contract
 area: ui-ux
 topics: [multiplayer, netproto, graves]

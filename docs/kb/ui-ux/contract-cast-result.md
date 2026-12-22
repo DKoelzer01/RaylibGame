@@ -1,12 +1,13 @@
 ---
 id: ui-ux.contract-cast-result
-title: MsgCastResult on the wire: who fills pos/steps
+title: "MsgCastResult on the wire: who fills pos/steps"
 kind: contract
 area: ui-ux
 topics: ["multiplayer", "spells", "netproto"]
 sources: ["src/engine/netproto.h:MsgCastResult", "src/space/hostserver.cpp:SendCastResults", "src/space/netclient.cpp:NetClient_Cast", "src/space/magicsight.cpp:ClientDeck_Feed"]
 paths: ["src/engine/netproto.h", "src/space/hostserver.cpp", "src/space/netclient.cpp", "src/space/spellcastcore.cpp", "src/space/spelleditor.cpp", "src/space/magicsight.cpp"]
 confidence: code-verified
+supersedes: []
 verified: 2026-12-13 59939ba6 UI/UX
 status: draft
 ---
