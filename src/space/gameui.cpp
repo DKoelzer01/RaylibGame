@@ -633,7 +633,7 @@ static bool WheelMovesItems(const SlotGrid* g) {
     return SlotRules_WheelMovesItems(g, !cursorStack.empty(), ImGui::GetIO().KeyShift);
 }
 static void NoteHover(SlotGrid* g, int i) {
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) { hoverGrid = g; hoverSlot = i; }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) || (g == &playerGrid && i == gTestHoverCell)) { hoverGrid = g; hoverSlot = i; }
     if (WheelMovesItems(g)) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY); // the wheel moves items over a slot, not the page (#862)
 }
 // The drag preview (a split in progress): the share a slot would get, drawn on it.
