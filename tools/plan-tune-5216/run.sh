@@ -53,7 +53,9 @@ print(n)' "$full" "$R")
     fi
     log "got $got rows"
     python3 -I "$T/score.py" "$R"
-    if [ "$got" = 0 ]; then
+    if [ "$rc" = 3 ]; then   # all sandbox slots busy for 30 min: not a failure
+      sleep 60
+    elif [ "$got" = 0 ]; then
       empty=$((empty+1))
       [ $empty -ge 4 ] && { log "FAILED: 4 runs without rows"; tail -30 <<< "$out"; exit 1; }
       sleep 300
