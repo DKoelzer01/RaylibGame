@@ -547,6 +547,14 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     WriteResults(); // RUNNING: a crash leaves this behind
 }
 
+// (#5165) A scenario that sets a bake parameter in its environment bakes a cache for itself only: giving it back would
+// make the next default scenario bake from cold.
+static bool OwnBakeEnv(const std::vector<std::pair<std::string, std::string>>& vars) {
+    for (const auto& kv : vars)
+        if (kv.first == "RAYLIBGAME_WIND" || kv.first.rfind("RAYLIBGAME_EROSION_", 0) == 0) return true;
+    return false;
+}
+
 // (#4546) A --host run must be hermetic: main.cpp's --host block probes the save it was given and loads or keeps it
 // as is, so a stale save from an earlier run decides the verdicts. Delete the five paths derived from the argument
 // after --host in args (the save, its .erosion sidecar, .regions/, .backups/, .players/): the exact path
@@ -729,7 +737,7 @@ int Scenario_Shutdown() {
         uint64_t bk = 0, sk = 0; unsigned bs = 0, ss = 0;
         if (PlanetErosion::PeekKey(bake, bk, bs) && PlanetErosion::PeekKey(shared, sk, ss)) stale = bs == ss;
     }
-    if (fs::exists(bake, ec) && (!fs::exists(shared, ec) || stale)) {
+    if (!OwnBakeEnv(R.def.env) && fs::exists(bake, ec) && (!fs::exists(shared, ec) || stale)) {
         fs::create_directories("saves", ec);
         const std::string tmp = std::string(shared) + ".give" + std::to_string(ScenarioProc_Pid());
         if (fs::copy_file(bake, tmp, fs::copy_options::overwrite_existing, ec)) {
@@ -1209,5 +1217,12 @@ TEST(Scenario, ClearHostSaveRemovesStalePaths) {
         EXPECT_STRNE(buf, "stale") << save + ".erosion";
     }
     fs::remove_all(dir, ec);
+}
+
+TEST(Scenario, OwnBakeEnvKeepsItsBakeToItself) { // (#5165)
+    EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_ANIMALS", "0" }, { "RAYLIBGAME_WIND", "0" } }));
+    EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_EROSION_K", "2" } }));
+    EXPECT_FALSE(OwnBakeEnv({ { "RAYLIBGAME_WEATHER_FORCE", "0" }, { "RAYLIBGAME_EROSION", "1" } }));
+    EXPECT_FALSE(OwnBakeEnv({}));
 }
 #endif
