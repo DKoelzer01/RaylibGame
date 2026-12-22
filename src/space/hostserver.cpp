@@ -4410,19 +4410,21 @@ TEST(HostMagic, RemotePoolRefillsOnTheServer) {
     const ManaField* mana = Magic_Field(world);
     ASSERT_NE(mana, nullptr);
     float flow = 0.0f;
-    for (int i = 0; i < 2000 && flow < 0.1f; ++i) { // find a spot on a ley line
-        const float y = 1.0f - 2.0f * ((float)i + 0.5f) / 2000.0f, a = 2.39996f * (float)i, w = sqrtf(1.0f - y * y);
+    DVec3 best = r.player.position;
+    for (int i = 0; i < 4000; ++i) { // the strongest of 4000 spots: on a ley line
+        const float y = 1.0f - 2.0f * ((float)i + 0.5f) / 4000.0f, a = 2.39996f * (float)i, w = sqrtf(1.0f - y * y);
         r.player.position = DVec3(101.0f * w * cosf(a), 101.0f * y, 101.0f * w * sinf(a));
         uint64_t net = 0; Vector3 local{}; double scale = 1.0;
         ASSERT_TRUE(RemoteLocal(r, net, local, scale));
-        flow = MagicSight_Flow(*mana, local);
+        if (const float here = MagicSight_Flow(*mana, local); here > flow) { flow = here; best = r.player.position; }
     }
-    ASSERT_GE(flow, 0.1f);
+    r.player.position = best;
+    ASSERT_GE(flow, 0.02f); // enough to tell it from the base rate below
     r.magic.pool = 10.0f; r.magic.poolMax = 100.0f;
     r.tick = SimTick() - 10 * kSimHz;
     StepRemotes(world);
     const float onLine = 10.0f + 10.0f * 0.5f * (1.0f + 3.0f * std::min(flow, 2.0f));
-    EXPECT_NEAR(r.magic.pool, onLine, 1e-2f);
+    EXPECT_NEAR(r.magic.pool, onLine, 1e-3f);
     r.player.nearest = nullptr; // off the planet: the base rate, 10% slower once Unsettled
     r.magic.pool = 10.0f; r.magic.burden = 25.0f;
     r.tick = SimTick() - 10 * kSimHz;
