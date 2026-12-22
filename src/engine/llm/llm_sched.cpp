@@ -341,7 +341,7 @@ bool LlmSched::Impl::StepOnce() {
         }
 
         std::vector<std::vector<float>> rowsOut;
-        Llm_ForwardRowsRef(m, path, kvs, rowTok, ids, table, &rowsOut);
+        Llm_ForwardRowsRef(m, path, kvs, rowTok, ids, table, &rowsOut, opt.pool);
         for (size_t i = 0; i < rows.size(); ++i) {
             Seq* s = rows[i];
             const bool cancelled = s->cancel && s->cancel->load();
@@ -366,7 +366,7 @@ bool LlmSched::Impl::StepOnce() {
         // deadline was checked above, against this step's clock.
         const size_t n = std::min<size_t>(opt.promptChunk, s->req.prompt.size() - s->fed);
         const std::vector<int32_t> chunk(s->req.prompt.begin() + s->fed, s->req.prompt.begin() + s->fed + n);
-        if (!Llm_ForwardPrefill(m, path, &s->kv, chunk, &s->logits, s->req.adapter, s->cancel.get())) {
+        if (!Llm_ForwardPrefill(m, path, &s->kv, chunk, &s->logits, s->req.adapter, s->cancel.get(), opt.pool)) {
             Finish(*s, s->cancel->load() ? kSchedCancelled : kSchedFailed);
             s.reset();
         } else {
@@ -469,6 +469,7 @@ std::vector<LlmServeBenchRow> Llm_ServeBench(const LlmModel& m, LlmPath path,
 #include "llm/llm_convert.h"
 #include "llm/llm_format.h"
 #include "llm/llm_grammar.h"
+#include "llm/llm_pool.h"
 #include "llm/llm_tokenizer.h"
 #include <thread>
 #include <chrono>
@@ -1173,6 +1174,50 @@ TEST_F(LlmSchedTest, StopIdEndsBeforeIt) {
     EXPECT_EQ(res[0].status, kSchedOk);
     EXPECT_EQ(res[0].tokens, std::vector<int32_t>(ref.begin(), stop));
     EXPECT_TRUE(res[0].finished);
+}
+
+TEST_F(LlmSchedTest, PooledMatchesSerial) {
+    // #3122: the same greedy, seeded-sampler and grammar requests give the same tokens with and without a pool.
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    const std::shared_ptr<const GTrie> trie = GMask_TrieCached(tok);
+    auto g = std::make_shared<LlmGrammar>();
+    ASSERT_TRUE(Gram_CompileText("root ::= [a-z]+", "root", g.get(), &err)) << err;
+
+    std::vector<LlmSchedRequest> reqs(3);
+    for (LlmSchedRequest& r : reqs) {
+        r.prompt = {259, 264, 10, 300, 7};
+        r.maxNew = 12;
+    }
+    Samp_Seed(&reqs[1].sampler, 7);
+    reqs[1].sampler.temperature = 0.8f;
+    reqs[2].sampler = reqs[1].sampler;
+    reqs[2].grammar = g;
+    reqs[2].tok = &tok;
+    reqs[2].trie = trie;
+
+    LlmPool pool;  // declared before the schedulers, so it outlives them
+    ASSERT_TRUE(pool.Start(4));
+    std::vector<LlmSchedResult> res[2];
+    for (int pooled = 0; pooled < 2; ++pooled) {
+        LlmSchedOptions o;
+        o.promptChunk = 3;
+        o.pool = pooled ? &pool : nullptr;
+        LlmSched s(model, kLlmPathTwin, o);
+        for (const LlmSchedRequest& r : reqs) s.Submit(r);
+        std::vector<uint64_t> order;
+        RunAll(s, &res[pooled], &order);
+        ASSERT_EQ(res[pooled].size(), reqs.size()) << "pooled " << pooled;
+    }
+    for (size_t i = 0; i < reqs.size(); ++i) {
+        SCOPED_TRACE(::testing::Message() << "result " << i);
+        EXPECT_EQ(res[0][i].id, res[1][i].id);
+        EXPECT_EQ(res[0][i].status, kSchedOk);
+        EXPECT_EQ(res[1][i].status, kSchedOk);
+        EXPECT_EQ(res[0][i].tokens, res[1][i].tokens);
+        EXPECT_EQ(res[0][i].finished, res[1][i].finished);
+    }
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS
