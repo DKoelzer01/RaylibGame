@@ -755,6 +755,15 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
         if (dropsTo) { dropsTo->push_back({ d.first, n }); continue; }
         inventory.add(d.first, n);
     }
+    if (a.elite && !a.noDrops) { // (#3669) an elite's own drop (elites.txt elite_drop): one, not scaled by age
+        uint32_t r = a.rng ^ 0x3669a5c3u;
+        for (const auto& [item, pct] : Elites_Drops()) {
+            if (Rand01(r) * 100.0f >= pct) continue;
+            if (toGround) { InvSlot st; st.id = item; st.centi = 100; Combat_DropFor(a.body, a.pos, st, ""); }
+            else if (dropsTo) dropsTo->push_back({ item, 1 });
+            else inventory.add(item, 1);
+        }
+    }
     // (#3352) gear drop roll
     std::string gsrc;
     const int gtier = Creature_LootTier(s.id, s.health, a.elite != 0, gsrc); // (#3355) an elite with no loot row still drops
@@ -4241,6 +4250,36 @@ TEST(AnimalElite, SplittingLeavesPieces) {
     Kill(0, &drops3, false, 0, 0, &gear3);
     EXPECT_EQ((int)animals.size(), 0);
     animals.clear();
+}
+
+// (#3669) An elite's own drop goes into a joined hitter's list; a plain creature gives none.
+TEST(AnimalElite, GuardianKeyDrop) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    std::string error;
+    ASSERT_TRUE(Elites_LoadText("elite frenzied | Frenzied | 1 2 3\nelite_drop guardian_key | pct 100\n", error)) << error;
+    for (int elite : { 1, 0 }) {
+        animals.clear();
+        Animal a;
+        a.species = thorn;
+        a.body = "earth";
+        a.pos = DVec3(10, 20, 30);
+        a.netId = 8100 + elite;
+        animals.push_back(a);
+        Animals_TestMakeElite(0, elite);
+        std::vector<std::pair<std::string, int>> drops;
+        std::vector<InvSlot> gear;
+        Kill(0, &drops, false, 7, 0, &gear);
+        int keys = 0;
+        for (const auto& [item, n] : drops) if (item == "guardian_key") keys += n;
+        EXPECT_EQ(keys, elite) << "elite " << elite;
+    }
+    EXPECT_FALSE(Elites_LoadText("elite_drop guardian_key | pct 101\n", error));
+    animals.clear();
+    ASSERT_TRUE(Elites_Load());
+    ASSERT_EQ(Elites_Drops().size(), 1u);
+    EXPECT_EQ(Elites_Drops()[0].first, "guardian_key");
 }
 
 // (#3474) The last hitter is remembered, and a death by effect or blast credits their drops.
