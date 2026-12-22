@@ -1511,6 +1511,7 @@ void TilesSync() {
     }
     const int cap = (int)T.owner.size();
     if (T.bufTiles < cap) { // made, or grown: the old tiles are copied, the new ones start empty with no neighbours
+        const size_t tileBytes = (size_t)kTileWords * 4;
         std::vector<uint32_t> init((size_t)(cap - T.bufTiles) * kTileWords, 0u);
         for (int t = 0; t < cap - T.bufTiles; ++t) for (int f = 0; f < 6; ++f) init[(size_t)t * kTileWords + kTileNbr + f] = kNoTile;
         FluidTileBuffer::Grow((unsigned)(T.bufTiles * tileBytes), (unsigned)(cap * tileBytes), init.data());
