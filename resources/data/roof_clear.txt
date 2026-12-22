@@ -1,0 +1,12 @@
+# Site stage (#3980): metres of terrain cleared above a surface building's roof, one "roof metres" line per roof type.
+# 0 = never cleared. A style's clear_above= overrides it. The heights are GUESS values.
+gable 6
+hip 6
+cone 6
+shed 6
+barrel 6
+dome 6
+pyramid 6
+sawtooth 6
+flat 6
+none 0
