@@ -3405,4 +3405,19 @@ TEST(Structures, MeteorCraterSetLoads) { // (#164)
     for (const Loot& L : s.loots) if (L.table == "crater_gifts") gifts = true;
     EXPECT_TRUE(gifts);
 }
+
+TEST(Structures, GeyserSetLoads) { // (#164)
+    Set s;
+    ASSERT_TRUE(LoadSet("resources/structures/geyser.st", s));
+    EXPECT_EQ(s.kind, "wonder");
+    EXPECT_EQ(s.biomes, (std::decay_t<decltype(s.biomes)>{ 8, 9, 10 })); // Taiga, Tundra, Alpine
+    EXPECT_FLOAT_EQ(s.weight, 0.3f);
+    EXPECT_EQ(s.carves.size(), 2u);
+    int rim = 0;
+    for (const Part& p : s.parts) if (p.type == PartType::Block) ++rim;
+    EXPECT_EQ(rim, 20); // a closed 6 x 6 ring of blocks
+    ASSERT_EQ(s.loots.size(), 1u);
+    EXPECT_EQ(s.loots[0].table, "wonder_gifts");
+    EXPECT_EQ(s.yOffset, -8); // the chest at the vent's bottom, 4 m down
+}
 #endif
