@@ -103,7 +103,7 @@ SCENARIO("net/team-store") {
         // The host's teams research different nodes (as labs would finish them).
         Research_Team(S.bobTeam).done.insert("smelting");
         Research_Team(S.carolTeam).done.insert("basic_tools");
-        S.t0 = c.t;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("each hears only its own team's research", 15.0, [](ScenarioCtx& c) {
@@ -125,7 +125,7 @@ SCENARIO("net/team-store") {
         c.check("bob's research queue change is sent", NetClient_SendResearchQueue(S.bob, (uint8_t)ResearchQueueOp::Add, "steelmaking"));
         c.check("carol's is sent", NetClient_SendResearchQueue(S.carol, (uint8_t)ResearchQueueOp::Add, "aluminium"));
         NetClient_Connect(S.dave, TextFormat("127.0.0.1:%d", kPort), "dave");
-        S.t0 = c.clock;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("dave joins bob's team late and gets its research with his join", 30.0, [](ScenarioCtx& c) {
@@ -150,7 +150,7 @@ SCENARIO("net/team-store") {
         c.lt("s from dave's join to his store (it comes with the join, not the 5 s resend)", c.t - S.daveJoinedAt, 1.0);
         S.carolStoresBefore = S.carol.teamStores;
         NetClient_SendChat(S.bob, "/team invite carol");
-        S.invited = true; S.t0 = c.t;
+        S.invited = true; S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
     });
     s.step("carol joins bob's team: the new team's store, with her old research merged in", 15.0, [](ScenarioCtx& c) {
