@@ -71,7 +71,7 @@ bool MagicDiscovery_OnNode(const ManaField& f, const PlanetField& pf, Vector3 lo
     std::vector<ManaNode> nodes;
     f.nodesNear(dir, 40.0f, nodes);
     for (const ManaNode& n : nodes)
-        if (acosf(std::clamp(Vector3DotProduct(dir, n.dir), -1.0f, 1.0f)) * pf.radius <= 4.0f) return true;
+        if (Mana_Angle(dir, n.dir) * pf.radius <= 4.0f) return true;
     return false;
 }
 
@@ -188,7 +188,7 @@ void MagicDiscovery_Update(Scene& world, float dt) {
         std::vector<ManaNode> near;
         f->nodesNear(dir, 3000.0f, near);
         float best = 1e9f;
-        for (const ManaNode& n : near) if (const float d = acosf(std::clamp(Vector3DotProduct(dir, n.dir), -1.0f, 1.0f)); d < best) { best = d; watched = n; }
+        for (const ManaNode& n : near) if (const float d = Mana_Angle(dir, n.dir); d < best) { best = d; watched = n; }
         if (!near.empty()) {
             const float gn = pf->radius + std::max(pf->elevation(watched.dir, 2.0f), 0.0f);
             player.placeAt(world, *body, body->toWorld(Vector3Scale(watched.dir, gn + 1.0f)));
@@ -228,7 +228,7 @@ void MagicDiscovery_Update(Scene& world, float dt) {
     }
     // Standing on a node (within 4 m, on the ground) wakes it.
     for (const ManaNode& n : nodes) {
-        const float along = acosf(std::clamp(Vector3DotProduct(dir, n.dir), -1.0f, 1.0f)) * pf->radius;
+        const float along = Mana_Angle(dir, n.dir) * pf->radius;
         if (along > 4.0f || r - ground > 4.0f) continue;
         if (!s.found) Find(MagicRoute::Node);
         if (s.sight) QuestBook_AtLeast("arcane_node", 1.0);
