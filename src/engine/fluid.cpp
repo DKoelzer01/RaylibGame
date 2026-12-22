@@ -5415,6 +5415,42 @@ TEST(FluidFilmDry, SleepingBricksWithNothingToDrySkipTheCellWalkWithIdenticalRes
     EXPECT_GT(skip.skipped, 0);
 }
 
+// (#5528) The thinning pass asks whether water lies over a puddle's top cell. A speck in the brick above dries in the same
+// pass: the answer is the fill from before the pass, not whichever brick happened to be walked first.
+TEST(FluidFilmDry, WaterOverAPuddleIsReadBeforeTheBrickAboveDries) {
+    constexpr int kPairs = 16; // enough stacks that the bricks' walk order puts some upper brick before its lower one
+    gCpuSlots = false; gCpuLod = false; gDryPasses = kFilmThinEvery - 1; // the next dry pass thins
+    const int puddle = kindMinSpread[0]; // not a film
+    ASSERT_LT(puddle, (int)(kPuddleDryDepth * 255.0f / WaterField::CellSize())) << "a shallow puddle";
+    auto site = std::make_unique<Site>();
+    Site& s = *site;
+    s.origin = { 0, 0, 0 }; s.e = { 1, 0, 0 }; s.n = { 0, 0, 1 }; s.u = { 0, 1, 0 };
+    s.index = (int)sites.size();
+    Brick* low[kPairs]; Brick* high[kPairs];
+    const int top = Idx(5, 9, B - 1), bottom = Idx(5, 9, 0);
+    for (int p = 0; p < kPairs; ++p) {
+        auto lo = std::make_unique<Brick>(), hi = std::make_unique<Brick>();
+        lo->bi = hi->bi = 2 * p; hi->bk = 1;
+        low[p] = lo.get(); high[p] = hi.get();
+        lo->nbr[5] = hi.get(); hi->nbr[4] = lo.get();
+        lo->ready = hi->ready = true; lo->active = hi->active = false;
+        lo->shut[top] = 1; lo->fill[top] = (uint8_t)puddle;
+        hi->shut[bottom] = 1; hi->fill[bottom] = 2; // a speck: dries in this pass
+        s.bricks[Key(2 * p, 0, 0)] = std::move(lo);
+        s.bricks[Key(2 * p, 0, 1)] = std::move(hi);
+    }
+    sites.push_back(std::move(site));
+    gFilmDryDue = true;
+    RunJob();
+    for (int p = 0; p < kPairs; ++p) {
+        EXPECT_EQ((int)high[p]->fill[bottom], 0) << "pair " << p;
+        EXPECT_EQ((int)low[p]->fill[top], puddle) << "pair " << p << ": water lay over it when the pass began";
+    }
+    CpuSlotTableClear();
+    sites.pop_back();
+    WaterField::Clear();
+}
+
 namespace {
 struct LodRig { // #3650: three bricks in a row west to east on PlaneGround(2.0f), wired as at 4486-4488
     std::unique_ptr<Site> site; Site* sp = nullptr; Brick* bs[3]; // sp: `site` is moved into the global list below
