@@ -104,6 +104,11 @@ void Census(const PlanetField& f) {
                      k, p.down, asinf(A.y) * RAD2DEG, atan2f(A.z, A.x) * RAD2DEG, len(k), p.la, p.lb, p.wa * 2, p.wb * 2, p.da, p.fallT, p.q,
                      (int)p.inLake, hardAt(column(A), bed), hardAt(column(B), bed), ra >= 0.5f ? fa : 0.0f, rb >= 0.5f ? fb : 0.0f, ca, cb, p.poolR, hardAt(column(B), p.lb - p.db));
             rows[k] = buf;
+            const StrataColumn cc = column(A); // the node's column and position, exact, for the offline re-solve
+            char cbuf[300];
+            snprintf(cbuf, sizeof cbuf, "CC,%d,%.9g,%.9g,%.9g,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g\n", k, A.x, A.y, A.z, (int)cc.province, (int)cc.hardShare,
+                     cc.offset, cc.thick, cc.pinch, cc.caprock, ca, fa);
+            rows[k] += cbuf;
             if (p.fallT < 0.0f) continue;
             const float drop = p.la - p.lb, half = p.wa + (p.wb - p.wa) * p.fallT, depth = p.da + (p.db - p.da) * p.fallT;
             const Vector3 lip = Vector3Normalize(Vector3Lerp(p.a, p.b, p.fallT));
@@ -231,7 +236,7 @@ void Census(const PlanetField& f) {
     });
     for (auto& th : pool2) th.join();
     for (const auto& r : sites) fputs(r.c_str(), stdout);
-    printf("CMETA,radius %.0f,seed %u,pieces %d,strata scale %.4f\n", R, seed, N, scl);
+    printf("CMETA,radius %.9g,seed %u,pieces %d,strata scale %.9g\n", R, seed, N, scl);
     for (const auto& r : falls) fputs(r.c_str(), stdout);
     fflush(stdout);
     for (const auto& r : rows) fputs(r.c_str(), stdout);

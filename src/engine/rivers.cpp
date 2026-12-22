@@ -978,6 +978,18 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             maxCut[k] = kSoftCut * std::clamp((kHoldHard - rock[k].hardness) / (kHoldHard - 0.1f), 0.0f, 1.0f);
         }
         GradeProfile(topo, nodeParent, f, maxCut, floorL, L);
+        // SCRATCH (falls census, not for staging): the profile step's own inputs and result per node, for an offline re-solve.
+        if (const char* path = getenv("RAYLIBGAME_RIVER_CENSUS_DUMP")) {
+            if (FILE* out = fopen(path, "w")) {
+                for (int k = 0; k < M; ++k) {
+                    const int p = nodeParent[k];
+                    fprintf(out, "%d,%d,%.9g,%.9g,%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g\n", k, p, before[k], L[k], floorL[k],
+                            (int)fillLevel.count(nodeCell[k]), sOf(k), depthOf(k), p >= 0 ? Vector3Distance(pos[k], pos[p]) * R : 0.0f,
+                            rock[k].hardness, rock[k].erodibility);
+                }
+                fclose(out);
+            }
+        }
         for (int k = 0; k < M; ++k)
             if (L[k] < before[k] - 0.01f) { ++lowered; cutSum += before[k] - L[k]; cutMax = std::max(cutMax, before[k] - L[k]); }
         // The rock steps: where along the link the bed turns softer (bisected at the upper node's bed height).
