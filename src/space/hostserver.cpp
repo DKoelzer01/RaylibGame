@@ -3870,6 +3870,12 @@ bool Host_Start(uint16_t port, std::string& status) {
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
     lastSave = GetTime();
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
+    gContraptionWatched = [] { for (const auto& [c, p] : peers) if (p.joined) return true; return false; }; // (#5426)
+    gContraptionRestored = [](const Planetoid& body, const Plot& plot, const std::vector<int>& placed) {
+        std::vector<PartEdit> edits;
+        for (int i : placed) edits.push_back({ false, i, plot.parts[i] });
+        SendPartEdits(body.netId, plot.id, edits);
+    };
     treePlantChanges.clear();
     gTreePlants.changed = [](uint64_t body, const PlantedTree& p, bool added) { treePlantChanges.push_back({ body, p.id, p.variant, p.plantedAt, added }); }; // (#4325)
     gTreePlants.cleared = [] { treePlantsResync = true; }; // (#4325)
@@ -4235,7 +4241,7 @@ void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std:
 void Host_BroadcastTerrainEdit(const Planetoid& body, const TerrainEdit& e) { // (#2789) the server's own (session 0), in its order
     if (!listening || e.box) return; // (spheres only: a conjured field's fill and unfill)
     MsgTerrainEdit out;
-    out.body = body.netId; out.center = DVec3(e.center); out.radius = e.radius; out.paint = (int8_t)e.paint; out.strength = e.strength;
+    out.body = body.netId; out.center = DVec3(e.center); out.radius = e.radius; out.paint = (int8_t)e.paint; out.strength = e.strength; out.maxTier = e.maxTier;
     out.flags = (e.carve ? 1 : 0) | (e.fill ? 2 : 0) | (e.softOnly ? 8 : 0) | (e.till ? 16 : 0) | (e.unfill ? 32 : 0);
     SendToJoined(out);
 }

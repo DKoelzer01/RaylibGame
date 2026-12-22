@@ -12,6 +12,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "gameui.h"
 #include "inventory.h"
 #include "audio.h"
+#include "spacesounds.h"
 #include "player.h"
 #include "plots.h"
 #include "voxel.h"
@@ -379,7 +380,8 @@ namespace {
         world.objects.push_back(std::move(veh));
         state = RocketState::Flying;
         SyncVehicle(world);
-        Audio_Play(Sfx::Build, 0.6f, 0.6f);
+        if (Station_Is(*body) && Audio_V2()) SpaceSound_Play(SpaceCue::Dock, 1.2f); // undocking: the latches let go (old engine: the launch effect)
+        else SpaceSound_Play(SpaceCue::Launch);
         if (fromPad) ResearchGate_MarkBuild("rocket_on_pad"); // (#4312) lifted from a pad plot
         return true;
     }
@@ -514,8 +516,7 @@ namespace {
             if (cockpit) plot.damage[lead] = std::min(plot.damage[lead], 0.9f);
             if (plot.damage[lead] > before) {
                 GameUI_Toast(TextFormat("The %s is overheating: %.0f%% damaged (%.0f C, it takes %.0f C)", PartName(plot.parts[lead].type), plot.damage[lead] * 100.0f, temperature, limit));
-                if (const int stall = Audio_Sound("machine_stall"); stall >= 0) // (#4024) the overheat carries by a machine-trouble cue too
-                    Audio_PlaySound(stall, AudioBus::Machines, AudioPriority::Normal, 0.5f, 1.0f);
+                SpaceSound_Play(SpaceCue::Overheat); // (#4024) the overheat carries by sound too
                 ++damage;
             }
             overheat = 0.0;
@@ -710,14 +711,14 @@ namespace {
             if (speed > 2.5f * safe) { Damage(*plot, true); GameUI_Toast("Crash landing: legs and engines broken"); }
             else if (speed > safe) { Damage(*plot, false); GameUI_Toast("Hard landing: landing legs broken"); }
             else GameUI_Toast(TextFormat("Touchdown at %.1f m/s", speed));
-            Audio_Play(Sfx::Build, 0.6f, 0.5f);
+            SpaceSound_Play(SpaceCue::Land);
             Land(world, *ground);
         } else {
             // Toppling or sideways: bounce off and keep going.
             const float vn = Vector3DotProduct(vrel, gup);
             if (vn < 0.0f) vel = Vector3Subtract(vel, Vector3Scale(gup, vn * 1.3f));
             angVel = Vector3Scale(angVel, 0.5f);
-            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); GameUI_Toast("Impact: parts broken"); Audio_Play(Sfx::Dig, 0.8f, 0.5f); } // (#4024) the impact carries by a low crunch
+            if (speed > safe) { Damage(*plot, speed > 2.5f * safe); GameUI_Toast("Impact: parts broken"); SpaceSound_Play(SpaceCue::Impact); } // (#4024) the impact carries by a crunch
         }
     }
 
@@ -847,6 +848,7 @@ bool Rocket_Board(Scene& world, Planetoid& body, Plot& plot) {
     throttle = 0.0f;
     autopilot = RocketAutopilot::Off;
     player.flyMode = false;
+    SpaceSound_Play(SpaceCue::Board);
     return true;
 }
 
@@ -861,6 +863,7 @@ bool Rocket_Exit(Scene& world) {
     for (const auto& kv : plot->cells) xmax = std::max(xmax, kv.first.x);
     const Vector3 beside = plot->toBody({ (xmax + 3.0f) * kCellSize, 1.0f, 0.5f });
     player.spawnOn(world, *body, body->dirToWorld(Vector3Normalize(beside)));
+    SpaceSound_Play(SpaceCue::Exit);
     return true;
 }
 
@@ -935,6 +938,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
     Plot* plot = CurrentPlot();
     if (!plot) { state = RocketState::None; return; }
     bool launched = false; // (#3504) Launch ran this tick: com/vel come from the body pose at the step's end already
+    const int warpBefore = warpLevel;
     if (input) {
         if (in.down(Act::Sprint)) throttle = std::min(1.0f, throttle + dt * 0.6f);
         if (in.down(Act::Down)) throttle = std::max(0.0f, throttle - dt * 0.6f);
@@ -948,6 +952,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
             else if (IsKeyPressed(KEY_SEMICOLON)) CyclePlannedTarget(world);
         }
         if (in.hit(Act::Autopilot)) { // the autopilot: to orbit, or (in orbit) down to a landing; again: manual
+            SpaceSound_Play(SpaceCue::Autopilot, autopilot != RocketAutopilot::Off ? 0.7f : 1.0f); // lower: off
             if (autopilot != RocketAutopilot::Off) { autopilot = RocketAutopilot::Off; GameUI_Toast("Autopilot off: manual control"); }
             else {
                 const RocketTelemetry t = Rocket_Telemetry(world);
@@ -961,6 +966,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         // Stations: docked, T / Shift+T move fuel, U undocks (K is handled after the flight step, below).
         if (in.hit(Act::Transfer) && Rocket_DockedAtStation()) {
             const float kg = Rocket_TransferFuel(in.down(Act::Sprint) ? -500.0f : 500.0f);
+            if (kg != 0.0f) SpaceSound_Play(SpaceCue::Fuel, kg > 0.0f ? 1.0f : 0.85f); // lower: giving
             GameUI_Toast(kg > 0.0f ? TextFormat("Took %.0f kg of fuel from the station", kg) : kg < 0.0f ? TextFormat("Gave the station %.0f kg of fuel", -kg) : "No fuel to move (or no room)");
         }
         if (in.hit(Act::Undock) && Rocket_DockedAtStation()) launched = Rocket_Undock();
@@ -1020,6 +1026,9 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
         }
         if (!ok) { warpLevel = 0; GameUI_Toast("Time warp off"); }
     }
+    // After the check above: a warp refused in the tick it was asked for makes no sound.
+    if (input && (in.hit(Act::WarpUp) || in.hit(Act::WarpDown)) && warpLevel != warpBefore)
+        SpaceSound_Play(SpaceCue::Warp, warpLevel > warpBefore ? 1.0f + 0.1f * warpLevel : 0.7f + 0.1f * warpLevel);
     if (state != RocketState::Flying) interpValid = false;
 }
 
@@ -1454,7 +1463,9 @@ float Rocket_AirMinutes() { Plot* p = CurrentPlot(); return p ? p->air : 0.0f; }
 bool Rocket_BreatheAboard(float dt) {
     Plot* p = CurrentPlot();
     if (!p || p->air <= 0.0f) return false;
+    const float before = p->air;
     p->air = std::max(0.0f, p->air - dt / 60.0f);
+    SpaceSound_Play(SpaceSound_AirCue(before, p->air)); // (#5257) Count: none
     return true;
 }
 
@@ -1496,7 +1507,7 @@ bool Rocket_DeployStation() {
     st->plots->adopt(std::move(plot));
     QuestBook_Count("station");
     GameUI_Toast("Station founded: K docks (within 40 m, under 2 m/s); docked, T takes fuel and Shift+T gives it");
-    Audio_Play(Sfx::Build, 0.7f, 0.7f);
+    SpaceSound_Play(SpaceCue::Deploy);
     return true;
 }
 
@@ -1538,7 +1549,7 @@ bool Rocket_Dock() {
     angVel = { 0, 0, 0 };
     QuestBook_Count("dock");
     GameUI_Toast("Docked: T takes fuel from the station, Shift+T gives it; throttle up (or U) to undock");
-    Audio_Play(Sfx::Build, 0.6f, 0.8f);
+    SpaceSound_Play(SpaceCue::Dock);
     return true;
 }
 
@@ -1770,9 +1781,8 @@ TEST(RocketStages, BenchRocketStackSplitsAndBurns) {
 }
 
 TEST(AudioToastCues, RocketCueNamesResolve) {
-    EXPECT_TRUE(Audio_HasProcedural("machine_stall")) << "the overheat cue (#4024)";
-    EXPECT_STREQ(Audio_SfxName(Sfx::Dig), "dig") << "the impact cue (#4024)";
-    EXPECT_LT((int)Sfx::Dig, (int)Sfx::Count);
+    EXPECT_TRUE(Audio_HasProcedural(SpaceSound_Name(SpaceCue::Overheat))) << "the overheat cue (#4024)";
+    EXPECT_TRUE(Audio_HasProcedural(SpaceSound_Name(SpaceCue::Impact))) << "the impact cue (#4024)";
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
