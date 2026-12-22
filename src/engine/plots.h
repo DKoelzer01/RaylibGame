@@ -224,6 +224,7 @@ class Plot {
 public:
     PlotSerial serial; // (#4863) which instance this is
     uint32_t id = 0;
+    uint32_t founded = 0;               // (#5422) founding order among players' plots (PlotSet::MarkFounded); 0 = not a player's (generated). Saved
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
     uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
     DVec3 origin;                       // body-local, the corner of cell (0,0,0)
@@ -287,6 +288,10 @@ public:
     static void SplitBeam(const Part& beam, std::vector<Part>& out);
     bool canPlace(const Part& p) const;
     int place(const Part& p);           // part index, or -1 if blocked
+    // (#3839) Put a part back into its own slot: idx must be a dead slot (type Count). False, plot untouched, when the slot
+    // is live or out of range or the part is blocked. place() only ever appends; a lifted body keeps its indices with this.
+    bool restore(int idx, const Part& p);
+    bool putAt(int idx, const Part& p); // (#3839) restore, padding the plot with dead slots up to idx first
     int placeFree(const Part& p, const FreeXform& x); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
     bool freeXform(int partIndex, FreeXform& out) const; // (#3289) the part's free transform; false when it has none
     // (#3289) Place one decor / small storage / light item in `cell` at sub-cell offset (ox, oz) and yaw10 (any int, wrapped into
@@ -414,16 +419,25 @@ public:
     std::vector<std::unique_ptr<Plot>> plots;
     // The plot whose grid should take a part at a body-local point: an existing plot within
     // `reach` of it, or a new one anchored there (up = radial).
-    Plot* plotFor(Vector3 bodyLocal, float reach, bool create);
+    Plot* plotFor(Vector3 bodyLocal, float reach, bool create, Vector3 facing = {});
     Plot* byId(uint32_t id);
     // A new plot anchored at a body-local point (up = radial), with this id (multiplayer, #330: a client makes the plot
     // the server made, the same frame from the same float origin). nullptr if the id is taken.
-    Plot* createAt(uint32_t id, Vector3 bodyLocal);
+    Plot* createAt(uint32_t id, Vector3 bodyLocal, Vector3 facing = {});
+    // (#5422) A new plot a player founds at a body-local point: createAt with the next id, then MarkFounded.
+    Plot* found(Vector3 bodyLocal, Vector3 facing = {});
+    // (#5422) Give a plot the next founding number (one that has a number keeps it). The number stays with the plot through
+    // release / adopt (launch, land, dock), which change its id. Only the host's numbers count: clients don't get them.
+    static void MarkFounded(Plot& plot);
+    // (#5422) The players' plots of this body, first founded first. Empty plots are left out (save drops them).
+    std::vector<const Plot*> playerPlots() const;
     Plot* adopt(std::unique_ptr<Plot> plot);          // move a plot in (from another body), with a fresh id
     std::unique_ptr<Plot> release(Plot* plot);        // take one out
     int partCount() const;
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
-    void save(FILE* f, uint64_t bodyNetId = 0) const; // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan
+    // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan.
+    // founded (#5422): write the founding numbers; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
+    void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true) const;
     bool load(FILE* f);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
 private:
@@ -432,6 +446,9 @@ private:
     struct FarJobState; // add PlotSet::FarJobState
     std::shared_ptr<FarJobState> farJobs; // (#3564 B) like Plot::microJobs
 };
+
+// (#4881) The open share (0..1) of the sky over a body-local point under the plots' own blocks (Plot::microCellSky).
+float Plots_SkyOpen(const PlotSet& set, Vector3 bodyLocal);
 
 // (#3564) Counters the perf/parts-scale scenario reads: they only grow; the reader zeroes them (main thread).
 struct PlotStats { long litDraws = 0, depthDraws = 0, sectionBuilds = 0, farDraws = 0, farTileDraws = 0, farTileTris = 0, byIdCalls = 0; double buildMs = 0.0; }; // byIdCalls (#3564 B): the linear-scan lookups the tests count

@@ -613,6 +613,19 @@ void SpellTab_Draw() {
     ImGui::BeginDisabled(draft->inscribed.empty() || pending.on);
     if (ImGui::Button("Clear slot", ImVec2(-1.0f, 0.0f))) SendEdit("");
     ImGui::EndDisabled();
+    // (#3698) A template replaces the draft (undo brings it back); one that needs a locked part or a bigger focus is greyed.
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##template", "Templates")) {
+        for (const SpellTemplate& t : SpellEditor_Templates()) {
+            const SpellGraph g = SpellEditor_FromProgram(t.program);
+            const EditorCheck fit = SpellEditor_Check(g, ft, &unlocked);
+            ImGui::BeginDisabled(!fit.ok);
+            if (ImGui::Selectable(t.name)) { SpellEditor_Snapshot(*draft); draft->graph = g; selNode = selWire = -1; selNodes.clear(); drag = Drag::None; chk = CheckOf(*draft, ft); }
+            ImGui::EndDisabled();
+            if (!fit.ok && !fit.issues.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", IssueLine(fit.issues[0]).c_str());
+        }
+        ImGui::EndCombo();
+    }
     if (pending.on) ImGui::TextDisabled("Inscribing...");
     ImGui::Separator();
     ImGui::TextWrapped("%s", SpellEditor_BudgetLine(draft->graph, chk.ok ? &chk.plan : nullptr, ft).c_str());

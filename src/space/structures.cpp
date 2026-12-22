@@ -2122,7 +2122,8 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
     // (#1637) Each set that stands on the ground (not the wonders, which shape their own) built forced 40 m apart round the
     // player, each on the side of a hill raised beside it (a sphere of ground 9 m across, its centre 7 m to one side and a
     // metre down): the hill reaches into the rooms. Then every cell inside the walls (the parts' bounds inset a cell) with no
-    // part in it must be air.
+    // part in it must be air. (#5414) A planned (pool) build's bounds are not its walls (eaves, an L plan's empty corner,
+    // the ground battered up to the walls): inside is SiteInteriorRects of the placed foot rows, as BuildSite cuts it.
     std::vector<StructureInterior> out;
     Ensure();
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
@@ -2151,14 +2152,27 @@ std::vector<StructureInterior> Structures_TestInteriors(Scene& world, Planetoid&
         Int3 lo{ 1 << 20, 1 << 20, 1 << 20 }, hi{ -(1 << 20), -(1 << 20), -(1 << 20) };
         std::vector<std::pair<Int3, CellShape>> fp;
         for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
+        const bool planned = !sets[i].pool.empty();
+        r.planned = planned;
+        std::vector<SiteRect> walls;
+        if (planned) {
+            const int w = hi.x - lo.x + 1, h = hi.z - lo.z + 1;
+            std::vector<uint8_t> wall((size_t)w * (size_t)h, 0);
+            for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) if (c.first.y <= lo.y + 1) wall[(c.first.x - lo.x) + (c.first.z - lo.z) * w] = 1; }
+            walls = SiteInteriorRects(wall, w, h);
+        }
         for (int x = lo.x + 1; x < hi.x; ++x)
-            for (int z = lo.z + 1; z < hi.z; ++z)
+            for (int z = lo.z + 1; z < hi.z; ++z) {
+                const bool inside = !planned || std::any_of(walls.begin(), walls.end(), [&](const SiteRect& a) { return x - lo.x >= a.x0 && x - lo.x <= a.x1 && z - lo.z >= a.z0 && z - lo.z <= a.z1; });
                 for (int y = lo.y; y <= hi.y; ++y) {
                     if (plot->partAt({ x, y, z }) >= 0) continue;
-                    ++r.cells;
                     const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
-                    if (body.densityAt(c) >= ISO_LEVEL) ++r.solid;
+                    const bool solid = body.densityAt(c) >= ISO_LEVEL;
+                    if (!inside) { if (solid) ++r.outside; continue; }
+                    ++r.cells;
+                    if (solid) ++r.solid;
                 }
+            }
         out.push_back(r);
     }
     noDungeons = false;
@@ -2213,13 +2227,21 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
         for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) { lo = { std::min(lo.x, c.first.x), std::min(lo.y, c.first.y), std::min(lo.z, c.first.z) }; hi = { std::max(hi.x, c.first.x), std::max(hi.y, c.first.y), std::max(hi.z, c.first.z) }; } }
         r.plot = plot->id;
         r.centerLocal = plot->toBody({ (lo.x + hi.x + 1) * 0.5f * kCellSize, (float)lo.y * kCellSize, (lo.z + hi.z + 1) * 0.5f * kCellSize });
-        for (int x = lo.x + 1; x < hi.x; ++x)
-            for (int z = lo.z + 1; z < hi.z; ++z)
-                for (int y = lo.y; y <= hi.y; ++y) {
-                    if (plot->partAt({ x, y, z }) >= 0) continue;
-                    const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
-                    if (body.densityAt(c) >= ISO_LEVEL) ++r.groundInside;
-                }
+        // Inside the walls only, as BuildSite cuts a pool build (SiteInteriorRects): elsewhere in the parts' bounds (under the
+        // eaves, an L plan's empty corner) the hill is left as a batter.
+        const int roomW = hi.x - lo.x + 1, roomD = hi.z - lo.z + 1;
+        std::vector<uint8_t> wall((size_t)roomW * (size_t)roomD, 0);
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (auto& c : fp) if (c.first.y == lo.y || c.first.y == lo.y + 1) wall[(size_t)(c.first.x - lo.x) + (size_t)(c.first.z - lo.z) * roomW] = 1; }
+        const std::vector<SiteRect> rooms = SiteInteriorRects(wall, roomW, roomD);
+        for (const SiteRect& q : rooms)
+            for (int x = lo.x + q.x0; x <= lo.x + q.x1; ++x)
+                for (int z = lo.z + q.z0; z <= lo.z + q.z1; ++z)
+                    for (int y = lo.y; y <= hi.y; ++y) {
+                        if (plot->partAt({ x, y, z }) >= 0) continue;
+                        const Vector3 c = plot->toBody({ (x + 0.5f) * kCellSize, (y + 0.5f) * kCellSize, (z + 0.5f) * kCellSize });
+                        if (body.densityAt(c) >= ISO_LEVEL) ++r.groundInside;
+                    }
+        if (rooms.empty()) r.groundInside = -1; // no enclosed column: the check must not pass on nothing
         std::vector<std::pair<std::string, Int3>> loots;
         for (size_t j = p0; j < pending.size(); ++j) loots.push_back({ pending[j].table, plot->parts[pending[j].part].origin });
         for (size_t j = p0; j < pending.size(); ++j) {

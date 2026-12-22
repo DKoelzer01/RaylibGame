@@ -18,6 +18,7 @@ struct ChanceRow { float pct = 0, hard = 0; }; // one elite_chance line: the kin
 struct State {
     std::vector<EliteMod> mods; // file order: a row's id is its index + 1
     std::map<std::string, ChanceRow> rows; // source name -> its chance row (a source with no row spawns no elite)
+    std::vector<std::pair<std::string, float>> drops; // the elite_drop lines
     bool loaded = false;
 };
 State st;
@@ -121,6 +122,13 @@ bool Elites_LoadText(const std::string& text, std::string& error) {
             }
             if (p.rows.count(source)) return bad("elite_chance '" + source + "' is used twice");
             p.rows[source] = ChanceRow{ percent, multiplier };
+        } else if (word == "elite_drop") {
+            // elite_drop <item> | pct <0-100>
+            std::istringstream field(f.size() == 2 ? f[1] : std::string());
+            std::string k, extra;
+            float v = -1;
+            if (arg.empty() || !(field >> k >> v) || k != "pct" || v < 0 || v > 100 || (field >> extra)) return bad("elite_drop <item> | pct <0-100>");
+            p.drops.push_back({ arg, v });
         } else return bad("unknown line '" + word + "'");
     }
     st = std::move(p); // every line was good: swap the table in
@@ -137,6 +145,10 @@ bool Elites_Load(const char* path) {
     return true;
 }
 
+const std::vector<std::pair<std::string, float>>& Elites_Drops() {
+    EnsureLoaded();
+    return st.drops;
+}
 int Elites_Count() {
     EnsureLoaded();
     return (int)st.mods.size();

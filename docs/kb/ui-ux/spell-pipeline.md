@@ -13,7 +13,7 @@ status: reviewed
 ---
 A spell is a small graph of tokens, stored as text, compiled once into a finite plan and run by an interpreter on the server (or offline). Issue #2578 (the spell grammar).
 
-1. **Tokens** (`src/space/spelltokens.h`, data `resources/data/spelltokens.txt`): `token <id> | <code> | <class> | <name> | <key value>...`. Classes `TokenClass { Root, Carrier, Effect, Modifier, Trigger, Multi, Control }`. Costs are in tenths of a mana measure, factors in permille. On staging: carriers touch, self, bolt, burst, orb; effects burn, chill, heal, light, shock, bleed, poison; modifiers power, range, split, speed, area, pierce, flat, duration, bounce, seek, chain; triggers on_hit, after, on_end, pulse, each_bounce; twin (multi); repeat, echo, if_hurt, if_creature (control). `SpellTokens_Load` (call `Mana_Load()` first), `SpellTokens_Find`, `SpellTokens_FindCode`. Most numbers are marked GUESS in the file.
+1. **Tokens** (`src/space/spelltokens.h`, data `resources/data/spelltokens.txt`): `token <id> | <code> | <class> | <name> | <key value>...`. Classes `TokenClass { Root, Carrier, Effect, Modifier, Trigger, Multi, Control }`. Costs are in tenths of a mana measure, factors in permille. On staging: carriers touch, self, bolt, burst, orb; effects burn, chill, heal, light, shock, bleed, poison, conjure; modifiers power, range, split, speed, area, pierce, flat, duration, bounce, seek, chain; triggers on_hit, after, on_end, pulse, each_bounce; twin, triple (multi); repeat, echo, if_hurt, if_creature, if_ground, if_wet, if_dark, if_ley (control). The `if_ground/wet/dark/ley` controls test the caster's state when the scope starts (#2902; ley = within 40 m, `kSpellLeyRangeM`). `SpellTokens_Load` (call `Mana_Load()` first), `SpellTokens_Find`, `SpellTokens_FindCode`. Most numbers are GUESS.
 
 2. **Graph text** (`spellgraph.h`): `g1/<node>,.../<wire>,...`; a node is `<code>[:<param>][@<x>_<y>]`, a wire `<from>.<pin>-<to>`. Limits: `kGraphMaxNodes 32`, `kGraphMaxWires 64`, `kGraphMaxChars 400`, `kGraphMaxPins 8`, `kGraphMaxCell 255`. `SpellGraph_Parse` errors: TooLong, UnknownVersion, BadFormat, UnknownToken. `SpellGraph_Text` gives the canonical form. The starter spell is `g1/rt@1_4,to@8_4,bu@15_4/0.0-1,1.0-2` (Touch -> Burn).
 
@@ -25,6 +25,6 @@ A spell is a small graph of tokens, stored as text, compiled once into a finite 
 
 6. **Effects** (`spelleffects.h`): hooks by key. `SpellEffects_Register("damage", fn)`; `SpellEffects_Run` calls every handler whose key the token has. A new effect kind adds a key and a handler without touching the compiler or interpreter.
 
-7. **Carriers that fly** (`spellcarriers.h`): a bolt is a shot of Lighting's projectile core (`projectiles.h`) flown as the `projectiles.txt` row the token names (`flies spell_bolt`); clients fly a copy through the `CreatureFx` message, so a bolt has no message of its own. A burst hits everything in its radius, nearest first.
+7. **Carriers that fly** (`spellcarriers.h`): a bolt is a shot of Lighting's projectile core (`projectiles.h`) flown as the `projectiles.txt` row the token names (`flies spell_bolt`; the orb flies `spell_orb` rows, #2901); clients fly a copy through the `CreatureFx` message, so a bolt has no message of its own. A burst hits everything in its radius, nearest first.
 
-Keep compile and run pure: no floats, no world access, no clock. How a cast is paid and timed: `ui-ux.spell-cast-flow`.
+Keep compile and run pure (no floats, world access or clock). How a cast is paid and timed: `ui-ux.spell-cast-flow`.

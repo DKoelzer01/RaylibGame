@@ -385,7 +385,8 @@ int ResearchGate_HandIn(Inventory& inv, std::vector<std::string>* doneLines) {
                 Mark(s, tier, l, line.text.empty() ? ResearchGate_LineLabel(line) : line.text, doneLines); ++done; break;
             }
             if (o.kind == "find") { // its sample, or (the finds step is to come) a ruin's schematic standing in
-                const std::string sample = o.what + "_sample";
+                const bool suffixed = o.what.size() > 7 && o.what.compare(o.what.size() - 7, 7, "_sample") == 0; // (#5196) crystal_sample is its own item id
+                const std::string sample = suffixed ? o.what : o.what + "_sample";
                 const char* use = inv.count(sample) > 0 ? sample.c_str() : inv.count("ruin_schematic") > 0 ? "ruin_schematic" : nullptr;
                 if (use) { inv.remove(use, 1); Mark(s, tier, l, line.text.empty() ? ResearchGate_LineLabel(line) : line.text, doneLines); ++done; break; }
             }
@@ -1015,6 +1016,48 @@ TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsAcceptsHandIn) {
     QuestBook_Select(nullptr);
     ResearchGate_SelectTeam(0);
     ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#5196) A find id that already ends in _sample is the item id; other finds take the suffix.
+TEST(ResearchGate, FindHandInDoesNotDoubleTheSampleSuffix) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | find crystal_sample | a crystal\n    milestone | find coal_seam | a seam\n", error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    QuestBookState book;
+    QuestBook_Select(&book);
+    QuestBook_SetTier(3);
+    inventory.clear();
+    inventory.add("crystal_sample", 1);
+    inventory.add("coal_seam_sample", 1);
+    EXPECT_EQ(ResearchGate_HandIn(), 2);
+    EXPECT_EQ(inventory.count("crystal_sample"), 0);
+    EXPECT_EQ(inventory.count("coal_seam_sample"), 0);
+    QuestBook_Select(nullptr);
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#5196) Tiers 7 and 8 both ask for 'build rocket_on_pad' and a line latches the first time its check passes (#3770), so one launch marks both.
+TEST(ResearchGate, OnePadLaunchLatchesBothRocketLines) {
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(ResearchGate_LoadMilestones());
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkBuild("rocket_on_pad");
+    for (int tier : { 7, 8 }) {
+        const TierMilestone* m = ResearchGate_Milestone(tier);
+        ASSERT_NE(m, nullptr) << tier;
+        int line = -1;
+        for (int i = 0; i < (int)m->lines.size(); ++i)
+            for (const MilestoneOption& o : m->lines[i].options)
+                if (o.kind == "build" && o.what == "rocket_on_pad") line = i;
+        ASSERT_GE(line, 0) << tier;
+        EXPECT_EQ(Research_Team(7).milestoneDone.count({ tier, line }), 1u) << tier;
+    }
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_SelectTeam(0);
 }
 
 // (#4284) The world length preset scales a milestone's delivery cost.

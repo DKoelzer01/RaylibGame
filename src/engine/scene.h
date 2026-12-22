@@ -51,6 +51,14 @@ extern bool benchMode; // true in --bench runs: no input-driven camera, scripted
 void Scene_SetShadowQuality(int quality);
 int Scene_ShadowQuality();
 bool Scene_WideShadowsWanted(int quality); // the wide cascade runs at this quality
+// (#4881) "Minimal", below Low (not in the menu yet): no sun shadow maps at all; the shaders gate the sun by the sky terms
+// instead (shadow.glsl sunGate). RAYLIBGAME_SHADOWS_MINIMAL=1 starts in it.
+// Known limits, accepted for this lowest level (board #6811): a low sun under an open-sided roof reads as plain shade (the
+// flags look straight up, where High's maps light the blocks); paler streaks near the top of a dug shaft's walls (a guess:
+// the 2 m depth rule is interpolated between vertices, so part of a wall triangle still takes sun).
+void Scene_SetShadowsMinimal(bool on);
+bool Scene_ShadowsMinimal();
+float Scene_SunShutAt(Vector3 renderPos); // Minimal, while a scene draws: how roofed or buried the point is (0 open .. 1); else 0
 void SetShadowCompare(unsigned int depthTexture, bool on); // shadow maps: hardware compare on/off (debug previews read raw depth)
 
 class Scene {
@@ -139,6 +147,7 @@ class Scene {
         float lightning = 0.0f;          // (#1162) a lightning flash now, 0..1 (set by the game): lights the sky and clouds
         Vector3 lightningDir = { 0, 1, 0 }; //   toward lightningDir (world, unit) and lifts the open-sky ambient briefly
         Vector3 cloudDrift = { 0, 0, 0 }; // weather: how far the wind has carried the clouds (planet-local m)
+        std::function<void()> onDrawOpaque3D; // (#4839) opaque world drawing + its flushes, run before the SSR copy and the water pass
         std::function<void()> onDraw3D;  // extra world-space drawing at the end of the main pass
         // (#2581) After the translucent flush, same lighting: what writes no depth and must not be painted over by glass
         // in front of it (particles).
@@ -146,6 +155,8 @@ class Scene {
         // (#2454) Art models for this frame (ArtDraw_Submit), before the shadow pass: they cast shadows and draw after onDraw3D.
         std::function<void()> onSubmitModels;
         std::function<void(Shader&)> frameLighting;  // set during onDraw3D: binds shadow cascades + headlamp to a shader
+        int opaqueDrawn = 0;             // (#4839) test hook: opaque creatures drawn so far this frame (Animals_Draw3D adds)
+        int opaqueDrawnBeforeWater = 0;  //   the value where the SSR copy and the water pass begin: 0 if they were drawn after
         Vector3 frameSun{ 0, 1, 0 }, frameAmbient{}, frameFog{}, frameAmbientUp{}; /* frameAmbientUp: hemisphere ambient up, #130 */ float frameFogDensity = 0.0f;
         Vector3 sunFade{ 0, 0, 0 };            // 1 - the sun light's colour this frame (#276: warm and dim when low), for shadow.glsl's sunTint()
         Vector3 lightDirection{ 1, 0, 0 };     // the directional light this frame: the sun, or the moon at night (#224); the sky keeps sunDirection
