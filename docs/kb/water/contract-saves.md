@@ -1,6 +1,6 @@
 ---
 id: water.contract-saves
-title: Water in saves: what is written, what is rebuilt on load
+title: "Water in saves: what is written, what is rebuilt on load"
 kind: contract
 area: water
 areas: [water, core]
