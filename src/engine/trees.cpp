@@ -1373,7 +1373,7 @@ TreeSystem::~TreeSystem() {
         if (culledVao[slot]) rlUnloadVertexArray(culledVao[slot]);
         if (culledVbo[slot]) rlUnloadVertexBuffer(culledVbo[slot]);
     }
-    if (cmdBuf) glDeleteBuffers(1, &cmdBuf);
+    for (unsigned int& b : cmdBuf) if (b) glDeleteBuffers(1, &b);
 }
 
 // (#3256) An edit that removes the ground under a plant's root makes it fall. True when the generated
@@ -1710,9 +1710,9 @@ namespace {
 }
 
 int TreeSystem::visibleInstances() const {
-    if (!cmdBuf) return -1;
+    if (!cmdBuf[cmdCur]) return -1;
     GLuint cmds[2 * kTreeMeshes][4];
-    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf[cmdCur]); // the slot the last cull wrote
     glGetBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, sizeof(cmds), cmds);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     int n = 0;
@@ -1738,9 +1738,17 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             cmds[slot][0] = (GLuint)Variant(mesh, lod).vertexCount; cmds[slot][1] = 0; cmds[slot][2] = 0; cmds[slot][3] = 0;
         }
         GpuMemTag gm728_("trees"); // VRAM accounting (#302)
-        if (!cmdBuf) { glGenBuffers(1, &cmdBuf); glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf); glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(cmds), nullptr, GL_DYNAMIC_DRAW); }
-        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);
-        glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, sizeof(cmds), cmds);
+        // Two indirect buffers, one per cull: the previous cull's draws may still be queued reading the other, so writing
+        // the zeroed commands (and the compute's counts) here never waits on them (Mesa stalled on the single buffer).
+        cmdCur ^= 1;
+        unsigned int& cmd = cmdBuf[cmdCur];
+        if (!cmd) glGenBuffers(1, &cmd);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmd);
+        {
+            PROFILE_SCOPE("trees: indirect cmds");
+            glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(cmds), nullptr, GL_DYNAMIC_DRAW); // orphan, as the batch buffers
+            glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, sizeof(cmds), cmds);
+        }
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         glUseProgram(gTreeCull.id);
         glUniformMatrix4fv(gTcModel, 1, GL_FALSE, MatrixToFloat(model));
@@ -1773,7 +1781,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
             glUniform1f(gTcHizNear, Taa::HiZGuard(hizNear, Vector3Distance(ctx.cameraPos, hizCam))); // (#4842)
         }
         if (hizFrame != SceneTarget_Frame()) { hizModel = model; hizAnchor = anchor; hizCam = ctx.cameraPos; hizFrame = SceneTarget_Frame(); }
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBuf);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBuf[cmdCur]);
         for (int slot = 0; slot < kCmds; ++slot) {
             const int mesh = slot % kTreeMeshes, lod = slot / kTreeMeshes;
             if (!count[0][slot] || !culledVbo[slot] || (onlyLod >= 0 && lod != onlyLod)) continue;
@@ -1819,7 +1827,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
         }
         if (gpuCull && culledVao[slot]) {
             glBindVertexArray(culledVao[slot]);
-            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf[cmdCur]);
             glDrawArraysIndirect(GL_TRIANGLES, (const void*)(size_t)(slot * 4 * sizeof(GLuint)));
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
             glBindVertexArray(0);
