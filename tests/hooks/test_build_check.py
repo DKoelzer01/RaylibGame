@@ -17,6 +17,7 @@ import build_check as b  # noqa: E402
 FAKE_CMAKE = '''#!/bin/sh
 echo "$@" >> "$FAKE_CALLS"
 printf '%b' "$FAKE_OUT"
+if [ -n "$FAKE_LATE" ]; then (sleep 2; : > "$FAKE_LATE") & fi
 sleep "${FAKE_SLEEP:-0}"
 exit "${FAKE_RC:-0}"
 '''
@@ -95,10 +96,13 @@ class BuildCheck(unittest.TestCase):
 
     def test_deadline(self):
         start = time.monotonic()
-        code, out, err = self.decide(deadline=1, FAKE_SLEEP='20')
+        late = os.path.join(self.td.name, 'late')
+        code, out, err = self.decide(deadline=1, FAKE_SLEEP='20', FAKE_LATE=late)
         self.assertLess(time.monotonic() - start, 10)
         self.assertEqual((code, err), (0, ''))
         self.assertIn('this is not a failure', out)
+        time.sleep(3)  # the fake cmake's background child would have written the marker at ~2 s
+        self.assertFalse(os.path.exists(late), 'build child outlived the deadline')
 
     def test_lock_held(self):
         with b._lock(self.repo, self.env, 0):
