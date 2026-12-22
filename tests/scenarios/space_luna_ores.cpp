@@ -17,8 +17,7 @@ SCENARIO("space/luna-ores") {
     s.world = ScenarioWorld::Planet;
     s.timeout = 120.0;
     s.step("sample Luna's ores", 30.0, [](ScenarioCtx& c) {
-        c.waitingFor("an idle world");
-        if (c.T < 1.0 || !WorldIdle()) return false;
+        // No idle-world wait: the field and the profile exist as soon as the world does, and nothing streamed is read.
         const Planetoid* luna = nullptr;
         for (Planetoid* b : Planetoid::All()) if (b->kind == BodyKind::Moon && b->name == "luna") luna = b;
         if (!luna) { c.fail("no body named luna"); return true; }
