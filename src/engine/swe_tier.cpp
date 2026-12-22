@@ -18,7 +18,6 @@ bool FrAbove(int64_t uMmS, int64_t hUm, int64_t frPermille) {
     if (hUm <= 0) return uMmS != 0;
     return (__int128)uMmS * uMmS * 100 * 1000000 > (__int128)frPermille * frPermille * 981 * hUm;
 }
-constexpr int32_t kBlockedBedUm = 100000000; // a column under the box: 100 km of bed, a wall for the 2D faces
 bool SameProbe(const ColumnProbe& a, const ColumnProbe& b) {
     return a.bedUm == b.bedUm && a.lidUm == b.lidUm && a.depthUm == b.depthUm && a.uMmS == b.uMmS && a.vMmS == b.vMmS &&
            a.vzMaxMmS == b.vzMaxMmS && a.airborne == b.airborne && a.hidden == b.hidden && a.source == b.source;
@@ -1882,6 +1881,53 @@ TEST(SweHybrid, LakeRoundTripBitExact) {
     EXPECT_EQ(after, depth) << "every column's depth bit-exact";
     EXPECT_EQ(h->g.stateHash(), h2) << "depths and face velocities bit-exact";
     for (int q = 0; q < h->mask.tileCount(); ++q) EXPECT_LE(h->mask.changes(q), 2);
+}
+
+// (#5434) A 140 m deep lake at rest with a shelf 120 m high along its west edge. The column blocked out under a box had a bed
+// of 100 m, so the water beside the box poured over that "wall" (seed 42's lake 421, 239 m: 49 m/s after 1 s), and a real bed
+// over 100 m was cut to 100 m. A box in the lake must change nothing: no depth, no velocity, in the box and beside it.
+TEST(SweHybrid, LakeOver100mStaysAtRest) {
+    constexpr int n = 24, nz = 143, shelfK = 120;
+    constexpr int64_t level = 140200000;
+    Terrain3 t(n, n, nz);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < 4; ++i)
+            for (int k = 0; k < shelfK; ++k) t.set(i, j, k, true);
+    Config c2; c2.tileSize = 4;
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;   // the box never demotes
+    Hybrid h(c2, Config3{}, t, tc);
+    EXPECT_EQ(h.g.bedUm(0, 0), shelfK * 1000000) << "a real bed over 100 m keeps its height";
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) h.setDepthUm(i, j, (int32_t)(level - h.bedUm(i, j)));
+    h.evaluate();
+    for (int s = 0; s < 4; ++s) h.tick();
+    ASSERT_FALSE(h.hasBox()) << "a lake at rest triggers nothing";
+    const int64_t total = h.totalUm();
+    h.receiveDrop(12, 12, 13, 13, 0);                              // nothing in it: makes a box, changes no water
+    int64_t off = 0, v3 = 0, v2 = 0;
+    for (int s = 0; s < 80 && off < 1000000; ++s) {                // 2 s; stops once a column is 1 m off
+        h.tick();
+        ASSERT_EQ(h.boxCount(), 1);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                off = std::max(off, std::abs(h.bedUm(i, j) + h.columnWaterUm(i, j) - level));
+                if (h.boxAt(i, j) < 0) v2 = std::max<int64_t>(v2, h.g.speedMmS(i, j));
+            }
+        const Cells& c = *h.cells();
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i)
+                    for (int a = 0; a < 3; ++a) v3 = std::max(v3, std::abs(c.velE9(i, j, k, a)));
+    }
+    EXPECT_GT(h.boxX(), 4) << "2D columns on every side of the box";
+    EXPECT_LT(h.boxX() + h.cells()->nx(), n);
+    std::printf("[ swe hybrid ] 140 m lake: level off by at most %lld um, max speed %lld mm/s in 2D, %.6f m/s in 3D\n",
+                (long long)off, (long long)v2, v3 * 1e-9);
+    EXPECT_EQ(off, 0) << "every column keeps the lake's level";
+    EXPECT_EQ(v2, 0);
+    EXPECT_EQ(v3, 0);
+    EXPECT_EQ(h.totalUm(), total);
+    EXPECT_EQ(h.worstLedgerUm(), 0);
 }
 
 TEST(SweHybrid, DropPromotesAtReceiptAppliesFourTicksLaterThenDemotes) {
