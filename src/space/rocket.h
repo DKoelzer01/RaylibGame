@@ -17,6 +17,8 @@
 // Landing: a gentle, upright touchdown turns it back into a plot on whatever it landed on (snapped
 // to that ground's grid); a hard one breaks the landing legs, a harder one the engines too (damage,
 // not destruction). E leaves the cockpit once landed. Saves keep a rocket in flight.
+// Several rockets (#336): each has its own flight state. The calls below mean the active one: the boarded one, else
+// the last launched. Only the active one is simulated and saved.
 
 #include "frames.h"
 #include <cstdio>
