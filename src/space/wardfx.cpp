@@ -112,7 +112,7 @@ namespace {
             const Vector3 centre = Vector3Transform({ 0, 0, 0 }, model);
             if (!world.inView(centre, r.size)) continue;
             const auto p = pulses.find(r.id);
-            const float glow = WardFx_RuneGlow(WrappedClock(fxClock, 3.0),p == pulses.end() ? -1.0f : p->second);
+            const float glow = WardFx_RuneGlow(WrappedClock(fxClock, 3.0), p == pulses.end() ? -1.0f : p->second);
             const Vector3 n = Vector3Normalize(r.normal);
             const Vector3 ref = fabsf(n.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
             const Vector3 ax = Vector3Scale(Vector3Normalize(Vector3CrossProduct(n, ref)), 0.5f * r.size);
