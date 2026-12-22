@@ -379,17 +379,29 @@ namespace {
         rocket->north = pad.north;
         std::swap(rocket->fuel, pad.fuel);
         std::swap(rocket->air, pad.air);
-        // Microblocks on the rocket's skin: touching it and nothing that stays.
-        std::vector<Int3> skin;
-        for (const auto& kv : pad.micro) {
-            static const Int3 around[7] = { { 0, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-            bool on = false, off = false;
+        // Microblocks on the rocket's skin: touching it and nothing that stays, and the ones hanging on those that touch no part.
+        static const Int3 around[7] = { { 0, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        auto touches = [&](Int3 c, bool& on, bool& off) {
+            on = off = false;
             for (const Int3& d : around) {
-                const int j = pad.partAt({ kv.first.x + d.x, kv.first.y + d.y, kv.first.z + d.z });
+                const int j = pad.partAt({ c.x + d.x, c.y + d.y, c.z + d.z });
                 if (j >= 0) (aboard[j] ? on : off) = true;
             }
-            if (on && !off) skin.push_back(kv.first);
+        };
+        std::vector<Int3> skin;
+        std::unordered_set<Int3> taken;
+        bool on = false, off = false;
+        for (const auto& kv : pad.micro) {
+            touches(kv.first, on, off);
+            if (on && !off) { skin.push_back(kv.first); taken.insert(kv.first); }
         }
+        for (size_t k = 0; k < skin.size(); ++k)
+            for (const Int3& d : around) {
+                const Int3 c{ skin[k].x + d.x, skin[k].y + d.y, skin[k].z + d.z };
+                if (!pad.micro.count(c) || taken.count(c)) continue;
+                touches(c, on, off);
+                if (!on && !off) { skin.push_back(c); taken.insert(c); }
+            }
         const Part dead{ PartType::Count, { 0, 0, 0 }, 0, 0 };
         for (int i = 0; i < (int)pad.parts.size(); ++i) {
             if (!aboard[i] || rocket->place(pad.parts[i]) < 0) { rocket->parts.push_back(dead); continue; }
@@ -1918,9 +1930,9 @@ TEST(RocketPad, TheSplitLeavesThePadAndWeighsOnlyTheRocket) {
     for (int i : { engine, leg, cockpit, block, pipeA, pipeB, own }) ASSERT_GE(i, 0);
     pad.fuel = 100.0f;
     pad.damage[engine] = 0.5f;
-    // Microblocks: one on the cockpit's face (flies), one on the block that stays.
-    const Int3 hull{ -1, 12, 0 }, stays{ -3, 2, 0 };
-    for (Int3 c : { hull, stays })
+    // Microblocks: one on the cockpit's face and one hanging on that one (both fly), one on the block that stays.
+    const Int3 hull{ -1, 3, 0 }, fin{ -2, 3, 0 }, stays{ -3, 2, 0 };
+    for (Int3 c : { hull, fin, stays })
         ASSERT_TRUE(pad.microApply(MicroEdit{ { c.x * 16, c.y * 16, c.z * 16 }, { c.x * 16 + 16, c.y * 16 + 16, c.z * 16 + 16 }, 0, true }).changed);
     const float dry = Rocket_Stats(pad, nullptr).dryMass;
     std::vector<int> moved;
@@ -1940,7 +1952,8 @@ TEST(RocketPad, TheSplitLeavesThePadAndWeighsOnlyTheRocket) {
     EXPECT_EQ(rocket->micro.count(hull), 1u);
     EXPECT_EQ(pad.micro.count(hull), 0u);
     EXPECT_EQ(pad.micro.count(stays), 1u);
-    EXPECT_EQ(rocket->micro.size(), 1u);
+    EXPECT_EQ(rocket->micro.count(fin), 1u);
+    EXPECT_EQ(rocket->micro.size(), 2u);
     EXPECT_EQ(rocket->damage.at(engine), 0.5f);
     EXPECT_FLOAT_EQ(Rocket_Stats(*rocket, nullptr).dryMass, dry);
 }
