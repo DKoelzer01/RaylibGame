@@ -60,6 +60,31 @@ std::vector<LeyLink> LeyGrid_Links(const std::vector<LeyAnchor>& anchors, const 
     
     return links;
 }
+// LeyGrid_Coverage: fraction of anchors that link to at least one neighbour
+float LeyGrid_Coverage(const std::vector<LeyAnchor>& anchors, const ManaField& field) {
+    if (anchors.size() < 2) return 0.0f;
+    const std::vector<LeyLink> links = LeyGrid_Links(anchors, field);
+    std::vector<bool> linked(anchors.size(), false);
+    for (const LeyLink& l : links) {
+        linked[l.a] = true;
+        linked[l.b] = true;
+    }
+    size_t count = 0;
+    for (const bool b : linked) if (b) ++count;
+    return count / (float)anchors.size();
+}
+// LeyGrid_Balance: 0..1 aspect spread of anchor directions over the sphere
+float LeyGrid_Balance(const std::vector<LeyAnchor>& anchors) {
+    if (anchors.empty()) return 0.0f;
+    Vector3 sum{};
+    for (const LeyAnchor& a : anchors) sum = Vector3Add(sum, Vector3Normalize(a.dir));
+    sum = Vector3Scale(sum, 1.0f / (float)anchors.size());
+    return std::clamp(1.0f - Vector3Length(sum), 0.0f, 1.0f); // clustered anchors: 0, spread over the sphere: 1
+}
+// LeyGrid_Strength: coverage of the grid weighted by how evenly its anchors are spread
+float LeyGrid_Strength(const std::vector<LeyAnchor>& anchors, const ManaField& field) {
+    return LeyGrid_Coverage(anchors, field) * LeyGrid_Balance(anchors);
+}
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -126,6 +151,49 @@ TEST(LeyGrid, LinksAlongSharedLine) {
     // Change the second anchor's kind to a different base (should not link)
     as[1].kind = (u->base + 1) % kManaBases;
     EXPECT_TRUE(LeyGrid_Links(as, f).empty()) << "different kinds never link";
+}
+
+TEST(LeyGrid, StrengthCoverageAndBalance) {
+    ASSERT_TRUE(Mana_Load());
+    ManaField f = TestField();
+    std::vector<ManaSegment> segs;
+    f.lineSegments(Vector3Normalize({ -0.4f, 0.5f, 0.77f }), 6000.0f, 50.0f, 0.0f, segs);
+    ASSERT_FALSE(segs.empty());
+    const ManaSegment *u, *v;
+    ASSERT_TRUE(NeighbourPair(f, segs, u, v));
+    std::vector<LeyAnchor> two = { { 0, u->a, u->base, 1.0f }, { 1, v->b, v->base, 1.0f } };
+    EXPECT_NEAR(LeyGrid_Coverage(two, f), 1.0f, 1e-6f);
+    const float bal = LeyGrid_Balance(two);
+    EXPECT_GE(bal, 0.0f);
+    EXPECT_LT(bal, 1.0f);
+    EXPECT_NEAR(LeyGrid_Strength(two, f), bal, 1e-6f);
+    Vector3 farDir{};
+    bool found = false;
+    for (int k = 0; k < 512 && !found; ++k) {
+        const Vector3 d = Vector3Normalize({ sinf(k * 0.7f), cosf(k * 1.1f), sinf(k * 0.3f + 2.0f) });
+        found = f.lineDistance(u->base, d) > 1000.0f;
+        if (found) farDir = d;
+    }
+    ASSERT_TRUE(found);
+    std::vector<LeyAnchor> four = two;
+    four.push_back({ 2, farDir, u->base, 1.0f });
+    four.push_back({ 3, farDir, u->base, 1.0f });
+    EXPECT_NEAR(LeyGrid_Coverage(four, f), 0.5f, 1e-6f) << "the pair far from every line links to nothing";
+    EXPECT_NEAR(LeyGrid_Strength(four, f), 0.5f * LeyGrid_Balance(four), 1e-6f);
+}
+
+TEST(LeyGrid, EmptyGridIsZero) {
+    ASSERT_TRUE(Mana_Load());
+    ManaField f = TestField();
+    const std::vector<LeyAnchor> empty;
+    EXPECT_TRUE(LeyGrid_Links(empty, f).empty());
+    EXPECT_NEAR(LeyGrid_Coverage(empty, f), 0.0f, 1e-6f);
+    EXPECT_NEAR(LeyGrid_Balance(empty), 0.0f, 1e-6f);
+    EXPECT_NEAR(LeyGrid_Strength(empty, f), 0.0f, 1e-6f);
+    const std::vector<LeyAnchor> one = { { 0, Vector3Normalize({ 1.0f, 0.0f, 0.0f }), 0, 1.0f } };
+    EXPECT_TRUE(LeyGrid_Links(one, f).empty());
+    EXPECT_NEAR(LeyGrid_Coverage(one, f), 0.0f, 1e-6f);
+    EXPECT_NEAR(LeyGrid_Strength(one, f), 0.0f, 1e-6f);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
