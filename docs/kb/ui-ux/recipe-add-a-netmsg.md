@@ -11,11 +11,13 @@ supersedes: []
 verified: 2026-12-15 81c9f940 kb-uiux-cards-3893zz
 status: reviewed
 ---
+A new kind value inside `MsgSpellFx` or `MsgFluidAction` is not a new message: their comments in `netproto.h` say the receiver ignores unknown kinds, so it needs no protocol number.
+
 incidents.md (2026-11-28) lists only NetMsgName, the reader and LimitOf. The code needs all of this, in one change:
 
 1. **Number.** Reserve the next `kNetProtocol` in `tools/ci/protocol_reservations.txt`, bump it in `src/engine/netproto.h` and add a line to its history comment (`ui-ux.invariant-protocol-bump-reservation`).
 2. **Id.** A new enumerator in `enum class NetMsg`, before `Count`, with the next explicit number (read the last enumerator's number from `enum class NetMsg` in `src/engine/netproto.h`; do not trust a hand-written list) and its direction in the comment.
-3. **Layout.** `struct MsgX`, `NetWrite(NetWriter&, const MsgX&)`, `NetRead(NetReader&, MsgX&)`. Every range check lives in `NetRead`; bounds are `k*` constants in `netproto.h`. Positions body-local with a body `NetId`.
+3. **Layout.** `struct MsgX`, `NetWrite(NetWriter&, const MsgX&)`, `NetRead(NetReader&, MsgX&)`. Every range check lives in `NetRead`; bounds are `k*` constants in `netproto.h`. Positions body-local with a body `NetId`. Check an offset/total pair in subtraction form (`offset <= total`, then `size > total - offset`; the sum can wrap) and cap the total (`NetRead(MsgFluidState)`).
 4. **Name.** A case in `netproto.cpp:NetMsgName`.
 5. **Parser.** A case in `netproto.cpp:ParseAny` (its default returns false). `NetWellFormed` runs it; without the case the host's guard calls every such message "malformed message".
 6. **Guard, if a client sends it.** A case in `netguard.cpp:LimitOf` with {tokens a second, burst}. No case means {0, 0}: refused as "a message kind clients don't send".

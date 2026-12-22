@@ -20,7 +20,7 @@ From the issue index and staging code, not a handoff. Issues stay open until dev
 - #2918 (Spell phase 4: dry-run dummy and aim preview): the aim preview is on staging (`SpellWorld_AimCtx`, `SpellFx_AimDots`, scenario `magic/aim-preview`, `ui-ux.test-map-aim-preview`); whether the dry-run dummy half landed was not checked.
 - #2919 (Spell phase 4: scroll item), #2920 (Spell phase 4: personal spell library and team spellbook; needs messages and a save block), #2922 (Spell phase 4: focus-book sweep for destroyed items): open, no label.
 - Looks: #2782 (Spell UI look 4: projectile, impact and cast-hand looks by element), open.
-- No ritual system exists on staging (plan only: `docs/plans/magic-pass-2.md`); the only traces are a cure value in `burden.h`, an `arcane_ritual` quest task id and a tome heading.
+- Rituals exist (src/space/ritual.cpp, `ui-ux.ritual-system`); a joined client's ritual is refused (no request message yet).
 
 **Multiplayer:** #3010 (Clients refuse the host's unfill terrain edit, flag 32), open: a conjured field's fill never clears on clients (`ui-ux.gotcha-netread-range-stale`). #2824 (Dedicated server: WorldFingerprint holds the main thread 28-46 s in every join), open; #998 (the host ships the terrain bake to joining clients), fixed: `BakeWant`, `NetClient_FetchBake` and the host's handler are on staging.
 

@@ -27,4 +27,6 @@ A spell is a small graph of tokens, stored as text, compiled once into a finite 
 
 7. **Carriers that fly** (`spellcarriers.h`): a bolt is a shot of Lighting's projectile core (`projectiles.h`) flown as the `projectiles.txt` row the token names (`flies spell_bolt`; the orb flies `spell_orb` rows, #2901); clients fly a copy through the `CreatureFx` message, so a bolt has no message of its own. A burst hits everything in its radius, nearest first.
 
+**A bolt has two lifetimes; the shorter ends it.** The interpreter queues `Event::Timeout` after the node's `lifeTicks` (compiled from reach and speed in src/space/spellcompile.cpp), and the `projectiles.txt` row's `life` is a backstop, stretched under weak gravity (src/space/projectiles.cpp). A pierce pass leaves the Timeout queued; an arrival that ends the bolt removes it (src/space/spellrun.cpp). Expect a bolt to end at `lifeTicks`, not at the row's life.
+
 Keep compile and run pure (no floats, world access or clock). How a cast is paid and timed: `ui-ux.spell-cast-flow`.

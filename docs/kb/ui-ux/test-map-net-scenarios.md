@@ -4,14 +4,14 @@ title: What each net/* and saves/* scenario asserts
 kind: test-map
 area: ui-ux
 topics: [multiplayer, saves, testing, scenarios]
-sources: [tests/scenarios/net_team_store.cpp, tests/scenarios/net_join_late_spawn.cpp, tests/scenarios/net_late_join_lag.cpp, tests/scenarios/net_creative_fly.cpp, tests/scenarios/net_magic_state.cpp, tests/scenarios/net_remote_shot.cpp, tests/scenarios/net_belts.cpp, tests/scenarios/net_belt_edit.cpp, tests/scenarios/net_cache_power.cpp, tests/scenarios/net_alt_recipe.cpp, tests/scenarios/net_alchemy_phial.cpp, tests/scenarios/net_ruin_cache.cpp, tests/scenarios/saves_roundtrip.cpp, tests/scenarios/saves_golden.cpp, tests/scenarios/saves_migrate.cpp, tests/scenarios/saves_frame_jump.cpp, tests/scenarios/saves_server_player.cpp, tests/scenarios/frames_net_correction.cpp]
+sources: [tests/scenarios/net_team_store.cpp, tests/scenarios/net_join_late_spawn.cpp, tests/scenarios/net_late_join_lag.cpp, tests/scenarios/net_creative_fly.cpp, tests/scenarios/net_magic_state.cpp, tests/scenarios/net_remote_shot.cpp, tests/scenarios/net_belts.cpp, tests/scenarios/net_belt_edit.cpp, tests/scenarios/net_cache_power.cpp, tests/scenarios/net_alt_recipe.cpp, tests/scenarios/net_alchemy_phial.cpp, tests/scenarios/net_ruin_cache.cpp, tests/scenarios/net_skill_slot.cpp, tests/scenarios/saves_roundtrip.cpp, tests/scenarios/saves_golden.cpp, tests/scenarios/saves_migrate.cpp, tests/scenarios/saves_frame_jump.cpp, tests/scenarios/saves_server_player.cpp, tests/scenarios/frames_net_correction.cpp]
 paths: [tests/scenarios]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 b86e3ffe ui-ux-session
 status: reviewed
 ---
-**The net pattern (all 13 `net/*`):** `s.args = --host saves/scenario-<name>.sav --port <279xx>`, `s.realTime = true`, tags `multiplayer, net` (plus `combat`, `adventure`, `power` on some). File-static `NetClient` objects (bob, carol, dave) connect to `127.0.0.1:<port>` in the game's own process. Steps wait for `WorldIdle()` and `Host_Listening()`. Without GNS the scenario makes ONE passing check `SKIP: not listening (a build without GameNetworkingSockets)` and every later step returns true: the test is `!Host_Listening()`. Nearly all end with `Net_SendFailures == 0`.
+**The net pattern (the `net/*` scenarios):** `s.args = --host saves/scenario-<name>.sav --port <279xx>`, `s.realTime = true`, tags `multiplayer, net` (plus `combat`, `adventure`, `power` on some). File-static `NetClient` objects (bob, carol, dave) connect to `127.0.0.1:<port>` in the game's own process. Steps wait for `WorldIdle()` and `Host_Listening()`. Without GNS the scenario makes ONE passing check `SKIP: not listening (a build without GameNetworkingSockets)` and every later step returns true: the test is `!Host_Listening()`. Nearly all end with `Net_SendFailures == 0`.
 
 - `net/team-store` (#1886; env `RAYLIBGAME_HOST_TEAM=bob,dave`): each client holds only its team's store; research, map pins and the research queue reach teammates and a late joiner, not the other team; a hidden node is refused; `/team invite` + accept swaps the store within 2 s.
 - `net/join-late-spawn` (#2256; `--time-scale 30`): after 20 s without input on a turning planet the server's and the client's player are within 1 m of the body-local spawn; again after a rejoin.
@@ -22,6 +22,7 @@ status: reviewed
 - `net/belts` (#1735), `net/belt-edit` (#2054): the client's belt replica needs 0 resyncs and a drifted one asks for exactly 1 snapshot; BeltAdd/BeltRemove charge and refund conveyors; a run through a chest is refused.
 - `net/cache-power` (#2181), `net/ruin-cache` (#2072): cache charge and lock views match the host; a vault opens only with a crowbar, once, and only the opener hears the result.
 - `net/alt-recipe` (#2072): a team that has not found a recipe is refused (MachineAction 14). `net/alchemy-phial` (#2807; magic env): phials fill from and pour into an essence tank; mixing aspects is refused.
+- `net/skill-slot` (#3377): a keystone slot with no crafting station near is refused; beside a campfire the host slots it, the stat effect counts and bob hears it; a passive and an unlearnt keystone are refused; unslotting removes the effect.
 
 **Saves** (none needs GNS):
 - `saves/roundtrip` (#1881; tags `saves, world`): save, load, save: every file equal except player motion lines.
