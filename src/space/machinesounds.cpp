@@ -3,6 +3,8 @@
 #include "audio.h"
 #include "factory.h"
 #include "multiblock.h"
+#include "net.h"
+#include "netclient.h"
 #include "player.h"
 #include "profiler.h"
 #include "scene.h"
@@ -73,13 +75,17 @@ bool MachineSound_IsElectric(const char* h) {
     return h && (!strcmp(h, "hum_lv") || !strcmp(h, "hum_mv") || !strcmp(h, "hum_hv") || !strcmp(h, "hum_ev"));
 }
 
-const char* MachineSound_MultiblockHum(const std::string& machine) {
-    if (machine.empty()) return nullptr;
+PartType MachineSound_MultiblockType(const std::string& machine) {
+    if (machine.empty()) return PartType::Count;
     for (int t = 0; t < (int)PartType::Count; ++t) {
         const char* m = PartMachineName((PartType)t);
-        if (m && machine == m) return MachineSound_Hum((PartType)t);
+        if (m && machine == m) return (PartType)t;
     }
-    return nullptr;
+    return PartType::Count;
+}
+
+const char* MachineSound_MultiblockHum(const std::string& machine) {
+    return MachineSound_Hum(MachineSound_MultiblockType(machine)); // (Count: none)
 }
 
 const char* MachineSound_LineLoop(MachineLine line) {
@@ -132,11 +138,11 @@ namespace {
     constexpr float kRange = 64.0f;      // machines within this of the listener are considered
     constexpr float kCueRange = 40.0f;   // state cues within this
     constexpr float kLineRange = 32.0f;  // (#5253) line loops are quiet: heard closer than machines
-    struct Spot { int part; PartType type; const char* hum; Vector3 centre; }; // centre in plot metres
+    struct Spot { int part; PartType type; PartType as; const char* hum; Vector3 centre; }; // centre in plot metres; as: a multiblock's machine
     struct LinePart { MachineLine line; Vector3 centre; };
     struct PlotCache { uint32_t version = ~0u; std::vector<Spot> spots; std::vector<LinePart> lines; };
     std::unordered_map<uint64_t, PlotCache> cache;
-    struct Live { uint64_t key; uint64_t body; uint32_t plot; int part; PartType type; DVec3 pos; float dist; int state; const char* hum; float pitch = 1.0f; float rate = 1.0f; };
+    struct Live { uint64_t key; uint64_t body; uint32_t plot; int part; PartType type; DVec3 pos; float dist; int state; const char* hum; float pitch = 1.0f; float rate = 1.0f; bool idles = false; };
     std::vector<Live> live;
     std::unordered_map<uint64_t, int> lastState;
     std::unordered_map<uint64_t, double> nextClick;
@@ -174,22 +180,35 @@ namespace {
         const bool water = Waterworks_Flowing(p.id, plot.id);
         for (const LinePart& l : pc.lines)
             if (MachineSound_LineActive(l.line, false, anyWorking, water, electricWorking)) offer(l.line, l.centre);
-        static Factory::BeltPlotView view;
-        if (!plot.belts.empty() && Factory::BeltItems(p.id, plot.id, view)) {
+        // Thin belts: the runs in range first, so a far plot's belts are never copied out.
+        static std::unordered_map<int, Vector3> nearRuns; // run id -> its nearest point, plot metres
+        nearRuns.clear();
+        if (!plot.belts.empty()) {
             const Vector3 ear = plot.toPlot(lis);
-            for (const Factory::BeltLineView& bl : view.lines) {
-                if (bl.asleep || bl.pos.empty()) continue;
-                for (const ConduitRun& run : plot.belts) {
-                    if (run.id != bl.run) continue;
-                    for (size_t i = 0; i + 1 < run.points.size(); ++i) { // the nearest point of each segment (slots: 1/8 cell)
-                        const Vector3 a = Vector3Scale({ (float)run.points[i].x, (float)run.points[i].y, (float)run.points[i].z }, kCellSize / 8.0f);
-                        const Vector3 b = Vector3Scale({ (float)run.points[i + 1].x, (float)run.points[i + 1].y, (float)run.points[i + 1].z }, kCellSize / 8.0f);
-                        const Vector3 ab = Vector3Subtract(b, a);
-                        const float len2 = Vector3DotProduct(ab, ab);
-                        const float t = len2 > 0.0f ? std::clamp(Vector3DotProduct(Vector3Subtract(ear, a), ab) / len2, 0.0f, 1.0f) : 0.0f;
-                        offer(MachineLine::Belt, Vector3Add(a, Vector3Scale(ab, t)));
-                    }
+            for (const ConduitRun& run : plot.belts) {
+                float runBest = kLineRange;
+                for (size_t i = 0; i + 1 < run.points.size(); ++i) { // the nearest point of each segment (slots: 1/8 cell)
+                    const Vector3 a = Vector3Scale({ (float)run.points[i].x, (float)run.points[i].y, (float)run.points[i].z }, kCellSize / 8.0f);
+                    const Vector3 b = Vector3Scale({ (float)run.points[i + 1].x, (float)run.points[i + 1].y, (float)run.points[i + 1].z }, kCellSize / 8.0f);
+                    const Vector3 ab = Vector3Subtract(b, a);
+                    const float len2 = Vector3DotProduct(ab, ab);
+                    const float t = len2 > 0.0f ? std::clamp(Vector3DotProduct(Vector3Subtract(ear, a), ab) / len2, 0.0f, 1.0f) : 0.0f;
+                    const Vector3 at = Vector3Add(a, Vector3Scale(ab, t));
+                    const float d = Vector3Distance(at, ear);
+                    if (d < runBest) { runBest = d; nearRuns[run.id] = at; }
                 }
+            }
+        }
+        if (!nearRuns.empty()) {
+            auto moving = [&](int run) { const auto it = nearRuns.find(run); if (it != nearRuns.end()) offer(MachineLine::Belt, it->second); };
+            if (gNetRole == NetRole::Client) { // a joined client runs no factory: its replica of the host's belts
+                const BeltReplica* rep = gNetClient ? gNetClient->belts.find({ p.netId, plot.id }) : nullptr;
+                if (rep && rep->valid())
+                    for (const BeltLine& bl : rep->lines()) if (!bl.asleep && !bl.items.empty()) moving(bl.id);
+            } else {
+                static Factory::BeltPlotView view;
+                if (Factory::BeltItems(p.id, plot.id, view))
+                    for (const Factory::BeltLineView& bl : view.lines) if (!bl.asleep && !bl.pos.empty()) moving(bl.run);
             }
         }
         for (int k = 0; k < kKinds; ++k)
@@ -261,16 +280,18 @@ namespace {
                     if (part.type == PartType::Count) continue;
                     const MachineLine line = MachineSound_LineOf(part.type);
                     const char* hum = MachineSound_Hum(part.type);
+                    PartType as = part.type;
                     if (part.type == PartType::MbController) { // (#5253)
                         const MbDef* def = Multiblock_DefForController(part);
-                        hum = def ? MachineSound_MultiblockHum(def->machine) : nullptr;
+                        as = def ? MachineSound_MultiblockType(def->machine) : PartType::Count;
+                        hum = MachineSound_Hum(as);
                     }
                     if (!hum && line == MachineLine::Count) continue;
                     Plot::Footprint(part, cells);
                     Vector3 c{ 0, 0, 0 };
                     for (const auto& cell : cells) c = Vector3Add(c, { cell.first.x + 0.5f, cell.first.y + 0.5f, cell.first.z + 0.5f });
                     if (!cells.empty()) c = Vector3Scale(c, kCellSize / (float)cells.size());
-                    if (hum) pc.spots.push_back({ (int)i, part.type, hum, c });
+                    if (hum) pc.spots.push_back({ (int)i, part.type, as, hum, c });
                     else pc.lines.push_back({ line, c });
                 }
                 if (probeOn) Profiler_Sample("probe:machinesounds scan", (GetTime() - probeScan0) * 1000.0); // (#3564)
@@ -297,6 +318,7 @@ namespace {
                     const float rpm = fabsf(rpmOf(s.part));
                     if (MachineSound_IsTransmission(s.type)) { gearSum = Vector3Add(gearSum, at); ++gearN; gearRpm += rpm; continue; }
                     anyWorking = anyWorking || rpm > 1.0f;
+                    electricWorking = electricWorking || (rpm > 1.0f && (s.type == PartType::Motor || s.type == PartType::Dynamo)); // (#5253) they draw or feed the cables
                     live.push_back({ KeyOf(p.id, plot.id, s.part), p.id, plot.id, s.part, s.type, p.toWorldD(DVec3(at)), d, rpm > 1.0f ? 1 : 0, s.hum, MachineSound_RpmPitch(rpm) });
                     continue;
                 }
@@ -305,7 +327,9 @@ namespace {
                 const float rate = working ? std::clamp(Factory::WorkRate(p.id, plot.id, s.part), 0.0f, 1.0f) : 1.0f; // (#1356)
                 anyWorking = anyWorking || working;
                 electricWorking = electricWorking || (working && MachineSound_IsElectric(s.hum));
-                live.push_back({ KeyOf(p.id, plot.id, s.part), p.id, plot.id, s.part, s.type, p.toWorldD(DVec3(at)), d, working ? 1 : stall ? 2 : 0, s.hum, MachineSound_RatePitch(rate), rate });
+                const bool idles = MachineSound_IdleHums(s.as) && // (an unformed multiblock is silent)
+                    (s.type != PartType::MbController || std::binary_search(plot.formed.begin(), plot.formed.end(), s.part));
+                live.push_back({ KeyOf(p.id, plot.id, s.part), p.id, plot.id, s.part, s.type, p.toWorldD(DVec3(at)), d, working ? 1 : stall ? 2 : 0, s.hum, MachineSound_RatePitch(rate), rate, idles });
             }
             if (gearN > 0) {
                 const Vector3 at = Vector3Scale(gearSum, 1.0f / gearN);
@@ -359,7 +383,7 @@ void MachineSounds_Update(Scene& world, float dt) {
     std::vector<bool> audible(live.size());
     for (size_t i = 0; i < live.size(); ++i) {
         dist[i] = live[i].dist;
-        audible[i] = live[i].state == 1 || (live[i].state == 0 && MachineSound_IdleHums(live[i].type));
+        audible[i] = live[i].state == 1 || (live[i].state == 0 && live[i].idles);
     }
     std::vector<int> picked;
     MachineSound_Pick(dist, audible, kMachineIndividual, picked);
@@ -521,6 +545,10 @@ TEST(MachineSounds, MultiblocksHumAsTheirMachine) {
     EXPECT_STREQ(MachineSound_MultiblockHum("boiler"), "hum_steam");
     EXPECT_STREQ(MachineSound_MultiblockHum("macerator"), "hum_lv");
     EXPECT_EQ(MachineSound_MultiblockHum(""), nullptr) << "a tank";
+    EXPECT_TRUE(MachineSound_IdleHums(MachineSound_MultiblockType("macerator"))) << "a powered idle multiblock hums";
+    EXPECT_FALSE(MachineSound_IdleHums(MachineSound_MultiblockType("coke_oven")));
+    EXPECT_FALSE(MachineSound_IdleHums(MachineSound_MultiblockType("generator")));
+    EXPECT_FALSE(MachineSound_IdleHums(MachineSound_MultiblockType("")));
     for (const MbDef& def : Multiblock_All().defs)
         if (!def.machine.empty()) EXPECT_NE(MachineSound_MultiblockHum(def.machine), nullptr) << def.id;
 }

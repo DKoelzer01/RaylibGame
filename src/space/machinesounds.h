@@ -31,6 +31,8 @@ bool MachineSound_LineActive(MachineLine line, bool beltMoving, bool anyWorking,
 bool MachineSound_IsElectric(const char* hum);
 // A multiblock controller hums as the machine its structure runs (multiblocks.txt "machine"); nullptr for none (a tank).
 const char* MachineSound_MultiblockHum(const std::string& machine);
+// The single-block machine of that name, or PartType::Count.
+PartType MachineSound_MultiblockType(const std::string& machine);
 
 // The hum a machine type makes ("hum_lv", ...), or nullptr (chests, parts that make no sound of their own).
 const char* MachineSound_Hum(PartType t);

@@ -22,7 +22,8 @@ constexpr float kHandPumpRate = 0.05f; // m^3 a second
 void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt);
 
 struct WaterworksStats { int pumps = 0, networks = 0, outlets = 0; double pumped = 0.0; int dry = 0; };
-// (#5253) Whether a pump on that plot moved water in the last pass (the pipes' running sound). A joined client runs no pumps.
+// (#5253) Whether a pump on that plot moved water lately (the pipes' running sound): a pump delivers only once a cycle, so
+// each delivery holds for a cycle plus a margin. A joined client runs no pumps.
 bool Waterworks_Flowing(uint64_t body, uint32_t plot);
 WaterworksStats Waterworks_Stats(); // totals since the start (pumped m^3), and the last pass (pumps, networks, outlets, dry)
 
