@@ -73,7 +73,7 @@ SCENARIO("playtest/monkey") {
     s.step("the turns, then the turn budget", budget, [](ScenarioCtx& c) {
         c.waitingFor("the turn budget");
         if (!gBegun) { c.fail("the run never began"); return true; }
-        const Vector3 p = LocalSession().player.position;
+        const DVec3 p = c.body->toLocalD(LocalSession().player.position);
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
             c.fail("anomaly: the player position is not finite");
             return true;
