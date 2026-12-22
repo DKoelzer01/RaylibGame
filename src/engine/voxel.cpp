@@ -7022,19 +7022,23 @@ TEST(Voxel, AlcoveBlockSamplesEqualTheSingleSamples) {
         const Vector3 up = Vector3Normalize(fl.lip);
         const Vector3 tg = Vector3Normalize(Vector3Subtract(fl.down, Vector3Scale(up, Vector3DotProduct(fl.down, up))));
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, tg));
-        for (float u : { -0.8f, 0.0f, 0.8f }) {
-            // Behind the lip, a metre under its water.
-            const float W = std::max(4.0f, 2.0f * fl.halfWidth + 0.5f * fl.poolRadius);
-            const Vector3 p = Vector3Add(Vector3Add(Vector3Scale(up, f.radius + fl.top - 1.0f), Vector3Scale(side, u * W)), Vector3Scale(tg, -3.0f));
-            PlanetField::BlockGrid g;
-            if (!f.prepareBlock(p, 1.0f, 1, 1.0f, g)) continue;
-            float block = 0.0f;
-            f.sampleBlock(p, 1.0f, 1, 1.0f, g, &block);
-            if (block >= ISO_LEVEL) continue;
-            ++carved;
-            const float point = f.density(p, nullptr);
-            if (point >= ISO_LEVEL) { ++differ; if (differ < 4) printf("alcove: block %.3f point %.3f at %.1f %.1f %.1f\n", block, point, p.x, p.y, p.z); }
-        }
+        const float W = std::max(4.0f, 2.0f * fl.halfWidth + 0.5f * fl.poolRadius);
+        // Through the recess (behind the lip, across it, under and over its water), keeping the samples in the ground:
+        // open air reads the same either way.
+        for (float u : { -0.9f, -0.5f, 0.0f, 0.5f, 0.9f })
+            for (float along : { -4.0f, 0.0f, 4.0f })
+                for (float h = -fl.drop + 3.0f; h <= 12.0f; h += 2.0f) {
+                    const Vector3 p = Vector3Add(Vector3Add(Vector3Scale(up, f.radius + fl.top + h), Vector3Scale(side, u * W)), Vector3Scale(tg, along));
+                    if (f.radius + f.elevation(Vector3Normalize(p)) - Vector3Length(p) < 3.0f) continue;
+                    PlanetField::BlockGrid g;
+                    if (!f.prepareBlock(p, 1.0f, 1, 1.0f, g)) continue;
+                    float block = 0.0f;
+                    f.sampleBlock(p, 1.0f, 1, 1.0f, g, &block);
+                    if (block >= ISO_LEVEL) continue;
+                    ++carved;
+                    const float point = f.density(p, nullptr);
+                    if (point >= ISO_LEVEL) { ++differ; if (differ < 4) printf("alcove: block %.3f point %.3f at %.1f %.1f %.1f\n", block, point, p.x, p.y, p.z); }
+                }
     }
     printf("alcove: %d falls, %d carved block samples, %d solid as single samples\n", falls, carved, differ);
     EXPECT_GT(carved, 0) << falls << " falls looked at";
