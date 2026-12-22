@@ -3046,7 +3046,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     int lockIdx = gLockNet ? IndexOfNet(gLockNet) : -1;
     if (gLockNet && (lockIdx < 0 || animals[lockIdx].body != here->name ||
                      Vector3Distance(AnimalCentre(animals[lockIdx]), eye) > MeleeTune::kLockKeep)) { gLockNet = 0; lockIdx = -1; }
-    gLockScreen = lockIdx >= 0 ? GetWorldToScreen(here->toWorld(AnimalCentre(animals[lockIdx])), world.camera) : Vector2{ -1.0f, -1.0f };
+    gLockScreen = lockIdx >= 0 ? GetWorldToScreen(DrawnCentre(world, *here, animals[lockIdx]), world.camera) : Vector2{ -1.0f, -1.0f };
 
     // A creature the light swing would reach (from the view as it is now).
     auto inArc = [&]() {

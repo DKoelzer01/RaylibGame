@@ -17,6 +17,7 @@ struct LockSt {
     bool have = false; double px = 0, py = 0;            // the offset last frame
     int n = 0, nd = 0; double sumOff = 0, sumD2 = 0, maxD = 0;
     int k = 0;                                           // uneven frame time index
+    Vector3 feet{}; double walked = 0.0;                 // the player's path this phase (m)
 } L;
 
 constexpr float kUneven[] = { 1.0f / 144, 1.0f / 45, 1.0f / 90, 1.0f / 30, 1.0f / 120, 1.0f / 60 };
@@ -24,7 +25,7 @@ constexpr float kSteady = 1.0f / 60;
 
 int Dummy() { return L.net ? Animals_FindNet(L.net) : -1; }
 void Hold() { if (Dummy() >= 0) Animals_TestPin(Dummy(), L.at, L.face); }
-void Reset() { L.have = false; L.n = L.nd = 0; L.sumOff = L.sumD2 = L.maxD = 0; L.k = 0; }
+void Reset() { L.have = false; L.n = L.nd = 0; L.sumOff = L.sumD2 = L.maxD = L.walked = 0; L.k = 0; }
 
 // The frame just drawn (a step runs before the next frame's input and sim steps).
 void Sample(ScenarioCtx& c) {
@@ -37,6 +38,9 @@ void Sample(ScenarioCtx& c) {
     const double x = atan2((double)Vector3DotProduct(d, r), (double)Vector3DotProduct(d, f)) * RAD2DEG;
     const double y = atan2((double)Vector3DotProduct(d, u), (double)Vector3DotProduct(d, f)) * RAD2DEG;
     L.sumOff += std::hypot(x, y); ++L.n;
+    const Vector3 feet = c.body->toLocal((player.position - c.world.renderOrigin).toFloat());
+    if (L.have) L.walked += Vector3Distance(feet, L.feet);
+    L.feet = feet;
     if (L.have) { const double dd = std::hypot(x - L.px, y - L.py); L.sumD2 += dd * dd; L.maxD = std::max(L.maxD, dd); ++L.nd; }
     L.have = true; L.px = x; L.py = y;
 }
@@ -105,12 +109,16 @@ SCENARIO("combat/lockon-jitter") {
     s.step("strafe, steady 60 Hz", 8.0, [](ScenarioCtx& c) {
         Hold();
         gFakeHeld = 1ull << (int)Act::Right;
-        return Phase(c, "strafe steady", false, 3.0);
+        if (!Phase(c, "strafe steady", false, 3.0)) return false;
+        c.gt("strafe steady: player moved (m)", L.walked, 3.0); // still input would hold the view still too
+        return true;
     });
     s.step("strafe, uneven frames", 8.0, [](ScenarioCtx& c) {
         Hold();
         gFakeHeld = 1ull << (int)Act::Right;
-        return Phase(c, "strafe uneven", true, 3.0);
+        if (!Phase(c, "strafe uneven", true, 3.0)) return false;
+        c.gt("strafe uneven: player moved (m)", L.walked, 3.0); // still input would hold the view still too
+        return true;
     });
     s.step("stand", 5.0, [](ScenarioCtx& c) {
         Hold();
@@ -128,7 +136,8 @@ SCENARIO("combat/lockon-jitter") {
         if (!Phase(c, "target runs", true, 2.0)) return false;
         Vector3 now{};
         c.check("still locked on", Animals_LockOn() != 0);
-        if (Animals_TestDrawnCentre(c.world, Dummy(), now)) c.metric("target runs: moved (m)", Vector3Distance(c.body->toLocal(now), L.runStart), "m", false);
+        const double moved = Animals_TestDrawnCentre(c.world, Dummy(), now) ? Vector3Distance(c.body->toLocal(now), L.runStart) : 0.0;
+        c.gt("target runs: moved (m)", moved, 3.0); // a target that never fled would hold the view still too
         gFakeHeld = 0; gScenarioInput = false;
         return true;
     });
