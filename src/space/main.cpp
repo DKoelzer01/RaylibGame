@@ -13787,6 +13787,13 @@ int main(int argc, char** argv)
                 }
                 // RAYLIBGAME_JOIN_LINGER=S: stay connected S more seconds after the walk, watching (another client may walk later).
                 static double walked = -1.0;
+                // (#2708) Frame time this client dropped since the walk started (its world clock does not advance for it).
+                static double clockDropped = 0.0; clockDropped += gFrameDroppedSim;
+                // Test (#2708): RAYLIBGAME_JOIN_STALL=S stalls this client once for S seconds, 2 s before its report is due.
+                static bool stalled = false;
+                if (const char* s = getenv("RAYLIBGAME_JOIN_STALL"); s && !stalled && GetTime() - jt0 > 8.0 + (getenv("RAYLIBGAME_JOIN_LINGER") ? atof(getenv("RAYLIBGAME_JOIN_LINGER")) : 0.0) - atof(s) - 2.0) {
+                    stalled = true; printf("join: test hook: stalling %s s\n", s); WaitTime(atof(s));
+                }
                 if (walked < 0.0 && GetTime() - jt0 > 8.0) { player.autoWalk = false; walked = b ? (b->toLocalD(player.position) - start).length() * b->scale : 0.0; }
                 const double linger = getenv("RAYLIBGAME_JOIN_LINGER") ? atof(getenv("RAYLIBGAME_JOIN_LINGER")) : 0.0;
                 // RAYLIBGAME_JOIN_SHOT=<file>: before reporting, turn to the nearest other player and take a screenshot (its avatar
@@ -13836,6 +13843,8 @@ int main(int argc, char** argv)
                         printf("join: creature (%s): saw %d, health %.0f -> %.0f before it fell, fell %d, hits taken %.1f, creature fx messages %d -> %s\n", joinName.c_str(),
                                creatureNet ? 1 : 0, creatureFirst, creatureMin < 1e8f ? creatureMin : -1.0f, (int)creatureGone, survival.hitDamageTaken, gJoin.creatureFxMsgs, creatureOk ? "ok" : "FAIL");
                     const bool ok = fpOk && clockOk && moveOk && othersOk && creatureOk && teamOk;
+                    printf("join: clock (%s): %.2f s of frame time dropped since the walk started; %d pongs, %d used; worst error %.0f ms\n",
+                           joinName.c_str(), clockDropped, gJoin.pongs, gJoin.clockPongs, gJoin.worstClockError * 1000.0);
                     // (#2261) On stdout for tools/test_join.sh: the [Erosion] lines go to log.txt, which the clients share.
                     printf("join: erosion bake (%s): %s\n", joinName.c_str(), ErosionBakeCount() > 0 ? "baked the planet" : "loaded the cache");
                     printf("bench: join (%s, session %u): world fingerprint matches %d; walked %.1f m, %d own states, prediction off by %.3f m at worst, %d corrections; "

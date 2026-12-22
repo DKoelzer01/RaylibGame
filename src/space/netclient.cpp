@@ -243,7 +243,7 @@ namespace {
                     c.rttFloor = c.rttFloor < 0.0 ? c.rttMs : std::min(c.rttMs, c.rttFloor + 2.0);
                     if (c.rttMs > c.rttFloor * 1.25 + 5.0) return;
                     const double est = p.worldTime + 0.0005 * c.rttMs;
-                    c.clockError = est - WorldTime(); if (c.pongs > 1) c.worstClockError = std::max(c.worstClockError, std::abs(c.clockError));
+                    ++c.clockPongs; c.clockError = est - WorldTime(); if (c.pongs > 1) c.worstClockError = std::max(c.worstClockError, std::abs(c.clockError));
                     if (gNetRole == NetRole::Client) WorldTime_Follow(est);
                 }
                 return;

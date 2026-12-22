@@ -74,7 +74,7 @@ struct NetClient {
     NetBye bye = NetBye::Quit;           // when Closed: why
     double rttMs = -1.0;                 // the last ping's round trip
     uint32_t serverTick = 0;             // from the last pong
-    int pongs = 0;
+    int pongs = 0, clockPongs = 0;       // (#2708) pongs heard; those the clock filter used
     std::deque<MsgChat> chat;            // (#326) chat lines heard, oldest first (the game shows and pops them; at most 64 kept)
     std::deque<MsgVoiceChat> voice;      // (#3134) voice frames heard, oldest first (for playback to pop; at most 64 kept)
     int voiceMsgs = 0;                   // (#3134) voice frames heard
