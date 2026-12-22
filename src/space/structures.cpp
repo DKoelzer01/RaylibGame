@@ -1427,6 +1427,24 @@ void FillLoot(Planetoid& body, const PendingLoot& L) {
     }
 }
 
+// (#3480) The pending loot of every chest on this body within kLootRange of `at` (body-local) is filled and left;
+// the rest stays queued. Called for the local player and, on the authority, for every interest centre.
+void FillNear(Planetoid& body, const Vector3& at) {
+    for (size_t i = 0; i < pending.size();) {
+        const PendingLoot& L = pending[i];
+        Plot* pl = nullptr;
+        if (L.body == body.name && body.plots) for (auto& p : body.plots->plots) if (p->id == L.plot) { pl = p.get(); break; }
+        if (!pl || L.part < 0 || L.part >= (int)pl->parts.size() || pl->parts[L.part].type != PartType::Chest) {
+            if (L.body == body.name) { pending.erase(pending.begin() + i); continue; } // broken before it was filled
+            ++i; continue;
+        }
+        const Int3 o = pl->parts[L.part].origin;
+        if (Vector3Distance(pl->toBody({ (o.x + 1) * kCellSize, (o.y + 1) * kCellSize, (o.z + 1) * kCellSize }), at) > kLootRange) { ++i; continue; }
+        FillLoot(body, L);
+        pending.erase(pending.begin() + i);
+    }
+}
+
 } // namespace
 
 // Bench (#3244 E8): the cost of placing a big building - a synthetic site near the spawn, through the real site path.
@@ -1717,24 +1735,12 @@ void Structures_Update(Scene& world) {
     if (Net_IsAuthority()) {
         if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); BuildUnderground(*body, me); }
         for (const InterestCentre& ic : gInterestCentres)
-            if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); }
+            if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); FillNear(*b, ic.local); } // (#3480) loot round every player, not only the local one
     }
     if (!onFoot) return;
     { PROFILE_SCOPE("st: DiscoverNear"); DiscoverNear(world, *body, me); }
     // Chests near the player get their loot (the factory knows the chest by now: it was built at least a second ago).
-    for (size_t i = 0; i < pending.size();) {
-        const PendingLoot& L = pending[i];
-        Plot* pl = nullptr;
-        if (L.body == body->name && body->plots) for (auto& p : body->plots->plots) if (p->id == L.plot) { pl = p.get(); break; }
-        if (!pl || L.part < 0 || L.part >= (int)pl->parts.size() || pl->parts[L.part].type != PartType::Chest) {
-            if (L.body == body->name) { pending.erase(pending.begin() + i); continue; } // broken before it was filled
-            ++i; continue;
-        }
-        const Int3 o = pl->parts[L.part].origin;
-        if (Vector3Distance(pl->toBody({ (o.x + 1) * kCellSize, (o.y + 1) * kCellSize, (o.z + 1) * kCellSize }), me) > kLootRange) { ++i; continue; }
-        FillLoot(*body, L);
-        pending.erase(pending.begin() + i);
-    }
+    FillNear(*body, me);
 }
 
 void Structures_Save(FILE* f) {

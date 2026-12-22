@@ -14,7 +14,8 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 #
 # Checks: scope; diff size; CR in .sh files (they must stay LF: bash fails on CR) and mixed line endings in other changed
 # files; debug leftovers in added lines (std::cout, #if 0, DEBUG/dbg prints, TODO remove, XXX, HACK); changes Claude must
-# look at (kNetProtocol / NetMsg, save format, new headers, CMake, workflows, resources/data); tools/ci/static_checks.sh.
+# look at (kNetProtocol / NetMsg, save format, new headers, CMake, workflows, resources/data); tools/ci/static_checks.sh;
+# assertion lines removed or altered under tests/ without a Test-change-reason: line in a commit message.
 # Exit 0 clean, 1 warnings only, 2 blockers. Output is one short report.
 set -uo pipefail
 export LC_ALL=C
@@ -117,6 +118,15 @@ for p in "${added_files[@]}" "${untracked[@]}"; do
     case "$p" in src/*.h|src/*.hpp) note "new header: $p (new interface?)" ;; esac
 done
 [ ${#untracked[@]} -gt 0 ] && note "untracked files (not in the diff yet): ${untracked[*]}"
+
+# --- test assertion changes need a reason (#5173): a removed or altered assertion line (EXPECT_, ASSERT_,
+# Check(, expect) in a file under tests/ needs a "Test-change-reason:" line in a commit message in the range
+# The pathspec is the whole directory: naming only the new paths would hide a rename's old side.
+nrem=$(git diff -U0 "${range[@]}" -- tests/ |
+    awk '/^--- / { next } /^-/ { s = substr($0, 2); if (s ~ /EXPECT_|ASSERT_|Check\(|expect/) c++ } END { print c + 0 }')
+if [ "$nrem" -gt 0 ] && ! git log --format=%B "$mb..HEAD" | grep -q '^Test-change-reason:'; then
+    warn "$nrem test assertion line(s) removed under tests/ with no Test-change-reason: line in a commit message"
+fi
 
 # --- static checks (NetMsg ids, bake version, protocol reservations, scenario steps...)
 # (#2669) The self-tests of the CI scripts (4 minutes here) only run when the diff touches tools/ci; static checks stop at

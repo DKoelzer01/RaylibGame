@@ -36,6 +36,8 @@ Detail behind CLAUDE.md's Testing section (#1478). Read the parts for what you'r
   never defines it). `cmake --build build/check --target game_tests` then `ctest --test-dir build/check -j 4` (or
   `build/check/bin/game_tests.exe` from the repo root); the suite stays under 30 s. Re-run `cmake build/check` after adding
   the first test block to a file. No window or GL in them (`UnitTest::FieldOnlyScene()` for code that reads only renderOrigin).
+  `IpbfBench.Cost32k`, `IpbfBench.Sleep32k` and `IpbfSleep.RestMatrixLarge` time 1 round; `RAYLIBGAME_IPBF_TIMING_ROUNDS=5`
+  restores the best of 5 (set it before quoting their ms or ratios).
 - **Scenarios (Tier 2, #870):** one file per scenario in `tests/scenarios/` (`SCENARIO("area/name") { s.step(...); }`, see
   src/space/scenario.h). `game.exe --scenario NAME` (or `tag:fluid`, `all`, `a,b`; `--scenario-list`) runs with fixed dt, lockstep
   fluids, seed 42, a scratch save dir, a heartbeat every 5 s and a low-res recording (deleted on PASS, kept on FAIL); results go
@@ -166,7 +168,7 @@ Every line a session reads stays in its context and is re-read on each later tur
   the diff since merge-base(BASE, HEAD) (default BASE origin/staging), work tree included: files outside `--files`,
   the diff size, CR in `.sh` files (blocker) and mixed line endings elsewhere, debug leftovers in added lines, changes
   Claude must look at (netproto.h, save code, CMake, workflows, data, new headers) and `tools/ci/static_checks.sh`
-  (warnings only for files the diff touches). Exit 0 clean, 1 warnings, 2 blockers.
+  (warnings only for files the diff touches). A diff that removes or alters an assertion line (`EXPECT_`, `ASSERT_`, `Check(`, `expect`) in a file under `tests/` warns unless a commit message in the range has a line starting `Test-change-reason:` (#5173). Exit 0 clean, 1 warnings, 2 blockers.
 - `perl tools/usage_profile.pl [SINCE] [UNTIL]` (#1880): API-equivalent cost of the RaylibGame transcripts by main
   session vs subagent and model, calls and mean context, the context-size spread, and tool-result tokens by tool and by
   shell command type, weighted by how long they stay in context. About 1.5 min for a week.
@@ -178,7 +180,7 @@ Every line a session reads stays in its context and is re-read on each later tur
 ## CI, sandbox and agent tools
 
 - `tools/ci/quarantine_list.sh [--names]` (#2328): prints the quarantined scenarios from `tools/ci/nightly_scenarios.txt` as known-failure lines; `--names` prints only the names.
-- `tools/ci/bisect_scenario.sh <scenario> <good> <bad> [extra game args]` (#1871): binary search over the first-parent commits in `<good>..<bad>`, each built and run in the deweyserver sandbox; `--dry` prints the commits and steps; a commit whose build fails is skipped.
+- `tools/ci/bisect_scenario.sh <scenario> <good> <bad> [extra game args]` (#1871): binary search over the first-parent commits in `<good>..<bad>`, each built and run with `~/rg-sandbox/rb.sh` (here if executable, else over ssh on devbox); `--dry` prints the commits and steps; a commit whose build fails is skipped.
 - Self-hosted CI CPU/GPU split (#3414, `.github/CI.md`): `package`, `linux-cpu` (headless scenarios in two 45-min steps, #1367) and the regression job run on label `cpu`; `linux-gpu` (terrain bit-exactness, fluid parity) and `perf` (full tier only) run on label `gpu`; `linux-gpu` is skipped when the plan has no GPU changes (#1392).
 - GNS-skip hazard (#3435): the sandbox and code_worker builds have no GameNetworkingSockets, so a `net/*` scenario prints "SKIP: not listening" and passes: `tests_pass` on a net scenario proves nothing. Evidence for one: a hosted CI null-GL shard, a selfhosted.yml run, or a local GNS build (`tools/build_gns.sh`, `-DENABLE_GNS=ON`; card ui-ux.gotcha-net-scenario-skip-without-gns).
 - Planted-failure check (#3715): `tools/ci/planted_failures.sh GAME [OUTDIR]` runs each guarded scenario twice - clean (must PASS) and with `RAYLIBGAME_PLANT=<fault>` set (must FAIL; a scenario that still passes with its fault planted guards nothing, #3435). Faults are one-line `PlantedFault(...)` branches (`src/engine/plantedfault.h`, cold call sites only). `tools/ci/test_planted_failures.sh` tests the script with stub games. Ten guarded scenarios: combat/armour-damage, factory/drill-deposit, creatures/miner-turn, fluid/lava-water, factory/rotary-pump, saves/roundtrip, terrain/mine-fragment-yield, build/multiblock-tank-parts, ui/status-bar, fluid/mass-ledger. Runner wiring (a periodic selfhosted.yml step) is not done yet.
