@@ -68,6 +68,8 @@ float NoiseSeedSpanUnits(); // voxel.cpp (#532): the noise seed offset span, in 
 // a variable so a scenario can A/B it).
 inline bool gGorgeWalls = getenv("RAYLIBGAME_GORGE_WALLS") && getenv("RAYLIBGAME_GORGE_WALLS")[0] == '1';
 
+inline bool gGorgePool = true; // SCRATCH: the gorge scenario counts the pool walls alone
+
 class PlanetErosion {
 public:
     // Ponds (#360): the small closed depressions the 50 m refinement left (at most 12 cells): centre, a radius, the

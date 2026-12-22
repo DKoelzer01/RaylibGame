@@ -255,10 +255,10 @@ void MeshVsPoint(const PlanetField& f, const RiverNetwork::Fall& fall, int id, i
 SCENARIO("world/gorge-rank2") {
     s.tags = { "scratch" };
     s.world = ScenarioWorld::Planet;
-    s.timeout = 800.0;
+    s.timeout = 860.0;
     s.record = false;
     s.step("an idle world", 600.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
-    s.step("rank and measure", 800.0, [](ScenarioCtx& c) {
+    s.step("rank and measure", 860.0, [](ScenarioCtx& c) {
         const RiverNetwork* net = c.field->rivers();
         if (!c.check("a river network", net != nullptr)) return true;
         const bool was = gGorgeWalls;
@@ -304,6 +304,106 @@ SCENARIO("world/gorge-rank2") {
                 MeshVsPoint(*c.field, pick[i].f, (int)i + 1, on);
                 fflush(stdout);
             }
+        // #6671: the pool's water off against on, the outlet side included; the walls with all 20 stations.
+        const float deg = DEG2RAD;
+        for (size_t i = 0; i < pick.size(); ++i) {
+            const RiverNetwork::Fall& f = pick[i].f;
+            const float lb = f.top - f.drop, r = f.poolRadius;
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
+            auto at = [&](float s, float x, int on) {
+                gGorgeWalls = on == 1;
+                return c.field->elevation(Vector3Normalize(f.lip + f.down * (s / R) + side * (x / R)), 0.0f);
+            };
+            float pool = 0, line = 0;
+            for (float rr = 0; rr < r - 0.5f; rr += 0.5f)
+                for (int a = 0; a < 360; a += 5) {
+                    const float s = 0.6f * r + rr * cosf(a * deg), x = rr * sinf(a * deg);
+                    if (s > 0.5f) pool = std::max(pool, fabsf(at(s, x, 1) - at(s, x, 0)));
+                }
+            for (float s = 1; s < 80; s += 1)
+                for (float x = -f.halfWidth; x <= f.halfWidth; x += 1) line = std::max(line, fabsf(at(s, x, 1) - at(s, x, 0)));
+            printf("gorge: WATER %zu level %.2f/%.2f pool r %.1f bed %.2f/%.2f outlet %.2f/%.2f, most change in pool %.3f m, along the outlet channel 80 m %.3f m\n", i + 1,
+                   lb, lb, r, at(0.6f * r, 0, 0), at(0.6f * r, 0, 1), at(1.6f * r, 0, 0), at(1.6f * r, 0, 1), pool, line);
+            for (int on = 0; on < 2; ++on) {
+                gGorgeWalls = on == 1;
+                printf("gorge: FULL ");
+                Print(on ? "ON20" : "OFF20", (int)i + 1, Measure(*c.field, *net, f, true));
+            }
+            fflush(stdout);
+        }
+        // Every fall's pool edge: rim..rim + 20 m past the lip, every 10 degrees and 1 m; off against on.
+        {
+            std::vector<float> most(falls.size(), 0.0f), mostPool(falls.size(), 0.0f);
+            for (int pass = 0; pass < 2; ++pass) { // 0: pool walls alone; 1: everything behind the switch
+                std::vector<float>& out = pass ? most : mostPool;
+                gGorgeWalls = true;
+                std::vector<float> off; // (the switch is global: all "off" samples first, then all "on")
+                std::vector<size_t> first(falls.size() + 1, 0);
+                std::vector<Vector3> dirs;
+                for (size_t i = 0; i < falls.size(); ++i) {
+                    const auto& f = falls[i];
+                    first[i] = dirs.size();
+                    const float r = f.poolRadius;
+                    if (r <= 0.0f) continue;
+                    const Vector3 side = Vector3Normalize(Vector3CrossProduct(f.lip, f.down));
+                    for (int a = 0; a < 360; a += 10)
+                        for (float rr = r; rr <= r + 20.0f; rr += 1.0f) {
+                            const float s = 0.6f * r + rr * cosf(a * deg), x = rr * sinf(a * deg);
+                            if (s > 0.0f) dirs.push_back(Vector3Normalize(f.lip + f.down * (s / R) + side * (x / R)));
+                        }
+                }
+                first[falls.size()] = dirs.size();
+                std::vector<float> h[2];
+                for (int on = 0; on < 2; ++on) {
+                    if (pass) gGorgeWalls = on == 1; else gGorgePool = on == 1;
+                    h[on].resize(dirs.size());
+                    std::atomic<size_t> at{ 0 };
+                    std::vector<std::thread> ts;
+                    for (int t = 0; t < 6; ++t)
+                        ts.emplace_back([&] { for (size_t k; (k = at++) < dirs.size();) h[on][k] = c.field->elevation(dirs[k], 0.0f); });
+                    for (auto& t : ts) t.join();
+                }
+                for (size_t i = 0; i < falls.size(); ++i)
+                    for (size_t k = first[i]; k < first[i + 1]; ++k) out[i] = std::max(out[i], fabsf(h[1][k] - h[0][k]));
+                gGorgePool = true;
+                size_t n = 0; float m = 0; size_t mi = 0;
+                for (size_t i = 0; i < falls.size(); ++i) { n += out[i] > 1.0f; if (out[i] > m) { m = out[i]; mi = i; } }
+                const Vector3 l = falls[mi].lip;
+                printf("gorge: COUNT %s: %zu of %zu falls change by more than 1 m; largest %.1f m at lat %.5f lon %.5f (drop %.1f); %zu samples\n",
+                       pass ? "whole switch" : "pool walls alone (valley step on in both)", n, falls.size(), m, asinf(l.y) * RAD2DEG, atan2f(l.z, l.x) * RAD2DEG, falls[mi].drop, dirs.size());
+                fflush(stdout);
+            }
+        }
+        // Water against ground on every link's centreline (#6671: rivers.cpp cutGround still cuts the smooth valley).
+        {
+            std::vector<std::pair<Vector3, float>> pts;
+            net->forEachLink([&](const RiverNetwork::Link& l) {
+                if (l.inLake) return;
+                for (float u : { 0.25f, 0.5f, 0.75f }) {
+                    const Vector3 m = Vector3Normalize(Vector3Lerp(l.a, l.b, u));
+                    const RiverNetwork::Hit h = net->nearest(m, 30.0f);
+                    if (h.found) pts.push_back({ m, h.level });
+                }
+            });
+            std::vector<float> g[2];
+            for (int on = 0; on < 2; ++on) {
+                gGorgeWalls = on == 1;
+                g[on].resize(pts.size());
+                std::atomic<size_t> at{ 0 };
+                std::vector<std::thread> ts;
+                for (int t = 0; t < 6; ++t)
+                    ts.emplace_back([&] { for (size_t k; (k = at++) < pts.size();) g[on][k] = c.field->elevation(pts[k].first, 0.0f); });
+                for (auto& t : ts) t.join();
+            }
+            size_t fl[2] = {}, bur[2] = {}, moved = 0; float most = 0;
+            for (size_t k = 0; k < pts.size(); ++k) {
+                for (int on = 0; on < 2; ++on) { fl[on] += g[on][k] < pts[k].second - 2.0f; bur[on] += g[on][k] > pts[k].second + 0.5f; }
+                moved += fabsf(g[1][k] - g[0][k]) > 0.5f;
+                most = std::max(most, fabsf(g[1][k] - g[0][k]));
+            }
+            printf("gorge: CENTRE %zu points: bed over 2 m under the water off %zu on %zu; ground over 0.5 m above the water off %zu on %zu; moved over 0.5 m %zu (most %.1f m)\n",
+                   pts.size(), fl[0], fl[1], bur[0], bur[1], moved, most);
+        }
         gGorgeWalls = was;
         return true;
     });

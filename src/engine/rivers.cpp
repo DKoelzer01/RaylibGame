@@ -1563,7 +1563,7 @@ float RiverNetwork::carve(Vector3 dir, float h) const {
         const float bed = d < half ? level + 0.3f - (dep + 0.3f) * (1.0f - (d / half) * (d / half)) : level + 0.3f + (d - half) * kBank;
         h = std::min(h, bed);
     }
-    return gGorgeWalls && bake && h < uncut ? poolWalls(p, uncut, h, list, dir) : h;
+    return gGorgeWalls && gGorgePool && bake && h < uncut ? poolWalls(p, uncut, h, list, dir) : h;
 }
 
 float RiverNetwork::poolWalls(Vector3 p, float uncut, float cut, const std::vector<int>& list, Vector3 dir) const {
