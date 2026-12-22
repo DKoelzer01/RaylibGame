@@ -82,7 +82,7 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "build jobs: $code"
       # The hosted Windows job stays off pull requests into staging. A PR that touches platform code gets a manual run on its
-      # branch: gh workflow run pr-checks.yml -r <branch> (a dispatch builds Windows).
+      # branch before `ready`: gh workflow run pr-checks.yml -r <branch> (a dispatch builds Windows).
       - name: Windows on this run? (pull requests into staging skip it)
         id: windows
         env:

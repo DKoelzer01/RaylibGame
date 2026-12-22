@@ -22,7 +22,7 @@ Jobs, in order:
   the builds are skipped. Every push builds, since a docs-only push run may have replaced queued runs for code merges.
 - **Windows build + unit tests (w64devkit)** (`windows`, windows-2025, 100 min; the unit test step 35 min): w64devkit
   2.0.0 (SHA-256 pinned in the workflow's `env`), `game` and `game_tests`, then the unit tests and a crash-entry check
-  of `log.txt`. Skipped on pull requests into `staging`; a PR that touches platform code gets a manual run:
+  of `log.txt`. Skipped on pull requests into `staging`; a PR that touches platform code gets a manual run before `ready`:
   `gh workflow run pr-checks.yml -r <branch>`.
 - **Linux build + unit tests (headless server, GNS)** (`linux`, ubuntu-24.04, 45 min): the same, plus a dedicated
   server smoke test and a sandbox-world join test on the null GL. The join test step is `continue-on-error`: it only
