@@ -185,3 +185,7 @@ bool StructKind_SizeEnabled(const std::string& sizeClass);  // from the enabled_
 // Building wear (#3244 E2 C6); loaded by structstyle.cpp.
 float StructWear_Durability(const std::string& material, const std::string& culture);
 void StructPlan_Wear(SpBuilt& out, const SiteBrief& brief, unsigned seed);
+
+// Shade variants (#3726, structplan_shade.cpp): the tint of a part by role, and the pass that sets it on a built shell.
+uint8_t StructShade_Tint(SpRole role, bool shaded, bool midCluster); // shaded: base, corner, opening, eaves or roof edge
+void StructPlan_Shade(SpBuilt& out, unsigned seed);
