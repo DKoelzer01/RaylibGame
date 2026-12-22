@@ -791,6 +791,21 @@ std::map<std::pair<uint64_t, uint32_t>, std::vector<std::pair<int, std::string>>
 std::map<std::pair<uint64_t, uint32_t>, std::vector<int>> remoteStalledByPlot, remoteUnpoweredByPlot; // (#3914) a plot's stalled and unpowered parts as the host sent them (viewMutex)
 std::map<std::pair<uint64_t, uint32_t>, std::vector<uint8_t>> remoteWorkRatesByPlot; // (#4211) working parts' rate percents, parallel to remoteWorkingByPlot (viewMutex)
 FactoryStats stats;
+// (#5118) What StatsView reads: copied by the sim thread at each 1 s RollStats (and a reset), then only swapped and shared
+// under viewMutex, so a reader never waits for a tick. Never changed once published.
+struct StatsSnap {
+    struct Plot {
+        uint64_t body = 0;
+        uint32_t plot = 0;
+        bool summary = false;
+        PlotStats stats;
+        std::map<int, StatKind> kinds; // machines now, by kind: type, count and now[] only
+        long long batteryEnergy = 0, batteryCapacity = 0;
+    };
+    long long seconds = 0, tick = 0;
+    std::vector<Plot> plots;
+};
+std::shared_ptr<const StatsSnap> statsSnap; // (viewMutex) null until the first roll
 
 std::thread simThread;
 std::atomic<bool> running{ false };
@@ -3083,6 +3098,22 @@ void FillView(const PlotSim& ps, int part, MachineView& v) {
     }
 }
 
+// (#5118) Sim thread, under simMutex: a copy of the production statistics as of this tick. It only reads the plots.
+std::shared_ptr<const StatsSnap> CopyStats(long long tick) {
+    auto snap = std::make_shared<StatsSnap>();
+    snap->seconds = statSeconds; snap->tick = tick;
+    snap->plots.reserve(plots.size());
+    for (const PlotSim& ps : plots) {
+        StatsSnap::Plot& p = snap->plots.emplace_back();
+        p.body = ps.body; p.plot = ps.plot; p.summary = ps.mode == PlotSim::Mode::Summary; p.stats = ps.stats;
+        for (const Machine& m : ps.machines) {
+            StatKind& sk = p.kinds[(int)m.type]; sk.type = (int)m.type; ++sk.count; ++sk.now[StatusSlot(m.status)];
+            if (m.type == PartType::Battery) { p.batteryEnergy += m.energy; p.batteryCapacity += kBatteryCapacity; }
+        }
+    }
+    return snap;
+}
+
 // (#1269) Each near plot's rotation parts as of this tick (viewMutex held); far plots, and plots without any, publish none.
 void PublishRotation(bool reset) {
     if (reset) rotView.clear();
@@ -3427,8 +3458,11 @@ void SimLoop() {
             static MachineViewScan viewScan; // (#4874) built before the lock is taken
             const bool viewRebuild = reset || viewsRebuild;
             ScanMachineViews(viewScan);
+            std::shared_ptr<const StatsSnap> snap; // (#5118) copied outside viewMutex; the one it replaces is freed outside it too
+            if (reset || (t + 1) % kTicksPerSecond == 0) snap = CopyStats(t + 1);
             {
                 std::lock_guard<std::mutex> v(viewMutex);
+                if (snap) statsSnap.swap(snap);
                 stats.machines = machines; stats.activeMachines = active; stats.itemNetworks = inets; stats.powerNetworks = pnets;
                 stats.avgTickMs = emaMs; stats.maxTickMs = maxMs; stats.ticks = t + 1; stats.itemsMade += made;
                 const auto& [b, pl, part] = watchKey;
@@ -3714,9 +3748,15 @@ FactoryStats Factory::Stats() {
 
 FactoryStatsView Factory::StatsView(StatWindow window, bool onePlot, uint64_t body, uint32_t plot) {
     FactoryStatsView out;
-    std::lock_guard<std::mutex> lock(simMutex);
+    std::shared_ptr<const StatsSnap> snap;
+    {
+        std::lock_guard<std::mutex> v(viewMutex);
+        snap = statsSnap;
+    }
+    if (!snap) snap = std::make_shared<const StatsSnap>();
+    out.tick = snap->tick;
     // The window shown: a longer one with no finished bucket yet falls back to the shorter.
-    const long long secs = statSeconds;
+    const long long secs = snap->seconds;
     if (window == StatWindow::TenHours && secs < 600) window = StatWindow::Hour;
     if (window == StatWindow::Hour && secs < 60) window = StatWindow::Minute;
     out.window = window;
@@ -3742,10 +3782,10 @@ FactoryStatsView Factory::StatsView(StatWindow window, bool onePlot, uint64_t bo
         into.total += s.total + s.acc; // (live: this second's count too)
     };
     std::set<int> estimated; // (#1261) items counted on plots in the summary sim
-    for (const PlotSim& ps : plots) {
+    for (const StatsSnap::Plot& ps : snap->plots) {
         if (onePlot && (ps.body != body || ps.plot != plot)) continue;
         ++out.plots;
-        const bool summary = ps.mode == PlotSim::Mode::Summary;
+        const bool summary = ps.summary;
         out.estimatedPlots += summary;
         for (const auto& [id, is] : ps.stats.items) {
             if (summary) estimated.insert(id);
@@ -3756,10 +3796,10 @@ FactoryStatsView Factory::StatsView(StatWindow window, bool onePlot, uint64_t bo
         for (const auto& [k, s] : ps.stats.euUsed) addSeries(euUsed[k], s);
         addSeries(demand, ps.stats.euDemand);
         for (const auto& [k, t] : ps.stats.statusTicks) { StatKind& sk = kinds[k]; sk.type = k; for (int i = 0; i < 8; ++i) sk.ticks[i] += t[i]; }
-        for (const Machine& m : ps.machines) {
-            StatKind& sk = kinds[(int)m.type]; sk.type = (int)m.type; ++sk.count; ++sk.now[StatusSlot(m.status)];
-            if (m.type == PartType::Battery) { out.batteryEnergy += m.energy; out.batteryCapacity += kBatteryCapacity; }
+        for (const auto& [k, now] : ps.kinds) {
+            StatKind& sk = kinds[k]; sk.type = k; sk.count += now.count; for (int i = 0; i < 8; ++i) sk.now[i] += now.now[i];
         }
+        out.batteryEnergy += ps.batteryEnergy; out.batteryCapacity += ps.batteryCapacity;
     }
     for (const auto& [id, is] : items) {
         StatLine l;
@@ -3883,6 +3923,7 @@ std::vector<ConduitPortDef> Factory::DeclaredPorts(PartType t, int material) {
 bool Factory::IsFluidItem(const std::string& item) { return tables.fluid(tables.item(item)); }
 std::vector<Factory::FluidSlots> Factory::ReadFluids(const std::vector<MachineKey>& keys) {
     std::vector<FluidSlots> out(keys.size());
+    if (keys.empty()) return out; // (#5280) a world with no alchemy asks twice a second: don't wait for the tick
     std::lock_guard<std::mutex> lock(simMutex);
     for (size_t k = 0; k < keys.size(); ++k) {
         const auto& [body, plot, part] = keys[k];
@@ -4566,6 +4607,8 @@ void (*Factory::CursorSink())(const std::string&, int, float, const std::string&
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1214): sleeping machines and conveyor networks change nothing but the time ----
 #include "unit_helpers.h"
+#include <future>
+#include <numeric>
 
 namespace {
 // `groups` generator + 2 macerators + chest groups on one plot (cables and conveyors as perf/factory-scale lays them).
@@ -6062,6 +6105,47 @@ TEST(Factory, AJoinedClientHearsTheHostsStalledAndUnpoweredParts) {
     EXPECT_EQ(Factory::StalledParts(7, 94), (std::vector<int>{ 5 })) << "another plot stays its own";
     Factory::SetRemote(false);
     EXPECT_TRUE(Factory::StalledParts(7, 94).empty()) << "offline again";
+}
+
+// True: f finished while this thread held the sim lock (what the sim thread holds for a whole tick).
+template <class F> bool RunsWithoutTheSimLock(F f) {
+    std::unique_lock<std::mutex> hold(simMutex);
+    auto done = std::async(std::launch::async, f);
+    const bool ran = done.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    hold.unlock(); // (else f could never end)
+    done.get();
+    return ran;
+}
+
+TEST(Factory, StatsViewReadsTheRolledSnapshotWithoutTheSimLock) { // (#5118)
+    LoadRecipes();
+    Factory::Start();
+    Factory::Reset();
+    {
+        std::lock_guard<std::mutex> q(queueMutex);
+        layoutQueue.push_back(OracleLayout(31, { { PartType::Generator, 0, 0 }, { PartType::Macerator, 3, 0 }, { PartType::Macerator, 6, 0 } }, {}, Row(0, 7, -1)));
+    }
+    Factory::WaitTicks(kTicksPerSecond + 1); // past a roll that saw the layout
+    FactoryStatsView v;
+    EXPECT_TRUE(RunsWithoutTheSimLock([&] { v = Factory::StatsView(StatWindow::Minute, true, 9, 31); }));
+    EXPECT_EQ(v.plots, 1);
+    EXPECT_GT(v.tick, 0);
+    ASSERT_EQ(v.kinds.size(), 2u);
+    for (const StatKind& k : v.kinds) {
+        const int n = k.type == (int)PartType::Macerator ? 2 : 1;
+        EXPECT_EQ(k.count, n);
+        EXPECT_EQ(std::accumulate(std::begin(k.now), std::end(k.now), 0), n) << "every machine has a status";
+    }
+    Factory::Reset();
+    Factory::WaitTicks(1);
+    EXPECT_EQ(Factory::StatsView(StatWindow::Minute).plots, 0) << "a reset publishes at once, between rolls";
+    Factory::Stop();
+}
+
+TEST(Factory, AFluidReadOfNoMachinesDoesNotTakeTheSimLock) { // (#5280) Alchemy_Update's read in a world with no alchemy
+    size_t got = 1;
+    EXPECT_TRUE(RunsWithoutTheSimLock([&] { got = Factory::ReadFluids({}).size(); }));
+    EXPECT_EQ(got, 0u);
 }
 
 TEST(Factory, AWorkRateGetterReportsTheShareOfPowerASlowedMachineGets) {
