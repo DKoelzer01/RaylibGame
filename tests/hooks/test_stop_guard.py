@@ -24,6 +24,16 @@ class Classify(unittest.TestCase):
         for t in ('Done. PR #12 merged.', '', 'UI/UX was waiting on two jobs', 'I will not do that', 'The PR is open.'):
             self.assertEqual(g.test_stop_announce(t), '', t)
 
+    def test_schedule_line_allowed(self):
+        for t in ('Next check: 18:00', 'PR #12 is open.\n\nNext wake: ~06:15Z.\n', '**Next run:** 2026-12-22 08:00 CST',
+                  'Done.\nNext check: in 30 min'):
+            self.assertEqual(g.test_stop_announce(t), '', t)
+
+    def test_next_work_still_refused(self):
+        for t in ('Next: do X', 'Next run: add ready when CI is ok', 'Next check: 18:00, then merge the rest',
+                  'Next: fix it\nNext check: 18:00', 'Next check: 18:00\nI will fix it'):
+            self.assertTrue(g.test_stop_announce(t), t)
+
     def test_quoted_text_dropped(self):
         self.assertEqual(g.test_stop_announce('The hook matches "I\'ll start" and `next: x` phrases.'), '')
         self.assertEqual(g.test_stop_announce('Sample: ```\nNext: x\n``` Done.'), '')
@@ -102,6 +112,10 @@ class HookProcess(unittest.TestCase):
         out = self.run_hook("Next: I'll fix it")
         self.assertEqual(out['decision'], 'block')
         self.assertIn('names work you have not done', out['reason'])
+
+    def test_schedule_line_allowed_by_hook(self):
+        self.assertIsNone(self.run_hook('All done.\nNext check: 18:00'))
+        self.assertEqual(self.run_hook('Next: do X', sid='s2')['decision'], 'block')
 
     def test_clean_message_allowed(self):
         self.assertIsNone(self.run_hook('All done.'))
