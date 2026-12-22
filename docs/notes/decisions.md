@@ -2114,9 +2114,11 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Planner, revertible: no training before the plan-hint prompt tuning (#5216) is scored, because that is the baseline the
   adapter has to beat. Performance jobs go first in the GPU queue.
 
-## The Gameplay lane labels its own PRs `ready` (user, 2026-12-22, 16:46 CST)
-- The Gameplay & balance lane (coordinator-20) may put `ready` on its own PRs once they are reviewed and "CI ok" is green.
-  Merges into develop and main still need the user's OK each time.
+## Topic lanes label their own PRs `ready` (user, 2026-12-22, 16:46 and 17:26 CST)
+- Every topic lane (coordinator-5 to 22) may put `ready` on its own PRs, for merging into staging: reviewed at the current
+  head, "CI ok" green, and for a visual change a picture checked first. First given to the Gameplay lane, then to all.
+- Not covered: workflow changes go to the Planner first, hooks and settings to the user. Merges into develop and main still
+  need the user's OK each time.
 
 ## Riposte synergy perk (Planner, 2026-12-22, #3362)
 - Not a user ruling, revertible: Riposte needs Blades and Shields at 30 or higher. After a successful parry, the next
@@ -2127,3 +2129,11 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Off: ambient occlusion (SSAO), contact shadows and bloom. Lower: near trees to about 100, anisotropic filtering to 1.
   Shadows on the Minimal level. The user's words: "as many things off as reasonable for performance's sake".
 - Not covered, each a new question: a render scale below 1 (#5170 stands) and anything that changes play.
+
+## S0 water: one cave-free test spot before layered levels (user, 2026-12-22, 17:26 CST, #4176, #5335)
+- S0 may be connected to the game for one prepared spot without caves (river, fall, small lake), behind a switch, single
+  player. This amends the order of 2026-12-21 for that spot only: several water levels per column (#5335) stay required
+  before any wider use.
+
+## New space stations start without air (user, 2026-12-22, 17:26 CST, #1275)
+- A newly founded station starts with an empty air reserve; air is brought up in canisters. Existing stations load full.
