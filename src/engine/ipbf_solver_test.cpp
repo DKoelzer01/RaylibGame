@@ -30,6 +30,13 @@ bool IpbfStudyOn() {
     return e != nullptr && e[0] != '0';
 }
 
+// Timing rounds of IpbfBench.Cost32k, IpbfBench.Sleep32k and IpbfSleep.RestMatrixLarge: 1 by default (CI budget), the
+// best of RAYLIBGAME_IPBF_TIMING_ROUNDS=N (1-20; the recorded numbers used 5) for measuring.
+int IpbfTimingRounds() {
+    const char* e = std::getenv("RAYLIBGAME_IPBF_TIMING_ROUNDS");
+    return e != nullptr ? std::clamp(std::atoi(e), 1, 20) : 1;
+}
+
 // a lattice of kSpacing filling [x0, x1) x [y0, y1) x [z0, z1) at rest
 void Fill(Solver& s, float x0, float x1, float y0, float y1, float z0, float z1) {
     for (float z = z0 + kSpacing / 2; z < z1; z += kSpacing)
@@ -1321,9 +1328,9 @@ TEST(IpbfSolver, RestingBoxAtRestCostKnobs) {
         }
 }
 
-// The cost pass's bench: the 32k blob 1 s after its drop, 4 threads, per variant the best of 5 interleaved rounds of 10
-// steps from one copied state; ms per 1/60 s step and per 25 ms tick (1.5 steps), the phases of the best round. Report
-// only (time it in a -O3 build). Search 1/2/3 end on one hash; the AVX2 and twin lanes on one hash.
+// The cost pass's bench: the 32k blob 1 s after its drop, 4 threads, per variant the best of IpbfTimingRounds()
+// interleaved rounds of 10 steps from one copied state; ms per 1/60 s step and per 25 ms tick (1.5 steps), the phases of
+// the best round. Report only (time it in a -O3 build). Search 1/2/3 end on one hash; the AVX2 and twin lanes on one hash.
 TEST(IpbfBench, Cost32k) {
     JobSystem js4(4);
     struct V { const char* what; int search, xsph, lanes; };
@@ -1332,7 +1339,8 @@ TEST(IpbfBench, Cost32k) {
                      { "s3 + xsph fused (2)", 3, 2, 0 }, { "s3 + lanes AVX2", 3, 0, 1 },
                      { "s3 + fused + lanes AVX2", 3, 2, 1 }, { "s3 + fused + lanes twin", 3, 2, 2 },
                      { "s3 + xsph list + lanes AVX2 (defaults)", 3, 1, 1 } };
-    constexpr int nv = 9, steps = 10, rounds = 5;
+    constexpr int nv = 9, steps = 10;
+    const int rounds = IpbfTimingRounds();
     Solver warm = MakeBlob32k();
     warm.setJobs(&js4);
     for (int t = 0; t < 60; ++t) warm.step();
@@ -1588,8 +1596,8 @@ TEST(IpbfSleep, WakeMatchesFullSolve) {
 // (2.8a finding) IpbfSleep.PoolBoilKnobs (which default knob keeps a 2 m deep pool from resting; report only, no gate)
 // ran on a173815f and was then dropped from the suite (CI runs game_tests unfiltered).
 
-// The sleep's cost, 4 threads, per scene the best of 5 interleaved rounds of 10 steps from one copied state: the same
-// build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
+// The sleep's cost, 4 threads, per scene the best of IpbfTimingRounds() interleaved rounds of 10 steps from one copied
+// state: the same build with the sleep on and off (setSleepKnobs on the copy). Report only: the ratio is the result (-O1 sandbox numbers
 // are relative only). Scenes on the DEFAULTS (since the rest fix #4588 they settle), each settled 8 s with the sleep on: a
 // 13 x 13 m pool 3 m deep (32,448 particles), an 8 x 8 m pool 8 m deep (32,768); and the 32k blob 1 s after its drop (the
 // impact: the sleep's overhead).
@@ -1621,7 +1629,7 @@ TEST(IpbfBench, Sleep32k) {
         double best[3] = { 1e30, 1e30, 1e30 };
         StepProf bp[3];
         int asl[3] = {}, deep[3] = {};
-        for (int round = 0; round < 5; ++round)
+        for (int round = 0, rounds = IpbfTimingRounds(); round < rounds; ++round)
             for (int v = 0; v < 3; ++v) {
                 Solver s = sc.warm;
                 s.setSleepKnobs(vs[v].mode, vs[v].steps, vs[v].walls);
@@ -1935,10 +1943,10 @@ TEST(IpbfRestMatrix, Small) { RestMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }
 TEST(IpbfRestMatrix, Large) { RestMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
 // (pass 4, #4210) The resting-gate matrix with the cell sleep on (ApplyCellSleep, walls calm) on the rest-fix defaults:
 // the same 7 pools and the same gates (no particle over 5 cm/s in the last second, compression under 20%, exact count),
-// plus the sleepers at 8 s; then from that state (copied, 4 threads) the cost with the sleep off and on, the best of 5
-// interleaved rounds of 10 steps (report only: -O1 ratios).
+// plus the sleepers at 8 s; then from that state (copied, 4 threads) the cost with the sleep off and on, the best of
+// `rounds` interleaved rounds of 10 steps (report only: -O1 ratios).
 namespace {
-void SleepMatrix(const std::vector<std::array<int, 3>>& pools) {
+void SleepMatrix(const std::vector<std::array<int, 3>>& pools, int rounds) {
     JobSystem js4(4);
     for (const auto& d : pools) {
         Solver s(Tank(d[0], d[1], d[2] + 1), CellSleep());
@@ -1955,7 +1963,7 @@ void SleepMatrix(const std::vector<std::array<int, 3>>& pools) {
         const int asleep = s.sleeping(), deep = s.deepSleeping();
         s.setJobs(nullptr);
         double best[2] = { 1e30, 1e30 };
-        for (int round = 0; round < 5; ++round)
+        for (int round = 0; round < rounds; ++round)
             for (int v = 0; v < 2; ++v) {
                 Solver c = s;
                 c.setSleepKnobs(v ? 1 : 0, v ? 30 : 0, true);
@@ -1984,8 +1992,8 @@ void SleepMatrix(const std::vector<std::array<int, 3>>& pools) {
 //   4x4x5   1.0 cm/s 13.0%   4548 of  5120 (88.8%)  x2.33      13x13x3  1.0 cm/s  8.5%  29540 of 32448 (91.0%)  x3.86
 //   8x8x2   1.5 cm/s  8.1%   6488 of  8192 (79.2%)  x1.48      8x8x8    1.9 cm/s 13.9%  30105 of 32768 (91.9%)  x3.92
 //   8x8x3   0.9 cm/s  9.0%  11140 of 12288 (90.7%)  x2.88
-TEST(IpbfSleep, RestMatrixSmall) { SleepMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }); }
-TEST(IpbfSleep, RestMatrixLarge) { SleepMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }); }
+TEST(IpbfSleep, RestMatrixSmall) { SleepMatrix({ { 4, 4, 2 }, { 4, 4, 5 }, { 8, 8, 2 }, { 8, 8, 3 } }, 5); }
+TEST(IpbfSleep, RestMatrixLarge) { SleepMatrix({ { 10, 10, 5 }, { 13, 13, 3 }, { 8, 8, 8 } }, IpbfTimingRounds()); }
 
 // Measured (sandbox -O1, load 5-12): the blob spreads into a 1.13 m sheet over the 20 x 20 m floor. 0-14 s
 // (impact, spread, slosh) at most 388 of 32000 asleep, the sleep costs 1-8% per second; it settles at ~15 s (max 7 cm/s),

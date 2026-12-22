@@ -22,6 +22,9 @@ void TeamStore_ApplyFromHost(int team, const std::string& text);
 int TeamStore_LocalTeam();
 void TeamStore_ResetLocalTeam(); // (left the server)
 
+// an emptied team's stores are cleared: its id is reused by the next new team (#3467)
+void TeamStore_Forget(int team);
+
 // World save: writes the team's non-empty sections (called from Teams_Save for each team).
 void TeamStore_SaveTeam(FILE* f, int team);
 // World load: handles a `team_<section> <id>` line by reading its block up to `team_<section>_end`. False: not ours.
