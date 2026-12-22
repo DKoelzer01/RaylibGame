@@ -47,7 +47,7 @@ struct Player {
 
     // An item `want` (an id or a wildcard) stands for, among what the player can get.
     std::string Concrete(const std::string& want) const {
-        for (const std::string& id : have) if (ItemMatches(want, id) && !Composed_Is(id) && itemDB.find(id)) return id;
+        for (const std::string& id : have) if (id.rfind("any_", 0) != 0 && ItemMatches(want, id) && !Composed_Is(id) && itemDB.find(id)) return id;
         return "";
     }
 
