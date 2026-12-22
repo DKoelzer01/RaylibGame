@@ -60,7 +60,6 @@ SCENARIO("build/hut-room") {
         buildTool.active = true;
         if (c.t < 2.0) return false;
         c.eq("rooms outlined", Settlement_RoomOutlinesDrawn(), 1);
-        c.grab("outline");
         buildTool.active = false;
         return true;
     });
