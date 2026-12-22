@@ -107,7 +107,8 @@ SCENARIO("world/gorge-query") {
         const float R = c.field->radius;
         const std::vector<RiverNetwork::Fall> falls = net->waterfalls();
         std::vector<Gorge> all;
-        for (const auto& f : falls) {
+        for (size_t fi = 0; fi < falls.size(); fi += 3) { // every 3rd: all 6954 do not fit the 900 s command limit
+            const auto& f = falls[fi];
             if (f.drop < 3.0f || f.halfWidth < 1.5f || f.top - f.drop < 1.0f) continue;
             float lv, lo;
             if (net->lakeAt(Vector3Normalize(f.lip + f.down * (20.0f / R)), lv, lo) && lo <= 0.0f) continue;
@@ -140,7 +141,7 @@ SCENARIO("world/gorge-query") {
         // Gorges without a fall: one section in the middle of up to ~3000 links, for comparison.
         std::vector<RiverNetwork::Link> links;
         net->forEachLink([&](const RiverNetwork::Link& l) { if (!l.inLake && l.wb >= 3.0f && l.lb > 1.0f) links.push_back(l); });
-        const size_t step = std::max<size_t>(1, links.size() / 1500);
+        const size_t step = std::max<size_t>(1, links.size() / 600);
         struct LS { float score, h, ang, w, rw; Vector3 m; };
         std::vector<LS> ls;
         for (size_t i = 0; i < links.size(); i += step) {
