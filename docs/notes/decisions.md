@@ -1980,3 +1980,8 @@ on a desktop 4c/8t today, ~16-20k with the measured levers. All five recommendat
 - If it passes: PRs run the affected tests with drawing tests on the MI25; nightly runs smoke tests on the MI25 and the
   regression tests that need no GPU; the weekly Thursday run is the full regression on both AMD and NVIDIA, including
   speed and image checks.
+
+## Colour blindness: shape cues for everyone, Blue-yellow retuned (user, 2026-12-21, #1017)
+- A + C. A: shapes for every player, colours unchanged (a cross on a blueprint that can't go there, minimap marks by
+  creature kind, a dashed impact path on the flight map, rarity pips, a shadow under the bar labels). C: retune only the
+  Blue-yellow choice (colours and the wild dot). B (blue/orange for everyone) is rejected.
