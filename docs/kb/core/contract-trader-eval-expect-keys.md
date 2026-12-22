@@ -1,6 +1,6 @@
 ---
 id: core.contract-trader-eval-expect-keys
-title: trader-v1 eval set: the expect keys the slice-1 scorer interprets
+title: "trader-v1 eval set: the expect keys the slice-1 scorer interprets"
 kind: contract
 area: core
 topics: [llm, eval, trader]
