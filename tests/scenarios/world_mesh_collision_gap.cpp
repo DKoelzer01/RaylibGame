@@ -6,6 +6,7 @@
 #include "scenario.h"
 #include "rivers.h"
 #include "voxel.h"
+#include "world.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
