@@ -24,7 +24,7 @@ Plot* plot = nullptr;
 uint64_t bodyId = 0;
 int anvil = -1;
 size_t half = 0, next = 0;
-double at = 0.0, born = 0.0;
+double at = 0.0, born = 0.0, struck = 0.0; // born, struck: wall seconds (the factory cools by its own 20 Hz ticks)
 int phase = 0, sparks0 = 0, strokes0 = 0;
 Color coldTint{};
 ForgeAimRay aimRay{};
@@ -80,7 +80,7 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         if (!Factory::ForgeSession(bodyId, plot->id, anvil, v) || Machines_VoxelsDrawn() == 0) { at = c.t; return false; }
         if (c.t < at + 1.0) return false; // the models have loaded
         first = v.state.h;
-        born = c.t;
+        born = GetTime();
         c.eq("voxels drawn: the block's 36 units", Machines_VoxelsDrawn(), 36);
         c.eq("no other workpiece model drawn over them", Machines_WorkpiecesDrawn(), 0);
         c.shot("anvil_voxels_start", 100.0);
@@ -138,12 +138,12 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         if (!c.check("the session", Factory::ForgeSession(bodyId, plot->id, anvil, v))) return true;
         ForgePlay_Update(bodyId, plot->id, anvil, true, false, false, &aimRay);
         if (phase == 0) { // the heat is the last stroke's: strike now and then until it reads cold
-            if (c.t < born + 48.0 || c.t < at + 4.0) return false;
+            if (GetTime() < born + 48.0 || GetTime() < struck + 4.0) return false;
             ForgeMove mv{};
             if (v.state.heat < kForgeWorkingHeat) { sparks0 = Machines_ForgeSparksEmitted(); strokes0 = v.state.strokes; phase = 1; }
             MovingStroke(v, mv);
             Factory::ForgeStroke(bodyId, plot->id, anvil, mv);
-            at = c.t;
+            struck = GetTime(); at = c.t;
             return false;
         }
         if (c.t < at + 1.0) return false;
