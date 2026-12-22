@@ -190,10 +190,12 @@ void Waterworks_Update(Scene& world, float dt) {
 }
 
 WaterworksStats Waterworks_Stats() { return stats; }
-bool Waterworks_Flowing(uint64_t body, uint32_t plot) { 
+bool Waterworks_Flowing(uint64_t body, uint32_t plot) {
     const auto it = flowUntil.find({ body, plot });
     return it != flowUntil.end() && it->second > flowClock;
 }
+
+void Waterworks_ResetFlow() { flowUntil.clear(); }
 
 void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
     float& v = handPumped[HandKey(body, plot, part)];
@@ -249,6 +251,9 @@ TEST(Waterworks, FlowHoldsAcrossThePassesBetweenDeliveries) { // (#5253)
         for (int pass = 0; pass < 10; ++pass) Waterworks_Update(world, 0.5f); // the pump stopped
         EXPECT_FALSE(Waterworks_Flowing(7, 1)) << (int)type;
     }
+    NoteFlow(7, 1, 4.0f);
+    Waterworks_ResetFlow();
+    EXPECT_FALSE(Waterworks_Flowing(7, 1)) << "a new world";
     EXPECT_GT(FlowHold(PartType::RotaryPump, 8.0f), 100.0f) << "a cycle at 8 RPM";
     flowUntil.clear();
     accum = 0.0;

@@ -346,6 +346,7 @@ void MachineSounds_Reset() {
     for (Slot& s : slots) { Audio_EmitterDestroy(s.emitter); s = Slot{}; }
     for (Slot& s : lineSlots) { Audio_EmitterDestroy(s.emitter); s = Slot{}; }
     lines.clear();
+    Waterworks_ResetFlow();
     Audio_EmitterDestroy(bedEmitter);
     bedEmitter = -1;
     cache.clear(); live.clear(); lastState.clear(); nextClick.clear();
