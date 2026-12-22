@@ -27,8 +27,8 @@ A multiblock is a shape of casings, hatches and one controller defined in `resou
   only if the index still names a recipe with that first output. A removed controller gives back its claimed inputs
   (`Factory.AStructuresJobsSaveAndARemovedControllerGivesBackItsClaimedInputs`; test body not read).
 - A large boiler (`machine boiler`) is stepped in `RotationStep`, not `MbStep`.
-- `MbStart` takes the first recipe of the machine, in table order, whose pooled inputs and output room fit. It does not
-  filter cache alternates (`progression.gotcha-multiblock-ignores-alt`, bug #3005 (MbStart starts alternate rows)).
+- `MbStart` first tries the rows of the cache alternate the controller chose, then the base rows; in each pass the first
+  row in table order whose pooled inputs and output room fit starts (`progression.gotcha-multiblock-ignores-alt`, #3005).
 - A plot with a formed structure enters the summary sim once measured (#1763 merged): `UpdateMode` has no `hasStructures` early return; its far nodes come from the measuring window (`progression.plot-modes-summary`).
 - `Def(MbController)` is a default `MachineDef`: a structure's recipes, power and water are its `machine`'s, named by `m.mbMachine` (set at formation, `ApplyLayout`; default `PartType::Count`). Check `Def(m.mbMachine).power`, never `Def(m.type).power` - `MbBoiler` (water), `MbElectric` (power) and the summary's `nodeEu` all read the structure's machine that way.
 
@@ -40,4 +40,5 @@ in `Part::material`. Inserting or reordering those lines in `multiblocks.txt` ch
 
 **Do not** trust `multiblock.h`'s "no game code calls it yet" comment, and do not let a job consume inputs it has not
 claimed. Tests: `Factory.AFormedStructureRunsParallelRecipesFromItsPooledHatches`,
-`Factory.StructuresSharingAnInputHatchStartInTurn`, `Factory.AStructureReservesItsOutputsRoomAtTheStart`.
+`Factory.StructuresSharingAnInputHatchStartInTurn`, `Factory.AStructureReservesItsOutputsRoomAtTheStart`,
+`Factory.AStructureRunsItsChosenAlternateOnlyWhenChosen`.

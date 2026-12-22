@@ -61,6 +61,23 @@ bool Scene_ShadowsMinimal();
 float Scene_SunShutAt(Vector3 renderPos); // Minimal, while a scene draws: how roofed or buried the point is (0 open .. 1); else 0
 void SetShadowCompare(unsigned int depthTexture, bool on); // shadow maps: hardware compare on/off (debug previews read raw depth)
 
+// One shadow cascade's clip planes and depth range from its light distance in metres (#4840): the
+// light camera sits `distance` back along the sun, the ortho box spans twice that, and the depth
+// range is the far plane minus one (the near plane's value in clip space).
+struct CascadeClip { float distance; float clipNear; float clipFar; float depthRange; };
+inline CascadeClip CascadeClipFor(float distance) { return { distance, 1.0f, distance * 2.0f, distance * 2.0f - 1.0f }; }
+
+// (#4840) The shadow box's vec2 uniforms (shadow.glsl), x near and y far cascade, as the terrain and the foliage shaders
+// both get them. Data, so a unit test holds type and count against the GLSL: a wrong one is only a GL error at run time
+// (the value stays 0 and the sun shadows are gone), which the null GL in CI cannot see.
+struct ShadowVecUniform { const char* name; float value[2]; int type; int count; };
+inline std::array<ShadowVecUniform, 2> ShadowBoxUniforms(float nearHalfExtent, float farHalfExtent, float nearDistance, float farDistance, int mapSize) {
+    return { { { "shadowTexel", { 2.0f * nearHalfExtent / mapSize, 2.0f * farHalfExtent / mapSize }, SHADER_UNIFORM_VEC2, 1 },
+               { "shadowDepthRange", { CascadeClipFor(nearDistance).depthRange, CascadeClipFor(farDistance).depthRange }, SHADER_UNIFORM_VEC2, 1 } } };
+}
+// render/foliage-shadows: the shaders bound as foliage (grass, trees, parts, water) read "shadows off"; the terrain keeps them.
+inline bool gFoliageSunShadowsOff = false;
+
 class Scene {
     public:
         std::string name; // Name of the scene
@@ -129,6 +146,7 @@ class Scene {
         Vector3 sunDirection = { 1.0f, 0.0f, 0.0f };
         float shadowHalfExtent = 200.0f;   // half-width of the orthographic shadow box
         float sunDistance = 500.0f;
+        float shadowFarDistance = 2000.0f;
         Vector3 shadowSunLocal{ 0, 1, 0 }; uint64_t shadowSunBody = 0; // the stepped shadow light direction (ground frame)
 
         bool debugDraw = false;  // F3: light marker, shadow box, shadow-map preview
