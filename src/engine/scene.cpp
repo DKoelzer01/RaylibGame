@@ -21,6 +21,7 @@
 #include "terraingpu.h"
 #include "translucent.h"
 #include "trees.h"
+#include "uniformcache.h"
 #include <raylib.h>
 #include <rlgl.h>
 #include <cmath>
@@ -553,6 +554,7 @@ void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
     PROFILE_FUNCTION();
+    ++gUniformFrame; // (#4854) per-item uniform locations are fetched afresh each frame
 
     // --- Hot reload: only touches the GPU when a shader file actually changed ---
     if (lighting.reloadIfChanged()) applyLightingShader();
@@ -1136,36 +1138,39 @@ void Scene::drawScene(int gamestate) {
         // Foliage lighting (grass, trees): the sun's shadow map and the headlamp, as the terrain gets.
         auto setFoliageLighting = [&](Shader& sh) {
             BiomeTint_Bind(sh); // (#2032) the per-biome tints (grass.fs, trees.fs)
+            static UniformLocs<11> cache; // (#4854) this runs once per translucent item
+            const int* loc = cache.get(sh, { "shadowMap", "lightSpaceMatrix", "shadowMapNear", "lightSpaceNear", "shadowTexel",
+                                             "shadowDepthRange", "shadowMapResolution", "lampPos", "lampTarget", "torchPos", "torchColor" });
             const int slot = 6;
             rlActiveTextureSlot(slot);
             rlEnableTexture(shadowMap.depth.id);
-            rlSetUniform(GetShaderLocation(sh, "shadowMap"), &slot, RL_SHADER_UNIFORM_INT, 1);
-            rlSetUniformMatrix(GetShaderLocation(sh, "lightSpaceMatrix"), lightSpaceMatrix);
+            rlSetUniform(loc[0], &slot, RL_SHADER_UNIFORM_INT, 1);
+            rlSetUniformMatrix(loc[1], lightSpaceMatrix);
             const int slotNear = 7;
             rlActiveTextureSlot(slotNear);
             rlEnableTexture(shadowNear.depth.id);
-            rlSetUniform(GetShaderLocation(sh, "shadowMapNear"), &slotNear, RL_SHADER_UNIFORM_INT, 1);
-            rlSetUniformMatrix(GetShaderLocation(sh, "lightSpaceNear"), lightSpaceNear);
+            rlSetUniform(loc[2], &slotNear, RL_SHADER_UNIFORM_INT, 1);
+            rlSetUniformMatrix(loc[3], lightSpaceNear);
             const float texels[2] = { 2.0f * shadowNearHalfExtent / SHADOW_MAP_SIZE, 2.0f * shadowHalfExtent / SHADOW_MAP_SIZE };
-            rlSetUniform(GetShaderLocation(sh, "shadowTexel"), texels, RL_SHADER_UNIFORM_VEC2, 1);
+            rlSetUniform(loc[4], texels, RL_SHADER_UNIFORM_VEC2, 1);
             const float depthRange = (float)(sunDistance * 2.0 - 1.0);
-            rlSetUniform(GetShaderLocation(sh, "shadowDepthRange"), &depthRange, RL_SHADER_UNIFORM_FLOAT, 1);
+            rlSetUniform(loc[5], &depthRange, RL_SHADER_UNIFORM_FLOAT, 1);
             const int res = shadowMap.depth.width;
-            rlSetUniform(GetShaderLocation(sh, "shadowMapResolution"), &res, RL_SHADER_UNIFORM_INT, 1);
+            rlSetUniform(loc[6], &res, RL_SHADER_UNIFORM_INT, 1);
             float lamp[4] = { 0, 0, 0, 0 }, target[4] = { 0, 0, 0, 0 };
             if (lights.size() > 1 && lights[1].enabled && lights[1].type == LIGHT_SPOT) {
                 lamp[0] = lights[1].position.x; lamp[1] = lights[1].position.y; lamp[2] = lights[1].position.z; lamp[3] = lights[1].color.a / 255.0f;
                 target[0] = lights[1].target.x; target[1] = lights[1].target.y; target[2] = lights[1].target.z;
             }
-            rlSetUniform(GetShaderLocation(sh, "lampPos"), lamp, RL_SHADER_UNIFORM_VEC4, 1);
-            rlSetUniform(GetShaderLocation(sh, "lampTarget"), target, RL_SHADER_UNIFORM_VEC4, 1);
+            rlSetUniform(loc[7], lamp, RL_SHADER_UNIFORM_VEC4, 1);
+            rlSetUniform(loc[8], target, RL_SHADER_UNIFORM_VEC4, 1);
             float torch[4] = { 0, 0, 0, 0 }, torchCol[4] = { 0, 0, 0, 0 }; // a held torch (#218): lights[3], a point light
             if (lights.size() > 3 && lights[3].enabled && lights[3].type == LIGHT_POINT) {
                 torch[0] = lights[3].position.x; torch[1] = lights[3].position.y; torch[2] = lights[3].position.z; torch[3] = std::max(lights[3].target.x, 1.0f);
                 torchCol[0] = lights[3].color.r / 255.0f; torchCol[1] = lights[3].color.g / 255.0f; torchCol[2] = lights[3].color.b / 255.0f; torchCol[3] = lights[3].color.a / 255.0f;
             }
-            rlSetUniform(GetShaderLocation(sh, "torchPos"), torch, RL_SHADER_UNIFORM_VEC4, 1);
-            rlSetUniform(GetShaderLocation(sh, "torchColor"), torchCol, RL_SHADER_UNIFORM_VEC4, 1);
+            rlSetUniform(loc[9], torch, RL_SHADER_UNIFORM_VEC4, 1);
+            rlSetUniform(loc[10], torchCol, RL_SHADER_UNIFORM_VEC4, 1);
             LocalLights_Bind(sh); // lamps, campfires, glowing machines (#139)
             rlActiveTextureSlot(0);
         };

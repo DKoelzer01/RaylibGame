@@ -26,6 +26,7 @@
 #include "waterfield.h"
 #include "waterhf.h"
 #include "translucent.h"
+#include "uniformcache.h"
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -783,8 +784,10 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
             SetShaderValue(sh, occluderLoc, occluder.data(), SHADER_UNIFORM_VEC4);
             const int field = 2, off = 0;
             const float t = (float)fmod(GetTime(), 3600.0), whole = 1.0f;
-            const int loc = GetShaderLocation(sh, "translucent"), fadeLoc = GetShaderLocation(sh, "fieldFade");
-            SetShaderValue(sh, GetShaderLocation(sh, "time"), &t, SHADER_UNIFORM_FLOAT);
+            static UniformLocs<3> cache; // (#4854)
+            const int* locs = cache.get(sh, { "translucent", "fieldFade", "time" });
+            const int loc = locs[0], fadeLoc = locs[1];
+            SetShaderValue(sh, locs[2], &t, SHADER_UNIFORM_FLOAT);
             SetShaderValue(sh, fadeLoc, &fade, SHADER_UNIFORM_FLOAT);
             SetShaderValue(sh, loc, &field, SHADER_UNIFORM_INT);
             DrawMesh(mesh, material, model);
