@@ -98,14 +98,12 @@ void Net_ResetTraffic() { traffic.clear(); }
 // #327's test call: the default conditions, through the seeded layer (it was GNS's global fake lag and loss: not seedable).
 void Net_SetFakeConditions(int lagMs, float lossPercent) { NetConditions c = defaultCond; c.lagMs = (float)lagMs; c.lossPct = lossPercent; Net_SetConditions(c); }
 
-// (#3702) Deliberate send limits (#1033: the buffer filled during the join sync). Rates are GUESS; tune under
-// Net_SetFakeConditions. Buffer value is #776's (kept).
+// (#3702) The one send limit we set: the buffer (#776's value; #1033: it filled during the join sync). The send rates are
+// left at the GNS defaults (1.4.1: 128 KiB/s min, 1 MiB/s max; Net.SendRatesAreTheGnsDefaults reads them back).
 namespace netlimits {
-constexpr int32_t kSendBufferBytes = 8 * 1024 * 1024;        // 8 MiB per connection (kept from #776)
-constexpr int32_t kSendRateMinBytesPerSec = 64 * 1024;       // GUESS: 64 KiB/s floor
-constexpr int32_t kSendRateMaxBytesPerSec = 2 * 1024 * 1024; // GUESS: 2 MiB/s ceiling, above the 1 MiB/s join-sync budget
+constexpr int32_t kSendBufferBytes = 8 * 1024 * 1024; // 8 MiB per connection
 }
-NetSendLimits Net_SendLimits() { return { netlimits::kSendBufferBytes, netlimits::kSendRateMinBytesPerSec, netlimits::kSendRateMaxBytesPerSec }; }
+NetSendLimits Net_SendLimits() { return { netlimits::kSendBufferBytes }; }
 
 // Applies the conditions; true when the message was handled (held or dropped) instead of sent now.
 [[maybe_unused]] static bool Net_Condition(uint32_t conn, const void* data, uint32_t size, bool reliable, int lane) {
@@ -417,15 +415,8 @@ TEST(Net, SteamAddressConnectReturnsZero) {
     EXPECT_EQ(Net_Connect("steam:"), 0u);
     EXPECT_EQ(Net_Connect("10.0.0.1:27015"), 0u);
 }
-// (#3702) The send limits are deliberate: the buffer is #776's 8 MiB, the rates are pinned guesses with a floor below the ceiling.
-TEST(Net, SendLimitsAreDeliberate) {
-    const NetSendLimits l = Net_SendLimits();
-    EXPECT_EQ(l.sendBufferBytes, 8 * 1024 * 1024);
-    EXPECT_EQ(l.sendRateMinBytesPerSec, 64 * 1024);
-    EXPECT_EQ(l.sendRateMaxBytesPerSec, 2 * 1024 * 1024);
-    EXPECT_LT(l.sendRateMinBytesPerSec, l.sendRateMaxBytesPerSec);
-    EXPECT_GT(l.sendBufferBytes, 0);
-}
+// (#3702) The send buffer is deliberate: #776's 8 MiB.
+TEST(Net, SendLimitsAreDeliberate) { EXPECT_EQ(Net_SendLimits().sendBufferBytes, 8 * 1024 * 1024); }
 // (#4758) Only the sync/bake bulk streamers are lane 1; everything else is gameplay (lane 0).
 TEST(Net, LaneForMsg) {
     EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncIndex), 1);
@@ -440,6 +431,23 @@ TEST(Net, LaneForMsg) {
 }
 #ifdef RAYLIBGAME_GNS
 #include <thread>
+// (#3702) We set no send rates, so these are GNS's own. A failure means a GNS change (or a new override) moved them: the
+// 1 MiB/s maximum equals the join sync's default budget (hostserver.cpp SyncRate).
+TEST(Net, SendRatesAreTheGnsDefaults) {
+    std::string error;
+    ASSERT_TRUE(Net_Init(error)) << error;
+    const auto read = [](ESteamNetworkingConfigValue name) {
+        int32 value = 0;
+        size_t size = sizeof value;
+        ESteamNetworkingConfigDataType type{};
+        EXPECT_GT(SteamNetworkingUtils()->GetConfigValue(name, k_ESteamNetworkingConfig_Global, 0, &type, &value, &size), 0);
+        return value;
+    };
+    EXPECT_EQ(read(k_ESteamNetworkingConfig_SendRateMin), 128 * 1024);
+    EXPECT_EQ(read(k_ESteamNetworkingConfig_SendRateMax), 1024 * 1024);
+    EXPECT_EQ(read(k_ESteamNetworkingConfig_SendBufferSize), Net_SendLimits().sendBufferBytes);
+    Net_Shutdown();
+}
 // (#4758) Over GNS loopback with 10% packet loss: each lane delivers in its own send order, so SyncDone arrives after
 // every SyncData. Nothing is asserted about the order between lanes: there is none.
 TEST(Net, EachLaneStaysOrderedUnderLoss) {
