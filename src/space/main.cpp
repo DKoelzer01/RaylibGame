@@ -11087,6 +11087,7 @@ int main(int argc, char** argv)
                 }
             }
             if (benchStart >= 0.0 && t > benchWarmup) {
+                if (benchFrameTimes.empty() && Profiler_On()) Profiler_Reset(); // the session profile covers the timed window, not the loading
                 benchFrames++;
                 if (!benchCamLocalSet && benchBody0) { benchCamLocal0 = benchBody0->toLocalD(world.renderOrigin + world.camera.position); benchCamLocalSet = true; }
                 ++benchTimedFrames;
@@ -11604,7 +11605,9 @@ int main(int argc, char** argv)
             GpuTimer_Mark("w-sim-pre");                          // (benches: the fluid's own share below)
             {
             MAIN_BUDGET("fluids", 1.0);
-            Fluid::Update(world, simDt);                         // flowing water: commands in, a step job, meshes up
+            Fluid::Focus localFocus;                             // (#3757) this machine's player, for the far-skip
+            if (player.nearest) localFocus = { player.nearest->id, player.nearest->toLocalD(player.position) };
+            Fluid::Update(world, simDt, player.nearest ? &localFocus : nullptr); // flowing water: commands in, a step job, meshes up
             GpuTimer_Mark("fluid");                              // its GPU step dispatches and readback (#642 perf)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
@@ -15390,6 +15393,7 @@ int main(int argc, char** argv)
         { PROFILE_SCOPE("frame cap"); FramePacer_Wait(); } // (#1583) the FPS cap's wait, apart from the swap (raylib's was inside EndDrawing)
         GpuTimer_Mark("frame cap");
         { PROFILE_SCOPE("frame fence"); FrameFence_EndFrame(); } // (task 939) headless EGL runs only: at most 2 frames in flight
+        { PROFILE_SCOPE("audio:block"); // (#4868) all the audio work after the swap and the frame cap
         // (#1239) the listener is the camera, in global coordinates; (#1238) audio v2: emitters, ducking, voices, gains
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts
@@ -15401,6 +15405,7 @@ int main(int argc, char** argv)
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
+        }
         PROFILE_FRAME();
     }
     Steam_Shutdown(); // (#323)
