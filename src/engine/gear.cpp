@@ -627,7 +627,7 @@ TEST(Gear, DefaultFilesLoad) {
     GearTablesGuard g;
     ASSERT_TRUE(Gear_Load());
     const std::vector<GearRow>& rows = Gear_Rows();
-    ASSERT_EQ(rows.size(), 50u);
+    ASSERT_EQ(rows.size(), 51u);
     int live = 0;
     for (size_t i = 0; i < rows.size(); ++i) {
         if (rows[i].live) ++live;
@@ -635,7 +635,7 @@ TEST(Gear, DefaultFilesLoad) {
         EXPECT_LE(rows[i].lo7, rows[i].hi7) << rows[i].id;
         for (size_t j = i + 1; j < rows.size(); ++j) EXPECT_NE(rows[i].id, rows[j].id) << "ids are unique";
     }
-    EXPECT_EQ(live, 19);
+    EXPECT_EQ(live, 20);
     EXPECT_EQ(rows.back().id, "durability") << "durability stays last: file order is the roll's tie-break";
     ASSERT_NE(Gear_Row("res_all"), nullptr);
     EXPECT_EQ(Gear_Row("res_all")->minRarity, 3);
@@ -643,10 +643,10 @@ TEST(Gear, DefaultFilesLoad) {
     EXPECT_EQ(Gear_Row("leech")->minRarity, 2);
     // A bad line leaves the tables as they were: no half-swapped table.
     EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\n", ""));
-    EXPECT_EQ(Gear_Rows().size(), 50u);
+    EXPECT_EQ(Gear_Rows().size(), 51u);
     EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2\n", "")) << "nine columns";
     EXPECT_FALSE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\nx | weapon | - | 0 | 10 | 1 | 1 | 2-1 | 1-2 | t\n", "")) << "one row per id";
-    EXPECT_EQ(Gear_Rows().size(), 50u) << "the rejected rows left the table alone";
+    EXPECT_EQ(Gear_Rows().size(), 51u) << "the rejected rows left the table alone";
     // A valid row with no tier rows swaps the tables in.
     EXPECT_TRUE(Gear_LoadText("x | weapon | - | 0 | 10 | 1 | 1 | 1-2 | 1-2 | t\n", "")) << "no tier rows is fine";
     EXPECT_EQ(Gear_Rows().size(), 1u) << "the good row replaced the table";
@@ -683,9 +683,9 @@ TEST(Gear, EligibleByKindAndRarity) {
     ASSERT_TRUE(Composed_Load());
     const std::vector<std::string> sword = { "dmg_pct", "add_heat", "add_cold", "add_energy", "atk_speed", "crit_chance", "crit_dmg", "poise_dmg", "stamina_cost", "durability" };
     EXPECT_EQ(Gear_EligibleIds("weapon_sword", Composed_MakeData("bronze"), 2), sword);
-    const std::vector<std::string> chest = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "lighter", "durability" };
+    const std::vector<std::string> chest = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "depth_heat", "lighter", "durability" };
     EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 2), chest);
-    const std::vector<std::string> chest3 = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "res_all", "lighter", "durability" };
+    const std::vector<std::string> chest3 = { "flat_armour", "res_blunt", "res_slash", "res_pierce", "res_heat", "res_cold", "res_energy", "res_all", "depth_heat", "lighter", "durability" };
     EXPECT_EQ(Gear_EligibleIds("armour_chest", Composed_MakeData("bronze", "fibre", "bronze"), 3), chest3);
     EXPECT_EQ(Gear_EligibleIds("tool_pickaxe", Composed_MakeData("bronze"), 2), std::vector<std::string>{ "durability" });
     EXPECT_EQ(Gear_EligibleIds("tool_axe", Composed_MakeData("bronze"), 2), sword) << "an axe is a weapon and a tool";
