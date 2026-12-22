@@ -16,7 +16,7 @@ asteroid quarry radius=120 orbit=terra,4150000,180 day=12600 ores=ice:25,nickel_
 asteroid reach radius=90 orbit=terra,4300000,240 day=14400 ores=ice:40,nickel_iron_ore:20,platinum_ore:10,iridium_ore:10,cobalt_ore:20 gravity=auto
 asteroid haven radius=60 orbit=terra,4500000,300 day=16200 ores=ice:30,nickel_iron_ore:25,platinum_ore:15,iridium_ore:15,cobalt_ore:15 gravity=auto
 time 0.01666666753590107
-camera -50458.910830 32457.183594 2663.300311 -50458.070507 32456.643339 2663.255781
+camera -51874.885742 28943.308594 -8828.619931 -51874.021957 28942.826582 -8828.473172
 part_palette 140 Cube Block Slope Corner Beam2 Beam4 Beam8 Conveyor Cable Chest Generator Furnace Macerator Battery Campfire Kiln CokeOven BlastFurnace Boiler ForgeHammer AlloySmelter SteamMacerator RocketEngine FuelTank Cockpit Guidance LandingLeg OreWasher Centrifuge WaterPump MvGenerator Electrolyzer ChemicalReactor Miner HvGenerator ArcFurnace Refinery PrecisionAssembler Farmland Fence Gate Cabin StationCore Slab Panel Pane Post Pipe Outlet FusionReactor MassDriver HandPump Torch Snare Meteorite PressurePlate GasVent Bed ClaimBanner ClaimBanner2 ClaimBanner3 ClaimBanner4 Shaft Cogwheel LargeCogwheel Gearbox HandCrank StressGauge Millstone Saw Press WaterWheel Windmill LvLab MvLab HvLab ResearchTable ManaSiphon ManaDynamo Distillery EssenceTank Cauldron Ladder Lever RuinCache SteamEngine Dynamo Motor SteamLab Bloomery Bellows Anvil SteamAssembler LvAssembler Compressor Cutter Lathe Wiremill MbController MbCasing MbHatch TripHammer Mixer RotarySieve RotaryPump BoreholeRig LvBoreholeRig ManaMixer InfusionCoil Shrine TransmutationCircle TransmutationChamberLv TransmutationChamberMv Hatch Airlock Piston Table Shelf Bench Seat ValleyRoof Slab2 Slope2 Corner2 Pane2 Panel2 Stair Arch Column WindowFrame Decor DecorTall SlopeLow Brace Board LaunchPad StationHabitat StationStorage StationPower DockingPort
 extras
 netid_next 1
@@ -32,10 +32,10 @@ difficulty 1
 xp_rate 1
 world_length 1
 ladder 1
-owner eee045df-34cd-4134-acbd-91d707795951
+owner f153439e-6afb-42d6-913b-a2e8bc227319
 team 1 000000 player's_team
-team_member 1 eee045df-34cd-4134-acbd-91d707795951
-team_owner 1 eee045df-34cd-4134-acbd-91d707795951
+team_member 1 f153439e-6afb-42d6-913b-a2e8bc227319
+team_owner 1 f153439e-6afb-42d6-913b-a2e8bc227319
 team_quests 1
 quest 0
 obtained map 1.00
@@ -48,7 +48,7 @@ end_extras
 planetoid 0 netid 72057594037927936 rot 0 0.0016666667784253769 0 strokes 1
 plants 0
 plots7 1
-plot 1 -50454.5664 32454.7520 2673.6255 2 0.0
+plot 1 -51872.7500 28941.1387 -8817.6279 2 0.0
 9 0 0 0 0 0
 14 4 0 0 0 0
 wear 0 0.00
