@@ -9,6 +9,7 @@
 #include "factionmemory.h"  // kFactionMemWitnessRadius
 #include "forbiddenmagic.h" // ForbiddenMagic_Report
 #include "gameui.h"         // GameUI_Toast
+#include "glyphui.h"        // GlyphCompose_Add
 #include "net.h"            // Net_IsAuthority, gNetRole
 #include "scene.h"          // Scene
 #include "ritual.h"         // Ritual_All, Ritual_StartLocal, Ritual_NearSite
@@ -19,20 +20,20 @@
 
 namespace {
 constexpr float kGlyphFootprintM = 1.5f; // GUESS (#3799): a creature this near the circle's centre has the glyph drawn on it
+}
 
-// (#3799) A glyph cast at a circle or shrine with a creature standing in it is drawn on a living thing: forbidden.
 // Everyone on the body within the witness radius saw it. Settlers and the caster's own body are not judged yet.
-void ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, int rings) {
-    const Planetoid* body = player.nearest;
-    if (!body || !body->plots) return;
+bool Glyph_ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, const Planetoid& body, const DVec3& bodyLocal,
+                                 uint64_t casterId, long long day, int rings, bool localQuest) {
+    if (!body.plots) return false;
     DVec3 spot;
-    if (Ritual_NearSite(*body->plots, body->toLocalD(player.position), &spot).empty()) return;
+    if (Ritual_NearSite(*body.plots, bodyLocal, &spot).empty()) return false;
     const Vector3 at = spot.toFloat();
     const Vector3 up = Vector3Normalize(at);
     ForbiddenCastEvent ev;
     bool onLiving = false;
     for (int i = 0; i < Animals_Count(); ++i) {
-        if (Animals_Body(i) != body->name) continue;
+        if (Animals_Body(i) != body.name) continue;
         const Vector3 to = Vector3Subtract(Animals_Position(i), at);
         const float rise = Vector3DotProduct(to, up);
         const float across = Vector3Length(Vector3Subtract(to, Vector3Scale(up, rise)));
@@ -40,13 +41,12 @@ void ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, int rings) {
         if (across <= kGlyphFootprintM && fabsf(rise) <= kGlyphFootprintM) onLiving = true;
         if (Vector3Length(to) <= kFactionMemWitnessRadius) ev.witnessCreatures.push_back(Animals_NetId(i));
     }
-    if (!onLiving) return;
-    ev.casterId = LocalSession().netId;
-    ev.day = (int)Ritual_GameDay();
+    if (!onLiving) return false;
+    ev.casterId = casterId;
+    ev.day = (int)day;
     ev.rings = std::max(1, rings);
-    ForbiddenMagic_Report(world, caster, ev);
-    GameUI_Toast("The glyph bites into living flesh");
-}
+    ForbiddenMagic_Report(world, caster, ev, localQuest);
+    return true;
 }
 
 bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& why) {
@@ -79,10 +79,22 @@ bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& 
     return true;
 }
 
-bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::string& why) {
-    // The start path below changes the local player's magic, reagents and the weather, which a joined client
-    // does not own (the server does), and there is no request for it yet.
-    if (!Net_IsAuthority()) { why = "glyphs do not answer on a server yet"; return false; }
+GlyphReading Glyph_ReadCast(const MsgGlyphCast& m, const MagicPlayerState& me, int tier) {
+    if (m.picks.empty()) return ReadGlyphWire(m.strokes, tier);
+    const std::vector<std::string> unlocked = Glyphs_Unlocked(me, tier);
+    GlyphReading g;
+    std::string why;
+    for (const uint8_t code : m.picks) {
+        const std::string sign = Glyph_SignName(code);
+        if (std::find(unlocked.begin(), unlocked.end(), sign) == unlocked.end()) why = "you have not learned that sign";
+        else if (GlyphCompose_Add(g, sign, tier, why)) continue;
+        g.ok = false; g.problem = why;
+        break;
+    }
+    return g;
+}
+
+bool Glyph_Perform(MagicPlayerState& me, float& health, const GlyphReading& r, int tier, const GlyphStart& start, std::string& why) {
     GlyphRitual gr;
     if (!BindRitual(r, tier, gr, why)) return false;
 
@@ -93,14 +105,10 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
     }
     if (!def) { why = "no rite answers this glyph yet"; return false; }
 
-    // (#5327) A joined client's rituals are refused (as in Ritual_StartLocal): no glyph strain or backlash before that.
-    if (!Net_IsAuthority()) { why = "rituals do not answer on a server yet"; return false; }
-
     // The glyph's strain through the ritual's own Strain call; a backlash consumes nothing.
-    MagicPlayerState& me = LocalSession().magic;
     const MagicPlayerState before = me; // restored if the start fails before it takes effect
     if (Strain_Add(me, gr.strain)) {
-        LocalSession().survival.health = Burden_BacklashHealth(LocalSession().survival.health, 100.0f);
+        health = Burden_BacklashHealth(health, 100.0f);
         me.pool = 0.0f;
         why = "backlash";
         return false;
@@ -110,20 +118,36 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
     // clamped to the ritual contract's [0.5, 1.5].
     const float precision = std::min(1.5f, std::max(0.5f, r.precision));
     std::string inner;
-    if (!Ritual_StartLocal(world, def->id, def->sites.front(), precision, inner)) {
+    if (!start(*def, precision, inner)) {
         // A refused start (magic off, not learned, reagents, daily) charges no glyph strain; the
         // ritual's own backlash stands, it already happened.
         if (inner != "backlash") me = before;
         why = inner;
         return false;
     }
-    ReportIfDrawnOnLiving(world, me, (gr.effect.empty() ? 0 : 1) + (int)r.modifiers.size());
+    return true;
+}
+
+bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::string& why) {
+    // This starts it on the local player's magic, reagents and weather, which a joined client does not own: it sends
+    // its drawing to the server instead (NetClient_CastGlyph, #5443).
+    if (!Net_IsAuthority()) { why = "glyphs are cast by the server here"; return false; }
+    MagicPlayerState& me = LocalSession().magic;
+    const GlyphStart start = [&world](const RitualDef& def, float precision, std::string& inner) {
+        return Ritual_StartLocal(world, def.id, def.sites.front(), precision, inner);
+    };
+    if (!Glyph_Perform(me, LocalSession().survival.health, r, tier, start, why)) return false;
+    const Planetoid* body = player.nearest;
+    if (body && Glyph_ReportIfDrawnOnLiving(world, me, *body, body->toLocalD(player.position), LocalSession().netId,
+                                           Ritual_GameDay(), (r.verb.empty() ? 0 : 1) + (int)r.modifiers.size(), true))
+        GameUI_Toast("The glyph bites into living flesh");
     return true;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 
 #include <gtest/gtest.h>
+#include <random>          // std::mt19937
 #include "unit_helpers.h"  // UnitTest::FieldOnlyScene
 #include "playersession.h" // LocalSession
 #include "playerrecord.h"  // Teams_Reset, Teams_CreateSolo, PlayerId_Local
@@ -266,8 +290,73 @@ TEST(GlyphRitual, StartFromGlyphRefusedOnJoinedClient) {
     std::string why;
     EXPECT_FALSE(Ritual_StartFromGlyph(UnitTest::FieldOnlyScene(), r, 2, why));
     gNetRole = was;
-    EXPECT_EQ(why, "glyphs do not answer on a server yet");
+    EXPECT_EQ(why, "glyphs are cast by the server here");
     EXPECT_FLOAT_EQ(LocalSession().magic.strain, 0.0f);
+}
+
+// (#5443) The client reads its quantised drawing with the same function as the server reads the message: the same verb
+// and, to the bit, the same precision.
+TEST(GlyphWire, SameStrokesSameReadingOnBothSides) {
+    for (int seed = 1; seed <= 6; ++seed) {
+        std::mt19937 rng(seed);
+        const MsgGlyphCast sent{ Glyph_Quantise(SynthesizeSeal("aether", "mend", {}, 0, 0.05f * seed, { 210.0f, 190.0f }, 170.0f, rng)), {} };
+        NetWriter w; NetWrite(w, sent);
+        EXPECT_LE(w.bytes.size(), 4096u) << "netguard's message cap";
+        MsgGlyphCast got;
+        NetReader in(w.bytes.data() + 1, w.bytes.size() - 1);
+        ASSERT_TRUE(NetRead(in, got)) << "seed " << seed;
+        const GlyphReading mine = ReadGlyphWire(sent.strokes, 2), theirs = Glyph_ReadCast(got, MagicPlayerState{}, 2);
+        EXPECT_EQ(mine.ok, theirs.ok);
+        EXPECT_EQ(mine.sigil, theirs.sigil);
+        EXPECT_EQ(mine.verb, theirs.verb);
+        EXPECT_EQ(mine.precision, theirs.precision);
+        if (seed == 1) { EXPECT_EQ(theirs.sigil, "aether"); EXPECT_EQ(theirs.verb, "mend"); }
+    }
+}
+
+TEST(GlyphWire, QuantiseStaysInTheMessageBounds) {
+    std::vector<Stroke> huge(20);
+    for (Stroke& s : huge)
+        for (int i = 0; i < 900; ++i) s.push_back({ (float)(i % 300) * 7.0f, (float)(i / 3) * 5.0f });
+    const MsgGlyphCast sent{ Glyph_Quantise(huge), {} };
+    EXPECT_EQ(sent.strokes.size(), kNetGlyphMaxStrokes);
+    NetWriter w; NetWrite(w, sent);
+    EXPECT_LE(w.bytes.size(), 4096u);
+    MsgGlyphCast got;
+    NetReader in(w.bytes.data() + 1, w.bytes.size() - 1);
+    EXPECT_TRUE(NetRead(in, got));
+}
+
+TEST(GlyphWire, ReaderRefusesBadAndOversizedCasts) {
+    const auto reads = [](const MsgGlyphCast& m) {
+        NetWriter w; NetWrite(w, m);
+        MsgGlyphCast got;
+        NetReader in(w.bytes.data() + 1, w.bytes.size() - 1);
+        return NetRead(in, got);
+    };
+    const NetGlyphStroke dot(1), lengthy(kNetGlyphMaxStrokePoints), over(kNetGlyphMaxStrokePoints + 1);
+    EXPECT_TRUE(reads({ { dot }, {} }));
+    EXPECT_TRUE(reads({ {}, { 0 } }));
+    EXPECT_FALSE(reads({ {}, {} })) << "nothing";
+    EXPECT_FALSE(reads({ { dot }, { 0 } })) << "both";
+    EXPECT_FALSE(reads({ { NetGlyphStroke{} }, {} })) << "an empty stroke";
+    EXPECT_FALSE(reads({ std::vector<NetGlyphStroke>(kNetGlyphMaxStrokes + 1, dot), {} }));
+    EXPECT_FALSE(reads({ { over }, {} }));
+    EXPECT_FALSE(reads({ { lengthy, lengthy, lengthy, dot }, {} })) << "over the total";
+    EXPECT_FALSE(reads({ {}, std::vector<uint8_t>(kNetGlyphMaxPicks + 1, 0) }));
+}
+
+TEST(GlyphWire, PicksAreReadAsTheQuickPickPanelDoes) {
+    MagicPlayerState me;
+    const MsgGlyphCast m{ {}, { Glyph_SignCode("aether"), Glyph_SignCode("mend") } };
+    EXPECT_EQ(Glyph_ReadCast(m, me, 2).problem, "you have not learned that sign");
+    me.aspects["aether"] = kGlyphSigilPoints;
+    const GlyphReading r = Glyph_ReadCast(m, me, 2);
+    EXPECT_TRUE(r.ok) << r.problem;
+    EXPECT_EQ(r.sigil, "aether");
+    EXPECT_EQ(r.verb, "mend");
+    EXPECT_FLOAT_EQ(r.precision, 0.5f);
+    EXPECT_FALSE(Glyph_ReadCast({ {}, { 200 } }, me, 2).ok);
 }
 
 // Empties the global ritual table when a test ends, so Ritual.Declarations still sees it empty.

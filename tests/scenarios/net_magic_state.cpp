@@ -5,7 +5,8 @@
 // 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). bob then drinks
 // a potion and studies the rock at his feet over the wire (#5327): the server applies both, and finds magic for him when he
 // holds a resonant crystal. He takes a transmutation circle's dirt, straining once for what the factory took. At that circle
-// he asks for rituals (#5443): refused away from it, unlearned and without reagents; done once paid for, the weather call once a day. An unchanged
+// he asks for rituals (#5443): refused away from it, unlearned and without reagents; done once paid for, the weather call once a day. Then drawn glyphs, judged by the server:
+// oversized refused, the host's own reading and strain, and forbidden magic on a creature charged to him. An unchanged
 // state (the pool refilling on its own included) is not sent again. bob leaves and joins again: the record brings the same state back with the join.
 #include "scenario.h"
 #include "hostserver.h"
@@ -24,6 +25,12 @@
 #include "ritual.h"
 #include "tome.h"
 #include "weather.h"
+#include "animals.h"
+#include "glyphritual.h"
+#include "glyphui.h"       // kGlyphCircleTier
+#include "playersession.h"
+#include "sealrecognizer.h"
+#include <random>
 #include <raymath.h>
 #include <algorithm>
 #include <string>
@@ -49,6 +56,7 @@ struct State {
     bool fed = false;
     int rituals = 0, ask = 0;
     float ritualStrain = 0.0f;
+    MsgGlyphCast glyph;
     bool skip = false, left = false;
 } S;
 float Strain(uint32_t session) {
@@ -66,6 +74,7 @@ bool RitualAnswer(ScenarioCtx& c) {
     return false;
 }
 void AskRitual(const char* id) { NetClient_Ritual(S.bob, id); S.t0 = 0.0; } // (asked as a step ends: the next step's clock starts at 0)
+void AskGlyph(const MsgGlyphCast& m) { NetClient_CastGlyph(S.bob, m); S.t0 = 0.0; }
 bool Said(const char* part) { return !S.bob.lastRitual.done && S.bob.lastRitual.text.find(part) != std::string::npos; }
 int Studied(const NetClient& n) { const auto it = n.magic.studied.find("node:storm"); return it == n.magic.studied.end() ? 0 : it->second; }
 }
@@ -265,6 +274,66 @@ SCENARIO("net/magic-state") {
         c.check("refused as already done today", Said("already done today"));
         c.eq("and costs nothing", Host_ItemCount(S.bob.welcome.session, "essence_air"), 8);
         Weather_CallRitual(-1, 0.0f);
+        // (#5443) Now glyphs: one past the bounds first.
+        MsgGlyphCast bad;
+        bad.strokes.assign(kNetGlyphMaxStrokes + 1, NetGlyphStroke(1));
+        AskGlyph(bad);
+        return true;
+    });
+    s.step("an oversized glyph is refused, not a disconnect", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        if (!RitualAnswer(c)) return false;
+        c.check("refused as unreadable", Said("cannot be read") && S.bob.lastGlyph.glyph);
+        c.check("bob is still joined", Joined(S.bob));
+        std::mt19937 rng(42);
+        S.glyph.strokes = Glyph_Quantise(SynthesizeSeal("aether", "mend", {}, 0, 0.05f, { 200.0f, 200.0f }, 168.0f, rng));
+        AskGlyph(S.glyph);
+        c.check("a second cast waits for the first's answer", !NetClient_CastGlyph(S.bob, S.glyph));
+        return true;
+    });
+    s.step("a drawn glyph without its reagents is refused", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        if (!RitualAnswer(c)) return false;
+        c.check("refused for the reagents, naming the rite", Said("Purification: missing essence_"));
+        const uint32_t id = S.bob.welcome.session;
+        for (const char* item : { "essence_aether", "essence_life", "essence_rot" }) c.check("the host gave bob essence", Host_TestGive(id, item, 16));
+        S.ritualStrain = Strain(id);
+        AskGlyph(S.glyph);
+        return true;
+    });
+    s.step("bob's drawn glyph is judged as the host's own would be", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        if (!RitualAnswer(c)) return false;
+        const uint32_t id = S.bob.welcome.session;
+        c.check("done", S.bob.lastGlyph.done && S.bob.lastGlyph.id == "purification");
+        c.eq("8 aether essence left of 16 on the server", Host_ItemCount(id, "essence_aether"), 8);
+        GlyphRitual host; // what this process reads in the same points, as its own window does
+        std::string why;
+        c.check("the host reads the drawing", BindRitual(ReadGlyphWire(S.glyph.strokes, kGlyphCircleTier), kGlyphCircleTier, host, why));
+        const float want = host.strain + Ritual_Find("purification")->strain;
+        c.between("the host's strain for that drawing (less a little drain)", Strain(id) - S.ritualStrain, want - 3.0, want + 0.01);
+        c.check("an empty circle is not forbidden", Host_TestMagicText(id).find("magic_taint") == std::string::npos);
+        const Planetoid* b = Planetoid::findNet(S.bodyNet);
+        Plot* plot = nullptr;
+        for (const auto& p : b->plots->plots) if (p && p->id == S.plotId) plot = p.get();
+        if (!c.check("the circle's plot again", plot != nullptr)) return true;
+        const Int3 o = plot->parts[S.circle].origin;
+        DVec3 centre;
+        c.check("the circle's centre", !Ritual_NearSite(*b->plots, DVec3(plot->toBody({ o.x * kCellSize, o.y * kCellSize, o.z * kCellSize })), &centre).empty());
+        c.check("a creature stands in the circle", Animals_Spawn(c.world, *b, "thornback", centre.toFloat(), 1, false, 0.01f) == 1);
+        AskGlyph(S.glyph);
+        return true;
+    });
+    s.step("a glyph on a living creature taints the caster, not the host", 15.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        if (!RitualAnswer(c)) return false;
+        c.check("done, and it says so", S.bob.lastGlyph.done && S.bob.lastGlyph.text.find("living flesh") != std::string::npos);
+        c.check("bob is tainted", Host_TestMagicText(S.bob.welcome.session).find("magic_taint") != std::string::npos);
+        c.check("the host is not", LocalSession().magic.forbidden.taint == 0.0f);
         NetClient_Disconnect(S.bob);
         S.left = true; S.t0 = 0.0; // (the next step's clock starts at 0)
         return true;
