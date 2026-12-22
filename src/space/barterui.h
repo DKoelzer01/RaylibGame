@@ -6,6 +6,14 @@
 void BarterUI_Draw();   // draws the panel while Caravan_BarterOpen(); closes the barter when the visit ends
 bool BarterUI_Buy(const std::string& item, int qty);    // the player pays buyCopper per unit and gets the item
 bool BarterUI_Sell(const std::string& item, int qty);   // the player gives the item and gets buyCopper / 2 per unit
+// The same deal on any inventory and ledger (the host runs a joined player's through it, #3781); `why` gets the refusal or "".
+class Inventory;
+bool BarterUI_Apply(Inventory& inv, int64_t& copper, const std::string& item, int qty, bool playerBuys, std::string* why);
+// (#3781) Joined as a client the buttons go to the host: the host's CaravanState is the visit the panel shows (Caravan_*),
+// a click is a BarterRequest, and the BarterResult it answers with sets the reason line and the copper shown.
+struct NetClient;
+bool BarterUI_Request(NetClient& c, const std::string& item, int qty, bool playerBuys);   // false if `c` is not joined (nothing sent)
+void BarterUI_Poll(NetClient& c);               // takes the host's answers off c.barters
 int64_t BarterUI_Copper();
 const std::string& BarterUI_LastReason();   // "" after a success or before any
 void BarterUI_ResetForTests();

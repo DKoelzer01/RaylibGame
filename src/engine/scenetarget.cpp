@@ -678,8 +678,7 @@ void main() {
     bool ClipControlSupported() { return GL_Caps().clipControl; } // 4.5 or ARB_clip_control (glcaps, #286)
 
     // (#3383) RAYLIBGAME_RENDER_SCALE wins over the setting; "50" and "0.5" both mean half (a value over 1 is a percent).
-    float EffectiveScale() {
-        if (!S.upProgRs) return 1.0f; // the upscale shader failed: no scaling
+    float RequestedScale() {
         static const float env = [] {
             const char* v = getenv("RAYLIBGAME_RENDER_SCALE");
             if (!v || !v[0]) return 0.0f;
@@ -688,6 +687,7 @@ void main() {
         }();
         return std::clamp(env > 0.0f ? env : S.scale, 0.25f, 1.0f);
     }
+    float EffectiveScale() { return S.upProgRs ? RequestedScale() : 1.0f; } // the upscale shader failed: no scaling
     // The scene's size for an output of ow x oh. 1: the output's own size, untouched.
     void ScaledSize(int ow, int oh, int& w, int& h) {
         const float sc = EffectiveScale();
@@ -954,6 +954,7 @@ void SceneTarget_End() {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, S.fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, S.resolveFbo);
     glBlitFramebuffer(0, 0, S.w, S.h, 0, 0, S.w, S.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    GpuTimer_Mark("post:resolve-colour"); // (#4879) the depth resolve is timed apart, as "post:resolve"
     const bool contactOn = S.depthFbo && S.contact && S.contactStrength > 0.0f; // (#1859 L7: RAYLIBGAME_CONTACT_SHADOWS=0 turns them off)
     const bool hizOn = S.depthFbo && S.hizTex && S.hizPending;
     const bool ssaoOn = S.depthFbo && S.ssao && S.hdr && S.ssaoStrength > 0.0f; // #933
@@ -966,7 +967,7 @@ void SceneTarget_End() {
         glBlitFramebuffer(0, 0, S.w, S.h, 0, 0, S.w, S.h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    GpuTimer_Mark("post:resolve"); // (#4879) colour + depth resolve
+    GpuTimer_Mark("post:resolve"); // (#4879) depth resolve (no depth wanted: near zero)
     if (hizOn) { // #134: the pyramid for next frame's terrain cull, and the view-projection this depth was drawn with
         glUseProgram(S.hizProg);
         GLint locFrom, locSrc, locDst;
@@ -1134,6 +1135,7 @@ void SceneTarget_End() {
             glUniform1i(glGetUniformLocation(S.upProgRs, "bicubic"), bilinear || !scaled ? 0 : 1); // (#3430: TAA at 100 %: the texels line up, one tap)
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        GpuTimer_Mark("post:upscale"); // (#4879) FXAA or the upscale to the window
     }
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -1186,6 +1188,22 @@ void SceneTarget_SetAntiAliasing(int samples, bool fxaa, bool taa) {
 void SceneTarget_ForceAntiAliasing(int samples, bool fxaa, bool taa) { S.aaForced = false; SceneTarget_SetAntiAliasing(samples, fxaa, taa); S.aaForced = true; }
 int SceneTarget_Samples() { return S.samples > 1 ? S.samples : 0; }
 bool SceneTarget_Fxaa() { return S.fxaa; }
+// (#5170) Also before the target exists (the first draw makes it): then what Init will take. Needs the GL context.
+void SceneTarget_InEffect(int& samples, bool& fxaa, bool& taa, float& scale, int& tonemap) {
+    samples = S.samples;
+    if (!S.tried) {
+        GLint window = 0; glGetIntegerv(GL_SAMPLES, &window);
+        samples = S.aaSamples >= 0 ? S.aaSamples : window;
+        if (const char* e = getenv("RAYLIBGAME_MSAA_SAMPLES")) samples = atoi(e);
+        GLint maxS = 0; glGetIntegerv(GL_MAX_SAMPLES, &maxS);
+        samples = std::clamp(samples, 0, std::max(1, (int)maxS));
+    }
+    if (samples <= 1 || S.taaMode) samples = 0;
+    fxaa = S.fxaa; taa = S.taaMode;
+    scale = S.tried ? EffectiveScale() : RequestedScale();
+    const char* t = S.tried ? nullptr : getenv("RAYLIBGAME_TONEMAP"); // Init reads it
+    tonemap = t ? TonemapModeFromName(t) : S.tonemap;
+}
 
 // (#3383) Render scale. The target follows at the next Begin (its size no longer matches). --render-scale makes later Set
 // calls no-ops (benches, captures); RAYLIBGAME_RENDER_SCALE wins over both (EffectiveScale).

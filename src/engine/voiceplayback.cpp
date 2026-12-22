@@ -116,6 +116,7 @@ void VoicePlayback_PushPacket(int playerId, unsigned int seq, const unsigned cha
 void VoicePlayback_Update(float dt, const DVec3& listener, VoicePosFn getPos) {
     g_voiceSource.Update(dt, listener, getPos);
 }
+void VoicePlayback_ResetPlayer(int playerId) { g_voiceSource.ResetPlayer(playerId); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3134 part 2a): the jitter buffer sorts, drops and underruns; the gain curve is monotone ----
@@ -303,7 +304,22 @@ TEST(VoicePlaybackSource, RestartedStreamIsAccepted) {
     EXPECT_FLOAT_EQ(1.0f, g_sink.first); // delivered, not dropped
 }
 
+TEST(VoicePlaybackSourceHeader, DeclaresPlaybackSource) {
+    EXPECT_EQ(8, kVoiceMaxPlayers);
+    EXPECT_FLOAT_EQ(0.02f, kVoiceFrameSeconds);
+    VoicePlaybackSource src;
+    EXPECT_NE(nullptr, (const void*)&src);
+}
+
+// The shared source outlives each test: empty it so results do not depend on test order.
+void ResetShared() {
+    for (int id = 0; id < kVoiceMaxPlayers; ++id) VoicePlayback_ResetPlayer(id);
+    VoicePlayback_SetDecoder(nullptr);
+    VoicePlayback_SetSink(nullptr);
+}
+
 TEST(VoicePlaybackSource, FreeApiUsesSharedSource) {
+    ResetShared();
     g_sink = SinkRec{};
     VoicePlayback_SetDecoder(FakeDecode);
     VoicePlayback_SetSink(FakeSink);
@@ -312,6 +328,7 @@ TEST(VoicePlaybackSource, FreeApiUsesSharedSource) {
     VoicePlayback_Update(kVoiceFrameSeconds, DVec3{}, FakePos);
     EXPECT_EQ(1, g_sink.count);
     EXPECT_EQ(2, g_sink.playerId);
+    ResetShared();
 }
 
 } // namespace

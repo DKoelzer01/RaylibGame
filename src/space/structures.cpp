@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -77,6 +78,7 @@ std::vector<std::string> planTexts[2]; // (#3159) .sp plan texts by kind: 0 ruin
 // Sites: one per 512 m tile at most (#164). Near the start (design 2026-11-17): none within kSpawnKeepOut, and two
 // guaranteed sites - a camp and a ruin - between kRingNear and kRingFar (the "ring" sites, tiles kRingTile + 0/1).
 constexpr float kTile = 512.0f, kBuildRange = 250.0f, kLootRange = 60.0f, kSiteOdds = 0.35f;
+constexpr float kFragmentUnderRange = 1000.0f; // m: the underground scan of a fragment read stops here (about 8^3 cells of 256 m; a wider one hitched the main thread)
 constexpr float kSpawnKeepOut = 150.0f, kRingNear = 300.0f, kRingFar = 800.0f, kFoundRange = 60.0f;
 constexpr float kWaterMargin = 8.0f, kMaxRise = 2.5f; // m: clear of water this far round the footprint; rise over it
 constexpr uint64_t kRingTile = 7ull << 48;             // past the six cube faces
@@ -97,6 +99,7 @@ std::unordered_map<std::string, std::unordered_map<uint64_t, UndergroundSite>> u
 struct BuiltSite { std::string body; uint64_t tile = 0; Vector3 dir{}; std::string name, kind; bool found = false; };
 std::vector<BuiltSite> builtSites;
 std::unordered_map<std::string, std::unordered_set<uint64_t>> foundTiles; // body name -> tiles whose site was found (saved)
+std::unordered_map<std::string, std::unordered_set<uint64_t>> underFound; // (#1692) body name -> UnderKey cells whose underground site a fragment revealed (saved: under_found)
 std::set<std::string> foundKinds; // kinds of site found (saved): the Help tab lists only these with "Discovered only"
 struct PendingLoot { std::string body; uint32_t plot; int part; std::string table; uint32_t seed; };
 std::vector<PendingLoot> pending;
@@ -568,7 +571,6 @@ Site RiftEnd(const PlanetField& pf, Vector3 start, int k, const std::string& bod
 // (#3822 slice 1) The precursor ruin sites of one body, from the seed: at most `count` sites, each of a set whose kind
 // is "ruin", on dry ground fitting its footprint, at least kPrecursorApart apart and at least kSpawnKeepOut from
 // `start`. Pure: a function of the terrain seed and the start (like RiftPairFor), no cache, no save, no scene.
-// Nothing calls it yet.
 std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int count) {
     std::vector<Site> out;
     if (count <= 0 || sets.empty()) return out;
@@ -594,14 +596,26 @@ std::vector<Site> PrecursorRuinSites(const PlanetField& pf, Vector3 start, int c
     }
     return out;
 }
+std::mutex precursorCacheMutex; // (#3822) guards precursorCache
+std::map<std::string, std::vector<Site>> precursorCache; // (#3822) body, seed, caveEpoch (the field and its land: radius, gen params), count, start -> list; cleared by Structures_Reset
+// (#3822) PrecursorRuinSites, computed once per field and land; returns a copy.
+std::vector<Site> PrecursorSitesCached(const PlanetField& pf, Vector3 start, int count, const std::string& body) {
+    std::string key = body + ":" + std::to_string((uint64_t)pf.terrainSeed()) + ":" + std::to_string(pf.caveEpoch) + ":" + std::to_string(count) + ":";
+    key.append(reinterpret_cast<const char*>(&start), sizeof start);
+    std::lock_guard<std::mutex> lock(precursorCacheMutex);
+    const auto it = precursorCache.find(key);
+    if (it != precursorCache.end()) return it->second;
+    return precursorCache.emplace(key, PrecursorRuinSites(pf, start, count)).first->second;
+}
 // The tile's site (if it has one): a set the biome there allows, chosen by weight, on a spot in the tile's middle 60%
 // that suits its footprint (up to kSpotTries spots). Nothing within kSpawnKeepOut of the start or of a ring site.
 // Ring tiles (kRingTile + k) are the ring sites.
 Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radius, Vector3 start, const std::string& body) {
     if (tile >= kPrecursorTile) { // (#3822) precursor ruin sites: the k-th of the body's seed-pure list
         const int k = (int)(tile - kPrecursorTile);
-        if (k >= PrecursorCount(body)) return Site{};
-        const std::vector<Site> list = PrecursorRuinSites(pf, start, PrecursorCount(body));
+        const int n = PrecursorCount(body);
+        if (k >= n) return Site{};
+        const std::vector<Site> list = PrecursorSitesCached(pf, start, n, body);
         return k < (int)list.size() ? list[k] : Site{};
     }
     if (tile >= kRingTile) return RingSite(pf, start, (int)(tile - kRingTile));
@@ -639,6 +653,7 @@ struct BuildJob {
 };
 std::vector<BuildJob> jobs;
 int lastPlaced = 0; // parts the last RunJob placed (all of them, for a forced build)
+int foundationPasses = 0; // counts RunJob's foundation dispatches, for the tests
 // async (#1791): terrain folds on a worker and is swapped in a later frame - the site's cuts first (150-420 ms on the main
 // thread), the parts waiting for them as before; then each frame's parts' foundations in one fold (one at a time they were
 // up to 40 ms each). Otherwise (a save, a forced test build) everything is done now, a fold in flight included.
@@ -677,9 +692,9 @@ bool RunJob(Planetoid& body, BuildJob& job, double budgetMs, bool async = false)
         if (spent() > budgetMs) break;
     }
     if (async) BuildTool_TakeFoundationBatch(job.foundations);
-    if (!job.foundations.empty()) {
-        if (!async) { ApplyTerrainEdits(body, job.foundations.data(), job.foundations.size(), EditCause::Structure); job.foundations.clear(); }
-        else if (!job.fold) { job.fold = FoldTerrainEditsAsync(body, std::move(job.foundations), EditCause::Structure); job.foundations.clear(); }
+    if (!job.foundations.empty() && job.next >= job.parts.size()) { // (#3319) one pass, once every part is down
+        if (!async) { ApplyTerrainEdits(body, job.foundations.data(), job.foundations.size(), EditCause::Structure); ++foundationPasses; job.foundations.clear(); }
+        else if (!job.fold) { job.fold = FoldTerrainEditsAsync(body, std::move(job.foundations), EditCause::Structure); ++foundationPasses; job.foundations.clear(); }
     }
     return job.next >= job.parts.size() && !job.fold && job.foundations.empty();
 }
@@ -1184,14 +1199,14 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
                 ? planTexts[k][site.plan] : StructPlan_RuleWrite(brief, site.seed);
             built = StructPlan_Build(text, brief, site.seed, out, issues);
         }
-        if (built) {
+        if (built && !out.parts.empty()) { // (#3244) no parts: the footprint maths below needs one, so fall back
             poolSet = S0;
-            poolSet.decay = 0.0f; // the plan decays with BuildSite's formula (#3159 phase A)
+            poolSet.decay = 0.0f; // BuildSite's decay step removes nothing: a plan's decay is applied inside StructPlan_Build (#3159)
             poolSet.parts = std::move(out.parts);
             for (const auto& t : out.loots) poolSet.loots.push_back({ { t.second.x, t.second.y, t.second.z }, t.first });
             poolSet.size = out.size;
             poolSet.bury = out.bury;
-            poolSet.yOffset = 0; // the build already normalised parts to a 0 corner (structplan_detail.cpp:380-391)
+            poolSet.yOffset = 0; // StructPlan_BuildDetail's Normalise step already put the parts at a 0 corner
             poolSet.guards.clear();
             poolSet.mounds = out.mounds;
             for (const auto& g : out.guards) poolSet.guards.push_back({ g.first, g.second });
@@ -1412,6 +1427,24 @@ void FillLoot(Planetoid& body, const PendingLoot& L) {
     }
 }
 
+// (#3480) The pending loot of every chest on this body within kLootRange of `at` (body-local) is filled and left;
+// the rest stays queued. Called for the local player and, on the authority, for every interest centre.
+void FillNear(Planetoid& body, const Vector3& at) {
+    for (size_t i = 0; i < pending.size();) {
+        const PendingLoot& L = pending[i];
+        Plot* pl = nullptr;
+        if (L.body == body.name && body.plots) for (auto& p : body.plots->plots) if (p->id == L.plot) { pl = p.get(); break; }
+        if (!pl || L.part < 0 || L.part >= (int)pl->parts.size() || pl->parts[L.part].type != PartType::Chest) {
+            if (L.body == body.name) { pending.erase(pending.begin() + i); continue; } // broken before it was filled
+            ++i; continue;
+        }
+        const Int3 o = pl->parts[L.part].origin;
+        if (Vector3Distance(pl->toBody({ (o.x + 1) * kCellSize, (o.y + 1) * kCellSize, (o.z + 1) * kCellSize }), at) > kLootRange) { ++i; continue; }
+        FillLoot(body, L);
+        pending.erase(pending.begin() + i);
+    }
+}
+
 } // namespace
 
 // Bench (#3244 E8): the cost of placing a big building - a synthetic site near the spawn, through the real site path.
@@ -1494,7 +1527,7 @@ bool Structures_BreakLoot(Planetoid& body, uint32_t plotId, int part, const Part
 
 int Structures_SetCount() { Ensure(); return (int)sets.size(); }
 
-void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; }
+void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); jobs.clear(); lastCheck = -10.0; std::lock_guard<std::mutex> lock(precursorCacheMutex); precursorCache.clear(); }
 
 namespace {
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
@@ -1539,7 +1572,7 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
 // ground's axes (a client derives them from the plot's origin), so the chest and torches stand turned to the walls.
 // Native sites are a later step: they are left unbuilt. All sizes are GUESSES. RAYLIBGAME_MINESHAFTS=0 turns them off.
 bool MinesOn() { static const bool on = !(getenv("RAYLIBGAME_MINESHAFTS") && atoi(getenv("RAYLIBGAME_MINESHAFTS")) == 0); return on; }
-constexpr uint64_t kUnderTile = 1ull << 63; // builtTiles keys of underground cells (surface tiles stay under 8 << 48)
+constexpr uint64_t kUnderTile = 1ull << 63; // builtTiles keys of underground cells (surface tiles stay below kPrecursorTile, 8 << 48)
 uint64_t UnderKey(int cx, int cy, int cz) {
     return kUnderTile | ((uint64_t)(cx + (1 << 19)) << 40) | ((uint64_t)(cy + (1 << 19)) << 20) | (uint64_t)(cz + (1 << 19));
 }
@@ -1702,24 +1735,12 @@ void Structures_Update(Scene& world) {
     if (Net_IsAuthority()) {
         if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); BuildUnderground(*body, me); }
         for (const InterestCentre& ic : gInterestCentres)
-            if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); }
+            if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); FillNear(*b, ic.local); } // (#3480) loot round every player, not only the local one
     }
     if (!onFoot) return;
     { PROFILE_SCOPE("st: DiscoverNear"); DiscoverNear(world, *body, me); }
     // Chests near the player get their loot (the factory knows the chest by now: it was built at least a second ago).
-    for (size_t i = 0; i < pending.size();) {
-        const PendingLoot& L = pending[i];
-        Plot* pl = nullptr;
-        if (L.body == body->name && body->plots) for (auto& p : body->plots->plots) if (p->id == L.plot) { pl = p.get(); break; }
-        if (!pl || L.part < 0 || L.part >= (int)pl->parts.size() || pl->parts[L.part].type != PartType::Chest) {
-            if (L.body == body->name) { pending.erase(pending.begin() + i); continue; } // broken before it was filled
-            ++i; continue;
-        }
-        const Int3 o = pl->parts[L.part].origin;
-        if (Vector3Distance(pl->toBody({ (o.x + 1) * kCellSize, (o.y + 1) * kCellSize, (o.z + 1) * kCellSize }), me) > kLootRange) { ++i; continue; }
-        FillLoot(*body, L);
-        pending.erase(pending.begin() + i);
-    }
+    FillNear(*body, me);
 }
 
 void Structures_Save(FILE* f) {
@@ -1743,6 +1764,12 @@ void Structures_Save(FILE* f) {
         for (uint64_t k : kv.second) fprintf(f, " %llu", (unsigned long long)k);
         fprintf(f, "\n");
     }
+    for (const auto& kv : underFound) { // (#1692) "under_found <body> <n> <cell key>..."; old saves have none
+        if (kv.second.empty()) continue;
+        fprintf(f, "under_found %s %zu", kv.first.c_str(), kv.second.size());
+        for (uint64_t k : kv.second) fprintf(f, " %llu", (unsigned long long)k);
+        fprintf(f, "\n");
+    }
 }
 
 bool Structures_LoadLine(const char* tok, FILE* f) {
@@ -1750,7 +1777,7 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
         char name[128]; size_t n = 0;
         if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
         auto& s = builtTiles[name];
-        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) != 1) break; s.insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_site") == 0) {
@@ -1763,7 +1790,7 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
     }
     if (strcmp(tok, "structure_kinds") == 0) {
         size_t n = 0; char k[32];
-        if (fscanf(f, " %zu", &n) == 1) for (size_t i = 0; i < n; ++i) if (fscanf(f, " %31s", k) == 1) foundKinds.insert(k);
+        if (fscanf(f, " %zu", &n) == 1) for (size_t i = 0; i < n; ++i) { if (fscanf(f, " %31s", k) != 1) break; foundKinds.insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_rifts") == 0) { // (#3859) "structure_rifts <body> <n> <k>..."; the slice-1 form "<n> <k>..." (never shipped) loads as body ""
@@ -1774,14 +1801,22 @@ bool Structures_LoadLine(const char* tok, FILE* f) {
         for (int i = 0; first[i]; ++i) if (!isdigit((unsigned char)first[i])) { allDigits = false; break; }
         if (allDigits) { n = (size_t)strtoull(first, nullptr, 10); body = ""; }
         else { body = first; if (fscanf(f, " %zu", &n) != 1) return true; }
-        for (size_t i = 0; i < n; ++i) { int k = -1; if (fscanf(f, " %d", &k) == 1 && (k == 0 || k == 1)) repairedEnds[body].insert(k); }
+        for (size_t i = 0; i < n; ++i) { int k = -1; if (fscanf(f, " %d", &k) != 1) break; if (k == 0 || k == 1) repairedEnds[body].insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_found") == 0) {
         char name[128]; size_t n = 0;
         if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
         auto& s = foundTiles[name];
-        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) == 1) s.insert(k); }
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) != 1) break; s.insert(k); }
+        return true;
+    }
+    if (strcmp(tok, "under_found") == 0) {
+        char name[128]; size_t n = 0;
+        if (fscanf(f, " %127s %zu", name, &n) != 2) return true;
+        auto& s = underFound[name];
+        if (n > 100000) return true; // not a sane count: a corrupt line must not spin the load
+        for (size_t i = 0; i < n; ++i) { unsigned long long k; if (fscanf(f, " %llu", &k) != 1) break; s.insert(k); }
         return true;
     }
     if (strcmp(tok, "structure_break") == 0) { // (#1641 slice 2c) a prop that breaks open
@@ -1867,6 +1902,24 @@ bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std:
         const Vector3 p = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
         const float d = Vector3Distance(p, local);
         if (d < best) { best = d; hit = true; bestTile = t; bestDir = s.dir; bestSet = s.set; }
+    }
+    // (#1692 slice 2) The nearest undiscovered underground site: it wins when closer than the surface site, or when none is in range.
+    std::vector<UndergroundSite> under;
+    UndergroundSites_Near(*pf, local, std::min(best, kFragmentUnderRange), under); // only those closer than the surface best, and within the capped scan
+    const UndergroundSite* bestUnder = nullptr; float underD = best;
+    const auto foundIt = underFound.find(body.name);
+    for (const UndergroundSite& u : under) {
+        if (foundIt != underFound.end() && foundIt->second.count(UnderKey(u.cx, u.cy, u.cz))) continue;
+        const float d = Vector3Distance(u.centre, local);
+        if (d < underD) { underD = d; bestUnder = &u; }
+    }
+    if (bestUnder) {
+        underFound[body.name].insert(UnderKey(bestUnder->cx, bestUnder->cy, bestUnder->cz));
+        const char* name = bestUnder->era == UndergroundEra::Colony ? "Underground mine" : "Underground ruin";
+        Nav_AddWaypoint(body.name, Vector3Normalize(bestUnder->centre), name, false);
+        GameUI_Toast(TextFormat("Found: %s (marked on the map and compass)", name));
+        set = name;
+        return true;
     }
     if (!hit) return false;
     Discover(body, bestTile, bestDir, sets[bestSet].name, sets[bestSet].kind);
@@ -2644,6 +2697,7 @@ bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, M
 int Structures_SitesBuilt() { return sitesBuilt; }
 int Structures_JobsPending() { return (int)jobs.size(); }
 double Structures_LastUpdateMs() { return lastUpdateMs; }
+int Structures_FoundationFoldDispatches() { return foundationPasses; } // (#3319) tests
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
@@ -2688,6 +2742,29 @@ TEST(StructurePlans, ForcedBuiltNullByDefault) {
     // (#3244 E15) The gallery hook is off for every normal build: without the gallery nothing forces a prebuilt
     // SpBuilt into BuildSite.
     EXPECT_EQ(forcedBuilt, nullptr);
+}
+
+TEST(Structures, EmptyPoolBuildFallsBackToTheLiteralSet) { // (#3244)
+    Ensure();
+    Planetoid body("emptyfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const size_t realSets = sets.size();
+    Set pool; pool.name = "Empty pool"; pool.kind = "emptytest"; pool.pool = "ruin";
+    Set literal; literal.name = "Literal"; literal.kind = "emptytest"; literal.parts = { Part{ PartType::Block, { 0, 0, 0 }, 0, 0 } };
+    sets.push_back(pool);
+    sets.push_back(literal);
+    Site site; site.any = true; site.set = (int)realSets; site.plan = -2; site.seed = 7u;
+    site.dir = pf->findSpawnDir(7u);
+    const SpBuilt empty;
+    Structures_Reset();
+    forcedBuilt = &empty;
+    const int placed = BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, kRingTile + 900, site, true);
+    forcedBuilt = nullptr;
+    EXPECT_EQ(placed, 1) << lastSkip;
+    Structures_Reset();
+    sets.resize(realSets);
 }
 
 TEST(StructuresSite, InteriorRects) {
@@ -2908,8 +2985,13 @@ TEST(Structures, FragmentRevealsNearestUndiscoveredSite) {
     const Vector3 local = Vector3Scale(start, pf->radius); // the spawn point
     std::string set1, set2, set3;
     const std::unordered_set<uint64_t> foundBefore = foundTiles["fragmenttest"];
+    { // (#1692 slice 2) this test is the surface reveal: mark every underground site the capped scan sees as found
+        std::vector<UndergroundSite> under;
+        UndergroundSites_Near(*pf, local, kFragmentUnderRange, under);
+        for (const UndergroundSite& u : under) underFound["fragmenttest"].insert(UnderKey(u.cx, u.cy, u.cz));
+    }
     ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set1));
-    EXPECT_EQ(foundTiles["fragmenttest"].size(), 1u);
+    ASSERT_EQ(foundTiles["fragmenttest"].size(), 1u);
     { // (#1692) nearest-ness by independent brute-force scan
         const Vector3 up = Vector3Normalize(local);
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
@@ -2941,6 +3023,112 @@ TEST(Structures, FragmentRevealsNearestUndiscoveredSite) {
     ASSERT_TRUE(Structures_RevealFragment(body, local, 3000.0f, set3));
     EXPECT_EQ(set3, set1); // deterministic
     foundTiles["fragmenttest"].clear(); // leave no mark for later tests
+    underFound["fragmenttest"].clear();
+}
+
+// (#1692 slice 2) A fragment also reveals the nearest undiscovered underground site when it is nearer than the surface
+// site (or no surface site is in range); the found cells survive the save token under_found, and a read with every
+// nearby underground site found is the surface reveal again.
+TEST(Structures, FragmentRevealsUndergroundSites) {
+    Ensure();
+    Planetoid body("undertest", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    Structures_Reset();
+    const Vector3 spawn = Vector3Scale(pf->findSpawnDir(7u), pf->radius);
+    std::vector<UndergroundSite> near;
+    UndergroundSites_Near(*pf, spawn, kFragmentUnderRange, near);
+    ASSERT_GE(near.size(), 2u) << "precondition: seed 7 has at least 2 underground sites within kFragmentUnderRange of the spawn; if the generator changed, pick another seed here";
+    // Standing at a site's centre, that site is the nearest thing in range: it is revealed, and only it.
+    const UndergroundSite& a = near[0];
+    std::string set;
+    ASSERT_TRUE(Structures_RevealFragment(body, a.centre, kFragmentUnderRange, set));
+    EXPECT_EQ(underFound["undertest"].size(), 1u);
+    EXPECT_EQ(underFound["undertest"].count(UnderKey(a.cx, a.cy, a.cz)), 1u);
+    EXPECT_TRUE(set == "Underground mine" || set == "Underground ruin");
+    EXPECT_TRUE(foundTiles["undertest"].empty());
+    // A re-read points at the next undiscovered one, the nearest of the rest.
+    uint64_t nextKey = 0; float nextD = kFragmentUnderRange;
+    std::vector<UndergroundSite> aroundA;
+    UndergroundSites_Near(*pf, a.centre, kFragmentUnderRange, aroundA); // the reveal's own candidates (round a, not round the spawn)
+    for (const UndergroundSite& u : aroundA) {
+        if (UnderKey(u.cx, u.cy, u.cz) == UnderKey(a.cx, a.cy, a.cz)) continue;
+        const float d = Vector3Distance(u.centre, a.centre);
+        if (d < nextD) { nextD = d; nextKey = UnderKey(u.cx, u.cy, u.cz); }
+    }
+    std::string set2;
+    ASSERT_TRUE(Structures_RevealFragment(body, a.centre, kFragmentUnderRange, set2));
+    EXPECT_EQ(underFound["undertest"].size() + foundTiles["undertest"].size(), 2u);
+    ASSERT_LT(nextD, kFragmentUnderRange) << "precondition: a second underground site within range of the first";
+    // The second read is the nearer of that site and any surface site; when it is the underground one it is the nearest.
+    if (underFound["undertest"].size() == 2u) EXPECT_EQ(underFound["undertest"].count(nextKey), 1u);
+    // Round-trip through the save: old saves have no token (the empty set), a new one restores the ids.
+    FILE* f = tmpfile();
+    ASSERT_TRUE(f != nullptr);
+    Structures_Save(f);
+    fflush(f);
+    rewind(f);
+    const std::unordered_set<uint64_t> saved = underFound["undertest"];
+    Structures_Reset();
+    EXPECT_TRUE(underFound.empty());
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) Structures_LoadLine(tok, f);
+    fclose(f);
+    EXPECT_EQ(underFound["undertest"], saved);
+    FILE* old = tmpfile();
+    ASSERT_TRUE(old != nullptr);
+    fprintf(old, "structure_found undertest 0\n");
+    fflush(old); rewind(old);
+    Structures_Reset();
+    while (fscanf(old, " %63s", tok) == 1) Structures_LoadLine(tok, old);
+    fclose(old);
+    EXPECT_TRUE(underFound.empty()) << "an old save loads with no underground sites found";
+    // Every underground site in range found: the read is the surface behaviour (or false), never an underground site.
+    for (const UndergroundSite& u : near) underFound["undertest"].insert(UnderKey(u.cx, u.cy, u.cz));
+    const size_t underBefore = underFound["undertest"].size();
+    std::vector<UndergroundSite> all;
+    UndergroundSites_Near(*pf, spawn, kFragmentUnderRange, all);
+    for (const UndergroundSite& u : all) underFound["undertest"].insert(UnderKey(u.cx, u.cy, u.cz));
+    const size_t allBefore = underFound["undertest"].size();
+    std::string set3;
+    Structures_RevealFragment(body, spawn, kFragmentUnderRange, set3);
+    EXPECT_EQ(underFound["undertest"].size(), allBefore) << "no underground site was newly revealed";
+    EXPECT_GE(allBefore, underBefore);
+    EXPECT_NE(set3, "Underground mine");
+    EXPECT_NE(set3, "Underground ruin");
+    // A truncated under_found line and a huge count return promptly and leave the set consistent.
+    Structures_Reset();
+    char tok2[64] = {};
+    FILE* bad = tmpfile();
+    ASSERT_TRUE(bad != nullptr);
+    fprintf(bad, "under_found undertest 5 11 22\nunder_found undertest 18446744073709551615 33\nunder_found other 3\n");
+    fflush(bad); rewind(bad);
+    while (fscanf(bad, " %63s", tok2) == 1) Structures_LoadLine(tok2, bad);
+    fclose(bad);
+    EXPECT_EQ(underFound["undertest"], (std::unordered_set<uint64_t>{ 11u, 22u })) << "the truncated line keeps what it read; the huge count is rejected";
+    EXPECT_TRUE(underFound["other"].empty());
+    Structures_Reset(); // leave no mark for later tests
+}
+
+// (#5166) A corrupt huge count with a truncated list stops at the first failed read instead of spinning the load.
+TEST(Structures, TruncatedCountedLinesLoadPromptly) {
+    Structures_Reset();
+    FILE* f = tmpfile();
+    ASSERT_TRUE(f != nullptr);
+    fputs("structure_tiles cut 18446744073709551615 11\n"
+          "structure_found cut 18446744073709551615 22\n"
+          "structure_rifts cut 18446744073709551615 1\n"
+          "structure_kinds 18446744073709551615 ruin\n", f); // kinds last: any word reads as a kind
+    rewind(f);
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) Structures_LoadLine(tok, f);
+    fclose(f);
+    EXPECT_EQ(builtTiles["cut"], (std::unordered_set<uint64_t>{ 11u }));
+    EXPECT_EQ(foundTiles["cut"], (std::unordered_set<uint64_t>{ 22u }));
+    EXPECT_EQ(repairedEnds["cut"].size(), 1u);
+    EXPECT_EQ(foundKinds.count("ruin"), 1u);
+    Structures_Reset(); // leave no mark for later tests
 }
 
 // (#3859 step 2) The relic pieces parse from their file; the repaired ends survive a save/load
@@ -3212,6 +3400,33 @@ TEST(Structures, PrecursorTilesDispatch) {
     precursorCounts.erase("prec-test");
 }
 
+// (#3822) The cached list equals a fresh one, follows the start, the field and its gen params; Structures_Reset drops it.
+TEST(Structures, PrecursorCacheClearedByReset) {
+    Ensure();
+    Structures_Reset();
+    PlanetField pf(7u, 60000.0f, false), other(7u, 40000.0f, false); // same seed, another radius
+    const Vector3 start = Vector3{ 1, 0, 0 }, start2 = Vector3{ 0, 1, 0 };
+    const auto same = [](const std::vector<Site>& a, const std::vector<Site>& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Site& x, const Site& y) {
+            return x.set == y.set && x.seed == y.seed && Vector3Distance(x.dir, y.dir) == 0.0f;
+        });
+    };
+    const std::vector<Site> first = PrecursorRuinSites(pf, start, 4), second = PrecursorRuinSites(other, start, 4);
+    ASSERT_FALSE(same(first, second));
+    EXPECT_TRUE(same(PrecursorSitesCached(pf, start, 4, "cache-test"), first));
+    EXPECT_TRUE(same(PrecursorSitesCached(pf, start2, 4, "cache-test"), PrecursorRuinSites(pf, start2, 4)));
+    EXPECT_TRUE(same(PrecursorSitesCached(other, start, 4, "cache-test"), second)); // another field: not the first's list
+    WorldGenParams gen;
+    gen.ocean = 0.5f; gen.mountains = 2.0f;
+    pf.setGenParams(gen); // the same field, new land
+    const std::vector<Site> changed = PrecursorRuinSites(pf, start, 4);
+    ASSERT_FALSE(same(first, changed));
+    EXPECT_TRUE(same(PrecursorSitesCached(pf, start, 4, "cache-test"), changed));
+    EXPECT_FALSE(precursorCache.empty());
+    Structures_Reset();
+    EXPECT_TRUE(precursorCache.empty());
+}
+
 TEST(Structures, PrecursorDefaultOffByteIdentical) {
     EXPECT_EQ(PrecursorCount("terra"), 0);
     Ensure();
@@ -3254,5 +3469,20 @@ TEST(Structures, MeteorCraterSetLoads) { // (#164)
     bool gifts = false;
     for (const Loot& L : s.loots) if (L.table == "crater_gifts") gifts = true;
     EXPECT_TRUE(gifts);
+}
+
+TEST(Structures, GeyserSetLoads) { // (#164)
+    Set s;
+    ASSERT_TRUE(LoadSet("resources/structures/geyser.st", s));
+    EXPECT_EQ(s.kind, "wonder");
+    EXPECT_EQ(s.biomes, (std::decay_t<decltype(s.biomes)>{ 8, 9, 10 })); // Taiga, Tundra, Alpine
+    EXPECT_FLOAT_EQ(s.weight, 0.3f);
+    EXPECT_EQ(s.carves.size(), 2u);
+    int rim = 0;
+    for (const Part& p : s.parts) if (p.type == PartType::Block) ++rim;
+    EXPECT_EQ(rim, 20); // a closed 6 x 6 ring of blocks
+    ASSERT_EQ(s.loots.size(), 1u);
+    EXPECT_EQ(s.loots[0].table, "wonder_gifts");
+    EXPECT_EQ(s.yOffset, -8); // the chest at the vent's bottom, 4 m down
 }
 #endif

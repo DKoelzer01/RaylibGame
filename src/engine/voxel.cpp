@@ -834,7 +834,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
         e = { cx, cy, cz, this, p };
         return p;
     }
-    if (!moon && PondUnit(h) < 0.4f) {
+    if (!moon && !StillWater() && PondUnit(h) < 0.4f) { // (#2526 5c): noise ponds retired under the still-water rule; =0 (A/B) keeps them
         const Vector3 c = { (cx + 0.2f + 0.6f * PondUnit(h)) * kPondCell, (cy + 0.2f + 0.6f * PondUnit(h)) * kPondCell, (cz + 0.2f + 0.6f * PondUnit(h)) * kPondCell };
         const float len = Vector3Length(c);
         if (len > 1.0f) {
@@ -988,6 +988,25 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
         // of up to 5 m in the ground before the channel's carve). RAYLIBGAME_RIVER_FREEBOARD=0: off (A/B).
         static const bool noFreeboard = getenv("RAYLIBGAME_RIVER_FREEBOARD") && getenv("RAYLIBGAME_RIVER_FREEBOARD")[0] == '0';
         if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h, uncarved); h += (b - h) * cw; }
+        // (#2526 5c) One rule for every lake's shore, the pond rule's shape: relief/detail cleared inside the water's
+        // cells, the bank closed to kStillFreeboard over the level just outside, faded out by kStillMargin. The level is
+        // the network's and is never changed here (rivers.cpp holds it). RAYLIBGAME_STILL_WATER=0: off (A/B).
+        if (StillWater()) {
+            float lv = 0.0f, lout = 0.0f;
+            if (netAll->lakeAt(dir, lv, lout)) {
+                const float lw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);
+                const float m = (lout <= 0.0f ? 1.0f : 1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
+                if (m > 0.0f) h -= (l.relief * keepR + l.detail * keepD) * m;
+                // The baked ground can stand over the level inside the water's cells (up to 16 m, seed 42): the floor goes down
+                // to just under the level there (a bowl), and the outer margin eases the ground down to the bank.
+                if (lout <= 0.0f) { const float fl = lv - kStillFreeboard; if (h > fl) h += (fl - h) * lw; }
+                else if (lout < kStillMargin) {
+                    const float lo = lv + kStillFreeboard;
+                    if (h < lo) h += (lo - h) * (1.0f - Smoothstep(0.4f * kStillMargin, kStillMargin, lout)) * lw;
+                    else h += (lo - h) * (1.0f - Smoothstep(0.0f, kStillMargin, lout)) * lw;
+                }
+            }
+        }
     }
     else if (const RiverNetwork* net = netAll) {
         // Lakes (rivers.h): the level is held under the land around the basin, so the shore is the
@@ -6140,6 +6159,18 @@ TEST(PondShore, FitFollowsTheGroundAndBoundsTheLevel) {
     }
 }
 
+TEST(PondNoBake, StillWaterGivesNoNoisePonds) {
+    PlanetField::tIgnoreBake = true;
+    PlanetField f(42u, 8000.0f, false);
+    int n = 0;
+    for (int cx = -15; cx <= 15; ++cx)
+        for (int cy = -3; cy <= 3; ++cy)
+            for (int cz = -15; cz <= 15; ++cz)
+                if (f.testPondExists(cx, cy, cz)) ++n;
+    PlanetField::tIgnoreBake = false;
+    EXPECT_EQ(n, 0);
+}
+
 // (#1905) The CPU terrain the same on every platform: the planet (seed 42, the erosion bake left out) sampled at 24 fixed
 // directions (integer lattice points, normalised: no libm in choosing them), its elevation and the density 2 m above, 3 m
 // below and 40 m below the surface, hashed bit for bit against one golden that the Windows (w64devkit) and Linux (GCC) CI legs
@@ -6172,7 +6203,7 @@ TEST(Voxel, TerrainSamplesMatchOneGoldenOnEveryPlatform) {
                bits(expf(-x * 3.0f)), bits(powf(x * 7.0f, 0.45f)), bits(logf(x * 1000.0f)), bits(asinf(x - 0.5f)));
     }
     printf("terrain probe hash %016llx\n", (unsigned long long)h);
-    constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (#4835)
+    constexpr uint64_t kGolden = 16656868793744975483ull; // e72915ea8175667b, Linux GCC (sandbox) (#4835)
     EXPECT_EQ(h, kGolden) << "(#1905) one CI leg only: the platforms' terrain differs (compare the two legs' probe lines); both: a deliberate terrain change, update the constant";
 }
 
@@ -7125,7 +7156,7 @@ TEST(Voxel, CoarseFirstGeneratedWaterStaysWithinOneBlockOfTheExact) {
     }
 }
 
-TEST(Voxel, StoneClassesAreDeterministicAndCellOwned) {
+TEST(Voxel, StoneClassesAreDeterministic) {
     PlanetField::tIgnoreBake = true;
     PlanetField f1(42u, 32000.0f, false);
     PlanetField f2(42u, 32000.0f, false);
@@ -7145,6 +7176,37 @@ TEST(Voxel, StoneClassesAreDeterministicAndCellOwned) {
         EXPECT_EQ(bits(f1.stoneField(p, surf - 10.0f, surf, 1.0f)), bits(-1e9f));
         EXPECT_EQ(bits(f2.stoneField(p, surf + 10.0f, surf, 1.0f)), bits(-1e9f));
         EXPECT_EQ(bits(f2.stoneField(p, surf - 10.0f, surf, 1.0f)), bits(-1e9f));
+    }
+    // (#4835 review) A constructed hit: replay the stone hash to find a cell that owns a stone, the same
+    // scan StoneTermFadesWithFootprintAndStaysNearSurface uses, and check a sample inside that stone is
+    // solid. Cell ownership (a stone is generated only from the cell holding its surface projection)
+    // prunes generation; it is not observable through PlanetField::stoneField: any sample within a
+    // stone's horizontal reach has the owner cell inside its scan box, so an ownership assert needs a
+    // production-code change. Hence the test name.
+    {
+        PlanetField g(7u, 300.0f, false);
+        bool solid = false;
+        for (int cz = -40; cz <= 40 && !solid; ++cz)
+            for (int cy = -40; cy <= 40 && !solid; ++cy)
+                for (int cx = -40; cx <= 40 && !solid; ++cx)
+                    for (int cls = 0; cls < 4 && !solid; ++cls) {
+                        uint32_t hh = PondHash(cx, cy, cz, (uint32_t)(g.radius * 3.0f) ^ kStoneSeed[cls]);
+                        if (PondUnit(hh) >= kStoneOcc[cls]) continue;
+                        const Vector3 c = { (cx + PondUnit(hh)) * kStoneCell[cls], (cy + PondUnit(hh)) * kStoneCell[cls], (cz + PondUnit(hh)) * kStoneCell[cls] };
+                        const float len = Vector3Length(c); if (len < 1.0f) continue;
+                        const Vector3 bdir = Vector3Scale(c, 1.0f / len);
+                        const Vector3 q = Vector3Scale(bdir, g.radius);
+                        if ((int)floorf(q.x / kStoneCell[cls]) != cx || (int)floorf(q.y / kStoneCell[cls]) != cy || (int)floorf(q.z / kStoneCell[cls]) != cz) continue;
+                        const float u = PondUnit(hh);
+                        const float r = kStoneRMin[cls] + (kStoneRMax[cls] - kStoneRMin[cls]) * u * u;
+                        const float lift = r * (0.1f + 0.3f * PondUnit(hh));
+                        const float surface = g.radius + 10.0f;
+                        const float d = surface + lift;
+                        const Vector3 p = Vector3Scale(bdir, surface + lift);
+                        EXPECT_GT(g.stoneField(p, d, surface, 1.0f), -1e9f) << "cls " << cls << " cell " << cx << "," << cy << "," << cz;
+                        solid = true;
+                    }
+        EXPECT_TRUE(solid);
     }
     PlanetField::tIgnoreBake = false;
 }
@@ -7194,7 +7256,7 @@ TEST(Voxel, StoneTermFadesWithFootprintAndStaysNearSurface) {
                         const float lift = r * (0.1f + 0.3f * PondUnit(hh));
                         const float surface = g.radius + 10.0f;
                         const float d = surface + lift;
-                        const Vector3 p = Vector3Scale(bdir, d);
+                        const Vector3 p = Vector3Scale(bdir, surface + lift);
                         const float m = g.stoneField(p, d, surface, 1.0f);
                         EXPECT_GT(m, 0.0f) << "stone cls " << cls << " at " << cx << "," << cy << "," << cz;
                         found = true;

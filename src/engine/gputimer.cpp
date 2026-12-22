@@ -23,6 +23,12 @@ extern "C" {
     extern PfnEndQuery glad_glEndQuery;
     extern PfnGetQueryObjectiv glad_glGetQueryObjectiv;
     extern PfnGetQueryObjectui64v glad_glGetQueryObjectui64v;
+    typedef void (*PfnGetIntegerv)(unsigned int, int*);
+    typedef void (*PfnBindVertexArray)(unsigned int);
+    typedef void (*PfnUseProgram)(unsigned int);
+    extern PfnGetIntegerv glad_glGetIntegerv;
+    extern PfnBindVertexArray glad_glBindVertexArray;
+    extern PfnUseProgram glad_glUseProgram;
 }
 
 // Each segment between two marks is a GL_TIME_ELAPSED query: the GPU time the commands in it took to
@@ -30,7 +36,8 @@ extern "C" {
 // queued work showed up as "swap+poll" - 2.5 ms that glFinish proved was draw work, not presenting.)
 namespace {
     constexpr unsigned int kTimeElapsed = 0x88BF, kResult = 0x8866, kResultAvailable = 0x8867;
-    constexpr int kFrames = 16, kMarks = 48; // room for the CPU marks too in fine mode (#2142) (#5038) 16 frames: a GPU-bound iGPU with no swap throttle runs the CPU 4+ frames ahead; 4 slots dropped every result
+    constexpr unsigned int kVertexArrayBinding = 0x85B5, kCurrentProgram = 0x8B8D;
+    constexpr int kFrames = 16, kMarks = 64; // room for the CPU marks too in fine mode (#2142) (#5038) 16 frames: a GPU-bound iGPU with no swap throttle runs the CPU 4+ frames ahead; 4 slots dropped every result (#4881) 64: fine mode with the per-caster shadow marks passed 48
     struct Slot { unsigned int q[kMarks + 1] = {}; const char* name[kMarks + 1] = {}; int used = 0; bool pending = false, tailEnded = false; }; // tailEnded: the segment after the last mark was closed by the next frame (#180)
     Slot slots[kFrames];
     int cur = -1;
@@ -47,6 +54,17 @@ namespace {
     void AddTo(std::vector<Sum>& v, const char* name, double ms) {
         for (Sum& x : v) if (strcmp(x.name, name) == 0) { x.ms += ms; return; }
         v.push_back({ name, ms });
+    }
+
+    // (#5165) raylib's batch flush unbinds the VAO and the program, even for an empty batch. A mark can sit between a
+    // pass's bind and its next draw (SceneTarget_End), so both are put back.
+    void FlushKeepingBindings() {
+        int vao = 0, program = 0;
+        glad_glGetIntegerv(kVertexArrayBinding, &vao);
+        glad_glGetIntegerv(kCurrentProgram, &program);
+        rlDrawRenderBatchActive();
+        glad_glBindVertexArray((unsigned int)vao);
+        glad_glUseProgram((unsigned int)program);
     }
 
     bool Ready() { return glad_glGenQueries && glad_glBeginQuery && glad_glEndQuery && glad_glGetQueryObjectiv && glad_glGetQueryObjectui64v; }
@@ -118,7 +136,7 @@ static void GpuSegment(const char* name) {
     if (!enabled || cur < 0 || !open) return;
     Slot& s = slots[cur];
     if (s.used >= kMarks) return;
-    rlDrawRenderBatchActive(); // raylib's batched draws belong to the pass that made them
+    FlushKeepingBindings(); // raylib's batched draws belong to the pass that made them
     glad_glEndQuery(kTimeElapsed);
     s.name[s.used] = name;          // this segment ends at the mark: charged to its name
     ++s.used;

@@ -15,3 +15,9 @@ struct GlyphRitual {
 };
 
 bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& why);
+
+class Scene; // forward: Ritual_StartFromGlyph (#3793 step 4b) takes one by reference
+
+// Start a glyph-bound ritual (#3793 step 4b): BindRitual, find the ritual whose aspect == sigil
+// and verb == effect, apply the glyph strain via Strain_Add, then Ritual_StartLocal. No UI.
+bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::string& why);

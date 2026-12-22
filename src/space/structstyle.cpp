@@ -105,6 +105,7 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "win_trim") s.winTrim = val;
                 else if (key == "frame_posts") s.framePosts = std::atoi(val.c_str());
                 else if (key == "durability_bias") s.durabilityBias = std::atof(val.c_str());
+                else if (key == "clear_above") s.clearAbove = std::atof(val.c_str()); // (#3980)
                 else if (key == "win_frame") s.windowFrame = val;
                 else if (key == "win_w") s.windowW = std::atoi(val.c_str());
                 else if (key == "win_h") s.windowH = std::atoi(val.c_str());
@@ -481,8 +482,14 @@ TEST(StructWear, DurabilityTable) {
     EXPECT_NEAR(StructWear_Durability("stone_brick", "colony"), 1.0f, 0.0001f); // 0.9 + 0.1
     EXPECT_NEAR(StructWear_Durability("glass", "native"), 0.4f, 0.0001f);       // 0.1 + 0.3
     EXPECT_NEAR(StructWear_Durability("brick", "native"), 1.0f, 0.0001f);       // 0.8 + 0.3, clamped
-    EXPECT_NEAR(StructWear_Durability("diamond_block", "medieval"), 0.5f, 0.0001f);
+    EXPECT_NEAR(StructWear_Durability("no_such_material", "medieval"), 0.5f, 0.0001f);
     EXPECT_NEAR(StructWear_Durability("stone_brick", "no_such_culture"), 0.9f, 0.0001f);
+}
+
+TEST(StructWear, EveryBuildMaterialHasARow) { // (#3244)
+    ASSERT_FALSE(WearTable().empty()) << "resources/data/building_wear.txt (tests run from the repo root)";
+    for (int i = 0; i < BuildMaterialCount(); ++i)
+        EXPECT_EQ(WearTable().count(GetBuildMaterial(i).item), 1u) << GetBuildMaterial(i).item;
 }
 
 TEST(StructStyle, ExtrasParsed) {

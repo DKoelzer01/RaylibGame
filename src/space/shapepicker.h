@@ -41,6 +41,10 @@ void ApplySlotShape(int slot);                      // buildTool.part = the boun
 void HotbarShapeSave(FILE* f);                      // "hotbarshape <slot> <partname>" lines, ascending slot
 bool LoadHotbarShapeLine(const char* tok, FILE* f); // true if tok is "hotbarshape"; consumes the rest of the line
 int Pick(int shapeIndex); // NotePicked(shapeIndex), then return (int)kShapes[shapeIndex]
+void MoveFocus(int step);
+int Focus();
+int PickFocused();
+void Close();
 void Draw(); // the panel; call every frame while IsOpen(), inside an ImGui frame
 
 } // namespace ShapePicker
