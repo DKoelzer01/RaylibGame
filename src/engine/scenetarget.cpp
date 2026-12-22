@@ -2,6 +2,7 @@
 #include "gpumem.h"
 #include "gputimer.h" // (#4879) marks inside the post stack (no GL calls unless the timer is enabled)
 #include "profiler.h" // (#4854) uniform-location lookup counter
+#include "startphases.h"
 #include "glcaps.h"
 #include "utils/logger.h"
 #include "envflag.h"
@@ -705,6 +706,13 @@ void main() {
         return 0;
     }
 
+    // Compile and link one raster program, its time counted in the world-start phase line (#2433).
+    unsigned LinkRaster(const char* vsSrc, const char* fsSrc) {
+        const StartPhases::Timed timed("shaders-raster-cold", "raster compiles");
+        const unsigned v = rlCompileShader(vsSrc, RL_VERTEX_SHADER), f = rlCompileShader(fsSrc, RL_FRAGMENT_SHADER);
+        return (v && f) ? rlLoadShaderProgram(v, f) : 0;
+    }
+
     bool Init() {
         if (S.tried) return S.ok;
         S.tried = true;
@@ -730,8 +738,7 @@ void main() {
         S.eMax = envF("RAYLIBGAME_EXPOSURE_MAX", S.eMax);
         S.knee = std::clamp(envF("RAYLIBGAME_TONEMAP_KNEE", S.knee), 0.1f, 0.99f);
         if (S.hdr) {
-            const unsigned vs = rlCompileShader(kVs, RL_VERTEX_SHADER), fs = rlCompileShader(kFsHdr, RL_FRAGMENT_SHADER);
-            S.prog = (vs && fs) ? rlLoadShaderProgram(vs, fs) : 0;
+            S.prog = LinkRaster(kVs, kFsHdr);
             const unsigned cs = rlCompileShader(kCsExposure, RL_COMPUTE_SHADER);
             S.expProg = cs ? rlLoadComputeShaderProgram(cs) : 0;
             if (!S.prog || !S.expProg) {
@@ -753,10 +760,8 @@ void main() {
                 S.bloom = EnvFlagOr("RAYLIBGAME_BLOOM", true); // #3042: "0", "false" or "off" also turn it off
                 S.bloomStrength = std::clamp(envF("RAYLIBGAME_BLOOM_STRENGTH", S.bloomStrength), 0.0f, 1.0f);
                 if (S.bloom) {
-                    const unsigned bvs = rlCompileShader(kVs, RL_VERTEX_SHADER), dfs = rlCompileShader(kFsDown, RL_FRAGMENT_SHADER);
-                    S.downProg = (bvs && dfs) ? rlLoadShaderProgram(bvs, dfs) : 0;
-                    const unsigned uvs = rlCompileShader(kVs, RL_VERTEX_SHADER), ufs = rlCompileShader(kFsUp, RL_FRAGMENT_SHADER);
-                    S.upProg = (uvs && ufs) ? rlLoadShaderProgram(uvs, ufs) : 0;
+                    S.downProg = LinkRaster(kVs, kFsDown);
+                    S.upProg = LinkRaster(kVs, kFsUp);
                     if (!S.downProg || !S.upProg) { LOG_WARN("SceneTarget", "bloom shaders failed: no bloom\n"); S.bloom = false; }
                 }
                 const float init[3] = { S.autoExposure ? 0.0f : 1.0f, 0.0f, 0.0f }; // 0: the first frame takes its target at once
@@ -768,14 +773,11 @@ void main() {
             }
         }
         if (!S.hdr) {
-            const unsigned vs = rlCompileShader(kVs, RL_VERTEX_SHADER), fs = rlCompileShader(kFs, RL_FRAGMENT_SHADER);
-            S.prog = (vs && fs) ? rlLoadShaderProgram(vs, fs) : 0;
+            S.prog = LinkRaster(kVs, kFs);
         }
         if (!S.prog) { LOG_WARN("SceneTarget", "resolve shader failed: reverse-Z off\n"); return false; }
-        { const unsigned fvs = rlCompileShader(kVs, RL_VERTEX_SHADER), ffs = rlCompileShader(kFsFxaa, RL_FRAGMENT_SHADER); // (#1610)
-          S.fxaaProg = (fvs && ffs) ? rlLoadShaderProgram(fvs, ffs) : 0; }
-        { const unsigned uvs = rlCompileShader(kVs, RL_VERTEX_SHADER), ufs = rlCompileShader(kFsUpscale, RL_FRAGMENT_SHADER); // (#3383)
-          S.upProgRs = (uvs && ufs) ? rlLoadShaderProgram(uvs, ufs) : 0; }
+        S.fxaaProg = LinkRaster(kVs, kFsFxaa); // (#1610)
+        S.upProgRs = LinkRaster(kVs, kFsUpscale); // (#3383)
         glGenVertexArrays(1, &S.vao);
         GLint samples = 0;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -954,6 +956,7 @@ void SceneTarget_End() {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, S.fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, S.resolveFbo);
     glBlitFramebuffer(0, 0, S.w, S.h, 0, 0, S.w, S.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    GpuTimer_Mark("post:resolve-colour"); // (#4879) the depth resolve is timed apart, as "post:resolve"
     const bool contactOn = S.depthFbo && S.contact && S.contactStrength > 0.0f; // (#1859 L7: RAYLIBGAME_CONTACT_SHADOWS=0 turns them off)
     const bool hizOn = S.depthFbo && S.hizTex && S.hizPending;
     const bool ssaoOn = S.depthFbo && S.ssao && S.hdr && S.ssaoStrength > 0.0f; // #933
@@ -966,7 +969,7 @@ void SceneTarget_End() {
         glBlitFramebuffer(0, 0, S.w, S.h, 0, 0, S.w, S.h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    GpuTimer_Mark("post:resolve"); // (#4879) colour + depth resolve
+    GpuTimer_Mark("post:resolve"); // (#4879) depth resolve (no depth wanted: near zero)
     if (hizOn) { // #134: the pyramid for next frame's terrain cull, and the view-projection this depth was drawn with
         glUseProgram(S.hizProg);
         GLint locFrom, locSrc, locDst;
@@ -1134,6 +1137,7 @@ void SceneTarget_End() {
             glUniform1i(glGetUniformLocation(S.upProgRs, "bicubic"), bilinear || !scaled ? 0 : 1); // (#3430: TAA at 100 %: the texels line up, one tap)
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        GpuTimer_Mark("post:upscale"); // (#4879) FXAA or the upscale to the window
     }
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);

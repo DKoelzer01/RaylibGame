@@ -22,7 +22,8 @@ lock="${RUNNER_WORKSPACE}/ci-persist/slot${CI_SLOT:-}.lock"
 } > "$dest/meta.json"
 cp tools/ci/known_failures.txt "$dest/" 2> /dev/null
 if [ -n "$run" ] && [ -d "$run" ]; then
-    # One line per scenario: name, verdict, reason, times (the full results.json files stay in the job's artifact).
+    # One line per scenario: name, verdict, wall, started, reason, host load (scenario_history and mergebot read columns by
+    # position: only append) (the full results.json files stay in the job's artifact).
     : > "$dest/scenarios.tsv"
     while IFS= read -r f; do
         # (#2127) A list run's combined results.json (in the out folder, beside the per-scenario ones) holds every run; its
@@ -34,7 +35,9 @@ if [ -n "$run" ] && [ -d "$run" ]; then
         reason=$(grep -m1 '"reason"' "$f" | sed 's/.*: *"\(.*\)",*/\1/' | tr '\t' ' ' | cut -c1-300)
         wall=$(grep -m1 '"wall_seconds"' "$f" | sed 's/.*: *\([0-9.]*\).*/\1/')
         started=$(grep -m1 '"started"' "$f" | sed 's/.*: *"\(.*\)",*/\1/')
-        printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$verdict" "$wall" "$started" "$reason" >> "$dest/scenarios.tsv"
+        # (#2433) stamp.host_load; empty when null or missing
+        load=$(grep -m1 '^  "stamp":' "$f" | sed -n 's/.*"host_load": *\([0-9][0-9.eE+-]*\).*/\1/p')
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$verdict" "$wall" "$started" "$reason" "$load" >> "$dest/scenarios.tsv"
     done < <(find "$run/scenarios" -name results.json "${fresh[@]}" 2> /dev/null)
     # Every FAIL line this job printed (scenario logs, the GPU check, the join and server tests' output in join.log (#2293), the regression). The slot's run
     # folder outlives jobs, so only files written during this job count ("${fresh[@]}", above).

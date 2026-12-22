@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+class Planetoid;
 class Plot;
 class PlotSet;
 class Scene;
@@ -30,6 +31,7 @@ constexpr int kContraptionUnit = 1024;       // progress units per plot cell
 constexpr int kPistonStroke = 2 * kContraptionUnit; // a piston's travel: 1 m
 constexpr int kPistonStep = kContraptionUnit / 60;  // units per sim tick extending (~0.5 m/s); retracting is twice this
 constexpr int kContraptionMaxParts = 512;
+constexpr int kPistonRetryTicks = 15; // a refused or blocked lift is tried again this many sim ticks later (4 a second)
 
 // (#3839) What the drive would lift with the piston `progress` units out: the parts connected to the cell in front of it
 // (1 + progress / 1024 cells along its facing), all three axes, never through the drive. False with the reason in `why`
@@ -51,6 +53,7 @@ struct Contraption {
     int team = 0;           // (slice c) claims
     uint64_t vehicleNetId = 0; // while moving: the body carrying the parts
     const char* said = nullptr; // runtime only: the last refusal told to the player
+    int wait = 0;               // runtime only: ticks until a refused lift is tried again
     double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres
 };
 
@@ -73,6 +76,10 @@ void Contraption_Pose(Scene& world);
 // moving it (a body whose cells were filled meanwhile stays lifted and is retried). Nothing otherwise. The host calls it
 // before a joining client is sent anything; UpdateWorld and a load call it too.
 void Contraption_PutBack(Scene& world);
+// (#5426) Set by a host. A load put back while `watched` says a client holds the world without it goes on the end of the
+// part list, where the clients' copies will place it too (a plot edit carries no index), and `restored` tells them.
+inline std::function<bool()> gContraptionWatched;
+inline std::function<void(const Planetoid& body, const Plot& pl, const std::vector<int>& placed)> gContraptionRestored;
 // (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load or is
 // extended; otherwise its drives are dropped (their keys name a plot that is gone) and true.
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);

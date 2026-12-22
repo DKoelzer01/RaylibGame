@@ -87,7 +87,7 @@ SCENARIO("net/remote-plant") {
         };
         if (!c.check("soil in reach and out of reach", soil(3.0f, 10.0f, S.ground) && soil(40.0f, 60.0f, S.far))) return true;
         Host_TestGive(bob, "sapling", 2);
-        S.t0 = c.t;
+        S.t0 = 0.0; // (the next step's clock starts at 0)
         S.stage = 1;
         return true;
     });

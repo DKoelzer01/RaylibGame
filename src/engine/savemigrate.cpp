@@ -74,8 +74,10 @@ bool Step16to17(std::vector<std::string>& lines, MigrateContext&) {
         // The mine's slots: its chest first (empty if broken), then up to 4 torches, of which at least 2 are left.
         bool mine = count >= 3 && count <= 5;
         int torches = 0;
-        for (int k = 0; k < count && i + 1 + k < lines.size(); ++k) {
-            const PartType t = PartPalette_MapWith(palette, atoi(lines[i + 1 + k].c_str())); // a dead slot is -1: no type
+        size_t first = i + 1; // the part lines follow the header, or its "frame" line (#1771: a turned plot, plots12 and up)
+        if (first < lines.size() && lines[first].rfind("frame ", 0) == 0) ++first;
+        for (int k = 0; k < count && first + k < lines.size(); ++k) {
+            const PartType t = PartPalette_MapWith(palette, atoi(lines[first + k].c_str())); // a dead slot is -1: no type
             generated = generated || t == PartType::RuinCache || t == PartType::Meteorite;
             banner = banner || (t < PartType::Count && ClaimBannerTier(t) >= 0);
             mine = mine && (t == PartType::Count || t == (k == 0 ? PartType::Chest : PartType::Torch));
@@ -239,7 +241,7 @@ TEST(SaveMigrate16, NumbersThePlayersPlotsAndLeavesGeneratedOnes) {
         "plot 2 0.0000 0.0000 100.0000 1 0.0", num(PartType::RuinCache) + " 0 0 0 0 0",                // a ruin's cache
         "plot 3 0.0000 0.0000 -100.0000 1 0.0", num(PartType::Meteorite) + " 0 0 0 0 0",               // a meteorite
         "plot 4 0.0000 60000.0000 0.0000 1 0.0", cube,                                                 // on the structure site
-        "plot 5 -100.0000 0.0000 0.0000 2 0.0", num(PartType::RuinCache) + " 0 0 0 0 0", num(PartType::ClaimBanner) + " 1 0 0 0 0",
+        "plot 5 -100.0000 0.0000 0.0000 2 0.0", "frame 1 0 0 0 0 1", num(PartType::RuinCache) + " 0 0 0 0 0", num(PartType::ClaimBanner) + " 1 0 0 0 0",
         "plot 6 0.0000 -59000.0000 0.0000 1 0.0", chest,                                               // a mine: its loot line
         "plot 7 0.0000 -59000.0000 500.0000 1 0.0", chest,                                             // a broken-open prop's line
         "plot 8 0.0000 -59000.0000 900.0000 5 0.0", chest, torch, torch, torch, torch,                 // a mine, chest filled: no line

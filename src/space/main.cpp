@@ -18,6 +18,7 @@
 #include "caveislands.h"
 #include "underground.h"
 #include "envflag.h"
+#include "cliflags.h"
 #include "conjurefield.h"
 #include "mainmenu.h"
 #include "world.h"
@@ -169,6 +170,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "avatar.h"
 #include "damagenumbers.h" // (#3388)
 #include "footsteps.h"
+#include "playersounds.h"
 #include "remoteactions.h"
 #include "soundscape.h"
 #include "watercaves.h"
@@ -604,6 +606,7 @@ int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): 
 
 int main(int argc, char** argv)
 {
+    if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
     // Scripted runs (--bench, --test-*, --shot-*): stdout unbuffered, before any output, so a run killed by a timeout
@@ -753,6 +756,7 @@ int main(int argc, char** argv)
     bool benchNetPlants = false;   // --test-net-plants (with --join; #335): the client side of tools/test_net_plants.sh
     bool benchNetClaims = false;   // --test-net-claims (with --join; #343): the client side of tools/test_net_claims.sh
     std::vector<std::string> benchChatHeard; // (#343 tests) the server lines heard (the toasts consume gJoin.chat)
+    bool benchJoinPeerReady = false; // (#2708 --test-join) another test client has said its world is in
     uint16_t hostPort = kDefaultHostPort; // --port N
     bool benchHost = false;        // --test-host (#311): with --host, a loopback client joins
     bool benchTimeFollow = false;  // --test-time-follow (#339): the world clock follows a server time (slew, snap)
@@ -1758,7 +1762,7 @@ int main(int argc, char** argv)
     // (#902) Pointers into a world being unloaded (a body, a plot, a hit) dropped before its bodies go: frames go on drawing
     // while the next world loads, and a reload crashed in TerrainTool_Draw3D / Wind_Bind on the old, freed planet.
     World_AddUnloadHook([] { TerrainTool_ForgetWorld(); BuildTool_ForgetWorld(); Fishing_Reset(); Animals_Reset(); Flares_Clear(); ConjuredField_Clear(); }); // (#2062) a burning flare stays in its world; (#2789) a field's timer too
-    ConjuredField_SetShellTint(&Magic_ShellTint); // (#2868) the translucent mana shell's tint: the kind of the field overlapping the chunk
+    ConjuredField_SetShellTint(&Magic_ShellTint); // (#2868) the translucent mana shell's tint: the kind of each conjured field overlapping the chunk (a mixed chunk: per vertex)
     int scenarioExit = 0; // (#2137) Scenario_Shutdown's verdict, returned after CloseWindow
     {   // Scenes own GPU resources: keep them in a scope that ends before CloseWindow().
     Scene mainMenu("mainMenu", true); // Main menu scene;
@@ -2042,7 +2046,8 @@ int main(int argc, char** argv)
     int loadFrames = 0;
     int seenSpawns = 0;
     // GPU timer marks between the groups (no-ops unless timing; the culling audit's per-path costs).
-    world.onDraw3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); Belts_DrawIcons(world); GpuTimer_Mark("3d:instances"); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world); swedbg::Draw3D(world);
+    world.onDrawOpaque3D = [&world] { Farm_Draw3D(world); GpuTimer_Mark("3d:farm"); Animals_Draw3D(world); GpuTimer_Mark("3d:animals"); Flares_Draw3D(world); Machines_Draw3D(world); Belts_Draw3D(world); GpuTimer_Mark("3d:machines"); Avatar_Draw3D(world, gAvatars); GpuTimer_Mark("3d:avatars"); InstanceBatch_Flush(world); GpuTimer_Mark("3d:instances"); }; // (#4839) before the water pass
+    world.onDraw3D = [&world] { Belts_DrawIcons(world); Weather_Draw3D(world); GpuTimer_Mark("3d:weather"); Waterfalls_Draw3D(world); GpuTimer_Mark("3d:waterfalls"); if (!Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } DungeonTraps_Draw(world); if (!ship.piloted && !buildTool.active && !Rocket_Boarded()) TerrainTool_Draw3D(); Fishing_Draw3D(world); Events_Draw3D(world); Combat_DrawGraves(world); Claims_DrawBorder(world); Magic_DrawDebug3D(world); MagicSight_Draw3D(world);BuildTool_Draw3D(world); swedbg::Draw3D(world);
         if (player.nearest) Blueprint_DrawGhosts(*player.nearest, world.renderOrigin, player.nearest->toLocal(world.camera.position)); }; // (#1018) blueprint ghosts
     // (#2581) Particles write no depth: drawn after the glass, or glass behind a puff would paint over it.
     // RAYLIBGAME_PARTICLES_LATE=0: before the glass, in onDraw3D, as before (A/B).
@@ -11091,6 +11096,7 @@ int main(int argc, char** argv)
                 }
             }
             if (benchStart >= 0.0 && t > benchWarmup) {
+                if (benchFrameTimes.empty() && Profiler_On()) Profiler_Reset(); // the session profile covers the timed window, not the loading
                 benchFrames++;
                 if (!benchCamLocalSet && benchBody0) { benchCamLocal0 = benchBody0->toLocalD(world.renderOrigin + world.camera.position); benchCamLocalSet = true; }
                 ++benchTimedFrames;
@@ -11608,7 +11614,9 @@ int main(int argc, char** argv)
             GpuTimer_Mark("w-sim-pre");                          // (benches: the fluid's own share below)
             {
             MAIN_BUDGET("fluids", 1.0);
-            Fluid::Update(world, simDt);                         // flowing water: commands in, a step job, meshes up
+            Fluid::Focus localFocus;                             // (#3757) this machine's player, for the far-skip
+            if (player.nearest) localFocus = { player.nearest->id, player.nearest->toLocalD(player.position) };
+            Fluid::Update(world, simDt, player.nearest ? &localFocus : nullptr); // flowing water: commands in, a step job, meshes up
             GpuTimer_Mark("fluid");                              // its GPU step dispatches and readback (#642 perf)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
@@ -11754,6 +11762,7 @@ int main(int argc, char** argv)
                     if (!(m.from == 0 && RuinCache_TakeHostLine(m.text))) GameUI_Toast(line.c_str()); // (#2072) a cache's result: its panel, not toasts
                     printf("chat: %s\n", line.c_str());
                     if (benchNetClaims && m.from == 0) benchChatHeard.push_back(m.text);
+                    if (benchJoin && m.from != gJoin.welcome.session && m.text == "test_join ready") benchJoinPeerReady = true; // (#2708)
                     if (m.from == 0 && m.text.rfind("Quest:", 0) == 0) ++gQuestNewsHeard; // (#338) the server's team news
                 }
                 if (gJoin.state == NetClient::State::Closed || gJoin.state == NetClient::State::Rejected) {
@@ -13862,10 +13871,13 @@ int main(int argc, char** argv)
                 if (it == seen.end()) seen[kv.first] = { v, 0.0 };
                 else it->second.second = std::max(it->second.second, (v - it->second.first).length());
             }
+            // (#797, #2708) With another test client wanted: each says "ready" once its world is in (every 2 s, on into its walk, for one
+            // that is later) and walks when it has heard the other, so neither walk is over before the other can see it. 150 s cap.
+            static double readyAt = -10.0;
+            const bool wantPeer = getenv("RAYLIBGAME_JOIN_OTHERS") && atoi(getenv("RAYLIBGAME_JOIN_OTHERS")) > 0;
+            if (wantPeer && gJoin.state == NetClient::State::Joined && GetTime() - readyAt > 2.0) { readyAt = GetTime(); NetClient_SendChat(gJoin, "test_join ready"); }
             if (benchJoinPhase == 0) {
-                const bool inviter = getenv("RAYLIBGAME_JOIN_TEAM") && getenv("RAYLIBGAME_JOIN_TEAM")[0] == '1' && joinName == "alice";
-                double otherMoved = 0.0; for (const auto& kv : seen) otherMoved = std::max(otherMoved, kv.second.second);
-                if (inviter && otherMoved < 2.0 && GetTime() - phase0At < 150.0) { /* (#797) wait: the other client syncs slowly under load; her walk must land inside his window */ }
+                if (wantPeer && !benchJoinPeerReady && GetTime() - phase0At < 150.0) { /* (#2708) wait for the other client */ }
                 else {
                     fpOk = WorldFingerprint(world) == gJoin.welcome.fingerprint;
                     if (b) start = b->toLocalD(player.position);
@@ -15395,10 +15407,12 @@ int main(int argc, char** argv)
         { PROFILE_SCOPE("frame cap"); FramePacer_Wait(); } // (#1583) the FPS cap's wait, apart from the swap (raylib's was inside EndDrawing)
         GpuTimer_Mark("frame cap");
         { PROFILE_SCOPE("frame fence"); FrameFence_EndFrame(); } // (task 939) headless EGL runs only: at most 2 frames in flight
+        { PROFILE_SCOPE("audio:block"); // (#4868) all the audio work after the swap and the frame cap
         // (#1239) the listener is the camera, in global coordinates; (#1238) audio v2: emitters, ducking, voices, gains
         Audio_SetListener(world.cameraWorld(), Vector3Normalize(Vector3Subtract(world.camera.target, world.camera.position)), world.camera.up);
         Audio_SetWorld(world); // (#1293) occlusion's view of the ground and parts
         if (!gHeadless) Footsteps_Update(world, player, gAvatars, GetFrameTime()); // (#1240) steps, landings, their noise
+        if (!gHeadless) PlayerSounds_Update(world, player, survival, !loading && !ship.piloted && !Rocket_Boarded(), loading && entryLoad); // (#5252) jump, jetpack, strokes, damage, death
         if (!gHeadless) RemoteActionSounds_Update(gAvatars, GetTime()); // (#3916) remote players' swing cues
         if (!gHeadless) Soundscape_Update(world, GetFrameTime()); // (#1241) ambience beds, rain, wind, the suit's muffle
         if (!gHeadless) WaterCaves_Update(world, GetFrameTime()); // (#1242) rivers, flowing water, cave drips, mouth wind, rumble
@@ -15406,6 +15420,7 @@ int main(int argc, char** argv)
         if (!gHeadless) Music_Update(world, GetFrameTime()); // (#1245) rare calm pieces, the danger layer, stings
         if (!gHeadless) CreatureSounds_Update(GetFrameTime()); // (#1246) the danger a nearby fight raises (the calls play from the hook)
         Audio_Update();
+        }
         PROFILE_FRAME();
     }
     Steam_Shutdown(); // (#323)

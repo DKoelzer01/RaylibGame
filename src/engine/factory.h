@@ -296,7 +296,7 @@ namespace Factory {
     void MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot);
     // (#3839 C1b) The listed parts' machine state moves between plots without refund (a contraption carries them);
     // the destination places them by the same part indices. Ids and indices only, never a world pose.
-    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts);
+    void MoveMachines(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>& parts, const std::vector<int>& toParts = {});
     // (#3839) Forget a plot that no longer exists (a landed contraption's moving plot), after the queued machine moves.
     void DropPlot(uint64_t body, uint32_t plot);
 
@@ -358,6 +358,9 @@ namespace Factory {
 inline std::function<void(std::vector<Factory::RecipeInfo>& out)> gFactoryExtraRecipes;
 // Server: results for a player (Extract / TakeSlot / Take / leftovers with `to`) go here instead of this game's inventory.
 inline std::function<void(uint32_t to, const std::string& item, double amount, float heat, const std::string& data)> gFactoryDeliver; // (#1102: an amount: a chest's fraction too; #1446: data, one item's record)
+// (#5327) Server: a player (`to`) hand-took `count` of a transmutation circle's output (TakeSlot / TakeSlotToCursor), called
+// from Factory::Sync for each take the sim performed.
+inline std::function<void(uint32_t to, const std::string& item, int count)> gFactoryCircleTaken;
 // (#1728) A machine finished a recipe (called from Factory::Sync on the main thread, once per finished output stack, in plot order;
 // never for the far summary sim's production): quests count it for the plot's owner without anyone taking the item.
 inline std::function<void(uint64_t bodyId, uint32_t plotId, const std::string& item, int count)> gFactoryMade;
