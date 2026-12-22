@@ -32,6 +32,9 @@ Per open PR, `mergebot.py:cycle` does this:
 - **Otherwise:** turns on GitHub auto-merge with the repository's merge method; GitHub merges when `CI ok` passes. If
   GitHub refuses because the PR is already clean, or unstable from a non-required check, the bot merges directly when
   `ci_ok_green` says `CI ok` succeeded on the head (#2241).
+- **Red by-hand run** (#5559): while the newest `CI ok (manual)` verdict on the head is red (`manual_red`), the bot holds
+  a `ready` PR and turns off auto-merge that is already on, `ready` or not. GitHub does not require that check, so a
+  merge can still slip in before the bot's next cycle.
 
 Messages: `CI ok` failed, or a conflict (`mergeable_state` dirty), is posted to the board inbox once per head commit.
 After a merge (PRs merged in the last 2 days, each once), `label_merged` labels every issue the PR names with a

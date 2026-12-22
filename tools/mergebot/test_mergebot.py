@@ -224,6 +224,65 @@ class EvidenceGuard(unittest.TestCase):
         self.assertIsNotNone(pr["auto_merge"])
 
 
+class ManualCi(unittest.TestCase):
+    """(#5559) "CI ok (manual)" is not GitHub's required check: the bot holds the merge while it is red."""
+
+    def cycle(self, checks, auto_merge=None, labels=("ready",), refuse=False):
+        """One cycle over one PR whose head h has these check runs (name, conclusion, started_at)."""
+        mb.DRY, mb.TRAIN, mb.BOARD_DB = False, False, "/nonexistent"
+        self.posted = []
+        mb.board_post = lambda s, b, to="dewey": self.posted.append(s)
+        cr = [{"name": n, "conclusion": c, "status": "completed", "started_at": t} for n, c, t in checks]
+
+        def named(path, body):
+            want = path.split("check_name=")[1].split("&")[0]
+            want = want.replace("%20", " ").replace("%28", "(").replace("%29", ")")
+            return {"check_runs": [c for c in cr if c["name"] == want]}
+
+        pr = {"number": 7, "node_id": "N7", "title": "t", "html_url": "u", "draft": False, "auto_merge": auto_merge,
+              "base": {"ref": "staging"}, "head": {"sha": "h", "ref": "b"}, "labels": [{"name": x} for x in labels]}
+        f = Fake([(("GET", "/pulls?state=open"), [pr]), (("GET", "check_name="), named),
+                  (("GET", "/check-runs"), {"check_runs": cr}), (("GET", "/pulls/7"), {}),
+                  (("PUT", "/pulls/7/merge"), {}), (("GET", "/actions/workflows/selfhosted.yml/runs"), {"workflow_runs": []})])
+        install(f)
+        if refuse:  # GitHub refuses auto-merge when the required checks already passed
+            def gql(query, variables):
+                f.calls.append(("GQL", query[:40], variables))
+                raise RuntimeError("Pull request is in clean status")
+            mb.gql = gql
+        mb.cycle("MERGE", {"posted": [], "retargeted": []})
+        return f
+
+    GREEN = ("CI ok", "success", "1")
+    RED_MANUAL = ("CI ok (manual)", "failure", "2")
+
+    def test_red_manual_holds_a_green_pr(self):
+        for refuse in (False, True):
+            f = self.cycle([self.GREEN, self.RED_MANUAL], refuse=refuse)
+            self.assertEqual(f.made("GQL", "mutation") + f.made("PUT", "/merge"), [])
+            self.assertEqual(len(self.posted), 1)
+
+    def test_red_manual_turns_auto_merge_off_with_or_without_ready(self):
+        for labels in (("ready",), ()):
+            f = self.cycle([self.RED_MANUAL], auto_merge={}, labels=labels)
+            self.assertEqual(f.made("GQL", "mutation"), [])  # {} is "off": nothing to disable
+            f = self.cycle([self.RED_MANUAL], auto_merge={"merge_method": "MERGE"}, labels=labels)
+            self.assertEqual(len(f.made("GQL", "disablePullRequest")), 1)  # (Fake.gql keeps 40 characters)
+
+    def test_green_manual_without_a_pr_run_does_not_merge(self):
+        f = self.cycle([("CI ok (manual)", "success", "2")], refuse=True)
+        self.assertEqual(f.made("PUT", "/merge"), [])
+
+    def test_no_manual_run_merges_as_before(self):
+        f = self.cycle([self.GREEN], refuse=True)
+        self.assertEqual(len(f.made("PUT", "/pulls/7/merge")), 1)
+        self.assertEqual(self.posted, [])
+
+    def test_a_newer_green_manual_run_clears_the_red_one(self):
+        f = self.cycle([self.GREEN, self.RED_MANUAL, ("CI ok (manual)", "success", "3")])
+        self.assertEqual(len(f.made("GQL", "PullRequestMergeMeth")), 1)  # the enable mutation
+
+
 class LabelMerged(unittest.TestCase):
     """(#2951) issues of a PR merged into staging get `fixed in open PR`."""
     NOW = 1764650000  # 2025-12-02T04:33:20Z
