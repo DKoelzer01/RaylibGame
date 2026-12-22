@@ -11633,6 +11633,8 @@ int main(int argc, char** argv)
                         player.spawnOn(world, *b, b->dirToWorld(Vector3Normalize(gJoin.own.local.toFloat())));
                         player.applyNetState(world, NetClient_FromMsg(gJoin.own));
                         gJoinSynced = true;
+                        // Test (#797): RAYLIBGAME_JOIN_CLOCK_JUMP=S snaps the world clock S seconds right here, as a late pong does.
+                        if (const char* j = getenv("RAYLIBGAME_JOIN_CLOCK_JUMP")) { WorldTime_Follow(WorldTime() + atof(j)); printf("join: test hook: world clock moved %s s\n", j); }
                         printf("join: the player starts at the server's state (session %u)\n", gJoin.welcome.session);
                         if (!gJoin.welcome.motd.empty()) { GameUI_Toast(gJoin.welcome.motd.c_str()); printf("join: motd: %s\n", gJoin.welcome.motd.c_str()); } // (#326)
                     }
