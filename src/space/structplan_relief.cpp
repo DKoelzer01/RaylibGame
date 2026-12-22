@@ -843,6 +843,70 @@ TEST(StructRelief, BracesOnPlaster) {
     EXPECT_GT(total, 10);
 }
 
+// The v2 shell and its relief for one rule-written medieval plan (#3979 tests).
+static bool SpShellWithRelief(const BuildingStyle& st, const char* building, int storeys, unsigned seed, SpMass& m, SpBuilt& out) {
+    SiteBrief brief;
+    brief.building = building; brief.culture = "medieval"; brief.size = "small"; brief.storeys = storeys;
+    StructPlan p;
+    std::string err;
+    if (!StructPlan_Parse(StructPlan_RuleWriteV2(brief, seed), p, err)) return false;
+    m = StructPlan_Mass(p, seed);
+    const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+    std::vector<SpDoor> doors;
+    std::vector<SpIssue> issues;
+    StructPlan_DoorsV2(p, m, L, doors, issues);
+    if (!StructPlan_BuildShellV2(p, m, L, doors, out)) return false;
+    StructPlan_ReliefV2(p, m, st, brief, out);
+    return true;
+}
+
+TEST(StructRelief, BalconyDeckTouchesTheWall) { // (#3979) a deck a cell off the facade hung in the air
+    BuildingStyle st = *StructStyle_Get("medieval");
+    st.relief = { { "balcony", 10 } };
+    const int floorM = BuildMaterialForItem(st.palette.floor.c_str());
+    int decks = 0, loose = 0;
+    for (unsigned seed = 0; seed < 30; ++seed) {
+        SpMass m;
+        SpBuilt out;
+        ASSERT_TRUE(SpShellWithRelief(st, "hall", 2, seed, m, out));
+        std::set<std::array<int, 3>> wall; // cells of parts under a volume rect (the building itself)
+        std::vector<std::pair<Int3, CellShape>> fp;
+        for (const Part& part : out.parts) {
+            Plot::Footprint(part, fp);
+            for (const auto& c : fp)
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, SpBuIdx(c.first.x, st.grid), SpBuIdx(c.first.z, st.grid))) { wall.insert({ c.first.x, c.first.y, c.first.z }); break; }
+        }
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type != PartType::Slab2 || out.roles[i] != SpRole::Trim || out.parts[i].material != (uint8_t)floorM) continue;
+            ++decks;
+            Plot::Footprint(out.parts[i], fp);
+            bool touches = false;
+            for (const auto& c : fp) {
+                const Int3 a = c.first;
+                if (wall.count({ a.x + 1, a.y, a.z }) || wall.count({ a.x - 1, a.y, a.z }) || wall.count({ a.x, a.y, a.z + 1 }) || wall.count({ a.x, a.y, a.z - 1 })) touches = true;
+            }
+            if (!touches) ++loose;
+        }
+    }
+    EXPECT_GT(decks, 0);
+    EXPECT_EQ(loose, 0) << "of " << decks << " balcony decks";
+}
+
+TEST(StructRelief, NoGreenPiecesUnderWindows) { // (#3979) the planter lumps read as stray green corner pieces
+    const BuildingStyle& st = *StructStyle_Get("medieval"); // the shipped style
+    const int greenM = BuildMaterialForItem("green_plaster"), vinesM = BuildMaterialForItem("vines");
+    int green = 0;
+    for (unsigned seed = 0; seed < 30; ++seed) {
+        SpMass m;
+        SpBuilt out;
+        ASSERT_TRUE(SpShellWithRelief(st, "cottage", 1, seed, m, out));
+        for (const Part& part : out.parts)
+            if (part.type == PartType::Corner && (part.material == (uint8_t)greenM || part.material == (uint8_t)vinesM)) ++green;
+    }
+    EXPECT_EQ(green, 0);
+}
+
 TEST(StructRelief, WindowBoxes) {
     BuildingStyle st = *StructStyle_Get("medieval");
     st.relief.push_back({ "winbox", 1 });
