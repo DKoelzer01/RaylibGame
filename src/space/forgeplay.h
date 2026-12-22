@@ -9,6 +9,8 @@
 // moved), PageUp/PageDown change the stroke, End finishes, Insert is the Quick forge.
 
 #include <cstdint>
+#include <raylib.h>
+#include "dvec3.h"
 #include "forge.h"
 
 constexpr int kForgeStrokeKinds = 5; // Flatten, Draw, Upset, Punch, Reheat
@@ -19,16 +21,21 @@ struct ForgePlayState {
     int cx = kForgeW / 2, cy = kForgeH / 2;      // the cursor
     ForgeStroke stroke = ForgeStroke::Draw;
     int dx = 1, dy = 0;                           // a Draw's direction: the cursor's last step
+    int ax = -1, ay = -1;                         // (#5123) the cell last aimed at
 };
+// (#5123) The crosshair is on cell (x, y), or on none (-1, -1). The cursor follows when the aimed cell changes (so the
+// numpad still moves it while the aim rests), and a Draw goes the way it moved, along the longer side.
+void ForgePlay_Aim(ForgePlayState& s, int x, int y);
+struct ForgeAimRay { DVec3 origin; Vector3 dir; }; // body-local (Player::aimRay)
 void ForgePlay_Step(ForgePlayState& s, int dx, int dy);   // moves the cursor (clamped to the grid) and aims a Draw that way
 void ForgePlay_CycleStroke(ForgePlayState& s, int by);    // Flatten, Draw, Upset, Punch, Reheat, round
 ForgeMove ForgePlay_MakeMove(const ForgePlayState& s);    // the stroke at the cursor (tick is the factory's)
 const char* ForgePlay_StrokeName(ForgeStroke t);
 int ForgePlay_SkillCap(int smithingLevel);                // what the player's Smithing level lets a piece reach
 
-// The aimed anvil, each frame (the aim: BuildTool's machine aim). rmbPressed: RMB went down this frame; rmbDown: it is held. Keeps the factory's
+// The aimed anvil, each frame (the aim: BuildTool's machine aim; aim: the crosshair's ray, which picks the cursor's cell). rmbPressed: RMB went down this frame; rmbDown: it is held. Keeps the factory's
 // skill cap at the local player's, handles the keys and the stroke. True when RMB is a stroke of the player's own session (the
 // caller then skips the old hold-RMB strike); false with no session, the Quick forge on, or no hammer held.
-bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown);
+bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown, const ForgeAimRay* aim = nullptr);
 // The grid and its readouts at the right of the screen, while the aimed anvil has a session.
 void ForgePlay_Draw(uint64_t body, uint32_t plot, int part);
