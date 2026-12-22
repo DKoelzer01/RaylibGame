@@ -369,6 +369,9 @@ lv_assembler     | hv_motor 1         | steel_rod 2, aluminium_wire 8, aluminium
 lv_assembler     | hv_pump 1          | hv_motor 1, valve 1, cable 2, steel_screw 2 | 280 | 128 | HV
 lv_assembler     | hv_heating_coil 1  | nickel_wire 8, aluminium_plate 1, steel_screw 1 | 200 | 96 | HV
 
+# (#4325) the tree farm: 2 logs a cycle (GUESS time)
+tree_farm        | oak_log 2, sapling 1 | sapling 1             | 2400 | 16
+
 # GUESS (#3667): the press flattens tunnel-lurker chitin into plates the way it presses ingots: two chitin a plate, 100 ticks like its other plate rows.
 mechanical_press | chitin_plate 1 | chitin 2 | 100 | 0
 # (#1473) heads of the vein families' and bridging metals, forged at the anvil: ingots as iron and steel; ticks as iron up to tier 2, as steel from tier 3 (GUESS).
