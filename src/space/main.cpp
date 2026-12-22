@@ -528,6 +528,9 @@ static int PartCensusDiff(const PartCensusMap& was, const PartCensusMap& now, co
 static PartCensusMap gBuildCensus;
 
 #include "crackcheck.h" // (#725) CrackHoles, shared with the visual/crack-check scenario
+#if RAYLIBGAME_HEADLESS_PLATFORM
+extern "C" int RaylibHeadless_GLMode(void); // src/platform/rcore_headless.c: 2 = the null GL (no GPU)
+#endif
 
 // #134: the planet's drawn terrain chunks in the view whose 8 box corners are all hidden from the camera behind the height
 // map (each ray sampled every 1/24 of its length; hidden = the ground there is 1 m+ above the ray): an estimate of what Hi-Z
@@ -11204,6 +11207,26 @@ int main(int argc, char** argv)
                     UnloadImage(shot);
                 }
                 TakeScreenshot("bench.png");
+                // (#5165) A 3D view that is not drawn still gives frame times. Draw one more frame as the bench did (GPU
+                // timer marks included) and read it before the hands and the HUD.
+                bool picture = !gHeadless && !gNoRender && gameState == 1;
+#if RAYLIBGAME_HEADLESS_PLATFORM
+                picture = picture && RaylibHeadless_GLMode() != 2;
+#endif
+                if (picture) {
+                    GpuTimer_BeginFrame(); // a fresh mark budget: past it a mark does nothing, so the present's would be skipped
+                    BeginDrawing();
+                    ClearBackground(BLACK);
+                    world.drawScene(gameState);
+                    rlDrawRenderBatchActive();
+                    Image view = LoadImageFromScreen();
+                    EndDrawing();
+                    Color* px = LoadImageColors(view);
+                    if (FlatPicture(px, (long)view.width * view.height))
+                        printf("bench: the 3D view is one flat colour (%d %d %d) -> FAIL\n", px ? px[0].r : 0, px ? px[0].g : 0, px ? px[0].b : 0);
+                    UnloadImageColors(px);
+                    UnloadImage(view);
+                }
                 break;
             }
         }
