@@ -14,7 +14,7 @@ namespace {
 constexpr long kHold = 30; // sim frames per view (= --record-every)
 std::vector<SiteInfo> cand;
 size_t at = 0;
-double setAt = -1.0, readyAt = -1.0;
+double setAt = -1.0, readyAt = -1.0, busyAt = 0.0;
 long cueFrame = -1;
 
 void View(ScenarioCtx& c, int i) {
@@ -57,13 +57,15 @@ void Build(ScenarioDef& s, const char* set, std::vector<Biome> biomes) {
             const Vector3 d = Vector3Normalize(Vector3Add(p, Vector3Scale(t1, 60.0f / c.field->radius)));
             player.flyMode = false;
             player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Scale(d, c.field->radius + c.field->elevation(d) + 1.0f)));
-            setAt = c.T;
+            setAt = busyAt = c.T;
             return false;
         }
         c.waitingFor(TextFormat("site %d built (%d jobs pending)", (int)at, Structures_JobsPending()));
         const bool built = c.body->plots && c.body->plots->plotFor(cand[at].at, 25.0f, false);
         if (!built) {
-            if (c.T - setAt > 20.0 && WorldIdle()) { c.note(TextFormat("candidate %d not built: %s", (int)at, Structures_LastSkip())); ++at; setAt = -1.0; }
+            // Idle for 30 s on end: the loading screen's time counts in T and the site check runs only every second.
+            if (!WorldIdle()) busyAt = c.T;
+            if (c.T - busyAt > 30.0) { c.note(TextFormat("candidate %d not built: %s", (int)at, Structures_LastSkip())); ++at; setAt = -1.0; }
             return false;
         }
         if (Structures_JobsPending() > 0) return false;
