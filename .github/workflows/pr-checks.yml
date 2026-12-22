@@ -1,6 +1,6 @@
 # PR checks on GitHub-hosted runners (#1016): every PR (forks included) and every push to the integration branches.
 # Nothing here runs on the self-hosted runner, and nothing needs a secret. See .github/CI.md.
-# The check to make required is "CI ok" (it is always reported, also when the build jobs are skipped for docs-only changes).
+# The check to make required is "CI ok" (it is always reported, also when the build jobs are skipped for docs-only pull requests).
 name: PR checks
 
 on:
@@ -8,8 +8,8 @@ on:
     branches: [staging, develop, main]
   push:
     branches: [staging, develop]
-  # Until 2026-12-24 11:00 CST pull requests into staging skip the Windows job (see "Windows on this run?" below); pushes to staging and
-  # this nightly (static + Windows only, the default branch = staging) cover it. It keeps running after that date.
+  # Pull requests into staging skip the Windows job (see "Windows on this run?" below); pushes to staging and
+  # this nightly (static + Windows only, the default branch = staging) cover it.
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -63,13 +63,15 @@ jobs:
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "base: ${base:-none}"
-      - name: Changed files (docs-only changes skip the builds)
+      # Every push builds: a docs-only push run can be the only survivor of the queue, after replacing runs for code merges.
+      - name: Changed files (docs-only pull requests skip the builds)
         id: changes
         env:
+          EVENT: ${{ github.event_name }}
           BASE: ${{ steps.base.outputs.base }}
         run: |
           code=true
-          if [ -n "$BASE" ]; then
+          if [ "$EVENT" = pull_request ] && [ -n "$BASE" ]; then
             files="$(git diff --name-only "$BASE" HEAD)"
             echo "$files" | sed 's/^/  /'
             # Docs: Markdown anywhere, docs/, root-level images, Claude Code settings.
@@ -79,20 +81,19 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "build jobs: $code"
-      # Temporary: the hosted Windows job comes off pull requests into staging until 2026-12-24 11:00 CST (epoch 1798131600), then comes
-      # back by itself (new runs only). Anything unexpected leaves windows_off=false, so Windows runs.
-      - name: Windows on this run? (pull requests into staging skip it until 2026-12-24 11:00 CST)
+      # The hosted Windows job stays off pull requests into staging. A PR that touches platform code gets a manual run on its
+      # branch: gh workflow run pr-checks.yml -r <branch> (a dispatch builds Windows).
+      - name: Windows on this run? (pull requests into staging skip it)
         id: windows
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         run: |
           off=false
-          now="$(date +%s)" || now=""
-          if [ "$EVENT" = pull_request ] && [ "$BASE_REF" = staging ] && [[ "$now" =~ ^[0-9]+$ ]] && [ "$now" -lt 1798131600 ]; then off=true; fi
+          if [ "$EVENT" = pull_request ] && [ "$BASE_REF" = staging ]; then off=true; fi
           echo "windows_off=$off" >> "$GITHUB_OUTPUT"
           echo "windows_off: $off"
-          if [ "$off" = true ]; then echo "Windows build + unit tests skipped on this pull request into staging (until 2026-12-24 11:00 CST); it runs on the push to staging and nightly." >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ "$off" = true ]; then echo "Windows build + unit tests skipped on this pull request into staging; it runs on the push to staging and nightly. Platform code: gh workflow run pr-checks.yml -r <branch>." >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Static checks (NetMsg ids, kNetProtocol, kErosionBakeVersion, gh project)
         env:
           BASE: ${{ steps.base.outputs.base }}
