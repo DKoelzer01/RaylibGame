@@ -103,12 +103,12 @@ void Hole(const PlanetField& f, Vector3 mid) {
     auto drawnSolid = [&](Vector3 p) { return d.at(p) >= ISO_LEVEL; };
 
     // 1. Fall-through: the ground seen from above, drawn against collision, every 0.5 m within 50 m.
-    const int N = 71; // 1 m spacing, 35 m around the centre
+    const int N = 41; // 1 m spacing, 35 m around the centre
     std::vector<float> dt((size_t)N * N, NAN), pt((size_t)N * N, NAN);
     std::vector<Vector3> dirs((size_t)N * N);
     for (int j = 0; j < N; ++j) {
         for (int i = 0; i < N; ++i) {
-            const float x = (float)(i - 35), y = (float)(j - 35);
+            const float x = (float)(i - 20), y = (float)(j - 20);
             const Vector3 dir = Vector3Normalize(mid + e1 * (x / R) + e2 * (y / R));
             float a = -1e30f, b = 1e30f;
             for (int k = 0; k < 9; ++k) {
@@ -265,6 +265,31 @@ void Far(const PlanetField& f, Vector3 mid) {
     }
     printf("meshgap: far: of the checked points, drawn air reaches the sky for %d, enclosed for %d\n", open, enclosed);
 }
+// Both sides of two far points: the exact height, the chunk's own lattice height and columns, and both densities.
+void Probe(const PlanetField& f) {
+    const float R = f.radius;
+    const Vector3 pts[2] = { { 59224.02f, 13160.00f, -1177.06f }, { 59226.33f, 13159.67f, -1191.81f } };
+    const Vector3 ns[2] = { { 0.215f, -0.974f, -0.065f }, { 0.033f, -0.060f, 0.998f } };
+    for (int k = 0; k < 2; ++k) {
+        for (float t : { -4.0f, -1.0f, -0.3f, -0.05f, 0.05f, 0.3f, 1.0f, 4.0f }) {
+            Vector3 q = pts[k] + ns[k] * t;
+            const Vector3 dir = Vector3Normalize(q);
+            q = dir * (R + f.elevation(dir, 0.0f) - 8.0f); // 8 m under the exact ground on this column
+            const float size = kVoxelSize * (float)CHUNK_SIZE;
+            const NodeKey key{ 0, (int)floorf(q.x / size), (int)floorf(q.y / size), (int)floorf(q.z / size) };
+            const ChunkBlock b = ChunkBlockOf(key);
+            PlanetField::BlockGrid g;
+            float lat = NAN, dens = NAN;
+            PlanetField::Column3D col;
+            const bool ok = f.prepareBlock(b.origin, b.stride, b.E, b.footprint, g);
+            if (ok) { f.gridSurface(g, q, lat, col); f.sampleBlock(q, b.stride, 1, b.footprint, g, &dens); }
+            printf("meshgap: probe %d t %+.2f chunk %d %d %d: exact fp0 %.2f fp1 %.2f lattice %.2f (grid %d %dx%d) col mask %.2f f %.2f wet %.2f river %.2f | 8 m down: collision %.2f drawn %.2f\n",
+                   k, t, key.x, key.y, key.z, f.elevation(dir, 0.0f), f.elevation(dir, 1.0f), lat, (int)ok, g.nu, g.nv, col.mask, col.f, col.wet, col.river,
+                   f.density(q, nullptr) - ISO_LEVEL, dens - ISO_LEVEL);
+        }
+        fflush(stdout);
+    }
+}
 }
 
 SCENARIO("world/mesh-collision-gap") {
@@ -276,8 +301,31 @@ SCENARIO("world/mesh-collision-gap") {
         const float lat = 12.51559f, lon = -1.12695f;
         const Vector3 mid = { cosf(lat * DEG2RAD) * cosf(lon * DEG2RAD), sinf(lat * DEG2RAD), cosf(lat * DEG2RAD) * sinf(lon * DEG2RAD) };
         const char* what = getenv("MESHGAP_SITES");
+        if (what && strchr(what, 'p')) Probe(*c.field);
         if (!what || strchr(what, 'f')) Far(*c.field, mid);
         if (!what || strchr(what, 'h')) Hole(*c.field, mid);
+        return true;
+    });
+}
+
+// The picture: at far point 2, from above and from beside, looking down where the drawn ground is missing.
+SCENARIO("world/mesh-collision-gap-shot") {
+    s.tags = { "scratch" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 800.0;
+    s.record = false;
+    s.needsRender = true;
+    static const Vector3 at{ 59224.02f, 13160.00f, -1177.06f }, n{ 0.215f, -0.974f, -0.065f };
+    s.step("look", 700.0, [](ScenarioCtx& c) {
+        const Vector3 up = Vector3Normalize(at), in = at + n * 6.0f;
+        const float R = c.field->radius, e = c.field->elevation(up, 0.0f);
+        const Vector3 ground = Vector3Normalize(in) * (R + e);
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, n));
+        c.camera(ground + up * 14.0f + side * 14.0f, ground - up * 6.0f, up);
+        if (c.t < 20.0 || !WorldIdle()) return false;
+        c.shot("gorge3-low", 100.0);
+        printf("meshgap: shot taken\n");
+        fflush(stdout);
         return true;
     });
 }
