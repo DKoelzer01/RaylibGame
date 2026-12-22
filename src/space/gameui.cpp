@@ -869,6 +869,13 @@ static void DrawCell(int i, float cw, float cell) {
 // (#3406) The Deposit key fires only with a chest nearby and the build tool inactive:
 // KEY_Q also toggles the shape picker (Act::ShapePicker); ungated, both fire at once.
 static bool DepositKeyAllowed(int nChests, bool buildActive) { return nChests > 0 && !buildActive; }
+// Q is DropItem too: DrawGrid notes the press, GameUI_Draw deposits once it knows the slot under the mouse didn't take it.
+static bool depositKey = false;
+static void DepositNearby() {
+    const int kinds = Storage_Deposit(*uiWorld);
+    GameUI_Toast(kinds > 0 ? TextFormat("Deposited %d kind%s of item into nearby chests", kinds, kinds > 1 ? "s" : "") : "Nothing here matches what the nearby chests hold");
+    if (kinds > 0) Audio_Play(Sfx::Pickup, 0.5f, 0.8f);
+}
 
 // cell: a cell's size (px): 54 beside another screen; the Inventory screen sizes it to fill its area (#887).
 static void DrawGrid(float cell = 54.0f) {
@@ -908,11 +915,8 @@ static void DrawGrid(float cell = 54.0f) {
     // Deposit (button or Q): items a nearby chest already holds go into it.
     const int nChests = uiWorld ? (int)Storage_NearbyChests(*uiWorld).size() : 0;
     ImGui::BeginDisabled(nChests == 0);
-    if ((ImGui::Button("Deposit (Q)") || (DepositKeyAllowed(nChests, buildTool.active) && PlayerInput_BindingPressed(Act::Deposit))) && uiWorld) {
-        const int kinds = Storage_Deposit(*uiWorld);
-        GameUI_Toast(kinds > 0 ? TextFormat("Deposited %d kind%s of item into nearby chests", kinds, kinds > 1 ? "s" : "") : "Nothing here matches what the nearby chests hold");
-        if (kinds > 0) Audio_Play(Sfx::Pickup, 0.5f, 0.8f);
-    }
+    if (ImGui::Button("Deposit (Q)") && uiWorld) DepositNearby();
+    if (DepositKeyAllowed(nChests, buildTool.active) && PlayerInput_BindingPressed(Act::Deposit) && uiWorld) depositKey = true;
     ImGui::EndDisabled();
     // (#1161) Under the buttons, wrapped (beside them it was squeezed to a word a line once the grid took less width); the
     // stack sizes are the Help tab's, not repeated here.
@@ -2394,6 +2398,7 @@ void GameUI_Draw(Scene& world) {
     if (cursorStack.heat > 0.0f) cursorStack.heat = std::max(0.0f, cursorStack.heat - GameFrameTime() / Inventory::kCoolSeconds); // held, it cools as in a cell (#580)
     CheckContainer(world);
     hoverGrid = nullptr; hoverSlot = -1; // (set again as the grids are drawn: #862)
+    depositKey = false;
     if (container.open && screen != GameScreen::Inventory) screen = GameScreen::Inventory; // a chest or machine opens beside your items
     const ImGuiIO& io = ImGui::GetIO();
     const float s = GameUI_Scale();
@@ -2536,8 +2541,11 @@ void GameUI_Draw(Scene& world) {
         if (screen == GameScreen::Catalog) grids.push_back(&catalogGrid);
         SlotRules_SetHeld(&cursorStack);
         SlotRules_SetGrids(grids);
+        // A press that drops from the slot under the mouse is not also a deposit.
+        if (in.dropKey && cursorStack.empty() && hoverGrid && !hoverGrid->infinite() && !hoverGrid->at(hoverSlot).empty()) depositKey = false;
         SlotRules_Frame(in, hoverGrid, hoverSlot);
     }
+    if (depositKey) DepositNearby();
     // A click outside every window drops the held stack (right-click: one unit) at the feet (#564). Only a stack held before
     // this click, and only outside every window even while a cell's button is active (#894: a pickup click dropped it).
     if (heldBefore && !cursorStack.empty() && PointerOutsideWindows()) {
