@@ -21,6 +21,7 @@ re-measured):
 3. Fading the seam where a passage enters a chamber: 302 -> 296 m^3 only (another sample).
 
 What helped (merged): the chamber's `wander` (PR #2512) and `crease` 0.5 (PR #2539) in
-`src/engine/cavekinds.h:kCaveKinds`. Planned: a minimum wall and a roof rule in the carve (#2431; sizes GUESS).
+`src/engine/cavekinds.h:kCaveKinds`, and a smooth-min merge between bores (`terrain.switch-caves`,
+`RAYLIBGAME_CAVE_MINWALL`, #2025). #2431 also planned a roof rule (sizes GUESS).
 
 Measure with `caves/islands` per room: a bake change moves chambers into the sample (#2025).

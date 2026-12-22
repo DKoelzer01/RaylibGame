@@ -4,7 +4,7 @@ title: Cave tests and what each asserts
 kind: test-map
 area: terrain
 topics: [caves, tests, scenarios]
-sources: [tests/scenarios/caves_islands.cpp, tests/scenarios/caves_block_cost.cpp, tests/scenarios/caves_chunk_build.cpp, tests/scenarios/caves_walk_to_mantle.cpp, tests/scenarios/caves_connector_view.cpp, tests/scenarios/caves_sinkhole.cpp, tests/scenarios/caves_fissure_view.cpp, src/engine/voxel.cpp, tools/ci/nightly_scenarios.txt]
+sources: [tests/scenarios/caves_islands.cpp, tests/scenarios/caves_block_cost.cpp, tests/scenarios/caves_chunk_build.cpp, tests/scenarios/caves_walk_to_mantle.cpp, tests/scenarios/caves_connector_view.cpp, tests/scenarios/caves_sinkhole.cpp, tests/scenarios/caves_fissure_view.cpp, src/engine/voxel.cpp, tools/ci/nightly_scenarios.txt, src/space/caveislands.cpp:ChamberSplitFor]
 paths: [tests/scenarios, src/engine/voxel.cpp, tools/ci/nightly_scenarios.txt]
 confidence: code-verified
 supersedes: []
@@ -16,6 +16,8 @@ Scenarios, all tagged `caves` (planet world, the harness's default seed). "Night
 
 - `caves/islands` (nightly, about 357 s): floating rock per room within budget: chamber <= 17 m^3, cavern <= 590 m^3
   (budgets = measured + ~10%), sheet cave <= 13.8 m^3 (GUESS); asserts >= 10 chambers and >= 1 cavern to judge.
+  It also notes (diagnostics, no gate) where chamber floating rock sits: m^3 by height above the floor, below the
+  dome top, and by nearest feature (`src/space/caveislands.cpp:ChamberSplitFor`, `FeatureAt`).
 - `caves/block-cost`, `caves/chunk-build` (also `perf`): block-cost asserts only "blocks measured (>= half)";
   chunk-build asserts "chunks without a height grid (0)" and "chunks built (>= half)". All ms values are metrics.
 - `caves/walk-to-mantle` (nightly): a walk from a cave mouth reaches the deep band and ends within 40 m of the

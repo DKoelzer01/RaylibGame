@@ -4,7 +4,7 @@ title: The erosion bake
 kind: subsystem
 area: terrain
 topics: [erosion, bake, worldgen, determinism]
-sources: [src/engine/erosion.h:PlanetErosion, src/engine/erosion.h:ErosionParams, src/engine/voxel.cpp:PlanetField::bakeErosion, src/engine/world.cpp:generateWorld, src/engine/detmath.h, "docs/notes/architecture.md#Erosion", "#1884", "#1964", "#1967", "#1988", "#1990", "#2039"]
+sources: [src/engine/erosion.h:PlanetErosion, src/engine/erosion.h:ErosionParams, src/engine/voxel.cpp:PlanetField::bakeErosion, src/engine/world.cpp:generateWorld, src/engine/detmath.h, "docs/notes/architecture.md#Erosion", "#1884", "#1964", "#1967", "#1988", "#1990", "#2039", src/engine/erosion.cpp:PlanetErosion::build, src/engine/erosion.h:StrataFn]
 paths: [src/engine/erosion.h, src/engine/erosion.cpp, src/engine/voxel.cpp, src/engine/canyons.cpp, src/engine/strata.cpp]
 confidence: code-verified
 supersedes: [terrain.invariant-bake-before-share]
@@ -41,6 +41,13 @@ the bake a rock column per cell (`bakeStrataColumn`: hardness, per-biome multipl
 **Outputs.** Heights (coarse and fine, int16), the final drainage (`flowReceiver`, `flowArea`, `filledCells`; rivers
 are built from it), ponds (`ponds()`, trimmed per biome variant by `keepPonds`), bake fields for the biome choice
 (`fieldsAt`: drainage, wetness, slope, erosion), and `hash()`.
+
+**Pond list order** (`build`): face ponds, then `routeFinal` appends option B ponds, then `pondKeep` trims (#2526),
+then `computeHash`. A pond filter goes after `routeFinal` and before the hash (else it misses option B ponds, or the
+saved cache fails its load, #2300); the stage-hash and option B log counts are pre-filter.
+
+**`StrataFn`** is a `std::function`: with a `const StrataFn&`, test `!strata` and call `strata(dir, h)`.
+`(*strata)(...)` compiles only where it is a pointer (`SetRock`).
 
 **Determinism.** The same input must give the same grids on every platform and thread count: the hash is part of the
 multiplayer world check. Transcendental maths on the bake path goes through `src/engine/detmath.h` (`det::`), because
