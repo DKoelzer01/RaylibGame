@@ -112,3 +112,5 @@ compressor       | 32 | eu       | 0  |
 cutter           | 32 | eu       | 0  |
 # (#2071) the borehole rig's LV successor: twice its reach and rate
 lv_borehole_rig  | 32 | eu       | 0  |
+# (#4325) the tree farm: grows a sapling into logs and gives a sapling back, on LV power (no light needed)
+tree_farm        | 32 | eu       | 0  |

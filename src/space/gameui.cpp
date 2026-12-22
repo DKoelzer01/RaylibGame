@@ -492,6 +492,7 @@ struct ContainerGrid : SlotGrid {
     // from the strain), and a backlash does what a spell's does. `n` is the count taken, 0 = the whole slot. The chambers cost none.
     void chargeCircleStrain(int i, int n) const {
         if (container.type != PartType::TransmutationCircle || which != 1 || !Magic_Enabled()) return;
+        if (MachineAct_Remote()) return; // (#5327) a joined client's strain is the server's: it charges the take the factory performs
         const InvSlot s = at(i);
         if (s.empty()) return;
         const int have = (int)(s.centi / 100);

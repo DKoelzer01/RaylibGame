@@ -42,3 +42,5 @@ tests are scenarios, not new `--test-` lines; this script is the legacy suite.
 
 Do not: add `--regression` to a runner dispatch unless the coordinator asks (about 1 h of runner time); run the
 headless half on the PC while the runner can.
+
+**Gotcha: the 80 min step limit cuts a shard before the 90 min job limit** (checked 2026-12-22 f2a87f10). The `tools/regression.sh --only headless --shard` step in selfhosted.yml has `timeout-minutes: 80`; its 1200 s GPU-lock waits count against it. A shard that runs longer is killed mid-test: the summary step still runs and says the run was cut off, the unfinished test shows verdict `-` and `?` seconds (`tools/ci/regression_summary.sh`), later tests are absent, and the job fails with "the regression did not finish". The per-test `timeout 1200` in `run` (tools/regression.sh) only catches one hung test. All shards check out the plan job's sha (#4799).

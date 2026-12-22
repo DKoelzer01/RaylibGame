@@ -41,7 +41,7 @@ namespace {
 
     // Positions in their own stream (the shadow passes read only them); everything else interleaved.
     // The packed vertex (#302, #480: 28 B with the position, was 64): an octahedral normal (2 x snorm16); the material code
-    // (bits 0-11: the triangle's three palette slots, 12-13: which corner this is; the chunk's palette, in its table entry,
+    // (bits 0-11: the triangle's three palette slots, 12-13: which corner this is, 14: under ground (#4881); the chunk's palette, in its table entry,
     // names each slot's material: up to 16 of 256 per chunk); canopy, the climate (bit fields), ore kind and sky as unorm16;
     // ambient occlusion (#132) as unorm16.
     struct Attr { int16_t nrm[2]; uint16_t code, occ; uint16_t tan[4]; };
@@ -478,7 +478,9 @@ void TerrainArena_Pack(const ChunkMeshData& d, ArenaPacked& out) {
             o.tan[0] = (uint16_t)(variant * 1024 + canopy); o.tan[1] = packed;
             o.tan[2] = un16(d.tangents[i * 4 + 2]); o.tan[3] = un16(d.tangents[i * 4 + 3]);
         } else { o.tan[0] = o.tan[1] = o.tan[2] = 0; o.tan[3] = 65535; }
-        o.occ = d.occlusion.size() >= (size_t)nv0 ? un16(d.occlusion[i]) : 0;
+        float occ = d.occlusion.size() >= (size_t)nv0 ? d.occlusion[i] : 0.0f;
+        if (occ >= 2.0f) { occ -= 2.0f; o.code |= 0x4000; } // (#4881) under ground (voxel.cpp): bit 14
+        o.occ = un16(occ);
     };
     for (int i = 0; i < nv0; ++i) fill(v[i], i);
     if (split) {
@@ -492,7 +494,7 @@ void TerrainArena_Pack(const ChunkMeshData& d, ArenaPacked& out) {
             const uint16_t tri = (uint16_t)(slot[c[0]] | slot[c[1]] << 4 | slot[c[2]] << 8);
             for (int k = 0; k < 3; ++k) {
                 fill(v[next], c[k]);
-                v[next].code = (uint16_t)(tri | k << 12);
+                v[next].code = (uint16_t)(tri | k << 12 | (v[next].code & 0x4000));
                 memcpy(&out.positions[(size_t)next * 3], &d.positions[(size_t)c[k] * 3], 3 * sizeof(float));
                 out.indices[t + k] = (unsigned short)next;
                 ++next;
