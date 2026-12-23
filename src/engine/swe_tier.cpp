@@ -1129,6 +1129,7 @@ void Hybrid::tick() {
             if (s2 > 0) lim = std::min<int64_t>(lim, (int64_t)g.config().cflPermille * g.config().cellMm * 1000000ll / s2);
             lim = std::max<int64_t>(lim, 1);
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
+            for (Box& b : boxes) b.s->readHeads();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
             for (Box& b : boxes) b.s->substepBox(dt);
             rem -= dt;
@@ -2275,6 +2276,68 @@ TEST(SweHybrid, SeamCornerLakeStill) {
     EXPECT_EQ(CornerLake(20, &js8).hash, h1) << "8 threads";
 }
 
+// (#5478) A 24 x 24 m lake, 40.2 m deep, 0.8 m of water dropped on 4 x 4 m of it, which makes a 16 x 16 m box with 2D water
+// on every side. Kinetic energy over the box (as CornerLake's), its largest value over [5, 10) s, after the splash, and
+// over the last 5 s.
+struct DeepDropResult {
+    double keEarly = 0, keLate = 0, vLate = 0;
+    bool held = true;
+    int64_t mass = 0;
+    uint64_t hash = 0;
+};
+DeepDropResult DeepDrop(int seconds, JobSystem* js) {
+    constexpr int n = 24, deep = 40;
+    Terrain3 t(n, n, deep + 4);
+    Config c2; c2.tileSize = 4;
+    TierConfig tc; tc.tileSize = 4; tc.windowTicks = 1000000000;  // the box never demotes
+    Hybrid h(c2, Config3{}, t, tc);
+    h.setJobs(js);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) h.setDepthUm(i, j, deep * 1000000 + 200000);
+    h.evaluate();
+    h.receiveDrop(10, 10, 13, 13, 800000);
+    DeepDropResult r;
+    for (int s = 1; s <= seconds * 40; ++s) {
+        h.tick();
+        r.held = r.held && h.boxCount() == 1 && h.cells()->nx() == 16 && h.cells()->ny() == 16;
+        if (!r.held) break;
+        const bool early = s >= 5 * 40 && s < 10 * 40, late = s > (seconds - 5) * 40;
+        if (s % 10 || !(early || late)) continue;
+        const Cells& c = *h.cells();
+        double ke = 0, vmax = 0;
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double v = c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    ke += 0.5 * v2 * c.fillUm(i, j, k) * 1e-6;
+                    if (c.fillUm(i, j, k) >= 10000) vmax = std::max(vmax, std::sqrt(v2));
+                }
+        if (early) r.keEarly = std::max(r.keEarly, ke);
+        if (late) { r.keLate = std::max(r.keLate, ke); r.vLate = std::max(r.vLate, vmax); }
+    }
+    r.mass = h.worstLedgerUm();
+    r.hash = h.stateHash();
+    return r;
+}
+
+// Gate (#5478): the waves of that drop die away. While the box's ports pushed against the 2D surface after the grid's
+// substep (Coupled::readHeads) the seam fed them: the box's kinetic energy fell to 1.2 at 10 s, then grew to 86 at 20 s and
+// 615 at 25 s, and the lake blew up at 32 s (54 m/s at 35 s). Mass exact; the same hash on 1, 4 and 8 threads.
+TEST(SweHybrid, DeepLakeSettlesAfterADrop) {
+    const DeepDropResult r = DeepDrop(25, nullptr);
+    std::printf("[ tier ] 40 m lake, 0.8 m drop, 25 s: box KE %.4f at most over 5-10 s, %.4f over the last 5 s, max |v| %.4f m/s "
+                "over the last 5 s\n", r.keEarly, r.keLate, r.vLate);
+    EXPECT_TRUE(r.held) << "one box of 16 x 16 columns all along: no wave made it grow";
+    EXPECT_GT(r.keEarly, 0);
+    EXPECT_LT(r.keLate, r.keEarly) << "the waves die away";
+    EXPECT_EQ(r.mass, 0);
+    JobSystem js4(4), js8(8);
+    const uint64_t h1 = DeepDrop(4, nullptr).hash;
+    EXPECT_EQ(DeepDrop(4, &js4).hash, h1) << "4 threads";
+    EXPECT_EQ(DeepDrop(4, &js8).hash, h1) << "8 threads";
+}
+
 TEST(SweHybrid, HashesOneFourEight) {
     JobSystem js4(4), js8(8);
     auto run = [](JobSystem* js) {
@@ -2390,9 +2453,10 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
                 (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
     EXPECT_EQ(b, a) << "4 threads";
     EXPECT_EQ(c, a) << "8 threads";
-    // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder), so
-    // it guards against later changes of the state; the first pin was the state before the caches (staging adc690696).
-    EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (#5365: faces keep a remainder); got 0x" << a;
+    // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder) and
+    // #5478 (the ports read the 2D surface before the grid's substep: every run with a box changes), so it guards
+    // against later changes of the state; the first pin was the state before the caches (staging adc690696).
+    EXPECT_EQ(a, 0x1a452f7fab8afcd7ull) << std::hex << "pinned (#5478: the ports' 2D surface); got 0x" << a;
 }
 
 // (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep. Gated in
@@ -2828,7 +2892,7 @@ TEST(SweSites, SingleSiteKeepsPinnedHash) {
     const uint64_t a = run(nullptr), b = run(&js4), c = run(&js8);
     std::printf("[ swe sites ] one site = the world: hash 1 thread %016llx, 4 %016llx, 8 %016llx\n", (unsigned long long)a,
                 (unsigned long long)b, (unsigned long long)c);
-    EXPECT_EQ(a, 0x912373dc6cfddf61ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
+    EXPECT_EQ(a, 0x1a452f7fab8afcd7ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
     EXPECT_EQ(b, a);
     EXPECT_EQ(c, a);
 }
@@ -3062,7 +3126,7 @@ TEST(SweSites, ThreeSitesParallelSameHash) {
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
     EXPECT_EQ(a.maxSites, 3);
-    EXPECT_EQ(a.end, 0xd1e16b782fd388c0ull) << std::hex << "pinned (#5365); got 0x" << a.end;
+    EXPECT_EQ(a.end, 0x0ec27ca9d2bfc3a4ull) << std::hex << "pinned (#5478); got 0x" << a.end;
     EXPECT_GE(a.maxBoxes, 1) << "the drop made a box: the 3D passes nest in a site's part";
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->early, a.early) << "three-site hash";
@@ -3565,7 +3629,7 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
         const Sites::Change want[] = { { 12, { 0, 0, 624, 144 }, 1 },                               // grows on y0
                                        { 400, { 752, 32, 864, 144 }, 0, Sites::What::Dropped },     // the dry site
                                        { 411, { 144, 0, 416, 144 }, 1, Sites::What::Shrunk },       // both x sides
-                                       { 1250, { 144, 0, 416, 160 }, 1 } };                         // grows on y1
+                                       { 1254, { 144, 0, 416, 160 }, 1 } };                         // grows on y1 (1250 before #5478)
         std::vector<Sites::Change> later;
         for (const auto& c : log)
             if (c.tick) later.push_back(c);
@@ -3589,8 +3653,8 @@ TEST(SweSites, ShrinkDropMovingWaterSameHash) {
     };
     JobSystem js4(4), js8(8);
     const R a = run(nullptr, true), b = run(&js4, true), c = run(&js8, true), d = run(nullptr, false);
-    EXPECT_EQ(a.mid, 0x6377d1b74668a3d4ull) << std::hex << "pinned (#5365); got 0x" << a.mid;
-    EXPECT_EQ(a.end, 0x8f401685f02efc78ull) << std::hex << "pinned (#5365); got 0x" << a.end;
+    EXPECT_EQ(a.mid, 0xf8910bf7a19f024aull) << std::hex << "pinned (#5478); got 0x" << a.mid;
+    EXPECT_EQ(a.end, 0x332dc597769d10a8ull) << std::hex << "pinned (#5478); got 0x" << a.end;
     for (const R* r : { &b, &c, &d }) {
         EXPECT_EQ(r->mid, a.mid);
         EXPECT_EQ(r->end, a.end);
@@ -3620,8 +3684,8 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     std::vector<int> deep;
     for (int id : ids) if (net->lakeInfo(id).depth > 8.0f && net->lakeInfo(id).depth <= 30.0f) deep.push_back(id);
-    // the biggest first; the first whose real ground lies 8 to 20 m under its level at its deepest (far deeper lakes pass the
-    // 2D grid's 100 m "blocked" bed under a box, kBlockedBedUm)
+    // the biggest first; the first whose real ground lies 8 to 20 m under its level at its deepest (deeper ones cost more
+    // time than a study needs)
     std::sort(deep.begin(), deep.end(), [&](int a, int b) { return net->lakeInfo(a).cells != net->lakeInfo(b).cells ?
                                                                   net->lakeInfo(a).cells > net->lakeInfo(b).cells : a < b; });
     std::printf("SEED42 lakes found: %zu, over 8 m deep: %zu\n", ids.size(), deep.size());

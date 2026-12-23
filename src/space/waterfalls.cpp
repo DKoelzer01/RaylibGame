@@ -37,7 +37,7 @@ namespace {
     int drawnLast = 0;
     HotShader shader{ "resources/waterfall.vs", "resources/waterfall.fs" };
     bool shaderReady = false;
-    int locTime = -1, locSun = -1, locAmbient = -1, locFog = -1, locFogDensity = -1, locView = -1;
+    int locTime = -1, locSun = -1, locAmbient = -1, locFog = -1, locFogDensity = -1, locView = -1, locFogShell = -1;
 
     Planetoid* StartBody(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
 
@@ -177,6 +177,7 @@ void Waterfalls_Draw3D(Scene& world) {
         locFog = GetShaderLocation(shader.shader, "fogColor");
         locFogDensity = GetShaderLocation(shader.shader, "fogDensity");
         locView = GetShaderLocation(shader.shader, "viewPos");
+        locFogShell = GetShaderLocation(shader.shader, "fogShell");
     }
     if (!shaderReady) return;
     const float t = WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
@@ -186,6 +187,8 @@ void Waterfalls_Draw3D(Scene& world) {
     SetShaderValue(shader.shader, locFog, &world.frameFog, SHADER_UNIFORM_VEC3);
     SetShaderValue(shader.shader, locFogDensity, &world.frameFogDensity, SHADER_UNIFORM_FLOAT);
     SetShaderValue(shader.shader, locView, &world.camera.position, SHADER_UNIFORM_VEC3);
+    SetShaderValue(shader.shader, locFogShell, &world.frameFogShell, SHADER_UNIFORM_VEC4);
+    if (world.frameSkyHaze) world.frameSkyHaze(shader.shader);
     rlDrawRenderBatchActive();
     rlDisableBackfaceCulling();
     rlDisableDepthMask(); // translucent: tested against the ground, writes no depth

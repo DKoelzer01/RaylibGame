@@ -518,6 +518,7 @@ public:
     // #2526: RAYLIBGAME_STILL_WATER=0 gives ponds as before (A/B)
     static bool StillWater();
     float testBakeInputHeight(Vector3 dir, float footprint) const { tBakeInput = true; const float h = land(dir, footprint).h; tBakeInput = false; return h; } // (#1905 tests) the erosion bake's input
+    float testRiverRockCut() const { return riverParams().rockCut; } // (#3678 step 1 tests) the built network's setting
     // Base density (no edits) at p, |p| = d, in a column whose surface elevation and Column3D are known (a block grid's):
     // skips the height map. The sky probe's up ray uses it (#387).
     float densityInColumn(Vector3 p, float d, float elev, float footprint, const Column3D* col) const { return densityNear(p, d, radius + elev, footprint, col); }

@@ -5,7 +5,7 @@
 # Included by CMakeLists.txt (writes the header at configure time; CONFIGURE_DEPENDS re-configures when a file appears,
 # goes or is renamed), or run alone: cmake -DDIR=<protocol dir> [-DOUT=<header>] -P cmake/net_protocol.cmake
 # tools/ci/net_protocol.sh computes the same value without cmake (and reads NET_PROTOCOL_BASE from this file).
-set(NET_PROTOCOL_BASE 157) # the last hand-numbered protocol; never change it (the count part would repeat or jump)
+set(NET_PROTOCOL_BASE 164) # the last hand-numbered protocol; never change it (the count part would repeat or jump)
 
 function(raylibgame_net_protocol dir out)
     if(CMAKE_SCRIPT_MODE_FILE)

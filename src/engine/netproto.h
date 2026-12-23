@@ -19,11 +19,11 @@
 #include <vector>
 
 // (#5619) kNetProtocol is generated, not numbered by hand: cmake/net_protocol.cmake writes it from the file names in
-// src/engine/protocol/ (one file per wire change) as ((157 + files) << 20) | a 20-bit hash of the names, so two branches
+// src/engine/protocol/ (one file per wire change) as ((164 + files) << 20) | a 20-bit hash of the names, so two branches
 // that changed the wire differently never share a value. Each file's text says what that change was.
 #include "net_protocol_gen.h"
 
-// "158 (1a2b3)": the count (later is newer) and the hash. A value from before #5619 is a plain number: "157".
+// "166 (1a2b3)": the count (later is newer) and the hash. A value from before #5619 is a plain number: "157".
 std::string NetProtocolText(uint32_t v);
 // The refusal a player reads: both values and which side is older, or "different build" when the counts are equal.
 std::string NetProtocolRefusalText(uint32_t server, uint32_t client);
@@ -204,7 +204,7 @@ struct MsgWelcome {
     // 0 when it has none to send. A client whose cache holds another hash asks for it (BakeWant) instead of baking ~5 min.
     uint64_t bakeHash = 0, bakeBytes = 0;
 };
-enum class NetReject : uint8_t { Protocol = 1, Build, Password, Full, Banned, NameTaken, Malformed };
+enum class NetReject : uint8_t { Protocol = 1, Build, Password, Full, Banned, NameTaken, Malformed, Starting }; // Starting (#2824): not ready for joins yet; the client retries
 const char* NetRejectText(NetReject r);
 struct MsgReject { NetReject reason = NetReject::Malformed; std::string detail; };
 enum class NetBye : uint8_t { Quit = 1, ServerClosed, TimedOut, Kicked };
@@ -543,6 +543,7 @@ struct MsgPartRequest {
     uint64_t body = 0;                // NetId
     uint32_t plot = 0;                // 0: place into a new plot at `anchor`
     float anchor[3] = { 0, 0, 0 };    // the new plot's body-local anchor (exact floats: the plot frame is built from them)
+    float facing[3] = { 0, 0, 0 };    // (#5128) the new plot's heading, a body-local unit vector; all zero: the cardinal frame
     NetPart part;                     // Place
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 1;               // Form (written only for it)
@@ -558,6 +559,7 @@ struct MsgPlotEdit {
     uint64_t body = 0;
     uint32_t plot = 0;
     float anchor[3] = { 0, 0, 0 };    // NewPlot
+    float facing[3] = { 0, 0, 0 };    // NewPlot (#5128)
     NetPart part;                     // Place
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 0;               // Form: 1 formed, 0 unformed (written only for it)

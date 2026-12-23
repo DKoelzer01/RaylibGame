@@ -46,9 +46,11 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
 - **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped where a skip is expected (docs-only PR; Windows on a PR into `staging`; Linux and the shards on the nightly). **Make this the required check** (branch protection on
   `staging` and `develop`: "Require status checks to pass", check name `CI ok`). It is reported on every PR,
   also when the builds are skipped, so docs-only PRs are not left waiting.
+  A by-hand run reports `CI ok (manual)` (#5559): a PR without a `pull_request` run can no longer get `CI ok` by hand, so resolve its conflicts first. A red one still holds the merge bot (`ready` PRs only) and `merge-ready.sh`, not GitHub's own auto-merge.
 
 Caches (actions/cache, 10 GB per repo, least recently used goes first): ccache per branch (a PR falls back to its base
-branch's, which the push runs keep warm), the toolchain downloads, the raylib / googletest sources
+branch's: the Linux one is saved by `workflows/ccache-warm.yml` on a push to `staging` / `develop` that changes compiled
+files, the Windows one by the push run of `pr-checks.yml`), the toolchain downloads, the raylib / googletest sources
 (`tools/ci/fetch_deps.sh`, keyed on the tags in CMakeLists.txt) and the GameNetworkingSockets install (keyed on
 `tools/build_gns.sh`). A cold run builds GNS (protobuf) once per OS; later runs only compile what changed.
 `concurrency` cancels a PR's older run when it is pushed again. Push runs are not cancelled once running; a newer push

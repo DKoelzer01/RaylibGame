@@ -14,8 +14,8 @@ status: reviewed
 ---
 **Protocol (#5619):** never written by hand. A wire change (a message's layout, a replicated id space such as part
 types) adds one file `src/engine/protocol/<issue>-<slug>.txt` whose text says what changed; a second change takes a
-second file, not an edit. `cmake/net_protocol.cmake` generates `kNetProtocol` as `((157 + files) << 20) |` a 20-bit
-hash of the sorted file names, shown as `158 (1a2b3)` (`tools/ci/net_protocol.sh` prints it for the tree or a ref).
+second file, not an edit. `cmake/net_protocol.cmake` generates `kNetProtocol` as `((164 + files) << 20) |` a 20-bit
+hash of the sorted file names, shown as `166 (1a2b3)` (`tools/ci/net_protocol.sh` prints it for the tree or a ref).
 Two branches that add different files do not conflict and get different values; a revert removes the file.
 
 **Save and bake:** `kSaveVersion` (src/engine/saveversion.h) and `kErosionBakeVersion` (src/engine/erosion.h) are

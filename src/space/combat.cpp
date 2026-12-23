@@ -91,7 +91,7 @@ static bool RmbUsedByHand(const PlayerSession& s) {
 void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills) {
     const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(skills, "armour_load") * Skills_Stat(skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(skills, "armour_" + cls + "_flat");
     const float ar = (float)(Skills_Stat(skills, "all_resist") - 1.0); // (#3433) Sentinel: all resistances up by (stat - 1)
-    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::max(x, std::min(0.8f, x + ar)); // never lowers one already above the cap
+    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::max(x, std::min(ArmourTune::kResistCap, x + ar)); // (#3687) a perk raises past the soft cap; never lowers one already above the hard cap
 }
 
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry) {
@@ -439,6 +439,7 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
         if (!g.dropped && !Combat_CanLoot(g.owner, g.diedAt, who, now, gInOwnerTeamClaim && gInOwnerTeamClaim(g.owner, g.body, g.local))) { ++gi; continue; }
         auto& cells = inv.grid();
         std::vector<InvSlot> left;
+        bool full = false; // something stays for want of room (not by the pickup filter)
         for (size_t i = 0; i < g.items.size(); ++i) {
             const InvSlot& it = g.items[i];
             if ((int)i == g.offHand && cells[Inventory::kOffHand].empty()) {
@@ -451,15 +452,19 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
                 const int cell = inv.addInstance(it.id, it.data, it.heat);
                 if (!g.dropped) --inv.muted;
                 inv.overflowed = false;
-                if (cell >= 0) moved = true; else left.push_back(it);
+                if (cell >= 0) moved = true; else { left.push_back(it); full = true; }
                 continue;
             }
             if (!g.dropped) ++inv.muted; // a grave: no pickup feed line per stack (a dropped pile shows them)
-            const double rest = inv.addAmount(it.id, it.amount(), 0.0f, true, it.freshLeft); // (#3802) no fresher than it went in
+            // (#5637) a dropped pile keeps what the pickup filter leaves; a grave gives everything back
+            const double take = g.dropped ? inv.wanted(it.id, it.amount()) : it.amount();
+            const double unfit = inv.addAmount(it.id, take, 0.0f, true, it.freshLeft); // (#3802) no fresher than it went in
+            const double rest = it.amount() - take + unfit;
+            if (unfit > 0.0) full = true;
             if (!g.dropped) --inv.muted;
             inv.overflowed = false;
             if (rest < it.amount()) moved = true;
-            if (rest > 0.0) { left.push_back(it); left.back().centi = (int64_t)llround(rest * 100.0); } // (#3802) with its freshness
+            if (llround(rest * 100.0) > 0) { left.push_back(it); left.back().centi = (int64_t)llround(rest * 100.0); } // (#3802) with its freshness
         }
         if (!g.dropped && (left.empty() || g.items.size() != left.size())) fromGrave = true;
         if (left.empty()) {
@@ -473,7 +478,7 @@ bool Combat_PickUpGravesFor(const std::string& body, const DVec3& me, Inventory&
         }
         if (g.items.size() != left.size()) ++graveVersion;
         g.items = std::move(left); g.offHand = -1;
-        if (local) {
+        if (local && full) {
             if (g.dropped) GameUI_Toast("No room: the rest stays on the ground");
             else GameUI_Toast(TextFormat("No room for the rest: %d stacks stay in %s", (int)g.items.size(), g.name.c_str()));
         }
@@ -1173,6 +1178,27 @@ TEST(Combat, DroppedFoodKeepsItsFreshness) {
     Combat_Reset();
 }
 
+// (#5637) A dropped pile keeps what the pickup filter leaves; the rest of it comes along.
+TEST(Combat, APileKeepsWhatThePickupFilterLeaves) {
+    UnitTest::EnsureItemDB();
+    Combat_Reset();
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, InvSlot{ "stone", 1000 }, "alice-uuid"));
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, InvSlot{ "iron_ore", 300 }, "alice-uuid"));
+    Inventory inv;
+    inv.pickup.keep("stone", 4);
+    Combat_PickUpGravesFor("terra", { 0, 60000, 100 }, inv, "alice-uuid", false, false); // walked away: the pile arms
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 4.0);
+    EXPECT_DOUBLE_EQ(inv.amount("iron_ore"), 3.0);
+    ASSERT_EQ(Piles().size(), 1u);
+    inv.pickup.collect("stone");
+    Combat_PickUpGravesFor("terra", { 0, 60000, 100 }, inv, "alice-uuid", false, false);
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 10.0);
+    EXPECT_TRUE(Piles().empty());
+    Combat_Reset();
+}
+
 // (#1852) Dropped piles keep their ids, owners and times over a save; an older save's piles (no dropped_mp line) get ids of
 // their own; and a pile dropped after a load never takes a loaded one's id.
 TEST(Combat, DroppedPilesKeepIdsAndOwnersOverASave) {
@@ -1700,12 +1726,12 @@ effect sentinel all_resist 0.2
     const int bl = (int)DamageType::Blunt;
     SurvivalState sv; for (float& x : sv.resist.r) x = 0.5f; Combat_ApplyArmourPerks(sv, sk);
     for (float x : sv.resist.r) EXPECT_NEAR(x, 0.7f, 1e-5f); // all +0.2
-    SurvivalState sv2; sv2.resist.r[bl] = 0.75f; Combat_ApplyArmourPerks(sv2, sk);
-    EXPECT_FLOAT_EQ(sv2.resist.r[bl], 0.8f); // capped at 0.8
+    SurvivalState sv2; sv2.resist.r[bl] = ArmourTune::kResistSoftCap; Combat_ApplyArmourPerks(sv2, sk);
+    EXPECT_FLOAT_EQ(sv2.resist.r[bl], ArmourTune::kResistCap); // (#3687) 0.75 + 0.2: the perk passes the soft cap
     SurvivalState sv3; for (float& x : sv3.resist.r) x = 1.0f; Combat_ApplyArmourPerks(sv3, sk);
     for (float x : sv3.resist.r) EXPECT_FLOAT_EQ(x, 1.0f); // immune (1.0) stays 1.0
     SurvivalState sv4; sv4.resist.r[bl] = 0.9f; Combat_ApplyArmourPerks(sv4, sk);
-    EXPECT_FLOAT_EQ(sv4.resist.r[bl], 0.9f); // 0.9 stays 0.9
+    EXPECT_FLOAT_EQ(sv4.resist.r[bl], ArmourTune::kResistCap); // 0.9 + 0.2: held at the hard cap
 }
 
 TEST(Combat, MobilityStats) { // (#3433) jump_speed, sprint_speed, dodge_distance, dodge_stamina

@@ -1,8 +1,8 @@
-Baseline (#5619): every wire change up to protocol 157, and the switch to one file per change.
+Baseline (#5619): every wire change up to protocol 164, and the switch to one file per change.
 
 One file in this folder per wire change (any message's layout, or a replicated id space such as part types):
 <issue>-<slug>.txt (digits, then a-z, 0-9 and '-'), its text says what changed and why. kNetProtocol is generated from
 the file NAMES (cmake/net_protocol.cmake); do not edit the text of an older file to record a new change: add a file.
 
-The history of numbers 1..157 is the comment that followed kNetProtocol in src/engine/netproto.h and the number lines of
+The history of numbers 1..164 is the comment that followed kNetProtocol in src/engine/netproto.h and the number lines of
 tools/ci/protocol_reservations.txt: `git log -p -S"constexpr uint32_t kNetProtocol" -- src/engine/netproto.h`.

@@ -8,7 +8,7 @@ sources: [src/engine/plots.h:PartType, src/engine/plots.h:IsMachine, src/engine/
 paths: [src/engine/plots.h, src/engine/plots.cpp, resources/data/machines.txt, resources/data/machine_recipes.txt, tools/ci/protocol_reservations.txt, src/space/machinemodels.cpp, src/space/machinesounds.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 591525d9 kbp2-g4
 status: reviewed
 ---
 **A new recipe on an existing machine** (data only):
