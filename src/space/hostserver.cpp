@@ -44,6 +44,7 @@
 #include "plots.h"
 #include "strata.h" // (#3678) kRockSeqJoinLine
 #include "rocket.h" // (#5538) AboardAllowed: what counts as a craft
+#include "s0terrain.h" // (#5827) kJoinLine
 #include "decor.h" // (#3244) decor material bounds
 #include "machinetiers.h"
 #include "factory.h"
@@ -2799,6 +2800,7 @@ namespace {
         w.session = s->id; w.reconnected = reconnected; w.seed = info.seed; w.bodies = info.bodies; w.fingerprint = info.fingerprint;
         w.serverTick = (uint32_t)SimTick(); w.worldTime = WorldTime(); // #339: the client takes our clock
         w.worldgen = WorldGenParams_ToText(WorldGenParams_ForSave(WorldSavePath())); w.sandbox = gSandboxWorld; // #757: generate it as we did
+        if (s0terrain::Enabled()) w.worldgen += s0terrain::kJoinLine; // (#5827)
         if (gStrataSeq) w.worldgen += kRockSeqJoinLine; // (#3678)
         w.settings.difficulty = (uint8_t)std::clamp(worldDifficulty, 0, kDifficultyMax); w.settings.maxPlayers = (uint8_t)maxPlayers; w.settings.pvp = pvp;
         w.motd = motd; // (#326)
