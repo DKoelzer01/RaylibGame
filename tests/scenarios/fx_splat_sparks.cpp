@@ -1,8 +1,7 @@
 // fx/splat-sparks (#5000): with RAYLIBGAME_SPLAT_FX=1 a spark burst goes to the GPU splats, not the CPU pool, is drawn, and
-// stops costing a draw once the last spark is dead. Headless and null-GL runs have no compute, so the draw check is skipped there.
+// stops costing a draw once the last spark is dead. Without compute (null GL) the draw check is skipped.
 #include "scenario.h"
 #include "gpucompute.h"
-#include "headless.h"
 #include "particles.h"
 #include "splatfx.h"
 #include "world.h"
@@ -28,7 +27,7 @@ bool drawn = false;
 }
 
 SCENARIO("fx/splat-sparks") {
-    s.tags = { "render", "planet" };
+    s.tags = { "render", "planet", "world" }; // world: the runner's part 2 list
     s.world = ScenarioWorld::Planet;
     s.timeout = 120.0;
     s.needsRender = true;
@@ -52,7 +51,7 @@ SCENARIO("fx/splat-sparks") {
         Look(c);
         drawn = drawn || SplatFx_LastDrawn() > 0;
         if (SplatFx_Active()) { c.waitingFor("the sparks to die"); return false; }
-        if (gHeadless || !Compute_Available()) c.note("headless or null GL: the splats' GPU path is off, the draw check is skipped");
+        if (!Compute_Available()) c.note("no compute (null GL): the splats' GPU path is off, the draw check is skipped");
         else c.check("the splats were drawn", drawn);
         c.eq("sparks left queued", SplatFx_Pending(), 0);
         SetFlag("");

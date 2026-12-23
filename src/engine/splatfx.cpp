@@ -177,7 +177,7 @@ void SplatFx_Draw(Scene& world, float gravity, float drag) {
     rlDisableDepthMask();
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, kSplatFxCapacity);
     if (cull) glEnable(GL_CULL_FACE);
-    rlSetBlendMode(RL_BLEND_ALPHA);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); // rlSetBlendMode is a no-op here: rlgl still records ALPHA
     rlEnableDepthMask();
     glBindVertexArray((GLuint)prevVao);
     rlDisableShader();
