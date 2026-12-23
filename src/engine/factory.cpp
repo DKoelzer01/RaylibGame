@@ -522,6 +522,31 @@ struct PlotStats {
 // (#4876 step 1) Total order for region keys (Int3 has no operator<): x, then y, then z.
 struct RegionKeyLess { bool operator()(const Int3& a, const Int3& b) const { return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z); } };
 
+// (#5439) One cable network's conduit graph and what it was built from (its cable cells and the face slots of the ports on
+// them, both in sorted cell order): the next layout reuses the graph when both are equal. Never saved or sent.
+struct CablePort { CInt3 from, at; bool operator==(const CablePort& o) const { return from == o.from && at == o.at; } }; // cable cell centre, face slot
+struct CableNetGraph { std::vector<Int3> cells; std::vector<CablePort> ports; ConduitGraph graph; };
+
+// The graph of these cable cells (sorted, unique): each a centred 1x1 copper run to each neighbour and to each port slot.
+// The ports' owners are not set; portNode follows `ports`.
+static ConduitGraph CableGraph(const std::vector<Int3>& cells, const std::vector<CablePort>& ports) {
+    std::unordered_set<Int3> cableCells(cells.begin(), cells.end());
+    auto centre = [](const Int3& c) { return CInt3{ c.x * 8 + 4, c.y * 8 + 4, c.z * 8 + 4 }; };
+    std::vector<ConduitRun> runs;
+    auto addRun = [&](CInt3 a, CInt3 b) {
+        ConduitRun r; r.id = (int)runs.size() + 1; r.kind = ConduitKind::Cable; r.material = "copper"; r.size = 1; r.points = { a, b };
+        runs.push_back(std::move(r));
+    };
+    for (const Int3& c : cells) {
+        if (cableCells.count({ c.x + 1, c.y, c.z })) addRun(centre(c), centre({ c.x + 1, c.y, c.z }));
+        if (cableCells.count({ c.x, c.y + 1, c.z })) addRun(centre(c), centre({ c.x, c.y + 1, c.z }));
+        if (cableCells.count({ c.x, c.y, c.z + 1 })) addRun(centre(c), centre({ c.x, c.y, c.z + 1 }));
+    }
+    std::vector<ConduitPortHit> hits;
+    for (const auto& [from, at] : ports) { addRun(from, at); hits.push_back({ at, -1, 0 }); }
+    return Conduit_BuildGraph(runs, Conduit_Materials(), hits);
+}
+
 struct PlotSim {
     uint64_t body = 0;
     uint32_t plot = 0, version = 0;
@@ -534,6 +559,7 @@ struct PlotSim {
     std::vector<Net> itemNets, powerNets;
     std::unordered_map<Int3, int> cableNet; // cable cell -> its power network (#570)
     ConduitGraph powerGraph;                // (#1620 C2b) the cables as 1x1 copper runs (capacity per cable path), empty without the copper material
+    std::map<Int3, CableNetGraph, RegionKeyLess> cableGraphs; // (#5439) by each cable network's first cell; powerGraph is these in net order
     PlotStats stats;                        // (#1199)
     RotationPlot rot;                       // (#1269) its shaft networks (per plot: ticks on any worker)
     // (#1207) what this plot last put in the near-plot views (working machines, chests and a hash of their contents)
@@ -1126,40 +1152,49 @@ void BuildNets(PlotSim& ps, const LayoutMsg& L) {
     for (Machine& m : ps.machines) m.powerNodes.clear();
     if (Conduit_Materials().find("copper")) {
         std::vector<Int3> cs = L.cables;
-        std::sort(cs.begin(), cs.end(), [](const Int3& a, const Int3& b) { return a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z < b.z; });
-        cs.erase(std::unique(cs.begin(), cs.end(), [](const Int3& a, const Int3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }), cs.end());
-        std::unordered_set<Int3> cableCells(cs.begin(), cs.end());
-        auto centre = [](const Int3& c) { return CInt3{ c.x * 8 + 4, c.y * 8 + 4, c.z * 8 + 4 }; };
-        std::vector<ConduitRun> runs;
-        auto addRun = [&](CInt3 a, CInt3 b) {
-            ConduitRun r; r.id = (int)runs.size() + 1; r.kind = ConduitKind::Cable; r.material = "copper"; r.size = 1; r.points = { a, b };
-            runs.push_back(std::move(r));
-        };
-        for (const Int3& c : cs) {
-            if (cableCells.count({ c.x + 1, c.y, c.z })) addRun(centre(c), centre({ c.x + 1, c.y, c.z }));
-            if (cableCells.count({ c.x, c.y + 1, c.z })) addRun(centre(c), centre({ c.x, c.y + 1, c.z }));
-            if (cableCells.count({ c.x, c.y, c.z + 1 })) addRun(centre(c), centre({ c.x, c.y, c.z + 1 }));
-        }
-        std::vector<ConduitPortHit> hits;
+        std::sort(cs.begin(), cs.end(), RegionKeyLess{});
+        cs.erase(std::unique(cs.begin(), cs.end()), cs.end());
+        // (#5439) Each network's cells, port slots (both in sorted cell order) and the machine at each port.
+        std::vector<CableNetGraph> nets(ps.powerNets.size());
+        std::vector<std::vector<int>> portMachine(nets.size());
         for (const Int3& c : cs) {
             const auto cn = ps.cableNet.find(c);
             if (cn == ps.cableNet.end()) continue;
+            nets[cn->second].cells.push_back(c);
             for (const Int3& d : dirs) {
                 const auto mt = machineAt.find({ c.x + d.x, c.y + d.y, c.z + d.z });
                 if (mt == machineAt.end() || ps.machines[mt->second].powerNet != cn->second) continue;
-                const CInt3 cc = centre(c);
-                const CInt3 f = { cc.x + d.x * 4, cc.y + d.y * 4, cc.z + d.z * 4 };
-                addRun(cc, f);
-                hits.push_back({ f, mt->second, 0 });
+                const CInt3 cc = { c.x * 8 + 4, c.y * 8 + 4, c.z * 8 + 4 };
+                nets[cn->second].ports.push_back({ cc, { cc.x + d.x * 4, cc.y + d.y * 4, cc.z + d.z * 4 } });
+                portMachine[cn->second].push_back(mt->second);
             }
         }
-        ps.powerGraph = Conduit_BuildGraph(runs, Conduit_Materials(), hits);
-        for (size_t i = 0; i < hits.size(); ++i) {
-            const int n = ps.powerGraph.portNode[i];
-            if (n < 0) continue;
-            std::vector<int>& pn = ps.machines[hits[i].owner].powerNodes;
-            if (std::find(pn.begin(), pn.end(), n) == pn.end()) pn.push_back(n);
+        // A network with the same cells and ports as at the last layout keeps its graph; any other is built from nothing.
+        std::map<Int3, CableNetGraph, RegionKeyLess> kept;
+        for (size_t k = 0; k < nets.size(); ++k) {
+            CableNetGraph& net = nets[k];
+            if (net.cells.empty()) continue; // (a battery and its cache, no cable)
+            const Int3 first = net.cells.front();
+            const auto old = ps.cableGraphs.find(first);
+            if (old != ps.cableGraphs.end() && old->second.cells == net.cells && old->second.ports == net.ports) {
+                net.graph = std::move(old->second.graph);
+                ++Factory_LayoutStats().netGraphsReused;
+            } else {
+                net.graph = CableGraph(net.cells, net.ports);
+                ++Factory_LayoutStats().netGraphsBuilt;
+            }
+            const int base = (int)ps.powerGraph.nodes.size();
+            ps.powerGraph.nodes.insert(ps.powerGraph.nodes.end(), net.graph.nodes.begin(), net.graph.nodes.end());
+            for (ConduitEdge e : net.graph.edges) { e.a += base; e.b += base; ps.powerGraph.edges.push_back(e); }
+            for (size_t i = 0; i < net.ports.size(); ++i) {
+                const int n = net.graph.portNode[i];
+                if (n < 0) continue;
+                std::vector<int>& pn = ps.machines[portMachine[k][i]].powerNodes;
+                if (std::find(pn.begin(), pn.end(), base + n) == pn.end()) pn.push_back(base + n);
+            }
+            kept.emplace(first, std::move(net));
         }
+        ps.cableGraphs = std::move(kept);
         // A machine touching the cables at several places passes power inside itself.
         for (const Machine& m : ps.machines)
             for (size_t k = 1; k < m.powerNodes.size(); ++k) {
@@ -5079,6 +5114,122 @@ TEST(Factory, ALargePlotSolvesEachCableNetworkOnItsOwnEdges) {
     EXPECT_GT(work, 0) << "the cables were solved";
     EXPECT_LE(work, 11 * (int64_t)ps.powerGraph.edges.size()) << "at most 11 solves (a shortfall's halving) of each network's own edges";
     workerPool.stopAll();
+    plots.clear(); plotIndexDirty = true;
+}
+
+// (#5439) Cable networks kept from the last layout: after random cable and machine edits (merges and splits among them)
+// the plot equals its twin that rebuilds every network's graph, and each network's part of the graph is what one graph of
+// the whole plot's cables holds.
+TEST(Factory, ReusedCableNetworksEqualAFullRebuild) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+    uint32_t rng = 5439;
+    auto next = [&](int n) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (int)(rng % (uint32_t)n); };
+    constexpr int kSlotsX = 6, kMachines = kSlotsX * 2, kW = kSlotsX * 4, kD = 9;
+    std::array<bool, kMachines> present{};
+    std::set<std::pair<int, int>> cable;
+    auto inMachine = [&](int x, int z) {
+        for (int s = 0; s < kMachines; ++s)
+            if (present[s] && x >= (s % kSlotsX) * 4 && x < (s % kSlotsX) * 4 + 2 && z >= (s / kSlotsX) * 5 + 1 && z < (s / kSlotsX) * 5 + 3) return true;
+        return false;
+    };
+    for (int s = 0; s < kMachines; ++s) present[s] = true;
+    for (int i = 0; i < 90; ++i) { const int x = next(kW), z = next(kD); if (!inMachine(x, z)) cable.insert({ x, z }); }
+    auto layout = [&](uint32_t plot, uint32_t version) {
+        LayoutMsg L{};
+        L.body = 7; L.plot = plot; L.version = version;
+        for (int s = 0; s < kMachines; ++s) {
+            if (!present[s]) continue;
+            std::vector<Int3> cells;
+            for (int dz = 0; dz < 2; ++dz) for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx) cells.push_back({ (s % kSlotsX) * 4 + dx, dy, (s / kSlotsX) * 5 + 1 + dz });
+            L.machines.push_back({ s, s % 3 == 0 ? PartType::Generator : PartType::Macerator }); L.machineCells.push_back(cells); L.machineVariant.push_back("");
+        }
+        for (const auto& [x, z] : cable) L.cables.push_back({ x, 0, z });
+        return L;
+    };
+    auto same = [](const ConduitGraph& a, const ConduitGraph& b) {
+        if (a.nodes.size() != b.nodes.size() || a.edges.size() != b.edges.size() || a.component != b.component || a.netNodes != b.netNodes || a.netEdges != b.netEdges) return false;
+        for (size_t i = 0; i < a.nodes.size(); ++i) if (!(a.nodes[i].at == b.nodes[i].at)) return false;
+        for (size_t i = 0; i < a.edges.size(); ++i)
+            if (a.edges[i].a != b.edges[i].a || a.edges[i].b != b.edges[i].b || a.edges[i].capacity != b.edges[i].capacity || a.edges[i].length != b.edges[i].length) return false;
+        return true;
+    };
+    // A network's cable edges as (end slots, capacity, length) in edge order, which is what the solver's arc order follows.
+    auto parts = [](const ConduitGraph& g) {
+        std::set<std::vector<std::array<int64_t, 8>>> out;
+        for (const std::vector<int>& edges : g.netEdges) {
+            std::vector<std::array<int64_t, 8>> net;
+            for (int i : edges) {
+                const ConduitEdge& e = g.edges[i];
+                if (e.runId == 0) continue; // (inside a machine)
+                const CInt3 a = g.nodes[e.a].at, b = g.nodes[e.b].at;
+                net.push_back({ a.x, a.y, a.z, b.x, b.y, b.z, e.capacity, e.length });
+            }
+            out.insert(std::move(net));
+        }
+        return out;
+    };
+    ApplyLayout(layout(1, 1));
+    ApplyLayout(layout(2, 1));
+    const long reused0 = Factory_LayoutStats().netGraphsReused;
+    int merges = 0, splits = 0;
+    size_t lastNets = FindPlot(7, 1)->powerNets.size();
+    for (int step = 0; step < 200; ++step) {
+        if (next(5) == 0) { const int s = next(kMachines); present[s] = !present[s]; if (present[s]) for (int dz = 0; dz < 2; ++dz) for (int dx = 0; dx < 2; ++dx) cable.erase({ (s % kSlotsX) * 4 + dx, (s / kSlotsX) * 5 + 1 + dz }); }
+        else {
+            int x = next(kW), z = next(kD);
+            while (inMachine(x, z)) { x = next(kW); z = next(kD); }
+            if (!cable.erase({ x, z })) cable.insert({ x, z });
+        }
+        ApplyLayout(layout(1, 2 + step));
+        FindPlot(7, 2)->cableGraphs.clear(); // the twin: every network's graph built again
+        ApplyLayout(layout(2, 2 + step));
+        PlotSim& a = *FindPlot(7, 1);
+        PlotSim& b = *FindPlot(7, 2);
+        ASSERT_EQ(a.powerNets.size(), b.powerNets.size()) << step;
+        for (size_t n = 0; n < a.powerNets.size(); ++n) {
+            ASSERT_EQ(a.powerNets[n].machines, b.powerNets[n].machines) << step;
+            ASSERT_EQ(a.powerNets[n].voltage, b.powerNets[n].voltage) << step;
+        }
+        ASSERT_TRUE(a.cableNet == b.cableNet) << step;
+        ASSERT_TRUE(same(a.powerGraph, b.powerGraph)) << step;
+        std::vector<Int3> cells = layout(1, 0).cables;
+        std::sort(cells.begin(), cells.end(), RegionKeyLess{});
+        std::vector<CablePort> ports;
+        for (const auto& [first, net] : b.cableGraphs) ports.insert(ports.end(), net.ports.begin(), net.ports.end());
+        std::stable_sort(ports.begin(), ports.end(), [](const CablePort& p, const CablePort& q) { return std::tie(p.from.x, p.from.y, p.from.z) < std::tie(q.from.x, q.from.y, q.from.z); });
+        ASSERT_TRUE(parts(a.powerGraph) == parts(CableGraph(cells, ports))) << step;
+        long long madeA = 0, madeB = 0; int activeA = 0, activeB = 0, buckets = 0;
+        for (PlotSim* ps : { &a, &b })
+            for (Machine& m : ps->machines) {
+                ASSERT_EQ(m.powerNodes, ps == &a ? b.machines[ps->byPart.at(m.part)].powerNodes : m.powerNodes) << step;
+                InsertInto(m, tables.item(m.type == PartType::Generator ? "coal" : "stone"), 2, false, buckets);
+            }
+        for (int t = 0; t < 5; ++t) { TickPlot(a, 1, madeA, activeA); TickPlot(b, 1, madeB, activeB); }
+        ASSERT_EQ(StateHash(a), StateHash(b)) << step;
+        ASSERT_EQ(madeA, madeB) << step;
+        merges += a.powerNets.size() < lastNets; splits += a.powerNets.size() > lastNets;
+        lastNets = a.powerNets.size();
+    }
+    EXPECT_GT(merges, 5);
+    EXPECT_GT(splits, 5);
+    EXPECT_GT(Factory_LayoutStats().netGraphsReused - reused0, 200) << "unchanged networks kept their graphs";
+    plots.clear(); plotIndexDirty = true; refunds.clear();
+}
+
+// (#5439) One added cable cell on a large plot builds only the network it joins.
+TEST(Factory, AnEditBuildsOnlyTheCableNetworkItChanges) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingMoved.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<std::array<int, 4>> parts;
+    LayoutMsg L = TestChains(1, 200, parts);
+    ApplyLayout(L);
+    const long built = Factory_LayoutStats().netGraphsBuilt, reused = Factory_LayoutStats().netGraphsReused;
+    const size_t nets = FindPlot(7, 1)->powerNets.size();
+    L.version = 2; L.cables.push_back({ 0, 0, -2 });
+    ApplyLayout(L);
+    EXPECT_EQ(Factory_LayoutStats().netGraphsBuilt - built, 1);
+    EXPECT_EQ(Factory_LayoutStats().netGraphsReused - reused, (long)nets - 1);
     plots.clear(); plotIndexDirty = true;
 }
 

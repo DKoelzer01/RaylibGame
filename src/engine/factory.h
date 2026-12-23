@@ -107,7 +107,7 @@ struct FactoryStats {
 };
 
 // (#3564) layout-sync counter: only grows; reader zeroes it (main thread).
-struct FactoryLayoutStats { long layoutPartsScanned = 0; long layoutApplies = 0, layoutNoOps = 0; /* (#4870) layouts applied in full / recognised as a repeat */ };
+struct FactoryLayoutStats { long layoutPartsScanned = 0; long layoutApplies = 0, layoutNoOps = 0; /* (#4870) layouts applied in full / recognised as a repeat */ long netGraphsBuilt = 0, netGraphsReused = 0; /* (#5439) cable networks' graphs */ };
 FactoryLayoutStats& Factory_LayoutStats();
 
 // (#1199) Production statistics (the Statistics screen, and the oracle the summary sim is checked against). Per item: made and
