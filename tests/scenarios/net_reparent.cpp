@@ -120,12 +120,17 @@ SCENARIO("net/reparent") {
             ++S.n;
             return false;
         }
-        S.spot = S.cl.history.back().local;
-        S.p->position = b->toWorldD(S.spot); S.p->velocity = {};
+        const DVec3 seat = S.cl.history.back().local;
+        S.p->position = b->toWorldD(seat); S.p->velocity = {};
         Step(c, false); // the exit
+        S.spot = S.cl.history.back().local;
+        c.note(TextFormat("exit step: moved %.3f m from the seat, grounded %d", (S.spot - seat).length() * b->scale, (int)S.p->grounded));
         S.corrections = S.cl.corrections;
         Answer(S.rideTick, S.start + S.up * 6.0); // the host has the ride's first step 1 m higher
         Step(c, false);
+        c.note(TextFormat("after the correction: %.3f m from the exit, %.3f m from the seat, %.3f m from the ride's start",
+                          (b->toLocalD(S.p->position) - S.spot).length() * b->scale, (b->toLocalD(S.p->position) - seat).length() * b->scale,
+                          (b->toLocalD(S.p->position) - S.start).length() * b->scale));
         c.gt("the host's answer was a correction", S.cl.corrections - S.corrections, 0.5);
         c.lt("after the replay the player is at the exit spot, not walked from the boarding point (m)",
              (b->toLocalD(S.p->position) - S.spot).length() * b->scale, 0.5);
@@ -156,6 +161,11 @@ SCENARIO("net/reparent") {
         Step(c, S.n < 120);
         if (++S.n < 180) return false;
         Planetoid* b = Body();
+        uint64_t sb = 0; DVec3 sl{};
+        Host_PlayerLocal(c.world, S.cl.welcome.session, sb, sl);
+        const DVec3 me = b->toLocalD(S.p->position);
+        c.note(TextFormat("off: own-host %.3f m, me-own %.3f m, me-host %.3f m; own ack %u, client tick %u, exit tick %u, own states %d",
+                          (S.cl.own.local - sl).length(), (me - S.cl.own.local).length(), (me - sl).length(), S.cl.own.ackInput, S.cl.tick, S.cl.exitTick, S.cl.states));
         c.check("prediction still off", GetTime() < S.cl.followUntil); // wall-clock: the hold time is the client's
         c.gt("the player followed the host's walk (m)", (b->toLocalD(S.p->position) - S.start).length() * b->scale, 3.0);
         c.lt("host against client, at rest (m)", HostGap(c), 0.2);
