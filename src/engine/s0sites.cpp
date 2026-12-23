@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <cmath>
+#include <cstdio>
 
 namespace s0sites {
 namespace {
@@ -137,6 +139,63 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         c2.edgeSlopeE6[s] = slope[s];
         for (int p = 0; p < W; ++p)
             if (p == 0 || p == W - 1 || !goes(col[at(s, p, 0)], out[s])) b.wall[at(s, p, 0)] = 1;
+    }
+
+    { // TEMPORARY probe variants
+        const char* env = std::getenv("S0_VAR");
+        const int var = env ? std::atoi(env) : 0;
+        auto h53 = [](int64_t um) { return std::pow(um * 1e-6, 5.0 / 3.0); };
+        double sumOut[4] = {}, surfOut = 0, xo = 0, yo = 0, allOut = 0; int nOut = 0;
+        for (int sd = 0; open && sd < 4; ++sd) {
+            if (!leaves[sd]) continue;
+            for (int p = 1; p < W - 1; ++p) {
+                const Column& c = col[at(sd, p, 0)];
+                if (!goes(c, out[sd]) || c.depthUm <= 0) continue;
+                sumOut[sd] += h53(c.depthUm);
+                surfOut += (c.bedUm + c.depthUm) * 1e-6; xo += at(sd, p, 0) % W; yo += at(sd, p, 0) / W; ++nOut;
+            }
+            allOut += sumOut[sd];
+        }
+        double q = 0, surfIn = 0, xi = 0, yi = 0;
+        for (const auto& sc : b.srcs) {
+            const Column& c = col[(size_t)sc.j * W + sc.i];
+            q += sc.rate * 1e-9; surfIn += (c.bedUm + c.depthUm) * 1e-6; xi += sc.i; yi += sc.j;
+        }
+        const size_t ns = std::max<size_t>(1, b.srcs.size());
+        const double len = std::hypot(xi / ns - xo / std::max(1, nOut), yi / ns - yo / std::max(1, nOut));
+        const double sReach = nOut && len > 1 ? (surfIn / ns - surfOut / nOut) / len : 0;
+        // the middle conveyance over the sections
+        std::vector<double> conv[2];
+        for (int axis = 0; open && axis < 2; ++axis)
+            for (int a = 0; a < W; ++a)
+                for (int p = 0; p < W;) {
+                    auto idx = [&](int r) { return axis == 0 ? (size_t)r * W + a : (size_t)a * W + r; };
+                    const Flow f = col[idx(p)].flow;
+                    const bool along = axis == 0 ? f == Flow::West || f == Flow::East : f == Flow::South || f == Flow::North;
+                    if (!along) { ++p; continue; }
+                    int r = p; double k = 0;
+                    for (; r < W && col[idx(r)].flow == f; ++r) k += h53(col[idx(r)].depthUm);
+                    if (k > 0) conv[axis].push_back(k);
+                    p = r;
+                }
+        std::vector<double>& cv = conv[conv[0].size() >= conv[1].size() ? 0 : 1];
+        std::sort(cv.begin(), cv.end());
+        const double mid = cv.empty() ? 0 : cv[cv.size() / 2];
+        const double qBed = mid * std::sqrt(std::max(0.0, sReach)) / 0.03;
+        std::printf("S0V var %d Qtable %.2f Qbed %.2f sReach %.5f len %.0f midConv %.3f outConv %.3f slopes %d %d %d %d\n",
+                    var, q, qBed, sReach, len, mid, allOut, slope[0], slope[1], slope[2], slope[3]);
+        if (var == 2 && q > 0 && qBed > 0) {
+            for (auto& sc : b.srcs) sc.rate = (int64_t)(sc.rate * (qBed / q));
+            for (auto& sc : b.sections) sc.rate = (int64_t)(sc.rate * (qBed / q));
+            q = qBed;
+        }
+        for (int sd = 0; var >= 1 && open && sd < 4; ++sd) {
+            if (!leaves[sd] || allOut <= 0) continue;
+            const double r = 0.03 * q / allOut;
+            c2.edgeSlopeE6[sd] = (int)std::clamp(r * r * 1e6, 1.0, 200000.0);
+            std::printf("S0V side %d edge slope %d\n", sd, c2.edgeSlopeE6[sd]);
+        }
+        std::fflush(stdout);
     }
 
     swe::Terrain3 rock(W, W, cfg.layers);
