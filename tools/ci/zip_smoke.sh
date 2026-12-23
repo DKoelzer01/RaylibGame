@@ -2,7 +2,9 @@
 # (#5746) Starts the Windows game.exe from a folder laid out like the playtest zip (tools/playtest_zip.py): game.exe,
 # phonon.dll, resources/. A dedicated server with a new sandbox world, "stop" on stdin, the final save, a clean exit.
 #
-#   tools/ci/zip_smoke.sh build/ci/bin/game.exe      (from the repo root; Windows: Git bash with curl, 7z, unzip)
+#   tools/ci/zip_smoke.sh build/ci/bin/game.exe      (from the repo root; Windows: Git bash with curl, 7z)
+#
+# If Mesa or Steam Audio cannot be downloaded, it warns, prints "zip_smoke: SKIPPED (download)" and exits 0.
 #
 # The hosted runner has no OpenGL 4.3, so Mesa's software opengl32.dll goes next to this copy of the exe. It is not
 # part of the zip. The download is pinned by version and SHA-256 (the release asset's own digest); only the two DLLs
@@ -19,13 +21,21 @@ work="$(mktemp -d)"
 game="$work/game"
 mkdir -p "$game" "$work/dl" "$work/mesa"
 
+skip_download() {
+    echo "::warning::zip_smoke: the $1 download failed; the game was not started"
+    echo "=== zip_smoke: SKIPPED (download)"
+    exit 0
+}
+
 cp "$exe" "$game/game.exe"
-"$BASH" tools/fetch_steamaudio.sh "$work/steamaudio"
+rc=0
+"$BASH" tools/fetch_steamaudio.sh "$work/steamaudio" || rc=$?
+if [ "$rc" -eq 75 ]; then skip_download "Steam Audio"; elif [ "$rc" -ne 0 ]; then exit "$rc"; fi
 cp "$work/steamaudio/lib/windows-x64/phonon.dll" "$game/"
 # The committed bytes, as the zip made on Linux has them (no CRLF conversion).
 git -c core.autocrlf=false -c core.eol=lf archive HEAD resources | tar -x -C "$game"
 
-curl -fsSL --retry 3 -o "$work/dl/mesa.7z" "$MESA_URL"
+curl -fsSL --retry 3 -o "$work/dl/mesa.7z" "$MESA_URL" || skip_download Mesa
 echo "$MESA_SHA256  $work/dl/mesa.7z" | sha256sum -c -
 7z e -y -bd -o"$(cygpath -w "$work/mesa")" "$(cygpath -w "$work/dl/mesa.7z")" x64/opengl32.dll x64/libgallium_wgl.dll > /dev/null
 cp "$work/mesa/opengl32.dll" "$work/mesa/libgallium_wgl.dll" "$game/"
