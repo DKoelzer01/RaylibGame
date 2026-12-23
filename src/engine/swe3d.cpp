@@ -2897,5 +2897,117 @@ TEST(SweSeam, TrueBedStreamStep) {
     }
 }
 
+// ---- Study only (board 7900): what the seam step looks like, tick by tick. Not for merge. ----
+struct Series {
+    double lo = 1e18, hi = -1e18, sum = 0, last = 0, jump = 0; int n = 0;
+    void add(double v) { lo = std::min(lo, v); hi = std::max(hi, v); if (n) jump = std::max(jump, std::fabs(v - last)); last = v; sum += v; ++n; }
+    double mean() const { return sum / std::max(n, 1); }
+};
+// 120 x ny columns, the box 40 long from column ox over the whole width, bed falling 1:inv, raised by offUm.
+std::string StudyStream(const char* name, int inv, int ox, int64_t offUm, int64_t qMm3s, int seconds, int ny) {
+    constexpr int nx = 120, bx = 40;
+    auto bed = [&](int i, int) -> int64_t { return (int64_t)(nx - 1 - i) * 1000000 / inv + offUm; };
+    Config3 c3 = C3(bx, ny, (int)((offUm + nx * 1000000ll / inv) / 1000000) + 3);
+    auto sc = SlopeSeam(Cfg2(nx, ny, 1000, 300), c3, ox, 0, bed);
+    Grid ref(Cfg2(nx, ny, 1000, 300));
+    for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) ref.setBedUm(i, j, (int32_t)SnapBedUm(bed(i, j), 1000000));
+    for (Grid* g : { &sc->g, &ref })
+        for (int j = 0; j < ny; ++j) { g->setSourceMm3s(0, j, qMm3s); g->setSourceMm3s(nx - 1, j, -2000000000); }
+    const int e = ox + bx, ticks = seconds * 40;
+    Series side[2][2], step[2], change[2];             // [edge][0 = 2D column, 1 = 3D column], mm
+    std::vector<double> across[2], prof(nx, 0.0), prof2(nx, 0.0);
+    across[0].assign(ny, 0); across[1].assign(ny, 0);
+    for (int t = 0; t < ticks; ++t) {
+        sc->s.step(25000);
+        ref.step(25000);
+        if (t < ticks - 200) continue;
+        for (int q = 0; q < 2; ++q) {
+            const int i2 = q ? e : ox - 1, i3 = q ? e - 1 : ox;
+            double a = 0, b = 0, d = 0;
+            for (int j = 0; j < ny; ++j) {
+                const double s2 = sc->g.surfaceUm(i2, j) * 1e-3, s3 = ColumnUm(sc->c, i3 - ox, j) * 1e-3;
+                const double fall = (ref.surfaceUm(i2, j) - ref.surfaceUm(i3, j)) * 1e-3;
+                const double st = s2 - s3 - fall;
+                a += s2 / ny; b += s3 / ny; d += st / ny; across[q][(size_t)j] += st / 200;
+            }
+            side[q][0].add(a); side[q][1].add(b); step[q].add(d);
+        }
+        for (int i = 0; i < nx; ++i) {
+            const bool in = i >= ox && i < e;
+            prof[(size_t)i] += (in ? ColumnUm(sc->c, i - ox, 0) : sc->g.surfaceUm(i, 0)) * 1e-6 / 200;
+            prof2[(size_t)i] += ref.surfaceUm(i, 0) * 1e-6 / 200;
+        }
+    }
+    char s[400];
+    std::string o;
+    std::snprintf(s, sizeof s, "STUDY %s 1:%d ox %d off %.2f q %.3f ny %d depth at edges %.3f %.3f m, err %lld\n", name, inv, ox, offUm * 1e-6,
+                  qMm3s * 1e-9, ny, ref.depthUm(ox, 0) * 1e-6, ref.depthUm(e - 1, 0) * 1e-6,
+                  (long long)(sc->s.massErrorUm() + sc->s.seamErrorUm()));
+    o += s;
+    for (int q = 0; q < 2; ++q) {
+        double lo = 1e18, hi = -1e18;
+        for (double v : across[q]) { lo = std::min(lo, v); hi = std::max(hi, v); }
+        std::snprintf(s, sizeof s, "STUDY   %s step mm mean %+.1f min %+.1f max %+.1f jump/tick %.2f | across width %+.1f..%+.1f | 2D side %.1f/%.1f/%.1f jump %.2f | 3D side %.1f/%.1f/%.1f jump %.2f\n",
+                      q ? "DOWN" : "UP  ", step[q].mean(), step[q].lo, step[q].hi, step[q].jump, lo, hi, side[q][0].lo, side[q][0].mean(), side[q][0].hi,
+                      side[q][0].jump, side[q][1].lo, side[q][1].mean(), side[q][1].hi, side[q][1].jump);
+        o += s;
+    }
+    for (int i = ox - 5; i < e + 5; ++i) {
+        if (i == ox + 5) i = e - 5;
+        std::snprintf(s, sizeof s, "PROF %s %d %d | %3d %s bed %.3f surface %.4f all2D %.4f diff mm %+.1f\n", name, inv, ox, i,
+                      i >= ox && i < e ? "3D" : "2D", ref.bedUm(i, 0) * 1e-6, prof[(size_t)i], prof2[(size_t)i], (prof[(size_t)i] - prof2[(size_t)i]) * 1e3);
+        o += s;
+    }
+    return o;
+}
+TEST(SweSeam, StudyStepProfile) {
+    std::vector<std::future<std::string>> runs;
+    auto add = [&](const char* name, int inv, int ox, int64_t off, int64_t q, int sec, int ny) {
+        runs.push_back(std::async(std::launch::async, StudyStream, name, inv, ox, off, q, sec, ny));
+    };
+    for (int inv : { 40, 20, 10 })
+        for (int q = 0; q < 10; ++q) add("gate", inv, 35 + q * inv / 10, 0, 250000000, 120, 4);
+    add("wide", 20, 35, 0, 250000000, 120, 16);
+    add("wide", 10, 35, 0, 250000000, 120, 16);
+    // slow streams; the offset puts the 1 m layer edge at, near or away from each end of the box (columns 40..79)
+    for (int inv : { 200, 1000 })
+        for (int64_t q : { 250000000ll, 50000000ll })
+            for (int at : { 40, 60, 80 }) add("slow", inv, 40, 1000000 - (int64_t)(119 - at) * 1000000 / inv, q, 600, 4);
+    for (auto& r : runs) std::printf("%s", r.get().c_str());
+    // still lakes: a box on a sloping bed, at rest from the start, and after a 5 cm bump
+    for (int32_t bump : { 0, 50000 }) {
+        Lcg3 r(5);
+        std::vector<int64_t> bed(1200);
+        for (int q = 0; q < 1200; ++q) bed[q] = q % 40 * 50000 + q / 40 * 20000 + r.range(0, 60000);
+        for (int64_t level : { 5200000ll, 2150000ll }) {
+            auto sc = SlopeSeam(Cfg2(40, 30, 1000), C3(20, 30, 8), 20, 0, [&](int i, int j) { return bed[(size_t)j * 40 + i]; });
+            sc->g.fillToLevelUm(level);
+            sc->c.fillToLevelUm(level);
+            for (int j = 0; j < 30; ++j) for (int i = 0; i < 4; ++i) if (sc->g.depthUm(i, j) > 0) sc->g.setDepthUm(i, j, sc->g.depthUm(i, j) + bump);
+            for (int ticks : { 200, 4800 }) {
+                for (int t = 0; t < ticks - 200; ++t) sc->s.step(25000);
+                double worst = 0, jump = 0;
+                std::vector<double> last(30, 0);
+                int wet = 0, over1cm = 0;
+                std::vector<double> peak(30, 0);
+                for (int t = 0; t < 200; ++t) {
+                    sc->s.step(25000);
+                    for (int j = 0; j < 30; ++j) {
+                        if (sc->g.depthUm(19, j) <= 0) continue;
+                        const double st = (sc->g.surfaceUm(19, j) - ColumnUm(sc->c, 0, j)) * 1e-3;
+                        if (t) jump = std::max(jump, std::fabs(st - last[(size_t)j]));
+                        last[(size_t)j] = st;
+                        peak[(size_t)j] = std::max(peak[(size_t)j], std::fabs(st));
+                        worst = std::max(worst, std::fabs(st));
+                    }
+                }
+                for (int j = 0; j < 30; ++j) { wet += sc->g.depthUm(19, j) > 0; over1cm += peak[(size_t)j] > 10; }
+                std::printf("STUDY lake level %.2f bump %.2f at %d s: edge columns wet %d, over 1 cm %d, worst step %.3f mm, jump/tick %.3f mm\n",
+                            level * 1e-6, bump * 1e-6, ticks / 40, wet, over1cm, worst, jump);
+            }
+        }
+    }
+}
+
 } // namespace
 #endif
