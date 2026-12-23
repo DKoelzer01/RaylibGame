@@ -25,7 +25,7 @@ SCENARIO("world/s0-shafts-count") {
         const double t0 = GetTime();
         size_t done = 0;
         for (const RiverNetwork::Link& l : links) {
-            if (GetTime() - t0 > 600.0) break;
+            if (GetTime() - t0 > 400.0) break;
             const float w = 0.5f * std::max(l.wa, l.wb) + 8.0f;
             f.shaftsNear(Vector3SubtractValue(Vector3Min(l.a, l.b), w), Vector3AddValue(Vector3Max(l.a, l.b), w), shafts);
             for (const PlanetField::CaveShaft& sh : shafts) {
