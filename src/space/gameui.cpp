@@ -2440,7 +2440,7 @@ static void DrawTubeFilter(Scene& world) {
     if (ImGui::Begin("Tube filter", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("Applies to the whole tube run.");
         ImGui::TextDisabled("Items already inside still arrive.");
-        ImGui::TextDisabled(next.empty() ? "Empty: carries everything" : "Carries only these (click one to take it off)");
+        ImGui::TextDisabled(next.empty() ? "Empty: carries everything" : "Carries only these (click one to take it off).\nAn empty filter carries everything.");
         ImDrawList* dl = ImGui::GetWindowDrawList();
         auto slot = [&](const std::string& id, bool marked) {
             const ImVec2 p = ImGui::GetCursorScreenPos(), q(p.x + cell, p.y + cell);
