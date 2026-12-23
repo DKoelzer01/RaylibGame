@@ -4,7 +4,9 @@
 #include "llm/llm_sampler.h"
 #include "llm/trader_prompt.h"
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <set>
 
 // 1. AiEval_EngineLoad — byte-based load, same order as llmrun's Gen(): the caller owns the bytes, the RbmFile views them.
 bool AiEval_EngineLoad(const std::vector<uint8_t>& rbm, const std::vector<uint8_t>* adapter, AiEvalEngine* out, std::string* err) {
@@ -83,11 +85,82 @@ TraderPromptCtx TraderCtx(const AiJson& j) {
             (Str(it, "side") == "buy" ? ctx.wants : ctx.stock).push_back({Str(it, "id"), Int(it, "qty"), Int(it, "lo"), Int(it, "hi")});
     return ctx;
 }
+// Lower-cased words of s (letters, digits, '_'); gaps[i] is the text before word i with its whitespace dropped.
+void SplitWords(const std::string& s, std::vector<std::string>* words, std::vector<std::string>* gaps) {
+    std::string word, gap;
+    for (const char ch : s + " ") {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (std::isalnum(u) || ch == '_') {
+            word += static_cast<char>(std::tolower(u));
+            continue;
+        }
+        if (!word.empty()) {
+            words->push_back(word);
+            gaps->push_back(gap);
+            word.clear();
+            gap.clear();
+        }
+        if (!std::isspace(u)) gap += ch;
+    }
+}
 } // namespace
+
+bool AiEval_PlanPromptLeak(const std::vector<LlmChatMessage>& msgs, const AiEvalCase& c, std::string* err) {
+    std::string frame;  // the prompt without the player's sentence
+    for (const LlmChatMessage& m : msgs) {
+        std::string text = m.content;
+        for (size_t at; !c.player.empty() && (at = text.find(c.player)) != std::string::npos;) text.replace(at, c.player.size(), ". ");
+        frame += text + " . ";
+    }
+    std::vector<std::string> words, gaps;
+    SplitWords(frame, &words, &gaps);
+
+    std::vector<std::string> expected;
+    std::vector<bool> listed(words.size(), false);
+    for (const char* key : {"sizes", "purposes"}) {
+        const AiJson* a = c.ctx.Get(key);
+        if (a == nullptr) continue;
+        std::set<std::string> options, ignored;
+        for (const AiJson& e : a->arr) {
+            std::vector<std::string> w, g;
+            SplitWords(e.s, &w, &g);
+            options.insert(w.begin(), w.end());
+        }
+        expected.insert(expected.end(), options.begin(), options.end());
+        if (options.size() < 2) continue;  // one option is the answer, not a list
+        // A run "a, b or c" that names every option is the schema's fixed vocabulary.
+        for (size_t i = 0, end = 0; i < words.size(); i = end) {
+            std::set<std::string> seen;
+            for (end = i; end < words.size() && (options.count(words[end]) || (end > i && (words[end] == "or" || words[end] == "and"))); ++end) {
+                if (end > i && gaps[end] != "" && gaps[end] != "," && gaps[end] != "|" && gaps[end] != "/") break;
+                if (options.count(words[end])) seen.insert(words[end]);
+            }
+            if (seen == options) std::fill(listed.begin() + i, listed.begin() + end, true);
+            if (end == i) ++end;
+        }
+    }
+    for (const char* key : {"maxStoreys", "sizeBudget"})
+        if (c.ctx.Get(key) != nullptr) expected.push_back(std::to_string(Int(c.ctx, key)));
+    for (const AiJson& v : c.expect.arr) {
+        std::vector<std::string> g;
+        if (v.kind == AiJson::Str) SplitWords(v.s, &expected, &g);
+        if (v.kind == AiJson::Num) expected.push_back(std::to_string(static_cast<int>(v.n)));
+    }
+
+    for (size_t i = 0; i < words.size(); ++i) {
+        if (listed[i] || std::find(expected.begin(), expected.end(), words[i]) == expected.end()) continue;
+        if (err != nullptr) *err = "prompt leak: " + words[i];
+        return true;
+    }
+    return false;
+}
 
 bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err) {
     ids->clear();
-    if (c.schema == "layout_hints_building") return Tok_ChatML(tok, {{"user", c.player}}, true, ids, err);
+    if (c.schema == "layout_hints_building") {
+        const std::vector<LlmChatMessage> msgs = {{"user", c.player}};
+        return !AiEval_PlanPromptLeak(msgs, c, err) && Tok_ChatML(tok, msgs, true, ids, err);
+    }
     if (c.schema.empty() || c.schema == "trade_reply") {
         const TraderPromptCtx ctx = TraderCtx(c.ctx);
         return Tok_ChatML(tok, {{"system", Trader_BuildSystem(ctx)}, {"user", Trader_BuildTurn(ctx, Trader_SanitizePlayerLine(c.player))}},
@@ -339,6 +412,32 @@ TEST(AiEvalGen, SyntheticWithAdapter) {
     EXPECT_NE(out[0].find("s001"), std::string::npos) << out[0];
     EXPECT_NE(out[1].find("s002"), std::string::npos) << out[1];
     std::remove(outPath.c_str());
+}
+
+// A plan-hints prompt that writes a case's values outside the player's sentence fails that case (#5216).
+TEST(AiEvalGen, PlanPromptLeakIsCaught) {
+    AiEvalCase c;
+    std::string err;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"p001","player":"Plan a small farm building, at most 3 storeys, budget 400.",)"
+        R"("ctx":{"purposes":["farm"],"sizes":["small","medium","large"],"maxStoreys":3,"sizeBudget":400},)"
+        R"("schema":"layout_hints_building"})",
+        &c, &err)) << err;
+    const LlmChatMessage ask = {"user", c.player};
+    const LlmChatMessage lists = {"system",
+        "You turn a building request into plan lines. After \"intent\", always write a size line, then a storeys line, then a "
+        "budget line. Copy each value from the request.\nsize is small, medium or large. storeys is the number after \"at most\". "
+        "budget is the number after \"budget\"."};
+    EXPECT_FALSE(AiEval_PlanPromptLeak({ask}, c, &err)) << err;
+    EXPECT_FALSE(AiEval_PlanPromptLeak({lists, ask}, c, &err)) << err;
+    EXPECT_FALSE(AiEval_PlanPromptLeak({{"system", "plan v1: size small | medium | large"}, ask}, c, &err)) << err;
+    for (const char* leak : {"intent farm", "size small", "storeys 3", "budget 400", "size is small or medium.",
+                             "intent farm\nsize small\nstoreys 3\nbudget 400"}) {
+        SCOPED_TRACE(leak);
+        err.clear();
+        EXPECT_TRUE(AiEval_PlanPromptLeak({lists, {"user", c.player + "\nAnswer with these lines:\n" + leak}}, c, &err));
+        EXPECT_EQ(err.rfind("prompt leak: ", 0), 0u) << err;
+    }
 }
 
 // The eval's prompt is the game's trader prompt: system text, memory and the standing deal included (#3216).
