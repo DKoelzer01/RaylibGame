@@ -2270,7 +2270,9 @@ static const char* PerkStatName(const std::string& stat) {
         { "fibre_yield", "Fibre per bush" }, { "stone_find", "Loose stone" }, { "crop_yield", "Crop per harvest" },
         { "seed_yield", "Seeds per harvest" }, { "break_speed", "Taking parts down" }, { "walk_speed", "Walk" },
         { "fall_safe", "Safe landing speed" }, { "hunger", "Hunger" }, { "cold", "Cold felt" },
-        { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" } };
+        { "cook_speed", "Campfire cooking speed" }, { "food_value", "Food from cooked meals" },
+        { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" },
+        { "breed_speed", "Breeding speed" }, { "animal_yield", "Animal product yield" } };
     for (const auto& n : kNames) if (stat == n.id) return n.name;
     return stat.c_str();
 }
@@ -3491,7 +3493,8 @@ TEST(AudioToastCues, StrainCueNameResolves) {
     EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
 // ---- Unit tests (#1723): a new survival player clicks a tool's cell and assembles it with the window's own buttons ----
-static void ClickAssembleAStonePickaxe(float uiScale) { // at 1280 x 720; `uiScale` is the Interface size setting
+// (#3907) `joined`: a joined client, whose part buttons ask the server and whose Assemble is greyed.
+static void ClickAssembleAStonePickaxe(float uiScale, bool joined = false) { // at 1280 x 720; `uiScale` is the Interface size setting
     UnitTest::EnsureItemDB(); Composed_Load();
     HeadlessImGui ui;
     const float uiScale0 = settings.uiScale;
@@ -3580,7 +3583,35 @@ static void ClickAssembleAStonePickaxe(float uiScale) { // at 1280 x 720; `uiSca
         }
         return false;
     };
+    const NetRole role0 = gNetRole;
+    const auto request0 = gCraftRequest;
+    std::vector<std::string> asked;
+    if (joined) {
+        gNetRole = NetRole::Client;
+        gCraftRequest = [&](int, const std::string& output, int, bool, bool) { asked.push_back(output); };
+    }
     ASSERT_TRUE(press("stone_pick_head (1)"));
+    if (joined) {
+        ASSERT_TRUE(press("wood_handle"));
+        ASSERT_TRUE(press("fibre_binding"));
+        EXPECT_EQ(asked, (std::vector<std::string>{ "wood_handle", "fibre_binding" })) << "the server is asked for the parts";
+        EXPECT_EQ(inventory.count("wood_handle") + inventory.count("fibre_binding"), 0) << "and nothing is crafted here";
+        EXPECT_EQ(inventory.count("oak_planks"), 2);
+        inventory.add("wood_handle", 2); inventory.add("fibre_binding", 2); // the server's answer
+        ASSERT_TRUE(press("wood_handle (2)"));
+        ASSERT_TRUE(press("fibre_binding (2)"));
+        ASSERT_TRUE(press("Assemble"));
+        EXPECT_EQ(inventory.count("tool_pickaxe"), 0) << "Assemble is greyed: no item the server doesn't know";
+        EXPECT_EQ(inventory.count("stone_pick_head"), 1);
+        EXPECT_EQ(inventory.count("wood_handle"), 2);
+        EXPECT_EQ(inventory.count("fibre_binding"), 2);
+        const ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
+        ASSERT_NE(w, nullptr);
+        EXPECT_LE(w->Pos.x + w->Size.x, 1280.0f);
+        EXPECT_LE(w->Pos.y + w->Size.y, 720.0f) << "the reason line is on screen too";
+        EXPECT_EQ(w->ScrollMax.y, 0.0f);
+        gNetRole = role0; gCraftRequest = request0;
+    } else {
     ASSERT_TRUE(press("wood_handle")) << "none held: the button crafts them";
     ASSERT_TRUE(press("fibre_binding"));
     EXPECT_EQ(inventory.count("wood_handle"), 2);
@@ -3589,6 +3620,7 @@ static void ClickAssembleAStonePickaxe(float uiScale) { // at 1280 x 720; `uiSca
     EXPECT_GE(inventory.findInstance("tool_pickaxe", Composed_MakeData("stone")), 0);
     EXPECT_EQ(inventory.count("oak_planks"), 0);
     EXPECT_EQ(inventory.count("fibre"), 0);
+    }
     assemblyWinOpen = false; assemblyWin = AssemblyWin{}; recipeTest.composedRecipe = -1; selectedRecipe = -1;
     GameUI_ToggleInventory();
     inventory = inv0; terrainTool.creative = creative0;
@@ -3596,4 +3628,6 @@ static void ClickAssembleAStonePickaxe(float uiScale) { // at 1280 x 720; `uiSca
 }
 TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) { ClickAssembleAStonePickaxe(1.0f); }
 TEST(GameUiAssembly, TheSameClicksAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f); }
+TEST(GameUiAssembly, AJoinedClientCannotAssemble) { ClickAssembleAStonePickaxe(1.0f, true); }
+TEST(GameUiAssembly, AJoinedClientCannotAssembleAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f, true); }
 #endif
