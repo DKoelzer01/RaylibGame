@@ -2137,3 +2137,13 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 
 ## New space stations start without air (user, 2026-12-22, 17:26 CST, #1275)
 - A newly founded station starts with an empty air reserve; air is brought up in canisters. Existing stations load full.
+
+## Trader AI: the model does the dialog, rules do the economy (user, 2026-12-22, 19:49 CST, #164, #3212)
+- The user: "the main appeal is for the actual dialog and interaction, not so much the trade system itself - it should
+  always have the rule-based economy behind it with strict minimums and maximums that the player could barter down to based
+  on their relationship."
+- So the model never sets a price, a limit or a deal; rules on the host do. How far a player can barter depends on their
+  relationship with that trader. Training and its scores are judged on dialog first.
+- Planner numbers and choices (revertible, GUESS, #5643): outer limits 100-150% of the trader's current list price when the
+  player buys, 50-90% when the player sells; one saved copper wallet per player, kept on death, no coin item; `/trade`
+  from anywhere only while the host has the trader switched on.
