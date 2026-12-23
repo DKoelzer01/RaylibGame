@@ -120,8 +120,8 @@ SCENARIO("perf/factory-scale") {
         flyCamera(c);
         { // (scratch, #5280) which tick each batch landed on, and the items after exactly 1200 ticks
             const FactoryStats now = Factory::Stats();
-            if (now.itemsMade != lastMade) { TraceLog(LOG_INFO, "TICKS batch at tick +%lld (+%lld items)", now.ticks - tick0, now.itemsMade - lastMade); lastMade = now.itemsMade; }
-            if (!got1200 && now.ticks - tick0 >= 1200) { got1200 = true; TraceLog(LOG_INFO, "TICKS at +%lld ticks: %lld items", now.ticks - tick0, now.itemsMade - made0); }
+            if (now.itemsMade != lastMade) { TraceLog(LOG_WARNING, "TICKS batch at tick +%lld (+%lld items)", now.ticks - tick0, now.itemsMade - lastMade); lastMade = now.itemsMade; }
+            if (!got1200 && now.ticks - tick0 >= 1200) { got1200 = true; TraceLog(LOG_WARNING, "TICKS at +%lld ticks: %lld items", now.ticks - tick0, now.itemsMade - made0); }
         }
         activeWin.emplace_back(c.T, Factory::Stats().activeMachines); // (#4980) sample every frame, not one tick
         while (!activeWin.empty() && activeWin.front().first < c.T - 5.0) activeWin.pop_front();
@@ -143,7 +143,7 @@ SCENARIO("perf/factory-scale") {
         const FactoryStats st = Factory::Stats();
         double winMax = 0.0; // (#4980) the most activeMachines in the last ~5 s (stays 0 when the factory never works)
         for (const auto& p : activeWin) winMax = std::max(winMax, (double)p.second);
-        TraceLog(LOG_INFO, "TICKS window: %.2f sim s = %.0f ticks owed, %lld run, %lld items; tick mean %.2f p99 %.1f worst %.1f views %.3f", c.T - sim0, (c.T - sim0) * 20.0, st.ticks - tick0, st.itemsMade - made0, st.meanTickMs, st.p99TickMs, st.worstRecentMs, st.viewMs);
+        TraceLog(LOG_WARNING, "TICKS window: %.2f sim s = %.0f ticks owed, %lld run, %lld items; tick mean %.2f p99 %.1f worst %.1f views %.3f", c.T - sim0, (c.T - sim0) * 20.0, st.ticks - tick0, st.itemsMade - made0, st.meanTickMs, st.p99TickMs, st.worstRecentMs, st.viewMs);
         c.metric("factory tick mean", st.meanTickMs, "ms");
         c.metric("factory tick p99", st.p99TickMs, "ms");
         c.metric("factory tick worst", st.worstRecentMs, "ms");

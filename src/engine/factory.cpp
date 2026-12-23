@@ -3495,7 +3495,7 @@ void SimLoop() {
             const float viewMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
             if (tickRingClear.exchange(false)) tickRingAt = 0;
             tickRing[tickRingAt++ % kTickRing] = { cmdMs + tickMs + viewMs, cmdMs, tickMs, viewMs };
-            if (cmdMs + tickMs + viewMs > 40.0f) TraceLog(LOG_INFO, "TICKS heavy tick %lld: %.1f ms (views %.1f)", t + 1, cmdMs + tickMs + viewMs, viewMs); // (scratch, #5280)
+            if (cmdMs + tickMs + viewMs > 40.0f) TraceLog(LOG_WARNING, "TICKS heavy tick %lld: %.1f ms (views %.1f)", t + 1, cmdMs + tickMs + viewMs, viewMs); // (scratch, #5280)
             if ((t + 1) % kTicksPerSecond == 0) {
                 const size_t n = std::min<size_t>(tickRingAt, kTickRing);
                 std::vector<float> all(n);
