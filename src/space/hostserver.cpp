@@ -737,6 +737,7 @@ namespace {
     // (#3859) Rift gates. riftSent: the built ends as the joined clients last heard them; a change sends that end, a loss
     // (a load or reset) the whole set.
     std::vector<NetRiftEnd> riftSent;
+    double nextRiftCheck = 0.0; // the tick looks once a second; a request and a join look at once
     std::vector<NetRiftEnd> RiftEndsNow(Scene& world) {
         std::vector<RiftEndState> ends;
         Structures_RiftStates(world, ends);
@@ -752,6 +753,8 @@ namespace {
         }
     }
     void SendRiftChanges(Scene& world) {
+        if (std::none_of(peers.begin(), peers.end(), [](const auto& p) { return p.second.joined; })) return; // (a join sends the whole set)
+        nextRiftCheck = GetTime() + 1.0;
         const std::vector<NetRiftEnd> now = RiftEndsNow(world);
         auto at = [](const std::vector<NetRiftEnd>& v, const NetRiftEnd& e) { return std::find_if(v.begin(), v.end(), [&](const NetRiftEnd& o) { return o.body == e.body && o.end == e.end; }); };
         std::vector<NetRiftEnd> changed;
@@ -4367,7 +4370,7 @@ void Host_Update(Scene& world) {
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
-    SendRiftChanges(world); // (#3859) a rift end built, repaired (by anyone) or gone
+    if (GetTime() >= nextRiftCheck) SendRiftChanges(world); // (#3859) a rift end built, repaired (by anyone) or gone
     SendCaravanChanges(world); // (#3781) and the caravan's visit or stock, if it changed
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
