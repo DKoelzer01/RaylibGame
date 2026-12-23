@@ -554,6 +554,8 @@ void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js) {
     ParallelParts(*js, n, [&](int k) { g[k]->step(dtUs); }, 0.0f, JobTag::Fluid);
 }
 
+int gSeamStudy = [] { const char* e = std::getenv("S0_SEAM_STUDY"); return e ? std::atoi(e) : 0; }();
+
 void Grid::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
@@ -577,6 +579,17 @@ void Grid::substep(int64_t dtUs) {
     if (!sponge.empty()) hashOk = false;           // (#4908) its running means move every substep (see stateHash)
     if (prof) { prof->buildNs += NowNs() - tB; prof->tilesProc += (int64_t)proc.size(); ++prof->substeps; }
     forParts(0, [this](int t) { passVelocity(t); });
+    for (const SeamFace& s : seamFaces) {   // STUDY
+        const size_t sx = (size_t)cfg.nx + 1;
+        if (s.axis == 0) {
+            ux[(size_t)s.fj * sx + s.fi] = s.u; qx[(size_t)s.fj * sx + s.fi] = s.q;
+            uy[(size_t)s.bj * cfg.nx + s.bi] = uy[(size_t)(s.bj + 1) * cfg.nx + s.bi] = s.v;
+        } else {
+            uy[(size_t)s.fj * cfg.nx + s.fi] = s.u; qy[(size_t)s.fj * cfg.nx + s.fi] = s.q;
+            ux[(size_t)s.bj * sx + s.bi] = ux[(size_t)s.bj * sx + s.bi + 1] = s.v;
+        }
+    }
+    seamFaces.clear();
     forParts(1, [this](int t) { passMomentum(t); });
     forParts(2, [this](int t) { passOutflow(t); });
     forParts(3, [this](int t) { passTransfer(t); });

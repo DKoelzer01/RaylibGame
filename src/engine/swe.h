@@ -198,6 +198,11 @@ public:
     // already holds that water at its faces' own velocity u (exchangeSeamUm keeps u), so a face takes mom - outUm * u:
     // the arrivals mix in, as an upwind face's momentum does (the column never runs faster than what came in).
     void addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm = 0);
+    // STUDY: water left a box through x or y face (fi, fj) (axis) at discharge q and velocity u, transverse velocity v; the
+    // next substep's advection reads it (bi, bj: the box column behind the face)
+    struct SeamFace { int axis, fi, fj, bi, bj; int64_t q, u, v; };
+    void addSeamFace(const SeamFace& s) { seamFaces.push_back(s); }
+    std::vector<SeamFace> seamFaces;
     // (#4176 l) The tier switch (swe_tier.h): set the velocity of one face, 1e-9 m/s (axis 0: the x face i, the west
     // face of column i; axis 1: the y face j, the south face of row j). Wakes the face's tile. Not counted anywhere.
     void setFaceVelE9(int axis, int i, int j, int64_t vE9);
@@ -368,6 +373,7 @@ void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js);
 
 // Integer helpers (exposed for the tests)
 uint64_t ISqrt(uint64_t x);             // floor(sqrt(x))
+extern int gSeamStudy;   // STUDY: 1 port friction, 2 seam face in the 2D advection, 4 no side/step friction in 3D
 uint32_t CbrtE4(int64_t depthUm);       // (depth in m)^(1/3) * 1e4, table based (0.07% max error), depthUm >= 0
 
 } // namespace swe

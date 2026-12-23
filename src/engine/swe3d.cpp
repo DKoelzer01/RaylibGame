@@ -667,6 +667,11 @@ void Cells::passFaces(int j) {
                 if (sf > 0) vRef += (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
             }
             cIn = (int64_t)DivI128((i128)cIn * D + L * vRef, D + L);
+            const int64_t hIn = e.head - e.bed;
+            if ((gSeamStudy & 1) && hIn > 0 && cfg.manningE4 > 0) {      // STUDY: the 2D face's bed friction
+                const int64_t ds = (int64_t)DivI128((i128)981 * cfg.manningE4 * cfg.manningE4 * dt * std::llabs(pt.u), (i128)hIn * CbrtE4(hIn) * 1000000);
+                cIn = (int64_t)DivI128((i128)cIn * 1000000000, 1000000000 + ds);
+            }
         }
         // pt.u is rewritten on every path below, every substep, drowned or not: -sp when out, sp when in (in drowned mode
         // the inflow speed just used, cIn = -cOut), else 0. A port going drowned -> free surface resumes at that speed.
@@ -847,7 +852,7 @@ void Cells::passImpulse(int j) {
                 int64_t aw = 0;                                          // wetted wall area, um over the footprint
                 aw += wall(2, i, j, k, -1) ? cap : 0;
                 aw += fc >= cc && wall(2, i, j, k, +1) ? cap : 0;
-                for (int a = 0; a < 2; ++a) aw += (wall(a, i, j, k, -1) ? wet : wet - opn[2 * a]) + (wall(a, i, j, k, +1) ? wet : wet - opn[2 * a + 1]);
+                if (!(gSeamStudy & 4)) for (int a = 0; a < 2; ++a) aw += (wall(a, i, j, k, -1) ? wet : wet - opn[2 * a]) + (wall(a, i, j, k, +1) ? wet : wet - opn[2 * a + 1]);
                 int64_t sp = 0;
                 for (int a = 0; a < 3; ++a) sp = std::max<int64_t>(sp, (p[a][c] < 0 ? -p[a][c] : p[a][c]) / fc / 1000);
                 if (aw > 0 && sp > 0) {
@@ -1170,6 +1175,20 @@ void Coupled::substepBox(int64_t dtUs) {
         const bool sm = c.config().seamMomentum;
         const int64_t mX = sm ? c.externalOutMomentum((int)e, 0) : 0, mY = sm ? c.externalOutMomentum((int)e, 1) : 0;
         const int64_t out = c.externalOutUm((int)e);
+        const int i2 = extCol[e] % n2, j2 = extCol[e] / n2;
+        const int ax = i2 < ox || i2 >= ox + c.nx() ? 0 : j2 < oy || j2 >= oy + c.ny() ? 1 : -1;
+        if ((gSeamStudy & 2) && ax >= 0) {                                // STUDY
+            if (out == 0) continue;
+            const bool lo = ax == 0 ? i2 < ox : j2 < oy;                  // the column is on the box's low side
+            Grid::SeamFace s;
+            s.axis = ax;
+            s.fi = ax == 0 && lo ? i2 + 1 : i2; s.fj = ax == 1 && lo ? j2 + 1 : j2;
+            s.bi = ax == 0 ? (lo ? i2 + 1 : i2 - 1) : i2; s.bj = ax == 1 ? (lo ? j2 + 1 : j2 - 1) : j2;
+            s.q = (lo ? -1 : 1) * (int64_t)((i128)out * g.config().cellMm * 1000000 / dtUs);
+            s.u = (ax == 0 ? mX : mY) / out; s.v = (ax == 0 ? mY : mX) / out;
+            g.addSeamFace(s);
+            continue;
+        }
         if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
     }
 }
@@ -2893,6 +2912,28 @@ TEST(SweSeam, TrueBedStreamStep) {
             EXPECT_EQ(r.err, 0);
         }
     }
+}
+
+TEST(SweSeamStudy, StreamCauses) {
+    for (int inv : { 40, 20, 10 })
+        for (int v : { 0, 1, 2, 3, 7 }) {
+            gSeamStudy = v;
+            std::vector<std::future<StreamStep>> runs;
+            for (int q = 0; q < 10; ++q) runs.push_back(std::async(std::launch::async, RunStream, inv, 35 + q * inv / 10, 300));
+            std::string prof;
+            double wu = 0, wd = 0;
+            std::printf("[ study ] 1:%d, variant %d (up / down mm):", inv, v);
+            for (int q = 0; q < 10; ++q) {
+                const StreamStep r = runs[(size_t)q].get();
+                std::printf(" %+.1f/%+.1f", r.up * 1e3, r.down * 1e3);
+                wu = std::max(wu, std::fabs(r.up)); wd = std::max(wd, std::fabs(r.down));
+                if (q == 0) { prof = r.prof; std::printf(" [box %.4f, 2D %.4f]", r.d3, r.d2); }
+                EXPECT_EQ(r.err, 0);
+            }
+            std::printf("; worst %.1f / %.1f\n", wu * 1e3, wd * 1e3);
+            if (v == 3 || v == 7) std::printf("%s", prof.c_str());
+        }
+    gSeamStudy = 0;
 }
 
 } // namespace
