@@ -6,6 +6,7 @@
 #include "settlerbody.h"
 #include "worldtypes.h"
 #include "plots.h"
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -62,9 +63,12 @@ void CivMilestones_Update(double nowSeconds) {
     }
     if (roomRoleRows.empty() && settlersHousedRows.empty()) return;
 
+    // A waiting survivor (#3778) has not joined, so is not housed.
+    const int joined = (int)std::count_if(Settlers().begin(), Settlers().end(), [](const Settler& s) { return !s.waiting; });
+
     // Beds only matter once enough settlers exist for some settlers-housed row.
     bool wantBeds = false;
-    for (int n : settlersHousedRows) wantBeds = wantBeds || (int)Settlers().size() >= n;
+    for (int n : settlersHousedRows) wantBeds = wantBeds || joined >= n;
 
     // Count beds across all bodies with plots.
     int beds = 0;
@@ -101,7 +105,7 @@ void CivMilestones_Update(double nowSeconds) {
 
     // settlers-housed: beds >= N and settler count >= N.
     for (int n : settlersHousedRows) {
-        if (beds >= n && (int)Settlers().size() >= n) ResearchGate_MarkCiv("settlers-housed", "", n);
+        if (beds >= n && joined >= n) ResearchGate_MarkCiv("settlers-housed", "", n);
     }
 }
 
@@ -144,6 +148,9 @@ TEST(CivMilestones, BedroomWithBedsAndDoorHousesSettlers) {
     plot->place(Part{ PartType::Bed, {1,1,1}, 0, 0 });
     CivMilestones_Update(100.0);
     EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 0u) << "no settler yet";
+    ASSERT_NE(Settler_SpawnAt("civ", DVec3{}, true), 0u);
+    CivMilestones_Update(150.0);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 0u) << "a waiting survivor is not housed";
     SettlerGoals g;
     g.bed = { Vector3{1.0f,1.0f,1.0f} };
     EXPECT_EQ(Settler_Spawn("civ", g), 1);

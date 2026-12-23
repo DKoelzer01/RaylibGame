@@ -4,7 +4,7 @@ title: "Trader prompt does not fit the unpatched ctx-128 synthetic base"
 kind: gotcha
 area: space
 topics: [llm, trader, engine-backend, testing]
-sources: ["src/space/llm.cpp:LlmEngineRun", "src/engine/llm/llm_forward.cpp:Llm_ForwardPrefill", "src/space/trader.cpp:Trader_BuildRequest", "src/engine/llm/llm_synth.cpp", "src/space/trader_prompt.cpp", "resources/ai/prompts/trader_system.txt", "tests/scenarios/trader_talk_engine_synthetic.cpp", "kb proposal #1668"]
+sources: ["src/space/llm.cpp:LlmEngineRun", "src/engine/llm/llm_forward.cpp:Llm_ForwardPrefill", "src/space/trader.cpp:Trader_BuildRequest", "src/engine/llm/llm_synth.cpp", "src/engine/llm/trader_prompt.cpp", "resources/ai/prompts/trader_system.txt", "tests/scenarios/trader_talk_engine_synthetic.cpp", "kb proposal #1668"]
 paths: [src/space/llm.cpp, src/space/trader.cpp, tests/scenarios/trader_talk_engine_synthetic.cpp]
 confidence: code-verified
 supersedes: []
