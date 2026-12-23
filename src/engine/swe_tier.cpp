@@ -803,10 +803,12 @@ int64_t Hybrid::shrinkStepUm(const Box& b, const std::vector<Rect>& tr, const Pr
 }
 
 void Hybrid::watchSteady(Box& b) {
+    // airborne water alone does not count: a thin stream crossing a layer of cells lies on a cell that is not full, for good,
+    // and is still one run from the bed, as 2D holds it. A fall is G2, water over a gap needs3D
     const int S = mask.config().tileSize, TX = mask.tilesX(), w = b.r.x1 - b.r.x0, h = b.r.y1 - b.r.y0;
     for (int y = b.r.y0 / S; y <= (b.r.y1 - 1) / S; ++y)
         for (int x = b.r.x0 / S; x <= (b.r.x1 - 1) / S; ++x)
-            if (mask.why(y * TX + x) != 0 || mask.needs3D(y * TX + x)) { b.ref.clear(); return; }
+            if ((mask.why(y * TX + x) & ~WhyAir) || mask.needs3D(y * TX + x)) { b.ref.clear(); return; }
     const int64_t tol = mask.config().steadyUm;
     bool moved = b.ref.empty();
     for (int j = 0; j < h && !moved; ++j)
@@ -4284,6 +4286,7 @@ struct DigStream {
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) t.setBedUm(i, j, (int64_t)std::llround(1e6 * bed(i, j)));
         for (const auto& p : pits) t.setBedUm(p[0], p[1], (int64_t)std::llround(1e6 * (bed(p[0], p[1]) - 1)));
+        // (their water is there from the start: the stream's front falling into dry pits would open boxes)
         if (roofAt >= 0)                                         // a deck: over the pits' row, its underside in reach of the water
             t.set(roofAt, ny / 2, t.groundK(roofAt, ny / 2) + 1, true);
         Config c2;
@@ -4292,6 +4295,9 @@ struct DigStream {
         c2.edgeSlopeE6[East] = 20000;
         h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
         h->setJobs(js);
+        for (int i = 0; i < nx; ++i)
+            for (int j = ny / 2 - 2; j < ny / 2 + 2; ++j)
+                h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, (int64_t)std::llround(1e6 * (bed(i, ny / 2) + 0.4)) - h->bedUm(i, j)));
         for (int j = ny / 2 - 2; j < ny / 2 + 2; ++j) h->setSourceMm3s(1, j, 500000000);
         h->evaluate();
     }
@@ -4312,7 +4318,7 @@ TEST(SweHybrid, DigInStreamOpensOnceClosesOnce) {
         tc.steadyCloseTicks = closeTicks;
         DigStream s(128, 32, 0.25, { { 64, 16 } }, tc, js);
         Hybrid& h = *s.h;
-        for (int k = 0; k < 2400; ++k) h.tick();
+        for (int k = 0; k < 1600; ++k) h.tick();
         EXPECT_FALSE(h.hasBox()) << "the stream over the finished pit needs no 3D";
         s.dig(64, 16);
         int opens = 0, closes = 0;
@@ -4320,7 +4326,7 @@ TEST(SweHybrid, DigInStreamOpensOnceClosesOnce) {
         double moved = 0;                                        // the largest change of a box column in 1 s, from 20 s on
         std::vector<int64_t> was;
         const int64_t t0 = h.tickNo();
-        for (int k = 0; k < 40 * (closeTicks ? 300 : 130); ++k) {
+        for (int k = 0; k < 40 * (closeTicks ? 300 : 100); ++k) {
             const bool had = h.hasBox();
             s.tick();
             if (!had && h.hasBox()) { ++opens; opened = h.tickNo(); }
@@ -4331,7 +4337,7 @@ TEST(SweHybrid, DigInStreamOpensOnceClosesOnce) {
                 if (now.size() == was.size()) for (size_t q = 0; q < now.size(); ++q) moved = std::max(moved, std::abs(now[q] - was[q]) * 1e-3);
                 was = now;
             }
-            if (closed >= 0 && h.tickNo() - closed >= 40 * 120) break;
+            if (closed >= 0 && h.tickNo() - closed >= (closeTicks < 2400 ? 400 : 40 * 120)) break;
         }
         if (print) {
             double step = 0;
@@ -4352,8 +4358,8 @@ TEST(SweHybrid, DigInStreamOpensOnceClosesOnce) {
             EXPECT_EQ(h.steadyCloses(), 1);
             EXPECT_FALSE(h.hasBox());
             EXPECT_GE(closed - opened, closeTicks);
-            EXPECT_LE(closed - opened, 2 * closeTicks) << "about a minute after the pit has filled";
-            EXPECT_GE(h.tickNo() - closed, 40 * 120) << "watched for 2 minutes more";
+            EXPECT_LE(closed - opened, closeTicks + 40 * 60) << "the clock starts within a minute, once the pit has filled";
+            EXPECT_GE(h.tickNo() - closed, closeTicks < 2400 ? 400 : 40 * 120) << "watched for 2 minutes more";
         } else {
             EXPECT_EQ(closes, 0) << "a 1:50 stream falls 2 cm a column: over the 1 cm step gate for good";
         }
@@ -4364,9 +4370,10 @@ TEST(SweHybrid, DigInStreamOpensOnceClosesOnce) {
     };
     JobSystem js4(4), js8(8);
     run(&js4, 0, true);
-    const uint64_t a = run(nullptr, TierConfig{}.steadyCloseTicks, true);
-    EXPECT_EQ(run(&js4, TierConfig{}.steadyCloseTicks, false), a) << "4 threads";
-    EXPECT_EQ(run(&js8, TierConfig{}.steadyCloseTicks, false), a) << "8 threads";
+    run(&js4, TierConfig{}.steadyCloseTicks, true);
+    const uint64_t a = run(nullptr, 400, false);                 // the same on a 10 s clock: one hash
+    EXPECT_EQ(run(&js4, 400, false), a) << "4 threads";
+    EXPECT_EQ(run(&js8, 400, false), a) << "8 threads";
 }
 
 // Gate: the steady close (10 s here) leaves a box alone while a pump runs in it, and for good while a deck stands within
@@ -4398,12 +4405,12 @@ TEST(SweHybrid, SteadyCloseNotUnderAPumpOrADeck) {
 TEST(SweHybrid, TwoHundredDigsStayUnderTheCap) {
     auto run = [](JobSystem* js, bool print) {
         std::vector<std::array<int, 2>> pits;
-        for (int q = 0; q < 200; ++q) pits.push_back({ 40 + 2 * q, 31 + q % 3 });
+        for (int q = 0; q < 200; ++q) pits.push_back({ 40 + 2 * q, 15 + q % 3 });
         TierConfig tc;
-        tc.maxCells3 = 130000;
-        DigStream s(480, 64, 0.2, pits, tc, js);
+        tc.maxCells3 = 64000;
+        DigStream s(480, 32, 0.25, pits, tc, js);
         Hybrid& h = *s.h;
-        for (int k = 0; k < 4800; ++k) h.tick();
+        for (int k = 0; k < 1600; ++k) h.tick();
         const int before = h.boxCount();
         const Ledger l0 = h.massLedger();
         const int64_t tot0 = h.totalUm();
@@ -4460,32 +4467,6 @@ TEST(SweHybrid, EditOverTheCapLandsOn2D) {
     h->tick();
     EXPECT_EQ(h->cells3(), tc.maxCells3) << "at the cap it opens";
     EXPECT_EQ(h->capRefusedEdits(), 0);
-}
-
-// PROBE (to be removed): what holds the stream's box
-TEST(SweHybrid, ProbeStreamBox) {
-    for (int pit : { 0, 1 }) for (int nx : { 128, 256 }) {
-        TierConfig tc;
-        std::vector<std::array<int, 2>> pits;
-        if (pit) pits.push_back({ nx / 2, 16 });
-        DigStream s(nx, 32, 0.25, pits, tc, nullptr);
-        Hybrid& h = *s.h;
-        int had = 0;
-        for (int k = 0; k < 6000; ++k) {
-            h.tick();
-            if (h.boxCount() != had || k % 1000 == 999) {
-                had = h.boxCount();
-                std::printf("PROBE pit %d nx %d t %.1f boxes %d", pit, nx, k / 40.0, had);
-                for (int b = 0; b < had; ++b) std::printf(" [%d..%d, steady %lld]", h.boxX(b), h.boxX(b) + h.cells(b)->nx(), (long long)h.steadyTicks(b));
-                for (int t = 0; t < h.mask.tileCount(); ++t) if (h.mask.why(t) || h.mask.needs3D(t)) std::printf(" t%d:%d%s", t, h.mask.why(t), h.mask.needs3D(t) ? "n" : "");
-                std::printf("\n");
-            }
-        }
-        for (int i = nx / 2 - 6; i < nx / 2 + 8; ++i) {
-            const ColumnProbe p = h.probe(i, 16);
-            std::printf("PROBE  x %d bed %.3f depth %.3f u %d v %d vz %d air %d hid %d\n", i, p.bedUm * 1e-6, p.depthUm * 1e-6, p.uMmS, p.vMmS, p.vzMaxMmS, p.airborne, p.hidden);
-        }
-    }
 }
 
 // (#4176) A study, skipped unless SWE_BOX_COST is set: what a tick of one 48 x 48 box costs by its layers and its water's

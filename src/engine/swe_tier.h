@@ -54,7 +54,7 @@
 //   flip-flop gate passes). The probe's depth is the column's volume from the bed (an underfilled cell no longer ends
 //   the run), as the 2D depth a demoted column gets (its cells' total water).
 // - Steady close (#4176): a box's columns may never stand within that 1 cm (a stream falling 2 cm a metre). So a box in which
-//   nothing needs 3D (no trigger, roof, hidden or airborne water, edit, take or pour) and no column's depth has moved by
+//   nothing needs 3D (no trigger, roof, water over a gap, edit, take or pour) and no column's depth has moved by
 //   steadyUm for steadyCloseTicks (60 s) closes whatever the step, all its columns to 2D as in a shrink (mass exact).
 // - Cap (#4176): the boxes together hold at most maxCells3 cells (columns x layers: a solver pass walks them all while the
 //   box moves). Tiles whose box would pass it stay 2D: first the longest-steady boxes close to make room, and if that is
@@ -141,7 +141,10 @@ struct TierConfig {
     int steadyUm = 20000;
     // (#4176, Hybrid) the most cells (columns x layers) all boxes together may hold; 0: no limit. At the limit a box that
     // has been steady for capCloseTicks may close early for a new one, the longest-steady first
-    int64_t maxCells3 = 0;
+    // 50,000: 5 ms (the 8 ms of all water less about 3 ms of 2D) at 100 ns a cell and tick, SweHybrid.BoxCostStudy at -O3
+    // on 4 threads for thin streams (91-117 ns; empty cells cost about as much as wet ones). On a busy machine: to be confirmed on
+    // a quiet one. Deep moving water costs up to 4 times that (more substeps too)
+    int64_t maxCells3 = 50000;
     int capCloseTicks = 120;
 };
 
