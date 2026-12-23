@@ -28,7 +28,7 @@ void Walk(ScenarioCtx& c, double t) {
 SCENARIO("perf/water-shore") {
     s.tags = { "perf", "budget" };
     s.world = ScenarioWorld::Planet;
-    s.args = { "--day" };
+    s.args = { "--day", "--no-hud" };
     s.timeout = 180.0;
     s.record = false;
 
@@ -66,6 +66,7 @@ SCENARIO("perf/water-shore") {
         c.waitingFor("the timed window");
         if (c.t <= kBudgetMeasure) return false;
         S.frames.report(c);
+        c.shot("shore", 100.0);
         // (Fluid::GetStats().stepMs is the local fluid sim only: 0 on a plain shore.) The sea's cost is its render pass.
         c.metric("water pass gpu mean", std::max(0.0, Profiler_ZoneMeanMs("gpu:water")), "ms");
         c.metric("water pass cpu mean", std::max(0.0, Profiler_ZoneMeanMs("cpu:water")), "ms");
