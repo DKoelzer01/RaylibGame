@@ -94,7 +94,7 @@ TEST(SweCapFallback, UncappedBoxKeepsTheRoof) {
     EXPECT_GT(holed.cave, 0) << "a dig through the roof";
 }
 
-// KNOWN WRONG, pinned so that a fix shows up here: the 2D grid knows each column's bed and not its roof, so on surface
+// KNOWN WRONG (#5335), pinned so that a fix shows up here: the 2D grid knows each column's bed and not its roof, so on surface
 // water only, lake water goes under a roof through intact rock, dug or not.
 TEST(SweCapFallback, SurfaceWaterGoesThroughACaveRoof) {
     const After undug = Scene(true, -1, TierConfig{}.maxCells3, 120);
