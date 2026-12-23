@@ -79,7 +79,7 @@ std::string PackFacts() {
     return f.str();
 }
 
-struct Built { uint32_t plotId = 0; int chest = -1, fire = -1, piston = -1, carried = -1; Vector3 dig{}; } B;
+struct Built { uint64_t netId = 0; uint32_t plotId = 0; int chest = -1, fire = -1, piston = -1, carried = -1; Vector3 dig{}; } B;
 
 // (#3839) The chest a moving drive carries: on the moving body's one plot, under its old part index.
 std::vector<std::pair<std::string, int>> CarriedChest(int part) {
@@ -102,6 +102,7 @@ SCENARIO("saves/golden-write") {
         const float ground = c.field->radius + c.field->elevation(dir);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         Plot* plot = c.body->plots->found(Vector3Scale(dir, ground + 1.0f)); // (#5422) a player's plot: it carries a founding number
+        B.netId = c.body->netId;
         B.plotId = plot->id;
         B.chest = plot->place({ PartType::Chest, { 0, 0, 0 }, 0 });
         B.fire = plot->place({ PartType::Campfire, { 4, 0, 0 }, 0 });
@@ -134,13 +135,21 @@ SCENARIO("saves/golden-write") {
         return true;
     });
     s.step("the powered piston takes its chest", 30.0, [](ScenarioCtx& c) {
+        // (#5665) The shaft's speed, given to the drive directly (contraption/piston covers the rotation network).
+        gContraptionSpeed = [](uint64_t, uint32_t, int drive, int& milli) {
+            const Planetoid* b = Planetoid::findNet(B.netId);
+            const Plot* p = b && b->plots ? b->plots->byId(B.plotId) : nullptr;
+            RotationPartMsg m;
+            if (!p || !RotationPlot_Describe(p->parts[drive], drive, m)) return false;
+            milli = 12750 * m.axisSign;
+            return true;
+        };
         c.waitingFor("the chest to be held mid-move");
         Plot* plot = c.body->plots->byId(B.plotId);
         if (Contraption_All().empty()) {
             Contraption drive;
             const char* why = nullptr;
             if (!c.check("the drive registers", Contraption_Assemble(*plot, c.body->netId, B.piston, drive, &why), why ? why : "")) return true;
-            c.check("the shaft placed", plot->place({ PartType::Shaft, { 0, 2, 7 }, 0, 0 }) >= 0);
         }
         if (c.t < 4.0) return false;
         const Contraption& r = Contraption_All()[0];
@@ -173,6 +182,7 @@ SCENARIO("saves/golden-write") {
         f << "plot " << B.plotId << " chest " << B.chest << " fire " << B.fire << "\n";
         for (const auto& [item, n] : Factory::ChestContents(c.body->id, B.plotId, B.chest)) f << "chest_item " << item << " " << n << "\n";
         f << "fire_coal " << FuelOf(c, c.body->id, B.plotId, B.fire) << "\n";
+        gContraptionSpeed = nullptr;
         const Contraption& r = Contraption_All()[0];
         f << "drive " << r.state << " " << r.progress << " " << B.carried << "\n";
         for (const auto& [item, n] : CarriedChest(B.carried)) f << "drive_chest " << item << " " << n << "\n";

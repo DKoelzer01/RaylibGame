@@ -9,6 +9,9 @@
 // parts in front of it at its shaft's signed speed (6 degrees a second per RPM, up to 256), loads it 4 SU per RPM whether or not
 // it carries anything and, when the shaft stops, settles
 // to the nearest quarter turn and places them back there, turned (Create's mechanical bearing, "place always").
+// (#5665) The piston is a consumer too, with a shaft through two sides (across its facing), 4 SU per RPM. It moves at RPM / 512 m
+// per 1/20 s (capped at 0.49 m), extending or retracting by the shaft's direction; a stopped shaft settles the load to the
+// nearest cell and places it (Create's mechanical piston, "place always").
 
 #include <cstdint>
 #include <cstdio>
@@ -33,7 +36,9 @@ std::vector<int> ConnectedParts(const Plot& pl, int anchor, std::initializer_lis
 
 constexpr int kContraptionUnit = 1024;       // progress units per plot cell
 constexpr int kPistonStroke = 2 * kContraptionUnit; // a piston's travel: 1 m
-constexpr int kPistonStep = kContraptionUnit / 60;  // units per sim tick extending (~0.5 m/s); retracting is twice this
+constexpr int kPistonMilliPerUnit = 750;     // (#5665) shaft milli-RPM that move a piston 1 unit a sim tick: 1 RPM = 20/512 m/s
+constexpr int kPistonMaxMilli = 250880;      // (#5665) fastest travel, 0.49 m per 1/20 s (9.8 m/s), as the shaft speed giving it
+constexpr int kPistonSettleStep = kContraptionUnit / 24; // a stopped piston covers at most half a cell in 12 ticks (0.2 s)
 constexpr int kContraptionMaxParts = 512;
 // A bearing's progress is its angle in ten-thousandths of a degree, so one 60 Hz sim tick at 1 milli-RPM is exactly 1 unit.
 constexpr int kQuarterTurn = 900000;
@@ -66,8 +71,10 @@ struct Contraption {
     uint64_t vehicleNetId = 0; // while moving: the body carrying the parts
     const char* said = nullptr; // runtime only: the last refusal told to the player
     int wait = 0;               // runtime only: ticks until a refused lift is tried again
-    int settle = 0;             // runtime only: a stopped bearing that was blocked settles this way (-1 or 1); a load re-derives it
-    int barred = 0;             // runtime only, with `settle`: the angle it was blocked at on the other side
+    int settle = 0;             // runtime only: a stopped drive that was blocked settles this way (-1 or 1); a load re-derives it
+    int barred = 0;             // runtime only, with `settle`: the progress it was blocked at on the other side
+    int from = 0;               // (#5665) a moving piston's progress when it lifted the load: a whole number of cells
+    int carry = 0;              // runtime only: (#5665) milli-RPM not yet turned into a piston's travel
     double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres (a piston's)
 };
 
@@ -97,8 +104,8 @@ inline std::function<void(const Planetoid& body, const Plot& pl, const std::vect
 // (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load or is
 // extended; otherwise its drives are dropped (their keys name a plot that is gone) and true.
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);
-// (#3839) A bearing's shaft speed (signed milli-RPM about the plot axis), false while unknown (a far or not yet simulated
-// plot: the bearing holds). Unset: the factory's (Factory::RotationAt). Unit tests set it.
+// (#3839) A drive's shaft speed (signed milli-RPM about the plot axis), false while unknown (a far or not yet simulated
+// plot: the drive holds). Unset: the factory's (Factory::RotationAt). Unit tests set it.
 inline std::function<bool(uint64_t netId, uint32_t plotId, int drive, int& milliRpm)> gContraptionSpeed;
 // (#3839) Where the player is told why a drive will not lift (set by the game; unset in tests).
 inline std::function<void(const char*)> gContraptionNotice;
