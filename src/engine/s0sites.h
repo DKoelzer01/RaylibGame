@@ -160,8 +160,10 @@ private:
         std::vector<int64_t> trueUm;  // window * window: the true bed, as the solver would snap it
         std::vector<int64_t> topUm;   // window * window: the highest floor the column can have
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
-        struct Src { int i, j; int64_t rate; };
-        std::vector<Src> srcs;        // window columns
+        // a source: a window column, and the velocity (1e-9 m/s) its water arrives with: the river's. Poured in at rest it
+        // stood 0.4 m high at the edge, the head that brings it up to speed
+        struct Src { int i, j; int64_t rate, velX = 0, velY = 0; };
+        std::vector<Src> srcs;
         // a river's cross-section: n columns from (i, j) across the flow (axis 0: along x, sign), with its discharge
         struct Section { int i, j, n, axis, sign; int64_t rate; };
         std::vector<Section> sections; // only while the window has an inflow
@@ -192,6 +194,7 @@ private:
     void refuse(const Built& b); // a build whose river did not settle
     // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
     void close(int nx, int ny, const std::vector<uint8_t>& keep);
+    static void PushSources(swe::Hybrid& w, const std::vector<Built::Src>& s); // before each tick: their water's velocity
     static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep);
     // Runs a copy of the built window (known: what the site knows of its columns; floor: the floors) to its steady flow, and
     // makes that the generated water of the columns never visited
@@ -211,6 +214,7 @@ private:
     int64_t countedSum = 0;
     bool refloor = false;     // a floor no longer fits: build again
     int64_t builtAt = 0;      // the window's tick at its swap
+    std::vector<Built::Src> srcs; // the window's
     std::vector<uint8_t> tiles; // scratch: the tiles whose water changed
     int nRebuilds = 0;
     int64_t loadedUm = 0;     // what the window was given (its ledger counts that as edits)

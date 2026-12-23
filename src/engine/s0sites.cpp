@@ -160,9 +160,15 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     deep.push_back(col[at(s, k, 1)].flow == Flow::None && !leaves[s] ? at(s, k, 0) : at(s, k, 1));
                 }
                 const int64_t rate = riverMm3s(width, carved);
+                int64_t area = 0; // um * 1 m, over the source columns
+                for (const size_t k : deep) area += col[k].depthUm;
+                // the reach's mean speed in, no faster than its waves
+                const int64_t wave = area > 0 ? 1000 * (int64_t)swe::ISqrt((uint64_t)(9810000ll * (area / (int64_t)deep.size()))) : 0;
+                const int64_t v = area > 0 ? (int64_t)std::min<__int128>((__int128)rate * 1000000 / area, wave) : 0;
+                const int64_t vx = s == swe::West ? v : s == swe::East ? -v : 0, vy = s == swe::South ? v : s == swe::North ? -v : 0;
                 for (size_t k = 0; k < deep.size() && rate > 0; ++k) {
                     const int64_t part = rate / (int64_t)deep.size() + ((int64_t)k < rate % (int64_t)deep.size() ? 1 : 0);
-                    b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part });
+                    b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part, vx, vy });
                 }
                 p = q - 1;
             }
@@ -323,6 +329,13 @@ void Site::update(int px, int py) {
     }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
 
+void Site::PushSources(swe::Hybrid& w, const std::vector<Built::Src>& srcs) {
+    for (const Built::Src& s : srcs) {
+        const int64_t um = s.rate / 40000; // a 25 ms tick of mm^3/s on a square metre
+        if (w.boxAt(s.i, s.j) < 0) w.g.addSeamMomentum(s.i, s.j, um * s.velX, um * s.velY, um);
+    }
+}
+
 // Never live unsettled: the window there was stays (covers() ends with it, and the caller has the old water).
 void Site::refuse(const Built& b) {
     ++nUnsteady;
@@ -360,6 +373,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         int64_t sum = 0;
         for (int t = 1; t <= kSettleBlock; ++t) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
+            PushSources(w, b.srcs);
             w.tick();
             if (t % kSettleStep) continue;
             for (size_t q = 0; q < col.size(); ++q)
@@ -524,6 +538,7 @@ void Site::swapIn(Built b) {
         h->setSourceMm3s(q.i, q.j, q.rate);
         srcRate += q.rate;
     }
+    srcs = std::move(b.srcs);
     h->setJobs(jobs);
     if (keep.empty()) h->evaluate(); // a carried window goes on: its next tick evaluates, an extra one would age its tiles
     builtAt = h->tickNo();
@@ -553,6 +568,7 @@ void Site::settle(int i, int j) {
 
 void Site::tick() {
     if (gNetRole != NetRole::Offline || !h) return;
+    PushSources(*h, srcs);
     h->tick();
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
@@ -789,6 +805,7 @@ Config Small() {
     c.layers = 16;
     c.window = 64;
     c.moveAt = 16;
+    c.settleMaxTicks = 0; // the settle's own tests turn it on
     return c;
 }
 
@@ -1167,6 +1184,140 @@ double FlowWest(const Site& s, int i) {
     return q;
 }
 
+// FallRiver with x and y swapped: it flows south along columns 98..103
+std::function<Column(int, int)> FallRiverSouth(int lip) {
+    return [f = FallRiver(lip)](int i, int j) {
+        Column c = f(j, i);
+        if (c.flow == Flow::West) c.flow = Flow::South;
+        return c;
+    };
+}
+
+// (#4176) A fall two tiles from the outlet: its 3D box may not reach the window's edge, where its side is a wall. (It did,
+// and the outflow stopped.)
+TEST(S0Sites, ABoxDoesNotShutTheOutlet) {
+    for (const bool south : { false, true }) {
+        SCOPED_TRACE(south ? "south" : "west");
+        Config c = Small();
+        Site s(c, std::make_shared<FnSource>(south ? FallRiverSouth(84) : FallRiver(84)));
+        s.update(100, 100);
+        ASSERT_EQ(s.originX(), 64);
+        ASSERT_EQ(s.originY(), 64);
+        bool boxed = false;
+        for (int t = 0; t < 4800; ++t) {
+            s.tick();
+            const swe::Hybrid& w = *s.window();
+            boxed |= w.hasBox();
+            for (int b = 0; b < w.boxCount(); ++b) ASSERT_GE(south ? w.boxY(b) : w.boxX(b), 16) << "tick " << t;
+        }
+        EXPECT_TRUE(boxed);
+        const int64_t in = s.ledger().sourced, out = s.ledger().leftEdges;
+        for (int t = 0; t < 1200; ++t) s.tick();
+        const double qi = (double)(s.ledger().sourced - in) / 30e6, qo = (double)(s.ledger().leftEdges - out) / 30e6;
+        std::printf("s0sites outlet %s of a fall: in %.3f, out %.3f m^3/s\n", south ? "south" : "west", qi, qo);
+        EXPECT_NEAR(qo, qi, 0.05 * qi);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        EXPECT_EQ(s.window()->worstLedgerUm(), 0);
+    }
+}
+
+// The outlet passes the inflow at the river's own depth, whatever slope the columns at the edges name.
+TEST(S0Sites, InflowAndOutflowAgreeAtOpen) {
+    for (const int slopeOut : { 0, 5000, 90000 }) {
+        Site s(Small(), std::make_shared<FnSource>([slopeOut](int i, int j) {
+            Column c = River(0, 512)(i, j);
+            if (c.flow != Flow::None && i < 70) c.slopeE6 = slopeOut;
+            return c;
+        }));
+        s.update(100, 100);
+        s.tick();
+        const double in = (double)s.ledger().sourced, out = (double)s.ledger().leftEdges;
+        EXPECT_GT(in, 0);
+        EXPECT_NEAR(out, in, 0.02 * in) << "slope at the outlet " << slopeOut;
+    }
+}
+
+double MeanDepthM(const Site& s, int i);
+
+// the largest and mean depth off the wet river columns, window a against window b, in the columns both have
+std::pair<double, double> OffM(const Site& a, const Site& b, int W, int margin) {
+    double worst = 0, sum = 0;
+    int n = 0;
+    const int x0 = std::max(a.originX(), b.originX()) + margin, x1 = std::min(a.originX(), b.originX()) + W - margin;
+    for (int i = x0; i < x1; ++i, ++n) {
+        const double d = std::abs(MeanDepthM(a, i) - MeanDepthM(b, i));
+        worst = std::max(worst, d);
+        sum += d;
+    }
+    return { worst, sum / std::max(1, n) };
+}
+
+// A window opens settled: from its first tick the river stays as it is. Started twice as deep as the flow keeps it.
+TEST(S0Sites, AWindowOpensSettled) {
+    Config c = Small();
+    c.window = 128;
+    c.settleMaxTicks = 48000;
+    auto deep = [f = FallRiver(256)](int i, int j) {
+        Column col = f(i, j);
+        if (col.flow != Flow::None && col.depthUm < 1000000) col.depthUm = i % 32 < 16 ? 400000 : 200000;
+        return col;
+    };
+    JobSystem js(4);
+    Site s(c, std::make_shared<FnSource>(deep), &js);
+    while (!s.window()) { s.update(240, 100); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+    EXPECT_GT(s.lastSettleTicks(), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    auto mean = [&] {
+        double d = 0;
+        for (int i = s.originX(); i < s.originX() + 128; ++i) d += MeanDepthM(s, i) / 128;
+        return d;
+    };
+    const double open = mean();
+    double worst = 0;
+    for (int t = 1; t <= 4800; ++t) {
+        s.tick();
+        if (t % 40 == 0) worst = std::max(worst, std::abs(mean() / open - 1));
+    }
+    std::printf("s0sites settled in %d ticks (%.0f ms): mean depth %.3f m, off by at most %.2f%% in 2 min\n", s.lastSettleTicks(),
+                s.lastBuildMs(), open, worst * 100);
+    EXPECT_LT(worst, 0.05);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// The same water wherever a window opens: two of them, half a window apart, on one river.
+TEST(S0Sites, WindowsHalfAWindowApartAgree) {
+    Config c = Small();
+    c.window = 128;
+    c.settleMaxTicks = 48000;
+    const auto src = std::make_shared<FnSource>(FallRiver(256));
+    Site a(c, src), b(c, src);
+    a.update(232, 100);
+    b.update(296, 100);
+    ASSERT_NE(a.window(), nullptr);
+    ASSERT_NE(b.window(), nullptr);
+    ASSERT_EQ(b.originX() - a.originX(), 64);
+    EXPECT_NEAR((double)a.sourceRateMm3s(), (double)b.sourceRateMm3s(), 0.02 * (double)a.sourceRateMm3s());
+    const auto [worst, meanOff] = OffM(a, b, 128, 0);
+    std::printf("s0sites two windows: depth off by at most %.3f m, mean %.3f m in the overlap\n", worst, meanOff);
+    EXPECT_LT(worst, 0.05);
+}
+
+// A river that is not steady in time never goes live: no window, nothing generated, and not tried again on the spot.
+TEST(S0Sites, AWindowThatDoesNotSettleIsRefused) {
+    Config c = Small();
+    c.settleMaxTicks = 1200; // too short to see that it is steady
+    Site s(c, std::make_shared<FnSource>(River(0, 512)));
+    s.update(100, 100);
+    EXPECT_EQ(s.window(), nullptr);
+    EXPECT_FALSE(s.covers(100, 100));
+    EXPECT_EQ(s.unsteadyBuilds(), 1);
+    EXPECT_EQ(s.totalUm(), 0);
+    s.update(101, 100);
+    EXPECT_EQ(s.unsteadyBuilds(), 1);
+    s.update(130, 100);
+    EXPECT_EQ(s.unsteadyBuilds(), 2);
+}
+
 double MeanDepthM(const Site& s, int i) {
     double d = 0;
     for (int j = 98; j < 104; ++j) d += (double)s.waterUm(i, j) * 1e-6 / 6;
@@ -1489,6 +1640,7 @@ TEST(S0Sites, ATunnelUnderTheFloorIsRefused) {
 TEST(S0Sites, FullWindowMoveTimesArePrinted) {
     Config c;
     c.layers = 32;
+    c.settleMaxTicks = 0; // the time without it
     JobSystem js(4);
     Site s(c, std::make_shared<FnSource>(FallRiver(2060)), &js); // the third move cuts the fall's box
     auto frame = [&](int x) { // returns the ms of update + tick
