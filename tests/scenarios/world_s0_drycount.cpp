@@ -36,6 +36,7 @@ SCENARIO("world/s0-drycount") {
             int sections[2] = {}, inner[2] = {}, dry[2][3] = {}, bars[2] = {}, barM[2] = {};
             float hwMin = 1e9f, hwMax = 0.0f, rockMax = 0.0f, groundMax = 0.0f;
             bool wasBar = false;
+            int shown = 0, seen = 0, shownG = 0;
             // the point moved across onto the centreline (the walk drifts off it on bends)
             auto centre = [&](Vector3 p) {
                 for (int it = 0; it < 4; ++it) {
@@ -87,6 +88,20 @@ SCENARIO("world/s0-drycount") {
                             const float ground = f.elevation(cd, 0.0f);
                             const int k = !ws.kind ? 0 : ground < level - 0.05f ? 1 : 2;
                             ++why3[k];
+                            // diagnostics: what nearest() says at a sourceless inner column, and at the bar's columns
+                            const bool barHere = cls == 2 && seg == 3 && m >= 40 && m <= 43;
+                            if (barHere || (in && k == 0 && shown < 60 && ((++seen) % 5 == 1)) || (in && k == 2 && shownG < 20)) {
+                                const RiverNetwork::Hit ch = net->nearest(cd, 60.0f);
+                                float fallM = -1.0f, fallD = -1.0f;
+                                net->forEachFallNear(cd, 60.0f, [&](const RiverNetwork::Fall& fl) {
+                                    if (fl.drop <= fallM) return;
+                                    fallM = fl.drop;
+                                    fallD = Vector3Distance(Vector3Normalize(fl.lip), cd) * R;
+                                });
+                                printf("DRY col: class %d seg %d m %d k %d o %.1f | at half %.2f level %.2f piece %d | col dist %.2f half %.2f level %.2f piece %d bed %.2f ground %.2f | fall %.1f at %.1f m\n",
+                                       cls, seg, m, k, o, h.halfWidth, h.level, h.piece, ch.dist, ch.halfWidth, ch.level, ch.piece, bed, ground, fallM, fallD);
+                                k == 2 ? ++shownG : ++shown;
+                            }
                             if (in) {
                                 ++dry[z][k];
                                 if (k == 1) rockMax = std::max(rockMax, bed - level);
