@@ -10,6 +10,7 @@
 // Units: belt points are conduit slots (1/8 cell, relative to the plot origin), x and z even, y a floor layer (cell * 8).
 
 #include "conduit.h"
+#include "netproto.h" // NetPartRefusal
 #include <functional>
 #include <string>
 #include <vector>
@@ -66,6 +67,19 @@ extern BeltToolNetEdit gBeltToolNetEdit;
 // Places it (checked, charged unless creative or !charge; research gates the conveyor part); false and `why` when not.
 bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, std::string* why);
 bool BeltTool_Remove(Planetoid& body, Plot& plot, int id, bool refund);
+// (#1695) The tube filter: one per run, at most kTubeFilterMax item ids, empty: any item.
+// The host's checks, used for single player too: `runId` is a tube on the plot, the items are known and distinct, some point
+// of the run is in reach (`inReach`, body-local) and, if `claimed` is given, none it reaches is in another's claim.
+bool TubeFilter_Check(const Plot& plot, int runId, const std::vector<std::string>& filter, const std::function<bool(Vector3)>& inReach,
+                      const std::function<bool(Vector3)>& claimed, NetPartRefusal* why);
+bool TubeFilter_InReach(Scene& world, const Planetoid& body, const Plot& plot, const ConduitRun& run); // this player's reach
+// Ask for `filter` on tube `runId`: joined, the host is asked (true: sent); else checked and applied here (false: refused).
+bool TubeFilter_Request(Scene& world, Planetoid& body, Plot& plot, int runId, const std::vector<std::string>& filter);
+// Set while joined: the request to the host (MsgPartRequest TubeFilter).
+using TubeFilterNetEdit = std::function<void(Planetoid& body, Plot& plot, int runId, const std::vector<std::string>& filter)>;
+extern TubeFilterNetEdit gTubeFilterNetEdit;
+// A right button that went down on a tube and came up at (about) the same spot opens the filter instead of laying.
+bool BeltTool_IsClick(CInt3 a, CInt3 b, int lift);
 // (scenarios, captures) A drag held from a to b on `plot` of `body`, planned now: the ghost and the HUD show it as if
 // dragged; nothing places. A null plot ends it.
 void BeltTool_BenchDrag(Planetoid* body, Plot* plot, CInt3 a, CInt3 b, bool xFirst = true);

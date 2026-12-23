@@ -116,6 +116,7 @@ void Host_Update(Scene& world);                       // per frame: autosave, po
 bool Host_SaveOnShutdown(Scene& world);               // before the scene goes away
 void Host_Stop();                                     // tells every client the server closed
 bool Host_Listening();
+void Host_BroadcastTubeFilter(const Planetoid& body, const Plot& plot, int runId, const std::vector<std::string>& filter); // (#1695) a host's own player set it
 int Host_Joins();                                     // joins accepted so far
 int Host_Autosaves();                                 // autosaves written so far
 int Host_OnlinePlayers();                             // sessions connected now

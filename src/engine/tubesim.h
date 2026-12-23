@@ -45,6 +45,9 @@ int Tube_ChooseOut(std::vector<TubeLine>& lines, int from, int item, int dest);
 int Tube_ChooseDest(std::vector<TubeLine>& lines, int from, int item, int& srcRR,
                     const std::function<bool(int dest, int item)>& canAccept, bool skipFull = true);
 bool Tube_Reaches(const std::vector<TubeLine>& lines, int from, int item, int dest); // a way from `from` to that sink
+// (#1695) The new destination of a packet on `from` whose old one the layout or a filter took away: the nearest sink that
+// takes it; else the old one, or any, filters aside. -1: no sink can be reached.
+int Tube_Redirect(std::vector<TubeLine>& lines, int from, int item, int dest);
 uint32_t Tube_Checksum(const TubeLine& line);
 uint32_t Tube_PlotChecksum(const std::vector<TubeLine>& lines);
 TubeLine Tube_MakeLine(const ConduitRun& run, int speed);
