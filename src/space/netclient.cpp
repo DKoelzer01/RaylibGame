@@ -1,4 +1,5 @@
 #include "netclient.h"
+#include "composed.h"
 #include "caravan.h" // (#3781) the mirror of the host's caravan
 #include "focusbooks.h"
 #include "mana.h"
@@ -203,6 +204,11 @@ namespace {
         if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; }
         DamageNumbers_Taken(pb->netId, local, has, src, p1, (DamageType)dm.type, p2, (DamageType)dm.extraType);
     }
+    void FlushGround(NetClient& c) { // (#5621)
+        if (c.ground.empty()) return;
+        if (Planetoid* p = Planetoid::findNet(c.groundBody)) ApplyTerrainEdits(*p, c.ground.data(), c.ground.size(), EditCause::Remote);
+        c.ground.clear();
+    }
     // (#3699) The desync dump: one line per region whose checksum differs from the server's (0: that side has no edits).
     void DumpDesync(NetClient& c, uint64_t body, uint64_t key, uint64_t mine, uint64_t host) {
         ++c.resyncDiffered;
@@ -218,6 +224,7 @@ namespace {
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
+        if (kind != NetMsg::TerrainEdit) FlushGround(c); // (#5621: the server's order holds)
         // (#4758) SyncIndex is on the streaming lane: it can overtake the Welcome (lane 0), so it waits for it.
         if (c.state == NetClient::State::AwaitingWelcome && kind == NetMsg::SyncIndex) { c.syncHeld.push_back(m); return; }
         if (c.syncHold && (kind == NetMsg::SyncIndex || kind == NetMsg::SyncData || kind == NetMsg::SyncDone || kind == NetMsg::Plants || kind == NetMsg::FarmFields || kind == NetMsg::Claims)) { c.syncHeld.push_back(m); return; } // (#776; #335: plants and fields need the bodies too)
@@ -311,18 +318,10 @@ namespace {
                 c.editOrder = c.editOrder * 1099511628211ull ^ (((uint64_t)t.session << 32) | t.seq); // the order, to compare clients
                 if (t.session == c.welcome.session) ++c.editsOwn;
                 if (!(t.flags & 3) && t.strength > 0.0f) ++c.placesSeen;
+                if (c.keepPlotLog) c.terrainLog.push_back(t);
                 if (Host_Listening()) return;
-                Planetoid* p = Planetoid::findNet(t.body);
-                if (!p) return;
-                TerrainEdit e{};
-                e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint; e.maxTier = t.maxTier;
-                e.carve = (t.flags & 1) != 0; e.fill = (t.flags & 2) != 0; e.box = (t.flags & 4) != 0; e.softOnly = (t.flags & 8) != 0; e.till = (t.flags & 16) != 0; e.unfill = (t.flags & 32) != 0;
-                if (e.box) {
-                    e.half = { t.hx, t.hy, t.hz };
-                    e.ax = { t.ax[0], t.ax[1], t.ax[2] }; e.ay = { t.ay[0], t.ay[1], t.ay[2] };
-                    e.az = Vector3CrossProduct(e.ax, e.ay);
-                }
-                ApplyTerrainEdit(*p, e, EditCause::Remote);
+                if (t.body != c.groundBody) FlushGround(c);
+                c.groundBody = t.body; c.ground.push_back(NetClient_ToEdit(t)); // (#5621: a site's hundreds go in as one fold)
                 return;
             }
             case NetMsg::EditRefused: {
@@ -350,11 +349,7 @@ namespace {
                 if (Host_Listening()) return;
                 Planetoid* p = Planetoid::findNet(e.body);
                 if (!p) return;
-                if (e.op == NetPartOp::NewPlot) {
-                    if (!p->plots) p->plots = std::make_unique<PlotSet>();
-                    p->plots->createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }, Vector3{ e.facing[0], e.facing[1], e.facing[2] });
-                    return;
-                }
+                if (NetClient_ApplyBuilt(*p, e)) return;
                 Plot* plot = p->plots ? p->plots->byId(e.plot) : nullptr;
                 if (!plot) return;
                 const int cue = EditCueOf(e.op, e.formed != 0, e.session, c.welcome.session);
@@ -897,6 +892,7 @@ void NetClient_Update(NetClient& c) {
         OnMessage(c, m);
         if (c.state == NetClient::State::Rejected || c.state == NetClient::State::Closed) return;
     }
+    FlushGround(c);
     const double now = GetTime();
     if (c.state == NetClient::State::Connecting) {
         if (Net_IsConnected(c.conn)) {
@@ -1370,6 +1366,30 @@ bool NetClient_SendResearchQueue(NetClient& c, uint8_t op, const std::string& no
     return true;
 }
 
+TerrainEdit NetClient_ToEdit(const MsgTerrainEdit& t) {
+    TerrainEdit e{};
+    e.center = t.center.toFloat(); e.radius = t.radius; e.strength = t.strength; e.paint = t.paint; e.maxTier = t.maxTier;
+    e.carve = (t.flags & 1) != 0; e.fill = (t.flags & 2) != 0; e.box = (t.flags & 4) != 0; e.softOnly = (t.flags & 8) != 0; e.till = (t.flags & 16) != 0; e.unfill = (t.flags & 32) != 0;
+    if (e.box) {
+        e.half = { t.hx, t.hy, t.hz };
+        e.ax = { t.ax[0], t.ax[1], t.ax[2] }; e.ay = { t.ay[0], t.ay[1], t.ay[2] };
+        e.az = Vector3CrossProduct(e.ax, e.ay);
+    }
+    return e;
+}
+
+bool NetClient_ApplyBuilt(Planetoid& body, const MsgPlotEdit& e) {
+    if (e.op == NetPartOp::NewPlot) {
+        if (!body.plots) body.plots = std::make_unique<PlotSet>();
+        body.plots->createAt(e.plot, Vector3{ e.anchor[0], e.anchor[1], e.anchor[2] }, Vector3{ e.facing[0], e.facing[1], e.facing[2] });
+        return true;
+    }
+    if (e.op != NetPartOp::Place || e.session != 0 || e.seq != kPlotEditGroundSent) return false;
+    if (Plot* plot = body.plots ? body.plots->byId(e.plot) : nullptr)
+        plot->place(Part{ (PartType)e.part.type, { e.part.x, e.part.y, e.part.z }, e.part.orient, e.part.material });
+    return true;
+}
+
 // ---- Join sync (#776) helpers ----
 
 // A body's plots as the save writes them (text; the same file mode both ways, so equal plots give equal bytes).
@@ -1525,6 +1545,11 @@ void NetClient_Craft(NetClient& c, int index, const std::string& output, int cou
 void NetClient_SkillSpend(NetClient& c, const std::string& perk) { // (#920)
     if (c.state != NetClient::State::Joined || perk.empty()) return;
     MsgSkillSpend q; q.perk = perk;
+    SendMsg(c, q);
+}
+void NetClient_Assemble(NetClient& c, const std::string& cls, const AssemblySlots& slots) { // (#5589)
+    if (c.state != NetClient::State::Joined || cls.empty()) return;
+    MsgAssembleRequest q; q.cls = cls; q.head = slots.head; q.handle = slots.handle; q.binding = slots.binding;
     SendMsg(c, q);
 }
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot) { // (#3377)
