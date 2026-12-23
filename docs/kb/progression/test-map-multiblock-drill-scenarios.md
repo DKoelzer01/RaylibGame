@@ -4,11 +4,11 @@ title: Scenarios for multiblocks, drills on deposits and cache power locks
 kind: test-map
 area: progression
 topics: [tests, scenarios, multiblocks, drills, caches]
-sources: [tests/scenarios/factory_coke_oven_battery.cpp, tests/scenarios/factory_large_macerator.cpp, tests/scenarios/factory_large_boiler.cpp, tests/scenarios/factory_drill_deposit.cpp, tests/scenarios/factory_cache_power.cpp, tests/scenarios/build_multiblock_tank_parts.cpp, tests/scenarios/build_multiblock_ghost.cpp, tests/scenarios/build_multiblock_lamps.cpp, tools/ci/known_failures.txt]
+sources: [tests/scenarios/factory_coke_oven_battery.cpp, tests/scenarios/factory_large_macerator.cpp, tests/scenarios/factory_large_boiler.cpp, tests/scenarios/factory_drill_deposit.cpp, tests/scenarios/factory_cache_power.cpp, tests/scenarios/build_multiblock_tank_parts.cpp, tests/scenarios/build_multiblock_ghost.cpp, tests/scenarios/build_multiblock_lamps.cpp]
 paths: [tests/scenarios/, resources/data/multiblocks.txt, resources/data/deposits.txt, resources/data/cache_openers.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 dbbcdab67 kbp3-g2
 status: reviewed
 ---
 Sandbox scenarios; asserts from each file's header and check lines.
@@ -23,10 +23,9 @@ Sandbox scenarios; asserts from each file's header and check lines.
 | `factory/cache-power` | a small cache's power lock (2000 EU at 8 EU per tick, 8 V or more): "Sealed" at 0, "Charging" below full, then opens with E held; `Factory::CacheCharged` is 0 after |
 | `build/multiblock-tank-parts` | large tank parts placed layer by layer validate against multiblocks.txt; the wrench forms it, breaking a casing unforms it |
 | `build/multiblock-ghost` | E on a lone controller shows the ghost and parts list; "Craft missing" crafts both hatches through the planner; then it validates |
-| `build/multiblock-lamps` | controller lamp red unformed, green formed, pulsing when working, red again after a casing breaks |
+| `build/multiblock-lamps` | a large tank's lamps: 1 unformed, 3 once the wrench forms it, working as a joined client hears it, 1 again after a casing breaks; lamp colours and the pulse are recorded, not checked |
 
-**Known failures** (`tools/ci/known_failures.txt`): `factory/large-boiler` (firebox light check), and
-`build/multiblock-lamps` and `build/multiblock-ghost` in no-render runs. Details:
+`build/multiblock-lamps` and `build/multiblock-ghost` set `needsRender` (#2375). Known failures:
 `progression.test-map-flags-and-flaky`.
 
 Joined-client twin: `net/cache-power`. Unit side:

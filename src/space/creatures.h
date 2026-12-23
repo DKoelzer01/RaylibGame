@@ -455,11 +455,14 @@ namespace MindSched {
     constexpr int kMaxActive = 200;          // most minds deciding in one frame
     constexpr int kMaxEngaged = 30;          // most of them engaged (a target, or in combat)
     constexpr double kDefaultMindMs = 0.05;  // ms one mind is assumed to cost before anything is measured
+    constexpr double kIdleShare = 0.2;       // (#5278) GUESS: share of the turns kept for non-engaged minds while any are engaged; one in five, coprime with the 2 and 4 update distance tiers
 }
 struct MindPlanIn {
     int count = 0;                            // minds this frame
     const uint8_t* engaged = nullptr;         // count flags, 0/1: engaged[k] is mind k
-    int cursor = 0;                           // round-robin start, 0 <= cursor < count
+    int cursor = 0;                           // round-robin start of the non-engaged, 0 <= cursor < count
+    int engagedCursor = 0;                    // (#5278) the engaged's own start, so they split their turns evenly
+    double idleCredit = 0.0;                  // (#5278) the fraction of a non-engaged turn saved up so far
     double budgetMs = MindSched::kBudgetMs;   // ms of AI time this frame
     double perMindMs = MindSched::kDefaultMindMs; // the measured mean ms one mind cost last frame
     int maxActive = MindSched::kMaxActive;
@@ -467,9 +470,12 @@ struct MindPlanIn {
 };
 struct MindPlanOut {
     std::vector<int> order;   // the minds to run this frame, engaged first
-    int nextCursor = 0;       // where the next frame starts: past the last mind run
+    int nextCursor = 0;       // where the next frame's non-engaged start: past the last one run
+    int nextEngagedCursor = 0; // (#5278) the same for the engaged
+    double nextIdleCredit = 0.0;
 };
-// Which minds run this frame, in run order: the engaged first, then the rest, each group from `in.cursor` round-robin;
+// Which minds run this frame, in run order: the engaged first, then the rest, each group round-robin from its own cursor;
+// while both groups exist, MindSched::kIdleShare of the turns stay with the non-engaged (#5278, saved up across frames);
 // at most min(in.maxActive, in.budgetMs / in.perMindMs) minds (never fewer than one, #4746), at most in.maxEngaged engaged.
 void Mind_Plan(const MindPlanIn& in, MindPlanOut* out);
 

@@ -48,6 +48,8 @@
 #include "simclock.h"
 #include "audio.h"
 #include "playercues.h"
+#include "creaturecues.h"
+#include "creaturesounds.h" // (#5255) the shot cue
 #include "subtitles.h"
 #include "creatures.h"
 #include "worldtypes.h"
@@ -168,7 +170,9 @@ namespace {
     static std::string NetClient_ApplyHitFx(Player& pl, const MsgDamage& dm, const Planetoid* pb) {
         if (dm.hitFx == 0) return "";
         if (dm.hitFx != 4) { // (#3907) a miss is a caption only
-            PlayerCue_PlayHit((dm.outcome & 1) != 0, (dm.outcome & 2) != 0, (dm.outcome & 4) != 0); // as the host's (animals.cpp)
+            const bool parried = (dm.outcome & 1) != 0, dodged = (dm.outcome & 2) != 0, blocked = (dm.outcome & 4) != 0; // as the host's (animals.cpp)
+            if (dm.kind == (uint8_t)DamageKind::Projectile && Audio_V2()) CreatureCue_Play(CreatureSound_ShotCue(parried, dodged, blocked)); // (#5255) v2 only
+            else PlayerCue_PlayHit(parried, dodged, blocked);
             if (pb) { const Vector3 loc{ dm.knockX, dm.knockY, dm.knockZ }; const float len = Vector3Length(loc);
                 if (len > 0.0f) pl.pendingPush = Vector3Add(pl.pendingPush, Vector3Scale(pb->dirToWorld(loc), len)); } // rescale: dirToWorld normalises
         }
