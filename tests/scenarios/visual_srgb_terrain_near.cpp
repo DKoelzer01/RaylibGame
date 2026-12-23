@@ -144,6 +144,7 @@ SCENARIO("visual/srgb-terrain-near") {
             st.hold = c.frame;
             c.check("the camera is above ground", !ClipTelemetry_CameraInside());
             c.cue();
+            c.grab("near-noon"); // (the headless check before a GPU job: RAYLIBGAME_SLIDE_SHOTS)
             c.note(TextFormat("view settled at frame %ld", c.frame));
         }
         return c.frame - st.hold >= kHoldFrames;
