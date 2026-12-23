@@ -110,4 +110,4 @@ erosion 40 | staging         | #2527 | the cliff-band field (ERO10): the croppin
 151 | fix/dig-tier-2788 | #2788 | MsgTerrainEdit carries maxTier, a spell dig's pickaxe tier limit (149 #5327's, 150 feat/contraption-bearing-3839's)
 153 | magic/ritual-join-request-5443 | #5443 | RitualRequest and RitualResult (NetMsg 89, 90): a joined player's ritual judged and run by the server (150 is #5420's, 151 #2788's, 152 #5449's)
 157 | magic/glyph-join-cast-5443 | #5443 | GlyphCast (NetMsg 92) and MsgRitualResult.glyph: a joined player's drawn or picked glyph, judged by the server (154 is fix/cave-block-point-5450's, 155 merge/hit-result-3391's, 156 and NetMsg 91 feat/resync-3699's)
-169 | feat/assemble-request-5589 | #5589 | AssembleRequest (NetMsg 94): a joined player's assembly-window Assemble, run by the server on its inventory (93 is feat/blast-fx-broadcast's, 168 merge/hit-result-3391's)
+169 | feat/assemble-request-5589 | #5589 | AssembleRequest (NetMsg 97): a joined player's assembly-window Assemble, run by the server on its inventory (93 is feat/blast-fx-broadcast's, 94 to 96 #3859's, 168 merge/hit-result-3391's)
