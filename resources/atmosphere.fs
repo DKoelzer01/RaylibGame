@@ -24,6 +24,9 @@ uniform float skyPhys;         // 1: on (the LUT is bound)
 uniform sampler2D skyTransLut;
 uniform float skyAirTop;
 uniform vec2 skyExtras;
+// (#4884) RAYLIBGAME_SKY_HALF. 0: the whole dome (the switch off). 1: half resolution, without the sun disc, premultiplied
+// by alpha. 2: full resolution, the disc's pixels only (the rest comes from skyhalf.fs, which has the same threshold).
+uniform int skyPart;
 
 // Height in the planet's air (m) -> in the LUTs' Earth-sized shell (km), as the camera's (SkyPhys_LutHeight).
 float ShellHeight(float hm) { return clamp(hm / max(skyAirTop - skyRealHorizon.x, 1.0), 0.0, 1.0) * (skyRt - skyR); }
@@ -75,6 +78,7 @@ float fbm(vec3 p) {
 void main()
 {
     vec3 v = normalize(fragPosition);
+    if (skyPart == 2 && dot(v, sunDir) < 0.99984) discard;
     float s = dot(upDir, sunDir);                       // sun height above the horizon (sine)
     // Sunrise and sunset (#276). The day sky is full from just before sunrise to just after sunset (user: switch much
     // earlier), with a short deep-blue twilight (the blue hour) under it; SkyDayFactor in scene.cpp matches.
@@ -171,7 +175,9 @@ void main()
     }
     // The sun disc (also in space, where the atmosphere is gone).
     float disc = smoothstep(0.99985, 0.99995, mu) * (1.0 - smoothstep(0.4, 0.8, overcast)) * (1.0 - cloudA);
+    if (skyPart == 1) disc = 0.0;
     vec3 col = mix(sky, mix(vec3(1.0, 0.97, 0.9), vec3(1.0, 0.45, 0.18), 1.0 - smoothstep(0.0, 0.15, s)), disc); // reddened near the horizon
     alpha = max(alpha, disc);
     finalColor = vec4(col, alpha); // already display (sRGB-ish) colours, like the skybox
+    if (skyPart == 1) finalColor.rgb *= alpha;
 }

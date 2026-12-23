@@ -2041,6 +2041,7 @@ int main(int argc, char** argv)
         const WorldGenParams joinParams = WorldGenParams_FromText(gJoin.welcome.worldgen);
         WorldGenParams_Save(WorldSavePath(), joinParams);
         gSandboxWorld = gJoin.welcome.sandbox;
+        Structures_Reset(); // (#5698) an earlier world's sites and marks would hide the server's
         world.objects.clear();
         generateWorld(world);
         gNetClient = &gJoin;
@@ -11647,7 +11648,7 @@ int main(int argc, char** argv)
         PlayerInput_EndStep();
         SimClock_EndStep();
         }
-        // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0.
+        // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
         // (#4176) S0 water round the player, the same way. Nothing without a planet source (s0world::SetMaker).
         if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
@@ -15062,6 +15063,7 @@ int main(int argc, char** argv)
                     NetClient_Disconnect(gJoin);
                 }
                 gNetClient = nullptr; gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear(); gJoinSynced = false; gCraftRequest = nullptr; gAssembleRequest = nullptr; gSkillSpendRequest = nullptr; gSkillSlotRequest = nullptr; gGearBenchRequest = nullptr; gDropRequest = nullptr; gCreativeGive = nullptr; gSurvivalUseRequest = nullptr; gBedUseRequest = nullptr; gMachineRequest = nullptr; gNavSharePin = nullptr; gResearchQueueRequest = nullptr; gTomeUnlockRequest = nullptr; Nav_SetTeamPins(""); gFactoryRemoteWatch = nullptr; Factory::SetRemote(false); // (#338, #332) back to single player: crafting, eating, beds and machines act here again
+                Structures_Reset(); // (#5698) what we read from the server's plots must not reach a later loaded save
                 gAnimalsReplicated = false; gAnimalHitRequest = nullptr; gTerrainToolNetEdit = nullptr; gBuildToolNetEdit = nullptr; gFormRequest = nullptr; gSetGemRequest = nullptr; gMachineInsertData = nullptr; gForgeRequest = nullptr; gBeltToolNetEdit = nullptr; gTubeFilterNetEdit = nullptr;
                 gPlantRequest = nullptr; gSaplingRequest = nullptr; gFarmRequest = nullptr; gFarmTillRequest = nullptr; // (#335)
                 if (hostedHere) { printf("host: stopping the server we hosted: %s\n", HostProcess_Stop(30.0) ? "saved and ended" : "ended (it didn't stop in time)"); hostedHere = false; gHostedServer.clear(); }

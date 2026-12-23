@@ -5,6 +5,10 @@
 // body with an EmptyField), carries them 1 m along its facing and places them back under their old part indices. The registry
 // here, keyed (source body netId, plot id, drive part), owns the record. Progress is an integer advanced once per sim tick.
 // Offline only until slice (c): no net message.
+// Slice (b): a bearing is the second drive, a consumer in the rotation network with one shaft port on its back. It turns the
+// parts in front of it at its shaft's signed speed (6 degrees a second per RPM, up to 256), loads it 4 SU per RPM whether or not
+// it carries anything and, when the shaft stops, settles
+// to the nearest quarter turn and places them back there, turned (Create's mechanical bearing, "place always").
 
 #include <cstdint>
 #include <cstdio>
@@ -31,14 +35,22 @@ constexpr int kContraptionUnit = 1024;       // progress units per plot cell
 constexpr int kPistonStroke = 2 * kContraptionUnit; // a piston's travel: 1 m
 constexpr int kPistonStep = kContraptionUnit / 60;  // units per sim tick extending (~0.5 m/s); retracting is twice this
 constexpr int kContraptionMaxParts = 512;
+// A bearing's progress is its angle in ten-thousandths of a degree, so one 60 Hz sim tick at 1 milli-RPM is exactly 1 unit.
+constexpr int kQuarterTurn = 900000;
+constexpr int kFullTurn = 4 * kQuarterTurn;
+constexpr int kContraptionMaxRpm = 256;        // the drive's own limit, not the network's (#5636 may raise shafts)
+constexpr int kBearingSettleStep = kQuarterTurn / 24; // a stopped bearing covers at most half a quarter in 12 ticks (0.2 s)
+constexpr int kBearingLoadGrace = 60;          // ticks a loaded turn waits for its shaft to report before a stop counts
+constexpr float kBearingSubstep = 0.2f;        // metres of arc at the farthest cell between two collision checks
+constexpr int kBearingSampleBudget = 2048;     // cells x substeps a tick (at least one substep): a bigger, faster body turns slower
 constexpr int kPistonRetryTicks = 15; // a refused or blocked lift is tried again this many sim ticks later (4 a second)
 
 // (#3839) What the drive would lift with the piston `progress` units out: the parts connected to the cell in front of it
-// (1 + progress / 1024 cells along its facing), all three axes, never through the drive. False with the reason in `why`
+// (1 + progress / 1024 cells along a piston's facing; the next cell for a bearing), all three axes, never through the drive. False with the reason in `why`
 // when there is nothing there or something in the walk must not be moved.
 bool Contraption_BodyParts(const Plot& pl, uint64_t netId, int drive, int progress, std::vector<int>& out, const char** why = nullptr);
 
-enum ContraptionState : int { kContraptionIdle = 0, kContraptionExtending = 1, kContraptionRetracting = 2 };
+enum ContraptionState : int { kContraptionIdle = 0, kContraptionExtending = 1, kContraptionRetracting = 2, kContraptionTurning = 3 };
 
 // (#3839) One registered drive and, while it moves, the body it carries.
 struct Contraption {
@@ -46,18 +58,20 @@ struct Contraption {
     uint64_t netId = 0;     // the owning body's Planetoid::netId: plot ids repeat across bodies
     int anchor = -1;        // the drive's part index in that plot
     std::vector<int> parts; // while moving: the lifted part indices, ascending; empty at rest
-    int axis = 1;           // push axis (0=x, 1=y, 2=z)
+    int axis = 1;           // push or turn axis (0=x, 1=y, 2=z)
     int dir = 1;            // sign along axis, from the orientation
     int state = kContraptionIdle;
-    int progress = 0;       // distance from retracted, 0..kPistonStroke
+    int progress = 0;       // piston: distance from retracted, 0..kPistonStroke; bearing: angle since the lift, 0..kFullTurn - 1
     int team = 0;           // (slice c) claims
     uint64_t vehicleNetId = 0; // while moving: the body carrying the parts
     const char* said = nullptr; // runtime only: the last refusal told to the player
     int wait = 0;               // runtime only: ticks until a refused lift is tried again
-    double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres
+    int settle = 0;             // runtime only: a stopped bearing that was blocked settles this way (-1 or 1); a load re-derives it
+    int barred = 0;             // runtime only, with `settle`: the angle it was blocked at on the other side
+    double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres (a piston's)
 };
 
-// (#3839) Register the piston at `anchor` as a drive. False, with the reason in `why`, when what stands in front of it
+// (#3839) Register the piston or bearing at `anchor` as a drive. False, with the reason in `why`, when what stands in front of it
 // cannot be moved. Registering an already registered drive returns it.
 bool Contraption_Assemble(Plot& pl, uint64_t netId, int anchor, Contraption& out, const char** why = nullptr);
 // (#3839) Drop an idle, retracted drive's record. False when there is none, it is moving or it is extended (releasing it
@@ -83,6 +97,9 @@ inline std::function<void(const Planetoid& body, const Plot& pl, const std::vect
 // (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load or is
 // extended; otherwise its drives are dropped (their keys name a plot that is gone) and true.
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);
+// (#3839) A bearing's shaft speed (signed milli-RPM about the plot axis), false while unknown (a far or not yet simulated
+// plot: the bearing holds). Unset: the factory's (Factory::RotationAt). Unit tests set it.
+inline std::function<bool(uint64_t netId, uint32_t plotId, int drive, int& milliRpm)> gContraptionSpeed;
 // (#3839) Where the player is told why a drive will not lift (set by the game; unset in tests).
 inline std::function<void(const char*)> gContraptionNotice;
 

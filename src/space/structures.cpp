@@ -1318,13 +1318,23 @@ void PlanDungeon(BuildJob& job, Planetoid& body, const PlanetField& pf, const Pl
 // (#3861) A site is not built into a claim over its ground, parts, belts or microblocks within 40 m, or ground dug or
 // filled within its reach (its footprint and the 8 m a building's ground is cut back).
 float SiteHalf(const Set& S) { return 0.5f * kCellSize * std::max(S.size.x, S.size.z); }
+// (#5698) A joined player has the claims as the map's list (NetMsg 41), not as claims.
+bool Claimed(const std::string& body, Vector3 local) {
+    if (Claims_At(body, local)) return true;
+    if (Net_IsAuthority()) return false;
+    for (const ClaimView& v : Claims_Mirror()) {
+        Claim c; c.centre = v.centre; c.radius = v.radius;
+        if (v.body == body && Claims_Contains(c, local)) return true;
+    }
+    return false;
+}
 // The claim or build in the way, nullptr: none. playersOnly: generated plots don't count (the gate and rift ends).
 const char* SiteHeld(Planetoid& body, Vector3 ground, const Set& S, bool playersOnly) {
     const float half = SiteHalf(S);
     Vector3 t1, t2; TangentAxes(Vector3Normalize(ground), t1, t2);
     for (int k = 0; k < 5; ++k) { // the middle and four corners
         const float u = k == 0 ? 0.0f : (k & 1 ? half : -half), v = k == 0 ? 0.0f : (k < 3 ? half : -half);
-        if (Claims_At(body.name, Vector3Add(ground, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v))))) return "a claim";
+        if (Claimed(body.name, Vector3Add(ground, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v))))) return "a claim";
     }
     if (!body.plots) return nullptr;
     for (const auto& p : body.plots->plots) {
@@ -1367,7 +1377,7 @@ Vector3 MoveSpot(Vector3 home, float radius, int k) {
 // the caller marks the map).
 bool PlaceOnly(Planetoid& body, const PlanetField& pf, const Set& S, Site& site) {
     const Vector3 home = site.dir, ground = Vector3Scale(home, pf.radius + pf.elevation(home));
-    if (const char* why = SiteHeld(body, ground, S, true)) { lastSkip = why; return false; }
+    if (const char* why = SiteHeld(body, ground, S, Net_IsAuthority())) { lastSkip = why; return false; } // (#5698) a joined player's plots carry no founding mark
     if (!GroundChanged(body, ground, S)) return true;
     for (int k = 0; k < kMoveSpots; ++k) {
         const Vector3 d = MoveSpot(home, pf.radius, k);
@@ -1378,6 +1388,49 @@ bool PlaceOnly(Planetoid& body, const PlanetField& pf, const Set& S, Site& site)
     }
     lastSkip = "dug or levelled ground";
     return false;
+}
+
+// (#3861) The map's marker on a held gate or rift end: placed once, gone when the place is free.
+void MarkHeld(const std::string& body, const Set& S, uint64_t tile, Vector3 dir, bool held) {
+    const std::string mark = S.name + (tile == kRiftTile + 1 ? " (second end)" : "") + ": something stands there";
+    if (!held) { Nav_RemoveWaypoint(body, mark); blockedMarks.erase(body + mark); }
+    else if (blockedMarks.insert(body + mark).second) { Nav_RemoveWaypoint(body, mark); Nav_AddWaypoint(body, dir, mark, false); }
+}
+
+// (#5698) The plot a gate or rift end was built on: its origin is exactly the ground at the seed's place or at one of the
+// places it can move to. nullptr: none (not built, or its plot has not reached us).
+const Plot* MovedSitePlot(const Planetoid& body, const PlanetField& pf, Vector3 home) {
+    if (!body.plots) return nullptr;
+    constexpr float kSame = 0.5f; // m: the places are 40 m apart
+    for (const auto& p : body.plots->plots) {
+        const Vector3 origin = p->origin.toFloat(), d = Vector3Normalize(origin);
+        if (GroundDistance(d, home, pf.radius) > 40.0f * (kMoveSpots / 8) + 1.0f) continue;
+        if (fabsf(Vector3Length(origin) - pf.radius - pf.elevation(d)) > kSame) continue; // (not on the ground: a dungeon, a build in the air)
+        for (int k = -1; k < kMoveSpots; ++k)
+            if (Vector3Distance(k < 0 ? home : MoveSpot(home, pf.radius, k), d) * pf.radius < kSame) return p.get();
+    }
+    return nullptr;
+}
+
+// (#5698) A joined player gets no structure state. Where the gate and the rift ends stand is read from the plots the
+// host built (so every site query follows), and the marker for a held one from the same claims, plots and ground edits.
+void MirrorUniqueSites(Planetoid& body, Vector3 me, bool onFoot) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return;
+    const Vector3 start = StartOf(*pf, body.seed);
+    for (const uint64_t tile : { kRiftTile, kRiftTile + 1, kGateTile }) {
+        if (std::any_of(builtSites.begin(), builtSites.end(), [&](const BuiltSite& b) { return b.body == body.name && b.tile == tile; })) continue;
+        Site site = SiteOf(*pf, tile, start, pf->radius, start, body.name); // not recorded: the seed's place
+        if (!site.any) continue;
+        const Set& S = sets[site.set];
+        const Vector3 home = site.dir;
+        if (const Plot* p = MovedSitePlot(body, *pf, home)) {
+            builtSites.push_back({ body.name, tile, Vector3Normalize(p->origin.toFloat()), S.name, S.kind, false });
+            MarkHeld(body.name, S, tile, home, false);
+        } else if (onFoot && Vector3Distance(Vector3Scale(home, pf->radius + pf->elevation(home)), me) <= kBuildRange) {
+            MarkHeld(body.name, S, tile, home, !PlaceOnly(body, *pf, S, site));
+        }
+    }
 }
 
 // The set a site builds from: its own, or for a pool set its plan built into `poolSet` (else the first literal set of the
@@ -1939,13 +1992,9 @@ void BuildAround(Scene& world, Planetoid& body, Vector3 me) {
         if (Vector3Distance(ground, me) > kBuildRange) return; // not yet
         // (#3861) The gate and the rift ends wait when held (their tile not marked done), and the map says so.
         if (tile == kGateTile || tile == kRiftTile || tile == kRiftTile + 1) {
-            const std::string mark = sets[site.set].name + (tile == kRiftTile + 1 ? " (second end)" : "") + ": something stands there";
-            if (!PlaceOnly(body, *pf, sets[site.set], site)) {
-                if (blockedMarks.insert(body.name + mark).second) { Nav_RemoveWaypoint(body.name, mark); Nav_AddWaypoint(body.name, site.dir, mark, false); }
-                return;
-            }
-            Nav_RemoveWaypoint(body.name, mark);
-            blockedMarks.erase(body.name + mark);
+            const bool placed = PlaceOnly(body, *pf, sets[site.set], site); // (false leaves site.dir at the seed's place)
+            MarkHeld(body.name, sets[site.set], tile, site.dir, !placed);
+            if (!placed) return;
         }
         done.insert(tile);
         PROFILE_SCOPE("st: BuildSite");
@@ -2132,14 +2181,14 @@ void Structures_Update(Scene& world) {
     Planetoid* body = player.nearest;
     const bool onFoot = body && !player.flyMode;
     const Vector3 me = body ? body->toLocalOf(player.position, world.renderOrigin) : Vector3{};
-    if (body) { PROFILE_SCOPE("st: ClearSitePlots"); ClearSitePlots(*body, me); } // (#5697) a client's and a loaded game's too
     // Only the authority generates (#164 design, MP): a client gets the structures as plot and terrain edits. It builds
     // round the local player and every interest centre (#318: a server's players).
     if (Net_IsAuthority()) {
         if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); BuildUnderground(*body, me); }
         for (const InterestCentre& ic : gInterestCentres)
             if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); FillNear(*b, ic.local); } // (#3480) loot round every player, not only the local one
-    }
+    } else if (body) MirrorUniqueSites(*body, me, onFoot); // (#5698)
+    if (body) { PROFILE_SCOPE("st: ClearSitePlots"); ClearSitePlots(*body, me); } // (#5697) a client's and a loaded game's too; after the mirror, which places a moved gate
     if (!onFoot) return;
     { PROFILE_SCOPE("st: DiscoverNear"); DiscoverNear(world, *body, me); }
     // Chests near the player get their loot (the factory knows the chest by now: it was built at least a second ago).
@@ -4701,6 +4750,63 @@ TEST(Structures, GateNotHeldBackByNature) {
     nature();
     ASSERT_TRUE(PlaceOnly(body, *pf, sets[g.set], again = FindGateSite(*pf, start, body.name)));
     EXPECT_LT(Vector3Distance(again.dir, moved.dir), 1e-6f);
+    Structures_Reset();
+}
+
+// (#5698) A joined player has the plots, claims and edits, not the host's structure state: a moved gate is read from its
+// plot (after the plots' text round trip), and a claimed place is marked from the claim list.
+TEST(Structures, JoinedPlayerSeesTheMovedGate) {
+    Ensure();
+    Planetoid body("terra", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    Structures_Reset();
+    Claims_Reset();
+    Nav_Reset();
+    const Vector3 start = StartOf(*pf, body.seed);
+    const Site g = GateSite(*pf, start, body.name);
+    ASSERT_TRUE(g.any);
+    const Vector3 ground = Vector3Scale(g.dir, pf->radius + pf->elevation(g.dir));
+    Scene& world = UnitTest::FieldOnlyScene();
+    body.edits = std::make_shared<TerrainDeltas>();
+    ApplyTerrainEdit(body, Explosives_CraterEdit(ground, 3.5f), EditCause::Crater);
+    BuildAround(world, body, ground); // the host
+    for (BuildJob& j : jobs) RunJob(body, j, 1e9);
+    jobs.clear();
+    const Vector3 moved = GateSite(*pf, start, body.name).dir;
+    ASSERT_GT(GroundDistance(moved, g.dir, pf->radius), 20.0f) << lastSkip;
+
+    FILE* f = tmpfile();
+    ASSERT_TRUE(f != nullptr);
+    body.plots->save(f, 0, false); // as Plots_Blob
+    rewind(f);
+    body.plots = std::make_unique<PlotSet>();
+    ASSERT_TRUE(body.plots->load(f));
+    fclose(f);
+    Structures_Reset(); // the joiner: none of the host's structure state
+    Nav_Reset();
+    const NetRole savedRole = gNetRole;
+    gNetRole = NetRole::Client;
+    EXPECT_LT(Vector3Distance(GateSite(*pf, start, body.name).dir, g.dir), 1e-6f); // nothing read yet
+    MirrorUniqueSites(body, ground, true);
+    EXPECT_LT(Vector3Distance(GateSite(*pf, start, body.name).dir, moved) * pf->radius, 0.5f);
+    EXPECT_EQ(Nav_WaypointCount(), 0);
+
+    // Held: no gate plot, a claim on the place (only the list a client gets).
+    Structures_Reset();
+    body.plots.reset();
+    ClaimView claim;
+    claim.body = body.name; claim.centre = ground; claim.radius = 30.0f;
+    Claims_SetMirror({ claim });
+    MirrorUniqueSites(body, ground, true);
+    MirrorUniqueSites(body, ground, true);
+    EXPECT_EQ(Nav_WaypointCount(), 1);
+    Claims_SetMirror({});
+    MirrorUniqueSites(body, ground, true);
+    EXPECT_EQ(Nav_WaypointCount(), 0);
+    gNetRole = savedRole;
+    Claims_Reset();
     Structures_Reset();
 }
 
