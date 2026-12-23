@@ -72,6 +72,7 @@
 void ApplyInventoryDelta(Inventory& inv, const MsgInventoryDelta& d) {
     if (d.data.empty()) {
         if (d.amount > 0.0) inv.addAmount(d.item, d.amount); else inv.removeAmount(d.item, -d.amount);
+        if (d.fresh >= 0) inv.setFresh(d.item, d.fresh); // (#3906) the server's freshness of what is held
         return;
     }
     if (d.amount > 0.0) { ++inv.muted; inv.addInstance(d.item, d.data); --inv.muted; return; } // (the pickup feed: from the server's own)
@@ -652,6 +653,10 @@ namespace {
                 c.lastCaravan = t;
                 if (gNetRole == NetRole::Client) Caravan_ApplyMirror(t);
                 return;
+            }
+            case NetMsg::Wallet: { // (#5643) our copper and the traders' purses, as the host has them
+                MsgWallet t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                c.wallet = t; ++c.wallets; return;
             }
             case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
                 MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;

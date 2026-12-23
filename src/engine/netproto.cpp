@@ -51,6 +51,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::VoiceChat: return "voice chat"; // (#3134)
         case NetMsg::BarterRequest: return "barter request"; // (#3781)
         case NetMsg::BarterResult: return "barter result";
+        case NetMsg::Wallet: return "wallet"; // (#5643)
         case NetMsg::CaravanState: return "caravan state"; // (#3781)
         case NetMsg::ForgeAction: return "forge action"; case NetMsg::ForgeState: return "forge state"; // (#1613)
         case NetMsg::Study: return "study"; // (#5327)
@@ -730,6 +731,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
     case NetMsg::SkillSlot: { MsgSkillSlot m; return NetRead(r, m); } // (#3377)
     case NetMsg::TradeRequest: { MsgTradeRequest m; return NetRead(r, m); } // (#4032)
     case NetMsg::TradeResult: { MsgTradeResult m; return NetRead(r, m); } // (#4032)
+    case NetMsg::Wallet: { MsgWallet m; return NetRead(r, m); } // (#5643)
     case NetMsg::GearBench: { MsgGearBench m; return NetRead(r, m); } // (#3353)
     case NetMsg::ArmourOp: { MsgArmourOp m; return NetRead(r, m); } // (#3345)
     case NetMsg::ArmourWorn: { MsgArmourWorn m; return NetRead(r, m); } // (#3345)
@@ -887,6 +889,7 @@ bool NetProto_Test() {
     { MsgTradeRequest a{ 7, 1, "egg", 2, 120 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.reqId == 7 && b.side == 1 && b.item == "egg" && b.qty == 2 && b.price == 120, "trade request"); samples.push_back(s); }
     { MsgBarterRequest a{ 9, 1, "egg", 3 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.item == "egg" && b.qty == 3, "barter request"); samples.push_back(s); }
     { MsgBarterResult a{ 9, true, "", 18 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.applied && b.copper == 18, "barter result"); samples.push_back(s); }
+    { MsgWallet a{ 18, 400, 1500, 125, 70 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.copper == 18 && b.traderPurse == 1500 && b.receivePct == 70, "wallet"); samples.push_back(s); }
     { MsgCaravanState a; a.seq = 3; a.active = true; a.visitId = 2; a.visitEnd = 900.5; a.body = 42; a.stand = DVec3{ 1, 2, 3 }; a.goods = { { "stone", 17 }, { "egg", 5 } }; MsgCaravanState b; std::vector<uint8_t> s;
       check(RoundTrip(a, b, &s) && b.active && b.goods.size() == 2 && b.goods[0].item == "stone" && b.goods[0].stock == 17 && b.body == 42, "caravan state"); samples.push_back(s); }
     { MsgTradeResult a{ 7, false, "price outside band" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && !b.applied && b.reason == "price outside band", "trade result"); samples.push_back(s); }
@@ -1324,8 +1327,8 @@ bool NetRead(NetReader& r, MsgBarterRequest& m) {
     m.reqId = r.u32(); m.side = r.u8(); m.item = r.str(64); m.qty = r.vari();
     return Done(r) && !m.item.empty() && m.side <= 1 && m.qty >= 1 && m.qty <= 1000000;
 }
-void NetWrite(NetWriter& w, const MsgBarterResult& m) { Id(w, NetMsg::BarterResult); w.u32(m.reqId); w.u8(m.applied ? 1 : 0); w.str(m.reason.substr(0, 64)); w.vari(m.copper); }
-bool NetRead(NetReader& r, MsgBarterResult& m) { m.reqId = r.u32(); const uint64_t on = r.varu(); m.applied = on != 0; m.reason = r.str(64); m.copper = r.vari(); return Done(r) && on <= 1; }
+void NetWrite(NetWriter& w, const MsgBarterResult& m) { Id(w, NetMsg::BarterResult); w.u32(m.reqId); w.u8(m.applied ? 1 : 0); w.str(m.reason.substr(0, 64)); w.vari(m.copper); w.vari(m.filled); w.vari(m.purse); }
+bool NetRead(NetReader& r, MsgBarterResult& m) { m.reqId = r.u32(); const uint64_t on = r.varu(); m.applied = on != 0; m.reason = r.str(64); m.copper = r.vari(); m.filled = r.vari(); m.purse = r.vari(); return Done(r) && on <= 1; }
 void NetWrite(NetWriter& w, const MsgCaravanState& m) { // (#3781)
     Id(w, NetMsg::CaravanState); w.u32(m.seq); w.u8(m.active ? 1 : 0); w.u32(m.visitId); w.f64(m.visitEnd); w.varu(m.body); w.pos(m.stand);
     const size_t n = std::min(m.goods.size(), kNetCaravanGoodsMax);
@@ -1590,6 +1593,9 @@ void NetWrite(NetWriter& w, const MsgMachineView& m) {
     uint8_t rs = 0;
     for (uint8_t i = 0; i <= (uint8_t)Rotation::Status::Jammed; ++i) if (std::strcmp(v.rotStatus, Rotation::StatusName((Rotation::Status)i)) == 0) rs = (uint8_t)(i + 1);
     w.boolean(v.rotation); w.f32(v.rpm); w.u8(rs); w.vari(v.speedPercent); w.vari(v.stressPercent);
+    uint8_t jam = 0; // (#1311) Rotation::Jam
+    for (uint8_t i = 1; i <= (uint8_t)Rotation::Jam::Direction; ++i) if (std::strcmp(v.rotJam, Rotation::JamName((Rotation::Jam)i)) == 0) jam = i;
+    w.u8(jam); w.vari(v.capacity); w.vari(v.demand);
 }
 bool NetRead(NetReader& r, MsgMachineView& m) {
     m.body = r.varu(); m.plot = r.u32(); const int64_t part = r.vari();
@@ -1628,8 +1634,12 @@ bool NetRead(NetReader& r, MsgMachineView& m) {
     const uint8_t rs = r.u8();
     const int64_t speed = r.vari(), stress = r.vari();
     if (rs > (uint8_t)Rotation::Status::Jammed + 1 || v.rpm < 0.0f || speed < 0 || speed > 100 || stress < 0 || stress > 9999) r.ok = false;
+    const uint8_t jam = r.u8(); // (#1311)
+    const int64_t capacity = r.vari(), demand = r.vari();
+    if (jam > (uint8_t)Rotation::Jam::Direction || capacity < 0 || capacity > INT32_MAX || demand < 0 || demand > INT32_MAX) r.ok = false;
     v.rotStatus = rs && r.ok ? Rotation::StatusName((Rotation::Status)(rs - 1)) : "";
     v.speedPercent = (int)speed; v.stressPercent = (int)stress;
+    v.rotJam = Rotation::JamName((Rotation::Jam)(r.ok ? jam : 0)); v.capacity = (int)capacity; v.demand = (int)demand;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgMachineStates& m) {
@@ -1995,8 +2005,13 @@ bool NetRead(NetReader& r, MsgTradeRequest& m) {
     m.reqId = r.u32(); m.side = r.u8(); m.item = r.str(64); m.qty = r.vari(); m.price = r.vari();
     return Done(r) && !m.item.empty() && m.side <= 1 && m.qty >= 1 && m.qty <= 1000000 && m.price >= 1 && m.price <= 1000000000;
 }
-void NetWrite(NetWriter& w, const MsgTradeResult& m) { Id(w, NetMsg::TradeResult); w.u32(m.reqId); w.u8(m.applied ? 1 : 0); w.str(m.reason.substr(0, 64)); }
-bool NetRead(NetReader& r, MsgTradeResult& m) { m.reqId = r.u32(); const uint64_t on = r.varu(); m.applied = on != 0; m.reason = r.str(64); return Done(r) && on <= 1; }
+void NetWrite(NetWriter& w, const MsgTradeResult& m) { Id(w, NetMsg::TradeResult); w.u32(m.reqId); w.u8(m.applied ? 1 : 0); w.str(m.reason.substr(0, 64)); w.vari(m.filled); w.vari(m.purse); }
+bool NetRead(NetReader& r, MsgTradeResult& m) { m.reqId = r.u32(); const uint64_t on = r.varu(); m.applied = on != 0; m.reason = r.str(64); m.filled = r.vari(); m.purse = r.vari(); return Done(r) && on <= 1; }
+void NetWrite(NetWriter& w, const MsgWallet& m) { Id(w, NetMsg::Wallet); w.vari(m.copper); w.vari(m.caravanPurse); w.vari(m.traderPurse); w.u16(m.payPct); w.u16(m.receivePct); } // (#5643)
+bool NetRead(NetReader& r, MsgWallet& m) {
+    m.copper = r.vari(); m.caravanPurse = r.vari(); m.traderPurse = r.vari(); m.payPct = r.u16(); m.receivePct = r.u16();
+    return Done(r) && m.copper >= 0 && m.caravanPurse >= 0 && m.traderPurse >= 0 && m.payPct <= 150 && m.receivePct <= 90;
+}
 // (#333) the fluid lockstep wire
 void NetWrite(NetWriter& w, const MsgFluidStamp& m) { Id(w, NetMsg::FluidStamp); w.u32(m.tick); w.u64(m.hash); }
 bool NetRead(NetReader& r, MsgFluidStamp& m) { m.tick = r.u32(); m.hash = r.u64(); return Done(r); }
@@ -2700,6 +2715,15 @@ TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
     EXPECT_TRUE(RoundTrip(plain, plainBack));
     EXPECT_FALSE(plainBack.view.rotation);
     EXPECT_STREQ(plainBack.view.rotStatus, "");
+
+    a.view.rotJam = "geared too far"; a.view.capacity = 256; a.view.demand = 384; // (#1311)
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_STREQ(b.view.rotJam, "geared too far");
+    EXPECT_EQ(b.view.capacity, 256);
+    EXPECT_EQ(b.view.demand, 384);
+    a.view.demand = -1;
+    EXPECT_FALSE(RoundTrip(a, b)) << "a negative SU is refused";
+    a.view.demand = 384;
 
     a.view.stressPercent = 10000;
     EXPECT_FALSE(RoundTrip(a, b)) << "stress above what Rotation::StressPercent returns is refused";

@@ -924,7 +924,7 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
 
 static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d); // (below: the strata column, cached per thread)
 
-float PlanetField::elevation(Vector3 dir, float fp) const {
+float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
     const Land l = land(dir, fp);
     if (moon) return l.h;
@@ -1006,13 +1006,13 @@ float PlanetField::elevation(Vector3 dir, float fp) const {
                 }
             }
         }
-        const float uncarved = h;
-        if (cw > 0.0f) { const float c = netAll->carve(dir, h); h += (c - h) * cw; }
+        const float uncarved = h, cfp = coarseRivers ? RiverCoarseFp(fp) : 0.0f; // (#5817)
+        if (cw > 0.0f) { const float c = netAll->carve(dir, h, cfp); h += (c - h) * cw; }
         // #2524: the one place water raises ground with the bake (#359 kept banks out: pedestals and levees under levels
         // metres over the ground; the levels now lie within the ground, #2524's first part, and the bank only closes gaps
         // of up to 5 m in the ground before the channel's carve). RAYLIBGAME_RIVER_FREEBOARD=0: off (A/B).
         static const bool noFreeboard = getenv("RAYLIBGAME_RIVER_FREEBOARD") && getenv("RAYLIBGAME_RIVER_FREEBOARD")[0] == '0';
-        if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h, uncarved); h += (b - h) * cw; }
+        if (cw > 0.0f && !noFreeboard) { const float b = netAll->freeboard(dir, h, uncarved, cfp); h += (b - h) * cw; }
         // (#2526 5c) One rule for every lake's shore, the pond rule's shape: relief/detail cleared inside the water's
         // cells, the bank closed to kStillFreeboard over the level just outside, faded out by kStillMargin. The level is
         // the network's and is never changed here (rivers.cpp holds it). RAYLIBGAME_STILL_WATER=0: off (A/B).
@@ -1197,7 +1197,8 @@ float PlanetField::waterElevationMesh(Vector3 dir, float fp) const {
     if (!rh.found || rh.dist >= ext || rh.dist < rh.halfWidth * 1.05f) return w;
     float lv, lo;
     if (net->lakeAt(dir, lv, lo) &&lo < 2.0f * RiverNetwork::kLakeMargin) return w; // lakes keep their own shore
-    return elevation(dir, fp) > rh.level - 0.1f ? rh.level : w;
+    // (#5817) asked of the ground without the coarse channel rule: naturally low ground takes no water because of it
+    return elevation(dir, fp, false) > rh.level - 0.1f ? rh.level : w;
 }
 
 bool PlanetField::inlandWaterNear(Vector3 dir, float extent, float fp) const {
@@ -3740,7 +3741,7 @@ float PlanetField::caveDistance(Vector3 p, float d, float depth, float surface, 
 }
 
 // Everything after the height map, shared by single samples and blocks so both agree exactly.
-float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, const Column3D* col) const {
+float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, const Column3D* col, bool caves) const {
     float v = ISO_LEVEL + DENSITY_GRADIENT * (surface - d);
     const float depth = surface - d;
     if (depth < kBand3DBelow && depth > -kBand3DAbove) v += DENSITY_GRADIENT * terrain3D(p, d, surface, fp, col); // hills, cliffs, overhangs
@@ -3757,7 +3758,7 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
         if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m);
     }
     // Caves (#615 step 1: one shared caveDistance, bit-exact with terrain.glsl's): carved where under the meshing reach.
-    {
+    if (caves) {
         float solid = -1e9f;
         const float m = caveDistance(p, d, depth, surface, fp, col, nullptr, &solid);
         const float near = 2.0f * std::max(fp, 1.0f) + 2.0f; // farther than this from a cave = plain rock for meshing
@@ -3765,7 +3766,7 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
         if (solid > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * solid); // (#615 step 3) rubble aprons, after the carve
     }
     // Floating islands (Plan 5 C, rare): only for samples well above the ground.
-    if (depth < -15.0f && !moon) { const float m = floatingIsland(p, d); if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m); }
+    if (caves && depth < -15.0f && !moon) { const float m = floatingIsland(p, d); if (m > -4.0f) v = std::max(v, ISO_LEVEL + DENSITY_GRADIENT * m); }
     return v;
 }
 

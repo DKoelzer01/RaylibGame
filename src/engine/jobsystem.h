@@ -42,6 +42,7 @@ public:
     int running() const { return active.load(); }
     bool idle() const { return queued() == 0 && running() == 0; }
     bool foregroundIdle() const { return foreground.load() == 0; } // no foreground job queued or running (#296 review)
+    static bool inBackgroundJob(); // the calling thread is a worker running a background job (#5872)
     unsigned threadCount() const { return (unsigned)workers.size(); }
     uint64_t done() const { return finished.load(); } // jobs finished so far (a loading bar's work done, #494)
 
@@ -112,13 +113,15 @@ template <class Done, class Policy = SpinPolicy> inline int SpinWaitBackoff(Done
 // no worker picks up - with a single worker busy running the caller, or after clearQueued dropped the helpers, it simply
 // runs every part itself instead of waiting forever. A helper that starts late finds nothing left and touches only the
 // shared counters (never the caller's stack). Parts must write disjoint data; which thread runs a part changes nothing.
+// Called from a background job, the helpers are background too: its parts must not keep foregroundIdle() false (#5872).
 inline void ParallelParts(JobSystem& js, int parts, const std::function<void(int)>& fn, float priority, JobTag tag) {
     if (parts <= 1) { if (parts == 1) fn(0); return; }
     struct Shared { std::atomic<int> next{ 0 }, done{ 0 }; const std::function<void(int)>* fn = nullptr; };
     auto sh = std::make_shared<Shared>();
     sh->fn = &fn;
     auto pull = [](Shared& s, int n) { for (int p; (p = s.next.fetch_add(1)) < n;) { (*s.fn)(p); s.done.fetch_add(1); } };
-    for (int k = 1; k < parts; ++k) js.submit(priority, [sh, parts, pull] { pull(*sh, parts); }, false, tag);
+    const bool background = JobSystem::inBackgroundJob();
+    for (int k = 1; k < parts; ++k) js.submit(priority, [sh, parts, pull] { pull(*sh, parts); }, background, tag);
     pull(*sh, parts);
     SpinWaitBackoff([sh, parts] { return sh->done.load() >= parts; }); // only parts a worker is running right now remain (#747)
 }
