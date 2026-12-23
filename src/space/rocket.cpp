@@ -762,6 +762,11 @@ namespace {
 Scene* gWorld = nullptr;
 void Rocket_Init(Scene* world) { gWorld = world; Load(); }
 bool Rocket_Boarded() { return state != RocketState::None; }
+float Rocket_EngineLevel() {
+    if (state != RocketState::Flying || throttle <= 0.0f) return 0.0f;
+    const Plot* p = VehiclePlot();
+    return p && p->fuel > 0.0f && Rocket_Stats(*p, nullptr).thrust > 0.0f ? throttle : 0.0f; // dry or broken: silent
+}
 float Rocket_Warp() { return state == RocketState::Flying ? kWarps[warpLevel] : 1.0f; }
 bool Rocket_MapView() { return state != RocketState::None && mapView; }
 void Rocket_SetMapView(bool on) { mapView = on; }
@@ -1316,12 +1321,13 @@ void Rocket_DrawHUD(Scene& world) {
             const DVec3 part = StationNearestPart(*st);
             const DockAid aid = ComputeDockAid(part - com, DVec3(st->linearVelocity) - DVec3(vel), DVec3(0, 0, 0), DVec3(0, 0, 0));
             const double rel = std::sqrt(aid.closingSpeed * aid.closingSpeed + aid.lateralSpeed * aid.lateralSpeed);
-            const bool ready = aid.range <= kDockRange && rel <= kDockSpeed;
+            const bool noPort = Station_DockPort(*st, com, kDockRange) == DockPortCheck::Refused;
+            const bool ready = aid.range <= kDockRange && rel <= kDockSpeed && !noPort;
             const int by = 290 + 190 + (dvLeft > 0.0f ? 20 : 0); // under the flight box
             DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
             DrawText(TextFormat("STATION  range %.0f m   relative %.1f m/s (closing %+.1f)", aid.range, rel, aid.closingSpeed), x, by, 16, ready ? GREEN : RAYWHITE);
             DrawText(TextFormat("closest %.0f m in %.0f s   %s", aid.closestApproach, aid.timeToClosest,
-                                ready ? "K docks now" : TextFormat("dock within %.0f m and %.0f m/s (K)", kDockRange, kDockSpeed)), x, by + 20, 16, ready ? GREEN : Fade(RAYWHITE, 0.8f));
+                                ready ? "K docks now" : noPort && aid.range <= kDockRange ? "get in front of an open port" : TextFormat("dock within %.0f m and %.0f m/s (K)", kDockRange, kDockSpeed)), x, by + 20, 16, ready ? GREEN : Fade(RAYWHITE, 0.8f));
         }
     }
 }
@@ -1339,6 +1345,11 @@ void Rocket_Reset() {
     temperature = maxTemperature = 20.0f;
     overheat = 0.0;
     mapView = false;
+    plannedDvPrograde = 0.0; // (#5516) the planner's burn and target, and the on-foot aim, are the old world's
+    plannedTarget = 0;
+    aimBody = 0;
+    aimPlot = 0;
+    aimCockpit = false;
     flightTime = 0.0;
     peakAltitude = 0.0;
     soundingMarked = false;
@@ -1516,6 +1527,20 @@ bool Rocket_DeployStation() {
     return true;
 }
 
+// Why a rocket at `ship` moving at `v` can't dock with `st` (nullptr: it can). (#1275) Apart from Rocket_Dock so tests run it
+// without a Scene.
+static const char* DockRefusal(Planetoid& st, DVec3 ship, Vector3 v) {
+    // Distance to the station's nearest part, and the speed between them.
+    double nearest = 1e30;
+    for (const auto& pl : st.plots->plots)
+        for (const auto& kv : pl->cells) nearest = std::min(nearest, (st.toWorldD(DVec3(pl->toBody(CellCentre(kv.first)))) - ship).length());
+    const float rel = Vector3Length(Vector3Subtract(v, st.linearVelocity));
+    if (nearest > kDockRange) return TextFormat("The station is %.0f m away: dock within %.0f m", nearest, kDockRange);
+    if (Station_DockPort(st, ship, kDockRange) == DockPortCheck::Refused) return TextFormat("Approach the front of an open docking port, within %.0f m", kDockRange);
+    if (rel > kDockSpeed) return TextFormat("Closing at %.1f m/s: slow to under %.0f to dock", rel, kDockSpeed);
+    return nullptr;
+}
+
 bool Rocket_Dock() {
     if (!gWorld || state != RocketState::Flying) return false;
     Scene& world = *gWorld;
@@ -1523,13 +1548,7 @@ bool Rocket_Dock() {
     Plot* vp = VehiclePlot();
     Planetoid* st = Station_Nearest(world, com, 400.0f);
     if (!veh || !vp || !st || !st->plots) { GameUI_Toast("No station near"); return false; }
-    // Distance to the station's nearest part, and the speed between them.
-    double nearest = 1e30;
-    for (const auto& pl : st->plots->plots)
-        for (const auto& kv : pl->cells) nearest = std::min(nearest, (st->toWorldD(DVec3(pl->toBody(CellCentre(kv.first)))) - com).length());
-    const float rel = Vector3Length(Vector3Subtract(vel, st->linearVelocity));
-    if (nearest > kDockRange) { GameUI_Toast(TextFormat("The station is %.0f m away: dock within %.0f m", nearest, kDockRange)); return false; }
-    if (rel > kDockSpeed) { GameUI_Toast(TextFormat("Closing at %.1f m/s: slow to under %.0f to dock", rel, kDockSpeed)); return false; }
+    if (const char* why = DockRefusal(*st, com, vel)) { GameUI_Toast(why); return false; }
     // The rocket's plot joins the station's body, keeping its attitude.
     const Vector3 ex = Vector3RotateByQuaternion({ 1, 0, 0 }, rot), ey = Vector3RotateByQuaternion({ 0, 1, 0 }, rot), ez = Vector3RotateByQuaternion({ 0, 0, -1 }, rot);
     std::unique_ptr<Plot> plot = veh->plots->release(vp);
@@ -1673,6 +1692,20 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(lastTouchdown, 0.0f);
 }
 
+TEST(RocketReset, ClearsPlannerAndAim) { // (#5516)
+    plannedDvPrograde = 30.0;
+    plannedTarget = 7;
+    aimBody = 3;
+    aimPlot = 4;
+    aimCockpit = true;
+    Rocket_Reset();
+    EXPECT_EQ(plannedDvPrograde, 0.0);
+    EXPECT_EQ(plannedTarget, 0u);
+    EXPECT_EQ(aimBody, 0u);
+    EXPECT_EQ(aimPlot, 0u);
+    EXPECT_FALSE(aimCockpit);
+}
+
 TEST(RocketPad, ScanFindsPadBelowAndMissesFar) {
     auto scan = [](double padX, double padY, bool ownPlot) {
         Planetoid body("padtest", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
@@ -1789,6 +1822,30 @@ TEST(RocketStages, BenchRocketStackSplitsAndBurns) {
 TEST(AudioToastCues, RocketCueNamesResolve) {
     EXPECT_TRUE(Audio_HasProcedural(SpaceSound_Name(SpaceCue::Overheat))) << "the overheat cue (#4024)";
     EXPECT_TRUE(Audio_HasProcedural(SpaceSound_Name(SpaceCue::Impact))) << "the impact cue (#4024)";
+}
+
+TEST(StationDock, PlacedPortOpensAndDockingWantsItsFront) { // (#1275; no Scene: it loads shaders, and tests have no GL)
+    Planetoid st("station", DVec3(0, 0, 0), std::make_shared<EmptyField>(6.0f), 6.0f);
+    st.plots = std::make_unique<PlotSet>();
+    auto sp = std::make_unique<Plot>();
+    sp->origin = DVec3(0, 0, 0); sp->east = { 1, 0, 0 }; sp->up = { 0, 1, 0 }; sp->north = { 0, 0, -1 };
+    Plot* plot = st.plots->adopt(std::move(sp));
+    ASSERT_GE(plot->place(Part{ PartType::StationCore, { 0, 0, 0 }, 0, 0 }), 0);
+    Part port{ PartType::DockingPort, { 0, 0, 0 }, 0, 0 }; // held shape material 0: a sealed cap if it rode along
+    port.origin = Plot::SingleCellOrigin(port, { 4, 0, 0 });
+    ASSERT_TRUE(BuildTool_Place(st, *plot, port, false));
+    const int placed = plot->partAt({ 4, 0, 0 });
+    ASSERT_GE(placed, 0);
+    EXPECT_EQ(plot->parts[placed].material, 1);
+
+    const Vector3 at{ 4.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize };
+    const DVec3 front = st.toWorldD(DVec3(plot->toBody(Vector3Add(at, { 0, 0, 10 }))));
+    const DVec3 behind = st.toWorldD(DVec3(plot->toBody(Vector3Add(at, { 0, 0, -10 }))));
+    EXPECT_EQ(Station_DockPort(st, front, kDockRange), DockPortCheck::Open);
+    EXPECT_EQ(Station_DockPort(st, behind, kDockRange), DockPortCheck::Refused);
+    EXPECT_EQ(DockRefusal(st, front, st.linearVelocity), nullptr);
+    EXPECT_NE(DockRefusal(st, behind, st.linearVelocity), nullptr);
+    EXPECT_NE(DockRefusal(st, front, Vector3Add(st.linearVelocity, { kDockSpeed + 1.0f, 0, 0 })), nullptr);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

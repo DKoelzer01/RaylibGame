@@ -1,6 +1,7 @@
 #ifndef GAMEUI_H
 #define GAMEUI_H
 
+#include <raylib.h>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -20,6 +21,7 @@ void GameUI_ShowTab(const char* tab);     // older names: "Crafting", "Quest tre
 bool GameUI_TextInputActive();            // a text field in the window has the keyboard (the window's keys don't apply)
 float GameUI_Scale();                     // the interface size (Settings; auto by the screen's height)
 void GameUI_TestDrawnCells(float& inventoryCell, float& catalogCell); // (#887 tests) the slot size each page last drew with
+Rectangle GameUI_MapCaptionRect();        // the text under the minimap as last drawn (position, speed, biome); zero before that
 float GameUI_HudScale();                  // (#925) the HUD outside the game window: the pre-#891 size (half the menus')
 void GameUI_ApplyStyleScale();             // (#891) before each ImGui frame: fonts, padding and spacing at the interface scale
 void GameUI_PrepareFrame(Scene& world);  // (#822) before ImGui, after the world: renders the inventory screen's player preview

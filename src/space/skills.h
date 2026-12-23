@@ -31,6 +31,14 @@ struct PerkDef {
 };
 struct AbilityDef { std::string id, family, kind; float stamina = 0.0f; double cooldown = 0.0; std::vector<double> params; }; // (#3433) params: the kind's numbers
 
+// (#3362) A synergy perk: on while both skills are at `level` or higher. Derived from the levels, so it costs no point and
+// is in no save or message; its effects add into Skills_Stat like a tree perk's.
+struct SynergyDef {
+    std::string id, skill[2], name, text;
+    int level = 30;
+    std::vector<std::pair<std::string, double>> effects;  // stat, value (no ranks)
+};
+
 // One player's skills: XP per skill and perk ranks. Levels and points follow from them.
 struct SkillState {
     std::map<std::string, double> xp;                     // by skill id
@@ -47,6 +55,8 @@ bool Skills_Load(const char* path = "resources/data/skills.txt");
 bool Skills_LoadText(const std::string& text);
 const std::vector<SkillDef>& Skills_All();
 const std::vector<PerkDef>& Skills_Perks();
+const std::vector<SynergyDef>& Skills_Synergies();
+bool Skills_SynergyActive(const SkillState& s, const SynergyDef& y); // (#3362) both skills at y.level or higher
 const SkillDef* Skills_Find(const std::string& id);
 const PerkDef* Skills_FindPerk(const std::string& id);
 const std::vector<AbilityDef>& Skills_Abilities();
@@ -87,6 +97,9 @@ void Skills_OnDeath(SkillState& s, double share = 0.25);
 int Skills_Level(const SkillState& s, const std::string& skill);
 // (#1613) The quality ceiling (%) a Smithing level allows at the anvil: 105 at the start, 130 at level 25 (a step).
 int Skills_SmithingCap(int level);
+// (#3361 slice 2) A smith's own cap (the level's plus forge_cap, never past 130) and a forge perk stat as whole percent.
+int Skills_SmithingCapOf(const SkillState& s);
+int Skills_ForgePercent(const SkillState& s, const std::string& stat);
 int Skills_CombatLevel(const SkillState& s); // the sum of the levels of every "combat" skill (an unstarted one counts 1)
 int Skills_PointsSpent(const SkillState& s, const std::string& skill);
 int Skills_PointsFree(const SkillState& s, const std::string& skill); // its level, less what its tree has spent
@@ -116,7 +129,7 @@ bool Skills_ApplySlot(SkillState& s, const std::string& perk, bool slot, double 
 inline std::function<void(const std::string& perk, bool slot)> gSkillSlotRequest; // (#3377) set while joined (main.cpp): slotting is a request to the server
 void Skills_Respec(SkillState& s, const std::string& skill); // every point of that tree back (the cost is the caller's: an item)
 
-// A stat's multiplier: 1 + the sum over perks of ranks x per rank (negative for wear: 1 - 0.1 x ranks, never below 0.1).
+// A stat's multiplier: 1 + the sum over perks of ranks x per rank, plus the active synergy perks' values (negative for wear: 1 - 0.1 x ranks, never below 0.1).
 // Stats in slice 1: rock_speed, ore_speed, ore_yield, stone_yield, gem_sense (#1474: the suit scan shows gem formations, 32 m a rank), pick_wear, rock_radius. (#919) Slice 2a:
 // soil_speed, soil_radius, shovel_wear (Digging); chop_speed, log_yield, axe_wear (Woodcutting); fibre_yield, stone_find
 // (Foraging); crop_yield, seed_yield (Farming); break_speed (Building); walk_speed, fall_safe (Athletics); hunger, cold
