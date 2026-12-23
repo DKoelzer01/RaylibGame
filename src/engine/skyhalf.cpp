@@ -35,7 +35,7 @@ namespace {
 }
 
 bool SkyHalf_On() {
-    static const bool on = EnvFlag("RAYLIBGAME_SKY_HALF");
+    static const bool on = EnvFlagOr("RAYLIBGAME_SKY_HALF", true); // bench only (#4884): the B side of the A/B
     return on;
 }
 
