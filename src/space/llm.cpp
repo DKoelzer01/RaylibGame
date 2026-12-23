@@ -3,7 +3,7 @@
 #include "ptllm.h"
 #include "ptjson.h"
 #include "textsafe.h"
-#include "trader_prompt.h"
+#include "llm/trader_prompt.h"
 #include "llm/llm_format.h"
 #include "llm/llm_tokenizer.h"
 #include "llm/llm_model.h"
