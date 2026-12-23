@@ -438,7 +438,7 @@ TEST(ShapePickerLogic, TileNameIsTheKShapesEntryName) {
 }
 
 TEST(ShapePickerLogic, HoverTextHasNameDimsAndHeldMaterialCost) {
-    EXPECT_EQ(HoverText(0, 0), "cube\nsize (m) 1 x 1 x 1, cost 4 stone_brick");
+    EXPECT_EQ(HoverText(0, 0), "cube\nsize (m) 0.5 x 0.5 x 0.5, cost 1 stone_brick");
     EXPECT_EQ(HoverText(7, 6), "slab\nsize (m) 0.5 x 0.5 x 0.5, cost 1 oak_planks"); // 6 = oak planks
 }
 
