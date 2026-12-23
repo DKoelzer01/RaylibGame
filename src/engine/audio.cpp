@@ -125,6 +125,7 @@ namespace {
         // (#1020) Our own occlusion: the last ray's answer (occTime < 0: none yet), where it was cast from and to.
         double occTime = -1.0, occGlideTime = 0.0;
         float occTarget = 0.0f, occ = 0.0f;
+        bool occGuessed = false;        // no ray yet: occ holds a guess, and the first ray's answer is faded to
         AudioAnchor occSource{}, occListener{};
     };
     VoiceState vs[AudioMixer::kVoices];
@@ -541,11 +542,42 @@ namespace {
         return true;
     }
 
+    // (#1020) Recent ray answers, for the guess of a sound that has to wait for its own.
+    constexpr double kOcclusionMemoryAge = 5.0; // s
+    struct OccMemory {
+        double time = -1.0;
+        float value = 0.0f;
+        DVec3 source{}, listener{};              // global, used in space where there is no body to anchor to
+        AudioAnchor sourceAnchor{}, listenerAnchor{};
+    };
+    OccMemory occMemory[AudioMixer::kVoices];
+    int occMemoryNext = 0;
+
+    void RememberOcclusion(const DVec3& src, float value, double now) {
+        occMemory[occMemoryNext] = { now, value, src, listener.pos, Audio_AnchorOf(src), Audio_AnchorOf(listener.pos) };
+        occMemoryNext = (occMemoryNext + 1) % AudioMixer::kVoices;
+    }
+
+    // The newest answer cast from about here to about there; else muffled when the source is under cover.
+    float GuessOcclusion(const DVec3& src, double now) {
+        const OccMemory* best = nullptr;
+        for (const OccMemory& m : occMemory)
+            if (m.time >= 0.0 && now - m.time <= kOcclusionMemoryAge && (!best || m.time > best->time)
+                && (src - Audio_AnchorPos(m.sourceAnchor, m.source)).length() <= kOcclusionMove
+                && (listener.pos - Audio_AnchorPos(m.listenerAnchor, m.listener)).length() <= kOcclusionMove)
+                best = &m;
+        if (best) return best->value;
+        return worldScene->underCover((src - Audio_AnchorPos(worldAnchor, worldScene->origin)).toFloat()) ? 1.0f : 0.0f;
+    }
+
     // (#1020) Whether our own rays occlude this voice, and where it is. Not while Steam Audio occludes (#1293), nor with
-    // RAYLIBGAME_AUDIO_OCCLUSION=0.
+    // RAYLIBGAME_AUDIO_OCCLUSION=0, nor beyond the sound's hearing range (silent there: no ray is longer than it).
     bool VoiceUsesOwnRays(int v, DVec3& src) {
         static const bool off = [] { const char* e = getenv("RAYLIBGAME_AUDIO_OCCLUSION"); return e && e[0] == '0'; }();
-        return !off && !SteamAudio::Occluding() && worldScene && vs[v].kind == VKind::Pcm && VoiceWorldPos(v, src);
+        const VoiceState& s = vs[v];
+        if (off || SteamAudio::Occluding() || !worldScene || s.kind != VKind::Pcm || !VoiceWorldPos(v, src)) return false;
+        const AudioEmitters::Emitter* em = s.emitter >= 0 ? emitters.get(s.emitter) : nullptr;
+        return (src - listener.pos).length() < (em ? em->att : s.att).maxDistance;
     }
 
     // Its answer is missing or old, or the source or the listener moved since.
@@ -565,7 +597,8 @@ namespace {
         // An anchor keeps the point on its body (in space there is none: only the time counts).
         s.occSource = Audio_AnchorOf(src);
         s.occListener = Audio_AnchorOf(listener.pos);
-        if (first) { s.occ = s.occTarget; s.occGlideTime = now; } // a new sound starts as it is
+        if (first && !s.occGuessed) { s.occ = s.occTarget; s.occGlideTime = now; } // a new sound starts as it is
+        RememberOcclusion(src, s.occTarget, now);
     }
 
     // Audio_Update's rays: the stale voices, as many as the frame's budget has room for.
@@ -584,13 +617,16 @@ namespace {
     }
 
     // (#1020) How occluded a voice is (0 free .. 1 behind something), gliding to its last ray's answer. A sound just
-    // played casts its first ray here if the frame has room, else in the next Audio_Update (free until then).
-    float VoiceOcclusion(int v) {
+    // played casts its first ray here if the frame has room; else it starts at a guess and a later Audio_Update casts it.
+    float VoiceOcclusion(int v, double now) {
         VoiceState& s = vs[v];
         DVec3 src;
         if (!VoiceUsesOwnRays(v, src)) return 0.0f;
-        const double now = GetTime();
-        if (s.occTime < 0.0) occlusionBudget.TryCast([&] { CastOcclusionRay(v, src, now); });
+        if (s.occTime < 0.0 && !s.occGuessed && !occlusionBudget.TryCast([&] { CastOcclusionRay(v, src, now); })) {
+            s.occGuessed = true;
+            s.occ = s.occTarget = GuessOcclusion(src, now);
+            s.occGlideTime = now;
+        }
         s.occ += (s.occTarget - s.occ) * std::min(1.0f, (float)(now - s.occGlideTime) * kOcclusionGlide);
         s.occGlideTime = now;
         return s.occ;
@@ -600,7 +636,7 @@ namespace {
         VoiceState& s = vs[v];
         // (#1310) A one-shot at a place gets its distance gain here (an emitter's voice volume has it already).
         float gain = s.emitter >= 0 ? gainIn : gainIn * sp.gain;
-        const AudioOcclusion occ = Audio_OcclusionFor(VoiceOcclusion(v));
+        const AudioOcclusion occ = Audio_OcclusionFor(VoiceOcclusion(v, GetTime()));
         const float alpha = AudioOnePoleAlpha(std::min(sp.cutoffHz, occ.cutoffHz), (float)kRate);
         if (reverbLive && s.kind == VKind::Pcm) {
             // (#1294) The reverb send: the room's wet level, the sound's level with only half its distance loss (a
@@ -1024,6 +1060,7 @@ const char* Audio_SpatialBackend() {
 
 void Audio_DebugLR(bool on) { debugLR.store(on); }
 
+void Audio_SetRayTimeBudget(bool on) { occlusionBudget.SetTimed(on); }
 void Audio_DebugOwnOcclusion(bool on) { SteamAudio::DebugBypassOcclusion(on); }
 
 float Audio_DebugVoiceGain(int voice) { return V2Ready() && voice >= 0 && voice < AudioMixer::kVoices ? vs[voice].gain : -1.0f; }
@@ -1314,31 +1351,42 @@ TEST(AudioRayBudget, TheRestCarryOverLongestWaitingFirst) {
     }
 }
 
-TEST(AudioRayBudget, AFloodOfNewSoundsDoesNotStarveOldOnes) {
+TEST(AudioRayBudget, NewSoundsGoBeforeAnyRefresh) {
     FakeRays f;
     f.cost = 0.002; // one a frame
-    std::vector<AudioRayBudget::Request> old = OldVoices(4);
-    std::vector<int> answered(4, 0);
-    for (int frame = 0; frame < 16; ++frame) {
-        std::vector<AudioRayBudget::Request> due = old;
-        due.push_back({ 10, true, 1000.0 + frame }); // a new sound every frame
-        for (int v : f.Frame(due))
-            if (v < 4) { ++answered[v]; old[v].since = 100.0 + frame; }
-    }
-    EXPECT_EQ(answered, (std::vector<int>{ 2, 2, 2, 2 }));
+    std::vector<AudioRayBudget::Request> due = OldVoices(30);
+    due.push_back({ 31, true, 1001.0 });
+    due.push_back({ 30, true, 1000.0 });
+    EXPECT_EQ(f.Frame(due), (std::vector<int>{ 30 }));
+    due.pop_back();
+    EXPECT_EQ(f.Frame(due), (std::vector<int>{ 31 }));
 }
 
-TEST(AudioRayBudget, ANewSoundGetsItsFirstRayWithinTwoFrames) {
+// Every voice of a full mixer waiting and every ray slow: each is cast once in kVoices frames, in turn (533 ms at 60 fps).
+TEST(AudioRayBudget, RoundRobinAtTheVoiceCap) {
     FakeRays f;
     f.cost = 0.002;
-    std::vector<AudioRayBudget::Request> due = OldVoices(30);
-    due.push_back({ 31, true, 1000.0 });
-    f.Frame(OldVoices(1)); // the new sounds' turn
-    EXPECT_EQ(f.Frame(due), (std::vector<int>{ 31 }));
-    f.Frame({ { 30, true, 0.0 } }); // the old voices' turn
-    EXPECT_EQ(f.Frame(due), (std::vector<int>{ 0 }));
-    due.erase(due.begin());
-    EXPECT_EQ(f.Frame(due), (std::vector<int>{ 31 }));
+    constexpr int n = AudioMixer::kVoices;
+    std::vector<AudioRayBudget::Request> due = OldVoices(n);
+    std::vector<int> last(n, -1);
+    int longest = 0;
+    for (int frame = 0; frame < 3 * n; ++frame) {
+        const std::vector<int> got = f.Frame(due);
+        ASSERT_EQ(got.size(), 1u);
+        const int v = got[0];
+        EXPECT_EQ(v, frame % n);
+        longest = std::max(longest, frame - last[v]);
+        last[v] = frame;
+        due[v].since = 1000.0 + frame;
+    }
+    EXPECT_EQ(longest, n);
+}
+
+TEST(AudioRayBudget, UntimedCountsRaysOnly) {
+    FakeRays f;
+    f.cost = 0.002;
+    f.budget.SetTimed(false);
+    EXPECT_EQ((int)f.Frame(OldVoices(20)).size(), AudioRayBudget::kMaxRays);
 }
 
 TEST(AudioRayBudget, RaysAtPlayTimeShareTheFrame) {
@@ -1351,5 +1399,37 @@ TEST(AudioRayBudget, RaysAtPlayTimeShareTheFrame) {
     EXPECT_FALSE(f.budget.TryCast(ray));
     f.budget.BeginFrame();
     EXPECT_TRUE(f.budget.TryCast(ray));
+}
+
+// (#1020) A sound that finds the frame's rays spent starts at a guess and fades to its ray's answer.
+TEST(AudioOcclusionVoice, GuessesWhenTheBudgetIsSpentThenFadesToTheRay) {
+    listener = AudioListener{};
+    worldScene = std::make_shared<AudioScene>(); // no bodies: every ray is free, nothing is under cover
+    worldAnchor = {};
+    for (OccMemory& m : occMemory) m = {};
+    occlusionBudget.SetTimed(false);
+    occlusionBudget.BeginFrame();
+    for (int i = 0; i < AudioRayBudget::kMaxRays; ++i) occlusionBudget.TryCast([] {});
+    const DVec3 at{ 10, 0, 0 };
+    RememberOcclusion(at, 1.0f, 100.0); // a sound here was blocked a moment ago
+    const int v = BeginRingVoice(0.0, 0, AudioBus::Effects, AudioPriority::Normal, &at, {});
+    ASSERT_GT(v, -1);
+    EXPECT_FLOAT_EQ(VoiceOcclusion(v, 100.0), 1.0f);
+    EXPECT_FLOAT_EQ(VoiceOcclusion(v, 100.016), 1.0f); // still waiting: the value is kept
+    occlusionBudget.BeginFrame();
+    CastOcclusionRay(v, at, 100.032);
+    const float next = VoiceOcclusion(v, 100.032);
+    EXPECT_GT(next, 0.6f); // no jump
+    EXPECT_LT(next, 1.0f);
+    EXPECT_NEAR(VoiceOcclusion(v, 101.0), 0.0f, 1e-6f);
+    // Beyond its hearing range a sound casts no ray.
+    DVec3 src;
+    EXPECT_TRUE(VoiceUsesOwnRays(v, src));
+    vs[v].att.maxDistance = 5.0f;
+    EXPECT_FALSE(VoiceUsesOwnRays(v, src));
+    StopRingSource(0);
+    pcmSources[0].used = false;
+    worldScene.reset();
+    occlusionBudget.SetTimed(true);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

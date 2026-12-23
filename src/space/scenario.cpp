@@ -1,5 +1,6 @@
 // Tier 2 scenario runner (#870); see scenario.h.
 #include "scenario.h"
+#include "audio.h"
 #include "cliptelemetry.h"
 #include "envflag.h"
 #include "factory.h"
@@ -515,6 +516,7 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     R.def = defs[0];
     if (!R.def.record) R.record = false; // (#871) perf scenarios: no recording
     R.active = true;
+    Audio_SetRayTimeBudget(false); // (#1020) a fixed ray count: a scenario must not depend on the clock
     R.outDir = outDir;
     std::string safe = R.def.name;
     for (char& c : safe) if (c == ':') c = '_';
