@@ -133,7 +133,7 @@ void Caption(const std::string& name) {
 }
 
 SCENARIO("world/devriver-views") {
-    s.tags = { "scratch" };
+    s.tags = { "scratch", "local" };
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WEATHER_FORCE", "0" }, { "RAYLIBGAME_LOAD_TIMEOUT_S", "20" } };
     s.args = { "--window", "1280", "720", "--native-window", "--no-hud", "--day" }; // --day pins the world sun; the planet is turned under it per view
@@ -190,11 +190,11 @@ SCENARIO("world/devriver-views") {
             printf("devriver: sun for %s within %.0f degrees of the wanted one\n", v.name.c_str(), std::acos(std::min(most, 1.0f)) * RAD2DEG);
         }
         c.camera(eye, at, up);
-        if (gStart < 0.0) { gStart = c.wall; gIdleSince = -1.0; }
-        const double t = c.wall - gStart;
+        if (gStart < 0.0) { gStart = c.wall; gIdleSince = -1.0; } // wall-clock: streaming and the GPU settle in real time
+        const double t = c.wall - gStart; // wall-clock: streaming and the GPU settle in real time
         if (!WorldIdle()) gIdleSince = -1.0;
-        else if (gIdleSince < 0.0) gIdleSince = c.wall;
-        const bool settled = t > 5.0 && gIdleSince >= 0.0 && c.wall - gIdleSince > 2.0;
+        else if (gIdleSince < 0.0) gIdleSince = c.wall; // wall-clock: streaming and the GPU settle in real time
+        const bool settled = t > 5.0 && gIdleSince >= 0.0 && c.wall - gIdleSince > 2.0; // wall-clock: streaming and the GPU settle in real time
         if (!settled && t < 150.0) return false;
         c.grab(v.name);
         Caption(v.name);

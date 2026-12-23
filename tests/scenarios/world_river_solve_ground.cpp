@@ -13,7 +13,7 @@
 #include <vector>
 
 SCENARIO("world/river-solve-ground") {
-    s.tags = { "scratch" };
+    s.tags = { "scratch", "local" };
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_LOAD_TIMEOUT_S", "20" } };
     s.timeout = 800.0;
