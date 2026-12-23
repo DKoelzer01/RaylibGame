@@ -161,6 +161,7 @@ ArmourStatBlock ArmourStatsOf(const std::string& cls, const std::string& data) {
         b.flat += m.get("flat_armour");
         for (int i = 0; i < (int)DamageType::Count; ++i) b.res[i] += m.get(std::string("res_") + DamageType_Name((DamageType)i)) + m.get("res_all");
         b.weight *= 1.0f - m.get("lighter");
+        b.gasFilter = m.get("gas_filter") > 0.0f;
     }
     return b;
 }
@@ -194,6 +195,7 @@ ArmourTotals Armour_Totals(const ArmourWorn& w) {
         t.res.armour += b.flat;
         t.poise += b.poise;
         t.weight += b.weight;
+        t.gasFilter = t.gasFilter || b.gasFilter;
         for (int i = 0; i < (int)DamageType::Count; ++i) t.res.r[i] += b.res[i];
     }
     for (int i = 0; i < (int)DamageType::Count; ++i) t.res.r[i] = std::clamp(t.res.r[i], -1.0f, ArmourTune::kResistCap);
@@ -559,6 +561,19 @@ TEST(Armour, AffixTotalsKeepTheCap) {
     for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::Set(base[i], "a", "res_slash:9000");
     EXPECT_NEAR(Armour_Totals(w).res.r[(int)DamageType::Slash], 0.45f + 0.22f, 1e-4f) << "a hostile value reads clamped to 0.22 per piece";
     for (int i = 0; i < kArmourSlots; ++i) EXPECT_FLOAT_EQ(GearTune::kSlotShare[i], ArmourTune::kSlotShare[i]);
+}
+
+// (#3668) The explore answer to gas: one piece with the affix filters; a worn-out one does not.
+TEST(Armour, TheGasFilterAffixFilters) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    Armour_Dress(w, "leather");
+    EXPECT_FALSE(Armour_Totals(w).gasFilter) << "plain armour";
+    w.data[2] = ItemData::Set(w.data[2], "a", "gas_filter:1000");
+    EXPECT_TRUE(Armour_Totals(w).gasFilter) << "one piece is enough";
+    w.data[2] = ItemData::SetInt(w.data[2], "w", 99999);
+    EXPECT_FALSE(Armour_Totals(w).gasFilter) << "a worn-out piece protects nothing";
 }
 
 TEST(Armour, SaveKeepsAffixes) {

@@ -1,4 +1,5 @@
 #include "skillplay.h"
+#include "../engine/factory.h"
 #include "combat.h"
 #include "projectiles.h" // (#3433) ProjSpawn: the shot the launcher's speed, crit and recover perks change
 #include "creaturetier.h"
@@ -85,6 +86,7 @@ void SkillPlay_Init() {
     Skills_Load();
     gSkillEvent = OnEvent;
     gSkillStat = OnStat;
+    gFactoryCooked = [](uint32_t to, int count) { if (!to && gSkillEvent) gSkillEvent("cook", count, Vector3{}); }; // (#3361) our own cook
     // (#3376) Why: the Skills tab and the host ask each frame, the scan runs 4x a second.
     gSkillNearestStation = []() { return stationDist; };
 }
@@ -234,6 +236,7 @@ void SkillPlay_Step(Scene& world, float dt) {
     static double walked = 0.0, nightFor = 0.0;
     static bool night = false;
     Player& p = LocalSession().player;
+    Factory::SetCookSpeed(0, (int)std::lround(Skills_Stat(LocalSession().skills, "cook_speed") * 100.0)); // (#3361)
     // (#3376) The nearest station, scanned 4x a second (the Skills tab asks every frame); a sim clock that went back
     // means a new world or a load, so the scan starts over.
     if (SimTime() < nextStationScan - 1.0) nextStationScan = 0.0;

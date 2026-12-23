@@ -49,6 +49,7 @@
 #include <map>
 #include <mutex>
 #include <future>
+#include <string>
 #include <random>
 #include <unordered_set>
 #include <atomic>
@@ -261,6 +262,7 @@ struct FingerprintSamples { std::weak_ptr<const FieldPtr::element_type> field; b
 std::mutex gFingerprintMutex;
 std::vector<FingerprintSamples> gFingerprintCache;
 std::future<void> gFingerprintWarm;
+bool gFingerprintWarmExpected = false; // (#2824) not started yet (the world is still loading)
 
 std::vector<float> TakeFingerprintSamples(const FieldPtr& field, bool flat) {
     // Heights where the surface is: around sea level (planets, moons), else through the outer half (asteroids).
@@ -292,12 +294,21 @@ std::vector<float> FingerprintSamplesOf(const FieldPtr& field, bool flat) {
 }
 }
 
+void WorldFingerprint_ExpectWarm() { gFingerprintWarmExpected = true; }
+bool WorldFingerprint_Ready() {
+    return !gFingerprintWarmExpected && (!gFingerprintWarm.valid() || gFingerprintWarm.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+}
+
 void WorldFingerprint_Warm(const Scene& world) {
+    gFingerprintWarmExpected = false;
     std::vector<std::pair<FieldPtr, bool>> fields;
     for (const auto& obj : world.objects)
         if (const auto* p = dynamic_cast<const Planetoid*>(obj.get()); p && NetId_Kind(p->netId) == NetKind::Body && p->field) fields.push_back({ p->field, p->flat });
-    gFingerprintWarm = std::async(std::launch::async, [fields]() {
+    const char* e = getenv("RAYLIBGAME_FINGERPRINT_HOLD"); // tests (#2824): a slow warm-up, held until this file exists
+    const std::string hold = e ? e : "";
+    gFingerprintWarm = std::async(std::launch::async, [fields, hold]() {
         const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; !hold.empty() && i < 3000 && !std::filesystem::exists(hold); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100)); // (5 min at most)
         for (const auto& [f, flat] : fields) FingerprintSamplesOf(f, flat);
         printf("server: the world fingerprint's samples took %.1f s (on a worker)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     });
