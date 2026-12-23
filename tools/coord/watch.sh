@@ -3,7 +3,8 @@
 # from a scheduled task outside any Claude session; whatever it prints is the message.
 #   tools/coord/watch.sh [STATEFILE=build/coord-watch.state]      exit 0; no output = nothing changed
 # Watches: (1) every open PR labelled `ready`: its checks turned green or red, or it was merged/closed; (2) sessions
-# (cycle_session.sh status): over 250K tokens of context, or idle/blocked for 20+ minutes; (3) free space on C: under 10 GB.
+# (cycle_session.sh status): over 250K tokens of context, or idle/blocked for 20+ minutes; (3) free space on C: under 10 GB;
+# (4) a "PR checks" run with jobs stuck in the queue (stuck_runs.sh), once per run.
 # Not here: the board inbox (an MCP store; a session reads it with board_inbox).
 # Needs gh and bash; no jq or python. The state file is "key value" lines; a key that did not change prints nothing.
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -59,6 +60,15 @@ done
 # (3) disk
 free=$(df -Pk /c 2>/dev/null | awk 'NR == 2 { printf "%d", $4 / 1048576 }')
 if [ -n "$free" ] && [ "$free" -lt 10 ]; then note disk low "C: has $free GB free"; else echo "disk ok" >> "$new"; fi
+
+# (4) stuck runs; when gh fails, keep what was already reported
+if stuck=$(bash "$root/tools/coord/stuck_runs.sh" 2>/dev/null); then
+    while read -r line; do
+        [ -n "$line" ] && note "stuck_run$(awk '{ print $4 }' <<< "$line")" yes "$line"
+    done <<< "$stuck"
+else
+    grep '^stuck_run' "$state" >> "$new"
+fi
 
 sort -u "$new" > "$state"
 exit 0

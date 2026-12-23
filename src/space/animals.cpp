@@ -214,6 +214,7 @@ struct Animal {
     double windUpAt = -1.0;      // an attack winding up since (simClock; #165), -1 none
     float windUpHeading = 0.0f;  // (#1227) its heading when the wind-up began: held until the strike
     float windLen = 0.5f; // (#3092) length of its running melee wind-up (a heavy one is longer): the avatar's arm rise follows it
+    bool charging = false; double lastCharge = -1e9; // (#3250) a horn charge under way (from windUpAt: the wind-up, then the rush); when the last one ended (simClock)
     Vector3 home{};              // (#1227) a cave creature's spawn floor (body-local): where it goes back to
     bool hasHome = false;
     StatusState status;          // (#1215) burn, chill, bleed, poison
@@ -656,6 +657,15 @@ bool HerdSpawnClearOfPlayers(const DVec3& at, const std::vector<DVec3>& players,
     return true;
 }
 
+// (#3692, ruling 2026-12-21) Night hunters keep the same 80 m. Both ring radii and the hunt range are GUESS; the hunt range
+// (also dusk_stalker's range= and chase= in creatures.txt) must reach past the spawn spot, or the hunter lies down and waits.
+constexpr float kNightSpawnMinM = 85.0f, kNightSpawnMaxM = 95.0f, kNightHuntRangeM = 100.0f;
+
+// True when a hunter may appear at `at` for the player at `prey`: 80 m from every player, and near enough to hunt that one.
+bool NightHunterSpotOk(const DVec3& at, const DVec3& prey, const std::vector<DVec3>& players) {
+    return HerdSpawnClearOfPlayers(at, players, kHerdSpawnMinPlayerDistM) && (at - prey).length() < kNightHuntRangeM;
+}
+
 void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up, const std::vector<DVec3>& players) {
     if (!pf.foliage || species.empty()) return;
     auto& done = spawnedTiles[body.name];
@@ -802,7 +812,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
         if (!itemDB.find(d.first)) continue;
         if (toGround) { InvSlot st; st.id = d.first; st.centi = (int64_t)n * 100; Combat_DropFor(a.body, a.pos, st, ""); continue; }
         if (dropsTo) { dropsTo->push_back({ d.first, n }); continue; }
-        takeOrDrop(InvSlot{ d.first, 0 }, n);
+        takeOrDrop(InvSlot{ d.first, 0 }, (int)inventory.wanted(d.first, n)); // (#5637) left loot is not created
     }
     if (a.elite && !a.noDrops) { // (#3669) an elite's own drop (elites.txt elite_drop): one, not scaled by age
         uint32_t r = a.rng ^ 0x3669a5c3u;
@@ -810,7 +820,7 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             if (Rand01(r) * 100.0f >= pct) continue;
             if (toGround) { InvSlot st; st.id = item; st.centi = 100; Combat_DropFor(a.body, a.pos, st, ""); }
             else if (dropsTo) dropsTo->push_back({ item, 1 });
-            else inventory.add(item, 1);
+            else inventory.pickUp(item, 1);
         }
     }
     // (#3352) gear drop roll
@@ -2086,8 +2096,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
     }
     fires = placedLights;
     if (AnyLightScares()) for (const Tgt& t : targets) if (t.lit) fires.push_back(t.local); // (#560) a carried light moves with its player
-    // Night threats (not on peaceful): every 12 s after dark, a dusk stalker comes out of the dark 45-60 m
-    // away, up to 2 near the player (3 on hard) - not underground, flying, or by a campfire.
+    // Night threats (not on peaceful): every 12 s after dark, a dusk stalker comes out of the dark 85-95 m
+    // away (never within 80 m of any player, #3692), up to 2 near the player (3 on hard) - not underground, flying, or by a campfire.
     if (!targets.empty() && threatsOn && Difficulty_ThreatScale() > 0.0f && SimTime() - lastNightSpawn > 12.0) {
         lastNightSpawn = SimTime();
         int hunter = -1;
@@ -2106,11 +2116,15 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (near < (worldDifficulty == 2 ? 3 : 2)) {
                 Vector3 east, north;
                 TangentFrame(up, east, north);
+                std::vector<DVec3> players; // (#3692) every player on this body
+                for (const Tgt& u : targets) if (u.body == t.body) players.push_back(DVec3(u.local));
                 for (int attempt = 0; attempt < 8; ++attempt) { // a dry spot (not water, not by a fire)
-                const float ang = 2.0f * PI * GameRng_Unit(), r = 45.0f + 15.0f * GameRng_Unit();
+                const float ang = 2.0f * PI * GameRng_Unit(), r = kNightSpawnMinM + (kNightSpawnMaxM - kNightSpawnMinM) * GameRng_Unit();
                 const Vector3 d = Vector3Normalize(Vector3Add(t.local, Vector3Add(Vector3Scale(east, r * cosf(ang)), Vector3Scale(north, r * sinf(ang)))));
                 const Vector3 at = Vector3Scale(d, tf->radius + tf->elevation(d));
-                if (!NearFire(at, 14.0f, fire) && Animals_Spawn(world, *t.body, species[hunter].id, at, 1, false, 0.5f) > 0) break;
+                if (NearFire(at, 14.0f, fire) || Animals_Spawn(world, *t.body, species[hunter].id, at, 1, false, 0.5f) == 0) continue;
+                if (NightHunterSpotOk(animals.back().pos, DVec3(t.local), players)) break; // checked where it stands: the ground sets its height
+                animals.pop_back();
                 }
             }
         }
@@ -2291,7 +2305,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             a.fleeFrom = sameBody ? tgLocal : a.pos.toFloat(); a.fleeFromPlayer = true;
         }
         // Hostile ones (not on peaceful): thornbacks charge within 12 m (or for 20 s after being hit),
-        // dusk stalkers hunt within 70 m after dark. A campfire within 10 m keeps the player safe, and
+        // dusk stalkers hunt within 100 m after dark (kNightHuntRangeM). A campfire within 10 m keeps the player safe, and
         // stalkers will not come within 14 m of one.
         bool hunting = false;
         bool goingTo = false, ranged = false; // (#1225) going for a pile (a thief); throwing from a distance (a thrower)
@@ -2504,7 +2518,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             Vector3 fire;
             const bool playerSafe = NearFire(tgLocal, 10.0f, fire);
             if (s.night && NearFire(a.pos.toFloat(), 14.0f, fire)) { a.fleeTimer = 3.0f; a.fleeFrom = fire; a.fleeFromPlayer = false; }
-            else if (s.night) hunting = dark && pdist < 70.0f && !playerSafe;
+            else if (s.night) hunting = dark && pdist < kNightHuntRangeM && !playerSafe;
             else hunting = (pdist < 12.0f || now < a.angryUntil) && pdist < 30.0f && !playerSafe;
         }
         if (!hunting) {
@@ -2591,11 +2605,47 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     }
                 } else a.throwWindAt = -1.0;
             }
+            // (#3250) The horn charge (creatures.txt charge=): from mid range it stands, head down (the wind-up), then rushes straight
+            // along the heading it wound up on; a side step is the counter. It drives windUpAt, so whatever breaks off a wind-up
+            // (flight, a stagger, a knock) breaks off the charge, and a joined player gets it in the wind-up flag.
+            if (a.charging && a.windUpAt < 0.0) { a.charging = false; a.lastCharge = simClock; }
+            bool chargeStart = false, chargeHit = false;
+            if (cs && cs->charge > 0.0f && !goingTo && !ranged) {
+                if (!a.charging && a.windUpAt < 0.0 && huntDist >= cs->chargeMin && huntDist <= cs->charge && simClock - a.lastCharge >= cs->chargeCooldown &&
+                    (bo.mood == Mood::Chase || bo.mood == Mood::Attack) && Motor_Phase(a.brain.motor, simClock, cs->cooldown) == MotorPhase::Ready && !a.squadDenied &&
+                    [&] { // the straight line to the target is free of build parts and rock (checked last: only when it would charge)
+                        const float tall = s.size.y * (0.6f + 0.4f * a.age), chest = tall * 0.8f;
+                        return !BlockedAlong(*body, curPos, huntAt, tall) &&
+                               Throw_LineClear(Vector3Add(curPos, Vector3Scale(Vector3Normalize(curPos), chest)), Vector3Add(huntAt, Vector3Scale(Vector3Normalize(huntAt), chest)),
+                                               [&](Vector3 p) { return body->densityAt(p); }, ISO_LEVEL);
+                    }()) {
+                    a.charging = chargeStart = true;
+                    a.heading = atan2f(Vector3DotProduct(toward, north), Vector3DotProduct(toward, east)); // aimed now, then held
+                    windUp = true; strike = false;
+                }
+                if (a.charging) {
+                    Motor_StartCooldown(a.brain.motor, simClock); // no bite or ram of the brain's under it
+                    if (!chargeStart) {
+                        windUp = strike = false;
+                        a.heading = a.windUpHeading;
+                        const double t = simClock - a.windUpAt - cs->chargeWindUp; // s into the rush (< 0: still winding up)
+                        speed = t < 0.0 ? 0.0f : cs->chargeSpeed;
+                        if (t >= 0.0) {
+                            const Vector3 ahead = Vector3Add(Vector3Scale(east, cosf(a.heading)), Vector3Scale(north, sinf(a.heading)));
+                            const bool passed = Vector3DotProduct(toward, ahead) < 0.0f;
+                            // over when it reaches the target, has run past it, or has run its length (GUESS: 1.5 x the trigger range)
+                            if (huntDist < reach || (passed && huntDist > reach) || t > 1.5f * cs->charge / cs->chargeSpeed) { strike = chargeHit = true; speed = 0.0f; }
+                        }
+                    } else speed = 0.0f;
+                    steer = false;
+                }
+            }
             if (windUp) {
                 a.windUpAt = simClock; a.windUpHeading = a.heading; // (#1227) it faces this way until the strike
                 if (cs && bo.windUp > 0.0f) a.windLen = bo.windUp; // (#3092) the running wind-up of this move (a heavy one is longer)
+                if (chargeStart) a.windLen = cs->chargeWindUp;
                 if (cs) FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, curPos);
-                if (atPlayer && tg->session == 0) { PlayerCue_Play(bo.heavy ? PlayerCue::WindupHeavy : PlayerCue::Windup); // (#3092) a heavy blow: louder, lower
+                if (atPlayer && tg->session == 0) { PlayerCue_Play(bo.heavy || chargeStart ? PlayerCue::WindupHeavy : PlayerCue::Windup); // (#3092) a heavy blow: louder, lower
                 const DVec3 at = body->toWorldD(DVec3(a.pos)); // (#1635) a caption, not a toast: "<name> raises its pick", with its direction
                 Subtitles_Event(s.name + " " + (cs && bo.heavy ? "raises its weapon high" : cs && !cs->sayWindup.empty() ? cs->sayWindup : std::string(s.night ? "lunges" : "lowers its head")), true, &at, Audio_GetListener()); } // (a remote player sees the wind-up in the animal's flags)
             }
@@ -2611,6 +2661,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (strike) {
                 a.windUpAt = -1.0;
                 a.lastBite = simClock;
+                if (chargeHit) { a.charging = false; a.lastCharge = simClock; } // (#3250)
                 // (#1227) A creature's strike lands only in front of it (within 75 degrees of where it faces, GUESS): with its
                 // facing held through the wind-up, stepping round it is the counter.
                 bool inFront = true;
@@ -2633,6 +2684,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     e.source = body->toWorldD(a.pos);
                     e.knockback = cs ? cs->knockback : s.night ? 3.0f : 6.0f; // a ram shoves harder than a bite
                     if (cs && bo.heavy) { e.amount *= cs->heavyDamage; e.poise *= 1.5f; e.knockback *= 1.3f; e.heavy = true; } // (#3092) a heavy blow
+                    if (chargeHit) e.knockback *= 1.5f; // (#3250) GUESS: a charge throws further than a standing ram
                     e.sourceId = a.netId;
                     e.status = Elite_StrikeStatus(a.elite, e.status); // (#3355) Venomous: every landed hit poisons (the player's Status_Apply path in Combat_Damage reads e.status)
                     if (cs) e.faction = (uint8_t)std::max(0, cs->factionIdx);
@@ -2920,6 +2972,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             // Blocked (water, a cliff, a wall): turn away; stuck a while, turn harder and pick a new activity.
             a.moveSpeed = 0.0f;
             a.stuckTime += step;
+            // (#3250) A blocked rush is over: no turn away (the charge would turn it back every step, facing off and twitching)
+            if (a.charging && a.windUpAt >= 0.0) { a.charging = false; a.windUpAt = -1.0; a.lastCharge = simClock; continue; }
             if (mr.closeHunt && a.stuckTime <= 4.0f) continue; // (#1717) close in on its prey: it stands facing it, no flip
             a.heading += PI * (0.6f + 0.6f * Rand01(a.rng)) * (a.stuckTime > 2.0f ? 1.5f : 1.0f);
             a.timer = 1.0f + Rand01(a.rng);
@@ -3039,7 +3093,7 @@ WeaponClass gMeleeClass = WeaponClass::Tools;
 WeaponSpec gMeleeSpec = Weapon_Spec(WeaponClass::Tools); // (#1219) this swing's spec (the held copy's timing)
 int gMeleeHits = 0;                 // hits landed (tests)
 bool PlayerSwinging() { return gMelee.phase != MeleePhase::Idle; } // (#3092) the player's melee swing is running
-Senses PlayerSenses() { Senses s; s.known = true; s.phase = (uint8_t)gMelee.phase; s.heavy = gMelee.heavy; s.guardUp = survival.blocking || survival.parrying; s.winded = survival.windedLeft > 0.0f; s.weaponClass = (uint8_t)gMeleeClass; s.weaponReach = gMeleeSpec.reach; s.weaponArcDeg = gMeleeSpec.arcDeg; s.shield = Shield_Of(inventory.offHand().id) != nullptr; return s; } // (#3248) what the local player shows
+Senses PlayerSenses() { Senses s; s.known = true; s.phase = (uint8_t)gMelee.phase; s.heavy = gMelee.heavy; s.guardUp = survival.blocking || survival.parrying; s.winded = survival.windedLeft > 0.0f; s.weaponClass = (uint8_t)gMeleeClass; s.weaponReach = gMeleeSpec.reach; s.weaponArcDeg = gMeleeSpec.arcDeg; s.shield = Shield_Of(inventory.offHand().id) != nullptr; s.aiming = Ranged_Aiming(); return s; } // (#3248) what the local player shows
 float SenseReactDelay() { return Difficulty_ReactDelay(worldDifficulty); } // (#3248, #3265) s the creatures see the player's phase late: resources/data/difficulty.txt, 0.25 / 0.18 / 0.12 by difficulty
 
 
@@ -3549,7 +3603,8 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade, co
         for (int k = 0; k < 5; ++k) box({ 0, bodyY + bodyH + 0.12f * sz.y, len * (0.3f - 0.15f * k) }, { sz.z * 0.08f, sz.y * 0.22f, len * 0.06f }, 180.0f - 20.0f, 0.0f, shade(s.head, 0.8f));
     // Neck and head: forward and up; down to the grass when grazing; a little bob while walking.
     // The neck hangs along -y from its base: a pitch of -125 deg points it forward and up, -55 forward and down.
-    const float neckPitch = grazing ? -55.0f : resting ? -100.0f : -125.0f + 6.0f * sinf(a.gait * 2.0f) * (swing > 0.0f ? 1.0f : 0.0f);
+    const bool lowered = s.horns && a.windUpAt >= 0.0; // (#3250) winding up or charging: head down, horns forward
+    const float neckPitch = lowered ? -65.0f : grazing ? -55.0f : resting ? -100.0f : -125.0f + 6.0f * sinf(a.gait * 2.0f) * (swing > 0.0f ? 1.0f : 0.0f);
     const Vector3 neckBase = { 0, bodyY + bodyH * 0.75f, len * 0.36f };
     const float neckLen = sz.y * (s.biped ? 0.35f : 0.5f);
     rlPushMatrix();
@@ -3557,7 +3612,7 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade, co
     rlRotatef(neckPitch, 1, 0, 0);                 // the neck hangs "down" from its base, rotated up and forward
     DrawCubeB({ 0, -neckLen * 0.5f, 0 }, sz.z * 0.38f, neckLen, sz.z * 0.38f, shade(s.body, 0.97f));
     rlTranslatef(0, -neckLen, 0);
-    rlRotatef(-neckPitch + (grazing ? 40.0f : 0.0f), 1, 0, 0); // the head held level (nose down when grazing)
+    rlRotatef(-neckPitch + (grazing || lowered ? 40.0f : 0.0f), 1, 0, 0); // the head held level (nose down when grazing)
     const float hs = std::min(sz.y, sz.z) * (s.biped ? 0.5f : 0.55f);
     const Color headC = shade(s.head, 1.0f);
     DrawCubeB({ 0, 0, hs * 0.25f }, hs * 0.8f, hs * 0.85f, hs * 1.05f, headC);
@@ -3777,6 +3832,16 @@ void Animals_SubmitArt(Scene& world) {
             legs::Solve(a.netId, lay, LegInput(a, s, bodies[a.body], v, world.camera.position), ik);
             legs::ApplyToRig(m, local, ik, loco);
             local = MatrixMultiply(local, ik.figure);
+        }
+        // (#3250) A horned animal winding up or charging: its neck pitched down (horns forward); standing, it paws the ground.
+        // On a client too (the wind-up is in the animal's net flags). GUESS: 70 degrees, the pawing 12 rad/s up to 35 degrees.
+        if (s.horns && a.windUpAt >= 0.0 && loco.local.size() == m.nodes.size()) {
+            auto pitch = [&](const char* node, float rad) {
+                const int n = m.nodeIndex(node);
+                if (n >= 0) loco.local[n].r = QuaternionMultiply(loco.local[n].r, QuaternionFromAxisAngle({ 1, 0, 0 }, rad));
+            };
+            pitch("neck", 70.0f * DEG2RAD);
+            if (a.moveSpeed < 0.5f) pitch("legFR", 35.0f * DEG2RAD * std::max(0.0f, sinf(t * 12.0f)));
         }
         ArtTint tint;
         if (s.blob) { // (#2672) the ooze as its code model: wobbling, smaller once split, its slime and lumps the ore's colours
@@ -4166,6 +4231,20 @@ TEST(HerdSpawnPlayerDistance, KeepsEveryHerdMember80mFromAnyPlayer) { // (#3692)
     EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(0.0, 0.0, 0.0), {})) << "no players accepted";
     EXPECT_FALSE(HerdSpawnClearOfPlayers(DVec3(60079.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 79 m";
     EXPECT_TRUE(HerdSpawnClearOfPlayers(DVec3(60081.0, 0.0, 0.0), players, kHerdSpawnMinPlayerDistM)) << "member at 81 m";
+}
+TEST(NightHunterSpawnDistance, Keeps80mFromEveryPlayerWithinHuntRange) { // (#3692) ruling 2026-12-21
+    const DVec3 prey(60000.0, 0.0, 0.0), other(60000.0, 150.0, 0.0);
+    const std::vector<DVec3> players{ prey, other };
+    EXPECT_TRUE(NightHunterSpotOk(DVec3(60000.0, 0.0, 90.0), prey, players));
+    EXPECT_FALSE(NightHunterSpotOk(DVec3(60000.0, 0.0, 79.0), prey, players)) << "79 m from its prey";
+    EXPECT_FALSE(NightHunterSpotOk(DVec3(60000.0, 90.0, 0.0), prey, players)) << "60 m from a second player";
+    EXPECT_FALSE(NightHunterSpotOk(DVec3(60000.0, 0.0, 101.0), prey, players)) << "out of hunt range";
+}
+TEST(NightHunterSpawnDistance, HuntRangeReachesTheSpawnRing) { // (#3692) else it spawns, never notices the player and rests
+    const CreatureSpec* cs = Creature_Spec("dusk_stalker");
+    ASSERT_NE(cs, nullptr) << "creatures.txt not found";
+    EXPECT_GT(cs->aggroRange, kNightSpawnMaxM);
+    EXPECT_GT(cs->chaseRange, kNightSpawnMaxM);
 }
 // (#1856 M2) Spears and darts pierce, stones are blunt (a remote player's hits were blunt for all of them).
 TEST(AnimalProjectiles, SpearsAndDartsPierceStonesAreBlunt) {

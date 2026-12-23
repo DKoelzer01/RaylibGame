@@ -1,6 +1,6 @@
 ---
 id: lighting.contract-multiplayer
-title: Contract: creatures, shots and hits over the network
+title: "Contract: creatures, shots and hits over the network"
 kind: contract
 area: lighting
 areas: [lighting, ui-ux]
@@ -30,7 +30,7 @@ UI/UX and Adventure owns the transport and `kNetProtocol`; Lighting owns what cr
 **Visual state:** machine looks send working and idle only; ward and spell effects are triggered by gameplay messages owned by their features.
 
 **Change rules.**
-- Any new field in a message, or a new message, is a protocol change: reserve the next number in `tools/ci/protocol_reservations.txt`, note it in netproto.h's history. It is a manual edit, not a code_worker job.
+- Any new field in a message, or a new message, is a protocol change: add `src/engine/protocol/<issue>-<slug>.txt` (`core.versioned-numbers`). It is a manual edit, not a code_worker job.
 - Item data records in messages must stay sanitized (`lighting.item-data`).
 - Known red join-test lines about the creature are UI/UX's (#1421).
 

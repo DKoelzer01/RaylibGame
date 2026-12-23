@@ -74,6 +74,8 @@ struct CunningTune {
     float knifeBack = 1.8f, knifeLight = 1.4f, knifeEdge = 0.6f; // knife: back-off x closer than knifeEdge * own reach; light x between that and own reach
     float twoHandFeint = 1.8f, twoHandPunish = 1.6f;             // two-handed: feint x while its swing is idle; light and heavy x in its recovery
     float shieldCircle = 1.6f, shieldHeavy = 1.5f;               // a shield: circle x and heavy x
+    // (#3284) The target draws or aims a ranged weapon: approach x (close in), circle x (sidestep the line), back-off x (below 1: do not give it range). GUESS.
+    float aimClose = 2.0f, aimCircle = 1.6f, aimBack = 0.5f;
 };
 // (#3248) What a target shows (visible state, already behind the reaction delay) and what the creature knows of itself.
 struct Senses {
@@ -87,6 +89,7 @@ struct Senses {
     float health01 = 1.0f;     // its own health (Brain_Moves copies BrainInput::health01)
     int alliesNear = 0;
     bool shield = false;       // (#3283) it holds a shield
+    bool aiming = false;       // (#3284) it is drawing or aiming a ranged weapon (bow, sling, throw)
 };
 // A short history of the target's Senses, so a creature sees them `delay` s late (Senses_Delayed, implemented later).
 struct SenseHistory {
@@ -164,6 +167,9 @@ struct CreatureSpec {
     // Its attack (the combat steps' timing: telegraphed wind-up, the strike, a cooldown).
     float damage = 8.0f, reach = 1.0f, windUp = 0.5f, cooldown = 1.2f, knockback = 6.0f, poise = 0.0f;
     bool parryResist = false; // (#3686) bosses/heavies resist a parry's stagger: the parry wears their poise instead (damage.h Poise_Parry); creatures.txt parry_resist=1
+    // (#3250) A horn charge: from chargemin to charge m from its target it winds up chargewind s, then rushes at chargespeed m/s
+    // in a straight line; one every chargecooldown s. charge=0: none. The hit is its damage, with 1.5 x the knockback.
+    float charge = 0.0f, chargeMin = 4.5f, chargeWindUp = 0.9f, chargeSpeed = 11.0f, chargeCooldown = 6.0f;
     // (#3092) Scavenger moves: picker weights (0 = never; all four of circle/back/heavy/feint at 0 = the old attack code),
     float mvLight = 1.0f, mvCircle = 0.0f, mvBack = 0.0f, mvHeavy = 0.0f, mvFeint = 0.0f;
     float cunning = 0.0f; MoveTune mt; CunningTune cn; // (#3248) cunning 0..1: 0 is a beast (ignores the target's guard and weapon)
