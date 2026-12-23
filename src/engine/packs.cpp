@@ -237,6 +237,14 @@ TEST_F(PacksTest, TwoPlayersWithCopiesShareOneContent) {
     EXPECT_EQ(Total("stone", { &a, &b }), 60.0);
 }
 
+// (#3552) A pack_cell count near 2^63 is clamped like a slot's.
+TEST_F(PacksTest, CellCountAtTheIntLimitIsClamped) {
+    PackTable back = Load("pack 1 0 -\npack_cell 1 0 stone 9223372036854775807 -1\npack_cell 1 1 stone 1234 -1\n");
+    ASSERT_EQ(back.packs.count(1u), 1u);
+    EXPECT_EQ(back.packs[1].cells[0].centi, Inventory::kMaxSavedCenti);
+    EXPECT_EQ(back.packs[1].cells[1].centi, 1234);
+}
+
 TEST_F(PacksTest, SaveAndReloadKeepsEveryCell) {
     const uint32_t n = table.create(2), gone = table.create(0);
     table.packs[n].cells[79] = { "stone", 1234, -1 };

@@ -4237,6 +4237,40 @@ TEST(RegionFile, AChunkHeaderLargerThanTheFileIsRefused) {
     EXPECT_FALSE(ReadRegion(dir + "/bad.rgn", builderBad2));
 }
 
+// (#3552) A chunk header with coordinates past any body is refused, from a file and from the wire.
+TEST(RegionFile, AChunkFarOutOfRangeIsRefused) {
+    const std::string path = UnitTest::ScratchDir() + "/far.rgn";
+    DeltaChunk c;
+    c.set(5, 100);
+    const int32_t bad[] = { 2147483647, -2147483647 - 1, (1 << 19) + 1, -(1 << 19) - 1 };
+    for (int axis = 0; axis < 3; ++axis)
+        for (const int32_t v : bad) {
+            ASSERT_TRUE(WriteRegion(path, { { TerrainDeltas::KeyOf(1, 2, 3), &c } }));
+            FILE* f = fopen(path.c_str(), "rb+");
+            ASSERT_TRUE(f);
+            fseek(f, 8 + 4 * axis, SEEK_SET); // past "RGN5" and the chunk count
+            fwrite(&v, 4, 1, f);
+            fclose(f);
+            TerrainDeltasBuilder b(TerrainDeltas{});
+            EXPECT_FALSE(ReadRegion(path, b)) << "axis " << axis << " value " << v;
+            EXPECT_TRUE(b.state().chunks.empty()) << "axis " << axis << " value " << v;
+        }
+    // The limit itself still loads.
+    ASSERT_TRUE(WriteRegion(path, { { TerrainDeltas::KeyOf(1 << 19, -(1 << 19), 0), &c } }));
+    TerrainDeltasBuilder b(TerrainDeltas{});
+    EXPECT_TRUE(ReadRegion(path, b));
+    EXPECT_EQ(b.state().chunks.count(TerrainDeltas::KeyOf(1 << 19, -(1 << 19), 0)), 1u);
+
+    const TerrainDeltas::Key farKey = TerrainDeltas::KeyOf((1 << 19) + 16, 0, 0);
+    TerrainDeltas d;
+    d.chunks[farKey] = std::make_shared<DeltaChunk>(c);
+    const TerrainDeltas::Key region = TerrainDeltas::RegionOf(farKey);
+    const std::vector<uint8_t> bytes = Region_Encode(d, region);
+    auto body = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+    EXPECT_FALSE(Region_Install(*body, region, bytes.data(), bytes.size()));
+    EXPECT_TRUE(body->edits->chunks.empty());
+}
+
 // (#3564) The grass-blocker counters: the getter exists and the reader's zeroing leaves them at zero.
 TEST(GrassBlockers, StatsGetterExistsAndCountersResetToZero) {
     GrassBlockerStats& s = GrassBlocker_Stats();

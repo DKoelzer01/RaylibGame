@@ -953,6 +953,23 @@ TEST_F(SaveTest, TeamLinesRoundTrip) {
     EXPECT_EQ(r.quests, "quest 2\nside_done e0f\n");
 }
 
+// (#3552) A slot line with a count near 2^63 is clamped, so sums over the slots cannot overflow; a normal count is kept.
+TEST_F(SaveTest, SlotCountAtTheIntLimitIsClamped) {
+    const std::string p = dir + "/bigslot.txt";
+    Spit(p, "slot 0 iron_ingot 9223372036854775807\nslot 1 iron_ingot 9223372036854775807\nslot 2 iron_ingot 819200\n");
+    inventory.clear();
+    RecordTarget t = LocalTarget();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    fclose(f);
+    EXPECT_EQ(inventory.grid()[0].centi, Inventory::kMaxSavedCenti);
+    EXPECT_EQ(inventory.grid()[1].centi, Inventory::kMaxSavedCenti);
+    EXPECT_EQ(inventory.grid()[2].centi, 819200);
+    inventory.clear();
+}
+
 // (#3406) The local record's "hotbarshape <slot> <part name>" line: the name is the rest of the line (it holds spaces), an old
 // record without it binds nothing, and the write puts it back.
 TEST_F(SaveTest, HotbarShapeLineIsReadAndConsumed) {
