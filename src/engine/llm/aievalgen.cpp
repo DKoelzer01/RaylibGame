@@ -167,6 +167,9 @@ bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<
         const std::vector<LlmChatMessage> msgs = {{"user", c.player}};
         return !AiEval_PlanPromptLeak(msgs, c, err) && Tok_ChatML(tok, msgs, true, ids, err);
     }
+    if (const AiJson* pick = c.ctx.Get("pick_system"))  // #3087 design measurement: the model picks from a code-made list
+        return Tok_ChatML(tok, {{"system", pick->s}, {"user", "\xc2\xab" + Trader_SanitizePlayerLine(c.player) + "\xc2\xbb"}},
+                          true, ids, err);
     if (c.schema.empty() || c.schema == "trade_reply") {
         const TraderPromptCtx ctx = AiEval_TraderCtx(c.ctx);
         return Tok_ChatML(tok, {{"system", Trader_BuildSystem(ctx)}, {"user", Trader_BuildTurn(ctx, Trader_SanitizePlayerLine(c.player))}},
@@ -181,7 +184,9 @@ bool AiEval_GenOne(const AiEvalEngine& e, const AiEvalCase& c, std::string* repl
     std::vector<int32_t> ids;
     if (!AiEval_PromptIds(e.tok, c, &ids, genErr)) return false;
     LlmGrammar g;
-    if (!AiGrammar_Compile(e.schema, c.ctx, &g, genErr)) return false;
+    if (const AiJson* pick = c.ctx.Get("pick_grammar")) {
+        if (!Gram_CompileText(pick->s, "root", &g, genErr)) return false;
+    } else if (!AiGrammar_Compile(e.schema, c.ctx, &g, genErr)) return false;
 
     const LlmModel& m = e.model;
     // Plan-hints cases run the game's serial path (#5216); the twin path can flip near-tie choices.
