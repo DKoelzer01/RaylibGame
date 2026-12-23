@@ -56,6 +56,7 @@
 
 #include <raylib.h>
 #include <algorithm>
+#include <map>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -136,6 +137,8 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         if (!s.empty() && s.hasData() && ItemData::Valid(s.data)) fprintf(f, "slot_data %d %s\n", i, s.data.c_str()); // (#1446) its own record
     }
     fputs(MicroLedger_SaveText(t.inv.microCredit).c_str(), f);
+    for (const auto& [item, n] : std::map<std::string, int>(t.inv.pickup.keepUpTo.begin(), t.inv.pickup.keepUpTo.end())) // (#5637) both kinds of record
+        fprintf(f, "pickup %s %d\n", item.c_str(), n);
     if (t.local) {
         fprintf(f, "creative %d\n", terrainTool.creative ? 1 : 0);
         Hotbar_Save(f);
@@ -266,6 +269,11 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         }
         return true;
     }
+    if (strcmp(tok, "pickup") == 0) { // (#5637) "pickup <item> <keep up to; 0 = leave>"
+        char id[64] = {}; int n = 0;
+        if (fscanf(f, " %63s %d", id, &n) == 2) { if (const char* now = RetiredItem(id); *now) snprintf(id, sizeof id, "%s", now); if (itemDB.find(id)) t.inv.pickup.keep(id, n); }
+        return true;
+    }
     if (strcmp(tok, "micro_credit") == 0) {
         long long a = 0, b = 0;
         if (fscanf(f, " %lld %lld", &a, &b) == 2) { // "micro_credit <material> <credit>"; an old one-number line is dropped
@@ -322,6 +330,7 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
     }
     savedCols = 9;
     bodyFramed = false;
+    t.inv.pickup.clear(); // (#5637) the record's rules are the whole set
     char tok[64] = {};
     while (fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
         char word[128] = {};
@@ -516,7 +525,7 @@ void GameSave_Register() {
     loadExtrasHook = [](FILE* f) {
         pendingFrames.clear(); inWorldLoad = true; // (#901) a world load: body frames converted again at its end
         inventory.clear();
-        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
+        inventory.pickup.clear(); // (#5637) never carried into another world; the record brings its own
         terrainTool.creative = false;
         Hotbar_Reset();
         Nav_Reset();
@@ -847,6 +856,20 @@ TEST_F(SaveTest, PlayerRecordKeepsItemData) {
 }
 
 // (#3345) A remote player's worn armour in their record: written from their SurvivalState, read back into it, never kept as text too.
+TEST_F(SaveTest, PlayerRecordKeepsPickupRules) { // (#5637)
+    Player p; p.forward = { 0, 0, 1 };
+    Inventory inv; SurvivalState sv;
+    inv.pickup.leave("dirt"); inv.pickup.keep("stone", 200);
+    PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("picky"); meta.name = "picky";
+    const std::string path = PlayerRecord_Path(meta.uuid);
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, meta, 0.0));
+    Player p2; Inventory inv2; SurvivalState sv2; PlayerRecordMeta m2;
+    inv2.pickup.leave("iron_ore"); // a rule from before the read does not survive it
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, inv2, sv2, m2));
+    EXPECT_EQ(inv2.pickup.keepUpTo, inv.pickup.keepUpTo);
+    EXPECT_EQ(m2.kept.find("pickup "), std::string::npos) << "read, not kept as text: " << m2.kept;
+}
+
 TEST_F(SaveTest, PlayerRecordKeepsArmourWorn) {
     Player p; p.forward = { 0, 0, 1 };
     Inventory inv; SurvivalState sv;

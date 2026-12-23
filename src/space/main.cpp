@@ -446,7 +446,7 @@ static Vector3 LandDirAt(Planetoid& body, Vector3 from, float dist) {
 static void StartNewWorld(Scene& world, bool reset, bool dawn) {
     if (reset) {
         inventory.clear();
-        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
+        inventory.pickup.clear(); // (#5637) never carried into another world; the record brings its own
         QuestBook_Reset();
         survival = SurvivalState{};
         player.velocity = { 0, 0, 0 };
@@ -1797,7 +1797,7 @@ int main(int argc, char** argv)
     GameSave_SetNewPlayerHook([&world] {
         Planetoid* start = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
         inventory.clear();
-        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
+        inventory.pickup.clear(); // (#5637) never carried into another world; the record brings its own
         survival = SurvivalState{};
         player.velocity = { 0, 0, 0 };
         player.flyMode = false;
@@ -15100,7 +15100,7 @@ int main(int argc, char** argv)
                 if (gNetClient) NetClient_FillAvatars(*gNetClient, world, gAvatars); // the other players on the server (#750)
                 // Joined to a server as a client (#329): the terrain tool asks it to dig and place; our inventory follows it.
                 if (gNetClient && gNetRole == NetRole::Client && gNetClient->state == NetClient::State::Joined) {
-                    if (gNetClient->inventory != &inventory) { inventory.clear(); gNetClient->inventory = &inventory; } // (#804) ours follows the server's alone: no local starting kit; its deltas so far apply next update
+                    if (gNetClient->inventory != &inventory) { inventory.clear(); inventory.pickup.clear(); gNetClient->inventory = &inventory; } // (#804) ours follows the server's alone: no local starting kit; its deltas so far apply next update
                     if (!gTerrainToolNetEdit)
                         gTerrainToolNetEdit = [](Planetoid& p, bool dig, Vector3 hit, Vector3 centre, float radius, const std::string& item) {
                             NetClient_RequestEdit(*gNetClient, dig ? NetEditKind::Dig : NetEditKind::Place, p, hit, centre, radius, item);
