@@ -4376,15 +4376,6 @@ TEST(Structures, RiftRepairStateSavesAndLoads) {
     repairedEnds.clear();
 }
 
-// (#3859) The result enum lives in the header and names the build failure apart from a missing cost.
-TEST(Structures, RiftRepairResultHasBuildFailed) {
-    EXPECT_EQ((int)RiftRepairResult::NotNear, 0);
-    EXPECT_EQ((int)RiftRepairResult::MissingPieces, 1);
-    EXPECT_EQ((int)RiftRepairResult::Repaired, 2);
-    EXPECT_EQ((int)RiftRepairResult::AlreadyRepaired, 3);
-    EXPECT_EQ((int)RiftRepairResult::BuildFailed, 4);
-}
-
 TEST(Structures, RiftRepairConsumesPiecesAndSaves) {
     Ensure();
     Planetoid body("riftfix", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
@@ -4412,27 +4403,27 @@ TEST(Structures, RiftRepairConsumesPiecesAndSaves) {
     const Vector3 start = pf->findSpawnDir(7u);
     Structures_Reset();
     Scene& world = UnitTest::FieldOnlyScene(); // BuildSite uses the Scene only for set guards; rift_arch.st has none
+    auto build = [&](int k) {
+        ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile + (uint64_t)k, RiftEnd(*pf, start, k, body.name), false), 0);
+        RunJob(body, jobs.back(), 1e9);
+        jobs.clear();
+    };
     Inventory inv;
-    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::MissingPieces);
-    for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second); // pieces, no materials yet
-    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::MissingPieces);
-    EXPECT_EQ(inv.count("ancient_relic"), 1); // consumed nothing
-    int riftSet = -1;
-    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
-    ASSERT_GE(riftSet, 0);
-    std::unordered_map<std::string, int> need;
-    for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
-    for (const auto& nv : need) inv.add(nv.first, nv.second);
-    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::Repaired);
+    build(0);
+    EXPECT_EQ(Structures_RepairRift(body, *pf, start, 0, inv), RiftRepairResult::Unfilled);
+    EXPECT_EQ(Structures_TestFillRift(body, start, 0), 9);
+    EXPECT_EQ(Structures_RepairRift(body, *pf, start, 0, inv), RiftRepairResult::MissingPieces);
+    for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second);
+    EXPECT_EQ(Structures_RepairRift(body, *pf, start, 0, inv), RiftRepairResult::Repaired);
     EXPECT_EQ(inv.count("ancient_relic"), 0); // the pieces went with it
-    for (const auto& nv : need) EXPECT_EQ(inv.count(nv.first), 0);
     EXPECT_TRUE(repairedEnds.count("riftfix") == 1);
     EXPECT_FALSE(RiftPairFor(*pf, start, "riftfix").repaired); // one end is not the gate
-    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::AlreadyRepaired);
+    EXPECT_EQ(Structures_RepairRift(body, *pf, start, 0, inv), RiftRepairResult::AlreadyRepaired);
     for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second);
     EXPECT_EQ(inv.count("ancient_relic"), 0); // the far end takes shards and dust only
-    for (const auto& nv : need) inv.add(nv.first, nv.second);
-    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 1, inv), RiftRepairResult::Repaired);
+    build(1);
+    EXPECT_EQ(Structures_TestFillRift(body, start, 1), 9);
+    EXPECT_EQ(Structures_RepairRift(body, *pf, start, 1, inv), RiftRepairResult::Repaired);
     EXPECT_EQ(inv.count("relic_shard") + inv.count("relic_dust"), 0);
     EXPECT_TRUE(RiftPairFor(*pf, start, "riftfix").repaired); // both ends: the gate is fixed
     FILE* f = tmpfile();
@@ -4487,7 +4478,7 @@ TEST(Structures, RiftArchCellStates) {
         EXPECT_EQ(count(RiftCell::Wrong), 1) << q;
         ASSERT_GE(plot.place(posts[1]), 0) << q;
         EXPECT_EQ(count(RiftCell::Right), 5) << q;
-        body.plots.reset(); // and the whole arch, forced, as a repair builds it
+        body.plots.reset(); // and the whole arch, forced
         builtSites.clear();
         body.edits = std::make_shared<TerrainDeltas>();
         ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, true), 0);
@@ -4561,19 +4552,18 @@ TEST(Structures, RiftInteractFindsTheNearEnd) {
     const Site e0 = RiftEnd(*pf, start, 0, "riftinteract");
     ASSERT_TRUE(e0.any);
     const Vector3 p0 = Vector3Scale(e0.dir, pf->radius + pf->elevation(e0.dir));
-    EXPECT_EQ(Structures_InteractRift(world, body, start, Vector3Scale(start, pf->radius + pf->elevation(start)), 30.0f, inv, missing), RiftRepairResult::NotNear);
-    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::MissingPieces);
+    EXPECT_EQ(Structures_InteractRift(body, start, Vector3Scale(start, pf->radius + pf->elevation(start)), 30.0f, inv, missing), RiftRepairResult::NotNear);
+    EXPECT_EQ(Structures_InteractRift(body, start, p0, 30.0f, inv, missing), RiftRepairResult::Unfilled);
+    ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, e0, false), 0);
+    RunJob(body, jobs.back(), 1e9);
+    jobs.clear();
+    EXPECT_EQ(Structures_TestFillRift(body, start, 0), 9);
+    EXPECT_EQ(Structures_InteractRift(body, start, p0, 30.0f, inv, missing), RiftRepairResult::MissingPieces);
     EXPECT_TRUE(missing.find("ancient_relic") != std::string::npos) << missing;
-    int riftSet = -1;
-    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
-    ASSERT_GE(riftSet, 0);
-    std::unordered_map<std::string, int> need;
-    for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
     for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second);
-    for (const auto& nv : need) inv.add(nv.first, nv.second);
-    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::Repaired);
+    EXPECT_EQ(Structures_InteractRift(body, start, p0, 30.0f, inv, missing), RiftRepairResult::Repaired);
     EXPECT_EQ(inv.count("ancient_relic"), 0); // the pieces went with it
-    EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::AlreadyRepaired);
+    EXPECT_EQ(Structures_InteractRift(body, start, p0, 30.0f, inv, missing), RiftRepairResult::AlreadyRepaired);
     repairedEnds.clear();
 }
 
@@ -4598,7 +4588,7 @@ TEST(Structures, RiftInteractOnAJoinedClientChangesNothing) {
     struct Joined { const NetRole was = gNetRole; Joined() { gNetRole = NetRole::Client; } ~Joined() { gNetRole = was; } };
     {
         Joined joined;
-        EXPECT_EQ(Structures_InteractRift(world, body, start, at, 30.0f, inv, missing), RiftRepairResult::HostOnly);
+        EXPECT_EQ(Structures_InteractRift(body, start, at, 30.0f, inv, missing), RiftRepairResult::HostOnly);
     }
     for (const auto& rp : relicPieces) EXPECT_EQ(inv.count(rp.first), rp.second);
     EXPECT_EQ(inv.count("quartz_block"), 99);
