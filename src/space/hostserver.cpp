@@ -215,6 +215,7 @@ namespace {
         ShrineNight shrineNight;     // (#5327) the night so far for its shrine cure (not saved, as the local one isn't)
         double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
+        double lastSoftLanding = -1e9; // (#3907) sim time of its last soft landing that paid Athletics XP
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
         std::string caravanSeen; // (#3700) last MsgCaravanState bytes sent to this client (seq zeroed)
@@ -373,7 +374,9 @@ namespace {
         Potion_Tick(r.potions, dt); Potion_Tick(r.potionsSeen, dt); // (#5327) the client runs its own timers down too
     }
     // The host's survival step and touchdown for a remote player (also run by the tests' hooks below).
-    void RemoteLanding(Remote& r, float impactSpeed) { Survival_OnLandingFor(r.survival, r.suitStats, impactSpeed, false, &r.skills); }
+    void RemoteLanding(uint32_t session, Remote& r, float impactSpeed) {
+        if (Survival_OnLandingFor(r.survival, r.suitStats, impactSpeed, false, &r.skills, &r.lastSoftLanding)) RemoteXp(session, "soft_landing"); // (#3907)
+    }
     void RemoteSurvivalStep(Scene& world, Remote& r, const PlayerInput& in, float dt) {
         Survival_StepFor(world, dt, in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false, &r.skills); // (#337; #5539: his perks)
     }
@@ -429,7 +432,7 @@ namespace {
                     r.player.flyMode = false; r.player.flyAllowed = false;
                     r.player.update(world, in, SimDt());
                     r.player.flyAllowed = flyAllowed;
-                    if (r.player.landingSpeed > 0.0f) RemoteLanding(r, r.player.landingSpeed);
+                    if (r.player.landingSpeed > 0.0f) RemoteLanding(session, r, r.player.landingSpeed);
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
                 RemoteSurvivalStep(world, r, in, SimDt());
@@ -645,6 +648,7 @@ namespace {
                        r.player.flyMode ? "flying" : r.player.grounded ? "on the ground" : "in the air");
                 const auto before = AllAmounts(r.inventory);
                 if (Combat_OnDeathFor(r.inventory, nullptr, r.player, name, deathDrops, false)) ++gravesMade;
+                Skills_OnDeath(r.skills); r.skillsDirty = true; r.skillsSentAt = -1e9; // (#3907) as the local player's death
                 SendChangedItems(conn, r.inventory, before);
             } else if (!r.survival.dead) {
                 r.deathHandled = false;
@@ -4549,6 +4553,13 @@ bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as
     if (Planetoid* b = it->second.player.nearest) it->second.player.forward = b->dirToWorld(it->second.forwardLocal);
     return true;
 }
+bool Host_TestKill(uint32_t session) {
+    auto it = remotes.find(session);
+    if (it == remotes.end() || it->second.survival.dead) return false;
+    SurvivalState& s = it->second.survival;
+    s.health = 0.0f; s.dead = true; s.deathTime = SimTime(); s.deaths++;
+    return true;
+}
 bool Host_TestSetFood(uint32_t session, float food) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.survival.food = food; return true; }
 float Host_TestLanding(uint32_t session, float impactSpeed) {
     auto it = remotes.find(session);
@@ -4556,7 +4567,7 @@ float Host_TestLanding(uint32_t session, float impactSpeed) {
     SurvivalState& s = it->second.survival;
     const SurvivalState saved = s;
     s.health = 100.0f; s.dead = false; s.invulnerable = false;
-    RemoteLanding(it->second, impactSpeed);
+    RemoteLanding(session, it->second, impactSpeed);
     const float lost = 100.0f - s.health;
     s = saved;
     return lost;
