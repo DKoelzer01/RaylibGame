@@ -1906,6 +1906,28 @@ TEST(NetClientBelt, ATubeMaterialEditMakesATubeRunOnTheClientsPlot) {
     ASSERT_EQ(pl.belts.size(), 2u);
     EXPECT_EQ(pl.belts[1].kind, ConduitKind::Belt);
 }
+// (#1695) The server's filter edit lands on the client's run; one for a belt or an unknown run changes nothing.
+TEST(NetClientBelt, ATubeFilterEditSetsTheReplicasFilter) {
+    Plot pl;
+    MsgPlotEdit e;
+    e.op = NetPartOp::BeltAdd; e.belt.id = 7; e.belt.material = "tube";
+    e.belt.points = { 0, 0, 56, 40, 0, 56 };
+    ASSERT_TRUE(NetClient_ApplyBeltEdit(pl, e));
+    e.belt.id = 8; e.belt.material = "basic"; e.belt.points = { 0, 0, 40, 40, 0, 40 };
+    ASSERT_TRUE(NetClient_ApplyBeltEdit(pl, e));
+    MsgPlotEdit f;
+    f.op = NetPartOp::TubeFilter; f.belt.id = 7; f.belt.filter = { "stone", "sand" };
+    EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, f));
+    EXPECT_EQ(pl.belts[0].filter, f.belt.filter);
+    f.belt.id = 8;
+    EXPECT_FALSE(NetClient_ApplyBeltEdit(pl, f));
+    EXPECT_TRUE(pl.belts[1].filter.empty());
+    f.belt.id = 99;
+    EXPECT_FALSE(NetClient_ApplyBeltEdit(pl, f));
+    f.belt.id = 7; f.belt.filter.clear();
+    EXPECT_TRUE(NetClient_ApplyBeltEdit(pl, f));
+    EXPECT_TRUE(pl.belts[0].filter.empty());
+}
 
 TEST(NetClientHitFx, TheKnockLandsInPendingPush) {
     auto b = std::make_unique<Planetoid>("terra", DVec3{0,0,0}, Vector3{0,40,0}, 1.0f, 42u, 60000.0f);

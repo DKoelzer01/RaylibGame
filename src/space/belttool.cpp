@@ -281,7 +281,8 @@ bool TubeFilter_Check(const Plot& plot, int runId, const std::vector<std::string
     for (size_t i = 0; i < filter.size(); ++i)
         if (!itemDB.find(filter[i]) || IsWildcardItem(filter[i]) || std::find(filter.begin(), filter.begin() + (ptrdiff_t)i, filter[i]) != filter.begin() + (ptrdiff_t)i)
             return refuse(NetPartRefusal::Kind);
-    // The run's centreline, a point a cell: a long tube is set from anywhere along it.
+    // The run's centreline, a point a cell: a long tube is set from anywhere along it, but no point of it may be in another
+    // team's claim (the filter acts on the whole run).
     bool reached = false;
     for (size_t s = 0; s + 1 < it->points.size(); ++s) {
         const CInt3 a = it->points[s], b = it->points[s + 1];
@@ -289,10 +290,8 @@ bool TubeFilter_Check(const Plot& plot, int runId, const std::vector<std::string
         for (int t = 0;; t = std::min(t + 8, len)) {
             const float k = len ? (float)t / (float)len : 0.0f;
             const Vector3 at = plot.toBody({ (a.x + (b.x - a.x) * k) * kCellSize / 8.0f, (a.y + (b.y - a.y) * k) * kCellSize / 8.0f, (a.z + (b.z - a.z) * k) * kCellSize / 8.0f });
-            if (inReach(at)) {
-                if (claimed && claimed(at)) return refuse(NetPartRefusal::Claim);
-                reached = true;
-            }
+            if (claimed && claimed(at)) return refuse(NetPartRefusal::Claim);
+            reached = reached || inReach(at);
             if (t >= len) break;
         }
     }
@@ -907,6 +906,17 @@ TEST(TubeFilter, TheRequestIsChecked) {
     EXPECT_FALSE(TubeFilter_Check(plot, t, {}, never, nullptr, &why));
     EXPECT_EQ(why, NetPartRefusal::Reach);
     EXPECT_FALSE(TubeFilter_Check(plot, t, {}, near, near, &why));
+    EXPECT_EQ(why, NetPartRefusal::Claim);
+    // Claimed only at the far end, the player at the near one, outside the claim.
+    const float mid = plot.toBody({ 40 * kCellSize / 8.0f, 0.0f, 4 * kCellSize / 8.0f }).x;
+    const float nearX = plot.toBody({ 0.0f, 0.0f, 4 * kCellSize / 8.0f }).x;
+    const float farX = plot.toBody({ 80 * kCellSize / 8.0f, 0.0f, 4 * kCellSize / 8.0f }).x;
+    ASSERT_NE(nearX, farX);
+    const auto atNear = [&](Vector3 at) { return std::fabs(at.x - nearX) < std::fabs(at.x - mid); };
+    const auto atFar = [&](Vector3 at) { return std::fabs(at.x - farX) < 0.01f; };
+    EXPECT_TRUE(TubeFilter_Check(plot, t, {}, atNear, nullptr, &why));
+    why = NetPartRefusal::Count;
+    EXPECT_FALSE(TubeFilter_Check(plot, t, {}, atNear, atFar, &why));
     EXPECT_EQ(why, NetPartRefusal::Claim);
     int asked = 0; // only the far end in reach (the 11th point of a 10-cell run): still in reach
     EXPECT_TRUE(TubeFilter_Check(plot, t, {}, [&](Vector3) { return ++asked == 11; }, nullptr, &why));
