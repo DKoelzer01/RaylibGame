@@ -7,7 +7,8 @@
 // (#1020) Which of our own occlusion rays to cast this frame. A frame casts at least one, then stops at kMaxRays or once
 // kSeconds have been spent in them (no time limit with SetTimed(false): scenarios, which must not depend on the clock). A
 // ray is not interrupted, so one slow ray can overrun kSeconds. Voices with no answer yet (a new sound) go before any
-// refresh of an old answer, the longest waiting first in each kind. New sounds that fill every frame hold refreshes off.
+// refresh of an old answer, the longest waiting first in each kind. New sounds that fill every frame hold refreshes off, up to
+// a floor the mixer adds: an overdue refresh is cast as a frame starts (audio.cpp).
 class AudioRayBudget {
 public:
     static constexpr int kMaxRays = 8;

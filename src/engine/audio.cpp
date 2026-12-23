@@ -83,6 +83,7 @@ namespace {
     std::shared_ptr<const AudioScene> worldScene; // (#1293) the ground and parts around the listener (Audio_SetWorld)
     AudioAnchor worldAnchor;            // (#1020) the snapshot's origin on its body: the ground turns under a global point
     constexpr double kOcclusionPeriod = 0.25;   // s between a voice's rays,
+    constexpr double kOcclusionOverdue = 1.0;   // s a due refresh waits before it goes ahead of new sounds
     constexpr double kOcclusionMove = 2.0;      // or after the source or the listener moved this far (m, on the ground)
     constexpr float kOcclusionGlide = 10.0f;    // 1/s: no click when a wall gets in the way
     // (#1020) Our own occlusion, when Steam Audio does not simulate: this frame's rays.
@@ -616,6 +617,21 @@ namespace {
         occlusionBudget.Run(due, due + n, [&](int v) { CastOcclusionRay(v, src[v], now); });
     }
 
+    // (#1020) The floor under "new sounds first": the refresh that has waited longest, if more than kOcclusionOverdue,
+    // is cast as a budget frame starts, before any sound played in it. One a frame.
+    void CastOverdueOcclusionRay(double now) {
+        int oldest = -1;
+        DVec3 src, at;
+        for (int v = 0; v < AudioMixer::kVoices; ++v) {
+            const double t = vs[v].occTime;
+            if (t < 0.0 || now - t <= kOcclusionPeriod + kOcclusionOverdue || (oldest >= 0 && t >= vs[oldest].occTime)
+                || !mixer.voice(v).active || !VoiceUsesOwnRays(v, at)) continue;
+            oldest = v;
+            src = at;
+        }
+        if (oldest >= 0) occlusionBudget.TryCast([&] { CastOcclusionRay(oldest, src, now); });
+    }
+
     // (#1020) How occluded a voice is (0 free .. 1 behind something), gliding to its last ray's answer. A sound just
     // played casts its first ray here if the frame has room; else it starts at a guess and a later Audio_Update casts it.
     float VoiceOcclusion(int v, double now) {
@@ -695,6 +711,7 @@ namespace {
         // The next frame starts here: a sound played before the next update casts from a full budget, and that update's
         // refreshes get what is left.
         occlusionBudget.BeginFrame();
+        CastOverdueOcclusionRay(now);
     }
 
     void PlayOneShot(int sound, AudioBus bus, AudioPriority priority, float volume, float pitch, const DVec3* pos, const AudioAttenuation& att) {
@@ -1465,6 +1482,60 @@ TEST(AudioOcclusionVoice, ANewSoundAfterTheUpdateCastsItsOwnRay) {
     EXPECT_DOUBLE_EQ(vs[v].occTime, 101.01);
     EXPECT_FALSE(vs[v].occGuessed);
     for (int i = 0; i <= n; ++i) {
+        StopRingSource(i);
+        pcmSources[i].used = false;
+    }
+    worldScene.reset();
+    occlusionBudget.SetTimed(true);
+    occlusionBudget.BeginFrame();
+}
+
+// (#1020) New sounds that spend every frame's rays do not hold an old sound's refresh off for good.
+TEST(AudioOcclusionVoice, AnOverdueRefreshGoesAheadOfAFloodOfNewSounds) {
+    listener = AudioListener{};
+    worldScene = std::make_shared<AudioScene>();
+    worldAnchor = {};
+    for (OccMemory& m : occMemory) m = {};
+    occlusionBudget.SetTimed(false);
+    occlusionBudget.BeginFrame();
+    constexpr int kOld = 2, kNew = AudioRayBudget::kMaxRays;
+    constexpr double dt = 0.0625, floorAge = kOcclusionPeriod + kOcclusionOverdue;
+    const DVec3 at{ 10, 0, 0 };
+    int old[kOld];
+    double last[kOld];
+    for (int i = 0; i < kOld; ++i) {
+        old[i] = BeginRingVoice(0.0, i, AudioBus::Effects, AudioPriority::Normal, &at, {});
+        ASSERT_GT(old[i], -1);
+        CastOcclusionRay(old[i], at, 100.0);
+        last[i] = 100.0;
+    }
+    occlusionBudget.BeginFrame();
+    int refreshes = 0;
+    for (int frame = 1; frame <= 64; ++frame) {
+        const double now = 100.0 + frame * dt;
+        for (int i = kOld; i < kOld + kNew; ++i) {
+            const int v = BeginRingVoice(0.0, i, AudioBus::Effects, AudioPriority::Normal, &at, {});
+            ASSERT_GT(v, -1);
+            VoiceOcclusion(v, now);
+        }
+        UpdateVoices(now);
+        int cast = 0;
+        for (int i = 0; i < kOld; ++i) {
+            EXPECT_LE(now - last[i], floorAge + kOld * dt) << "voice " << i;
+            if (vs[old[i]].occTime == last[i]) continue;
+            EXPECT_GT(now - last[i], floorAge); // the new sounds left it no other ray
+            last[i] = vs[old[i]].occTime;
+            ++cast;
+        }
+        EXPECT_LE(cast, 1) << "frame " << frame;
+        refreshes += cast;
+        for (int i = kOld; i < kOld + kNew; ++i) {
+            StopRingSource(i);
+            pcmSources[i].used = false;
+        }
+    }
+    EXPECT_GE(refreshes, 2 * kOld);
+    for (int i = 0; i < kOld; ++i) {
         StopRingSource(i);
         pcmSources[i].used = false;
     }
