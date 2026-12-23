@@ -102,6 +102,7 @@ bool Host_BlocksWith(uint64_t heldBits, const std::string& heldItem);
 struct MsgSpellFx;
 void Host_SpellFx(uint64_t caster, const MsgSpellFx& m);
 void Host_CaveGasBlast(uint64_t body, uint32_t pocketId, const Vector3& centre, float radius); // (#3907) a methane blast to the joined players on that body within 150 m
+void Host_ChargeFx(uint64_t body, uint8_t kind, const Vector3& centre, float radius, uint16_t fuseTenths); // (#4235) a charge's event to the joined players on that body within 150 m
 int Host_CastRequests();     // (#2597 tests) CastRequests that reached the spell host (past NetGuard)
 int Host_CastsRefused();     // (#2597 tests) of those, refused at the request (Busy, an empty slot...)
 int Host_CastResultsSent();  // (#2597 tests) CastResult messages sent
