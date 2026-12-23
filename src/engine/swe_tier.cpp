@@ -1088,6 +1088,7 @@ void Hybrid::addBox(Box&& nb) {
     nb.s = std::make_unique<Coupled>(g, *nb.c, nb.r.x0, nb.r.y0);
     nb.s->autoPorts(true, false);
     nb.s->setJobs(jobs);
+    nb.c->refreshSupport();                  // a snapshot of this tick must not take a lake for falling water
     boxes.push_back(std::move(nb));
 }
 

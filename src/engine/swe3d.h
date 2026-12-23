@@ -212,6 +212,9 @@ public:
     int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9);
     int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
+    // supported and headUm of the water as it stands, for a reader before the box's first substep (which computes them again:
+    // no state changes). Until one of the two ran, every cell reads as unsupported
+    void refreshSupport() { for (int j = 0; j < cfg.ny; ++j) passHeads(j); }
 
     // ---- Ports (the seam; normally set up by Coupled) ----
     int addExternal();
