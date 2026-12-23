@@ -11371,7 +11371,9 @@ int main(int argc, char** argv)
                                 if (Planetoid* sb = Planetoid::findNet((NetId)savedBody)) b = sb;
                             loadBodyId = b ? b->id : 0;
                             if (b) {
-                                loadLocal = savedBody && b->netId == (NetId)savedBody ? savedLocal : b->toLocalD(player.position);
+                                // (#797) the anchor first: a joiner's clock can snap after it took the server's state, turning the body under `position`
+                                if (savedBody && b->netId == (NetId)savedBody) loadLocal = savedLocal;
+                                else if (!player.anchoredLocal(*b, loadLocal)) loadLocal = b->toLocalD(player.position);
                                 loadForward = b->dirToLocal(player.forward); loadUp = b->dirToLocal(player.up);
                             }
                         }
@@ -11639,6 +11641,8 @@ int main(int argc, char** argv)
                         player.spawnOn(world, *b, b->dirToWorld(Vector3Normalize(gJoin.own.local.toFloat())));
                         player.applyNetState(world, NetClient_FromMsg(gJoin.own));
                         gJoinSynced = true;
+                        // Test (#797): RAYLIBGAME_JOIN_CLOCK_JUMP=S snaps the world clock S seconds right here, as a late pong does.
+                        if (const char* j = getenv("RAYLIBGAME_JOIN_CLOCK_JUMP")) { WorldTime_Follow(WorldTime() + atof(j)); printf("join: test hook: world clock moved %s s\n", j); }
                         printf("join: the player starts at the server's state (session %u)\n", gJoin.welcome.session);
                         if (!gJoin.welcome.motd.empty()) { GameUI_Toast(gJoin.welcome.motd.c_str()); printf("join: motd: %s\n", gJoin.welcome.motd.c_str()); } // (#326)
                     }
