@@ -99,7 +99,7 @@ namespace {
         int taaHistW = 0, taaHistH = 0; // (#4268 B4)
     } S;
     HotShader taaShader{ "resources/post/taa.vs", "resources/post/taa.fs" }; // hot-reloaded like the world shaders
-    constexpr GLuint kExposureBinding = 5;
+    constexpr GLuint kExposureBinding = 5; // SSBO binding, left bound after the frame (#3043; no other user today)
 
     // A fullscreen triangle sampling the resolved scene. Drawing (not blitting) to the window works whatever
     // its format and sample count: a multisampled blit needs identical formats and sample counts on both
@@ -718,7 +718,16 @@ void main() {
     unsigned LinkRaster(const char* vsSrc, const char* fsSrc) {
         const StartPhases::Timed timed("shaders-raster-cold", "raster compiles");
         const unsigned v = rlCompileShader(vsSrc, RL_VERTEX_SHADER), f = rlCompileShader(fsSrc, RL_FRAGMENT_SHADER);
-        return (v && f) ? rlLoadShaderProgram(v, f) : 0;
+        const unsigned p = (v && f) ? rlLoadShaderProgram(v, f) : 0;
+        glDeleteShader(v); glDeleteShader(f); // (#3043) raylib leaves them; each goes with its program
+        return p;
+    }
+
+    unsigned LinkCompute(const char* src) {
+        const unsigned cs = rlCompileShader(src, RL_COMPUTE_SHADER);
+        const unsigned p = cs ? rlLoadComputeShaderProgram(cs) : 0;
+        glDeleteShader(cs); // (#3043)
+        return p;
     }
 
     bool Init() {
@@ -747,13 +756,11 @@ void main() {
         S.knee = std::clamp(envF("RAYLIBGAME_TONEMAP_KNEE", S.knee), 0.1f, 0.99f);
         if (S.hdr) {
             S.prog = LinkRaster(kVs, kFsHdr);
-            const unsigned cs = rlCompileShader(kCsExposure, RL_COMPUTE_SHADER);
-            S.expProg = cs ? rlLoadComputeShaderProgram(cs) : 0;
+            S.expProg = LinkCompute(kCsExposure);
             if (!S.prog || !S.expProg) {
                 LOG_WARN("SceneTarget", "HDR shaders failed: RGBA8 target\n");
                 if (S.prog) rlUnloadShaderProgram(S.prog);
                 if (S.expProg) rlUnloadShaderProgram(S.expProg);
-                if (S.hizProg) rlUnloadShaderProgram(S.hizProg);
                 S.prog = S.expProg = 0;
                 S.hdr = false;
             } else {
@@ -796,8 +803,7 @@ void main() {
         { GLint maxS = 0; glGetIntegerv(GL_MAX_SAMPLES, &maxS); S.samples = std::clamp(S.samples, 0, std::max(1, (int)maxS)); }
     if (S.taaMode) S.samples = 0; // (#3430) TAA: one sample per pixel
         if (S.hiz) { // #134
-            const unsigned hcs = rlCompileShader(kCsHiZ, RL_COMPUTE_SHADER);
-            S.hizProg = hcs ? rlLoadComputeShaderProgram(hcs) : 0;
+            S.hizProg = LinkCompute(kCsHiZ);
             if (!S.hizProg) { LOG_WARN("SceneTarget", "Hi-Z shader failed: no occlusion culling\n"); S.hiz = false; }
         }
         S.outW = GetRenderWidth(); S.outH = GetRenderHeight();
