@@ -75,14 +75,40 @@ namespace {
 
 namespace { constexpr int kSounding = 3; int soundEm[kSounding] = { -1, -1, -1 }; } // (#1242) the falls' sound emitters
 
-// (#5756) The S0 spot's falls: strands built from its snapshot, drawn unlit. RAYLIBGAME_FALLS_DRAW=1, off by default.
+// The falls' shader with this frame's light, fog and clock, for the sheets and S0's strands. False: not loaded.
 namespace {
-    constexpr int kS0MaxStrands = 1024; // the mesh's fixed capacity; drops past it are not drawn
-    constexpr int kS0Verts = kS0MaxStrands * fallstrands::kRows * 6;
-    Mesh s0Mesh{};
-    Material s0Material{};
-    int s0VertexCount = 0;
-    const s0spot::Spot* s0Spot = nullptr; // whose tick the mesh holds
+    bool BindFallShader(Scene& world) {
+        if (shader.reloadIfChanged(!shaderReady) || !shaderReady) {
+            shaderReady = shader.shader.id > 0;
+            locTime = GetShaderLocation(shader.shader, "time");
+            locSun = GetShaderLocation(shader.shader, "sunDir");
+            locAmbient = GetShaderLocation(shader.shader, "ambient");
+            locFog = GetShaderLocation(shader.shader, "fogColor");
+            locFogDensity = GetShaderLocation(shader.shader, "fogDensity");
+            locView = GetShaderLocation(shader.shader, "viewPos");
+            locFogShell = GetShaderLocation(shader.shader, "fogShell");
+        }
+        if (!shaderReady) return false;
+        const float t = WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
+        SetShaderValue(shader.shader, locTime, &t, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(shader.shader, locSun, &world.frameSun, SHADER_UNIFORM_VEC3);
+        SetShaderValue(shader.shader, locAmbient, &world.frameAmbient, SHADER_UNIFORM_VEC3);
+        SetShaderValue(shader.shader, locFog, &world.frameFog, SHADER_UNIFORM_VEC3);
+        SetShaderValue(shader.shader, locFogDensity, &world.frameFogDensity, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(shader.shader, locView, &world.camera.position, SHADER_UNIFORM_VEC3);
+        SetShaderValue(shader.shader, locFogShell, &world.frameFogShell, SHADER_UNIFORM_VEC4);
+        if (world.frameSkyHaze) world.frameSkyHaze(shader.shader);
+        return true;
+    }
+}
+
+// (#5756) The S0 spot's falls: strands built from its snapshot, drawn by the falls' shader as an opaque core that writes
+// depth. RAYLIBGAME_FALLS_DRAW=1, off by default.
+namespace {
+    constexpr float kS0NoiseM = 5.0f; // m of lip per unit of the shader's across coordinate: streaks run on over the faces
+    struct S0Vertex { DVec3 pos; Vector3 out; float along, fallen, frac; }; // pos, out (the face's direction): body-local
+    std::vector<S0Vertex> s0Verts;        // triangles
+    const s0spot::Spot* s0Spot = nullptr; // whose tick s0Verts holds
     int64_t s0Tick = -1;
     int s0Logged[3] = { -1, -1, -1 };     // drops, strands, triangles last logged
 
@@ -90,8 +116,7 @@ namespace {
         const s0snap::Snapshot& snap = spot.snapshot();
         const s0spot::Inputs& in = spot.inputs();
         const std::vector<fallstrands::Strand> strands = fallstrands::Build(snap);
-        const int count = std::min((int)strands.size(), kS0MaxStrands);
-        // Box metres to body-local, relative to the box floor's centre (s0spot::Spot::At's inverse).
+        // Box metres to body-local (s0spot::Spot::At's inverse).
         auto local = [&](const fallstrands::Vertex& v) {
             const double x = ((double)v.x - 0.5 * snap.nx * snap.cellM) / in.radius;
             const double y = ((double)v.y - 0.5 * snap.ny * snap.cellM) / in.radius;
@@ -99,24 +124,22 @@ namespace {
             const double dy = in.up.y + in.east.y * x + in.north.y * y;
             const double dz = in.up.z + in.east.z * x + in.north.z * y;
             const double k = ((double)in.floorRadius + v.z) / std::sqrt(dx * dx + dy * dy + dz * dz);
-            return Vector3{ (float)(dx * k - (double)in.up.x * in.floorRadius), (float)(dy * k - (double)in.up.y * in.floorRadius),
-                            (float)(dz * k - (double)in.up.z * in.floorRadius) };
+            return DVec3(dx, dy, dz) * k;
         };
-        int n = 0;
-        for (int s = 0; s < count; ++s)
+        s0Verts.clear();
+        for (const fallstrands::Strand& st : strands) {
+            const bool alongY = st.face == s0snap::kWest || st.face == s0snap::kEast;
+            const Vector3 out = Vector3Scale(alongY ? in.east : in.north, st.face == s0snap::kEast || st.face == s0snap::kNorth ? 1.0f : -1.0f);
             for (int r = 0; r < fallstrands::kRows; ++r) {
                 const int quad[6] = { 2 * r, 2 * r + 1, 2 * r + 3, 2 * r, 2 * r + 3, 2 * r + 2 };
                 for (int k : quad) {
-                    const Vector3 p = local(strands[s].v[k]);
-                    s0Mesh.vertices[3 * n] = p.x;
-                    s0Mesh.vertices[3 * n + 1] = p.y;
-                    s0Mesh.vertices[3 * n + 2] = p.z;
-                    ++n;
+                    const fallstrands::Vertex& v = st.v[k];
+                    s0Verts.push_back({ local(v), out, alongY ? v.y : v.x, std::max(0.0f, st.v[k % 2].z - v.z),
+                                        (float)(k / 2) / fallstrands::kRows });
                 }
             }
-        s0VertexCount = n;
-        if (n) UpdateMeshBuffer(s0Mesh, 0, s0Mesh.vertices, n * 3 * (int)sizeof(float), 0);
-        const int now[3] = { (int)snap.drop.size(), count, n / 3 };
+        }
+        const int now[3] = { (int)snap.drop.size(), (int)strands.size(), (int)s0Verts.size() / 3 };
         if (now[0] != s0Logged[0] || now[1] != s0Logged[1] || now[2] != s0Logged[2]) {
             std::copy(now, now + 3, s0Logged);
             printf("s0falls: tick %lld, drops %d, strands %d, triangles %d\n", (long long)snap.tick, now[0], now[1], now[2]);
@@ -130,46 +153,32 @@ namespace {
         Planetoid* p = StartBody(world);
         const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
         if (!spot || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) return;
-        if (!s0Mesh.vaoId) {
-            s0Mesh.vertexCount = kS0Verts;
-            s0Mesh.triangleCount = kS0Verts / 3;
-            s0Mesh.vertices = (float*)MemAlloc(kS0Verts * 3 * sizeof(float));
-            s0Mesh.colors = (unsigned char*)MemAlloc(kS0Verts * 4);
-            for (int v = 0; v < kS0Verts; ++v) {
-                const unsigned char white[4] = { 225, 238, 248, 255 };
-                std::copy(white, white + 4, s0Mesh.colors + 4 * v);
-            }
-            UploadMesh(&s0Mesh, true);
-            s0Material = LoadMaterialDefault(); // unlit
-        }
         if (spot != s0Spot || spot->snapshot().tick != s0Tick) {
             s0Spot = spot;
             s0Tick = spot->snapshot().tick;
             RebuildS0Falls(*spot);
         }
-        if (!s0VertexCount) return;
-        // Body-local offsets from the anchor to render space: the body's turn and scale, from where it puts three axes.
-        const s0spot::Inputs& in = spot->inputs();
-        const DVec3 anchor = DVec3(in.up) * (double)in.floorRadius;
-        const DVec3 origin = p->toWorldD(anchor) - world.renderOrigin;
-        auto axis = [&](Vector3 a) { return (p->toWorldD(anchor + DVec3(a)) - world.renderOrigin - origin).toFloat(); };
-        const Vector3 x = axis({ 1, 0, 0 }), y = axis({ 0, 1, 0 }), z = axis({ 0, 0, 1 }), o = origin.toFloat();
-        Matrix m = MatrixIdentity();
-        m.m0 = x.x; m.m1 = x.y; m.m2 = x.z;
-        m.m4 = y.x; m.m5 = y.y; m.m6 = y.z;
-        m.m8 = z.x; m.m9 = z.y; m.m10 = z.z;
-        m.m12 = o.x; m.m13 = o.y; m.m14 = o.z;
-        s0Mesh.vertexCount = s0VertexCount;
-        s0Mesh.triangleCount = s0VertexCount / 3;
+        if (s0Verts.empty() || !BindFallShader(world)) return;
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
-        DrawMesh(s0Mesh, s0Material, m);
+        BeginShaderMode(shader.shader);
+        rlBegin(RL_TRIANGLES);
+        for (const S0Vertex& v : s0Verts) {
+            const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat(), n = p->dirToWorld(v.out);
+            // r: the fraction fallen; g: opaque; b: animated; a = 128: a strand (waterfall.fs)
+            rlColor4ub((unsigned char)(255.0f * v.frac), 255, 255, 128);
+            rlNormal3f(n.x, n.y, n.z);
+            rlTexCoord2f(v.along / kS0NoiseM, v.fallen);
+            rlVertex3f(q.x, q.y, q.z);
+        }
+        rlEnd();
+        EndShaderMode();
         rlEnableBackfaceCulling();
     }
 }
 
 void Waterfalls_Reset() {
-    s0Spot = nullptr; s0Tick = -1; s0VertexCount = 0; std::fill(s0Logged, s0Logged + 3, -1);
+    s0Spot = nullptr; s0Tick = -1; s0Verts.clear(); std::fill(s0Logged, s0Logged + 3, -1);
     cachedNet = nullptr; falls.clear(); near.clear(); nearDist.clear(); drawnLast = 0;
     for (int& e : soundEm) { Audio_EmitterDestroy(e); e = -1; }
 }
@@ -270,26 +279,7 @@ void Waterfalls_Draw3D(Scene& world) {
     if (!pf || pf->rivers() != cachedNet) return;
     const DevRiver* dev = pf->devRiver(); // dev river patch: its falls' sheets, split by the lip's crest
     if (near.empty() && !dev) return;
-    if (shader.reloadIfChanged(!shaderReady) || !shaderReady) {
-        shaderReady = shader.shader.id > 0;
-        locTime = GetShaderLocation(shader.shader, "time");
-        locSun = GetShaderLocation(shader.shader, "sunDir");
-        locAmbient = GetShaderLocation(shader.shader, "ambient");
-        locFog = GetShaderLocation(shader.shader, "fogColor");
-        locFogDensity = GetShaderLocation(shader.shader, "fogDensity");
-        locView = GetShaderLocation(shader.shader, "viewPos");
-        locFogShell = GetShaderLocation(shader.shader, "fogShell");
-    }
-    if (!shaderReady) return;
-    const float t = WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
-    SetShaderValue(shader.shader, locTime, &t, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(shader.shader, locSun, &world.frameSun, SHADER_UNIFORM_VEC3);
-    SetShaderValue(shader.shader, locAmbient, &world.frameAmbient, SHADER_UNIFORM_VEC3);
-    SetShaderValue(shader.shader, locFog, &world.frameFog, SHADER_UNIFORM_VEC3);
-    SetShaderValue(shader.shader, locFogDensity, &world.frameFogDensity, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(shader.shader, locView, &world.camera.position, SHADER_UNIFORM_VEC3);
-    SetShaderValue(shader.shader, locFogShell, &world.frameFogShell, SHADER_UNIFORM_VEC4);
-    if (world.frameSkyHaze) world.frameSkyHaze(shader.shader);
+    if (!BindFallShader(world)) return;
     rlDrawRenderBatchActive();
     rlDisableBackfaceCulling();
     rlDisableDepthMask(); // translucent: tested against the ground, writes no depth

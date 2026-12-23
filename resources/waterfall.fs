@@ -34,7 +34,7 @@ void main() {
     vec3 water = vec3(0.55, 0.70, 0.78), foam = vec3(0.93, 0.96, 0.98);
     vec3 col;
     float alpha;
-    if (fragColor.a > 0.5) {
+    if (fragColor.a > 0.25) { // the sheet (a = 1) and S0's strands (a = 0.5)
         // The sheet: streaks running down, faster the further the water has fallen (v grows ~ t^2).
         // The pattern rides on the time water takes to fall this far (thrown at v0, pulled by g), less the clock: a
         // feature then always moves down, faster as it falls. (Scrolling by fallen - time * speed(fallen) ran upwards
@@ -50,6 +50,7 @@ void main() {
         float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
         edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
         alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * smoothstep(0.0, 0.03, s + 0.03);
+        if (fragColor.a < 0.75) alpha = 1.0; // (#5756) a strand: opaque, no faded banks, so joined faces show no seam
     } else {
         // The foam where it lands: churning rings fading out from the middle.
         vec2 c = fragUV - 0.5;
