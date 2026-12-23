@@ -63,9 +63,10 @@ is right today and would be wrong then.
 # trader-dialog-v1 (#3216, #3210): the clause check on real replies
 
 `trader-dialog-v1.jsonl`: 20 conversations of 3 player lines (60 replies), game inputs only: `id`, `place`, `time`,
-`turns`. Stock is `resources/data/trader_stock.txt`. Prompt, history and grammar come from `Trader_BuildRequest`;
-`TEST(TraderDialog, Baseline)` runs each turn through the engine backend, the validator and the price check as the game
-does, except that the 4 s deadline is removed. Player lines are price-heavy on purpose (where the check acts), so the
+`turns`. Stock is `resources/data/trader_stock.txt`. Prompt and grammar come from `Trader_BuildRequest`;
+`TEST(TraderDialog, Baseline)` runs each turn through the engine backend, the validator and the price check as the
+trader panel does today: no history in the prompt (only the round advances) and no trade applied, so stock never
+changes. The one difference is that the 4 s deadline is removed. Player lines are price-heavy on purpose (where the check acts), so the
 rate is for this mix, not for all talk. In the sandbox, with a converted model in `models/`:
 
 ```

@@ -1743,7 +1743,7 @@ TEST(TraderEvalV2, CasesMatchGameRequest) {
 }
 
 // (#3216, lane 1410) The trader dialog baseline: resources/ai/evals/trader-dialog-v1.jsonl holds conversations as game
-// inputs only (place, time, player lines). Prompt, history and grammar come from Trader_BuildRequest.
+// inputs only (place, time, player lines). Prompt and grammar come from Trader_BuildRequest.
 struct TraderDialogCase { std::string id, place, time; std::vector<std::string> turns; };
 static std::vector<TraderDialogCase> TraderDialogCases() {
     std::vector<TraderDialogCase> out;
@@ -1790,9 +1790,10 @@ static std::string TraderDialogJson(const std::string& s) {
 }
 
 // The model run, only with RG_TRADER_DIALOG_OUT=<rows file> (and RAYLIBGAME_LLM_ENGINE_BACKEND=1, a .rbm in models/):
-// each conversation through the game's request, engine backend, validation, price check, history and trade. The one
-// difference is that the 4 s reply deadline is removed. Resumable: a turn already in the file is replayed from its raw
-// text, not generated again.
+// each conversation through the game's request, engine backend, validation and price check. As the trader panel sends
+// it: no history in the prompt (the round still advances) and no trade applied (the panel passes no wallet or items, so
+// stock never moves). The one difference is that the 4 s reply deadline is removed. Resumable: a turn already in the
+// file is replayed from its raw text, not generated again.
 TEST(TraderDialog, Baseline) {
     const char* path = std::getenv("RG_TRADER_DIALOG_OUT");
     if (!path || !*path) GTEST_SKIP() << "model run: set RG_TRADER_DIALOG_OUT";
@@ -1812,14 +1813,13 @@ TEST(TraderDialog, Baseline) {
     ASSERT_TRUE(Llm_WeightsPresent()) << "no .rbm in models/";
     Scene& world = UnitTest::FieldOnlyScene();
     for (const TraderDialogCase& c : TraderDialogCases()) {
-        TraderRecord trader = stock;
         Trader_Conversation conv;
         conv.time = c.time;
         conv.place = c.place;
-        int64_t copper = 10000;
-        std::map<std::string, int64_t> items;
         for (size_t turn = 0; turn < c.turns.size(); ++turn) {
-            LlmRequest request = Trader_BuildRequest(trader, c.turns[turn], conv.history, conv.round, conv.deal, &world, &conv);
+            conv.history.clear();  // as the panel (traderpanel.cpp, Send)
+            LlmRequest request = Trader_BuildRequest(stock, c.turns[turn], conv.history, conv.round, conv.deal, &world, &conv);
+            ASSERT_EQ(request.messages.size(), 1u);
             ASSERT_NE(request.persona.find("\nplace: " + c.place + "\ntime: " + c.time + "\n"), std::string::npos);
             request.deadlineSec = 0.0;
             const std::string sentTurn = request.messages.back().content;
@@ -1845,12 +1845,9 @@ TEST(TraderDialog, Baseline) {
                 ASSERT_TRUE(engineError.empty() || engineError == "generation did not finish") << engineError;
             }
             const TraderPriceStats before = Trader_PriceStats();
-            const TraderReply reply = Trader_ValidateReply(raw, trader, playerLine);
+            const TraderReply reply = Trader_ValidateReply(raw, stock, playerLine);
             const TraderPriceStats after = Trader_PriceStats();
-            if (!reply.usedFallback) {
-                Trader_Conversation_AddTurn(conv, sentTurn, reply.text);
-                Trader_ApplyTrade(trader, &copper, &items, reply.text);
-            }
+            if (!reply.usedFallback) Trader_Conversation_AddTurn(conv, sentTurn, reply.text);
             if (found != done.end()) continue;
             std::ofstream out(path, std::ios::app);
             const std::string row = "{\"id\":" + TraderDialogJson(c.id) + ",\"turn\":" + std::to_string(turn) +
