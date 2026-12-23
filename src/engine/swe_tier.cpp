@@ -865,7 +865,6 @@ void Hybrid::evaluate() {
 
 void Hybrid::rebuild(const std::vector<Rect>& n) {
     const int nx = g.nx(), ny = g.ny();
-    const int64_t cap = (int64_t)c3.cellMm * 1000;
     // boxes whose rectangle stays are kept as they are (cells, ports, port velocities); the others are torn down
     std::fill(waterT.begin(), waterT.end(), 1);   // (#4903) water moved between the grid and boxes: every tile
     std::vector<uint8_t> newKept(n.size(), 0);
@@ -902,20 +901,14 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
             for (int i = o.x0; i < o.x1; ++i) {
                 if (inNew(i, j)) continue;
                 const int ci = i - o.x0, cj = j - o.y0;
-                int64_t sum = 0, px = 0, py = 0;
-                for (int k = 0; k < old->nz(); ++k) {
-                    if (old->solid(ci, cj, k)) continue;
-                    const int64_t f = old->fillUm(ci, cj, k);
-                    if (f <= 0) continue;
-                    sum += f; px += old->momentum(ci, cj, k, 0); py += old->momentum(ci, cj, k, 1);
-                    old->exchangeTierUm(ci, cj, k, -f);
-                }
+                int64_t mom[2];
+                const int64_t sum = old->leaveColumnUm(ci, cj, mom);
                 g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf((size_t)j * nx + i), kBlockedBedUm));
                 g.exchangeSeamUm(i, j, sum);
                 const size_t q = (size_t)cj * (o.x1 - o.x0) + ci;
                 L.on[q] = 1;
-                L.u[q] = sum > 0 ? px / sum : 0;
-                L.v[q] = sum > 0 ? py / sum : 0;
+                L.u[q] = sum > 0 ? mom[0] / sum : 0;
+                L.v[q] = sum > 0 ? mom[1] / sum : 0;
             }
     }
     auto colU = [&](int i, int j, int axis) -> int64_t {   // E9 velocity of a column that is 2D after the rebuild
@@ -955,19 +948,8 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 const int ci = i - r.x0, cj = j - r.y0;
                 const int64_t h = g.depthUm(i, j);
                 const int64_t u = (int64_t)g.velXMmS(i, j) * 1000000, v = (int64_t)g.velYMmS(i, j) * 1000000;
-                int64_t rem = h;
-                int last = -1;
-                const int kb = kb2[(size_t)j * nx + i], kl = kl2[(size_t)j * nx + i];
-                for (int k = kb; k < kl && rem > 0; ++k) {        // the open run from the bed: up to the lid (or nz)
-                    const int64_t put = std::min(rem, cap);
-                    nc->exchangeTierUm(ci, cj, k, put);
-                    rem -= put;
-                    last = k;
-                }
-                if (rem > 0 && last >= 0) { nc->exchangeTierUm(ci, cj, last, rem); rem = 0; } // above a lid: overfill
-                if (last >= 0)
-                    for (int k = kb; k <= last; ++k) { nc->setVelE9(ci, cj, k, 0, u); nc->setVelE9(ci, cj, k, 1, v); }
-                g.exchangeSeamUm(i, j, -(h - rem));
+                // the open run from the bed: up to the lid (or nz); above a lid: overfill
+                g.exchangeSeamUm(i, j, -nc->enterColumnUm(ci, cj, kb2[(size_t)j * nx + i], kl2[(size_t)j * nx + i], h, u, v));
                 g.setBedUm(i, j, kBlockedBedUm);
                 g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
                 g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
