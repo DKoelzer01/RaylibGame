@@ -10,6 +10,7 @@
 #include "combat.h"
 #include "damage.h"
 #include "player.h"
+#include "survival.h"
 #include "world.h"
 #include "simclock.h"
 #include <raymath.h>
