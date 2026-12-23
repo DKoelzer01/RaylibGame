@@ -2089,16 +2089,17 @@ TEST(Rivers, SolvedFloorKeepsItsLimitAndNeverRunsUphill) {
 
 TEST(Rivers, SolvedFloorDoesNotPerchARiverOverItsLake) {
     // 0 mouth <- 1 <- 2 (held lake, 100 m) <- 3 <- 4 <- 5 <- 6: the river comes down 600 m in 100 m of course above the lake.
-    const float today[7] = { 0, 50, 100, 105, 110, 400, 700 };
+    const std::vector<float> today = { 0, 50, 100, 105, 110, 400, 700 };
     const int down[7] = { -1, 0, 1, 2, 3, 4, 5 };
     const std::vector<int> topo = { 6, 5, 4, 3, 2, 1, 0 };
     std::vector<riversolve::Node> nodes(7);
     for (int k = 0; k < 7; ++k) nodes[k] = { down[k], today[k], 50.0f, 1.0f, k == 2, k == 2 };
-    const std::vector<float> L = riversolve::Floor(topo, nodes, 100.0f);
+    // With today's levels as the target only the slope limit could move 3 and 4: it does not lift them, the step stays.
+    const std::vector<float> L = riversolve::Fit(topo, nodes, today, 100.0f);
     EXPECT_FLOAT_EQ(L[2], 100.0f);
-    for (int k : { 3, 4 }) EXPECT_LE(L[k], today[k]) << k; // the slope limit does not lift them: the step stays above
+    for (int k : { 3, 4 }) EXPECT_LE(L[k], today[k]) << k;
     for (int k = 1; k < 7; ++k) EXPECT_GE(L[k], L[down[k]]) << k;
-    // Beside the water the target does not lift a node either (without `shore` it may, up to the limit).
+    // A higher target may raise a node, but not one beside held water (`shore`).
     const std::vector<float> G = { 0, 50, 100, 180, 190, 400, 700 };
     EXPECT_GT(riversolve::Fit(topo, nodes, G, 100.0f)[3], today[3]);
     nodes[3].shore = true;
