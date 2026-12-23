@@ -241,12 +241,6 @@ bool Station_Pressurised(Planetoid& body, DVec3 worldPos) {
     return false;
 }
 
-bool Station_BreathableAt(DVec3 worldPos) {
-    for (const Station& s : stations)
-        if (Planetoid* b = Body(s.body); b && (worldPos - b->worldPos).length() < 1000.0 && Station_Pressurised(*b, worldPos)) return true; // 1 km: no plot reaches that far
-    return false;
-}
-
 DockPortCheck Station_DockPort(Planetoid& body, DVec3 ship, double range) {
     DockPortCheck out = DockPortCheck::NoPorts;
     if (!body.plots) return out;

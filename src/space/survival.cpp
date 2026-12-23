@@ -335,7 +335,8 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         else survival.vacuumTime = 0.0f;
         if ((local && Rocket_Boarded())) { survival.vacuumTime = 0.0f; survival.inVacuum = false; } // inside a pressurised hull, out of air
         // (#1275) In a sealed room of a station: air to breathe and no vacuum clock. A wall missing or destroyed makes it no room.
-        if (!survival.inGas && Station_BreathableAt(player.position + DVec3(player.up) * (double)player.eyeHeight)) {
+        if (player.nearest && Station_Is(*player.nearest) && !survival.inGas &&
+            Station_Pressurised(*player.nearest, player.position + DVec3(player.up) * (double)player.eyeHeight)) {
             survival.breathable = true;
             survival.inVacuum = false;
             survival.vacuumTime = 0.0f;
