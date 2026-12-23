@@ -12,10 +12,21 @@
 #include <string>
 
 namespace {
-struct St { uint64_t net = 0; double warnAt = -1.0, hitAt = -1.0, homeAt = -1.0, noiseAt = 0.0; float health0 = 100.0f; } S;
+struct St { uint64_t net = 0; double warnAt = -1.0, hitAt = -1.0, homeAt = -1.0, noiseAt = 0.0; float health0 = 100.0f; double lastHit = -1e9; float hit0 = 0.0f, fall0 = 0.0f, prev = 100.0f; } S;
 
 Vector3 FeetLocal(ScenarioCtx& c) { return c.body->toLocal((player.position - c.world.renderOrigin).toFloat()); }
 std::string MoodNow() { const int i = Animals_FindNet(S.net); return i < 0 ? "gone" : Animals_MoodName(i); }
+
+// (#3690 diagnostics) Who is round the player: each animal's species, distance, mood, and whether it is the test's lurker.
+std::string Around(ScenarioCtx& c) {
+    std::string out;
+    for (int i = 0; i < Animals_Count(); ++i) {
+        const float d = Vector3Distance(Animals_Position(i), FeetLocal(c));
+        if (d > 60.0f) continue;
+        out += "; " + Animals_SpeciesOf(i).first + (Animals_NetId(i) == S.net ? " (the lurker)" : "") + " " + std::to_string(d) + " m " + Animals_MoodName(i);
+    }
+    return out;
+}
 }
 
 SCENARIO("creatures/menace") {
@@ -69,12 +80,21 @@ SCENARIO("creatures/menace") {
             }
             if (c.t - S.noiseAt >= 0.5) { S.noiseAt = c.t; Noise_Emit(c.body->id, FeetLocal(c), NoiseTune::kHit, Animals_Clock(), kPlayerSource); }
             // (a bleed from the hits before the cap keeps ticking: cleared, so only a new hit counts)
-            if (MoodNow() == "withdraw") { S.homeAt = c.t; S.health0 = survival.health; survival.status = StatusState{}; }
+            if (MoodNow() == "withdraw") {
+                S.homeAt = c.t; S.health0 = S.prev = survival.health; survival.status = StatusState{};
+                S.lastHit = survival.lastHitAt; S.hit0 = survival.hitDamageTaken; S.fall0 = survival.fallDamageTaken;
+                c.note("withdraw starts" + Around(c));
+            }
             else c.waitingFor("the cap (mood " + MoodNow() + ")");
             return false;
         }
+        // (#3690 diagnostics) every new hit, and any other loss of more than a status tick
+        if (survival.lastHitAt != S.lastHit || S.prev - survival.health > 0.5f)
+            c.note(std::to_string(c.t - S.homeAt) + " s after withdraw: lost " + std::to_string(S.prev - survival.health) + " (" + survival.lastHarm + ")" + Around(c));
+        S.lastHit = survival.lastHitAt; S.prev = survival.health;
         if (c.t - S.homeAt < 5.0) return false;
         c.check("still withdrawing after 5 s", MoodNow() == "withdraw");
+        c.note("over the 5 s: hits " + std::to_string(survival.hitDamageTaken - S.hit0) + ", falls " + std::to_string(survival.fallDamageTaken - S.fall0));
         c.near("no hit while it leaves", S.health0 - survival.health, 0.0, 0.5);
         survival.health = 100.0f;
         return true;
