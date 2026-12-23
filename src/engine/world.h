@@ -259,6 +259,10 @@ int BackupsKept();
 std::string BackupDir();
 extern bool gSandboxWorld; // --sandbox (#662): the start planet is a flat test plane (set before world generation)
 class JobSystem;
+// A WorldJobs() job at this priority or above is background: WorldIdle() does not wait for it, and it starts after every
+// view build. Preload-ring builds (#296) queue at this plus their distance rank.
+constexpr float kBackgroundPriority = 1e7f;
+
 JobSystem& WorldJobs(); // the shared worker pool (chunk builds, foliage tiles)
 bool WorldJobs_Closed();   // the pool was shut down and is gone (#4978)
 void WorldJobs_ReopenForTests(); // unit tests only: lets WorldJobs() build a pool again after a shutdown

@@ -242,7 +242,7 @@ TEST(LoadBudgetScale, KeepsTheRingBudgetAfterTheRingCompletes) {
 // because the caller pulls its parts itself.
 TEST(JobSystem, PreloadFanOutWithThreeWorkers) {
     JobSystem js(3); // the worker count CpuThreads() 4 makes (the pool leaves one thread for main)
-    js.setBackgroundFrom(1e7f); // kBackgroundPriority in world.cpp: ring builds are background (#296)
+    js.setBackgroundFrom(1e7f); // kBackgroundPriority in world.h: ring builds are background (#296)
     constexpr int kRings = 6; // more ring builds in flight than workers
     constexpr int kParts = 8;
     std::atomic<int> partsDone{ 0 }, ringsDone{ 0 };
