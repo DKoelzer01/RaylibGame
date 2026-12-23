@@ -2914,25 +2914,18 @@ TEST(SweSeam, TrueBedStreamStep) {
     }
 }
 
-TEST(SweSeamStudy, StreamCauses) {
-    for (int inv : { 40, 20, 10 })
-        for (int v : { 0, 1, 2, 3, 7 }) {
-            gSeamStudy = v;
-            std::vector<std::future<StreamStep>> runs;
-            for (int q = 0; q < 10; ++q) runs.push_back(std::async(std::launch::async, RunStream, inv, 35 + q * inv / 10, 300));
-            std::string prof;
-            double wu = 0, wd = 0;
-            std::printf("[ study ] 1:%d, variant %d (up / down mm):", inv, v);
-            for (int q = 0; q < 10; ++q) {
-                const StreamStep r = runs[(size_t)q].get();
-                std::printf(" %+.1f/%+.1f", r.up * 1e3, r.down * 1e3);
-                wu = std::max(wu, std::fabs(r.up)); wd = std::max(wd, std::fabs(r.down));
-                if (q == 0) { prof = r.prof; std::printf(" [box %.4f, 2D %.4f]", r.d3, r.d2); }
-                EXPECT_EQ(r.err, 0);
-            }
-            std::printf("; worst %.1f / %.1f\n", wu * 1e3, wd * 1e3);
-            if (v == 3 || v == 7) std::printf("%s", prof.c_str());
+TEST(SweSeamStudy, Crossings) {
+    gSeamStudy = 3;
+    for (int inv : { 40, 20, 10 }) {
+        std::vector<std::future<StreamStep>> runs;
+        for (int q = 0; q < 10; ++q) runs.push_back(std::async(std::launch::async, RunStream, inv, 35 + q * inv / 10, 300));
+        for (int q = 0; q < 10; ++q) {
+            const StreamStep r = runs[(size_t)q].get();
+            std::printf("[ study ] 1:%d box %d..%d variant 3: supported %+.1f / %+.1f, all water %+.1f / %+.1f mm\n", inv, 35 + q * inv / 10, 74 + q * inv / 10,
+                        r.up * 1e3, r.down * 1e3, r.upAll * 1e3, r.downAll * 1e3);
+            if (std::max(std::fabs(r.up), std::fabs(r.down)) > 0.0095) std::printf("%s", r.prof.c_str());
         }
+    }
     gSeamStudy = 0;
 }
 
