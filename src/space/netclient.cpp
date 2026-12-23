@@ -1002,7 +1002,7 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
             if (c.lastError > kReconcileError && !follow) {
                 ++c.corrections;
                 const double now = GetTime();
-                if (now >= c.respawnGraceUntil) { // (#3701) correction after correction: stop predicting for a while
+                if (now >= c.respawnGraceUntil && !self.flyMode) { // (#3701) correction after correction: stop predicting for a while (not counted in flight)
                     if (now - c.fixWindowStart > kFallbackWindow) { c.fixWindowStart = now; c.fixWindow = 0; }
                     if (++c.fixWindow >= kFallbackCorrections) {
                         c.followUntil = now + kFallbackHold; c.fixWindow = 0; ++c.fallbacks;
@@ -1025,7 +1025,9 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
                         continue;
                     }
                     Planetoid* ref = self.nearest ? self.nearest : body;
-                    self.forward = ref->dirToWorld({ h.fx, h.fy, h.fz });
+                    Planetoid* from = Planetoid::findNet(h.body); // (#3701) the body the view was recorded against
+                    self.forward = (from ? from : ref)->dirToWorld({ h.fx, h.fy, h.fz });
+                    if (from && from != ref) { const Vector3 f = ref->dirToLocal(self.forward); h.fx = f.x; h.fy = f.y; h.fz = f.z; } // (h.body becomes ref below)
                     RenderOriginScope frame(world, self.position);
                     self.update(world, h.in, SimDt());
                     h.body = ref->netId; h.local = ref->toLocalD(self.position);
@@ -1039,8 +1041,9 @@ void NetClient_Step(NetClient& c, Scene& world, Player& self, const PlayerInput&
     NetPredicted step;
     step.tick = ++c.tick; step.in = in;
     if (body) { const Vector3 f = body->dirToLocal(self.forward); step.fx = f.x; step.fy = f.y; step.fz = f.z; }
-    if (follow && !exitPose) {
-        if (c.states > 0 && c.own.ackInput >= c.exitTick) NetClient_Follow(c, world, self);
+    // (Until the host has applied the exit step its states are still the seat's: predict, so the player moves with the body.)
+    if (follow && !exitPose && c.states > 0 && c.own.ackInput >= c.exitTick) {
+        NetClient_Follow(c, world, self);
     } else {
         RenderOriginScope frame(world, self.position);
         self.update(world, in, SimDt());
