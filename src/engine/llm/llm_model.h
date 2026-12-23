@@ -101,5 +101,13 @@ bool Llm_ConvKvFits(const LlmModel& m, size_t promptSize, uint32_t prefixLen, ui
 // the last call's, or when the shared start is shorter than the prefix. prefilled (may be null) receives the number of
 // prompt tokens this call set out to feed. A call refused for its arguments leaves conv untouched.
 bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, ConvKv* conv, uint64_t weightsHash, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const LlmGrammar& g, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, LlmPool* pool = nullptr, const LlmAdapter* ad = nullptr, std::shared_ptr<const LlmKvPrefix> prefix = nullptr, const std::function<void(uint32_t)>* onToken = nullptr, const std::atomic<bool>* cancel = nullptr, size_t* prefilled = nullptr);
+// Feeds the known start of a coming prompt into conv, so that the Llm_GenerateMasked call above has only the rest to
+// feed. known is the start of that prompt's WHOLE token list (with a prefix, at least the prefix's prefix->len tokens);
+// model, weightsHash, adapter, path and prefix must be that call's. Rows conv already holds for known are kept, and it
+// is not shortened when it already holds all of them. The rest goes in chunks of kLlmConvKvChunk tokens: on cancel the
+// call returns false and conv keeps the whole chunks fed so far. onChunk (may be null) runs after every chunk;
+// prefilled (may be null) receives the number of tokens actually fed. False also for a refused argument (conv untouched).
+inline constexpr size_t kLlmConvKvChunk = 16;
+bool Llm_ConvKvPrefill(const LlmModel& m, LlmPath path, ConvKv* conv, uint64_t weightsHash, const std::vector<int32_t>& known, LlmPool* pool = nullptr, const LlmAdapter* ad = nullptr, std::shared_ptr<const LlmKvPrefix> prefix = nullptr, const std::atomic<bool>* cancel = nullptr, size_t* prefilled = nullptr, const std::function<void()>* onChunk = nullptr);
 // Same contract as Llm_GenerateMasked; mask from the lazy DFA; when the DFA hits its state cap the rest of the run uses the NFA path from the current state's set; *fellBack (may be null) reports it; a GDfa already initialised for g is reused warm.
 bool Llm_GenerateMaskedDfa(const LlmModel& m, LlmPath path, const std::vector<int32_t>& prompt, uint32_t maxNew, const LlmTokenizer& tok, const GTrie& trie, const GFlatTrie& flat, const LlmGrammar& g, GDfa* dfa, LlmSampler* sampler, std::vector<int32_t>* out, bool* finished, std::vector<double>* maskMs, bool* fellBack);
