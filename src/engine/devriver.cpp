@@ -152,7 +152,7 @@ bool DevRiver::finish() {
         f.centre = Vector3Normalize(Vector3Add(a, b));
         const Vector3 chord = Vector3Subtract(b, a);
         f.right = Vector3Normalize(Vector3Subtract(chord, Vector3Scale(f.centre, Vector3DotProduct(chord, f.centre))));
-        f.down = Vector3Normalize(Vector3CrossProduct(f.centre, f.right));
+        f.down = Vector3Normalize(Vector3CrossProduct(f.right, f.centre)); // lat/lon: across x up is downstream (as waterfalls.cpp)
         float lowest = 0.0f;
         for (LipPoint& p : f.lip) { Local(f, R, p.dir, p.u, p.s); lowest = std::min(lowest, p.crest); }
         std::stable_sort(f.lip.begin(), f.lip.end(), [](const LipPoint& x, const LipPoint& y) { return x.u < y.u; });
