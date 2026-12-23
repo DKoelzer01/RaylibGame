@@ -152,6 +152,7 @@ struct Config3 {
                                  // Courant number of about 0.447 on it (5-8 m deep, 20 x 12 columns), under cflPermille.
                                  // At or above cflPermille: no effect (the CFL as before)
     int maxSubstepUs = 25000;    // longest substep, microseconds
+    bool skipDryLayers = true;   // (#5813) compute only the layers with water in or beside them (exact: the same state)
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
     bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled);
                                  // off: it arrives at rest (an A/B)
@@ -205,6 +206,8 @@ public:
     // are not copied. setLedger: a box rebuilt from nothing takes the ledger its predecessor left.
     void exchangeTierUm(int i, int j, int k, int64_t deltaUm);
     void adoptState(const Cells& o, int di, int dj);
+    // (#4176, swe_carry.cpp) the velocity and the remainder of every port that o has on the same face of the same cell
+    void adoptPorts(const Cells& o, int di, int dj);
     // One column of the switch (exchangeTierUm per cell). enter: depthUm of water at velocity (u, v) into the open run of
     // layers [k0, k1) from its floor up, each cell to what it holds, what is left over the run into its last cell; returns
     // what went in (0: an empty run). leave: takes all the column's water, returns it with its horizontal momentum. A
@@ -287,6 +290,9 @@ public:
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;
     int awakeRows() const;            // rows of cells that changed in the last substep (0: the box is at rest)
+    // (#5813) the cells a substep computes while every row moves: per row, its lowest open layer to two above the water
+    int64_t activeCells() const;
+    int topK(int j) const { return rowTop[j]; }       // no cell of row j at or over this layer holds water
     int processedRows() const { return (int)proc.size(); } // rows the last substep computed
 
 private:
@@ -318,6 +324,7 @@ private:
     };
     struct External {
         int64_t head = 0, bed = 0, avail = 0, give = 0, net = 0, out = 0, total = 0, mOut[2] = { 0, 0 }, vel[2] = { 0, 0 };
+        bool down = false;     // a Down port reads it
         bool part = false;     // (#5334) its bed is not at a layer's edge
         std::vector<int> rows; // rows of its ports (woken when it changes)
     };
@@ -358,6 +365,13 @@ private:
     // is idle at any length up to d; a longer substep computes it again (rowIdleDtUs).
     std::vector<uint8_t> rowAwake;
     std::vector<int64_t> rowIdleDtUs;
+    // (#5813) see setBand. rowTopN: passCells' new tops (scratch: the rows run on the pool)
+    std::vector<int> rowTop, rowTopN, rowHi, rowLo, bandLo, bandHi;
+    std::vector<uint8_t> rowAll;
+    std::vector<std::vector<int>> rowExts;   // per row: the externals of its ports
+    void setBand(int j);
+    int wetHi(int j) const;
+    int lowestOpen(int j) const;
     std::vector<int> proc;                   // rows to compute this substep, ascending
     void wakeRow(int j) { rowAwake[j] = 1; dirtyRow(j); } // serial callers only (edits, port totals, sources)
     // (#4908) the hash caches: rowHash is valid for every row not in dirtyRows, hashMemo (the fold) while hashOk.
@@ -382,6 +396,8 @@ private:
 class Coupled {
 public:
     Coupled(Grid& g2, Cells& c3, int ox, int oy);
+    // (#4176, swe_carry.cpp) o's box with its ports as they are, over another grid: o's column (i, j) is g2's (i - x0, j - y0)
+    Coupled(Grid& g2, Cells& c3, const Coupled& o, int x0, int y0);
     // Lateral ports: every open box cell on a side face of the box, joined to the 2D column outside it (when that
     // column is in the grid). Down ports: every open cell of layer 0, joined to the 2D column under it.
     void autoPorts(bool lateral, bool down);

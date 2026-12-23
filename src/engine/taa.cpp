@@ -140,6 +140,8 @@ float MotionFactor(const Matrix& m) {
     return (float)(1.0 + 1.5 * (1.0 - std::max(s, a))); // 2.5 still .. 1 moving
 }
 
+bool Disoccluded(float expected, float farthestPrev) { return farthestPrev * 0.98f > expected; }
+
 } // namespace Taa
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -379,6 +381,22 @@ TEST(Taa, ReprojectNdcMatchesTheFullClipProductAndHandlesTheSky) {
     // A pixel straight behind the previous camera has no lookup.
     float px = 0, py = 0;
     EXPECT_FALSE(ReprojectNdc(Reprojection(Yawed(0, 0, 0, 0), Yawed(0, 0, 0, 180.0)), 0.0f, 0.0f, 0.5f, px, py));
+}
+
+// (#4829) The z row of the reprojection gives the previous frame's depth, and the test rejects only a nearer history.
+TEST(Taa, DisocclusionRejectsOnlyANearerHistory) {
+    const Pose prev = Yawed(10.0, 1.7, -4.0, 0.0), cur = Yawed(10.5, 1.7, -4.4, 3.0);
+    const double w[3] = { 11.0, 1.0, -30.0 };
+    const H4 c = Clip(cur, w), want = Clip(prev, w);
+    const H4 r = Apply(Reprojection(prev, cur), { { c.v[0] / c.v[3], c.v[1] / c.v[3], c.v[2] / c.v[3], 1.0 } });
+    const float expected = (float)(r.v[2] / r.v[3]), stored = (float)(want.v[2] / want.v[3]);
+    EXPECT_NEAR(expected, stored, stored * 1e-4f);
+    EXPECT_FALSE(Disoccluded(expected, stored)) << "the same surface";
+    EXPECT_FALSE(Disoccluded(expected, stored * 1.01f)) << "1 % nearer: within the margin";
+    EXPECT_TRUE(Disoccluded(expected, stored * 1.1f)) << "something stood in front";
+    EXPECT_FALSE(Disoccluded(expected, stored * 0.5f)) << "a farther history is not rejected (one-sided)";
+    EXPECT_TRUE(Disoccluded(0.0f, stored)) << "sky now, a surface before";
+    EXPECT_FALSE(Disoccluded(0.0f, 0.0f)) << "sky both frames";
 }
 
 TEST(Taa, SampleWeightsUnJitterTheCurrentFrame) {
