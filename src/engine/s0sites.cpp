@@ -20,14 +20,15 @@ constexpr int64_t kCellUm = 1000000; // swe::Config::cellMm and Terrain3::cellUm
 
 } // namespace
 
-int64_t InflowMm3s(int32_t widthMm, int32_t carvedUm, int32_t slopeE6) {
-    if (widthMm <= 0 || carvedUm <= 0) return 0;
+int64_t InflowMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6) {
+    if (widthMm <= 0 || depthUm <= 0) return 0;
     const int32_t s = std::clamp(slopeE6, kMinSlopeE6, kMaxSlopeE6);
-    const __int128 c = swe::CbrtE4(carvedUm);                      // d^(1/3) * 1e4
-    const __int128 r = (int64_t)swe::ISqrt((uint64_t)s * 1000000); // sqrt(S) * 1e6
-    // w/1e3 m * d/1e6 m * (c/1e4)^2 * r/1e6 / 0.035 m^3/s, * 1e9 mm^3
-    const int64_t q = (int64_t)((__int128)widthMm * carvedUm * c * c * r / ((__int128)35 * 100000000000ll));
-    return std::min<int64_t>(q, (int64_t)widthMm * 250000);
+    const __int128 c = swe::CbrtE4(depthUm);                        // d^(1/3) * 1e4
+    const __int128 r = (int64_t)swe::ISqrt((uint64_t)s * 1000000);  // sqrt(S) * 1e6
+    // w/1e3 m * d/1e6 m * (c/1e4)^2 * r/1e6 / 0.030 m^3/s, * 1e9 mm^3
+    const __int128 q = (__int128)widthMm * depthUm * c * c * r / ((__int128)30 * 100000000000ll);
+    const __int128 wave = (int64_t)swe::ISqrt((uint64_t)depthUm * 9810000); // sqrt(g d) um/s
+    return (int64_t)std::min<__int128>(q, (__int128)widthMm * depthUm * wave / 1000000);
 }
 
 int64_t SimFloorUm(int64_t trueUm, int64_t topUm, int64_t totalUm, int64_t prevUm, int64_t capUm) {
@@ -70,41 +71,59 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     Built b;
     b.ox = ox;
     b.oy = oy;
+    // A reach's discharge: the source rule's mean over its n columns (at(k): the k-th's index), width the widest column's.
+    auto reachMm3s = [&](int n, int32_t width, int32_t slopeE6, auto&& index) {
+        int64_t sum = 0;
+        for (int k = 0; k < n; ++k) {
+            const Column& c = col[index(k)];
+            sum += InflowMm3s(width, std::min(c.depthUm, c.carvedUm), slopeE6);
+        }
+        return sum / n;
+    };
     bool leaves[4] = {};
     int slope[4] = {};
-    bool anyOut = false;
-    for (int s = 0; s < 4; ++s)
-        for (int p = 1; p < W - 1; ++p) {
-            const Column& c = col[at(s, p, 0)];
-            if (c.flow != out[s] || leaves[s]) continue;
-            leaves[s] = anyOut = true;
-            slope[s] = std::clamp(c.slopeE6, kMinSlopeE6, kMaxSlopeE6);
+    // A river at a slant can cross a side its columns do not name (their `flow` is the major direction). Where the major
+    // directions give no inflow or no outlet, the edges are read again with the minor ones too.
+    bool slant = false;
+    auto goes = [&](const Column& c, Flow f) { return c.flow == f || (slant && c.cross == f); };
+    for (int pass = 0; pass < 2 && b.srcs.empty(); ++pass) {
+        slant = pass != 0;
+        bool anyOut = false;
+        for (int s = 0; s < 4; ++s) {
+            leaves[s] = false;
+            for (int p = 1; p < W - 1 && !leaves[s]; ++p) {
+                const Column& c = col[at(s, p, 0)];
+                if (!goes(c, out[s])) continue;
+                leaves[s] = anyOut = true;
+                slope[s] = std::clamp(c.slopeE6, kMinSlopeE6, kMaxSlopeE6);
+            }
         }
-    // Inflow reaches: runs of river columns flowing in along a side; the discharge over the deep ones, one column in.
-    // Flood guard: none when no river leaves the window.
-    for (int s = 0; anyOut && s < 4; ++s)
-        for (int p = 1; p < W - 1; ++p) {
-            if (col[at(s, p, 0)].flow != in[s]) continue;
-            int q = p;
-            int32_t width = 0, carved = 0;
-            const int32_t sl = col[at(s, p, 0)].slopeE6;
-            for (; q < W - 1 && col[at(s, q, 0)].flow == in[s]; ++q) {
-                width = std::max(width, col[at(s, q, 0)].widthMm);
-                carved = std::max(carved, col[at(s, q, 0)].carvedUm);
+        // Inflow reaches: runs of river columns flowing in along a side; the discharge over the deep ones, one column in.
+        // Flood guard: none when no river leaves the window.
+        for (int s = 0; anyOut && s < 4; ++s)
+            for (int p = 1; p < W - 1; ++p) {
+                if (!goes(col[at(s, p, 0)], in[s])) continue;
+                int q = p;
+                int32_t width = 0, carved = 0;
+                const int32_t sl = col[at(s, p, 0)].slopeE6;
+                for (; q < W - 1 && goes(col[at(s, q, 0)], in[s]); ++q) {
+                    width = std::max(width, col[at(s, q, 0)].widthMm);
+                    carved = std::max(carved, col[at(s, q, 0)].carvedUm);
+                }
+                std::vector<size_t> deep;
+                for (int k = p; k < q; ++k) {
+                    if (col[at(s, k, 0)].carvedUm < carved / 2) continue;
+                    // an edge column the river does not leave by is a wall on an open side: no source there
+                    deep.push_back(col[at(s, k, 1)].flow == Flow::None && !leaves[s] ? at(s, k, 0) : at(s, k, 1));
+                }
+                const int64_t rate = reachMm3s(q - p, width, sl, [&](int k) { return at(s, p + k, 0); });
+                for (size_t k = 0; k < deep.size() && rate > 0; ++k) {
+                    const int64_t part = rate / (int64_t)deep.size() + ((int64_t)k < rate % (int64_t)deep.size() ? 1 : 0);
+                    b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part });
+                }
+                p = q - 1;
             }
-            std::vector<size_t> deep;
-            for (int k = p; k < q; ++k) {
-                if (col[at(s, k, 0)].carvedUm < carved / 2) continue;
-                // an edge column the river does not leave by is a wall on an open side: no source there
-                deep.push_back(col[at(s, k, 1)].flow == Flow::None && !leaves[s] ? at(s, k, 0) : at(s, k, 1));
-            }
-            const int64_t rate = InflowMm3s(width, carved, sl);
-            for (size_t k = 0; k < deep.size() && rate > 0; ++k) {
-                const int64_t part = rate / (int64_t)deep.size() + ((int64_t)k < rate % (int64_t)deep.size() ? 1 : 0);
-                b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part });
-            }
-            p = q - 1;
-        }
+    }
     // An outlet opens only with an inflow (an outflow-only edge would drain a lake). On an open side every column the
     // river does not leave by is a wall.
     const bool open = !b.srcs.empty();
@@ -117,7 +136,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         c2.edge[s] = swe::Edge::ManningOutflow;
         c2.edgeSlopeE6[s] = slope[s];
         for (int p = 0; p < W; ++p)
-            if (p == 0 || p == W - 1 || col[at(s, p, 0)].flow != out[s]) b.wall[at(s, p, 0)] = 1;
+            if (p == 0 || p == W - 1 || !goes(col[at(s, p, 0)], out[s])) b.wall[at(s, p, 0)] = 1;
     }
 
     swe::Terrain3 rock(W, W, cfg.layers);
@@ -179,7 +198,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     width = std::max(width, col[idx(q)].widthMm);
                     carved = std::max(carved, col[idx(q)].carvedUm);
                 }
-                const int64_t rate = InflowMm3s(width, carved, col[idx(p)].slopeE6);
+                const int64_t rate = reachMm3s(q - p, width, col[idx(p)].slopeE6, [&](int k) { return idx(p + k); });
                 const int sign = f == Flow::East || f == Flow::North ? 1 : -1;
                 if (rate > 0) b.sections.push_back({ axis == 0 ? a : p, axis == 0 ? p : a, q - p, axis, sign, rate });
                 p = q;
@@ -687,9 +706,11 @@ std::function<Column(int, int)> River(int x0, int x1) {
 }
 
 TEST(S0Sites, TheSourceRule) {
-    EXPECT_EQ(s0sites::InflowMm3s(13300, 1600000, 10000), 13300ll * 250000); // capped at 0.25 m^3/s per metre
-    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 230000, 10000), 3.28e9, 0.03e9);
-    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 460000, 1000), 3.29e9, 0.03e9);
+    // Manning, 13.3 * 1^(5/3) * sqrt(0.005) / 0.03 = 31.35 m^3/s; at 1% it is over Froude 1: 13.3 * d * sqrt(9.81 d)
+    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 1000000, 5000), 31.35e9, 0.1e9);
+    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 1000000, 10000), 41.66e9, 0.1e9);
+    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 2000000, 10000), 117.8e9, 0.3e9);
+    EXPECT_NEAR((double)s0sites::InflowMm3s(13300, 460000, 1000), 3.84e9, 0.03e9);
     EXPECT_EQ(s0sites::InflowMm3s(13300, 200000, 1), s0sites::InflowMm3s(13300, 200000, 1000));       // slope held
     EXPECT_EQ(s0sites::InflowMm3s(13300, 200000, 900000), s0sites::InflowMm3s(13300, 200000, 10000));
     EXPECT_EQ(s0sites::InflowMm3s(0, 200000, 5000), 0);
@@ -698,7 +719,7 @@ TEST(S0Sites, TheSourceRule) {
 TEST(S0Sites, ARiverThroughTheWindowHasASourceAndAnOutlet) {
     Site s(Small(), std::make_shared<FnSource>(River(0, 512)));
     s.update(100, 100);
-    EXPECT_EQ(s.sourceRateMm3s(), 6000ll * 250000);
+    EXPECT_EQ(s.sourceRateMm3s(), s0sites::InflowMm3s(6000, 500000, 5000));
     EXPECT_FALSE(s.loaded(s.originX(), 110)); // the open side is a wall beside the river
     EXPECT_TRUE(s.loaded(s.originX(), 100));
     for (int t = 0; t < 1200; ++t) s.tick();
@@ -709,6 +730,24 @@ TEST(S0Sites, ARiverThroughTheWindowHasASourceAndAnOutlet) {
     Walk(s, 200, 100, 100);
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
+}
+
+// The same channel, its columns naming another major direction: it crosses the window's west and east sides only by the
+// minor one, and still gets its source and outlet.
+TEST(S0Sites, ARiverAtASlantKeepsItsInflow) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        Column c = River(0, 512)(i, j);
+        if (c.flow != Flow::None) {
+            c.flow = Flow::South;
+            c.cross = Flow::West;
+        }
+        return c;
+    }));
+    s.update(100, 100);
+    EXPECT_GT(s.sourceRateMm3s(), 0);
+    for (int t = 0; t < 400; ++t) s.tick();
+    EXPECT_GT(s.ledger().leftEdges, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 TEST(S0Sites, NoOutletWithoutAnInflow) {
