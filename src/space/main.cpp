@@ -11690,6 +11690,19 @@ int main(int argc, char** argv)
                     std::vector<std::string> lines; { std::string s = getenv("RAYLIBGAME_JOIN_CHAT"), cur; for (char ch : s) { if (ch == '|') { lines.push_back(cur); cur.clear(); } else cur += ch; } if (!cur.empty()) lines.push_back(cur); }
                     if (sentLines < lines.size() && GetTime() - chatT0 > 2.0 + sentLines) { NetClient_SendChat(gJoin, lines[sentLines]); printf("join: said \"%s\"\n", lines[sentLines].c_str()); ++sentLines; }
                 }
+                // Tests (#3699, tools/test_join_sync.sh): after the join sync, dig strokes the server never saw (a desync), say
+                // /resync, and report the terrain fingerprint before and after.
+                if (cacheSaved && gJoinSynced && getenv("RAYLIBGAME_JOIN_DESYNC")) {
+                    static double desyncAt = -1.0; static int step = 0;
+                    if (desyncAt < 0.0) desyncAt = GetTime();
+                    if (step == 0 && GetTime() - desyncAt > 2.0) {
+                        NetSync_ScatterStrokes(world, 20, 3699);
+                        printf("join: desynced: terrain fingerprint %016llx\n", (unsigned long long)NetSync_TerrainFingerprint(world));
+                        NetClient_SendChat(gJoin, "/resync"); step = 1;
+                    } else if (step == 1 && GetTime() - desyncAt > 14.0) {
+                        printf("join: after resync: terrain fingerprint %016llx\n", (unsigned long long)NetSync_TerrainFingerprint(world)); step = 2;
+                    }
+                }
                 // (#326) chat: each line as a toast (a chat box comes with #342)
                 while (!gJoin.chat.empty()) {
                     const MsgChat m = gJoin.chat.front(); gJoin.chat.pop_front();

@@ -1374,12 +1374,15 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
         if (o != old.end()) {
             auto& [run, was, rr] = o->second;
             line.rr = was.rr; srcRR = rr;
-            if (run.points == r->points) { line.packets = std::move(was.packets); line.tailPos = was.tailPos; }
+            if (run.points == r->points) { line.packets = std::move(was.packets); line.tailPos = was.tailPos; line.wait = was.wait; }
             else refund(was);
             old.erase(o);
         } else if (const auto pend = pendingTubes.find(key); pend != pendingTubes.end()) {
             if (pend->second.size() >= 2) { line.rr = std::max(0, atoi(pend->second[0].c_str())); srcRR = std::max(0, atoi(pend->second[1].c_str())); } // they index the ties
             read(pend->second, 2, 3);
+            // (#5789) a held junction's count follows rr as "rr:wait"
+            if (const size_t at = pend->second.empty() ? std::string::npos : pend->second[0].find(':'); at != std::string::npos && !line.packets.empty())
+                line.wait = std::clamp(atoi(pend->second[0].c_str() + at + 1), 0, kTubeRechooseTicks);
             pendingTubes.erase(pend);
         } else if (const auto belt = pendingBelts.find(key); belt != pendingBelts.end()) {
             read(belt->second, 0, 2);
@@ -2335,7 +2338,7 @@ void StepTubes(PlotSim& ps, int dt) {
     };
     for (int t = 0; t < dt; ++t) {
         bool awake = false; // an idle loader looks again only while something in the tubes moves (or a machine changed)
-        for (const TubeLine& l : ps.tubes) if (!l.asleep && !l.packets.empty()) { awake = true; break; }
+        for (const TubeLine& l : ps.tubes) if (!l.asleep && !l.packets.empty() && l.wait == 0) { awake = true; break; } // (#5789) a held junction moves nothing
         for (size_t k = 0; k < ps.tubeLoads.size(); ++k) {
             const auto [li, mi] = ps.tubeLoads[k];
             TubeLine& line = ps.tubes[li];
@@ -2363,7 +2366,8 @@ void StepTubes(PlotSim& ps, int dt) {
             }
             if (!loaded) ps.tubeLoaderIdle[k] = 1;
         }
-        Tube_Step(ps.tubes, [&](int part, int item) { Machine* m = machineOf(part); return m && FeedOne(*m, item); });
+        Tube_Step(ps.tubes, [&](int part, int item) { Machine* m = machineOf(part); return m && FeedOne(*m, item); },
+                  [&](int part, int item) { const Machine* m = machineOf(part); return m && CanFeed(*m, item); });
     }
 }
 
@@ -4727,7 +4731,7 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
         for (size_t i = 0; i < ps.tubes.size(); ++i) {
             const TubeLine& t = ps.tubes[i];
             if (t.packets.empty() && t.rr == 0 && ps.tubeSrcRR[i] == 0) continue;
-            std::vector<std::string> words{ std::to_string(t.rr), std::to_string(ps.tubeSrcRR[i]) };
+            std::vector<std::string> words{ std::to_string(t.rr) + (t.wait > 0 ? ":" + std::to_string(t.wait) : ""), std::to_string(ps.tubeSrcRR[i]) };
             for (const TubePacket& it : t.packets) { words.push_back(tables.name(it.item)); words.push_back(std::to_string(it.gap)); words.push_back(std::to_string(it.dest)); }
             tubeOut.push_back({ ps.plot, t.id, std::move(words) });
         }
@@ -9360,6 +9364,21 @@ TEST(Factory, ATubeSaveNamingARunThatIsGoneGivesItsItemsBack) { // (#1695)
     EXPECT_EQ(refunds[1].item, tables.item("dirt"));
     EXPECT_EQ(refunds[0].count + refunds[1].count, 2);
     for (const std::string& s : SaveAndRead()) EXPECT_NE(s.rfind("t ", 0), 0u) << "not saved again: " << s;
+    MbReset();
+}
+
+TEST(Factory, ATubeSaveKeepsAHeldJunctionsWait) { // (#5789)
+    LoadRecipes();
+    MbReset();
+    Factory::LoadSaved(9, { "t 7 1 2:5 0 stone 0 1" });
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kTube1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(InTubes(ps), 1);
+    EXPECT_EQ(ps.tubes[0].rr, 2);
+    EXPECT_EQ(ps.tubes[0].wait, 5);
+    bool saved = false;
+    for (const std::string& s : SaveAndRead()) saved |= s.rfind("t 7 1 2:5 0 ", 0) == 0;
+    EXPECT_TRUE(saved);
     MbReset();
 }
 
