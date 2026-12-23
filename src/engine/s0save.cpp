@@ -104,9 +104,13 @@ void AfterWorldLoad() {
     if (gHost.worldLoaded) gHost.worldLoaded();
 }
 
+} // namespace s0save
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#5739), on a mock site ----
 #include <gtest/gtest.h>
+
+namespace s0save {
 
 namespace {
 
@@ -286,6 +290,5 @@ TEST(S0Save, WorldSaveWritesBesideOnlyWithASiteOffline) {
     gNetRole = role;
 }
 
-#endif
-
 } // namespace s0save
+#endif
