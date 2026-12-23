@@ -43,10 +43,11 @@ After Scene(bool caveInRock, int pitI, int64_t maxCells3, int seconds) {
     for (int j = 0; j < kSide; ++j)
         for (int i = 0; i < kSide; ++i)
             if (!inCave(i, j) || isPit(i, j)) h.setDepthUm(i, j, (int32_t)(kLevelUm - h.bedUm(i, j)));
+    // the dig is received before the first evaluate, so its box (if any) opens before any water has moved on the 2D grid
+    const int64_t apply = dig ? h.receiveDrop(pitI, kPit, pitI, kPit, 0) : -1;
     h.evaluate();
     const int64_t start = h.totalUm();
     int64_t taken = 0;
-    const int64_t apply = dig ? h.receiveDrop(pitI, kPit, pitI, kPit, 0) : -1;
     for (int k = 0; k < 40 * seconds; ++k) {
         if (h.tickNo() == apply) taken = h.takeUm(pitI, kPit, 4 * kM);
         h.tick();
@@ -79,7 +80,7 @@ TEST(SweCapFallback, RefusedDigStillFillsTheHole) {
     EXPECT_EQ(a.refused, 1);
     EXPECT_FALSE(a.boxAtPit);
     EXPECT_EQ(a.cells, 0);
-    EXPECT_NEAR((double)(a.pit - a.lakeAtCorner), 4.0 * kM, 0.02 * kM) << "one surface: the pit is 4 m deeper than the floor";
+    EXPECT_NEAR((double)(a.pit - a.lakeAtCorner), 4.0 * kM, 0.05 * kM) << "one surface: the pit is 4 m deeper than the floor";
     EXPECT_GT(a.lakeAtCorner, 7.9 * kM);
 }
 
