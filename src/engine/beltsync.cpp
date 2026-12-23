@@ -379,7 +379,7 @@ struct TubeServer {
                 l.end = TubeEnd::Out;
                 for (int k = 0; k < 2; ++k) l.outs.push_back({ i + 1 + (int)(rng() % (unsigned)(n - i - 1)), -1, 0 });
             } else { l.end = TubeEnd::Sink; l.sink = i % 8; }
-            if (i > 0 && rng() % 4 == 0) l.filter = { 1, 2 };
+            if (i > 0 && rng() % 4 == 0) l.filter = std::vector<int>{ 1, 2 };
             runs.push_back(r);
             tubes.push_back(l);
         }
@@ -431,10 +431,10 @@ TEST(BeltSync, ATubeEventThatDoesNotFitAsksForASnapshot) {
         BeltReplica rep;
         rep.reset(srv.snapshot());
         BeltSyncStep e;
-        if (kind == 0) e.tubeWakes = { 99 };
+        if (kind == 0) e.tubeWakes.push_back(99);
         if (kind == 1) e.tubeLoads = { { -1, 1, 0 } };
-        if (kind == 2) e.tubeSinks = { 1000 };
-        if (kind == 3) e.tubeCans = { 1000 };
+        if (kind == 2) e.tubeSinks.push_back(1000);
+        if (kind == 3) e.tubeCans.push_back(1000);
         rep.push(1, srv.step + 1, { e }, 0);
         EXPECT_FALSE(rep.playAll()) << kind;
         EXPECT_TRUE(rep.needResync()) << kind;
