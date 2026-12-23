@@ -1,3 +1,4 @@
+#include "joinprobe.h"
 #include "plots.h"
 #include "micromesh.h" // (#3405) MicroSectionInput, the input of a section's micro mesh
 #include "glcaps.h"
@@ -1446,6 +1447,7 @@ struct PlotSet::FarJobState { std::mutex m; std::vector<std::pair<Int3, FarMeshD
 
 // (#3405) Main thread, at the top of draw and drawDepth: upload the finished micro meshes, then start up to 4 more jobs.
 void Plot::updateMicro(const PlanetField* field) {
+    JP_SCOPE("mesh.micro");
     PROFILE_SCOPE("plot micro");
     if (!microJobs) microJobs = std::make_shared<MicroJobState>();
     if (microAllDirty) { // a fresh or loaded plot: every section holding bits is dirty (microAllDirty is cleared once)
@@ -1566,7 +1568,7 @@ void Plot::farTiles(std::unordered_set<Int3>& out) const {
 
 void Plot::rebuildDirty(const PlanetField* field) {
     if (dirtyKeys.empty()) return;
-    PROFILE_SCOPE("plot remesh");
+    PROFILE_SCOPE("plot remesh"); JP_SCOPE("mesh.rebuild");
     std::vector<Int3> keys;
     keys.swap(dirtyKeys);
     for (const Int3& k : keys) { Section& s = sections[k]; buildSection(k, s, s.cells, field); } // buildSection clears s.dirty
@@ -1800,6 +1802,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         memcpy(m.colors, cl.data(), cl.size());
         memcpy(m.texcoords, sk.data(), sk.size() * sizeof(float));
         GpuMemTag gm672_("parts"); // VRAM accounting (#302)
+        JP_SCOPE("mesh.upload");
         UploadMesh(&m, false);
     };
     if (glassRanges.empty()) { upload(s.mesh, pos, nrm, col, sky); return; }
@@ -1947,6 +1950,7 @@ bool PartsProbe_On() {
 }
 
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
+    JP_SCOPE("plot.draw");
     static Material material = LoadMaterialDefault();
     material.shader = shader;
     const Texture2D tiles = PartTiles();
@@ -2051,6 +2055,7 @@ void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) 
 }
 
 void Plot::drawDepth(const Planetoid& body, const RenderContext& ctx, Material& depth) {
+    JP_SCOPE("plot.depth");
     // (#3564) No rebuild here: Plot::draw runs rebuildDirty / updateMicro once a frame for every plot on the body, and
     // the shadow pass runs before the main pass, so a part placed this frame casts its shadow from the next one. What
     // is left is the cull. ctx.frustum is the cascade's frustum (scene.cpp renderCascade puts
@@ -2613,6 +2618,7 @@ static const FarTileCache* FarTilesOf(const PlotSet& set) {
 }
 
 void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
+    JP_SCOPE("mesh.far");
     if (!far) far = std::make_shared<FarTileCache>();
     FarCaches()[this] = far.get(); // the free far passes (PlotSetFarDraw / PlotSetFarDepth) read it by this set's address
     if (!farJobs) farJobs = std::make_shared<FarJobState>();

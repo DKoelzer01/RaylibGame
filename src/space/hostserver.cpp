@@ -1,3 +1,4 @@
+#include "joinprobe.h"
 #include "hostserver.h"
 #include "contraption.h" // (#3839)
 #include "headless.h"
@@ -4098,7 +4099,7 @@ void Host_Update(Scene& world) {
         else if (!p.joined && GetTime() - p.firstHeard > kHelloSeconds) { silent.push_back(conn); ++silentDropped; } // (#349) never said Hello
     }
     for (uint32_t c : gone) Drop(c, NetBye::Quit);
-    for (uint32_t c : silent) Drop(c, NetBye::TimedOut);
+    for (uint32_t c : silent) { fprintf(stderr, "PROBE drop t=%.3f silent=%.1f inGame=%d\n", JP::Wall(), GetTime() - peers[c].lastHeard, (int)peers[c].inGame); Drop(c, NetBye::TimedOut); }
     GpuTimer_CpuMark("host: receive, handshakes"); // (#348)
     StepRemotes(world);
     FlushInstanceDeltas(); // (#1446) items with their own data that changed in a remote player's inventory, to that player

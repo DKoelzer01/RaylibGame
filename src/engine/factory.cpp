@@ -1,3 +1,4 @@
+#include "joinprobe.h"
 #include "factory.h"
 #include "cacheopeners.h"
 #include "inventory.h"
@@ -3628,6 +3629,7 @@ void Factory::Reset() {
 FactoryLayoutStats& Factory_LayoutStats() { static FactoryLayoutStats s; return s; } // (#3564)
 
 void Factory::Sync(Scene& world) {
+    JP_SCOPE("fac.sync");
     if (!running) Start();
     struct ProbeSync { long p0 = Factory_LayoutStats().layoutPartsScanned; std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
         ~ProbeSync() { const long n = Factory_LayoutStats().layoutPartsScanned - p0; if (n > 0) fprintf(stderr, "PROBE sync main=%.1f parts=%ld\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(), n); } } probeSync;
