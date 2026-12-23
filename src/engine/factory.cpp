@@ -250,6 +250,8 @@ static void BuildDisassemblyIndex() {
         forward.push_back(std::move(d));
     }
     Composed_Is(""); // (its tables load here, on the loading thread: the sim reads them)
+    int slots[3];
+    Composed_SlotCounts("", slots[0], slots[1], slots[2]); // (and the slot counts: the sim and UI threads read them)
     Disassembly_Build(forward, gDisassemblyLadderTier);
     for (const std::string& n : Disassembly_Items()) { const int id = tables.item(n); if (id >= (int)disassemblable.size()) disassemblable.resize(id + 1, 0); disassemblable[id] = 1; }
 }
