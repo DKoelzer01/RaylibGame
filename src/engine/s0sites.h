@@ -4,10 +4,10 @@
 // (#4176 S0 slice 10, #5655) S0 water round the player: ONE square swe::Hybrid window over a flat grid of 1 m columns (the
 // region), and a store of each column's water for everything outside it. When the player is Config::moveAt columns from the
 // window's centre, the window moves: the new one is built from the ColumnSource on a job while the old one keeps running,
-// and at the swap the old one's water goes to the store and the new one takes it (and generates the columns never visited).
-// Water volume is exact; flow speed, waves and the films' clock restart at each move. Single player only (NetRole::Offline).
-// Flow is to survive a move before this becomes the default (Planner, board 7760): a later swe core call copies the overlap
-// with its momentum, 3D boxes and falling water. It goes into swapIn, between the new window and the store's load.
+// and at the swap the new one takes over the columns both have with their momentum, 3D boxes and falling water included
+// (swe::Hybrid::carry). The columns left behind go to the store as water at rest; those that come in are loaded from it, or
+// generated on their first visit, and a river's start with the speed that carries its discharge (Section).
+// Water volume is exact. Single player only (NetRole::Offline).
 // Where the window cannot keep up (fast travel) covers() is false: the caller uses the old water everywhere then.
 // Nothing in the game calls it yet: there is no terrain adapter, no chunk cache and no save hook.
 //
@@ -115,6 +115,9 @@ private:
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         struct Src { int i, j; int64_t rate; };
         std::vector<Src> srcs;        // window columns
+        // a river's cross-section: n columns from (i, j) across the flow (axis 0: along x, sign), with its discharge
+        struct Section { int i, j, n, axis, sign; int64_t rate; };
+        std::vector<Section> sections; // only while the window has an inflow
         double ms = 0;                // the build's wall time (not sim state)
     };
     struct Pending { Built b; std::atomic<bool> done{ false }; };
@@ -124,9 +127,13 @@ private:
     };
 
     bool covers(int x0, int y0, int px, int py) const; // a window at (x0, y0)
-    static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy);
+    static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy,
+                       const std::vector<std::array<int, 4>>& cut);
+    std::vector<std::array<int, 4>> cutBoxes(int nx, int ny) const; // the window's boxes a window at (nx, ny) makes again
     void swapIn(Built b);
-    void close(); // the window's water to the store, its ledger to `past`
+    // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
+    void close(int nx, int ny, const std::vector<uint8_t>& keep);
+    void startFlow(const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep);
     int64_t* stored(int i, int j);        // null: never visited
     const int64_t* stored(int i, int j) const;
 
