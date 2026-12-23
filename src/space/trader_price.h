@@ -5,7 +5,9 @@
 // The rule price is the stock record's unit price. A price in a clause is: a number or number word not followed by a
 // counted thing ("two eggs", "three days", "one of"), any amount with a coin word, "free", "half", "double", "twice",
 // "for nothing", and any digit. A clause is judged alone for its numbers; earlier text only says which item is meant.
-// Every doubt fails.
+// Money of other worlds ("penny") and listed foreign number words fail. A coin word with no number, a lone "one", and
+// "a grand" / "a quarter" are prices only in price talk. Limit: a number word in no list, outside "<item> ... each.",
+// passes. Every doubt about a read amount fails.
 
 // True when every price in `clause` agrees with the rule price. `context` is earlier text that may name the item;
 // dealQty > 0 lets "both" / "total" amounts be dealQty * price.

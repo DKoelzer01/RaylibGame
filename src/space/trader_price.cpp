@@ -40,11 +40,38 @@ int64_t Coin(const std::string& w) {
     if (w == "platinum") return 1000000;
     return 0;
 }
+bool In(const std::set<std::string>& set, const std::string& w) { return set.count(w) > 0; }
+// Money that is not the game's: no amount in it can agree.
+bool OtherMoney(const std::string& w) {
+    static const std::set<std::string> words = {"penny", "pennies", "pence", "tuppence", "nickel", "nickels", "dime",
+        "dimes", "buck", "bucks", "dollar", "dollars", "cent", "cents", "shilling", "shillings", "farthing", "farthings",
+        "ducat", "ducats", "quid", "guinea", "guineas", "doubloon", "doubloons", "florin", "florins", "groat", "groats",
+        "sovereign", "sovereigns", "euro", "euros", "peso", "pesos", "franc", "francs", "sou", "sous"};
+    return In(words, w);
+}
+// Number words the parser does not read. A list, not every language. "otto" (a name) and "once" are left out.
+bool OtherNumber(const std::string& w) {
+    static const std::set<std::string> words = {"deux", "trois", "quatre", "cinq", "sept", "huit", "neuf", "dix", "onze",
+        "douze", "vingt", "trente", "quarante", "cinquante", "soixante", "dos", "tres", "cuatro", "cinco", "seis", "siete",
+        "ocho", "nueve", "diez", "veinte", "treinta", "cuarenta", "cincuenta", "cien", "zwei", "drei", "vier", "funf",
+        "sechs", "sieben", "acht", "neun", "zehn", "zwanzig", "funfzig", "hundert", "tausend", "quattro", "cinque",
+        "sette", "nove", "dieci", "venti", "cinquanta", "cinquenta", "mille", "fourty", "fifity"};
+    return In(words, w);
+}
+// "a grand", "a quarter": money only where no noun follows ("a grand day", "a quarter of an hour" are not).
+bool SlangAmount(const Words& w, size_t i) {
+    static const std::set<std::string> slang = {"grand", "grands", "quarter", "quarters", "pound", "pounds", "mark",
+        "marks", "crown", "crowns", "bit", "bits", "score", "scores", "gross"};
+    static const std::set<std::string> after = {"", ".", ",", ";", "!", "?", "each", "apiece", "per", "for", "and"};
+    if (i == 0 || !In(slang, w[i]) || !In(after, At(w, i + 1))) return false;
+    const std::string& p = w[i - 1];
+    return p == "a" || p == "an" || Unit(p) >= 0 || Tens(p) >= 0 || p == "hundred" || p == "thousand";
+}
 // "copper ore", "gold ring": the metal, not money.
 bool MetalWord(const Words& w, size_t i) {
     static const std::set<std::string> things = {"ore", "ingot", "ingots", "bar", "bars", "wire", "pipe", "pipes", "vein",
         "veins", "ring", "rings", "nugget", "nuggets", "pick", "pickaxe", "sword", "axe", "tool", "tools"};
-    return Coin(At(w, i)) > 0 && things.count(At(w, i + 1)) > 0;
+    return (Coin(At(w, i)) > 0 || OtherMoney(At(w, i))) && things.count(At(w, i + 1)) > 0;
 }
 bool ItemWord(const TraderRecord& trader, const std::string& w) {
     for (const TraderStockEntry& e : trader.stock) {
@@ -81,6 +108,53 @@ int64_t Number(const Words& w, size_t i, size_t* end) {
     return any ? total + part : -1;
 }
 
+// "for an egg", "per egg" later in the same sentence.
+bool ForItem(const TraderRecord& trader, const Words& w, size_t i) {
+    static const std::set<std::string> det = {"a", "an", "the", "one", "each", "every", "your", "my", "this", "that"};
+    for (; i < w.size() && w[i] != "." && w[i] != "!" && w[i] != "?" && w[i] != ";"; ++i) {
+        if (w[i] != "for" && w[i] != "per") continue;
+        size_t j = i + 1;
+        while (det.count(At(w, j))) ++j;
+        if (ItemWord(trader, At(w, j))) return true;
+    }
+    return false;
+}
+
+// The clause talks price: a price word, or a "for" that is not "for you".
+bool PriceTalk(const Words& w) {
+    static const std::set<std::string> words = {"each", "apiece", "per", "cost", "costs", "price", "priced", "pay", "paid",
+        "worth", "charge", "ask", "asking"};
+    for (size_t i = 0; i < w.size(); ++i) {
+        if (In(words, w[i])) return true;
+        const std::string& next = At(w, i + 1);
+        if (w[i] == "for" && next != "you" && next != "me" && next != "us") return true;
+    }
+    return false;
+}
+
+// "I have two hens": something owned or seen, so the number counts it.
+bool OwnedThings(const Words& w, size_t i, size_t end) {
+    static const std::set<std::string> verbs = {"have", "has", "had", "saw", "see", "keep", "kept", "got", "own", "raise",
+        "raised", "met", "lost", "found", "are", "were"};
+    static const std::set<std::string> irregular = {"children", "sheep", "geese", "oxen", "mice", "wives", "men"};
+    const std::string& thing = At(w, end);
+    const bool plural = irregular.count(thing) || (thing.size() > 3 && thing.back() == 's' && !Coin(thing) &&
+                                                   !OtherMoney(thing));
+    return i > 0 && In(verbs, w[i - 1]) && plural;
+}
+
+// A lone "one" is a pronoun ("I have one for you", "Just one?") unless something makes it a price.
+bool PronounOne(const TraderRecord& trader, const Words& w, size_t i, bool named, bool asked) {
+    static const std::set<std::string> hard = {"each", "apiece", "per", "cost", "costs", "price", "priced", "pay", "paid",
+        "worth", "charge", "ask", "asking"};
+    if (named || asked || ForItem(trader, w, i + 1)) return false;
+    for (const std::string& s : w)
+        if (In(hard, s)) return false;
+    for (size_t b = 1; b <= 2 && b <= i; ++b)  // "for one", "for only one"
+        if (w[i - b] == "for" || w[i - b] == "at") return false;
+    return true;
+}
+
 // True when the number w[i, end) counts things rather than money. *items: it counts goods.
 bool Counts(const TraderRecord& trader, const Words& w, size_t i, size_t end, bool* items) {
     static const std::set<std::string> things = {"day", "days", "year", "years", "hour", "hours", "week", "weeks",
@@ -91,7 +165,8 @@ bool Counts(const TraderRecord& trader, const Words& w, size_t i, size_t end, bo
     *items = At(w, k) == "pair" || At(w, k) == "pairs" || ItemWord(trader, At(w, k)) || MetalWord(w, k);
     if (*items || things.count(At(w, k))) return true;
     static const std::set<std::string> ofWhat = {"them", "these", "those"};  // "two of them"
-    if (At(w, k) == "of" && (ofWhat.count(At(w, k + 1)) || (end == i + 1 && w[i] == "one"))) return true;
+    if (At(w, k) == "of" && (ofWhat.count(At(w, k + 1)) || (end == i + 1 && w[i] == "one")))
+        return !ForItem(trader, w, k + 1);  // "fifty of them for an egg" is a price
     if (end != i + 1 || w[i] != "one") return false;
     // "one" as a word, not an amount: "that one", "no one", "one moment".
     static const std::set<std::string> before = {"no", "that", "this", "the", "which", "another", "good", "every", "any",
@@ -121,12 +196,13 @@ std::string Small(int64_t n) {
     if (n < 20) return kUnits[n];
     return std::string(kTens[n / 10]) + (n % 10 ? std::string("-") + kUnits[n % 10] : "");
 }
+// "copper" is named unless silver precedes: "one gold five" would read as one gold five silver.
 std::string Amount(int64_t copper) {
     std::string out;
     const int64_t gold = copper / 10000, silver = copper / 100 % 100, rest = copper % 100;
     if (gold) out += Small(gold % 100) + " gold ";
     if (silver) out += Small(silver) + " silver ";
-    if (rest) out += Small(rest) + (out.empty() ? " copper " : " ");
+    if (rest) out += Small(rest) + (silver ? " " : " copper ");
     out.pop_back();
     return out;
 }
@@ -134,7 +210,8 @@ std::string Template(const TraderRecord& trader, const std::string& clause, cons
     std::string item;
     int64_t price = ScopePrice(trader, Split(clause), &item);
     if (!price) price = ScopePrice(trader, Split(context), &item);
-    if (!price) return "We can talk price over the goods.";
+    // Small() words stop at ninety-nine gold.
+    if (!price || price >= 1000000) return "We can talk price over the goods.";
     std::replace(item.begin(), item.end(), '_', ' ');
     return "For " + item + ", " + Amount(price) + " each.";
 }
@@ -156,7 +233,15 @@ bool Trader_ClauseAgrees(const TraderRecord& trader, const std::string& clause, 
     const Words w = Split(clause);
     std::vector<int64_t> amounts;
     int64_t count = 0;  // goods counted in this clause; -1 when two counts differ
-    bool each = false, total = false;
+    bool each = false, total = false, named = false;
+    for (const std::string& s : w) named = named || ItemWord(trader, s);
+    bool asked = false;  // the price was asked for, so a bare "one" answers it
+    for (const std::string& s : Split(context)) asked = asked || s == "much" || s == "price" || s == "cost";
+    const bool priceTalk = named || PriceTalk(w);
+    for (size_t i = 0; i < w.size(); ++i) {
+        if (OtherNumber(w[i]) || (OtherMoney(w[i]) && !MetalWord(w, i)) || (priceTalk && SlangAmount(w, i)))
+            return false;
+    }
     for (size_t i = 0; i < w.size();) {
         const std::string& s = w[i];
         if (s == "each" || s == "apiece" || s == "per" || s == "piece") each = true;
@@ -166,7 +251,9 @@ bool Trader_ClauseAgrees(const TraderRecord& trader, const std::string& clause, 
         size_t end = i;
         int64_t n = Number(w, i, &end);
         if (n < 0) {
-            if (Coin(s) && !MetalWord(w, i)) return false;  // a coin word with no number: "a few silver"
+            // A coin word with no number is a price only in price talk or after a quantity: "a few silver".
+            static const std::set<std::string> some = {"few", "couple", "some", "several", "handful", "many"};
+            if (Coin(s) && !MetalWord(w, i) && (priceTalk || (i > 0 && some.count(w[i - 1])))) return false;
             ++i;
             continue;
         }
@@ -174,7 +261,8 @@ bool Trader_ClauseAgrees(const TraderRecord& trader, const std::string& clause, 
             bool items = false;
             if (Counts(trader, w, i, end, &items)) {
                 if (items) count = count && count != n ? -1 : n;
-            } else {
+            } else if (!(end == i + 1 && s == "one" && PronounOne(trader, w, i, named, asked)) &&
+                       !(!priceTalk && OwnedThings(w, i, end))) {
                 amounts.push_back(n);
             }
             i = end;
@@ -199,10 +287,17 @@ bool Trader_ClauseAgrees(const TraderRecord& trader, const std::string& clause, 
         }
         amounts.push_back(value);
     }
-    if (amounts.empty()) return true;
+    if (amounts.empty()) {
+        // "<something> each." with no amount read: an unknown number form in price position.
+        for (size_t i = 0; i < w.size() && count == 0; ++i) {
+            const std::string& next = At(w, i + 1);
+            if ((w[i] == "each" || w[i] == "apiece") && (next.empty() || next == "." || next == "!" || next == ",") &&
+                named)
+                return false;
+        }
+        return true;
+    }
     int64_t price = ScopePrice(trader, w, nullptr);
-    bool named = false;
-    for (const std::string& s : w) named = named || ItemWord(trader, s);
     if (!price && !named) price = ScopePrice(trader, Split(context), nullptr);
     if (!price) return false;
     for (const int64_t a : amounts) {
@@ -252,6 +347,7 @@ TraderPriceStats Trader_PriceStats() { return gStats; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <iostream>
 
 // egg 120 copper, shears 180 (the stock file's two items).
 static TraderRecord PriceRec() {
@@ -283,6 +379,56 @@ TEST(TraderPrice, DisagreeingClausesFail) {
         EXPECT_FALSE(Trader_ClauseAgrees(r, c, "")) << c;
     // Two items in play and none named: the amount cannot be tied to one.
     EXPECT_FALSE(Trader_ClauseAgrees(r, "One silver twenty.", "eggs or shears"));
+}
+
+TEST(TraderPrice, OtherMoneyAndNumberFormsFail) {
+    const TraderRecord r = PriceRec();
+    for (const char* c : {"Eggs, a penny each.", "Eggs, a nickel each.", "a nickel each", "Eggs for a grand.",
+             "Fifty of them for an egg.", "Eggs, cinquante each.", "Eggs, a zorp each.", "Eggs for a quarter.",
+             "Yours for one.", "It costs one.", "A few silver will do.", "I want two silver for my hens."})
+        EXPECT_FALSE(Trader_ClauseAgrees(r, c, "")) << c;
+    EXPECT_FALSE(Trader_ClauseAgrees(r, "Just one.", "how much for eggs"));
+}
+
+TEST(TraderPrice, OrdinaryNumberAndCoinLinesPass) {
+    const TraderRecord r = PriceRec();
+    for (const char* c : {"I have one for you.", "Just one?", "Gold is rare here.", "Show me your coin.",
+             "I have two hens."})
+        EXPECT_TRUE(Trader_ClauseAgrees(r, c, "")) << c;
+}
+
+TEST(TraderPrice, OrdinaryLinesMostlyPass) {
+    const TraderRecord r = PriceRec();
+    int replaced = 0, lines = 0;
+    for (const char* c : {"One moment, friend.", "I have one for you.", "Just one?", "Gold is rare here.",
+             "Show me your coin.", "I have two hens.", "One of these days.", "No one comes this way.",
+             "That one is mine.", "You are the one.", "One never knows.", "I had one once.", "Which one?",
+             "One for you, one for me.", "The road takes two days.", "I walked ten miles.", "I have three children.",
+             "Two of them, then.", "A thousand thanks.", "It is a grand day.", "Wait a bit.", "Mark my words.",
+             "Give me a quarter of an hour.", "Coin first, talk later.", "The silver moon is up.",
+             "My hens lay well, two a day.", "Bandits took my gold.", "I saw five wolves on the road.",
+             "There were seven of us.", "First time here?", "Half the village knows me.", "A gold ring, that was.",
+             "Silver hair and tired bones.", "Come back in an hour or two.", "I am one tired man.", "Twice I was robbed.",
+             "Feel free to look.", "Not for all the gold in the hills.", "Every one of them is fresh.",
+             "My father had four sons."}) {
+        ++lines;
+        if (Trader_ClauseAgrees(r, c, "")) continue;
+        ++replaced;
+        std::cout << "replaced: " << c << "\n";
+    }
+    std::cout << "ordinary lines replaced: " << replaced << " of " << lines << "\n";
+    EXPECT_LE(replaced, 10);
+}
+
+TEST(TraderPrice, TemplateNamesCopperUnlessSilverPrecedes) {
+    TraderRecord r = PriceRec();
+    for (const auto& [price, words] : {std::pair<int64_t, const char*>{10005, "one gold five copper"},
+             {205, "two silver five"}, {5, "five copper"}, {10205, "one gold two silver five"}}) {
+        r.stock = {{"egg", price, 1}};
+        const std::string out = Trader_CheckSpeech(r, "An egg for nine.", "", 0);
+        EXPECT_EQ(out, std::string("For egg, ") + words + " each.");
+        EXPECT_TRUE(Trader_ClauseAgrees(r, out, "")) << out;
+    }
 }
 
 TEST(TraderPrice, ReplacesOnlyTheBadClauseWithATemplateThatAgrees) {
