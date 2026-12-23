@@ -31,6 +31,13 @@ void SettlerSched_Reset() {
     Settlers().clear();
     SettlerSched_All().clear();
     Settler_GoalsReset();
+    Settlers_Arrival() = {};
+}
+
+void SettlerSched_Forget(uint64_t netId) {
+    ReleasePlanner(); // whoever owns it: owners are indices into Settlers(), which the erase shifts
+    std::vector<SettlerSched>& all = SettlerSched_All();
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const SettlerSched& s) { return s.netId == netId; }), all.end());
 }
 
 SettlerSched& SettlerSched_For(uint64_t netId) {
@@ -93,7 +100,7 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
 
     for (size_t i = 0; i < Settlers().size(); ++i) {
         Settler& s = Settlers()[i];
-        if (s.body != body.name) continue;
+        if (s.body != body.name || s.waiting) continue; // (#5270) a waiting survivor stands still
         SettlerSched& sc = SettlerSched_For(s.netId);
         const Vector3 from = s.pos.toFloat();
         if (sc.walkRadius == 0.0f) sc.walkRadius = Vector3Length(from);
@@ -150,12 +157,18 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
 
         // Move along path
         if (sc.walking && !sc.path.empty()) {
+            // Route points lie on the terrain and the settler is held at walkRadius (kept: following the route's height would
+            // sink one into a built floor, which is not terrain). So only the distance along the ground counts.
+            const auto along = [&](Vector3 p) {
+                const Vector3 d = Vector3Subtract(p, from);
+                return Vector3Subtract(d, Vector3Scale(up, Vector3DotProduct(d, up)));
+            };
             // Pop route points within 0.25f of from
-            while (!sc.path.empty() && Vector3Distance(sc.path.front(), from) < 0.25f)
+            while (!sc.path.empty() && Vector3Length(along(sc.path.front())) < 0.25f)
                 sc.path.erase(sc.path.begin());
             if (!sc.path.empty()) {
                 Vector3 next = sc.path.front();
-                Vector3 dir = Vector3Subtract(next, from);
+                Vector3 dir = along(next);
                 float dist = Vector3Length(dir);
                 if (dist > 1e-4f) {
                     float speed = kSettlerWalkSpeed;
@@ -361,7 +374,7 @@ TEST(SettlerSched, HostTickChangesDutyWithTheClockAndWalksToThePlotsBed) {
     Planetoid* body = new Planetoid("schedhost", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 60.0f);
     body->field = field;
     body->plots = std::make_unique<PlotSet>();
-    Plot* plot = body->plots->createAt(9u, { 0.0f, 110.0f, 0.0f });
+    Plot* plot = body->plots->found({ 0.0f, 110.0f, 0.0f });
     ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
     world.objects.push_back(std::unique_ptr<Object>(body));
     Settlers().clear(); SettlerSched_All().clear(); Settler s; s.netId = 7; s.body = "schedhost"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
@@ -420,6 +433,22 @@ static std::unique_ptr<Planetoid> PlannerBody(const char* name, uint32_t seed, S
     return body;
 }
 
+TEST(SettlerSched, ASettlerHeldOverTheGroundStillFollowsItsRoute) { // (#3778) route points lie on the ground
+    SettlerGoals goals;
+    auto body = PlannerBody("schedoffset", 18u, goals);
+    Settlers()[0].pos = DVec3{0.0, 110.4, 0.0}; // 0.4 m over the flat ground: inside a ledge's reach, over the pop range
+    const Vector3 start = Settlers()[0].pos.toFloat();
+    double t = 600.0;
+    for (long long frameNo = 1; frameNo <= 1800 && Vector3Distance(Settlers()[0].pos.toFloat(), goals.work[0]) >= 1.0f; ++frameNo) {
+        t += 1.0/60.0;
+        SettlerSched_Update(*body, goals, t, 1.0/60.0, frameNo);
+    }
+    EXPECT_GT(Vector3Distance(Settlers()[0].pos.toFloat(), start), 5.0f);
+    EXPECT_LT(Vector3Distance(Settlers()[0].pos.toFloat(), goals.work[0]), 1.0f);
+    EXPECT_NEAR(Vector3Length(Settlers()[0].pos.toFloat()), 110.4f, 0.01f); // its own height is kept
+    SettlerSched_Reset();
+}
+
 TEST(SettlerSched, ResetDropsSettlersAndTheirSearch) {
     SettlerGoals goals;
     auto body = PlannerBody("schedreset", 11u, goals);
@@ -434,7 +463,7 @@ TEST(SettlerSched, ResetDropsSettlersAndTheirSearch) {
 TEST(SettlerSched, ResetDropsTheCachedGoals) {
     Planetoid body("schedcache", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 15u, 60.0f);
     body.plots = std::make_unique<PlotSet>();
-    Plot* plot = body.plots->createAt(15u, { 0.0f, 110.0f, 0.0f });
+    Plot* plot = body.plots->found({ 0.0f, 110.0f, 0.0f });
     ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
     SettlerSched_Reset();
     ASSERT_EQ(Settler_GoalsFor(body).bed.size(), 1u);
@@ -470,6 +499,34 @@ TEST(SettlerSched, WaitsWhileACreatureSearchIsInFlight) {
     Animals_PathCancel(0);
     SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 3);
     EXPECT_EQ(Animals_PathPlanCount(), plans + 1);
+    SettlerSched_Reset();
+}
+
+TEST(SettlerSched, RemovingThePlannersOwnerLeavesTheOthersAbleToPlan) { // (#5270)
+    SettlerGoals goals;
+    auto body = PlannerBody("schedremove", 16u, goals);
+    Settler other = Settlers()[0]; other.netId = 6; Settlers().push_back(other);
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 1);
+    ASSERT_TRUE(SettlerSched_For(5).planning);
+    ASSERT_TRUE(Settler_Remove(5));
+    EXPECT_FALSE(Animals_PathBusy(1));
+    EXPECT_EQ(SettlerSched_All().size(), 1u);
+    const int plans = Animals_PathPlanCount();
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 2);
+    EXPECT_EQ(Animals_PathPlanCount(), plans + 1);
+    EXPECT_TRUE(SettlerSched_For(6).planning);
+    SettlerSched_Reset();
+}
+
+TEST(SettlerSched, AWaitingSettlerRunsNoSchedule) { // (#5270)
+    SettlerGoals goals;
+    auto body = PlannerBody("schedwaiting", 17u, goals);
+    Settlers()[0].waiting = true;
+    const int plans = Animals_PathPlanCount();
+    SettlerSched_Update(*body, goals, 600.0, 1.0/60.0, 1);
+    EXPECT_EQ(Animals_PathPlanCount(), plans);
+    EXPECT_TRUE(SettlerSched_All().empty());
+    EXPECT_DOUBLE_EQ(Settlers()[0].pos.y, 110.0);
     SettlerSched_Reset();
 }
 

@@ -18,6 +18,7 @@
 #include "plots.h"
 #include "survival.h"
 #include "audio.h"
+#include "uicues.h"
 #include "terraintool.h"
 #include "tools.h"
 #include "animals.h"
@@ -244,6 +245,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
     if (!terrainTool.heldTool.empty() && inventory.held(terrainTool.heldTool) <= 0) terrainTool.heldTool.clear();
     // (New tools land in an empty slot by themselves: Inventory::addAmount, #209.)
     if (in.enabled) {
+        const int before = H().selected;
         const int k = in.slot;
         if (k >= 0) Select(k, piloting);
         // The mouse wheel scrolls the hotbar (#227): down = the next slot, as most games do. With Ctrl or Alt held it is the
@@ -251,6 +253,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
         const float wheel = in.wheel;
         const bool mod = in.down(Act::Down) || in.down(Act::FreeLook); // Ctrl or Alt
         if (wheel != 0.0f && !mod && !piloting && !telescope.active && !BeltTool_Dragging()) Select((H().selected + (wheel < 0.0f ? 1 : kHotbarSlots - 1)) % kHotbarSlots, piloting);
+        if (H().selected != before) UiCue_Play(UiCue::Hotbar); // (#5256) the player's own choice only
     }
     // Food or feed really in hand (not just selected: the last one eaten or fed leaves bare hands): RMB
     // never places terrain with it (#201). Derived each frame so it cannot go stale.
@@ -401,7 +404,7 @@ bool Hotbar_PlaceTorch() {
     if (!TerrainTool_LastHit(body, local, n) || !body) return false;
     if (!body->plots) body->plots = std::make_unique<PlotSet>();
     Plot* pl = body->plots->plotFor(local, 6.0f, false); // a build within 6 m takes it (as the build tool does); else a plot of its own
-    if (!pl) pl = body->plots->plotFor(local, 0.0f, true);
+    if (!pl) pl = body->plots->found(local);
     if (!pl) return false;
     const Vector3 nl = body->dirToLocal(n);
     const Part part{ id == "snare" ? PartType::Snare : PartType::Torch, pl->cellAt(pl->toPlot(Vector3Add(local, Vector3Scale(nl, 0.15f)))), 0, 0 };

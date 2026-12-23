@@ -1,6 +1,6 @@
 ---
 id: progression.gotcha-conduitkind-equality-dispatch
-title: ConduitKind is never switched on: equality dispatch, and two places that would mistake a new kind
+title: "ConduitKind is never switched on: equality dispatch, and places that would mistake a new kind"
 kind: gotcha
 area: progression
 topics: [conduit, tube, net]
@@ -8,20 +8,22 @@ sources: [src/engine/conduit.h:ConduitKind, src/engine/conduit.cpp:PortKindFits,
 paths: [src/engine/conduit.h, src/engine/conduit.cpp, src/engine/conduitnet.cpp, src/engine/netproto.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 123426a8 kb-belt-cards-redo-3893
+verified: 2026-12-22 37dbf6d2b kb-progression1-factcheck
 status: draft
 ---
 `ConduitKind` is `enum class ConduitKind : uint8_t { Cable, Pipe, Belt, Tube };` (`src/engine/conduit.h`). It is the
-target of no `switch`; every dispatch is `==`, so adding an enumerator cannot trip `-Wswitch`: the compiler will not
+target of no `switch`; dispatch is by `==`/`!=` comparisons, so adding an enumerator cannot trip `-Wswitch`: the compiler will not
 list the spots to change.
 
-**Spots #3811 changed by hand:** `kKindNames`, `ParseKind` and its error texts (`Conduit_ParseMaterials`,
+**Spots in `conduit.cpp` that name Tube (#3811) include:** `kKindNames`, `ParseKind` and its error texts (`Conduit_ParseMaterials`,
 `Conduit_LoadRuns`), `PortKindFits` (Belt or Tube -> ItemIn/ItemOut), the speed rule in `Conduit_ParseMaterials` (a
-belt or a tube needs speed of at least 1). Other equality dispatches: `AddRunBlock`, `Conduit_ValidRun`,
-`Conduit_Cost`, `Conduit_EndAtPort`, `Conduit_CheckPlace` (belt vs not-belt).
+belt or a tube needs speed of at least 1). Other comparisons include `AddRunBlock`, `Conduit_ValidRun`,
+`Conduit_Cost`, `Conduit_EndAtPort`, `Conduit_CheckPlace`, and code in `plots.cpp`, `factory.cpp`, `hostserver.cpp`, `netclient.cpp`,
+`belttool.cpp` and `beltmodels.cpp`: grep `ConduitKind::`.
 
-**Two places treat any non-Cable/non-Pipe kind as belt or pipe:** `Conduit_BuildGraph` (`src/engine/conduitnet.cpp`)
-keys the graph by `c:` / `p:` / `b:` + material, so a Tube run shares a key with belts of the same material;
+**Fall-throughs treat a kind they do not name as another:** `Conduit_BuildGraph` (`src/engine/conduitnet.cpp`) keys every
+non-Cable, non-Pipe run `b:` + material; `Conduit_RunCapacity` (same file) gives a non-Belt, non-Cable kind the pipe `flow`;
+`PortKindFits` falls through to fluid ports and `Conduit_EndAtPort` to the pipe end. Separately,
 `NetRead(MsgBeltSnapshot)` (`src/engine/netproto.cpp`) drops the whole snapshot for a kind above
 `ConduitKind::Tube`: a fifth kind cannot be networked until that bound rises. Tests:
 `progression.test-map-conduit-unit`.

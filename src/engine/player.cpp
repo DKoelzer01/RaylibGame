@@ -1071,6 +1071,14 @@ const Planetoid* Player::bodyLocal(DVec3& local) const {
     return b;
 }
 
+bool Player::anchoredLocal(const Planetoid& b, DVec3& local) const {
+    if ((position - lastEndPosition).length() > 1e-6) return false;
+    if (grounded && groundBody == &b) local = groundLocal;
+    else if (!grounded && airBody == &b) local = airLocal;
+    else return false;
+    return true;
+}
+
 bool Player::netState(const Scene& world, NetState& s) const {
     if (!netCached || netCacheSpawns != spawns) { // never stepped since a spawn: as it stands now
         Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
@@ -1293,6 +1301,22 @@ TEST_F(PlayerNetTest, UnsteppedPlayerStaysPutOnATurningPlanet) {
     }
 }
 
+// #797: a client's clock snaps between taking the server's state and the loading screen's hold, so the planet turns under the
+// world position; the hold reads the anchor, which stays where the server put the player.
+TEST_F(PlayerNetTest, AnchoredLocalSurvivesABodyTurn) {
+    for (bool grounded : { true, false }) {
+        Player p;
+        const Player::NetState s = State(grounded);
+        ASSERT_TRUE(p.applyNetState(world, s));
+        body->rotation.y += 3.0f * body->spin.y; // 3 s of spin, ~300 m at the surface
+        DVec3 local{};
+        ASSERT_TRUE(p.anchoredLocal(*body, local));
+        EXPECT_LT((local - s.local).length(), 1e-6) << (grounded ? "grounded" : "airborne");
+        p.position = p.position + DVec3{ 1.0, 0.0, 0.0 }; // moved from outside: the anchor no longer applies
+        EXPECT_FALSE(p.anchoredLocal(*body, local));
+    }
+}
+
 TEST_F(PlayerNetTest, PlacedPlayerStaysPutOnATurningPlanet) {
     Player p;
     const DVec3 local{ -800.0, 59990.0, 300.0 };
@@ -1434,6 +1458,66 @@ TEST_F(PlayerCollideCacheTest, CursorFromAnotherBodyResyncsDroppingAll) {
     EXPECT_FALSE(cc.valid[0]);
     EXPECT_EQ(player.editCursor.next, body->editLog.revision() + 1);
     EXPECT_EQ(player.editCursorBody, (const void*)body.get());
+}
+
+// (#5450) A capsule placed in an alcove's air, as the mesher's block samples read it, is not pushed: single samples
+// (collision) read rock there. The falls and samples are Voxel.AlcoveBlockSamplesEqualTheSingleSamples's.
+TEST(PlayerAlcove, CapsuleInTheMeshersOpenAirIsNotMoved) {
+    if (!PlanetField::CavesGraph()) GTEST_SKIP() << "no graph caves";
+    auto field = std::make_shared<PlanetField>(42u, 16000.0f, false); // (a small planet: its bake is quick)
+    field->bakeErosion("");
+    const PlanetField& f = *field;
+    ASSERT_NE(f.rivers(), nullptr);
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 16000.0f);
+    body.field = field;
+    Scene& world = UnitTest::FieldOnlyScene(); // no objects, renderOrigin zero
+    auto open = [&](Vector3 q) { // one block sample, as the mesher takes it
+        PlanetField::BlockGrid g;
+        if (!f.prepareBlock(q, 1.0f, 1, 1.0f, g)) return false;
+        float d = 0.0f;
+        f.sampleBlock(q, 1.0f, 1, 1.0f, g, &d);
+        return d < ISO_LEVEL;
+    };
+    int falls = 0, placed = 0, moved = 0;
+    for (const RiverNetwork::Fall& fl : f.rivers()->waterfalls()) {
+        if (falls >= 200 || placed >= 100) break;
+        if (fl.poolRadius <= 0.0f || fl.drop < 3.0f) continue;
+        ++falls;
+        const Vector3 up = Vector3Normalize(fl.lip);
+        const Vector3 tg = Vector3Normalize(Vector3Subtract(fl.down, Vector3Scale(up, Vector3DotProduct(fl.down, up))));
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, tg));
+        const float W = std::max(4.0f, 2.0f * fl.halfWidth + 0.5f * fl.poolRadius);
+        int here = 0;
+        for (float u : { -0.9f, -0.5f, 0.0f, 0.5f, 0.9f })
+            for (float along : { -7.0f, -4.0f, 0.0f, 4.0f, 7.0f })
+                for (float h = -fl.drop + 3.0f; h <= 12.0f; h += 1.0f) {
+                    if (here >= 4 || placed >= 100) continue;
+                    const Vector3 p = Vector3Add(Vector3Add(Vector3Scale(up, f.radius + fl.top + h), Vector3Scale(side, u * W)), Vector3Scale(tg, along));
+                    PlanetField::BlockGrid g;
+                    float elev = 0.0f;
+                    PlanetField::Column3D col;
+                    if (!f.prepareBlock(p, 1.0f, 1, 1.0f, g) || !f.gridSurface(g, p, elev, col) || f.radius + elev - Vector3Length(p) < 3.0f) continue;
+                    // p is the feet. Open all round the capsule and 1 m past it (below too: no floor to settle onto).
+                    const Vector3 n = Vector3Normalize(p);
+                    bool room = true;
+                    for (float y = -1.0f; room && y <= 3.0f; y += 0.5f)
+                        for (float x = -1.5f; room && x <= 1.5f; x += 0.75f)
+                            for (float z = -1.5f; room && z <= 1.5f; z += 0.75f)
+                                room = open(Vector3Add(p, Vector3Add(Vector3Scale(n, y), Vector3Add(Vector3Scale(side, x), Vector3Scale(tg, z)))));
+                    if (!room) continue;
+                    ++here;
+                    ++placed;
+                    Player pl;
+                    pl.nearest = &body;
+                    pl.up = n;
+                    Vector3 feet = p;
+                    pl.resolveCollisionsForTest(world, feet);
+                    if (Vector3Distance(feet, p) > 0.01f) ++moved;
+                }
+    }
+    printf("alcove capsule: %d falls, %d places, %d moved\n", falls, placed, moved);
+    EXPECT_GT(placed, 0) << falls << " falls looked at";
+    EXPECT_EQ(moved, 0) << moved << " of " << placed;
 }
 
 TEST(PlayerDragoonWindow, AirborneOrDodgedRule) { // (#3433) airborne, landed under 0.5 s ago, or dodging

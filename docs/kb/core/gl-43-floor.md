@@ -5,7 +5,7 @@ kind: invariant
 area: core
 areas: [core, lighting]
 topics: [gl, compute, fallbacks]
-sources: [src/engine/glcaps.h:GLCaps, src/engine/glcaps.cpp:GL_Caps, src/engine/gpucompute.cpp:Compute_Available, src/engine/gpucompute.h, CMakeLists.txt, src/space/main.cpp, "docs/notes/decisions.md OpenGL 4.3 is required (user, 2026-11-13)", "#185", "#286"]
+sources: [src/engine/glcaps.h:GLCaps, src/engine/glcaps.cpp:GL_Caps, src/engine/gpucompute.cpp:Compute_Available, src/engine/gpucompute.h, CMakeLists.txt, src/space/main.cpp, "docs/notes/decisions.md OpenGL 4.3 is required (user, 2026-11-13)", "#185", "#286", src/space/recorder.cpp, src/engine/gpumem.cpp, src/platform/rcore_headless.c, "#5056"]
 paths: [src/engine/glcaps.h, src/engine/glcaps.cpp, src/engine/gpucompute.cpp, CMakeLists.txt]
 confidence: code-verified
 supersedes: []
@@ -27,3 +27,4 @@ fallbacks.
 
 If broken: a crash or black output on a 4.3-only driver, which no test machine here has unless `GL_LIMIT` is set.
 
+GL calls raylib does not wrap (e.g. pixel-pack buffer readback, `--video` in src/space/recorder.cpp) need no loader change: include `external/glad.h`, as src/engine/gpumem.cpp does. The null GL (src/platform/rcore_headless.c) has real stubs only for the names in its table; every other name gets `NullGL_Zero`, so such a call does nothing and returns 0.

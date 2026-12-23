@@ -3,6 +3,7 @@
 #include "inventory.h"
 #include "net.h"
 #include "netclient.h"
+#include "uicues.h"
 #include "imgui.h"
 #include <string>
 #include <vector>
@@ -53,17 +54,22 @@ void BarterUI_Poll(NetClient& c) {
     while (!c.barters.empty()) {
         const MsgBarterResult& r = c.barters.front();
         copperLedger = r.copper;
+        if (r.applied) UiCue_Play(UiCue::Trade); // (#5256)
         lastReason = r.applied ? std::string() : r.reason;
         c.barters.pop_front();
     }
 }
 bool BarterUI_Buy(const std::string& item, int qty) {
     if (NetClient* c = JoinedClient()) return BarterUI_Request(*c, item, qty, true);
-    return BarterUI_Apply(inventory, copperLedger, item, qty, true, &lastReason);
+    const bool ok = BarterUI_Apply(inventory, copperLedger, item, qty, true, &lastReason);
+    if (ok) UiCue_Play(UiCue::Trade); // (#5256)
+    return ok;
 }
 bool BarterUI_Sell(const std::string& item, int qty) {
     if (NetClient* c = JoinedClient()) return BarterUI_Request(*c, item, qty, false);
-    return BarterUI_Apply(inventory, copperLedger, item, qty, false, &lastReason);
+    const bool ok = BarterUI_Apply(inventory, copperLedger, item, qty, false, &lastReason);
+    if (ok) UiCue_Play(UiCue::Trade); // (#5256)
+    return ok;
 }
 int64_t BarterUI_Copper() { return copperLedger; }
 const std::string& BarterUI_LastReason() { return lastReason; }

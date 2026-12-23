@@ -23,7 +23,9 @@ struct MagicPlayerState;
 struct FactionMemory;
 // One forbidden cast: the caster's taint (MagicPlayerState::forbidden), strain and burden, the quest count, and for each
 // witness creature its flee timer and its faction's memory of the caster (once per faction per cast).
-void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, const ForbiddenCastEvent& ev);
+// health: the caster's, which a backlash from the strain lowers (Burden_BacklashHealth, #5633).
+// localQuest false (#5443): a joined player cast it, so this process's quest book doesn't count it.
+void ForbiddenMagic_Report(Scene& world, MagicPlayerState& caster, float& health, const ForbiddenCastEvent& ev, bool localQuest = true);
 // What the faction (an index into Factions()) remembers; nullptr: nothing. Not saved: dropped when the world unloads.
 FactionMemory* ForbiddenMagic_FactionMemoryOf(int factionIdx);
 void ForbiddenMagic_ForgetFactions();

@@ -440,7 +440,7 @@ TEST(ArtRegistry, LoadsOnTheJobSystem) {
 // checkout without the LFS bytes (hosted CI) has pointer files: those are checked for existence only.
 TEST(ArtRegistry, ShippedModelsLoad) {
     std::string text;
-    if (!ReadText("resources/data/models.txt", text)) GTEST_SKIP() << "run from the repo root";
+    if (!ReadText("resources/data/models.txt", text)) FAIL() << "run from the repo root"; // (#3540) a missing data file is red, not off
     std::vector<art::ModelEntry> entries;
     std::string err;
     ASSERT_TRUE(art::ParseModelTable(text, entries, &err)) << err;
