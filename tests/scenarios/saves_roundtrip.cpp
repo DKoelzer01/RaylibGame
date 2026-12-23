@@ -99,10 +99,12 @@ SCENARIO("saves/roundtrip") {
         const Vector3 dig = Vector3Scale(along, c.field->radius + c.field->elevation(along) - 0.5f);
         const TerrainEdit pit{ dig, 2.5f, -1.0f, true };
         ApplyTerrainEdits(*c.body, &pit, 1, EditCause::Test);
-        const DVec3 graveAt{ dir.x * ground, dir.y * ground, dir.z * ground };
+        const Vector3 away = Vector3Normalize(Vector3Add(dir, Vector3Scale(side, -30.0f / c.field->radius))); // (far enough not to be picked up)
+        const float graveR = c.field->radius + c.field->elevation(away);
+        const DVec3 graveAt{ away.x * graveR, away.y * graveR, away.z * graveR };
         Combat_TestAddGrave(c.body->name, graveAt, 0, "");
         R.grave = Combat_GraveList().back().name;
-        Nav_AddWaypoint(c.body->name, dir, R.grave, false);
+        Nav_AddWaypoint(c.body->name, away, R.grave, false);
         Objectives_MarkVisitedBody(2);
         Objectives_MarkVisitedBody(3);
         c.camera(Vector3Add(dig, Vector3Scale(dir, 6.0f)), dig, dir);
