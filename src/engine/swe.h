@@ -246,6 +246,8 @@ public:
     int faceRemainder(int axis, int i, int j) const { return axis == 0 ? rx[(size_t)j * (cfg.nx + 1) + i] : ry[(size_t)j * cfg.nx + i]; }
     int64_t qxE9(int i, int j) const { return qx[(size_t)j * (cfg.nx + 1) + i]; }
     int64_t qyE9(int i, int j) const { return qy[(size_t)j * cfg.nx + i]; }
+    // the velocity of one face, 1e-9 m/s (setFaceVelE9's faces)
+    int64_t faceVelE9(int axis, int i, int j) const { return axis == 0 ? ux[(size_t)j * (cfg.nx + 1) + i] : uy[(size_t)j * cfg.nx + i]; }
     // Column-centre velocity (mean of the two faces' discharge over the column depth), mm/s; 0 when dry.
     int32_t velXMmS(int i, int j) const;
     int32_t velYMmS(int i, int j) const;

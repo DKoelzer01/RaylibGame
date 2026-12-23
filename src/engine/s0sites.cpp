@@ -1,6 +1,7 @@
 #include "s0sites.h"
 #include "jobsystem.h"
 #include "net.h"
+#include "utils/logger.h"
 
 #include <algorithm>
 #include <chrono>
@@ -55,11 +56,13 @@ int64_t SimFloorUm(int64_t trueUm, int64_t topUm, int64_t totalUm, int64_t prevU
 }
 
 Site::Site(const Config& c, std::shared_ptr<const ColumnSource> src, JobSystem* js) : cfg(c), source(std::move(src)), jobs(js) {}
-Site::~Site() = default; // a build still running owns all it touches
+Site::~Site() { // a build still running owns all it touches; it need not settle on
+    if (pend) pend->stop.store(true);
+}
 
 // Runs on a job: reads the source and nothing of the site's.
 Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known,
-                        const std::vector<std::array<int, 4>>& cut) {
+                        const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop) {
     const auto start = std::chrono::steady_clock::now();
     const int W = cfg.window;
     std::vector<Column> col((size_t)W * W);
@@ -243,6 +246,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         const int sign = r.f == Flow::East || r.f == Flow::North ? 1 : -1;
         if (rate > 0) b.sections.push_back({ r.axis == 0 ? r.a : r.p, r.axis == 0 ? r.p : r.a, r.n, r.axis, sign, rate });
     }
+    if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
     return b;
@@ -271,9 +275,12 @@ void Site::update(int px, int py) {
     // a build job dropped unrun (JobSystem::clearQueued) let go of its Pending: build again
     if (pend && !pend->done.load() && pend.use_count() == 1) pend.reset();
     if (pend && pend->done.load()) {
-        if (!covers(pend->b.ox, pend->b.oy, px, py)) { // fast travel: left behind before it was ready
+        if (pend->b.stopped || !covers(pend->b.ox, pend->b.oy, px, py)) { // fast travel: left behind before it was ready
             pend.reset();
             ++nStale;
+        } else if (!pend->b.steady) {
+            refuse(pend->b);
+            pend.reset();
         } else if (h && h->tickNo() <= dropTick) {
             swapWaits = true;
         } else {
@@ -281,13 +288,17 @@ void Site::update(int px, int py) {
             pend.reset();
         }
     }
-    if (pend) return;
+    if (pend) {
+        if (!covers(pend->ox, pend->oy, px, py)) pend->stop.store(true);
+        return;
+    }
     if (px < 0 || py < 0 || px >= cfg.regionNx || py >= cfg.regionNy) return; // no window covers it
     const int W = cfg.window;
     auto origin = [&](int p, int n) { return (std::clamp(p - W / 2 + 8, 0, n - W) / 16) * 16; };
     int nx = origin(px, cfg.regionNx), ny = origin(py, cfg.regionNy);
     bool move = !h || std::max(std::abs(px - (ox + W / 2)), std::abs(py - (oy + W / 2))) >= cfg.moveAt;
     if (h && nx == ox && ny == oy) move = false; // at the region's edge
+    if (move && nx == badX && ny == badY) return; // its river did not settle: the old water until the player is further on
     if (!move) {
         if (!refloor || h->tickNo() - builtAt < kRefloorTicks || !covers(ox, oy, px, py)) return;
         nx = ox;
@@ -298,14 +309,88 @@ void Site::update(int px, int py) {
             swapWaits = true;
             return;
         }
-        swapIn(Build(cfg, *source, nx, ny, known(nx, ny), cutBoxes(nx, ny)));
+        Built b = Build(cfg, *source, nx, ny, known(nx, ny), cutBoxes(nx, ny), nullptr, nullptr);
+        if (b.steady) swapIn(std::move(b));
+        else refuse(b);
         return;
     }
     pend = std::make_shared<Pending>();
-    jobs->submit(1.0f, [p = pend, c = cfg, src = source, nx, ny, kn = known(nx, ny), cut = cutBoxes(nx, ny)] {
-        p->b = Build(c, *src, nx, ny, kn, cut);
+    pend->ox = nx;
+    pend->oy = ny;
+    jobs->submit(1.0f, [p = pend, js = jobs, c = cfg, src = source, nx, ny, kn = known(nx, ny), cut = cutBoxes(nx, ny)] {
+        p->b = Build(c, *src, nx, ny, kn, cut, js, &p->stop);
         p->done.store(true);
     }, true); // background (#5872): a window build must not keep WorldIdle() false
+}
+
+// Never live unsettled: the window there was stays (covers() ends with it, and the caller has the old water).
+void Site::refuse(const Built& b) {
+    ++nUnsteady;
+    badX = b.ox;
+    badY = b.oy;
+    LOG_WARN("Water", "S0: the river at window (%d, %d) did not settle in %d ticks (%.0f ms): the old water stays there\n", b.ox, b.oy, b.settleTicks, b.ms);
+}
+
+// How much a river's water may still change in a block of kSettleBlock ticks (30 s) to count as steady: 1 part in 1000 between
+// two blocks' means, twice in a row, with the outflow within 1 part in 50 of the inflow.
+constexpr int kSettleBlock = 1200, kSettleStep = 40;
+
+void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<Column>& col,
+                  const std::vector<Known>& known, const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop) {
+    const int W = cfg.window;
+    bool any = false;
+    for (size_t q = 0; q < col.size() && !any; ++q) any = !b.wall[q] && col[q].flow != Flow::None && known[q].total < 0 && b.genUm[q] > 0;
+    if (!any) return;
+    swe::Hybrid w(c2, swe::Config3{}, rock, cfg.tier);
+    std::vector<int64_t> deep(col.size(), 0); // under the floor, or over the cap: counted, as swapIn does
+    for (size_t q = 0; q < col.size(); ++q) {
+        const int64_t um = b.wall[q] ? 0 : known[q].total >= 0 ? known[q].total : b.genUm[q];
+        deep[q] = std::max(std::clamp<int64_t>(floor[q] - b.trueUm[q], 0, um), um - cfg.capUm);
+        if (um > deep[q]) w.setDepthUm((int)(q % W), (int)(q / W), (int32_t)(um - deep[q]));
+    }
+    StartFlow(w, W, b.sections, {});
+    for (const Built::Src& s : b.srcs) w.setSourceMm3s(s.i, s.j, s.rate);
+    w.setJobs(js);
+    w.evaluate();
+    int64_t last = -1;
+    int calm = 0;
+    b.steady = false;
+    while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
+        const swe::Ledger l0 = w.massLedger();
+        int64_t sum = 0;
+        for (int t = 1; t <= kSettleBlock; ++t) {
+            if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
+            w.tick();
+            if (t % kSettleStep) continue;
+            for (size_t q = 0; q < col.size(); ++q)
+                if (col[q].flow != Flow::None && !b.wall[q]) sum += w.columnWaterUm((int)(q % W), (int)(q / W));
+        }
+        b.settleTicks += kSettleBlock;
+        const swe::Ledger l = w.massLedger();
+        const int64_t in = l.sourced - l0.sourced, out = l.leftEdges - l0.leftEdges;
+        calm = last >= 0 && std::abs(sum - last) <= last / 1000 && std::abs(in - out) <= in / 50 ? calm + 1 : 0;
+        last = sum;
+        b.steady = calm >= 2;
+    }
+    b.velX.assign(col.size(), 0);
+    b.velY.assign(col.size(), 0);
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i) {
+            const size_t q = (size_t)j * W + i;
+            if (b.wall[q]) continue;
+            if (known[q].total < 0) b.genUm[q] = w.columnWaterUm(i, j) + deep[q];
+            for (int axis = 0; axis < 2; ++axis) {
+                if (axis == 0 ? i == 0 : j == 0) continue;
+                const int x = axis == 0 ? i - 1 : i, y = axis == 0 ? j : j - 1;
+                int64_t v = w.g.faceVelE9(axis, i, j);
+                if (w.boxAt(i, j) >= 0 || w.boxAt(x, y) >= 0) { // in 3D: the two columns' mean, by their water
+                    const swe::ColumnProbe p = w.probe(x, y), n = w.probe(i, j);
+                    const int64_t d = p.depthUm + n.depthUm;
+                    v = d > 0 ? (p.depthUm * (axis == 0 ? p.uMmS : p.vMmS) + n.depthUm * (axis == 0 ? n.uMmS : n.vMmS)) / d * 1000000 : 0;
+                }
+                (axis == 0 ? b.velX : b.velY)[q] = v;
+            }
+        }
 }
 
 void Site::close(int nx, int ny, const std::vector<uint8_t>& keep) {
@@ -330,8 +415,8 @@ void Site::close(int nx, int ny, const std::vector<uint8_t>& keep) {
 // A river column that comes in starts with the speed that carries its section's discharge, shared over the section as
 // Manning's law does (v ~ depth^(2/3)); at rest, every move would send a gap in the flow down the river. Faces between two
 // carried columns keep their own speed. Not water: no ledger counts it.
-void Site::startFlow(const std::vector<Built::Section>& sections, const std::vector<uint8_t>& keep) {
-    const int W = cfg.window;
+void Site::StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& sections, const std::vector<uint8_t>& keep) {
+    swe::Hybrid* const h = &w;
     for (const Built::Section& s : sections) {
         auto at = [&](int n, int off) { // the section's n-th column, off columns along the axis from it; -1: outside
             const int i = s.i + (s.axis == 0 ? off : n), j = s.j + (s.axis == 0 ? n : off);
@@ -369,6 +454,7 @@ void Site::startFlow(const std::vector<Built::Section>& sections, const std::vec
 void Site::swapIn(Built b) {
     const auto start = std::chrono::steady_clock::now();
     buildMs = b.ms;
+    settleT = b.settleTicks;
     const bool moved = h != nullptr;
     const bool shifted = moved && (b.ox != ox || b.oy != oy);
     std::vector<uint8_t> keep;
@@ -421,7 +507,19 @@ void Site::swapIn(Built b) {
                 }
         }
     if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
-    startFlow(b.sections, keep);
+    if (b.velX.empty()) StartFlow(*h, W, b.sections, keep);
+    else // settled: the steady flow's own velocities, on every face not between two carried columns
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i) {
+                const size_t q = (size_t)j * W + i;
+                if (h->boxAt(i, j) >= 0) continue;
+                for (int axis = 0; axis < 2; ++axis) {
+                    if (axis == 0 ? i == 0 : j == 0) continue; // an edge face has its rating
+                    const size_t o = axis == 0 ? q - 1 : q - W;
+                    if ((!keep.empty() && keep[q] && keep[o]) || h->boxAt((int)(o % W), (int)(o / W)) >= 0) continue;
+                    h->g.setFaceVelE9(axis, i, j, axis == 0 ? b.velX[q] : b.velY[q]);
+                }
+            }
     for (const Built::Src& q : b.srcs) {
         h->setSourceMm3s(q.i, q.j, q.rate);
         srcRate += q.rate;
