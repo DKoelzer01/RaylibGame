@@ -285,6 +285,11 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
         ctx.place = conv->place;
     }
     LlmRequest request;
+    if (conv) {
+        static unsigned lastId = 0;   // main thread only
+        if (conv->id == 0) conv->id = ++lastId;
+        request.conversationId = conv->id;
+    }
     request.persona = Trader_BuildSystem(ctx);
     // sharedPrefix (#3104): the fixed leading text of the persona - everything before the first
     // per-trader section marker "[you]\n" - i.e. the trader_system.txt text and its newline,
@@ -995,6 +1000,10 @@ TEST(TraderRequest, ConversationFreezesTimeAndWeather) {
     EXPECT_NE(next.persona.find("time: " + TraderHere_TimeText(WorldTime(), BodyDaySeconds(w)) + "\n"),
               std::string::npos) << next.persona;
     EXPECT_NE(fresh.time, conv.time);
+    // One id per conversation (#3123).
+    EXPECT_NE(first.conversationId, 0u);
+    EXPECT_EQ(second.conversationId, first.conversationId);
+    EXPECT_NE(next.conversationId, first.conversationId);
 
     // Stock is not frozen: the same conversation shows the count as it is now.
     rec.stock[0].stock += 1;

@@ -214,6 +214,7 @@ struct Animal {
     double windUpAt = -1.0;      // an attack winding up since (simClock; #165), -1 none
     float windUpHeading = 0.0f;  // (#1227) its heading when the wind-up began: held until the strike
     float windLen = 0.5f; // (#3092) length of its running melee wind-up (a heavy one is longer): the avatar's arm rise follows it
+    bool charging = false; double lastCharge = -1e9; // (#3250) a horn charge under way (from windUpAt: the wind-up, then the rush); when the last one ended (simClock)
     Vector3 home{};              // (#1227) a cave creature's spawn floor (body-local): where it goes back to
     bool hasHome = false;
     StatusState status;          // (#1215) burn, chill, bleed, poison
@@ -2604,11 +2605,47 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     }
                 } else a.throwWindAt = -1.0;
             }
+            // (#3250) The horn charge (creatures.txt charge=): from mid range it stands, head down (the wind-up), then rushes straight
+            // along the heading it wound up on; a side step is the counter. It drives windUpAt, so whatever breaks off a wind-up
+            // (flight, a stagger, a knock) breaks off the charge, and a joined player gets it in the wind-up flag.
+            if (a.charging && a.windUpAt < 0.0) { a.charging = false; a.lastCharge = simClock; }
+            bool chargeStart = false, chargeHit = false;
+            if (cs && cs->charge > 0.0f && !goingTo && !ranged) {
+                if (!a.charging && a.windUpAt < 0.0 && huntDist >= cs->chargeMin && huntDist <= cs->charge && simClock - a.lastCharge >= cs->chargeCooldown &&
+                    (bo.mood == Mood::Chase || bo.mood == Mood::Attack) && Motor_Phase(a.brain.motor, simClock, cs->cooldown) == MotorPhase::Ready && !a.squadDenied &&
+                    [&] { // the straight line to the target is free of build parts and rock (checked last: only when it would charge)
+                        const float tall = s.size.y * (0.6f + 0.4f * a.age), chest = tall * 0.8f;
+                        return !BlockedAlong(*body, curPos, huntAt, tall) &&
+                               Throw_LineClear(Vector3Add(curPos, Vector3Scale(Vector3Normalize(curPos), chest)), Vector3Add(huntAt, Vector3Scale(Vector3Normalize(huntAt), chest)),
+                                               [&](Vector3 p) { return body->densityAt(p); }, ISO_LEVEL);
+                    }()) {
+                    a.charging = chargeStart = true;
+                    a.heading = atan2f(Vector3DotProduct(toward, north), Vector3DotProduct(toward, east)); // aimed now, then held
+                    windUp = true; strike = false;
+                }
+                if (a.charging) {
+                    Motor_StartCooldown(a.brain.motor, simClock); // no bite or ram of the brain's under it
+                    if (!chargeStart) {
+                        windUp = strike = false;
+                        a.heading = a.windUpHeading;
+                        const double t = simClock - a.windUpAt - cs->chargeWindUp; // s into the rush (< 0: still winding up)
+                        speed = t < 0.0 ? 0.0f : cs->chargeSpeed;
+                        if (t >= 0.0) {
+                            const Vector3 ahead = Vector3Add(Vector3Scale(east, cosf(a.heading)), Vector3Scale(north, sinf(a.heading)));
+                            const bool passed = Vector3DotProduct(toward, ahead) < 0.0f;
+                            // over when it reaches the target, has run past it, or has run its length (GUESS: 1.5 x the trigger range)
+                            if (huntDist < reach || (passed && huntDist > reach) || t > 1.5f * cs->charge / cs->chargeSpeed) { strike = chargeHit = true; speed = 0.0f; }
+                        }
+                    } else speed = 0.0f;
+                    steer = false;
+                }
+            }
             if (windUp) {
                 a.windUpAt = simClock; a.windUpHeading = a.heading; // (#1227) it faces this way until the strike
                 if (cs && bo.windUp > 0.0f) a.windLen = bo.windUp; // (#3092) the running wind-up of this move (a heavy one is longer)
+                if (chargeStart) a.windLen = cs->chargeWindUp;
                 if (cs) FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, curPos);
-                if (atPlayer && tg->session == 0) { PlayerCue_Play(bo.heavy ? PlayerCue::WindupHeavy : PlayerCue::Windup); // (#3092) a heavy blow: louder, lower
+                if (atPlayer && tg->session == 0) { PlayerCue_Play(bo.heavy || chargeStart ? PlayerCue::WindupHeavy : PlayerCue::Windup); // (#3092) a heavy blow: louder, lower
                 const DVec3 at = body->toWorldD(DVec3(a.pos)); // (#1635) a caption, not a toast: "<name> raises its pick", with its direction
                 Subtitles_Event(s.name + " " + (cs && bo.heavy ? "raises its weapon high" : cs && !cs->sayWindup.empty() ? cs->sayWindup : std::string(s.night ? "lunges" : "lowers its head")), true, &at, Audio_GetListener()); } // (a remote player sees the wind-up in the animal's flags)
             }
@@ -2624,6 +2661,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (strike) {
                 a.windUpAt = -1.0;
                 a.lastBite = simClock;
+                if (chargeHit) { a.charging = false; a.lastCharge = simClock; } // (#3250)
                 // (#1227) A creature's strike lands only in front of it (within 75 degrees of where it faces, GUESS): with its
                 // facing held through the wind-up, stepping round it is the counter.
                 bool inFront = true;
@@ -2646,6 +2684,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     e.source = body->toWorldD(a.pos);
                     e.knockback = cs ? cs->knockback : s.night ? 3.0f : 6.0f; // a ram shoves harder than a bite
                     if (cs && bo.heavy) { e.amount *= cs->heavyDamage; e.poise *= 1.5f; e.knockback *= 1.3f; e.heavy = true; } // (#3092) a heavy blow
+                    if (chargeHit) e.knockback *= 1.5f; // (#3250) GUESS: a charge throws further than a standing ram
                     e.sourceId = a.netId;
                     e.status = Elite_StrikeStatus(a.elite, e.status); // (#3355) Venomous: every landed hit poisons (the player's Status_Apply path in Combat_Damage reads e.status)
                     if (cs) e.faction = (uint8_t)std::max(0, cs->factionIdx);
@@ -2933,6 +2972,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             // Blocked (water, a cliff, a wall): turn away; stuck a while, turn harder and pick a new activity.
             a.moveSpeed = 0.0f;
             a.stuckTime += step;
+            // (#3250) A blocked rush is over: no turn away (the charge would turn it back every step, facing off and twitching)
+            if (a.charging && a.windUpAt >= 0.0) { a.charging = false; a.windUpAt = -1.0; a.lastCharge = simClock; continue; }
             if (mr.closeHunt && a.stuckTime <= 4.0f) continue; // (#1717) close in on its prey: it stands facing it, no flip
             a.heading += PI * (0.6f + 0.6f * Rand01(a.rng)) * (a.stuckTime > 2.0f ? 1.5f : 1.0f);
             a.timer = 1.0f + Rand01(a.rng);
@@ -3562,7 +3603,8 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade, co
         for (int k = 0; k < 5; ++k) box({ 0, bodyY + bodyH + 0.12f * sz.y, len * (0.3f - 0.15f * k) }, { sz.z * 0.08f, sz.y * 0.22f, len * 0.06f }, 180.0f - 20.0f, 0.0f, shade(s.head, 0.8f));
     // Neck and head: forward and up; down to the grass when grazing; a little bob while walking.
     // The neck hangs along -y from its base: a pitch of -125 deg points it forward and up, -55 forward and down.
-    const float neckPitch = grazing ? -55.0f : resting ? -100.0f : -125.0f + 6.0f * sinf(a.gait * 2.0f) * (swing > 0.0f ? 1.0f : 0.0f);
+    const bool lowered = s.horns && a.windUpAt >= 0.0; // (#3250) winding up or charging: head down, horns forward
+    const float neckPitch = lowered ? -65.0f : grazing ? -55.0f : resting ? -100.0f : -125.0f + 6.0f * sinf(a.gait * 2.0f) * (swing > 0.0f ? 1.0f : 0.0f);
     const Vector3 neckBase = { 0, bodyY + bodyH * 0.75f, len * 0.36f };
     const float neckLen = sz.y * (s.biped ? 0.35f : 0.5f);
     rlPushMatrix();
@@ -3570,7 +3612,7 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade, co
     rlRotatef(neckPitch, 1, 0, 0);                 // the neck hangs "down" from its base, rotated up and forward
     DrawCubeB({ 0, -neckLen * 0.5f, 0 }, sz.z * 0.38f, neckLen, sz.z * 0.38f, shade(s.body, 0.97f));
     rlTranslatef(0, -neckLen, 0);
-    rlRotatef(-neckPitch + (grazing ? 40.0f : 0.0f), 1, 0, 0); // the head held level (nose down when grazing)
+    rlRotatef(-neckPitch + (grazing || lowered ? 40.0f : 0.0f), 1, 0, 0); // the head held level (nose down when grazing)
     const float hs = std::min(sz.y, sz.z) * (s.biped ? 0.5f : 0.55f);
     const Color headC = shade(s.head, 1.0f);
     DrawCubeB({ 0, 0, hs * 0.25f }, hs * 0.8f, hs * 0.85f, hs * 1.05f, headC);
@@ -3790,6 +3832,16 @@ void Animals_SubmitArt(Scene& world) {
             legs::Solve(a.netId, lay, LegInput(a, s, bodies[a.body], v, world.camera.position), ik);
             legs::ApplyToRig(m, local, ik, loco);
             local = MatrixMultiply(local, ik.figure);
+        }
+        // (#3250) A horned animal winding up or charging: its neck pitched down (horns forward); standing, it paws the ground.
+        // On a client too (the wind-up is in the animal's net flags). GUESS: 70 degrees, the pawing 12 rad/s up to 35 degrees.
+        if (s.horns && a.windUpAt >= 0.0 && loco.local.size() == m.nodes.size()) {
+            auto pitch = [&](const char* node, float rad) {
+                const int n = m.nodeIndex(node);
+                if (n >= 0) loco.local[n].r = QuaternionMultiply(loco.local[n].r, QuaternionFromAxisAngle({ 1, 0, 0 }, rad));
+            };
+            pitch("neck", 70.0f * DEG2RAD);
+            if (a.moveSpeed < 0.5f) pitch("legFR", 35.0f * DEG2RAD * std::max(0.0f, sinf(t * 12.0f)));
         }
         ArtTint tint;
         if (s.blob) { // (#2672) the ooze as its code model: wobbling, smaller once split, its slime and lumps the ore's colours

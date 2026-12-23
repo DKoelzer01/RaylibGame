@@ -32,7 +32,7 @@ CInt3 Conduit_CellOf(CInt3 slot);
 // (#1735) Belt: a thin conveyor lying on a cell floor. Its cross-section is kBeltWidth slots across (half a cell) and
 // kBeltHeight slots up: the belt's own slot layer plus one open slot above for the items it carries (a quarter-cell
 // placement box). Cables and pipes run in the 6 slots above. A belt run's points are its centreline on that floor layer.
-enum class ConduitKind : uint8_t { Cable, Pipe, Belt, Tube }; // Tube (#3811): parse and save only
+enum class ConduitKind : uint8_t { Cable, Pipe, Belt, Tube }; // Tube (#1695): items on their own sim (tubesim.h)
 constexpr int kBeltWidth = 4;
 constexpr int kBeltHeight = 2;
 
@@ -62,7 +62,9 @@ struct ConduitRun {
     std::string material;
     int size = 1;                // 1..4: the cross-section is size x size slots (belt: always kBeltWidth)
     std::vector<CInt3> points;   // centreline corners
+    std::vector<std::string> filter; // (#1695) a tube: the item ids it carries (empty: any), at most kTubeFilterMax
 };
+constexpr int kTubeFilterMax = 16;
 
 // >= 2 points; size 1..4; consecutive points differ in exactly one axis; no segment reverses straight back onto the previous.
 // A belt also: size kBeltWidth, every point on a cell floor (y a multiple of 8) and on the quarter-cell grid (x and z even);
