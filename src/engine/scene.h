@@ -60,6 +60,8 @@ void Scene_SetShadowsMinimal(bool on);
 bool Scene_ShadowsMinimal();
 float Scene_SunShutAt(Vector3 renderPos); // Minimal, while a scene draws: how roofed or buried the point is (0 open .. 1); else 0
 void SetShadowCompare(unsigned int depthTexture, bool on); // shadow maps: hardware compare on/off (debug previews read raw depth)
+// (#4845) The sun's shader colour: k (0..255, after cloud) times the tint, blue 6/255 up, in float (not stepped by a Color).
+Vector3 Scene_SunColour(float k, Vector3 tint);
 
 // One shadow cascade's clip planes and depth range from its light distance in metres (#4840): the
 // light camera sits `distance` back along the sun, the ortho box spans twice that, and the depth
@@ -88,6 +90,7 @@ class Scene {
         Camera3D camera{}; // Camera for the scene
 
         std::vector<Light> lights; // Array of lights in the scene
+        Vector3 sunColour{ 1, 1, 1 }; // (#4845) slot 0's colour (sun or moon) as the shaders get it; lights[0].color is not used for it
         std::vector<LocalLight> localLights; // lamps, campfires, glowing machines, render space: filled by the game each frame (#139)
         HotShader lighting{ "resources/lighting.vs", "resources/lighting.fs" };
         HotShader depth{ "resources/depth.vs", "resources/depth.fs" };

@@ -72,7 +72,7 @@ bool Structures_RevealFragment(Planetoid& body, Vector3 local, float range, std:
 // (#1692) the same within 3000 m of player.nearest; for survival.cpp.
 bool Structures_ReadFragment();
 // (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
-// Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
+// Cost: gate_relics.txt pieces + one build material block for each arch part not standing yet; consumed only on success.
 // BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
 enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed };
 RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv);

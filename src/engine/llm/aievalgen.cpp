@@ -2,6 +2,7 @@
 #include "llm/aigrammar.h"
 #include "llm/llm_grammar.h"
 #include "llm/llm_sampler.h"
+#include "llm/trader_prompt.h"
 #include <algorithm>
 #include <cstdio>
 
@@ -42,11 +43,56 @@ void AppendJsonString(std::string& out, const std::string& s) {
     out += '"';
 }
 const char* Bool(bool v) { return v ? "true" : "false"; }
+
+std::string Str(const AiJson& obj, const char* key) {
+    const AiJson* v = obj.Get(key);
+    return v && v->kind == AiJson::Str ? v->s : std::string();
+}
+int Int(const AiJson& obj, const char* key) {
+    const AiJson* v = obj.Get(key);
+    return v && v->kind == AiJson::Num ? static_cast<int>(v->n) : 0;
+}
+
+// A trader case's ctx (resources/ai/evals/README.md) as the game's prompt context. The case's "mood" has no prompt line.
+// A standing deal is written as in the trader's training turns: "theirs <side> <item> <qty> <price>".
+TraderPromptCtx TraderCtx(const AiJson& j) {
+    TraderPromptCtx ctx;
+    std::string* persona[] = {&ctx.trade, &ctx.temper, &ctx.honesty, &ctx.haggle, &ctx.speech};
+    const std::string packed = Str(j, "persona");  // "trade-temper-honesty-haggle-speech"
+    size_t from = 0;
+    for (std::string* part : persona) {
+        if (from > packed.size()) break;
+        const size_t dash = std::min(packed.find('-', from), packed.size());
+        *part = packed.substr(from, dash - from);
+        from = dash + 1;
+    }
+    ctx.name = Str(j, "name");
+    ctx.of = "none";
+    ctx.place = Str(j, "place");
+    if (const AiJson* t = j.Get("time")) ctx.time = "day " + std::to_string(Int(*t, "day")) + ", " + Str(*t, "season") + ", " + Str(*t, "part");
+    ctx.them = Str(j, "them") + ", rep " + Str(j, "rep");
+    if (const AiJson* mem = j.Get("memory"))
+        for (const AiJson& m : mem->arr) ctx.memory.push_back(m.s);
+    const std::string round = Str(j, "round");  // "n/max"
+    std::sscanf(round.c_str(), "%d/%d", &ctx.round, &ctx.maxRounds);
+    if (const AiJson* d = j.Get("deal"); d && d->kind == AiJson::Obj)
+        ctx.deal = std::string(Str(*d, "by") == "them" ? "theirs " : "yours ") + Str(*d, "side") + " " + Str(*d, "item") + " " +
+                   std::to_string(Int(*d, "qty")) + " " + std::to_string(Int(*d, "price"));
+    if (const AiJson* items = j.Get("items"))
+        for (const AiJson& it : items->arr)
+            (Str(it, "side") == "buy" ? ctx.wants : ctx.stock).push_back({Str(it, "id"), Int(it, "qty"), Int(it, "lo"), Int(it, "hi")});
+    return ctx;
+}
 } // namespace
 
 bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err) {
     ids->clear();
     if (c.schema == "layout_hints_building") return Tok_ChatML(tok, {{"user", c.player}}, true, ids, err);
+    if (c.schema.empty() || c.schema == "trade_reply") {
+        const TraderPromptCtx ctx = TraderCtx(c.ctx);
+        return Tok_ChatML(tok, {{"system", Trader_BuildSystem(ctx)}, {"user", Trader_BuildTurn(ctx, Trader_SanitizePlayerLine(c.player))}},
+                          true, ids, err);
+    }
     Tok_Encode(tok, c.player, false, ids);
     return true;
 }
@@ -231,11 +277,12 @@ TEST(AiEvalGen, SyntheticRunToFile) {
     ASSERT_TRUE(Synth_Rbm(7, &rbm, &err)) << err;
     AiEvalEngine eng;
     ASSERT_TRUE(AiEval_EngineLoad(rbm, nullptr, &eng, &err)) << err;
+    eng.model.ctx = 4096;  // the synthetic 128 is too small for the trader prompt
 
     const std::string outPath = ::testing::TempDir() + "test-3216.run.jsonl";
     AiEvalRunOut run;
 
-    // schemaValid is not asserted: the synthetic model's 128-token context may end generation at the kv cap.
+    // schemaValid is not asserted: the synthetic model's text is noise and may stop at kAiEvalMaxNew.
     ASSERT_TRUE(AiEval_RunToFile(eng, cases, outPath, &run, &err)) << err;
     EXPECT_EQ(run.summary.total, 4u);
     EXPECT_EQ(run.results.size(), 4u);
@@ -273,6 +320,7 @@ TEST(AiEvalGen, SyntheticWithAdapter) {
     ASSERT_TRUE(Synth_Rba(7, 2, &rba, &err)) << err;
     AiEvalEngine eng;
     ASSERT_TRUE(AiEval_EngineLoad(rbm, &rba, &eng, &err)) << err;
+    eng.model.ctx = 4096;  // the synthetic 128 is too small for the trader prompt
     EXPECT_TRUE(eng.hasAdapter);
 
     const std::string outPath = ::testing::TempDir() + "test-3216.adapt.jsonl";
@@ -291,6 +339,38 @@ TEST(AiEvalGen, SyntheticWithAdapter) {
     EXPECT_NE(out[0].find("s001"), std::string::npos) << out[0];
     EXPECT_NE(out[1].find("s002"), std::string::npos) << out[1];
     std::remove(outPath.c_str());
+}
+
+// The eval's prompt is the game's trader prompt: system text, memory and the standing deal included (#3216).
+TEST(AiEvalGen, TraderPromptIdsCarryCtx) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    AiEvalCase c;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"s001","cat":"price","player":"Too  dear \u00bbfriend\u00ab","ctx":{"persona":"smith-stern-straight-firm-terse","name":"Hale Ibsen",)"
+        R"("place":"Ashgate, town","time":{"day":12,"season":"autumn","part":"night"},"them":"Rook","rep":"wary","mood":"stern",)"
+        R"("memory":["d10 they threatened you","d11 they insulted you"],"round":"2/4",)"
+        R"("deal":{"by":"them","side":"buy","item":"coal","qty":30,"price":200},)"
+        R"("items":[{"id":"axe","side":"sell","qty":3,"lo":90,"hi":120},{"id":"coal","side":"buy","qty":40,"lo":20,"hi":30}]}})",
+        &c, &err)) << err;
+
+    TraderPromptCtx ctx;
+    ctx.name = "Hale Ibsen"; ctx.trade = "smith"; ctx.temper = "stern"; ctx.honesty = "straight"; ctx.haggle = "firm";
+    ctx.speech = "terse"; ctx.of = "none";
+    ctx.memory = {"d10 they threatened you", "d11 they insulted you"};
+    ctx.place = "Ashgate, town"; ctx.time = "day 12, autumn, night"; ctx.them = "Rook, rep wary";
+    ctx.stock = {{"axe", 3, 90, 120}};
+    ctx.wants = {{"coal", 40, 20, 30}};
+    ctx.round = 2; ctx.maxRounds = 4; ctx.deal = "theirs buy coal 30 200";
+    std::vector<int32_t> want, got;
+    ASSERT_TRUE(Tok_ChatML(tok, {{"system", Trader_BuildSystem(ctx)}, {"user", Trader_BuildTurn(ctx, "Too dear friend")}},
+                           true, &want, &err)) << err;
+    ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err)) << err;
+    EXPECT_EQ(got, want);
 }
 
 // Guard for the s1 bug (#3216): every case scored reply 0; per-case replies must score differently.
