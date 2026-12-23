@@ -3,6 +3,8 @@
 # rule <culture, or the set's kind> <size> <style> <material> <max rise m> <pier spacing cells>
 #   style: extend (the foot columns run down to the ground) | avoid (the same, on a site no steeper than max rise)
 #          | embank (retaining footings, the inside filled) | piers (corner and spaced piers; walls span between)
+#   Literal .st sets have no measured inside: embank gives them retaining footings and no fill. Small literal ruins
+#   (kind ruin) are embanked on purpose.
 #   material: a build item, or "same" (the column's own). max rise 0: the site check's own limit.
 max_drop 16
 rule medieval  tiny   avoid  same        1.5 0
