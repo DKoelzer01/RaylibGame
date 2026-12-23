@@ -77,14 +77,14 @@ public:
     // enough. Without a job system the build runs here and swaps at once. Does nothing unless NetRole::Offline.
     void update(int px, int py);
     void tick(); // one 25 ms tick of the window (NetRole::Offline only)
-    // swe::Hybrid::receiveDrop over region columns [i0, i1] x [j0, j1]. -1, nothing done: a column is not loaded. The
-    // window does not move before the drop has landed.
+    // swe::Hybrid::receiveDrop over region columns [i0, i1] x [j0, j1]. -1, nothing done: a column is not loaded, or a
+    // built window is waiting for earlier drops to land (try again). The window does not move before a drop has landed.
     int64_t receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm);
 
     // Take or add a column's water outside the window, through the store. takeUm returns what it took. -1 and nothing done:
     // the column is loaded (swe::Hybrid has no take or pour yet) or was never visited (its water is not generated yet).
     int64_t takeUm(int i, int j, int64_t um);
-    int64_t pourUm(int i, int j, int64_t um); // returns um
+    int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
 
     // A whole, swapped-in window holds (px, py) at least window / 8 inside it (less at the region's edge). False: no S0
     // water here yet, the caller uses the old water everywhere.
@@ -139,6 +139,7 @@ private:
     std::vector<uint8_t> wall;
     int64_t loadedUm = 0;     // what the window was given (its ledger counts that as edits)
     int64_t dropTick = -1;    // the window's tick the last drop lands at
+    bool swapWaits = false;   // the last update() held a move back for a drop: no new drops
     int64_t srcRate = 0;
     int nMoves = 0, nStale = 0;
     double buildMs = 0, swapMs = 0;

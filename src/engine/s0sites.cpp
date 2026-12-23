@@ -82,7 +82,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             std::vector<size_t> deep;
             for (int k = p; k < q; ++k) {
                 if (col[at(s, k, 0)].carvedUm < carved / 2) continue;
-                deep.push_back(col[at(s, k, 1)].flow == Flow::None ? at(s, k, 0) : at(s, k, 1));
+                // an edge column the river does not leave by is a wall on an open side: no source there
+                deep.push_back(col[at(s, k, 1)].flow == Flow::None && !leaves[s] ? at(s, k, 0) : at(s, k, 1));
             }
             const int64_t rate = InflowMm3s(width, carved, sl);
             for (size_t k = 0; k < deep.size() && rate > 0; ++k) {
@@ -133,23 +134,32 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
 
 void Site::update(int px, int py) {
     if (gNetRole != NetRole::Offline) return;
+    swapWaits = false;
+    // a build job dropped unrun (JobSystem::clearQueued) let go of its Pending: build again
+    if (pend && !pend->done.load() && pend.use_count() == 1) pend.reset();
     if (pend && pend->done.load()) {
         if (!covers(pend->b.ox, pend->b.oy, px, py)) { // fast travel: left behind before it was ready
             pend.reset();
             ++nStale;
-        } else if (!(h && h->tickNo() <= dropTick)) {
+        } else if (h && h->tickNo() <= dropTick) {
+            swapWaits = true;
+        } else {
             swapIn(std::move(pend->b));
             pend.reset();
         }
     }
     if (pend) return;
+    if (px < 0 || py < 0 || px >= cfg.regionNx || py >= cfg.regionNy) return; // no window covers it
     const int W = cfg.window;
     if (h && std::max(std::abs(px - (ox + W / 2)), std::abs(py - (oy + W / 2))) < cfg.moveAt) return;
     auto origin = [&](int p, int n) { return (std::clamp(p - W / 2 + 8, 0, n - W) / 16) * 16; };
     const int nx = origin(px, cfg.regionNx), ny = origin(py, cfg.regionNy);
     if (h && nx == ox && ny == oy) return; // at the region's edge
     if (!jobs) {
-        if (h && h->tickNo() <= dropTick) return;
+        if (h && h->tickNo() <= dropTick) {
+            swapWaits = true;
+            return;
+        }
         swapIn(Build(cfg, *source, nx, ny));
         return;
     }
@@ -215,7 +225,7 @@ void Site::tick() {
 }
 
 int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
-    if (gNetRole != NetRole::Offline || !h) return -1;
+    if (gNetRole != NetRole::Offline || !h || swapWaits) return -1;
     for (int j = std::min(j0, j1); j <= std::max(j0, j1); ++j)
         for (int i = std::min(i0, i1); i <= std::max(i0, i1); ++i)
             if (!loaded(i, j)) return -1;
@@ -241,9 +251,10 @@ int64_t Site::takeUm(int i, int j, int64_t um) {
 int64_t Site::pourUm(int i, int j, int64_t um) {
     int64_t* s = loaded(i, j) ? nullptr : stored(i, j);
     if (!s || um < 0) return -1;
-    *s += um;
-    past.edits += um;
-    return um;
+    const int64_t put = std::min(um, std::max<int64_t>(0, INT32_MAX - *s)); // a column loads as an int32 depth
+    *s += put;
+    past.edits += put;
+    return put;
 }
 
 bool Site::loaded(int i, int j) const {
@@ -252,6 +263,7 @@ bool Site::loaded(int i, int j) const {
 }
 
 int64_t* Site::stored(int i, int j) {
+    if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy) return nullptr;
     const auto it = store.find(TileKey(i, j));
     return it != store.end() && it->second.seen[TileCell(i, j)] ? &it->second.um[TileCell(i, j)] : nullptr;
 }
@@ -585,6 +597,74 @@ TEST(S0Sites, OfflineOnly) {
     s.update(100, 100);
     EXPECT_EQ(s.window(), nullptr);
     gNetRole = was;
+}
+
+// a river leaving west, and a second one coming in by the same side whose next column in is not marked as river
+TEST(S0Sites, NoSourceInAWallColumn) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        Column c = River(0, 512)(i, j);
+        if (i == 64 && j >= 80 && j < 86) {
+            c = River(0, 512)(64, 98);
+            c.flow = Flow::East;
+        }
+        return c;
+    }));
+    s.update(100, 100);
+    ASSERT_EQ(s.originX(), 64);
+    EXPECT_GT(s.sourceRateMm3s(), 0);
+    for (int t = 0; t < 200; ++t) s.tick();
+    Walk(s, 100, 200, 100);
+    EXPECT_GT(s.moves(), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, ADroppedBuildJobIsBuiltAgain) {
+    auto src = std::make_shared<FnSource>(Basin);
+    JobSystem js(1);
+    std::atomic<bool> release{ false };
+    js.submit(0.0f, [&] { while (!release.load()) std::this_thread::yield(); }); // the only worker is busy
+    Site s(Small(), src, &js);
+    s.update(100, 100);
+    js.clearQueued(); // as a world unload does
+    release = true;
+    for (int n = 0; n < 2000 && !s.window(); ++n) {
+        s.update(100, 100);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_NE(s.window(), nullptr);
+}
+
+TEST(S0Sites, ColumnsAndPlayersOutsideTheRegion) {
+    Site s(Small(), std::make_shared<FnSource>(Basin));
+    s.update(-5, 100);
+    EXPECT_EQ(s.window(), nullptr);
+    s.update(20, 20);
+    Walk(s, 20, 200, 20);
+    EXPECT_EQ(s.waterUm(-1, 0), -1);
+    EXPECT_EQ(s.takeUm(-1, 0, 5), -1);
+    EXPECT_EQ(s.pourUm(0, 512, 5), -1);
+}
+
+TEST(S0Sites, APourStopsAtWhatAColumnCanLoad) {
+    Site s(Small(), std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    Walk(s, 100, 300, 100);
+    EXPECT_EQ(s.pourUm(100, 100, 3000000000ll), INT32_MAX - 2000000ll);
+    EXPECT_EQ(s.waterUm(100, 100), INT32_MAX);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// drops that keep coming must not hold a finished window back for ever
+TEST(S0Sites, ARunOfDropsDoesNotStopTheMove) {
+    Site s(Small(), std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    for (int t = 0; t < 40 && s.moves() == 0; ++t) {
+        s.update(120, 100);
+        s.receiveDrop(100, 100, 100, 100, 1000);
+        s.tick();
+    }
+    EXPECT_EQ(s.moves(), 1);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // Prints the cost of a move of the default 256 x 256 window: the build (job), the swap and the worst S0 frame (update and
