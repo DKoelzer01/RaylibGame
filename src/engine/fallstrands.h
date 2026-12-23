@@ -1,0 +1,38 @@
+#ifndef FALLSTRANDS_H
+#define FALLSTRANDS_H
+
+// (#5655 step 4) Fall strand geometry from an S0 snapshot: CPU only, no GL, pure (the same snapshot gives the same
+// vertices). Drawing only shows the simulated water: one strand per wet drop face, none on a dry one. Vertices are in
+// the snapshot's box frame, metres. No smoothing of q over time and no drawn-ground clearance yet.
+
+#include "s0snapshot.h"
+
+#include <array>
+#include <vector>
+
+namespace fallstrands {
+
+constexpr int kRows = 8;            // strand segments from lip to landing
+constexpr float kFullQ = 0.3f;      // m^2/s at which a strand fills its face
+constexpr float kMinWidth = 0.25f;  // of the face, for the thinnest water
+constexpr float kMaxLeanM = 0.5f;   // drawn lean away from the lip face: the foot stays in S0's landing column
+constexpr float kJoinM = 0.25f;     // wet faces meeting at a corner share its lip vertex if their heights are this near
+
+struct Vertex {
+    float x = 0, y = 0, z = 0;
+};
+
+struct Strand {
+    uint16_t i = 0, j = 0; // the drop's id (lip column and face)
+    uint8_t face = s0snap::kWest;
+    // rows from the lip (0) to the landing (kRows), two vertices each: [2r] at the face's lower x or y end, [2r + 1] at
+    // the other. Row 0 is the lip edge: the whole face, and where the surface mesh has to end. Below it the width is q's.
+    std::array<Vertex, 2 * (kRows + 1)> v;
+};
+
+// In the order of the snapshot's drops.
+std::vector<Strand> Build(const s0snap::Snapshot& s);
+
+} // namespace fallstrands
+
+#endif
