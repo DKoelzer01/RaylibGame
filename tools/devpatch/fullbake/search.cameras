@@ -1,0 +1,8 @@
+# subjects only (the eye fields are not used by the search): cameras.sh search, one camera per view for today and step 2
+view todayfall 0 0 0 14.6024933 28.1767616 290.40
+view fall-both 0 0 0 14.6413670 28.0601000 320.85
+view high-lower 0 0 0 -10.0955467 -14.2987413 6.34
+view high-mouth 0 0 0 -10.6689377 -13.9165163 4.77
+view high 0 0 0 -10.1360683 -13.9935274 6.04
+view plan 0 0 0 -10.1360683 -13.9935274 6.04
+view valley 0 0 0 -10.2365341 -14.4873362 6.34
