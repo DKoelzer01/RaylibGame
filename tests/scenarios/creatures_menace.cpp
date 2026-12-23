@@ -33,6 +33,7 @@ SCENARIO("creatures/menace") {
     s.tags = { "creatures" };
     s.world = ScenarioWorld::Sandbox;
     s.timeout = 90.0;
+    s.args = { "--day" }; // after dark a dusk stalker comes for a player on the surface and its hits count as the lurker's
     s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // as creatures/arena-lurker (#1938)
 
     s.step("settle", 30.0, [](ScenarioCtx& c) {
