@@ -1,6 +1,9 @@
 // world/s0-river-steady (#4176, #5655): a window on three rivers of the seed 42 home planet, of different sizes, for
-// 10 simulated minutes each: the mean depth of the wet river columns ends within 5% of where it opened. 72000 ticks of a
-// 256 m window: far too long for CI ("local"). Field queries and the sim only.
+// 10 simulated minutes each: the mean depth of the wet river columns ends within 5% of where it opened. A window opens
+// settled (s0sites: run on the build job to its steady flow), so the notes also give the opening depth and the level at the
+// window's edges against the generated river's: a window that settled half empty would pass the first check. Then a second
+// window half a window up the valley, settled by itself: the two agree in the columns both have. 72000 ticks of a 256 m
+// window and more: far too long for CI ("local"). Field queries and the sim only.
 #include "scenario.h"
 #include "jobsystem.h"
 #include "rivers.h"
@@ -24,17 +27,44 @@ constexpr int kTicksAMinute = 2400; // 25 ms ticks
 
 struct Reading {
     double wetMean = 0.0, allMean = 0.0; // m: over the river columns holding over 1 cm, and over all of them
+    double tableMean = 0.0;              // m: the generated depth, over the columns that generate water
+    double edgeMean = 0.0, edgeWorst = 0.0; // m: the level less the generated one, on the window's outer 2 columns
     int river = 0, wet = 0;
 };
+
+// The window's columns, from the source.
+std::vector<s0sites::Column> Columns(const s0source::Source& src, int ox, int oy, int W) {
+    std::vector<s0sites::Column> col((size_t)W * W), ch((size_t)kChunk * kChunk);
+    for (int cy = oy / kChunk; cy <= (oy + W - 1) / kChunk; ++cy)
+        for (int cx = ox / kChunk; cx <= (ox + W - 1) / kChunk; ++cx) {
+            src.chunk(cx, cy, ch.data());
+            for (int j = std::max(oy, cy * kChunk); j < std::min(oy + W, (cy + 1) * kChunk); ++j)
+                for (int i = std::max(ox, cx * kChunk); i < std::min(ox + W, (cx + 1) * kChunk); ++i)
+                    col[(size_t)(j - oy) * W + (i - ox)] = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
+        }
+    return col;
+}
 
 // The window's river columns: those the source gives a flow direction.
 Reading Read(const swe::Hybrid& h, const std::vector<s0sites::Column>& col, int window) {
     Reading r;
-    double sum = 0.0, wetSum = 0.0;
+    double sum = 0.0, wetSum = 0.0, table = 0.0, edge = 0.0;
+    int tables = 0, edges = 0;
     for (int j = 0; j < window; ++j)
         for (int i = 0; i < window; ++i) {
-            if (col[(size_t)j * window + i].flow == s0sites::Flow::None) continue;
+            const s0sites::Column& k = col[(size_t)j * window + i];
+            if (k.flow == s0sites::Flow::None) continue;
             const int64_t um = h.columnWaterUm(i, j);
+            if (k.depthUm > 0) {
+                ++tables;
+                table += k.depthUm * 1e-6;
+                if (um > 10000 && (i < 2 || j < 2 || i >= window - 2 || j >= window - 2)) {
+                    const double d = (h.bedUm(i, j) + um - k.bedUm - k.depthUm) * 1e-6;
+                    ++edges;
+                    edge += d;
+                    r.edgeWorst = std::max(r.edgeWorst, std::fabs(d));
+                }
+            }
             ++r.river;
             sum += um * 1e-6;
             if (um <= 10000) continue;
@@ -43,6 +73,8 @@ Reading Read(const swe::Hybrid& h, const std::vector<s0sites::Column>& col, int 
         }
     r.wetMean = wetSum / std::max(1, r.wet);
     r.allMean = sum / std::max(1, r.river);
+    r.tableMean = table / std::max(1, tables);
+    r.edgeMean = edge / std::max(1, edges);
     return r;
 }
 
@@ -59,22 +91,22 @@ void Run(ScenarioCtx& c, const std::string& name, Vector3 dir) {
     JobSystem js;
     s0sites::Site site(reg.config(), src, &js);
     const double begun = GetTime(); // wall-clock: a metric and a hang guard
-    do {
-        site.update(px, py);
-        if (!site.building()) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    } while (GetTime() - begun < 600.0); // wall-clock: a hang guard
-    if (!c.check((name + ": the window builds").c_str(), site.window() != nullptr)) return;
+    auto build = [&](s0sites::Site& w, int x, int y) { // settles on the job: minutes
+        const double start = GetTime(); // wall-clock: a hang guard
+        do {
+            w.update(x, y);
+            if (!w.building()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        } while (GetTime() - start < 2400.0); // wall-clock: a hang guard
+        return w.window() != nullptr;
+    };
+    const bool built = build(site, px, py);
+    if (!c.check((name + ": the window builds, its river steady").c_str(), built, std::to_string(site.unsteadyBuilds()) + " refused")) return;
+    c.metric((name + ": settled for (simulated s)").c_str(), (float)site.lastSettleTicks() / 40.0f, "s");
+    c.metric((name + ": window build with the settling (s)").c_str(), (float)site.lastBuildMs() * 1e-3f, "s"); // wall-clock: a metric
 
     const int W = reg.config().window, ox = site.originX(), oy = site.originY();
-    std::vector<s0sites::Column> col((size_t)W * W), ch((size_t)kChunk * kChunk);
-    for (int cy = oy / kChunk; cy <= (oy + W - 1) / kChunk; ++cy)
-        for (int cx = ox / kChunk; cx <= (ox + W - 1) / kChunk; ++cx) {
-            src->chunk(cx, cy, ch.data());
-            for (int j = std::max(oy, cy * kChunk); j < std::min(oy + W, (cy + 1) * kChunk); ++j)
-                for (int i = std::max(ox, cx * kChunk); i < std::min(ox + W, (cx + 1) * kChunk); ++i)
-                    col[(size_t)(j - oy) * W + (i - ox)] = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
-        }
+    const std::vector<s0sites::Column> col = Columns(*src, ox, oy, W);
 
     site.tick(); // the grid's column speeds come from a step's discharges
     const Reading open = Read(*site.window(), col, W);
@@ -85,6 +117,15 @@ void Run(ScenarioCtx& c, const std::string& name, Vector3 dir) {
                + ", boxes " + std::to_string(site.window()->boxCount()) + ", wall " + std::to_string(GetTime() - begun) + " s"); // wall-clock: a metric
     };
     line(0, open);
+    c.note(name + " at open: generated mean " + std::to_string(open.tableMean) + " m, the wet mean is "
+           + std::to_string(100.0 * (open.wetMean / open.tableMean - 1.0)) + "% off it; level at the edges off the generated by "
+           + std::to_string(open.edgeMean) + " m, worst " + std::to_string(open.edgeWorst) + " m; out in the first tick "
+           + std::to_string(site.ledger().leftEdges * 40e-6) + " m^3/s");
+    std::vector<int64_t> level((size_t)W * W, -1); // of the wet river columns at open
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i)
+            if (col[(size_t)j * W + i].flow != s0sites::Flow::None && site.window()->columnWaterUm(i, j) > 10000)
+                level[(size_t)j * W + i] = site.window()->bedUm(i, j) + site.window()->columnWaterUm(i, j);
     c.check((name + ": the river flows in").c_str(), site.sourceRateMm3s() > 0, std::to_string(site.sourceRateMm3s()));
     Reading now = open;
     for (int minute = 1; minute <= 10; ++minute) {
@@ -107,6 +148,34 @@ void Run(ScenarioCtx& c, const std::string& name, Vector3 dir) {
     c.metric((name + ": wet mean after 10 min (m)").c_str(), (float)now.wetMean);
     c.check((name + ": the wet mean depth is within 5% after 10 minutes").c_str(), std::fabs(now.wetMean / open.wetMean - 1.0) <= 0.05,
             std::to_string(now.wetMean) + " of " + std::to_string(open.wetMean));
+
+    // half a window up the valley: against the flow of the first window's middle river column
+    int up[2] = { 0, 0 };
+    for (const s0sites::Column& k : col) {
+        up[0] += (k.flow == s0sites::Flow::West) - (k.flow == s0sites::Flow::East);
+        up[1] += (k.flow == s0sites::Flow::South) - (k.flow == s0sites::Flow::North);
+    }
+    const int axis = std::abs(up[0]) >= std::abs(up[1]) ? 0 : 1, by = up[axis] >= 0 ? W / 2 : -W / 2;
+    s0sites::Site other(reg.config(), src, &js);
+    if (!c.check((name + ": the second window builds, its river steady").c_str(), build(other, px + (axis ? 0 : by), py + (axis ? by : 0)))) return;
+    other.tick();
+    const int dx = other.originX() - ox, dy = other.originY() - oy, m = 16; // m: the edges' own tiles hold the source or outlet
+    double sum = 0.0, worst = 0.0;
+    int n = 0, over = 0;
+    for (int j = std::max(0, dy) + m; j < std::min(W, W + dy) - m; ++j)
+        for (int i = std::max(0, dx) + m; i < std::min(W, W + dx) - m; ++i) {
+            const int64_t um = other.window()->columnWaterUm(i - dx, j - dy);
+            if (level[(size_t)j * W + i] < 0 || um <= 10000) continue;
+            const double d = std::fabs((other.window()->bedUm(i - dx, j - dy) + um - level[(size_t)j * W + i]) * 1e-6);
+            sum += d;
+            worst = std::max(worst, d);
+            over += d > 0.05;
+            ++n;
+        }
+    c.note(name + " and a window (" + std::to_string(dx) + ", " + std::to_string(dy) + ") from it: inflow " + std::to_string(other.sourceRateMm3s() * 1e-9)
+           + " m^3/s; levels off by " + std::to_string(sum / std::max(1, n)) + " m on " + std::to_string(n) + " columns, worst "
+           + std::to_string(worst) + " m, " + std::to_string(over) + " over 5 cm");
+    c.check((name + ": the two windows' levels agree within 5 cm on the mean").c_str(), n > 0 && sum / std::max(1, n) < 0.05);
 }
 
 // The link nearest to `from`, out of a lake, with a full width in [lo, hi] m: its middle. False: none.

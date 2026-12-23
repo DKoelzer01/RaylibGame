@@ -1,6 +1,6 @@
 // world/s0-source (#4176, #5655): s0source::Source (the S0 window's ground from the planet) on the seed 42 home planet's
 // river at census link 331417: chunks match the sampler, the cache, a job thread and an edit; then s0sites::Site runs a
-// 256 m window on it for 120 s (the river stays as deep as it opened) and walks downstream: exact mass, no blow-up. Field queries and the sim only: no chunks needed.
+// 256 m window on it, settled, for 120 s (the river stays as deep as it opened); a second one walks downstream: exact mass, no blow-up. Field queries and the sim only: no chunks needed.
 #include "scenario.h"
 #include "jobsystem.h"
 #include "rivers.h"
@@ -208,19 +208,25 @@ SCENARIO("world/s0-source") {
         c.check("river columns carry facts", river > 0 && natural > 0.0, std::to_string(river));
         c.check("the column facts give the natural discharge", rateOff == 0, std::to_string(rateOff));
 
-        // The window on it: 60 s of ticks, then four moves downstream.
+        // The window on it, opened settled: 120 s of ticks. Then a second one that does not settle (a build of minutes at
+        // -O1 each) makes four moves downstream.
         JobSystem js;
-        s0sites::Site site(reg.config(), src, &js);
+        s0sites::Config walking = reg.config();
+        walking.settleMaxTicks = 0;
+        s0sites::Site settled(reg.config(), src, &js), walker(walking, src, &js);
+        s0sites::Site* now = &settled;
         auto move = [&](int x, int y) {
+            s0sites::Site& site = *now;
             const double start = GetTime(); // wall-clock: a metric and a hang guard
             do {
                 site.update(x, y);
                 if (!site.building()) return true;
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            } while (GetTime() - start < 300.0); // wall-clock: a hang guard
+            } while (GetTime() - start < 1500.0); // wall-clock: a hang guard
             return false;
         };
         auto run = [&](const std::string& what, int ticks) {
+            s0sites::Site& site = *now;
             for (int k = 0; k < ticks; ++k) site.tick();
             int speed = 0;
             int64_t deep = 0;
@@ -234,7 +240,10 @@ SCENARIO("world/s0-source") {
             c.check((what + ": no blow-up").c_str(), speed < 20000 && deep < 40000000,
                     std::to_string(speed) + " mm/s, " + std::to_string(deep) + " um");
         };
+        {
+        s0sites::Site& site = settled;
         if (!c.check("the window builds", move(px, py) && site.window() != nullptr)) return true;
+        c.metric("settled for (simulated s)", (float)site.lastSettleTicks() / 40.0f, "s");
         c.metric("first window build (ms, -O1)", (float)site.lastBuildMs(), "ms"); // wall-clock: a metric
         c.check("the river flows into the window", site.sourceRateMm3s() > 0, std::to_string(site.sourceRateMm3s()));
         site.tick(); // the grid's column speeds come from a step's discharges
@@ -258,7 +267,11 @@ SCENARIO("world/s0-source") {
         c.check("the river stays as deep as it opened (10%)", lowest > 0.9 * open.now && highest < 1.1 * open.now,
                 std::to_string(lowest) + " .. " + std::to_string(highest) + " of " + std::to_string(open.now));
         River(*site.window(), *src, f, site.originX(), site.originY(), reg.config().window, "after 120 s", c);
+        }
         // downstream: follow the network from the spot, 80 m a step
+        now = &walker;
+        s0sites::Site& site = walker;
+        if (!c.check("the walking window builds", move(px, py) && site.window() != nullptr)) return true;
         Vector3 at = spot;
         for (int step = 1; step <= 4; ++step) {
             for (int m = 0; m < 80; m += 4) {
