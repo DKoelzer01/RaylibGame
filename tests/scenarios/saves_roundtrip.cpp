@@ -142,14 +142,18 @@ SCENARIO("saves/roundtrip") {
         const bool linked = Combat_GraveMark(c.body->name, R.grave, label);
         // The second save holds what the load read: the waypoint (in the player's record) under the grave's whole name.
         bool kept = false;
+        std::string seen; // (the waypoint lines found, for a failure)
         std::error_code scan;
         for (const auto& e : fs::recursive_directory_iterator(R.b, scan)) {
             if (!e.is_regular_file() || e.path().extension() != ".player") continue;
             std::istringstream lines(ReadAll(e.path()));
-            for (std::string l; std::getline(lines, l);)
-                kept |= l.rfind("nav_waypoint ", 0) == 0 && l.size() > R.grave.size() && l.compare(l.size() - R.grave.size() - 1, std::string::npos, " " + R.grave) == 0;
+            for (std::string l; std::getline(lines, l);) {
+                if (l.rfind("nav_waypoint ", 0) != 0) continue;
+                seen += " [" + l + "]";
+                kept |= l.size() > R.grave.size() && l.compare(l.size() - R.grave.size() - 1, std::string::npos, " " + R.grave) == 0;
+            }
         }
-        c.check("the grave's waypoint keeps its name after the load", linked && kept, R.grave);
+        c.check("the grave's waypoint keeps its name after the load", linked && kept, R.grave + (linked ? " linked" : " no grave of that name") + seen);
         c.check("the campfire holds its coal after the load", fv.valid && fv.fuelSlot.first == "coal" && fv.fuelSlot.second == 3);
         int files = 0, differ = 0;
         std::error_code ec;
