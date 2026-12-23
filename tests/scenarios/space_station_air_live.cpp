@@ -1,0 +1,75 @@
+// Station air in normal play (#5568): nobody sets `player.nearest`.
+//   space/station-air-live: a station is founded over Terra with a sealed 9x9x9-cell cube of parts on its plot (a new room
+//     holds air). The player is put inside with 20 oxygen and then left to the game's own update: the oxygen must refill,
+//     with no vacuum clock, while they stay in the room.
+#include "scenario.h"
+#include "player.h"
+#include "plots.h"
+#include "station.h"
+#include "survival.h"
+#include "world.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <cmath>
+
+namespace {
+struct LiveAir {
+    uint64_t station = 0;
+    double t0 = 0.0;
+    int frames = 0, inRoom = 0;
+};
+LiveAir live;
+const Vector3 kFeet = { 2.25f, 0.55f, 2.25f }; // on the floor, in the middle (plot metres)
+}
+
+SCENARIO("space/station-air-live") {
+    s.tags = { "space", "world" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 120.0;
+    s.step("an idle world", 90.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
+    s.step("put the player in a filled station room", 10.0, [](ScenarioCtx& c) {
+        live = LiveAir{};
+        Planetoid& t = *c.body;
+        const double R = t.radius * t.scale, r = R + 45000.0;
+        const double g = t.gravityRadius > 0.0f ? t.gravityRadius : R, mu = t.surfaceGravity * g * g;
+        const DVec3 pos = t.worldPos + DVec3(0.0, 1.0, 0.0) * r;
+        const DVec3 v = DVec3(t.linearVelocity) + DVec3(1.0, 0.0, 0.0) * sqrt(mu / r);
+        Planetoid* st = Station_Create(c.world, t, pos, v.toFloat(), { 0, 0, 0, 1 }, 8.0f);
+        if (!st) { c.fail("no station"); return true; }
+        if (!st->plots) st->plots = std::make_unique<PlotSet>();
+        Plot* plot = st->plots->plotFor({ 0.0f, 2.0f, 0.0f }, 0.0f, true);
+        if (!plot) { c.fail("no plot"); return true; }
+        constexpr int n = 9;
+        for (int z = 0; z < n; ++z)
+            for (int y = 0; y < n; ++y)
+                for (int x = 0; x < n; ++x)
+                    if (x == 0 || y == 0 || z == 0 || x == n - 1 || y == n - 1 || z == n - 1) plot->place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
+        const DVec3 feetW = st->toWorldD(DVec3(plot->toBody(kFeet)));
+        const DVec3 headW = st->toWorldD(DVec3(plot->toBody({ kFeet.x, kFeet.y + 1.0f, kFeet.z })));
+        c.check("a room at its feet", Station_Pressurised(*st, feetW));
+        player.flyMode = false;
+        player.position = feetW;
+        player.up = Vector3Normalize((headW - feetW).toFloat());
+        player.velocity = st->linearVelocity;
+        survival.oxygen = 20.0f;
+        survival.vacuumTime = 0.0f;
+        live.station = st->id;
+        live.t0 = c.T;
+        return true;
+    });
+    s.step("3 s aboard: the oxygen refills", 20.0, [](ScenarioCtx& c) {
+        Planetoid* st = Planetoid::find(live.station);
+        if (!st) { c.fail("the station is gone"); return true; }
+        ++live.frames;
+        live.inRoom += Station_Pressurised(*st, player.position + DVec3(player.up) * (double)player.eyeHeight);
+        c.waitingFor("3 s aboard");
+        if (c.T - live.t0 < 3.0) return false;
+        c.note(TextFormat("after %.2f s: oxygen %.1f (from 20), breathable %d, inVacuum %d, vacuum clock %.2f s, head in the room %d of %d frames, nearest '%s'",
+                          c.T - live.t0, survival.oxygen, (int)survival.breathable, (int)survival.inVacuum, survival.vacuumTime,
+                          live.inRoom, live.frames, player.nearest ? player.nearest->name.c_str() : "none"));
+        c.check("still in the room", live.inRoom == live.frames);
+        c.check("breathable, no vacuum", survival.breathable && !survival.inVacuum && survival.vacuumTime == 0.0f);
+        c.check("the oxygen refilled", survival.oxygen > 25.0f);
+        return true;
+    });
+}
