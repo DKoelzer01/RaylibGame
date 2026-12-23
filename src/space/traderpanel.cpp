@@ -1,5 +1,6 @@
 #include "traderpanel.h"
 #include "trader.h"
+#include "llm.h"
 #include "llm/aischema.h"
 #include "gameui.h"
 #include "uicues.h"
@@ -21,6 +22,7 @@ static std::string gStatus;             // the last deal or refusal, drawn under
 static bool gOpen = false;
 static bool gStockLoaded = false;
 static bool gFocus = false;             // chunk 2: the panel has the keyboard
+static bool gPrepare = false;           // #3123: read the next prompt ahead at the next idle step
 
 void TraderPanel_Open(const std::string& traderName) {
     if (gOpen) return;
@@ -38,9 +40,12 @@ void TraderPanel_Open(const std::string& traderName) {
     gStatus.clear();
     gConv = Trader_Conversation{};
     gTalk = TraderTalk{};
+    gPrepare = true;  // on the first step, when gWorld is known
 }
 
 void TraderPanel_Close() {
+    Llm_CancelPrepare();
+    gPrepare = false;
     if (Trader_TalkBusy(gTalk)) Trader_TalkCancel(gTalk);
     gOpen = gFocus = false;
     gWorld = nullptr;
@@ -89,6 +94,12 @@ static void Step() {
                   : gTalk.trade.ok ? DealStatusText(gTalk.reply.text, gTalk.trade)
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
         Trader_TalkCancel(gTalk);
+        gPrepare = true;
+    }
+    if (gPrepare && gOpen) {
+        gPrepare = false;
+        gConv.history.clear();  // as Send: the panel's prompts carry no history
+        Trader_TalkPrepare(gRecord, gConv, gWorld);
     }
 }
 
