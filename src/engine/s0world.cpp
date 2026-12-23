@@ -1306,6 +1306,9 @@ TEST(S0World, TheLeanSnapshotIsTheFullOnesColumns) {
             w->Step(a, Player(x), 0.025);
         }
         ASSERT_NE(lean.site(), nullptr);
+        if (t == 30) { // the dig is on the live window
+            EXPECT_NEAR(lean.view().now->at(kMid + 12 - lean.view().originX, kMid - lean.view().originY).bedM, 1.0f, 0.01f);
+        }
         const swe::Hybrid& water = *lean.site()->window();
         ASSERT_EQ(water.stateHash(), full.site()->window()->stateHash()) << t;
         s0snap::Snapshot fresh;
