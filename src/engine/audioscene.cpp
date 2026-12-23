@@ -137,6 +137,29 @@ float AudioScene::closestHit(Vector3 o, Vector3 dir, float tMin, float tMax, Aud
     return best;
 }
 
+bool AudioScene::underCover(Vector3 at) const {
+    for (const Body& b : bodies) {
+        if (!b.field) continue;
+        const Vector3 L = Local(b, at);
+        const Vector3 up = b.field->fallbackUp(L);
+        for (const float h : { 1.0f, 2.0f, 4.0f, 8.0f }) {
+            const float u = h * b.localPerMetre;
+            if (b.field->density({ L.x + up.x * u, L.y + up.y * u, L.z + up.z * u }, b.edits.get()) >= ISO_LEVEL) return true;
+        }
+        if (!b.plots) continue;
+        for (const GrassBlockPlot& p : *b.plots) {
+            const DVec3 rel = DVec3(L) - p.origin;
+            const Vector3 r = { (float)rel.x, (float)rel.y, (float)rel.z };
+            const Vector3 P = { Dot(r, p.east), Dot(r, p.up), Dot(r, p.north) };
+            if (Len(P) > p.radius + 8.0f) continue;
+            for (float h = 1.0f; h <= 8.0f; h += kCellSize)
+                if (p.cells.count(Int3{ (int)floorf(P.x / kCellSize), (int)floorf((P.y + h) / kCellSize), (int)floorf(P.z / kCellSize) }))
+                    return true;
+        }
+    }
+    return false;
+}
+
 const AudioMatProps& AudioMatPropsOf(AudioMat m) {
     // Steam Audio's reference materials (absorption L/M/H, scattering, transmission L/M/H); soil and snow are guesses.
     static const AudioMatProps kProps[(int)AudioMat::Count] = {
@@ -397,6 +420,23 @@ TEST(AudioScene, ReverbPresetOfALongNarrowBoreIsTunnel) {
         EXPECT_FLOAT_EQ(e.hitFraction, 1.0f);
         EXPECT_EQ(AudioReverbPresetFromEnclosure(e), AudioReverbPreset::Tunnel) << e.elongation;
     }
+}
+
+TEST(AudioScene, UnderCoverBelowGroundAndBelowARoof) {
+    AudioScene s = PlaneScene(1.7f);
+    EXPECT_FALSE(s.underCover({ 0, 0, 0 }));
+    EXPECT_TRUE(s.underCover({ 0, -6.0f, 0 })); // 4.3 m under the ground
+    s.bodies[0].b = { 0, 50, 0 };
+    auto plots = std::make_shared<GrassBlockers>();
+    GrassBlockPlot p;
+    p.origin = { 0, 50, 0 };
+    p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    p.cells.insert({ 0, 6, 0 }); // a roof cell 3 m up
+    p.radius = 4.0f;
+    plots->push_back(p);
+    s.bodies[0].plots = plots;
+    EXPECT_TRUE(s.underCover({ 0.1f, 0.1f, 0.1f }));
+    EXPECT_FALSE(s.underCover({ 3.0f, 0.1f, 0.1f }));
 }
 
 TEST(AudioScene, MaterialsByClass) {
