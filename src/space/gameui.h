@@ -66,5 +66,8 @@ bool GameUI_TestContainerCursor(Scene& world, uint64_t body, uint32_t plot, int 
 void GameUI_OpenContainer(uint64_t body, uint32_t plot, int part, int partType);
 bool GameUI_ContainerOpen();
 void GameUI_CloseContainer();
+// (#1695) The tube filter window of tube run `run` (RMB on a laid tube with the tube tool): 16 item slots and an item picker.
+void GameUI_OpenTubeFilter(uint64_t body, uint32_t plot, int run);
+bool GameUI_TubeFilterOpen();
 
 #endif

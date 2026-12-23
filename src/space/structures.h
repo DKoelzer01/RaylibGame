@@ -97,6 +97,17 @@ struct RuinGateInfo {
     bool held = false;             // a claim, a build or changed ground everywhere keeps it unbuilt: marked on the map
 };
 bool Structures_TestRuinGate(const Planetoid& body, bool fresh, RuinGateInfo& out);
+// (#3859) The rift end of this body's pair within `range` m of body-local `local`, the nearer one; -1: none.
+int Structures_RiftEndAt(const Planetoid& body, Vector3 start, Vector3 local, float range);
+// (#3859) What a repair of end `k` still lacks from `inv`, "<item> x<count>" joined by ", " ("": nothing).
+std::string Structures_RiftMissing(Scene& world, Planetoid& body, Vector3 start, int k, const Inventory& inv);
+// (#3859) The repaired ends: the authority's saved truth, a joined client's copy of it (RiftState).
+bool Structures_RiftEndRepaired(const std::string& body, int k);
+void Structures_SetRiftEndRepaired(const std::string& body, int k, bool repaired); // a joined client
+void Structures_ClearRiftRepaired();                                              // a joined client
+// (#3859) Every rift end of the scene's bodies whose arch has been built, for the clients. plot 0: none stands now.
+struct RiftEndState { uint64_t body = 0; int end = 0; uint32_t plot = 0; bool repaired = false; };
+void Structures_RiftStates(Scene& world, std::vector<RiftEndState>& out);
 // (#1171 /locate) Every site (built or not) within range of a body-local point, nearest first: on the ground there, its set's
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };
