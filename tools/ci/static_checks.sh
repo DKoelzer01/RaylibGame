@@ -50,8 +50,10 @@
 #      (tools/ci/gtest_filter.tests.sh) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16.
 #  22. The generated network protocol's own tests (tools/ci/net_protocol.tests.sh, #5619); STATIC_SKIP_SELFTESTS gates
 #      them like checks 13-16. An error.
+#  23. The Linux Configure and Build commands of pr-checks.yml match ccache-warm.yml's (tools/ci/ccache_drift_check.sh,
+#      #5649): else an error (PR builds would miss the warmed ccache).
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 and 22). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 and 23). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -605,6 +607,14 @@ if [ "$np_rc" -ne 0 ]; then
     errors=$((errors + 1))
 fi
 sum ""; sum "**net protocol tests (check 22):** $(printf '%s\n' "$np_out" | grep -c '^ok') ok, $(printf '%s\n' "$np_out" | grep -c '^FAIL') failed"
+
+# ---- 23. (#5649) the PR Linux job builds as ccache-warm.yml does, or the warmed ccache stops matching ----
+if [ -f tools/ci/ccache_drift_check.sh ]; then # absent in the throwaway repos of other checks' tests
+    cd_out=$("$BASH" tools/ci/ccache_drift_check.sh 2>&1); cd_rc=$?
+    printf '%s\n' "$cd_out" | grep -E '^(::|    )'
+    [ "$cd_rc" -ne 0 ] && errors=$((errors + 1))
+    sum ""; sum "**ccache build commands (check 23):** $(printf '%s\n' "$cd_out" | grep '^ccache_drift:' | sed 's/^ccache_drift: //')"
+fi
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

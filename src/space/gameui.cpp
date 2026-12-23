@@ -3563,7 +3563,7 @@ TEST(AudioToastCues, StrainCueNameResolves) {
     EXPECT_LT((int)Sfx::Error, (int)Sfx::Count);
 }
 // ---- Unit tests (#1723): a new survival player clicks a tool's cell and assembles it with the window's own buttons ----
-// (#3907) `joined`: a joined client, whose part buttons ask the server and whose Assemble is greyed.
+// (#3907, #5589) `joined`: a joined client, whose part buttons and Assemble ask the server and change nothing here.
 static void ClickAssembleAStonePickaxe(float uiScale, bool joined = false) { // at 1280 x 720; `uiScale` is the Interface size setting
     UnitTest::EnsureItemDB(); Composed_Load();
     HeadlessImGui ui;
@@ -3655,10 +3655,12 @@ static void ClickAssembleAStonePickaxe(float uiScale, bool joined = false) { // 
     };
     const NetRole role0 = gNetRole;
     const auto request0 = gCraftRequest;
-    std::vector<std::string> asked;
+    const auto assemble0 = gAssembleRequest;
+    std::vector<std::string> asked, sent;
     if (joined) {
         gNetRole = NetRole::Client;
         gCraftRequest = [&](int, const std::string& output, int, bool, bool) { asked.push_back(output); };
+        gAssembleRequest = [&](const std::string& cls, const AssemblySlots& a) { sent = { cls, a.head, a.handle, a.binding }; };
     }
     ASSERT_TRUE(press("stone_pick_head (1)"));
     if (joined) {
@@ -3671,16 +3673,12 @@ static void ClickAssembleAStonePickaxe(float uiScale, bool joined = false) { // 
         ASSERT_TRUE(press("wood_handle (2)"));
         ASSERT_TRUE(press("fibre_binding (2)"));
         ASSERT_TRUE(press("Assemble"));
-        EXPECT_EQ(inventory.count("tool_pickaxe"), 0) << "Assemble is greyed: no item the server doesn't know";
+        EXPECT_EQ(sent, (std::vector<std::string>{ "tool_pickaxe", "stone_pick_head", "wood_handle", "fibre_binding" })) << "the server is asked to assemble";
+        EXPECT_EQ(inventory.count("tool_pickaxe"), 0) << "and no item the server doesn't know";
         EXPECT_EQ(inventory.count("stone_pick_head"), 1);
         EXPECT_EQ(inventory.count("wood_handle"), 2);
         EXPECT_EQ(inventory.count("fibre_binding"), 2);
-        const ImGuiWindow* w = ImGui::FindWindowByName("Assemble");
-        ASSERT_NE(w, nullptr);
-        EXPECT_LE(w->Pos.x + w->Size.x, 1280.0f);
-        EXPECT_LE(w->Pos.y + w->Size.y, 720.0f) << "the reason line is on screen too";
-        EXPECT_EQ(w->ScrollMax.y, 0.0f);
-        gNetRole = role0; gCraftRequest = request0;
+        gNetRole = role0; gCraftRequest = request0; gAssembleRequest = assemble0;
     } else {
     ASSERT_TRUE(press("wood_handle")) << "none held: the button crafts them";
     ASSERT_TRUE(press("fibre_binding"));
@@ -3698,6 +3696,6 @@ static void ClickAssembleAStonePickaxe(float uiScale, bool joined = false) { // 
 }
 TEST(GameUiAssembly, ANewPlayerClicksTheCellAndAssemblesAStonePickaxe) { ClickAssembleAStonePickaxe(1.0f); }
 TEST(GameUiAssembly, TheSameClicksAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f); }
-TEST(GameUiAssembly, AJoinedClientCannotAssemble) { ClickAssembleAStonePickaxe(1.0f, true); }
-TEST(GameUiAssembly, AJoinedClientCannotAssembleAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f, true); }
+TEST(GameUiAssembly, AJoinedClientAsksTheServerToAssemble) { ClickAssembleAStonePickaxe(1.0f, true); }
+TEST(GameUiAssembly, AJoinedClientAsksTheServerToAssembleAtTheLargestInterfaceSize) { ClickAssembleAStonePickaxe(1.5f, true); }
 #endif

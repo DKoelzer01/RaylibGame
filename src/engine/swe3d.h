@@ -189,6 +189,9 @@ public:
     // made solid, or whose rock below is opened, has no share any more.
     bool setShareUm(int i, int j, int k, int32_t shareUm);
     void setFillUm(int i, int j, int k, int32_t fillUm); // counted in edits; momentum zero
+    // Adds (or, negative, takes; never more than the cell holds) water in one open cell, counted in edits; returns the change.
+    // Taken water takes its share of the momentum, added water comes at rest: the cell's velocity never grows.
+    int64_t editFillUm(int i, int j, int k, int64_t deltaUm);
     void setVelE9(int i, int j, int k, int axis, int64_t vE9); // the cell's water moves at v along the axis (tests)
     // Every open cell below the level: full (with the overfill a capped cell needs to match the level), the cell
     // holding the level partial, the rest empty. Momentum zero. A lake at rest.
@@ -209,6 +212,9 @@ public:
     int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9);
     int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
+    // supported and headUm of the water as it stands, for a reader before the box's first substep (which computes them again:
+    // no state changes). Until one of the two ran, every cell reads as unsupported
+    void refreshSupport() { for (int j = 0; j < cfg.ny; ++j) passHeads(j); }
 
     // ---- Ports (the seam; normally set up by Coupled) ----
     int addExternal();
@@ -289,6 +295,7 @@ private:
     size_t fyi(int i, int j, int k) const { return ((size_t)k * (cfg.ny + 1) + j) * cfg.nx + i; }
     size_t fzi(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * cfg.nx + i; }
     bool open(int i, int j, int k) const; // inside the box and not solid
+    int64_t changeFillUm(int i, int j, int k, int64_t deltaUm); // editFillUm and exchangeTierUm, no ledger
     int32_t shareAt(size_t c) const { return nShares > 0 ? share[c] : 0; }
     int32_t capAt(size_t c) const { return cap - shareAt(c); }
     uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
