@@ -2260,20 +2260,6 @@ static void DrawYou() {
 
 // The stats panel (#887, the bottom right of the Inventory screen): what changes the player's numbers. The suit's
 // multipliers, the skill perks' (#883; they stack with the suit's), and room for team bonuses and timed effects.
-static const char* PerkStatName(const std::string& stat) {
-    static const struct { const char* id; const char* name; } kNames[] = {
-        { "rock_speed", "Rock strokes" }, { "ore_speed", "Ore strokes" }, { "rock_radius", "Rock stroke reach" }, { "ore_yield", "Ore per stroke" },
-        { "stone_yield", "Stone of the rock's kind" }, { "gem_sense", "Gem formations in the ore scan" }, { "pick_wear", "Pick wear" },
-        // (#919) the other trees
-        { "soil_speed", "Soil strokes" }, { "soil_radius", "Soil stroke reach" }, { "shovel_wear", "Shovel wear" },
-        { "chop_speed", "Chops" }, { "log_yield", "Logs per tree" }, { "axe_wear", "Axe wear" },
-        { "fibre_yield", "Fibre per bush" }, { "stone_find", "Loose stone" }, { "crop_yield", "Crop per harvest" },
-        { "seed_yield", "Seeds per harvest" }, { "break_speed", "Taking parts down" }, { "walk_speed", "Walk" },
-        { "fall_safe", "Safe landing speed" }, { "hunger", "Hunger" }, { "cold", "Cold felt" },
-        { "forge_cap", "Forge quality cap" }, { "forge_repair", "Anvil repair" }, { "forge_save", "Metal saved" } };
-    for (const auto& n : kNames) if (stat == n.id) return n.name;
-    return stat.c_str();
-}
 static void DrawStats() {
     ImGui::TextUnformatted("Stats");
     ImGui::Separator();
@@ -2330,7 +2316,7 @@ static void DrawStats() {
                 for (const auto& [s2, per] : p->effects) if (s2 == stat) from += (from.empty() ? "" : ", ") + p->name + (p->ranks > 1 ? TextFormat(" %d", r) : "");
         for (const SynergyDef& y : Skills_Synergies()) // (#3362)
             for (const auto& [s2, v] : y.effects) if (s2 == stat && Skills_SynergyActive(st, y)) from += (from.empty() ? "" : ", ") + y.name;
-        ImGui::Text("%s x%.2f", PerkStatName(stat), m);
+        ImGui::Text("%s x%.2f", Skills_StatName(stat), m);
         ImGui::SameLine(); ImGui::TextDisabled("(%s)", from.c_str());
         ++shown;
     }
