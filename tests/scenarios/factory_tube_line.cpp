@@ -52,7 +52,7 @@ SCENARIO("factory/tube-line") {
         const int bIn = firstX(R.b, 16, 0) * 8, cIn = firstX(R.c, 8, 5) * 8, split = 32;
 
         terrainTool.creative = false;
-        inventory.add("tube", 64);
+        inventory.add("tube", 200); // a 2-slot tube costs 4 items a cell
         const int before = inventory.count("tube");
         buildTool.active = true;
         buildTool.part = (int)PartType::Conveyor;
