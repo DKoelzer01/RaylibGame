@@ -26,7 +26,7 @@ uniform sampler2D texNormal;
 uniform sampler2D texMetalRough;
 uniform sampler2D texEmissive;
 
-uniform float sunShut; // (#4881) Minimal: how roofed or buried this instance is
+flat in float sunShut; // (#4881) Minimal: how roofed or buried this instance is
 #include "shadow.glsl"
 #include "hemisphere.glsl"
 
