@@ -17,7 +17,6 @@
 #include <mutex>
 #include <string>
 #include <algorithm>
-#include <cstdlib>
 #include <cstdint>
 #include <raylib.h>
 #include "erosion.h"
@@ -27,15 +26,13 @@ class DevRiver;
 
 // (#5817) Coarse terrain meshes: a channel narrower than the mesh's cells let the ground through its water. From a sample
 // footprint over 1 m the ground is lowered under the water level out to RiverCoarseReach past the channel's edge, and by
-// RiverCoarseDrop under it (more on a steep link: a lattice point upstream stands on a higher level). Nothing at fp <= 1;
-// capped at fp 8 so far meshes don't get trenches. Drawn ground and drawn water only.
-inline float RiverCoarseEnv(const char* n, float d) { const char* v = getenv(n); return v ? (float)atof(v) : d; } // TMP
-inline bool RiverCoarseOff() { static const bool v = getenv("RC_OFF") != nullptr; return v; } // TMP
-inline float RiverCoarseReach(float fp) { if (RiverCoarseOff()) return 0.0f; static const float k = RiverCoarseEnv("RC_K", 1.0f); return k * std::clamp(fp - 1.0f, 0.0f, 7.0f); }
+// RiverCoarseDrop under it (more on a steep link: a lattice point upstream stands on a higher level). Nothing at fp <= 1,
+// so near ground is unchanged; capped at fp 8 and slope 0.3 (at most 4.2 m + 0.6 m) so far meshes don't get trenches.
+// Measured on seed 42's mountain basin: at most 10 % of channel samples dry at stride 4 in every slope class.
+inline float RiverCoarseReach(float fp) { return 0.6f * std::clamp(fp - 1.0f, 0.0f, 7.0f); }
 inline float RiverCoarseDrop(float fp, float slope) {
-    static const float base = RiverCoarseEnv("RC_BASE", 0.4f), sk = RiverCoarseEnv("RC_SLOPE", 1.0f);
-    const float f = std::min(fp, 8.0f);
-    return fp <= 1.0f ? 0.0f : base * std::min(1.0f, (f - 1.0f) / 3.0f) + sk * slope * (f - 1.0f);
+    const float over = std::clamp(fp - 1.0f, 0.0f, 7.0f);
+    return 0.6f * std::min(1.0f, over / 3.0f) + 2.0f * std::clamp(slope, 0.0f, 0.3f) * over;
 }
 
 // (#3678, one-terrain model step 1 groundwork) RAYLIBGAME_RIVER_REACHES=1: the new river rock and fall rule. Off by

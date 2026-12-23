@@ -1163,7 +1163,7 @@ float PlanetField::waterElevationMesh(Vector3 dir, float fp) const {
     float lv, lo;
     if (net->lakeAt(dir, lv, lo) &&lo < 2.0f * RiverNetwork::kLakeMargin) return w; // lakes keep their own shore
     // (#5817) on a coarse footprint the ground beside the channel is lowered under the level: it still takes the water
-    const float under = fp > 1.0f && !RiverCoarseOff() ? RiverCoarseDrop(fp, rh.slope) + 0.8f : 0.0f;
+    const float under = fp > 1.0f ? RiverCoarseDrop(fp, rh.slope) + 0.8f : 0.0f;
     return elevation(dir, fp) > rh.level - 0.1f - under ? rh.level : w;
 }
 
