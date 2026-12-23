@@ -40,17 +40,20 @@ void Send(ScenarioCtx& c, const char* what) {
     const int64_t had = spot.water().totalUm();
     int changed = 0, calls = 0;
     int64_t lost = 0;
-    double worstMs = 0;
+    double worstMs = 0, allMs = 0;
     do {
         const auto t0 = std::chrono::steady_clock::now();
         const swe::ColumnsDone done = s0spot::SendEditedColumns(*c.body);
-        worstMs = std::max(worstMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        worstMs = std::max(worstMs, ms);
+        allMs += ms;
         changed += done.changed;
         lost += done.lostUm;
         ++calls;
     } while (s0spot::WaitingColumns() > 0);
     c.metric((std::string(what) + ": columns changed").c_str(), changed, "");
     c.metric((std::string(what) + ": calls").c_str(), calls, "");
+    c.metric((std::string(what) + ": mean call").c_str(), allMs / calls, "ms");
     c.metric((std::string(what) + ": worst call").c_str(), worstMs, "ms");
     c.check((std::string(what) + " changes columns").c_str(), changed > 0);
     c.check((std::string(what) + " keeps the water").c_str(), spot.water().totalUm() == had - lost,

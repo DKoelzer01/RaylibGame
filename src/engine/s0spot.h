@@ -129,7 +129,7 @@ bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm
 // SendEditedColumns, called by Frame, rescans the columns they can have changed from the body's edits as they are now
 // (s0terrain::ScanColumn) and gives them to SetColumns, at most maxColumns a call, the longest waiting first. Columns of a
 // call that left an opening shut are sent again kShutRetryTicks later. Without a spot or a build on this body, nothing.
-constexpr int kColumnsPerFrame = 64;
+constexpr int kColumnsPerFrame = 16; // a scan is about 0.15 ms a column (-O1, loaded sandbox)
 constexpr int kShutRetryTicks = 40;
 void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
 swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns = kColumnsPerFrame);
