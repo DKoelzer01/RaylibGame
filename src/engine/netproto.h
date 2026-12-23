@@ -122,7 +122,8 @@ enum class NetMsg : uint8_t {
     RitualResult = 90,  // server -> client (#5443): its answer, done or refused, with the line to show
     Resync = 91,       // either way (#3699): client -> server: compare my terrain again; server -> client: snapshot taken, hold live edits until SyncDone
     GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is Resync's)
-    AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is another branch's, 94 to 96 are #3859's)
+    ChargeFx = 93,      // server -> joined players within 150 m (#4235): an explosion (later a lit fuse) to show and hear
+    AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is ChargeFx's, 94 to 96 are #3859's)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -387,6 +388,11 @@ struct MsgSpellFx {
 // (#3907) a methane pocket set off on the host, to the clients near it: there it burns off and its blast shows.
 // id: the pocket's id; body: the planetoid's NetId; local: the centre, body-local (m); radius (m).
 struct MsgCaveGasBlast { uint32_t id = 0; uint64_t body = 0; DVec3 local{}; float radius = 0.0f; };
+// (#4235) an explosive charge's event on the host, to the clients near it. kind: kChargeFxFuse (a fuse was lit; no
+// sender yet) or kChargeFxBlast; a client ignores a kind it doesn't know. body: the planetoid's NetId; local: the
+// centre, body-local (m); radius: the blast radius (m); fuseTenths: the fuse left, in tenths of a second (0 for a blast).
+constexpr uint8_t kChargeFxFuse = 0, kChargeFxBlast = 1;
+struct MsgChargeFx { uint8_t kind = kChargeFxBlast; uint64_t body = 0; DVec3 local{}; float radius = 0.0f; uint16_t fuseTenths = 0; };
 // (#4032) Trade: a joined client's accepted trade goes to the host as a command; the host re-validates
 // it against the trader's stock and answers.
 struct MsgTradeRequest { uint32_t reqId = 0; uint8_t side = 0; std::string item; int64_t qty = 0; int64_t price = 0; };
@@ -751,6 +757,8 @@ void NetWrite(NetWriter& w, const MsgSpellFx& m);
 bool NetRead(NetReader& r, MsgSpellFx& m);
 void NetWrite(NetWriter& w, const MsgCaveGasBlast& m);
 bool NetRead(NetReader& r, MsgCaveGasBlast& m);
+void NetWrite(NetWriter& w, const MsgChargeFx& m);
+bool NetRead(NetReader& r, MsgChargeFx& m);
 void NetWrite(NetWriter& w, const MsgTradeRequest& m);
 bool NetRead(NetReader& r, MsgTradeRequest& m);
 void NetWrite(NetWriter& w, const MsgTradeResult& m);
