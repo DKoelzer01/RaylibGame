@@ -228,6 +228,8 @@ bool Trader_LlmEnabled() {
 static double gTraderTalkDeadlineSec = 4.0;
 void Trader_TalkSetDeadlineForTests(double seconds) { gTraderTalkDeadlineSec = seconds; }
 
+std::string Trader_WarmPrefixText() { return Trader_SharedPrefixText() + "\n"; }
+
 namespace {
 // The reply the schema names for a rejected or missing model answer; the literal is what an unwritable
 // resources/ tree gives back, so the trader always has something to say.
@@ -306,8 +308,6 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
     request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + gTraderTalkDeadlineSec;
     return request;
 }
-
-std::string Trader_WarmPrefixText() { return Trader_SharedPrefixText() + "\n"; }
 
 // (#3105) Lowercase ASCII words; every other byte (punctuation, '|') only separates them.
 static std::vector<std::string> Trader_EchoWords(const std::string& s) {
