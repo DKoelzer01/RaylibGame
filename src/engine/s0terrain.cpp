@@ -10,6 +10,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -17,7 +18,9 @@
 #endif
 
 namespace s0terrain {
+double gProf[16]; long long gProfN[16];
 namespace {
+struct Prof { int k; std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); explicit Prof(int k) : k(k) {} ~Prof() { gProf[k] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); ++gProfN[k]; } };
 
 // The box centre: census link 331417 (19.502417, 91.405640), 69 m west and 1 m north, so the fall's lip stands 16 m
 // east of the middle with 48 m of river above it and 80 m of basin and outflow below.
@@ -73,6 +76,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         const Vector3 p = Vector3Scale(d, R + alt);
         const float delta = dug ? deltas->sample(p) : 0.0f;
         if (delta == 0.0f && alt <= top) return true;
+        ++gProfN[9];
         float base = alt <= top ? std::max(field.densityNoCaves(p, R + alt, elev, nullptr), ISO_LEVEL + DENSITY_GRADIENT * (top - alt))
                                 : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
         return base + delta >= ISO_LEVEL;
@@ -83,10 +87,11 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         for (int i = 0; i < nx; ++i) {
             const Vector3 d = out.columnDir(i, j, R);
             Col& col = cols[(size_t)j * nx + i];
-            col.elev = field.elevation(d, 0.0f);
-            PlanetField::Column3D c3 = field.terrain3DColumn(d, col.elev);
-            c3.river = field.riverChannel(d);
-            auto ground = [&](float alt) { return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, &c3) >= ISO_LEVEL; };
+            { Prof pr(1); col.elev = field.elevation(d, 0.0f); }
+            PlanetField::Column3D c3;
+            { Prof pr(2); c3 = field.terrain3DColumn(d, col.elev); c3.river = field.riverChannel(d); }
+            Prof pr3(3);
+            auto ground = [&](float alt) { ++gProfN[8]; return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, &c3) >= ISO_LEVEL; };
             const bool band = c3.mask > 0.0f;
             const float step = band ? 1.5f : 0.5f;
             float hi = col.elev + (band ? 48.0f : 3.0f), lo = hi;
@@ -160,6 +165,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 if (alt >= col.top + 16.0f && !(dug && deltas->sample(Vector3Scale(d, R + alt)) > 0.0f)) return false;
                 return solidAt(d, col.elev, col.top, alt);
             };
+            Prof pr(4);
             for (int k = 0; k < nz; ++k) {
                 const float alt = floorM + (float)k + 0.5f;
                 out.rock.set(i, j, k, k < ground || (k > ground && layer(alt)));
@@ -303,9 +309,11 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
     std::vector<uint8_t> kind((size_t)out.nx * out.ny, 0);
     for (int j = 0; j < out.ny; ++j)
         for (int i = 0; i < out.nx; ++i) {
+            Prof pr(5);
             const PlanetField::WaterSource ws = field.waterSourceAt(out.columnDir(i, j, R));
             if (ws.kind) { level[(size_t)j * out.nx + i] = ws.level; kind[(size_t)j * out.nx + i] = (uint8_t)ws.kind; }
         }
+    Prof prf(6);
     Fill(field, deltas, out, rect.floorM, rect.nz, level, rect.countVoids);
     const int64_t topUm = (int64_t)out.nz * 1000000;
     for (size_t q = 0; q < level.size(); ++q) {
