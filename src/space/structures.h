@@ -73,7 +73,8 @@ bool Structures_ReadFragment();
 // (#3859 slice 2) Repair one end of this body's rift pair (the call site confirms the player is at it first).
 // Cost: gate_relics.txt pieces + the rift set's shape parts' build materials; consumed only on success.
 // BuildFailed: the site build itself failed (BuildSite < 0), not a missing cost.
-enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed };
+// HostOnly (Structures_InteractRift only): the player is at an end but has joined another's game; nothing changed.
+enum class RiftRepairResult { NotNear, MissingPieces, Repaired, AlreadyRepaired, BuildFailed, HostOnly };
 RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv);
 // (#3859 slice 3) Interact: repairs the end of this body's rift pair within `range` m of body-local `local`
 // (Structures_RepairRift; start: the body's start, as StartOf gives it). NotNear: no end in range. `missing` (out): for MissingPieces,
@@ -87,6 +88,12 @@ RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 l
 // name and kind (ruin, camp, wreck, wonder), and whether a dungeon lies under it.
 struct SiteInfo { Vector3 at; std::string set, kind; bool dungeon = false; float distance = 0.0f; };
 int Structures_SitesNear(const Planetoid& body, Vector3 local, float range, std::vector<SiteInfo>& out);
+// (#5256) Is a body-local point inside a ruin, or down in a site's dungeon? The pure rule (groundDistance from the site
+// along the ground, depth below the surface; m), and the same for the seed's sites (so a joined client can ask; a site
+// the host skipped building counts too).
+enum class SiteEntry { None, Ruin, Dungeon };
+SiteEntry Structures_EntryFor(bool ruin, bool dungeon, float groundDistance, float depth);
+SiteEntry Structures_EntryAt(const Planetoid& body, Vector3 local);
 // Tests (#1468 step 2): the colony underground site nearest a body-local point (within range) built at once as a
 // mineshaft. The site's frame and passage anchor, the stope's middle (body-local), and what was checked: the points
 // along the entrance, drift, cross-cuts and stope that are open, the parts placed, the chests waiting for mine_cache,

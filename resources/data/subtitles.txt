@@ -26,6 +26,7 @@ creature_hurt*     all         Creature hurt
 creature_death*    all         Creature dies
 creature_*         all         Creature calling
 alarm_*            important   Alarm
+alarm_oxygen*      important   Low oxygen
 mech_*             all         Machinery turning
 test_noise all Test noise
 # Rockets and stations (#5257)
@@ -41,3 +42,4 @@ space_launch       all         Engines ignite
 space_land         all         Touchdown
 space_dock         all         Docking latches
 space_deploy       all         Station deploying
+space_engine       all         Engines burning

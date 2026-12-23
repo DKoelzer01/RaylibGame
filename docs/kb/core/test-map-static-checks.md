@@ -17,14 +17,14 @@ twice; 13 is missing from its header; .github/CI.md and `reservation_clash.sh`'s
 
 | # | checks | result |
 |---|---|---|
-| 1 | `NetMsg` ids unique, fit uint8; a change without a `kNetProtocol` bump | error (ids) / warning |
+| 1 | `NetMsg` ids unique, fit uint8; a change without an added protocol file (`src/engine/protocol/`) | error |
 | 2 | bake code change, no version bump | warning |
 | 3 | new `gh project` command in tools/ | error |
 | 4 | `renderOrigin` uses rose in a file (`core.render-origin-drawing-only`) | warning |
 | 5 | each scenario in one runner step or local-only | error |
-| 6 | `kNetProtocol`, `kSaveVersion`, a changed `kErosionBakeVersion` reserved (`core.versioned-numbers`) | error |
+| 6 | no hand-written protocol number; `kSaveVersion`, a changed `kErosionBakeVersion` reserved (`core.versioned-numbers`) | error |
 | 7 | no float or libm in integer sim files (`core.integer-sim-files`) | error |
-| 8 | reserved number clashes with staging or an open PR | error |
+| 8 | reserved save or bake number clashes with staging or an open PR | error |
 | 8 | `known_failures.txt` notes start `[<owner>, until <date>]` | error |
 | 9 | each `SCENARIO` has an owner (`tools/ci/scenario_owners.txt`) | error if new or renamed |
 | 10 | quarantine lines carry owner, date and issue | error |

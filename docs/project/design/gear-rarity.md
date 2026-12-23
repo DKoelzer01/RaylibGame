@@ -134,6 +134,11 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
 7. Later: uniques and sets.
 7. Later: uniques and sets.
 
+## Built: spell focus affixes (#3675)
+Wand, staff and scepter are gear kind `focus`. An inscribed copy takes a bench affix (`focus_delay` or `focus_recharge`,
+shorter waits between casts and after the last slot) like any plain item; the book stays on the copy. A plain (never
+inscribed) focus has no record and is not offered. No sockets, no loot drops yet. All numbers GUESS.
+
 ## Open questions
 - Affix numbers: tune after a combat sim against creature tiers and the 1.5-tier curve.
 - Rarity colours (GUESS).

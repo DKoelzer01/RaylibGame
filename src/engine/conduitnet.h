@@ -20,7 +20,14 @@ struct ConduitGraph {
     std::vector<int> component;                // per node: its network id (0..networks-1), numbered in order of the lowest node index
     int networks = 0;
     std::vector<int> portNode;                 // per ConduitPortHit given (same order): its node, -1 if no conduit reaches it
+    // (#5439) per network: its nodes and edges (indices, ascending), filled by Conduit_IndexNetworks
+    std::vector<std::vector<int>> netNodes, netEdges;
+    size_t netEdgesIndexed = 0;                // edges.size() when indexed (edges added since: the index is stale, unused)
 };
+
+// Numbers the networks (component, networks) from the edges and lists each one's nodes and edges. Conduit_BuildGraph calls it;
+// call it again after adding edges.
+void Conduit_IndexNetworks(ConduitGraph& g);
 
 ConduitGraph Conduit_BuildGraph(const std::vector<ConduitRun>& runs, const ConduitCatalog& cat, const std::vector<ConduitPortHit>& ports);
 int64_t Conduit_RunCapacity(const ConduitRun&, const ConduitMaterial&); // cable: volts * size^2 (EU/t); pipe: flow * size^2 (L/t); belt: speed
@@ -32,5 +39,7 @@ std::vector<int64_t> Conduit_MaxFlow(const ConduitGraph& g, const std::vector<Co
                                      const std::vector<ConduitFlowNode>& sinks, int ticks, std::vector<int64_t>* sourceFlow = nullptr);
 // sourceFlow (optional): what each source actually sent (same order as sources); several sources on one node split what
 // left that node in input order, each up to its amount.
+
+int64_t Conduit_FlowWork(); // (#5439) edges handed to the max-flow solver since the process began (tests: work, not time)
 
 #endif

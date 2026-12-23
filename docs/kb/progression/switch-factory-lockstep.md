@@ -8,20 +8,19 @@ sources: [src/engine/factory.cpp:Lockstep, src/engine/factory.cpp:Advance, "#101
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 dbbcdab6 kb-progression3-g1
 status: reviewed
 ---
 `RAYLIBGAME_FACTORY_LOCKSTEP`, read with `EnvFlag()` in `Lockstep()` (`src/engine/factory.cpp`): unset, "", "0",
 "false", "off" are off.
-- **Default: off.** `Factory::Advance` grants ticks and returns; the sim may be up to about 250 ms of game time behind
-  and drops ticks under load.
+- **Default: off.** `Factory::Advance` grants ticks and returns; outstanding ticks are capped at
+  `max(2, 20 x sim speed / 4)` (a quarter second at the current speed), so the sim drops ticks under load.
 - **On:** the grant is uncapped and `Advance` blocks until every granted tick ran (30 s limit). Ticks then match
   frames exactly, so a run with a fixed dt is repeatable.
 
-A scenario sets it per run with `s.env` (`src/space/scenario.h`). On staging only `determinism/state-hash`
-(`tests/scenarios/determinism_state_hash.cpp`) does; no workflow or other test sets it. The flaky wall-time factory
-scenarios do not use it, and it is not their fix (area session, 2026-12-04): they test the game as played, on wall time,
-so they wait for the effect (`progression.tick-clock`).
+A scenario sets it per run with `s.env` (`src/space/scenario.h`). Those that do include `determinism/state-hash`,
+`factory/rotation` (#4797: so a loaded runner drops no tick) and some playtest scenarios (`tests/scenarios/playtest_*.cpp`).
+Without it, wait for the effect (`progression.tick-clock`).
 
 Use it for replay and hash comparisons (#1015 (determinism hashes and replay tests)). Do not turn it on in play: a slow
 factory would stall the frame.

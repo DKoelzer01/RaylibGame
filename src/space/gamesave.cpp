@@ -10,7 +10,9 @@
 #include "events.h"
 #include "caravan.h"
 #include "settlements.h"
+#include "settlementfood.h" // (#3780) grain pool and served bodies
 #include "settlersched.h" // (#3776) SettlerSched_Reset
+#include "settlerarrival.h" // (#3778) Arrival_Reset
 #include "settlerbody.h" // (#5270) Settlers_Save / Settlers_LoadLine
 #include "gamerng.h"
 #include "headless.h"
@@ -255,7 +257,9 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
     }
     if (strcmp(tok, "slot_data") == 0) { // (#1446) after its slot line: that one item's own record (no spaces, see itemdata.h)
         int i = 0; char data[512] = {};
-        if (fscanf(f, " %d %511s", &i, data) == 2 && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty() && ItemData::Valid(data)) {
+        const bool read = fscanf(f, " %d %511s", &i, data) == 2;
+        if (read) Packs_Host().seen(Pack_Number(data)); // (#5638) even if the slot is dropped
+        if (read && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty() && ItemData::Valid(data)) {
             InvSlot& s = t.inv.grid()[i];
             s.data = data;
             if (s.centi > 100) { // a plain stack loaded into this cell (a save from before): one unit keeps the record, the rest goes elsewhere
@@ -463,11 +467,13 @@ void GameSave_Register() {
         Structures_Save(f); // #164
         Trapping_Save(f);   // #176
         Combat_Save(f);     // graves (#165)
+        Packs_Save(Packs_Host(), f); // (#5638) what the pouches and backpacks hold
         Blueprint_SaveGhosts(f); // blueprint parts not built yet (#1018)
         Claims_Save(f);     // land claims (#343)
         Events_Save(f);     // #177
         Caravan_Save(f);   // #3781 caravan visit
         Settlements_Save(f); // (#3189) food stock and settler ids
+        SettlementFood_Save(f); // (#3780) served bodies, grain pool, seeds
         Settlers_Save(f);    // (#5270) the settlers and the arrival state
         TownQuests_Save(f);  // #3818 town quest board
         Rocket_Save(f);
@@ -516,6 +522,7 @@ void GameSave_Register() {
     loadExtrasHook = [](FILE* f) {
         pendingFrames.clear(); inWorldLoad = true; // (#901) a world load: body frames converted again at its end
         inventory.clear();
+        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
         terrainTool.creative = false;
         Hotbar_Reset();
         Nav_Reset();
@@ -538,6 +545,7 @@ void GameSave_Register() {
         LocalSession().magic = MagicPlayerState{}; Potion_Local() = PotionState{}; // (#1249)
         RecipeBook_Reset();
         Combat_Reset(); // graves: the save holds them all (#165)
+        Packs_Host() = PackTable{}; // (#5638)
         Blueprint_ResetGhosts(); // (#1018) and the ghosts
         Claims_Reset();
         Teams_Reset();
@@ -546,7 +554,9 @@ void GameSave_Register() {
         TownQuests_Reset(); // #3818
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
         Settlements_Reset(); // (#3189) settlement lines bring them back
+        SettlementFood_Reset(); // (#3780) settlefood lines bring it back
         SettlerSched_Reset(); // (#3776) settler lines bring them back (#5270)
+        Arrival_Reset(); // (#3778)
         survival.hasBed = false; // #800: the record's bed line sets it
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
@@ -572,11 +582,13 @@ void GameSave_Register() {
             if (Structures_LoadLine(tok, f)) continue;
             if (Trapping_LoadLine(tok, f)) continue;
             if (Combat_LoadLine(tok, f)) continue;
+            if (Packs_LoadLine(Packs_Host(), tok, f)) continue; // (#5638)
             if (Blueprint_LoadGhostLine(tok, f)) continue; // (#1018)
             if (Claims_LoadLine(tok, f)) continue;
             if (Events_LoadLine(tok, f)) continue;
             if (Caravan_LoadLine(tok, f)) continue; // #3781
             if (Settlements_LoadLine(f, tok)) continue; // (#3189)
+            if (SettlementFood_LoadLine(f, tok)) continue; // (#3780)
             if (Settlers_LoadLine(f, tok)) continue; // (#5270)
             if (TownQuests_LoadLine(tok, f)) continue;
             if (Rocket_LoadLine(tok, f)) continue;
@@ -768,7 +780,7 @@ struct SaveTest : ::testing::Test {
         GameSave_Register();
         Teams_Reset();
     }
-    void TearDown() override { SetWorldSavePath(oldSave.c_str()); Teams_Reset(); inventory.clear(); }
+    void TearDown() override { SetWorldSavePath(oldSave.c_str()); Teams_Reset(); inventory.clear(); Packs_Host() = PackTable{}; }
     // The extras as the save writes them, read back by the load hook (an "end_extras" line closes them, as in the file).
     std::string WriteExtras() {
         const std::string p = dir + "/extras.txt";
@@ -787,6 +799,35 @@ struct SaveTest : ::testing::Test {
         fclose(f);
     }
 };
+}
+
+TEST_F(SaveTest, PacksGoThroughTheExtrasHooks) {
+    Packs_Host() = PackTable{};
+    const uint32_t n = Packs_Host().create(1);
+    Packs_Host().packs[n].cells[59] = { "stone", 1234, -1 };
+    const std::string text = WriteExtras();
+    EXPECT_EQ(Lines(text, "pack "), 1);
+    EXPECT_EQ(Lines(text, "pack_cell "), 1);
+    EXPECT_EQ(Lines(text, "pack_next "), 1);
+    Packs_Host().create(0); // another world's: the load drops it
+    ReadExtras(text);
+    ASSERT_EQ(Packs_Host().packs.size(), 1u);
+    EXPECT_EQ(Packs_Host().packs[n].cells[59].centi, 1234);
+    EXPECT_EQ(Packs_Host().next, n + 1);
+}
+
+// The host dies between writing a player's record and the world file: the table on disk has never heard of the pack.
+TEST_F(SaveTest, ARecordsPackNumberIsNotHandedOutAgain) {
+    Player p; SurvivalState sv; PlayerRecordMeta m; m.uuid = "u";
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "telescope", 100 };
+    inv.grid()[0].data = ItemData::SetInt("", "pk", 7);
+    const std::string path = dir + "/u.player";
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, m, 0.0, nullptr));
+    Packs_Host() = PackTable{};
+    Player p2; Inventory back; SurvivalState sv2; PlayerRecordMeta m2;
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, back, sv2, m2, nullptr));
+    EXPECT_EQ(Packs_Host().create(0), 8u);
 }
 
 // A server's record of a remote player: position, inventory (with heat), vitals and the lines it doesn't hold (kept text).
@@ -1226,6 +1267,24 @@ TEST_F(SaveTest, SettlementRoundTrip) { // (#3189) the hooks carry the settlemen
     ReadExtras("end_extras\n"); // a save without the line: the old world's settlements are gone
     EXPECT_EQ(Settlements_Food(550010), 0);
     EXPECT_DOUBLE_EQ(Settlements_Mood(550010, id), 0.0);
+}
+
+TEST_F(SaveTest, SettlementFoodRoundTrip) { // (#3780)
+    SettlementFood_Reset();
+    FILE* in = UnitTest::ScratchFile();
+    ASSERT_NE(in, nullptr);
+    fputs(" 550013 7 12.5 4\n", in);
+    rewind(in);
+    ASSERT_TRUE(SettlementFood_LoadLine(in, "settlefood"));
+    fclose(in);
+    const std::string text = WriteExtras();
+    EXPECT_NE(text.find("settlefood 550013 7 12.5 4"), std::string::npos);
+    SettlementFood_Reset();
+    ReadExtras(text);
+    EXPECT_EQ(SettlementFood_Grain(550013), 7);
+    EXPECT_EQ(SettlementFood_Seeds(550013), 4);
+    ReadExtras("end_extras\n"); // a save without the line: the old world's pool is gone
+    EXPECT_EQ(SettlementFood_Grain(550013), 0);
 }
 
 TEST_F(SaveTest, SettlerRoundTrip) { // (#5270)
