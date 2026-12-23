@@ -44,7 +44,7 @@ float Ground(Vector3 dir, float radius, float h);
 // How prepared the ground at dir is: 1 over the box, fading to 0 by kPrepFadeM outside it. When Enabled(),
 // PlanetField::riverChannel is at least this, so the density's crags and boulders are left out there as in a river's
 // channel (CPU and GPU read that one column weight). Where it is 1 the column weight is 2, which leaves out the stones
-// too (#5827; a river channel keeps its stones). Pure: needs no switch.
+// too (#5827). Only outside the box does a river channel keep its stones. Pure: needs no switch.
 float Prepared(Vector3 dir, float radius);
 
 struct Spot {
