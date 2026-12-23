@@ -117,7 +117,8 @@ std::vector<PendingLoot> pending;
 // part's slot (parts are never reused: a removed slot stays), with its origin and type to tell it from another part there.
 struct Breakable { std::string body; uint32_t plot; int part; Int3 origin; PartType type; std::string table; uint32_t seed; };
 std::vector<Breakable> breakables;
-std::vector<std::pair<std::string, int>> relicPieces; // (#3859) relic pieces that repair a rift end: gate_relics.txt, "piece <item> <count>"
+std::vector<std::pair<std::string, int>> relicPieces; // (#3859) relic pieces that repair each rift end: gate_relics.txt, "piece <item> <count>"
+std::vector<std::pair<std::string, int>> firstPieces; // (#3859) more for the end repaired first: "first <item> <count>"
 std::vector<std::string> chargeItems; // (#3860) items that power one gate jump: gate_relics.txt, "charge <item>"
 std::unordered_map<std::string, std::unordered_set<int>> repairedEnds; // (#3859) body name -> which ends (0/1) of that body's rift pair are repaired: the saved truth; RiftPair.repaired derives from it
 std::vector<std::pair<uint32_t, int>> testFilled; // tests: the chests Structures_Test built (plot, part)
@@ -187,6 +188,7 @@ void LoadRelics() {
         int n = 0;
         if ((ss >> cmd)) {
             if (cmd == "piece" && (ss >> item) && (ss >> n) && n > 0) relicPieces.push_back({ item, n });
+            else if (cmd == "first" && (ss >> item) && (ss >> n) && n > 0) firstPieces.push_back({ item, n });
             else if (cmd == "charge" && (ss >> item)) chargeItems.push_back(item);
         }
     }
@@ -695,6 +697,29 @@ struct BuildJob {
 std::vector<BuildJob> jobs;
 int lastPlaced = 0; // parts the last RunJob placed (all of them, for a forced build)
 int foundationPasses = 0; // counts RunJob's foundation dispatches, for the tests
+// (#3859) One block of the part's build material: what a rift repair charges for it.
+void AddBlock(std::unordered_map<std::string, int>& out, const Part& p) {
+    if (IsShape(p.type) && p.material < BuildMaterialCount()) ++out[GetBuildMaterial(p.material).item];
+}
+
+// (#3859) Is `p` there already: the same type and material in the same cells, on the plot or still waiting in the site's
+// build job. Orientation does not count: a post the player puts back stands in the corner their facing gave it.
+bool RiftPartStands(const Plot& plot, uint64_t body, const Part& p) {
+    std::vector<std::pair<Int3, CellShape>> want, have;
+    Plot::Footprint(p, want);
+    auto same = [&](const Part& q) {
+        if (q.type != p.type || q.material != p.material) return false;
+        Plot::Footprint(q, have);
+        return std::equal(want.begin(), want.end(), have.begin(), have.end(), [](const auto& a, const auto& b) { return a.first == b.first; });
+    };
+    if (std::any_of(plot.parts.begin(), plot.parts.end(), same)) return true;
+    for (const BuildJob& j : jobs)
+        if (j.body == body && j.plot == plot.id)
+            for (size_t i = j.next; i < j.parts.size(); ++i)
+                if (same(j.parts[i].first)) return true;
+    return false;
+}
+
 // async (#1791): terrain folds on a worker and is swapped in a later frame - the site's cuts first (150-420 ms on the main
 // thread), the parts waiting for them as before; then each frame's parts' foundations in one fold (one at a time they were
 // up to 40 ms each). Otherwise (a save, a forced test build) everything is done now, a fold in flight included.
@@ -1272,7 +1297,7 @@ float SiteClearRadius(const Set& S) { return 0.5f * kCellSize * std::max(S.size.
 
 // Build one site (its tile id for the discovery record; world for its guards, null: none): -1 if the spot doesn't
 // suit (water, too steep, someone's plot nearby), else the parts placed.
-int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t tile, const Site& site, bool force) {
+int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t tile, const Site& site, bool force, std::unordered_map<std::string, int>* missing = nullptr) {
     const Set& S0 = sets[site.set];
     const float e = pf.elevation(site.dir);
     if (e < 1.0f) { lastSkip = "the sea"; return -1; }
@@ -1299,8 +1324,21 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     if (const char* why = ""; !force && !SpotOk(pf, site.dir, S.size, &why)) { lastSkip = why; return -1; }
     if (!body.plots) body.plots = std::make_unique<PlotSet>();
     if (!force && body.plots->plotFor(ground, 40.0f, false)) { lastSkip = "a build nearby"; return -1; }
-    Plot* plot = body.plots->plotFor(ground, 0.0f, true);
-    if (plot) lastSitePlot = plot->id;
+    // (#3859) A rift end stands fallen (the posts' stumps) until repaired; the repair (forced) completes the arch on the
+    // plot the fallen one made (its origin is the site's ground point), with the ground already shaped.
+    const bool rift = tile == kRiftTile || tile == kRiftTile + 1;
+    const auto mended = repairedEnds.find(body.name); // find: operator[] would add an empty entry, and the save a line for it
+    const bool fallen = rift && !force && (mended == repairedEnds.end() || !mended->second.count((int)(tile - kRiftTile)));
+    Plot* plot = nullptr;
+    if (rift && force)
+        for (auto& p : body.plots->plots)
+            if (Vector3Distance(p->origin.toFloat(), ground) < 0.5f) { plot = p.get(); break; }
+    // (#3859) "Built before" comes from the saved site list, not the plot: a plot with no parts left is not saved.
+    // (#3859) `missing` (a forced rift build): only count the blocks the repair would place; nothing changes.
+    if (missing && !plot) { for (const Part& p : S.parts) AddBlock(*missing, p); return 0; }
+    const bool again = std::any_of(builtSites.begin(), builtSites.end(), [&](const BuiltSite& b) { return b.body == body.name && b.tile == tile; });
+    if (!plot) plot = body.plots->plotFor(ground, 0.0f, true);
+    if (plot && !missing) lastSitePlot = plot->id;
     if (!plot) return -1;
     const Biome biome = pf.biomeAt(site.dir, e);
     // Turned, centred on the site, its floor on the lowest corner's ground, then sunk `bury`.
@@ -1438,10 +1476,12 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     // job shapes the ground first, folded on a worker (#1791).
     BuildJob job;
     job.body = body.id; job.plot = plot->id; job.seed = site.seed;
-    job.edits = std::move(siteEdits); // (a dungeon's cuts go after them)
+    if (!again) job.edits = std::move(siteEdits); // (a dungeon's cuts go after them)
     uint32_t h = site.seed ^ 0xdecaf;
     const float topY = (float)std::max(1, S.size.y);
     for (Part p : parts) {
+        // (#3859) fallen: the lintel, the posts' tops and the amethyst heart are missing (GUESS which)
+        if (fallen && (p.origin.y >= 2 || p.material == (uint8_t)BuildMaterialForItem("amethyst_block"))) continue;
         const bool chest = p.type == PartType::Chest;
         const float rise = (p.origin.y + 0.5f) / topY;
         // (#3244 E11 C31) A wreck or crate that breaks open for its table is placed whole: it never decays away first.
@@ -1461,6 +1501,16 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         job.parts.push_back({ p, table });
     }
     for (Part p : floorParts) { p.material = (uint8_t)BiomeStone(p.material, biome); job.parts.push_back({ p, "floor" }); } // (#3979) after the decay step: a floor never decays away
+    // (#3859) A repair needs every cell of the arch free or already holding that part: place() skips a blocked one
+    // silently, and the cost would be taken for an arch with a hole. Parts already standing are not charged again.
+    if (rift && force)
+        for (const auto& jp : job.parts) {
+            const Part& p = jp.first;
+            if (RiftPartStands(*plot, body.id, p)) continue;
+            if (missing) AddBlock(*missing, p);
+            else if (!plot->canPlace(p)) { lastSkip = "something in the way"; return -1; }
+        }
+    if (missing) return 0;
     lastDungeonArgs = { (float)(dyGround + (int)lroundf(S.bury / kCellSize)) * kCellSize, half, BiomeStone(BuildMaterialForItem("stone_brick"), biome) };
     uint32_t dh = Hash((uint64_t)site.seed ^ 0xd0d0ull);
     if (S.dungeon > 0.0f && DungeonsOn() && !noDungeons && (forceDungeon || Unit(dh) < S.dungeon)) // a dungeon under it (#719)
@@ -1474,7 +1524,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     if (S.plant >= 0) Trees_PlantGiant(body.netId, pf, *body.edits, ground, (WoodSpecies)S.plant);
     // Guards (#164: "guard <species> <n> [radius]"): ordinary animals set down round the site, saved like any other.
     if (world) for (const Set::Guard& g : S.guards) Animals_Spawn(*world, body, g.species, ground, g.count, false, g.radius);
-    builtSites.push_back({ body.name, tile, site.dir, S.name, S.kind, false });
+    if (!again) builtSites.push_back({ body.name, tile, site.dir, S.name, S.kind, false });
     return force ? lastPlaced : planned;
 }
 
@@ -2078,6 +2128,22 @@ bool Structures_ReadFragment() {
     return Structures_RevealFragment(*body, local, 3000.0f, set);
 }
 
+// (#3859) The blocks a repair of rift end `k` would place now, by item: the arch less what stands already.
+std::unordered_map<std::string, int> RiftNeed(Scene& world, Planetoid& body, const PlanetField& pf, int k, const Site& end) {
+    std::unordered_map<std::string, int> need;
+    if (body.plots) BuildSite(&world, body, pf, kRiftTile + (uint64_t)k, end, true, &need);
+    else for (const Part& p : sets[end.set].parts) AddBlock(need, p);
+    return need;
+}
+
+// (#3859) The relic pieces the next repair on this body takes: each end's, and the first end's while neither is repaired.
+std::vector<std::pair<std::string, int>> RiftPieces(const std::string& body) {
+    auto pieces = relicPieces;
+    const auto it = repairedEnds.find(body);
+    if (it == repairedEnds.end() || it->second.empty()) pieces.insert(pieces.begin(), firstPieces.begin(), firstPieces.end());
+    return pieces;
+}
+
 RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 start, int k, Inventory& inv) {
     Ensure();
     if (k < 0 || k > 1) return RiftRepairResult::NotNear;
@@ -2085,53 +2151,97 @@ RiftRepairResult Structures_RepairRift(Scene& world, Planetoid& body, const Plan
     if (!end.any) return RiftRepairResult::NotNear;
     auto it = repairedEnds.find(body.name);
     if (it != repairedEnds.end() && it->second.count(k)) return RiftRepairResult::AlreadyRepaired;
-    int riftSet = -1;
-    for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
-    if (riftSet < 0) return RiftRepairResult::NotNear;
-    std::unordered_map<std::string, int> need;
-    for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
-    for (const auto& rp : relicPieces) if (inv.count(rp.first) < rp.second) return RiftRepairResult::MissingPieces;
+    // counted here, where the repair happens, so the player's own blocks in the arch are not charged
+    const auto need = RiftNeed(world, body, pf, k, end);
+    const auto pieces = RiftPieces(body.name);
+    for (const auto& rp : pieces) if (inv.count(rp.first) < rp.second) return RiftRepairResult::MissingPieces;
     for (const auto& nv : need) if (inv.count(nv.first) < nv.second) return RiftRepairResult::MissingPieces;
     const int placed = BuildSite(&world, body, pf, kRiftTile + (uint64_t)k, end, true);
     if (placed < 0) return RiftRepairResult::BuildFailed; // (#3859) the build failed, not the cost
-    for (const auto& rp : relicPieces) inv.remove(rp.first, rp.second);
+    for (const auto& rp : pieces) inv.remove(rp.first, rp.second);
     for (const auto& nv : need) inv.remove(nv.first, nv.second);
     repairedEnds[body.name].insert(k);
     return RiftRepairResult::Repaired;
 }
 
-RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing) {
+int Structures_RiftEndAt(const Planetoid& body, Vector3 start, Vector3 local, float range) {
     Ensure();
-    missing.clear();
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
-    if (!pf) return RiftRepairResult::NotNear;
+    if (!pf) return -1;
     int k = -1; float best = range;
-    for (int i = 0; i < 2; ++i) { const Site s = RiftEnd(*pf, start, i, body.name); if (!s.any) continue; const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local); if (d < best) { best = d; k = i; } }
-    if (k < 0) return RiftRepairResult::NotNear;
-    // (#3859) There is no server request for a repair yet: a joined client would build the arch and take the relics
-    // from its own copy only.
-    if (!Net_IsAuthority()) return RiftRepairResult::HostOnly;
-    const RiftRepairResult r = Structures_RepairRift(world, body, *pf, start, k, inv);
-    if (r == RiftRepairResult::MissingPieces) {
-        int riftSet = -1;
-        for (int i = 0; i < (int)sets.size(); ++i) if (sets[i].kind == "rift") { riftSet = i; break; }
-        std::unordered_map<std::string, int> need;
-        if (riftSet >= 0) for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
-        bool first = true;
-        auto lack = [&](const std::string& item, int want) { const int n = want - inv.count(item); if (n > 0) { missing += std::string(first ? "" : ", ") + TextFormat("%s x%d", item.c_str(), n); first = false; } };
-        for (const auto& rp : relicPieces) lack(rp.first, rp.second);
-        for (const auto& nv : need) lack(nv.first, nv.second);
+    for (int i = 0; i < 2; ++i) {
+        const Site s = RiftEnd(*pf, start, i, body.name);
+        if (!s.any) continue;
+        const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local);
+        if (d < best) { best = d; k = i; }
     }
+    return k;
+}
+
+std::string Structures_RiftMissing(Scene& world, Planetoid& body, Vector3 start, int k, const Inventory& inv) {
+    Ensure();
+    std::string missing;
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || k < 0 || k > 1) return missing;
+    const Site end = RiftEnd(*pf, start, k, body.name);
+    if (!end.any) return missing;
+    auto lack = [&](const std::string& item, int want) { const int n = want - inv.count(item); if (n > 0) { missing += std::string(missing.empty() ? "" : ", ") + TextFormat("%s x%d", item.c_str(), n); } };
+    const auto need = RiftNeed(world, body, *pf, k, end);
+    for (const auto& rp : RiftPieces(body.name)) lack(rp.first, rp.second);
+    for (const auto& nv : need) lack(nv.first, nv.second);
+    return missing;
+}
+
+bool Structures_RiftEndRepaired(const std::string& body, int k) {
+    const auto it = repairedEnds.find(body);
+    return it != repairedEnds.end() && it->second.count(k) != 0;
+}
+void Structures_SetRiftEndRepaired(const std::string& body, int k, bool repaired) {
+    if (repaired) repairedEnds[body].insert(k);
+    else if (const auto it = repairedEnds.find(body); it != repairedEnds.end()) { it->second.erase(k); if (it->second.empty()) repairedEnds.erase(it); }
+}
+void Structures_ClearRiftRepaired() { repairedEnds.clear(); }
+
+void Structures_RiftStates(Scene& world, std::vector<RiftEndState>& out) {
+    out.clear();
+    if (builtSites.empty() && repairedEnds.empty()) return;
+    for (auto& o : world.objects) {
+        auto* body = dynamic_cast<Planetoid*>(o.get());
+        const auto* pf = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
+        if (!pf) continue;
+        for (int k = 0; k < 2; ++k) {
+            const bool repaired = Structures_RiftEndRepaired(body->name, k);
+            const bool built = std::any_of(builtSites.begin(), builtSites.end(), [&](const BuiltSite& b) { return b.tile == kRiftTile + (uint64_t)k && b.body == body->name; });
+            if (!repaired && !built) continue;
+            Ensure();
+            const Site s = RiftEnd(*pf, StartOf(*pf, body->seed), k, body->name);
+            uint32_t plot = 0;
+            if (s.any && body->plots) {
+                const Vector3 ground = Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir));
+                for (const auto& p : body->plots->plots)
+                    if (Vector3Distance(p->origin.toFloat(), ground) < 0.5f) { plot = p->id; break; }
+            }
+            out.push_back({ body->netId, k, plot, repaired });
+        }
+    }
+}
+
+RiftRepairResult Structures_InteractRift(Scene& world, Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, std::string& missing) {
+    missing.clear();
+    // (#3859) A joined client changes nothing itself: it asks the server (RiftRequest).
+    if (!Net_IsAuthority()) return Structures_RiftEndAt(body, start, local, range) < 0 ? RiftRepairResult::NotNear : RiftRepairResult::HostOnly;
+    const int k = Structures_RiftEndAt(body, start, local, range);
+    if (k < 0) return RiftRepairResult::NotNear;
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    const RiftRepairResult r = Structures_RepairRift(world, body, *pf, start, k, inv);
+    if (r == RiftRepairResult::MissingPieces) missing = Structures_RiftMissing(world, body, start, k, inv);
     return r;
 }
 
 RiftTravelResult Structures_TravelRift(Planetoid& body, Vector3 start, Vector3 local, float range, Inventory& inv, RiftTravel& out) {
-    Ensure();
-    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
-    if (!pf) return RiftTravelResult::NotNear;
-    int k = -1; float best = range;
-    for (int i = 0; i < 2; ++i) { const Site s = RiftEnd(*pf, start, i, body.name); if (!s.any) continue; const float d = Vector3Distance(Vector3Scale(s.dir, pf->radius + pf->elevation(s.dir)), local); if (d < best) { best = d; k = i; } }
+    const int k = Structures_RiftEndAt(body, start, local, range);
     if (k < 0) return RiftTravelResult::NotNear;
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
     if (!RiftRepaired(body.name)) return RiftTravelResult::NotRepaired;
     const Site dst = RiftEnd(*pf, start, 1 - k, body.name);
     if (!dst.any) return RiftTravelResult::NotNear;
@@ -3252,6 +3362,251 @@ TEST(Structures, RiftArchSetLoads) {
     EXPECT_GT(am, 0);
 }
 
+// (#3859) A rift end is built fallen; the repair completes the arch on the same plot, each part once.
+TEST(Structures, RiftRepairCompletesTheFallenArch) {
+    Ensure();
+    Planetoid body("riftfallen", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Site end = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(end.any);
+    const size_t whole = sets[end.set].parts.size();
+    ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
+    ASSERT_EQ(jobs.size(), 1u);
+    RunJob(body, jobs.back(), 1e9);
+    jobs.clear();
+    ASSERT_EQ(body.plots->plots.size(), 1u);
+    EXPECT_EQ(body.plots->plots[0]->parts.size(), 4u); // two stumps, two high
+    Inventory inv;
+    for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second);
+    inv.add("quartz_block", 99);
+    inv.add("amethyst_block", 99);
+    ASSERT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::Repaired);
+    ASSERT_EQ(body.plots->plots.size(), 1u); // no second arch beside the first
+    EXPECT_EQ(body.plots->plots[0]->parts.size(), whole);
+    EXPECT_EQ(builtSites.size(), 1u);
+    Structures_Reset();
+}
+
+// (#3859) The repair takes nothing while another part stands in the arch; the very part it would place is no obstacle.
+TEST(Structures, RiftRepairRefusesABlockedCell) {
+    Ensure();
+    Planetoid body("riftblocked", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Site end = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(end.any);
+    ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
+    RunJob(body, jobs.back(), 1e9);
+    jobs.clear();
+    EXPECT_TRUE(repairedEnds.empty()); // building the fallen end writes no structure_rifts line
+    Plot& plot = *body.plots->plots[0];
+    Part top = plot.parts[0];
+    for (const Part& p : plot.parts) if (p.origin.y > top.origin.y) top = p;
+    Part above = top;
+    ++above.origin.y; // the post's first missing cell
+    Part other = above;
+    other.material = (uint8_t)BuildMaterialForItem("stone_brick");
+    ASSERT_NE(other.material, above.material);
+    const int blocker = plot.place(other);
+    ASSERT_GE(blocker, 0);
+    Inventory inv;
+    for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second);
+    inv.add("quartz_block", 99);
+    inv.add("amethyst_block", 99);
+    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::BuildFailed);
+    for (const auto& rp : RiftPieces(body.name)) EXPECT_EQ(inv.count(rp.first), rp.second);
+    EXPECT_EQ(inv.count("quartz_block"), 99);
+    EXPECT_EQ(inv.count("amethyst_block"), 99);
+    EXPECT_TRUE(repairedEnds.empty());
+    EXPECT_EQ(plot.partCount(), 5);
+    ASSERT_TRUE(plot.remove(blocker));
+    ASSERT_GE(plot.place(above), 0);
+    EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::Repaired);
+    EXPECT_EQ(plot.partCount(), (int)sets[end.set].parts.size());
+    Structures_Reset();
+}
+
+// (#3859) With every stump mined the plot is not saved: after a reload the repair still knows the site was built.
+TEST(Structures, RiftRepairAfterStumpsAreGoneListsTheSiteOnce) {
+    Ensure();
+    Planetoid body("riftmined", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Site end = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(end.any);
+    ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
+    RunJob(body, jobs.back(), 1e9);
+    jobs.clear();
+    FILE* f = tmpfile();
+    ASSERT_TRUE(f != nullptr);
+    Structures_Save(f); fflush(f); rewind(f);
+    Structures_Reset();
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) Structures_LoadLine(tok, f);
+    fclose(f);
+    body.plots->plots.clear(); // what the load gives for a plot with no parts
+    ASSERT_EQ(builtSites.size(), 1u);
+    Inventory inv;
+    for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second);
+    inv.add("quartz_block", 99);
+    inv.add("amethyst_block", 99);
+    ASSERT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::Repaired);
+    EXPECT_EQ(builtSites.size(), 1u);
+    ASSERT_EQ(body.plots->plots.size(), 1u);
+    EXPECT_EQ(body.plots->plots[0]->partCount(), (int)sets[end.set].parts.size());
+    Structures_Reset();
+}
+
+// (#3859) The repair charges only the blocks the player has not put back already, down to none; a block turned another
+// way counts, and a refused repair takes nothing.
+TEST(Structures, RiftRepairChargesOnlyMissingBlocks) {
+    Ensure();
+    Planetoid body("riftpartly", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Site end = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(end.any);
+    const int quartz = BuildMaterialForItem("quartz_block"), amethyst = BuildMaterialForItem("amethyst_block");
+    // fillAll: false = the player puts back one lintel block; true = every missing cell
+    for (const bool fillAll : { false, true }) {
+        Structures_Reset();
+        body.plots.reset();
+        ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
+        RunJob(body, jobs.back(), 1e9);
+        jobs.clear();
+        Plot& plot = *body.plots->plots[0];
+        Inventory inv;
+        auto whole = RiftNeed(world, body, *pf, 0, end); // the fallen arch: 9 cells to fill
+        ASSERT_EQ(whole["quartz_block"] + whole["amethyst_block"], (int)sets[end.set].parts.size() - 4);
+        // the whole arch built beside it gives the parts to put back
+        Planetoid model("riftmodel", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+        model.field = pf;
+        ASSERT_GE(BuildSite(&world, model, *pf, kRiftTile, end, true), 0);
+        int left[2] = { whole["quartz_block"], whole["amethyst_block"] };
+        bool turned = false;
+        for (Part p : model.plots->plots[0]->parts) {
+            if (!plot.canPlace(p)) continue;
+            if (p.type == PartType::Cube && !turned) { // the same cell, turned: the origin moves with the orientation
+                std::vector<std::pair<Int3, CellShape>> cell;
+                Plot::Footprint(p, cell);
+                p.orient = (uint8_t)RotateOrientation(p.orient, 1);
+                p.origin = Plot::SingleCellOrigin(p, cell[0].first);
+            }
+            else if (!fillAll) continue;
+            ASSERT_GE(plot.place(p), 0);
+            --left[p.material == amethyst ? 1 : 0];
+            ASSERT_TRUE(p.material == amethyst || p.material == quartz);
+            turned = turned || p.type == PartType::Cube;
+        }
+        ASSERT_TRUE(turned);
+        if (fillAll) ASSERT_EQ(left[0] + left[1], 0);
+        for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second);
+        if (left[0] > 0) { // one block short: nothing taken
+            inv.add("quartz_block", left[0] - 1);
+            inv.add("amethyst_block", left[1]);
+            EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::MissingPieces);
+            EXPECT_EQ(inv.count("quartz_block"), left[0] - 1);
+            EXPECT_EQ(inv.count("amethyst_block"), left[1]);
+            for (const auto& rp : RiftPieces(body.name)) EXPECT_EQ(inv.count(rp.first), rp.second);
+            inv.add("quartz_block", 1);
+        }
+        inv.add("quartz_block", 3); // spares: what the repair must leave
+        inv.add("amethyst_block", 2);
+        ASSERT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::Repaired);
+        EXPECT_EQ(inv.count("quartz_block"), 3);
+        EXPECT_EQ(inv.count("amethyst_block"), 2);
+        for (const auto& rp : RiftPieces(body.name)) EXPECT_EQ(inv.count(rp.first), 0);
+        EXPECT_EQ(plot.partCount(), (int)sets[end.set].parts.size());
+    }
+    Structures_Reset();
+}
+
+// (#3859) A post put back in any orientation (the build tool turns it by where the player stands) stands: it is not
+// charged and does not refuse the repair. Another material or shape in that cell still refuses.
+TEST(Structures, RiftRepairAcceptsAPostInAnyOrientation) {
+    Ensure();
+    Planetoid body("riftposts", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    Structures_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const Site end = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(end.any);
+    ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
+    RunJob(body, jobs.back(), 1e9);
+    jobs.clear();
+    Plot& plot = *body.plots->plots[0];
+    Part top = plot.parts[0];
+    for (const Part& p : plot.parts) if (p.origin.y > top.origin.y) top = p;
+    ASSERT_EQ(top.type, PartType::Post);
+    std::vector<std::pair<Int3, CellShape>> fp;
+    Plot::Footprint(top, fp);
+    Int3 cell = fp[0].first;
+    ++cell.y; // the post's first missing cell
+    auto in = [&](Part p, int orient) {
+        p.orient = (uint8_t)orient;
+        p.origin = Plot::SingleCellOrigin(p, cell);
+        return p;
+    };
+    auto whole = RiftNeed(world, body, *pf, 0, end);
+    for (int o = 0; o < 24; ++o) {
+        const int put = plot.place(in(top, o));
+        ASSERT_GE(put, 0) << "orientation " << o;
+        auto need = RiftNeed(world, body, *pf, 0, end);
+        EXPECT_EQ(need["quartz_block"], whole["quartz_block"] - 1) << "orientation " << o;
+        EXPECT_EQ(need["amethyst_block"], whole["amethyst_block"]) << "orientation " << o;
+        ASSERT_TRUE(plot.remove(put));
+    }
+    Inventory inv;
+    for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second);
+    inv.add("quartz_block", whole["quartz_block"] - 1); // exactly what is still missing with one post back
+    inv.add("amethyst_block", whole["amethyst_block"]);
+    Part stone = top, cube = top;
+    stone.material = (uint8_t)BuildMaterialForItem("stone_brick");
+    cube.type = PartType::Cube;
+    for (const Part& wrong : { stone, cube }) {
+        const int put = plot.place(in(wrong, 0));
+        ASSERT_GE(put, 0);
+        inv.add("quartz_block", 1); // enough for the whole arch: the refusal is the blocked cell
+        EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::BuildFailed);
+        inv.remove("quartz_block", 1);
+        ASSERT_TRUE(plot.remove(put));
+    }
+    // another corner than the arch's own post
+    int turned = 0;
+    std::vector<std::pair<Int3, CellShape>> own, other;
+    Plot::Footprint(in(top, top.orient), own);
+    for (; turned < 24; ++turned) {
+        Plot::Footprint(in(top, turned), other);
+        if (Vector3Distance(other[0].second.n[0], own[0].second.n[0]) > 0.5f) break;
+    }
+    ASSERT_LT(turned, 24);
+    ASSERT_GE(plot.place(in(top, turned)), 0);
+    ASSERT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::Repaired);
+    EXPECT_EQ(inv.count("quartz_block"), 0);
+    EXPECT_EQ(inv.count("amethyst_block"), 0);
+    EXPECT_EQ(plot.partCount(), (int)sets[end.set].parts.size());
+    Structures_Reset();
+}
+
 // (#3804 step 2) The rift pair comes from the seed: both ends exist, far apart, the same on a repeat call,
 // elsewhere on another world seed, and SiteOf finds them through their tiles.
 TEST(Structures, RiftPairComesFromTheSeed) {
@@ -3588,10 +3943,11 @@ TEST(Structures, TruncatedCountedLinesLoadPromptly) {
 // round-trip and RiftPair.repaired derives from both ends (GUESS: one end is not fixed).
 TEST(Structures, RiftRepairStateSavesAndLoads) {
     Ensure();
-    ASSERT_EQ(relicPieces.size(), 3u); // the GUESS list in resources/data/gate_relics.txt
-    ASSERT_EQ(relicPieces[0].first, "ancient_relic"); EXPECT_EQ(relicPieces[0].second, 1);
-    ASSERT_EQ(relicPieces[1].first, "relic_shard"); EXPECT_EQ(relicPieces[1].second, 4);
-    ASSERT_EQ(relicPieces[2].first, "relic_dust"); EXPECT_EQ(relicPieces[2].second, 8);
+    ASSERT_EQ(relicPieces.size(), 2u); // the GUESS list in resources/data/gate_relics.txt
+    ASSERT_EQ(relicPieces[0].first, "relic_shard"); EXPECT_EQ(relicPieces[0].second, 1);
+    ASSERT_EQ(relicPieces[1].first, "relic_dust"); EXPECT_EQ(relicPieces[1].second, 2);
+    ASSERT_EQ(firstPieces.size(), 1u);
+    ASSERT_EQ(firstPieces[0].first, "ancient_relic"); EXPECT_EQ(firstPieces[0].second, 1);
     PlanetField pf(7u, 60000.0f, false);
     const Vector3 start = Vector3{ 1.0f, 0.0f, 0.0f }; // any start: only the repaired flag is read
     Structures_Reset(); // a clean world: the round-trip below saves this test's state alone
@@ -3668,7 +4024,7 @@ TEST(Structures, RiftRepairConsumesPiecesAndSaves) {
     Scene& world = UnitTest::FieldOnlyScene(); // BuildSite uses the Scene only for set guards; rift_arch.st has none
     Inventory inv;
     EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::MissingPieces);
-    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second); // pieces, no materials yet
+    for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second); // pieces, no materials yet
     EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::MissingPieces);
     EXPECT_EQ(inv.count("ancient_relic"), 1); // consumed nothing
     int riftSet = -1;
@@ -3683,9 +4039,11 @@ TEST(Structures, RiftRepairConsumesPiecesAndSaves) {
     EXPECT_TRUE(repairedEnds.count("riftfix") == 1);
     EXPECT_FALSE(RiftPairFor(*pf, start, "riftfix").repaired); // one end is not the gate
     EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 0, inv), RiftRepairResult::AlreadyRepaired);
-    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+    for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second);
+    EXPECT_EQ(inv.count("ancient_relic"), 0); // the far end takes shards and dust only
     for (const auto& nv : need) inv.add(nv.first, nv.second);
     EXPECT_EQ(Structures_RepairRift(world, body, *pf, start, 1, inv), RiftRepairResult::Repaired);
+    EXPECT_EQ(inv.count("relic_shard") + inv.count("relic_dust"), 0);
     EXPECT_TRUE(RiftPairFor(*pf, start, "riftfix").repaired); // both ends: the gate is fixed
     FILE* f = tmpfile();
     ASSERT_TRUE(f != nullptr);
@@ -3741,7 +4099,7 @@ TEST(Structures, RiftInteractFindsTheNearEnd) {
     ASSERT_GE(riftSet, 0);
     std::unordered_map<std::string, int> need;
     for (const Part& p : sets[riftSet].parts) if (IsShape(p.type) && p.material < BuildMaterialCount()) ++need[GetBuildMaterial(p.material).item];
-    for (const auto& rp : relicPieces) inv.add(rp.first, rp.second);
+    for (const auto& rp : RiftPieces(body.name)) inv.add(rp.first, rp.second);
     for (const auto& nv : need) inv.add(nv.first, nv.second);
     EXPECT_EQ(Structures_InteractRift(world, body, start, p0, 30.0f, inv, missing), RiftRepairResult::Repaired);
     EXPECT_EQ(inv.count("ancient_relic"), 0); // the pieces went with it

@@ -4,7 +4,8 @@
 // (#5739) Saving S0 water (#4176). One site's state goes into a sidecar file, <world save>.s0, beside the world save.
 // The world save keeps the old fluid data and its format: RAYLIBGAME_WATER_S0=0 restores the old water, and switching
 // shows each sim's own last state. Only a single-player game writes the sidecar (multiplayer uses the old water), and a
-// save with no site loaded leaves the file as it is.
+// save with no site loaded leaves the file as it is, unless
+// the world is new (not loaded from the save): a file there is then an older world's, and its first save removes it.
 //
 // The file holds the site's words as they are (no rounding): every field the site hands to Io, with the site's total
 // volume and stateHash, which a load checks again. A truncated or damaged file is refused by its checksum before the
@@ -65,8 +66,8 @@ private:
     bool good = true;
 };
 
-// What a saved S0 site gives. The game's site glue implements it over its swe::Hybrid or water store; the core has no accessor for that yet (#5739
-// step 2), so only the tests' mock implements it today.
+// What a saved S0 site gives. s0sites::SaveSite implements it over the window's per-column water store; the core has no
+// accessor for a swe::Hybrid's whole state.
 struct Site {
     virtual ~Site() = default;
     // What the state belongs to: at least world seed and body; a fixed box also its origin, size and rock (a per-column
@@ -92,14 +93,18 @@ bool Save(const std::string& path, Site& site);    // written to a .tmp and rena
 // part of the file, so build it again.
 Result Load(const std::string& path, Site& fresh);
 
-// The game's side, set by whoever owns the S0 site (s0spot); both may stay null.
+// The game's side, set by whoever owns the S0 site; all may stay null.
 struct Host {
     Site* (*current)() = nullptr;   // the loaded site; null: S0 off or not loaded (the saved file stays)
     void (*worldLoaded)() = nullptr; // a world was loaded: drop the site, and Load when building it again
+    // The world goes (unloadWorld: before a new one is generated, and as the first step of a load, before worldLoaded):
+    // drop the site, and do not Load unless worldLoaded follows.
+    void (*worldUnloaded)() = nullptr;
 };
 inline Host gHost;
 void AfterWorldSave(const std::string& worldSave); // SaveWorld calls it
 void AfterWorldLoad();                             // LoadWorldSave calls it
+void OnWorldUnload();                              // unloadWorld calls it
 
 } // namespace s0save
 

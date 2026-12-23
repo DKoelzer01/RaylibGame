@@ -164,7 +164,7 @@ SCENARIO("build/multiblock-ghost") {
             PressOnController(c, Act::Insert);
             c.eq("crafts queued (a hatch; a casing, then a hatch)", GameUI_CraftQueueLength(), 3);
         }
-        c.waitingFor("the crafting queue to empty");
+        c.waitingForWall("the crafting queue to empty"); // (#5895) the queue is paced on wall time (GetTime, 0.3 s a craft)
         if (GameUI_CraftQueueLength() > 0) return false;
         c.eq("fluid input hatches", inventory.count("fluid_in_hatch"), 1);
         c.eq("fluid output hatches", inventory.count("fluid_out_hatch"), 1);
