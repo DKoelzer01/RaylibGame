@@ -22,6 +22,10 @@ extras
 netid_next 2
 game_rng 14119622324561774581
 grave_counter 0
+pack 1 1 -
+pack_cell 1 0 iron_ingot 1250 -1
+pack_cell 1 59 coal 300 -1
+pack_next 3
 events_meteor -1 -1.000 -1.000 0 0 4294967294
 events_meteor_next 4646.449
 caravan_visit -1.000 -1.000 0 0 0.000 0.000 0.000
@@ -48,10 +52,10 @@ difficulty 1
 xp_rate 1
 world_length 1
 ladder 1
-owner ced32b3d-7a13-4e7d-b6a9-cd7eec908ffc
+owner 12c90fbc-750d-4ac4-9c71-9980d9143770
 team 1 000000 player's_team
-team_member 1 ced32b3d-7a13-4e7d-b6a9-cd7eec908ffc
-team_owner 1 ced32b3d-7a13-4e7d-b6a9-cd7eec908ffc
+team_member 1 12c90fbc-750d-4ac4-9c71-9980d9143770
+team_owner 1 12c90fbc-750d-4ac4-9c71-9980d9143770
 team_quests 1
 quest 0
 tier_time 0 5

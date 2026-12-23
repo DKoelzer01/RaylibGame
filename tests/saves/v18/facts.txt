@@ -9,3 +9,7 @@ chest_item copper_ingot 7
 fire_coal 3
 drive 1 1020 3
 drive_chest gold_ingot 12
+pack 1 1
+pack_cell 1 0 iron_ingot 1250
+pack_cell 1 59 coal 300
+pack_next 3
