@@ -12,6 +12,9 @@
 #include <cstdlib>
 #include <algorithm>
 #include <memory>
+#include <fstream>
+#include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -255,6 +258,17 @@ void Search(ScenarioCtx& c, const DevRiver& d, const char* path) {
     const float R = f.radius, fovy = c.world.camera.fovy;
     FILE* out = std::fopen(path, "w");
     if (!out) { c.check("the search file opens", false); return; }
+    // RAYLIBGAME_DEVPATCH_ONLY=<search file>: only its candidates (another variant's: nothing else can be in both).
+    std::set<std::string> only;
+    if (const char* from = std::getenv("RAYLIBGAME_DEVPATCH_ONLY")) {
+        std::ifstream in(from);
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream s(line);
+            std::string tag, vi, name, id;
+            if (s >> tag >> vi >> name >> id && tag == "C") only.insert(vi + " " + id);
+        }
+        if (only.empty()) { c.check("the candidate list to search is not empty", false); std::fclose(out); return; }
+    }
     for (size_t vi = 0; vi < d.views.size(); ++vi) {
         const DevRiver::View& v = d.views[vi];
         const Rule r = RuleFor(v.name);
@@ -278,6 +292,10 @@ void Search(ScenarioCtx& c, const DevRiver& d, const char* path) {
         else continue;
         for (size_t si = 0; si < subjects.size(); ++si) {
             const Vector3 n = subjects[si], east = Vector3Normalize(Vector3CrossProduct(n, Vector3{ 0, 1, 0 })), north = Vector3CrossProduct(east, n);
+            if (!only.empty()) {
+                const auto it = only.lower_bound(std::to_string(vi) + " " + std::to_string(si) + ".");
+                if (it == only.end() || it->rfind(std::to_string(vi) + " " + std::to_string(si) + ".", 0) != 0) continue;
+            }
             const float atAlt = FloorAt(f, n) + 0.2f;
             const Vector3 at = n * (R + atAlt);
             const auto wet = Wet(f, n, ReachFor(r, dists.back()));
@@ -290,6 +308,7 @@ void Search(ScenarioCtx& c, const DevRiver& d, const char* path) {
                     if (r.kind[0] == 'e' && w != PlanetField::kNoWater && h < w + 0.3f) continue; // stands on dry ground
                     const float floor = w != PlanetField::kNoWater ? std::max(h, w) : h;
                     for (size_t li = 0; li < lifts.size(); ++li) {
+                        if (!only.empty() && !only.count(TextFormat("%d %d.%d.%d.%d", (int)vi, (int)si, (int)di, turn, (int)li))) continue;
                         const Vector3 eye = q * (R + floor + lifts[li]);
                         const float dist = Vector3Distance(eye, at);
                         if (dist < r.minDist || dist > r.maxDist || !Sees(f, eye, at, 1.0f)) continue;
