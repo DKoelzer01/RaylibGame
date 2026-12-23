@@ -39,13 +39,17 @@ double MsSince(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
 
-// One column of a 3D box: its supported water (the snapshot's Column) and its falling stretches.
+// One column of a 3D box: its supported water (the snapshot's Column) and, with cells, its cells and falling stretches.
 void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s0snap::Column& col,
                s0snap::Cell* cells, int stride, std::vector<s0snap::Air>& air) {
     float depth = 0, mx = 0, my = 0, surf = NAN;
     bool open = false; // the stretch of falling water being built is the last of air
-    for (int k = 0; k < c.nz(); ++k) {
-        s0snap::Cell& e = cells[(size_t)k * stride];
+    // the columns alone need no layer over the water (topK: no cell of the row at or over it holds any)
+    const int top = cells ? c.nz() : std::min(c.nz(), c.topK(cj));
+    for (int k = 0; k < top; ++k) {
+        s0snap::Cell none;
+        s0snap::Cell& e = cells ? cells[(size_t)k * stride] : none;
+        e = s0snap::Cell{}; // the buffer holds an earlier tick's
         if (c.solid(ci, cj, k)) { e.flags = s0snap::kCellSolid; open = false; continue; }
         e.shareM = c.shareUm(ci, cj, k) * 1e-6f;
         e.fillM = std::max(0, std::min(c.fillUm(ci, cj, k), c.openUm(ci, cj, k))) * 1e-6f;
@@ -62,6 +66,8 @@ void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s
             mx += e.fillM * e.velX;
             my += e.fillM * e.velY;
             surf = floor + e.fillM;
+        } else if (!cells) {
+            continue;
         } else if (open) {
             air.back().topM = floor + e.fillM;
             air.back().waterM += e.fillM;
@@ -147,30 +153,33 @@ Spot::Spot(Inputs inputs, JobSystem* js) : in(std::move(inputs)) {
     ms.publish = lap();
 }
 
-void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s) {
+void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail) {
     const swe::Grid& g = w.g;
     s.tick = w.tickNo();
     s.nx = g.nx();
     s.ny = g.ny();
     s.nz = nz;
     s.cellM = g.config().cellMm * 1e-3f;
-    s.col.assign((size_t)s.nx * s.ny, s0snap::Column{});
-    s.box.clear();
+    s.col.resize((size_t)s.nx * s.ny);
+    for (s0snap::Column& col : s.col) col = s0snap::Column{};
     s.air.clear();
     s.drop.clear();
+    s.box.resize((size_t)w.boxCount());
     for (int b = 0; b < w.boxCount(); ++b) {
         const swe::Cells& c = *w.cells(b);
-        s0snap::Box3 box;
+        s0snap::Box3& box = s.box[(size_t)b];
         box.x0 = w.boxX(b); box.y0 = w.boxY(b);
         box.nx = c.nx(); box.ny = c.ny(); box.nz = c.nz();
-        box.cells.resize((size_t)box.nx * box.ny * box.nz);
-        s.box.push_back(std::move(box));
+        if (detail) box.cells.resize((size_t)box.nx * box.ny * box.nz); // every cell is written below
+        else box.cells.clear();
+        for (int j = box.y0; j < box.y0 + box.ny; ++j)
+            for (int i = box.x0; i < box.x0 + box.nx; ++i) s.col[(size_t)j * s.nx + i].box = (int16_t)b;
     }
     for (int j = 0; j < s.ny; ++j)
         for (int i = 0; i < s.nx; ++i) {
             s0snap::Column& col = s.col[(size_t)j * s.nx + i];
             col.bedM = w.bedUm(i, j) * 1e-6f;
-            const int b = w.boxAt(i, j);
+            const int b = col.box;
             if (b < 0) {
                 col.depthM = g.depthUm(i, j) * 1e-6f;
                 if (col.depthM > 0) {
@@ -182,10 +191,10 @@ void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s) {
             }
             s0snap::Box3& box = s.box[(size_t)b];
             const int ci = i - box.x0, cj = j - box.y0;
-            col.box = (int16_t)b;
-            BoxColumn(*w.cells(b), ci, cj, i, j, s.cellM, col, &box.cells[(size_t)cj * box.nx + ci], box.nx * box.ny, s.air);
+            BoxColumn(*w.cells(b), ci, cj, i, j, s.cellM, col,
+                      detail ? &box.cells[(size_t)cj * box.nx + ci] : nullptr, box.nx * box.ny, s.air);
         }
-    Drops(g, s);
+    if (detail) Drops(g, s);
 }
 
 void Spot::Publish() {

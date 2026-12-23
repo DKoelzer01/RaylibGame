@@ -106,6 +106,9 @@ public:
     int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 
     View view() const;
+    // Whether view()'s snapshots also hold the boxes' cells, the falling water and the drops, for a drawer (on unless
+    // switched off; the game asks only while something draws: SetDrawn). Takes effect at the next Step.
+    void SetDetail(bool on) { detail = on; }
     // Where S0 stands in for the old water on `body`; false: nowhere (no window, or one with no water or past the player).
     bool Covering(const Planetoid& body, Cover& out) const;
     // The old sim's water to move in: columns covered now and not at the last call, and generated dry. Returns a function
@@ -133,6 +136,7 @@ private:
         double carryUm = 0; // fraction of a um of the old water not yet poured
         bool s0 = false;     // the window has water
         bool covered = false; // and covers the player
+        bool detailed = true; // the snapshots are filled with detail
         double owedS = 0;
     };
     struct Pending;
@@ -144,6 +148,7 @@ private:
     void Poll();
     void Swapped(Own& r);
     void Publish(Own& r);
+    void Refill(Own& r); // both snapshots anew from the window as it stands
     // the player's region, if S0 answers at `local`; out in window columns
     Own* At(const Planetoid& body, Vector3 local, Point& out) const;
 
@@ -151,6 +156,7 @@ private:
     JobSystem* jobs;
     std::vector<std::unique_ptr<Own>> all;
     Own* cur = nullptr;
+    bool detail = true;
     uint64_t handedTag = 0;  // the last NewColumns: its region and cover (0: nothing was covered)
     Cover handed;
     std::shared_ptr<Pending> pend;

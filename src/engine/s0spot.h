@@ -49,8 +49,10 @@ constexpr int kMaxTicksPerFrame = 2;
 constexpr int64_t kUmPerM3 = 1'000'000; // take and pour count column um: 1 m columns, so 1 um = 1 mL
 constexpr int64_t kNotS0 = -1;          // the old water decides this point: the caller calls Fluid:: as before
 
-// The snapshot of a whole Hybrid, nz cells up from its floor (also s0world's).
-void FillSnapshot(const swe::Hybrid& water, int nz, s0snap::Snapshot& out);
+// The snapshot of a whole Hybrid, nz cells up from its floor (also s0world's). Fills `out` in place, so a buffer used
+// again keeps its memory. detail false: the columns only, the same as with detail; the boxes keep their place and size
+// (Column::box) but no cells, and there is no air and no drop: for a snapshot nothing draws.
+void FillSnapshot(const swe::Hybrid& water, int nz, s0snap::Snapshot& out, bool detail = true);
 // The columns a take at (x, y) in columns, z metres above the floor, empties, nearest first, ties by (j, i), and what each
 // can give: those with their middle within reachM whose bed is under z + reachM, water over z - reachM only.
 struct Reachable { float d2; int j, i; int64_t um; };

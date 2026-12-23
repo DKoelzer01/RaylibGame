@@ -152,7 +152,13 @@ void World::Poll() {
 
 void World::Publish(Own& r) {
     std::swap(r.prev, r.snap);
-    s0spot::FillSnapshot(*r.site->window(), r.cfg.layers, r.snap);
+    s0spot::FillSnapshot(*r.site->window(), r.cfg.layers, r.snap, r.detailed);
+}
+
+void World::Refill(Own& r) {
+    r.detailed = detail;
+    s0spot::FillSnapshot(*r.site->window(), r.cfg.layers, r.snap, r.detailed);
+    r.prev = r.snap;
 }
 
 // A new window is in: what has water, and both snapshots of it (prev must share the origin).
@@ -175,8 +181,7 @@ void World::Swapped(Own& r) {
             r.wetTiles.insert(key);
             r.s0 = true;
         }
-    s0spot::FillSnapshot(w, r.cfg.layers, r.snap);
-    r.prev = r.snap;
+    Refill(r);
 }
 
 int World::Step(const Planetoid& body, Vector3 local, double simS) {
@@ -199,6 +204,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     const swe::Hybrid* w = r.site->window();
     if (!w) return 0;
     if (w != r.seen || r.site->originX() != r.seenX || r.site->originY() != r.seenY) Swapped(r);
+    else if (r.detailed != detail) Refill(r);
     r.covered = near && r.site->covers(px, py);
 
     r.owedS += simS;
@@ -373,6 +379,7 @@ static bool Enabled() {
 void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body || !gMaker || !Enabled() || gNetRole != NetRole::Offline) return;
     if (!gWorld) gWorld = std::make_unique<World>(gMaker, &WorldJobs());
+    gWorld->SetDetail(gDrawn);
     gWorld->Step(*body, local, simS);
     if (gDrawn) HandOver(*body);
 }
@@ -751,6 +758,77 @@ TEST(S0World, TheOldWaterIsCoveredOnlyWhileTheWindowAnswers) {
     ASSERT_TRUE(again) << "covered again: what the old sim got meanwhile moves in";
     EXPECT_GE(again(Over(kMid + 20, kMid, 5.5f)), 0);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+// The snapshot without detail, into a buffer used tick after tick, against one built from nothing with all of it: every
+// column, over pumps, pours that make 3D boxes, a dig and a window move. And the water is the same whichever is published.
+TEST(S0World, TheLeanSnapshotIsTheFullOnesColumns) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World lean(MakerOf(Lake)), full(MakerOf(Lake));
+    lean.SetDetail(false);
+    s0snap::Snapshot again; // the full form into a buffer used before
+    int boxes = 0, drops = 0, moved = 0;
+    for (int t = 0; t < 120; ++t) {
+        const int x = kMid + std::max(0, t - 60); // walks off after a second and a half: the window moves
+        for (s0world::World* w : { &lean, &full }) {
+            if (t > 0 && t % 7 == 0) w->Take(a, Over(kMid, kMid, 4.5f), 1.5f, 2 * s0spot::kUmPerM3);
+            if (t % 11 == 3) w->Pour(a, Over(kMid + 14, kMid, 9.0f), 4 * s0spot::kUmPerM3);
+            if (t == 30) { // a dig beside the lake, under the water's feet
+                auto* h = const_cast<swe::Hybrid*>(w->site()->window());
+                std::vector<swe::ColumnRock> dug;
+                for (int i = kMid + 10; i < kMid + 18; ++i)
+                    dug.push_back({ i - w->site()->originX(), kMid - w->site()->originY(), { { 0, 1000000 } } });
+                ASSERT_GT(h->setColumns(dug).changed, 0);
+            }
+            w->Step(a, Player(x), 0.025);
+        }
+        ASSERT_NE(lean.site(), nullptr);
+        const swe::Hybrid& water = *lean.site()->window();
+        ASSERT_EQ(water.stateHash(), full.site()->window()->stateHash()) << t;
+        s0snap::Snapshot fresh;
+        s0spot::FillSnapshot(water, 16, fresh);
+        s0spot::FillSnapshot(water, 16, again);
+        const s0snap::Snapshot& got = *lean.view().now;
+        ASSERT_EQ(got.tick, fresh.tick) << t;
+        ASSERT_EQ(got.col.size(), fresh.col.size());
+        auto same = [](float p, float q) { return p == q || (std::isnan(p) && std::isnan(q)); };
+        for (const s0snap::Snapshot* s : { &got, (const s0snap::Snapshot*)&again, full.view().now }) {
+            int off = 0;
+            for (size_t q = 0; q < fresh.col.size(); ++q) {
+                const s0snap::Column &p = s->col[q], &f = fresh.col[q];
+                off += !(p.box == f.box && same(p.bedM, f.bedM) && same(p.surfM, f.surfM) && p.depthM == f.depthM &&
+                         p.velX == f.velX && p.velY == f.velY);
+            }
+            ASSERT_EQ(off, 0) << "tick " << t;
+            ASSERT_EQ(s->box.size(), fresh.box.size()) << t;
+        }
+        EXPECT_TRUE(got.air.empty() && got.drop.empty());
+        for (const s0snap::Box3& b : got.box) EXPECT_TRUE(b.cells.empty());
+        for (size_t b = 0; b < fresh.box.size(); ++b) {
+            ASSERT_EQ(again.box[b].cells.size(), fresh.box[b].cells.size());
+            int off = 0;
+            for (size_t q = 0; q < fresh.box[b].cells.size(); ++q) {
+                const s0snap::Cell &p = again.box[b].cells[q], &f = fresh.box[b].cells[q];
+                off += !(p.fillM == f.fillM && p.shareM == f.shareM && p.velX == f.velX && p.velY == f.velY &&
+                         p.velZ == f.velZ && p.flags == f.flags);
+            }
+            ASSERT_EQ(off, 0) << "tick " << t << " box " << b;
+        }
+        ASSERT_EQ(again.air.size(), fresh.air.size()) << t;
+        ASSERT_EQ(again.drop.size(), fresh.drop.size()) << t;
+        boxes += !fresh.box.empty();
+        drops += !fresh.drop.empty();
+        moved = lean.site()->moves();
+    }
+    EXPECT_GT(boxes, 0) << "no 3D box: nothing tested of them";
+    EXPECT_GT(moved, 0);
+    std::printf("s0world lean: %d ticks with boxes, %d with drops, %d window moves\n", boxes, drops, moved);
+    // a drawer arrives: detail is there after the next step, without a tick
+    lean.SetDetail(true);
+    lean.Step(a, Player(kMid + 59), 0.0);
+    ASSERT_EQ(lean.view().now->box.size(), full.view().now->box.size());
+    for (const s0snap::Box3& b : lean.view().now->box) EXPECT_EQ(b.cells.size(), (size_t)b.nx * b.ny * b.nz);
 }
 
 TEST(S0World, OfflineOnly) {
