@@ -84,9 +84,13 @@ int64_t SimFloorUm(int64_t trueUm, int64_t topUm, int64_t totalUm, int64_t prevU
 
 // (#4176) The source rule: the steady flow of a river w wide and d deep, mm^3/s: Manning's w d^(5/3) sqrt(S) / n with the
 // solver's own n = 0.03, S the slope held to 0.001..0.01, and no faster than its waves (Froude 1, w d sqrt(g d): a guard
-// against blow-ups). A window's inflow reach takes its mean over its columns, d each column's generated depth, held to its
-// carved depth (a dig deeper than the channel adds nothing).
+// against blow-ups). A window takes it once for all its rivers: the mean slope of their columns and the depth of their
+// middle cross-section (each column's generated depth, held to its carved depth: a dig deeper than the channel adds
+// nothing), times the discharge width where the river comes in.
 int64_t InflowMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6);
+// The width a river's discharge alone gives it, from its carved depth (rivers.cpp: 6 + 8 s m wide, 1 + 0.7 s m deep), at most
+// its width here: the drawn one also fills 0.8 of the valley floor and swings from 13 to 57 m with it on one river.
+int32_t DischargeWidthMm(int32_t widthMm, int32_t carvedUm);
 
 // Water made and unmade, over every window so far. totalUm() == generated + sourced - sunk - leftEdges - evaporated + edits.
 struct Ledger {
