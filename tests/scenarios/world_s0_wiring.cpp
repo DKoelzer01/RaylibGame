@@ -34,6 +34,12 @@ SCENARIO("world/s0-wiring") {
         c.check("over it is not", !IsUnderwater(c.world, render(raised(sp.lakeCentre, 1.0f))));
         c.check("on the shore is not", !IsUnderwater(c.world, render(raised(sp.bank, 0.9f))));
 
+        int off = 0; // columns whose bed is not the terrain's true height
+        for (int j = 0; j < snap.ny; ++j)
+            for (int i = 0; i < snap.nx; ++i)
+                off += spot.water().bedUm(i, j) != sp.bedUm[(size_t)j * snap.nx + i];
+        c.check("every bed is the terrain's", off == 0, std::to_string(off));
+
         // the fastest water at least 0.1 m deep: the game's current there is the snapshot's
         int bi = -1, bj = -1;
         float best = 0.0f;

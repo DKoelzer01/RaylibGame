@@ -285,6 +285,11 @@ LlmRequest Trader_BuildRequest(const TraderRecord& trader, const std::string& pl
         ctx.place = conv->place;
     }
     LlmRequest request;
+    if (conv) {
+        static unsigned lastId = 0;   // main thread only
+        if (conv->id == 0) conv->id = ++lastId;
+        request.conversationId = conv->id;
+    }
     request.persona = Trader_BuildSystem(ctx);
     // sharedPrefix (#3104): the fixed leading text of the persona - everything before the first
     // per-trader section marker "[you]\n" - i.e. the trader_system.txt text and its newline,
@@ -462,6 +467,13 @@ TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playe
 static void Trader_TalkFallback(TraderTalk& t) {
     t.reply = { Trader_FallbackText(), true, "" };
     t.trade = { false, "trader refused", 0, 0 };
+}
+
+void Trader_TalkPrepare(const TraderRecord& trader, Trader_Conversation& conv, const Scene* world) {
+    if (!Trader_LlmEnabled() || !Llm_PrepareWanted()) return;  // off: conv is left alone
+    LlmRequest request = Trader_BuildRequest(trader, "", conv.history, conv.round, conv.deal, world, &conv);
+    request.messages.pop_back();  // the player's turn is not known yet
+    Llm_Prepare(request);
 }
 
 void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& line,
@@ -995,6 +1007,10 @@ TEST(TraderRequest, ConversationFreezesTimeAndWeather) {
     EXPECT_NE(next.persona.find("time: " + TraderHere_TimeText(WorldTime(), BodyDaySeconds(w)) + "\n"),
               std::string::npos) << next.persona;
     EXPECT_NE(fresh.time, conv.time);
+    // One id per conversation (#3123).
+    EXPECT_NE(first.conversationId, 0u);
+    EXPECT_EQ(second.conversationId, first.conversationId);
+    EXPECT_NE(next.conversationId, first.conversationId);
 
     // Stock is not frozen: the same conversation shows the count as it is now.
     rec.stock[0].stock += 1;

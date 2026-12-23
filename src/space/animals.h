@@ -51,6 +51,7 @@ uint64_t Animals_LockOn();
 bool Animals_LockOnWorld(Scene& world, DVec3& out); // (#1218) the locked creature's centre (world); false without a lock
 int Animals_MeleeHits();
 const struct MeleeState& Animals_Melee();
+void Animals_TestSetHome(int index, Vector3 bodyLocal); // (#3690 tests) where a cave creature goes back to
 void Animals_TestPin(int index, Vector3 bodyLocal, Vector3 faceLocal); // (#1216 tests) a dummy held in place
 bool Animals_TestDrawnCentre(Scene& world, int index, Vector3& render);  // (#1712 tests) its centre where it is drawn this frame
 void Animals_TestFlee(int index, Vector3 fromLocal, float seconds); // (#1850 tests) it flees a threat at a fixed point (not the player)

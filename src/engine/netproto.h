@@ -120,7 +120,9 @@ enum class NetMsg : uint8_t {
     Study = 88,         // client -> server (#5327): a finished study with the magic sight; the server finds the target itself and counts it (85, 86 are other open PRs')
     RitualRequest = 89, // client -> server (#5443): start a ritual; the server takes the site, the cost and the gates from its own copy of the player
     RitualResult = 90,  // server -> client (#5443): its answer, done or refused, with the line to show
-    GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is another branch's)
+    Resync = 91,       // either way (#3699): client -> server: compare my terrain again; server -> client: snapshot taken, hold live edits until SyncDone
+    GlyphCast = 92,     // client -> server (#5443): a drawn or picked glyph; the server reads it and answers with RitualResult (91 is Resync's)
+    AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is another branch's, 94 to 96 are #3859's)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -301,6 +303,7 @@ struct MsgMapPin { // #1886: the team's pins come back in the store's "pins" sec
     float dir[3] = { 0, 1, 0 };            // body-local unit direction (f32: a unit vector's int16 is ~2 m on a 60 km planet)
 };
 struct MsgResearchQueue { uint8_t op = 1; std::string node; }; // #1886: op as ResearchQueueOp (1 add, 2 remove, 3 up); the store answers
+struct MsgAssembleRequest { std::string cls, head, handle, binding; }; // (#5589) binding "" = the class default
 struct MsgCraftRequest { uint32_t recipe = 0; std::string output; uint8_t count = 1; bool useChests = false; bool recursive = false; }; // recursive (#946): the server plans and crafts the missing intermediates first (#928) // useChests (#854): what the inventory lacks, from the chests near the player // #338 (output: a check that both sides mean the same recipe)
 // #332. action: 1 insert item (count), 2 insert all it takes, 3 insert fuel (item, count), 4 extract the outputs,
 // 5 take one slot (slot, which: 0 inputs, 1 outputs, 2 fuel), 6 watch (its screen opened), 7 unwatch.
@@ -586,6 +589,7 @@ struct MsgSyncIndex { uint32_t snapshot = 0; uint16_t page = 0, pages = 1; uint3
 struct MsgSyncWant { uint32_t snapshot = 0; uint32_t total = 0; std::vector<uint8_t> bits; }; // bit i: entry i is wanted
 struct MsgSyncData { uint32_t snapshot = 0, entry = 0, offset = 0, size = 0; std::vector<uint8_t> bytes; };
 struct MsgSyncDone { uint32_t snapshot = 0, entries = 0; uint64_t bytes = 0; };
+struct MsgResync {};
 // #998: the erosion bake file, shipped to a joining client in order on the reliable channel.
 constexpr size_t kBakePiece = 64 * 1024;             // bytes a data message
 constexpr uint64_t kBakeMaxBytes = 256ull << 20;     // a larger "bake" is refused (a real one is ~40 MB)
@@ -616,6 +620,7 @@ void NetWrite(NetWriter& w, const MsgSyncIndex& m);
 void NetWrite(NetWriter& w, const MsgSyncWant& m);
 void NetWrite(NetWriter& w, const MsgSyncData& m);
 void NetWrite(NetWriter& w, const MsgSyncDone& m);
+void NetWrite(NetWriter& w, const MsgResync& m);
 bool NetRead(NetReader& r, MsgHello& m);
 bool NetRead(NetReader& r, MsgWelcome& m);
 bool NetRead(NetReader& r, MsgReject& m);
@@ -640,6 +645,7 @@ bool NetRead(NetReader& r, MsgSyncIndex& m);
 bool NetRead(NetReader& r, MsgSyncWant& m);
 bool NetRead(NetReader& r, MsgSyncData& m);
 bool NetRead(NetReader& r, MsgSyncDone& m);
+bool NetRead(NetReader& r, MsgResync& m);
 void NetWrite(NetWriter& w, const MsgBakeWant& m);
 bool NetRead(NetReader& r, MsgBakeWant& m);
 void NetWrite(NetWriter& w, const MsgBakeData& m);
@@ -679,6 +685,8 @@ void NetWrite(NetWriter& w, const MsgMapPin& m);
 bool NetRead(NetReader& r, MsgMapPin& m);
 void NetWrite(NetWriter& w, const MsgResearchQueue& m);
 bool NetRead(NetReader& r, MsgResearchQueue& m);
+void NetWrite(NetWriter& w, const MsgAssembleRequest& m);
+bool NetRead(NetReader& r, MsgAssembleRequest& m);
 void NetWrite(NetWriter& w, const MsgCraftRequest& m);
 bool NetRead(NetReader& r, MsgCraftRequest& m);
 void NetWrite(NetWriter& w, const MsgMachineAction& m);

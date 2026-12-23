@@ -167,6 +167,9 @@ struct CreatureSpec {
     // Its attack (the combat steps' timing: telegraphed wind-up, the strike, a cooldown).
     float damage = 8.0f, reach = 1.0f, windUp = 0.5f, cooldown = 1.2f, knockback = 6.0f, poise = 0.0f;
     bool parryResist = false; // (#3686) bosses/heavies resist a parry's stagger: the parry wears their poise instead (damage.h Poise_Parry); creatures.txt parry_resist=1
+    // (#3250) A horn charge: from chargemin to charge m from its target it winds up chargewind s, then rushes at chargespeed m/s
+    // in a straight line; one every chargecooldown s. charge=0: none. The hit is its damage, with 1.5 x the knockback.
+    float charge = 0.0f, chargeMin = 4.5f, chargeWindUp = 0.9f, chargeSpeed = 11.0f, chargeCooldown = 6.0f;
     // (#3092) Scavenger moves: picker weights (0 = never; all four of circle/back/heavy/feint at 0 = the old attack code),
     float mvLight = 1.0f, mvCircle = 0.0f, mvBack = 0.0f, mvHeavy = 0.0f, mvFeint = 0.0f;
     float cunning = 0.0f; MoveTune mt; CunningTune cn; // (#3248) cunning 0..1: 0 is a beast (ignores the target's guard and weapon)
@@ -256,7 +259,7 @@ bool Sense_Sees(const CreatureSpec& c, float dist, float lightAtTarget, bool lin
 bool Sense_Hears(const CreatureSpec& c, float dist, float loudness);
 
 // Noise events (body-local, kept 1.5 s): footsteps and sprinting, digging, combat, falls. Loudness 1 ~ a sprint; 2 a hit.
-struct NoiseEvent { uint64_t body = 0; Vector3 pos{}; float loudness = 1.0f; double at = 0.0; uint64_t source = 0; };
+struct NoiseEvent { uint64_t body = 0; Vector3 pos{}; float loudness = 1.0f; double at = 0.0; uint64_t source = 0; mutable bool counted = false; }; // counted: by the menace director (#3690)
 constexpr uint64_t kPlayerSource = 1ull << 63; // (#1224) a noise source (or percept id) that is a player (| its session)
 namespace NoiseTune { constexpr double kKeep = 1.5; constexpr float kWalk = 0.4f, kSprint = 1.0f, kDig = 1.2f, kHit = 2.0f; }
 void Noise_Emit(uint64_t body, Vector3 local, float loudness, double now, uint64_t source = 0);
@@ -264,7 +267,7 @@ const std::vector<NoiseEvent>& Noise_Recent(double now); // drops the old ones
 void Noise_Clear();
 
 // ---- The brain ----
-enum class Mood : uint8_t { Idle, Wander, Alert, Chase, Attack, Retreat, Flee, Sleep };
+enum class Mood : uint8_t { Idle, Wander, Alert, Chase, Attack, Retreat, Flee, Sleep, Warn, Withdraw }; // (#3690) Warn: agitated, not yet attacking; Withdraw: going home at the menace cap
 const char* Mood_Name(Mood m);
 
 // One thing it perceives (another creature or a player), as animals.cpp found it.
@@ -306,6 +309,9 @@ struct BrainInput {
     Senses sense; // (#3248)
     SquadRole role = SquadRole::None; // (#3252) from Squad_Assign; used only when the species has squad=1
     bool attackDenied = false;        // (#3252) no attack token free: it may not start an attack (used only when squad=1)
+    bool cave = false;                // (#3690) under the menace director: it warns a player before it attacks
+    bool withdraw = false;            // (#3690) the menace cap is reached: go to `home`
+    Vector3 home{};
 };
 
 // (#3091) The motor action machine: owns every timer of an attack (wind-up start, wind-up length, strike, cooldown). The brain only asks.
@@ -424,6 +430,10 @@ struct BrainState {
     MoveKind move = MoveKind::Approach; double moveEnd = 0.0, gapUntil = -1e9, nextPick = 0.0; bool heavy = false; int strafe = 1; uint32_t rng = kBrainRngDefault; FightMemory mem; TargetMemory tmem;
     Vector3 goal{};            // alert: where the noise was; flee / retreat: what it runs from
     double awakeUntil = -1.0;  // (#1227) a light sleeper: awake until (a minute after the last light near, or a hit)
+    double warnUntil = -1.0;   // (#3690) the warning runs until then (-1 none)
+    uint64_t warnedIds[4] = {}; int warnedN = 0; // (#3690) the players warned (or who hit it); once full nobody else is; forgotten after WarnTune::kForget without a target
+    double targetAt = -1e9;    // (#3690) when it last had a target
+    double corneredUntil = -1.0; // (#3690) hit while withdrawing: it fights until then
     Knobs knobs; bool personaSet = false; // (#3249) from the creature's id, never saved
     int8_t forceMove = -1; char reason[160] = {}; // (#3267) forceMove: a MoveKind the picker is made to choose (-1 none; debug, never saved); reason: why the last pick went so (empty unless Creatures_Reasons())
 };
@@ -443,12 +453,19 @@ struct BrainOut {
     Vector3 goal{};
     float speed = 0.0f;        // 0..1 of its run (walk ~0.3)
     bool windUpStarted = false;// the telegraph (a sound, a toast)
+    bool warnStarted = false;  // (#3690) the warning begins (a sound, a caption)
     bool strike = false;       // the attack lands now (if the target is still in reach + 0.4 m)
     uint64_t target = 0;
     MoveKind moveKind = MoveKind::Approach; bool picked = false, heavy = false, feint = false; int strafe = 0; float windUp = 0.0f; // moveKind: the circle/back-off running, or the attack that just started; picked: a pick this step; feint: a feint broke off this step; strafe -1/0/1
 };
 
 BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt);
+namespace WarnTune { // (#3690) all GUESS
+    constexpr double kWarnFor = 2.0;   // s it stands and warns before the first attack
+    constexpr float kRange = 8.0f;     // m: it warns once the player is this near
+    constexpr double kForget = 10.0;   // s without a target before it warns again
+    constexpr double kCornered = 5.0;  // s a hit keeps a withdrawing creature fighting
+}
 
 // (#3689) The mind scheduler: a hard per-frame time budget for creature AI, round-robin over the minds, in place of the
 // distance tiers of #1650. Overload shows as reaction delay (a mind decides less often), never as a longer frame.
