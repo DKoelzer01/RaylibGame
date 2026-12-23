@@ -614,6 +614,22 @@ TEST(S0Sites, FullWindowMoveTimesArePrinted) {
         build = std::max(build, s.lastBuildMs());
     }
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
+    // one tick, then a stand-in for the drawing snapshot (s0snapshot is not on this branch): every column's bed, water and
+    // velocity, 40 times
+    double tick = 0, read = 0;
+    int64_t sum = 0;
+    for (int t = 0; t < 40; ++t) {
+        auto t0 = std::chrono::steady_clock::now();
+        s.tick();
+        const auto t1 = std::chrono::steady_clock::now();
+        const swe::Hybrid& w = *s.window();
+        for (int j = 0; j < c.window; ++j)
+            for (int i = 0; i < c.window; ++i) sum += w.bedUm(i, j) + w.columnWaterUm(i, j) + w.g.velXMmS(i, j) + w.g.velYMmS(i, j);
+        tick += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        read += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    }
+    EXPECT_NE(sum, 0);
+    std::printf("s0sites 256x256x32: mean tick %.2f ms, mean column read %.2f ms\n", tick / 40, read / 40);
     std::printf("s0sites 256x256x32: first window build %.1f ms; 3 moves, worst: build (job) %.1f ms, swap %.1f ms, frame "
                 "at a move %.1f ms; frame without a move %.2f ms\n",
                 firstBuild, build, swap, moving, steady);
