@@ -57,6 +57,20 @@ Vector3 DirAt(float x, float y, float radius) {
     return Vector3Normalize(Vector3Add(a.c, Vector3Add(Vector3Scale(a.e, x / radius), Vector3Scale(a.n, y / radius))));
 }
 
+namespace {
+// The box's floor, m above sea level.
+float FloorM() { return std::floor(kLakeLevelM - kLakeDepthM - 2.0f); }
+} // namespace
+
+float Prepared(Vector3 dir, float radius) {
+    const Axes a = BoxAxes(radius);
+    const float up = Vector3DotProduct(dir, a.c);
+    if (up < 0.9f) return 0.0f;
+    const float x = Vector3DotProduct(dir, a.e) / up * radius, y = Vector3DotProduct(dir, a.n) / up * radius;
+    const float out = std::max(std::fabs(x), std::fabs(y)) - kHalfM;
+    return std::clamp(1.0f - out / kPrepFadeM, 0.0f, 1.0f);
+}
+
 float Ground(Vector3 dir, float radius, float h) {
     const Axes c = CandAxes();
     if (Vector3DotProduct(dir, c.c) < 1.0f - 0.5f * (200.0f / radius) * (200.0f / radius)) return h; // over 200 m off
@@ -92,8 +106,8 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
     out.fallDropM = fall.drop;
 
     const int nx = out.nx, ny = out.ny;
-    out.floorM = std::floor(kLakeLevelM - kLakeDepthM - 2.0f);
-    out.nz = 32;
+    out.floorM = FloorM();
+    out.nz = kNz;
     out.origin = Vector3Subtract(Vector3Scale(a.c, R + out.floorM),
                                  Vector3Add(Vector3Scale(a.e, 0.5f * (float)nx), Vector3Scale(a.n, 0.5f * (float)ny)));
     out.rock = swe::Terrain3(nx, ny, out.nz);
@@ -111,13 +125,14 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
                 const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
                 return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
             };
-            float bed = elev;
-            if (edited) { // placed or dug ground: the highest solid within 8 m of the generated surface
-                float hi = elev + 8.0f, lo = hi;
-                while (lo > out.floorM && !solidAt(lo)) { hi = lo; lo -= 0.25f; }
-                for (int k = 0; k < 12; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
-                bed = lo;
-            }
+            // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
+            // elevation()) first opens going up, from under the generated surface.
+            float lo = std::max(out.floorM, elev - 8.0f);
+            while (lo > out.floorM && !solidAt(lo)) lo = std::max(out.floorM, lo - 2.0f);
+            float hi = lo;
+            while (hi < out.floorM + (float)out.nz && solidAt(hi)) { lo = hi; hi += 0.25f; }
+            for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
+            const float bed = lo;
             const int64_t um = std::clamp<int64_t>(std::llround((double)(bed - out.floorM) * 1e6), 0, topUm);
             const size_t q = (size_t)j * nx + i;
             out.bedUm[q] = swe::SnapBedUm(um, 1000000);
@@ -187,5 +202,17 @@ TEST(S0Terrain, GroundOnlyLowersAndOnlyAtTheSpot) {
     EXPECT_NEAR(s0terrain::Ground(DirAt(-2.0f, 0.0f, R), R, H), s0terrain::kLakeLevelM - s0terrain::kLakeDepthM, 0.05f);
     EXPECT_EQ(s0terrain::Ground(DirAt(300.0f, 0.0f, R), R, H), H);
     EXPECT_EQ(s0terrain::Ground(Vector3{ 0.0f, -1.0f, 0.0f }, R, H), H);
+}
+
+
+TEST(S0Terrain, PreparedOverTheBoxAndNowhereFarFromIt) {
+    const float R = 60000.0f;
+    using s0terrain::DirAt;
+    using s0terrain::Prepared;
+    EXPECT_EQ(Prepared(DirAt(0.0f, 0.0f, R), R), 1.0f);
+    EXPECT_EQ(Prepared(DirAt(63.0f, -63.0f, R), R), 1.0f);
+    EXPECT_NEAR(Prepared(DirAt(70.0f, 0.0f, R), R), 0.5f, 0.05f);
+    EXPECT_EQ(Prepared(DirAt(90.0f, 0.0f, R), R), 0.0f);
+    EXPECT_EQ(Prepared(Vector3{ 0.0f, -1.0f, 0.0f }, R), 0.0f);
 }
 #endif

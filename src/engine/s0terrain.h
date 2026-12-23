@@ -25,6 +25,9 @@ constexpr int kNx = 128, kNy = 128;
 constexpr float kLakeLevelM = 623.8f;  // m above sea level: the outlet's sill
 constexpr float kLakeDepthM = 10.0f;   // the basin's deepest point under it
 constexpr float kBasinR = 18.0f;       // m: the basin's waterline radius
+constexpr float kHalfM = 64.0f;        // m: the box's half width
+constexpr int kNz = 32;                // the box's height, 1 m layers
+constexpr float kPrepFadeM = 12.0f;    // m outside the box over which the crags and boulders come back
 
 bool Enabled(); // RAYLIBGAME_WATER_S0, read once
 
@@ -32,10 +35,15 @@ bool Enabled(); // RAYLIBGAME_WATER_S0, read once
 // PlanetField::elevation calls it when Enabled(). Pure: needs no switch.
 float Ground(Vector3 dir, float radius, float h);
 
+// How prepared the ground at dir is: 1 over the box, fading to 0 by kPrepFadeM outside it. When Enabled(),
+// PlanetField::riverChannel is at least this, so the density's crags and boulders are left out there as in a river's
+// channel (CPU and GPU read that one column weight). Pure: needs no switch.
+float Prepared(Vector3 dir, float radius);
+
 struct Spot {
     // The frame (body-local): the corner of column (0, 0) at the box floor, and the axes at the box centre.
     Vector3 origin{}, east{}, north{}, up{};
-    int nx = kNx, ny = kNy, nz = 0; // 1 m columns and layers
+    int nx = kNx, ny = kNy, nz = 0; // 1 m columns and layers (nz: kNz once built)
     float floorM = 0.0f;            // the box floor, m above sea level
     Vector3 lip{}, lakeCentre{}, bank{}; // body-local: the fall's lip, the lake's middle (on its surface), a dry spot on the shore
     float fallDropM = 0.0f;         // the generated fall's own drop (before the basin)
