@@ -29,6 +29,14 @@ basin() {
     step12) shot $O/step12 $P/$1.views 0 $P/$1-b.patch "$W: steps 1+2, limit 12 m, no runtime valley cut; $C" ;;
     esac
 }
+# look:<demo|rich|mountain>: the step 1 look, then the same cameras on the step 0 shapes and on today's ground.
+look() {
+    O=/cache/step1look/$1
+    case $1 in demo) N=demo; L=demo-look ;; *) N=$1-a; L=$1-a-look ;; esac
+    ( export RAYLIBGAME_STEP1_LOOK=1; shot $O/look $P/$L.patch 1 $P/$L.patch "$1: step 1 look prototype (invented shapes)" )
+    shot $O/step0 $O/look/views.txt 0 $P/$N.patch "$1: step 0 shapes"
+    shot $O/today $O/look/views.txt 0 - "$1: today's game"
+}
 for s in "$@"; do
     V=""
     case $s in *:*) V=${s#*:}; s=${s%%:*} ;; esac
@@ -42,5 +50,6 @@ for s in "$@"; do
     rich) basin rich 22360 "basin chosen for its falls" ;;
     mountain) basin mountain 228483 "median mountain basin" ;;
     lowland) basin lowland 192952 "median lowland basin" ;;
+    look) look ${V:-demo} ;;
     esac
 done

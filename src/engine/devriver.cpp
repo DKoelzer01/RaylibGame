@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -36,23 +37,43 @@ void LipAt(const DevRiver::Fall& f, float u, float& s, float& crest) {
     s = a.s + (b.s - a.s) * t;
     crest = a.crest + (b.crest - a.crest) * t;
 }
+// Smooth 0..1 value noise along one axis (the look's variation).
+float Noise1(float x, int salt) {
+    const int i = (int)std::floor(x);
+    const float t = x - i;
+    auto at = [&](int a) {
+        uint32_t h = (uint32_t)a * 73856093u ^ (uint32_t)salt * 19349663u;
+        h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+        return (h & 0xffffff) / 16777216.0f;
+    };
+    return at(i) + (at(i + 1) - at(i)) * t * t * (3.0f - 2.0f * t);
+}
+int Salt(const DevRiver::Fall& f) { return (int)std::floor(f.top * 16.0f) * 31 + (int)std::floor(f.foot * 16.0f); }
+// Look: how wide tier i's ledge is at u against its recorded run; 0 where it pinches out.
+float LedgeScale(const DevRiver::Fall& f, size_t i, float u) {
+    const int salt = Salt(f) + 101 * (int)i;
+    return std::clamp(2.6f * (0.7f * Noise1(u / 6.0f, salt) + 0.3f * Noise1(u / 1.7f, salt + 7)) - 0.55f, 0.0f, 1.8f);
+}
+float RiserRun(const DevRiver::Fall& f, float share) {
+    if (f.face != DevRiver::Face::Slide) return kRiser;
+    return std::max(kRiser, share * (f.top - f.foot) / std::tan(std::clamp(f.slopeDeg, 10.0f, 85.0f) * DEG2RAD));
+}
 // The face d m past the lip: fell = the share of the drop the bed has come down, water = the share the water standing
 // there has (on a riser: the ledge below it). Returns the face's whole length.
-float Profile(const DevRiver::Fall& f, float d, float& fell, float& water) {
-    const float drop = f.top - f.foot;
-    const float slope = std::tan(std::clamp(f.slopeDeg, 10.0f, 85.0f) * DEG2RAD);
+float Profile(const DevRiver::Fall& f, float d, float u, bool look, float& fell, float& water) {
     float pos = 0.0f, acc = 0.0f;
     fell = d < 0.0f ? 0.0f : 1.0f;
     water = d < 0.0f ? 0.0f : 1.0f;
     for (size_t i = 0; i <= f.tiers.size(); ++i) {
         const float share = i < f.tiers.size() ? std::min(f.tiers[i].share, 1.0f - acc) : 1.0f - acc;
-        const float run = f.face == DevRiver::Face::Slide ? std::max(kRiser, share * drop / slope) : kRiser;
+        const float run = RiserRun(f, share);
         if (d >= pos && d < pos + run) { fell = acc + share * (d - pos) / run; water = acc + share; }
         acc += share;
         pos += run;
         if (i < f.tiers.size()) {
-            if (d >= pos && d < pos + f.tiers[i].run) fell = water = acc;
-            pos += f.tiers[i].run;
+            const float ledge = f.tiers[i].run * (look ? LedgeScale(f, i, u) : 1.0f);
+            if (d >= pos && d < pos + ledge) fell = water = acc;
+            pos += ledge;
         }
     }
     return pos;
@@ -64,6 +85,8 @@ std::unique_ptr<DevRiver> DevRiver::Load(const std::string& path, float radius) 
     if (!in) { fprintf(stderr, "devriver: cannot read %s\n", path.c_str()); return nullptr; }
     auto out = std::make_unique<DevRiver>();
     out->R = radius;
+    const char* look = std::getenv("RAYLIBGAME_STEP1_LOOK");
+    out->look = look && look[0] == '1';
     std::string line;
     int rows = 0, lineNo = 0;
     while (std::getline(in, line)) {
@@ -160,7 +183,8 @@ bool DevRiver::finish() {
         f.uMax = f.lip.back().u;
         f.bedDepth = std::max(0.8f, -lowest);
         float fell, water;
-        f.faceLen = Profile(f, 0.0f, fell, water);
+        f.faceLen = 0.0f;
+        for (float u = f.uMin; u <= f.uMax; u += 0.5f) f.faceLen = std::max(f.faceLen, Profile(f, 0.0f, u, look, fell, water));
     }
     for (int i = 0; i < (int)rocks.size(); ++i) {
         const Vector3 p = Vector3Scale(rocks[i].dir, R);
@@ -171,7 +195,7 @@ bool DevRiver::finish() {
         keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
         for (uint64_t k : keys) rockCells[k].push_back(i);
     }
-    buildSheets();
+    if (!look) buildSheets();
     return true;
 }
 
@@ -200,6 +224,18 @@ uint64_t DevRiver::RockCell(float x, float y, float z) const {
     return q(x) << 42 | q(y) << 21 | q(z);
 }
 
+// The pool's outline: under 1 inside. The look bends the ellipse in and out.
+float DevRiver::PoolR2(const Fall& f, float d, float u) const {
+    const float a = (d - f.poolDown) / f.poolA, b = (u - f.poolSide) / f.poolB;
+    float r2 = a * a + b * b;
+    if (look) {
+        const float ang = std::atan2(b, a), phase = 0.37f * (Salt(f) % 97);
+        const float k = 1.0f + 0.2f * std::sin(2.0f * ang + phase) + 0.14f * std::sin(3.0f * ang - 2.0f * phase) + 0.09f * std::sin(7.0f * ang + 3.0f * phase);
+        r2 /= k * k;
+    }
+    return r2;
+}
+
 float DevRiver::shape(Vector3 dir, float h, float natural) const {
     if (!rocks.empty()) {
         const Vector3 p = Vector3Scale(dir, R);
@@ -226,7 +262,7 @@ float DevRiver::shape(Vector3 dir, float h, float natural) const {
         if (d < -kUpLen || d > f.faceLen + kDownLen || out > kWing) continue;
         const float w = d < 0.0f ? Smooth(-kUpLen, -0.5f * kUpLen, d) : 1.0f - Smooth(f.faceLen + 0.5f * kDownLen, f.faceLen + kDownLen, d);
         float fell, water;
-        Profile(f, d, fell, water);
+        const float faceHere = Profile(f, d, std::clamp(u, f.uMin, f.uMax), look, fell, water);
         const float drop = f.top - f.foot;
         if (out <= 0.0f) {
             const float bed = f.top - drop * fell + Lerp(crest, -f.bedDepth, fell);
@@ -243,8 +279,8 @@ float DevRiver::shape(Vector3 dir, float h, float natural) const {
             }
         }
         if (f.poolDepth > 0.0f && d > 0.0f) {
-            const float a = (d - f.poolDown) / f.poolA, b = (u - f.poolSide) / f.poolB, r2 = a * a + b * b;
-            if (r2 < 1.0f && d >= f.faceLen - kRiser) h = std::min(h, f.foot - 0.3f - f.poolDepth * (1.0f - r2));
+            const float r2 = PoolR2(f, d, u);
+            if (r2 < 1.0f && d >= faceHere - kRiser) h = std::min(h, f.foot - 0.3f - f.poolDepth * (1.0f - r2));
         }
         for (const Boulder& r : f.boulders) {
             const float x = d - r.down, y = u - r.side, q = std::sqrt(x * x + y * y);
@@ -266,12 +302,12 @@ bool DevRiver::water(Vector3 dir, float& level) const {
         LipAt(f, u, sLip, crest);
         const float d = s - sLip;
         if (d > 0.0f && f.poolDepth > 0.0f) {
-            const float a = (d - f.poolDown) / f.poolA, b = (u - f.poolSide) / f.poolB;
-            if (a * a + b * b < 1.0f && d >= f.faceLen - kRiser) { level = f.foot; return true; }
+            float x, y;
+            if (PoolR2(f, d, u) < 1.0f && d >= Profile(f, 0.0f, u, look, x, y) - kRiser) { level = f.foot; return true; }
         }
         if (u < f.uMin || u > f.uMax || d < -kUpLen || d > f.faceLen + kDownLen) continue;
         float fell, share;
-        Profile(f, d, fell, share);
+        Profile(f, d, u, look, fell, share);
         level = f.top - (f.top - f.foot) * share;
         return true;
     }
@@ -337,4 +373,158 @@ void DevRiver::buildSheets() {
         }
         sheets.push_back(std::move(sh));
     }
+}
+
+void DevRiver::buildLook(const std::function<float(Vector3)>& ground) const {
+    if (!look || lookBuilt) return;
+    lookBuilt = true;
+    constexpr float kCol = 0.2f;  // m, the lip is sampled for water this finely
+    constexpr int kAcross = 6;    // quads across a strand
+    constexpr float kSurf = 0.03f;
+    int strands = 0, resting = 0;
+    for (const Fall& f : falls) {
+        Sheet sh;
+        const float drop = f.top - f.foot;
+        const int salt = Salt(f);
+        sh.centre = DVec3(f.centre) * (double)(R + f.top - 0.5f * drop);
+        sh.down = f.down;
+        sh.size = std::max(f.uMax - f.uMin, drop) + f.faceLen;
+        auto dirAt = [&](float u, float s) {
+            return Vector3Normalize(Vector3Add(f.centre, Vector3Scale(Vector3Add(Vector3Scale(f.right, u), Vector3Scale(f.down, s)), 1.0f / R)));
+        };
+        auto at = [&](Vector3 d, float z) { return DVec3(d) * (double)(R + z); };
+        const int cols = std::max(2, (int)std::ceil((f.uMax - f.uMin) / kCol));
+        const float du = (f.uMax - f.uMin) / cols;
+        std::vector<float> lipDepth(cols + 1);
+        float fullest = 0.05f;
+        for (int c = 0; c <= cols; ++c) {
+            float sLip, crest;
+            LipAt(f, f.uMin + du * c, sLip, crest);
+            lipDepth[c] = std::max(0.0f, -crest);
+            fullest = std::max(fullest, lipDepth[c]);
+        }
+        float acc = 0.0f;
+        for (size_t i = 0; i <= f.tiers.size(); ++i) {
+            const float share = i < f.tiers.size() ? std::min(f.tiers[i].share, 1.0f - acc) : 1.0f - acc;
+            const float z0 = f.top - drop * acc, h = drop * share, run = RiserRun(f, share);
+            if (h < 0.05f) { acc += share; continue; }
+            // This riser's edge: s at u (past the higher risers and the ledges between).
+            auto edge = [&](float u) {
+                float sLip, crest;
+                LipAt(f, u, sLip, crest);
+                float a = 0.0f;
+                for (size_t k = 0; k < i; ++k) {
+                    const float sk = std::min(f.tiers[k].share, 1.0f - a);
+                    sLip += RiserRun(f, sk) + f.tiers[k].run * LedgeScale(f, k, u);
+                    a += sk;
+                }
+                return sLip;
+            };
+            // Water on a ledge spreads: the lip's depth averaged over more of it the lower the riser.
+            std::vector<float> depth(cols + 1);
+            const int spread = (int)(i * 0.8f / std::max(du, 0.05f));
+            for (int c = 0; c <= cols; ++c) {
+                float sum = 0.0f;
+                int n = 0;
+                for (int k = std::max(0, c - spread); k <= std::min(cols, c + spread); ++k, ++n) sum += lipDepth[k];
+                depth[c] = sum / n;
+            }
+            // The apron: the river (or ledge pool) surface carried to the very edge; ground standing higher hides it. The
+            // strands start on the same edge.
+            for (int c = 0; c < cols; ++c) {
+                const float u0 = f.uMin + du * c, u1 = u0 + du;
+                const float back0 = i == 0 ? 4.0f : std::clamp(f.tiers[i - 1].run * LedgeScale(f, i - 1, u0), 0.1f, 2.0f);
+                const float back1 = i == 0 ? 4.0f : std::clamp(f.tiers[i - 1].run * LedgeScale(f, i - 1, u1), 0.1f, 2.0f);
+                if (depth[c] <= 0.0f && depth[c + 1] <= 0.0f) continue;
+                constexpr int kBack = 4;
+                for (int r = 0; r < kBack; ++r) {
+                    auto v = [&](float u, float back, float t, float d) {
+                        const Vector3 dir = dirAt(u, edge(u) - back * (1.0f - t));
+                        const float alpha = Smooth(0.0f, 0.5f, t) * std::clamp(d / 0.12f, 0.0f, 1.0f);
+                        return SheetVertex{ at(dir, z0 + kSurf), u * 0.25f, back * (1.0f - t), t, alpha, 128, f.centre };
+                    };
+                    const float t0 = (float)r / kBack, t1 = (float)(r + 1) / kBack;
+                    const SheetVertex q[4] = { v(u0, back0, t0, depth[c]), v(u1, back1, t0, depth[c + 1]), v(u1, back1, t1, depth[c + 1]), v(u0, back0, t1, depth[c]) };
+                    for (int k : { 0, 1, 2, 0, 2, 3 }) sh.verts.push_back(q[k]);
+                }
+            }
+            // Strands: runs of wet lip, broken where the water is thin (noise), thick water staying one curtain.
+            for (int c = 0; c <= cols;) {
+                auto wet = [&](int k) {
+                    const float x = f.uMin + du * k, w = depth[k] / fullest;
+                    return depth[k] > 0.03f && Noise1(x / 0.55f, salt + 11 + (int)i) > 0.62f - 1.2f * w;
+                };
+                if (!wet(c)) { ++c; continue; }
+                const float longest = 0.35f + 2.6f * Noise1((f.uMin + du * c) / 2.3f, salt + 23 + (int)i);
+                int e = c;
+                while (e < cols && wet(e + 1) && (du * (e - c) < longest || depth[e] > 0.8f * fullest)) ++e;
+                const float ua = f.uMin + du * c - 0.5f * du, ub = f.uMin + du * e + 0.5f * du;
+                float D = 0.0f;
+                for (int k = c; k <= e; ++k) D += depth[k];
+                D /= (e - c + 1);
+                c = e + 2;
+                const float uc = 0.5f * (ua + ub), half = std::max(0.12f, 0.5f * (ub - ua));
+                const int seed = strands++ % 61;
+                const float speed = 0.5f + 1.9f * std::sqrt(D) * (0.8f + 0.4f * Noise1(seed * 1.7f, salt));
+                const float thick = std::clamp(0.55f * D, 0.06f, 0.5f);
+                const float strength = std::clamp(0.7f + 0.6f * D / fullest, 0.0f, 1.0f);
+                const int rows = std::clamp((int)std::ceil((h + run) / 0.3f), 10, 90);
+                std::vector<SheetVertex> grid((size_t)(rows + 1) * (kAcross + 1));
+                float footS = 0.0f, footHalf = half;
+                for (int k = 0; k <= kAcross; ++k) {
+                    const float x = (float)k / kAcross, round = std::sin(PI * x);
+                    float prevS = -1e9f, prevZ = z0 + kSurf;
+                    for (int r = 0; r <= rows; ++r) {
+                        const float t = (float)r / rows;
+                        // A free fall leaves the edge and arcs out; a slide runs down with its face.
+                        float fallen = h * std::pow(t, 1.4f), out = speed * std::sqrt(2.0f * fallen / 9.8f);
+                        if (f.face == Face::Slide && run > kRiser + 0.01f) {
+                            fallen = h * t;
+                            out = run * t + 0.15f * Smooth(0.0f, 0.2f, t);
+                        }
+                        const float waist = 1.0f - 0.35f * std::sin(PI * std::min(t * 1.2f, 1.0f)) * (1.0f - std::min(1.0f, D / fullest));
+                        const float flare = 1.0f + 0.5f * Smooth(0.7f, 1.0f, t);
+                        const float sway = 0.35f * (Noise1(t * 3.0f + seed, salt + 41) - 0.5f) * t;
+                        const float w = half * waist * flare, u = uc + sway + w * (2.0f * x - 1.0f);
+                        float s = std::max(prevS, edge(ua + (ub - ua) * x) + out + thick * round * std::min(1.0f, 5.0f * t));
+                        float z = z0 + kSurf - fallen - (r == rows ? 0.2f : 0.0f);
+                        if (r > 0) {
+                            // Never inside the drawn ground: pushed out from the face, at most 1.5 m, else lying on it.
+                            float g = ground(dirAt(u, s));
+                            for (int step = 0; step < 10 && g > z - 0.05f && r < rows; ++step) g = ground(dirAt(u, s += 0.15f));
+                            if (g > z - 0.05f && r < rows) { z = std::min(prevZ, g + 0.1f); ++resting; }
+                        }
+                        prevS = s;
+                        prevZ = z;
+                        const Vector3 n = Vector3Normalize(Vector3Add(Vector3Add(f.down, Vector3Scale(f.right, 1.4f * (x - 0.5f))), Vector3Scale(f.centre, 0.35f)));
+                        grid[(size_t)r * (kAcross + 1) + k] = SheetVertex{ at(dirAt(u, s), z), x + 2.0f * seed, drop * acc + fallen, t, strength, 191, n };
+                        if (r == rows && k == kAcross / 2) { footS = s; footHalf = w; }
+                    }
+                }
+                for (int r = 0; r < rows; ++r)
+                    for (int k = 0; k < kAcross; ++k) {
+                        const size_t a = (size_t)r * (kAcross + 1) + k, b = a + kAcross + 1;
+                        for (size_t q : { a, a + 1, b + 1, a, b + 1, b }) sh.verts.push_back(grid[q]);
+                    }
+                // Foam where this strand lands, on the water below it.
+                const float zf = f.top - drop * (acc + share) + 0.07f, rad = footHalf + 0.12f * h + 0.2f;
+                const Vector3 centre = dirAt(uc, footS);
+                constexpr int kSeg = 14;
+                for (int k = 0; k < kSeg; ++k) {
+                    const float a0 = 2.0f * PI * k / kSeg, a1 = 2.0f * PI * (k + 1) / kSeg;
+                    auto rim = [&](float a) {
+                        const float rr = rad * (0.75f + 0.5f * Noise1(a * 2.0f, seed + salt));
+                        return SheetVertex{ at(dirAt(uc + rr * std::sin(a), footS + rr * std::cos(a)), zf), 0.5f + 0.5f * std::cos(a), 0.5f + 0.5f * std::sin(a), 1.0f, strength, 0, f.centre };
+                    };
+                    sh.verts.push_back(SheetVertex{ at(centre, zf), 0.5f, 0.5f, 1.0f, strength, 0, f.centre });
+                    sh.verts.push_back(rim(a0));
+                    sh.verts.push_back(rim(a1));
+                }
+            }
+            acc += share;
+        }
+        sheets.push_back(std::move(sh));
+    }
+    printf("devriver: look: %d strands on %zu falls, %d vertices resting on rock\n", strands, falls.size(), resting);
+    fflush(stdout);
 }

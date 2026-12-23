@@ -38,6 +38,7 @@ class Net:
             elif f[0] == "CF" and len(f) >= 16:
                 self.cf[int(f[1])] = dict(drop=float(f[4]), contrast=float(f[7]), lipRock=f[8], footRock=f[9])
         self.sites = None
+        self.look = False
         if not self.cp or not self.radius:
             sys.exit("no census rows in " + path)
         self.up = {}
@@ -161,8 +162,136 @@ def mix(a, b, t):
     return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
 
 
+def noise(x, salt):
+    """Smooth 0..1 value noise along one axis."""
+    i = math.floor(x)
+    t = x - i
+    a, b = random.Random(salt * 7919 + i).random(), random.Random(salt * 7919 + i + 1).random()
+    return a + (b - a) * t * t * (3 - 2 * t)
+
+
+def clamp(x, lo=0.0, hi=1.0):
+    return min(hi, max(lo, x))
+
+
+def make_look_fall(net, k, t, top, drop, cause, rng, out):
+    """--look: the same site with nothing picked from a list - notches, joint blocks, beds, face angle, pool and debris all
+    vary continuously with the rock, the drop and the river. All values GUESSES."""
+    p = net.cp[k]
+    a, b = net.a(k), net.b(k)
+    pos = mix(a, b, t)
+    geo = Geo(net, *pos)
+    fe, fn = geo.vec(a, b)
+    n = math.hypot(fe, fn) or 1.0
+    fe, fn = fe / n, fn / n
+    re, rn = fn, -fe
+    half = p["wa"] + (p["wb"] - p["wa"]) * t
+    width = 2 * half * rng.uniform(1.05, 1.5)
+    hard = max(p["hardA"], 0.1)
+    contrast = cause.get("contrast", 0.4)
+    slope = 45 + 41 * clamp((contrast - 0.12) / 0.45 + rng.gauss(0, 0.18))
+    if "fault" in cause.get("why", ""):
+        slope = min(slope, rng.uniform(50, 68))
+    face = "undercut" if slope >= 80 and contrast >= 0.45 else "slide"
+    out.append("fall %.2f %.2f %s %.0f   # link %d: %s, drop %.1f, contrast %.2f, look" % (top, top - drop, face, slope, k, cause.get("why", "demo"), drop, contrast))
+    # The lip: a few notches where the water has worn in (one deepest), joint blocks that stand forward or have fallen
+    # away, roughness on top; blocks standing above the water split it.
+    joint = rng.uniform(1.2, 2.2) + 2.0 * hard
+    depth = clamp(p["da"], 0.6, 1.4)
+    notches = [(rng.uniform(-0.28, 0.28), rng.uniform(0.09, 0.17), 1.0)]
+    for _ in range(int(width / rng.uniform(7.0, 14.0))):
+        notches.append((rng.uniform(-0.42, 0.42), rng.uniform(0.03, 0.09), rng.uniform(0.25, 0.8)))
+    salt = rng.randrange(1 << 20)
+    steps = max(8, int(width / 0.55))
+    skew = rng.uniform(-0.3, 0.3)
+    main = notches[0][0]
+    for i in range(steps + 1):
+        u = -width / 2 + width * i / steps
+        x = u / width
+        wet = max(d * math.exp(-((x - c) / w) ** 2) for c, w, d in notches)
+        block = math.floor(u / joint + noise(u / joint, salt + 1))
+        br = random.Random(salt + 31 * block).uniform(-1, 1)
+        crest = -depth * wet - 0.07 + 0.22 * br + 0.5 * (noise(u / 1.3, salt + 2) - 0.5) + 0.2 * (noise(u / 0.6, salt + 3) - 0.5)
+        stand = noise(u / 2.1, salt + 4) - 0.68
+        if stand > 0:
+            crest += 3.2 * stand * (1.0 - 0.8 * wet)
+        edge = clamp((abs(x) - 0.42) / 0.08)
+        crest = crest + (0.6 - crest) * edge
+        s = (skew * u - (1.0 - 0.6 * hard) * min(8.0, 0.3 * drop + 2.0) * wet + 0.35 * joint * br
+             + 1.6 * (noise(u / 5.0, salt + 5) - 0.5))
+        lat, lon = geo.off(*pos, re * u + fe * s, rn * u + fn * s)
+        out.append("lip %.7f %.7f %.2f" % (lat, lon, crest))
+    # Beds down the face: each contact keeps a ledge as wide as its bed is hard (most keep none).
+    z, run, tiers = 0.0, 0.0, []
+    while True:
+        z += rng.lognormvariate(math.log(1.2 + 0.12 * drop), 0.5)
+        if z > drop - 1.2:
+            break
+        ledge = (rng.random() - 0.45) * (2.0 + 0.25 * drop) * (0.5 + contrast)
+        if ledge > 0.25 and len(tiers) < 4:
+            tiers.append((z, ledge))
+    done = 0.0
+    for z, ledge in tiers:
+        share = (z - done) / drop
+        out.append("tier %.3f %.2f" % (share, ledge))
+        done = z
+        run += ledge
+    if face == "slide":
+        run += drop / math.tan(math.radians(slope))
+    else:
+        run += 0.6 * (len(tiers) + 1)
+    size = min(1.0, math.sqrt(p["q"] / 30e6))
+    fallen = clamp((slope - 45) / 30.0)  # a slide digs little
+    rx = max(2.0, (0.2 * drop + 0.5 * half) * rng.uniform(0.7, 1.35) * (0.5 + 0.5 * fallen))
+    out.append("pool %.1f %.1f %.1f %.1f %.2f" % (run + 0.6 * rx, main * width, rx, rx * rng.uniform(0.6, 1.5),
+                                                  clamp((0.5 + 0.2 * drop * size + 0.6 * (1 - hard)) * (0.3 + 0.7 * fallen), 0.3, 4.0)))
+    for _ in range(int(8 + drop * rng.uniform(0.6, 1.4))):
+        side = rng.uniform(-0.65, 0.65) * width
+        if abs(side / width - main) < 0.18 and rng.random() < 0.8:
+            continue
+        down = run + abs(rng.gauss(0, 0.35 * drop + 3.0))
+        r = clamp(rng.lognormvariate(math.log(0.3 * joint), 0.55), 0.4, 4.5)
+        out.append("boulder %.1f %.1f %.1f %.1f" % (down, side, r, r * rng.uniform(0.5, 1.2)))
+    return pos, (fe, fn), half, run
+
+
+def look_reach(net, k, la, lb, wa, wb, slope, link, rocks):
+    """--look: a steep reach as uneven steps of 0.2-0.5 m (more only where the steps would be under 2 m apart) with flat
+    water between, their spacing, riser length and rocks each their own."""
+    rng = random.Random(k * 104729 + 11)
+    a, b = net.a(k), net.b(k)
+    length = max(1.0, net.cp[k]["len"])
+    total = la - lb
+    n = int(max(1, min(math.ceil(total / 0.35), length / 2.0)))
+    hs = [rng.uniform(0.2, 0.5) for _ in range(n)]
+    gaps = [h * rng.uniform(0.5, 1.6) for h in hs]
+    hs = [h * total / sum(hs) for h in hs]
+    gaps = [g / sum(gaps) for g in gaps]
+    geo = Geo(net, *a)
+    fe, fn = geo.vec(a, b)
+    norm = math.hypot(fe, fn) or 1.0
+    t0, level = 0.0, la
+    for i in range(n):
+        t1 = 1.0 if i == n - 1 else t0 + gaps[i]
+        low = lb if i == n - 1 else level - hs[i]
+        riser = min(0.6 * (t1 - t0), rng.uniform(0.7, 2.2) / length)
+        link(t0, t0 + riser, level, low)
+        link(t0 + riser, t1, low, low)
+        half = wa + (wb - wa) * t0
+        for _ in range(int((t1 - t0) * length * (0.1 + 2.0 * min(0.15, slope)) * rng.uniform(0.2, 1.5) + rng.random())):
+            along = t0 + rng.uniform(-0.1, 1.0) * (t1 - t0)
+            side = rng.uniform(-1.3, 1.3) * half
+            r = clamp(rng.lognormvariate(math.log(0.45 + 4.0 * min(0.15, slope)), 0.5), 0.3, 3.5)
+            q = mix(a, b, along)
+            lat, lon = geo.off(*q, fn / norm * side, -fe / norm * side)
+            rocks.append("rock %.7f %.7f %.1f %.1f" % (lat, lon, r, r * rng.uniform(0.4, 1.1)))
+        t0, level = t1, low
+
+
 def make_fall(net, k, t, top, drop, cause, rng, out, rocks=True):
     """The fall records at share t of link k. Returns (position, downstream unit (e, n), half width, foot run)."""
+    if net.look:
+        return make_look_fall(net, k, t, top, drop, cause, rng, out)
     p = net.cp[k]
     a, b = net.a(k), net.b(k)
     pos = mix(a, b, t)
@@ -279,7 +408,9 @@ def build(net, outlet, variant, kind, seed, coastal=True):
                 falls.append((k, 0.5, la[k], drop, c))
                 continue
         slope = net.slope(k, 0.5 * length)
-        if slope >= 0.03 and la[k] - lb[k] > 0.6 and not p["lake"]:
+        if net.look and slope >= 0.025 and la[k] - lb[k] > 0.3 and not p["lake"]:
+            look_reach(net, k, la[k], lb[k], wa, wb, slope, link, rocks)
+        elif slope >= 0.03 and la[k] - lb[k] > 0.6 and not p["lake"]:
             # Step-pool (3-6.5 %) or cascade: flat pools and steps under 1.5 m, each pool held under the straight line.
             spacing = max(7.0, (3.0 if slope < 0.065 else 1.8) * 2 * wa)
             n = max(1, min(12, int(round(length / spacing)), ), int(math.ceil((la[k] - lb[k]) / 1.4)))
@@ -394,6 +525,19 @@ def views(net, outlet, info, step1=()):
         # never under today's water there: the same camera has to see its subject in the today picture too
         aim = max(f["top"] - 0.55 * f["drop"], net.game[f["k"]] + 0.5)
         out.append("view %s %.7f %.7f %.2f %.7f %.7f %.2f" % (name, eye[0], eye[1], f["top"] - f["drop"] + 2.0, f["pos"][0], f["pos"][1], aim + 0.5))
+    if net.look:  # the steepest reach of some length that is no fall
+        falls = {x["k"] for x in info}
+        reach = [k for k in net.basin(outlet) if net.cp[k]["len"] > 30 and net.cp[k]["la"] - net.cp[k]["lb"] > 2 and k not in falls and not net.cp[k]["lake"]]
+        if reach:
+            k = max(reach, key=lambda i: net.cp[i]["q"] * min(0.15, (net.cp[i]["la"] - net.cp[i]["lb"]) / net.cp[i]["len"]))
+            a, b = net.a(k), net.b(k)
+            geo = Geo(net, *a)
+            fe, fn = geo.vec(a, b)
+            norm = math.hypot(fe, fn) or 1.0
+            eye = geo.off(*mix(a, b, 0.9), fn / norm * 7.0, -fe / norm * 7.0)
+            at = mix(a, b, 0.35)
+            drop = net.cp[k]["la"] - net.cp[k]["lb"]
+            out.append("view eye-cascade %.7f %.7f %.2f %.7f %.7f %.2f" % (eye[0], eye[1], net.cp[k]["lb"] + 0.3 * drop + 4.0, at[0], at[1], net.cp[k]["la"] - 0.35 * drop))
     f = big or site(0.5)
     floor = max(f["top"] - f["drop"], net.game[f["k"]] + 0.5)
     geo = Geo(net, *f["pos"])
@@ -437,10 +581,12 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--census-dir", required=True, help="solve.cpp's levelsC_* and sites2_C_* files")
     ap.add_argument("--nocoast", action="store_true")
+    ap.add_argument("--look", action="store_true", help="step 1 look (RAYLIBGAME_STEP1_LOOK=1 draws it): continuous lip, beds and reaches")
     ap.add_argument("--out")
     args = ap.parse_args()
     net = Net(args.census)
     net.load_profiles(args.census_dir, 2571218620)
+    net.look = args.look
     net.use("b")  # basins are chosen by the step 1+2 falls
     if args.basins:
         for kind in AREA:

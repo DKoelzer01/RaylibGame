@@ -3111,12 +3111,16 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                     for (const DevRiver::Fall& df : dev->falls) {
                         if (df.face != DevRiver::Face::Undercut || df.top - df.foot < 5.0f || df.poolDepth <= 0.0f) continue;
                         if (Vector3Distance(mid, Vector3Scale(df.centre, ml)) >= pad + df.uMax - df.uMin) continue;
-                        for (size_t k = 1; k < df.lip.size(); ++k) {
-                            const Vector3 a = df.lip[k - 1].dir, b = df.lip[k].dir;
+                        for (size_t k = 1, from = 0; k < df.lip.size(); ++k) {
+                            // The look's lip has a point each half metre or so: one recess per 3 m of it.
+                            if (dev->look && k + 1 < df.lip.size() && df.lip[k].u - df.lip[from].u < 3.0f) continue;
+                            const size_t j = dev->look ? from : k - 1;
+                            from = k;
+                            const Vector3 a = df.lip[j].dir, b = df.lip[k].dir;
                             RiverNetwork::Fall fl;
                             fl.lip = Vector3Normalize(Vector3Add(a, b));
                             const Vector3 along = Vector3Scale(Vector3Subtract(b, a), f.radius);
-                            if (df.lip[k - 1].crest > 0.2f && df.lip[k].crest > 0.2f) continue; // dry rock: it stands out
+                            if (df.lip[j].crest > 0.2f && df.lip[k].crest > 0.2f) continue; // dry rock: it stands out
                             fl.down = Vector3Normalize(Vector3CrossProduct(fl.lip, along));
                             fl.top = df.top - 1.8f;
                             fl.drop = fl.top - df.foot;

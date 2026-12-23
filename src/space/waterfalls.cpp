@@ -250,6 +250,7 @@ void Waterfalls_Draw3D(Scene& world) {
             }
         }
     }
+    if (dev) dev->buildLook([pf](Vector3 d) { return pf->elevation(d, 0.0f); });
     if (dev)
         for (const DevRiver::Sheet& sh : dev->sheets) {
             const Vector3 c = { (float)sh.centre.x, (float)sh.centre.y, (float)sh.centre.z };
@@ -258,9 +259,10 @@ void Waterfalls_Draw3D(Scene& world) {
             const float fallMax = std::max(0.1f, sh.verts.empty() ? 1.0f : sh.verts.back().fallen);
             for (const DevRiver::SheetVertex& v : sh.verts) {
                 const Vector3 q = toRender(v.pos);
-                rlColor4ub((unsigned char)(255.0f * v.share), (unsigned char)(255.0f * v.alpha), 255, 255);
-                rlNormal3f(n.x, n.y, n.z);
-                rlTexCoord2f(v.across, std::min(v.fallen, fallMax));
+                const Vector3 nv = dev->look ? p->dirToWorld(v.n) : n;
+                rlColor4ub((unsigned char)(255.0f * v.share), (unsigned char)(255.0f * v.alpha), 255, v.kind);
+                rlNormal3f(nv.x, nv.y, nv.z);
+                rlTexCoord2f(v.across, dev->look ? v.fallen : std::min(v.fallen, fallMax));
                 rlVertex3f(q.x, q.y, q.z);
             }
             ++drawnLast;

@@ -20,7 +20,12 @@
 //   grid <lat0> <lon0> <cell> <nx> <ny>   then ny rows (south to north) of nx height changes in m, 'x' = untouched
 //   view <name> <eyeLat> <eyeLon> <eyeAlt> <atLat> <atLon> <atAlt>       a fixed camera (devriver/views)
 
+// Step 1 look prototype (RAYLIBGAME_STEP1_LOOK=1, off by default, and only with a patch loaded): ledges that widen and
+// pinch out along the lip, an irregular pool outline, and falls drawn as strands that clear the ground, with foam where
+// each lands and a water apron up to the lip (instead of the one sheet).
+
 #include "dvec3.h"
+#include <functional>
 #include <memory>
 #include <raylib.h>
 #include <string>
@@ -48,14 +53,16 @@ public:
     struct Rock { Vector3 dir; float radius, height; };
     struct View { std::string name; float eyeLat, eyeLon, eyeAlt, atLat, atLon, atAlt; };
     // A falling sheet's triangle corner (body-local m): across (0..1), metres fallen, the share fallen, opacity.
-    struct SheetVertex { DVec3 pos; float across, fallen, share, alpha; };
+    // kind: what the shader draws (255 the plain sheet, 191 a strand, 128 the apron, 0 foam); n: lit normal (zero: the sheet's).
+    struct SheetVertex { DVec3 pos; float across, fallen, share, alpha; unsigned char kind = 255; Vector3 n{}; };
     struct Sheet { DVec3 centre; Vector3 down; float size; std::vector<SheetVertex> verts; };
 
     std::vector<int> drop;
     std::vector<Link> links;
     std::vector<Fall> falls;
     std::vector<View> views;
-    std::vector<Sheet> sheets;
+    mutable std::vector<Sheet> sheets;
+    bool look = false; // RAYLIBGAME_STEP1_LOOK
     bool valleyCutOff = false;
 
     // Null (and a message on stderr) when the file can't be read or a line is wrong.
@@ -66,6 +73,8 @@ public:
     void ground(Vector3 dir, float& h, float& cutOff) const;
     // The falls and boulders on the ground h (after the rivers' shaping); natural: the ground before it.
     float shape(Vector3 dir, float h, float natural) const;
+    // The look's strands, built on the drawn ground (ground(dir): m over the radius) at the first draw; else a no-op.
+    void buildLook(const std::function<float(Vector3)>& ground) const;
     // The water level inside a fall's channel or pool; false elsewhere (the links give it).
     bool water(Vector3 dir, float& level) const;
 
@@ -79,7 +88,9 @@ private:
     std::unordered_map<uint64_t, std::vector<int>> rockCells; // 32 m cells of space -> the rocks reaching them
     uint64_t RockCell(float x, float y, float z) const;
     bool finish();
+    float PoolR2(const Fall& f, float d, float u) const;
     void buildSheets();
+    mutable bool lookBuilt = false;
 };
 
 #endif

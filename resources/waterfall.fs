@@ -31,7 +31,28 @@ void main() {
     vec3 water = vec3(0.55, 0.70, 0.78), foam = vec3(0.93, 0.96, 0.98);
     vec3 col;
     float alpha;
-    if (fragColor.a > 0.5) {
+    if (fragColor.a > 0.65 && fragColor.a < 0.85) {
+        // Step 1 look (devriver.h): one strand. uv.x = across 0..1 plus 2 x its number; glassy at the edge it leaves,
+        // white further down, an opaque core with ragged sides.
+        float seed = floor(fragUV.x * 0.5), local = fragUV.x - 2.0 * seed;
+        float fallen = max(fragUV.y, 0.0), s = fragColor.r;
+        const float v0 = 2.2, g = 9.8;
+        float phase = (sqrt(v0 * v0 + 2.0 * g * fallen) - v0) / g - time * fragColor.b;
+        float streak = noise(vec2(local * 4.0 + seed * 7.0, phase * 3.0));
+        float fine = noise(vec2(local * 13.0 + seed * 3.0, phase * 9.0));
+        float white = clamp(smoothstep(0.0, 0.3, s) * (0.25 + 0.8 * streak + 0.4 * fine) + 0.5 * smoothstep(0.75, 1.0, s), 0.0, 1.0);
+        col = mix(water, foam, white);
+        float side = 1.0 - abs(2.0 * local - 1.0);
+        float core = smoothstep(0.02, 0.4, side + 0.5 * (streak - 0.5) + 0.35 * (fine - 0.5));
+        float torn = mix(1.0, smoothstep(0.2, 0.55, 0.5 * (streak + fine) + 0.35 * side), smoothstep(0.35, 1.0, s) * 0.6);
+        alpha = core * torn * mix(0.85, 0.97, white);
+    } else if (fragColor.a > 0.35 && fragColor.a < 0.65) {
+        // Step 1 look: the water up to the edge, whitening as it goes over (r: 0 upstream, 1 at the edge).
+        float streak = noise(vec2(fragUV.x * 9.0, fragUV.y * 1.5 + time * 3.0 * fragColor.b));
+        float white = smoothstep(0.6, 1.0, fragColor.r) * (0.25 + 0.6 * streak);
+        col = mix(water * 0.85, foam, white);
+        alpha = 0.6 + 0.35 * white;
+    } else if (fragColor.a > 0.5) {
         // The sheet: streaks running down, faster the further the water has fallen (v grows ~ t^2).
         // The pattern rides on the time water takes to fall this far (thrown at v0, pulled by g), less the clock: a
         // feature then always moves down, faster as it falls. (Scrolling by fallen - time * speed(fallen) ran upwards
