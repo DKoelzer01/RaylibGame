@@ -49,8 +49,20 @@ struct Reach {
     int64_t mm3s = 0;         // the inflow (0 for an outflow)
 };
 
-// Any rectangle on the planet: nx x ny columns of 1 m round the direction centre, i east, j north.
-struct Rect { Vector3 centre{}; int nx = kNx, ny = kNy; };
+// The tangent plane at an anchor: every rectangle given in one Frame shares its columns, so neighbours line up.
+struct Frame { Vector3 up{ 0, 1, 0 }, east{ 1, 0, 0 }, north{ 0, 0, 1 }; };
+Frame FrameAt(Vector3 dir);
+
+// Any rectangle: nx x ny columns of 1 m from column (i0, j0) of the frame (0, 0 is the anchor), i east, j north.
+// nz > 0: the box floor and layer count as given (chunks of one window must share them); 0: both from the ground.
+struct Rect {
+    Frame frame{};
+    int i0 = 0, j0 = 0, nx = kNx, ny = kNy;
+    float floorM = 0.0f;
+    int nz = 0;
+    bool countVoids = false; // fill Table::filledColumns (16 more field probes a column)
+};
+Rect Centred(Vector3 dir, int nx, int ny); // anchored at dir, with dir in the middle
 
 struct Table {
     // The frame (body-local): the corner of column (0, 0) at the box floor, and the axes at the box centre.
@@ -67,7 +79,9 @@ struct Table {
     swe::Edge edge[4] = { swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall, swe::Edge::Wall }; // by swe::Side (Config::edge)
     int edgeSlopeE6[4] = { 0, 0, 0, 0 };
 
-    std::vector<Reach> reaches;      // Sample only
+    int i0 = 0, j0 = 0;              // the frame column of column (0, 0)
+    std::vector<int32_t> riverUm;    // nx * ny: the generated river's starting depth, um (its level over the carved bed)
+    std::vector<Reach> reaches;      // AddRivers only
     int filledColumns = 0;           // columns where generator voids (caves, shafts, undercuts) were filled as rock
     int walledColumns = 0;           // edge columns of an opened side raised to the top so only the river leaves
 
@@ -78,9 +92,14 @@ using Spot = Table; // the test spot's table
 // The body-local direction of box coordinates (x east, y north, m from the box centre).
 Vector3 DirAt(float x, float y, float radius);
 
-// The table for any rectangle: rock (the generator's voids below the top ground filled, in this input only; player
-// edits stay as they are), true bed, lakes and ponds, river sources (by rule; null: PlaceholderDischarge) and outlets.
-// False (with why) on a moon or the sandbox plane, or a rectangle under 4 x 4. deltas may be null.
+// The ground of any rectangle: rock (the generator's voids below the top ground filled, in this input only; player
+// edits stay as they are), true bed, lakes and ponds, the rivers' starting depth. False (with why) on a moon or the
+// sandbox plane, or a rectangle under 4 x 4. deltas may be null. Only reads the field and the deltas snapshot, so it
+// runs on a job while the caller keeps the snapshot alive.
+bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, Table& out, std::string* why);
+// Once per window: the rivers crossing its edges become sources (by rule; null: PlaceholderDischarge) and outlets.
+void AddRivers(const PlanetField& field, const SourceRule& rule, Table& window);
+// Both.
 bool Sample(const PlanetField& field, const TerrainDeltas* deltas, const Rect& rect, const SourceRule& rule, Table& out, std::string* why);
 
 // False (with why) when the field is not the spot's planet or has no fall there. deltas may be null. Needs the field's

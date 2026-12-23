@@ -13,6 +13,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -40,7 +41,7 @@ int64_t Run(const s0terrain::Table& t, int ticks) {
     for (int j = 0; j < t.ny; ++j)
         for (int i = 0; i < t.nx; ++i) {
             const size_t q = (size_t)j * t.nx + i;
-            if (t.lakeUm[q]) h.setDepthUm(i, j, t.lakeUm[q]);
+            if (t.lakeUm[q] + t.riverUm[q]) h.setDepthUm(i, j, t.lakeUm[q] + t.riverUm[q]);
             if (t.sourceMm3s[q]) h.setSourceMm3s(i, j, t.sourceMm3s[q]);
         }
     h.evaluate();
@@ -66,7 +67,9 @@ SCENARIO("world/s0-sample") {
         if (!c.check("a river network", net != nullptr)) return true;
         std::string why;
         auto sample = [&](Vector3 at, int n, const TerrainDeltas* d, s0terrain::Table& t) {
-            return s0terrain::Sample(f, d, s0terrain::Rect{ at, n, n }, nullptr, t, &why);
+            s0terrain::Rect r = s0terrain::Centred(at, n, n);
+            r.countVoids = true;
+            return s0terrain::Sample(f, d, r, nullptr, t, &why);
         };
 
         // A river: the test spot's fall, 128 m round it.
@@ -106,6 +109,47 @@ SCENARIO("world/s0-sample") {
                 c.check("a built roof is not the bed", fabsf(roofBed - bed) <= 1.0f && lid < edited.nz, "bed " + std::to_string(roofBed - bed) + " m, lid layer " + std::to_string(lid));
                 c.check("a dug pit lowers the bed", was - pitBed >= 2.0f, std::to_string(was - pitBed));
             }
+        }
+
+        // 64 m chunks of one frame, floor and layer count: they match the rectangle column for column, on jobs too.
+        {
+            int riverWet = 0;
+            for (int32_t v : river.riverUm) riverWet += v > 0;
+            c.check("river columns start wet", riverWet > 0, std::to_string(riverWet));
+            s0terrain::Rect r = s0terrain::Centred(spot, 64, 64);
+            r.floorM = river.floorM; r.nz = river.nz;
+            s0terrain::Rect west = r, east = r;
+            west.i0 = -64; east.i0 = 0;
+            s0terrain::Table a, b;
+            const double t1 = GetTime();
+            std::string wa, wb;
+            std::thread other([&] { s0terrain::SampleGround(f, nullptr, west, a, &wa); });
+            s0terrain::SampleGround(f, nullptr, east, b, &wb);
+            other.join();
+            c.metric("two 64x64 chunks on two threads (s)", (float)(GetTime() - t1), "s");
+            s0terrain::Table one;
+            const double t2 = GetTime();
+            s0terrain::SampleGround(f, nullptr, east, one, &why);
+            c.metric("one 64x64 chunk fill (ms)", (float)(1000.0 * (GetTime() - t2)), "ms");
+            TerrainDeltasBuilder db{ TerrainDeltas{} };
+            TerrainEdit dent{ Vector3Scale(one.columnDir(32, 32, R), R + BedM(one, 32, 32)), 3.0f, -1.0f, true };
+            db.apply(dent, f);
+            const auto edits = db.finish();
+            s0terrain::Table dug;
+            const double t3 = GetTime();
+            s0terrain::SampleGround(f, edits.get(), east, dug, &why);
+            c.metric("one edited 64x64 chunk fill (ms)", (float)(1000.0 * (GetTime() - t3)), "ms");
+            int differ = 0;
+            if (a.bedUm.size() == 4096 && b.bedUm.size() == 4096)
+                for (int j = 0; j < 64; ++j)
+                    for (int i = 0; i < 64; ++i) {
+                        const size_t q = (size_t)j * 64 + i, wq = (size_t)(j + 32) * 128 + i, eq = wq + 64;
+                        differ += a.bedUm[q] != river.bedUm[wq];
+                        differ += b.bedUm[q] != river.bedUm[eq];
+                    }
+            // (the window's walled edge columns are not ground: at most its ring differs)
+            c.check("chunks line up with the rectangle", a.bedUm.size() == 4096 && b.bedUm.size() == 4096 && differ <= river.walledColumns, std::to_string(differ));
+            c.check("a job gives the same chunk", b.bedUm == one.bedUm && b.rock.rock == one.rock.rock);
         }
 
         // A lake: the first one found among the planet's directions.
