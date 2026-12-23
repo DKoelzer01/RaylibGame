@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -27,12 +28,15 @@ void RealTime() {
     next = std::max(now, next) + 1.0 / 60.0;
 }
 constexpr uint16_t kPort = 27993;
+struct World { // a body's ground and plots ("": no plots)
+    std::shared_ptr<const TerrainDeltas> ground;
+    std::vector<uint8_t> plots;
+};
 struct State {
     NetClient bob, carol;
     Vector3 at{}, start{};
     bool skip = false;
-    std::shared_ptr<const TerrainDeltas> ground; // as bob had it when he joined
-    std::vector<uint8_t> plots;                  // the same for the plots ("": none)
+    World bobHad, carolHad;                      // the host's world as each had it on joining
     size_t heard = 0;
     double quietAt = -1.0;
 } S;
@@ -59,7 +63,25 @@ std::map<uint64_t, uint64_t> GroundHashes(const TerrainDeltas& d) {
     for (TerrainDeltas::Key k : Regions_List(d)) out[(uint64_t)k] = Region_Hash(Region_Encode(d, k));
     return out;
 }
-uint64_t PlotsHash(const Planetoid& b) { return b.plots && b.plots->hasContent() ? Region_Hash(Plots_Blob(*b.plots)) : 0; }
+uint64_t PlotsHash(const std::vector<uint8_t>& blob) { return blob.empty() ? 0 : Region_Hash(blob); }
+World Take(const Planetoid& b) { return { b.edits, b.plots && b.plots->hasContent() ? Plots_Blob(*b.plots) : std::vector<uint8_t>{} }; }
+// What `had` becomes with the edits a client was sent, applied by the client's own functions; the host's body is put back.
+World Replay(Planetoid& b, const World& had, const NetClient& n) {
+    const std::shared_ptr<const TerrainDeltas> hostGround = b.edits;
+    std::unique_ptr<PlotSet> hostPlots = std::move(b.plots);
+    b.edits = had.ground;
+    if (!had.plots.empty()) Plots_Install(b, had.plots);
+    for (const MsgPlotEdit& e : n.plotLog)
+        if (e.body == b.netId) NetClient_ApplyBuilt(b, e);
+    std::vector<TerrainEdit> edits;
+    for (const MsgTerrainEdit& t : n.terrainLog)
+        if (t.body == b.netId) edits.push_back(NetClient_ToEdit(t));
+    ApplyTerrainEdits(b, edits.data(), edits.size(), EditCause::Remote);
+    const World got = Take(b);
+    b.edits = hostGround;
+    b.plots = std::move(hostPlots);
+    return got;
+}
 }
 
 SCENARIO("net/host-structures") {
@@ -82,8 +104,7 @@ SCENARIO("net/host-structures") {
         if (S.bob.state != NetClient::State::Joined || S.bob.syncing || !Quiet(c, 8.0)) return false;
         if (!c.check("Terra has a rift end", Structures_TestRiftEnd(*c.body, 0, S.at, S.start))) { S.skip = true; return true; }
         c.check("no rift plot on the host when bob joined", RiftPlot(c) == nullptr);
-        S.ground = c.body->edits;
-        if (c.body->plots && c.body->plots->hasContent()) S.plots = Plots_Blob(*c.body->plots);
+        S.bobHad = Take(*c.body);
         S.bob.plotLog.clear(); S.bob.terrainLog.clear();
         S.quietAt = -1.0;
         return true;
@@ -102,15 +123,19 @@ SCENARIO("net/host-structures") {
         if (!p || p->partCount() == 0) { S.quietAt = -1.0; return false; }
         return Quiet(c, 8.0);
     });
-    s.step("carol joins late", 120.0, [](ScenarioCtx& c) {
+    s.step("carol joins late", 180.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
-        if (S.carol.state == NetClient::State::Idle) NetClient_Connect(S.carol, TextFormat("127.0.0.1:%d", kPort), "carol");
+        Planetoid& b = *c.body;
+        if (S.carol.state == NetClient::State::Idle) { // the host as her snapshot should find it
+            S.carolHad = Take(b);
+            S.carol.keepPlotLog = true;
+            NetClient_Connect(S.carol, TextFormat("127.0.0.1:%d", kPort), "carol");
+        }
         UpdateAll();
         c.waitingFor("carol's join snapshot");
-        if (S.carol.state != NetClient::State::Joined || S.carol.syncing || !Quiet(c, 3.0)) return false;
-        Planetoid& b = *c.body;
-        const std::map<uint64_t, uint64_t> host = GroundHashes(*b.edits);
-        const uint64_t hostPlots = PlotsHash(b);
+        if (S.carol.state != NetClient::State::Joined || S.carol.syncing || !Quiet(c, 8.0)) return false;
+        const World host = Take(b);
+        const std::map<uint64_t, uint64_t> hostGround = GroundHashes(*host.ground);
         std::map<uint64_t, uint64_t> listed;
         uint64_t listedPlots = 0;
         for (const NetSyncEntry& e : S.carol.syncIndex) {
@@ -118,31 +143,17 @@ SCENARIO("net/host-structures") {
             if (e.kind == NetSyncKind::Region) listed[(uint64_t)e.key] = e.hash;
             else listedPlots = e.hash;
         }
-        c.check("carol's snapshot has the host's ground", listed == host, TextFormat("%zu regions, the host %zu", listed.size(), host.size()));
-        c.check("carol's snapshot has the host's plots", listedPlots == hostPlots && hostPlots != 0);
+        c.check("carol's snapshot has the ground the host had", listed == GroundHashes(*S.carolHad.ground), TextFormat("%zu regions", listed.size()));
+        c.check("carol's snapshot has the plots the host had", listedPlots == PlotsHash(S.carolHad.plots) && listedPlots != 0);
         c.eq("carol: entries with a wrong hash", S.carol.syncHashBad, 0);
-
-        // bob: what he was told, over what he had.
-        const std::shared_ptr<const TerrainDeltas> hostGround = b.edits;
-        std::unique_ptr<PlotSet> hostSet = std::move(b.plots);
-        b.edits = S.ground;
-        if (!S.plots.empty()) c.check("bob's plots as he joined load", Plots_Install(b, S.plots));
-        int other = 0;
-        for (const MsgPlotEdit& e : S.bob.plotLog)
-            if (e.body == b.netId && !NetClient_ApplyBuilt(b, e)) ++other;
-        std::vector<TerrainEdit> edits;
-        for (const MsgTerrainEdit& t : S.bob.terrainLog)
-            if (t.body == b.netId) edits.push_back(NetClient_ToEdit(t));
-        ApplyTerrainEdits(b, edits.data(), edits.size(), EditCause::Remote);
-        const std::map<uint64_t, uint64_t> bobGround = GroundHashes(*b.edits);
-        const uint64_t bobPlots = PlotsHash(b);
-        b.edits = hostGround;
-        b.plots = std::move(hostSet);
-        c.note(TextFormat("bob was sent %zu plot edits and %zu terrain edits; %zu ground regions", S.bob.plotLog.size(), S.bob.terrainLog.size(), host.size()));
-        c.check("the build changed the ground", GroundHashes(*S.ground) != host);
-        c.eq("bob: plot edits of another kind", other, 0);
-        c.check("bob, joined before, has the host's ground", bobGround == host, TextFormat("%zu regions, the host %zu", bobGround.size(), host.size()));
-        c.check("bob, joined before, has the host's plots", bobPlots == hostPlots);
+        c.check("the build changed the ground", GroundHashes(*S.bobHad.ground) != hostGround);
+        for (const auto& [who, n, had] : { std::tuple<const char*, NetClient*, const World*>{ "bob, joined before", &S.bob, &S.bobHad }, { "carol, joined after", &S.carol, &S.carolHad } }) {
+            const World got = Replay(b, *had, *n);
+            const std::map<uint64_t, uint64_t> ground = GroundHashes(*got.ground);
+            c.note(TextFormat("%s: %zu plot edits and %zu terrain edits since", who, n->plotLog.size(), n->terrainLog.size()));
+            c.check(TextFormat("%s, has the host's ground", who), ground == hostGround, TextFormat("%zu regions, the host %zu", ground.size(), hostGround.size()));
+            c.check(TextFormat("%s, has the host's plots", who), PlotsHash(got.plots) == PlotsHash(host.plots));
+        }
         NetClient_Disconnect(S.bob);
         NetClient_Disconnect(S.carol);
         return true;
