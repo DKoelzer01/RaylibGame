@@ -4,8 +4,8 @@ title: A multiblock runs a cache alternate row only when its controller chose th
 kind: gotcha
 area: progression
 topics: [multiblocks, recipes, caches]
-sources: [src/engine/factory.cpp:MbStart, src/engine/factory.cpp:TickPlot, src/engine/factory.cpp:SetAlt, resources/data/machine_recipes.txt, resources/data/multiblocks.txt, "#2072", "#1429", "#3005"]
-paths: [src/engine/factory.cpp, resources/data/machine_recipes.txt, resources/data/multiblocks.txt]
+sources: [src/engine/factory.cpp:MbStart, src/engine/factory.cpp:TickPlot, src/engine/factory.cpp:SetAlt, src/space/buildtool.cpp:TeamAltsFor, resources/data/machine_recipes.txt, resources/data/multiblocks.txt, "#2072", "#1429", "#3005"]
+paths: [src/engine/factory.cpp, resources/data/machine_recipes.txt, resources/data/multiblocks.txt, src/space/buildtool.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-22 ce0e85ca kb-batch-11
@@ -23,5 +23,8 @@ are the fallback when the chosen alternate's inputs are short. A single machine'
 **Choosing.** `Factory::SetAlt` accepts a formed structure's controller and checks the id against the rows of the
 structure's machine (`m.mbMachine`); an unformed controller keeps its own type, which has no rows. An `alt` row for a
 structure machine (`coke_oven`, `macerator`, `boiler`) is therefore safe without a base-row workaround.
+
+**Trap.** The in-game choice is the E key in `buildtool.cpp`, which asks `TeamAltsFor(machineAim.type)`; for a controller
+that type is `MbController`, which has no recipe rows, so no alternate is offered (read from the code, not run).
 
 **Guard.** `Factory.AStructureRunsItsChosenAlternateOnlyWhenChosen`.

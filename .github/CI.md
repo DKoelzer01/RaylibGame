@@ -4,7 +4,7 @@ Three places run checks, each for what it can do safely.
 
 | Where | Workflow | Triggers | What |
 | --- | --- | --- | --- |
-| GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, nightly 04:17 UTC (static + Windows only), manual | static checks, Windows build (w64devkit) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
+| GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, nightly 04:17 UTC (static + Windows only), manual | static checks, Windows build (w64devkit; skipped on PRs into `staging`) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
 | Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`, `cpu`; the PC runner is retired, 2026-12-19) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only self-hosted schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL; `gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
 | gpu-jobs on devbox (RTX 2080 SUPER, mid tier) and deweyserver (Intel UHD 630, budget tier) | none (the `gpu_job_add` queue) | by hand | rendering, visual baselines and captures, perf timing. Replaces the retired home PC (2026-12-19); the local half of the regression (`tools/regression.sh planet --only local`) has no scheduled run there yet |
 
@@ -21,8 +21,8 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   an error; a `kNetProtocol` not reserved in `tools/ci/protocol_reservations.txt` (or one marked "(unused)") is an error
   (#1480), and so is a `kSaveVersion` (`save <n>` lines, #1881) or a changed `kErosionBakeVersion` (`erosion <n>` lines,
   #2009). Check 7 (`tools/ci/reservation_clash.sh`, #2009) fails a number this branch reserves when `origin/staging`,
-  `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a change touching only Markdown, `docs/`, root images or `.claude/`
-  skips them.
+  `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a PR touching only Markdown, `docs/`, root images or `.claude/`
+  skips them. Every push builds: the run of a docs-only push may have replaced queued runs for code merges.
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),
   MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root.
 - **Linux build + unit tests (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
@@ -36,13 +36,12 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   "(nogl only)" (#2469: one list; the format and 7-day expiry are static check 8's, and the runner ignores those lines): a
   shard fails only on a failure that no such line matches, and its summary
   marks each one "known (#N)" or NEW.
-- **Windows off pull requests into `staging` until Thu 2026-12-24 11:00 CST** (epoch 1798131600): such a PR run
-  started before then skips the Windows job; PRs into `develop` / `main` keep it. It still runs on pushes to `staging` /
-  `develop` (a running push run finishes: only a newer PR run cancels an older one) and nightly at
-  04:17 UTC on `staging` (check name `CI ok (nightly)`, not a full green). After that time new PR runs include it again
-  with no edit; the nightly keeps running until someone removes its `schedule`. A red push or nightly run shows as a
-  failed run in Actions and on the commit; it blocks no PR.
-- **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped where a skip is expected (docs-only; Windows on a PR into `staging` before 2026-12-24; Linux and the shards on the nightly). **Make this the required check** (branch protection on
+- **Windows is off pull requests into `staging`**: such a PR run skips the Windows job; PRs into `develop` / `main`
+  keep it. It runs on every push to `staging` / `develop` (a running push run finishes: only a newer PR run cancels an
+  older one) and nightly at 04:17 UTC on `staging` (check name `CI ok (nightly)`, not a full green). A PR that touches
+  platform code gets a manual Windows run before `ready`: `gh workflow run pr-checks.yml -r <branch>`. A red push or nightly run shows
+  as a failed run in Actions and on the commit; it blocks no PR.
+- **CI ok**: passes when every job above, the null-GL shards included (#2123), passed or was skipped where a skip is expected (docs-only PR; Windows on a PR into `staging`; Linux and the shards on the nightly). **Make this the required check** (branch protection on
   `staging` and `develop`: "Require status checks to pass", check name `CI ok`). It is reported on every PR,
   also when the builds are skipped, so docs-only PRs are not left waiting.
 

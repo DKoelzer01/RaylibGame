@@ -13,7 +13,7 @@ status: draft
 ---
 **Three places.** `Scene::drawScene` sets the water programs' uniforms in three places: the `prepareWater` lambda, the `bindWaterCopy` lambda, and a plain block (not a lambda) just before the "Transparent pass (sea surfaces)" comment.
 
-**prepareWater.** Loops over both water programs (`water.shader`, `waterSurface.shader`; skip id == 0) and uploads viewPos, sunDir, skyColor, fogColor, fogDensity, time (game clock modulo 3600 s) every frame, then sets the material pointers and the chunkTexOrigin, chunkClipMax, sunOccluder, hfMode locations. Locations come from `WaterLocsFor`, cached per program id and hot-reload generation.
+**prepareWater.** Loops over both water programs (the water and waterSurface shaders; skip id == 0) and uploads viewPos, sunDir, skyColor, fogColor, fogDensity, time (game clock modulo 3600 s) every frame, then sets the material pointers and the chunkTexOrigin, chunkClipMax, sunOccluder, hfMode locations. Locations come from `WaterLocsFor`, cached per program id and hot-reload generation.
 
 **The switches.** `ssrOn` and the SSR texture units, size and matrix are set by the `bindWaterCopy` lambda, called before the far sea (when a far body draws water) and again in the block before the transparent pass. That block (anchor: the `static const int filmDrape` declaration) sets farCalm, thickOn, filmDrape, causticsOn. The int switches (ssrOn too) upload only when the value changes (`UniformGateSet`), so a second writer of one of them elsewhere would not be overwritten next frame: keep each set in this one place.
 
