@@ -82,43 +82,68 @@ class Net:
     def slope(self, k, s, window=500.0):
         return max(0.0, self.level(k, s - window / 2) - self.level(k, s + window / 2)) / window
 
-    def load_sites(self, path):
-        """The census's cause sites (sites_A_seed*.csv, or a counterfactual re-solve with the same columns)."""
-        self.sites = {}
-        for row in csv.DictReader(open(path)):
-            drop = float(row.get("extra_drop_m") or row["drop_above_graded_m"])
-            if row["causes"] == "canyon_head":  # reported apart, outside the headline (design r3)
-                continue
-            self.sites[int(row["link"])] = dict(why=row["causes"], drop=drop, t=None)
+    def load_profiles(self, nodes, limit6, unlimited):
+        """nodes: the census's node dump (k, parent, level before and after the game's profile step, floor, filled, slope,
+        depth, len, hardness, erodibility). The unlimited profile is the game's step (rivers.cpp GradeProfile) re-solved
+        with no lowering limit. limit6 / unlimited: the census's counterfactual fall sites (solve.cpp, sites2_A_*)."""
+        rows = [line.split(",") for line in open(nodes)]
+        n = [dict(k=int(v[0]), p=int(v[1]), before=float(v[2]), game=float(v[3]), floor=float(v[4]), filled=int(v[5]),
+                  s=float(v[6]), len=float(v[8]), hard=float(v[9])) for v in rows]
+        if len(n) != len(self.cp):
+            sys.exit("node dump and census log differ")
+        indeg = [0] * len(n)
+        for r in n:
+            if r["p"] >= 0:
+                indeg[r["p"]] += 1
+        topo = [r["k"] for r in n if not indeg[r["k"]]]
+        for k in topo:  # grows while walked
+            q = n[k]["p"]
+            if q >= 0:
+                indeg[q] -= 1
+                if not indeg[q]:
+                    topo.append(q)
 
-    # The stored cause of a drop on link k and how far it exceeds the graded profile fitted over 200 m above and below.
+        def solve(limit):
+            lv = [r["before"] for r in n]
+            for k in reversed(topo):  # outlets first
+                r = n[k]
+                q = r["p"]
+                cut = limit * min(1.0, max(0.0, (0.5 - r["hard"]) / 0.4))
+                if q < 0 or r["filled"] or cut <= 0:
+                    continue
+                f = (1.6 - 1.45 * r["hard"]) * r["s"] * 50.0 / max(1.0, r["len"])
+                graded = (lv[k] + f * lv[q]) / (1.0 + f)
+                lv[k] = min(lv[k], max(graded, lv[k] - cut, r["floor"], lv[q]))
+            return lv
+
+        worst = max(abs(x - r["game"]) for x, r in zip(solve(6.0), n))
+        print("check: the game's own profile re-solved here differs by at most %.3f m" % worst)
+        if worst > 0.1:
+            sys.exit("the re-solve does not match the game")
+        self.game = [r["game"] for r in n]
+        self.unlimited = solve(1e9)
+
+        def sites(path):
+            out = {}
+            for row in csv.DictReader(open(path)):
+                why = [w for w, c in (("fault", "fault"), ("hard_over_soft", "hard_over_soft"), ("fracture_zone", "fracture_zone")) if row[c] == "1"]
+                out[int(row["link"])] = dict(why="+".join(why), drop=float(row["drop_m"]), contrast=float(row["contrast"]))
+            return out
+
+        self.sites6, self.sitesU = sites(limit6), sites(unlimited)
+
+    def use(self, variant):
+        """a: the game's levels and the 6 m sites (step 1); b: the unlimited profile and its sites (step 1+2)."""
+        lv = self.game if variant == "a" else self.unlimited
+        for k, p in self.cp.items():
+            p["la"] = lv[k]
+            p["lb"] = lv[p["down"]] if p["down"] >= 0 else min(p["lb"], lv[k])
+        self.sites = self.sites6 if variant == "a" else self.sitesU
+
+    # The counterfactual fall site on link k, if any.
     def cause(self, k):
-        p = self.cp[k]
-        if self.sites is not None:
-            c = self.sites.get(k)
-            if not c or c["drop"] < FALL_MIN or p["q"] < FALL_AREA:
-                return None
-            contrast = max(self.cf.get(k, {}).get("contrast", 0.0), p["hardA"] - p["hardFoot"])
-            return dict(c, contrast=contrast, t=p["fallT"] if p["fallT"] >= 0 else 0.5)
-        if p["q"] < FALL_AREA or p["lake"]:
-            return None
-        t = p["fallT"] if p["fallT"] >= 0 else 0.5
-        s = t * p["len"]
-        contrast = max(self.cf.get(k, {}).get("contrast", 0.0), p["hardA"] - p["hardFoot"])
-        why = None
-        if contrast >= CONTRAST:
-            why = "hard-over-soft"
-        elif p["faultA"] * p["faultB"] < 0:
-            why = "fault"
-        elif p["canB"] > 0.5 and p["canA"] <= 0.2 and p["hardA"] >= 0.5:
-            why = "canyon-head"
-        if not why:
-            return None
-        g = max(0.0, (self.level(k, s - 250) - self.level(k, s - 50)) + (self.level(k, s + 50) - self.level(k, s + 250))) / 400.0
-        excess = self.level(k, s - 50) - self.level(k, s + 50) - g * 100.0
-        if excess < FALL_MIN:
-            return None
-        return dict(why=why, drop=excess, contrast=contrast, t=t)
+        c = self.sites.get(k)
+        return dict(c, t=0.5) if c else None
 
 
 def candidates(net, kind):
@@ -237,29 +262,10 @@ def make_fall(net, k, t, top, drop, cause, rng, out, rocks=True):
     return pos, (fe, fn), half, run
 
 
-def smooth_levels(net, ids, sites):
-    """Variant b: the node levels graded over ~300 m either way (never across a fall), never rising downstream."""
-    node = {}
-    for k in ids:
-        s0 = net.cp[k]["len"] * 0.0
-        acc, wsum = 0.0, 0.0
-        for off in range(-300, 301, 50):
-            w = math.exp(-(off / 180.0) ** 2)
-            acc += w * net.level(k, s0 + off)
-            wsum += w
-        node[k] = acc / wsum
-    for k in sorted(ids, key=lambda i: -net.cp[i]["la"]):  # sources first
-        d = net.cp[k]["down"]
-        if d in node:
-            node[d] = min(node[d], node[k] - (sites[k]["drop"] if k in sites else 0.0))
-    return node
-
-
 def build(net, outlet, variant, kind, seed, coastal=True):
     ids = net.basin(outlet)
     inbasin = set(ids)
     rng = random.Random(seed * 100003 + outlet)
-    sites = {k: c for k in ids for c in [net.cause(k)] if c}
     coast = (40.0, 1.6) if (variant == "b" and kind == "lowland" and coastal) else None
 
     def shore(h):
@@ -267,15 +273,10 @@ def build(net, outlet, variant, kind, seed, coastal=True):
             return h
         return max(coast[0] * (h / coast[0]) ** coast[1], min(h, 0.3))
 
-    la = {k: net.cp[k]["la"] for k in ids}
-    lb = {k: net.cp[k]["lb"] for k in ids}
-    if variant == "b":
-        node = smooth_levels(net, ids, sites)
-        for k in ids:
-            d = net.cp[k]["down"]
-            la[k] = shore(node[k])
-            end = node[d] if d in inbasin else net.cp[k]["lb"]
-            lb[k] = shore(min(node[k], end))
+    net.use(variant)
+    sites = {k: c for k in ids for c in [net.cause(k)] if c}
+    la = {k: shore(net.cp[k]["la"]) for k in ids}
+    lb = {k: shore(min(net.cp[k]["lb"], net.cp[k]["la"])) for k in ids}
     out = ["# seed 42 %s basin, outlet link %d, variant %s: %d links, %d caused falls" % (kind, outlet, variant, len(ids), len(sites))]
     out.append("drop " + " ".join(str(k) for k in ids))
     rocks, falls = [], []
@@ -300,18 +301,11 @@ def build(net, outlet, variant, kind, seed, coastal=True):
 
         if k in sites:
             c = sites[k]
-            t = min(0.85, max(0.15, c["t"]))
-            if variant == "b":
-                mid = 0.5 * (la[k] + lb[k])
-                top = min(la[k], mid + c["drop"] / 2)
-                drop = min(c["drop"], top - lb[k])
-            else:  # the ground stays: the drop is what the link has
-                top = la[k]
-                drop = min(c["drop"], la[k] - lb[k])
-            if drop >= FALL_MIN * 0.6:
-                link(0.0, t, la[k], top)
-                link(t, 1.0, top - drop, lb[k])
-                falls.append((k, t, top, drop, c))
+            drop = la[k] - lb[k]  # the profile's own drop on this link; the levels stay the profile's
+            if drop >= 4.0:
+                link(0.0, 0.5, la[k], la[k])
+                link(0.5, 1.0, lb[k], lb[k])
+                falls.append((k, 0.5, la[k], drop, c))
                 continue
         slope = net.slope(k, 0.5 * length)
         if slope >= 0.03 and la[k] - lb[k] > 0.6 and not p["lake"]:
@@ -361,8 +355,8 @@ def grid(net, ids, la, coast, cell=50.0, reach=300.0):
     acc = {}
     for k in ids:
         e, n = geo.vec((lat0, lon0), net.a(k))
-        d = la[k] - net.cp[k]["la"]
-        if coast and 0 < net.cp[k]["la"] < coast[0]:  # the coast map itself does the lowering there
+        d = net.unlimited[k] - net.game[k]  # the 50 m ground written back
+        if coast and 0 < net.game[k] < coast[0]:  # the coast map itself does the lowering there
             d = 0.0
         r = int(reach / cell) + 1
         for j in range(max(0, int(n / cell) - r), min(ny, int(n / cell) + r + 1)):
@@ -465,13 +459,15 @@ def main():
     ap.add_argument("--variant", choices=["a", "b"], default="a")
     ap.add_argument("--outlet", type=int)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--sites", help="the census's cause sites csv")
+    ap.add_argument("--nodes", required=True, help="the census's node dump")
+    ap.add_argument("--sites6", required=True, help="solve.cpp's sites2_A_6m csv")
+    ap.add_argument("--sitesU", required=True, help="solve.cpp's sites2_A_unlimited csv")
     ap.add_argument("--nocoast", action="store_true")
     ap.add_argument("--out")
     args = ap.parse_args()
     net = Net(args.census)
-    if args.sites:
-        net.load_sites(args.sites)
+    net.load_profiles(args.nodes, args.sites6, args.sitesU)
+    net.use("b")  # basins are chosen by the step 1+2 falls
     if args.basins:
         for kind in AREA:
             c = candidates(net, kind)
@@ -486,8 +482,10 @@ def main():
         out += views(net, info[0]["k"], info)
     else:
         outlet = args.outlet if args.outlet is not None else pick(candidates(net, args.kind))["outlet"]
+        other = build(net, outlet, "b", args.kind, args.seed, False)[1]
         out, info = build(net, outlet, args.variant, args.kind, args.seed, not args.nocoast)
-        out += views(net, outlet, info)
+        net.use("b")
+        out += views(net, outlet, other)  # the same subjects in every variant: step 1+2's
         if not info:
             print("this basin has no caused fall")
     open(args.out, "w").write("\n".join(out) + "\n")

@@ -18,13 +18,13 @@ shot() {
 basin() {
     O=/cache/step0/$1
     case $V in ""|step12)
-    shot $O/step12 $3 1 $3 "seed 42 $1 basin, steps 1+2 (census column A, window method, preliminary)" ;; esac
+    shot $O/step12 $3 1 $3 "seed 42 $1 basin, steps 1+2, unlimited lowering (column A: counterfactual, fall > 5 m over 50 m, half from rock)" ;; esac
     case $V in ""|today)
     shot $O/today $O/step12/views.txt 0 - "seed 42 $1 basin, today (no census column)" ;; esac
     case $V in ""|step1)
-    shot $O/step1 $O/step12/views.txt 0 $2 "seed 42 $1 basin, step 1 (census column A, window method, preliminary)" ;; esac
+    shot $O/step1 $O/step12/views.txt 0 $2 "seed 42 $1 basin, step 1 (column A: counterfactual, fall > 5 m over 50 m, half from rock)" ;; esac
     case $V in ""|nocoast)
-    [ -n "$4" ] && shot $O/step12-nocoast $O/step12/views.txt 0 $4 "seed 42 $1 basin, steps 1+2 without coast change (column A, preliminary)" ;; esac
+    [ -n "$4" ] && shot $O/step12-nocoast $O/step12/views.txt 0 $4 "seed 42 $1 basin, steps 1+2 without coast change (column A: counterfactual)" ;; esac
 }
 for s in "$@"; do
     V=""
