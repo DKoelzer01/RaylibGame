@@ -642,7 +642,15 @@ Site AsBuilt(Site s, const std::string& body, uint64_t tile) {
     for (const BuiltSite& b : builtSites) if (b.body == body && b.tile == tile) { s.dir = b.dir; break; }
     return s;
 }
-Site RiftEnd(const PlanetField& pf, Vector3 start, int k, const std::string& body) { return AsBuilt(RiftPairFor(pf, start, body).ends[k], body, kRiftTile + (uint64_t)k); }
+// (#3859) A joined client's ends as the host told them (body, k -> its plot's direction, zero: not held). A client has no
+// builtSites, so AsBuilt cannot move an end for it.
+std::map<std::pair<std::string, int>, Vector3> hostEnds;
+Site RiftEnd(const PlanetField& pf, Vector3 start, int k, const std::string& body) {
+    Site s = AsBuilt(RiftPairFor(pf, start, body).ends[k], body, kRiftTile + (uint64_t)k);
+    if (!Net_IsAuthority())
+        if (const auto it = hostEnds.find({ body, k }); it != hostEnds.end() && Vector3LengthSqr(it->second) > 0.5f) s.dir = it->second;
+    return s;
+}
 // (#3861) The ancient ruin gate of a body (Terra only): a pure function of the terrain seed and the start. Dry, on ground
 // fitting its footprint, in one of its set's (remote) biomes, clear of both rift ends so the rift's repair and travel
 // never reach it. First kGateNear..kGateFar from the start, then anywhere beyond kGateNear.
@@ -1429,6 +1437,34 @@ const Set* SiteBuiltSet(const PlanetField& pf, const Site& site, float e, Set& p
 // The radius of a site's tree clearing.
 float SiteClearRadius(const Set& S) { return 0.5f * kCellSize * std::max(S.size.x, S.size.z) * 1.42f + 2.0f; }
 
+// The lowest ground at the site's centre and the corners of its footprint (`e`: at the centre): the structure stands on it.
+float LowestGround(const PlanetField& pf, Vector3 dir, Int3 size, float e) {
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(dir, fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, dir);
+    const float half = 0.5f * kCellSize * std::max(size.x, size.z);
+    float lo = e;
+    for (int k = 0; k < 4; ++k) {
+        const Vector3 d = Vector3Normalize(Vector3Add(dir, Vector3Add(Vector3Scale(t1, (k & 1 ? half : -half) / pf.radius), Vector3Scale(t2, (k & 2 ? half : -half) / pf.radius))));
+        lo = std::min(lo, pf.elevation(d));
+    }
+    return lo;
+}
+
+// A set's parts turned for a site, and where its plot puts them: centred on the plot's origin, the floor on the ground
+// `lo` (the lowest under the footprint; `e`: at the centre), then sunk `bury`. A part's cell is its origin plus `shift`.
+struct SiteLayout { std::vector<Part> parts; Int3 mn{}, mx{}; int dyGround = 0, dy = 0; Int3 shift{}; };
+SiteLayout LayOut(const Set& S, int quarters, float e, float lo) {
+    SiteLayout L;
+    for (const Part& p : S.parts) L.parts.push_back(Turned(p, quarters));
+    std::vector<std::pair<Int3, CellShape>> fp;
+    L.mn = { 1 << 20, 0, 1 << 20 }; L.mx = { -(1 << 20), 0, -(1 << 20) };
+    for (const Part& p : L.parts) { Plot::Footprint(p, fp); for (auto& c : fp) { L.mn.x = std::min(L.mn.x, c.first.x); L.mn.z = std::min(L.mn.z, c.first.z); L.mx.x = std::max(L.mx.x, c.first.x); L.mx.z = std::max(L.mx.z, c.first.z); } }
+    L.dyGround = (int)floorf((lo - e) / kCellSize) - (int)lroundf(S.bury / kCellSize);
+    L.dy = L.dyGround + S.yOffset; // parts below the ground (wonders) keep their depth
+    L.shift = { -(L.mn.x + L.mx.x + 1) / 2, L.dy, -(L.mn.z + L.mx.z + 1) / 2 };
+    return L;
+}
+
 // Build one site (its tile id for the discovery record; world for its guards, null: none): -1 if the spot doesn't
 // suit (water, too steep, someone's plot nearby), else the parts placed.
 int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t tile, const Site& site, bool force, std::unordered_map<std::string, int>* missing = nullptr) {
@@ -1445,16 +1481,8 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     const Set& S = *Sp;
     const Vector3 ground = Vector3Scale(site.dir, pf.radius + e);
     // Steepness over the footprint's corners; the structure stands on the lowest of them.
-    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(site.dir, fabsf(site.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
-    const Vector3 t2 = Vector3CrossProduct(t1, site.dir);
     const float half = 0.5f * kCellSize * std::max(S.size.x, S.size.z);
-    float lo = e, hi = e;
-    for (int k = 0; k < 4; ++k) {
-        const Vector3 d = Vector3Normalize(Vector3Add(site.dir, Vector3Add(Vector3Scale(t1, (k & 1 ? half : -half) / pf.radius), Vector3Scale(t2, (k & 2 ? half : -half) / pf.radius))));
-        const float ek = pf.elevation(d);
-        lo = std::min(lo, ek); hi = std::max(hi, ek);
-    }
-    (void)hi; // (the footprint's rise is SpotOk's)
+    const float lo = LowestGround(pf, site.dir, S.size, e); // (the footprint's rise is SpotOk's)
     if (const char* why = ""; !force && !SpotOk(pf, site.dir, S.size, &why)) { lastSkip = why; return -1; }
     const bool only = tile == kGateTile || tile == kRiftTile || tile == kRiftTile + 1; // (#3861)
     const char* held = force ? nullptr : SiteHeld(body, ground, S, only);
@@ -1479,13 +1507,11 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     if (!plot) return -1;
     const Biome biome = pf.biomeAt(site.dir, e);
     // Turned, centred on the site, its floor on the lowest corner's ground, then sunk `bury`.
-    std::vector<Part> parts;
-    for (const Part& p : S.parts) parts.push_back(Turned(p, site.quarters));
+    const SiteLayout layout = LayOut(S, site.quarters, e, lo);
+    const std::vector<Part>& parts = layout.parts;
+    const Int3 mn = layout.mn, mx = layout.mx;
+    const int dyGround = layout.dyGround, dy = layout.dy;
     std::vector<std::pair<Int3, CellShape>> fp;
-    Int3 mn{ 1 << 20, 0, 1 << 20 }, mx{ -(1 << 20), 0, -(1 << 20) };
-    for (const Part& p : parts) { Footprint(p, fp); for (auto& c : fp) { mn.x = std::min(mn.x, c.first.x); mn.z = std::min(mn.z, c.first.z); mx.x = std::max(mx.x, c.first.x); mx.z = std::max(mx.z, c.first.z); } }
-    const int dyGround = (int)floorf((lo - e) / kCellSize) - (int)lroundf(S.bury / kCellSize);
-    const int dy = dyGround + S.yOffset; // parts below the ground (wonders) keep their depth
     // (#1778) The site's ground edits (carves, the pad, the interior, the doorways) go in as one snapshot: one at a time,
     // each copied the edit map and queued its remesh (a site took 410 ms on the sandbox).
     std::vector<TerrainEdit> siteEdits;
@@ -1500,7 +1526,7 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         ce.carve = true;
         siteEdits.push_back(ce);
     }
-    const Int3 shift = { -(mn.x + mx.x + 1) / 2, dy, -(mn.z + mx.z + 1) / 2 };
+    const Int3 shift = layout.shift;
     lastSiteFloorY = dy;
     // The ground pad (#164 design): over the footprint and a metre round it, ground more than 0.5 m above the floor is
     // cut away (up to 2 m: a structure on a slope stands in a level cut, not half inside the hill). Flat ground is left
@@ -1915,7 +1941,7 @@ int Structures_ChestSetCount() { // gates (#3861) and rift ends (#3804) hold no 
     return (int)std::count_if(sets.begin(), sets.end(), [](const Set& st) { return PickedByTile(st); });
 }
 
-void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); blockedMarks.clear(); jobs.clear(); plotClearings.clear(); lastCheck = -10.0; std::lock_guard<std::mutex> lock(precursorCacheMutex); precursorCache.clear(); }
+void Structures_Reset() { builtTiles.clear(); underSites.clear(); pending.clear(); breakables.clear(); builtSites.clear(); foundTiles.clear(); underFound.clear(); foundKinds.clear(); repairedEnds.clear(); blockedMarks.clear(); jobs.clear(); plotClearings.clear(); hostEnds.clear(); lastCheck = -10.0; std::lock_guard<std::mutex> lock(precursorCacheMutex); precursorCache.clear(); }
 
 namespace {
 // Sites round one interest centre (a body-local point near the ground): every tile within build range, and the two
@@ -2424,7 +2450,48 @@ void Structures_SetRiftEndRepaired(const std::string& body, int k, bool repaired
     if (repaired) repairedEnds[body].insert(k);
     else if (const auto it = repairedEnds.find(body); it != repairedEnds.end()) { it->second.erase(k); if (it->second.empty()) repairedEnds.erase(it); }
 }
-void Structures_ClearRiftRepaired() { repairedEnds.clear(); }
+void Structures_ClearRiftRepaired() { repairedEnds.clear(); hostEnds.clear(); }
+void Structures_SetRiftHostEnd(const std::string& body, int k, Vector3 dir) { hostEnds[{ body, k }] = dir; }
+
+bool Structures_RiftEndBuilt(const std::string& body, int k) {
+    if (Structures_RiftEndRepaired(body, k)) return true;
+    if (!Net_IsAuthority()) return hostEnds.count({ body, k }) != 0;
+    return std::any_of(builtSites.begin(), builtSites.end(), [&](const BuiltSite& b) { return b.tile == kRiftTile + (uint64_t)k && b.body == body; });
+}
+
+// The arch as `end` places it (turned, shifted, in the biome's stone, as BuildSite), against the plot at its ground.
+void RiftArchAt(const Planetoid& body, const PlanetField& pf, const Site& end, RiftArch& out) {
+    out = RiftArch{};
+    const Set& S = sets[end.set];
+    const float e = pf.elevation(end.dir);
+    out.ground = Vector3Scale(end.dir, pf.radius + e);
+    const Plot* plot = nullptr;
+    if (body.plots)
+        for (const auto& p : body.plots->plots)
+            if (Vector3Distance(p->origin.toFloat(), out.ground) < 0.5f) { plot = p.get(); break; }
+    if (plot) out.plot = plot->id;
+    const SiteLayout layout = LayOut(S, end.quarters, e, LowestGround(pf, end.dir, S.size, e));
+    const Biome biome = pf.biomeAt(end.dir, e);
+    for (Part p : layout.parts) {
+        p.origin = { p.origin.x + layout.shift.x, p.origin.y + layout.shift.y, p.origin.z + layout.shift.z };
+        if (IsShape(p.type)) p.material = (uint8_t)BiomeStone(p.material, biome);
+        RiftCell state = RiftCell::Missing;
+        if (plot && RiftPartStands(*plot, body.id, p)) state = RiftCell::Right;
+        else if (plot && !plot->canPlace(p)) state = RiftCell::Wrong;
+        out.pieces.push_back({ p, state });
+    }
+}
+
+bool Structures_RiftArch(const Planetoid& body, Vector3 start, int k, RiftArch& out) {
+    Ensure();
+    out = RiftArch{};
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || k < 0 || k > 1) return false;
+    const Site end = RiftEnd(*pf, start, k, body.name);
+    if (!end.any) return false;
+    RiftArchAt(body, *pf, end, out);
+    return true;
+}
 
 void Structures_RiftStates(Scene& world, std::vector<RiftEndState>& out) {
     out.clear();
@@ -4309,6 +4376,88 @@ TEST(Structures, RiftRepairConsumesPiecesAndSaves) {
     EXPECT_EQ(repairedEnds.size(), 1u);
     EXPECT_EQ(repairedEnds["riftfix"].size(), 2u);
     repairedEnds.clear();
+}
+
+// (#3859) The outline's cell states agree with what BuildSite builds, at all four turns: the fallen arch has 4 pieces
+// right and 9 missing, the whole one 13 right; a post turned another way is right, another material is wrong.
+TEST(Structures, RiftArchCellStates) {
+    Ensure();
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    for (int q = 0; q < 4; ++q) {
+        Structures_Reset();
+        Planetoid body("riftcells", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+        body.field = pf;
+        Site end = RiftEnd(*pf, pf->findSpawnDir(7u), 0, body.name);
+        ASSERT_TRUE(end.any);
+        end.quarters = q;
+        auto count = [&](RiftCell state) {
+            RiftArch arch;
+            RiftArchAt(body, *pf, end, arch);
+            return (int)std::count_if(arch.pieces.begin(), arch.pieces.end(), [&](const RiftPiece& p) { return p.state == state; });
+        };
+        EXPECT_EQ(count(RiftCell::Missing), 13) << q; // no plot yet
+        ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0);
+        RunJob(body, jobs.back(), 1e9);
+        jobs.clear();
+        EXPECT_EQ(count(RiftCell::Right), 4) << q;
+        EXPECT_EQ(count(RiftCell::Missing), 9) << q;
+        RiftArch arch;
+        RiftArchAt(body, *pf, end, arch);
+        EXPECT_EQ(arch.plot, body.plots->plots[0]->id) << q;
+        std::vector<Part> posts;
+        for (const RiftPiece& p : arch.pieces)
+            if (p.state == RiftCell::Missing && p.part.type == PartType::Post) posts.push_back(p.part);
+        ASSERT_GE(posts.size(), 2u) << q;
+        Plot& plot = *body.plots->plots[0];
+        Part other = posts[0];
+        other.material = (uint8_t)BuildMaterialForItem("amethyst_block");
+        ASSERT_GE(plot.place(other), 0) << q;
+        EXPECT_EQ(count(RiftCell::Wrong), 1) << q;
+        ASSERT_GE(plot.place(posts[1]), 0) << q;
+        EXPECT_EQ(count(RiftCell::Right), 5) << q;
+        ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, false), 0); // a whole arch beside: forced, as a repair builds it
+        jobs.clear();
+        body.plots.reset();
+        builtSites.clear();
+        body.edits = std::make_shared<TerrainDeltas>();
+        ASSERT_GE(BuildSite(&world, body, *pf, kRiftTile, end, true), 0);
+        EXPECT_EQ(count(RiftCell::Right), 13) << q;
+    }
+    Structures_Reset();
+}
+
+// (#3859) A joined client takes the end the host moved (off changed ground) from the plot the host named, not the seed.
+TEST(Structures, RiftEndOnAClientIsWhereTheHostSays) {
+    Ensure();
+    Structures_Reset();
+    Planetoid body("riftmoved", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 60000.0f);
+    auto pf = std::make_shared<PlanetField>(7u, 60000.0f, false);
+    pf->foliageSeed = 4242u;
+    body.field = pf;
+    const Vector3 start = pf->findSpawnDir(7u);
+    const Site seeded = RiftEnd(*pf, start, 0, body.name);
+    ASSERT_TRUE(seeded.any);
+    auto at = [&](Vector3 dir) { return Vector3Scale(dir, pf->radius + pf->elevation(dir)); };
+    const Vector3 moved = Vector3Normalize(Vector3Add(seeded.dir, Vector3Scale(Vector3Normalize(Vector3CrossProduct(seeded.dir, { 0, 1, 0 })), 200.0f / pf->radius)));
+    struct Joined { const NetRole was = gNetRole; Joined() { gNetRole = NetRole::Client; } ~Joined() { gNetRole = was; } };
+    {
+        Joined joined;
+        EXPECT_FALSE(Structures_RiftEndBuilt(body.name, 0)); // not told of it
+        Structures_SetRiftHostEnd(body.name, 0, moved);
+        EXPECT_TRUE(Structures_RiftEndBuilt(body.name, 0));
+        EXPECT_EQ(Structures_RiftEndAt(body, start, at(moved), 30.0f), 0);
+        EXPECT_EQ(Structures_RiftEndAt(body, start, at(seeded.dir), 30.0f), -1);
+        RiftArch arch;
+        ASSERT_TRUE(Structures_RiftArch(body, start, 0, arch));
+        EXPECT_LT(Vector3Distance(arch.ground, at(moved)), 0.5f);
+        Structures_SetRiftHostEnd(body.name, 0, { 0, 0, 0 }); // a plot we do not hold: the seed's spot
+        EXPECT_EQ(Structures_RiftEndAt(body, start, at(seeded.dir), 30.0f), 0);
+        Structures_SetRiftHostEnd(body.name, 0, moved);
+    }
+    EXPECT_EQ(Structures_RiftEndAt(body, start, at(seeded.dir), 30.0f), 0); // the authority never reads the client's copy
+    Structures_Reset();
 }
 
 // (#3859 slice 3) The interact path finds the near end of the pair within range, costs it and reports what is short.

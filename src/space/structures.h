@@ -104,6 +104,17 @@ std::string Structures_RiftMissing(Scene& world, Planetoid& body, Vector3 start,
 // (#3859) The repaired ends: the authority's saved truth, a joined client's copy of it (RiftState).
 bool Structures_RiftEndRepaired(const std::string& body, int k);
 void Structures_SetRiftEndRepaired(const std::string& body, int k, bool repaired); // a joined client
+// (#3859) A joined client's copy of an end the host has told of (RiftState): `dir` is the direction of the plot it named,
+// zero when we hold no such plot (the seed's spot is used). The host may have moved the end off changed ground, which the
+// seed alone cannot say. Forgotten with Structures_ClearRiftRepaired.
+void Structures_SetRiftHostEnd(const std::string& body, int k, Vector3 dir);
+// End k stands (or is repaired): the authority's record of it, or what a joined client was told.
+bool Structures_RiftEndBuilt(const std::string& body, int k);
+// (#3859) The arch of end k piece by piece, in its plot's cells, and what stands at each.
+enum class RiftCell : uint8_t { Missing, Right, Wrong };
+struct RiftPiece { Part part; RiftCell state = RiftCell::Missing; };
+struct RiftArch { uint32_t plot = 0; Vector3 ground{}; std::vector<RiftPiece> pieces; }; // plot 0: none stands at it
+bool Structures_RiftArch(const Planetoid& body, Vector3 start, int k, RiftArch& out); // false: no such end
 void Structures_ClearRiftRepaired();                                              // a joined client
 // (#3859) Every rift end of the scene's bodies whose arch has been built, for the clients. plot 0: none stands now.
 struct RiftEndState { uint64_t body = 0; int end = 0; uint32_t plot = 0; bool repaired = false; };
