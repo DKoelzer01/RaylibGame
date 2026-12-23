@@ -26,7 +26,9 @@ struct Region {
     int nx = 1024, ny = 1024; // multiples of 16
     float floorM = 0.0f;
     int layers = 64;
-    bool clipped = false;     // the ground's relief did not fit in the layers: the highest columns are solid to the top
+    float reliefM = 0.0f;     // the sampled ground's highest minus lowest
+    bool clipped = false;     // the relief did not fit in the layers: columns far above the anchor are solid to the top,
+                              // columns far below it stand at the floor (Stats::clippedColumns)
     s0sites::Config config() const; // the Site's: the region's size and layers, the window as s0sites' default
 };
 

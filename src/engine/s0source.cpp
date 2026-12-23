@@ -65,9 +65,13 @@ Region FitRegion(const PlanetField& field, Vector3 dir, int nx, int ny) {
             hi = std::max(hi, e);
         }
     r.floorM = std::floor(lo - kUnderM);
+    // too tall for the layers: keep the anchor's height in the lower middle (rivers run down, hills stand up)
+    if (hi + kOverM - r.floorM > (float)kMaxLayers)
+        r.floorM = std::max(r.floorM, std::floor(field.elevation(r.frame.up, 0.0f) - 0.375f * (float)kMaxLayers));
     const int want = ((int)std::ceil(hi + kOverM - r.floorM) + 15) / 16 * 16;
     r.layers = std::min(want, kMaxLayers);
     r.clipped = want > kMaxLayers;
+    r.reliefM = hi - lo;
     return r;
 }
 

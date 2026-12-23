@@ -50,6 +50,43 @@ void Extremes(const swe::Hybrid& h, int window, int& speedMmS, int64_t& depthUm)
         }
 }
 
+// The window's river columns (the source's flow facts): how many hold water over 1 cm, their mean depth, how many move;
+// and along each side the edge columns s0sites counts as flowing in or out, and those of a river running along the side.
+void River(const swe::Hybrid& h, const s0source::Source& src, int ox, int oy, int window, const std::string& what, ScenarioCtx& c) {
+    using s0sites::Flow;
+    int river = 0, wet = 0, moving = 0, dryAbove = 0, in[4] = {}, out[4] = {}, along[4] = {};
+    double depth = 0.0, want = 0.0;
+    static const Flow outOf[4] = { Flow::West, Flow::East, Flow::South, Flow::North }, into[4] = { Flow::East, Flow::West, Flow::North, Flow::South };
+    for (int cy = oy / kChunk; cy <= (oy + window - 1) / kChunk; ++cy)
+        for (int cx = ox / kChunk; cx <= (ox + window - 1) / kChunk; ++cx) {
+            const std::vector<Column> ch = Chunk(src, cx, cy);
+            for (int y = 0; y < kChunk; ++y)
+                for (int x = 0; x < kChunk; ++x) {
+                    const Column& col = ch[(size_t)y * kChunk + x];
+                    const int i = cx * kChunk + x - ox, j = cy * kChunk + y - oy;
+                    if (col.flow == Flow::None || i < 0 || j < 0 || i >= window || j >= window) continue;
+                    const bool on[4] = { i == 0, i == window - 1, j == 0, j == window - 1 };
+                    for (int s = 0; s < 4; ++s)
+                        if (on[s]) ++(col.flow == into[s] ? in[s] : col.flow == outOf[s] ? out[s] : along[s]);
+                    ++river;
+                    const int64_t um = h.columnWaterUm(i, j);
+                    want += col.depthUm * 1e-6;
+                    dryAbove += col.depthUm == 0;
+                    if (um <= 10000) continue;
+                    ++wet;
+                    depth += um * 1e-6;
+                    const swe::ColumnProbe p = h.probe(i, j);
+                    moving += std::max(std::abs(p.uMmS), std::abs(p.vMmS)) > 50;
+                }
+        }
+    c.note(what + ": river columns " + std::to_string(river) + ", wet " + std::to_string(wet) + ", moving " + std::to_string(moving)
+           + ", bed at or over the level " + std::to_string(dryAbove) + ", mean depth of the wet " + std::to_string(depth / std::max(1, wet))
+           + " m, mean generated " + std::to_string(want / std::max(1, river)) + " m");
+    std::string e = what + ": edges W E S N, in/out/along:";
+    for (int s = 0; s < 4; ++s) e += " " + std::to_string(in[s]) + "/" + std::to_string(out[s]) + "/" + std::to_string(along[s]);
+    c.note(e);
+}
+
 } // namespace
 
 SCENARIO("world/s0-source") {
@@ -68,8 +105,8 @@ SCENARIO("world/s0-source") {
         const double t0 = GetTime(); // wall-clock: a metric
         const s0source::Region reg = s0source::FitRegion(f, spot, 1024, 1024);
         c.metric("fit a 1024 m region (ms)", (float)(1000.0 * (GetTime() - t0)), "ms"); // wall-clock: a metric
-        c.note("region floor " + std::to_string(reg.floorM) + " layers " + std::to_string(reg.layers));
-        c.check("the relief fits in the layers", !reg.clipped);
+        c.note("region floor " + std::to_string(reg.floorM) + " layers " + std::to_string(reg.layers) + " relief "
+               + std::to_string(reg.reliefM) + " clipped " + std::to_string((int)reg.clipped));
         std::string why;
         const auto src = s0source::Make(field, nullptr, reg, &why);
         if (!c.check("a source", src != nullptr, why)) return true;
@@ -164,7 +201,9 @@ SCENARIO("world/s0-source") {
         if (!c.check("the window builds", move(px, py) && site.window() != nullptr)) return true;
         c.metric("first window build (ms, -O1)", (float)site.lastBuildMs(), "ms"); // wall-clock: a metric
         c.check("the river flows into the window", site.sourceRateMm3s() > 0, std::to_string(site.sourceRateMm3s()));
+        River(*site.window(), *src, site.originX(), site.originY(), reg.config().window, "at open", c);
         run("at the fall", 2400);
+        River(*site.window(), *src, site.originX(), site.originY(), reg.config().window, "after 60 s", c);
         // downstream: follow the network from the spot, 80 m a step
         Vector3 at = spot;
         for (int step = 1; step <= 4; ++step) {
@@ -180,6 +219,7 @@ SCENARIO("world/s0-source") {
             c.metric(("window build after step " + std::to_string(step) + " (ms, -O1)").c_str(), (float)site.lastBuildMs(), "ms"); // wall-clock: a metric
             c.metric(("window swap after step " + std::to_string(step) + " (ms, -O1)").c_str(), (float)site.lastSwapMs(), "ms");   // wall-clock: a metric
             run("step " + std::to_string(step) + (site.moves() > before ? " moved" : " stayed"), 800);
+            River(*site.window(), *src, site.originX(), site.originY(), reg.config().window, "step " + std::to_string(step), c);
         }
         c.check("the window moved", site.moves() >= 2, std::to_string(site.moves()));
 
