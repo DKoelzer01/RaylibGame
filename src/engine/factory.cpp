@@ -5216,6 +5216,7 @@ void Factory::SetRemote(bool remote) {
     remoteViews.clear(); remoteWorking.clear(); remoteWorkingByPlot.clear(); remoteAnvilsByPlot.clear();
     remoteStalledByPlot.clear(); remoteUnpoweredByPlot.clear(); remoteWorkRatesByPlot.clear();
     remoteSpeedsByPlot.clear();
+    watchKey = { 0, 0, -1 }; // (#5680) a new host gets no watch request until the key changes
 }
 bool Factory::Remote() { return remoteMode; }
 void Factory::SetRemoteView(const MachineKey& key, const MachineView& view) {
