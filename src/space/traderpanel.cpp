@@ -2,6 +2,7 @@
 #include "trader.h"
 #include "llm/aischema.h"
 #include "gameui.h"
+#include "uicues.h"
 #include <vector>
 
 #include "imgui.h"
@@ -82,6 +83,7 @@ static void Step() {
     if (Trader_TalkBusy(gTalk)) return;
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
         gLines.push_back(Trader_PartialSpeech(gTalk.reply.text));
+        if (!gTalk.reply.usedFallback && gTalk.trade.ok) UiCue_Play(UiCue::Trade); // (#5256) an accepted deal only
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
                   : gTalk.trade.ok ? DealStatusText(gTalk.reply.text, gTalk.trade)
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
