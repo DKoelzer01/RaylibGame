@@ -2108,6 +2108,9 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   12:55 CST), two minutes before the message above. The Planner holds that work until step 3 (walls by rock); revertible.
 - Planner's targets, GUESS, revertible: 20-35 falls over 5 m per 100 km, each with a stored cause; no fixed spacing, so
   they may cluster. First a cheap offline test on one mountain and one lowland basin, judged by the user.
+- **Spacing of falls over 5 m after step 2 (user, 2026-12-22, 20:03 CST):** option A, a hard-over-soft share of 0.3. That
+  is calculated as about one fall per 5.1 km of larger river (draining at least 4 km2) on seed 42 and one per 3.4 km on
+  seed 2554, as an average; falls may still cluster. Not chosen: B, share 0.1 (one per 8.9 and 5.6 km).
 
 ## Rift gate repair: ghost outline, keystone last (user, 2026-12-22, 14:42 CST, #3859)
 - The user chose design A. Faint outlines show where the missing pieces of the arch go, not which shape or material. A
@@ -2152,3 +2155,13 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 
 ## New space stations start without air (user, 2026-12-22, 17:26 CST, #1275)
 - A newly founded station starts with an empty air reserve; air is brought up in canisters. Existing stations load full.
+
+## Trader AI: the model does the dialog, rules do the economy (user, 2026-12-22, 19:49 CST, #164, #3212)
+- The user: "the main appeal is for the actual dialog and interaction, not so much the trade system itself - it should
+  always have the rule-based economy behind it with strict minimums and maximums that the player could barter down to based
+  on their relationship."
+- So the model never sets a price, a limit or a deal; rules on the host do. How far a player can barter depends on their
+  relationship with that trader. Training and its scores are judged on dialog first.
+- Planner numbers and choices (revertible, GUESS, #5643): outer limits 100-150% of the trader's current list price when the
+  player buys, 50-90% when the player sells; one saved copper wallet per player, kept on death, no coin item; `/trade`
+  from anywhere only while the host has the trader switched on.

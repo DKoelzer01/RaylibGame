@@ -8,7 +8,7 @@ sources: ["src/space/buildtool.cpp:MachineInteract", "src/space/researchgate.cpp
 paths: [src/space/buildtool.cpp, src/space/researchgate.cpp, src/space/hostserver.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 e0103111 kb-batch-10
+verified: 2026-12-22 37dbf6d2b kbp1-g4
 status: draft
 ---
 **Trap.** `ResearchGate_HandIn()` changes the local team's research and the local inventory. A joined client that runs it
@@ -16,5 +16,5 @@ has its latch overwritten by the host's next team-store push, and the host never
 
 **Now.** `MachineInteract`'s lab Insert branch sends `kMachineActHandIn` when `MachineAct_Remote()`; the host runs
 `ResearchGate_HandIn(inv, &lines)` on the requester's inventory under the requester's team and answers with one chat line
-per completed milestone. If nothing completed, everything the lab accepts (tools excepted) goes into it. A new
+per completed milestone line. If nothing completed, everything the lab accepts (tools excepted) goes into it. A new
 team-progression gesture follows the same route: progression.contract-machine-action.

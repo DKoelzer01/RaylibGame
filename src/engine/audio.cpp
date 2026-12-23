@@ -10,6 +10,7 @@
 #include "audiosynth_spells.h"
 #include "audiopcmsource.h"
 #include "playercues.h"
+#include "creaturecues.h"
 #include "subtitles.h"
 #include "world.h"
 
@@ -429,6 +430,7 @@ namespace {
         if (name == "thunder_far") { out = AudioSynth_Thunder(0.0f, seed); return true; }
         if (name == "drip") { out = AudioSynth_Drip(seed); return true; } // (#1242) cave drips
         if (AudioSynth_PlayerCue(name, seed, out)) return true;          // (#5252) the player's cues
+        if (AudioSynth_CreatureCue(name, seed, out)) return true;        // (#5255) creature and combat cues, wildlife voices
         if (AudioSynth_Machine(name, seed, out)) return true;            // (#1243) machine hums, the factory bed, cues
         if (AudioSynth_Music(name, seed, out)) return true;              // (#1245) generative music until real pieces exist
         if (name.rfind("creature_", 0) == 0) {                           // (#1246) creature_<event>_<voice>
