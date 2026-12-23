@@ -960,24 +960,29 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     }
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    // (#5756) S0's surface takes its place in the nearest-first order, tile by tile.
-    const auto s0Before = [&](float d2) { s0.draw(c2, batch, d2); };
     if (!c2.waterHandOver) {
-        for (auto& o : order) { s0Before(o.first); o.second->drawWater(c2, placer.model(o.second->key)); }
+        for (auto& o : order) { s0.draw(c2, batch, o.first); o.second->drawWater(c2, placer.model(o.second->key)); }
         s0.draw(c2, batch, 1e30f);
         return;
     }
     int next = 0; // the next tile to draw (they are sorted by their distance as the chunks are by theirs)
+    // The tiles and (#5756) S0's up to a distance, nearest first.
+    const auto drawTo = [&](float d2) {
+        for (;;) {
+            const float s0Next = s0.nextDist2();
+            int to = next;
+            while (to < tiles && WaterHF::TileDist2(to) <= std::min(d2, s0Next)) ++to;
+            if (to > next) { WaterHF::DrawTiles(*this, ctx, occluder, next, to); batch.rebind(); next = to; }
+            if (s0Next > d2) return;
+            s0.draw(c2, batch, next < tiles ? std::min(d2, WaterHF::TileDist2(next)) : d2);
+        }
+    };
     std::vector<Chunk*> late; // chunks that held their flagged top surface back
     for (auto& o : order) {
-        int to = next;
-        while (to < tiles && WaterHF::TileDist2(to) <= o.first) ++to;
-        if (to > next) { WaterHF::DrawTiles(*this, ctx, occluder, next, to); batch.rebind(); next = to; }
-        s0Before(o.first);
+        drawTo(o.first);
         if (o.second->drawWater(c2, placer.model(o.second->key))) late.push_back(o.second);
     }
-    if (next < tiles) { WaterHF::DrawTiles(*this, ctx, occluder, next, tiles); batch.rebind(); }
-    s0.draw(c2, batch, 1e30f);
+    drawTo(1e30f);
     // What the grid did not claim of the flagged surface (its column stopped being simple, the tile is out of view or capacity)
     // shows from the marched mesh after all: the stencil keeps it off every pixel something drew.
     for (Chunk* ch : late) ch->drawWater(c2, placer.model(ch->key), 1);

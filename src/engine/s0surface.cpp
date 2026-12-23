@@ -336,6 +336,8 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     const Vector3 tex = { wrap(anchor.x), wrap(anchor.y), wrap(anchor.z) };
     const float noClip[3] = { 1e9f, 1e9f, 1e9f };
     const int own = 0, all = 0, on = 1;
+    const s0spot::Inputs& in = spot->inputs(); // the walls are counter-clockwise in the box's frame, which can be left-handed
+    const bool rightHanded = Vector3DotProduct(Vector3CrossProduct(in.east, in.north), in.up) > 0;
     const int loc = GetShaderLocation(c.waterMaterial->shader, "s0Hide");
     batch.setUniform(loc, &own, SHADER_UNIFORM_INT); // its own surface is not the old water
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
@@ -343,10 +345,20 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
     for (; next < order.size() && order[next].first <= d2; ++next) {
         const Mesh::Tile& t = gTiles[order[next].second];
-        // the walls first: seen from outside the water a wall is in front of all of its tile's surface that it overlaps
-        if (t.walls) batch.drawPart(gMesh, model, t.first + t.quads * 6, t.walls * 6);
+        // The walls that face the camera are in front of the tile's surface they overlap; those that face away are behind
+        // it (the far side of the water one looks into), and are seen only from under water.
+        const auto walls = [&](bool facing) {
+            if (!t.walls) return;
+            rlEnableBackfaceCulling();
+            rlSetCullFace(facing == rightHanded ? RL_CULL_FACE_BACK : RL_CULL_FACE_FRONT);
+            batch.drawPart(gMesh, model, t.first + t.quads * 6, t.walls * 6);
+            rlSetCullFace(RL_CULL_FACE_BACK);
+            rlDisableBackfaceCulling(); // as the water pass has it
+        };
+        walls(true);
         batch.drawPart(gMesh, model, t.first, t.quads * 6);
-        if (c.drawCalls) *c.drawCalls += t.walls ? 2 : 1;
+        walls(false);
+        if (c.drawCalls) *c.drawCalls += t.walls ? 3 : 1;
     }
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
 }
@@ -452,34 +464,36 @@ TEST(S0Surface, AWallClosesAStepAndTheFrontOfALip) {
 }
 
 TEST(S0Surface, NoOpenSlitBetweenColumns) {
-    s0snap::Snapshot s = Flat(8);
+    constexpr int kN = 12; // two tiles a side, so their seams are in it
+    s0snap::Snapshot s = Flat(kN);
     uint32_t r = 1;
-    for (int j = 0; j < 8; ++j)
-        for (int i = 0; i < 8; ++i) { r = r * 1664525u + 1013904223u; Fill(s, i, j, 1, 0.1f + (r >> 24) / 100.0f); }
+    for (int j = 0; j < kN; ++j)
+        for (int i = 0; i < kN; ++i) { r = r * 1664525u + 1013904223u; Fill(s, i, j, 1, 0.1f + (r >> 24) / 100.0f); }
     const s0surface::Mesh m = s0surface::Build(s, {});
-    const size_t quads = 8 * 8 * 6;
-    ASSERT_EQ(m.verts.size(), quads + 6 * (size_t)m.walls);
+    ASSERT_EQ(m.tiles.size(), 4u);
+    ASSERT_GT(m.walls, 0);
     const auto z = [&](int i, int j, int k) { // corner k of column (i, j), from its quad's order 0 1 3 0 3 2
-        const int at[4] = { 0, 1, 5, 2 };
-        return m.verts[((size_t)j * 8 + i) * 6 + at[k]].z;
+        const int at[4] = { 0, 1, 5, 2 }, ti = i / 8, tj = j / 8, wide = std::min(8, kN - ti * 8);
+        return m.verts[m.tiles[(size_t)tj * 2 + ti].first + ((j - tj * 8) * wide + i - ti * 8) * 6 + at[k]].z;
     };
     const auto closed = [&](float x, float y, float a, float b) {
         if (std::fabs(a - b) < 2e-3f) return true;
         bool lo = false, hi = false;
-        for (size_t v = quads; v < m.verts.size(); ++v) {
-            if (m.verts[v].x != x || m.verts[v].y != y) continue;
-            lo = lo || std::fabs(m.verts[v].z - std::min(a, b)) < 2e-3f;
-            hi = hi || std::fabs(m.verts[v].z - std::max(a, b)) < 2e-3f;
-        }
+        for (const s0surface::Mesh::Tile& t : m.tiles)
+            for (int v = t.first + t.quads * 6; v < t.first + (t.quads + t.walls) * 6; ++v) {
+                if (m.verts[v].x != x || m.verts[v].y != y) continue;
+                lo = lo || std::fabs(m.verts[v].z - std::min(a, b)) < 2e-3f;
+                hi = hi || std::fabs(m.verts[v].z - std::max(a, b)) < 2e-3f;
+            }
         return lo && hi;
     };
-    for (int j = 0; j < 8; ++j)
-        for (int i = 0; i < 8; ++i) {
-            if (i < 7) {
+    for (int j = 0; j < kN; ++j)
+        for (int i = 0; i < kN; ++i) {
+            if (i + 1 < kN) {
                 EXPECT_TRUE(closed(i + 1, j, z(i, j, 1), z(i + 1, j, 0))) << i << "," << j;
                 EXPECT_TRUE(closed(i + 1, j + 1, z(i, j, 3), z(i + 1, j, 2))) << i << "," << j;
             }
-            if (j < 7) {
+            if (j + 1 < kN) {
                 EXPECT_TRUE(closed(i, j + 1, z(i, j, 2), z(i, j + 1, 0))) << i << "," << j;
                 EXPECT_TRUE(closed(i + 1, j + 1, z(i, j, 3), z(i, j + 1, 1))) << i << "," << j;
             }

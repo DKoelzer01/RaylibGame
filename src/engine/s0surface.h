@@ -65,6 +65,7 @@ public:
     // With the water material's program bound by batch: the tiles not drawn yet whose middle is within sqrt(d2) of the camera
     // (render space), nearest first. The stencil gives a pixel to the first water drawn there.
     void draw(const RenderContext& ctx, ChunkBatch& batch, float d2);
+    float nextDist2() const { return next < order.size() ? order[next].first : 3e38f; } // of the next tile; 3e38: none left
 
 private:
     void hide(const RenderContext& ctx, int on) const;
