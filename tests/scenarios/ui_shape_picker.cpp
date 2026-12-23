@@ -129,3 +129,34 @@ SCENARIO("ui/shape-picker-shot") {
         return true;
     });
 }
+
+SCENARIO("ui/shape-picker-hover-cap") { // capture only
+    s.tags = { "world", "ui", "visual" };
+    s.world = ScenarioWorld::Sandbox;
+    s.needsRender = true;
+    s.timeout = 90.0;
+
+    AddOpenSteps(s);
+
+    s.step("force a tile hovered", 10.0, [](ScenarioCtx& c) {
+        ShapePicker::testHoverTile = 7; // slab
+        S.openFrame = c.frame;
+        return true;
+    });
+
+    s.step("picture of the hovered tile", 10.0, [](ScenarioCtx& c) {
+        c.waitingFor("a few frames of the tooltip");
+        if (c.frame - S.openFrame < 5) return false;
+        c.shot("hover", 100.0);
+        return true;
+    });
+
+    AddReleaseStep(s);
+
+    s.step("close", 10.0, [](ScenarioCtx& c) {
+        ShapePicker::testHoverTile = -1;
+        ShapePicker::Close();
+        Restore();
+        return true;
+    });
+}

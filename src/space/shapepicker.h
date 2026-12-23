@@ -45,6 +45,7 @@ void MoveFocus(int step);
 int Focus();
 int PickFocused();
 void Close();
+inline int testHoverTile = -1; // capture only: a kShapes index drawn as hovered
 void Draw(); // the panel; call every frame while IsOpen(), inside an ImGui frame
 
 } // namespace ShapePicker
