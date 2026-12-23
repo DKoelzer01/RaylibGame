@@ -3,6 +3,7 @@
 #include "ptllm.h"
 #include "ptjson.h"
 #include "textsafe.h"
+#include "trader.h"
 #include "llm/trader_prompt.h"
 #include "llm/llm_format.h"
 #include "llm/llm_tokenizer.h"
@@ -813,7 +814,7 @@ void Llm_WarmUp() {
                 return;
             }
         }
-        LlmEngineWarmPrefix(Trader_SharedPrefixText(), "trader");
+        LlmEngineWarmPrefix(Trader_WarmPrefixText(), "trader");
     }).detach();
 }
 
@@ -2295,6 +2296,53 @@ TEST(Llm, EngineRunPrefixSharedAcrossTraders) {
     ASSERT_TRUE(LlmEngineRun(rC, &textC, &err)) << err;
     EXPECT_EQ(textC, replyA);   // persona-split fallback
     EXPECT_EQ(LlmEngineModel().prefixes.Count(), 2u);
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
+}
+
+// Real Qwen3 has ".\n" as one token: a shared text cut after its newline still splits, and two per-trader
+// parts and the warm-up share one entry; cut before the newline it never matches (#3104).
+TEST(Llm, EngineRunPrefixSharedWithMergedNewline) {
+    std::string err;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_PREFIX", "1");
+    LlmEngineResetForTests();
+    std::string lerr;
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    EngineModel& em = LlmEngineModel();
+    // The fixture vocabulary plus the merge ". \n" (stored U+010A) in the unused id 269.
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    tokens[269] = ".\xC4\x8A";
+    types[269] = 1;
+    merges.push_back(". \xC4\x8A");
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &em.tok, &err)) << err;
+    std::vector<int32_t> dotNewline;
+    Tok_Encode(em.tok, ".\n", false, &dotNewline);
+    ASSERT_EQ(dotNewline, std::vector<int32_t>{269});
+    const std::string fixed = "You are a trader of the skyport.";
+    const std::string shared = fixed + "\n";
+    LlmRequest rA;
+    rA.persona = shared + "[you]\nBrann";
+    rA.sharedPrefix = shared;
+    rA.messages.push_back({"user", "sell?"});
+    rA.grammar = "root ::= \"ok\"";
+    rA.maxTokens = 16;
+    LlmRequest rB = rA;
+    rB.persona = shared + "[you]\nOrin";
+    LlmEngineWarmPrefix(shared);
+    ASSERT_EQ(em.prefixes.Count(), 1u);
+    std::string replyA, replyB;
+    ASSERT_TRUE(LlmEngineRun(rA, &replyA, &err)) << err;
+    ASSERT_TRUE(LlmEngineRun(rB, &replyB, &err)) << err;
+    EXPECT_EQ(em.prefixes.Count(), 1u);   // both reuse the warm entry
+    // Cut before the newline: each persona gets its own whole-system entry.
+    rA.sharedPrefix = rB.sharedPrefix = fixed;
+    ASSERT_TRUE(LlmEngineRun(rA, &replyA, &err)) << err;
+    ASSERT_TRUE(LlmEngineRun(rB, &replyB, &err)) << err;
+    EXPECT_EQ(em.prefixes.Count(), 3u);
+    UnsetEnv("RAYLIBGAME_LLM_PREFIX");
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
 }

@@ -46,6 +46,7 @@
 #include "decor.h" // (#3244) decor material bounds
 #include "machinetiers.h"
 #include "factory.h"
+#include "settlementfood.h" // (#3780) SettlementFood_HandInsert
 #include "treeplants.h" // (#4325)
 #include "gamerng.h"
 #include "tools.h"
@@ -216,6 +217,7 @@ namespace {
         double joinedAt = 0.0;     // (play time, added at the next write)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         double lastSoftLanding = -1e9; // (#3907) sim time of its last soft landing that paid Athletics XP
+        double walked = 0.0;        // (#5648) m walked on the ground toward its next walk_10m
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
         std::string caravanSeen; // (#3700) last MsgCaravanState bytes sent to this client (seq zeroed)
@@ -433,6 +435,8 @@ namespace {
                     r.player.update(world, in, SimDt());
                     r.player.flyAllowed = flyAllowed;
                     if (r.player.landingSpeed > 0.0f) RemoteLanding(session, r, r.player.landingSpeed);
+                    // (#5648) Athletics for walking; only a step simulated here counts, not a rider's or flyer's pose
+                    for (int n = SkillPlay_WalkEvents(r.walked, r.player, SimDt()); n > 0; --n) RemoteXp(session, "walk_10m");
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
                 RemoteSurvivalStep(world, r, in, SimDt());
@@ -1186,7 +1190,10 @@ namespace {
         }
         // (#2181) a client aiming at a sealed cache watches it (6, 7) for its lock's charge: the factory simulates its lock
         const bool cacheWatch = plot && a.part >= 0 && a.part < (int)plot->parts.size() && plot->parts[a.part].type == PartType::RuinCache && (a.action == 6 || a.action == 7);
-        if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || !(IsMachine(plot->parts[a.part].type) || cacheWatch)) { refuse("That machine isn't there any more"); return; }
+        // (#5558) a formed multiblock's controller: watched (6, 7) and given an alternate recipe, nothing else
+        const bool formedCtl = plot && a.part >= 0 && a.part < (int)plot->parts.size() && plot->parts[a.part].type == PartType::MbController
+            && std::binary_search(plot->formed.begin(), plot->formed.end(), a.part) && (a.action == 6 || a.action == 7 || a.action == kMachineActChooseAlt);
+        if (!plot || a.part < 0 || a.part >= (int)plot->parts.size() || !(IsMachine(plot->parts[a.part].type) || cacheWatch || formedCtl)) { refuse("That machine isn't there any more"); return; }
         const Factory::MachineKey key{ b->id, plot->id, a.part };
         if (a.action == 7) { machineWatch[session].on = false; return; }
         // Reach: the machine's origin cell from the player (body-local)
@@ -1204,6 +1211,7 @@ namespace {
         const PartType type = plot->parts[a.part].type;
         const auto before = AllAmounts(inv);
         ++machineActions;
+        const auto handFed = [&] { SettlementFood_HandInsert(b->id, plot->id, a.part); }; // (#3780) once an insert is queued
         if (type == PartType::Campfire) Factory::SetCookSpeed(session, (int)std::lround(StatsOf(rit->second)("cook_speed") * 100.0f)); // (#3361)
         switch (a.action) {
             case 1: case 3: case 8: { // one item into the machine (or its fuel slot; 8: one storage slot of a chest, #862)
@@ -1215,6 +1223,7 @@ namespace {
                     const InvSlot one = inv.takeInstance(cell); // (journalled: the client sees it go)
                     if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, one.id, 1, a.slot, session, 0, one.data);
                     else Factory::Insert(b->id, plot->id, a.part, one.id, 1, session, 0, one.data);
+                    handFed();
                     break;
                 }
                 const int n = std::min<int>(a.count, inv.count(a.item));
@@ -1226,13 +1235,14 @@ namespace {
                 if (a.action == 3) Factory::InsertFuel(b->id, plot->id, a.part, a.item, n, session);
                 else if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, a.item, n, a.slot, session);
                 else Factory::Insert(b->id, plot->id, a.part, a.item, n, session);
+                if (a.action != 3) handFed();
                 break;
             }
             case 2: { // everything it takes (I): not tools; a chest not what is on the hotbar (as the local I)
                 const auto all = inv.all();
                 for (const auto& [item, n] : all) {
                     if (n <= 0 || !Factory::Accepts(type, item) || KindOf(item) == ItemKind::Tool) continue;
-                    if (inv.remove(item, n)) Factory::Insert(b->id, plot->id, a.part, item, n, session);
+                    if (inv.remove(item, n)) { Factory::Insert(b->id, plot->id, a.part, item, n, session); handFed(); }
                 }
                 break;
             }
@@ -1313,10 +1323,7 @@ namespace {
             const Vector3 feet = ReachFeet(rit->second.player, b);
             nearBody = feet.x < 1e30f;
             dist = nearBody ? Vector3Distance(at, feet) : 1e9f;
-            const MachineView v = Factory::View(b->id, plot->id, a.part);
-            job = v.output.substr(0, v.output.find(' ')); // the job the anvil works on, as the player's own gate reads it (buildtool.cpp)
-            if (job.empty()) job = v.pick;
-            if (job.empty()) for (const auto& sl : v.inSlots) if (!sl.first.empty()) { job = sl.first; break; }
+            job = Factory::AnvilJobItem(b->id, plot->id, a.part); // the job the anvil works on, as the player's own gate reads it (buildtool.cpp)
             held = HeldItem(session);
             heldData = RemoteHeldData(session, held); // the held copy's record, as the shots and spells read it
         }
@@ -1719,7 +1726,7 @@ namespace {
         text = done ? def->name + " complete" : why == "backlash" ? std::string("The ritual's strain breaks over you")
                                                                  : (def ? def->name : std::string("Glyph")) + ": " + why;
         // Forbidden magic is this caster's (#3799), never the host's.
-        if (done && Glyph_ReportIfDrawnOnLiving(world, r.magic, *b, DVec3(local), NetId_Make(NetKind::Player, session), Potion_DayOn(b),
+        if (done && Glyph_ReportIfDrawnOnLiving(world, r.magic, r.survival.health, *b, DVec3(local), NetId_Make(NetKind::Player, session), Potion_DayOn(b),
                                                 (g.verb.empty() ? 0 : 1) + (int)g.modifiers.size(), false)) {
             TeamEvent(session, "count", "forbidden_cast");
             text += ". The glyph bites into living flesh";
@@ -2568,7 +2575,7 @@ namespace {
     // (loopback is counted too when RAYLIBGAME_MAX_PER_ADDRESS is set: the tests check the limit on one machine)
     bool Loopback(const std::string& host) { if (getenv("RAYLIBGAME_MAX_PER_ADDRESS")) return false; return host.empty() || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host.rfind("[::ffff:127.", 0) == 0; }
     void OnHello(Scene& world, uint32_t conn, const MsgHello& h) {
-        if (h.protocol != kNetProtocol) { Refuse(conn, NetReject::Protocol, TextFormat("server %u, client %u", kNetProtocol, h.protocol)); return; }
+        if (h.protocol != kNetProtocol) { Refuse(conn, NetReject::Protocol, NetProtocolRefusalText(kNetProtocol, h.protocol)); return; }
         if (!h.build.empty() && !Build_SameCommit(Build_CommitOf(h.build), BuildCommit())) { // (#1906) e5f5f13 == e5f5f132
             Refuse(conn, NetReject::Build, "server " + BuildCommit() + ", client " + h.build); return;
         }
@@ -3750,7 +3757,7 @@ namespace {
                 answer(true, "");
                 return;
             }
-            case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate, apply, answer
+            case NetMsg::TradeRequest: { // (#4032) a trade command: re-validate and answer; refused until joined players have copper (#5632)
                 MsgTradeRequest q;
                 if (!it->second.joined || !NetRead(r, q)) return;
                 auto rit = remotes.find(it->second.session);
@@ -3762,14 +3769,9 @@ namespace {
                 TradeDeal deal; deal.side = q.side == 0 ? "sell" : "buy"; deal.item = q.item; deal.qty = q.qty; deal.price = q.price;
                 std::map<std::string, int64_t> items;
                 for (const auto& kv : rm.inventory.all()) items[kv.first] = kv.second;
-                auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr); // the host keeps no copper
-                if (!res.ok) { SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.reason }); return; }
-                auto before = AllAmounts(rm.inventory); // the CraftRequest case's delta pattern
-                if (deal.side == "sell") rm.inventory.add(deal.item, (int)deal.qty);
-                else rm.inventory.remove(deal.item, (int)deal.qty);
-                if (TraderStockEntry* e = const_cast<TraderStockEntry*>(gTradeStock.Find(deal.item))) e->stock += deal.side == "sell" ? -deal.qty : deal.qty;
-                SendChangedItems(m.conn, rm.inventory, before);
-                SendMsg(m.conn, MsgTradeResult{ q.reqId, true, "" });
+                const auto res = Trader_ValidateDeal(gTradeStock, deal, &items, nullptr);
+                // (#5632) The host keeps no copper for a joined player: a deal that passes is refused too, so goods never move unpaid.
+                SendMsg(m.conn, MsgTradeResult{ q.reqId, false, res.ok ? "player copper unknown" : res.reason });
                 return;
             }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)

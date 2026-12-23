@@ -4124,7 +4124,7 @@ TEST(SweHybrid, PumpsMassSpeedAndThreads) {
 }
 
 // (#5334) A study, skipped unless SWE_SEED42_LAKE is set: a real seed-42 lake over 8 m deep (game radius 60 km), 96 x 48 m
-// of its bed round the deepest sample in the Hybrid (whole-metre beds: the Hybrid has no shares yet; the window's edges are
+// of its bed round the deepest sample in the Hybrid (whole-metre beds, the study sets none; the window's edges are
 // walls), a 4 x 4 m block of water 0.8 m deep dropped in to make a 3D box. Run once with the tier rules as they are and
 // once with the box kept, to read its speed at 60 s. Asserts the ledger and mass only.
 TEST(SweHybrid, Seed42DeepLakeStudy) {

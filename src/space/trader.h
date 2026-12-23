@@ -135,5 +135,7 @@ void Trader_TalkPump(TraderTalk& t);
 void Trader_TalkCancel(TraderTalk& t);
 bool Trader_TalkBusy(const TraderTalk& t);
 std::string Trader_TalkSpeech(const TraderTalk& t);
+// The text the engine warm-up pre-builds: every request's sharedPrefix (the fixed system text and its newline).
+std::string Trader_WarmPrefixText();
 // Test-only override of the TalkBegin wall deadline (s); default 4.0.
 void Trader_TalkSetDeadlineForTests(double seconds);

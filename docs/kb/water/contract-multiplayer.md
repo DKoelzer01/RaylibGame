@@ -31,7 +31,7 @@ message; each process steps its own water. Terrain edits are replicated, and `Ap
 
 decisions.md:683 and the #333 title (server-authoritative, streamed bricks) are older and replaced.
 
-**Protocol:** a change to a fluid message, or to what `StateHash` returns, needs a `kNetProtocol` bump (reserve it in
-`tools/ci/protocol_reservations.txt`).
+**Protocol:** a change to a fluid message, or to what `StateHash` returns, needs a protocol file,
+`src/engine/protocol/<issue>-<slug>.txt` (`core.versioned-numbers`).
 
 Do not: design host-streamed water, or assume two clients see the same water today.
