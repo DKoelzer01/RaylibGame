@@ -15,6 +15,7 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -102,11 +103,11 @@ namespace {
     }
 }
 
-// (#5756) The S0 spot's falls: strands built from its snapshot, drawn by the falls' shader as an opaque core that writes
-// depth. RAYLIBGAME_FALLS_DRAW=1, off by default.
+// (#5756) The S0 spot's falls: strands built from its snapshot, drawn by the falls' shader as a core over the lip cell with
+// soft edges that overlap the neighbours (translucent: no depth written), lit by the scene's sun and ambient. RAYLIBGAME_FALLS_DRAW=1, off by default.
 namespace {
     constexpr float kS0NoiseM = 5.0f; // m of lip per unit of the shader's across coordinate: streaks run on over the faces
-    struct S0Vertex { DVec3 pos; Vector3 out; float along, fallen, frac; }; // pos, out (the face's direction): body-local
+    struct S0Vertex { DVec3 pos; Vector3 out; float along, fallen, frac, opacity; }; // pos, out (the face's direction): body-local
     std::vector<S0Vertex> s0Verts;        // triangles
     const s0spot::Spot* s0Spot = nullptr; // whose tick s0Verts holds
     int64_t s0Tick = -1;
@@ -157,14 +158,23 @@ namespace {
         for (const fallstrands::Strand& st : strands) {
             const bool alongY = st.face == s0snap::kWest || st.face == s0snap::kEast;
             const Vector3 out = Vector3Scale(alongY ? in.east : in.north, st.face == s0snap::kEast || st.face == s0snap::kNorth ? 1.0f : -1.0f);
-            for (int r = 0; r < fallstrands::kRows; ++r) {
-                const int quad[6] = { 2 * r, 2 * r + 1, 2 * r + 3, 2 * r, 2 * r + 3, 2 * r + 2 };
-                for (int k : quad) {
-                    const fallstrands::Vertex& v = st.v[k];
-                    s0Verts.push_back({ local(v), out, alongY ? v.y : v.x, std::max(0.0f, st.v[k % 2].z - v.z),
-                                        (float)(k / 2) / fallstrands::kRows });
+            // Three strips down the fall: the lip cell's face and a fading fringe on either side.
+            using Line = std::array<fallstrands::Vertex, 2 * (fallstrands::kRows + 1)>;
+            auto put = [&](const Line& line, int k, float opacity) {
+                const fallstrands::Vertex& v = line[k];
+                s0Verts.push_back({ local(v), out, alongY ? v.y : v.x, std::max(0.0f, st.v[k % 2].z - v.z),
+                                    (float)(k / 2) / fallstrands::kRows, opacity });
+            };
+            auto strip = [&](const Line& a, int sa, float oa, const Line& b, int sb, float ob) {
+                for (int r = 0; r < fallstrands::kRows; ++r) {
+                    const int k = 2 * r;
+                    put(a, k + sa, oa); put(b, k + sb, ob); put(b, k + 2 + sb, ob);
+                    put(a, k + sa, oa); put(b, k + 2 + sb, ob); put(a, k + 2 + sa, oa);
                 }
-            }
+            };
+            strip(st.fringe, 0, 0.0f, st.v, 0, 1.0f);
+            strip(st.v, 0, 1.0f, st.v, 1, 1.0f);
+            strip(st.v, 1, 1.0f, st.fringe, 1, 0.0f);
         }
         const int now[3] = { (int)snap.drop.size(), (int)strands.size(), (int)s0Verts.size() / 3 };
         if (now[0] != s0Logged[0] || now[1] != s0Logged[1] || now[2] != s0Logged[2]) {
@@ -187,20 +197,26 @@ namespace {
             RebuildS0Falls(*spot);
         }
         if (s0Verts.empty() || !BindFallShader(world)) return;
+        // The sun or moon on the strands, as the terrain gets it, gone once it is under the spot's horizon.
+        const float high = Vector3DotProduct(Vector3Normalize(p->dirToWorld(spot->inputs().up)), world.frameSun);
+        const Vector3 sun = Vector3Scale(world.sunColour, std::clamp((high + 0.02f) / 0.12f, 0.0f, 1.0f));
+        SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "strandSun"), &sun, SHADER_UNIFORM_VEC3);
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
+        rlDisableDepthMask(); // translucent edges: tested against the ground, writes no depth
         BeginShaderMode(shader.shader);
         rlBegin(RL_TRIANGLES);
         for (const S0Vertex& v : s0Verts) {
             const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat(), n = p->dirToWorld(v.out);
-            // r: the fraction fallen; g: opaque; b: animated; a = 128: a strand (waterfall.fs)
-            rlColor4ub((unsigned char)(255.0f * v.frac), 255, 255, 128);
+            // r: the fraction fallen; g: opacity (0 at a soft edge); b: animated; a = 128: a strand (waterfall.fs)
+            rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.opacity), 255, 128);
             rlNormal3f(n.x, n.y, n.z);
             rlTexCoord2f(v.along / kS0NoiseM, v.fallen);
             rlVertex3f(q.x, q.y, q.z);
         }
         rlEnd();
         EndShaderMode();
+        rlEnableDepthMask();
         rlEnableBackfaceCulling();
     }
 }
